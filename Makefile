@@ -146,7 +146,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4
 
 .PHONY: all image image-nokernel disk-image run check check-workbench check-wbpattern \
-        check-backdrops check-multiview check-datatypes check-image-datatypes test \
+        check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 test \
         test-dms \
         test-m68k clean
 
@@ -818,11 +818,11 @@ check-multiview:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
 endif
 
-# Lists DEVS:DataTypes of the Workbench 3.1 disk in DISK, where the PNG and
-# JPEG descriptors Hombre keeps in memory show beside the disk's own,
-# protected from writing and deleting. AddDataTypes REFRESH then reads them
-# all, and MultiView still finds BigPics:Large.ilbm through the disk's ILBM
-# descriptor; once its first layout is over, the close gadget ends it.
+# Lists DEVS:DataTypes of the Workbench 3.1 disk in DISK, where the PNG,
+# JPEG and ILBM24 descriptors Hombre keeps in memory show beside the disk's
+# own, protected from writing and deleting. AddDataTypes REFRESH then reads
+# them all, and MultiView still finds BigPics:Large.ilbm through the disk's
+# ILBM descriptor; once its first layout is over, the close gadget ends it.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-datatypes: image $(MULTIVIEW_DISK)
 	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(MULTIVIEW_DISK) \
@@ -832,6 +832,7 @@ check-datatypes: image $(MULTIVIEW_DISK)
 	    --absent "Unknown data type" --absent "unimplemented LVO" \
 	    --absent "exec: calls into 68000 code nested too deep" \
 	    "ILBM                         138 ----rwed" \
+	    "ILBM24                       146 ----r-e-" \
 	    "PNG                           92 ----r-e-" \
 	    "JPEG                          88 ----r-e-" \
 	    "m68k: C:list returned 0" "m68k: C:adddatatypes returned 0" \
@@ -875,6 +876,63 @@ check-image-datatypes: image $(IMAGETYPES_DISK)
 	    "mouse: down 1 at 9,22" "m68k: sys:utilities/multiview returned 0"
 else
 check-image-datatypes:
+	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
+# Shows Images:Gradient.png with MultiView, saves it through Project/Save As
+# to RAM:saved.ilbm (the first Return moves the volume into the requester's
+# Drawer field, the second saves), and shows the saved file with a second
+# MultiView run, which datatypes.library gives to ilbm24.datatype through
+# the ILBM24 descriptor. The two screens, before the window is closed and
+# after the saved file is shown, must be the same below the title bar,
+# which names the file: the bottom 740 of the 800 rows of 1280 pixels.
+SAVE24_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
+SAVE24_DUMP := screendump $(abspath $(BUILD))/save24
+SAVE24_MOUSE := mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
+    $(SAVE24_WAIT);mouse_move 0 33;$(SAVE24_WAIT);mouse_button 0;\
+    $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
+    sendkey r;sendkey a;sendkey m;sendkey shift-dot;\
+    sendkey s;sendkey a;sendkey v;sendkey e;sendkey d;sendkey dot;sendkey i;sendkey l;\
+    sendkey b;sendkey m;sendkey ret;$(SAVE24_WAIT);sendkey ret;\
+    $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
+    $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
+    mouse_move -11 -15;$(SAVE24_WAIT);$(SAVE24_DUMP)-png.ppm;\
+    mouse_button 1;mouse_button 0;$(SAVE24_WAIT);$(SAVE24_WAIT);\
+    sendkey shift-s;sendkey y;sendkey s;sendkey shift-dot;sendkey u;sendkey t;sendkey i;\
+    sendkey l;sendkey i;sendkey t;sendkey i;sendkey e;sendkey s;sendkey shift-7;sendkey m;\
+    sendkey u;sendkey l;sendkey t;sendkey i;sendkey v;sendkey i;sendkey e;sendkey w;\
+    sendkey spc;sendkey r;sendkey a;sendkey m;sendkey shift-dot;sendkey s;sendkey a;\
+    sendkey v;sendkey e;sendkey d;sendkey dot;sendkey i;sendkey l;sendkey b;sendkey m;\
+    sendkey ret;$(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
+    $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
+    $(SAVE24_DUMP)-saved.ppm;mouse_button 1;mouse_button 0
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-save24: image $(IMAGETYPES_DISK)
+	rm -f $(BUILD)/save24-png.ppm $(BUILD)/save24-saved.ppm
+	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
+	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
+	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
+	    --mouse "$(SAVE24_MOUSE)" \
+	    --absent "nested too deep" --absent "unimplemented LVO" \
+	    --absent "Unknown data type" --absent "picture.datatype: could not write" \
+	    --absent "ilbm24.datatype: could not load" --absent "exec: FreeMem of" \
+	    "volume: Images (OFS)" "m68k: C:adddatatypes returned 0" \
+	    "m68k: running sys:utilities/multiview" "intuition: window Loading... opened" \
+	    "png.datatype: 640x480 loaded" "picture.datatype: 640x480x24 on 8 planes" \
+	    "picture.datatype: wrote 640x480x24" \
+	    "ilbm24.datatype: 640x480 loaded" "picture.datatype: 640x480x24 on 8 planes" \
+	    "m68k: sys:utilities/multiview returned 0" \
+	    "m68k: Sys:utilities/multiview returned 0"
+	bash tools/log_order.sh build/serial.log \
+	    "png.datatype: 640x480 loaded" \
+	    "picture.datatype: 640x480x24 on 8 planes" \
+	    "picture.datatype: wrote 640x480x24" \
+	    "ilbm24.datatype: 640x480 loaded" \
+	    "picture.datatype: 640x480x24 on 8 planes"
+	tail -c 2841600 $(BUILD)/save24-png.ppm > $(BUILD)/save24-png.body
+	tail -c 2841600 $(BUILD)/save24-saved.ppm | cmp $(BUILD)/save24-png.body -
+else
+check-save24:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
 endif
 
