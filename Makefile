@@ -39,6 +39,9 @@ PIC_DISK  := $(BUILD)/pic-disk.adf
 MULTIVIEW_DISK := $(BUILD)/multiview-disk.adf
 # The disk of the PNG and JPEG datatype boot check.
 IMAGETYPES_DISK := $(BUILD)/imagedatatypes-disk.adf
+# The files and the hard disk of the backdrop boot check.
+BACKDROP_DIR  := $(BUILD)/backdrops
+BACKDROPS_HDF := $(BUILD)/backdrops.hdf
 # A hard disk image whose one partition, DH0:, holds the test disk's volume.
 TEST_HDF  := $(BUILD)/test.hdf
 # The same partition inside a GPT of a disk with 4096 byte sectors.
@@ -143,7 +146,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4
 
 .PHONY: all image image-nokernel disk-image run check check-workbench check-wbpattern \
-        check-multiview check-datatypes check-image-datatypes test \
+        check-backdrops check-multiview check-datatypes check-image-datatypes test \
         test-dms \
         test-m68k clean
 
@@ -682,6 +685,54 @@ check-wbpattern:
 	@echo "set DISK=<Workbench disk> and DISK1=<Extras disk>" >&2; exit 1
 endif
 
+# Boots a hard disk made from the Workbench 3.1 disk in DISK with the
+# pictures mkpicdisk writes in Pics: Tile.png, a 16 by 16 pixel picture
+# with an alpha channel, Photo.jpg and True.ilbm, a 24 plane picture of
+# true colour. The prefs name Tile.png for the root window and Photo.jpg
+# for the drawers; the first boot copies them over ENV:Sys/WBPattern.prefs
+# and checks both load. Once the root window is drawn, a double click on
+# the Workbench3.1 volume icon opens its window, which shows the drawers'
+# picture, and after three seconds the screen is dumped to
+# $(BUILD)/backdrops.ppm; the window's opening, which only the double click
+# brings, keeps the check running until the dump is taken. The second boot
+# copies Pictures.prefs there instead, which names True.ilbm for the root
+# window and Tile.png for the drawers, and checks those.
+BACKDROPS_PPM  := $(abspath $(BUILD))/backdrops.ppm
+BACKDROPS_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
+BACKDROPS_MOUSE := mouse_move 95 -80;mouse_move 95 -80;mouse_move 70 0;\
+    mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0;\
+    $(BACKDROPS_WAIT);$(BACKDROPS_WAIT);$(BACKDROPS_WAIT);screendump $(BACKDROPS_PPM)
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-backdrops: image $(BACKDROPS_HDF)
+	rm -f $(BACKDROPS_PPM)
+	tools/boot_check.sh --no-startup --no-disk --hdf $(BACKDROPS_HDF) \
+	    --keys "c o p y spc d h 0 shift-dot p i c s shift-7 w b p a t t e r n dot p r e f s spc e n v shift-dot s y s shift-7 w b p a t t e r n dot p r e f s ret l o a d w b ret" \
+	    --mouse-after "workbench: root window drawn" \
+	    --mouse "$(BACKDROPS_MOUSE)" \
+	    --absent "unimplemented LVO" --absent "copy failed" \
+	    "workbench: backdrop picture DH0:Pics/Tile.png" \
+	    "workbench: backdrop picture DH0:Pics/Photo.jpg" \
+	    "workbench: root window drawn" \
+	    "workbench: opened Workbench3.1"
+	bash tools/log_order.sh build/serial.log \
+	    "workbench: backdrop picture DH0:Pics/Tile.png" \
+	    "workbench: backdrop picture DH0:Pics/Photo.jpg" \
+	    "workbench: root window drawn" \
+	    "workbench: opened Workbench3.1"
+	@test -s $(BACKDROPS_PPM) || { echo "no screen dump in $(BACKDROPS_PPM)" >&2; exit 1; }
+	tools/boot_check.sh --no-startup --no-disk --hdf $(BACKDROPS_HDF) \
+	    --keys "c o p y spc d h 0 shift-dot p i c s shift-7 p i c t u r e s dot p r e f s spc e n v shift-dot s y s shift-7 w b p a t t e r n dot p r e f s ret l o a d w b ret" \
+	    --absent "unimplemented LVO" --absent "copy failed" \
+	    "workbench: backdrop picture DH0:Pics/True.ilbm" \
+	    "workbench: backdrop picture DH0:Pics/Tile.png"
+	bash tools/log_order.sh build/serial.log \
+	    "workbench: backdrop picture DH0:Pics/True.ilbm" \
+	    "workbench: backdrop picture DH0:Pics/Tile.png"
+else
+check-backdrops:
+	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
 # Shows BigPics:Large.ilbm, 1024 by 768 pixels of five planes, with
 # MultiView from the Workbench 3.1 disk in DISK, through the disk's own
 # datatypes.library, picture.datatype and ilbm.datatype, on the default
@@ -895,6 +946,24 @@ $(MULTIVIEW_DISK): $(MKPICDISK)
 
 $(IMAGETYPES_DISK): $(MKPICDISK)
 	$(MKPICDISK) --image-datatypes $@
+
+# The backdrop boot check's hard disk: the Workbench disk's files and the
+# pictures and prefs mkpicdisk writes. ENVARC:Sys/WBPattern.prefs is only
+# added when the Workbench disk has none, since a file already there is left
+# alone; the check copies the prefs into ENV: either way.
+$(BACKDROPS_HDF): $(MKHDF) $(ADFTOOL) $(DISK) $(MKPICDISK)
+	@mkdir -p $(BACKDROP_DIR)
+	$(MKPICDISK) --backdrops $(BACKDROP_DIR)
+	@envarc=; \
+	if ! $(ADFTOOL) cat "$(DISK)" Prefs/Env-Archive/Sys/WBPattern.prefs >/dev/null 2>&1; then \
+	    envarc="--add DH0:Prefs/Env-Archive/Sys/WBPattern.prefs=$(BACKDROP_DIR)/WBPattern.prefs"; \
+	fi; \
+	$(MKHDF) --add DH0:Pics/Tile.png=$(BACKDROP_DIR)/Tile.png \
+	         --add DH0:Pics/Photo.jpg=$(BACKDROP_DIR)/Photo.jpg \
+	         --add DH0:Pics/True.ilbm=$(BACKDROP_DIR)/True.ilbm \
+	         --add DH0:Pics/WBPattern.prefs=$(BACKDROP_DIR)/WBPattern.prefs \
+	         --add DH0:Pics/Pictures.prefs=$(BACKDROP_DIR)/Pictures.prefs \
+	         $$envarc $@ "$(DISK)"
 
 ELF2HUNK := $(BUILD)/tools/elf2hunk
 

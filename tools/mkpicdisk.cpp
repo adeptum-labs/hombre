@@ -21,11 +21,12 @@
  * Contact: info@adeptum.se
  */
 
-// Host only: writes the picture disk the WBPattern boot check mounts.
+// Host only: writes the picture disks the boot checks mount.
 //
 //   mkpicdisk <out.adf>
 //   mkpicdisk --large <out.adf>
 //   mkpicdisk --image-datatypes <out.adf>
+//   mkpicdisk --backdrops <dir>
 //
 // An OFS volume named Pics whose drawer Pics holds sixteen small IFF ILBM
 // pictures, Pic01.ilbm to Pic16.ilbm, plain, and Zz.ilbm, rings of three
@@ -44,12 +45,18 @@
 // blocks, and only its bottom right corner, 48 columns by 32 rows, is
 // clear, so that loading it yields while the file is read, while its
 // pixels are scanned for alpha and while they are written into the object.
+//
+// With --backdrops, the files the backdrop boot check copies into its hard
+// disk: Tile.png, a 16 by 16 pixel picture with an alpha channel, Photo.jpg,
+// True.ilbm, a 24 plane picture of true colour, and the two WBPattern prefs
+// files that name them for the root window and the drawers.
 
 #include "ofs_writer.hpp"
 #include "../tests/image_fixtures.hpp"
 
 #include <cstdio>
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -106,9 +113,28 @@ void chunk_png(std::vector<u8>& out, const char* id, const std::vector<u8>& data
     be32(out, crc32(out.data() + crc_at, out.size() - crc_at));
 }
 
+// A zlib stream of stored deflate blocks, with the checksum of the bytes.
+std::vector<u8> stored_zlib(const std::vector<u8>& raw) {
+    std::vector<u8> zlib = {0x78, 0x01};
+    for (usize at = 0; at < raw.size();) {
+        const usize part = raw.size() - at < 65535 ? raw.size() - at : 65535;
+        const u32 length = static_cast<u32>(part);
+        const u32 complement = ~length;
+        zlib.push_back(at + part == raw.size() ? 1 : 0);
+        zlib.push_back(static_cast<u8>(length));
+        zlib.push_back(static_cast<u8>(length >> 8));
+        zlib.push_back(static_cast<u8>(complement));
+        zlib.push_back(static_cast<u8>(complement >> 8));
+        zlib.insert(zlib.end(), raw.begin() + static_cast<long>(at),
+                    raw.begin() + static_cast<long>(at + part));
+        at += part;
+    }
+    be32(zlib, adler32(raw));
+    return zlib;
+}
+
 // A 640 by 480 gradient over a palette of 15 by 17 colours and colour 0,
 // which is clear and fills the bottom right corner, 48 columns by 32 rows.
-// The zlib stream is made of stored deflate blocks.
 std::vector<u8> gradient_png() {
     constexpr u32 width = 640;
     constexpr u32 height = 480;
@@ -124,22 +150,6 @@ std::vector<u8> gradient_png() {
                                                       y * down / height));
         }
     }
-    std::vector<u8> zlib = {0x78, 0x01};
-    for (usize at = 0; at < raw.size();) {
-        const usize part = raw.size() - at < 65535 ? raw.size() - at : 65535;
-        const u32 length = static_cast<u32>(part);
-        const u32 complement = ~length;
-        zlib.push_back(at + part == raw.size() ? 1 : 0);
-        zlib.push_back(static_cast<u8>(length));
-        zlib.push_back(static_cast<u8>(length >> 8));
-        zlib.push_back(static_cast<u8>(complement));
-        zlib.push_back(static_cast<u8>(complement >> 8));
-        zlib.insert(zlib.end(), raw.begin() + static_cast<long>(at),
-                    raw.begin() + static_cast<long>(at + part));
-        at += part;
-    }
-    const u32 sum = adler32(raw);
-    be32(zlib, sum);
 
     std::vector<u8> ihdr;
     be32(ihdr, width);
@@ -164,7 +174,40 @@ std::vector<u8> gradient_png() {
     chunk_png(png, "PLTE", palette);
     // Colour 0 is clear, the others opaque.
     chunk_png(png, "tRNS", std::vector<u8>{0});
-    chunk_png(png, "IDAT", zlib);
+    chunk_png(png, "IDAT", stored_zlib(raw));
+    chunk_png(png, "IEND", std::vector<u8>());
+    return png;
+}
+
+// A 16 by 16 pixel picture of true colour and an alpha channel: red across,
+// green down, blue from both, the left half translucent and the top left
+// corner clear.
+std::vector<u8> tile_png() {
+    constexpr u32 width = 16;
+    constexpr u32 height = 16;
+    std::vector<u8> raw;
+    raw.reserve(height * (1 + width * 4));
+    for (u32 y = 0; y < height; ++y) {
+        raw.push_back(0);  // filter: none
+        for (u32 x = 0; x < width; ++x) {
+            raw.push_back(static_cast<u8>(x * 255 / (width - 1)));
+            raw.push_back(static_cast<u8>(y * 255 / (height - 1)));
+            raw.push_back(static_cast<u8>((x + y) * 255 / (width + height - 2)));
+            const bool clear = x < 2 && y < 2;
+            raw.push_back(clear ? 0 : (x < width / 2 ? 128 : 255));
+        }
+    }
+    std::vector<u8> ihdr;
+    be32(ihdr, width);
+    be32(ihdr, height);
+    ihdr.push_back(8);  // bit depth
+    ihdr.push_back(6);  // colour type: RGBA
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    std::vector<u8> png = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    chunk_png(png, "IHDR", ihdr);
+    chunk_png(png, "IDAT", stored_zlib(raw));
     chunk_png(png, "IEND", std::vector<u8>());
     return png;
 }
@@ -256,17 +299,122 @@ std::vector<u8> ilbm(u32 width, u32 height, u32 planes, bool packed, Pen pen) {
     return file;
 }
 
+// An ILBM of width by height pixels of true colour: planes 0 to 7 hold red
+// from the least significant bit, 8 to 15 green and 16 to 23 blue.
+template <typename Pixel>
+std::vector<u8> true_colour_ilbm(u32 width, u32 height, Pixel pixel) {
+    constexpr u32 kPlanes = 24;
+    std::vector<u8> header;
+    be16(header, width);
+    be16(header, height);
+    be16(header, 0);
+    be16(header, 0);
+    header.push_back(kPlanes);
+    header.push_back(0);  // no mask
+    header.push_back(0);  // plain rows
+    header.push_back(0);
+    be16(header, 0);
+    header.push_back(10);
+    header.push_back(11);
+    be16(header, 320);
+    be16(header, 200);
+    const u32 row_bytes = (width + 15) / 16 * 2;
+    std::vector<u8> body;
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 plane = 0; plane < kPlanes; ++plane) {
+            std::vector<u8> row(row_bytes, 0);
+            for (u32 x = 0; x < width; ++x) {
+                const u32 rgb = pixel(x, y);
+                const u32 channel = plane < 8 ? (rgb >> 16) & 0xFF
+                                    : (plane < 16 ? (rgb >> 8) & 0xFF : rgb & 0xFF);
+                if (((channel >> (plane % 8)) & 1) != 0) {
+                    row[x / 8] = static_cast<u8>(row[x / 8] | (0x80 >> (x & 7)));
+                }
+            }
+            body.insert(body.end(), row.begin(), row.end());
+        }
+    }
+    std::vector<u8> form = {'I', 'L', 'B', 'M'};
+    chunk(form, "BMHD", header);
+    chunk(form, "BODY", body);
+    std::vector<u8> file = {'F', 'O', 'R', 'M'};
+    be32(file, static_cast<u32>(form.size()));
+    file.insert(file.end(), form.begin(), form.end());
+    return file;
+}
+
+// The PTRN chunk of a WBPattern prefs file naming a picture for which.
+std::vector<u8> picture_chunk(u16 which, const std::string& name) {
+    std::vector<u8> data(16, 0);  // the four reserved longs
+    be16(data, which);
+    be16(data, 0);  // flags: a picture, no WBPF_PATTERN
+    data.push_back(0);  // revision
+    data.push_back(0);  // depth
+    be16(data, static_cast<u32>(name.size()) + 1);
+    data.insert(data.end(), name.begin(), name.end());
+    data.push_back(0);
+    return data;
+}
+
+// WBPattern's prefs with the pictures the root window and the drawers show.
+std::vector<u8> backdrop_prefs(const std::string& root, const std::string& drawer) {
+    std::vector<u8> form = {'P', 'R', 'E', 'F'};
+    chunk(form, "PTRN", picture_chunk(0, root));
+    chunk(form, "PTRN", picture_chunk(1, drawer));
+    std::vector<u8> file = {'F', 'O', 'R', 'M'};
+    be32(file, static_cast<u32>(form.size()));
+    file.insert(file.end(), form.begin(), form.end());
+    return file;
+}
+
+void write_file(const std::string& path, const std::vector<u8>& data) {
+    std::FILE* out = std::fopen(path.c_str(), "wb");
+    if (out == nullptr) {
+        throw std::runtime_error("cannot write " + path);
+    }
+    // The file is closed whether or not every byte went out; fclose
+    // flushes what is buffered and can fail too.
+    const bool written = std::fwrite(data.data(), 1, data.size(), out) == data.size();
+    const bool closed = std::fclose(out) == 0;
+    if (!written || !closed) {
+        throw std::runtime_error("cannot write " + path);
+    }
+}
+
 }
 
 int main(int argc, char** argv) {
     const bool large = argc == 3 && std::string(argv[1]) == "--large";
     const bool images = argc == 3 && std::string(argv[1]) == "--image-datatypes";
-    if (argc != 2 && !large && !images) {
-        std::fprintf(stderr, "usage: mkpicdisk [--large|--image-datatypes] <out.adf>\n");
+    const bool backdrops = argc == 3 && std::string(argv[1]) == "--backdrops";
+    if (argc != 2 && !large && !images && !backdrops) {
+        std::fprintf(stderr,
+                     "usage: mkpicdisk [--large|--image-datatypes] <out.adf>\n"
+                     "       mkpicdisk --backdrops <dir>\n");
         return 2;
     }
     const char* path = argv[argc - 1];
     try {
+        if (backdrops) {
+            std::string dir = path;
+            if (dir.empty() || dir.back() != '/') {
+                dir += '/';
+            }
+            write_file(dir + "Tile.png", tile_png());
+            write_file(dir + "Photo.jpg",
+                       std::vector<u8>(image_fixtures::b444_jpg_file,
+                                       image_fixtures::b444_jpg_file +
+                                           sizeof image_fixtures::b444_jpg_file));
+            write_file(dir + "True.ilbm", true_colour_ilbm(32, 16, [](u32 x, u32 y) {
+                           return ((x * 255 / 31) << 16) | ((y * 255 / 15) << 8) |
+                                  ((x + y) * 255 / 46);
+                       }));
+            write_file(dir + "WBPattern.prefs",
+                       backdrop_prefs("DH0:Pics/Tile.png", "DH0:Pics/Photo.jpg"));
+            write_file(dir + "Pictures.prefs",
+                       backdrop_prefs("DH0:Pics/True.ilbm", "DH0:Pics/Tile.png"));
+            return 0;
+        }
         std::vector<AdfFile> files;
         if (large) {
             files.push_back({"Large.ilbm", ilbm(1024, 768, 5, true, [](u32 x, u32 y) {
