@@ -737,6 +737,12 @@ public:
     // without an icon gets one. The desktop does it a second.
     void refresh_volumes();
 
+    // Reads WBPattern's prefs again and draws the windows again when the
+    // file, the screen, its format or, with a picture shown, its colours
+    // changed. The desktop does it every kRefreshUs and when WBPattern's
+    // prefs say so.
+    void refresh_patterns();
+
 private:
 
     u32 build_menu_strip();
@@ -783,6 +789,9 @@ private:
     void set_clip(const DrawerWindow& drawer, const Rect& area);
     bool load_patterns();
     void load_picture(u32 which, const char* name);
+    // The bitmap a picture fills on a deep screen: of the screen's format
+    // and colours, 0 when there is no room.
+    u32 make_picture_bitmap(u32 width, u32 height);
     void drop_picture(u32 which);
     void fill_pattern(const DrawerWindow& drawer, u32 which, const Rect& area);
     u32 make_scroll_gadgets();
@@ -977,8 +986,10 @@ private:
     // The backdrops of ENV:Sys/WBPattern.prefs, the root window's and the
     // drawers': a BitMap of up to eight planes to tile them from, a 16 by
     // 16 pixel pattern or a picture as large as it is; depth 0 for none.
-    // A picture's BitMap is a block of picture_bytes of its own.
-    // pattern_sum_ tells when the file changed.
+    // A picture's BitMap is a block of picture_bytes of its own, or a deep
+    // one that FreeBitMap gives back. pattern_sum_ tells when the file
+    // changed; the screen, its format and the sum of its colours when a
+    // picture was made for another one.
     struct Pattern {
         u32 bitmap = 0;
         u32 depth = 0;
@@ -986,9 +997,14 @@ private:
         i32 height = 16;
         u32 picture = 0;
         u32 picture_bytes = 0;
+        bool picture_deep = false;
     };
     Pattern patterns_[2]{};
     u32 pattern_sum_ = 0;
+    u32 pattern_screen_ = 0;
+    u32 pattern_colormap_ = 0;
+    u32 pattern_format_ = 0;
+    u32 pattern_palette_ = 0;
     i32 volume_top_ = 0;
     u64 next_volume_us_ = 0;
     u64 next_refresh_us_ = 0;

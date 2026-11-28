@@ -31,11 +31,15 @@
 #include "libs/icon.hpp"
 #include "libs/intuition.hpp"
 #include "libs/workbench.hpp"
+#include "image/decode.hpp"
+#include "image/remap.hpp"
 #include "check.hpp"
+#include "image_fixtures.hpp"
 #include "ofs_writer.hpp"
 #include "test_guest.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <sys/mman.h>
@@ -359,7 +363,7 @@ class Rig {
 public:
     explicit Rig(const std::vector<AdfFile>& files = test_files(),
                  std::vector<u8> second = {}, u32 second_drive = 1, u32 depth = 2,
-                 u32 screen_height = 400)
+                 u32 screen_height = 400, u32 mode_id = 0)
         : memory_(kTestGuestBytes),
           image_(build_adf("HombreTest", false, files)),
           second_image_(std::move(second)) {
@@ -409,7 +413,7 @@ public:
         g_intuition.set_gadget_release(&GadTools::release_gadget);
         CHECK(workbench.init(m, g_exec, g_dos, g_graphics, g_intuition, g_gadtools, g_icon));
         m.cpu.a[7] = kStack;
-        screen = open_screen(depth, screen_height);
+        screen = open_screen(depth, screen_height, mode_id);
         g_intuition.set_default_screen(screen);
     }
 
@@ -458,12 +462,21 @@ public:
         return s;
     }
 
-    u32 open_screen(u32 depth, u32 height) {
+    u32 open_screen(u32 depth, u32 height, u32 mode_id = 0) {
         put16(kData + ns_Width, 640);
         put16(kData + ns_Height, height);
         put16(kData + ns_Depth, depth);
         put16(kData + ns_Type, CUSTOMSCREEN);
-        const u32 opened = g_intuition.open_screen(kData, 0);
+        const u32 tags = kData + 0xC00;
+        if (mode_id != 0) {
+            put32(tags, SA_DisplayID);
+            put32(tags + 4, mode_id);
+            put32(tags + 8, SA_Depth);
+            put32(tags + 12, depth);
+            put32(tags + 16, TAG_DONE);
+            put32(tags + 20, 0);
+        }
+        const u32 opened = g_intuition.open_screen(kData, mode_id != 0 ? tags : 0);
         CHECK(opened != 0);
         return opened;
     }
@@ -533,6 +546,31 @@ public:
     // The pen at x, y of the window's own bitmap.
     u32 window_pixel(u32 window, i32 x, i32 y) const {
         return bitmap_pixel(get32(get32(window + wd_RPort) + rp_BitMap), x, y);
+    }
+
+    // The value at x, y of a deep bitmap: its RGB16 word, ARGB32 long or
+    // LUT8 pen.
+    u32 deep_value(u32 bitmap, i32 x, i32 y) const {
+        const DeepBitmap* deep = g_graphics.deep(bitmap);
+        if (deep == nullptr) {
+            return 0;
+        }
+        const u32 at = deep->pixels + static_cast<u32>(y) * deep->bytes_per_row +
+                       static_cast<u32>(x) * bytes_per_pixel(deep->fmt);
+        if (deep->fmt == PixFmt::Rgb16) {
+            return get16(at);
+        }
+        if (deep->fmt == PixFmt::Argb32) {
+            return get32(at);
+        }
+        return get8(at);
+    }
+
+    // The value at x, y of the window's bitmap, deep or planar.
+    u32 window_value(u32 window, i32 x, i32 y) const {
+        const u32 bitmap = get32(get32(window + wd_RPort) + rp_BitMap);
+        return g_graphics.deep(bitmap) != nullptr ? deep_value(bitmap, x, y)
+                                                 : bitmap_pixel(bitmap, x, y);
     }
 
     // The pen at x, y of the screen's composed bitmap.
@@ -5499,6 +5537,771 @@ void the_backdrop_shows_a_wbpattern_picture() {
     CHECK_EQ(r.window_pixel(root.window, root.inner_left + 36, root.inner_top + 301), 2u);
 }
 
+// WBPattern's prefs with no picture: the plain backdrop.
+std::vector<u8> plain_prefs() {
+    std::vector<u8> f;
+    auto id = [&](const char* s) { f.insert(f.end(), s, s + 4); };
+    auto u32v = [&](u32 v) {
+        for (int i = 3; i >= 0; --i) {
+            f.push_back(static_cast<u8>(v >> (i * 8)));
+        }
+    };
+    id("FORM");
+    u32v(4);
+    id("PREF");
+    return f;
+}
+
+// An ILBM of true colour: planes 0 to 7 hold red from the least
+// significant bit, 8 to 15 green and 16 to 23 blue.
+template <typename Pixel>
+std::vector<u8> true_colour_ilbm(u32 width, u32 height, Pixel pixel) {
+    const auto big_endian = [](std::vector<u8>& out, u32 v, u32 bytes) {
+        for (u32 i = bytes; i != 0; --i) {
+            out.push_back(static_cast<u8>(v >> ((i - 1) * 8)));
+        }
+    };
+    const u32 row_bytes = (width + 15) / 16 * 2;
+    std::vector<u8> body;
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 plane = 0; plane < 24; ++plane) {
+            std::vector<u8> row(row_bytes, 0);
+            for (u32 x = 0; x < width; ++x) {
+                const u32 rgb = pixel(x, y);
+                const u32 channel = plane < 8 ? (rgb >> 16) & 0xFF
+                                    : (plane < 16 ? (rgb >> 8) & 0xFF : rgb & 0xFF);
+                if (((channel >> (plane % 8)) & 1u) != 0) {
+                    row[x / 8] = static_cast<u8>(row[x / 8] | (0x80u >> (x & 7)));
+                }
+            }
+            body.insert(body.end(), row.begin(), row.end());
+        }
+    }
+    std::vector<u8> header;
+    big_endian(header, width, 2);
+    big_endian(header, height, 2);
+    big_endian(header, 0, 4);  // left, top
+    header.push_back(24);      // planes
+    header.push_back(0);       // masking
+    header.push_back(0);       // compression
+    header.push_back(0);
+    big_endian(header, 0, 2);  // transparent
+    header.push_back(10);      // aspect
+    header.push_back(11);
+    big_endian(header, 320, 2);
+    big_endian(header, 200, 2);
+    std::vector<u8> form = {'I', 'L', 'B', 'M'};
+    const auto chunk = [&](const char* name, const std::vector<u8>& data) {
+        form.insert(form.end(), name, name + 4);
+        big_endian(form, static_cast<u32>(data.size()), 4);
+        form.insert(form.end(), data.begin(), data.end());
+        if ((data.size() & 1) != 0) {
+            form.push_back(0);
+        }
+    };
+    chunk("BMHD", header);
+    chunk("BODY", body);
+    std::vector<u8> file = {'F', 'O', 'R', 'M'};
+    big_endian(file, static_cast<u32>(form.size()), 4);
+    file.insert(file.end(), form.begin(), form.end());
+    return file;
+}
+
+// The pixels true_colour_ilbm wrote, as R, G, B, A bytes.
+template <typename Pixel>
+std::vector<u8> true_colour_rgba(u32 width, u32 height, Pixel pixel) {
+    std::vector<u8> rgba(static_cast<usize>(width) * height * 4);
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            const u32 rgb = pixel(x, y);
+            u8* at = rgba.data() + (static_cast<usize>(y) * width + x) * 4;
+            at[0] = static_cast<u8>(rgb >> 16);
+            at[1] = static_cast<u8>(rgb >> 8);
+            at[2] = static_cast<u8>(rgb);
+            at[3] = 0xFF;
+        }
+    }
+    return rgba;
+}
+
+void* heap_alloc(void*, usize bytes) { return std::malloc(bytes); }
+void heap_release(void*, void* block, usize) { std::free(block); }
+bool keep_decoding(void*) { return true; }
+
+// What image::decode makes of an encoded picture, as the load does.
+std::vector<u8> encoded_pixels(const std::vector<u8>& file, u32 width, u32 height) {
+    std::vector<u8> pixels(static_cast<usize>(width) * height * 4);
+    const image::Allocator allocator{nullptr, heap_alloc, heap_release};
+    const image::Progress progress{nullptr, keep_decoding};
+    const image::Status status = image::decode(file.data(), file.size(), allocator, allocator,
+                                               pixels.data(), pixels.size(), progress);
+    CHECK(status == image::Status::Ok || status == image::Status::Partial);
+    return pixels;
+}
+
+u32 nearest_screen_pen(const Rig& r, u8 red, u8 green, u8 blue) {
+    const u32 bitmap = r.screen + sc_BitMap;
+    const DeepBitmap* deep = g_graphics.deep(bitmap);
+    const u32 depth = deep != nullptr ? 8 : r.get8(bitmap + bm_Depth);
+    const u32 colormap = r.get32(r.screen + sc_ViewPort + vp_ColorMap);
+    u32 best = 0;
+    i32 best_distance = -1;
+    for (u32 pen = 0; pen < (1u << depth); ++pen) {
+        u8 pr = 0;
+        u8 pg = 0;
+        u8 pb = 0;
+        if (!g_graphics.color_of(colormap, pen, pr, pg, pb)) {
+            break;
+        }
+        const i32 dr = static_cast<i32>(red) - pr;
+        const i32 dg = static_cast<i32>(green) - pg;
+        const i32 db = static_cast<i32>(blue) - pb;
+        const i32 distance = dr * dr + dg * dg + db * db;
+        if (best_distance < 0 || distance < best_distance) {
+            best_distance = distance;
+            best = pen;
+        }
+    }
+    return best;
+}
+
+// The window value the backdrop shows at x, y of its inner area for the
+// picture's pixel there, composited over pen 0 and dithered where the
+// screen takes pens or is RGB16. A clear pixel shows pen 0 as it is.
+u32 expected_picture_value(Rig& r, const std::vector<u8>& rgba, u32 picture_width,
+                           u32 picture_height, u32 x, u32 y) {
+    const u32 sx = x % picture_width;
+    const u32 sy = y % picture_height;
+    const u8* pixel = rgba.data() + (static_cast<usize>(sy) * picture_width + sx) * 4;
+    const u32 colormap = r.get32(r.screen + sc_ViewPort + vp_ColorMap);
+    u8 background_r = 0;
+    u8 background_g = 0;
+    u8 background_b = 0;
+    g_graphics.color_of(colormap, 0, background_r, background_g, background_b);
+    const u8 red = image::remap::blend(pixel[0], background_r, pixel[3]);
+    const u8 green = image::remap::blend(pixel[1], background_g, pixel[3]);
+    const u8 blue = image::remap::blend(pixel[2], background_b, pixel[3]);
+    const u32 bitmap = r.screen + sc_BitMap;
+    const DeepBitmap* deep = g_graphics.deep(bitmap);
+    if (deep != nullptr && deep->fmt != PixFmt::Lut8) {
+        if (pixel[3] == 0) {
+            return encode_rgb(deep->fmt, background_r, background_g, background_b);
+        }
+        if (deep->fmt == PixFmt::Rgb16) {
+            return image::remap::rgb16(red, green, blue, sx, sy);
+        }
+        return encode_rgb(deep->fmt, red, green, blue);
+    }
+    if (pixel[3] == 0) {
+        return 0;
+    }
+    const u32 levels = image::remap::levels(r.get8(bitmap + bm_Depth));
+    const u32 index = image::remap::cube_index(red, green, blue, sx, sy, levels);
+    u8 cube_r = 0;
+    u8 cube_g = 0;
+    u8 cube_b = 0;
+    image::remap::cube_colour(index, levels, cube_r, cube_g, cube_b);
+    return nearest_screen_pen(r, cube_r, cube_g, cube_b);
+}
+
+enum class ScreenKind : u8 { Planar, Lut8, Rgb16, Argb32 };
+
+u32 screen_mode(ScreenKind kind) {
+    switch (kind) {
+    case ScreenKind::Planar:
+        return 0;
+    case ScreenKind::Lut8:
+        return display_modes::hombre_id(display_modes::kNativeSize, 0);
+    case ScreenKind::Rgb16:
+        return display_modes::hombre_id(display_modes::kNativeSize, 1);
+    case ScreenKind::Argb32:
+        return display_modes::hombre_id(display_modes::kNativeSize, 2);
+    }
+    return 0;
+}
+
+// Opens a desktop with the picture named for the root window on the kind
+// of screen, checks its pixel, and checks that a prefs file without a
+// picture gives the memory back.
+void run_picture_case(ScreenKind kind, const std::vector<u8>& picture, const std::string& name,
+                      const std::vector<u8>& rgba, u32 width, u32 height) {
+    const u32 mode_id = screen_mode(kind);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(640, 400, 8u << 20);
+    }
+    Rig r(test_files(), {}, 1, 8, 400, mode_id);
+    const char dir[] = "ENV:Sys";
+    for (u32 i = 0; i < sizeof dir; ++i) {
+        r.put8(kData + i, static_cast<u8>(dir[i]));
+    }
+    r.m.cpu.d[1] = kData;
+    CHECK(r.result(g_dos.dos_base(), dos_lvo::CreateDir) != 0);
+    const std::vector<u8> plain = plain_prefs();
+    u32 error = 0;
+    CHECK(g_dos.write_file("ENV:Sys/WBPattern.prefs", plain.data(),
+                           static_cast<u32>(plain.size()), error));
+    // The picture's file is there before memory is counted: RAM: takes some.
+    const std::string path = "RAM:" + name;
+    CHECK(g_dos.write_file(path.c_str(), picture.data(), static_cast<u32>(picture.size()),
+                           error));
+    r.workbench.open_desktop();
+    CHECK(r.workbench.quit());
+    r.workbench.open_desktop();
+    const u32 baseline = r.free_bytes();
+    CHECK(r.workbench.quit());
+
+    const std::vector<u8> prefs = picture_prefs(path);
+    CHECK(g_dos.write_file("ENV:Sys/WBPattern.prefs", prefs.data(),
+                           static_cast<u32>(prefs.size()), error));
+    r.workbench.open_desktop();
+    CHECK(logged("workbench: backdrop picture " + path));
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    const u32 x = 20;
+    const u32 y = 300;
+    CHECK_EQ(r.window_value(root.window, root.inner_left + static_cast<i32>(x),
+                            root.inner_top + static_cast<i32>(y)),
+             expected_picture_value(r, rgba, width, height, x, y));
+    CHECK(r.free_bytes() < baseline);
+
+    CHECK(g_dos.write_file("ENV:Sys/WBPattern.prefs", plain.data(),
+                           static_cast<u32>(plain.size()), error));
+    CHECK(r.workbench.quit());
+    r.workbench.open_desktop();
+    CHECK_EQ(r.free_bytes(), baseline);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
+void a_png_with_alpha_tiles_a_planar_backdrop() {
+    const std::vector<u8> file(image_fixtures::rgba8_png_file,
+                               image_fixtures::rgba8_png_file +
+                                   sizeof image_fixtures::rgba8_png_file);
+    run_picture_case(ScreenKind::Planar, file, "Tile.png",
+                     encoded_pixels(file, 23, 17), 23, 17);
+}
+
+void a_png_with_alpha_tiles_a_deep_backdrop() {
+    const std::vector<u8> file(image_fixtures::rgba8_png_file,
+                               image_fixtures::rgba8_png_file +
+                                   sizeof image_fixtures::rgba8_png_file);
+    run_picture_case(ScreenKind::Argb32, file, "Tile.png",
+                     encoded_pixels(file, 23, 17), 23, 17);
+}
+
+void a_jpeg_tiles_a_planar_backdrop() {
+    const std::vector<u8> file(image_fixtures::b444_jpg_file,
+                               image_fixtures::b444_jpg_file +
+                                   sizeof image_fixtures::b444_jpg_file);
+    run_picture_case(ScreenKind::Planar, file, "Photo.jpg",
+                     encoded_pixels(file, 41, 33), 41, 33);
+}
+
+void a_jpeg_tiles_a_deep_backdrop() {
+    const std::vector<u8> file(image_fixtures::b444_jpg_file,
+                               image_fixtures::b444_jpg_file +
+                                   sizeof image_fixtures::b444_jpg_file);
+    run_picture_case(ScreenKind::Rgb16, file, "Photo.jpg",
+                     encoded_pixels(file, 41, 33), 41, 33);
+}
+
+void a_true_colour_ilbm_tiles_a_planar_backdrop() {
+    const auto pixel = [](u32 x, u32 y) {
+        return ((x * 255 / 31) << 16) | ((y * 255 / 15) << 8) | ((x + y) * 255 / 46);
+    };
+    run_picture_case(ScreenKind::Planar, true_colour_ilbm(32, 16, pixel), "True.ilbm",
+                     true_colour_rgba(32, 16, pixel), 32, 16);
+}
+
+void a_true_colour_ilbm_tiles_a_deep_backdrop() {
+    const auto pixel = [](u32 x, u32 y) {
+        return ((x * 255 / 31) << 16) | ((y * 255 / 15) << 8) | ((x + y) * 255 / 46);
+    };
+    run_picture_case(ScreenKind::Argb32, true_colour_ilbm(32, 16, pixel), "True.ilbm",
+                     true_colour_rgba(32, 16, pixel), 32, 16);
+}
+
+// An indexed picture on a deep screen keeps its own colours, and takes the
+// screen's nearest pens on a LUT8 one.
+void an_indexed_picture_keeps_its_colours_on_a_deep_screen() {
+    const std::vector<u8> picture = stripe_ilbm();
+    for (const ScreenKind kind : {ScreenKind::Lut8, ScreenKind::Argb32}) {
+        const u32 mode_id = screen_mode(kind);
+        display_modes::configure_hombre(640, 400, 8u << 20);
+        Rig r(test_files(), {}, 1, 8, 400, mode_id);
+        const char dir[] = "ENV:Sys";
+        for (u32 i = 0; i < sizeof dir; ++i) {
+            r.put8(kData + i, static_cast<u8>(dir[i]));
+        }
+        r.m.cpu.d[1] = kData;
+        CHECK(r.result(g_dos.dos_base(), dos_lvo::CreateDir) != 0);
+        u32 error = 0;
+        CHECK(g_dos.write_file("RAM:Stripes.ilbm", picture.data(),
+                               static_cast<u32>(picture.size()), error));
+        const std::vector<u8> prefs = picture_prefs("RAM:Stripes.ilbm");
+        CHECK(g_dos.write_file("ENV:Sys/WBPattern.prefs", prefs.data(),
+                               static_cast<u32>(prefs.size()), error));
+        r.workbench.open_desktop();
+        CHECK(logged("workbench: backdrop picture RAM:Stripes.ilbm"));
+        const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+        // Colour 1 is white, at the even columns of the 16 pixel tile.
+        const u32 expected = kind == ScreenKind::Lut8 ? nearest_screen_pen(r, 255, 255, 255)
+                                                      : encode_rgb(PixFmt::Argb32, 255, 255, 255);
+        CHECK_EQ(r.window_value(root.window, root.inner_left + 20, root.inner_top + 300),
+                 expected);
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
+void a_damaged_picture_leaves_the_plain_backdrop(ScreenKind kind) {
+    const u32 mode_id = screen_mode(kind);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(640, 400, 8u << 20);
+    }
+    Rig r(test_files(), {}, 1, 8, 400, mode_id);
+    const char dir[] = "ENV:Sys";
+    for (u32 i = 0; i < sizeof dir; ++i) {
+        r.put8(kData + i, static_cast<u8>(dir[i]));
+    }
+    r.m.cpu.d[1] = kData;
+    CHECK(r.result(g_dos.dos_base(), dos_lvo::CreateDir) != 0);
+    const std::vector<u8> plain = plain_prefs();
+    u32 error = 0;
+    CHECK(g_dos.write_file("ENV:Sys/WBPattern.prefs", plain.data(),
+                           static_cast<u32>(plain.size()), error));
+    // The picture's file is there before memory is counted: RAM: takes some.
+    const std::vector<u8> broken(image_fixtures::rgba8_png_file,
+                                 image_fixtures::rgba8_png_file + 20);
+    CHECK(g_dos.write_file("RAM:Broken.png", broken.data(),
+                           static_cast<u32>(broken.size()), error));
+    r.workbench.open_desktop();
+    CHECK(r.workbench.quit());
+    r.workbench.open_desktop();
+    const u32 baseline = r.free_bytes();
+    CHECK(r.workbench.quit());
+
+    const std::vector<u8> prefs = picture_prefs("RAM:Broken.png");
+    CHECK(g_dos.write_file("ENV:Sys/WBPattern.prefs", prefs.data(),
+                           static_cast<u32>(prefs.size()), error));
+    r.workbench.open_desktop();
+    CHECK(logged("workbench: cannot show the picture RAM:Broken.png"));
+    CHECK(!logged("workbench: backdrop picture RAM:Broken.png"));
+    CHECK_EQ(r.free_bytes(), baseline);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
+// Makes ENV:Sys for the prefs.
+void make_env_sys(Rig& r) {
+    const char dir[] = "ENV:Sys";
+    for (u32 i = 0; i < sizeof dir; ++i) {
+        r.put8(kData + i, static_cast<u8>(dir[i]));
+    }
+    r.m.cpu.d[1] = kData;
+    CHECK(r.result(g_dos.dos_base(), dos_lvo::CreateDir) != 0);
+}
+
+void write_env_file(const char* name, const std::vector<u8>& data) {
+    u32 error = 0;
+    CHECK(g_dos.write_file(name, data.data(), static_cast<u32>(data.size()), error));
+}
+
+void append_be32(std::vector<u8>& out, u32 value) {
+    for (int i = 3; i >= 0; --i) {
+        out.push_back(static_cast<u8>(value >> (i * 8)));
+    }
+}
+
+u32 png_crc(const u8* data, usize bytes) {
+    u32 crc = 0xFFFFFFFFu;
+    for (usize i = 0; i < bytes; ++i) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+void append_png_chunk(std::vector<u8>& png, const char* type, const std::vector<u8>& data) {
+    append_be32(png, static_cast<u32>(data.size()));
+    const usize start = png.size();
+    png.insert(png.end(), type, type + 4);
+    png.insert(png.end(), data.begin(), data.end());
+    append_be32(png, png_crc(png.data() + start, png.size() - start));
+}
+
+// A PNG of R, G, B, A pixels, pixel(x, y) giving 0xRRGGBBAA, its zlib
+// stream of one stored deflate block.
+template <typename Pixel>
+std::vector<u8> rgba_png(u32 width, u32 height, Pixel pixel) {
+    std::vector<u8> raw;
+    for (u32 y = 0; y < height; ++y) {
+        raw.push_back(0);  // filter: none
+        for (u32 x = 0; x < width; ++x) {
+            const u32 value = pixel(x, y);
+            for (int i = 3; i >= 0; --i) {
+                raw.push_back(static_cast<u8>(value >> (i * 8)));
+            }
+        }
+    }
+    CHECK(raw.size() < 65536);
+    std::vector<u8> zlib = {0x78, 0x01, 0x01};
+    const u32 length = static_cast<u32>(raw.size());
+    zlib.push_back(static_cast<u8>(length));
+    zlib.push_back(static_cast<u8>(length >> 8));
+    zlib.push_back(static_cast<u8>(~length));
+    zlib.push_back(static_cast<u8>(~length >> 8));
+    zlib.insert(zlib.end(), raw.begin(), raw.end());
+    u32 a = 1;
+    u32 b = 0;
+    for (const u8 byte : raw) {
+        a = (a + byte) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    append_be32(zlib, b << 16 | a);
+    std::vector<u8> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::vector<u8> header;
+    append_be32(header, width);
+    append_be32(header, height);
+    header.insert(header.end(), {8, 6, 0, 0, 0});  // 8 bits of RGBA
+    append_png_chunk(png, "IHDR", header);
+    append_png_chunk(png, "IDAT", zlib);
+    append_png_chunk(png, "IEND", {});
+    return png;
+}
+
+// 16 by 16 pixels: a clear 5 by 4 block at the top left, whose colour is
+// not pen 0's, a half clear column, and opaque colours elsewhere.
+u32 clear_corner_pixel(u32 x, u32 y) {
+    if (x < 5 && y < 4) {
+        return 0x20C04000u;  // a colour no one sees
+    }
+    const u32 alpha = x == 9 ? 0x80 : 0xFF;
+    return ((x * 16) << 24) | ((y * 16) << 16) | (((x + y) * 8) << 8) | alpha;
+}
+
+// The window's values over a box of its inner area against what the
+// picture puts there.
+void check_picture_box(Rig& r, const Workbench::DrawerWindow& drawer,
+                       const std::vector<u8>& rgba, u32 width, u32 height, u32 left, u32 top,
+                       u32 box_width, u32 box_height) {
+    for (u32 y = top; y < top + box_height; ++y) {
+        for (u32 x = left; x < left + box_width; ++x) {
+            CHECK_EQ(r.window_value(drawer.window, drawer.inner_left + static_cast<i32>(x),
+                                    drawer.inner_top + static_cast<i32>(y)),
+                     expected_picture_value(r, rgba, width, height, x, y));
+        }
+    }
+}
+
+// On RGB16 a picture of true colour is dithered into the screen's colours,
+// as picture.datatype does, and an indexed one keeps its colours as
+// RGB16 holds them.
+void a_true_colour_picture_is_dithered_on_rgb16() {
+    display_modes::configure_hombre(640, 400, 8u << 20);
+    Rig r(test_files(), {}, 1, 8, 400, screen_mode(ScreenKind::Rgb16));
+    make_env_sys(r);
+    const auto pixel = [](u32 x, u32 y) {
+        return ((x * 255 / 31) << 16) | ((y * 255 / 15) << 8) | ((x + y) * 255 / 46);
+    };
+    write_env_file("RAM:True.ilbm", true_colour_ilbm(32, 16, pixel));
+    write_env_file("RAM:Drawer.png", rgba_png(16, 16, clear_corner_pixel));
+    write_env_file("ENV:Sys/WBPattern.prefs", picture_prefs("RAM:True.ilbm"));
+    r.workbench.open_desktop();
+    const DeepBitmap* deep = g_graphics.deep(r.screen + sc_BitMap);
+    CHECK(deep != nullptr);
+    CHECK(deep->fmt == PixFmt::Rgb16);
+    const std::vector<u8> rgba = true_colour_rgba(32, 16, pixel);
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    check_picture_box(r, root, rgba, 32, 16, 32, 288, 64, 32);
+    // The dither, not the plain truncation, gives some pixel.
+    bool dithered = false;
+    for (u32 y = 288; y < 320; ++y) {
+        for (u32 x = 32; x < 96; ++x) {
+            const u8* at = rgba.data() + ((y % 16) * 32 + x % 32) * 4;
+            const u32 value = r.window_value(root.window, root.inner_left + static_cast<i32>(x),
+                                             root.inner_top + static_cast<i32>(y));
+            dithered = dithered || value != encode_rgb(PixFmt::Rgb16, at[0], at[1], at[2]);
+        }
+    }
+    CHECK(dithered);
+    CHECK(r.workbench.quit());
+
+    // A PNG's clear pixels show pen 0's colour, the rest dithered.
+    write_env_file("ENV:Sys/WBPattern.prefs", picture_prefs("RAM:Drawer.png"));
+    r.workbench.open_desktop();
+    check_picture_box(r, r.workbench.window(Workbench::kRootWindow),
+                      encoded_pixels(rgba_png(16, 16, clear_corner_pixel), 16, 16), 16, 16, 32,
+                      288, 32, 32);
+    CHECK(r.workbench.quit());
+    display_modes::configure_hombre(0, 0, 0);
+}
+
+// A clear pixel shows pen 0 on a screen of pens, however few the levels of
+// its colour cube, and so does the clear rest of a PNG that ends early.
+void clear_pixels_show_pen_0(u32 depth) {
+    Rig r(test_files(), {}, 1, depth, 400);
+    make_env_sys(r);
+    const std::vector<u8> png = rgba_png(16, 16, clear_corner_pixel);
+    // Cut in the middle of IDAT: the rows after the cut are clear.
+    const std::vector<u8> cut(png.begin(), png.begin() + 33 + 8 + 2 + 5 + 7 * 65);
+    write_env_file("RAM:Clear.png", png);
+    write_env_file("RAM:Cut.png", cut);
+    struct Case {
+        const char* name;
+        const std::vector<u8>& file;
+    };
+    for (const Case& c : {Case{"RAM:Clear.png", png}, Case{"RAM:Cut.png", cut}}) {
+        const char* name = c.name;
+        const std::vector<u8>& file = c.file;
+        const std::vector<u8> rgba = encoded_pixels(file, 16, 16);
+        write_env_file("ENV:Sys/WBPattern.prefs", picture_prefs(name));
+        r.workbench.open_desktop();
+        CHECK(logged(std::string("workbench: backdrop picture ") + name));
+        const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+        // Two tiles across and down, away from the icons.
+        check_picture_box(r, root, rgba, 16, 16, 32, 288, 32, 32);
+        CHECK_EQ(r.window_pixel(root.window, root.inner_left + 33, root.inner_top + 289), 0u);
+        if (file.size() != png.size()) {
+            CHECK_EQ(r.window_pixel(root.window, root.inner_left + 40, root.inner_top + 303), 0u);
+        }
+        CHECK(r.workbench.quit());
+    }
+}
+
+// A file whose header is sound but whose pixels cannot be decoded fails
+// once the memory of its pixels is taken: it all goes back, and the
+// backdrop is the plain one. So with an ILBM whose rows end early.
+void a_picture_that_fails_late_gives_its_memory_back(ScreenKind kind) {
+    const u32 mode_id = screen_mode(kind);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(640, 400, 8u << 20);
+    }
+    Rig r(test_files(), {}, 1, 8, 400, mode_id);
+    make_env_sys(r);
+    std::vector<u8> corrupt = rgba_png(16, 16, clear_corner_pixel);
+    // The stored block's length and its complement no longer match.
+    corrupt[33 + 8 + 2 + 3] ^= 0x01;
+    const usize crc_at = 33 + 8 + 2 + 5 + 16 * 65 + 4;
+    const u32 crc = png_crc(corrupt.data() + 37, crc_at - 37);
+    for (int i = 0; i < 4; ++i) {
+        corrupt[crc_at + i] = static_cast<u8>(crc >> ((3 - i) * 8));
+    }
+    std::vector<u8> pixels(16 * 16 * 4);
+    const image::Allocator allocator{nullptr, heap_alloc, heap_release};
+    const image::Progress progress{nullptr, keep_decoding};
+    const image::Status status = image::decode(corrupt.data(), corrupt.size(), allocator,
+                                               allocator, pixels.data(), pixels.size(), progress);
+    CHECK(status != image::Status::Ok && status != image::Status::Partial);
+    image::Info info;
+    CHECK(image::probe(corrupt.data(), corrupt.size(), allocator, info) == image::Status::Ok);
+    std::vector<u8> short_ilbm =
+        true_colour_ilbm(32, 16, [](u32 x, u32 y) { return (x * 8) << 16 | y * 16; });
+    // Three rows short, BODY's length saying so.
+    short_ilbm.resize(short_ilbm.size() - 3 * 24 * 4);
+    const auto body = std::search(short_ilbm.begin(), short_ilbm.end(), "BODY", "BODY" + 4);
+    CHECK(body != short_ilbm.end());
+    const u32 body_bytes = static_cast<u32>(short_ilbm.end() - body) - 8;
+    for (int i = 0; i < 4; ++i) {
+        body[4 + i] = static_cast<u8>(body_bytes >> ((3 - i) * 8));
+    }
+    write_env_file("RAM:Corrupt.png", corrupt);
+    write_env_file("RAM:Short.ilbm", short_ilbm);
+    write_env_file("ENV:Sys/WBPattern.prefs", plain_prefs());
+
+    r.workbench.open_desktop();
+    CHECK(r.workbench.quit());
+    r.workbench.open_desktop();
+    const u32 baseline = r.free_bytes();
+    const Workbench::DrawerWindow& plain = r.workbench.window(Workbench::kRootWindow);
+    const u32 backdrop =
+        r.window_value(plain.window, plain.inner_left + 40, plain.inner_top + 300);
+    CHECK(r.workbench.quit());
+
+    for (const char* name : {"RAM:Corrupt.png", "RAM:Short.ilbm"}) {
+        write_env_file("ENV:Sys/WBPattern.prefs", picture_prefs(name));
+        r.workbench.open_desktop();
+        CHECK(!logged(std::string("workbench: backdrop picture ") + name));
+        CHECK_EQ(r.free_bytes(), baseline);
+        const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+        for (i32 x = 32; x < 64; ++x) {
+            CHECK_EQ(r.window_value(root.window, root.inner_left + x, root.inner_top + 300),
+                     backdrop);
+        }
+        CHECK(r.workbench.quit());
+    }
+    CHECK(logged("workbench: cannot show the picture RAM:Corrupt.png"));
+    CHECK(logged("workbench: the picture RAM:Short.ilbm is cut short"));
+    if (mode_id != 0) {
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
+// SetRGB4 on the Workbench screen changes the colours its pens show: the
+// next look at the prefs makes the picture again from the pens nearest its
+// colours now.
+void a_palette_change_makes_the_picture_again() {
+    Rig r;
+    make_env_sys(r);
+    write_env_file("RAM:Stripes.ilbm", stripe_ilbm());
+    write_env_file("ENV:Sys/WBPattern.prefs", picture_prefs("RAM:Stripes.ilbm"));
+    r.workbench.open_desktop();
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    CHECK_EQ(r.window_pixel(root.window, root.inner_left + 20, root.inner_top + 300), 2u);
+    CHECK_EQ(r.window_pixel(root.window, root.inner_left + 21, root.inner_top + 300), 1u);
+
+    // Nothing changed: the picture stays.
+    r.workbench.refresh_patterns();
+    CHECK_EQ(r.window_pixel(root.window, root.inner_left + 20, root.inner_top + 300), 2u);
+
+    // Pen 3 becomes white and pen 2 dark blue.
+    const auto set_rgb4 = [&](u32 pen, u32 red, u32 green, u32 blue) {
+        r.m.cpu.a[0] = r.screen + sc_ViewPort;
+        r.m.cpu.d[0] = pen;
+        r.m.cpu.d[1] = red;
+        r.m.cpu.d[2] = green;
+        r.m.cpu.d[3] = blue;
+        CHECK_EQ(r.call(g_graphics.graphics_base(), graphics_lvo::SetRGB4), ExitReason::Halt);
+    };
+    set_rgb4(3, 15, 15, 15);
+    set_rgb4(2, 0, 0, 5);
+    CHECK_EQ(nearest_screen_pen(r, 255, 255, 255), 3u);
+    r.workbench.refresh_patterns();
+    CHECK_EQ(r.window_pixel(root.window, root.inner_left + 20, root.inner_top + 300), 3u);
+    CHECK_EQ(r.window_pixel(root.window, root.inner_left + 21, root.inner_top + 300), 1u);
+    CHECK(r.workbench.quit());
+}
+
+// A reset into a mode of another format makes the picture again for it.
+void a_reset_to_another_format_makes_the_picture_again() {
+    display_modes::configure_hombre(640, 400, 8u << 20);
+    Rig r(test_files(), {}, 1, 8, 400);
+    make_env_sys(r);
+    const auto pixel = [](u32 x, u32 y) {
+        return ((x * 255 / 31) << 16) | ((y * 255 / 15) << 8) | ((x + y) * 255 / 46);
+    };
+    write_env_file("RAM:True.ilbm", true_colour_ilbm(32, 16, pixel));
+    write_env_file("ENV:Sys/WBPattern.prefs", picture_prefs("RAM:True.ilbm"));
+    const std::vector<u8> rgba = true_colour_rgba(32, 16, pixel);
+    r.workbench.open_desktop();
+    CHECK(g_graphics.deep(r.screen + sc_BitMap) == nullptr);
+    check_picture_box(r, r.workbench.window(Workbench::kRootWindow), rgba, 32, 16, 32, 300,
+                      40, 4);
+
+    // IPrefs sends an ARGB32 mode and resets the Workbench.
+    r.put32(kData, screen_mode(ScreenKind::Argb32));
+    r.put16(kData + 4, 640);
+    r.put16(kData + 6, 400);
+    r.put16(kData + 8, 24);
+    r.put16(kData + 10, 3);
+    r.m.cpu.a[0] = kData;
+    r.m.cpu.d[0] = 12;
+    r.m.cpu.d[1] = 1;
+    r.result(g_intuition.intuition_base(), intuition_lvo::SetIPrefs);
+    r.m.cpu.a[0] = 0;
+    CHECK_EQ(r.result(g_intuition.intuition_base(), intuition_lvo::CloseWorkBench), 1u);
+    r.m.cpu.a[0] = 0;
+    CHECK_EQ(r.result(g_intuition.intuition_base(), intuition_lvo::OpenWorkBench), r.screen);
+    const DeepBitmap* deep = g_graphics.deep(r.screen + sc_BitMap);
+    CHECK(deep != nullptr);
+    CHECK(deep->fmt == PixFmt::Argb32);
+    check_picture_box(r, r.workbench.window(Workbench::kRootWindow), rgba, 32, 16, 32, 300,
+                      40, 4);
+    CHECK(r.workbench.quit());
+    display_modes::configure_hombre(0, 0, 0);
+}
+
+// WBPattern's prefs naming a picture for the root window and one for the
+// drawers.
+std::vector<u8> two_picture_prefs(const std::string& root, const std::string& drawer) {
+    std::vector<u8> f = picture_prefs(root);
+    const std::vector<u8> second = picture_prefs(drawer);
+    // The second file's PTRN chunk, its which made WBP_DRAWER.
+    std::vector<u8> chunk(second.begin() + 12, second.end());
+    chunk[8 + 17] = 1;
+    f.insert(f.end(), chunk.begin(), chunk.end());
+    const u32 size = static_cast<u32>(f.size()) - 8;
+    for (int i = 0; i < 4; ++i) {
+        f[4 + i] = static_cast<u8>(size >> ((3 - i) * 8));
+    }
+    return f;
+}
+
+// A drawer window shows the drawers' picture, the root window its own.
+void a_drawer_window_shows_the_drawers_picture() {
+    Rig r(test_files(), {}, 1, 8, 400);
+    make_env_sys(r);
+    write_env_file("RAM:Stripes.ilbm", stripe_ilbm());
+    write_env_file("RAM:Drawer.png", rgba_png(16, 16, clear_corner_pixel));
+    write_env_file("ENV:Sys/WBPattern.prefs",
+                   two_picture_prefs("RAM:Stripes.ilbm", "RAM:Drawer.png"));
+    r.workbench.open_desktop();
+    CHECK(logged("workbench: backdrop picture RAM:Stripes.ilbm"));
+    CHECK(logged("workbench: backdrop picture RAM:Drawer.png"));
+    r.workbench.open_icon(0, r.find_icon("HombreTest"));
+    const u32 disk = r.find_window("HombreTest:");
+    CHECK(disk != Workbench::kNoWindow);
+    const Workbench::DrawerWindow& drawer = r.workbench.window(disk);
+    const std::vector<u8> rgba = encoded_pixels(rgba_png(16, 16, clear_corner_pixel), 16, 16);
+    // The bottom right of the inner area, below and right of the icons.
+    const u32 left = static_cast<u32>(drawer.inner_width) - 34;
+    const u32 top = static_cast<u32>(drawer.inner_height) - 20;
+    check_picture_box(r, drawer, rgba, 16, 16, left, top, 32, 18);
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    CHECK_EQ(r.window_pixel(root.window, root.inner_left + 20, root.inner_top + 300),
+             nearest_screen_pen(r, 255, 255, 255));
+    CHECK(r.workbench.quit());
+}
+
+// Painting a small part of the backdrop, away from the picture's corner,
+// lays the pixels a full paint lays: each tile is blitted from the offset
+// the part starts at.
+void a_small_repaint_lays_the_tiles_a_full_paint_lays(ScreenKind kind) {
+    const u32 mode_id = screen_mode(kind);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(640, 400, 8u << 20);
+    }
+    Rig r(test_files(), {}, 1, 8, 400, mode_id);
+    make_env_sys(r);
+    // Wider and taller than the icon, so that its box starts inside a tile.
+    const auto pixel = [](u32 x, u32 y) {
+        return ((x * 3) << 16) | ((y * 5) << 8) | ((x * 7 + y * 11) & 0xFF);
+    };
+    constexpr u32 kWidth = 77;
+    constexpr u32 kHeight = 45;
+    write_env_file("RAM:Big.ilbm", true_colour_ilbm(kWidth, kHeight, pixel));
+    write_env_file("ENV:Sys/WBPattern.prefs", picture_prefs("RAM:Big.ilbm"));
+    const std::vector<u8> rgba = true_colour_rgba(kWidth, kHeight, pixel);
+    r.workbench.open_desktop();
+    CHECK(logged("workbench: backdrop picture RAM:Big.ilbm"));
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    check_picture_box(r, root, rgba, kWidth, kHeight, 20, 290, 160, 30);
+    const Workbench::IconEntry icon = r.workbench.icon(r.find_icon("HombreTest"));
+    CHECK(icon.left % static_cast<i32>(kWidth) != 0);
+    CHECK(icon.top % static_cast<i32>(kHeight) != 0);
+    auto around = [&]() {
+        std::vector<u32> values;
+        for (i32 y = icon.top - 8; y < icon.top + icon.height + 24; ++y) {
+            for (i32 x = icon.left - 40; x < icon.left + icon.width + 8; ++x) {
+                values.push_back(r.window_value(root.window, root.inner_left + x,
+                                                root.inner_top + y));
+            }
+        }
+        return values;
+    };
+    const std::vector<u32> full = around();
+    r.click(0, icon.left + 3, icon.top + 3);
+    CHECK(around() != full);
+    r.click(0, 20, 300);
+    CHECK(around() == full);
+    CHECK(r.workbench.quit());
+    if (mode_id != 0) {
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
 void a_reset_closes_and_reopens_the_windows() {
     Rig r;
     r.workbench.open_desktop();
@@ -6411,6 +7214,26 @@ int main() {
     the_fuel_gauge_shows_on_a_24_bit_screen();
     resets_give_back_their_memory();
     the_backdrop_shows_a_wbpattern_picture();
+    a_png_with_alpha_tiles_a_planar_backdrop();
+    a_png_with_alpha_tiles_a_deep_backdrop();
+    a_jpeg_tiles_a_planar_backdrop();
+    a_jpeg_tiles_a_deep_backdrop();
+    a_true_colour_ilbm_tiles_a_planar_backdrop();
+    a_true_colour_ilbm_tiles_a_deep_backdrop();
+    an_indexed_picture_keeps_its_colours_on_a_deep_screen();
+    a_damaged_picture_leaves_the_plain_backdrop(ScreenKind::Planar);
+    a_damaged_picture_leaves_the_plain_backdrop(ScreenKind::Argb32);
+    a_true_colour_picture_is_dithered_on_rgb16();
+    clear_pixels_show_pen_0(2);
+    clear_pixels_show_pen_0(5);
+    clear_pixels_show_pen_0(6);
+    a_picture_that_fails_late_gives_its_memory_back(ScreenKind::Planar);
+    a_picture_that_fails_late_gives_its_memory_back(ScreenKind::Argb32);
+    a_palette_change_makes_the_picture_again();
+    a_reset_to_another_format_makes_the_picture_again();
+    a_drawer_window_shows_the_drawers_picture();
+    a_small_repaint_lays_the_tiles_a_full_paint_lays(ScreenKind::Planar);
+    a_small_repaint_lays_the_tiles_a_full_paint_lays(ScreenKind::Argb32);
     the_backdrop_shows_the_wbpattern_pattern();
     layout_matches_the_ndk();
     wb_config_keeps_the_fonts();
