@@ -3137,14 +3137,16 @@ u32 Workbench::make_picture_bitmap(u32 width, u32 height) {
     return bitmap;
 }
 
-// A backdrop picture: an ILBM of one to eight planes or twenty-four, or a
-// PNG or JPEG. It tiles the window at its own size. A deep screen takes a
-// deep bitmap of its own format, holding the picture's colours; a planar
-// one the nearest pens, true colour pictures through a dither into the
-// colour cube, on RGB16 through the same dither into its colours. A clear
-// pixel shows pen 0, as the plain backdrop does. The file's first bytes
-// tell its kind before the whole of it is read. A file that cannot be read
-// or decoded, or has no room, leaves the plain backdrop.
+// A backdrop picture: an ILBM of one to eight planes or twenty-four, with
+// or without a mask plane, or a PNG or JPEG. It tiles the window at its own
+// size. A deep screen takes a deep bitmap of its own format, holding the
+// picture's colours; a planar one the nearest pens, true colour pictures
+// through a dither into the colour cube, on RGB16 through the same dither
+// into its colours. A clear pixel, a clear mask bit of a true colour ILBM
+// among them, shows pen 0, as the plain backdrop does; an indexed ILBM's
+// mask plane is not used. The file's first bytes tell its kind before
+// the whole of it is read. A file that cannot be read or decoded, or has no
+// room, leaves the plain backdrop.
 void Workbench::load_picture(u32 which, const char* name) {
     Bus b(*machine_);
     drop_picture(which);
@@ -3363,6 +3365,8 @@ void Workbench::load_picture(u32 which, const char* name) {
     };
 
     if (indexed) {
+        // An indexed picture's mask plane is read past: its pens are shown
+        // as the colour map says, as the disk's ilbm.datatype shows them.
         const u32 plane_count = reader.header.depth;
         const u32 picture_row = reader.row_bytes();
         GuestBlock row_block(*exec_, plane_count * picture_row);
@@ -3391,22 +3395,30 @@ void Workbench::load_picture(u32 which, const char* name) {
             }
         }
     } else if (true_colour) {
+        const bool masked = reader.header.masking == image::ilbm::kMaskHasMask;
         const u32 plane_count = reader.header.depth;
         const u32 picture_row = reader.row_bytes();
-        GuestBlock row_block(*exec_, plane_count * picture_row);
+        GuestBlock row_block(*exec_, (plane_count + (masked ? 1u : 0u)) * picture_row);
         u8* rows = row_block.at(b);
         if (rows == nullptr) {
             cannot_show();
             return;
         }
+        u8* mask_row = masked ? rows + plane_count * picture_row : nullptr;
         for (u32 y = 0; y < height; ++y) {
             for (u32 plane = 0; plane < plane_count; ++plane) {
-                if (!reader.read_row(rows + plane * picture_row)) {
+                u8* mask = plane + 1 == plane_count ? mask_row : nullptr;
+                if (!reader.read_row(rows + plane * picture_row, mask)) {
                     cut_short();
                     return;
                 }
             }
             for (u32 x = 0; x < width; ++x) {
+                if (mask_row != nullptr &&
+                    ((mask_row[x / 8] >> (7 - (x & 7))) & 1u) == 0) {
+                    clear_pixel(x, y);
+                    continue;
+                }
                 u32 red = 0;
                 u32 green = 0;
                 u32 blue = 0;
