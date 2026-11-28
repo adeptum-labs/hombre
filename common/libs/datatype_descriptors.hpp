@@ -33,11 +33,14 @@ namespace hombre::datatype_descriptors {
 
 namespace detail {
 
-// dth_Flags: a binary type whose name case counts.
+// dth_Flags: the type of file, binary or IFF, and that its name's case
+// counts.
+constexpr u16 kDtfBinary = 0x0000;
+constexpr u16 kDtfIff = 0x0002;
 constexpr u16 kDtfCase = 0x0010;
 // dth_GroupID of a still picture.
 constexpr u32 kGidPicture = 0x70696374;  // 'pict'
-constexpr u32 kCapacity = 128;
+constexpr u32 kCapacity = 160;
 constexpr u32 kHeaderBytes = 32;
 constexpr u32 kNameBytes = 4;
 constexpr u32 kChunkHeaderBytes = 8;
@@ -99,7 +102,7 @@ struct Descriptor {
 // chunk data; its strings and its mask follow the header.
 constexpr Descriptor make(const char* display_name, const char* base_name,
                           const char* pattern, u32 group, u32 id, const u16* mask,
-                          u32 mask_len) {
+                          u32 mask_len, u16 priority = 0, u16 type = kDtfBinary) {
     Buffer b;
     b.id("FORM");
     const u32 form_size_at = b.size;
@@ -142,8 +145,8 @@ constexpr Descriptor make(const char* display_name, const char* base_name,
     b.put32_at(dthd_at + 20, id);
     b.put16_at(dthd_at + 24, static_cast<u16>(mask_len));
     b.put16_at(dthd_at + 26, 0);
-    b.put16_at(dthd_at + 28, kDtfCase);
-    b.put16_at(dthd_at + 30, 0);
+    b.put16_at(dthd_at + 28, static_cast<u16>(kDtfCase | type));
+    b.put16_at(dthd_at + 30, priority);
     b.put32_at(dthd_size_at, b.size - dthd_at);
     b.align();
     b.put32_at(form_size_at, b.size - kChunkHeaderBytes);
@@ -156,23 +159,39 @@ constexpr Descriptor make(const char* display_name, const char* base_name,
     return descriptor;
 }
 
-// A mask word 0x00xx matches the byte xx.
+// A mask word 0x00xx matches the byte xx; 0xFFFF matches any byte.
 inline constexpr u16 kPngMask[] = {0x0089, 0x0050, 0x004E, 0x0047,
                                    0x000D, 0x000A, 0x001A, 0x000A};
 inline constexpr u16 kJpegMask[] = {0x00FF, 0x00D8, 0x00FF};
+// FORM, any size, ILBM BMHD, any chunk length, size and corner, depth 24.
+inline constexpr u16 kIlbm24Mask[] = {
+    0x0046, 0x004F, 0x0052, 0x004D, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+    0x0049, 0x004C, 0x0042, 0x004D, 0x0042, 0x004D, 0x0048, 0x0044,
+    0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+    0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0x0018,
+};
+
+// datatypes.library looks for an IFF file among the IFF types only, and
+// the disk's own ILBM descriptor has priority 0: a true colour one must be
+// IFF and come first to reach the 24 plane class.
+inline constexpr u16 kIlbm24Priority = 1;
 
 inline constexpr Descriptor kPng =
     make("PNG", "png", "#?", kGidPicture, 0x706E6720, kPngMask, 8);
 inline constexpr Descriptor kJpeg =
     make("JFIF", "jpeg", "#?", kGidPicture, 0x6A666966, kJpegMask, 3);
+inline constexpr Descriptor kIlbm24 =
+    make("ILBM24", "ilbm24", "#?", kGidPicture, 0x696C626D, kIlbm24Mask,
+         sizeof kIlbm24Mask / sizeof kIlbm24Mask[0], kIlbm24Priority, kDtfIff);
 
 }
 
 // The files DEVS:DataTypes shows by these names.
-inline constexpr u32 kCount = 2;
+inline constexpr u32 kCount = 3;
 inline constexpr Dos::RomFile kFiles[kCount] = {
     {"PNG", detail::kPng.data, detail::kPng.size},
     {"JPEG", detail::kJpeg.data, detail::kJpeg.size},
+    {"ILBM24", detail::kIlbm24.data, detail::kIlbm24.size},
 };
 
 // Registers the descriptors as built-in files in DEVS:DataTypes.

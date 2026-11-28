@@ -9315,7 +9315,7 @@ void rom_overlay_files_appear_in_devs_datatypes() {
     Rig r(files);
     CHECK(datatype_descriptors::register_on(g_dos));
 
-    const std::vector<std::string> expected = {"Disk", "JPEG", "PNG"};
+    const std::vector<std::string> expected = {"Disk", "ILBM24", "JPEG", "PNG"};
     constexpr u32 kOverlayKey = 0xFFF00000;
 
     // MatchFirst walks the directory, its built-in files last.
@@ -9343,6 +9343,7 @@ void rom_overlay_files_appear_in_devs_datatypes() {
     std::sort(paths.begin(), paths.end());
     CHECK(names == expected);
     CHECK(paths == (std::vector<std::string>{"DEVS:DataTypes/Disk",
+                                             "DEVS:DataTypes/ILBM24",
                                              "DEVS:DataTypes/JPEG",
                                              "DEVS:DataTypes/PNG"}));
     std::vector<u32> distinct = keys;
@@ -9350,7 +9351,7 @@ void rom_overlay_files_appear_in_devs_datatypes() {
     CHECK(std::unique(distinct.begin(), distinct.end()) == distinct.end());
     CHECK_EQ(std::count_if(keys.begin(), keys.end(),
                            [](u32 key) { return key >= kOverlayKey; }),
-             2);
+             3);
 
     // ExNext and ExAll cross from the disk's entry to the built-in ones.
     const u32 fib = kData + 0x400;
@@ -9374,7 +9375,7 @@ void rom_overlay_files_appear_in_devs_datatypes() {
     CHECK(std::unique(distinct.begin(), distinct.end()) == distinct.end());
     CHECK_EQ(std::count_if(keys.begin(), keys.end(),
                            [](u32 key) { return key >= kOverlayKey; }),
-             2);
+             3);
     names = ex_all_names(r, "DEVS:DataTypes", 16);
     std::sort(names.begin(), names.end());
     CHECK(names == expected);
@@ -9441,7 +9442,7 @@ void rom_overlay_hides_under_disk_files_and_refuses_changes() {
     CHECK(read_bytes(r, "DEVS:DataTypes/PNG") == text("disk png"));
     std::vector<std::string> names = ex_all_names(r, "DEVS:DataTypes", 128);
     std::sort(names.begin(), names.end());
-    CHECK(names == (std::vector<std::string>{"JPEG", "PNG"}));
+    CHECK(names == (std::vector<std::string>{"ILBM24", "JPEG", "PNG"}));
 
     // A reassigned DEVS: moves the built-in files to RAM:, where the RAM
     // shadow hides PNG.
@@ -9493,7 +9494,7 @@ void rom_overlay_hides_under_disk_files_and_refuses_changes() {
     CHECK(read_bytes(r, "DEVS:DataTypes/JPEG") == jpeg);
     names = ex_all_names(r, "DEVS:DataTypes", 128);
     std::sort(names.begin(), names.end());
-    CHECK(names == (std::vector<std::string>{"JPEG", "PNG"}));
+    CHECK(names == (std::vector<std::string>{"ILBM24", "JPEG", "PNG"}));
 }
 
 void rom_overlay_follows_a_reassigned_devs() {
@@ -9766,9 +9767,10 @@ ParsedDescriptor parse_descriptor(const u8* bytes, u32 size) {
 }
 
 void datatype_descriptor_chunks_are_well_formed() {
-    CHECK_EQ(datatype_descriptors::kCount, 2u);
+    CHECK_EQ(datatype_descriptors::kCount, 3u);
     CHECK(std::string(datatype_descriptors::kFiles[0].name) == "PNG");
     CHECK(std::string(datatype_descriptors::kFiles[1].name) == "JPEG");
+    CHECK(std::string(datatype_descriptors::kFiles[2].name) == "ILBM24");
 
     const ParsedDescriptor png =
         parse_descriptor(datatype_descriptors::kFiles[0].data,
@@ -9794,6 +9796,23 @@ void datatype_descriptor_chunks_are_well_formed() {
     CHECK_EQ(jpeg.flags, 0x0010u);
     CHECK_EQ(jpeg.priority, 0u);
     CHECK(jpeg.mask == (std::vector<u16>{0x00FF, 0x00D8, 0x00FF}));
+
+    const ParsedDescriptor ilbm24 =
+        parse_descriptor(datatype_descriptors::kFiles[2].data,
+                         datatype_descriptors::kFiles[2].size);
+    CHECK(ilbm24.name == "ILBM24");
+    CHECK(ilbm24.base == "ilbm24");
+    CHECK(ilbm24.pattern == "#?");
+    CHECK_EQ(ilbm24.group, 0x70696374u);
+    CHECK_EQ(ilbm24.id, 0x696C626Du);
+    CHECK_EQ(ilbm24.flags, 0x0012u);
+    CHECK_EQ(ilbm24.priority, 1u);
+    CHECK_EQ(ilbm24.mask_len, 29u);
+    CHECK(ilbm24.mask == (std::vector<u16>{
+                             0x0046, 0x004F, 0x0052, 0x004D, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+                             0x0049, 0x004C, 0x0042, 0x004D, 0x0042, 0x004D, 0x0048, 0x0044,
+                             0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+                             0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0x0018}));
 }
 
 }

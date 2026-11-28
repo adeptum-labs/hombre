@@ -21,19 +21,22 @@
  * Contact: info@adeptum.se
  */
 
-// png.datatype and jpeg.datatype over the real picture.datatype, a small
-// datatypesclass and a dos volume holding the decoder's fixtures and a few
-// larger pictures: loads through a dos file handle, the header and the
-// pixels they write, and the failures, ended runs, removed tasks and
+// png.datatype, jpeg.datatype and ilbm24.datatype over the real
+// picture.datatype, a small datatypesclass and a dos volume holding the
+// decoder's fixtures, a few larger pictures and true colour ILBMs: loads
+// through a dos file handle, the header and the pixels they write, a saved
+// picture read back, and the failures, ended runs, removed tasks and
 // shortages of memory a load meets.
 
 #include "gfx_rig.hpp"
+#include "image/ilbm.hpp"
 #include "image_fixtures.hpp"
 #include "libs/dos.hpp"
 #include "libs/image_dt.hpp"
 #include "libs/picture_dt.hpp"
 #include "ofs_writer.hpp"
 
+#include <utility>
 #include <vector>
 
 using namespace hombre;
@@ -50,6 +53,8 @@ constexpr u32 kTags = kData;
 constexpr u32 kName = kData + 0x400;
 constexpr u32 kStore = kData + 0x500;
 constexpr u32 kPath = kData + 0x600;
+// The IFFHandle datatypesclass gives an IFF type's object.
+constexpr u32 kIffHandle = kData + 0x700;
 constexpr u32 kPixels = kData + 0x1000;
 constexpr u32 kLoaderTask = kData + 0x4800;
 constexpr u32 kYielderTask = kData + 0x4900;
@@ -75,7 +80,10 @@ constexpr u32 DTST_CLIPBOARD = 3;
 constexpr u32 PMODE_V42 = 0;
 constexpr u32 PMODE_V43 = 1;
 constexpr u32 PBPAFMT_RGBA = 1;
+constexpr u32 DTM_WRITE = 0x650;
+constexpr u32 PDTM_WRITEPIXELARRAY = 0x660;
 constexpr u32 PDTM_READPIXELARRAY = 0x661;
+constexpr u32 mskHasAlpha = 4;
 
 // The stand-in datatypesclass's instance data, laid out as the real one's.
 constexpr u32 dt_Domain = 22;
@@ -270,6 +278,225 @@ std::vector<u8> palette_png(u32 width, u32 height, bool trns, bool corrupt) {
     return png;
 }
 
+// RGBA pixels of a generated picture: red across, green down, blue from
+// both; with clear, a pixel that is fully clear, one below half and one
+// above it.
+std::vector<u8> pattern_rgba(u32 width, u32 height, bool clear) {
+    std::vector<u8> out(width * height * 4);
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            const u32 at = (y * width + x) * 4;
+            out[at] = static_cast<u8>(x * 255 / (width > 1 ? width - 1 : 1));
+            out[at + 1] = static_cast<u8>(y * 255 / (height > 1 ? height - 1 : 1));
+            out[at + 2] = static_cast<u8>((x * 37 + y * 61) & 0xFF);
+            out[at + 3] = 255;
+            if (clear && x == 1 && y == 1) {
+                out[at + 3] = 0;
+            } else if (clear && x == width - 1 && y == 0) {
+                out[at + 3] = 64;
+            } else if (clear && x == width - 1 && y == height - 1) {
+                out[at + 3] = 192;
+            }
+        }
+    }
+    return out;
+}
+
+void ilbm_chunk(std::vector<u8>& form, const char* id, const std::vector<u8>& data) {
+    form.insert(form.end(), id, id + 4);
+    be32(form, static_cast<u32>(data.size()));
+    form.insert(form.end(), data.begin(), data.end());
+    if ((data.size() & 1u) != 0) {
+        form.push_back(0);
+    }
+}
+
+// An ILBM of twenty-four planes, and a mask row per picture row when mask
+// is set, made from RGBA pixels.
+std::vector<u8> true_colour_ilbm(u32 width, u32 height, const std::vector<u8>& rgba,
+                                bool mask) {
+    const u32 bytes = image::ilbm::row_bytes(width);
+    const u32 planes = 24 + (mask ? 1u : 0u);
+    // The planes of one picture row after another.
+    std::vector<std::vector<u8>> rows(planes * height, std::vector<u8>(bytes, 0));
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            const u32 at = (y * width + x) * 4;
+            for (u32 channel = 0; channel < 3; ++channel) {
+                const u32 value = rgba[at + channel];
+                for (u32 plane = 0; plane < 8; ++plane) {
+                    if (((value >> plane) & 1u) != 0) {
+                        u8& cell = rows[y * planes + channel * 8 + plane][x / 8];
+                        cell = static_cast<u8>(cell | (0x80u >> (x & 7)));
+                    }
+                }
+            }
+            if (mask && rgba[at + 3] >= 128) {
+                u8& cell = rows[y * planes + 24][x / 8];
+                cell = static_cast<u8>(cell | (0x80u >> (x & 7)));
+            }
+        }
+    }
+    image::ilbm::Picture p;
+    p.header.width = static_cast<u16>(width);
+    p.header.height = static_cast<u16>(height);
+    p.header.depth = 24;
+    p.header.masking = mask ? image::ilbm::kMaskHasMask : 0;
+    std::vector<u8> file;
+    CHECK(image::ilbm::write(
+        p, [&](u32 plane, u32 y) -> const u8* { return rows[y * planes + plane].data(); },
+        [&](const u8* bytes_at, u32 count) {
+            file.insert(file.end(), bytes_at, bytes_at + count);
+            return true;
+        }));
+    return file;
+}
+
+// An indexed ILBM that the twenty-four plane class must refuse.
+std::vector<u8> indexed_ilbm() {
+    std::vector<u8> rows(2, 0xAA);
+    image::ilbm::Picture p;
+    p.header.width = 8;
+    p.header.height = 1;
+    p.header.depth = 2;
+    p.header.masking = 0;
+    std::vector<u8> file;
+    CHECK(image::ilbm::write(
+        p, [&](u32, u32) -> const u8* { return rows.data(); },
+        [&](const u8* bytes_at, u32 count) {
+            file.insert(file.end(), bytes_at, bytes_at + count);
+            return true;
+        }));
+    return file;
+}
+
+// An ILBM whose BODY holds a byte where a row of twenty-four planes is due.
+std::vector<u8> cut_ilbm() {
+    std::vector<u8> bmhd;
+    const auto put16 = [&](u32 value) {
+        bmhd.push_back(static_cast<u8>(value >> 8));
+        bmhd.push_back(static_cast<u8>(value));
+    };
+    put16(8);
+    put16(2);
+    put16(0);
+    put16(0);
+    bmhd.push_back(24);
+    bmhd.push_back(0);
+    bmhd.push_back(0);
+    bmhd.push_back(0);
+    put16(0);
+    bmhd.push_back(10);
+    bmhd.push_back(11);
+    put16(320);
+    put16(200);
+    std::vector<u8> chunks;
+    ilbm_chunk(chunks, "BMHD", bmhd);
+    ilbm_chunk(chunks, "BODY", {0});
+    std::vector<u8> file = {'F', 'O', 'R', 'M'};
+    be32(file, static_cast<u32>(chunks.size()) + 4);
+    file.insert(file.end(), {'I', 'L', 'B', 'M'});
+    file.insert(file.end(), chunks.begin(), chunks.end());
+    return file;
+}
+
+// An uncompressed ILBM of twenty-four planes made by hand, not by the
+// writer, from RGBA pixels: with mask a mask row per picture row, with
+// extras an ANNO, CMAP and CAMG chunk before BODY and an ANNO after it.
+std::vector<u8> plain_true_colour_ilbm(u32 width, u32 height, const std::vector<u8>& rgba,
+                                       bool mask, bool extras) {
+    const u32 bytes = image::ilbm::row_bytes(width);
+    const u32 planes = 24 + (mask ? 1u : 0u);
+    std::vector<u8> body;
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 plane = 0; plane < planes; ++plane) {
+            std::vector<u8> row(bytes, 0);
+            for (u32 x = 0; x < width; ++x) {
+                const u32 at = (y * width + x) * 4;
+                const bool set = plane == 24 ? rgba[at + 3] >= 128
+                                             : ((rgba[at + plane / 8] >> (plane % 8)) & 1u) != 0;
+                if (set) {
+                    row[x / 8] = static_cast<u8>(row[x / 8] | (0x80u >> (x & 7)));
+                }
+            }
+            body.insert(body.end(), row.begin(), row.end());
+        }
+    }
+    std::vector<u8> bmhd;
+    const auto put16 = [&](u32 value) {
+        bmhd.push_back(static_cast<u8>(value >> 8));
+        bmhd.push_back(static_cast<u8>(value));
+    };
+    put16(width);
+    put16(height);
+    put16(0);
+    put16(0);
+    bmhd.push_back(24);
+    bmhd.push_back(mask ? 1 : 0);
+    bmhd.push_back(0);  // no compression
+    bmhd.push_back(0);
+    put16(0);
+    bmhd.push_back(1);
+    bmhd.push_back(1);
+    put16(width);
+    put16(height);
+    std::vector<u8> chunks;
+    ilbm_chunk(chunks, "BMHD", bmhd);
+    if (extras) {
+        ilbm_chunk(chunks, "ANNO", {'t', 'r', 'u', 'e'});
+        ilbm_chunk(chunks, "CMAP", std::vector<u8>(48, 0x77));
+        ilbm_chunk(chunks, "CAMG", {0x00, 0x00, 0x80, 0x04});
+    }
+    ilbm_chunk(chunks, "BODY", body);
+    if (extras) {
+        ilbm_chunk(chunks, "ANNO", {'e', 'n', 'd'});
+    }
+    std::vector<u8> file = {'F', 'O', 'R', 'M'};
+    be32(file, static_cast<u32>(chunks.size()) + 4);
+    file.insert(file.end(), {'I', 'L', 'B', 'M'});
+    file.insert(file.end(), chunks.begin(), chunks.end());
+    return file;
+}
+
+// The wide pictures: more than two bytes to a row, so that a row's bytes
+// are taken in their order.
+constexpr u32 kWideWidth = 37;
+constexpr u32 kWideHeight = 5;
+// The rows a cut wide picture keeps whole, and the bytes it has of the
+// next one.
+constexpr u32 kCutRows = 2;
+constexpr u32 kCutPart = 13;
+
+// A plain wide picture cut kCutPart bytes into its third row, its BODY's
+// length still saying the whole; with no_row, cut inside its first row.
+std::vector<u8> cut_wide_ilbm(bool no_row) {
+    std::vector<u8> file =
+        plain_true_colour_ilbm(kWideWidth, kWideHeight, pattern_rgba(kWideWidth, kWideHeight,
+                                                                     false),
+                               false, false);
+    const u32 row = 24 * image::ilbm::row_bytes(kWideWidth);
+    const u32 kept = no_row ? row - 1 : kCutRows * row + kCutPart;
+    file.resize(file.size() - kWideHeight * row + kept);
+    return file;
+}
+
+// Rows of one colour each, so that ByteRun1 packs a large picture small:
+// red from y, green from three times y, blue from a quarter of it, and
+// with clear every fifth row clear.
+std::vector<u8> rows_rgba(u32 width, u32 height, bool clear) {
+    std::vector<u8> out(static_cast<usize>(width) * height * 4);
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            u8* at = out.data() + (static_cast<usize>(y) * width + x) * 4;
+            at[0] = static_cast<u8>(y);
+            at[1] = static_cast<u8>(y * 3);
+            at[2] = static_cast<u8>(y >> 2);
+            at[3] = clear && y % 5 == 0 ? 0 : 255;
+        }
+    }
+    return out;
+}
+
 // The generated pictures large enough for a load to yield while it reads
 // the file, scans the pixels for alpha and writes them into the object.
 constexpr u32 kBigWidth = 1024;
@@ -292,6 +519,24 @@ std::vector<AdfFile> test_files() {
          bytes(image_fixtures::rgba8_png_file, sizeof image_fixtures::rgba8_png_file)},
         {"Jpeg/B444.jpg",
          bytes(image_fixtures::b444_jpg_file, sizeof image_fixtures::b444_jpg_file)},
+        {"Ilbm/Masked.ilbm", true_colour_ilbm(5, 3, pattern_rgba(5, 3, true), true)},
+        {"Ilbm/Opaque.ilbm", true_colour_ilbm(4, 2, pattern_rgba(4, 2, false), false)},
+        {"Ilbm/Indexed.ilbm", indexed_ilbm()},
+        {"Ilbm/Cut.ilbm", cut_ilbm()},
+        {"Ilbm/WidePlain.ilbm",
+         plain_true_colour_ilbm(kWideWidth, kWideHeight,
+                                pattern_rgba(kWideWidth, kWideHeight, false), false, false)},
+        {"Ilbm/WideChunks.ilbm",
+         plain_true_colour_ilbm(kWideWidth, kWideHeight,
+                                pattern_rgba(kWideWidth, kWideHeight, true), true, true)},
+        {"Ilbm/WidePacked.ilbm",
+         true_colour_ilbm(kWideWidth, kWideHeight, pattern_rgba(kWideWidth, kWideHeight, true),
+                          true)},
+        {"Ilbm/CutWide.ilbm", cut_wide_ilbm(false)},
+        {"Ilbm/CutFirstRow.ilbm", cut_wide_ilbm(true)},
+        {"Ilbm/BigMasked.ilbm",
+         true_colour_ilbm(kBigWidth, kBigHeight, rows_rgba(kBigWidth, kBigHeight, true), true)},
+        {"Ilbm/Not.ilbm", rgb8},
         {"Bad/Signature.png", std::vector<u8>(rgb8.begin(), rgb8.begin() + 8)},
         {"Bad/Partial.png", std::vector<u8>(rgb8.begin(), rgb8.begin() + 141)},
         {"Bad/Empty.png", {}},
@@ -300,7 +545,7 @@ std::vector<AdfFile> test_files() {
 }
 
 // A machine, exec, dos over an OFS volume, intuition, a datatypesclass in
-// C++ and picture.datatype under the two image classes.
+// C++ and picture.datatype under the three image classes.
 class Rig : public GfxRig {
 public:
     // The image classes are the rig's own, or shared, kept from one rig to
@@ -324,9 +569,11 @@ public:
         CHECK(images_.init(machine, exec, intuition, dos_));
         png = exec.open_library("datatypes/png.datatype", 0);
         jpeg = exec.open_library("datatypes/jpeg.datatype", 0);
+        ilbm24 = exec.open_library("datatypes/ilbm24.datatype", 0);
         if (with_picture) {
             CHECK(png != 0);
             CHECK(jpeg != 0);
+            CHECK(ilbm24 != 0);
         }
     }
 
@@ -350,10 +597,10 @@ public:
                          static_cast<u32>(values.size()));
     }
 
-    u32 open(const char* path) {
+    u32 open(const char* path, u32 mode = MODE_OLDFILE) {
         str(kPath, path);
         machine.cpu.d[1] = kPath;
-        machine.cpu.d[2] = MODE_OLDFILE;
+        machine.cpu.d[2] = mode;
         CHECK_EQ(call_at(dos_.dos_base(), dos_lvo::Open), ExitReason::Halt);
         machine.cpu.exit = ExitReason::None;
         return machine.cpu.d[0];
@@ -365,14 +612,70 @@ public:
         machine.cpu.exit = ExitReason::None;
     }
 
-    // The class a library of the two made when it was opened.
+    // The class a library of the three made when it was opened.
     u32 class_of_library(u32 base) {
-        return bo().find_class_named(base == png ? "png.datatype" : "jpeg.datatype");
+        if (base == jpeg) {
+            return bo().find_class_named("jpeg.datatype");
+        }
+        return bo().find_class_named(base == ilbm24 ? "ilbm24.datatype" : "png.datatype");
+    }
+
+    u32 set(u32 object, std::initializer_list<std::pair<u32, u32>> items) {
+        std::vector<std::pair<u32, u32>> all(items);
+        all.emplace_back(0, 0);
+        u32 at = kTags;
+        for (const auto& [tag, value] : all) {
+            put32(at, tag);
+            put32(at + 4, value);
+            at += 8;
+        }
+        return bo().set_attrs(object, kTags, 0);
+    }
+
+    // A true colour picture of picture.datatype whose source is the RGBA
+    // pixels, saved to path as picture.datatype's DTM_WRITE writes it.
+    u32 save_picture(const char* path, u32 width, u32 height, const std::vector<u8>& rgba) {
+        const u32 cl = bo().find_class_named("picture.datatype");
+        CHECK(cl != 0);
+        const u32 tags = this->tags(kTags, {{GA_Left, 0}, {GA_Top, 0}, {GA_Width, width},
+                                            {GA_Height, height}, {GA_ID, 7}, {0, 0}});
+        const u32 object = bo().new_object(cl, 0, tags);
+        CHECK(object != 0);
+        const u32 bmh = get(object, PDTA_BitMapHeader);
+        CHECK(bmh != 0);
+        put16(bmh, width);
+        put16(bmh + 2, height);
+        put16(bmh + 4, 0);
+        put16(bmh + 6, 0);
+        put8(bmh + 8, 24);
+        put8(bmh + 9, mskHasAlpha);
+        put8(bmh + 10, 1);
+        put8(bmh + 14, 10);
+        put8(bmh + 15, 11);
+        put16(bmh + 16, width);
+        put16(bmh + 18, height);
+        str(kName, "saved");
+        set(object, {{DTA_ObjName, kName}, {PDTA_SourceMode, PMODE_V43}});
+        for (u32 i = 0; i < rgba.size(); ++i) {
+            put8(kPixels + i, rgba[i]);
+        }
+        CHECK_EQ(send(object, {PDTM_WRITEPIXELARRAY, kPixels, PBPAFMT_RGBA, width * 4, 0, 0,
+                               width, height}),
+                 1u);
+        const u32 fh = open(path, MODE_NEWFILE);
+        CHECK(fh != 0);
+        CHECK_EQ(send(object, {DTM_WRITE, 0, fh, 0, 0}), 1u);
+        close(fh);
+        return object;
     }
 
     u32 load(u32 library, u32 handle, const char* name, u32 source = DTST_FILE) {
         const u32 at = str(kName, name);
         stand_in_.handle = handle;
+        if (library == ilbm24 && handle != 0) {
+            put32(kIffHandle, handle);
+            stand_in_.handle = kIffHandle;
+        }
         const u32 tags = this->tags(kTags, {{DTA_SourceType, source},
                                             {DTA_Handle, kLock},
                                             {DTA_Name, at},
@@ -438,6 +741,7 @@ public:
     ImageDataType& images_;
     u32 png = 0;
     u32 jpeg = 0;
+    u32 ilbm24 = 0;
 };
 
 void warm(Rig& t) {
@@ -484,16 +788,29 @@ void check_pixels(Rig& t, u32 object, u32 width, u32 height, const unsigned char
     }
 }
 
-void opens_both_libraries_over_picture_datatype() {
+// pattern_rgba as a mask plane keeps it: alpha below half clear, the rest
+// opaque.
+std::vector<u8> masked_pattern(u32 width, u32 height, bool clear) {
+    std::vector<u8> out = pattern_rgba(width, height, clear);
+    for (u32 i = 0; i < width * height; ++i) {
+        out[i * 4 + 3] = out[i * 4 + 3] >= 128 ? 255 : 0;
+    }
+    return out;
+}
+
+void opens_all_libraries_over_picture_datatype() {
     Rig t;
     CHECK(t.png != 0);
     CHECK(t.jpeg != 0);
+    CHECK(t.ilbm24 != 0);
     CHECK_EQ(t.get16(t.png + LIB_VERSION), kHombreLibVersion);
+    CHECK_EQ(t.get16(t.ilbm24 + LIB_VERSION), kHombreLibVersion);
     CHECK(t.read_str(t.get32(t.png + LN_NAME)) == "png.datatype");
     CHECK(t.read_str(t.get32(t.jpeg + LN_NAME)) == "jpeg.datatype");
+    CHECK(t.read_str(t.get32(t.ilbm24 + LN_NAME)) == "ilbm24.datatype");
     const u32 picture = t.bo().find_class_named("picture.datatype");
     CHECK(picture != 0);
-    for (const u32 base : {t.png, t.jpeg}) {
+    for (const u32 base : {t.png, t.jpeg, t.ilbm24}) {
         CHECK_EQ(t.call_at(base, 30), ExitReason::Halt);
         const u32 cl = t.machine.cpu.d[0];
         CHECK(cl != 0);
@@ -556,6 +873,146 @@ void jpeg_loads() {
     t.bo().dispose_object(object);
     t.close(fh);
     CHECK_EQ(t.exec.free_bytes(), before);
+}
+
+void ilbm24_loads_a_true_colour_picture() {
+    Rig t;
+    warm(t);
+    for (const bool masked : {true, false}) {
+        const u32 width = masked ? 5u : 4u;
+        const u32 height = masked ? 3u : 2u;
+        const u32 before = t.exec.free_bytes();
+        const u32 fh = t.open(masked ? "Ilbm/Masked.ilbm" : "Ilbm/Opaque.ilbm");
+        CHECK(fh != 0);
+        const u32 object = t.load(t.ilbm24, fh, "picture.ilbm");
+        CHECK(object != 0);
+        check_header(t, object, width, height, masked ? mskHasAlpha : 0);
+        CHECK_EQ(t.get(object, PDTA_SourceMode), PMODE_V43);
+        std::vector<u8> expected = pattern_rgba(width, height, masked);
+        for (u32 i = 0; i < width * height; ++i) {
+            expected[i * 4 + 3] = expected[i * 4 + 3] >= 128 ? 255 : 0;
+        }
+        check_pixels(t, object, width, height, expected.data(), 0);
+        CHECK(gfx_test::logged(masked ? "ilbm24.datatype: 5x3 loaded"
+                                      : "ilbm24.datatype: 4x2 loaded"));
+        t.bo().dispose_object(object);
+        t.close(fh);
+        CHECK_EQ(t.exec.free_bytes(), before);
+    }
+}
+
+// Pictures wider than two bytes to a row: plain, plain with other chunks
+// around BODY and a mask whose rows differ, and packed by the writer.
+void ilbm24_loads_wide_pictures() {
+    Rig t;
+    warm(t);
+    for (const char* path : {"Ilbm/WidePlain.ilbm", "Ilbm/WideChunks.ilbm",
+                             "Ilbm/WidePacked.ilbm"}) {
+        const bool masked = path[10] != 'l';
+        const u32 before = t.exec.free_bytes();
+        const u32 fh = t.open(path);
+        CHECK(fh != 0);
+        const u32 object = t.load(t.ilbm24, fh, "wide.ilbm");
+        CHECK(object != 0);
+        check_header(t, object, kWideWidth, kWideHeight, masked ? mskHasAlpha : 0);
+        check_pixels(t, object, kWideWidth, kWideHeight,
+                     masked_pattern(kWideWidth, kWideHeight, masked).data(), 0);
+        CHECK(gfx_test::logged("ilbm24.datatype: 37x5 loaded"));
+        t.bo().dispose_object(object);
+        t.close(fh);
+        CHECK_EQ(t.exec.free_bytes(), before);
+    }
+}
+
+// A file that ends inside BODY shows the rows it has whole and the rest
+// clear, as a partial PNG does; one without a whole row is refused.
+void a_cut_ilbm24_shows_the_rows_it_has() {
+    Rig t;
+    warm(t);
+    const u32 before = t.exec.free_bytes();
+    const u32 fh = t.open("Ilbm/CutWide.ilbm");
+    CHECK(fh != 0);
+    const u32 object = t.load(t.ilbm24, fh, "cut.ilbm");
+    CHECK(object != 0);
+    check_header(t, object, kWideWidth, kWideHeight, mskHasAlpha);
+    std::vector<u8> expected = pattern_rgba(kWideWidth, kWideHeight, false);
+    for (u32 i = kCutRows * kWideWidth * 4; i < expected.size(); ++i) {
+        expected[i] = 0;
+    }
+    check_pixels(t, object, kWideWidth, kWideHeight, expected.data(), 0);
+    CHECK(gfx_test::logged("ilbm24.datatype: 37x5 loaded"));
+    t.bo().dispose_object(object);
+    t.close(fh);
+    CHECK_EQ(t.exec.free_bytes(), before);
+
+    const u32 first = t.open("Ilbm/CutFirstRow.ilbm");
+    CHECK(first != 0);
+    CHECK_EQ(t.load(t.ilbm24, first, "cut.ilbm"), 0u);
+    CHECK_EQ(t.dos_.last_error(), DTERROR_NOT_ENOUGH_DATA);
+    t.close(first);
+    CHECK_EQ(t.exec.free_bytes(), before);
+}
+
+void ilbm24_refuses_other_files() {
+    Rig t;
+    warm(t);
+    const auto refused = [&](const char* path, u32 error) {
+        const u32 before = t.exec.free_bytes();
+        const u32 fh = t.open(path);
+        CHECK(fh != 0);
+        const u32 object = t.load(t.ilbm24, fh, "wrong");
+        CHECK_EQ(object, 0u);
+        CHECK_EQ(t.dos_.last_error(), error);
+        t.close(fh);
+        CHECK_EQ(t.exec.free_bytes(), before);
+    };
+    refused("Ilbm/Indexed.ilbm", ERROR_OBJECT_WRONG_TYPE);
+    refused("Ilbm/Cut.ilbm", DTERROR_NOT_ENOUGH_DATA);
+    refused("Ilbm/Not.ilbm", ERROR_OBJECT_WRONG_TYPE);
+    refused("Bad/Empty.png", DTERROR_INVALID_DATA);
+    CHECK(gfx_test::logged("ilbm24.datatype: could not load, error 212"));
+    CHECK(gfx_test::logged("ilbm24.datatype: could not load, error 2007"));
+    CHECK(gfx_test::logged("ilbm24.datatype: could not load, error 2008"));
+}
+
+// The saved file is exactly what picture.datatype writes for an ARGB
+// source, and the twenty-four plane class reads it back with the same
+// pixels, a clear mask bit as alpha 0.
+void a_saved_true_colour_picture_loads_back() {
+    Rig t;
+    warm(t);
+    constexpr u32 kW = 6;
+    constexpr u32 kH = 3;
+    const std::vector<u8> rgba = pattern_rgba(kW, kH, true);
+    const u32 picture = t.save_picture("RAM:saved.ilbm", kW, kH, rgba);
+    CHECK(gfx_test::logged("picture.datatype: wrote 6x3x24"));
+    t.bo().dispose_object(picture);
+    const u32 fh = t.open("RAM:saved.ilbm");
+    CHECK(fh != 0);
+    const u32 object = t.load(t.ilbm24, fh, "saved.ilbm");
+    CHECK(object != 0);
+    check_header(t, object, kW, kH, mskHasAlpha);
+    std::vector<u8> expected = rgba;
+    for (u32 i = 0; i < kW * kH; ++i) {
+        expected[i * 4 + 3] = expected[i * 4 + 3] >= 128 ? 255 : 0;
+    }
+    check_pixels(t, object, kW, kH, expected.data(), 0);
+    CHECK(gfx_test::logged("ilbm24.datatype: 6x3 loaded"));
+    t.bo().dispose_object(object);
+    t.close(fh);
+
+    // An opaque picture saves without a mask plane.
+    const std::vector<u8> opaque = pattern_rgba(4, 2, false);
+    const u32 plain = t.save_picture("RAM:opaque.ilbm", 4, 2, opaque);
+    t.bo().dispose_object(plain);
+    const u32 plain_fh = t.open("RAM:opaque.ilbm");
+    CHECK(plain_fh != 0);
+    const u32 plain_object = t.load(t.ilbm24, plain_fh, "opaque.ilbm");
+    CHECK(plain_object != 0);
+    check_header(t, plain_object, 4, 2, 0);
+    check_pixels(t, plain_object, 4, 2, opaque.data(), 0);
+    t.bo().dispose_object(plain_object);
+    t.close(plain_fh);
 }
 
 void a_partial_png_is_shown() {
@@ -769,10 +1226,10 @@ private:
 // Every amount of memory from none to what a whole load takes: a load that
 // cannot finish gives all of it back and says so in IoErr, unless not even
 // the caller's message to the class could be made.
-void a_load_short_of_memory_gives_all_of_it_back() {
+void a_load_short_of_memory_gives_all_of_it_back(bool ilbm) {
     Rig t;
     warm(t);
-    const u32 fh = t.open("Png/Rgb8.png");
+    const u32 fh = t.open(ilbm ? "Ilbm/WidePacked.ilbm" : "Png/Rgb8.png");
     const u32 caller = t.block_cost(12);
     const u32 before = t.exec.free_bytes();
     u32 failures = 0;
@@ -780,7 +1237,7 @@ void a_load_short_of_memory_gives_all_of_it_back() {
     for (u32 budget = 0; object == 0 && budget < 256u * 1024u; budget += 8) {
         Starve starve(t, budget);
         t.dos_.set_io_err(0x1234);
-        object = t.load(t.png, fh, "rgb8.png");
+        object = ilbm ? t.load(t.ilbm24, fh, "wide.ilbm") : t.load(t.png, fh, "rgb8.png");
         if (object == 0) {
             ++failures;
             CHECK_EQ(t.exec.free_bytes(), budget);
@@ -789,8 +1246,14 @@ void a_load_short_of_memory_gives_all_of_it_back() {
     }
     CHECK(object != 0);
     CHECK(failures > 16);
-    check_header(t, object, 23, 17, 0);
-    check_pixels(t, object, 23, 17, image_fixtures::rgb8_png_rgba, 0);
+    if (ilbm) {
+        check_header(t, object, kWideWidth, kWideHeight, mskHasAlpha);
+        check_pixels(t, object, kWideWidth, kWideHeight,
+                     masked_pattern(kWideWidth, kWideHeight, true).data(), 0);
+    } else {
+        check_header(t, object, 23, 17, 0);
+        check_pixels(t, object, 23, 17, image_fixtures::rgb8_png_rgba, 0);
+    }
     t.bo().dispose_object(object);
     CHECK_EQ(t.exec.free_bytes(), before);
     t.close(fh);
@@ -863,12 +1326,14 @@ TaskHost host_task(Host& h) {
                     nullptr,     nullptr,     nullptr,      &h};
 }
 
-void a_run_that_ends_during_a_yield_stops_the_load() {
+void a_run_that_ends_during_a_yield_stops_the_load(bool ilbm) {
     Rig t;
     warm(t);
     const u32 boot = t.exec.this_task();
     const u32 cost = t.object_cost();
-    const u32 fh = t.open("Png/Rgb8.png");
+    // A small ILBM is read without a yield: the large one yields as its
+    // rows are read.
+    const u32 fh = t.open(ilbm ? "Ilbm/BigMasked.ilbm" : "Png/Rgb8.png");
     Host h;
     h.exec = &t.exec;
     h.machine = &t.machine;
@@ -879,7 +1344,8 @@ void a_run_that_ends_during_a_yield_stops_the_load() {
     CHECK_EQ(t.exec.spawn_native(yielder, task_body, nullptr, 0, false), yielder);
     const u32 held = t.exec.free_bytes();
     t.dos_.set_last_error(0x1234);
-    const u32 object = t.load(t.png, fh, "rgb8.png");
+    const u32 object =
+        ilbm ? t.load(t.ilbm24, fh, "big.ilbm") : t.load(t.png, fh, "rgb8.png");
     CHECK_EQ(object, 0u);
     CHECK(h.switches != 0);
     CHECK_EQ(t.machine.cpu.exit, ExitReason::BusError);
@@ -893,31 +1359,36 @@ void a_run_that_ends_during_a_yield_stops_the_load() {
     t.close(fh);
 }
 
+// A load in a task of its own, by png.datatype or, with ilbm,
+// ilbm24.datatype.
 struct LoadJob {
     Rig* rig = nullptr;
     u32 handle = 0;
     u32 object = 0;
     const char* name = "rgb8.png";
+    bool ilbm = false;
     bool done = false;
 };
 
 void loader_body(void* arg) {
     LoadJob& job = *static_cast<LoadJob*>(arg);
-    job.object = job.rig->load(job.rig->png, job.handle, job.name);
+    job.object =
+        job.rig->load(job.ilbm ? job.rig->ilbm24 : job.rig->png, job.handle, job.name);
     job.done = true;
 }
 
-void a_task_removed_during_a_yield_gives_its_buffers_back() {
+void a_task_removed_during_a_yield_gives_its_buffers_back(bool ilbm) {
     Rig t;
     warm(t);
     const u32 boot = t.exec.this_task();
     const u32 cost = t.object_cost();
     const u32 caller = t.block_cost(12);
-    const u32 fh = t.open("Png/Rgb8.png");
+    const u32 fh = t.open(ilbm ? "Ilbm/BigMasked.ilbm" : "Png/Rgb8.png");
     LoadJob job;
     job.rig = &t;
     job.handle = fh;
     job.object = 0xDEADBEEF;
+    job.ilbm = ilbm;
     const u32 loader = t.make_task(kLoaderTask, kLoaderStack);
     CHECK_EQ(t.exec.spawn_native(loader, loader_body, &job, 0, false), loader);
     const u32 held = t.exec.free_bytes();
@@ -1037,6 +1508,124 @@ void a_task_removed_at_any_yield_gives_its_buffers_back() {
     CHECK(opaque.write != 0);
 }
 
+// The large masked ILBM loaded in a task that is removed at its first
+// yield, then at its second, and so on until a load ends first. What is
+// left at each removal is the object and the caller's message, and the
+// superclass's pixel buffer once the write has begun: the hook gave the
+// file, the rows and the pixels back while the rows were read.
+void an_ilbm24_task_removed_at_any_yield_gives_its_buffers_back() {
+    const u32 pixel_bytes = kBigWidth * kBigHeight * 4;
+    u32 reading = 0;
+    u32 writing = 0;
+    for (u32 at = 1;; ++at) {
+        CHECK(at < 200);
+        if (at >= 200) {
+            break;
+        }
+        Rig t;
+        warm(t);
+        const u32 boot = t.exec.this_task();
+        const u32 cost = t.object_cost();
+        const u32 caller = t.block_cost(12);
+        const u32 fh = t.open("Ilbm/BigMasked.ilbm");
+        LoadJob job;
+        job.rig = &t;
+        job.handle = fh;
+        job.object = 0xDEADBEEF;
+        job.name = "big.ilbm";
+        job.ilbm = true;
+        const u32 loader = t.make_task(kLoaderTask, kLoaderStack);
+        CHECK_EQ(t.exec.spawn_native(loader, loader_body, &job, 0, false), loader);
+        const u32 held = t.exec.free_bytes();
+        Host h;
+        h.exec = &t.exec;
+        h.machine = &t.machine;
+        h.target = loader;
+        h.remove = true;
+        h.act_at = at;
+        h.done = &job.done;
+        t.exec.set_task_host(host_task(h));
+        t.exec.task_main(1);
+        t.exec.set_task_host(TaskHost{});
+        t.exec.set_this_task(boot);
+        if (!h.removed) {
+            CHECK(at > 1);
+            CHECK(job.object != 0);
+            check_header(t, job.object, kBigWidth, kBigHeight, mskHasAlpha);
+            t.bo().dispose_object(job.object);
+            t.close(fh);
+            CHECK_EQ(t.exec.free_bytes(), held);
+            break;
+        }
+        CHECK_EQ(job.object, 0u);
+        const u32 left = held - cost - caller;
+        if (h.free_after_remove == left - pixel_bytes) {
+            ++writing;
+        } else {
+            CHECK_EQ(h.free_after_remove, left);
+            // The file, the rows and the pixels were given back.
+            CHECK(h.free_after_remove - h.free_before_remove > pixel_bytes);
+            ++reading;
+        }
+        CHECK_EQ(t.exec.free_bytes(), h.free_after_remove + caller);
+        t.close(fh);
+    }
+    // The rows are read 256 Ki pixels at a time.
+    CHECK_EQ(reading, kBigWidth * kBigHeight / 262144 - 1);
+    CHECK(writing != 0);
+}
+
+// The large masked ILBM loaded while the run ends at its first yield, then
+// at its second, and so on: each load stops, leaving the object the
+// superclass made and, once the write has begun, its pixel buffer, and
+// says nothing in IoErr.
+void an_ilbm24_load_stops_when_the_run_ends_at_any_yield() {
+    const u32 pixel_bytes = kBigWidth * kBigHeight * 4;
+    u32 stops = 0;
+    for (u32 at = 1;; ++at) {
+        CHECK(at < 200);
+        if (at >= 200) {
+            break;
+        }
+        Rig t;
+        warm(t);
+        const u32 boot = t.exec.this_task();
+        const u32 cost = t.object_cost();
+        const u32 fh = t.open("Ilbm/BigMasked.ilbm");
+        Host h;
+        h.exec = &t.exec;
+        h.machine = &t.machine;
+        h.running = 0;
+        h.end_run = true;
+        h.act_at = at;
+        t.exec.set_task_host(host_task(h));
+        const u32 yielder = t.make_task(kYielderTask, kYielderStack);
+        CHECK_EQ(t.exec.spawn_native(yielder, task_body, nullptr, 0, false), yielder);
+        const u32 held = t.exec.free_bytes();
+        t.dos_.set_last_error(0x1234);
+        const u32 object = t.load(t.ilbm24, fh, "big.ilbm");
+        const bool ended = t.machine.cpu.exit != ExitReason::None;
+        t.machine.cpu.exit = ExitReason::None;
+        t.exec.set_task_host(TaskHost{});
+        t.exec.set_this_task(boot);
+        if (!ended) {
+            CHECK(at > 1);
+            CHECK(object != 0);
+            check_header(t, object, kBigWidth, kBigHeight, mskHasAlpha);
+            t.bo().dispose_object(object);
+            t.close(fh);
+            break;
+        }
+        ++stops;
+        CHECK_EQ(object, 0u);
+        const u32 free_now = t.exec.free_bytes();
+        CHECK(free_now == held - cost || free_now == held - cost - pixel_bytes);
+        CHECK_EQ(t.dos_.last_error(), 0x1234u);
+        t.close(fh);
+    }
+    CHECK(stops > kBigWidth * kBigHeight / 262144 - 1);
+}
+
 struct SecondLoad {
     Rig* rig = nullptr;
     u32 handle = 0;
@@ -1114,8 +1703,8 @@ void init_starts_the_classes_afresh() {
     Rig t(true, &shared);
     const u32 picture = t.exec.open_library("datatypes/picture.datatype", 0);
     CHECK(picture != 0);
-    // The two classes' opens and this one.
-    CHECK_EQ(t.get16(picture + LIB_OPENCNT), 3u);
+    // The three classes' opens and this one.
+    CHECK_EQ(t.get16(picture + LIB_OPENCNT), 4u);
     t.exec.close_library(picture);
     warm(t);
 }
@@ -1124,17 +1713,24 @@ void without_picture_datatype_the_class_does_not_open() {
     Rig t(false);
     CHECK_EQ(t.png, 0u);
     CHECK_EQ(t.jpeg, 0u);
+    CHECK_EQ(t.ilbm24, 0u);
     CHECK(gfx_test::logged("png.datatype: no picture.datatype"));
     CHECK(gfx_test::logged("jpeg.datatype: no picture.datatype"));
+    CHECK(gfx_test::logged("ilbm24.datatype: no picture.datatype"));
 }
 
 }
 
 int main() {
-    opens_both_libraries_over_picture_datatype();
+    opens_all_libraries_over_picture_datatype();
     png_without_alpha_loads();
     png_with_alpha_loads();
     jpeg_loads();
+    ilbm24_loads_a_true_colour_picture();
+    ilbm24_loads_wide_pictures();
+    a_cut_ilbm24_shows_the_rows_it_has();
+    ilbm24_refuses_other_files();
+    a_saved_true_colour_picture_loads_back();
     a_partial_png_is_shown();
     a_ram_object_is_returned_as_it_is();
     the_wrong_format_is_refused();
@@ -1145,10 +1741,15 @@ int main() {
     an_empty_file_is_refused();
     a_file_without_a_handle_is_refused();
     a_load_without_memory_is_refused();
-    a_load_short_of_memory_gives_all_of_it_back();
-    a_run_that_ends_during_a_yield_stops_the_load();
-    a_task_removed_during_a_yield_gives_its_buffers_back();
+    a_load_short_of_memory_gives_all_of_it_back(false);
+    a_load_short_of_memory_gives_all_of_it_back(true);
+    a_run_that_ends_during_a_yield_stops_the_load(false);
+    a_run_that_ends_during_a_yield_stops_the_load(true);
+    a_task_removed_during_a_yield_gives_its_buffers_back(false);
+    a_task_removed_during_a_yield_gives_its_buffers_back(true);
     a_task_removed_at_any_yield_gives_its_buffers_back();
+    an_ilbm24_task_removed_at_any_yield_gives_its_buffers_back();
+    an_ilbm24_load_stops_when_the_run_ends_at_any_yield();
     two_loads_in_flight_keep_apart();
     init_starts_the_classes_afresh();
     without_picture_datatype_the_class_does_not_open();

@@ -280,8 +280,8 @@ void open_amiga_screen(const BootInfo& info) {
     if (!picture_datatype.init(machine, exec, graphics, intuition)) {
         fail("picture.datatype failed");
     }
-    // png.datatype and jpeg.datatype, the picture subclasses of the disk's
-    // MultiView.
+    // png.datatype, jpeg.datatype and ilbm24.datatype, the picture
+    // subclasses of the disk's MultiView.
     if (!image_datatype.init(machine, exec, intuition, dos)) {
         fail("image datatypes failed");
     }

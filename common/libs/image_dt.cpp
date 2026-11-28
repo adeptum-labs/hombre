@@ -23,6 +23,7 @@
 
 #include "image_dt.hpp"
 
+#include "../image/ilbm.hpp"
 #include "boopsi.hpp"
 #include "dos.hpp"
 #include "intuition.hpp"
@@ -42,9 +43,11 @@ namespace {
 
 constexpr char kPngLeaf[] = "png.datatype";
 constexpr char kJpegLeaf[] = "jpeg.datatype";
+constexpr char kIlbmLeaf[] = "ilbm24.datatype";
 constexpr char kDir[] = "datatypes/";
 constexpr char kPngId[] = "png.datatype 60.0 (Hombre)\r\n";
 constexpr char kJpegId[] = "jpeg.datatype 60.0 (Hombre)\r\n";
+constexpr char kIlbmId[] = "ilbm24.datatype 60.0 (Hombre)\r\n";
 
 // Attributes (datatypes/datatypesclass.h, datatypes/pictureclass.h).
 constexpr u32 DTA_Dummy = 0x80001000;
@@ -337,7 +340,12 @@ struct ImageDataType::Ops {
         // datatypesclass answers the handle it opened, where the tags hold
         // the lock the file was identified through.
         const u32 source = get(DTA_SourceType);
-        const u32 handle = get(DTA_Handle);
+        u32 handle = get(DTA_Handle);
+        // An IFF type's handle is an IFFHandle, whose stream, its first
+        // long, is the file datatypesclass opened.
+        if (l.content == Content::Ilbm24 && source == DTST_FILE && handle != 0) {
+            handle = b.r32(handle);
+        }
         if (!still_running()) {
             return fail(ERROR_NO_FREE_STORE);
         }
@@ -442,16 +450,99 @@ struct ImageDataType::Ops {
                 }
             }
         }
-        image::Allocator host{&host_ctx, alloc_host, release_host};
-        image::Info info;
-        const image::Status probed = image::probe(data, size, host, info);
-        if (probed != image::Status::Ok) {
-            return error_of(probed);
+        u32 width = 0;
+        u32 height = 0;
+        u32 masking = 0;
+        if (l.content == Content::Ilbm24) {
+            error = decode_ilbm(width, height, masking);
+            if (error != 0) {
+                return error;
+            }
+            free_guest(load->file, load->file_bytes);
+        } else {
+            image::Allocator host{&host_ctx, alloc_host, release_host};
+            image::Info info;
+            const image::Status probed = image::probe(data, size, host, info);
+            if (probed != image::Status::Ok) {
+                return error_of(probed);
+            }
+            if (info.format != l.format) {
+                return ERROR_OBJECT_WRONG_TYPE;
+            }
+            const u64 pixel_bytes = u64{info.width} * u64{info.height} * 4u;
+            if (pixel_bytes == 0 || pixel_bytes > 0xFFFFFFFFu) {
+                return ERROR_NO_FREE_STORE;
+            }
+            load->pixels = p.exec_->alloc(static_cast<u32>(pixel_bytes), MEMF_PUBLIC);
+            if (load->pixels == 0) {
+                return ERROR_NO_FREE_STORE;
+            }
+            load->pixels_bytes = static_cast<u32>(pixel_bytes);
+            u8* pixels = b.bytes_at(load->pixels, load->pixels_bytes);
+            if (pixels == nullptr) {
+                return ERROR_NO_FREE_STORE;
+            }
+            image::Allocator work{&work_ctx, alloc_work, release_work};
+            image::Progress progress{this, keep_going};
+            const image::Status decoded =
+                image::decode(data, size, host, work, pixels, load->pixels_bytes, progress);
+            // The decode yields: the row may have gone with the task meanwhile.
+            if (!owns()) {
+                return ERROR_NO_FREE_STORE;
+            }
+            free_guest(load->file, load->file_bytes);
+            if (decoded != image::Status::Ok && decoded != image::Status::Partial) {
+                return error_of(decoded);
+            }
+            // Only a picture that may carry alpha, or one a cut left partly
+            // clear, can have a pixel that is not opaque.
+            const bool scan = info.alpha || decoded != image::Status::Ok;
+            masking = scan ? scan_masking(pixels, info.width * info.height) : 0;
+            if (masking == 0xFFFFFFFFu) {
+                return ERROR_NO_FREE_STORE;
+            }
+            width = info.width;
+            height = info.height;
         }
-        if (info.format != l.format) {
+        if (!still_running()) {
+            return ERROR_NO_FREE_STORE;
+        }
+        u32 result = fill_header(width, height, masking);
+        if (result == 0) {
+            const u32 pairs[] = {DTA_ObjName,      name,          DTA_NominalHoriz, width,
+                                 DTA_NominalVert,  height,        PDTA_SourceMode,  PMODE_V43};
+            result = set(pairs, 4);
+        }
+        if (result == 0) {
+            result = write_pixels(width, height);
+        }
+        // The mode comes once the pixels are there, so that picture.datatype
+        // holds the frame's depth to the mode's deepest.
+        if (result == 0) {
+            const u32 pairs[] = {PDTA_ModeID, mode_of(width, height)};
+            result = set(pairs, 1);
+        }
+        if (result != 0) {
+            return result;
+        }
+        log_loaded(width, height);
+        return 0;
+    }
+
+    // Reads the file's twenty-four plane ILBM into the pixel buffer, a
+    // clear mask bit as an alpha of 0, and the rows past the end of a cut
+    // BODY clear: 0, or the error a failed load leaves, among them
+    // DTERROR_NOT_ENOUGH_DATA when not even the first row is there.
+    u32 decode_ilbm(u32& width, u32& height, u32& masking) {
+        u8* data = b.bytes_at(load->file, load->file_bytes);
+        image::ilbm::Reader reader;
+        if (data == nullptr || !image::ilbm::open(data, load->file_bytes, reader) ||
+            !reader.true_colour()) {
             return ERROR_OBJECT_WRONG_TYPE;
         }
-        const u64 pixel_bytes = u64{info.width} * u64{info.height} * 4u;
+        width = reader.header.width;
+        height = reader.header.height;
+        const u64 pixel_bytes = u64{width} * u64{height} * 4u;
         if (pixel_bytes == 0 || pixel_bytes > 0xFFFFFFFFu) {
             return ERROR_NO_FREE_STORE;
         }
@@ -464,44 +555,72 @@ struct ImageDataType::Ops {
         if (pixels == nullptr) {
             return ERROR_NO_FREE_STORE;
         }
-        image::Allocator work{&work_ctx, alloc_work, release_work};
-        image::Progress progress{this, keep_going};
-        const image::Status decoded =
-            image::decode(data, size, host, work, pixels, load->pixels_bytes, progress);
-        // The decode yields: the row may have gone with the task meanwhile.
-        if (!owns()) {
+        const u32 row_bytes = reader.row_bytes();
+        const bool masked = reader.header.masking == image::ilbm::kMaskHasMask;
+        const u32 rows_bytes = row_bytes * (masked ? 2u : 1u);
+        load->work = p.exec_->alloc(rows_bytes, MEMF_PUBLIC);
+        if (load->work == 0) {
             return ERROR_NO_FREE_STORE;
         }
-        free_guest(load->file, load->file_bytes);
-        if (decoded != image::Status::Ok && decoded != image::Status::Partial) {
-            return error_of(decoded);
-        }
-        // Only a picture that may carry alpha, or one a cut left partly
-        // clear, can have a pixel that is not opaque.
-        const bool scan = info.alpha || decoded != image::Status::Ok;
-        const u32 masking = scan ? scan_masking(pixels, info.width * info.height) : 0;
-        if (masking == 0xFFFFFFFFu) {
+        load->work_bytes = rows_bytes;
+        u8* row = b.bytes_at(load->work, rows_bytes);
+        if (row == nullptr) {
             return ERROR_NO_FREE_STORE;
         }
-        u32 result = fill_header(info.width, info.height, masking);
-        if (result == 0) {
-            const u32 pairs[] = {DTA_ObjName,      name,          DTA_NominalHoriz, info.width,
-                                 DTA_NominalVert,  info.height,   PDTA_SourceMode,  PMODE_V43};
-            result = set(pairs, 4);
+        u8* mask_row = masked ? row + row_bytes : nullptr;
+        bool any_clear = false;
+        // Set once BODY ends: the row it ended in and those after it are
+        // clear, as a partial PNG's are.
+        bool cut = false;
+        u32 since_yield = 0;
+        for (u32 y = 0; y < height; ++y) {
+            u8* line = pixels + static_cast<usize>(y) * width * 4;
+            for (u32 i = 0; i < width; ++i) {
+                line[i * 4] = 0;
+                line[i * 4 + 1] = 0;
+                line[i * 4 + 2] = 0;
+                line[i * 4 + 3] = cut ? 0 : 255;
+            }
+            for (u32 plane = 0; !cut && plane < image::ilbm::kTrueColourDepth; ++plane) {
+                const bool last = plane + 1 == image::ilbm::kTrueColourDepth;
+                if (!reader.read_row(row, last ? mask_row : nullptr)) {
+                    if (y == 0) {
+                        return DTERROR_NOT_ENOUGH_DATA;
+                    }
+                    cut = true;
+                    any_clear = true;
+                    for (u32 i = 0; i < width * 4; ++i) {
+                        line[i] = 0;
+                    }
+                    break;
+                }
+                const u32 channel = plane >> 3;
+                const u32 shift = plane & 7;
+                for (u32 x = 0; x < width; ++x) {
+                    if (((row[x >> 3] >> (7 - (x & 7))) & 1u) != 0) {
+                        line[x * 4 + channel] =
+                            static_cast<u8>(line[x * 4 + channel] | (1u << shift));
+                    }
+                }
+            }
+            if (masked && !cut) {
+                for (u32 x = 0; x < width; ++x) {
+                    if (((mask_row[x >> 3] >> (7 - (x & 7))) & 1u) == 0) {
+                        line[x * 4 + 3] = 0;
+                        any_clear = true;
+                    }
+                }
+            }
+            since_yield += width;
+            if (since_yield >= kScanPixels && y + 1 < height) {
+                p.exec_->yield_in_native();
+                if (!still_running()) {
+                    return ERROR_NO_FREE_STORE;
+                }
+                since_yield = 0;
+            }
         }
-        if (result == 0) {
-            result = write_pixels(info.width, info.height);
-        }
-        // The mode comes once the pixels are there, so that picture.datatype
-        // holds the frame's depth to the mode's deepest.
-        if (result == 0) {
-            const u32 pairs[] = {PDTA_ModeID, mode_of(info.width, info.height)};
-            result = set(pairs, 1);
-        }
-        if (result != 0) {
-            return result;
-        }
-        log_loaded(info.width, info.height);
+        masking = any_clear ? mskHasAlpha : 0;
         return 0;
     }
 
@@ -577,17 +696,24 @@ bool ImageDataType::init(Machine& m, Exec& exec, Intuition& intuition, Dos& dos)
     intuition_ = &intuition;
     dos_ = &dos;
     png_.owner = this;
+    png_.content = Content::Png;
     png_.format = image::Format::Png;
     png_.leaf = kPngLeaf;
     png_.id = kPngId;
     jpeg_.owner = this;
+    jpeg_.content = Content::Jpeg;
     jpeg_.format = image::Format::Jpeg;
     jpeg_.leaf = kJpegLeaf;
     jpeg_.id = kJpegId;
+    ilbm24_.owner = this;
+    ilbm24_.content = Content::Ilbm24;
+    ilbm24_.leaf = kIlbmLeaf;
+    ilbm24_.id = kIlbmId;
     // A new system: the picture.datatype bases and the loads of the last
     // one are gone with it.
     png_.picture = 0;
     jpeg_.picture = 0;
+    ilbm24_.picture = 0;
     for (Load& load : loads_) {
         load = Load{};
     }
@@ -598,6 +724,10 @@ bool ImageDataType::init(Machine& m, Exec& exec, Intuition& intuition, Dos& dos)
     }
     if (!exec.add_library_provider(
             LibraryProvider{jpeg_.leaf, kHombreLibVersion, make_library, &jpeg_, kDir})) {
+        return false;
+    }
+    if (!exec.add_library_provider(
+            LibraryProvider{ilbm24_.leaf, kHombreLibVersion, make_library, &ilbm24_, kDir})) {
         return false;
     }
     exec.set_task_end_hook(&ImageDataType::task_ended, this);

@@ -29,9 +29,12 @@
 #include "exec.hpp"
 #include "native_class_lib.hpp"
 
-// png.datatype and jpeg.datatype, subclasses of picture.datatype that load
-// an ordinary file of their kind in their OM_NEW. exec offers them as
-// datatypes/png.datatype and datatypes/jpeg.datatype at Hombre's version.
+// png.datatype, jpeg.datatype and ilbm24.datatype, subclasses of
+// picture.datatype that load an ordinary file of their kind in their
+// OM_NEW. exec offers them as datatypes/png.datatype,
+// datatypes/jpeg.datatype and datatypes/ilbm24.datatype at Hombre's
+// version. The ILBM one takes pictures of twenty-four planes and reads
+// their mask row, if any, as an alpha of 0 where it is clear.
 //
 // The classes use only the public interface of their superclass: they fill
 // the BitMapHeader PDTA_BitMapHeader gives, set PDTA_SourceMode PMODE_V43
@@ -63,10 +66,14 @@ public:
 private:
     struct Ops;
 
-    // One library of the pair: its name, the picture.datatype base its class
-    // needs, and the class itself kept by NativeClassLibrary.
+    enum class Content { Png, Jpeg, Ilbm24 };
+
+    // One library of the three: what it loads, its name, the
+    // picture.datatype base its class needs, and the class itself kept by
+    // NativeClassLibrary.
     struct Library {
         ImageDataType* owner = nullptr;
+        Content content = Content::Png;
         image::Format format = image::Format::Unknown;
         const char* leaf = nullptr;
         const char* id = nullptr;
@@ -116,6 +123,7 @@ private:
     // as the superclass.
     Library png_{};
     Library jpeg_{};
+    Library ilbm24_{};
     Load loads_[kMaxLoads]{};
     // Tells a load's own row from one another load has taken over.
     u32 next_generation_ = 0;
