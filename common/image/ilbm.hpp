@@ -28,10 +28,12 @@
 // IFF ILBM pictures as the EA IFF 85 standard lays them out: a FORM of
 // type ILBM holding BMHD, the bitmap header, then CAMG (the display mode),
 // CMAP (the colours as R, G, B bytes), NAME and BODY, the rows of every
-// plane in turn, plain or packed with ByteRun1. The reader takes a file of
-// any contents and hands out the rows of BODY a plane at a time; the writer
-// takes the rows and makes the bytes. Pure C++: the caller hands in the
-// file and the row buffers; nothing is allocated.
+// plane in turn, plain or packed with ByteRun1, and after a true colour
+// picture's twenty-four planes an optional mask row. The reader takes a
+// file of any contents and hands out the rows of BODY a plane at a time,
+// with the mask row to callers that ask for it; the writer takes the rows
+// and makes the bytes. Pure C++: the caller hands in the file and the row
+// buffers; nothing is allocated.
 
 namespace hombre::image::ilbm {
 
@@ -40,11 +42,12 @@ constexpr u8 kCompressNone = 0;
 constexpr u8 kCompressByteRun1 = 1;
 
 // BMHD's bmh_Masking: mskHasMask puts a mask row after the planes of every
-// row, which the reader reads past. The other values add no row.
+// row, which the reader reads past unless the caller asks for it. The other
+// values add no row.
 constexpr u8 kMaskHasMask = 1;
 
 // The largest picture side the writer takes, the most indexed planes it
-// writes and the one true colour plane count the reader takes.
+// writes and the true colour plane count the writer and the reader take.
 constexpr u32 kMaxSide = 16383;
 constexpr u32 kMaxDepth = 8;
 constexpr u32 kTrueColourDepth = 24;
@@ -73,8 +76,8 @@ struct Header {
 };
 
 // What a picture file says besides its rows: colours are colour_count
-// R, G, B triplets; a CAMG chunk goes out when has_mode; a NAME chunk when
-// name_length is not 0.
+// R, G, B triplets, which a true colour picture writes none of; a CAMG
+// chunk goes out when has_mode; a NAME chunk when name_length is not 0.
 struct Picture {
     Header header;
     bool has_mode = false;
@@ -223,12 +226,13 @@ struct Reader {
 
     // Reads the next row of BODY into out, which has row_bytes() room. The
     // rows come a picture row at a time, plane by plane; the mask row that
-    // mskHasMask puts after them is read past. False when the picture is cut
-    // short.
-    bool read_row(u8* out);
+    // mskHasMask puts after them is read into mask, which has row_bytes()
+    // room too, when it is not null, and read past otherwise. False when
+    // the picture is cut short.
+    bool read_row(u8* out, u8* mask = nullptr);
 };
 
-inline bool Reader::read_row(u8* out) {
+inline bool Reader::read_row(u8* out, u8* mask) {
     if (out == nullptr || plane >= header.depth) {
         return false;
     }
@@ -253,10 +257,15 @@ inline bool Reader::read_row(u8* out) {
         return true;
     }
     if (header.compression == kCompressByteRun1) {
-        return unpack_row(body, body_bytes, at, nullptr, bytes);
+        return unpack_row(body, body_bytes, at, mask, bytes);
     }
     if (at > body_bytes || bytes > body_bytes - at) {
         return false;
+    }
+    if (mask != nullptr) {
+        for (u32 i = 0; i < bytes; ++i) {
+            mask[i] = body[at + i];
+        }
     }
     at += bytes;
     return true;
@@ -266,7 +275,8 @@ inline bool Reader::read_row(u8* out) {
 // FORM ILBM holding a BMHD with a width, a height and one to eight or
 // twenty-four planes, and a BODY; chunks it does not know are read past. A
 // chunk that reaches past the file, such as bytes of padding after the
-// last one, ends the reading, and the chunks before it stand.
+// last one, ends the reading, and the chunks before it stand; a BODY cut
+// so is read as far as the file goes.
 inline bool open(const u8* file, usize bytes, Reader& out) {
     out = Reader{};
     if (file == nullptr || bytes < 12 ||
@@ -278,11 +288,17 @@ inline bool open(const u8* file, usize bytes, Reader& out) {
     bool body_seen = false;
     for (usize at = 12; at + 8 <= bytes;) {
         const u32 length = detail::be32_at(file + at + 4);
-        if (length > bytes - at - 8) {
-            break;
-        }
         const u8* data = file + at + 8;
         const u32 chunk = detail::be32_at(file + at);
+        if (length > bytes - at - 8) {
+            // A file cut inside BODY keeps the rows that are there.
+            if (chunk == detail::id("BODY")) {
+                out.body = data;
+                out.body_bytes = static_cast<u32>(bytes - at - 8);
+                body_seen = true;
+            }
+            break;
+        }
         if (chunk == detail::id("BMHD") && length >= 20) {
             Header& h = out.header;
             h.width = static_cast<u16>(detail::be16_at(data));
@@ -316,20 +332,27 @@ inline bool open(const u8* file, usize bytes, Reader& out) {
 }
 
 // Whether the writer takes the picture: sides 1 to kMaxSide, 1 to
-// kMaxDepth planes, a known compression and no mask plane of its own.
+// kMaxDepth planes of indexes or twenty-four of true colour, a known
+// compression, and a mask plane only on a true colour picture.
 inline bool writable(const Picture& p) {
     const Header& h = p.header;
+    const bool indexed = h.depth >= 1 && h.depth <= kMaxDepth;
+    const bool true_colour = h.depth == kTrueColourDepth;
     return h.width != 0 && h.height != 0 && h.width <= kMaxSide && h.height <= kMaxSide &&
-           h.depth != 0 && h.depth <= kMaxDepth &&
+           (indexed || true_colour) &&
+           (h.masking != kMaskHasMask || true_colour) &&
            (h.compression == kCompressNone || h.compression == kCompressByteRun1) &&
-           h.masking != 1 && p.colour_count <= 256;
+           p.colour_count <= 256;
 }
 
 // Writes the picture as an ILBM file through sink(const u8*, u32), which
 // returns false to stop. rows(plane, y) gives the row_bytes(width) bytes of
-// a row of a plane, or null to stop. With ByteRun1 the rows are read twice:
-// once to size the BODY, once to write it. False when the picture is not
-// writable, rows or sink stopped.
+// a row of a plane, or null to stop; a true colour picture with mskHasMask
+// asks for the mask row that follows the twenty-four planes as plane
+// twenty-four. A true colour picture is written without a CMAP chunk. With
+// ByteRun1 the rows are read twice: once to size the BODY, once to write
+// it. False when the picture is not writable, rows or sink stopped, or the
+// rows of the second pass make another size than those of the first.
 template <typename Rows, typename Sink>
 bool write(const Picture& p, Rows&& rows, Sink&& sink) {
     if (!writable(p)) {
@@ -337,10 +360,11 @@ bool write(const Picture& p, Rows&& rows, Sink&& sink) {
     }
     const Header& h = p.header;
     const u32 bytes = row_bytes(h.width);
+    const u32 planes = h.depth + (h.masking == kMaskHasMask ? 1u : 0u);
     u8 packed[packed_bound(row_bytes(kMaxSide))];
     u64 body = 0;
     for (u32 y = 0; y < h.height; ++y) {
-        for (u32 plane = 0; plane < h.depth; ++plane) {
+        for (u32 plane = 0; plane < planes; ++plane) {
             const u8* row = rows(plane, y);
             if (row == nullptr) {
                 return false;
@@ -348,7 +372,7 @@ bool write(const Picture& p, Rows&& rows, Sink&& sink) {
             body += h.compression == kCompressByteRun1 ? pack_row(row, bytes, packed) : bytes;
         }
     }
-    const u32 colours = p.colour_count * 3;
+    const u32 colours = h.depth == kTrueColourDepth ? 0 : p.colour_count * 3;
     u64 form = 4 + 8 + 20 + 8 + body + (body & 1);
     form += p.has_mode ? 8 + 4 : 0;
     form += colours != 0 ? 8 + colours + (colours & 1) : 0;
@@ -399,22 +423,25 @@ bool write(const Picture& p, Rows&& rows, Sink&& sink) {
     if (!detail::chunk_header(sink, detail::id("BODY"), static_cast<u32>(body))) {
         return false;
     }
+    // Rows that changed since the first pass may pack to another size than
+    // FORM and BODY say: nothing goes past BODY's size, and a BODY that
+    // ends short of it fails the write.
+    u64 written = 0;
     for (u32 y = 0; y < h.height; ++y) {
-        for (u32 plane = 0; plane < h.depth; ++plane) {
+        for (u32 plane = 0; plane < planes; ++plane) {
             const u8* row = rows(plane, y);
             if (row == nullptr) {
                 return false;
             }
-            if (h.compression == kCompressByteRun1) {
-                if (!sink(packed, pack_row(row, bytes, packed))) {
-                    return false;
-                }
-            } else if (!sink(row, bytes)) {
+            const bool pack = h.compression == kCompressByteRun1;
+            const u32 size = pack ? pack_row(row, bytes, packed) : bytes;
+            written += size;
+            if (written > body || !sink(pack ? packed : row, size)) {
                 return false;
             }
         }
     }
-    return detail::pad(sink, static_cast<u32>(body));
+    return written == body && detail::pad(sink, static_cast<u32>(body));
 }
 
 }

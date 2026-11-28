@@ -21,11 +21,14 @@
  * Contact: info@adeptum.se
  */
 
-// The ILBM writer: ByteRun1 rows and the chunks of a whole file.
+// The ILBM writer: ByteRun1 rows, the chunks of a whole file, the
+// twenty-four planes of a true colour picture with and without a mask, and
+// rows that change between the writer's two passes over them.
 
 #include "check.hpp"
 #include "image/ilbm.hpp"
 
+#include <cstring>
 #include <vector>
 
 using namespace hombre;
@@ -55,6 +58,153 @@ std::vector<u8> unpack(const u8* src, u32 n) {
 
 u32 be32(const std::vector<u8>& v, u32 at) {
     return (u32{v[at]} << 24) | (u32{v[at + 1]} << 16) | (u32{v[at + 2]} << 8) | v[at + 3];
+}
+
+bool has_chunk(const std::vector<u8>& file, const char* id) {
+    for (u32 at = 12; at + 8 <= file.size();) {
+        const u32 size = be32(file, at + 4);
+        if (std::memcmp(&file[at], id, 4) == 0) {
+            return true;
+        }
+        at += 8 + size + (size & 1);
+    }
+    return false;
+}
+
+// Each picture row has rows of its own, and the mask differs from row to
+// row, so that a row written in the place of another shows.
+void writes_true_colour_with_and_without_a_mask() {
+    constexpr u32 kWidth = 20;
+    constexpr u32 kHeight = 3;
+    constexpr u32 kBytes = ilbm::row_bytes(kWidth);
+    for (const bool masked : {false, true}) {
+        for (const u8 compression : {ilbm::kCompressNone, ilbm::kCompressByteRun1}) {
+            const u32 plane_count = 24 + (masked ? 1u : 0u);
+            // The planes of one picture row after another.
+            std::vector<std::vector<u8>> rows(plane_count * kHeight,
+                                              std::vector<u8>(kBytes, 0));
+            for (u32 y = 0; y < kHeight; ++y) {
+                for (u32 x = 0; x < kWidth; ++x) {
+                    const u32 rgb = ((x * 11) << 16) | ((y * 40) << 8) | (x * 3 + y);
+                    for (u32 channel = 0; channel < 3; ++channel) {
+                        const u32 value = (rgb >> (16 - channel * 8)) & 0xFF;
+                        for (u32 plane = 0; plane < 8; ++plane) {
+                            if (((value >> plane) & 1u) != 0) {
+                                u8& cell = rows[y * plane_count + channel * 8 + plane][x / 8];
+                                cell = static_cast<u8>(cell | (0x80u >> (x & 7)));
+                            }
+                        }
+                    }
+                    if (masked && (x + y) % 3 == 0) {
+                        u8& cell = rows[y * plane_count + 24][x / 8];
+                        cell = static_cast<u8>(cell | (0x80u >> (x & 7)));
+                    }
+                }
+            }
+            ilbm::Picture p;
+            p.header.width = kWidth;
+            p.header.height = kHeight;
+            p.header.depth = 24;
+            p.header.masking = masked ? ilbm::kMaskHasMask : 0;
+            p.header.compression = compression;
+            std::vector<u8> file;
+            CHECK(ilbm::write(
+                p,
+                [&](u32 plane, u32 y) -> const u8* {
+                    return y < kHeight ? rows[y * plane_count + plane].data() : nullptr;
+                },
+                [&](const u8* bytes, u32 count) {
+                    file.insert(file.end(), bytes, bytes + count);
+                    return true;
+                }));
+            CHECK_EQ(be32(file, 12), 0x424D4844u);  // BMHD first
+            CHECK_EQ(file[28], 24u);
+            CHECK_EQ(file[29], masked ? 1u : 0u);
+            CHECK(!has_chunk(file, "CMAP"));
+
+            ilbm::Reader reader;
+            CHECK(ilbm::open(file.data(), file.size(), reader));
+            CHECK(reader.true_colour());
+            std::vector<u8> row(kBytes);
+            std::vector<u8> mask(kBytes);
+            for (u32 y = 0; y < kHeight; ++y) {
+                for (u32 plane = 0; plane < 24; ++plane) {
+                    const bool last = plane == 23;
+                    CHECK(reader.read_row(row.data(), last && masked ? mask.data() : nullptr));
+                    CHECK(row == rows[y * plane_count + plane]);
+                }
+                if (masked) {
+                    CHECK(mask == rows[y * plane_count + 24]);
+                }
+            }
+            CHECK(!reader.read_row(row.data()));
+        }
+    }
+}
+
+// The rows are read once to size BODY and once to write it. A row that
+// packs to another size the second time would leave FORM and BODY sizes
+// that are not what follows them, so the write fails; one that packs to
+// the same size leaves a whole file.
+void rows_that_change_between_the_passes() {
+    constexpr u32 kWidth = 32;
+    constexpr u32 kHeight = 4;
+    constexpr u32 kBytes = ilbm::row_bytes(kWidth);
+    const std::vector<u8> plain(kBytes, 0x55);
+    const std::vector<u8> mixed = {1, 2, 3, 4};
+    const std::vector<u8> swapped = {4, 3, 2, 1};
+    for (const bool same_size : {false, true}) {
+        for (const u32 changed_y : {0u, 2u, kHeight - 1}) {
+            ilbm::Picture p;
+            p.header.width = kWidth;
+            p.header.height = kHeight;
+            p.header.depth = 24;
+            p.header.compression = ilbm::kCompressByteRun1;
+            u32 calls = 0;
+            std::vector<u8> file;
+            const bool ok = ilbm::write(
+                p,
+                [&](u32, u32 y) -> const u8* {
+                    const bool second = calls++ >= kHeight * 24;
+                    if (second && y == changed_y) {
+                        return same_size ? swapped.data() : plain.data();
+                    }
+                    return mixed.data();
+                },
+                [&](const u8* bytes, u32 count) {
+                    file.insert(file.end(), bytes, bytes + count);
+                    return true;
+                });
+            CHECK_EQ(ok, same_size);
+            if (!ok) {
+                continue;
+            }
+            CHECK_EQ(be32(file, 4), file.size() - 8);
+            ilbm::Reader reader;
+            CHECK(ilbm::open(file.data(), file.size(), reader));
+            CHECK_EQ(reader.body_bytes, kHeight * 24 * (1 + kBytes));
+        }
+    }
+    // A row that grows is not written past the size BODY announced.
+    ilbm::Picture p;
+    p.header.width = kWidth;
+    p.header.height = 1;
+    p.header.depth = 1;
+    p.header.compression = ilbm::kCompressByteRun1;
+    u32 calls = 0;
+    std::vector<u8> file;
+    CHECK(!ilbm::write(
+        p, [&](u32, u32) -> const u8* { return calls++ == 0 ? plain.data() : mixed.data(); },
+        [&](const u8* bytes, u32 count) {
+            file.insert(file.end(), bytes, bytes + count);
+            return true;
+        }));
+    u32 at = 12;
+    while (at + 8 <= file.size() && std::memcmp(&file[at], "BODY", 4) != 0) {
+        at += 8 + be32(file, at + 4);
+    }
+    CHECK(at + 8 <= file.size());
+    CHECK_EQ(file.size(), at + 8);
 }
 
 void packs_runs_and_literals() {
@@ -189,6 +339,11 @@ void refuses_what_it_cannot_write_and_stops_with_the_sink() {
     p.header.depth = 1;
     p.header.masking = 1;
     CHECK(!ilbm::write(p, rows, take));
+    p.header.depth = 24;
+    CHECK(ilbm::write(p, rows, take));
+    p.header.masking = 0;
+    CHECK(ilbm::write(p, rows, take));
+    p.header.depth = 1;
     p.header.masking = 0;
     p.header.compression = 2;
     CHECK(!ilbm::write(p, rows, take));
@@ -209,6 +364,8 @@ int main() {
     packs_runs_and_literals();
     packs_long_rows_in_runs_of_at_most_128();
     writes_the_chunks_in_order();
+    writes_true_colour_with_and_without_a_mask();
+    rows_that_change_between_the_passes();
     writes_plain_rows_without_compression();
     refuses_what_it_cannot_write_and_stops_with_the_sink();
     return check::finish("test_ilbm_write");

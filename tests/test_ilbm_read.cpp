@@ -22,8 +22,8 @@
  */
 
 // The ILBM reader: the chunks of a file, the rows of an indexed and a true
-// colour picture, plain and ByteRun1, a mask plane read past, and the files
-// that are damaged or cut short.
+// colour picture, plain and ByteRun1, a mask plane read past or handed out,
+// and the files that are damaged or cut short.
 
 #include "check.hpp"
 #include "image/ilbm.hpp"
@@ -246,6 +246,19 @@ void reads_past_a_mask_plane() {
         }
     }
 
+    // A caller that asks for the mask row has it.
+    ilbm::Reader asked;
+    CHECK(ilbm::open(file.data(), file.size(), asked));
+    for (u32 y = 0; y < kHeight; ++y) {
+        std::vector<u8> row(bytes);
+        std::vector<u8> mask(bytes);
+        CHECK(asked.read_row(row.data(), mask.data()));
+        for (u32 i = 0; i < bytes; ++i) {
+            CHECK_EQ(row[i], 0x11 * (y + 1));
+            CHECK_EQ(mask[i], 0xFFu);
+        }
+    }
+
     // A packed mask row is read past as well.
     std::vector<u8> packed;
     for (u32 y = 0; y < kHeight; ++y) {
@@ -266,6 +279,83 @@ void reads_past_a_mask_plane() {
         for (u32 i = 0; i < bytes; ++i) {
             CHECK_EQ(row[i], 0x22 * (y + 1));
         }
+    }
+
+    // The packed mask row reaches the caller that asks for it.
+    ilbm::Reader packed_asked;
+    CHECK(ilbm::open(packed_file.data(), packed_file.size(), packed_asked));
+    for (u32 y = 0; y < kHeight; ++y) {
+        std::vector<u8> row(bytes);
+        std::vector<u8> mask(bytes);
+        CHECK(packed_asked.read_row(row.data(), mask.data()));
+        for (u32 i = 0; i < bytes; ++i) {
+            CHECK_EQ(row[i], 0x22 * (y + 1));
+            CHECK_EQ(mask[i], 0xFFu);
+        }
+    }
+}
+
+// A true colour picture's mask row differs from one picture row to the
+// next, plain and packed: each reaches the caller with its own row.
+void hands_out_a_mask_row_for_each_row() {
+    constexpr u32 kWidth = 20;
+    constexpr u32 kHeight = 4;
+    const u32 bytes = row_bytes(kWidth);
+    const auto pixel = [](u32 x, u32 y) { return ((x * 9) << 16) | ((y * 50) << 8) | x; };
+    const auto opaque = [](u32 x, u32 y) { return (x * 3 + y * 5) % 7 < 4; };
+    for (const bool packed : {false, true}) {
+        std::vector<u8> body;
+        std::vector<std::vector<u8>> masks;
+        const std::vector<u8> colour = true_colour_body(kWidth, kHeight, pixel, packed);
+        u32 at = 0;
+        for (u32 y = 0; y < kHeight; ++y) {
+            // The twenty-four rows of this picture row, then its mask.
+            for (u32 plane = 0; plane < 24; ++plane) {
+                const u32 from = at;
+                if (packed) {
+                    CHECK(ilbm::unpack_row(colour.data(), static_cast<u32>(colour.size()), at,
+                                           nullptr, bytes));
+                } else {
+                    at += bytes;
+                }
+                body.insert(body.end(), colour.begin() + from, colour.begin() + at);
+            }
+            std::vector<u8> mask(bytes, 0);
+            for (u32 x = 0; x < kWidth; ++x) {
+                if (opaque(x, y)) {
+                    mask[x / 8] = static_cast<u8>(mask[x / 8] | (0x80u >> (x & 7)));
+                }
+            }
+            masks.push_back(mask);
+            if (packed) {
+                std::vector<u8> out(ilbm::packed_bound(bytes));
+                const u32 n = ilbm::pack_row(mask.data(), bytes, out.data());
+                body.insert(body.end(), out.begin(), out.begin() + n);
+            } else {
+                body.insert(body.end(), mask.begin(), mask.end());
+            }
+        }
+        const std::vector<u8> file =
+            picture(kWidth, kHeight, 24, ilbm::kMaskHasMask, packed ? 1 : 0, body);
+        ilbm::Reader reader;
+        CHECK(ilbm::open(file.data(), file.size(), reader));
+        std::vector<u8> rows(24 * bytes);
+        std::vector<u8> mask(bytes);
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 plane = 0; plane < 24; ++plane) {
+                CHECK(reader.read_row(rows.data() + plane * bytes,
+                                      plane == 23 ? mask.data() : nullptr));
+            }
+            CHECK(mask == masks[y]);
+            for (u32 x = 0; x < kWidth; ++x) {
+                u32 red = 0;
+                for (u32 plane = 0; plane < 8; ++plane) {
+                    red |= ((rows[plane * bytes + x / 8] >> (7 - (x & 7))) & 1u) << plane;
+                }
+                CHECK_EQ(red, (pixel(x, y) >> 16) & 0xFF);
+            }
+        }
+        CHECK(!reader.read_row(rows.data()));
     }
 }
 
@@ -399,6 +489,29 @@ void a_cut_short_body_ends_the_reading() {
         CHECK(read < kHeight);
     }
 
+    // A file cut inside BODY, whose length still says the whole: the bytes
+    // there are read, as far as they go.
+    const std::vector<u8> whole = picture(kWidth, kHeight, 1, 0, 0, full);
+    for (usize cut = 1; cut <= full.size(); ++cut) {
+        const std::vector<u8> file(whole.begin(), whole.end() - static_cast<long>(cut));
+        ilbm::Reader reader;
+        CHECK(ilbm::open(file.data(), file.size(), reader));
+        CHECK_EQ(reader.body_bytes, full.size() - cut);
+        u32 read = 0;
+        std::vector<u8> row(row_bytes(kWidth));
+        while (reader.read_row(row.data())) {
+            CHECK_EQ(row[0], 0x55u);
+            ++read;
+        }
+        CHECK_EQ(read, (full.size() - cut) / row_bytes(kWidth));
+    }
+    // One cut inside BODY's own header leaves no BODY.
+    for (usize cut = full.size() + 1; cut <= full.size() + 8; ++cut) {
+        const std::vector<u8> file(whole.begin(), whole.end() - static_cast<long>(cut));
+        ilbm::Reader reader;
+        CHECK(!ilbm::open(file.data(), file.size(), reader));
+    }
+
     // A ByteRun1 count that runs past the row or past the file.
     const u8 repeats_past_row[] = {0xFE, 0x01};  // three bytes where two are due
     u32 at = 0;
@@ -423,6 +536,7 @@ int main() {
     reads_an_indexed_picture();
     reads_a_true_colour_picture();
     reads_past_a_mask_plane();
+    hands_out_a_mask_row_for_each_row();
     rejects_files_that_are_no_ilbm();
     rejects_bad_headers();
     reads_up_to_trailing_bytes();
