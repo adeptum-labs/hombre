@@ -731,6 +731,33 @@ struct PictureDataType::Ops {
         return true;
     }
 
+    // Whether a pixel of the rectangle x0, y0, width by height has an alpha
+    // below half; false when the source could not be read to the end.
+    bool any_clear_alpha(const Source& src, u32 x0, u32 y0, u32 width, u32 height,
+                         bool& found) {
+        found = false;
+        for (u32 y = 0; y < height; ++y) {
+            if (!pause(y, width, src)) {
+                return false;
+            }
+            const u64 from = u64{src.pixels} + (u64{y0 + y} * src.width + x0) * 4;
+            if (from + u64{width} * 4 > 0x100000000ull) {
+                return false;
+            }
+            const u8* at = b.bytes_at(static_cast<u32>(from), width * 4);
+            if (at == nullptr) {
+                return false;
+            }
+            for (u32 i = 0; i < width; ++i) {
+                if (at[i * 4] < 128) {
+                    found = true;
+                    return true;
+                }
+            }
+        }
+        return true;
+    }
+
     // Whether a pixel of a true colour source has an alpha below opaque;
     // false when the source could not be read to the end.
     bool any_translucent(const Source& src, bool& found) {
@@ -2021,7 +2048,11 @@ struct PictureDataType::Ops {
 
     // DTM_WRITE: the source bitmap, or the part of it selected, as an ILBM
     // through the file handle, under the DTSpecialInfo's lock, so that no
-    // layout frees the source meanwhile. 1 when it was all written.
+    // layout frees the source meanwhile. A chunky true colour source goes
+    // out as twenty-four planes, with a mask plane when it is translucent.
+    // 1 when it was all written; 0 when the source went while other tasks
+    // ran, or pixels written meanwhile made the file other than its sizes
+    // say.
     u32 write(u32 msg) {
         const u32 si = special_info();
         if (si != 0) {
@@ -2048,11 +2079,8 @@ struct PictureDataType::Ops {
             why = "no file";
             return 0;
         }
-        if (src.kind == SourceKind::Argb) {
-            why = "true colour cannot be saved yet";
-            return 0;
-        }
-        if (src.kind != SourceKind::Planar && src.kind != SourceKind::Indexed) {
+        if (src.kind != SourceKind::Planar && src.kind != SourceKind::Indexed &&
+            src.kind != SourceKind::Argb) {
             why = "no planar source bitmap";
             return 0;
         }
@@ -2102,13 +2130,32 @@ struct PictureDataType::Ops {
         // The corner of the part written, as the header records it.
         h.left = static_cast<i16>(x0);
         h.top = static_cast<i16>(y0);
-        h.depth = static_cast<u8>(b.r8(data + kHeader + bmh_Depth));
-        if (h.depth == 0 || h.depth > src.depth) {
-            h.depth = static_cast<u8>(src.depth);
+        if (src.kind == SourceKind::Argb) {
+            h.depth = static_cast<u8>(ilbm::kTrueColourDepth);
+        } else {
+            h.depth = static_cast<u8>(b.r8(data + kHeader + bmh_Depth));
+            if (h.depth == 0 || h.depth > src.depth) {
+                h.depth = static_cast<u8>(src.depth);
+            }
         }
-        // A mask plane is not kept, so none is written.
         const u32 masking = b.r8(data + kHeader + bmh_Masking);
-        h.masking = static_cast<u8>(masking == 1 ? 0 : masking);
+        if (src.kind == SourceKind::Argb) {
+            // A mask plane goes out only for a translucent rectangle.
+            h.masking = 0;
+            if (masking == mskHasAlpha) {
+                bool clear = false;
+                if (!any_clear_alpha(src, x0, y0, w, hgt, clear)) {
+                    why = "reading the source failed";
+                    return 0;
+                }
+                if (clear) {
+                    h.masking = ilbm::kMaskHasMask;
+                }
+            }
+        } else {
+            // An indexed picture's mask plane is not kept, so none is written.
+            h.masking = static_cast<u8>(masking == 1 ? 0 : masking);
+        }
         h.compression = ilbm::kCompressByteRun1;
         h.transparent = static_cast<u16>(header16(bmh_Transparent));
         h.x_aspect = static_cast<u8>(b.r8(data + kHeader + bmh_XAspect));
@@ -2126,7 +2173,7 @@ struct PictureDataType::Ops {
         }
         count = count < limit ? count : limit;
         const u32 registers = get(kColours);
-        if (registers != 0 && count != 0) {
+        if (h.depth <= ilbm::kMaxDepth && registers != 0 && count != 0) {
             const u8* from = b.bytes_at(registers, count * 3);
             if (from == nullptr) {
                 return 0;
@@ -2177,31 +2224,6 @@ struct PictureDataType::Ops {
             filled = 0;
             return ok;
         };
-        u8 row[ilbm::row_bytes(ilbm::kMaxSide)];
-        const u32 row_bytes = ilbm::row_bytes(w);
-        const auto rows = [&](u32 plane, u32 y) -> const u8* {
-            const u8* line =
-                src.kind == SourceKind::Planar
-                    ? b.bytes_at(src.planar.planes[plane] + (y0 + y) * src.planar.bytes_per_row,
-                                 src.planar.bytes_per_row)
-                    : b.bytes_at(src.pixels + (y0 + y) * src.width, src.width);
-            if (line == nullptr) {
-                return nullptr;
-            }
-            for (u32 i = 0; i < row_bytes; ++i) {
-                row[i] = 0;
-            }
-            for (u32 x = 0; x < w; ++x) {
-                const u32 at = x0 + x;
-                const u32 bit = src.kind == SourceKind::Planar
-                                    ? (line[at >> 3] >> (7 - (at & 7))) & 1
-                                    : (line[at] >> plane) & 1;
-                if (bit != 0) {
-                    row[x >> 3] |= static_cast<u8>(0x80 >> (x & 7));
-                }
-            }
-            return row;
-        };
         const auto sink = [&](const u8* bytes, u32 n) {
             while (n != 0) {
                 const u32 room = kWriteBuffer - filled;
@@ -2216,14 +2238,118 @@ struct PictureDataType::Ops {
                 filled += part;
                 bytes += part;
                 n -= part;
-                if (filled == kWriteBuffer && !flush()) {
+                if (filled != kWriteBuffer) {
+                    continue;
+                }
+                if (!flush()) {
+                    return false;
+                }
+                // Write lets other tasks run while the file takes the
+                // bytes: the rows still to come are read from the source
+                // only while it is the one it was.
+                if (!same_source(src)) {
+                    why = "the source went away";
                     return false;
                 }
             }
             return true;
         };
-        const bool ok = ilbm::write(pic, rows, sink) && flush();
-        if (!ok) {
+        bool written = false;
+        if (src.kind == SourceKind::Argb) {
+            // Every plane row of a source row is made together, in guest
+            // memory, once for each of the writer's two passes over it.
+            const u32 row_bytes = ilbm::row_bytes(w);
+            const u32 planes = h.depth + (h.masking == ilbm::kMaskHasMask ? 1u : 0u);
+            Scratch rows(*p.exec_, planes * row_bytes);
+            u8* picture_rows = rows.at() != 0 ? b.bytes_at(rows.at(), planes * row_bytes)
+                                              : nullptr;
+            if (picture_rows == nullptr) {
+                why = "no memory";
+                return 0;
+            }
+            u32 built = 0xFFFFFFFFu;
+            const auto build = [&](u32 y) {
+                if (built == y) {
+                    return true;
+                }
+                if (!pause(y, w, src)) {
+                    why = "the source went away";
+                    return false;
+                }
+                const u64 from = u64{src.pixels} + (u64{y0 + y} * src.width + x0) * 4;
+                if (from + u64{w} * 4 > 0x100000000ull) {
+                    why = "the source could not be read";
+                    return false;
+                }
+                const u8* pixels = b.bytes_at(static_cast<u32>(from), w * 4);
+                if (pixels == nullptr) {
+                    why = "the source could not be read";
+                    return false;
+                }
+                for (u32 i = 0; i < planes * row_bytes; ++i) {
+                    picture_rows[i] = 0;
+                }
+                u8* mask_row = h.masking == ilbm::kMaskHasMask
+                                   ? picture_rows + h.depth * row_bytes
+                                   : nullptr;
+                for (u32 x = 0; x < w; ++x) {
+                    const u8 bit = static_cast<u8>(0x80 >> (x & 7));
+                    for (u32 channel = 0; channel < 3; ++channel) {
+                        const u32 value = pixels[x * 4 + 1 + channel];
+                        for (u32 p = 0; p < 8; ++p) {
+                            if (((value >> p) & 1) != 0) {
+                                u8& cell = picture_rows[(channel * 8 + p) * row_bytes + (x >> 3)];
+                                cell = static_cast<u8>(cell | bit);
+                            }
+                        }
+                    }
+                    if (mask_row != nullptr && pixels[x * 4] >= 128) {
+                        mask_row[x >> 3] = static_cast<u8>(mask_row[x >> 3] | bit);
+                    }
+                }
+                built = y;
+                return true;
+            };
+            const auto argb_rows = [&](u32 plane, u32 y) -> const u8* {
+                return build(y) ? picture_rows + plane * row_bytes : nullptr;
+            };
+            written = ilbm::write(pic, argb_rows, sink);
+        } else {
+            u8 row[ilbm::row_bytes(ilbm::kMaxSide)];
+            const u32 row_bytes = ilbm::row_bytes(w);
+            const auto rows = [&](u32 plane, u32 y) -> const u8* {
+                const u8* line =
+                    src.kind == SourceKind::Planar
+                        ? b.bytes_at(src.planar.planes[plane] +
+                                         (y0 + y) * src.planar.bytes_per_row,
+                                     src.planar.bytes_per_row)
+                        : b.bytes_at(src.pixels + (y0 + y) * src.width, src.width);
+                if (line == nullptr) {
+                    return nullptr;
+                }
+                for (u32 i = 0; i < row_bytes; ++i) {
+                    row[i] = 0;
+                }
+                for (u32 x = 0; x < w; ++x) {
+                    const u32 at = x0 + x;
+                    const u32 bit = src.kind == SourceKind::Planar
+                                        ? (line[at >> 3] >> (7 - (at & 7))) & 1
+                                        : (line[at] >> plane) & 1;
+                    if (bit != 0) {
+                        row[x >> 3] |= static_cast<u8>(0x80 >> (x & 7));
+                    }
+                }
+                return row;
+            };
+            written = ilbm::write(pic, rows, sink);
+        }
+        if (!written) {
+            if (why == nullptr) {
+                why = "writing failed";
+            }
+            return 0;
+        }
+        if (!flush()) {
             why = "writing failed";
             return 0;
         }

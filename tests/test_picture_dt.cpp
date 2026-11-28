@@ -45,6 +45,7 @@ using gfx_test::Base;
 using gfx_test::GfxRig;
 using gfx_test::kData;
 using native::Bus;
+namespace ilbm = image::ilbm;
 namespace remap = image::remap;
 
 namespace {
@@ -298,7 +299,10 @@ void do_async_layout(void*, Machine& m) {
 }
 
 // dos.library's Write(file D1, buffer D2, length D3), into g_written.
+// g_during_write, when set, runs once at the next Write, as another task
+// would while the file's handler takes the bytes.
 std::vector<u8> g_written;
+std::function<void()> g_during_write;
 u32 g_write_file = 0;
 // The lock dos_write finds held, as SS_NESTCOUNT of the semaphore here.
 u32 g_watched_lock = 0;
@@ -311,6 +315,11 @@ void dos_write(void*, Machine& m) {
     }
     for (u32 i = 0; i < m.cpu.d[3]; ++i) {
         g_written.push_back(static_cast<u8>(b.r8(m.cpu.d[2] + i)));
+    }
+    if (g_during_write) {
+        const std::function<void()> during = std::move(g_during_write);
+        g_during_write = nullptr;
+        during();
     }
     native::set_result(m, m.cpu.d[3]);
 }
@@ -950,6 +959,60 @@ u32 chunk(const std::vector<u8>& file, const char* id, u32& size) {
     return 0;
 }
 
+// A true colour ILBM read back plane by plane: its header's corner and
+// size, its pixels as RGBA and its mask rows, when it has them.
+struct TrueColour {
+    u32 width = 0;
+    u32 height = 0;
+    u32 left = 0;
+    u32 top = 0;
+    bool masked = false;
+    std::vector<u8> mask;
+    std::vector<u8> rgba;
+};
+
+TrueColour read_true_colour(const std::vector<u8>& file) {
+    TrueColour out;
+    ilbm::Reader reader;
+    CHECK(ilbm::open(file.data(), file.size(), reader));
+    CHECK(reader.true_colour());
+    out.width = reader.header.width;
+    out.height = reader.header.height;
+    out.left = static_cast<u32>(reader.header.left);
+    out.top = static_cast<u32>(reader.header.top);
+    out.masked = reader.header.masking == ilbm::kMaskHasMask;
+    const u32 row_bytes = reader.row_bytes();
+    out.mask.assign(out.height * row_bytes, 0);
+    out.rgba.assign(out.width * out.height * 4, 255);
+    std::vector<u8> planes(24 * row_bytes);
+    for (u32 y = 0; y < out.height; ++y) {
+        for (u32 plane = 0; plane < 24; ++plane) {
+            u8* mask = out.masked && plane == 23 ? out.mask.data() + y * row_bytes : nullptr;
+            CHECK(reader.read_row(planes.data() + plane * row_bytes, mask));
+        }
+        for (u32 x = 0; x < out.width; ++x) {
+            u32 red = 0;
+            u32 green = 0;
+            u32 blue = 0;
+            const u32 shift = 7 - (x & 7);
+            for (u32 plane = 0; plane < 8; ++plane) {
+                red |= ((planes[plane * row_bytes + x / 8] >> shift) & 1u) << plane;
+                green |= ((planes[(8 + plane) * row_bytes + x / 8] >> shift) & 1u) << plane;
+                blue |= ((planes[(16 + plane) * row_bytes + x / 8] >> shift) & 1u) << plane;
+            }
+            u8* pixel = out.rgba.data() + (static_cast<usize>(y) * out.width + x) * 4;
+            pixel[0] = static_cast<u8>(red);
+            pixel[1] = static_cast<u8>(green);
+            pixel[2] = static_cast<u8>(blue);
+            if (out.masked) {
+                const bool set = ((out.mask[y * row_bytes + x / 8] >> (7 - (x & 7))) & 1u) != 0;
+                pixel[3] = set ? 255 : 0;
+            }
+        }
+    }
+    return out;
+}
+
 void write_saves_an_ilbm_of_the_source() {
     Rig t;
     const u32 object = t.load(20, 3, 2, {0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00});
@@ -1240,6 +1303,132 @@ void write_drops_the_mask_and_keeps_the_corner() {
             CHECK_EQ(index, ((x + 3) / 2 + y + 1) % 4);
         }
     }
+    t.bo().dispose_object(object);
+}
+
+// A true colour source is written as twenty-four planes of red, green and
+// blue, with a mask plane only when the written rectangle has a pixel below
+// half alpha; a selection writes its own corner and size.
+void write_saves_a_true_colour_ilbm() {
+    constexpr u32 kW = 9;
+    constexpr u32 kH = 3;
+    const auto colour = [](u32 x, u32 y) {
+        return (u32{x * 23 + y * 5} << 16) | (u32{y * 41 + x * 7} << 8) |
+               u32{x * 13 + y * 29};
+    };
+    const auto alpha_at = [](u32 x, u32 y) {
+        if (x == 2 && y == 1) {
+            return 0u;
+        }
+        if (x == 5 && y == 0) {
+            return 64u;
+        }
+        if (x == 7 && y == 2) {
+            return 192u;
+        }
+        return 255u;
+    };
+    for (const bool clear : {false, true}) {
+        Rig t;
+        const u32 object = t.create_v43(kW, kH, 24, 4);
+        for (u32 y = 0; y < kH; ++y) {
+            for (u32 x = 0; x < kW; ++x) {
+                const u32 at = (y * kW + x) * 4;
+                const u32 rgb = colour(x, y);
+                t.r.put8(kPixels + at, static_cast<u8>(clear ? alpha_at(x, y) : 255u));
+                t.r.put8(kPixels + at + 1, static_cast<u8>(rgb >> 16));
+                t.r.put8(kPixels + at + 2, static_cast<u8>(rgb >> 8));
+                t.r.put8(kPixels + at + 3, static_cast<u8>(rgb));
+            }
+        }
+        CHECK_EQ(t.write_pixels(object, kPixels, PBPAFMT_ARGB, kW * 4, 0, 0, kW, kH), 1u);
+        g_written.clear();
+        CHECK_EQ(t.send(object, {DTM_WRITE, 0, 0x1234, 0, 0}), 1u);
+        CHECK(gfx_test::logged("picture.datatype: wrote 9x3x24"));
+        u32 size = 0;
+        const u32 bmhd = chunk(g_written, "BMHD", size);
+        CHECK_EQ(g_written[bmhd + 8], 24u);
+        CHECK_EQ(g_written[bmhd + 9], clear ? 1u : 0u);
+        CHECK_EQ(chunk(g_written, "CMAP", size), 0u);
+        const TrueColour read = read_true_colour(g_written);
+        CHECK_EQ(read.width, kW);
+        CHECK_EQ(read.height, kH);
+        CHECK_EQ(read.left, 0u);
+        CHECK_EQ(read.top, 0u);
+        CHECK_EQ(read.masked, clear);
+        const u32 row_bytes = ilbm::row_bytes(kW);
+        for (u32 y = 0; y < kH; ++y) {
+            for (u32 x = 0; x < kW; ++x) {
+                const u32 at = (y * kW + x) * 4;
+                const u32 rgb = colour(x, y);
+                CHECK_EQ(read.rgba[at], static_cast<u8>(rgb >> 16));
+                CHECK_EQ(read.rgba[at + 1], static_cast<u8>(rgb >> 8));
+                CHECK_EQ(read.rgba[at + 2], static_cast<u8>(rgb));
+                const u32 alpha = clear ? alpha_at(x, y) : 255u;
+                CHECK_EQ(read.rgba[at + 3], alpha >= 128 ? 255u : 0u);
+                if (clear) {
+                    const bool set =
+                        ((read.mask[y * row_bytes + x / 8] >> (7 - (x & 7))) & 1u) != 0;
+                    CHECK_EQ(set, alpha >= 128);
+                }
+            }
+        }
+        CHECK_EQ(t.send(object, {DTM_WRITE, 0, 0, 0, 0}), 0u);
+        CHECK(gfx_test::logged("picture.datatype: could not write, no file"));
+        t.bo().dispose_object(object);
+    }
+
+    // A selection writes only its part, and a clear pixel outside it makes
+    // no mask plane; one inside does.
+    Rig t;
+    constexpr u32 sW = 8;
+    constexpr u32 sH = 4;
+    const u32 object = t.create_v43(sW, sH, 24, 4);
+    for (u32 y = 0; y < sH; ++y) {
+        for (u32 x = 0; x < sW; ++x) {
+            const u32 at = (y * sW + x) * 4;
+            const u32 rgb = colour(x, y);
+            t.r.put8(kPixels + at, x == 0 && y == 0 ? 0u : 255u);
+            t.r.put8(kPixels + at + 1, static_cast<u8>(rgb >> 16));
+            t.r.put8(kPixels + at + 2, static_cast<u8>(rgb >> 8));
+            t.r.put8(kPixels + at + 3, static_cast<u8>(rgb));
+        }
+    }
+    CHECK_EQ(t.write_pixels(object, kPixels, PBPAFMT_ARGB, sW * 4, 0, 0, sW, sH), 1u);
+    const u32 data = t.s.data(object);
+    t.r.put16(data + dt_Select, 2);
+    t.r.put16(data + dt_Select + 2, 1);
+    t.r.put16(data + dt_Select + 4, 4);
+    t.r.put16(data + dt_Select + 6, 2);
+    const u32 si = t.r.get32(object + gg_SpecialInfo);
+    t.r.put32(si + si_Flags, DTSIF_HIGHLIGHT);
+    g_written.clear();
+    CHECK_EQ(t.send(object, {DTM_WRITE, 0, 0x1234, 0, 0}), 1u);
+    TrueColour read = read_true_colour(g_written);
+    CHECK_EQ(read.left, 2u);
+    CHECK_EQ(read.top, 1u);
+    CHECK_EQ(read.width, 4u);
+    CHECK_EQ(read.height, 2u);
+    CHECK(!read.masked);
+    for (u32 y = 0; y < 2; ++y) {
+        for (u32 x = 0; x < 4; ++x) {
+            const u32 at = (y * 4 + x) * 4;
+            const u32 rgb = colour(2 + x, 1 + y);
+            CHECK_EQ(read.rgba[at], static_cast<u8>(rgb >> 16));
+            CHECK_EQ(read.rgba[at + 1], static_cast<u8>(rgb >> 8));
+            CHECK_EQ(read.rgba[at + 2], static_cast<u8>(rgb));
+            CHECK_EQ(read.rgba[at + 3], 255u);
+        }
+    }
+    // Pixel (3, 2) lies in the selection and becomes clear.
+    t.r.put8(kPixels + (2 * sW + 3) * 4, 0);
+    CHECK_EQ(t.write_pixels(object, kPixels, PBPAFMT_ARGB, sW * 4, 0, 0, sW, sH), 1u);
+    g_written.clear();
+    CHECK_EQ(t.send(object, {DTM_WRITE, 0, 0x1234, 0, 0}), 1u);
+    read = read_true_colour(g_written);
+    CHECK(read.masked);
+    CHECK_EQ(read.rgba[(1 * 4 + 1) * 4 + 3], 0u);
+    CHECK_EQ(read.rgba[0 * 4 + 3], 255u);
     t.bo().dispose_object(object);
 }
 
@@ -1814,13 +2003,6 @@ void a_chunky_picture_writes_as_an_ilbm() {
             CHECK_EQ(index, (x / 2 + y) % 4);
         }
     }
-    // A true colour source is not written yet.
-    const u32 argb = t.create_v43(2, 2, 24);
-    put_bytes(t.r, kPixels, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
-    CHECK_EQ(t.write_pixels(argb, kPixels, PBPAFMT_RGB, 6, 0, 0, 2, 2), 1u);
-    CHECK_EQ(t.send(argb, {DTM_WRITE, 0, 0x1234, 0, 0}), 0u);
-    CHECK(gfx_test::logged("picture.datatype: could not write, true colour cannot be saved yet"));
-    t.bo().dispose_object(argb);
     t.bo().dispose_object(object);
 }
 
@@ -2054,11 +2236,13 @@ void a_grey_palette_follows_new_colour_tables() {
 
 // Another task runs while a large picture is worked on: a task host whose
 // switch does what the other task would, once, and switches straight back.
+// The action runs at the switch act_at counts to, the first by default.
 struct Yielder {
     Exec* exec = nullptr;
     std::function<void()> action;
     bool back = false;
     u32 switches = 0;
+    u32 act_at = 0;
 };
 
 bool yield_create(void*, u32) { return true; }
@@ -2069,7 +2253,7 @@ void yield_switch(void* ctx, u32, u32) {
         return;
     }
     ++y.switches;
-    if (y.action) {
+    if (y.action && y.switches >= y.act_at) {
         const std::function<void()> action = std::move(y.action);
         y.action = nullptr;
         action();
@@ -2168,6 +2352,186 @@ void a_source_that_goes_meanwhile_is_left_alone() {
         CHECK(notified(t.s, DTA_ErrorLevel, 20));
         t.bo().dispose_object(planar);
         t.r.exec.set_task_host(TaskHost{});
+    }
+}
+
+// A true colour source that goes while the mask is scanned is left alone.
+void a_true_colour_source_that_goes_meanwhile_is_left_alone() {
+    Rig t;
+    Yielder y;
+    start_yielder(t, y);
+    constexpr u32 kWidth = 64;
+    constexpr u32 kHeight = 2048;
+    const u32 object = t.create_v43(kWidth, kHeight, 24, 4);
+    // Every pixel opaque, so the scan for a clear one goes through them all.
+    const u32 pixels = t.r.exec.alloc(kWidth * kHeight * 4, MEMF_CLEAR);
+    CHECK(pixels != 0);
+    for (u32 i = 0; i < kWidth * kHeight; ++i) {
+        t.r.put8(pixels + i * 4, 0xFF);
+    }
+    CHECK_EQ(t.write_pixels(object, pixels, PBPAFMT_ARGB, kWidth * 4, 0, 0, kWidth, kHeight), 1u);
+    y.switches = 0;
+    y.action = [&] {
+        t.set(object, {{PDTA_SourceMode, PMODE_V42}});
+        t.set(object, {{PDTA_SourceMode, PMODE_V43}});
+    };
+    g_written.clear();
+    CHECK_EQ(t.send(object, {DTM_WRITE, 0, 0x1234, 0, 0}), 0u);
+    CHECK(y.switches != 0);
+    CHECK(gfx_test::logged("picture.datatype: could not write, reading the source failed"));
+    t.r.exec.set_task_host(TaskHost{});
+    t.bo().dispose_object(object);
+}
+
+// A true colour source of noise, which ByteRun1 packs to rows of many sizes.
+u32 noise_source(Rig& t, u32 object, u32 width, u32 height) {
+    const u32 pixels = t.r.exec.alloc(width * height * 4, MEMF_CLEAR);
+    CHECK(pixels != 0);
+    u32 seed = 99;
+    for (u32 i = 0; i < width * height * 4; ++i) {
+        seed = seed * 1103515245u + 12345u;
+        t.r.put8(pixels + i, static_cast<u8>(seed >> 16));
+    }
+    CHECK_EQ(t.write_pixels(object, pixels, PBPAFMT_ARGB, width * 4, 0, 0, width, height), 1u);
+    return pixels;
+}
+
+// The writer reads the rows of a true colour source twice, once to size
+// BODY and once to write it, and lets other tasks run in both. Pixels that
+// another task writes in the first leave the two passes alike; in the
+// second they would leave a file whose FORM and BODY sizes are not what
+// follows them, so the write fails.
+void a_true_colour_write_fails_on_pixels_that_change_meanwhile() {
+    constexpr u32 kWidth = 64;
+    constexpr u32 kHeight = 2048;
+    for (const u32 act_at : {1u, 2u}) {
+        Rig t;
+        Yielder y;
+        start_yielder(t, y);
+        const u32 object = t.create_v43(kWidth, kHeight, 24, 0);
+        const u32 pixels = t.r.exec.alloc(kWidth * kHeight * 4, MEMF_CLEAR);
+        CHECK(pixels != 0);
+        for (u32 i = 0; i < kWidth * kHeight; ++i) {
+            t.r.put8(pixels + i * 4, 0xFF);
+        }
+        CHECK_EQ(t.write_pixels(object, pixels, PBPAFMT_ARGB, kWidth * 4, 0, 0, kWidth, kHeight),
+                 1u);
+        // Noise for rows past the yield of each pass, a row at a time so
+        // that its own write does not yield.
+        const u32 noise = t.r.exec.alloc(kWidth * 3, MEMF_CLEAR);
+        CHECK(noise != 0);
+        u32 seed = 12345;
+        for (u32 i = 0; i < kWidth * 3; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            t.r.put8(noise + i, static_cast<u8>(seed >> 16));
+        }
+        y.switches = 0;
+        y.act_at = act_at;
+        y.action = [&] {
+            for (u32 row = 1500; row < 1600; ++row) {
+                CHECK_EQ(t.write_pixels(object, noise, PBPAFMT_RGB, kWidth * 3, 0, row, kWidth, 1),
+                         1u);
+            }
+        };
+        g_written.clear();
+        const u32 result = t.send(object, {DTM_WRITE, 0, 0x1234, 0, 0});
+        CHECK_EQ(y.switches, 2u);
+        if (act_at == 1) {
+            CHECK_EQ(result, 1u);
+            CHECK_EQ(be32(g_written, 4), g_written.size() - 8);
+            const TrueColour read = read_true_colour(g_written);
+            for (u32 x = 0; x < kWidth; ++x) {
+                const u8* pixel = read.rgba.data() + (1550 * kWidth + x) * 4;
+                for (u32 c = 0; c < 3; ++c) {
+                    CHECK_EQ(pixel[c], t.r.get8(noise + x * 3 + c));
+                }
+            }
+        } else {
+            CHECK_EQ(result, 0u);
+            CHECK(gfx_test::logged("picture.datatype: could not write, writing failed"));
+        }
+        t.r.exec.set_task_host(TaskHost{});
+        t.bo().dispose_object(object);
+    }
+}
+
+// A true colour source that goes while the writer builds its rows, in
+// either pass, is not read again, and the write gives its memory back.
+void a_true_colour_source_that_goes_while_rows_are_built() {
+    constexpr u32 kWidth = 64;
+    constexpr u32 kHeight = 2048;
+    for (const u32 act_at : {1u, 2u}) {
+        Rig t;
+        Yielder y;
+        start_yielder(t, y);
+        const u32 object = t.create_v43(kWidth, kHeight, 24, 0);
+        noise_source(t, object, kWidth, kHeight);
+        u32 left = 0;
+        y.switches = 0;
+        y.act_at = act_at;
+        y.action = [&] {
+            t.set(object, {{PDTA_SourceMode, PMODE_V42}});
+            t.set(object, {{PDTA_SourceMode, PMODE_V43}});
+            left = t.r.exec.free_bytes();
+        };
+        g_written.clear();
+        gfx_test::g_lines.clear();
+        CHECK_EQ(t.send(object, {DTM_WRITE, 0, 0x1234, 0, 0}), 0u);
+        CHECK_EQ(y.switches, act_at);
+        CHECK(gfx_test::logged("picture.datatype: could not write, the source went away"));
+        // The first pass writes nothing; the second had written some.
+        CHECK_EQ(g_written.empty(), act_at == 1);
+        // What the write held at the switch went back.
+        CHECK(t.r.exec.free_bytes() > left);
+        t.r.exec.set_task_host(TaskHost{});
+        t.bo().dispose_object(object);
+    }
+}
+
+// Write lets other tasks run while the file takes the bytes. A source
+// that goes then is not read again, even on rows where the writer itself
+// does not yield: a picture too small to yield at all, true colour and
+// indexed.
+void a_source_that_goes_while_the_file_is_written() {
+    constexpr u32 kWidth = 64;
+    constexpr u32 kHeight = 1000;
+    for (const bool true_colour : {true, false}) {
+        Rig t;
+        const u32 object = t.create_v43(kWidth, kHeight, true_colour ? 24 : 8, 0);
+        const u32 bytes = kWidth * kHeight * (true_colour ? 4 : 1);
+        if (true_colour) {
+            noise_source(t, object, kWidth, kHeight);
+        } else {
+            const u32 pixels = t.r.exec.alloc(bytes, MEMF_CLEAR);
+            CHECK(pixels != 0);
+            u32 seed = 7;
+            for (u32 i = 0; i < bytes; ++i) {
+                seed = seed * 1103515245u + 12345u;
+                t.r.put8(pixels + i, static_cast<u8>(seed >> 16));
+            }
+            CHECK_EQ(t.write_pixels(object, pixels, PBPAFMT_LUT8, kWidth, 0, 0, kWidth, kHeight),
+                     1u);
+        }
+        // The freed buffer is had again at once and filled.
+        u32 again = 0;
+        g_during_write = [&] {
+            t.set(object, {{PDTA_SourceMode, PMODE_V42}});
+            t.set(object, {{PDTA_SourceMode, PMODE_V43}});
+            again = t.r.exec.alloc(bytes, MEMF_CLEAR);
+            for (u32 i = 0; i < bytes; ++i) {
+                t.r.put8(again + i, 0x5A);
+            }
+        };
+        g_written.clear();
+        gfx_test::g_lines.clear();
+        CHECK_EQ(t.send(object, {DTM_WRITE, 0, 0x1234, 0, 0}), 0u);
+        CHECK(!g_during_write);
+        CHECK(again != 0);
+        CHECK(gfx_test::logged("picture.datatype: could not write, the source went away"));
+        // One buffer went out before the source went, none after it.
+        CHECK_EQ(g_written.size(), 16384u);
+        t.r.exec.free(again, bytes);
+        t.bo().dispose_object(object);
     }
 }
 
@@ -2437,6 +2801,7 @@ int main() {
     without_remap_a_deeper_screen_gets_a_copy();
     lut8_and_rgb16_screens();
     write_drops_the_mask_and_keeps_the_corner();
+    write_saves_a_true_colour_ilbm();
     an_unknown_mode_becomes_the_best_one();
     a_replaced_bitmap_is_freed();
     an_ended_run_stays_ended();
@@ -2462,6 +2827,10 @@ int main() {
     translucency_is_recorded_at_the_layout();
     a_grey_palette_follows_new_colour_tables();
     a_source_that_goes_meanwhile_is_left_alone();
+    a_true_colour_source_that_goes_meanwhile_is_left_alone();
+    a_true_colour_write_fails_on_pixels_that_change_meanwhile();
+    a_true_colour_source_that_goes_while_rows_are_built();
+    a_source_that_goes_while_the_file_is_written();
     a_masked_render_follows_the_scroll_offsets();
     layouts_again_and_their_masks_and_cubes_leak_nothing();
     a_wide_picture_is_remapped_across_runs();

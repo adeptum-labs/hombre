@@ -54,15 +54,19 @@
 // PDTA_CRegs and no pens are obtained; on LUT8 it holds the pens, as a
 // planar one does. A true colour source is dithered into the destination's
 // colours or colour cube instead. A picture saved from there is the same
-// ILBM: DTM_WRITE writes the planar or indexed source bitmap.
+// ILBM: DTM_WRITE writes the planar or indexed source bitmap, or a chunky
+// true colour one as twenty-four planes.
 //
 // GM_RENDER blits the destination into the gadget's domain from the
 // scroll offsets on, through the mask plane or the alpha channel of a
 // transparent source, and marks a selection with a stipple of pen 2.
 // DTM_WRITE writes the picture, or its selection with its corner in the
-// header, as an ILBM with BMHD, CAMG, CMAP, NAME and a ByteRun1 BODY; a
-// side of more than 16383 pixels cannot be written. Methods the class
-// leaves to datatypesclass go on to it without a call of their own.
+// header, as an ILBM with BMHD, CAMG, NAME and a ByteRun1 BODY; an indexed
+// picture adds CMAP, a true colour one writes the planes of its red, green
+// and blue channels and, when a pixel of the rectangle is translucent, a
+// mask plane. A side of more than 16383 pixels cannot be written. Methods
+// the class leaves to datatypesclass go on to it without a call of their
+// own.
 //
 // The V43 interface is offered beside the V42 one. PDTA_SourceMode says
 // whether a subclass hands over a bitmap (PMODE_V42, the default) or the
