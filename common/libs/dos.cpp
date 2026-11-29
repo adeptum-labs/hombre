@@ -12531,6 +12531,19 @@ bool Dos::change_dir_through_patches(const char* path, u32& error, u32 process) 
         error = last_error(exec_->this_task());
         return false;
     }
+    GuestArgs args(*exec_);
+    const u32 fib = args.buffer(fib_SIZEOF);
+    const bool examined = fib != 0 && examine_lock(lock, fib);
+    u32 type = 0;
+    if (!examined || !m_->mem.read32(fib + fib_DirEntryType, type) ||
+        static_cast<i32>(type) <= 0) {
+        error = fib == 0     ? ERROR_NO_FREE_STORE
+                : examined   ? ERROR_OBJECT_WRONG_TYPE
+                             : last_error(exec_->this_task());
+        unlock_path(lock);
+        set_last_error(error);
+        return false;
+    }
     u32 old = 0;
     if (!current_dir_lock(lock, old)) {
         error = last_error(exec_->this_task());
@@ -12568,8 +12581,11 @@ bool Dos::current_dir_name(char* out, u32 size, u32 process) const {
         const CallResult c = exec_->call_patched(
             s, kGetCurrentDirName, base_, args_of<kGetCurrentDirName>(buffer, size));
         if (c.state != CallState::Refused) {
-            return c.state == CallState::Ran && c.d0 != 0 &&
-                   args.copy_out(buffer, out, size);
+            const bool read = c.state == CallState::Ran && c.d0 != 0 &&
+                              args.copy_out(buffer, out, size);
+            // The patch need not have ended its string.
+            out[read ? size - 1 : 0] = '\0';
+            return read;
         }
     }
     return current_dir_name_body(out, size, process);
@@ -12597,8 +12613,10 @@ bool Dos::prompt(char* out, u32 size, u32 process) const {
         const CallResult c = exec_->call_patched(s, kGetPrompt, base_,
                                                  args_of<kGetPrompt>(buffer, size));
         if (c.state != CallState::Refused) {
-            return c.state == CallState::Ran && c.d0 != 0 &&
-                   args.copy_out(buffer, out, size);
+            const bool read = c.state == CallState::Ran && c.d0 != 0 &&
+                              args.copy_out(buffer, out, size);
+            out[read ? size - 1 : 0] = '\0';
+            return read;
         }
     }
     return prompt_body(out, size, process);
@@ -12753,10 +12771,11 @@ u32 Dos::fault(u32 code, char* out, u32 size) const {
                 return 0;
             }
             const u32 n = c.d0 < size ? c.d0 : size - 1;
-            if (!args.copy_out(buffer, out, n + 1)) {
+            if (!args.copy_out(buffer, out, n)) {
                 LogLine().text("dos: a patch's fault text is not in guest memory").send();
                 return 0;
             }
+            out[n] = '\0';
             return n;
         }
     }
@@ -13476,7 +13495,11 @@ i32 Dos::get_var(const char* name, char* out, u32 size, u32 flags) {
             if (c.state != CallState::Ran || c.d0 == 0xFFFFFFFFu) {
                 return -1;
             }
-            const u32 n = c.d0 < size ? c.d0 : size;
+            // Only a binary variable asked for without a NUL fills the
+            // whole buffer.
+            const bool ended = (flags & GVF_DONT_NULL_TERM) == 0;
+            const u32 room = ended ? size - 1 : size;
+            const u32 n = c.d0 < room ? c.d0 : room;
             if (!args.copy_out(buffer, out, n)) {
                 LogLine().text("dos: a patch's variable is not in guest memory").send();
                 return -1;

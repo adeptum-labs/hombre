@@ -352,9 +352,82 @@ void a_failing_patch_sets_the_error() {
     CHECK_EQ(error, ERROR_OBJECT_NOT_FOUND);
 }
 
+// Answers success with a buffer filled to its last byte, no NUL in it.
+struct Fill {
+    u32 buffer_reg = 1;  // the data register holding the buffer
+    u32 size_reg = 2;
+    u32 answer = 0xFFFFFFFF;
+};
+
+void fill_buffer(HombreCall* call, HombreRegs* regs, void* user) {
+    const Fill& fill = *static_cast<Fill*>(user);
+    const u32 size = regs->d[fill.size_reg];
+    uint8_t* at = hombre_patch_api(HOMBRE_PATCH_ABI)
+                      ->guest_bytes(call, regs->d[fill.buffer_reg], size);
+    CHECK(at != nullptr);
+    for (u32 i = 0; at != nullptr && i < size; ++i) {
+        at[i] = 'x';
+    }
+    regs->d[0] = fill.answer;
+}
+
+void install_fill(u32 dos, u32 lvo, Fill& fill) {
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), dos, -static_cast<i32>(lvo), 0,
+                               fill_buffer, &fill, "unterminated"};
+    u32 handle = 0;
+    u32 old = 0;
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
+}
+
+void strings_a_patch_leaves_unterminated_are_ended() {
+    Libraries l;
+    Fill name{1, 2, 0xFFFFFFFF};
+    Fill prompt{1, 2, 0xFFFFFFFF};
+    Fill fault{3, 4, 100};
+    Fill var{2, 3, 100};
+    install_fill(l.dos, dos_lvo::GetCurrentDirName, name);
+    install_fill(l.dos, dos_lvo::GetPrompt, prompt);
+    install_fill(l.dos, dos_lvo::Fault, fault);
+    install_fill(l.dos, dos_lvo::GetVar, var);
+    char out[8];
+    std::memset(out, 'y', sizeof out);
+    CHECK(g_dos.current_dir_name(out, sizeof out));
+    CHECK_EQ(out[7], '\0');
+    std::memset(out, 'y', sizeof out);
+    CHECK(g_dos.prompt(out, sizeof out));
+    CHECK_EQ(out[7], '\0');
+    std::memset(out, 'y', sizeof out);
+    CHECK_EQ(g_dos.fault(ERROR_OBJECT_NOT_FOUND, out, sizeof out), 7u);
+    CHECK_EQ(out[7], '\0');
+    std::memset(out, 'y', sizeof out);
+    CHECK_EQ(g_dos.get_var("Probe", out, sizeof out), 7);
+    CHECK_EQ(out[7], '\0');
+}
+
+void a_patched_change_dir_refuses_a_file() {
+    Libraries l;
+    const u8 content[] = {'a'};
+    u32 error = 0;
+    CHECK(g_dos.write_file("RAM:Plain.txt", content, sizeof content, error));
+    Seen seen;
+    seen.pass = true;
+    install(l.dos, dos_lvo::Lock, seen);
+    char before[64]{};
+    char after[64]{};
+    g_dos.current_dir_name(before, sizeof before);
+    CHECK(!g_dos.change_dir("RAM:Plain.txt", error));
+    CHECK_EQ(error, ERROR_OBJECT_WRONG_TYPE);
+    g_dos.current_dir_name(after, sizeof after);
+    CHECK(std::strcmp(before, after) == 0);
+    // The lock taken to look at it is given back.
+    CHECK(g_dos.delete_file("RAM:Plain.txt", error));
+}
+
 }  // namespace
 
 int main() {
+    strings_a_patch_leaves_unterminated_are_ended();
+    a_patched_change_dir_refuses_a_file();
     for (const Probe& probe : kProbes) {
         the_gate_runs_the_patch(probe);
     }
