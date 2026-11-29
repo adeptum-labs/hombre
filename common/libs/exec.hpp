@@ -466,11 +466,11 @@ public:
     void raw_free(u32 addr, u32 bytes) { free(addr, bytes); }
 
     // The attributes of the region that holds addr, 0 if none does.
-    u32 type_of_mem(u32 addr) const;
+    u32 type_of_mem(u32 addr);  // gate: TypeOfMem
 
     // AddResource: puts the resource node at node on ResourceList by its
     // priority, as AddResource does.
-    void add_resource(u32 node);
+    void add_resource(u32 node);  // gate: AddResource
 
     // Creates a native library and adds it to the library list. Vector n
     // (at base - 6 * n) is [0xA000 | id][0x4E75] and calls fns[n - 1].fn
@@ -504,8 +504,8 @@ public:
 
     // Opens and closes a library as the OpenLibrary and CloseLibrary vectors
     // do, for C++ code running in a native of a task.
-    u32 open_library(const char* name, u16 version);
-    void close_library(u32 base);
+    u32 open_library(const char* name, u16 version);  // gate: OpenLibrary
+    void close_library(u32 base);                      // gate: CloseLibrary
 
     // Calls the function at vector lvo (n of LVO -n) of the library at base
     // with the registers of args, as 68000 code calls it: a native vector
@@ -687,7 +687,7 @@ public:
     // where its final RTS returns, the exit stub when it is 0. A detached
     // task outlives the command that started it: end_child_tasks leaves it
     // running. Returns task, or 0 if it could not be started.
-    u32 spawn(u32 task, u32 init_pc, u32 final_pc, bool detached);
+    u32 spawn(u32 task, u32 init_pc, u32 final_pc, bool detached);  // gate: AddTask
 
     // Like spawn, but task_main calls body(arg) with the task's exec state
     // (ThisTask, nest counts) set as for 68000 code, then ends the task as a
@@ -698,7 +698,12 @@ public:
     // Sets the bits of mask in the task's tc_SigRecvd and wakes it when it
     // waits for them; Ctrl+C also cuts a non-boot task's Delay short. An
     // address that is not a scheduled task is logged and left alone.
-    void signal_task(u32 task, u32 mask);
+    void signal_task(u32 task, u32 mask);  // gate: Signal
+
+    // The running task's signal bits: signal_num, or any with all ones.
+    // All ones when the bit cannot be had.
+    u32 alloc_signal(u32 signal_num);  // gate: AllocSignal
+    void free_signal(u32 signal_num);  // gate: FreeSignal
 
     // Called for every task exec removes, before the task's slot is
     // released. self is true when the task removed itself, in which case D0
@@ -709,25 +714,25 @@ public:
 
     // Allocates and initialises a PA_SIGNAL MsgPort for the current task, or
     // returns 0 if memory or signals are exhausted.
-    u32 create_port();
+    u32 create_port();  // gate: CreateMsgPort
 
     // Frees a port made by create_port or CreateMsgPort; ignores 0.
-    void delete_port(u32 port);
+    void delete_port(u32 port);  // gate: DeleteMsgPort
 
     // Queues message at the tail of port and signals mp_SigTask when
     // mp_Flags is PA_SIGNAL. False if port or message is 0 or faults.
-    bool post_message(u32 port, u32 message);
+    bool post_message(u32 port, u32 message);  // gate: PutMsg
 
     // Removes and returns the head message of port, or 0 if it is empty.
-    u32 get_message(u32 port);
+    u32 get_message(u32 port);  // gate: GetMsg
 
     // Replies message to its mn_ReplyPort (or marks it NT_FREEMSG when null).
-    bool reply_message(u32 message);
+    bool reply_message(u32 message);  // gate: ReplyMsg
 
     // Replies a timer's request. A fault on the request or on its reply port
     // is logged and dropped, and the current task's run state is left alone.
     // False when the reply was not delivered.
-    bool reply_timer_message(u32 message);
+    bool reply_timer_message(u32 message);  // gate: ReplyMsg
 
     // Expires any due sleeping tasks and invokes the registered timer hook.
     void expire_timers();
@@ -1029,6 +1034,19 @@ private:
         kGateFreeVec,
         kGateAllocEntry,
         kGateFreeEntry,
+        kGateTypeOfMem,
+        kGateAddResource,
+        kGateOpenLibrary,
+        kGateCloseLibrary,
+        kGateCreateMsgPort,
+        kGateDeleteMsgPort,
+        kGatePutMsg,
+        kGateGetMsg,
+        kGateReplyMsg,
+        kGateSignal,
+        kGateAllocSignal,
+        kGateFreeSignal,
+        kGateAddTask,
         kGates
     };
     FunctionSlot slots_[kGates]{};
@@ -1039,6 +1057,23 @@ private:
     // The block a patch answered, 0 when it is no block of bytes bytes.
     u32 checked_block(u32 block, u32 bytes, const char* function) const;
     void free_entry_body(u32 list);
+    u32 type_of_mem_body(u32 addr) const;
+    void add_resource_body(u32 node);
+    u32 open_library_body(const char* name, u16 version);
+    void close_library_body(u32 base);
+    u32 create_port_body();
+    void delete_port_body(u32 port);
+    bool post_message_body(u32 port, u32 message);
+    u32 get_message_body(u32 port);
+    bool reply_message_body(u32 message);
+    bool reply_timer_message_body(u32 message);
+    u32 spawn_body(u32 task, u32 init_pc, u32 final_pc, bool detached);
+    void signal_task_body(u32 task, u32 mask);
+    u32 alloc_signal_body(u32 signal_num);
+    void free_signal_body(u32 signal_num);
+    // Gives the task a patched AddTask started what a detached spawn gives:
+    // AddTask itself has no word for it.
+    void detach_spawned(u32 task);
     // Takes every patch off the vector of slot, keeping the records.
     void quarantine(const FunctionSlot& slot, u32 base);
     friend class InternalCall;
@@ -1169,6 +1204,25 @@ private:
 };
 
 // Held over a library call that Hombre makes for itself.
+// Guest copies of what C++ hands a patched function, gone with the object.
+// No patch sees them allocated.
+class GuestArgs {
+public:
+    explicit GuestArgs(Exec& e) : e_(e) {}
+    ~GuestArgs();
+
+    GuestArgs(const GuestArgs&) = delete;
+    GuestArgs& operator=(const GuestArgs&) = delete;
+
+    // The string with its NUL, 0 when there is no memory. One per object.
+    u32 string(const char* s);
+
+private:
+    Exec& e_;
+    u32 block_ = 0;
+    u32 bytes_ = 0;
+};
+
 class InternalCall {
 public:
     explicit InternalCall(Exec& e) : e_(e) { ++e_.internal_calls_; }

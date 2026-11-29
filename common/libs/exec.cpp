@@ -450,7 +450,7 @@ struct ExecOps {
     }
 
     static void type_of_mem(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).type_of_mem(m.cpu.a[1]));
+        native::set_result(m, of(ctx).type_of_mem_body(m.cpu.a[1]));
     }
 
     static void alloc_vec(void* ctx, Machine& m) {
@@ -705,7 +705,7 @@ struct ExecOps {
         Exec& e = of(ctx);
         const u32 task_raw = m.cpu.a[1];
         const u32 task = native::guest_address(m, task_raw);
-        const u32 spawned = e.spawn(task, m.cpu.a[2], m.cpu.a[3], false);
+        const u32 spawned = e.spawn_body(task, m.cpu.a[2], m.cpu.a[3], false);
         native::set_result(m, spawned != 0 ? task_raw : 0);
     }
 
@@ -1343,7 +1343,7 @@ struct ExecOps {
         const u32 pa = flags & 3;
         if (pa == PA_SIGNAL) {
             if (sig_bit < 32 && sig_task != 0) {
-                signal_task(e, b, sig_task, 1u << sig_bit);
+                e.signal_task(sig_task, 1u << sig_bit);
             }
         } else if (pa == PA_SOFTINT) {
             if (!e.softint_logged_) {
@@ -1356,13 +1356,13 @@ struct ExecOps {
 
     static void create_msg_port_lvo(void* ctx, Machine& m) {
         Exec& e = of(ctx);
-        const u32 port = e.create_port();
+        const u32 port = e.create_port_body();
         e.claim_for_program(port, MP_SIZE);
         native::set_result(m, port);
     }
 
     static void delete_msg_port_lvo(void* ctx, Machine& m) {
-        of(ctx).delete_port(m.cpu.a[0]);
+        of(ctx).delete_port_body(m.cpu.a[0]);
     }
 
     static void add_port_lvo(void* ctx, Machine& m) {
@@ -3247,10 +3247,49 @@ constexpr FunctionDef kAllocEntry{exec_lvo::AllocEntry, "AllocEntry", ExecOps::a
                                   {Reg::A0}, false, 0x80000000u, false};
 constexpr FunctionDef kFreeEntry{exec_lvo::FreeEntry, "FreeEntry", ExecOps::free_entry, 1,
                                  {Reg::A0}, false, 0, true};
+constexpr FunctionDef kTypeOfMem{exec_lvo::TypeOfMem, "TypeOfMem", ExecOps::type_of_mem, 1,
+    {Reg::A1}, false, 0, true};
+constexpr FunctionDef kAddResource{exec_lvo::AddResource, "AddResource", ExecOps::add_resource_lvo, 1,
+    {Reg::A1}, false, 0, true};
+constexpr FunctionDef kOpenLibrary{exec_lvo::OpenLibrary, "OpenLibrary", ExecOps::open_library_lvo, 2,
+    {Reg::A1, Reg::D0}, false, 0, false};
+constexpr FunctionDef kCloseLibrary{exec_lvo::CloseLibrary, "CloseLibrary", ExecOps::close_library, 1,
+    {Reg::A1}, false, 0, false};
+constexpr FunctionDef kCreateMsgPort{exec_lvo::CreateMsgPort, "CreateMsgPort", ExecOps::create_msg_port_lvo, 0,
+    {}, false, 0, false};
+constexpr FunctionDef kDeleteMsgPort{exec_lvo::DeleteMsgPort, "DeleteMsgPort", ExecOps::delete_msg_port_lvo, 1,
+    {Reg::A0}, false, 0, true};
+constexpr FunctionDef kPutMsg{exec_lvo::PutMsg, "PutMsg", ExecOps::put_msg_lvo, 2,
+    {Reg::A0, Reg::A1}, false, 0, true};
+constexpr FunctionDef kGetMsg{exec_lvo::GetMsg, "GetMsg", ExecOps::get_msg_lvo, 1,
+    {Reg::A0}, false, 0, true};
+constexpr FunctionDef kReplyMsg{exec_lvo::ReplyMsg, "ReplyMsg", ExecOps::reply_msg_lvo, 1,
+    {Reg::A1}, false, 0, true};
+constexpr FunctionDef kSignal{exec_lvo::Signal, "Signal", ExecOps::signal_lvo, 2,
+    {Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kAllocSignal{exec_lvo::AllocSignal, "AllocSignal", ExecOps::alloc_signal_lvo, 1,
+    {Reg::D0}, false, 0xFFFFFFFFu, true};
+constexpr FunctionDef kFreeSignal{exec_lvo::FreeSignal, "FreeSignal", ExecOps::free_signal_lvo, 1,
+    {Reg::D0}, false, 0, true};
+constexpr FunctionDef kAddTask{exec_lvo::AddTask, "AddTask", ExecOps::add_task_lvo, 3,
+    {Reg::A1, Reg::A2, Reg::A3}, false, 0, true};
 
 // In the order of Exec::Gate.
 constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, &kAllocVec,
-                                             &kFreeVec, &kAllocEntry, &kFreeEntry};
+                                             &kFreeVec, &kAllocEntry, &kFreeEntry,
+    &kTypeOfMem,
+    &kAddResource,
+    &kOpenLibrary,
+    &kCloseLibrary,
+    &kCreateMsgPort,
+    &kDeleteMsgPort,
+    &kPutMsg,
+    &kGetMsg,
+    &kReplyMsg,
+    &kSignal,
+    &kAllocSignal,
+    &kFreeSignal,
+    &kAddTask};
 
 }  // namespace
 
@@ -3609,7 +3648,8 @@ u32 Exec::total_bytes(u32 attributes) const {
     return total;
 }
 
-u32 Exec::type_of_mem(u32 addr) const {
+// body of: TypeOfMem
+u32 Exec::type_of_mem_body(u32 addr) const {
     if (m_ == nullptr) {
         return 0;
     }
@@ -3761,7 +3801,8 @@ void Exec::free(u32 addr, u32 bytes) {
     mem.write32(region.header + MH_FREE, region.free_bytes);
 }
 
-void Exec::add_resource(u32 node) {
+// body of: AddResource
+void Exec::add_resource_body(u32 node) {
     if (m_ == nullptr || node == 0) {
         return;
     }
@@ -3866,7 +3907,8 @@ bool Exec::add_library_provider(const LibraryProvider& provider) {
     return true;
 }
 
-u32 Exec::open_library(const char* name, u16 version) {
+// body of: OpenLibrary
+u32 Exec::open_library_body(const char* name, u16 version) {
     if (m_ == nullptr || name == nullptr || !fits_name(name)) {
         return 0;
     }
@@ -3874,13 +3916,226 @@ u32 Exec::open_library(const char* name, u16 version) {
     return ExecOps::open_named(*this, b, name, version);
 }
 
-void Exec::close_library(u32 base) {
+// body of: CloseLibrary
+void Exec::close_library_body(u32 base) {
     if (m_ == nullptr || base == 0) {
         return;
     }
     Bus b(*m_);
     u32 seglist = 0;
     (void)ExecOps::close_library_base(*this, b, base, seglist);
+}
+
+// --- exec's other functions and their gates -------------------------------
+
+u32 Exec::type_of_mem(u32 addr) {
+    const FunctionSlot& s = slots_[kGateTypeOfMem];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kTypeOfMem, base_, args_of<kTypeOfMem>(addr));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return type_of_mem_body(addr);
+}
+
+void Exec::add_resource(u32 node) {
+    const FunctionSlot& s = slots_[kGateAddResource];
+    if (patched(s) &&
+        call_patched(s, kAddResource, base_, args_of<kAddResource>(node)).state !=
+            CallState::Refused) {
+        return;
+    }
+    add_resource_body(node);
+}
+
+u32 Exec::open_library(const char* name, u16 version) {
+    const FunctionSlot& s = slots_[kGateOpenLibrary];
+    if (name != nullptr && patched(s)) {
+        GuestArgs args(*this);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("exec: no memory to hand ").text(name).text(" to a patch").send();
+            return 0;
+        }
+        const CallResult c =
+            call_patched(s, kOpenLibrary, base_, args_of<kOpenLibrary>(copy, version));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return open_library_body(name, version);
+}
+
+void Exec::close_library(u32 base) {
+    const FunctionSlot& s = slots_[kGateCloseLibrary];
+    if (patched(s) &&
+        call_patched(s, kCloseLibrary, base_, args_of<kCloseLibrary>(base)).state !=
+            CallState::Refused) {
+        return;
+    }
+    close_library_body(base);
+}
+
+u32 Exec::create_port() {
+    const FunctionSlot& s = slots_[kGateCreateMsgPort];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kCreateMsgPort, base_, args_of<kCreateMsgPort>());
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return create_port_body();
+}
+
+void Exec::delete_port(u32 port) {
+    const FunctionSlot& s = slots_[kGateDeleteMsgPort];
+    if (patched(s) &&
+        call_patched(s, kDeleteMsgPort, base_, args_of<kDeleteMsgPort>(port)).state !=
+            CallState::Refused) {
+        return;
+    }
+    delete_port_body(port);
+}
+
+bool Exec::post_message(u32 port, u32 message) {
+    const FunctionSlot& s = slots_[kGatePutMsg];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kPutMsg, base_, args_of<kPutMsg>(port, message));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran;
+        }
+    }
+    return post_message_body(port, message);
+}
+
+u32 Exec::get_message(u32 port) {
+    const FunctionSlot& s = slots_[kGateGetMsg];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kGetMsg, base_, args_of<kGetMsg>(port));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return get_message_body(port);
+}
+
+bool Exec::reply_message(u32 message) {
+    const FunctionSlot& s = slots_[kGateReplyMsg];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kReplyMsg, base_, args_of<kReplyMsg>(message));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran;
+        }
+    }
+    return reply_message_body(message);
+}
+
+bool Exec::reply_timer_message(u32 message) {
+    const FunctionSlot& s = slots_[kGateReplyMsg];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kReplyMsg, base_, args_of<kReplyMsg>(message));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran;
+        }
+    }
+    return reply_timer_message_body(message);
+}
+
+void Exec::signal_task(u32 task, u32 mask) {
+    const FunctionSlot& s = slots_[kGateSignal];
+    if (patched(s) &&
+        call_patched(s, kSignal, base_, args_of<kSignal>(task, mask)).state !=
+            CallState::Refused) {
+        return;
+    }
+    signal_task_body(task, mask);
+}
+
+u32 Exec::alloc_signal(u32 signal_num) {
+    const FunctionSlot& s = slots_[kGateAllocSignal];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocSignal, base_, args_of<kAllocSignal>(signal_num));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_signal_body(signal_num);
+}
+
+void Exec::free_signal(u32 signal_num) {
+    const FunctionSlot& s = slots_[kGateFreeSignal];
+    if (patched(s) &&
+        call_patched(s, kFreeSignal, base_, args_of<kFreeSignal>(signal_num)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_signal_body(signal_num);
+}
+
+u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {
+    const FunctionSlot& s = slots_[kGateAddTask];
+    if (patched(s)) {
+        const CallResult c =
+            call_patched(s, kAddTask, base_, args_of<kAddTask>(task, init_pc, final_pc));
+        if (c.state != CallState::Refused) {
+            if (detached && c.d0 != 0) {
+                detach_spawned(task);
+            }
+            return c.d0;
+        }
+    }
+    return spawn_body(task, init_pc, final_pc, detached);
+}
+
+void Exec::detach_spawned(u32 task) {
+    const i32 id = sched_.find(task);
+    if (id < 0) {
+        return;
+    }
+    tasks_[id].detached = true;
+    tasks_[id].cpu.d[0] = m_->cpu.d[0];
+    tasks_[id].cpu.a[0] = m_->cpu.a[0];
+}
+
+// body of: AllocSignal
+u32 Exec::alloc_signal_body(u32 signal_num) {
+    if (m_ == nullptr) {
+        return 0xFFFFFFFF;
+    }
+    Bus b(*m_);
+    return ExecOps::alloc_signal(*this, b, signal_num);
+}
+
+// body of: FreeSignal
+void Exec::free_signal_body(u32 signal_num) {
+    if (m_ == nullptr) {
+        return;
+    }
+    Bus b(*m_);
+    ExecOps::free_signal(*this, b, signal_num);
+}
+
+GuestArgs::~GuestArgs() {
+    if (block_ != 0) {
+        e_.raw_free(block_, bytes_);
+    }
+}
+
+u32 GuestArgs::string(const char* s) {
+    u32 length = 0;
+    while (s[length] != '\0') {
+        ++length;
+    }
+    block_ = e_.raw_alloc(length + 1, MEMF_PUBLIC);
+    if (block_ == 0) {
+        return 0;
+    }
+    bytes_ = length + 1;
+    for (u32 i = 0; i < bytes_; ++i) {
+        e_.guest_pointer(block_, bytes_)[i] = static_cast<uint8_t>(s[i]);
+    }
+    return block_;
 }
 
 // --- exec's memory functions and their gates ------------------------------
@@ -4208,7 +4463,8 @@ void Exec::quarantine(const FunctionSlot& slot, u32 base) {
     m_->jit->flush();
 }
 
-u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {
+// body of: AddTask add_task_lvo spawn
+u32 Exec::spawn_body(u32 task, u32 init_pc, u32 final_pc, bool detached) {
     if (m_ == nullptr) {
         return 0;
     }
@@ -4483,7 +4739,8 @@ bool Exec::task_context(u32 slot, m68k::CpuState& cpu, const char*& native) cons
     return true;
 }
 
-u32 Exec::create_port() {
+// body of: CreateMsgPort create_msg_port_lvo create_port
+u32 Exec::create_port_body() {
     if (m_ == nullptr) {
         return 0;
     }
@@ -4492,7 +4749,7 @@ u32 Exec::create_port() {
         return 0;
     }
     Bus b(*m_);
-    const u32 sig = ExecOps::alloc_signal(*this, b, 0xFFFFFFFF);
+    const u32 sig = alloc_signal(0xFFFFFFFF);
     if (sig >= 32 || !b.ok()) {
         free_mem(port, MP_SIZE);
         return 0;
@@ -4503,7 +4760,7 @@ u32 Exec::create_port() {
     b.w32(port + mp_SigTask, task_);
     new_list(b, port + mp_MsgList, NT_MESSAGE);
     if (!b.ok()) {
-        ExecOps::free_signal(*this, b, sig);
+        free_signal(sig);
         free_mem(port, MP_SIZE);
         return 0;
     }
@@ -4511,7 +4768,8 @@ u32 Exec::create_port() {
     return port;
 }
 
-void Exec::delete_port(u32 port) {
+// body of: DeleteMsgPort delete_msg_port_lvo delete_port
+void Exec::delete_port_body(u32 port) {
     if (m_ == nullptr || native::guest_address(*m_, port) == 0) {
         return;
     }
@@ -4528,7 +4786,7 @@ void Exec::delete_port(u32 port) {
     // task that has ended keeps nothing to free.
     const u32 owner = b.r32(port + mp_SigTask);
     if (owner == task_) {
-        ExecOps::free_signal(*this, b, sig);
+        free_signal(sig);
     } else if (sig < 32 && ExecOps::known_task(*this, owner)) {
         ExecOps::store_sig_alloc_of(*this, b, owner,
                                     ExecOps::sig_alloc_of(*this, b, owner) & ~(1u << sig));
@@ -4536,7 +4794,8 @@ void Exec::delete_port(u32 port) {
     free_mem(port, MP_SIZE);
 }
 
-bool Exec::post_message(u32 port, u32 message) {
+// body of: PutMsg post_message
+bool Exec::post_message_body(u32 port, u32 message) {
     if (m_ == nullptr || native::guest_address(*m_, port) == 0 ||
         native::guest_address(*m_, message) == 0) {
         return false;
@@ -4545,7 +4804,8 @@ bool Exec::post_message(u32 port, u32 message) {
     return ExecOps::queue_message(*this, b, port, message, NT_MESSAGE);
 }
 
-u32 Exec::get_message(u32 port) {
+// body of: GetMsg get_message
+u32 Exec::get_message_body(u32 port) {
     if (m_ == nullptr || native::guest_address(*m_, port) == 0) {
         return 0;
     }
@@ -4553,7 +4813,8 @@ u32 Exec::get_message(u32 port) {
     return ExecOps::get_msg(b, port);
 }
 
-bool Exec::reply_message(u32 message) {
+// body of: ReplyMsg reply_message
+bool Exec::reply_message_body(u32 message) {
     if (m_ == nullptr) {
         return false;
     }
@@ -4561,7 +4822,8 @@ bool Exec::reply_message(u32 message) {
     return ExecOps::reply_msg(*this, b, message);
 }
 
-bool Exec::reply_timer_message(u32 message) {
+// body of: ReplyMsg reply_timer_message
+bool Exec::reply_timer_message_body(u32 message) {
     if (m_ == nullptr) {
         return false;
     }
@@ -4841,7 +5103,8 @@ void Exec::signal_current_task(u32 mask) {
     }
 }
 
-void Exec::signal_task(u32 task, u32 mask) {
+// body of: Signal signal_task
+void Exec::signal_task_body(u32 task, u32 mask) {
     if (m_ == nullptr || task == 0) {
         return;
     }

@@ -31,7 +31,7 @@ ungated	common/libs/boopsi.hpp	32	not gated yet
 ungated	common/libs/console_device.hpp	4	not gated yet
 ungated	common/libs/cybergraphics.hpp	2	not gated yet
 ungated	common/libs/dos.hpp	80	not gated yet
-ungated	common/libs/exec.hpp	83	not gated yet
+ungated	common/libs/exec.hpp	71	not gated yet
 ungated	common/libs/expansion_library.hpp	3	not gated yet
 ungated	common/libs/gadtools.hpp	21	not gated yet
 ungated	common/libs/graphics.hpp	45	not gated yet
@@ -46,10 +46,11 @@ ungated	common/libs/scsi_device.hpp	2	not gated yet
 ungated	common/libs/timer_device.hpp	9	not gated yet
 ungated	common/libs/version_library.hpp	2	not gated yet
 ungated	common/libs/workbench.hpp	75	not gated yet
-raw_alloc	common/libs/dos.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
-raw_alloc	common/libs/exec.cpp	2	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
-raw_alloc	common/libs/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
-raw_alloc	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
-raw_free	common/libs/dos.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
-raw_free	common/libs/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
-raw_free	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
+raw_alloc	common/libs/dos.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_alloc	common/libs/exec.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_alloc	common/libs/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_alloc	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_free	common/libs/dos.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_free	common/libs/exec.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_free	common/libs/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_free	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
