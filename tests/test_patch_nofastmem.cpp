@@ -234,6 +234,60 @@ void an_allocation_after_the_run_ended_gives_a_block() {
     CHECK_EQ(r.get32(kCount), 0u);
 }
 
+// The two patches of NoFastMem, as its code has them: AllocMem asks for chip
+// and never fast memory, AvailMem asks for chip as well.
+struct NoFastMem {
+    static constexpr u32 kAlloc = 0x3200;
+    static constexpr u32 kAvail = 0x3220;
+    u32 alloc_old = 0;
+    u32 avail_old = 0;
+
+    explicit NoFastMem(Rig& r) {
+        // BSET #1,D1 ; BCLR #2,D1 ; JMP old.l
+        r.code(kAlloc, {0x08C1, 0x0001, 0x0881, 0x0002, 0x4EF9, 0, 0});
+        // BSET #1,D1 ; JMP old.l
+        r.code(kAvail, {0x08C1, 0x0001, 0x4EF9, 0, 0});
+        alloc_old = set_function(r, exec_lvo::AllocMem, kAlloc);
+        r.put32(kAlloc + 10, alloc_old);
+        avail_old = set_function(r, exec_lvo::AvailMem, kAvail);
+        r.put32(kAvail + 6, avail_old);
+        g_jit.flush();
+    }
+
+    void remove(Rig& r) {
+        CHECK_EQ(set_function(r, exec_lvo::AllocMem, alloc_old), kAlloc);
+        CHECK_EQ(set_function(r, exec_lvo::AvailMem, avail_old), kAvail);
+    }
+};
+
+bool in_chip(u32 address) { return address != 0 && address < kTestChipEnd; }
+
+void nofastmem_patches_reach_cpp_callers() {
+    Rig r;
+    const u32 fast_before = g_exec.avail_mem(MEMF_FAST);
+    CHECK(fast_before > 0);
+    NoFastMem patches(r);
+    CHECK_EQ(g_exec.avail_mem(MEMF_FAST), 0u);
+    CHECK_EQ(g_exec.avail_mem(MEMF_ANY), g_exec.avail_mem(MEMF_CHIP));
+    CHECK(in_chip(g_exec.alloc_mem(64, MEMF_FAST)));
+    CHECK(in_chip(g_exec.alloc_vec(64, MEMF_PUBLIC)));
+    CHECK(in_chip(g_exec.create_port()));
+    constexpr u32 kList = 0x4000;
+    for (u32 i = 0; i < ML_ME; ++i) {
+        r.put8(kList + i, 0);
+    }
+    r.put16(kList + ML_NUMENTRIES, 1);
+    r.put32(kList + ML_ME, MEMF_FAST);
+    r.put32(kList + ML_ME + ME_LENGTH, 32);
+    const u32 list = g_exec.alloc_entry(kList);
+    CHECK(in_chip(list));
+    CHECK(in_chip(r.get32(list + ML_ME)));
+    patches.remove(r);
+    CHECK_EQ(g_exec.patch_records(), 0u);
+    CHECK(g_exec.avail_mem(MEMF_FAST) > 0);
+    CHECK(!in_chip(g_exec.alloc_mem(64, MEMF_PUBLIC)));
+}
+
 }  // namespace
 
 int main() {
@@ -244,5 +298,6 @@ int main() {
     a_block_hombre_allocates_for_itself_is_not_claimed();
     the_frees_of_an_ended_program_run_exec_itself();
     an_allocation_after_the_run_ended_gives_a_block();
+    nofastmem_patches_reach_cpp_callers();
     return check::finish("test_patch_nofastmem");
 }
