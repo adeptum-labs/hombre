@@ -276,7 +276,7 @@ void log_too_deep(bool by_count) {
 
 // Calls 68000 code from a native. It saves the registers when made; the
 // caller then sets the arguments in the CPU and calls run(), which on a
-// return keeps D0 and A3 and puts every register back as it was saved.
+// return keeps D0, D1 and A3 and puts every register back as it was saved.
 class GuestCall {
 public:
     GuestCall(u32& depth, Bus& bus) : depth_(depth), bus_(bus), cpu_(bus.machine().cpu) {
@@ -305,6 +305,7 @@ public:
         const ExitReason why = bus_.machine().jit->call_guest(entry, kGuestCallBlocks);
         --depth_;
         d0_ = cpu_.d[0];
+        d1_ = cpu_.d[1];
         a3_ = cpu_.a[3];
         for (u32 i = 0; i < 8; ++i) {
             cpu_.d[i] = d_[i];
@@ -318,6 +319,7 @@ public:
     }
 
     u32 d0() const { return d0_; }
+    u32 d1() const { return d1_; }
     u32 a3() const { return a3_; }
 
 private:
@@ -327,6 +329,7 @@ private:
     u32 d_[8];
     u32 a_[8];
     u32 d0_ = 0;
+    u32 d1_ = 0;
     u32 a3_ = 0;
 };
 
@@ -2318,7 +2321,8 @@ struct ExecOps {
     // count or the host stack fails; when soft, the run goes on, so that a
     // caller in C++ can give up the work it was doing.
     static bool call_vector(Exec& e, Bus& b, u32 base, u32 lvo, const LibraryCall& args,
-                            u32& d0_out, const char* what, bool soft) {
+                            u32& d0_out, const char* what, bool soft,
+                            u32* d1_out = nullptr) {
         CpuState& cpu = e.m_->cpu;
         if (native::run_ended(*e.m_)) {
             b.stop();
@@ -2339,14 +2343,26 @@ struct ExecOps {
             }
             cpu.a[6] = base;
         };
-        if ((w0 & 0xF000u) == native::kALine && w1 == native::kRts) {
+        // An A-line call and RTS, on the vector itself or where it jumps
+        // to, runs straight from here.
+        u32 target = vec;
+        u32 line = w0;
+        u32 next = w1;
+        if (w0 == native::kJmpAbsL) {
+            target = b.r32(vec + 2);
+            u32 code = 0;
+            const bool read = (target & 1) == 0 && e.m_->mem.read32(target, code);
+            line = read ? code >> 16 : 0;
+            next = read ? code & 0xFFFFu : 0;
+        }
+        if ((line & 0xF000u) == native::kALine && next == native::kRts) {
             u32 saved_d[8];
             u32 saved_a[8];
             for (u32 i = 0; i < 8; ++i) {
                 saved_d[i] = cpu.d[i];
                 saved_a[i] = cpu.a[i];
             }
-            const u16 id = static_cast<u16>(w0 & 0x0FFFu);
+            const u16 id = static_cast<u16>(line & 0x0FFFu);
             // A vector may name any native, OpenDevice itself included, so
             // direct calls nest under the same limit as calls into 68000
             // code.
@@ -2361,7 +2377,7 @@ struct ExecOps {
             const ExitReason before = cpu.exit;
             load();
             ++e.call_depth_;
-            const bool called = e.m_->jit->call_native(id);
+            const bool called = call_aline(e, target, id);
             --e.call_depth_;
             if (called) {
                 // Only an exit the call itself set means the run ended in it.
@@ -2370,6 +2386,9 @@ struct ExecOps {
                     return false;
                 }
                 d0_out = cpu.d[0];
+                if (d1_out != nullptr) {
+                    *d1_out = cpu.d[1];
+                }
                 for (u32 i = 0; i < 8; ++i) {
                     cpu.d[i] = saved_d[i];
                     cpu.a[i] = saved_a[i];
@@ -2387,7 +2406,24 @@ struct ExecOps {
             return false;
         }
         d0_out = call.d0();
+        if (d1_out != nullptr) {
+            *d1_out = call.d1();
+        }
         return true;
+    }
+
+    // Runs native id as the A-line at target runs it, with the program
+    // counter past it. A native that ends the run keeps the one it set.
+    static bool call_aline(Exec& e, u32 target, u16 id) {
+        CpuState& cpu = e.m_->cpu;
+        const u32 pc = cpu.pc;
+        const ExitReason before = cpu.exit;
+        cpu.pc = target + 2;
+        const bool called = e.m_->jit->call_native(id);
+        if (cpu.exit == before) {
+            cpu.pc = pc;
+        }
+        return called;
     }
 
     static bool call_device_vector(Exec& e, Bus& b, u32 dev, u32 lvo, u32 d0, u32 d1, u32 a1,
@@ -3770,7 +3806,7 @@ void Exec::add_resource(u32 node) {
 }
 
 u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list_offset,
-                           const NativeVector* fns, u32 count, void* ctx, u32 pos_size) {
+                           const NativeVector* fns, u32 count, void* ctx, u32 pos_size, FunctionSlot* slots) {
     if (m_ == nullptr || name == nullptr || (count != 0 && fns == nullptr) || pos_size > 0xFFFF) {
         return 0;
     }
@@ -3839,18 +3875,22 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
     if (!b.ok()) {
         return 0;
     }
+    for (u32 i = 0; slots != nullptr && i < count; ++i) {
+        const u32 vec = lib - LIB_VECTSIZE * (i + 1);
+        slots[i] = FunctionSlot{vec, b.r32(vec), 0};
+    }
     ++library_count_;
     return lib;
 }
 
 u32 Exec::make_native_library(const char* name, u16 version, const NativeVector* fns, u32 count,
-                              void* ctx, u32 pos_size) {
-    return make_native_node(name, version, NT_LIBRARY, LibList, fns, count, ctx, pos_size);
+                              void* ctx, u32 pos_size, FunctionSlot* slots) {
+    return make_native_node(name, version, NT_LIBRARY, LibList, fns, count, ctx, pos_size, slots);
 }
 
 u32 Exec::make_native_device(const char* name, u16 version, const NativeVector* fns, u32 count,
-                             void* ctx, u32 pos_size) {
-    return make_native_node(name, version, NT_DEVICE, DeviceList, fns, count, ctx, pos_size);
+                             void* ctx, u32 pos_size, FunctionSlot* slots) {
+    return make_native_node(name, version, NT_DEVICE, DeviceList, fns, count, ctx, pos_size, slots);
 }
 
 bool Exec::add_library_provider(const LibraryProvider& provider) {
@@ -3885,6 +3925,18 @@ bool Exec::call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0) {
     }
     Bus b(*m_);
     return ExecOps::call_vector(*this, b, base, lvo, args, d0, "library", true);
+}
+
+CallResult Exec::call_patched(const FunctionSlot& slot, const FunctionDef& f, u32 base,
+                              const LibraryCall& regs) {
+    Bus b(*m_);
+    u32 d0 = 0;
+    u32 d1 = 0;
+    if (!ExecOps::call_vector(*this, b, base, base - slot.vector, regs, d0, "library", true,
+                              &d1)) {
+        return {CallState::Failed, f.failure, 0};
+    }
+    return {CallState::Ran, d0, f.result_d1 ? d1 : 0};
 }
 
 u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {

@@ -29,6 +29,7 @@
 #include "../slot_list.hpp"
 #include "../types.hpp"
 #include "native.hpp"
+#include "patch_gate.hpp"
 #include "patch_registry.hpp"
 #include "version.hpp"
 
@@ -407,13 +408,6 @@ struct LibraryProvider {
     const char* dir = nullptr;
 };
 
-// The registers a library function takes, for C++ that calls one through
-// its vector: D0 to D7 and A0 to A5. A6 is the library base.
-struct LibraryCall {
-    u32 d[8]{};
-    u32 a[6]{};
-};
-
 // Runs while Wait or WaitPort blocks with no wanted signal pending. False
 // stops the wait.
 struct IdleHook {
@@ -492,13 +486,16 @@ public:
     // positive part of the base is pos_size bytes (at least LIB_SIZE, at
     // most 0xFFFF), cleared, for a library with fields past the Library
     // node; the name follows it. Returns the library base, 0 on failure.
+    // slots, when given, receive the count vectors, for the library's gates.
     u32 make_native_library(const char* name, u16 version, const NativeVector* fns, u32 count,
-                            void* ctx = nullptr, u32 pos_size = ndk::LIB_SIZE);
+                            void* ctx = nullptr, u32 pos_size = ndk::LIB_SIZE,
+                            FunctionSlot* slots = nullptr);
 
     // Like make_native_library, but sets LN_TYPE = NT_DEVICE and enqueues on
     // ExecBase->DeviceList.
     u32 make_native_device(const char* name, u16 version, const NativeVector* fns, u32 count,
-                           void* ctx = nullptr, u32 pos_size = ndk::LIB_SIZE);
+                           void* ctx = nullptr, u32 pos_size = ndk::LIB_SIZE,
+                           FunctionSlot* slots = nullptr);
 
     // OpenLibrary of a library not in the list asks this for LIBS:<name>.
     // It may be set before init and is kept across it.
@@ -541,6 +538,17 @@ public:
     u32 vector_stub(u32 vec) const;
 
     u32 patch_records() const { return patches_.size(); }
+
+    // Whether the vector of slot no longer holds what it was made with.
+    bool patched(const FunctionSlot& slot) const {
+        u32 now = 0;
+        return slot.vector != 0 && m_->mem.read32(slot.vector, now) && now != slot.original;
+    }
+
+    // Calls the vector of a patched function of the library at base, for its
+    // gate. When the call is refused, the gate runs its own code instead.
+    CallResult call_patched(const FunctionSlot& slot, const FunctionDef& f, u32 base,
+                            const LibraryCall& regs);
 
     // PutMsg offers each message to this hook first. Kept across init.
     void set_message_hook(const MessageHook& hook) { message_hook_ = hook; }
@@ -907,7 +915,8 @@ private:
     };
 
     u32 make_native_node(const char* name, u16 version, u8 node_type, u32 list_offset,
-                         const NativeVector* fns, u32 count, void* ctx, u32 pos_size);
+                         const NativeVector* fns, u32 count, void* ctx, u32 pos_size,
+                         FunctionSlot* slots);
     void maybe_preempt();
     void hold_while_suspended();
     void end_for_rescue(u32 slot, const TaskInfo& info);
