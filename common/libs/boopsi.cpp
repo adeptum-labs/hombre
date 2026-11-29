@@ -546,6 +546,7 @@ u32 Boopsi::dispatch(u32 cl, u32 object, u32 msg) {
     if constexpr (kBoopsiTrace) {
         trace_.expected_entry = entry;
     }
+    const GuestRun guest(*exec_);
     const m68k::ExitReason why = m.jit->call_guest(entry, kDispatchBlocks);
     if constexpr (kBoopsiTrace) {
         trace_.expected_entry = 0;

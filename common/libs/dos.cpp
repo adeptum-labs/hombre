@@ -9356,6 +9356,7 @@ struct DosOps {
         cpu.d[0] = n;
         cpu.a[0] = p.args;
         cpu.a[7] = top - 4;
+        const GuestRun guest(*d.exec_);
         const ExitReason why = d.m_->jit->call_guest((seglist << 2) + 4, ~0ull);
         u32 rc = 0xFFFFFFFF;
         if (why == ExitReason::Returned) {
@@ -11724,6 +11725,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     exec_->begin_program(p.process, seglist, true);
     p.running = true;
     p.exited = false;
+    const GuestRun guest(*exec_);
     const ExitReason why = m_->jit->call_guest((seglist << 2) + 4, max_blocks);
     p.running = false;
     // A program that put another seglist in cli_Module, or cut the link out

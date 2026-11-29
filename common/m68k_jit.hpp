@@ -204,6 +204,11 @@ public:
         block_watch_ctx_ = ctx;
     }
 
+    // The blocks the outermost run has left. A caller may give a nested run
+    // a budget of its own and put this one back after it.
+    u64 block_budget() const { return budget_left_; }
+    void set_block_budget(u64 blocks) { budget_left_ = blocks; }
+
     RunState save_run_state() const {
         return RunState{budget_left_, run_depth_, native_, stop_, native_frame_,
                         in_block_native_};

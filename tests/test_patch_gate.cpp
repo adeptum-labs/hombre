@@ -163,14 +163,18 @@ void a_jump_to_a_native_stub_starts_no_nested_run() {
     CHECK_EQ(g.r.cpu().pc, 0x1234u);
 }
 
-void a_native_that_ends_the_run_keeps_its_pc() {
+void a_native_that_ends_the_run_is_reported_at_its_pc() {
     Gated g;
     g.make_stub(native_end);
     g.set(30, kStubAt);
     g.r.cpu().pc = 0x1234;
     g.r.cpu().exit = ExitReason::None;
+    g_lines.clear();
     CHECK_EQ(g.triple(5), 0xDEADu);
-    CHECK_EQ(g.r.cpu().pc, kStubAt + 2);
+    // The log has the pc the native left; the caller has its own back.
+    CHECK(logged_containing("ended with BusError at"));
+    CHECK(logged_containing("$3202"));
+    CHECK_EQ(g.r.cpu().pc, 0x1234u);
 }
 
 // 68000 code on Triple that gives its argument doubled.
@@ -353,6 +357,179 @@ void a_disk_function_that_cannot_run_fails_softly() {
     CHECK(logged("exec: library call refused: no stack"));
 }
 
+// --- patch runs ---------------------------------------------------------
+
+void a_faulting_patch_is_taken_off_and_the_caller_goes_on() {
+    Gated g;
+    g.r.code(kPatch, {0x4AFC});  // ILLEGAL
+    g.set(30, kPatch);
+    g.r.cpu().exit = ExitReason::None;
+    g_lines.clear();
+    CHECK_EQ(g.triple(5), 0xDEADu);
+    CHECK_EQ(g.bodies, 0u);
+    CHECK_EQ(g.r.cpu().exit, ExitReason::None);
+    CHECK(!g_exec.patched(g.slots[kTripleSlot]));
+    CHECK(logged_containing("exec: patch on gated.library Triple ended with Illegal at"));
+    CHECK_EQ(g.triple(5), 15u);
+    // The record stays, so the patch's code stays loaded.
+    CHECK(g_exec.function_set_within(kPatch, kPatch + 2));
+}
+
+void the_state_of_an_ended_run_survives_a_patch_run() {
+    Gated g;
+    double_triple(g);
+    g.r.cpu().exit = ExitReason::BusError;
+    g.r.cpu().pc = 0x1234;
+    g.r.cpu().trap_number = 2;
+    g.r.cpu().fault_addr = 0x99;
+    CHECK_EQ(g.triple(5), 10u);
+    CHECK_EQ(g.r.cpu().exit, ExitReason::BusError);
+    CHECK_EQ(g.r.cpu().pc, 0x1234u);
+    CHECK_EQ(g.r.cpu().trap_number, 2u);
+    CHECK_EQ(g.r.cpu().fault_addr, 0x99u);
+}
+
+void a_looping_patch_ends_with_its_own_budget() {
+    Gated g;
+    g.r.code(kPatch, {0x60FE});  // BRA.s itself
+    g.set(30, kPatch);
+    g.r.cpu().exit = ExitReason::None;
+    g_lines.clear();
+    CHECK_EQ(g.triple(5), 0xDEADu);
+    CHECK(logged_containing("ended with Budget"));
+    CHECK(!g_exec.patched(g.slots[kTripleSlot]));
+}
+
+// Calls the gate from inside a run.
+void call_the_gate(void*, Machine& m) {
+    g_inside = g_gated->triple(5);
+    if (m.cpu.exit == ExitReason::None) {
+        m.cpu.d[0] = g_inside;
+    }
+}
+
+u32 gate_caller(Gated& g) {
+    g_gated = &g;
+    const NativeVector fns[5] = {{nullptr, nullptr}, {nullptr, nullptr}, {nullptr, nullptr},
+                                 {nullptr, nullptr}, {call_the_gate, "Caller"}};
+    return g_exec.make_native_library("caller.library", kHombreLibVersion, fns, 5);
+}
+
+void a_looping_patch_leaves_the_outer_run_its_budget() {
+    Gated g;
+    const u32 caller = gate_caller(g);
+    g.r.code(kPatch, {0x60FE});
+    g.set(30, kPatch);
+    CHECK_EQ(g.r.call(caller, 30), ExitReason::Halt);
+    CHECK_EQ(g.r.cpu().d[0], 0xDEADu);
+    CHECK(!g_exec.patched(g.slots[kTripleSlot]));
+}
+
+void request_a_stop(void*, Machine& m) { m.jit->request_stop(); }
+
+// A patch on Triple that calls a native asking for the run to stop.
+void stopping_patch(Gated& g) {
+    const NativeVector fns[5] = {{nullptr, nullptr}, {nullptr, nullptr}, {nullptr, nullptr},
+                                 {nullptr, nullptr}, {request_a_stop, "Stop"}};
+    const u32 stop = g_exec.make_native_library("stop.library", kHombreLibVersion, fns, 5);
+    const u32 vec = stop - 30;
+    // JSR vec.l ; NOP ; RTS
+    g.r.code(kPatch, {0x4EB9, static_cast<u16>(vec >> 16), static_cast<u16>(vec), 0x4E71,
+                      0x4E75});
+    g.set(30, kPatch);
+}
+
+void a_stop_ends_the_callers_run_and_keeps_the_patch() {
+    Gated g;
+    const u32 caller = gate_caller(g);
+    stopping_patch(g);
+    CHECK_EQ(g.r.call(caller, 30), ExitReason::Stopped);
+    CHECK_EQ(g_inside, 0xDEADu);
+    CHECK(g_exec.patched(g.slots[kTripleSlot]));
+}
+
+void a_stop_of_a_patch_run_from_cpp_takes_the_patch_off() {
+    Gated g;
+    stopping_patch(g);
+    g.r.cpu().exit = ExitReason::None;
+    CHECK_EQ(g.triple(5), 0xDEADu);
+    CHECK_EQ(g.r.cpu().exit, ExitReason::None);
+    CHECK(!g_exec.patched(g.slots[kTripleSlot]));
+}
+
+void recursion_through_a_gate_stops_at_the_depth_limit() {
+    Gated g;
+    const u32 caller = gate_caller(g);
+    const u32 vec = caller - 30;
+    // The patch calls back into the gate: JSR vec.l ; RTS
+    g.r.code(kPatch, {0x4EB9, static_cast<u16>(vec >> 16), static_cast<u16>(vec), 0x4E75});
+    g.set(30, kPatch);
+    g.r.cpu().exit = ExitReason::None;
+    const u32 before = g_exec.patch_bypasses(Bypass::TooDeep);
+    CHECK_EQ(g.triple(5), 15u);
+    CHECK(g_exec.patch_bypasses(Bypass::TooDeep) > before);
+    CHECK(g_exec.patched(g.slots[kTripleSlot]));
+}
+
+u32 g_switches = 0;
+u32 g_polls = 0;
+bool slice_always_over(void*) { return true; }
+void count_switch(void*, u32, u32) { ++g_switches; }
+void count_poll(void*) { ++g_polls; }
+
+void a_patch_run_from_cpp_holds_task_switches() {
+    Gated g;
+    make_task(g, 0, 0);
+    TaskHost host{};
+    host.create = create_context;
+    host.switch_to = count_switch;
+    host.slice_over = slice_always_over;
+    host.poll = count_poll;
+    g_exec.set_task_host(host);
+    constexpr u32 kOther = 0xA000;
+    for (u32 i = 0; i < TC_SIZE; ++i) {
+        g.r.put8(kOther + i, 0);
+    }
+    g.r.put32(kOther + TC_SPREG, 0xB000);
+    CHECK_EQ(g_exec.spawn(kOther, 0x2000, 0, false), kOther);
+    // MOVEQ #9,D2 ; DBRA D2,. ; MOVEQ #1,D0 ; RTS
+    g.r.code(kPatch, {0x7409, 0x51CA, 0xFFFE, 0x7001, 0x4E75});
+    g.set(30, kPatch);
+    g_switches = 0;
+    g_polls = 0;
+    g.r.cpu().exit = ExitReason::None;
+    CHECK_EQ(g.triple(5), 1u);
+    CHECK_EQ(g_switches, 0u);
+    CHECK(g_polls > 0);
+}
+
+void an_internal_call_claims_nothing() {
+    Rig r;
+    constexpr u32 kTask = 0x9000;
+    for (u32 i = 0; i < TC_SIZE; ++i) {
+        r.put8(kTask + i, 0);
+    }
+    r.put8(kTask + LN_TYPE, NT_TASK);
+    g_exec.set_this_task(kTask);
+    r.put32(0x17F8, 0x808);  // a program whose code holds Rig::call's JSR
+    r.put32(0x17FC, 0);
+    const u32 program = g_exec.begin_program(kTask, 0x17FC >> 2, true);
+    CHECK(program != 0);
+    const auto alloc = [&r] {
+        r.cpu().d[0] = 64;
+        r.cpu().d[1] = 0;
+        CHECK_EQ(r.exec(exec_lvo::AllocMem), ExitReason::Halt);
+        return r.cpu().d[0];
+    };
+    {
+        const InternalCall inside(g_exec);
+        CHECK(!g_exec.program_holds(program, alloc()));
+        const GuestRun run(g_exec);
+        CHECK(g_exec.program_holds(program, alloc()));
+    }
+    CHECK(g_exec.program_holds(program, alloc()));
+}
+
 }  // namespace
 
 int main() {
@@ -361,7 +538,7 @@ int main() {
     a_patched_gate_runs_68000_code();
     arguments_go_to_their_registers_and_d1_comes_back();
     a_jump_to_a_native_stub_starts_no_nested_run();
-    a_native_that_ends_the_run_keeps_its_pc();
+    a_native_that_ends_the_run_is_reported_at_its_pc();
     no_stack_refuses_68000_code();
     no_stack_still_runs_a_native_stub();
     a_short_task_stack_is_refused_and_left_alone();
@@ -372,5 +549,14 @@ int main() {
     a_task_switch_runs_the_body();
     forbid_and_disable_run_the_patch();
     a_disk_function_that_cannot_run_fails_softly();
+    a_faulting_patch_is_taken_off_and_the_caller_goes_on();
+    the_state_of_an_ended_run_survives_a_patch_run();
+    a_looping_patch_ends_with_its_own_budget();
+    a_looping_patch_leaves_the_outer_run_its_budget();
+    a_stop_ends_the_callers_run_and_keeps_the_patch();
+    a_stop_of_a_patch_run_from_cpp_takes_the_patch_off();
+    recursion_through_a_gate_stops_at_the_depth_limit();
+    a_patch_run_from_cpp_holds_task_switches();
+    an_internal_call_claims_nothing();
     return check::finish("test_patch_gate");
 }

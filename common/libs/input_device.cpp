@@ -552,6 +552,7 @@ bool InputDevice::call_handler(u32 interrupt, u32& head) {
     m.cpu.a[6] = exec_->exec_base();
     m.cpu.a[7] = stack_top_;
     running_ = interrupt;
+    const GuestRun guest(*exec_);
     const ExitReason why = m.jit->call_guest(code, kHandlerBlocks);
     running_ = 0;
     exec_->leave_nested_run();

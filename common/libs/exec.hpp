@@ -855,6 +855,8 @@ private:
         u32 call_depth = 0;
         u32 load_depth = 0;
         u32 sched_busy = 0;
+        u32 switch_hold = 0;
+        u32 internal_calls = 0;
         u32 task_addr = 0;
         u32 parent = 0;
         u64 budget = 0;
@@ -982,6 +984,16 @@ private:
     u32 load_depth_ = 0;
     // Above 0 inside the scheduler, where no patch runs. Per task.
     u32 sched_busy_ = 0;
+    // Above 0 while a patch called from C++ outside any 68000 run is
+    // running: no other task is switched to. Per task.
+    u32 switch_hold_ = 0;
+    // Above 0 while Hombre's own code makes a library call: what it
+    // allocates belongs to no program. Per task.
+    u32 internal_calls_ = 0;
+    // Takes every patch off the vector of slot, keeping the records.
+    void quarantine(const FunctionSlot& slot, u32 base);
+    friend class InternalCall;
+    friend class GuestRun;
     u32 bypasses_[static_cast<u32>(Bypass::Count)]{};
     // Whether the function on the vector at vec cannot be called now.
     bool refused(u32 vec, Bypass& why) const;
@@ -1090,6 +1102,34 @@ private:
     EndHook end_hooks_[kMaxKeepers]{};
     void tell_program_ended(u32 id);
     std::vector<u32> loaded_;  // seglists of libraries exec loaded
+};
+
+// Held over a library call that Hombre makes for itself.
+class InternalCall {
+public:
+    explicit InternalCall(Exec& e) : e_(e) { ++e_.internal_calls_; }
+    ~InternalCall() { --e_.internal_calls_; }
+
+    InternalCall(const InternalCall&) = delete;
+    InternalCall& operator=(const InternalCall&) = delete;
+
+private:
+    Exec& e_;
+};
+
+// Held over a call into a program's code, such as a hook: what that code
+// allocates is claimed as usual, whatever Hombre was doing around it.
+class GuestRun {
+public:
+    explicit GuestRun(Exec& e) : e_(e), outside_(e.internal_calls_) { e_.internal_calls_ = 0; }
+    ~GuestRun() { e_.internal_calls_ = outside_; }
+
+    GuestRun(const GuestRun&) = delete;
+    GuestRun& operator=(const GuestRun&) = delete;
+
+private:
+    Exec& e_;
+    u32 outside_;
 };
 
 // Held over the code that runs between two instructions of whatever task is

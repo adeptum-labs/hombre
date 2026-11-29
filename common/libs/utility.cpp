@@ -320,6 +320,7 @@ void call_hook_pkt(void* ctx, Machine& m) {
         d[i] = m.cpu.d[i];
         a[i] = m.cpu.a[i];
     }
+    const GuestRun guest(exec);
     const m68k::ExitReason why = m.jit->call_guest(entry, kHookBlocks);
     exec.leave_nested_run();
     if (why != m68k::ExitReason::Returned) {

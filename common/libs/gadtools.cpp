@@ -2390,6 +2390,7 @@ i32 GadTools::displayed_level(Bus& b, u32 gadget, i32 level) {
     m68k::ExitReason why = m68k::ExitReason::BusError;
     if (b.ok()) {
         cpu.a[7] = args;
+        const GuestRun guest(*exec_);
         why = machine_->jit->call_guest(func, kLevelFuncBlocks);
     }
     exec_->leave_nested_run();

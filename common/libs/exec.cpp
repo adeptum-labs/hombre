@@ -347,6 +347,7 @@ private:
 // Where RawDoFmt sends its characters: the buffer in A3, or the 68000
 // routine in A2 called with the character in D0 and A3 as it left it.
 struct FormatOutput {
+    Exec& exec;
     u32& depth;
     Bus& bus;
     u32 proc;
@@ -358,6 +359,7 @@ struct FormatOutput {
             ++data;
             return bus.ok();
         }
+        const GuestRun guest(exec);
         GuestCall call(depth, bus);
         CpuState& cpu = bus.machine().cpu;
         cpu.d[0] = c & 0xFF;
@@ -1753,6 +1755,7 @@ struct ExecOps {
             return 0;
         }
         if (init != 0) {
+            const GuestRun guest(e);
             GuestCall call(e.call_depth_, b);
             e.m_->cpu.d[0] = lib;
             e.m_->cpu.a[0] = seglist;
@@ -1781,6 +1784,7 @@ struct ExecOps {
             if (init == 0 || !b.ok()) {
                 return 0;
             }
+            const GuestRun guest(e);
             GuestCall call(e.call_depth_, b);
             e.m_->cpu.d[0] = 0;
             e.m_->cpu.a[0] = seglist;
@@ -1805,6 +1809,7 @@ struct ExecOps {
         b.w32(lib + LIB_IDSTRING, b.r32(res + RT_IDSTRING));
         b.w8(lib + LIB_FLAGS, LIBF_SUMUSED | LIBF_CHANGED);
         if (routine != 0) {
+            const GuestRun guest(e);
             GuestCall call(e.call_depth_, b);
             e.m_->cpu.d[0] = lib;
             e.m_->cpu.a[0] = seglist;
@@ -2084,6 +2089,7 @@ struct ExecOps {
 
     static u32 call_open(Exec& e, Bus& b, u32 lib, u32 version, bool& ran) {
         ran = false;
+        const GuestRun guest(e);
         GuestCall call(e.call_depth_, b);
         e.m_->cpu.d[0] = version;
         e.m_->cpu.a[6] = lib;
@@ -2175,6 +2181,7 @@ struct ExecOps {
     // when the call could not be made.
     static bool close_library_base(Exec& e, Bus& b, u32 lib, u32& seglist) {
         seglist = 0;
+        const GuestRun guest(e);
         GuestCall call(e.call_depth_, b);
         e.m_->cpu.a[6] = lib;
         if (!call.run(lib - lib_lvo::Close)) {
@@ -3313,7 +3320,7 @@ struct ExecOps {
         Exec& e = of(ctx);
         Bus b(m);
         u32 data = m.cpu.a[1];
-        FormatOutput out{e.call_depth_, b, m.cpu.a[2], m.cpu.a[3]};
+        FormatOutput out{e, e.call_depth_, b, m.cpu.a[2], m.cpu.a[3]};
         if (native::raw_format(b, m.cpu.a[0], data, out) && out.put(0)) {
             native::set_result(m, data);
         }
@@ -3434,6 +3441,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     call_depth_ = 0;
     load_depth_ = 0;
     sched_busy_ = 0;
+    switch_hold_ = 0;
+    internal_calls_ = 0;
     for (u32& count : bypasses_) {
         count = 0;
     }
@@ -4011,13 +4020,64 @@ CallResult Exec::call_patched(const FunctionSlot& slot, const FunctionDef& f, u3
         }
         return {CallState::Refused, 0, 0};
     }
+    // The run gets a clean CPU state and a budget of its own, and the
+    // caller's come back after it: a patch may run in a native, or while the
+    // exit of an ended command is still to be reported.
+    CpuState& cpu = m_->cpu;
+    m68k::Jit& jit = *m_->jit;
+    const ExitReason exit = cpu.exit;
+    const u32 pc = cpu.pc;
+    const u32 trap = cpu.trap_number;
+    const u32 fault = cpu.fault_addr;
+    cpu.exit = ExitReason::None;
+    cpu.trap_number = 0;
+    cpu.fault_addr = 0;
+    const u32 depth = jit.run_depth();
+    const u64 budget = jit.block_budget();
+    jit.set_block_budget(kGuestCallBlocks);
     u32 d0 = 0;
     u32 d1 = 0;
-    if (!ExecOps::call_vector(*this, b, base, base - slot.vector, regs, d0, "library", true,
-                              &d1)) {
+    bool ran = false;
+    {
+        const InternalCall inside(*this);
+        switch_hold_ += depth == 0 ? 1 : 0;
+        ran = ExecOps::call_vector(*this, b, base, base - slot.vector, regs, d0, "library",
+                                   true, &d1);
+        switch_hold_ -= depth == 0 ? 1 : 0;
+    }
+    const u64 used = kGuestCallBlocks - jit.block_budget();
+    jit.set_block_budget(ran && used < budget ? budget - used : ran ? 0 : budget);
+    // A monitor ending the task's own 68000 code goes on to end it.
+    const bool stopping = !ran && cpu.exit == ExitReason::Stopped && depth != 0;
+    if (!ran && !stopping) {
+        // The call's bus stopped with the run.
+        Bus names(*m_);
+        char library[kMaxName];
+        const bool named = names.string(names.r32(base + LN_NAME), library, sizeof library);
+        LogLine().text("exec: patch on ").text(named ? library : "?").text(" ").text(f.name)
+            .text(" ended with ").text(m68k::exit_reason_name(cpu.exit)).text(" at ").hex(cpu.pc)
+            .text(" address ").hex(cpu.fault_addr).send();
+        quarantine(slot, base);
+    }
+    cpu.exit = stopping ? ExitReason::Stopped : exit;
+    cpu.pc = pc;
+    cpu.trap_number = trap;
+    cpu.fault_addr = fault;
+    if (!ran) {
         return {CallState::Failed, f.failure, 0};
     }
     return {CallState::Ran, d0, f.result_d1 ? d1 : 0};
+}
+
+void Exec::quarantine(const FunctionSlot& slot, u32 base) {
+    if (const VectorStub* stands = stub_of(slot.vector)) {
+        write_vector(base, slot.vector, stands->stub);
+        return;
+    }
+    // Written over without SetFunction.
+    Bus b(*m_);
+    b.w32(slot.vector, slot.original);
+    m_->jit->flush();
 }
 
 u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {
@@ -4079,6 +4139,8 @@ u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {
     tc.run_state = m68k::Jit::RunState{~0ull, 0};
     tc.call_depth = 0;
     tc.sched_busy = 0;
+    tc.switch_hold = 0;
+    tc.internal_calls = 0;
     tc.task_addr = task;
     tc.parent = task_;
     tc.budget = ~0ull;
@@ -5129,7 +5191,8 @@ void Exec::end_program(u32 task) {
 
 void Exec::claim_for_program(u32 addr, u32 bytes, u8 release) {
     if (m_ == nullptr || addr == 0 || bytes == 0 || bytes > 0xFFFFFFF0u ||
-        release > kMaxReleasers || (release != 0 && releasers_[release].fn == nullptr)) {
+        release > kMaxReleasers || (release != 0 && releasers_[release].fn == nullptr) ||
+        internal_calls_ != 0) {
         return;
     }
     const u32 program = calling_program();
@@ -5468,8 +5531,18 @@ void Exec::hold_while_suspended() {
     if (cur < 0) {
         return;
     }
+    bool held = false;
     while (sched_.slot(static_cast<u32>(cur)).suspended && m_->cpu.exit == ExitReason::None) {
-        const i32 next = sched_.pick_next();
+        // Letting another task run would let it into what the patch's
+        // caller holds.
+        if (switch_hold_ != 0 && !held) {
+            held = true;
+            TaskInfo info;
+            LogLine().text("exec: ")
+                .text(task_info(static_cast<u32>(cur), info) ? info.name : "?")
+                .text(" suspended in a patch run, other tasks wait").send();
+        }
+        const i32 next = switch_hold_ != 0 ? -1 : sched_.pick_next();
         if (next >= 0 && task_host_.switch_to != nullptr) {
             if (!switch_to_task(next) || sched_.current() != cur) {
                 return;
@@ -5505,6 +5578,10 @@ void Exec::maybe_preempt() {
             task_host_.poll(task_host_.ctx);
         }
         expire_timers();
+    }
+    // A switch that is due waits for the patch run to end.
+    if (switch_hold_ != 0) {
+        return;
     }
     if (task_host_.switch_to == nullptr || sched_.active_count() <= 1) {
         pending_switch_ = false;
@@ -5552,6 +5629,8 @@ bool Exec::switch_to_task(i32 next_id) {
     tasks_[from].run_state = m_->jit->save_run_state();
     tasks_[from].call_depth = call_depth_;
     tasks_[from].sched_busy = sched_busy_;
+    tasks_[from].switch_hold = switch_hold_;
+    tasks_[from].internal_calls = internal_calls_;
     tasks_[from].load_depth = load_depth_;
     const u8 td_nest = static_cast<u8>(b.r8(base_ + TDNestCnt));
     const u8 id_nest = static_cast<u8>(b.r8(base_ + IDNestCnt));
@@ -5589,6 +5668,8 @@ bool Exec::switch_to_task(i32 next_id) {
         m_->jit->restore_run_state(tasks_[from].run_state);
         call_depth_ = tasks_[from].call_depth;
         sched_busy_ = tasks_[from].sched_busy;
+        switch_hold_ = tasks_[from].switch_hold;
+        internal_calls_ = tasks_[from].internal_calls;
         load_depth_ = tasks_[from].load_depth;
         task_ = tasks_[from].task_addr;
         Bus rb(*m_);
@@ -5691,6 +5772,8 @@ void Exec::task_main(u32 id) {
     m_->jit->restore_run_state(tasks_[id].run_state);
     call_depth_ = tasks_[id].call_depth;
     sched_busy_ = tasks_[id].sched_busy;
+    switch_hold_ = tasks_[id].switch_hold;
+    internal_calls_ = tasks_[id].internal_calls;
     load_depth_ = tasks_[id].load_depth;
     task_ = tasks_[id].task_addr;
     Bus b(*m_);
