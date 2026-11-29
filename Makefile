@@ -148,7 +148,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4
 
-.PHONY: all image image-nokernel disk-image run check check-workbench check-wbpattern \
+.PHONY: all image image-nokernel disk-image run check check-smp check-workbench check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching test \
         test-dms \
@@ -581,6 +581,20 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "*** exception 8 #DF (double fault)" "rsp: 0xffffc10000001000 ss: 0x10" \
 	    "cr2: 0xffffc10000000ff8" \
 	    "halting"
+
+# Every enabled processor starts; with maxcpus the MADT lists the processors
+# the machine has room for, of which only the first few are enabled.
+check-smp: image
+	tools/boot_check.sh --no-disk --smp 1 "acpi: 1 cpus, 1 enabled" \
+	    "smp: 1 cpus online"
+	tools/boot_check.sh --no-disk --smp 2 "acpi: 2 cpus, 2 enabled" \
+	    "smp: 2 cpus online"
+	tools/boot_check.sh --no-disk --smp 4 "acpi: 4 cpus, 4 enabled" \
+	    "smp: 4 cpus online"
+	tools/boot_check.sh --no-disk --smp 8 "acpi: 8 cpus, 8 enabled" \
+	    "smp: 8 cpus online"
+	tools/boot_check.sh --no-disk --smp 4,maxcpus=8 --absent "did not start" \
+	    "acpi: 8 cpus, 4 enabled" "smp: 4 cpus online"
 
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not

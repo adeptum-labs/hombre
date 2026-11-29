@@ -67,6 +67,22 @@ bool apic_init_machine(MmioMapper& mmio);
 // disabled.
 bool apic_init_cpu();
 
+// Enables the calling CPU's LAPIC, its spurious vector, task priority 0 and
+// its masked LINT and error lines, without starting a timer.
+bool apic_init_ap();
+
+// True when the machine's APIC runs in x2APIC mode.
+bool apic_x2apic();
+
+// The calling CPU's APIC id as CPUID reports it.
+u32 apic_cpu_id();
+
+// Sends INIT to the processor with this APIC id.
+void apic_send_init(u32 apic_id);
+
+// Sends STARTUP for `page` in the first MiB.
+void apic_send_startup(u32 apic_id, u32 page);
+
 // True once the LAPIC periodic timer has been started.
 bool apic_active();
 

@@ -38,6 +38,7 @@
 #include "clock.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
+#include "smp.hpp"
 #include "usb_keyboard.hpp"
 
 namespace hombre {
@@ -339,8 +340,8 @@ bool mouse_report_passes(const u8* report, u32 length) {
     return passes;
 }
 
-// Only the boot processor runs, so its meter speaks for the machine; the
-// others are listed from the ACPI tables but idle.
+// Only the boot processor runs tasks, so its meter speaks for the machine;
+// the application processors only idle.
 void fill_cpus(MonitorSnapshot& out) {
     const u32 boot_apic_id = this_cpu().apic_id;
     u32 count = 0;
@@ -349,7 +350,7 @@ void fill_cpus(MonitorSnapshot& out) {
     for (u32 i = 0; i < cpus.count && count < MonitorSnapshot::kMaxCpus; ++i) {
         const u32 apic_id = cpus.processors[i].apic_id;
         if (apic_id != boot_apic_id) {
-            out.cpus[count++] = MonitorCpu{apic_id, false, 0};
+            out.cpus[count++] = MonitorCpu{apic_id, smp_cpu_online(apic_id), 0};
         }
     }
     out.cpu_count = count;

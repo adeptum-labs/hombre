@@ -37,6 +37,7 @@
 #include "page_alloc.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
+#include "smp.hpp"
 #include "splash.hpp"
 #include "task_switch.hpp"
 
@@ -231,6 +232,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
         if (apic_init_machine(mmio) && apic_init_cpu()) {
             irq_enable();
             splash_progress(2, kSplashKernelSteps);
+            smp_start_aps(*info);
         }
         boot_disk_run(*info, phys_pages, mmio);
     }

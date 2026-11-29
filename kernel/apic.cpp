@@ -62,6 +62,7 @@ constexpr u32 kRegTpr = 0x080;
 constexpr u32 kRegEoi = 0x0B0;
 constexpr u32 kRegSvr = 0x0F0;
 constexpr u32 kRegEsr = 0x280;
+constexpr u32 kRegIcr = 0x300;
 constexpr u32 kRegLvtTimer = 0x320;
 constexpr u32 kRegLvtLint0 = 0x350;
 constexpr u32 kRegLvtLint1 = 0x360;
@@ -70,7 +71,10 @@ constexpr u32 kRegTimerInitial = 0x380;
 constexpr u32 kRegTimerCurrent = 0x390;
 constexpr u32 kRegTimerDivide = 0x3E0;
 
+constexpr u32 kIcrDeliveryPending = 1u << 12;
+
 constexpr u32 kMsrX2ApicBase = 0x800;
+constexpr u32 kMsrX2ApicIcr = kMsrX2ApicBase + (kRegIcr >> 4);
 
 constexpr u32 kSvrEnable = 1u << 8;
 constexpr u32 kLvtMask = 1u << 16;
@@ -78,6 +82,7 @@ constexpr u32 kLvtTimerPeriodic = 1u << 17;
 constexpr u32 kTimerDivide16 = 0x3;
 
 constexpr u64 kCalibrationUs = 10000;
+constexpr u64 kIcrPollUs = 1000;
 
 constinit ApicMode mode = ApicMode::None;
 constinit volatile u32* mmio_base = nullptr;
@@ -128,6 +133,45 @@ void send_eoi() {
     if (mode != ApicMode::None) {
         write_reg(kRegEoi, 0);
     }
+}
+
+// The registers every CPU sets up before it takes an interrupt: the spurious
+// vector, task priority 0 and the LINT and error lines masked.
+void init_lapic() {
+    write_reg(kRegSvr, kSvrEnable | kApicSpuriousVector);
+    write_reg(kRegTpr, 0);
+    write_reg(kRegLvtLint0, read_reg(kRegLvtLint0) | kLvtMask);
+    write_reg(kRegLvtLint1, read_reg(kRegLvtLint1) | kLvtMask);
+    write_reg(kRegLvtError, read_reg(kRegLvtError) | kLvtMask);
+    write_reg(kRegEsr, 0);
+}
+
+bool wait_for_ipi_delivery() {
+    const Deadline end = deadline_in_us(kIcrPollUs);
+    while ((read_reg(kRegIcr) & kIcrDeliveryPending) != 0) {
+        if (expired(end)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void send_ipi(u64 x2apic_value, const ApicIcrWords& xapic_words) {
+    if (mode == ApicMode::X2Apic) {
+        asm volatile("mfence; lfence" : : : "memory");
+        wrmsr(kMsrX2ApicIcr, x2apic_value);
+        return;
+    }
+    if (mode != ApicMode::XApic) {
+        return;
+    }
+    // Interrupts would break the high and low halves of the command apart.
+    const u64 flags = irq_save();
+    wait_for_ipi_delivery();
+    write_reg(kRegIcr + 0x10, xapic_words.high);
+    write_reg(kRegIcr, xapic_words.low);
+    wait_for_ipi_delivery();
+    irq_restore(flags);
 }
 
 }  // namespace
@@ -244,13 +288,7 @@ bool apic_init_cpu() {
         return false;
     }
 
-    write_reg(kRegSvr, kSvrEnable | kApicSpuriousVector);
-    write_reg(kRegTpr, 0);
-    write_reg(kRegLvtLint0, read_reg(kRegLvtLint0) | kLvtMask);
-    write_reg(kRegLvtLint1, read_reg(kRegLvtLint1) | kLvtMask);
-    write_reg(kRegLvtError, read_reg(kRegLvtError) | kLvtMask);
-    write_reg(kRegEsr, 0);
-
+    init_lapic();
     this_cpu().apic_id = mode == ApicMode::X2Apic ? read_reg(kRegId) : (read_reg(kRegId) >> 24);
 
     write_reg(kRegTimerDivide, kTimerDivide16);
@@ -259,6 +297,58 @@ bool apic_init_cpu() {
     timer_running = true;
     serial::write("apic: timer 1000 Hz\n");
     return true;
+}
+
+bool apic_init_ap() {
+    if (mode == ApicMode::None) {
+        return false;
+    }
+    // The APIC base and its x2APIC enable are per CPU: the boot core's own
+    // settings do not reach an application processor.
+    const u64 base = rdmsr(kMsrApicBase) | kApicBaseEnable;
+    wrmsr(kMsrApicBase, base);
+    // A disabled APIC faults when asked to go straight to x2APIC mode.
+    if (mode == ApicMode::X2Apic) {
+        wrmsr(kMsrApicBase, base | kApicBaseX2Apic);
+    }
+    init_lapic();
+    return true;
+}
+
+bool apic_x2apic() {
+    return mode == ApicMode::X2Apic;
+}
+
+u32 apic_cpu_id() {
+    u32 eax = 0;
+    u32 ebx = 0;
+    u32 ecx = 0;
+    u32 edx = 0;
+    cpuid(0, 0, eax, ebx, ecx, edx);
+    const u32 max_leaf = eax;
+    if (max_leaf >= 0x0000000B) {
+        u32 topology_eax = 0;
+        u32 topology_ebx = 0;
+        u32 topology_ecx = 0;
+        u32 topology_edx = 0;
+        cpuid(0x0000000B, 0, topology_eax, topology_ebx, topology_ecx, topology_edx);
+        if (topology_ebx != 0) {
+            return topology_edx;
+        }
+    }
+    cpuid(1, 0, eax, ebx, ecx, edx);
+    return ebx >> 24;
+}
+
+void apic_send_init(u32 apic_id) {
+    send_ipi(apic_icr_init_x2apic(apic_id), apic_icr_init_xapic(apic_id));
+}
+
+void apic_send_startup(u32 apic_id, u32 page) {
+    if (page >= kIcrStartupPages) {
+        return;
+    }
+    send_ipi(apic_icr_startup_x2apic(apic_id, page), apic_icr_startup_xapic(apic_id, page));
 }
 
 bool apic_active() {

@@ -24,7 +24,8 @@
 # marker given on the command line shows up on the serial console. With
 # --fault-test <n> it boots build/hombre-fault<n>.img instead.
 #
-# --smp <n> gives the machine n processors, as -smp does to QEMU.
+# --smp <n>[,<option>...] gives the machine n processors, as -smp does to
+# QEMU; for example --smp 4,maxcpus=8 lists eight processors but enables four.
 #
 # build/disk.img (made by make disk-image) is attached as a read-only
 # virtio-blk drive. --disk <file> attaches a copy of that file padded to
@@ -67,7 +68,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--absent <marker>]... <marker>..."
+usage="usage: $0 [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--absent <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -163,7 +164,7 @@ while [[ ${1:-} == --* ]]; do
             shift
             ;;
         --smp)
-            [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "$usage" >&2; exit 2; }
+            [[ ${2:-} =~ ^[0-9]+(,[a-z]+=[0-9]+)*$ ]] || { echo "$usage" >&2; exit 2; }
             smp_args=(-smp "$2")
             shift
             ;;
