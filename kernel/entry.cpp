@@ -40,6 +40,7 @@
 #include "smp.hpp"
 #include "splash.hpp"
 #include "task_switch.hpp"
+#include "tlb.hpp"
 
 #include <vector>
 
@@ -90,7 +91,7 @@ void unmap_lower_half(u64 direct_map_base) {
     asm volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
 }
 
-#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST != 4
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST < 4
 // Provokes one deliberate CPU fault so the boot check can look for its dump.
 // The exception handler halts, so this never returns.
 [[noreturn]] void fault_test() {
@@ -108,8 +109,24 @@ void unmap_lower_half(u64 direct_map_base) {
     // Vector 128 is not an exception, so it gets the unexpected-interrupt dump.
     asm volatile("int $0x80");
 #else
-#error "HOMBRE_FAULT_TEST must be 1, 2, 3 or 4"
+#error "HOMBRE_FAULT_TEST must be 1, 2, 3, 4 or 5"
 #endif
+    panic();
+}
+#endif
+
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 5
+constexpr u32 kFaultTestCpu = 2;
+constexpr u64 kFaultTestWaitUs = 1000000;
+
+// Has another CPU raise an unexpected interrupt. Its dump stops this one, so
+// the wait ends only when that went wrong.
+[[noreturn]] void other_cpu_fault_test() {
+    serial::write("fault test: 5\n");
+    if (smp_start_call(kFaultTestCpu, [](void*) { asm volatile("int $0x80"); }, nullptr)) {
+        smp_wait_calls(kFaultTestWaitUs);
+    }
+    serial::write("fault test: cpu 2 did not stop the machine\n");
     panic();
 }
 #endif
@@ -144,6 +161,11 @@ void overflow_task(void*) {
 }
 
 extern "C" [[noreturn]] void kmain(BootInfo* info) {
+    // Before anything can fail: what reports a failure asks which CPU it is
+    // on.
+    percpu_init(bsp_cpu, 0);
+    smp_register_boot_cpu(bsp_cpu);
+
     serial::init();
     if (info == nullptr || info->magic != boot_info_magic ||
         info->version != boot_info_version) {
@@ -186,12 +208,11 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
     unmap_lower_half(info->direct_map_base);
     serial::write("lower half unmapped\n");
 
-    percpu_init(bsp_cpu, 0);
     if (this_cpu().cpu_id == 0) {
         serial::write("cpu0 percpu ok\n");
     }
 
-#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST != 4
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST < 4
     fault_test();
 #endif
 
@@ -233,9 +254,14 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
             irq_enable();
             splash_progress(2, kSplashKernelSteps);
             smp_start_aps(*info);
+            smp_check_timers();
+            tlb_self_test(phys_pages, info->direct_map_base);
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 5
+            other_cpu_fault_test();
+#endif
         }
         boot_disk_run(*info, phys_pages, mmio);
     }
     serial::write("halting\n");
-    panic();
+    halt_cpu();
 }

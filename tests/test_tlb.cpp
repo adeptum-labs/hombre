@@ -1,0 +1,335 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "check.hpp"
+#include "tlb.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <thread>
+#include <vector>
+
+using namespace hombre;
+
+namespace {
+
+constexpr u32 kCpus = 4;
+constexpr u32 kRounds = 2000;
+constexpr auto kPatience = std::chrono::seconds(20);
+
+struct Machine {
+    TlbShootdown<kCpus> shootdown;
+    // The online CPUs; set before any of them runs.
+    u64 online = 0b0001;
+    std::atomic<u32> interrupts[kCpus]{};
+    std::atomic<u32> flushes[kCpus]{};
+    std::atomic<u64> last_virt[kCpus]{};
+    std::atomic<u64> last_pages[kCpus]{};
+    // How many requests of each sender (second index) a CPU has carried out.
+    std::atomic<u32> done_of[kCpus][kCpus]{};
+    std::atomic<bool> out_of_order{false};
+    // An interrupt flag restored out of turn.
+    std::atomic<bool> unbalanced{false};
+};
+
+// One simulated processor. Its interrupts never arrive by themselves: it
+// answers only when the test or a wait inside run makes it.
+struct Cpu {
+    Machine& machine;
+    u32 self;
+    // Whether the requests carry a sender and a round to be checked.
+    bool numbered = false;
+    u32 irq_depth = 0;
+    std::chrono::steady_clock::time_point end{};
+
+    u64 irq_save() { return irq_depth++; }
+
+    void irq_restore(u64 saved) {
+        if (irq_depth == 0 || saved != --irq_depth) {
+            machine.unbalanced = true;
+        }
+    }
+
+    u64 online() { return machine.online; }
+
+    void flush(u64 virt, u64 pages) {
+        if (numbered) {
+            const u32 sender = static_cast<u32>(virt >> 32);
+            const u32 round = static_cast<u32>(virt);
+            if (sender != self) {
+                if (machine.done_of[self][sender] != round || pages != round % 40 + 1) {
+                    machine.out_of_order = true;
+                }
+                ++machine.done_of[self][sender];
+            }
+        }
+        machine.last_virt[self] = virt;
+        machine.last_pages[self] = pages;
+        ++machine.flushes[self];
+    }
+
+    void interrupt(u32 cpu) { ++machine.interrupts[cpu]; }
+    void start_wait() { end = std::chrono::steady_clock::now() + kPatience; }
+    bool timed_out() { return std::chrono::steady_clock::now() > end; }
+    void pause() { std::this_thread::yield(); }
+};
+
+void a_lone_cpu_flushes_only_itself() {
+    Machine machine;
+    Cpu cpu{machine, 0};
+    CHECK(machine.shootdown.run(cpu, 0, 0x1000, 3));
+    CHECK_EQ(machine.flushes[0].load(), 1u);
+    CHECK_EQ(machine.last_virt[0].load(), 0x1000u);
+    CHECK_EQ(machine.last_pages[0].load(), 3u);
+    for (u32 i = 0; i < kCpus; ++i) {
+        CHECK_EQ(machine.interrupts[i].load(), 0u);
+    }
+    CHECK_EQ(cpu.irq_depth, 0u);
+}
+
+void every_online_cpu_has_flushed_when_run_returns() {
+    Machine machine;
+    // CPU 3 is not online.
+    machine.online = 0b0111;
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> others;
+    for (u32 i = 1; i <= 2; ++i) {
+        others.emplace_back([&machine, &stop, i] {
+            Cpu cpu{machine, i};
+            u32 seen = 0;
+            while (!stop) {
+                if (machine.interrupts[i] != seen) {
+                    seen = machine.interrupts[i];
+                    machine.shootdown.answer(cpu, i);
+                }
+                std::this_thread::yield();
+            }
+        });
+    }
+    Cpu cpu{machine, 0};
+    const bool done = machine.shootdown.run(cpu, 0, 0xABC000, 5);
+    const u32 first = machine.flushes[1];
+    const u32 second = machine.flushes[2];
+    stop = true;
+    for (std::thread& other : others) {
+        other.join();
+    }
+    CHECK(done);
+    CHECK_EQ(first, 1u);
+    CHECK_EQ(second, 1u);
+    CHECK_EQ(machine.flushes[3].load(), 0u);
+    for (u32 i = 0; i < 3; ++i) {
+        CHECK_EQ(machine.last_virt[i].load(), 0xABC000u);
+        CHECK_EQ(machine.last_pages[i].load(), 5u);
+    }
+    CHECK_EQ(machine.interrupts[0].load(), 0u);
+    CHECK_EQ(machine.interrupts[1].load(), 1u);
+    CHECK_EQ(machine.interrupts[2].load(), 1u);
+    CHECK_EQ(machine.interrupts[3].load(), 0u);
+    CHECK_EQ(machine.shootdown.waiting(0), 0u);
+}
+
+void answering_with_nothing_asked_flushes_nothing() {
+    Machine machine;
+    Cpu cpu{machine, 2};
+    machine.shootdown.answer(cpu, 2);
+    CHECK_EQ(machine.flushes[2].load(), 0u);
+    CHECK_EQ(cpu.irq_depth, 0u);
+}
+
+// Every CPU sends at once and none takes an interrupt, as when all of them
+// have interrupts off: each must answer the others from inside its own wait.
+void senders_with_interrupts_off_do_not_deadlock() {
+    Machine machine;
+    machine.online = 0b1111;
+    std::atomic<u32> finished{0};
+    std::atomic<bool> failed{false};
+    std::vector<std::thread> threads;
+    for (u32 self = 0; self < kCpus; ++self) {
+        threads.emplace_back([&machine, &finished, &failed, self] {
+            Cpu cpu{machine, self, true};
+            for (u32 round = 0; round < kRounds && !failed; ++round) {
+                const u64 virt = static_cast<u64>(self) << 32 | round;
+                if (!machine.shootdown.run(cpu, self, virt, round % 40 + 1)) {
+                    failed = true;
+                    break;
+                }
+                for (u32 other = 0; other < kCpus; ++other) {
+                    if (other != self && machine.done_of[other][self] != round + 1) {
+                        failed = true;
+                    }
+                }
+            }
+            ++finished;
+            while (finished != kCpus) {
+                machine.shootdown.answer(cpu, self);
+                std::this_thread::yield();
+            }
+        });
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    CHECK(!failed);
+    CHECK(!machine.out_of_order);
+    CHECK(!machine.unbalanced);
+    for (u32 receiver = 0; receiver < kCpus; ++receiver) {
+        for (u32 sender = 0; sender < kCpus; ++sender) {
+            CHECK_EQ(machine.done_of[receiver][sender].load(),
+                     receiver == sender ? 0u : kRounds);
+        }
+    }
+}
+
+constexpr u32 kArrivals = 200000;
+constexpr u32 kEarlierEntries = 4;
+
+// A table entry a sender changes while another CPU comes online.
+struct Arrival {
+    TlbShootdown<kCpus> shootdown;
+    // Plain words, reached through the built-ins: without optimisation a
+    // std::atomic store is carried out as a sequentially consistent one.
+    alignas(64) u64 entry = 0;
+    alignas(64) u64 online = 0b01;
+    // Entries of the same change, written ahead of the one that is read: each
+    // holds the later store back a little longer.
+    struct alignas(64) Line {
+        u64 value = 0;
+    };
+    Line earlier[kEarlierEntries]{};
+    // The rounds each side has got to.
+    alignas(64) std::atomic<u32> ready{0};
+    alignas(64) std::atomic<u32> started{0};
+    alignas(64) std::atomic<u32> arrived{0};
+    alignas(64) std::atomic<u32> checked{0};
+    // What the newcomer read from the entry.
+    u64 read = 0;
+};
+
+// The sender's side, without a locked instruction of its own, which would
+// order its memory accesses for it. It does not wait for the answer.
+struct Sender {
+    const u64& mask;
+    bool asked = false;
+
+    u64 irq_save() { return 0; }
+    void irq_restore(u64) {}
+    u64 online() { return __atomic_load_n(&mask, __ATOMIC_ACQUIRE); }
+    void flush(u64, u64) {}
+    void interrupt(u32) { asked = true; }
+    void start_wait() {}
+    bool timed_out() { return true; }
+    void pause() {}
+};
+
+void wait_for(const std::atomic<u32>& counter, u32 value) {
+    for (u32 spins = 0; counter.load(std::memory_order_acquire) != value; ++spins) {
+        if (spins > 10000) {
+            std::this_thread::yield();
+        }
+    }
+}
+
+// Shifts the two sides against each other from round to round.
+void stagger(u32 turns) {
+    for (u32 i = 0; i < turns; ++i) {
+        asm volatile("");
+    }
+}
+
+// The newcomer enters the mask and then reads the entry; the sender changes
+// the entry and then shoots down. One of the two must see what the other
+// wrote, or the newcomer keeps the old mapping with nothing to drop it. A
+// processor may let a load pass an earlier store, so only a full fence between
+// the sender's change and its look at who is online ensures that.
+void a_cpu_coming_online_is_asked_or_sees_the_change() {
+    // On one processor the two sides never overlap, and the waits would crawl.
+    if (std::thread::hardware_concurrency() < 2) {
+        return;
+    }
+    Arrival arrival;
+    std::thread newcomer([&arrival] {
+        for (u32 round = 1; round <= kArrivals; ++round) {
+            wait_for(arrival.checked, round - 1);
+            // Writing the entry here keeps its line away from the sender,
+            // whose store to it is then slow to leave.
+            __atomic_store_n(&arrival.entry, u64{0}, __ATOMIC_RELAXED);
+            for (Arrival::Line& line : arrival.earlier) {
+                __atomic_store_n(&line.value, u64{0}, __ATOMIC_RELAXED);
+            }
+            __atomic_store_n(&arrival.online, u64{0b01}, __ATOMIC_RELAXED);
+            arrival.ready.store(round, std::memory_order_release);
+            wait_for(arrival.started, round);
+            stagger(round % 13);
+            __atomic_fetch_or(&arrival.online, u64{0b10}, __ATOMIC_SEQ_CST);
+            arrival.read = __atomic_load_n(&arrival.entry, __ATOMIC_RELAXED);
+            arrival.arrived.store(round, std::memory_order_release);
+        }
+    });
+    u32 missed = 0;
+    for (u32 round = 1; round <= kArrivals; ++round) {
+        wait_for(arrival.ready, round);
+        // The mask's line is near the sender, so that its look at it is quick.
+        static_cast<void>(__atomic_load_n(&arrival.online, __ATOMIC_RELAXED));
+        Sender sender{arrival.online};
+        arrival.started.store(round, std::memory_order_release);
+        stagger(round % 251);
+        for (Arrival::Line& line : arrival.earlier) {
+            __atomic_store_n(&line.value, u64{1}, __ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&arrival.entry, u64{1}, __ATOMIC_RELAXED);
+        arrival.shootdown.run(sender, 0, 0x3000, 1);
+        wait_for(arrival.arrived, round);
+        if (!sender.asked && arrival.read == 0) {
+            ++missed;
+        }
+        arrival.checked.store(round, std::memory_order_release);
+    }
+    newcomer.join();
+    CHECK_EQ(missed, 0u);
+}
+
+void a_silent_cpu_ends_the_wait() {
+    struct Impatient : Cpu {
+        u32 polls = 0;
+        bool timed_out() { return ++polls > 100; }
+    };
+    Machine machine;
+    machine.online = 0b0011;
+    Impatient cpu{{machine, 0}};
+    CHECK(!machine.shootdown.run(cpu, 0, 0x2000, 1));
+    CHECK_EQ(machine.shootdown.waiting(0), 0b0010u);
+    CHECK_EQ(cpu.irq_depth, 0u);
+}
+
+}
+
+int main() {
+    a_lone_cpu_flushes_only_itself();
+    every_online_cpu_has_flushed_when_run_returns();
+    answering_with_nothing_asked_flushes_nothing();
+    senders_with_interrupts_off_do_not_deadlock();
+    a_silent_cpu_ends_the_wait();
+    a_cpu_coming_online_is_asked_or_sees_the_change();
+    return check::finish("test_tlb");
+}

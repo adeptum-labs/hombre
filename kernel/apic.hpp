@@ -29,6 +29,10 @@
 namespace hombre {
 
 inline constexpr u8 kApicTimerVector = 0x40;
+// What one CPU sends another: one that only ends a halt, and one that asks
+// for a TLB shootdown.
+inline constexpr u8 kIpiWakeVector = 0xC0;
+inline constexpr u8 kIpiTlbVector = 0xE0;
 inline constexpr u8 kApicSpuriousVector = 0xFF;
 inline constexpr u32 kApicTimerHz = 1000;
 inline constexpr u64 kApicReschedTicks = 4;
@@ -67,8 +71,10 @@ bool apic_init_machine(MmioMapper& mmio);
 // disabled.
 bool apic_init_cpu();
 
-// Enables the calling CPU's LAPIC, its spurious vector, task priority 0 and
-// its masked LINT and error lines, without starting a timer.
+// Enables an application processor's LAPIC as the boot CPU's is: the same
+// mode, spurious vector, task priority 0, masked LINT and error lines, and the
+// 1000 Hz periodic interrupt. Leaves interrupts disabled. False before the
+// calibration.
 bool apic_init_ap();
 
 // True when the machine's APIC runs in x2APIC mode.
@@ -83,10 +89,19 @@ void apic_send_init(u32 apic_id);
 // Sends STARTUP for `page` in the first MiB.
 void apic_send_startup(u32 apic_id, u32 page);
 
+// Sends the interrupt `vector`, or a non-maskable interrupt, to the one CPU
+// with this APIC id.
+void apic_send_ipi(u32 apic_id, u8 vector);
+void apic_send_nmi(u32 apic_id);
+
+// Ends the interrupt the calling CPU's LAPIC delivered last.
+void apic_eoi();
+
 // True once the LAPIC periodic timer has been started.
 bool apic_active();
 
-// Updates tick counters and sends EOI for the periodic timer vector.
+// Updates the calling CPU's tick counters and sends EOI for the periodic timer
+// vector.
 void apic_handle_timer_irq();
 
 u64 timer_ticks();

@@ -23,12 +23,91 @@
 
 #include "panic.hpp"
 
+#include "../common/serial.hpp"
+#include "apic.hpp"
+#include "clock.hpp"
+#include "percpu.hpp"
+#include "smp.hpp"
+
 namespace hombre {
 
-[[noreturn]] void panic() {
+namespace {
+
+constexpr u32 kNoCpu = ~u32{0};
+constexpr u64 kStopWaitUs = 10000;
+
+constinit u32 reporter = kNoCpu;
+constinit u32 stopped = 0;
+
+u32 stopped_count() {
+    return __atomic_load_n(&stopped, __ATOMIC_ACQUIRE);
+}
+
+// Returns how many CPUs were sent the NMI.
+u32 stop_others(u32 self) {
+    u32 sent = 0;
+    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+        const PerCpu* cpu = cpu_id == self ? nullptr : smp_cpu(cpu_id);
+        if (cpu != nullptr) {
+            apic_send_nmi(cpu->apic_id);
+            ++sent;
+        }
+    }
+    return sent;
+}
+
+}
+
+[[noreturn]] void halt_cpu() {
     for (;;) {
         asm volatile("cli; hlt");
     }
+}
+
+void panic_begin() {
+    irq_disable();
+    const u32 self = this_cpu().cpu_id;
+    u32 expected = kNoCpu;
+    if (!__atomic_compare_exchange_n(&reporter, &expected, self, false, __ATOMIC_SEQ_CST,
+                                     __ATOMIC_SEQ_CST)) {
+        if (expected == self) {
+            return;
+        }
+        // The reporting CPU's NMI finds this one here.
+        halt_cpu();
+    }
+    const u32 sent = stop_others(self);
+    // With no other CPU there is nothing to wait for, and a failure early in
+    // the boot has no clock to wait with.
+    if (sent != 0) {
+        const LocalDeadline end = local_deadline_in_us(kStopWaitUs);
+        while (stopped_count() < sent && !expired(end)) {
+            asm volatile("pause");
+        }
+    }
+    serial::take_over();
+}
+
+[[noreturn]] void panic() {
+    panic_begin();
+    serial::write("panic: cpu ");
+    serial::write_dec(this_cpu().cpu_id);
+    serial::write("\nsmp: stopped ");
+    serial::write_dec(stopped_count());
+    serial::write(" cpus\n");
+    halt_cpu();
+}
+
+bool panic_underway() {
+    return __atomic_load_n(&reporter, __ATOMIC_ACQUIRE) != kNoCpu;
+}
+
+void panic_nmi() {
+    if (__atomic_load_n(&reporter, __ATOMIC_ACQUIRE) == this_cpu().cpu_id) {
+        return;
+    }
+    __atomic_fetch_add(&stopped, 1u, __ATOMIC_RELEASE);
+    halt_cpu();
 }
 
 }

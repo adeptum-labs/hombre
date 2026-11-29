@@ -25,8 +25,26 @@
 
 namespace hombre {
 
-// Halts the calling CPU with interrupts off; the caller has already printed
-// what went wrong.
+// Halts the calling CPU for good, with interrupts off. For an ordinary end of
+// its work.
+[[noreturn]] void halt_cpu();
+
+// Makes the calling CPU the one that reports a fatal error, and stops the
+// others: it sends every other online CPU an NMI, gives them 10 ms to halt,
+// then takes the serial port from whoever held it and ends a cut off line. A
+// CPU that comes second halts here for good. Call it before printing what went
+// wrong; calling it again on the reporting CPU does nothing.
+void panic_begin();
+
+// panic_begin, then writes which CPU reports and how many it stopped, and
+// halts.
 [[noreturn]] void panic();
+
+// True once a CPU reports a fatal error.
+bool panic_underway();
+
+// What an NMI does once panic_underway: halts the CPU for good, unless it is
+// the one that reports, which goes on.
+void panic_nmi();
 
 }

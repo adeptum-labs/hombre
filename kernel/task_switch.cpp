@@ -26,8 +26,10 @@
 #include "../common/serial.hpp"
 #include "page_alloc.hpp"
 #include "panic.hpp"
+#include "tlb.hpp"
 
 extern "C" [[noreturn]] void task_entry_returned() {
+    hombre::panic_begin();
     hombre::serial::write("task: entry returned\n");
     hombre::panic();
 }
@@ -81,10 +83,6 @@ void free_stack_page(void* ctx, u64 phys) {
     static_cast<PhysAllocator*>(ctx)->free_pages(phys, 1);
 }
 
-void flush_stack_page(u64 virt) {
-    asm volatile("invlpg (%0)" : : "r"(virt) : "memory");
-}
-
 }
 
 bool TaskStacks::init_kernel(PhysAllocator& pages) {
@@ -92,7 +90,7 @@ bool TaskStacks::init_kernel(PhysAllocator& pages) {
     asm volatile("mov %%cr3, %0" : "=r"(cr3));
     const PageAllocator table_pages{&alloc_stack_page, &stack_page_ptr, &pages};
     return init(table_pages, cr3 & paging_detail::table_addr_mask, &free_stack_page,
-                &flush_stack_page, &pages);
+                &tlb_shootdown, &pages);
 }
 
 }

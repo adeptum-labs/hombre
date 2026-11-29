@@ -76,6 +76,7 @@ void release(void* block) {
 }
 
 [[noreturn]] void out_of_memory() {
+    panic_begin();
     serial::write("kernel: out of heap memory\n");
     panic();
 }

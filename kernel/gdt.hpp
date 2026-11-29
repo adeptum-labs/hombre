@@ -39,9 +39,12 @@ inline constexpr u8 kIstMachineCheck = 3;
 // The timer's own stack, so that what it does takes no room from the stack
 // it interrupts.
 inline constexpr u8 kIstTimer = 4;
+// Shared by the interrupts other CPUs send. A handler on it keeps interrupts
+// off, so no second one starts on the same stack.
+inline constexpr u8 kIstIpi = 5;
 
 inline constexpr u64 kIstStackBytes = 32 * 1024;
-inline constexpr u32 kIstStackCount = 4;
+inline constexpr u32 kIstStackCount = 5;
 
 // The kernel's GDT: a null entry, the 64-bit code and data segments, and the
 // TSS descriptor.

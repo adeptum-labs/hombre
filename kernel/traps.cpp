@@ -29,6 +29,8 @@
 #include "gdt.hpp"
 #include "monitor.hpp"
 #include "panic.hpp"
+#include "percpu.hpp"
+#include "tlb.hpp"
 #include "trap_frame.hpp"
 
 // Bit n is set when the CPU pushes an error code for vector n. It is a macro
@@ -174,6 +176,9 @@ u8 ist_for(u32 vector) {
         return kIstMachineCheck;
     case kApicTimerVector:
         return kIstTimer;
+    case kIpiWakeVector:
+    case kIpiTlbVector:
+        return kIstIpi;
     default:
         return 0;
     }
@@ -224,14 +229,17 @@ void write_heading(u64 vector) {
     }
 }
 
-// Only port I/O and under 1 KiB of stack (0x200 bytes was too little, 0x400
-// enough): a fault in here must not bury the dump already on the wire.
+// Stops the other CPUs, then dumps this one. Only port I/O and under 1 KiB of
+// stack (0x200 bytes was too little, 0x400 enough): a fault in here must not
+// bury the dump already on the wire.
 [[noreturn]] void dump_and_halt(const TrapFrame& frame) {
+    const u64 cr2 = read_cr2();
+    panic_begin();
     write_heading(frame.vector);
     write_fields("error", frame.error_code);
     write_fields("rip", frame.rip, "cs", frame.cs, "rflags", frame.rflags);
     write_fields("rsp", frame.rsp, "ss", frame.ss);
-    write_fields("cr2", read_cr2(), "cr3", read_cr3());
+    write_fields("cr2", cr2, "cr3", read_cr3());
     write_fields("rax", frame.rax, "rbx", frame.rbx, "rcx", frame.rcx, "rdx", frame.rdx);
     write_fields("rsi", frame.rsi, "rdi", frame.rdi, "rbp", frame.rbp);
     write_fields("r8", frame.r8, "r9", frame.r9, "r10", frame.r10, "r11", frame.r11);
@@ -245,10 +253,28 @@ void write_heading(u64 vector) {
 extern "C" void trap_dispatch(TrapFrame* frame) {
     if (frame->vector == kApicTimerVector) {
         apic_handle_timer_irq();
-        monitor_timer_tick(*frame);
+        // The USB devices, the log lines and the monitor are the boot CPU's.
+        if (this_cpu().cpu_id == 0) {
+            monitor_timer_tick(*frame);
+        }
+        return;
+    }
+    // The interrupts of other CPUs are ended before their work, so the LAPIC
+    // can take the next one meanwhile.
+    if (frame->vector == kIpiWakeVector) {
+        apic_eoi();
+        return;
+    }
+    if (frame->vector == kIpiTlbVector) {
+        apic_eoi();
+        tlb_answer();
         return;
     }
     if (frame->vector == kApicSpuriousVector) {
+        return;
+    }
+    if (frame->vector == vector_nmi && panic_underway()) {
+        panic_nmi();
         return;
     }
     if (frame->vector != vector_breakpoint) {

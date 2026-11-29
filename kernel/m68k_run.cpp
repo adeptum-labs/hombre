@@ -2019,7 +2019,7 @@ void shell_loop(Console& c) {
     }
     if (c.index == 0) {
         c.shell.print_line(usb_keyboard_result().message);
-        panic();
+        halt_cpu();
     }
     c.shell.close();
     c.open = false;

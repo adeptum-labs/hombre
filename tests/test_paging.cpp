@@ -466,20 +466,47 @@ void cache_flags_are_encoded() {
 
 void dummy_task_entry(void*) {}
 
+// What TaskStacks asks of the TLB and the page allocator, in order.
+struct StackLog {
+    const TaskStacks* stacks = nullptr;
+    u64 flushes = 0;
+    u64 flushed_virt = 0;
+    u64 flushed_pages = 0;
+    u64 freed = 0;
+    u64 freed_before_flush = 0;
+    bool mapped_at_flush = false;
+
+    static void free_page(void*, u64);
+    static void flush_range(u64 virt, u64 pages);
+};
+
+StackLog stack_log;
+
+void StackLog::free_page(void*, u64) {
+    ++stack_log.freed;
+}
+
+void StackLog::flush_range(u64 virt, u64 pages) {
+    ++stack_log.flushes;
+    stack_log.flushed_virt = virt;
+    stack_log.flushed_pages = pages;
+    stack_log.freed_before_flush = stack_log.freed;
+    for (u64 i = 0; i < pages; ++i) {
+        u64 phys = 0;
+        stack_log.mapped_at_flush =
+            stack_log.mapped_at_flush || stack_log.stacks->translate_4k(virt + i * 4096, phys);
+    }
+}
+
 void task_stack_window_maps_4k_with_guard_and_reuses_slots() {
     arena.reset();
     PageTables root_tables(arena.allocator());
     CHECK(root_tables.ok());
 
-    static u32 flushed_count = 0;
-    static u32 freed_count = 0;
-    flushed_count = 0;
-    freed_count = 0;
-    auto free_cb = [](void*, u64) { ++freed_count; };
-    auto flush_cb = [](u64) { ++flushed_count; };
-
     TaskStacks stacks;
-    CHECK(stacks.init(arena.allocator(), root_tables.root(), free_cb, flush_cb, nullptr));
+    stack_log = StackLog{&stacks};
+    CHECK(stacks.init(arena.allocator(), root_tables.root(), StackLog::free_page,
+                      StackLog::flush_range, nullptr));
     CHECK(stacks.create_with_trampoline(1, dummy_task_entry, reinterpret_cast<void*>(0x42),
                                         0xDEADBEEFull));
     const u64 bottom1 = stacks.stack_bottom(1);
@@ -507,10 +534,15 @@ void task_stack_window_maps_4k_with_guard_and_reuses_slots() {
     CHECK_EQ(frame[7], 0xDEADBEEFull);
     CHECK_EQ(stacks.saved_rsp(1), top1 - 64);
 
-    // Destroy frees all 16 pages with TLB flushes, and next create reuses slot.
+    // Destroy unmaps all 16 pages, flushes the whole range once and only then
+    // frees them, and the next create reuses the slot.
     stacks.destroy(1);
-    CHECK_EQ(flushed_count, kTaskStackPages);
-    CHECK_EQ(freed_count, kTaskStackPages);
+    CHECK_EQ(stack_log.flushes, 1u);
+    CHECK_EQ(stack_log.flushed_virt, bottom1);
+    CHECK_EQ(stack_log.flushed_pages, kTaskStackPages);
+    CHECK_EQ(stack_log.freed_before_flush, 0u);
+    CHECK(!stack_log.mapped_at_flush);
+    CHECK_EQ(stack_log.freed, kTaskStackPages);
     CHECK(!stacks.translate_4k(bottom1, phys));
 
     CHECK(stacks.create_with_trampoline(2, dummy_task_entry, nullptr, 0xCAFEBABEull));
@@ -529,10 +561,34 @@ void task_stack_window_maps_4k_with_guard_and_reuses_slots() {
         CHECK(stacks.translate_4k(bottom3 + off, phys));
     }
     CHECK_EQ(stacks.saved_rsp(3), stacks.stack_top(3) - 64);
-    flushed_count = 0;
-    freed_count = 0;
+    stack_log = StackLog{&stacks};
     stacks.destroy(3);
-    CHECK_EQ(freed_count, kLarge / 4096);
+    CHECK_EQ(stack_log.flushes, 1u);
+    CHECK_EQ(stack_log.flushed_pages, kLarge / 4096);
+    CHECK_EQ(stack_log.freed_before_flush, 0u);
+    CHECK_EQ(stack_log.freed, kLarge / 4096);
+}
+
+// A stack that runs out of pages part way gives back what it mapped, in the
+// same order.
+void task_stack_failing_create_flushes_before_freeing() {
+    arena.reset();
+    PageTables root_tables(arena.allocator());
+    TaskStacks stacks;
+    stack_log = StackLog{&stacks};
+    CHECK(stacks.init(arena.allocator(), root_tables.root(), StackLog::free_page,
+                      StackLog::flush_range, nullptr));
+    // Five stack pages and the three tables above them, then nothing.
+    constexpr u32 kMapped = 5;
+    arena.limit = arena.allocated + kMapped + 3;
+    CHECK(!stacks.create_with_trampoline(0, dummy_task_entry, nullptr, 0xCAFEBABEull));
+    CHECK_EQ(stack_log.flushes, 1u);
+    CHECK_EQ(stack_log.flushed_virt, kTaskStackBase + kTaskGuardBytes);
+    CHECK_EQ(stack_log.flushed_pages, kMapped);
+    CHECK_EQ(stack_log.freed_before_flush, 0u);
+    CHECK(!stack_log.mapped_at_flush);
+    CHECK_EQ(stack_log.freed, kMapped);
+    CHECK_EQ(stacks.stack_bottom(0), 0u);
 }
 
 }
@@ -562,5 +618,6 @@ int main() {
     protect_changes_flags_of_mapped_pages();
     protect_is_refused_without_touching_the_tables();
     task_stack_window_maps_4k_with_guard_and_reuses_slots();
+    task_stack_failing_create_flushes_before_freeing();
     return check::finish("test_paging");
 }

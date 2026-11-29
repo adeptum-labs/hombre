@@ -32,6 +32,7 @@
 namespace {
 
 [[noreturn]] void die(const char* message) {
+    hombre::panic_begin();
     hombre::serial::write("kernel: ");
     hombre::serial::write(message);
     hombre::serial::write("\n");

@@ -146,8 +146,15 @@ void init_lapic() {
     write_reg(kRegEsr, 0);
 }
 
+// The calling CPU's timer, at the rate the boot CPU's calibration gave.
+void start_timer() {
+    write_reg(kRegTimerDivide, kTimerDivide16);
+    write_reg(kRegLvtTimer, kLvtTimerPeriodic | kApicTimerVector);
+    write_reg(kRegTimerInitial, calibrated_initial_count);
+}
+
 bool wait_for_ipi_delivery() {
-    const Deadline end = deadline_in_us(kIcrPollUs);
+    const LocalDeadline end = local_deadline_in_us(kIcrPollUs);
     while ((read_reg(kRegIcr) & kIcrDeliveryPending) != 0) {
         if (expired(end)) {
             return false;
@@ -291,16 +298,14 @@ bool apic_init_cpu() {
     init_lapic();
     this_cpu().apic_id = mode == ApicMode::X2Apic ? read_reg(kRegId) : (read_reg(kRegId) >> 24);
 
-    write_reg(kRegTimerDivide, kTimerDivide16);
-    write_reg(kRegLvtTimer, kLvtTimerPeriodic | kApicTimerVector);
-    write_reg(kRegTimerInitial, calibrated_initial_count);
+    start_timer();
     timer_running = true;
     serial::write("apic: timer 1000 Hz\n");
     return true;
 }
 
 bool apic_init_ap() {
-    if (mode == ApicMode::None) {
+    if (mode == ApicMode::None || calibrated_initial_count == 0) {
         return false;
     }
     // The APIC base and its x2APIC enable are per CPU: the boot core's own
@@ -312,6 +317,7 @@ bool apic_init_ap() {
         wrmsr(kMsrApicBase, base | kApicBaseX2Apic);
     }
     init_lapic();
+    start_timer();
     return true;
 }
 
@@ -349,6 +355,18 @@ void apic_send_startup(u32 apic_id, u32 page) {
         return;
     }
     send_ipi(apic_icr_startup_x2apic(apic_id, page), apic_icr_startup_xapic(apic_id, page));
+}
+
+void apic_send_ipi(u32 apic_id, u8 vector) {
+    send_ipi(apic_icr_fixed_x2apic(apic_id, vector), apic_icr_fixed_xapic(apic_id, vector));
+}
+
+void apic_send_nmi(u32 apic_id) {
+    send_ipi(apic_icr_nmi_x2apic(apic_id), apic_icr_nmi_xapic(apic_id));
+}
+
+void apic_eoi() {
+    send_eoi();
 }
 
 bool apic_active() {

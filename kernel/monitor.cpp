@@ -233,10 +233,8 @@ void open_monitor() {
     constexpr u8 kResetNow = 0x04;
     constexpr u16 kKeyboardCommand = 0x64;
     constexpr u8 kPulseReset = 0xFE;
-    if (serial::mid_line) {
-        serial::send('\n');
-        serial::mid_line = false;
-    }
+    // The machine goes down: whoever was writing need not finish.
+    serial::take_over();
     serial::write_line_from_interrupt("monitor: reboot");
     outb(kResetControl, kHardReset);
     outb(kResetControl, kHardReset | kResetNow);

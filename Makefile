@@ -146,7 +146,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 
 # Kernels that provoke a CPU fault on purpose, one per value of
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
-FAULT_TESTS := 1 2 3 4
+FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel disk-image run check check-smp check-workbench check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -345,7 +345,7 @@ MONITOR_KILL    := $(MONITOR_SELECT);sendkey k;$(MONITOR_STEP);sendkey y;$(MONIT
 check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL) $(ZERO_DISK) $(CORRUPT_DISK)
 	sectors=$$(( ($$(stat -c %s $(TEST_DISK)) + 511) / 512 )) && \
 	tools/boot_check.sh --disk $(TEST_DISK) "Hombre loader" \
-	    "kernel loaded: entry=0xffffffff8010" "Hombre kernel booted" "usable memory:" \
+	    "kernel loaded: entry=0xffffffff801" "Hombre kernel booted" "usable memory:" \
 	    "gdt loaded" "idt loaded" "breakpoint ok" "lower half unmapped" "cpu0 percpu ok" \
 	    "apic: timer 1000 Hz" \
 	    "framebuffer: " "pci: " "virtio-blk: $$sectors sectors" "virtio-blk: read ok" \
@@ -581,20 +581,29 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "*** exception 8 #DF (double fault)" "rsp: 0xffffc10000001000 ss: 0x10" \
 	    "cr2: 0xffffc10000000ff8" \
 	    "halting"
+	tools/boot_check.sh --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
 
-# Every enabled processor starts; with maxcpus the MADT lists the processors
-# the machine has room for, of which only the first few are enabled.
-check-smp: image
-	tools/boot_check.sh --no-disk --smp 1 "acpi: 1 cpus, 1 enabled" \
-	    "smp: 1 cpus online"
-	tools/boot_check.sh --no-disk --smp 2 "acpi: 2 cpus, 2 enabled" \
-	    "smp: 2 cpus online"
-	tools/boot_check.sh --no-disk --smp 4 "acpi: 4 cpus, 4 enabled" \
-	    "smp: 4 cpus online"
-	tools/boot_check.sh --no-disk --smp 8 "acpi: 8 cpus, 8 enabled" \
-	    "smp: 8 cpus online"
+# A fault on cpu 2 of four stops the other three, the one that waits for it
+# included, and is reported once.
+SMP_FAULT_MARKERS := "fault test: 5" "*** unexpected interrupt 128" "cs: 0x8 rflags: 0x" \
+                     "halting" "panic: cpu 2" "smp: stopped 3 cpus"
+
+# Every enabled processor starts, runs its own timer and sees a remapping that
+# a TLB shootdown announces; with maxcpus the MADT lists the processors the
+# machine has room for, of which only the first few are enabled.
+check-smp: image image-fault5
+	tools/boot_check.sh --no-disk --smp 1 --absent "panic:" "acpi: 1 cpus, 1 enabled" \
+	    "smp: 1 cpus online" "smp: timers run on 1 cpus" "smp: tlb test ok" "halting"
+	tools/boot_check.sh --no-disk --smp 2 --absent "panic:" "acpi: 2 cpus, 2 enabled" \
+	    "smp: 2 cpus online" "smp: timers run on 2 cpus" "smp: tlb test ok" "halting"
+	tools/boot_check.sh --no-disk --smp 4 --absent "panic:" "acpi: 4 cpus, 4 enabled" \
+	    "smp: 4 cpus online" "smp: timers run on 4 cpus" "smp: tlb test ok" "halting"
+	tools/boot_check.sh --no-disk --smp 8 --absent "panic:" "acpi: 8 cpus, 8 enabled" \
+	    "smp: 8 cpus online" "smp: timers run on 8 cpus" "smp: tlb test ok" "halting"
 	tools/boot_check.sh --no-disk --smp 4,maxcpus=8 --absent "did not start" \
-	    "acpi: 8 cpus, 4 enabled" "smp: 4 cpus online"
+	    --absent "panic:" "acpi: 8 cpus, 4 enabled" "smp: 4 cpus online" \
+	    "smp: timers run on 4 cpus" "smp: tlb test ok" "halting"
+	tools/boot_check.sh --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
 
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not

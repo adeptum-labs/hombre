@@ -24,6 +24,7 @@
 #include "code_region.hpp"
 
 #include "../common/paging.hpp"
+#include "tlb.hpp"
 
 namespace hombre {
 
@@ -41,19 +42,12 @@ u64* table_page_ptr(void* ctx, u64 phys) {
     return reinterpret_cast<u64*>(static_cast<PhysAllocator*>(ctx)->to_ptr(phys));
 }
 
-// Drops the TLB entries of the 2 MiB pages of [virt, virt + bytes).
-void flush_2m(u64 virt, u64 bytes) {
-    for (u64 offset = 0; offset < bytes; offset += large_page_size) {
-        asm volatile("invlpg (%0)" : : "r"(virt + offset) : "memory");
-    }
-}
-
-// Makes the 2 MiB pages of [virt, virt + bytes) no-execute.
+// Makes the 2 MiB pages of [virt, virt + bytes) no-execute, on every CPU.
 bool make_nx(PageTables& tables, u64 virt, u64 bytes) {
     if (!tables.protect_2m(virt, bytes, NoExecute, 0)) {
         return false;
     }
-    flush_2m(virt, bytes);
+    tlb_shootdown(virt, bytes / page_size);
     return true;
 }
 

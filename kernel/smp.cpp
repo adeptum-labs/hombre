@@ -26,11 +26,13 @@
 #include "../common/ap_trampoline.hpp"
 #include "../common/paging.hpp"
 #include "../common/serial.hpp"
+#include "../common/tsc_sync.hpp"
 #include "acpi.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
 #include "gdt.hpp"
 #include "idt.hpp"
+#include "panic.hpp"
 #include "percpu.hpp"
 
 #include <new>
@@ -183,6 +185,20 @@ constexpr u64 kEferNxe = 1ull << 11;
 constexpr u64 kCr4La57 = 1ull << 12;
 constexpr u32 kMsrEfer = 0xC0000080;
 constexpr u32 kMsrPat = 0x277;
+constexpr u32 kMsrTscAdjust = 0x3B;
+constexpr u32 kCpuidTscAdjust = 1u << 1;
+constexpr u32 kTscProbeRounds = 1000;
+constexpr u64 kTscSkewLimitUs = 2;
+constexpr u64 kTickWaitUs = 1000000;
+// So many ticks show that a timer repeats.
+constexpr u64 kTicksSeen = 2;
+
+// What an idle application processor has been asked to run; fn is null when
+// it has nothing left to do.
+struct Call {
+    void (*fn)(void*);
+    void* arg;
+};
 
 struct Ap {
     u32 cpu_id;
@@ -196,6 +212,15 @@ constinit Ap aps[kMaxAps]{};
 constinit u32 ap_count = 0;
 // Bit n names the CPU that is online; the boot core is cpu 0.
 constinit u64 online_mask = 1;
+// The PerCpu of each online CPU, written before its bit is set.
+constinit PerCpu* cpu_table[kMaxCpus]{};
+constinit Call calls[kMaxCpus]{};
+constinit bool boot_has_tsc_adjust = false;
+constinit u64 boot_tsc_adjust = 0;
+// The round of the counter comparison: odd while the boot core waits for the
+// processor being started to answer with its counter.
+constinit u32 tsc_turn = 0;
+constinit u64 tsc_answer = 0;
 constinit ApTrampolineParams* ap_params = nullptr;
 constinit u32 ap_mismatch = 0;
 constinit u8* trampoline = nullptr;
@@ -206,12 +231,6 @@ constinit u64 boot_cr0 = 0;
 constinit u64 boot_cr4 = 0;
 constinit u64 boot_efer = 0;
 constinit u64 boot_pat = 0;
-
-[[noreturn]] void halt() {
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
-}
 
 u64 read_cr0() {
     u64 value;
@@ -253,11 +272,77 @@ void write_msr(u32 msr, u64 value) {
                  : "memory");
 }
 
+void cpuid(u32 leaf, u32& eax, u32& ebx, u32& ecx, u32& edx) {
+    asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(leaf), "c"(0));
+}
+
+bool has_tsc_adjust() {
+    u32 eax = 0;
+    u32 ebx = 0;
+    u32 ecx = 0;
+    u32 edx = 0;
+    cpuid(0, eax, ebx, ecx, edx);
+    if (eax < 7) {
+        return false;
+    }
+    cpuid(7, eax, ebx, ecx, edx);
+    return (ebx & kCpuidTscAdjust) != 0;
+}
+
 void read_boot_registers() {
     boot_cr0 = read_cr0();
     boot_cr4 = read_cr4();
     boot_efer = read_msr(kMsrEfer);
     boot_pat = read_msr(kMsrPat);
+    boot_has_tsc_adjust = has_tsc_adjust();
+    boot_tsc_adjust = boot_has_tsc_adjust ? read_msr(kMsrTscAdjust) : 0;
+}
+
+// The counter, read neither before the instructions ahead of it have run nor
+// after those behind it have started.
+u64 read_tsc_in_order() {
+    u32 low = 0;
+    u32 high = 0;
+    asm volatile("lfence; rdtsc; lfence" : "=a"(low), "=d"(high) : : "memory");
+    return static_cast<u64>(high) << 32 | low;
+}
+
+// Takes over what the firmware or the boot core did to its counter.
+void adopt_boot_tsc_adjust() {
+    if (boot_has_tsc_adjust && read_msr(kMsrTscAdjust) != boot_tsc_adjust) {
+        write_msr(kMsrTscAdjust, boot_tsc_adjust);
+    }
+}
+
+// The started processor's side of compare_tsc. It waits as long as it takes:
+// a boot core that gives up resets it.
+void answer_tsc_probes() {
+    for (u32 round = 0; round < kTscProbeRounds; ++round) {
+        while (__atomic_load_n(&tsc_turn, __ATOMIC_ACQUIRE) != 2 * round + 1) {
+            asm volatile("pause");
+        }
+        tsc_answer = read_tsc_in_order();
+        __atomic_store_n(&tsc_turn, 2 * round + 2, __ATOMIC_RELEASE);
+    }
+}
+
+// Measures how far the started processor's counter is from the boot core's.
+// False when it stops answering.
+bool compare_tsc(TscSkew& skew) {
+    const LocalDeadline end = local_deadline_in_us(kOnlineWaitUs);
+    for (u32 round = 0; round < kTscProbeRounds; ++round) {
+        const u64 sent = read_tsc_in_order();
+        __atomic_store_n(&tsc_turn, 2 * round + 1, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&tsc_turn, __ATOMIC_ACQUIRE) != 2 * round + 2) {
+            if (__atomic_load_n(&ap_mismatch, __ATOMIC_ACQUIRE) != 0 || expired(end)) {
+                return false;
+            }
+            asm volatile("pause");
+        }
+        const u64 received = read_tsc_in_order();
+        skew.add(sent, tsc_answer, received);
+    }
+    return true;
 }
 
 // Copies the startup code and fills the GDT and the page tables. False when
@@ -301,7 +386,7 @@ void collect_aps(u32 boot_apic_id) {
 }
 
 bool wait_for_alive() {
-    const Deadline end = deadline_in_us(kAliveWaitUs);
+    const LocalDeadline end = local_deadline_in_us(kAliveWaitUs);
     while (__atomic_load_n(&ap_params->alive, __ATOMIC_ACQUIRE) == 0) {
         if (__atomic_load_n(&ap_mismatch, __ATOMIC_ACQUIRE) != 0 || expired(end)) {
             return false;
@@ -313,7 +398,7 @@ bool wait_for_alive() {
 
 bool wait_for_online(u32 cpu_id) {
     const u64 bit = 1ull << cpu_id;
-    const Deadline end = deadline_in_us(kOnlineWaitUs);
+    const LocalDeadline end = local_deadline_in_us(kOnlineWaitUs);
     while ((__atomic_load_n(&online_mask, __ATOMIC_ACQUIRE) & bit) == 0) {
         if (__atomic_load_n(&ap_mismatch, __ATOMIC_ACQUIRE) != 0 || expired(end)) {
             return false;
@@ -323,7 +408,17 @@ bool wait_for_online(u32 cpu_id) {
     return true;
 }
 
-bool start_ap(const Ap& ap) {
+// A processor that did not come up goes back to waiting for a STARTUP, so
+// that a late one cannot run on the next one's parameters. Whatever it
+// entered in the registry meanwhile comes out again.
+void give_up_on(const Ap& ap) {
+    apic_send_init(ap.apic_id);
+    delay_us(kInitWaitUs);
+    __atomic_fetch_and(&online_mask, ~(1ull << ap.cpu_id), __ATOMIC_SEQ_CST);
+    cpu_table[ap.cpu_id] = nullptr;
+}
+
+bool start_ap(const Ap& ap, TscSkew& skew) {
     ApTrampolineParams values{};
     values.stack_top = reinterpret_cast<u64>(ap.stack + kIdleStackBytes);
     values.per_cpu = reinterpret_cast<u64>(ap.per_cpu);
@@ -335,6 +430,7 @@ bool start_ap(const Ap& ap) {
     values.pat = boot_pat;
     ap_trampoline_fill(trampoline, values);
     __atomic_store_n(&ap_mismatch, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&tsc_turn, 0u, __ATOMIC_RELEASE);
     // The kernel's tables may have gained entries since the last start.
     ap_trampoline_build_tables(trampoline, trampoline_phys, kernel_pml4);
 
@@ -345,7 +441,7 @@ bool start_ap(const Ap& ap) {
         apic_send_startup(ap.apic_id, vector);
     }
 
-    if (wait_for_alive() && wait_for_online(ap.cpu_id)) {
+    if (wait_for_alive() && compare_tsc(skew) && wait_for_online(ap.cpu_id)) {
         serial::write("smp: cpu ");
         serial::write_dec(ap.cpu_id);
         serial::write(" apic ");
@@ -358,7 +454,7 @@ bool start_ap(const Ap& ap) {
     serial::write(" apic ");
     serial::write_dec(ap.apic_id);
     serial::write(" did not start\n");
-    apic_send_init(ap.apic_id);
+    give_up_on(ap);
     return false;
 }
 
@@ -377,6 +473,33 @@ GdtCpu* gdt_for(u32 cpu_id) {
     return nullptr;
 }
 
+// Enters the calling processor in the registry. From then on others interrupt
+// it, and every shootdown includes it. One that did not count it yet may have
+// changed the tables since it loaded them, so it drops what it has cached.
+void go_online(PerCpu& cpu) {
+    cpu_table[cpu.cpu_id] = &cpu;
+    __atomic_fetch_or(&online_mask, 1ull << cpu.cpu_id, __ATOMIC_SEQ_CST);
+    asm volatile("mov %0, %%cr3" : : "r"(kernel_cr3) : "memory");
+}
+
+// Where an application processor stays: halted until an interrupt, and
+// running what the boot core asks for.
+[[noreturn]] void idle(Call& call) {
+    for (;;) {
+        irq_disable();
+        void (*const fn)(void*) = __atomic_load_n(&call.fn, __ATOMIC_ACQUIRE);
+        if (fn == nullptr) {
+            // Interrupts come on only as it halts, so a wake sent after the
+            // look above still ends the halt.
+            idle_wait();
+            continue;
+        }
+        irq_enable();
+        fn(call.arg);
+        __atomic_store_n(&call.fn, nullptr, __ATOMIC_RELEASE);
+    }
+}
+
 }  // namespace
 
 extern "C" [[noreturn]] void ap_main(PerCpu& cpu) {
@@ -390,25 +513,31 @@ extern "C" [[noreturn]] void ap_main(PerCpu& cpu) {
 
     if (apic_cpu_id() != boot.apic_id) {
         __atomic_store_n(&ap_mismatch, 1u, __ATOMIC_RELEASE);
-        halt();
+        halt_cpu();
     }
 
     const u32 cpu_id = cpu.cpu_id;
     GdtCpu* gdt = gdt_for(cpu_id);
     if (gdt == nullptr) {
-        halt();
+        halt_cpu();
     }
     gdt_init_cpu(*gdt);
-    idt_load();
+    // Before the first exception can be taken: what reports one asks which
+    // CPU it is on.
     percpu_init(cpu, cpu_id);
     cpu.apic_id = boot.apic_id;
+    idt_load();
     if (!apic_init_ap()) {
-        halt();
+        halt_cpu();
     }
-    __atomic_fetch_or(&online_mask, 1ull << cpu_id, __ATOMIC_RELEASE);
-    for (;;) {
-        asm volatile("sti; hlt" : : : "memory");
-    }
+    adopt_boot_tsc_adjust();
+    answer_tsc_probes();
+    go_online(cpu);
+    idle(calls[cpu_id]);
+}
+
+void smp_register_boot_cpu(PerCpu& cpu) {
+    cpu_table[0] = &cpu;
 }
 
 void smp_start_aps(const BootInfo& info) {
@@ -433,10 +562,18 @@ void smp_start_aps(const BootInfo& info) {
     delay_us(kInitWaitUs);
 
     u32 started = 0;
+    TscSkew skew;
     for (u32 i = 0; i < ap_count; ++i) {
-        if (start_ap(aps[i])) {
+        if (start_ap(aps[i], skew)) {
             ++started;
         }
+    }
+    const u64 apart_us = clock_ticks_to_us(skew.ticks());
+    if (apart_us > kTscSkewLimitUs) {
+        serial::write("tsc: cores differ by ");
+        serial::write_dec(apart_us);
+        serial::write(" us\n");
+        clock_keep_monotonic();
     }
     log_online_count(started);
 }
@@ -444,11 +581,82 @@ void smp_start_aps(const BootInfo& info) {
 bool smp_cpu_online(u32 apic_id) {
     for (u32 i = 0; i < ap_count; ++i) {
         if (aps[i].apic_id == apic_id) {
-            return (__atomic_load_n(&online_mask, __ATOMIC_ACQUIRE) &
-                    (1ull << aps[i].cpu_id)) != 0;
+            return smp_cpu(aps[i].cpu_id) != nullptr;
         }
     }
     return false;
+}
+
+u64 smp_online_mask() {
+    return __atomic_load_n(&online_mask, __ATOMIC_ACQUIRE);
+}
+
+PerCpu* smp_cpu(u32 cpu_id) {
+    if (cpu_id >= kMaxCpus || (smp_online_mask() >> cpu_id & 1) == 0) {
+        return nullptr;
+    }
+    return cpu_table[cpu_id];
+}
+
+void smp_wake(u32 cpu_id) {
+    const PerCpu* cpu = smp_cpu(cpu_id);
+    if (cpu != nullptr && cpu_id != this_cpu().cpu_id) {
+        apic_send_ipi(cpu->apic_id, kIpiWakeVector);
+    }
+}
+
+bool smp_start_call(u32 cpu_id, void (*fn)(void*), void* arg) {
+    if (cpu_id == this_cpu().cpu_id || smp_cpu(cpu_id) == nullptr ||
+        __atomic_load_n(&calls[cpu_id].fn, __ATOMIC_ACQUIRE) != nullptr) {
+        return false;
+    }
+    calls[cpu_id].arg = arg;
+    __atomic_store_n(&calls[cpu_id].fn, fn, __ATOMIC_RELEASE);
+    smp_wake(cpu_id);
+    return true;
+}
+
+bool smp_wait_calls(u64 timeout_us) {
+    const LocalDeadline end = local_deadline_in_us(timeout_us);
+    for (const Call& call : calls) {
+        while (__atomic_load_n(&call.fn, __ATOMIC_ACQUIRE) != nullptr) {
+            if (expired(end)) {
+                return false;
+            }
+            asm volatile("pause");
+        }
+    }
+    return true;
+}
+
+void smp_check_timers() {
+    u64 before[kMaxCpus]{};
+    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+        if (const PerCpu* cpu = smp_cpu(cpu_id); cpu != nullptr) {
+            before[cpu_id] = __atomic_load_n(&cpu->ticks, __ATOMIC_RELAXED);
+        }
+    }
+    const LocalDeadline end = local_deadline_in_us(kTickWaitUs);
+    u32 ticking = 0;
+    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+        const PerCpu* cpu = smp_cpu(cpu_id);
+        if (cpu == nullptr) {
+            continue;
+        }
+        while (__atomic_load_n(&cpu->ticks, __ATOMIC_RELAXED) - before[cpu_id] < kTicksSeen) {
+            if (expired(end)) {
+                serial::write("smp: cpu ");
+                serial::write_dec(cpu_id);
+                serial::write(": no timer ticks\n");
+                return;
+            }
+            asm volatile("pause");
+        }
+        ++ticking;
+    }
+    serial::write("smp: timers run on ");
+    serial::write_dec(ticking);
+    serial::write(" cpus\n");
 }
 
 }

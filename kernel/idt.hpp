@@ -27,9 +27,10 @@
 
 namespace hombre {
 
-// Builds the kernel's IDT. Every vector reaches the trap dispatcher: a
-// breakpoint returns, anything else dumps the CPU state on serial and halts.
-// Every CPU loads the same table.
+// Builds the kernel's IDT. Every vector reaches the trap dispatcher: the
+// timer, the interrupts CPUs send each other, the spurious vector and a
+// breakpoint return, anything else stops the machine and dumps the CPU state
+// on serial. Every CPU loads the same table.
 void idt_build();
 
 // Loads the kernel's IDT on the calling CPU. The kernel GDT and TSS must

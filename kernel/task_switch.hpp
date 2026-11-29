@@ -54,12 +54,13 @@ extern "C" void task_entry_trampoline();
 class TaskStacks {
 public:
     using FreePageFn = void (*)(void* ctx, u64 phys);
-    using FlushPageFn = void (*)(u64 virt);
+    // Returns once no CPU can use a translation of the pages from virt on.
+    using FlushRangeFn = void (*)(u64 virt, u64 pages);
 
     constexpr TaskStacks() = default;
 
     // Host-testable setup over an explicit PageAllocator and CR3 root.
-    bool init(const PageAllocator& tables, u64 root, FreePageFn free_page, FlushPageFn flush_page,
+    bool init(const PageAllocator& tables, u64 root, FreePageFn free_page, FlushRangeFn flush_range,
               void* free_ctx) {
         if (root == 0 || (root & (paging_detail::page_size - 1)) != 0 ||
             root >= paging_detail::phys_limit || tables.alloc_zeroed_page == nullptr ||
@@ -70,7 +71,7 @@ public:
         tables_ = tables;
         root_ = root;
         free_page_ = free_page;
-        flush_page_ = flush_page;
+        flush_range_ = flush_range;
         free_ctx_ = free_ctx;
         for (u32 i = 0; i < kMaxTaskStacks; ++i) {
             rsp_[i] = 0;
@@ -291,19 +292,28 @@ private:
         return const_cast<u64*>(find_pte(virt));
     }
 
+    // Unmaps the first pages of a stack, at most a slot's worth. No page is
+    // freed before the whole range is flushed: another CPU could still reach
+    // it through an old translation.
     void rollback(u64 bottom, u64 pages) {
+        u64 unmapped[kTaskStackMaxBytes / paging_detail::page_size];
+        u64 count = 0;
         for (u64 i = 0; i < pages; ++i) {
-            const u64 virt = bottom + i * paging_detail::page_size;
-            u64* pte = find_pte_mut(virt);
+            u64* pte = find_pte_mut(bottom + i * paging_detail::page_size);
             if (pte != nullptr && (*pte & Present) != 0) {
-                const u64 phys = *pte & paging_detail::table_addr_mask;
+                unmapped[count++] = *pte & paging_detail::table_addr_mask;
                 *pte = 0;
-                if (flush_page_ != nullptr) {
-                    flush_page_(virt);
-                }
-                if (free_page_ != nullptr) {
-                    free_page_(free_ctx_, phys);
-                }
+            }
+        }
+        if (count == 0) {
+            return;
+        }
+        if (flush_range_ != nullptr) {
+            flush_range_(bottom, pages);
+        }
+        if (free_page_ != nullptr) {
+            for (u64 i = 0; i < count; ++i) {
+                free_page_(free_ctx_, unmapped[i]);
             }
         }
     }
@@ -311,7 +321,7 @@ private:
     PageAllocator tables_{nullptr, nullptr, nullptr};
     u64 root_ = 0;
     FreePageFn free_page_ = nullptr;
-    FlushPageFn flush_page_ = nullptr;
+    FlushRangeFn flush_range_ = nullptr;
     void* free_ctx_ = nullptr;
     u64 rsp_[kMaxTaskStacks]{};
     u32 vslot_of_[kMaxTaskStacks]{};
