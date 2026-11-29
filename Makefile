@@ -146,7 +146,8 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4
 
 .PHONY: all image image-nokernel disk-image run check check-workbench check-wbpattern \
-        check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 test \
+        check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
+        check-copy test \
         test-dms \
         test-m68k clean
 
@@ -933,6 +934,76 @@ check-save24: image $(IMAGETYPES_DISK)
 	tail -c 2841600 $(BUILD)/save24-saved.ppm | cmp $(BUILD)/save24-png.body -
 else
 check-save24:
+	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
+# Marks an area of Images:Gradient.png with MultiView and copies it with
+# Edit/Copy to clipboard unit 0, then shows RAM:Clipboards/0 with a second
+# MultiView run. The boot skips the Startup-Sequence, makes the LIBS:
+# assign and adds the datatypes, assigns CLIPS: to RAM:Clipboards for the
+# disk's clipboard.device, and opens the picture. On the 640x400 screen's
+# menu bar at y=4 the Project title is hit at 20,4; its 56-pixel name with
+# 8 columns either side is 72 pixels from the bar's 4-pixel inset, so Edit
+# comes next and is hit at 80,4. Edit's first item, Mark, is released at 80,22 and
+# its second, Copy, one 10-pixel row lower at 80,32.
+# Mark is chosen, a rectangle is dragged from 100,150 to 300,250 (200 by
+# 100 pixels, the end corner left out), Copy is chosen, which the disk's
+# clipboard.device writes to CLIPS:0 once its unit's last opener closes
+# it, and the window's close gadget at 9,22 ends MultiView. With the shell
+# back, the directory is listed and the second MultiView command is typed
+# to show RAM:Clipboards/0. The copied ILBM must say 200 by 100 pixels in
+# both the copy line and the load line of the second run. The same close
+# gadget then ends that run too, typed as Sys: to tell it apart.
+COPY_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
+COPY_MOUSE := $(COPY_WAIT);mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
+    $(COPY_WAIT);mouse_move 60 0;$(COPY_WAIT);mouse_move 0 18;$(COPY_WAIT);\
+    mouse_button 0;$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
+    mouse_move -2000 -2000;mouse_move 100 150;mouse_button 1;$(COPY_WAIT);\
+    mouse_move 200 100;$(COPY_WAIT);$(COPY_WAIT);mouse_button 0;\
+    $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
+    mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
+    $(COPY_WAIT);mouse_move 60 0;$(COPY_WAIT);mouse_move 0 28;$(COPY_WAIT);\
+    mouse_button 0;$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
+    mouse_move -2000 -2000;mouse_move 9 22;mouse_button 1;mouse_button 0;\
+    $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
+    sendkey l;sendkey i;sendkey s;sendkey t;sendkey spc;sendkey r;sendkey a;sendkey m;\
+    sendkey shift-dot;sendkey c;sendkey l;sendkey i;sendkey p;sendkey b;sendkey o;\
+    sendkey a;sendkey r;sendkey d;sendkey s;sendkey ret;$(COPY_WAIT);$(COPY_WAIT);\
+    sendkey shift-s;sendkey y;sendkey s;sendkey shift-dot;sendkey u;sendkey t;sendkey i;\
+    sendkey l;sendkey i;sendkey t;sendkey i;sendkey e;sendkey s;sendkey shift-7;\
+    sendkey m;sendkey u;sendkey l;sendkey t;sendkey i;sendkey v;sendkey i;sendkey e;\
+    sendkey w;sendkey spc;sendkey r;sendkey a;sendkey m;sendkey shift-dot;\
+    sendkey c;sendkey l;sendkey i;sendkey p;sendkey b;sendkey o;sendkey a;sendkey r;\
+    sendkey d;sendkey s;sendkey shift-7;sendkey 0;sendkey ret;\
+    $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
+    $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
+    mouse_button 1;mouse_button 0
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-copy: image $(IMAGETYPES_DISK)
+	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
+	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret a s s i g n spc c l i p s shift-dot spc r a m shift-dot c l i p b o a r d s ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
+	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
+	    --mouse "$(COPY_MOUSE)" \
+	    --absent "nested too deep" --absent "unimplemented LVO" \
+	    --absent "Unknown data type" --absent "exec: no device" \
+	    --absent "picture.datatype: could not write" \
+	    --absent "ilbm24.datatype: could not load" --absent "exec: FreeMem of" \
+	    "volume: Images (OFS)" "m68k: C:adddatatypes returned 0" \
+	    "m68k: running sys:utilities/multiview" "intuition: window Loading... opened" \
+	    "png.datatype: 640x480 loaded" "picture.datatype: 640x480x24 on 8 planes" \
+	    "picture.datatype: copied 200x100x24" \
+	    "ilbm24.datatype: 200x100 loaded" "picture.datatype: 200x100x24 on 8 planes" \
+	    "mouse: down 2 at 20,4" "mouse: down 1 at 100,150" "mouse: up 1 at 300,250" \
+	    "m68k: sys:utilities/multiview returned 0" \
+	    "m68k: Sys:utilities/multiview returned 0"
+	bash tools/log_order.sh build/serial.log \
+	    "png.datatype: 640x480 loaded" \
+	    "picture.datatype: 640x480x24 on 8 planes" \
+	    "picture.datatype: copied 200x100x24" \
+	    "ilbm24.datatype: 200x100 loaded" \
+	    "picture.datatype: 200x100x24 on 8 planes"
+else
+check-copy:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
 endif
 
