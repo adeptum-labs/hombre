@@ -293,6 +293,21 @@ struct BoopsiTraceState {
 
 class Boopsi {
 public:
+    // The intuition vectors of the BOOPSI functions whose C++ methods run
+    // through a patch, in the order of set_gate_context's defs.
+    enum class Gate : u8 {
+        NewObjectA,
+        DisposeObject,
+        SetAttrsA,
+        GetAttr,
+        NextObject,
+        MakeClass,
+        AddClass,
+        RemoveClass,
+        FreeClass,
+        Count
+    };
+
     static constexpr u32 kMaxPublicClasses = 1024;
     // 68000 code one method call may run, at most.
     static constexpr u64 kDispatchBlocks = 1ull << 24;
@@ -315,15 +330,25 @@ public:
 
     // Makes the system classes and lists them. exec must be initialised.
     // False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec);
+
+    // The intuition vectors of the gates: the base and slots of
+    // intuition.library, and the FunctionDef of each in the order of Gate.
+    // Set before any of them runs.
+    // helper: sets Hombre up
+    void set_gate_context(Exec& exec, u32 base, const FunctionSlot* slots,
+                          const FunctionDef* const* defs);
 
     // A public class over super whose dispatcher is C++, registered so that
     // the methods C++ sends it run without a 68000 call: 0 when exec runs
     // out of memory or native ids, or the registry is full.
+    // helper: sets Hombre up
     u32 make_native_class(const char* name, u32 super, u32 inst_size, NativeDispatcher dispatcher,
                           void* ctx);
 
     // The method sent to the superclass of cl, as DoSuperMethod sends it.
+    // helper: passes a method on
     u32 call_super(u32 cl, u32 object, u32 msg);
 
     // What the dispatcher of a native class returns for a method it leaves
@@ -333,65 +358,85 @@ public:
     // after the dispatcher has returned, in the run of the code that sent
     // it, and the class adds no nested run of its own; pass_on then
     // returns 0, which stands for nothing.
+    // helper: passes a method on
     u32 pass_on(u32 cl, u32 object, u32 msg);
 
     // OM_NOTIFY to the object with the attribute pairs as its tag list, as
     // a class tells its targets of a change.
+    // helper: tells the targets
     void notify_attrs(u32 object, const u32* pairs, u32 count, u32 ginfo, u32 flags);
 
     // What exec's task end hook does: a task that ended inside a
     // notification counts no depth any more, and the icclass loop counters
     // it raised come down.
+    // helper: Hombre's own cleanup
     void task_ended(u32 task);
 
     // The intuition vectors.
-    u32 make_class(u32 id, u32 super_id, u32 super_class, u32 inst_size, u32 flags);
-    void add_class(u32 cl);
-    void remove_class(u32 cl);
-    bool free_class(u32 cl);
-    u32 new_object(u32 cl, u32 id, u32 tags);
-    void dispose_object(u32 object);
-    u32 set_attrs(u32 object, u32 tags, u32 ginfo);
-    u32 get_attr(u32 attr, u32 object, u32 storage);
-    u32 next_object(u32 state);
+    u32 make_class(u32 id, u32 super_id, u32 super_class, u32 inst_size, u32 flags);  // gate: MakeClass
+    void add_class(u32 cl);  // gate: AddClass
+    void remove_class(u32 cl);  // gate: RemoveClass
+    bool free_class(u32 cl);  // gate: FreeClass
+    u32 new_object(u32 cl, u32 id, u32 tags);  // gate: NewObjectA
+    void dispose_object(u32 object);  // gate: DisposeObject
+    u32 set_attrs(u32 object, u32 tags, u32 ginfo);  // gate: SetAttrsA
+    u32 get_attr(u32 attr, u32 object, u32 storage);  // gate: GetAttr
+    u32 next_object(u32 state);  // gate: NextObject
 
     // The public class with the guest name id, or the C string name.
+    // helper: reads a class
     u32 find_class(u32 id) const;
+    // helper: reads a class
     u32 find_class_named(const char* name) const;
 
     // The class an object was made from.
+    // helper: reads an object
     u32 class_of(u32 object) const;
+    // helper: reads an object
     bool is_object(u32 object) const;
 
     // What answers a custom gadget's messages: its class when it is an
     // object, else the Hook in its MutualExclude field, as cghooks.h has
     // it. 0 when it has neither. A hook takes the messages the way a class
     // does: Send with it in place of the class.
+    // helper: reads a class
     u32 custom_dispatcher(u32 gadget) const;
 
     // Sends the method message msg (in guest memory) to the object, as its
     // own class or as cl: the dispatcher's result.
+    // helper: sends a method
     u32 do_method(u32 object, u32 msg);
+    // helper: sends a method
     u32 coerce_method(u32 cl, u32 object, u32 msg);
 
     // A guest message of up to kMaxMessageLongs longs, made and sent: the
     // method ID then the arguments.
     static constexpr u32 kMaxMessageLongs = 8;
+    // helper: sends a method
     u32 send(u32 cl, u32 object, const u32* longs, u32 count);
 
+    // helper: gives the classes
     u32 root_class() const { return root_; }
+    // helper: gives the classes
     u32 gadget_class() const { return gadget_; }
+    // helper: gives the classes
     u32 image_class() const { return image_; }
+    // helper: gives the classes
     u32 sysi_class() const { return sysi_; }
+    // helper: gives the classes
     u32 ic_class() const { return ic_; }
+    // helper: gives the classes
     u32 model_class() const { return model_; }
+    // helper: gives the classes
     u32 pointer_class() const { return pointer_; }
 
+    // helper: sets Hombre up
     void set_sys_image_renderer(SysImageRenderer renderer, void* ctx) {
         sys_image_renderer_ = renderer;
         sys_image_renderer_ctx_ = ctx;
     }
 
+    // helper: sets Hombre up
     void set_idcmp_update_hook(IdcmpUpdateHook hook, void* ctx) {
         idcmp_update_hook_ = hook;
         idcmp_update_hook_ctx_ = ctx;
@@ -399,6 +444,23 @@ public:
 
 private:
     struct Natives;
+    friend struct IntuitionNatives;
+
+    u32 make_class_body(u32 id, u32 super_id, u32 super_class, u32 inst_size, u32 flags);
+    void add_class_body(u32 cl);
+    void remove_class_body(u32 cl);
+    bool free_class_body(u32 cl);
+    u32 new_object_body(u32 cl, u32 id, u32 tags);
+    void dispose_object_body(u32 object);
+    u32 set_attrs_body(u32 object, u32 tags, u32 ginfo);
+    u32 get_attr_body(u32 attr, u32 object, u32 storage);
+    u32 next_object_body(u32 state);
+
+    const FunctionDef& gate_def(Gate gate) const;
+    const FunctionSlot& gate_slot(Gate gate) const;
+    bool gate_patched(Gate gate) const;
+    // The call of the gate with the arguments in its FunctionDef's order.
+    CallResult gate_call(Gate gate, const u32* values) const;
 
     // The notification target and map of a gadgetclass object, kept beside
     // the object so its instance data stays as its class sized it.
@@ -463,6 +525,10 @@ private:
 
     m68k::Machine* machine_ = nullptr;
     Exec* exec_ = nullptr;
+    Exec* gate_exec_ = nullptr;
+    u32 gate_base_ = 0;
+    const FunctionSlot* gate_slots_ = nullptr;
+    const FunctionDef* const* gate_defs_ = nullptr;
     u32 root_ = 0;
     u32 gadget_ = 0;
     u32 image_ = 0;

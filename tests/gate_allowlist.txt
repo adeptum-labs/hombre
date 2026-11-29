@@ -27,7 +27,6 @@ total_bytes	common/libs/exec.cpp	1	the monitor's figures, and local names
 total_bytes	common/libs/exec.hpp	1	the monitor's figures, and local names
 total_bytes	kernel/m68k_run.cpp	2	the monitor's figures, and local names
 ungated	common/libs/audio_device.hpp	7	not gated yet
-ungated	common/libs/boopsi.hpp	32	not gated yet
 ungated	common/libs/console_device.hpp	4	not gated yet
 ungated	common/libs/dos.hpp	80	not gated yet
 ungated	common/libs/expansion_library.hpp	3	not gated yet
@@ -35,7 +34,6 @@ ungated	common/libs/gadtools.hpp	21	not gated yet
 ungated	common/libs/icon.hpp	7	not gated yet
 ungated	common/libs/image_dt.hpp	1	not gated yet
 ungated	common/libs/input_device.hpp	18	not gated yet
-ungated	common/libs/intuition.hpp	94	not gated yet
 ungated	common/libs/keymap_library.hpp	6	not gated yet
 ungated	common/libs/picture_dt.hpp	3	not gated yet
 ungated	common/libs/scsi_device.hpp	2	not gated yet

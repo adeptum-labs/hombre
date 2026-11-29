@@ -231,37 +231,47 @@ public:
     // The close, depth and zoom buttons of a window at left, top whose title
     // bar has the metrics, topaz 8's unless given. The zoom button's place
     // depends on the window's flags.
+    // helper: computes a button box
     static Rect close_box_rect(i32 left, i32 top, const chrome::Metrics& metrics = {});
+    // helper: computes a button box
     static Rect depth_box_rect(i32 left, i32 top, i32 width,
                                const chrome::Metrics& metrics = {});
+    // helper: computes a button box
     static Rect zoom_box_rect(i32 left, i32 top, i32 width, u32 flags,
                               const chrome::Metrics& metrics = {});
+    // helper: computes a button box
     static Rect size_box_rect(i32 left, i32 top, i32 width, i32 height, u32 flags = 0);
 
     // Makes intuition.library over graphics, which must be initialised.
     // False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Graphics& graphics, DisplayState& display);
 
+    // helper: sets Hombre up
     void set_clock(u64 (*now_us)()) { clock_ = now_us; }
 
     // The keymap IDCMP_VANILLAKEY characters come from. Without one a
     // window gets no VANILLAKEY messages.
+    // helper: sets Hombre up
     void set_keymap_library(KeymapLibrary* keymaps) { keymaps_ = keymaps; }
 
+    // helper: gives the base
     u32 intuition_base() const { return base_; }
 
     // Opens a screen from the NewScreen at new_screen, overridden by the
     // tags at tags. Either may be 0. Returns the Screen, or 0 with a log.
-    u32 open_screen(u32 new_screen, u32 tags);
+    u32 open_screen(u32 new_screen, u32 tags);  // gate: OpenScreenTagList
 
     // Closes the screen unless it is unknown or still has open windows.
-    bool close_screen(u32 screen);
-    void screen_to_front(u32 screen);
+    bool close_screen(u32 screen);  // gate: CloseScreen
+    void screen_to_front(u32 screen);  // gate: ScreenToFront
+    // helper: reads state
     u32 front_screen() const { return front_; }
 
     // Writes what programs read from the IntuitionBase after LockIBase: the
     // front screen's ViewPort in ViewLord, the active window and screen and
     // the first screen.
+    // helper: writes the base
     void sync_base();
 
     // Opens a window from the NewWindow at new_window, overridden by the
@@ -269,81 +279,96 @@ public:
     // with a log. With copy_title the window keeps a copy of its title, for
     // callers that build it in memory they free; without, as for programs,
     // it shows the caller's string, which must last as long as the window.
-    u32 open_window(u32 new_window, u32 tags, bool copy_title = true);
-    void close_window(u32 window);
+    u32 open_window(u32 new_window, u32 tags, bool copy_title = true);  // gate: OpenWindowTagList
+    void close_window(u32 window);  // gate: CloseWindow
 
     // EasyRequestArgs, BuildEasyRequestArgs, SysReqHandler and
     // FreeSysRequest for code that is not the guest's. The EasyStruct is at
     // easy_struct, the argument stream the formats consume at args, and
     // idcmp the caller's own IDCMP classes.
-    u32 build_easy_request(u32 window, u32 easy_struct, u32 idcmp, u32 args);
+    u32 build_easy_request(u32 window, u32 easy_struct, u32 idcmp, u32 args);  // gate: BuildEasyRequestArgs
     // Answers the requester's input: a button's number, -1 for a message of
     // one of the caller's classes, left in the ULONG at idcmp_ptr, or -2
     // when there is no input and wait is false.
-    i32 sys_req_handler(u32 window, u32 idcmp_ptr, bool wait);
+    i32 sys_req_handler(u32 window, u32 idcmp_ptr, bool wait);  // gate: SysReqHandler
     // Closes a window BuildEasyRequestArgs opened and drops its buttons;
     // any other window is left alone.
-    void free_sys_request(u32 window);
+    void free_sys_request(u32 window);  // gate: FreeSysRequest
     // Builds the requester, answers it until a button or the caller's event
     // ends it, and frees it.
-    i32 easy_request(u32 window, u32 easy_struct, u32 idcmp_ptr, u32 args);
+    i32 easy_request(u32 window, u32 easy_struct, u32 idcmp_ptr, u32 args);  // gate: EasyRequestArgs
     // AutoRequest: shows the body IntuiText chain with the positive and
     // negative buttons and waits. TRUE for the positive button or a
     // pos_flags class, FALSE for the negative button or a neg_flags one.
     bool auto_request(u32 window, u32 body, u32 pos_text, u32 neg_text, u32 pos_flags,
-                      u32 neg_flags, i32 width, i32 height);
+                      u32 neg_flags, i32 width, i32 height);  // gate: AutoRequest
 
-    bool modify_idcmp(u32 window, u32 flags);
+    bool modify_idcmp(u32 window, u32 flags);  // gate: ModifyIDCMP
     // Shows new titles; copy_title as for open_window. A program may put
     // back a title it read from wd_Title, so the strings it was given are
     // never freed here.
-    void set_window_titles(u32 window, u32 title, u32 screen_title, bool copy_title = true);
+    void set_window_titles(u32 window, u32 title, u32 screen_title,
+                           bool copy_title = true);  // gate: SetWindowTitles
     // Draws the window's border and title bar again; what is inside the
     // border stays as it is.
-    void refresh_window_frame(u32 window);
-    void window_to_front(u32 window);
-    void window_to_back(u32 window);
+    void refresh_window_frame(u32 window);  // gate: RefreshWindowFrame
+    void window_to_front(u32 window);  // gate: WindowToFront
+    void window_to_back(u32 window);  // gate: WindowToBack
     bool window_limits(u32 window, i32 width_min, i32 height_min, u32 width_max,
-                       u32 height_max);
+                       u32 height_max);  // gate: WindowLimits
+    // helper: reads state
     bool window_open(u32 window) const;
+    // helper: sets Hombre up
     void set_size_hook(u32 window, WindowHook hook, void* ctx);
     // Called when the window's close gadget is released over it, after the
     // IDCMP_CLOSEWINDOW message goes out: a window of the system's own,
     // which asks for no messages, hears the click through it.
+    // helper: sets Hombre up
     void set_close_hook(u32 window, WindowHook hook, void* ctx);
-    u32 add_glist(u32 window, u32 gadget, i32 position, i32 count);
-    u32 remove_glist(u32 window, u32 gadget, i32 count);
-    void refresh_glist(u32 gadget, u32 window, i32 count);
+    u32 add_glist(u32 window, u32 gadget, i32 position, i32 count);  // gate: AddGList
+    u32 remove_glist(u32 window, u32 gadget, i32 count);  // gate: RemoveGList
+    void refresh_glist(u32 gadget, u32 window, i32 count);  // gate: RefreshGList
     void new_modify_prop(u32 gadget, u32 window, u32 flags, u32 hpot, u32 vpot, u32 hbody,
-                         u32 vbody, i32 count);
-    void on_gadget(u32 gadget, u32 window);
-    void off_gadget(u32 gadget, u32 window);
+                         u32 vbody, i32 count);  // gate: NewModifyProp
+    void on_gadget(u32 gadget, u32 window);  // gate: OnGadget
+    void off_gadget(u32 gadget, u32 window);  // gate: OffGadget
+    // helper: sets Hombre up
     void set_gadget_hook(u32 gadget, GadgetHook hook, void* ctx);
     // The library that draws GTYP_GADTOOLS gadgets: gadtools.
+    // helper: sets Hombre up
     void set_gadget_renderer(GadgetRenderer renderer, void* ctx) {
         gadget_renderer_ = renderer;
         gadget_renderer_ctx_ = ctx;
     }
     // Takes the renderer's ctx.
+    // helper: sets Hombre up
     void set_gadget_release(GadgetRelease release) { gadget_release_ = release; }
+    // helper: sets Hombre up
     void set_gadget_press(GadgetPress press) { gadget_press_ = press; }
+    // helper: sets Hombre up
     void set_gadget_prop_code(GadgetPropCode code) { gadget_prop_code_ = code; }
+    // helper: sets Hombre up
     void set_gadget_wheel(GadgetWheel wheel) { gadget_wheel_ = wheel; }
     // The window gets the mouse wheel as IDCMP_RAWKEY whether or not its
     // IDCMP asks for the keys.
+    // helper: sets Hombre up
     void take_wheel(u32 window);
 
     // A string gadget being edited takes the keyboard: true while one is,
     // and a decoded key byte for it (CSI sequences for the cursor keys).
+    // helper: reads state
     bool string_active() const { return string_.gadget != 0; }
+    // helper: feeds input
     void string_key(u8 byte);
     // Makes the string gadget of the window the one being edited.
-    bool activate_string(u32 gadget, u32 window);
+    bool activate_string(u32 gadget, u32 window);  // gate: ActivateGadget
+    // helper: feeds input
     void wheel_event(i32 steps);
     // Sends the active window an IDCMP_INTUITICKS about ten times a
     // second when it asks for them, never while its last one is unreplied,
     // and the BOOPSI gadget that has the input an IECLASS_TIMER event as
     // often. No tick is queued while the input is busy with an event.
+    // helper: feeds input
     void intui_ticks();
 
     // Intuition's input runs in a task of its own, as Intuition's handler
@@ -355,64 +380,82 @@ public:
     // in programs of the host that never start it, each event is taken at
     // once. An event that comes while one is being taken waits for it.
     // False when exec cannot start the task.
+    // helper: sets Hombre up
     bool start_input_task();
+    // helper: reads state
     u32 input_task() const { return input_task_; }
+    // helper: reads state
     bool input_pending() const { return input_count_ != 0; }
     // Takes every queued event, as the task does each time it wakes.
+    // helper: feeds input
     void run_input();
 
     // Whether the window asks for key messages: IDCMP_RAWKEY or
     // IDCMP_VANILLAKEY.
+    // helper: reads state
     bool wants_keys(u32 window) const;
     // A key event of the keyboard for the active window: code is the Amiga
     // raw key code, with 0x80 set for a release. A window with IDCMP_RAWKEY
     // gets every event as it is. One with only IDCMP_VANILLAKEY gets a press
     // that types a single character, with the character as the code.
+    // helper: feeds input
     void raw_key(u16 code, u16 qualifier);
     // The keyboard qualifier the mouse button messages carry.
+    // helper: feeds input
     void set_qualifier(u16 qualifier) { qualifier_ = qualifier; }
+    // helper: reads state
     u32 window_under(i32 x, i32 y) const { return window_at(x, y); }
+    // helper: Hombre's own drawing
     void begin_batch();
+    // helper: Hombre's own drawing
     void end_batch();
+    // helper: tells the display
     void flush_palette();
 
     // Draws the Image chain at image at left, top on the RastPort, as
     // DrawImage does: every pixel's pen comes from the data planes
     // PlanePick selects, the bits of unselected planes from PlaneOnOff.
     // GetScreenDrawInfo: the screen's DrawInfo, 0 for no open screen.
-    u32 screen_draw_info(u32 screen);
+    u32 screen_draw_info(u32 screen);  // gate: GetScreenDrawInfo
     // The display mode the screen was opened in, kInvalidModeId if unknown.
+    // helper: reads state
     u32 screen_mode_id(u32 screen) const;
 
     // BOOPSI: the classes and objects of the BOOPSI vectors.
+    // helper: gives the BOOPSI classes
     Boopsi& boopsi() { return boopsi_; }
 
     // A GadgetInfo for a gadget of the window, in guest memory, and its
     // release. 0 if the window is not open or memory runs out.
+    // helper: sets Hombre up
     u32 make_gadget_info(u32 window);
+    // helper: sets Hombre up
     void free_gadget_info(u32 info);
-    void draw_image(u32 rp, u32 image, i32 left, i32 top);
+    void draw_image(u32 rp, u32 image, i32 left, i32 top);  // gate: DrawImage
 
     // The same image with its pens complemented in the planes it has, so
     // they stay among its own on a deeper screen: the look of a selected
     // icon without a SelectRender image.
+    // helper: Hombre's own drawing
     void draw_image_complemented(u32 rp, u32 image, i32 left, i32 top);
 
     // DrawImageState: the image as its state shows it, with draw_info over
     // the screen's DrawInfo when it is 0. A BOOPSI image gets IM_DRAW.
-    void draw_image_state(u32 rp, u32 image, i32 left, i32 top, u32 state, u32 draw_info);
+    void draw_image_state(u32 rp, u32 image, i32 left, i32 top, u32 state,
+                          u32 draw_info);  // gate: DrawImageState
 
     // SetMenuStrip and ClearMenuStrip for code that is not the guest's:
     // the strip the window's right button opens.
-    void set_menu_strip(u32 window, u32 menu);
-    void clear_menu_strip(u32 window);
+    void set_menu_strip(u32 window, u32 menu);  // gate: SetMenuStrip
+    void clear_menu_strip(u32 window);  // gate: ClearMenuStrip
 
     // Clears each image's rectangle to pen 0, as EraseImage does through
     // EraseRect on a RastPort without a backfill hook.
-    void erase_image(u32 rp, u32 image, i32 left, i32 top);
+    void erase_image(u32 rp, u32 image, i32 left, i32 top);  // gate: EraseImage
 
     // ReportMouse: whether the window gets IDCMP_MOUSEMOVE as the pointer
     // moves.
+    // helper: no native for ReportMouse
     void report_mouse(u32 window, bool on);
 
     // An Image an application drags over its screen, with its top-left
@@ -429,7 +472,9 @@ public:
     // whole set, and only the places the old and the new set take are
     // composed again; an empty set takes the images away, as
     // clear_drag_images does. No window's own bitmap is drawn into.
+    // helper: Hombre's own chrome
     void set_drag_images(u32 screen, const std::vector<DragIcon>& icons);
+    // helper: Hombre's own chrome
     void clear_drag_images();
 
     // The box a selection is dragged out with, drawn above every window of
@@ -444,76 +489,95 @@ public:
     // while the box changes. Each call moves the box and composes only the
     // parts of the outline that come or go, never what the box holds;
     // clear_drag_box takes it away. No window's own bitmap is drawn into.
+    // helper: Hombre's own chrome
     void set_drag_box(u32 screen, const Rect& box);
+    // helper: Hombre's own chrome
     void clear_drag_box();
 
+    // helper: reads state
     u32 active_window() const { return active_window_; }
+    // helper: reads state
     u32 dropped_messages() const { return dropped_messages_; }
+    // helper: feeds input
     void pointer_event(i32 x, i32 y, u8 buttons, u8 pressed, u8 released, bool moved);
 
     // Moves the window, kept entirely on its screen, and recomposes the
     // screen where it was and where it is.
-    void move_window_to(u32 window, i32 left, i32 top);
+    void move_window_to(u32 window, i32 left, i32 top);  // gate: MoveWindow
 
     // Sizes the window within its limits and its screen: the interior it
     // had keeps its pixels, new area is cleared, the frame is redrawn, the
     // size hook runs and IDCMP_NEWSIZE is posted when the window asked for
     // it and has no NEWSIZE waiting for a reply.
-    void size_window_to(u32 window, i32 width, i32 height);
+    void size_window_to(u32 window, i32 width, i32 height);  // gate: SizeWindow
 
     // Moves and sizes the window in one go, as ChangeWindowBox does, within
     // its limits and its screen. A window that ends up with another box gets
     // IDCMP_CHANGEWINDOW, and IDCMP_NEWSIZE as size_window_to posts it.
-    void change_window_box(u32 window, i32 left, i32 top, i32 width, i32 height);
+    void change_window_box(u32 window, i32 left, i32 top, i32 width,
+                           i32 height);  // gate: ChangeWindowBox
 
     // ZipWindow, which the zoom gadget does too: the window takes the other
     // box of its zoom gadget and that box becomes the one it had. A window
     // opened without WA_Zoom has none and stays as it is.
-    void zip_window(u32 window);
+    void zip_window(u32 window);  // gate: ZipWindow
 
     // Closes the windows and screens task opened, except keep_window and
     // keep_screen, and frees the IntuiMessages it posted. Windows, screens
     // and messages of other tasks stay.
+    // helper: Hombre's own cleanup
     void reclaim_owned_by(u32 task, u32 keep_window = 0, u32 keep_screen = 0);
     // Like the above, keeping the windows in keep_windows.
+    // helper: Hombre's own cleanup
     void reclaim_owned_by(u32 task, const u32* keep_windows, u32 count, u32 keep_screen);
 
     // The task that opened the window, 0 when it is not open.
+    // helper: reads state
     u32 window_owner(u32 window) const;
 
     // The screen shells open their windows on. A screen made the default
     // takes the palette and DrawInfo pens IPrefs has sent, and its chrome
     // colours are worked out again from them.
+    // helper: sets Hombre up
     void set_default_screen(u32 screen);
+    // helper: reads state
     u32 default_screen() const { return default_screen_; }
 
     // The screen font IPrefs sent and the TextAttr that names it: topaz
     // and topaz's until IPrefs sends one. The default screen is in it, and
     // so is a screen opened with SA_SysFont 1.
+    // helper: reads a font
     u32 screen_font() const;
+    // helper: reads a font
     u32 screen_font_attr() const;
     // The font the screen's titles and menus are in, 0 for an unknown
     // screen.
+    // helper: reads a font
     u32 font_of_screen(u32 screen) const;
 
     // The Workbench's side of CloseWorkBench and OpenWorkBench. The task
     // that sets them is the one the Workbench windows belong to.
+    // helper: sets Hombre up
     void set_workbench_hooks(const WorkbenchHooks& hooks);
 
     // Lets the window stay open through a Workbench reset: CloseWorkBench
     // does not wait for it, and OpenWorkBench keeps it, moved and sized to
     // fit the screen it starts over. For the system's own windows, which a
     // program cannot be asked to close.
+    // helper: sets Hombre up
     void keep_through_workbench_reset(u32 window);
 
     // Rewrites the pens of the screen's existing DrawInfo from the set
     // IPrefs sent that fits its depth, when that set has arrived.
+    // helper: sets Hombre up
     void apply_pen_prefs(u32 screen);
     // Returns pointers to the screen's native 256-entry strong/light shade
     // tables, which map each of the screen's pens to the nearest pen of its
     // own palette, rebuilding them if the palette changed. False for unknown
     // screens and those of the classic look.
+    // helper: reads state
     bool shade_tables(u32 screen, const u8*& strong, const u8*& light);
+    // helper: reads state
     u32 backdrop_rastport(u32 screen) const;
 
 private:
@@ -557,6 +621,50 @@ private:
     void wheel_now(i32 steps);
 
     static constexpr u32 kVectors = intuition_lvo::Last / 6;
+
+    u32 open_screen_body(u32 new_screen, u32 tags);
+    bool close_screen_body(u32 screen);
+    void screen_to_front_body(u32 screen);
+    u32 open_window_body(u32 new_window, u32 tags, bool copy_title);
+    void close_window_body(u32 window);
+    u32 build_easy_request_body(u32 window, u32 easy_struct, u32 idcmp, u32 args);
+    i32 sys_req_handler_body(u32 window, u32 idcmp_ptr, bool wait);
+    void free_sys_request_body(u32 window);
+    i32 easy_request_body(u32 window, u32 easy_struct, u32 idcmp_ptr, u32 args);
+    bool auto_request_body(u32 window, u32 body, u32 pos_text, u32 neg_text, u32 pos_flags,
+                           u32 neg_flags, i32 width, i32 height);
+    bool modify_idcmp_body(u32 window, u32 flags);
+    void set_window_titles_body(u32 window, u32 title, u32 screen_title, bool copy_title);
+    // The copies set_window_titles and open_window keep for their Hombre
+    // callers, after a patch ran the function: the title at wd_Title, or a
+    // screen title, when it still shows given.
+    void keep_title_copy(u32 window, u32 given);
+    void keep_screen_title_copy(u32 window, u32 given);
+    void refresh_window_frame_body(u32 window);
+    void window_to_front_body(u32 window);
+    void window_to_back_body(u32 window);
+    bool window_limits_body(u32 window, i32 width_min, i32 height_min, u32 width_max,
+                            u32 height_max);
+    u32 add_glist_body(u32 window, u32 gadget, i32 position, i32 count);
+    u32 remove_glist_body(u32 window, u32 gadget, i32 count);
+    void refresh_glist_body(u32 gadget, u32 window, i32 count);
+    void new_modify_prop_body(u32 gadget, u32 window, u32 flags, u32 hpot, u32 vpot, u32 hbody,
+                              u32 vbody, i32 count);
+    void on_gadget_body(u32 gadget, u32 window);
+    void off_gadget_body(u32 gadget, u32 window);
+    bool activate_string_body(u32 gadget, u32 window);
+    u32 screen_draw_info_body(u32 screen);
+    void draw_image_body(u32 rp, u32 image, i32 left, i32 top);
+    void draw_image_state_body(u32 rp, u32 image, i32 left, i32 top, u32 state, u32 draw_info);
+    void erase_image_body(u32 rp, u32 image, i32 left, i32 top);
+    void set_menu_strip_body(u32 window, u32 menu);
+    void clear_menu_strip_body(u32 window);
+    void move_window_to_body(u32 window, i32 left, i32 top);
+    void size_window_to_body(u32 window, i32 width, i32 height);
+    void change_window_box_body(u32 window, i32 left, i32 top, i32 width, i32 height);
+    void zip_window_body(u32 window);
+    void move_window_body(u32 window, i32 dleft, i32 dtop);
+    void size_window_body(u32 window, i32 dwidth, i32 dheight);
 
     static constexpr u32 kMaxRequesters = 64;
     static constexpr u32 kMaxRequesterButtons = 8;
@@ -1178,6 +1286,8 @@ private:
     std::vector<GadgetHookEntry> gadget_hooks_;
     bool unhandled_gadget_types_[8]{};
     NativeVector vectors_[kVectors]{};
+    // The vectors of the gated functions, as make_native_library fills them.
+    FunctionSlot slots_[kVectors]{};
     Boopsi boopsi_;
 };
 

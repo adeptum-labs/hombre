@@ -92,6 +92,9 @@ constexpr u32 kIntuitionBaseBytes = 80;
 
 constexpr char kIntuitionName[] = "intuition.library";
 
+// The slot of the vector at lvo, as make_native_library fills them.
+constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
+
 // struct IFontPrefs, as IPrefs sends it: a TextAttr whose name pointer
 // follows it, the 36 bytes of the name, then a UWORD, 0 for the system
 // font and 1 for the screen font.
@@ -1195,16 +1198,18 @@ struct IntuitionNatives {
     static Intuition& of(void* ctx) { return *static_cast<Intuition*>(ctx); }
 
     static void close_screen(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).close_screen(m.cpu.a[0]) ? 1 : 0);
+        native::set_result(m, of(ctx).close_screen_body(m.cpu.a[0]) ? 1 : 0);
     }
 
     static void open_screen(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).open_screen(m.cpu.a[0], 0));
+        native::set_result(m, of(ctx).open_screen_body(m.cpu.a[0], 0));
     }
 
     static void screen_to_back(void* ctx, Machine& m) { of(ctx).screen_to_back(m.cpu.a[0]); }
 
-    static void screen_to_front(void* ctx, Machine& m) { of(ctx).screen_to_front(m.cpu.a[0]); }
+    static void screen_to_front(void* ctx, Machine& m) {
+        of(ctx).screen_to_front_body(m.cpu.a[0]);
+    }
 
     static void lock_i_base(void* ctx, Machine& m) {
         of(ctx).sync_base();
@@ -1293,19 +1298,19 @@ struct IntuitionNatives {
     static void unlock_pub_screen_list(void*, Machine&) {}
 
     static void get_screen_draw_info(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).screen_draw_info(m.cpu.a[0]));
+        native::set_result(m, of(ctx).screen_draw_info_body(m.cpu.a[0]));
     }
 
     static void free_screen_draw_info(void*, Machine&) {}
 
     static void set_menu_strip(void* ctx, Machine& m) {
         const u32 window = m.cpu.a[0];
-        of(ctx).set_menu_strip(window, m.cpu.a[1]);
+        of(ctx).set_menu_strip_body(window, m.cpu.a[1]);
         native::set_result(m, window != 0 ? 1 : 0);
     }
 
     static void clear_menu_strip(void* ctx, Machine& m) {
-        of(ctx).clear_menu_strip(m.cpu.a[0]);
+        of(ctx).clear_menu_strip_body(m.cpu.a[0]);
     }
 
     // The MenuItem a menu number names: menu in bits 0-4, item in bits
@@ -1394,10 +1399,10 @@ struct IntuitionNatives {
     }
 
     static void open_screen_tag_list(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).open_screen(m.cpu.a[0], m.cpu.a[1]));
+        native::set_result(m, of(ctx).open_screen_body(m.cpu.a[0], m.cpu.a[1]));
     }
 
-    static void close_window(void* ctx, Machine& m) { of(ctx).close_window(m.cpu.a[0]); }
+    static void close_window(void* ctx, Machine& m) { of(ctx).close_window_body(m.cpu.a[0]); }
 
     // CloseWorkBench: the Workbench leaves the default screen so IPrefs can
     // reset it. Every window still open on it must be the Workbench's own or
@@ -1457,7 +1462,7 @@ struct IntuitionNatives {
     }
 
     static void free_sys_request(void* ctx, Machine& m) {
-        of(ctx).free_sys_request(m.cpu.a[0]);
+        of(ctx).free_sys_request_body(m.cpu.a[0]);
     }
 
     // struct Remember (intuition/intuition.h): the next node, the size of
@@ -1524,48 +1529,49 @@ struct IntuitionNatives {
     }
 
     static void easy_request_args(void* ctx, Machine& m) {
-        native::set_result(m, static_cast<u32>(of(ctx).easy_request(
+        native::set_result(m, static_cast<u32>(of(ctx).easy_request_body(
                                   m.cpu.a[0], m.cpu.a[1], m.cpu.a[2], m.cpu.a[3])));
     }
 
     static void build_easy_request_args(void* ctx, Machine& m) {
         native::set_result(
-            m, of(ctx).build_easy_request(m.cpu.a[0], m.cpu.a[1], m.cpu.d[0], m.cpu.a[3]));
+            m, of(ctx).build_easy_request_body(m.cpu.a[0], m.cpu.a[1], m.cpu.d[0], m.cpu.a[3]));
     }
 
     static void auto_request(void* ctx, Machine& m) {
         native::set_result(
-            m, of(ctx).auto_request(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2], m.cpu.a[3], m.cpu.d[0],
-                                    m.cpu.d[1], static_cast<i32>(m.cpu.d[2] & 0xFFFF),
-                                    static_cast<i32>(m.cpu.d[3] & 0xFFFF))
+            m, of(ctx).auto_request_body(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2], m.cpu.a[3],
+                                         m.cpu.d[0], m.cpu.d[1],
+                                         static_cast<i32>(m.cpu.d[2] & 0xFFFF),
+                                         static_cast<i32>(m.cpu.d[3] & 0xFFFF))
                    ? 1
                    : 0);
     }
 
     static void sys_req_handler(void* ctx, Machine& m) {
         native::set_result(
-            m, static_cast<u32>(of(ctx).sys_req_handler(m.cpu.a[0], m.cpu.a[1],
-                                                        (m.cpu.d[0] & 0xFFFF) != 0)));
+            m, static_cast<u32>(of(ctx).sys_req_handler_body(m.cpu.a[0], m.cpu.a[1],
+                                                             (m.cpu.d[0] & 0xFFFF) != 0)));
     }
 
     static void modify_idcmp(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).modify_idcmp(m.cpu.a[0], m.cpu.d[0]) ? 1 : 0);
+        native::set_result(m, of(ctx).modify_idcmp_body(m.cpu.a[0], m.cpu.d[0]) ? 1 : 0);
     }
 
     static void open_window(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).open_window(m.cpu.a[0], 0, false));
+        native::set_result(m, of(ctx).open_window_body(m.cpu.a[0], 0, false));
     }
 
     static void open_window_tag_list(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).open_window(m.cpu.a[0], m.cpu.a[1], false));
+        native::set_result(m, of(ctx).open_window_body(m.cpu.a[0], m.cpu.a[1], false));
     }
 
     static void set_window_titles(void* ctx, Machine& m) {
-        of(ctx).set_window_titles(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2], false);
+        of(ctx).set_window_titles_body(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2], false);
     }
 
     static void refresh_window_frame(void* ctx, Machine& m) {
-        of(ctx).refresh_window_frame(m.cpu.a[0]);
+        of(ctx).refresh_window_frame_body(m.cpu.a[0]);
     }
 
     // MakeScreen(screen A0), RemakeDisplay() and RethinkDisplay(): the
@@ -1598,12 +1604,16 @@ struct IntuitionNatives {
     // call only asks for attention, so it does nothing.
     static void display_beep(void*, Machine&) {}
 
-    static void window_to_back(void* ctx, Machine& m) { of(ctx).window_to_back(m.cpu.a[0]); }
+    static void window_to_back(void* ctx, Machine& m) {
+        of(ctx).window_to_back_body(m.cpu.a[0]);
+    }
 
-    static void window_to_front(void* ctx, Machine& m) { of(ctx).window_to_front(m.cpu.a[0]); }
+    static void window_to_front(void* ctx, Machine& m) {
+        of(ctx).window_to_front_body(m.cpu.a[0]);
+    }
 
     static void window_limits(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).window_limits(
+        native::set_result(m, of(ctx).window_limits_body(
                                   m.cpu.a[0], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
                                   static_cast<i16>(m.cpu.d[1] & 0xFFFF), m.cpu.d[2] & 0xFFFF,
                                   m.cpu.d[3] & 0xFFFF)
@@ -1617,19 +1627,19 @@ struct IntuitionNatives {
     }
 
     static void move_window(void* ctx, Machine& m) {
-        of(ctx).offset_window_box(m.cpu.a[0], signed_word(m, 0), signed_word(m, 1), 0, 0);
+        of(ctx).move_window_body(m.cpu.a[0], signed_word(m, 0), signed_word(m, 1));
     }
 
     static void size_window(void* ctx, Machine& m) {
-        of(ctx).offset_window_box(m.cpu.a[0], 0, 0, signed_word(m, 0), signed_word(m, 1));
+        of(ctx).size_window_body(m.cpu.a[0], signed_word(m, 0), signed_word(m, 1));
     }
 
     static void change_window_box(void* ctx, Machine& m) {
-        of(ctx).change_window_box(m.cpu.a[0], signed_word(m, 0), signed_word(m, 1),
-                                  signed_word(m, 2), signed_word(m, 3));
+        of(ctx).change_window_box_body(m.cpu.a[0], signed_word(m, 0), signed_word(m, 1),
+                                       signed_word(m, 2), signed_word(m, 3));
     }
 
-    static void zip_window(void* ctx, Machine& m) { of(ctx).zip_window(m.cpu.a[0]); }
+    static void zip_window(void* ctx, Machine& m) { of(ctx).zip_window_body(m.cpu.a[0]); }
 
     static void add_gadget(void* ctx, Machine& m) {
         native::set_result(
@@ -1644,11 +1654,11 @@ struct IntuitionNatives {
     }
 
     static void off_gadget(void* ctx, Machine& m) {
-        of(ctx).off_gadget(m.cpu.a[0], m.cpu.a[1]);
+        of(ctx).off_gadget_body(m.cpu.a[0], m.cpu.a[1]);
     }
 
     static void on_gadget(void* ctx, Machine& m) {
-        of(ctx).on_gadget(m.cpu.a[0], m.cpu.a[1]);
+        of(ctx).on_gadget_body(m.cpu.a[0], m.cpu.a[1]);
     }
 
     // struct IntuiText: its pens, draw mode, place, font, text and the next
@@ -1757,7 +1767,7 @@ struct IntuitionNatives {
 
     // ActivateGadget: a string gadget becomes the one being edited.
     static void activate_gadget(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).activate_string(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);
+        native::set_result(m, of(ctx).activate_string_body(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);
     }
 
     // ScrollWindowRaster(window A1, dx D0, dy D1, xmin D2, ymin D3, xmax D4,
@@ -1946,46 +1956,49 @@ struct IntuitionNatives {
 
     // BOOPSI. A GadgetInfo goes with a method sent to a gadget of a window.
     static void new_object(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).boopsi_.new_object(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2]));
+        native::set_result(m,
+                           of(ctx).boopsi_.new_object_body(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2]));
     }
 
     static void dispose_object(void* ctx, Machine& m) {
-        of(ctx).boopsi_.dispose_object(m.cpu.a[0]);
+        of(ctx).boopsi_.dispose_object_body(m.cpu.a[0]);
     }
 
     static void set_attrs(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).boopsi_.set_attrs(m.cpu.a[0], m.cpu.a[1], 0));
+        native::set_result(m, of(ctx).boopsi_.set_attrs_body(m.cpu.a[0], m.cpu.a[1], 0));
     }
 
     static void get_attr(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).boopsi_.get_attr(m.cpu.d[0], m.cpu.a[0], m.cpu.a[1]));
+        native::set_result(m, of(ctx).boopsi_.get_attr_body(m.cpu.d[0], m.cpu.a[0], m.cpu.a[1]));
     }
 
     static void set_gadget_attrs(void* ctx, Machine& m) {
         Intuition& in = of(ctx);
         const u32 info = m.cpu.a[1] != 0 ? in.make_gadget_info(m.cpu.a[1]) : 0;
-        const u32 result = in.boopsi_.set_attrs(m.cpu.a[0], m.cpu.a[3], info);
+        const u32 result = in.boopsi_.set_attrs_body(m.cpu.a[0], m.cpu.a[3], info);
         in.free_gadget_info(info);
         native::set_result(m, result);
     }
 
     static void next_object(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).boopsi_.next_object(m.cpu.a[0]));
+        native::set_result(m, of(ctx).boopsi_.next_object_body(m.cpu.a[0]));
     }
 
     static void make_class(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).boopsi_.make_class(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2],
-                                                         m.cpu.d[0], m.cpu.d[1]));
+        native::set_result(m, of(ctx).boopsi_.make_class_body(
+                                  m.cpu.a[0], m.cpu.a[1], m.cpu.a[2], m.cpu.d[0], m.cpu.d[1]));
     }
 
-    static void add_class(void* ctx, Machine& m) { of(ctx).boopsi_.add_class(m.cpu.a[0]); }
+    static void add_class(void* ctx, Machine& m) {
+        of(ctx).boopsi_.add_class_body(m.cpu.a[0]);
+    }
 
     static void remove_class(void* ctx, Machine& m) {
-        of(ctx).boopsi_.remove_class(m.cpu.a[0]);
+        of(ctx).boopsi_.remove_class_body(m.cpu.a[0]);
     }
 
     static void free_class(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).boopsi_.free_class(m.cpu.a[0]) ? 1 : 0);
+        native::set_result(m, of(ctx).boopsi_.free_class_body(m.cpu.a[0]) ? 1 : 0);
     }
 
     // The GadgetInfo goes where the method has it: after the MethodID for
@@ -2048,35 +2061,38 @@ struct IntuitionNatives {
 
     // The offsets are WORDs: only the low half of D0 and D1 counts.
     static void draw_image(void* ctx, Machine& m) {
-        of(ctx).draw_image(m.cpu.a[0], m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
-                           static_cast<i16>(m.cpu.d[1] & 0xFFFF));
+        of(ctx).draw_image_body(m.cpu.a[0], m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
+                                static_cast<i16>(m.cpu.d[1] & 0xFFFF));
     }
 
     static void erase_image(void* ctx, Machine& m) {
-        of(ctx).erase_image(m.cpu.a[0], m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
-                            static_cast<i16>(m.cpu.d[1] & 0xFFFF));
+        of(ctx).erase_image_body(m.cpu.a[0], m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
+                                 static_cast<i16>(m.cpu.d[1] & 0xFFFF));
     }
 
     static void draw_image_state(void* ctx, Machine& m) {
-        of(ctx).draw_image_state(m.cpu.a[0], m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
-                                 static_cast<i16>(m.cpu.d[1] & 0xFFFF), m.cpu.d[2], m.cpu.a[2]);
+        of(ctx).draw_image_state_body(m.cpu.a[0], m.cpu.a[1],
+                                      static_cast<i16>(m.cpu.d[0] & 0xFFFF),
+                                      static_cast<i16>(m.cpu.d[1] & 0xFFFF), m.cpu.d[2],
+                                      m.cpu.a[2]);
     }
 
     static void refresh_glist(void* ctx, Machine& m) {
-        of(ctx).refresh_glist(m.cpu.a[0], m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF));
+        of(ctx).refresh_glist_body(m.cpu.a[0], m.cpu.a[1],
+                                   static_cast<i16>(m.cpu.d[0] & 0xFFFF));
     }
 
     static void add_glist(void* ctx, Machine& m) {
         native::set_result(
-            m, of(ctx).add_glist(m.cpu.a[0], m.cpu.a[1],
-                                 static_cast<i16>(m.cpu.d[0] & 0xFFFF),
-                                 static_cast<i16>(m.cpu.d[1] & 0xFFFF)));
+            m, of(ctx).add_glist_body(m.cpu.a[0], m.cpu.a[1],
+                                      static_cast<i16>(m.cpu.d[0] & 0xFFFF),
+                                      static_cast<i16>(m.cpu.d[1] & 0xFFFF)));
     }
 
     static void remove_glist(void* ctx, Machine& m) {
         native::set_result(
-            m, of(ctx).remove_glist(m.cpu.a[0], m.cpu.a[1],
-                                    static_cast<i16>(m.cpu.d[0] & 0xFFFF)));
+            m, of(ctx).remove_glist_body(m.cpu.a[0], m.cpu.a[1],
+                                         static_cast<i16>(m.cpu.d[0] & 0xFFFF)));
     }
 
     // QueryOverscan(displayID A0, rect A1, oScanType D0): the overscan
@@ -2098,10 +2114,151 @@ struct IntuitionNatives {
     }
 
     static void new_modify_prop(void* ctx, Machine& m) {
-        of(ctx).new_modify_prop(m.cpu.a[0], m.cpu.a[1], m.cpu.d[0] & 0xFFFF,
-                                m.cpu.d[1] & 0xFFFF, m.cpu.d[2] & 0xFFFF, m.cpu.d[3] & 0xFFFF,
-                                m.cpu.d[4] & 0xFFFF, static_cast<i16>(m.cpu.d[5] & 0xFFFF));
+        of(ctx).new_modify_prop_body(m.cpu.a[0], m.cpu.a[1], m.cpu.d[0] & 0xFFFF,
+                                     m.cpu.d[1] & 0xFFFF, m.cpu.d[2] & 0xFFFF,
+                                     m.cpu.d[3] & 0xFFFF, m.cpu.d[4] & 0xFFFF,
+                                     static_cast<i16>(m.cpu.d[5] & 0xFFFF));
     }
+};
+
+// intuition's gated functions.
+constexpr FunctionDef kCloseScreen{intuition_lvo::CloseScreen, "CloseScreen",
+                                   IntuitionNatives::close_screen, 1, {Reg::A0}, false, 0,
+                                   false};
+constexpr FunctionDef kOpenScreenTagList{intuition_lvo::OpenScreenTagList, "OpenScreenTagList",
+                                         IntuitionNatives::open_screen_tag_list, 2,
+                                         {Reg::A0, Reg::A1}, false, 0, false};
+constexpr FunctionDef kScreenToFront{intuition_lvo::ScreenToFront, "ScreenToFront",
+                                     IntuitionNatives::screen_to_front, 1, {Reg::A0}, false, 0,
+                                     false};
+constexpr FunctionDef kOpenWindowTagList{intuition_lvo::OpenWindowTagList, "OpenWindowTagList",
+                                         IntuitionNatives::open_window_tag_list, 2,
+                                         {Reg::A0, Reg::A1}, false, 0, false};
+constexpr FunctionDef kCloseWindow{intuition_lvo::CloseWindow, "CloseWindow",
+                                   IntuitionNatives::close_window, 1, {Reg::A0}, false, 0, false};
+constexpr FunctionDef kBuildEasyRequestArgs{intuition_lvo::BuildEasyRequestArgs,
+                                            "BuildEasyRequestArgs",
+                                            IntuitionNatives::build_easy_request_args, 4,
+                                            {Reg::A0, Reg::A1, Reg::D0, Reg::A3}, false, 0,
+                                            false};
+constexpr FunctionDef kSysReqHandler{intuition_lvo::SysReqHandler, "SysReqHandler",
+                                     IntuitionNatives::sys_req_handler, 3,
+                                     {Reg::A0, Reg::A1, Reg::D0}, false, 0, false};
+constexpr FunctionDef kFreeSysRequest{intuition_lvo::FreeSysRequest, "FreeSysRequest",
+                                      IntuitionNatives::free_sys_request, 1, {Reg::A0}, false,
+                                      0, false};
+constexpr FunctionDef kEasyRequestArgs{intuition_lvo::EasyRequestArgs, "EasyRequestArgs",
+                                       IntuitionNatives::easy_request_args, 4,
+                                       {Reg::A0, Reg::A1, Reg::A2, Reg::A3}, false, 0, false};
+constexpr FunctionDef kAutoRequest{intuition_lvo::AutoRequest, "AutoRequest",
+                                   IntuitionNatives::auto_request, 8,
+                                   {Reg::A0, Reg::A1, Reg::A2, Reg::A3, Reg::D0, Reg::D1,
+                                    Reg::D2, Reg::D3},
+                                   false, 0, false};
+constexpr FunctionDef kModifyIDCMP{intuition_lvo::ModifyIDCMP, "ModifyIDCMP",
+                                   IntuitionNatives::modify_idcmp, 2, {Reg::A0, Reg::D0}, false,
+                                   0, true};
+constexpr FunctionDef kSetWindowTitles{intuition_lvo::SetWindowTitles, "SetWindowTitles",
+                                       IntuitionNatives::set_window_titles, 3,
+                                       {Reg::A0, Reg::A1, Reg::A2}, false, 0, true};
+constexpr FunctionDef kRefreshWindowFrame{intuition_lvo::RefreshWindowFrame,
+                                          "RefreshWindowFrame",
+                                          IntuitionNatives::refresh_window_frame, 1, {Reg::A0},
+                                          false, 0, false};
+constexpr FunctionDef kWindowToFront{intuition_lvo::WindowToFront, "WindowToFront",
+                                     IntuitionNatives::window_to_front, 1, {Reg::A0}, false, 0,
+                                     false};
+constexpr FunctionDef kWindowToBack{intuition_lvo::WindowToBack, "WindowToBack",
+                                    IntuitionNatives::window_to_back, 1, {Reg::A0}, false, 0,
+                                    false};
+constexpr FunctionDef kWindowLimits{intuition_lvo::WindowLimits, "WindowLimits",
+                                    IntuitionNatives::window_limits, 5,
+                                    {Reg::A0, Reg::D0, Reg::D1, Reg::D2, Reg::D3}, false, 0,
+                                    true};
+constexpr FunctionDef kAddGList{intuition_lvo::AddGList, "AddGList",
+                                IntuitionNatives::add_glist, 5,
+                                {Reg::A0, Reg::A1, Reg::D0, Reg::D1, Reg::A2}, false, 0, false};
+constexpr FunctionDef kRemoveGList{intuition_lvo::RemoveGList, "RemoveGList",
+                                   IntuitionNatives::remove_glist, 3,
+                                   {Reg::A0, Reg::A1, Reg::D0}, false, 0, false};
+constexpr FunctionDef kRefreshGList{intuition_lvo::RefreshGList, "RefreshGList",
+                                    IntuitionNatives::refresh_glist, 4,
+                                    {Reg::A0, Reg::A1, Reg::A2, Reg::D0}, false, 0, false};
+constexpr FunctionDef kNewModifyProp{intuition_lvo::NewModifyProp, "NewModifyProp",
+                                     IntuitionNatives::new_modify_prop, 9,
+                                     {Reg::A0, Reg::A1, Reg::A2, Reg::D0, Reg::D1, Reg::D2,
+                                      Reg::D3, Reg::D4, Reg::D5},
+                                     false, 0, false};
+constexpr FunctionDef kOnGadget{intuition_lvo::OnGadget, "OnGadget",
+                                IntuitionNatives::on_gadget, 3, {Reg::A0, Reg::A1, Reg::A2},
+                                false, 0, true};
+constexpr FunctionDef kOffGadget{intuition_lvo::OffGadget, "OffGadget",
+                                 IntuitionNatives::off_gadget, 3, {Reg::A0, Reg::A1, Reg::A2},
+                                 false, 0, true};
+constexpr FunctionDef kActivateGadget{intuition_lvo::ActivateGadget, "ActivateGadget",
+                                      IntuitionNatives::activate_gadget, 3,
+                                      {Reg::A0, Reg::A1, Reg::A2}, false, 0, true};
+constexpr FunctionDef kDrawImage{intuition_lvo::DrawImage, "DrawImage",
+                                 IntuitionNatives::draw_image, 4,
+                                 {Reg::A0, Reg::A1, Reg::D0, Reg::D1}, false, 0, false};
+constexpr FunctionDef kDrawImageState{intuition_lvo::DrawImageState, "DrawImageState",
+                                      IntuitionNatives::draw_image_state, 6,
+                                      {Reg::A0, Reg::A1, Reg::D0, Reg::D1, Reg::D2, Reg::A2},
+                                      false, 0, false};
+constexpr FunctionDef kEraseImage{intuition_lvo::EraseImage, "EraseImage",
+                                  IntuitionNatives::erase_image, 4,
+                                  {Reg::A0, Reg::A1, Reg::D0, Reg::D1}, false, 0, false};
+constexpr FunctionDef kSetMenuStrip{intuition_lvo::SetMenuStrip, "SetMenuStrip",
+                                    IntuitionNatives::set_menu_strip, 2, {Reg::A0, Reg::A1},
+                                    false, 0, true};
+constexpr FunctionDef kClearMenuStrip{intuition_lvo::ClearMenuStrip, "ClearMenuStrip",
+                                      IntuitionNatives::clear_menu_strip, 1, {Reg::A0}, false,
+                                      0, true};
+constexpr FunctionDef kGetScreenDrawInfo{intuition_lvo::GetScreenDrawInfo, "GetScreenDrawInfo",
+                                         IntuitionNatives::get_screen_draw_info, 1, {Reg::A0},
+                                         false, 0, false};
+constexpr FunctionDef kMoveWindow{intuition_lvo::MoveWindow, "MoveWindow",
+                                  IntuitionNatives::move_window, 3, {Reg::A0, Reg::D0, Reg::D1},
+                                  false, 0, false};
+constexpr FunctionDef kSizeWindow{intuition_lvo::SizeWindow, "SizeWindow",
+                                  IntuitionNatives::size_window, 3, {Reg::A0, Reg::D0, Reg::D1},
+                                  false, 0, false};
+constexpr FunctionDef kChangeWindowBox{intuition_lvo::ChangeWindowBox, "ChangeWindowBox",
+                                       IntuitionNatives::change_window_box, 5,
+                                       {Reg::A0, Reg::D0, Reg::D1, Reg::D2, Reg::D3}, false, 0,
+                                       false};
+constexpr FunctionDef kZipWindow{intuition_lvo::ZipWindow, "ZipWindow",
+                                 IntuitionNatives::zip_window, 1, {Reg::A0}, false, 0, false};
+
+// The BOOPSI gates, in the order of Boopsi::Gate.
+constexpr FunctionDef kNewObjectA{intuition_lvo::NewObjectA, "NewObjectA",
+                                  IntuitionNatives::new_object, 3,
+                                  {Reg::A0, Reg::A1, Reg::A2}, false, 0, false};
+constexpr FunctionDef kDisposeObject{intuition_lvo::DisposeObject, "DisposeObject",
+                                     IntuitionNatives::dispose_object, 1, {Reg::A0}, false, 0,
+                                     false};
+constexpr FunctionDef kSetAttrsA{intuition_lvo::SetAttrsA, "SetAttrsA",
+                                 IntuitionNatives::set_attrs, 2, {Reg::A0, Reg::A1}, false, 0,
+                                 false};
+constexpr FunctionDef kGetAttr{intuition_lvo::GetAttr, "GetAttr",
+                               IntuitionNatives::get_attr, 3, {Reg::D0, Reg::A0, Reg::A1}, false,
+                               0, false};
+constexpr FunctionDef kNextObject{intuition_lvo::NextObject, "NextObject",
+                                  IntuitionNatives::next_object, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kMakeClass{intuition_lvo::MakeClass, "MakeClass",
+                                 IntuitionNatives::make_class, 5,
+                                 {Reg::A0, Reg::A1, Reg::A2, Reg::D0, Reg::D1}, false, 0,
+                                 false};
+constexpr FunctionDef kAddClass{intuition_lvo::AddClass, "AddClass",
+                                IntuitionNatives::add_class, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kRemoveClass{intuition_lvo::RemoveClass, "RemoveClass",
+                                   IntuitionNatives::remove_class, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kFreeClass{intuition_lvo::FreeClass, "FreeClass",
+                                 IntuitionNatives::free_class, 1, {Reg::A0}, false, 0, false};
+
+constexpr const FunctionDef* kBoopsiGates[] = {
+    &kNewObjectA,  &kDisposeObject, &kSetAttrsA, &kGetAttr,   &kNextObject,
+    &kMakeClass,   &kAddClass,      &kRemoveClass, &kFreeClass,
 };
 
 namespace {
@@ -2327,6 +2484,9 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
+    for (FunctionSlot& s : slots_) {
+        s = FunctionSlot{};
+    }
     for (const IntuitionFunction& f : kIntuitionFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
@@ -2335,7 +2495,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         return false;
     }
     const u32 base = exec.make_native_library(kIntuitionName, kHombreLibVersion, vectors_, kVectors,
-                                              this, kIntuitionBaseBytes);
+                                              this, kIntuitionBaseBytes, slots_);
     if (base == 0) {
         exec.delete_port(reply_port);
         return false;
@@ -2343,6 +2503,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     reply_port_ = reply_port;
     exec.set_reply_handler(reply_port_, reply_message, this);
     display.damage = DamageSink{on_damage, this};
+    boopsi_.set_gate_context(exec, base, slots_, kBoopsiGates);
     if (!boopsi_.init(m, exec)) {
         return false;
     }
@@ -2965,6 +3126,11 @@ void Intuition::apply_font_prefs(u32 screen) {
     }
     const i32 old_bar = rec->metrics.bar_height();
     set_screen_font(*rec, screen_font_attr(), false);
+    // The patch on SetFont may have closed the screen.
+    rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        return;
+    }
     const i32 bar = rec->metrics.bar_height();
     const i32 right = static_cast<i32>(rec->width) - 1;
     const i32 bottom = old_bar > bar ? old_bar : bar;
@@ -3625,6 +3791,19 @@ void Intuition::ScreenRecord::take(const ScreenBuffers& buffers) {
 }
 
 u32 Intuition::open_screen(u32 new_screen, u32 tags) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::OpenScreenTagList)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kOpenScreenTagList, base_, args_of<kOpenScreenTagList>(new_screen, tags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return open_screen_body(new_screen, tags);
+}
+
+// body of: OpenScreenTagList open_screen open_screen_tag_list
+u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     Bus b(*machine_);
     if (new_screen == 0 && tags == 0) {
         // No screen description: the run ends as a bus error. The address
@@ -3853,6 +4032,19 @@ u32 Intuition::open_screen(u32 new_screen, u32 tags) {
 }
 
 bool Intuition::close_screen(u32 screen) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::CloseScreen)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kCloseScreen, base_,
+                                                 args_of<kCloseScreen>(screen));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return close_screen_body(screen);
+}
+
+// body of: CloseScreen close_screen
+bool Intuition::close_screen_body(u32 screen) {
     const auto at = std::find(screens_.begin(), screens_.end(), screen);
     if (at == screens_.end()) {
         return false;
@@ -3935,6 +4127,17 @@ bool Intuition::close_screen(u32 screen) {
 }
 
 void Intuition::screen_to_front(u32 screen) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::ScreenToFront)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kScreenToFront, base_, args_of<kScreenToFront>(screen)).state !=
+            CallState::Refused) {
+        return;
+    }
+    screen_to_front_body(screen);
+}
+
+// body of: ScreenToFront screen_to_front
+void Intuition::screen_to_front_body(u32 screen) {
     const auto at = std::find(screens_.begin(), screens_.end(), screen);
     if (at == screens_.end()) {
         return;
@@ -4145,8 +4348,10 @@ bool Intuition::post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iad
         exec_->free_mem(msg, ndk::IntuiMessage_SIZEOF);
         return false;
     }
-    messages_.push_back(
-        TrackedMessage{msg, rec->owner, iaddress_bytes != 0 ? iaddress : 0, iaddress_bytes});
+    // A patch on PutMsg may have closed the window too.
+    rec = find_window_record(window);
+    messages_.push_back(TrackedMessage{msg, rec != nullptr ? rec->owner : 0,
+                                       iaddress_bytes != 0 ? iaddress : 0, iaddress_bytes});
     return true;
 }
 
@@ -4251,20 +4456,27 @@ bool Intuition::bar_behind_text(void* ctx, u32 rp, u32 bg, const Rect& box, Rect
     if (layer == 0 || !b.ok()) {
         return false;
     }
-    for (const WindowRecord& rec : in.window_records_) {
-        if (rec.layer != layer) {
+    for (const WindowRecord& entry : in.window_records_) {
+        if (entry.layer != layer) {
             continue;
         }
-        const u32 info = in.screen_draw_info(rec.screen);
+        const u32 window = entry.addr;
+        const u32 screen = entry.screen;
+        const u32 info = in.screen_draw_info(screen);
         if (info == 0) {
+            return false;
+        }
+        // The patch run on GetScreenDrawInfo may have closed the window.
+        const WindowRecord* rec = in.find_window_record(window);
+        if (rec == nullptr || rec->layer != layer) {
             return false;
         }
         u16 pens[sysimage::kPenCount];
         sysimage::read_pens(b, info, pens);
-        const bool active = rec.addr == in.active_window_;
+        const bool active = window == in.active_window_;
         const u32 bar_pen = pens[active ? sysimage::FillPen : sysimage::BackgroundPen];
-        const i32 width = static_cast<i16>(b.r16(rec.addr + ndk::wd_Width));
-        const i32 bar_height = static_cast<i32>(b.r8(rec.addr + ndk::wd_BorderTop));
+        const i32 width = static_cast<i16>(b.r16(window + ndk::wd_Width));
+        const i32 bar_height = static_cast<i32>(b.r8(window + ndk::wd_BorderTop));
         if (!b.ok() || bg != bar_pen || width <= 0 || bar_height <= 0) {
             return false;
         }
@@ -4274,18 +4486,16 @@ bool Intuition::bar_behind_text(void* ctx, u32 rp, u32 bg, const Rect& box, Rect
         if (part.x0 > part.x1 || part.y0 > part.y1) {
             return false;
         }
-        const ScreenRecord* srec = in.find_screen_record(rec.screen);
-        WindowView w = load_window(b, rec.addr);
+        const ScreenRecord* srec = in.find_screen_record(screen);
+        WindowView w = load_window(b, window);
         if (srec == nullptr || !w.ok || (w.flags & ndk::WFLG_BORDERLESS) != 0) {
             return false;
         }
-        w.rp = rec.rp;
-        const u32 window = rec.addr;
-        const u32 screen = rec.screen;
-        const i32 left = rec.left;
-        const i32 top = rec.top;
+        w.rp = rec->rp;
+        const i32 left = rec->left;
+        const i32 top = rec->top;
         if (!chrome::draw_window_bar_part(
-                *in.graphics_, b, rec.rp,
+                *in.graphics_, b, rec->rp,
                 to_chrome(w, active, in.held_bar_button(window), in.window_metrics(window),
                           screen_pens(b, srec->draw_info, in.pen_prefs_for(srec->depth))),
                 part)) {
@@ -4453,6 +4663,22 @@ u32 left_border_for_gadgets(Bus& b, u32 first) {
 }
 
 u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::OpenWindowTagList)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kOpenWindowTagList, base_, args_of<kOpenWindowTagList>(new_window, tags));
+        if (c.state != CallState::Refused) {
+            if (copy_title && c.d0 != 0) {
+                keep_title_copy(c.d0, 0);
+            }
+            return c.d0;
+        }
+    }
+    return open_window_body(new_window, tags, copy_title);
+}
+
+// body of: OpenWindowTagList open_window open_window_tag_list
+u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     Bus b(*machine_);
     if (new_window == 0 && tags == 0) {
         b.r32((machine_->mem.size + 1) & ~1u);
@@ -4792,6 +5018,11 @@ u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
             graphics_->set_font(inner_rp, srec->font);
         }
     }
+    // A patch on InitRastPort or SetFont may have closed the screen.
+    srec = find_screen_record(screen);
+    if (srec == nullptr) {
+        return fail();
+    }
 
     // The layer a program draws through keeps the super bitmap; any other
     // is over the window's own bitmap, which holds all of it.
@@ -4891,7 +5122,11 @@ u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
         layout_gadgets(b, window, a.gadgets, kMaxGadgets, true);
         draw_gadget_list(b, window, a.gadgets, kMaxGadgets);
     }
-    compose(screen, window_damage_rect(srec->depth, left, top, width, height, a.flags));
+    // A gadget's method may have closed the window and its screen.
+    const ScreenRecord* now = find_screen_record(screen);
+    if (now != nullptr && window_open(window)) {
+        compose(screen, window_damage_rect(now->depth, left, top, width, height, a.flags));
+    }
     end_batch();
     char name[41];
     name[0] = '\0';
@@ -4910,6 +5145,17 @@ u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
 }
 
 void Intuition::close_window(u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::CloseWindow)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kCloseWindow, base_, args_of<kCloseWindow>(window)).state !=
+            CallState::Refused) {
+        return;
+    }
+    close_window_body(window);
+}
+
+// body of: CloseWindow close_window
+void Intuition::close_window_body(u32 window) {
     if (!window_open(window)) {
         return;
     }
@@ -5011,8 +5257,10 @@ void Intuition::close_window(u32 window) {
     exec_->free_mem(window, rec->window_bytes);
     window_records_.remove(rec);
 
-    if (srec != nullptr) {
-        compose(screen, window_damage_rect(srec->depth, left, top, width, height, flags));
+    // A patch run while the window was freed may have closed the screen.
+    const ScreenRecord* now = find_screen_record(screen);
+    if (now != nullptr) {
+        compose(screen, window_damage_rect(now->depth, left, top, width, height, flags));
     }
 }
 
@@ -5239,6 +5487,20 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
 }
 
 u32 Intuition::build_easy_request(u32 window, u32 easy_struct, u32 idcmp, u32 args) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::BuildEasyRequestArgs)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kBuildEasyRequestArgs, base_,
+            args_of<kBuildEasyRequestArgs>(window, easy_struct, idcmp, args));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return build_easy_request_body(window, easy_struct, idcmp, args);
+}
+
+// body of: BuildEasyRequestArgs build_easy_request build_easy_request_args
+u32 Intuition::build_easy_request_body(u32 window, u32 easy_struct, u32 idcmp, u32 args) {
     if (machine_ == nullptr) {
         return 0;
     }
@@ -5310,6 +5572,19 @@ u32 Intuition::build_easy_request(u32 window, u32 easy_struct, u32 idcmp, u32 ar
 }
 
 i32 Intuition::sys_req_handler(u32 window, u32 idcmp_ptr, bool wait) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::SysReqHandler)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kSysReqHandler, base_, args_of<kSysReqHandler>(window, idcmp_ptr, wait));
+        if (c.state != CallState::Refused) {
+            return static_cast<i32>(c.d0);
+        }
+    }
+    return sys_req_handler_body(window, idcmp_ptr, wait);
+}
+
+// body of: SysReqHandler sys_req_handler
+i32 Intuition::sys_req_handler_body(u32 window, u32 idcmp_ptr, bool wait) {
     Requester* req = find_requester(window);
     if (req == nullptr || machine_ == nullptr || exec_ == nullptr || graphics_ == nullptr) {
         return -2;
@@ -5344,7 +5619,9 @@ i32 Intuition::sys_req_handler(u32 window, u32 idcmp_ptr, bool wait) {
         const i32 mouse_x = static_cast<i16>(b.r16(message + ndk::im_MouseX));
         const i32 mouse_y = static_cast<i16>(b.r16(message + ndk::im_MouseY));
         exec_->reply_message(message);
-        if (!b.ok()) {
+        // A patch on ReplyMsg may have closed the requester's window.
+        req = find_requester(window);
+        if (req == nullptr || !b.ok()) {
             return -2;
         }
         if (idcmp_class != ndk::IDCMP_MOUSEBUTTONS && (idcmp_class & req->idcmp) != 0) {
@@ -5412,6 +5689,17 @@ void Intuition::draw_requester_button(u32 window, const Requester& req, u32 inde
 }
 
 void Intuition::free_sys_request(u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::FreeSysRequest)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kFreeSysRequest, base_, args_of<kFreeSysRequest>(window)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_sys_request_body(window);
+}
+
+// body of: FreeSysRequest free_sys_request
+void Intuition::free_sys_request_body(u32 window) {
     if (window == 0 || window == 1 || find_requester(window) == nullptr) {
         return;
     }
@@ -5419,6 +5707,20 @@ void Intuition::free_sys_request(u32 window) {
 }
 
 i32 Intuition::easy_request(u32 window, u32 easy_struct, u32 idcmp_ptr, u32 args) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::EasyRequestArgs)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kEasyRequestArgs, base_,
+            args_of<kEasyRequestArgs>(window, easy_struct, idcmp_ptr, args));
+        if (c.state != CallState::Refused) {
+            return static_cast<i32>(c.d0);
+        }
+    }
+    return easy_request_body(window, easy_struct, idcmp_ptr, args);
+}
+
+// body of: EasyRequestArgs easy_request easy_request_args
+i32 Intuition::easy_request_body(u32 window, u32 easy_struct, u32 idcmp_ptr, u32 args) {
     if (machine_ == nullptr) {
         return 0;
     }
@@ -5440,6 +5742,23 @@ i32 Intuition::easy_request(u32 window, u32 easy_struct, u32 idcmp_ptr, u32 args
 
 bool Intuition::auto_request(u32 window, u32 body, u32 pos_text, u32 neg_text, u32 pos_flags,
                              u32 neg_flags, i32 width, i32 height) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::AutoRequest)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kAutoRequest, base_,
+            args_of<kAutoRequest>(window, body, pos_text, neg_text, pos_flags, neg_flags, width,
+                                  height));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return auto_request_body(window, body, pos_text, neg_text, pos_flags, neg_flags, width,
+                             height);
+}
+
+// body of: AutoRequest auto_request
+bool Intuition::auto_request_body(u32 window, u32 body, u32 pos_text, u32 neg_text,
+                                  u32 pos_flags, u32 neg_flags, i32 width, i32 height) {
     if (machine_ == nullptr || exec_ == nullptr || graphics_ == nullptr) {
         return false;
     }
@@ -5527,6 +5846,17 @@ bool Intuition::auto_request(u32 window, u32 body, u32 pos_text, u32 neg_text, u
 }
 
 void Intuition::set_menu_strip(u32 window, u32 menu) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::SetMenuStrip)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kSetMenuStrip, base_, args_of<kSetMenuStrip>(window, menu)).state !=
+            CallState::Refused) {
+        return;
+    }
+    set_menu_strip_body(window, menu);
+}
+
+// body of: SetMenuStrip set_menu_strip
+void Intuition::set_menu_strip_body(u32 window, u32 menu) {
     if (window == 0 || machine_ == nullptr) {
         return;
     }
@@ -5538,6 +5868,17 @@ void Intuition::set_menu_strip(u32 window, u32 menu) {
 }
 
 void Intuition::clear_menu_strip(u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::ClearMenuStrip)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kClearMenuStrip, base_, args_of<kClearMenuStrip>(window)).state !=
+            CallState::Refused) {
+        return;
+    }
+    clear_menu_strip_body(window);
+}
+
+// body of: ClearMenuStrip clear_menu_strip
+void Intuition::clear_menu_strip_body(u32 window) {
     if (window == 0 || machine_ == nullptr) {
         return;
     }
@@ -5549,6 +5890,19 @@ void Intuition::clear_menu_strip(u32 window) {
 }
 
 bool Intuition::modify_idcmp(u32 window, u32 flags) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::ModifyIDCMP)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kModifyIDCMP, base_,
+                                                 args_of<kModifyIDCMP>(window, flags));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return modify_idcmp_body(window, flags);
+}
+
+// body of: ModifyIDCMP modify_idcmp
+bool Intuition::modify_idcmp_body(u32 window, u32 flags) {
     if (!window_open(window)) {
         return false;
     }
@@ -5578,6 +5932,10 @@ bool Intuition::modify_idcmp(u32 window, u32 flags) {
         rec->user_port_owned = false;
     } else if (guest_port == 0 && !rec->user_port_owned && rec->user_port != 0) {
         remove_window_messages(rec->user_port, window);
+        rec = find_window_record(window);
+        if (rec == nullptr) {
+            return false;
+        }
         rec->user_port = 0;
     }
     if (flags == 0) {
@@ -5588,6 +5946,10 @@ bool Intuition::modify_idcmp(u32 window, u32 flags) {
                 b.w32(window + ndk::wd_UserPort, 0);
             } else {
                 remove_window_messages(rec->user_port, window);
+            }
+            rec = find_window_record(window);
+            if (rec == nullptr) {
+                return false;
             }
             rec->user_port = 0;
             rec->user_port_owned = false;
@@ -5600,6 +5962,11 @@ bool Intuition::modify_idcmp(u32 window, u32 flags) {
         if (port == 0) {
             return false;
         }
+        rec = find_window_record(window);
+        if (rec == nullptr) {
+            exec_->delete_port(port);
+            return false;
+        }
         rec->user_port = port;
         rec->user_port_owned = true;
         b.w32(window + ndk::wd_UserPort, port);
@@ -5609,6 +5976,89 @@ bool Intuition::modify_idcmp(u32 window, u32 flags) {
 }
 
 void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool copy_title) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::SetWindowTitles)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kSetWindowTitles, base_,
+            args_of<kSetWindowTitles>(window, title, screen_title));
+        if (c.state != CallState::Refused) {
+            if (copy_title) {
+                keep_title_copy(window, title);
+                keep_screen_title_copy(window, screen_title);
+            }
+            return;
+        }
+    }
+    set_window_titles_body(window, title, screen_title, copy_title);
+}
+
+// The copy a Hombre caller needs of a title the window still shows as given.
+void Intuition::keep_title_copy(u32 window, u32 given) {
+    WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+    if (rec == nullptr || rec->title_bytes != 0 || exec_ == nullptr || machine_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    const u32 shown = b.r32(window + ndk::wd_Title);
+    if (!b.ok() || shown == 0 || (given != 0 && shown != given)) {
+        return;
+    }
+    u32 bytes = 0;
+    const u32 copy = hombre::copy_title(b, *exec_, shown, bytes);
+    if (copy == 0) {
+        return;
+    }
+    rec = find_window_record(window);
+    if (rec == nullptr) {
+        exec_->free_mem(copy, bytes);
+        return;
+    }
+    const u32 old = rec->title;
+    const u32 old_bytes = rec->title_bytes;
+    rec->title = copy;
+    rec->title_bytes = bytes;
+    b.w32(window + ndk::wd_Title, copy);
+    if (old_bytes != 0) {
+        exec_->free_mem(old, old_bytes);
+    }
+}
+
+// The same for the screen's title, which the window's screen shows.
+void Intuition::keep_screen_title_copy(u32 window, u32 given) {
+    const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+    ScreenRecord* srec = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
+    if (srec == nullptr || srec->title_bytes != 0 || exec_ == nullptr || machine_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    const u32 shown = b.r32(srec->addr + ndk::sc_Title);
+    if (!b.ok() || shown == 0 || (given != 0 && shown != given)) {
+        return;
+    }
+    u32 bytes = 0;
+    const u32 copy = hombre::copy_title(b, *exec_, shown, bytes);
+    if (copy == 0) {
+        return;
+    }
+    rec = find_window_record(window);
+    srec = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
+    if (srec == nullptr) {
+        exec_->free_mem(copy, bytes);
+        return;
+    }
+    const u32 old = srec->title;
+    const u32 old_bytes = srec->title_bytes;
+    srec->title = copy;
+    srec->title_bytes = bytes;
+    b.w32(srec->addr + ndk::sc_Title, copy);
+    b.w32(srec->addr + ndk::sc_DefaultTitle, copy);
+    if (old_bytes != 0) {
+        exec_->free_mem(old, old_bytes);
+    }
+}
+
+// body of: SetWindowTitles set_window_titles
+void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, bool copy_title) {
     if (!window_open(window)) {
         return;
     }
@@ -5632,12 +6082,18 @@ void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool 
                 return;
             }
         }
-        if (rec->title_bytes != 0) {
-            exec_->free_mem(rec->title, rec->title_bytes);
-        }
+        const u32 old = rec->title;
+        const u32 old_bytes = rec->title_bytes;
         rec->title = copy;
         rec->title_bytes = bytes;
         b.w32(window + ndk::wd_Title, copy);
+        if (old_bytes != 0) {
+            exec_->free_mem(old, old_bytes);
+        }
+        rec = find_window_record(window);
+        if (rec == nullptr) {
+            return;
+        }
         redraw = true;
     }
     if (screen_title != 0xFFFFFFFF) {
@@ -5657,9 +6113,8 @@ void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool 
                     return;
                 }
             }
-            if (srec->title_bytes != 0) {
-                exec_->free_mem(srec->title, srec->title_bytes);
-            }
+            const u32 old = srec->title;
+            const u32 old_bytes = srec->title_bytes;
             srec->title = copy;
             srec->title_bytes = bytes;
             b.w32(rec->screen + ndk::sc_Title, copy);
@@ -5669,9 +6124,16 @@ void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool 
                                     screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)),
                                     srec->metrics);
             end_batch();
+            if (old_bytes != 0) {
+                exec_->free_mem(old, old_bytes);
+            }
         }
     }
     if (redraw) {
+        rec = window_open(window) ? find_window_record(window) : nullptr;
+        if (rec == nullptr) {
+            return;
+        }
         const ScreenRecord* srec = find_screen_record(rec->screen);
         WindowView w = load_window(b, window);
         w.rp = rec->rp;
@@ -5688,6 +6150,17 @@ void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool 
 }
 
 void Intuition::refresh_window_frame(u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::RefreshWindowFrame)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kRefreshWindowFrame, base_,
+                            args_of<kRefreshWindowFrame>(window)).state != CallState::Refused) {
+        return;
+    }
+    refresh_window_frame_body(window);
+}
+
+// body of: RefreshWindowFrame refresh_window_frame
+void Intuition::refresh_window_frame_body(u32 window) {
     if (machine_ == nullptr || graphics_ == nullptr || !window_open(window)) {
         return;
     }
@@ -5702,6 +6175,9 @@ void Intuition::refresh_window_frame(u32 window) {
         return;
     }
     w.rp = rec->rp;
+    const u32 screen = rec->screen;
+    const Rect damage = window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
+                                           rec->height, rec->flags);
     const Rect inside{static_cast<i32>(w.border_left), static_cast<i32>(w.border_top),
                       rec->width - static_cast<i32>(w.border_right) - 1,
                       rec->height - static_cast<i32>(w.border_bottom) - 1};
@@ -5711,8 +6187,10 @@ void Intuition::refresh_window_frame(u32 window) {
         to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
                   screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))),
         &inside);
-    compose(rec->screen, window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
-                                            rec->height, rec->flags));
+    // A patch run by the drawing may have closed the window and its screen.
+    if (find_screen_record(screen) != nullptr) {
+        compose(screen, damage);
+    }
     end_batch();
 }
 
@@ -5800,6 +6278,17 @@ bool Intuition::move_window_after(ScreenRecord& srec, WindowRecord& rec, u32 aft
 }
 
 void Intuition::window_to_front(u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::WindowToFront)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kWindowToFront, base_, args_of<kWindowToFront>(window)).state !=
+            CallState::Refused) {
+        return;
+    }
+    window_to_front_body(window);
+}
+
+// body of: WindowToFront window_to_front
+void Intuition::window_to_front_body(u32 window) {
     if (!window_open(window)) {
         return;
     }
@@ -5822,6 +6311,17 @@ void Intuition::window_to_front(u32 window) {
 }
 
 void Intuition::window_to_back(u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::WindowToBack)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kWindowToBack, base_, args_of<kWindowToBack>(window)).state !=
+            CallState::Refused) {
+        return;
+    }
+    window_to_back_body(window);
+}
+
+// body of: WindowToBack window_to_back
+void Intuition::window_to_back_body(u32 window) {
     if (!window_open(window)) {
         return;
     }
@@ -5848,6 +6348,21 @@ void Intuition::window_to_back(u32 window) {
 // is left out, and the ones set are kept inside the screen.
 bool Intuition::window_limits(u32 window, i32 width_min, i32 height_min, u32 width_max,
                               u32 height_max) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::WindowLimits)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kWindowLimits, base_,
+            args_of<kWindowLimits>(window, width_min, height_min, width_max, height_max));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return window_limits_body(window, width_min, height_min, width_max, height_max);
+}
+
+// body of: WindowLimits window_limits
+bool Intuition::window_limits_body(u32 window, i32 width_min, i32 height_min, u32 width_max,
+                                   u32 height_max) {
     WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     const ScreenRecord* srec = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
     if (srec == nullptr) {
@@ -6589,6 +7104,23 @@ void Intuition::write_mouse_position() {
 }
 
 void Intuition::move_window_to(u32 window, i32 left, i32 top) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::MoveWindow)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+        if (rec != nullptr) {
+            const CallResult c = exec_->call_patched(
+                s, kMoveWindow, base_,
+                args_of<kMoveWindow>(window, left - rec->left, top - rec->top));
+            if (c.state != CallState::Refused) {
+                return;
+            }
+        }
+    }
+    move_window_to_body(window, left, top);
+}
+
+// body of: MoveWindow move_window_to
+void Intuition::move_window_to_body(u32 window, i32 left, i32 top) {
     if (window == 0) {
         return;
     }
@@ -6626,6 +7158,23 @@ void Intuition::move_window_to(u32 window, i32 left, i32 top) {
 }
 
 void Intuition::size_window_to(u32 window, i32 width, i32 height) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::SizeWindow)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+        if (rec != nullptr) {
+            const CallResult c = exec_->call_patched(
+                s, kSizeWindow, base_,
+                args_of<kSizeWindow>(window, width - rec->width, height - rec->height));
+            if (c.state != CallState::Refused) {
+                return;
+            }
+        }
+    }
+    size_window_to_body(window, width, height);
+}
+
+// body of: SizeWindow size_window_to
+void Intuition::size_window_to_body(u32 window, i32 width, i32 height) {
     resize_window(window, width, height, true);
 }
 
@@ -6646,8 +7195,9 @@ void Intuition::relayout_window(u32 window) {
     layout_gadgets(b, window, first, kMaxGadgets, false);
     draw_gadget_list(b, window, first, kMaxGadgets);
     rec = window_open(window) ? find_window_record(window) : nullptr;
-    if (rec != nullptr) {
-        compose(rec->screen, window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
+    const ScreenRecord* now = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
+    if (rec != nullptr && now != nullptr) {
+        compose(rec->screen, window_damage_rect(now->depth, rec->left, rec->top, rec->width,
                                                 rec->height, rec->flags));
     }
     end_batch();
@@ -6699,6 +7249,13 @@ void Intuition::resize_window(u32 window, i32 width, i32 height, bool layout) {
     const u32 inner_layer = rec->inner_layer;
     const u32 program_layer = inner_layer != 0 ? inner_layer : rec->layer;
     graphics_->sync_super_bitmap(program_layer);
+    // The patch on SyncSBitMap may have closed the window.
+    rec = window_open(window) ? find_window_record(window) : nullptr;
+    srec = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
+    if (rec == nullptr || srec == nullptr) {
+        end_batch();
+        return;
+    }
     rec->width = width;
     rec->height = height;
     b.w16(window + ndk::wd_Width, static_cast<u32>(width));
@@ -6731,15 +7288,33 @@ void Intuition::resize_window(u32 window, i32 width, i32 height, bool layout) {
         rec = find_window_record(window);
     }
     if (rec != nullptr && window_open(window)) {
-        post_newsize(*rec);
-        compose(rec->screen, old);
-        compose(rec->screen,
-                window_damage_rect(srec->depth, rec->left, rec->top, width, height, rec->flags));
+        const ScreenRecord* now = find_screen_record(rec->screen);
+        if (now != nullptr) {
+            post_newsize(*rec);
+            compose(rec->screen, old);
+            compose(rec->screen,
+                    window_damage_rect(now->depth, rec->left, rec->top, width, height,
+                                       rec->flags));
+        }
     }
     end_batch();
 }
 
 void Intuition::change_window_box(u32 window, i32 left, i32 top, i32 width, i32 height) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::ChangeWindowBox)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kChangeWindowBox, base_,
+            args_of<kChangeWindowBox>(window, left, top, width, height));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    change_window_box_body(window, left, top, width, height);
+}
+
+// body of: ChangeWindowBox change_window_box
+void Intuition::change_window_box_body(u32 window, i32 left, i32 top, i32 width, i32 height) {
     const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     const ScreenRecord* srec = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
     if (srec == nullptr) {
@@ -6774,6 +7349,17 @@ void Intuition::change_window_box(u32 window, i32 left, i32 top, i32 width, i32 
 }
 
 void Intuition::zip_window(u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::ZipWindow)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kZipWindow, base_, args_of<kZipWindow>(window)).state !=
+            CallState::Refused) {
+        return;
+    }
+    zip_window_body(window);
+}
+
+// body of: ZipWindow zip_window
+void Intuition::zip_window_body(u32 window) {
     WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec == nullptr || (rec->flags & ndk::WFLG_HASZOOM) == 0) {
         return;
@@ -6784,6 +7370,16 @@ void Intuition::zip_window(u32 window) {
     const bool keeps_place = there.left == -1 && there.top == -1;
     change_window_box(window, keeps_place ? here.left : there.left,
                       keeps_place ? here.top : there.top, there.width, there.height);
+}
+
+// body of: MoveWindow move_window
+void Intuition::move_window_body(u32 window, i32 dleft, i32 dtop) {
+    offset_window_box(window, dleft, dtop, 0, 0);
+}
+
+// body of: SizeWindow size_window
+void Intuition::size_window_body(u32 window, i32 dwidth, i32 dheight) {
+    offset_window_box(window, 0, 0, dwidth, dheight);
 }
 
 void Intuition::offset_window_box(u32 window, i32 dleft, i32 dtop, i32 dwidth, i32 dheight) {
@@ -7099,6 +7695,19 @@ void Intuition::report_image_damage(const raster::RastPortView& view, const Rect
 // they arrive or on another screen), the screen's font, its depth and a
 // 1:1 resolution. FreeScreenDrawInfo leaves it in place.
 u32 Intuition::screen_draw_info(u32 screen) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::GetScreenDrawInfo)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kGetScreenDrawInfo, base_, args_of<kGetScreenDrawInfo>(screen));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return screen_draw_info_body(screen);
+}
+
+// body of: GetScreenDrawInfo screen_draw_info get_screen_draw_info
+u32 Intuition::screen_draw_info_body(u32 screen) {
     ScreenRecord* found = screen != 0 ? find_screen_record(screen) : nullptr;
     if (found == nullptr) {
         return 0;
@@ -7180,6 +7789,19 @@ void Intuition::free_gadget_info(u32 info) {
 }
 
 void Intuition::draw_image(u32 rp, u32 image, i32 left, i32 top) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::DrawImage)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kDrawImage, base_, args_of<kDrawImage>(rp, image, left, top));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    draw_image_body(rp, image, left, top);
+}
+
+// body of: DrawImage draw_image
+void Intuition::draw_image_body(u32 rp, u32 image, i32 left, i32 top) {
     draw_image_mode(rp, image, left, top, ndk::IDS_NORMAL, 0);
 }
 
@@ -7203,6 +7825,21 @@ void Intuition::draw_image_complemented(u32 rp, u32 image, i32 left, i32 top) {
 
 void Intuition::draw_image_state(u32 rp, u32 image, i32 left, i32 top, u32 state,
                                  u32 draw_info) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::DrawImageState)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kDrawImageState, base_,
+            args_of<kDrawImageState>(rp, image, left, top, state, draw_info));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    draw_image_state_body(rp, image, left, top, state, draw_info);
+}
+
+// body of: DrawImageState draw_image_state
+void Intuition::draw_image_state_body(u32 rp, u32 image, i32 left, i32 top, u32 state,
+                                      u32 draw_info) {
     draw_image_mode(rp, image, left, top, state, draw_info);
 }
 
@@ -7535,6 +8172,19 @@ void Intuition::draw_image_view(Bus& b, const raster::RastPortView& view, u32 im
 }
 
 void Intuition::erase_image(u32 rp, u32 image, i32 left, i32 top) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::EraseImage)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kEraseImage, base_, args_of<kEraseImage>(rp, image, left, top));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    erase_image_body(rp, image, left, top);
+}
+
+// body of: EraseImage erase_image
+void Intuition::erase_image_body(u32 rp, u32 image, i32 left, i32 top) {
     if (machine_ == nullptr || rp == 0 || image == 0) {
         return;
     }
@@ -8424,6 +9074,19 @@ void Intuition::draw_string_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
 }
 
 bool Intuition::activate_string(u32 gadget, u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::ActivateGadget)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kActivateGadget, base_,
+                                                 args_of<kActivateGadget>(gadget, window, 0));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return activate_string_body(gadget, window);
+}
+
+// body of: ActivateGadget activate_string activate_gadget
+bool Intuition::activate_string_body(u32 gadget, u32 window) {
     if (machine_ == nullptr || gadget == 0 || !window_open(window)) {
         return false;
     }
@@ -9263,6 +9926,20 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
 }
 
 u32 Intuition::add_glist(u32 window, u32 gadget, i32 position, i32 count) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::AddGList)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kAddGList, base_,
+            args_of<kAddGList>(window, gadget, position, count, 0));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return add_glist_body(window, gadget, position, count);
+}
+
+// body of: AddGList add_glist
+u32 Intuition::add_glist_body(u32 window, u32 gadget, i32 position, i32 count) {
     if (window == 0 || gadget == 0 || count == 0 || !window_open(window)) {
         return 0xFFFFFFFF;
     }
@@ -9326,6 +10003,19 @@ u32 Intuition::add_glist(u32 window, u32 gadget, i32 position, i32 count) {
 }
 
 u32 Intuition::remove_glist(u32 window, u32 gadget, i32 count) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::RemoveGList)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kRemoveGList, base_, args_of<kRemoveGList>(window, gadget, count));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return remove_glist_body(window, gadget, count);
+}
+
+// body of: RemoveGList remove_glist
+u32 Intuition::remove_glist_body(u32 window, u32 gadget, i32 count) {
     if (window == 0 || gadget == 0 || count == 0 || !window_open(window)) {
         return 0xFFFFFFFF;
     }
@@ -9395,6 +10085,18 @@ u32 Intuition::remove_glist(u32 window, u32 gadget, i32 count) {
 }
 
 void Intuition::refresh_glist(u32 gadget, u32 window, i32 count) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::RefreshGList)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kRefreshGList, base_,
+                            args_of<kRefreshGList>(gadget, window, 0, count)).state !=
+            CallState::Refused) {
+        return;
+    }
+    refresh_glist_body(gadget, window, count);
+}
+
+// body of: RefreshGList refresh_glist
+void Intuition::refresh_glist_body(u32 gadget, u32 window, i32 count) {
     if (window == 0 || gadget == 0 || count == 0 || !window_open(window)) {
         return;
     }
@@ -9407,6 +10109,21 @@ void Intuition::refresh_glist(u32 gadget, u32 window, i32 count) {
 
 void Intuition::new_modify_prop(u32 gadget, u32 window, u32 flags, u32 hpot, u32 vpot, u32 hbody,
                                 u32 vbody, i32 count) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::NewModifyProp)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kNewModifyProp, base_,
+            args_of<kNewModifyProp>(gadget, window, 0, flags, hpot, vpot, hbody, vbody, count));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    new_modify_prop_body(gadget, window, flags, hpot, vpot, hbody, vbody, count);
+}
+
+// body of: NewModifyProp new_modify_prop
+void Intuition::new_modify_prop_body(u32 gadget, u32 window, u32 flags, u32 hpot, u32 vpot,
+                                     u32 hbody, u32 vbody, i32 count) {
     if (window == 0 || gadget == 0 || !window_open(window)) {
         return;
     }
@@ -9453,10 +10170,33 @@ void Intuition::set_gadget_disabled(u32 gadget, u32 window, bool disabled) {
 }
 
 void Intuition::on_gadget(u32 gadget, u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::OnGadget)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kOnGadget, base_, args_of<kOnGadget>(gadget, window, 0)).state !=
+            CallState::Refused) {
+        return;
+    }
+    on_gadget_body(gadget, window);
+}
+
+// body of: OnGadget on_gadget
+void Intuition::on_gadget_body(u32 gadget, u32 window) {
     set_gadget_disabled(gadget, window, false);
 }
 
 void Intuition::off_gadget(u32 gadget, u32 window) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::OffGadget)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kOffGadget, base_,
+                            args_of<kOffGadget>(gadget, window, 0)).state !=
+            CallState::Refused) {
+        return;
+    }
+    off_gadget_body(gadget, window);
+}
+
+// body of: OffGadget off_gadget
+void Intuition::off_gadget_body(u32 gadget, u32 window) {
     set_gadget_disabled(gadget, window, true);
 }
 

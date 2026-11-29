@@ -276,6 +276,42 @@ bool Boopsi::init(Machine& m, Exec& exec) {
            pointer_ != 0;
 }
 
+void Boopsi::set_gate_context(Exec& exec, u32 base, const FunctionSlot* slots,
+                              const FunctionDef* const* defs) {
+    gate_exec_ = &exec;
+    gate_base_ = base;
+    gate_slots_ = slots;
+    gate_defs_ = defs;
+}
+
+const FunctionDef& Boopsi::gate_def(Gate gate) const {
+    return *gate_defs_[static_cast<u32>(gate)];
+}
+
+const FunctionSlot& Boopsi::gate_slot(Gate gate) const {
+    return gate_slots_[gate_def(gate).lvo / LIB_VECTSIZE - 1];
+}
+
+bool Boopsi::gate_patched(Gate gate) const {
+    return gate_exec_ != nullptr && gate_exec_->patched(gate_slot(gate));
+}
+
+// The registers of a gate's call, one value per argument of its FunctionDef.
+CallResult Boopsi::gate_call(Gate gate, const u32* values) const {
+    const FunctionDef& f = gate_def(gate);
+    const u32 args = f.args;
+    LibraryCall call;
+    for (u32 i = 0; i < args; ++i) {
+        const u32 reg = static_cast<u32>(f.regs[i]);
+        if (reg < 8) {
+            call.d[reg] = values[i];
+        } else {
+            call.a[reg - 8] = values[i];
+        }
+    }
+    return gate_exec_->call_patched(gate_slot(gate), f, gate_base_, call);
+}
+
 // A public class whose dispatcher is C++, behind an A-line stub that 68000
 // code can call through h_Entry, and the registry entry that finds the C++
 // by that stub.
@@ -333,6 +369,18 @@ u32 Boopsi::make_native_class(const char* name, u32 super, u32 inst_size,
 // MakeClass: a new class over the superclass, by pointer or by public
 // name. Its dispatcher is the caller's to fill in.
 u32 Boopsi::make_class(u32 id, u32 super_id, u32 super_class, u32 inst_size, u32 flags) {
+    if (gate_patched(Gate::MakeClass)) {
+        const u32 values[] = {id, super_id, super_class, inst_size, flags};
+        const CallResult c = gate_call(Gate::MakeClass, values);
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return make_class_body(id, super_id, super_class, inst_size, flags);
+}
+
+// body of: MakeClass make_class
+u32 Boopsi::make_class_body(u32 id, u32 super_id, u32 super_class, u32 inst_size, u32 flags) {
     (void)flags;
     Bus b(*machine_);
     const u32 super = super_class != 0 ? super_class : (super_id != 0 ? find_class(super_id) : 0);
@@ -377,6 +425,18 @@ u32 Boopsi::make_class(u32 id, u32 super_id, u32 super_class, u32 inst_size, u32
 }
 
 void Boopsi::add_class(u32 cl) {
+    if (gate_patched(Gate::AddClass)) {
+        const u32 values[] = {cl};
+        const CallResult c = gate_call(Gate::AddClass, values);
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    add_class_body(cl);
+}
+
+// body of: AddClass add_class
+void Boopsi::add_class_body(u32 cl) {
     if (cl == 0) {
         return;
     }
@@ -393,6 +453,18 @@ void Boopsi::add_class(u32 cl) {
 }
 
 void Boopsi::remove_class(u32 cl) {
+    if (gate_patched(Gate::RemoveClass)) {
+        const u32 values[] = {cl};
+        const CallResult c = gate_call(Gate::RemoveClass, values);
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    remove_class_body(cl);
+}
+
+// body of: RemoveClass remove_class
+void Boopsi::remove_class_body(u32 cl) {
     if (cl == 0) {
         return;
     }
@@ -404,6 +476,18 @@ void Boopsi::remove_class(u32 cl) {
 // FreeClass: false while the class has objects or subclasses. The system
 // classes stay.
 bool Boopsi::free_class(u32 cl) {
+    if (gate_patched(Gate::FreeClass)) {
+        const u32 values[] = {cl};
+        const CallResult c = gate_call(Gate::FreeClass, values);
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return free_class_body(cl);
+}
+
+// body of: FreeClass free_class
+bool Boopsi::free_class_body(u32 cl) {
     if (cl == 0) {
         return false;
     }
@@ -620,6 +704,18 @@ u32 Boopsi::send(u32 cl, u32 object, const u32* longs, u32 count) {
 // NewObjectA: OM_NEW to the class, given or found by public name, with
 // the class as the object, as rootclass expects of the true class.
 u32 Boopsi::new_object(u32 cl, u32 id, u32 tags) {
+    if (gate_patched(Gate::NewObjectA)) {
+        const u32 values[] = {cl, id, tags};
+        const CallResult c = gate_call(Gate::NewObjectA, values);
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return new_object_body(cl, id, tags);
+}
+
+// body of: NewObjectA new_object
+u32 Boopsi::new_object_body(u32 cl, u32 id, u32 tags) {
     const u32 true_class = cl != 0 ? cl : find_class(id);
     if (true_class == 0) {
         if constexpr (kBoopsiTrace) {
@@ -632,6 +728,18 @@ u32 Boopsi::new_object(u32 cl, u32 id, u32 tags) {
 }
 
 void Boopsi::dispose_object(u32 object) {
+    if (gate_patched(Gate::DisposeObject)) {
+        const u32 values[] = {object};
+        const CallResult c = gate_call(Gate::DisposeObject, values);
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    dispose_object_body(object);
+}
+
+// body of: DisposeObject dispose_object
+void Boopsi::dispose_object_body(u32 object) {
     if (object == 0) {
         return;
     }
@@ -640,6 +748,20 @@ void Boopsi::dispose_object(u32 object) {
 }
 
 u32 Boopsi::set_attrs(u32 object, u32 tags, u32 ginfo) {
+    // SetAttrsA has no word for a GadgetInfo, without which a gadget does
+    // not show its change: such a call is SetGadgetAttrsA's work, not its.
+    if (ginfo == 0 && gate_patched(Gate::SetAttrsA)) {
+        const u32 values[] = {object, tags};
+        const CallResult c = gate_call(Gate::SetAttrsA, values);
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return set_attrs_body(object, tags, ginfo);
+}
+
+// body of: SetAttrsA set_attrs set_gadget_attrs
+u32 Boopsi::set_attrs_body(u32 object, u32 tags, u32 ginfo) {
     if (object == 0) {
         return 0;
     }
@@ -648,6 +770,18 @@ u32 Boopsi::set_attrs(u32 object, u32 tags, u32 ginfo) {
 }
 
 u32 Boopsi::get_attr(u32 attr, u32 object, u32 storage) {
+    if (gate_patched(Gate::GetAttr)) {
+        const u32 values[] = {attr, object, storage};
+        const CallResult c = gate_call(Gate::GetAttr, values);
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return get_attr_body(attr, object, storage);
+}
+
+// body of: GetAttr get_attr
+u32 Boopsi::get_attr_body(u32 attr, u32 object, u32 storage) {
     if (object == 0) {
         return 0;
     }
@@ -658,6 +792,18 @@ u32 Boopsi::get_attr(u32 attr, u32 object, u32 storage) {
 // NextObject: state holds the node the walk is at, an object's MinNode
 // in a list rootclass's OM_ADDTAIL made; the walk moves on to the next.
 u32 Boopsi::next_object(u32 state) {
+    if (gate_patched(Gate::NextObject)) {
+        const u32 values[] = {state};
+        const CallResult c = gate_call(Gate::NextObject, values);
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return next_object_body(state);
+}
+
+// body of: NextObject next_object
+u32 Boopsi::next_object_body(u32 state) {
     Bus b(*machine_);
     const u32 node = b.r32(state);
     const u32 next = node != 0 ? b.r32(node) : 0;
