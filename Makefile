@@ -423,7 +423,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "shell: line: \\xe5\\xe4\\xf6"
 	tools/boot_check.sh --disk $(TEST_DISK) --smp 4 --keys "f12 x f12 v e r s i o n ret" \
 	    "monitor: open" "monitor: closed" "monitor: cpus 4" "monitor: memory chip " \
-	    "monitor: task " "acpi: 4 cpus, 1 started" "shell: line: version" \
+	    "monitor: task " "acpi: 4 cpus, 4 enabled" "shell: line: version" \
 	    "m68k: C:version returned 0"
 	tools/boot_check.sh --disk $(TEST_DISK) --keys "f12" \
 	    --mouse-after "monitor: open" \

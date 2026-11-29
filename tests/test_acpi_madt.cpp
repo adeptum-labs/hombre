@@ -226,6 +226,8 @@ void entries_keep_flags_and_uid() {
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
     CHECK_EQ(list.count, 2u);
+    CHECK_EQ(list.total, 2u);
+    CHECK_EQ(list.enabled, 1u);
     CHECK_EQ(list.processors[0].apic_id, 0x31u);
     CHECK_EQ(list.processors[0].flags, 1u);
     CHECK_EQ(list.processors[0].uid, 0x21u);
@@ -234,6 +236,22 @@ void entries_keep_flags_and_uid() {
     CHECK_EQ(list.processors[1].flags, 2u);
     CHECK_EQ(list.processors[1].uid, 0x51u);
     CHECK(!acpi_processor_enabled(list.processors[1]));
+}
+
+void totals_count_disabled_processors() {
+    clear_memory();
+    u32 at = open_madt();
+    at += put_local_apic(at, 0, 1, 1);
+    at += put_local_apic(at, 1, 2, 0);
+    at += put_local_apic(at, 2, 3, 2);
+    close_madt(at);
+    put_root(kXsdt, "XSDT", true, kMadt);
+    put_rsdp(2, true, kXsdt);
+
+    const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
+    CHECK_EQ(list.count, 2u);
+    CHECK_EQ(list.total, 3u);
+    CHECK_EQ(list.enabled, 1u);
 }
 
 void duplicate_apic_ids_keep_the_first() {
@@ -279,6 +297,7 @@ int main() {
     truncated_entry_ends_the_walk();
     no_madt_gives_empty_list();
     entries_keep_flags_and_uid();
+    totals_count_disabled_processors();
     duplicate_apic_ids_keep_the_first();
     absent_apic_ids_are_skipped();
     return check::finish("test_acpi_madt");

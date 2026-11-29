@@ -47,8 +47,10 @@ void acpi_init(const BootInfo& info) {
     direct_map_base = info.direct_map_base;
     processors = acpi_read_processors(info.rsdp_phys, &read_phys);
     serial::write("acpi: ");
-    serial::write_dec(processors.count);
-    serial::write(" cpus, 1 started\n");
+    serial::write_dec(processors.total);
+    serial::write(" cpus, ");
+    serial::write_dec(processors.enabled);
+    serial::write(" enabled\n");
 }
 
 const AcpiProcessorList& acpi_processors() {

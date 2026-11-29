@@ -42,8 +42,13 @@ struct AcpiProcessor {
 struct AcpiProcessorList {
     static constexpr u32 kMax = 64;
 
+    // The processors enabled or online capable, each APIC id once.
     AcpiProcessor processors[kMax]{};
     u32 count = 0;
+    // Every processor entry with an APIC id, and how many of those the
+    // firmware reports enabled.
+    u32 total = 0;
+    u32 enabled = 0;
 
     void add(const AcpiProcessor& processor) {
         if (count < kMax && !contains(processor.apic_id)) {
@@ -164,7 +169,11 @@ inline bool read_root(u64 rsdp_phys, AcpiRead read, Root& root) {
     return root.phys != 0;
 }
 
-inline void add_if_usable(const AcpiProcessor& processor, AcpiProcessorList& list) {
+inline void note_processor(const AcpiProcessor& processor, AcpiProcessorList& list) {
+    ++list.total;
+    if ((processor.flags & kEnabled) != 0) {
+        ++list.enabled;
+    }
     if ((processor.flags & (kEnabled | kOnlineCapable)) != 0) {
         list.add(processor);
     }
@@ -183,7 +192,7 @@ inline void add_processors(const u8* madt, AcpiProcessorList& list) {
         if (type == kLocalApicType && entry_bytes >= kLocalApicBytes) {
             const u32 apic_id = madt[offset + 3];
             if (apic_id != kLocalApicAbsent) {
-                add_if_usable(
+                note_processor(
                     AcpiProcessor{apic_id, load_u32(madt + offset + 4), madt[offset + 2]}, list);
             }
         } else if (type == kX2ApicType && entry_bytes >= kX2ApicBytes) {
@@ -191,7 +200,7 @@ inline void add_processors(const u8* madt, AcpiProcessorList& list) {
             if (apic_id != kX2ApicAbsent) {
                 const u32 uid =
                     entry_bytes >= kX2ApicUidBytes ? load_u32(madt + offset + 12) : 0;
-                add_if_usable(AcpiProcessor{apic_id, load_u32(madt + offset + 8), uid}, list);
+                note_processor(AcpiProcessor{apic_id, load_u32(madt + offset + 8), uid}, list);
             }
         }
         offset += entry_bytes;
@@ -208,7 +217,8 @@ inline bool acpi_processor_enabled(const AcpiProcessor& processor) {
 
 // The processors the firmware's MADT lists as enabled or online capable, in
 // table order and each APIC id once. Empty when there is no RSDP, or a table
-// fails its length or its checksum.
+// fails its length or its checksum. The list also counts every processor
+// entry with an APIC id, and the enabled ones among them.
 inline AcpiProcessorList acpi_read_processors(u64 rsdp_phys, AcpiRead read) {
     AcpiProcessorList list{};
     acpi_detail::Root root{};
