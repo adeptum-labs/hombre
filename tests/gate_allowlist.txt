@@ -31,7 +31,6 @@ ungated	common/libs/boopsi.hpp	32	not gated yet
 ungated	common/libs/console_device.hpp	4	not gated yet
 ungated	common/libs/cybergraphics.hpp	2	not gated yet
 ungated	common/libs/dos.hpp	80	not gated yet
-ungated	common/libs/exec.hpp	71	not gated yet
 ungated	common/libs/expansion_library.hpp	3	not gated yet
 ungated	common/libs/gadtools.hpp	21	not gated yet
 ungated	common/libs/graphics.hpp	45	not gated yet

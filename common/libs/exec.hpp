@@ -446,24 +446,26 @@ public:
     // from there fast memory, which is left out when fast_end equals
     // chip_end. It must lie above the Jit stubs (0x408) and inside guest
     // memory. False if it does not, or if it is too small.
+    // helper: sets Hombre up
     bool init(m68k::Machine& m, u32 free_start, u32 chip_end, u32 fast_end);
 
-    u32 exec_base() const { return base_; }
+    u32 exec_base() const { return base_; }  // helper: reads exec's state
 
     // The bytes no allocation holds in the regions whose attributes contain
     // every MEMF_PUBLIC, MEMF_CHIP and MEMF_FAST bit of attributes; all free
     // memory for MEMF_ANY, as a title bar reports it.
-    u32 free_bytes(u32 attributes = ndk::MEMF_ANY) const;
+    u32 free_bytes(u32 attributes = ndk::MEMF_ANY) const;  // helper: the monitor's figure
 
     // The bytes of the regions whose attributes contain every memory-type
     // bit of attributes, headers included, as free_bytes selects them.
-    u32 total_bytes(u32 attributes = ndk::MEMF_ANY) const;
+    u32 total_bytes(u32 attributes = ndk::MEMF_ANY) const;  // helper: the monitor's figure
 
     // exec's own allocation, which no patch sees: for what Hombre keeps
     // that no library function hands out, such as the stubs of patches.
     // Library code allocates through alloc_mem and free_mem.
+    // helper: exec's own memory
     u32 raw_alloc(u32 bytes, u32 flags) { return alloc(bytes, flags); }
-    void raw_free(u32 addr, u32 bytes) { free(addr, bytes); }
+    void raw_free(u32 addr, u32 bytes) { free(addr, bytes); }  // helper: exec's own memory
 
     // The attributes of the region that holds addr, 0 if none does.
     u32 type_of_mem(u32 addr);  // gate: TypeOfMem
@@ -483,24 +485,27 @@ public:
     // most 0xFFFF), cleared, for a library with fields past the Library
     // node; the name follows it. Returns the library base, 0 on failure.
     // slots, when given, receive the count vectors, for the library's gates.
+    // helper: builds a native library
     u32 make_native_library(const char* name, u16 version, const NativeVector* fns, u32 count,
                             void* ctx = nullptr, u32 pos_size = ndk::LIB_SIZE,
                             FunctionSlot* slots = nullptr);
 
     // Like make_native_library, but sets LN_TYPE = NT_DEVICE and enqueues on
     // ExecBase->DeviceList.
+    // helper: builds a native library
     u32 make_native_device(const char* name, u16 version, const NativeVector* fns, u32 count,
                            void* ctx = nullptr, u32 pos_size = ndk::LIB_SIZE,
                            FunctionSlot* slots = nullptr);
 
     // OpenLibrary of a library not in the list asks this for LIBS:<name>.
     // It may be set before init and is kept across it.
+    // helper: sets Hombre up
     void set_segment_loader(const SegmentLoader& loader) { loader_ = loader; }
 
     // Registers a built-in library offered whenever OpenLibrary is asked for
     // its leaf and the library is not yet in the list. Up to
     // kMaxLibraryProviders are kept; reset on init.
-    bool add_library_provider(const LibraryProvider& provider);
+    bool add_library_provider(const LibraryProvider& provider);  // helper: sets Hombre up
 
     // Opens and closes a library as the OpenLibrary and CloseLibrary vectors
     // do, for C++ code running in a native of a task.
@@ -515,34 +520,36 @@ public:
     // when the running task's 68000 code has already ended, when the run
     // ends inside the function, when a 68000 function nests too deep (which
     // ends the run), or, with the run going on, when a native one would.
+    // helper: the patch machinery
     bool call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0);
 
     // Wait and WaitPort call this while no wanted signal is pending. It may
     // be set before init and is kept across it.
-    void set_idle_hook(const IdleHook& hook) { idle_ = hook; }
+    void set_idle_hook(const IdleHook& hook) { idle_ = hook; }  // helper: sets Hombre up
 
     // True when a patch record names a function in [lo, hi), put on a library
     // vector or replaced on one: such code stays loaded.
-    bool function_set_within(u32 lo, u32 hi) const;
+    bool function_set_within(u32 lo, u32 hi) const;  // helper: reads exec's state
 
     // Puts function on the vector at vec of the library at lib, as SetFunction
     // does. The vector's stub puts the native call it stands for back.
-    void write_vector(u32 lib, u32 vec, u32 function);
+    void write_vector(u32 lib, u32 vec, u32 function);  // helper: the patch machinery
 
     // The stub standing for the native function of the vector at vec; 0 when
     // SetFunction never replaced it.
-    u32 vector_stub(u32 vec) const;
+    u32 vector_stub(u32 vec) const;  // helper: reads exec's state
 
-    u32 patch_records() const { return patches_.size(); }
+    u32 patch_records() const { return patches_.size(); }  // helper: reads exec's state
 
     // Whether the vector of slot no longer holds what it was made with.
-    bool patched(const FunctionSlot& slot) const {
+    bool patched(const FunctionSlot& slot) const {  // helper: the patch machinery
         u32 now = 0;
         return slot.vector != 0 && m_->mem.read32(slot.vector, now) && now != slot.original;
     }
 
     // Calls the vector of a patched function of the library at base, for its
     // gate. When the call is refused, the gate runs its own code instead.
+    // helper: the patch machinery
     CallResult call_patched(const FunctionSlot& slot, const FunctionDef& f, u32 base,
                             const LibraryCall& regs);
 
@@ -557,25 +564,29 @@ public:
     void free_entry(u32 list);              // gate: FreeEntry
 
     // Puts an x86-64 patch on a function, for abi/hombre_patch.h.
+    // helper: the patch machinery
     i32 install_patch(const HombrePatchDesc& d, u32& handle, u32& old_fn);
-    i32 remove_patch(u32 handle);
+    i32 remove_patch(u32 handle);  // helper: the patch machinery
     // A patch's calls: of the function it replaced, and of any function
     // through its vector.
+    // helper: the patch machinery
     i32 patch_call_old(const NativePatch& patch, u32 outside, HombreRegs& regs);
-    i32 patch_call(u32 library, i32 offset, HombreRegs& regs);
+    i32 patch_call(u32 library, i32 offset, HombreRegs& regs);  // helper: the patch machinery
     // The base of the open library of the name, 0 without one.
-    u32 library_base(const char* name);
+    u32 library_base(const char* name);  // helper: reads exec's state
     // Host access to the length bytes of guest memory at addr, else null.
-    uint8_t* guest_pointer(u32 addr, u32 length);
+    uint8_t* guest_pointer(u32 addr, u32 length);  // helper: reads exec's state
 
     // How often a patched function ran its own code for the reason.
+    // helper: reads exec's state
     u32 patch_bypasses(Bypass why) const { return bypasses_[static_cast<u32>(why)]; }
 
     // PutMsg offers each message to this hook first. Kept across init.
+    // helper: sets Hombre up
     void set_message_hook(const MessageHook& hook) { message_hook_ = hook; }
 
     // Supplies the host context-switch and timer callbacks. Kept across init.
-    void set_task_host(const TaskHost& host) { task_host_ = host; }
+    void set_task_host(const TaskHost& host) { task_host_ = host; }  // helper: sets Hombre up
 
     static constexpr u32 kMaxTimerHooks = 4;
 
@@ -583,77 +594,81 @@ public:
     // idling. Up to kMaxTimerHooks devices can have one; a hook with the same
     // context as a registered one replaces it. False when the list is full.
     // Reset on init.
-    bool add_timer_hook(const TimerHook& hook);
+    bool add_timer_hook(const TimerHook& hook);  // helper: sets Hombre up
 
     // Same as add_timer_hook, for callers that register a single hook.
+    // helper: sets Hombre up
     bool set_timer_hook(const TimerHook& hook) { return add_timer_hook(hook); }
 
     // Registers a hook called with each task exec removes, so that a device
     // can drop the requests that task issued. Up to kMaxTimerHooks hooks are
     // kept; one with the same function and context as a registered one is not
     // added twice. False when the list is full. Reset on init.
+    // helper: sets Hombre up
     bool add_timer_drop_hook(void (*hook)(void* ctx, u32 task), void* ctx);
 
     // Same as add_timer_drop_hook, for callers that register a single hook.
+    // helper: sets Hombre up
     bool set_timer_drop_hook(void (*hook)(void* ctx, u32 task), void* ctx) {
         return add_timer_drop_hook(hook, ctx);
     }
 
     // Entry point for newly created host task contexts.
-    void task_main(u32 id);
+    void task_main(u32 id);  // helper: scheduler internals
 
     // Yields from the boot task when another task is Ready and scheduling is
     // permitted.
-    void yield_if_ready();
+    void yield_if_ready();  // helper: scheduler internals
 
     // Yields from inside a native call when another task is Ready and
     // scheduling is permitted, returning true after switching back or false
     // when no switch took place.
-    bool yield_in_native();
+    bool yield_in_native();  // helper: scheduler internals
 
     // Removes and reaps every non-detached task the boot task created, and
     // their non-detached descendants, and clears their semaphore wait queue
     // entries.
-    void end_child_tasks();
+    void end_child_tasks();  // helper: scheduler internals
 
     // Removes and reaps every non-detached task whose parent is the task at
     // parent, and their non-detached descendants, logging each as ended.
-    void end_tasks_of(u32 parent);
+    void end_tasks_of(u32 parent);  // helper: scheduler internals
 
     // Marks every live task whose parent is the task at parent detached, so
     // that it outlives its parent: end_tasks_of and end_child_tasks leave it.
-    void detach_tasks_of(u32 parent);
+    void detach_tasks_of(u32 parent);  // helper: scheduler internals
 
     // Puts the task's nest counts back to -1 (0xFF), clears its received
     // signals and gives it all signals back. ExecBase gets the nest counts
     // when the task is the running one.
-    void reset_task_state(u32 task);
+    void reset_task_state(u32 task);  // helper: scheduler internals
 
     // Resets TDNestCnt and IDNestCnt to -1 (0xFF) in ExecBase, the host
     // context, and the boot task's Task structure.
-    void reset_nest_counts();
+    void reset_nest_counts();  // helper: scheduler internals
 
     // Counts one nested call into 68000 code against the same limit as the
     // translator's own calls. False, logged, when the limit is reached.
-    bool enter_nested_run();
+    bool enter_nested_run();  // helper: scheduler internals
 
     // Gives back a count enter_nested_run took.
-    void leave_nested_run();
+    void leave_nested_run();  // helper: scheduler internals
 
-    const Scheduler& scheduler() const { return sched_; }
+    const Scheduler& scheduler() const { return sched_; }  // helper: reads exec's state
 
     // Fills out with the task in scheduler slot when it is Ready, Running or
     // Waiting: its address, name, state, priority and whether it holds Forbid
     // and Disable. Reads only, for the system monitor. False otherwise.
-    bool task_info(u32 slot, TaskInfo& out) const;
+    bool task_info(u32 slot, TaskInfo& out) const;  // helper: reads exec's state
 
     // True while the running task holds Forbid or Disable, so code that must
     // not run in the middle of a file system operation waits.
-    bool forbidden() const;
+    bool forbidden() const;  // helper: reads exec's state
 
     // The 68000 registers of the task in slot, live for the running one and
     // as saved for another, and the native it is in, null outside one. Reads
     // only; false for a slot without a task.
+    // helper: reads exec's state
     bool task_context(u32 slot, m68k::CpuState& cpu, const char*& native) const;
 
     // Asks that the task in slot, if it is still task_addr, be suspended,
@@ -664,13 +679,13 @@ public:
     // too; ending it ends its 68000 code with Stopped. Ending a shell or the
     // boot task stops only the command it runs; one at its prompt is ended
     // through set_end_hook. Any other task is removed, a damaged one too.
-    void request_rescue(Rescue op, u32 slot, u32 task_addr);
-    void run_rescue();
+    void request_rescue(Rescue op, u32 slot, u32 task_addr);  // helper: scheduler internals
+    void run_rescue();  // helper: scheduler internals
 
     // Asked by an End of the boot task, a shell or the Workbench when it
     // runs no 68000 code: true when the task's owner takes it as a request
     // to end, as a shell's EndCLI. Kept across init.
-    void set_end_hook(bool (*hook)(void* ctx, u32 task), void* ctx) {
+    void set_end_hook(bool (*hook)(void* ctx, u32 task), void* ctx) {  // helper: sets Hombre up
         end_hook_ = hook;
         end_hook_ctx_ = ctx;
     }
@@ -678,10 +693,10 @@ public:
     // The task FindTask(0) and ExecBase->ThisTask report, and whose
     // tc_SigRecvd SetSignal and Wait use. It may be set before init and is
     // kept across it.
-    void set_this_task(u32 task_addr);
+    void set_this_task(u32 task_addr);  // helper: scheduler internals
 
     // The running task's guest address.
-    u32 this_task() const { return task_; }
+    u32 this_task() const { return task_; }  // helper: reads exec's state
 
     // Adds task to the scheduler, starting at init_pc; final_pc is written
     // where its final RTS returns, the exit stub when it is 0. A detached
@@ -693,6 +708,7 @@ public:
     // (ThisTask, nest counts) set as for 68000 code, then ends the task as a
     // returned one. The task must be initialised by the caller. Returns task,
     // or 0 if it could not be started.
+    // helper: scheduler internals
     u32 spawn_native(u32 task, void (*body)(void* arg), void* arg, i8 pri, bool detached);
 
     // Sets the bits of mask in the task's tc_SigRecvd and wakes it when it
@@ -710,6 +726,7 @@ public:
     // holds its return value. Each ctx has one hook, which a later call
     // replaces and a null hook removes; kMaxTaskEndHooks contexts at most.
     static constexpr u32 kMaxTaskEndHooks = 4;
+    // helper: sets Hombre up
     void set_task_end_hook(void (*hook)(void* ctx, u32 task, bool self), void* ctx);
 
     // Allocates and initialises a PA_SIGNAL MsgPort for the current task, or
@@ -735,37 +752,38 @@ public:
     bool reply_timer_message(u32 message);  // gate: ReplyMsg
 
     // Expires any due sleeping tasks and invokes the registered timer hook.
-    void expire_timers();
+    void expire_timers();  // helper: scheduler internals
 
     // True when a task is sleeping in sleep_us or the timer hook reports
     // pending requests.
-    bool has_pending_timers() const;
+    bool has_pending_timers() const;  // helper: reads exec's state
 
     // Blocks the current task in the scheduler for at least us microseconds
     // (returns at once when us == 0 or no clock is wired).
-    void sleep_us(u64 us);
+    void sleep_us(u64 us);  // helper: scheduler internals
 
     // Blocks the current task until one of the signals in mask is set or us
     // microseconds have passed, whichever comes first, as a Wait with a
     // time limit. Returns the signals of mask that were set, cleared from
     // tc_SigRecvd, or 0 when the time ran out. With us == 0 or no clock
     // wired it only takes the signals already set.
-    u32 wait_for(u32 mask, u64 us);
+    u32 wait_for(u32 mask, u64 us);  // helper: scheduler internals
 
     // Current monotonic microseconds from TaskHost::now_us, or 0 if unset.
-    u64 now_us() const;
+    u64 now_us() const;  // helper: reads exec's state
 
     // Sets the bits of mask in the current task's tc_SigRecvd.
-    void signal_current_task(u32 mask);
+    void signal_current_task(u32 mask);  // helper: scheduler internals
 
     // Restores the boot task's tc_SigAlloc to 0x0000FFFF, clears its
     // tc_SigRecvd and nest counts, and clears the tracked raisable-port mask.
-    void reset_task_signals();
+    void reset_task_signals();  // helper: scheduler internals
 
     // Registers a reply port whose replies go to handler instead of being
     // queued on the port. A second call for the same port replaces its
     // handler; up to kMaxReplyHandlers ports have one.
     static constexpr u32 kMaxReplyHandlers = 4;
+    // helper: sets Hombre up
     void set_reply_handler(u32 port, void (*handler)(void* ctx, u32 message), void* ctx);
 
     // --- the memory of a program --------------------------------------------
@@ -793,41 +811,44 @@ public:
     // adds the seglist to its code, unless fresh is set: then the program
     // the task started is ended as end_program ends it and a new one starts.
     // 0 when the task is not scheduled or no program can be started.
-    u32 begin_program(u32 task, u32 seglist, bool fresh);
+    u32 begin_program(u32 task, u32 seglist, bool fresh);  // helper: records what a program owns
 
     // Ends the program task started, once its last task is gone: its blocks
     // are freed when the system monitor ended it and are forgotten, left
     // allocated, otherwise. For a program the monitor ended, the device
     // requests task issued are dropped first, as at a task's end, since the
     // task outlives its command.
-    void end_program(u32 task);
+    void end_program(u32 task);  // helper: records what a program owns
 
     // Records the block [addr, addr + bytes) as the running program's when
     // the native that runs was called straight from its code. release is 0
     // for a block exec frees, or an id add_program_releaser handed out for a
     // library's own object.
+    // helper: records what a program owns
     void claim_for_program(u32 addr, u32 bytes, u8 release = 0);
 
     // Registers how a library frees an object of its own that it handed a
     // program, so that ending the program releases it as the library's free
     // call does. Returns the id to give claim_for_program, 0 when the table
     // is full (the objects are then not recorded). Reset on init.
+    // helper: sets Hombre up
     u8 add_program_releaser(void (*release)(void* ctx, u32 addr), void* ctx);
 
     // A list outside ExecBase whose nodes a program's blocks may hold and
     // must keep: an exec List at head, or with bptr_chain a chain of nodes
     // whose first longword is the BPTR of the next, starting at the BPTR at
     // head. False when kMaxKeptLists are registered. Reset on init.
-    bool add_kept_list(u32 head, bool bptr_chain);
+    bool add_kept_list(u32 head, bool bptr_chain);  // helper: sets Hombre up
 
     // A library that keeps addresses a program gave it, outside any list,
     // names them through keep, which exec calls while it picks what an
     // ended program's end frees; keep calls keep_block_at for each. False
     // when kMaxKeepers are registered. Reset on init.
     static constexpr u32 kMaxKeepers = 4;
-    bool add_program_keeper(void (*keep)(void* ctx), void* ctx);
+    bool add_program_keeper(void (*keep)(void* ctx), void* ctx);  // helper: sets Hombre up
 
     // Keeps the program block that holds addr, if one does: for a keeper.
+    // helper: records what a program owns
     void keep_block_at(u32 addr) { keep_block_holding(addr); }
 
     // A library or device that keeps addresses a program gave it and calls
@@ -836,23 +857,24 @@ public:
     // again just before the program's blocks are freed. program_holds tells
     // it which addresses it must let go. False when kMaxKeepers hooks are
     // registered. Reset on init.
+    // helper: sets Hombre up
     bool add_program_end_hook(void (*hook)(void* ctx, u32 program), void* ctx);
 
     // True when addr lies in a segment of the program's code or in a block
     // exec recorded as the program's.
-    bool program_holds(u32 program, u32 addr) const;
+    bool program_holds(u32 program, u32 addr) const;  // helper: reads exec's state
 
     // Ends the 68000 code the task at task is in, as an End from the system
     // monitor ends a shell's command: its run ends with Stopped, at its next
     // block or out of the wait it is in. A task in no 68000 code is left
     // alone.
-    void stop_code_of(u32 task);
+    void stop_code_of(u32 task);  // helper: scheduler internals
 
     // Lets the Ready task at task run now, from a native of the running
     // task that waits for it, as Wait lets other tasks run under Forbid;
     // back once the caller is picked again. False when that task is not
     // Ready or is the caller, or no switch could be made.
-    bool let_run(u32 task);
+    bool let_run(u32 task);  // helper: scheduler internals
 
 private:
     // Allocates from the free list of the first region, fast before chip,
