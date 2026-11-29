@@ -46,7 +46,7 @@ struct FunctionDef {
     const char* name;
     m68k::NativeFn fn;
     u8 args;
-    Reg regs[8];      // the argument registers, in the gate's argument order
+    Reg regs[11];     // the argument registers, in the gate's argument order
     bool result_d1;   // D1 is a result too
     u32 failure;      // D0 the gate gives when the call fails
     bool guest_free;  // the body starts no 68000 code

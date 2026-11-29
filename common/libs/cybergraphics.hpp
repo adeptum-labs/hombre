@@ -124,8 +124,10 @@ public:
     // Makes "cybergraphics.library" version 41 over the deep bitmaps of
     // graphics.library, which must be initialised, and registers its
     // vectors. False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Graphics& graphics);
 
+    // helper: gives the base
     u32 base() const { return base_; }
 
 private:

@@ -27,6 +27,7 @@
 #include "deep_bitmaps.hpp"
 #include "gfx.hpp"
 #include "native.hpp"
+#include "patch_gate.hpp"
 #include "text_blend.hpp"
 
 #include <vector>
@@ -179,105 +180,132 @@ public:
     // Makes graphics.library with its vectors and its list of the fonts in
     // memory: topaz 8, then the fonts of rom_fonts.hpp. exec must be
     // initialised. False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, DisplayState& display);
 
     // A deep bitmap of width by height pixels in fmt: its BitMap in public
     // memory, its pixels cleared in fast memory, rows 16-byte aligned. 0,
     // with nothing kept, when either does not fit.
-    u32 alloc_deep_bitmap(u32 width, u32 height, PixFmt fmt);
+    u32 alloc_deep_bitmap(u32 width, u32 height, PixFmt fmt);  // gate: AllocBitMap
     // Frees a bitmap alloc_deep_bitmap made; any other is left alone.
-    void free_deep_bitmap(u32 bitmap);
+    void free_deep_bitmap(u32 bitmap);  // gate: FreeBitMap
     // Makes the BitMap at bitmap, which the caller owns, a deep one over
     // pixels it allocated, of width by height in fmt with rows of
     // bytes_per_row; an earlier entry for it is replaced. Its pens take the
     // palette's colours. False when the table is full.
+    // helper: keeps the deep bitmaps
     bool attach_deep(u32 bitmap, u32 pixels, u32 pixel_bytes, u32 bytes_per_row, u32 width,
                      u32 height, PixFmt fmt, const u32* palette, u32 colormap);
     // Tells the display, or the damage sink, that rect of the bitmap
     // changed; rect counts in the bitmap's own pixels.
+    // helper: tells the display
     void report_bitmap(u32 bitmap, const Rect& rect);
     // Forgets that bitmap is deep; its memory stays the caller's.
+    // helper: keeps the deep bitmaps
     void detach_deep(u32 bitmap) { deep_bitmaps_.remove(bitmap); }
     // The deep bitmap at that address, null for a planar one.
+    // helper: keeps the deep bitmaps
     const DeepBitmap* deep(u32 bitmap) const { return deep_bitmaps_.find(bitmap); }
+    // helper: keeps the deep bitmaps
     DeepBitmap* deep(u32 bitmap) { return deep_bitmaps_.find(bitmap); }
+    // helper: keeps the deep bitmaps
     const DeepBitmaps& deep_bitmaps() const { return deep_bitmaps_; }
     // Room left in the table of deep bitmaps.
+    // helper: keeps the deep bitmaps
     u32 deep_room() const { return deep_bitmaps_.free_count(); }
 
     // The 256 colours of a ColorMap as 0x00RRGGBB, kept in step with it
     // from then on: what pens draw in on a deep bitmap of that screen. Up
     // to kMaxPalettes ColorMaps; null past that, or for 0.
+    // helper: reads a ColorMap
     const u32* palette_for(u32 colormap);
     // Lets go of a ColorMap's palette when its screen closes.
+    // helper: reads a ColorMap
     void release_palette(u32 colormap);
     // A colour of some ColorMap changed: the palettes follow.
+    // helper: reads a ColorMap
     void palettes_changed();
 
+    // helper: gives the base
     u32 graphics_base() const { return base_; }
+    // helper: reads a font
     u32 topaz_font() const { return topaz_; }
     // The TextAttr that names the built-in font, as Screen.Font points to one.
+    // helper: reads a font
     u32 topaz_attr() const { return topaz_attr_; }
 
     // The font InitRastPort gives a RastPort: topaz until set_default_font
     // names another.
+    // helper: reads a font
     u32 default_font() const;
     // Makes font the default font, topaz for 0, opening it and closing the
     // default it replaces as OpenFont and CloseFont count accessors.
+    // helper: keeps the default font
     void set_default_font(u32 font);
     // OpenFont(textAttr) and CloseFont(textFont) for code that is not the
     // guest's: the font in memory nearest the TextAttr at text_attr, with
     // one more accessor or none, and one accessor fewer.
-    u32 open_font(u32 text_attr);
-    void close_font(u32 font);
+    u32 open_font(u32 text_attr);  // gate: OpenFont
+    void close_font(u32 font);     // gate: CloseFont
     // The height, baseline and width of a font, for laying text out in it.
     struct FontMetrics {
         i32 y_size;
         i32 baseline;
         i32 x_size;
     };
+    // helper: reads a font
     FontMetrics font_metrics(u32 font);
     // TextLength in font, 0 for the built-in font: how far Text would move
     // the pen for the characters.
+    // helper: measures text
     u32 text_width(u32 font, const u8* chars, u32 count);
     // How many of the characters, from the first on, Text in font would
     // draw within width pixels.
+    // helper: measures text
     u32 text_fit(u32 font, const u8* chars, u32 count, i32 width);
     // One more accessor of a font that is open, as OpenFont for its own
     // TextAttr would count it.
+    // helper: keeps a font
     void hold_font(u32 font);
     // Draws the characters in font, 0 for the built-in one, in the
     // RastPort's pens, draw mode, spacing and styles, with the
     // antialiasing Text has, and moves its pen past them. How far the pen
     // moved.
-    u32 text_in(u32 rp, u32 font, const u8* chars, u32 count);
+    u32 text_in(u32 rp, u32 font, const u8* chars, u32 count);  // gate: Text
     // The same without the RastPort's spacing and styles: they are its
     // program's, and the system labels its windows and gadgets plainly.
-    u32 plain_text_in(u32 rp, u32 font, const u8* chars, u32 count);
+    u32 plain_text_in(u32 rp, u32 font, const u8* chars, u32 count);  // gate: Text
     // Draws the characters in font, 0 for the built-in one, in pen on the
     // BitMap at bitmap_addr, loaded as bitmap, from x with their baseline
     // at baseline, antialiased as Text is. How far a pen would move.
+    // helper: Hombre's own drawing
     u32 text_on(native::Bus& b, const raster::Bitmap& bitmap, u32 bitmap_addr,
                 const raster::Clip& clip, u8 pen, u32 font, i32 x, i32 baseline,
                 const u8* chars, u32 count);
 
-    void init_rastport(u32 rp);
+    void init_rastport(u32 rp);  // gate: InitRastPort
+    // helper: sets the three pens through their gates
     void set_pens(u32 rp, u32 fg, u32 bg, u32 mode);
-    void move(u32 rp, i32 x, i32 y);
-    void rect_fill(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1);
+    void set_a_pen(u32 rp, u32 pen);   // gate: SetAPen
+    void set_b_pen(u32 rp, u32 pen);   // gate: SetBPen
+    void set_dr_md(u32 rp, u32 mode);  // gate: SetDrMd
+    void move(u32 rp, i32 x, i32 y);   // gate: Move
+    void rect_fill(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1);  // gate: RectFill
     // BltBitMap: copies a rectangle between bitmaps, or within one, plane
     // by plane through the minterm and the plane mask. The number of
     // planes written. Blits take bitmaps of up to 16384 pixels a side, as
     // the source of every blit and as BltBitMap's destination; other
     // drawing stops at 4096.
     u32 blt_bitmap(u32 src, i32 sx, i32 sy, u32 dst, i32 dx, i32 dy, i32 width, i32 height,
-                   u32 minterm, u32 mask);
+                   u32 minterm, u32 mask);  // gate: BltBitMap
+    // gate: BltBitMapRastPort
     void blt_bitmap_rastport(u32 src, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy, i32 width,
                              i32 height, u32 minterm);
     // BltMaskBitMapRastPort: the same, but only where a bit of the one-plane
     // mask, as large as the source and indexed in its coordinates, is set.
     // Minterm 0x20 writes the inverted source, anything else the source.
     // Nothing is drawn for a null mask.
+    // gate: BltMaskBitMapRastPort
     void blt_mask_bitmap_rastport(u32 src, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy, i32 width,
                                   i32 height, u32 minterm, u32 mask);
     // Blends a deep ARGB32 source into the RastPort inside its clip: over
@@ -286,27 +314,32 @@ public:
     // the destination's colours. The alpha byte of an ARGB32 destination is
     // written opaque. Nothing is drawn on a planar destination, whose
     // colours the source has no way to name.
+    // helper: Hombre's own drawing
     void blt_alpha_rastport(u32 src, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy, i32 width,
                             i32 height);
     // CopySBitMap: the layer shows its super bitmap again, from the scroll
     // offset on. SyncSBitMap: the super bitmap takes what the layer shows,
     // so it holds all of the layer's drawing. Neither does anything for a
     // layer without a super bitmap of its own.
-    void copy_super_bitmap(u32 layer);
-    void sync_super_bitmap(u32 layer);
+    void copy_super_bitmap(u32 layer);  // gate: CopySBitMap
+    void sync_super_bitmap(u32 layer);  // gate: SyncSBitMap
     // The colour of pen index of the ColorMap, eight bits a gun. False for
     // a bad map or a pen it has not.
+    // helper: reads a ColorMap
     bool color_of(u32 colormap, u32 index, u8& red, u8& green, u8& blue);
-    void draw_line(u32 rp, i32 x1, i32 y1);
+    void draw_line(u32 rp, i32 x1, i32 y1);  // gate: Draw
     // Draws the characters in the built-in font, whatever font the
     // RastPort has, and moves its pen past them, for text laid out in
     // that font's cells. How far the pen moved.
-    u32 text(u32 rp, const u8* chars, u32 count);
+    u32 text(u32 rp, const u8* chars, u32 count);  // gate: Text
+    // gate: ScrollRaster
     void scroll(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y1);
-    void set_font(u32 rp, u32 font);
+    void set_font(u32 rp, u32 font);  // gate: SetFont
     // Records the display mode of a ViewPort, for GetVPModeID, and
     // forgets it.
+    // helper: keeps the display modes
     void set_vp_mode_id(u32 vp, u32 id);
+    // helper: keeps the display modes
     void clear_vp_mode_id(u32 vp);
     // Asked before text is drawn in JAM2 through a RastPort with bg as its
     // B pen, with the text's box, both in the RastPort's coordinates: true
@@ -314,6 +347,7 @@ public:
     // box instead, as a window bar drawn in more than the one pen a 3.1
     // bar is filled with is; the glyphs then go over it as JAM1 draws them.
     using TextBackdrop = bool (*)(void* ctx, u32 rp, u32 bg, const Rect& box, Rect& keep);
+    // helper: sets Hombre up
     void set_text_backdrop(TextBackdrop backdrop, void* ctx) {
         text_backdrop_ = backdrop;
         text_backdrop_ctx_ = ctx;
@@ -354,6 +388,34 @@ private:
     bool vp_mode_id(u32 vp, u32& id) const;
     std::vector<VpModeId> vp_mode_ids_;
     NativeVector vectors_[kVectors]{};
+    // The vectors of the gated functions, as make_native_library fills them.
+    FunctionSlot slots_[kVectors]{};
+
+    u32 alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt);
+    void free_deep_bitmap_body(u32 bitmap);
+    u32 open_font_body(u32 text_attr);
+    void close_font_body(u32 font);
+    void init_rastport_body(u32 rp);
+    void set_a_pen_body(u32 rp, u32 pen);
+    void set_b_pen_body(u32 rp, u32 pen);
+    void set_dr_md_body(u32 rp, u32 mode);
+    void move_body(u32 rp, i32 x, i32 y);
+    void rect_fill_body(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1);
+    void draw_line_body(u32 rp, i32 x1, i32 y1);
+    void scroll_body(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y1);
+    void set_font_body(u32 rp, u32 font);
+    u32 blt_bitmap_body(u32 src, i32 sx, i32 sy, u32 dst, i32 dx, i32 dy, i32 width, i32 height,
+                        u32 minterm, u32 mask);
+    void blt_bitmap_rastport_body(u32 src, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy, i32 width,
+                                  i32 height, u32 minterm);
+    void blt_mask_bitmap_rastport_body(u32 src, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy,
+                                       i32 width, i32 height, u32 minterm, u32 mask);
+    void copy_super_bitmap_body(u32 layer);
+    void sync_super_bitmap_body(u32 layer);
+    u32 text_body(u32 rp, const u8* chars, u32 count);
+    // Hands the characters in font to a patch on Text. False when Text is not
+    // patched or the patch was refused: the caller then draws them itself.
+    bool text_through_patch(u32 rp, u32 font, const u8* chars, u32 count, u32& advance);
     // Who holds each pen of the screen's colour map, for ObtainPen and
     // ReleasePen: how many programs share it, and whether one holds it alone.
     // Besides them the system holds the first kSystemPens and the chrome's

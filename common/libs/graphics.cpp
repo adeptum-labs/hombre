@@ -52,6 +52,10 @@ constexpr u32 kPixFmtRgb16 = 5;
 constexpr u32 kPixFmtArgb32 = 11;
 // The depth a deep bitmap reports, by PixFmt.
 constexpr u32 kDeepDepth[] = {8, 16, 24};
+// The bits of a pixel and the CyberGraphX format AllocBitMap's flags name,
+// by PixFmt.
+constexpr u32 kPixFmtBits[] = {8, 16, 32};
+constexpr u32 kPixFmtSpecial[] = {kPixFmtLut8, kPixFmtRgb16, kPixFmtArgb32};
 
 constexpr char kGraphicsName[] = "graphics.library";
 constexpr char kTopazName[] = "topaz.font";
@@ -946,21 +950,23 @@ struct GraphicsNatives {
         }
         const u8* chars = b.bytes_at(addr, count);
         if (chars != nullptr) {
-            of(ctx).draw_text(rp, chars, count, true);
+            of(ctx).text_body(rp, chars, count);
         }
     }
 
-    static void set_font(void* ctx, Machine& m) { of(ctx).set_font(m.cpu.a[1], m.cpu.a[0]); }
+    static void set_font(void* ctx, Machine& m) {
+        of(ctx).set_font_body(m.cpu.a[1], m.cpu.a[0]);
+    }
 
     // OpenFont(textAttr A0): the font in memory of the name asked for
     // that comes nearest the height, style and flags asked for, with one
     // more accessor; 0 when no font in memory has the name.
     static void open_font(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).open_font(m.cpu.a[0]));
+        native::set_result(m, of(ctx).open_font_body(m.cpu.a[0]));
     }
 
     // CloseFont(textFont A1): one accessor fewer. The font stays in memory.
-    static void close_font(void* ctx, Machine& m) { of(ctx).close_font(m.cpu.a[1]); }
+    static void close_font(void* ctx, Machine& m) { of(ctx).close_font_body(m.cpu.a[1]); }
 
     // AddFont(textFont A1): the font, which its program loaded and keeps
     // in memory, joins the fonts OpenFont finds, extended as ExtendFont
@@ -1031,7 +1037,9 @@ struct GraphicsNatives {
         }
     }
 
-    static void init_rastport(void* ctx, Machine& m) { of(ctx).init_rastport(m.cpu.a[1]); }
+    static void init_rastport(void* ctx, Machine& m) {
+        of(ctx).init_rastport_body(m.cpu.a[1]);
+    }
 
     static void set_rast(void* ctx, Machine& m) {
         Graphics& g = of(ctx);
@@ -1053,12 +1061,13 @@ struct GraphicsNatives {
     }
 
     static void move(void* ctx, Machine& m) {
-        of(ctx).move(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]), static_cast<i16>(m.cpu.d[1]));
+        of(ctx).move_body(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]),
+                          static_cast<i16>(m.cpu.d[1]));
     }
 
     static void draw(void* ctx, Machine& m) {
-        of(ctx).draw_line(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]),
-                          static_cast<i16>(m.cpu.d[1]));
+        of(ctx).draw_line_body(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]),
+                               static_cast<i16>(m.cpu.d[1]));
     }
 
     // PolyDraw(rp A1, count D0, array A0): lines from the pen position
@@ -1574,36 +1583,42 @@ struct GraphicsNatives {
     static void attempt_lock_layer_rom(void*, Machine& m) { native::set_result(m, 1); }
 
     // SyncSBitMap(layer A0), CopySBitMap(layer A0).
-    static void sync_sbitmap(void* ctx, Machine& m) { of(ctx).sync_super_bitmap(m.cpu.a[0]); }
-    static void copy_sbitmap(void* ctx, Machine& m) { of(ctx).copy_super_bitmap(m.cpu.a[0]); }
+    static void sync_sbitmap(void* ctx, Machine& m) {
+        of(ctx).sync_super_bitmap_body(m.cpu.a[0]);
+    }
+    static void copy_sbitmap(void* ctx, Machine& m) {
+        of(ctx).copy_super_bitmap_body(m.cpu.a[0]);
+    }
 
     // BltBitMapRastPort(src A0, x D0, y D1, rp A1, x D2, y D3, width D4,
     // height D5, minterm D6).
     static void blt_bitmap_rastport(void* ctx, Machine& m) {
         const auto word = [&](u32 r) { return static_cast<i32>(static_cast<i16>(r & 0xFFFF)); };
-        of(ctx).blt_bitmap_rastport(m.cpu.a[0], word(m.cpu.d[0]), word(m.cpu.d[1]), m.cpu.a[1],
-                                    word(m.cpu.d[2]), word(m.cpu.d[3]), word(m.cpu.d[4]),
-                                    word(m.cpu.d[5]), m.cpu.d[6] & 0xFF);
+        of(ctx).blt_bitmap_rastport_body(m.cpu.a[0], word(m.cpu.d[0]), word(m.cpu.d[1]),
+                                         m.cpu.a[1], word(m.cpu.d[2]), word(m.cpu.d[3]),
+                                         word(m.cpu.d[4]), word(m.cpu.d[5]), m.cpu.d[6] & 0xFF);
     }
 
     // BltMaskBitMapRastPort(src A0, x D0, y D1, rp A1, x D2, y D3, width
     // D4, height D5, minterm D6, mask A2).
     static void blt_mask_bitmap_rastport(void* ctx, Machine& m) {
         const auto word = [&](u32 r) { return static_cast<i32>(static_cast<i16>(r & 0xFFFF)); };
-        of(ctx).blt_mask_bitmap_rastport(m.cpu.a[0], word(m.cpu.d[0]), word(m.cpu.d[1]),
-                                         m.cpu.a[1], word(m.cpu.d[2]), word(m.cpu.d[3]),
-                                         word(m.cpu.d[4]), word(m.cpu.d[5]), m.cpu.d[6] & 0xFF,
-                                         m.cpu.a[2]);
+        of(ctx).blt_mask_bitmap_rastport_body(m.cpu.a[0], word(m.cpu.d[0]), word(m.cpu.d[1]),
+                                              m.cpu.a[1], word(m.cpu.d[2]), word(m.cpu.d[3]),
+                                              word(m.cpu.d[4]), word(m.cpu.d[5]),
+                                              m.cpu.d[6] & 0xFF, m.cpu.a[2]);
     }
 
     // BltBitMap(src A0, x D0, y D1, dst A1, x D2, y D3, width D4, height
     // D5, minterm D6, mask D7, tempA A2): WORD positions and sizes.
     static void blt_bitmap(void* ctx, Machine& m) {
         const auto word = [&](u32 r) { return static_cast<i32>(static_cast<i16>(r & 0xFFFF)); };
-        native::set_result(m, of(ctx).blt_bitmap(m.cpu.a[0], word(m.cpu.d[0]), word(m.cpu.d[1]),
-                                                 m.cpu.a[1], word(m.cpu.d[2]), word(m.cpu.d[3]),
-                                                 word(m.cpu.d[4]), word(m.cpu.d[5]),
-                                                 m.cpu.d[6] & 0xFF, m.cpu.d[7] & 0xFF));
+        native::set_result(m,
+                           of(ctx).blt_bitmap_body(m.cpu.a[0], word(m.cpu.d[0]),
+                                                   word(m.cpu.d[1]), m.cpu.a[1],
+                                                   word(m.cpu.d[2]), word(m.cpu.d[3]),
+                                                   word(m.cpu.d[4]), word(m.cpu.d[5]),
+                                                   m.cpu.d[6] & 0xFF, m.cpu.d[7] & 0xFF));
     }
 
     // BltClear: clears the memory block, D0 bytes long, or, with bit 1 of
@@ -1631,8 +1646,9 @@ struct GraphicsNatives {
     }
 
     static void rect_fill(void* ctx, Machine& m) {
-        of(ctx).rect_fill(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]), static_cast<i16>(m.cpu.d[1]),
-                          static_cast<i16>(m.cpu.d[2]), static_cast<i16>(m.cpu.d[3]));
+        of(ctx).rect_fill_body(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]),
+                               static_cast<i16>(m.cpu.d[1]), static_cast<i16>(m.cpu.d[2]),
+                               static_cast<i16>(m.cpu.d[3]));
     }
 
     // EraseRect(rp A1, xmin D0, ymin D1, xmax D2, ymax D3): clears the
@@ -1856,31 +1872,16 @@ struct GraphicsNatives {
         native::set_result(m, b.ok() ? 0 : 0xFFFFFFFF);
     }
 
-    static void set_apen(void*, Machine& m) {
-        const u32 rp = m.cpu.a[1];
-        if (rp == 0) {
-            return;
-        }
-        Bus b(m);
-        b.w8(rp + ndk::rp_FgPen, m.cpu.d[0]);
+    static void set_apen(void* ctx, Machine& m) {
+        of(ctx).set_a_pen_body(m.cpu.a[1], m.cpu.d[0]);
     }
 
-    static void set_bpen(void*, Machine& m) {
-        const u32 rp = m.cpu.a[1];
-        if (rp == 0) {
-            return;
-        }
-        Bus b(m);
-        b.w8(rp + ndk::rp_BgPen, m.cpu.d[0]);
+    static void set_bpen(void* ctx, Machine& m) {
+        of(ctx).set_b_pen_body(m.cpu.a[1], m.cpu.d[0]);
     }
 
-    static void set_drmd(void*, Machine& m) {
-        const u32 rp = m.cpu.a[1];
-        if (rp == 0) {
-            return;
-        }
-        Bus b(m);
-        b.w8(rp + ndk::rp_DrawMode, m.cpu.d[0]);
+    static void set_drmd(void* ctx, Machine& m) {
+        of(ctx).set_dr_md_body(m.cpu.a[1], m.cpu.d[0]);
     }
 
     static void init_bitmap(void*, Machine& m) {
@@ -1898,9 +1899,10 @@ struct GraphicsNatives {
     }
 
     static void scroll_raster(void* ctx, Machine& m) {
-        of(ctx).scroll(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]), static_cast<i16>(m.cpu.d[1]),
-                       static_cast<i16>(m.cpu.d[2]), static_cast<i16>(m.cpu.d[3]),
-                       static_cast<i16>(m.cpu.d[4]), static_cast<i16>(m.cpu.d[5]));
+        of(ctx).scroll_body(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]),
+                            static_cast<i16>(m.cpu.d[1]), static_cast<i16>(m.cpu.d[2]),
+                            static_cast<i16>(m.cpu.d[3]), static_cast<i16>(m.cpu.d[4]),
+                            static_cast<i16>(m.cpu.d[5]));
     }
 
     // The RPTAG_ attributes of a RastPort: its font, pens, mode, write mask
@@ -2132,7 +2134,7 @@ struct GraphicsNatives {
             deep = false;
         }
         if (deep) {
-            const u32 bitmap = g.alloc_deep_bitmap(width, height, fmt);
+            const u32 bitmap = g.alloc_deep_bitmap_body(width, height, fmt);
             // A friend's bitmap draws in the friend's colours, as a double
             // buffer of a screen must.
             const DeepBitmap* friend_bm = g.deep(m.cpu.a[0]);
@@ -2188,7 +2190,7 @@ struct GraphicsNatives {
             return;
         }
         if (g.deep(bitmap) != nullptr) {
-            g.free_deep_bitmap(bitmap);
+            g.free_deep_bitmap_body(bitmap);
             return;
         }
         Bus b(m);
@@ -3039,6 +3041,64 @@ struct GraphicsNatives {
     }
 };
 
+// graphics' gated functions.
+constexpr FunctionDef kAllocBitMap{graphics_lvo::AllocBitMap, "AllocBitMap",
+                                   GraphicsNatives::alloc_bitmap, 5,
+                                   {Reg::D0, Reg::D1, Reg::D2, Reg::D3, Reg::A0}, false, 0,
+                                   false};
+constexpr FunctionDef kFreeBitMap{graphics_lvo::FreeBitMap, "FreeBitMap",
+                                  GraphicsNatives::free_bitmap, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kOpenFont{graphics_lvo::OpenFont, "OpenFont", GraphicsNatives::open_font, 1,
+                                {Reg::A0}, false, 0, true};
+constexpr FunctionDef kCloseFont{graphics_lvo::CloseFont, "CloseFont",
+                                 GraphicsNatives::close_font, 1, {Reg::A1}, false, 0, true};
+constexpr FunctionDef kInitRastPort{graphics_lvo::InitRastPort, "InitRastPort",
+                                    GraphicsNatives::init_rastport, 1, {Reg::A1}, false, 0, true};
+constexpr FunctionDef kSetAPen{graphics_lvo::SetAPen, "SetAPen", GraphicsNatives::set_apen, 2,
+                               {Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kSetBPen{graphics_lvo::SetBPen, "SetBPen", GraphicsNatives::set_bpen, 2,
+                               {Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kSetDrMd{graphics_lvo::SetDrMd, "SetDrMd", GraphicsNatives::set_drmd, 2,
+                               {Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kMove{graphics_lvo::Move, "Move", GraphicsNatives::move, 3,
+                            {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
+constexpr FunctionDef kRectFill{graphics_lvo::RectFill, "RectFill", GraphicsNatives::rect_fill, 5,
+                                {Reg::A1, Reg::D0, Reg::D1, Reg::D2, Reg::D3}, false, 0, true};
+constexpr FunctionDef kDraw{graphics_lvo::Draw, "Draw", GraphicsNatives::draw, 3,
+                            {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
+constexpr FunctionDef kScrollRaster{graphics_lvo::ScrollRaster, "ScrollRaster",
+                                    GraphicsNatives::scroll_raster, 7,
+                                    {Reg::A1, Reg::D0, Reg::D1, Reg::D2, Reg::D3, Reg::D4,
+                                     Reg::D5},
+                                    false, 0, true};
+constexpr FunctionDef kSetFont{graphics_lvo::SetFont, "SetFont", GraphicsNatives::set_font, 2,
+                               {Reg::A1, Reg::A0}, false, 0, true};
+constexpr FunctionDef kBltBitMap{graphics_lvo::BltBitMap, "BltBitMap",
+                                 GraphicsNatives::blt_bitmap, 11,
+                                 {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2, Reg::D3,
+                                  Reg::D4, Reg::D5, Reg::D6, Reg::D7, Reg::A2},
+                                 false, 0, true};
+constexpr FunctionDef kBltBitMapRastPort{graphics_lvo::BltBitMapRastPort,
+                                         "BltBitMapRastPort",
+                                         GraphicsNatives::blt_bitmap_rastport, 9,
+                                         {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2, Reg::D3,
+                                          Reg::D4, Reg::D5, Reg::D6},
+                                         false, 0, true};
+constexpr FunctionDef kBltMaskBitMapRastPort{
+    graphics_lvo::BltMaskBitMapRastPort, "BltMaskBitMapRastPort",
+    GraphicsNatives::blt_mask_bitmap_rastport, 10,
+    {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2, Reg::D3, Reg::D4, Reg::D5, Reg::D6, Reg::A2},
+    false, 0, true};
+constexpr FunctionDef kCopySBitMap{graphics_lvo::CopySBitMap, "CopySBitMap",
+                                   GraphicsNatives::copy_sbitmap, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kSyncSBitMap{graphics_lvo::SyncSBitMap, "SyncSBitMap",
+                                   GraphicsNatives::sync_sbitmap, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kText{graphics_lvo::Text, "Text", GraphicsNatives::text, 3,
+                            {Reg::A1, Reg::A0, Reg::D0}, false, 0, true};
+
+// The slot of the vector at lvo, as make_native_library fills them.
+constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
+
 namespace {
 
 struct GraphicsFunction {
@@ -3230,6 +3290,21 @@ bool Graphics::attach_deep(u32 bitmap, u32 pixels, u32 pixel_bytes, u32 bytes_pe
 }
 
 u32 Graphics::alloc_deep_bitmap(u32 width, u32 height, PixFmt fmt) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::AllocBitMap)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const u32 bits = kPixFmtBits[static_cast<u32>(fmt)];
+        const u32 flags = kBmfSpecialFmt | (kPixFmtSpecial[static_cast<u32>(fmt)] << 24);
+        const CallResult c = exec_->call_patched(
+            s, kAllocBitMap, base_, args_of<kAllocBitMap>(width, height, bits, flags, 0));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_deep_bitmap_body(width, height, fmt);
+}
+
+// body of: AllocBitMap alloc_deep_bitmap alloc_bitmap
+u32 Graphics::alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt) {
     u32 row_bytes = 0;
     u32 pixel_bytes = 0;
     if (exec_ == nullptr || machine_ == nullptr || !deep_size(width, height, fmt, row_bytes,
@@ -3269,6 +3344,17 @@ void Graphics::report_bitmap(u32 bitmap, const Rect& rect) {
 }
 
 void Graphics::free_deep_bitmap(u32 bitmap) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::FreeBitMap)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kFreeBitMap, base_, args_of<kFreeBitMap>(bitmap)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_deep_bitmap_body(bitmap);
+}
+
+// body of: FreeBitMap free_deep_bitmap free_bitmap
+void Graphics::free_deep_bitmap_body(u32 bitmap) {
     const DeepBitmap* deep = deep_bitmaps_.find(bitmap);
     if (deep == nullptr || exec_ == nullptr) {
         return;
@@ -3295,12 +3381,15 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
+    for (FunctionSlot& s : slots_) {
+        s = FunctionSlot{};
+    }
     for (const GraphicsFunction& f : kGraphicsFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
 
     const u32 base = exec.make_native_library(kGraphicsName, kHombreLibVersion, vectors_, kVectors,
-                                              this, kGfxBaseSize);
+                                              this, kGfxBaseSize, slots_);
     const u32 attr = exec.alloc_mem(ndk::TextAttr_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (base == 0 || attr == 0) {
         return false;
@@ -3484,6 +3573,17 @@ bool Graphics::vp_mode_id(u32 vp, u32& id) const {
 }
 
 void Graphics::init_rastport(u32 rp) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::InitRastPort)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kInitRastPort, base_, args_of<kInitRastPort>(rp)).state !=
+            CallState::Refused) {
+        return;
+    }
+    init_rastport_body(rp);
+}
+
+// body of: InitRastPort init_rastport
+void Graphics::init_rastport_body(u32 rp) {
     if (rp == 0) {
         return;
     }
@@ -3504,16 +3604,80 @@ void Graphics::init_rastport(u32 rp) {
 }
 
 void Graphics::set_pens(u32 rp, u32 fg, u32 bg, u32 mode) {
+    set_a_pen(rp, fg);
+    set_b_pen(rp, bg);
+    set_dr_md(rp, mode);
+}
+
+void Graphics::set_a_pen(u32 rp, u32 pen) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::SetAPen)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kSetAPen, base_, args_of<kSetAPen>(rp, pen)).state !=
+            CallState::Refused) {
+        return;
+    }
+    set_a_pen_body(rp, pen);
+}
+
+// body of: SetAPen set_a_pen set_apen
+void Graphics::set_a_pen_body(u32 rp, u32 pen) {
     if (rp == 0) {
         return;
     }
     Bus b(*machine_);
-    b.w8(rp + ndk::rp_FgPen, fg);
-    b.w8(rp + ndk::rp_BgPen, bg);
+    b.w8(rp + ndk::rp_FgPen, pen);
+}
+
+void Graphics::set_b_pen(u32 rp, u32 pen) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::SetBPen)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kSetBPen, base_, args_of<kSetBPen>(rp, pen)).state !=
+            CallState::Refused) {
+        return;
+    }
+    set_b_pen_body(rp, pen);
+}
+
+// body of: SetBPen set_b_pen set_bpen
+void Graphics::set_b_pen_body(u32 rp, u32 pen) {
+    if (rp == 0) {
+        return;
+    }
+    Bus b(*machine_);
+    b.w8(rp + ndk::rp_BgPen, pen);
+}
+
+void Graphics::set_dr_md(u32 rp, u32 mode) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::SetDrMd)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kSetDrMd, base_, args_of<kSetDrMd>(rp, mode)).state !=
+            CallState::Refused) {
+        return;
+    }
+    set_dr_md_body(rp, mode);
+}
+
+// body of: SetDrMd set_dr_md set_drmd
+void Graphics::set_dr_md_body(u32 rp, u32 mode) {
+    if (rp == 0) {
+        return;
+    }
+    Bus b(*machine_);
     b.w8(rp + ndk::rp_DrawMode, mode);
 }
 
 void Graphics::move(u32 rp, i32 x, i32 y) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::Move)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kMove, base_, args_of<kMove>(rp, x, y)).state !=
+            CallState::Refused) {
+        return;
+    }
+    move_body(rp, x, y);
+}
+
+// body of: Move move
+void Graphics::move_body(u32 rp, i32 x, i32 y) {
     if (rp == 0) {
         return;
     }
@@ -3524,6 +3688,22 @@ void Graphics::move(u32 rp, i32 x, i32 y) {
 
 u32 Graphics::blt_bitmap(u32 src_addr, i32 sx, i32 sy, u32 dst_addr, i32 dx, i32 dy,
                          i32 width, i32 height, u32 minterm, u32 mask) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::BltBitMap)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kBltBitMap, base_,
+            args_of<kBltBitMap>(src_addr, sx, sy, dst_addr, dx, dy, width, height, minterm,
+                                mask, 0));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return blt_bitmap_body(src_addr, sx, sy, dst_addr, dx, dy, width, height, minterm, mask);
+}
+
+// body of: BltBitMap blt_bitmap
+u32 Graphics::blt_bitmap_body(u32 src_addr, i32 sx, i32 sy, u32 dst_addr, i32 dx, i32 dy,
+                              i32 width, i32 height, u32 minterm, u32 mask) {
     Bus b(*machine_);
     raster::Bitmap dst{};
     if (dst_addr == 0 || !raster::load_bitmap(b, dst_addr, dst, raster::kMaxBlitBytesPerRow,
@@ -3540,6 +3720,20 @@ u32 Graphics::blt_bitmap(u32 src_addr, i32 sx, i32 sy, u32 dst_addr, i32 dx, i32
 // layer and clip, at the RastPort's coordinates.
 void Graphics::blt_bitmap_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy,
                                    i32 width, i32 height, u32 minterm) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::BltBitMapRastPort)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kBltBitMapRastPort, base_,
+                            args_of<kBltBitMapRastPort>(src_addr, sx, sy, rp, dx, dy, width,
+                                                        height, minterm))
+                .state != CallState::Refused) {
+        return;
+    }
+    blt_bitmap_rastport_body(src_addr, sx, sy, rp, dx, dy, width, height, minterm);
+}
+
+// body of: BltBitMapRastPort blt_bitmap_rastport
+void Graphics::blt_bitmap_rastport_body(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy,
+                                        i32 width, i32 height, u32 minterm) {
     if (rp == 0) {
         return;
     }
@@ -3557,6 +3751,21 @@ void Graphics::blt_bitmap_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx,
 // of a plane, or the row of a bitmap as wide as a deep source.
 void Graphics::blt_mask_bitmap_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy,
                                         i32 width, i32 height, u32 minterm, u32 mask) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::BltMaskBitMapRastPort)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kBltMaskBitMapRastPort, base_,
+                            args_of<kBltMaskBitMapRastPort>(src_addr, sx, sy, rp, dx, dy, width,
+                                                            height, minterm, mask))
+                .state != CallState::Refused) {
+        return;
+    }
+    blt_mask_bitmap_rastport_body(src_addr, sx, sy, rp, dx, dy, width, height, minterm, mask);
+}
+
+// body of: BltMaskBitMapRastPort blt_mask_bitmap_rastport
+void Graphics::blt_mask_bitmap_rastport_body(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx,
+                                             i32 dy, i32 width, i32 height, u32 minterm,
+                                             u32 mask) {
     if (rp == 0 || mask == 0) {
         return;
     }
@@ -3590,6 +3799,17 @@ void Graphics::blt_alpha_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, 
 // The part of a super bitmap a layer shows starts at the layer's scroll
 // offset and is as large as the layer, past what the clip leaves out.
 void Graphics::copy_super_bitmap(u32 layer) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::CopySBitMap)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kCopySBitMap, base_, args_of<kCopySBitMap>(layer)).state !=
+            CallState::Refused) {
+        return;
+    }
+    copy_super_bitmap_body(layer);
+}
+
+// body of: CopySBitMap copy_super_bitmap copy_sbitmap
+void Graphics::copy_super_bitmap_body(u32 layer) {
     if (machine_ == nullptr || layer == 0) {
         return;
     }
@@ -3609,6 +3829,17 @@ void Graphics::copy_super_bitmap(u32 layer) {
 }
 
 void Graphics::sync_super_bitmap(u32 layer) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::SyncSBitMap)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kSyncSBitMap, base_, args_of<kSyncSBitMap>(layer)).state !=
+            CallState::Refused) {
+        return;
+    }
+    sync_super_bitmap_body(layer);
+}
+
+// body of: SyncSBitMap sync_super_bitmap sync_sbitmap
+void Graphics::sync_super_bitmap_body(u32 layer) {
     if (machine_ == nullptr || layer == 0) {
         return;
     }
@@ -3922,6 +4153,17 @@ text_blend::Cache* Graphics::blend_for(u32 bitmap_addr, u32 depth) {
 }
 
 void Graphics::rect_fill(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::RectFill)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kRectFill, base_, args_of<kRectFill>(rp, x0, y0, x1, y1)).state !=
+            CallState::Refused) {
+        return;
+    }
+    rect_fill_body(rp, x0, y0, x1, y1);
+}
+
+// body of: RectFill rect_fill
+void Graphics::rect_fill_body(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1) {
     if (rp == 0) {
         return;
     }
@@ -3958,6 +4200,17 @@ void Graphics::rect_fill(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1) {
 }
 
 void Graphics::draw_line(u32 rp, i32 x1, i32 y1) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::Draw)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kDraw, base_, args_of<kDraw>(rp, x1, y1)).state !=
+            CallState::Refused) {
+        return;
+    }
+    draw_line_body(rp, x1, y1);
+}
+
+// body of: Draw draw_line draw
+void Graphics::draw_line_body(u32 rp, i32 x1, i32 y1) {
     if (rp == 0) {
         return;
     }
@@ -4004,6 +4257,19 @@ void Graphics::set_default_font(u32 font) {
 }
 
 u32 Graphics::open_font(u32 text_attr) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::OpenFont)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kOpenFont, base_,
+                                                 args_of<kOpenFont>(text_attr));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return open_font_body(text_attr);
+}
+
+// body of: OpenFont open_font
+u32 Graphics::open_font_body(u32 text_attr) {
     if (machine_ == nullptr || base_ == 0) {
         return 0;
     }
@@ -4038,6 +4304,17 @@ u32 Graphics::open_font(u32 text_attr) {
 }
 
 void Graphics::close_font(u32 font) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::CloseFont)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kCloseFont, base_, args_of<kCloseFont>(font)).state !=
+            CallState::Refused) {
+        return;
+    }
+    close_font_body(font);
+}
+
+// body of: CloseFont close_font
+void Graphics::close_font_body(u32 font) {
     if (machine_ == nullptr) {
         return;
     }
@@ -4057,13 +4334,57 @@ void Graphics::release_font(Bus& b, u32 font) {
     }
 }
 
+// Text draws in the RastPort's font, so the wanted one is set around the
+// patch and the old one put back.
+bool Graphics::text_through_patch(u32 rp, u32 font, const u8* chars, u32 count, u32& advance) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::Text)];
+    if (exec_ == nullptr || machine_ == nullptr || rp == 0 || chars == nullptr) {
+        return false;
+    }
+    advance = 0;
+    GuestArgs args(*exec_);
+    const u32 copy = args.bytes(chars, count);
+    if (copy == 0) {
+        native::LogLine().text("graphics: no memory to hand text to a patch").send();
+        return true;
+    }
+    Bus b(*machine_);
+    const u32 old = b.r32(rp + ndk::rp_Font);
+    set_font(rp, font);
+    const i32 before = cp_x(b, rp);
+    const CallResult c = exec_->call_patched(s, kText, base_, args_of<kText>(rp, copy, count));
+    if (c.state == CallState::Ran) {
+        Bus after(*machine_);
+        advance = static_cast<u32>(cp_x(after, rp) - before);
+    }
+    if (old != 0) {
+        set_font(rp, old);
+    }
+    return c.state != CallState::Refused;
+}
+
 u32 Graphics::text(u32 rp, const u8* chars, u32 count) {
+    u32 advance = 0;
+    if (exec_->patched(slots_[slot_of(graphics_lvo::Text)]) &&
+        text_through_patch(rp, topaz_, chars, count, advance)) {
+        return advance;
+    }
     return draw_text(rp, chars, count, false);
+}
+
+// body of: Text text
+u32 Graphics::text_body(u32 rp, const u8* chars, u32 count) {
+    return draw_text(rp, chars, count, true);
 }
 
 u32 Graphics::text_in(u32 rp, u32 font, const u8* chars, u32 count) {
     if (rp == 0 || chars == nullptr) {
         return 0;
+    }
+    u32 advance = 0;
+    if (exec_->patched(slots_[slot_of(graphics_lvo::Text)]) &&
+        text_through_patch(rp, font != 0 ? font : topaz_, chars, count, advance)) {
+        return advance;
     }
     Bus b(*machine_);
     raster::Font loaded = raster::builtin_font();
@@ -4077,6 +4398,11 @@ u32 Graphics::text_in(u32 rp, u32 font, const u8* chars, u32 count) {
 u32 Graphics::plain_text_in(u32 rp, u32 font, const u8* chars, u32 count) {
     if (rp == 0 || chars == nullptr) {
         return 0;
+    }
+    u32 advance = 0;
+    if (exec_->patched(slots_[slot_of(graphics_lvo::Text)]) &&
+        text_through_patch(rp, font != 0 ? font : topaz_, chars, count, advance)) {
+        return advance;
     }
     Bus b(*machine_);
     raster::Font loaded = raster::builtin_font();
@@ -4225,6 +4551,18 @@ Graphics::FontMetrics Graphics::font_metrics(u32 font) {
 }
 
 void Graphics::scroll(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y1) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::ScrollRaster)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kScrollRaster, base_,
+                            args_of<kScrollRaster>(rp, dx, dy, x0, y0, x1, y1))
+                .state != CallState::Refused) {
+        return;
+    }
+    scroll_body(rp, dx, dy, x0, y0, x1, y1);
+}
+
+// body of: ScrollRaster scroll scroll_raster
+void Graphics::scroll_body(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y1) {
     if (rp == 0) {
         return;
     }
@@ -4242,6 +4580,17 @@ void Graphics::scroll(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y1) {
 }
 
 void Graphics::set_font(u32 rp, u32 font) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::SetFont)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kSetFont, base_, args_of<kSetFont>(rp, font)).state !=
+            CallState::Refused) {
+        return;
+    }
+    set_font_body(rp, font);
+}
+
+// body of: SetFont set_font
+void Graphics::set_font_body(u32 rp, u32 font) {
     if (rp == 0 || font == 0) {
         return;
     }

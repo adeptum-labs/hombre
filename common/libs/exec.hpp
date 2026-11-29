@@ -1239,7 +1239,13 @@ public:
     // The string with its NUL, 0 when there is no memory. One per object.
     u32 string(const char* s);
 
+    // The n bytes at p, 0 when there is no memory. One per object, as string().
+    u32 bytes(const void* p, u32 n);
+
 private:
+    u32 allocate(u32 n);
+    void release();
+
     Exec& e_;
     u32 block_ = 0;
     u32 bytes_ = 0;
