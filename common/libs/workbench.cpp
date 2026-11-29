@@ -941,6 +941,98 @@ struct Function {
 
 }  // namespace
 
+struct WorkbenchNatives {
+    static Workbench& of(void* ctx) { return *static_cast<Workbench*>(ctx); }
+
+    static void update_workbench(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).update_workbench_body(m.cpu.a[0]) ? ndk::DOSTRUE
+                                                                       : ndk::DOSFALSE);
+    }
+
+    static void quote_workbench(void*, Machine& m) { native::set_result(m, ndk::DOSTRUE); }
+
+    static void start_workbench(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).start_body(m.cpu.d[0], m.cpu.d[1]));
+    }
+
+    // AddAppWindowA: d0 id, d1 userdata, a0 window, a1 msgport, a2 tags.
+    static void add_app_window(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).add_app_window_body(m.cpu.d[0], m.cpu.d[1], m.cpu.a[0],
+                                                          m.cpu.a[1], m.cpu.a[2]));
+    }
+
+    // Each Remove call gives TRUE for a handle its Add call handed out.
+    static void remove_app_window(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).remove_app_window_body(m.cpu.a[0]) ? 1 : 0);
+    }
+
+    // AddAppIconA: d0 id, d1 userdata, a0 text, a1 msgport, a2 lock, a3
+    // diskobj, a4 tags.
+    static void add_app_icon(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).add_app_icon_body(m.cpu.d[0], m.cpu.d[1], m.cpu.a[0],
+                                                        m.cpu.a[1], m.cpu.a[2], m.cpu.a[3],
+                                                        m.cpu.a[4]));
+    }
+
+    static void remove_app_icon(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).remove_app_icon_body(m.cpu.a[0]) ? 1 : 0);
+    }
+
+    static void add_app_menu_item(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).add_app_menu_item_body(m.cpu.d[0], m.cpu.d[1], m.cpu.a[0],
+                                                             m.cpu.a[1], m.cpu.a[2]));
+    }
+
+    static void remove_app_menu_item(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).remove_app_menu_item_body(m.cpu.a[0]) ? 1 : 0);
+    }
+
+    static void wb_config(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).wb_config_body(m.cpu.d[0], m.cpu.d[1]));
+    }
+
+    static void wb_info(void*, Machine& m) { native::set_result(m, 0); }
+};
+
+// workbench's gated functions.
+constexpr FunctionDef kStartWorkbench{workbench_lvo::StartWorkbench, "StartWorkbench",
+                                      WorkbenchNatives::start_workbench, 2, {Reg::D0, Reg::D1},
+                                      false, 0, false};
+constexpr FunctionDef kUpdateWorkbench{workbench_lvo::UpdateWorkbench, "UpdateWorkbench",
+                                       WorkbenchNatives::update_workbench, 3,
+                                       {Reg::A0, Reg::A1, Reg::D0}, false, 0, false};
+constexpr FunctionDef kAddAppWindowA{workbench_lvo::AddAppWindowA, "AddAppWindowA",
+                                     WorkbenchNatives::add_app_window, 5,
+                                     {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2}, false, 0,
+                                     false};
+constexpr FunctionDef kRemoveAppWindow{workbench_lvo::RemoveAppWindow, "RemoveAppWindow",
+                                       WorkbenchNatives::remove_app_window, 1, {Reg::A0}, false,
+                                       0, true};
+constexpr FunctionDef kAddAppIconA{workbench_lvo::AddAppIconA, "AddAppIconA",
+                                   WorkbenchNatives::add_app_icon, 7,
+                                   {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2, Reg::A3, Reg::A4},
+                                   false, 0, false};
+constexpr FunctionDef kRemoveAppIcon{workbench_lvo::RemoveAppIcon, "RemoveAppIcon",
+                                     WorkbenchNatives::remove_app_icon, 1, {Reg::A0}, false, 0,
+                                     true};
+constexpr FunctionDef kAddAppMenuItemA{workbench_lvo::AddAppMenuItemA, "AddAppMenuItemA",
+                                       WorkbenchNatives::add_app_menu_item, 5,
+                                       {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2}, false, 0,
+                                       false};
+constexpr FunctionDef kRemoveAppMenuItem{workbench_lvo::RemoveAppMenuItem, "RemoveAppMenuItem",
+                                         WorkbenchNatives::remove_app_menu_item, 1, {Reg::A0},
+                                         false, 0, true};
+constexpr FunctionDef kWBConfig{workbench_lvo::WBConfig, "WBConfig",
+                                WorkbenchNatives::wb_config, 2, {Reg::D0, Reg::D1}, false, 0,
+                                false};
+
+namespace {
+
+// The slot of the vector at lvo, as make_native_library fills them.
+constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
+
+}  // namespace
+
 // --- the click state of a window -----------------------------------------
 
 bool Workbench::Clicks::is_selected(u32 icon) const {
@@ -1480,9 +1572,14 @@ void Workbench::set_backdrop(bool on) {
     cancel_drag();
     // The icons stay, so the selection does.
     const Clicks selection = old_root->clicks;
-    intuition_->clear_menu_strip(old_root->window);
-    intuition_->close_window(old_root->window);
-    release_window(*old_root);
+    const u32 old_window = old_root->window;
+    intuition_->clear_menu_strip(old_window);
+    intuition_->close_window(old_window);
+    // A patch run by the close may have given the record up.
+    old_root = find_window(kRootWindow);
+    if (old_root != nullptr && old_root->window == old_window) {
+        release_window(*old_root);
+    }
     backdrop_ = on;
     open_root();
     DrawerWindow* root = find_window(kRootWindow);
@@ -1506,7 +1603,8 @@ void Workbench::set_backdrop(bool on) {
         b.w16(item + mi_Flags, backdrop_ ? flags | CHECKED : flags & ~CHECKED);
     }
     // A root window that took the activation shows only icons.
-    if (intuition_->active_window() == root->window) {
+    root = find_window(kRootWindow);
+    if (root != nullptr && intuition_->active_window() == root->window) {
         set_show_marks(false);
     }
     LogLine().text("workbench: backdrop ").text(backdrop_ ? "on" : "off").send();
@@ -1557,16 +1655,29 @@ Workbench::IconEntry* Workbench::take_icon(u32 owner) {
 }
 
 void Workbench::free_icons(u32 owner) {
-    icons_.remove_if([&](const IconEntry& icon) {
-        if (icon.owner != owner) {
-            return false;
+    // A patch on FreeDiskObject may remove icons itself, so the ids are
+    // walked and each icon looked up again.
+    std::vector<u32> doomed;
+    for (const IconEntry& icon : icons_) {
+        if (icon.owner == owner) {
+            doomed.push_back(icon.id);
         }
-        if (icon.owned && icon.object != 0) {
-            icon_->free_object(icon.object);
+    }
+    for (const u32 id : doomed) {
+        IconEntry* icon = find_icon(id);
+        if (icon == nullptr) {
+            continue;
         }
-        std::erase_if(left_out_, [&](const LeftOut& out) { return out.icon == icon.id; });
-        return true;
-    });
+        const bool owned = icon->owned && icon->object != 0;
+        const u32 object = icon->object;
+        if (owned) {
+            icon_->free_object(object);
+        }
+        std::erase_if(left_out_, [&](const LeftOut& out) { return out.icon == id; });
+        if (icon->id == id) {
+            icons_.remove(icon);
+        }
+    }
 }
 
 void Workbench::add_volume(const char* label, const char* icon_path, u8 drive) {
@@ -1579,20 +1690,39 @@ void Workbench::add_volume(const char* label, const char* icon_path, u8 drive) {
         LogLine().text("workbench: icon table full").send();
         return;
     }
+    // A patch run by a read may remove the icon or close the root window:
+    // the records are looked up again before they are used.
+    const u32 icon_id = icon->id;
     icon->type = kDisk;
-    if (icon_path != nullptr) {
-        icon->object = icon_->load_object(icon_path);
-        icon->owned = icon->object != 0;
+    u32 object = icon_path != nullptr ? icon_->load_object(icon_path) : 0;
+    icon = find_icon(icon_id);
+    if (icon == nullptr) {
+        if (object != 0) {
+            icon_->free_object(object);
+        }
+        return;
     }
-    if (icon->object == 0) {
-        icon->object = drive == kNoDrive ? icon_->ram_disk_object() : icon_->default_object(kDisk);
-        icon->owned = icon->object != 0;
+    if (object == 0) {
+        object = drive == kNoDrive ? icon_->ram_disk_object() : icon_->default_object(kDisk);
+        icon = find_icon(icon_id);
+        if (icon == nullptr) {
+            if (object != 0) {
+                icon_->free_object(object);
+            }
+            return;
+        }
     }
+    icon->object = object;
+    icon->owned = object != 0;
     copy_text(icon->name, sizeof icon->name, label);
     copy_text(icon->file, sizeof icon->file, "Disk");
     icon->drive = drive;
     measure(*icon);
     read_position(*icon);
+    root = find_window(kRootWindow);
+    if (root == nullptr) {
+        return;
+    }
     if (!icon->placed) {
         place_root_icon(*root, *icon);
     }
@@ -1737,6 +1867,11 @@ void Workbench::add_dir_icon(const DrawerWindow& drawer, const char* entry, bool
     if (object == 0) {
         return;
     }
+    // A patch that ran the read may have closed the window.
+    if (find_window(drawer.id) != &drawer) {
+        icon_->free_object(object);
+        return;
+    }
     IconEntry* icon = take_icon(drawer.id);
     if (icon == nullptr) {
         icon_->free_object(object);
@@ -1780,6 +1915,11 @@ void Workbench::add_plain_icon(const DrawerWindow& drawer, const char* name, boo
     if (object == 0) {
         return;
     }
+    // A patch that ran the read may have closed the window.
+    if (find_window(drawer.id) != &drawer) {
+        icon_->free_object(object);
+        return;
+    }
     IconEntry* icon = take_icon(drawer.id);
     if (icon == nullptr) {
         icon_->free_object(object);
@@ -1803,10 +1943,13 @@ void Workbench::fill_drawer(DrawerWindow& drawer) {
     struct Collect {
         Workbench* self;
         const DrawerWindow* drawer;
-    } collect{this, &drawer};
+        u32 id;
+    } collect{this, &drawer, drawer.id};
     auto visit = [](void* at, const char* name, bool is_dir) {
         const Collect& c = *static_cast<const Collect*>(at);
-        c.self->add_dir_icon(*c.drawer, name, is_dir);
+        if (c.self->find_window(c.id) == c.drawer) {
+            c.self->add_dir_icon(*c.drawer, name, is_dir);
+        }
     };
     u32 error = 0;
     dos_->list_dir(drawer.path, visit, &collect, error);
@@ -1917,8 +2060,18 @@ void Workbench::open_drawer(u32 window_id, const IconEntry& icon) {
     // The window's box comes from the icon as it is saved now, so a
     // Snapshot since the icon was read counts.
     char info[Dos::kMaxPath];
+    const u32 icon_id = icon.id;
     const u32 fresh = icon_path(*window, icon, info) ? icon_->load_object(info) : 0;
-    open_drawer_window(path, icon.name, fresh != 0 ? fresh : icon.object, nullptr,
+    // A patch run by the read may remove the icon or close the window.
+    const IconEntry* live = find_icon(icon_id);
+    window = find_window(window_id);
+    if (live == nullptr || window == nullptr) {
+        if (fresh != 0) {
+            icon_->free_object(fresh);
+        }
+        return;
+    }
+    open_drawer_window(path, live->name, fresh != 0 ? fresh : live->object, nullptr,
                        window->show_all);
     if (fresh != 0) {
         icon_->free_object(fresh);
@@ -2115,7 +2268,11 @@ void Workbench::close_drawer(u32 window_id) {
         return;
     }
     intuition_->close_window(drawer->window);
-    release_window(*drawer);
+    // A patch run by the close may have given the record up.
+    drawer = find_window(window_id);
+    if (drawer != nullptr) {
+        release_window(*drawer);
+    }
     draw_window(kRootWindow);
 }
 
@@ -2150,6 +2307,10 @@ void Workbench::draw_icon(const DrawerWindow& drawer, const IconEntry& icon, boo
     if (icon.object == 0) {
         return;
     }
+    // A patch run by the drawing may close the window or give the icon
+    // back: the record is looked up again before what it holds is used.
+    const u32 icon_id = icon.id;
+    const u32 window_id = drawer.id;
     Bus b(*machine_);
     const IconArt art = art_of(b, icon.object);
     const i32 origin_x = drawer.inner_left - drawer.scroll_x;
@@ -2171,6 +2332,9 @@ void Workbench::draw_icon(const DrawerWindow& drawer, const IconEntry& icon, boo
         graphics_->set_pens(drawer.rp, dark, 0, ndk::JAM1);
         graphics_->rect_fill(drawer.rp, x0 + 1, y1, x1, y1);
         graphics_->rect_fill(drawer.rp, x1, y0 + 1, x1, y1);
+        if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+            return;
+        }
         if (selected && art.select != 0) {
             intuition_->draw_image(drawer.rp, art.select, left, top);
         } else if (selected) {
@@ -2181,10 +2345,19 @@ void Workbench::draw_icon(const DrawerWindow& drawer, const IconEntry& icon, boo
             intuition_->draw_image(drawer.rp, art.render, left, top);
         }
     }
+    if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+        return;
+    }
     const LabelPlace label = label_place(art, icon, label_metrics(), label_span(icon));
     // A label past the inner edges is cut off there, as the image is.
     set_label_pens(drawer.rp);
+    if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+        return;
+    }
     graphics_->move(drawer.rp, origin_x + label.x, origin_y + label.y);
+    if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+        return;
+    }
     graphics_->text_in(drawer.rp, icon_font(), reinterpret_cast<const u8*>(icon.name),
                        text_length(icon.name));
 }
@@ -2197,11 +2370,21 @@ void Workbench::draw_window(u32 window_id) {
         return;
     }
     update_scroll(*w);
+    // A patch on a slider's move may close the window.
+    w = find_window(window_id);
+    if (w == nullptr) {
+        return;
+    }
     paint_window(*w);
 }
 
 void Workbench::paint_window(DrawerWindow& drawer) {
+    const u32 window_id = drawer.id;
     paint_area(drawer, inner_area(drawer));
+    // A patch run by the paint may close the window.
+    if (find_window(window_id) != &drawer) {
+        return;
+    }
     drawer.painted_width = drawer.inner_width;
     drawer.painted_height = drawer.inner_height;
 }
@@ -2209,18 +2392,26 @@ void Workbench::paint_window(DrawerWindow& drawer) {
 // The scroll stood still through a resize, so all but the strips the window
 // grew keeps what it showed. A pure shrink paints nothing.
 void Workbench::paint_new_size(DrawerWindow& drawer) {
+    const u32 window_id = drawer.id;
     const i32 held_width = drawer.painted_width;
     const i32 held_height = drawer.painted_height;
     const Rect inner = inner_area(drawer);
     paint_area(drawer, Rect{drawer.inner_left + held_width, inner.y0, inner.x1, inner.y1});
+    if (find_window(window_id) != &drawer) {
+        return;
+    }
     paint_area(drawer, Rect{inner.x0, drawer.inner_top + held_height,
                             drawer.inner_left + std::min(held_width, drawer.inner_width) - 1,
                             inner.y1});
+    if (find_window(window_id) != &drawer) {
+        return;
+    }
     drawer.painted_width = drawer.inner_width;
     drawer.painted_height = drawer.inner_height;
 }
 
 void Workbench::paint_area(const DrawerWindow& drawer, const Rect& area) {
+    const u32 window_id = drawer.id;
     const Rect inner = inner_area(drawer);
     const Rect part{std::max(area.x0, inner.x0), std::max(area.y0, inner.y0),
                     std::min(area.x1, inner.x1), std::min(area.y1, inner.y1)};
@@ -2232,9 +2423,14 @@ void Workbench::paint_area(const DrawerWindow& drawer, const Rect& area) {
         const InnerClip clip(*machine_, drawer.rp, drawer.clip);
         graphics_->set_pens(drawer.rp, 0, 0, ndk::JAM1);
         graphics_->rect_fill(drawer.rp, part.x0, part.y0, part.x1, part.y1);
-        fill_pattern(drawer, drawer.id == kRootWindow ? 0 : 1, part);
+        fill_pattern(drawer, window_id == kRootWindow ? 0 : 1, part);
+        // A patch run by the drawing may close the window and give its
+        // icons back.
         for (const IconEntry& icon : icons_) {
-            if (icon.owner != drawer.id) {
+            if (find_window(window_id) != &drawer) {
+                break;
+            }
+            if (icon.owner != window_id) {
                 continue;
             }
             const Rect box = icon_area(drawer, icon);
@@ -2270,11 +2466,13 @@ Rect Workbench::icon_area(const DrawerWindow& drawer, const IconEntry& icon) con
 }
 
 void Workbench::repaint_selection(u32 window_id, const std::vector<u32>& before) {
-    const DrawerWindow* drawer = find_window(window_id);
-    if (drawer == nullptr) {
-        return;
-    }
     for (const IconEntry& icon : icons_) {
+        // A patch run by a repaint may close the window and give its icons
+        // back.
+        const DrawerWindow* drawer = find_window(window_id);
+        if (drawer == nullptr) {
+            return;
+        }
         if (icon.owner != window_id) {
             continue;
         }
@@ -2693,20 +2891,26 @@ void Workbench::fill_gauge_image(DrawerWindow& w) {
 // The fuel gauges whose volume's share of used blocks changed since they
 // were drawn.
 void Workbench::refresh_gauges() {
-    for (DrawerWindow& w : windows_) {
-        if (w.gauge == 0) {
+    // A patch run by a gauge may close a window: the ids are walked.
+    std::vector<u32> ids;
+    for (const DrawerWindow& w : windows_) {
+        ids.push_back(w.id);
+    }
+    for (const u32 id : ids) {
+        DrawerWindow* w = find_window(id);
+        if (w == nullptr || w->gauge == 0) {
             continue;
         }
         u32 total = 0;
         u32 used = 0;
-        if (!dos_->volume_usage(w.path, total, used)) {
+        if (!dos_->volume_usage(w->path, total, used)) {
             continue;
         }
         const u32 percent = total != 0
                                 ? static_cast<u32>((static_cast<u64>(used) * 100) / total)
                                 : 100;
-        if (percent != w.gauge_percent) {
-            layout_gauge(w);
+        if (percent != w->gauge_percent) {
+            layout_gauge(*w);
         }
     }
 }
@@ -2947,6 +3151,7 @@ void Workbench::fill_pattern(const DrawerWindow& drawer, u32 which, const Rect& 
     if (pattern.depth == 0 || bitmap == 0 || pattern.width <= 0 || pattern.height <= 0) {
         return;
     }
+    const u32 window_id = drawer.id;
     const i32 first_x =
         drawer.inner_left + (area.x0 - drawer.inner_left) / pattern.width * pattern.width;
     const i32 first_y =
@@ -2965,6 +3170,10 @@ void Workbench::fill_pattern(const DrawerWindow& drawer, u32 which, const Rect& 
             }
             graphics_->blt_bitmap_rastport(bitmap, left - x, top - y, drawer.rp, left, top,
                                            right - left + 1, bottom - top + 1, 0xC0);
+            // A patch on the blit may close the window.
+            if (find_window(window_id) != &drawer) {
+                return;
+            }
         }
     }
 }
@@ -3457,8 +3666,14 @@ void Workbench::load_picture(u32 which, const char* name) {
 }
 
 void Workbench::redraw_all() {
+    // A window a patch closed while another drew is gone from the list, so
+    // the ids are walked, not the records.
+    std::vector<u32> ids;
     for (const DrawerWindow& w : windows_) {
-        draw_window(w.id);
+        ids.push_back(w.id);
+    }
+    for (const u32 id : ids) {
+        draw_window(id);
     }
 }
 
@@ -3516,7 +3731,9 @@ void Workbench::refresh_title() {
     for (u32 i = 0; i <= at; ++i) {
         b.w8(title_buffer_ + i, static_cast<u8>(text[i]));
     }
-    if (b.ok()) {
+    // A patch on AvailMem may have closed the window.
+    root = find_window(kRootWindow);
+    if (b.ok() && root != nullptr) {
         intuition_->set_window_titles(root->window, 0xFFFFFFFF, title_buffer_);
     }
 }
@@ -5851,10 +6068,15 @@ void Workbench::remove_root_icon(u32 icon_id) {
         root->clicks.remove(icon_id);
     }
     if (icon->owned && icon->object != 0) {
-        icon_->free_object(icon->object);
+        const u32 object = icon->object;
+        icon_->free_object(object);
     }
     std::erase_if(left_out_, [&](const LeftOut& out) { return out.icon == icon_id; });
-    icons_.remove(icon);
+    // A patch on FreeDiskObject may have removed the icon itself.
+    icon = find_icon(icon_id);
+    if (icon != nullptr) {
+        icons_.remove(icon);
+    }
 }
 
 bool Workbench::backdrop_entry(const char* path, char (&file)[Dos::kMaxPath],
@@ -5926,6 +6148,12 @@ bool Workbench::add_left_out(const char* drawer, const char* file) {
     }
     const u32 object = icon_->load_object(path);
     if (object == 0) {
+        return false;
+    }
+    // A patch that ran the read may have closed the root window.
+    root = find_window(kRootWindow);
+    if (root == nullptr) {
+        icon_->free_object(object);
         return false;
     }
     IconEntry* icon = take_icon(kRootWindow);
@@ -6151,15 +6379,20 @@ bool Workbench::snapshot_icon(u32 window_id, u32 icon_id) {
     if (!icon_path(*window, icon, path)) {
         return false;
     }
+    char name[32];
+    copy_text(name, sizeof name, icon.name);
     Bus b(*machine_);
     b.w32(icon.object + do_CurrentX, static_cast<u32>(icon.left));
     b.w32(icon.object + do_CurrentY, static_cast<u32>(icon.top));
     u32 error = 0;
     if (!b.ok() || !icon_->save_object(path, icon.object, error)) {
-        show_error("cannot snapshot", icon.name, error);
+        show_error("cannot snapshot", name, error);
         return false;
     }
-    icon.placed = true;
+    // A patch run by the save may remove the icon.
+    if (IconEntry* live = find_icon(icon_id); live != nullptr) {
+        live->placed = true;
+    }
     LogLine().text("workbench: snapshot ").text(path).send();
     return true;
 }
@@ -6180,19 +6413,27 @@ bool Workbench::unsnapshot_icon(u32 window_id, u32 icon_id) {
     if (!icon_path(*window, icon, path)) {
         return false;
     }
+    char name[32];
+    copy_text(name, sizeof name, icon.name);
     Bus b(*machine_);
     b.w32(icon.object + do_CurrentX, kNoIconPosition);
     b.w32(icon.object + do_CurrentY, kNoIconPosition);
     u32 error = 0;
     if (!b.ok() || !icon_->save_object(path, icon.object, error)) {
-        show_error("cannot unsnapshot", icon.name, error);
+        show_error("cannot unsnapshot", name, error);
         return false;
     }
-    icon.placed = false;
+    // A patch run by the save may remove the icon or close the window.
+    IconEntry* live_icon = find_icon(icon_id);
+    DrawerWindow* live_window = find_window(window_id);
+    if (live_icon == nullptr || live_window == nullptr) {
+        return false;
+    }
+    live_icon->placed = false;
     if (window_id == kRootWindow) {
-        place_root_icons(*window);
+        place_root_icons(*live_window);
     } else {
-        place_icons(*window);
+        place_icons(*live_window);
     }
     draw_window(window_id);
     LogLine().text("workbench: unsnapshot ").text(path).send();
@@ -6208,25 +6449,33 @@ bool Workbench::snapshot_window(u32 window_id, bool all) {
         LogLine().text("workbench: the Workbench window keeps no snapshot").send();
         return false;
     }
-    const DrawerWindow& drawer = *found;
     // A disk keeps its window in Disk.info, a drawer in its own icon.
     char path[Dos::kMaxPath];
-    const bool volume = is_volume_root(drawer.path);
+    const bool volume = is_volume_root(found->path);
+    char name[32];
+    copy_text(name, sizeof name, found->name);
     if (volume) {
-        if (!join_path(drawer.path, "Disk", path)) {
+        if (!join_path(found->path, "Disk", path)) {
             return false;
         }
     } else {
-        copy_text(path, sizeof path, drawer.path);
+        copy_text(path, sizeof path, found->path);
     }
     u32 object = icon_->load_object(path);
     if (object == 0) {
         object = icon_->default_object(volume ? kDisk : kDrawer);
     }
     if (object == 0) {
-        show_error("cannot snapshot", drawer.name, ERROR_NO_FREE_STORE);
+        show_error("cannot snapshot", name, ERROR_NO_FREE_STORE);
         return false;
     }
+    // A patch run by a read may close the window.
+    found = find_window(window_id);
+    if (found == nullptr) {
+        icon_->free_object(object);
+        return false;
+    }
+    const DrawerWindow& drawer = *found;
     Bus b(*machine_);
     const u32 data = b.r32(object + do_DrawerData);
     u32 error = ERROR_OBJECT_NOT_FOUND;
@@ -6247,7 +6496,7 @@ bool Workbench::snapshot_window(u32 window_id, bool all) {
     }
     icon_->free_object(object);
     if (!saved) {
-        show_error("cannot snapshot", drawer.name, error);
+        show_error("cannot snapshot", name, error);
         return false;
     }
     LogLine().text("workbench: snapshot ").text(path).send();
@@ -6269,15 +6518,28 @@ bool Workbench::snapshot_window(u32 window_id, bool all) {
 }
 
 void Workbench::update_all() {
-    for (DrawerWindow& w : windows_) {
-        update_window(w);
+    // A patch run while a window refills may close another one: the ids are
+    // walked, not the records.
+    std::vector<u32> ids;
+    for (const DrawerWindow& w : windows_) {
+        ids.push_back(w.id);
+    }
+    for (const u32 id : ids) {
+        DrawerWindow* w = find_window(id);
+        if (w != nullptr) {
+            update_window(*w);
+        }
     }
 }
 
 void Workbench::update_window(DrawerWindow& drawer) {
-    if (drawer.id != kRootWindow) {
+    const u32 window_id = drawer.id;
+    if (window_id != kRootWindow) {
         fill_drawer(drawer);
-        draw_window(drawer.id);
+        // A patch on an icon read may close the window.
+        if (find_window(window_id) != nullptr) {
+            draw_window(window_id);
+        }
     }
 }
 
@@ -6650,6 +6912,19 @@ u32 Workbench::system_font() const {
 // and the one it replaces goes back, IPrefs closing its font. Every other
 // kind is taken and left.
 u32 Workbench::wb_config(u32 kind, u32 data) {
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::WBConfig)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kWBConfig, base_, args_of<kWBConfig>(kind, data));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return wb_config_body(kind, data);
+}
+
+// body of: WBConfig wb_config
+u32 Workbench::wb_config_body(u32 kind, u32 data) {
     if (kind == 1 || kind == 2) {
         wake_for_patterns();
         return 0;
@@ -6959,19 +7234,38 @@ bool Workbench::tool_reply(u32 message) {
     }
     LogLine().text("workbench: ").text(tool->name).text(" ended").send();
     release_tool(*tool);
-    tools_.remove(tool);
+    // A patch on FreeMem may give the program back itself.
+    tool = tools_.find_if(
+        [&](const RunningTool& candidate) { return candidate.message == message; });
+    if (tool != nullptr) {
+        tools_.remove(tool);
+    }
     return true;
 }
 
 void Workbench::reap_tools() {
-    tools_.remove_if([&](RunningTool& tool) {
-        const bool ended = exec_->scheduler().find(tool.process) < 0;
-        if (ended) {
-            LogLine().text("workbench: ").text(tool.name).text(" ended without a reply").send();
-            release_tool(tool);
+    // The messages are walked, not the records: a patch on FreeMem may give
+    // a program back itself.
+    std::vector<u32> ended;
+    for (const RunningTool& tool : tools_) {
+        if (exec_->scheduler().find(tool.process) < 0) {
+            ended.push_back(tool.message);
         }
-        return ended;
-    });
+    }
+    for (const u32 message : ended) {
+        RunningTool* tool = tools_.find_if(
+            [&](const RunningTool& candidate) { return candidate.message == message; });
+        if (tool == nullptr) {
+            continue;
+        }
+        LogLine().text("workbench: ").text(tool->name).text(" ended without a reply").send();
+        release_tool(*tool);
+        tool = tools_.find_if(
+            [&](const RunningTool& candidate) { return candidate.message == message; });
+        if (tool != nullptr) {
+            tools_.remove(tool);
+        }
+    }
 }
 
 void Workbench::start_wbstartup() {
@@ -7093,9 +7387,14 @@ bool Workbench::close_for_reset() {
                [](const DrawerWindow& w) { return w.id != kRootWindow; })) {
         close_drawer(drawer->id);
     }
-    intuition_->clear_menu_strip(root->window);
-    intuition_->close_window(root->window);
-    release_window(*root);
+    const u32 root_window = root->window;
+    intuition_->clear_menu_strip(root_window);
+    intuition_->close_window(root_window);
+    // A patch run by the close may have given the record up.
+    root = find_window(kRootWindow);
+    if (root != nullptr && root->window == root_window) {
+        release_window(*root);
+    }
     return true;
 }
 
@@ -7180,6 +7479,19 @@ void Workbench::hook_open(void* ctx) {
 }
 
 u32 Workbench::start(u32 flags, u32 path) {
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::StartWorkbench)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kStartWorkbench, base_, args_of<kStartWorkbench>(flags, path));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return start_body(flags, path);
+}
+
+// body of: StartWorkbench start
+u32 Workbench::start_body(u32 flags, u32 path) {
     (void)flags;
     (void)path;
     if (running_) {
@@ -7205,6 +7517,21 @@ u32 Workbench::start(u32 flags, u32 path) {
 }
 
 bool Workbench::update_workbench(u32 name) {
+    // UpdateWorkbench names a lock and an action beside the drawer, which
+    // Hombre's own callers do not have.
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::UpdateWorkbench)];
+    if (exec_ != nullptr && name != 0 && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kUpdateWorkbench, base_, args_of<kUpdateWorkbench>(name, 0, 0));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return update_workbench_body(name);
+}
+
+// body of: UpdateWorkbench update_workbench
+bool Workbench::update_workbench_body(u32 name) {
     if (name == 0 || machine_ == nullptr) {
         return false;
     }
@@ -7274,6 +7601,20 @@ void Workbench::drop_app_icon(const App& app) {
 }
 
 u32 Workbench::add_app_window(u32 id, u32 user, u32 window, u32 msg_port, u32 tags) {
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::AddAppWindowA)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kAddAppWindowA, base_,
+            args_of<kAddAppWindowA>(id, user, window, msg_port, tags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return add_app_window_body(id, user, window, msg_port, tags);
+}
+
+// body of: AddAppWindowA add_app_window
+u32 Workbench::add_app_window_body(u32 id, u32 user, u32 window, u32 msg_port, u32 tags) {
     (void)window;
     (void)msg_port;
     (void)tags;
@@ -7281,17 +7622,49 @@ u32 Workbench::add_app_window(u32 id, u32 user, u32 window, u32 msg_port, u32 ta
 }
 
 bool Workbench::remove_app_window(u32 handle) {
-    App* app = find_app(handle, AppKind::Window);
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::RemoveAppWindow)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kRemoveAppWindow, base_, args_of<kRemoveAppWindow>(handle));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return remove_app_window_body(handle);
+}
+
+// body of: RemoveAppWindow remove_app_window
+bool Workbench::remove_app_window_body(u32 handle) {
+    const App* app = find_app(handle, AppKind::Window);
     if (app == nullptr) {
         return false;
     }
+    // A patch on FreeMem may give the registration back itself.
     exec_->free_mem(app->handle, kAppBytes);
-    apps_.remove(app);
+    app = find_app(handle, AppKind::Window);
+    if (app != nullptr) {
+        apps_.remove(app);
+    }
     return true;
 }
 
 u32 Workbench::add_app_icon(u32 id, u32 user, u32 name, u32 msg_port, u32 lock, u32 object,
                             u32 tags) {
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::AddAppIconA)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kAddAppIconA, base_,
+            args_of<kAddAppIconA>(id, user, name, msg_port, lock, object, tags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return add_app_icon_body(id, user, name, msg_port, lock, object, tags);
+}
+
+// body of: AddAppIconA add_app_icon
+u32 Workbench::add_app_icon_body(u32 id, u32 user, u32 name, u32 msg_port, u32 lock,
+                                 u32 object, u32 tags) {
     (void)msg_port;
     (void)lock;
     (void)tags;
@@ -7332,17 +7705,52 @@ u32 Workbench::add_app_icon(u32 id, u32 user, u32 name, u32 msg_port, u32 lock, 
 }
 
 bool Workbench::remove_app_icon(u32 handle) {
-    App* app = find_app(handle, AppKind::Icon);
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::RemoveAppIcon)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kRemoveAppIcon, base_, args_of<kRemoveAppIcon>(handle));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return remove_app_icon_body(handle);
+}
+
+// body of: RemoveAppIcon remove_app_icon
+bool Workbench::remove_app_icon_body(u32 handle) {
+    const App* app = find_app(handle, AppKind::Icon);
     if (app == nullptr) {
         return false;
     }
     drop_app_icon(*app);
-    exec_->free_mem(app->handle, kAppBytes);
-    apps_.remove(app);
+    // A patch run by the drop or the free may give the registration back.
+    const App* live = find_app(handle, AppKind::Icon);
+    if (live == nullptr) {
+        return true;
+    }
+    exec_->free_mem(live->handle, kAppBytes);
+    live = find_app(handle, AppKind::Icon);
+    if (live != nullptr) {
+        apps_.remove(live);
+    }
     return true;
 }
 
 u32 Workbench::add_app_menu_item(u32 id, u32 user, u32 text, u32 msg_port, u32 tags) {
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::AddAppMenuItemA)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kAddAppMenuItemA, base_,
+            args_of<kAddAppMenuItemA>(id, user, text, msg_port, tags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return add_app_menu_item_body(id, user, text, msg_port, tags);
+}
+
+// body of: AddAppMenuItemA add_app_menu_item
+u32 Workbench::add_app_menu_item_body(u32 id, u32 user, u32 text, u32 msg_port, u32 tags) {
     (void)text;
     (void)msg_port;
     (void)tags;
@@ -7350,69 +7758,33 @@ u32 Workbench::add_app_menu_item(u32 id, u32 user, u32 text, u32 msg_port, u32 t
 }
 
 bool Workbench::remove_app_menu_item(u32 handle) {
-    App* app = find_app(handle, AppKind::MenuItem);
+    const FunctionSlot& s = slots_[slot_of(workbench_lvo::RemoveAppMenuItem)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kRemoveAppMenuItem, base_, args_of<kRemoveAppMenuItem>(handle));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return remove_app_menu_item_body(handle);
+}
+
+// body of: RemoveAppMenuItem remove_app_menu_item
+bool Workbench::remove_app_menu_item_body(u32 handle) {
+    const App* app = find_app(handle, AppKind::MenuItem);
     if (app == nullptr) {
         return false;
     }
+    // A patch on FreeMem may give the registration back itself.
     exec_->free_mem(app->handle, kAppBytes);
-    apps_.remove(app);
+    app = find_app(handle, AppKind::MenuItem);
+    if (app != nullptr) {
+        apps_.remove(app);
+    }
     return true;
 }
 
 // --- the vectors ---------------------------------------------------------
-
-struct WorkbenchNatives {
-    static Workbench& of(void* ctx) { return *static_cast<Workbench*>(ctx); }
-
-    static void update_workbench(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).update_workbench(m.cpu.a[0]) ? ndk::DOSTRUE
-                                                                  : ndk::DOSFALSE);
-    }
-
-    static void quote_workbench(void*, Machine& m) { native::set_result(m, ndk::DOSTRUE); }
-
-    static void start_workbench(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).start(m.cpu.d[0], m.cpu.d[1]));
-    }
-
-    // AddAppWindowA: d0 id, d1 userdata, a0 window, a1 msgport, a2 tags.
-    static void add_app_window(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).add_app_window(m.cpu.d[0], m.cpu.d[1], m.cpu.a[0],
-                                                     m.cpu.a[1], m.cpu.a[2]));
-    }
-
-    // Each Remove call gives TRUE for a handle its Add call handed out.
-    static void remove_app_window(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).remove_app_window(m.cpu.a[0]) ? 1 : 0);
-    }
-
-    // AddAppIconA: d0 id, d1 userdata, a0 text, a1 msgport, a2 lock, a3
-    // diskobj, a4 tags.
-    static void add_app_icon(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).add_app_icon(m.cpu.d[0], m.cpu.d[1], m.cpu.a[0],
-                                                   m.cpu.a[1], m.cpu.a[2], m.cpu.a[3],
-                                                   m.cpu.a[4]));
-    }
-
-    static void remove_app_icon(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).remove_app_icon(m.cpu.a[0]) ? 1 : 0);
-    }
-
-    static void add_app_menu_item(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).add_app_menu_item(m.cpu.d[0], m.cpu.d[1], m.cpu.a[0],
-                                                        m.cpu.a[1], m.cpu.a[2]));
-    }
-
-    static void remove_app_menu_item(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).remove_app_menu_item(m.cpu.a[0]) ? 1 : 0);
-    }
-
-    static void wb_config(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).wb_config(m.cpu.d[0], m.cpu.d[1]));
-    }
-
-    static void wb_info(void*, Machine& m) { native::set_result(m, 0); }
-};
 
 namespace {
 
@@ -7448,6 +7820,9 @@ bool Workbench::init(Machine& m, Exec& exec, Dos& dos, Graphics& graphics, Intui
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
+    for (FunctionSlot& s : slots_) {
+        s = FunctionSlot{};
+    }
     for (const Function& f : kFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
@@ -7455,8 +7830,8 @@ bool Workbench::init(Machine& m, Exec& exec, Dos& dos, Graphics& graphics, Intui
     if (id_string == 0) {
         return false;
     }
-    const u32 base =
-        exec.make_native_library(kLibraryName, kHombreLibVersion, vectors_, kVectors, this);
+    const u32 base = exec.make_native_library(kLibraryName, kHombreLibVersion, vectors_, kVectors,
+                                              this, ndk::LIB_SIZE, slots_);
     if (base == 0) {
         exec.free_mem(id_string, sizeof kIdString);
         return false;

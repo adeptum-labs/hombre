@@ -317,33 +317,53 @@ public:
     // and icon must be initialised; graphics, intuition and gadtools must
     // be before a desktop is opened. False if exec runs out of memory or
     // native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Dos& dos, Graphics& graphics, Intuition& intuition,
               GadTools& gadtools, Icon& icon);
 
+    // helper: gives the base
     u32 base() const { return base_; }
+    // helper: reads the Workbench's state
     u32 process() const { return process_; }
+    // helper: reads the Workbench's state
     u32 reply_port() const { return reply_port_; }
     // The one port the IDCMP messages of every window of the desktop come to.
+    // helper: reads the Workbench's state
     u32 window_port() const { return window_port_; }
+    // helper: reads the Workbench's state
     bool running() const { return running_; }
+    // helper: reads the Workbench's state
     bool desktop_open() const { return desktop_open_; }
+    // helper: reads the Workbench's state
     bool backdrop() const { return backdrop_; }
+    // helper: reads the Workbench's state
     u32 menu() const { return menu_; }
+    // helper: reads the Workbench's state
     bool has_window(u32 id) const { return find_window(id) != nullptr; }
     // The window or icon with that id, which must exist.
+    // helper: reads the Workbench's state
     const DrawerWindow& window(u32 id) const { return *find_window(id); }
+    // helper: reads the Workbench's state
     const IconEntry& icon(u32 id) const { return *find_icon(id); }
     // The open windows, the icons, the running programs and the
     // registrations, each in the order it was added.
+    // helper: reads the Workbench's state
     const SlotList<DrawerWindow>& windows() const { return windows_; }
+    // helper: reads the Workbench's state
     const SlotList<IconEntry>& icons() const { return icons_; }
+    // helper: reads the Workbench's state
     const SlotList<RunningTool>& tools() const { return tools_; }
+    // helper: reads the Workbench's state
     const SlotList<App>& apps() const { return apps_; }
+    // helper: reads the Workbench's state
     const IconDrag& drag() const { return drag_; }
+    // helper: reads the Workbench's state
     const BoxDrag& box() const { return box_; }
     // The TextFont of the icon text font and of the system font IPrefs
     // passed over; 0 is the built-in font.
+    // helper: reads a font
     u32 icon_font() const;
+    // helper: reads a font
     u32 system_font() const;
 
     // Answers confirm and ask_text in place of the user: text holds the
@@ -351,6 +371,7 @@ public:
     // confirm. False cancels.
     using Answer = bool (*)(void* ctx, const char* title, const char* body, char* text,
                             u32 size);
+    // helper: sets Hombre up
     void set_answer(Answer answer, void* ctx) {
         answer_ = answer;
         answer_ctx_ = ctx;
@@ -359,6 +380,7 @@ public:
     // Starts a command line in a shell of its own, as Execute Command does;
     // false when no shell can be opened.
     using RunCommand = bool (*)(void* ctx, const char* command);
+    // helper: sets Hombre up
     void set_run_command(RunCommand run, void* ctx) {
         run_command_ = run;
         run_command_ctx_ = ctx;
@@ -366,13 +388,16 @@ public:
 
     // Workbench > Execute Command: runs the command line. False, shown, when
     // no shell can run it, and for an empty line.
+    // helper: runs the Workbench's own program
     bool execute_command(const char* command);
 
     // A requester with Ok and Cancel buttons; true for Ok.
+    // helper: the Workbench's own requester
     bool confirm(const char* title, const char* text);
 
     // Asks for a line of text, starting from initial; true for Ok or
     // Return, with the line in out.
+    // helper: the Workbench's own requester
     bool ask_text(const char* title, const char* prompt, const char* initial, char* out,
                   u32 size);
 
@@ -392,6 +417,7 @@ public:
     static constexpr u16 kDialogAccept = 2;
     static constexpr u16 kDialogCancel = 3;
     enum class Reply : u8 { Waiting, Accepted, Cancelled };
+    // helper: closes the Workbench's own window
     void close_dialog(Dialog& dialog);
 
     // The window of ask_text.
@@ -401,9 +427,11 @@ public:
     static constexpr u16 kRequestString = 1;
     static constexpr u16 kRequestOk = kDialogAccept;
     static constexpr u16 kRequestCancel = kDialogCancel;
+    // helper: the Workbench's own window
     bool open_text_request(const char* title, const char* prompt, const char* initial, u32 size,
                            TextRequest& request);
     // Handles the input waiting at the request's window.
+    // helper: feeds input
     Reply text_request_input(const TextRequest& request, char* out, u32 size);
 
     // The window of Icons > Information, laid out as the 3.1 one. Its title
@@ -488,66 +516,78 @@ public:
     static constexpr u16 kInfoBlockSize = 22;
     static constexpr u16 kInfoStatus = 23;
     // False, shown, for an icon that is no file, drawer or disk.
+    // helper: the Workbench's own window
     bool open_info(u32 window_id, u32 icon_id, InfoRequest& request);
     // Handles the input waiting at the information window: Accepted for
     // Save, Cancelled for Cancel or the close gadget.
+    // helper: feeds input
     Reply info_input(InfoRequest& request);
     // Writes the protection bits and the comment that changed, and the
     // stack, default tool and tool types into the .info. False, shown, when
     // one cannot be written; nothing is written when nothing changed.
+    // helper: the Workbench's own program
     bool save_info(InfoRequest& request);
     // The Icons > Information menu item: opens the window, waits for Save or
     // Cancel, saves on Save and closes it.
+    // helper: runs the Workbench's own program
     void show_information(u32 window_id, u32 icon_id);
 
     // The window's scroll gadget with the GadgetID id; 0 when it has none.
+    // helper: reads the Workbench's state
     u32 scroll_gadget(u32 window_id, u16 id) const;
+    // helper: reads the Workbench's state
     Extent extent(u32 window_id) const;
 
     // StartWorkbench: starts the Workbench as a detached task with a
     // Process of its own and returns DOSTRUE. A call while it runs returns
     // DOSTRUE without a second desktop.
-    u32 start(u32 flags, u32 path);
+    u32 start(u32 flags, u32 path);  // gate: StartWorkbench
 
     // Builds the desktop on the default screen: the menu strip, the
     // backdrop with the volume icons, and the tools of SYS:WBStartup. The
     // task calls it first; the tests call it themselves.
+    // helper: runs the Workbench's own program
     void open_desktop();
 
     // Rescans the drawer window whose path or title is name. False when no
     // open window matches.
-    bool update_workbench(u32 name);
+    bool update_workbench(u32 name);  // gate: UpdateWorkbench
 
     // CloseWorkBench: remembers every drawer's place and closes the
     // drawers and the root window, dropping the drag and the selection.
     // False when no desktop is open.
+    // helper: runs the Workbench's own program
     bool close_for_reset();
 
     // OpenWorkBench: opens the root window again and the drawers
     // close_for_reset remembered, at their boxes and in the order they
     // were opened.
+    // helper: runs the Workbench's own program
     void open_after_reset();
 
     // The application registration vectors. Every Add hands out a handle
     // the matching Remove takes back; a Remove is false for a handle no
     // Add of its kind handed out.
-    u32 add_app_window(u32 id, u32 user, u32 window, u32 msg_port, u32 tags);
-    bool remove_app_window(u32 handle);
-    u32 add_app_icon(u32 id, u32 user, u32 name, u32 msg_port, u32 lock, u32 object, u32 tags);
-    bool remove_app_icon(u32 handle);
-    u32 add_app_menu_item(u32 id, u32 user, u32 text, u32 msg_port, u32 tags);
-    bool remove_app_menu_item(u32 handle);
+    u32 add_app_window(u32 id, u32 user, u32 window, u32 msg_port, u32 tags);  // gate: AddAppWindowA
+    bool remove_app_window(u32 handle);  // gate: RemoveAppWindow
+    u32 add_app_icon(u32 id, u32 user, u32 name, u32 msg_port, u32 lock, u32 object,
+                     u32 tags);  // gate: AddAppIconA
+    bool remove_app_icon(u32 handle);  // gate: RemoveAppIcon
+    u32 add_app_menu_item(u32 id, u32 user, u32 text, u32 msg_port,
+                          u32 tags);  // gate: AddAppMenuItemA
+    bool remove_app_menu_item(u32 handle);  // gate: RemoveAppMenuItem
     // WBConfig of the kind in D0 and its data in D1: the icon and system
     // font kinds keep the struct and give back the one they replace, 0 the
     // first time; the backdrop kinds wake the Workbench to read the pattern
     // prefs again.
-    u32 wb_config(u32 kind, u32 data);
+    u32 wb_config(u32 kind, u32 data);  // gate: WBConfig
 
     // Builds the WBStartup message posted to a started process: its
     // ReplyPort is the Workbench's port, and each argument gets the lock of
     // its drawer. locks receives those locks and bytes the size to free the
     // message with. 0 when memory runs out or a lock cannot be had, with
     // lock_count 0.
+    // helper: builds a Workbench message
     u32 build_startup(u32 process, u32 seglist, const StartupArg* args, u32 nargs,
                       const char* tool_window, u32* locks, u32& lock_count, u32& bytes);
 
@@ -555,108 +595,134 @@ public:
     // everything in it, and the icon's .info, closing the windows of what
     // goes. False, shown, for a disk or an AppIcon and when something
     // cannot be deleted.
+    // helper: runs the Workbench's own program
     bool delete_icon(u32 window_id, u32 icon_id);
 
     // Icons > Rename: gives what the icon stands for and its .info the name
     // new_name, closing the windows of a renamed drawer. False, shown, for a
     // disk or an AppIcon and for a name that cannot be had.
+    // helper: runs the Workbench's own program
     bool rename_icon(u32 window_id, u32 icon_id, const char* new_name);
 
     // Window > New Drawer: makes the drawer name with its icon in the
     // window's drawer. False, shown, when either cannot be made and for the
     // root window.
+    // helper: runs the Workbench's own program
     bool new_drawer(u32 window_id, const char* name);
 
     // Icons > Copy: duplicates what the icon stands for, a drawer with
     // everything in it, and its .info under a "copy_of_" name in the same
     // drawer. False, shown, for a disk or an AppIcon and when something
     // cannot be copied, which leaves no part of the copy.
+    // helper: runs the Workbench's own program
     bool copy_icon(u32 window_id, u32 icon_id);
 
     // Icons > Leave Out: shows the icon of the drawer window on the root
     // window too and lists it in its volume's .backdrop file, which brings
     // it back with the volume. False, shown, for a disk or an AppIcon and
     // when the file cannot be written.
+    // helper: runs the Workbench's own program
     bool leave_out(u32 window_id, u32 icon_id);
 
     // Icons > Put Away: takes a left out icon off the root window and out
     // of its volume's .backdrop. False for any other icon and, shown, when
     // the file cannot be written.
+    // helper: runs the Workbench's own program
     bool put_away(u32 icon_id);
 
     // Icons > Empty Trash: deletes everything in the Trashcan the icon
     // stands for. False for any other icon and, shown, when something
     // cannot be deleted.
+    // helper: runs the Workbench's own program
     bool empty_trash(u32 window_id, u32 icon_id);
 
     // Workbench > Quit: closes the desktop for good, which ends its task.
     // False, shown, while programs it started run or have application
     // icons, windows or menu items, and when no desktop is open.
+    // helper: runs the Workbench's own program
     bool quit();
+    // helper: reads the Workbench's state
     bool quit_pending() const { return quit_pending_; }
 
     // The error shown last, which Workbench > Last Message shows again.
+    // helper: reads the Workbench's state
     const char* last_message() const { return last_message_; }
 
     // Opens the window the icon of window window_id stands for, or
     // brings the window already open for it to the front.
+    // helper: runs the Workbench's own program
     void open_drawer(u32 window_id, const IconEntry& icon);
 
     // Closes a drawer's window and gives its icons back; the backdrop
     // stays.
+    // helper: runs the Workbench's own program
     void close_drawer(u32 window_id);
 
     // Starts the tool or project the icon describes from drawer, with a
     // message it finds on its port. False, logged, when the program cannot
     // be loaded or started.
+    // helper: runs the Workbench's own program
     bool launch(const IconEntry& icon, const char* drawer);
+    // helper: runs the Workbench's own program
     bool start_tool(const IconEntry& icon, const char* drawer);
+    // helper: runs the Workbench's own program
     bool start_project(const IconEntry& icon, const char* drawer);
 
     // What a double click on the icon does: its window, its program or its
     // project's program.
+    // helper: runs the Workbench's own program
     void open_icon(u32 window_id, u32 icon_id);
 
     // The reply to a running tool's message: unloads its seglist, unlocks
     // the arguments' locks and frees the message. False for a message no
     // running tool sent.
+    // helper: runs the Workbench's own program
     bool tool_reply(u32 message);
 
     // Does the same for every program whose process has ended without
     // replying its message, as one that faulted has.
+    // helper: runs the Workbench's own program
     void reap_tools();
 
     // The Window menu's Open Parent: opens the drawer the window's drawer
     // lies in, or brings its window to the front. A disk's window has none.
+    // helper: runs the Workbench's own program
     void open_parent(u32 window_id);
 
     // The Workbench menu's Backdrop: reopens the root window as a backdrop
     // behind every other window, or as an ordinary "Workbench" window with
     // a drag bar, depth and size gadgets. Its icons stay, placed again for
     // the new size, and the menu item's check mark follows.
+    // helper: runs the Workbench's own program
     void set_backdrop(bool on);
 
     // Does what the menu item numbered number picks in the window.
+    // helper: runs the Workbench's own program
     void menu_pick(u32 window_id, u32 number);
 
     // Icons > Snapshot: stores the icon's place in its .info. Unsnapshot
     // stores "no place" and puts it back on the grid. False, logged, when
     // the .info cannot be written; an AppIcon's object is left alone.
+    // helper: runs the Workbench's own program
     bool snapshot_icon(u32 window_id, u32 icon_id);
+    // helper: runs the Workbench's own program
     bool unsnapshot_icon(u32 window_id, u32 icon_id);
 
     // Window > Snapshot: stores the drawer window's place, size and scroll
     // in the icon of its drawer or disk, and with all every icon's place
     // too.
+    // helper: runs the Workbench's own program
     bool snapshot_window(u32 window_id, bool all);
 
     // Handles the replies of ended programs and the messages waiting at
     // the windows' port. True when the port had more messages than one
     // pass takes.
+    // helper: feeds input
     bool pump();
 
     // The signals of the ports the desktop gets its messages at: the reply
     // port and the windows' port.
+    // helper: reads the Workbench's state
     u32 wait_mask() const;
 
 private:
@@ -735,12 +801,14 @@ public:
     // Makes the disk icons follow the disks in the drives: the icon of a
     // disk that is gone or replaced goes, with its open windows, and a disk
     // without an icon gets one. The desktop does it a second.
+    // helper: runs the Workbench's own program
     void refresh_volumes();
 
     // Reads WBPattern's prefs again and draws the windows again when the
     // file, the screen, its format or, with a picture shown, its colours
     // changed. The desktop does it every kRefreshUs and when WBPattern's
     // prefs say so.
+    // helper: runs the Workbench's own program
     void refresh_patterns();
 
 private:
@@ -937,6 +1005,17 @@ private:
     const IconEntry* icon_at(u32 window_id, i32 x, i32 y) const;
     void start_wbstartup();
 
+    u32 start_body(u32 flags, u32 path);
+    bool update_workbench_body(u32 name);
+    u32 add_app_window_body(u32 id, u32 user, u32 window, u32 msg_port, u32 tags);
+    bool remove_app_window_body(u32 handle);
+    u32 add_app_icon_body(u32 id, u32 user, u32 name, u32 msg_port, u32 lock, u32 object,
+                          u32 tags);
+    bool remove_app_icon_body(u32 handle);
+    u32 add_app_menu_item_body(u32 id, u32 user, u32 text, u32 msg_port, u32 tags);
+    bool remove_app_menu_item_body(u32 handle);
+    u32 wb_config_body(u32 kind, u32 data);
+
     DrawerWindow* find_window(u32 id);
     const DrawerWindow* find_window(u32 id) const;
     IconEntry* find_icon(u32 id);
@@ -1027,6 +1106,7 @@ private:
     IconDrag drag_{};
     BoxDrag box_{};
     NativeVector vectors_[kVectors]{};
+    FunctionSlot slots_[kVectors]{};
 };
 
 }

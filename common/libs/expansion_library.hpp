@@ -62,12 +62,15 @@ public:
     // Makes expansion.library with an empty boot node list and adds it to
     // exec's library list. exec must be initialised. False if exec runs
     // out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec);
 
     // Adds a BootNode for a device node at the end of the list, at the
     // given priority. False on no memory or before init.
+    // helper: adds a boot node to the mount list
     bool add_boot_node(m68k::Machine& m, Exec& exec, u32 device_node, i32 priority);
 
+    // helper: gives the base
     u32 base() const { return base_; }
 
 private:

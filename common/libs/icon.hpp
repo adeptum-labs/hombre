@@ -84,25 +84,28 @@ class Icon {
 public:
     // Makes icon.library and adds it to exec's library list. exec and dos
     // must be initialised. False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Dos& dos);
 
     static constexpr u32 kMaxInfoBytes = 64 * 1024;
 
+    // helper: gives the base
     u32 base() const { return base_; }
 
     // GetDiskObject and GetDefDiskObject for code that is not the guest's:
     // the DiskObject of a host path, and the built-in shape of an object
     // type. Both return a block free_object gives back.
-    u32 load_object(const char* path);
-    u32 default_object(u32 type);
+    u32 load_object(const char* path);  // gate: GetDiskObject
+    u32 default_object(u32 type);       // gate: GetDefDiskObject
     // The Ram Disk's icon when RAM: has no Disk.info of its own.
+    // helper: builds Hombre's own RAM Disk icon
     u32 ram_disk_object();
-    void free_object(u32 object) { free_disk_object(object); }
+    void free_object(u32 object);  // gate: FreeDiskObject
 
     // PutDiskObject for code that is not the guest's: writes the object as
     // path's .info. False with the dos error code in error when it cannot,
     // ERROR_DISK_WRITE_PROTECTED on a volume dos cannot write.
-    bool save_object(const char* path, u32 object, u32& error);
+    bool save_object(const char* path, u32 object, u32& error);  // gate: PutDiskObject
 
 private:
     friend struct IconNatives;
@@ -120,6 +123,10 @@ private:
 
     bool record(u32 addr, u32 bytes);
     void free_disk_object(u32 addr);
+    u32 load_object_body(const char* path);
+    u32 default_object_body(u32 type);
+    void free_object_body(u32 object);
+    bool save_object_body(const char* path, u32 object, u32& error);
     // Records an object a native hands its caller as that program's, which
     // FreeDiskObject's way gives back when the program is ended.
     u32 claim(u32 object);
@@ -148,6 +155,7 @@ private:
     // The raw bytes of the .info file a call is working on.
     u8 file_[kMaxInfoBytes]{};
     NativeVector vectors_[kVectors]{};
+    FunctionSlot slots_[kVectors]{};
 };
 
 }

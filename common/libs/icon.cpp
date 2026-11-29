@@ -772,9 +772,19 @@ struct IconNatives {
         native::set_result(m, of(ctx).put_disk_object(b, m.cpu.a[0], m.cpu.a[1]));
     }
 
+    // PutIcon is PutDiskObject's older name: the call goes through its gate.
     static void put_icon(void* ctx, Machine& m) {
         Bus b(m);
-        native::set_result(m, of(ctx).put_disk_object(b, m.cpu.a[0], m.cpu.a[1]));
+        Icon& icon = of(ctx);
+        char text[Icon::kMaxNameChars + 1];
+        u32 result = 0;
+        u32 error = 0;
+        if (m.cpu.a[0] != 0 && b.string(m.cpu.a[0], text, sizeof text)) {
+            result = icon.save_object(text, m.cpu.a[1], error) ? 1 : 0;
+        } else if (b.ok()) {
+            icon.set_io_error(ndk::ERROR_INVALID_COMPONENT_NAME);
+        }
+        native::set_result(m, result);
     }
 
     static void free_disk_object(void* ctx, Machine& m) {
@@ -837,6 +847,26 @@ constexpr Function kFunctions[] = {
 
 }
 
+// icon's gated functions.
+constexpr FunctionDef kGetDiskObject{icon_lvo::GetDiskObject, "GetDiskObject",
+                                     IconNatives::get_disk_object, 1, {Reg::A0}, false, 0, false};
+constexpr FunctionDef kPutDiskObject{icon_lvo::PutDiskObject, "PutDiskObject",
+                                     IconNatives::put_disk_object, 2, {Reg::A0, Reg::A1}, false,
+                                     0, false};
+constexpr FunctionDef kFreeDiskObject{icon_lvo::FreeDiskObject, "FreeDiskObject",
+                                      IconNatives::free_disk_object, 1, {Reg::A0}, false, 0,
+                                      true};
+constexpr FunctionDef kGetDefDiskObject{icon_lvo::GetDefDiskObject, "GetDefDiskObject",
+                                        IconNatives::get_def_disk_object, 1, {Reg::D0}, false, 0,
+                                        false};
+
+namespace {
+
+// The slot of the vector at lvo, as make_native_library fills them.
+constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
+
+}  // namespace
+
 bool Icon::init(Machine& m, Exec& exec, Dos& dos) {
     machine_ = &m;
     exec_ = &exec;
@@ -848,6 +878,9 @@ bool Icon::init(Machine& m, Exec& exec, Dos& dos) {
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
+    for (FunctionSlot& s : slots_) {
+        s = FunctionSlot{};
+    }
     for (const Function& f : kFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
@@ -855,8 +888,8 @@ bool Icon::init(Machine& m, Exec& exec, Dos& dos) {
     if (id_string == 0) {
         return false;
     }
-    const u32 base =
-        exec.make_native_library(kName, kHombreLibVersion, vectors_, kVectors, this);
+    const u32 base = exec.make_native_library(kName, kHombreLibVersion, vectors_, kVectors, this,
+                                              ndk::LIB_SIZE, slots_);
     if (base == 0) {
         exec.free_mem(id_string, sizeof kIdString);
         return false;
@@ -1020,6 +1053,25 @@ u32 Icon::build_object(const icon_detail::IconFile& info) {
 }
 
 u32 Icon::load_object(const char* text) {
+    const FunctionSlot& s = slots_[slot_of(icon_lvo::GetDiskObject)];
+    if (exec_ != nullptr && text != nullptr && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(text);
+        if (copy == 0) {
+            LogLine().text("icon: no memory to hand ").text(text).text(" to a patch").send();
+            return 0;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kGetDiskObject, base_, args_of<kGetDiskObject>(copy));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return load_object_body(text);
+}
+
+// body of: GetDiskObject load_object get_disk_object
+u32 Icon::load_object_body(const char* text) {
     char path[kNameBytes];
     if (!info_path(text, path)) {
         set_io_error(ndk::ERROR_INVALID_COMPONENT_NAME);
@@ -1038,7 +1090,33 @@ u32 Icon::load_object(const char* text) {
     return build_object(info);
 }
 
-u32 Icon::default_object(u32 type) { return get_default_disk_object(type); }
+u32 Icon::default_object(u32 type) {
+    const FunctionSlot& s = slots_[slot_of(icon_lvo::GetDefDiskObject)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kGetDefDiskObject, base_,
+                                                 args_of<kGetDefDiskObject>(type));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return default_object_body(type);
+}
+
+// body of: GetDefDiskObject default_object
+u32 Icon::default_object_body(u32 type) { return get_default_disk_object(type); }
+
+void Icon::free_object(u32 object) {
+    const FunctionSlot& s = slots_[slot_of(icon_lvo::FreeDiskObject)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kFreeDiskObject, base_, args_of<kFreeDiskObject>(object)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_object_body(object);
+}
+
+// body of: FreeDiskObject free_object
+void Icon::free_object_body(u32 object) { free_disk_object(object); }
 
 u32 Icon::get_disk_object(Bus& b, u32 name) {
     if (name == 0) {
@@ -1052,21 +1130,27 @@ u32 Icon::get_disk_object(Bus& b, u32 name) {
         }
         return 0;
     }
-    return load_object(text);
+    return load_object_body(text);
 }
 
 u32 Icon::get_disk_object_new(Bus& b, u32 name) {
-    const u32 object = get_disk_object(b, name);
-    if (object != 0 || name == 0 || !b.ok()) {
+    if (name == 0) {
+        // No name asks for a DiskObject to fill in: one with no parts.
+        return build_object(icon_detail::IconFile{});
+    }
+    char text[kMaxNameChars + 1];
+    if (!b.string(name, text, sizeof text)) {
+        if (b.ok()) {
+            set_io_error(ndk::ERROR_INVALID_COMPONENT_NAME);
+        }
+        return 0;
+    }
+    const u32 object = load_object(text);
+    if (object != 0 || !b.ok()) {
         return object;
     }
     // Whatever kept the icon from loading, the object gets the default
-    // icon of its type. A name too long to look up keeps the IoErr
-    // GetDiskObject left.
-    char text[kMaxNameChars + 1];
-    if (!b.string(name, text, sizeof text)) {
-        return 0;
-    }
+    // icon of its type.
     const Dos::Target target = dos_->examine(text);
     u8 type = kWBProject;
     if (target.kind == Dos::TargetKind::Dir) {
@@ -1074,7 +1158,7 @@ u32 Icon::get_disk_object_new(Bus& b, u32 name) {
     } else if (target.kind == Dos::TargetKind::VolumeRoot) {
         type = kWBDisk;
     }
-    return get_default_disk_object(type);
+    return default_object(type);
 }
 
 u32 Icon::get_default_disk_object(u32 type) {
@@ -1138,6 +1222,26 @@ u32 Icon::put_disk_object(Bus& b, u32 name, u32 disk_object) {
 }
 
 bool Icon::save_object(const char* path, u32 object, u32& error) {
+    const FunctionSlot& s = slots_[slot_of(icon_lvo::PutDiskObject)];
+    if (exec_ != nullptr && path != nullptr && exec_->patched(s)) {
+        error = 0;
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(path);
+        if (copy == 0) {
+            LogLine().text("icon: no memory to hand ").text(path).text(" to a patch").send();
+            return false;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kPutDiskObject, base_, args_of<kPutDiskObject>(copy, object));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return save_object_body(path, object, error);
+}
+
+// body of: PutDiskObject save_object
+bool Icon::save_object_body(const char* path, u32 object, u32& error) {
     error = 0;
     if (machine_ == nullptr || path == nullptr) {
         error = ndk::ERROR_REQUIRED_ARG_MISSING;

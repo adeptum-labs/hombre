@@ -104,11 +104,14 @@ public:
 
     // Registers the library with exec's providers. False if exec has no
     // provider left.
+    // helper: makes the class library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Graphics& graphics, Intuition& intuition);
 
     // The library base, 0 until exec has made it.
+    // helper: gives the base
     u32 base() const { return library_.base(); }
     // The class, 0 until the library's first open made it.
+    // helper: gives the class
     u32 class_ptr() const { return library_.class_ptr(); }
 
 private:

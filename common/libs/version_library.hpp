@@ -39,8 +39,10 @@ class VersionLibrary {
 public:
     // Makes version.library and adds it to exec's library list. exec must
     // be initialised. False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec);
 
+    // helper: gives the base
     u32 base() const { return base_; }
 
 private:

@@ -61,6 +61,7 @@ public:
     // and forgets the picture.datatype bases and the loads of an earlier
     // system. False if exec has no provider left. dos is used from the
     // first load on, after dos.init.
+    // helper: makes the class libraries themselves, no library function
     bool init(m68k::Machine& m, Exec& exec, Intuition& intuition, Dos& dos);
 
 private:

@@ -394,7 +394,7 @@ u32 ansi_character(Bus& b, u32 type, u32 entry, bool shifted) {
 
 struct KeymapNatives {
     static void set_default(void* ctx, Machine& m) {
-        static_cast<KeymapLibrary*>(ctx)->set_default_keymap(m.cpu.a[0]);
+        static_cast<KeymapLibrary*>(ctx)->set_default_keymap_body(m.cpu.a[0]);
     }
 
     static void ask_default(void* ctx, Machine& m) {
@@ -415,7 +415,15 @@ struct KeymapNatives {
     }
 };
 
+// keymap's gated functions.
+constexpr FunctionDef kSetKeyMapDefault{keymap_lvo::SetKeyMapDefault, "SetKeyMapDefault",
+                                        KeymapNatives::set_default, 1, {Reg::A0}, false, 0,
+                                        true};
+
 namespace {
+
+// The slot of the vector at lvo, as make_native_library fills them.
+constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
 
 struct KeymapFunction {
     u32 lvo;
@@ -447,6 +455,9 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
     }
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
+    }
+    for (FunctionSlot& s : slots_) {
+        s = FunctionSlot{};
     }
     for (const KeymapFunction& f : kKeymapFunctions) {
         vectors_[f.lvo / LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
@@ -554,7 +565,8 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
     b.w32(list + LH_HEAD, keymap_node_);
     b.w32(list + LH_TAILPRED, usa1_node);
 
-    const u32 base = exec.make_native_library(kName, kVersion, vectors_, kVectors, this);
+    const u32 base =
+        exec.make_native_library(kName, kVersion, vectors_, kVectors, this, ndk::LIB_SIZE, slots_);
     if (base == 0) {
         return false;
     }
@@ -568,6 +580,19 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
     base_ = base;
     return true;
 }
+
+void KeymapLibrary::set_default_keymap(u32 keymap) {
+    const FunctionSlot& s = slots_[slot_of(keymap_lvo::SetKeyMapDefault)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kSetKeyMapDefault, base_, args_of<kSetKeyMapDefault>(keymap))
+                .state != CallState::Refused) {
+        return;
+    }
+    set_default_keymap_body(keymap);
+}
+
+// body of: SetKeyMapDefault set_default_keymap set_default
+void KeymapLibrary::set_default_keymap_body(u32 keymap) { default_ = keymap; }
 
 u32 KeymapLibrary::alloc_string(const char* text) {
     const u32 bytes = length_of(text) + 1;

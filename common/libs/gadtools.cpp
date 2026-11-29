@@ -424,7 +424,7 @@ struct GadToolsNatives {
 
     // The context gadget: an inert, empty gadget at the head of the list.
     static void create_context(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).create_context(m.cpu.a[0]));
+        native::set_result(m, of(ctx).create_context_body(m.cpu.a[0]));
     }
 
     static u32 make_context(GadTools& g, Bus& b, u32 list) {
@@ -443,7 +443,7 @@ struct GadToolsNatives {
 
     // Frees a list made by CreateContext and CreateGadgetA.
     static void free_gadgets(void* ctx, Machine& m) {
-        of(ctx).free_gadgets(m.cpu.a[0]);
+        of(ctx).free_gadgets_body(m.cpu.a[0]);
     }
 
     static void drop_gadgets(GadTools& g, Bus& b, u32 gadget) {
@@ -962,8 +962,8 @@ struct GadToolsNatives {
     // at A1 and tags at A2. Buttons, text and number displays work; any
     // other kind makes a gadget that shows its frame and does nothing.
     static void create_gadget(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).create_gadget(m.cpu.d[0], m.cpu.a[0], m.cpu.a[1],
-                                                    m.cpu.a[2]));
+        native::set_result(m, of(ctx).create_gadget_body(m.cpu.d[0], m.cpu.a[0], m.cpu.a[1],
+                                                         m.cpu.a[2]));
     }
 
     // A set of radio buttons is one gadget over all its buttons, one below
@@ -1129,7 +1129,7 @@ struct GadToolsNatives {
     // GT_SetGadgetAttrsA: the gadget at A0 of the window at A1 takes the
     // tags at A3 and is drawn again.
     static void set_gadget_attrs(void* ctx, Machine& m) {
-        of(ctx).set_gadget_attrs(m.cpu.a[0], m.cpu.a[1], m.cpu.a[3]);
+        of(ctx).set_gadget_attrs_body(m.cpu.a[0], m.cpu.a[1], m.cpu.a[3]);
     }
 
     static void set_attrs(GadTools& g, Bus& b, u32 gadget, u32 window, u32 tags) {
@@ -1223,7 +1223,7 @@ struct GadToolsNatives {
 
     static void create_menus(void* ctx, Machine& m) {
         GadTools& g = of(ctx);
-        const u32 menu = g.create_menus(m.cpu.a[0]);
+        const u32 menu = g.create_menus_body(m.cpu.a[0]);
         // The strip is one block, which exec alone gives back.
         if (menu != 0) {
             u32 bytes = 0;
@@ -1382,7 +1382,7 @@ struct GadToolsNatives {
 
     // GT_RefreshWindow: draws every gadtools gadget of the window at A0.
     static void refresh_window(void* ctx, Machine& m) {
-        of(ctx).refresh_window(m.cpu.a[0]);
+        of(ctx).refresh_window_body(m.cpu.a[0]);
     }
 
     static void draw_gadgets(GadTools& g, Bus& b, u32 window) {
@@ -1448,11 +1448,53 @@ struct GadToolsNatives {
     }
 };
 
+// gadtools' gated functions.
+constexpr FunctionDef kCreateGadgetA{gadtools_lvo::CreateGadgetA, "CreateGadgetA",
+                                     GadToolsNatives::create_gadget, 4,
+                                     {Reg::D0, Reg::A0, Reg::A1, Reg::A2}, false, 0, false};
+constexpr FunctionDef kFreeGadgets{gadtools_lvo::FreeGadgets, "FreeGadgets",
+                                   GadToolsNatives::free_gadgets, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kGT_SetGadgetAttrsA{
+    gadtools_lvo::GT_SetGadgetAttrsA, "GT_SetGadgetAttrsA", GadToolsNatives::set_gadget_attrs, 4,
+    {Reg::A0, Reg::A1, Reg::A2, Reg::A3}, false, 0, false};
+constexpr FunctionDef kCreateMenusA{gadtools_lvo::CreateMenusA, "CreateMenusA",
+                                    GadToolsNatives::create_menus, 2, {Reg::A0, Reg::A1}, false,
+                                    0, false};
+constexpr FunctionDef kLayoutMenusA{gadtools_lvo::LayoutMenusA, "LayoutMenusA",
+                                    GadToolsNatives::layout_menus, 3,
+                                    {Reg::A0, Reg::A1, Reg::A2}, false, 0, true};
+constexpr FunctionDef kGT_RefreshWindow{gadtools_lvo::GT_RefreshWindow, "GT_RefreshWindow",
+                                        GadToolsNatives::refresh_window, 2, {Reg::A0, Reg::A1},
+                                        false, 0, true};
+constexpr FunctionDef kCreateContext{gadtools_lvo::CreateContext, "CreateContext",
+                                     GadToolsNatives::create_context, 1, {Reg::A0}, false, 0,
+                                     false};
+
+namespace {
+
+// The slot of the vector at lvo, as make_native_library fills them.
+constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
+
+}  // namespace
+
 // Builds a Menu, MenuItem and IntuiText strip from the NewMenu array at
 // array, ending at NM_END. Items follow the last title and subitems the
 // last item; bar labels become separator images. Positions come from
 // layout_menus.
 u32 GadTools::create_context(u32 list) {
+    const FunctionSlot& s = slots_[slot_of(gadtools_lvo::CreateContext)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kCreateContext, base_, args_of<kCreateContext>(list));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return create_context_body(list);
+}
+
+// body of: CreateContext create_context
+u32 GadTools::create_context_body(u32 list) {
     if (machine_ == nullptr || exec_ == nullptr) {
         return 0;
     }
@@ -1461,6 +1503,19 @@ u32 GadTools::create_context(u32 list) {
 }
 
 u32 GadTools::create_gadget(u32 kind, u32 previous, u32 new_gadget, u32 tags) {
+    const FunctionSlot& s = slots_[slot_of(gadtools_lvo::CreateGadgetA)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kCreateGadgetA, base_, args_of<kCreateGadgetA>(kind, previous, new_gadget, tags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return create_gadget_body(kind, previous, new_gadget, tags);
+}
+
+// body of: CreateGadgetA create_gadget
+u32 GadTools::create_gadget_body(u32 kind, u32 previous, u32 new_gadget, u32 tags) {
     if (machine_ == nullptr || exec_ == nullptr) {
         return 0;
     }
@@ -1469,6 +1524,19 @@ u32 GadTools::create_gadget(u32 kind, u32 previous, u32 new_gadget, u32 tags) {
 }
 
 bool GadTools::set_gadget_attrs(u32 gadget, u32 window, u32 tags) {
+    const FunctionSlot& s = slots_[slot_of(gadtools_lvo::GT_SetGadgetAttrsA)];
+    if (exec_ != nullptr && gadget != 0 && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kGT_SetGadgetAttrsA, base_, args_of<kGT_SetGadgetAttrsA>(gadget, window, 0, tags));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran;
+        }
+    }
+    return set_gadget_attrs_body(gadget, window, tags);
+}
+
+// body of: GT_SetGadgetAttrsA set_gadget_attrs
+bool GadTools::set_gadget_attrs_body(u32 gadget, u32 window, u32 tags) {
     if (machine_ == nullptr || gadget == 0) {
         return false;
     }
@@ -1478,6 +1546,17 @@ bool GadTools::set_gadget_attrs(u32 gadget, u32 window, u32 tags) {
 }
 
 void GadTools::free_gadgets(u32 first) {
+    const FunctionSlot& s = slots_[slot_of(gadtools_lvo::FreeGadgets)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kFreeGadgets, base_, args_of<kFreeGadgets>(first)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_gadgets_body(first);
+}
+
+// body of: FreeGadgets free_gadgets
+void GadTools::free_gadgets_body(u32 first) {
     if (machine_ != nullptr && exec_ != nullptr) {
         Bus b(*machine_);
         GadToolsNatives::drop_gadgets(*this, b, first);
@@ -1485,6 +1564,17 @@ void GadTools::free_gadgets(u32 first) {
 }
 
 void GadTools::refresh_window(u32 window) {
+    const FunctionSlot& s = slots_[slot_of(gadtools_lvo::GT_RefreshWindow)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kGT_RefreshWindow, base_, args_of<kGT_RefreshWindow>(window, 0))
+                .state != CallState::Refused) {
+        return;
+    }
+    refresh_window_body(window);
+}
+
+// body of: GT_RefreshWindow refresh_window
+void GadTools::refresh_window_body(u32 window) {
     if (machine_ != nullptr && window != 0) {
         Bus b(*machine_);
         GadToolsNatives::draw_gadgets(*this, b, window);
@@ -1492,6 +1582,19 @@ void GadTools::refresh_window(u32 window) {
 }
 
 u32 GadTools::create_menus(u32 array) {
+    const FunctionSlot& s = slots_[slot_of(gadtools_lvo::CreateMenusA)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kCreateMenusA, base_, args_of<kCreateMenusA>(array, 0));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return create_menus_body(array);
+}
+
+// body of: CreateMenusA create_menus
+u32 GadTools::create_menus_body(u32 array) {
     if (machine_ == nullptr || exec_ == nullptr || array == 0) {
         return 0;
     }
@@ -1619,6 +1722,21 @@ GadTools::MenuFont GadTools::menu_font(u32 font, u32 text_attr) const {
 }
 
 bool GadTools::layout_menus(u32 menu, u32 font) {
+    // LayoutMenusA names the font through a VisualInfo, which a TextFont
+    // of the caller's is not: such a call is Hombre's own.
+    const FunctionSlot& s = slots_[slot_of(gadtools_lvo::LayoutMenusA)];
+    if (font == 0 && exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kLayoutMenusA, base_, args_of<kLayoutMenusA>(menu, 0, 0));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return layout_menus_body(menu, font);
+}
+
+// body of: LayoutMenusA layout_menus
+bool GadTools::layout_menus_body(u32 menu, u32 font) {
     if (machine_ == nullptr) {
         return false;
     }
@@ -2721,6 +2839,9 @@ bool GadTools::init(Machine& m, Exec& exec, Graphics& graphics) {
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
+    for (FunctionSlot& s : slots_) {
+        s = FunctionSlot{};
+    }
     for (const GadToolsFunction& f : kGadToolsFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
@@ -2729,7 +2850,7 @@ bool GadTools::init(Machine& m, Exec& exec, Graphics& graphics) {
         return false;
     }
     const u32 base = exec.make_native_library(kGadToolsName, kHombreLibVersion, vectors_,
-                                              kVectors, this);
+                                              kVectors, this, ndk::LIB_SIZE, slots_);
     if (base == 0) {
         exec.free_mem(id_string, sizeof kIdString);
         return false;

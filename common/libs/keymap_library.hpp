@@ -123,24 +123,29 @@ public:
     // Builds the "usa" KeyMap and its KeyMapResource, adds the resource to
     // exec, and makes keymap.library with the keymap vectors. exec must be
     // initialised. False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec);
 
+    // helper: gives the base
     u32 base() const { return base_; }
 
     // The KeyMap of the "usa" KeyMapNode, which the library starts with.
+    // helper: reads a keymap
     u32 keymap() const { return keymap_; }
 
     // The KeyMap MapRawKey and MapANSI use when their keyMap argument is
     // null. The library starts with keymap(); SetKeyMapDefault and
     // console.device change it.
+    // helper: reads a keymap
     u32 default_keymap() const { return default_; }
-    void set_default_keymap(u32 keymap) { default_ = keymap; }
+    void set_default_keymap(u32 keymap);  // gate: SetKeyMapDefault
 
     // The characters the raw key code types under the qualifier in the
     // default keymap, as MapRawKey would give them, copied to out. 0 for a
     // key that types nothing, a key-up code, or more than max characters;
     // max is at most kScratchBytes. The library keeps the key that went down
     // before, so a dead key followed by a letter types the accented letter.
+    // helper: feeds input
     u32 map_vanilla(u16 code, u16 qualifier, u8* out, u32 max);
 
 private:
@@ -158,6 +163,7 @@ private:
     };
 
     u32 alloc_string(const char* text);
+    void set_default_keymap_body(u32 keymap);
     u32 map_raw(native::Bus& b, u32 event, u32 buffer, u32 length, u32 keymap);
     u32 map_code(native::Bus& b, KeyDown key, KeyDown previous, u32 buffer, u32 length,
                  u32 keymap);
@@ -174,6 +180,7 @@ private:
     u32 scratch_ = 0;
     KeyDown last_down_{};
     NativeVector vectors_[kVectors]{};
+    FunctionSlot slots_[kVectors]{};
 };
 
 }

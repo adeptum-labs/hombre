@@ -140,58 +140,70 @@ class GadTools {
 public:
     // Makes gadtools.library and adds it to exec's library list. exec must
     // be initialised. False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Graphics& graphics);
 
+    // helper: gives the base
     u32 gadtools_base() const { return base_; }
 
     // CreateMenusA and LayoutMenusA for code that is not the guest's: the
     // strip made from the NewMenu array at array, and the layout of the
     // strip starting at menu for the TextFont at font, which is the
     // default screen's for 0. False for an empty or faulty array.
-    u32 create_menus(u32 array);
-    bool layout_menus(u32 menu, u32 font = 0);
+    u32 create_menus(u32 array);  // gate: CreateMenusA
+    bool layout_menus(u32 menu, u32 font = 0);  // gate: LayoutMenusA
 
     // CreateContext, CreateGadgetA, FreeGadgets and GT_RefreshWindow for
     // code that is not the guest's, with their arguments and results.
-    u32 create_context(u32 list);
-    u32 create_gadget(u32 kind, u32 previous, u32 new_gadget, u32 tags);
+    u32 create_context(u32 list);  // gate: CreateContext
+    u32 create_gadget(u32 kind, u32 previous, u32 new_gadget, u32 tags);  // gate: CreateGadgetA
     // GT_SetGadgetAttrsA for code that is not the guest's: the gadget of
     // the window takes the tags and is drawn again. False when they fault.
-    bool set_gadget_attrs(u32 gadget, u32 window, u32 tags);
-    void free_gadgets(u32 first);
-    void refresh_window(u32 window);
+    bool set_gadget_attrs(u32 gadget, u32 window, u32 tags);  // gate: GT_SetGadgetAttrsA
+    void free_gadgets(u32 first);  // gate: FreeGadgets
+    void refresh_window(u32 window);  // gate: GT_RefreshWindow
 
     // Draws a gadget gadtools made, through rp of the window, as it stands:
     // Intuition calls it when a button is pressed or let go. False for a
     // GENERIC_KIND gadget, which its program draws, as Intuition does any
     // other boolean gadget.
+    // helper: draws a gadget from gadtools' own data
     bool render(u32 window, u32 rp, u32 gadget);
+    // helper: the render callback
     static bool render_gadget(void* ctx, u32 window, u32 rp, u32 gadget) {
         return static_cast<GadTools*>(ctx)->render(window, rp, gadget);
     }
     // A click let go over a gadget gadtools made, at x, y of its box: the
     // gadget takes its new state and gives the code of its IDCMP_GADGETUP.
     // False when the click sends none.
+    // helper: feeds a click
     bool release(u32 window, u32 gadget, i32 x, i32 y, u16& code);
     // A scroller or slider takes its state from where Intuition moved its
     // knob to, and gives the code its messages carry.
+    // helper: reads a gadget's state
     u16 prop_code(u32 gadget);
     // The same for a prop gadget of the window; false for a list view's
     // scroller, which scrolls the list and sends no message.
+    // helper: feeds a prop move
     bool prop_moved(u32 window, u32 gadget, u16& code);
+    // helper: the prop callback
     static bool prop_gadget_moved(void* ctx, u32 window, u32 gadget, u16& code) {
         return static_cast<GadTools*>(ctx)->prop_moved(window, gadget, code);
     }
     // Intuition, which draws the scrollers and string gadgets gadtools
     // makes when their attributes change.
+    // helper: sets Hombre up
     void set_intuition(Intuition* intuition) { intuition_ = intuition; }
+    // helper: the release callback
     static bool release_gadget(void* ctx, u32 window, u32 gadget, i32 x, i32 y, u16& code) {
         return static_cast<GadTools*>(ctx)->release(window, gadget, x, y, code);
     }
     // A click on a gadget gadtools made, at x, y of its box: a set of radio
     // buttons chooses the one under it and gives its ordinal as the code of
     // its IDCMP_GADGETDOWN. False when the click sends none.
+    // helper: feeds a click
     bool press(u32 window, u32 gadget, i32 x, i32 y, u16& code);
+    // helper: the press callback
     static bool press_gadget(void* ctx, u32 window, u32 gadget, i32 x, i32 y, u16& code) {
         return static_cast<GadTools*>(ctx)->press(window, gadget, x, y, code);
     }
@@ -201,7 +213,9 @@ public:
     // for more, and a scroller's top a step, up towards the start, and
     // report and code ask for the GADGETUP a drag ends with. False for any
     // other gadget.
+    // helper: feeds a wheel notch
     bool wheel(u32 window, u32 gadget, i32 steps, u16& code, bool& report);
+    // helper: the wheel callback
     static bool wheel_gadget(void* ctx, u32 window, u32 gadget, i32 steps, u16& code,
                              bool& report) {
         return static_cast<GadTools*>(ctx)->wheel(window, gadget, steps, code, report);
@@ -221,6 +235,14 @@ private:
     };
     MenuFont menu_font(u32 font, u32 text_attr) const;
     bool layout_strip(u32 menu, const MenuFont& font);
+
+    u32 create_menus_body(u32 array);
+    bool layout_menus_body(u32 menu, u32 font);
+    u32 create_context_body(u32 list);
+    u32 create_gadget_body(u32 kind, u32 previous, u32 new_gadget, u32 tags);
+    bool set_gadget_attrs_body(u32 gadget, u32 window, u32 tags);
+    void free_gadgets_body(u32 first);
+    void refresh_window_body(u32 window);
 
     void draw_cycle(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
                     i32 bottom, i32 baseline, bool selected, u32 font);
@@ -265,6 +287,7 @@ private:
     static constexpr u32 kPendingLevels = 256;
     std::vector<PendingLevel> pending_levels_;
     NativeVector vectors_[kVectors]{};
+    FunctionSlot slots_[kVectors]{};
 };
 
 }
