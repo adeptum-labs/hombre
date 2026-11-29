@@ -105,6 +105,9 @@ KCXXFLAGS := -std=c++23 -O2 -ffreestanding -fno-exceptions -fno-rtti -fno-thread
              -fno-pic -fno-pie -mno-red-zone -mcmodel=kernel -mno-sse -mno-mmx -nostdlib \
              -Wall -Wextra -Werror -MMD -MP $(KCXXEXTRA)
 KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000
+# x86-64 patches run on their caller's stack in ring 0, where no FPU state
+# is saved.
+%/common/libs/patch_native.o: KCXXFLAGS += -mgeneral-regs-only
 # The Wuffs C code is freestanding: its stdint.h and stdbool.h come from the
 # compiler, while common/image/kernel/ supplies stdlib.h and string.h. The
 # calloc and free it refers to get names of their own, so the kernel's
@@ -1041,6 +1044,17 @@ $(BUILD)/host/common/%.o: common/%.cpp
 $(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
+
+# The patch interface header is C: its check is compiled as C and linked in.
+$(BUILD)/host/tests/abi_c_check.o: tests/abi_c_check.c common/abi/hombre_patch.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Icommon -c $< -o $@
+
+$(BUILD)/tests/test_patch_abi: tests/test_patch_abi.cpp $(BUILD)/host/tests/abi_c_check.o \
+        $(COMMON_HOBJ) $(IMAGE_HOBJ)
+	@mkdir -p $(@D)
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(BUILD)/host/tests/abi_c_check.o $(COMMON_HOBJ) \
+	    $(IMAGE_HOBJ) -o $@
 
 # The test of the test disk needs the disk itself, which it finds through
 # the environment.

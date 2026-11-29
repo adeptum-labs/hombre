@@ -2161,29 +2161,13 @@ struct ExecOps {
             LogLine().text("exec: SetFunction refused: no function at ").hex(vec).send();
             return;
         }
-        const u32 w0 = b.r16(vec);
-        if (!b.ok()) {
-            return;
+        const u32 old = e.set_vector(lib, vec, function, e.calling_program(), e.task_);
+        if (old != 0) {
+            native::set_result(m, old);
         }
-        u32 old = 0;
-        if (w0 == native::kJmpAbsL) {
-            old = b.r32(vec + 2);
-        } else if ((w0 & 0xF000u) == native::kALine) {
-            old = stand_in(e, b, vec);
-        } else {
-            LogLine().text("exec: SetFunction of an unknown vector at ").hex(vec).send();
-        }
-        if (old == 0) {
-            return;
-        }
-        if (e.patches_.full() && !e.patches_.undoes(vec, function, old)) {
-            LogLine().text("exec: SetFunction refused: patch list full").send();
-            return;
-        }
-        e.patches_.note({vec, function, old, e.calling_program(), e.task_, lib});
-        e.write_vector(lib, vec, function);
-        native::set_result(m, old);
     }
+
+    static void run_patch(void* ctx, Machine& m) { of(ctx).run_native_patch(m); }
 
     // The stub of the native vector at vec, made on the first call. A vector
     // with no native of its own is A-line words without the RTS; its stub
@@ -3369,6 +3353,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     region_count_ = 0;
     patches_.clear();
     stub_count_ = 0;
+    native_patch_count_ = 0;
     cache_bits_ = 0;
     sig_alloc_ = 0x0000FFFF;
     signals_ = 0;
@@ -3485,6 +3470,13 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         }
         native::put_native_vector(b, base_, f.lvo, id);
     }
+    patch_native_id_ = jit.add_native(ExecOps::run_patch, this, "x86-64 patch");
+    if (patch_native_id_ == 0) {
+        LogLine().text("exec: no native ids left for ").text(kExecName).send();
+        m_ = nullptr;
+        return false;
+    }
+    bind_patch_api();
     for (u32 i = 0; i < kGates; ++i) {
         const u32 vec = base_ - kExecGates[i]->lvo;
         slots_[i] = FunctionSlot{vec, b.r32(vec), 0};
@@ -6051,6 +6043,32 @@ void Exec::forget_vectors(u32 lo, u32 hi) {
         }
     }
     stub_count_ = kept;
+}
+
+u32 Exec::set_vector(u32 lib, u32 vec, u32 function, u32 program, u32 task) {
+    Bus b(*m_);
+    const u32 w0 = b.r16(vec);
+    if (!b.ok()) {
+        return 0;
+    }
+    u32 old = 0;
+    if (w0 == native::kJmpAbsL) {
+        old = b.r32(vec + 2);
+    } else if ((w0 & 0xF000u) == native::kALine) {
+        old = ExecOps::stand_in(*this, b, vec);
+    } else {
+        LogLine().text("exec: SetFunction of an unknown vector at ").hex(vec).send();
+    }
+    if (old == 0) {
+        return 0;
+    }
+    if (patches_.full() && !patches_.undoes(vec, function, old)) {
+        LogLine().text("exec: SetFunction refused: patch list full").send();
+        return 0;
+    }
+    patches_.note({vec, function, old, program, task, lib});
+    write_vector(lib, vec, function);
+    return old;
 }
 
 void Exec::write_vector(u32 lib, u32 vec, u32 function) {

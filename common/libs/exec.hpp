@@ -30,6 +30,7 @@
 #include "../types.hpp"
 #include "native.hpp"
 #include "patch_gate.hpp"
+#include "patch_native.hpp"
 #include "patch_registry.hpp"
 #include "version.hpp"
 
@@ -561,6 +562,9 @@ public:
     u32 alloc_entry(u32 list);              // gate: AllocEntry
     void free_entry(u32 list);              // gate: FreeEntry
 
+    // Puts an x86-64 patch on a function, for abi/hombre_patch.h.
+    i32 install_patch(const HombrePatchDesc& d, u32& handle, u32& old_fn);
+
     // How often a patched function ran its own code for the reason.
     u32 patch_bypasses(Bypass why) const { return bypasses_[static_cast<u32>(why)]; }
 
@@ -1056,6 +1060,15 @@ private:
     // gone: the memory was freed or a new table was made there.
     void forget_vectors(u32 lo, u32 hi);
     PatchRegistry patches_;
+    // Puts function on the vector at vec of the library at lib, as
+    // SetFunction does, for the owner. The old function, 0 when refused.
+    u32 set_vector(u32 lib, u32 vec, u32 function, u32 program, u32 task);
+    NativePatch native_patches_[kMaxNativePatches]{};
+    u32 native_patch_count_ = 0;
+    u16 patch_native_id_ = 0;
+    // The native in every x86-64 patch's stub.
+    void run_native_patch(m68k::Machine& m);
+    void bind_patch_api();
     VectorStub stubs_[kMaxVectorStubs]{};
     u32 stub_count_ = 0;
     u32 cache_bits_ = 0;  // what CacheControl was last given
