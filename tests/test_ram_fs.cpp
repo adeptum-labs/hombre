@@ -49,10 +49,20 @@ struct FakeStore {
     u32 days = kClockDays;
     u32 minute = kClockMinute;
     u32 tick = kClockTick;
+    // Writes this many bytes to the file from inside the next alloc.
+    RamFs* fs = nullptr;
+    u32 nested_node = 0;
+    u32 nested_bytes = 0;
 };
 
 u32 fake_alloc(void* ctx, u32 bytes) {
     FakeStore& store = *static_cast<FakeStore*>(ctx);
+    if (store.nested_bytes != 0) {
+        const std::vector<u8> bytes(store.nested_bytes, 'b');
+        store.nested_bytes = 0;
+        CHECK_EQ(store.fs->write(store.nested_node, 0, bytes.data(),
+                                 static_cast<u32>(bytes.size())), 0u);
+    }
     if (store.fail_alloc) {
         return 0;
     }
@@ -381,6 +391,20 @@ void alloc_failure_keeps_file() {
     CHECK_EQ(f.fs.node(empty).data, 0u);
 }
 
+// An alloc may run code that writes to the very file that is growing.
+void a_write_made_during_an_alloc_keeps_its_data() {
+    Fixture f;
+    const u32 file = make_file(f.fs, 0, "log");
+    f.fake.fs = &f.fs;
+    f.fake.nested_node = file;
+    f.fake.nested_bytes = 300;
+    write_text(f.fs, file, 0, "aaaaaaaaaa");
+    std::vector<u8> expected(300, 'b');
+    std::fill(expected.begin(), expected.begin() + 10, u8{'a'});
+    expect_bytes(read_all(f.fs, file), expected);
+    CHECK_EQ(f.fake.live, f.fs.node(file).capacity);
+}
+
 void node_table_full() {
     Fixture f;
     for (u32 i = 0; i + 1 < RamFs::kMaxNodes; ++i) {
@@ -500,6 +524,7 @@ int main() {
     rename_rules();
     rename_case_only_keeps_node();
     alloc_failure_keeps_file();
+    a_write_made_during_an_alloc_keeps_its_data();
     node_table_full();
     comment_limit();
     protection_and_date_stored();

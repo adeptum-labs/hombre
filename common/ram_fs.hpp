@@ -306,7 +306,7 @@ public:
             zero_fill(f, f.size, pos);
         }
         store_.write(store_.ctx, f.data + pos, src, n);
-        f.size = needed;
+        f.size = end > f.size ? end : f.size;
         stamp(f);
         return 0;
     }
@@ -550,6 +550,12 @@ private:
         const u32 addr = store_.alloc(store_.ctx, new_capacity);
         if (addr == 0) {
             return ERROR_DISK_FULL;
+        }
+        // The alloc may run code that writes to this very file, or deletes
+        // it.
+        if (!f.used || needed <= f.capacity) {
+            store_.free(store_.ctx, addr, new_capacity);
+            return f.used ? 0 : ERROR_OBJECT_NOT_FOUND;
         }
         copy_data(addr, f);
         if (f.data != 0 && f.capacity > 0) {
