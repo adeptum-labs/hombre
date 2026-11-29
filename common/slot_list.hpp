@@ -25,16 +25,20 @@
 
 #include "types.hpp"
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
 namespace hombre {
 
 // Records that come and go at run time: each one lives in its own
-// allocation, so a pointer to it stays good until that record is removed,
-// however many are added or removed around it. Records keep the order they
-// were added in. The list grows as needed up to its cap, which keeps a
-// runaway program from taking all memory; 0 means no cap.
+// allocation, so a pointer to it stays good however many are added or
+// removed around it. A removed record is emptied and its allocation kept for
+// a later add: code that held it over the removal, as a patch run in the
+// middle of a library may make it do, reads an empty or another record and
+// never freed memory. Records keep the order they were added in. The list
+// grows as needed up to its cap, which keeps a runaway program from taking
+// all memory; 0 means no cap.
 template <typename T>
 class SlotList {
 public:
@@ -46,15 +50,20 @@ public:
         if (cap_ != 0 && items_.size() >= cap_) {
             return nullptr;
         }
-        items_.push_back(std::make_unique<T>());
+        if (spare_.empty()) {
+            items_.push_back(std::make_unique<T>());
+        } else {
+            items_.push_back(std::move(spare_.back()));
+            spare_.pop_back();
+        }
         return items_.back().get();
     }
 
-    // Removes the record, freeing it; one not in the list is ignored.
+    // Removes the record; one not in the list is ignored.
     void remove(const T* record) {
-        for (auto it = items_.begin(); it != items_.end(); ++it) {
-            if (it->get() == record) {
-                items_.erase(it);
+        for (usize i = 0; i < items_.size(); ++i) {
+            if (items_[i].get() == record) {
+                retire(i);
                 return;
             }
         }
@@ -83,10 +92,20 @@ public:
     // Removes every record pred accepts.
     template <typename Pred>
     void remove_if(Pred pred) {
-        std::erase_if(items_, [&](const std::unique_ptr<T>& item) { return pred(*item); });
+        for (usize i = 0; i < items_.size();) {
+            if (pred(*items_[i])) {
+                retire(i);
+            } else {
+                ++i;
+            }
+        }
     }
 
-    void clear() { items_.clear(); }
+    void clear() {
+        while (!items_.empty()) {
+            retire(items_.size() - 1);
+        }
+    }
     usize size() const { return items_.size(); }
     bool empty() const { return items_.empty(); }
     bool full() const { return cap_ != 0 && items_.size() >= cap_; }
@@ -95,35 +114,51 @@ public:
     T& operator[](usize i) { return *items_[i]; }
     const T& operator[](usize i) const { return *items_[i]; }
 
-    // Iterates the records themselves. Adding or removing records while
-    // iterating invalidates the iterators, not the records.
-    template <typename Inner, typename Value>
+    // Iterates the records themselves, by position: adding or removing
+    // records while iterating never leaves the iterator dangling, though it
+    // may then skip a record.
+    template <typename List, typename Value>
     class Iter {
     public:
-        explicit Iter(Inner at) : at_(at) {}
-        Value& operator*() const { return **at_; }
-        Value* operator->() const { return at_->get(); }
+        Iter(List* list, usize at) : list_(list), at_(at) {}
+        Value& operator*() const { return (*list_)[at_]; }
+        Value* operator->() const { return &(*list_)[at_]; }
         Iter& operator++() {
             ++at_;
             return *this;
         }
-        bool operator==(const Iter& other) const { return at_ == other.at_; }
+        // Two past the end are equal, however the list shrank meanwhile.
+        bool operator==(const Iter& other) const {
+            return at_ == other.at_ || (done() && other.done());
+        }
 
     private:
-        Inner at_;
+        bool done() const { return at_ >= list_->size(); }
+
+        List* list_;
+        usize at_;
     };
 
-    using iterator = Iter<typename std::vector<std::unique_ptr<T>>::iterator, T>;
-    using const_iterator =
-        Iter<typename std::vector<std::unique_ptr<T>>::const_iterator, const T>;
+    using iterator = Iter<SlotList, T>;
+    using const_iterator = Iter<const SlotList, const T>;
 
-    iterator begin() { return iterator(items_.begin()); }
-    iterator end() { return iterator(items_.end()); }
-    const_iterator begin() const { return const_iterator(items_.begin()); }
-    const_iterator end() const { return const_iterator(items_.end()); }
+    iterator begin() { return iterator(this, 0); }
+    iterator end() { return iterator(this, kEnd); }
+    const_iterator begin() const { return const_iterator(this, 0); }
+    const_iterator end() const { return const_iterator(this, kEnd); }
 
 private:
+    static constexpr usize kEnd = ~usize{0};
+
+    void retire(usize at) {
+        std::unique_ptr<T> item = std::move(items_[at]);
+        items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(at));
+        *item = T{};
+        spare_.push_back(std::move(item));
+    }
+
     std::vector<std::unique_ptr<T>> items_;
+    std::vector<std::unique_ptr<T>> spare_;
     usize cap_ = 0;
 };
 

@@ -8791,7 +8791,7 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     return true;
 }
 
-void Intuition::draw_requester(Bus& b, const Block& block) {
+void Intuition::draw_requester(Bus& b, Block block) {
     const WindowRecord* rec = find_window_record(block.window);
     if (rec == nullptr || rec->rp == 0) {
         return;
@@ -8829,7 +8829,7 @@ void Intuition::draw_requester(Bus& b, const Block& block) {
 
 // A requester gadget's box in the window: its place counts from the
 // requester's corner, and its relative edges from the requester's size.
-Rect Intuition::requester_gadget_box(Bus& b, const Block& block, u32 gadget) {
+Rect Intuition::requester_gadget_box(Bus& b, Block block, u32 gadget) {
     WindowView frame{};
     frame.width = block.box.x1 - block.box.x0 + 1;
     frame.height = block.box.y1 - block.box.y0 + 1;
@@ -8844,7 +8844,7 @@ Rect Intuition::requester_gadget_box(Bus& b, const Block& block, u32 gadget) {
 // A boolean requester gadget: its image or border, the select one while
 // selected with GFLG_GADGHIMAGE, its text, and its box complemented while
 // selected with GFLG_GADGHCOMP. Gadgets of other kinds are not drawn.
-void Intuition::draw_requester_gadget(Bus& b, const Block& block, u32 gadget) {
+void Intuition::draw_requester_gadget(Bus& b, Block block, u32 gadget) {
     const WindowRecord* rec = find_window_record(block.window);
     const u32 type = b.r16(gadget + ndk::gg_GadgetType);
     const u32 flags = b.r16(gadget + ndk::gg_Flags);
@@ -8876,26 +8876,26 @@ void Intuition::draw_requester_gadget(Bus& b, const Block& block, u32 gadget) {
 }
 
 // The newest requester of the window, which takes its clicks.
-Intuition::Block* Intuition::top_request(u32 window) {
+Intuition::Block Intuition::top_request(u32 window) const {
     for (auto it = blocks_.rbegin(); it != blocks_.rend(); ++it) {
         if (it->window == window) {
-            return &*it;
+            return *it;
         }
     }
-    return nullptr;
+    return {};
 }
 
 // A press in a blocked window: a boolean gadget of its newest requester
 // is held, drawn selected and, with GACT_IMMEDIATE, reported.
 bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
-    const Block* block = top_request(window);
+    const Block block = top_request(window);
     const WindowView w = load_window(b, window);
-    if (block == nullptr || !w.ok) {
+    if (block.window == 0 || !w.ok) {
         return false;
     }
     const i32 wx = x - w.left;
     const i32 wy = y - w.top;
-    u32 gadget = b.r32(block->requester + rq_ReqGadget);
+    u32 gadget = b.r32(block.requester + rq_ReqGadget);
     for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
         const u32 gflags = b.r16(gadget + ndk::gg_Flags);
         const u32 activation = b.r16(gadget + ndk::gg_Activation);
@@ -8906,12 +8906,12 @@ bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
         }
         if ((type & ndk::GTYP_GTYPEMASK) != ndk::GTYP_BOOLGADGET ||
             (gflags & ndk::GFLG_DISABLED) != 0 ||
-            !in_rect(requester_gadget_box(b, *block, gadget), wx, wy)) {
+            !in_rect(requester_gadget_box(b, block, gadget), wx, wy)) {
             gadget = next;
             continue;
         }
         b.w16(gadget + ndk::gg_Flags, gflags | ndk::GFLG_SELECTED);
-        draw_requester_gadget(b, *block, gadget);
+        draw_requester_gadget(b, block, gadget);
         pressed_gadget_window_ = window;
         pressed_gadget_ = GadgetKind::Requester;
         pressed_bool_gadget_ = gadget;
@@ -8929,15 +8929,15 @@ bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
 void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const u32 gadget = pressed_bool_gadget_;
     pressed_bool_gadget_ = 0;
-    Block* block = top_request(window);
+    const Block block = top_request(window);
     const WindowView w = load_window(b, window);
-    if (gadget == 0 || block == nullptr || !w.ok) {
+    if (gadget == 0 || block.window == 0 || !w.ok) {
         return;
     }
     const u32 activation = b.r16(gadget + ndk::gg_Activation);
     const bool inside = window_at(x, y) == window &&
-                        in_rect(requester_gadget_box(b, *block, gadget), x - w.left, y - w.top);
-    const u32 requester = block->requester;
+                        in_rect(requester_gadget_box(b, block, gadget), x - w.left, y - w.top);
+    const u32 requester = block.requester;
     b.w16(gadget + ndk::gg_Flags, b.r16(gadget + ndk::gg_Flags) & ~ndk::GFLG_SELECTED);
     if (!b.ok()) {
         return;
@@ -8950,9 +8950,9 @@ void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
         const u32 bg = b.r8(rec->rp + ndk::rp_BgPen);
         const u32 mode = b.r8(rec->rp + ndk::rp_DrawMode);
         if ((b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_GADGHIGHBITS) == ndk::GFLG_GADGHCOMP) {
-            complement_box(b, rec->rp, requester_gadget_box(b, *block, gadget));
+            complement_box(b, rec->rp, requester_gadget_box(b, block, gadget));
         } else {
-            draw_requester_gadget(b, *block, gadget);
+            draw_requester_gadget(b, block, gadget);
         }
         graphics_->set_pens(rec->rp, fg, bg, mode);
     }
@@ -9026,13 +9026,12 @@ void Intuition::free_saved(const Block& block) {
 
 // A window that closes takes its requesters with it, unreplied.
 void Intuition::drop_requests(u32 window) {
-    for (auto it = blocks_.begin(); it != blocks_.end();) {
-        if (it->window != window) {
-            ++it;
-            continue;
-        }
-        free_saved(*it);
-        it = blocks_.erase(it);
+    // Each leaves the list before its bitmap is freed, which a patch may run.
+    for (Block block = top_request(window); block.window != 0; block = top_request(window)) {
+        std::erase_if(blocks_, [&](const Block& other) {
+            return other.window == window && other.requester == block.requester;
+        });
+        free_saved(block);
     }
     if (pressed_gadget_ == GadgetKind::Requester && pressed_gadget_window_ == window) {
         pressed_gadget_ = GadgetKind::None;

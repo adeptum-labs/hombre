@@ -1117,10 +1117,13 @@ private:
     void end_request(u32 requester, u32 window);
     void drop_requests(u32 window);
     void free_saved(const Block& block);
-    void draw_requester(native::Bus& b, const Block& block);
-    Rect requester_gadget_box(native::Bus& b, const Block& block, u32 gadget);
-    void draw_requester_gadget(native::Bus& b, const Block& block, u32 gadget);
-    Block* top_request(u32 window);
+    // A Block goes by value to what draws it: a patch run on the way may end
+    // or open a requester, which moves the list.
+    void draw_requester(native::Bus& b, Block block);
+    Rect requester_gadget_box(native::Bus& b, Block block, u32 gadget);
+    void draw_requester_gadget(native::Bus& b, Block block, u32 gadget);
+    // The newest requester of the window, one with no window when it has none.
+    Block top_request(u32 window) const;
     bool hit_requester_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     void release_requester_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     bool bar_button_lit_ = false;  // the held Close, Depth or Zoom button shows pressed

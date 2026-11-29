@@ -102,6 +102,37 @@ void remove_if_and_clear_empty_the_list() {
     CHECK(list.empty());
 }
 
+void a_removed_record_is_empty_and_given_out_again() {
+    SlotList<Record> list;
+    Record* gone = list.add();
+    gone->addr = 7;
+    list.remove(gone);
+    CHECK_EQ(gone->addr, 0u);
+    CHECK(list.add() == gone);
+    gone->addr = 8;
+    list.clear();
+    CHECK_EQ(gone->addr, 0u);
+}
+
+void removing_while_iterating_leaves_the_loop_in_the_list() {
+    SlotList<Record> list;
+    for (u32 i = 1; i <= 4; ++i) {
+        list.add()->addr = i;
+    }
+    u32 seen = 0;
+    for (const Record& r : list) {
+        CHECK(r.addr != 0);
+        ++seen;
+        list.remove_if([](const Record& other) { return other.addr > 2; });
+    }
+    CHECK_EQ(seen, 2u);
+    for (const Record& r : list) {
+        CHECK(r.addr != 0);
+        list.clear();
+    }
+    CHECK(list.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -109,5 +140,7 @@ int main() {
     records_keep_the_order_they_were_added_in();
     the_cap_stops_adding();
     remove_if_and_clear_empty_the_list();
+    a_removed_record_is_empty_and_given_out_again();
+    removing_while_iterating_leaves_the_loop_in_the_list();
     return check::finish("test_slot_list");
 }
