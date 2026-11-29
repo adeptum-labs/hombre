@@ -1242,13 +1242,25 @@ public:
     // The n bytes at p, 0 when there is no memory. One per object, as string().
     u32 bytes(const void* p, u32 n);
 
+    // A cleared buffer of n bytes for a result, 0 when there is no memory.
+    u32 buffer(u32 n);
+
+    // Copies the n bytes at guest into host. False outside guest memory.
+    bool copy_out(u32 guest, void* host, u32 n);
+
 private:
-    u32 allocate(u32 n);
+    static constexpr u32 kBlocks = 4;
+
+    u32 allocate(u32 n, bool clear);
     void release();
 
     Exec& e_;
-    u32 block_ = 0;
-    u32 bytes_ = 0;
+    struct Block {
+        u32 addr;
+        u32 bytes;
+    };
+    Block blocks_[kBlocks]{};
+    u32 count_ = 0;
 };
 
 class InternalCall {

@@ -8596,7 +8596,7 @@ struct DosOps {
             native::set_result(m, 0);
             return;
         }
-        const u32 seglist = d.load_seg(name);
+        const u32 seglist = d.load_seg_body(name);
         native::set_result(m, seglist);
         // D1 has it too, where the overlay manager reads it.
         m.cpu.d[1] = seglist;
@@ -9502,47 +9502,6 @@ struct DosOps {
             m, run_seg(d, b, seglist, args, length, 0, 0, d.stack_size_of(d.cur())));
     }
 
-    // Opens name for a redirection through Open, as a program would.
-    // Returns the file handle, 0 when it cannot be opened.
-    static u32 open_redirect(Dos& d, Bus& b, const char* name, u32 mode) {
-        Machine& m = b.machine();
-        const u32 length = length_of(name) + 1;
-        const u32 text = d.exec_->alloc_mem(length, MEMF_PUBLIC | MEMF_CLEAR);
-        if (text == 0) {
-            return 0;
-        }
-        for (u32 i = 0; i < length; ++i) {
-            b.w8(text + i, static_cast<u8>(name[i]));
-        }
-        u32 saved[3];
-        saved[0] = m.cpu.d[0];
-        saved[1] = m.cpu.d[1];
-        saved[2] = m.cpu.d[2];
-        m.cpu.d[1] = text;
-        m.cpu.d[2] = mode;
-        m.cpu.d[0] = 0;
-        open(&d, m);
-        const u32 handle = m.cpu.d[0];
-        m.cpu.d[0] = saved[0];
-        m.cpu.d[1] = saved[1];
-        m.cpu.d[2] = saved[2];
-        d.exec_->free_mem(text, length);
-        return handle;
-    }
-
-    static void close_redirect(Dos& d, Bus& b, u32 handle) {
-        if (handle == 0) {
-            return;
-        }
-        Machine& m = b.machine();
-        const u32 saved0 = m.cpu.d[0];
-        const u32 saved1 = m.cpu.d[1];
-        m.cpu.d[1] = handle;
-        close(&d, m);
-        m.cpu.d[0] = saved0;
-        m.cpu.d[1] = saved1;
-    }
-
     // Takes <file, >file and >>file out of args, outside quotes, into the
     // input and output file names. False when a name is missing or too long.
     static bool split_redirects(const char* args, char (&clean)[Dos::kMaxArgs + 1],
@@ -9655,25 +9614,19 @@ struct DosOps {
         u32 opened_in = 0;
         u32 opened_out = 0;
         if (redirect_in[0] != '\0') {
-            opened_in = open_redirect(d, b, redirect_in, MODE_OLDFILE);
+            opened_in = d.open_redirection(redirect_in, false, false);
             if (opened_in == 0) {
-                unload(d, seglist);
+                d.unload_seg(seglist);
                 return false;
             }
             input = opened_in;
         }
         if (redirect_out[0] != '\0') {
-            opened_out = open_redirect(d, b, redirect_out, append ? MODE_READWRITE : MODE_NEWFILE);
+            opened_out = d.open_redirection(redirect_out, true, append);
             if (opened_out == 0) {
-                close_redirect(d, b, opened_in);
-                unload(d, seglist);
+                d.close_redirection(opened_in);
+                d.unload_seg(seglist);
                 return false;
-            }
-            if (append) {
-                const i64 slot = handle_slot(d, opened_out);
-                if (slot >= 0) {
-                    d.files_[slot].pos = fs_size(d, d.files_[slot].entry);
-                }
             }
             output = opened_out;
         }
@@ -9693,7 +9646,7 @@ struct DosOps {
             u32 process = 0;
             u32 cli = 0;
             if (!d.spawn_process(spec, process, cli)) {
-                unload(d, seglist);
+                d.unload_seg(seglist);
                 return false;
             }
             rc = 0;
@@ -9701,9 +9654,9 @@ struct DosOps {
         }
         rc = run_seg(d, b, seglist, s, length_of(s), input, output,
                      d.stack_size_of(d.cur()));
-        unload(d, seglist);
-        close_redirect(d, b, opened_in);
-        close_redirect(d, b, opened_out);
+        d.unload_seg(seglist);
+        d.close_redirection(opened_in);
+        d.close_redirection(opened_out);
         return true;
     }
 
@@ -9923,6 +9876,63 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::MatchPatternNoCase, DosOps::match_pattern_nc, "MatchPatternNoCase"},
     {dos_lvo::ExAllEnd, DosOps::ex_all_end, "ExAllEnd"},
 };
+
+// dos's gated functions.
+constexpr FunctionDef kOpen{dos_lvo::Open, "Open", DosOps::open, 2,
+                            {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kClose{dos_lvo::Close, "Close", DosOps::close, 1, {Reg::D1}, false, 0,
+                             true};
+constexpr FunctionDef kRead{dos_lvo::Read, "Read", DosOps::read, 3, {Reg::D1, Reg::D2, Reg::D3},
+                            false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kWrite{dos_lvo::Write, "Write", DosOps::write, 3,
+                             {Reg::D1, Reg::D2, Reg::D3}, false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kSeek{dos_lvo::Seek, "Seek", DosOps::seek, 3, {Reg::D1, Reg::D2, Reg::D3},
+                            false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kDeleteFile{dos_lvo::DeleteFile, "DeleteFile", DosOps::delete_file, 1,
+                                  {Reg::D1}, false, 0, false};
+constexpr FunctionDef kRename{dos_lvo::Rename, "Rename", DosOps::rename_lvo, 2,
+                              {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kLock{dos_lvo::Lock, "Lock", DosOps::lock, 2, {Reg::D1, Reg::D2}, false, 0,
+                            false};
+constexpr FunctionDef kUnLock{dos_lvo::UnLock, "UnLock", DosOps::unlock, 1, {Reg::D1}, false, 0,
+                              true};
+constexpr FunctionDef kExamine{dos_lvo::Examine, "Examine", DosOps::examine, 2,
+                               {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kExNext{dos_lvo::ExNext, "ExNext", DosOps::ex_next, 2,
+                              {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kInfo{dos_lvo::Info, "Info", DosOps::info, 2, {Reg::D1, Reg::D2}, false, 0,
+                            false};
+constexpr FunctionDef kCreateDir{dos_lvo::CreateDir, "CreateDir", DosOps::create_dir, 1,
+                                 {Reg::D1}, false, 0, false};
+constexpr FunctionDef kCurrentDir{dos_lvo::CurrentDir, "CurrentDir", DosOps::current_dir, 1,
+                                  {Reg::D1}, false, 0, false};
+constexpr FunctionDef kIoErr{dos_lvo::IoErr, "IoErr", DosOps::io_err, 0, {}, true, 0, true};
+constexpr FunctionDef kLoadSeg{dos_lvo::LoadSeg, "LoadSeg", DosOps::load_seg_lvo, 1, {Reg::D1},
+                               false, 0, false};
+constexpr FunctionDef kUnLoadSeg{dos_lvo::UnLoadSeg, "UnLoadSeg", DosOps::unload_seg, 1,
+                                 {Reg::D1}, false, 0, true};
+constexpr FunctionDef kSetComment{dos_lvo::SetComment, "SetComment", DosOps::set_comment, 2,
+                                  {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kSetProtection{dos_lvo::SetProtection, "SetProtection",
+                                     DosOps::set_protection, 2, {Reg::D1, Reg::D2}, false, 0,
+                                     false};
+constexpr FunctionDef kSetVar{dos_lvo::SetVar, "SetVar", DosOps::set_var, 4,
+                              {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0, false};
+constexpr FunctionDef kGetVar{dos_lvo::GetVar, "GetVar", DosOps::get_var, 4,
+                              {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kDeleteVar{dos_lvo::DeleteVar, "DeleteVar", DosOps::delete_var_lvo, 2,
+                                 {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kSetIoErr{dos_lvo::SetIoErr, "SetIoErr", DosOps::set_io_err_lvo, 1,
+                                {Reg::D1}, false, 0, true};
+constexpr FunctionDef kFault{dos_lvo::Fault, "Fault", DosOps::fault, 4,
+                             {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0, false};
+constexpr FunctionDef kGetCurrentDirName{dos_lvo::GetCurrentDirName, "GetCurrentDirName",
+                                         DosOps::get_current_dir_name, 2, {Reg::D1, Reg::D2},
+                                         false, 0, false};
+constexpr FunctionDef kGetPrompt{dos_lvo::GetPrompt, "GetPrompt", DosOps::get_prompt, 2,
+                                 {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kSetPrompt{dos_lvo::SetPrompt, "SetPrompt", DosOps::set_prompt, 1,
+                                 {Reg::D1}, false, 0, false};
 
 }
 
@@ -10621,7 +10631,7 @@ u32 Dos::start_background(const char* path, const char* args) {
     }
     const u32 input = open_nil(0);
     if (input == 0) {
-        DosOps::unload(*this, seglist);
+        unload_seg(seglist);
         return 0;
     }
     // The output of the shell that starts it, shared: the shell keeps it
@@ -10645,8 +10655,8 @@ u32 Dos::start_background(const char* path, const char* args) {
     u32 process = 0;
     u32 cli = 0;
     if (!spawn_process(spec, process, cli)) {
-        DosOps::close_handle(*this, input);
-        DosOps::unload(*this, seglist);
+        close_redirection(input);
+        unload_seg(seglist);
         return 0;
     }
     (void)process;
@@ -10845,11 +10855,14 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
+    for (FunctionSlot& s : slots_) {
+        s = FunctionSlot{};
+    }
     for (const DosFunction& f : kDosFunctions) {
         vectors_[f.lvo / LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
     base_ = exec.make_native_library(kDosName, kHombreLibVersion, vectors_, kVectors, this,
-                                     dl_SIZEOF);
+                                     dl_SIZEOF, slots_);
     if (base_ == 0) {
         exec.free_mem(block_, kBlockBytes);
         m_ = nullptr;
@@ -11101,6 +11114,24 @@ bool Dos::add_ram_defaults() {
 }
 
 u32 Dos::load_seg(const char* path) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::LoadSeg)];
+    if (m_ != nullptr && exec_ != nullptr && path != nullptr && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(path);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand ").text(path).text(" to a patch").send();
+            return 0;
+        }
+        const CallResult c = exec_->call_patched(s, kLoadSeg, base_, args_of<kLoadSeg>(copy));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return load_seg_body(path);
+}
+
+// body of: LoadSeg load_seg load_seg_lvo
+u32 Dos::load_seg_body(const char* path) {
     if (m_ == nullptr || path == nullptr) {
         return 0;
     }
@@ -11171,6 +11202,18 @@ u32 Dos::load_seg(const char* path) {
 }
 
 Dos::FileInfo Dos::file_info(const char* name) {
+    const FunctionSlot& lock = slots_[slot_of(dos_lvo::Lock)];
+    const FunctionSlot& examine_slot = slots_[slot_of(dos_lvo::Examine)];
+    const FunctionSlot& unlock = slots_[slot_of(dos_lvo::UnLock)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr &&
+        (exec_->patched(lock) || exec_->patched(examine_slot) || exec_->patched(unlock))) {
+        return file_info_through_patches(name);
+    }
+    return file_info_body(name);
+}
+
+// body of: Examine file_info
+Dos::FileInfo Dos::file_info_body(const char* name) {
     FileInfo info;
     DirEntry entry{};
     info.kind = DosOps::find_named(*this, name, entry);
@@ -11194,6 +11237,18 @@ Dos::FileInfo Dos::file_info(const char* name) {
 }
 
 Dos::Target Dos::examine(const char* name) {
+    const FunctionSlot& lock = slots_[slot_of(dos_lvo::Lock)];
+    const FunctionSlot& examine_slot = slots_[slot_of(dos_lvo::Examine)];
+    const FunctionSlot& unlock = slots_[slot_of(dos_lvo::UnLock)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr &&
+        (exec_->patched(lock) || exec_->patched(examine_slot) || exec_->patched(unlock))) {
+        return examine_through_patches(name);
+    }
+    return examine_body(name);
+}
+
+// body of: Examine examine
+Dos::Target Dos::examine_body(const char* name) {
     DirEntry entry{};
     Target target;
     target.kind = DosOps::find_named(*this, name, entry);
@@ -11203,6 +11258,21 @@ Dos::Target Dos::examine(const char* name) {
 
 bool Dos::list_dir(const char* name, void (*visit)(void* ctx, const char* name, bool is_dir),
                    void* ctx, u32& error) {
+    const FunctionSlot& lock = slots_[slot_of(dos_lvo::Lock)];
+    const FunctionSlot& examine_slot = slots_[slot_of(dos_lvo::Examine)];
+    const FunctionSlot& ex_next = slots_[slot_of(dos_lvo::ExNext)];
+    const FunctionSlot& unlock = slots_[slot_of(dos_lvo::UnLock)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr &&
+        (exec_->patched(lock) || exec_->patched(examine_slot) || exec_->patched(ex_next) ||
+         exec_->patched(unlock))) {
+        return list_dir_through_patches(name, visit, ctx, error);
+    }
+    return list_dir_body(name, visit, ctx, error);
+}
+
+// body of: ExNext list_dir
+bool Dos::list_dir_body(const char* name, void (*visit)(void* ctx, const char* name, bool is_dir),
+                        void* ctx, u32& error) {
     error = 0;
     if (m_ == nullptr || name == nullptr) {
         error = ERROR_INVALID_COMPONENT_NAME;
@@ -11237,7 +11307,184 @@ bool Dos::list_dir(const char* name, void (*visit)(void* ctx, const char* name, 
     return true;
 }
 
+bool Dos::examine_lock(u32 lock, u32 fib) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Examine)];
+    if (m_ != nullptr && exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kExamine, base_, args_of<kExamine>(lock, fib));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran && c.d0 != 0;
+        }
+    }
+    Bus b(*m_);
+    return DosOps::examine_impl(*this, b, lock, fib);
+}
+
+bool Dos::ex_next_lock(u32 lock, u32 fib) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::ExNext)];
+    if (m_ != nullptr && exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kExNext, base_, args_of<kExNext>(lock, fib));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran && c.d0 != 0;
+        }
+    }
+    Bus b(*m_);
+    return DosOps::ex_next_impl(*this, b, lock, fib);
+}
+
+bool Dos::info_lock(u32 lock, u32 id) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Info)];
+    if (m_ != nullptr && exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kInfo, base_, args_of<kInfo>(lock, id));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran && c.d0 != 0;
+        }
+    }
+    Bus b(*m_);
+    return DosOps::fill_info_data(*this, b, lock, id);
+}
+
+Dos::Target Dos::examine_through_patches(const char* name) {
+    Target target;
+    const u32 lock = lock_path(name);
+    if (lock == 0) {
+        return target;
+    }
+    GuestArgs args(*exec_);
+    const u32 fib = args.buffer(fib_SIZEOF);
+    if (fib == 0) {
+        LogLine().text("dos: no memory to examine ").text(name).text(" through a patch").send();
+        set_last_error(ERROR_NO_FREE_STORE);
+        unlock_path(lock);
+        return target;
+    }
+    const bool examined = examine_lock(lock, fib);
+    unlock_path(lock);
+    if (!examined) {
+        return target;
+    }
+    Bus b(*m_);
+    const i32 type = static_cast<i32>(b.r32(fib + fib_DirEntryType));
+    if (!b.ok()) {
+        return target;
+    }
+    target.kind = type == static_cast<i32>(ST_ROOT) ? TargetKind::VolumeRoot
+                  : type > 0                    ? TargetKind::Dir
+                                                : TargetKind::File;
+    target.size = target.kind == TargetKind::File ? b.r32(fib + fib_Size) : 0;
+    return b.ok() ? target : Target{};
+}
+
+Dos::FileInfo Dos::file_info_through_patches(const char* name) {
+    FileInfo info;
+    const u32 lock = lock_path(name);
+    if (lock == 0) {
+        return info;
+    }
+    GuestArgs args(*exec_);
+    const u32 fib = args.buffer(fib_SIZEOF);
+    if (fib == 0) {
+        LogLine().text("dos: no memory to examine ").text(name).text(" through a patch").send();
+        set_last_error(ERROR_NO_FREE_STORE);
+        unlock_path(lock);
+        return info;
+    }
+    const bool examined = examine_lock(lock, fib);
+    unlock_path(lock);
+    if (!examined) {
+        return info;
+    }
+    Bus b(*m_);
+    const i32 type = static_cast<i32>(b.r32(fib + fib_DirEntryType));
+    if (!b.ok()) {
+        return info;
+    }
+    info.kind = type == static_cast<i32>(ST_ROOT) ? TargetKind::VolumeRoot
+                : type > 0                    ? TargetKind::Dir
+                                              : TargetKind::File;
+    if (info.kind == TargetKind::VolumeRoot) {
+        return info;
+    }
+    info.protection = b.r32(fib + fib_Protection);
+    info.size = info.kind == TargetKind::File ? b.r32(fib + fib_Size) : 0;
+    info.blocks = b.r32(fib + fib_NumBlocks);
+    info.days = b.r32(fib + fib_DateStamp + ds_Days);
+    info.minutes = b.r32(fib + fib_DateStamp + ds_Minute);
+    info.ticks = b.r32(fib + fib_DateStamp + ds_Tick);
+    b.string(fib + fib_Comment, info.comment, sizeof info.comment);
+    return b.ok() ? info : FileInfo{};
+}
+
+bool Dos::list_dir_through_patches(const char* name,
+                                   void (*visit)(void* ctx, const char* name, bool is_dir),
+                                   void* ctx, u32& error) {
+    error = 0;
+    const u32 lock = lock_path(name);
+    if (lock == 0) {
+        error = last_error(exec_->this_task());
+        return false;
+    }
+    GuestArgs args(*exec_);
+    const u32 fib = args.buffer(fib_SIZEOF);
+    bool ok = fib != 0;
+    if (!ok) {
+        error = ERROR_NO_FREE_STORE;
+        LogLine().text("dos: no memory to list ").text(name).text(" through a patch").send();
+    } else {
+        ok = examine_lock(lock, fib);
+    }
+    while (ok) {
+        if (!ex_next_lock(lock, fib)) {
+            const u32 err = last_error(exec_->this_task());
+            if (err != 0 && err != ERROR_NO_MORE_ENTRIES) {
+                error = err;
+                ok = false;
+            }
+            break;
+        }
+        Bus b(*m_);
+        char entry[108];
+        const bool named = b.string(fib + fib_FileName, entry, sizeof entry);
+        const i32 type = static_cast<i32>(b.r32(fib + fib_DirEntryType));
+        if (!named || !b.ok()) {
+            ok = false;
+            break;
+        }
+        if (visit != nullptr) {
+            visit(ctx, entry, type > 0);
+        }
+    }
+    unlock_path(lock);
+    if (!ok) {
+        if (error == 0) {
+            error = last_error(exec_->this_task());
+        }
+        set_last_error(error);
+        return false;
+    }
+    set_last_error(0);
+    return true;
+}
+
 u32 Dos::lock_path(const char* name) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Lock)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            return 0;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kLock, base_, args_of<kLock>(copy, SHARED_LOCK));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return lock_path_body(name);
+}
+
+// body of: Lock lock_path
+u32 Dos::lock_path_body(const char* name) {
     if (m_ == nullptr || name == nullptr) {
         return 0;
     }
@@ -11260,6 +11507,18 @@ u32 Dos::lock_path(const char* name) {
 }
 
 bool Dos::unlock_path(u32 lock) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::UnLock)];
+    if (m_ != nullptr && exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kUnLock, base_, args_of<kUnLock>(lock));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran;
+        }
+    }
+    return unlock_path_body(lock);
+}
+
+// body of: UnLock unlock_path
+bool Dos::unlock_path_body(u32 lock) {
     if (m_ == nullptr) {
         return false;
     }
@@ -11267,6 +11526,19 @@ bool Dos::unlock_path(u32 lock) {
 }
 
 bool Dos::volume_usage(const char* name, u32& blocks, u32& used) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Info)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        VolumeInfo info;
+        const bool found = volume_info(name, info);
+        blocks = info.blocks;
+        used = info.used;
+        return found;
+    }
+    return volume_usage_body(name, blocks, used);
+}
+
+// body of: Info volume_usage
+bool Dos::volume_usage_body(const char* name, u32& blocks, u32& used) {
     VolumeInfo info;
     const bool found = volume_info(name, info);
     blocks = info.blocks;
@@ -11275,6 +11547,18 @@ bool Dos::volume_usage(const char* name, u32& blocks, u32& used) {
 }
 
 bool Dos::volume_info(const char* name, VolumeInfo& out) {
+    const FunctionSlot& lock = slots_[slot_of(dos_lvo::Lock)];
+    const FunctionSlot& info = slots_[slot_of(dos_lvo::Info)];
+    const FunctionSlot& unlock = slots_[slot_of(dos_lvo::UnLock)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr &&
+        (exec_->patched(lock) || exec_->patched(info) || exec_->patched(unlock))) {
+        return volume_info_through_patches(name, out);
+    }
+    return volume_info_body(name, out);
+}
+
+// body of: Info volume_info
+bool Dos::volume_info_body(const char* name, VolumeInfo& out) {
     out = VolumeInfo{};
     if (m_ == nullptr || name == nullptr) {
         return false;
@@ -11317,7 +11601,56 @@ bool Dos::volume_info(const char* name, VolumeInfo& out) {
     return b.ok();
 }
 
+bool Dos::volume_info_through_patches(const char* name, VolumeInfo& out) {
+    out = VolumeInfo{};
+    const u32 lock = lock_path(name);
+    if (lock == 0) {
+        return false;
+    }
+    GuestArgs args(*exec_);
+    const u32 id = args.buffer(id_SIZEOF);
+    if (id == 0) {
+        LogLine().text("dos: no memory to ask the volume of ").text(name).send();
+        set_last_error(ERROR_NO_FREE_STORE);
+        unlock_path(lock);
+        return false;
+    }
+    const bool informed = info_lock(lock, id);
+    Bus b(*m_);
+    bool ok = informed;
+    if (ok) {
+        out.blocks = b.r32(id + id_NumBlocks);
+        out.used = b.r32(id + id_NumBlocksUsed);
+        out.block_bytes = b.r32(id + id_BytesPerBlock);
+        out.writable = b.r32(id + id_DiskState) == ID_VALIDATED;
+        // The function has no word for the date; the lock names the volume
+        // node that keeps it.
+        const u32 volume = b.r32((lock << 2) + fl_Volume);
+        if (volume != 0) {
+            const u32 node = volume << 2;
+            out.days = b.r32(node + dol_VolumeDate + ds_Days);
+            out.minutes = b.r32(node + dol_VolumeDate + ds_Minute);
+            out.ticks = b.r32(node + dol_VolumeDate + ds_Tick);
+        }
+        ok = b.ok();
+    }
+    unlock_path(lock);
+    return ok;
+}
+
 void Dos::unload_seg(u32 seglist) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::UnLoadSeg)];
+    if (m_ != nullptr && exec_ != nullptr && seglist != 0 && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kUnLoadSeg, base_, args_of<kUnLoadSeg>(seglist));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    unload_seg_body(seglist);
+}
+
+// body of: UnLoadSeg unload_seg
+void Dos::unload_seg_body(u32 seglist) {
     if (m_ != nullptr && seglist != 0) {
         DosOps::unload(*this, seglist);
     }
@@ -11354,6 +11687,18 @@ void Dos::end_process(u32 process) {
 }
 
 bool Dos::read_file(const char* name, u8* data, u32 capacity, u32& got, u32& error) {
+    const FunctionSlot& open = slots_[slot_of(dos_lvo::Open)];
+    const FunctionSlot& read = slots_[slot_of(dos_lvo::Read)];
+    const FunctionSlot& close = slots_[slot_of(dos_lvo::Close)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && data != nullptr &&
+        (exec_->patched(open) || exec_->patched(read) || exec_->patched(close))) {
+        return read_file_through_patches(name, data, capacity, got, error);
+    }
+    return read_file_body(name, data, capacity, got, error);
+}
+
+// body of: Open read_file
+bool Dos::read_file_body(const char* name, u8* data, u32 capacity, u32& got, u32& error) {
     got = 0;
     error = 0;
     if (m_ == nullptr || name == nullptr || data == nullptr) {
@@ -11381,6 +11726,18 @@ bool Dos::read_file(const char* name, u8* data, u32 capacity, u32& got, u32& err
 }
 
 bool Dos::read_head(const char* name, u8* data, u32 bytes) {
+    const FunctionSlot& open = slots_[slot_of(dos_lvo::Open)];
+    const FunctionSlot& read = slots_[slot_of(dos_lvo::Read)];
+    const FunctionSlot& close = slots_[slot_of(dos_lvo::Close)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && data != nullptr &&
+        (exec_->patched(open) || exec_->patched(read) || exec_->patched(close))) {
+        return read_head_through_patches(name, data, bytes);
+    }
+    return read_head_body(name, data, bytes);
+}
+
+// body of: Open read_head
+bool Dos::read_head_body(const char* name, u8* data, u32 bytes) {
     if (m_ == nullptr || name == nullptr || data == nullptr) {
         return false;
     }
@@ -11392,7 +11749,86 @@ bool Dos::read_head(const char* name, u8* data, u32 bytes) {
            DosOps::fs_read(*this, entry, 0, data, bytes, read) == 0 && read == bytes;
 }
 
+bool Dos::read_file_through_patches(const char* name, u8* data, u32 capacity, u32& got,
+                                    u32& error) {
+    got = 0;
+    error = 0;
+    const u32 fh = open_redirection(name, false, false);
+    if (fh == 0) {
+        error = last_error(exec_->this_task());
+        return false;
+    }
+    bool ok = true;
+    bool too_large = false;
+    u32 total = 0;
+    for (;;) {
+        const bool full = total == capacity;
+        u8 beyond = 0;
+        u32 n = 0;
+        u32 step_error = 0;
+        if (!read_handle(fh, full ? &beyond : data + total, full ? 1 : capacity - total, n,
+                         step_error)) {
+            error = step_error;
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (full) {
+            too_large = true;
+            break;
+        }
+        total += n;
+    }
+    close_redirection(fh);
+    if (too_large) {
+        error = ERROR_OBJECT_TOO_LARGE;
+    }
+    if (too_large || !ok) {
+        set_last_error(error);
+        return false;
+    }
+    got = total;
+    return true;
+}
+
+bool Dos::read_head_through_patches(const char* name, u8* data, u32 bytes) {
+    const u32 fh = open_redirection(name, false, false);
+    if (fh == 0) {
+        return false;
+    }
+    bool ok = true;
+    u32 total = 0;
+    while (total < bytes) {
+        u32 n = 0;
+        u32 step_error = 0;
+        if (!read_handle(fh, data + total, bytes - total, n, step_error) || n == 0) {
+            ok = false;
+            break;
+        }
+        total += n;
+    }
+    close_redirection(fh);
+    return ok;
+}
+
 bool Dos::write_file(const char* name, const u8* data, u32 bytes, u32& error) {
+    const FunctionSlot& open = slots_[slot_of(dos_lvo::Open)];
+    const FunctionSlot& write = slots_[slot_of(dos_lvo::Write)];
+    const FunctionSlot& close = slots_[slot_of(dos_lvo::Close)];
+    const FunctionSlot& remove = slots_[slot_of(dos_lvo::DeleteFile)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr &&
+        (data != nullptr || bytes == 0) &&
+        (exec_->patched(open) || exec_->patched(write) || exec_->patched(close) ||
+         exec_->patched(remove))) {
+        return write_file_through_patches(name, data, bytes, error);
+    }
+    return write_file_body(name, data, bytes, error);
+}
+
+// body of: Open write_file
+bool Dos::write_file_body(const char* name, const u8* data, u32 bytes, u32& error) {
     error = 0;
     if (m_ == nullptr || name == nullptr || (data == nullptr && bytes != 0)) {
         error = ERROR_REQUIRED_ARG_MISSING;
@@ -11457,7 +11893,42 @@ bool Dos::write_file(const char* name, const u8* data, u32 bytes, u32& error) {
     return true;
 }
 
+bool Dos::write_file_through_patches(const char* name, const u8* data, u32 bytes, u32& error) {
+    error = 0;
+    const u32 fh = open_redirection(name, true, false);
+    if (fh == 0) {
+        error = last_error(exec_->this_task());
+        return false;
+    }
+    const bool written = bytes == 0 || write_handle(fh, data, bytes);
+    close_redirection(fh);
+    if (!written) {
+        error = last_error(exec_->this_task());
+        // A file that cannot be written to its end is not left behind.
+        u32 ignored = 0;
+        delete_file(name, ignored);
+        set_last_error(error);
+        return false;
+    }
+    return true;
+}
+
 bool Dos::replace_file(const char* name, const u8* data, u32 bytes, u32& error) {
+    const FunctionSlot& open = slots_[slot_of(dos_lvo::Open)];
+    const FunctionSlot& write = slots_[slot_of(dos_lvo::Write)];
+    const FunctionSlot& close = slots_[slot_of(dos_lvo::Close)];
+    const bool through_patches =
+        exec_ != nullptr &&
+        (exec_->patched(open) || exec_->patched(write) || exec_->patched(close));
+    const bool ok = replace_file_body(name, data, bytes, error);
+    if (!ok && through_patches && error == 0) {
+        error = last_error(exec_->this_task());
+    }
+    return ok;
+}
+
+// body of: Open replace_file
+bool Dos::replace_file_body(const char* name, const u8* data, u32 bytes, u32& error) {
     const Target old = examine(name);
     std::vector<u8> kept(old.kind == TargetKind::File ? old.size : 0);
     u32 got = 0;
@@ -11475,6 +11946,31 @@ bool Dos::replace_file(const char* name, const u8* data, u32 bytes, u32& error) 
 }
 
 bool Dos::delete_file(const char* name, u32& error) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::DeleteFile)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        error = 0;
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            error = ERROR_NO_FREE_STORE;
+            return false;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kDeleteFile, base_, args_of<kDeleteFile>(copy));
+        if (c.state != CallState::Refused) {
+            if (c.state == CallState::Ran && c.d0 != 0) {
+                return true;
+            }
+            error = last_error(exec_->this_task());
+            return false;
+        }
+    }
+    return delete_file_body(name, error);
+}
+
+// body of: DeleteFile delete_file
+bool Dos::delete_file_body(const char* name, u32& error) {
     error = 0;
     if (m_ == nullptr || name == nullptr) {
         error = ERROR_REQUIRED_ARG_MISSING;
@@ -11528,6 +12024,31 @@ bool Dos::delete_file(const char* name, u32& error) {
 }
 
 bool Dos::delete_object(const char* name, u32& error) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::DeleteFile)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        error = 0;
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            error = ERROR_NO_FREE_STORE;
+            return false;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kDeleteFile, base_, args_of<kDeleteFile>(copy));
+        if (c.state != CallState::Refused) {
+            if (c.state == CallState::Ran && c.d0 != 0) {
+                return true;
+            }
+            error = last_error(exec_->this_task());
+            return false;
+        }
+    }
+    return delete_object_body(name, error);
+}
+
+// body of: DeleteFile delete_object
+bool Dos::delete_object_body(const char* name, u32& error) {
     error = 0;
     if (m_ == nullptr || name == nullptr) {
         error = ERROR_REQUIRED_ARG_MISSING;
@@ -11544,6 +12065,33 @@ bool Dos::delete_object(const char* name, u32& error) {
 }
 
 bool Dos::rename_path(const char* from, const char* to, u32& error) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Rename)];
+    if (m_ != nullptr && exec_ != nullptr && from != nullptr && to != nullptr &&
+        exec_->patched(s)) {
+        error = 0;
+        GuestArgs args(*exec_);
+        const u32 old_copy = args.string(from);
+        const u32 new_copy = args.string(to);
+        if (old_copy == 0 || new_copy == 0) {
+            LogLine().text("dos: no memory to hand a rename to a patch").send();
+            error = ERROR_NO_FREE_STORE;
+            return false;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kRename, base_, args_of<kRename>(old_copy, new_copy));
+        if (c.state != CallState::Refused) {
+            if (c.state == CallState::Ran && c.d0 != 0) {
+                return true;
+            }
+            error = last_error(exec_->this_task());
+            return false;
+        }
+    }
+    return rename_path_body(from, to, error);
+}
+
+// body of: Rename rename_path
+bool Dos::rename_path_body(const char* from, const char* to, u32& error) {
     error = 0;
     if (m_ == nullptr || from == nullptr || to == nullptr) {
         error = ERROR_REQUIRED_ARG_MISSING;
@@ -11563,6 +12111,33 @@ bool Dos::rename_path(const char* from, const char* to, u32& error) {
 }
 
 bool Dos::make_dir(const char* name, u32& error) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::CreateDir)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        error = 0;
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            error = ERROR_NO_FREE_STORE;
+            return false;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kCreateDir, base_, args_of<kCreateDir>(copy));
+        if (c.state != CallState::Refused) {
+            if (c.state == CallState::Ran && c.d0 != 0) {
+                // CreateDir answers a lock, which Hombre does not keep.
+                unlock_path(c.d0);
+                return true;
+            }
+            error = last_error(exec_->this_task());
+            return false;
+        }
+    }
+    return make_dir_body(name, error);
+}
+
+// body of: CreateDir make_dir
+bool Dos::make_dir_body(const char* name, u32& error) {
     error = 0;
     if (m_ == nullptr || name == nullptr) {
         error = ERROR_REQUIRED_ARG_MISSING;
@@ -11581,6 +12156,31 @@ bool Dos::make_dir(const char* name, u32& error) {
 }
 
 bool Dos::set_protection_bits(const char* name, u32 mask, u32& error) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::SetProtection)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        error = 0;
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            error = ERROR_NO_FREE_STORE;
+            return false;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kSetProtection, base_, args_of<kSetProtection>(copy, mask));
+        if (c.state != CallState::Refused) {
+            if (c.state == CallState::Ran && c.d0 != 0) {
+                return true;
+            }
+            error = last_error(exec_->this_task());
+            return false;
+        }
+    }
+    return set_protection_bits_body(name, mask, error);
+}
+
+// body of: SetProtection set_protection_bits
+bool Dos::set_protection_bits_body(const char* name, u32 mask, u32& error) {
     error = 0;
     if (m_ == nullptr || name == nullptr) {
         error = ERROR_REQUIRED_ARG_MISSING;
@@ -11597,6 +12197,33 @@ bool Dos::set_protection_bits(const char* name, u32 mask, u32& error) {
 }
 
 bool Dos::set_file_comment(const char* name, const char* comment, u32& error) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::SetComment)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && comment != nullptr &&
+        exec_->patched(s)) {
+        error = 0;
+        GuestArgs args(*exec_);
+        const u32 name_copy = args.string(name);
+        const u32 comment_copy = args.string(comment);
+        if (name_copy == 0 || comment_copy == 0) {
+            LogLine().text("dos: no memory to hand a comment to a patch").send();
+            error = ERROR_NO_FREE_STORE;
+            return false;
+        }
+        const CallResult c = exec_->call_patched(
+            s, kSetComment, base_, args_of<kSetComment>(name_copy, comment_copy));
+        if (c.state != CallState::Refused) {
+            if (c.state == CallState::Ran && c.d0 != 0) {
+                return true;
+            }
+            error = last_error(exec_->this_task());
+            return false;
+        }
+    }
+    return set_file_comment_body(name, comment, error);
+}
+
+// body of: SetComment set_file_comment
+bool Dos::set_file_comment_body(const char* name, const char* comment, u32& error) {
     error = 0;
     if (m_ == nullptr || name == nullptr || comment == nullptr) {
         error = ERROR_REQUIRED_ARG_MISSING;
@@ -11706,7 +12333,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     const u32 saved_cos = b.r32(p.process + pr_COS);
     const u32 saved_home_dir = b.r32(p.process + pr_HomeDir);
     if (!b.ok()) {
-        DosOps::unload(*this, seglist);
+        unload_seg(seglist);
         return false;
     }
     if (input != 0) {
@@ -11797,11 +12424,39 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         m_->mem.read32(p.process + pr_Result2, io_err);
         m_->mem.write32(p.cli + cli_Result2, io_err);
     }
-    DosOps::unload(*this, module);
+    unload_seg(module);
     return ok;
 }
 
+bool Dos::target_runs(u32 process) const {
+    if (exec_ == nullptr || exec_->this_task() == 0) {
+        return false;
+    }
+    const u32 task = exec_->this_task();
+    if (process == 0) {
+        return task == procs_[0].process;
+    }
+    for (const ProcContext& p : procs_) {
+        if (p.used && p.process == process) {
+            return task == process;
+        }
+    }
+    return false;
+}
+
 bool Dos::change_dir(const char* path, u32& error, u32 process) {
+    const FunctionSlot& lock = slots_[slot_of(dos_lvo::Lock)];
+    const FunctionSlot& current = slots_[slot_of(dos_lvo::CurrentDir)];
+    const FunctionSlot& unlock = slots_[slot_of(dos_lvo::UnLock)];
+    if (m_ != nullptr && exec_ != nullptr && path != nullptr && target_runs(process) &&
+        (exec_->patched(lock) || exec_->patched(current) || exec_->patched(unlock))) {
+        return change_dir_through_patches(path, error, process);
+    }
+    return change_dir_body(path, error, process);
+}
+
+// body of: CurrentDir change_dir
+bool Dos::change_dir_body(const char* path, u32& error, u32 process) {
     if (m_ == nullptr || path == nullptr) {
         error = ERROR_INVALID_COMPONENT_NAME;
         return false;
@@ -11854,7 +12509,74 @@ bool Dos::change_dir(const char* path, u32& error, u32 process) {
     return b.ok();
 }
 
+bool Dos::current_dir_lock(u32 lock, u32& old) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::CurrentDir)];
+    if (m_ != nullptr && exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kCurrentDir, base_, args_of<kCurrentDir>(lock));
+        if (c.state != CallState::Refused) {
+            old = c.d0;
+            return c.state == CallState::Ran;
+        }
+    }
+    Bus b(*m_);
+    old = b.r32(cur().process + pr_CurrentDir);
+    b.w32(cur().process + pr_CurrentDir, lock);
+    return b.ok();
+}
+
+bool Dos::change_dir_through_patches(const char* path, u32& error, u32 process) {
+    const u32 lock = lock_path(path);
+    if (lock == 0) {
+        error = last_error(exec_->this_task());
+        return false;
+    }
+    u32 old = 0;
+    if (!current_dir_lock(lock, old)) {
+        error = last_error(exec_->this_task());
+        unlock_path(lock);
+        return false;
+    }
+    unlock_path(old);
+    // cli_SetName names the directory the process is in, which the
+    // function has no word for.
+    const i64 slot = DosOps::lock_slot(*this, lock);
+    ProcContext& p = context_for(process);
+    if (p.cli != 0 && slot >= 0) {
+        Bus b(*m_);
+        char full_name[kMaxName];
+        if (format_volume_path(DosOps::volume_name(*this, lock_slots_[slot].entry.volume),
+                               lock_slots_[slot].path, full_name, sizeof full_name)) {
+            put_bstr(b, p.set_name, full_name, 255);
+            b.w32(p.cli + cli_SetName, p.set_name >> 2);
+        }
+    }
+    error = 0;
+    return true;
+}
+
 bool Dos::current_dir_name(char* out, u32 size, u32 process) const {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::GetCurrentDirName)];
+    if (m_ != nullptr && exec_ != nullptr && out != nullptr && size != 0 &&
+        target_runs(process) && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 buffer = args.buffer(size);
+        if (buffer == 0) {
+            LogLine().text("dos: no memory to read a directory name for a patch").send();
+            return false;
+        }
+        const CallResult c = exec_->call_patched(
+            s, kGetCurrentDirName, base_, args_of<kGetCurrentDirName>(buffer, size));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran && c.d0 != 0 &&
+                   args.copy_out(buffer, out, size);
+        }
+    }
+    return current_dir_name_body(out, size, process);
+}
+
+// body of: GetCurrentDirName current_dir_name
+bool Dos::current_dir_name_body(char* out, u32 size, u32 process) const {
     if (m_ == nullptr || out == nullptr || size == 0) {
         return false;
     }
@@ -11863,6 +12585,27 @@ bool Dos::current_dir_name(char* out, u32 size, u32 process) const {
 }
 
 bool Dos::prompt(char* out, u32 size, u32 process) const {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::GetPrompt)];
+    if (m_ != nullptr && exec_ != nullptr && out != nullptr && size != 0 &&
+        target_runs(process) && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 buffer = args.buffer(size);
+        if (buffer == 0) {
+            LogLine().text("dos: no memory to read a prompt for a patch").send();
+            return false;
+        }
+        const CallResult c = exec_->call_patched(s, kGetPrompt, base_,
+                                                 args_of<kGetPrompt>(buffer, size));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran && c.d0 != 0 &&
+                   args.copy_out(buffer, out, size);
+        }
+    }
+    return prompt_body(out, size, process);
+}
+
+// body of: GetPrompt prompt
+bool Dos::prompt_body(char* out, u32 size, u32 process) const {
     if (m_ == nullptr || out == nullptr || size == 0) {
         return false;
     }
@@ -11871,6 +12614,26 @@ bool Dos::prompt(char* out, u32 size, u32 process) const {
 }
 
 void Dos::set_prompt(const char* text, u32 process) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::SetPrompt)];
+    if (m_ != nullptr && exec_ != nullptr && text != nullptr && target_runs(process) &&
+        context_for(process).cli != 0 && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(text);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand a prompt to a patch").send();
+            return;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kSetPrompt, base_, args_of<kSetPrompt>(copy));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    set_prompt_body(text, process);
+}
+
+// body of: SetPrompt set_prompt
+void Dos::set_prompt_body(const char* text, u32 process) {
     if (m_ == nullptr || text == nullptr) {
         return;
     }
@@ -11884,6 +12647,18 @@ void Dos::set_prompt(const char* text, u32 process) {
 }
 
 u32 Dos::last_error(u32 process) const {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::IoErr)];
+    if (m_ != nullptr && exec_ != nullptr && target_runs(process) && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kIoErr, base_, args_of<kIoErr>());
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return last_error_body(process);
+}
+
+// body of: IoErr last_error
+u32 Dos::last_error_body(u32 process) const {
     if (m_ == nullptr) {
         return 0;
     }
@@ -11899,6 +12674,19 @@ void Dos::set_last_error(u32 code) {
 }
 
 void Dos::set_io_err(u32 code) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::SetIoErr)];
+    if (m_ != nullptr && exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kSetIoErr, base_, args_of<kSetIoErr>(code));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    set_io_err_body(code);
+}
+
+// body of: SetIoErr set_io_err
+void Dos::set_io_err_body(u32 code) {
     if (m_ == nullptr) {
         return;
     }
@@ -11949,6 +12737,34 @@ void Dos::set_fail_level(u32 level) {
 }
 
 u32 Dos::fault(u32 code, char* out, u32 size) const {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Fault)];
+    if (m_ != nullptr && exec_ != nullptr && out != nullptr && size != 0 &&
+        exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 buffer = args.buffer(size);
+        if (buffer == 0) {
+            LogLine().text("dos: no memory to hand a fault to a patch").send();
+            return 0;
+        }
+        const CallResult c = exec_->call_patched(
+            s, kFault, base_, args_of<kFault>(code, 0, buffer, size));
+        if (c.state != CallState::Refused) {
+            if (c.state != CallState::Ran) {
+                return 0;
+            }
+            const u32 n = c.d0 < size ? c.d0 : size - 1;
+            if (!args.copy_out(buffer, out, n + 1)) {
+                LogLine().text("dos: a patch's fault text is not in guest memory").send();
+                return 0;
+            }
+            return n;
+        }
+    }
+    return fault_body(code, out, size);
+}
+
+// body of: Fault fault
+u32 Dos::fault_body(u32 code, char* out, u32 size) const {
     return copy_fault_message(code, out, size);
 }
 
@@ -12360,6 +13176,32 @@ bool Dos::read_console_line(char* out, u32 size) {
 }
 
 u32 Dos::open_redirection(const char* name, bool output, bool append) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Open)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            return 0;
+        }
+        const u32 mode = !output ? MODE_OLDFILE : append ? MODE_READWRITE : MODE_NEWFILE;
+        const CallResult c =
+            exec_->call_patched(s, kOpen, base_, args_of<kOpen>(copy, mode));
+        if (c.state != CallState::Refused) {
+            if (append && c.d0 != 0) {
+                const i64 slot = DosOps::handle_slot(*this, c.d0);
+                if (slot >= 0 && files_[slot].stream == Stream::File) {
+                    files_[slot].pos = DosOps::fs_size(*this, files_[slot].entry);
+                }
+            }
+            return c.d0;
+        }
+    }
+    return open_redirection_body(name, output, append);
+}
+
+// body of: Open open_redirection
+u32 Dos::open_redirection_body(const char* name, bool output, bool append) {
     if (m_ == nullptr || exec_ == nullptr || name == nullptr) {
         return 0;
     }
@@ -12394,12 +13236,44 @@ u32 Dos::open_redirection(const char* name, bool output, bool append) {
 }
 
 void Dos::close_redirection(u32 fh) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Close)];
+    if (m_ != nullptr && exec_ != nullptr && fh != 0 && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kClose, base_, args_of<kClose>(fh));
+        if (c.state != CallState::Refused) {
+            return;
+        }
+    }
+    close_redirection_body(fh);
+}
+
+// body of: Close close_redirection
+void Dos::close_redirection_body(u32 fh) {
     if (fh != 0) {
         DosOps::close_handle(*this, fh);
     }
 }
 
 bool Dos::write_handle(u32 fh, const u8* data, u32 bytes) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Write)];
+    if (m_ != nullptr && exec_ != nullptr && (data != nullptr || bytes == 0) &&
+        exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 copy = args.bytes(data, bytes);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand data to a patch").send();
+            return false;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kWrite, base_, args_of<kWrite>(fh, copy, bytes));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran && c.d0 == bytes;
+        }
+    }
+    return write_handle_body(fh, data, bytes);
+}
+
+// body of: Write write_handle
+bool Dos::write_handle_body(u32 fh, const u8* data, u32 bytes) {
     if (m_ == nullptr) {
         return false;
     }
@@ -12412,6 +13286,40 @@ bool Dos::write_handle(u32 fh, const u8* data, u32 bytes) {
 }
 
 bool Dos::read_handle(u32 fh, u8* buffer, u32 bytes, u32& got, u32& error) {
+    got = 0;
+    error = 0;
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Read)];
+    if (m_ != nullptr && exec_ != nullptr && (buffer != nullptr || bytes == 0) &&
+        exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 copy = args.buffer(bytes);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to read for a patch").send();
+            error = ERROR_NO_FREE_STORE;
+            return false;
+        }
+        const CallResult c =
+            exec_->call_patched(s, kRead, base_, args_of<kRead>(fh, copy, bytes));
+        if (c.state != CallState::Refused) {
+            if (c.state != CallState::Ran || c.d0 == 0xFFFFFFFFu || c.d0 > bytes) {
+                error = last_error(exec_->this_task());
+                return false;
+            }
+            got = c.d0;
+            if (buffer != nullptr && !args.copy_out(copy, buffer, got)) {
+                LogLine().text("dos: a patch's bytes are not in guest memory").send();
+                error = ERROR_NO_FREE_STORE;
+                got = 0;
+                return false;
+            }
+            return true;
+        }
+    }
+    return read_handle_body(fh, buffer, bytes, got, error);
+}
+
+// body of: Read read_handle
+bool Dos::read_handle_body(u32 fh, u8* buffer, u32 bytes, u32& got, u32& error) {
     got = 0;
     error = 0;
     if (m_ == nullptr || (buffer == nullptr && bytes != 0)) {
@@ -12437,6 +13345,26 @@ bool Dos::read_handle(u32 fh, u8* buffer, u32 bytes, u32& got, u32& error) {
 }
 
 bool Dos::seek_handle(u32 fh, i32 offset, u32 mode, u32& old_position, u32& error) {
+    old_position = 0;
+    error = 0;
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::Seek)];
+    if (m_ != nullptr && exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kSeek, base_, args_of<kSeek>(fh, static_cast<u32>(offset), mode));
+        if (c.state != CallState::Refused) {
+            if (c.state != CallState::Ran || c.d0 == 0xFFFFFFFFu) {
+                error = last_error(exec_->this_task());
+                return false;
+            }
+            old_position = c.d0;
+            return true;
+        }
+    }
+    return seek_handle_body(fh, offset, mode, old_position, error);
+}
+
+// body of: Seek seek_handle
+bool Dos::seek_handle_body(u32 fh, i32 offset, u32 mode, u32& old_position, u32& error) {
     old_position = 0;
     error = 0;
     if (m_ == nullptr) {
@@ -12493,6 +13421,27 @@ void Dos::set_clock(u64 (*now_ticks)()) {
 }
 
 bool Dos::set_var(const char* name, const char* value, u32 flags) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::SetVar)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 name_copy = args.string(name);
+        const u32 size = value != nullptr ? length_of(value) : 0;
+        const u32 value_copy = value != nullptr ? args.bytes(value, size) : 0;
+        if (name_copy == 0 || (value != nullptr && value_copy == 0)) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            return false;
+        }
+        const CallResult c = exec_->call_patched(
+            s, kSetVar, base_, args_of<kSetVar>(name_copy, value_copy, size, flags));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran && c.d0 != 0;
+        }
+    }
+    return set_var_body(name, value, flags);
+}
+
+// body of: SetVar set_var
+bool Dos::set_var_body(const char* name, const char* value, u32 flags) {
     if (m_ == nullptr) {
         return false;
     }
@@ -12511,6 +13460,38 @@ bool Dos::set_var(const char* name, const char* value, u32 flags) {
 }
 
 i32 Dos::get_var(const char* name, char* out, u32 size, u32 flags) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::GetVar)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && out != nullptr && size != 0 &&
+        (size & 0x80000000) == 0 && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 name_copy = args.string(name);
+        const u32 buffer = args.buffer(size);
+        if (name_copy == 0 || buffer == 0) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            return -1;
+        }
+        const CallResult c = exec_->call_patched(
+            s, kGetVar, base_, args_of<kGetVar>(name_copy, buffer, size, flags));
+        if (c.state != CallState::Refused) {
+            if (c.state != CallState::Ran || c.d0 == 0xFFFFFFFFu) {
+                return -1;
+            }
+            const u32 n = c.d0 < size ? c.d0 : size;
+            if (!args.copy_out(buffer, out, n)) {
+                LogLine().text("dos: a patch's variable is not in guest memory").send();
+                return -1;
+            }
+            if (n < size) {
+                out[n] = '\0';
+            }
+            return static_cast<i32>(n);
+        }
+    }
+    return get_var_body(name, out, size, flags);
+}
+
+// body of: GetVar get_var
+i32 Dos::get_var_body(const char* name, char* out, u32 size, u32 flags) {
     if (m_ == nullptr) {
         return -1;
     }
@@ -12529,6 +13510,25 @@ i32 Dos::get_var(const char* name, char* out, u32 size, u32 flags) {
 }
 
 bool Dos::delete_var(const char* name, u32 flags) {
+    const FunctionSlot& s = slots_[slot_of(dos_lvo::DeleteVar)];
+    if (m_ != nullptr && exec_ != nullptr && name != nullptr && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("dos: no memory to hand ").text(name).text(" to a patch").send();
+            return false;
+        }
+        const CallResult c = exec_->call_patched(
+            s, kDeleteVar, base_, args_of<kDeleteVar>(copy, flags));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran && c.d0 != 0;
+        }
+    }
+    return delete_var_body(name, flags);
+}
+
+// body of: DeleteVar delete_var
+bool Dos::delete_var_body(const char* name, u32 flags) {
     if (m_ == nullptr) {
         return false;
     }

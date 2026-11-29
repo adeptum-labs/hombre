@@ -4118,18 +4118,23 @@ void Exec::free_signal_body(u32 signal_num) {
 
 GuestArgs::~GuestArgs() { release(); }
 
-u32 GuestArgs::allocate(u32 n) {
-    bytes_ = n;
-    block_ = e_.raw_alloc(n, MEMF_PUBLIC);
-    return block_;
+u32 GuestArgs::allocate(u32 n, bool clear) {
+    if (count_ == kBlocks) {
+        return 0;
+    }
+    const u32 block = e_.raw_alloc(n, MEMF_PUBLIC | (clear ? MEMF_CLEAR : 0));
+    if (block == 0) {
+        return 0;
+    }
+    blocks_[count_++] = Block{block, n};
+    return block;
 }
 
 void GuestArgs::release() {
-    if (block_ != 0) {
-        e_.raw_free(block_, bytes_);
+    for (u32 i = 0; i < count_; ++i) {
+        e_.raw_free(blocks_[i].addr, blocks_[i].bytes);
     }
-    block_ = 0;
-    bytes_ = 0;
+    count_ = 0;
 }
 
 u32 GuestArgs::string(const char* s) {
@@ -4137,29 +4142,48 @@ u32 GuestArgs::string(const char* s) {
     while (s[length] != '\0') {
         ++length;
     }
-    if (allocate(length + 1) == 0) {
+    const u32 block = allocate(length + 1, false);
+    if (block == 0) {
         return 0;
     }
-    for (u32 i = 0; i < bytes_; ++i) {
-        e_.guest_pointer(block_, bytes_)[i] = static_cast<uint8_t>(s[i]);
+    uint8_t* copy = e_.guest_pointer(block, length + 1);
+    if (copy == nullptr) {
+        return 0;
     }
-    return block_;
+    for (u32 i = 0; i <= length; ++i) {
+        copy[i] = static_cast<uint8_t>(s[i]);
+    }
+    return block;
 }
 
 u32 GuestArgs::bytes(const void* p, u32 n) {
-    if (allocate(n != 0 ? n : 1) == 0) {
+    const u32 block = allocate(n != 0 ? n : 1, false);
+    if (block == 0) {
         return 0;
     }
     const uint8_t* source = static_cast<const uint8_t*>(p);
-    uint8_t* copy = e_.guest_pointer(block_, bytes_);
+    uint8_t* copy = e_.guest_pointer(block, n);
     if (copy == nullptr) {
-        release();
         return 0;
     }
     for (u32 i = 0; i < n; ++i) {
         copy[i] = source[i];
     }
-    return block_;
+    return block;
+}
+
+u32 GuestArgs::buffer(u32 n) { return allocate(n != 0 ? n : 1, true); }
+
+bool GuestArgs::copy_out(u32 guest, void* host, u32 n) {
+    const uint8_t* from = e_.guest_pointer(guest, n);
+    if (from == nullptr || (host == nullptr && n != 0)) {
+        return false;
+    }
+    uint8_t* to = static_cast<uint8_t*>(host);
+    for (u32 i = 0; i < n; ++i) {
+        to[i] = from[i];
+    }
+    return true;
 }
 
 // --- exec's memory functions and their gates ------------------------------

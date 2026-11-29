@@ -795,9 +795,11 @@ public:
     // and may be empty. exec must be initialised. The boot console's output
     // goes to out with ctx; out may be null. False if no drive boots or exec
     // runs out of memory or native ids.
+    // helper: sets Hombre up
     bool init(m68k::Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, void* ctx);
 
     // The same with the volume in DF0: and the other drives empty.
+    // helper: sets Hombre up
     bool init(m68k::Machine& m, Exec& exec, const AdfVolume& volume, ConsoleWrite out, void* ctx);
 
     // Runs the command at path in the boot shell's process as the CLI's
@@ -808,38 +810,41 @@ public:
     // or what it gave Exit, is stored in result. False, logged, if it cannot
     // be loaded or the run ends any other way (cpu.exit then says how). The
     // command is unloaded afterwards.
+    // helper: runs the Hombre shell
     bool run_command(const char* path, const char* args, u32& result, u64 max_blocks);
 
     // run_command for the context whose Process is process; normally called
     // from that process's own task.
     // input and output, when not 0, are file handles the command gets as
     // its Input() and Output() instead of the process's own.
+    // helper: runs the Hombre shell
     bool run_command_in(u32 process, const char* path, const char* args, u32& result,
                         u64 max_blocks, u32 input = 0, u32 output = 0);
 
     // A file handle for a command's redirected input or output: NIL:, the
     // console, a file to read, or a RAM: file to write, which append adds
     // to the end of. 0, with the error in IoErr, when it cannot be opened.
-    u32 open_redirection(const char* name, bool output, bool append);
-    void close_redirection(u32 fh);
+    u32 open_redirection(const char* name, bool output, bool append);  // gate: Open
+    void close_redirection(u32 fh);                                    // gate: Close
 
     // Writes bytes to an open file handle; false if it cannot.
-    bool write_handle(u32 fh, const u8* data, u32 bytes);
+    bool write_handle(u32 fh, const u8* data, u32 bytes);  // gate: Write
 
     // Reads up to bytes bytes from an open file handle into buffer, as Read
     // does: got gets the count, 0 at the end of the file. False, with error
     // and IoErr set, when the handle is bad or the read fails.
-    bool read_handle(u32 fh, u8* buffer, u32 bytes, u32& got, u32& error);
+    bool read_handle(u32 fh, u8* buffer, u32 bytes, u32& got, u32& error);  // gate: Read
 
     // Moves an open file handle's position, as Seek does: mode is
     // OFFSET_BEGINNING, OFFSET_CURRENT or OFFSET_END, offset is signed, and
     // old_position gets the position it replaced. False, with error and
     // IoErr set, for a bad handle, an unknown mode or a position outside
     // the file.
-    bool seek_handle(u32 fh, i32 offset, u32 mode, u32& old_position, u32& error);
+    bool seek_handle(u32 fh, i32 offset, u32 mode, u32& old_position, u32& error);  // gate: Seek
 
     // The size of the file an open handle reads; 0 for NIL:. False, with
     // error and IoErr set, for a bad handle or a console.
+    // helper: reads dos's state
     bool handle_size(u32 fh, u32& size, u32& error);
 
     // Builds, but does not start, a CLI process for console: named
@@ -848,27 +853,31 @@ public:
     // CLI, a guest stack and a task array entry. process and cli_number
     // give the Process and its CLI number. False when console does not
     // exist, no context or CLI number is free, or memory runs out.
+    // helper: sets Hombre up
     bool create_shell_process(u8 console, u32& process, u32& cli_number);
 
     // Makes a new pair of console stream handles bound to console, owned by
     // nobody, and returns their BPTRs as Open would. False, with the
     // outputs cleared, if console does not exist or no two handle slots are
     // free.
+    // helper: sets Hombre up
     bool open_console_handles(u8 console, u32& in_fh, u32& out_fh);
 
     // Sets the write, read and readiness callbacks and their context of
     // console. Console 0 is the boot console; other consoles have none
     // until set. Out-of-range consoles are ignored.
+    // helper: sets Hombre up
     void set_console(u8 console, ConsoleWrite write, ConsoleRead read, ConsoleReady ready,
                      void* ctx);
 
     // Starts path as a background CLI process with args, reading NIL: and
     // writing to the shell's output. Returns its CLI number, 0 on failure.
+    // helper: runs the Hombre shell
     u32 start_background(const char* path, const char* args);
 
     // LoadSeg of a path, relative to the current directory: the seglist
     // BPTR, or 0 with the Process's IoErr set. Flushes the translations.
-    u32 load_seg(const char* path);
+    u32 load_seg(const char* path);  // gate: LoadSeg
 
     // What a name resolves to, for callers that pick behaviour by object
     // type, such as GetDiskObjectNew's choice of default icon.
@@ -882,7 +891,7 @@ public:
     // Looks the name up as dos resolves it, setting IoErr when the path
     // names no mounted volume. A name that is not there reports Missing,
     // with IoErr ERROR_OBJECT_NOT_FOUND.
-    Target examine(const char* name);
+    Target examine(const char* name);  // gate: Examine
 
     // What Examine fills a FileInfoBlock with: the type, protection bits,
     // size, blocks, date and comment of an object. A volume root has none of
@@ -900,16 +909,16 @@ public:
 
     // The same look-up as examine, filling in the details a FileInfoBlock
     // gives. Sets IoErr as examine does.
-    FileInfo file_info(const char* name);
+    FileInfo file_info(const char* name);  // gate: Examine
 
     // Reads the whole of the file name into data, at most capacity bytes,
     // setting got, error and IoErr. False unless the whole file was read;
     // a file on RAM: protected from reading is not.
-    bool read_file(const char* name, u8* data, u32 capacity, u32& got, u32& error);
+    bool read_file(const char* name, u8* data, u32 capacity, u32& got, u32& error);  // gate: Open
 
     // Reads the first bytes of the file name into data, for a look at what
     // kind of file it is. False when it has fewer or cannot be read.
-    bool read_head(const char* name, u8* data, u32 bytes);
+    bool read_head(const char* name, u8* data, u32 bytes);  // gate: Open
 
     // A file dos keeps in memory and shows in a directory as if it were on
     // the volume that directory is on.
@@ -925,34 +934,40 @@ public:
     // directory exists. A file or directory of the volume with the same
     // name hides a built-in file. False when a table is full, dir or a file
     // name is too long, or a file has no data for its size.
+    // helper: sets Hombre up
     bool add_rom_overlay(const char* dir, const RomFile* files, u32 count);
 
     // The drive of the boot volume.
-    u32 boot_volume() const { return boot_vol_; }
+    u32 boot_volume() const { return boot_vol_; }  // helper: reads dos's state
 
     // The device node of the boot volume's drive.
-    u32 boot_device_node() const { return device_node_[boot_vol_]; }
+    u32 boot_device_node() const { return device_node_[boot_vol_]; }  // helper: reads dos's state
 
     // The drives, the floppy drives first, then the hard disk partitions:
     // whether one holds a disk, the name of its volume ("" for an empty
     // drive) and the device name it answers to, without the colon ("" for a
     // hard disk slot in no use).
-    u32 drive_count() const { return kMaxDrives; }
-    bool has_disk(u32 drive) const { return drive < kMaxDrives && drives_[drive].has_disk; }
+    u32 drive_count() const { return kMaxDrives; }  // helper: reads dos's state
+    bool has_disk(u32 drive) const {  // helper: reads dos's state
+        return drive < kMaxDrives && drives_[drive].has_disk;
+    }
 
     // Changes the disk in a floppy drive to the volume, which must stay
     // mounted, or takes the disk out with nullptr. What the old disk had
     // locked or open is dropped. False for a drive that is no floppy or
     // before init.
+    // helper: sets Hombre up
     bool replace_disk(u32 drive, const AdfVolume* volume);
 
     // How many times the disk in the drive has changed since the start,
     // for those that watch the drives.
-    u32 disk_serial(u32 drive) const { return drive < kMaxDrives ? disk_serial_[drive] : 0; }
-    const char* volume_name(u32 drive) const {
+    u32 disk_serial(u32 drive) const {  // helper: reads dos's state
+        return drive < kMaxDrives ? disk_serial_[drive] : 0;
+    }
+    const char* volume_name(u32 drive) const {  // helper: reads dos's state
         return has_disk(drive) ? drives_[drive].volume.name : "";
     }
-    const char* device_name(u32 drive) const {
+    const char* device_name(u32 drive) const {  // helper: reads dos's state
         return drive < kMaxDrives ? drives_[drive].info.device : "";
     }
 
@@ -960,18 +975,18 @@ public:
     // them: the entry's own name and whether it is a directory. False with
     // error and IoErr set when the name is not a directory.
     bool list_dir(const char* name, void (*visit)(void* ctx, const char* name, bool is_dir),
-                  void* ctx, u32& error);
+                  void* ctx, u32& error);  // gate: ExNext
 
     // Lock(name, SHARED_LOCK) and UnLock for code that is not the guest's:
     // the lock's BPTR, or 0 with IoErr set when the name is not there, and
     // false from unlock_path for a BPTR that is no lock of this library's.
-    u32 lock_path(const char* name);
-    bool unlock_path(u32 lock);
+    u32 lock_path(const char* name);     // gate: Lock
+    bool unlock_path(u32 lock);          // gate: UnLock
 
     // The blocks of the volume the name resolves to and how many of them
     // are used, as Info reports them. False with IoErr set when the name is
     // not there or names no volume.
-    bool volume_usage(const char* name, u32& blocks, u32& used);
+    bool volume_usage(const char* name, u32& blocks, u32& used);  // gate: Info
 
     // What Info and the volume's node tell of the volume the name resolves
     // to: its blocks and how many are used, the bytes a block holds,
@@ -987,35 +1002,40 @@ public:
     };
 
     // False with IoErr set when the name is not there or names no volume.
-    bool volume_info(const char* name, VolumeInfo& out);
+    bool volume_info(const char* name, VolumeInfo& out);  // gate: Info
 
     // UnLoadSeg for code that is not the guest's.
-    void unload_seg(u32 seglist);
+    void unload_seg(u32 seglist);  // gate: UnLoadSeg
 
     // Builds, but does not start, a Process for a native task: no CLI, no
     // seglist, its own message port and stack, and NIL: as its input.
     // False when no process context is free or memory runs out.
+    // helper: sets Hombre up
     bool create_native_process(const char* name, u32 stack_bytes, u32& process);
 
     // Builds, but does not start, a Process for the program in seglist, as
     // a Workbench icon starts one: no CLI, no seglist to free, NIL: as its
     // input, its own stack, and current_dir as its directory. False when
     // no process context is free or memory runs out.
+    // helper: sets Hombre up
     bool create_program_process(const char* name, u32 seglist, u32 stack_bytes,
                                 u32 current_dir, u32& process);
 
     // Ends a process whose task never ran, giving back what it holds as the
     // end of its task would.
+    // helper: sets Hombre up
     void end_process(u32 process);
 
     // Leaves RAM: empty at init, as it is on an Amiga, for a
     // Startup-Sequence to fill; add_ram_defaults then makes up what it did
     // not. Set before init and kept across it.
+    // helper: sets Hombre up
     void defer_ram_defaults(bool deferred = true) { ram_defaults_deferred_ = deferred; }
 
     // Makes whichever of RAM:'s T, Env and Clipboards drawers and of the
     // T: and ENV: assigns are missing; an Env made here gets the saved
     // variables. init calls it unless deferred. False when memory runs out.
+    // helper: sets Hombre up
     bool add_ram_defaults();
 
     // Replaces the file name with the bytes; RAM: and a disk that can be
@@ -1023,41 +1043,42 @@ public:
     // writing or open elsewhere stays as it is. A disk file that cannot be
     // written to its end is removed. False with error and IoErr set
     // otherwise.
-    bool write_file(const char* name, const u8* data, u32 bytes, u32& error);
+    bool write_file(const char* name, const u8* data, u32 bytes, u32& error);  // gate: Open
 
     // write_file for a file whose bytes are worth keeping: when the new
     // ones cannot be written, the old ones are written back.
-    bool replace_file(const char* name, const u8* data, u32 bytes, u32& error);
+    bool replace_file(const char* name, const u8* data, u32 bytes, u32& error);  // gate: Open
 
     // Deletes the file name, on RAM: or a disk that can be written.
-    bool delete_file(const char* name, u32& error);
+    bool delete_file(const char* name, u32& error);  // gate: DeleteFile
 
     // DeleteFile for code that is not the guest's: deletes the file or
     // empty drawer name.
-    bool delete_object(const char* name, u32& error);
+    bool delete_object(const char* name, u32& error);  // gate: DeleteFile
 
     // Renames the object named from to the name to, on RAM: or a disk that
     // can be written.
-    bool rename_path(const char* from, const char* to, u32& error);
+    bool rename_path(const char* from, const char* to, u32& error);  // gate: Rename
 
     // Makes the directory name, on RAM: or a disk that can be written.
-    bool make_dir(const char* name, u32& error);
+    bool make_dir(const char* name, u32& error);  // gate: CreateDir
 
     // Sets the protection bits of the object name, on RAM: or a disk that
     // can be written.
-    bool set_protection_bits(const char* name, u32 mask, u32& error);
+    bool set_protection_bits(const char* name, u32 mask, u32& error);  // gate: SetProtection
 
     // Sets the comment of the object name, on RAM: or a disk that can be
     // written.
-    bool set_file_comment(const char* name, const char* comment, u32& error);
+    bool set_file_comment(const char* name, const char* comment, u32& error);  // gate: SetComment
 
     // Called with the path of each file that was written to when it is
     // closed, as a file notification would be. Null turns it off.
     using FileClosed = void (*)(void* ctx, const char* path);
-    void set_file_closed(FileClosed hook, void* ctx);
+    void set_file_closed(FileClosed hook, void* ctx);  // helper: sets Hombre up
 
     // Sets the clock source returning 50 Hz AmigaDOS ticks since 1978-01-01,
     // or null to report 0/0/0. Stamps any RAM: nodes whose date is still zero.
+    // helper: sets Hombre up
     void set_clock(u64 (*now_ticks)());
 
     // Changes the process's current directory to path ("/" parent, ":"
@@ -1065,60 +1086,67 @@ public:
     // directory (ERROR_OBJECT_WRONG_TYPE otherwise). Updates pr_CurrentDir
     // (unlocking the previous lock) and cli_SetName. On failure sets error
     // and IoErr. process 0 is the boot shell's process.
-    bool change_dir(const char* path, u32& error, u32 process = 0);
+    bool change_dir(const char* path, u32& error, u32 process = 0);  // gate: CurrentDir
 
     // Copies the current directory name (cli_SetName) into out. False if out
     // is null, size is 0, or the name does not fit. process 0 is the boot
     // shell's process.
-    bool current_dir_name(char* out, u32 size, u32 process = 0) const;
+    bool current_dir_name(char* out, u32 size, u32 process = 0) const;  // gate: GetCurrentDirName
 
     // Copies the CLI prompt template (cli_Prompt) into out. False if out is
     // null, size is 0, or the template does not fit. process 0 is the boot
     // shell's process.
-    bool prompt(char* out, u32 size, u32 process = 0) const;
+    bool prompt(char* out, u32 size, u32 process = 0) const;  // gate: GetPrompt
 
     // Stores text as the CLI prompt template (cli_Prompt, bounded to 255
     // bytes). process 0 is the boot shell's process.
-    void set_prompt(const char* text, u32 process = 0);
+    void set_prompt(const char* text, u32 process = 0);  // gate: SetPrompt
 
     // Gets or sets the last IoErr code (pr_Result2 / cli_Result2).
-    u32 last_error(u32 process = 0) const;
+    u32 last_error(u32 process = 0) const;  // gate: IoErr
+    // helper: sets the process's error
     void set_last_error(u32 code);
     // What SetIoErr does: the running process's pr_Result2 alone, leaving
     // its CLI's cli_Result2 as it was.
-    void set_io_err(u32 code);
+    void set_io_err(u32 code);  // gate: SetIoErr
 
     // Gets or sets the last CLI command return code (cli_ReturnCode).
-    u32 last_return_code(u32 process = 0) const;
-    void set_return_code(u32 code);
+    u32 last_return_code(u32 process = 0) const;  // helper: reads dos's state
+    void set_return_code(u32 code);               // helper: sets the process's return code
 
     // Gets or sets the CLI fail limit (cli_FailLevel).
-    u32 fail_level(u32 process = 0) const;
-    void set_fail_level(u32 level);
+    u32 fail_level(u32 process = 0) const;  // helper: reads dos's state
+    void set_fail_level(u32 level);         // helper: sets the process's fail level
 
     // Formats the fault text for code without a header into out (at most
     // size - 1 bytes plus NUL) and returns the length written (0 for code 0).
-    u32 fault(u32 code, char* out, u32 size) const;
+    u32 fault(u32 code, char* out, u32 size) const;  // gate: Fault
 
     // Appends dir to the running process's command search path (up to
     // kMaxPathDirs), kept as locks and mirrored in its cli_CommandDir. On
     // failure sets error and IoErr.
+    // helper: Hombre's command path
     bool path_add(const char* dir, u32& error);
 
     // Clears the running process's command search path, unlocking all path
     // locks and freeing its cli_CommandDir list.
+    // helper: Hombre's command path
     void path_reset();
 
     // Removes dir from the running process's command search path. False with
     // error set when it cannot be found or is not in the path.
+    // helper: Hombre's command path
     bool path_remove(const char* dir, u32& error);
 
     // Number of directories currently in the running process's command
     // search path.
-    u32 path_count() const { return procs_[cur_index()].path_count; }
+    u32 path_count() const {  // helper: Hombre's command path
+        return procs_[cur_index()].path_count;
+    }
 
     // Copies the NameFromLock text of path entry i into out. False if i is
     // out of range or the name does not fit.
+    // helper: Hombre's command path
     bool path_name(u32 i, char* out, u32 size) const;
 
     // Resolves command word: if it contains ':' or '/', returns it as is
@@ -1126,6 +1154,7 @@ public:
     // directory (the bare name relative to it), then each directory of its
     // command path in order, then "C:<word>". Returns false if none exists
     // as a file or out is too small. process 0 is the boot shell's process.
+    // helper: finds commands as the shell does
     bool find_command(const char* word, char* out, u32 size, u32 process = 0);
 
     // The Resident command: "[NAME] file [PURE|FORCE|SYSTEM|ADD|REPLACE]"
@@ -1133,18 +1162,21 @@ public:
     // NAME, found before the path is searched; "REMOVE name" takes one out.
     // Redirections in args are skipped. Returns the return code: 0, or 20
     // for a file that is not there or a name that is not resident.
+    // helper: runs the Hombre shell
     u32 resident_command(const char* args);
 
     // Registers console 0's interactive input callbacks, used after the
     // command's argument line is exhausted and by read_console_line.
     // WaitForChar uses the readiness callback of the handle's console. Pass
     // null to restore immediate EOF.
+    // helper: sets Hombre up
     void set_console_input(ConsoleRead read, ConsoleReady ready, void* ctx);
 
     // Opens a new shell window for a NewShell that System or Execute run;
     // NewShell is part of the shell, not a file in C:. Without it such a
     // command line is not found.
     using NewShell = bool (*)(void* ctx);
+    // helper: sets Hombre up
     void set_new_shell(NewShell open, void* ctx) {
         new_shell_ = open;
         new_shell_ctx_ = ctx;
@@ -1153,40 +1185,104 @@ public:
     // Reads one line from the interactive console reader into out (trailing
     // newline stripped). False when no reader is set, at EOF, or invalid
     // buffer.
+    // helper: Hombre's console
     bool read_console_line(char* out, u32 size);
 
     // Sets a shell variable (local by default, or global ENV: with
     // GVF_GLOBAL_ONLY); a null value deletes it. False with IoErr set on error.
-    bool set_var(const char* name, const char* value, u32 flags = ndk::LV_VAR);
+    bool set_var(const char* name, const char* value, u32 flags = ndk::LV_VAR);  // gate: SetVar
 
     // Copies the variable into out (up to the first newline unless
     // GVF_BINARY_VAR). Returns bytes copied (excluding NUL), or -1 with IoErr
     // set if missing or invalid.
-    i32 get_var(const char* name, char* out, u32 size, u32 flags = ndk::LV_VAR);
+    i32 get_var(const char* name, char* out, u32 size,  // gate: GetVar
+                u32 flags = ndk::LV_VAR);
 
     // Deletes a variable (local, global, or both per flags). False with IoErr
     // set if missing or on error.
-    bool delete_var(const char* name, u32 flags = ndk::LV_VAR);
+    bool delete_var(const char* name, u32 flags = ndk::LV_VAR);  // gate: DeleteVar
 
     // Visits every local variable of type (e.g. LV_VAR) in the process's
     // pr_LocalVars, passing its name and first line of value. process 0 is
     // the boot shell's process.
+    // helper: reads dos's state
     void list_local_vars(u32 type,
                          void (*visit)(void* ctx, const char* name, const char* value),
                          void* ctx, u32 process = 0) const;
 
     // Visits every top-level entry in ENV:, passing its name. False on error.
+    // helper: reads dos's state
     bool list_env_vars(void (*visit)(void* ctx, const char* name), void* ctx);
 
-    u32 dos_base() const { return base_; }
-    u32 process() const { return procs_[0].process; }
-    RamFs& ram() { return ram_; }
-    const RamFs& ram() const { return ram_; }
+    u32 dos_base() const { return base_; }  // helper: reads dos's state
+    u32 process() const { return procs_[0].process; }  // helper: reads dos's state
+    RamFs& ram() { return ram_; }                      // helper: reads dos's state
+    const RamFs& ram() const { return ram_; }          // helper: reads dos's state
 
 private:
     friend struct DosOps;
 
     static constexpr u32 kVectors = dos_lvo::SetOwner / 6;
+
+    // The slot of the vector at lvo, as make_native_library fills them.
+    static constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
+
+    // Bodies of the gated methods, as they were before the gates.
+    u32 open_redirection_body(const char* name, bool output, bool append);
+    void close_redirection_body(u32 fh);
+    bool write_handle_body(u32 fh, const u8* data, u32 bytes);
+    bool read_handle_body(u32 fh, u8* buffer, u32 bytes, u32& got, u32& error);
+    bool seek_handle_body(u32 fh, i32 offset, u32 mode, u32& old_position, u32& error);
+    u32 load_seg_body(const char* path);
+    void unload_seg_body(u32 seglist);
+    Target examine_body(const char* name);
+    FileInfo file_info_body(const char* name);
+    bool list_dir_body(const char* name, void (*visit)(void* ctx, const char* name, bool is_dir),
+                       void* ctx, u32& error);
+    u32 lock_path_body(const char* name);
+    bool unlock_path_body(u32 lock);
+    bool volume_info_body(const char* name, VolumeInfo& out);
+    bool volume_usage_body(const char* name, u32& blocks, u32& used);
+    bool read_file_body(const char* name, u8* data, u32 capacity, u32& got, u32& error);
+    bool read_head_body(const char* name, u8* data, u32 bytes);
+    bool write_file_body(const char* name, const u8* data, u32 bytes, u32& error);
+    bool replace_file_body(const char* name, const u8* data, u32 bytes, u32& error);
+    bool delete_file_body(const char* name, u32& error);
+    bool delete_object_body(const char* name, u32& error);
+    bool rename_path_body(const char* from, const char* to, u32& error);
+    bool make_dir_body(const char* name, u32& error);
+    bool set_protection_bits_body(const char* name, u32 mask, u32& error);
+    bool set_file_comment_body(const char* name, const char* comment, u32& error);
+    bool change_dir_body(const char* path, u32& error, u32 process);
+    bool current_dir_name_body(char* out, u32 size, u32 process) const;
+    bool prompt_body(char* out, u32 size, u32 process) const;
+    void set_prompt_body(const char* text, u32 process);
+    u32 last_error_body(u32 process) const;
+    void set_io_err_body(u32 code);
+    u32 fault_body(u32 code, char* out, u32 size) const;
+    bool set_var_body(const char* name, const char* value, u32 flags);
+    i32 get_var_body(const char* name, char* out, u32 size, u32 flags);
+    bool delete_var_body(const char* name, u32 flags);
+
+    // The steps of the composed methods, each through its function's gate.
+    bool examine_lock(u32 lock, u32 fib);
+    bool ex_next_lock(u32 lock, u32 fib);
+    bool info_lock(u32 lock, u32 id);
+    bool current_dir_lock(u32 lock, u32& old);
+    Target examine_through_patches(const char* name);
+    FileInfo file_info_through_patches(const char* name);
+    bool list_dir_through_patches(const char* name,
+                                  void (*visit)(void* ctx, const char* name, bool is_dir),
+                                  void* ctx, u32& error);
+    bool volume_info_through_patches(const char* name, VolumeInfo& out);
+    bool read_file_through_patches(const char* name, u8* data, u32 capacity, u32& got,
+                                   u32& error);
+    bool read_head_through_patches(const char* name, u8* data, u32 bytes);
+    bool write_file_through_patches(const char* name, const u8* data, u32 bytes, u32& error);
+    bool change_dir_through_patches(const char* path, u32& error, u32 process);
+
+    // Whether the calls of dos act on the process: it is the running one.
+    bool target_runs(u32 process) const;
     static constexpr u32 kHandles = 2 + kMaxFiles;  // the console in and out first
     static constexpr u8 kNoConsole = 0xFF;
     static constexpr u32 kMaxOverlays = 2;
@@ -1463,6 +1559,7 @@ private:
     u32 unknown_pkt_actions_[kMaxLoggedActions]{};
     u32 unknown_pkt_count_ = 0;
     NativeVector vectors_[kVectors]{};
+    FunctionSlot slots_[kVectors]{};
     u64 (*now_ticks_)() = nullptr;
     // The index of the path directory whose lock holds (vol, canonical), or
     // the path's count when none does.
