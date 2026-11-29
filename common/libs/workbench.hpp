@@ -973,6 +973,7 @@ private:
     u32 window_port_ = 0;
     u32 menu_ = 0;
     u32 title_buffer_ = 0;
+    bool no_other_mem_ = false;  // the title bar last showed none
     u32 arrows_ = 0;  // the arrow gadgets' images, made once
     // The depth and pens the arrow images were last painted for.
     u32 arrow_depth_ = 0;

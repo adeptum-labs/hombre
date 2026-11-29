@@ -3631,6 +3631,36 @@ void load_seg_and_unload_seg() {
     CHECK(r.chunks() == before);
 }
 
+// NoFastMem's AllocMem patch: chip memory, never fast. The old function.
+u32 patch_alloc_mem_to_chip(Rig& r, u32 at) {
+    // BSET #1,D1 ; BCLR #2,D1 ; JMP old.l
+    for (const u16 word : {0x08C1, 0x0001, 0x0881, 0x0002, 0x4EF9}) {
+        r.put16(at, word);
+        at += 2;
+    }
+    LibraryCall args;
+    args.a[1] = g_exec.exec_base();
+    args.a[0] = 0 - exec_lvo::AllocMem;
+    args.d[0] = at - 10;
+    u32 old = 0;
+    CHECK(g_exec.call_library(g_exec.exec_base(), exec_lvo::SetFunction, args, old));
+    r.put32(at, old);
+    g_jit.flush();
+    return old;
+}
+
+void loaded_segments_come_from_alloc_mem() {
+    Rig r;
+    r.str(kData, "C:Hello");
+    const u32 plain = r.call(dos_lvo::LoadSeg, kData);
+    CHECK(plain != 0 && (plain << 2) >= kTestChipEnd);
+    r.call(dos_lvo::UnLoadSeg, plain);
+    patch_alloc_mem_to_chip(r, g_exec.alloc(32, ndk::MEMF_CHIP));
+    const u32 seg = r.call(dos_lvo::LoadSeg, kData);
+    CHECK(seg != 0 && (seg << 2) < kTestChipEnd);
+    r.call(dos_lvo::UnLoadSeg, seg);
+}
+
 std::vector<u8> longs(std::initializer_list<u32> values) {
     std::vector<u8> out;
     for (u32 v : values) {
@@ -9923,6 +9953,7 @@ int main() {
     examine_and_ex_next();
     info_on_the_volume();
     load_seg_and_unload_seg();
+    loaded_segments_come_from_alloc_mem();
     a_library_or_device_not_on_disk_keeps_io_err();
     a_patched_vector_keeps_its_code_loaded();
     a_restored_vector_lets_its_code_go();

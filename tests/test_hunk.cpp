@@ -61,10 +61,12 @@ struct BumpAllocator {
     u32 next = 0x1000;
     u32 used = 0;
     u32 fail_after = 0xFFFFFFFF;
+    std::vector<u32> flags;  // what each hunk asked for
 };
 
-u32 bump_alloc(void* ctx, u32 bytes) {
+u32 bump_alloc(void* ctx, u32 bytes, u32 flags) {
     auto& allocator = *static_cast<BumpAllocator*>(ctx);
+    allocator.flags.push_back(flags);
     if (allocator.used == allocator.fail_after) {
         return 0;
     }
@@ -211,6 +213,21 @@ void segment_chain_links_head_to_tail() {
     CHECK_EQ(read_long(fixture.mem, 0x1004), (0x1010u + 4) >> 2);
     CHECK_EQ(read_long(fixture.mem, 0x1014), (0x1020u + 4) >> 2);
     CHECK_EQ(read_long(fixture.mem, 0x1024), 0u);
+}
+
+void each_hunk_asks_for_its_memory() {
+    HunkFile file;
+    put_header(file, {1 | 0x40000000, 1 | 0x80000000, 1, 1 | 0xC0000000});
+    file.push_long(0x00000202);  // the long after a size with both flags
+    for (u32 i = 0; i < 4; ++i) {
+        file.push_long(kCode);
+        file.push_long(1);
+        file.push_long(0x4E754E75);
+        file.push_long(kEnd);
+    }
+    Fixture fixture;
+    CHECK(load(file.bytes, fixture.mem, fixture.bump).error == HunkError::Ok);
+    CHECK(fixture.bump.flags == (std::vector<u32>{2, 4, 0, 0x202}));
 }
 
 void rejects_bad_magic() {
@@ -470,6 +487,7 @@ int main() {
     copies_only_the_body_size_of_a_short_hunk();
     bss_segment_is_zero_filled();
     segment_chain_links_head_to_tail();
+    each_hunk_asks_for_its_memory();
     rejects_bad_magic();
     rejects_a_file_cut_inside_a_code_hunk();
     rejects_a_reloc_offset_beyond_the_hunk();

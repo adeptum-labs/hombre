@@ -147,7 +147,7 @@ FAULT_TESTS := 1 2 3 4
 
 .PHONY: all image image-nokernel disk-image run check check-workbench check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy test \
+        check-copy check-nofastmem test \
         test-dms \
         test-m68k clean
 
@@ -635,6 +635,22 @@ check-workbench: image
 	    "Read/Write Ram Disk" "m68k: C:info returned 0" "m68k: C:wait returned 0"
 else
 check-workbench:
+	@echo "set DISK=<path to a Workbench .dms or .adf>" >&2; exit 1
+endif
+
+# NoFastMem from the Workbench disk: its patches reach Hombre's own calls,
+# so the title bar shows no other memory until a second run takes them off.
+ifneq ($(strip $(DISK)),)
+check-nofastmem: image
+	tools/boot_check.sh --no-startup --disk "$$DISK" \
+	    --keys "l o a d w b ret w a i t spc 3 ret r u n spc s y s shift-dot s y s t e m shift-7 n o f a s t m e m ret w a i t spc 5 ret a v a i l ret r u n spc s y s shift-dot s y s t e m shift-7 n o f a s t m e m ret w a i t spc 5 ret e c h o spc d o n e ret" \
+	    --absent "original run" --absent "patch on" \
+	    "workbench: title other mem 0" "m68k: C:avail returned 0" \
+	    "workbench: title other mem back" "shell: builtin echo returned 0"
+	bash tools/log_order.sh build/serial.log "workbench: title other mem 0" \
+	    "m68k: C:avail returned 0" "workbench: title other mem back"
+else
+check-nofastmem:
 	@echo "set DISK=<path to a Workbench .dms or .adf>" >&2; exit 1
 endif
 

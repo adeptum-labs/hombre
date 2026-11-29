@@ -3493,10 +3493,16 @@ void Workbench::refresh_title() {
         }
     };
     put("Hombre Workbench  ");
-    format_u64(digits, sizeof digits, exec_->free_bytes(ndk::MEMF_CHIP), 10);
+    format_u64(digits, sizeof digits, exec_->avail_mem(ndk::MEMF_CHIP), 10);
     put(digits);
     put(" graphics mem  ");
-    format_u64(digits, sizeof digits, exec_->free_bytes(ndk::MEMF_FAST), 10);
+    const u32 other = exec_->avail_mem(ndk::MEMF_FAST);
+    // A patch on AvailMem may take the other memory away, and give it back.
+    if ((other == 0) != no_other_mem_) {
+        no_other_mem_ = other == 0;
+        LogLine().text("workbench: title other mem ").text(no_other_mem_ ? "0" : "back").send();
+    }
+    format_u64(digits, sizeof digits, other, 10);
     put(digits);
     put(" other mem");
     text[at] = '\0';

@@ -899,6 +899,28 @@ void start_starts_the_workbench_once() {
     CHECK_EQ(r.workbench.process(), process);
 }
 
+// NoFastMem's AvailMem patch shows no fast memory on the title bar.
+void the_title_asks_avail_mem() {
+    Rig r;
+    const u32 code = g_exec.alloc(16, ndk::MEMF_PUBLIC);
+    // BSET #1,D1 ; JMP old.l
+    r.put16(code, 0x08C1);
+    r.put16(code + 2, 0x0001);
+    r.put16(code + 4, 0x4EF9);
+    LibraryCall args;
+    args.a[1] = g_exec.exec_base();
+    args.a[0] = 0 - exec_lvo::AvailMem;
+    args.d[0] = code;
+    u32 old = 0;
+    CHECK(g_exec.call_library(g_exec.exec_base(), exec_lvo::SetFunction, args, old));
+    r.put32(code + 6, old);
+    g_jit.flush();
+    r.workbench.open_desktop();
+    const std::string title = r.str(r.get32(r.screen + sc_Title));
+    CHECK(title.find(" graphics mem  0 other mem") != std::string::npos);
+    CHECK(logged("workbench: title other mem 0"));
+}
+
 void desktop_shows_the_volumes_and_their_menus() {
     Rig r;
     r.workbench.open_desktop();
@@ -7349,6 +7371,7 @@ int main() {
     an_icon_font_draws_and_lays_out_the_labels();
     start_starts_the_workbench_once();
     desktop_shows_the_volumes_and_their_menus();
+    the_title_asks_avail_mem();
     drawer_icons_keep_their_positions_and_use_the_grid();
     clicks_select_and_double_click_opens();
     clicks_shift_adds_and_removes_on_release();

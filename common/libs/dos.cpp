@@ -658,12 +658,12 @@ struct SegmentTracker {
     u32 bytes[kMaxHunks];
     u32 count;
 
-    static u32 alloc(void* ctx, u32 bytes) {
+    static u32 alloc(void* ctx, u32 bytes, u32 flags) {
         SegmentTracker& t = *static_cast<SegmentTracker*>(ctx);
         if (t.count == kMaxHunks) {
             return 0;
         }
-        const u32 at = t.exec->alloc(bytes, MEMF_PUBLIC);
+        const u32 at = t.exec->alloc_mem(bytes, MEMF_PUBLIC | flags);
         if (at != 0) {
             t.addr[t.count] = at;
             t.bytes[t.count] = bytes;
@@ -9290,7 +9290,7 @@ struct DosOps {
         if (stack_bytes < 1024) {
             stack_bytes = 1024;
         }
-        const u32 stack = d.exec_->alloc(stack_bytes, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 stack = d.exec_->alloc_mem(stack_bytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (stack == 0) {
             d.set_context_error(p, ERROR_NO_FREE_STORE);
             d.exec_->leave_nested_run();
@@ -10171,9 +10171,9 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     ProcContext& p = procs_[index];
     p = ProcContext{};
     p.console = spec.console != kNoConsole ? spec.console : parent.console;
-    u32 process = exec_->alloc(process_bytes, MEMF_PUBLIC | MEMF_CLEAR);
-    u32 cli_at = spec.cli ? exec_->alloc(kCliBlockBytes, MEMF_PUBLIC | MEMF_CLEAR) : 0;
-    u32 stack = exec_->alloc(stack_bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    u32 process = exec_->alloc_mem(process_bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    u32 cli_at = spec.cli ? exec_->alloc_mem(kCliBlockBytes, MEMF_PUBLIC | MEMF_CLEAR) : 0;
+    u32 stack = exec_->alloc_mem(stack_bytes, MEMF_PUBLIC | MEMF_CLEAR);
     u32 input = spec.input;
     u32 output = spec.output;
     u32 current_dir = spec.current_dir;

@@ -39,7 +39,9 @@ enum class HunkError : u32 {
 };
 
 struct HunkAllocator {
-    u32 (*alloc)(void* ctx, u32 bytes);  // returns a guest address, 8-byte aligned, or 0 on failure
+    // Returns a guest address, 8-byte aligned, or 0 on failure. flags are
+    // the memory the hunk asks for, as AllocMem takes them, 0 for any.
+    u32 (*alloc)(void* ctx, u32 bytes, u32 flags);
     void* ctx;
 };
 
@@ -59,6 +61,10 @@ inline constexpr u32 kHunkHeader = 1011;
 inline constexpr u32 kHunkReloc32Short = 1020;
 inline constexpr u32 kSizeMask = 0x3FFFFFFF;
 inline constexpr u32 kSizeFlags = 0xC0000000;
+inline constexpr u32 kChipFlag = 0x40000000;
+inline constexpr u32 kFastFlag = 0x80000000;
+inline constexpr u32 kMemChip = 2;  // MEMF_CHIP
+inline constexpr u32 kMemFast = 4;  // MEMF_FAST
 
 // Sequential reader: pos never moves past size, so every subtraction below is
 // safe and a short file fails instead of reading beyond it.
@@ -109,6 +115,7 @@ struct Reader {
 };
 
 struct SegmentSlot {
+    u32 flags;
     u32 data_addr;
     u32 data_bytes;
 };
@@ -297,8 +304,15 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         if (!reader.read_long(raw)) {
             return HunkError::Truncated;
         }
-        if ((raw & kSizeFlags) == kSizeFlags && !reader.skip(4)) {
-            return HunkError::Truncated;
+        // A size with both memory flags has the AllocMem flags after it.
+        if ((raw & kSizeFlags) == kSizeFlags) {
+            if (!reader.read_long(segments[i].flags)) {
+                return HunkError::Truncated;
+            }
+        } else if ((raw & kChipFlag) != 0) {
+            segments[i].flags = kMemChip;
+        } else if ((raw & kFastFlag) != 0) {
+            segments[i].flags = kMemFast;
         }
         const u64 data_bytes = static_cast<u64>(raw & kSizeMask) * 4;
         segments[i].data_bytes = static_cast<u32>(data_bytes);
@@ -313,7 +327,7 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         // total_bytes already proved every segment fits in mem, so this
         // addition cannot overflow.
         const u32 total = segments[i].data_bytes + 8;
-        const u32 segment = allocator.alloc(allocator.ctx, total);
+        const u32 segment = allocator.alloc(allocator.ctx, total, segments[i].flags);
         if (segment == 0 || (segment & 3) != 0 || !mem.range_ok(segment, total)) {
             return HunkError::OutOfMemory;
         }
