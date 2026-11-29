@@ -25,7 +25,9 @@
 
 #include "../common/heap.hpp"
 #include "../common/serial.hpp"
+#include "../common/spin_lock.hpp"
 #include "panic.hpp"
+#include "percpu.hpp"
 
 #include <new>
 
@@ -40,14 +42,19 @@ struct PageSource {
     u64 direct_map_base = 0;
 };
 
-// Constant initialised, so they sit in .bss without a constructor run.
+// Constant initialised, so they need no constructor run.
 constinit PageSource page_source;
 constinit Heap heap;
+// Interrupt code allocates and frees nothing. The page allocator's lock is
+// taken inside this one when the heap grows.
+constinit IrqSpinLock<> heap_lock;
 
 void* grow(void* ctx, usize min_bytes, usize& got_bytes) {
     const PageSource& source = *static_cast<const PageSource*>(ctx);
     const u64 count = (min_bytes + page_size - 1) / page_size;
-    const u64 phys = source.pages == nullptr ? 0 : source.pages->alloc_pages(count);
+    // Not cleared: this runs with interrupts off, and the heap promises no
+    // block that is zeroed.
+    const u64 phys = source.pages == nullptr ? 0 : source.pages->alloc_pages_unzeroed(count);
     if (phys == 0) {
         return nullptr;
     }
@@ -56,7 +63,16 @@ void* grow(void* ctx, usize min_bytes, usize& got_bytes) {
 }
 
 void* try_alloc(usize bytes, usize align = Heap::default_align) {
-    return heap.alloc(bytes, align);
+    const u64 saved = heap_lock.lock(this_cpu().cpu_id);
+    void* block = heap.alloc(bytes, align);
+    heap_lock.unlock(saved);
+    return block;
+}
+
+void release(void* block) {
+    const u64 saved = heap_lock.lock(this_cpu().cpu_id);
+    heap.free(block);
+    heap_lock.unlock(saved);
 }
 
 [[noreturn]] void out_of_memory() {
@@ -109,20 +125,20 @@ void* operator new[](std::size_t bytes, std::align_val_t align, const std::nothr
     return try_alloc(bytes, as_bytes(align));
 }
 
-void operator delete(void* ptr) noexcept { heap.free(ptr); }
-void operator delete[](void* ptr) noexcept { heap.free(ptr); }
-void operator delete(void* ptr, std::size_t) noexcept { heap.free(ptr); }
-void operator delete[](void* ptr, std::size_t) noexcept { heap.free(ptr); }
-void operator delete(void* ptr, std::align_val_t) noexcept { heap.free(ptr); }
-void operator delete[](void* ptr, std::align_val_t) noexcept { heap.free(ptr); }
-void operator delete(void* ptr, std::size_t, std::align_val_t) noexcept { heap.free(ptr); }
-void operator delete[](void* ptr, std::size_t, std::align_val_t) noexcept { heap.free(ptr); }
+void operator delete(void* ptr) noexcept { release(ptr); }
+void operator delete[](void* ptr) noexcept { release(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { release(ptr); }
+void operator delete[](void* ptr, std::size_t) noexcept { release(ptr); }
+void operator delete(void* ptr, std::align_val_t) noexcept { release(ptr); }
+void operator delete[](void* ptr, std::align_val_t) noexcept { release(ptr); }
+void operator delete(void* ptr, std::size_t, std::align_val_t) noexcept { release(ptr); }
+void operator delete[](void* ptr, std::size_t, std::align_val_t) noexcept { release(ptr); }
 
-void operator delete(void* ptr, const std::nothrow_t&) noexcept { heap.free(ptr); }
-void operator delete[](void* ptr, const std::nothrow_t&) noexcept { heap.free(ptr); }
+void operator delete(void* ptr, const std::nothrow_t&) noexcept { release(ptr); }
+void operator delete[](void* ptr, const std::nothrow_t&) noexcept { release(ptr); }
 void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
-    heap.free(ptr);
+    release(ptr);
 }
 void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
-    heap.free(ptr);
+    release(ptr);
 }

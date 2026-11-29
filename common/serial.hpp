@@ -25,6 +25,7 @@
 
 #include "format.hpp"
 #include "port_io.hpp"
+#include "spin_lock.hpp"
 #include "types.hpp"
 
 namespace hombre::serial {
@@ -55,20 +56,44 @@ inline void send(char c) {
     outb(com1, static_cast<u8>(c));
 }
 
+// Held, with interrupts off, around each character with its mid_line mark, and
+// around a whole line from an interrupt, so that such a line stays whole
+// whatever the other CPUs write.
+inline constinit IrqSpinLock<> lock;
+
+// A CPU may write before it knows its own number, so the lock records none.
+constexpr u32 lock_owner = 0;
+
 // A whole line from an interrupt, which only the port gets: the mirror draws
-// on the screen. False, with nothing written, while a line is unfinished.
+// on the screen. False, with nothing written, while a line is unfinished or
+// another CPU writes: an interrupt does not wait.
 inline bool write_line_from_interrupt(const char* line) {
-    if (mid_line) {
+    u64 saved = 0;
+    if (!lock.try_lock(lock_owner, saved)) {
         return false;
     }
-    for (; *line; ++line) {
-        send(*line);
+    const bool between_lines = !mid_line;
+    if (between_lines) {
+        for (; *line; ++line) {
+            send(*line);
+        }
+        send('\n');
     }
-    send('\n');
-    return true;
+    lock.unlock(saved);
+    return between_lines;
 }
 
 inline void write_char(char c) {
+    // A caller with interrupts off may be an interrupt handler, which does not
+    // wait: it tries once and writes either way, as a line broken into is
+    // better than one lost.
+    u64 saved = 0;
+    bool locked = true;
+    if (CpuInterrupts::enabled()) {
+        saved = lock.lock(lock_owner);
+    } else {
+        locked = lock.try_lock(lock_owner, saved);
+    }
     // Marked before the first character leaves, and unmarked after the last.
     if (c != '\n') {
         mid_line = true;
@@ -77,8 +102,21 @@ inline void write_char(char c) {
     if (c == '\n') {
         mid_line = false;
     }
+    if (locked) {
+        lock.unlock(saved);
+    }
     if (mirror != nullptr) {
         mirror(c);
+    }
+}
+
+// For a CPU that has stopped the others, or is about to reset the machine:
+// frees the port whoever held it and ends a line that was cut off.
+inline void take_over() {
+    lock.break_lock();
+    if (mid_line) {
+        send('\n');
+        mid_line = false;
     }
 }
 

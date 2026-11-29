@@ -53,6 +53,10 @@ public:
         return __atomic_load_n(&owner_, __ATOMIC_ACQUIRE) == cpu;
     }
 
+    bool held() const {
+        return __atomic_load_n(&owner_, __ATOMIC_RELAXED) != kFree;
+    }
+
 private:
     static constexpr u32 kFree = ~u32{0};
 
@@ -61,6 +65,81 @@ private:
     }
 
     u32 owner_ = kFree;
+};
+
+// The interrupt flag of the calling CPU. Ring 0 only.
+struct CpuInterrupts {
+    // Turns interrupts off and returns what restore needs to put them back.
+    static u64 save() {
+        u64 flags;
+        asm volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+        return flags;
+    }
+
+    static void restore(u64 flags) {
+        if (enabled_in(flags)) {
+            asm volatile("sti" : : : "memory");
+        }
+    }
+
+    static bool enabled() {
+        u64 flags;
+        asm volatile("pushfq; popq %0" : "=r"(flags) : : "memory");
+        return enabled_in(flags);
+    }
+
+    // One turn of a wait for a lock.
+    static void wait() {
+        asm volatile("pause" : : : "memory");
+    }
+
+private:
+    static bool enabled_in(u64 flags) { return (flags & (1ull << 9)) != 0; }
+};
+
+// A SpinLock its holder keeps with interrupts off, so an interrupt on the
+// same CPU never finds it taken by the code it interrupted. A CPU waits for
+// it with interrupts as it had them, and turns them off only once the lock is
+// its own. Interrupt handlers do not wait: they use try_lock.
+template <typename Interrupts = CpuInterrupts>
+class IrqSpinLock {
+public:
+    // Returns what unlock needs.
+    u64 lock(u32 cpu) {
+        u64 saved = 0;
+        while (!try_lock(cpu, saved)) {
+            while (lock_.held()) {
+                Interrupts::wait();
+            }
+        }
+        return saved;
+    }
+
+    // Takes the lock if it is free. Otherwise returns false and leaves both
+    // saved and the interrupt flag as they were.
+    bool try_lock(u32 cpu, u64& saved) {
+        const u64 flags = Interrupts::save();
+        if (lock_.try_lock(cpu)) {
+            saved = flags;
+            return true;
+        }
+        Interrupts::restore(flags);
+        return false;
+    }
+
+    void unlock(u64 saved) {
+        lock_.unlock();
+        Interrupts::restore(saved);
+    }
+
+    // Frees the lock whoever holds it. Only for a CPU that reports a fatal
+    // error, whose holder may never run again.
+    void break_lock() { lock_.unlock(); }
+
+    bool held() const { return lock_.held(); }
+
+private:
+    SpinLock lock_;
 };
 
 }

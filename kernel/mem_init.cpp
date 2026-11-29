@@ -24,6 +24,8 @@
 #include "mem_init.hpp"
 
 #include "../common/serial.hpp"
+#include "../common/spin_lock.hpp"
+#include "percpu.hpp"
 
 namespace hombre {
 
@@ -31,6 +33,17 @@ namespace {
 
 // The allocator keeps a pointer to this, so it lives as long as the kernel.
 constinit u64 direct_map_base = 0;
+
+// The CPUs take the allocator in turn. Interrupt code allocates nothing.
+constinit IrqSpinLock<> page_lock;
+
+u64 lock_pages(void*) {
+    return page_lock.lock(this_cpu().cpu_id);
+}
+
+void unlock_pages(void*, u64 saved) {
+    page_lock.unlock(saved);
+}
 
 u8* direct_map_ptr(void* ctx, u64 phys) {
     return reinterpret_cast<u8*>(*static_cast<const u64*>(ctx) + phys);
@@ -69,6 +82,7 @@ bool mem_init(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
         serial::write("page allocator failed\n");
         return false;
     }
+    pages.set_lock(PageLock{&lock_pages, &unlock_pages, nullptr});
     if (!enable_nx()) {
         serial::write("no nx support\n");
         return false;

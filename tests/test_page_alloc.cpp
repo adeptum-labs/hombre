@@ -149,6 +149,102 @@ void alloc_is_zeroed() {
     CHECK_EQ(ram.at(phys)[17], 0u);
 }
 
+// Counts how the allocator takes and releases its lock, and notes what the
+// watched page holds at each release.
+struct LockLog {
+    Ram* ram = nullptr;
+    u64 watched = 0;
+    u32 depth = 0;
+    u32 taken = 0;
+    bool nested = false;
+    u8 at_release = 0;
+
+    static u64 acquire(void* ctx) {
+        LockLog& log = *static_cast<LockLog*>(ctx);
+        log.nested = log.nested || log.depth != 0;
+        ++log.depth;
+        ++log.taken;
+        return 0x5A5A;
+    }
+
+    static void release(void* ctx, u64 saved) {
+        LockLog& log = *static_cast<LockLog*>(ctx);
+        CHECK_EQ(saved, 0x5A5Au);
+        --log.depth;
+        log.at_release = log.ram->at(log.watched)[0];
+    }
+};
+
+void allocations_and_frees_run_inside_the_lock() {
+    Ram ram;
+    ram.fill(0xAA);
+    PhysAllocator alloc;
+    CHECK(init_default(alloc, ram));
+    LockLog log;
+    log.ram = &ram;
+    log.watched = 0x101000;
+    alloc.set_lock(PageLock{&LockLog::acquire, &LockLog::release, &log});
+
+    const u64 phys = alloc.alloc_pages(2);
+    CHECK_EQ(phys, log.watched);
+    CHECK_EQ(log.taken, 1u);
+    CHECK_EQ(log.depth, 0u);
+    // The pages are claimed under the lock and cleared after it, so a long
+    // run does not keep the other processors waiting.
+    CHECK_EQ(log.at_release, 0xAAu);
+    CHECK_EQ(ram.at(phys)[0], 0u);
+    CHECK_EQ(ram.at(phys + 2 * kPage - 1)[0], 0u);
+
+    const u64 aligned = alloc.alloc_pages_aligned(1, 4);
+    CHECK(aligned != 0);
+    CHECK_EQ(log.taken, 2u);
+    CHECK_EQ(log.depth, 0u);
+    CHECK_EQ(ram.at(aligned)[0], 0u);
+
+    alloc.free_pages(phys, 2);
+    CHECK_EQ(log.taken, 3u);
+    CHECK_EQ(log.depth, 0u);
+
+    // Calls that fail leave the lock free as well.
+    CHECK_EQ(alloc.alloc_pages(kFreeAfterInit), 0u);
+    CHECK_EQ(alloc.alloc_pages_aligned(400, 512), 0u);
+    alloc.free_pages(phys, 2);
+    CHECK_EQ(log.depth, 0u);
+    CHECK(!log.nested);
+}
+
+void unzeroed_alloc_claims_pages_as_they_are() {
+    Ram ram;
+    ram.fill(0xAA);
+    PhysAllocator alloc;
+    CHECK(init_default(alloc, ram));
+    LockLog log;
+    log.ram = &ram;
+    log.watched = 0x101000;
+    alloc.set_lock(PageLock{&LockLog::acquire, &LockLog::release, &log});
+
+    const u64 phys = alloc.alloc_pages_unzeroed(4);
+    CHECK_EQ(phys, log.watched);
+    CHECK_EQ(alloc.free_page_count(), kFreeAfterInit - 4);
+    CHECK_EQ(log.taken, 1u);
+    CHECK_EQ(log.depth, 0u);
+    for (u64 i = 0; i < 4 * kPage; ++i) {
+        CHECK_EQ(ram.at(phys)[i], 0xAAu);
+    }
+
+    // The pages are claimed like any others: the next run starts after them,
+    // and once freed they come back zeroed to a caller that asks for that.
+    CHECK_EQ(alloc.alloc_pages_unzeroed(1), phys + 4 * kPage);
+    alloc.free_pages(phys, 4);
+    CHECK_EQ(alloc.alloc_pages(4), phys);
+    CHECK_EQ(ram.at(phys)[17], 0u);
+
+    CHECK_EQ(alloc.alloc_pages_unzeroed(0), 0u);
+    CHECK_EQ(alloc.alloc_pages_unzeroed(kFreeAfterInit), 0u);
+    CHECK_EQ(log.depth, 0u);
+    CHECK(!log.nested);
+}
+
 void alloc_contiguous_across_free_holes() {
     Ram ram;
     PhysAllocator alloc;
@@ -523,6 +619,8 @@ int main() {
     init_ok_and_counts();
     managed_page_count_leaves_out_holes_and_the_bitmap();
     alloc_is_zeroed();
+    allocations_and_frees_run_inside_the_lock();
+    unzeroed_alloc_claims_pages_as_they_are();
     alloc_contiguous_across_free_holes();
     alloc_fills_runs_exactly();
     aligned_alloc_takes_the_lowest_aligned_run();

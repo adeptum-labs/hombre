@@ -28,6 +28,14 @@
 
 namespace hombre {
 
+// What keeps the CPUs that share a PhysAllocator apart. acquire returns what
+// release is given back. Both are null while only one CPU can allocate.
+struct PageLock {
+    u64 (*acquire)(void* ctx) = nullptr;
+    void (*release)(void* ctx, u64 saved) = nullptr;
+    void* ctx = nullptr;
+};
+
 // Hands out 4 KiB physical pages from the Usable regions of the boot memory
 // map. Two bitmaps cover physical pages 0 up to the end of the highest usable
 // region: one marks pages that are in use or not usable, the other marks the
@@ -135,29 +143,19 @@ public:
         return true;
     }
 
+    // From here on the calls that allocate and free_pages run inside lock.
+    // Call it after init and before another CPU can allocate.
+    void set_lock(const PageLock& lock) { lock_ = lock; }
+
     // Returns the physical address of the first of count contiguous pages,
     // all zeroed, or 0 when count is 0 or no free run is long enough. Takes
     // the lowest run that fits.
-    u64 alloc_pages(u64 count) {
-        if (count == 0 || count > free_pages_) {
-            return 0;
-        }
+    u64 alloc_pages(u64 count) { return zeroed(locked_claim_lowest(count), count); }
 
-        u64 run = 0;
-        for (u64 page = 0; page < total_pages_;) {
-            if (run == 0 && (page & 7) == 0 && used_[page >> 3] == 0xFF) {
-                page += 8;
-                continue;
-            }
-            if (test_bit(used_, page)) {
-                run = 0;
-            } else if (++run == count) {
-                return claim(page + 1 - count, count);
-            }
-            ++page;
-        }
-        return 0;
-    }
+    // Like alloc_pages, but the pages keep whatever they held, which spares
+    // the time clearing them takes. For an owner that reads nothing it has
+    // not written.
+    u64 alloc_pages_unzeroed(u64 count) { return locked_claim_lowest(count) << page_shift; }
 
     // Like alloc_pages, but the first page number is a multiple of
     // align_pages, which must be a power of two: 512 gives a run that
@@ -165,22 +163,12 @@ public:
     // Returns 0 when count is 0, the alignment is not a power of two or no
     // aligned free run is long enough.
     u64 alloc_pages_aligned(u64 count, u64 align_pages) {
-        if (count == 0 || count > free_pages_ || align_pages == 0 ||
-            (align_pages & (align_pages - 1)) != 0) {
-            return 0;
+        u64 first = 0;
+        {
+            const Locked locked(lock_);
+            first = claim_aligned(count, align_pages);
         }
-        // first < total_pages_ <= 2^52, so the next candidate cannot wrap.
-        for (u64 first = 0; first < total_pages_ && count <= total_pages_ - first;) {
-            u64 page = first;
-            while (page < first + count && !test_bit(used_, page)) {
-                ++page;
-            }
-            if (page == first + count) {
-                return claim(first, count);
-            }
-            first = (page + align_pages) & ~(align_pages - 1);
-        }
-        return 0;
+        return zeroed(first, count);
     }
 
     // Returns count pages starting at phys. A call that names a misaligned
@@ -194,6 +182,7 @@ public:
         if (first >= total_pages_ || count > total_pages_ - first) {
             return;
         }
+        const Locked locked(lock_);
         for (u64 p = first; p < first + count; ++p) {
             if (!test_bit(managed_, p) || !test_bit(used_, p)) {
                 return;
@@ -205,6 +194,7 @@ public:
         free_pages_ += count;
     }
 
+    // Read without the lock, so an interrupt may ask.
     u64 free_page_count() const { return free_pages_; }
 
     // Pages the allocator manages: those in a usable region it covers
@@ -288,14 +278,89 @@ private:
         return next;
     }
 
-    // Marks the free pages [first, first + count) used, zeroes them and
-    // returns the address of the first.
+    class Locked {
+    public:
+        explicit Locked(const PageLock& lock)
+            : lock_(lock), saved_(lock.acquire != nullptr ? lock.acquire(lock.ctx) : 0) {}
+
+        ~Locked() {
+            if (lock_.release != nullptr) {
+                lock_.release(lock_.ctx, saved_);
+            }
+        }
+
+        Locked(const Locked&) = delete;
+        Locked& operator=(const Locked&) = delete;
+
+    private:
+        const PageLock& lock_;
+        u64 saved_;
+    };
+
+    u64 locked_claim_lowest(u64 count) {
+        const Locked locked(lock_);
+        return claim_lowest(count);
+    }
+
+    // Claims the lowest free run of count pages and returns its first page
+    // number, or 0, a page that is never handed out.
+    u64 claim_lowest(u64 count) {
+        if (count == 0 || count > free_pages_) {
+            return 0;
+        }
+        u64 run = 0;
+        for (u64 page = 0; page < total_pages_;) {
+            if (run == 0 && (page & 7) == 0 && used_[page >> 3] == 0xFF) {
+                page += 8;
+                continue;
+            }
+            if (test_bit(used_, page)) {
+                run = 0;
+            } else if (++run == count) {
+                return claim(page + 1 - count, count);
+            }
+            ++page;
+        }
+        return 0;
+    }
+
+    u64 claim_aligned(u64 count, u64 align_pages) {
+        if (count == 0 || count > free_pages_ || align_pages == 0 ||
+            (align_pages & (align_pages - 1)) != 0) {
+            return 0;
+        }
+        // first < total_pages_ <= 2^52, so the next candidate cannot wrap.
+        for (u64 first = 0; first < total_pages_ && count <= total_pages_ - first;) {
+            u64 page = first;
+            while (page < first + count && !test_bit(used_, page)) {
+                ++page;
+            }
+            if (page == first + count) {
+                return claim(first, count);
+            }
+            first = (page + align_pages) & ~(align_pages - 1);
+        }
+        return 0;
+    }
+
+    // Marks the free pages [first, first + count) used and returns first.
     u64 claim(u64 first, u64 count) {
         for (u64 p = first; p < first + count; ++p) {
             set_bit(used_, p);
-            __builtin_memset(to_ptr_(ctx_, p << page_shift), 0, page_size);
         }
         free_pages_ -= count;
+        return first;
+    }
+
+    // Clears claimed pages, which are the caller's alone, so no lock is held
+    // for it. Returns the address of the first, 0 when none was claimed.
+    u64 zeroed(u64 first, u64 count) {
+        if (first == 0) {
+            return 0;
+        }
+        for (u64 p = first; p < first + count; ++p) {
+            __builtin_memset(to_ptr_(ctx_, p << page_shift), 0, page_size);
+        }
         return first << page_shift;
     }
 
@@ -310,6 +375,7 @@ private:
     u64 managed_pages_ = 0;
     ToPtr to_ptr_ = nullptr;
     void* ctx_ = nullptr;
+    PageLock lock_;
 };
 
 }

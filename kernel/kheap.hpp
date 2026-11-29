@@ -36,7 +36,8 @@ void kheap_init(PhysAllocator& pages, u64 direct_map_base);
 
 // Bytes the kernel heap holds in allocated blocks, and the bytes it has
 // taken from the page allocator, for the system monitor. Both are 0 before
-// kheap_init.
+// kheap_init. They are read without the heap's lock, so an interrupt may ask;
+// a figure may be one allocation behind.
 usize kheap_bytes_in_use();
 usize kheap_arena_bytes();
 
