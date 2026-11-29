@@ -80,7 +80,13 @@ struct CpuState {
 };
 
 // Big-endian, as the 68000 sees it; word and long accesses need an even address.
+// Each is one host access, so another processor never sees part of a word, or
+// of a long that stays within eight aligned bytes.
 struct GuestMemory {
+    using HostWord = u16 __attribute__((may_alias));
+    // A long may start halfway between two multiples of four.
+    using HostLong = u32 __attribute__((may_alias, aligned(2)));
+
     u8* base;
     u32 size;
 
@@ -88,7 +94,7 @@ struct GuestMemory {
         if (!range_ok(addr, 1)) {
             return false;
         }
-        out = base[addr];
+        out = __atomic_load_n(base + addr, __ATOMIC_RELAXED);
         return true;
     }
 
@@ -96,7 +102,8 @@ struct GuestMemory {
         if ((addr & 1) != 0 || !range_ok(addr, 2)) {
             return false;
         }
-        out = (static_cast<u32>(base[addr]) << 8) | base[addr + 1];
+        out = __builtin_bswap16(__atomic_load_n(
+            reinterpret_cast<const HostWord*>(base + addr), __ATOMIC_RELAXED));
         return true;
     }
 
@@ -104,8 +111,8 @@ struct GuestMemory {
         if ((addr & 1) != 0 || !range_ok(addr, 4)) {
             return false;
         }
-        out = (static_cast<u32>(base[addr]) << 24) | (static_cast<u32>(base[addr + 1]) << 16) |
-              (static_cast<u32>(base[addr + 2]) << 8) | base[addr + 3];
+        out = __builtin_bswap32(__atomic_load_n(
+            reinterpret_cast<const HostLong*>(base + addr), __ATOMIC_RELAXED));
         return true;
     }
 
@@ -113,7 +120,7 @@ struct GuestMemory {
         if (!range_ok(addr, 1)) {
             return false;
         }
-        base[addr] = static_cast<u8>(v);
+        __atomic_store_n(base + addr, static_cast<u8>(v), __ATOMIC_RELAXED);
         return true;
     }
 
@@ -121,8 +128,8 @@ struct GuestMemory {
         if ((addr & 1) != 0 || !range_ok(addr, 2)) {
             return false;
         }
-        base[addr] = static_cast<u8>(v >> 8);
-        base[addr + 1] = static_cast<u8>(v);
+        __atomic_store_n(reinterpret_cast<HostWord*>(base + addr),
+                         __builtin_bswap16(static_cast<u16>(v)), __ATOMIC_RELAXED);
         return true;
     }
 
@@ -130,10 +137,8 @@ struct GuestMemory {
         if ((addr & 1) != 0 || !range_ok(addr, 4)) {
             return false;
         }
-        base[addr] = static_cast<u8>(v >> 24);
-        base[addr + 1] = static_cast<u8>(v >> 16);
-        base[addr + 2] = static_cast<u8>(v >> 8);
-        base[addr + 3] = static_cast<u8>(v);
+        __atomic_store_n(reinterpret_cast<HostLong*>(base + addr), __builtin_bswap32(v),
+                         __ATOMIC_RELAXED);
         return true;
     }
 

@@ -24,7 +24,9 @@
 #include "check.hpp"
 #include "m68k_cpu.hpp"
 
+#include <atomic>
 #include <string_view>
+#include <thread>
 
 using namespace hombre;
 using namespace hombre::m68k;
@@ -67,6 +69,60 @@ void misaligned_accesses_fail_without_touching_anything() {
     for (u32 i = 0; i < 64; ++i) {
         CHECK_EQ(memory[i], 0u);
     }
+}
+
+void longs_at_any_even_address_are_big_endian() {
+    // The pointer a long is accessed through is only known to be even.
+    static_assert(alignof(GuestMemory::HostLong) == 2);
+    alignas(4) u8 memory[64] = {};
+    GuestMemory guest{memory, 64};
+    CHECK(guest.write32(10, 0x01020304));
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK_EQ(memory[10 + i], i + 1);
+    }
+    CHECK_EQ(memory[9], 0u);
+    CHECK_EQ(memory[14], 0u);
+    u32 value = 0;
+    CHECK(guest.read32(10, value));
+    CHECK_EQ(value, 0x01020304u);
+}
+
+// One thread stores all zeros and all ones in turn while another loads: a
+// word or long that is part one store and part the other is never seen.
+void another_thread_never_sees_half_a_word_or_long() {
+    alignas(64) u8 memory[64] = {};
+    GuestMemory guest{memory, 64};
+    std::atomic<bool> writing{false};
+    std::atomic<bool> done{false};
+    std::thread writer([&] {
+        for (u32 v = 0; !done.load(std::memory_order_relaxed); v = ~v) {
+            guest.write16(2, v);
+            guest.write32(4, v);
+            guest.write32(10, v);  // even, though not a multiple of four
+            writing.store(true, std::memory_order_relaxed);
+        }
+    });
+    while (!writing.load(std::memory_order_relaxed)) {
+    }
+    u32 torn_words = 0;
+    u32 torn_longs = 0;
+    u32 torn_halfway = 0;
+    for (u32 i = 0; i < 2000000; ++i) {
+        u32 word = 0;
+        u32 aligned = 0;
+        u32 halfway = 0;
+        guest.read16(2, word);
+        guest.read32(4, aligned);
+        guest.read32(10, halfway);
+        torn_words += word != 0 && word != 0xFFFF;
+        torn_longs += aligned != 0 && aligned != 0xFFFFFFFF;
+        torn_halfway += halfway != 0 && halfway != 0xFFFFFFFF;
+    }
+    done.store(true, std::memory_order_relaxed);
+    writer.join();
+    CHECK_EQ(torn_words, 0u);
+    CHECK_EQ(torn_longs, 0u);
+    CHECK_EQ(torn_halfway, 0u);
 }
 
 void accesses_stop_at_the_end_of_memory() {
@@ -115,6 +171,8 @@ int main() {
     reads_are_big_endian();
     writes_are_big_endian();
     misaligned_accesses_fail_without_touching_anything();
+    longs_at_any_even_address_are_big_endian();
+    another_thread_never_sees_half_a_word_or_long();
     accesses_stop_at_the_end_of_memory();
     ranges_are_checked_without_wrapping();
     user_stack_pointer_is_its_own_register();
