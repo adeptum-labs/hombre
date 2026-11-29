@@ -44,7 +44,6 @@ ungated	common/libs/layers.hpp	3	not gated yet
 ungated	common/libs/picture_dt.hpp	3	not gated yet
 ungated	common/libs/scsi_device.hpp	2	not gated yet
 ungated	common/libs/timer_device.hpp	9	not gated yet
-ungated	common/libs/utility.hpp	12	not gated yet
 ungated	common/libs/version_library.hpp	2	not gated yet
 ungated	common/libs/workbench.hpp	75	not gated yet
 raw_alloc	common/libs/dos.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer

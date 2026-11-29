@@ -31,10 +31,55 @@ using native::LogLine;
 using namespace ndk;
 using i32 = __INT32_TYPE__;
 
+// The natives of the named object functions: each runs its body, not its
+// gate.
+struct UtilityOps {
+    static Utility& of(void* ctx) { return *static_cast<Utility*>(ctx); }
+
+    static void alloc_named_object(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).alloc_named_object_body(m.cpu.a[0], m.cpu.a[1]));
+    }
+
+    static void add_named_object(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).add_named_object_body(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);
+    }
+
+    static void attempt_rem_named_object(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).attempt_rem_named_object_body(m.cpu.a[0]) ? 1 : 0);
+    }
+
+    static void find_named_object(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).find_named_object_body(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2]));
+    }
+
+    static void free_named_object(void* ctx, Machine& m) {
+        of(ctx).free_named_object_body(m.cpu.a[0]);
+    }
+
+    static void named_object_name(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).named_object_name_body(m.cpu.a[0]));
+    }
+
+    static void release_named_object(void* ctx, Machine& m) {
+        of(ctx).release_named_object_body(m.cpu.a[0]);
+    }
+
+    static void rem_named_object(void* ctx, Machine& m) {
+        of(ctx).rem_named_object_body(m.cpu.a[0], m.cpu.a[1]);
+    }
+
+    static void get_unique_id(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).unique_id_body());
+    }
+};
+
 namespace {
 
 constexpr char kUtilityName[] = "utility.library";
 constexpr char kIdString[] = "utility 60.0 (Hombre)\r\n";
+
+// The slot of the vector at lvo, as make_native_library fills them.
+constexpr u32 slot_of(u32 lvo) { return lvo / LIB_VECTSIZE - 1; }
 
 // Days from 1970-01-01 to 1978-01-01, the first day of Amiga time.
 constexpr i64 kAmigaEpochDays = 2922;
@@ -509,39 +554,34 @@ void free_tag_items(void* ctx, Machine& m) {
     }
 }
 
-// --- named objects -------------------------------------------------------------
-
-Utility& of(void* ctx) { return *static_cast<Utility*>(ctx); }
-
-void alloc_named_object(void* ctx, Machine& m) {
-    native::set_result(m, of(ctx).alloc_named_object(m.cpu.a[0], m.cpu.a[1]));
-}
-
-void add_named_object(void* ctx, Machine& m) {
-    native::set_result(m, of(ctx).add_named_object(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);
-}
-
-void attempt_rem_named_object(void* ctx, Machine& m) {
-    native::set_result(m, of(ctx).attempt_rem_named_object(m.cpu.a[0]) ? 1 : 0);
-}
-
-void find_named_object(void* ctx, Machine& m) {
-    native::set_result(m, of(ctx).find_named_object(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2]));
-}
-
-void free_named_object(void* ctx, Machine& m) { of(ctx).free_named_object(m.cpu.a[0]); }
-
-void named_object_name(void* ctx, Machine& m) {
-    native::set_result(m, of(ctx).named_object_name(m.cpu.a[0]));
-}
-
-void release_named_object(void* ctx, Machine& m) { of(ctx).release_named_object(m.cpu.a[0]); }
-
-void rem_named_object(void* ctx, Machine& m) {
-    of(ctx).rem_named_object(m.cpu.a[0], m.cpu.a[1]);
-}
-
-void get_unique_id(void* ctx, Machine& m) { native::set_result(m, of(ctx).unique_id()); }
+// utility's gated functions.
+constexpr FunctionDef kAllocNamedObjectA{utility_lvo::AllocNamedObjectA, "AllocNamedObjectA",
+                                         UtilityOps::alloc_named_object, 2, {Reg::A0, Reg::A1},
+                                         false, 0, false};
+constexpr FunctionDef kAddNamedObject{utility_lvo::AddNamedObject, "AddNamedObject",
+                                      UtilityOps::add_named_object, 2, {Reg::A0, Reg::A1}, false,
+                                      0, true};
+constexpr FunctionDef kAttemptRemNamedObject{utility_lvo::AttemptRemNamedObject,
+                                             "AttemptRemNamedObject",
+                                             UtilityOps::attempt_rem_named_object, 1, {Reg::A0},
+                                             false, 0, true};
+constexpr FunctionDef kFindNamedObject{utility_lvo::FindNamedObject, "FindNamedObject",
+                                       UtilityOps::find_named_object, 3,
+                                       {Reg::A0, Reg::A1, Reg::A2}, false, 0, true};
+constexpr FunctionDef kFreeNamedObject{utility_lvo::FreeNamedObject, "FreeNamedObject",
+                                       UtilityOps::free_named_object, 1, {Reg::A0}, false, 0,
+                                       false};
+constexpr FunctionDef kNamedObjectName{utility_lvo::NamedObjectName, "NamedObjectName",
+                                       UtilityOps::named_object_name, 1, {Reg::A0}, false, 0,
+                                       true};
+constexpr FunctionDef kReleaseNamedObject{utility_lvo::ReleaseNamedObject, "ReleaseNamedObject",
+                                          UtilityOps::release_named_object, 1, {Reg::A0}, false,
+                                          0, true};
+constexpr FunctionDef kRemNamedObject{utility_lvo::RemNamedObject, "RemNamedObject",
+                                      UtilityOps::rem_named_object, 2, {Reg::A0, Reg::A1}, false,
+                                      0, true};
+constexpr FunctionDef kGetUniqueID{utility_lvo::GetUniqueID, "GetUniqueID",
+                                   UtilityOps::get_unique_id, 0, {}, false, 0, true};
 
 struct UtilityFunction {
     u32 lvo;
@@ -574,15 +614,16 @@ constexpr UtilityFunction kUtilityFunctions[] = {
     {utility_lvo::Strnicmp, strnicmp, "Strnicmp"},
     {utility_lvo::ToUpper, to_upper, "ToUpper"},
     {utility_lvo::ToLower, to_lower, "ToLower"},
-    {utility_lvo::AddNamedObject, add_named_object, "AddNamedObject"},
-    {utility_lvo::AllocNamedObjectA, alloc_named_object, "AllocNamedObjectA"},
-    {utility_lvo::AttemptRemNamedObject, attempt_rem_named_object, "AttemptRemNamedObject"},
-    {utility_lvo::FindNamedObject, find_named_object, "FindNamedObject"},
-    {utility_lvo::FreeNamedObject, free_named_object, "FreeNamedObject"},
-    {utility_lvo::NamedObjectName, named_object_name, "NamedObjectName"},
-    {utility_lvo::ReleaseNamedObject, release_named_object, "ReleaseNamedObject"},
-    {utility_lvo::RemNamedObject, rem_named_object, "RemNamedObject"},
-    {utility_lvo::GetUniqueID, get_unique_id, "GetUniqueID"},
+    {utility_lvo::AddNamedObject, UtilityOps::add_named_object, "AddNamedObject"},
+    {utility_lvo::AllocNamedObjectA, UtilityOps::alloc_named_object, "AllocNamedObjectA"},
+    {utility_lvo::AttemptRemNamedObject, UtilityOps::attempt_rem_named_object,
+     "AttemptRemNamedObject"},
+    {utility_lvo::FindNamedObject, UtilityOps::find_named_object, "FindNamedObject"},
+    {utility_lvo::FreeNamedObject, UtilityOps::free_named_object, "FreeNamedObject"},
+    {utility_lvo::NamedObjectName, UtilityOps::named_object_name, "NamedObjectName"},
+    {utility_lvo::ReleaseNamedObject, UtilityOps::release_named_object, "ReleaseNamedObject"},
+    {utility_lvo::RemNamedObject, UtilityOps::rem_named_object, "RemNamedObject"},
+    {utility_lvo::GetUniqueID, UtilityOps::get_unique_id, "GetUniqueID"},
 };
 
 // The block of a named object: no_Object first, then this library's part,
@@ -615,6 +656,9 @@ bool Utility::init(Machine& m, Exec& exec) {
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
+    for (FunctionSlot& s : slots_) {
+        s = FunctionSlot{};
+    }
     for (const UtilityFunction& f : kUtilityFunctions) {
         vectors_[f.lvo / LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
@@ -623,7 +667,7 @@ bool Utility::init(Machine& m, Exec& exec) {
         return false;
     }
     const u32 base = exec.make_native_library(kUtilityName, kHombreLibVersion, vectors_, kVectors,
-                                              this, UtilityBase_SIZEOF);
+                                              this, UtilityBase_SIZEOF, slots_);
     if (base == 0) {
         exec.free_mem(id_string, sizeof kIdString);
         return false;
@@ -652,6 +696,19 @@ bool Utility::init(Machine& m, Exec& exec) {
 // ANO_NameSpace gives it a name space of its own, with ANO_Flags as its
 // NSF_ flags; ANO_UserSpace bytes of cleared memory become its no_Object.
 u32 Utility::alloc_named_object(u32 name, u32 tags) {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::AllocNamedObjectA)];
+    if (exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kAllocNamedObjectA, base_,
+                                                 args_of<kAllocNamedObjectA>(name, tags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_named_object_body(name, tags);
+}
+
+// body of: AllocNamedObjectA alloc_named_object
+u32 Utility::alloc_named_object_body(u32 name, u32 tags) {
     Bus b(*machine_);
     u32 length = 0;
     if (name != 0) {
@@ -722,6 +779,19 @@ static bool same_name(Bus& b, u32 a, u32 c, bool exact) {
 // of its priority or higher. False if the object is in one already, the
 // name space is none, or it takes no duplicates and has the name.
 bool Utility::add_named_object(u32 space, u32 object) {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::AddNamedObject)];
+    if (exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kAddNamedObject, base_, args_of<kAddNamedObject>(space, object));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return add_named_object_body(space, object);
+}
+
+// body of: AddNamedObject
+bool Utility::add_named_object_body(u32 space, u32 object) {
     Bus b(*machine_);
     const u32 holder = space_of(b, space, root_);
     if (holder == 0 || object == 0 || b.r32(object + kNoParent) != 0) {
@@ -786,6 +856,19 @@ void Utility::unlink_named_object(u32 object) {
 // name matches, any object for a null name. A found object is held until
 // ReleaseNamedObject; one being removed is passed over.
 u32 Utility::find_named_object(u32 space, u32 name, u32 last) {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::FindNamedObject)];
+    if (exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kFindNamedObject, base_,
+                                                 args_of<kFindNamedObject>(space, name, last));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return find_named_object_body(space, name, last);
+}
+
+// body of: FindNamedObject
+u32 Utility::find_named_object_body(u32 space, u32 name, u32 last) {
     Bus b(*machine_);
     const u32 holder = space_of(b, space, root_);
     if (holder == 0) {
@@ -808,6 +891,17 @@ u32 Utility::find_named_object(u32 space, u32 name, u32 last) {
 // ReleaseNamedObject: lets go of a find. The last one to let go of an
 // object RemNamedObject is waiting for removes it and replies the message.
 void Utility::release_named_object(u32 object) {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::ReleaseNamedObject)];
+    if (exec_->patched(s) &&
+        exec_->call_patched(s, kReleaseNamedObject, base_,
+                            args_of<kReleaseNamedObject>(object)).state != CallState::Refused) {
+        return;
+    }
+    release_named_object_body(object);
+}
+
+// body of: ReleaseNamedObject
+void Utility::release_named_object_body(u32 object) {
     if (object == 0) {
         return;
     }
@@ -830,6 +924,19 @@ void Utility::release_named_object(u32 object) {
 // AttemptRemNamedObject: removes the object the caller holds from its name
 // space, unless some other find still holds it.
 bool Utility::attempt_rem_named_object(u32 object) {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::AttemptRemNamedObject)];
+    if (exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kAttemptRemNamedObject, base_,
+                                                 args_of<kAttemptRemNamedObject>(object));
+        if (c.state != CallState::Refused) {
+            return c.d0 != 0;
+        }
+    }
+    return attempt_rem_named_object_body(object);
+}
+
+// body of: AttemptRemNamedObject
+bool Utility::attempt_rem_named_object_body(u32 object) {
     if (object == 0) {
         return false;
     }
@@ -847,6 +954,17 @@ bool Utility::attempt_rem_named_object(u32 object) {
 // holds it; the caller's own find is let go of. The message, if any, is
 // replied when the object is out.
 void Utility::rem_named_object(u32 object, u32 message) {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::RemNamedObject)];
+    if (exec_->patched(s) &&
+        exec_->call_patched(s, kRemNamedObject, base_, args_of<kRemNamedObject>(object, message))
+                .state != CallState::Refused) {
+        return;
+    }
+    rem_named_object_body(object, message);
+}
+
+// body of: RemNamedObject
+void Utility::rem_named_object_body(u32 object, u32 message) {
     if (object == 0) {
         return;
     }
@@ -870,6 +988,17 @@ void Utility::rem_named_object(u32 object, u32 message) {
 // FreeNamedObject: gives the object's memory back; it must be in no name
 // space. The objects of its own name space stay as they are.
 void Utility::free_named_object(u32 object) {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::FreeNamedObject)];
+    if (exec_->patched(s) &&
+        exec_->call_patched(s, kFreeNamedObject, base_, args_of<kFreeNamedObject>(object)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_named_object_body(object);
+}
+
+// body of: FreeNamedObject
+void Utility::free_named_object_body(u32 object) {
     if (object == 0 || object == root_) {
         return;
     }
@@ -883,6 +1012,19 @@ void Utility::free_named_object(u32 object) {
 }
 
 u32 Utility::named_object_name(u32 object) const {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::NamedObjectName)];
+    if (exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kNamedObjectName, base_, args_of<kNamedObjectName>(object));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return named_object_name_body(object);
+}
+
+// body of: NamedObjectName
+u32 Utility::named_object_name_body(u32 object) const {
     if (object == 0) {
         return 0;
     }
@@ -890,5 +1032,19 @@ u32 Utility::named_object_name(u32 object) const {
     const u32 name = b.r32(object + kNoName);
     return b.ok() ? name : 0;
 }
+
+u32 Utility::unique_id() {
+    const FunctionSlot& s = slots_[slot_of(utility_lvo::GetUniqueID)];
+    if (exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(s, kGetUniqueID, base_, args_of<kGetUniqueID>());
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return unique_id_body();
+}
+
+// body of: GetUniqueID unique_id
+u32 Utility::unique_id_body() { return ++unique_id_; }
 
 }

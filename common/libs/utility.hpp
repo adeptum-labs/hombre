@@ -147,27 +147,40 @@ public:
 
     // Makes utility.library and adds it to exec's library list. exec must
     // be initialised. False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec);
 
-    u32 utility_base() const { return base_; }
+    u32 utility_base() const { return base_; }  // helper: gives the base
 
     // The named object vectors. A null name space is the system's.
-    u32 alloc_named_object(u32 name, u32 tags);
-    bool add_named_object(u32 space, u32 object);
-    bool attempt_rem_named_object(u32 object);
-    u32 find_named_object(u32 space, u32 name, u32 last);
-    void free_named_object(u32 object);
-    u32 named_object_name(u32 object) const;
-    void release_named_object(u32 object);
-    void rem_named_object(u32 object, u32 message);
-    u32 unique_id() { return ++unique_id_; }
+    u32 alloc_named_object(u32 name, u32 tags);            // gate: AllocNamedObjectA
+    bool add_named_object(u32 space, u32 object);          // gate: AddNamedObject
+    bool attempt_rem_named_object(u32 object);             // gate: AttemptRemNamedObject
+    u32 find_named_object(u32 space, u32 name, u32 last);  // gate: FindNamedObject
+    void free_named_object(u32 object);                    // gate: FreeNamedObject
+    u32 named_object_name(u32 object) const;               // gate: NamedObjectName
+    void release_named_object(u32 object);                 // gate: ReleaseNamedObject
+    void rem_named_object(u32 object, u32 message);        // gate: RemNamedObject
+    u32 unique_id();                                       // gate: GetUniqueID
 
-    Exec& exec() { return *exec_; }
+    Exec& exec() { return *exec_; }  // helper: gives exec
 
 private:
     static constexpr u32 kVectors = utility_lvo::GetUniqueID / 6;
 
+    u32 alloc_named_object_body(u32 name, u32 tags);
+    bool add_named_object_body(u32 space, u32 object);
+    bool attempt_rem_named_object_body(u32 object);
+    u32 find_named_object_body(u32 space, u32 name, u32 last);
+    void free_named_object_body(u32 object);
+    u32 named_object_name_body(u32 object) const;
+    void release_named_object_body(u32 object);
+    void rem_named_object_body(u32 object, u32 message);
+    u32 unique_id_body();
+
     void unlink_named_object(u32 object);
+
+    friend struct UtilityOps;
 
     m68k::Machine* machine_ = nullptr;
     Exec* exec_ = nullptr;
@@ -175,6 +188,7 @@ private:
     u32 unique_id_ = 0;
     u32 base_ = 0;
     NativeVector vectors_[kVectors]{};
+    FunctionSlot slots_[kVectors]{};
 };
 
 }
