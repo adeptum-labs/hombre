@@ -24,6 +24,7 @@
 #include "clock.hpp"
 
 #include "../common/port_io.hpp"
+#include "../common/tsc_sync.hpp"
 #include "apic.hpp"
 
 namespace hombre {
@@ -55,6 +56,10 @@ constexpr u64 kOutputPollLimit = 1ull << 20;
 
 constinit u64 tsc_khz = 0;
 constinit u64 tsc_start = 0;
+// Set when the processors' counters differ: clock_us then gives no value
+// below one it has given before.
+constinit bool keep_monotonic = false;
+constinit MonotonicReading latest_us{};
 
 u64 rdtsc() {
     u32 low, high;
@@ -126,15 +131,37 @@ u64 clock_us() {
     if (tsc_khz == 0) {
         return 0;
     }
-    return (rdtsc() - tsc_start) * 1000 / tsc_khz;
+    // A processor whose counter lags may read below the start.
+    const u64 now = rdtsc();
+    const u64 us = now > tsc_start ? (now - tsc_start) * 1000 / tsc_khz : 0;
+    return __atomic_load_n(&keep_monotonic, __ATOMIC_RELAXED) ? latest_us.advance(us) : us;
+}
+
+u64 clock_ticks_to_us(u64 ticks) {
+    return tsc_khz == 0 ? 0 : ticks * 1000 / tsc_khz;
+}
+
+void clock_keep_monotonic() {
+    latest_us.advance(clock_us());
+    __atomic_store_n(&keep_monotonic, true, __ATOMIC_RELEASE);
+}
+
+LocalDeadline local_deadline_in_us(u64 us) {
+    return local_deadline_from(rdtsc(), us, tsc_khz);
+}
+
+bool expired(LocalDeadline d) {
+    return expired_at(d, rdtsc());
 }
 
 void delay_us(u64 us) {
     if (tsc_khz == 0) {
         return;
     }
-    const u64 end = clock_us() + us;
-    while (clock_us() < end) {
+    // Counted on this processor's counter alone, which the readings other
+    // processors take cannot move on.
+    const LocalDeadline end = local_deadline_in_us(us);
+    while (!expired(end)) {
         asm volatile("pause");
     }
 }

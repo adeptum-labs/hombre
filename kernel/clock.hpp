@@ -48,8 +48,39 @@ constexpr bool expired_at(Deadline d, u64 now_us) {
     return now_us >= d.end_us;
 }
 
+// A deadline counted in ticks of one processor's counter, which the readings
+// other processors take cannot move. For a short wait that stays on the
+// processor it began on, so one that switches no task.
+struct LocalDeadline {
+    u64 start;
+    u64 ticks;
+};
+
+// The deadline `us` microseconds after the counter read `start`, at a rate of
+// `khz`. With no rate known it does not expire.
+constexpr LocalDeadline local_deadline_from(u64 start, u64 us, u64 khz) {
+    return LocalDeadline{start, khz == 0 ? ~u64{0} : us * khz / 1000};
+}
+
+// now is a later reading of the same counter, which may have wrapped.
+constexpr bool expired_at(LocalDeadline d, u64 now) {
+    return now - d.start >= d.ticks;
+}
+
+// A deadline `us` microseconds from now on the calling processor's counter.
+LocalDeadline local_deadline_in_us(u64 us);
+
+bool expired(LocalDeadline d);
+
 // Microseconds since the successful calibration, 0 while there is none.
 u64 clock_us();
+
+// So many counter ticks in microseconds, 0 while no rate is known.
+u64 clock_ticks_to_us(u64 ticks);
+
+// From now on no call of clock_us, on any processor, returns less than an
+// earlier one did. For processors whose counters differ.
+void clock_keep_monotonic();
 
 // Waits at least `us` microseconds. Returns at once when no rate is known.
 void delay_us(u64 us);

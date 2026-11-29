@@ -60,6 +60,31 @@ void expired_compares_against_a_given_now() {
     CHECK(expired_at(Deadline{0}, 0));
 }
 
+void local_deadline_counts_ticks_from_its_start() {
+    // 10 us at 3 GHz are 30000 ticks of the counter.
+    const LocalDeadline d = local_deadline_from(5000, 10, 3000000);
+    CHECK(!expired_at(d, 5000));
+    CHECK(!expired_at(d, 34999));
+    CHECK(expired_at(d, 35000));
+    CHECK(expired_at(d, 35001));
+    // A wait of no length is over at once.
+    CHECK(expired_at(local_deadline_from(5000, 0, 3000000), 5000));
+}
+
+void local_deadline_holds_across_a_counter_wrap() {
+    const u64 start = ~u64{0} - 999;
+    const LocalDeadline d = local_deadline_from(start, 1, 3000000);
+    CHECK(!expired_at(d, start));
+    CHECK(!expired_at(d, 1999));
+    CHECK(expired_at(d, 2000));
+}
+
+void local_deadline_without_a_rate_does_not_expire() {
+    const LocalDeadline d = local_deadline_from(5000, 10, 0);
+    CHECK(!expired_at(d, 5000));
+    CHECK(!expired_at(d, u64{1} << 62));
+}
+
 }
 
 int main() {
@@ -67,5 +92,8 @@ int main() {
     zero_ticks_gives_zero();
     rounding_is_stable();
     expired_compares_against_a_given_now();
+    local_deadline_counts_ticks_from_its_start();
+    local_deadline_holds_across_a_counter_wrap();
+    local_deadline_without_a_rate_does_not_expire();
     return check::finish("test_clock");
 }
