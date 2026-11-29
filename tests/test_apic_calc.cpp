@@ -77,6 +77,50 @@ void handles_large_values_without_overflow() {
     CHECK_EQ(apic_timer_initial_count(1000, ~u64{0} / 2, 1000), 1u);
 }
 
+void init_ipi_is_level_asserted() {
+    // Delivery mode INIT (5), asserted and level-triggered.
+    CHECK_EQ(apic_icr_init_x2apic(0x21), 0x000000210000C500ull);
+    const ApicIcrWords words = apic_icr_init_xapic(0x21);
+    CHECK_EQ(words.high, 0x21000000u);
+    CHECK_EQ(words.low, 0x0000C500u);
+}
+
+void startup_ipi_names_a_page() {
+    // Delivery mode STARTUP (6) with the page number as the vector.
+    CHECK_EQ(apic_icr_startup_x2apic(0x11, 8), 0x0000001100000608ull);
+    const ApicIcrWords words = apic_icr_startup_xapic(0xFE, 9);
+    CHECK_EQ(words.high, 0xFE000000u);
+    CHECK_EQ(words.low, 0x00000609u);
+}
+
+void startup_page_must_fit_a_vector() {
+    CHECK_EQ(apic_icr_startup_x2apic(1, 256), 0ull);
+    CHECK_EQ(apic_icr_startup_x2apic(1, 0x100000), 0ull);
+    const ApicIcrWords words = apic_icr_startup_xapic(1, 256);
+    CHECK_EQ(words.high, 0u);
+    CHECK_EQ(words.low, 0u);
+    CHECK_EQ(apic_icr_startup_x2apic(1, 255), 0x00000001000006FFull);
+}
+
+void fixed_ipi_carries_its_vector() {
+    CHECK_EQ(apic_icr_fixed_x2apic(3, 0x40), 0x0000000300000040ull);
+    const ApicIcrWords words = apic_icr_fixed_xapic(0x0A, 0xFE);
+    CHECK_EQ(words.high, 0x0A000000u);
+    CHECK_EQ(words.low, 0x000000FEu);
+}
+
+void nmi_ipi_uses_delivery_mode_nmi() {
+    CHECK_EQ(apic_icr_nmi_x2apic(2), 0x0000000200000400ull);
+    CHECK_EQ(apic_icr_nmi_x2apic(0xFFFFFFFF), 0xFFFFFFFF00000400ull);
+    const ApicIcrWords words = apic_icr_nmi_xapic(2);
+    CHECK_EQ(words.high, 0x02000000u);
+    CHECK_EQ(words.low, 0x00000400u);
+}
+
+void xapic_destination_keeps_its_low_byte() {
+    CHECK_EQ(apic_icr_fixed_xapic(0x1234, 0).high, 0x34000000u);
+}
+
 }  // namespace
 
 int main() {
@@ -85,5 +129,11 @@ int main() {
     rounds_to_nearest_count();
     clamps_to_min_and_max();
     handles_large_values_without_overflow();
+    init_ipi_is_level_asserted();
+    startup_ipi_names_a_page();
+    startup_page_must_fit_a_vector();
+    fixed_ipi_carries_its_vector();
+    nmi_ipi_uses_delivery_mode_nmi();
+    xapic_destination_keeps_its_low_byte();
     return check::finish("test_apic_calc");
 }
