@@ -2109,6 +2109,11 @@ void Workbench::close_drawer(u32 window_id) {
     }
     cancel_drag();
     free_icons(window_id);
+    // A patch on FreeMem may have closed it already.
+    drawer = find_window(window_id);
+    if (drawer == nullptr) {
+        return;
+    }
     intuition_->close_window(drawer->window);
     release_window(*drawer);
     draw_window(kRootWindow);
@@ -3480,7 +3485,8 @@ void Workbench::refresh_title() {
     }
     if (title_buffer_ == 0) {
         title_buffer_ = exec_->alloc_mem(kMaxWindowTitle, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-        if (title_buffer_ == 0) {
+        root = find_window(kRootWindow);
+        if (title_buffer_ == 0 || root == nullptr) {
             return;
         }
     }
@@ -5323,6 +5329,11 @@ void Workbench::reload_disk_icon(const InfoRequest& request) {
     }
     if (icon->owned && icon->object != 0) {
         icon_->free_object(icon->object);
+    }
+    icon = find_icon(request.icon_id);
+    if (icon == nullptr) {
+        icon_->free_object(fresh);
+        return;
     }
     icon->object = fresh;
     icon->owned = true;

@@ -8888,17 +8888,21 @@ struct DosOps {
         if (rdargs == 0) {
             return;
         }
-        bool owned = false;
-        const usize before = d.arg_blocks_.size();
+        // Off the list first: a patch on FreeMem may call back in.
+        std::vector<Dos::ArgBlock> taken;
         d.arg_blocks_.remove_if([&](Dos::ArgBlock& a) {
             if (a.rdargs != rdargs) {
                 return false;
             }
-            d.exec_->free_mem(a.block, a.bytes);
-            owned = owned || a.owns_rdargs;
+            taken.push_back(a);
             return true;
         });
-        if (d.arg_blocks_.size() == before) {
+        bool owned = false;
+        for (const Dos::ArgBlock& a : taken) {
+            d.exec_->free_mem(a.block, a.bytes);
+            owned = owned || a.owns_rdargs;
+        }
+        if (taken.empty()) {
             LogLine().text("dos: FreeArgs of ").hex(rdargs)
                 .text(", which ReadArgs did not return").send();
             return;
@@ -8916,6 +8920,7 @@ struct DosOps {
         if (owner == 0) {
             return;
         }
+        std::vector<Dos::ArgBlock> taken;
         d.arg_blocks_.remove_if([&](Dos::ArgBlock& a) {
             if (a.owner != owner) {
                 return false;
@@ -8924,12 +8929,15 @@ struct DosOps {
                 a.owner = 0;
                 return false;
             }
+            taken.push_back(a);
+            return true;
+        });
+        for (const Dos::ArgBlock& a : taken) {
             d.exec_->free_mem(a.block, a.bytes);
             if (a.owns_rdargs) {
                 d.exec_->free_mem(a.rdargs, RDA_SIZEOF);
             }
-            return true;
-        });
+        }
     }
 
     static void find_arg(void* ctx, Machine& m) {

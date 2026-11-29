@@ -4118,6 +4118,12 @@ bool Intuition::post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iad
     if (msg == 0) {
         return false;
     }
+    // A patch on AllocMem may have closed the window.
+    rec = find_window_record(window);
+    if (rec == nullptr || rec->user_port == 0) {
+        exec_->free_mem(msg, ndk::IntuiMessage_SIZEOF);
+        return false;
+    }
     const u64 us = clock_ != nullptr ? clock_() : 0;
     const u32 seconds = static_cast<u32>(us / 1000000);
     const u32 micros = static_cast<u32>(us % 1000000);
@@ -4717,6 +4723,12 @@ u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
             }
             user_port_owned = true;
         }
+    }
+
+    // A patch on AllocMem may have closed the screen.
+    srec = find_screen_record(screen);
+    if (srec == nullptr) {
+        return fail();
     }
 
     if (surface.deep) {
@@ -5558,6 +5570,10 @@ bool Intuition::modify_idcmp(u32 window, u32 flags) {
                 remove_window_messages(rec->user_port, window);
             }
         }
+        rec = find_window_record(window);
+        if (rec == nullptr) {
+            return false;
+        }
         rec->user_port = guest_port;
         rec->user_port_owned = false;
     } else if (guest_port == 0 && !rec->user_port_owned && rec->user_port != 0) {
@@ -5610,6 +5626,11 @@ void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool 
             if (copy == 0) {
                 return;
             }
+            rec = find_window_record(window);
+            if (rec == nullptr) {
+                exec_->free_mem(copy, bytes);
+                return;
+            }
         }
         if (rec->title_bytes != 0) {
             exec_->free_mem(rec->title, rec->title_bytes);
@@ -5627,6 +5648,12 @@ void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool 
             if (screen_title != 0 && copy_title) {
                 copy = hombre::copy_title(b, *exec_, screen_title, bytes);
                 if (copy == 0) {
+                    return;
+                }
+                rec = find_window_record(window);
+                srec = rec == nullptr ? nullptr : find_screen_record(rec->screen);
+                if (srec == nullptr) {
+                    exec_->free_mem(copy, bytes);
                     return;
                 }
             }
@@ -7119,6 +7146,11 @@ u32 Intuition::make_gadget_info(u32 window) {
     }
     const u32 info = exec_->alloc_mem(ndk::GadgetInfo_SIZEOF + 2, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (info == 0) {
+        return 0;
+    }
+    rec = find_window_record(window);
+    if (rec == nullptr) {
+        exec_->free_mem(info, ndk::GadgetInfo_SIZEOF + 2);
         return 0;
     }
     Bus b(*machine_);
@@ -8710,15 +8742,24 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     // A deep window keeps it in a deep bitmap of its format, which
     // saved_bytes 0 marks.
     if (const DeepBitmap* deep = graphics_->deep(rec->bitmap); shown && deep != nullptr) {
+        const PixFmt fmt = deep->fmt;
         block.saved = graphics_->alloc_deep_bitmap(static_cast<u32>(box_w),
-                                                   static_cast<u32>(box_h), deep->fmt);
-        if (block.saved != 0) {
+                                                   static_cast<u32>(box_h), fmt);
+        rec = find_window_record(window);
+        deep = rec == nullptr ? nullptr : graphics_->deep(rec->bitmap);
+        if (block.saved != 0 && deep != nullptr) {
             graphics_->deep(block.saved)->palette = deep->palette;
             graphics_->blt_bitmap(rec->bitmap, block.box.x0, block.box.y0, block.saved, 0, 0,
                                   box_w, box_h, 0xC0, 0xFF);
         }
     } else if (shown && depth != 0 && depth <= 8) {
         block.saved = exec_->alloc_mem(bytes, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    }
+    // A patch on AllocMem may have closed the window.
+    rec = find_window_record(window);
+    if (rec == nullptr) {
+        free_saved(block);
+        return false;
     }
     if (block.saved != 0 && graphics_->deep(block.saved) == nullptr) {
         block.saved_bytes = bytes;
@@ -8728,6 +8769,10 @@ bool Intuition::begin_request(u32 requester, u32 window) {
                               box_h, 0xC0, 0xFF);
     }
 
+    if (find_window_record(window) == nullptr) {
+        free_saved(block);
+        return false;
+    }
     b.w32(requester + rq_OlderRequest, b.r32(window + wd_FirstRequest));
     b.w32(window + wd_FirstRequest, requester);
     b.w16(window + wd_ReqCount, b.r16(window + wd_ReqCount) + 1);
@@ -9199,6 +9244,10 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     }
     if (!toggles) {
         b.w16(gadget + ndk::gg_Flags, gflags & ~ndk::GFLG_SELECTED);
+    }
+    rec = find_window_record(window);
+    if (rec == nullptr) {
+        return;
     }
     if (!gadtools_draws(b, window, rec->rp, gadget)) {
         if ((gflags & ndk::GFLG_GADGHIGHBITS) == ndk::GFLG_GADGHCOMP &&
