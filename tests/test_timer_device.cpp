@@ -650,7 +650,7 @@ void a_reply_to_a_freed_port_does_not_change_the_run_state() {
 
     g_exec.delete_port(port);
     // The first fit hands the freed block back, cleared, as a reused port.
-    CHECK_EQ(g_exec.alloc(MP_SIZE, MEMF_PUBLIC | MEMF_CLEAR), port);
+    CHECK_EQ(g_exec.raw_alloc(MP_SIZE, MEMF_PUBLIC | MEMF_CLEAR), port);
     const ExitReason ended = r.m.cpu.exit;
     r.host.now_us = 5000;
     g_exec.expire_timers();

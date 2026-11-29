@@ -395,7 +395,7 @@ u32 ending_library() {
 
 void after_the_run_ended_only_frees_still_run() {
     Rig r;
-    const u32 block = g_exec.alloc(64, 0);
+    const u32 block = g_exec.raw_alloc(64, 0);
     Ender frees;
     frees.library = ending_library();
     install(desc(r.base(), -static_cast<i32>(exec_lvo::FreeMem), end_then_pass, &frees));

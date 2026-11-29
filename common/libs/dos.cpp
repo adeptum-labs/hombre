@@ -675,7 +675,7 @@ struct SegmentTracker {
     void free_all() {
         while (count > 0) {
             --count;
-            exec->free(addr[count], bytes[count]);
+            exec->free_mem(addr[count], bytes[count]);
         }
     }
 };
@@ -1162,13 +1162,13 @@ struct DosOps {
     }
 
     static u32 ram_alloc(void* ctx, u32 bytes) {
-        return of(ctx).exec_->alloc(bytes, MEMF_PUBLIC);
+        return of(ctx).exec_->alloc_mem(bytes, MEMF_PUBLIC);
     }
 
     static void ram_free(void* ctx, u32 addr, u32 bytes) {
         Dos& d = of(ctx);
         if (addr != 0 && d.m_ != nullptr) {
-            d.exec_->free(native::guest_address(*d.m_, addr), bytes);
+            d.exec_->free_mem(native::guest_address(*d.m_, addr), bytes);
         }
     }
 
@@ -2167,7 +2167,7 @@ struct DosOps {
             extra_bytes = (e.dir_count - 1) * AssignList_SIZEOF;
         }
         const u32 total = DosList_SIZEOF + bstr_bytes + extra_bytes;
-        const u32 node = d.exec_->alloc(total, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 node = d.exec_->alloc_mem(total, MEMF_PUBLIC | MEMF_CLEAR);
         if (node == 0) {
             return false;
         }
@@ -2202,11 +2202,11 @@ struct DosOps {
             }
         }
         if (!b.ok()) {
-            d.exec_->free(node, total);
+            d.exec_->free_mem(node, total);
             return false;
         }
         if (e.node != 0) {
-            d.exec_->free(e.node, e.node_bytes);
+            d.exec_->free_mem(e.node, e.node_bytes);
         }
         e.node = node;
         e.node_bytes = total;
@@ -3206,7 +3206,7 @@ struct DosOps {
                 return;
             }
             const u32 message =
-                d.exec_->alloc(NotifyMessage_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+                d.exec_->alloc_mem(NotifyMessage_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
             if (message == 0) {
                 return;
             }
@@ -3217,7 +3217,7 @@ struct DosOps {
             b.w16(message + nm_Code, NOTIFY_CODE);
             b.w32(message + nm_NReq, request);
             if (!b.ok() || !d.exec_->post_message(port, message)) {
-                d.exec_->free(message, NotifyMessage_SIZEOF);
+                d.exec_->free_mem(message, NotifyMessage_SIZEOF);
                 return;
             }
             b.w32(request + nr_MsgCount, count + 1);
@@ -3275,7 +3275,7 @@ struct DosOps {
                 break;
             }
         }
-        d.exec_->free(message, NotifyMessage_SIZEOF);
+        d.exec_->free_mem(message, NotifyMessage_SIZEOF);
     }
 
     // StartNotify(request D1): remembers the request for the path it names
@@ -3324,7 +3324,7 @@ struct DosOps {
             return;
         }
         const u32 bytes = length_of(full) + 1;
-        const u32 full_name = d.exec_->alloc(bytes, MEMF_PUBLIC);
+        const u32 full_name = d.exec_->alloc_mem(bytes, MEMF_PUBLIC);
         if (full_name == 0) {
             d.notifies_.remove(slot);
             fail(d, b, ERROR_NO_FREE_STORE, DOSFALSE);
@@ -3340,7 +3340,7 @@ struct DosOps {
         b.w32(request + nr_FullName, full_name);
         b.w32(request + nr_MsgCount, 0);
         if (!b.ok()) {
-            d.exec_->free(full_name, bytes);
+            d.exec_->free_mem(full_name, bytes);
             d.notifies_.remove(slot);
             return;
         }
@@ -3363,7 +3363,7 @@ struct DosOps {
         }
         const u32 full_name = b.r32(request + nr_FullName);
         if (b.ok() && full_name != 0) {
-            d.exec_->free(full_name, slot->full_name_bytes);
+            d.exec_->free_mem(full_name, slot->full_name_bytes);
         }
         b.w32(request + nr_FullName, 0);
         d.notifies_.remove(slot);
@@ -4248,7 +4248,7 @@ struct DosOps {
         const u32 value = b.r32(node + lv_Value);
         const u32 length = b.r32(node + lv_Len);
         if (b.ok() && value != 0) {
-            d.exec_->free(value, length);
+            d.exec_->free_mem(value, length);
         }
     }
 
@@ -4262,7 +4262,7 @@ struct DosOps {
         remove(b, node);
         free_value(d, b, node);
         if (b.ok()) {
-            d.exec_->free(node, LocalVar_SIZEOF + length_of(name) + 1);
+            d.exec_->free_mem(node, LocalVar_SIZEOF + length_of(name) + 1);
         }
     }
 
@@ -4493,7 +4493,7 @@ struct DosOps {
         }
         u32 value = 0;
         if (size != 0) {
-            value = d.exec_->alloc(size, MEMF_PUBLIC);
+            value = d.exec_->alloc_mem(size, MEMF_PUBLIC);
             if (value == 0) {
                 set_io_err(d, b, ERROR_NO_FREE_STORE);
                 return false;
@@ -4505,9 +4505,9 @@ struct DosOps {
         }
         if (node == 0) {
             const u32 bytes = LocalVar_SIZEOF + length_of(name) + 1;
-            node = d.exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+            node = d.exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
             if (node == 0) {
-                d.exec_->free(value, size);
+                d.exec_->free_mem(value, size);
                 set_io_err(d, b, ERROR_NO_FREE_STORE);
                 return false;
             }
@@ -5037,7 +5037,7 @@ struct DosOps {
             fail(d, b, ERROR_BAD_NUMBER, 0);
             return;
         }
-        const u32 at = d.exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 at = d.exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (at == 0) {
             fail(d, b, ERROR_NO_FREE_STORE, 0);
             return;
@@ -5070,7 +5070,7 @@ struct DosOps {
         if (bytes == 0) {
             return;
         }
-        d.exec_->free(native::guest_address(m, ptr), bytes);
+        d.exec_->free_mem(native::guest_address(m, ptr), bytes);
     }
 
     // --- time ----------------------------------------------------------------
@@ -5702,7 +5702,7 @@ struct DosOps {
                     release_lock(d, existing->locks[i]);
                 }
                 if (existing->node != 0) {
-                    d.exec_->free(existing->node, existing->node_bytes);
+                    d.exec_->free_mem(existing->node, existing->node_bytes);
                 }
                 d.assigns_.remove(existing);
                 relink_dos_list(d, b);
@@ -6014,7 +6014,7 @@ struct DosOps {
         if (e.dir_count == 1) {
             release_lock(d, removed_lock);
             if (e.node != 0) {
-                d.exec_->free(e.node, e.node_bytes);
+                d.exec_->free_mem(e.node, e.node_bytes);
             }
             d.assigns_.remove(&e);
             relink_dos_list(d, b);
@@ -6052,7 +6052,7 @@ struct DosOps {
         if ((flags & DVPF_UNLOCK) != 0 && lock != 0) {
             release_lock(d, lock);
         }
-        d.exec_->free(native::guest_address(b.machine(), dvp), DevProc_SIZEOF);
+        d.exec_->free_mem(native::guest_address(b.machine(), dvp), DevProc_SIZEOF);
     }
 
     static void free_device_proc(void* ctx, Machine& m) {
@@ -6258,7 +6258,7 @@ struct DosOps {
                 dvp_node = e.node;
             }
         }
-        const u32 dvp = d.exec_->alloc(DevProc_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 dvp = d.exec_->alloc_mem(DevProc_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
         if (dvp == 0) {
             if ((dvp_flags & DVPF_UNLOCK) != 0) {
                 release_lock(d, dvp_lock);
@@ -6274,7 +6274,7 @@ struct DosOps {
             if ((dvp_flags & DVPF_UNLOCK) != 0) {
                 release_lock(d, dvp_lock);
             }
-            d.exec_->free(dvp, DevProc_SIZEOF);
+            d.exec_->free_mem(dvp, DevProc_SIZEOF);
             return;
         }
         native::set_result(m, dvp);
@@ -6349,7 +6349,7 @@ struct DosOps {
         }
         const u32 len = length_of(name);
         const u32 total = DosList_SIZEOF + align4(1 + len + 1);
-        const u32 node = d.exec_->alloc(total, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 node = d.exec_->alloc_mem(total, MEMF_PUBLIC | MEMF_CLEAR);
         if (node == 0) {
             fail(d, b, ERROR_NO_FREE_STORE, 0);
             return;
@@ -6425,7 +6425,7 @@ struct DosOps {
         forget_user_entry(d, b, node);
         const u32 bytes = made_entry_bytes(b, node);
         if (b.ok()) {
-            d.exec_->free(node, bytes);
+            d.exec_->free_mem(node, bytes);
         }
     }
 
@@ -6932,7 +6932,7 @@ struct DosOps {
         }
         const u32 label_len = length_of(label);
         const u32 bytes = an_String + label_len + 1;
-        const u32 chain = d.exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 chain = d.exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (chain == 0) {
             free_user_lock(d, lock_bptr);
             oom = true;
@@ -6942,14 +6942,14 @@ struct DosOps {
         b.w32(chain + an_Parent, parent_chain);
         b.w32(chain + an_Lock, lock_bptr);
         if (!fill_fib(d, b, chain + an_Info, dir_entry)) {
-            d.exec_->free(chain, bytes);
+            d.exec_->free_mem(chain, bytes);
             free_user_lock(d, lock_bptr);
             return false;
         }
         b.w8(chain + an_Flags, an_flags);
         put_string(b, chain + an_String, label);
         if (!b.ok()) {
-            d.exec_->free(chain, bytes);
+            d.exec_->free_mem(chain, bytes);
             free_user_lock(d, lock_bptr);
             return false;
         }
@@ -6968,7 +6968,7 @@ struct DosOps {
     static void free_achain_level(Dos& d, Dos::AnchorLevel& lvl) {
         free_user_lock(d, lvl.lock_bptr);
         if (lvl.chain_addr != 0) {
-            d.exec_->free(lvl.chain_addr, lvl.chain_bytes);
+            d.exec_->free_mem(lvl.chain_addr, lvl.chain_bytes);
         }
         lvl.chain_addr = 0;
         lvl.chain_bytes = 0;
@@ -8582,7 +8582,7 @@ struct DosOps {
                 !mem.read32(static_cast<u32>(link), next)) {
                 break;
             }
-            d.exec_->free(static_cast<u32>(link - 4), size);
+            d.exec_->free_mem(static_cast<u32>(link - 4), size);
             bptr = next;
         }
         d.m_->jit->flush();
@@ -8808,7 +8808,7 @@ struct DosOps {
         }
         const bool make_rdargs = rdargs == 0;
         if (make_rdargs) {
-            rdargs = d.exec_->alloc(RDA_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+            rdargs = d.exec_->alloc_mem(RDA_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
             if (rdargs == 0) {
                 d.arg_blocks_.remove(result);
                 fail(d, b, ERROR_NO_FREE_STORE, 0);
@@ -8820,10 +8820,10 @@ struct DosOps {
         const u32 list_bytes = lists ? (r.multi_count + 1) * 4 : 0;
         u32 bytes = strings + numbers * 4 + list_bytes;
         bytes = bytes < 8 ? 8 : bytes;
-        const u32 block = d.exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 block = d.exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (block == 0) {
             if (make_rdargs) {
-                d.exec_->free(rdargs, RDA_SIZEOF);
+                d.exec_->free_mem(rdargs, RDA_SIZEOF);
             }
             d.arg_blocks_.remove(result);
             fail(d, b, ERROR_NO_FREE_STORE, 0);
@@ -8871,9 +8871,9 @@ struct DosOps {
             }
         }
         if (!b.ok()) {
-            d.exec_->free(block, bytes);
+            d.exec_->free_mem(block, bytes);
             if (make_rdargs) {
-                d.exec_->free(rdargs, RDA_SIZEOF);
+                d.exec_->free_mem(rdargs, RDA_SIZEOF);
             }
             d.arg_blocks_.remove(result);
             return;
@@ -8894,7 +8894,7 @@ struct DosOps {
             if (a.rdargs != rdargs) {
                 return false;
             }
-            d.exec_->free(a.block, a.bytes);
+            d.exec_->free_mem(a.block, a.bytes);
             owned = owned || a.owns_rdargs;
             return true;
         });
@@ -8904,7 +8904,7 @@ struct DosOps {
             return;
         }
         if (owned) {
-            d.exec_->free(rdargs, RDA_SIZEOF);
+            d.exec_->free_mem(rdargs, RDA_SIZEOF);
         }
     }
 
@@ -8924,9 +8924,9 @@ struct DosOps {
                 a.owner = 0;
                 return false;
             }
-            d.exec_->free(a.block, a.bytes);
+            d.exec_->free_mem(a.block, a.bytes);
             if (a.owns_rdargs) {
-                d.exec_->free(a.rdargs, RDA_SIZEOF);
+                d.exec_->free_mem(a.rdargs, RDA_SIZEOF);
             }
             return true;
         });
@@ -9388,7 +9388,7 @@ struct DosOps {
         p.running = saved_running;
         p.exited = saved_exited;
         p.exit_code = saved_exit_code;
-        d.exec_->free(stack, stack_bytes);
+        d.exec_->free_mem(stack, stack_bytes);
         d.exec_->leave_nested_run();
         return rc;
     }
@@ -9499,7 +9499,7 @@ struct DosOps {
     static u32 open_redirect(Dos& d, Bus& b, const char* name, u32 mode) {
         Machine& m = b.machine();
         const u32 length = length_of(name) + 1;
-        const u32 text = d.exec_->alloc(length, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 text = d.exec_->alloc_mem(length, MEMF_PUBLIC | MEMF_CLEAR);
         if (text == 0) {
             return 0;
         }
@@ -9518,7 +9518,7 @@ struct DosOps {
         m.cpu.d[0] = saved[0];
         m.cpu.d[1] = saved[1];
         m.cpu.d[2] = saved[2];
-        d.exec_->free(text, length);
+        d.exec_->free_mem(text, length);
         return handle;
     }
 
@@ -9766,7 +9766,7 @@ struct DosOps {
         for (u32 i = 0; i < p.path_count && i < Dos::kMaxPathDirs; ++i) {
             free_user_lock(d, p.path_locks[i]);
             if (p.path_nodes[i] != 0) {
-                d.exec_->free(p.path_nodes[i], kPathNodeBytes);
+                d.exec_->free_mem(p.path_nodes[i], kPathNodeBytes);
             }
         }
         p.path_count = 0;
@@ -10131,12 +10131,14 @@ void Dos::defer_free(u32 at, u32 bytes) {
 }
 
 void Dos::drain_deferred() {
-    for (const DeferredFree& entry : deferred_) {
+    // A patch on FreeMem may defer more frees.
+    std::vector<DeferredFree> due;
+    due.swap(deferred_);
+    for (const DeferredFree& entry : due) {
         if (exec_ != nullptr && entry.addr != 0) {
-            exec_->free(entry.addr, entry.bytes);
+            exec_->free_mem(entry.addr, entry.bytes);
         }
     }
-    deferred_.clear();
 }
 
 bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_number) {
@@ -10197,13 +10199,13 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
             DosOps::free_user_lock(*this, current_dir);
         }
         if (stack != 0) {
-            exec_->free(stack, stack_bytes);
+            exec_->free_mem(stack, stack_bytes);
         }
         if (cli_at != 0) {
-            exec_->free(cli_at, kCliBlockBytes);
+            exec_->free_mem(cli_at, kCliBlockBytes);
         }
         if (process != 0) {
-            exec_->free(process, process_bytes);
+            exec_->free_mem(process, process_bytes);
         }
         p = ProcContext{};
         return false;
@@ -10266,7 +10268,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
         if (!DosOps::alloc_user_lock(*this, b, l.path, l.entry, SHARED_LOCK, lock_bptr, 0)) {
             return rollback();
         }
-        const u32 node = exec_->alloc(kPathNodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 node = exec_->alloc_mem(kPathNodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (node == 0) {
             DosOps::free_user_lock(*this, lock_bptr);
             return rollback();
@@ -10582,20 +10584,20 @@ void Dos::process_ended(u32 task, bool self) {
         b.w32(task_array_at(p.cli_number), 0);
     }
     if (p.cli_bytes != 0) {
-        exec_->free(p.cli, p.cli_bytes);
+        exec_->free_mem(p.cli, p.cli_bytes);
     }
     if (p.stack_bytes != 0) {
         if (self) {
             defer_free(p.stack, p.stack_bytes);
         } else {
-            exec_->free(p.stack, p.stack_bytes);
+            exec_->free_mem(p.stack, p.stack_bytes);
         }
     }
     if (p.process_bytes != 0) {
         if (self) {
             defer_free(p.process, p.process_bytes);
         } else {
-            exec_->free(p.process, p.process_bytes);
+            exec_->free_mem(p.process, p.process_bytes);
         }
     }
     p = ProcContext{};
@@ -10799,12 +10801,12 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     // From chip memory, which fills from the bottom: a file handle's BPTR
     // keeps a generation count in its top byte, so the handle table must
     // lie in the first 16 MiB.
-    block_ = exec.alloc(kBlockBytes, MEMF_CHIP | MEMF_PUBLIC | MEMF_CLEAR);
+    block_ = exec.alloc_mem(kBlockBytes, MEMF_CHIP | MEMF_PUBLIC | MEMF_CLEAR);
     if (block_ == 0) {
         return false;
     }
     if (static_cast<u64>(block_) + kBlockBytes > (static_cast<u64>(kHandleBptrMask) + 1) << 2) {
-        exec.free(block_, kBlockBytes);
+        exec.free_mem(block_, kBlockBytes);
         block_ = 0;
         return false;
     }
@@ -10841,7 +10843,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     base_ = exec.make_native_library(kDosName, kHombreLibVersion, vectors_, kVectors, this,
                                      dl_SIZEOF);
     if (base_ == 0) {
-        exec.free(block_, kBlockBytes);
+        exec.free_mem(block_, kBlockBytes);
         m_ = nullptr;
         return false;
     }
@@ -11126,14 +11128,14 @@ u32 Dos::load_seg(const char* path) {
         return 0;
     }
     // The file is read into guest memory for the loader and dropped after.
-    const u32 file = exec_->alloc(file_size, MEMF_PUBLIC);
+    const u32 file = exec_->raw_alloc(file_size, MEMF_PUBLIC);
     if (file == 0) {
         DosOps::set_io_err(*this, b, ERROR_NO_FREE_STORE);
         return 0;
     }
     u32 got = 0;
     if (DosOps::fs_read(*this, entry, 0, m_->mem.base + file, file_size, got) != 0) {
-        exec_->free(file, file_size);
+        exec_->raw_free(file, file_size);
         DosOps::set_io_err(*this, b, ERROR_NOT_A_DOS_DISK);
         return 0;
     }
@@ -11141,7 +11143,7 @@ u32 Dos::load_seg(const char* path) {
     // that does but fails to load is a bad one.
     u32 magic = 0;
     if (got < 4 || !m_->mem.read32(file, magic) || magic != hunk_detail::kHunkHeader) {
-        exec_->free(file, file_size);
+        exec_->raw_free(file, file_size);
         DosOps::set_io_err(*this, b, ERROR_FILE_NOT_OBJECT);
         return 0;
     }
@@ -11149,7 +11151,7 @@ u32 Dos::load_seg(const char* path) {
     u32 seglist = 0;
     const HunkError loaded = hunk_load(m_->mem.base + file, got, m_->mem,
                                        HunkAllocator{SegmentTracker::alloc, &tracker}, seglist);
-    exec_->free(file, file_size);
+    exec_->raw_free(file, file_size);
     if (loaded != HunkError::Ok) {
         tracker.free_all();
         DosOps::set_io_err(*this, b,
@@ -11985,7 +11987,7 @@ bool Dos::path_add(const char* dir, u32& error) {
         return false;
     }
     constexpr u32 kPathNodeBytes = 8;
-    const u32 node = exec_->alloc(kPathNodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 node = exec_->alloc_mem(kPathNodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
     if (node == 0) {
         DosOps::free_user_lock(*this, lock_bptr);
         error = ERROR_NO_FREE_STORE;
@@ -12002,7 +12004,7 @@ bool Dos::path_add(const char* dir, u32& error) {
         }
     }
     if (!b.ok()) {
-        exec_->free(node, kPathNodeBytes);
+        exec_->free_mem(node, kPathNodeBytes);
         DosOps::free_user_lock(*this, lock_bptr);
         error = ERROR_INVALID_LOCK;
         return false;
@@ -12054,7 +12056,7 @@ bool Dos::path_remove(const char* dir, u32& error) {
     }
     constexpr u32 kPathNodeBytes = 8;
     DosOps::free_user_lock(*this, p.path_locks[index]);
-    exec_->free(p.path_nodes[index], kPathNodeBytes);
+    exec_->free_mem(p.path_nodes[index], kPathNodeBytes);
     for (u32 i = index; i + 1 < p.path_count; ++i) {
         p.path_locks[i] = p.path_locks[i + 1];
         p.path_nodes[i] = p.path_nodes[i + 1];
@@ -12354,7 +12356,7 @@ u32 Dos::open_redirection(const char* name, bool output, bool append) {
         return 0;
     }
     const u32 length = length_of(name);
-    const u32 copy = exec_->alloc(length + 1, MEMF_PUBLIC);
+    const u32 copy = exec_->alloc_mem(length + 1, MEMF_PUBLIC);
     if (copy == 0) {
         return 0;
     }
@@ -12373,7 +12375,7 @@ u32 Dos::open_redirection(const char* name, bool output, bool append) {
     cpu.d[0] = d0;
     cpu.d[1] = d1;
     cpu.d[2] = d2;
-    exec_->free(copy, length + 1);
+    exec_->free_mem(copy, length + 1);
     if (fh != 0 && append) {
         const i64 slot = DosOps::handle_slot(*this, fh);
         if (slot >= 0 && files_[slot].stream == Stream::File) {

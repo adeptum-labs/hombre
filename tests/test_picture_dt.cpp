@@ -1389,7 +1389,7 @@ void copy_reads_the_source_once_the_clipboard_is_open() {
     clip.during_open = [&] {
         t.set(object, {{PDTA_SourceMode, PMODE_V42}});
         t.set(object, {{PDTA_SourceMode, PMODE_V43}});
-        again = t.r.exec.alloc(20 * 3, MEMF_CLEAR);
+        again = t.r.exec.raw_alloc(20 * 3, MEMF_CLEAR);
         for (u32 i = 0; again != 0 && i < 20 * 3; ++i) {
             t.r.put8(again + i, 0x5A);
         }
@@ -1407,7 +1407,7 @@ void copy_reads_the_source_once_the_clipboard_is_open() {
         CHECK_EQ(row[0], 0xFFu);
         CHECK_EQ(row[1], 0xFFu);
     }
-    t.r.exec.free(again, 20 * 3);
+    t.r.exec.raw_free(again, 20 * 3);
     t.bo().dispose_object(object);
 }
 
@@ -2687,14 +2687,14 @@ void a_source_that_goes_meanwhile_is_left_alone() {
         Yielder y;
         start_yielder(t, y);
         const u32 object = t.create_v43(kWidth, kHeight, 8);
-        const u32 pixels = t.r.exec.alloc(kWidth * kHeight, MEMF_CLEAR);
+        const u32 pixels = t.r.exec.raw_alloc(kWidth * kHeight, MEMF_CLEAR);
         CHECK(pixels != 0);
         CHECK_EQ(t.write_pixels(object, pixels, PBPAFMT_LUT8, kWidth, 0, 0, 1, 1), 1u);
         // The freed buffer is had again at once and must stay as it is.
         u32 again = 0;
         y.action = [&] {
             drop(t, object);
-            again = t.r.exec.alloc(kWidth * kHeight, MEMF_CLEAR);
+            again = t.r.exec.raw_alloc(kWidth * kHeight, MEMF_CLEAR);
             for (u32 i = 0; i < kWidth * kHeight; ++i) {
                 t.r.put8(again + i, 0x5A);
             }
@@ -2714,7 +2714,7 @@ void a_source_that_goes_meanwhile_is_left_alone() {
         // A read gives up the same way.
         CHECK_EQ(t.write_pixels(object, pixels, PBPAFMT_LUT8, kWidth, 0, 0, kWidth, kHeight),
                  1u);
-        const u32 out = t.r.exec.alloc(kWidth * 3 * 1100, MEMF_CLEAR);
+        const u32 out = t.r.exec.raw_alloc(kWidth * 3 * 1100, MEMF_CLEAR);
         CHECK(out != 0);
         y.action = [&] { drop(t, object); };
         CHECK_EQ(t.read_pixels(object, out, PBPAFMT_RGB, kWidth * 3, 0, 0, kWidth, 1100), 0u);
@@ -2727,7 +2727,7 @@ void a_source_that_goes_meanwhile_is_left_alone() {
         Yielder y;
         start_yielder(t, y);
         const u32 object = t.create_v43(kWidth, kHeight, 8);
-        const u32 pixels = t.r.exec.alloc(kWidth * kHeight, MEMF_CLEAR);
+        const u32 pixels = t.r.exec.raw_alloc(kWidth * kHeight, MEMF_CLEAR);
         CHECK(pixels != 0);
         CHECK_EQ(t.write_pixels(object, pixels, PBPAFMT_LUT8, kWidth, 0, 0, kWidth, kHeight),
                  1u);
@@ -2758,7 +2758,7 @@ void a_true_colour_source_that_goes_meanwhile_is_left_alone() {
     constexpr u32 kHeight = 2048;
     const u32 object = t.create_v43(kWidth, kHeight, 24, 4);
     // Every pixel opaque, so the scan for a clear one goes through them all.
-    const u32 pixels = t.r.exec.alloc(kWidth * kHeight * 4, MEMF_CLEAR);
+    const u32 pixels = t.r.exec.raw_alloc(kWidth * kHeight * 4, MEMF_CLEAR);
     CHECK(pixels != 0);
     for (u32 i = 0; i < kWidth * kHeight; ++i) {
         t.r.put8(pixels + i * 4, 0xFF);
@@ -2779,7 +2779,7 @@ void a_true_colour_source_that_goes_meanwhile_is_left_alone() {
 
 // A true colour source of noise, which ByteRun1 packs to rows of many sizes.
 u32 noise_source(Rig& t, u32 object, u32 width, u32 height) {
-    const u32 pixels = t.r.exec.alloc(width * height * 4, MEMF_CLEAR);
+    const u32 pixels = t.r.exec.raw_alloc(width * height * 4, MEMF_CLEAR);
     CHECK(pixels != 0);
     u32 seed = 99;
     for (u32 i = 0; i < width * height * 4; ++i) {
@@ -2803,7 +2803,7 @@ void a_true_colour_write_fails_on_pixels_that_change_meanwhile() {
         Yielder y;
         start_yielder(t, y);
         const u32 object = t.create_v43(kWidth, kHeight, 24, 0);
-        const u32 pixels = t.r.exec.alloc(kWidth * kHeight * 4, MEMF_CLEAR);
+        const u32 pixels = t.r.exec.raw_alloc(kWidth * kHeight * 4, MEMF_CLEAR);
         CHECK(pixels != 0);
         for (u32 i = 0; i < kWidth * kHeight; ++i) {
             t.r.put8(pixels + i * 4, 0xFF);
@@ -2812,7 +2812,7 @@ void a_true_colour_write_fails_on_pixels_that_change_meanwhile() {
                  1u);
         // Noise for rows past the yield of each pass, a row at a time so
         // that its own write does not yield.
-        const u32 noise = t.r.exec.alloc(kWidth * 3, MEMF_CLEAR);
+        const u32 noise = t.r.exec.raw_alloc(kWidth * 3, MEMF_CLEAR);
         CHECK(noise != 0);
         u32 seed = 12345;
         for (u32 i = 0; i < kWidth * 3; ++i) {
@@ -2896,7 +2896,7 @@ void a_source_that_goes_while_the_file_is_written() {
         if (true_colour) {
             noise_source(t, object, kWidth, kHeight);
         } else {
-            const u32 pixels = t.r.exec.alloc(bytes, MEMF_CLEAR);
+            const u32 pixels = t.r.exec.raw_alloc(bytes, MEMF_CLEAR);
             CHECK(pixels != 0);
             u32 seed = 7;
             for (u32 i = 0; i < bytes; ++i) {
@@ -2911,7 +2911,7 @@ void a_source_that_goes_while_the_file_is_written() {
         g_during_write = [&] {
             t.set(object, {{PDTA_SourceMode, PMODE_V42}});
             t.set(object, {{PDTA_SourceMode, PMODE_V43}});
-            again = t.r.exec.alloc(bytes, MEMF_CLEAR);
+            again = t.r.exec.raw_alloc(bytes, MEMF_CLEAR);
             for (u32 i = 0; i < bytes; ++i) {
                 t.r.put8(again + i, 0x5A);
             }
@@ -2924,7 +2924,7 @@ void a_source_that_goes_while_the_file_is_written() {
         CHECK(gfx_test::logged("picture.datatype: could not write, the source went away"));
         // One buffer went out before the source went, none after it.
         CHECK_EQ(g_written.size(), 16384u);
-        t.r.exec.free(again, bytes);
+        t.r.exec.raw_free(again, bytes);
         t.bo().dispose_object(object);
     }
 }
@@ -3132,7 +3132,7 @@ void pictures_past_4096_pixels_are_drawn() {
         }
         t.set_palette(object, palette);
         const auto index_of = [](u32 x, u32 y) { return (x + y * 3) % 8; };
-        const u32 row = t.r.exec.alloc(s.width, MEMF_CLEAR);
+        const u32 row = t.r.exec.raw_alloc(s.width, MEMF_CLEAR);
         for (u32 y = 0; y < s.height; ++y) {
             for (u32 x = 0; x < s.width; ++x) {
                 t.r.put8(row + x, static_cast<u8>(index_of(x, y)));

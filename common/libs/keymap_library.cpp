@@ -441,7 +441,7 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
     keymap_ = 0;
     default_ = 0;
     last_down_ = KeyDown{};
-    scratch_ = exec.alloc(kScratchBytes, kBlockFlags);
+    scratch_ = exec.alloc_mem(kScratchBytes, kBlockFlags);
     if (scratch_ == 0) {
         return false;
     }
@@ -452,14 +452,14 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
         vectors_[f.lvo / LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
 
-    const u32 lo_types = exec.alloc(sizeof kUsaLoTypes, kBlockFlags);
-    const u32 lo_map = exec.alloc(sizeof kUsaLoMap, kBlockFlags);
-    const u32 lo_caps = exec.alloc(kLoKeys / 8, kBlockFlags);
-    const u32 lo_repeat = exec.alloc(kLoKeys / 8, kBlockFlags);
-    const u32 hi_types = exec.alloc(sizeof kUsaHiTypes, kBlockFlags);
-    const u32 hi_map = exec.alloc(sizeof kUsaHiMap, kBlockFlags);
-    const u32 hi_caps = exec.alloc(kHiKeys / 8, kBlockFlags);
-    const u32 hi_repeat = exec.alloc(kHiKeys / 8, kBlockFlags);
+    const u32 lo_types = exec.alloc_mem(sizeof kUsaLoTypes, kBlockFlags);
+    const u32 lo_map = exec.alloc_mem(sizeof kUsaLoMap, kBlockFlags);
+    const u32 lo_caps = exec.alloc_mem(kLoKeys / 8, kBlockFlags);
+    const u32 lo_repeat = exec.alloc_mem(kLoKeys / 8, kBlockFlags);
+    const u32 hi_types = exec.alloc_mem(sizeof kUsaHiTypes, kBlockFlags);
+    const u32 hi_map = exec.alloc_mem(sizeof kUsaHiMap, kBlockFlags);
+    const u32 hi_caps = exec.alloc_mem(kHiKeys / 8, kBlockFlags);
+    const u32 hi_repeat = exec.alloc_mem(kHiKeys / 8, kBlockFlags);
     const u32 usa_name = alloc_string(kUsaName);
     const u32 resource_name = alloc_string(kResourceName);
     const u32 id_string = alloc_string(kIdString);
@@ -479,7 +479,7 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
     put_bytes(b, hi_repeat, kUsaHiRepeatable, sizeof kUsaHiRepeatable);
     // No high key is capsable: hi_caps stays as MEMF_CLEAR left it.
     for (const UsaDead& d : kUsaDeadKeys) {
-        const u32 table = exec.alloc(d.size, kBlockFlags);
+        const u32 table = exec.alloc_mem(d.size, kBlockFlags);
         if (table == 0) {
             return false;
         }
@@ -491,7 +491,7 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
         const u32 normal_len = length_of(s.normal);
         const u32 shifted_len = shifted ? length_of(s.shifted) : 0;
         const u32 pairs = shifted ? 2 : 1;
-        const u32 table = exec.alloc(pairs * 2 + normal_len + shifted_len, kBlockFlags);
+        const u32 table = exec.alloc_mem(pairs * 2 + normal_len + shifted_len, kBlockFlags);
         if (table == 0) {
             return false;
         }
@@ -508,7 +508,7 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
         b.w32(hi_map + (s.code - 0x40) * 4, table);
     }
 
-    keymap_node_ = exec.alloc(KEYMAPNODE_SIZE, kBlockFlags);
+    keymap_node_ = exec.alloc_mem(KEYMAPNODE_SIZE, kBlockFlags);
     if (keymap_node_ == 0) {
         return false;
     }
@@ -524,7 +524,7 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
     b.w32(keymap_ + km_HiCapsable, hi_caps);
     b.w32(keymap_ + km_HiRepeatable, hi_repeat);
 
-    resource_ = exec.alloc(KEYMAPRESOURCE_SIZE, kBlockFlags);
+    resource_ = exec.alloc_mem(KEYMAPRESOURCE_SIZE, kBlockFlags);
     if (resource_ == 0) {
         return false;
     }
@@ -538,7 +538,7 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
     // Input prefs knows the built-in USA keymap as "usa1" (American) and
     // looks for that name first: a second node carries the same tables.
     const u32 usa1_name = alloc_string(kUsa1Name);
-    const u32 usa1_node = exec.alloc(KEYMAPNODE_SIZE, kBlockFlags);
+    const u32 usa1_node = exec.alloc_mem(KEYMAPNODE_SIZE, kBlockFlags);
     if (usa1_name == 0 || usa1_node == 0) {
         return false;
     }
@@ -571,7 +571,7 @@ bool KeymapLibrary::init(Machine& m, Exec& exec) {
 
 u32 KeymapLibrary::alloc_string(const char* text) {
     const u32 bytes = length_of(text) + 1;
-    const u32 at = exec_->alloc(bytes, kBlockFlags);
+    const u32 at = exec_->alloc_mem(bytes, kBlockFlags);
     if (at == 0) {
         return 0;
     }

@@ -3136,7 +3136,7 @@ void a_full_partition_says_so_and_info_follows_the_blocks() {
 
     // Too much for the disk: Write fails, the file keeps what fitted, and
     // with no block left nothing new can be made.
-    const u32 big = g_exec.alloc(40000, MEMF_PUBLIC);
+    const u32 big = g_exec.raw_alloc(40000, MEMF_PUBLIC);
     CHECK(big != 0);
     r.str(kData + 0x600, "DH0:Huge");
     const u32 fh = r.call(dos_lvo::Open, kData + 0x600, MODE_NEWFILE);
@@ -3159,7 +3159,7 @@ void a_full_partition_says_so_and_info_follows_the_blocks() {
     // Deleting the big file gives the blocks back.
     CHECK_EQ(r.call(dos_lvo::DeleteFile, name_at(r, kData, "DH0:Huge")), DOSTRUE);
     CHECK_EQ(info(), empty + 4);
-    g_exec.free(big, 40000);
+    g_exec.raw_free(big, 40000);
     CHECK_SOUND(disk.volume);
 }
 
@@ -3655,7 +3655,7 @@ void loaded_segments_come_from_alloc_mem() {
     const u32 plain = r.call(dos_lvo::LoadSeg, kData);
     CHECK(plain != 0 && (plain << 2) >= kTestChipEnd);
     r.call(dos_lvo::UnLoadSeg, plain);
-    patch_alloc_mem_to_chip(r, g_exec.alloc(32, ndk::MEMF_CHIP));
+    patch_alloc_mem_to_chip(r, g_exec.raw_alloc(32, ndk::MEMF_CHIP));
     const u32 seg = r.call(dos_lvo::LoadSeg, kData);
     CHECK(seg != 0 && (seg << 2) < kTestChipEnd);
     r.call(dos_lvo::UnLoadSeg, seg);
@@ -4233,14 +4233,14 @@ void a_library_or_device_not_on_disk_keeps_io_err() {
     CHECK_EQ(exec_call(r, exec_lvo::OpenLibrary, 0, 0, kData), 0u);
     CHECK(logged("exec: cannot load LIBS:nosuch.library"));
     CHECK_EQ(r.io_err(), static_cast<u32>(ERROR_DISK_FULL));
-    const u32 req = g_exec.alloc(48, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(48, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
     r.str(kData, "nosuch.device");
     r.cpu().a[0] = kData;
     CHECK_EQ(exec_call(r, exec_lvo::OpenDevice, 0, 0, req), static_cast<u32>(-1));
     CHECK(logged("exec: cannot load DEVS:nosuch.device"));
     CHECK_EQ(r.io_err(), static_cast<u32>(ERROR_DISK_FULL));
-    g_exec.free(req, 48);
+    g_exec.raw_free(req, 48);
 }
 
 // --- names, locks and ExAll -----------------------------------------------

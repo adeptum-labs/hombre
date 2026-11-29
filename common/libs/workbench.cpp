@@ -547,7 +547,7 @@ public:
         }
         // The structs in the extra room need an even address.
         bytes = (bytes + 3) & ~3u;
-        dialog.block = exec.alloc(bytes + extra_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        dialog.block = exec.alloc_mem(bytes + extra_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         dialog.block_bytes = bytes + extra_bytes;
         extra_ = dialog.block != 0 ? dialog.block + bytes : 0;
         at_ = dialog.block + kList + 4;
@@ -1064,7 +1064,7 @@ u32 Workbench::build_menu_strip() {
         }
     }
     const u32 bytes = entries * NewMenu_SIZEOF + label_bytes;
-    const u32 block = exec_->alloc(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
         return 0;
     }
@@ -1116,12 +1116,12 @@ u32 Workbench::build_menu_strip() {
     }
     put_entry(NM_END, nullptr, 0, 0);
     if (!b.ok()) {
-        exec_->free(block, bytes);
+        exec_->free_mem(block, bytes);
         return 0;
     }
     const u32 strip = gadtools_->create_menus(block);
     if (strip == 0) {
-        exec_->free(block, bytes);
+        exec_->free_mem(block, bytes);
         return 0;
     }
     gadtools_->layout_menus(strip);
@@ -1186,16 +1186,16 @@ void Workbench::release_window(DrawerWindow& w) {
         cancel_box();
     }
     if (w.clip != 0) {
-        exec_->free(w.clip, kClipBytes);
+        exec_->free_mem(w.clip, kClipBytes);
     }
     if (w.gauge_image != 0) {
-        exec_->free(w.gauge_image, w.gauge_bytes);
+        exec_->free_mem(w.gauge_image, w.gauge_bytes);
     }
     if (w.gauge != 0) {
-        exec_->free(w.gauge, ndk::Gadget_SIZEOF);
+        exec_->free_mem(w.gauge, ndk::Gadget_SIZEOF);
     }
     if (w.gadgets != 0) {
-        exec_->free(w.gadgets, kScrollBlockBytes);
+        exec_->free_mem(w.gadgets, kScrollBlockBytes);
     }
     windows_.remove(&w);
 }
@@ -1206,7 +1206,7 @@ void Workbench::release_window(DrawerWindow& w) {
 // and as high as the title bar and the bottom border. Intuition holds that box
 // to the drawer's smallest size, so no drawer zooms to less than that.
 u32 Workbench::make_zoom_tags(u32 new_window, const char* title) {
-    const u32 block = exec_->alloc(kZoomTagBytes, ndk::MEMF_PUBLIC);
+    const u32 block = exec_->alloc_mem(kZoomTagBytes, ndk::MEMF_PUBLIC);
     if (block == 0) {
         return 0;
     }
@@ -1241,7 +1241,7 @@ u32 Workbench::open_window_on_port(u32 new_window, u32 idcmp, const char* zoom_t
     const u32 tags = zoom_title != nullptr ? make_zoom_tags(new_window, zoom_title) : 0;
     const u32 window = intuition_->open_window(new_window, tags);
     if (tags != 0) {
-        exec_->free(tags, kZoomTagBytes);
+        exec_->free_mem(tags, kZoomTagBytes);
     }
     if (window == 0) {
         return 0;
@@ -1266,7 +1266,7 @@ Workbench::DrawerWindow& Workbench::attach_window(u32 id, u32 window, const char
     w.gadgets = gadgets;
     Bus b(*machine_);
     w.rp = b.r32(window + ndk::wd_RPort);
-    w.clip = exec_->alloc(kClipBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    w.clip = exec_->alloc_mem(kClipBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     measure_window(w);
     copy_text(w.name, sizeof w.name, name);
     copy_text(w.path, sizeof w.path, path);
@@ -1289,14 +1289,14 @@ void Workbench::open_root() {
     Bus b(*machine_);
     const u32 bar_height = b.r8(screen_ + ndk::sc_BarHeight);
     const u32 new_window =
-        exec_->alloc(ndk::NewWindow_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    const u32 title = exec_->alloc(sizeof kBackdropName, ndk::MEMF_PUBLIC);
+        exec_->alloc_mem(ndk::NewWindow_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 title = exec_->alloc_mem(sizeof kBackdropName, ndk::MEMF_PUBLIC);
     if (new_window == 0 || title == 0) {
         if (new_window != 0) {
-            exec_->free(new_window, ndk::NewWindow_SIZEOF);
+            exec_->free_mem(new_window, ndk::NewWindow_SIZEOF);
         }
         if (title != 0) {
-            exec_->free(title, sizeof kBackdropName);
+            exec_->free_mem(title, sizeof kBackdropName);
         }
         LogLine().text("workbench: no memory for the backdrop").send();
         return;
@@ -1336,11 +1336,11 @@ void Workbench::open_root() {
     b.w16(new_window + ndk::nw_Type, ndk::CUSTOMSCREEN);
     const u32 window =
         b.ok() ? open_window_on_port(new_window, idcmp, backdrop_ ? nullptr : kBackdropName) : 0;
-    exec_->free(new_window, ndk::NewWindow_SIZEOF);
-    exec_->free(title, sizeof kBackdropName);
+    exec_->free_mem(new_window, ndk::NewWindow_SIZEOF);
+    exec_->free_mem(title, sizeof kBackdropName);
     if (window == 0) {
         if (gadgets != 0) {
-            exec_->free(gadgets, kScrollBlockBytes);
+            exec_->free_mem(gadgets, kScrollBlockBytes);
         }
         LogLine().text("workbench: could not open the root window").send();
         return;
@@ -2021,19 +2021,19 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
         top = bar_height;
     }
     const u32 new_window =
-        exec_->alloc(ndk::NewWindow_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        exec_->alloc_mem(ndk::NewWindow_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     const u32 title_bytes = text_length(name) + 1;
-    const u32 title = exec_->alloc(title_bytes, ndk::MEMF_PUBLIC);
+    const u32 title = exec_->alloc_mem(title_bytes, ndk::MEMF_PUBLIC);
     const u32 gadgets = make_scroll_gadgets();
     if (new_window == 0 || title == 0 || gadgets == 0) {
         if (new_window != 0) {
-            exec_->free(new_window, ndk::NewWindow_SIZEOF);
+            exec_->free_mem(new_window, ndk::NewWindow_SIZEOF);
         }
         if (title != 0) {
-            exec_->free(title, title_bytes);
+            exec_->free_mem(title, title_bytes);
         }
         if (gadgets != 0) {
-            exec_->free(gadgets, kScrollBlockBytes);
+            exec_->free_mem(gadgets, kScrollBlockBytes);
         }
         LogLine().text("workbench: no memory for ").text(name).send();
         return;
@@ -2077,13 +2077,13 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     // The window keeps a copy of its title, so the one built here goes
     // back with the NewWindow.
     const u32 window = b.ok() ? open_window_on_port(new_window, idcmp, name) : 0;
-    exec_->free(new_window, ndk::NewWindow_SIZEOF);
-    exec_->free(title, title_bytes);
+    exec_->free_mem(new_window, ndk::NewWindow_SIZEOF);
+    exec_->free_mem(title, title_bytes);
     if (window == 0) {
         if (gauge != 0) {
-            exec_->free(gauge, ndk::Gadget_SIZEOF);
+            exec_->free_mem(gauge, ndk::Gadget_SIZEOF);
         }
-        exec_->free(gadgets, kScrollBlockBytes);
+        exec_->free_mem(gadgets, kScrollBlockBytes);
         LogLine().text("workbench: could not open ").text(name).send();
         return;
     }
@@ -2433,7 +2433,7 @@ u32 Workbench::make_scroll_gadgets() {
         return 0;
     }
     paint_arrow_images();
-    const u32 block = exec_->alloc(kScrollBlockBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 block = exec_->alloc_mem(kScrollBlockBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
         return 0;
     }
@@ -2489,7 +2489,7 @@ u32 Workbench::make_scroll_gadgets() {
         }
     }
     if (!b.ok()) {
-        exec_->free(block, kScrollBlockBytes);
+        exec_->free_mem(block, kScrollBlockBytes);
         return 0;
     }
     return block;
@@ -2500,7 +2500,7 @@ u32 Workbench::make_scroll_gadgets() {
 // wide enough for it. Its box across the border is that of the screen's
 // look. Its image is made once the window's size is known.
 u32 Workbench::make_volume_gauge(u32 gadgets, i32 top, i32 height) {
-    const u32 gauge = exec_->alloc(ndk::Gadget_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 gauge = exec_->alloc_mem(ndk::Gadget_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (gauge == 0) {
         return 0;
     }
@@ -2523,7 +2523,7 @@ u32 Workbench::make_volume_gauge(u32 gadgets, i32 top, i32 height) {
     b.w16(gauge + ndk::gg_Activation, ndk::GACT_LEFTBORDER);
     b.w16(gauge + ndk::gg_GadgetType, ndk::GTYP_BOOLGADGET);
     if (!b.ok()) {
-        exec_->free(gauge, ndk::Gadget_SIZEOF);
+        exec_->free_mem(gauge, ndk::Gadget_SIZEOF);
         return 0;
     }
     return gauge;
@@ -2593,12 +2593,12 @@ bool Workbench::fit_gauge(DrawerWindow& w) {
     const GaugeBox box = gauge_box(b, w.window);
     const u32 bytes = Image_SIZEOF + kGaugeRowBytes * static_cast<u32>(box.height) * depth;
     if (box.height != 0 && (w.gauge_image == 0 || bytes > w.gauge_bytes)) {
-        const u32 image = exec_->alloc(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 image = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (image == 0) {
             return false;
         }
         if (w.gauge_image != 0) {
-            exec_->free(w.gauge_image, w.gauge_bytes);
+            exec_->free_mem(w.gauge_image, w.gauge_bytes);
         }
         w.gauge_image = image;
         w.gauge_bytes = bytes;
@@ -2713,7 +2713,7 @@ void Workbench::refresh_gauges() {
 bool Workbench::build_arrow_images() {
     const u32 data_bytes = kArrowPlaneBytes * kMaxArrowDepth;
     const u32 block_bytes = kArrowImages * (Image_SIZEOF + data_bytes);
-    const u32 block = exec_->alloc(block_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 block = exec_->alloc_mem(block_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
         return false;
     }
@@ -2870,7 +2870,7 @@ bool Workbench::load_patterns() {
         drop_picture(which);
         Pattern& pattern = patterns_[which];
         if (pattern.bitmap == 0) {
-            pattern.bitmap = exec_->alloc(kPatternBlockBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+            pattern.bitmap = exec_->alloc_mem(kPatternBlockBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
             if (pattern.bitmap == 0) {
                 continue;
             }
@@ -2970,7 +2970,7 @@ void Workbench::drop_picture(u32 which) {
         if (pattern.picture_deep) {
             graphics_->free_deep_bitmap(pattern.picture);
         } else {
-            exec_->free(pattern.picture, pattern.picture_bytes);
+            exec_->free_mem(pattern.picture, pattern.picture_bytes);
         }
     }
     pattern.picture = 0;
@@ -2992,12 +2992,12 @@ public:
     GuestBlock(Exec& exec, u32 bytes, u32 flags = ndk::MEMF_PUBLIC)
         : exec_(exec), bytes_(bytes) {
         if (bytes_ != 0) {
-            address_ = exec_.alloc(bytes_, flags);
+            address_ = exec_.alloc_mem(bytes_, flags);
         }
     }
     ~GuestBlock() {
         if (address_ != 0) {
-            exec_.free(address_, bytes_);
+            exec_.free_mem(address_, bytes_);
         }
     }
     GuestBlock(const GuestBlock&) = delete;
@@ -3008,7 +3008,7 @@ public:
     // Gives the block back before the scope ends.
     void release() {
         if (address_ != 0) {
-            exec_.free(address_, bytes_);
+            exec_.free_mem(address_, bytes_);
             address_ = 0;
         }
     }
@@ -3030,7 +3030,7 @@ void* decode_alloc(void* ctx, usize bytes) {
     if (bytes == 0 || bytes > 0xFFFFFFFFu) {
         return nullptr;
     }
-    const u32 block = memory.exec->alloc(static_cast<u32>(bytes), ndk::MEMF_PUBLIC);
+    const u32 block = memory.exec->alloc_mem(static_cast<u32>(bytes), ndk::MEMF_PUBLIC);
     return block != 0 ? memory.base + block : nullptr;
 }
 
@@ -3038,7 +3038,7 @@ void decode_release(void* ctx, void* block, usize bytes) {
     DecodeMemory& memory = *static_cast<DecodeMemory*>(ctx);
     const u32 address = static_cast<u32>(static_cast<const u8*>(block) - memory.base);
     if (bytes <= 0xFFFFFFFFu) {
-        memory.exec->free(address, static_cast<u32>(bytes));
+        memory.exec->free_mem(address, static_cast<u32>(bytes));
     }
 }
 
@@ -3261,7 +3261,7 @@ void Workbench::load_picture(u32 which, const char* name) {
         bitmap = make_picture_bitmap(width, height);
     } else {
         planar_bytes = ndk::BitMap_SIZEOF + screen_depth * row_bytes * height;
-        bitmap = exec_->alloc(planar_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        bitmap = exec_->alloc_mem(planar_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     }
     if (bitmap == 0) {
         LogLine().text("workbench: no memory for the picture ").text(name).send();
@@ -3479,7 +3479,7 @@ void Workbench::refresh_title() {
         return;
     }
     if (title_buffer_ == 0) {
-        title_buffer_ = exec_->alloc(kMaxWindowTitle, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        title_buffer_ = exec_->alloc_mem(kMaxWindowTitle, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (title_buffer_ == 0) {
             return;
         }
@@ -4478,7 +4478,7 @@ i32 Workbench::easy(const char* title, const char* text, const char* gadgets) {
     const u32 gadgets_bytes = text_length(gadgets) + 1;
     const u32 bytes = ndk::EasyStruct_SIZEOF + 4 + sizeof kFormat + gadgets_bytes + title_bytes +
                       text_bytes;
-    const u32 block = exec_->alloc(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
         return 0;
     }
@@ -4506,7 +4506,7 @@ i32 Workbench::easy(const char* title, const char* text, const char* gadgets) {
     const DrawerWindow* root = find_window(kRootWindow);
     const u32 window = root != nullptr ? root->window : 0;
     const i32 answer = b.ok() ? intuition_->easy_request(window, block, 0, args) : 0;
-    exec_->free(block, bytes);
+    exec_->free_mem(block, bytes);
     return answer;
 }
 
@@ -4557,7 +4557,7 @@ void Workbench::close_dialog(Dialog& dialog) {
     }
     gadtools_->free_gadgets(dialog.gadgets);
     if (dialog.block != 0) {
-        exec_->free(dialog.block, dialog.block_bytes);
+        exec_->free_mem(dialog.block, dialog.block_bytes);
     }
     dialog = Dialog{};
 }
@@ -5186,7 +5186,7 @@ bool Workbench::save_icon_info(InfoRequest& request, bool& changed, u32& error) 
         const u32 count = request.row_count + tail;
         if (count != 0) {
             block_bytes = (count + 1) * 4;
-            block = exec_->alloc(block_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+            block = exec_->alloc_mem(block_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
             if (block == 0) {
                 error = ERROR_NO_FREE_STORE;
                 icon_->free_object(object);
@@ -5224,7 +5224,7 @@ bool Workbench::save_icon_info(InfoRequest& request, bool& changed, u32& error) 
     b.w32(object + do_ToolTypes, object_types);
     icon_->free_object(object);
     if (block != 0) {
-        exec_->free(block, block_bytes);
+        exec_->free_mem(block, block_bytes);
     }
     if (!saved) {
         if (error == 0) {
@@ -5428,7 +5428,7 @@ bool Workbench::copy_file(const char* from, const char* to, u32& error) {
         return dos_->write_file(to, nullptr, 0, error);
     }
     // The bytes go through exec memory: the task's stack is small.
-    const u32 block = exec_->alloc(source.size, ndk::MEMF_PUBLIC);
+    const u32 block = exec_->alloc_mem(source.size, ndk::MEMF_PUBLIC);
     if (block == 0) {
         error = ERROR_NO_FREE_STORE;
         return false;
@@ -5439,7 +5439,7 @@ bool Workbench::copy_file(const char* from, const char* to, u32& error) {
     const bool copied = data != nullptr &&
                         dos_->read_file(from, data, source.size, got, error) &&
                         dos_->write_file(to, data, got, error);
-    exec_->free(block, source.size);
+    exec_->free_mem(block, source.size);
     return copied;
 }
 
@@ -6284,7 +6284,7 @@ void Workbench::show_about() {
     constexpr u32 kArgs = 4;
     const u32 bytes = ndk::EasyStruct_SIZEOF + sizeof kText + sizeof kGadgetFormat +
                       sizeof kTitle + kArgs * 4;
-    const u32 block = exec_->alloc(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
         LogLine().text("workbench: no memory for About").send();
         return;
@@ -6317,7 +6317,7 @@ void Workbench::show_about() {
     if (b.ok()) {
         intuition_->easy_request(window, block, 0, args);
     }
-    exec_->free(block, bytes);
+    exec_->free_mem(block, bytes);
 }
 
 void Workbench::menu_pick(u32 window_id, u32 number) {
@@ -6675,7 +6675,7 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
     const u32 window_bytes =
         tool_window != nullptr && tool_window[0] != '\0' ? text_length(tool_window) + 1 : 0;
     const u32 total = WBStartup_SIZEOF + nargs * WBArg_SIZEOF + name_bytes + window_bytes;
-    const u32 message = exec_->alloc(total, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 message = exec_->alloc_mem(total, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (message == 0) {
         return 0;
     }
@@ -6688,7 +6688,7 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
             dos_->unlock_path(locks[i]);
         }
         locked = 0;
-        exec_->free(message, total);
+        exec_->free_mem(message, total);
     };
     for (u32 i = 0; i < nargs; ++i) {
         const u32 lock = dos_->lock_path(args[i].drawer);
@@ -6765,7 +6765,7 @@ bool Workbench::start_program(const char* name, u32 seglist, const char* current
             dos_->unlock_path(locks[i]);
         }
         if (message != 0) {
-            exec_->free(message, message_bytes);
+            exec_->free_mem(message, message_bytes);
         }
         dos_->end_process(process);
         dos_->unload_seg(seglist);
@@ -6936,7 +6936,7 @@ void Workbench::release_tool(RunningTool& tool) {
     for (u32 i = 0; i < tool.lock_count; ++i) {
         dos_->unlock_path(tool.locks[i]);
     }
-    exec_->free(tool.message, tool.message_bytes);
+    exec_->free_mem(tool.message, tool.message_bytes);
 }
 
 bool Workbench::tool_reply(u32 message) {
@@ -7229,7 +7229,7 @@ u32 Workbench::record_app(AppKind kind, u32 id, u32 user) {
         LogLine().text("workbench: application table full").send();
         return 0;
     }
-    const u32 handle = exec_->alloc(kAppBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 handle = exec_->alloc_mem(kAppBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (handle == 0) {
         return 0;
     }
@@ -7274,7 +7274,7 @@ bool Workbench::remove_app_window(u32 handle) {
     if (app == nullptr) {
         return false;
     }
-    exec_->free(app->handle, kAppBytes);
+    exec_->free_mem(app->handle, kAppBytes);
     apps_.remove(app);
     return true;
 }
@@ -7326,7 +7326,7 @@ bool Workbench::remove_app_icon(u32 handle) {
         return false;
     }
     drop_app_icon(*app);
-    exec_->free(app->handle, kAppBytes);
+    exec_->free_mem(app->handle, kAppBytes);
     apps_.remove(app);
     return true;
 }
@@ -7343,7 +7343,7 @@ bool Workbench::remove_app_menu_item(u32 handle) {
     if (app == nullptr) {
         return false;
     }
-    exec_->free(app->handle, kAppBytes);
+    exec_->free_mem(app->handle, kAppBytes);
     apps_.remove(app);
     return true;
 }
@@ -7440,14 +7440,14 @@ bool Workbench::init(Machine& m, Exec& exec, Dos& dos, Graphics& graphics, Intui
     for (const Function& f : kFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
-    const u32 id_string = exec.alloc(sizeof kIdString, ndk::MEMF_PUBLIC);
+    const u32 id_string = exec.alloc_mem(sizeof kIdString, ndk::MEMF_PUBLIC);
     if (id_string == 0) {
         return false;
     }
     const u32 base =
         exec.make_native_library(kLibraryName, kHombreLibVersion, vectors_, kVectors, this);
     if (base == 0) {
-        exec.free(id_string, sizeof kIdString);
+        exec.free_mem(id_string, sizeof kIdString);
         return false;
     }
     Bus b(m);

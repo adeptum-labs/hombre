@@ -66,7 +66,7 @@ struct ConsoleOps {
         if (!opens_a_window(number) || window == 0) {
             return false;
         }
-        unit = c.exec_->alloc(KEYMAP_SIZE, MEMF_PUBLIC);
+        unit = c.exec_->alloc_mem(KEYMAP_SIZE, MEMF_PUBLIC);
         if (unit == 0) {
             return false;
         }
@@ -118,7 +118,7 @@ struct ConsoleOps {
         if (native::guest_address(m, io_raw) != 0) {
             const u32 unit = b.r32(io_raw + io_Unit);
             if (unit != 0) {
-                c.exec_->free(unit, KEYMAP_SIZE);
+                c.exec_->free_mem(unit, KEYMAP_SIZE);
             }
             b.w32(io_raw + io_Unit, 0);
         }
@@ -221,7 +221,7 @@ struct ConsoleOps {
         // AllocVec's layout: the block's whole size in the longword below
         // the pointer handed out.
         const u32 total = length + 1 + 8;
-        const u32 block = d.exec_->alloc(total, ndk::MEMF_PUBLIC);
+        const u32 block = d.exec_->alloc_mem(total, ndk::MEMF_PUBLIC);
         if (block == 0) {
             native::set_result(m, 0);
             return;

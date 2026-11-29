@@ -250,7 +250,7 @@ u32 make_surface(GfxRig& r, u32 depth = 2) {
     r.cpu().d[2] = kHeight;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::InitBitMap), ExitReason::Halt);
     for (u32 plane = 0; plane < depth; ++plane) {
-        const u32 at = r.exec.alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
+        const u32 at = r.exec.raw_alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
         CHECK(at != 0);
         r.put32(kBitmap + bm_Planes + plane * 4, at);
     }
@@ -840,7 +840,7 @@ void cycles_step_through_their_labels_and_palettes_pick_colours() {
     CHECK(!g.render(0, kRastPort, generic));
 
     // FreeGadgets leaves a gadget of the program's own in the chain to it.
-    const u32 own = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 own = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     r.put16(own + gg_GadgetType, GTYP_BOOLGADGET);
     r.put32(generic + gg_NextGadget, own);
     r.put16(own + gg_Flags, 0x1234);
@@ -848,7 +848,7 @@ void cycles_step_through_their_labels_and_palettes_pick_colours() {
     gt_result(r, g, gadtools_lvo::FreeGadgets);
     CHECK_EQ(r.get16(own + gg_Flags), 0x1234u);
     CHECK(!logged("exec: FreeMem of a bad block"));
-    r.exec.free(own, Gadget_SIZEOF);
+    r.exec.raw_free(own, Gadget_SIZEOF);
 }
 
 void strings_keep_a_buffer_and_scrollers_their_place() {

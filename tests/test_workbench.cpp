@@ -902,7 +902,7 @@ void start_starts_the_workbench_once() {
 // NoFastMem's AvailMem patch shows no fast memory on the title bar.
 void the_title_asks_avail_mem() {
     Rig r;
-    const u32 code = g_exec.alloc(16, ndk::MEMF_PUBLIC);
+    const u32 code = g_exec.raw_alloc(16, ndk::MEMF_PUBLIC);
     // BSET #1,D1 ; JMP old.l
     r.put16(code, 0x08C1);
     r.put16(code + 2, 0x0001);
@@ -1496,7 +1496,7 @@ void a_drawer_window_keeps_its_title_when_the_memory_it_came_from_is_reused() {
     const u32 window = r.workbench.window(root).window;
     // Blocks of the size the title was built in, filled with other bytes.
     for (u32 i = 0; i < 16; ++i) {
-        const u32 block = g_exec.alloc(11, MEMF_PUBLIC);
+        const u32 block = g_exec.raw_alloc(11, MEMF_PUBLIC);
         CHECK(block != 0);
         for (u32 k = 0; k < 11; ++k) {
             r.put8(block + k, '#');
@@ -6501,7 +6501,7 @@ u32 open_drawer_named(Rig& r, u32 disk_window, const std::string& name) {
 // A task for the rig to run the desktop in, as the Workbench task does, so
 // the signal bits its ports take can be read from the task.
 u32 enter_task(Rig& r) {
-    const u32 task = g_exec.alloc(TC_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 task = g_exec.raw_alloc(TC_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(task != 0);
     r.put8(task + LN_TYPE, NT_TASK);
     r.put32(task + TC_SIGALLOC, 0x0000FFFF);

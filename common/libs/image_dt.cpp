@@ -201,14 +201,14 @@ struct ImageDataType::Ops {
         }
         ImageDataType& p = *ctx.load->owner;
         const u32 size = static_cast<u32>(bytes);
-        const u32 addr = p.exec_->alloc(size, MEMF_PUBLIC);
+        const u32 addr = p.exec_->alloc_mem(size, MEMF_PUBLIC);
         if (addr == 0) {
             return nullptr;
         }
         Bus b(*p.machine_);
         u8* at = b.bytes_at(addr, size);
         if (at == nullptr) {
-            p.exec_->free(addr, size);
+            p.exec_->free_mem(addr, size);
             return nullptr;
         }
         ctx.load->work = addr;
@@ -223,7 +223,7 @@ struct ImageDataType::Ops {
             return;
         }
         ImageDataType& p = *ctx.load->owner;
-        p.exec_->free(ctx.load->work, ctx.load->work_bytes);
+        p.exec_->free_mem(ctx.load->work, ctx.load->work_bytes);
         ctx.load->work = 0;
         ctx.load->work_bytes = 0;
         ctx.load->work_host = nullptr;
@@ -273,7 +273,7 @@ struct ImageDataType::Ops {
 
     void free_guest(u32& addr, u32& bytes) {
         if (addr != 0) {
-            p.exec_->free(addr, bytes);
+            p.exec_->free_mem(addr, bytes);
             addr = 0;
             bytes = 0;
         }
@@ -324,7 +324,7 @@ struct ImageDataType::Ops {
         if (!claim()) {
             return refuse(ERROR_NO_FREE_STORE);
         }
-        load->message = p.exec_->alloc(kMessageBytes, MEMF_PUBLIC | MEMF_CLEAR);
+        load->message = p.exec_->alloc_mem(kMessageBytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (load->message == 0) {
             release_load();
             return refuse(ERROR_NO_FREE_STORE);
@@ -424,7 +424,7 @@ struct ImageDataType::Ops {
         if (!p.dos_->seek_handle(handle, 0, OFFSET_BEGINNING, old_position, error)) {
             return dos_error(error);
         }
-        load->file = p.exec_->alloc(size, MEMF_PUBLIC);
+        load->file = p.exec_->alloc_mem(size, MEMF_PUBLIC);
         if (load->file == 0) {
             return ERROR_NO_FREE_STORE;
         }
@@ -473,7 +473,7 @@ struct ImageDataType::Ops {
             if (pixel_bytes == 0 || pixel_bytes > 0xFFFFFFFFu) {
                 return ERROR_NO_FREE_STORE;
             }
-            load->pixels = p.exec_->alloc(static_cast<u32>(pixel_bytes), MEMF_PUBLIC);
+            load->pixels = p.exec_->alloc_mem(static_cast<u32>(pixel_bytes), MEMF_PUBLIC);
             if (load->pixels == 0) {
                 return ERROR_NO_FREE_STORE;
             }
@@ -546,7 +546,7 @@ struct ImageDataType::Ops {
         if (pixel_bytes == 0 || pixel_bytes > 0xFFFFFFFFu) {
             return ERROR_NO_FREE_STORE;
         }
-        load->pixels = p.exec_->alloc(static_cast<u32>(pixel_bytes), MEMF_PUBLIC);
+        load->pixels = p.exec_->alloc_mem(static_cast<u32>(pixel_bytes), MEMF_PUBLIC);
         if (load->pixels == 0) {
             return ERROR_NO_FREE_STORE;
         }
@@ -558,7 +558,7 @@ struct ImageDataType::Ops {
         const u32 row_bytes = reader.row_bytes();
         const bool masked = reader.header.masking == image::ilbm::kMaskHasMask;
         const u32 rows_bytes = row_bytes * (masked ? 2u : 1u);
-        load->work = p.exec_->alloc(rows_bytes, MEMF_PUBLIC);
+        load->work = p.exec_->alloc_mem(rows_bytes, MEMF_PUBLIC);
         if (load->work == 0) {
             return ERROR_NO_FREE_STORE;
         }
@@ -797,18 +797,18 @@ void ImageDataType::release_buffers(Load& load) {
         load.host_bytes = 0;
     }
     if (load.work != 0) {
-        exec_->free(load.work, load.work_bytes);
+        exec_->free_mem(load.work, load.work_bytes);
         load.work = 0;
         load.work_bytes = 0;
         load.work_host = nullptr;
     }
     if (load.file != 0) {
-        exec_->free(load.file, load.file_bytes);
+        exec_->free_mem(load.file, load.file_bytes);
         load.file = 0;
         load.file_bytes = 0;
     }
     if (load.pixels != 0) {
-        exec_->free(load.pixels, load.pixels_bytes);
+        exec_->free_mem(load.pixels, load.pixels_bytes);
         load.pixels = 0;
         load.pixels_bytes = 0;
     }
@@ -817,7 +817,7 @@ void ImageDataType::release_buffers(Load& load) {
 void ImageDataType::release(Load& load) {
     release_buffers(load);
     if (load.message != 0) {
-        exec_->free(load.message, kMessageBytes);
+        exec_->free_mem(load.message, kMessageBytes);
     }
     load = Load{};
 }

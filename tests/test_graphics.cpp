@@ -81,8 +81,8 @@ struct Surface {
 Surface make_sized_surface(GfxRig& r, u32 bitmap, u32 rp, u32 width, u32 height) {
     const u32 row_bytes = (width + 15) / 16 * 2;
     const u32 plane_bytes = row_bytes * height;
-    const u32 plane0 = r.exec.alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
-    const u32 plane1 = r.exec.alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
+    const u32 plane0 = r.exec.raw_alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
+    const u32 plane1 = r.exec.raw_alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
     CHECK(plane0 != 0);
     CHECK(plane1 != 0);
     r.cpu().a[0] = bitmap;
@@ -468,8 +468,8 @@ void add_font_and_rem_font_keep_the_fonts_in_memory() {
     constexpr u32 kFpfRemoved = FPF_REMOVED;
     constexpr u32 kFsfTagged = 0x40;
     GfxRig r;
-    const u32 small = r.exec.alloc(TextFont_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 large = r.exec.alloc(TextFont_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 small = r.exec.raw_alloc(TextFont_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 large = r.exec.raw_alloc(TextFont_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(small != 0 && large != 0);
     r.str(kStrings, "ruby.font");
     r.str(kStrings + 0x20, "Ruby.font");
@@ -524,7 +524,7 @@ void add_font_and_rem_font_keep_the_fonts_in_memory() {
     r.cpu().a[2] = 0;
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::WeighTAMatch), 32767u);
 
-    const u32 rp = r.exec.alloc(RastPort_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 rp = r.exec.raw_alloc(RastPort_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(rp != 0);
     r.graphics.set_font(rp, large);
     r.put32(kTextAttr + ta_Name, 0);
@@ -631,8 +631,8 @@ void set_rgb4_and_load_rgb4_write_the_colour_table() {
 // WeighTAMatch rates the target by height, style and flags, never by name.
 void weigh_ta_match_rates_by_size_style_and_flags() {
     GfxRig r;
-    const u32 want = r.exec.alloc(16, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 have = r.exec.alloc(16, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 want = r.exec.raw_alloc(16, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 have = r.exec.raw_alloc(16, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(want != 0 && have != 0);
     r.put16(want + ta_YSize, 8);
     r.put16(have + ta_YSize, 8);
@@ -661,8 +661,8 @@ void weigh_ta_match_rates_by_size_style_and_flags() {
 // font has of its own.
 void set_soft_style_keeps_the_drawn_styles() {
     GfxRig r;
-    const u32 rp = r.exec.alloc(RastPort_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 font = r.exec.alloc(64, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 rp = r.exec.raw_alloc(RastPort_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 font = r.exec.raw_alloc(64, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(rp != 0 && font != 0);
     r.put32(rp + rp_Font, font);
     r.put8(font + tf_Style, 0x02);  // a bold font
@@ -767,11 +767,11 @@ u32 tiny_width(const TinyGlyph& g) { return static_cast<u32>(std::strlen(g.rows[
 const TinyGlyph& tiny_glyph(u8 c) { return kTinyGlyphs[c >= 'A' && c <= 'C' ? c - 'A' : 3]; }
 
 u32 make_tiny_font(GfxRig& r) {
-    const u32 font = r.exec.alloc(TextFont_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 data = r.exec.alloc(kTinyModulo * kTinyRows, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 loc = r.exec.alloc(4 * 4, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 space = r.exec.alloc(4 * 2, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 kern = r.exec.alloc(4 * 2, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 font = r.exec.raw_alloc(TextFont_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 data = r.exec.raw_alloc(kTinyModulo * kTinyRows, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 loc = r.exec.raw_alloc(4 * 4, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 space = r.exec.raw_alloc(4 * 2, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 kern = r.exec.raw_alloc(4 * 2, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(font != 0 && data != 0 && loc != 0 && space != 0 && kern != 0);
     u32 offset = 0;
     for (u32 i = 0; i < 4; ++i) {
@@ -1212,8 +1212,8 @@ void plain_text_fits_and_holds_a_font() {
 // tags on tf_Extension and marks the font FSF_TAGGED; StripFont undoes it.
 void extend_font_and_strip_font() {
     GfxRig r;
-    const u32 font = r.exec.alloc(64, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 tags = r.exec.alloc(32, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 font = r.exec.raw_alloc(64, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 tags = r.exec.raw_alloc(32, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(font != 0 && tags != 0);
     r.put32(font + 14, 0x1234);  // mn_ReplyPort
     r.put8(font + tf_Style, 0x02);
@@ -1246,10 +1246,10 @@ void extend_font_and_strip_font() {
 
 void set_rgb32_get_rgb32_and_load_rgb32_v39_palette() {
     GfxRig r;
-    const u32 color_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 low_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 load_table = r.exec.alloc(512, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 out_table = r.exec.alloc(512, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 color_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 low_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 load_table = r.exec.raw_alloc(512, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 out_table = r.exec.raw_alloc(512, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(color_table != 0 && low_table != 0 && load_table != 0 && out_table != 0);
 
     const u32 vp = kScreen + sc_ViewPort;
@@ -1386,7 +1386,7 @@ void rect_fill_and_text_pen_200_on_8_planes() {
     const u32 plane_bytes = row_bytes * height;
     u32 planes[8]{};
     for (u32 plane = 0; plane < 8; ++plane) {
-        planes[plane] = r.exec.alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
+        planes[plane] = r.exec.raw_alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
         CHECK(planes[plane] != 0);
     }
     r.cpu().a[0] = kBitmap;
@@ -1859,8 +1859,8 @@ void superbitmap_bad_pointer_is_bus_error() {
 
 void palette_calls_defer_until_flush() {
     GfxRig r;
-    const u32 color_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 low_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 color_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 low_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
     CHECK(color_table != 0 && low_table != 0);
 
     const u32 vp = kScreen + sc_ViewPort;
@@ -1894,11 +1894,11 @@ void palette_calls_defer_until_flush() {
 
 void set_rgb32_cm_refreshes_front_map_only_at_flush() {
     GfxRig r;
-    const u32 front_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 front_low = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 other_map = r.exec.alloc(ColorMap_SIZEOF, MEMF_CHIP | MEMF_CLEAR);
-    const u32 other_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 other_low = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 front_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 front_low = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 other_map = r.exec.raw_alloc(ColorMap_SIZEOF, MEMF_CHIP | MEMF_CLEAR);
+    const u32 other_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 other_low = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
     CHECK(front_table != 0 && front_low != 0 && other_map != 0 && other_table != 0 &&
           other_low != 0);
 
@@ -1942,9 +1942,9 @@ void set_rgb32_cm_refreshes_front_map_only_at_flush() {
 void load_rgb32_caps_colormap_count_at_256() {
     GfxRig r;
     constexpr u32 kAllocEntries = 600;
-    const u32 color_table = r.exec.alloc(kAllocEntries * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 low_table = r.exec.alloc(kAllocEntries * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 load_table = r.exec.alloc(512, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 color_table = r.exec.raw_alloc(kAllocEntries * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 low_table = r.exec.raw_alloc(kAllocEntries * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 load_table = r.exec.raw_alloc(512, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(color_table != 0 && low_table != 0 && load_table != 0);
 
     for (u32 i = 0; i < kAllocEntries; ++i) {
@@ -2137,8 +2137,8 @@ void area_ellipses_fill_together_as_a_ring() {
 // colour; the system's pens are never free.
 void obtain_pen_shares_and_reserves_pens() {
     GfxRig r;
-    const u32 color_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 low_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 color_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 low_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
     r.put8(kColorMap + cm_Type, COLORMAP_TYPE_V39);
     r.put16(kColorMap + cm_Count, 256);
     r.put32(kColorMap + cm_ColorTable, color_table);
@@ -2175,8 +2175,8 @@ void obtain_pen_keeps_the_chrome_pens_of_shallow_screens() {
     for (const u32 depth : {4u, 5u, 6u, 7u}) {
         GfxRig r;
         const u32 pens = 1u << depth;
-        const u32 color_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-        const u32 low_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+        const u32 color_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+        const u32 low_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
         r.put8(kColorMap + cm_Type, COLORMAP_TYPE_V39);
         r.put16(kColorMap + cm_Count, pens);
         r.put32(kColorMap + cm_ColorTable, color_table);
@@ -3050,7 +3050,7 @@ void text_blends_on_an_eight_plane_palette() {
     const u32 plane_bytes = row_bytes * kHeight8;
     u32 planes[8]{};
     for (u32 plane = 0; plane < 8; ++plane) {
-        planes[plane] = r.exec.alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
+        planes[plane] = r.exec.raw_alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
         CHECK(planes[plane] != 0);
     }
     r.cpu().a[0] = kBitmap;
@@ -3065,8 +3065,8 @@ void text_blends_on_an_eight_plane_palette() {
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::InitRastPort), ExitReason::Halt);
     r.put32(kRastPort + rp_BitMap, kBitmap);
 
-    const u32 color_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-    const u32 low_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 color_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 low_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
     CHECK(color_table != 0 && low_table != 0);
     for (u32 pen = 0; pen < 256; ++pen) {
         r.put16(color_table + pen * 2,
@@ -3185,7 +3185,7 @@ void text_blends_on_a_five_to_seven_plane_palette() {
         r.cpu().d[2] = kHeightN;
         CHECK_EQ(r.call(Base::Graphics, graphics_lvo::InitBitMap), ExitReason::Halt);
         for (u32 plane = 0; plane < depth; ++plane) {
-            const u32 at = r.exec.alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
+            const u32 at = r.exec.raw_alloc(plane_bytes, MEMF_CHIP | MEMF_CLEAR);
             CHECK(at != 0);
             r.put32(kBitmap + bm_Planes + plane * 4, at);
         }
@@ -3195,8 +3195,8 @@ void text_blends_on_a_five_to_seven_plane_palette() {
 
         // The greys of the palette, from black to white over its pens.
         u8 palette[256][3]{};
-        const u32 color_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
-        const u32 low_table = r.exec.alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+        const u32 color_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+        const u32 low_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
         CHECK(color_table != 0 && low_table != 0);
         for (u32 pen = 0; pen < pens; ++pen) {
             const u32 grey = pen * 255 / (pens - 1);

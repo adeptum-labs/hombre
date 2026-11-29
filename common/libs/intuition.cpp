@@ -410,7 +410,7 @@ u32 copy_title(Bus& b, Exec& exec, u32 src, u32& bytes) {
             return 0;
         }
     }
-    const u32 at = exec.alloc(length + 1, ndk::MEMF_PUBLIC);
+    const u32 at = exec.alloc_mem(length + 1, ndk::MEMF_PUBLIC);
     if (at == 0) {
         return 0;
     }
@@ -418,7 +418,7 @@ u32 copy_title(Bus& b, Exec& exec, u32 src, u32& bytes) {
         b.w8(at + i, b.r8(src + i));
     }
     if (!b.ok()) {
-        exec.free(at, length + 1);
+        exec.free_mem(at, length + 1);
         return 0;
     }
     bytes = length + 1;
@@ -1265,7 +1265,7 @@ struct IntuitionNatives {
             return;
         }
         if (g.pub_screen_list_ == 0) {
-            const u32 list = g.exec_->alloc(kListBytes + kNodeBytes + sizeof kName,
+            const u32 list = g.exec_->alloc_mem(kListBytes + kNodeBytes + sizeof kName,
                                             ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
             if (list == 0) {
                 native::set_result(m, 0);
@@ -1480,14 +1480,14 @@ struct IntuitionNatives {
             native::set_result(m, 0);
             return;
         }
-        const u32 node = in.exec_->alloc(kRememberBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 node = in.exec_->alloc_mem(kRememberBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (node == 0) {
             native::set_result(m, 0);
             return;
         }
-        const u32 memory = in.exec_->alloc(size, m.cpu.d[1]);
+        const u32 memory = in.exec_->alloc_mem(size, m.cpu.d[1]);
         if (memory == 0) {
-            in.exec_->free(node, kRememberBytes);
+            in.exec_->free_mem(node, kRememberBytes);
             native::set_result(m, 0);
             return;
         }
@@ -1514,10 +1514,10 @@ struct IntuitionNatives {
             if (m.cpu.d[0] != 0) {
                 const u32 memory = b.r32(node + rm_Memory);
                 if (memory != 0) {
-                    in.exec_->free(memory, b.r32(node + rm_RememberSize));
+                    in.exec_->free_mem(memory, b.r32(node + rm_RememberSize));
                 }
             }
-            in.exec_->free(node, kRememberBytes);
+            in.exec_->free_mem(node, kRememberBytes);
             node = next;
         }
         b.w32(key, 0);
@@ -2709,9 +2709,16 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
             allocated = false;
             break;
         }
-        fit.planes = exec_->alloc(fit.plane_bytes,
-                                  (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) |
-                                      ndk::MEMF_CLEAR);
+    }
+    // Allocated once the windows are walked: a patch on AllocMem may open or
+    // close windows.
+    for (WindowFit& fit : fits) {
+        if (!allocated) {
+            break;
+        }
+        fit.planes = exec_->alloc_mem(fit.plane_bytes,
+                                      (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) |
+                                          ndk::MEMF_CLEAR);
         allocated = fit.planes != 0;
     }
     // A deep screen and its windows each take an entry in graphics' table
@@ -2723,7 +2730,9 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     if (!allocated) {
         fresh.release(*exec_);
         for (const WindowFit& fit : fits) {
-            exec_->free(fit.planes, fit.plane_bytes);
+            if (fit.planes != 0) {
+                exec_->free_mem(fit.planes, fit.plane_bytes);
+            }
         }
         LogLine().text("intuition: no memory for the Workbench screen mode").send();
         return;
@@ -2731,10 +2740,10 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
 
     Bus b(*machine_);
     const u32 screen = rec.addr;
-    exec_->free(rec.planes, rec.planes_bytes);
-    exec_->free(rec.backdrop_planes, rec.backdrop_planes_bytes);
-    exec_->free(rec.colors, rec.colors_bytes);
-    exec_->free(rec.low_colors, rec.low_colors_bytes);
+    exec_->free_mem(rec.planes, rec.planes_bytes);
+    exec_->free_mem(rec.backdrop_planes, rec.backdrop_planes_bytes);
+    exec_->free_mem(rec.colors, rec.colors_bytes);
+    exec_->free_mem(rec.low_colors, rec.low_colors_bytes);
     rec.take(fresh);
     rec.width = width;
     rec.height = height;
@@ -2776,11 +2785,11 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
         // A size hook of a window before this one may have closed it.
         WindowRecord* found = find_window_record(fit.window);
         if (found == nullptr) {
-            exec_->free(fit.planes, fit.plane_bytes);
+            exec_->free_mem(fit.planes, fit.plane_bytes);
             continue;
         }
         WindowRecord& wrec = *found;
-        exec_->free(wrec.planes, wrec.planes_bytes);
+        exec_->free_mem(wrec.planes, wrec.planes_bytes);
         wrec.planes = fit.planes;
         wrec.planes_bytes = fit.plane_bytes;
         wrec.left = fit.x.at;
@@ -3009,7 +3018,7 @@ void Intuition::store_font_prefs(u32 prefs, u32 size) {
     if (type > 1) {
         return;
     }
-    const u32 attr = exec_->alloc(kIFontAttrBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 attr = exec_->alloc_mem(kIFontAttrBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (attr == 0) {
         return;
     }
@@ -3023,17 +3032,17 @@ void Intuition::store_font_prefs(u32 prefs, u32 size) {
     b.w8(attr + ndk::ta_Flags, ifont[ndk::ta_Flags]);
     const u32 font = b.ok() ? graphics_->open_font(attr) : 0;
     if (font == 0) {
-        exec_->free(attr, kIFontAttrBytes);
+        exec_->free_mem(attr, kIFontAttrBytes);
         return;
     }
     if (type == 0) {
         graphics_->set_default_font(font);
         graphics_->close_font(font);
-        exec_->free(attr, kIFontAttrBytes);
+        exec_->free_mem(attr, kIFontAttrBytes);
         return;
     }
     graphics_->close_font(screen_font_);
-    exec_->free(screen_font_attr_, kIFontAttrBytes);
+    exec_->free_mem(screen_font_attr_, kIFontAttrBytes);
     screen_font_ = font;
     screen_font_attr_ = attr;
     apply_font_prefs(default_screen_);
@@ -3557,10 +3566,10 @@ bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface s
 bool Intuition::ScreenBuffers::allocate(Exec& exec) {
     constexpr u32 kType = ndk::MEMF_CHIP | ndk::MEMF_CLEAR;
     const u32 pixel_type = surface.deep ? ndk::MEMF_FAST | ndk::MEMF_CLEAR : kType;
-    planes = exec.alloc(plane_bytes, pixel_type);
-    backdrop_planes = planes != 0 ? exec.alloc(plane_bytes, pixel_type) : 0;
-    colors = exec.alloc(color_bytes, kType);
-    low_colors = exec.alloc(color_bytes, kType);
+    planes = exec.alloc_mem(plane_bytes, pixel_type);
+    backdrop_planes = planes != 0 ? exec.alloc_mem(plane_bytes, pixel_type) : 0;
+    colors = exec.alloc_mem(color_bytes, kType);
+    low_colors = exec.alloc_mem(color_bytes, kType);
     if (planes != 0 && backdrop_planes != 0 && colors != 0 && low_colors != 0) {
         return true;
     }
@@ -3569,10 +3578,10 @@ bool Intuition::ScreenBuffers::allocate(Exec& exec) {
 }
 
 void Intuition::ScreenBuffers::release(Exec& exec) {
-    exec.free(planes, plane_bytes);
-    exec.free(backdrop_planes, plane_bytes);
-    exec.free(colors, color_bytes);
-    exec.free(low_colors, color_bytes);
+    exec.free_mem(planes, plane_bytes);
+    exec.free_mem(backdrop_planes, plane_bytes);
+    exec.free_mem(colors, color_bytes);
+    exec.free_mem(low_colors, color_bytes);
     *this = ScreenBuffers{};
 }
 
@@ -3695,44 +3704,44 @@ u32 Intuition::open_screen(u32 new_screen, u32 tags) {
     u32 font_attr = 0;
     auto fail = [&]() -> u32 {
         if (font_attr != 0) {
-            exec_->free(font_attr, kScreenFontAttrBytes);
+            exec_->free_mem(font_attr, kScreenFontAttrBytes);
         }
         if (title != 0) {
-            exec_->free(title, title_bytes);
+            exec_->free_mem(title, title_bytes);
         }
         if (map != 0) {
-            exec_->free(map, ndk::ColorMap_SIZEOF);
+            exec_->free_mem(map, ndk::ColorMap_SIZEOF);
         }
         if (backdrop_rp != 0) {
-            exec_->free(backdrop_rp, ndk::RastPort_SIZEOF);
+            exec_->free_mem(backdrop_rp, ndk::RastPort_SIZEOF);
         }
         if (backdrop_bitmap != 0) {
-            exec_->free(backdrop_bitmap, ndk::BitMap_SIZEOF);
+            exec_->free_mem(backdrop_bitmap, ndk::BitMap_SIZEOF);
         }
         buffers.release(*exec_);
         if (screen != 0) {
-            exec_->free(screen, ndk::Screen_SIZEOF);
+            exec_->free_mem(screen, ndk::Screen_SIZEOF);
         }
         LogLine().text("intuition: no memory for a screen").send();
         return 0;
     };
 
-    screen = exec_->alloc(ndk::Screen_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    screen = exec_->alloc_mem(ndk::Screen_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
     if (screen == 0) {
         return fail();
     }
     if (!buffers.allocate(*exec_)) {
         return fail();
     }
-    backdrop_bitmap = exec_->alloc(ndk::BitMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    backdrop_bitmap = exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
     if (backdrop_bitmap == 0) {
         return fail();
     }
-    backdrop_rp = exec_->alloc(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    backdrop_rp = exec_->alloc_mem(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (backdrop_rp == 0) {
         return fail();
     }
-    map = exec_->alloc(ndk::ColorMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    map = exec_->alloc_mem(ndk::ColorMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
     if (map == 0) {
         return fail();
     }
@@ -3742,7 +3751,7 @@ u32 Intuition::open_screen(u32 new_screen, u32 tags) {
             return fail();
         }
     }
-    font_attr = exec_->alloc(kScreenFontAttrBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    font_attr = exec_->alloc_mem(kScreenFontAttrBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (font_attr == 0) {
         return fail();
     }
@@ -3874,38 +3883,38 @@ bool Intuition::close_screen(u32 screen) {
     graphics_->detach_deep(rec->backdrop_bitmap);
     graphics_->release_palette(rec->colormap);
     if (rec->backdrop_rp != 0) {
-        exec_->free(rec->backdrop_rp, rec->backdrop_rp_bytes);
+        exec_->free_mem(rec->backdrop_rp, rec->backdrop_rp_bytes);
     }
     if (rec->backdrop_planes != 0) {
-        exec_->free(rec->backdrop_planes, rec->backdrop_planes_bytes);
+        exec_->free_mem(rec->backdrop_planes, rec->backdrop_planes_bytes);
     }
     if (rec->backdrop_bitmap != 0) {
-        exec_->free(rec->backdrop_bitmap, rec->backdrop_bitmap_bytes);
+        exec_->free_mem(rec->backdrop_bitmap, rec->backdrop_bitmap_bytes);
     }
     if (rec->planes != 0) {
-        exec_->free(rec->planes, rec->planes_bytes);
+        exec_->free_mem(rec->planes, rec->planes_bytes);
     }
     if (rec->low_colors != 0) {
-        exec_->free(rec->low_colors, rec->low_colors_bytes);
+        exec_->free_mem(rec->low_colors, rec->low_colors_bytes);
     }
     if (rec->colors != 0) {
-        exec_->free(rec->colors, rec->colors_bytes);
+        exec_->free_mem(rec->colors, rec->colors_bytes);
     }
     if (rec->colormap != 0) {
-        exec_->free(rec->colormap, rec->colormap_bytes);
+        exec_->free_mem(rec->colormap, rec->colormap_bytes);
     }
     if (rec->title_bytes != 0) {
-        exec_->free(rec->title, rec->title_bytes);
+        exec_->free_mem(rec->title, rec->title_bytes);
     }
     graphics_->close_font(rec->font);
     if (rec->font_attr != 0) {
-        exec_->free(rec->font_attr, kScreenFontAttrBytes);
+        exec_->free_mem(rec->font_attr, kScreenFontAttrBytes);
     }
     if (rec->draw_info != 0) {
-        exec_->free(rec->draw_info, kDrawInfoBytes);
+        exec_->free_mem(rec->draw_info, kDrawInfoBytes);
     }
     graphics_->clear_vp_mode_id(screen + ndk::sc_ViewPort);
-    exec_->free(screen, rec->screen_bytes);
+    exec_->free_mem(screen, rec->screen_bytes);
     screen_records_.remove(rec);
     if (default_screen_ == screen) {
         default_screen_ = 0;
@@ -4007,12 +4016,12 @@ void Intuition::free_tracked_message(u32 message) {
             }
         }
     }
-    exec_->free(addr, ndk::IntuiMessage_SIZEOF);
+    exec_->free_mem(addr, ndk::IntuiMessage_SIZEOF);
 }
 
 void Intuition::free_message_update(const TrackedMessage& tracked) {
     if (tracked.update != 0) {
-        exec_->free(tracked.update, tracked.update_bytes);
+        exec_->free_mem(tracked.update, tracked.update_bytes);
     }
 }
 
@@ -4031,7 +4040,7 @@ void Intuition::post_idcmp_update(u32 window, const u32* tags, u32 count, u16 co
         return;
     }
     const u32 bytes = (count + 1) * ndk::ti_SIZEOF;
-    const u32 list = exec_->alloc(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 list = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (list == 0) {
         return;
     }
@@ -4042,7 +4051,7 @@ void Intuition::post_idcmp_update(u32 window, const u32* tags, u32 count, u16 co
     }
     b.w32(list + count * ndk::ti_SIZEOF, ndk::TAG_DONE);
     if (!b.ok() || !post_intuimessage(window, ndk::IDCMP_IDCMPUPDATE, code, list, bytes)) {
-        exec_->free(list, bytes);
+        exec_->free_mem(list, bytes);
     }
 }
 
@@ -4105,7 +4114,7 @@ bool Intuition::post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iad
         ++dropped_messages_;
         return false;
     }
-    const u32 msg = exec_->alloc(ndk::IntuiMessage_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 msg = exec_->alloc_mem(ndk::IntuiMessage_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (msg == 0) {
         return false;
     }
@@ -4127,7 +4136,7 @@ bool Intuition::post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iad
     b.w32(msg + ndk::im_IDCMPWindow, window);
     b.w32(msg + ndk::im_SpecialLink, 0);
     if (!b.ok() || !exec_->post_message(rec->user_port, msg)) {
-        exec_->free(msg, ndk::IntuiMessage_SIZEOF);
+        exec_->free_mem(msg, ndk::IntuiMessage_SIZEOF);
         return false;
     }
     messages_.push_back(
@@ -4630,63 +4639,63 @@ u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
             exec_->delete_port(user_port);
         }
         if (title_bytes != 0) {
-            exec_->free(title, title_bytes);
+            exec_->free_mem(title, title_bytes);
         }
         if (planes != 0) {
-            exec_->free(planes, planes_bytes);
+            exec_->free_mem(planes, planes_bytes);
         }
         if (bitmap != 0) {
             graphics_->detach_deep(bitmap);
-            exec_->free(bitmap, ndk::BitMap_SIZEOF);
+            exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
         }
         if (inner_layer != 0) {
-            exec_->free(inner_layer, ndk::Layer_SIZEOF);
+            exec_->free_mem(inner_layer, ndk::Layer_SIZEOF);
         }
         if (inner_rp != 0) {
-            exec_->free(inner_rp, ndk::RastPort_SIZEOF);
+            exec_->free_mem(inner_rp, ndk::RastPort_SIZEOF);
         }
         if (layer != 0) {
-            exec_->free(layer, ndk::Layer_SIZEOF);
+            exec_->free_mem(layer, ndk::Layer_SIZEOF);
         }
         if (rp != 0) {
-            exec_->free(rp, ndk::RastPort_SIZEOF);
+            exec_->free_mem(rp, ndk::RastPort_SIZEOF);
         }
         if (window != 0) {
-            exec_->free(window, ndk::Window_SIZEOF);
+            exec_->free_mem(window, ndk::Window_SIZEOF);
         }
         LogLine().text(problem).send();
         return 0;
     };
 
-    window = exec_->alloc(ndk::Window_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    window = exec_->alloc_mem(ndk::Window_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (window == 0) {
         return fail();
     }
-    rp = exec_->alloc(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    rp = exec_->alloc_mem(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (rp == 0) {
         return fail();
     }
-    layer = exec_->alloc(ndk::Layer_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    layer = exec_->alloc_mem(ndk::Layer_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (layer == 0) {
         return fail();
     }
     // A GimmeZeroZero window draws through a layer of its own inside the
     // borders, which keep the outer one.
     if (gzz) {
-        inner_rp = exec_->alloc(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        inner_rp = exec_->alloc_mem(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (inner_rp == 0) {
             return fail();
         }
-        inner_layer = exec_->alloc(ndk::Layer_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        inner_layer = exec_->alloc_mem(ndk::Layer_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (inner_layer == 0) {
             return fail();
         }
     }
-    bitmap = exec_->alloc(ndk::BitMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    bitmap = exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
     if (bitmap == 0) {
         return fail();
     }
-    planes = exec_->alloc(planes_bytes, (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) |
+    planes = exec_->alloc_mem(planes_bytes, (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) |
                                             ndk::MEMF_CLEAR);
     if (planes == 0) {
         return fail();
@@ -4965,29 +4974,29 @@ void Intuition::close_window(u32 window) {
         }
     }
     if (rec->title_bytes != 0) {
-        exec_->free(rec->title, rec->title_bytes);
+        exec_->free_mem(rec->title, rec->title_bytes);
     }
     graphics_->close_font(rec->metrics.font);
     if (rec->planes != 0) {
-        exec_->free(rec->planes, rec->planes_bytes);
+        exec_->free_mem(rec->planes, rec->planes_bytes);
     }
     if (rec->bitmap != 0) {
         graphics_->detach_deep(rec->bitmap);
-        exec_->free(rec->bitmap, rec->bitmap_bytes);
+        exec_->free_mem(rec->bitmap, rec->bitmap_bytes);
     }
     if (rec->inner_layer != 0) {
-        exec_->free(rec->inner_layer, ndk::Layer_SIZEOF);
+        exec_->free_mem(rec->inner_layer, ndk::Layer_SIZEOF);
     }
     if (rec->inner_rp != 0) {
-        exec_->free(rec->inner_rp, ndk::RastPort_SIZEOF);
+        exec_->free_mem(rec->inner_rp, ndk::RastPort_SIZEOF);
     }
     if (rec->layer != 0) {
-        exec_->free(rec->layer, rec->layer_bytes);
+        exec_->free_mem(rec->layer, rec->layer_bytes);
     }
     if (rec->rp != 0) {
-        exec_->free(rec->rp, rec->rp_bytes);
+        exec_->free_mem(rec->rp, rec->rp_bytes);
     }
-    exec_->free(window, rec->window_bytes);
+    exec_->free_mem(window, rec->window_bytes);
     window_records_.remove(rec);
 
     if (srec != nullptr) {
@@ -5109,7 +5118,7 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
     const bool literal_title = requester_title == 0;
     const u32 title_bytes = literal_title ? sizeof kSystemRequestTitle : 0;
     const u32 new_window_bytes = ndk::NewWindow_SIZEOF + title_bytes;
-    const u32 new_window = exec_->alloc(new_window_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 new_window = exec_->alloc_mem(new_window_bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (new_window == 0) {
         LogLine().text("intuition: no memory for a requester").send();
         return 0;
@@ -5133,7 +5142,7 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
     b.w32(new_window + ndk::nw_Screen, screen);
     b.w16(new_window + ndk::nw_Type, ndk::CUSTOMSCREEN);
     const u32 requester = b.ok() ? open_window(new_window, 0) : 0;
-    exec_->free(new_window, new_window_bytes);
+    exec_->free_mem(new_window, new_window_bytes);
     if (!b.ok()) {
         return 0;
     }
@@ -5482,7 +5491,7 @@ bool Intuition::auto_request(u32 window, u32 body, u32 pos_text, u32 neg_text, u
     const u32 mask = pos_flags | neg_flags;
     u32 mask_at = 0;
     if (mask != 0) {
-        mask_at = exec_->alloc(4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        mask_at = exec_->alloc_mem(4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (mask_at != 0) {
             Bus out(*machine_);
             out.w32(mask_at, mask);
@@ -5500,7 +5509,7 @@ bool Intuition::auto_request(u32 window, u32 body, u32 pos_text, u32 neg_text, u
     }
     free_sys_request(requester);
     if (mask_at != 0) {
-        exec_->free(mask_at, 4);
+        exec_->free_mem(mask_at, 4);
     }
     return result;
 }
@@ -5603,7 +5612,7 @@ void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool 
             }
         }
         if (rec->title_bytes != 0) {
-            exec_->free(rec->title, rec->title_bytes);
+            exec_->free_mem(rec->title, rec->title_bytes);
         }
         rec->title = copy;
         rec->title_bytes = bytes;
@@ -5622,7 +5631,7 @@ void Intuition::set_window_titles(u32 window, u32 title, u32 screen_title, bool 
                 }
             }
             if (srec->title_bytes != 0) {
-                exec_->free(srec->title, srec->title_bytes);
+                exec_->free_mem(srec->title, srec->title_bytes);
             }
             srec->title = copy;
             srec->title_bytes = bytes;
@@ -6266,8 +6275,8 @@ bool Intuition::start_input_task() {
     }
     static constexpr char kName[] = "Intuition";
     const u32 block = ndk::TC_SIZE + sizeof kName;
-    const u32 task = exec_->alloc(block, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    const u32 stack = exec_->alloc(kInputStackBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 task = exec_->alloc_mem(block, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 stack = exec_->alloc_mem(kInputStackBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     Bus b(*machine_);
     bool ok = task != 0 && stack != 0;
     for (u32 i = 0; ok && i < sizeof kName; ++i) {
@@ -6290,10 +6299,10 @@ bool Intuition::start_input_task() {
     }
     LogLine().text("intuition: cannot start the input task").send();
     if (task != 0) {
-        exec_->free(task, block);
+        exec_->free_mem(task, block);
     }
     if (stack != 0) {
-        exec_->free(stack, kInputStackBytes);
+        exec_->free_mem(stack, kInputStackBytes);
     }
     return false;
 }
@@ -6909,15 +6918,21 @@ void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
             }
         }
     }
-    if (exec_ != nullptr) {
-        for (const TrackedMessage& tracked : messages_) {
-            if (tracked.owner == task) {
-                free_message_update(tracked);
-                exec_->free(tracked.message, ndk::IntuiMessage_SIZEOF);
-            }
+    // The messages leave the list before they are freed: a patch on FreeMem
+    // may send more.
+    std::vector<TrackedMessage> owned;
+    for (const TrackedMessage& tracked : messages_) {
+        if (tracked.owner == task) {
+            owned.push_back(tracked);
         }
     }
     std::erase_if(messages_, [&](const TrackedMessage& tracked) { return tracked.owner == task; });
+    if (exec_ != nullptr) {
+        for (const TrackedMessage& tracked : owned) {
+            free_message_update(tracked);
+            exec_->free_mem(tracked.message, ndk::IntuiMessage_SIZEOF);
+        }
+    }
 
     if (!window_open(active_window_)) {
         active_window_ = 0;
@@ -7063,7 +7078,7 @@ u32 Intuition::screen_draw_info(u32 screen) {
     }
     ScreenRecord& rec = *found;
     if (rec.draw_info == 0) {
-        const u32 di = exec_->alloc(kDrawInfoBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 di = exec_->alloc_mem(kDrawInfoBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (di == 0) {
             return 0;
         }
@@ -7089,7 +7104,7 @@ u32 Intuition::screen_draw_info(u32 screen) {
         b.w16(di + kDriResolutionY, 44);
         b.w32(di + kDriFlags, kDriNewLook);
         if (!b.ok()) {
-            exec_->free(di, kDrawInfoBytes);
+            exec_->free_mem(di, kDrawInfoBytes);
             return 0;
         }
         rec.draw_info = di;
@@ -7102,7 +7117,7 @@ u32 Intuition::make_gadget_info(u32 window) {
     if (rec == nullptr || exec_ == nullptr) {
         return 0;
     }
-    const u32 info = exec_->alloc(ndk::GadgetInfo_SIZEOF + 2, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 info = exec_->alloc_mem(ndk::GadgetInfo_SIZEOF + 2, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (info == 0) {
         return 0;
     }
@@ -7120,7 +7135,7 @@ u32 Intuition::make_gadget_info(u32 window) {
     b.w8(info + ndk::gi_Pens + 1, b.r8(window + ndk::wd_BlockPen));
     b.w32(info + ndk::gi_DrInfo, screen_draw_info(screen));
     if (!b.ok()) {
-        exec_->free(info, ndk::GadgetInfo_SIZEOF + 2);
+        exec_->free_mem(info, ndk::GadgetInfo_SIZEOF + 2);
         return 0;
     }
     return info;
@@ -7128,7 +7143,7 @@ u32 Intuition::make_gadget_info(u32 window) {
 
 void Intuition::free_gadget_info(u32 info) {
     if (info != 0 && exec_ != nullptr) {
-        exec_->free(info, ndk::GadgetInfo_SIZEOF + 2);
+        exec_->free_mem(info, ndk::GadgetInfo_SIZEOF + 2);
     }
 }
 
@@ -7626,7 +7641,7 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
             gadget = next;
             continue;
         }
-        const u32 event = exec_->alloc(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 event = exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (event == 0) {
             free_gadget_info(info);
             return false;
@@ -8703,7 +8718,7 @@ bool Intuition::begin_request(u32 requester, u32 window) {
                                   box_w, box_h, 0xC0, 0xFF);
         }
     } else if (shown && depth != 0 && depth <= 8) {
-        block.saved = exec_->alloc(bytes, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+        block.saved = exec_->alloc_mem(bytes, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
     }
     if (block.saved != 0 && graphics_->deep(block.saved) == nullptr) {
         block.saved_bytes = bytes;
@@ -8960,7 +8975,7 @@ void Intuition::free_saved(const Block& block) {
     if (block.saved_bytes == 0) {
         graphics_->free_deep_bitmap(block.saved);
     } else {
-        exec_->free(block.saved, block.saved_bytes);
+        exec_->free_mem(block.saved, block.saved_bytes);
     }
 }
 
@@ -8993,7 +9008,7 @@ void Intuition::drop_custom_gadget() {
         free_gadget_info(custom_.info);
     }
     if (custom_.event != 0 && exec_ != nullptr) {
-        exec_->free(custom_.event, kEventBytes + 4);
+        exec_->free_mem(custom_.event, kEventBytes + 4);
     }
     custom_ = ActiveCustom{};
 }
@@ -9003,13 +9018,14 @@ u32 Intuition::send_custom(const ActiveCustom& c, const u32* msg, u32 count) {
     const u32 result = boopsi_.send(boopsi_.custom_dispatcher(c.gadget), c.gadget, msg, count);
     --custom_calls_;
     if (custom_calls_ == 0 && !custom_stale_.empty()) {
-        for (const ActiveCustom& stale : custom_stale_) {
+        std::vector<ActiveCustom> done;
+        done.swap(custom_stale_);
+        for (const ActiveCustom& stale : done) {
             free_gadget_info(stale.info);
             if (stale.event != 0 && exec_ != nullptr) {
-                exec_->free(stale.event, kEventBytes + 4);
+                exec_->free_mem(stale.event, kEventBytes + 4);
             }
         }
-        custom_stale_.clear();
     }
     return result;
 }

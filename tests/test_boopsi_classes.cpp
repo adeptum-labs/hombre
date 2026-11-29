@@ -1213,9 +1213,9 @@ u32 reenter_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
                 s.rig->cpu().d[0] = 1;
                 s.rig->call(Base::Intuition, intuition_lvo::RemoveGList);
             }
-            const u32 again = s.rig->exec.alloc(GadgetInfo_SIZEOF + 2, MEMF_PUBLIC);
+            const u32 again = s.rig->exec.raw_alloc(GadgetInfo_SIZEOF + 2, MEMF_PUBLIC);
             s.info_freed = again == s.outer_info;
-            s.rig->exec.free(again, GadgetInfo_SIZEOF + 2);
+            s.rig->exec.raw_free(again, GadgetInfo_SIZEOF + 2);
         }
         --s.depth;
         return GMR_MEACTIVE;

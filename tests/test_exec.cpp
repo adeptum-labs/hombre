@@ -323,8 +323,8 @@ void init_rejects_bad_ranges() {
 
 void alloc_is_aligned_and_disjoint() {
     Rig r;
-    const u32 a = g_exec.alloc(100, MEMF_ANY);
-    const u32 b = g_exec.alloc(100, MEMF_PUBLIC);
+    const u32 a = g_exec.raw_alloc(100, MEMF_ANY);
+    const u32 b = g_exec.raw_alloc(100, MEMF_PUBLIC);
     CHECK(a != 0);
     CHECK(b != 0);
     CHECK_EQ(a & 7, 0u);
@@ -332,12 +332,12 @@ void alloc_is_aligned_and_disjoint() {
     CHECK(a + 100 <= b || b + 100 <= a);
     CHECK(a >= kTestChipEnd && a + 100 <= kTestGuestBytes);
     // No region is both chip and fast memory, as on an Amiga.
-    CHECK_EQ(g_exec.alloc(100, MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST), 0u);
-    CHECK_EQ(g_exec.alloc(100, MEMF_CHIP | MEMF_FAST), 0u);
-    CHECK_EQ(g_exec.alloc(0, MEMF_ANY), 0u);
-    CHECK_EQ(g_exec.alloc(0xFFFFFFFF, MEMF_ANY), 0u);
-    CHECK_EQ(g_exec.alloc(0xFFFFFFF9, MEMF_ANY), 0u);
-    CHECK_EQ(g_exec.alloc(kTestGuestBytes, MEMF_ANY), 0u);  // more than any region holds
+    CHECK_EQ(g_exec.raw_alloc(100, MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST), 0u);
+    CHECK_EQ(g_exec.raw_alloc(100, MEMF_CHIP | MEMF_FAST), 0u);
+    CHECK_EQ(g_exec.raw_alloc(0, MEMF_ANY), 0u);
+    CHECK_EQ(g_exec.raw_alloc(0xFFFFFFFF, MEMF_ANY), 0u);
+    CHECK_EQ(g_exec.raw_alloc(0xFFFFFFF9, MEMF_ANY), 0u);
+    CHECK_EQ(g_exec.raw_alloc(kTestGuestBytes, MEMF_ANY), 0u);  // more than any region holds
     const u32 header = r.get32(r.base() + MemList);
     u32 total = 0;
     for (auto [at, bytes] : r.chunks()) {
@@ -348,12 +348,12 @@ void alloc_is_aligned_and_disjoint() {
 
 void clear_zeroes_a_dirty_block() {
     Rig r;
-    const u32 a = g_exec.alloc(64, MEMF_ANY);
+    const u32 a = g_exec.raw_alloc(64, MEMF_ANY);
     for (u32 i = 0; i < 64; ++i) {
         r.put8(a + i, 0xEE);
     }
-    g_exec.free(a, 64);
-    const u32 b = g_exec.alloc(64, MEMF_CLEAR);
+    g_exec.raw_free(a, 64);
+    const u32 b = g_exec.raw_alloc(64, MEMF_CLEAR);
     CHECK_EQ(b, a);  // first fit gives the same block back
     for (u32 i = 0; i < 64; ++i) {
         CHECK_EQ(r.get8(b + i), 0u);
@@ -364,57 +364,57 @@ void free_coalesces_and_survives_double_free() {
     Rig r;
     const auto before = r.chunks();
     CHECK_EQ(before.size(), 1u);
-    const u32 a = g_exec.alloc(40, MEMF_ANY);
-    const u32 b = g_exec.alloc(24, MEMF_ANY);
-    const u32 c = g_exec.alloc(1000, MEMF_ANY);
-    g_exec.free(b, 24);
+    const u32 a = g_exec.raw_alloc(40, MEMF_ANY);
+    const u32 b = g_exec.raw_alloc(24, MEMF_ANY);
+    const u32 c = g_exec.raw_alloc(1000, MEMF_ANY);
+    g_exec.raw_free(b, 24);
     CHECK_EQ(r.chunks().size(), 2u);
-    g_exec.free(a, 40);  // merges with b
+    g_exec.raw_free(a, 40);  // merges with b
     CHECK_EQ(r.chunks().size(), 2u);
     CHECK(r.chunks()[0] == std::make_pair(a, 64u));
     CHECK(g_lines.empty());
-    g_exec.free(a, 40);  // already free
+    g_exec.raw_free(a, 40);  // already free
     CHECK(logged_containing("exec: FreeMem"));
     CHECK_EQ(r.chunks().size(), 2u);
-    g_exec.free(b + 8, 8);  // inside a free chunk
+    g_exec.raw_free(b + 8, 8);  // inside a free chunk
     CHECK_EQ(r.chunks().size(), 2u);
-    g_exec.free(c, 1000);  // merges both sides
+    g_exec.raw_free(c, 1000);  // merges both sides
     CHECK(r.chunks() == before);
-    g_exec.free(c, 1000);  // a double free once merged
+    g_exec.raw_free(c, 1000);  // a double free once merged
     CHECK(r.chunks() == before);
 
     // Addresses and sizes exec never handed out.
     g_lines.clear();
-    g_exec.free(c + 3, 8);
-    g_exec.free(0x100, 8);
-    g_exec.free(kTestGuestBytes - 8, 16);
-    g_exec.free(kTestGuestBytes + 0x1000, 8);
-    g_exec.free(c, 0xFFFFFFFF);
+    g_exec.raw_free(c + 3, 8);
+    g_exec.raw_free(0x100, 8);
+    g_exec.raw_free(kTestGuestBytes - 8, 16);
+    g_exec.raw_free(kTestGuestBytes + 0x1000, 8);
+    g_exec.raw_free(c, 0xFFFFFFFF);
     CHECK_EQ(g_lines.size(), 5u);
     CHECK(r.chunks() == before);
-    g_exec.free(0, 100);  // null is ignored quietly
-    g_exec.free(c, 0);
+    g_exec.raw_free(0, 100);  // null is ignored quietly
+    g_exec.raw_free(c, 0);
     CHECK_EQ(g_lines.size(), 5u);
 }
 
 void corrupt_free_list_fails_safely() {
     Rig r;
-    const u32 a = g_exec.alloc(64, MEMF_ANY);
-    g_exec.alloc(64, MEMF_ANY);
-    g_exec.free(a, 64);
+    const u32 a = g_exec.raw_alloc(64, MEMF_ANY);
+    g_exec.raw_alloc(64, MEMF_ANY);
+    g_exec.raw_free(a, 64);
     // The guest points the first chunk of the fast list at itself.
     r.put32(a + MC_NEXT, a);
-    CHECK_EQ(g_exec.alloc(4096, MEMF_FAST), 0u);
+    CHECK_EQ(g_exec.raw_alloc(4096, MEMF_FAST), 0u);
     CHECK(logged_containing("exec: memory list"));
-    g_exec.free(a + 128, 8);  // walks the same list
+    g_exec.raw_free(a + 128, 8);  // walks the same list
     // Odd and out of range links.
     r.put32(a + MC_NEXT, 0x00FFFFF1);
-    CHECK_EQ(g_exec.alloc(4096, MEMF_FAST), 0u);
+    CHECK_EQ(g_exec.raw_alloc(4096, MEMF_FAST), 0u);
     r.put32(a + MC_NEXT, 0);
     r.put32(a + MC_BYTES, 0xFFFFFFF8);  // runs past the region
-    CHECK_EQ(g_exec.alloc(128, MEMF_FAST), 0u);
+    CHECK_EQ(g_exec.raw_alloc(128, MEMF_FAST), 0u);
     r.put32(a + MC_BYTES, 64);
-    CHECK_EQ(g_exec.alloc(64, MEMF_ANY), a);  // repaired
+    CHECK_EQ(g_exec.raw_alloc(64, MEMF_ANY), a);  // repaired
 }
 
 void memory_functions_through_vectors() {
@@ -563,39 +563,39 @@ u32 type_through_vector(Rig& r, u32 address) {
 
 void requirements_choose_the_region() {
     Rig r;
-    const u32 chip = g_exec.alloc(100, MEMF_CHIP);
-    const u32 fast = g_exec.alloc(100, MEMF_FAST);
-    const u32 any = g_exec.alloc(100, MEMF_ANY);
-    const u32 pub = g_exec.alloc(100, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 chip_pub = g_exec.alloc(100, MEMF_PUBLIC | MEMF_CHIP);
+    const u32 chip = g_exec.raw_alloc(100, MEMF_CHIP);
+    const u32 fast = g_exec.raw_alloc(100, MEMF_FAST);
+    const u32 any = g_exec.raw_alloc(100, MEMF_ANY);
+    const u32 pub = g_exec.raw_alloc(100, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 chip_pub = g_exec.raw_alloc(100, MEMF_PUBLIC | MEMF_CHIP);
     CHECK(in_chip(chip, 100));
     CHECK(in_fast(fast, 100));
     CHECK(in_fast(any, 100));  // fast memory has the higher priority
     CHECK(in_fast(pub, 100));
     CHECK(in_chip(chip_pub, 100));
-    CHECK_EQ(g_exec.alloc(100, MEMF_CHIP | MEMF_FAST), 0u);
-    CHECK_EQ(g_exec.alloc(100, MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST), 0u);
+    CHECK_EQ(g_exec.raw_alloc(100, MEMF_CHIP | MEMF_FAST), 0u);
+    CHECK_EQ(g_exec.raw_alloc(100, MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST), 0u);
 }
 
 void full_fast_memory_falls_back_to_chip() {
     Rig r;
     const u32 fast_bytes = g_exec.free_bytes(MEMF_FAST);
     const u32 chip_bytes = g_exec.free_bytes(MEMF_CHIP);
-    const u32 all_fast = g_exec.alloc(fast_bytes, MEMF_FAST);
+    const u32 all_fast = g_exec.raw_alloc(fast_bytes, MEMF_FAST);
     CHECK(in_fast(all_fast, fast_bytes));
     CHECK_EQ(g_exec.free_bytes(MEMF_FAST), 0u);
-    CHECK_EQ(g_exec.alloc(100, MEMF_FAST), 0u);
-    const u32 any = g_exec.alloc(100, MEMF_ANY);
-    const u32 pub = g_exec.alloc(100, MEMF_PUBLIC);
+    CHECK_EQ(g_exec.raw_alloc(100, MEMF_FAST), 0u);
+    const u32 any = g_exec.raw_alloc(100, MEMF_ANY);
+    const u32 pub = g_exec.raw_alloc(100, MEMF_PUBLIC);
     CHECK(in_chip(any, 100));
     CHECK(in_chip(pub, 100));
-    CHECK(in_chip(g_exec.alloc(100, MEMF_CHIP), 100));
+    CHECK(in_chip(g_exec.raw_alloc(100, MEMF_CHIP), 100));
     CHECK_EQ(g_exec.free_bytes(MEMF_CHIP), chip_bytes - 3 * 104);
 
     // Freed fast memory is preferred again.
-    g_exec.free(all_fast, fast_bytes);
+    g_exec.raw_free(all_fast, fast_bytes);
     CHECK_EQ(g_exec.free_bytes(MEMF_FAST), fast_bytes);
-    CHECK(in_fast(g_exec.alloc(100, MEMF_ANY), 100));
+    CHECK(in_fast(g_exec.raw_alloc(100, MEMF_ANY), 100));
 }
 
 void avail_mem_counts_the_matching_regions() {
@@ -620,14 +620,14 @@ void avail_mem_counts_the_matching_regions() {
     CHECK_EQ(avail_through_vector(r, MEMF_LARGEST), largest);
 
     // The largest block shrinks when a block splits the free list in two.
-    const u32 first = g_exec.alloc(64, MEMF_CHIP);
-    const u32 second = g_exec.alloc(64, MEMF_CHIP);
-    CHECK(g_exec.alloc(64, MEMF_CHIP) != 0);
-    g_exec.free(first, 64);
+    const u32 first = g_exec.raw_alloc(64, MEMF_CHIP);
+    const u32 second = g_exec.raw_alloc(64, MEMF_CHIP);
+    CHECK(g_exec.raw_alloc(64, MEMF_CHIP) != 0);
+    g_exec.raw_free(first, 64);
     CHECK_EQ(avail_through_vector(r, MEMF_CHIP), chip_free - 128);
     CHECK_EQ(avail_through_vector(r, MEMF_CHIP | MEMF_LARGEST), chip_free - 192);
     CHECK_EQ(avail_through_vector(r, MEMF_FAST), fast_free);
-    g_exec.free(second, 64);
+    g_exec.raw_free(second, 64);
     CHECK_EQ(avail_through_vector(r, MEMF_CHIP), chip_free - 64);
 }
 
@@ -641,14 +641,14 @@ void total_bytes_counts_the_region_sizes() {
 
     // Allocating does not change a region's size.
     const u32 chip_total = g_exec.total_bytes(MEMF_CHIP);
-    CHECK(g_exec.alloc(64, MEMF_CHIP) != 0);
+    CHECK(g_exec.raw_alloc(64, MEMF_CHIP) != 0);
     CHECK_EQ(g_exec.total_bytes(MEMF_CHIP), chip_total);
 }
 
 void type_of_mem_names_the_region() {
     Rig r;
-    const u32 chip = g_exec.alloc(64, MEMF_CHIP);
-    const u32 fast = g_exec.alloc(64, MEMF_FAST);
+    const u32 chip = g_exec.raw_alloc(64, MEMF_CHIP);
+    const u32 fast = g_exec.raw_alloc(64, MEMF_FAST);
     const u32 chip_type = MEMF_CHIP | MEMF_PUBLIC;
     const u32 fast_type = MEMF_FAST | MEMF_PUBLIC;
     CHECK_EQ(type_through_vector(r, chip), chip_type);
@@ -674,8 +674,8 @@ void free_mem_returns_blocks_to_their_region() {
     const std::vector<u32> headers = r.walk(r.base() + MemList);
     const u32 chip_free = g_exec.free_bytes(MEMF_CHIP);
     const u32 fast_free = g_exec.free_bytes(MEMF_FAST);
-    const u32 chip = g_exec.alloc(100, MEMF_CHIP);
-    const u32 fast = g_exec.alloc(100, MEMF_FAST);
+    const u32 chip = g_exec.raw_alloc(100, MEMF_CHIP);
+    const u32 fast = g_exec.raw_alloc(100, MEMF_FAST);
     CHECK_EQ(g_exec.free_bytes(MEMF_CHIP), chip_free - 104);
     CHECK_EQ(g_exec.free_bytes(MEMF_FAST), fast_free - 104);
     CHECK_EQ(r.get32(headers[0] + MH_FREE), fast_free - 104);
@@ -696,8 +696,8 @@ void free_mem_returns_blocks_to_their_region() {
     CHECK(g_lines.empty());
 
     // A block that spans two regions, or lies between them, is refused.
-    g_exec.free(kTestChipEnd - 8, 16);
-    g_exec.free(kTestChipEnd + 8, 8);
+    g_exec.raw_free(kTestChipEnd - 8, 16);
+    g_exec.raw_free(kTestChipEnd + 8, 8);
     CHECK_EQ(g_lines.size(), 2u);
     CHECK_EQ(g_exec.free_bytes(MEMF_CHIP), chip_free);
     CHECK_EQ(g_exec.free_bytes(MEMF_FAST), fast_free);
@@ -1164,7 +1164,7 @@ u32 make_test_class(void* ctx, u32) {
 void class_library_makes_its_class_once() {
     Rig r;
     ClassMaking c;
-    c.cl = g_exec.alloc(52, MEMF_PUBLIC | MEMF_CLEAR);
+    c.cl = g_exec.raw_alloc(52, MEMF_PUBLIC | MEMF_CLEAR);
     c.fail_first = true;
     NativeClassLibrary lib;
     const u32 base = lib.make(r.m, g_exec, "making.class", "making 60.0\r\n", make_test_class, &c);
@@ -1188,11 +1188,11 @@ void class_library_makes_its_class_once() {
 void native_library_with_fields_past_the_node() {
     Rig r;
     // Dirty the memory the library will get, to see that it is cleared.
-    const u32 probe = g_exec.alloc(4096, 0);
+    const u32 probe = g_exec.raw_alloc(4096, 0);
     for (u32 i = 0; i < 4096; ++i) {
         r.put8(probe + i, 0xEE);
     }
-    g_exec.free(probe, 4096);
+    g_exec.raw_free(probe, 4096);
     const u32 lib = g_exec.make_native_library("wide.library", 1, nullptr, 0, nullptr, 70);
     CHECK(lib != 0);
     CHECK_EQ(r.get16(lib + LIB_POSSIZE), 70u);
@@ -1393,7 +1393,7 @@ bool spec_load(void* ctx, const char* path, u32& seglist) {
             continue;
         }
         const u32 total = kSpecSegment;
-        const u32 segment = g_exec.alloc(total, MEMF_CLEAR);
+        const u32 segment = g_exec.raw_alloc(total, MEMF_CLEAR);
         CHECK(segment != 0);
         f.rig->put32(segment, total);
         f.rig->put32(segment + 4, 0);
@@ -1434,7 +1434,7 @@ bool fake_load(void* ctx, const char* path, u32& seglist) {
         return false;
     }
     const u32 total = 8 + 192;
-    const u32 segment = g_exec.alloc(total, MEMF_CLEAR);
+    const u32 segment = g_exec.raw_alloc(total, MEMF_CLEAR);
     CHECK(segment != 0);
     f.rig->put32(segment, total);
     f.rig->put32(segment + 4, 0);
@@ -2497,7 +2497,7 @@ void calls_from_natives_share_the_block_budget() {
 void raw_do_fmt_output_is_capped() {
     Rig r;
     constexpr u32 kCap = 1u << 20;
-    const u32 kBuffer = g_exec.alloc(kCap + 8, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 kBuffer = g_exec.raw_alloc(kCap + 8, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(kBuffer != 0);
     std::string fmt;
     for (u32 i = 0; i < 12; ++i) {
@@ -2977,7 +2977,7 @@ void reset_task_signals_restores_the_initial_state() {
     r.cpu().d[0] = 0xFFFFFFFF;
     CHECK_EQ(r.exec(exec_lvo::AllocSignal), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 16u);
-    g_exec.free(port, MP_SIZE);
+    g_exec.raw_free(port, MP_SIZE);
 }
 
 void exit_reason_break_has_a_name() {
@@ -4673,7 +4673,7 @@ void an_ended_program_gives_back_what_it_asked_for() {
     CHECK_EQ(ExecTest::program_blocks(g_exec), 4u);
 
     // What exec takes for itself while the program runs is not the program's.
-    const u32 own = g_exec.alloc(64, 0);
+    const u32 own = g_exec.raw_alloc(64, 0);
     const u32 own_port = g_exec.create_port();
 
     end_boot_code_from_the_monitor(r, boot);
@@ -4684,7 +4684,7 @@ void an_ended_program_gives_back_what_it_asked_for() {
     CHECK(logged("exec: freed 4 blocks, 256 bytes, of an ended program; kept 0"));
     CHECK(!logged_containing("FreeMem of"));
     g_exec.delete_port(own_port);
-    g_exec.free(own, 64);
+    g_exec.raw_free(own, 64);
     CHECK(r.chunks() == before);
     CHECK_EQ(ExecTest::task_program(g_exec, 0), 0u);
 }
@@ -4715,7 +4715,7 @@ void an_ended_commodity_keeps_its_port_deaf() {
     CHECK_EQ(r.get32(port + mp_SigTask), 0u);
 
     // A message sent to it now is queued and wakes no task.
-    const u32 message = g_exec.alloc(20, MEMF_CLEAR);
+    const u32 message = g_exec.raw_alloc(20, MEMF_CLEAR);
     g_lines.clear();
     r.cpu().a[0] = port;
     r.cpu().a[1] = message;
@@ -4743,7 +4743,7 @@ void a_program_that_ends_by_itself_keeps_what_it_left() {
     end_boot_code_from_the_monitor(r, boot);
     g_exec.end_program(boot);
     CHECK(r.chunks() == after);
-    g_exec.free(left, 40);
+    g_exec.raw_free(left, 40);
     CHECK(r.chunks() == before);
 
     // A fresh program ends the one before it the same way.
@@ -4751,7 +4751,7 @@ void a_program_that_ends_by_itself_keeps_what_it_left() {
     const u32 again = program_alloc_mem(r, 40);
     CHECK(g_exec.begin_program(boot, seglist, true) != 0);
     CHECK_EQ(ExecTest::program_blocks(g_exec), 0u);
-    g_exec.free(again, 40);
+    g_exec.raw_free(again, 40);
 }
 
 std::vector<u32> g_ended_programs;
@@ -4932,9 +4932,9 @@ void only_calls_from_the_programs_code_are_recorded() {
     const u32 no_program = program_alloc_mem(r, 24);
     CHECK_EQ(ExecTest::program_blocks(g_exec), 0u);
 
-    g_exec.free(library_block, 24);
-    g_exec.free(loading_block, 24);
-    g_exec.free(no_program, 24);
+    g_exec.raw_free(library_block, 24);
+    g_exec.raw_free(loading_block, 24);
+    g_exec.raw_free(no_program, 24);
     CHECK(r.chunks() == before);
 }
 
@@ -5197,7 +5197,7 @@ struct Released {
 
 void note_release(void* ctx, u32 addr) {
     static_cast<Released*>(ctx)->addrs.push_back(addr);
-    g_exec.free(addr, 40);
+    g_exec.raw_free(addr, 40);
 }
 
 void a_librarys_object_goes_back_through_its_own_release() {
@@ -5214,13 +5214,13 @@ void a_librarys_object_goes_back_through_its_own_release() {
     CHECK(g_exec.begin_program(boot, seglist, true) != 0);
 
     // As a library's native, called from the program's code, makes one.
-    const u32 object = g_exec.alloc(40, 0);
+    const u32 object = g_exec.raw_alloc(40, 0);
     r.put32(kStack - 4, 0x1804);
     r.cpu().a[7] = kStack - 4;
     g_exec.claim_for_program(object, 40, id);
     // Called from elsewhere it is not the program's.
     r.put32(kStack - 4, 0x3004);
-    const u32 other = g_exec.alloc(40, 0);
+    const u32 other = g_exec.raw_alloc(40, 0);
     g_exec.claim_for_program(other, 40, id);
     r.cpu().a[7] = kStack;
     CHECK_EQ(ExecTest::program_blocks(g_exec), 1u);
@@ -5228,7 +5228,7 @@ void a_librarys_object_goes_back_through_its_own_release() {
     end_boot_code_from_the_monitor(r, boot);
     g_exec.end_program(boot);
     CHECK(released.addrs == std::vector<u32>{object});
-    g_exec.free(other, 40);
+    g_exec.raw_free(other, 40);
     CHECK(r.chunks() == before);
 }
 
@@ -5244,7 +5244,7 @@ void a_full_record_leaves_further_blocks_alone() {
     r.cpu().a[7] = kStack - 4;
     std::vector<u32> blocks;
     for (u32 i = 0; i <= Exec::kMaxProgramBlocks; ++i) {
-        blocks.push_back(g_exec.alloc(8, 0));
+        blocks.push_back(g_exec.raw_alloc(8, 0));
         g_exec.claim_for_program(blocks.back(), 8);
     }
     r.cpu().a[7] = kStack;
@@ -5253,7 +5253,7 @@ void a_full_record_leaves_further_blocks_alone() {
     g_exec.end_program(boot);
     CHECK_EQ(ExecTest::program_blocks(g_exec), 0u);
     // The one past the record stays allocated, the rest are free.
-    g_exec.free(blocks.back(), 8);
+    g_exec.raw_free(blocks.back(), 8);
     CHECK(r.chunks() == before);
 }
 
@@ -6061,7 +6061,7 @@ void device_loaded_through_the_segment_loader() {
     loader.specs.push_back(
         LibrarySpec{"DEVS:test.device", "test.device", 40, nullptr, false, NT_DEVICE});
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
 
     r.cpu().a[0] = r.str(kNames, "test.device");
@@ -6094,7 +6094,7 @@ void device_loaded_through_the_segment_loader() {
     r.cpu().a[1] = req;
     CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
     CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // OpenDevice of name into a request: what it returned in D0.
@@ -6112,7 +6112,7 @@ void a_device_that_cannot_be_loaded_is_no_device() {
     SpecLoader loader;
     loader.rig = &r;
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
     CHECK_EQ(open_device(r, kNames, "absent.device", req), 0xFFFFFFFFu);
     CHECK_EQ(r.get32(req + io_Device), 0u);
@@ -6120,7 +6120,7 @@ void a_device_that_cannot_be_loaded_is_no_device() {
     CHECK(loader.paths == (std::vector<std::string>{"DEVS:absent.device"}));
     CHECK(logged("exec: cannot load DEVS:absent.device"));
     CHECK(logged("exec: no device absent.device"));
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // The disk's serial.device drives hardware that is not there and is not
@@ -6135,7 +6135,7 @@ void the_serial_device_is_not_loaded() {
     loader.specs.push_back(
         LibrarySpec{"DEVS:Serial.Device", "Serial.Device", 40, nullptr, false, NT_DEVICE});
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
     for (const char* name : {"serial.device", "Serial.Device", "DEVS:serial.device"}) {
         g_lines.clear();
@@ -6145,7 +6145,7 @@ void the_serial_device_is_not_loaded() {
     }
     CHECK(loader.paths.empty());
     CHECK(r.walk(r.base() + DeviceList).empty());
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // A device named by a path is loaded from that path, not from DEVS:.
@@ -6156,14 +6156,14 @@ void a_device_named_by_path_is_loaded_from_it() {
     loader.specs.push_back(
         LibrarySpec{"Work:Devs/path.device", "path.device", 40, nullptr, false, NT_DEVICE});
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
     CHECK_EQ(open_device(r, kNames, "Work:Devs/path.device", req), 0u);
     CHECK(loader.paths == (std::vector<std::string>{"Work:Devs/path.device"}));
     const u32 dev = r.get32(req + io_Device);
     CHECK(dev != 0);
     CHECK(r.read_str(r.get32(dev + LN_NAME)) == "path.device");
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // A device whose init fails is unloaded again, and one whose resident is
@@ -6177,7 +6177,7 @@ void a_device_that_does_not_start_is_no_device() {
     loader.specs.push_back(failing);
     loader.specs.push_back(LibrarySpec{"DEVS:lib.device", "lib.device", 40});
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
 
     const u32 before = g_exec.free_bytes();
@@ -6194,7 +6194,7 @@ void a_device_that_does_not_start_is_no_device() {
     CHECK_EQ(static_cast<i8>(r.get8(req + io_Error)), IOERR_OPENFAIL);
     CHECK(logged("exec: no device lib.device"));
     CHECK(r.walk(r.base() + DeviceList).empty());
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // A device without RTF_AUTOINIT makes itself and adds itself with
@@ -6207,7 +6207,7 @@ void a_device_that_adds_itself() {
     spec.adds_device = true;
     loader.specs.push_back(spec);
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
     CHECK_EQ(open_device(r, kNames, "own.device", req), 0u);
     const u32 dev = r.get32(req + io_Device);
@@ -6223,7 +6223,7 @@ void a_device_that_adds_itself() {
     CHECK(r.walk(r.base() + DeviceList) == std::vector<u32>{dev});
     r.cpu().a[1] = req;
     CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // A device that expunges on its last close gives its seglist back, and
@@ -6236,7 +6236,7 @@ void a_device_that_expunges_on_its_last_close_is_unloaded() {
     spec.close_expunges = true;
     loader.specs.push_back(spec);
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
     CHECK_EQ(open_device(r, kNames, "gone.device", req), 0u);
     CHECK(r.get32(req + io_Device) != 0);
@@ -6251,7 +6251,7 @@ void a_device_that_expunges_on_its_last_close_is_unloaded() {
     loader.paths.clear();
     CHECK_EQ(open_device(r, kNames, "gone.device", req), 0u);
     CHECK(loader.paths == (std::vector<std::string>{"DEVS:gone.device"}));
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // A device whose init opens its own name gets nothing from that open: it
@@ -6263,14 +6263,14 @@ void device_that_opens_itself_is_loaded_once() {
     loader.specs.push_back(
         LibrarySpec{"DEVS:self.device", "self.device", 40, nullptr, false, NT_DEVICE, true});
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
     CHECK_EQ(open_device(r, kNames, "self.device", req), 0u);
     CHECK(loader.paths == (std::vector<std::string>{"DEVS:self.device"}));
     CHECK(logged("exec: self.device opened while it is being loaded"));
     CHECK(logged("exec: no device self.device"));
     CHECK_EQ(r.walk(r.base() + DeviceList).size(), 1u);
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // Devices whose inits open the next one count against the same load
@@ -6288,7 +6288,7 @@ void devices_that_open_devices_stop_at_the_nesting_limit() {
     loader.specs.push_back(LibrarySpec{"DEVS:d.device", "d.device", 40, nullptr, false, NT_DEVICE});
     loader.specs.push_back(LibrarySpec{"DEVS:e.device", "e.device", 40, nullptr, false, NT_DEVICE});
     g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0);
     CHECK_EQ(open_device(r, kNames, "a.device", req), 0u);
     CHECK(loader.paths ==
@@ -6298,14 +6298,14 @@ void devices_that_open_devices_stop_at_the_nesting_limit() {
     CHECK_EQ(r.walk(r.base() + DeviceList).size(), 3u);
     // Devices opened afterwards load at the first depth again.
     loader.paths.clear();
-    const u32 other = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 other = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(other != 0);
     CHECK_EQ(open_device(r, kNames + 0x40, "e.device", other), 0u);
     CHECK_EQ(open_device(r, kNames + 0x80, "d.device", other), 0u);
     CHECK(loader.paths == (std::vector<std::string>{"DEVS:e.device", "DEVS:d.device"}));
     CHECK_EQ(r.walk(r.base() + DeviceList).size(), 5u);
-    g_exec.free(other, IOSTD_SIZE);
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(other, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 // Another task that opens a device while one task loads it does not load
@@ -6370,8 +6370,8 @@ void another_task_does_not_load_a_device_being_loaded() {
     const u32 child = setup_child_task(r, kData + 0x100, kData + 0x2000, 0, "racer", kNames);
     CHECK_EQ(g_exec.spawn_native(child, [](void*) {}, nullptr, 0, false), child);
     g_exec.set_segment_loader(SegmentLoader{race_load, nullptr});
-    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
-    race.other_req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    race.other_req = g_exec.raw_alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(req != 0 && race.other_req != 0);
 
     CHECK_EQ(open_device(r, kNames + 0x40, "race.device", req), 0u);
@@ -6388,8 +6388,8 @@ void another_task_does_not_load_a_device_being_loaded() {
     CHECK_EQ(loader.paths.size(), 1u);
     g_exec.set_task_host(TaskHost{});
     g_race = nullptr;
-    g_exec.free(race.other_req, IOSTD_SIZE);
-    g_exec.free(req, IOSTD_SIZE);
+    g_exec.raw_free(race.other_req, IOSTD_SIZE);
+    g_exec.raw_free(req, IOSTD_SIZE);
 }
 
 void device_create_open_do_send_check_wait_abort() {

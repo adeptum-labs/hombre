@@ -47,3 +47,10 @@ ungated	common/libs/timer_device.hpp	9	not gated yet
 ungated	common/libs/utility.hpp	12	not gated yet
 ungated	common/libs/version_library.hpp	2	not gated yet
 ungated	common/libs/workbench.hpp	75	not gated yet
+raw_alloc	common/libs/dos.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
+raw_alloc	common/libs/exec.cpp	2	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
+raw_alloc	common/libs/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
+raw_alloc	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
+raw_free	common/libs/dos.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
+raw_free	common/libs/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer
+raw_free	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer

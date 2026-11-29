@@ -851,14 +851,14 @@ bool Icon::init(Machine& m, Exec& exec, Dos& dos) {
     for (const Function& f : kFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
-    const u32 id_string = exec.alloc(sizeof kIdString, ndk::MEMF_PUBLIC);
+    const u32 id_string = exec.alloc_mem(sizeof kIdString, ndk::MEMF_PUBLIC);
     if (id_string == 0) {
         return false;
     }
     const u32 base =
         exec.make_native_library(kName, kHombreLibVersion, vectors_, kVectors, this);
     if (base == 0) {
-        exec.free(id_string, sizeof kIdString);
+        exec.free_mem(id_string, sizeof kIdString);
         return false;
     }
     Bus b(m);
@@ -914,8 +914,10 @@ void Icon::free_disk_object(u32 addr) {
     const u32 at = native::guest_address(*machine_, addr);
     for (auto it = blocks_.begin(); it != blocks_.end(); ++it) {
         if (it->addr == at) {
-            exec_->free(it->addr, it->bytes);
+            // Off the list first: a patch on FreeMem may call back in.
+            const Block block = *it;
             blocks_.erase(it);
+            exec_->free_mem(block.addr, block.bytes);
             return;
         }
     }
@@ -928,7 +930,7 @@ u32 Icon::build_object(const icon_detail::IconFile& info) {
         set_io_error(ndk::ERROR_NO_FREE_STORE);
         return 0;
     }
-    const u32 base = exec_->alloc(layout.total, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 base = exec_->alloc_mem(layout.total, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (base == 0) {
         set_io_error(ndk::ERROR_NO_FREE_STORE);
         return 0;
@@ -1006,11 +1008,11 @@ u32 Icon::build_object(const icon_detail::IconFile& info) {
         copy_string(b, base + layout.tool_window, info.tool_window, info.tool_window_bytes);
     }
     if (!b.ok()) {
-        exec_->free(base, layout.total);
+        exec_->free_mem(base, layout.total);
         return 0;
     }
     if (!record(base, layout.total)) {
-        exec_->free(base, layout.total);
+        exec_->free_mem(base, layout.total);
         set_io_error(ndk::ERROR_NO_FREE_STORE);
         return 0;
     }

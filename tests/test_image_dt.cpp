@@ -709,10 +709,10 @@ public:
     // What a block of bytes takes from the free memory.
     u32 block_cost(u32 bytes) {
         const u32 before = exec.free_bytes();
-        const u32 block = exec.alloc(bytes, MEMF_PUBLIC);
+        const u32 block = exec.raw_alloc(bytes, MEMF_PUBLIC);
         CHECK(block != 0);
         const u32 cost = before - exec.free_bytes();
-        exec.free(block, bytes);
+        exec.raw_free(block, bytes);
         return cost;
     }
 
@@ -1169,24 +1169,24 @@ void a_load_without_memory_is_refused() {
     warm(t);
     const u32 fh = t.open("Bad/Huge.png");
     const u32 before = t.exec.free_bytes();
-    const u32 reserve = t.exec.alloc(kReserve, MEMF_PUBLIC);
+    const u32 reserve = t.exec.raw_alloc(kReserve, MEMF_PUBLIC);
     CHECK(reserve != 0);
     std::vector<std::pair<u32, u32>> held;
     while (t.exec.free_bytes() > kKeep) {
-        const u32 block = t.exec.alloc(kChunk, MEMF_PUBLIC);
+        const u32 block = t.exec.raw_alloc(kChunk, MEMF_PUBLIC);
         if (block == 0) {
             break;
         }
         held.emplace_back(block, kChunk);
     }
-    t.exec.free(reserve, kReserve);
+    t.exec.raw_free(reserve, kReserve);
     CHECK(t.exec.free_bytes() < 256u * 1024u);
     const u32 object = t.load(t.png, fh, "huge.png");
     CHECK_EQ(object, 0u);
     CHECK_EQ(t.dos_.last_error(), ERROR_NO_FREE_STORE);
     CHECK(gfx_test::logged("png.datatype: could not load, error 103"));
     for (const auto& [block, bytes] : held) {
-        t.exec.free(block, bytes);
+        t.exec.raw_free(block, bytes);
     }
     CHECK_EQ(t.exec.free_bytes(), before);
     t.close(fh);
@@ -1197,22 +1197,22 @@ void a_load_without_memory_is_refused() {
 class Starve {
 public:
     Starve(Rig& t, u32 budget) : t_(t) {
-        const u32 keep = budget != 0 ? t.exec.alloc(budget, MEMF_PUBLIC) : 0;
+        const u32 keep = budget != 0 ? t.exec.raw_alloc(budget, MEMF_PUBLIC) : 0;
         CHECK(budget == 0 || keep != 0);
         for (u32 size = 1u << 20; size >= 8; size /= 2) {
-            for (u32 block = t.exec.alloc(size, MEMF_PUBLIC); block != 0;
-                 block = t.exec.alloc(size, MEMF_PUBLIC)) {
+            for (u32 block = t.exec.raw_alloc(size, MEMF_PUBLIC); block != 0;
+                 block = t.exec.raw_alloc(size, MEMF_PUBLIC)) {
                 held_.emplace_back(block, size);
             }
         }
         if (keep != 0) {
-            t.exec.free(keep, budget);
+            t.exec.raw_free(keep, budget);
         }
         CHECK_EQ(t.exec.free_bytes(), (budget + 7) & ~7u);
     }
     ~Starve() {
         for (const auto& [block, bytes] : held_) {
-            t_.exec.free(block, bytes);
+            t_.exec.raw_free(block, bytes);
         }
     }
     Starve(const Starve&) = delete;

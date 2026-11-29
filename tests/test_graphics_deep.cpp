@@ -581,7 +581,7 @@ void blits_read_bitmaps_past_4096_pixels() {
         // Through a mask of the source's planes, which lets every other
         // pixel through onto pen 0.
         const u32 bpr = r.get16(src + ndk::bm_BytesPerRow);
-        const u32 mask = r.exec.alloc(bpr * s.height, ndk::MEMF_CLEAR);
+        const u32 mask = r.exec.raw_alloc(bpr * s.height, ndk::MEMF_CLEAR);
         CHECK(mask != 0);
         for (u32 y = s.sy; y < s.sy + rows; ++y) {
             r.put8(mask + y * bpr + s.sx / 8, 0xAA);

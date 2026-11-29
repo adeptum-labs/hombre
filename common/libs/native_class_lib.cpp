@@ -50,13 +50,13 @@ u32 NativeClassLibrary::make(Machine& m, Exec& exec, const char* name, const cha
     while (id[length] != '\0') {
         ++length;
     }
-    const u32 id_string = exec.alloc(length + 1, ndk::MEMF_PUBLIC);
+    const u32 id_string = exec.alloc_mem(length + 1, ndk::MEMF_PUBLIC);
     if (id_string == 0) {
         return 0;
     }
     const u32 base = exec.make_native_library(name, kHombreLibVersion, vectors_, kVectors, this);
     if (base == 0) {
-        exec.free(id_string, length + 1);
+        exec.free_mem(id_string, length + 1);
         return 0;
     }
     Bus b(m);

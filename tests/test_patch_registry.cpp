@@ -188,7 +188,7 @@ void freeing_a_library_drops_its_records() {
     CHECK_EQ(g_exec.patch_records(), 1u);
     const u32 neg = p.r.get16(p.lib + LIB_NEGSIZE);
     const u32 pos = p.r.get16(p.lib + LIB_POSSIZE);
-    g_exec.free(p.lib - neg, neg + pos);
+    g_exec.raw_free(p.lib - neg, neg + pos);
     CHECK_EQ(g_exec.patch_records(), 0u);
     CHECK_EQ(g_exec.vector_stub(p.vec), 0u);
 }

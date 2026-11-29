@@ -66,14 +66,14 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
     if (screen == 0) {
         return false;
     }
-    const u32 nw = exec.alloc(ndk::NewWindow_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    const u32 title = exec.alloc(sizeof kTitle, ndk::MEMF_PUBLIC);
+    const u32 nw = exec.alloc_mem(ndk::NewWindow_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 title = exec.alloc_mem(sizeof kTitle, ndk::MEMF_PUBLIC);
     if (nw == 0 || title == 0) {
         if (nw != 0) {
-            exec.free(nw, ndk::NewWindow_SIZEOF);
+            exec.free_mem(nw, ndk::NewWindow_SIZEOF);
         }
         if (title != 0) {
-            exec.free(title, sizeof kTitle);
+            exec.free_mem(title, sizeof kTitle);
         }
         return false;
     }
@@ -102,14 +102,14 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
     b.w16(nw + ndk::nw_MaxHeight, kMaxSize);
     b.w16(nw + ndk::nw_Type, ndk::CUSTOMSCREEN);
     if (!b.ok()) {
-        exec.free(nw, ndk::NewWindow_SIZEOF);
-        exec.free(title, sizeof kTitle);
+        exec.free_mem(nw, ndk::NewWindow_SIZEOF);
+        exec.free_mem(title, sizeof kTitle);
         return false;
     }
 
     const u32 window = intuition.open_window(nw, 0);
-    exec.free(nw, ndk::NewWindow_SIZEOF);
-    exec.free(title, sizeof kTitle);
+    exec.free_mem(nw, ndk::NewWindow_SIZEOF);
+    exec.free_mem(title, sizeof kTitle);
     if (window == 0) {
         return false;
     }
@@ -132,14 +132,14 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
         return false;
     }
 
-    const u32 gadget = exec.alloc(ndk::Gadget_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    const u32 prop = exec.alloc(ndk::PropInfo_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 gadget = exec.alloc_mem(ndk::Gadget_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 prop = exec.alloc_mem(ndk::PropInfo_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (gadget == 0 || prop == 0) {
         if (gadget != 0) {
-            exec.free(gadget, ndk::Gadget_SIZEOF);
+            exec.free_mem(gadget, ndk::Gadget_SIZEOF);
         }
         if (prop != 0) {
-            exec.free(prop, ndk::PropInfo_SIZEOF);
+            exec.free_mem(prop, ndk::PropInfo_SIZEOF);
         }
         intuition.close_window(window);
         return false;
@@ -157,8 +157,8 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
     b.w16(gadget + ndk::gg_GadgetType, ndk::GTYP_PROPGADGET);
     b.w32(gadget + ndk::gg_SpecialInfo, prop);
     if (!b.ok() || intuition.add_glist(window, gadget, -1, 1) == 0xFFFFFFFF) {
-        exec.free(prop, ndk::PropInfo_SIZEOF);
-        exec.free(gadget, ndk::Gadget_SIZEOF);
+        exec.free_mem(prop, ndk::PropInfo_SIZEOF);
+        exec.free_mem(gadget, ndk::Gadget_SIZEOF);
         intuition.close_window(window);
         return false;
     }
@@ -449,10 +449,10 @@ void ShellWindow::close() {
     }
     if (exec_ != nullptr) {
         if (prop_info_ != 0) {
-            exec_->free(prop_info_, ndk::PropInfo_SIZEOF);
+            exec_->free_mem(prop_info_, ndk::PropInfo_SIZEOF);
         }
         if (gadget_ != 0) {
-            exec_->free(gadget_, ndk::Gadget_SIZEOF);
+            exec_->free_mem(gadget_, ndk::Gadget_SIZEOF);
         }
     }
     prop_info_ = 0;

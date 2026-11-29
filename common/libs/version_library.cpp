@@ -37,13 +37,13 @@ constexpr char kIdString[] = "version 60.0 (Hombre)\r\n";
 
 bool VersionLibrary::init(Machine& m, Exec& exec) {
     base_ = 0;
-    const u32 id_string = exec.alloc(sizeof kIdString, ndk::MEMF_PUBLIC);
+    const u32 id_string = exec.alloc_mem(sizeof kIdString, ndk::MEMF_PUBLIC);
     if (id_string == 0) {
         return false;
     }
     const u32 base = exec.make_native_library(kName, kHombreLibVersion, nullptr, 0);
     if (base == 0) {
-        exec.free(id_string, sizeof kIdString);
+        exec.free_mem(id_string, sizeof kIdString);
         return false;
     }
     Bus b(m);

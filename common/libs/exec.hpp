@@ -459,16 +459,11 @@ public:
     // bit of attributes, headers included, as free_bytes selects them.
     u32 total_bytes(u32 attributes = ndk::MEMF_ANY) const;
 
-    // Allocates from the free list of the first region, fast before chip,
-    // whose attributes contain every MEMF_PUBLIC, MEMF_CHIP and MEMF_FAST
-    // bit of flags. First fit, 8-byte aligned; MEMF_CLEAR zeroes the block,
-    // other options are ignored. 0 on failure.
-    u32 alloc(u32 bytes, u32 flags);
-
-    // Returns a block to the free list of the region that holds it and
-    // merges it with its neighbours. A block exec did not hand out, or one
-    // already free, is logged and left alone.
-    void free(u32 addr, u32 bytes);
+    // exec's own allocation, which no patch sees: for what Hombre keeps
+    // that no library function hands out, such as the stubs of patches.
+    // Library code allocates through alloc_mem and free_mem.
+    u32 raw_alloc(u32 bytes, u32 flags) { return alloc(bytes, flags); }
+    void raw_free(u32 addr, u32 bytes) { free(addr, bytes); }
 
     // The attributes of the region that holds addr, 0 if none does.
     u32 type_of_mem(u32 addr) const;
@@ -552,8 +547,7 @@ public:
                             const LibraryCall& regs);
 
     // exec's memory functions, for Hombre's own calls: each runs the patch
-    // on its vector when there is one. alloc and free below are exec's own
-    // code, which no patch sees.
+    // on its vector when there is one.
     u32 alloc_mem(u32 bytes, u32 flags);    // gate: AllocMem
     void free_mem(u32 addr, u32 bytes);     // gate: FreeMem
     u32 avail_mem(u32 flags);               // gate: AvailMem
@@ -856,6 +850,17 @@ public:
     bool let_run(u32 task);
 
 private:
+    // Allocates from the free list of the first region, fast before chip,
+    // whose attributes contain every MEMF_PUBLIC, MEMF_CHIP and MEMF_FAST
+    // bit of flags. First fit, 8-byte aligned; MEMF_CLEAR zeroes the block,
+    // other options are ignored. 0 on failure.
+    u32 alloc(u32 bytes, u32 flags);
+
+    // Returns a block to the free list of the region that holds it and
+    // merges it with its neighbours. A block exec did not hand out, or one
+    // already free, is logged and left alone.
+    void free(u32 addr, u32 bytes);
+
     friend struct ExecOps;
     friend struct ExecTest;
 
@@ -1031,6 +1036,8 @@ private:
     u32 alloc_vec_body(u32 bytes, u32 flags);
     void free_vec_body(u32 addr);
     u32 alloc_entry_body(u32 list);
+    // The block a patch answered, 0 when it is no block of bytes bytes.
+    u32 checked_block(u32 block, u32 bytes, const char* function) const;
     void free_entry_body(u32 list);
     // Takes every patch off the vector of slot, keeping the records.
     void quarantine(const FunctionSlot& slot, u32 base);

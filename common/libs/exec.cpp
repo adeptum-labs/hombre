@@ -1644,7 +1644,7 @@ struct ExecOps {
         }
         const u32 neg = (count * LIB_VECTSIZE + 3) & ~3u;
         const u32 pos = data_size < LIB_SIZE ? LIB_SIZE : data_size;
-        const u32 block = e.alloc(neg + pos, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 block = e.alloc_mem(neg + pos, MEMF_PUBLIC | MEMF_CLEAR);
         if (block == 0) {
             return 0;
         }
@@ -1786,7 +1786,7 @@ struct ExecOps {
                 !mem.read32(static_cast<u32>(link), next)) {
                 break;
             }
-            e.free(static_cast<u32>(link - 4), size);
+            e.free_mem(static_cast<u32>(link - 4), size);
             bptr = next;
         }
         e.m_->jit->flush();
@@ -2179,7 +2179,7 @@ struct ExecOps {
                 LogLine().text("exec: SetFunction refused: patch list full").send();
                 return 0;
             }
-            const u32 stub = e.alloc(4, MEMF_PUBLIC);
+            const u32 stub = e.raw_alloc(4, MEMF_PUBLIC);
             if (stub == 0) {
                 return 0;
             }
@@ -2788,7 +2788,7 @@ struct ExecOps {
         b.w32(req + mn_ReplyPort, port);
         b.w16(req + mn_Length, size);
         if (!b.ok()) {
-            e.free(req, size);
+            e.free_mem(req, size);
             return;
         }
         e.claim_for_program(req, size);
@@ -2806,7 +2806,7 @@ struct ExecOps {
         if (!b.ok() || len == 0) {
             return;
         }
-        e.free(io_raw, len);
+        e.free_mem(io_raw, len);
     }
 
     // --- semaphores ------------------------------------------------------
@@ -3436,7 +3436,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         return false;
     }
 
-    const u32 block = alloc(kExecBlock, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 block = raw_alloc(kExecBlock, MEMF_PUBLIC | MEMF_CLEAR);
     if (block == 0 || !b.ok()) {
         m_ = nullptr;
         return false;
@@ -3795,7 +3795,7 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
     ++name_bytes;
     const u32 vectors = count < 4 ? 4 : count;
     const u32 neg = (vectors * LIB_VECTSIZE + 3) & ~3u;
-    const u32 block = alloc(neg + pos + name_bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 block = alloc_mem(neg + pos + name_bytes, MEMF_PUBLIC | MEMF_CLEAR);
     if (block == 0) {
         return 0;
     }
@@ -3807,7 +3807,7 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
     const u16 trap = jit.add_native(ExecOps::unimplemented, &info, name);
     if (trap == 0) {
         LogLine().text("exec: no native ids left for ").text(name).send();
-        free(block, neg + pos + name_bytes);
+        free_mem(block, neg + pos + name_bytes);
         return 0;
     }
     native::fill_with_native(b, lib, neg, trap);
@@ -3818,7 +3818,7 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
             const u16 id = jit.add_native(v->fn, ctx, v->name != nullptr ? v->name : name);
             if (id == 0) {
                 LogLine().text("exec: no native ids left for ").text(name).send();
-                free(block, neg + pos + name_bytes);
+                free_mem(block, neg + pos + name_bytes);
                 return 0;
             }
             native::put_native_vector(b, lib, LIB_VECTSIZE * n, id);
@@ -3890,10 +3890,19 @@ u32 Exec::alloc_mem(u32 bytes, u32 flags) {
     if (patched(s)) {
         const CallResult c = call_patched(s, kAllocMem, base_, args_of<kAllocMem>(bytes, flags));
         if (c.state != CallState::Refused) {
-            return c.d0;
+            return checked_block(c.d0, bytes, kAllocMem.name);
         }
     }
     return alloc(bytes, flags);
+}
+
+u32 Exec::checked_block(u32 block, u32 bytes, const char* function) const {
+    if (block == 0 || ((block & 7) == 0 && m_->mem.range_ok(block, bytes))) {
+        return block;
+    }
+    LogLine().text("exec: patch on ").text(function).text(" gave a bad block at ").hex(block)
+        .send();
+    return 0;
 }
 
 void Exec::free_mem(u32 addr, u32 bytes) {
@@ -3922,7 +3931,7 @@ u32 Exec::alloc_vec(u32 bytes, u32 flags) {
     if (patched(s)) {
         const CallResult c = call_patched(s, kAllocVec, base_, args_of<kAllocVec>(bytes, flags));
         if (c.state != CallState::Refused) {
-            return c.d0;
+            return checked_block(c.d0, bytes, kAllocVec.name);
         }
     }
     return alloc_vec_body(bytes, flags);
@@ -4485,7 +4494,7 @@ u32 Exec::create_port() {
     Bus b(*m_);
     const u32 sig = ExecOps::alloc_signal(*this, b, 0xFFFFFFFF);
     if (sig >= 32 || !b.ok()) {
-        free(port, MP_SIZE);
+        free_mem(port, MP_SIZE);
         return 0;
     }
     b.w8(port + LN_TYPE, NT_MSGPORT);
@@ -4495,7 +4504,7 @@ u32 Exec::create_port() {
     new_list(b, port + mp_MsgList, NT_MESSAGE);
     if (!b.ok()) {
         ExecOps::free_signal(*this, b, sig);
-        free(port, MP_SIZE);
+        free_mem(port, MP_SIZE);
         return 0;
     }
     port_signals_ |= 1u << sig;
@@ -4524,7 +4533,7 @@ void Exec::delete_port(u32 port) {
         ExecOps::store_sig_alloc_of(*this, b, owner,
                                     ExecOps::sig_alloc_of(*this, b, owner) & ~(1u << sig));
     }
-    free(port, MP_SIZE);
+    free_mem(port, MP_SIZE);
 }
 
 bool Exec::post_message(u32 port, u32 message) {

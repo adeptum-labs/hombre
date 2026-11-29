@@ -365,7 +365,7 @@ bool refreshed(GfxRig& r, u32 screen, i32 x0, i32 y0, i32 x1, i32 y1) {
 u32 heap_capacity(GfxRig& r) {
     std::vector<u32> blocks;
     for (;;) {
-        const u32 at = r.exec.alloc(4096, MEMF_PUBLIC);
+        const u32 at = r.exec.raw_alloc(4096, MEMF_PUBLIC);
         if (at == 0) {
             break;
         }
@@ -373,7 +373,7 @@ u32 heap_capacity(GfxRig& r) {
     }
     const u32 count = static_cast<u32>(blocks.size());
     for (u32 at : blocks) {
-        r.exec.free(at, 4096);
+        r.exec.raw_free(at, 4096);
     }
     return count;
 }
@@ -769,7 +769,7 @@ void open_screen_out_of_memory_returns_zero_and_frees() {
     GfxRig r;
     std::vector<u32> blocks;
     for (;;) {
-        const u32 at = r.exec.alloc(4096, MEMF_PUBLIC);
+        const u32 at = r.exec.raw_alloc(4096, MEMF_PUBLIC);
         if (at == 0) {
             break;
         }
@@ -777,19 +777,19 @@ void open_screen_out_of_memory_returns_zero_and_frees() {
     }
     CHECK(!blocks.empty());
     const u32 hole = blocks[0];
-    r.exec.free(hole, 4096);
+    r.exec.raw_free(hole, 4096);
 
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     CHECK_EQ(open_new(r, kNewScreen), 0u);
     CHECK(logged("intuition: no memory for a screen"));
 
     // The screen allocation the failed open made came back.
-    const u32 restored = r.exec.alloc(4096, MEMF_PUBLIC);
+    const u32 restored = r.exec.raw_alloc(4096, MEMF_PUBLIC);
     CHECK(restored != 0);
-    r.exec.free(restored, 4096);
+    r.exec.raw_free(restored, 4096);
     for (u32 at : blocks) {
         if (at != hole) {
-            r.exec.free(at, 4096);
+            r.exec.raw_free(at, 4096);
         }
     }
 }
@@ -1307,7 +1307,7 @@ void open_window_alloc_failure_gives_zero_and_frees() {
 
     std::vector<u32> big;
     for (;;) {
-        const u32 at = r.exec.alloc(4096, MEMF_PUBLIC);
+        const u32 at = r.exec.raw_alloc(4096, MEMF_PUBLIC);
         if (at == 0) {
             break;
         }
@@ -1316,15 +1316,15 @@ void open_window_alloc_failure_gives_zero_and_frees() {
     CHECK(!big.empty());
     std::vector<u32> tail;
     for (;;) {
-        const u32 at = r.exec.alloc(160, MEMF_PUBLIC);
+        const u32 at = r.exec.raw_alloc(160, MEMF_PUBLIC);
         if (at == 0) {
             break;
         }
         tail.push_back(at);
     }
     const u32 carved_from = big[0];
-    r.exec.free(carved_from, 4096);
-    const u32 carved = r.exec.alloc(3936, MEMF_PUBLIC);
+    r.exec.raw_free(carved_from, 4096);
+    const u32 carved = r.exec.raw_alloc(3936, MEMF_PUBLIC);
     CHECK(carved != 0);
 
     put_new_window(r, kNewWindow, 50, 60, 200, 100, 0, 0, 0, 0);
@@ -1332,15 +1332,15 @@ void open_window_alloc_failure_gives_zero_and_frees() {
     CHECK(logged("intuition: no memory for a window"));
 
     // Everything the failed open allocated is free again.
-    const u32 restored = r.exec.alloc(160, MEMF_PUBLIC);
+    const u32 restored = r.exec.raw_alloc(160, MEMF_PUBLIC);
     CHECK(restored != 0);
-    r.exec.free(restored, 160);
-    r.exec.free(carved, 3936);
+    r.exec.raw_free(restored, 160);
+    r.exec.raw_free(carved, 3936);
     for (u32 at : tail) {
-        r.exec.free(at, 160);
+        r.exec.raw_free(at, 160);
     }
     for (u32 i = 1; i < big.size(); ++i) {
-        r.exec.free(big[i], 4096);
+        r.exec.raw_free(big[i], 4096);
     }
 }
 
@@ -1371,7 +1371,7 @@ void put_bitmap_pixel(GfxRig& r, u32 bitmap, i32 x, i32 y, u32 pen) {
 // A cleared planar BitMap of two planes, width by height, in guest memory.
 u32 make_super_bitmap(GfxRig& r, u32 at, u32 width, u32 height) {
     const u32 bpr = (width + 15) / 16 * 2;
-    const u32 planes = r.exec.alloc(bpr * height * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 planes = r.exec.raw_alloc(bpr * height * 2, MEMF_CHIP | MEMF_CLEAR);
     CHECK(planes != 0);
     r.put16(at + bm_BytesPerRow, bpr);
     r.put16(at + bm_Rows, height);
@@ -2047,7 +2047,7 @@ void guest_cannot_redirect_frees_on_close_screen() {
     const u32 screen = open_new(r, kNewScreen);
     CHECK(screen != 0);
 
-    const u32 victim = r.exec.alloc(256, MEMF_PUBLIC);
+    const u32 victim = r.exec.raw_alloc(256, MEMF_PUBLIC);
     CHECK(victim != 0);
     for (u32 i = 0; i < 256; ++i) {
         r.put8(victim + i, 0xA5);
@@ -2068,12 +2068,12 @@ void guest_cannot_redirect_frees_on_close_screen() {
         CHECK_EQ(r.get8(victim + i), 0xA5u);
     }
     for (u32 i = 0; i < 50; ++i) {
-        const u32 at = r.exec.alloc(256, MEMF_PUBLIC);
+        const u32 at = r.exec.raw_alloc(256, MEMF_PUBLIC);
         CHECK(at != 0);
         CHECK(!(at >= victim && at < victim + 256));
-        r.exec.free(at, 256);
+        r.exec.raw_free(at, 256);
     }
-    r.exec.free(victim, 256);
+    r.exec.raw_free(victim, 256);
     CHECK_EQ(heap_capacity(r), before);
 }
 
@@ -2088,7 +2088,7 @@ void guest_cannot_redirect_frees_on_close_window() {
     put_new_window(r, kNewWindow, 50, 60, 200, 100, 0, kWinTitle, 0, 0);
     const u32 window = open_win(r, kNewWindow);
     CHECK(window != 0);
-    const u32 victim = r.exec.alloc(256, MEMF_PUBLIC);
+    const u32 victim = r.exec.raw_alloc(256, MEMF_PUBLIC);
     CHECK(victim != 0);
     for (u32 i = 0; i < 256; ++i) {
         r.put8(victim + i, 0xA5);
@@ -2109,12 +2109,12 @@ void guest_cannot_redirect_frees_on_close_window() {
         CHECK_EQ(r.get8(victim + i), 0xA5u);
     }
     for (u32 i = 0; i < 50; ++i) {
-        const u32 at = r.exec.alloc(256, MEMF_PUBLIC);
+        const u32 at = r.exec.raw_alloc(256, MEMF_PUBLIC);
         CHECK(at != 0);
         CHECK(!(at >= victim && at < victim + 256));
-        r.exec.free(at, 256);
+        r.exec.raw_free(at, 256);
     }
-    r.exec.free(victim, 256);
+    r.exec.raw_free(victim, 256);
     CHECK_EQ(heap_capacity(r), before);
 }
 
@@ -2390,7 +2390,7 @@ void reply_msg_frees_the_intuimessage_and_ignores_forged_addresses() {
     reply_msg(r, msg);
     CHECK_EQ(avail_mem(r), before);
 
-    const u32 forged = r.exec.alloc(IntuiMessage_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 forged = r.exec.raw_alloc(IntuiMessage_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(forged != 0);
     r.put32(forged + mn_ReplyPort, reply_port);
     r.put32(forged + im_Class, 0xDEADBEEF);
@@ -2398,7 +2398,7 @@ void reply_msg_frees_the_intuimessage_and_ignores_forged_addresses() {
     reply_msg(r, forged);
     CHECK_EQ(avail_mem(r), with_forged);
     CHECK_EQ(r.get32(forged + im_Class), 0xDEADBEEFu);
-    r.exec.free(forged, IntuiMessage_SIZEOF);
+    r.exec.raw_free(forged, IntuiMessage_SIZEOF);
     CHECK_EQ(avail_mem(r), before);
 }
 
@@ -4566,7 +4566,7 @@ void a_left_border_gadget_widens_the_window_border() {
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     const u32 screen = open_new(r, kNewScreen);
     CHECK(screen != 0);
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(gad != 0);
     put_gadget(r, gad, 0, 4, 17, 8, 50, GFLG_GADGIMAGE | GFLG_GADGHNONE, GACT_LEFTBORDER,
                GTYP_BOOLGADGET, 0);
@@ -4599,7 +4599,7 @@ void a_left_border_gadget_widens_the_window_border() {
         r.cpu().a[0] = close;
         CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
     }
-    r.exec.free(gad, Gadget_SIZEOF);
+    r.exec.raw_free(gad, Gadget_SIZEOF);
 }
 
 constexpr u32 kProp1 = kData + 0x700;
@@ -4625,7 +4625,7 @@ void a_boolean_gadget_reports_its_release() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     CHECK(open_new(r, kNewScreen) != 0);
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(gad != 0);
     put_gadget(r, gad, 0, 20, 20, 40, 14, GFLG_GADGHCOMP, GACT_RELVERIFY | GACT_IMMEDIATE,
                GTYP_BOOLGADGET, 0);
@@ -4680,7 +4680,7 @@ void a_boolean_gadget_reports_its_release() {
 
     r.cpu().a[0] = window;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
-    r.exec.free(gad, Gadget_SIZEOF);
+    r.exec.raw_free(gad, Gadget_SIZEOF);
 }
 
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
@@ -4690,7 +4690,7 @@ void a_gadtools_gadget_is_drawn_by_its_renderer() {
     r.intuition.set_gadget_renderer(&count_render, nullptr);
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     CHECK(open_new(r, kNewScreen) != 0);
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     put_gadget(r, gad, 0, 20, 20, 40, 14, GFLG_GADGHNONE, GACT_RELVERIFY,
                GTYP_GADTOOLS | GTYP_BOOLGADGET, 0);
     put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
@@ -4715,7 +4715,7 @@ void a_gadtools_gadget_is_drawn_by_its_renderer() {
 
     r.cpu().a[0] = window;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
-    r.exec.free(gad, Gadget_SIZEOF);
+    r.exec.raw_free(gad, Gadget_SIZEOF);
     r.intuition.set_gadget_renderer(nullptr, nullptr);
     g_rig_for_render = nullptr;
 }
@@ -4743,8 +4743,8 @@ void open_window_links_and_draws_prop_gadget() {
     const u32 screen = open_new(r, kNewScreen);
     CHECK(screen != 0);
 
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 prop = r.exec.alloc(PropInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 prop = r.exec.raw_alloc(PropInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(gad != 0 && prop != 0);
     put_prop_info(r, prop, AUTOKNOB | FREEVERT, 0, 0, MAXBODY, MAXBODY / 4);
     put_gadget(r, gad, 0, 20, 20, 16, 60, 0, 0, GTYP_PROPGADGET, prop);
@@ -4782,8 +4782,8 @@ void open_window_links_and_draws_prop_gadget() {
     CHECK_EQ(avail_mem(r), before_open);
     CHECK_EQ(r.get16(gad + gg_GadgetType), GTYP_PROPGADGET);
     CHECK_EQ(r.get16(prop + pi_VertBody), MAXBODY / 4);
-    r.exec.free(prop, PropInfo_SIZEOF);
-    r.exec.free(gad, Gadget_SIZEOF);
+    r.exec.raw_free(prop, PropInfo_SIZEOF);
+    r.exec.raw_free(gad, Gadget_SIZEOF);
 }
 
 void wa_gadgets_tag_links_list() {
@@ -6863,7 +6863,7 @@ void flush_palette_recomposes_8plane_shadows_and_end_batch_flushes() {
         fill_backdrop_rect(r, screen, 0, 15, 639, 399, 5);
 
         auto load_new_palette = [&]() {
-            const u32 table = r.exec.alloc(256, MEMF_PUBLIC | MEMF_CLEAR);
+            const u32 table = r.exec.raw_alloc(256, MEMF_PUBLIC | MEMF_CLEAR);
             CHECK(table != 0);
             u32 p = table;
             // Change pen 5 (backdrop) to bright cyan and pen 2 to bright yellow,
@@ -7915,7 +7915,7 @@ void open_workbench_keeps_the_screen_when_memory_runs_out() {
     // Room for small blocks stays, none for the planes of a larger screen.
     std::vector<u32> blocks;
     for (;;) {
-        const u32 at = r.exec.alloc(4096, MEMF_PUBLIC);
+        const u32 at = r.exec.raw_alloc(4096, MEMF_PUBLIC);
         if (at == 0) {
             break;
         }
@@ -7923,7 +7923,7 @@ void open_workbench_keeps_the_screen_when_memory_runs_out() {
     }
     CHECK(blocks.size() > 8);
     for (u32 i = 0; i < 8; ++i) {
-        r.exec.free(blocks[i], 4096);
+        r.exec.raw_free(blocks[i], 4096);
     }
     send_screen_mode(r, kModePalHiresLace, 0xFFFF, 0xFFFF, 8);
     CHECK_EQ(reset_workbench(r), screen);
@@ -7933,7 +7933,7 @@ void open_workbench_keeps_the_screen_when_memory_runs_out() {
     CHECK_EQ(r.get32(window_bitmap(r, window) + bm_Planes), window_planes);
     CHECK_EQ(r.intuition.screen_mode_id(screen), kModeHiresLace);
     for (u32 i = 8; i < blocks.size(); ++i) {
-        r.exec.free(blocks[i], 4096);
+        r.exec.raw_free(blocks[i], 4096);
     }
 }
 
@@ -9768,7 +9768,7 @@ void boopsi_system_classes_and_gadget_objects() {
     const u32 before = r.exec.free_bytes();
 
     // NewObjectA by public name: the GA_ tags fill the Gadget.
-    const u32 previous = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 previous = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     r.str(kTitle, "gadgetclass");
     r.cpu().a[0] = 0;
     r.cpu().a[1] = kTitle;
@@ -9806,7 +9806,7 @@ void boopsi_system_classes_and_gadget_objects() {
     r.cpu().a[0] = g;
     r.call(Base::Intuition, intuition_lvo::DisposeObject);
     CHECK_EQ(r.get32(gadget_class + cl_ObjectCount), 0u);
-    r.exec.free(previous, Gadget_SIZEOF);
+    r.exec.raw_free(previous, Gadget_SIZEOF);
     CHECK_EQ(r.exec.free_bytes(), before);
 
     // An unknown class makes no object.
@@ -10550,7 +10550,7 @@ void intuitext_borders_and_blocking_requests() {
     r.cpu().a[0] = it;
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::IntuiTextLength), 40u);
 
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     put_gadget(r, gad, 0, 20, 20, 40, 14, GFLG_GADGHCOMP, GACT_RELVERIFY, GTYP_BOOLGADGET, 0);
     put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
     r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_GADGETUP);
@@ -10619,7 +10619,7 @@ void a_requester_shows_and_ends_with_its_gadget() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     CHECK(open_new(r, kNewScreen) != 0);
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     put_gadget(r, gad, 0, 20, 20, 40, 14, GFLG_GADGHCOMP, GACT_RELVERIFY, GTYP_BOOLGADGET, 0);
     put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
     constexpr u32 kReqSet = 0x80;
@@ -10633,7 +10633,7 @@ void a_requester_shows_and_ends_with_its_gadget() {
 
     // A 120 by 60 requester at 10,15 filled with pen 1, its end gadget 20
     // pixels up from its bottom.
-    const u32 req_gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 req_gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     put_gadget(r, req_gad, 0, 10, -20, 40, 14, GFLG_GADGHCOMP | GFLG_RELBOTTOM,
                GACT_RELVERIFY | GACT_ENDGADGET, GTYP_BOOLGADGET | 0x1000, 0);
     const u32 req = kBuffer + 0x100;
@@ -10696,10 +10696,10 @@ void a_string_gadget_measures_its_own_font() {
     const u32 hasklig13 = font_address(r, 13);
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     CHECK(open_new(r, kNewScreen) != 0);
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 si = r.exec.alloc(StringInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 extend = r.exec.alloc(StringExtend_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 buffer = r.exec.alloc(40, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 si = r.exec.raw_alloc(StringInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 extend = r.exec.raw_alloc(StringExtend_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 buffer = r.exec.raw_alloc(40, MEMF_PUBLIC | MEMF_CLEAR);
     r.str(buffer, "abcdef");
     r.put32(extend + sex_Font, hasklig13);
     r.put32(si + si_Buffer, buffer);
@@ -10759,9 +10759,9 @@ void a_string_gadget_is_edited_from_the_keyboard() {
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     CHECK(open_new(r, kNewScreen) != 0);
     // A string gadget of 40 characters at most, holding "ab".
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 si = r.exec.alloc(StringInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 buffer = r.exec.alloc(40, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 si = r.exec.raw_alloc(StringInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 buffer = r.exec.raw_alloc(40, MEMF_PUBLIC | MEMF_CLEAR);
     r.str(buffer, "ab");
     r.put32(si + si_Buffer, buffer);
     r.put16(si + si_MaxChars, 40);
@@ -10887,9 +10887,9 @@ void a_long_int_gadget_takes_only_numbers_and_keeps_the_value() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     CHECK(open_new(r, kNewScreen) != 0);
-    const u32 gad = r.exec.alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 si = r.exec.alloc(StringInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 buffer = r.exec.alloc(16, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 si = r.exec.raw_alloc(StringInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 buffer = r.exec.raw_alloc(16, MEMF_PUBLIC | MEMF_CLEAR);
     r.put32(si + si_Buffer, buffer);
     r.put16(si + si_MaxChars, 10);
     put_gadget(r, gad, 0, 20, 20, 120, 10, GFLG_GADGHCOMP, GACT_RELVERIFY | GACT_LONGINT,

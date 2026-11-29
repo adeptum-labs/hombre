@@ -556,7 +556,7 @@ void env_variable_readable_via_dos_open() {
 
     // Call dos.library Open/Read on ENV:Editor from m68k code via Rig's Machine.
     Machine& m = rig.machine();
-    const u32 block = g_exec.alloc(0x1000, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 block = g_exec.raw_alloc(0x1000, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(block != 0);
     const u32 name_addr = block;
     const u32 buf_addr = block + 0x100;
@@ -615,7 +615,7 @@ void env_variable_readable_via_dos_open() {
         read_back.push_back(static_cast<char>(ch));
     }
     CHECK(read_back == "C:Ed \"fast\"");
-    g_exec.free(block, 0x1000);
+    g_exec.raw_free(block, 0x1000);
 }
 
 void local_variable_builtins() {

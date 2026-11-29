@@ -44,7 +44,7 @@ struct ExpansionNatives {
     // AllocConfigDev(): a cleared ConfigDev.
     static void alloc_config_dev(void* ctx, Machine& m) {
         ExpansionLibrary& e = of(ctx);
-        native::set_result(m, e.exec_->alloc(ExpansionLibrary::kConfigDevBytes,
+        native::set_result(m, e.exec_->alloc_mem(ExpansionLibrary::kConfigDevBytes,
                                              ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR));
     }
 
@@ -52,7 +52,7 @@ struct ExpansionNatives {
     static void free_config_dev(void* ctx, Machine& m) {
         ExpansionLibrary& e = of(ctx);
         if (m.cpu.a[0] != 0) {
-            e.exec_->free(m.cpu.a[0], ExpansionLibrary::kConfigDevBytes);
+            e.exec_->free_mem(m.cpu.a[0], ExpansionLibrary::kConfigDevBytes);
         }
     }
 
@@ -140,7 +140,7 @@ bool ExpansionLibrary::add_boot_node(Machine& m, Exec& exec, u32 device_node, i3
     if (base_ == 0) {
         return false;
     }
-    const u32 node = exec.alloc(kBootNodeBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 node = exec.alloc_mem(kBootNodeBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (node == 0) {
         return false;
     }

@@ -296,8 +296,8 @@ void open_amiga_screen(const BootInfo& info) {
     intuition.set_gadget_wheel(&GadTools::wheel_gadget);
     gadtools.set_intuition(&intuition);
     constexpr char title[] = "Hombre Workbench";
-    const u32 new_screen = exec.alloc(ndk::NewScreen_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    const u32 title_at = exec.alloc(sizeof(title), ndk::MEMF_PUBLIC);
+    const u32 new_screen = exec.alloc_mem(ndk::NewScreen_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 title_at = exec.alloc_mem(sizeof(title), ndk::MEMF_PUBLIC);
     if (new_screen == 0 || title_at == 0) {
         fail("no memory for the screen");
         return;
@@ -312,8 +312,8 @@ void open_amiga_screen(const BootInfo& info) {
     bus.w16(new_screen + ndk::ns_Type, ndk::CUSTOMSCREEN);
     bus.w32(new_screen + ndk::ns_DefaultTitle, title_at);
     amiga_screen = bus.ok() ? intuition.open_screen(new_screen, 0) : 0;
-    exec.free(new_screen, ndk::NewScreen_SIZEOF);
-    exec.free(title_at, sizeof(title));
+    exec.free_mem(new_screen, ndk::NewScreen_SIZEOF);
+    exec.free_mem(title_at, sizeof(title));
     if (amiga_screen == 0) {
         fail("could not open the screen");
         return;

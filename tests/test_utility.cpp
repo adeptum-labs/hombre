@@ -327,7 +327,7 @@ void tag_walks_are_bounded() {
     // The whole walk of one search shares one budget: a loop of control
     // tags around a tag that does not match ends after kMaxTagItems items,
     // not after kMaxTagItems for every item found.
-    const u32 kLong = g_exec.alloc(1u << 20, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 kLong = g_exec.raw_alloc(1u << 20, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(kLong != 0);
     constexpr u32 kIgnores = 1000;
     u32 at = kLong;

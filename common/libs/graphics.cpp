@@ -90,7 +90,7 @@ u32 guest_string(Exec& exec, Bus& b, const char* text) {
     while (text[bytes - 1] != 0) {
         ++bytes;
     }
-    const u32 copy = exec.alloc(bytes, ndk::MEMF_PUBLIC);
+    const u32 copy = exec.alloc_mem(bytes, ndk::MEMF_PUBLIC);
     for (u32 i = 0; copy != 0 && i < bytes; ++i) {
         b.w8(copy + i, static_cast<u8>(text[i]));
     }
@@ -1143,11 +1143,11 @@ struct GraphicsNatives {
         u32 first = 0;
         u32 prev = 0;
         for (u32 i = 0; i < set.count; ++i) {
-            const u32 rr = g.exec_->alloc(RegionRectangle_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+            const u32 rr = g.exec_->alloc_mem(RegionRectangle_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
             if (rr == 0) {
                 for (u32 at = first; at != 0;) {
                     const u32 next = b.r32(at + rr_Next);
-                    g.exec_->free(at, RegionRectangle_SIZEOF);
+                    g.exec_->free_mem(at, RegionRectangle_SIZEOF);
                     at = next;
                 }
                 return false;
@@ -1173,7 +1173,7 @@ struct GraphicsNatives {
         u32 rr = b.r32(region + rg_RegionRectangle);
         for (u32 i = 0; rr != 0 && i < kMaxRegionRects && b.ok(); ++i) {
             const u32 next = b.r32(rr + rr_Next);
-            g.exec_->free(rr, RegionRectangle_SIZEOF);
+            g.exec_->free_mem(rr, RegionRectangle_SIZEOF);
             rr = next;
         }
         b.w32(region + rg_RegionRectangle, 0);
@@ -1182,7 +1182,7 @@ struct GraphicsNatives {
     static Rect rect_arg(Bus& b, u32 at) { return read_rect(b, at); }
 
     static void new_region(void* ctx, Machine& m) {
-        native::set_result(m, of(ctx).exec_->alloc(Region_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR));
+        native::set_result(m, of(ctx).exec_->alloc_mem(Region_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR));
     }
 
     static void dispose_region(void* ctx, Machine& m) {
@@ -1193,7 +1193,7 @@ struct GraphicsNatives {
             return;
         }
         clear_rects(g, b, region);
-        g.exec_->free(region, Region_SIZEOF);
+        g.exec_->free_mem(region, Region_SIZEOF);
     }
 
     static void clear_region(void* ctx, Machine& m) {
@@ -1671,9 +1671,9 @@ struct GraphicsNatives {
         }
         const u32 color_bytes = entries * 2;
         constexpr u32 kType = ndk::MEMF_CHIP | ndk::MEMF_CLEAR;
-        const u32 map = g.exec_->alloc(ndk::ColorMap_SIZEOF, kType);
-        const u32 colors = g.exec_->alloc(color_bytes, kType);
-        const u32 low = g.exec_->alloc(color_bytes, kType);
+        const u32 map = g.exec_->alloc_mem(ndk::ColorMap_SIZEOF, kType);
+        const u32 colors = g.exec_->alloc_mem(color_bytes, kType);
+        const u32 low = g.exec_->alloc_mem(color_bytes, kType);
         u32 result = 0;
         if (map != 0 && colors != 0 && low != 0) {
             Bus b(m);
@@ -1684,9 +1684,9 @@ struct GraphicsNatives {
             result = b.ok() ? map : 0;
         }
         if (result == 0) {
-            g.exec_->free(colors, color_bytes);
-            g.exec_->free(low, color_bytes);
-            g.exec_->free(map, ndk::ColorMap_SIZEOF);
+            g.exec_->free_mem(colors, color_bytes);
+            g.exec_->free_mem(low, color_bytes);
+            g.exec_->free_mem(map, ndk::ColorMap_SIZEOF);
         }
         native::set_result(m, result);
     }
@@ -1706,9 +1706,9 @@ struct GraphicsNatives {
         if (!b.ok()) {
             return;
         }
-        g.exec_->free(colors, entries * 2);
-        g.exec_->free(low, entries * 2);
-        g.exec_->free(map, ndk::ColorMap_SIZEOF);
+        g.exec_->free_mem(colors, entries * 2);
+        g.exec_->free_mem(low, entries * 2);
+        g.exec_->free_mem(map, ndk::ColorMap_SIZEOF);
     }
 
     // WritePixelArray8 and ReadPixelArray8(rp A0, xstart D0, ystart D1,
@@ -2011,7 +2011,7 @@ struct GraphicsNatives {
         const u32 bytes = raster_bytes(m.cpu.d[0], m.cpu.d[1]);
         u32 result = 0;
         if (bytes != 0 && g.exec_ != nullptr) {
-            result = g.exec_->alloc(bytes, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+            result = g.exec_->alloc_mem(bytes, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
         }
         native::set_result(m, result);
     }
@@ -2147,7 +2147,7 @@ struct GraphicsNatives {
             row_bytes > 0xFFFF || height > 0xFFFF) {
             return;
         }
-        const u32 bitmap = g.exec_->alloc(ndk::BitMap_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 bitmap = g.exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (bitmap == 0) {
             return;
         }
@@ -2157,7 +2157,7 @@ struct GraphicsNatives {
         b.w8(bitmap + ndk::bm_Flags, m.cpu.d[3] & 0xFF);
         b.w8(bitmap + ndk::bm_Depth, depth);
         for (u32 plane = 0; plane < depth; ++plane) {
-            const u32 at = g.exec_->alloc(row_bytes * height, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+            const u32 at = g.exec_->alloc_mem(row_bytes * height, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
             if (at == 0) {
                 free_bitmap_planes(g, b, bitmap, plane);
                 return;
@@ -2174,10 +2174,10 @@ struct GraphicsNatives {
         for (u32 plane = 0; plane < planes; ++plane) {
             const u32 at = b.r32(bitmap + ndk::bm_Planes + plane * 4);
             if (at != 0 && b.ok()) {
-                g.exec_->free(at, bytes);
+                g.exec_->free_mem(at, bytes);
             }
         }
-        g.exec_->free(bitmap, ndk::BitMap_SIZEOF);
+        g.exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
     }
 
     // FreeBitMap(bitmap A0): one AllocBitMap made.
@@ -2203,7 +2203,7 @@ struct GraphicsNatives {
         const u32 p = m.cpu.a[0];
         const u32 bytes = raster_bytes(m.cpu.d[0], m.cpu.d[1]);
         if (p != 0 && bytes != 0 && g.exec_ != nullptr) {
-            g.exec_->free(p, bytes);
+            g.exec_->free_mem(p, bytes);
         }
     }
 
@@ -2519,7 +2519,7 @@ struct GraphicsNatives {
         while (name[name_bytes - 1] != 0) {
             ++name_bytes;
         }
-        const u32 block = g.exec_->alloc(kMonitorSpecBytes + name_bytes,
+        const u32 block = g.exec_->alloc_mem(kMonitorSpecBytes + name_bytes,
                                          ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (block == 0) {
             return 0;
@@ -2907,7 +2907,7 @@ struct GraphicsNatives {
             at += 8;
         }
         const u32 bytes = 4 + (count + 1) * 8;
-        const u32 block = g.exec_->alloc(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 block = g.exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (block == 0) {
             return 0;
         }
@@ -2921,7 +2921,7 @@ struct GraphicsNatives {
 
     static void free_tags(Graphics& g, Bus& b, u32 list) {
         if (list != 0) {
-            g.exec_->free(list - 4, b.r32(list - 4));
+            g.exec_->free_mem(list - 4, b.r32(list - 4));
         }
     }
 
@@ -2943,7 +2943,7 @@ struct GraphicsNatives {
         if (font_extension(b, font) != 0) {
             return true;
         }
-        const u32 tfe = g.exec_->alloc(kTfeSize, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 tfe = g.exec_->alloc_mem(kTfeSize, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (tfe == 0) {
             return false;
         }
@@ -2969,7 +2969,7 @@ struct GraphicsNatives {
         b.w32(font + ndk::mn_ReplyPort, b.r32(tfe + kTfeOrigReplyPort));
         b.w8(font + ndk::tf_Style, b.r8(font + ndk::tf_Style) & ~kFsfTagged & 0xFF);
         free_tags(g, b, b.r32(tfe + kTfeTags));
-        g.exec_->free(tfe, kTfeSize);
+        g.exec_->free_mem(tfe, kTfeSize);
     }
 
     // AskSoftStyle(rp A1): the styles that can be made for the
@@ -3236,19 +3236,19 @@ u32 Graphics::alloc_deep_bitmap(u32 width, u32 height, PixFmt fmt) {
                                                               pixel_bytes)) {
         return 0;
     }
-    const u32 bitmap = exec_->alloc(ndk::BitMap_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 bitmap = exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (bitmap == 0) {
         return 0;
     }
     const u32 pixels =
-        exec_->alloc(static_cast<u32>(pixel_bytes), ndk::MEMF_FAST | ndk::MEMF_CLEAR);
+        exec_->alloc_mem(static_cast<u32>(pixel_bytes), ndk::MEMF_FAST | ndk::MEMF_CLEAR);
     DeepBitmap entry{bitmap, pixels, static_cast<u32>(pixel_bytes), width, height, row_bytes,
                      fmt, 0};
     if (pixels == 0 || !deep_bitmaps_.add(entry)) {
         if (pixels != 0) {
-            exec_->free(pixels, static_cast<u32>(pixel_bytes));
+            exec_->free_mem(pixels, static_cast<u32>(pixel_bytes));
         }
-        exec_->free(bitmap, ndk::BitMap_SIZEOF);
+        exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
         return 0;
     }
     Bus b(*machine_);
@@ -3273,8 +3273,8 @@ void Graphics::free_deep_bitmap(u32 bitmap) {
     if (deep == nullptr || exec_ == nullptr) {
         return;
     }
-    exec_->free(deep->pixels, deep->pixel_bytes);
-    exec_->free(bitmap, ndk::BitMap_SIZEOF);
+    exec_->free_mem(deep->pixels, deep->pixel_bytes);
+    exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
     deep_bitmaps_.remove(bitmap);
 }
 
@@ -3301,7 +3301,7 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
 
     const u32 base = exec.make_native_library(kGraphicsName, kHombreLibVersion, vectors_, kVectors,
                                               this, kGfxBaseSize);
-    const u32 attr = exec.alloc(ndk::TextAttr_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 attr = exec.alloc_mem(ndk::TextAttr_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (base == 0 || attr == 0) {
         return false;
     }
@@ -3360,7 +3360,7 @@ u32 Graphics::add_rom_font(Bus& b, const RomFont& font, u32 name) {
     const u32 loc_bytes = glyphs * 4;
     const u32 data_bytes = font.modulo * font.y_size;
     const u32 coverage_bytes = font.coverage != nullptr ? font.coverage_modulo * font.y_size : 0;
-    const u32 tf = exec_->alloc(
+    const u32 tf = exec_->alloc_mem(
         ndk::TextFont_SIZEOF + loc_bytes + data_bytes + coverage_bytes,
         ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (tf == 0) {
@@ -3399,7 +3399,7 @@ u32 Graphics::add_rom_font(Bus& b, const RomFont& font, u32 name) {
         // The tag list ExtendFont copies onto the font holds Hombre's two
         // coverage tags and their terminator.
         constexpr u32 kTagItems = 3;
-        const u32 tags = exec_->alloc(kTagItems * 8, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 tags = exec_->alloc_mem(kTagItems * 8, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (tags == 0) {
             return 0;
         }
@@ -3408,7 +3408,7 @@ u32 Graphics::add_rom_font(Bus& b, const RomFont& font, u32 name) {
         b.w32(tags + 8, kTagCoverageModulo);
         b.w32(tags + 12, font.coverage_modulo);
         const bool extended = GraphicsNatives::extend(*this, b, tf, tags);
-        exec_->free(tags, kTagItems * 8);
+        exec_->free_mem(tags, kTagItems * 8);
         if (!extended) {
             return 0;
         }

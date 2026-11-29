@@ -228,6 +228,7 @@ void an_allocation_after_the_run_ended_gives_a_block() {
                                  {nullptr, nullptr}, {allocate_after_the_end, "End"}};
     const u32 lib = g_exec.make_native_library("end.library", kHombreLibVersion, fns, 5);
     g_after_end = 0;
+    r.put32(kCount, 0);  // making the library allocated through the patch
     CHECK_EQ(r.call(lib, 30), ExitReason::BusError);
     CHECK(g_after_end != 0);
     CHECK(g_after_end != 64u);

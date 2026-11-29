@@ -126,13 +126,13 @@ struct LayersNatives {
     // NewLayerInfo: an empty Layer_Info, or 0.
     static void new_layer_info(void* ctx, Machine& m) {
         native::set_result(
-            m, of(ctx).exec_->alloc(kLayerInfoBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR));
+            m, of(ctx).exec_->alloc_mem(kLayerInfoBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR));
     }
 
     // DisposeLayerInfo: gives back the Layer_Info at A0.
     static void dispose_layer_info(void* ctx, Machine& m) {
         if (m.cpu.a[0] != 0) {
-            of(ctx).exec_->free(m.cpu.a[0], kLayerInfoBytes);
+            of(ctx).exec_->free_mem(m.cpu.a[0], kLayerInfoBytes);
         }
     }
 
@@ -157,14 +157,14 @@ struct LayersNatives {
             return;
         }
         Exec& exec = *layers.exec_;
-        const u32 layer = exec.alloc(ndk::Layer_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-        const u32 rp = exec.alloc(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 layer = exec.alloc_mem(ndk::Layer_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 rp = exec.alloc_mem(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (layer == 0 || rp == 0) {
             if (layer != 0) {
-                exec.free(layer, ndk::Layer_SIZEOF);
+                exec.free_mem(layer, ndk::Layer_SIZEOF);
             }
             if (rp != 0) {
-                exec.free(rp, ndk::RastPort_SIZEOF);
+                exec.free_mem(rp, ndk::RastPort_SIZEOF);
             }
             return;
         }
@@ -189,8 +189,8 @@ struct LayersNatives {
         const u32 layer = m.cpu.a[1];
         for (auto it = layers.made_.begin(); it != layers.made_.end(); ++it) {
             if (it->layer == layer) {
-                layers.exec_->free(it->rp, ndk::RastPort_SIZEOF);
-                layers.exec_->free(it->layer, ndk::Layer_SIZEOF);
+                layers.exec_->free_mem(it->rp, ndk::RastPort_SIZEOF);
+                layers.exec_->free_mem(it->layer, ndk::Layer_SIZEOF);
                 layers.made_.erase(it);
                 native::set_result(m, 1);
                 return;
@@ -231,14 +231,14 @@ bool Layers::init(Machine& m, Exec& exec) {
     for (const Function& f : kFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
-    const u32 id_string = exec.alloc(sizeof kIdString, ndk::MEMF_PUBLIC);
+    const u32 id_string = exec.alloc_mem(sizeof kIdString, ndk::MEMF_PUBLIC);
     if (id_string == 0) {
         return false;
     }
     const u32 base =
         exec.make_native_library(kName, kHombreLibVersion, vectors_, kVectors, this);
     if (base == 0) {
-        exec.free(id_string, sizeof kIdString);
+        exec.free_mem(id_string, sizeof kIdString);
         return false;
     }
     Bus b(m);

@@ -92,7 +92,7 @@ i32 Exec::install_patch(const HombrePatchDesc& d, u32& handle, u32& old_fn) {
     if (native_patch_count_ == kMaxNativePatches || patches_.full()) {
         return HOMBRE_E_FULL;
     }
-    const u32 stub = alloc(4, ndk::MEMF_PUBLIC);
+    const u32 stub = raw_alloc(4, ndk::MEMF_PUBLIC);
     if (stub == 0) {
         return HOMBRE_E_FAILED;
     }
@@ -107,7 +107,7 @@ i32 Exec::install_patch(const HombrePatchDesc& d, u32& handle, u32& old_fn) {
     // Owned by no program, whatever code the processor was last in.
     patch.replaced = set_vector(d.library, patch.vector, stub, 0, 0);
     if (patch.replaced == 0) {
-        free(stub, 4);
+        raw_free(stub, 4);
         return HOMBRE_E_VECTOR;
     }
     handle = ++native_patch_count_;

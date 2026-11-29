@@ -1,0 +1,99 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+// Exec with every native library and device in it.
+
+#include "libs/audio_device.hpp"
+#include "libs/console_device.hpp"
+#include "libs/cybergraphics.hpp"
+#include "libs/dos.hpp"
+#include "libs/expansion_library.hpp"
+#include "libs/gadtools.hpp"
+#include "libs/graphics.hpp"
+#include "libs/icon.hpp"
+#include "libs/image_dt.hpp"
+#include "libs/input_device.hpp"
+#include "libs/intuition.hpp"
+#include "libs/keymap_library.hpp"
+#include "libs/layers.hpp"
+#include "libs/picture_dt.hpp"
+#include "libs/scsi_device.hpp"
+#include "libs/timer_device.hpp"
+#include "libs/utility.hpp"
+#include "libs/version_library.hpp"
+#include "libs/workbench.hpp"
+#include "exec_rig.hpp"
+#include "ofs_writer.hpp"
+
+namespace exec_rig {
+
+// Static storage, as the kernel keeps them.
+TimerDevice g_timer;
+AudioDevice g_audio;
+ScsiDevice g_scsi;
+Utility g_utility;
+Layers g_layers;
+VersionLibrary g_version;
+ExpansionLibrary g_expansion;
+KeymapLibrary g_keymap;
+ConsoleDevice g_console;
+InputDevice g_input;
+Dos g_dos;
+Icon g_icon;
+DisplayState g_display;
+Graphics g_graphics;
+Intuition g_intuition;
+GadTools g_gadtools;
+CyberGraphics g_cybergraphics;
+PictureDataType g_picture;
+ImageDataType g_images;
+Workbench g_workbench;
+
+void make_every_library(Rig& r) {
+    static std::vector<u8> image = build_adf("Cover", false, {});
+    static AdfVolume volume;
+    CHECK(adf_mount(image.data(), image.size(), volume) == FsError::Ok);
+    CHECK(g_timer.init(r.m, g_exec));
+    CHECK(g_audio.init(r.m, g_exec));
+    CHECK(g_scsi.init(r.m, g_exec, nullptr));
+    CHECK(g_utility.init(r.m, g_exec));
+    CHECK(g_layers.init(r.m, g_exec));
+    CHECK(g_version.init(r.m, g_exec));
+    CHECK(g_expansion.init(r.m, g_exec));
+    CHECK(g_keymap.init(r.m, g_exec));
+    CHECK(g_console.init(r.m, g_exec, g_keymap));
+    CHECK(g_input.init(r.m, g_exec));
+    CHECK(g_dos.init(r.m, g_exec, volume, nullptr, nullptr));
+    CHECK(g_icon.init(r.m, g_exec, g_dos));
+    CHECK(g_graphics.init(r.m, g_exec, g_display));
+    CHECK(g_intuition.init(r.m, g_exec, g_graphics, g_display));
+    CHECK(g_gadtools.init(r.m, g_exec, g_graphics));
+    CHECK(g_cybergraphics.init(r.m, g_exec, g_graphics));
+    CHECK(g_picture.init(r.m, g_exec, g_graphics, g_intuition));
+    CHECK(g_images.init(r.m, g_exec, g_intuition, g_dos));
+    CHECK(g_workbench.init(r.m, g_exec, g_dos, g_graphics, g_intuition, g_gadtools, g_icon));
+}
+
+}  // namespace exec_rig

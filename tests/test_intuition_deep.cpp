@@ -406,7 +406,7 @@ void super_bitmap_window_on_deep_screen() {
     constexpr u32 kSuper = kData + 0x400;
     constexpr u32 kBytesPerRow = 8;
     constexpr u32 kRows = 32;
-    const u32 planes = r.exec.alloc(kBytesPerRow * kRows * 2, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    const u32 planes = r.exec.raw_alloc(kBytesPerRow * kRows * 2, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
     CHECK(planes != 0);
     r.put16(kSuper + ndk::bm_BytesPerRow, kBytesPerRow);
     r.put16(kSuper + ndk::bm_Rows, kRows);

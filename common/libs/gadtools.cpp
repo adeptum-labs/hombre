@@ -376,7 +376,7 @@ struct GadToolsNatives {
             native::set_result(m, 0);
             return;
         }
-        const u32 vi = g.exec_->alloc(kVisualInfoBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 vi = g.exec_->alloc_mem(kVisualInfoBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (vi == 0) {
             native::set_result(m, 0);
             return;
@@ -400,7 +400,7 @@ struct GadToolsNatives {
     static void release_visual_info(GadTools& g, Bus& b, u32 vi) {
         g.graphics_->close_font(b.r32(vi + vi_Font));
         b.w32(vi + vi_Magic, 0);
-        g.exec_->free(vi, kVisualInfoBytes);
+        g.exec_->free_mem(vi, kVisualInfoBytes);
     }
 
     static void free_visual_info(void* ctx, Machine& m) {
@@ -428,7 +428,7 @@ struct GadToolsNatives {
     }
 
     static u32 make_context(GadTools& g, Bus& b, u32 list) {
-        const u32 gadget = g.exec_->alloc(kGadgetBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 gadget = g.exec_->alloc_mem(kGadgetBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (gadget == 0) {
             return 0;
         }
@@ -453,7 +453,7 @@ struct GadToolsNatives {
             if ((b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GADTOOLS) != 0) {
                 drop_text_copy(g, b, gadget);
                 g.graphics_->close_font(b.r32(gadget + gt_Font));
-                g.exec_->free(gadget, kGadgetBytes);
+                g.exec_->free_mem(gadget, kGadgetBytes);
             }
             gadget = next;
         }
@@ -463,7 +463,7 @@ struct GadToolsNatives {
         const u32 bytes = b.r32(gadget + gt_CopyBytes);
         const u32 text = b.r32(gadget + gt_Text);
         if (b.ok() && bytes != 0 && text != 0) {
-            g.exec_->free(text, bytes);
+            g.exec_->free_mem(text, bytes);
         }
         b.w32(gadget + gt_CopyBytes, 0);
     }
@@ -490,7 +490,7 @@ struct GadToolsNatives {
                                                                  : kDefaultMaxChars;
         u32 bytes = buffer && length + 1 < string_chars ? string_chars : length + 1;
         bytes = bytes < max_chars ? max_chars : bytes;
-        const u32 at = g.exec_->alloc(bytes + undo, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 at = g.exec_->alloc_mem(bytes + undo, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (at == 0) {
             b.w32(gadget + gt_Text, 0);
             return;
@@ -884,10 +884,10 @@ struct GadToolsNatives {
         const u32 kinds[3] = {kListScrollerKind, kListUpKind, kListDownKind};
         u32 parts[3] = {0, 0, 0};
         for (u32 i = 0; i < 3; ++i) {
-            parts[i] = g.exec_->alloc(kGadgetBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+            parts[i] = g.exec_->alloc_mem(kGadgetBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
             if (parts[i] == 0) {
                 for (u32 made = 0; made < i; ++made) {
-                    g.exec_->free(parts[made], kGadgetBytes);
+                    g.exec_->free_mem(parts[made], kGadgetBytes);
                 }
                 return 0;
             }
@@ -997,7 +997,7 @@ struct GadToolsNatives {
         if (previous == 0 || ng == 0) {
             return 0;
         }
-        const u32 gadget = g.exec_->alloc(kGadgetBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        const u32 gadget = g.exec_->alloc_mem(kGadgetBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (gadget == 0) {
             return 0;
         }
@@ -1099,7 +1099,7 @@ struct GadToolsNatives {
             first = make_list_parts(g, b, gadget);
             if (first == 0) {
                 g.graphics_->close_font(font);
-                g.exec_->free(gadget, kGadgetBytes);
+                g.exec_->free_mem(gadget, kGadgetBytes);
                 return 0;
             }
             sync_list(b, gadget);
@@ -1246,7 +1246,7 @@ struct GadToolsNatives {
             LogLine().text("gadtools: FreeMenus of a strip it did not make").send();
             return;
         }
-        g.exec_->free(block, b.r32(block + 4));
+        g.exec_->free_mem(block, b.r32(block + 4));
     }
 
     // The width in pixels of the guest string at label in the font.
@@ -1513,7 +1513,7 @@ u32 GadTools::create_menus(u32 array) {
     if (count == kMaxNewMenus) {
         return 0;
     }
-    const u32 block = exec_->alloc(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
         return 0;
     }
@@ -1599,7 +1599,7 @@ u32 GadTools::create_menus(u32 array) {
         }
     }
     if (!b.ok() || first_menu == 0) {
-        exec_->free(block, bytes);
+        exec_->free_mem(block, bytes);
         return 0;
     }
     return first_menu;
@@ -1774,7 +1774,7 @@ void GadToolsNatives::set_integer_number(GadTools& g, Bus& b, u32 gadget, i32 va
     char text[12];
     const u32 length = format_number(value, text);
     const u32 bytes = length + 1 > max_chars ? length + 1 : max_chars;
-    const u32 at = g.exec_->alloc(bytes + max_chars, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 at = g.exec_->alloc_mem(bytes + max_chars, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (at == 0) {
         b.w32(gadget + gt_Text, 0);
         return;
@@ -2724,14 +2724,14 @@ bool GadTools::init(Machine& m, Exec& exec, Graphics& graphics) {
     for (const GadToolsFunction& f : kGadToolsFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
-    const u32 id_string = exec.alloc(sizeof kIdString, ndk::MEMF_PUBLIC);
+    const u32 id_string = exec.alloc_mem(sizeof kIdString, ndk::MEMF_PUBLIC);
     if (id_string == 0) {
         return false;
     }
     const u32 base = exec.make_native_library(kGadToolsName, kHombreLibVersion, vectors_,
                                               kVectors, this);
     if (base == 0) {
-        exec.free(id_string, sizeof kIdString);
+        exec.free_mem(id_string, sizeof kIdString);
         return false;
     }
     Bus b(m);

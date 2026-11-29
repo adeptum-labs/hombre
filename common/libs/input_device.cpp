@@ -338,9 +338,9 @@ bool InputDevice::start_task() {
     if (task_ != 0) {
         return true;
     }
-    const u32 task = exec_->alloc(kTaskBlock, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 stack = exec_->alloc(kStackBytes, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 events = exec_->alloc(kBatchEvents * kEventStride, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 task = exec_->alloc_mem(kTaskBlock, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 stack = exec_->alloc_mem(kStackBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 events = exec_->alloc_mem(kBatchEvents * kEventStride, MEMF_PUBLIC | MEMF_CLEAR);
     const Mem mem{*m_};
     bool ok = task != 0 && stack != 0 && events != 0;
     for (u32 i = 0; ok && i < sizeof kTaskName; ++i) {
@@ -359,13 +359,13 @@ bool InputDevice::start_task() {
     }
     LogLine().text("input.device: cannot start its task").send();
     if (task != 0) {
-        exec_->free(task, kTaskBlock);
+        exec_->free_mem(task, kTaskBlock);
     }
     if (stack != 0) {
-        exec_->free(stack, kStackBytes);
+        exec_->free_mem(stack, kStackBytes);
     }
     if (events != 0) {
-        exec_->free(events, kBatchEvents * kEventStride);
+        exec_->free_mem(events, kBatchEvents * kEventStride);
     }
     return false;
 }

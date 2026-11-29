@@ -291,7 +291,7 @@ u32 Boopsi::make_native_class(const char* name, u32 super, u32 inst_size,
         LogLine().text("intuition: no native ids left for ").text(name).send();
         return 0;
     }
-    const u32 stub = exec_->alloc(4, MEMF_PUBLIC);
+    const u32 stub = exec_->alloc_mem(4, MEMF_PUBLIC);
     if (stub == 0) {
         return 0;
     }
@@ -304,7 +304,7 @@ u32 Boopsi::make_native_class(const char* name, u32 super, u32 inst_size,
         ++length;
     }
     const u32 bytes = IClass_SIZEOF + length + 1;
-    const u32 cl = exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 cl = exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
     if (cl == 0) {
         return 0;
     }
@@ -353,7 +353,7 @@ u32 Boopsi::make_class(u32 id, u32 super_id, u32 super_class, u32 inst_size, u32
         }
     }
     const u32 bytes = IClass_SIZEOF + length + 1;
-    const u32 cl = exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 cl = exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
     if (cl == 0) {
         return 0;
     }
@@ -367,7 +367,7 @@ u32 Boopsi::make_class(u32 id, u32 super_id, u32 super_class, u32 inst_size, u32
     b.w16(cl + cl_InstSize, inst_size & 0xFFFF);
     b.w32(super + cl_SubclassCount, b.r32(super + cl_SubclassCount) + 1);
     if (!b.ok()) {
-        exec_->free(cl, bytes);
+        exec_->free_mem(cl, bytes);
         return 0;
     }
     if constexpr (kBoopsiTrace) {
@@ -430,7 +430,7 @@ bool Boopsi::free_class(u32 cl) {
     if constexpr (kBoopsiTrace) {
         boopsi_trace::freed_class(trace_, cl);
     }
-    exec_->free(cl, bytes);
+    exec_->free_mem(cl, bytes);
     return true;
 }
 
@@ -604,7 +604,7 @@ u32 Boopsi::send(u32 cl, u32 object, const u32* longs, u32 count) {
     if (count == 0 || count > kMaxMessageLongs) {
         return 0;
     }
-    const u32 msg = exec_->alloc(count * 4, MEMF_PUBLIC);
+    const u32 msg = exec_->alloc_mem(count * 4, MEMF_PUBLIC);
     if (msg == 0) {
         return 0;
     }
@@ -613,7 +613,7 @@ u32 Boopsi::send(u32 cl, u32 object, const u32* longs, u32 count) {
         b.w32(msg + i * 4, longs[i]);
     }
     const u32 result = b.ok() ? coerce_method(cl, object, msg) : 0;
-    exec_->free(msg, count * 4);
+    exec_->free_mem(msg, count * 4);
     return result;
 }
 
@@ -681,7 +681,7 @@ u32 Boopsi::root_dispatch(u32 cl, u32 object, u32 msg) {
         // The object of OM_NEW is the class the object is made from.
         const u32 true_class = object;
         const u32 bytes = object_bytes(true_class);
-        const u32 block = exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 block = exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (block == 0) {
             return 0;
         }
@@ -696,7 +696,7 @@ u32 Boopsi::root_dispatch(u32 cl, u32 object, u32 msg) {
         }
         const u32 count = b.r32(true_class + cl_ObjectCount);
         b.w32(true_class + cl_ObjectCount, count != 0 ? count - 1 : 0);
-        exec_->free(object - Object_SIZEOF, object_bytes(true_class));
+        exec_->free_mem(object - Object_SIZEOF, object_bytes(true_class));
         return 0;
     }
     case OM_ADDTAIL: {
@@ -1114,7 +1114,7 @@ class GuestTags {
 public:
     GuestTags(Exec& exec, Machine& m, const u32* pairs, u32 count)
         : exec_(exec), bytes_((count + 1) * tags::kItemBytes) {
-        list_ = exec.alloc(bytes_, MEMF_PUBLIC | MEMF_CLEAR);
+        list_ = exec.alloc_mem(bytes_, MEMF_PUBLIC | MEMF_CLEAR);
         if (list_ == 0) {
             return;
         }
@@ -1125,13 +1125,13 @@ public:
         }
         b.w32(list_ + count * tags::kItemBytes, tags::kTagDone);
         if (!b.ok()) {
-            exec.free(list_, bytes_);
+            exec.free_mem(list_, bytes_);
             list_ = 0;
         }
     }
     ~GuestTags() {
         if (list_ != 0) {
-            exec_.free(list_, bytes_);
+            exec_.free_mem(list_, bytes_);
         }
     }
     GuestTags(const GuestTags&) = delete;

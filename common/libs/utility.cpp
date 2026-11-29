@@ -344,7 +344,7 @@ u32 alloc_tags(Exec& exec, Bus& b, u32 count) {
     if (count >= Utility::kMaxTagItems) {
         return 0;
     }
-    const u32 block = exec.alloc(kTagHeader + count * ti_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 block = exec.alloc_mem(kTagHeader + count * ti_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     if (block == 0) {
         return 0;
     }
@@ -504,7 +504,7 @@ void free_tag_items(void* ctx, Machine& m) {
     Bus b(m);
     const u32 count = b.r32(list - kTagHeader);
     if (b.ok()) {
-        static_cast<Utility*>(ctx)->exec().free(list - kTagHeader,
+        static_cast<Utility*>(ctx)->exec().free_mem(list - kTagHeader,
                                                 kTagHeader + count * ti_SIZEOF);
     }
 }
@@ -618,14 +618,14 @@ bool Utility::init(Machine& m, Exec& exec) {
     for (const UtilityFunction& f : kUtilityFunctions) {
         vectors_[f.lvo / LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
-    const u32 id_string = exec.alloc(sizeof kIdString, MEMF_PUBLIC);
+    const u32 id_string = exec.alloc_mem(sizeof kIdString, MEMF_PUBLIC);
     if (id_string == 0) {
         return false;
     }
     const u32 base = exec.make_native_library(kUtilityName, kHombreLibVersion, vectors_, kVectors,
                                               this, UtilityBase_SIZEOF);
     if (base == 0) {
-        exec.free(id_string, sizeof kIdString);
+        exec.free_mem(id_string, sizeof kIdString);
         return false;
     }
     Bus b(m);
@@ -675,7 +675,7 @@ u32 Utility::alloc_named_object(u32 name, u32 tags) {
     }
     const u32 user_at = (kNoNameAt + length + 1 + 7) & ~7u;
     const u32 bytes = user_at + user;
-    const u32 object = exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 object = exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
     if (object == 0) {
         return 0;
     }
@@ -688,7 +688,7 @@ u32 Utility::alloc_named_object(u32 name, u32 tags) {
     b.w32(object + kNoPriority, static_cast<u32>(static_cast<i32>(static_cast<i8>(priority))));
     b.w32(object + kNoBytes, bytes);
     if (!b.ok()) {
-        exec_->free(object, bytes);
+        exec_->free_mem(object, bytes);
         return 0;
     }
     return object;
@@ -879,7 +879,7 @@ void Utility::free_named_object(u32 object) {
         return;
     }
     unlink_named_object(object);
-    exec_->free(object, bytes);
+    exec_->free_mem(object, bytes);
 }
 
 u32 Utility::named_object_name(u32 object) const {

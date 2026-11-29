@@ -287,11 +287,11 @@ constexpr u32 DTERROR_INVALID_DATA = 2008;
 class Scratch {
 public:
     Scratch(Exec& exec, u32 bytes) : exec_(exec), bytes_(bytes) {
-        addr_ = exec.alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+        addr_ = exec.alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
     }
     ~Scratch() {
         if (addr_ != 0) {
-            exec_.free(addr_, bytes_);
+            exec_.free_mem(addr_, bytes_);
         }
     }
     Scratch(const Scratch&) = delete;
@@ -534,7 +534,7 @@ struct PictureDataType::Ops {
         release_pens();
         const u32 mask = get(kMaskPlane);
         if (mask != 0) {
-            p.exec_->free(mask, get(kMaskBytes));
+            p.exec_->free_mem(mask, get(kMaskBytes));
         }
         put(kMaskPlane, 0);
         put(kMaskBytes, 0);
@@ -556,11 +556,11 @@ struct PictureDataType::Ops {
         put(kFlags, flags() & ~kGrey);
         const u32 old = get(kColours);
         if (old != 0) {
-            p.exec_->free(old, get(kColoursBytes));
+            p.exec_->free_mem(old, get(kColoursBytes));
         }
         const u32 registers = (count * 3 + 3) & ~3u;
         const u32 bytes = registers + count * 24 + ((count + 3) & ~3u) * 3;
-        const u32 block = count != 0 ? p.exec_->alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR) : 0;
+        const u32 block = count != 0 ? p.exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR) : 0;
         const u32 bytes_table = (count + 3) & ~3u;
         put(kColours, block);
         put(kColoursBytes, block != 0 ? bytes : 0);
@@ -593,7 +593,7 @@ struct PictureDataType::Ops {
     void free_pixel_data() {
         const u32 block = get(kPixelData);
         if (block != 0) {
-            p.exec_->free(block, get(kPixelBytes));
+            p.exec_->free_mem(block, get(kPixelBytes));
         }
         put(kPixelData, 0);
         put(kPixelWidth, 0);
@@ -650,7 +650,7 @@ struct PictureDataType::Ops {
             return true;
         }
         free_pixel_data();
-        const u32 block = p.exec_->alloc(static_cast<u32>(bytes), MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 block = p.exec_->alloc_mem(static_cast<u32>(bytes), MEMF_PUBLIC | MEMF_CLEAR);
         if (block == 0) {
             return false;
         }
@@ -1046,7 +1046,7 @@ struct PictureDataType::Ops {
         release_remap();
         const u32 block = get(kColours);
         if (block != 0) {
-            p.exec_->free(block, get(kColoursBytes));
+            p.exec_->free_mem(block, get(kColoursBytes));
             put(kColours, 0);
         }
         free_bitmap(get(kOwnedSource));
@@ -1558,12 +1558,12 @@ struct PictureDataType::Ops {
         if (bytes == 0 || bytes > 0xFFFFFFFFu || u64{stride} * 8 < src.width) {
             return ERROR_NO_FREE_STORE;
         }
-        const u32 plane = p.exec_->alloc(static_cast<u32>(bytes), MEMF_CHIP | MEMF_CLEAR);
+        const u32 plane = p.exec_->alloc_mem(static_cast<u32>(bytes), MEMF_CHIP | MEMF_CLEAR);
         if (plane == 0) {
             return ERROR_NO_FREE_STORE;
         }
         const auto fail = [&](u32 error) {
-            p.exec_->free(plane, static_cast<u32>(bytes));
+            p.exec_->free_mem(plane, static_cast<u32>(bytes));
             return stopped() ? 0 : error;
         };
         Pixel pixels[kRun];
@@ -2099,7 +2099,7 @@ struct PictureDataType::Ops {
                 why = "no memory";
                 return false;
             }
-            req_ = ops_.p.exec_->alloc(kClipboardRequest, MEMF_PUBLIC | MEMF_CLEAR);
+            req_ = ops_.p.exec_->alloc_mem(kClipboardRequest, MEMF_PUBLIC | MEMF_CLEAR);
             if (req_ == 0) {
                 why = "no memory";
                 return false;
@@ -2189,7 +2189,7 @@ struct PictureDataType::Ops {
                                            d0);
             }
             if (req_ != 0) {
-                ops_.p.exec_->free(req_, kClipboardRequest);
+                ops_.p.exec_->free_mem(req_, kClipboardRequest);
             }
             ops_.p.exec_->delete_port(port_);
         }
@@ -2825,7 +2825,7 @@ u32 PictureDataType::make_class(void* ctx, u32) {
     }
     // The methods list and the stipple in one block, made once and kept.
     if (self.methods_ == 0) {
-        const u32 block = self.exec_->alloc(sizeof kMethods + sizeof kStipple, MEMF_PUBLIC);
+        const u32 block = self.exec_->alloc_mem(sizeof kMethods + sizeof kStipple, MEMF_PUBLIC);
         if (block == 0) {
             return 0;
         }
@@ -2837,7 +2837,7 @@ u32 PictureDataType::make_class(void* ctx, u32) {
             b.w16(block + sizeof kMethods + i * 2, kStipple[i]);
         }
         if (!b.ok()) {
-            self.exec_->free(block, sizeof kMethods + sizeof kStipple);
+            self.exec_->free_mem(block, sizeof kMethods + sizeof kStipple);
             return 0;
         }
         self.methods_ = block;

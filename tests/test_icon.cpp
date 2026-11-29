@@ -1000,7 +1000,7 @@ void put_disk_object_writes_every_tool_type() {
     // An array without an end that a file could hold is refused.
     const u32 big = get_disk_object(r, "Tools/Tool");
     CHECK(big != 0);
-    const u32 scratch = g_exec.alloc(16 + 20000 * 4, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 scratch = g_exec.raw_alloc(16 + 20000 * 4, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(scratch != 0);
     const u32 endless = scratch + 16;
     const u32 word = r.str(endless - 16, "X");
