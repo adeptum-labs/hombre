@@ -122,9 +122,29 @@ void a_failing_alloc_mem_patch_fails_the_call_cleanly() {
     }
 }
 
+// An AllocVec as exec lays it out: the size in the longword before the
+// block, which therefore sits four bytes past an AllocMem boundary.
+void answer_offset_block(HombreCall*, HombreRegs* regs, void* user) {
+    regs->d[0] = *static_cast<u32*>(user) + 4;
+}
+
+void a_longword_aligned_alloc_vec_block_is_taken() {
+    Rig r;
+    u32 block = g_exec.raw_alloc(64, MEMF_PUBLIC);
+    CHECK(block != 0);
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), r.base(),
+                               -static_cast<i32>(exec_lvo::AllocVec), 0, answer_offset_block,
+                               &block, "offset vec"};
+    u32 handle = 0;
+    u32 old = 0;
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
+    CHECK_EQ(g_exec.alloc_vec(32, MEMF_PUBLIC), block + 4);
+}
+
 }  // namespace
 
 int main() {
+    a_longword_aligned_alloc_vec_block_is_taken();
     library_allocations_go_through_alloc_mem();
     a_failing_alloc_mem_patch_fails_the_call_cleanly();
     return check::finish("test_patch_libs");

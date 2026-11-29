@@ -1129,6 +1129,9 @@ private:
     u32 vector_of_stub(u32 at) const;
     // Takes off every patch of program that is on top of its vector.
     void take_patches_off(u32 program);
+    void take_vector_back(const FunctionSlot& slot, u32 base);
+    // The functions of patches a monitor End took off, whose code stays.
+    std::vector<u32> retired_;
     // Forgets the stubs and records of the vectors in [lo, hi), which are
     // gone: the memory was freed or a new table was made there.
     void forget_vectors(u32 lo, u32 hi);

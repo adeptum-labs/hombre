@@ -3391,6 +3391,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
     region_count_ = 0;
     patches_.clear();
+    retired_.clear();
     stub_count_ = 0;
     native_patch_count_ = 0;
     cache_bits_ = 0;
@@ -4200,7 +4201,7 @@ u32 Exec::alloc_mem(u32 bytes, u32 flags) {
 }
 
 u32 Exec::checked_block(u32 block, u32 bytes, const char* function) const {
-    if (block == 0 || ((block & 7) == 0 && m_->mem.range_ok(block, bytes))) {
+    if (block == 0 || ((block & 3) == 0 && m_->mem.range_ok(block, bytes))) {
         return block;
     }
     LogLine().text("exec: patch on ").text(function).text(" gave a bad block at ").hex(block)
@@ -4501,6 +4502,26 @@ CallResult Exec::call_patched(const FunctionSlot& slot, const FunctionDef& f, u3
 }
 
 void Exec::quarantine(const FunctionSlot& slot, u32 base) {
+    take_vector_back(slot, base);
+    // A patched allocator and its patched free function belong together:
+    // one left on would meet blocks the other side never made.
+    constexpr Gate kPairs[][2] = {{kGateAllocMem, kGateFreeMem},
+                                  {kGateAllocVec, kGateFreeVec},
+                                  {kGateAllocEntry, kGateFreeEntry},
+                                  {kGateAllocSignal, kGateFreeSignal}};
+    for (const auto& pair : kPairs) {
+        for (u32 side = 0; side < 2; ++side) {
+            const Gate other = pair[1 - side];
+            if (&slot == &slots_[pair[side]] && patched(slots_[other])) {
+                LogLine().text("exec: patch on ").text(kExecGates[other]->name)
+                    .text(" taken off with it").send();
+                take_vector_back(slots_[other], base_);
+            }
+        }
+    }
+}
+
+void Exec::take_vector_back(const FunctionSlot& slot, u32 base) {
     if (const VectorStub* stands = stub_of(slot.vector)) {
         write_vector(base, slot.vector, stands->stub);
         return;
@@ -5896,6 +5917,9 @@ void Exec::mark_kept_blocks() {
         keep_block_holding(patches_.at(i).function);
         keep_block_holding(patches_.at(i).replaced);
     }
+    for (const u32 function : retired_) {
+        keep_block_holding(function);
+    }
     for (const Keeper& k : keepers_) {
         if (k.keep != nullptr) {
             k.keep(k.ctx);
@@ -6308,7 +6332,9 @@ void Exec::end_child_tasks() {
 }
 
 bool Exec::function_set_within(u32 lo, u32 hi) const {
-    return patches_.references(lo, hi);
+    return patches_.references(lo, hi) ||
+           std::any_of(retired_.begin(), retired_.end(),
+                       [&](u32 function) { return function >= lo && function < hi; });
 }
 
 Exec::VectorStub* Exec::stub_of(u32 vec) {
@@ -6352,6 +6378,8 @@ void Exec::take_patches_off(u32 program) {
                 continue;
             }
             LogLine().text("exec: taking a patch off ").hex(record.vector).send();
+            // A task may be inside the patch: its code stays loaded.
+            retired_.push_back(record.function);
             patches_.erase(&patches_.at(i - 1));
             write_vector(record.library, record.vector, record.replaced);
             taken = true;

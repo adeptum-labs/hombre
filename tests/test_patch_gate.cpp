@@ -393,6 +393,55 @@ void a_faulting_patch_is_taken_off_and_the_caller_goes_on() {
     CHECK(g_exec.function_set_within(kPatch, kPatch + 2));
 }
 
+// A patch that replaces an allocator replaces its free function too: with
+// one of the two taken off, the other must not stay.
+void a_faulting_allocator_patch_takes_its_partner_off() {
+    const std::pair<u32, u32> pairs[] = {{exec_lvo::AllocMem, exec_lvo::FreeMem},
+                                         {exec_lvo::AllocVec, exec_lvo::FreeVec},
+                                         {exec_lvo::AllocEntry, exec_lvo::FreeEntry},
+                                         {exec_lvo::AllocSignal, exec_lvo::FreeSignal}};
+    for (const auto& [alloc, release] : pairs) {
+        for (const bool alloc_fails : {true, false}) {
+            Gated g;
+            const u32 alloc_vec = g.r.base() - alloc;
+            const u32 free_vec = g.r.base() - release;
+            const u32 alloc_word = g.r.get32(alloc_vec);
+            const u32 free_word = g.r.get32(free_vec);
+            g.r.code(kPatch, {0x4AFC});         // ILLEGAL
+            g.r.code(kPatch + 16, {0x4E75});    // RTS
+            const u32 offsets[] = {alloc, release};
+            for (const u32 offset : offsets) {
+                const bool fails = (offset == alloc) == alloc_fails;
+                g.r.cpu().a[1] = g.r.base();
+                g.r.cpu().a[0] = 0 - offset;
+                g.r.cpu().d[0] = fails ? kPatch : kPatch + 16;
+                CHECK_EQ(g.r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+            }
+            g.r.cpu().exit = ExitReason::None;
+            const u32 offset = alloc_fails ? alloc : release;
+            if (offset == exec_lvo::AllocMem) {
+                g_exec.alloc_mem(64, 0);
+            } else if (offset == exec_lvo::FreeMem) {
+                g_exec.free_mem(0x4000, 64);
+            } else if (offset == exec_lvo::AllocVec) {
+                g_exec.alloc_vec(64, 0);
+            } else if (offset == exec_lvo::FreeVec) {
+                g_exec.free_vec(0x4000);
+            } else if (offset == exec_lvo::AllocEntry) {
+                g_exec.alloc_entry(0x4000);
+            } else if (offset == exec_lvo::FreeEntry) {
+                g_exec.free_entry(0x4000);
+            } else if (offset == exec_lvo::AllocSignal) {
+                g_exec.alloc_signal(0xFFFFFFFF);
+            } else {
+                g_exec.free_signal(20);
+            }
+            CHECK_EQ(g.r.get32(alloc_vec), alloc_word);
+            CHECK_EQ(g.r.get32(free_vec), free_word);
+        }
+    }
+}
+
 void the_state_of_an_ended_run_survives_a_patch_run() {
     Gated g;
     double_triple(g);
@@ -569,6 +618,7 @@ int main() {
     a_disk_function_that_cannot_run_fails_softly();
     a_call_from_cpp_gets_the_result_after_an_ended_run();
     a_faulting_patch_is_taken_off_and_the_caller_goes_on();
+    a_faulting_allocator_patch_takes_its_partner_off();
     the_state_of_an_ended_run_survives_a_patch_run();
     a_looping_patch_ends_with_its_own_budget();
     a_looping_patch_leaves_the_outer_run_its_budget();

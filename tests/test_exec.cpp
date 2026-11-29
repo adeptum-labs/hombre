@@ -4836,6 +4836,23 @@ void a_monitor_end_takes_patches_off_before_anything_is_freed() {
     g_exec.end_program(boot);
 }
 
+// A task may be inside the patch when its program is ended: the code stays.
+void a_monitor_end_keeps_the_code_of_a_patch_it_takes_off() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    const u32 block = program_alloc_mem(r, 64);
+    patch_avail_mem(r, block, true);
+    end_boot_code_from_the_monitor(r, boot);
+    g_exec.end_program(boot);
+    CHECK(g_exec.function_set_within(block, block + 64));
+    for (const auto& [chunk, bytes] : r.chunks()) {
+        CHECK(block + 64 <= chunk || block >= chunk + bytes);
+    }
+}
+
 void a_monitor_end_leaves_a_patch_under_another() {
     Rig r;
     FakeHostState host{};
@@ -6855,6 +6872,7 @@ int main() {
     device_vector_calling_open_device_stops_at_the_nesting_limit();
     guest_68k_device_vectors_use_call_guest();
     a_monitor_end_takes_patches_off_before_anything_is_freed();
+    a_monitor_end_keeps_the_code_of_a_patch_it_takes_off();
     a_monitor_end_leaves_a_patch_under_another();
     a_program_ending_by_itself_leaves_its_patch();
     an_unimplemented_stub_names_its_vector();
