@@ -47,8 +47,34 @@ i32 install(const HombrePatchDesc* d, u32* handle, u32* old_fn) {
     return g_patched_exec->install_patch(*d, *handle, *old_fn);
 }
 
-constexpr HombrePatchApi kApi{HOMBRE_PATCH_ABI, sizeof(HombrePatchApi), install,
-                              nullptr, nullptr, nullptr, nullptr, nullptr};
+i32 remove(u32 handle) {
+    return g_patched_exec == nullptr ? HOMBRE_E_HANDLE : g_patched_exec->remove_patch(handle);
+}
+
+i32 call_old(HombreCall* call, HombreRegs* regs) {
+    if (call == nullptr || regs == nullptr) {
+        return HOMBRE_E_ARGS;
+    }
+    return call->exec->patch_call_old(*call->patch, call->outside, *regs);
+}
+
+i32 call_library(HombreCall* call, u32 library, i32 offset, HombreRegs* regs) {
+    if (call == nullptr || regs == nullptr) {
+        return HOMBRE_E_ARGS;
+    }
+    return call->exec->patch_call(library, offset, *regs);
+}
+
+uint8_t* guest_bytes(HombreCall* call, u32 addr, u32 length) {
+    return call == nullptr ? nullptr : call->exec->guest_pointer(addr, length);
+}
+
+u32 find_library(const char* name) {
+    return g_patched_exec == nullptr ? 0 : g_patched_exec->library_base(name);
+}
+
+constexpr HombrePatchApi kApi{HOMBRE_PATCH_ABI, sizeof(HombrePatchApi), install, remove,
+                              call_old, call_library, guest_bytes, find_library};
 
 }  // namespace
 
@@ -105,6 +131,26 @@ void Exec::run_native_patch(Machine& m) {
         m.cpu.exit = m68k::ExitReason::Unimplemented;
         return;
     }
+    if (patch->removed) {
+        // In a block the old function simply takes the stub's place.
+        if (!m.jit->continue_at(patch->replaced)) {
+            HombreRegs passed{};
+            for (u32 i = 0; i < 8; ++i) {
+                passed.d[i] = m.cpu.d[i];
+                passed.a[i] = m.cpu.a[i];
+            }
+            passed.ccr = m.cpu.sr & 0x1Fu;
+            if (run_for_patch(patch->replaced, patch->vector, passed) >= 0) {
+                for (u32 i = 0; i < 8; ++i) {
+                    m.cpu.d[i] = passed.d[i];
+                    if (i < 7) {
+                        m.cpu.a[i] = passed.a[i];
+                    }
+                }
+            }
+        }
+        return;
+    }
     HombreRegs regs{};
     for (u32 i = 0; i < 8; ++i) {
         regs.d[i] = m.cpu.d[i];
@@ -124,6 +170,36 @@ void Exec::run_native_patch(Machine& m) {
         }
     }
     m.cpu.sr = static_cast<u16>((m.cpu.sr & ~0x1Fu) | (regs.ccr & 0x1Fu));
+}
+
+uint8_t* Exec::guest_pointer(u32 addr, u32 length) {
+    const u32 at = native::guest_address(*m_, addr);
+    return m_->mem.range_ok(at, length) ? m_->mem.base + at : nullptr;
+}
+
+i32 Exec::remove_patch(u32 handle) {
+    if (handle == 0 || handle > native_patch_count_ || native_patches_[handle - 1].removed) {
+        return HOMBRE_E_HANDLE;
+    }
+    NativePatch& patch = native_patches_[handle - 1];
+    patch.removed = true;
+    native::Bus b(*m_);
+    // On top of its vector the patch comes off; under another it stays in
+    // the chain and passes calls on.
+    if (b.r16(patch.vector) == native::kJmpAbsL && b.r32(patch.vector + 2) == patch.stub) {
+        u32 replaced = patch.replaced;
+        for (u32 i = patches_.size(); i > 0; --i) {
+            const PatchRecord& record = patches_.at(i - 1);
+            if (record.vector == patch.vector && record.function == patch.stub) {
+                replaced = record.replaced;
+                patches_.erase(&record);
+                break;
+            }
+        }
+        write_vector(patch.library, patch.vector, replaced);
+    }
+    LogLine().text("exec: patch ").text(patch.name).text(" removed").send();
+    return HOMBRE_OK;
 }
 
 }  // namespace hombre

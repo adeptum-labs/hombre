@@ -40,6 +40,7 @@ struct NativePatch {
     u32 vector = 0;
     u32 stub = 0;
     u32 replaced = 0;  // what the patch was put over
+    bool removed = false;  // its stub only forwards to replaced
     char name[kName]{};
 };
 

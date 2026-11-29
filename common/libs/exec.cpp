@@ -6071,6 +6071,116 @@ u32 Exec::set_vector(u32 lib, u32 vec, u32 function, u32 program, u32 task) {
     return old;
 }
 
+const FunctionDef* Exec::def_of(u32 vec) const {
+    for (u32 i = 0; i < kGates; ++i) {
+        if (slots_[i].vector == vec) {
+            return kExecGates[i];
+        }
+    }
+    return nullptr;
+}
+
+u32 Exec::library_base(const char* name) {
+    if (m_ == nullptr || name == nullptr) {
+        return 0;
+    }
+    Bus b(*m_);
+    return find_name(b, base_ + LibList, name);
+}
+
+i32 Exec::run_target(u32 target, HombreRegs& regs) {
+    CpuState& cpu = m_->cpu;
+    const CpuState caller = cpu;
+    for (u32 i = 0; i < 8; ++i) {
+        cpu.d[i] = regs.d[i];
+        if (i < 7) {
+            cpu.a[i] = regs.a[i];
+        }
+    }
+    cpu.sr = static_cast<u16>((cpu.sr & ~0x1Fu) | (regs.ccr & 0x1Fu));
+    u32 at = 0;
+    u16 line = 0;
+    bool ran = false;
+    ++call_depth_;
+    if (ExecOps::native_line(*this, target, at, line)) {
+        ran = ExecOps::call_aline(*this, at, static_cast<u16>(line & 0x0FFFu)) &&
+              cpu.exit == caller.exit;
+    } else {
+        ran = m_->jit->call_guest(target, kGuestCallBlocks) == ExitReason::Returned;
+    }
+    --call_depth_;
+    for (u32 i = 0; i < 8; ++i) {
+        regs.d[i] = cpu.d[i];
+        if (i < 7) {
+            regs.a[i] = cpu.a[i];
+        }
+    }
+    regs.ccr = cpu.sr & 0x1Fu;
+    // A run that ended stays ended, as it did.
+    const ExitReason exit = cpu.exit;
+    const u32 trap = cpu.trap_number;
+    const u32 fault = cpu.fault_addr;
+    cpu = caller;
+    if (!ran) {
+        cpu.exit = exit;
+        cpu.trap_number = trap;
+        cpu.fault_addr = fault;
+        return HOMBRE_E_FAILED;
+    }
+    return HOMBRE_OK;
+}
+
+i32 Exec::run_for_patch(u32 target, u32 vec, HombreRegs& regs) {
+    const u32 original = vector_stub(vec);
+    // A patch starts with no exit set: one here ended a call the patch
+    // made.
+    if (m_->cpu.exit != ExitReason::None) {
+        // No 68000 code starts for a run that has ended; a function that
+        // starts none still runs, so that cleanup frees what it holds.
+        const FunctionDef* def = def_of(vec);
+        if (def == nullptr || !def->guest_free || original == 0) {
+            regs.d[0] = def != nullptr ? def->failure : 0;
+            return HOMBRE_E_FAILED;
+        }
+        const ExitReason ended = m_->cpu.exit;
+        m_->cpu.exit = ExitReason::None;
+        const i32 status = run_target(original, regs);
+        m_->cpu.exit = ended;
+        return status == HOMBRE_OK ? HOMBRE_RAN_ORIGINAL : status;
+    }
+    u32 at = 0;
+    u16 line = 0;
+    Bypass why = Bypass::Count;
+    const bool native_code = ExecOps::native_line(*this, target, at, line);
+    if (native_code ? host_stack_short(*m_) : refused(target, why)) {
+        if (original == 0 || host_stack_short(*m_)) {
+            return HOMBRE_E_FAILED;
+        }
+        const i32 status = run_target(original, regs);
+        return status == HOMBRE_OK ? HOMBRE_RAN_ORIGINAL : status;
+    }
+    return run_target(target, regs);
+}
+
+i32 Exec::patch_call_old(const NativePatch& patch, u32 outside, HombreRegs& regs) {
+    // The call carries on the caller's own request, and claims as it would.
+    const u32 inside = internal_calls_;
+    internal_calls_ = outside;
+    const i32 status = run_for_patch(patch.replaced, patch.vector, regs);
+    internal_calls_ = inside;
+    return status;
+}
+
+i32 Exec::patch_call(u32 library, i32 offset, HombreRegs& regs) {
+    Bus b(*m_);
+    const u32 down = 0u - static_cast<u32>(offset);
+    if (library == 0 || offset >= 0 || (offset & 1) != 0 ||
+        down > b.r16(library + LIB_NEGSIZE) || !b.ok()) {
+        return HOMBRE_E_VECTOR;
+    }
+    return run_for_patch(library - down, library - down, regs);
+}
+
 void Exec::write_vector(u32 lib, u32 vec, u32 function) {
     Bus b(*m_);
     const VectorStub* stands = stub_of(vec);

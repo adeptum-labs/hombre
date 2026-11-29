@@ -932,6 +932,31 @@ void pump_audio() {
     }
 }
 
+#ifdef HOMBRE_PATCH_SELFTEST
+u32 self_test_calls = 0;
+
+void count_avail_mem(HombreCall* call, HombreRegs* regs, void*) {
+    ++self_test_calls;
+    hombre_patch_api(HOMBRE_PATCH_ABI)->call_old(call, regs);
+}
+
+// An x86-64 patch goes on AvailMem, sees a call Hombre makes and comes off.
+void patch_self_test() {
+    const HombrePatchApi* api = hombre_patch_api(HOMBRE_PATCH_ABI);
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), exec.exec_base(),
+                               -static_cast<i32>(exec_lvo::AvailMem), 0, count_avail_mem,
+                               nullptr, "self-test"};
+    u32 handle = 0;
+    u32 old = 0;
+    const u32 plain = exec.avail_mem(0);
+    const bool ok = api != nullptr && api->install(&desc, &handle, &old) == HOMBRE_OK &&
+                    exec.avail_mem(0) != 0 && self_test_calls == 1 &&
+                    api->remove(handle) == HOMBRE_OK && exec.avail_mem(0) != 0 &&
+                    self_test_calls == 1 && plain != 0;
+    serial::write(ok ? "patch: self-test ok\n" : "patch: self-test failed\n");
+}
+#endif
+
 void task_host_poll(void*) {
     const SchedBusy busy(exec);
     task_polls = task_polls + 1;
@@ -1289,6 +1314,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     }
     exec.set_idle_hook(IdleHook{&hook_trampoline, nullptr});
     exec.set_end_hook(&end_shell_of, nullptr);
+#ifdef HOMBRE_PATCH_SELFTEST
+    patch_self_test();
+#endif
     monitor_set_host(MonitorHost{&monitor_current_task, &monitor_take_screen,
                                  &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
                                  &monitor_pointer, &monitor_snapshot, &monitor_inspect,

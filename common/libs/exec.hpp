@@ -564,6 +564,15 @@ public:
 
     // Puts an x86-64 patch on a function, for abi/hombre_patch.h.
     i32 install_patch(const HombrePatchDesc& d, u32& handle, u32& old_fn);
+    i32 remove_patch(u32 handle);
+    // A patch's calls: of the function it replaced, and of any function
+    // through its vector.
+    i32 patch_call_old(const NativePatch& patch, u32 outside, HombreRegs& regs);
+    i32 patch_call(u32 library, i32 offset, HombreRegs& regs);
+    // The base of the open library of the name, 0 without one.
+    u32 library_base(const char* name);
+    // Host access to the length bytes of guest memory at addr, else null.
+    uint8_t* guest_pointer(u32 addr, u32 length);
 
     // How often a patched function ran its own code for the reason.
     u32 patch_bypasses(Bypass why) const { return bypasses_[static_cast<u32>(why)]; }
@@ -1066,6 +1075,12 @@ private:
     NativePatch native_patches_[kMaxNativePatches]{};
     u32 native_patch_count_ = 0;
     u16 patch_native_id_ = 0;
+    // Runs the function at target, which a patch calls for the vector at
+    // vec, with the patch's registers.
+    i32 run_for_patch(u32 target, u32 vec, HombreRegs& regs);
+    i32 run_target(u32 target, HombreRegs& regs);
+    // The definition of the gated function on the vector, else null.
+    const FunctionDef* def_of(u32 vec) const;
     // The native in every x86-64 patch's stub.
     void run_native_patch(m68k::Machine& m);
     void bind_patch_api();

@@ -150,7 +150,7 @@ FAULT_TESTS := 1 2 3 4
 
 .PHONY: all image image-nokernel disk-image run check check-workbench check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-nofastmem test \
+        check-copy check-nofastmem check-patch-selftest test \
         test-dms \
         test-m68k clean
 
@@ -656,6 +656,14 @@ else
 check-nofastmem:
 	@echo "set DISK=<path to a Workbench .dms or .adf>" >&2; exit 1
 endif
+
+# A kernel that patches itself once at boot, through the x86-64 interface.
+# The object with the self-test is made again on both sides of the check.
+check-patch-selftest: $(TEST_DISK)
+	touch kernel/m68k_run.cpp
+	$(MAKE) image KCXXEXTRA=-DHOMBRE_PATCH_SELFTEST
+	tools/boot_check.sh --no-startup --disk $(TEST_DISK) "patch: self-test ok"
+	touch kernel/m68k_run.cpp
 
 # Runs WBPattern from the 3.1 Extras disk in DF1:, given as DISK1 beside the
 # Workbench disk in DISK: a preset and Use write its prefs, and the
