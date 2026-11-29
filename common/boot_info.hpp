@@ -73,10 +73,12 @@ inline constexpr u32 kFramebufferBgrx8 = 0;
 inline constexpr u32 kFramebufferRgbx8 = 1;
 
 inline constexpr u64 boot_info_magic = 0x484F4D4252450001ull;
-inline constexpr u32 boot_info_version = 1;
+inline constexpr u32 boot_info_version = 2;
 
 // What the loader passes to kmain. Every pointer in it is a virtual address
 // valid under the kernel's page tables; rsdp_phys == 0 means no ACPI RSDP.
+// ap_trampoline_phys is the physical address of the four pages an application
+// processor starts from, or 0 when the loader could not place them.
 struct BootInfo {
     u64 magic;
     u32 version;
@@ -87,15 +89,17 @@ struct BootInfo {
     u64 direct_map_base;
     u64 kernel_phys_start;
     u64 kernel_phys_end;
+    u64 ap_trampoline_phys;
 };
 
 static_assert(sizeof(MemoryRegion) == 24);
 static_assert(__builtin_offsetof(MemoryRegion, type) == 16);
 static_assert(sizeof(FramebufferInfo) == 24);
-static_assert(sizeof(BootInfo) == 80);
+static_assert(sizeof(BootInfo) == 88);
 static_assert(__builtin_offsetof(BootInfo, regions) == 16);
 static_assert(__builtin_offsetof(BootInfo, fb) == 24);
 static_assert(__builtin_offsetof(BootInfo, rsdp_phys) == 48);
 static_assert(__builtin_offsetof(BootInfo, kernel_phys_end) == 72);
+static_assert(__builtin_offsetof(BootInfo, ap_trampoline_phys) == 80);
 
 }

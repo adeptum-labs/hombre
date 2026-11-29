@@ -23,6 +23,7 @@
 
 #include "handoff.hpp"
 
+#include "../common/ap_trampoline.hpp"
 #include "../common/boot_info.hpp"
 #include "../common/memmap.hpp"
 #include "../common/paging.hpp"
@@ -76,6 +77,18 @@ u64 allocate(EfiSystemTable* st, u64 pages, const char* what) {
         halt();
     }
     return phys;
+}
+
+// The four pages an application processor starts from must lie below 1 MiB,
+// where a STARTUP IPI's 8-bit vector can name them. 0 when the firmware has
+// no room there; the kernel then logs it and starts no application
+// processors.
+u64 allocate_ap_trampoline(EfiSystemTable* st) {
+    u64 address = 0x9FFFF;
+    const EfiStatus status = st->boot_services->allocate_pages(
+        EfiAllocateType::AllocateMaxAddress, EfiMemoryType::LoaderData, kApTrampolinePages,
+        &address);
+    return status == efi_success ? address : 0;
 }
 
 bool same_guid(const EfiGuid& a, const EfiGuid& b) {
@@ -309,6 +322,7 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     const u64 tables_phys = allocate(st, table_pages, "page tables");
     const u64 stack_phys = allocate(st, stack_pages, "kernel stack");
     const u64 boot_info_phys = allocate(st, 1, "boot info");
+    const u64 ap_trampoline_phys = allocate_ap_trampoline(st);
 
     // Firmware without a watchdog fails this call, which is harmless.
     bs->set_watchdog_timer(0, 0, 0, nullptr);
@@ -370,6 +384,7 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     info->direct_map_base = kDirectMapBase;
     info->kernel_phys_start = kernel.phys_start;
     info->kernel_phys_end = kernel.phys_end;
+    info->ap_trampoline_phys = ap_trampoline_phys;
 
     enter_kernel(root, kDirectMapBase + stack_phys + stack_pages * efi_page_size,
                  kDirectMapBase + boot_info_phys, kernel.entry_virt);
