@@ -359,6 +359,24 @@ void a_disk_function_that_cannot_run_fails_softly() {
 
 // --- patch runs ---------------------------------------------------------
 
+void native_answer(void*, Machine& m) { native::set_result(m, 42); }
+
+// A native sets its result only while no run has ended; a call from outside
+// any run gets it whatever the last run left.
+void a_call_from_cpp_gets_the_result_after_an_ended_run() {
+    Gated g;
+    const NativeVector fns[5] = {{nullptr, nullptr}, {nullptr, nullptr}, {nullptr, nullptr},
+                                 {nullptr, nullptr}, {native_answer, "Answer"}};
+    const u32 lib = g_exec.make_native_library("answer.library", kHombreLibVersion, fns, 5);
+    g.r.cpu().exit = ExitReason::Halt;
+    LibraryCall args;
+    args.d[0] = 7;
+    u32 d0 = 0;
+    CHECK(g_exec.call_library(lib, 30, args, d0));
+    CHECK_EQ(d0, 42u);
+    CHECK_EQ(g.r.cpu().exit, ExitReason::Halt);
+}
+
 void a_faulting_patch_is_taken_off_and_the_caller_goes_on() {
     Gated g;
     g.r.code(kPatch, {0x4AFC});  // ILLEGAL
@@ -549,6 +567,7 @@ int main() {
     a_task_switch_runs_the_body();
     forbid_and_disable_run_the_patch();
     a_disk_function_that_cannot_run_fails_softly();
+    a_call_from_cpp_gets_the_result_after_an_ended_run();
     a_faulting_patch_is_taken_off_and_the_caller_goes_on();
     the_state_of_an_ended_run_survives_a_patch_run();
     a_looping_patch_ends_with_its_own_budget();

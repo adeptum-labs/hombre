@@ -2287,16 +2287,22 @@ struct ExecOps {
                 return false;
             }
             const ExitReason before = cpu.exit;
+            // Outside any run, an exit is what the last one left: a native
+            // would take it for its own run's and set no result.
+            const bool outside = e.m_->jit->run_depth() == 0;
+            const ExitReason during = outside ? ExitReason::None : before;
+            cpu.exit = during;
             load();
             ++e.call_depth_;
             const bool called = call_aline(e, target, id);
             --e.call_depth_;
             if (called) {
                 // Only an exit the call itself set means the run ended in it.
-                if (cpu.exit != before) {
+                if (cpu.exit != during) {
                     b.stop();
                     return false;
                 }
+                cpu.exit = before;
                 d0_out = cpu.d[0];
                 if (d1_out != nullptr) {
                     *d1_out = cpu.d[1];
@@ -2307,6 +2313,7 @@ struct ExecOps {
                 }
                 return true;
             }
+            cpu.exit = before;
             for (u32 i = 0; i < 8; ++i) {
                 cpu.d[i] = saved_d[i];
                 cpu.a[i] = saved_a[i];
