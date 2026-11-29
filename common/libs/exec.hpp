@@ -550,6 +550,17 @@ public:
     CallResult call_patched(const FunctionSlot& slot, const FunctionDef& f, u32 base,
                             const LibraryCall& regs);
 
+    // exec's memory functions, for Hombre's own calls: each runs the patch
+    // on its vector when there is one. alloc and free below are exec's own
+    // code, which no patch sees.
+    u32 alloc_mem(u32 bytes, u32 flags);    // gate: AllocMem
+    void free_mem(u32 addr, u32 bytes);     // gate: FreeMem
+    u32 avail_mem(u32 flags);               // gate: AvailMem
+    u32 alloc_vec(u32 bytes, u32 flags);    // gate: AllocVec
+    void free_vec(u32 addr);                // gate: FreeVec
+    u32 alloc_entry(u32 list);              // gate: AllocEntry
+    void free_entry(u32 list);              // gate: FreeEntry
+
     // How often a patched function ran its own code for the reason.
     u32 patch_bypasses(Bypass why) const { return bypasses_[static_cast<u32>(why)]; }
 
@@ -990,6 +1001,24 @@ private:
     // Above 0 while Hombre's own code makes a library call: what it
     // allocates belongs to no program. Per task.
     u32 internal_calls_ = 0;
+    // The slots of exec's gated functions, in the order of their
+    // definitions.
+    enum Gate : u32 {
+        kGateAllocMem,
+        kGateFreeMem,
+        kGateAvailMem,
+        kGateAllocVec,
+        kGateFreeVec,
+        kGateAllocEntry,
+        kGateFreeEntry,
+        kGates
+    };
+    FunctionSlot slots_[kGates]{};
+    u32 avail_mem_body(u32 flags) const;
+    u32 alloc_vec_body(u32 bytes, u32 flags);
+    void free_vec_body(u32 addr);
+    u32 alloc_entry_body(u32 list);
+    void free_entry_body(u32 list);
     // Takes every patch off the vector of slot, keeping the records.
     void quarantine(const FunctionSlot& slot, u32 base);
     friend class InternalCall;

@@ -428,6 +428,8 @@ struct ExecOps {
 
     // --- memory ----------------------------------------------------------
 
+    // The natives run exec's own code, the gates' bodies, and claim for the
+    // calling program what it asked for.
     static void alloc_mem(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         const u32 block = e.alloc(m.cpu.d[0], m.cpu.d[1]);
@@ -437,129 +439,31 @@ struct ExecOps {
 
     static void free_mem(void* ctx, Machine& m) { of(ctx).free(m.cpu.a[1], m.cpu.d[0]); }
 
-    // AllocEntry(memList A0): the memory each MemEntry asks for, in a
-    // MemList of this call's own. A failed allocation frees what it got and
-    // answers the requirements it failed on, with bit 31 set.
     static void alloc_entry(void* ctx, Machine& m) {
-        Exec& e = of(ctx);
-        Bus b(m);
-        const u32 list = m.cpu.a[0];
-        if (list == 0) {
-            native::set_result(m, 0);
-            return;
-        }
-        const u32 count = b.r16(list + ML_NUMENTRIES);
-        if (!b.ok()) {
-            return;
-        }
-        const u32 list_bytes = ML_ME + count * ME_SIZE;
-        const u32 table = e.alloc(list_bytes, MEMF_PUBLIC | MEMF_CLEAR);
-        u32 failed = count != 0 ? b.r32(list + ML_ME) : 0;
-        u32 made = 0;
-        for (; table != 0 && made < count; ++made) {
-            const u32 at = list + ML_ME + made * ME_SIZE;
-            const u32 reqs = b.r32(at);
-            const u32 length = b.r32(at + ME_LENGTH);
-            if (!b.ok()) {
-                break;
-            }
-            const u32 block = e.alloc(length, reqs);
-            if (block == 0) {
-                failed = reqs;
-                break;
-            }
-            b.w32(table + ML_ME + made * ME_SIZE, block);
-            b.w32(table + ML_ME + made * ME_SIZE + ME_LENGTH, length);
-        }
-        if (table == 0 || !b.ok() || made < count) {
-            for (u32 i = 0; i < made; ++i) {
-                const u32 at = table + ML_ME + i * ME_SIZE;
-                e.free(b.r32(at), b.r32(at + ME_LENGTH));
-            }
-            e.free(table, list_bytes);
-            native::set_result(m, failed | 0x80000000u);
-            return;
-        }
-        b.w16(table + ML_NUMENTRIES, count);
-        b.w8(table + LN_TYPE, NT_MEMORY);
-        native::set_result(m, table);
+        native::set_result(m, of(ctx).alloc_entry_body(m.cpu.a[0]));
     }
 
-    // FreeEntry(memList A0): every entry of an AllocEntry list, then the
-    // MemList itself.
-    static void free_entry(void* ctx, Machine& m) {
-        Exec& e = of(ctx);
-        const u32 list = m.cpu.a[0];
-        if (list == 0) {
-            return;
-        }
-        Bus b(m);
-        const u32 count = b.r16(list + ML_NUMENTRIES);
-        if (!b.ok()) {
-            return;
-        }
-        for (u32 i = 0; i < count; ++i) {
-            const u32 at = list + ML_ME + i * ME_SIZE;
-            e.free(b.r32(at), b.r32(at + ME_LENGTH));
-        }
-        e.free(list, ML_ME + count * ME_SIZE);
-    }
+    static void free_entry(void* ctx, Machine& m) { of(ctx).free_entry_body(m.cpu.a[0]); }
 
     static void avail_mem(void* ctx, Machine& m) {
-        Exec& e = of(ctx);
-        const u32 flags = m.cpu.d[1];
-        u32 result = 0;
-        for (u32 i = 0; i < e.region_count_; ++i) {
-            const Exec::Region& region = e.regions_[i];
-            if (!Exec::accepts(region, flags)) {
-                continue;
-            }
-            if ((flags & MEMF_TOTAL) != 0) {
-                result += region.upper - region.lower;
-            } else if ((flags & MEMF_LARGEST) != 0) {
-                const u32 largest = e.largest_free(region);
-                result = largest > result ? largest : result;
-            } else {
-                result += region.free_bytes;
-            }
-        }
-        native::set_result(m, result);
+        native::set_result(m, of(ctx).avail_mem_body(m.cpu.d[1]));
     }
 
     static void type_of_mem(void* ctx, Machine& m) {
         native::set_result(m, of(ctx).type_of_mem(m.cpu.a[1]));
     }
 
-    // AllocVec keeps the size of the whole block, its 8-byte header
-    // included, in the longword just below the pointer it returns.
     static void alloc_vec(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
         const u32 bytes = m.cpu.d[0];
-        if (bytes == 0 || bytes > 0xFFFFFFFFu - 8) {
-            native::set_result(m, 0);
-            return;
+        const u32 memory = e.alloc_vec_body(bytes, m.cpu.d[1]);
+        if (memory != 0) {
+            e.claim_for_program(memory - 8, bytes + 8);
         }
-        const u32 block = of(ctx).alloc(bytes + 8, m.cpu.d[1]);
-        if (block == 0) {
-            native::set_result(m, 0);
-            return;
-        }
-        m.mem.write32(block + 4, bytes + 8);
-        of(ctx).claim_for_program(block, bytes + 8);
-        native::set_result(m, block + 8);
+        native::set_result(m, memory);
     }
 
-    static void free_vec(void* ctx, Machine& m) {
-        const u32 addr = native::guest_address(m, m.cpu.a[1]);
-        if (addr == 0) {
-            return;
-        }
-        u32 total = 0;
-        if (addr < 8 || !m.mem.read32(addr - 4, total) || total <= 8) {
-            LogLine().text("exec: FreeMem of a bad block at ").hex(addr).send();
-            return;
-        }
-        of(ctx).free(addr - 8, total);
-    }
+    static void free_vec(void* ctx, Machine& m) { of(ctx).free_vec_body(m.cpu.a[1]); }
 
     static void copy_mem(void*, Machine& m) {
         Bus b(m);
@@ -2884,7 +2788,7 @@ struct ExecOps {
             native::set_result(m, 0);
             return;
         }
-        const u32 req = e.alloc(size, MEMF_PUBLIC | MEMF_CLEAR);
+        const u32 req = e.alloc_mem(size, MEMF_PUBLIC | MEMF_CLEAR);
         if (req == 0) {
             native::set_result(m, 0);
             return;
@@ -3335,6 +3239,30 @@ struct ExecFunction {
     const char* name;
 };
 
+// exec's gated functions.
+namespace {
+
+constexpr FunctionDef kAllocMem{exec_lvo::AllocMem, "AllocMem", ExecOps::alloc_mem, 2,
+                                {Reg::D0, Reg::D1}, false, 0, false};
+constexpr FunctionDef kFreeMem{exec_lvo::FreeMem, "FreeMem", ExecOps::free_mem, 2,
+                               {Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kAvailMem{exec_lvo::AvailMem, "AvailMem", ExecOps::avail_mem, 1,
+                                {Reg::D1}, false, 0, true};
+constexpr FunctionDef kAllocVec{exec_lvo::AllocVec, "AllocVec", ExecOps::alloc_vec, 2,
+                                {Reg::D0, Reg::D1}, false, 0, false};
+constexpr FunctionDef kFreeVec{exec_lvo::FreeVec, "FreeVec", ExecOps::free_vec, 1,
+                               {Reg::A1}, false, 0, true};
+constexpr FunctionDef kAllocEntry{exec_lvo::AllocEntry, "AllocEntry", ExecOps::alloc_entry, 1,
+                                  {Reg::A0}, false, 0x80000000u, false};
+constexpr FunctionDef kFreeEntry{exec_lvo::FreeEntry, "FreeEntry", ExecOps::free_entry, 1,
+                                 {Reg::A0}, false, 0, true};
+
+// In the order of Exec::Gate.
+constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, &kAllocVec,
+                                             &kFreeVec, &kAllocEntry, &kFreeEntry};
+
+}  // namespace
+
 constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::InitStruct, ExecOps::init_struct_lvo, "InitStruct"},
     {exec_lvo::MakeLibrary, ExecOps::make_library_lvo, "MakeLibrary"},
@@ -3549,6 +3477,10 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
             return false;
         }
         native::put_native_vector(b, base_, f.lvo, id);
+    }
+    for (u32 i = 0; i < kGates; ++i) {
+        const u32 vec = base_ - kExecGates[i]->lvo;
+        slots_[i] = FunctionSlot{vec, b.r32(vec), 0};
     }
 
     const u32 name = base_ + SYSBASESIZE;
@@ -3950,6 +3882,189 @@ void Exec::close_library(u32 base) {
     Bus b(*m_);
     u32 seglist = 0;
     (void)ExecOps::close_library_base(*this, b, base, seglist);
+}
+
+// --- exec's memory functions and their gates ------------------------------
+
+u32 Exec::alloc_mem(u32 bytes, u32 flags) {
+    const FunctionSlot& s = slots_[kGateAllocMem];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocMem, base_, args_of<kAllocMem>(bytes, flags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc(bytes, flags);
+}
+
+void Exec::free_mem(u32 addr, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateFreeMem];
+    if (patched(s) &&
+        call_patched(s, kFreeMem, base_, args_of<kFreeMem>(addr, bytes)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free(addr, bytes);
+}
+
+u32 Exec::avail_mem(u32 flags) {
+    const FunctionSlot& s = slots_[kGateAvailMem];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAvailMem, base_, args_of<kAvailMem>(flags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return avail_mem_body(flags);
+}
+
+u32 Exec::alloc_vec(u32 bytes, u32 flags) {
+    const FunctionSlot& s = slots_[kGateAllocVec];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocVec, base_, args_of<kAllocVec>(bytes, flags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_vec_body(bytes, flags);
+}
+
+void Exec::free_vec(u32 addr) {
+    const FunctionSlot& s = slots_[kGateFreeVec];
+    if (patched(s) &&
+        call_patched(s, kFreeVec, base_, args_of<kFreeVec>(addr)).state != CallState::Refused) {
+        return;
+    }
+    free_vec_body(addr);
+}
+
+u32 Exec::alloc_entry(u32 list) {
+    const FunctionSlot& s = slots_[kGateAllocEntry];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocEntry, base_, args_of<kAllocEntry>(list));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_entry_body(list);
+}
+
+void Exec::free_entry(u32 list) {
+    const FunctionSlot& s = slots_[kGateFreeEntry];
+    if (patched(s) &&
+        call_patched(s, kFreeEntry, base_, args_of<kFreeEntry>(list)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_entry_body(list);
+}
+
+u32 Exec::avail_mem_body(u32 flags) const {
+    u32 result = 0;
+    for (u32 i = 0; i < region_count_; ++i) {
+        const Region& region = regions_[i];
+        if (!accepts(region, flags)) {
+            continue;
+        }
+        if ((flags & MEMF_TOTAL) != 0) {
+            result += region.upper - region.lower;
+        } else if ((flags & MEMF_LARGEST) != 0) {
+            const u32 largest = largest_free(region);
+            result = largest > result ? largest : result;
+        } else {
+            result += region.free_bytes;
+        }
+    }
+    return result;
+}
+
+// AllocVec keeps the size of the whole block, its 8-byte header included, in
+// the longword just below the pointer it returns.
+u32 Exec::alloc_vec_body(u32 bytes, u32 flags) {
+    if (bytes == 0 || bytes > 0xFFFFFFFFu - 8) {
+        return 0;
+    }
+    const u32 block = alloc_mem(bytes + 8, flags);
+    if (block == 0 || !m_->mem.write32(block + 4, bytes + 8)) {
+        return 0;
+    }
+    return block + 8;
+}
+
+void Exec::free_vec_body(u32 addr) {
+    addr = native::guest_address(*m_, addr);
+    if (addr == 0) {
+        return;
+    }
+    u32 total = 0;
+    if (addr < 8 || !m_->mem.read32(addr - 4, total) || total <= 8) {
+        LogLine().text("exec: FreeMem of a bad block at ").hex(addr).send();
+        return;
+    }
+    free_mem(addr - 8, total);
+}
+
+// AllocEntry: the memory each MemEntry asks for, in a MemList of this call's
+// own. A failed allocation frees what it got and answers the requirements it
+// failed on, with bit 31 set.
+u32 Exec::alloc_entry_body(u32 list) {
+    Bus b(*m_);
+    if (list == 0) {
+        return 0;
+    }
+    const u32 count = b.r16(list + ML_NUMENTRIES);
+    if (!b.ok()) {
+        return 0;
+    }
+    const u32 list_bytes = ML_ME + count * ME_SIZE;
+    const u32 table = alloc_mem(list_bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    u32 failed = count != 0 ? b.r32(list + ML_ME) : 0;
+    u32 made = 0;
+    for (; table != 0 && made < count; ++made) {
+        const u32 at = list + ML_ME + made * ME_SIZE;
+        const u32 reqs = b.r32(at);
+        const u32 length = b.r32(at + ME_LENGTH);
+        if (!b.ok()) {
+            break;
+        }
+        const u32 block = alloc_mem(length, reqs);
+        if (block == 0) {
+            failed = reqs;
+            break;
+        }
+        b.w32(table + ML_ME + made * ME_SIZE, block);
+        b.w32(table + ML_ME + made * ME_SIZE + ME_LENGTH, length);
+    }
+    if (table == 0 || !b.ok() || made < count) {
+        for (u32 i = 0; i < made; ++i) {
+            const u32 at = table + ML_ME + i * ME_SIZE;
+            free_mem(b.r32(at), b.r32(at + ME_LENGTH));
+        }
+        if (table != 0) {
+            free_mem(table, list_bytes);
+        }
+        return failed | 0x80000000u;
+    }
+    b.w16(table + ML_NUMENTRIES, count);
+    b.w8(table + LN_TYPE, NT_MEMORY);
+    return table;
+}
+
+// FreeEntry: every entry of an AllocEntry list, then the MemList itself.
+void Exec::free_entry_body(u32 list) {
+    if (list == 0) {
+        return;
+    }
+    Bus b(*m_);
+    const u32 count = b.r16(list + ML_NUMENTRIES);
+    if (!b.ok()) {
+        return;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        const u32 at = list + ML_ME + i * ME_SIZE;
+        free_mem(b.r32(at), b.r32(at + ME_LENGTH));
+    }
+    free_mem(list, ML_ME + count * ME_SIZE);
 }
 
 bool Exec::call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0) {
@@ -4359,7 +4474,7 @@ u32 Exec::create_port() {
     if (m_ == nullptr) {
         return 0;
     }
-    const u32 port = alloc(MP_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 port = alloc_mem(MP_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
     if (port == 0) {
         return 0;
     }
