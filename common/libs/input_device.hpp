@@ -135,63 +135,65 @@ public:
     // Creates "input.device" version 40 on ExecBase->DeviceList and
     // registers its task-drop and program-end hooks with exec, which must
     // be initialised. The device's task starts with the first handler.
-    bool init(m68k::Machine& m, Exec& exec);
+    bool init(m68k::Machine& m, Exec& exec);  // helper: sets Hombre up
 
-    u32 device_base() const { return base_; }
+    u32 device_base() const { return base_; }  // helper: reads the device's state
 
     // Where the events that pass the chain go.
-    void set_sink(Sink sink, void* ctx) {
+    void set_sink(Sink sink, void* ctx) {  // helper: sets Hombre up
         sink_ = sink;
         sink_ctx_ = ctx;
     }
 
     // True while events go through the device's task: a handler is added,
     // events wait for the task, or the task is running the chain.
+    // helper: reads the device's state
     bool chain_active() const { return handler_count_ != 0 || queue_count_ != 0 || busy_; }
 
     // True while events wait for the device's task.
-    bool has_pending() const { return queue_count_ != 0; }
+    bool has_pending() const { return queue_count_ != 0; }  // helper: reads the device's state
 
     // True while the task is in a pass over the handlers, from taking the
     // events off the queue to the last handler below the sink.
-    bool in_pass() const { return busy_; }
+    bool in_pass() const { return busy_; }  // helper: reads the device's state
 
     // The device's task, 0 before the first handler.
-    u32 task() const { return task_; }
+    u32 task() const { return task_; }  // helper: reads the device's state
 
-    u32 handler_count() const { return handler_count_; }
+    u32 handler_count() const { return handler_count_; }  // helper: reads the device's state
 
     // The Interrupt of handler i, by priority, highest first.
+    // helper: reads the device's state
     u32 handler(u32 i) const { return i < handler_count_ ? handlers_[i].interrupt : 0; }
 
     // Hands an event to the chain: queued for the device's task while the
     // chain is active, otherwise straight to the sink. A mouse move joins
     // a move still waiting in the queue with the same qualifier.
-    void submit(const InputEventData& event);
+    void submit(const InputEventData& event);  // helper: the machine's own feed
 
     // Hands a key with no Amiga raw key code to the sink in its turn,
     // after the events queued before it.
-    void submit_host_key(u8 usage, u8 modifiers);
+    void submit_host_key(u8 usage, u8 modifiers);  // helper: the machine's own feed
 
     // What PeekQualifier reports: the keyboard and mouse button qualifiers
     // as the hardware last showed them.
-    void set_qualifier(u16 qualifier) { qualifier_ = qualifier; }
-    u16 qualifier() const { return qualifier_; }
+    void set_qualifier(u16 qualifier) { qualifier_ = qualifier; }  // helper: the machine's own feed
+    u16 qualifier() const { return qualifier_; }  // helper: reads the device's state
 
     // The key repeat threshold and period IND_SETTHRESH and IND_SETPERIOD
     // last set, in microseconds.
-    u64 threshold_us() const { return threshold_us_; }
-    u64 period_us() const { return period_us_; }
+    u64 threshold_us() const { return threshold_us_; }  // helper: reads the device's state
+    u64 period_us() const { return period_us_; }  // helper: reads the device's state
 
     // Runs every queued event through the handlers and the sink. The
     // device's task calls it each time it wakes; it must run in that task.
-    void process();
+    void process();  // helper: the machine's own feed
 
     // Takes out the handlers of a program the system monitor ends.
-    void program_ended(u32 program);
+    void program_ended(u32 program);  // helper: cleans up after a task or program
 
     // Forgets the requests the task left waiting, without replying.
-    void drop_requests_of(u32 task);
+    void drop_requests_of(u32 task);  // helper: cleans up after a task or program
 
 private:
     friend struct InputOps;

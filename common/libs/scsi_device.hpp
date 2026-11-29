@@ -116,9 +116,9 @@ public:
     // Creates "scsi.device" version 40 on ExecBase->DeviceList. Unit n is
     // openable when units is not null and holds more than n units. exec
     // must be initialised.
-    bool init(m68k::Machine& m, Exec& exec, const DiskUnits* units);
+    bool init(m68k::Machine& m, Exec& exec, const DiskUnits* units);  // helper: sets Hombre up
 
-    u32 device_base() const { return base_; }
+    u32 device_base() const { return base_; }  // helper: reads the device's state
 
 private:
     friend struct ScsiOps;

@@ -75,26 +75,26 @@ public:
 
     // Creates "audio.device" version 37 on ExecBase->DeviceList and registers
     // its hooks with exec. exec must be initialised.
-    bool init(m68k::Machine& m, Exec& exec);
+    bool init(m68k::Machine& m, Exec& exec);  // helper: sets Hombre up
 
-    u32 device_base() const { return base_; }
-    const PaulaMixer& mixer() const { return mixer_; }
+    u32 device_base() const { return base_; }  // helper: reads the device's state
+    const PaulaMixer& mixer() const { return mixer_; }  // helper: reads the device's state
 
     // Renders frames stereo frames of 16-bit samples, left first, into out
     // and replies to the requests whose buffers started or finished on the
     // way. Plays silence when nothing is written. Returns the frames
     // rendered, which is frames once the device is initialised.
-    u32 pump(i16* out, u32 frames);
+    u32 pump(i16* out, u32 frames);  // helper: the machine's own feed
 
     // Lets frames frames of time pass for a system without a sound card.
-    void pump_discard(u32 frames);
+    void pump_discard(u32 frames);  // helper: the machine's own feed
 
     // True while a write is playing or waiting, or a request waits for the end
     // of a cycle, so that the system keeps calling pump.
-    bool active() const;
+    bool active() const;  // helper: reads the device's state
 
     // Removes the requests the task issued, without replying.
-    void drop_requests_of(u32 task);
+    void drop_requests_of(u32 task);  // helper: cleans up after a task or program
 
 private:
     friend struct AudioOps;

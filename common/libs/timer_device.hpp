@@ -149,28 +149,29 @@ public:
 
     // Creates "timer.device" version 40 on ExecBase->DeviceList and registers
     // its expiry and task-drop hooks with exec. exec must be initialised.
-    bool init(m68k::Machine& m, Exec& exec);
+    bool init(m68k::Machine& m, Exec& exec);  // helper: sets Hombre up
 
-    u32 device_base() const { return base_; }
-    bool has_pending() const { return !queue_.empty(); }
-    const TimerQueue& queue() const { return queue_; }
+    u32 device_base() const { return base_; }  // helper: reads the device's state
+    bool has_pending() const { return !queue_.empty(); }  // helper: reads the device's state
+    const TimerQueue& queue() const { return queue_; }  // helper: reads the device's state
 
     // Sets the system time offset so that sys_time_us() equals `sys_us` at
     // monotonic timestamp `at_mono_us`.
-    void set_sys_time_us(u64 sys_us, u64 at_mono_us);
+    void set_sys_time_us(u64 sys_us, u64 at_mono_us);  // helper: the machine's own feed
 
     // Current system time in microseconds since 1978-01-01.
-    u64 sys_time_us() const;
+    u64 sys_time_us() const;  // helper: reads the device's state
 
     // Overrides the monotonic microsecond clock source (defaults to exec's
     // TaskHost::now_us).
-    void set_clock(u64 (*now_us)(void* ctx), void* ctx = nullptr);
+    void set_clock(u64 (*now_us)(void* ctx), void* ctx = nullptr);  // helper: sets Hombre up
 
     // Removes the pending requests the task issued, without replying.
+    // helper: cleans up after a task or program
     void drop_requests_of(u32 task) { queue_.remove_task(task); }
 
     // Replies to every queued request whose deadline_us <= now_us.
-    void expire(u64 now_us);
+    void expire(u64 now_us);  // helper: the machine's own feed
 
 private:
     friend struct TimerOps;

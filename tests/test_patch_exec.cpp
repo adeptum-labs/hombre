@@ -276,9 +276,23 @@ void a_detached_spawn_stays_detached_through_a_patch() {
     CHECK(g_exec.scheduler().find(kChild) >= 0);
 }
 
+// Hombre does its device I/O through exec's vector, as 68000 code does.
+void device_io_made_from_cpp_runs_the_do_io_patch() {
+    Rig r;
+    Seen seen;
+    install(r, exec_lvo::DoIO, seen);
+    LibraryCall call;
+    call.a[1] = 0xCCCC;
+    u32 d0 = 0;
+    CHECK(g_exec.call_library(r.base(), exec_lvo::DoIO, call, d0));
+    CHECK_EQ(d0, kMarker);
+    CHECK_EQ(seen.regs.a[1], 0xCCCCu);
+}
+
 }  // namespace
 
 int main() {
+    device_io_made_from_cpp_runs_the_do_io_patch();
     type_of_mem_runs_the_patch();
     add_resource_runs_the_patch();
     open_library_hands_the_patch_a_guest_name_and_frees_it();

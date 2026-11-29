@@ -71,15 +71,15 @@ public:
 
     // Creates "console.device" version 40 on ExecBase->DeviceList. exec and
     // keymaps must be initialised, and outlive the device.
-    bool init(m68k::Machine& m, Exec& exec, KeymapLibrary& keymaps);
+    bool init(m68k::Machine& m, Exec& exec, KeymapLibrary& keymaps);  // helper: sets Hombre up
 
-    u32 device_base() const { return base_; }
+    u32 device_base() const { return base_; }  // helper: reads the device's state
 
     // The current snip, "" when there is none.
-    const char* snip() const { return snip_; }
+    const char* snip() const { return snip_; }  // helper: reads the device's state
     // The hooks AddConSnipHook registered.
     static constexpr u32 kMaxSnipHooks = 64;
-    u32 snip_hook(u32 index) const {
+    u32 snip_hook(u32 index) const {  // helper: reads the device's state
         return index < snip_hooks_.size() ? snip_hooks_[index] : 0;
     }
 
