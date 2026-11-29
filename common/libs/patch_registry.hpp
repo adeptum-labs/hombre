@@ -37,6 +37,7 @@ struct PatchRecord {
     u32 replaced = 0;
     u32 program = 0;  // the owner; 0 for a library or the kernel
     u32 task = 0;
+    u32 library = 0;
 };
 
 class PatchRegistry {
@@ -50,18 +51,16 @@ public:
     // Whether writing function over current undoes a record of vector.
     bool undoes(u32 vector, u32 function, u32 current) const;
 
-    // Function was written on vector, which held current: undoes the record
-    // that this reverses, else adds one. A full registry adds none.
-    void note(u32 vector, u32 function, u32 current, u32 program, u32 task);
+    // written.function went on written.vector, which held written.replaced:
+    // undoes the record that this reverses, else adds it. A full registry
+    // adds none.
+    void note(const PatchRecord& written);
 
     // Whether a function or replaced function of a record lies in [lo, hi).
     bool references(u32 lo, u32 hi) const;
 
     // Forgets the records of the vectors in [lo, hi).
     void drop_vectors(u32 lo, u32 hi);
-
-    // The latest record of program that put current on vector, else null.
-    const PatchRecord* top(u32 vector, u32 current, u32 program) const;
 
     // Record i, 0 the oldest, i < size().
     const PatchRecord& at(u32 i) const { return records_[i]; }

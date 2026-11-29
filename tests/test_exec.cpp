@@ -4800,6 +4800,85 @@ void program_end_hooks_hear_of_a_program_the_monitor_ends() {
     CHECK(!g_exec.program_holds(program, block));
 }
 
+// --- patches and the end of a program ---------------------------------
+
+constexpr u32 kPatchLow = 0x3100;
+constexpr u32 kPatchHigh = 0x3110;
+
+// SetFunction on exec's AvailMem, from the program's code or from outside
+// it; the vector's address.
+u32 patch_avail_mem(Rig& r, u32 function, bool from_program) {
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::AvailMem;
+    r.cpu().d[0] = function;
+    CHECK_EQ(from_program ? r.exec(exec_lvo::SetFunction)
+                          : call_from_outside(r, exec_lvo::SetFunction),
+             ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    return r.base() - exec_lvo::AvailMem;
+}
+
+void a_monitor_end_takes_patches_off_before_anything_is_freed() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    const u32 vec = r.base() - exec_lvo::AvailMem;
+    const u32 word = r.get32(vec);
+    patch_avail_mem(r, kPatchLow, true);
+    patch_avail_mem(r, kPatchHigh, true);
+    CHECK_EQ(g_exec.patch_records(), 2u);
+    end_boot_code_from_the_monitor(r, boot);
+    // Already off, with the program's blocks still to be freed.
+    CHECK_EQ(r.get32(vec), word);
+    CHECK_EQ(g_exec.patch_records(), 0u);
+    g_exec.end_program(boot);
+}
+
+void a_monitor_end_leaves_a_patch_under_another() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    patch_avail_mem(r, kPatchLow, true);
+    const u32 vec = patch_avail_mem(r, kPatchHigh, false);
+    end_boot_code_from_the_monitor(r, boot);
+    g_exec.end_program(boot);
+    CHECK_EQ(r.get32(vec + 2), kPatchHigh);
+    CHECK_EQ(g_exec.patch_records(), 2u);
+    CHECK(g_exec.function_set_within(kPatchLow, kPatchLow + 4));
+}
+
+void a_program_ending_by_itself_leaves_its_patch() {
+    Rig r;
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    const u32 vec = patch_avail_mem(r, kPatchLow, true);
+    g_exec.end_program(boot);
+    CHECK_EQ(r.get32(vec + 2), kPatchLow);
+    CHECK_EQ(g_exec.patch_records(), 1u);
+}
+
+void an_unimplemented_stub_names_its_vector() {
+    Rig r;
+    const NativeVector fns[5] = {};
+    const u32 lib = g_exec.make_native_library("test.library", kHombreLibVersion, fns, 5);
+    r.cpu().a[1] = lib;
+    r.cpu().a[0] = 0 - 30u;
+    r.cpu().d[0] = kPatchLow;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    const u32 stub = r.cpu().d[0];
+    CHECK(stub != 0);
+    r.code(kSub, {0x4EB9, static_cast<u16>(stub >> 16), static_cast<u16>(stub)});  // JSR stub.l
+    g_jit.flush();
+    g_lines.clear();
+    r.cpu().a[6] = lib;
+    CHECK_EQ(r.go(kSub), ExitReason::Unimplemented);
+    CHECK(logged("test: unimplemented LVO -30"));
+}
+
 // let_run switches to a Ready task from a native that waits, Forbid or
 // not; never to the caller or a task that is not Ready.
 void let_run_switches_to_a_ready_task() {
@@ -6775,5 +6854,9 @@ int main() {
     another_task_does_not_load_a_device_being_loaded();
     device_vector_calling_open_device_stops_at_the_nesting_limit();
     guest_68k_device_vectors_use_call_guest();
+    a_monitor_end_takes_patches_off_before_anything_is_freed();
+    a_monitor_end_leaves_a_patch_under_another();
+    a_program_ending_by_itself_leaves_its_patch();
+    an_unimplemented_stub_names_its_vector();
     return check::finish("test_exec");
 }

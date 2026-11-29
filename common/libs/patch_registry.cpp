@@ -39,12 +39,12 @@ bool PatchRegistry::undoes(u32 vector, u32 function, u32 current) const {
     return reversed(vector, function, current) != size_;
 }
 
-void PatchRegistry::note(u32 vector, u32 function, u32 current, u32 program, u32 task) {
-    const u32 i = reversed(vector, function, current);
+void PatchRegistry::note(const PatchRecord& written) {
+    const u32 i = reversed(written.vector, written.function, written.replaced);
     if (i != size_) {
         erase(&records_[i]);
     } else if (!full()) {
-        records_[size_++] = {vector, function, current, program, task};
+        records_[size_++] = written;
     }
 }
 
@@ -66,16 +66,6 @@ void PatchRegistry::drop_vectors(u32 lo, u32 hi) {
         }
     }
     size_ = kept;
-}
-
-const PatchRecord* PatchRegistry::top(u32 vector, u32 current, u32 program) const {
-    for (u32 i = size_; i > 0; --i) {
-        const PatchRecord& r = records_[i - 1];
-        if (r.vector == vector && r.function == current && r.program == program) {
-            return &r;
-        }
-    }
-    return nullptr;
 }
 
 void PatchRegistry::erase(const PatchRecord* record) {

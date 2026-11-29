@@ -381,7 +381,9 @@ struct ExecOps {
 
     static void unimplemented(void* ctx, Machine& m) {
         const Exec::LibraryInfo& info = *static_cast<const Exec::LibraryInfo*>(ctx);
-        const u32 at = m.cpu.pc - 2;
+        // Reached through the stub SetFunction made of a vector, the call is
+        // that vector's.
+        const u32 at = info.exec->vector_of_stub(m.cpu.pc - 2);
         LogLine().stem(info.name).text(": unimplemented LVO -").dec(info.base - at).send();
         m.cpu.pc = at;
         m.cpu.trap_number = 10;
@@ -2252,7 +2254,7 @@ struct ExecOps {
             LogLine().text("exec: SetFunction refused: patch list full").send();
             return;
         }
-        e.patches_.note(vec, function, old, e.calling_program(), e.task_);
+        e.patches_.note({vec, function, old, e.calling_program(), e.task_, lib});
         e.write_vector(lib, vec, function);
         native::set_result(m, old);
     }
@@ -4740,6 +4742,8 @@ void Exec::doom_program_of(u32 slot) {
     }
     if (Program* p = find_program(tc.program)) {
         p->doomed = true;
+        // Before anything of the program is freed.
+        take_patches_off(p->id);
         tell_program_ended(p->id);
     }
 }
@@ -5656,6 +5660,36 @@ u32 Exec::vector_stub(u32 vec) const {
         }
     }
     return 0;
+}
+
+u32 Exec::vector_of_stub(u32 at) const {
+    for (u32 i = 0; i < stub_count_; ++i) {
+        if (stubs_[i].stub == at) {
+            return stubs_[i].vector;
+        }
+    }
+    return at;
+}
+
+void Exec::take_patches_off(u32 program) {
+    Bus b(*m_);
+    bool taken = true;
+    // Taking one off can bring another of the program's to the top.
+    while (taken) {
+        taken = false;
+        for (u32 i = patches_.size(); i > 0 && !taken; --i) {
+            const PatchRecord record = patches_.at(i - 1);
+            if (record.program != program ||
+                b.r16(record.vector) != native::kJmpAbsL ||
+                b.r32(record.vector + 2) != record.function) {
+                continue;
+            }
+            LogLine().text("exec: taking a patch off ").hex(record.vector).send();
+            patches_.erase(&patches_.at(i - 1));
+            write_vector(record.library, record.vector, record.replaced);
+            taken = true;
+        }
+    }
 }
 
 void Exec::forget_vectors(u32 lo, u32 hi) {

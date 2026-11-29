@@ -985,6 +985,10 @@ private:
     };
     static constexpr u32 kMaxVectorStubs = PatchRegistry::kMaxPatches;
     VectorStub* stub_of(u32 vec);
+    // The vector the stub at at stands for; at itself when it is no stub.
+    u32 vector_of_stub(u32 at) const;
+    // Takes off every patch of program that is on top of its vector.
+    void take_patches_off(u32 program);
     // Forgets the stubs and records of the vectors in [lo, hi), which are
     // gone: the memory was freed or a new table was made there.
     void forget_vectors(u32 lo, u32 hi);
