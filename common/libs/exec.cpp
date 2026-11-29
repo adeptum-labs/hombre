@@ -6088,20 +6088,8 @@ bool Exec::switch_to_task(i32 next_id) {
         return false;
     }
 
-    tasks_[from].cpu = m_->cpu;
-    tasks_[from].run_state = m_->jit->save_run_state();
-    tasks_[from].call_depth = call_depth_;
-    tasks_[from].sched_busy = sched_busy_;
-    tasks_[from].switch_hold = switch_hold_;
-    tasks_[from].internal_calls = internal_calls_;
-    tasks_[from].load_depth = load_depth_;
-    const u8 td_nest = static_cast<u8>(b.r8(base_ + TDNestCnt));
-    const u8 id_nest = static_cast<u8>(b.r8(base_ + IDNestCnt));
-    tasks_[from].td_nest = td_nest;
-    tasks_[from].id_nest = id_nest;
-    if (from_addr != 0) {
-        b.w8(from_addr + TC_TDNESTCNT, td_nest);
-        b.w8(from_addr + TC_IDNESTCNT, id_nest);
+    if (!store_context(static_cast<u32>(from))) {
+        b.stop();
     }
 
     if (was_running && from_addr != 0) {
@@ -6113,10 +6101,7 @@ bool Exec::switch_to_task(i32 next_id) {
         b.w8(to_addr + TC_STATE, TS_RUN);
     }
 
-    task_ = to_addr;
-    b.w32(base_ + ThisTask, to_addr);
-    b.w8(base_ + TDNestCnt, tasks_[next_id].td_nest);
-    b.w8(base_ + IDNestCnt, tasks_[next_id].id_nest);
+    load_identity(b, static_cast<u32>(next_id));
 
     if (task_host_.slice_over != nullptr) {
         (void)task_host_.slice_over(task_host_.ctx);
@@ -6127,20 +6112,48 @@ bool Exec::switch_to_task(i32 next_id) {
 
     if (sched_.current() == from) {
         reap_removed();
-        m_->cpu = tasks_[from].cpu;
-        m_->jit->restore_run_state(tasks_[from].run_state);
-        call_depth_ = tasks_[from].call_depth;
-        sched_busy_ = tasks_[from].sched_busy;
-        switch_hold_ = tasks_[from].switch_hold;
-        internal_calls_ = tasks_[from].internal_calls;
-        load_depth_ = tasks_[from].load_depth;
-        task_ = tasks_[from].task_addr;
-        Bus rb(*m_);
-        rb.w32(base_ + ThisTask, task_);
-        rb.w8(base_ + TDNestCnt, tasks_[from].td_nest);
-        rb.w8(base_ + IDNestCnt, tasks_[from].id_nest);
+        load_context(static_cast<u32>(from));
     }
     return true;
+}
+
+bool Exec::store_context(u32 slot) {
+    TaskContext& tc = tasks_[slot];
+    tc.cpu = m_->cpu;
+    tc.run_state = m_->jit->save_run_state();
+    tc.call_depth = call_depth_;
+    tc.sched_busy = sched_busy_;
+    tc.switch_hold = switch_hold_;
+    tc.internal_calls = internal_calls_;
+    tc.load_depth = load_depth_;
+    Bus b(*m_);
+    tc.td_nest = static_cast<u8>(b.r8(base_ + TDNestCnt));
+    tc.id_nest = static_cast<u8>(b.r8(base_ + IDNestCnt));
+    if (tc.task_addr != 0) {
+        b.w8(tc.task_addr + TC_TDNESTCNT, tc.td_nest);
+        b.w8(tc.task_addr + TC_IDNESTCNT, tc.id_nest);
+    }
+    return b.ok();
+}
+
+void Exec::load_context(u32 slot) {
+    const TaskContext& tc = tasks_[slot];
+    m_->cpu = tc.cpu;
+    m_->jit->restore_run_state(tc.run_state);
+    call_depth_ = tc.call_depth;
+    sched_busy_ = tc.sched_busy;
+    switch_hold_ = tc.switch_hold;
+    internal_calls_ = tc.internal_calls;
+    load_depth_ = tc.load_depth;
+    Bus b(*m_);
+    load_identity(b, slot);
+}
+
+void Exec::load_identity(Bus& b, u32 slot) {
+    task_ = tasks_[slot].task_addr;
+    b.w32(base_ + ThisTask, task_);
+    b.w8(base_ + TDNestCnt, tasks_[slot].td_nest);
+    b.w8(base_ + IDNestCnt, tasks_[slot].id_nest);
 }
 
 void Exec::reap_removed() {
@@ -6231,18 +6244,7 @@ void Exec::task_main(u32 id) {
         return;
     }
     reap_removed();
-    m_->cpu = tasks_[id].cpu;
-    m_->jit->restore_run_state(tasks_[id].run_state);
-    call_depth_ = tasks_[id].call_depth;
-    sched_busy_ = tasks_[id].sched_busy;
-    switch_hold_ = tasks_[id].switch_hold;
-    internal_calls_ = tasks_[id].internal_calls;
-    load_depth_ = tasks_[id].load_depth;
-    task_ = tasks_[id].task_addr;
-    Bus b(*m_);
-    b.w32(base_ + ThisTask, task_);
-    b.w8(base_ + TDNestCnt, tasks_[id].td_nest);
-    b.w8(base_ + IDNestCnt, tasks_[id].id_nest);
+    load_context(id);
 
     char name[kMaxName];
     if (tasks_[id].native_body != nullptr) {

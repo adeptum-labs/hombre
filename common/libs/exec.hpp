@@ -1006,6 +1006,15 @@ private:
     void keep_deaf_ports(u32 id);
     void free_program_blocks(u32 id, bool keep_ports);
     bool switch_to_task(i32 next_id);
+    // Saves what the shared objects and ExecBase hold of the task in slot,
+    // the one they are loaded with: all that a task has of its own there.
+    // False if its nest counts could not be written to its Task.
+    bool store_context(u32 slot);
+    // Loads them with what store_context saved of the task in slot.
+    void load_context(u32 slot);
+    // The part of load_context that says which task is running: FindTask(0),
+    // ThisTask and the nest counts.
+    void load_identity(native::Bus& b, u32 slot);
     void reap_removed();
     void remove_sem_waiter(u32 task_id);
     bool has_sem_waiter(u32 sem_addr, u32 task_id) const;
