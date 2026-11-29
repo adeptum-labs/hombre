@@ -2950,7 +2950,10 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
             continue;
         }
         WindowRecord& wrec = *found;
-        exec_->free_mem(wrec.planes, wrec.planes_bytes);
+        // The old planes go once the window shows the new ones: a patch on
+        // FreeMem may close the window.
+        const u32 old_planes = wrec.planes;
+        const u32 old_planes_bytes = wrec.planes_bytes;
         wrec.planes = fit.planes;
         wrec.planes_bytes = fit.plane_bytes;
         wrec.left = fit.x.at;
@@ -2996,6 +2999,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
         if (w.first_gadget != 0) {
             draw_gadget_list(b, window, w.first_gadget, kMaxGadgets);
         }
+        exec_->free_mem(old_planes, old_planes_bytes);
         // A gadget's own drawing code may close the window, and the hook too.
         WindowRecord* kept = find_window_record(window);
         if (kept != nullptr && kept->size_hook != nullptr) {
@@ -4203,8 +4207,11 @@ void Intuition::free_tracked_message(u32 message) {
     if (tracked == messages_.end()) {
         return;
     }
-    free_message_update(*tracked);
+    // It leaves the list before its attributes are freed: a patch on
+    // FreeMem may run code that posts or frees other messages.
+    const TrackedMessage entry = *tracked;
     messages_.erase(tracked);
+    free_message_update(entry);
     Bus b(*machine_);
     const u32 idcmp_class = b.r32(addr + ndk::im_Class);
     const u32 window = b.r32(addr + ndk::im_IDCMPWindow);
@@ -7119,7 +7126,7 @@ void Intuition::move_window_to(u32 window, i32 left, i32 top) {
     move_window_to_body(window, left, top);
 }
 
-// body of: MoveWindow move_window_to
+// body of: MoveWindow move_window_to change_window_box_body
 void Intuition::move_window_to_body(u32 window, i32 left, i32 top) {
     if (window == 0) {
         return;
@@ -7313,7 +7320,7 @@ void Intuition::change_window_box(u32 window, i32 left, i32 top, i32 width, i32 
     change_window_box_body(window, left, top, width, height);
 }
 
-// body of: ChangeWindowBox change_window_box
+// body of: ChangeWindowBox change_window_box offset_window_box
 void Intuition::change_window_box_body(u32 window, i32 left, i32 top, i32 width, i32 height) {
     const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     const ScreenRecord* srec = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
@@ -7334,7 +7341,7 @@ void Intuition::change_window_box_body(u32 window, i32 left, i32 top, i32 width,
     // Shrinking before the move and growing after it keeps the window on
     // the screen at every step; the gadgets are laid out once, at the end.
     resize_window(window, std::min(width, before.width), std::min(height, before.height), false);
-    move_window_to(window, left, top);
+    move_window_to_body(window, left, top);
     resize_window(window, width, height, false);
     rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec != nullptr && (rec->width != before.width || rec->height != before.height)) {
@@ -7385,8 +7392,8 @@ void Intuition::size_window_body(u32 window, i32 dwidth, i32 dheight) {
 void Intuition::offset_window_box(u32 window, i32 dleft, i32 dtop, i32 dwidth, i32 dheight) {
     const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec != nullptr) {
-        change_window_box(window, rec->left + dleft, rec->top + dtop, rec->width + dwidth,
-                          rec->height + dheight);
+        change_window_box_body(window, rec->left + dleft, rec->top + dtop, rec->width + dwidth,
+                               rec->height + dheight);
     }
 }
 
@@ -9408,6 +9415,12 @@ bool Intuition::begin_request(u32 requester, u32 window) {
         const PixFmt fmt = deep->fmt;
         block.saved = graphics_->alloc_deep_bitmap(static_cast<u32>(box_w),
                                                    static_cast<u32>(box_h), fmt);
+        // A patch on AllocBitMap may hand out a bitmap that is not deep,
+        // which cannot keep what a deep window shows.
+        if (block.saved != 0 && graphics_->deep(block.saved) == nullptr) {
+            graphics_->free_deep_bitmap(block.saved);
+            block.saved = 0;
+        }
         rec = find_window_record(window);
         deep = rec == nullptr ? nullptr : graphics_->deep(rec->bitmap);
         if (block.saved != 0 && deep != nullptr) {

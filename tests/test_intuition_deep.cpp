@@ -22,6 +22,7 @@
  */
 
 
+#include "abi/hombre_patch.h"
 #include "gfx_rig.hpp"
 #include "libs/cybergraphics.hpp"
 #include "libs/display_modes.hpp"
@@ -40,6 +41,7 @@ constexpr u32 kMiB = 1024 * 1024;
 const u32 k800x24 = display_modes::hombre_id(0, 2);
 const u32 k800x16 = display_modes::hombre_id(0, 1);
 const u32 k1600x24 = display_modes::hombre_id(2, 2);
+const u32 k800x8 = display_modes::hombre_id(0, 0);
 
 u32 open_screen(GfxRig& r, u32 mode_id) {
     const u32 tags = r.tags(kScreenTags, {{ndk::SA_DisplayID, mode_id}, {ndk::SA_Depth, 8},
@@ -225,6 +227,84 @@ void switch_workbench(GfxRig& r, u32 mode_id, u32 width, u32 height, u32 depth) 
     CHECK_EQ(r.result(Base::Intuition, hombre::intuition_lvo::CloseWorkBench), 1u);
     r.cpu().a[0] = 0;
     r.call(Base::Intuition, hombre::intuition_lvo::OpenWorkBench);
+}
+
+// An AllocBitMap patch that serves a depth with a planar bitmap of its own.
+void answer_planar(HombreCall*, HombreRegs* regs, void* user) {
+    regs->d[0] = *static_cast<u32*>(user);
+}
+
+void install(u32 library, u32 lvo, HombrePatchFn fn, void* user) {
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), library, -static_cast<i32>(lvo), 0, fn,
+                               user, "deep probe"};
+    u32 handle = 0;
+    u32 old = 0;
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
+}
+
+void a_requester_does_without_a_bitmap_that_is_not_deep() {
+    GfxRig r;
+    display_modes::configure_hombre(1280, 800, 8 * kMiB);
+    const u32 screen = open_screen(r, k800x8);
+    const u32 window = open_window(r, screen, 100, 50, 200, 120);
+    CHECK(r.graphics.deep(screen + ndk::sc_BitMap) != nullptr);
+    u32 planar = r.exec.raw_alloc(ndk::BitMap_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    CHECK(planar != 0);
+    install(r.graphics.graphics_base(), hombre::graphics_lvo::AllocBitMap, answer_planar,
+            &planar);
+    const u32 req = kData + 0x400;
+    r.cpu().a[0] = req;
+    r.call(Base::Intuition, hombre::intuition_lvo::InitRequester);
+    r.put16(req + 4, 30);
+    r.put16(req + 6, 30);
+    r.put16(req + 8, 60);
+    r.put16(req + 10, 40);
+    r.cpu().a[0] = req;
+    r.cpu().a[1] = window;
+    CHECK_EQ(r.result(Base::Intuition, hombre::intuition_lvo::Request), 1u);
+    display_modes::configure_hombre(0, 0, 0);
+}
+
+// A FreeMem patch that closes a window when its old planes go.
+struct PlaneCloser {
+    u32 intuition = 0;
+    u32 window = 0;
+    u32 planes = 0;
+    bool done = false;
+};
+
+void close_on_free(HombreCall* call, HombreRegs* regs, void* user) {
+    PlaneCloser& closer = *static_cast<PlaneCloser*>(user);
+    hombre_patch_api(HOMBRE_PATCH_ABI)->call_old(call, regs);
+    if (!closer.done && regs->a[1] == closer.planes) {
+        closer.done = true;
+        HombreRegs close{};
+        close.a[0] = closer.window;
+        hombre_patch_api(HOMBRE_PATCH_ABI)
+            ->call(call, closer.intuition,
+                   -static_cast<i32>(hombre::intuition_lvo::CloseWindow), &close);
+    }
+}
+
+void a_window_closed_while_its_planes_change_leaves_low_memory_alone() {
+    GfxRig r;
+    display_modes::configure_hombre(1280, 800, 8 * kMiB);
+    const u32 screen = open_screen(r, 0x8004);
+    r.intuition.set_default_screen(screen);
+    const u32 window = open_window(r, screen, 20, 30, 300, 200);
+    r.intuition.keep_through_workbench_reset(window);
+    const u32 bitmap = r.get32(r.get32(window + ndk::wd_RPort) + ndk::rp_BitMap);
+    PlaneCloser closer{r.intuition.intuition_base(), window,
+                       r.get32(bitmap + ndk::bm_Planes), false};
+    const u32 exec_base = r.get32(4);
+    const u32 low = r.get32(8);
+    install(r.exec.exec_base(), hombre::exec_lvo::FreeMem, close_on_free, &closer);
+    switch_workbench(r, k800x24, 0xFFFF, 0xFFFF, 8);
+    CHECK(closer.done);
+    CHECK(!r.intuition.window_open(window));
+    CHECK_EQ(r.get32(4), exec_base);
+    CHECK_EQ(r.get32(8), low);
+    display_modes::configure_hombre(0, 0, 0);
 }
 
 // The Workbench goes from an Amiga mode to a HOMBRE one and back with its
@@ -453,6 +533,8 @@ int main() {
     open_screen_fails_when_fast_memory_runs_out();
     close_screen_frees_deep_memory();
     requester_on_deep_screen_restores_what_it_covered();
+    a_requester_does_without_a_bitmap_that_is_not_deep();
+    a_window_closed_while_its_planes_change_leaves_low_memory_alone();
     shadow_on_argb32_screen_darkens_the_colour();
     workbench_reopens_amiga_hombre_amiga();
     palette_prefs_reach_a_deep_screen();

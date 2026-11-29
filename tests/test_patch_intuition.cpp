@@ -621,6 +621,79 @@ void a_modify_idcmp_patch_closes_the_window() {
     CHECK_EQ(l.r.m.cpu.exit, ExitReason::None);
 }
 
+// A MoveWindow that calls the old function is one call of the function.
+void a_move_window_patch_runs_once_for_one_move() {
+    Libraries l;
+    const u32 screen = make_screen(l);
+    const u32 window = make_window(l, screen);
+    g_intuition.change_window_box(window, 10, 20, 100, 50);
+    u32 moves = 0;
+    install(l.intuition, intuition_lvo::MoveWindow, pass_on, &moves);
+    g_intuition.change_window_box(window, 30, 40, 120, 60);
+    CHECK_EQ(moves, 0u);
+    g_intuition.move_window_to(window, 50, 60);
+    CHECK_EQ(moves, 1u);
+    CHECK_EQ(l.r.get16(window + wd_LeftEdge), 50u);
+    CHECK_EQ(l.r.get16(window + wd_TopEdge), 60u);
+}
+
+// A FreeMem patch that replies another message the first time it runs.
+struct Replier {
+    u32 exec = 0;
+    u32 other = 0;
+    bool done = false;
+};
+
+void reply_other_on_free(HombreCall* call, HombreRegs* regs, void* user) {
+    Replier& replier = *static_cast<Replier*>(user);
+    if (!replier.done) {
+        replier.done = true;
+        HombreRegs reply{};
+        reply.a[1] = replier.other;
+        hombre_patch_api(HOMBRE_PATCH_ABI)
+            ->call(call, replier.exec, -static_cast<i32>(exec_lvo::ReplyMsg), &reply);
+    }
+    hombre_patch_api(HOMBRE_PATCH_ABI)->call_old(call, regs);
+}
+
+void a_free_mem_patch_replies_a_second_update_while_one_is_freed() {
+    Libraries l;
+    const u32 screen = make_screen(l);
+    put_new_window(l.r, screen);
+    l.r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_IDCMPUPDATE);
+    const u32 window = g_intuition.open_window(kNewWindow, 0, false);
+    CHECK(window != 0);
+    const u32 port = l.r.get32(window + wd_UserPort);
+    Boopsi& boopsi = g_intuition.boopsi();
+    constexpr u32 kObjectTags = kData + 0x900;
+    constexpr u32 kNotifyTags = kData + 0x940;
+    l.r.put32(kObjectTags, ICA_TARGET);
+    l.r.put32(kObjectTags + 4, ICTARGET_IDCMP);
+    l.r.put32(kObjectTags + 8, TAG_DONE);
+    const u32 gadget = boopsi.new_object(boopsi.find_class_named("gadgetclass"), 0, kObjectTags);
+    CHECK(gadget != 0);
+    const u32 info = g_intuition.make_gadget_info(window);
+    l.r.put32(kNotifyTags, GA_ID);
+    l.r.put32(kNotifyTags + 4, 7);
+    l.r.put32(kNotifyTags + 8, TAG_DONE);
+    // The patch's own stubs come out of memory before it is measured.
+    Replier replier{l.r.base(), 0, true};
+    install(l.r.base(), exec_lvo::FreeMem, reply_other_on_free, &replier);
+    const u32 free_before = g_exec.free_bytes();
+    const u32 notify[] = {OM_NOTIFY, kNotifyTags, info, 0};
+    boopsi.send(boopsi.class_of(gadget), gadget, notify, 4);
+    boopsi.send(boopsi.class_of(gadget), gadget, notify, 4);
+    const u32 first = g_exec.get_message(port);
+    const u32 second = g_exec.get_message(port);
+    CHECK(first != 0);
+    CHECK(second != 0);
+    replier.other = first;
+    replier.done = false;
+    g_exec.reply_message(second);
+    CHECK(replier.done);
+    CHECK_EQ(g_exec.free_bytes(), free_before);
+}
+
 void a_patch_that_calls_on_opens_and_closes_the_same_window() {
     Libraries l;
     const u32 screen = make_screen(l);
@@ -727,6 +800,8 @@ int main() {
     get_attr_runs_the_patch();
     next_object_runs_the_patch();
     a_modify_idcmp_patch_closes_the_window();
+    a_move_window_patch_runs_once_for_one_move();
+    a_free_mem_patch_replies_a_second_update_while_one_is_freed();
     a_patch_that_calls_on_opens_and_closes_the_same_window();
     a_patch_that_calls_on_makes_and_disposes_the_same_object();
     an_unpatched_method_runs_its_body();
