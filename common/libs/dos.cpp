@@ -6062,12 +6062,15 @@ struct DosOps {
 
     // DeviceProc(name D1): the old call. The port of the handler for the
     // name, 0 for none; for a name in an assign IoErr is the assign's lock,
-    // else 0.
+    // else 0. D2 goes back as the caller had it once GetDeviceProc has
+    // taken it as no previous entry.
     static void device_proc(void* ctx, Machine& m) {
         Dos& d = of(ctx);
         Bus b(m);
+        const u32 saved_d2 = m.cpu.d[2];
         m.cpu.d[2] = 0;
         get_device_proc(ctx, m);
+        m.cpu.d[2] = saved_d2;
         const u32 dvp = m.cpu.d[0];
         if (dvp == 0 || !b.ok()) {
             native::set_result(m, 0);
@@ -8595,6 +8598,8 @@ struct DosOps {
         }
         const u32 seglist = d.load_seg(name);
         native::set_result(m, seglist);
+        // D1 has it too, where the overlay manager reads it.
+        m.cpu.d[1] = seglist;
     }
 
     static void unload_seg(void* ctx, Machine& m) {
@@ -8602,8 +8607,17 @@ struct DosOps {
         native::set_result(m, DOSTRUE);
     }
 
+    // exec's loader of libraries and devices: the caller's IoErr stays as
+    // it was, whether the file is there or not.
     static bool load_segment(void* ctx, const char* path, u32& seglist) {
-        seglist = of(ctx).load_seg(path);
+        Dos& d = of(ctx);
+        Bus b(*d.m_);
+        const u32 process = d.cur().process;
+        const u32 io_err = process != 0 ? b.r32(process + pr_Result2) : 0;
+        seglist = d.load_seg(path);
+        if (process != 0 && b.ok()) {
+            b.w32(process + pr_Result2, io_err);
+        }
         return seglist != 0;
     }
 

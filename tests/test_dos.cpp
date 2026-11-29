@@ -3602,6 +3602,8 @@ void load_seg_and_unload_seg() {
     r.str(kData, "C:Hello");
     const u32 seg = r.call(dos_lvo::LoadSeg, kData);
     CHECK(seg != 0);
+    // D1 has the seglist as well, where the overlay manager reads it.
+    CHECK_EQ(r.cpu().d[1], seg);
     // The code is the first segment's data.
     CHECK_EQ(r.get16((seg << 2) + 4), 0x2C78u);
     CHECK(r.chunks() != before);
@@ -3621,6 +3623,7 @@ void load_seg_and_unload_seg() {
     // Missing.
     r.str(kData, "C:Missing");
     CHECK_EQ(r.call(dos_lvo::LoadSeg, kData), 0u);
+    CHECK_EQ(r.cpu().d[1], 0u);
     CHECK_EQ(r.io_err(), ERROR_OBJECT_NOT_FOUND);
     r.str(kData, "C:");
     CHECK_EQ(r.call(dos_lvo::LoadSeg, kData), 0u);
@@ -4189,6 +4192,25 @@ u32 exec_call(Rig& r, u32 lvo, u32 d0 = 0, u32 d1 = 0, u32 a1 = 0) {
     r.cpu().pc = kCall;
     CHECK_EQ(g_jit.run(kBlocks), ExitReason::Halt);
     return r.cpu().d[0];
+}
+
+// A library or device exec looks for on disk and does not find leaves the
+// caller's IoErr as it was.
+void a_library_or_device_not_on_disk_keeps_io_err() {
+    Rig r;
+    r.set_io_err(ERROR_DISK_FULL);
+    r.str(kData, "nosuch.library");
+    CHECK_EQ(exec_call(r, exec_lvo::OpenLibrary, 0, 0, kData), 0u);
+    CHECK(logged("exec: cannot load LIBS:nosuch.library"));
+    CHECK_EQ(r.io_err(), static_cast<u32>(ERROR_DISK_FULL));
+    const u32 req = g_exec.alloc(48, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+    r.str(kData, "nosuch.device");
+    r.cpu().a[0] = kData;
+    CHECK_EQ(exec_call(r, exec_lvo::OpenDevice, 0, 0, req), static_cast<u32>(-1));
+    CHECK(logged("exec: cannot load DEVS:nosuch.device"));
+    CHECK_EQ(r.io_err(), static_cast<u32>(ERROR_DISK_FULL));
+    g_exec.free(req, 48);
 }
 
 // --- names, locks and ExAll -----------------------------------------------
@@ -5761,6 +5783,36 @@ void get_device_proc_walks_assign_list() {
     CHECK_EQ(exec_call(r, exec_lvo::AvailMem, 0, MEMF_PUBLIC), avail_before);
     CHECK(r.chunks() == before);
 
+    CHECK_EQ(r.call(dos_lvo::AssignLock, kData, 0), DOSTRUE);
+}
+
+// DeviceProc leaves D2 to D7 as it found them, as every dos call does:
+// clipboard.device keeps the Open mode in D2 across its DeviceProc of
+// CLIPS:. Whether the name is an assign, a device or unknown, nothing but
+// D0 and D1 changes.
+void device_proc_keeps_the_callers_registers() {
+    Rig r;
+    r.str(kData, "RAM:Clipboards");
+    const u32 clips = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(clips != 0);
+    r.str(kData, "CLIPS");
+    CHECK_EQ(r.call(dos_lvo::AssignLock, kData, clips), DOSTRUE);
+
+    const char* const names[] = {"CLIPS:", "DF0:", "RAM:", "Nosuch:"};
+    for (const char* name : names) {
+        r.str(kData + 0x80, name);
+        const u32 port = r.call(dos_lvo::DeviceProc, kData + 0x80, MODE_NEWFILE, 0x33333333,
+                                0x44444444, 0x55555555, 0x66666666, 0x77777777);
+        CHECK_EQ(port != 0, name[0] != 'N');
+        CHECK_EQ(r.m.cpu.d[2], static_cast<u32>(MODE_NEWFILE));
+        CHECK_EQ(r.m.cpu.d[3], 0x33333333u);
+        CHECK_EQ(r.m.cpu.d[4], 0x44444444u);
+        CHECK_EQ(r.m.cpu.d[5], 0x55555555u);
+        CHECK_EQ(r.m.cpu.d[6], 0x66666666u);
+        CHECK_EQ(r.m.cpu.d[7], 0x77777777u);
+    }
+
+    r.str(kData, "CLIPS");
     CHECK_EQ(r.call(dos_lvo::AssignLock, kData, 0), DOSTRUE);
 }
 
@@ -9871,6 +9923,7 @@ int main() {
     examine_and_ex_next();
     info_on_the_volume();
     load_seg_and_unload_seg();
+    a_library_or_device_not_on_disk_keeps_io_err();
     a_patched_vector_keeps_its_code_loaded();
     a_restored_vector_lets_its_code_go();
     load_seg_of_bad_hunks();
@@ -9917,6 +9970,7 @@ int main() {
     assign_late_and_path();
     dos_list_walk();
     get_device_proc_walks_assign_list();
+    device_proc_keeps_the_callers_registers();
     fonts_without_a_disk_is_an_empty_rom_directory();
     is_file_system_for_assigns_and_df0();
     change_dir_and_current_dir_name();
