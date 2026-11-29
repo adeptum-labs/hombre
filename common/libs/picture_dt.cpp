@@ -113,6 +113,7 @@ constexpr u32 DTM_PROCLAYOUT = 0x602;
 constexpr u32 DTM_ASYNCLAYOUT = 0x603;
 constexpr u32 DTM_SELECT = 0x605;
 constexpr u32 DTM_CLEARSELECTED = 0x606;
+constexpr u32 DTM_COPY = 0x607;
 constexpr u32 DTM_WRITE = 0x650;
 constexpr u32 PDTM_WRITEPIXELARRAY = 0x660;
 constexpr u32 PDTM_READPIXELARRAY = 0x661;
@@ -121,7 +122,7 @@ constexpr u32 PDTM_READPIXELARRAY = 0x661;
 constexpr u32 kMethods[] = {
     OM_NEW, OM_GET, OM_SET, OM_UPDATE, OM_DISPOSE,
     GM_LAYOUT, GM_HITTEST, GM_GOACTIVE, GM_HANDLEINPUT, GM_RENDER,
-    DTM_FRAMEBOX, DTM_SELECT, DTM_CLEARSELECTED, DTM_WRITE,
+    DTM_FRAMEBOX, DTM_SELECT, DTM_CLEARSELECTED, DTM_COPY, DTM_WRITE,
     PDTM_WRITEPIXELARRAY, PDTM_READPIXELARRAY, 0xFFFFFFFF,
 };
 
@@ -266,9 +267,15 @@ constexpr u32 kMaxPens = 256;
 // a turn after about every kYieldPixels of them.
 constexpr u32 kRun = 256;
 constexpr u32 kYieldPixels = 65536;
-// What DTM_WRITE gathers before it writes, in guest memory.
+// What DTM_WRITE and DTM_COPY gather before they write, in guest memory.
 constexpr u32 kWriteBuffer = 16384;
 constexpr u32 kMaxName = 256;
+
+// clipboard.device's name, its struct IOClipReq (io_ClipID after
+// io_Offset) and the unit DTM_COPY writes to.
+constexpr char kClipboardName[] = "clipboard.device";
+constexpr u32 io_ClipID = 48;
+constexpr u32 kClipboardRequest = 52;
 
 // Squared distances of colours above this get a second pen to mix with.
 constexpr u32 kMixThreshold = 2000;
@@ -2035,6 +2042,176 @@ struct PictureDataType::Ops {
         return result + 1;
     }
 
+    // Where an ILBM's bytes go, a buffer at a time: their guest address and
+    // length.
+    struct Sink {
+        bool (*emit)(void* ctx, u32 bytes, u32 length);
+        void* ctx;
+    };
+
+    // What the ILBM DTM_WRITE or DTM_COPY writes says of itself, for its
+    // log line.
+    struct Written {
+        u32 width = 0;
+        u32 height = 0;
+        u32 depth = 0;
+    };
+
+    // The header, colours and name of the picture, or of the part of it
+    // selected, which both methods write.
+    struct Ilbm {
+        ilbm::Picture picture;
+        u8 colours[kMaxPens * 3];
+        u8 name[kMaxName];
+        Source source;
+    };
+
+    struct FileSink {
+        Ops* ops;
+        u32 file;
+    };
+
+    static bool emit_file(void* ctx, u32 bytes, u32 length) {
+        FileSink& sink = *static_cast<FileSink*>(ctx);
+        LibraryCall args;
+        args.d[1] = sink.file;
+        args.d[2] = bytes;
+        args.d[3] = length;
+        return sink.ops->call(sink.ops->p.dos_, dos_lvo::Write, args) == length &&
+               !sink.ops->stopped();
+    }
+
+    // The clipboard.device write of one clip: its own message port and
+    // IOClipReq, the device opened on unit 0. A clip it started is ended
+    // with CMD_UPDATE whatever became of the writes, as the autodoc has it;
+    // CloseDevice and the memory go when it goes, unless the run ended
+    // while the device had the request.
+    class Clipboard {
+    public:
+        explicit Clipboard(Ops& ops) : ops_(ops) {}
+        ~Clipboard() { close(); }
+        Clipboard(const Clipboard&) = delete;
+        Clipboard& operator=(const Clipboard&) = delete;
+
+        bool open(const char*& why) {
+            port_ = ops_.p.exec_->create_port();
+            if (port_ == 0) {
+                why = "no memory";
+                return false;
+            }
+            req_ = ops_.p.exec_->alloc(kClipboardRequest, MEMF_PUBLIC | MEMF_CLEAR);
+            if (req_ == 0) {
+                why = "no memory";
+                return false;
+            }
+            Bus& b = ops_.b;
+            Scratch name(*ops_.p.exec_, sizeof kClipboardName);
+            if (name.at() == 0) {
+                why = "no memory";
+                return false;
+            }
+            b.w8(req_ + LN_TYPE, NT_REPLYMSG);
+            b.w32(req_ + mn_ReplyPort, port_);
+            b.w16(req_ + mn_Length, kClipboardRequest);
+            for (u32 i = 0; i < sizeof kClipboardName; ++i) {
+                b.w8(name.at() + i, static_cast<u8>(kClipboardName[i]));
+            }
+            LibraryCall args;
+            args.a[0] = name.at();
+            args.a[1] = req_;
+            u32 d0 = 0;
+            held_ = true;
+            if (!ops_.p.exec_->call_library(ops_.p.exec_->exec_base(), exec_lvo::OpenDevice, args,
+                                            d0) ||
+                !b.ok()) {
+                why = "clipboard.device could not be opened";
+                return false;
+            }
+            held_ = false;
+            if (static_cast<i8>(b.r8(req_ + io_Error)) != 0) {
+                why = "no clipboard.device";
+                return false;
+            }
+            device_ = true;
+            return true;
+        }
+
+        bool write(u32 bytes, u32 length, const char*& why) {
+            return command(CMD_WRITE, bytes, length, "a clipboard write failed", why);
+        }
+
+        bool finish(const char*& why) {
+            return !started_ || command(CMD_UPDATE, 0, 0, "the clipboard update failed", why);
+        }
+
+    private:
+        bool command(u16 cmd, u32 data, u32 length, const char* failure, const char*& why) {
+            Bus& b = ops_.b;
+            b.w16(req_ + io_Command, cmd);
+            b.w32(req_ + io_Length, length);
+            b.w32(req_ + io_Data, data);
+            LibraryCall args;
+            args.a[1] = req_;
+            u32 d0 = 0;
+            held_ = true;
+            if (!ops_.p.exec_->call_library(ops_.p.exec_->exec_base(), exec_lvo::DoIO, args,
+                                            d0)) {
+                return false;
+            }
+            held_ = false;
+            started_ = started_ || b.r32(req_ + io_ClipID) != 0;
+            if (!b.ok()) {
+                return false;
+            }
+            // A write the device took only part of failed as well.
+            if (static_cast<i8>(b.r8(req_ + io_Error)) != 0 ||
+                (cmd == CMD_WRITE && b.r32(req_ + io_Actual) != length)) {
+                if (why == nullptr) {
+                    why = failure;
+                }
+                return false;
+            }
+            return true;
+        }
+
+        void close() {
+            // A run that ended while the device had the request may have
+            // left it, and the port it replies to, in the device's hands:
+            // they stay.
+            if (held_) {
+                return;
+            }
+            if (device_ && !ops_.stopped()) {
+                LibraryCall args;
+                args.a[1] = req_;
+                u32 d0 = 0;
+                ops_.p.exec_->call_library(ops_.p.exec_->exec_base(), exec_lvo::CloseDevice, args,
+                                           d0);
+            }
+            if (req_ != 0) {
+                ops_.p.exec_->free(req_, kClipboardRequest);
+            }
+            ops_.p.exec_->delete_port(port_);
+        }
+
+        Ops& ops_;
+        u32 port_ = 0;
+        u32 req_ = 0;
+        bool device_ = false;
+        bool started_ = false;
+        bool held_ = false;
+    };
+
+    struct ClipSink {
+        Clipboard* clipboard;
+        const char*& why;
+    };
+
+    static bool emit_clip(void* ctx, u32 bytes, u32 length) {
+        ClipSink& sink = *static_cast<ClipSink*>(ctx);
+        return sink.clipboard->write(bytes, length, sink.why);
+    }
+
     // DTM_SELECT and DTM_CLEARSELECTED: datatypesclass has the selection
     // already; the picture is drawn again with it, or without.
     u32 select(u32 msg, bool clear) {
@@ -2046,45 +2223,17 @@ struct PictureDataType::Ops {
         return 0;
     }
 
-    // DTM_WRITE: the source bitmap, or the part of it selected, as an ILBM
-    // through the file handle, under the DTSpecialInfo's lock, so that no
-    // layout frees the source meanwhile. A chunky true colour source goes
-    // out as twenty-four planes, with a mask plane when it is translucent.
-    // 1 when it was all written; 0 when the source went while other tasks
-    // ran, or pixels written meanwhile made the file other than its sizes
-    // say.
-    u32 write(u32 msg) {
-        const u32 si = special_info();
-        if (si != 0) {
-            exec(exec_lvo::ObtainSemaphoreShared, si + si_Lock);
-        }
-        if (stopped()) {
-            return 0;
-        }
-        const char* why = nullptr;
-        const u32 result = write_locked(msg, why);
-        if (si != 0) {
-            exec(exec_lvo::ReleaseSemaphore, si + si_Lock);
-        }
-        if (why != nullptr) {
-            LogLine().text("picture.datatype: could not write, ").text(why).send();
-        }
-        return result;
-    }
-
-    u32 write_locked(u32 msg, const char*& why) {
-        const u32 fh = b.r32(msg + 8);
-        const Source src = load_source();
-        if (fh == 0) {
-            why = "no file";
-            return 0;
-        }
+    // The header, colours and name of the source bitmap, or of the part of
+    // it selected, for DTM_WRITE and DTM_COPY to write.
+    bool prepare(Ilbm& out, const char*& why) {
+        out.source = load_source();
+        const Source& src = out.source;
         if (src.kind != SourceKind::Planar && src.kind != SourceKind::Indexed &&
             src.kind != SourceKind::Argb) {
             why = "no planar source bitmap";
-            return 0;
+            return false;
         }
-        ilbm::Picture pic;
+        ilbm::Picture& pic = out.picture;
         ilbm::Header& h = pic.header;
         const u32 width = header16(bmh_Width);
         const u32 height = header16(bmh_Height);
@@ -2104,12 +2253,12 @@ struct PictureDataType::Ops {
         if (select != 0) {
             const i32 sx = static_cast<i16>(b.r16(select));
             const i32 sy = static_cast<i16>(b.r16(select + 2));
-            const i32 sw = static_cast<i16>(b.r16(select + 4));
-            const i32 sh = static_cast<i16>(b.r16(select + 6));
+            const i32 ex = sx + static_cast<i16>(b.r16(select + 4));
+            const i32 ey = sy + static_cast<i16>(b.r16(select + 6));
             const i32 cx0 = sx < 0 ? 0 : sx;
             const i32 cy0 = sy < 0 ? 0 : sy;
-            const i32 cx1 = sx + sw > static_cast<i32>(w) ? static_cast<i32>(w) : sx + sw;
-            const i32 cy1 = sy + sh > static_cast<i32>(hgt) ? static_cast<i32>(hgt) : sy + sh;
+            const i32 cx1 = ex > static_cast<i32>(w) ? static_cast<i32>(w) : ex;
+            const i32 cy1 = ey > static_cast<i32>(hgt) ? static_cast<i32>(hgt) : ey;
             if (cx1 > cx0 && cy1 > cy0) {
                 x0 = static_cast<u32>(cx0);
                 y0 = static_cast<u32>(cy0);
@@ -2119,11 +2268,11 @@ struct PictureDataType::Ops {
         }
         if (w == 0 || hgt == 0) {
             why = "an empty picture";
-            return 0;
+            return false;
         }
         if (w > ilbm::kMaxSide || hgt > ilbm::kMaxSide) {
             why = "a side is past 16383 pixels";
-            return 0;
+            return false;
         }
         h.width = static_cast<u16>(w);
         h.height = static_cast<u16>(hgt);
@@ -2146,7 +2295,7 @@ struct PictureDataType::Ops {
                 bool clear = false;
                 if (!any_clear_alpha(src, x0, y0, w, hgt, clear)) {
                     why = "reading the source failed";
-                    return 0;
+                    return false;
                 }
                 if (clear) {
                     h.masking = ilbm::kMaskHasMask;
@@ -2165,7 +2314,6 @@ struct PictureDataType::Ops {
         const u32 mode = get(kModeId);
         pic.has_mode = mode != kInvalidId;
         pic.mode_id = mode;
-        u8 colours[kMaxPens * 3];
         u32 count = b.r16(data + kNumColors);
         u32 limit = 1u << h.depth;
         if ((mode & kHamMode) != 0 && pic.has_mode && h.depth > 2) {
@@ -2176,38 +2324,45 @@ struct PictureDataType::Ops {
         if (h.depth <= ilbm::kMaxDepth && registers != 0 && count != 0) {
             const u8* from = b.bytes_at(registers, count * 3);
             if (from == nullptr) {
-                return 0;
+                return false;
             }
             for (u32 i = 0; i < count * 3; ++i) {
-                colours[i] = from[i];
+                out.colours[i] = from[i];
             }
-            pic.colours = colours;
+            pic.colours = out.colours;
             pic.colour_count = count;
         }
-        u8 name[kMaxName];
         const u32 name_at = attr(DTA_ObjName);
         if (name_at != 0) {
             u32 n = 0;
             while (n + 1 < kMaxName) {
-                name[n] = static_cast<u8>(b.r8(name_at + n));
-                if (!b.ok() || name[n] == 0) {
+                out.name[n] = static_cast<u8>(b.r8(name_at + n));
+                if (!b.ok() || out.name[n] == 0) {
                     break;
                 }
                 ++n;
             }
-            name[n] = 0;
-            pic.name = name;
+            out.name[n] = 0;
+            pic.name = out.name;
             pic.name_length = n + 1;
         }
-        if (stopped()) {
-            return 0;
-        }
-        if (p.dos_ == 0) {
-            p.dos_ = p.exec_->open_library("dos.library", 0);
-        }
+        return !stopped();
+    }
+
+    // Writes the prepared picture as an ILBM through sink, a buffer at a
+    // time. 1 when all of it went; 0 when the source went while other tasks
+    // ran or sink failed.
+    u32 write_ilbm(const Ilbm& il, const Sink& sink, Written& out, const char*& why) {
+        const Source& src = il.source;
+        const ilbm::Picture& pic = il.picture;
+        const ilbm::Header& h = pic.header;
+        const u32 w = h.width;
+        const u32 hgt = h.height;
+        const u32 x0 = static_cast<u16>(h.left);
+        const u32 y0 = static_cast<u16>(h.top);
         Scratch buffer(*p.exec_, kWriteBuffer);
-        if (p.dos_ == 0 || buffer.at() == 0) {
-            why = p.dos_ == 0 ? "no dos.library" : "no memory";
+        if (buffer.at() == 0) {
+            why = "no memory";
             return 0;
         }
         u32 filled = 0;
@@ -2215,16 +2370,11 @@ struct PictureDataType::Ops {
             if (filled == 0) {
                 return true;
             }
-            LibraryCall args;
-            args.d[1] = fh;
-            args.d[2] = buffer.at();
-            args.d[3] = filled;
-            const u32 written = call(p.dos_, dos_lvo::Write, args);
-            const bool ok = written == filled && !stopped();
+            const bool ok = sink.emit(sink.ctx, buffer.at(), filled) && !stopped();
             filled = 0;
             return ok;
         };
-        const auto sink = [&](const u8* bytes, u32 n) {
+        const auto emit = [&](const u8* bytes, u32 n) {
             while (n != 0) {
                 const u32 room = kWriteBuffer - filled;
                 const u32 part = n < room ? n : room;
@@ -2244,9 +2394,9 @@ struct PictureDataType::Ops {
                 if (!flush()) {
                     return false;
                 }
-                // Write lets other tasks run while the file takes the
-                // bytes: the rows still to come are read from the source
-                // only while it is the one it was.
+                // The sink lets other tasks run while it takes the bytes:
+                // the rows still to come are read from the source only
+                // while it is the one it was.
                 if (!same_source(src)) {
                     why = "the source went away";
                     return false;
@@ -2313,7 +2463,7 @@ struct PictureDataType::Ops {
             const auto argb_rows = [&](u32 plane, u32 y) -> const u8* {
                 return build(y) ? picture_rows + plane * row_bytes : nullptr;
             };
-            written = ilbm::write(pic, argb_rows, sink);
+            written = ilbm::write(pic, argb_rows, emit);
         } else {
             u8 row[ilbm::row_bytes(ilbm::kMaxSide)];
             const u32 row_bytes = ilbm::row_bytes(w);
@@ -2341,7 +2491,7 @@ struct PictureDataType::Ops {
                 }
                 return row;
             };
-            written = ilbm::write(pic, rows, sink);
+            written = ilbm::write(pic, rows, emit);
         }
         if (!written) {
             if (why == nullptr) {
@@ -2350,13 +2500,94 @@ struct PictureDataType::Ops {
             return 0;
         }
         if (!flush()) {
-            why = "writing failed";
+            if (why == nullptr) {
+                why = "writing failed";
+            }
             return 0;
         }
-        LogLine line;
-        line.text("picture.datatype: wrote ").dec(w).text("x").dec(hgt).text("x").dec(h.depth);
-        line.send();
+        out.width = w;
+        out.height = hgt;
+        out.depth = h.depth;
         return 1;
+    }
+
+    // DTM_WRITE: the source bitmap, or the part of it selected, as an ILBM
+    // through the file handle, under the DTSpecialInfo's lock, so that no
+    // layout frees the source meanwhile. A chunky true colour source goes
+    // out as twenty-four planes, with a mask plane when it is translucent.
+    // 1 when it was all written; 0 when the source went while other tasks
+    // ran, or pixels written meanwhile made the file other than its sizes
+    // say.
+    u32 write(u32 msg) {
+        const u32 si = special_info();
+        if (si != 0) {
+            exec(exec_lvo::ObtainSemaphoreShared, si + si_Lock);
+        }
+        if (stopped()) {
+            return 0;
+        }
+        const char* why = nullptr;
+        Ilbm il;
+        Written written;
+        const u32 file = b.r32(msg + 8);
+        u32 result = 0;
+        if (file == 0) {
+            why = "no file";
+        } else if (prepare(il, why)) {
+            if (p.dos_ == 0) {
+                p.dos_ = p.exec_->open_library("dos.library", 0);
+            }
+            if (p.dos_ == 0) {
+                why = "no dos.library";
+            } else {
+                FileSink sink{this, file};
+                result = write_ilbm(il, Sink{emit_file, &sink}, written, why);
+            }
+        }
+        if (si != 0) {
+            exec(exec_lvo::ReleaseSemaphore, si + si_Lock);
+        }
+        if (why != nullptr) {
+            LogLine().text("picture.datatype: could not write, ").text(why).send();
+        } else if (result != 0) {
+            LogLine().text("picture.datatype: wrote ").dec(written.width).text("x")
+                .dec(written.height).text("x").dec(written.depth).send();
+        }
+        return result;
+    }
+
+    // DTM_COPY: the same ILBM as DTM_WRITE, to clipboard.device unit 0.
+    u32 copy(u32) {
+        const u32 si = special_info();
+        if (si != 0) {
+            exec(exec_lvo::ObtainSemaphoreShared, si + si_Lock);
+        }
+        if (stopped()) {
+            return 0;
+        }
+        const char* why = nullptr;
+        Ilbm il;
+        Written written;
+        Clipboard clipboard(*this);
+        u32 result = 0;
+        // OpenDevice lets other tasks run: the source is read once the
+        // clipboard is open.
+        if (clipboard.open(why) && prepare(il, why)) {
+            ClipSink sink{&clipboard, why};
+            const u32 wrote = write_ilbm(il, Sink{emit_clip, &sink}, written, why);
+            const bool finished = clipboard.finish(why);
+            result = wrote != 0 && finished ? 1 : 0;
+        }
+        if (si != 0) {
+            exec(exec_lvo::ReleaseSemaphore, si + si_Lock);
+        }
+        if (why != nullptr) {
+            LogLine().text("picture.datatype: could not write, ").text(why).send();
+        } else if (result != 0) {
+            LogLine().text("picture.datatype: copied ").dec(written.width).text("x")
+                .dec(written.height).text("x").dec(written.depth).send();
+        }
+        return result;
     }
 
     // PDTM_WRITEPIXELARRAY: the caller's pixels into the chunky source
@@ -2646,6 +2877,8 @@ u32 PictureDataType::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return ops.select(msg, false);
     case DTM_CLEARSELECTED:
         return ops.select(msg, true);
+    case DTM_COPY:
+        return ops.copy(msg);
     case DTM_WRITE:
         return ops.write(msg);
     case PDTM_WRITEPIXELARRAY:

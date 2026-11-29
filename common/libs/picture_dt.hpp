@@ -88,7 +88,8 @@
 // RastPorts when it has an alpha. PDTM_READPIXELARRAY gives the source's
 // pixels back in the caller's format. The pixel array messages and the
 // layout let other tasks run on large pictures and give up when the
-// source went meanwhile. DTM_COPY and DTM_PRINT are not offered.
+// source went meanwhile. DTM_COPY writes the same ILBM to clipboard.device
+// unit 0; DTM_PRINT is not offered.
 
 namespace hombre {
 

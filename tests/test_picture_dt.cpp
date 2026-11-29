@@ -23,10 +23,12 @@
 
 // picture.datatype between a subclass in 68000 code, which loads a picture
 // the way ilbm.datatype does, and a datatypesclass that is 68000 code to
-// BOOPSI: an A-line stub whose native keeps a DTSpecialInfo, a domain and
-// a FrameInfo as datatypes.library's class does. A datatypes.library with
-// a DoAsyncLayout that lays out at once, and a dos.library whose Write
-// keeps the bytes, stand in for the libraries the class calls.
+// BOOPSI: an A-line stub whose native keeps a DTSpecialInfo, a domain, a
+// FrameInfo and a selection as datatypes.library's class does. A
+// datatypes.library with a DoAsyncLayout that lays out at once, a
+// dos.library whose Write keeps the bytes, and a clipboard.device that
+// records its requests stand in for the libraries and device the class
+// calls.
 
 #include "gfx_rig.hpp"
 #include "libs/display_modes.hpp"
@@ -121,12 +123,16 @@ constexpr u32 PDTM_READPIXELARRAY = 0x661;
 // The stand-in datatypesclass's instance data, laid out as the real one's.
 constexpr u32 dt_Domain = 22;
 constexpr u32 dt_Select = 30;
+
+// struct IOClipReq (devices/clipboard.h).
+constexpr u32 io_ClipID = 48;
 constexpr u32 dt_NominalHoriz = 54;
 constexpr u32 dt_NominalVert = 58;
 constexpr u32 dt_ObjName = 62;
 constexpr u32 dt_FrameInfo = 90;
 constexpr u32 dt_Special = 130;
 constexpr u32 kStandInBytes = 246;
+constexpr u32 si_Lock = 0;
 constexpr u32 si_Flags = 46;
 constexpr u32 si_TopVert = 50;
 constexpr u32 si_VisVert = 54;
@@ -324,6 +330,109 @@ void dos_write(void*, Machine& m) {
     native::set_result(m, m.cpu.d[3]);
 }
 
+// A stand-in clipboard.device: every request it takes is recorded, the
+// bytes a CMD_WRITE puts at io_Offset are kept in one stream, and it
+// completes at once, as the quick flag it was given says.
+struct ClipState {
+    struct Request {
+        u16 command = 0;
+        u32 offset = 0;
+        u32 length = 0;
+        u32 clip_id = 0;
+    };
+    std::vector<Request> requests;
+    std::vector<u8> stream;
+    u32 writes = 0;
+    u32 fail_write = 0;  // the write to fail, counting from 1; 0 for none
+    u32 open_calls = 0;
+    u32 close_calls = 0;
+    u32 last_unit = 0xFFFFFFFF;
+    // The semaphore whose nest count each request records, 0 for none.
+    u32 lock = 0;
+    std::vector<i16> nests;
+    bool open_fails = false;    // Open sets io_Error
+    bool update_fails = false;  // CMD_UPDATE sets io_Error
+    bool short_writes = false;  // CMD_WRITE takes a byte less than it is given
+    bool end_in_open = false;   // Open ends the run
+    bool end_in_io = false;     // BeginIO ends the run, holding the request
+    std::function<void()> during_open;
+};
+
+void clip_open(void* ctx, Machine& m) {
+    ClipState& s = *static_cast<ClipState*>(ctx);
+    ++s.open_calls;
+    s.last_unit = m.cpu.d[0];
+    native::Bus b(m);
+    if (s.during_open) {
+        const std::function<void()> action = std::move(s.during_open);
+        s.during_open = nullptr;
+        action();
+    }
+    if (s.end_in_open) {
+        m.cpu.exit = ExitReason::BusError;
+        return;
+    }
+    b.w8(m.cpu.a[1] + io_Error, s.open_fails ? static_cast<u8>(IOERR_OPENFAIL) : 0);
+}
+
+void clip_close(void* ctx, Machine& m) {
+    ClipState& s = *static_cast<ClipState*>(ctx);
+    ++s.close_calls;
+    native::set_result(m, 0);
+}
+
+void clip_begin_io(void* ctx, Machine& m) {
+    ClipState& s = *static_cast<ClipState*>(ctx);
+    native::Bus b(m);
+    const u32 req = m.cpu.a[1];
+    const u16 cmd = static_cast<u16>(b.r16(req + io_Command));
+    const u32 offset = b.r32(req + io_Offset);
+    u32 length = b.r32(req + io_Length);
+    s.requests.push_back(ClipState::Request{cmd, offset, length,
+                                            b.r32(req + io_ClipID)});
+    if (s.lock != 0) {
+        s.nests.push_back(static_cast<i16>(b.r16(s.lock + SS_NESTCOUNT)));
+    }
+    if (s.end_in_io) {
+        m.cpu.exit = ExitReason::BusError;
+        return;
+    }
+    if (cmd == CMD_WRITE) {
+        ++s.writes;
+        if (s.writes == s.fail_write) {
+            b.w8(req + io_Error, 5);
+            return;
+        }
+        if (s.short_writes && length != 0) {
+            --length;
+        }
+        if (s.stream.size() < offset + length) {
+            s.stream.resize(offset + length);
+        }
+        const u32 data = b.r32(req + io_Data);
+        for (u32 i = 0; i < length; ++i) {
+            s.stream[offset + i] = static_cast<u8>(b.r8(data + i));
+        }
+        b.w32(req + io_Actual, length);
+        b.w32(req + io_Offset, offset + length);
+        if (b.r32(req + io_ClipID) == 0) {
+            b.w32(req + io_ClipID, s.requests.size());
+        }
+        b.w8(req + io_Error, 0);
+        return;
+    }
+    b.w8(req + io_Error, cmd == CMD_UPDATE ? (s.update_fails ? 5 : 0)
+                                           : static_cast<u8>(IOERR_NOCMD));
+}
+
+void make_clipboard(Exec& exec, ClipState& state) {
+    static const NativeVector fns[] = {
+        {clip_open, "Open"},   {clip_close, "Close"},     {nullptr, "Expunge"},
+        {nullptr, "Reserved"}, {clip_begin_io, "BeginIO"}, {nullptr, "AbortIO"},
+    };
+    CHECK(exec.make_native_device("clipboard.device", 40, fns, 6, &state) != 0);
+}
+
 void put_code(GfxRig& r, u32 at, std::initializer_list<u16> words) {
     u32 p = at;
     for (const u16 w : words) {
@@ -422,7 +531,7 @@ struct Rig {
     // ilbm.datatype makes one: pixel (x, y) is colour (x / 2 + y) mod
     // colours, whose colour is colours[i].
     u32 load(u32 width, u32 height, u32 depth, const std::vector<u32>& colours,
-             u32 left = 0, u32 top = 0) {
+             u32 left = 0, u32 top = 0, u32* bitmap_out = nullptr) {
         r.str(kName, "pic");
         const u32 tags = r.tags(kTags, {{GA_Left, left}, {GA_Top, top}, {GA_Width, 200},
                                         {GA_Height, 100}, {GA_ID, 7}, {0, 0}});
@@ -440,6 +549,9 @@ struct Rig {
         r.put16(bmh + 18, 200);
         const u32 bm = alloc_bitmap(width, height, depth);
         CHECK(bm != 0);
+        if (bitmap_out != nullptr) {
+            *bitmap_out = bm;
+        }
         const u32 bpr = r.get16(bm + bm_BytesPerRow);
         for (u32 y = 0; y < height; ++y) {
             for (u32 x = 0; x < width; ++x) {
@@ -620,22 +732,24 @@ void new_object_has_storage_for_its_subclass() {
     const u32 si = t.r.get32(object + gg_SpecialInfo);
     CHECK_EQ(t.r.get32(si + si_VertUnit), 1u);
     CHECK_EQ(t.r.get32(si + si_OTopVert), 0xFFFFFFFFu);
-    // The methods it answers: no copy or print yet.
+    // The methods it answers: no print yet.
     const u32 methods = t.get(object, DTA_Methods);
     std::vector<u32> list;
     for (u32 at = methods; t.r.get32(at) != 0xFFFFFFFF; at += 4) {
         list.push_back(t.r.get32(at));
     }
-    CHECK_EQ(list.size(), 16u);
+    CHECK_EQ(list.size(), 17u);
     CHECK_EQ(list.front(), OM_NEW);
     CHECK_EQ(list.back(), PDTM_READPIXELARRAY);
+    bool copies = false;
     bool writes = false;
     bool reads = false;
     for (const u32 m : list) {
-        CHECK(m != DTM_COPY);
+        copies = copies || m == DTM_COPY;
         writes = writes || m == PDTM_WRITEPIXELARRAY;
         reads = reads || m == PDTM_READPIXELARRAY;
     }
+    CHECK(copies);
     CHECK(writes);
     CHECK(reads);
     // The V43 tags start at their V42 defaults.
@@ -1076,6 +1190,286 @@ void write_saves_an_ilbm_of_the_source() {
     CHECK_EQ(g_written[cut + 1], 8u);
     CHECK_EQ(g_written[cut + 3], 2u);
     t.bo().dispose_object(object);
+}
+
+void copy_writes_the_selected_ilbm_to_the_clipboard() {
+    Rig t;
+    ClipState clip;
+    make_clipboard(t.r.exec, clip);
+    const u32 object = t.load(20, 3, 2, {0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00});
+    const u32 before = t.r.exec.free_bytes();
+    // The DTSpecialInfo's lock is held, shared, while the clip is written,
+    // and given back after.
+    const u32 lock = t.r.get32(object + gg_SpecialInfo) + si_Lock;
+    clip.lock = lock;
+    CHECK_EQ(t.send(object, {DTM_COPY, 0}), 1u);
+    CHECK(gfx_test::logged("picture.datatype: copied 20x3x2"));
+    CHECK_EQ(clip.nests.size(), 2u);
+    for (const i16 nest : clip.nests) {
+        CHECK(nest >= 1);
+    }
+    CHECK_EQ(t.r.get16(lock + SS_NESTCOUNT), 0u);
+    clip.lock = 0;
+    CHECK_EQ(clip.open_calls, 1u);
+    CHECK_EQ(clip.last_unit, 0u);
+    CHECK_EQ(clip.close_calls, 1u);
+    // One buffer of ILBM, then the update that ends the clip.
+    CHECK_EQ(clip.requests.size(), 2u);
+    CHECK_EQ(clip.requests[0].command, static_cast<u16>(CMD_WRITE));
+    CHECK_EQ(clip.requests[0].offset, 0u);
+    CHECK_EQ(clip.requests[0].clip_id, 0u);
+    CHECK_EQ(clip.requests[0].length, clip.stream.size());
+    CHECK_EQ(clip.requests[1].command, static_cast<u16>(CMD_UPDATE));
+    CHECK(clip.requests[1].clip_id != 0u);
+    ilbm::Reader reader;
+    CHECK(ilbm::open(clip.stream.data(), clip.stream.size(), reader));
+    CHECK_EQ(reader.header.width, 20u);
+    CHECK_EQ(reader.header.height, 3u);
+    CHECK_EQ(reader.header.depth, 2u);
+    CHECK_EQ(reader.header.left, 0);
+    CHECK_EQ(reader.header.top, 0);
+    CHECK_EQ(reader.colour_count, 4u);
+    // Row 0, plane 0: colours 0 0 1 1 2 2 3 3 ...
+    u8 row[ilbm::row_bytes(20)];
+    CHECK(reader.read_row(row));
+    CHECK_EQ(row[0], 0x33u);
+    // A selection is written alone, with its corner in the header.
+    clip.requests.clear();
+    clip.stream.clear();
+    clip.writes = 0;
+    const u32 si = t.r.get32(object + gg_SpecialInfo);
+    const u32 data = t.s.data(object);
+    t.r.put16(data + dt_Select, 2);
+    t.r.put16(data + dt_Select + 2, 1);
+    t.r.put16(data + dt_Select + 4, 8);
+    t.r.put16(data + dt_Select + 6, 2);
+    t.r.put32(si + si_Flags, DTSIF_HIGHLIGHT);
+    CHECK_EQ(t.send(object, {DTM_COPY, 0}), 1u);
+    CHECK(gfx_test::logged("picture.datatype: copied 8x2x2"));
+    ilbm::Reader cut;
+    CHECK(ilbm::open(clip.stream.data(), clip.stream.size(), cut));
+    CHECK_EQ(cut.header.width, 8u);
+    CHECK_EQ(cut.header.height, 2u);
+    CHECK_EQ(cut.header.left, 2);
+    CHECK_EQ(cut.header.top, 1);
+    CHECK_EQ(t.r.exec.free_bytes(), before);
+    t.bo().dispose_object(object);
+}
+
+void copy_writes_every_source_kind() {
+    {
+        Rig t;
+        ClipState clip;
+        make_clipboard(t.r.exec, clip);
+        const u32 object = t.create_v43(20, 3, 2);
+        t.set_palette(object, {0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00});
+        for (u32 y = 0; y < 3; ++y) {
+            for (u32 x = 0; x < 20; ++x) {
+                t.r.put8(kPixels + y * 20 + x, static_cast<u8>((x / 2 + y) % 4));
+            }
+        }
+        CHECK_EQ(t.write_pixels(object, kPixels, PBPAFMT_LUT8, 20, 0, 0, 20, 3), 1u);
+        CHECK_EQ(t.send(object, {DTM_COPY, 0}), 1u);
+        CHECK(gfx_test::logged("picture.datatype: copied 20x3x2"));
+        ilbm::Reader reader;
+        CHECK(ilbm::open(clip.stream.data(), clip.stream.size(), reader));
+        CHECK_EQ(reader.header.depth, 2u);
+        CHECK_EQ(reader.colour_count, 4u);
+        u8 row[ilbm::row_bytes(20)];
+        CHECK(reader.read_row(row));
+        CHECK_EQ(row[0], 0x33u);
+        t.bo().dispose_object(object);
+    }
+    {
+        Rig t;
+        ClipState clip;
+        make_clipboard(t.r.exec, clip);
+        constexpr u32 kW = 9;
+        constexpr u32 kH = 3;
+        const u32 object = t.create_v43(kW, kH, 24, 4);
+        for (u32 y = 0; y < kH; ++y) {
+            for (u32 x = 0; x < kW; ++x) {
+                const u32 at = (y * kW + x) * 4;
+                t.r.put8(kPixels + at, x == 2 && y == 1 ? 0 : 255);
+                t.r.put8(kPixels + at + 1, static_cast<u8>(x * 23 + y * 5));
+                t.r.put8(kPixels + at + 2, static_cast<u8>(y * 41 + x * 7));
+                t.r.put8(kPixels + at + 3, static_cast<u8>(x * 13 + y * 29));
+            }
+        }
+        CHECK_EQ(t.write_pixels(object, kPixels, PBPAFMT_ARGB, kW * 4, 0, 0, kW, kH), 1u);
+        const u32 before = t.r.exec.free_bytes();
+        CHECK_EQ(t.send(object, {DTM_COPY, 0}), 1u);
+        CHECK(gfx_test::logged("picture.datatype: copied 9x3x24"));
+        ilbm::Reader reader;
+        CHECK(ilbm::open(clip.stream.data(), clip.stream.size(), reader));
+        CHECK(reader.true_colour());
+        CHECK_EQ(reader.header.masking, 1u);
+        u8 row[ilbm::row_bytes(kW)];
+        u8 mask[ilbm::row_bytes(kW)];
+        for (u32 y = 0; y < kH; ++y) {
+            for (u32 plane = 0; plane < ilbm::kTrueColourDepth; ++plane) {
+                CHECK(reader.read_row(row, mask));
+            }
+        }
+        CHECK_EQ(t.r.exec.free_bytes(), before);
+        t.bo().dispose_object(object);
+    }
+}
+
+void copy_without_a_clipboard_device_fails() {
+    Rig t;
+    const u32 object = t.load(20, 3, 2, {0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00});
+    const u32 before = t.r.exec.free_bytes();
+    CHECK_EQ(t.send(object, {DTM_COPY, 0}), 0u);
+    CHECK(gfx_test::logged("picture.datatype: could not write, no clipboard.device"));
+    CHECK(gfx_test::logged("exec: no device clipboard.device"));
+    CHECK_EQ(t.r.exec.free_bytes(), before);
+    t.bo().dispose_object(object);
+}
+
+void a_clipboard_write_that_fails_still_ends_the_clip() {
+    Rig t;
+    ClipState clip;
+    make_clipboard(t.r.exec, clip);
+    std::vector<u32> colours(256);
+    for (u32 i = 0; i < colours.size(); ++i) {
+        colours[i] = i * 0x010101;
+    }
+    u32 bitmap = 0;
+    const u32 object = t.load(400, 200, 8, colours, 0, 0, &bitmap);
+    // Bytes no run compresses: the ILBM takes several buffers.
+    const u32 bpr = t.r.get16(bitmap + bm_BytesPerRow);
+    u32 seed = 0x12345678;
+    for (u32 plane = 0; plane < 8; ++plane) {
+        const u32 at = t.r.get32(bitmap + bm_Planes + plane * 4);
+        for (u32 i = 0; i < bpr * 200; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            t.r.put8(at + i, seed >> 24);
+        }
+    }
+    const u32 before = t.r.exec.free_bytes();
+    clip.fail_write = 2;
+    CHECK_EQ(t.send(object, {DTM_COPY, 0}), 0u);
+    CHECK(gfx_test::logged("picture.datatype: could not write, a clipboard write failed"));
+    CHECK(clip.requests.size() > 2u);
+    CHECK_EQ(clip.requests[0].command, static_cast<u16>(CMD_WRITE));
+    CHECK_EQ(clip.requests[1].command, static_cast<u16>(CMD_WRITE));
+    CHECK_EQ(clip.requests[1].offset, clip.requests[0].length);
+    CHECK_EQ(clip.requests.back().command, static_cast<u16>(CMD_UPDATE));
+    CHECK_EQ(clip.stream.size(), clip.requests[0].length);
+    // A first write that fails leaves no clip to end.
+    clip.requests.clear();
+    clip.stream.clear();
+    clip.writes = 0;
+    clip.fail_write = 1;
+    gfx_test::g_lines.clear();
+    CHECK_EQ(t.send(object, {DTM_COPY, 0}), 0u);
+    CHECK(gfx_test::logged("picture.datatype: could not write, a clipboard write failed"));
+    CHECK_EQ(clip.requests.size(), 1u);
+    CHECK_EQ(clip.requests[0].command, static_cast<u16>(CMD_WRITE));
+    CHECK_EQ(t.r.exec.free_bytes(), before);
+    t.bo().dispose_object(object);
+}
+
+// The source is read once clipboard.device is open: one replaced while
+// the device opened, by another task, is copied as it is now.
+void copy_reads_the_source_once_the_clipboard_is_open() {
+    Rig t;
+    ClipState clip;
+    make_clipboard(t.r.exec, clip);
+    const u32 object = t.create_v43(20, 3, 2);
+    t.set_palette(object, {0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00});
+    for (u32 i = 0; i < 20 * 3; ++i) {
+        t.r.put8(kPixels + i, 1);
+        t.r.put8(kPixels2 + i, 3);
+    }
+    CHECK_EQ(t.write_pixels(object, kPixels, PBPAFMT_LUT8, 20, 0, 0, 20, 3), 1u);
+    // The freed buffer is had again at once and filled.
+    u32 again = 0;
+    clip.during_open = [&] {
+        t.set(object, {{PDTA_SourceMode, PMODE_V42}});
+        t.set(object, {{PDTA_SourceMode, PMODE_V43}});
+        again = t.r.exec.alloc(20 * 3, MEMF_CLEAR);
+        for (u32 i = 0; again != 0 && i < 20 * 3; ++i) {
+            t.r.put8(again + i, 0x5A);
+        }
+        CHECK_EQ(t.write_pixels(object, kPixels2, PBPAFMT_LUT8, 20, 0, 0, 20, 3), 1u);
+    };
+    CHECK_EQ(t.send(object, {DTM_COPY, 0}), 1u);
+    CHECK(!clip.during_open);
+    CHECK(again != 0);
+    CHECK(gfx_test::logged("picture.datatype: copied 20x3x2"));
+    ilbm::Reader reader;
+    CHECK(ilbm::open(clip.stream.data(), clip.stream.size(), reader));
+    u8 row[ilbm::row_bytes(20)];
+    for (u32 plane = 0; plane < 2; ++plane) {
+        CHECK(reader.read_row(row));
+        CHECK_EQ(row[0], 0xFFu);
+        CHECK_EQ(row[1], 0xFFu);
+    }
+    t.r.exec.free(again, 20 * 3);
+    t.bo().dispose_object(object);
+}
+
+// A clipboard.device that refuses the open is not closed; an update or a
+// write that fails, a write the device takes only part of, or an open
+// that could not be made, fails the copy with its reason.
+void a_clipboard_that_fails_fails_the_copy() {
+    const auto run = [](void (*setup)(ClipState&), const char* why, u32 closes) {
+        Rig t;
+        ClipState clip;
+        make_clipboard(t.r.exec, clip);
+        const u32 object = t.load(20, 3, 2, {0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00});
+        const u32 lock = t.r.get32(object + gg_SpecialInfo) + si_Lock;
+        const u32 before = t.r.exec.free_bytes();
+        setup(clip);
+        gfx_test::g_lines.clear();
+        CHECK_EQ(t.send(object, {DTM_COPY, 0}), 0u);
+        CHECK(gfx_test::logged(why));
+        CHECK(!gfx_test::logged("picture.datatype: copied 20x3x2"));
+        CHECK_EQ(clip.close_calls, closes);
+        CHECK_EQ(t.r.get16(lock + SS_NESTCOUNT), 0u);
+        CHECK_EQ(t.r.exec.free_bytes(), before);
+        t.bo().dispose_object(object);
+        return clip;
+    };
+    const ClipState refused = run([](ClipState& c) { c.open_fails = true; },
+                                  "picture.datatype: could not write, no clipboard.device", 0);
+    CHECK(refused.requests.empty());
+    const ClipState update = run([](ClipState& c) { c.update_fails = true; },
+                                 "picture.datatype: could not write, the clipboard update failed",
+                                 1);
+    CHECK_EQ(update.requests.size(), 2u);
+    CHECK_EQ(update.requests.back().command, static_cast<u16>(CMD_UPDATE));
+    const ClipState part = run([](ClipState& c) { c.short_writes = true; },
+                               "picture.datatype: could not write, a clipboard write failed", 1);
+    // The clip it started is ended all the same.
+    CHECK_EQ(part.requests.size(), 2u);
+    CHECK_EQ(part.requests.back().command, static_cast<u16>(CMD_UPDATE));
+}
+
+// A run that ends in clipboard.device leaves it alone: no close, and the
+// request and port that the device may hold stay where they are.
+void a_run_that_ends_in_the_clipboard_leaves_its_request() {
+    for (const bool in_open : {true, false}) {
+        Rig t;
+        ClipState clip;
+        make_clipboard(t.r.exec, clip);
+        const u32 object = t.load(20, 3, 2, {0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00});
+        const u32 before = t.r.exec.free_bytes();
+        clip.end_in_open = in_open;
+        clip.end_in_io = !in_open;
+        gfx_test::g_lines.clear();
+        CHECK_EQ(t.send(object, {DTM_COPY, 0}), 0u);
+        CHECK_EQ(t.r.cpu().exit, ExitReason::BusError);
+        CHECK_EQ(clip.close_calls, 0u);
+        if (in_open) {
+            CHECK(gfx_test::logged(
+                "picture.datatype: could not write, clipboard.device could not be opened"));
+        }
+        // The IOClipReq at least is still taken.
+        CHECK(before - t.r.exec.free_bytes() >= 52u);
+    }
 }
 
 void dispose_gives_back_what_the_object_took() {
@@ -2794,6 +3188,13 @@ int main() {
     frame_box_copies_the_frame_info();
     deep_screen_gets_the_colours_themselves();
     write_saves_an_ilbm_of_the_source();
+    copy_writes_the_selected_ilbm_to_the_clipboard();
+    copy_writes_every_source_kind();
+    copy_without_a_clipboard_device_fails();
+    a_clipboard_write_that_fails_still_ends_the_clip();
+    copy_reads_the_source_once_the_clipboard_is_open();
+    a_clipboard_that_fails_fails_the_copy();
+    a_run_that_ends_in_the_clipboard_leaves_its_request();
     dispose_gives_back_what_the_object_took();
     drawing_waits_for_no_layout();
     a_failed_remap_is_reported();
