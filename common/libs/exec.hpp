@@ -97,6 +97,8 @@ constexpr u32 OldOpenLibrary = 408;
 constexpr u32 CloseLibrary = 414;
 constexpr u32 SetFunction = 420;
 constexpr u32 SumLibrary = 426;
+constexpr u32 AddDevice = 432;
+constexpr u32 RemDevice = 438;
 constexpr u32 OpenDevice = 444;
 constexpr u32 CloseDevice = 450;
 constexpr u32 DoIO = 456;
@@ -815,6 +817,8 @@ private:
     static constexpr u32 kMaxLoaded = 1024;
     static constexpr u32 kMaxSemaphores = 4096;
     static constexpr u32 kMaxLibraryProviders = 8;
+    static constexpr u32 kMaxDeviceLoads = 8;
+    static constexpr u32 kMaxDeviceName = 256;
 
     // Context of the native every unimplemented vector of a library runs.
     struct LibraryInfo {
@@ -1015,6 +1019,14 @@ private:
     };
     ProviderSlot providers_[kMaxLibraryProviders]{};
     u32 provider_count_ = 0;
+    // A device being loaded from DEVS:, by the leaf of its name, and the
+    // task loading it.
+    struct DeviceLoad {
+        char leaf[kMaxDeviceName]{};
+        bool loading = false;
+        u32 task = 0;
+    };
+    DeviceLoad device_loads_[kMaxDeviceLoads]{};
     Program programs_[Scheduler::kMaxTasks]{};
     u32 next_program_ = 1;
     ProgramBlock program_blocks_[kMaxProgramBlocks]{};  // by address

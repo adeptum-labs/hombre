@@ -1447,7 +1447,9 @@ void unknown_exec_vector() {
 // does its own name. When `open_fails` is set Open is the null routine.
 std::vector<u8> hand_library(u32 at, const char* name, bool self_open, u32 version = 3,
                              bool fail_init = false, const char* opens = nullptr,
-                             bool open_fails = false) {
+                             bool open_fails = false, u8 type = NT_LIBRARY,
+                             bool opens_device = false, bool adds_device = false,
+                             bool close_expunges = false) {
     std::vector<u8> out(160, 0);
     auto w16 = [&](u32 off, u32 v) {
         out[off] = static_cast<u8>(v >> 8);
@@ -1462,18 +1464,20 @@ std::vector<u8> hand_library(u32 at, const char* name, bool self_open, u32 versi
     w16(0, RTC_MATCHWORD);
     w32(RT_MATCHTAG, at);
     w32(RT_ENDSKIP, at + 160);
-    out[RT_FLAGS] = RTF_AUTOINIT;
+    out[RT_FLAGS] = adds_device ? 0 : RTF_AUTOINIT;
     out[RT_VERSION] = static_cast<u8>(version);
-    out[RT_TYPE] = NT_LIBRARY;
+    out[RT_TYPE] = type;
     w32(RT_NAME, at + name_off);
     w32(RT_IDSTRING, at + id_off);
-    w32(RT_INIT, at + 28);
+    w32(RT_INIT, adds_device ? at + 190 : at + 28);
     w32(28, 40);
     w32(32, at + 44);
     w32(36, at + 58);
-    w32(40, fail_init ? at + 104 : (self_open || opens != nullptr) ? at + 150 : at + 70);
+    w32(40, fail_init ? at + 104
+                      : (self_open || opens != nullptr || opens_device) ? at + 150 : at + 70);
     const u16 open_vector = open_fails ? 104 - 44 : 84 - 44;
-    const u16 vectors[] = {0xFFFF, open_vector, 96 - 44, 104 - 44, 104 - 44, 108 - 44, 0xFFFF};
+    const u16 close_vector = close_expunges ? 250 - 44 : 96 - 44;
+    const u16 vectors[] = {0xFFFF, open_vector, close_vector, 104 - 44, 104 - 44, 108 - 44, 0xFFFF};
     for (u32 i = 0; i < 7; ++i) {
         w16(44 + 2 * i, vectors[i]);
     }
@@ -1492,21 +1496,67 @@ std::vector<u8> hand_library(u32 at, const char* name, bool self_open, u32 versi
     }
     std::strcpy(reinterpret_cast<char*>(&out[name_off]), name);
     std::strcpy(reinterpret_cast<char*>(&out[id_off]), "hand 3.5");
-    if (self_open || opens != nullptr) {
-        // +150: MOVE.L D0,-(SP) ; LEA name(PC),A1 ; MOVEQ #0,D0 ; JSR -552(A6) ;
-        //       MOVE.L (SP)+,D0 ; BRA init routine
-        constexpr u32 kOpensOff = 170;
+    if (self_open || opens != nullptr || opens_device) {
+        // +150: MOVE.L D0,-(SP) ; then either LEA name(PC),A1 ; MOVEQ #0,D0 ;
+        //       JSR -552(A6) for a library, or a 32-byte IORequest on the
+        //       stack with LEA name(PC),A0 and JSR -444(A6) for a device;
+        //       MOVE.L (SP)+,D0 ; BRA init routine.
+        const u32 kOpensOff = opens_device ? 180 : 170;
         const u32 target_off = opens != nullptr ? kOpensOff : name_off;
-        const u16 disp_name = static_cast<u16>(target_off - (150 + 4));
-        const u16 opener[] = {0x2F00, 0x43FA, disp_name, 0x7000, 0x4EAE,
-                              disp(exec_lvo::OpenLibrary), 0x201F, 0x6000,
-                              static_cast<u16>(70 - (150 + 16))};
-        out.resize(opens != nullptr ? 200 : 170);
-        for (u32 i = 0; i < 9; ++i) {
-            w16(150 + 2 * i, opener[i]);
+        out.resize(opens != nullptr || opens_device ? (opens_device ? 240 : 200) : 170);
+        if (opens_device) {
+            const u16 disp_name = static_cast<u16>(target_off - (150 + 10));
+            const u16 opener[] = {0x2F00, 0x4FEF, 0xFFE0, 0x224F, 0x41FA, disp_name,
+                                  0x7000, 0x7200, 0x4EAE, disp(exec_lvo::OpenDevice),
+                                  0x4FEF, 0x0020, 0x201F, 0x6000,
+                                  static_cast<u16>(70 - (150 + 28))};
+            for (u32 i = 0; i < sizeof opener / 2; ++i) {
+                w16(150 + 2 * i, opener[i]);
+            }
+        } else {
+            const u16 disp_name = static_cast<u16>(target_off - (150 + 4));
+            const u16 opener[] = {0x2F00, 0x43FA, disp_name, 0x7000, 0x4EAE,
+                                  disp(exec_lvo::OpenLibrary), 0x201F, 0x6000,
+                                  static_cast<u16>(70 - (150 + 16))};
+            for (u32 i = 0; i < sizeof opener / 2; ++i) {
+                w16(150 + 2 * i, opener[i]);
+            }
         }
         if (opens != nullptr) {
             std::strcpy(reinterpret_cast<char*>(&out[kOpensOff]), opens);
+        }
+    }
+    if (adds_device || close_expunges) {
+        out.resize(280);
+    }
+    if (adds_device) {
+        // +190, the rt_Init of a resident without RTF_AUTOINIT: MOVE.L A0,D1 ;
+        //       LEA vectors(PC),A0 ; LEA init struct(PC),A1 ;
+        //       LEA init routine(PC),A2 ; MOVEQ #40,D0 ; JSR MakeLibrary(A6) ;
+        //       TST.L D0 ; BEQ.S end ; MOVE.L D0,-(SP) ; MOVEA.L D0,A1 ;
+        //       LEA name(PC),A0 ; MOVE.L A0,LN_NAME(A1) ;
+        //       MOVE.B #NT_DEVICE,LN_TYPE(A1) ; JSR AddDevice(A6) ;
+        //       MOVE.L (SP)+,D0 ; end: RTS
+        const u16 init[] = {0x2208, 0x41FA, static_cast<u16>(44 - 194), 0x43FA,
+                            static_cast<u16>(58 - 198), 0x45FA, static_cast<u16>(70 - 202),
+                            0x7028, 0x4EAE, disp(exec_lvo::MakeLibrary), 0x4A80, 0x6718,
+                            0x2F00, 0x2240, 0x41FA, static_cast<u16>(name_off - 220), 0x2348,
+                            0x000A, 0x137C, NT_DEVICE, 0x0008, 0x4EAE,
+                            disp(exec_lvo::AddDevice), 0x201F, 0x4E75};
+        for (u32 i = 0; i < sizeof init / 2; ++i) {
+            w16(190 + 2 * i, init[i]);
+        }
+    }
+    if (close_expunges) {
+        // +250, a Close that expunges on the last close: MOVEQ #0,D0 ;
+        //       SUBQ.W #1,32(A6) ; BNE.S end ; MOVEA.L A6,A1 ;
+        //       MOVE.L A6,-(SP) ; MOVEA.L 4.W,A6 ; JSR Remove(A6) ;
+        //       MOVEA.L (SP)+,A6 ; MOVE.L 36(A6),D0 ; end: RTS
+        const u16 close[] = {0x7000, 0x536E, 0x0020, 0x6612, 0x224E, 0x2F0E, 0x2C78,
+                             0x0004, 0x4EAE, disp(exec_lvo::Remove), 0x2C5F, 0x202E,
+                             0x0024, 0x4E75};
+        for (u32 i = 0; i < sizeof close / 2; ++i) {
+            w16(250 + 2 * i, close[i]);
         }
     }
     return out;
@@ -1520,7 +1570,15 @@ struct LibrarySpec {
     u32 version = 3;
     const char* opens = nullptr;
     bool open_fails = false;
+    u8 type = NT_LIBRARY;
+    bool opens_device = false;
+    bool adds_device = false;
+    bool close_expunges = false;
+    bool fail_init = false;
 };
+
+// The bytes of the one segment a hand library is loaded into.
+constexpr u32 kSpecSegment = 8 + 320;
 
 struct SpecLoader {
     Rig* rig = nullptr;
@@ -1535,15 +1593,17 @@ bool spec_load(void* ctx, const char* path, u32& seglist) {
         if (spec.path != path) {
             continue;
         }
-        const u32 total = 8 + 256;
+        const u32 total = kSpecSegment;
         const u32 segment = g_exec.alloc(total, MEMF_CLEAR);
         CHECK(segment != 0);
         f.rig->put32(segment, total);
         f.rig->put32(segment + 4, 0);
         const u32 data = segment + 8;
-        const std::vector<u8> image = hand_library(data + 8, spec.name.c_str(), false,
-                                                   spec.version, false, spec.opens,
-                                                   spec.open_fails);
+        const std::vector<u8> image =
+            hand_library(data + 8, spec.name.c_str(), false, spec.version, spec.fail_init,
+                         spec.opens, spec.open_fails, spec.type, spec.opens_device,
+                         spec.adds_device, spec.close_expunges);
+        CHECK(image.size() + 16 <= total);
         for (u32 i = 0; i < image.size(); ++i) {
             f.rig->put8(data + 8 + i, image[i]);
         }
@@ -6114,6 +6174,346 @@ void fake_dev_abort_io(void* ctx, Machine& m) {
     native::set_result(m, static_cast<u32>(-1));
 }
 
+// OpenDevice of a name not in the list loads it from DEVS: as OpenLibrary
+// loads a library from LIBS:, and finds the device by its leaf.
+void device_loaded_through_the_segment_loader() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    loader.specs.push_back(
+        LibrarySpec{"DEVS:test.device", "test.device", 40, nullptr, false, NT_DEVICE});
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+
+    r.cpu().a[0] = r.str(kNames, "test.device");
+    r.cpu().d[0] = 0;
+    r.cpu().a[1] = req;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::OpenDevice), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK(loader.paths == (std::vector<std::string>{"DEVS:test.device"}));
+    const u32 dev = r.get32(req + io_Device);
+    CHECK(dev != 0);
+    CHECK_EQ(r.get8(dev + LN_TYPE), NT_DEVICE);
+    CHECK(r.read_str(r.get32(dev + LN_NAME)) == "test.device");
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
+    CHECK(r.walk(r.base() + DeviceList) == std::vector<u32>{dev});
+
+    // A path is taken as it is, and the device found by its leaf: no
+    // second load.
+    loader.paths.clear();
+    r.cpu().a[0] = r.str(kNames + 0x40, "DEVS:test.device");
+    r.cpu().d[0] = 0;
+    r.cpu().a[1] = req;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::OpenDevice), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK(loader.paths.empty());
+    CHECK_EQ(r.get32(req + io_Device), dev);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 2u);
+
+    r.cpu().a[1] = req;
+    CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// OpenDevice of name into a request: what it returned in D0.
+u32 open_device(Rig& r, u32 name_at, const char* name, u32 req) {
+    r.cpu().a[0] = r.str(name_at, name);
+    r.cpu().d[0] = 0;
+    r.cpu().a[1] = req;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::OpenDevice), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+void a_device_that_cannot_be_loaded_is_no_device() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+    CHECK_EQ(open_device(r, kNames, "absent.device", req), 0xFFFFFFFFu);
+    CHECK_EQ(r.get32(req + io_Device), 0u);
+    CHECK_EQ(static_cast<i8>(r.get8(req + io_Error)), IOERR_OPENFAIL);
+    CHECK(loader.paths == (std::vector<std::string>{"DEVS:absent.device"}));
+    CHECK(logged("exec: cannot load DEVS:absent.device"));
+    CHECK(logged("exec: no device absent.device"));
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// The disk's serial.device drives hardware that is not there and is not
+// loaded: it is no device, whatever its case, as before devices came from
+// DEVS:.
+void the_serial_device_is_not_loaded() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    loader.specs.push_back(
+        LibrarySpec{"DEVS:serial.device", "serial.device", 40, nullptr, false, NT_DEVICE});
+    loader.specs.push_back(
+        LibrarySpec{"DEVS:Serial.Device", "Serial.Device", 40, nullptr, false, NT_DEVICE});
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+    for (const char* name : {"serial.device", "Serial.Device", "DEVS:serial.device"}) {
+        g_lines.clear();
+        CHECK_EQ(open_device(r, kNames, name, req), 0xFFFFFFFFu);
+        CHECK_EQ(static_cast<i8>(r.get8(req + io_Error)), IOERR_OPENFAIL);
+        CHECK(logged(std::string("exec: no device ") + name));
+    }
+    CHECK(loader.paths.empty());
+    CHECK(r.walk(r.base() + DeviceList).empty());
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// A device named by a path is loaded from that path, not from DEVS:.
+void a_device_named_by_path_is_loaded_from_it() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    loader.specs.push_back(
+        LibrarySpec{"Work:Devs/path.device", "path.device", 40, nullptr, false, NT_DEVICE});
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+    CHECK_EQ(open_device(r, kNames, "Work:Devs/path.device", req), 0u);
+    CHECK(loader.paths == (std::vector<std::string>{"Work:Devs/path.device"}));
+    const u32 dev = r.get32(req + io_Device);
+    CHECK(dev != 0);
+    CHECK(r.read_str(r.get32(dev + LN_NAME)) == "path.device");
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// A device whose init fails is unloaded again, and one whose resident is
+// a library is no device: both fail the open as an absent one does.
+void a_device_that_does_not_start_is_no_device() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    LibrarySpec failing{"DEVS:fail.device", "fail.device", 40, nullptr, false, NT_DEVICE};
+    failing.fail_init = true;
+    loader.specs.push_back(failing);
+    loader.specs.push_back(LibrarySpec{"DEVS:lib.device", "lib.device", 40});
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+
+    const u32 before = g_exec.free_bytes();
+    CHECK_EQ(open_device(r, kNames, "fail.device", req), 0xFFFFFFFFu);
+    CHECK_EQ(static_cast<i8>(r.get8(req + io_Error)), IOERR_OPENFAIL);
+    CHECK(logged("exec: the resident in DEVS:fail.device failed"));
+    CHECK(logged("exec: no device fail.device"));
+    // Only the device its init made and dropped stays taken: the segment
+    // went back.
+    CHECK(before - g_exec.free_bytes() < kSpecSegment);
+    CHECK(r.walk(r.base() + DeviceList).empty());
+
+    CHECK_EQ(open_device(r, kNames, "lib.device", req), 0xFFFFFFFFu);
+    CHECK_EQ(static_cast<i8>(r.get8(req + io_Error)), IOERR_OPENFAIL);
+    CHECK(logged("exec: no device lib.device"));
+    CHECK(r.walk(r.base() + DeviceList).empty());
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// A device without RTF_AUTOINIT makes itself and adds itself with
+// AddDevice from its init; RemDevice asks it to expunge.
+void a_device_that_adds_itself() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    LibrarySpec spec{"DEVS:own.device", "own.device", 40, nullptr, false, NT_DEVICE};
+    spec.adds_device = true;
+    loader.specs.push_back(spec);
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+    CHECK_EQ(open_device(r, kNames, "own.device", req), 0u);
+    const u32 dev = r.get32(req + io_Device);
+    CHECK(dev != 0);
+    CHECK_EQ(r.get8(dev + LN_TYPE), NT_DEVICE);
+    CHECK(r.read_str(r.get32(dev + LN_NAME)) == "own.device");
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
+    CHECK(r.walk(r.base() + DeviceList) == std::vector<u32>{dev});
+    // Its Expunge refuses: it stays.
+    r.cpu().a[1] = dev;
+    CHECK_EQ(r.exec(exec_lvo::RemDevice), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK(r.walk(r.base() + DeviceList) == std::vector<u32>{dev});
+    r.cpu().a[1] = req;
+    CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// A device that expunges on its last close gives its seglist back, and
+// exec unloads it.
+void a_device_that_expunges_on_its_last_close_is_unloaded() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    LibrarySpec spec{"DEVS:gone.device", "gone.device", 40, nullptr, false, NT_DEVICE};
+    spec.close_expunges = true;
+    loader.specs.push_back(spec);
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+    CHECK_EQ(open_device(r, kNames, "gone.device", req), 0u);
+    CHECK(r.get32(req + io_Device) != 0);
+    const u32 opened = g_exec.free_bytes();
+    r.cpu().a[1] = req;
+    CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
+    CHECK_EQ(r.get32(req + io_Device), 0u);
+    CHECK(r.walk(r.base() + DeviceList).empty());
+    // The segment went back; the device's own memory is its own to free.
+    CHECK(g_exec.free_bytes() - opened >= kSpecSegment);
+    // Loaded again on the next open.
+    loader.paths.clear();
+    CHECK_EQ(open_device(r, kNames, "gone.device", req), 0u);
+    CHECK(loader.paths == (std::vector<std::string>{"DEVS:gone.device"}));
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// A device whose init opens its own name gets nothing from that open: it
+// is being loaded by the same task. The device is loaded once.
+void device_that_opens_itself_is_loaded_once() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    loader.specs.push_back(
+        LibrarySpec{"DEVS:self.device", "self.device", 40, nullptr, false, NT_DEVICE, true});
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+    CHECK_EQ(open_device(r, kNames, "self.device", req), 0u);
+    CHECK(loader.paths == (std::vector<std::string>{"DEVS:self.device"}));
+    CHECK(logged("exec: self.device opened while it is being loaded"));
+    CHECK(logged("exec: no device self.device"));
+    CHECK_EQ(r.walk(r.base() + DeviceList).size(), 1u);
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// Devices whose inits open the next one count against the same load
+// nesting as libraries; the nesting is back at none afterwards.
+void devices_that_open_devices_stop_at_the_nesting_limit() {
+    Rig r;
+    SpecLoader loader;
+    loader.rig = &r;
+    loader.specs.push_back(
+        LibrarySpec{"DEVS:a.device", "a.device", 40, "b.device", false, NT_DEVICE, true});
+    loader.specs.push_back(
+        LibrarySpec{"DEVS:b.device", "b.device", 40, "c.device", false, NT_DEVICE, true});
+    loader.specs.push_back(
+        LibrarySpec{"DEVS:c.device", "c.device", 40, "d.device", false, NT_DEVICE, true});
+    loader.specs.push_back(LibrarySpec{"DEVS:d.device", "d.device", 40, nullptr, false, NT_DEVICE});
+    loader.specs.push_back(LibrarySpec{"DEVS:e.device", "e.device", 40, nullptr, false, NT_DEVICE});
+    g_exec.set_segment_loader(SegmentLoader{spec_load, &loader});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0);
+    CHECK_EQ(open_device(r, kNames, "a.device", req), 0u);
+    CHECK(loader.paths ==
+          (std::vector<std::string>{"DEVS:a.device", "DEVS:b.device", "DEVS:c.device"}));
+    CHECK(logged("exec: devices nested too deep to load d.device"));
+    CHECK(logged("exec: no device d.device"));
+    CHECK_EQ(r.walk(r.base() + DeviceList).size(), 3u);
+    // Devices opened afterwards load at the first depth again.
+    loader.paths.clear();
+    const u32 other = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(other != 0);
+    CHECK_EQ(open_device(r, kNames + 0x40, "e.device", other), 0u);
+    CHECK_EQ(open_device(r, kNames + 0x80, "d.device", other), 0u);
+    CHECK(loader.paths == (std::vector<std::string>{"DEVS:e.device", "DEVS:d.device"}));
+    CHECK_EQ(r.walk(r.base() + DeviceList).size(), 5u);
+    g_exec.free(other, IOSTD_SIZE);
+    g_exec.free(req, IOSTD_SIZE);
+}
+
+// Another task that opens a device while one task loads it does not load
+// a second copy: it waits for the load, and here, where it cannot wait
+// (under Forbid, with no clock), it gets nothing. The task host's switch
+// does what the other task would and switches straight back.
+struct DeviceLoadRace {
+    Rig* rig = nullptr;
+    SpecLoader* loader = nullptr;
+    u32 other_req = 0;
+    u32 other_result = 0;
+    bool racing = false;
+    bool back = false;
+};
+
+void race_switch(void* ctx) {
+    DeviceLoadRace& race = *static_cast<DeviceLoadRace*>(ctx);
+    if (race.back || !race.racing) {
+        return;
+    }
+    race.racing = false;
+    u32 d0 = 0;
+    CHECK(g_exec.call_library(g_exec.exec_base(), exec_lvo::Forbid, LibraryCall{}, d0));
+    LibraryCall args;
+    args.a[0] = race.rig->str(kNames + 0xC0, "race.device");
+    args.a[1] = race.other_req;
+    CHECK(g_exec.call_library(g_exec.exec_base(), exec_lvo::OpenDevice, args, d0));
+    race.other_result = d0;
+    CHECK(g_exec.call_library(g_exec.exec_base(), exec_lvo::Permit, LibraryCall{}, d0));
+    race.back = true;
+    CHECK(g_exec.yield_in_native());
+    race.back = false;
+}
+
+DeviceLoadRace* g_race = nullptr;
+
+bool race_load(void* ctx, const char* path, u32& seglist) {
+    const bool found = spec_load(g_race->loader, path, seglist);
+    if (std::string(path) == "DEVS:race.device") {
+        g_race->racing = true;
+        CHECK(g_exec.yield_in_native());
+    }
+    (void)ctx;
+    return found;
+}
+
+void another_task_does_not_load_a_device_being_loaded() {
+    Rig r;
+    FakeHostState host{};
+    SpecLoader loader;
+    loader.rig = &r;
+    loader.specs.push_back(
+        LibrarySpec{"DEVS:race.device", "race.device", 40, nullptr, false, NT_DEVICE});
+    DeviceLoadRace race;
+    race.rig = &r;
+    race.loader = &loader;
+    g_race = &race;
+    host.on_switch = race_switch;
+    host.on_switch_ctx = &race;
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+    const u32 child = setup_child_task(r, kData + 0x100, kData + 0x2000, 0, "racer", kNames);
+    CHECK_EQ(g_exec.spawn_native(child, [](void*) {}, nullptr, 0, false), child);
+    g_exec.set_segment_loader(SegmentLoader{race_load, nullptr});
+    const u32 req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    race.other_req = g_exec.alloc(IOSTD_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(req != 0 && race.other_req != 0);
+
+    CHECK_EQ(open_device(r, kNames + 0x40, "race.device", req), 0u);
+    CHECK(!race.racing);
+    CHECK(loader.paths == (std::vector<std::string>{"DEVS:race.device"}));
+    CHECK_EQ(race.other_result, 0xFFFFFFFFu);
+    CHECK_EQ(static_cast<i8>(r.get8(race.other_req + io_Error)), IOERR_OPENFAIL);
+    const u32 dev = r.get32(req + io_Device);
+    CHECK(dev != 0);
+    CHECK(r.walk(r.base() + DeviceList) == std::vector<u32>{dev});
+    // Once loaded it is found, not loaded again.
+    CHECK_EQ(open_device(r, kNames + 0x80, "race.device", race.other_req), 0u);
+    CHECK_EQ(r.get32(race.other_req + io_Device), dev);
+    CHECK_EQ(loader.paths.size(), 1u);
+    g_exec.set_task_host(TaskHost{});
+    g_race = nullptr;
+    g_exec.free(race.other_req, IOSTD_SIZE);
+    g_exec.free(req, IOSTD_SIZE);
+}
+
 void device_create_open_do_send_check_wait_abort() {
     CHECK_EQ(exec_lvo::OpenDevice, 444u);
     CHECK_EQ(exec_lvo::CloseDevice, 450u);
@@ -6564,6 +6964,16 @@ int main() {
     a_full_record_leaves_further_blocks_alone();
     ending_a_shell_stops_its_command_and_keeps_the_shell();
     device_create_open_do_send_check_wait_abort();
+    device_loaded_through_the_segment_loader();
+    a_device_that_cannot_be_loaded_is_no_device();
+    the_serial_device_is_not_loaded();
+    a_device_named_by_path_is_loaded_from_it();
+    a_device_that_does_not_start_is_no_device();
+    a_device_that_adds_itself();
+    a_device_that_expunges_on_its_last_close_is_unloaded();
+    device_that_opens_itself_is_loaded_once();
+    devices_that_open_devices_stop_at_the_nesting_limit();
+    another_task_does_not_load_a_device_being_loaded();
     device_vector_calling_open_device_stops_at_the_nesting_limit();
     guest_68k_device_vectors_use_call_guest();
     return check::finish("test_exec");

@@ -1865,42 +1865,47 @@ struct ExecOps {
         e.m_->jit->flush();
     }
 
-    static void load_library(Exec& e, Bus& b, const char* path) {
+    // Loads the file at path, initialises its resident and keeps its segments
+    // for unloading. False when it cannot be, logged with one line saying
+    // why.
+    static bool load_library(Exec& e, Bus& b, const char* path) {
         u32 seglist = 0;
         if (!e.loader_.load(e.loader_.ctx, path, seglist) || seglist == 0) {
             LogLine().text("exec: cannot load ").text(path).send();
-            return;
+            return false;
         }
         e.m_->jit->flush();
         const u32 res = find_resident(e.m_->mem, seglist);
         if (res == 0) {
             LogLine().text("exec: no resident in ").text(path).send();
             unload(e, seglist);
-            return;
+            return false;
         }
         const u32 lib = init_resident(e, b, res, seglist);
         if (!b.ok()) {
-            return;
+            return false;
         }
         if (lib == 0) {
             LogLine().text("exec: the resident in ").text(path).text(" failed").send();
             unload(e, seglist);
-            return;
+            return false;
         }
         if (e.loaded_.size() < Exec::kMaxLoaded) {
             e.loaded_.push_back(seglist);
-            return;
+        } else {
+            LogLine().text("exec: loaded library table full, ").text(path)
+                .text(" will not be unloaded").send();
         }
-        LogLine().text("exec: loaded library table full, ").text(path)
-            .text(" will not be unloaded").send();
+        return true;
     }
 
-    // The path a library name names: LIBS: before it unless it names its
-    // device.
-    static void library_path(const char* name, bool has_device, char (&path)[kMaxName + 8]) {
+    // The path a library or device name names: prefix before it unless it
+    // names its device.
+    static void named_path(const char* name, bool has_device, const char* prefix,
+                           char (&path)[kMaxName + 8]) {
         u32 at = 0;
         if (!has_device) {
-            for (const char* p = "LIBS:"; *p != '\0'; ++p) {
+            for (const char* p = prefix; *p != '\0'; ++p) {
                 path[at++] = *p;
             }
         }
@@ -2099,7 +2104,7 @@ struct ExecOps {
                 LogLine().text("exec: libraries nested too deep to load ").text(name).send();
             } else if (has_loader) {
                 char path[kMaxName + 8];
-                library_path(name, has_device, path);
+                named_path(name, has_device, "LIBS:", path);
                 ++e.load_depth_;
                 load_library(e, b, path);
                 --e.load_depth_;
@@ -2158,10 +2163,16 @@ struct ExecOps {
             return false;
         }
         seglist = call.d0();
+        unload_expunged(e, seglist);
+        return true;
+    }
+
+    // The seglist a library or device gave back from Close or Expunge,
+    // having expunged itself: unloaded when exec loaded it.
+    static void unload_expunged(Exec& e, u32 seglist) {
         if (seglist != 0 && std::erase(e.loaded_, seglist) != 0) {
             unload(e, seglist);
         }
-        return true;
     }
 
     static void close_library(void* ctx, Machine& m) {
@@ -2445,6 +2456,113 @@ struct ExecOps {
         return sign_extend_byte(b.r8(io_raw + io_Error));
     }
 
+    // Whether the device named leaf is never loaded from disk: the disk's
+    // serial.device drives the serial port of an Amiga, which is not here,
+    // and its Open runs into code that is not there either. It stays no
+    // device, as it was before devices came from DEVS:.
+    static bool kept_from_disk(const char* leaf) {
+        for (const char* name : {"serial.device"}) {
+            if (same_name_nocase(leaf, name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The record of the device named leaf while a task loads it, or null.
+    static Exec::DeviceLoad* device_load(Exec& e, const char* leaf) {
+        for (Exec::DeviceLoad& load : e.device_loads_) {
+            if (load.loading && same_name_text(load.leaf, leaf)) {
+                return &load;
+            }
+        }
+        return nullptr;
+    }
+
+    // The device named leaf into dev, loaded from DEVS: (or from the path
+    // name gives) once: an open from another task while one task loads it
+    // waits for that and looks again, and one from the loading task itself,
+    // as from the device's own init, gets nothing. dev is 0 when there is
+    // no device; false when the run ended.
+    static bool load_device(Exec& e, Bus& b, const char* name, const char* leaf, bool has_device,
+                            u32& dev) {
+        dev = 0;
+        const u32 me = e.task_;
+        if (Exec::DeviceLoad* busy = device_load(e, leaf)) {
+            const u32 loader = busy->task;
+            if (loader == me) {
+                LogLine().text("exec: ").text(leaf).text(" opened while it is being loaded").send();
+                return true;
+            }
+            const auto still = [&] {
+                return busy->loading && busy->task == loader && same_name_text(busy->leaf, leaf);
+            };
+            while (still() && e.slot_of(loader) >= 0) {
+                if (!e.yield_in_native()) {
+                    if (e.now_us() == 0) {
+                        break;
+                    }
+                    e.sleep_us(kProviderWaitUs);
+                }
+            }
+            if (still()) {
+                if (e.slot_of(loader) >= 0) {
+                    return b.ok();
+                }
+                // The task that was loading it is gone; this one loads it.
+                busy->loading = false;
+            }
+            dev = find_name(b, e.base_ + DeviceList, leaf);
+            if (dev != 0 || !b.ok()) {
+                return b.ok();
+            }
+        }
+        if (e.load_depth_ >= kMaxLoadDepth) {
+            LogLine().text("exec: devices nested too deep to load ").text(name).send();
+            return true;
+        }
+        Exec::DeviceLoad* record = nullptr;
+        for (Exec::DeviceLoad& load : e.device_loads_) {
+            if (!load.loading) {
+                record = &load;
+                break;
+            }
+        }
+        if (record != nullptr) {
+            u32 n = 0;
+            for (; leaf[n] != '\0' && n + 1 < sizeof record->leaf; ++n) {
+                record->leaf[n] = leaf[n];
+            }
+            record->leaf[n] = '\0';
+            record->loading = true;
+            record->task = me;
+        }
+        char path[kMaxName + 8];
+        named_path(name, has_device, "DEVS:", path);
+        ++e.load_depth_;
+        const bool loaded = load_library(e, b, path);
+        --e.load_depth_;
+        if (record != nullptr) {
+            record->loading = false;
+            record->task = 0;
+        }
+        if (!b.ok()) {
+            return false;
+        }
+        if (loaded) {
+            dev = find_name(b, e.base_ + DeviceList, leaf);
+        }
+        return b.ok();
+    }
+
+    static void open_device_fail(Bus& b, Machine& m, u32 io_raw) {
+        b.w32(io_raw + io_Device, 0);
+        b.w8(io_raw + io_Error, static_cast<u8>(IOERR_OPENFAIL));
+        if (b.ok()) {
+            native::set_result(m, static_cast<u32>(-1));
+        }
+    }
+
     static void open_device_lvo(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         Bus b(m);
@@ -2460,25 +2578,30 @@ struct ExecOps {
         if (!b.string(name_raw, name, sizeof name)) {
             if (b.ok()) {
                 LogLine().text("exec: device name too long").send();
-                b.w32(io_raw + io_Device, 0);
-                b.w8(io_raw + io_Error, static_cast<u8>(IOERR_OPENFAIL));
-                if (b.ok()) {
-                    native::set_result(m, static_cast<u32>(-1));
-                }
+                open_device_fail(b, m, io_raw);
             }
             return;
         }
-        const u32 dev = find_name(b, e.base_ + DeviceList, name);
+        const char* leaf = name;
+        bool has_device = false;
+        for (const char* p = name; *p != '\0'; ++p) {
+            if (*p == ':' || *p == '/') {
+                has_device = has_device || *p == ':';
+                leaf = p + 1;
+            }
+        }
+        u32 dev = find_name(b, e.base_ + DeviceList, leaf);
         if (!b.ok()) {
+            return;
+        }
+        // A device not in the list comes from DEVS: as a library from LIBS:.
+        if (dev == 0 && e.loader_.load != nullptr && !kept_from_disk(leaf) &&
+            !load_device(e, b, name, leaf, has_device, dev)) {
             return;
         }
         if (dev == 0) {
             LogLine().text("exec: no device ").text(name).send();
-            b.w32(io_raw + io_Device, 0);
-            b.w8(io_raw + io_Error, static_cast<u8>(IOERR_OPENFAIL));
-            if (b.ok()) {
-                native::set_result(m, static_cast<u32>(-1));
-            }
+            open_device_fail(b, m, io_raw);
             return;
         }
         b.w32(io_raw + io_Device, dev);
@@ -2507,13 +2630,50 @@ struct ExecOps {
         if (!b.ok()) {
             return;
         }
+        u32 seglist = 0;
         if (native::guest_address(m, dev) != 0) {
-            u32 d0_out = 0;
-            if (!call_device_vector(e, b, dev, dev_lvo::Close, 0, 0, io_raw, d0_out)) {
+            if (!call_device_vector(e, b, dev, dev_lvo::Close, 0, 0, io_raw, seglist)) {
                 return;
             }
         }
         b.w32(io_raw + io_Device, 0);
+        // A device that expunged on its last close gives its seglist back.
+        unload_expunged(e, seglist);
+    }
+
+    // AddDevice(device A1): a device its own init made, as one without
+    // RTF_AUTOINIT does, goes on DeviceList by its priority with its
+    // vectors summed.
+    static void add_device_lvo(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        Bus b(m);
+        const u32 dev = m.cpu.a[1];
+        if (native::guest_address(m, dev) == 0) {
+            fault_null(b);
+            return;
+        }
+        b.w8(dev + LN_TYPE, NT_DEVICE);
+        b.w8(dev + LIB_FLAGS, b.r8(dev + LIB_FLAGS) | LIBF_CHANGED);
+        sum_library(b, dev);
+        enqueue(b, e.base_ + DeviceList, dev);
+    }
+
+    // RemDevice(device A1): the device's Expunge vector asks it to remove
+    // itself; the seglist it gives back when it did is unloaded when exec
+    // loaded it.
+    static void rem_device_lvo(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        Bus b(m);
+        const u32 dev = m.cpu.a[1];
+        if (native::guest_address(m, dev) == 0) {
+            fault_null(b);
+            return;
+        }
+        u32 seglist = 0;
+        if (call_device_vector(e, b, dev, dev_lvo::Expunge, 0, 0, dev, seglist)) {
+            unload_expunged(e, seglist);
+            native::set_result(m, seglist);
+        }
     }
 
     static void do_io_lvo(void* ctx, Machine& m) {
@@ -3140,6 +3300,8 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::SumLibrary, ExecOps::sum_library_lvo, "SumLibrary"},
     {exec_lvo::SetFunction, ExecOps::set_function, "SetFunction"},
     {exec_lvo::Alert, ExecOps::alert, "Alert"},
+    {exec_lvo::AddDevice, ExecOps::add_device_lvo, "AddDevice"},
+    {exec_lvo::RemDevice, ExecOps::rem_device_lvo, "RemDevice"},
     {exec_lvo::OpenDevice, ExecOps::open_device_lvo, "OpenDevice"},
     {exec_lvo::CloseDevice, ExecOps::close_device_lvo, "CloseDevice"},
     {exec_lvo::DoIO, ExecOps::do_io_lvo, "DoIO"},
@@ -3232,6 +3394,9 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         provider = ProviderSlot{};
     }
     provider_count_ = 0;
+    for (DeviceLoad& load : device_loads_) {
+        load = DeviceLoad{};
+    }
     loaded_.clear();
     for (Program& p : programs_) {
         p = Program{};
