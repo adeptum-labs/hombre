@@ -138,6 +138,19 @@ class Registers(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("Make: d0,a0 here, d0,a1 in thing_lib.fd", result.stdout)
 
+    def test_the_workbench_file_and_its_private_functions(self):
+        source = SOURCE + (
+            '\nconstexpr FunctionDef kStart{workbench_lvo::StartWorkbench, "StartWorkbench",\n'
+            '    Ops::start, 1, {Reg::D0}, false, 0, false};\n'
+            'constexpr FunctionDef kDrop{workbench_lvo::RemoveAppIcon, "RemoveAppIcon",\n'
+            '    Ops::drop, 1, {Reg::A1}, false, 0, false};\n')
+        tree = Tree(source=source)
+        tree.write("docs/NDK/FD/wb_lib.fd", "##private\nwbPrivate0()()\n##public\n"
+                                            "RemoveAppIcon(appIcon)(a0)\n")
+        result = tree.run("check_fd_regs.py")
+        self.assertIn("RemoveAppIcon: a1 here, a0 in wb_lib.fd", result.stdout)
+        self.assertNotIn("StartWorkbench", result.stdout)
+
     def test_without_the_ndk_it_is_skipped(self):
         result = Tree(fd=None).run("check_fd_regs.py")
         self.assertEqual(result.returncode, 0, result.stdout)

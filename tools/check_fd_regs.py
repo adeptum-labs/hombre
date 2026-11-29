@@ -34,6 +34,10 @@ DEFINITION = re.compile(
     r"FunctionDef\s+\w+\s*\{\s*(\w+)_lvo::\w+\s*,\s*\"(\w+)\"\s*,[^,]+,\s*(\d+)\s*,\s*"
     r"\{([^}]*)\}")
 FUNCTION = re.compile(r"^(\w+)\([^)]*\)\(([^)]*)\)")
+# The libraries whose FD file is not named after them.
+FD_NAMES = {"workbench": "wb"}
+# Functions the FD files list only as private, with no registers to compare.
+PRIVATE = {("workbench", "StartWorkbench"), ("workbench", "WBConfig")}
 
 
 def fd_registers(path):
@@ -65,7 +69,9 @@ def main():
             library, name, count, listed = match.groups()
             line = text.count("\n", 0, match.start()) + 1
             where = "%s:%d" % (path.relative_to(root), line)
-            fd = "%s_lib.fd" % library
+            if (library, name) in PRIVATE:
+                continue
+            fd = "%s_lib.fd" % FD_NAMES.get(library, library)
             if library not in libraries:
                 file = fd_dir / fd
                 libraries[library] = fd_registers(file) if file.exists() else None
