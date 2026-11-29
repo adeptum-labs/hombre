@@ -550,6 +550,9 @@ public:
     CallResult call_patched(const FunctionSlot& slot, const FunctionDef& f, u32 base,
                             const LibraryCall& regs);
 
+    // How often a patched function ran its own code for the reason.
+    u32 patch_bypasses(Bypass why) const { return bypasses_[static_cast<u32>(why)]; }
+
     // PutMsg offers each message to this hook first. Kept across init.
     void set_message_hook(const MessageHook& hook) { message_hook_ = hook; }
 
@@ -851,6 +854,7 @@ private:
         m68k::Jit::RunState run_state{};
         u32 call_depth = 0;
         u32 load_depth = 0;
+        u32 sched_busy = 0;
         u32 task_addr = 0;
         u32 parent = 0;
         u64 budget = 0;
@@ -976,6 +980,15 @@ private:
     u32 port_signals_ = 0;        // mp_SigBit mask of live exec-created ports
     u32 call_depth_ = 0;
     u32 load_depth_ = 0;
+    // Above 0 inside the scheduler, where no patch runs. Per task.
+    u32 sched_busy_ = 0;
+    u32 bypasses_[static_cast<u32>(Bypass::Count)]{};
+    // Whether the function on the vector at vec cannot be called now.
+    bool refused(u32 vec, Bypass& why) const;
+    // The room a 68000 patch gets below the stack pointer at least.
+    static constexpr u32 kPatchStackRoom = 256;
+    bool has_stack_room() const;
+    friend class SchedBusy;
     u16 open_id_ = 0;
     u16 close_id_ = 0;
     u16 expunge_id_ = 0;
@@ -1077,6 +1090,20 @@ private:
     EndHook end_hooks_[kMaxKeepers]{};
     void tell_program_ended(u32 id);
     std::vector<u32> loaded_;  // seglists of libraries exec loaded
+};
+
+// Held over the code that runs between two instructions of whatever task is
+// current, or that switches tasks: a patch must not run, or wait, there.
+class SchedBusy {
+public:
+    explicit SchedBusy(Exec& e) : e_(e) { ++e_.sched_busy_; }
+    ~SchedBusy() { --e_.sched_busy_; }
+
+    SchedBusy(const SchedBusy&) = delete;
+    SchedBusy& operator=(const SchedBusy&) = delete;
+
+private:
+    Exec& e_;
 };
 
 }

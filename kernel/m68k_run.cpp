@@ -933,6 +933,7 @@ void pump_audio() {
 }
 
 void task_host_poll(void*) {
+    const SchedBusy busy(exec);
     task_polls = task_polls + 1;
     // A request for tasks that all wait is carried out here.
     exec.run_rescue();

@@ -173,6 +173,186 @@ void a_native_that_ends_the_run_keeps_its_pc() {
     CHECK_EQ(g.r.cpu().pc, kStubAt + 2);
 }
 
+// 68000 code on Triple that gives its argument doubled.
+void double_triple(Gated& g) {
+    g.r.code(kPatch, {0xD281, 0x2001, 0x4E75});  // ADD.L D1,D1 ; MOVE.L D1,D0 ; RTS
+    g.set(30, kPatch);
+}
+
+// The body ran twice, was counted twice and logged once.
+void check_refused(Gated& g, Bypass why, const char* reason) {
+    const u32 before = g_exec.patch_bypasses(why);
+    g_lines.clear();
+    CHECK_EQ(g.triple(5), 15u);
+    CHECK_EQ(g.triple(5), 15u);
+    CHECK_EQ(g_exec.patch_bypasses(why), before + 2);
+    CHECK_EQ(g_lines.size(), 1u);
+    CHECK(logged(std::string("exec: gated.library Triple patched, original run: ") + reason));
+}
+
+void no_stack_refuses_68000_code() {
+    Gated g;
+    double_triple(g);
+    g.r.cpu().a[7] = 0;
+    check_refused(g, Bypass::NoStack, "no stack");
+}
+
+void no_stack_still_runs_a_native_stub() {
+    Gated g;
+    g.make_stub(native_nine);
+    g.set(30, kStubAt);
+    g.r.cpu().a[7] = 0;
+    CHECK_EQ(g.triple(5), 9u);
+}
+
+constexpr u32 kTaskAt = 0x9000;
+
+void make_task(Gated& g, u32 lower, u32 upper) {
+    for (u32 i = 0; i < TC_SIZE; ++i) {
+        g.r.put8(kTaskAt + i, 0);
+    }
+    g.r.put8(kTaskAt + LN_TYPE, NT_TASK);
+    g.r.put32(kTaskAt + TC_SIGALLOC, 0x0000FFFF);
+    g.r.put32(kTaskAt + TC_SPLOWER, lower);
+    g.r.put32(kTaskAt + TC_SPUPPER, upper);
+    g_exec.set_this_task(kTaskAt);
+}
+
+void a_short_task_stack_is_refused_and_left_alone() {
+    Gated g;
+    double_triple(g);
+    const u32 sp = g.r.cpu().a[7];
+    make_task(g, sp - 100, sp + 4);
+    for (u32 at = sp - 200; at < sp - 100; at += 4) {
+        g.r.put32(at, 0xCAFEF00D);
+    }
+    check_refused(g, Bypass::NoStack, "no stack");
+    for (u32 at = sp - 200; at < sp - 100; at += 4) {
+        CHECK_EQ(g.r.get32(at), 0xCAFEF00Du);
+    }
+    // With room enough the patch runs.
+    make_task(g, sp - 0x1000, sp + 4);
+    CHECK_EQ(g.triple(5), 10u);
+}
+
+u64 little_stack(void*) { return 1024; }
+
+void a_short_host_stack_refuses_both_kinds() {
+    Gated g;
+    double_triple(g);
+    g_jit.set_stack_probe(little_stack, nullptr);
+    check_refused(g, Bypass::TooDeep, "nested too deep");
+    g.make_stub(native_nine);
+    g.set(30, kStubAt);
+    CHECK_EQ(g.triple(5), 15u);
+    g_jit.set_stack_probe(nullptr, nullptr);
+}
+
+Gated* g_gated = nullptr;
+u32 g_inside = 0;
+
+// Ends the run and calls the gate from the native that did.
+void end_then_triple(void*, Machine& m) {
+    m.cpu.exit = ExitReason::BusError;
+    g_inside = g_gated->triple(5);
+}
+
+void an_ended_run_runs_the_body() {
+    Gated g;
+    double_triple(g);
+    g_gated = &g;
+    const NativeVector fns[5] = {{nullptr, nullptr}, {nullptr, nullptr}, {nullptr, nullptr},
+                                 {nullptr, nullptr}, {end_then_triple, "End"}};
+    const u32 other = g_exec.make_native_library("end.library", kHombreLibVersion, fns, 5);
+    const u32 before = g_exec.patch_bypasses(Bypass::RunEnded);
+    CHECK_EQ(g.r.call(other, 30), ExitReason::BusError);
+    CHECK_EQ(g_inside, 15u);
+    CHECK_EQ(g_exec.patch_bypasses(Bypass::RunEnded), before + 1);
+}
+
+bool triple_while_idle(void*) {
+    g_inside = g_gated->triple(5);
+    return false;
+}
+
+void the_idle_poll_runs_the_body() {
+    Gated g;
+    double_triple(g);
+    g_gated = &g;
+    make_task(g, 0, 0);
+    g_exec.set_idle_hook(IdleHook{triple_while_idle, nullptr});
+    g_inside = 0;
+    g.r.cpu().d[0] = SIGBREAKF_CTRL_C;  // a signal a poll could raise
+    (void)g.r.exec(exec_lvo::Wait);
+    CHECK_EQ(g_inside, 15u);
+    CHECK(g_exec.patch_bypasses(Bypass::Scheduler) > 0);
+    CHECK_EQ(g.triple(5), 10u);
+}
+
+void triple_on_expiry(void*, u64) { g_inside = g_gated->triple(5); }
+bool always_pending(void*) { return true; }
+u64 some_time(void*) { return 1000; }
+
+void expiring_timers_runs_the_body() {
+    Gated g;
+    double_triple(g);
+    g_gated = &g;
+    CHECK(g_exec.add_timer_hook(TimerHook{triple_on_expiry, always_pending, nullptr}));
+    TaskHost host{};
+    host.now_us = some_time;
+    g_exec.set_task_host(host);
+    g_inside = 0;
+    g_exec.expire_timers();
+    CHECK_EQ(g_inside, 15u);
+    CHECK_EQ(g.triple(5), 10u);
+}
+
+bool create_context(void*, u32) { return true; }
+void triple_on_switch(void*, u32, u32) { g_inside = g_gated->triple(5); }
+
+void a_task_switch_runs_the_body() {
+    Gated g;
+    double_triple(g);
+    g_gated = &g;
+    make_task(g, 0, 0);
+    TaskHost host{};
+    host.create = create_context;
+    host.switch_to = triple_on_switch;
+    g_exec.set_task_host(host);
+    constexpr u32 kOther = 0xA000;
+    for (u32 i = 0; i < TC_SIZE; ++i) {
+        g.r.put8(kOther + i, 0);
+    }
+    g.r.put32(kOther + TC_SPREG, 0xB000);
+    CHECK_EQ(g_exec.spawn(kOther, 0x2000, 0, false), kOther);
+    g_inside = 0;
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(g_inside, 15u);
+    CHECK_EQ(g.triple(5), 10u);
+}
+
+void forbid_and_disable_run_the_patch() {
+    Gated g;
+    double_triple(g);
+    make_task(g, 0, 0);
+    CHECK_EQ(g.r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK_EQ(g.r.exec(exec_lvo::Disable), ExitReason::Halt);
+    CHECK_EQ(g.triple(5), 10u);
+}
+
+void a_disk_function_that_cannot_run_fails_softly() {
+    Gated g;
+    double_triple(g);
+    g.r.cpu().a[7] = 0;
+    g_lines.clear();
+    LibraryCall args;
+    args.d[1] = 5;
+    u32 d0 = 77;
+    CHECK(!g_exec.call_library(g.lib, 30, args, d0));
+    CHECK_EQ(d0, 77u);
+    CHECK(logged("exec: library call refused: no stack"));
+}
+
 }  // namespace
 
 int main() {
@@ -182,5 +362,15 @@ int main() {
     arguments_go_to_their_registers_and_d1_comes_back();
     a_jump_to_a_native_stub_starts_no_nested_run();
     a_native_that_ends_the_run_keeps_its_pc();
+    no_stack_refuses_68000_code();
+    no_stack_still_runs_a_native_stub();
+    a_short_task_stack_is_refused_and_left_alone();
+    a_short_host_stack_refuses_both_kinds();
+    an_ended_run_runs_the_body();
+    the_idle_poll_runs_the_body();
+    expiring_timers_runs_the_body();
+    a_task_switch_runs_the_body();
+    forbid_and_disable_run_the_patch();
+    a_disk_function_that_cannot_run_fails_softly();
     return check::finish("test_patch_gate");
 }

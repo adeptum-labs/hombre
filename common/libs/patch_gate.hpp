@@ -56,8 +56,11 @@ struct FunctionDef {
 struct FunctionSlot {
     u32 vector = 0;    // the guest address, 0 before the library is made
     u32 original = 0;  // the four bytes it was made with
-    u8 logged = 0;     // the reasons for running the body already logged
+    mutable u8 logged = 0;  // the reasons for running the body already logged
 };
+
+// Why a patched function ran its own code instead of the patch.
+enum class Bypass : u8 { NoStack, Scheduler, TooDeep, RunEnded, Count };
 
 // How a call of a patched function went.
 enum class CallState : u8 { Ran, Failed, Refused };

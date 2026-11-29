@@ -264,6 +264,17 @@ u32 find_name(Bus& b, u32 start, const char* name) {
 
 // --- 68000 calls ---------------------------------------------------------
 
+const char* bypass_reason(Bypass why) {
+    switch (why) {
+    case Bypass::NoStack: return "no stack";
+    case Bypass::Scheduler: return "scheduler";
+    case Bypass::TooDeep: return "nested too deep";
+    case Bypass::RunEnded: return "run ended";
+    case Bypass::Count: break;
+    }
+    return "?";
+}
+
 bool host_stack_short(const Machine& m) {
     return m.jit != nullptr && m.jit->host_stack_short();
 }
@@ -660,6 +671,7 @@ struct ExecOps {
     static void attention_hook(void* ctx) { of(ctx).run_rescue(); }
 
     static bool poll_idle(Exec& e) {
+        const SchedBusy busy(e);
         if (e.task_host_.idle != nullptr) {
             return e.task_host_.idle(e.task_host_.ctx);
         }
@@ -2329,8 +2341,7 @@ struct ExecOps {
             return false;
         }
         const u32 vec = base - lvo;
-        const u32 w0 = b.r16(vec);
-        const u32 w1 = b.r16(vec + 2);
+        (void)b.r32(vec);
         if (!b.ok()) {
             return false;
         }
@@ -2343,19 +2354,9 @@ struct ExecOps {
             }
             cpu.a[6] = base;
         };
-        // An A-line call and RTS, on the vector itself or where it jumps
-        // to, runs straight from here.
-        u32 target = vec;
-        u32 line = w0;
-        u32 next = w1;
-        if (w0 == native::kJmpAbsL) {
-            target = b.r32(vec + 2);
-            u32 code = 0;
-            const bool read = (target & 1) == 0 && e.m_->mem.read32(target, code);
-            line = read ? code >> 16 : 0;
-            next = read ? code & 0xFFFFu : 0;
-        }
-        if ((line & 0xF000u) == native::kALine && next == native::kRts) {
+        u32 target = 0;
+        u16 line = 0;
+        if (native_line(e, vec, target, line)) {
             u32 saved_d[8];
             u32 saved_a[8];
             for (u32 i = 0; i < 8; ++i) {
@@ -2410,6 +2411,25 @@ struct ExecOps {
             *d1_out = call.d1();
         }
         return true;
+    }
+
+    // Whether the vector at vec leads to an A-line call and RTS, on the
+    // vector itself or where it jumps to: such a function runs straight from
+    // C++. Sets where it is and its A-line word.
+    static bool native_line(const Exec& e, u32 vec, u32& target, u16& line) {
+        const GuestMemory& mem = e.m_->mem;
+        u32 code = 0;
+        if ((vec & 1) != 0 || !mem.read32(vec, code)) {
+            return false;
+        }
+        target = vec;
+        if ((code >> 16) == native::kJmpAbsL) {
+            if (!mem.read32(vec + 2, target) || (target & 1) != 0 || !mem.read32(target, code)) {
+                return false;
+            }
+        }
+        line = static_cast<u16>(code >> 16);
+        return (line & 0xF000u) == native::kALine && (code & 0xFFFFu) == native::kRts;
     }
 
     // Runs native id as the A-line at target runs it, with the program
@@ -3413,6 +3433,10 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     port_signals_ = 0;
     call_depth_ = 0;
     load_depth_ = 0;
+    sched_busy_ = 0;
+    for (u32& count : bypasses_) {
+        count = 0;
+    }
     open_id_ = 0;
     close_id_ = 0;
     expunge_id_ = 0;
@@ -3924,12 +3948,69 @@ bool Exec::call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0) {
         return false;
     }
     Bus b(*m_);
+    // A native function takes the path with its own limits.
+    u32 target = 0;
+    u16 line = 0;
+    Bypass why = Bypass::Count;
+    if (!ExecOps::native_line(*this, base - lvo, target, line) && refused(base - lvo, why)) {
+        LogLine().text("exec: library call refused: ").text(bypass_reason(why)).send();
+        return false;
+    }
     return ExecOps::call_vector(*this, b, base, lvo, args, d0, "library", true);
+}
+
+bool Exec::refused(u32 vec, Bypass& why) const {
+    u32 target = 0;
+    u16 line = 0;
+    const bool native_code = ExecOps::native_line(*this, vec, target, line);
+    // A native needs no 68000 stack and one level of nesting, 68000 code a
+    // run of its own.
+    const bool deep = call_depth_ + (native_code ? 0 : 2) >= kMaxCallDepth;
+    if (native::run_ended(*m_)) {
+        why = Bypass::RunEnded;
+    } else if (sched_busy_ != 0) {
+        why = Bypass::Scheduler;
+    } else if (deep || host_stack_short(*m_)) {
+        why = Bypass::TooDeep;
+    } else if (!native_code && !has_stack_room()) {
+        why = Bypass::NoStack;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool Exec::has_stack_room() const {
+    const u32 sp = m_->cpu.a[7];
+    u32 word = 0;
+    if (sp < kPatchStackRoom || (sp & 1) != 0 ||
+        !m_->mem.read32(sp - kPatchStackRoom, word) || !m_->mem.read32(sp - 4, word)) {
+        return false;
+    }
+    // Inside the stack the task declares, the room must be inside it too.
+    u32 lower = 0;
+    u32 upper = 0;
+    return task_ == 0 || !m_->mem.read32(task_ + TC_SPLOWER, lower) ||
+           !m_->mem.read32(task_ + TC_SPUPPER, upper) || sp <= lower || sp > upper ||
+           sp - kPatchStackRoom >= lower;
 }
 
 CallResult Exec::call_patched(const FunctionSlot& slot, const FunctionDef& f, u32 base,
                               const LibraryCall& regs) {
     Bus b(*m_);
+    Bypass why = Bypass::Count;
+    if (refused(slot.vector, why)) {
+        ++bypasses_[static_cast<u32>(why)];
+        const u8 bit = static_cast<u8>(1u << static_cast<u32>(why));
+        if ((slot.logged & bit) == 0) {
+            slot.logged = static_cast<u8>(slot.logged | bit);
+            char library[kMaxName];
+            const bool named = b.string(b.r32(base + LN_NAME), library, sizeof library);
+            LogLine().text("exec: ").text(named ? library : "?").text(" ").text(f.name)
+                .text(" patched, original run: ").text(bypass_reason(why)).send();
+        }
+        return {CallState::Refused, 0, 0};
+    }
     u32 d0 = 0;
     u32 d1 = 0;
     if (!ExecOps::call_vector(*this, b, base, base - slot.vector, regs, d0, "library", true,
@@ -3997,6 +4078,7 @@ u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {
     tc.cpu.a[7] = child_sp;
     tc.run_state = m68k::Jit::RunState{~0ull, 0};
     tc.call_depth = 0;
+    tc.sched_busy = 0;
     tc.task_addr = task;
     tc.parent = task_;
     tc.budget = ~0ull;
@@ -4332,6 +4414,7 @@ bool Exec::has_pending_timers() const {
 }
 
 void Exec::expire_timers() {
+    const SchedBusy busy(*this);
     if (m_ == nullptr || base_ == 0 || task_host_.now_us == nullptr) {
         return;
     }
@@ -4627,6 +4710,7 @@ void Exec::request_rescue(Rescue op, u32 slot, u32 task_addr) {
 }
 
 void Exec::run_rescue() {
+    const SchedBusy busy(*this);
     const Rescue op = rescue_op_;
     if (op == Rescue::None || m_ == nullptr) {
         return;
@@ -4649,6 +4733,7 @@ void Exec::run_rescue() {
 }
 
 void Exec::run_rescue_now() {
+    const SchedBusy busy(*this);
     const Rescue op = rescue_op_;
     if (op == Rescue::None) {
         return;
@@ -5378,6 +5463,7 @@ void Exec::free_program_blocks(u32 id, bool keep_ports) {
 // Returns with it still suspended only when something ends its run, nothing
 // can resume it, or the host switched away for good.
 void Exec::hold_while_suspended() {
+    const SchedBusy busy(*this);
     const i32 cur = sched_.current();
     if (cur < 0) {
         return;
@@ -5399,6 +5485,7 @@ void Exec::hold_while_suspended() {
 }
 
 void Exec::maybe_preempt() {
+    const SchedBusy busy(*this);
     run_rescue();
     const i32 cur = sched_.current();
     if (cur >= 0 && sched_.slot(static_cast<u32>(cur)).suspended) {
@@ -5442,6 +5529,7 @@ void Exec::maybe_preempt() {
 }
 
 bool Exec::switch_to_task(i32 next_id) {
+    const SchedBusy busy(*this);
     const i32 from = sched_.current();
     if (from < 0 || next_id < 0 || from == next_id ||
         static_cast<u32>(from) >= Scheduler::kMaxTasks ||
@@ -5463,6 +5551,7 @@ bool Exec::switch_to_task(i32 next_id) {
     tasks_[from].cpu = m_->cpu;
     tasks_[from].run_state = m_->jit->save_run_state();
     tasks_[from].call_depth = call_depth_;
+    tasks_[from].sched_busy = sched_busy_;
     tasks_[from].load_depth = load_depth_;
     const u8 td_nest = static_cast<u8>(b.r8(base_ + TDNestCnt));
     const u8 id_nest = static_cast<u8>(b.r8(base_ + IDNestCnt));
@@ -5499,6 +5588,7 @@ bool Exec::switch_to_task(i32 next_id) {
         m_->cpu = tasks_[from].cpu;
         m_->jit->restore_run_state(tasks_[from].run_state);
         call_depth_ = tasks_[from].call_depth;
+        sched_busy_ = tasks_[from].sched_busy;
         load_depth_ = tasks_[from].load_depth;
         task_ = tasks_[from].task_addr;
         Bus rb(*m_);
@@ -5510,6 +5600,7 @@ bool Exec::switch_to_task(i32 next_id) {
 }
 
 void Exec::reap_removed() {
+    const SchedBusy busy(*this);
     u32 ended[Scheduler::kMaxTasks];
     u32 ended_count = 0;
     for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
@@ -5599,6 +5690,7 @@ void Exec::task_main(u32 id) {
     m_->cpu = tasks_[id].cpu;
     m_->jit->restore_run_state(tasks_[id].run_state);
     call_depth_ = tasks_[id].call_depth;
+    sched_busy_ = tasks_[id].sched_busy;
     load_depth_ = tasks_[id].load_depth;
     task_ = tasks_[id].task_addr;
     Bus b(*m_);
@@ -5641,6 +5733,7 @@ void Exec::task_main(u32 id) {
 }
 
 bool Exec::yield_in_native() {
+    const SchedBusy busy(*this);
     if (m_ == nullptr || forbidden()) {
         return false;
     }
