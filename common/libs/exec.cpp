@@ -1625,6 +1625,7 @@ struct ExecOps {
                 b.w32(target - LIB_VECTSIZE * n + 2, addr);
             }
         }
+        e.forget_vectors(target - LIB_VECTSIZE * n, target);
         e.m_->jit->flush();
         return b.ok() ? LIB_VECTSIZE * n : 0;
     }
@@ -2213,7 +2214,8 @@ struct ExecOps {
     // SetFunction(library, offset, function): the vector at offset becomes a
     // JMP to function, and the old function comes back in D0. A native
     // vector is an A-line call and an RTS; the call moves to a stub of its
-    // own, so the old function stays callable.
+    // own, so the old function stays callable, and putting the stub back
+    // restores the vector.
     static void set_function(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         Bus b(m);
@@ -2221,50 +2223,63 @@ struct ExecOps {
         const i32 offset = static_cast<i32>(m.cpu.a[0]);
         const u32 function = m.cpu.d[0];
         const u32 vec = lib + static_cast<u32>(offset);
+        native::set_result(m, 0);
+        if (lib == 0 || offset >= 0) {
+            return;
+        }
+        // An odd offset must not reach memory as a word access.
+        const u32 down = 0u - static_cast<u32>(offset);
+        if (function == 0 || (offset & 1) != 0 || down > b.r16(lib + LIB_NEGSIZE)) {
+            LogLine().text("exec: SetFunction refused: no function at ").hex(vec).send();
+            return;
+        }
         const u32 w0 = b.r16(vec);
-        if (!b.ok() || lib == 0 || offset >= 0) {
-            native::set_result(m, 0);
+        if (!b.ok()) {
             return;
         }
         u32 old = 0;
         if (w0 == native::kJmpAbsL) {
             old = b.r32(vec + 2);
         } else if ((w0 & 0xF000u) == native::kALine) {
-            // A vector with no native of its own is A-line words without
-            // the RTS; its stub gets one.
-            old = e.alloc(4, MEMF_PUBLIC);
-            if (old == 0) {
-                native::set_result(m, 0);
-                return;
-            }
-            b.w16(old, static_cast<u16>(w0));
-            b.w16(old + 2, native::kRts);
+            old = stand_in(e, b, vec);
         } else {
             LogLine().text("exec: SetFunction of an unknown vector at ").hex(vec).send();
-            native::set_result(m, 0);
+        }
+        if (old == 0) {
             return;
         }
-        b.w16(vec, native::kJmpAbsL);
-        b.w32(vec + 2, function);
-        // A vector's patches stack up. Setting it back to what the last one
-        // replaced takes that one off; any other function goes on top, and
-        // those beneath stay, as the new one may call them.
-        u32 top = e.patch_count_;
-        while (top > 0 && e.patches_[top - 1].vector != vec) {
-            --top;
+        if (e.patches_.full() && !e.patches_.undoes(vec, function, old)) {
+            LogLine().text("exec: SetFunction refused: patch list full").send();
+            return;
         }
-        if (top > 0 && e.patches_[top - 1].replaced == function) {
-            for (u32 i = top; i < e.patch_count_; ++i) {
-                e.patches_[i - 1] = e.patches_[i];
-            }
-            --e.patch_count_;
-        } else if (e.patch_count_ < Exec::kMaxPatches) {
-            e.patches_[e.patch_count_++] = {vec, function, old};
-        }
-        b.w8(lib + LIB_FLAGS, static_cast<u8>(b.r8(lib + LIB_FLAGS) | LIBF_CHANGED));
-        sum_library(b, lib);
-        m.jit->flush();
+        e.patches_.note(vec, function, old, e.calling_program(), e.task_);
+        e.write_vector(lib, vec, function);
         native::set_result(m, old);
+    }
+
+    // The stub of the native vector at vec, made on the first call. A vector
+    // with no native of its own is A-line words without the RTS; its stub
+    // gets one. 0 without memory or room for another.
+    static u32 stand_in(Exec& e, Bus& b, u32 vec) {
+        Exec::VectorStub* known = e.stub_of(vec);
+        if (known == nullptr) {
+            if (e.stub_count_ == Exec::kMaxVectorStubs) {
+                LogLine().text("exec: SetFunction refused: patch list full").send();
+                return 0;
+            }
+            const u32 stub = e.alloc(4, MEMF_PUBLIC);
+            if (stub == 0) {
+                return 0;
+            }
+            known = &e.stubs_[e.stub_count_++];
+            known->vector = vec;
+            known->stub = stub;
+        }
+        known->original = b.r32(vec);
+        known->tail = static_cast<u16>(b.r16(vec + 4));
+        b.w16(known->stub, static_cast<u16>(known->original >> 16));
+        b.w16(known->stub + 2, native::kRts);
+        return known->stub;
     }
 
     static void make_library_lvo(void* ctx, Machine& m) {
@@ -3352,7 +3367,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         region = Region{};
     }
     region_count_ = 0;
-    patch_count_ = 0;
+    patches_.clear();
+    stub_count_ = 0;
     cache_bits_ = 0;
     sig_alloc_ = 0x0000FFFF;
     signals_ = 0;
@@ -3723,6 +3739,8 @@ void Exec::free(u32 addr, u32 bytes) {
             .text(" bytes").send();
         return;
     }
+    // A library freeing itself takes its vectors, and their patches, along.
+    forget_vectors(addr, addr + size);
     u32 merged = size;
     u32 after = chunk;
     if (chunk != 0 && addr + size == chunk) {
@@ -5231,8 +5249,9 @@ void Exec::mark_kept_blocks() {
             keep_block_holding(h.port);
         }
     }
-    for (u32 i = 0; i < patch_count_; ++i) {
-        keep_block_holding(patches_[i].function);
+    for (u32 i = 0; i < patches_.size(); ++i) {
+        keep_block_holding(patches_.at(i).function);
+        keep_block_holding(patches_.at(i).replaced);
     }
     for (const Keeper& k : keepers_) {
         if (k.keep != nullptr) {
@@ -5618,12 +5637,51 @@ void Exec::end_child_tasks() {
 }
 
 bool Exec::function_set_within(u32 lo, u32 hi) const {
-    for (u32 i = 0; i < patch_count_; ++i) {
-        if (patches_[i].function >= lo && patches_[i].function < hi) {
-            return true;
+    return patches_.references(lo, hi);
+}
+
+Exec::VectorStub* Exec::stub_of(u32 vec) {
+    for (u32 i = 0; i < stub_count_; ++i) {
+        if (stubs_[i].vector == vec) {
+            return &stubs_[i];
         }
     }
-    return false;
+    return nullptr;
+}
+
+u32 Exec::vector_stub(u32 vec) const {
+    for (u32 i = 0; i < stub_count_; ++i) {
+        if (stubs_[i].vector == vec) {
+            return stubs_[i].stub;
+        }
+    }
+    return 0;
+}
+
+void Exec::forget_vectors(u32 lo, u32 hi) {
+    patches_.drop_vectors(lo, hi);
+    u32 kept = 0;
+    for (u32 i = 0; i < stub_count_; ++i) {
+        if (stubs_[i].vector < lo || stubs_[i].vector >= hi) {
+            stubs_[kept++] = stubs_[i];
+        }
+    }
+    stub_count_ = kept;
+}
+
+void Exec::write_vector(u32 lib, u32 vec, u32 function) {
+    Bus b(*m_);
+    const VectorStub* stands = stub_of(vec);
+    if (stands != nullptr && stands->stub == function) {
+        b.w32(vec, stands->original);
+        b.w16(vec + 4, stands->tail);
+    } else {
+        b.w16(vec, native::kJmpAbsL);
+        b.w32(vec + 2, function);
+    }
+    b.w8(lib + LIB_FLAGS, static_cast<u8>(b.r8(lib + LIB_FLAGS) | LIBF_CHANGED));
+    ExecOps::sum_library(b, lib);
+    m_->jit->flush();
 }
 
 void Exec::detach_tasks_of(u32 parent) {

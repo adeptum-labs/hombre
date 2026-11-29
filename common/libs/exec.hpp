@@ -29,6 +29,7 @@
 #include "../slot_list.hpp"
 #include "../types.hpp"
 #include "native.hpp"
+#include "patch_registry.hpp"
 #include "version.hpp"
 
 #include <vector>
@@ -527,9 +528,19 @@ public:
     // be set before init and is kept across it.
     void set_idle_hook(const IdleHook& hook) { idle_ = hook; }
 
-    // True when a function SetFunction put on a library vector, and has not
-    // taken off again, lies in [lo, hi).
+    // True when a patch record names a function in [lo, hi), put on a library
+    // vector or replaced on one: such code stays loaded.
     bool function_set_within(u32 lo, u32 hi) const;
+
+    // Puts function on the vector at vec of the library at lib, as SetFunction
+    // does. The vector's stub puts the native call it stands for back.
+    void write_vector(u32 lib, u32 vec, u32 function);
+
+    // The stub standing for the native function of the vector at vec; 0 when
+    // SetFunction never replaced it.
+    u32 vector_stub(u32 vec) const;
+
+    u32 patch_records() const { return patches_.size(); }
 
     // PutMsg offers each message to this hook first. Kept across init.
     void set_message_hook(const MessageHook& hook) { message_hook_ = hook; }
@@ -964,15 +975,22 @@ private:
     SegmentLoader loader_{nullptr, nullptr};
     IdleHook idle_{nullptr, nullptr};
     MessageHook message_hook_{nullptr, nullptr};
-    // A function SetFunction put on a vector and the one it replaced there.
-    struct Patch {
+    // A native vector SetFunction replaced: the stub that still calls its
+    // native, and the six bytes the vector held.
+    struct VectorStub {
         u32 vector = 0;
-        u32 function = 0;
-        u32 replaced = 0;
+        u32 stub = 0;
+        u32 original = 0;
+        u16 tail = 0;
     };
-    static constexpr u32 kMaxPatches = 256;
-    Patch patches_[kMaxPatches]{};
-    u32 patch_count_ = 0;
+    static constexpr u32 kMaxVectorStubs = PatchRegistry::kMaxPatches;
+    VectorStub* stub_of(u32 vec);
+    // Forgets the stubs and records of the vectors in [lo, hi), which are
+    // gone: the memory was freed or a new table was made there.
+    void forget_vectors(u32 lo, u32 hi);
+    PatchRegistry patches_;
+    VectorStub stubs_[kMaxVectorStubs]{};
+    u32 stub_count_ = 0;
     u32 cache_bits_ = 0;  // what CacheControl was last given
     // The request waiting for run_rescue.
     volatile Rescue rescue_op_ = Rescue::None;
