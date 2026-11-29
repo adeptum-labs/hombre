@@ -3958,6 +3958,7 @@ void Exec::free_entry(u32 list) {
     free_entry_body(list);
 }
 
+// body of: AvailMem
 u32 Exec::avail_mem_body(u32 flags) const {
     u32 result = 0;
     for (u32 i = 0; i < region_count_; ++i) {
@@ -3979,6 +3980,7 @@ u32 Exec::avail_mem_body(u32 flags) const {
 
 // AllocVec keeps the size of the whole block, its 8-byte header included, in
 // the longword just below the pointer it returns.
+// body of: AllocVec
 u32 Exec::alloc_vec_body(u32 bytes, u32 flags) {
     if (bytes == 0 || bytes > 0xFFFFFFFFu - 8) {
         return 0;
@@ -3990,6 +3992,7 @@ u32 Exec::alloc_vec_body(u32 bytes, u32 flags) {
     return block + 8;
 }
 
+// body of: FreeVec
 void Exec::free_vec_body(u32 addr) {
     addr = native::guest_address(*m_, addr);
     if (addr == 0) {
@@ -4006,6 +4009,7 @@ void Exec::free_vec_body(u32 addr) {
 // AllocEntry: the memory each MemEntry asks for, in a MemList of this call's
 // own. A failed allocation frees what it got and answers the requirements it
 // failed on, with bit 31 set.
+// body of: AllocEntry
 u32 Exec::alloc_entry_body(u32 list) {
     Bus b(*m_);
     if (list == 0) {
@@ -4050,6 +4054,7 @@ u32 Exec::alloc_entry_body(u32 list) {
 }
 
 // FreeEntry: every entry of an AllocEntry list, then the MemList itself.
+// body of: FreeEntry
 void Exec::free_entry_body(u32 list) {
     if (list == 0) {
         return;

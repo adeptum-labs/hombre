@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# The Hombre Operating System.
+# Copyright © 2026 Adam Waldenberg and Adeptum AB.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# Website: https://www.adeptum.se
+# Contact: info@adeptum.se
+"""Tests of tools/check_gates.py and tools/check_fd_regs.py."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "tools")
+
+HEADER = """class Thing {
+public:
+    bool init(int x);  // helper: setup
+    u32 make(u32 n);   // gate: Make
+private:
+    u32 make_body(u32 n);
+};
+"""
+
+SOURCE = """u32 Thing::make(u32 n) {
+    if (exec_->patched(slots_[0])) {
+        return 0;
+    }
+    return make_body(n);
+}
+
+// body of: Make
+u32 Thing::make_body(u32 n) {
+    return n;
+}
+
+constexpr FunctionDef kMake{thing_lvo::Make, "Make", ThingOps::make, 2,
+                            {Reg::D0, Reg::A1}, false, 0, false};
+"""
+
+FD = """* thing
+##base _ThingBase
+##bias 30
+Make(size,at)(d0,a1)
+##end
+"""
+
+
+class Tree:
+    """A source tree with one library, and its FD file."""
+
+    def __init__(self, header=HEADER, source=SOURCE, allow="", fd=FD):
+        self.dir = tempfile.mkdtemp()
+        self.write("common/libs/thing.hpp", header)
+        self.write("common/libs/thing.cpp", source)
+        self.write("tests/gate_allowlist.txt", allow)
+        if fd is not None:
+            self.write("docs/NDK/FD/thing_lib.fd", fd)
+
+    def write(self, path, text):
+        full = os.path.join(self.dir, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as out:
+            out.write(text)
+
+    def run(self, tool):
+        args = [sys.executable, "-I", os.path.join(TOOLS, tool), "--root", self.dir]
+        result = subprocess.run(args, capture_output=True, text=True)
+        shutil.rmtree(self.dir)
+        return result
+
+
+class Gates(unittest.TestCase):
+    def check(self, tree, expected):
+        result = tree.run("check_gates.py")
+        if expected is None:
+            self.assertEqual(result.returncode, 0, result.stdout)
+        else:
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(expected, result.stdout)
+
+    def test_a_clean_tree_passes(self):
+        self.check(Tree(), None)
+
+    def test_a_body_called_from_elsewhere(self):
+        source = SOURCE + "\nvoid Thing::other() {\n    make_body(1);\n}\n"
+        self.check(Tree(source=source), "make_body called from other")
+
+    def test_an_untagged_public_method(self):
+        header = HEADER.replace("    u32 make(u32 n);   // gate: Make\n",
+                                "    u32 make(u32 n);   // gate: Make\n    void loose();\n")
+        self.check(Tree(header=header), "ungated methods: 1, the list allows 0")
+        allow = "ungated\tcommon/libs/thing.hpp\t1\tnot gated yet\n"
+        self.check(Tree(header=header, allow=allow), None)
+
+    def test_an_allowance_that_is_too_large(self):
+        allow = "ungated\tcommon/libs/thing.hpp\t1\tnot gated yet\n"
+        self.check(Tree(allow=allow), "ungated methods: 0, the list allows 1")
+
+    def test_a_gate_that_does_not_ask(self):
+        source = SOURCE.replace("exec_->patched(slots_[0])", "n == 0")
+        self.check(Tree(source=source), "gate Make does not call patched")
+
+    def test_a_bypass_not_on_the_list(self):
+        source = SOURCE + "\nvoid Thing::run() {\n    jit->call_guest(1, 2);\n}\n"
+        self.check(Tree(source=source), "call_guest: 1, the list allows 0")
+        allow = "call_guest\tcommon/libs/thing.cpp\t1\ta hook\n"
+        self.check(Tree(source=source, allow=allow), None)
+
+    def test_a_comment_is_no_bypass(self):
+        source = SOURCE + "\n// call_guest is not made here.\n"
+        self.check(Tree(source=source), None)
+
+
+class Registers(unittest.TestCase):
+    def test_matching_registers_pass(self):
+        result = Tree().run("check_fd_regs.py")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_a_wrong_register_fails(self):
+        result = Tree(source=SOURCE.replace("Reg::A1", "Reg::A0")).run("check_fd_regs.py")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Make: d0,a0 here, d0,a1 in thing_lib.fd", result.stdout)
+
+    def test_without_the_ndk_it_is_skipped(self):
+        result = Tree(fd=None).run("check_fd_regs.py")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("check_fd_regs: skipped, no docs/NDK", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

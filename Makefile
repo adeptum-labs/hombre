@@ -150,7 +150,7 @@ FAULT_TESTS := 1 2 3 4
 
 .PHONY: all image image-nokernel disk-image run check check-workbench check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-nofastmem check-patch-selftest test \
+        check-copy check-nofastmem check-patch-selftest check-patching test \
         test-dms \
         test-m68k clean
 
@@ -1066,8 +1066,15 @@ $(BUILD)/tests/test_patch_abi: tests/test_patch_abi.cpp $(BUILD)/host/tests/abi_
 
 # The test of the test disk needs the disk itself, which it finds through
 # the environment.
-test: $(TEST_BIN) $(TEST_DISK)
+test: check-patching $(TEST_BIN) $(TEST_DISK)
 	@for t in $(TEST_BIN); do HOMBRE_TEST_DISK="$(TEST_DISK)" $$t || exit 1; done
+
+# No library function can be bypassed unnoticed, and the register lists of
+# the patchable ones match the developer kit's where it is at hand.
+check-patching:
+	python3 -I tools/check_gates.py
+	python3 -I tools/check_fd_regs.py
+	python3 -I tests/check_scripts_test.py
 
 # Host tools, built like the tests.
 
