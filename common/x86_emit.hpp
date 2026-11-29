@@ -91,6 +91,16 @@ public:
         modrm_mem(s, base, 0, true, index);
     }
 
+    // lock cmpxchg: when [base + index] equals AL, AX or EAX it takes s and ZF
+    // is set; else the accumulator takes it and ZF is clear.
+    void lock_cmpxchg_idx(Reg base, Reg index, Reg s, unsigned bits) {
+        byte(0xF0);
+        prefix_mem(bits, s, base, index);
+        byte(0x0F);
+        byte(bits == 8 ? 0xB0 : 0xB1);
+        modrm_mem(s, base, 0, true, index);
+    }
+
     void alu_rr(Alu op, Reg d, Reg s, unsigned bits) {
         prefix_rr(bits, s, d);
         byte(static_cast<u8>((static_cast<unsigned>(op) << 3) | (bits == 8 ? 0 : 1)));

@@ -236,6 +236,23 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask) {
     e.alu_ri(Alu::Sub, RCX, static_cast<i32>(n), 64);
 }
 
+// TAS on the byte at the address in R8D: sets its bit 7 and returns the byte
+// as it was in EAX. One locked exchange does both, so no other processor can
+// find the bit clear in between. Clobbers RCX and RDX.
+usize emit_test_and_set(Emitter& e, const detail::Prelude& p, u32 mask) {
+    const usize at = e.size();
+    emit_access_check(e, p, 1, mask);
+    e.mov_load_idx(RAX, R12, RCX, 8);
+    const usize again = e.size();
+    e.mov_rr(RDX, RAX, 32);
+    e.alu_ri(Alu::Or, RDX, 0x80, 32);
+    e.lock_cmpxchg_idx(R12, RCX, RDX, 8);  // reloads AL if the byte changed
+    e.jcc_to(Cc::NE, again);
+    e.movzx(RAX, RAX, 8);
+    e.ret();
+    return at;
+}
+
 // The entry used from C++:
 //   u32 enter(CpuState* cpu, u8* base, u64 size, const u8* block)
 // returns 0, or the A-line opcode the block stopped at. Six pushes keep the
@@ -298,6 +315,7 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask) {
         e.mov_store_idx(R12, RCX, RAX, 8 * n);
         e.ret();
     }
+    p.test_and_set = emit_test_and_set(e, p, mask);
 
     p.ccr_nzvc = emit_ccr_from_flags(e, false, false);
     p.ccr_nzvcx = emit_ccr_from_flags(e, true, false);
@@ -873,6 +891,23 @@ private:
         e_.call_to(routine);
     }
 
+    // TAS: N and Z from the byte as it was, then bit 7 set. On memory the two
+    // are one locked access.
+    void test_and_set(const Insn& in) {
+        if (in.dst.mode == Mode::Dn) {
+            read(in.dst, Size::Byte, RDI, dst_pc_);
+            logic_flags(RDI, Size::Byte);
+            e_.alu_ri(Alu::Or, RDI, 0x80, 32);
+            write(in.dst, Size::Byte, RDI, dst_pc_, true);
+            return;
+        }
+        address(in.dst, Size::Byte, dst_pc_);
+        fault_pc();
+        e_.call_to(p_.test_and_set);
+        e_.mov_rr(RDI, RAX, 32);
+        logic_flags(RDI, Size::Byte);
+    }
+
     // BTST, BCHG, BCLR and BSET: the bit number is taken modulo 32 on a
     // register and modulo 8 on memory; Z is the inverse of the old bit.
     void bit(const Insn& in) {
@@ -1395,10 +1430,7 @@ bool Translator::insn(const Insn& in, u32 pc) {
         check(in);
         return false;
     case Op::TAS:
-        read(in.dst, Size::Byte, RDI, dst_pc_);
-        logic_flags(RDI, Size::Byte);
-        e_.alu_ri(Alu::Or, RDI, 0x80, 32);
-        write(in.dst, Size::Byte, RDI, dst_pc_, true);
+        test_and_set(in);
         return false;
     case Op::MOVEP:
         move_peripheral(in);
@@ -1577,9 +1609,9 @@ void Jit::set_block_limit(u32 instructions) {
     flush();
 }
 
-// The mask costs at most one instruction in each of the six access
-// routines, far less than the room init keeps beyond the prelude, so the
-// prelude written again always fits.
+// The mask costs at most one instruction in each of the seven routines that
+// reach guest memory, far less than the room init keeps beyond the prelude,
+// so the prelude written again always fits.
 void Jit::set_address_mask(u32 mask) {
     if (machine_ == nullptr) {
         return;  // before init there is no prelude to rewrite

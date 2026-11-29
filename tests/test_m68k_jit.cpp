@@ -26,10 +26,13 @@
 #include "m68k_jit.hpp"
 #include "test_guest.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <sys/mman.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -59,11 +62,10 @@ constexpr u16 kJmpHalt[] = {0x4EF8, 0x0400};
 // Static storage, as the kernel keeps it.
 Jit g_jit;
 
-// One memfd mapped twice, writable and executable, and 16 MiB of guest
-// memory, with the JIT initialised over both.
-class Rig {
+// One memfd mapped twice, writable and executable.
+class CodePages {
 public:
-    explicit Rig(usize region_bytes = 1 << 20) : bytes_(region_bytes), memory_(kTestGuestBytes) {
+    explicit CodePages(usize bytes) : bytes_(bytes) {
         fd_ = memfd_create("m68k-jit", 0);
         CHECK(fd_ >= 0);
         CHECK(ftruncate(fd_, static_cast<off_t>(bytes_)) == 0);
@@ -74,18 +76,36 @@ public:
         CHECK(rw != rx);
         rw_ = static_cast<u8*>(rw);
         rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, bytes_}, m));
-        CHECK(m.jit == &g_jit);
-        m.cpu.a[7] = kStack;
     }
 
-    ~Rig() {
+    ~CodePages() {
         munmap(rw_, bytes_);
         munmap(const_cast<u8*>(rx_), bytes_);
         close(fd_);
+    }
+
+    CodePages(const CodePages&) = delete;
+    CodePages& operator=(const CodePages&) = delete;
+
+    CodeRegion region() const { return CodeRegion{rw_, rx_, bytes_}; }
+
+private:
+    usize bytes_;
+    int fd_ = -1;
+    u8* rw_ = nullptr;
+    const u8* rx_ = nullptr;
+};
+
+// Code pages and 16 MiB of guest memory, with the JIT initialised over both.
+class Rig {
+public:
+    explicit Rig(usize region_bytes = 1 << 20) : code_(region_bytes), memory_(kTestGuestBytes) {
+        m.cpu = CpuState{};
+        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
+        m.jit = nullptr;
+        CHECK(g_jit.init(code_.region(), m));
+        CHECK(m.jit == &g_jit);
+        m.cpu.a[7] = kStack;
     }
 
     Rig(const Rig&) = delete;
@@ -143,12 +163,25 @@ public:
     }
 
 private:
-    usize bytes_;
+    CodePages code_;
     std::vector<u8> memory_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
     u32 next_ = 0x20000;
+};
+
+// A processor of its own, with its registers, translator and code, over guest
+// memory it shares with others. Make every one before any of them runs: init
+// writes the stubs into guest memory.
+struct Processor {
+    explicit Processor(GuestMemory mem) {
+        m.cpu = CpuState{};
+        m.mem = mem;
+        m.jit = nullptr;
+        CHECK(jit->init(code.region(), m));
+    }
+
+    CodePages code{1 << 16};
+    std::unique_ptr<Jit> jit = std::make_unique<Jit>();
+    Machine m;
 };
 
 u32 mask_of(int bits) {
@@ -1788,6 +1821,153 @@ void test_and_set() {
     CHECK_EQ(r.go(mem), ExitReason::BusError);
 }
 
+// TAS on memory in every addressing mode it takes: N and Z from the byte as
+// it was, V and C cleared, X kept, bit 7 set and the bytes beside it left.
+void test_and_set_memory_modes() {
+    Rig r;
+    constexpr u32 kByte = 0x4000;
+    struct Form {
+        u32 pc;
+        u32 reg;  // the address register the form starts from
+        u32 before;
+        u32 after;
+    };
+    const Form forms[] = {
+        {r.place({0x4AD0}), 0, kByte, kByte},                              // TAS (A0)
+        {r.place({0x4AD8}), 0, kByte, kByte + 1},                          // TAS (A0)+
+        {r.place({0x4AE0}), 0, kByte + 1, kByte},                          // TAS -(A0)
+        {r.place({0x4AE8, 0x0006}), 0, kByte - 6, kByte - 6},              // TAS 6(A0)
+        {r.place({0x4AF0, 0x1002}), 0, kByte - 0x12, kByte - 0x12},        // TAS 2(A0,D1.W)
+        {r.place({0x4AF8, 0x4000}), 0, 0, 0},                              // TAS $4000.W
+        {r.place({0x4AF9, 0x0000, 0x4000}), 0, 0, 0},                      // TAS $4000.L
+        {r.place({0x4ADF}), 7, kByte, kByte + 2},                          // TAS (A7)+
+        {r.place({0x4AE7}), 7, kByte + 2, kByte},                          // TAS -(A7)
+    };
+    for (const Form& form : forms) {
+        for (u32 v : {0x00u, 0x01u, 0x7Fu, 0x80u, 0xFFu}) {
+            for (u16 x : {u16(0), kX}) {
+                r.put8(kByte - 1, 0x55);
+                r.put8(kByte, v);
+                r.put8(kByte + 1, 0x2A);
+                r.cpu().a[form.reg] = form.before;
+                r.cpu().d[1] = 0x00050010;  // the index takes its low word
+                r.cpu().sr = static_cast<u16>(0x2700 | x | kN | kZ | kV | kC);
+                CHECK_EQ(r.go(form.pc), ExitReason::Halt);
+                CHECK_EQ(r.cpu().sr, static_cast<u16>(0x2700 | x | nz(v, 8)));
+                CHECK_EQ(r.get8(kByte), v | 0x80);
+                CHECK_EQ(r.get8(kByte - 1), 0x55u);
+                CHECK_EQ(r.get8(kByte + 1), 0x2Au);
+                CHECK_EQ(r.cpu().a[form.reg], form.after);
+                CHECK_EQ(r.cpu().d[1], 0x00050010u);
+            }
+        }
+    }
+
+    // The last byte of guest memory, and the first past it.
+    const u32 plain = forms[0].pc;
+    r.cpu().a[0] = kTestGuestBytes - 1;
+    CHECK_EQ(r.go(plain), ExitReason::Halt);
+    CHECK_EQ(r.get8(kTestGuestBytes - 1), 0x80u);
+    r.cpu().a[0] = kTestGuestBytes;
+    r.cpu().sr = kX | kC;
+    CHECK_EQ(r.go(plain), ExitReason::BusError);
+    CHECK_EQ(r.cpu().trap_number, 2u);
+    CHECK_EQ(r.cpu().fault_addr, kTestGuestBytes);
+    CHECK_EQ(r.cpu().pc, plain);
+    CHECK_EQ(r.cpu().sr, kX | kC);
+
+    // Through the address mask.
+    g_jit.set_address_mask(0x00FFFFFF);
+    r.put8(kByte, 0x01);
+    r.cpu().a[0] = 0xFF000000 | kByte;
+    CHECK_EQ(r.go(plain), ExitReason::Halt);
+    CHECK_EQ(r.get8(kByte), 0x81u);
+}
+
+constexpr u32 kProcessors = 4;
+// Far more than any run here needs, so that a spin lock nobody can take
+// ends its run with Budget instead of hanging.
+constexpr u64 kProcessorBlocks = 1ull << 25;
+
+// Runs every processor from kCode on a thread of its own, all at once.
+void run_together(std::vector<std::unique_ptr<Processor>>& processors) {
+    std::atomic<u32> waiting{static_cast<u32>(processors.size())};
+    std::vector<std::thread> threads;
+    for (auto& p : processors) {
+        threads.emplace_back([&waiting, &p] {
+            --waiting;
+            while (waiting != 0) {
+            }
+            p->m.cpu.pc = kCode;
+            p->jit->run(kProcessorBlocks);
+        });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+}
+
+// Each processor takes a TAS spin lock around a counter it adds to with a
+// separate load and store. The count is exact only if no two processors can
+// both find the lock free.
+void test_and_set_locks_between_processors() {
+    constexpr u32 kRounds = 20000;
+    constexpr u32 kLock = 0x4000;
+    constexpr u32 kCounter = 0x4100;
+    Rig r;
+    // loop: TAS (A0) ; BNE.S loop ; MOVE.L (A1),D0 ; ADDQ.L #1,D0 ;
+    // MOVE.L D0,(A1) ; CLR.B (A0) ; DBF D1,loop
+    r.program(kCode, {0x4AD0, 0x66FC, 0x2011, 0x5280, 0x2280, 0x4210, 0x51C9, 0xFFF2});
+    std::vector<std::unique_ptr<Processor>> processors;
+    for (u32 i = 0; i < kProcessors; ++i) {
+        processors.push_back(std::make_unique<Processor>(r.m.mem));
+        CpuState& cpu = processors.back()->m.cpu;
+        cpu.a[0] = kLock;
+        cpu.a[1] = kCounter;
+        cpu.d[1] = kRounds - 1;
+    }
+    run_together(processors);
+    for (auto& p : processors) {
+        CHECK_EQ(p->m.cpu.exit, ExitReason::Halt);
+    }
+    CHECK_EQ(r.get32(kCounter), kProcessors * kRounds);
+    CHECK_EQ(r.get8(kLock), 0u);
+}
+
+// While translated code stores words and longs of all zeros and all ones in
+// turn, another processor never loads one that is part of each.
+void translated_stores_are_never_seen_in_parts() {
+    constexpr u32 kAt = 0x4000;
+    Rig r;
+    // loop: NOT.L D0 ; MOVE.L D0,(A0) ; MOVE.W D0,4(A0) ; MOVE.L D0,18(A0) ;
+    // MOVEM.L D0,12(A0) ; DBF D1,loop
+    r.program(kCode, {0x4680, 0x2080, 0x3140, 0x0004, 0x2140, 0x0012, 0x48E8, 0x0001, 0x000C,
+                      0x51C9, 0xFFEC});
+    Processor writer(r.m.mem);
+    writer.m.cpu.a[0] = kAt;
+    writer.m.cpu.d[1] = 0xFFFF;
+    std::atomic<bool> done{false};
+    std::thread thread([&] {
+        writer.m.cpu.pc = kCode;
+        writer.jit->run(~u64{0});
+        done = true;
+    });
+    u32 torn = 0;
+    while (!done) {
+        for (u32 at : {kAt, kAt + 12, kAt + 18}) {
+            u32 v = 0;
+            r.m.mem.read32(at, v);
+            torn += v != 0 && v != 0xFFFFFFFF;
+        }
+        u32 v = 0;
+        r.m.mem.read16(kAt + 4, v);
+        torn += v != 0 && v != 0xFFFF;
+    }
+    thread.join();
+    CHECK_EQ(writer.m.cpu.exit, ExitReason::Halt);
+    CHECK_EQ(torn, 0u);
+}
+
 void move_peripheral() {
     Rig r;
     // MOVEP.W D0,2(A0) ; MOVEP.L D0,0(A0) on an odd base, every other byte.
@@ -1990,6 +2170,9 @@ int main() {
     divides_match_the_reference();
     check_bounds();
     test_and_set();
+    test_and_set_memory_modes();
+    test_and_set_locks_between_processors();
+    translated_stores_are_never_seen_in_parts();
     move_peripheral();
     block_limit_hook();
     address_mask_hook();

@@ -44,6 +44,11 @@
 // condition codes are computed after every instruction that sets them; X
 // is bit 4 of sr.
 //
+// Several processors may share guest memory. Each byte, word or long is one
+// host access (MOVEM makes one for each register, MOVEP one for each byte)
+// and TAS on memory is one locked exchange. Other instructions that read and
+// then write memory can have another processor's store come between.
+//
 // Exceptions are not delivered to the guest: where the 68000 would take
 // one, the run ends with trap_number set to its vector.
 //  - TRAP #n (Trap, vector 32 + n), TRAPV with V set (Trap, 7), CHK out
@@ -114,6 +119,7 @@ struct Prelude {
     usize helper_exit;
     usize read[3];   // byte, word, long
     usize write[3];
+    usize test_and_set;
     usize ccr_nzvc;
     usize ccr_nzvcx;
     usize ccr_extend;
