@@ -25,6 +25,7 @@
 
 #include "../common/heap.hpp"
 #include "../common/serial.hpp"
+#include "panic.hpp"
 
 #include <new>
 
@@ -60,9 +61,7 @@ void* try_alloc(usize bytes, usize align = Heap::default_align) {
 
 [[noreturn]] void out_of_memory() {
     serial::write("kernel: out of heap memory\n");
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
+    panic();
 }
 
 void* must_alloc(usize bytes, usize align = Heap::default_align) {

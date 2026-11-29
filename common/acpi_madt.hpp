@@ -33,16 +33,31 @@ namespace hombre {
 // byte buffer in a test.
 using AcpiRead = const u8* (*)(u64 phys, u32 bytes);
 
+struct AcpiProcessor {
+    u32 apic_id = 0;
+    u32 flags = 0;
+    u32 uid = 0;
+};
+
 struct AcpiProcessorList {
     static constexpr u32 kMax = 64;
 
-    u32 apic_id[kMax]{};
+    AcpiProcessor processors[kMax]{};
     u32 count = 0;
 
-    void add(u32 id) {
-        if (count < kMax) {
-            apic_id[count++] = id;
+    void add(const AcpiProcessor& processor) {
+        if (count < kMax && !contains(processor.apic_id)) {
+            processors[count++] = processor;
         }
+    }
+
+    bool contains(u32 apic_id) const {
+        for (u32 i = 0; i < count; ++i) {
+            if (processors[i].apic_id == apic_id) {
+                return true;
+            }
+        }
+        return false;
     }
 };
 
@@ -65,11 +80,15 @@ inline constexpr u32 kLocalApicType = 0;
 inline constexpr u32 kX2ApicType = 9;
 inline constexpr u32 kEnabled = 1;
 inline constexpr u32 kOnlineCapable = 2;
+// The APIC id a processor entry uses for a processor that has no local APIC.
+inline constexpr u32 kLocalApicAbsent = 0xFF;
+inline constexpr u32 kX2ApicAbsent = 0xFFFFFFFF;
 // A type 0 entry holds the processor id, the APIC id and the flags; a type 9
 // entry holds two reserved bytes, the x2APIC id, the flags and the processor
 // uid.
 inline constexpr u32 kLocalApicBytes = 8;
 inline constexpr u32 kX2ApicBytes = 12;
+inline constexpr u32 kX2ApicUidBytes = 16;
 
 inline u32 load_u32(const u8* bytes) {
     return static_cast<u32>(bytes[0]) | static_cast<u32>(bytes[1]) << 8 |
@@ -145,9 +164,9 @@ inline bool read_root(u64 rsdp_phys, AcpiRead read, Root& root) {
     return root.phys != 0;
 }
 
-inline void add_if_usable(u32 apic_id, u32 flags, AcpiProcessorList& list) {
-    if ((flags & (kEnabled | kOnlineCapable)) != 0) {
-        list.add(apic_id);
+inline void add_if_usable(const AcpiProcessor& processor, AcpiProcessorList& list) {
+    if ((processor.flags & (kEnabled | kOnlineCapable)) != 0) {
+        list.add(processor);
     }
 }
 
@@ -162,9 +181,18 @@ inline void add_processors(const u8* madt, AcpiProcessorList& list) {
             return;
         }
         if (type == kLocalApicType && entry_bytes >= kLocalApicBytes) {
-            add_if_usable(madt[offset + 3], load_u32(madt + offset + 4), list);
+            const u32 apic_id = madt[offset + 3];
+            if (apic_id != kLocalApicAbsent) {
+                add_if_usable(
+                    AcpiProcessor{apic_id, load_u32(madt + offset + 4), madt[offset + 2]}, list);
+            }
         } else if (type == kX2ApicType && entry_bytes >= kX2ApicBytes) {
-            add_if_usable(load_u32(madt + offset + 4), load_u32(madt + offset + 8), list);
+            const u32 apic_id = load_u32(madt + offset + 4);
+            if (apic_id != kX2ApicAbsent) {
+                const u32 uid =
+                    entry_bytes >= kX2ApicUidBytes ? load_u32(madt + offset + 12) : 0;
+                add_if_usable(AcpiProcessor{apic_id, load_u32(madt + offset + 8), uid}, list);
+            }
         }
         offset += entry_bytes;
     }
@@ -172,9 +200,15 @@ inline void add_processors(const u8* madt, AcpiProcessorList& list) {
 
 }
 
+// True when the firmware has enabled the processor; one that is only online
+// capable has to be enabled by the OS.
+inline bool acpi_processor_enabled(const AcpiProcessor& processor) {
+    return (processor.flags & acpi_detail::kEnabled) != 0;
+}
+
 // The processors the firmware's MADT lists as enabled or online capable, in
-// table order. Empty when there is no RSDP, or a table fails its length or
-// its checksum.
+// table order and each APIC id once. Empty when there is no RSDP, or a table
+// fails its length or its checksum.
 inline AcpiProcessorList acpi_read_processors(u64 rsdp_phys, AcpiRead read) {
     AcpiProcessorList list{};
     acpi_detail::Root root{};

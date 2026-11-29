@@ -23,41 +23,28 @@
 
 #include "gdt.hpp"
 
-#include "descriptors.hpp"
-
 namespace hombre {
 
 namespace {
 
-struct Gdt {
-    GdtEntry null_entry;
-    GdtEntry code;
-    GdtEntry data;
-    TssDescriptor tss;
-};
-
-static_assert(sizeof(Gdt) == 40);
-static_assert(__builtin_offsetof(Gdt, code) == kKernelCodeSelector);
-static_assert(__builtin_offsetof(Gdt, data) == kKernelDataSelector);
-static_assert(__builtin_offsetof(Gdt, tss) == kTssSelector);
-
-constexpr u64 ist_stack_size = 32 * 1024;
-constexpr u32 ist_stack_count = 4;
-
-// All of this lives in .bss in the higher half, so it stays valid after the
-// lower half is unmapped.
-alignas(8) Gdt gdt;
-Tss tss;
-alignas(16) u8 ist_stacks[ist_stack_count][ist_stack_size];
+// The boot CPU's GDT, TSS and IST stacks live in .bss in the higher half, so
+// they stay valid after the lower half is unmapped.
+constinit GdtCpu bsp_gdt{};
 
 }
 
 void gdt_init_bsp() {
-    for (u32 i = 0; i < ist_stack_count; ++i) {
-        tss.ist[i] = reinterpret_cast<u64>(&ist_stacks[i][ist_stack_size]);
+    gdt_init_cpu(bsp_gdt);
+}
+
+void gdt_init_cpu(GdtCpu& state) {
+    Tss& tss = state.tss;
+    for (u32 i = 0; i < kIstStackCount; ++i) {
+        tss.ist[i] = reinterpret_cast<u64>(&state.ist_stacks[i][kIstStackBytes]);
     }
     tss.iomap_base = sizeof(Tss);
 
+    Gdt& gdt = state.gdt;
     gdt.null_entry = GdtEntry{};
     gdt.code = make_code_segment64();
     gdt.data = make_data_segment();

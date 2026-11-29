@@ -97,12 +97,12 @@ u32 put_local_apic(u32 at, u32 processor_id, u32 apic_id, u32 flags) {
     return 8;
 }
 
-u32 put_x2_apic(u32 at, u32 apic_id, u32 flags) {
+u32 put_x2_apic(u32 at, u32 apic_id, u32 flags, u32 uid) {
     memory[at] = 9;
     memory[at + 1] = 16;
     put_u32(at + 4, apic_id);
     put_u32(at + 8, flags);
-    put_u32(at + 12, apic_id);
+    put_u32(at + 12, uid);
     return 16;
 }
 
@@ -149,7 +149,7 @@ void xsdt_lists_both_entry_kinds() {
     clear_memory();
     u32 at = open_madt();
     at += put_local_apic(at, 0, 0, 1);
-    at += put_x2_apic(at, 4, 3);
+    at += put_x2_apic(at, 4, 3, 4);
     at += put_local_apic(at, 1, 1, 0);
     at += put_local_apic(at, 2, 2, 2);
     close_madt(at);
@@ -158,9 +158,9 @@ void xsdt_lists_both_entry_kinds() {
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
     CHECK_EQ(list.count, 3u);
-    CHECK_EQ(list.apic_id[0], 0u);
-    CHECK_EQ(list.apic_id[1], 4u);
-    CHECK_EQ(list.apic_id[2], 2u);
+    CHECK_EQ(list.processors[0].apic_id, 0u);
+    CHECK_EQ(list.processors[1].apic_id, 4u);
+    CHECK_EQ(list.processors[2].apic_id, 2u);
 }
 
 void rsdt_lists_processors() {
@@ -174,8 +174,8 @@ void rsdt_lists_processors() {
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
     CHECK_EQ(list.count, 2u);
-    CHECK_EQ(list.apic_id[0], 0u);
-    CHECK_EQ(list.apic_id[1], 9u);
+    CHECK_EQ(list.processors[0].apic_id, 0u);
+    CHECK_EQ(list.processors[1].apic_id, 9u);
 }
 
 void bad_checksum_gives_empty_list() {
@@ -202,7 +202,7 @@ void truncated_entry_ends_the_walk() {
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
     CHECK_EQ(list.count, 1u);
-    CHECK_EQ(list.apic_id[0], 7u);
+    CHECK_EQ(list.processors[0].apic_id, 7u);
 }
 
 void no_madt_gives_empty_list() {
@@ -215,6 +215,61 @@ void no_madt_gives_empty_list() {
     CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 0u);
 }
 
+void entries_keep_flags_and_uid() {
+    clear_memory();
+    u32 at = open_madt();
+    at += put_local_apic(at, 0x21, 0x31, 1);
+    at += put_x2_apic(at, 0x41, 2, 0x51);
+    close_madt(at);
+    put_root(kXsdt, "XSDT", true, kMadt);
+    put_rsdp(2, true, kXsdt);
+
+    const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
+    CHECK_EQ(list.count, 2u);
+    CHECK_EQ(list.processors[0].apic_id, 0x31u);
+    CHECK_EQ(list.processors[0].flags, 1u);
+    CHECK_EQ(list.processors[0].uid, 0x21u);
+    CHECK(acpi_processor_enabled(list.processors[0]));
+    CHECK_EQ(list.processors[1].apic_id, 0x41u);
+    CHECK_EQ(list.processors[1].flags, 2u);
+    CHECK_EQ(list.processors[1].uid, 0x51u);
+    CHECK(!acpi_processor_enabled(list.processors[1]));
+}
+
+void duplicate_apic_ids_keep_the_first() {
+    clear_memory();
+    u32 at = open_madt();
+    at += put_local_apic(at, 1, 7, 1);
+    at += put_local_apic(at, 2, 7, 3);
+    at += put_x2_apic(at, 7, 1, 9);
+    at += put_local_apic(at, 3, 8, 1);
+    close_madt(at);
+    put_root(kXsdt, "XSDT", true, kMadt);
+    put_rsdp(2, true, kXsdt);
+
+    const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
+    CHECK_EQ(list.count, 2u);
+    CHECK_EQ(list.processors[0].apic_id, 7u);
+    CHECK_EQ(list.processors[0].uid, 1u);
+    CHECK_EQ(list.processors[0].flags, 1u);
+    CHECK_EQ(list.processors[1].apic_id, 8u);
+}
+
+void absent_apic_ids_are_skipped() {
+    clear_memory();
+    u32 at = open_madt();
+    at += put_local_apic(at, 0, 0xFF, 1);
+    at += put_x2_apic(at, 0xFFFFFFFF, 1, 0);
+    at += put_local_apic(at, 1, 0, 1);
+    close_madt(at);
+    put_root(kXsdt, "XSDT", true, kMadt);
+    put_rsdp(2, true, kXsdt);
+
+    const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
+    CHECK_EQ(list.count, 1u);
+    CHECK_EQ(list.processors[0].apic_id, 0u);
+}
+
 }  // namespace
 
 int main() {
@@ -223,5 +278,8 @@ int main() {
     bad_checksum_gives_empty_list();
     truncated_entry_ends_the_walk();
     no_madt_gives_empty_list();
+    entries_keep_flags_and_uid();
+    duplicate_apic_ids_keep_the_first();
+    absent_apic_ids_are_skipped();
     return check::finish("test_acpi_madt");
 }

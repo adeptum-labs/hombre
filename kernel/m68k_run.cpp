@@ -71,6 +71,7 @@
 #include "clock.hpp"
 #include "code_region.hpp"
 #include "kheap.hpp"
+#include "panic.hpp"
 #include "rtc.hpp"
 #include "task_switch.hpp"
 #include "usb_keyboard.hpp"
@@ -2018,9 +2019,7 @@ void shell_loop(Console& c) {
     }
     if (c.index == 0) {
         c.shell.print_line(usb_keyboard_result().message);
-        for (;;) {
-            asm volatile("cli; hlt");
-        }
+        panic();
     }
     c.shell.close();
     c.open = false;

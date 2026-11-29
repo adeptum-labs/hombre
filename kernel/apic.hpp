@@ -56,11 +56,16 @@ inline void irq_restore(u64 flags) {
 // Remaps the legacy 8259 PICs to vectors 0x20..0x2F and masks every IRQ line.
 void pic_mask_all();
 
-// Detects and enables the local APIC (preferring x2APIC over xAPIC MMIO),
-// calibrates its timer against the TSC clock, and starts a 1000 Hz periodic
-// interrupt on vector 0x40. Leaves interrupts disabled; returns false when no
-// APIC is present or calibration fails.
-bool apic_init(MmioMapper& mmio);
+// Detects the machine's APIC mode (preferring x2APIC over xAPIC MMIO) and
+// calibrates the boot CPU's timer against the TSC clock: once, before any CPU
+// starts its own LAPIC. Returns false when no APIC is present or calibration
+// fails.
+bool apic_init_machine(MmioMapper& mmio);
+
+// Enables the calling CPU's LAPIC and starts its 1000 Hz periodic interrupt
+// on vector 0x40 with the machine's calibrated count. Leaves interrupts
+// disabled.
+bool apic_init_cpu();
 
 // True once the LAPIC periodic timer has been started.
 bool apic_active();

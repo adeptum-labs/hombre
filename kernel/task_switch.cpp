@@ -25,12 +25,11 @@
 
 #include "../common/serial.hpp"
 #include "page_alloc.hpp"
+#include "panic.hpp"
 
 extern "C" [[noreturn]] void task_entry_returned() {
     hombre::serial::write("task: entry returned\n");
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
+    hombre::panic();
 }
 
 asm(R"(

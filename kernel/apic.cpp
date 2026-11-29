@@ -82,9 +82,8 @@ constexpr u64 kCalibrationUs = 10000;
 constinit ApicMode mode = ApicMode::None;
 constinit volatile u32* mmio_base = nullptr;
 constinit bool timer_running = false;
-constinit u64 ticks = 0;
-constinit bool need_resched = false;
-volatile bool halted = false;
+// What the boot CPU's calibration found, for every CPU's timer.
+constinit u32 calibrated_initial_count = 0;
 
 void io_wait() {
     outb(0x80, 0);
@@ -161,12 +160,11 @@ void pic_mask_all() {
     io_wait();
 }
 
-bool apic_init(MmioMapper& mmio) {
+bool apic_init_machine(MmioMapper& mmio) {
     mode = ApicMode::None;
     mmio_base = nullptr;
     timer_running = false;
-    ticks = 0;
-    need_resched = false;
+    calibrated_initial_count = 0;
 
     u32 eax = 0;
     u32 ebx = 0;
@@ -214,15 +212,6 @@ bool apic_init(MmioMapper& mmio) {
         serial::write("apic: xapic\n");
     }
 
-    write_reg(kRegSvr, kSvrEnable | kApicSpuriousVector);
-    write_reg(kRegTpr, 0);
-    write_reg(kRegLvtLint0, read_reg(kRegLvtLint0) | kLvtMask);
-    write_reg(kRegLvtLint1, read_reg(kRegLvtLint1) | kLvtMask);
-    write_reg(kRegLvtError, read_reg(kRegLvtError) | kLvtMask);
-    write_reg(kRegEsr, 0);
-
-    this_cpu().apic_id = mode == ApicMode::X2Apic ? read_reg(kRegId) : (read_reg(kRegId) >> 24);
-
     // Measure the LAPIC counter decrease over a TSC-timed interval with the
     // timer masked in one-shot mode.
     write_reg(kRegTimerDivide, kTimerDivide16);
@@ -241,15 +230,32 @@ bool apic_init(MmioMapper& mmio) {
     }
 
     const u64 elapsed_ticks = 0xFFFFFFFFu - remaining;
-    const u32 initial_count = apic_timer_initial_count(elapsed_ticks, elapsed_us, kApicTimerHz);
-    if (initial_count == 0) {
+    calibrated_initial_count =
+        apic_timer_initial_count(elapsed_ticks, elapsed_us, kApicTimerHz);
+    if (calibrated_initial_count == 0) {
         serial::write("apic: timer calibration failed\n");
         return false;
     }
+    return true;
+}
+
+bool apic_init_cpu() {
+    if (mode == ApicMode::None || calibrated_initial_count == 0) {
+        return false;
+    }
+
+    write_reg(kRegSvr, kSvrEnable | kApicSpuriousVector);
+    write_reg(kRegTpr, 0);
+    write_reg(kRegLvtLint0, read_reg(kRegLvtLint0) | kLvtMask);
+    write_reg(kRegLvtLint1, read_reg(kRegLvtLint1) | kLvtMask);
+    write_reg(kRegLvtError, read_reg(kRegLvtError) | kLvtMask);
+    write_reg(kRegEsr, 0);
+
+    this_cpu().apic_id = mode == ApicMode::X2Apic ? read_reg(kRegId) : (read_reg(kRegId) >> 24);
 
     write_reg(kRegTimerDivide, kTimerDivide16);
     write_reg(kRegLvtTimer, kLvtTimerPeriodic | kApicTimerVector);
-    write_reg(kRegTimerInitial, initial_count);
+    write_reg(kRegTimerInitial, calibrated_initial_count);
     timer_running = true;
     serial::write("apic: timer 1000 Hz\n");
     return true;
@@ -260,25 +266,28 @@ bool apic_active() {
 }
 
 void apic_handle_timer_irq() {
-    ++ticks;
-    if ((ticks % kApicReschedTicks) == 0) {
-        need_resched = true;
+    PerCpu& cpu = this_cpu();
+    ++cpu.ticks;
+    if ((cpu.ticks % kApicReschedTicks) == 0) {
+        cpu.need_resched = true;
     }
     send_eoi();
 }
 
 u64 timer_ticks() {
-    asm volatile("" : : "m"(ticks));
-    return ticks;
+    PerCpu& cpu = this_cpu();
+    asm volatile("" : : "m"(cpu.ticks));
+    return cpu.ticks;
 }
 
 bool take_need_resched() {
-    if (!__atomic_load_n(&need_resched, __ATOMIC_RELAXED)) {
+    PerCpu& cpu = this_cpu();
+    if (!__atomic_load_n(&cpu.need_resched, __ATOMIC_RELAXED)) {
         return false;
     }
     const u64 flags = irq_save();
-    const bool pending = need_resched;
-    need_resched = false;
+    const bool pending = cpu.need_resched;
+    cpu.need_resched = false;
     irq_restore(flags);
     return pending;
 }
@@ -288,13 +297,14 @@ void idle_wait() {
         asm volatile("pause");
         return;
     }
-    halted = true;
+    PerCpu& cpu = this_cpu();
+    cpu.halted = true;
     asm volatile("sti; hlt" : : : "memory");
-    halted = false;
+    cpu.halted = false;
 }
 
 bool cpu_halted() {
-    return halted;
+    return this_cpu().halted;
 }
 
 }

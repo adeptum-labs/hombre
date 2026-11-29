@@ -36,6 +36,7 @@
 #include "acpi.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
+#include "panic.hpp"
 #include "percpu.hpp"
 #include "usb_keyboard.hpp"
 
@@ -246,9 +247,7 @@ void open_monitor() {
         u64 base;
     } const no_handlers{0, 0};
     asm volatile("lidt %0; int3" : : "m"(no_handlers));
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
+    panic();
 }
 
 void log_disk_request(const MonitorRequest& request) {
@@ -348,8 +347,9 @@ void fill_cpus(MonitorSnapshot& out) {
     out.cpus[count++] = MonitorCpu{boot_apic_id, true, cpu_meter.busy_permille()};
     const AcpiProcessorList& cpus = acpi_processors();
     for (u32 i = 0; i < cpus.count && count < MonitorSnapshot::kMaxCpus; ++i) {
-        if (cpus.apic_id[i] != boot_apic_id) {
-            out.cpus[count++] = MonitorCpu{cpus.apic_id[i], false, 0};
+        const u32 apic_id = cpus.processors[i].apic_id;
+        if (apic_id != boot_apic_id) {
+            out.cpus[count++] = MonitorCpu{apic_id, false, 0};
         }
     }
     out.cpu_count = count;

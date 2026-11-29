@@ -28,6 +28,7 @@
 #include "descriptors.hpp"
 #include "gdt.hpp"
 #include "monitor.hpp"
+#include "panic.hpp"
 #include "trap_frame.hpp"
 
 // Bit n is set when the CPU pushes an error code for vector n. It is a macro
@@ -236,9 +237,7 @@ void write_heading(u64 vector) {
     write_fields("r8", frame.r8, "r9", frame.r9, "r10", frame.r10, "r11", frame.r11);
     write_fields("r12", frame.r12, "r13", frame.r13, "r14", frame.r14, "r15", frame.r15);
     serial::write("halting\n");
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
+    panic();
 }
 
 }
@@ -259,11 +258,14 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
     ++breakpoint_count;
 }
 
-void idt_init_bsp() {
+void idt_build() {
     for (u32 vector = 0; vector < vector_count; ++vector) {
         idt[vector] = make_interrupt_gate(trap_stub_table[vector], kKernelCodeSelector,
                                           ist_for(vector));
     }
+}
+
+void idt_load() {
     const DescriptorTablePointer pointer{sizeof(idt) - 1, reinterpret_cast<u64>(&idt)};
     asm volatile("lidt %0" : : "m"(pointer) : "memory");
 }

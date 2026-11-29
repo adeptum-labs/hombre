@@ -35,6 +35,9 @@ struct PerCpu {
     PerCpu* self;
     u32 cpu_id;
     u32 apic_id;
+    u64 ticks;
+    bool need_resched;
+    bool halted;
 };
 
 // Points the calling CPU's GS base at cpu so this_cpu() finds it.
@@ -42,6 +45,9 @@ inline void percpu_init(PerCpu& cpu, u32 cpu_id) {
     cpu.self = &cpu;
     cpu.cpu_id = cpu_id;
     cpu.apic_id = 0;
+    cpu.ticks = 0;
+    cpu.need_resched = false;
+    cpu.halted = false;
     const u64 base = reinterpret_cast<u64>(&cpu);
     asm volatile("wrmsr"
                  :

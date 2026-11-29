@@ -25,6 +25,7 @@
 // has no exceptions, so every place the library would throw halts instead.
 
 #include "../common/serial.hpp"
+#include "panic.hpp"
 
 #include <bits/functexcept.h>
 
@@ -34,9 +35,7 @@ namespace {
     hombre::serial::write("kernel: ");
     hombre::serial::write(message);
     hombre::serial::write("\n");
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
+    hombre::panic();
 }
 
 }

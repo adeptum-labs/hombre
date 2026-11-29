@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/types.hpp"
+#include "descriptors.hpp"
 
 namespace hombre {
 
@@ -39,10 +40,37 @@ inline constexpr u8 kIstMachineCheck = 3;
 // it interrupts.
 inline constexpr u8 kIstTimer = 4;
 
-// Replaces the firmware's GDT with the kernel's own and loads the TSS.
+inline constexpr u64 kIstStackBytes = 32 * 1024;
+inline constexpr u32 kIstStackCount = 4;
+
+// The kernel's GDT: a null entry, the 64-bit code and data segments, and the
+// TSS descriptor.
+struct Gdt {
+    GdtEntry null_entry;
+    GdtEntry code;
+    GdtEntry data;
+    TssDescriptor tss;
+};
+
+static_assert(sizeof(Gdt) == 40);
+static_assert(__builtin_offsetof(Gdt, code) == kKernelCodeSelector);
+static_assert(__builtin_offsetof(Gdt, data) == kKernelDataSelector);
+static_assert(__builtin_offsetof(Gdt, tss) == kTssSelector);
+
+// One CPU's GDT, TSS and IST stacks; a PerCpu can hold or point to one.
+struct GdtCpu {
+    Gdt gdt;
+    Tss tss;
+    alignas(16) u8 ist_stacks[kIstStackCount][kIstStackBytes];
+};
+
+// Replaces the calling CPU's GDT with that in state and loads its TSS.
 // Segment registers are reloaded except FS and GS, so a GS base set before
-// the call survives. The GDT and TSS are shared and a second ltr faults on a
-// busy TSS: call once, on the boot CPU, with interrupts off.
+// the call survives. Call with interrupts off.
+void gdt_init_cpu(GdtCpu& state);
+
+// Replaces the firmware's GDT with the kernel's own and loads the TSS on the
+// boot CPU, whose GDT, TSS and IST stacks are static in gdt.cpp.
 void gdt_init_bsp();
 
 inline u16 read_cs() {

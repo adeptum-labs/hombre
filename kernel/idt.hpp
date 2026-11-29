@@ -27,11 +27,15 @@
 
 namespace hombre {
 
-// Loads the kernel's IDT on the calling CPU. Every vector reaches the trap
-// dispatcher: a breakpoint returns, anything else dumps the CPU state on
-// serial and halts. The kernel GDT and TSS must already be loaded, since the
-// gates use the kernel code selector and the IST stacks.
-void idt_init_bsp();
+// Builds the kernel's IDT. Every vector reaches the trap dispatcher: a
+// breakpoint returns, anything else dumps the CPU state on serial and halts.
+// Every CPU loads the same table.
+void idt_build();
+
+// Loads the kernel's IDT on the calling CPU. The kernel GDT and TSS must
+// already be loaded, since the gates use the kernel code selector and the IST
+// stacks.
+void idt_load();
 
 // True when the CPU's IDT register points at the kernel's table.
 bool idt_loaded();

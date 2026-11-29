@@ -35,6 +35,7 @@
 #include "mem_init.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
+#include "panic.hpp"
 #include "percpu.hpp"
 #include "splash.hpp"
 #include "task_switch.hpp"
@@ -50,12 +51,6 @@ PerCpu bsp_cpu;
 // Constant initialised, so they sit in .bss without a constructor run.
 constinit PhysAllocator phys_pages;
 constinit MmioMapper mmio;
-
-[[noreturn]] void halt() {
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
-}
 
 u64 usable_mib(const BootInfo& info) {
     u64 pages = 0;
@@ -114,7 +109,7 @@ void unmap_lower_half(u64 direct_map_base) {
 #else
 #error "HOMBRE_FAULT_TEST must be 1, 2, 3 or 4"
 #endif
-    halt();
+    panic();
 }
 #endif
 
@@ -138,10 +133,10 @@ void overflow_task(void*) {
     if (!guard_test_stacks.init_kernel(pages) ||
         !guard_test_stacks.create(1, &overflow_task, nullptr)) {
         serial::write("fault test: no task stack\n");
-        halt();
+        panic();
     }
     guard_test_stacks.switch_to(0, 1);
-    halt();
+    panic();
 }
 #endif
 
@@ -152,7 +147,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
     if (info == nullptr || info->magic != boot_info_magic ||
         info->version != boot_info_version) {
         serial::write("kernel: unexpected boot info\n");
-        halt();
+        panic();
     }
 
     if (info->fb.phys != 0) {
@@ -165,24 +160,25 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
     // The firmware's IDT gates use selectors outside the new GDT, so no
     // exception can be taken between loading the GDT and loading the IDT.
     gdt_init_bsp();
-    idt_init_bsp();
+    idt_build();
+    idt_load();
 
     if (read_cs() != kKernelCodeSelector || read_tr() != kTssSelector) {
         serial::write("gdt failed\n");
-        halt();
+        panic();
     }
     serial::write("gdt loaded\n");
 
     if (!idt_loaded()) {
         serial::write("idt failed\n");
-        halt();
+        panic();
     }
     serial::write("idt loaded\n");
 
     asm volatile("int3" : : : "memory");
     if (trap_breakpoint_count() != 1) {
         serial::write("breakpoint failed\n");
-        halt();
+        panic();
     }
     serial::write("breakpoint ok\n");
 
@@ -223,7 +219,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
         kheap_init(phys_pages, info->direct_map_base);
         if (!kernel_heap_works()) {
             serial::write("kernel heap failed\n");
-            halt();
+            panic();
         }
         serial::write("kernel heap ok\n");
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 4
@@ -232,12 +228,12 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
         splash_progress(1, kSplashKernelSteps);
         pic_mask_all();
         clock_init();
-        if (apic_init(mmio)) {
+        if (apic_init_machine(mmio) && apic_init_cpu()) {
             irq_enable();
             splash_progress(2, kSplashKernelSteps);
         }
         boot_disk_run(*info, phys_pages, mmio);
     }
     serial::write("halting\n");
-    halt();
+    panic();
 }
