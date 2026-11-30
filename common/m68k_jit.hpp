@@ -305,6 +305,12 @@ public:
     // Whether the processor runs translated code without the lock.
     bool in_translated_code(u32 core) const;
 
+    // The registers the processor works on while it runs translated code
+    // without the lock, as they are at the moment: for a look from outside,
+    // which may find them between two instructions or half written. False,
+    // and nothing in out, for a processor that is not in translated code.
+    bool chain_registers(u32 core, CpuState& out) const;
+
     // Called at the top of the run loop when run_depth_ == 1. With a
     // CoreHost that is once for each chain of blocks.
     void set_preempt_hook(PreemptHook fn, void* ctx) {

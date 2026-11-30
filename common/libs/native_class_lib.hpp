@@ -63,7 +63,8 @@ private:
     static constexpr u32 kVectors = kObtainEngine / 6;
 
     // Makes the class unless another task is making it: then waits for
-    // that, at most kMakeWaitUs. False when there is no class after.
+    // that, at most kMakeWaitUs and no longer than its own run lasts. False
+    // when there is no class after.
     bool ensure_class(m68k::Machine& m, u32 base);
 
     static constexpr u64 kMakeWaitUs = 5000000;

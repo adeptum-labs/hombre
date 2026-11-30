@@ -102,6 +102,9 @@ public:
 
     bool held_by(u32 core) const { return holder_of(load()) == core + 1; }
 
+    // True while any processor holds it.
+    bool held() const { return holder_of(load()) != kNone; }
+
     bool owned_by(u32 core) const { return owner_of(load()) == core + 1; }
 
     u32 owner() const {

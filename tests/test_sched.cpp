@@ -1101,10 +1101,38 @@ void random_schedules_keep_the_rules() {
     CHECK(held_after_removal > 100);
 }
 
+void each_cores_task_is_read_without_binding_it() {
+    Scheduler s;
+    s.init(0x1000);
+    const i32 a = s.add(0x2000, 0);
+    s.bind(2);
+    CHECK_EQ(s.current_of(2), -1);
+    const i32 b = s.add(0x3000, 0);
+    CHECK(s.switch_to(b));
+    s.unbind();
+    CHECK_EQ(s.current(), -1);
+    CHECK_EQ(s.current_of(0), 0);
+    CHECK_EQ(s.current_of(1), -1);
+    CHECK_EQ(s.current_of(2), b);
+    CHECK_EQ(s.current_of(Scheduler::kMaxCores), -1);
+    // What no core may take, and what the looking one may.
+    CHECK(!s.may_take_now(a));
+    s.bind(0);
+    CHECK(s.may_take_now(a));
+    CHECK(!s.may_take_now(b));
+    CHECK(!s.may_take_now(-1));
+    s.bind(1);
+    CHECK(!s.may_take_now(a));  // its creator's core has to run it first
+    s.bind(0);
+    s.suspend(a);
+    CHECK(!s.may_take_now(a));
+}
+
 }  // namespace
 
 int main() {
     boot_task_and_empty_ready();
+    each_cores_task_is_read_without_binding_it();
     ordering_by_priority_and_fifo();
     wait_and_wake_order();
     remove_ready_waiting_and_running();

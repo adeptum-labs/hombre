@@ -669,6 +669,20 @@ public:
     // meanwhile runs no further. False, and nothing done, with one processor.
     bool idle_unlocked();  // helper: scheduler internals
 
+    // Whether init was given several processors.
+    bool multiprocessor() const { return multi_; }  // helper: reads exec's state
+
+    // How often processors took the lock, and what those that found it taken
+    // waited. Each counter is read whole, but not all of them at one moment,
+    // so that an interrupt may ask without the lock.
+    struct LockStats {
+        u64 takes = 0;
+        u64 waits = 0;
+        u64 waited_us = 0;
+        u64 longest_us = 0;
+    };
+    LockStats lock_stats() const;  // helper: the monitor's figure
+
     // Whether another processor removed the running task and this is a call of
     // the task's own code, not of the scheduler's on its stack. It is then left
     // for good before the call writes anything, as its memory may be someone
@@ -684,7 +698,9 @@ public:
 
     // Yields from inside a native call when another task is Ready and
     // scheduling is permitted, returning true after switching back or false
-    // when no switch took place.
+    // when no switch took place. With several processors one that waits for
+    // the lock is let in first, whether a switch follows or not, as long as
+    // this one keeps none out.
     bool yield_in_native();  // helper: scheduler internals
 
     // Removes and reaps every non-detached task the boot task created, and
@@ -749,6 +765,17 @@ public:
     // has come meanwhile.
     void request_rescue(Rescue op, u32 slot, u32 task_addr);  // helper: scheduler internals
     void run_rescue();  // helper: scheduler internals
+
+    // Where an interrupt keeps its requests when it keeps more than the one
+    // request_rescue remembers: while none waits, run_rescue calls take, with
+    // the lock held, which hands the next on through request_rescue. Whoever
+    // queues one raises the translator's attention, so that run_rescue comes
+    // soon. Kept across init.
+    // helper: sets Hombre up
+    void set_rescue_source(void (*take)(void* ctx), void* ctx) {
+        rescue_source_ = take;
+        rescue_source_ctx_ = ctx;
+    }
 
     // Asked by an End of the boot task, a shell or the Workbench when it
     // runs no 68000 code: true when the task's owner takes it as a request
@@ -828,8 +855,15 @@ public:
     bool has_pending_timers() const;  // helper: reads exec's state
 
     // Blocks the current task in the scheduler for at least us microseconds
-    // (returns at once when us == 0 or no clock is wired).
+    // (returns at once when us == 0 or no clock is wired, or with an exit
+    // set).
     void sleep_us(u64 us);  // helper: scheduler internals
+
+    // One sleep_us of a loop in which a native waits for what another task
+    // does. An exit left from before, outside any run, does not cut it short
+    // and stays. False when the loop has to give up: the run has ended, the
+    // sleep set an exit, or there is no clock or no task to sleep.
+    bool sleep_turn(u64 us);  // helper: scheduler internals
 
     // Blocks the current task until one of the signals in mask is set or us
     // microseconds have passed, whichever comes first, as a Wait with a
@@ -1190,6 +1224,9 @@ private:
     bool& pending_switch() { return pending_switch_[this_core()]; }
     // Waits until the lock is this processor's.
     void lock_core();
+    // Drops the lock for a processor that waits for it and takes it back once
+    // one has had it. The caller's task stays this processor's.
+    void let_others_in();
     // Puts the processor's task away and drops the lock.
     void release_core();
     // Takes the lock and puts the processor's task in place again. False if it
@@ -1460,6 +1497,14 @@ private:
     bool multi_ = false;
     // Counts the kicks of each processor, which its halt looks at.
     u32 kicks_[Scheduler::kMaxCores]{};
+    // The processors that wait for the lock, and what the waits came to; only
+    // its holder adds to the figures.
+    u32 waiting_ = 0;
+    LockStats lock_stats_{};
+    void (*rescue_source_)(void* ctx) = nullptr;
+    void* rescue_source_ctx_ = nullptr;
+    // How long a processor that lets another in looks for it to take the lock.
+    static constexpr u32 kLetInTurns = 1000;
     // The processors that halt in idle_core and were not kicked since.
     u32 idle_cores_ = 0;
     bool softint_logged_ = false;

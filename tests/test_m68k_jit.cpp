@@ -2506,6 +2506,30 @@ void the_budget_and_faults_end_a_chain() {
     CHECK_EQ(task.cpu.fault_addr, 0x4001u);
 }
 
+// The registers of a processor in translated code can be looked at, and none
+// of one that is not.
+void a_chain_shows_its_registers() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(5);
+    task.cpu.a[7] = kStack;
+    task.cpu.d[2] = 0x12345678;
+    r.program(kCode, {0x7001});  // MOVEQ #1,D0
+    CpuState seen{};
+    bool shown = false;
+    bool other = true;
+    task.on_release = [&] {
+        shown = g_jit.chain_registers(5, seen);
+        other = g_jit.chain_registers(6, seen);
+    };
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK(shown);
+    CHECK(!other);
+    CHECK_EQ(seen.d[2], 0x12345678u);
+    CHECK(!g_jit.chain_registers(5, seen));
+    CHECK(!g_jit.chain_registers(Jit::kMaxCores, seen));
+}
+
 void events_reach_the_processor_they_are_for() {
     Rig r;
     SharedHost h(r.m);
@@ -3973,6 +3997,7 @@ int main() {
     only_an_outermost_run_lets_the_lock_go();
     the_budget_and_faults_end_a_chain();
     events_reach_the_processor_they_are_for();
+    a_chain_shows_its_registers();
     a_stop_asked_for_before_a_chain_lets_one_block_run();
     a_stop_or_a_removal_from_outside_ends_the_run();
     each_processor_serializes_once_for_new_code();

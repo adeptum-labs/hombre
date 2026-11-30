@@ -29,6 +29,7 @@
 
 #include "libs/dos.hpp"
 #include "libs/exec.hpp"
+#include "libs/native_class_lib.hpp"
 #include "check.hpp"
 #include "exec_rig.hpp"
 #include "ofs_writer.hpp"
@@ -3139,9 +3140,255 @@ void tasks_wake_each_other_across_processors() {
     CHECK(!logged_containing("every task waits"));
 }
 
+// A yield from C++ that works on holding the lock lets a processor that waits
+// for it have it, also with nothing to switch to, unless this one keeps the
+// others out. What waiting came to is counted.
+void a_yield_lets_a_waiting_processor_in() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    const Exec::LockStats before = g_exec.lock_stats();
+    CHECK_EQ(before.waits, 0u);
+    m.cores.run(1);  // it comes for the lock and waits
+    CHECK_EQ(m.cores.halts[1], 0u);
+
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(!g_exec.yield_in_native());
+    CHECK_EQ(m.cores.halts[1], 0u);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+
+    m.cores.now_us += 250;
+    CHECK(!g_exec.yield_in_native());
+    // It took the lock, found nothing to run and halted.
+    CHECK_EQ(m.cores.halts[1], 1u);
+    CHECK(m.cores.halted[1]);
+    CHECK(m.cores.lock.held_by(0));
+    CHECK_EQ(find_task(r), m.boot);
+    const Exec::LockStats after = g_exec.lock_stats();
+    CHECK_EQ(after.waits, 1u);
+    CHECK_EQ(after.waited_us, 250u);
+    CHECK_EQ(after.longest_us, 250u);
+    CHECK(after.takes >= before.takes + 2);
+
+    // With nobody waiting a yield keeps the lock.
+    CHECK(!g_exec.yield_in_native());
+    CHECK_EQ(g_exec.lock_stats().takes, after.takes);
+}
+
+// Requests an interrupt keeps are taken one at a time as run_rescue comes by.
+void queued_rescue_requests_are_all_carried_out() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body body = [&] { wait_signals(r, 0x10000); };
+    const u32 a = start_native(r, "a", body);
+    const u32 b = start_native(r, "b", body);
+    struct Queue {
+        std::vector<std::pair<i32, u32>> waiting;
+        static void take(void* ctx) {
+            Queue& q = *static_cast<Queue*>(ctx);
+            if (!q.waiting.empty()) {
+                const auto next = q.waiting.front();
+                q.waiting.erase(q.waiting.begin());
+                g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(next.first),
+                                      next.second);
+            }
+        }
+    } queue;
+    queue.waiting = {{slot_of(a), a}, {slot_of(b), b}};
+    g_exec.set_rescue_source(&Queue::take, &queue);
+    g_exec.run_rescue();
+    CHECK(slot(slot_of(a)).suspended);
+    CHECK(!slot(slot_of(b)).suspended);
+    g_exec.run_rescue();
+    CHECK(slot(slot_of(b)).suspended);
+    CHECK(queue.waiting.empty());
+    g_exec.set_rescue_source(nullptr, nullptr);
+}
+
+// --- waiting for another task's load --------------------------------------
+
+// A sleep with an exit set leaves the task as it was: it would not wait, and a
+// task left Waiting would be queued once more by its next sleep. A turn of a
+// wait outside any run sleeps all the same and leaves the exit where it was.
+void a_sleep_with_an_exit_set_changes_nothing() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.now_us = 1;  // 0 is no clock
+    r.cpu().exit = ExitReason::Break;
+    g_exec.sleep_us(1000);
+    CHECK_EQ(slot(0).state, TaskState::Running);
+    CHECK_EQ(r.get8(m.boot + TC_STATE), TS_RUN);
+    CHECK(!on_list(r, TaskWait, m.boot));
+    CHECK_EQ(r.cpu().exit, ExitReason::Break);
+
+    m.cores.before_halt = [&] {
+        m.cores.now_us += 2000;
+        m.cores.interrupted = true;
+    };
+    CHECK(g_exec.sleep_turn(1000));
+    CHECK_EQ(m.cores.halts[0], 1u);
+    CHECK_EQ(slot(0).state, TaskState::Running);
+    CHECK_EQ(r.cpu().exit, ExitReason::Break);
+}
+
+// What a task may open while another loads or makes it.
+enum class Opened { Library, Device, Class };
+
+// What comes to the task that waits for that: Ctrl+C or the monitor's End while
+// its 68000 code opens, Ctrl+C while C++ opens outside any run, or nothing but
+// an exit left from an earlier run.
+enum class Comes { Break, End, BreakOutsideCode, LeftoverExit };
+
+constexpr u32 kFinishLoad = 0x10000;
+
+struct SlowLoad {
+    NativeClassLibrary classes;
+    u32 loads = 0;  // how often one began
+};
+
+// The load goes on only when told to, as one that waits for a disk.
+void hold_load(void* ctx) {
+    ++static_cast<SlowLoad*>(ctx)->loads;
+    CHECK_EQ(g_exec.wait_for(kFinishLoad, ~u64(0)), kFinishLoad);
+}
+
+u32 make_slow_library(void* ctx) {
+    hold_load(ctx);
+    return g_exec.make_native_library("slow.library", kHombreLibVersion, nullptr, 0);
+}
+
+u32 make_slow_class(void* ctx, u32) {
+    hold_load(ctx);
+    return g_exec.raw_alloc(64, MEMF_PUBLIC | MEMF_CLEAR);
+}
+
+// Leaves slow.device in the list, with no file to unload.
+bool load_slow_device(void* ctx, const char*, u32&) {
+    static const NativeVector kOpen[] = {{[](void*, Machine&) {}, "Open"}};
+    hold_load(ctx);
+    CHECK(g_exec.make_native_device("slow.device", kHombreLibVersion, kOpen, 1, ctx) != 0);
+    return false;
+}
+
+// Opens the slow thing in the running task, by its 68000 code or from C++:
+// what it got, or 0.
+u32 open_slow(Rig& r, Opened what, bool by_code) {
+    const u32 name = r.str(kData + 0x600, what == Opened::Library  ? "slow.library"
+                                          : what == Opened::Device ? "slow.device"
+                                                                   : "slow.datatype");
+    if (what != Opened::Device) {
+        if (!by_code) {
+            return g_exec.open_library(r.read_str(name).c_str(), 0);
+        }
+        r.cpu().a[1] = name;
+        r.cpu().d[0] = 0;
+        return r.exec(exec_lvo::OpenLibrary) == ExitReason::Halt ? r.cpu().d[0] : 0;
+    }
+    const u32 io = kData + 0x700;
+    LibraryCall args;
+    args.a[0] = name;
+    args.a[1] = io;
+    if (!by_code) {
+        u32 d0 = 0;
+        (void)g_exec.call_library(g_exec.exec_base(), exec_lvo::OpenDevice, args, d0);
+    } else {
+        r.cpu().a[0] = name;
+        r.cpu().a[1] = io;
+        r.cpu().d[0] = 0;
+        r.cpu().d[1] = 0;
+        (void)r.exec(exec_lvo::OpenDevice);
+    }
+    return r.get32(io + io_Device);
+}
+
+// A task that waits for another's load gives up when its run ends, and goes on
+// waiting through an exit that is only left over. The loader, on a processor of
+// its own, needs the lock to finish, so a waiter must not hold it meanwhile.
+void a_wait_for_a_load_ends_with_the_waiters_run(Opened what, Comes comes) {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.now_us = 1;  // 0 is no clock
+    SlowLoad slow;
+    g_exec.set_segment_loader(what == Opened::Device ? SegmentLoader{load_slow_device, &slow}
+                                                     : SegmentLoader{});
+    if (what == Opened::Library) {
+        CHECK(g_exec.add_library_provider(LibraryProvider{"slow.library", kHombreLibVersion,
+                                                          make_slow_library, &slow}));
+    } else if (what == Opened::Class) {
+        CHECK(slow.classes.make(r.m, g_exec, "slow.datatype", "slow.datatype 1.0",
+                                make_slow_class, &slow) != 0);
+    }
+    const bool by_code = comes == Comes::Break || comes == Comes::End;
+    bool loaded = false;
+    Body loader_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        (void)open_slow(r, what, false);
+        loaded = true;
+    };
+    u32 got = 0;
+    bool gave_back = false;
+    Body waiter_body = [&] {
+        if (comes == Comes::LeftoverExit) {
+            r.cpu().exit = ExitReason::Break;
+        }
+        got = open_slow(r, what, by_code);
+        gave_back = true;
+    };
+    m.cores.input = true;
+    const u32 loader = start_native(r, "loader", loader_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // the loader waits on processor 0
+    CHECK(m.cores.halted[0]);
+    CHECK_EQ(slow.loads, 1u);
+    const u32 waiter = start_native(r, "waiter", waiter_body);
+    std::signal(SIGALRM, stuck);
+    alarm(20);
+    CHECK(g_exec.yield_in_native());  // it finds the load under way
+    CHECK(!gave_back);
+    if (comes == Comes::End) {
+        g_exec.request_rescue(Rescue::End, static_cast<u32>(slot_of(waiter)), waiter);
+        g_exec.run_rescue();
+    } else if (comes != Comes::LeftoverExit) {
+        g_exec.signal_task(waiter, SIGBREAKF_CTRL_C);
+    }
+    const auto finish_load = [&] {
+        g_exec.signal_task(loader, kFinishLoad);
+        CHECK(m.cores.go(0));
+        CHECK(loaded);
+    };
+    m.cores.now_us += 2000;
+    CHECK(g_exec.yield_in_native());
+    if (comes == Comes::LeftoverExit) {
+        CHECK(!gave_back);
+        finish_load();
+        m.cores.now_us += 2000;
+        CHECK(g_exec.yield_in_native());
+    }
+    CHECK(gave_back);
+    CHECK_EQ(got != 0, comes == Comes::LeftoverExit);
+    if (comes != Comes::LeftoverExit) {
+        CHECK(!loaded);
+        finish_load();
+    }
+    alarm(0);
+    CHECK_EQ(slow.loads, 1u);
+    CHECK(r.walk(r.base() + TaskWait).empty());
+    CHECK(m.cores.lock.held_by(t_core));
+    g_exec.set_segment_loader(SegmentLoader{});
+}
+
 }  // namespace
 
 int main() {
+    a_sleep_with_an_exit_set_changes_nothing();
+    for (const Opened what : {Opened::Library, Opened::Device, Opened::Class}) {
+        for (const Comes comes :
+             {Comes::Break, Comes::End, Comes::BreakOutsideCode, Comes::LeftoverExit}) {
+            a_wait_for_a_load_ends_with_the_waiters_run(what, comes);
+        }
+    }
+    a_yield_lets_a_waiting_processor_in();
+    queued_rescue_requests_are_all_carried_out();
     init_leaves_the_first_processor_the_lock();
     each_processor_keeps_its_tasks_state();
     forbid_and_disable_keep_the_other_processors_out();

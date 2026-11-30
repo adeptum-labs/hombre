@@ -277,6 +277,18 @@ public:
     // The looking core's task, -1 when it has none or no core looks.
     i32 current() const { return core_ < 0 ? -1 : cores_[core_].current; }
 
+    // The task of a core, looking or not, -1 for none. One aligned read, which
+    // an interrupt may make while the table changes under it.
+    i32 current_of(u32 core) const {
+        return core < kMaxCores ? __atomic_load_n(&cores_[core].current, __ATOMIC_RELAXED) : -1;
+    }
+
+    // Whether pick_next() would choose the task if no other came before it.
+    bool may_take_now(i32 id) const {
+        return core_ >= 0 && valid_id(id) &&
+               may_take(slots_[id], core_, top_priority_besides(core_));
+    }
+
     // True while a core runs the task or stands on its stack.
     bool in_use(i32 id) const {
         return valid_id(id) && (slots_[id].core >= 0 || slots_[id].stack_core >= 0);

@@ -27,9 +27,9 @@
 
 namespace hombre {
 
-// A queue between an interrupt and the code it interrupts, on one processor:
-// one side only pushes and the other only pops, so neither has to turn
-// interrupts off.
+// A queue between an interrupt and the code that takes from it, on its
+// processor or another: one side only pushes and the other only pops, one at a
+// time, so neither has to turn interrupts off.
 template <typename T, u32 N>
 class IrqRing {
 public:

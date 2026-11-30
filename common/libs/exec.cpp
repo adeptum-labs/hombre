@@ -2108,12 +2108,11 @@ struct ExecOps {
                     .text(" opened while it is being loaded").send();
                 return 0;
             }
+            // The loading task may be another processor's to run, which needs
+            // the lock for that: with several, this one blocks.
             while (slot.loading && e.slot_of(slot.loader) >= 0) {
-                if (!e.yield_in_native()) {
-                    if (e.now_us() == 0) {
-                        break;
-                    }
-                    e.sleep_us(kProviderWaitUs);
+                if ((e.multi_ || !e.yield_in_native()) && !e.sleep_turn(kProviderWaitUs)) {
+                    return 0;
                 }
             }
             if (slot.loading && e.slot_of(slot.loader) >= 0) {
@@ -2622,12 +2621,12 @@ struct ExecOps {
             const auto still = [&] {
                 return busy->loading && busy->task == loader && same_name_text(busy->leaf, leaf);
             };
+            // As in provide, several processors make this one block.
             while (still() && e.slot_of(loader) >= 0) {
-                if (!e.yield_in_native()) {
-                    if (e.now_us() == 0) {
-                        break;
-                    }
-                    e.sleep_us(kProviderWaitUs);
+                if ((e.multi_ || !e.yield_in_native()) && !e.sleep_turn(kProviderWaitUs)) {
+                    // Given up: with an exit set the open goes no further,
+                    // without one there is no device.
+                    return b.ok() && e.m_->cpu.exit == ExitReason::None;
                 }
             }
             if (still()) {
@@ -3739,6 +3738,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         kicks_[core] = 0;
     }
     idle_cores_ = 0;
+    waiting_ = 0;
+    lock_stats_ = LockStats{};
     forbid_scopes_ = 0;
     no_wait_ = 0;
     watched_.clear();
@@ -5418,6 +5419,11 @@ void Exec::sleep_us(u64 us) {
     if (abandon_if_removed(gone)) {
         return;
     }
+    // With an exit set nothing is waited for, and a task left Waiting here
+    // would be queued once more by its next sleep.
+    if (m_->cpu.exit != ExitReason::None) {
+        return;
+    }
     const u64 now = task_host_.now_us(task_host_.ctx);
     const u64 deadline = (~u64(0) - now < us) ? ~u64(0) : now + us;
     tasks_[cur].sleeping = true;
@@ -5565,6 +5571,31 @@ void Exec::sleep_us(u64 us) {
     }
 }
 
+bool Exec::sleep_turn(u64 us) {
+    if (m_ == nullptr || now_us() == 0 || sched_.current() < 0 || native::run_ended(*m_)) {
+        return false;
+    }
+    // Outside any run, an exit left for the caller to report stays, as in
+    // lock_semaphore. One the sleep itself sets ends the wait there too.
+    CpuState& cpu = m_->cpu;
+    const bool outside = m_->jit->run_depth() == 0;
+    const CpuState before = cpu;
+    if (outside) {
+        cpu.exit = ExitReason::None;
+    }
+    sleep_us(us);
+    if (cpu.exit != ExitReason::None) {
+        return false;
+    }
+    if (outside) {
+        cpu.exit = before.exit;
+        cpu.pc = before.pc;
+        cpu.trap_number = before.trap_number;
+        cpu.fault_addr = before.fault_addr;
+    }
+    return true;
+}
+
 u32 Exec::wait_for(u32 mask, u64 us) {
     if (m_ == nullptr || leave_if_removed()) {
         return 0;
@@ -5680,6 +5711,10 @@ void Exec::request_rescue(Rescue op, u32 slot, u32 task_addr) {
 
 void Exec::run_rescue() {
     const SchedBusy busy(*this);
+    if (rescue_source_ != nullptr && m_ != nullptr &&
+        __atomic_load_n(&rescue_, __ATOMIC_ACQUIRE) == 0) {
+        rescue_source_(rescue_source_ctx_);
+    }
     if (__atomic_load_n(&rescue_, __ATOMIC_ACQUIRE) == 0 || m_ == nullptr) {
         return;
     }
@@ -7223,11 +7258,50 @@ bool Exec::idle_unlocked() {
     return true;
 }
 
+// Adds to a counter that only the lock's holder writes and others read.
+static void count_up(u64& counter, u64 by) {
+    __atomic_store_n(&counter, counter + by, __ATOMIC_RELAXED);
+}
+
 void Exec::lock_core() {
     const u32 core = this_core();
-    while (!task_host_.lock->try_lock(core)) {
+    if (!task_host_.lock->try_lock(core)) {
+        const u64 from = now_us();
+        __atomic_add_fetch(&waiting_, 1, __ATOMIC_RELAXED);
+        while (!task_host_.lock->try_lock(core)) {
+            task_host_.relax(task_host_.ctx);
+        }
+        __atomic_sub_fetch(&waiting_, 1, __ATOMIC_RELAXED);
+        const u64 waited = now_us() - from;
+        count_up(lock_stats_.waits, 1);
+        count_up(lock_stats_.waited_us, waited);
+        if (waited > lock_stats_.longest_us) {
+            __atomic_store_n(&lock_stats_.longest_us, waited, __ATOMIC_RELAXED);
+        }
+    }
+    count_up(lock_stats_.takes, 1);
+}
+
+Exec::LockStats Exec::lock_stats() const {
+    return {__atomic_load_n(&lock_stats_.takes, __ATOMIC_RELAXED),
+            __atomic_load_n(&lock_stats_.waits, __ATOMIC_RELAXED),
+            __atomic_load_n(&lock_stats_.waited_us, __ATOMIC_RELAXED),
+            __atomic_load_n(&lock_stats_.longest_us, __ATOMIC_RELAXED)};
+}
+
+void Exec::let_others_in() {
+    if (!multi_ || __atomic_load_n(&waiting_, __ATOMIC_RELAXED) == 0) {
+        return;
+    }
+    release_core();
+    // The lock has no queue: taken back at once, it would be gone again before
+    // a waiting processor saw it free.
+    for (u32 turn = 0; turn < kLetInTurns && !task_host_.lock->held() &&
+                       __atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0;
+         ++turn) {
         task_host_.relax(task_host_.ctx);
     }
+    (void)acquire_core();
 }
 
 void Exec::release_core() {
@@ -7512,6 +7586,14 @@ bool Exec::yield_in_native() {
     Bus gone(*m_);
     if (abandon_if_removed(gone)) {
         return false;
+    }
+    // Code that cannot be switched away from here keeps the lock: a poll, or
+    // a patch run from outside any 68000 run.
+    if (switch_hold_ == 0 && !poll_nest_.active) {
+        let_others_in();
+        if (abandon_if_removed(gone)) {
+            return false;
+        }
     }
     expire_timers();
     if (task_host_.switch_to == nullptr) {

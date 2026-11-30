@@ -1869,6 +1869,14 @@ bool Jit::in_translated_code(u32 core) const {
     return core < kMaxCores && __atomic_load_n(&cores_[core].in_code, __ATOMIC_ACQUIRE) != 0;
 }
 
+bool Jit::chain_registers(u32 core, CpuState& out) const {
+    if (!in_translated_code(core)) {
+        return false;
+    }
+    out = cores_[core].chain.cpu;
+    return true;
+}
+
 // A processor goes into translated code without the lock only while it still
 // holds it, so with the caller holding it those that are out stay out.
 void Jit::pause_world() {

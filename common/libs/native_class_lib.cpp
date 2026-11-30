@@ -79,15 +79,13 @@ bool NativeClassLibrary::ensure_class(Machine& m, u32 base) {
         return false;
     }
     // Making the class may open other libraries and let other tasks run;
-    // one that opens the library then waits for the class.
+    // one that opens the library then waits for the class. With several
+    // processors it blocks, as the maker may be another's to run.
     const u64 start = exec_->now_us();
     while (making_ && class_ == 0) {
-        if (!exec_->yield_in_native()) {
-            const u64 now = exec_->now_us();
-            if (now == 0 || now - start > kMakeWaitUs) {
-                return false;
-            }
-            exec_->sleep_us(kMakePollUs);
+        if ((exec_->multiprocessor() || !exec_->yield_in_native()) &&
+            (exec_->now_us() - start > kMakeWaitUs || !exec_->sleep_turn(kMakePollUs))) {
+            return false;
         }
     }
     if (class_ != 0) {

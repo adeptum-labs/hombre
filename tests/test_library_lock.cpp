@@ -50,9 +50,17 @@ using Lock = LibraryLock<CountingPause>;
 void one_processor_holds_it_at_a_time() {
     Lock lock;
     CHECK(!lock.held_by(0));
+    CHECK(!lock.held());
     CHECK(lock.try_lock(3));
+    CHECK(lock.held());
     CHECK(lock.held_by(3));
     CHECK(!lock.held_by(2));
+    // An owner that does not hold it leaves it not held.
+    CHECK(lock.claim(3));
+    lock.unlock();
+    CHECK(!lock.held());
+    CHECK(lock.try_lock(3));
+    CHECK(lock.disclaim(3));
     CHECK(!lock.try_lock(2));
     CHECK(!lock.try_lock(3));  // it is not recursive
     CHECK(!lock.try_lock_past_owner(2));
