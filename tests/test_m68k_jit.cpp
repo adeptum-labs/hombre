@@ -22,12 +22,16 @@
  */
 
 #include "check.hpp"
+#include "library_lock.hpp"
 #include "log.hpp"
 #include "m68k_jit.hpp"
 #include "test_guest.hpp"
 
 #include <atomic>
+#include <barrier>
+#include <chrono>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -96,6 +100,204 @@ private:
     const u8* rx_ = nullptr;
 };
 
+// One turn of a wait between host threads.
+struct YieldPause {
+    static void wait() { std::this_thread::yield(); }
+};
+
+// The window of an ExecBase the tests make up: 20 bytes from ThisTask on, of
+// which every processor has ThisTask and the two nest counts of its own.
+constexpr u32 kExecBase = 0x3000;
+constexpr u32 kThisTask = 276;
+constexpr u32 kIdNest = 294;
+constexpr u32 kTdNest = 295;
+constexpr u32 kWindow = kExecBase + kThisTask;
+// The offsets in the window of the bytes a processor has of its own.
+constexpr u32 kOwnBytes[] = {0, 1, 2, 3, 18, 19};
+
+// Whether the byte at the offset from ExecBase is one of them.
+bool own_offset(u32 offset) {
+    return (offset >= kThisTask && offset < kThisTask + 4) || offset == kIdNest ||
+           offset == kTdNest;
+}
+
+// A task of a translator several processors use: the processor it is on, and
+// what its host keeps of it while it does not hold the lock.
+struct SharedTask {
+    explicit SharedTask(u32 on) : core(on) {}
+
+    u32 core;
+    CpuState cpu{};
+    Jit::RunState run{};
+    // Its own bytes of the window, each at its offset in the window.
+    u8 window[20]{};
+    bool releasable = true;
+    // Set under the lock: acquire answers that the task is gone.
+    bool removed = false;
+    u32 releases = 0;
+    u32 acquires = 0;
+    u32 deepest_release = 0;
+    // How often the host was told of a store to the window.
+    u32 reports = 0;
+    // Runs in release, after the task is put away and before the lock goes.
+    std::function<void()> on_release;
+    // Runs in serialize.
+    std::function<void()> on_serialize;
+    // Runs when the host is told of a store to the window.
+    std::function<void()> on_report;
+};
+
+// The host of g_jit for processors that are host threads. Threads cannot use
+// CHECK, so what the host finds wrong is counted. A window is the guest
+// address of the bytes each task has its own of.
+class SharedHost {
+public:
+    explicit SharedHost(Machine& m, u32 window = 0) : m_(m), window_(window) {
+        CHECK(g_jit.set_core_host(host()));
+    }
+
+    Jit::CoreHost host() {
+        Jit::CoreHost h{core_of, may_release, release, acquire, serialize, relax, this};
+        h.window = window_;
+        h.window_written = window_written;
+        return h;
+    }
+
+    // The byte of guest memory at the offset in the window.
+    u8& shared(u32 at) { return m_.mem.base[(window_ & g_jit.address_mask()) + at]; }
+
+    LibraryLock<YieldPause> lock;
+    std::atomic<u32> serialized[Jit::kMaxCores]{};
+    std::atomic<u32> wrong{0};
+    // Runs in relax.
+    std::function<void()> on_relax;
+
+    // The task the calling thread runs.
+    static inline thread_local SharedTask* running = nullptr;
+
+    // Takes the lock for the task and puts its state in place.
+    void enter(SharedTask& task) {
+        running = &task;
+        lock.lock(task.core);
+        load(task);
+    }
+
+    // Puts the task's state away and drops the lock.
+    void leave(SharedTask& task) {
+        store(task);
+        lock.unlock();
+    }
+
+    ExitReason run(SharedTask& task, u32 pc, u64 max_blocks = 1ull << 40) {
+        enter(task);
+        m_.cpu.pc = pc;
+        const ExitReason why = g_jit.run(max_blocks);
+        leave(task);
+        return why;
+    }
+
+    // Moves the running task, which holds the lock, to another processor.
+    void move(u32 core) {
+        lock.unlock();
+        running->core = core;
+        lock.lock(core);
+    }
+
+private:
+    void store(SharedTask& task) {
+        task.cpu = m_.cpu;
+        task.run = g_jit.save_run_state();
+        if (window_ != 0) {
+            for (u32 at : kOwnBytes) {
+                task.window[at] = shared(at);
+            }
+        }
+    }
+
+    void load(const SharedTask& task) {
+        m_.cpu = task.cpu;
+        g_jit.restore_run_state(task.run);
+        if (window_ != 0) {
+            for (u32 at : kOwnBytes) {
+                shared(at) = task.window[at];
+            }
+        }
+    }
+
+    static void window_written(void* ctx) {
+        SharedHost& h = of(ctx);
+        SharedTask& task = *running;
+        h.wrong += !h.lock.held_by(task.core);
+        ++task.reports;
+        if (task.on_report) {
+            task.on_report();
+        }
+    }
+
+    static SharedHost& of(void* ctx) { return *static_cast<SharedHost*>(ctx); }
+
+    static u32 core_of(void*) { return running->core; }
+
+    static bool may_release(void* ctx) {
+        of(ctx).wrong += !of(ctx).lock.held_by(running->core);
+        return running->releasable;
+    }
+
+    static void release(void* ctx) {
+        SharedHost& h = of(ctx);
+        SharedTask& task = *running;
+        h.wrong += !h.lock.held_by(task.core);
+        h.store(task);
+        if (task.run.run_depth > task.deepest_release) {
+            task.deepest_release = task.run.run_depth;
+        }
+        ++task.releases;
+        // What other processors may leave in the shared objects meanwhile.
+        std::memset(static_cast<void*>(&h.m_.cpu), 0x5A, sizeof h.m_.cpu);
+        g_jit.restore_run_state(Jit::RunState{0x5A5A, 0x5A, "another", true, {}, true});
+        if (h.window_ != 0) {
+            for (u32 at : kOwnBytes) {
+                h.shared(at) = static_cast<u8>(0xE0 + at);
+            }
+        }
+        if (task.on_release) {
+            task.on_release();
+        }
+        h.lock.unlock();
+    }
+
+    static bool acquire(void* ctx) {
+        SharedHost& h = of(ctx);
+        SharedTask& task = *running;
+        h.lock.lock(task.core);
+        ++task.acquires;
+        h.load(task);
+        return !task.removed;
+    }
+
+    static void serialize(void* ctx) {
+        ++of(ctx).serialized[running->core];
+        if (running->on_serialize) {
+            running->on_serialize();
+        }
+    }
+
+    static void relax(void* ctx) {
+        if (of(ctx).on_relax) {
+            of(ctx).on_relax();
+        }
+        std::this_thread::yield();
+    }
+
+    Machine& m_;
+    u32 window_;
+};
+
+// Whether every Rig shares its translator, as for several processors, with
+// the one task that uses it, and the window it then has.
+bool g_rigs_are_shared = false;
+u32 g_rig_window = 0;
+
 // Code pages and 16 MiB of guest memory, with the JIT initialised over both.
 class Rig {
 public:
@@ -105,6 +307,10 @@ public:
         m.jit = nullptr;
         CHECK(g_jit.init(code_.region(), m));
         CHECK(m.jit == &g_jit);
+        if (g_rigs_are_shared) {
+            shared_ = std::make_unique<SharedHost>(m, g_rig_window);
+            shared_->enter(task_);
+        }
         m.cpu.a[7] = kStack;
     }
 
@@ -166,6 +372,8 @@ private:
     CodePages code_;
     std::vector<u8> memory_;
     u32 next_ = 0x20000;
+    std::unique_ptr<SharedHost> shared_;
+    SharedTask task_{0};
 };
 
 // A processor of its own, with its registers, translator and code, over guest
@@ -2134,9 +2342,1561 @@ void run_state_save_and_restore() {
     CHECK_EQ(g_jit.save_run_state().run_depth, saved.run_depth);
 }
 
+// --- one translator, several processors ---------------------------------
+
+// ADDQ.L #1,D0 ; BRA.S back: one block that never ends by itself.
+constexpr u16 kCountForEver[] = {0x5280, 0x60FC};
+// ADDQ.L #1,(A0) ; BRA.S back.
+constexpr u16 kCountInMemoryForEver[] = {0x5290, 0x60FC};
+
+struct HookCalls {
+    std::atomic<u32> of_core[Jit::kMaxCores]{};
+};
+
+void count_hook(void* ctx) {
+    ++static_cast<HookCalls*>(ctx)->of_core[SharedHost::running->core];
 }
 
-int main() {
+// Waits until the condition holds, and fails the test if it never does. Any
+// thread may call it, so it counts no check.
+template <typename Condition>
+void wait_until(Condition holds) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!holds()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            check::fail(__FILE__, __LINE__, "waited too long");
+        }
+        std::this_thread::yield();
+    }
+}
+
+void a_host_lacking_a_function_is_refused() {
+    Rig r;
+    SharedHost h(r.m);
+    for (int missing = 0; missing < 6; ++missing) {
+        Rig fresh;
+        Jit::CoreHost host = h.host();
+        switch (missing) {
+        case 0: host.core = nullptr; break;
+        case 1: host.may_release = nullptr; break;
+        case 2: host.release = nullptr; break;
+        case 3: host.acquire = nullptr; break;
+        case 4: host.serialize = nullptr; break;
+        default: host.relax = nullptr; break;
+        }
+        CHECK(!g_jit.set_core_host(host));
+        // Still the translator of one processor: no host is asked anything.
+        fresh.program(kCode, {0x7001});
+        CHECK_EQ(fresh.go(), ExitReason::Halt);
+        g_jit.pause_world();
+        CHECK(!g_jit.in_translated_code(0));
+    }
+}
+
+void init_gives_the_translator_back_to_one_processor() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(0);
+    r.program(kCode, {0x7001});
+    task.cpu.a[7] = kStack;
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK(task.releases > 0);
+    const u32 releases = task.releases;
+    Rig fresh;
+    fresh.program(kCode, {0x7001});
+    CHECK_EQ(fresh.go(), ExitReason::Halt);
+    CHECK_EQ(task.releases, releases);
+}
+
+void cached_blocks_take_no_lock() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(0);
+    task.cpu.a[7] = kStack;
+    // MOVE.W #999,D0 ; MOVEQ #0,D1 ; loop: BSR.S sub ; DBF D0,loop ;
+    // JMP halt ; sub: ADDQ.L #1,D1 ; RTS
+    r.code(kCode, {0x303C, 999, 0x7200, 0x6108, 0x51C8, 0xFFFC, kJmpHalt[0], kJmpHalt[1], 0x5281,
+                   0x4E75});
+    HookCalls preempted;
+    g_jit.set_preempt_hook(count_hook, &preempted);
+
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK_EQ(task.cpu.d[1], 1000u);
+    // The first block is translated before the lock is first let go. Each of
+    // the five others costs one hold, and so does the halting A-line.
+    CHECK_EQ(task.acquires, 6u);
+    CHECK_EQ(task.releases, 6u);
+    CHECK_EQ(preempted.of_core[0].load(), 6u);
+
+    // Now all of it is cached: some three thousand blocks, one hold given up
+    // and one taken, for the halting A-line.
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK_EQ(task.cpu.d[1], 1000u);
+    CHECK_EQ(task.cpu.a[7], kStack);
+    CHECK_EQ(task.cpu.pc, kHaltStub);
+    CHECK_EQ(task.acquires, 7u);
+    CHECK_EQ(task.releases, 7u);
+    CHECK_EQ(preempted.of_core[0].load(), 7u);
+    CHECK_EQ(h.wrong.load(), 0u);
+    CHECK(!h.lock.held_by(0));
+    CHECK(!g_jit.in_translated_code(0));
+}
+
+void a_task_that_may_not_release_keeps_the_lock() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(2);
+    task.releasable = false;
+    task.cpu.a[7] = kStack;
+    // MOVE.W #999,D0 ; loop: ADDQ.L #1,D1 ; DBF D0,loop
+    r.program(kCode, {0x303C, 999, 0x5281, 0x51C8, 0xFFFC});
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK_EQ(task.cpu.d[1], 1000u);
+    CHECK_EQ(task.releases, 0u);
+    CHECK_EQ(task.acquires, 0u);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+void native_call_inwards(void* ctx, Machine& m) {
+    SharedTask& task = *SharedHost::running;
+    const u32 releases = task.releases;
+    CHECK_EQ(m.jit->call_guest(*static_cast<u32*>(ctx), 10000), ExitReason::Returned);
+    // The nested run translated and ran its blocks in the caller's hold.
+    CHECK_EQ(task.releases, releases);
+    m.cpu.d[3] += 1;
+}
+
+void only_an_outermost_run_lets_the_lock_go() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(1);
+    task.cpu.a[7] = kStack;
+    static u32 entry = 0x2000;
+    const u16 id = g_jit.add_native(native_call_inwards, &entry, "inwards");
+    // MOVE.W #99,D0 ; loop: ADDQ.L #1,D1 ; DBF D0,loop ; RTS
+    r.code(0x2000, {0x303C, 99, 0x5281, 0x51C8, 0xFFFC, 0x4E75});
+    r.program(kCode, {static_cast<u16>(0xA000 | id), 0x2801});  // MOVE.L D1,D4
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK_EQ(task.cpu.d[3], 1u);
+    CHECK_EQ(task.cpu.d[4], 100u);
+    CHECK(task.releases > 0);
+    CHECK_EQ(task.deepest_release, 1u);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+void the_budget_and_faults_end_a_chain() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(0);
+    task.cpu.a[7] = kStack;
+    r.code(kCode, {kCountForEver[0], kCountForEver[1]});
+    CHECK_EQ(h.run(task, kCode, 100), ExitReason::Budget);
+    CHECK_EQ(task.cpu.d[0], 100u);
+    CHECK_EQ(task.cpu.pc, kCode);
+    CHECK_EQ(task.run.budget_left, 0u);
+    CHECK_EQ(task.releases, 1u);
+    CHECK_EQ(h.run(task, kCode, 0), ExitReason::Budget);
+    CHECK_EQ(task.releases, 1u);
+
+    // BRA.S +0 ; MOVE.L (A0),D0
+    r.program(0x1100, {0x6000, 0x0002, 0x2010});
+    task.cpu.a[0] = 0x4001;
+    CHECK_EQ(h.run(task, 0x1100), ExitReason::AddressError);
+    CHECK_EQ(task.cpu.pc, 0x1104u);
+    CHECK_EQ(task.cpu.fault_addr, 0x4001u);
+}
+
+void events_reach_the_processor_they_are_for() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(3);
+    task.cpu.a[7] = kStack;
+    r.code(kCode, {kCountForEver[0], kCountForEver[1]});
+    HookCalls preempted;
+    HookCalls attended;
+    g_jit.set_preempt_hook(count_hook, &preempted);
+    g_jit.set_attention_hook(count_hook, &attended);
+
+    // A resched for this processor, posted while it is away, ends each chain
+    // after a block.
+    task.on_release = [] { g_jit.request_resched(3); };
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(task.releases, 10u);
+    CHECK_EQ(preempted.of_core[3].load(), 10u);
+    CHECK_EQ(attended.of_core[3].load(), 0u);
+
+    // One for another processor leaves the chain alone.
+    task.on_release = [] { g_jit.request_resched(4); };
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(task.releases, 11u);
+    CHECK_EQ(preempted.of_core[3].load(), 11u);
+
+    task.on_release = [] { g_jit.raise_attention(3); };
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(task.releases, 21u);
+    CHECK_EQ(attended.of_core[3].load(), 10u);
+
+    task.on_release = [] { g_jit.raise_attention(4); };
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(task.releases, 22u);
+    CHECK_EQ(attended.of_core[3].load(), 10u);
+
+    // Attention for all of them.
+    task.on_release = [] { g_jit.raise_attention(); };
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(task.releases, 32u);
+    CHECK_EQ(attended.of_core[3].load(), 20u);
+
+    // What was raised for a processor waits for it, and is taken once.
+    task.on_release = nullptr;
+    task.core = 4;
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(attended.of_core[4].load(), 1u);
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(attended.of_core[4].load(), 1u);
+    task.core = 31;
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(attended.of_core[31].load(), 1u);
+    // A processor there cannot be is ignored.
+    g_jit.request_resched(Jit::kMaxCores);
+    g_jit.raise_attention(Jit::kMaxCores);
+    CHECK(!g_jit.in_translated_code(Jit::kMaxCores));
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+void request_stop_hook(void*) {
+    g_jit.request_stop();
+}
+
+void a_stop_asked_for_before_a_chain_lets_one_block_run() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(0);
+    task.cpu.a[7] = kStack;
+    g_jit.set_preempt_hook(request_stop_hook, nullptr);
+    r.code(kCode, {kCountForEver[0], kCountForEver[1]});
+    CHECK_EQ(h.run(task, kCode, 1000), ExitReason::Stopped);
+    CHECK_EQ(task.cpu.d[0], 1u);
+    CHECK(!task.run.stop);
+
+    // The block's native runs, as on one processor.
+    g_native_calls = 0;
+    const u16 id = g_jit.add_native(native_seven, &g_native_calls, "seven");
+    r.program(0x1100, {static_cast<u16>(0xA000 | id)});
+    CHECK_EQ(h.run(task, 0x1100, 1000), ExitReason::Stopped);
+    CHECK_EQ(g_native_calls, 1);
+}
+
+// A task another processor stops or removes while it runs without the lock:
+// the native its chain ended at is not called.
+void a_stop_or_a_removal_from_outside_ends_the_run() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(0);
+    task.cpu.a[7] = kStack;
+    g_native_calls = 0;
+    const u16 id = g_jit.add_native(native_seven, &g_native_calls, "seven");
+    // MOVEQ #1,D1 ; the native ; MOVEQ #2,D2
+    r.program(kCode, {0x7201, static_cast<u16>(0xA000 | id), 0x7402});
+
+    task.on_release = [&task] { task.run.stop = true; };
+    CHECK_EQ(h.run(task, kCode), ExitReason::Stopped);
+    CHECK_EQ(g_native_calls, 0);
+    CHECK_EQ(task.cpu.d[1], 1u);
+    CHECK_EQ(task.cpu.exit, ExitReason::Stopped);
+    CHECK(!task.run.stop);
+
+    task.on_release = nullptr;
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK_EQ(g_native_calls, 1);
+
+    task.on_release = [&task] { task.removed = true; };
+    CHECK_EQ(h.run(task, kCode), ExitReason::Stopped);
+    CHECK_EQ(g_native_calls, 1);
+    task.removed = false;
+
+    // Without an A-line: the resched that goes with it ends the chain.
+    r.code(0x1100, {kCountForEver[0], kCountForEver[1]});
+    task.cpu.d[0] = 0;
+    task.on_release = [&task] {
+        task.run.stop = true;
+        g_jit.request_resched(0);
+    };
+    CHECK_EQ(h.run(task, 0x1100, 1000), ExitReason::Stopped);
+    CHECK_EQ(task.cpu.d[0], 1u);
+
+    // A fault ends the run before a stop does, but not before a removal.
+    r.program(0x1200, {0x2010});  // MOVE.L (A0),D0
+    task.cpu.a[0] = 0x4001;
+    task.on_release = [&task] { task.run.stop = true; };
+    CHECK_EQ(h.run(task, 0x1200), ExitReason::AddressError);
+    task.on_release = [&task] { task.removed = true; };
+    CHECK_EQ(h.run(task, 0x1200), ExitReason::Stopped);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+void each_processor_serializes_once_for_new_code() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask first(0);
+    SharedTask second(1);
+    first.cpu.a[7] = kStack;
+    second.cpu.a[7] = kStack;
+    r.program(kCode, {0x7001});
+    r.program(0x1100, {0x7002});
+    // The block and the halt stub, each translated before a chain of its own.
+    CHECK_EQ(h.run(first, kCode), ExitReason::Halt);
+    CHECK_EQ(h.serialized[0].load(), 2u);
+    CHECK_EQ(h.serialized[1].load(), 0u);
+    CHECK_EQ(h.run(first, kCode), ExitReason::Halt);  // all cached
+    CHECK_EQ(h.serialized[0].load(), 2u);
+    CHECK_EQ(h.run(first, 0x1100), ExitReason::Halt);
+    CHECK_EQ(h.serialized[0].load(), 3u);
+    CHECK_EQ(h.run(second, kCode), ExitReason::Halt);
+    CHECK_EQ(h.serialized[1].load(), 1u);
+
+    h.enter(first);
+    g_jit.flush();
+    h.leave(first);
+    CHECK_EQ(h.serialized[0].load(), 3u);
+    CHECK_EQ(h.run(first, kCode), ExitReason::Halt);
+    CHECK_EQ(h.run(first, kCode), ExitReason::Halt);
+    CHECK_EQ(h.serialized[0].load(), 5u);
+    CHECK_EQ(h.serialized[1].load(), 1u);
+    // Also before code run under the lock.
+    second.releasable = false;
+    CHECK_EQ(h.run(second, kCode), ExitReason::Halt);
+    CHECK_EQ(h.serialized[1].load(), 2u);
+}
+
+// A block another processor translates while a chain runs, found in the cache
+// by that chain: the processor serializes before it enters the block.
+void a_chain_serializes_before_it_enters_newer_code() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask first(0);
+    SharedTask second(1);
+    first.cpu.a[7] = kStack;
+    second.cpu.a[7] = kStack + 0x100;
+    first.cpu.a[1] = 0x4100;
+    second.cpu.a[1] = 0x4000;
+    r.code(kCode, {0x4EF8, 0x1100});  // JMP $1100.w
+    r.program(0x1100, {0x7005, 0x2280});  // MOVEQ #5,D0 ; MOVE.L D0,(A1)
+    u32 calls = 0;
+    u32 stored = 0xFFFFFFFF;
+    first.on_serialize = [&] {
+        if (++calls == 1) {
+            std::thread other([&] { h.wrong += h.run(second, 0x1100) != ExitReason::Halt; });
+            other.join();
+        } else if (calls == 2) {
+            stored = r.get32(0x4100);
+        }
+    };
+    CHECK_EQ(h.run(first, kCode), ExitReason::Halt);
+    CHECK_EQ(calls, 2u);
+    CHECK_EQ(stored, 0u);
+    CHECK_EQ(r.get32(0x4100), 5u);
+    // The one chain ran all of it.
+    CHECK_EQ(first.releases, 1u);
+    // Nothing new since: none for what is cached.
+    CHECK_EQ(h.run(first, kCode), ExitReason::Halt);
+    CHECK_EQ(calls, 2u);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+// Attention raised while there is one processor, and not yet taken, is every
+// processor's once they share the translator.
+void attention_raised_before_the_host_reaches_the_processors() {
+    for (const bool for_one : {false, true}) {
+        Rig r;
+        HookCalls attended;
+        g_jit.set_attention_hook(count_hook, &attended);
+        if (for_one) {
+            g_jit.raise_attention(0u);
+        } else {
+            g_jit.raise_attention();
+        }
+        SharedHost h(r.m);
+        SharedTask task(0);
+        task.cpu.a[7] = kStack;
+        r.program(kCode, {0x7001});
+        for (const u32 core : {0u, 3u, Jit::kMaxCores - 1}) {
+            task.core = core;
+            CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+            CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+            CHECK_EQ(attended.of_core[core].load(), 1u);
+        }
+    }
+}
+
+void a_task_in_a_chain_is_in_translated_code_until_it_leaves() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(5);
+    task.cpu.a[7] = kStack;
+    r.program(kCode, {0x7001});
+    bool inside = false;
+    task.on_release = [&inside] { inside = g_jit.in_translated_code(5); };
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK(inside);
+    CHECK(!g_jit.in_translated_code(5));
+    CHECK(!g_jit.in_translated_code(0));
+}
+
+// A processor held in translated code, before its first block, until the
+// flush that waits for it has had to wait: the flush returns only after the
+// processor is out.
+void a_flush_waits_for_a_processor_in_translated_code() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask main_task(0);
+    SharedTask away(1);
+    away.cpu.a[7] = kStack;
+    r.program(kCode, {0x7001});  // MOVEQ #1,D0
+    std::atomic<bool> stalled{false};
+    std::atomic<bool> waited{false};
+    away.on_serialize = [&] {
+        stalled = true;
+        wait_until([&] { return waited.load(); });
+    };
+    ExitReason why = ExitReason::None;
+    std::thread thread([&] { why = h.run(away, kCode); });
+    wait_until([&] { return stalled.load(); });
+    h.on_relax = [&] { waited = true; };
+    h.enter(main_task);
+    CHECK(g_jit.in_translated_code(1));
+    g_jit.flush();
+    CHECK(waited);
+    CHECK(!g_jit.in_translated_code(1));
+    h.leave(main_task);
+    thread.join();
+    CHECK_EQ(why, ExitReason::Halt);
+    CHECK_EQ(away.cpu.d[0], 1u);
+    CHECK_EQ(h.serialized[1].load(), 2u);
+}
+
+struct Migration {
+    SharedHost* host;
+    u32 target;
+    u32 moves = 0;
+};
+
+// Takes the task to the next processor, as a switch of tasks can.
+void migrate_hook(void* ctx) {
+    Migration& m = *static_cast<Migration*>(ctx);
+    ++m.moves;
+    m.host->move((SharedHost::running->core + 1) % 4);
+}
+
+void native_moving_jumper(void* ctx, Machine& m) {
+    Migration& migration = *static_cast<Migration*>(ctx);
+    migration.host->move(7);
+    CHECK(m.jit->continue_at(migration.target));
+}
+
+void a_task_goes_on_whichever_processor_it_is_moved_to() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(0);
+    task.cpu.a[7] = kStack;
+    Migration migration{&h, 0x2100};
+    const u16 jumper = g_jit.add_native(native_moving_jumper, &migration, "jumper");
+    r.code(0x3000, {static_cast<u16>(0xA000 | jumper), 0x4E75});
+    r.code(0x2100, {0x7405, 0x4E75});  // MOVEQ #5,D2 ; RTS
+    // JSR $3000.w ; MOVE.L D2,D5
+    r.program(kCode, {0x4EB8, 0x3000, 0x2A02});
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK_EQ(task.cpu.d[5], 5u);
+    CHECK_EQ(task.cpu.a[7], kStack);
+    CHECK_EQ(task.core, 7u);
+
+    // MOVE.W #999,D0 ; MOVEQ #0,D1 ; loop: ADDQ.L #1,D1 ; DBF D0,loop
+    r.program(0x1100, {0x303C, 999, 0x7200, 0x5281, 0x51C8, 0xFFFC});
+    task.core = 0;
+    CHECK_EQ(h.run(task, 0x1100), ExitReason::Halt);  // translates it all
+    const u32 translating = h.serialized[0];
+    g_jit.set_preempt_hook(migrate_hook, &migration);
+    task.on_release = [] { g_jit.request_resched(SharedHost::running->core); };
+    CHECK_EQ(h.run(task, 0x1100), ExitReason::Halt);
+    CHECK_EQ(task.cpu.d[1], 1000u);
+    CHECK(migration.moves > 900);
+    // Once for each processor new to the code, however many chains it runs.
+    CHECK_EQ(h.serialized[0].load(), translating);
+    for (u32 core = 0; core < 4; ++core) {
+        CHECK(core == 0 || h.serialized[core] == 1u);
+        CHECK(!g_jit.in_translated_code(core));
+    }
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+// A task on a thread of its own that runs from pc until it is ended.
+struct Runner {
+    Runner(SharedHost& host, u32 core, u32 pc, u32 counter) : task(core) {
+        task.cpu.a[0] = counter;
+        task.cpu.a[7] = kStack + 0x100 * core;
+        thread = std::thread([this, &host, pc] {
+            why = host.run(task, pc);
+            done = true;
+        });
+    }
+
+    SharedTask task;
+    std::atomic<bool> done{false};
+    ExitReason why = ExitReason::None;
+    std::thread thread;
+};
+
+u32 counter_at(const Rig& r, u32 at) {
+    u32 v = 0;
+    CHECK(r.m.mem.read32(at, v));
+    return v;
+}
+
+void wait_for_progress(const Rig& r, u32 at) {
+    const u32 seen = counter_at(r, at);
+    wait_until([&] { return counter_at(r, at) != seen; });
+}
+
+// Ends the runner's code as another processor does: under the lock it marks
+// the task that is away, and makes its processor leave its blocks.
+void stop_runner(SharedHost& h, SharedTask& by, Runner& runner) {
+    h.enter(by);
+    runner.task.run.stop = true;
+    g_jit.request_resched(runner.task.core);
+    h.leave(by);
+    runner.thread.join();
+    CHECK_EQ(runner.why, ExitReason::Stopped);
+}
+
+void events_cross_to_processors_in_translated_code() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask main_task(0);
+    r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
+    HookCalls preempted;
+    HookCalls attended;
+    g_jit.set_preempt_hook(count_hook, &preempted);
+    g_jit.set_attention_hook(count_hook, &attended);
+    Runner one(h, 1, kCode, 0x4000);
+    Runner two(h, 2, kCode, 0x4100);
+    wait_for_progress(r, 0x4000);
+    wait_for_progress(r, 0x4100);
+    wait_until([] { return g_jit.in_translated_code(1) && g_jit.in_translated_code(2); });
+    const u32 first_one = preempted.of_core[1];
+    const u32 first_two = preempted.of_core[2];
+
+    g_jit.request_resched(1);
+    wait_until([&] { return preempted.of_core[1] > first_one; });
+    CHECK_EQ(preempted.of_core[1].load(), first_one + 1);
+    CHECK_EQ(preempted.of_core[2].load(), first_two);
+
+    g_jit.raise_attention(2);
+    wait_until([&] { return attended.of_core[2] > 0; });
+    CHECK_EQ(attended.of_core[2].load(), 1u);
+    CHECK_EQ(attended.of_core[1].load(), 0u);
+
+    g_jit.raise_attention();
+    wait_until([&] { return attended.of_core[1] > 0 && attended.of_core[2] > 1; });
+    CHECK_EQ(attended.of_core[1].load(), 1u);
+    CHECK_EQ(attended.of_core[2].load(), 2u);
+
+    stop_runner(h, main_task, two);
+    wait_for_progress(r, 0x4000);
+    CHECK(!one.done);
+    h.enter(main_task);
+    one.task.removed = true;
+    g_jit.request_resched(1);
+    h.leave(main_task);
+    one.thread.join();
+    CHECK_EQ(one.why, ExitReason::Stopped);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+void a_pause_holds_every_processor_out_of_translated_code() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask main_task(0);
+    r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
+    Runner one(h, 1, kCode, 0x4000);
+    Runner two(h, 2, kCode, 0x4100);
+    for (int round = 0; round < 50; ++round) {
+        wait_for_progress(r, 0x4000);
+        wait_for_progress(r, 0x4100);
+        h.enter(main_task);
+        g_jit.pause_world();
+        CHECK(!g_jit.in_translated_code(1));
+        CHECK(!g_jit.in_translated_code(2));
+        const u32 first = counter_at(r, 0x4000);
+        const u32 second = counter_at(r, 0x4100);
+        for (int turn = 0; turn < 20; ++turn) {
+            std::this_thread::yield();
+        }
+        CHECK_EQ(counter_at(r, 0x4000), first);
+        CHECK_EQ(counter_at(r, 0x4100), second);
+        h.leave(main_task);
+    }
+    stop_runner(h, main_task, one);
+    stop_runner(h, main_task, two);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+// The owner of the lock runs its own code, letting the lock go again and
+// again, while the processors it paused stay where they are.
+void an_owner_runs_alone_between_its_holds() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask main_task(0);
+    main_task.cpu.a[7] = kStack;
+    r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
+    // MOVE.W #1999,D0 ; loop: ADDQ.L #1,D1 ; DBF D0,loop
+    r.program(0x1100, {0x303C, 1999, 0x5281, 0x51C8, 0xFFFC});
+    Runner one(h, 1, kCode, 0x4000);
+    Runner two(h, 2, kCode, 0x4100);
+    for (int round = 0; round < 5; ++round) {
+        wait_for_progress(r, 0x4000);
+        wait_for_progress(r, 0x4100);
+        h.enter(main_task);
+        CHECK(h.lock.claim(0));
+        g_jit.pause_world();
+        const u32 first = counter_at(r, 0x4000);
+        const u32 second = counter_at(r, 0x4100);
+        const u32 releases = main_task.releases;
+        main_task.on_release = [] { g_jit.request_resched(0); };
+        g_jit.set_preempt_hook([](void*) { std::this_thread::yield(); }, nullptr);
+        r.m.cpu.d[1] = 0;
+        r.m.cpu.pc = 0x1100;
+        CHECK_EQ(g_jit.run(1u << 20), ExitReason::Halt);
+        CHECK_EQ(r.m.cpu.d[1], 2000u);
+        CHECK(main_task.releases > releases + 2000);
+        CHECK_EQ(counter_at(r, 0x4000), first);
+        CHECK_EQ(counter_at(r, 0x4100), second);
+        g_jit.set_preempt_hook(nullptr, nullptr);
+        main_task.on_release = nullptr;
+        CHECK(h.lock.disclaim(0));
+        h.leave(main_task);
+    }
+    stop_runner(h, main_task, one);
+    stop_runner(h, main_task, two);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+constexpr u32 kWorkers = 4;
+constexpr u32 kPasses = 1000;
+
+// A program of its own for each worker: D1 counts the passes in steps of
+// the worker's own, D2 adds them up, and both are stored at (A0).
+u32 worker_code(u32 worker) {
+    return 0x2000 + 0x400 * worker;
+}
+
+void place_worker(Rig& r, u32 worker, u16 native) {
+    const u16 step = static_cast<u16>(worker + 1);
+    // MOVEQ #0,D1 ; MOVEQ #0,D2 ; MOVE.W #n,D0 ; loop: ADDQ.L #step,D1 ;
+    // BSR.S sub ; MOVE.L D2,(A0) ; DBF D0,loop ; the native ; JMP halt ;
+    // sub: ADD.L D1,D2 ; MOVE.L D2,4(A0) ; RTS
+    r.code(worker_code(worker),
+           {0x7200, 0x7400, 0x303C, static_cast<u16>(kPasses - 1),
+            static_cast<u16>(0x5081 | (step << 9)), 0x610C, 0x2082, 0x51C8, 0xFFF8,
+            static_cast<u16>(0xA000 | native), kJmpHalt[0], kJmpHalt[1], 0xD481, 0x2142, 0x0004,
+            0x4E75});
+}
+
+struct NativeCount {
+    SharedHost* host;
+    // Written under the lock only.
+    u32 calls = 0;
+};
+
+void native_counting(void* ctx, Machine&) {
+    NativeCount& count = *static_cast<NativeCount*>(ctx);
+    count.host->wrong += !count.host->lock.held_by(SharedHost::running->core);
+    ++count.calls;
+}
+
+// Four processors run loops of their own while a fifth translates other code
+// and flushes, again and again. With a small region the translations of the
+// workers flush it as well. However the host schedules them, each worker runs
+// a round before the first flush and a whole one after the last.
+void processors_run_while_the_code_is_flushed(usize region_bytes, u32 block_limit, u32 flushes) {
+    Rig r(region_bytes);
+    g_jit.set_block_limit(block_limit);
+    SharedHost h(r.m);
+    NativeCount counted{&h};
+    const u16 native = g_jit.add_native(native_counting, &counted, "counting");
+    for (u32 i = 0; i < kWorkers; ++i) {
+        place_worker(r, i, native);
+    }
+    // Other code, which comes to lie where the workers' blocks were.
+    constexpr u32 kOthers = 8;
+    for (u32 j = 0; j < kOthers; ++j) {
+        // MOVEQ #j,D1 ; ADDQ.L #7,D2 ; BRA.S +0 ; EOR.L D1,D2 ; SWAP D1 ;
+        // BRA.S +0 ; SUBQ.L #3,D1
+        r.program(0x6000 + 0x100 * j, {static_cast<u16>(0x7200 | j), 0x5E82, 0x6000, 0x0002,
+                                       0xB382, 0x4841, 0x6000, 0x0002, 0x5781});
+    }
+
+    std::atomic<bool> flushed{false};
+    std::atomic<u32> bad{0};
+    std::atomic<u32> rounds{0};
+    std::atomic<u32> started{0};  // workers that have run a round
+    std::vector<std::unique_ptr<SharedTask>> tasks;
+    std::vector<std::thread> threads;
+    for (u32 i = 0; i < kWorkers; ++i) {
+        tasks.push_back(std::make_unique<SharedTask>(i));
+        SharedTask& task = *tasks.back();
+        task.cpu.a[0] = 0x4000 + 0x100 * i;
+        task.cpu.a[7] = 0x9000 + 0x100 * i;
+        threads.emplace_back([&, i] {
+            bool last = false;
+            for (u32 round = 0; round < 20 || !last; ++round) {
+                last = flushed;  // read first: the round then follows the flushes
+                r.m.mem.write32(0x4000 + 0x100 * i, 0);
+                r.m.mem.write32(0x4004 + 0x100 * i, 0);
+                const ExitReason why = h.run(task, worker_code(i));
+                const u32 step = i + 1;
+                const u32 sum = step * (kPasses * (kPasses + 1) / 2);
+                u32 stored = 0;
+                u32 inner = 0;
+                r.m.mem.read32(0x4000 + 0x100 * i, stored);
+                r.m.mem.read32(0x4004 + 0x100 * i, inner);
+                bad += why != ExitReason::Halt || task.cpu.d[1] != step * kPasses ||
+                       task.cpu.d[2] != sum || stored != sum || inner != sum ||
+                       task.cpu.a[7] != 0x9000 + 0x100 * i;
+                ++rounds;
+                started += round == 0;
+            }
+        });
+    }
+    wait_until([&] { return started == kWorkers; });
+    SharedTask flusher(kWorkers);
+    flusher.cpu.a[7] = 0x9800;
+    u32 flusher_bad = 0;
+    for (u32 n = 0; n < flushes; ++n) {
+        // By turns in one hold and letting the lock go around its blocks.
+        flusher.releasable = (n & 1) != 0;
+        h.enter(flusher);
+        g_jit.flush();
+        for (u32 j = 0; j < 4; ++j) {
+            const u32 which = (n + j) % kOthers;
+            r.m.cpu.pc = 0x6000 + 0x100 * which;
+            r.m.cpu.d[2] = 0;
+            flusher_bad += g_jit.run(1000) != ExitReason::Halt;
+            // D2 = 7 ^ which, D1 = which swapped, less 3.
+            flusher_bad += r.m.cpu.d[2] != (7u ^ which) || r.m.cpu.d[1] != (which << 16) - 3;
+        }
+        h.leave(flusher);
+        if (n % 8 == 0) {
+            const u32 seen = rounds;
+            wait_until([&] { return rounds != seen; });
+        }
+        std::this_thread::yield();
+    }
+    flushed = true;
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    CHECK_EQ(bad.load(), 0u);
+    CHECK_EQ(flusher_bad, 0u);
+    CHECK_EQ(h.wrong.load(), 0u);
+    CHECK_EQ(counted.calls, rounds.load());
+    for (u32 i = 0; i < kWorkers; ++i) {
+        CHECK(tasks[i]->releases > 0);
+        CHECK_EQ(tasks[i]->deepest_release, 1u);
+        CHECK(h.serialized[i] > 1);
+        CHECK(!g_jit.in_translated_code(i));
+    }
+}
+
+// Processors that miss the same blocks at once translate each only once.
+void a_block_is_translated_once_for_all_processors() {
+    Rig r;
+    SharedHost h(r.m);
+    // MOVEQ #0,D1 ; MOVE.W #9,D0 ; loop: BSR.S one ; BSR.S two ;
+    // DBF D0,loop ; JMP halt ; one: ADDQ.L #1,D1 ; RTS ; two: ADDQ.L #2,D1 ;
+    // RTS
+    r.code(kCode, {0x7200, 0x303C, 9, 0x610C, 0x610E, 0x51C8, 0xFFFA, kJmpHalt[0], kJmpHalt[1],
+                   0x4E71, 0x5281, 0x4E75, 0x5481, 0x4E75});
+    SharedTask alone(0);
+    alone.cpu.a[7] = kStack;
+    CHECK_EQ(h.run(alone, kCode), ExitReason::Halt);
+    CHECK_EQ(alone.cpu.d[1], 30u);
+    const usize once = g_jit.code_used();
+
+    constexpr u32 kRounds = 200;
+    SharedTask flusher(kWorkers);
+    std::atomic<u32> bad{0};
+    u32 grown = 0;
+    auto between = [&]() noexcept {
+        grown += g_jit.code_used() > once;
+        h.enter(flusher);
+        g_jit.flush();
+        h.leave(flusher);
+    };
+    h.enter(flusher);
+    g_jit.flush();
+    h.leave(flusher);
+    std::barrier gate(kWorkers, between);
+    std::vector<std::thread> threads;
+    for (u32 i = 0; i < kWorkers; ++i) {
+        threads.emplace_back([&, i] {
+            SharedTask task(i);
+            task.cpu.a[7] = 0x9000 + 0x100 * i;
+            for (u32 n = 0; n < kRounds; ++n) {
+                bad += h.run(task, kCode) != ExitReason::Halt || task.cpu.d[1] != 30;
+                gate.arrive_and_wait();
+            }
+        });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    CHECK_EQ(bad.load(), 0u);
+    CHECK_EQ(grown, 0u);
+}
+
+// --- the window -------------------------------------------------------
+
+constexpr u32 kAddressMasks[] = {0xFFFFFFFF, 0x00FFFFFF};
+
+// An address register that reaches guest memory at the address under the
+// mask, with bits the mask drops where it drops any.
+u32 reaching(u32 mask, u32 at) {
+    return (0xAB000000 & ~mask) | at;
+}
+
+// What the window tests put at each offset from ExecBase: one pattern in
+// guest memory and another in the task's own bytes.
+u8 guest_pattern(u32 offset) {
+    return static_cast<u8>(offset * 7 + 3);
+}
+
+u8 task_pattern(u32 offset) {
+    return static_cast<u8>(offset * 11 + 0x61);
+}
+
+// One task on a translator with a window, around an ExecBase at kExecBase
+// that A6 holds.
+struct WindowRig {
+    WindowRig(u32 address_mask, bool releasable) : mask(address_mask) {
+        g_jit.set_address_mask(mask);
+        h = std::make_unique<SharedHost>(r.m, reaching(mask, kWindow));
+        task.releasable = releasable;
+        task.cpu.a[6] = reaching(mask, kExecBase);
+        task.cpu.a[7] = kStack;
+        task.cpu.sr = 0x2700;
+        fill();
+    }
+
+    void fill() {
+        for (u32 offset = 260; offset < 320; ++offset) {
+            r.put8(kExecBase + offset, guest_pattern(offset));
+            if (own_offset(offset)) {
+                task.window[offset - kThisTask] = task_pattern(offset);
+            }
+        }
+    }
+
+    // The byte at the offset from ExecBase as the task last saw it, once it
+    // is away.
+    u32 view(u32 offset) const {
+        return own_offset(offset) ? task.window[offset - kThisTask] : r.get8(kExecBase + offset);
+    }
+
+    ExitReason run(u32 pc, u64 max_blocks = 1ull << 40) { return h->run(task, pc, max_blocks); }
+
+    Rig r;
+    std::unique_ptr<SharedHost> h;
+    SharedTask task{0};
+    u32 mask;
+};
+
+// MOVE of each size to D0 and from D1, through (d16,A6) and through (A0).
+struct MoveForm {
+    u32 size;
+    u16 load_displaced;
+    u16 load_indirect;
+    u16 store_displaced;
+    u16 store_indirect;
+};
+
+constexpr MoveForm kMoves[] = {{1, 0x102E, 0x1010, 0x1D41, 0x1081},
+                               {2, 0x302E, 0x3010, 0x3D41, 0x3081},
+                               {4, 0x202E, 0x2010, 0x2D41, 0x2081}};
+
+void the_window_is_read_at_every_offset_and_size() {
+    for (const u32 mask : kAddressMasks) {
+        for (const bool releasable : {false, true}) {
+            WindowRig w(mask, releasable);
+            // What guest memory holds at the offset. A chain without the lock
+            // finds what others stored between the task's own bytes after it
+            // let the lock go.
+            u8 changed = 0;
+            bool change = false;
+            auto in_memory = [&changed](u32 offset) {
+                const bool between = offset >= kThisTask + 4 && offset < kIdNest;
+                return static_cast<u8>(guest_pattern(offset) ^ (between ? changed : 0));
+            };
+            w.task.on_release = [&] {
+                if (!change) {
+                    return;
+                }
+                change = false;
+                ++changed;
+                for (u32 offset = kThisTask + 4; offset < kIdNest; ++offset) {
+                    w.r.put8(kExecBase + offset, in_memory(offset));
+                }
+            };
+            for (u32 offset = 272; offset <= 296; ++offset) {
+                for (const MoveForm& move : kMoves) {
+                    for (const bool displaced : {true, false}) {
+                        const u32 at =
+                            displaced
+                                ? w.r.place({move.load_displaced, static_cast<u16>(offset)})
+                                : w.r.place({move.load_indirect});
+                        w.task.cpu.a[0] = w.task.cpu.a[6] + offset;
+                        w.task.cpu.d[0] = 0xDEADBEEF;
+                        change = true;
+                        const ExitReason why = w.run(at);
+                        if (move.size > 1 && (offset & 1) != 0) {
+                            CHECK_EQ(why, ExitReason::AddressError);
+                            CHECK_EQ(w.task.cpu.fault_addr, w.task.cpu.a[0]);
+                            CHECK_EQ(w.task.cpu.d[0], 0xDEADBEEFu);
+                            continue;
+                        }
+                        CHECK_EQ(why, ExitReason::Halt);
+                        u32 value = 0;
+                        for (u32 i = 0; i < move.size; ++i) {
+                            const u32 byte = offset + i;
+                            value = (value << 8) |
+                                    (own_offset(byte) ? task_pattern(byte) : in_memory(byte));
+                        }
+                        CHECK_EQ(w.task.cpu.d[0],
+                                 merge(0xDEADBEEF, value, static_cast<int>(8 * move.size)));
+                    }
+                }
+            }
+            for (u32 offset = 260; offset < 320; ++offset) {
+                CHECK_EQ(w.view(offset), static_cast<u32>(own_offset(offset)
+                                                              ? task_pattern(offset)
+                                                              : in_memory(offset)));
+            }
+            // A read is not reported.
+            CHECK_EQ(w.task.reports, 0u);
+            CHECK_EQ(w.h->wrong.load(), 0u);
+        }
+    }
+}
+
+// What the host finds when it is told of a store.
+struct Report {
+    u32 pc;
+    u32 d2;
+    u32 d3;
+};
+
+void the_window_is_written_at_every_offset_and_size() {
+    constexpr u32 kValue = 0x1A2B3C4D;
+    for (const u32 mask : kAddressMasks) {
+        for (const bool releasable : {false, true}) {
+            WindowRig w(mask, releasable);
+            for (u32 offset = 272; offset <= 296; ++offset) {
+                for (const MoveForm& move : kMoves) {
+                    for (const bool displaced : {true, false}) {
+                        // The store ; MOVEQ #1,D2 ; BRA.W on ; MOVEQ #2,D3
+                        const u16 d16 = static_cast<u16>(offset);
+                        const u32 at =
+                            displaced ? w.r.place({move.store_displaced, d16, 0x7401, 0x6000,
+                                                   0x0002, 0x7602})
+                                      : w.r.place({move.store_indirect, 0x7401, 0x6000, 0x0002,
+                                                   0x7602});
+                        const u32 after = at + (displaced ? 4 : 2);
+                        const bool faults = move.size > 1 && (offset & 1) != 0;
+                        bool own = false;
+                        for (u32 i = 0; i < move.size; ++i) {
+                            own = own || own_offset(offset + i);
+                        }
+                        // The inline macros' form ends its block.
+                        const bool cut = displaced && offset >= 291 && offset <= 295;
+                        // The first time translates the blocks, the second
+                        // finds them.
+                        for (int time = 0; time < 2; ++time) {
+                            w.fill();
+                            w.task.cpu.a[0] = w.task.cpu.a[6] + offset;
+                            w.task.cpu.d[1] = kValue;
+                            w.task.cpu.d[2] = 0;
+                            w.task.cpu.d[3] = 0;
+                            std::vector<Report> seen;
+                            w.task.on_report = [&] {
+                                seen.push_back({w.r.cpu().pc, w.r.cpu().d[2], w.r.cpu().d[3]});
+                                // What is stored is where C++ reads it.
+                                for (u32 i = 0; i < move.size; ++i) {
+                                    CHECK_EQ(w.r.get8(kExecBase + offset + i),
+                                             (kValue >> (8 * (move.size - 1 - i))) & 0xFF);
+                                }
+                            };
+                            const u32 acquires = w.task.acquires;
+                            const ExitReason why = w.run(at);
+                            CHECK_EQ(why, faults ? ExitReason::AddressError : ExitReason::Halt);
+                            CHECK_EQ(w.task.cpu.d[1], kValue);
+                            CHECK_EQ(w.task.cpu.a[0], w.task.cpu.a[6] + offset);
+                            CHECK_EQ(w.task.cpu.d[2], faults ? 0u : 1u);
+                            CHECK_EQ(w.task.cpu.d[3], faults ? 0u : 2u);
+                            for (u32 o = 260; o < 320; ++o) {
+                                u32 want = own_offset(o) ? task_pattern(o) : guest_pattern(o);
+                                if (!faults && o >= offset && o < offset + move.size) {
+                                    want = (kValue >> (8 * (offset + move.size - 1 - o))) & 0xFF;
+                                }
+                                CHECK_EQ(w.view(o), want);
+                            }
+                            CHECK_EQ(seen.size(), usize{!faults && own ? 1u : 0u});
+                            if (!seen.empty()) {
+                                // Told before the next block, which is the next
+                                // instruction after the macros' form.
+                                CHECK_EQ(seen[0].d2, cut ? 0u : 1u);
+                                CHECK_EQ(seen[0].d3, 0u);
+                                CHECK_EQ(seen[0].pc, cut ? after : after + 6);
+                            }
+                            // A store to the window ends the chain; one to
+                            // the bytes between does not.
+                            if (time == 1 && releasable) {
+                                CHECK_EQ(w.task.acquires - acquires, !faults && own ? 2u : 1u);
+                            }
+                        }
+                        w.task.on_report = nullptr;
+                    }
+                }
+            }
+            CHECK_EQ(w.h->wrong.load(), 0u);
+        }
+    }
+}
+
+// Every way translated code reaches memory, with A0, A1 and A7 in or around
+// the window.
+const std::vector<std::vector<u16>> kAccessForms = {
+    {0x1010}, {0x3010}, {0x2010},                  // MOVE (A0),D0
+    {0x1081}, {0x3081}, {0x2081},                  // MOVE D1,(A0)
+    {0x12D8}, {0x32D8}, {0x22D8},                  // MOVE (A0)+,(A1)+
+    {0x2320}, {0x3290},                            // MOVE.L -(A0),-(A1) ; MOVE.W (A0),(A1)
+    {0x2428, 0x0004},                              // MOVE.L 4(A0),D2
+    {0x3630, 0x7002},                              // MOVE.W 2(A0,D7.W),D3
+    {0x3450}, {0x2650},                            // MOVEA (A0),An
+    {0x4C90, 0x000F}, {0x4CD8, 0x000F},            // MOVEM to D0-D3
+    {0x4890, 0x003F}, {0x48E0, 0xF820},            // MOVEM from D0-D5 ; D0-D4/A2
+    {0x0388, 0x0000}, {0x03C8, 0x0001},            // MOVEP D1,d(A0)
+    {0x0508, 0x0000}, {0x0548, 0x0001},            // MOVEP d(A0),D2
+    {0xD310}, {0xD350}, {0xD390},                  // ADD D1,(A0)
+    {0x9390}, {0xC350}, {0x8390}, {0xB310},        // SUB, AND, OR, EOR to (A0)
+    {0xD450},                                      // ADD.W (A0),D2
+    {0x0690, 0x0102, 0x0304}, {0x0410, 0x0003},    // ADDI, SUBI
+    {0x0050, 0x8001}, {0x0290, 0xF0F0, 0xF0F0},    // ORI, ANDI
+    {0x0A10, 0x00FF}, {0x0C50, 0x0001},            // EORI, CMPI
+    {0x5610}, {0x5390},                            // ADDQ, SUBQ
+    {0xD308}, {0xD388}, {0x9348},                  // ADDX, SUBX -(A0),-(A1)
+    {0xC308}, {0x8308}, {0x4810},                  // ABCD, SBCD, NBCD
+    {0x4450}, {0x4090}, {0x4610}, {0x4290},        // NEG, NEGX, NOT, CLR
+    {0x4A90},                                      // TST.L
+    {0xE1D0}, {0xE2D0}, {0xE5D0}, {0xE6D0},        // ASL, LSR, ROXL, ROR (A0)
+    {0x0810, 0x0002}, {0x0850, 0x0007},            // BTST, BCHG #
+    {0x0390}, {0x03D0},                            // BCLR, BSET D1
+    {0x4AD0},                                      // TAS (A0)
+    {0x50D0}, {0x51D0},                            // ST, SF
+    {0xB388}, {0xB050}, {0xB5D0}, {0xD4D0},        // CMPM, CMP, CMPA, ADDA
+    {0xC0D0}, {0xC3D0}, {0x84D0}, {0x87D0},        // MULU, MULS, DIVU, DIVS (A0)
+    {0x4990},                                      // CHK (A0),D4
+    {0x40D0}, {0x44D0},                            // MOVE SR,(A0) ; MOVE (A0),CCR
+    {0x4852},                                      // PEA (A2)
+    {0x6102, 0x6002, 0x4E75},                      // BSR.S ; BRA.S ; RTS
+    {0x4E52, 0xFFF8, 0x4E5A},                      // LINK A2,#-8 ; UNLK A2
+    {0x2448, 0x4E5A},                              // MOVEA.L A0,A2 ; UNLK A2
+    {0x4854, 0x3F01, 0x4E77},                      // PEA (A4) ; MOVE.W D1,-(A7) ; RTR
+    {0x1010, 0x1081, 0x3290},                      // reads and writes in one block
+};
+
+// A run of the same code over the same bytes does the same wherever they
+// are: in the window, spliced from the task's own bytes and guest memory, or
+// in plain memory. So every register the translated code keeps across an
+// access outlives one to the window.
+void the_window_behaves_as_memory_does() {
+    constexpr u32 kPlain = 0x5000;  // an ExecBase that has no window
+    constexpr u32 kLow = 216;
+    constexpr u32 kHigh = 344;
+    Lcg random;
+    for (const u32 mask : kAddressMasks) {
+        for (const bool releasable : {false, true}) {
+            WindowRig w(mask, releasable);
+            u32 reported = 0;
+            for (const std::vector<u16>& words : kAccessForms) {
+                const u32 at = w.r.place({});
+                u32 end = at;
+                for (u16 word : words) {
+                    w.r.put16(end, word);
+                    end += 2;
+                }
+                w.r.put16(end, kJmpHalt[0]);
+                w.r.put16(end + 2, kJmpHalt[1]);
+                // The next program goes beyond this one.
+                for (int skip = 0; skip < 2; ++skip) {
+                    (void)w.r.place({});
+                }
+                for (u32 offset = 268; offset <= 298; ++offset) {
+                    u8 bytes[kHigh - kLow];
+                    for (u8& byte : bytes) {
+                        byte = static_cast<u8>(random.next());
+                    }
+                    CpuState start{};
+                    for (u32& d : start.d) {
+                        d = random.next();
+                    }
+                    start.d[7] = 2;  // an index that stays even
+                    start.a[2] = 0x0000ABCD;
+                    start.a[3] = 0x12345678;
+                    start.a[4] = at + 6;
+                    start.sr = static_cast<u16>(0x2700 | (random.next() & 0x1F));
+                    CpuState after[2];
+                    u8 left[2][kHigh - kLow];
+                    ExitReason why[2];
+                    u32 reports = 0;
+                    for (u32 side = 0; side < 2; ++side) {
+                        const u32 base = side == 0 ? kPlain : kExecBase;
+                        for (u32 o = kLow; o < kHigh; ++o) {
+                            w.r.put8(base + o, bytes[o - kLow]);
+                            if (side == 1 && own_offset(o)) {
+                                w.task.window[o - kThisTask] = bytes[o - kLow];
+                                w.r.put8(base + o, static_cast<u8>(~bytes[o - kLow]));
+                            }
+                        }
+                        w.task.cpu = start;
+                        w.task.cpu.a[0] = reaching(mask, base + offset);
+                        w.task.cpu.a[1] = reaching(mask, base + 568 - offset);
+                        w.task.cpu.a[7] = reaching(mask, base + offset);
+                        const u32 told = w.task.reports;
+                        why[side] = w.run(at);
+                        reports = w.task.reports - told;
+                        if (side == 0) {
+                            CHECK_EQ(reports, 0u);
+                        }
+                        after[side] = w.task.cpu;
+                        for (u32 o = kLow; o < kHigh; ++o) {
+                            left[side][o - kLow] = static_cast<u8>(
+                                side == 1 ? w.view(o) : w.r.get8(base + o));
+                        }
+                    }
+                    CHECK_EQ(why[1], why[0]);
+                    for (u32 n = 0; n < 8; ++n) {
+                        CHECK_EQ(after[1].d[n], after[0].d[n]);
+                        // A0, A1 and A7 point into the bytes, and so does a
+                        // copy of A0 a fault left behind.
+                        const bool points = n < 2 || n == 7 ||
+                                            after[0].a[n] == reaching(mask, kPlain + offset);
+                        const u32 moved = points ? kExecBase - kPlain : 0;
+                        CHECK_EQ(after[1].a[n], after[0].a[n] + moved);
+                    }
+                    CHECK_EQ(after[1].sr, after[0].sr);
+                    CHECK_EQ(after[1].pc, after[0].pc);
+                    if (why[0] == ExitReason::AddressError) {
+                        CHECK_EQ(after[1].fault_addr, after[0].fault_addr + (kExecBase - kPlain));
+                    }
+                    bool own_changed = false;
+                    for (u32 o = kLow; o < kHigh; ++o) {
+                        CHECK_EQ(left[1][o - kLow], left[0][o - kLow]);
+                        own_changed = own_changed ||
+                                      (own_offset(o) && left[1][o - kLow] != bytes[o - kLow]);
+                    }
+                    CHECK(!own_changed || reports > 0);
+                    reported += reports;
+                }
+            }
+            CHECK(reported > 100);
+            CHECK_EQ(w.h->wrong.load(), 0u);
+        }
+    }
+}
+
+void an_inline_forbid_or_disable_takes_effect_at_once() {
+    for (const u32 mask : kAddressMasks) {
+        for (const bool releasable : {false, true}) {
+            WindowRig w(mask, releasable);
+            w.task.window[kTdNest - kThisTask] = 0xFF;
+            w.task.window[kIdNest - kThisTask] = 0xFF;
+            // ADDQ.B #1,TDNestCnt(A6) ; MOVEQ #1,D0 ; ADDQ.B #1,IDNestCnt(A6)
+            // ; MOVEQ #2,D0 ; SUBQ.B #1,IDNestCnt(A6) ; BGE.S past ;
+            // MOVEQ #3,D0 ; past: SUBQ.B #1,TDNestCnt(A6) ; MOVEQ #4,D0
+            w.r.program(kCode, {0x522E, kTdNest, 0x7001, 0x522E, kIdNest, 0x7002, 0x532E, kIdNest,
+                                0x6C02, 0x7003, 0x532E, kTdNest, 0x7004});
+            struct Seen {
+                u32 d0, pc, td, id;
+            };
+            for (int time = 0; time < 2; ++time) {
+                w.task.cpu.d[0] = 0;
+                std::vector<Seen> seen;
+                w.task.on_report = [&] {
+                    seen.push_back({w.r.cpu().d[0], w.r.cpu().pc, w.r.get8(kExecBase + kTdNest),
+                                    w.r.get8(kExecBase + kIdNest)});
+                };
+                CHECK_EQ(w.run(kCode), ExitReason::Halt);
+                CHECK_EQ(w.task.cpu.d[0], 4u);
+                CHECK_EQ(seen.size(), usize{4});
+                const Seen want[4] = {{0, kCode + 4, 0, 0xFF},
+                                      {1, kCode + 10, 0, 0},
+                                      {2, kCode + 16, 0, 0xFF},
+                                      {3, kCode + 24, 0xFF, 0xFF}};
+                for (u32 i = 0; i < 4; ++i) {
+                    CHECK_EQ(seen[i].d0, want[i].d0);
+                    CHECK_EQ(seen[i].pc, want[i].pc);
+                    CHECK_EQ(seen[i].td, want[i].td);
+                    CHECK_EQ(seen[i].id, want[i].id);
+                }
+                CHECK_EQ(w.task.window[kTdNest - kThisTask], 0xFFu);
+                CHECK_EQ(w.task.window[kIdNest - kThisTask], 0xFFu);
+            }
+            // The same through a register that does not hold ExecBase ends
+            // the block and is no news.
+            w.r.program(0x1100, {0x5228, kTdNest, 0x7001});
+            w.task.cpu.a[0] = 0x6000;
+            const u32 told = w.task.reports;
+            w.task.on_report = nullptr;
+            CHECK_EQ(w.run(0x1100, 1), ExitReason::Budget);
+            CHECK_EQ(w.task.cpu.pc, 0x1104u);
+            CHECK_EQ(w.task.reports, told);
+            CHECK_EQ(w.h->wrong.load(), 0u);
+        }
+    }
+}
+
+// An instruction with a (d16,An) operand: its words before the displacement.
+struct Displaced {
+    std::vector<u16> words;
+    bool stores;
+    u32 size;
+};
+
+const std::vector<Displaced> kDisplacedForms = {
+    {{0x1D41}, true, 1},          {{0x3D41}, true, 2},  // MOVE D1,d(A6)
+    {{0x2D41}, true, 4},          {{0x522E}, true, 1},  // MOVE.L ; ADDQ.B
+    {{0x532E}, true, 1},          {{0x526E}, true, 2},  // SUBQ.B ; ADDQ.W
+    {{0x422E}, true, 1},          {{0x50EE}, true, 1},  // CLR.B ; ST
+    {{0x4AEE}, true, 1},          {{0x442E}, true, 1},  // TAS ; NEG.B
+    {{0x462E}, true, 1},          {{0x482E}, true, 1},  // NOT.B ; NBCD
+    {{0x40EE}, true, 2},          {{0xE1EE}, true, 2},  // MOVE SR ; ASL
+    {{0xD32E}, true, 1},          {{0x03AE}, true, 1},  // ADD.B ; BCLR D1
+    {{0x002E, 0x0001}, true, 1},  {{0x08EE, 0x0000}, true, 1},  // ORI.B ; BSET #
+    {{0x48AE, 0x0001}, true, 2},  {{0x018E}, true, 1},  // MOVEM.W D0 ; MOVEP.W D0
+    {{0x4A2E}, false, 1},         {{0x0C2E, 0x0001}, false, 1},  // TST.B ; CMPI.B
+    {{0x082E, 0x0000}, false, 1}, {{0x032E}, false, 1},          // BTST #, D1
+    {{0x102E}, false, 1},         {{0xB02E}, false, 1},          // MOVE.B ; CMP.B to D0
+    {{0x45EE}, false, 1},         {{0x486E}, false, 1},          // LEA ; PEA
+    {{0x44EE}, false, 2},                                        // MOVE to CCR
+};
+
+enum class Translating { Alone, SharedWithoutWindow, SharedWithWindow };
+
+void a_store_that_may_reach_a_nest_count_ends_its_block() {
+    for (const Translating how :
+         {Translating::Alone, Translating::SharedWithoutWindow, Translating::SharedWithWindow}) {
+        Rig r;
+        std::unique_ptr<SharedHost> h;
+        if (how != Translating::Alone) {
+            h = std::make_unique<SharedHost>(
+                r.m, how == Translating::SharedWithWindow ? kWindow : 0);
+        }
+        SharedTask task(0);
+        for (const Displaced& form : kDisplacedForms) {
+            for (const i32 displacement : {-293, -3, 3, 286, 288, 289, 290, 291, 292, 293, 294,
+                                           295, 296, 297, 300, 0x7FFF}) {
+                u32 at = r.place({});
+                const u32 begin = at;
+                for (u16 word : form.words) {
+                    r.put16(at, word);
+                    at += 2;
+                }
+                r.put16(at, static_cast<u16>(displacement));
+                at += 2;
+                r.put16(at, kJmpHalt[0]);
+                r.put16(at + 2, kJmpHalt[1]);
+                (void)r.place({});
+                CpuState cpu{};
+                cpu.sr = 0x2700;
+                // An address that is even for the larger sizes.
+                cpu.a[6] = 0x10000 + (static_cast<u32>(displacement) & 1);
+                cpu.a[7] = kStack;
+                ExitReason why;
+                if (h != nullptr) {
+                    task.cpu = cpu;
+                    why = h->run(task, begin, 1);
+                    cpu = task.cpu;
+                } else {
+                    r.cpu() = cpu;
+                    why = r.go(begin, 1);
+                    cpu = r.cpu();
+                }
+                const bool ends = how == Translating::SharedWithWindow && form.stores &&
+                                  displacement >= 291 && displacement <= 295;
+                CHECK_EQ(why, ExitReason::Budget);
+                CHECK_EQ(cpu.pc, ends ? at : kHaltStub);
+            }
+        }
+        CHECK_EQ(task.reports, 0u);
+    }
+}
+
+void a_store_to_the_window_is_reported_whatever_ends_the_chain() {
+    WindowRig w(0xFFFFFFFF, true);
+    w.task.cpu.a[0] = kWindow;
+    w.task.cpu.d[1] = 0x55;
+    u32 at_native = 0;
+    struct Watch {
+        WindowRig* rig;
+        u32* seen;
+    } watch{&w, &at_native};
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine&) {
+            Watch& watching = *static_cast<Watch*>(ctx);
+            *watching.seen = watching.rig->task.reports;
+        },
+        &watch, "watch");
+    // MOVE.B D1,(A0) ; the native: told before it.
+    w.r.program(kCode, {0x1081, static_cast<u16>(0xA000 | id)});
+    CHECK_EQ(w.run(kCode), ExitReason::Halt);
+    CHECK_EQ(w.task.reports, 1u);
+    CHECK_EQ(at_native, 1u);
+    CHECK_EQ(w.view(kThisTask), 0x55u);
+
+    // A fault later in the block: the store stands.
+    w.fill();
+    w.task.cpu.a[2] = 0x4001;
+    w.r.program(0x1100, {0x1081, 0x3012});  // MOVE.W (A2),D0
+    CHECK_EQ(w.run(0x1100), ExitReason::AddressError);
+    CHECK_EQ(w.task.reports, 2u);
+    CHECK_EQ(w.view(kThisTask), 0x55u);
+
+    // A task stopped from outside has stored all the same.
+    w.fill();
+    w.r.program(0x1200, {0x522E, kTdNest, 0x7001});
+    w.task.cpu.d[0] = 0;
+    w.task.on_release = [&] { w.task.run.stop = true; };
+    CHECK_EQ(w.run(0x1200), ExitReason::Stopped);
+    CHECK_EQ(w.task.reports, 3u);
+    CHECK_EQ(w.view(kTdNest), static_cast<u32>(task_pattern(kTdNest) + 1));
+    CHECK_EQ(w.task.cpu.d[0], 0u);
+
+    // One removed meanwhile does nothing more: the host is not told, and what
+    // it put back stands.
+    w.fill();
+    w.task.on_release = [&] { w.task.removed = true; };
+    CHECK_EQ(w.run(0x1200), ExitReason::Stopped);
+    CHECK_EQ(w.task.reports, 3u);
+    CHECK_EQ(w.view(kTdNest), static_cast<u32>(task_pattern(kTdNest)));
+    w.task.removed = false;
+
+    // Only the bytes stored to are the translated code's: what the host
+    // changes in the others while the task is away stands.
+    w.fill();
+    const u32 first = w.task.releases;
+    w.task.on_release = [&] {
+        if (w.task.releases == first + 1) {
+            w.task.window[kIdNest - kThisTask] = 0x77;
+            w.task.window[0] = 0x66;
+        }
+    };
+    CHECK_EQ(w.run(0x1200), ExitReason::Halt);
+    CHECK_EQ(w.view(kTdNest), static_cast<u32>(task_pattern(kTdNest) + 1));
+    CHECK_EQ(w.view(kIdNest), 0x77u);
+    CHECK_EQ(w.view(kThisTask), 0x66u);
+    CHECK_EQ(w.h->wrong.load(), 0u);
+}
+
+// A run inside a native keeps the lock: its code stores where C++ reads, and
+// the host is told within the native's call.
+void a_run_inside_a_native_reaches_the_shared_bytes() {
+    WindowRig w(0xFFFFFFFF, true);
+    w.r.code(0x2000, {0x522E, kTdNest, 0x4E75});  // ADDQ.B #1,TDNestCnt(A6) ; RTS
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine& m) {
+            WindowRig& rig = *static_cast<WindowRig*>(ctx);
+            const u32 before = rig.task.reports;
+            const u32 nest = rig.r.get8(kExecBase + kTdNest);
+            CHECK_EQ(nest, static_cast<u32>(task_pattern(kTdNest)));
+            CHECK_EQ(m.jit->call_guest(0x2000, 100), ExitReason::Returned);
+            CHECK_EQ(rig.task.reports, before + 1);
+            CHECK_EQ(rig.r.get8(kExecBase + kTdNest), nest + 1);
+        },
+        &w, "inwards");
+    // The native ; MOVE.B TDNestCnt(A6),D4
+    w.r.program(kCode, {static_cast<u16>(0xA000 | id), 0x182E, kTdNest});
+    CHECK_EQ(w.run(kCode), ExitReason::Halt);
+    CHECK_EQ(w.task.cpu.d[4] & 0xFF, static_cast<u32>(task_pattern(kTdNest) + 1));
+    CHECK_EQ(w.view(kTdNest), static_cast<u32>(task_pattern(kTdNest) + 1));
+    CHECK_EQ(w.h->wrong.load(), 0u);
+}
+
+// Two processors in translated code at once, each reading its own ThisTask and
+// nest counts while a third holds the lock with its own in the shared bytes.
+// With nesting each also counts its TDNestCnt up and down.
+void each_processor_sees_its_own_window(bool nesting) {
+    Rig r;
+    SharedHost h(r.m, kWindow);
+    constexpr u32 kPasses = 3000;
+    // MOVE.W #1,(A0) ; wait: TST.W (A1) ; BEQ.S wait ; loop:
+    // MOVE.L ThisTask(A6),D2 ; CMP.L D1,D2 ; BEQ.S +2 ; ADDQ.L #1,D3 ;
+    // CMP.W IDNestCnt(A6),D4 ; BEQ.S +2 ; ADDQ.L #1,D3
+    std::vector<u16> words = {0x30BC, 0x0001, 0x4A51, 0x67FC, 0x242E, kThisTask, 0xB481, 0x6702,
+                              0x5283, 0xB86E, kIdNest, 0x6702, 0x5283};
+    if (nesting) {
+        // ADDQ.B #1,TDNestCnt(A6) ; CMP.B TDNestCnt(A6),D5 ; BEQ.S +2 ;
+        // ADDQ.L #1,D3 ; SUBQ.B #1,TDNestCnt(A6)
+        words.insert(words.end(), {0x522E, kTdNest, 0xBA2E, kTdNest, 0x6702, 0x5283, 0x532E,
+                                   kTdNest});
+    }
+    // DBF D0,loop
+    const u32 dbf = kCode + 2 * static_cast<u32>(words.size());
+    words.push_back(0x51C8);
+    words.push_back(static_cast<u16>(kCode + 8 - (dbf + 2)));
+    u32 at = kCode;
+    for (u16 word : words) {
+        r.put16(at, word);
+        at += 2;
+    }
+    r.program(at, {});
+
+    SharedTask first(1);
+    SharedTask second(2);
+    SharedTask third(3);
+    SharedTask* const tasks[] = {&first, &second, &third};
+    for (u32 i = 0; i < 3; ++i) {
+        for (u32 own : kOwnBytes) {
+            tasks[i]->window[own] = static_cast<u8>(0x11 * (i + 1) + own);
+        }
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        SharedTask& task = *tasks[i];
+        const u8* own = task.window;
+        task.cpu.a[0] = 0x4000 + 4 * i;
+        task.cpu.a[1] = 0x4000 + 4 * (1 - i);
+        task.cpu.a[6] = kExecBase;
+        task.cpu.a[7] = 0x9000 + 0x100 * i;
+        task.cpu.d[0] = kPasses - 1;
+        task.cpu.d[1] = static_cast<u32>(own[0]) << 24 | static_cast<u32>(own[1]) << 16 |
+                        static_cast<u32>(own[2]) << 8 | own[3];
+        task.cpu.d[4] = static_cast<u32>(own[18]) << 8 | own[19];
+        task.cpu.d[5] = static_cast<u32>(own[19] + 1);
+    }
+    std::atomic<u32> done{0};
+    ExitReason why[2] = {ExitReason::None, ExitReason::None};
+    std::thread one([&] {
+        why[0] = h.run(first, kCode);
+        ++done;
+    });
+    std::thread two([&] {
+        why[1] = h.run(second, kCode);
+        ++done;
+    });
+    wait_until([&] {
+        h.enter(third);
+        h.leave(third);
+        std::this_thread::yield();
+        return done == 2;
+    });
+    one.join();
+    two.join();
+    for (u32 i = 0; i < 2; ++i) {
+        CHECK_EQ(why[i], ExitReason::Halt);
+        CHECK_EQ(tasks[i]->cpu.d[3], 0u);
+        CHECK_EQ(tasks[i]->reports, nesting ? 2 * kPasses : 0u);
+        for (u32 own : kOwnBytes) {
+            CHECK_EQ(tasks[i]->window[own], static_cast<u8>(0x11 * (i + 1) + own));
+        }
+    }
+    for (u32 own : kOwnBytes) {
+        CHECK_EQ(third.window[own], static_cast<u8>(0x33 + own));
+    }
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+void a_window_must_be_reachable_and_reported() {
+    Rig r;
+    SharedHost h(r.m);
+    const Jit::CoreHost plain = h.host();
+
+    auto with = [&](u32 window) {
+        Jit::CoreHost host = plain;
+        host.window = window;
+        return g_jit.set_core_host(host);
+    };
+    {
+        Rig fresh;
+        Jit::CoreHost silent = plain;
+        silent.window = kWindow;
+        silent.window_written = nullptr;
+        CHECK(!g_jit.set_core_host(silent));
+        CHECK(!with(2));
+        CHECK(!with(kTestGuestBytes - 19));
+        CHECK(!with(kTestGuestBytes));
+        CHECK(!with(0xFFFFFFF0));
+        // Still the translator of one processor, with no window: the block
+        // goes on past a store near a nest count.
+        fresh.program(kCode, {0x522E, kTdNest, 0x7001});  // ADDQ.B #1 ; MOVEQ
+        fresh.cpu().a[6] = kExecBase;
+        CHECK_EQ(fresh.go(kCode, 1), ExitReason::Budget);
+        CHECK_EQ(fresh.cpu().pc, kHaltStub);
+        g_jit.pause_world();
+        CHECK(!g_jit.in_translated_code(0));
+        CHECK(with(kTestGuestBytes - 20));
+    }
+    {
+        // Under a mask the window is where the mask puts it.
+        Rig fresh;
+        g_jit.set_address_mask(0x00FFFFFF);
+        CHECK(with(0xAB000000 | kWindow));
+    }
+    {
+        // A region with no room for the window's routines.
+        Rig measure;
+        const usize needed = g_jit.code_used() + 1024;
+        Rig small(needed);
+        CHECK(!with(kWindow));
+        small.program(kCode, {0x7001});
+        CHECK_EQ(small.go(), ExitReason::Halt);
+        CHECK_EQ(small.cpu().d[0], 1u);
+        // A mask still goes into it.
+        g_jit.set_address_mask(0x00FFFFFF);
+        small.put32(0x4000, 0x12345678);
+        small.cpu().a[0] = 0xAB004000;
+        small.program(0x1100, {0x2010});  // MOVE.L (A0),D0
+        CHECK_EQ(small.go(0x1100), ExitReason::Halt);
+        CHECK_EQ(small.cpu().d[0], 0x12345678u);
+    }
+}
+
+// A host without a window, and init, give back a translator that looks at no
+// address.
+void the_window_goes_with_its_host() {
+    WindowRig w(0xFFFFFFFF, false);
+    // ADDQ.B #1,TDNestCnt(A6) ; MOVEQ #1,D0
+    w.r.program(kCode, {0x522E, kTdNest, 0x7001});
+    CHECK_EQ(w.run(kCode, 1), ExitReason::Budget);
+    CHECK_EQ(w.task.cpu.pc, kCode + 4);
+    CHECK_EQ(w.task.reports, 1u);
+
+    SharedHost without(w.r.m);
+    SharedTask task(0);
+    task.cpu.a[6] = kExecBase;
+    task.cpu.a[7] = kStack;
+    CHECK_EQ(without.run(task, kCode, 1), ExitReason::Budget);
+    CHECK_EQ(task.cpu.pc, kHaltStub);
+    CHECK_EQ(task.reports, 0u);
+
+    Rig fresh;
+    fresh.program(kCode, {0x522E, kTdNest, 0x7001});
+    fresh.cpu().a[6] = kExecBase;
+    CHECK_EQ(fresh.go(kCode, 1), ExitReason::Budget);
+    CHECK_EQ(fresh.cpu().pc, kHaltStub);
+    CHECK_EQ(fresh.get8(kExecBase + kTdNest), 1u);
+}
+
+// What a translator does for one processor, and for the one task of a
+// translator that several processors share.
+void translator_tests() {
     moveq_addq_move_and_halt();
     add_word_sets_zero_carry_and_extend();
     dbf_loop_counts_down();
@@ -2171,13 +3931,62 @@ int main() {
     check_bounds();
     test_and_set();
     test_and_set_memory_modes();
-    test_and_set_locks_between_processors();
-    translated_stores_are_never_seen_in_parts();
     move_peripheral();
     block_limit_hook();
     address_mask_hook();
+    run_state_save_and_restore();
+}
+
+}
+
+int main() {
+    translator_tests();
+    test_and_set_locks_between_processors();
+    translated_stores_are_never_seen_in_parts();
     init_refuses_bad_setups();
     preempt_hook_runs_only_at_depth_one();
-    run_state_save_and_restore();
+
+    g_rigs_are_shared = true;
+    translator_tests();
+    // Again with a window over the data the tests work on.
+    g_rig_window = kData;
+    translator_tests();
+    g_rig_window = 0;
+    g_rigs_are_shared = false;
+
+    the_window_is_read_at_every_offset_and_size();
+    the_window_is_written_at_every_offset_and_size();
+    the_window_behaves_as_memory_does();
+    an_inline_forbid_or_disable_takes_effect_at_once();
+    a_store_that_may_reach_a_nest_count_ends_its_block();
+    a_store_to_the_window_is_reported_whatever_ends_the_chain();
+    a_run_inside_a_native_reaches_the_shared_bytes();
+    each_processor_sees_its_own_window(false);
+    each_processor_sees_its_own_window(true);
+    a_window_must_be_reachable_and_reported();
+    the_window_goes_with_its_host();
+
+    a_host_lacking_a_function_is_refused();
+    init_gives_the_translator_back_to_one_processor();
+    cached_blocks_take_no_lock();
+    a_task_that_may_not_release_keeps_the_lock();
+    only_an_outermost_run_lets_the_lock_go();
+    the_budget_and_faults_end_a_chain();
+    events_reach_the_processor_they_are_for();
+    a_stop_asked_for_before_a_chain_lets_one_block_run();
+    a_stop_or_a_removal_from_outside_ends_the_run();
+    each_processor_serializes_once_for_new_code();
+    a_chain_serializes_before_it_enters_newer_code();
+    attention_raised_before_the_host_reaches_the_processors();
+    a_flush_waits_for_a_processor_in_translated_code();
+    a_task_in_a_chain_is_in_translated_code_until_it_leaves();
+    a_task_goes_on_whichever_processor_it_is_moved_to();
+    events_cross_to_processors_in_translated_code();
+    a_pause_holds_every_processor_out_of_translated_code();
+    an_owner_runs_alone_between_its_holds();
+    processors_run_while_the_code_is_flushed(1 << 20, 64, 400);
+    processors_run_while_the_code_is_flushed(1 << 20, 2, 400);
+    processors_run_while_the_code_is_flushed(4096, 64, 100);
+    a_block_is_translated_once_for_all_processors();
     return check::finish("test_m68k_jit");
 }

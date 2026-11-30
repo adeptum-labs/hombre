@@ -24,6 +24,7 @@
 #pragma once
 
 #include "m68k_cpu.hpp"
+#include "sched.hpp"
 #include "types.hpp"
 
 // Translates 68000 code to x86-64, one block at a time, and runs it.
@@ -48,6 +49,12 @@
 // host access (MOVEM makes one for each register, MOVEP one for each byte)
 // and TAS on memory is one locked exchange. Other instructions that read and
 // then write memory can have another processor's store come between.
+//
+// Several processors may also share one Jit, and its translations, through a
+// Jit::CoreHost. A lock of the host's covers the Jit and the machine; run()
+// lets it go while it chains translated blocks. There is one ExecBase for
+// all of them, so the host may name a window in it whose ThisTask and nest
+// counts translated code reaches through a pointer of its processor.
 //
 // Exceptions are not delivered to the guest: where the 68000 would take
 // one, the run ends with trap_number set to its vector.
@@ -108,7 +115,28 @@ constexpr u32 kHaltStub = 0x00000400;
 // A-line id 1 + RTS (Returned). Both sit just past the 256-vector table.
 constexpr u32 kReturnStub = 0x00000404;
 
+// The window: kWindowBytes bytes of ExecBase from ThisTask on, which is at
+// kWindowInExecBase. Each task has its own ThisTask, the first four bytes of
+// it, and its own IDNestCnt and TDNestCnt, the two from kWindowNestCounts on.
+constexpr u32 kWindowInExecBase = 276;
+constexpr u32 kWindowBytes = 20;
+constexpr u32 kWindowNestCounts = 18;
+
+// Whether the byte at the offset in the window is one a task has of its own.
+constexpr bool window_own(u32 offset) {
+    return offset < 4 || offset - kWindowNestCounts < 2;
+}
+
 namespace detail {
+
+// What the translated code of one of several processors works on: RBX points
+// at it, and so at the registers, which come first.
+struct ChainState {
+    CpuState cpu;
+    u8* window;     // where the processor's own bytes of the window are
+    u32 window_at;  // the window's offset in guest memory
+    u32 written;    // a bit for each byte of the window the chain stored to
+};
 
 // Offsets of the shared routines at the start of the code region.
 struct Prelude {
@@ -150,6 +178,61 @@ public:
 
     using PreemptHook = void (*)(void* ctx);
 
+    static constexpr u32 kMaxCores = Scheduler::kMaxCores;
+
+    // What several processors that share the Jit need of their host. The
+    // host has a lock that covers the Jit and its machine, and a processor
+    // holds it whenever it calls the Jit, run() included. Only
+    // request_resched, raise_attention and in_translated_code need no lock,
+    // and an interrupt may call them. Each processor runs the code of one
+    // task at a time, whose registers and run state the host has in the
+    // machine and the Jit while that processor holds the lock.
+    //
+    // An outermost run chains blocks on a copy of the registers its
+    // processor keeps, without the lock if may_release allows it. It takes
+    // the lock again for a native, an exit, the end of its budget, a block
+    // not yet translated, a store to the window or an event for the
+    // processor.
+    struct CoreHost {
+        // The calling processor, below kMaxCores.
+        u32 (*core)(void* ctx) = nullptr;
+        // Whether the running task's code may go on without the lock. Asked
+        // with the lock held before each chain of an outermost run; a run
+        // inside another one keeps the lock.
+        bool (*may_release)(void* ctx) = nullptr;
+        // Puts the running task's registers (machine.cpu) and run state
+        // (save_run_state) away and drops the lock.
+        void (*release)(void* ctx) = nullptr;
+        // Takes the lock and puts them back, for the same task on the same
+        // processor. False if the task was removed meanwhile: they are put
+        // back all the same, and the run ends with Stopped.
+        bool (*acquire)(void* ctx) = nullptr;
+        // Executes a serializing instruction. A processor calls it before it
+        // enters a block if any was translated since it last did.
+        void (*serialize)(void* ctx) = nullptr;
+        // One turn of a wait, with the lock held, for other processors.
+        void (*relax)(void* ctx) = nullptr;
+        void* ctx = nullptr;
+        // The guest address of the window (ExecBase's ThisTask), 0 for none.
+        // Translated code reaches the bytes a task has of its own in it
+        // through a pointer of its processor, and the others as plain
+        // memory. While the processor holds the lock the pointer aims at the
+        // bytes in guest memory, which are then the running task's: acquire
+        // puts them there, and release and the natives find them there. For
+        // a chain run without the lock it aims at a copy, which the Jit
+        // takes before it calls release; after acquire the Jit puts the
+        // bytes the chain stored to back into guest memory.
+        u32 window = 0;
+        // Called with the lock held after a chain that stored to one of those
+        // bytes, before the run goes on, when guest memory holds what was
+        // stored: a nest count may have changed. Such a store ends the chain
+        // after its block, and a (d16,An) store that may reach a nest count
+        // ends its block too. Not called, and nothing is put back, for a task
+        // acquire finds removed. It must not switch tasks. Needed with a
+        // window.
+        void (*window_written)(void* ctx) = nullptr;
+    };
+
     // Takes the code region and the machine, writes the Halt and Returned
     // stubs into guest memory and drops all natives and translations. False
     // if the region is too small or guest memory cannot hold the stubs.
@@ -163,14 +246,16 @@ public:
     // not registered.
     bool call_native(u16 id);
 
-    // Drops every translated block.
+    // Drops every translated block, once no processor runs one without the
+    // lock.
     void flush();
 
     // Runs from cpu.pc until cpu.exit != None, or until max_blocks blocks
     // have run (Budget). Clears cpu.exit first. The outermost run sets the
     // budget; a run inside a native (through call_guest) draws on what is
     // left of it as well as on its own max_blocks, so that calls nested
-    // in natives cannot multiply it. A Budget there is logged.
+    // in natives cannot multiply it. A Budget there is logged. With a
+    // CoreHost it is called with the lock held, and holds it on return.
     ExitReason run(u64 max_blocks);
 
     // Pushes kReturnStub, runs from entry until the code returns there and
@@ -195,7 +280,33 @@ public:
     usize code_used() const { return used_; }
     usize code_total() const { return region_.bytes; }
 
-    // Called at the top of the run loop when run_depth_ == 1.
+    // Lets several processors use the Jit. Call it after init, which goes
+    // back to one processor, after set_address_mask and set_block_limit, and
+    // before a second processor calls the Jit. A change of window drops every
+    // block. Attention raised and not yet taken is then every processor's.
+    // False, leaving host and window as they were, if a function is missing,
+    // the window does not lie in guest memory above address 2, or the code
+    // region has no room for the routines that reach it.
+    bool set_core_host(const CoreHost& host);
+
+    // Makes the processor end its chain of blocks and call the preempt hook:
+    // when its time slice ends, or another processor has work for it. A task
+    // is stopped from another processor by marking its saved run state and
+    // calling this.
+    void request_resched(u32 core);
+
+    // Returns once no other processor runs translated code without the
+    // lock, having made those that did leave after their block. They stay
+    // out for as long as the caller keeps the lock from them. Nothing to do
+    // for one processor. It does not wait for the caller's own processor, so
+    // an interrupt handler that holds the lock must not call it, or flush().
+    void pause_world();
+
+    // Whether the processor runs translated code without the lock.
+    bool in_translated_code(u32 core) const;
+
+    // Called at the top of the run loop when run_depth_ == 1. With a
+    // CoreHost that is once for each chain of blocks.
     void set_preempt_hook(PreemptHook fn, void* ctx) {
         preempt_hook_ = fn;
         preempt_ctx_ = ctx;
@@ -280,23 +391,59 @@ public:
     bool stop_requested() const { return stop_; }
 
     // Called once, before the next block at any depth, after
-    // raise_attention, which an interrupt may call.
+    // raise_attention, which an interrupt may call. With a CoreHost each
+    // processor it was raised for calls it once.
     void set_attention_hook(PreemptHook fn, void* ctx) {
         attention_hook_ = fn;
         attention_ctx_ = ctx;
     }
-    void raise_attention() { attention_ = true; }
+    // For every processor.
+    void raise_attention();
+    // For one processor; where there is only one, as raise_attention().
+    void raise_attention(u32 core);
 
 private:
     static constexpr u32 kSlotBits = 13;
     static constexpr u32 kSlots = 1u << kSlotBits;
     static constexpr u32 kNatives = 4096;
 
-    struct Block {
-        u32 pc;
-        u32 offset;  // in the code region; 0 marks an empty slot
+    // Why a processor is to end its chain of blocks.
+    static constexpr u32 kResched = 1;
+    static constexpr u32 kAttention = 2;
+    static constexpr u32 kLeave = 4;
+
+    // What each processor has of its own. One processor alone uses the
+    // first, and of it only what continue_at sets.
+    struct alignas(64) Core {
+        detail::ChainState chain;  // what the blocks of its chain work on
+        // Its own bytes of the window while it runs them without the lock.
+        u8 own[kWindowBytes];
+        u64 published;     // the count of blocks it last serialized for
+        u32 continue_pc;
+        // Set by continue_at until the opcode that called the native goes on
+        // at continue_pc.
+        bool continued;
+        // Shared with the other processors, on a cache line the blocks do not
+        // write.
+        alignas(64) u32 events;
+        u32 in_code;       // 1 while it runs blocks without the lock
     };
 
+    bool shared() const { return host_.core != nullptr; }
+    Core& own_core() { return cores_[shared() ? host_.core(host_.ctx) : 0]; }
+    static bool take_event(Core& core, u32 event);
+    void post_event(u32 core, u32 event);
+    // Serializes if blocks were added since the processor last did.
+    void serialize_for_new_code(Core& core);
+    bool take_attention();
+    void run_chain(const u8* code, u64& count, u64 max_blocks);
+    // The window's offset in guest memory under the mask, 0 without a window
+    // the host could use there.
+    u32 window_under(const CoreHost& host, u32 mask) const;
+    // Writes the shared routines for the address mask and the window over the
+    // ones there are and drops every block.
+    void write_prelude(u32 mask, u32 window);
+    void drop_blocks();
     const u8* lookup(u32 pc) const;
     const u8* translate(u32 pc);
     void dispatch(u32 opcode);
@@ -308,6 +455,7 @@ private:
     usize used_ = 0;
     u32 block_limit_ = 64;
     u32 address_mask_ = 0xFFFFFFFF;
+    u32 window_ = 0;  // the window the translated code looks for, if not 0
     u64 budget_left_ = 0;  // blocks the outermost run has left
     u32 run_depth_ = 0;
     const char* native_ = nullptr;
@@ -316,10 +464,6 @@ private:
     bool in_block_native_ = false;
     StackProbe stack_probe_ = nullptr;
     void* stack_probe_ctx_ = nullptr;
-    // Set by continue_at until the opcode that called the native goes on
-    // there.
-    bool continued_ = false;
-    u32 continue_pc_ = 0;
     volatile bool attention_ = false;
     PreemptHook attention_hook_ = nullptr;
     void* attention_ctx_ = nullptr;
@@ -329,8 +473,14 @@ private:
     void* block_watch_ctx_ = nullptr;
     u32 blocks_ = 0;
     u32 next_native_ = 2;
-    Block cache_[kSlots]{};
+    // A block's guest pc in the high half and its offset in the code region
+    // in the low half; 0 marks an empty slot.
+    u64 cache_[kSlots]{};
     NativeSlot natives_[kNatives]{};
+    CoreHost host_{};
+    // Counts the blocks added. Any of them may lie where other code was.
+    u64 published_ = 0;
+    Core cores_[kMaxCores]{};
 };
 
 struct Machine {

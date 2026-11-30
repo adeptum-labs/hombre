@@ -133,6 +133,121 @@ constexpr u32 kCondTable[16] = {
     cond_table(8),  cond_table(9),  cond_table(10), cond_table(11),
     cond_table(12), cond_table(13), cond_table(14), cond_table(15)};
 
+// --- the window ---------------------------------------------------------
+//
+// An access that reaches a byte of the window each task has its own of goes
+// to a routine here, which has a helper make it byte by byte.
+
+static_assert(__builtin_offsetof(detail::ChainState, cpu) == 0);
+
+// Where the byte at the offset at in guest memory is for this processor: one
+// of its own through its window pointer, any other in guest memory.
+u8* window_byte(const detail::ChainState& chain, u8* base, u32 at) {
+    const u32 offset = at - chain.window_at;
+    return window_own(offset) ? chain.window + offset : base + at;
+}
+
+u32 helper_window_read(detail::ChainState* chain, u8* base, u32 at, u32 bytes) {
+    u32 value = 0;
+    for (u32 i = 0; i < bytes; ++i) {
+        value = value << 8 | __atomic_load_n(window_byte(*chain, base, at + i), __ATOMIC_RELAXED);
+    }
+    return value;
+}
+
+void helper_window_write(detail::ChainState* chain, u8* base, u32 at, u32 value, u32 bytes) {
+    for (u32 i = 0; i < bytes; ++i) {
+        const u32 offset = at + i - chain->window_at;
+        if (window_own(offset)) {
+            chain->written |= 1u << offset;
+        }
+        __atomic_store_n(window_byte(*chain, base, at + i),
+                         static_cast<u8>(value >> (8 * (bytes - 1 - i))), __ATOMIC_RELAXED);
+    }
+}
+
+// TAS on a processor's own byte, which no other processor reaches.
+u32 helper_window_test_and_set(detail::ChainState* chain, u8* base, u32 at) {
+    const u32 old = helper_window_read(chain, base, at, 1);
+    helper_window_write(chain, base, at, old | 0x80, 1);
+    return old;
+}
+
+template <typename F>
+u64 helper_address(F* fn) {
+    return reinterpret_cast<u64>(fn);
+}
+
+// The registers a helper may change that translated code keeps across an
+// access. Pushing the seven leaves the stack 16-byte aligned for the call.
+constexpr Reg kKeptAcrossAccess[] = {RDX, RSI, RDI, R8, R9, R10, R11};
+
+// The start of a window routine, with the offset in guest memory in RCX: the
+// first three arguments of its helper are the ChainState, the guest memory
+// base and that offset.
+void emit_window_enter(Emitter& e) {
+    for (Reg r : kKeptAcrossAccess) {
+        e.push(r);
+    }
+    e.mov_rr(RDX, RCX, 32);
+    e.mov_rr(RDI, RBX, 64);
+    e.mov_rr(RSI, R12, 64);
+}
+
+// The call of the helper and the return. A result comes back zero-extended in
+// EAX.
+void emit_window_call(Emitter& e, u64 helper) {
+    e.call_abs(helper);
+    e.mov_rr(RAX, RAX, 32);
+    for (u32 i = sizeof kKeptAcrossAccess / sizeof kKeptAcrossAccess[0]; i > 0; --i) {
+        e.pop(kKeptAcrossAccess[i - 1]);
+    }
+    e.ret();
+}
+
+usize emit_window_read(Emitter& e, u32 n) {
+    const usize at = e.size();
+    emit_window_enter(e);
+    e.mov_ri(RCX, n, 32);
+    emit_window_call(e, helper_address(helper_window_read));
+    return at;
+}
+
+usize emit_window_write(Emitter& e, u32 n) {
+    const usize at = e.size();
+    emit_window_enter(e);
+    e.mov_rr(RCX, RAX, 32);
+    e.mov_ri(R8, n, 32);
+    emit_window_call(e, helper_address(helper_window_write));
+    return at;
+}
+
+usize emit_window_test_and_set(Emitter& e) {
+    const usize at = e.size();
+    emit_window_enter(e);
+    emit_window_call(e, helper_address(helper_window_test_and_set));
+    return at;
+}
+
+// Sends an access of n bytes at the offset in RCX to the routine if it reaches
+// one of the processor's own bytes: if it starts less than n below ThisTask or
+// below the nest counts, and not past them.
+void emit_window_check(Emitter& e, u32 n, u32 window, usize routine) {
+    const auto compare = [&e](u32 with) {
+        e.alu_ri(Alu::Cmp, RCX, static_cast<i32>(with), 32);
+    };
+    compare(window - (n - 1));
+    const usize below = e.jcc_rel32(Cc::B);
+    compare(window + 4);
+    e.jcc_to(Cc::B, routine);
+    compare(window + kWindowNestCounts - (n - 1));
+    const usize between = e.jcc_rel32(Cc::B);
+    compare(window + kWindowBytes);
+    e.jcc_to(Cc::B, routine);
+    e.patch(below);
+    e.patch(between);
+}
+
 // --- the shared routines ------------------------------------------------
 
 // Merges the CCR bits in ECX into sr under mask. With sticky_z, Z can only
@@ -238,10 +353,15 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask) {
 
 // TAS on the byte at the address in R8D: sets its bit 7 and returns the byte
 // as it was in EAX. One locked exchange does both, so no other processor can
-// find the bit clear in between. Clobbers RCX and RDX.
-usize emit_test_and_set(Emitter& e, const detail::Prelude& p, u32 mask) {
+// find the bit clear in between; a processor's own byte of the window needs
+// none. Clobbers RCX and RDX.
+usize emit_test_and_set(Emitter& e, const detail::Prelude& p, u32 mask, u32 window,
+                        usize own_routine) {
     const usize at = e.size();
     emit_access_check(e, p, 1, mask);
+    if (window != 0) {
+        emit_window_check(e, 1, window, own_routine);
+    }
     e.mov_load_idx(RAX, R12, RCX, 8);
     const usize again = e.size();
     e.mov_rr(RDX, RAX, 32);
@@ -256,8 +376,10 @@ usize emit_test_and_set(Emitter& e, const detail::Prelude& p, u32 mask) {
 // The entry used from C++:
 //   u32 enter(CpuState* cpu, u8* base, u64 size, const u8* block)
 // returns 0, or the A-line opcode the block stopped at. Six pushes keep the
-// stack 16-byte aligned at every call made from block level.
-void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask) {
+// stack 16-byte aligned at every call made from block level. With a window,
+// given as its offset in guest memory, the access routines look for it, and
+// cpu is the first part of a ChainState.
+void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window) {
     p.enter = e.size();
     e.push(RBX);
     e.push(RBP);
@@ -288,12 +410,26 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask) {
     e.alu_rr(Alu::Xor, RAX, RAX, 32);
     e.jmp_to(p.leave);
 
+    usize window_read[3]{};
+    usize window_write[3]{};
+    usize window_test_and_set = 0;
+    if (window != 0) {
+        for (u32 i = 0; i < 3; ++i) {
+            window_read[i] = emit_window_read(e, 1u << i);
+            window_write[i] = emit_window_write(e, 1u << i);
+        }
+        window_test_and_set = emit_window_test_and_set(e);
+    }
+
     // Reads return the value zero-extended in EAX; writes store EAX. Both
-    // take the address in R8D and clobber RCX.
+    // take the address in R8D and clobber RCX, and a write EAX.
     for (u32 i = 0; i < 3; ++i) {
         const u32 n = 1u << i;
         p.read[i] = e.size();
         emit_access_check(e, p, n, mask);
+        if (window != 0) {
+            emit_window_check(e, n, window, window_read[i]);
+        }
         e.mov_load_idx(RAX, R12, RCX, 8 * n);
         if (n == 1) {
             e.movzx(RAX, RAX, 8);
@@ -309,13 +445,16 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask) {
         const u32 n = 1u << i;
         p.write[i] = e.size();
         emit_access_check(e, p, n, mask);
+        if (window != 0) {
+            emit_window_check(e, n, window, window_write[i]);
+        }
         if (n > 1) {
             e.bswap(RAX, 8 * n);
         }
         e.mov_store_idx(R12, RCX, RAX, 8 * n);
         e.ret();
     }
-    p.test_and_set = emit_test_and_set(e, p, mask);
+    p.test_and_set = emit_test_and_set(e, p, mask, window, window_test_and_set);
 
     p.ccr_nzvc = emit_ccr_from_flags(e, false, false);
     p.ccr_nzvcx = emit_ccr_from_flags(e, true, false);
@@ -466,11 +605,6 @@ u32 helper_chk(CpuState* cpu, u32 bound, u32 reg, u32 next_pc) {
     }
     set_ccr(cpu, kept | zero);
     return 0;
-}
-
-template <typename F>
-u64 helper_address(F* fn) {
-    return reinterpret_cast<u64>(fn);
 }
 
 // --- one instruction --------------------------------------------------
@@ -1499,6 +1633,18 @@ bool Translator::insn(const Insn& in, u32 pc) {
     }
 }
 
+// Whether the instruction stores through a (d16,An) operand that, with
+// ExecBase in An, reaches a nest count, as the inline Forbid, Permit, Disable
+// and Enable do. With a window its block ends after it, so that what the count
+// says holds before the next instruction.
+bool may_store_a_nest_count(const Insn& in) {
+    // From the lowest a long may start to the last byte of the counts.
+    constexpr u32 kFirst = kWindowInExecBase + kWindowNestCounts - 3;
+    constexpr u32 kLast = kWindowInExecBase + kWindowBytes - 1;
+    return in.dst.mode == Mode::AnDisp && in.dst.value >= kFirst && in.dst.value <= kLast &&
+           in.op != Op::TST && in.op != Op::BTST && in.op != Op::CMPI;
+}
+
 using Enter = u32 (*)(CpuState* cpu, u8* base, u64 size, const u8* block);
 
 u32 slot_of(u32 pc, u32 bits) {
@@ -1552,7 +1698,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     }
     Emitter e(region.write, region.bytes);
     detail::Prelude prelude{};
-    emit_prelude(e, prelude, kNoAddressMask);
+    emit_prelude(e, prelude, kNoAddressMask, 0);
     if (!e.ok() || region.bytes < prelude.end + kMinBlockBytes) {
         return false;
     }
@@ -1571,16 +1717,19 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     next_native_ = 2;
     block_limit_ = 64;
     address_mask_ = kNoAddressMask;
+    window_ = 0;
     budget_left_ = 0;
     run_depth_ = 0;
+    host_ = CoreHost{};
+    for (Core& core : cores_) {
+        core = Core{};
+    }
     preempt_hook_ = nullptr;
     preempt_ctx_ = nullptr;
     native_ = nullptr;
     stop_ = false;
     native_frame_ = NativeFrame{};
     in_block_native_ = false;
-    continued_ = false;
-    continue_pc_ = 0;
     attention_ = false;
     attention_hook_ = nullptr;
     attention_ctx_ = nullptr;
@@ -1597,8 +1746,13 @@ u16 Jit::add_native(NativeFn fn, void* ctx, const char* name) {
 }
 
 void Jit::flush() {
-    for (Block& b : cache_) {
-        b = Block{0, 0};
+    pause_world();
+    drop_blocks();
+}
+
+void Jit::drop_blocks() {
+    for (u64& entry : cache_) {
+        entry = 0;
     }
     blocks_ = 0;
     used_ = prelude_.end;
@@ -1610,25 +1764,141 @@ void Jit::set_block_limit(u32 instructions) {
 }
 
 // The mask costs at most one instruction in each of the seven routines that
-// reach guest memory, far less than the room init keeps beyond the prelude,
-// so the prelude written again always fits.
+// reach guest memory, far less than the room kept beyond the prelude for
+// blocks, so the prelude written again always fits.
 void Jit::set_address_mask(u32 mask) {
     if (machine_ == nullptr) {
         return;  // before init there is no prelude to rewrite
     }
-    Emitter e(region_.write, region_.bytes);
-    emit_prelude(e, prelude_, mask);
-    address_mask_ = mask;
-    flush();
+    pause_world();
+    // Under another mask the window lies elsewhere.
+    write_prelude(mask, window_under(host_, mask));
 }
 
+u32 Jit::window_under(const CoreHost& host, u32 mask) const {
+    const u32 at = host.window & mask;
+    // Below 3 a long that reaches the window would start before memory does.
+    return host.window != 0 && at >= 3 && machine_->mem.range_ok(at, kWindowBytes) ? at : 0;
+}
+
+void Jit::write_prelude(u32 mask, u32 window) {
+    Emitter e(region_.write, region_.bytes);
+    emit_prelude(e, prelude_, mask, window);
+    address_mask_ = mask;
+    window_ = window;
+    drop_blocks();
+}
+
+bool Jit::set_core_host(const CoreHost& host) {
+    if (host.core == nullptr || host.may_release == nullptr || host.release == nullptr ||
+        host.acquire == nullptr || host.serialize == nullptr || host.relax == nullptr) {
+        return false;
+    }
+    if (host.window != 0 && (host.window_written == nullptr || machine_ == nullptr)) {
+        return false;
+    }
+    const u32 window = machine_ != nullptr ? window_under(host, address_mask_) : 0;
+    if (host.window != 0 && window == 0) {
+        return false;
+    }
+    // No other processor calls the Jit yet, so none has to leave a block.
+    if (window != window_) {
+        const u32 old = window_;
+        write_prelude(address_mask_, window);
+        // The window's routines take room the blocks need.
+        if (region_.bytes < prelude_.end + kMinBlockBytes) {
+            write_prelude(address_mask_, old);  // as it was, which fitted
+            return false;
+        }
+    }
+    host_ = host;
+    // An interrupt that raises attention from here on posts it itself.
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    if (attention_) {
+        attention_ = false;
+        raise_attention();
+    }
+    return true;
+}
+
+bool Jit::take_event(Core& core, u32 event) {
+    return (__atomic_load_n(&core.events, __ATOMIC_RELAXED) & event) != 0 &&
+           (__atomic_fetch_and(&core.events, ~event, __ATOMIC_ACQUIRE) & event) != 0;
+}
+
+void Jit::post_event(u32 core, u32 event) {
+    if (core < kMaxCores) {
+        __atomic_fetch_or(&cores_[core].events, event, __ATOMIC_RELEASE);
+    }
+}
+
+void Jit::request_resched(u32 core) {
+    post_event(core, kResched);
+}
+
+void Jit::raise_attention() {
+    if (!shared()) {
+        attention_ = true;
+        return;
+    }
+    for (u32 core = 0; core < kMaxCores; ++core) {
+        post_event(core, kAttention);
+    }
+}
+
+void Jit::raise_attention(u32 core) {
+    if (shared()) {
+        post_event(core, kAttention);
+    } else {
+        attention_ = true;
+    }
+}
+
+bool Jit::take_attention() {
+    if (shared()) {
+        return take_event(own_core(), kAttention);
+    }
+    if (!attention_) {
+        return false;
+    }
+    attention_ = false;
+    return true;
+}
+
+bool Jit::in_translated_code(u32 core) const {
+    return core < kMaxCores && __atomic_load_n(&cores_[core].in_code, __ATOMIC_ACQUIRE) != 0;
+}
+
+// A processor goes into translated code without the lock only while it still
+// holds it, so with the caller holding it those that are out stay out.
+void Jit::pause_world() {
+    if (!shared()) {
+        return;
+    }
+    const u32 own = host_.core(host_.ctx);
+    for (u32 core = 0; core < kMaxCores; ++core) {
+        if (core != own && in_translated_code(core)) {
+            post_event(core, kLeave);
+        }
+    }
+    for (u32 core = 0; core < kMaxCores; ++core) {
+        while (core != own && in_translated_code(core)) {
+            host_.relax(host_.ctx);
+        }
+    }
+}
+
+// Processors that share the Jit look blocks up without the lock while its
+// holder adds them: an entry is stored whole, after the code it names and the
+// count that includes it.
 const u8* Jit::lookup(u32 pc) const {
     for (u32 i = slot_of(pc, kSlotBits), n = 0; n < kSlots; i = (i + 1) & (kSlots - 1), ++n) {
-        if (cache_[i].offset == 0) {
+        const u64 entry = __atomic_load_n(&cache_[i], __ATOMIC_ACQUIRE);
+        if (entry == 0) {
             return nullptr;
         }
-        if (cache_[i].pc == pc) {
-            return region_.exec + cache_[i].offset;
+        if (entry >> 32 == pc) {
+            return region_.exec + static_cast<u32>(entry);
         }
     }
     return nullptr;
@@ -1668,6 +1938,9 @@ const u8* Jit::translate(u32 pc) {
                 break;
             }
             at += 2u * in.words;
+            if (window_ != 0 && may_store_a_nest_count(in)) {
+                break;
+            }
         }
         if (count == 0) {
             if (attempt == 0 && used_ != prelude_.end) {
@@ -1685,10 +1958,12 @@ const u8* Jit::translate(u32 pc) {
         }
         used_ = end;
         u32 i = slot_of(pc, kSlotBits);
-        while (cache_[i].offset != 0) {
+        while (cache_[i] != 0) {
             i = (i + 1) & (kSlots - 1);
         }
-        cache_[i] = Block{pc, static_cast<u32>(begin)};
+        __atomic_store_n(&published_, published_ + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&cache_[i], static_cast<u64>(pc) << 32 | static_cast<u32>(begin),
+                         __ATOMIC_RELEASE);
         ++blocks_;
 #if defined(HOMBRE_M68K_TRACE)
         trace_block(mem, pc, address_mask_);
@@ -1741,8 +2016,9 @@ bool Jit::continue_at(u32 pc) {
     if (!in_block_native_) {
         return false;
     }
-    continue_pc_ = pc;
-    continued_ = true;
+    Core& core = own_core();
+    core.continue_pc = pc;
+    core.continued = true;
     return true;
 }
 
@@ -1789,11 +2065,100 @@ void Jit::dispatch(u32 opcode) {
     LogLine().text("  -> d0=").hex(cpu.d[0]).send();
 #endif
     // A native that went on elsewhere did so last, with nothing that could
-    // switch tasks after it, so the flag is this opcode's.
-    const bool continued = continued_;
-    continued_ = false;
+    // switch tasks after it, so the flag of the processor the task is on now
+    // is this opcode's.
+    Core& core = own_core();
+    const bool continued = core.continued;
+    core.continued = false;
     if (cpu.exit == ExitReason::None) {
-        cpu.pc = continued ? continue_pc_ : resume;
+        cpu.pc = continued ? core.continue_pc : resume;
+    }
+}
+
+// A block may be written over code the processor has run before, even after
+// it serialized for an earlier one: the count tells it of each.
+void Jit::serialize_for_new_code(Core& core) {
+    const u64 published = __atomic_load_n(&published_, __ATOMIC_ACQUIRE);
+    if (core.published != published) {
+        host_.serialize(host_.ctx);
+        core.published = published;
+    }
+}
+
+// Runs blocks from code on, on the processor's own copy of the registers and
+// without the lock if the host lets this run go on without it, until
+// something needs the lock. A block that is cached is found without it.
+void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
+    CpuState& cpu = machine_->cpu;
+    u8* const base = machine_->mem.base;
+    const u64 size = machine_->mem.size;
+    const Enter enter =
+        reinterpret_cast<Enter>(reinterpret_cast<usize>(region_.exec + prelude_.enter));
+    Core& core = own_core();
+    // A watched block runs alone with the lock held, and the block of a task
+    // already told to stop is its last.
+    const bool watched = kBlockWatch && block_watch_ != nullptr;
+    const bool stopping = stop_;
+    const bool release = !watched && run_depth_ == 1 && host_.may_release(host_.ctx);
+    // In a run inside another, a resched waits for the outermost one's hook.
+    const u32 wanted = kAttention | kLeave | (run_depth_ == 1 ? kResched : 0);
+    // What the chain needs of the Jit is taken now: without the lock the
+    // shared objects are other tasks'.
+    u64 left = budget_left_;
+    // The window in guest memory, which holds the running task's own bytes
+    // while the lock is held.
+    u8* const window = window_ != 0 ? base + window_ : nullptr;
+    detail::ChainState& chain = core.chain;
+    chain = detail::ChainState{cpu, window, window_, 0};
+    (void)take_event(core, kLeave);  // asked for by a pause that is over
+    if (release) {
+        if (window != nullptr) {
+            for (u32 i = 0; i < kWindowBytes; ++i) {
+                if (window_own(i)) {
+                    core.own[i] = window[i];
+                }
+            }
+            chain.window = core.own;
+        }
+        __atomic_store_n(&core.in_code, 1u, __ATOMIC_RELEASE);
+        host_.release(host_.ctx);
+    }
+    u32 aline = 0;
+    do {
+        serialize_for_new_code(core);
+        ++count;
+        --left;
+        aline = enter(&chain.cpu, base, size, code);
+    } while (aline == 0 && chain.cpu.exit == ExitReason::None && chain.written == 0 &&
+             !watched && !stopping && count != max_blocks && left != 0 &&
+             (__atomic_load_n(&core.events, __ATOMIC_RELAXED) & wanted) == 0 &&
+             (code = lookup(chain.cpu.pc)) != nullptr);
+    bool gone = false;
+    if (release) {
+        // Cleared before the wait for the lock: its holder may be waiting for
+        // this.
+        __atomic_store_n(&core.in_code, 0u, __ATOMIC_RELEASE);
+        gone = !host_.acquire(host_.ctx);
+        chain.window = window;
+    }
+    cpu = chain.cpu;
+    budget_left_ = left;
+    if (chain.written != 0 && !gone) {
+        // Only what was stored to: the host may have changed the rest.
+        for (u32 i = 0; release && i < kWindowBytes; ++i) {
+            if ((chain.written >> i & 1) != 0) {
+                window[i] = core.own[i];
+            }
+        }
+        host_.window_written(host_.ctx);
+    }
+    // A task removed, or told to stop, while it was without the lock does
+    // nothing more, not even call the native its chain ended at.
+    if (gone || (stop_ && !stopping && cpu.exit == ExitReason::None)) {
+        cpu.exit = ExitReason::Stopped;
+    }
+    if (aline != 0 && cpu.exit == ExitReason::None) {
+        dispatch(aline);
     }
 }
 
@@ -1811,11 +2176,8 @@ ExitReason Jit::run(u64 max_blocks) {
     cpu.exit = ExitReason::None;
     u64 count = 0;
     while (cpu.exit == ExitReason::None) {
-        if (attention_) {
-            attention_ = false;
-            if (attention_hook_ != nullptr) {
-                attention_hook_(attention_ctx_);
-            }
+        if (take_attention() && attention_hook_ != nullptr) {
+            attention_hook_(attention_ctx_);
         }
         if (stop_) {
             cpu.exit = ExitReason::Stopped;
@@ -1830,10 +2192,17 @@ ExitReason Jit::run(u64 max_blocks) {
             cpu.exit = ExitReason::Budget;
             break;
         }
-        if (run_depth_ == 1 && preempt_hook_ != nullptr) {
-            preempt_hook_(preempt_ctx_);
-            if (cpu.exit != ExitReason::None) {
-                break;
+        if (run_depth_ == 1) {
+            if (shared()) {
+                // The hook serves what ended the last chain. It may switch
+                // tasks, and this one go on on another processor.
+                (void)take_event(own_core(), kResched);
+            }
+            if (preempt_hook_ != nullptr) {
+                preempt_hook_(preempt_ctx_);
+                if (cpu.exit != ExitReason::None) {
+                    break;
+                }
             }
         }
         if constexpr (kBlockWatch) {
@@ -1847,6 +2216,10 @@ ExitReason Jit::run(u64 max_blocks) {
             if (code == nullptr) {
                 break;
             }
+        }
+        if (shared()) {
+            run_chain(code, count, max_blocks);
+            continue;
         }
         ++count;
         --budget_left_;
