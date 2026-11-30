@@ -1011,6 +1011,12 @@ struct ExecOps {
         if (other >= 0) {
             m.jit->pause_world();
         }
+        // Another task's locks go before the ends of its libraries, which
+        // may need them; a task's own, nested in them, once those are done.
+        if (target_id != cur) {
+            e.remove_sem_waiter(static_cast<u32>(target_id));
+            e.release_holds(native::guest_address(m, target_addr), 0);
+        }
         if (target_addr != 0) {
             e.drop_timer_requests_of(target_addr);
         }
@@ -1041,6 +1047,7 @@ struct ExecOps {
             e.reap_removed();
             return;
         }
+        e.release_holds(native::guest_address(m, target_addr), 0);
         if (e.task_host_.switch_to == nullptr) {
             end_run(m, ExitReason::Returned);
             b.stop();
@@ -1286,6 +1293,7 @@ struct ExecOps {
                 }
             }
             e.sched_.wait(cur);
+            give_up_kept_holds(e, b);
             e.kick_cores();
 
             i32 next = e.sched_.pick_next();
@@ -2977,22 +2985,116 @@ struct ExecOps {
         if (Exec::SemWaitQueue* q = e.sem_queue(sem, false)) {
             e.sem_queues_.remove(q);
         }
+        std::erase_if(e.holds_, [sem](const Exec::Hold& h) { return h.sem == sem; });
     }
 
-    static void obtain_semaphore(Exec& e, Bus& b, u32 sem_raw, bool shared) {
+    // Counts a hold of the running task's.
+    static bool taken(Exec& e, u32 sem) {
+        const i32 cur = e.sched_.current();
+        e.note_hold(sem, native::guest_address(*e.m_, e.task_),
+                    cur >= 0 ? e.tasks_[cur].program : 0);
+        return true;
+    }
+
+    // The wait for the semaphore failed: what a release handed the task
+    // meanwhile goes back.
+    static void give_back(Exec& e, i32 cur, u32 sem) {
+        if (e.tasks_[cur].granted != sem) {
+            return;
+        }
+        e.tasks_[cur].granted = 0;
+        Bus b(*e.m_);
+        release_semaphore(e, b, sem);
+    }
+
+    // Whether the task in slot id waits or is suspended; true for no task.
+    static bool stuck(const Exec& e, i32 id) {
+        if (id < 0) {
+            return true;
+        }
+        const Scheduler::Slot& s = e.sched_.slot(static_cast<u32>(id));
+        return s.state == TaskState::Waiting || s.state == TaskState::Removed || s.suspended;
+    }
+
+    // Whether a task that holds the semaphore cannot go on, or none can be
+    // told to hold it.
+    static bool holder_stuck(Exec& e, u32 sem) {
+        if (e.semaphore_watched(sem)) {
+            bool held = false;
+            for (const Exec::Hold& h : e.holds_) {
+                if (h.sem != sem) {
+                    continue;
+                }
+                held = true;
+                if (stuck(e, e.slot_of(h.task))) {
+                    return true;
+                }
+            }
+            return !held;
+        }
+        u32 owner = 0;
+        return !e.m_->mem.read32(sem + SS_OWNER, owner) ||
+               stuck(e, e.slot_of(native::guest_address(*e.m_, owner)));
+    }
+
+    // One hold the task in slot id has on the semaphore goes, if it has one.
+    static void give_up_hold(Exec& e, Bus& b, u32 id, u32 sem_raw) {
+        const u32 sem = native::guest_address(*e.m_, sem_raw);
+        const u32 task = native::guest_address(*e.m_, e.tasks_[id].task_addr);
+        u32 nest = 0;
+        u32 owner = 0;
+        if (!e.m_->mem.read16(sem + SS_NESTCOUNT, nest) || static_cast<i16>(nest) <= 0 ||
+            !e.m_->mem.read32(sem + SS_OWNER, owner)) {
+            return;
+        }
+        const bool mine = e.semaphore_watched(sem)
+                              ? std::any_of(e.holds_.begin(), e.holds_.end(),
+                                            [&](const Exec::Hold& h) {
+                                                return h.sem == sem && h.task == task;
+                                            })
+                              : owner == 0 || native::guest_address(*e.m_, owner) == task;
+        if (mine) {
+            e.drop_hold(sem, task);
+            pass_semaphore_on(e, b, sem);
+        }
+    }
+
+    // Run whenever a task begins to wait or is suspended: a task that cannot
+    // go on may need what a waiting one keeps before it releases what that
+    // one waits for, so that one's holds are given back for it.
+    static void give_up_kept_holds(Exec& e, Bus& b) {
+        for (u32 id = 0; id < Scheduler::kMaxTasks; ++id) {
+            Exec::TaskContext& tc = e.tasks_[id];
+            if (tc.kept.empty() || !holder_stuck(e, tc.awaited)) {
+                continue;
+            }
+            const std::vector<u32> kept = std::move(tc.kept);
+            tc.kept.clear();
+            for (auto sem = kept.rbegin(); sem != kept.rend(); ++sem) {
+                give_up_hold(e, b, id, *sem);
+            }
+        }
+    }
+
+    // True once the running task has the semaphore. A breakable wait is a
+    // program's ObtainSemaphore, which the boot task's Ctrl+C ends once it is
+    // over. While it waits the task goes on holding those in kept, which it
+    // has; what exec gives back for it leaves kept.
+    static bool obtain_semaphore(Exec& e, Bus& b, u32 sem_raw, bool shared, bool breakable,
+                                 std::vector<u32>* kept = nullptr) {
         const u32 sem = native::guest_address(*e.m_, sem_raw);
         if (sem == 0) {
             fault_null(b);
-            return;
+            return false;
         }
         if (e.abandon_if_removed(b)) {
-            return;
+            return false;
         }
         const i16 nest = static_cast<i16>(b.r16(sem + SS_NESTCOUNT));
         const u32 owner = native::guest_address(*e.m_, b.r32(sem + SS_OWNER));
         const i16 qcount = static_cast<i16>(b.r16(sem + SS_QUEUECOUNT));
         if (!b.ok()) {
-            return;
+            return false;
         }
         const i32 cur = e.sched_.current();
         const u32 cur_addr = native::guest_address(*e.m_, e.task_);
@@ -3001,68 +3103,81 @@ struct ExecOps {
             b.w32(sem + SS_OWNER, shared ? 0 : e.task_);
             b.w16(sem + SS_NESTCOUNT, 1);
             b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
-            return;
+            return b.ok() && taken(e, sem);
         }
-        if (owner != 0 && owner == cur_addr) {
+        if ((owner != 0 && owner == cur_addr) || (shared && owner == 0)) {
             b.w16(sem + SS_NESTCOUNT, static_cast<u16>(nest + 1));
             b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
-            return;
-        }
-        if (shared && owner == 0) {
-            b.w16(sem + SS_NESTCOUNT, static_cast<u16>(nest + 1));
-            b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
-            return;
+            return b.ok() && taken(e, sem);
         }
 
-        Exec::SemWaitQueue* q = e.sem_queue(sem, true);
+        Exec::SemWaitQueue* q = cur >= 0 ? e.sem_queue(sem, true) : nullptr;
         if (q == nullptr || q->count >= Scheduler::kMaxTasks) {
             LogLine().text("exec: semaphore wait queue full").send();
             end_run(b.machine(), ExitReason::Unimplemented);
             b.stop();
-            return;
+            return false;
         }
         if (cur_addr != 0) {
             b.w32(cur_addr + TC_SIGWAIT, 0);
             b.w8(cur_addr + TC_STATE, TS_WAIT);
             enqueue(b, e.base_ + TaskWait, cur_addr);
             if (!b.ok()) {
-                return;
+                return false;
             }
         }
         q->waiters[q->count++] = Exec::SemWaitQueue::Waiter{static_cast<u32>(cur), shared};
         b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
         if (!b.ok()) {
             e.remove_sem_waiter(static_cast<u32>(cur));
-            return;
+            return false;
+        }
+        e.tasks_[cur].granted = 0;
+        e.tasks_[cur].abandoned = 0;
+        if (kept != nullptr) {
+            e.tasks_[cur].kept = *kept;
+            e.tasks_[cur].awaited = sem;
         }
         e.sched_.wait(cur);
+        give_up_kept_holds(e, b);
         e.kick_cores();
         switch_away_after_block(e, b, cur, cur_addr, false);
 
         Machine& m = b.machine();
+        if (kept != nullptr) {
+            *kept = std::move(e.tasks_[cur].kept);
+            e.tasks_[cur].kept.clear();
+        }
         if (e.sched_.current() != cur && m.cpu.exit == ExitReason::None) {
-            return;
+            return false;
+        }
+        if (e.tasks_[cur].abandoned == sem) {
+            e.tasks_[cur].abandoned = 0;
+            return false;
         }
         if (e.abort_to_boot_task_ && cur == 0) {
             e.remove_sem_waiter(static_cast<u32>(cur));
+            give_back(e, cur, sem);
             end_run(m, ExitReason::Unimplemented);
             b.stop();
-            return;
+            return false;
         }
         if (m.cpu.exit != ExitReason::None) {
             e.remove_sem_waiter(static_cast<u32>(cur));
+            give_back(e, cur, sem);
             b.stop();
-            return;
+            return false;
         }
-        if (cur == 0) {
+        if (breakable && cur == 0) {
             const u32 after = signals(e, b);
             if (b.ok() && (after & SIGBREAKF_CTRL_C) != 0) {
                 store_signals(e, b, after & ~SIGBREAKF_CTRL_C);
                 e.remove_sem_waiter(0);
+                give_back(e, cur, sem);
                 LogLine().text("exec: ObtainSemaphore interrupted by Ctrl+C").send();
                 end_run(m, ExitReason::Break);
                 b.stop();
-                return;
+                return false;
             }
         }
         if (e.has_sem_waiter(sem, static_cast<u32>(cur))) {
@@ -3070,6 +3185,36 @@ struct ExecOps {
             restore_task_from_wait(e, b, cur, cur_addr);
             end_run(m, ExitReason::Unimplemented);
             b.stop();
+            return false;
+        }
+        e.tasks_[cur].granted = 0;
+        return true;
+    }
+
+    // Wakes those that wait for a semaphore that goes, without it.
+    static void abandon_waiters(Exec& e, u32 sem) {
+        for (Exec::TaskContext& tc : e.tasks_) {
+            if (tc.granted == sem) {
+                tc.granted = 0;
+                tc.abandoned = sem;
+            }
+        }
+        Exec::SemWaitQueue* q = e.sem_queue(sem, false);
+        if (q == nullptr) {
+            return;
+        }
+        Bus b(*e.m_);
+        while (q->count > 0) {
+            const u32 wid = q->waiters[0].id;
+            pop_waiter(*q);
+            if (wid < Scheduler::kMaxTasks) {
+                e.tasks_[wid].abandoned = sem;
+                wake_sem_waiter(e, b, wid);
+            }
+        }
+        e.sem_queues_.remove(q);
+        if (e.sched_.should_switch_now()) {
+            e.pending_switch() = true;
         }
     }
 
@@ -3091,17 +3236,12 @@ struct ExecOps {
             b.w32(sem + SS_OWNER, shared ? 0 : e.task_);
             b.w16(sem + SS_NESTCOUNT, 1);
             b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
-            return b.ok() ? 1 : 0;
+            return b.ok() && taken(e, sem) ? 1 : 0;
         }
-        if (owner != 0 && owner == cur_addr) {
+        if ((owner != 0 && owner == cur_addr) || (shared && owner == 0)) {
             b.w16(sem + SS_NESTCOUNT, static_cast<u16>(nest + 1));
             b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
-            return b.ok() ? 1 : 0;
-        }
-        if (shared && owner == 0) {
-            b.w16(sem + SS_NESTCOUNT, static_cast<u16>(nest + 1));
-            b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
-            return b.ok() ? 1 : 0;
+            return b.ok() && taken(e, sem) ? 1 : 0;
         }
         return 0;
     }
@@ -3129,12 +3269,34 @@ struct ExecOps {
         e.kick_cores();
     }
 
+    // One hold of the running task's goes.
     static void release_semaphore(Exec& e, Bus& b, u32 sem_raw) {
         const u32 sem = native::guest_address(*e.m_, sem_raw);
         if (sem == 0) {
             fault_null(b);
             return;
         }
+        e.drop_hold(sem, native::guest_address(*e.m_, e.task_));
+        pass_semaphore_on(e, b, sem);
+    }
+
+    // The waiter at wid has the semaphore: its hold counts from here on.
+    static void grant(Exec& e, u32 wid, u32 sem) {
+        e.tasks_[wid].granted = sem;
+        e.note_hold(sem, native::guest_address(*e.m_, e.tasks_[wid].task_addr),
+                    e.tasks_[wid].program);
+    }
+
+    // Tells the task that asked that a watched semaphore is free.
+    static void came_free(Exec& e, Bus& b, u32 sem) {
+        if (e.release_wake_task_ != 0 && e.semaphore_watched(sem) &&
+            e.release_wake_task_ != native::guest_address(*e.m_, e.task_)) {
+            signal_task(e, b, e.release_wake_task_, e.release_wake_mask_);
+        }
+    }
+
+    // One hold fewer; the last one hands the semaphore to those waiting.
+    static void pass_semaphore_on(Exec& e, Bus& b, u32 sem) {
         i16 nest = static_cast<i16>(b.r16(sem + SS_NESTCOUNT));
         const i16 qcount = static_cast<i16>(b.r16(sem + SS_QUEUECOUNT));
         if (!b.ok() || nest <= 0) {
@@ -3163,6 +3325,7 @@ struct ExecOps {
                 }
                 b.w32(sem + SS_OWNER, e.tasks_[wid].task_addr);
                 b.w16(sem + SS_NESTCOUNT, 1);
+                grant(e, wid, sem);
                 wake_sem_waiter(e, b, wid);
                 if (e.sched_.should_switch_now()) {
                     e.pending_switch() = true;
@@ -3180,6 +3343,7 @@ struct ExecOps {
                     continue;
                 }
                 ++woken;
+                grant(e, wid, sem);
                 wake_sem_waiter(e, b, wid);
             }
             if (woken > 0) {
@@ -3197,6 +3361,7 @@ struct ExecOps {
         if (q != nullptr) {
             e.sem_queues_.remove(q);
         }
+        came_free(e, b, sem);
     }
 
     static void init_semaphore_lvo(void* ctx, Machine& m) {
@@ -3206,7 +3371,7 @@ struct ExecOps {
 
     static void obtain_semaphore_lvo(void* ctx, Machine& m) {
         Bus b(m);
-        obtain_semaphore(of(ctx), b, m.cpu.a[0], false);
+        obtain_semaphore(of(ctx), b, m.cpu.a[0], false, true);
     }
 
     static void release_semaphore_lvo(void* ctx, Machine& m) {
@@ -3224,7 +3389,7 @@ struct ExecOps {
 
     static void obtain_semaphore_shared_lvo(void* ctx, Machine& m) {
         Bus b(m);
-        obtain_semaphore(of(ctx), b, m.cpu.a[0], true);
+        obtain_semaphore(of(ctx), b, m.cpu.a[0], true, true);
     }
 
     static void attempt_semaphore_shared_lvo(void* ctx, Machine& m) {
@@ -3276,7 +3441,7 @@ struct ExecOps {
             for (u32 i = acq_count; i > 0; --i) {
                 release_semaphore(e, b, acquired[i - 1]);
             }
-            obtain_semaphore(e, b, failed_sem, false);
+            obtain_semaphore(e, b, failed_sem, false, true);
             if (!b.ok()) {
                 return;
             }
@@ -3575,6 +3740,11 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
     idle_cores_ = 0;
     forbid_scopes_ = 0;
+    no_wait_ = 0;
+    watched_.clear();
+    holds_.clear();
+    release_wake_task_ = 0;
+    release_wake_mask_ = 0;
     poll_nest_ = PollNest{};
     softint_logged_ = false;
     unknown_signal_addr_ = 0;
@@ -3984,6 +4154,7 @@ void Exec::free(u32 addr, u32 bytes) {
     }
     // A library freeing itself takes its vectors, and their patches, along.
     forget_vectors(addr, addr + size);
+    forget_semaphores(addr, addr + size);
     u32 merged = size;
     u32 after = chunk;
     if (chunk != 0 && addr + size == chunk) {
@@ -4941,6 +5112,10 @@ void Exec::set_task_end_hook(void (*hook)(void* ctx, u32 task, bool self), void*
 }
 
 void Exec::task_ended(u32 task, bool self) {
+    const NoWait ending(*this);
+    if (release_wake_task_ == native::guest_address(*m_, task)) {
+        release_wake_task_ = 0;
+    }
     for (const TaskEndHook& h : task_end_hooks_) {
         if (h.hook != nullptr) {
             h.hook(h.ctx, task, self);
@@ -4969,6 +5144,7 @@ bool Exec::add_timer_drop_hook(void (*hook)(void* ctx, u32 task), void* ctx) {
 }
 
 void Exec::drop_timer_requests_of(u32 task) {
+    const NoWait ending(*this);
     for (const DropHook& h : timer_drop_hooks_) {
         if (h.fn != nullptr) {
             h.fn(h.ctx, task);
@@ -5268,6 +5444,7 @@ void Exec::sleep_us(u64 us) {
         }
     }
     sched_.wait(cur);
+    ExecOps::give_up_kept_holds(*this, b);
     kick_cores();
 
     // Ctrl+C wakes a non-boot task out of its sleep so that Break ends its
@@ -5566,6 +5743,8 @@ void Exec::run_rescue_now() {
     }
     if (op == Rescue::Suspend) {
         sched_.suspend(id);
+        Bus b(*m_);
+        ExecOps::give_up_kept_holds(*this, b);
     } else {
         sched_.resume(id);
         pending_switch() = true;
@@ -6007,6 +6186,7 @@ void Exec::end_program(u32 task) {
     if (p != nullptr && p->doomed) {
         drop_timer_requests_of(tasks_[id].task_addr);
     }
+    release_holds(native::guest_address(*m_, tasks_[id].task_addr), program);
     settle_program(program);
 }
 
@@ -6539,6 +6719,7 @@ bool Exec::store_context(i32 slot) {
     tc.internal_calls = internal_calls_;
     tc.load_depth = load_depth_;
     tc.forbid_scopes = forbid_scopes_;
+    tc.no_wait = no_wait_;
     tc.poll_nest = poll_nest_;
     Bus b(*m_);
     tc.td_nest = static_cast<u8>(b.r8(base_ + TDNestCnt));
@@ -6561,6 +6742,7 @@ void Exec::load_context(i32 slot) {
     internal_calls_ = tc.internal_calls;
     load_depth_ = tc.load_depth;
     forbid_scopes_ = tc.forbid_scopes;
+    no_wait_ = tc.no_wait;
     poll_nest_ = tc.poll_nest;
     Bus b(*m_);
     load_identity(b, tc);
@@ -6603,6 +6785,9 @@ void Exec::reap_removed() {
 }
 
 void Exec::remove_sem_waiter(u32 task_id) {
+    if (task_id < Scheduler::kMaxTasks) {
+        tasks_[task_id].kept.clear();
+    }
     for (usize i = 0; i < sem_queues_.size();) {
         SemWaitQueue& q = sem_queues_[i];
         for (u32 j = 0; j < q.count;) {
@@ -6655,6 +6840,259 @@ Exec::SemWaitQueue* Exec::sem_queue(u32 sem_addr, bool create) {
     }
     q->addr = sem_addr;
     return q;
+}
+
+// --- the locks of the system's libraries ---------------------------------
+
+void Exec::watch_semaphore(u32 sem) {
+    if (m_ == nullptr) {
+        return;
+    }
+    const u32 at = native::guest_address(*m_, sem);
+    if (at == 0) {
+        return;
+    }
+    const auto place = std::lower_bound(watched_.begin(), watched_.end(), at);
+    if (place == watched_.end() || *place != at) {
+        watched_.insert(place, at);
+    }
+    Bus b(*m_);
+    ExecOps::init_semaphore(*this, b, at);
+}
+
+void Exec::unwatch_semaphore(u32 sem) {
+    if (m_ == nullptr) {
+        return;
+    }
+    const u32 at = native::guest_address(*m_, sem);
+    const auto place = std::lower_bound(watched_.begin(), watched_.end(), at);
+    if (place == watched_.end() || *place != at) {
+        return;
+    }
+    watched_.erase(place);
+    std::erase_if(holds_, [at](const Hold& h) { return h.sem == at; });
+    // What is left of it in memory is no semaphore to lock, and nobody
+    // holds it, so that a late release writes nothing.
+    m_->mem.write8(at + LN_TYPE, 0);
+    m_->mem.write16(at + SS_NESTCOUNT, 0);
+    m_->mem.write32(at + SS_OWNER, 0);
+    ExecOps::abandon_waiters(*this, at);
+}
+
+bool Exec::semaphore_watched(u32 sem) const {
+    return m_ != nullptr && std::binary_search(watched_.begin(), watched_.end(),
+                                               native::guest_address(*m_, sem));
+}
+
+bool Exec::lockable(u32 sem) const {
+    if (m_ == nullptr) {
+        return false;
+    }
+    const u32 at = native::guest_address(*m_, sem);
+    u32 type = 0;
+    return at != 0 && (semaphore_watched(at) ||
+                       (m_->mem.read8(at + LN_TYPE, type) && type == NT_SIGNALSEM));
+}
+
+bool Exec::holds_semaphore(u32 sem) const {
+    if (m_ == nullptr) {
+        return false;
+    }
+    const u32 at = native::guest_address(*m_, sem);
+    const u32 task = native::guest_address(*m_, task_);
+    if (std::any_of(holds_.begin(), holds_.end(),
+                    [&](const Hold& h) { return h.sem == at && h.task == task; })) {
+        return true;
+    }
+    // One exec does not watch names its exclusive owner.
+    u32 nest = 0;
+    u32 owner = 0;
+    return task_runs() && !semaphore_watched(at) &&
+           m_->mem.read16(at + SS_NESTCOUNT, nest) && static_cast<i16>(nest) > 0 &&
+           m_->mem.read32(at + SS_OWNER, owner) &&
+           native::guest_address(*m_, owner) == task;
+}
+
+bool Exec::semaphore_free(u32 sem) const {
+    u32 nest = 0;
+    return m_ != nullptr &&
+           m_->mem.read16(native::guest_address(*m_, sem) + SS_NESTCOUNT, nest) &&
+           static_cast<i16>(nest) <= 0;
+}
+
+bool Exec::may_wait() const {
+    if (m_ == nullptr || task_ == 0 || task_host_.switch_to == nullptr || sched_busy_ != 0 ||
+        switch_hold_ != 0 || no_wait_ != 0 || poll_nest_.active || native::run_ended(*m_)) {
+        return false;
+    }
+    const i32 cur = sched_.current();
+    if (cur < 0) {
+        return false;
+    }
+    const Scheduler::Slot& s = sched_.slot(static_cast<u32>(cur));
+    return s.state == TaskState::Running && !s.suspended;
+}
+
+bool Exec::obtain_semaphore(u32 sem, bool shared, std::vector<u32>* kept) {
+    if (m_ == nullptr || leave_if_removed()) {
+        return false;
+    }
+    if (!task_runs()) {
+        return try_semaphore(sem, shared) != SemaphoreTake::Busy;
+    }
+    Bus b(*m_);
+    return ExecOps::obtain_semaphore(*this, b, sem, shared, false, kept);
+}
+
+bool Exec::attempt_semaphore(u32 sem, bool shared) {
+    if (m_ == nullptr || leave_if_removed()) {
+        return false;
+    }
+    if (!task_runs()) {
+        return try_semaphore(sem, shared) != SemaphoreTake::Busy;
+    }
+    Bus b(*m_);
+    return ExecOps::attempt_semaphore(*this, b, sem, shared) != 0;
+}
+
+SemaphoreTake Exec::try_semaphore(u32 sem, bool shared) {
+    if (m_ == nullptr) {
+        return SemaphoreTake::Busy;
+    }
+    const i32 cur = sched_.current();
+    if (task_runs()) {
+        return attempt_semaphore(sem, shared) ? SemaphoreTake::Held : SemaphoreTake::Busy;
+    }
+    // On a processor's own stack no task holds anything; before the first
+    // task, whatever holds one without an owner is this code.
+    const u32 at = native::guest_address(*m_, sem);
+    u32 nest = 0;
+    u32 owner = 0;
+    const bool open = m_->mem.read16(at + SS_NESTCOUNT, nest) &&
+                      m_->mem.read32(at + SS_OWNER, owner) &&
+                      (static_cast<i16>(nest) <= 0 || (cur >= 0 && owner == 0));
+    return open ? SemaphoreTake::Open : SemaphoreTake::Busy;
+}
+
+SemaphoreTake Exec::lock_semaphore(u32 sem, bool shared, std::vector<u32>* kept) {
+    const SemaphoreTake tried = try_semaphore(sem, shared);
+    if (tried != SemaphoreTake::Busy || !may_wait() || leave_if_removed()) {
+        return tried;
+    }
+    // Outside any run, an exit left for the caller to report stays, and a wait
+    // that ends a run has none to end.
+    CpuState& cpu = m_->cpu;
+    const bool outside = m_->jit->run_depth() == 0;
+    const CpuState before = cpu;
+    if (outside) {
+        cpu.exit = ExitReason::None;
+    }
+    Bus b(*m_);
+    const bool got = ExecOps::obtain_semaphore(*this, b, sem, shared, false, kept);
+    if (outside) {
+        cpu.exit = before.exit;
+        cpu.pc = before.pc;
+        cpu.trap_number = before.trap_number;
+        cpu.fault_addr = before.fault_addr;
+    }
+    return got ? SemaphoreTake::Held : SemaphoreTake::Busy;
+}
+
+void Exec::release_semaphore(u32 sem) {
+    if (m_ == nullptr || leave_if_removed() || !holds_semaphore(sem)) {
+        return;
+    }
+    Bus b(*m_);
+    ExecOps::release_semaphore(*this, b, sem);
+}
+
+void Exec::release_program_locks(u32 task) {
+    if (m_ == nullptr || leave_if_removed()) {
+        return;
+    }
+    const i32 id = slot_of(native::guest_address(*m_, task));
+    if (id >= 0 && tasks_[id].program_root) {
+        release_holds(native::guest_address(*m_, tasks_[id].task_addr), tasks_[id].program);
+    }
+}
+
+u32 Exec::program_of(u32 task) const {
+    const i32 id = m_ != nullptr ? slot_of(native::guest_address(*m_, task)) : -1;
+    return id >= 0 ? tasks_[id].program : 0;
+}
+
+void Exec::note_hold(u32 sem, u32 task, u32 program) {
+    if (!semaphore_watched(sem)) {
+        return;
+    }
+    for (Hold& h : holds_) {
+        if (h.sem == sem && h.task == task && h.program == program) {
+            ++h.count;
+            return;
+        }
+    }
+    holds_.push_back(Hold{sem, task, program, 1});
+}
+
+// The latest taken goes first, as nested holds do. A task that gives back a
+// shared hold another took ends one of those instead, so that no more holds
+// are counted than the semaphore has.
+void Exec::drop_hold(u32 sem, u32 task) {
+    auto h = std::find_if(holds_.rbegin(), holds_.rend(), [&](const Hold& hold) {
+        return hold.sem == sem && hold.task == task;
+    });
+    if (h == holds_.rend()) {
+        h = std::find_if(holds_.rbegin(), holds_.rend(),
+                         [sem](const Hold& hold) { return hold.sem == sem; });
+    }
+    if (h != holds_.rend() && --h->count == 0) {
+        holds_.erase(std::next(h).base());
+    }
+}
+
+void Exec::wake_on_release(u32 task, u32 mask) {
+    release_wake_task_ = m_ != nullptr ? native::guest_address(*m_, task) : 0;
+    release_wake_mask_ = mask;
+}
+
+void Exec::release_holds(u32 task, u32 program) {
+    if (m_ == nullptr || task == 0) {
+        return;
+    }
+    bool released = false;
+    for (;;) {
+        const auto held = std::find_if(holds_.begin(), holds_.end(), [&](const Hold& h) {
+            return h.task == task && (program == 0 || h.program == program);
+        });
+        if (held == holds_.end()) {
+            break;
+        }
+        const Hold h = *held;
+        holds_.erase(held);
+        Bus b(*m_);
+        for (u32 i = 0; i < h.count; ++i) {
+            const u32 owner = native::guest_address(*m_, b.r32(h.sem + SS_OWNER));
+            if (static_cast<i16>(b.r16(h.sem + SS_NESTCOUNT)) <= 0 ||
+                (owner != task && owner != 0) || !b.ok()) {
+                break;
+            }
+            ExecOps::pass_semaphore_on(*this, b, h.sem);
+            released = true;
+        }
+    }
+    if (released) {
+        LogLine().text("exec: released locks the task at ").hex(task).text(" left held").send();
+    }
+}
+
+void Exec::forget_semaphores(u32 lo, u32 hi) {
+    for (;;) {
+        const auto at = std::lower_bound(watched_.begin(), watched_.end(), lo);
+        if (at == watched_.end() || *at >= hi) {
+            return;
+        }
+        unwatch_semaphore(*at);
+    }
 }
 
 void Exec::task_main(u32 id) {
@@ -7419,6 +7857,7 @@ void Exec::end_tasks_of(u32 parent) {
                 b.w8(s.task_addr + TC_STATE, TS_REMOVED);
             }
             remove_sem_waiter(i);
+            release_holds(native::guest_address(*m_, s.task_addr), 0);
             if (s.task_addr != 0) {
                 drop_timer_requests_of(s.task_addr);
             }

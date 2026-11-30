@@ -460,6 +460,11 @@ struct MessageHook {
 // What the system monitor may ask of a task.
 enum class Rescue : u8 { None, Suspend, Resume, End };
 
+// What an attempt at a semaphore for Hombre's own code came to. Open means
+// no task runs that could hold it, and none does: nothing was taken, and
+// there is nothing to give back.
+enum class SemaphoreTake : u8 { Busy, Held, Open };
+
 // A task the scheduler holds, as the system monitor reports it.
 struct TaskInfo {
     u32 task_addr = 0;
@@ -789,7 +794,7 @@ public:
     // released. self is true when the task removed itself, in which case D0
     // holds its return value. Each ctx has one hook, which a later call
     // replaces and a null hook removes; kMaxTaskEndHooks contexts at most.
-    static constexpr u32 kMaxTaskEndHooks = 4;
+    static constexpr u32 kMaxTaskEndHooks = 8;
     // helper: sets Hombre up
     void set_task_end_hook(void (*hook)(void* ctx, u32 task, bool self), void* ctx);
 
@@ -941,6 +946,69 @@ public:
     // below one that another processor runs.
     bool let_run(u32 task);  // helper: scheduler internals
 
+    // --- the locks of the system's libraries --------------------------------
+    //
+    // The libraries arbitrate with SignalSemaphores, such as a layer's lock,
+    // and take them without a call through a vector, as exec keeps its lists
+    // without one: a patch on the semaphore functions sees 68000 callers
+    // only. Of a watched semaphore exec counts who holds it, so that what a
+    // task that is removed, or a program that ends, still holds is released
+    // and nothing waits for it for good. When it goes, by unwatch_semaphore
+    // or with its memory, those that wait for it are woken without it.
+
+    // InitSemaphore on the semaphore at sem, which is watched from then on.
+    void watch_semaphore(u32 sem);          // helper: the system's locks
+    void unwatch_semaphore(u32 sem);        // helper: the system's locks
+    bool semaphore_watched(u32 sem) const;  // helper: reads exec's state
+    // Whether sem can be locked: watched, or made one by InitSemaphore.
+    bool lockable(u32 sem) const;  // helper: reads exec's state
+    // Whether the running task holds the semaphore.
+    bool holds_semaphore(u32 sem) const;  // helper: reads exec's state
+    // Whether nobody holds the semaphore.
+    bool semaphore_free(u32 sem) const;  // helper: reads exec's state
+
+    // Whether the running code may block for a semaphore: code of a running
+    // task, outside the scheduler, polls, timer expiry, a patch run that
+    // holds switches and code held with NoWait.
+    bool may_wait() const;  // helper: reads exec's state
+
+    // ObtainSemaphore, or ObtainSemaphoreShared, and their attempt forms for
+    // a library call a program makes. It waits as a task, and unlike theirs
+    // leaves a pending Ctrl+C to the program. False when the semaphore is not
+    // had: the run ended, or a watched one went first.
+    //
+    // A task that takes several semaphores gives in kept those it holds
+    // already: it goes on holding them while it waits, for as long as every
+    // holder of sem can go on. Once one waits or is suspended exec releases
+    // them for the task and takes them out of kept, so that holding them
+    // never closes a circle of tasks that wait for each other.
+    // helper: the system's locks
+    bool obtain_semaphore(u32 sem, bool shared, std::vector<u32>* kept = nullptr);
+    bool attempt_semaphore(u32 sem, bool shared);  // helper: the system's locks
+    // The same for Hombre's own code: lock_semaphore waits where may_wait
+    // says so, and try_semaphore never waits. Both give Busy when it is not
+    // had.
+    SemaphoreTake try_semaphore(u32 sem, bool shared);  // helper: the system's locks
+    // helper: the system's locks
+    SemaphoreTake lock_semaphore(u32 sem, bool shared, std::vector<u32>* kept = nullptr);
+    // ReleaseSemaphore of one hold the running task has; nothing without one.
+    void release_semaphore(u32 sem);  // helper: the system's locks
+
+    // Releases the watched semaphores that code of the program the task
+    // started took and did not give back, once that program has ended.
+    void release_program_locks(u32 task);  // helper: the system's locks
+
+    // The program the task at task runs, 0 for none.
+    u32 program_of(u32 task) const;  // helper: reads exec's state
+
+    // The machine exec runs on, null before init.
+    m68k::Machine* machine() const { return m_; }  // helper: reads exec's state
+
+    // Signals task with mask whenever another gives back a watched semaphore
+    // that nobody waits for; a task of 0 asks for nothing. A task that waits
+    // for a lock without blocking for it asks while it has work left.
+    void wake_on_release(u32 task, u32 mask);  // helper: the system's locks
+
 private:
     // Allocates from the free list of the first region, fast before chip,
     // whose attributes contain every MEMF_PUBLIC, MEMF_CHIP and MEMF_FAST
@@ -987,7 +1055,16 @@ private:
         u32 switch_hold = 0;
         u32 internal_calls = 0;
         u32 forbid_scopes = 0;
+        u32 no_wait = 0;
         PollNest poll_nest{};
+        // The semaphore a release handed the waiting task, and the watched one
+        // that went while it waited.
+        u32 granted = 0;
+        u32 abandoned = 0;
+        // The semaphores the task goes on holding while it waits for awaited,
+        // for as long as every holder of that one can go on.
+        std::vector<u32> kept;
+        u32 awaited = 0;
         // Held, suspended, where it was preempted in a patch run.
         bool held_in_patch = false;
         // Removed, and not by itself: what it still calls writes nothing.
@@ -1174,6 +1251,25 @@ private:
     bool has_sem_waiter(u32 sem_addr, u32 task_id) const;
     SemWaitQueue* sem_queue(u32 sem_addr, bool create);
 
+    // How often a task holds a watched semaphore, apart for each program whose
+    // code took it.
+    struct Hold {
+        u32 sem = 0;
+        u32 task = 0;
+        u32 program = 0;
+        u32 count = 0;
+    };
+    void note_hold(u32 sem, u32 task, u32 program);
+    void drop_hold(u32 sem, u32 task);
+    // Releases what the task holds of watched semaphores: all of it, or with a
+    // program only what that program's code took.
+    void release_holds(u32 task, u32 program);
+    // Unwatches the semaphores in [lo, hi), whose memory is going.
+    void forget_semaphores(u32 lo, u32 hi);
+    // Whether a task runs the current code. With none, as before exec runs
+    // tasks, nothing can hold a lock against another, so none is taken.
+    bool task_runs() const { return task_ != 0 && sched_.current() >= 0; }
+
     // One MemHeader and the free chunks within [lower, upper).
     struct Region {
         u32 header = 0;
@@ -1211,6 +1307,13 @@ private:
     u32 internal_calls_ = 0;
     // Above 0 while a library's code runs as under Forbid. Per task.
     u32 forbid_scopes_ = 0;
+    // Above 0 while NoWait holds the code from waiting for a lock. Per task.
+    u32 no_wait_ = 0;
+    // The watched semaphores in address order, and who holds them.
+    std::vector<u32> watched_;
+    std::vector<Hold> holds_;
+    u32 release_wake_task_ = 0;
+    u32 release_wake_mask_ = 0;
     // What the outermost poll or timer expiry on the running stack found, while
     // one runs. Per task.
     PollNest poll_nest_{};
@@ -1277,6 +1380,7 @@ private:
     friend class SchedBusy;
     friend class ForbidScope;
     friend class PollScope;
+    friend class NoWait;
     u16 open_id_ = 0;
     u16 close_id_ = 0;
     u16 expunge_id_ = 0;
@@ -1497,6 +1601,21 @@ public:
 
     ForbidScope(const ForbidScope&) = delete;
     ForbidScope& operator=(const ForbidScope&) = delete;
+
+private:
+    Exec& e_;
+};
+
+// Held over code that must go on without waiting for the system's locks, such
+// as a task's end or input that other input waits behind: what it cannot do at
+// once it leaves for later.
+class NoWait {
+public:
+    explicit NoWait(Exec& e) : e_(e) { ++e_.no_wait_; }
+    ~NoWait() { --e_.no_wait_; }
+
+    NoWait(const NoWait&) = delete;
+    NoWait& operator=(const NoWait&) = delete;
 
 private:
     Exec& e_;
