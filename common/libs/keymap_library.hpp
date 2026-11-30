@@ -147,6 +147,11 @@ public:
     // before, so a dead key followed by a letter types the accented letter.
     // helper: feeds input
     u32 map_vanilla(u16 code, u16 qualifier, u8* out, u32 max);
+    // The one character the key types under the qualifier in the default
+    // keymap, apart from what was typed before it, and without counting as
+    // typed itself; 0 for a key that types none or more.
+    // helper: reads a keymap
+    u8 key_character(u16 code, u16 qualifier);
 
 private:
     friend struct KeymapNatives;

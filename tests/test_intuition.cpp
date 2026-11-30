@@ -182,6 +182,8 @@ constexpr u16 MENUNULL = 0xFFFF;
 constexpr u32 IDCMP_MENUPICK = 0x00000100;
 constexpr u32 kMenuIdcmp = IDCMP_MENUPICK | IDCMP_MOUSEBUTTONS;
 constexpr u32 WFLG_RMBTRAP = 0x00010000;
+constexpr u32 WFLG_MENUSTATE = 0x00008000;
+constexpr u16 COMMSEQ = 0x0004;
 
 // struct DrawInfo
 constexpr u32 dri_NumPens = 2;
@@ -7665,6 +7667,38 @@ void set_iprefs_type_1_keeps_the_screen_mode_record() {
     CHECK_EQ(mode.control, 1u);
 }
 
+// IPrefs sends the mode AmigaOS starts in, HIRES at its own size in four
+// colours, before it reads screenmode.prefs. It is nobody's choice, so the
+// Workbench keeps its mode; the same record sent again is one.
+void the_mode_iprefs_starts_with_keeps_the_workbench_screen() {
+    for (const u32 mode_id : {kModeHighRes, kModeHiresLace}) {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+        const u32 screen = open_new(r, kNewScreen);
+        CHECK(screen != 0);
+        r.intuition.set_default_screen(screen);
+        const u32 planes = r.get32(screen + sc_BitMap + bm_Planes);
+
+        send_screen_mode(r, mode_id, 0xFFFF, 0xFFFF, 2, 2);
+        CHECK(!IntuitionTest::screen_mode(r.intuition).set);
+        CHECK_EQ(reset_workbench(r), screen);
+        CHECK_EQ(r.get16(screen + sc_Width), 640u);
+        CHECK_EQ(r.get16(screen + sc_Height), 400u);
+        CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 8u);
+        CHECK_EQ(r.get32(screen + sc_BitMap + bm_Planes), planes);
+
+        send_screen_mode(r, mode_id, 0xFFFF, 0xFFFF, 2, 2);
+        CHECK(IntuitionTest::screen_mode(r.intuition).set);
+        CHECK_EQ(reset_workbench(r), screen);
+        CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 2u);
+    }
+
+    // Any other record is a choice from the first one on.
+    GfxRig r;
+    send_screen_mode(r, kModeHighRes, 0xFFFF, 0xFFFF, 3, 2);
+    CHECK(IntuitionTest::screen_mode(r.intuition).set);
+}
+
 void close_workbench_does_not_wait_for_a_window_marked_to_stay() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
@@ -8872,6 +8906,219 @@ void menu_mode_ends_without_a_pick_when_the_strip_or_window_goes() {
     CHECK_EQ(window_message(r, window), 0u);
     r.intuition.close_window(window);
     CHECK(!r.intuition.window_open(window));
+}
+
+// Raw key codes of the USA keymap, and qualifier bits.
+constexpr u16 kQualLCommand = 0x0040;
+constexpr u16 kQualRCommand = 0x0080;
+constexpr u16 kKeyQ = 0x10;
+constexpr u16 kKeyW = 0x11;
+constexpr u16 kKeyO = 0x18;
+constexpr u16 kKeyS = 0x21;
+constexpr u16 kKeyZ = 0x31;
+constexpr u16 kKeyC = 0x33;
+constexpr u16 kQualRepeat = 0x0200;
+
+constexpr u16 menu_number(u32 menu, u32 item, u32 sub = 31) {
+    return static_cast<u16>(menu | (item << 5) | (sub << 11));
+}
+
+// The two title strip with command keys: Open O, Save S, Quit Q, Paste w and
+// Copy C.
+void put_command_strip(GfxRig& r) {
+    put_two_title_strip(r);
+    const std::pair<u32, u8> commands[] = {
+        {kItemA0, 'O'}, {kItemA1, 'S'}, {kItemA2, 'Q'}, {kItemB0, 'w'}, {kItemB1, 'C'}};
+    for (const auto& [item, command] : commands) {
+        r.put16(item + mi_Flags, r.get16(item + mi_Flags) | COMMSEQ);
+        r.put8(item + mi_Command, command);
+    }
+}
+
+// A screen with an active window that has the command key strip.
+struct CommandRig {
+    GfxRig r;
+    KeymapLibrary keymaps;
+    u32 window = 0;
+
+    explicit CommandRig(u32 idcmp = IDCMP_MENUPICK | IDCMP_RAWKEY, u32 flags = 0) {
+        CHECK(keymaps.init(r.machine, r.exec));
+        r.intuition.set_keymap_library(&keymaps);
+        put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+        CHECK(open_new(r, kNewScreen) != 0);
+        put_command_strip(r);
+        window = open_menu_window(r, WFLG_ACTIVATE | flags, idcmp);
+        set_strip(r, window, kMenuA);
+    }
+
+    void key(u16 code, u16 qualifier = kQualRCommand) { r.intuition.raw_key(code, qualifier); }
+
+    // The next message's class and code, 0 and 0 when there is none.
+    std::pair<u32, u32> next() {
+        const u32 msg = window_message(r, window);
+        if (msg == 0) {
+            return {0, 0};
+        }
+        const std::pair<u32, u32> got{r.get32(msg + im_Class), r.get16(msg + im_Code)};
+        reply_msg(r, msg);
+        return got;
+    }
+
+    bool none() { return next() == std::pair<u32, u32>{0, 0}; }
+    bool picked(u16 code) { return next() == std::pair<u32, u32>{IDCMP_MENUPICK, code}; }
+    bool raw(u32 code) { return next() == std::pair<u32, u32>{IDCMP_RAWKEY, code}; }
+};
+
+void a_command_key_picks_its_item_and_the_key_goes_nowhere_else() {
+    CommandRig c;
+    CHECK(c.r.intuition.is_command_key(kKeyS, kQualRCommand));
+    c.r.put16(kItemA1 + mi_NextSelect, 0x1234);
+    c.key(kKeyS);
+    CHECK(c.picked(menu_number(0, 1)));
+    CHECK(c.none());
+    CHECK_EQ(c.r.get16(kItemA1 + mi_NextSelect), static_cast<u32>(MENUNULL));
+    // Its release is Intuition's as well.
+    CHECK(c.r.intuition.is_command_key(kKeyS | kKeyUp, kQualRCommand));
+    c.key(kKeyS | kKeyUp);
+    CHECK(c.none());
+
+    // Command keys know no case.
+    c.key(kKeyC, kQualRCommand);
+    CHECK(c.picked(menu_number(1, 1)));
+    c.key(kKeyW, kQualRCommand | kQualLShift);
+    CHECK(c.picked(menu_number(1, 0)));
+    CHECK(c.none());
+}
+
+void a_command_key_needs_the_right_amiga_key_and_an_item() {
+    CommandRig c;
+    CHECK(!c.r.intuition.is_command_key(kKeyS, 0));
+    CHECK(!c.r.intuition.is_command_key(kKeyS, kQualLCommand));
+    CHECK(!c.r.intuition.is_command_key(kKeyZ, kQualRCommand));
+    c.key(kKeyS, 0);
+    CHECK(c.raw(kKeyS));
+    c.key(kKeyS, kQualLCommand);
+    CHECK(c.raw(kKeyS));
+    c.key(kKeyZ);
+    CHECK(c.raw(kKeyZ));
+    c.key(kKeyZ | kKeyUp);
+    CHECK(c.raw(kKeyZ | kKeyUp));
+    CHECK(c.none());
+    // An item that names a key without asking for it has none.
+    c.r.put16(kItemA1 + mi_Flags, ITEMTEXT | ITEMENABLED | HIGHCOMP);
+    c.key(kKeyS);
+    CHECK(c.raw(kKeyS));
+}
+
+void a_command_key_does_not_repeat() {
+    CommandRig c;
+    c.key(kKeyS);
+    CHECK(c.picked(menu_number(0, 1)));
+    c.key(kKeyS, kQualRCommand | kQualRepeat);
+    c.key(kKeyS, kQualRCommand | kQualRepeat);
+    CHECK(c.none());
+}
+
+void a_command_key_is_no_vanilla_key() {
+    CommandRig c(IDCMP_MENUPICK | IDCMP_VANILLAKEY);
+    c.key(kKeyS);
+    CHECK(c.picked(menu_number(0, 1)));
+    CHECK(c.none());
+}
+
+void command_keys_pass_over_disabled_items_and_menus() {
+    CommandRig c;
+    c.r.put16(kItemA1 + mi_Flags, ITEMTEXT | HIGHCOMP | COMMSEQ);
+    CHECK(!c.r.intuition.is_command_key(kKeyS, kQualRCommand));
+    c.key(kKeyS);
+    CHECK(c.raw(kKeyS));
+    CHECK(c.none());
+
+    c.r.put16(kMenuB + mu_Flags, 0);
+    c.key(kKeyC);
+    CHECK(c.raw(kKeyC));
+    CHECK(c.none());
+    c.r.put16(kMenuB + mu_Flags, MENUENABLED);
+    c.key(kKeyC);
+    CHECK(c.picked(menu_number(1, 1)));
+}
+
+void a_command_key_picks_a_subitem() {
+    CommandRig c;
+    const u16 flags = ITEMTEXT | ITEMENABLED | HIGHCOMP | COMMSEQ;
+    put_item(c.r, kItemA0, kFillA0, kTextA0, 0, 0, 68, 9, flags, kItemA1, kSubItem0, 0, 'O');
+    put_item(c.r, kSubItem0, kFillSub0, kTextSub0, 0, 0, 40, 9, flags, kSubItem1, 0, 0, 'Z');
+    put_item(c.r, kSubItem1, kFillSub1, kTextSub1, 0, 9, 40, 9, flags, 0, 0, 0, 'W');
+    c.key(kKeyZ);
+    CHECK(c.picked(menu_number(0, 0, 0)));
+    // The first item in the strip's order that has the key.
+    c.key(kKeyW);
+    CHECK(c.picked(menu_number(0, 0, 1)));
+    CHECK_EQ(c.r.get16(kSubItem1 + mi_NextSelect), static_cast<u32>(MENUNULL));
+    // An item that opens subitems is not picked itself.
+    c.key(kKeyO);
+    CHECK(c.raw(kKeyO));
+    // A disabled item takes its subitems with it.
+    c.r.put16(kItemA0 + mi_Flags, ITEMTEXT | HIGHCOMP);
+    c.key(kKeyZ);
+    CHECK(c.raw(kKeyZ));
+    CHECK(c.none());
+}
+
+void a_command_key_honours_checkit_toggle_and_mutual_exclude() {
+    CommandRig c;
+    const u16 toggle = ITEMTEXT | ITEMENABLED | HIGHCOMP | COMMSEQ | CHECKIT | MENUTOGGLE;
+    c.r.put16(kItemA0 + mi_Flags, toggle);
+    c.key(kKeyO);
+    CHECK(c.picked(menu_number(0, 0)));
+    CHECK_EQ(c.r.get16(kItemA0 + mi_Flags), static_cast<u32>(toggle | CHECKED));
+    c.key(kKeyO | kKeyUp);
+    c.key(kKeyO);
+    CHECK(c.picked(menu_number(0, 0)));
+    CHECK_EQ(c.r.get16(kItemA0 + mi_Flags), static_cast<u32>(toggle));
+
+    const u16 one_of = ITEMTEXT | ITEMENABLED | HIGHCOMP | COMMSEQ | CHECKIT;
+    c.r.put16(kItemA1 + mi_Flags, one_of);
+    c.r.put32(kItemA1 + mi_MutualExclude, 4);
+    c.r.put16(kItemA2 + mi_Flags, one_of | CHECKED);
+    c.r.put32(kItemA2 + mi_MutualExclude, 2);
+    c.key(kKeyS);
+    CHECK(c.picked(menu_number(0, 1)));
+    CHECK_EQ(c.r.get16(kItemA1 + mi_Flags), static_cast<u32>(one_of | CHECKED));
+    CHECK_EQ(c.r.get16(kItemA2 + mi_Flags), static_cast<u32>(one_of));
+    c.key(kKeyQ);
+    CHECK(c.picked(menu_number(0, 2)));
+    CHECK_EQ(c.r.get16(kItemA1 + mi_Flags), static_cast<u32>(one_of));
+    CHECK_EQ(c.r.get16(kItemA2 + mi_Flags), static_cast<u32>(one_of | CHECKED));
+}
+
+void rmbtrap_and_a_cleared_strip_leave_command_keys_to_the_window() {
+    CommandRig trapped(IDCMP_MENUPICK | IDCMP_RAWKEY, WFLG_RMBTRAP);
+    CHECK(!trapped.r.intuition.is_command_key(kKeyS, kQualRCommand));
+    trapped.key(kKeyS);
+    CHECK(trapped.raw(kKeyS));
+    CHECK(trapped.none());
+
+    CommandRig c;
+    c.r.cpu().a[0] = c.window;
+    CHECK_EQ(c.r.call(Base::Intuition, intuition_lvo::ClearMenuStrip), ExitReason::Halt);
+    c.key(kKeyS);
+    CHECK(c.raw(kKeyS));
+}
+
+// WFLG_MENUSTATE says that the window's menus are in use, and a key pressed
+// meanwhile picks nothing.
+void the_window_is_in_menu_state_while_its_menus_are_open() {
+    CommandRig c;
+    CHECK_EQ(c.r.get32(c.window + wd_Flags) & WFLG_MENUSTATE, 0u);
+    menu_press(c.r, 30, 50);
+    CHECK_EQ(c.r.get32(c.window + wd_Flags) & WFLG_MENUSTATE, WFLG_MENUSTATE);
+    CHECK(!c.r.intuition.is_command_key(kKeyS, kQualRCommand));
+    c.key(kKeyS);
+    CHECK(c.raw(kKeyS));
+    menu_release(c.r, 30, 50);
+    CHECK_EQ(c.r.get32(c.window + wd_Flags) & WFLG_MENUSTATE, 0u);
+    CHECK(c.picked(MENUNULL));
 }
 
 // The menu bar and an open menu's box are drawn over a drag box and the
@@ -11805,6 +12052,7 @@ int main() {
     menu_bar_and_boxes_follow_the_screen_font();
     close_and_open_workbench_follow_the_windows_and_the_pens();
     set_iprefs_type_1_keeps_the_screen_mode_record();
+    the_mode_iprefs_starts_with_keeps_the_workbench_screen();
     close_workbench_does_not_wait_for_a_window_marked_to_stay();
     open_workbench_rebuilds_the_screen_for_the_mode_of_the_prefs();
     open_workbench_fits_its_windows_to_a_smaller_screen();
@@ -11833,6 +12081,15 @@ int main() {
     menu_rmbtrap_window_still_gets_menudown_and_menuup();
     menu_mode_ends_without_a_pick_when_the_strip_or_window_goes();
     a_menu_opens_over_the_drag_box_and_images();
+    a_command_key_picks_its_item_and_the_key_goes_nowhere_else();
+    a_command_key_needs_the_right_amiga_key_and_an_item();
+    a_command_key_does_not_repeat();
+    a_command_key_is_no_vanilla_key();
+    command_keys_pass_over_disabled_items_and_menus();
+    a_command_key_picks_a_subitem();
+    a_command_key_honours_checkit_toggle_and_mutual_exclude();
+    rmbtrap_and_a_cleared_strip_leave_command_keys_to_the_window();
+    the_window_is_in_menu_state_while_its_menus_are_open();
     open_window_logs_the_title();
     draw_image_reads_plane_pick_and_plane_on_off();
     erase_image_clears_the_image_box();

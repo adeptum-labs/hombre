@@ -68,6 +68,17 @@ constexpr u32 IECODE_RBUTTON = 0x69;
 constexpr u32 IECODE_UP_PREFIX = 0x80;
 constexpr u32 IECODE_NOBUTTON = 0xFF;
 constexpr u32 IEQUALIFIER_LEFTBUTTON = 0x4000;
+constexpr u16 IEQUALIFIER_LALT = 0x0010;
+constexpr u16 IEQUALIFIER_RALT = 0x0020;
+constexpr u16 IEQUALIFIER_LCOMMAND = 0x0040;
+constexpr u16 IEQUALIFIER_RCOMMAND = 0x0080;
+constexpr u16 IEQUALIFIER_REPEAT = 0x0200;
+
+// A command key's letter in either case, among those of Latin-1.
+constexpr u8 lower_case(u8 c) {
+    const bool upper = (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7);
+    return upper ? static_cast<u8>(c + 0x20) : c;
+}
 
 // The instance data of propgclass, laid out with the class.
 constexpr u32 kPropClassBytes = 44;
@@ -2645,6 +2656,9 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     refreshes_.clear();
     ibase_lock_ = 0;
     pub_list_lock_ = 0;
+    menu_lock_ = 0;
+    menu_locked_ = false;
+    command_down_ = kNoCommandKey;
     display.front_screen = 0;
     set_front_mode(display, kInvalidModeId);
     display.palette_dirty = false;
@@ -2666,6 +2680,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         prefs = PenPrefs{};
     }
     wb_mode_ = ScreenModePrefs{};
+    wb_mode_sent_ = false;
     for (PointerShape& shape : pointer_shapes_) {
         shape = kDefaultPointerShape;
     }
@@ -2701,13 +2716,15 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         const InternalCall system(exec);
         ibase_lock_ = exec.alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         pub_list_lock_ = exec.alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        menu_lock_ = exec.alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     }
-    if (ibase_lock_ == 0 || pub_list_lock_ == 0 ||
+    if (ibase_lock_ == 0 || pub_list_lock_ == 0 || menu_lock_ == 0 ||
         !exec.add_program_end_hook(program_ended, this)) {
         return false;
     }
     exec.watch_semaphore(ibase_lock_);
     exec.watch_semaphore(pub_list_lock_);
+    exec.watch_semaphore(menu_lock_);
     exec.set_task_end_hook(task_ended, this);
     exec.set_reply_handler(reply_port_, reply_message, this);
     display.damage = DamageSink{on_damage, this};
@@ -3015,8 +3032,18 @@ void Intuition::store_pen_prefs(u32 prefs, u32 size) {
 // Type 1: the DisplayID, the Width and Height, the Depth and the Control
 // word of the screenmode.prefs IPrefs read. Nothing changes on the screen
 // until OpenWorkBench.
+//
+// Before it reads any preferences IPrefs sends the mode AmigaOS itself starts
+// in: High Res, laced or not, at the mode's own size in four colours. The
+// Workbench screen here starts in another, which stays, so that first record
+// is nobody's choice. Sent again, it is the one a screenmode.prefs holds.
 void Intuition::store_screen_mode_prefs(u32 prefs, u32 size) {
     constexpr u32 kRecordBytes = 12;
+    constexpr u32 kHires = 0x8000;
+    constexpr u32 kHiresLace = 0x8004;
+    constexpr u32 kModeOwnSize = 0xFFFF;
+    constexpr u32 kStartDepth = 2;
+    constexpr u32 kStartControl = 2;
     if (prefs == 0 || machine_ == nullptr || size < kRecordBytes) {
         return;
     }
@@ -3027,7 +3054,15 @@ void Intuition::store_screen_mode_prefs(u32 prefs, u32 size) {
                                  b.r16(prefs + 6),
                                  b.r16(prefs + 8),
                                  b.r16(prefs + 10)};
-    if (b.ok()) {
+    if (!b.ok()) {
+        return;
+    }
+    const bool starting_mode =
+        !wb_mode_sent_ && (record.mode_id == kHires || record.mode_id == kHiresLace) &&
+        record.width == kModeOwnSize && record.height == kModeOwnSize &&
+        record.depth == kStartDepth && record.control == kStartControl;
+    wb_mode_sent_ = true;
+    if (!starting_mode) {
         wb_mode_ = record;
     }
 }
@@ -6210,14 +6245,7 @@ void Intuition::set_menu_strip(u32 window, u32 menu) {
 
 // body of: SetMenuStrip set_menu_strip
 void Intuition::set_menu_strip_body(u32 window, u32 menu) {
-    if (window == 0 || machine_ == nullptr) {
-        return;
-    }
-    Bus b(*machine_);
-    b.w32(window + kWdMenuStrip, menu);
-    if (b.ok() && menu_.active && menu_.window == window) {
-        leave_menu_mode();
-    }
+    change_menu_strip(window, menu);
 }
 
 void Intuition::clear_menu_strip(u32 window) {
@@ -6232,14 +6260,65 @@ void Intuition::clear_menu_strip(u32 window) {
 
 // body of: ClearMenuStrip clear_menu_strip
 void Intuition::clear_menu_strip_body(u32 window) {
-    if (window == 0 || machine_ == nullptr) {
+    change_menu_strip(window, 0);
+}
+
+// As on AmigaOS, SetMenuStrip, ResetMenuStrip and ClearMenuStrip wait while
+// the user has any window's menus open, so that nothing reads the old strip
+// once one has returned. A caller that cannot wait for the user, such as the
+// holder of IntuitionBase's lock, which input needs, or the input task
+// itself, closes the menus of the window it changes instead.
+void Intuition::change_menu_strip(u32 window, u32 menu) {
+    if (window == 0 || machine_ == nullptr || exec_ == nullptr) {
+        return;
+    }
+    const bool was_open = window_open(window);
+    LockSet lock(*exec_);
+    lock.add(menu_lock_);
+    if (!exec_->holds_semaphore(ibase_lock_)) {
+        (void)lock.acquire();
+    }
+    // The window may have closed while this task waited.
+    if (was_open && !window_open(window)) {
         return;
     }
     Bus b(*machine_);
-    b.w32(window + kWdMenuStrip, 0);
+    b.w32(window + kWdMenuStrip, menu);
     if (b.ok() && menu_.active && menu_.window == window) {
         leave_menu_mode();
     }
+}
+
+bool Intuition::lock_menus() {
+    if (menu_locked_ || !on_input_task()) {
+        return true;
+    }
+    LockSet lock(*exec_);
+    lock.add(menu_lock_);
+    if (!lock.acquire()) {
+        return false;
+    }
+    lock.keep();
+    menu_locked_ = true;
+    return true;
+}
+
+// Only the task that holds a semaphore gives it back: menus that another one
+// closed leave it to the input task, which is woken for it.
+void Intuition::unlock_menus() {
+    if (!menu_locked_ || menu_.active) {
+        return;
+    }
+    if (!on_input_task()) {
+        wake_input();
+        return;
+    }
+    menu_locked_ = false;
+    exec_->release_semaphore(menu_lock_);
+}
+
+LockWait Intuition::input_wait(LockWait wait) const {
+    return wait == LockWait::Block && menu_locked_ && on_input_task() ? LockWait::Attempt : wait;
 }
 
 bool Intuition::modify_idcmp(u32 window, u32 flags) {
@@ -6893,8 +6972,13 @@ bool Intuition::enter_menu_mode(Bus& b, i32 x, i32 y) {
             return false;
         }
     }
+    // A program that is changing a strip finishes first.
+    if (!lock_menus()) {
+        return false;
+    }
     rec = find_window_record(window);
     if (active_window_ != window || rec == nullptr || !menu_strip_ready(b)) {
+        unlock_menus();
         return false;
     }
     MenuMode& m = menu_;
@@ -6907,6 +6991,7 @@ bool Intuition::enter_menu_mode(Bus& b, i32 x, i32 y) {
     m.sub = -1;
     m.sub_hover = false;
     m.overlay = Rect{0, 0, -1, -1};
+    b.w32(window + ndk::wd_Flags, b.r32(window + ndk::wd_Flags) | ndk::WFLG_MENUSTATE);
     reload_menu(b);
     hover_menu(b, x, y);
     return true;
@@ -6919,9 +7004,15 @@ void Intuition::leave_menu_mode() {
     const Rect old = menu_.overlay;
     menu_.active = false;
     menu_.overlay = Rect{0, 0, -1, -1};
+    if (window_open(menu_.window)) {
+        Bus b(*machine_);
+        const u32 flags = menu_.window + ndk::wd_Flags;
+        b.w32(flags, b.r32(flags) & ~ndk::WFLG_MENUSTATE);
+    }
     if (old.x1 >= old.x0 && old.y1 >= old.y0) {
         compose(menu_.screen, old);
     }
+    unlock_menus();
 }
 
 void Intuition::hover_menu(Bus& b, i32 x, i32 y) {
@@ -7022,22 +7113,119 @@ void Intuition::release_menu(Bus& b, i32 x, i32 y) {
     const bool picked =
         item_addr != 0 && m.title < m.title_count && m.titles[m.title].enabled();
     if (picked) {
-        u16 flags = static_cast<u16>(b.r16(item_addr + kMiFlags));
-        if ((flags & menu_layout::kItemCheckIt) != 0) {
-            if ((flags & menu_layout::kItemMenuToggle) != 0) {
-                flags ^= menu_layout::kItemChecked;
-            } else {
-                flags |= menu_layout::kItemChecked;
-            }
-            b.w16(item_addr + kMiFlags, flags);
-        }
-        clear_menu_checked(b, level, level_count, b.r32(item_addr + kMiMutualExclude));
-        b.w16(item_addr + kMiNextSelect, kMenuNull);
-        post_intuimessage(m.window, kIdcmpMenuPick, code);
+        pick_item(b, m.window, MenuPick{item_addr, level, level_count, code}, 0);
     } else {
         post_intuimessage(m.window, kIdcmpMenuPick, kMenuNull);
     }
     leave_menu_mode();
+}
+
+// The item's checkmark changes as its flags ask, it unchecks the items of its
+// level that it excludes, and the window hears its menu number.
+void Intuition::pick_item(Bus& b, u32 window, const MenuPick& pick, u16 qualifier) {
+    u16 flags = static_cast<u16>(b.r16(pick.item + kMiFlags));
+    if ((flags & menu_layout::kItemCheckIt) != 0) {
+        if ((flags & menu_layout::kItemMenuToggle) != 0) {
+            flags ^= menu_layout::kItemChecked;
+        } else {
+            flags |= menu_layout::kItemChecked;
+        }
+        b.w16(pick.item + kMiFlags, flags);
+    }
+    clear_menu_checked(b, pick.level, pick.level_count, b.r32(pick.item + kMiMutualExclude));
+    b.w16(pick.item + kMiNextSelect, kMenuNull);
+    post_intuimessage(window, kIdcmpMenuPick, pick.code, 0, 0, qualifier);
+}
+
+// The strip is read into the room of the open menus, which none are.
+bool Intuition::find_command(u16 code, u16 qualifier, MenuPick& pick) {
+    if ((qualifier & IEQUALIFIER_RCOMMAND) == 0 || menu_.active || string_.gadget != 0 ||
+        keymaps_ == nullptr || !window_open(active_window_)) {
+        return false;
+    }
+    Bus b(*machine_);
+    if ((b.r32(active_window_ + ndk::wd_Flags) & ndk::WFLG_RMBTRAP) != 0) {
+        return false;
+    }
+    const u32 strip = b.r32(active_window_ + kWdMenuStrip);
+    if (!b.ok() || strip == 0) {
+        return false;
+    }
+    constexpr u16 kNotTyped = IEQUALIFIER_LCOMMAND | IEQUALIFIER_RCOMMAND | IEQUALIFIER_LALT |
+                              IEQUALIFIER_RALT | IEQUALIFIER_REPEAT;
+    const u8 key = lower_case(keymaps_->key_character(
+        static_cast<u16>(code & ~IECODE_UP_PREFIX), static_cast<u16>(qualifier & ~kNotTyped)));
+    if (key == 0) {
+        return false;
+    }
+    const auto has_key = [key](const menu_layout::Item& item) {
+        return item.enabled() && item.commseq() && lower_case(item.command) == key;
+    };
+    MenuMode& m = menu_;
+    const u32 titles = read_menu_titles(b, strip, m.titles, menu_layout::kMaxTitles);
+    for (u32 t = 0; t < titles; ++t) {
+        if (!m.titles[t].enabled()) {
+            continue;
+        }
+        const u32 items =
+            read_menu_items(b, m.titles[t].first, m.items, menu_layout::kMaxItems);
+        for (u32 i = 0; i < items; ++i) {
+            const u32 number = t | (i << 5);
+            if (!m.items[i].enabled()) {
+                continue;
+            }
+            if (m.items[i].sub == 0) {
+                if (has_key(m.items[i])) {
+                    pick = MenuPick{m.items[i].addr, m.items, items,
+                                    static_cast<u16>(number | (31u << 11))};
+                    return true;
+                }
+                continue;
+            }
+            const u32 subs =
+                read_menu_items(b, m.items[i].sub, m.subs, menu_layout::kMaxSubItems);
+            for (u32 s = 0; s < subs; ++s) {
+                if (has_key(m.subs[s])) {
+                    pick = MenuPick{m.subs[s].addr, m.subs, subs,
+                                    static_cast<u16>(number | (s << 11))};
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool Intuition::is_command_key(u16 code, u16 qualifier) {
+    MenuPick pick;
+    return find_command(code, qualifier, pick);
+}
+
+// Whether the key event is the menus': a command key's press, which picks its
+// item, the repeats of that press, which pick nothing, and its release.
+bool Intuition::take_command_key(u16 code, u16 qualifier) {
+    const u16 key = static_cast<u16>(code & ~IECODE_UP_PREFIX);
+    const bool repeat = (qualifier & IEQUALIFIER_REPEAT) != 0;
+    if ((code & IECODE_UP_PREFIX) != 0 || (repeat && key == command_down_)) {
+        const bool ours = key == command_down_;
+        if (!repeat && ours) {
+            command_down_ = kNoCommandKey;
+        }
+        return ours;
+    }
+    MenuPick pick;
+    if (!find_command(code, qualifier, pick)) {
+        if (key == command_down_) {
+            command_down_ = kNoCommandKey;
+        }
+        return false;
+    }
+    command_down_ = key;
+    if (!repeat) {
+        Bus b(*machine_);
+        pick_item(b, active_window_, pick, qualifier);
+    }
+    return true;
 }
 
 void Intuition::draw_menu_overlay(Bus& b, raster::Bitmap& bitmap, const Rect& clip) {
@@ -7152,6 +7340,9 @@ void Intuition::run_input() {
     }
     ++input_depth_;
     for (;;) {
+        // Menus that another task closed are let go of before the changes
+        // that waited for them to close.
+        unlock_menus();
         run_changes();
         if (input_count_ == 0 || !ready_for_input()) {
             break;
@@ -7239,12 +7430,12 @@ void Intuition::closing_locks(LockSet& locks, u32 screen) const {
 }
 
 bool Intuition::take_screen(LockSet& locks, u32 screen, LockWait wait) {
-    return take_locks(*exec_, locks, wait,
+    return take_locks(*exec_, locks, input_wait(wait),
                       [&](LockSet& set) { screen_locks(set, screen); });
 }
 
 bool Intuition::take_window(LockSet& locks, u32 window) {
-    return take_locks(*exec_, locks, LockWait::Block,
+    return take_locks(*exec_, locks, input_wait(LockWait::Block),
                       [&](LockSet& set) { window_locks(set, window); });
 }
 
@@ -7287,8 +7478,8 @@ void Intuition::ask_change(const Change& change) {
                    !follows_one_being_made(change));
     if (in_turn) {
         making_.push_back(Making{change, task});
-        const bool made =
-            make_change(change, on_input_task() ? LockWait::Block : LockWait::Attempt);
+        const bool made = make_change(
+            change, input_wait(on_input_task() ? LockWait::Block : LockWait::Attempt));
         // What making it had made in turn is done: the task's last is this one.
         const auto own = std::find_if(making_.rbegin(), making_.rend(),
                                       [task](const Making& m) { return m.task == task; });
@@ -7338,7 +7529,8 @@ void Intuition::run_changes() {
         return;
     }
     running_changes_ = true;
-    const LockWait wait = on_input_task() ? LockWait::Block : LockWait::WhenFree;
+    const LockWait wait =
+        on_input_task() && !menu_locked_ ? LockWait::Block : LockWait::WhenFree;
     std::vector<Change> held_back;
     u32 tried = 0;
     for (;;) {
@@ -8521,6 +8713,7 @@ void Intuition::task_ended(void* ctx, u32 task, bool self) {
         in.input_task_ = 0;
         in.input_depth_ = 0;
         in.running_changes_ = false;
+        in.menu_locked_ = false;
     }
     if (task == in.workbench_hook_caller_) {
         in.workbench_hook_caller_ = 0;
@@ -11369,6 +11562,9 @@ bool Intuition::wants_keys(u32 window) const {
 }
 
 void Intuition::raw_key_now(u16 code, u16 qualifier) {
+    if (take_command_key(code, qualifier)) {
+        return;
+    }
     const u32 idcmp = window_idcmp(active_window_);
     if ((idcmp & ndk::IDCMP_RAWKEY) != 0) {
         post_intuimessage(active_window_, ndk::IDCMP_RAWKEY, code, 0, 0, qualifier);

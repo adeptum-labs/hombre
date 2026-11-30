@@ -757,6 +757,11 @@ check-patch-selftest: $(TEST_DISK)
 # click into the Pics drawer, the scroller dragged to its end, Zz.ilbm (the
 # last file, shown only scrolled) clicked, OK and Use. Each wait is a
 # second of no-op moves.
+#
+# The last boot runs Palette three times, with IPrefs and no saved screen
+# mode: Quit chosen from a menu held open for a while, Quit by its command
+# key, and Use, after which the Workbench keeps its screen. Up and Return in
+# the shell run Palette again.
 WBP_CLICK := mouse_button 1;mouse_button 0
 WBP_WAIT  := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
 WBPATTERN_PICTURE_MOUSE := mouse_move -90 -139;$(WBP_CLICK);mouse_move 0 22;$(WBP_CLICK);\
@@ -768,6 +773,11 @@ WBPATTERN_PICTURE_MOUSE := mouse_move -90 -139;$(WBP_CLICK);mouse_move 0 22;$(WB
     $(WBP_WAIT);mouse_move -262 -32;$(WBP_CLICK);$(WBP_WAIT);\
     mouse_move 0 56;$(WBP_CLICK);$(WBP_WAIT);$(WBP_WAIT);\
     mouse_move 248 -36;$(WBP_CLICK)
+PALETTE_AGAIN := $(WBP_WAIT);sendkey up;sendkey ret;$(WBP_WAIT);$(WBP_WAIT);$(WBP_WAIT)
+PALETTE_MOUSE := $(WBP_WAIT);mouse_move -127 -127;mouse_move -127 -68;mouse_move -46 0;\
+    mouse_button 2;$(WBP_WAIT);$(WBP_WAIT);$(WBP_WAIT);mouse_move 5 42;mouse_button 0;\
+    $(PALETTE_AGAIN);sendkey meta_r-q;\
+    $(PALETTE_AGAIN);mouse_move 127 127;mouse_move 127 29;mouse_move 30 0;$(WBP_CLICK)
 
 ifneq ($(and $(strip $(DISK)),$(strip $(DISK1))),)
 check-wbpattern: image $(PIC_DISK)
@@ -790,6 +800,15 @@ check-wbpattern: image $(PIC_DISK)
 	bash tools/log_order.sh build/serial.log \
 	    "m68k: extras3.1:prefs/wbpattern returned 0" \
 	    "workbench: backdrop picture Pics:Pics/Zz.ilbm"
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 "$$DISK1" \
+	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret i p r e f s ret l o a d w b ret e x t r a s 3 dot 1 shift-dot p r e f s shift-7 p a l e t t e ret" \
+	    --mouse-after "intuition: window Palette Preferences opened" \
+	    --mouse "$(PALETTE_MOUSE)" \
+	    --absent "intuition: Workbench screen " \
+	    "m68k: extras3.1:prefs/palette returned 0" "intuition: Workbench opened"
+	test "$$(grep -c 'm68k: extras3.1:prefs/palette returned 0' build/serial.log)" -eq 3
+	bash tools/log_order.sh build/serial.log \
+	    "m68k: extras3.1:prefs/palette returned 0" "intuition: Workbench opened"
 else
 check-wbpattern:
 	@echo "set DISK=<Workbench disk> and DISK1=<Extras disk>" >&2; exit 1

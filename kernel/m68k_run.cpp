@@ -835,16 +835,18 @@ void input_event(void*, const InputEventData& e) {
         const u16 qualifier = e.qualifier;
         intuition.set_qualifier(qualifier & 0x00FF);
         const bool window_reads_keys = active_window_reads_keys();
-        if ((qualifier & kQualControl) != 0) {
+        // A menu's command key is Intuition's alone: it types nothing.
+        const bool command = intuition.is_command_key(code, qualifier);
+        if ((qualifier & kQualControl) != 0 && !command) {
             if ((code & kAmigaKeyUp) == 0) {
                 ctrl_key(c, amiga_to_hid(code), hid_modifiers(qualifier));
             }
-        } else {
+        } else if (!command) {
             u8 seq[KeyDecoder::kMaxBytesPerKey];
             const usize count = raw_key_bytes(code, qualifier, seq);
             deliver_typed(c, seq, count, window_reads_keys);
         }
-        if (window_reads_keys && !intuition.string_active()) {
+        if (command || (window_reads_keys && !intuition.string_active())) {
             intuition.raw_key(code, qualifier);
         }
         return;
@@ -908,7 +910,14 @@ void poll_keys() {
         }
         intuition.set_qualifier(raw_tracker.qualifier());
         const bool window_reads_keys = active_window_reads_keys();
-        if (ctrl) {
+        // A menu's command key is Intuition's alone: it types nothing.
+        bool commands[RawKeyTracker::kMaxEvents]{};
+        bool command = false;
+        for (usize k = 0; k < event_count; ++k) {
+            commands[k] = intuition.is_command_key(events[k].code, events[k].qualifier);
+            command = command || (commands[k] && (events[k].code & kAmigaKeyUp) == 0);
+        }
+        if (ctrl && !command) {
             for (usize s = 0; s < KeyDecoder::kKeySlots; ++s) {
                 const u8 usage = slots[s];
                 if (usage == 0 || slots_have_key(prev_key_slots, usage)) {
@@ -916,11 +925,12 @@ void poll_keys() {
                 }
                 ctrl_key(c, usage, report[0]);
             }
-        } else {
+        } else if (!command) {
             deliver_typed(c, chars, count, window_reads_keys);
         }
-        if (window_reads_keys && !intuition.string_active()) {
-            for (usize k = 0; k < event_count; ++k) {
+        const bool to_window = window_reads_keys && !intuition.string_active();
+        for (usize k = 0; k < event_count; ++k) {
+            if (to_window || commands[k]) {
                 intuition.raw_key(events[k].code, events[k].qualifier);
             }
         }

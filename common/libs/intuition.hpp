@@ -401,11 +401,18 @@ public:
     // helper: reads state
     bool wants_keys(u32 window) const;
     // A key event of the keyboard for the active window: code is the Amiga
-    // raw key code, with 0x80 set for a release. A window with IDCMP_RAWKEY
-    // gets every event as it is. One with only IDCMP_VANILLAKEY gets a press
-    // that types a single character, with the character as the code.
+    // raw key code, with 0x80 set for a release. A command key picks its menu
+    // item. Of the others a window with IDCMP_RAWKEY gets every event as it
+    // is, and one with only IDCMP_VANILLAKEY a press that types a single
+    // character, with the character as the code.
     // helper: feeds input
     void raw_key(u16 code, u16 qualifier);
+    // Whether the key event is a menu's command key: right Amiga is held and
+    // the active window's strip has an item for the key that can be picked.
+    // Such a key is Intuition's alone: the caller hands it to raw_key and
+    // types nothing with it.
+    // helper: reads state
+    bool is_command_key(u16 code, u16 qualifier);
     // The keyboard qualifier the mouse button messages carry.
     // helper: feeds input
     void set_qualifier(u16 qualifier) { qualifier_ = qualifier; }
@@ -919,6 +926,15 @@ private:
         menu_layout::Geometry geometry{};
     };
 
+    // A menu item the user picks: the items of its level, which it may
+    // exclude, and its menu number.
+    struct MenuPick {
+        u32 item = 0;
+        const menu_layout::Item* level = nullptr;
+        u32 level_count = 0;
+        u16 code = 0;
+    };
+
     enum class GadgetKind : u8 {
         None = 0,
         Close = 1,
@@ -1023,6 +1039,17 @@ private:
     // they cannot be had.
     bool take_window(LockSet& locks, u32 window);
     bool on_input_task() const;
+    // While the menus are open the input task waits for no layer: the task
+    // that holds one may itself be waiting for the menus to close.
+    LockWait input_wait(LockWait wait) const;
+    // SetMenuStrip and ClearMenuStrip, which a strip of 0 stands for.
+    void change_menu_strip(u32 window, u32 menu);
+    // The input task holds the menu lock while the menus are open, so that a
+    // program changing a strip waits until they close. False when it cannot
+    // be had.
+    bool lock_menus();
+    // Gives the menu lock back once no menus are open.
+    void unlock_menus();
     // Makes the change now when its locks can be had, else leaves it for
     // later. Changes to one window or screen are made in the order asked, as
     // are those to the depth order of a screen's windows and of the screens.
@@ -1188,7 +1215,16 @@ private:
     void reload_menu(native::Bus& b);
     void hover_menu(native::Bus& b, i32 x, i32 y);
     void release_menu(native::Bus& b, i32 x, i32 y);
+    void pick_item(native::Bus& b, u32 window, const MenuPick& pick, u16 qualifier);
     void clear_menu_checked(native::Bus& b, const menu_layout::Item* items, u32 count, u32 mask);
+    // The item of the active window's strip the key event is the command key
+    // of: right Amiga is held, and it is the first item in the strip's order
+    // with the key that can be picked. Items of a disabled menu, disabled
+    // items with their subitems, and items that open subitems cannot. A
+    // window that traps the right button has no menu operations, and there
+    // are none while menus are open or a string gadget is being edited.
+    bool find_command(u16 code, u16 qualifier, MenuPick& pick);
+    bool take_command_key(u16 code, u16 qualifier);
     void draw_menu_overlay(native::Bus& b, raster::Bitmap& bitmap, const Rect& clip);
     Rect menu_overlay(const ScreenRecord& srec) const;
     bool start_drag(u32 window, i32 x, i32 y);
@@ -1349,6 +1385,7 @@ private:
     u32 palette_prefs_[256]{};
     PenPrefs pen_prefs_[2];
     ScreenModePrefs wb_mode_;
+    bool wb_mode_sent_ = false;  // whether IPrefs has sent a screen mode
     // The pointer images IPrefs sent, the normal one then the busy one, and
     // the BitMaps they came from, which IPrefs gets back to free when
     // a new one replaces them. Only the normal one is shown, through
@@ -1434,6 +1471,12 @@ private:
     // list's.
     u32 ibase_lock_ = 0;
     u32 pub_list_lock_ = 0;
+    // The menu lock, and whether the input task holds it for open menus.
+    u32 menu_lock_ = 0;
+    bool menu_locked_ = false;
+    // The key a command key press went down on, until it is released.
+    static constexpr u16 kNoCommandKey = 0xFFFF;
+    u16 command_down_ = kNoCommandKey;
     std::vector<Change> changes_;
     std::vector<Making> making_;
     u32 change_serial_ = 0;

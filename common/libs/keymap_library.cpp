@@ -625,6 +625,20 @@ u32 KeymapLibrary::map_vanilla(u16 code, u16 qualifier, u8* out, u32 max) {
     return b.ok() ? count : 0;
 }
 
+u8 KeymapLibrary::key_character(u16 code, u16 qualifier) {
+    if (scratch_ == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    const u32 count =
+        map_code(b, {code, qualifier}, KeyDown{}, scratch_, kScratchBytes, default_);
+    if (count != 1) {
+        return 0;
+    }
+    const u8 character = static_cast<u8>(b.r8(scratch_));
+    return b.ok() ? character : 0;
+}
+
 u32 KeymapLibrary::map_raw(Bus& b, u32 event, u32 buffer, u32 length, u32 keymap) {
     if (event == 0) {
         return 0;

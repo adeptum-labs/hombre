@@ -1085,6 +1085,208 @@ void menus_wait_for_a_locked_layer() {
     CHECK(s.bytes(s.screen + sc_BitMap) != before);
 }
 
+// A scene whose active first window has a menu with one item and hears of
+// picks, the menus run by the input task.
+struct MenuScene : Scene {
+    static constexpr u32 kItem = kMenu + 0x40;
+    static constexpr u32 kStripAt = 28;  // Window.MenuStrip
+    static constexpr u32 kPick = 0xF800;
+
+    u32 port = 0;
+    std::vector<u8> closed;  // the screen before the menus opened
+
+    MenuScene() {
+        call(intui(), intuition_lvo::ActivateWindow, {{Reg::A0, first}});
+        call(intui(), intuition_lvo::ModifyIDCMP, {{Reg::A0, first}, {Reg::D0, 0x100}});
+        port = r.get32(first + wd_UserPort);
+        CHECK(port != 0);
+        strip(*this);
+        CHECK(g_intuition.start_input_task());
+        g_intuition.set_menu_strip(first, kMenu);
+        closed = bytes(screen + sc_BitMap);
+    }
+
+    static void strip(Scene& s) {
+        menu_strip(s);
+        for (u32 i = 0; i < 34; ++i) {
+            s.r.put8(kItem + i, 0);
+        }
+        s.r.put32(kMenu + 18, kItem);  // FirstItem
+        s.r.put16(kItem + 8, 70);      // Width
+        s.r.put16(kItem + 10, 10);     // Height
+        s.r.put16(kItem + 12, 0x0052);  // ITEMTEXT, ITEMENABLED, HIGHCOMP
+    }
+
+    void input() { (void)run(g_intuition.input_task()); }
+
+    void open_menus() {
+        g_intuition.pointer_event(20, 2, kMouseRight, kMouseRight, 0, true);
+        input();
+        CHECK(open());
+    }
+    // The item lies in the box below the bar, past the box's frame.
+    void pick_the_item() {
+        const i32 y = static_cast<i32>(r.get8(screen + sc_BarHeight)) + 7;
+        g_intuition.pointer_event(20, y, kMouseRight, 0, 0, true);
+        g_intuition.pointer_event(20, y, 0, 0, kMouseRight, false);
+        input();
+    }
+
+    bool open() const { return bytes(screen + sc_BitMap) != closed; }
+    u32 strip_of(u32 window) const { return r.get32(window + kStripAt); }
+
+    // The code of the next message, 0 without one.
+    u32 picked() {
+        const u32 message = call(execlib(), exec_lvo::GetMsg, {{Reg::A0, port}});
+        if (message == 0) {
+            return 0;
+        }
+        const u32 code = r.get16(message + im_Code);
+        call(execlib(), exec_lvo::ReplyMsg, {{Reg::A1, message}});
+        return code;
+    }
+
+    u32 clearer(u32 window, bool& done) {
+        const u32 task = tasks.spawn([window, &done] {
+            call(intui(), intuition_lvo::ClearMenuStrip, {{Reg::A0, window}});
+            done = true;
+        });
+        CHECK(run(task));
+        return task;
+    }
+};
+
+// A program that changes a menu strip waits until the user has finished with
+// the menus, its own window's or another's.
+void a_strip_change_waits_for_the_open_menus() {
+    MenuScene s;
+    s.open_menus();
+    bool cleared = false;
+    const u32 program = s.clearer(s.first, cleared);
+    bool set = false;
+    const u32 other = s.tasks.spawn([&] {
+        call(intui(), intuition_lvo::SetMenuStrip, {{Reg::A0, s.second}, {Reg::A1, kMenu}});
+        set = true;
+    });
+    CHECK(s.run(other));
+    CHECK(!cleared && !set);
+    CHECK(Tasks::waiting(program) && Tasks::waiting(other));
+    CHECK_EQ(s.strip_of(s.first), kMenu);
+    CHECK_EQ(s.strip_of(s.second), 0u);
+    CHECK(s.open());
+    CHECK_EQ(s.picked(), 0u);
+
+    s.pick_the_item();
+    (void)s.run(program);
+    (void)s.run(other);
+    CHECK(cleared && set);
+    CHECK_EQ(s.strip_of(s.first), 0u);
+    CHECK_EQ(s.strip_of(s.second), kMenu);
+    CHECK_EQ(s.picked(), MenuScene::kPick);
+    CHECK(!s.open());
+}
+
+// The menus keep nobody out once they are closed again.
+void a_strip_changes_at_once_while_no_menu_is_open() {
+    MenuScene s;
+    bool cleared = false;
+    s.clearer(s.first, cleared);
+    CHECK(cleared);
+    CHECK_EQ(s.strip_of(s.first), 0u);
+    g_intuition.set_menu_strip(s.first, kMenu);
+    s.open_menus();
+    s.pick_the_item();
+    bool again = false;
+    s.clearer(s.first, again);
+    CHECK(again);
+}
+
+// Input needs IntuitionBase's lock, so its holder cannot wait for the user:
+// the menus of the window close instead.
+void a_holder_of_lock_ibase_closes_the_menus_it_changes() {
+    MenuScene s;
+    s.open_menus();
+    bool cleared = false;
+    const u32 program = s.tasks.spawn([&] {
+        call(intui(), intuition_lvo::LockIBase);
+        call(intui(), intuition_lvo::ClearMenuStrip, {{Reg::A0, s.first}});
+        cleared = true;
+        call(intui(), intuition_lvo::UnlockIBase);
+    });
+    CHECK(s.run(program));
+    CHECK(cleared);
+    CHECK_EQ(s.strip_of(s.first), 0u);
+    CHECK(!s.open());
+    s.input();
+    bool next = false;
+    s.clearer(s.second, next);
+    CHECK(next);
+    s.pick_the_item();
+    CHECK_EQ(s.picked(), 0u);
+}
+
+// While the menus are open the input task waits for no layer, whose holder
+// may be waiting for the menus.
+void open_menus_close_while_a_layer_holder_waits_for_them() {
+    MenuScene s;
+    s.open_menus();
+    bool cleared = false;
+    const u32 holder = s.tasks.spawn([&] {
+        lock_rom(s.layer(s.second));
+        call(intui(), intuition_lvo::ClearMenuStrip, {{Reg::A0, s.first}});
+        cleared = true;
+        unlock_rom(s.layer(s.second));
+    });
+    CHECK(s.run(holder));
+    CHECK(!cleared);
+    call(intui(), intuition_lvo::MoveWindow,
+         {{Reg::A0, s.second}, {Reg::D0, 10}, {Reg::D1, 0}});
+    s.input();
+    CHECK_EQ(s.left(s.second), 150u);
+    s.pick_the_item();
+    (void)s.run(holder);
+    s.input();
+    CHECK(cleared);
+    CHECK_EQ(s.picked(), MenuScene::kPick);
+    CHECK_EQ(s.left(s.second), 160u);
+}
+
+// A window closed under open menus takes them along, and a change of its
+// strip that waited writes nothing.
+void closing_the_menus_window_lets_a_waiting_change_go() {
+    MenuScene s;
+    s.open_menus();
+    bool set = false;
+    const u32 program = s.tasks.spawn([&] {
+        call(intui(), intuition_lvo::SetMenuStrip, {{Reg::A0, s.first}, {Reg::A1, kMenu}});
+        set = true;
+    });
+    CHECK(s.run(program));
+    CHECK(!set);
+    call(intui(), intuition_lvo::CloseWindow, {{Reg::A0, s.first}});
+    s.input();
+    (void)s.run(program);
+    CHECK(set);
+    CHECK(!g_intuition.window_open(s.first));
+}
+
+// A removed waiter leaves nothing behind, and the menus stay with the user.
+void a_removed_task_stops_waiting_for_the_menus() {
+    MenuScene s;
+    s.open_menus();
+    bool cleared = false;
+    const u32 program = s.clearer(s.first, cleared);
+    call(execlib(), exec_lvo::RemTask, {{Reg::A1, program}});
+    CHECK(s.open());
+    s.pick_the_item();
+    CHECK(!cleared);
+    CHECK_EQ(s.strip_of(s.first), kMenu);
+    CHECK_EQ(s.picked(), MenuScene::kPick);
+    bool next = false;
+    s.clearer(s.first, next);
+    CHECK(next);
+}
+
 // --- public screens ------------------------------------------------------
 
 u32 lock_pub() { return call(intui(), intuition_lvo::LockPubScreen); }
@@ -2040,6 +2242,12 @@ constexpr Test kTests[] = {
     TEST(begin_refresh_locks_the_window_layer),
     TEST(obtain_gir_port_locks_the_gadgets_window),
     TEST(menus_wait_for_a_locked_layer),
+    TEST(a_strip_change_waits_for_the_open_menus),
+    TEST(a_strip_changes_at_once_while_no_menu_is_open),
+    TEST(a_holder_of_lock_ibase_closes_the_menus_it_changes),
+    TEST(open_menus_close_while_a_layer_holder_waits_for_them),
+    TEST(closing_the_menus_window_lets_a_waiting_change_go),
+    TEST(a_removed_task_stops_waiting_for_the_menus),
     TEST(a_locked_public_screen_does_not_close),
     TEST(close_workbench_refuses_with_visitors),
     TEST(a_private_screen_refuses_lock_pub_screen),
