@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../library_lock.hpp"
 #include "../m68k_cpu.hpp"
 #include "../m68k_jit.hpp"
 #include "../sched.hpp"
@@ -357,25 +358,58 @@ constexpr u8 NT_SIGNALSEM = 15;
 
 // Host context-switch and idle interface supplied by the kernel (or a fake
 // in unit tests).
+//
+// A host of several processors gives the lock and every service after it, and
+// has to be set before init, which the processor numbered 0 calls: from then
+// on it holds the lock, as every processor does while it runs the system's
+// own code, and the others call enter_core. A host without the lock is one
+// processor, and the services after it are not used.
 struct TaskHost {
     // Creates a host context that will call Exec::task_main(id) when first
     // switched to. False when no stack can be had.
     bool (*create)(void* ctx, u32 id) = nullptr;
-    // Saves the running host context of `from` and resumes `to`.
+    // Saves the running host context of `from` and resumes `to`. The context
+    // Scheduler::kMaxTasks + n is processor n's own stack, no task's: the one
+    // it called enter_core on, and for processor 0, which calls none, one
+    // that create makes during init.
     void (*switch_to)(void* ctx, u32 from, u32 to) = nullptr;
-    // Frees the context of a removed task that is not running.
+    // Frees the context of a removed task that no processor runs or stands on.
     void (*destroy)(void* ctx, u32 id) = nullptr;
-    // True once per time slice (take_need_resched).
+    // True once per time slice of the calling processor (take_need_resched).
+    // With several processors the tick that sets it also calls
+    // Jit::request_resched for its processor.
     bool (*slice_over)(void* ctx) = nullptr;
-    // Polls input and flushes the display without halting; called at slice end.
+    // Polls input and flushes the display without halting; called at slice
+    // end. With several processors every one calls it, holding the lock, also
+    // before it halts: it polls devices on processor 0 only. On a processor's
+    // own stack no task is current when it does.
     void (*poll)(void* ctx) = nullptr;
     // Polls input and halts until the next interrupt; called while no
     // task can run. False when nothing can ever wake a waiter (no
-    // keyboard).
+    // keyboard). Not used with several processors.
     bool (*idle)(void* ctx) = nullptr;
     // Monotonic microseconds since boot, or null when no clock is wired.
     u64 (*now_us)(void* ctx) = nullptr;
     void* ctx = nullptr;
+    // Lets one processor at a time into the system's own code.
+    LibraryLock<>* lock = nullptr;
+    // The calling processor, below core_count.
+    u32 (*core)(void* ctx) = nullptr;
+    // How many processors run tasks, numbered from 0, Scheduler::kMaxCores
+    // at most.
+    u32 (*core_count)(void* ctx) = nullptr;
+    // Interrupts another processor, which ends its halt.
+    void (*kick)(void* ctx, u32 core) = nullptr;
+    // Halts the calling processor until an interrupt, such as a kick or its
+    // timer tick, with interrupts on. Returns at once, without halting, once
+    // *kicks differs from seen: it looks with interrupts off and halts with
+    // no interrupt in between (cli, look, sti and hlt). False when no input
+    // can ever come that would wake a task, as idle answers.
+    bool (*halt)(void* ctx, const u32* kicks, u32 seen) = nullptr;
+    // Executes a serializing instruction.
+    void (*serialize)(void* ctx) = nullptr;
+    // One turn of a wait for another processor, such as for the lock.
+    void (*relax)(void* ctx) = nullptr;
 };
 
 // Called at slice end, yield points, and before idling in Wait/Delay to
@@ -616,6 +650,20 @@ public:
     // Entry point for newly created host task contexts.
     void task_main(u32 id);  // helper: scheduler internals
 
+    // Runs tasks on a processor other than the first, with several of them:
+    // the processor calls it once, without the lock, on a stack of its own,
+    // which no task runs on. It halts there until it may take a task, and
+    // switches to it; it is back there whenever its task is removed and it
+    // may take no other. A host whose switch_to returns gets control back
+    // with the lock held and the processor on that task.
+    void enter_core();  // helper: scheduler internals
+
+    // Waits for an interrupt, as the kernel does for a key, with several
+    // processors: the lock is dropped meanwhile, and the running task stays
+    // this processor's, which goes on with it afterwards. A task removed
+    // meanwhile runs no further. False, and nothing done, with one processor.
+    bool idle_unlocked();  // helper: scheduler internals
+
     // Yields from the boot task when another task is Ready and scheduling is
     // permitted.
     void yield_if_ready();  // helper: scheduler internals
@@ -627,7 +675,9 @@ public:
 
     // Removes and reaps every non-detached task the boot task created, and
     // their non-detached descendants, and clears their semaphore wait queue
-    // entries.
+    // entries. One another processor runs or stands on is reaped once that
+    // one leaves it; away from the boot task, with several processors, it is
+    // woken to take over on its own.
     void end_child_tasks();  // helper: scheduler internals
 
     // Removes and reaps every non-detached task whose parent is the task at
@@ -679,6 +729,9 @@ public:
     // too; ending it ends its 68000 code with Stopped. Ending a shell or the
     // boot task stops only the command it runs; one at its prompt is ended
     // through set_end_hook. Any other task is removed, a damaged one too.
+    // With several processors any carries it out, the others paused, but for
+    // an End of the code of a task another halts on: that is left to its
+    // processor.
     void request_rescue(Rescue op, u32 slot, u32 task_addr);  // helper: scheduler internals
     void run_rescue();  // helper: scheduler internals
 
@@ -692,7 +745,8 @@ public:
 
     // The task FindTask(0) and ExecBase->ThisTask report, and whose
     // tc_SigRecvd SetSignal and Wait use. It may be set before init and is
-    // kept across it.
+    // kept across it. It names the boot task: with several processors, on one
+    // running another task, only the boot task's record changes.
     void set_this_task(u32 task_addr);  // helper: scheduler internals
 
     // The running task's guest address.
@@ -873,7 +927,8 @@ public:
     // Lets the Ready task at task run now, from a native of the running
     // task that waits for it, as Wait lets other tasks run under Forbid;
     // back once the caller is picked again. False when that task is not
-    // Ready or is the caller, or no switch could be made.
+    // Ready or is the caller, or no switch could be made, as for a task
+    // below one that another processor runs.
     bool let_run(u32 task);  // helper: scheduler internals
 
 private:
@@ -913,6 +968,9 @@ private:
         u32 sched_busy = 0;
         u32 switch_hold = 0;
         u32 internal_calls = 0;
+        u32 forbid_scopes = 0;
+        // Held, suspended, where it was preempted in a patch run.
+        bool held_in_patch = false;
         u32 task_addr = 0;
         u32 parent = 0;
         u64 budget = 0;
@@ -980,7 +1038,9 @@ private:
                          const NativeVector* fns, u32 count, void* ctx, u32 pos_size,
                          FunctionSlot* slots);
     void maybe_preempt();
-    void hold_while_suspended();
+    // preempted says the task's own code was stopped, rather than that it
+    // waited.
+    void hold_while_suspended(bool preempted);
     void end_for_rescue(u32 slot, const TaskInfo& info);
     void run_rescue_now();
     void stop_command_of(u32 slot);
@@ -1006,15 +1066,86 @@ private:
     void keep_deaf_ports(u32 id);
     void free_program_blocks(u32 id, bool keep_ports);
     bool switch_to_task(i32 next_id);
+    // What the shared objects are loaded with: the task in slot, or with -1
+    // the processor's own stack, which has no task.
+    TaskContext& context_of(i32 slot) {
+        return slot >= 0 ? tasks_[slot] : own_contexts_[this_core()];
+    }
     // Saves what the shared objects and ExecBase hold of the task in slot,
     // the one they are loaded with: all that a task has of its own there.
     // False if its nest counts could not be written to its Task.
-    bool store_context(u32 slot);
+    bool store_context(i32 slot);
     // Loads them with what store_context saved of the task in slot.
-    void load_context(u32 slot);
+    void load_context(i32 slot);
     // The part of load_context that says which task is running: FindTask(0),
     // ThisTask and the nest counts.
-    void load_identity(native::Bus& b, u32 slot);
+    void load_identity(native::Bus& b, const TaskContext& tc);
+    // --- several processors -------------------------------------------------
+    //
+    // A processor holds the lock while it runs exec: the scheduler looks from
+    // it, and the shared objects hold its task. With one processor, what is
+    // asked here answers as for it, and nothing else of these runs.
+
+    // The calling processor's number, 0 with one.
+    u32 this_core() const;
+    // Whether a switch is due on the calling processor.
+    bool& pending_switch() { return pending_switch_[this_core()]; }
+    // Waits until the lock is this processor's.
+    void lock_core();
+    // Puts the processor's task away and drops the lock.
+    void release_core();
+    // Takes the lock and puts the processor's task in place again. False if it
+    // has none or its task was removed meanwhile.
+    bool acquire_core();
+    // Whether the running task's code may go on without the lock.
+    bool may_release() const;
+    // Answers a change of the nest counts that translated code made.
+    void nest_changed();
+    // Whether no other processor may run while the loaded task goes on.
+    bool keeps_others_out() const;
+    // Makes this processor the lock's owner, and pauses the others, exactly
+    // while keeps_others_out says so.
+    void update_owner();
+    // Interrupts the processors that now have something to do: an idle one for
+    // a Ready task it may take, one whose task has to give way.
+    void kick_cores();
+    // Wakes a processor out of its halt, or interrupts it.
+    void kick_core(u32 core);
+    // The other processor that runs the task in slot or stands on its stack,
+    // -1 for none.
+    i32 core_elsewhere(i32 slot) const;
+    // Makes a processor look at its task again.
+    void evict(u32 core);
+    // Halts this processor, the lock dropped, until it is kicked or
+    // interrupted. Its task stays its own, parked. What the host's halt said.
+    bool idle_core();
+    // Whether a task runs on another processor, or is ready there.
+    bool others_may_run() const;
+    // Whether another processor has a claim on the boot task.
+    bool boot_elsewhere() const;
+    // Whether the running task was removed by another processor; if so it is
+    // left for good, its run ended.
+    bool abandon_if_removed(native::Bus& b);
+    // Puts the running task back on TaskReady, as it is parked.
+    void queue_current(native::Bus& b);
+    // Has the processor go on with its parked or queued task.
+    void resume_current(native::Bus& b);
+    // Stands on the running task's stack while another processor runs a higher
+    // one and this one has nothing it may take.
+    void give_way();
+    // Leaves the task in slot, which was removed, for the processor's own
+    // stack, so that its stack and memory can go.
+    void leave_removed(i32 slot);
+    // Runs on the processor's own stack while it has no task: takes one as
+    // soon as it may, and polls and halts meanwhile.
+    void idle_loop();
+    // While the processor keeps the others out, the tasks they run are on
+    // TaskReady as preempted ones are, for a program that walks the lists.
+    void list_tasks_elsewhere(bool listed);
+    void show_task(u32 slot);
+    // Takes a task shown so off TaskReady again; any other is left alone.
+    void hide_task(u32 slot);
+    bool shown(u32 slot) const { return (shown_ >> slot & 1u) != 0; }
     void reap_removed();
     void remove_sem_waiter(u32 task_id);
     bool has_sem_waiter(u32 sem_addr, u32 task_id) const;
@@ -1055,6 +1186,8 @@ private:
     // Above 0 while Hombre's own code makes a library call: what it
     // allocates belongs to no program. Per task.
     u32 internal_calls_ = 0;
+    // Above 0 while a library's code runs as under Forbid. Per task.
+    u32 forbid_scopes_ = 0;
     // The slots of exec's gated functions, in the order of their
     // definitions.
     enum Gate : u32 {
@@ -1116,6 +1249,7 @@ private:
     static constexpr u32 kPatchStackRoom = 256;
     bool has_stack_room() const;
     friend class SchedBusy;
+    friend class ForbidScope;
     u16 open_id_ = 0;
     u16 close_id_ = 0;
     u16 expunge_id_ = 0;
@@ -1177,8 +1311,22 @@ private:
     void drop_timer_requests_of(u32 task);
     Scheduler sched_{};
     TaskContext tasks_[Scheduler::kMaxTasks]{};
+    // What each processor's own stack is loaded with, and the 68000 stack it
+    // has there for what a poll runs.
+    static constexpr u32 kOwnStackBytes = 4096;
+    TaskContext own_contexts_[Scheduler::kMaxCores]{};
+    // The slots of the tasks that list_tasks_elsewhere put on TaskReady, a
+    // bit for each.
+    u32 shown_ = 0;
     SlotList<SemWaitQueue> sem_queues_{kMaxSemaphores};
-    bool pending_switch_ = false;
+    // A switch that is due, one for each processor.
+    bool pending_switch_[Scheduler::kMaxCores]{};
+    // Set by init for a host of several processors.
+    bool multi_ = false;
+    // Counts the kicks of each processor, which its halt looks at.
+    u32 kicks_[Scheduler::kMaxCores]{};
+    // The processors that halt in idle_core and were not kicked since.
+    u32 idle_cores_ = 0;
     bool softint_logged_ = false;
     u32 unknown_signal_addr_ = 0;  // the last logged unknown Signal target
     bool every_task_waits_logged_ = false;
@@ -1300,6 +1448,27 @@ public:
 private:
     Exec& e_;
     u32 outside_;
+};
+
+// Held over a library's Open, Close, Expunge and init, which AmigaOS calls
+// under Forbid: with several processors no other runs meanwhile, until the
+// task blocks. With one it changes nothing.
+class ForbidScope {
+public:
+    explicit ForbidScope(Exec& e) : e_(e) {
+        ++e_.forbid_scopes_;
+        e_.update_owner();
+    }
+    ~ForbidScope() {
+        --e_.forbid_scopes_;
+        e_.update_owner();
+    }
+
+    ForbidScope(const ForbidScope&) = delete;
+    ForbidScope& operator=(const ForbidScope&) = delete;
+
+private:
+    Exec& e_;
 };
 
 // Held over the code that runs between two instructions of whatever task is

@@ -1,0 +1,2605 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+// exec on several processors, which are made of host stacks. In most tests
+// one host thread runs them in turn, so that every order of events is the
+// test's choice: a processor goes on only when a task of the test, a halt or a
+// wait hands the thread to it. In the last ones each processor is a host
+// thread of its own, and tasks move between the threads with their stacks.
+
+#include "libs/exec.hpp"
+#include "check.hpp"
+#include "exec_rig.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <functional>
+#include <mutex>
+#include <pthread.h>
+#include <sanitizer/common_interface_defs.h>
+#include <thread>
+#include <ucontext.h>
+#include <unistd.h>
+
+using namespace hombre;
+using namespace hombre::m68k;
+using namespace hombre::ndk;
+using namespace exec_rig;
+
+namespace hombre {
+struct ExecTest {
+    static void release(Exec& e) { e.release_core(); }
+    static bool acquire(Exec& e) { return e.acquire_core(); }
+    static u32 call_depth(const Exec& e) { return e.call_depth_; }
+    static bool rescue_pending(const Exec& e) { return e.rescue_op_ != Rescue::None; }
+    static bool task_stop(const Exec& e, i32 slot) { return e.tasks_[slot].run_state.stop; }
+    static u32 task_program(const Exec& e, i32 slot) { return e.tasks_[slot].program; }
+    static bool program_alive(const Exec& e, u32 program) { return e.program_alive(program); }
+    // As a patch called from C++ outside any run holds switches off.
+    static void hold_switches(Exec& e, u32 count) { e.switch_hold_ = count; }
+    static void reap(Exec& e) { e.reap_removed(); }
+};
+}  // namespace hombre
+
+namespace {
+
+// --- processors made of host stacks --------------------------------------
+
+// As CHECK, from any host thread: nothing is counted.
+#define HOST_CHECK(expr)                                  \
+    do {                                                  \
+        if (!(expr)) {                                    \
+            check::fail(__FILE__, __LINE__, #expr);       \
+        }                                                 \
+    } while (false)
+
+// A context for each task's slot and one for each processor's own stack.
+constexpr u32 kContexts = Scheduler::kMaxTasks + Scheduler::kMaxCores;
+constexpr usize kHostStackBytes = 256 * 1024;
+constexpr u32 kNoContext = ~u32{0};
+// The turns of a wait after which the processors are taken to be stuck.
+constexpr u32 kStuck = 100000;
+
+// The processor the calling host thread is.
+thread_local u32 t_core = 0;
+
+struct Context {
+    ucontext_t uc{};
+    std::vector<u8> stack;  // none for a host thread's own stack
+    const void* bottom = nullptr;
+    usize bytes = 0;
+    void* fake_stack = nullptr;  // what the sanitizer keeps of it
+    void (*entry)(u32 arg) = nullptr;
+    u32 arg = 0;
+};
+
+// The context a new one starts in.
+thread_local Context* t_starting = nullptr;
+
+void begin_context() {
+    __sanitizer_finish_switch_fiber(nullptr, nullptr, nullptr);
+    Context& self = *t_starting;
+    self.entry(self.arg);
+    check::fail(__FILE__, __LINE__, "a context ran to its end");
+}
+
+// Saves the running stack in from and goes on on to's. Back once something
+// goes on from again.
+void jump(Context& from, Context& to) {
+    t_starting = &to;
+    __sanitizer_start_switch_fiber(&from.fake_stack, to.bottom, to.bytes);
+    HOST_CHECK(swapcontext(&from.uc, &to.uc) == 0);
+    __sanitizer_finish_switch_fiber(from.fake_stack, nullptr, nullptr);
+}
+
+void make_context(Context& c, void (*entry)(u32), u32 arg) {
+    c.stack.assign(kHostStackBytes, 0);
+    c.bottom = c.stack.data();
+    c.bytes = c.stack.size();
+    c.fake_stack = nullptr;
+    c.entry = entry;
+    c.arg = arg;
+    HOST_CHECK(getcontext(&c.uc) == 0);
+    c.uc.uc_stack.ss_sp = c.stack.data();
+    c.uc.uc_stack.ss_size = c.stack.size();
+    c.uc.uc_link = nullptr;
+    makecontext(&c.uc, begin_context, 0);
+}
+
+// The bounds of the calling thread's own stack, for the context that is it.
+void use_this_stack(Context& c) {
+    pthread_attr_t attr;
+    HOST_CHECK(pthread_getattr_np(pthread_self(), &attr) == 0);
+    void* bottom = nullptr;
+    size_t bytes = 0;
+    HOST_CHECK(pthread_attr_getstack(&attr, &bottom, &bytes) == 0);
+    pthread_attr_destroy(&attr);
+    c.bottom = bottom;
+    c.bytes = bytes;
+}
+
+void run_task_context(u32 id) { g_exec.task_main(id); }
+void run_core_context(u32) { g_exec.enter_core(); }
+
+// The processors and the host exec has them through. The boot task starts on
+// processor 0, on the host thread's own stack.
+class Processors {
+public:
+    explicit Processors(u32 processors) : count(processors) {
+        t_core = 0;
+        for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
+            current_[core] = kNoContext;
+            resumer_[core] = 0;
+        }
+        current_[0] = 0;
+        use_this_stack(contexts_[0]);
+    }
+
+    virtual ~Processors() = default;
+    Processors(const Processors&) = delete;
+    Processors& operator=(const Processors&) = delete;
+
+    TaskHost host() {
+        TaskHost h{create, switch_to, destroy, slice_over_of, poll,
+                   nullptr, now,       this};
+        h.lock = &lock;
+        h.core = core_of;
+        h.core_count = core_count_of;
+        h.kick = kick;
+        h.halt = halt;
+        h.serialize = serialize;
+        h.relax = relax;
+        return h;
+    }
+
+    // From a task: processor d goes on until some processor hands the thread
+    // back to this one, which holds the lock before and after. False if its
+    // task was removed meanwhile.
+    bool go(u32 d) {
+        ExecTest::release(g_exec);
+        run(d);
+        return ExecTest::acquire(g_exec);
+    }
+
+    // As go, with the lock not held, as from a halt or a block under way. A
+    // processor run for the first time takes the lock and a task.
+    void run(u32 d) {
+        const u32 from = t_core;
+        if (d == from) {
+            return;
+        }
+        resumer_[d] = from;
+        if (current_[d] == kNoContext) {
+            current_[d] = Scheduler::kMaxTasks + d;
+            make_context(contexts_[current_[d]], run_core_context, d);
+        }
+        t_core = d;
+        jump(contexts_[current_[from]], contexts_[current_[d]]);
+        CHECK_EQ(t_core, from);
+    }
+
+    // The context processor core runs, a task's slot or its own.
+    u32 context_of(u32 core) const { return current_[core]; }
+
+    u32 kicks_of(u32 core) const {
+        return static_cast<u32>(std::count(kicks.begin(), kicks.end(), core));
+    }
+
+    bool was_destroyed(u32 id) const {
+        return std::find(destroyed.begin(), destroyed.end(), id) != destroyed.end();
+    }
+
+    LibraryLock<> lock;
+    const u32 count;
+    std::vector<u32> kicks;      // the processors kicked, in order
+    std::vector<u32> destroyed;  // the slots whose stacks were freed
+    u32 polls[Scheduler::kMaxCores]{};
+    u32 halts[Scheduler::kMaxCores]{};
+    bool halted[Scheduler::kMaxCores]{};
+    bool slice_ended[Scheduler::kMaxCores]{};
+    bool input = false;  // whether input can come, as a halt answers
+    u64 now_us = 0;
+    // Run once, in the next halt before it looks at the kicks, in the next
+    // poll, and in the next serialization, which a processor does on its way
+    // into new blocks.
+    std::function<void()> before_halt;
+    std::function<void()> on_poll;
+    std::function<void()> on_serialize;
+    // The next halt ends at once, as by an interrupt.
+    bool interrupted = false;
+
+protected:
+    // A halted processor hands the thread back to the one that ran it last,
+    // until a processor runs it again, as an interrupt would.
+    virtual bool halt_core(const u32* kicks, u32 seen) {
+        const u32 me = t_core;
+        HOST_CHECK(!lock.held_by(me));
+        ++halts[me];
+        if (before_halt) {
+            std::exchange(before_halt, nullptr)();
+        }
+        if (*kicks == seen && !std::exchange(interrupted, false)) {
+            halted[me] = true;
+            run(back_from(me));
+            halted[me] = false;
+        }
+        return input;
+    }
+
+    virtual void kicked(u32 core) { kicks.push_back(core); }
+    virtual bool take_slice() { return std::exchange(slice_ended[t_core], false); }
+
+    virtual void entering_new_code() {
+        if (on_serialize) {
+            std::exchange(on_serialize, nullptr)();
+        }
+    }
+
+    virtual void wait_turn() {
+        HOST_CHECK(++spins_ < kStuck);
+        run(back_from(t_core));
+    }
+
+    virtual void switched(u32) {}
+
+    Context contexts_[kContexts];
+    u32 current_[Scheduler::kMaxCores];
+
+private:
+    static Processors& of(void* ctx) { return *static_cast<Processors*>(ctx); }
+
+    // A task's context, or the one of processor 0's own stack.
+    static bool create(void* ctx, u32 id) {
+        HOST_CHECK(id <= Scheduler::kMaxTasks);
+        make_context(of(ctx).contexts_[id], run_task_context, id);
+        return true;
+    }
+
+    static void switch_to(void* ctx, u32 from, u32 to) {
+        Processors& p = of(ctx);
+        const u32 me = t_core;
+        HOST_CHECK(p.current_[me] == from);
+        // Never onto a stack another processor runs or stands on.
+        for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
+            HOST_CHECK(core == me || p.current_[core] != to);
+        }
+        HOST_CHECK(to >= Scheduler::kMaxTasks || !p.contexts_[to].stack.empty() || to == 0);
+        p.current_[me] = to;
+        p.switched(to);
+        jump(p.contexts_[from], p.contexts_[to]);
+    }
+
+    static void destroy(void* ctx, u32 id) {
+        Processors& p = of(ctx);
+        HOST_CHECK(id != 0 && id < Scheduler::kMaxTasks);
+        for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
+            HOST_CHECK(p.current_[core] != id);
+        }
+        p.contexts_[id].stack = std::vector<u8>();
+        p.destroyed.push_back(id);
+    }
+
+    static bool slice_over_of(void* ctx) { return of(ctx).take_slice(); }
+    static void poll(void* ctx) {
+        Processors& p = of(ctx);
+        // Polls without end are a processor that never halts.
+        HOST_CHECK(++p.polls[t_core] < kStuck);
+        if (p.on_poll) {
+            std::exchange(p.on_poll, nullptr)();
+        }
+    }
+    static u64 now(void* ctx) { return of(ctx).now_us; }
+    static u32 core_of(void*) { return t_core; }
+    static u32 core_count_of(void* ctx) { return of(ctx).count; }
+    static void kick(void* ctx, u32 core) { of(ctx).kicked(core); }
+    static bool halt(void* ctx, const u32* kicks, u32 seen) {
+        return of(ctx).halt_core(kicks, seen);
+    }
+    static void serialize(void* ctx) { of(ctx).entering_new_code(); }
+    static void relax(void* ctx) { of(ctx).wait_turn(); }
+
+    // Where a processor that waits hands the thread: to the one that ran it
+    // last, or processor 1 for processor 0 before any did.
+    u32 back_from(u32 core) const {
+        return resumer_[core] != core ? resumer_[core] : core == 0 ? 1 : 0;
+    }
+
+    u32 resumer_[Scheduler::kMaxCores];
+    u32 spins_ = 0;
+};
+
+// Processors that are host threads, the tasks' stacks moving between them. A
+// halted one wakes only when it is kicked, so that a lost wake leaves the test
+// stuck, which the watchdog ends; a tick ends each processor's slice now and
+// then.
+class ThreadProcessors : public Processors {
+public:
+    explicit ThreadProcessors(u32 processors) : Processors(processors) {
+        for (u32& core : last_core_) {
+            core = kNoContext;
+        }
+    }
+
+    // Runs scenario as the boot task on processor 0 and the other processors,
+    // until it calls finish.
+    void run_threads(std::function<void()>& scenario) {
+        make_context(contexts_[0], run_scenario, 0);
+        scenario_ = &scenario;
+        use_this_stack(native_[0]);
+        for (u32 core = 1; core < count; ++core) {
+            current_[core] = Scheduler::kMaxTasks + core;
+        }
+        std::thread ticker([this] { tick(); });
+        std::vector<std::thread> others;
+        for (u32 core = 1; core < count; ++core) {
+            others.emplace_back([this, core] {
+                t_core = core;
+                use_this_stack(native_[core]);
+                make_context(contexts_[current_[core]], run_core_context, core);
+                jump(native_[core], contexts_[current_[core]]);
+            });
+        }
+        jump(native_[0], contexts_[0]);
+        for (std::thread& t : others) {
+            t.join();
+        }
+        ticker.join();
+    }
+
+    // From the boot task, the only task left: every processor stops.
+    [[noreturn]] void finish() {
+        ExecTest::release(g_exec);
+        done_ = true;
+        for (u32 core = 0; core < count; ++core) {
+            kicked(core);
+        }
+        leave();
+    }
+
+    // How often a task went on on another thread than it last ran on.
+    u32 moves() const { return moves_; }
+
+protected:
+    bool halt_core(const u32* kicks, u32 seen) override {
+        const u32 me = t_core;
+        HOST_CHECK(!lock.held_by(me));
+        std::unique_lock held(mutex_[me]);
+        woken_[me].wait(held, [&] {
+            return done_ || __atomic_load_n(kicks, __ATOMIC_ACQUIRE) != seen;
+        });
+        if (done_) {
+            held.unlock();
+            leave();
+        }
+        return false;
+    }
+
+    void kicked(u32 core) override {
+        { const std::lock_guard held(mutex_[core]); }
+        woken_[core].notify_all();
+    }
+
+    bool take_slice() override { return slice_[t_core].exchange(false); }
+    void entering_new_code() override {}
+    void wait_turn() override { std::this_thread::yield(); }
+
+    // Under the lock, as every switch is.
+    void switched(u32 to) override {
+        if (to < Scheduler::kMaxTasks) {
+            moves_ += last_core_[to] != kNoContext && last_core_[to] != t_core;
+            last_core_[to] = t_core;
+        }
+    }
+
+private:
+    static void run_scenario(u32) {
+        (*scenario_)();
+        check::fail(__FILE__, __LINE__, "the scenario came back");
+    }
+
+    // Back to the thread's own stack, for good.
+    [[noreturn]] void leave() {
+        jump(contexts_[current_[t_core]], native_[t_core]);
+        check::fail(__FILE__, __LINE__, "a processor that stopped went on");
+    }
+
+    void tick() {
+        while (!done_) {
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            for (u32 core = 0; core < count; ++core) {
+                slice_[core] = true;
+                g_jit.request_resched(core);
+            }
+        }
+    }
+
+    static inline std::function<void()>* scenario_ = nullptr;
+    Context native_[Scheduler::kMaxCores];
+    std::mutex mutex_[Scheduler::kMaxCores];
+    std::condition_variable woken_[Scheduler::kMaxCores];
+    std::atomic<bool> slice_[Scheduler::kMaxCores]{};
+    std::atomic<bool> done_{false};
+    u32 last_core_[Scheduler::kMaxTasks];
+    u32 moves_ = 0;
+};
+
+struct HostInstalled {
+    explicit HostInstalled(Processors& p) { g_exec.set_task_host(p.host()); }
+};
+
+// exec on several processors with the boot task, at kData, on processor 0.
+template <typename Cores>
+struct RigOn {
+    explicit RigOn(u32 count = 2) : cores(count), installed(cores) {
+        for (u32 i = 0; i < TC_SIZE; ++i) {
+            r.put8(kData + i, 0);
+        }
+        r.put8(kData + LN_TYPE, NT_TASK);
+        r.put32(kData + TC_SIGALLOC, 0x0000FFFF);
+        g_exec.set_this_task(kData);
+    }
+
+    Cores cores;
+    HostInstalled installed;
+    Rig r;
+    const u32 boot = kData;
+};
+
+using CoresRig = RigOn<Processors>;
+
+// --- tasks of the test ----------------------------------------------------
+
+constexpr u32 kTaskStack = 4096;
+
+// A Task with a 68000 stack of its own, not yet added.
+u32 new_task(Rig& r, const char* name, i8 pri) {
+    const u32 task = g_exec.raw_alloc(TC_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 stack = g_exec.raw_alloc(kTaskStack, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 at = g_exec.raw_alloc(32, MEMF_PUBLIC);
+    CHECK(task != 0 && stack != 0 && at != 0);
+    r.put8(task + LN_TYPE, NT_TASK);
+    r.put8(task + LN_PRI, static_cast<u8>(pri));
+    r.put32(task + LN_NAME, r.str(at, name));
+    r.put32(task + TC_SPLOWER, stack);
+    r.put32(task + TC_SPUPPER, stack + kTaskStack);
+    r.put32(task + TC_SPREG, stack + kTaskStack);
+    return task;
+}
+
+using Body = std::function<void()>;
+
+void run_body(void* arg) { (*static_cast<Body*>(arg))(); }
+
+// A task that runs body, which must live as long as the task.
+u32 start_native(Rig& r, const char* name, Body& body, i8 pri = 0) {
+    const u32 task = new_task(r, name, pri);
+    CHECK_EQ(g_exec.spawn_native(task, run_body, &body, pri, false), task);
+    return task;
+}
+
+i32 slot_of(u32 task) { return g_exec.scheduler().find(task); }
+
+const Scheduler::Slot& slot(i32 id) { return g_exec.scheduler().slot(static_cast<u32>(id)); }
+
+// FindTask(0) by the running task's 68000 code.
+u32 find_task(Rig& r) {
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::FindTask), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+// A byte or long of ExecBase as the running task's 68000 code reads it.
+u32 read_exec_base(Rig& r, u32 offset, bool byte) {
+    // MOVE.B/L offset(A6),D0 ; JMP $400.w
+    r.code(kSub, {static_cast<u16>(byte ? 0x102E : 0x202E), static_cast<u16>(offset), 0x4EF8,
+                  0x0400});
+    g_jit.flush();
+    r.cpu().a[6] = r.base();
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.go(kSub), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+ExitReason wait_signals(Rig& r, u32 mask) {
+    r.cpu().d[0] = mask;
+    return r.exec(exec_lvo::Wait);
+}
+
+// Whether processor core is the owner, as it is under Forbid or Disable.
+bool owner(const CoresRig& m, u32 core) { return m.cores.lock.owned_by(core); }
+
+bool nobody_owns(const CoresRig& m) { return m.cores.lock.owner() == LibraryLock<>::kNobody; }
+
+// Calls the exec function at lvo from C++, with the registers of d0 and a1.
+u32 from_cpp(u32 lvo, u32 d0 = 0, u32 a1 = 0) {
+    LibraryCall args;
+    args.d[0] = d0;
+    args.a[1] = a1;
+    u32 result = 0;
+    CHECK(g_exec.call_library(g_exec.exec_base(), lvo, args, result));
+    return result;
+}
+
+// Whether the lock, free, would let processor core in.
+bool lets_in(CoresRig& m, u32 core) {
+    ExecTest::release(g_exec);
+    const bool taken = m.cores.lock.try_lock(core);
+    if (taken) {
+        m.cores.lock.unlock();
+    }
+    CHECK(ExecTest::acquire(g_exec));
+    return taken;
+}
+
+// A 68000 task of priority pri that runs code, added with AddTask.
+u32 start_code(Rig& r, const char* name, u32 code, i8 pri = 0) {
+    const u32 task = new_task(r, name, pri);
+    CHECK_EQ(g_exec.spawn(task, code, 0, false), task);
+    return task;
+}
+
+// Code that adds one to the long at counter until it reaches last, then
+// returns, ending its task.
+void count_to(Rig& r, u32 at, u32 counter, u32 last) {
+    r.code(at, {0x52B9, static_cast<u16>(counter >> 16), static_cast<u16>(counter),  // ADDQ.L #1
+                0x0CB9, static_cast<u16>(last >> 16), static_cast<u16>(last),        // CMPI.L
+                static_cast<u16>(counter >> 16), static_cast<u16>(counter),
+                0x66EE,   // BNE.S the start
+                0x4E75});  // RTS
+    r.put32(counter, 0);
+    g_jit.flush();
+}
+
+// How often the task is on the guest's list.
+u32 times_listed(Rig& r, u32 list, u32 task) {
+    const std::vector<u32> tasks = r.walk(r.base() + list);
+    return static_cast<u32>(std::count(tasks.begin(), tasks.end(), task));
+}
+
+bool on_list(Rig& r, u32 list, u32 task) { return times_listed(r, list, task) != 0; }
+
+// FindTask(name) by the running task's 68000 code.
+u32 find_named(Rig& r, const char* name) {
+    r.cpu().a[1] = r.str(kData + 0x580, name);
+    CHECK_EQ(r.exec(exec_lvo::FindTask), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+// A free block of the scheduler's own program for the task, as dos makes one
+// for a command.
+u32 program_of(u32 task) {
+    CHECK(g_exec.begin_program(task, 0x1000 >> 2, true) != 0);
+    return ExecTest::task_program(g_exec, slot_of(task));
+}
+
+// Two blocks of AllocEntry on the task's tc_MemEntry, which RemTask frees.
+void own_memory(Rig& r, u32 task) {
+    const u32 list = g_exec.raw_alloc(ML_ME + ME_SIZE * 2, MEMF_PUBLIC | MEMF_CLEAR);
+    r.put16(list + ML_NUMENTRIES, 2);
+    r.put32(list + ML_ME, MEMF_PUBLIC);
+    r.put32(list + ML_ME + ME_LENGTH, 256);
+    r.put32(list + ML_ME + ME_SIZE, MEMF_PUBLIC);
+    r.put32(list + ML_ME + ME_SIZE + ME_LENGTH, 512);
+    const u32 entries = g_exec.alloc_entry(list);
+    CHECK(entries != 0 && (entries & 0x80000000u) == 0);
+    g_exec.raw_free(list, ML_ME + ME_SIZE * 2);
+    r.put32(task + kTaskMemEntry + LH_HEAD, entries);
+    r.put32(task + kTaskMemEntry + LH_TAIL, 0);
+    r.put32(task + kTaskMemEntry + LH_TAILPRED, entries);
+    r.put32(entries + LN_SUCC, task + kTaskMemEntry + LH_TAIL);
+    r.put32(entries + LN_PRED, task + kTaskMemEntry);
+}
+
+// --- the tests ------------------------------------------------------------
+
+// A host of several processors leaves processor 0 the lock after init, and
+// exec refuses one that lacks a service or cannot make processor 0 a stack of
+// its own, and an init on another processor.
+void init_leaves_the_first_processor_the_lock() {
+    CoresRig m;
+    CHECK(m.cores.lock.held_by(0));
+    CHECK_EQ(m.cores.lock.owner(), LibraryLock<>::kNobody);
+    CHECK_EQ(find_task(m.r), m.boot);
+
+    TaskHost partial = m.cores.host();
+    partial.halt = nullptr;
+    g_exec.set_task_host(partial);
+    CHECK(!g_exec.init(m.r.m, kFreeStart, kTestChipEnd, kTestGuestBytes));
+    partial = m.cores.host();
+    partial.create = [](void*, u32) { return false; };  // no stack for its own
+    g_exec.set_task_host(partial);
+    CHECK(!g_exec.init(m.r.m, kFreeStart, kTestChipEnd, kTestGuestBytes));
+    partial = m.cores.host();
+    partial.relax = nullptr;
+    g_exec.set_task_host(partial);
+    CHECK(!g_exec.init(m.r.m, kFreeStart, kTestChipEnd, kTestGuestBytes));
+    t_core = 1;
+    g_exec.set_task_host(m.cores.host());
+    CHECK(!g_exec.init(m.r.m, kFreeStart, kTestChipEnd, kTestGuestBytes));
+    t_core = 0;
+}
+
+// A task keeps its registers, nest counts, call depth, ThisTask and
+// FindTask while the processors take turns, also when it moves to another.
+// Blocking under Forbid gives ownership up and takes it back.
+void each_processor_keeps_its_tasks_state() {
+    CoresRig m;
+    Rig& r = m.r;
+    u32 a_task = 0;
+    bool done = false;
+    Body a_body = [&] {
+        // On processor 0, which the boot task left.
+        CHECK_EQ(find_task(r), a_task);
+        CHECK_EQ(read_exec_base(r, ThisTask, false), a_task);
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        CHECK_EQ(find_task(r), a_task);
+        CHECK_EQ(read_exec_base(r, ThisTask, false), a_task);
+        CHECK_EQ(ExecTest::call_depth(g_exec), 0u);
+        CHECK(g_exec.enter_nested_run());
+        CHECK(g_exec.enter_nested_run());
+        r.cpu().d[7] = 0xA0A0A0A0;
+        CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+        CHECK(owner(m, 0));
+        CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+        // Woken, and under Forbid again.
+        CHECK_EQ(r.cpu().d[0], 0x10000u);
+        CHECK(owner(m, 0));
+        CHECK_EQ(read_exec_base(r, TDNestCnt, true), 0u);
+        CHECK_EQ(ExecTest::call_depth(g_exec), 2u);
+        CHECK_EQ(r.cpu().d[7], 0xA0A0A0A0u);
+        CHECK_EQ(find_task(r), a_task);
+        CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+        CHECK(!owner(m, 0));
+        g_exec.leave_nested_run();
+        g_exec.leave_nested_run();
+        done = true;
+    };
+    a_task = start_native(r, "a", a_body);
+    CHECK(g_exec.yield_in_native());
+    // The boot task, now on processor 1.
+    CHECK_EQ(m.cores.context_of(1), 0u);
+    CHECK_EQ(find_task(r), m.boot);
+    CHECK_EQ(read_exec_base(r, ThisTask, false), m.boot);
+    CHECK_EQ(read_exec_base(r, TDNestCnt, true), 0xFFu);
+    CHECK_EQ(ExecTest::call_depth(g_exec), 0u);
+    CHECK(g_exec.enter_nested_run());
+    r.cpu().d[7] = 0xB0B0B0B0;
+    CHECK(m.cores.go(0));
+    // The task of processor 0 waits under Forbid and its processor halts.
+    CHECK(m.cores.halted[0]);
+    CHECK_EQ(m.cores.lock.owner(), LibraryLock<>::kNobody);
+    CHECK_EQ(find_task(r), m.boot);
+    CHECK_EQ(read_exec_base(r, TDNestCnt, true), 0xFFu);
+    CHECK_EQ(ExecTest::call_depth(g_exec), 1u);
+    CHECK_EQ(r.cpu().d[7], 0xB0B0B0B0u);
+    const i32 a_slot = slot_of(a_task);
+    CHECK_EQ(slot(a_slot).state, TaskState::Waiting);
+    CHECK_EQ(slot(a_slot).stack_core, 0);
+    const u32 kicks = m.cores.kicks_of(0);
+    g_exec.signal_task(a_task, 0x10000);
+    CHECK_EQ(m.cores.kicks_of(0), kicks + 1);
+    CHECK(m.cores.go(0));
+    CHECK(done);
+    // The ended task's processor halts on a stack of its own.
+    CHECK(m.cores.halted[0]);
+    CHECK_EQ(slot(a_slot).state, TaskState::Free);
+    CHECK(m.cores.was_destroyed(static_cast<u32>(a_slot)));
+    CHECK_EQ(find_task(r), m.boot);
+    g_exec.leave_nested_run();
+}
+
+// Forbid and Disable make the processor the one owner: no other takes the
+// lock, and Permit and Enable end it only when neither holds.
+void forbid_and_disable_keep_the_other_processors_out() {
+    CoresRig m;
+    Rig& r = m.r;
+    const auto others_out = [&] {
+        ExecTest::release(g_exec);
+        const bool taken = m.cores.lock.try_lock(1);
+        if (taken) {
+            m.cores.lock.unlock();
+        }
+        CHECK(ExecTest::acquire(g_exec));
+        return !taken;
+    };
+    CHECK(!others_out());
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(owner(m, 0));
+    CHECK(others_out());
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK(others_out());
+    CHECK_EQ(r.exec(exec_lvo::Disable), ExitReason::Halt);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK(others_out());
+    CHECK_EQ(r.exec(exec_lvo::Enable), ExitReason::Halt);
+    CHECK(!owner(m, 0));
+    CHECK(!others_out());
+}
+
+// The inline FORBID, PERMIT, DISABLE and ENABLE of programs take effect
+// before their next instruction.
+void inline_nest_counts_take_effect_at_once() {
+    CoresRig m;
+    Rig& r = m.r;
+    struct Probe {
+        CoresRig* m;
+        std::vector<bool> owned;
+    } probe{&m, {}};
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine&) {
+            Probe& p = *static_cast<Probe*>(ctx);
+            p.owned.push_back(owner(*p.m, 0));
+        },
+        &probe, "probe");
+    const u16 call = static_cast<u16>(0xA000 | id);
+    r.code(kSub, {0x522E, TDNestCnt, call,   // ADDQ.B #1,TDNestCnt(A6)
+                  0x532E, TDNestCnt, call,   // SUBQ.B #1,TDNestCnt(A6)
+                  0x522E, IDNestCnt, call,   // ADDQ.B #1,IDNestCnt(A6)
+                  0x532E, IDNestCnt, call,   // SUBQ.B #1,IDNestCnt(A6)
+                  0x4EF8, 0x0400});
+    g_jit.flush();
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kSub), ExitReason::Halt);
+    CHECK((probe.owned == std::vector<bool>{true, false, true, false}));
+    CHECK(!owner(m, 0));
+
+    // In code C++ calls, where no block ends in the preempt hook.
+    const u16 nested = g_jit.add_native(
+        [](void*, Machine&) { CHECK(g_jit.call_guest(kSub + 0x100, 100) == ExitReason::Returned); },
+        nullptr, "nested");
+    r.code(kSub + 0x80, {static_cast<u16>(0xA000 | nested), 0x4EF8, 0x0400});
+    r.code(kSub + 0x100, {0x522E, TDNestCnt, call, 0x532E, TDNestCnt, call, 0x4E75});
+    g_jit.flush();
+    probe.owned.clear();
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kSub + 0x80), ExitReason::Halt);
+    CHECK((probe.owned == std::vector<bool>{true, false}));
+}
+
+// Called from C++, with no block after them, Forbid and Permit take effect at
+// once, as does a Wait under Forbid taking it back.
+void forbid_called_from_c_plus_plus_takes_effect_at_once() {
+    CoresRig m;
+    from_cpp(exec_lvo::Forbid);
+    CHECK(owner(m, 0));
+    from_cpp(exec_lvo::Permit);
+    CHECK(nobody_owns(m));
+    from_cpp(exec_lvo::Forbid);
+    m.cores.input = true;
+    m.cores.before_halt = [&] {
+        CHECK(nobody_owns(m));
+        t_core = 1;
+        (void)ExecTest::acquire(g_exec);  // a processor without a task
+        g_exec.signal_task(m.boot, SIGBREAKF_CTRL_C);
+        ExecTest::release(g_exec);
+        t_core = 0;
+    };
+    CHECK_EQ(from_cpp(exec_lvo::Wait, SIGBREAKF_CTRL_C), SIGBREAKF_CTRL_C);
+    CHECK(owner(m, 0));
+    from_cpp(exec_lvo::Permit);
+}
+
+// A switch to another task under Forbid, as to input.device while the boot
+// task waits for a key, gives it up, whether the task is new or goes on.
+void a_switch_to_another_task_gives_forbid_up() {
+    CoresRig m;
+    Rig& r = m.r;
+    u32 looked = 0;
+    Body w_body = [&] {
+        CHECK(nobody_owns(m));
+        ++looked;
+        CHECK(g_exec.yield_in_native());
+        CHECK(nobody_owns(m));
+        ++looked;
+    };
+    const u32 w_task = start_native(r, "w", w_body);
+    from_cpp(exec_lvo::Forbid);
+    CHECK(g_exec.let_run(w_task));
+    CHECK(owner(m, 0));
+    CHECK(g_exec.let_run(w_task));
+    CHECK(owner(m, 0));
+    CHECK_EQ(looked, 2u);
+    from_cpp(exec_lvo::Permit);
+}
+
+// A task that ends or faults under Forbid keeps no one out afterwards.
+void a_task_that_ends_under_forbid_lets_the_others_in() {
+    CoresRig m;
+    Rig& r = m.r;
+    // MOVEA.L 4.W,A6 ; JSR -Forbid(A6) ; ILLEGAL or RTS, and the inline
+    // FORBID: ADDQ.B #1,TDNestCnt(A6)
+    r.code(kSub, {0x2C78, 0x0004, 0x4EAE, disp(exec_lvo::Forbid), 0x4AFC});
+    r.code(kSub + 0x100, {0x2C78, 0x0004, 0x4EAE, disp(exec_lvo::Forbid), 0x4E75});
+    r.code(kSub + 0x200, {0x2C78, 0x0004, 0x522E, TDNestCnt, 0x4E75});
+    g_jit.flush();
+    for (const u32 code : {kSub, kSub + 0x100, kSub + 0x200}) {
+        const u32 task = start_code(r, "ends", code);
+        CHECK(g_exec.yield_in_native());  // runs the task to its end
+        CHECK_EQ(g_exec.scheduler().find(task), -1);
+        CHECK_EQ(m.cores.lock.owner(), LibraryLock<>::kNobody);
+        CHECK(lets_in(m, 1));
+    }
+}
+
+// The inline FORBID, as the library call, is given up while the task waits.
+void a_wait_after_an_inline_forbid_lets_the_others_in() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSignals = 0x10000;
+    // MOVEA.L 4.W,A6 ; ADDQ.B #1,TDNestCnt(A6) ; MOVE.L #kSignals,D0 ;
+    // JSR -Wait(A6) ; SUBQ.B #1,TDNestCnt(A6) ; RTS
+    r.code(kSub, {0x2C78, 0x0004, 0x522E, TDNestCnt, 0x203C, kSignals >> 16, 0x0000, 0x4EAE,
+                  disp(exec_lvo::Wait), 0x532E, TDNestCnt, 0x4E75});
+    g_jit.flush();
+    m.cores.input = true;
+    const u32 task = start_code(r, "forbids", kSub);
+    CHECK(g_exec.yield_in_native());  // it forbids and waits; back to boot
+    CHECK_EQ(slot(slot_of(task)).state, TaskState::Waiting);
+    CHECK_EQ(m.cores.lock.owner(), LibraryLock<>::kNobody);
+    CHECK(lets_in(m, 1));
+    g_exec.signal_task(task, kSignals);
+    CHECK(g_exec.yield_in_native());  // it goes on, forbidding, to its end
+    CHECK_EQ(g_exec.scheduler().find(task), -1);
+    CHECK(lets_in(m, 1));
+}
+
+// The monitor's End of a task that forbids reaches it, as its processor lets
+// no other take the lock, and ends its Forbid with it.
+void an_end_of_a_forbidding_task_lets_the_others_in() {
+    CoresRig m;
+    Rig& r = m.r;
+    // MOVEA.L 4.W,A6 ; ADDQ.B #1,TDNestCnt(A6) ; BRA.S itself
+    r.code(kSub, {0x2C78, 0x0004, 0x522E, TDNestCnt, 0x60FE});
+    g_jit.flush();
+    const u32 task = start_code(r, "spins", kSub);
+    const i32 id = slot_of(task);
+    // The loop is the second block the task runs: ask as it goes in.
+    m.cores.on_serialize = [&] {
+        m.cores.on_serialize = [&] {
+            CHECK(m.cores.lock.owned_by(0));
+            g_exec.request_rescue(Rescue::End, static_cast<u32>(id), task);
+        };
+    };
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(g_exec.scheduler().find(task), -1);
+    CHECK(logged("exec: ending spins"));
+    CHECK(nobody_owns(m));
+}
+
+// A processor drops the lock for its task's code only where another may come
+// in: not in a patch run, and under Forbid only as the owner.
+void chains_keep_the_lock_where_no_other_processor_may_come_in() {
+    CoresRig m;
+    Rig& r = m.r;
+    const auto in_the_chain = [&](bool& held, bool& owned) {
+        r.code(kSub, {0x4EF8, 0x0400});
+        g_jit.flush();
+        m.cores.on_serialize = [&] {
+            held = m.cores.lock.held_by(0);
+            owned = m.cores.lock.owned_by(0);
+        };
+        CHECK_EQ(r.go(kSub), ExitReason::Halt);
+    };
+    bool held = true;
+    bool owned = true;
+    in_the_chain(held, owned);
+    CHECK(!held && !owned);
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    in_the_chain(held, owned);
+    CHECK(!held && owned);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    ExecTest::hold_switches(g_exec, 1);
+    in_the_chain(held, owned);
+    CHECK(held && !owned);
+    ExecTest::hold_switches(g_exec, 0);
+}
+
+// Forbid, by the call or inline, pauses a processor running translated code
+// before the forbidding task goes on, and keeps it out until Permit.
+void forbid_pauses_the_processors_in_translated_code(bool inline_forbid) {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    constexpr u32 kSeen = kData + 0x804;
+    count_to(r, kSub, kCounter, 100);
+    // ADDQ.B #1,TDNestCnt(A6) ; MOVE.L kCounter,kSeen ; JMP $400.w, and the
+    // SUBQ.B of the inline PERMIT
+    r.code(kSub + 0x100, {0x522E, TDNestCnt, 0x23F9, 0x0000, static_cast<u16>(kCounter), 0x0000,
+                          static_cast<u16>(kSeen), 0x4EF8, 0x0400});
+    r.code(kSub + 0x140, {0x532E, TDNestCnt, 0x4EF8, 0x0400});
+    // JSR -Forbid(A6) ; JMP $400.w, and Permit
+    r.code(kSub + 0x180, {0x4EAE, disp(exec_lvo::Forbid), 0x4EF8, 0x0400});
+    r.code(kSub + 0x1C0, {0x4EAE, disp(exec_lvo::Permit), 0x4EF8, 0x0400});
+    g_jit.flush();
+    const u32 p_task = start_code(r, "counts", kSub);
+    m.cores.input = true;
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());  // it counts on processor 0
+    CHECK(g_jit.in_translated_code(0));
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kSub + (inline_forbid ? 0x100 : 0x180)), ExitReason::Halt);
+    CHECK(owner(m, 1));
+    CHECK(!g_jit.in_translated_code(0));
+    // What the monitor sees of the task running elsewhere is its own counts.
+    TaskInfo info;
+    CHECK(g_exec.task_info(static_cast<u32>(slot_of(p_task)), info));
+    CHECK(!info.forbid);
+    if (inline_forbid) {
+        CHECK_EQ(r.get32(kSeen), 1u);
+    }
+    CHECK(m.cores.go(0));  // it comes for the lock, in vain
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK_EQ(r.go(kSub + (inline_forbid ? 0x140 : 0x1C0)), ExitReason::Halt);
+    CHECK_EQ(m.cores.lock.owner(), LibraryLock<>::kNobody);
+    CHECK(m.cores.go(0));  // it goes on to its end
+    CHECK_EQ(r.get32(kCounter), 100u);
+    CHECK_EQ(g_exec.scheduler().find(p_task), -1);
+}
+
+// An idle processor wakes for a task it may take, not for one that only
+// another may run, nor for a task no higher than those every processor runs.
+void idle_processors_wake_for_the_tasks_they_may_take() {
+    CoresRig m;
+    Rig& r = m.r;
+    u32 c_task = 0;
+    Body d_body = [&] { CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt); };
+    Body c_body = [&] {
+        // The boot task left for this processor to take.
+        CHECK_EQ(m.cores.kicks_of(1), 1u);
+        CHECK(m.cores.go(1));
+    };
+    CHECK(m.cores.go(1));  // takes nothing, and halts
+    CHECK(m.cores.halted[1]);
+    c_task = start_native(r, "c", c_body);
+    // Its creator's processor has to run it first.
+    CHECK_EQ(m.cores.kicks_of(1), 0u);
+    CHECK(g_exec.yield_in_native());
+    // The boot task, on processor 1.
+    CHECK_EQ(m.cores.context_of(1), 0u);
+    CHECK_EQ(m.cores.context_of(0), static_cast<u32>(slot_of(c_task)));
+    const u32 d_task = start_native(r, "d", d_body);
+    CHECK(g_exec.yield_in_native());  // d runs here and waits; back to boot
+    CHECK_EQ(slot(slot_of(d_task)).state, TaskState::Waiting);
+    CHECK_EQ(slot(slot_of(d_task)).stack_core, -1);
+    m.cores.kicks.clear();
+    // Every processor runs a task of its priority.
+    g_exec.signal_task(d_task, 0x10000);
+    CHECK(m.cores.kicks.empty());
+    // Lower than what they run.
+    r.cpu().a[1] = d_task;
+    r.cpu().d[0] = static_cast<u32>(-1);
+    CHECK_EQ(r.exec(exec_lvo::SetTaskPri), ExitReason::Halt);
+    CHECK(m.cores.kicks.empty());
+    // Higher: the other processor has to give way at once. This one gives way
+    // at its next block, to d, which runs to its end.
+    from_cpp(exec_lvo::SetTaskPri, 5, d_task);
+    CHECK_EQ(m.cores.kicks_of(0), 1u);
+    CHECK_EQ(m.cores.kicks_of(1), 0u);
+    r.code(kSub, {0x4EF8, 0x0400});
+    g_jit.flush();
+    CHECK_EQ(r.go(kSub), ExitReason::Halt);
+    CHECK_EQ(g_exec.scheduler().find(d_task), -1);
+}
+
+// A task whose stack an idle processor halts on is that processor's alone to
+// take, and waking it kicks that processor.
+void a_task_an_idle_processor_stands_on_wakes_there() {
+    CoresRig m;
+    Rig& r = m.r;
+    bool woke = false;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 0x10000u);
+        woke = true;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    const u32 w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // w waits there with nothing else to run
+    CHECK(m.cores.halted[0]);
+    const i32 w_slot = slot_of(w_task);
+    CHECK_EQ(slot(w_slot).stack_core, 0);
+    m.cores.kicks.clear();
+    g_exec.signal_task(w_task, 0x10000);
+    CHECK_EQ(m.cores.kicks_of(0), 1u);
+    CHECK_EQ(slot(w_slot).state, TaskState::Ready);
+    CHECK(!g_exec.yield_in_native());  // not this processor's to take
+    CHECK(!g_exec.let_run(w_task));
+    CHECK(m.cores.go(0));
+    CHECK(woke);
+}
+
+// A wake between the processor's last look and its halt ends the halt.
+void a_kick_before_the_halt_ends_it() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.before_halt = [&] {
+        t_core = 1;
+        (void)ExecTest::acquire(g_exec);  // a processor without a task
+        g_exec.signal_task(m.boot, SIGBREAKF_CTRL_C);
+        ExecTest::release(g_exec);
+        t_core = 0;
+    };
+    m.cores.input = true;
+    CHECK_EQ(wait_signals(r, SIGBREAKF_CTRL_C), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], SIGBREAKF_CTRL_C);
+    CHECK_EQ(m.cores.halts[0], 1u);
+    CHECK_EQ(m.cores.context_of(1), kNoContext);  // the thread stayed here
+}
+
+// A task of another processor's, running or ready there, is not taken by one
+// that runs below it, and let_run keeps to that.
+void let_run_takes_no_task_below_one_running_elsewhere() {
+    CoresRig m;
+    Rig& r = m.r;
+    bool looked = false;
+    Body h_body = [&] {
+        CHECK(m.cores.go(0));
+        wait_signals(r, 0x10000);
+    };
+    Body none = [] {};
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        const u32 low = new_task(r, "low", -1);
+        CHECK_EQ(g_exec.spawn_native(low, run_body, &none, -1, false), low);
+        CHECK(!g_exec.let_run(low));  // h runs above it on processor 1
+        CHECK_EQ(slot(slot_of(low)).state, TaskState::Ready);
+        looked = true;
+        CHECK(m.cores.go(1));
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    start_native(r, "h", h_body, 5);
+    CHECK(g_exec.yield_in_native());  // h takes processor 1
+    CHECK(looked);
+}
+
+// A task the idle poll wakes is taken up at once, without a halt.
+void a_wake_from_the_idle_poll_needs_no_halt() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    m.cores.on_poll = [&] { g_exec.signal_task(m.boot, SIGBREAKF_CTRL_C); };
+    CHECK_EQ(wait_signals(r, SIGBREAKF_CTRL_C), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], SIGBREAKF_CTRL_C);
+    CHECK_EQ(m.cores.halts[0], 0u);
+}
+
+// A task running on another processor counts: the boot task waiting for it is
+// not taken to wait for good.
+void a_task_running_elsewhere_keeps_every_task_from_waiting() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        // Processor 1 takes the boot task, which waits and looks round once
+        // after an interrupt.
+        m.cores.interrupted = true;
+        CHECK(m.cores.go(1));
+        CHECK(m.cores.halted[1]);
+        CHECK_EQ(m.cores.halts[1], 2u);
+        CHECK(!logged_containing("every task waits"));
+        CHECK_EQ(slot(0).state, TaskState::Waiting);
+        g_exec.signal_task(m.boot, 0x10000);
+        CHECK(m.cores.go(1));
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x10000u);
+    CHECK(!logged_containing("every task waits"));
+}
+
+// A task woken for a halted processor to take counts as well.
+void a_ready_task_of_another_processor_keeps_every_task_from_waiting() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));
+        CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+        g_exec.signal_task(m.boot, 0x20000);
+        CHECK(m.cores.go(1));
+    };
+    const u32 w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));
+    CHECK(m.cores.halted[0]);
+    g_exec.signal_task(w_task, 0x10000);
+    // Nothing runs and nothing here is ready, but w is, on processor 0.
+    m.cores.interrupted = true;
+    CHECK_EQ(wait_signals(r, 0x20000), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x20000u);
+    CHECK_EQ(m.cores.halts[1], 2u);
+    CHECK(!logged_containing("every task waits"));
+}
+
+// When every task waits, the processor that finds it wakes the boot task
+// where it halts, and that processor gives the boot task's wait up.
+void every_task_waiting_ends_the_boot_tasks_wait_where_it_halts() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task, which waits
+        CHECK(m.cores.halted[1]);
+        m.cores.kicks.clear();
+        m.cores.interrupted = true;  // this processor looks round first
+        wait_signals(r, 0x20000);    // no one runs, and no one can wake
+        check::fail(__FILE__, __LINE__, "the wait ended");
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Unimplemented);
+    CHECK(logged("exec: every task waits"));
+    CHECK(m.cores.kicks_of(1) >= 1);
+    CHECK_EQ(m.cores.context_of(1), 0u);
+    r.cpu().exit = ExitReason::None;
+}
+
+// A higher task preempts every processor that runs a lower one. One with
+// nothing it may take parks its task and halts on its stack, and takes it up
+// again once the higher task waits.
+void a_processor_with_nothing_to_take_parks_its_task() {
+    CoresRig m;
+    Rig& r = m.r;
+    u32 h_task = 0;
+    u32 w_task = 0;
+    bool went_on = false;
+    Body h_body = [&] {
+        CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+        // Woken: it runs, so processor 0 has to give way.
+        CHECK(m.cores.go(0));
+        CHECK(m.cores.halted[0]);
+        const i32 w = slot_of(w_task);
+        CHECK_EQ(slot(w).state, TaskState::Ready);
+        CHECK_EQ(slot(w).stack_core, 0);
+        CHECK(on_list(r, TaskReady, w_task));
+        CHECK_EQ(r.get8(w_task + TC_STATE), TS_READY);
+        m.cores.kicks.clear();
+        CHECK_EQ(wait_signals(r, 0x20000), ExitReason::Halt);
+    };
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        // A guest block looks at what became due.
+        r.code(kSub, {0x4EF8, 0x0400});
+        g_jit.flush();
+        CHECK_EQ(r.go(kSub), ExitReason::Halt);
+        went_on = true;
+        CHECK_EQ(r.get8(w_task + TC_STATE), TS_RUN);
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    h_task = start_native(r, "h", h_body, 5);
+    CHECK(g_exec.yield_in_native());  // h runs here and waits
+    w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w runs here; the boot task moves on
+    // On processor 1.
+    m.cores.kicks.clear();
+    g_exec.signal_task(h_task, 0x10000);
+    CHECK_EQ(m.cores.kicks_of(0), 1u);
+    CHECK(g_exec.yield_in_native());  // h takes this processor
+    // h waited again: processor 0 was kicked for the parked w.
+    CHECK(m.cores.kicks_of(0) >= 1);
+    CHECK(m.cores.go(0));
+    CHECK(went_on);
+}
+
+// A new task starts on its creator's processor, and any may take it after.
+void a_new_task_starts_on_its_creators_processor() {
+    CoresRig m;
+    Rig& r = m.r;
+    u32 n_task = 0;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        // n is processor 1's to start; this one has nothing to take.
+        CHECK(!g_exec.yield_in_native());
+        CHECK(m.cores.go(1));
+        CHECK(g_exec.yield_in_native());  // now n may be taken here
+        check::fail(__FILE__, __LINE__, "n gave this processor back");
+    };
+    Body n_body = [&] {
+        CHECK(g_exec.yield_in_native());  // ready again, taken by anyone
+        CHECK_EQ(m.cores.context_of(0), static_cast<u32>(slot_of(n_task)));
+        CHECK(m.cores.go(1));
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    n_task = start_native(r, "n", n_body);
+    CHECK_EQ(slot(slot_of(n_task)).start_core, 1);
+    CHECK(m.cores.go(0));
+    CHECK(g_exec.yield_in_native());  // processor 1 starts n
+    CHECK_EQ(slot(slot_of(n_task)).start_core, -1);
+    CHECK(m.cores.go(0));
+    CHECK_EQ(m.cores.context_of(0), static_cast<u32>(slot_of(n_task)));
+}
+
+// An End from the monitor of the code a shell, or the boot task, runs on
+// another processor stops it there: it runs nothing more.
+void an_end_stops_code_running_on_another_processor(bool of_boot) {
+    CoresRig m;
+    Rig& r = m.r;
+    ExitReason ran = ExitReason::None;
+    u32 calls = 0;
+    const u16 probe = g_jit.add_native(
+        [](void* ctx, Machine&) { ++*static_cast<u32*>(ctx); }, &calls, "probe");
+    // A native, run again and again until the monitor ends the code.
+    r.code(kSub, {static_cast<u16>(0xA000 | probe), 0x60FC});
+    g_jit.flush();
+    // Runs the loop on this processor, handing the thread to processor other as
+    // it starts.
+    const auto loop_here = [&](u32 other) {
+        m.cores.on_serialize = [&m, other] { m.cores.run(other); };
+        ran = g_jit.call_guest(kSub, 1000);
+        r.cpu().exit = ExitReason::None;
+    };
+    u32 s_task = 0;
+    const auto end_it = [&] {
+        const u32 task = of_boot ? m.boot : s_task;
+        const i32 id = of_boot ? 0 : slot_of(s_task);
+        g_exec.request_rescue(Rescue::End, static_cast<u32>(id), task);
+        g_exec.run_rescue();
+        CHECK(!ExecTest::rescue_pending(g_exec));
+        CHECK(ExecTest::task_stop(g_exec, id));
+        CHECK(!g_jit.in_translated_code(of_boot ? 1 : 0));
+    };
+    Body s_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        if (of_boot) {
+            end_it();
+        } else {
+            loop_here(1);
+        }
+        CHECK(m.cores.go(1));
+    };
+    s_task = start_native(r, "shell", s_body);
+    CHECK(g_exec.yield_in_native());
+    if (of_boot) {
+        loop_here(0);  // the boot task runs its loop on processor 1
+    } else {
+        CHECK(m.cores.go(0));  // the shell runs its loop on processor 0
+        end_it();
+        CHECK(m.cores.go(0));
+    }
+    CHECK_EQ(ran, ExitReason::Stopped);
+    CHECK_EQ(calls, 0u);  // not even the native the block ended at
+    CHECK(logged_containing("exec: ending "));
+}
+
+// An End of a shell waiting in its code on another processor, which stands on
+// its stack, is routed there and ends the wait.
+void an_end_of_a_waiting_task_is_carried_out_where_it_halts() {
+    CoresRig m;
+    Rig& r = m.r;
+    ExitReason ran = ExitReason::None;
+    Body s_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        ran = wait_signals(r, 0x10000);
+        r.cpu().exit = ExitReason::None;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    const u32 s_task = start_native(r, "shell", s_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // s waits on processor 0
+    CHECK(m.cores.halted[0]);
+    const i32 s = slot_of(s_task);
+    m.cores.kicks.clear();
+    g_exec.request_rescue(Rescue::End, static_cast<u32>(s), s_task);
+    g_exec.run_rescue();
+    CHECK(ExecTest::rescue_pending(g_exec));
+    CHECK_EQ(m.cores.kicks_of(0), 1u);
+    CHECK(m.cores.go(0));
+    CHECK(!ExecTest::rescue_pending(g_exec));
+    CHECK_EQ(ran, ExitReason::Stopped);
+    CHECK(logged("exec: ending shell"));
+}
+
+// An End of a program task running on another processor removes it there and
+// then, once that processor is paused.
+void an_end_of_a_program_task_on_another_processor_removes_it() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 1000000);
+    const u32 p_task = start_code(r, "p", kSub);
+    const i32 p = slot_of(p_task);
+    m.cores.input = true;
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());
+    g_exec.request_rescue(Rescue::End, static_cast<u32>(p), p_task);
+    g_exec.run_rescue();
+    CHECK(!ExecTest::rescue_pending(g_exec));
+    CHECK(logged("exec: removing p"));
+    CHECK_EQ(slot(p).state, TaskState::Removed);
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK(m.cores.go(0));
+    CHECK_EQ(r.get32(kCounter), 1u);
+}
+
+enum class BlockedIn { Wait, Semaphore, Sleep };
+
+// A task removed while its processor halts on its stack never leaves the wait
+// it was in: the processor goes on on a stack of its own, and the task's goes.
+void a_waiting_task_removed_from_another_processor_never_returns(BlockedIn in,
+                                                                 bool stop_first) {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSem = kData + 0x600;
+    u32 ends = 0;
+    g_exec.set_task_end_hook(
+        [](void* ctx, u32, bool) { ++*static_cast<u32*>(ctx); }, &ends);
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::ObtainSemaphore), ExitReason::Halt);
+    // A native of a run, as dos Delay, that sleeps.
+    const u16 sleeper = g_jit.add_native(
+        [](void*, Machine&) { g_exec.sleep_us(1000); }, nullptr, "sleeper");
+    r.code(kSub, {static_cast<u16>(0xA000 | sleeper), 0x4EF8, 0x0400});
+    g_jit.flush();
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        if (in == BlockedIn::Wait) {
+            wait_signals(r, 0x10000);
+        } else if (in == BlockedIn::Semaphore) {
+            r.cpu().a[0] = kSem;
+            r.exec(exec_lvo::ObtainSemaphore);
+        } else {
+            r.go(kSub);
+        }
+        check::fail(__FILE__, __LINE__, "a removed task went on");
+    };
+    Body t_body = [&] { CHECK(m.cores.go(0)); };
+    m.cores.input = true;
+    const u32 w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // w waits on processor 0
+    const i32 w = slot_of(w_task);
+    if (stop_first) {
+        g_exec.stop_code_of(w_task);  // its run is to end as well
+    }
+    m.cores.kicks.clear();
+    from_cpp(exec_lvo::RemTask, 0, w_task);
+    CHECK(m.cores.kicks_of(0) >= 1);
+    CHECK(m.cores.go(0));
+    CHECK(m.cores.halted[0]);
+    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK(m.cores.was_destroyed(static_cast<u32>(w)));
+    CHECK_EQ(ends, 1u);
+    start_native(r, "t", t_body);
+    CHECK(g_exec.yield_in_native());  // t runs here, the boot task moves
+    CHECK_EQ(m.cores.context_of(0), 0u);
+    CHECK_EQ(ends, 1u);
+}
+
+// A processor whose task ends, with nothing else to take, leaves it for a
+// stack of its own: the task's stack, memory, program and slot are free at
+// once. It takes later tasks from there, and the processor that called
+// enter_core does the same on that stack.
+void a_removed_tasks_stack_and_memory_go_at_once() {
+    CoresRig m;
+    Rig& r = m.r;
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine&) { CHECK(static_cast<CoresRig*>(ctx)->cores.go(1)); }, &m, "go1");
+    r.code(kSub, {static_cast<u16>(0xA000 | id), 0x4E75});
+    g_jit.flush();
+    m.cores.input = true;
+    const u32 kid = new_task(r, "kid", 0);
+    const u32 before = g_exec.free_bytes();
+    own_memory(r, kid);
+    CHECK_EQ(g_exec.spawn(kid, kSub, 0, false), kid);
+    const u32 program = program_of(kid);
+    const i32 k = slot_of(kid);
+    CHECK(g_exec.yield_in_native());  // kid runs here; the boot task moves on
+    CHECK(m.cores.go(0));             // kid returns, which ends it
+    CHECK(m.cores.halted[0]);
+    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK_EQ(slot(k).state, TaskState::Free);
+    CHECK(m.cores.was_destroyed(static_cast<u32>(k)));
+    CHECK(!ExecTest::program_alive(g_exec, program));
+    CHECK_EQ(g_exec.free_bytes(), before);
+
+    // q runs here, and processor 0 takes the boot task.
+    Body q_body = [&] { CHECK(m.cores.go(0)); };
+    const u32 q = start_native(r, "q", q_body);
+    const i32 q_slot = slot_of(q);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(m.cores.context_of(0), 0u);
+    CHECK_EQ(find_task(r), m.boot);
+    CHECK_EQ(read_exec_base(r, ThisTask, false), m.boot);
+    CHECK(m.cores.go(1));  // q ends there
+    CHECK(m.cores.halted[1]);
+    CHECK_EQ(m.cores.context_of(1), Scheduler::kMaxTasks + 1);
+    CHECK(m.cores.was_destroyed(static_cast<u32>(q_slot)));
+    CHECK_EQ(find_task(r), m.boot);
+}
+
+// On its own stack a processor polls with no task current: code a poll runs
+// sees none, and no task is switched to in the middle of it.
+void a_processor_polls_on_a_stack_of_its_own() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    constexpr u32 kSeen = kData + 0x804;
+    // MOVEA.L 4.W,A6 ; MOVE.L ThisTask(A6),kSeen ; ADDQ.L #1,kCounter ; RTS
+    r.code(kSub, {0x2C78, 0x0004, 0x23EE, ThisTask, 0x0000, static_cast<u16>(kSeen), 0x52B9,
+                  0x0000, static_cast<u16>(kCounter), 0x4E75});
+    r.put32(kCounter, 0);
+    r.put32(kSeen, ~0u);
+    g_jit.flush();
+    bool polled = false;
+    bool ran = false;
+    Body q_body = [&] {
+        CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+        CHECK(polled);
+        ran = true;
+        CHECK(m.cores.go(1));
+    };
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        from_cpp(exec_lvo::Forbid);
+        from_cpp(exec_lvo::RemTask);  // itself, outside any run
+        check::fail(__FILE__, __LINE__, "a removed task went on");
+    };
+    m.cores.input = true;
+    const u32 q = start_native(r, "q", q_body);
+    CHECK(g_exec.yield_in_native());  // q runs here and waits
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // w removes itself there
+    CHECK(m.cores.halted[0]);
+    CHECK(nobody_owns(m));
+    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    m.cores.on_poll = [&] {
+        g_exec.signal_task(q, 0x10000);
+        m.cores.slice_ended[0] = true;
+        CHECK_EQ(g_jit.call_guest(kSub, 100), ExitReason::Returned);
+        CHECK_EQ(g_exec.this_task(), 0u);
+        polled = true;
+    };
+    CHECK(m.cores.go(0));  // processor 0 polls, then takes q
+    CHECK(ran);
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK_EQ(r.get32(kSeen), 0u);
+}
+
+// Every task waiting is found from a processor's own stack too, which wakes
+// the boot task where it halts.
+void every_task_waiting_is_found_from_a_processors_own_stack() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task, which waits
+        CHECK(m.cores.halted[1]);
+        m.cores.kicks.clear();
+        m.cores.interrupted = true;  // the next halt here looks round once
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Unimplemented);
+    CHECK(logged("exec: every task waits"));
+    CHECK(m.cores.kicks_of(1) >= 1);
+    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    r.cpu().exit = ExitReason::None;
+}
+
+// A task another processor runs is on no list, yet FindTask finds it by its
+// name. While a processor keeps the others out, under Forbid, Disable or the
+// inline FORBID, the tasks they run are on TaskReady, as preempted ones are,
+// and one removed meanwhile, alone or with its parent's others, stays off.
+void tasks_running_elsewhere_are_found_and_listed_under_forbid(bool with_the_children) {
+    CoresRig m;
+    Rig& r = m.r;
+    r.put32(m.boot + LN_NAME, r.str(kData + 0x500, "boot"));
+    u32 w_task = 0;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        // The boot task waits under Forbid, which lets this processor on.
+        CHECK_EQ(times_listed(r, TaskReady, w_task), 0u);
+        CHECK_EQ(r.get8(w_task + TC_STATE), TS_RUN);
+        g_exec.signal_task(m.boot, 0x10000);
+        CHECK(m.cores.go(1));
+        // The boot task runs there, and is kept out from here in turn.
+        CHECK_EQ(find_named(r, "boot"), m.boot);
+        from_cpp(exec_lvo::Forbid);
+        CHECK_EQ(times_listed(r, TaskReady, m.boot), 1u);
+        // Naming the boot task anew lists the one it names.
+        const u32 renamed = new_task(r, "renamed", 0);
+        g_exec.set_this_task(renamed);
+        CHECK_EQ(times_listed(r, TaskReady, m.boot), 0u);
+        CHECK_EQ(times_listed(r, TaskReady, renamed), 1u);
+        g_exec.set_this_task(m.boot);
+        CHECK_EQ(times_listed(r, TaskReady, renamed), 0u);
+        CHECK_EQ(times_listed(r, TaskReady, m.boot), 1u);
+        from_cpp(exec_lvo::Permit);
+        CHECK_EQ(times_listed(r, TaskReady, m.boot), 0u);
+        CHECK_EQ(r.get8(m.boot + TC_STATE), TS_RUN);
+        (void)m.cores.go(1);  // removed meanwhile
+    };
+    m.cores.input = true;
+    w_task = start_native(r, "w", w_body);
+    const i32 w = slot_of(w_task);
+    CHECK(g_exec.yield_in_native());
+    // The boot task, on processor 1; w runs on processor 0.
+    CHECK_EQ(find_named(r, "w"), w_task);
+    // Blocking gives a Forbid up, and waking takes it back.
+    from_cpp(exec_lvo::Forbid);
+    CHECK_EQ(times_listed(r, TaskReady, w_task), 1u);
+    CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+    CHECK_EQ(times_listed(r, TaskReady, w_task), 1u);
+    from_cpp(exec_lvo::Permit);
+
+    Body none = [] {};
+    const u32 other = start_native(r, "other", none);
+    const auto expect = [&](bool listed) {
+        CHECK_EQ(times_listed(r, TaskReady, w_task), listed ? 1u : 0u);
+        CHECK_EQ(times_listed(r, TaskWait, w_task), 0u);
+        CHECK_EQ(r.get8(w_task + TC_STATE), listed ? TS_READY : TS_RUN);
+        CHECK_EQ(times_listed(r, TaskReady, other), 1u);
+        CHECK_EQ(find_named(r, "w"), w_task);
+    };
+    expect(false);
+    CHECK_EQ(slot(w).state, TaskState::Running);
+    CHECK_EQ(slot(w).core, 0);
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    expect(true);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    expect(false);
+    CHECK_EQ(r.exec(exec_lvo::Disable), ExitReason::Halt);
+    expect(true);
+    CHECK_EQ(r.exec(exec_lvo::Enable), ExitReason::Halt);
+    expect(false);
+
+    // A program's own FORBID, before it walks the list.
+    struct Probe {
+        Rig* r;
+        u32 task;
+        std::vector<u32> seen;
+    } probe{&r, w_task, {}};
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine&) {
+            Probe& p = *static_cast<Probe*>(ctx);
+            p.seen.push_back(times_listed(*p.r, TaskReady, p.task));
+        },
+        &probe, "walk");
+    const u16 call = static_cast<u16>(0xA000 | id);
+    // ADDQ.B #1,TDNestCnt(A6) and SUBQ.B, then JMP $400.w
+    r.code(kSub, {0x522E, TDNestCnt, call, 0x532E, TDNestCnt, call, 0x4EF8, 0x0400});
+    g_jit.flush();
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kSub), ExitReason::Halt);
+    CHECK((probe.seen == std::vector<u32>{1, 0}));
+
+    // Listed, a task follows its priority, and stays on a list built again.
+    from_cpp(exec_lvo::Forbid);
+    from_cpp(exec_lvo::SetTaskPri, 3, w_task);
+    CHECK_EQ(r.walk(r.base() + TaskReady).front(), w_task);
+    CHECK_EQ(times_listed(r, TaskReady, w_task), 1u);
+    from_cpp(exec_lvo::SetTaskPri, static_cast<u32>(-3), w_task);
+    CHECK_EQ(r.walk(r.base() + TaskReady).back(), w_task);
+    CHECK_EQ(times_listed(r, TaskReady, w_task), 1u);
+    from_cpp(exec_lvo::SetTaskPri, 0, w_task);
+    r.put32(other + LN_SUCC, 1);  // written over by a program
+    from_cpp(exec_lvo::SetTaskPri, 0, other);
+    CHECK(logged_containing("is off its list"));
+    expect(true);
+    from_cpp(exec_lvo::Permit);
+    expect(false);
+
+    CHECK(m.cores.go(0));  // w keeps the boot task out for a while
+    from_cpp(exec_lvo::Forbid);
+    expect(true);
+    if (with_the_children) {
+        g_exec.end_child_tasks();
+    } else {
+        from_cpp(exec_lvo::RemTask, 0, w_task);
+    }
+    const u32 others = with_the_children ? 0 : 1;
+    CHECK_EQ(times_listed(r, TaskReady, w_task), 0u);
+    CHECK_EQ(times_listed(r, TaskReady, other), others);
+    CHECK_EQ(find_named(r, "w"), 0u);
+    from_cpp(exec_lvo::Permit);
+    CHECK_EQ(times_listed(r, TaskReady, w_task), 0u);
+    CHECK_EQ(times_listed(r, TaskReady, other), others);
+    CHECK(m.cores.go(0));  // processor 0 leaves it
+    CHECK(m.cores.was_destroyed(static_cast<u32>(w)));
+}
+
+// A native task removed while another processor runs it takes no semaphore
+// either: it is left for good where it asks.
+void a_removed_native_task_takes_no_semaphore() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSem = kData + 0x600;
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
+    bool asked = false;
+    Body w_body = [&] {
+        CHECK(!m.cores.go(1));  // removed meanwhile
+        asked = true;
+        LibraryCall args;
+        args.a[0] = kSem;
+        u32 d0 = 0;
+        g_exec.call_library(g_exec.exec_base(), exec_lvo::ObtainSemaphore, args, d0);
+        check::fail(__FILE__, __LINE__, "a removed task went on");
+    };
+    m.cores.input = true;
+    const u32 w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    from_cpp(exec_lvo::RemTask, 0, w_task);
+    CHECK(m.cores.go(0));
+    CHECK(asked);
+    CHECK_EQ(r.get32(kSem + SS_OWNER), 0u);
+    CHECK_EQ(r.get16(kSem + SS_NESTCOUNT), 0u);
+}
+
+// A suspended task removed from another processor runs no further, also when
+// nothing else is left that could wake it.
+void a_suspended_task_removed_from_another_processor_runs_no_further() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 1000000);
+    const u32 p_task = start_code(r, "p", kSub);
+    const i32 p = slot_of(p_task);
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());
+    g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(p), p_task);
+    g_exec.run_rescue();
+    m.cores.input = true;
+    CHECK(m.cores.go(0));  // p halts, suspended, on processor 0
+    from_cpp(exec_lvo::RemTask, 0, p_task);
+    m.cores.input = false;
+    // Every task waits: the boot task's wait is given up, and p stays gone.
+    CHECK_EQ(wait_signals(r, SIGBREAKF_CTRL_C), ExitReason::Unimplemented);
+    CHECK_EQ(r.get32(kCounter), 1u);
+    r.cpu().exit = ExitReason::None;
+}
+
+// A native task removed while another processor runs it starts no run, and
+// ends as it returns.
+void a_removed_native_task_starts_no_run() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    u32 ends = 0;
+    g_exec.set_task_end_hook(
+        [](void* ctx, u32, bool) { ++*static_cast<u32*>(ctx); }, &ends);
+    bool returned = false;
+    Body w_body = [&] {
+        CHECK(!m.cores.go(1));  // removed meanwhile
+        CHECK_EQ(g_jit.call_guest(kSub, 1000), ExitReason::Stopped);
+        CHECK_EQ(r.get32(kCounter), 0u);
+        returned = true;
+    };
+    // ADDQ.L #1,kCounter ; RTS
+    r.code(kSub, {0x52B9, 0x0000, static_cast<u16>(kCounter), 0x4E75});
+    r.put32(kCounter, 0);
+    g_jit.flush();
+    const u32 w_task = start_native(r, "w", w_body);
+    const u32 w_addr = w_task;
+    CHECK(g_exec.yield_in_native());
+    r.cpu().a[1] = w_addr;
+    CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+    // Its memory may be someone else's now.
+    r.put8(w_task + TC_TDNESTCNT, 0x42);
+    CHECK(m.cores.go(0));
+    CHECK(returned);
+    CHECK_EQ(r.get8(w_task + TC_TDNESTCNT), 0x42u);
+    CHECK_EQ(ends, 1u);
+}
+
+// stop_code_of ends the code a task runs on another processor, which runs no
+// further block of it.
+void stop_code_of_ends_code_on_another_processor() {
+    CoresRig m;
+    Rig& r = m.r;
+    u32 s_task = 0;
+    ExitReason ran = ExitReason::None;
+    constexpr u32 kCounter = kData + 0x800;
+    Body s_body = [&] {
+        CHECK(m.cores.go(1));
+        // ADDQ.L #1,kCounter ; BRA.S the start
+        r.code(kSub, {0x52B9, 0x0000, static_cast<u16>(kCounter), 0x60F8});
+        r.put32(kCounter, 0);
+        g_jit.flush();
+        m.cores.on_serialize = [&] { m.cores.run(1); };
+        ran = g_jit.call_guest(kSub, 1000);
+        r.cpu().exit = ExitReason::None;
+        CHECK(m.cores.go(1));
+    };
+    s_task = start_native(r, "s", s_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));
+    g_exec.stop_code_of(s_task);
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK(m.cores.go(0));
+    CHECK_EQ(ran, ExitReason::Stopped);
+    CHECK_EQ(r.get32(kCounter), 1u);
+}
+
+// RemTask of a task running on another processor pauses it first; it runs
+// nothing more, and its stack, memory and program stay until that processor
+// leaves it, which it does at once.
+void rem_task_of_a_task_on_another_processor_waits_for_it_to_leave() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 1000000);
+    // JSR -RemTask(A6) ; JMP $400.w, translated before p runs.
+    r.code(kSub + 0x100, {0x4EAE, disp(exec_lvo::RemTask), 0x4EF8, 0x0400});
+    g_jit.flush();
+    const u32 p_task = new_task(r, "p", 0);
+    Body t_body = [&] { CHECK(m.cores.go(0)); };
+    const u32 t_task = new_task(r, "t", 0);
+    const u32 before = g_exec.free_bytes();
+    own_memory(r, p_task);
+    CHECK_EQ(g_exec.spawn(p_task, kSub, 0, false), p_task);
+    const u32 program = program_of(p_task);
+    const i32 p = slot_of(p_task);
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());  // p runs on processor 0, we on 1
+    CHECK_EQ(m.cores.context_of(0), static_cast<u32>(p));
+    r.cpu().a[1] = p_task;
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kSub + 0x100), ExitReason::Halt);
+    CHECK_EQ(slot(p).state, TaskState::Removed);
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK(!m.cores.was_destroyed(static_cast<u32>(p)));
+    CHECK(ExecTest::program_alive(g_exec, program));
+    CHECK(g_exec.free_bytes() < before);
+    ExecTest::reap(g_exec);
+    CHECK(!m.cores.was_destroyed(static_cast<u32>(p)));
+    CHECK(ExecTest::program_alive(g_exec, program));
+    CHECK(m.cores.go(0));  // processor 0 finds it gone and leaves it
+    CHECK(m.cores.halted[0]);
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK(m.cores.was_destroyed(static_cast<u32>(p)));
+    CHECK(!ExecTest::program_alive(g_exec, program));
+    CHECK_EQ(g_exec.free_bytes(), before);
+    // Processor 0 takes the boot task from its own stack.
+    CHECK_EQ(g_exec.spawn_native(t_task, run_body, &t_body, 0, false), t_task);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(m.cores.context_of(0), 0u);
+}
+
+// A suspended task on another processor runs nothing more until it is
+// resumed, which kicks that processor.
+void a_suspended_task_on_another_processor_waits_to_be_resumed() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 5);
+    const u32 p_task = start_code(r, "p", kSub);
+    const i32 p = slot_of(p_task);
+    m.cores.input = true;
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());
+    m.cores.kicks.clear();
+    g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(p), p_task);
+    g_exec.run_rescue();
+    CHECK(slot(p).suspended);
+    CHECK(m.cores.kicks_of(0) >= 1);
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK(m.cores.go(0));
+    CHECK(m.cores.halted[0]);
+    CHECK_EQ(slot(p).stack_core, 0);
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK(on_list(r, TaskReady, p_task));
+    m.cores.kicks.clear();
+    g_exec.request_rescue(Rescue::Resume, static_cast<u32>(p), p_task);
+    g_exec.run_rescue();
+    CHECK(!slot(p).suspended);
+    CHECK(m.cores.kicks_of(0) >= 1);
+    CHECK(m.cores.go(0));
+    CHECK_EQ(r.get32(kCounter), 5u);
+    CHECK_EQ(g_exec.scheduler().find(p_task), -1);
+}
+
+// A task suspended during a patch run keeps the others out while it halts:
+// they would come into what the patch's caller holds.
+void a_task_suspended_in_a_patch_run_keeps_the_others_out() {
+    CoresRig m;
+    Rig& r = m.r;
+    bool looked = false;
+    ExecTest::hold_switches(g_exec, 1);
+    g_exec.request_rescue(Rescue::Suspend, 0, m.boot);
+    // A task this processor could take, were no patch run in the way.
+    Body other = [] {};
+    start_native(r, "other", other);
+    bool ran_suspended = true;
+    m.cores.before_halt = [&] {
+        CHECK(owner(m, 0));
+        CHECK(!m.cores.lock.try_lock(1));
+        looked = true;
+        g_exec.request_rescue(Rescue::Resume, 0, m.boot);
+        m.cores.interrupted = true;
+        // The resume is carried out before the task's next block.
+        m.cores.on_serialize = [&] { ran_suspended = slot(0).suspended; };
+    };
+    r.code(kSub, {0x4EF8, 0x0400});
+    g_jit.flush();
+    CHECK_EQ(r.go(kSub), ExitReason::Halt);
+    CHECK(looked);
+    CHECK(!ran_suspended);
+    CHECK(!slot(0).suspended);
+    CHECK(!owner(m, 0));
+    ExecTest::hold_switches(g_exec, 0);
+}
+
+// A task that waits in a patch run let the others run on. Suspended there and
+// then woken, it keeps no one out, and its processor takes what else is ready
+// until it is resumed, as one processor would.
+void a_task_suspended_while_it_waits_in_a_patch_run_keeps_no_one_out() {
+    CoresRig m;
+    Rig& r = m.r;
+    bool woke = false;
+    bool q_woke = false;
+    Body q_body = [&] {
+        CHECK_EQ(wait_signals(r, 0x20000), ExitReason::Halt);
+        q_woke = true;
+        CHECK(m.cores.go(1));
+    };
+    Body p_body = [&] {
+        ExecTest::hold_switches(g_exec, 1);  // as in a patch called from C++
+        CHECK(m.cores.go(1));                // processor 1 takes the boot task
+        CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+        woke = true;
+        ExecTest::hold_switches(g_exec, 0);
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    const u32 q_task = start_native(r, "q", q_body);
+    CHECK(g_exec.yield_in_native());  // q runs here and waits
+    const u32 p_task = start_native(r, "p", p_body);
+    const i32 p = slot_of(p_task);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // p waits on processor 0
+    CHECK(m.cores.halted[0]);
+    g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(p), p_task);
+    g_exec.run_rescue();
+    g_exec.signal_task(p_task, 0x10000);
+    m.cores.before_halt = [&] { CHECK(nobody_owns(m)); };
+    CHECK(m.cores.go(0));  // p is Ready and suspended: processor 0 halts again
+    CHECK(m.cores.halted[0]);
+    CHECK(!m.cores.before_halt);
+    CHECK(nobody_owns(m));
+    CHECK(lets_in(m, 0));
+    CHECK(!woke);
+    g_exec.signal_task(q_task, 0x20000);
+    CHECK(m.cores.go(0));  // processor 0 takes q
+    CHECK(q_woke);
+    CHECK(!woke);
+    g_exec.request_rescue(Rescue::Resume, static_cast<u32>(p), p_task);
+    g_exec.run_rescue();
+    CHECK(m.cores.go(0));  // q ends there, and p goes on
+    CHECK(woke);
+}
+
+// Ending a task's children on other processors pauses them first.
+void ending_children_on_other_processors_pauses_them_first() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 1000000);
+    const u32 p_task = start_code(r, "child", kSub);
+    const i32 p = slot_of(p_task);
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());
+    g_exec.end_child_tasks();
+    CHECK(logged("exec: ended task child"));
+    CHECK_EQ(slot(p).state, TaskState::Removed);
+    CHECK(!m.cores.was_destroyed(static_cast<u32>(p)));
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK(m.cores.go(0));
+    CHECK_EQ(r.get32(kCounter), 1u);
+}
+
+// end_child_tasks away from the boot task, which another processor has, wakes
+// it there and leaves this processor its own task.
+void ending_children_leaves_the_boot_task_to_its_processor() {
+    CoresRig m;
+    Rig& r = m.r;
+    u32 d_task = 0;
+    Body d_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task, which waits
+        CHECK(m.cores.halted[1]);
+        m.cores.kicks.clear();
+        g_exec.end_child_tasks();
+        CHECK_EQ(g_exec.this_task(), d_task);
+        CHECK_EQ(find_task(r), d_task);
+        CHECK_EQ(slot(0).state, TaskState::Ready);
+        CHECK_EQ(slot(0).stack_core, 1);
+        CHECK(m.cores.kicks_of(1) >= 1);
+        // Naming the boot task anew leaves this processor its task.
+        const u32 other = new_task(r, "other", 0);
+        g_exec.set_this_task(other);
+        CHECK_EQ(g_exec.this_task(), d_task);
+        CHECK_EQ(read_exec_base(r, ThisTask, false), d_task);
+        CHECK_EQ(slot(0).task_addr, other);
+        g_exec.set_this_task(m.boot);
+        g_exec.signal_task(m.boot, 0x10000);
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    d_task = new_task(r, "detached", 0);
+    CHECK_EQ(g_exec.spawn_native(d_task, run_body, &d_body, 0, true), d_task);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x10000u);
+}
+
+// A library's Open, Close, Expunge and init run as under Forbid; BeginIO does
+// not.
+void library_open_close_expunge_and_init_run_as_under_forbid() {
+    CoresRig m;
+    Rig& r = m.r;
+    struct Probe {
+        CoresRig* m;
+        std::vector<std::pair<const char*, bool>> seen;
+    } probe{&m, {}};
+    const NativeVector vectors[] = {
+        {[](void* ctx, Machine& mm) {
+             Probe& p = *static_cast<Probe*>(ctx);
+             p.seen.emplace_back("open", owner(*p.m, 0));
+             native::set_result(mm, mm.cpu.a[6]);
+         },
+         "Open"},
+        {[](void* ctx, Machine& mm) {
+             Probe& p = *static_cast<Probe*>(ctx);
+             p.seen.emplace_back("close", owner(*p.m, 0));
+             native::set_result(mm, 0);
+         },
+         "Close"},
+        {[](void* ctx, Machine& mm) {
+             Probe& p = *static_cast<Probe*>(ctx);
+             p.seen.emplace_back("expunge", owner(*p.m, 0));
+             native::set_result(mm, 0);
+         },
+         "Expunge"},
+        {nullptr, "Reserved"},
+        {[](void* ctx, Machine&) {
+             Probe& p = *static_cast<Probe*>(ctx);
+             p.seen.emplace_back("beginio", owner(*p.m, 0));
+         },
+         "BeginIO"},
+    };
+    CHECK(g_exec.make_native_library("probe.library", 1, vectors, 3, &probe) != 0);
+    CHECK(g_exec.make_native_device("probe.device", 1, vectors, 5, &probe) != 0);
+    const u32 library = g_exec.open_library("probe.library", 0);
+    CHECK(library != 0);
+    g_exec.close_library(library);
+    const u32 name = r.str(kData + 0x600, "probe.device");
+    const u32 io = kData + 0x700;
+    r.cpu().a[0] = name;
+    r.cpu().a[1] = io;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::OpenDevice), ExitReason::Halt);
+    const u32 device = r.get32(io + io_Device);
+    r.cpu().a[1] = io;
+    CHECK_EQ(r.exec(exec_lvo::SendIO), ExitReason::Halt);
+    r.cpu().a[1] = io;
+    CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
+    r.cpu().a[1] = device;
+    CHECK_EQ(r.exec(exec_lvo::RemDevice), ExitReason::Halt);
+    // A resident whose init is the probe.
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine& mm) {
+            Probe& p = *static_cast<Probe*>(ctx);
+            p.seen.emplace_back("init", owner(*p.m, 0));
+            native::set_result(mm, 0);
+        },
+        &probe, "init");
+    const u32 resident = kData + 0x900;
+    r.code(kSub, {static_cast<u16>(0xA000 | id), 0x4E75});
+    g_jit.flush();
+    r.put16(resident + RT_MATCHWORD, RTC_MATCHWORD);
+    r.put32(resident + RT_MATCHTAG, resident);
+    r.put8(resident + RT_FLAGS, 0);
+    r.put32(resident + RT_INIT, kSub);
+    r.cpu().a[1] = resident;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::InitResident), ExitReason::Halt);
+    CHECK_EQ(probe.seen.size(), 7u);
+    const char* const order[] = {"open", "close", "open", "beginio", "close", "expunge", "init"};
+    for (u32 i = 0; i < 7; ++i) {
+        CHECK(std::string(probe.seen[i].first) == order[i]);
+        CHECK_EQ(probe.seen[i].second, std::string(order[i]) != "beginio");
+    }
+    CHECK(!owner(m, 0));
+}
+
+// A higher task a library's Open wakes does not take over before the Open
+// ends. One that waits in its Open keeps no one out while it waits, and takes
+// its Forbid up again.
+void an_open_keeps_its_forbid_to_itself() {
+    CoresRig m;
+    Rig& r = m.r;
+    struct Opening {
+        CoresRig* m;
+        u32 high;
+        std::string order;
+    } opening{&m, 0, {}};
+    const NativeVector wakes[] = {{[](void* ctx, Machine& mm) {
+                                       Opening& o = *static_cast<Opening*>(ctx);
+                                       g_exec.signal_task(o.high, 0x10000);
+                                       o.order += 'n';
+                                       native::set_result(mm, mm.cpu.a[6]);
+                                   },
+                                   "Open"}};
+    const NativeVector waits[] = {{[](void* ctx, Machine& mm) {
+                                       Opening& o = *static_cast<Opening*>(ctx);
+                                       CHECK(owner(*o.m, 0));
+                                       CHECK_EQ(from_cpp(exec_lvo::Wait, SIGBREAKF_CTRL_C),
+                                                SIGBREAKF_CTRL_C);
+                                       CHECK(owner(*o.m, 0));
+                                       native::set_result(mm, mm.cpu.a[6]);
+                                   },
+                                   "Open"}};
+    CHECK(g_exec.make_native_library("wakes.library", 1, wakes, 1, &opening) != 0);
+    CHECK(g_exec.make_native_library("waits.library", 1, waits, 1, &opening) != 0);
+    Body high_body = [&] {
+        wait_signals(r, 0x10000);
+        opening.order += 'h';
+    };
+    Body waker_body = [&] {
+        CHECK(nobody_owns(m));
+        g_exec.signal_task(m.boot, SIGBREAKF_CTRL_C);
+    };
+    opening.high = start_native(r, "high", high_body, 5);
+    CHECK(g_exec.yield_in_native());  // it runs and waits
+    CHECK(g_exec.open_library("wakes.library", 0) != 0);
+    opening.order += 'o';
+    r.code(kSub, {0x4EF8, 0x0400});
+    g_jit.flush();
+    CHECK_EQ(r.go(kSub), ExitReason::Halt);
+    CHECK(opening.order == "noh");
+    start_native(r, "waker", waker_body, -1);
+    CHECK(g_exec.open_library("waits.library", 0) != 0);
+    CHECK(nobody_owns(m));
+}
+
+// No processor polls while another is in a Forbid: it waits for the lock.
+void no_processor_polls_during_a_forbid() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));
+        wait_signals(r, 0x10000);
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // w waits and halts on processor 0
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    const u32 polls = m.cores.polls[0];
+    CHECK(m.cores.go(0));  // an interrupt: processor 0 comes for the lock
+    CHECK_EQ(m.cores.polls[0], polls);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK(m.cores.go(0));
+    CHECK(m.cores.polls[0] > polls);
+}
+
+// idle_unlocked halts the processor with the lock dropped, and goes on with
+// its task, which stays its own.
+void idle_unlocked_drops_the_lock_around_the_halt() {
+    CoresRig m;
+    Rig& r = m.r;
+    bool looked = false;
+    m.cores.before_halt = [&] {
+        CHECK(!m.cores.lock.held_by(0));
+        CHECK(m.cores.lock.try_lock(1));  // Forbid given up meanwhile
+        m.cores.lock.unlock();
+        CHECK_EQ(slot(0).state, TaskState::Ready);
+        CHECK_EQ(slot(0).stack_core, 0);
+        looked = true;
+        g_exec.request_rescue(Rescue::Suspend, 0, m.boot);
+        g_exec.request_rescue(Rescue::Resume, 0, m.boot);
+        m.cores.interrupted = true;
+    };
+    from_cpp(exec_lvo::Forbid);
+    CHECK(g_exec.idle_unlocked());
+    CHECK(!ExecTest::rescue_pending(g_exec));  // carried out after the halt
+    CHECK(looked);
+    CHECK(m.cores.lock.held_by(0));
+    CHECK(owner(m, 0));
+    from_cpp(exec_lvo::Permit);
+    CHECK_EQ(slot(0).state, TaskState::Running);
+    CHECK_EQ(r.get8(m.boot + TC_STATE), TS_RUN);
+    CHECK_EQ(find_task(r), m.boot);
+}
+
+// A sleeping task halts on its processor and wakes when any processor finds its
+// time up.
+void a_sleep_ends_when_any_processor_finds_it_over() {
+    CoresRig m;
+    Rig& r = m.r;
+    bool woke = false;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));
+        g_exec.sleep_us(1000);
+        woke = true;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));
+    CHECK(m.cores.halted[0]);
+    m.cores.kicks.clear();
+    m.cores.now_us = 2000;
+    g_exec.expire_timers();
+    CHECK_EQ(m.cores.kicks_of(0), 1u);
+    CHECK(m.cores.go(0));
+    CHECK(woke);
+}
+
+// A semaphore one processor's task holds makes another's wait, and releasing
+// it hands it over and wakes that processor.
+void a_semaphore_passes_between_processors() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSem = kData + 0x600;
+    bool got = false;
+    u32 w_task = 0;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));
+        r.cpu().a[0] = kSem;
+        CHECK_EQ(r.exec(exec_lvo::ObtainSemaphore), ExitReason::Halt);
+        CHECK_EQ(r.get32(kSem + SS_OWNER), w_task);
+        got = true;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::ObtainSemaphore), ExitReason::Halt);
+    w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));
+    CHECK(m.cores.halted[0]);
+    CHECK(!got);
+    m.cores.kicks.clear();
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::ReleaseSemaphore), ExitReason::Halt);
+    CHECK_EQ(m.cores.kicks_of(0), 1u);
+    CHECK(m.cores.go(0));
+    CHECK(got);
+}
+
+// --- processors in parallel ----------------------------------------------
+
+// 68000 code put together a word at a time.
+class Program {
+public:
+    explicit Program(u32 at) : at_(at) {}
+
+    u32 here() const { return at_ + 2 * static_cast<u32>(words_.size()); }
+
+    void op(std::initializer_list<u16> words) {
+        words_.insert(words_.end(), words);
+    }
+
+    // An instruction whose last operand is a long, an address or a value.
+    void with_long(u16 opcode, u32 value) {
+        op({opcode, static_cast<u16>(value >> 16), static_cast<u16>(value)});
+    }
+
+    // JSR -lvo(A6)
+    void jsr(u32 lvo) { op({0x4EAE, disp(lvo)}); }
+
+    // A Bcc.W or DBcc back to target.
+    void back(u16 opcode, u32 target) {
+        op({opcode});
+        op({static_cast<u16>(target - here())});
+    }
+
+    // A Bcc.W ahead, to where land is told it ends.
+    u32 ahead(u16 opcode) {
+        op({opcode, 0});
+        return static_cast<u32>(words_.size()) - 1;
+    }
+
+    void land(u32 branch) {
+        words_[branch] = static_cast<u16>(here() - (at_ + 2 * branch));
+    }
+
+    void write(Rig& r) const {
+        for (u32 i = 0; i < words_.size(); ++i) {
+            r.put16(at_ + 2 * i, words_[i]);
+        }
+    }
+
+private:
+    u32 at_;
+    std::vector<u16> words_;
+};
+
+// What the tasks of the parallel test share, each at a long of its own.
+struct Cells {
+    u32 base;
+    u32 canary() const { return base; }
+    u32 guarded() const { return base + 4; }
+    u32 in_semaphore() const { return base + 8; }
+    u32 failed() const { return base + 12; }
+    u32 finished() const { return base + 16; }
+    u32 stop() const { return base + 20; }
+    u32 boot() const { return base + 24; }
+    u32 pings() const { return base + 28; }
+    u32 partner(u32 which) const { return base + 32 + 4 * which; }
+    u32 victim(u32 which) const { return base + 40 + 4 * which; }
+    u32 semaphore() const { return base + 64; }
+};
+
+constexpr u32 kPing = 0x10000;
+
+// Adds one to the long at finished under Forbid, signals the boot task and
+// returns.
+void end_program_code(Program& p, const Cells& c) {
+    p.jsr(exec_lvo::Forbid);
+    p.with_long(0x52B9, c.finished());     // ADDQ.L #1,finished
+    p.jsr(exec_lvo::Permit);
+    p.with_long(0x2279, c.boot());         // MOVEA.L boot,A1
+    p.with_long(0x203C, SIGBREAKF_CTRL_C);  // MOVE.L #Ctrl+C,D0
+    p.jsr(exec_lvo::Signal);
+    p.op({0x4E75});  // RTS
+}
+
+// Many times over: looks that ThisTask is its own, adds one to guarded under
+// Forbid and under the inline DISABLE, while the canary another task counts up
+// must stand still, and adds one to in_semaphore under a semaphore.
+void forbidder_code(Rig& r, u32 at, const Cells& c, u32 rounds) {
+    Program p(at);
+    p.op({0x2C78, 0x0004});  // MOVEA.L 4.W,A6
+    p.op({0x93C9});          // SUBA.L A1,A1
+    p.jsr(exec_lvo::FindTask);
+    p.op({0x2A40});                                  // MOVEA.L D0,A5
+    p.op({0x3E3C, static_cast<u16>(rounds - 1)});    // MOVE.W #rounds-1,D7
+    const u32 loop = p.here();
+    p.op({0xBBEE, ThisTask});  // CMPA.L ThisTask(A6),A5
+    const u32 not_me = p.ahead(0x6600);
+    const auto unmoved = [&](u32 add_to) {
+        p.with_long(0x2239, c.canary());  // MOVE.L canary,D1
+        p.op({0x7414});                   // MOVEQ #20,D2
+        p.back(0x51CA, p.here());         // DBRA D2,itself
+        p.with_long(0x52B9, add_to);      // ADDQ.L #1,add_to
+        p.with_long(0xB2B9, c.canary());  // CMP.L canary,D1
+        return p.ahead(0x6600);
+    };
+    p.jsr(exec_lvo::Forbid);
+    const u32 moved_forbidden = unmoved(c.guarded());
+    p.jsr(exec_lvo::Permit);
+    p.op({0x522E, IDNestCnt});  // ADDQ.B #1,IDNestCnt(A6)
+    const u32 moved_disabled = unmoved(c.guarded());
+    p.op({0x532E, IDNestCnt});  // SUBQ.B #1,IDNestCnt(A6)
+    p.with_long(0x41F9, c.semaphore());  // LEA semaphore,A0
+    p.jsr(exec_lvo::ObtainSemaphore);
+    p.with_long(0x2239, c.in_semaphore());  // MOVE.L in_semaphore,D1
+    p.op({0x5281});                         // ADDQ.L #1,D1
+    p.with_long(0x23C1, c.in_semaphore());  // MOVE.L D1,in_semaphore
+    p.with_long(0x41F9, c.semaphore());
+    p.jsr(exec_lvo::ReleaseSemaphore);
+    p.back(0x51CF, loop);  // DBRA D7,loop
+    const u32 done = p.here();
+    end_program_code(p, c);
+    p.land(not_me);
+    p.land(moved_forbidden);
+    p.land(moved_disabled);
+    p.with_long(0x52B9, c.failed());  // ADDQ.L #1,failed
+    p.back(0x6000, done);             // BRA done
+    p.write(r);
+}
+
+// Counts the canary up until told to stop.
+void canary_code(Rig& r, u32 at, const Cells& c) {
+    Program p(at);
+    const u32 loop = p.here();
+    p.with_long(0x52B9, c.canary());  // ADDQ.L #1,canary
+    p.with_long(0x4AB9, c.stop());    // TST.L stop
+    p.back(0x6700, loop);             // BEQ loop
+    p.op({0x4E75});
+    p.write(r);
+}
+
+// One of a pair that signal each other in turn, the first first, each adding
+// one to pings in its turn.
+void ping_code(Rig& r, u32 at, const Cells& c, u32 which, u32 rounds) {
+    Program p(at);
+    p.op({0x2C78, 0x0004});
+    p.op({0x3E3C, static_cast<u16>(rounds - 1)});
+    const u32 loop = p.here();
+    const auto signal = [&] {
+        p.with_long(0x2279, c.partner(which));  // MOVEA.L partner,A1
+        p.with_long(0x203C, kPing);
+        p.jsr(exec_lvo::Signal);
+    };
+    const auto wait = [&] {
+        p.with_long(0x203C, kPing);
+        p.jsr(exec_lvo::Wait);
+    };
+    const auto count = [&] { p.with_long(0x52B9, c.pings()); };  // ADDQ.L #1,pings
+    if (which == 0) {
+        signal();
+        wait();
+        count();
+    } else {
+        wait();
+        count();
+        signal();
+    }
+    p.back(0x51CF, loop);
+    end_program_code(p, c);
+    p.write(r);
+}
+
+// Counts its own long up for good.
+void victim_code(Rig& r, u32 at, u32 counter) {
+    Program p(at);
+    const u32 loop = p.here();
+    p.with_long(0x52B9, counter);  // ADDQ.L #1,counter
+    p.back(0x6000, loop);          // BRA loop
+    p.write(r);
+}
+
+void stuck(int) {
+    constexpr char kMessage[] = "test_exec_cores: the processors are stuck\n";
+    (void)!write(STDERR_FILENO, kMessage, sizeof kMessage - 1);
+    std::abort();
+}
+
+// Tasks run on four processors at once, moving between them: Forbid and
+// Disable stop all others, semaphores and signals work across processors, a
+// library's Open is guarded, and tasks suspended, removed or ended from
+// another processor run no further. A lost wake leaves it stuck.
+void tasks_run_on_processors_in_parallel() {
+    RigOn<ThreadProcessors> m(4);
+    Rig& r = m.r;
+    constexpr u32 kForbidders = 3;
+    constexpr u32 kRounds = 400;
+    constexpr u32 kPingRounds = 400;
+    constexpr u32 kOpens = 100;
+    constexpr u32 kCodeBytes = 512;
+
+    const Cells c{g_exec.raw_alloc(256, MEMF_PUBLIC | MEMF_CLEAR)};
+    CHECK(c.base != 0);
+    r.put32(c.boot(), m.boot);
+    const u32 code = g_exec.raw_alloc(8 * kCodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(code != 0);
+    const u32 spin = code;
+    r.code(spin, {0x343C, 500, 0x51CA, 0xFFFE, 0x4EF8, 0x0400});  // MOVE.W #500,D2 ; DBRA
+    forbidder_code(r, code + kCodeBytes, c, kRounds);
+    canary_code(r, code + 2 * kCodeBytes, c);
+    ping_code(r, code + 3 * kCodeBytes, c, 0, kPingRounds);
+    ping_code(r, code + 4 * kCodeBytes, c, 1, kPingRounds);
+    victim_code(r, code + 5 * kCodeBytes, c.victim(0));
+    victim_code(r, code + 6 * kCodeBytes, c.victim(1));
+    g_jit.flush();
+
+    // A library whose Open finds the canary standing still.
+    struct Guard {
+        const Cells* cells;
+        u32 opens = 0;
+        u32 moved = 0;
+    } guard{&c};
+    const NativeVector vectors[] = {{[](void* ctx, Machine& mm) {
+                                         Guard& g = *static_cast<Guard*>(ctx);
+                                         u32 before = 0;
+                                         u32 after = 0;
+                                         mm.mem.read32(g.cells->canary(), before);
+                                         for (u32 i = 0; i < 2000; ++i) {
+                                             asm volatile("pause" : : : "memory");
+                                         }
+                                         mm.mem.read32(g.cells->canary(), after);
+                                         ++g.opens;
+                                         g.moved += before != after;
+                                         native::set_result(mm, mm.cpu.a[6]);
+                                     },
+                                     "Open"}};
+    CHECK(g_exec.make_native_library("guard.library", 1, vectors, 1, &guard) != 0);
+
+    Body opener_body = [&] {
+        for (u32 i = 0; i < kOpens; ++i) {
+            const u32 library = g_exec.open_library("guard.library", 0);
+            g_exec.close_library(library);
+            g_jit.call_guest(spin + 0x100, 1000);
+            r.cpu().exit = ExitReason::None;
+        }
+        from_cpp(exec_lvo::Forbid);
+        r.put32(c.finished(), r.get32(c.finished()) + 1);
+        from_cpp(exec_lvo::Permit);
+        g_exec.signal_task(m.boot, SIGBREAKF_CTRL_C);
+    };
+    r.code(spin + 0x100, {0x343C, 200, 0x51CA, 0xFFFE, 0x4E75});
+
+    const auto spin_until = [&](auto done) {
+        while (!done()) {
+            CHECK_EQ(r.go(spin), ExitReason::Halt);
+        }
+    };
+    const auto frozen = [&](u32 counter) {
+        const u32 before = r.get32(counter);
+        for (u32 i = 0; i < 20; ++i) {
+            CHECK_EQ(r.go(spin), ExitReason::Halt);
+        }
+        return r.get32(counter) == before;
+    };
+
+    std::function<void()> scenario = [&] {
+        r.cpu().a[0] = c.semaphore();
+        CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
+        for (u32 i = 0; i < kForbidders; ++i) {
+            start_code(r, "forbidder", code + kCodeBytes);
+        }
+        start_code(r, "canary", code + 2 * kCodeBytes);
+        const u32 ping = start_code(r, "ping", code + 3 * kCodeBytes);
+        const u32 pong = start_code(r, "pong", code + 4 * kCodeBytes);
+        r.put32(c.partner(0), pong);
+        r.put32(c.partner(1), ping);
+        start_native(r, "opener", opener_body);
+
+        // A spinner suspended, resumed and removed while it runs elsewhere.
+        const u32 victim = start_code(r, "victim", code + 5 * kCodeBytes);
+        const i32 v = slot_of(victim);
+        spin_until([&] { return r.get32(c.victim(0)) > 1000; });
+        g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(v), victim);
+        g_exec.run_rescue();
+        CHECK(frozen(c.victim(0)));
+        const u32 held = r.get32(c.victim(0));
+        g_exec.request_rescue(Rescue::Resume, static_cast<u32>(v), victim);
+        g_exec.run_rescue();
+        spin_until([&] { return r.get32(c.victim(0)) > held; });
+        r.cpu().a[1] = victim;
+        CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+        CHECK(frozen(c.victim(0)));
+
+        // Another one ended as the monitor's interrupt asks for it.
+        const u32 other = start_code(r, "victim", code + 6 * kCodeBytes);
+        const i32 o = slot_of(other);
+        spin_until([&] { return r.get32(c.victim(1)) > 1000; });
+        std::thread monitor(
+            [&] { g_exec.request_rescue(Rescue::End, static_cast<u32>(o), other); });
+        monitor.join();
+        spin_until([&] { return g_exec.scheduler().find(other) < 0; });
+        CHECK(frozen(c.victim(1)));
+
+        // The forbidders, the pair and the opener end.
+        while (r.get32(c.finished()) < kForbidders + 3) {
+            CHECK_EQ(wait_signals(r, SIGBREAKF_CTRL_C), ExitReason::Halt);
+        }
+        r.put32(c.stop(), 1);
+        spin_until([&] { return g_exec.scheduler().active_count() == 1; });
+        m.cores.finish();
+    };
+
+    std::signal(SIGALRM, stuck);
+    alarm(120);
+    m.cores.run_threads(scenario);
+    alarm(0);
+
+    CHECK_EQ(r.get32(c.failed()), 0u);
+    CHECK_EQ(r.get32(c.guarded()), kForbidders * kRounds * 2);
+    CHECK_EQ(r.get32(c.in_semaphore()), kForbidders * kRounds);
+    CHECK_EQ(r.get32(c.pings()), 2 * kPingRounds);
+    CHECK_EQ(guard.opens, kOpens);
+    CHECK_EQ(guard.moved, 0u);
+    CHECK(m.cores.moves() > 0);
+    CHECK(!logged_containing("every task waits"));
+    CHECK(logged("exec: removing victim") || logged("exec: ending victim"));
+}
+
+// Two tasks take turns on two processors, each halting while the other runs:
+// a wake lost between a processor's last look and its halt leaves them stuck.
+void tasks_wake_each_other_across_processors() {
+    RigOn<ThreadProcessors> m(3);
+    Rig& r = m.r;
+    constexpr u32 kRounds = 3000;
+    const Cells c{g_exec.raw_alloc(256, MEMF_PUBLIC | MEMF_CLEAR)};
+    CHECK(c.base != 0);
+    r.put32(c.boot(), m.boot);
+    const u32 code = g_exec.raw_alloc(1024, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(code != 0);
+    ping_code(r, code, c, 0, kRounds);
+    ping_code(r, code + 512, c, 1, kRounds);
+    g_jit.flush();
+    std::function<void()> scenario = [&] {
+        const u32 ping = start_code(r, "ping", code);
+        const u32 pong = start_code(r, "pong", code + 512);
+        r.put32(c.partner(0), pong);
+        r.put32(c.partner(1), ping);
+        while (r.get32(c.finished()) < 2) {
+            CHECK_EQ(wait_signals(r, SIGBREAKF_CTRL_C), ExitReason::Halt);
+        }
+        m.cores.finish();
+    };
+    std::signal(SIGALRM, stuck);
+    alarm(120);
+    m.cores.run_threads(scenario);
+    alarm(0);
+    CHECK_EQ(r.get32(c.pings()), 2 * kRounds);
+    CHECK(!logged_containing("every task waits"));
+}
+
+}  // namespace
+
+int main() {
+    init_leaves_the_first_processor_the_lock();
+    each_processor_keeps_its_tasks_state();
+    forbid_and_disable_keep_the_other_processors_out();
+    inline_nest_counts_take_effect_at_once();
+    forbid_called_from_c_plus_plus_takes_effect_at_once();
+    a_switch_to_another_task_gives_forbid_up();
+    a_task_that_ends_under_forbid_lets_the_others_in();
+    a_wait_after_an_inline_forbid_lets_the_others_in();
+    an_end_of_a_forbidding_task_lets_the_others_in();
+    chains_keep_the_lock_where_no_other_processor_may_come_in();
+    forbid_pauses_the_processors_in_translated_code(false);
+    forbid_pauses_the_processors_in_translated_code(true);
+    idle_processors_wake_for_the_tasks_they_may_take();
+    a_task_an_idle_processor_stands_on_wakes_there();
+    a_kick_before_the_halt_ends_it();
+    a_wake_from_the_idle_poll_needs_no_halt();
+    let_run_takes_no_task_below_one_running_elsewhere();
+    a_task_running_elsewhere_keeps_every_task_from_waiting();
+    a_ready_task_of_another_processor_keeps_every_task_from_waiting();
+    every_task_waiting_ends_the_boot_tasks_wait_where_it_halts();
+    a_processor_with_nothing_to_take_parks_its_task();
+    a_new_task_starts_on_its_creators_processor();
+    an_end_stops_code_running_on_another_processor(false);
+    an_end_stops_code_running_on_another_processor(true);
+    an_end_of_a_waiting_task_is_carried_out_where_it_halts();
+    an_end_of_a_program_task_on_another_processor_removes_it();
+    for (const BlockedIn in : {BlockedIn::Wait, BlockedIn::Semaphore, BlockedIn::Sleep}) {
+        a_waiting_task_removed_from_another_processor_never_returns(in, false);
+        a_waiting_task_removed_from_another_processor_never_returns(in, true);
+    }
+    a_removed_native_task_starts_no_run();
+    a_removed_native_task_takes_no_semaphore();
+    a_removed_tasks_stack_and_memory_go_at_once();
+    a_processor_polls_on_a_stack_of_its_own();
+    every_task_waiting_is_found_from_a_processors_own_stack();
+    a_suspended_task_removed_from_another_processor_runs_no_further();
+    stop_code_of_ends_code_on_another_processor();
+    rem_task_of_a_task_on_another_processor_waits_for_it_to_leave();
+    a_suspended_task_on_another_processor_waits_to_be_resumed();
+    a_task_suspended_in_a_patch_run_keeps_the_others_out();
+    a_task_suspended_while_it_waits_in_a_patch_run_keeps_no_one_out();
+    tasks_running_elsewhere_are_found_and_listed_under_forbid(false);
+    tasks_running_elsewhere_are_found_and_listed_under_forbid(true);
+    ending_children_on_other_processors_pauses_them_first();
+    ending_children_leaves_the_boot_task_to_its_processor();
+    library_open_close_expunge_and_init_run_as_under_forbid();
+    an_open_keeps_its_forbid_to_itself();
+    no_processor_polls_during_a_forbid();
+    idle_unlocked_drops_the_lock_around_the_halt();
+    a_sleep_ends_when_any_processor_finds_it_over();
+    a_semaphore_passes_between_processors();
+    tasks_run_on_processors_in_parallel();
+    tasks_wake_each_other_across_processors();
+    return check::finish("test_exec_cores");
+}
