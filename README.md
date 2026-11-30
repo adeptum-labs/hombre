@@ -23,6 +23,8 @@ software, on modern hardware and in virtual machines.
 - Resource tracking: a program that is killed gives back its windows, files
   and memory.
 - A 64-bit kernel with UEFI boot and preemptive multitasking.
+- Multi-core: Amiga tasks run side by side on up to 32 processor cores, while
+  `Forbid`, `Disable` and the AmigaOS locks still exclude other tasks.
 
 ## Documentation
 
@@ -41,6 +43,8 @@ The wiki has the full story:
   the processor, firmware, display, input and disks Hombre needs.
 - **[The kernel](https://github.com/adeptum-labs/hombre/wiki/Kernel)**:
   what it does and the data it keeps, with diagrams.
+- **[Multiple cores](https://github.com/adeptum-labs/hombre/wiki/Multiple-Cores)**:
+  how tasks run on all cores and what programs can notice.
 - **[Resource tracking](https://github.com/adeptum-labs/hombre/wiki/Resource-Tracking)**:
   what Hombre gives back when a program ends or is killed.
 - **[System monitor](https://github.com/adeptum-labs/hombre/wiki/System-Monitor)**:
@@ -69,8 +73,9 @@ make run DISK="path/to/Workbench.dms"
 
 `DISK=` is the floppy in DF0:, a DMS archive or a raw ADF image. `DISK1=`,
 `DISK2=` and `DISK3=` put disks in DF1: to DF3:. Without `DISK=`, Hombre
-boots a generated test disk. The machine has four processors; `SMP=`
-sets another number.
+boots a generated test disk. The machine has four processor cores, and
+Amiga tasks run on all of them; `SMP=` sets another number. In the system
+monitor, F12, you can put them all on one core.
 
 Hombre ships no AmigaOS files. Use your own, legally owned AmigaOS disks.
 
@@ -93,7 +98,7 @@ ends with `LoadWB`, so you land on the Workbench. Press Ctrl+D while Hombre
 boots to stop the script and get the shell prompt instead.
 
 `make test` runs the host unit tests and `make check` runs the headless
-boot checks. See the
+boot checks; `make check-mp` checks tasks on four cores. See the
 [Developer notes](https://github.com/adeptum-labs/hombre/wiki/Developer-Notes).
 
 ## Third-party code
