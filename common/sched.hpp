@@ -260,6 +260,20 @@ public:
         s.stack_core = static_cast<i8>(core_);
     }
 
+    // The looking core leaves its current task and that task's stack for one
+    // of no task's, and has no current task. A Running task becomes Ready.
+    void leave() {
+        const i32 id = current();
+        if (!valid_id(id)) {
+            return;
+        }
+        Slot& s = slots_[id];
+        requeue_if_running(s);
+        s.core = -1;
+        s.stack_core = -1;
+        cores_[core_].current = -1;
+    }
+
     // The looking core's task, -1 when it has none or no core looks.
     i32 current() const { return core_ < 0 ? -1 : cores_[core_].current; }
 

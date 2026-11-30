@@ -615,6 +615,42 @@ void leaving_a_parked_task_opens_it_to_every_core() {
     CHECK_EQ(s.slot(a).last_core, 0);
 }
 
+void a_core_leaves_its_task_for_none() {
+    Scheduler s;
+    s.init(0x1000);
+    const i32 a = run_on(s, 1, 0x2000, 0);
+    s.remove(a);
+    s.leave();
+    CHECK_EQ(s.current(), -1);
+    CHECK(nowhere(s.slot(a)));
+    CHECK(!s.in_use(a));
+    CHECK_EQ(s.slot(a).last_core, 1);
+    s.release(a);
+    CHECK(s.slot(a).state == TaskState::Free);
+
+    // A parked task left so is open to every core, and a running one ready.
+    const i32 b = run_on(s, 1, 0x3000, 0);
+    s.park();
+    s.leave();
+    CHECK(nowhere(s.slot(b)));
+    s.bind(0);
+    CHECK_EQ(s.pick_next(), b);
+    s.bind(1);
+    CHECK(s.switch_to(b));
+    s.leave();
+    CHECK(s.slot(b).state == TaskState::Ready);
+    CHECK(nowhere(s.slot(b)));
+
+    // Without a task, or with no core looking, nothing changes.
+    s.leave();
+    CHECK_EQ(s.current(), -1);
+    s.unbind();
+    s.leave();
+    s.bind(0);
+    CHECK_EQ(s.current(), 0);
+    CHECK_EQ(s.slot(0).core, 0);
+}
+
 void switch_to_refuses_another_cores_task() {
     Scheduler s;
     s.init(0x1000);
@@ -1084,6 +1120,7 @@ int main() {
     the_highest_running_priority_and_the_cores_below_one();
     a_parked_task_runs_again_only_on_its_core();
     leaving_a_parked_task_opens_it_to_every_core();
+    a_core_leaves_its_task_for_none();
     switch_to_refuses_another_cores_task();
     tasks_count_as_running_elsewhere();
     removing_a_task_running_elsewhere();
