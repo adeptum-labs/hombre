@@ -202,7 +202,23 @@ public:
     void report_bitmap(u32 bitmap, const Rect& rect);
     // Forgets that bitmap is deep; its memory stays the caller's.
     // helper: keeps the deep bitmaps
-    void detach_deep(u32 bitmap) { deep_bitmaps_.remove(bitmap); }
+    void detach_deep(u32 bitmap);
+
+    // The lock of a deep bitmap, which LockBitMapTagList takes and drawing
+    // into the bitmap honours: 0 until one is made.
+    // helper: the system's locks
+    u32 bitmap_lock(u32 bitmap) const;
+    // The same, made on first use; 0 for a bitmap that is not deep, or when
+    // exec has no memory for it. It lasts as long as the bitmap is deep.
+    // helper: the system's locks
+    u32 make_bitmap_lock(u32 bitmap);
+    // Whether the bitmap's lock is held other than by the running task's own
+    // call.
+    // helper: the system's locks
+    bool bitmap_held_elsewhere(u32 bitmap) const;
+    // The exec graphics.library was made on, once init has run.
+    // helper: gives exec
+    Exec& exec() const { return *exec_; }
     // The deep bitmap at that address, null for a planar one.
     // helper: keeps the deep bitmaps
     const DeepBitmap* deep(u32 bitmap) const { return deep_bitmaps_.find(bitmap); }
@@ -372,6 +388,13 @@ private:
     u32 pal_monitor_ = 0;
     u32 hombre_monitor_ = 0;
     DeepBitmaps deep_bitmaps_{};
+    // The locks made for deep bitmaps.
+    struct BitmapLock {
+        u32 bitmap;
+        u32 sem;
+    };
+    std::vector<BitmapLock> bitmap_locks_;
+    void drop_bitmap_lock(u32 bitmap);
     struct HostPalette {
         u32 colormap = 0;
         u32 rgb[256]{};

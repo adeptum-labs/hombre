@@ -954,10 +954,15 @@ public:
 
     // Changes the disk in a floppy drive to the volume, which must stay
     // mounted, or takes the disk out with nullptr. What the old disk had
-    // locked or open is dropped. False for a drive that is no floppy or
-    // before init.
+    // locked or open is dropped. False for a drive that is no floppy,
+    // before init, or while the DOS list's locks cannot be had.
     // helper: sets Hombre up
     bool replace_disk(u32 drive, const AdfVolume* volume);
+
+    // Whether replace_disk could take the DOS list's locks now: it waits for
+    // them where it may, else nobody may hold one.
+    // helper: reads dos's state
+    bool disk_change_possible() const;
 
     // How many times the disk in the drive has changed since the start,
     // for those that watch the drives.

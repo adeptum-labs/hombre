@@ -51,6 +51,8 @@ namespace hombre {
 
 class Exec;
 class Graphics;
+class LockSet;
+enum class LockWait : u8;
 
 namespace raster {
 struct Bitmap;
@@ -378,7 +380,9 @@ public:
     // stack, so that BOOPSI methods of the gadgets never run in whichever
     // task the host happened to interrupt. Before the task is started, and
     // in programs of the host that never start it, each event is taken at
-    // once. An event that comes while one is being taken waits for it.
+    // once. An event that comes while one is being taken waits for it, and
+    // so does one that comes while a lock it needs is held and nothing may
+    // wait for it.
     // False when exec cannot start the task.
     // helper: sets Hombre up
     bool start_input_task();
@@ -386,7 +390,9 @@ public:
     u32 input_task() const { return input_task_; }
     // helper: reads state
     bool input_pending() const { return input_count_ != 0; }
-    // Takes every queued event, as the task does each time it wakes.
+    // Makes the changes left for later whose locks are free, takes every
+    // queued event that can be taken and composes what a locked screen kept,
+    // as the task does each time it wakes.
     // helper: feeds input
     void run_input();
 
@@ -777,9 +783,16 @@ private:
         const u32* palette = nullptr;
         u32 first_window = 0;
         u32 palette_gen = 0;
+        // What a batch is still to compose, and what a task holding the
+        // screen's bitmap locked keeps from being composed.
         Rect pending = {0, 0, -1, -1};
+        Rect held = {0, 0, -1, -1};
         u8 strong_shade[256]{};
         u8 light_shade[256]{};
+        // PubScreenStatus made it private: LockPubScreen refuses it.
+        bool pub_private = false;
+        // The task that opened it went while visitors held it open.
+        bool orphaned = false;
     };
 
     // What a window owns, with its place in the screen's window list.
@@ -834,6 +847,8 @@ private:
         bool survives_reset = false;
         // The box its zoom gadget swaps it with.
         WindowBox zoom_box{};
+        // Closed, but still in the screen's lists until their locks are free.
+        bool closing = false;
     };
 
     // A requester window EasyRequestArgs or AutoRequest built: the IDCMP
@@ -918,6 +933,150 @@ private:
     static void reply_message(void* ctx, u32 message);
     static void on_damage(void* ctx, m68k::Machine& m, u32 bitmap, const Rect& rect);
 
+    // --- the locks ------------------------------------------------------------
+    //
+    // A change to the screens or their windows takes IntuitionBase's lock, the
+    // screen's Layer_Info, its bitmap's and every window layer of it, all of
+    // them or none, and drawing into a window takes the window's layers. What
+    // AmigaOS does in Intuition's own time, such as MoveWindow, is made at once
+    // when its locks can be had, which a task holding them itself always can,
+    // and is otherwise left to the input task, which waits for them as
+    // AmigaOS's does, or to the next run_input that finds them free.
+
+    // A change left for later.
+    struct Change {
+        enum class Kind : u8 {
+            MoveBy,
+            MoveTo,
+            SizeBy,
+            SizeTo,
+            Box,
+            Zip,
+            WindowToFront,
+            WindowToBack,
+            ScreenToFront,
+            ScreenToBack,
+            Activate,
+            CloseWindow,
+            CloseScreen,
+            RefreshFrame,
+            RefreshGadgets,
+            EndRequest,
+            // The public screen list's node, brought up to date.
+            PublicList,
+        };
+        Kind kind;
+        // The window or screen it changes.
+        u32 target;
+        i32 left = 0;
+        i32 top = 0;
+        i32 width = 0;
+        i32 height = 0;
+        // EndRequest's requester.
+        u32 requester = 0;
+        // Which request for an activation an Activate is, counting up.
+        u32 activation = 0;
+        // Counts up in the order the changes were left.
+        u32 serial = 0;
+    };
+    // A change made as it was asked for, and the task making it.
+    struct Making {
+        Change change;
+        u32 task;
+    };
+    // The visits LockPubScreen counts, apart for each task and program.
+    struct Visit {
+        u32 screen;
+        u32 task;
+        u32 program;
+        u32 count;
+    };
+    // The layer locks BeginRefresh took, for EndRefresh to give back.
+    struct Refresh {
+        u32 window;
+        u32 task;
+        std::vector<u32> locks;
+    };
+    // How deep the batch of a task is.
+    struct Batch {
+        u32 task;
+        u32 depth;
+    };
+
+    static void task_ended(void* ctx, u32 task, bool self);
+    static void program_ended(void* ctx, u32 program);
+    void screen_locks(LockSet& locks, u32 screen) const;
+    void window_locks(LockSet& locks, u32 window) const;
+    // What opening a window on the screen takes with those flags: the screen's
+    // locks, and the active window's when it gives up its title bar.
+    void opening_locks(LockSet& locks, u32 screen, u32 flags) const;
+    // What closing the screen takes: its locks, and for the public screen the
+    // public list's.
+    void closing_locks(LockSet& locks, u32 screen) const;
+    // Takes locks ahead of a patch run from outside any 68000 run: no other
+    // task is switched to during one, so the original it calls cannot wait for
+    // them, and finds them held.
+    template <typename Collect>
+    void lock_for_patch(LockSet& locks, Collect collect);
+    bool take_screen(LockSet& locks, u32 screen, LockWait wait);
+    // The window's locks, waited for where the running code may; false when
+    // they cannot be had.
+    bool take_window(LockSet& locks, u32 window);
+    bool on_input_task() const;
+    // Makes the change now when its locks can be had, else leaves it for
+    // later. Changes to one window or screen are made in the order asked, as
+    // are those to the depth order of a screen's windows and of the screens.
+    void ask_change(const Change& change);
+    void ask_later(const Change& change);
+    // False while the change's locks cannot be had.
+    bool make_change(const Change& change, LockWait wait);
+    // Whether later must be made after earlier.
+    bool must_follow(const Change& later, const Change& earlier) const;
+    // Whether the change must wait for one another task is making.
+    bool follows_one_being_made(const Change& change) const;
+    // A new request for an activation, which the ones still to be made give
+    // way to.
+    u32 new_activation();
+    // Forgets the changes left for a window or screen that goes.
+    void drop_changes(u32 target);
+    void run_changes();
+    // Has the input task woken now, and again when a lock comes free while
+    // work waits for one.
+    void wake_input();
+    void arm_release_wake();
+    // Whether the input can be taken now.
+    bool ready_for_input();
+    void move_window_now(u32 window, i32 left, i32 top);
+    void offset_window_box_now(u32 window, i32 dleft, i32 dtop, i32 dwidth, i32 dheight);
+    void change_window_box_now(u32 window, i32 left, i32 top, i32 width, i32 height);
+    void zip_window_now(u32 window);
+    void window_to_front_now(u32 window);
+    void window_to_back_now(u32 window);
+    void screen_to_front_now(u32 screen);
+    void screen_to_back_now(u32 screen);
+    void activate_window_now(u32 window);
+    void refresh_window_frame_now(u32 window);
+    // CloseWindow in two parts: what the program can still reach through the
+    // window, and the window's place on its screen with its memory.
+    void detach_window(u32 window);
+    void destroy_window(u32 window);
+    // BeginRefresh's hold of the window's layers and EndRefresh's end of it.
+    void begin_refresh(u32 window);
+    void end_refresh(u32 window);
+    // The screen LockPubScreen hands out, 0 without one.
+    u32 public_screen() const;
+    u32 visitors(u32 screen) const;
+    bool has_windows(u32 screen) const;
+    void add_visit(u32 screen);
+    void drop_visit(u32 screen);
+    // Forgets the visits matches says are over.
+    template <typename Match>
+    void drop_visits(Match matches);
+    void visits_changed(u32 screen);
+    // Whether the running task is in the middle of a batch.
+    bool batching() const;
+    void flush_held();
+
     // Maps each of the screen's 2^depth pens to the darker pen of those whose
     // colour is nearest to its own colour at 70% and at 85%.
     void rebuild_shade_tables(ScreenRecord& srec);
@@ -985,7 +1144,6 @@ private:
     const ScreenRecord* find_screen_record(u32 screen) const;
     void write_links();
     void write_window_links(u32 screen);
-    void screen_to_back(u32 screen);
     void refresh_screen(u32 screen);
     WindowRecord* find_window_record(u32 window);
     const WindowRecord* find_window_record(u32 window) const;
@@ -1023,9 +1181,6 @@ private:
     void post_idcmp_update(u32 window, const u32* tags, u32 count, u16 code);
     void free_message_update(const TrackedMessage& tracked);
     void post_newsize(WindowRecord& rec);
-    // MoveWindow and SizeWindow: the window's box, each of its four values
-    // changed by the delta.
-    void offset_window_box(u32 window, i32 dleft, i32 dtop, i32 dwidth, i32 dheight);
     void route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released, bool moved);
     bool menu_strip_ready(native::Bus& b) const;
     bool enter_menu_mode(native::Bus& b, i32 x, i32 y);
@@ -1133,7 +1288,7 @@ private:
     Requester* find_requester(u32 window);
     const Requester* find_requester(u32 window) const;
     void drop_requester(u32 window);
-    void draw_requester_button(u32 window, const Requester& req, u32 index, bool pressed);
+    void draw_requester_button(u32 window, u32 index, bool pressed);
 
     m68k::Machine* machine_ = nullptr;
     Exec* exec_ = nullptr;
@@ -1150,7 +1305,9 @@ private:
     // The Workbench's task, and the task its open hook's windows belong to
     // while the hook runs.
     u32 workbench_task_ = 0;
-    u32 workbench_hook_task_ = 0;
+    // The task running the Workbench's open hook, 0 for none: the windows it
+    // opens are the Workbench's.
+    u32 workbench_hook_caller_ = 0;
     u32 pub_screen_list_ = 0;  // LockPubScreenList's List and its one node
     u32 reply_port_ = 0;
     u32 active_window_ = 0;
@@ -1272,7 +1429,23 @@ private:
     i32 mouse_y_ = 0;
     u8 buttons_ = 0;  // the mouse buttons held at the last pointer event
     u32 dropped_messages_ = 0;
-    u32 batch_depth_ = 0;
+    std::vector<Batch> batches_;
+    // IntuitionBase's lock, which LockIBase takes, and the public screen
+    // list's.
+    u32 ibase_lock_ = 0;
+    u32 pub_list_lock_ = 0;
+    std::vector<Change> changes_;
+    std::vector<Making> making_;
+    u32 change_serial_ = 0;
+    u32 activations_ = 0;
+    // The target of the change being made and the task making it.
+    u32 running_change_ = 0;
+    u32 running_task_ = 0;
+    bool running_changes_ = false;
+    // Above 0 while the windows of a task that cannot wait for locks go.
+    u32 removing_ = 0;
+    std::vector<Visit> visits_;
+    std::vector<Refresh> refreshes_;
     u64 last_tick_us_ = 0;  // when intui_ticks last sent one
     // The open screens, the front one first.
     std::vector<u32> screens_;

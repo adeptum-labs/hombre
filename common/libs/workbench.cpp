@@ -25,6 +25,7 @@
 
 #include "chrome.hpp"
 #include "keymap_library.hpp"
+#include "lock_set.hpp"
 
 #include "../dos_date.hpp"
 #include "../format.hpp"
@@ -2311,6 +2312,11 @@ void Workbench::draw_icon(const DrawerWindow& drawer, const IconEntry& icon, boo
     // back: the record is looked up again before what it holds is used.
     const u32 icon_id = icon.id;
     const u32 window_id = drawer.id;
+    // The window may have closed while this task waited for its layer.
+    const DrawLock lock(*graphics_, drawer.rp);
+    if (!lock || find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+        return;
+    }
     Bus b(*machine_);
     const IconArt art = art_of(b, icon.object);
     const i32 origin_x = drawer.inner_left - drawer.scroll_x;
@@ -2416,6 +2422,12 @@ void Workbench::paint_area(const DrawerWindow& drawer, const Rect& area) {
     const Rect part{std::max(area.x0, inner.x0), std::max(area.y0, inner.y0),
                     std::min(area.x1, inner.x1), std::min(area.y1, inner.y1)};
     if (part.x1 < part.x0 || part.y1 < part.y0) {
+        return;
+    }
+    // The layer's clip region changes under its lock; the window may have
+    // closed while this task waited for it.
+    const DrawLock lock(*graphics_, drawer.rp);
+    if (!lock || find_window(window_id) != &drawer) {
         return;
     }
     set_clip(drawer, part);
@@ -5167,6 +5179,11 @@ void Workbench::draw_info_image(const InfoRequest& request, u32 object, u32 clip
     }
     Bus b(*machine_);
     const u32 rp = b.r32(request.window + ndk::wd_RPort);
+    // The layer's clip region changes under its lock.
+    const DrawLock lock(*graphics_, rp);
+    if (!lock || !intuition_->window_open(request.window)) {
+        return;
+    }
     const i32 x0 = request.frame_left;
     const i32 y0 = request.frame_top;
     const i32 x1 = x0 + request.frame_width - 1;

@@ -29,6 +29,7 @@
 #include "chrome_palette.hpp"
 #include "graphics.hpp"
 #include "intuition.hpp"
+#include "lock_set.hpp"
 
 namespace hombre::chrome {
 
@@ -640,7 +641,8 @@ i32 part_text_width(void* ctx, u32 font, const u8* chars, u32 count) {
 
 void part_text(void* ctx, u32 font, i32 x, i32 baseline, u8 pen, const u8* chars, u32 count) {
     PartSurface& s = *static_cast<PartSurface*>(ctx);
-    const raster::RastPortView v = raster::load_rastport(s.b, s.rp);
+    const DrawLock lock(s.graphics, s.rp);
+    const raster::RastPortView v = raster::load_rastport(s.b, lock ? s.rp : 0);
     if (count == 0 || !v.ok) {
         return;
     }

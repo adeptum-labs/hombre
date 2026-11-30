@@ -1397,9 +1397,27 @@ struct GadToolsNatives {
         }
     }
 
-    static void begin_refresh(void*, Machine&) {}
+    // GT_BeginRefresh(window A0) and GT_EndRefresh(window A0, complete D0):
+    // BeginRefresh and EndRefresh, which hold the window's layers between.
+    static void begin_refresh(void* ctx, Machine& m) {
+        refresh_call(ctx, m, intuition_lvo::BeginRefresh);
+    }
 
-    static void end_refresh(void*, Machine&) {}
+    static void end_refresh(void* ctx, Machine& m) {
+        refresh_call(ctx, m, intuition_lvo::EndRefresh);
+    }
+
+    static void refresh_call(void* ctx, Machine& m, u32 lvo) {
+        GadTools& g = of(ctx);
+        if (g.exec_ == nullptr || g.intuition_ == nullptr) {
+            return;
+        }
+        LibraryCall args;
+        args.a[0] = m.cpu.a[0];
+        args.d[0] = m.cpu.d[0];
+        u32 unused = 0;
+        g.exec_->call_library(g.intuition_->intuition_base(), lvo, args, unused);
+    }
 
     // A raised box: shine on the top and left edges, shadow on the bottom
     // and right; GTBB_Recessed swaps them.

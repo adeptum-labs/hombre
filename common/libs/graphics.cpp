@@ -29,6 +29,7 @@
 #include "tags.hpp"
 
 #include "exec.hpp"
+#include "lock_set.hpp"
 #include "raster_text.hpp"
 #include "rom_fonts.hpp"
 #include "version.hpp"
@@ -182,10 +183,15 @@ void report(const DisplayState* display, Machine& m, const View& v, const Rect& 
 // Reads or writes a width by height block of pens, one byte a pen, rows
 // modulo bytes apart, at x, y of the RastPort. Pixels outside the bitmap or
 // its clip are skipped; read ones there are left as they are in the array.
-// The number of pixels the block holds.
-u32 pixel_array(Bus& b, const DisplayState* display, Machine& m, u32 rp, i32 x0, i32 y0,
-                i32 width, i32 height, u32 array, u32 modulo, bool write) {
+// The number of pixels the block holds, 0 when it cannot be written for a
+// lock another task holds.
+u32 pixel_array(Bus& b, Graphics& g, const DisplayState* display, Machine& m, u32 rp, i32 x0,
+                i32 y0, i32 width, i32 height, u32 array, u32 modulo, bool write) {
     if (rp == 0 || array == 0 || width <= 0 || height <= 0) {
+        return 0;
+    }
+    const DrawLock lock(g, write ? rp : 0);
+    if (!lock) {
         return 0;
     }
     const View v = raster::load_rastport(b, rp);
@@ -830,6 +836,10 @@ struct GraphicsNatives {
             return;
         }
         Bus b(m);
+        const DrawLock lock(g, rp);
+        if (!lock) {
+            return;
+        }
         const View v = raster::load_rastport(b, rp);
         if (!v.ok) {
             return;
@@ -1048,6 +1058,10 @@ struct GraphicsNatives {
             return;
         }
         Bus b(m);
+        const DrawLock lock(g, rp);
+        if (!lock) {
+            return;
+        }
         const View v = raster::load_rastport(b, rp);
         if (!v.ok) {
             return;
@@ -1398,7 +1412,9 @@ struct GraphicsNatives {
             native::set_result(m, 0xFFFFFFFF);
             return;
         }
-        const View v = raster::load_rastport(b, rp);
+        // Where the lock cannot be had the table empties and nothing fills.
+        const DrawLock lock(g, rp);
+        const View v = lock ? raster::load_rastport(b, rp) : View{};
         u32 count = b.r16(ai + ai_Count);
         count = count > kMaxAreaVectors ? kMaxAreaVectors : count;
         const u32 table = b.r32(ai + ai_VctrTbl);
@@ -1473,7 +1489,8 @@ struct GraphicsNatives {
         Graphics& g = of(ctx);
         Bus b(m);
         const u32 rp = m.cpu.a[1];
-        const View v = rp != 0 ? raster::load_rastport(b, rp) : View{};
+        const DrawLock lock(g, rp);
+        const View v = rp != 0 && lock ? raster::load_rastport(b, rp) : View{};
         const i32 start_x = static_cast<i16>(m.cpu.d[0]) + v.origin_x;
         const i32 start_y = static_cast<i16>(m.cpu.d[1]) + v.origin_y;
         const bool one_pen = m.cpu.d[2] != 0;
@@ -1539,6 +1556,10 @@ struct GraphicsNatives {
         Graphics& g = of(ctx);
         Bus b(m);
         const u32 rp = m.cpu.a[1];
+        const DrawLock lock(g, rp);
+        if (!lock) {
+            return;
+        }
         const View v = raster::load_rastport(b, rp);
         if (!v.ok) {
             return;
@@ -1577,10 +1598,29 @@ struct GraphicsNatives {
     // wait for.
     static void wait_blit(void*, Machine&) {}
 
-    // A native that draws is never interrupted, so a layer needs no lock, as
-    // with layers.library's LockLayer; an attempt to get one always does.
-    static void lock_layer_rom(void*, Machine&) {}
-    static void attempt_lock_layer_rom(void*, Machine& m) { native::set_result(m, 1); }
+    // LockLayerRom(layer A5), UnlockLayerRom(layer A5) and
+    // AttemptLockLayerRom(layer A5): the layer's lock, which drawing into the
+    // layer takes and which layers.library's LockLayer takes too. A Layer
+    // without a semaphore for it, as a program may build one, needs none.
+    static void lock_layer_rom(void* ctx, Machine& m) {
+        Exec& exec = *of(ctx).exec_;
+        const u32 lock = m.cpu.a[5] + ndk::ly_Lock;
+        if (m.cpu.a[5] != 0 && exec.lockable(lock)) {
+            exec.obtain_semaphore(lock, false);
+        }
+    }
+    static void unlock_layer_rom(void* ctx, Machine& m) {
+        if (m.cpu.a[5] != 0) {
+            of(ctx).exec_->release_semaphore(m.cpu.a[5] + ndk::ly_Lock);
+        }
+    }
+    static void attempt_lock_layer_rom(void* ctx, Machine& m) {
+        Exec& exec = *of(ctx).exec_;
+        const u32 lock = m.cpu.a[5] + ndk::ly_Lock;
+        const bool got = m.cpu.a[5] == 0 || !exec.lockable(lock) ||
+                         exec.attempt_semaphore(lock, false);
+        native::set_result(m, got ? 1 : 0);
+    }
 
     // SyncSBitMap(layer A0), CopySBitMap(layer A0).
     static void sync_sbitmap(void* ctx, Machine& m) {
@@ -1661,6 +1701,10 @@ struct GraphicsNatives {
             return;
         }
         Bus b(m);
+        const DrawLock lock(g, rp);
+        if (!lock) {
+            return;
+        }
         const View v = raster::load_rastport(b, rp);
         if (!v.ok) {
             return;
@@ -1738,8 +1782,8 @@ struct GraphicsNatives {
         const i32 width = static_cast<i32>(m.cpu.d[2] & 0xFFFF) - x0 + 1;
         const i32 height = static_cast<i32>(m.cpu.d[3] & 0xFFFF) - y0 + 1;
         const u32 modulo = width > 0 ? (static_cast<u32>(width) + 15) & ~15u : 0;
-        native::set_result(m, pixel_array(b, g.display_, m, m.cpu.a[0], x0, y0, width, height,
-                                          m.cpu.a[2], modulo, write));
+        native::set_result(m, pixel_array(b, g, g.display_, m, m.cpu.a[0], x0, y0, width,
+                                          height, m.cpu.a[2], modulo, write));
     }
 
     static void write_pixel_array8(void* ctx, Machine& m) { pixel_array8(ctx, m, true); }
@@ -1751,7 +1795,7 @@ struct GraphicsNatives {
         Graphics& g = of(ctx);
         Bus b(m);
         const i32 width = static_cast<i32>(m.cpu.d[2] & 0xFFFF);
-        native::set_result(m, pixel_array(b, g.display_, m, m.cpu.a[0],
+        native::set_result(m, pixel_array(b, g, g.display_, m, m.cpu.a[0],
                                           static_cast<i32>(m.cpu.d[0] & 0xFFFF),
                                           static_cast<i32>(m.cpu.d[1] & 0xFFFF), width, 1,
                                           m.cpu.a[2], static_cast<u32>(width), write));
@@ -1767,7 +1811,7 @@ struct GraphicsNatives {
         Bus b(m);
         const i32 x0 = static_cast<i32>(m.cpu.d[0] & 0xFFFF);
         const i32 y0 = static_cast<i32>(m.cpu.d[1] & 0xFFFF);
-        pixel_array(b, g.display_, m, m.cpu.a[0], x0, y0,
+        pixel_array(b, g, g.display_, m, m.cpu.a[0], x0, y0,
                     static_cast<i32>(m.cpu.d[2] & 0xFFFF) - x0 + 1,
                     static_cast<i32>(m.cpu.d[3] & 0xFFFF) - y0 + 1, m.cpu.a[2], m.cpu.d[4], true);
     }
@@ -1806,6 +1850,10 @@ struct GraphicsNatives {
             return;
         }
         Bus b(m);
+        const DrawLock lock(g, rp);
+        if (!lock) {
+            return;
+        }
         const View v = raster::load_rastport(b, rp);
         if (!v.ok) {
             return;
@@ -1854,7 +1902,8 @@ struct GraphicsNatives {
             return;
         }
         Bus b(m);
-        const View v = raster::load_rastport(b, rp);
+        const DrawLock lock(g, rp);
+        const View v = lock ? raster::load_rastport(b, rp) : View{};
         if (!v.ok) {
             native::set_result(m, 0xFFFFFFFF);
             return;
@@ -3125,7 +3174,7 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::InitTmpRas, GraphicsNatives::init_tmp_ras, "InitTmpRas"},
     {graphics_lvo::WaitBlit, GraphicsNatives::wait_blit, "WaitBlit"},
     {graphics_lvo::LockLayerRom, GraphicsNatives::lock_layer_rom, "LockLayerRom"},
-    {graphics_lvo::UnlockLayerRom, GraphicsNatives::lock_layer_rom, "UnlockLayerRom"},
+    {graphics_lvo::UnlockLayerRom, GraphicsNatives::unlock_layer_rom, "UnlockLayerRom"},
     {graphics_lvo::AttemptLockLayerRom, GraphicsNatives::attempt_lock_layer_rom,
      "AttemptLockLayerRom"},
     {graphics_lvo::SyncSBitMap, GraphicsNatives::sync_sbitmap, "SyncSBitMap"},
@@ -3353,12 +3402,61 @@ void Graphics::free_deep_bitmap(u32 bitmap) {
     free_deep_bitmap_body(bitmap);
 }
 
+void Graphics::detach_deep(u32 bitmap) {
+    drop_bitmap_lock(bitmap);
+    deep_bitmaps_.remove(bitmap);
+}
+
+u32 Graphics::bitmap_lock(u32 bitmap) const {
+    for (const BitmapLock& lock : bitmap_locks_) {
+        if (lock.bitmap == bitmap) {
+            return lock.sem;
+        }
+    }
+    return 0;
+}
+
+u32 Graphics::make_bitmap_lock(u32 bitmap) {
+    if (const u32 sem = bitmap_lock(bitmap); sem != 0 || deep(bitmap) == nullptr) {
+        return sem;
+    }
+    // The lock is the system's, whichever program asks for it first.
+    const InternalCall system(*exec_);
+    const u32 sem = exec_->alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (sem != 0) {
+        exec_->watch_semaphore(sem);
+        bitmap_locks_.push_back(BitmapLock{bitmap, sem});
+    }
+    return sem;
+}
+
+// Code that cannot wait runs as the task it interrupts, whose hold counts as
+// another's.
+bool Graphics::bitmap_held_elsewhere(u32 bitmap) const {
+    const u32 sem = bitmap_lock(bitmap);
+    return sem != 0 && !exec_->semaphore_free(sem) &&
+           !(exec_->may_wait() && exec_->holds_semaphore(sem));
+}
+
+// Those waiting for the lock are woken without it.
+void Graphics::drop_bitmap_lock(u32 bitmap) {
+    const u32 sem = bitmap_lock(bitmap);
+    if (sem == 0) {
+        return;
+    }
+    std::erase_if(bitmap_locks_,
+                  [bitmap](const BitmapLock& lock) { return lock.bitmap == bitmap; });
+    exec_->unwatch_semaphore(sem);
+    exec_->free_mem(sem, ndk::SS_SIZE);
+}
+
 // body of: FreeBitMap free_deep_bitmap free_bitmap
 void Graphics::free_deep_bitmap_body(u32 bitmap) {
     const DeepBitmap* deep = deep_bitmaps_.find(bitmap);
     if (deep == nullptr || exec_ == nullptr) {
         return;
     }
+    drop_bitmap_lock(bitmap);
     exec_->free_mem(deep->pixels, deep->pixel_bytes);
     exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
     deep_bitmaps_.remove(bitmap);
@@ -3378,6 +3476,7 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     topaz_name_ = 0;
     topaz_attr_ = 0;
     vp_mode_ids_.clear();
+    bitmap_locks_.clear();
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
@@ -3705,9 +3804,12 @@ u32 Graphics::blt_bitmap(u32 src_addr, i32 sx, i32 sy, u32 dst_addr, i32 dx, i32
 u32 Graphics::blt_bitmap_body(u32 src_addr, i32 sx, i32 sy, u32 dst_addr, i32 dx, i32 dy,
                               i32 width, i32 height, u32 minterm, u32 mask) {
     Bus b(*machine_);
+    // As on AmigaOS a blit into a bitmap takes no layer's lock.
+    const DrawLock lock(*this, 0, dst_addr);
     raster::Bitmap dst{};
-    if (dst_addr == 0 || !raster::load_bitmap(b, dst_addr, dst, raster::kMaxBlitBytesPerRow,
-                                              raster::kMaxBlitRows)) {
+    if (!lock || dst_addr == 0 ||
+        !raster::load_bitmap(b, dst_addr, dst, raster::kMaxBlitBytesPerRow,
+                             raster::kMaxBlitRows)) {
         return 0;
     }
     View v{};
@@ -3738,6 +3840,10 @@ void Graphics::blt_bitmap_rastport_body(u32 src_addr, i32 sx, i32 sy, u32 rp, i3
         return;
     }
     Bus b(*machine_);
+    const DrawLock lock(*this, rp);
+    if (!lock) {
+        return;
+    }
     const View v = raster::load_rastport(b, rp);
     if (!v.ok) {
         return;
@@ -3770,6 +3876,10 @@ void Graphics::blt_mask_bitmap_rastport_body(u32 src_addr, i32 sx, i32 sy, u32 r
         return;
     }
     Bus b(*machine_);
+    const DrawLock lock(*this, rp);
+    if (!lock) {
+        return;
+    }
     const View v = raster::load_rastport(b, rp);
     raster::Bitmap src{};
     if (!v.ok || src_addr == 0 ||
@@ -3787,6 +3897,10 @@ void Graphics::blt_alpha_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, 
         return;
     }
     Bus b(*machine_);
+    const DrawLock lock(*this, rp);
+    if (!lock) {
+        return;
+    }
     const View v = raster::load_rastport(b, rp);
     const DeepBitmap* src = deep(src_addr);
     if (!v.ok || !v.bitmap.deep || src == nullptr || src->fmt != PixFmt::Argb32) {
@@ -3819,6 +3933,10 @@ void Graphics::copy_super_bitmap_body(u32 layer) {
     if (!b.ok() || rp == 0 || super == 0 || b.r32(rp + ndk::rp_BitMap) == super) {
         return;
     }
+    const DrawLock lock(*this, rp);
+    if (!lock) {
+        return;
+    }
     const View v = raster::load_rastport(b, rp);
     if (!v.ok) {
         return;
@@ -3847,6 +3965,11 @@ void Graphics::sync_super_bitmap_body(u32 layer) {
     const u32 rp = b.r32(layer + ndk::ly_rp);
     const u32 super = b.r32(layer + ndk::ly_SuperBitMap);
     if (!b.ok() || rp == 0 || super == 0 || b.r32(rp + ndk::rp_BitMap) == super) {
+        return;
+    }
+    // The layer's lock covers its super bitmap too.
+    const DrawLock lock(*this, rp, super);
+    if (!lock) {
         return;
     }
     const View v = raster::load_rastport(b, rp);
@@ -4168,6 +4291,10 @@ void Graphics::rect_fill_body(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1) {
         return;
     }
     Bus b(*machine_);
+    const DrawLock lock(*this, rp);
+    if (!lock) {
+        return;
+    }
     const View v = raster::load_rastport(b, rp);
     if (!v.ok) {
         return;
@@ -4215,14 +4342,18 @@ void Graphics::draw_line_body(u32 rp, i32 x1, i32 y1) {
         return;
     }
     Bus b(*machine_);
-    const View v = raster::load_rastport(b, rp);
-    if (!v.ok) {
+    const DrawLock lock(*this, rp);
+    const View v = lock ? raster::load_rastport(b, rp) : View{};
+    if (lock && !v.ok) {
         return;
     }
-    const i32 x0 = cp_x(b, rp) + v.origin_x;
-    const i32 y0 = cp_y(b, rp) + v.origin_y;
-    const Rect dirty = raster::draw_line(b, v.bitmap, v.clip, x0, y0, x1 + v.origin_x,
-                                         y1 + v.origin_y, pens(b, rp).fg);
+    Rect dirty{0, 0, -1, -1};
+    if (v.ok) {
+        dirty = raster::draw_line(b, v.bitmap, v.clip, cp_x(b, rp) + v.origin_x,
+                                  cp_y(b, rp) + v.origin_y, x1 + v.origin_x, y1 + v.origin_y,
+                                  pens(b, rp).fg);
+    }
+    // The pen moves even where the line cannot be drawn for a lock.
     b.w16(rp + ndk::rp_cp_x, static_cast<u32>(x1));
     b.w16(rp + ndk::rp_cp_y, static_cast<u32>(y1));
     if (b.ok()) {
@@ -4444,6 +4575,14 @@ u32 Graphics::draw_text(u32 rp, const u8* chars, u32 count, bool own_font) {
 u32 Graphics::draw_run(Bus& b, u32 rp, const raster::Font& font,
                        const raster::TextStyle& style, const u8* chars, u32 count,
                        bool blend) {
+    const DrawLock lock(*this, rp);
+    if (!lock) {
+        // The pen moves past text that cannot be drawn for a lock.
+        const u32 skipped =
+            static_cast<u32>(raster::measure_text(font, style, chars, count).advance);
+        b.w16(rp + ndk::rp_cp_x, static_cast<u32>(cp_x(b, rp)) + skipped);
+        return skipped;
+    }
     const View v = raster::load_rastport(b, rp);
     if (!v.ok) {
         return 0;
@@ -4567,6 +4706,10 @@ void Graphics::scroll_body(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y
         return;
     }
     Bus b(*machine_);
+    const DrawLock lock(*this, rp);
+    if (!lock) {
+        return;
+    }
     const View v = raster::load_rastport(b, rp);
     if (!v.ok) {
         return;

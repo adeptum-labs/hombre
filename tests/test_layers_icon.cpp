@@ -175,17 +175,21 @@ private:
     const u8* rx_ = nullptr;
 };
 
-void layer_locks_do_nothing() {
+// Layers and Layer_Infos without semaphores, as a program may build them,
+// have nothing to lock; UnlockLayers still answers TRUE.
+void locks_without_semaphores_do_nothing() {
     Rig r;
     const u32 vectors[] = {layers_lvo::LockLayer,      layers_lvo::UnlockLayer,
-                           layers_lvo::LockLayers,     layers_lvo::UnlockLayers,
-                           layers_lvo::LockLayerInfo, layers_lvo::UnlockLayerInfo};
+                           layers_lvo::LockLayers,     layers_lvo::LockLayerInfo,
+                           layers_lvo::UnlockLayerInfo};
     for (u32 lvo : vectors) {
         r.m.cpu.d[0] = 0x12345678;
         r.m.cpu.a[0] = kData;
         r.m.cpu.a[1] = kData + 0x100;
         CHECK_EQ(r.result(r.layers_base(), lvo), 0x12345678u);
     }
+    r.m.cpu.a[0] = kData;
+    CHECK_EQ(r.result(r.layers_base(), layers_lvo::UnlockLayers), 1u);
 }
 
 void install_clip_region_keeps_the_region_and_returns_the_one_before() {
@@ -395,7 +399,7 @@ void icon_reads_what_is_there_and_defaults_the_rest() {
 }
 
 int main() {
-    layer_locks_do_nothing();
+    locks_without_semaphores_do_nothing();
     install_clip_region_keeps_the_region_and_returns_the_one_before();
     which_layer_finds_the_frontmost_layer_at_a_point();
     icon_reads_what_is_there_and_defaults_the_rest();

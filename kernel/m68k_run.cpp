@@ -784,6 +784,9 @@ void submit_keys(const u8* report, const RawKeyEvent* events, usize event_count)
 // done with an event, as poll_keys and poll_mouse hand it them without
 // handlers.
 void input_event(void*, const InputEventData& e) {
+    // input.device's task never waits here for a lock: input behind this event
+    // would wait with it.
+    const NoWait no_wait(exec);
     if (e.ie_class == InputDevice::kClassHostKey) {
         Console& c = active_console();
         last_active_console = c.index;
@@ -967,6 +970,9 @@ void task_host_poll(void*) {
     poll_mouse();
     poll_keys();
     intuition.intui_ticks();
+    for (Console& c : consoles) {
+        c.shell.refresh();
+    }
     pump_audio();
     boot_disk_poll_media(dos);
     boot_disk_poll(dos, exec);
@@ -1891,7 +1897,8 @@ bool end_shell_of(void*, u32 task) {
 bool open_shell(const char* command) {
     u32 index = Dos::kMaxConsoles;
     for (u32 i = 1; i < Dos::kMaxConsoles; ++i) {
-        if (!consoles[i].open) {
+        // A console whose window is still opening or closing is taken.
+        if (!consoles[i].open && consoles[i].shell.idle()) {
             index = i;
             break;
         }

@@ -49,8 +49,8 @@ public:
     // bar and a zero width or height fills the room there is. The window
     // stays open through a Workbench reset: it does not keep CloseWorkBench
     // from succeeding, and is fitted to the screen's new size and depth,
-    // its text laid out again. False if there is no default screen or the
-    // window cannot be opened.
+    // its text laid out again. False if there is no default screen, the
+    // window cannot be opened or another open of this shell is under way.
     bool open(m68k::Machine& m, Exec& exec, Graphics& gfx, Intuition& intuition,
               i32 left = 0, i32 top = -1, u32 width = 0, u32 height = 0);
 
@@ -82,7 +82,13 @@ public:
     // Writes the text on a row of its own and ends that line.
     void print_line(const char* text);
 
+    // Draws what could not be drawn while another task held the window.
+    void refresh();
+
     bool is_open() const;
+
+    // Whether the shell has no window and none is being opened.
+    bool idle() const { return window_ == 0 && !opening_; }
 
     // The Intuition window of the shell, 0 while it is not open.
     u32 window() const { return window_; }
@@ -112,6 +118,10 @@ public:
     static void on_gadget(void* ctx, u32 gadget, u32 vert_pot);
 
 private:
+    // Holds the window's layer while the shell changes what the window shows.
+    // Where it cannot be had, only the text changes and is drawn later.
+    class Change;
+
     u32 max_view() const;
     void apply_user_view(u32 new_view);
     void redraw_viewport();
@@ -151,6 +161,15 @@ private:
     u32 view_ = 0;
     bool cursor_visible_ = false;
     u32 cursor_back_ = 0;
+    // While a change cannot draw, and until what it left is drawn.
+    bool hidden_ = false;
+    bool stale_ = false;
+    // How many changes hold the window's layer, and the task they belong to.
+    u32 holds_ = 0;
+    u32 holder_ = 0;
+    bool opening_ = false;
+    // Counts the closes, so that a task that waited can tell one has been.
+    u32 generation_ = 0;
     void (*view_listener_)(void* ctx, u32 view) = nullptr;
     void* view_ctx_ = nullptr;
     ShellText text_{};

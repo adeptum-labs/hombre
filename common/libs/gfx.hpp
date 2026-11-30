@@ -134,6 +134,8 @@ constexpr u32 ly_SuperBitMap = 32;
 constexpr u32 ly_Window = 40;
 constexpr u32 ly_Scroll_X = 44;
 constexpr u32 ly_Scroll_Y = 46;
+constexpr u32 ly_LayerInfo = 68;
+constexpr u32 ly_Lock = 72;
 constexpr u32 ly_ClipRegion = 126;
 constexpr u32 Layer_SIZEOF = 160;
 static_assert(Layer_SIZEOF == 160);
@@ -145,8 +147,11 @@ constexpr u32 LAYERSUPER = 4;
 constexpr u32 LAYERBACKDROP = 0x40;
 
 // struct Layer_Info: its frontmost layer, from which ly_back leads to the
-// ones behind.
+// ones behind, its lock and how often LockLayers holds its layers.
 constexpr u32 li_top_layer = 0;
+constexpr u32 li_Lock = 24;
+constexpr u32 li_LockLayersCount = 91;
+constexpr u32 LayerInfo_SIZEOF = 102;
 
 // struct Region: its bounds and its list of RegionRectangles, whose bounds
 // are relative to the region's MinX and MinY.

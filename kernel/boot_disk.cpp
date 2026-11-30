@@ -691,8 +691,9 @@ void boot_disk_poll_media(Dos& dos) {
     if (watch_pages == nullptr || watch_scratch == 0) {
         return;
     }
+    // A change that dos cannot take now is seen again by a later poll.
     const u64 now = clock_us();
-    if (now == 0 || now < watch_next_us) {
+    if (now == 0 || now < watch_next_us || !dos.disk_change_possible()) {
         return;
     }
     watch_next_us = now + media_poll_us;
@@ -1023,12 +1024,12 @@ void run_request(Dos& dos, const MonitorRequest& request) {
     }
 }
 
-void note_waiting() {
+void note_waiting(const char* why) {
     if (waiting_published || (request_seq == handled_seq && !insert.active)) {
         return;
     }
     waiting_published = true;
-    publish_status("disk request waiting: Forbid held", true);
+    publish_status(why, true);
 }
 
 }
@@ -1046,7 +1047,11 @@ void boot_disk_poll(Dos& dos, Exec& exec) {
         return;
     }
     if (exec.forbidden()) {
-        note_waiting();
+        note_waiting("disk request waiting: Forbid held");
+        return;
+    }
+    if (!dos.disk_change_possible()) {
+        note_waiting("disk request waiting: DOS list locked");
         return;
     }
     waiting_published = false;

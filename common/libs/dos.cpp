@@ -25,7 +25,9 @@
 
 #include "../amiga_fs_write.hpp"
 #include "../hunk.hpp"
+#include "lock_set.hpp"
 
+#include <algorithm>
 #include <vector>
 
 namespace hombre {
@@ -307,12 +309,6 @@ void remove(Bus& b, u32 node) {
     const u32 pred = b.r32(node + LN_PRED);
     b.w32(pred + LN_SUCC, succ);
     b.w32(succ + LN_PRED, pred);
-}
-
-void init_semaphore(Bus& b, u32 ss) {
-    b.w8(ss + LN_TYPE, NT_SIGNALSEM);
-    new_list(b, ss + SS_WAITQUEUE);
-    b.w16(ss + SS_QUEUECOUNT, 0xFFFF);
 }
 
 u32 io_error_of(FsError error) {
@@ -2382,6 +2378,17 @@ struct DosOps {
             error = ERROR_OBJECT_WRONG_TYPE;
             return false;
         }
+        // The assign binds only where nobody else holds the DOS list, which
+        // binding changes; until then it is followed as a nonbinding one.
+        LockSet locks(*d.exec_);
+        u32 semaphores[3];
+        const u32 count = dos_list_semaphores(d, LDF_ALL | LDF_ENTRY, semaphores);
+        for (u32 i = 0; i < count; ++i) {
+            locks.add(semaphores[i]);
+        }
+        if (!locks.attempt()) {
+            return true;
+        }
         u32 lock_bptr = 0;
         if (!alloc_assign_lock(d, b, resolved, entry, lock_bptr)) {
             error = (entry.volume == Dos::kVolRam && entry.header_block > 0 &&
@@ -2690,11 +2697,11 @@ struct DosOps {
                 return false;
             }
             Dos::AssignEntry& e = *assign;
-            if (e.type == DLT_LATE && !fixed) {
-                if (!resolve_late_assign(d, b, e, error, depth + 1, process)) {
-                    return false;
-                }
-            } else if (e.type == DLT_NONBINDING || e.type == DLT_LATE) {
+            if (e.type == DLT_LATE && !fixed &&
+                !resolve_late_assign(d, b, e, error, depth + 1, process)) {
+                return false;
+            }
+            if (e.type == DLT_NONBINDING || e.type == DLT_LATE) {
                 u8 base_vol = Dos::kVolDf0;
                 char base[Dos::kMaxPath];
                 if (!resolve(d, b, e.path, base_vol, base, error, depth + 1, process, fixed)) {
@@ -5659,6 +5666,46 @@ struct DosOps {
 
     // --- assigns and DosList -------------------------------------------------
 
+    // The semaphores of DosInfo that LockDosList takes for the flags, as on
+    // AmigaOS: the device lock for the list's entries, and the entry and
+    // delete locks when asked for. The number of them in out.
+    static u32 dos_list_semaphores(const Dos& d, u32 flags, u32 (&out)[3]) {
+        const u32 info = d.block_ + kInfoAt;
+        u32 count = 0;
+        if ((flags & LDF_ALL) != 0 || (flags & (LDF_ENTRY | LDF_DELETE)) == 0) {
+            out[count++] = info + di_DevLock;
+        }
+        if ((flags & LDF_ENTRY) != 0) {
+            out[count++] = info + di_EntryLock;
+        }
+        if ((flags & LDF_DELETE) != 0) {
+            out[count++] = info + di_DeleteLock;
+        }
+        return count;
+    }
+
+    // The locks a change of the list takes, one that takes nodes away the
+    // delete lock too. A program's call leaves out those its task holds
+    // already, as one that locked the list to change it does. Code that
+    // cannot wait runs as the task it interrupts, whose hold keeps it out.
+    static void list_change_locks(const Dos& d, bool removes, LockSet& locks) {
+        const bool own = d.exec_->may_wait();
+        u32 semaphores[3];
+        const u32 count = dos_list_semaphores(
+            d, LDF_ALL | LDF_ENTRY | (removes ? LDF_DELETE : 0), semaphores);
+        for (u32 i = 0; i < count; ++i) {
+            if (!own || !d.exec_->holds_semaphore(semaphores[i])) {
+                locks.add(semaphores[i]);
+            }
+        }
+    }
+
+    // Takes them as a call of a program, which waits for them.
+    static bool take_dos_list(const Dos& d, bool removes, LockSet& locks) {
+        list_change_locks(d, removes, locks);
+        return locks.obtain();
+    }
+
     static bool read_assign_name(Dos& d, Bus& b, u32 addr, char (&name)[32]) {
         if (addr == 0) {
             fail(d, b, ERROR_REQUIRED_ARG_MISSING, DOSFALSE);
@@ -5695,6 +5742,10 @@ struct DosOps {
         }
         const u32 lock_bptr = m.cpu.d[2];
         const u32 name_len = length_of(name);
+        LockSet locks(*d.exec_);
+        if (!take_dos_list(d, true, locks)) {
+            return;
+        }
         Dos::AssignEntry* existing = find_assign(d, name, name_len);
         if (lock_bptr == 0) {
             if (existing != nullptr) {
@@ -5764,6 +5815,7 @@ struct DosOps {
         if (b.ok()) {
             native::set_result(m, DOSTRUE);
         }
+        locks.release();
         if (b.ok() && is_env_name(name)) {
             seed_screenmode_prefs(d);
         }
@@ -5864,6 +5916,10 @@ struct DosOps {
             return;
         }
         const u32 name_len = length_of(name);
+        LockSet locks(*d.exec_);
+        if (!take_dos_list(d, true, locks)) {
+            return;
+        }
         if (is_volume_or_device(d, name, name_len)) {
             fail(d, b, ERROR_OBJECT_EXISTS, DOSFALSE);
             return;
@@ -5919,6 +5975,10 @@ struct DosOps {
             return;
         }
         const u32 lock_bptr = m.cpu.d[2];
+        LockSet locks(*d.exec_);
+        if (!take_dos_list(d, false, locks)) {
+            return;
+        }
         const Dos::LockSlot* slot = find_lock_slot(d, lock_bptr);
         if (slot == nullptr) {
             fail(d, b, ERROR_INVALID_LOCK, DOSFALSE);
@@ -5978,6 +6038,10 @@ struct DosOps {
         Bus b(m);
         char name[32];
         if (!read_assign_name(d, b, m.cpu.d[1], name)) {
+            return;
+        }
+        LockSet locks(*d.exec_);
+        if (!take_dos_list(d, true, locks)) {
             return;
         }
         const Dos::LockSlot* target = find_lock_slot(d, m.cpu.d[2]);
@@ -6219,7 +6283,8 @@ struct DosOps {
                     return;
                 }
             }
-            if (e.type == DLT_NONBINDING) {
+            // A late assign that could not bind is followed as nonbinding.
+            if (e.type == DLT_NONBINDING || e.type == DLT_LATE) {
                 u8 vol = Dos::kVolDf0;
                 char resolved[Dos::kMaxPath];
                 u32 error = 0;
@@ -6316,11 +6381,39 @@ struct DosOps {
         return 0;
     }
 
-    static void lock_dos_list(void* ctx, Machine& m) {
-        native::set_result(m, dos_list_head(of(ctx)));
+    // LockDosList(flags D1) and AttemptLockDosList(flags D1): the list's
+    // semaphores, all of them or none, shared unless the flags ask to write;
+    // the list's head for NextDosEntry, or 0.
+    static void take_list_lock(void* ctx, Machine& m, bool wait) {
+        Dos& d = of(ctx);
+        const u32 flags = m.cpu.d[1];
+        u32 semaphores[3];
+        const u32 count = dos_list_semaphores(d, flags, semaphores);
+        LockSet locks(*d.exec_);
+        for (u32 i = 0; i < count; ++i) {
+            locks.add(semaphores[i], (flags & LDF_WRITE) == 0);
+        }
+        if (!(wait ? locks.obtain() : locks.attempt())) {
+            native::set_result(m, 0);
+            return;
+        }
+        locks.keep();
+        native::set_result(m, dos_list_head(d));
     }
 
-    static void unlock_dos_list(void*, Machine&) {}
+    static void lock_dos_list(void* ctx, Machine& m) { take_list_lock(ctx, m, true); }
+
+    static void attempt_lock_dos_list(void* ctx, Machine& m) { take_list_lock(ctx, m, false); }
+
+    // UnLockDosList(flags D1): what the caller holds of the flags' locks.
+    static void unlock_dos_list(void* ctx, Machine& m) {
+        Dos& d = of(ctx);
+        u32 semaphores[3];
+        const u32 count = dos_list_semaphores(d, m.cpu.d[1], semaphores);
+        for (u32 i = 0; i < count; ++i) {
+            d.exec_->release_semaphore(semaphores[i]);
+        }
+    }
 
     static void next_dos_entry(void*, Machine& m) {
         Bus b(m);
@@ -6380,6 +6473,10 @@ struct DosOps {
             fail(d, b, ERROR_REQUIRED_ARG_MISSING, DOSFALSE);
             return;
         }
+        LockSet locks(*d.exec_);
+        if (!take_dos_list(d, false, locks)) {
+            return;
+        }
         if (d.user_entries_.find_if([node](const Dos::UserEntry& u) { return u.node == node; }) !=
             nullptr) {
             fail(d, b, ERROR_OBJECT_EXISTS, DOSFALSE);
@@ -6403,6 +6500,10 @@ struct DosOps {
         Dos& d = of(ctx);
         Bus b(m);
         const u32 node = native::guest_address(m, m.cpu.d[1]);
+        LockSet locks(*d.exec_);
+        if (!take_dos_list(d, true, locks)) {
+            return;
+        }
         if (d.user_entries_.find_if([node](const Dos::UserEntry& u) { return u.node == node; }) ==
             nullptr) {
             fail(d, b, ERROR_OBJECT_NOT_FOUND, DOSFALSE);
@@ -6420,6 +6521,12 @@ struct DosOps {
         Bus b(m);
         const u32 node = native::guest_address(m, m.cpu.d[1]);
         if (node == 0) {
+            return;
+        }
+        LockSet locks(*d.exec_);
+        if (d.user_entries_.find_if([node](const Dos::UserEntry& u) { return u.node == node; }) !=
+                nullptr &&
+            !take_dos_list(d, true, locks)) {
             return;
         }
         forget_user_entry(d, b, node);
@@ -9841,7 +9948,7 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::FreeDeviceProc, DosOps::free_device_proc, "FreeDeviceProc"},
     {dos_lvo::LockDosList, DosOps::lock_dos_list, "LockDosList"},
     {dos_lvo::UnLockDosList, DosOps::unlock_dos_list, "UnLockDosList"},
-    {dos_lvo::AttemptLockDosList, DosOps::lock_dos_list, "AttemptLockDosList"},
+    {dos_lvo::AttemptLockDosList, DosOps::attempt_lock_dos_list, "AttemptLockDosList"},
     {dos_lvo::RemDosEntry, DosOps::rem_dos_entry, "RemDosEntry"},
     {dos_lvo::AddDosEntry, DosOps::add_dos_entry, "AddDosEntry"},
     {dos_lvo::FindDosEntry, DosOps::find_dos_entry, "FindDosEntry"},
@@ -10704,6 +10811,14 @@ bool Dos::replace_disk(u32 drive, const AdfVolume* volume) {
         return false;
     }
     const u8 vol = static_cast<u8>(drive);
+    // The volume list changes with the disk, under its locks; where nothing
+    // may wait for them, only while nobody holds one.
+    LockSet locks(*exec_);
+    if (!take_locks(*exec_, locks,
+                    exec_->may_wait() ? LockWait::Block : LockWait::WhenFree,
+                    [this](LockSet& set) { DosOps::list_change_locks(*this, true, set); })) {
+        return false;
+    }
     // What the old disk had locked or open goes: a program that still holds
     // them finds the handles dead.
     for (LockSlot& l : lock_slots_) {
@@ -10743,6 +10858,17 @@ bool Dos::replace_disk(u32 drive, const AdfVolume* volume) {
         LogLine().text("dos: ").text(d.info.device).text(": disk removed").send();
     }
     return b.ok();
+}
+
+bool Dos::disk_change_possible() const {
+    if (m_ == nullptr || exec_->may_wait()) {
+        return true;
+    }
+    u32 semaphores[3];
+    const u32 count = DosOps::dos_list_semaphores(*this, LDF_ALL | LDF_ENTRY | LDF_DELETE,
+                                                  semaphores);
+    return std::all_of(semaphores, semaphores + count,
+                       [this](u32 lock) { return exec_->semaphore_free(lock); });
 }
 
 bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, void* ctx) {
@@ -10899,9 +11025,9 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     b.w32(info + di_DevInfo, volume_node_[boot_vol_] >> 2);
     // A node a program adds to the list stays when the program is ended.
     exec.add_kept_list(info + di_DevInfo, true);
-    init_semaphore(b, info + di_DevLock);
-    init_semaphore(b, info + di_EntryLock);
-    init_semaphore(b, info + di_DeleteLock);
+    exec.watch_semaphore(info + di_DevLock);
+    exec.watch_semaphore(info + di_EntryLock);
+    exec.watch_semaphore(info + di_DeleteLock);
     put_bstr(b, block_ + kStartupDeviceAt, kStartupDevice, sizeof kStartupDevice - 1);
     // A volume node for each disk, a device node for each drive in use and a
     // port for each slot.
@@ -11074,6 +11200,11 @@ bool Dos::add_ram_defaults() {
         return false;
     }
     Bus b(*m_);
+    LockSet locks(*exec_);
+    DosOps::list_change_locks(*this, false, locks);
+    if (!locks.acquire()) {
+        return false;
+    }
     struct RamDefault {
         const char* drawer;
         const char* assign;  // nullptr for none
@@ -11103,6 +11234,7 @@ bool Dos::add_ram_defaults() {
         }
     }
     DosOps::relink_dos_list(*this, b);
+    locks.release();
     if (!b.ok()) {
         return false;
     }
@@ -12374,6 +12506,9 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         return false;
     }
     p.running = false;
+    // What the program locked and did not give back goes before its end is
+    // seen to, which may wait for the same locks.
+    exec_->release_program_locks(p.process);
     // A program that put another seglist in cli_Module, or cut the link out
     // of its first segment, keeps that code for the processes it started:
     // they outlive it, and only what cli_Module still holds is unloaded.

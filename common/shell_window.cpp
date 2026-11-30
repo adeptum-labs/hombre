@@ -26,6 +26,7 @@
 #include "libs/exec.hpp"
 #include "libs/graphics.hpp"
 #include "libs/intuition.hpp"
+#include "libs/lock_set.hpp"
 
 namespace hombre {
 
@@ -59,8 +60,79 @@ constexpr bool is_printable(u8 c) {
 
 }
 
+class ShellWindow::Change {
+public:
+    // Output waits for the layer where it may; moving the view never does.
+    Change(ShellWindow& shell, bool wait)
+        : shell_(shell),
+          locks_(*shell.exec_),
+          generation_(shell.generation_),
+          outer_(shell.hidden_) {
+        u32 layer = 0;
+        shell.machine_->mem.read32(shell.rp_ + ndk::rp_Layer, layer);
+        if (layer != 0 && shell.exec_->lockable(layer + ndk::ly_Lock)) {
+            locks_.add(layer + ndk::ly_Lock);
+        }
+        const u32 task = shell.exec_->this_task();
+        // Code that cannot wait, such as a poll, runs on whatever task it
+        // interrupted, whose own hold it must not draw into.
+        const bool inside = shell.holds_ != 0 && shell.holder_ == task;
+        const bool refused = !inside && !shell.exec_->may_wait() && !locks_.all_free();
+        const bool hidden =
+            outer_ || refused || !(wait ? locks_.acquire() : locks_.attempt());
+        // The window may have gone, and the shell's use of it ended, while
+        // the layer was waited for.
+        gone_ = shell.generation_ != generation_ || !shell.is_open();
+        if (gone_) {
+            return;
+        }
+        shell.hidden_ = hidden;
+        if (shell.hidden_) {
+            shell.stale_ = true;
+            return;
+        }
+        held_ = true;
+        ++shell.holds_;
+        shell.holder_ = task;
+        if (shell.stale_) {
+            shell.stale_ = false;
+            shell.redraw_viewport();
+            shell.update_knob();
+        }
+    }
+    ~Change() {
+        if (!gone_) {
+            shell_.holds_ -= held_ ? 1 : 0;
+            shell_.hidden_ = outer_;
+        }
+    }
+
+    // False when the window has gone: the change is then not to be made.
+    explicit operator bool() const { return !gone_; }
+
+    Change(const Change&) = delete;
+    Change& operator=(const Change&) = delete;
+
+private:
+    ShellWindow& shell_;
+    LockSet locks_;
+    u32 generation_;
+    bool outer_;
+    bool held_ = false;
+    bool gone_ = false;
+};
+
 bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuition, i32 left,
                        i32 top, u32 window_width, u32 window_height) {
+    // An open may wait for the screen's locks, and another task come by.
+    if (opening_) {
+        return false;
+    }
+    struct Opening {
+        bool& flag;
+        explicit Opening(bool& f) : flag(f) { flag = true; }
+        ~Opening() { flag = false; }
+    } const opening(opening_);
     close();
     const u32 screen = intuition.default_screen();
     if (screen == 0) {
@@ -211,6 +283,10 @@ void ShellWindow::write(const u8* data, u32 bytes) {
     if (bytes > kMaxWrite) {
         bytes = kMaxWrite;
     }
+    const Change change(*this, true);
+    if (!change) {
+        return;
+    }
     cursor_visible_ = false;
     cursor_back_ = 0;
     const u32 old_total = text_.total_rows(columns_);
@@ -296,6 +372,10 @@ void ShellWindow::write_prompt_text(const char* text) {
     if (!is_open() || text == nullptr) {
         return;
     }
+    const Change change(*this, true);
+    if (!change) {
+        return;
+    }
     intuition_->begin_batch();
     if (view_ > 0) {
         scroll_to_bottom();
@@ -323,6 +403,10 @@ void ShellWindow::begin_input() {
     if (!is_open()) {
         return;
     }
+    const Change change(*this, true);
+    if (!change) {
+        return;
+    }
     cursor_visible_ = true;
     if (view_ == 0) {
         draw_cursor();
@@ -332,6 +416,10 @@ void ShellWindow::begin_input() {
 
 void ShellWindow::echo(u8 ch) {
     if (!is_open() || !is_printable(ch) || columns_ == 0 || rows_ == 0) {
+        return;
+    }
+    const Change change(*this, true);
+    if (!change) {
         return;
     }
     intuition_->begin_batch();
@@ -351,6 +439,10 @@ void ShellWindow::echo(u8 ch) {
 
 void ShellWindow::erase_last() {
     if (!is_open() || columns_ == 0 || rows_ == 0) {
+        return;
+    }
+    const Change change(*this, true);
+    if (!change) {
         return;
     }
     intuition_->begin_batch();
@@ -391,6 +483,10 @@ void ShellWindow::end_line() {
     if (!is_open() || columns_ == 0 || rows_ == 0) {
         return;
     }
+    const Change change(*this, true);
+    if (!change) {
+        return;
+    }
     intuition_->begin_batch();
     if (view_ > 0) {
         scroll_to_bottom();
@@ -412,6 +508,10 @@ void ShellWindow::end_line() {
 
 void ShellWindow::print_line(const char* text) {
     if (!is_open() || text == nullptr) {
+        return;
+    }
+    const Change change(*this, true);
+    if (!change) {
         return;
     }
     intuition_->begin_batch();
@@ -444,17 +544,18 @@ void ShellWindow::on_close(void* ctx, u32 window) {
 }
 
 void ShellWindow::close() {
+    const u32 generation = generation_;
     if (is_open()) {
         intuition_->close_window(window_);
     }
-    if (exec_ != nullptr) {
-        if (prop_info_ != 0) {
-            exec_->free_mem(prop_info_, ndk::PropInfo_SIZEOF);
-        }
-        if (gadget_ != 0) {
-            exec_->free_mem(gadget_, ndk::Gadget_SIZEOF);
-        }
+    // Another task may have finished closing it while this one waited.
+    if (generation != generation_) {
+        return;
     }
+    ++generation_;
+    Exec* const exec = exec_;
+    const u32 prop_info = prop_info_;
+    const u32 gadget = gadget_;
     prop_info_ = 0;
     gadget_ = 0;
     window_ = 0;
@@ -464,10 +565,31 @@ void ShellWindow::close() {
     rows_ = 0;
     view_ = 0;
     cursor_visible_ = false;
+    hidden_ = false;
+    stale_ = false;
+    holds_ = 0;
+    holder_ = 0;
     machine_ = nullptr;
     exec_ = nullptr;
     intuition_ = nullptr;
     graphics_ = nullptr;
+    if (exec != nullptr) {
+        if (prop_info != 0) {
+            exec->free_mem(prop_info, ndk::PropInfo_SIZEOF);
+        }
+        if (gadget != 0) {
+            exec->free_mem(gadget, ndk::Gadget_SIZEOF);
+        }
+    }
+}
+
+void ShellWindow::refresh() {
+    if (stale_ && is_open()) {
+        intuition_->begin_batch();
+        // Taking the layer draws what is stale.
+        const Change change(*this, false);
+        intuition_->end_batch();
+    }
 }
 
 void ShellWindow::scroll_by(i32 rows) {
@@ -547,6 +669,10 @@ void ShellWindow::on_size(void* ctx, u32 window) {
 
     const i32 width = win_w - border_left - border_right;
     const i32 height = win_h - border_top - border_bottom;
+    const Change change(self, false);
+    if (!change) {
+        return;
+    }
     self.origin_x_ = border_left;
     self.origin_y_ = border_top;
     self.inner_w_ = width > 0 ? width : 0;
@@ -605,6 +731,10 @@ void ShellWindow::on_gadget(void* ctx, u32 gadget, u32 vert_pot) {
     if (new_view == self.view_) {
         return;
     }
+    const Change change(self, false);
+    if (!change) {
+        return;
+    }
     self.intuition_->begin_batch();
     self.view_ = new_view;
     self.redraw_viewport();
@@ -628,6 +758,10 @@ void ShellWindow::apply_user_view(u32 new_view) {
     if (new_view == view_) {
         return;
     }
+    const Change change(*this, false);
+    if (!change) {
+        return;
+    }
     intuition_->begin_batch();
     view_ = new_view;
     redraw_viewport();
@@ -637,7 +771,7 @@ void ShellWindow::apply_user_view(u32 new_view) {
 }
 
 void ShellWindow::redraw_viewport() {
-    if (inner_w_ > 0 && inner_h_ > 0) {
+    if (!hidden_ && inner_w_ > 0 && inner_h_ > 0) {
         graphics_->set_pens(rp_, 0, 0, ndk::JAM2);
         graphics_->rect_fill(rp_, origin_x_, origin_y_,
                              origin_x_ + inner_w_ - 1,
@@ -657,7 +791,7 @@ void ShellWindow::redraw_viewport() {
         const u32 top_row = limit - clamped_view;
         filled = text_.rows_from(columns_, top_row, max_rows, visible);
     }
-    for (u32 r = 0; r < filled; ++r) {
+    for (u32 r = 0; r < filled && !hidden_; ++r) {
         if (visible[r].length != 0) {
             graphics_->move(
                 rp_, origin_x_,
@@ -676,7 +810,7 @@ void ShellWindow::redraw_viewport() {
 }
 
 void ShellWindow::update_knob() {
-    if (!is_open() || gadget_ == 0) {
+    if (hidden_ || !is_open() || gadget_ == 0) {
         return;
     }
     const u32 total = columns_ == 0 ? 0 : text_.total_rows(columns_);
@@ -754,7 +888,7 @@ void ShellWindow::advance_row() {
         ++row_;
         return;
     }
-    if (columns_ == 0) {
+    if (columns_ == 0 || hidden_) {
         return;
     }
     graphics_->set_pens(rp_, 1, 0, ndk::JAM2);
@@ -762,12 +896,7 @@ void ShellWindow::advance_row() {
                       origin_x_ + inner_w_ - 1, origin_y_ + inner_h_ - 1);
 }
 
-void ShellWindow::draw_cell(u8 c) {
-    graphics_->move(rp_, origin_x_ + static_cast<i32>(col_ * cell_w_),
-                    origin_y_ + static_cast<i32>(row_ * cell_h_) +
-                        static_cast<i32>(baseline_));
-    graphics_->text_in(rp_, font_, &c, 1);
-}
+void ShellWindow::draw_cell(u8 c) { draw_cell_at(row_, col_, c); }
 
 void ShellWindow::mark_line_start() {
     text_.mark_input_start();
@@ -775,6 +904,10 @@ void ShellWindow::mark_line_start() {
 
 void ShellWindow::set_cursor_back(u32 back) {
     if (!is_open() || columns_ == 0 || rows_ == 0) {
+        return;
+    }
+    const Change change(*this, true);
+    if (!change) {
         return;
     }
     const u32 typed = text_.input_length();
@@ -813,6 +946,9 @@ bool ShellWindow::cursor_cell(u32& row, u32& column) const {
 }
 
 void ShellWindow::draw_cell_at(u32 row, u32 column, u8 c) {
+    if (hidden_) {
+        return;
+    }
     graphics_->move(rp_, origin_x_ + static_cast<i32>(column * cell_w_),
                     origin_y_ + static_cast<i32>(row * cell_h_) +
                         static_cast<i32>(baseline_));
@@ -838,7 +974,7 @@ void ShellWindow::hide_cursor() {
 
 void ShellWindow::draw_cursor() {
     cursor_visible_ = true;
-    if (columns_ == 0 || rows_ == 0) {
+    if (hidden_ || columns_ == 0 || rows_ == 0) {
         return;
     }
     if (cursor_back_ != 0) {

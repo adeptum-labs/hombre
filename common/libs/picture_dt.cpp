@@ -29,6 +29,7 @@
 #include "dos.hpp"
 #include "graphics.hpp"
 #include "intuition.hpp"
+#include "lock_set.hpp"
 #include "tags.hpp"
 
 namespace hombre {
@@ -507,11 +508,13 @@ struct PictureDataType::Ops {
         LibraryCall args;
         args.a[0] = ginfo;
         const u32 rp = intuition(intuition_lvo::ObtainGIRPort, args);
-        if (rp == 0 || stopped()) {
+        if (rp == 0) {
             return;
         }
-        const u32 msg[] = {GM_RENDER, ginfo, rp, redraw};
-        boopsi().send(boopsi().class_of(object), object, msg, 4);
+        if (!stopped()) {
+            const u32 msg[] = {GM_RENDER, ginfo, rp, redraw};
+            boopsi().send(boopsi().class_of(object), object, msg, 4);
+        }
         LibraryCall release;
         release.a[0] = rp;
         intuition(intuition_lvo::ReleaseGIRPort, release);
@@ -1439,6 +1442,11 @@ struct PictureDataType::Ops {
     // the destination's colours or colour cube. Each pixel's value is had
     // once and then set in every plane.
     bool convert(const Source& src, u32 dest, u32 width, u32 height, const Mapping& map) {
+        // A program that locked the destination keeps it until it unlocks.
+        const DrawLock lock(*p.graphics_, 0, dest);
+        if (!lock) {
+            return false;
+        }
         const DeepBitmap* deep = p.graphics_->deep(dest);
         Planar dst;
         if (deep == nullptr && !load_planar(b, dest, dst)) {

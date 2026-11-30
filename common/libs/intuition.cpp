@@ -32,6 +32,7 @@
 #include "exec.hpp"
 #include "graphics.hpp"
 #include "keymap_library.hpp"
+#include "lock_set.hpp"
 #include "raster.hpp"
 #include "sysimage.hpp"
 #include "tags.hpp"
@@ -698,6 +699,13 @@ void read_window_tags(Bus& b, u32 tags, WindowArgs& a) {
     }
 }
 
+// The screen the window asks to open on, the front one unless it names its
+// own.
+u32 asked_screen(const WindowArgs& a, u32 front) {
+    return (a.custom_screen || a.type == ndk::CUSTOMSCREEN) && a.screen != 0 ? a.screen
+                                                                             : front;
+}
+
 void init_planar_bitmap(Bus& b, u32 bitmap, u32 bpr, u32 rows, u32 depth, u32 planes) {
     b.w16(bitmap + ndk::bm_BytesPerRow, bpr);
     b.w16(bitmap + ndk::bm_Rows, rows);
@@ -1194,6 +1202,18 @@ u32 read_menu_items(Bus& b, u32 first, menu_layout::Item* items, u32 max) {
 
 }
 
+namespace {
+
+// LockPubScreenList's List and its one PubScreenNode.
+constexpr u32 kPubListBytes = 14;
+constexpr u32 kPubNodeBytes = 30;
+constexpr u32 psn_Screen = 14;
+constexpr u32 psn_Flags = 18;
+constexpr u32 psn_VisitorCount = 22;
+constexpr u32 PSNF_PRIVATE = 1;
+
+}
+
 struct IntuitionNatives {
     static Intuition& of(void* ctx) { return *static_cast<Intuition*>(ctx); }
 
@@ -1205,18 +1225,29 @@ struct IntuitionNatives {
         native::set_result(m, of(ctx).open_screen_body(m.cpu.a[0], 0));
     }
 
-    static void screen_to_back(void* ctx, Machine& m) { of(ctx).screen_to_back(m.cpu.a[0]); }
+    static void screen_to_back(void* ctx, Machine& m) {
+        of(ctx).ask_change(
+            Intuition::Change{Intuition::Change::Kind::ScreenToBack, m.cpu.a[0]});
+    }
 
     static void screen_to_front(void* ctx, Machine& m) {
         of(ctx).screen_to_front_body(m.cpu.a[0]);
     }
 
+    // LockIBase(lock D0) and UnlockIBase(lock A0): IntuitionBase's lock,
+    // which input handling and every change to the screen and window lists
+    // wait for.
     static void lock_i_base(void* ctx, Machine& m) {
-        of(ctx).sync_base();
-        native::set_result(m, 0);
+        Intuition& g = of(ctx);
+        if (g.exec_->obtain_semaphore(g.ibase_lock_, false)) {
+            g.sync_base();
+            native::set_result(m, 0);
+        }
     }
 
-    static void unlock_i_base(void*, Machine&) {}
+    static void unlock_i_base(void* ctx, Machine&) {
+        of(ctx).exec_->release_semaphore(of(ctx).ibase_lock_);
+    }
 
     // The one public screen is the default screen, under the name
     // "Workbench"; a null name asks for the default public screen.
@@ -1242,60 +1273,97 @@ struct IntuitionNatives {
         }
     }
 
+    // LockPubScreen(name A0): the public screen, held open by a visit until
+    // UnlockPubScreen; 0 for another name, a private screen or none. It
+    // waits while a task holds the public screen list.
     static void lock_pub_screen(void* ctx, Machine& m) {
         Intuition& g = of(ctx);
         Bus b(m);
-        const u32 screen = g.default_screen_ != 0 ? g.default_screen_ : g.front_;
-        if (!is_default_pub_name(b, m.cpu.a[0]) || screen == 0) {
+        const u32 name = m.cpu.a[0];
+        LockSet list(*g.exec_);
+        list.add(g.pub_list_lock_);
+        if (!list.obtain()) {
+            return;
+        }
+        const u32 screen = g.public_screen();
+        const Intuition::ScreenRecord* rec = g.find_screen_record(screen);
+        if (!is_default_pub_name(b, name) || rec == nullptr || rec->pub_private) {
             native::set_result(m, 0);
             return;
         }
+        g.add_visit(screen);
         native::set_result(m, screen);
     }
 
-    static void unlock_pub_screen(void*, Machine&) {}
+    // UnlockPubScreen(name A0, screen A1): one visit fewer of the screen
+    // named, or without a name the screen given.
+    static void unlock_pub_screen(void* ctx, Machine& m) {
+        Intuition& g = of(ctx);
+        Bus b(m);
+        const u32 name = m.cpu.a[0];
+        u32 screen = m.cpu.a[1];
+        LockSet list(*g.exec_);
+        list.add(g.pub_list_lock_);
+        if (!list.obtain()) {
+            return;
+        }
+        if (name != 0) {
+            screen = is_default_pub_name(b, name) ? g.public_screen() : 0;
+        }
+        g.drop_visit(screen);
+    }
 
     // LockPubScreenList: a List of the public screens, which is the one
-    // PubScreenNode named "Workbench" for the default screen. The list
-    // lives as long as intuition; 0 when there is no screen.
+    // PubScreenNode named "Workbench" for the default screen, locked against
+    // changes until UnlockPubScreenList. The list lives as long as
+    // intuition; 0, with nothing locked, when there is no screen.
     static void lock_pub_screen_list(void* ctx, Machine& m) {
         Intuition& g = of(ctx);
         Bus b(m);
-        constexpr u32 kListBytes = 14;
-        constexpr u32 kNodeBytes = 30;
         constexpr char kName[] = "Workbench";
-        const u32 screen = g.default_screen_ != 0 ? g.default_screen_ : g.front_;
+        LockSet list(*g.exec_);
+        list.add(g.pub_list_lock_);
+        if (!list.obtain()) {
+            return;
+        }
+        const u32 screen = g.public_screen();
         if (screen == 0) {
             native::set_result(m, 0);
             return;
         }
         if (g.pub_screen_list_ == 0) {
-            const u32 list = g.exec_->alloc_mem(kListBytes + kNodeBytes + sizeof kName,
-                                            ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-            if (list == 0) {
+            const u32 made = g.exec_->alloc_mem(kPubListBytes + kPubNodeBytes + sizeof kName,
+                                                ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+            if (made == 0) {
                 native::set_result(m, 0);
                 return;
             }
-            const u32 node = list + kListBytes;
-            const u32 name = node + kNodeBytes;
+            const u32 node = made + kPubListBytes;
+            const u32 text = node + kPubNodeBytes;
             for (u32 i = 0; i < sizeof kName; ++i) {
-                b.w8(name + i, static_cast<u8>(kName[i]));
+                b.w8(text + i, static_cast<u8>(kName[i]));
             }
             // lh_Head, lh_Tail, lh_TailPred around the one node.
-            b.w32(list + 0, node);
-            b.w32(list + 4, 0);
-            b.w32(list + 8, node);
-            b.w32(node + 0, list + 4);
-            b.w32(node + 4, list);
-            b.w32(node + 10, name);
-            g.pub_screen_list_ = list;
+            b.w32(made + 0, node);
+            b.w32(made + 4, 0);
+            b.w32(made + 8, node);
+            b.w32(node + 0, made + 4);
+            b.w32(node + 4, made);
+            b.w32(node + 10, text);
+            g.pub_screen_list_ = made;
         }
-        // psn_Screen
-        b.w32(g.pub_screen_list_ + kListBytes + 14, screen);
-        native::set_result(m, b.ok() ? g.pub_screen_list_ : 0);
+        g.visits_changed(screen);
+        if (b.ok()) {
+            list.keep();
+            native::set_result(m, g.pub_screen_list_);
+        } else {
+            native::set_result(m, 0);
+        }
     }
 
-    static void unlock_pub_screen_list(void*, Machine&) {}
+    static void unlock_pub_screen_list(void* ctx, Machine&) {
+        of(ctx).exec_->release_semaphore(of(ctx).pub_list_lock_);
+    }
 
     static void get_screen_draw_info(void* ctx, Machine& m) {
         native::set_result(m, of(ctx).screen_draw_info_body(m.cpu.a[0]));
@@ -1344,10 +1412,12 @@ struct IntuitionNatives {
         native::set_result(m, b.ok() ? item : 0);
     }
 
-    // Windows keep their own bitmaps, so there is no damage to repair.
-    static void begin_refresh(void*, Machine&) {}
+    // BeginRefresh(window A0) and EndRefresh(window A0, complete D0).
+    // Windows keep their own bitmaps, so there is no damage to repair; the
+    // two hold the window's layers between them, as AmigaOS does.
+    static void begin_refresh(void* ctx, Machine& m) { of(ctx).begin_refresh(m.cpu.a[0]); }
 
-    static void end_refresh(void*, Machine&) {}
+    static void end_refresh(void* ctx, Machine& m) { of(ctx).end_refresh(m.cpu.a[0]); }
 
     // Copies "Workbench" into the buffer at a0, which must hold
     // MAXPUBSCREENNAME + 1 bytes.
@@ -1420,6 +1490,10 @@ struct IntuitionNatives {
                 return;
             }
         }
+        if (in.visitors(in.default_screen_) != 0) {
+            native::set_result(m, 0);
+            return;
+        }
         if (in.workbench_hooks_.close != nullptr &&
             !in.workbench_hooks_.close(in.workbench_hooks_.ctx)) {
             native::set_result(m, 0);
@@ -1440,21 +1514,31 @@ struct IntuitionNatives {
             native::set_result(m, 0);
             return;
         }
-        Intuition::ScreenRecord* rec = in.find_screen_record(screen);
-        if (rec != nullptr) {
-            in.apply_screen_mode_prefs(*rec);
-            in.apply_font_prefs(screen);
-            in.apply_palette_prefs(*rec);
-            in.apply_pen_prefs(screen);
-            in.update_chrome_palette(screen);
-            in.reset_screen(screen);
+        {
+            LockSet locks(*in.exec_);
+            if (!in.take_screen(locks, screen, LockWait::Block)) {
+                native::set_result(m, 0);
+                return;
+            }
+            Intuition::ScreenRecord* rec = in.find_screen_record(screen);
+            if (rec != nullptr) {
+                in.apply_screen_mode_prefs(*rec);
+                in.apply_font_prefs(screen);
+                in.apply_palette_prefs(*rec);
+                in.apply_pen_prefs(screen);
+                in.update_chrome_palette(screen);
+                in.reset_screen(screen);
+            }
         }
+        // The Workbench opens its windows with none of the screen's locks
+        // held: it reads the disk for them.
         if (in.workbench_closed_) {
             in.workbench_closed_ = false;
             if (in.workbench_hooks_.open != nullptr) {
-                in.workbench_hook_task_ = in.workbench_task_;
+                const u32 outer = in.workbench_hook_caller_;
+                in.workbench_hook_caller_ = in.exec_->this_task();
                 in.workbench_hooks_.open(in.workbench_hooks_.ctx);
-                in.workbench_hook_task_ = 0;
+                in.workbench_hook_caller_ = outer;
             }
         }
         LogLine().text("intuition: Workbench opened").send();
@@ -1592,7 +1676,7 @@ struct IntuitionNatives {
         native::set_result(m, 0);
     }
 
-    // ActivateWindow(window A0): the window becomes the active one at once.
+    // ActivateWindow(window A0): the window becomes the active one.
     static void activate_window(void* ctx, Machine& m) {
         Intuition& in = of(ctx);
         if (in.window_open(m.cpu.a[0])) {
@@ -1899,9 +1983,29 @@ struct IntuitionNatives {
         native::set_result(m, result);
     }
 
-    // PubScreenStatus(screen A0, flags D0): public screens are not tracked
-    // yet, so no visitor ever holds one up; 0 back.
-    static void pub_screen_status(void*, Machine& m) { native::set_result(m, 0); }
+    // PubScreenStatus(screen A0, flags D0): makes the public screen private
+    // or public again; bit 0 of D0 on success, clear for another screen and
+    // for one that visitors or windows keep public.
+    static void pub_screen_status(void* ctx, Machine& m) {
+        Intuition& g = of(ctx);
+        LockSet list(*g.exec_);
+        list.add(g.pub_list_lock_);
+        if (!list.obtain()) {
+            return;
+        }
+        const u32 screen = m.cpu.a[0];
+        const bool make_private = (m.cpu.d[0] & PSNF_PRIVATE) != 0;
+        Intuition::ScreenRecord* rec =
+            screen == g.public_screen() ? g.find_screen_record(screen) : nullptr;
+        if (rec == nullptr || (make_private && !rec->pub_private &&
+                               (g.visitors(screen) != 0 || g.has_windows(screen)))) {
+            native::set_result(m, 0);
+            return;
+        }
+        rec->pub_private = make_private;
+        g.visits_changed(screen);
+        native::set_result(m, 1);
+    }
 
     // InitRequester: clears the struct Requester at A0.
     static void init_requester(void*, Machine& m) {
@@ -2024,17 +2128,35 @@ struct IntuitionNatives {
         native::set_result(m, result);
     }
 
-    // The RastPort a custom gadget draws through, its window's own.
-    static void obtain_gi_rport(void*, Machine& m) {
+    // ObtainGIRPort(ginfo A0): the RastPort a custom gadget draws through,
+    // its window's own, with the layer locked until ReleaseGIRPort; 0 for
+    // none, or when the window went while the caller waited.
+    static void obtain_gi_rport(void* ctx, Machine& m) {
+        Exec& exec = *of(ctx).exec_;
         Bus b(m);
         const u32 info = m.cpu.a[0];
         const u32 rp = info != 0 ? b.r32(info + ndk::gi_RastPort) : 0;
-        if (b.ok()) {
-            native::set_result(m, rp);
+        const u32 layer = rp != 0 ? b.r32(rp + ndk::rp_Layer) : 0;
+        if (!b.ok()) {
+            return;
         }
+        if (layer != 0 && exec.lockable(layer + ndk::ly_Lock) &&
+            !exec.obtain_semaphore(layer + ndk::ly_Lock, false)) {
+            native::set_result(m, 0);
+            return;
+        }
+        native::set_result(m, rp);
     }
 
-    static void release_gi_rport(void*, Machine&) {}
+    // ReleaseGIRPort(rp A0).
+    static void release_gi_rport(void* ctx, Machine& m) {
+        Bus b(m);
+        const u32 rp = m.cpu.a[0];
+        const u32 layer = rp != 0 ? b.r32(rp + ndk::rp_Layer) : 0;
+        if (b.ok() && layer != 0) {
+            of(ctx).exec_->release_semaphore(layer + ndk::ly_Lock);
+        }
+    }
 
     // The pointer relative to the gadget's box, as two WORDs at A2.
     static void gadget_mouse(void* ctx, Machine& m) {
@@ -2421,7 +2543,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     workbench_hooks_ = WorkbenchHooks{};
     workbench_closed_ = false;
     workbench_task_ = 0;
-    workbench_hook_task_ = 0;
+    workbench_hook_caller_ = 0;
     pub_screen_list_ = 0;
     reply_port_ = 0;
     active_window_ = 0;
@@ -2448,7 +2570,26 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     mouse_x_ = 0;
     mouse_y_ = 0;
     dropped_messages_ = 0;
-    batch_depth_ = 0;
+    input_head_ = 0;
+    input_count_ = 0;
+    input_depth_ = 0;
+    input_task_ = 0;
+    input_stack_top_ = 0;
+    custom_ = ActiveCustom{};
+    string_ = ActiveString{};
+    batches_.clear();
+    changes_.clear();
+    making_.clear();
+    change_serial_ = 0;
+    activations_ = 0;
+    running_change_ = 0;
+    running_task_ = 0;
+    running_changes_ = false;
+    removing_ = 0;
+    visits_.clear();
+    refreshes_.clear();
+    ibase_lock_ = 0;
+    pub_list_lock_ = 0;
     display.front_screen = 0;
     set_front_mode(display, kInvalidModeId);
     display.palette_dirty = false;
@@ -2501,6 +2642,18 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         return false;
     }
     reply_port_ = reply_port;
+    {
+        const InternalCall system(exec);
+        ibase_lock_ = exec.alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        pub_list_lock_ = exec.alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    }
+    if (ibase_lock_ == 0 || pub_list_lock_ == 0 ||
+        !exec.add_program_end_hook(program_ended, this)) {
+        return false;
+    }
+    exec.watch_semaphore(ibase_lock_);
+    exec.watch_semaphore(pub_list_lock_);
+    exec.set_task_end_hook(task_ended, this);
     exec.set_reply_handler(reply_port_, reply_message, this);
     display.damage = DamageSink{on_damage, this};
     boopsi_.set_gate_context(exec, base, slots_, kBoopsiGates);
@@ -2544,11 +2697,25 @@ void Intuition::sync_base() {
     b.w16(base_ + kMouseXAt, static_cast<u32>(mouse_x_));
 }
 
-void Intuition::begin_batch() { ++batch_depth_; }
+void Intuition::begin_batch() {
+    const u32 task = exec_ != nullptr ? exec_->this_task() : 0;
+    for (Batch& batch : batches_) {
+        if (batch.task == task) {
+            ++batch.depth;
+            return;
+        }
+    }
+    batches_.push_back(Batch{task, 1});
+}
+
+bool Intuition::batching() const {
+    const u32 task = exec_ != nullptr ? exec_->this_task() : 0;
+    return std::any_of(batches_.begin(), batches_.end(),
+                       [task](const Batch& batch) { return batch.task == task; });
+}
 
 void Intuition::flush_palette() {
-    if (display_ == nullptr || !display_->palette_dirty || machine_ == nullptr ||
-        batch_depth_ > 0) {
+    if (display_ == nullptr || !display_->palette_dirty || machine_ == nullptr || batching()) {
         return;
     }
     display_->palette_dirty = false;
@@ -3341,13 +3508,13 @@ void Intuition::reset_screen(u32 screen) {
 }
 
 void Intuition::end_batch() {
-    if (batch_depth_ == 0) {
+    const u32 task = exec_ != nullptr ? exec_->this_task() : 0;
+    const auto batch = std::find_if(batches_.begin(), batches_.end(),
+                                    [task](const Batch& b) { return b.task == task; });
+    if (batch == batches_.end() || --batch->depth != 0) {
         return;
     }
-    --batch_depth_;
-    if (batch_depth_ != 0) {
-        return;
-    }
+    batches_.erase(batch);
     if (display_ != nullptr && display_->palette_dirty) {
         ScreenRecord* front = find_screen_record(display_->front_screen);
         if (front != nullptr &&
@@ -3394,10 +3561,19 @@ void Intuition::compose(u32 screen, Rect r) {
     if (r.x1 < r.x0 || r.y1 < r.y0) {
         return;
     }
-    if (batch_depth_ > 0) {
+    if (batching()) {
         srec->pending = unite_rect(srec->pending, r);
         return;
     }
+    // A task that holds the screen's bitmap locked keeps it as it is; what
+    // changed is composed once it lets go.
+    if (graphics_->bitmap_held_elsewhere(screen + ndk::sc_BitMap)) {
+        srec->held = unite_rect(srec->held, r);
+        arm_release_wake();
+        return;
+    }
+    r = unite_rect(r, srec->held);
+    srec->held = Rect{0, 0, -1, -1};
     if (chrome::style_for_depth(srec->depth) == chrome::Style::Modern && display_ != nullptr &&
         srec->palette_gen != display_->palette_gen) {
         rebuild_shade_tables(*srec);
@@ -3794,9 +3970,18 @@ void Intuition::ScreenRecord::take(const ScreenBuffers& buffers) {
     low_colors_bytes = buffers.color_bytes;
 }
 
+template <typename Collect>
+void Intuition::lock_for_patch(LockSet& locks, Collect collect) {
+    if (machine_->jit->run_depth() == 0) {
+        (void)take_locks(*exec_, locks, LockWait::Block, collect);
+    }
+}
+
 u32 Intuition::open_screen(u32 new_screen, u32 tags) {
     const FunctionSlot& s = slots_[slot_of(intuition_lvo::OpenScreenTagList)];
     if (exec_ != nullptr && exec_->patched(s)) {
+        LockSet locks(*exec_);
+        lock_for_patch(locks, [&](LockSet& set) { set.add(ibase_lock_); });
         const CallResult c = exec_->call_patched(
             s, kOpenScreenTagList, base_, args_of<kOpenScreenTagList>(new_screen, tags));
         if (c.state != CallState::Refused) {
@@ -3885,7 +4070,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     u32 title = 0;
     u32 title_bytes = 0;
     u32 font_attr = 0;
-    auto fail = [&]() -> u32 {
+    auto fail = [&](const char* problem = "intuition: no memory for a screen") -> u32 {
         if (font_attr != 0) {
             exec_->free_mem(font_attr, kScreenFontAttrBytes);
         }
@@ -3905,7 +4090,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
         if (screen != 0) {
             exec_->free_mem(screen, ndk::Screen_SIZEOF);
         }
-        LogLine().text("intuition: no memory for a screen").send();
+        LogLine().text(problem).send();
         return 0;
     };
 
@@ -3913,6 +4098,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (screen == 0) {
         return fail();
     }
+    exec_->watch_semaphore(screen + ndk::sc_LayerInfo + ndk::li_Lock);
     if (!buffers.allocate(*exec_)) {
         return fail();
     }
@@ -3980,6 +4166,15 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
         graphics_->palettes_changed();
     }
 
+    // The screen joins the list under IntuitionBase's lock.
+    LockSet base(*exec_);
+    base.add(ibase_lock_);
+    if (!base.acquire() || screen_records_.full()) {
+        graphics_->detach_deep(bitmap);
+        graphics_->detach_deep(backdrop_bitmap);
+        graphics_->release_palette(map);
+        return fail("intuition: the screen cannot open now");
+    }
     screens_.insert(screens_.begin(), screen);
     front_ = screen;
     display_->front_screen = screen;
@@ -4038,6 +4233,8 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
 bool Intuition::close_screen(u32 screen) {
     const FunctionSlot& s = slots_[slot_of(intuition_lvo::CloseScreen)];
     if (exec_ != nullptr && exec_->patched(s)) {
+        LockSet locks(*exec_);
+        lock_for_patch(locks, [&](LockSet& set) { closing_locks(set, screen); });
         const CallResult c = exec_->call_patched(s, kCloseScreen, base_,
                                                  args_of<kCloseScreen>(screen));
         if (c.state != CallState::Refused) {
@@ -4049,14 +4246,18 @@ bool Intuition::close_screen(u32 screen) {
 
 // body of: CloseScreen close_screen
 bool Intuition::close_screen_body(u32 screen) {
-    const auto at = std::find(screens_.begin(), screens_.end(), screen);
-    if (at == screens_.end()) {
+    if (!has_screen(screen) || has_windows(screen) || visitors(screen) != 0) {
         return false;
     }
-    for (const WindowRecord& window : window_records_) {
-        if (window.screen == screen) {
-            return false;
-        }
+    LockSet locks(*exec_);
+    if (!take_locks(*exec_, locks, removing_ != 0 ? LockWait::WhenFree : LockWait::Block,
+                    [&](LockSet& set) { closing_locks(set, screen); })) {
+        return false;
+    }
+    // It may have changed while this task waited.
+    const auto at = std::find(screens_.begin(), screens_.end(), screen);
+    if (at == screens_.end() || has_windows(screen) || visitors(screen) != 0) {
+        return false;
     }
     ScreenRecord* rec = find_screen_record(screen);
     if (rec == nullptr) {
@@ -4110,8 +4311,11 @@ bool Intuition::close_screen_body(u32 screen) {
         exec_->free_mem(rec->draw_info, kDrawInfoBytes);
     }
     graphics_->clear_vp_mode_id(screen + ndk::sc_ViewPort);
+    // Those waiting for the Layer_Info go on without it.
+    exec_->unwatch_semaphore(screen + ndk::sc_LayerInfo + ndk::li_Lock);
     exec_->free_mem(screen, rec->screen_bytes);
     screen_records_.remove(rec);
+    drop_changes(screen);
     if (default_screen_ == screen) {
         default_screen_ = 0;
     }
@@ -4142,6 +4346,10 @@ void Intuition::screen_to_front(u32 screen) {
 
 // body of: ScreenToFront screen_to_front
 void Intuition::screen_to_front_body(u32 screen) {
+    ask_change(Change{Change::Kind::ScreenToFront, screen});
+}
+
+void Intuition::screen_to_front_now(u32 screen) {
     const auto at = std::find(screens_.begin(), screens_.end(), screen);
     if (at == screens_.end()) {
         return;
@@ -4155,7 +4363,7 @@ void Intuition::screen_to_front_body(u32 screen) {
     refresh_screen(screen);
 }
 
-void Intuition::screen_to_back(u32 screen) {
+void Intuition::screen_to_back_now(u32 screen) {
     const auto at = std::find(screens_.begin(), screens_.end(), screen);
     if (at == screens_.end()) {
         return;
@@ -4370,7 +4578,12 @@ void Intuition::redraw_window_bar(u32 window) {
     if (machine_ == nullptr || graphics_ == nullptr || !window_open(window)) {
         return;
     }
-    const WindowRecord* rec = find_window_record(window);
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        ask_later(Change{Change::Kind::RefreshFrame, window});
+        return;
+    }
+    const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec == nullptr) {
         return;
     }
@@ -4607,8 +4820,24 @@ void Intuition::show_pointer() {
     redraw_pointer();
 }
 
+u32 Intuition::new_activation() {
+    std::erase_if(changes_, [](const Change& c) { return c.kind == Change::Kind::Activate; });
+    return ++activations_;
+}
+
 void Intuition::activate_window(u32 window) {
-    if (window == active_window_) {
+    // The newest activation replaces any still to come. A click in the
+    // active window needs no lock.
+    const u32 activation = new_activation();
+    if (window != active_window_) {
+        Change change{Change::Kind::Activate, window};
+        change.activation = activation;
+        ask_change(change);
+    }
+}
+
+void Intuition::activate_window_now(u32 window) {
+    if (window == active_window_ || (window != 0 && !window_open(window))) {
         return;
     }
     const u32 prev = active_window_;
@@ -4639,7 +4868,7 @@ u32 Intuition::window_at(i32 x, i32 y) const {
         if (rec == nullptr) {
             return 0;
         }
-        if (x >= rec->left && x < rec->left + rec->width && y >= rec->top &&
+        if (!rec->closing && x >= rec->left && x < rec->left + rec->width && y >= rec->top &&
             y < rec->top + rec->height) {
             return window;
         }
@@ -4672,6 +4901,14 @@ u32 left_border_for_gadgets(Bus& b, u32 first) {
 u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
     const FunctionSlot& s = slots_[slot_of(intuition_lvo::OpenWindowTagList)];
     if (exec_ != nullptr && exec_->patched(s)) {
+        Bus b(*machine_);
+        WindowArgs a;
+        read_new_window(b, new_window, a);
+        read_window_tags(b, tags, a);
+        LockSet locks(*exec_);
+        lock_for_patch(locks, [&](LockSet& set) {
+            opening_locks(set, asked_screen(a, front_), a.flags);
+        });
         const CallResult c = exec_->call_patched(
             s, kOpenWindowTagList, base_, args_of<kOpenWindowTagList>(new_window, tags));
         if (c.state != CallState::Refused) {
@@ -4711,14 +4948,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         }
     }
 
-    u32 screen = 0;
-    if (a.custom_screen && a.screen != 0) {
-        screen = a.screen;
-    } else if (a.type == ndk::CUSTOMSCREEN && a.screen != 0) {
-        screen = a.screen;
-    } else {
-        screen = front_;
-    }
+    const u32 screen = asked_screen(a, front_);
     if (!has_screen(screen)) {
         LogLine().text("intuition: window without a screen").send();
         return 0;
@@ -4918,6 +5148,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     if (layer == 0) {
         return fail();
     }
+    exec_->watch_semaphore(layer + ndk::ly_Lock);
     // A GimmeZeroZero window draws through a layer of its own inside the
     // borders, which keep the outer one.
     if (gzz) {
@@ -4929,6 +5160,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         if (inner_layer == 0) {
             return fail();
         }
+        exec_->watch_semaphore(inner_layer + ndk::ly_Lock);
     }
     bitmap = exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
     if (bitmap == 0) {
@@ -5025,10 +5257,18 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
             graphics_->set_font(inner_rp, srec->font);
         }
     }
-    // A patch on InitRastPort or SetFont may have closed the screen.
+    // The window joins the screen under its locks and those of its own layers.
+    LockSet locks(*exec_);
+    const bool locked = take_locks(*exec_, locks, LockWait::Block, [&](LockSet& set) {
+        opening_locks(set, screen, a.flags);
+        set.add(layer + ndk::ly_Lock);
+        set.add(inner_layer != 0 ? inner_layer + ndk::ly_Lock : 0);
+    });
+    // A patch on InitRastPort or SetFont, or a task that ran while this one
+    // waited, may have closed the screen.
     srec = find_screen_record(screen);
-    if (srec == nullptr) {
-        return fail();
+    if (!locked || srec == nullptr || window_records_.full()) {
+        return fail("intuition: the window cannot open now");
     }
 
     // The layer a program draws through keeps the super bitmap; any other
@@ -5054,7 +5294,11 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     rec->addr = window;
     // The Workbench's windows stay the Workbench's even when IPrefs' task
     // runs the hook that opens them.
-    rec->owner = workbench_hook_task_ != 0 ? workbench_hook_task_ : exec_->this_task();
+    const u32 opener = exec_->this_task();
+    rec->owner = workbench_hook_caller_ != 0 && opener == workbench_hook_caller_ &&
+                         workbench_task_ != 0
+                     ? workbench_task_
+                     : opener;
     rec->window_bytes = ndk::Window_SIZEOF;
     rec->screen = screen;
     rec->next_window = 0;
@@ -5103,6 +5347,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
 
     begin_batch();
     if ((a.flags & ndk::WFLG_ACTIVATE) != 0) {
+        (void)new_activation();
         const u32 prev = active_window_;
         set_active_window(window);
         if (prev != 0) {
@@ -5163,9 +5408,30 @@ void Intuition::close_window(u32 window) {
 
 // body of: CloseWindow close_window
 void Intuition::close_window_body(u32 window) {
+    const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+    if (rec == nullptr) {
+        std::erase(windows_, window);
+        return;
+    }
+    LockSet locks(*exec_);
+    const bool locked = take_screen(locks, rec->screen,
+                                    removing_ != 0 ? LockWait::WhenFree : LockWait::Block);
+    // It may have closed while this task waited.
     if (!window_open(window)) {
         return;
     }
+    detach_window(window);
+    if (locked) {
+        destroy_window(window);
+    } else {
+        ask_later(Change{Change::Kind::CloseWindow, window});
+    }
+}
+
+// The window is closed to its program: nothing of the program's stays in
+// use, and input passes it by. Its place on the screen stays until
+// destroy_window.
+void Intuition::detach_window(u32 window) {
     drop_requester(window);
     if (custom_.window == window) {
         drop_custom_gadget();
@@ -5194,11 +5460,34 @@ void Intuition::close_window_body(u32 window) {
     }
     clear_window_gadget_hooks(window);
     Bus(*machine_).w32(window + ndk::wd_FirstGadget, 0);
+    drop_requests(window);
+    drop_changes(window);
+    std::erase(windows_, window);
     WindowRecord* rec = find_window_record(window);
     if (rec == nullptr) {
-        std::erase(windows_, window);
         return;
     }
+    rec->closing = true;
+    rec->size_hook = nullptr;
+    rec->close_hook = nullptr;
+    if (rec->user_port != 0) {
+        if (rec->user_port_owned) {
+            flush_window_messages(rec->user_port);
+            exec_->delete_port(rec->user_port);
+            Bus(*machine_).w32(window + ndk::wd_UserPort, 0);
+        } else {
+            remove_window_messages(rec->user_port, window);
+        }
+    }
+}
+
+// Takes a detached window off its screen and frees what it owns.
+void Intuition::destroy_window(u32 window) {
+    WindowRecord* rec = find_window_record(window);
+    if (rec == nullptr) {
+        return;
+    }
+    std::erase_if(refreshes_, [window](const Refresh& r) { return r.window == window; });
     const u32 screen = rec->screen;
     const i32 left = rec->left;
     const i32 top = rec->top;
@@ -5226,17 +5515,10 @@ void Intuition::close_window_body(u32 window) {
         }
         write_window_links(screen);
     }
-
-    drop_requests(window);
-    std::erase(windows_, window);
-    if (rec->user_port != 0) {
-        if (rec->user_port_owned) {
-            flush_window_messages(rec->user_port);
-            exec_->delete_port(rec->user_port);
-            Bus(*machine_).w32(window + ndk::wd_UserPort, 0);
-        } else {
-            remove_window_messages(rec->user_port, window);
-        }
+    // Those waiting for the window's layers go on without them.
+    exec_->unwatch_semaphore(rec->layer + ndk::ly_Lock);
+    if (rec->inner_layer != 0) {
+        exec_->unwatch_semaphore(rec->inner_layer + ndk::ly_Lock);
     }
     if (rec->title_bytes != 0) {
         exec_->free_mem(rec->title, rec->title_bytes);
@@ -5651,12 +5933,13 @@ i32 Intuition::sys_req_handler_body(u32 window, u32 idcmp_ptr, bool wait) {
             }
         }
         if (code == ndk::SELECTDOWN) {
-            if (req->pressed >= 0 && req->pressed != hit) {
-                draw_requester_button(window, *req, static_cast<u32>(req->pressed), false);
-            }
+            const i32 before = req->pressed;
             req->pressed = hit;
+            if (before >= 0 && before != hit) {
+                draw_requester_button(window, static_cast<u32>(before), false);
+            }
             if (hit >= 0) {
-                draw_requester_button(window, *req, static_cast<u32>(hit), true);
+                draw_requester_button(window, static_cast<u32>(hit), true);
             }
         } else if (code == ndk::SELECTUP && req->pressed >= 0) {
             const u32 pressed = static_cast<u32>(req->pressed);
@@ -5664,13 +5947,21 @@ i32 Intuition::sys_req_handler_body(u32 window, u32 idcmp_ptr, bool wait) {
             if (hit == static_cast<i32>(pressed)) {
                 return pressed + 1 == req->button_count ? 0 : static_cast<i32>(pressed + 1);
             }
-            draw_requester_button(window, *req, pressed, false);
+            draw_requester_button(window, pressed, false);
         }
     }
 }
 
-void Intuition::draw_requester_button(u32 window, const Requester& req, u32 index, bool pressed) {
-    if (index >= req.button_count || machine_ == nullptr || graphics_ == nullptr) {
+void Intuition::draw_requester_button(u32 window, u32 index, bool pressed) {
+    if (machine_ == nullptr || graphics_ == nullptr) {
+        return;
+    }
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        return;
+    }
+    const Requester* req = find_requester(window);
+    if (req == nullptr || index >= req->button_count) {
         return;
     }
     Bus b(*machine_);
@@ -5688,10 +5979,10 @@ void Intuition::draw_requester_button(u32 window, const Requester& req, u32 inde
     begin_batch();
     chrome::AmigaSurface state{*graphics_, rp};
     const chrome::Surface surface = chrome::amiga_surface(state, depth);
-    chrome::paint_box(surface, req.buttons[index], pens, pressed);
-    chrome::paint_label(surface, req.buttons[index],
-                        reinterpret_cast<const u8*>(req.labels[index]),
-                        req.label_length[index], pens.text, window_metrics(window));
+    chrome::paint_box(surface, req->buttons[index], pens, pressed);
+    chrome::paint_label(surface, req->buttons[index],
+                        reinterpret_cast<const u8*>(req->labels[index]),
+                        req->label_length[index], pens.text, window_metrics(window));
     end_batch();
 }
 
@@ -6069,7 +6360,12 @@ void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, 
     if (!window_open(window)) {
         return;
     }
-    WindowRecord* rec = find_window_record(window);
+    // The titles change under the window's locks, which drawing them takes.
+    // Where they cannot be waited for, the titles change at once and the bar
+    // is drawn later.
+    LockSet locks(*exec_);
+    const bool drawable = take_window(locks, window);
+    WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec == nullptr) {
         return;
     }
@@ -6144,7 +6440,9 @@ void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, 
         const ScreenRecord* srec = find_screen_record(rec->screen);
         WindowView w = load_window(b, window);
         w.rp = rec->rp;
-        if (srec != nullptr && (w.flags & ndk::WFLG_BORDERLESS) == 0) {
+        if (!drawable) {
+            ask_later(Change{Change::Kind::RefreshFrame, window});
+        } else if (srec != nullptr && (w.flags & ndk::WFLG_BORDERLESS) == 0) {
             begin_batch();
             chrome::draw_window_bar(
                 *graphics_, b, rec->rp,
@@ -6167,11 +6465,18 @@ void Intuition::refresh_window_frame(u32 window) {
 }
 
 // body of: RefreshWindowFrame refresh_window_frame
-void Intuition::refresh_window_frame_body(u32 window) {
+void Intuition::refresh_window_frame_body(u32 window) { refresh_window_frame_now(window); }
+
+void Intuition::refresh_window_frame_now(u32 window) {
     if (machine_ == nullptr || graphics_ == nullptr || !window_open(window)) {
         return;
     }
-    const WindowRecord* rec = find_window_record(window);
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        ask_later(Change{Change::Kind::RefreshFrame, window});
+        return;
+    }
+    const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec == nullptr) {
         return;
     }
@@ -6296,6 +6601,10 @@ void Intuition::window_to_front(u32 window) {
 
 // body of: WindowToFront window_to_front
 void Intuition::window_to_front_body(u32 window) {
+    ask_change(Change{Change::Kind::WindowToFront, window});
+}
+
+void Intuition::window_to_front_now(u32 window) {
     if (!window_open(window)) {
         return;
     }
@@ -6329,6 +6638,10 @@ void Intuition::window_to_back(u32 window) {
 
 // body of: WindowToBack window_to_back
 void Intuition::window_to_back_body(u32 window) {
+    ask_change(Change{Change::Kind::WindowToBack, window});
+}
+
+void Intuition::window_to_back_now(u32 window) {
     if (!window_open(window)) {
         return;
     }
@@ -6512,8 +6825,21 @@ bool Intuition::enter_menu_mode(Bus& b, i32 x, i32 y) {
     if (!menu_strip_ready(b)) {
         return false;
     }
-    const WindowRecord* rec = find_window_record(active_window_);
+    const u32 window = active_window_;
+    const WindowRecord* rec = find_window_record(window);
     if (rec == nullptr) {
+        return false;
+    }
+    // Menus wait until no task holds a layer of the screen, as on AmigaOS;
+    // they hold none of them while they are open.
+    {
+        LockSet locks(*exec_);
+        if (!take_screen(locks, rec->screen, LockWait::Block)) {
+            return false;
+        }
+    }
+    rec = find_window_record(window);
+    if (active_window_ != window || rec == nullptr || !menu_strip_ready(b)) {
         return false;
     }
     MenuMode& m = menu_;
@@ -6770,17 +7096,394 @@ void Intuition::run_input() {
         return;
     }
     ++input_depth_;
-    while (input_count_ != 0) {
+    for (;;) {
+        run_changes();
+        if (input_count_ == 0 || !ready_for_input()) {
+            break;
+        }
         const InputItem item = input_queue_[input_head_];
         input_head_ = (input_head_ + 1) % kInputQueue;
         --input_count_;
-        if (input_task_ != 0 && exec_->this_task() == input_task_) {
+        if (on_input_task()) {
             // Nothing of an event before stays on the task's stack.
             machine_->cpu.a[7] = input_stack_top_;
         }
         take_input(item);
     }
+    flush_held();
+    arm_release_wake();
     --input_depth_;
+}
+
+bool Intuition::on_input_task() const {
+    return input_task_ != 0 && exec_ != nullptr && exec_->this_task() == input_task_;
+}
+
+// Where it may wait, input waits for IntuitionBase's lock alone, which
+// LockIBase holds it up with, and then for what each event needs. Code that
+// cannot wait, such as a poll, which runs on whatever task it interrupted,
+// takes an event only while nobody holds any lock the front screen's input
+// may need.
+bool Intuition::ready_for_input() {
+    if (exec_ == nullptr || ibase_lock_ == 0) {
+        return true;
+    }
+    LockSet locks(*exec_);
+    if (exec_->may_wait()) {
+        locks.add(ibase_lock_);
+        return locks.acquire();
+    }
+    screen_locks(locks, front_);
+    return locks.all_free();
+}
+
+void Intuition::screen_locks(LockSet& locks, u32 screen) const {
+    locks.add(ibase_lock_);
+    const ScreenRecord* srec = find_screen_record(screen);
+    if (srec == nullptr) {
+        return;
+    }
+    locks.add(screen + ndk::sc_LayerInfo + ndk::li_Lock);
+    locks.add(graphics_->bitmap_lock(screen + ndk::sc_BitMap));
+    u32 window = srec->first_window;
+    for (u32 step = 0; step < kMaxWindows && window != 0; ++step) {
+        const WindowRecord* rec = find_window_record(window);
+        if (rec == nullptr) {
+            return;
+        }
+        window_locks(locks, window);
+        window = rec->next_window;
+    }
+}
+
+void Intuition::window_locks(LockSet& locks, u32 window) const {
+    const WindowRecord* rec = find_window_record(window);
+    if (rec == nullptr) {
+        return;
+    }
+    for (const u32 layer : {rec->layer, rec->inner_layer}) {
+        if (layer != 0) {
+            locks.add(layer + ndk::ly_Lock);
+        }
+    }
+    locks.add(graphics_->bitmap_lock(rec->bitmap));
+}
+
+void Intuition::opening_locks(LockSet& locks, u32 screen, u32 flags) const {
+    screen_locks(locks, screen);
+    if ((flags & ndk::WFLG_ACTIVATE) != 0) {
+        window_locks(locks, active_window_);
+    }
+}
+
+void Intuition::closing_locks(LockSet& locks, u32 screen) const {
+    screen_locks(locks, screen);
+    if (screen == public_screen()) {
+        locks.add(pub_list_lock_);
+    }
+}
+
+bool Intuition::take_screen(LockSet& locks, u32 screen, LockWait wait) {
+    return take_locks(*exec_, locks, wait,
+                      [&](LockSet& set) { screen_locks(set, screen); });
+}
+
+bool Intuition::take_window(LockSet& locks, u32 window) {
+    return take_locks(*exec_, locks, LockWait::Block,
+                      [&](LockSet& set) { window_locks(set, window); });
+}
+
+bool Intuition::must_follow(const Change& later, const Change& earlier) const {
+    if (later.target == earlier.target) {
+        return true;
+    }
+    const auto screen_depth = [](const Change& c) {
+        return c.kind == Change::Kind::ScreenToFront || c.kind == Change::Kind::ScreenToBack;
+    };
+    if (screen_depth(later)) {
+        return screen_depth(earlier);
+    }
+    const auto window_depth = [](const Change& c) {
+        return c.kind == Change::Kind::WindowToFront || c.kind == Change::Kind::WindowToBack;
+    };
+    if (!window_depth(later) || !window_depth(earlier)) {
+        return false;
+    }
+    const WindowRecord* one = find_window_record(later.target);
+    const WindowRecord* other = find_window_record(earlier.target);
+    return one != nullptr && other != nullptr && one->screen == other->screen;
+}
+
+bool Intuition::follows_one_being_made(const Change& change) const {
+    const u32 task = exec_->this_task();
+    return std::any_of(making_.begin(), making_.end(), [&](const Making& m) {
+        return m.task != task && must_follow(change, m.change);
+    });
+}
+
+void Intuition::ask_change(const Change& change) {
+    // One a change makes for its own target goes at once, as part of it.
+    const u32 task = exec_->this_task();
+    const bool within = change.target == running_change_ && running_change_ != 0 &&
+                        task == running_task_;
+    const bool in_turn =
+        within || (std::none_of(changes_.begin(), changes_.end(),
+                                [&](const Change& c) { return must_follow(change, c); }) &&
+                   !follows_one_being_made(change));
+    if (in_turn) {
+        making_.push_back(Making{change, task});
+        const bool made =
+            make_change(change, on_input_task() ? LockWait::Block : LockWait::Attempt);
+        // What making it had made in turn is done: the task's last is this one.
+        const auto own = std::find_if(making_.rbegin(), making_.rend(),
+                                      [task](const Making& m) { return m.task == task; });
+        if (own != making_.rend()) {
+            making_.erase(std::next(own).base());
+        }
+        if (made) {
+            return;
+        }
+    }
+    ask_later(change);
+}
+
+void Intuition::ask_later(const Change& change) {
+    changes_.push_back(change);
+    changes_.back().serial = ++change_serial_;
+    wake_input();
+}
+
+void Intuition::drop_changes(u32 target) {
+    std::erase_if(changes_, [target](const Change& c) { return c.target == target; });
+}
+
+void Intuition::wake_input() {
+    arm_release_wake();
+    if (input_task_ != 0 && !on_input_task()) {
+        exec_->signal_task(input_task_, 1u << kInputSignal);
+    }
+}
+
+void Intuition::arm_release_wake() {
+    if (input_task_ == 0) {
+        return;
+    }
+    const bool waiting =
+        !changes_.empty() || screen_records_.find_if([](const ScreenRecord& srec) {
+                                 return srec.held.x1 >= srec.held.x0;
+                             }) != nullptr;
+    exec_->wake_on_release(waiting ? input_task_ : 0, 1u << kInputSignal);
+}
+
+// The changes left for later, each after those it must follow. The input task
+// waits for their locks; elsewhere a change is made only while nobody holds
+// any of them, as the holder may be working on what it would change.
+void Intuition::run_changes() {
+    if (running_changes_ || changes_.empty()) {
+        return;
+    }
+    running_changes_ = true;
+    const LockWait wait = on_input_task() ? LockWait::Block : LockWait::WhenFree;
+    std::vector<Change> held_back;
+    u32 tried = 0;
+    for (;;) {
+        // Making a change may leave others and drop some, so the next one is
+        // looked for each time.
+        const auto next = std::find_if(changes_.begin(), changes_.end(),
+                                       [tried](const Change& c) { return c.serial > tried; });
+        if (next == changes_.end()) {
+            break;
+        }
+        const Change change = *next;
+        tried = change.serial;
+        if (std::any_of(held_back.begin(), held_back.end(),
+                        [&](const Change& c) { return must_follow(change, c); }) ||
+            follows_one_being_made(change)) {
+            held_back.push_back(change);
+            continue;
+        }
+        const u32 outer_change = running_change_;
+        const u32 outer_task = running_task_;
+        running_change_ = change.target;
+        running_task_ = exec_->this_task();
+        const bool made = make_change(change, wait);
+        running_change_ = outer_change;
+        running_task_ = outer_task;
+        if (made) {
+            std::erase_if(changes_,
+                          [&](const Change& c) { return c.serial == change.serial; });
+        } else {
+            held_back.push_back(change);
+        }
+    }
+    running_changes_ = false;
+}
+
+bool Intuition::make_change(const Change& change, LockWait wait) {
+    LockSet locks(*exec_);
+    const u32 target = change.target;
+    switch (change.kind) {
+    case Change::Kind::MoveBy:
+    case Change::Kind::MoveTo:
+    case Change::Kind::SizeBy:
+    case Change::Kind::SizeTo:
+    case Change::Kind::Box:
+    case Change::Kind::Zip:
+    case Change::Kind::WindowToFront:
+    case Change::Kind::WindowToBack: {
+        const WindowRecord* rec = window_open(target) ? find_window_record(target) : nullptr;
+        if (rec == nullptr) {
+            return true;
+        }
+        if (!take_screen(locks, rec->screen, wait)) {
+            return false;
+        }
+        break;
+    }
+    case Change::Kind::ScreenToFront:
+    case Change::Kind::ScreenToBack:
+        if (!take_locks(*exec_, locks, wait,
+                        [&](LockSet& set) { set.add(ibase_lock_); })) {
+            return false;
+        }
+        break;
+    case Change::Kind::Activate:
+        // ActiveWindow changes under IntuitionBase's lock, the two title bars
+        // under their windows'.
+        if (!take_locks(*exec_, locks, wait, [&](LockSet& set) {
+                set.add(ibase_lock_);
+                window_locks(set, active_window_);
+                window_locks(set, target);
+            })) {
+            return false;
+        }
+        // A newer one may have been asked for while this one waited.
+        if (change.activation != activations_) {
+            return true;
+        }
+        break;
+    case Change::Kind::CloseWindow: {
+        const WindowRecord* rec = find_window_record(target);
+        if (rec == nullptr || !rec->closing) {
+            return true;
+        }
+        if (!take_screen(locks, rec->screen, wait)) {
+            return false;
+        }
+        break;
+    }
+    case Change::Kind::CloseScreen:
+        // All that the close takes, at once: it waits for none while it
+        // holds the others for good, and stays queued without them.
+        if (has_screen(target) &&
+            !take_locks(*exec_, locks, wait,
+                        [&](LockSet& set) { closing_locks(set, target); })) {
+            return false;
+        }
+        break;
+    case Change::Kind::RefreshFrame:
+    case Change::Kind::RefreshGadgets:
+    case Change::Kind::EndRequest:
+        if (!take_locks(*exec_, locks, wait,
+                        [&](LockSet& set) { window_locks(set, target); })) {
+            return false;
+        }
+        break;
+    case Change::Kind::PublicList:
+        if (!take_locks(*exec_, locks, wait,
+                        [&](LockSet& set) { set.add(pub_list_lock_); })) {
+            return false;
+        }
+        break;
+    }
+    switch (change.kind) {
+    case Change::Kind::MoveBy:
+        offset_window_box_now(target, change.left, change.top, 0, 0);
+        break;
+    case Change::Kind::MoveTo:
+        move_window_now(target, change.left, change.top);
+        break;
+    case Change::Kind::SizeBy:
+        offset_window_box_now(target, 0, 0, change.width, change.height);
+        break;
+    case Change::Kind::SizeTo:
+        resize_window(target, change.width, change.height, true);
+        break;
+    case Change::Kind::Box:
+        change_window_box_now(target, change.left, change.top, change.width, change.height);
+        break;
+    case Change::Kind::Zip:
+        zip_window_now(target);
+        break;
+    case Change::Kind::WindowToFront:
+        window_to_front_now(target);
+        break;
+    case Change::Kind::WindowToBack:
+        window_to_back_now(target);
+        break;
+    case Change::Kind::ScreenToFront:
+        screen_to_front_now(target);
+        break;
+    case Change::Kind::ScreenToBack:
+        screen_to_back_now(target);
+        break;
+    case Change::Kind::Activate:
+        activate_window_now(target);
+        break;
+    case Change::Kind::CloseWindow:
+        destroy_window(target);
+        break;
+    case Change::Kind::CloseScreen: {
+        // It stays while windows closed before it are still on it.
+        const bool closing = window_records_.find_if([target](const WindowRecord& w) {
+                                 return w.screen == target && w.closing;
+                             }) != nullptr;
+        if (has_screen(target) && !close_screen(target) && closing) {
+            return false;
+        }
+        break;
+    }
+    case Change::Kind::RefreshFrame:
+        refresh_window_frame_now(target);
+        redraw_window_bar(target);
+        break;
+    case Change::Kind::RefreshGadgets: {
+        Bus b(*machine_);
+        const u32 first = window_open(target) ? b.r32(target + ndk::wd_FirstGadget) : 0;
+        if (first != 0) {
+            begin_batch();
+            draw_gadget_list(b, target, first, kMaxGadgets);
+            end_batch();
+        }
+        break;
+    }
+    case Change::Kind::EndRequest:
+        end_request(change.requester, target);
+        break;
+    case Change::Kind::PublicList:
+        visits_changed(target);
+        break;
+    }
+    return true;
+}
+
+void Intuition::flush_held() {
+    if (batching()) {
+        return;
+    }
+    // Composing may open or close screens: a patch can run on the way.
+    std::vector<u32> held;
+    for (const ScreenRecord& srec : screen_records_) {
+        if (srec.held.x1 >= srec.held.x0) {
+            held.push_back(srec.addr);
+        }
+    }
+    for (const u32 screen : held) {
+        const ScreenRecord* srec = find_screen_record(screen);
+        if (srec != nullptr) {
+            compose(screen, srec->held);
+        }
+    }
 }
 
 void Intuition::take_input(const InputItem& item) {
@@ -7126,8 +7829,12 @@ void Intuition::move_window_to(u32 window, i32 left, i32 top) {
     move_window_to_body(window, left, top);
 }
 
-// body of: MoveWindow move_window_to change_window_box_body
+// body of: MoveWindow move_window_to
 void Intuition::move_window_to_body(u32 window, i32 left, i32 top) {
+    ask_change(Change{Change::Kind::MoveTo, window, left, top});
+}
+
+void Intuition::move_window_now(u32 window, i32 left, i32 top) {
     if (window == 0) {
         return;
     }
@@ -7182,7 +7889,7 @@ void Intuition::size_window_to(u32 window, i32 width, i32 height) {
 
 // body of: SizeWindow size_window_to
 void Intuition::size_window_to_body(u32 window, i32 width, i32 height) {
-    resize_window(window, width, height, true);
+    ask_change(Change{Change::Kind::SizeTo, window, 0, 0, width, height});
 }
 
 // The window's gadgets laid out again for the size it has now and drawn,
@@ -7320,8 +8027,12 @@ void Intuition::change_window_box(u32 window, i32 left, i32 top, i32 width, i32 
     change_window_box_body(window, left, top, width, height);
 }
 
-// body of: ChangeWindowBox change_window_box offset_window_box
+// body of: ChangeWindowBox change_window_box
 void Intuition::change_window_box_body(u32 window, i32 left, i32 top, i32 width, i32 height) {
+    ask_change(Change{Change::Kind::Box, window, left, top, width, height});
+}
+
+void Intuition::change_window_box_now(u32 window, i32 left, i32 top, i32 width, i32 height) {
     const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     const ScreenRecord* srec = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
     if (srec == nullptr) {
@@ -7341,7 +8052,7 @@ void Intuition::change_window_box_body(u32 window, i32 left, i32 top, i32 width,
     // Shrinking before the move and growing after it keeps the window on
     // the screen at every step; the gadgets are laid out once, at the end.
     resize_window(window, std::min(width, before.width), std::min(height, before.height), false);
-    move_window_to_body(window, left, top);
+    move_window_now(window, left, top);
     resize_window(window, width, height, false);
     rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec != nullptr && (rec->width != before.width || rec->height != before.height)) {
@@ -7367,6 +8078,10 @@ void Intuition::zip_window(u32 window) {
 
 // body of: ZipWindow zip_window
 void Intuition::zip_window_body(u32 window) {
+    ask_change(Change{Change::Kind::Zip, window});
+}
+
+void Intuition::zip_window_now(u32 window) {
     WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec == nullptr || (rec->flags & ndk::WFLG_HASZOOM) == 0) {
         return;
@@ -7381,19 +8096,22 @@ void Intuition::zip_window_body(u32 window) {
 
 // body of: MoveWindow move_window
 void Intuition::move_window_body(u32 window, i32 dleft, i32 dtop) {
-    offset_window_box(window, dleft, dtop, 0, 0);
+    ask_change(Change{Change::Kind::MoveBy, window, dleft, dtop});
 }
 
 // body of: SizeWindow size_window
 void Intuition::size_window_body(u32 window, i32 dwidth, i32 dheight) {
-    offset_window_box(window, 0, 0, dwidth, dheight);
+    ask_change(Change{Change::Kind::SizeBy, window, 0, 0, dwidth, dheight});
 }
 
-void Intuition::offset_window_box(u32 window, i32 dleft, i32 dtop, i32 dwidth, i32 dheight) {
+// MoveWindow and SizeWindow: the window's box, each of its four values
+// changed by the delta.
+void Intuition::offset_window_box_now(u32 window, i32 dleft, i32 dtop, i32 dwidth,
+                                      i32 dheight) {
     const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec != nullptr) {
-        change_window_box_body(window, rec->left + dleft, rec->top + dtop, rec->width + dwidth,
-                               rec->height + dheight);
+        change_window_box_now(window, rec->left + dleft, rec->top + dtop, rec->width + dwidth,
+                              rec->height + dheight);
     }
 }
 
@@ -7457,6 +8175,14 @@ void Intuition::drag_to(i32 x, i32 y) {
     if (drag_ == Drag::Move) {
         move_window_to(drag_window_, x - grab_x_, y - grab_y_);
     } else if (drag_ == Drag::Size) {
+        LockSet locks(*exec_);
+        if (!take_screen(locks, rec->screen, LockWait::Block)) {
+            return;
+        }
+        rec = drag_window_ != 0 ? find_window_record(drag_window_) : nullptr;
+        if (rec == nullptr || drag_ != Drag::Size) {
+            return;
+        }
         // Drawn as it goes; laid out once the drag ends.
         const i32 width = rec->width;
         const i32 height = rec->height;
@@ -7505,6 +8231,10 @@ void Intuition::reclaim_owned_by(u32 task, u32 keep_window, u32 keep_screen) {
 
 void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
                                  u32 keep_screen) {
+    // Run where nothing may wait, as when exec ends a task, windows and
+    // screens go only once nobody holds any of their locks.
+    const u32 removal = exec_ != nullptr && !exec_->may_wait() ? 1 : 0;
+    removing_ += removal;
     std::vector<u32> win_to_close;
     for (u32 window : windows_) {
         const WindowRecord* rec = find_window_record(window);
@@ -7534,7 +8264,20 @@ void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
         }
     }
     for (u32 screen : scr_to_close) {
-        close_screen(screen);
+        if (close_screen(screen)) {
+            continue;
+        }
+        if (ScreenRecord* rec = find_screen_record(screen); rec != nullptr) {
+            // It closes once its visitors, or the windows closing on it and
+            // the holders of its locks, are done with it.
+            rec->orphaned = true;
+            const bool others = window_records_.find_if([screen](const WindowRecord& w) {
+                                    return w.screen == screen && !w.closing;
+                                }) != nullptr;
+            if (!others && visitors(screen) == 0) {
+                ask_later(Change{Change::Kind::CloseScreen, screen});
+            }
+        }
     }
     if (front_ != keep_screen && has_screen(keep_screen)) {
         screen_to_front(keep_screen);
@@ -7571,6 +8314,174 @@ void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
     pressed_gadget_window_ = 0;
     pressed_gadget_ = GadgetKind::None;
     bar_button_lit_ = false;
+    removing_ -= removal;
+}
+
+// As layers.library's rules have it, the layers are taken only together with
+// the Layer_Info, all of them or none, and it goes again once they are had.
+void Intuition::begin_refresh(u32 window) {
+    const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+    if (rec == nullptr) {
+        return;
+    }
+    const u32 info = rec->screen + ndk::sc_LayerInfo + ndk::li_Lock;
+    Refresh held{window, exec_->this_task(), {}};
+    LockSet locks(*exec_);
+    locks.add(info);
+    for (const u32 layer : {rec->layer, rec->inner_layer}) {
+        if (layer != 0) {
+            locks.add(layer + ndk::ly_Lock);
+            held.locks.push_back(layer + ndk::ly_Lock);
+        }
+    }
+    if (!locks.obtain() || !window_open(window)) {
+        return;
+    }
+    locks.keep();
+    exec_->release_semaphore(info);
+    refreshes_.push_back(std::move(held));
+}
+
+void Intuition::end_refresh(u32 window) {
+    const u32 task = exec_->this_task();
+    const auto held =
+        std::find_if(refreshes_.rbegin(), refreshes_.rend(), [&](const Refresh& r) {
+            return r.window == window && r.task == task;
+        });
+    if (held == refreshes_.rend()) {
+        return;
+    }
+    const std::vector<u32> locks = held->locks;
+    refreshes_.erase(std::next(held).base());
+    for (const u32 lock : locks) {
+        exec_->release_semaphore(lock);
+    }
+}
+
+u32 Intuition::public_screen() const {
+    return default_screen_ != 0 ? default_screen_ : front_;
+}
+
+u32 Intuition::visitors(u32 screen) const {
+    u32 count = 0;
+    for (const Visit& visit : visits_) {
+        count += visit.screen == screen ? visit.count : 0;
+    }
+    return count;
+}
+
+bool Intuition::has_windows(u32 screen) const {
+    return window_records_.find_if(
+               [screen](const WindowRecord& w) { return w.screen == screen; }) != nullptr;
+}
+
+void Intuition::add_visit(u32 screen) {
+    const u32 task = exec_->this_task();
+    const u32 program = exec_->program_of(task);
+    const auto visit = std::find_if(visits_.begin(), visits_.end(), [&](const Visit& v) {
+        return v.screen == screen && v.task == task && v.program == program;
+    });
+    if (visit != visits_.end()) {
+        ++visit->count;
+    } else {
+        visits_.push_back(Visit{screen, task, program, 1});
+    }
+    visits_changed(screen);
+}
+
+// A visit is a count: the caller's own goes first, then any of the screen's,
+// as one task may end the visit another began.
+void Intuition::drop_visit(u32 screen) {
+    const u32 task = exec_->this_task();
+    const u32 program = exec_->program_of(task);
+    const auto find = [&](auto matches) {
+        return std::find_if(visits_.begin(), visits_.end(), [&](const Visit& v) {
+            return v.screen == screen && matches(v);
+        });
+    };
+    auto visit = find([&](const Visit& v) { return v.task == task && v.program == program; });
+    if (visit == visits_.end()) {
+        visit = find([&](const Visit& v) { return v.task == task; });
+    }
+    if (visit == visits_.end()) {
+        visit = find([](const Visit&) { return true; });
+    }
+    if (visit == visits_.end()) {
+        return;
+    }
+    if (--visit->count == 0) {
+        visits_.erase(visit);
+    }
+    visits_changed(screen);
+}
+
+template <typename Match>
+void Intuition::drop_visits(Match matches) {
+    std::vector<u32> screens;
+    std::erase_if(visits_, [&](const Visit& v) {
+        if (!matches(v)) {
+            return false;
+        }
+        screens.push_back(v.screen);
+        return true;
+    });
+    for (const u32 screen : screens) {
+        visits_changed(screen);
+    }
+}
+
+void Intuition::visits_changed(u32 screen) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        return;
+    }
+    if (pub_screen_list_ != 0 && screen == public_screen()) {
+        // The list changes under its lock alone.
+        if (!exec_->semaphore_free(pub_list_lock_) &&
+            !exec_->holds_semaphore(pub_list_lock_)) {
+            ask_later(Change{Change::Kind::PublicList, screen});
+        } else {
+            Bus b(*machine_);
+            const u32 node = pub_screen_list_ + kPubListBytes;
+            b.w32(node + psn_Screen, screen);
+            b.w16(node + psn_Flags, rec->pub_private ? PSNF_PRIVATE : 0);
+            b.w16(node + psn_VisitorCount, visitors(screen));
+        }
+    }
+    const bool closing = std::any_of(changes_.begin(), changes_.end(), [&](const Change& c) {
+        return c.kind == Change::Kind::CloseScreen && c.target == screen;
+    });
+    if (rec->orphaned && visitors(screen) == 0 && !closing) {
+        ask_later(Change{Change::Kind::CloseScreen, screen});
+    }
+}
+
+// A task that goes takes its batch and the record of what it holds along;
+// exec releases the locks. One removed gives up its visits as well, which one
+// that ends on its own keeps, as on AmigaOS.
+void Intuition::task_ended(void* ctx, u32 task, bool self) {
+    Intuition& in = *static_cast<Intuition*>(ctx);
+    if (task == in.input_task_) {
+        // Input is taken as it comes again.
+        in.input_task_ = 0;
+        in.input_depth_ = 0;
+        in.running_changes_ = false;
+    }
+    if (task == in.workbench_hook_caller_) {
+        in.workbench_hook_caller_ = 0;
+    }
+    std::erase_if(in.making_, [task](const Making& m) { return m.task == task; });
+    std::erase_if(in.batches_, [task](const Batch& b) { return b.task == task; });
+    std::erase_if(in.refreshes_, [task](const Refresh& r) { return r.task == task; });
+    if (!self) {
+        in.drop_visits([task](const Visit& v) { return v.task == task; });
+    }
+}
+
+// A program that was ended gives up the visits its code made.
+void Intuition::program_ended(void* ctx, u32 program) {
+    static_cast<Intuition*>(ctx)->drop_visits(
+        [program](const Visit& v) { return v.program == program; });
 }
 
 u32 Intuition::window_owner(u32 window) const {
@@ -7824,6 +8735,10 @@ void Intuition::draw_image_complemented(u32 rp, u32 image, i32 left, i32 top) {
         draw_image_mode(rp, image, left, top, ndk::IDS_SELECTED, 0);
         return;
     }
+    const DrawLock lock(*graphics_, rp);
+    if (!lock) {
+        return;
+    }
     const raster::RastPortView view = raster::load_rastport(b, rp);
     if (view.ok) {
         draw_image_view(b, view, image, left, top, Complement::ImagePlanes, true);
@@ -8058,6 +8973,10 @@ void Intuition::draw_image_mode(u32 rp, u32 image, i32 left, i32 top, u32 state,
         boopsi_.send(boopsi_.class_of(image), image, msg, 5);
         return;
     }
+    const DrawLock lock(*graphics_, rp);
+    if (!lock) {
+        return;
+    }
     const raster::RastPortView view = raster::load_rastport(b, rp);
     if (!view.ok) {
         return;
@@ -8196,6 +9115,10 @@ void Intuition::erase_image_body(u32 rp, u32 image, i32 left, i32 top) {
         return;
     }
     Bus b(*machine_);
+    const DrawLock lock(*graphics_, rp);
+    if (!lock) {
+        return;
+    }
     const raster::RastPortView view = raster::load_rastport(b, rp);
     if (!view.ok) {
         return;
@@ -8228,7 +9151,12 @@ void Intuition::erase_image_body(u32 rp, u32 image, i32 left, i32 top) {
 
 void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
                                  bool border_only, bool laid_out_only) {
-    if (window == 0 || first == 0 || max_count == 0) {
+    if (window == 0 || first == 0 || max_count == 0 || !window_open(window)) {
+        return;
+    }
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        ask_later(Change{Change::Kind::RefreshGadgets, window});
         return;
     }
     const WindowRecord* rec = find_window_record(window);
@@ -9001,6 +9929,14 @@ u32 Intuition::string_font(Bus& b, u32 window, u32 gadget) const {
 // cursor as a complemented character cell, which the display position
 // keeps in view.
 void Intuition::draw_string_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        ask_later(Change{Change::Kind::RefreshGadgets, window});
+        return;
+    }
+    if (!window_open(window)) {
+        return;
+    }
     const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
     if (!b.ok() || rp == 0 || si == 0) {
         return;
@@ -9131,6 +10067,14 @@ bool Intuition::hit_string_gadget(Bus& b, u32 window, i32 x, i32 y) {
         }
         if (type == ndk::GTYP_STRGADGET &&
             in_rect(resolve_gadget_box(b, w, gadget), x - w.left, y - w.top)) {
+            LockSet locks(*exec_);
+            if (!take_window(locks, window) || !window_open(window)) {
+                return false;
+            }
+            if (locks.waited()) {
+                // The window and its gadgets may have changed meanwhile.
+                return hit_string_gadget(b, window, x, y);
+            }
             const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
             const Rect text = string_text_box(b, window, gadget);
             const u32 count = b.r16(si + ndk::si_NumChars);
@@ -9254,8 +10198,13 @@ void Intuition::string_key_now(u8 byte) {
         string_ = ActiveString{};
         return;
     }
-    Bus b(*machine_);
+    const u32 window = string_.window;
     const u32 gadget = string_.gadget;
+    LockSet locks(*exec_);
+    if (!take_window(locks, window) || string_.window != window || string_.gadget != gadget) {
+        return;
+    }
+    Bus b(*machine_);
     const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
     const u32 buffer = b.r32(si + ndk::si_Buffer);
     const u32 max = b.r16(si + ndk::si_MaxChars);
@@ -9373,8 +10322,12 @@ constexpr u32 kIdcmpReqClear = 0x00001000;
 // PREDRAWN, then its gadgets, joins the window's list of requesters and
 // tells the window with REQSET.
 bool Intuition::begin_request(u32 requester, u32 window) {
+    LockSet locks(*exec_);
+    if (requester == 0 || !window_open(window) || !take_window(locks, window)) {
+        return false;
+    }
     WindowRecord* rec = find_window_record(window);
-    if (requester == 0 || rec == nullptr || !window_open(window) || blocks_.size() >= kMaxBlocks) {
+    if (rec == nullptr || !window_open(window) || blocks_.size() >= kMaxBlocks) {
         return false;
     }
     Bus b(*machine_);
@@ -9564,6 +10517,10 @@ Intuition::Block Intuition::top_request(u32 window) const {
 // A press in a blocked window: a boolean gadget of its newest requester
 // is held, drawn selected and, with GACT_IMMEDIATE, reported.
 bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
+    LockSet locks(*exec_);
+    if (!take_window(locks, window) || !window_open(window)) {
+        return false;
+    }
     const Block block = top_request(window);
     const WindowView w = load_window(b, window);
     if (block.window == 0 || !w.ok) {
@@ -9603,6 +10560,10 @@ bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
 // reports GADGETUP with GACT_RELVERIFY and ends the requester with
 // GACT_ENDGADGET.
 void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        return;
+    }
     const u32 gadget = pressed_bool_gadget_;
     pressed_bool_gadget_ = 0;
     const Block block = top_request(window);
@@ -9646,6 +10607,11 @@ void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
 // EndRequest: what the requester covered comes back, it leaves the
 // window's list and the window hears REQCLEAR.
 void Intuition::end_request(u32 requester, u32 window) {
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        ask_later(Change{Change::Kind::EndRequest, window, 0, 0, 0, 0, requester});
+        return;
+    }
     const auto found = std::find_if(blocks_.begin(), blocks_.end(), [&](const Block& block) {
         return block.requester == requester && block.window == window;
     });
@@ -9854,6 +10820,14 @@ bool Intuition::hit_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
             gadget = next;
             continue;
         }
+        LockSet locks(*exec_);
+        if (!take_window(locks, window) ||
+            (rec = find_window_record(window)) == nullptr || !window_open(window)) {
+            return false;
+        }
+        if (locks.waited()) {
+            return hit_bool_gadget(b, window, x, y);
+        }
         // A gadtools gadget takes what the press chooses before it is drawn,
         // and gives the code of its GADGETDOWN.
         u16 code = 0;
@@ -9886,6 +10860,10 @@ bool Intuition::hit_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
 // drawn as it now stands, a release over it reports GADGETUP, and one that
 // does not toggle its own state shows unselected.
 void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        return;
+    }
     const u32 gadget = pressed_bool_gadget_;
     pressed_bool_gadget_ = 0;
     const WindowRecord* rec = find_window_record(window);
@@ -10275,6 +11253,15 @@ void Intuition::wheel_now(i32 steps) {
             if ((type & ndk::GTYP_GADTOOLS) != 0 &&
                 in_rect(resolve_gadget_box(b, w, gadget), mouse_x_ - w.left,
                         mouse_y_ - w.top)) {
+                const u32 over = active_window_;
+                LockSet locks(*exec_);
+                if (!take_window(locks, over) || active_window_ != over) {
+                    return;
+                }
+                if (locks.waited()) {
+                    wheel_now(steps);
+                    return;
+                }
                 // Drawn as one change, as a click's redrawing is.
                 begin_batch();
                 u16 code = 0;
@@ -10379,6 +11366,14 @@ bool Intuition::hit_prop_gadget(Bus& b, u32 window, i32 x, i32 y) {
             gadget = next;
             continue;
         }
+        LockSet locks(*exec_);
+        if (!take_window(locks, window) || (rec = find_window_record(window)) == nullptr ||
+            !window_open(window)) {
+            return false;
+        }
+        if (locks.waited()) {
+            return hit_prop_gadget(b, window, x, y);
+        }
         if (g.knob.x0 <= g.knob.x1 && g.knob.y0 <= g.knob.y1 && in_rect(g.knob, wx, wy)) {
             b.w16(g.pi + ndk::pi_Flags, g.pflags | ndk::KNOBHIT);
             b.w16(gadget + ndk::gg_Flags, gflags | ndk::GFLG_SELECTED);
@@ -10437,6 +11432,10 @@ bool Intuition::hit_prop_gadget(Bus& b, u32 window, i32 x, i32 y) {
 }
 
 void Intuition::drag_prop(i32 x, i32 y) {
+    LockSet locks(*exec_);
+    if (!take_window(locks, drag_window_)) {
+        return;
+    }
     if (drag_window_ == 0 || drag_gadget_ == 0 || !window_open(drag_window_)) {
         drag_ = Drag::None;
         drag_window_ = 0;
@@ -10492,6 +11491,10 @@ void Intuition::drag_prop(i32 x, i32 y) {
 }
 
 void Intuition::end_prop_drag() {
+    LockSet locks(*exec_);
+    if (!take_window(locks, drag_window_)) {
+        return;
+    }
     const u32 window = drag_window_;
     const u32 gadget = drag_gadget_;
     drag_ = Drag::None;

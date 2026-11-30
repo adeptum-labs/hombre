@@ -35,14 +35,15 @@
 
 // layers.library written in C++ for code run by the 68000 translator.
 //
-// Windows keep their own bitmaps and tasks switch only at safe points on
-// one CPU, so the layer locks have nothing to guard and return at once.
-// InstallClipRegion puts a region in the layer, which drawing through the
-// layer's RastPort then stays inside. A program makes layers over a BitMap
-// of its own with NewLayerInfo and CreateUpfrontLayer, which draw from
-// their top left corner and stay inside their bounds; they do not obscure
-// one another, and super bitmap layers are refused. WhichLayer finds the
-// frontmost layer at a point through the links of a Layer_Info, which
+// Each layer has a lock, which LockLayer and graphics.library's LockLayerRom
+// take and drawing into the layer waits for, and each Layer_Info one, which
+// those that change its layers take; LockLayers takes a Layer_Info's and
+// every layer's. InstallClipRegion puts a region in the layer, which drawing
+// through the layer's RastPort then stays inside. A program makes layers over
+// a BitMap of its own with NewLayerInfo and CreateUpfrontLayer, which draw
+// from their top left corner and stay inside their bounds; they do not
+// obscure one another, and super bitmap layers are refused. WhichLayer finds
+// the frontmost layer at a point through the links of a Layer_Info, which
 // intuition keeps in its windows' depth order. Every other vector logs
 // "layers: unimplemented LVO -<n>" and ends the run with Unimplemented.
 
@@ -92,15 +93,25 @@ private:
 
     static constexpr u32 kVectors = layers_lvo::Last / 6;
 
-    // A layer CreateUpfrontLayer made and the RastPort that came with it.
+    // A layer CreateUpfrontLayer made, the RastPort that came with it and the
+    // Layer_Info it was made on.
     struct Made {
         u32 layer;
         u32 rp;
+        u32 info;
+    };
+
+    // The locks one LockLayers took, for UnlockLayers to give back.
+    struct Locked {
+        u32 info;
+        u32 task;
+        std::vector<u32> locks;
     };
 
     Exec* exec_ = nullptr;
     Graphics* graphics_ = nullptr;
     std::vector<Made> made_;
+    std::vector<Locked> locked_;
     u32 base_ = 0;
     NativeVector vectors_[kVectors]{};
 };

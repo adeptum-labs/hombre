@@ -25,6 +25,7 @@
 
 #include "display_modes.hpp"
 #include "graphics.hpp"
+#include "lock_set.hpp"
 #include "raster.hpp"
 #include "tags.hpp"
 
@@ -407,7 +408,8 @@ struct CyberGraphicsNatives {
     static void write_rgb_pixel(void* ctx, Machine& m) {
         CyberGraphics& c = of(ctx);
         Bus b(m);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
+        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
+        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
         const i32 x = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
         const i32 y = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
         if (v.ok && v.bitmap.deep && inside(b, v.bitmap, v.clip, x, y)) {
@@ -430,7 +432,8 @@ struct CyberGraphicsNatives {
         const u32 size_x = word(m.cpu.d[5]);
         const u32 size_y = word(m.cpu.d[6]);
         const u32 format = word(m.cpu.d[7]);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
+        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
+        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
         const u32 bpp = array_bytes(format, v.bitmap);
         const i32 dest_x = static_cast<i32>(word(m.cpu.d[3])) + v.origin_x;
         const i32 dest_y = static_cast<i32>(word(m.cpu.d[4])) + v.origin_y;
@@ -515,7 +518,8 @@ struct CyberGraphicsNatives {
         const u32 size_x = word(m.cpu.d[5]);
         const u32 size_y = word(m.cpu.d[6]);
         const u32 format = word(m.cpu.d[7]);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
+        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
+        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
         const i32 dest_x = static_cast<i32>(word(m.cpu.d[3])) + v.origin_x;
         const i32 dest_y = static_cast<i32>(word(m.cpu.d[4])) + v.origin_y;
         if (source == 0 || table == 0 || format != CTABFMT_XRGB8 || !v.ok) {
@@ -558,7 +562,8 @@ struct CyberGraphicsNatives {
         const u32 dest_w = word(m.cpu.d[5]);
         const u32 dest_h = word(m.cpu.d[6]);
         const u32 format = word(m.cpu.d[7]);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
+        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
+        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
         const u32 bpp = array_bytes(format, v.bitmap);
         const i32 dest_x = static_cast<i32>(word(m.cpu.d[3])) + v.origin_x;
         const i32 dest_y = static_cast<i32>(word(m.cpu.d[4])) + v.origin_y;
@@ -599,7 +604,8 @@ struct CyberGraphicsNatives {
         Bus b(m);
         const u32 size_x = word(m.cpu.d[4]);
         const u32 size_y = word(m.cpu.d[5]);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
+        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
+        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
         const i32 source_x = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
         const i32 source_y = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
         const i32 dest_x = static_cast<i32>(word(m.cpu.d[2])) + v.origin_x;
@@ -644,7 +650,8 @@ struct CyberGraphicsNatives {
     static void invert_pixel_array(void* ctx, Machine& m) {
         CyberGraphics& c = of(ctx);
         Bus b(m);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
+        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
+        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
         const i32 x0 = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
         const i32 y0 = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
         const u32 width = word(m.cpu.d[2]);
@@ -687,7 +694,8 @@ struct CyberGraphicsNatives {
     static void fill_pixel_array(void* ctx, Machine& m) {
         CyberGraphics& c = of(ctx);
         Bus b(m);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
+        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
+        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
         const i32 x0 = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
         const i32 y0 = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
         const u32 width = word(m.cpu.d[2]);
@@ -731,10 +739,46 @@ struct CyberGraphicsNatives {
 
     static void c_video_ctrl_tag_list(void*, Machine& m) { native::set_result(m, 0); }
 
+    // Locks the bitmap for the caller as ObtainSemaphore would: its own lock
+    // and, for a window's, that of the window's layer. False when it is not
+    // deep or went while the caller waited.
+    static bool lock_bitmap(Graphics& graphics, u32 bitmap) {
+        Exec& exec = graphics.exec();
+        for (;;) {
+            const DeepBitmap* deep = graphics.deep(bitmap);
+            if (deep == nullptr) {
+                return false;
+            }
+            const u32 layer = deep->layer;
+            const u32 own = graphics.make_bitmap_lock(bitmap);
+            if (own == 0) {
+                return false;
+            }
+            LockSet locks(exec);
+            locks.add(own);
+            if (layer != 0 && exec.lockable(layer + ly_Lock)) {
+                locks.add(layer + ly_Lock);
+            }
+            if (!locks.obtain()) {
+                return false;
+            }
+            deep = graphics.deep(bitmap);
+            if (deep != nullptr && deep->layer == layer &&
+                graphics.bitmap_lock(bitmap) == own) {
+                locks.keep();
+                return true;
+            }
+        }
+    }
+
+    // LockBitMapTagList(bitmap A0, tags A1): the deep bitmap's layout, for
+    // the caller to write into until it unlocks the bitmap; 0 for others.
     static void lock_bit_map_tag_list(void* ctx, Machine& m) {
         Bus b(m);
         const u32 bitmap = m.cpu.a[0];
-        const DeepBitmap* deep = of(ctx).graphics_->deep(bitmap);
+        Graphics& graphics = *of(ctx).graphics_;
+        const DeepBitmap* deep =
+            lock_bitmap(graphics, bitmap) ? graphics.deep(bitmap) : nullptr;
         if (deep == nullptr) {
             native::set_result(m, 0);
             return;
@@ -793,24 +837,61 @@ struct CyberGraphicsNatives {
         native::set_result(m, bitmap);
     }
 
-    static void unlock_bit_map(void* ctx, Machine& m) {
-        CyberGraphics& c = of(ctx);
-        const u32 handle = m.cpu.a[0];
-        const DeepBitmap* deep = c.graphics_->deep(handle);
-        if (deep != nullptr && deep->width != 0 && deep->height != 0) {
-            c.graphics_->report_bitmap(handle, Rect{0, 0,
-                                                    static_cast<i32>(deep->width) - 1,
-                                                    static_cast<i32>(deep->height) - 1});
+    // Gives the locks back if asked to and shows what the program wrote.
+    static void finish_bitmap(CyberGraphics& c, u32 handle, bool unlock) {
+        Graphics& graphics = *c.graphics_;
+        const DeepBitmap* deep = graphics.deep(handle);
+        if (deep == nullptr) {
+            return;
         }
+        const u32 layer = deep->layer;
+        const Rect all{0, 0, static_cast<i32>(deep->width) - 1,
+                       static_cast<i32>(deep->height) - 1};
+        Exec& exec = graphics.exec();
+        const u32 own = graphics.bitmap_lock(handle);
+        // The layer's lock goes only with the bitmap's, which it came with.
+        if (unlock && own != 0 && exec.holds_semaphore(own)) {
+            exec.release_semaphore(own);
+            if (layer != 0) {
+                exec.release_semaphore(layer + ly_Lock);
+            }
+        }
+        if (all.x1 >= 0 && all.y1 >= 0) {
+            graphics.report_bitmap(handle, all);
+        }
+    }
+
+    // UnLockBitMap(handle A0).
+    static void unlock_bit_map(void* ctx, Machine& m) {
+        finish_bitmap(of(ctx), m.cpu.a[0], true);
         native::set_result(m, 0);
     }
 
-    static void unlock_bit_map_tag_list(void* ctx, Machine& m) { unlock_bit_map(ctx, m); }
+    // UnLockBitMapTagList(handle A0, tags A1): with UBMI_REALLYUNLOCK false
+    // the program only has what it wrote shown and keeps the bitmap.
+    static void unlock_bit_map_tag_list(void* ctx, Machine& m) {
+        Bus b(m);
+        bool unlock = true;
+        u32 item = m.cpu.a[1];
+        u32 budget = tags::kMaxTagItems;
+        while (const u32 at = tags::next(b, item, budget)) {
+            if (b.r32(at) == UBMI_REALLYUNLOCK) {
+                unlock = b.r32(at + 4) != 0;
+            }
+        }
+        finish_bitmap(of(ctx), m.cpu.a[0], unlock);
+        native::set_result(m, 0);
+    }
 
-    static void extract_color(void*, Machine& m) {
+    static void extract_color(void* ctx, Machine& m) {
         Bus b(m);
         const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[0]);
         const u32 mask = m.cpu.a[1];
+        const DrawLock lock(*of(ctx).graphics_, 0, mask);
+        if (!lock) {
+            native::set_result(m, 1);
+            return;
+        }
         const u32 colour = m.cpu.d[0] & 0xFFFFFF;
         const i32 x0 = static_cast<i32>(m.cpu.d[1]) + v.origin_x;
         const i32 y0 = static_cast<i32>(m.cpu.d[2]) + v.origin_y;
