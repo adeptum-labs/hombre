@@ -48,11 +48,16 @@ void smp_start_aps(const BootInfo& info);
 // online.
 bool smp_cpu_online(u32 apic_id);
 
-// The online CPUs: bit n names cpu n. The boot core, cpu 0, is always one.
+// The online CPUs: bit n names cpu n. The boot core, cpu 0, is one until it
+// halts for good.
 u64 smp_online_mask();
 
 // The PerCpu of an online CPU, nullptr for any other number.
 PerCpu* smp_cpu(u32 cpu_id);
+
+// Takes the calling CPU out of the online ones, for good: it takes no more
+// part in anything. Does nothing for one that is not among them.
+void smp_take_offline();
 
 // Interrupts another online CPU, which ends its halt if it is in one. Does
 // nothing for the calling CPU or one that is not online.

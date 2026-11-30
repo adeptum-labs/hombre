@@ -36,9 +36,36 @@
 
 namespace hombre {
 
+// How often the processors took the system's lock, and what the waits for it
+// came to.
+struct MonitorLockStats {
+    u64 takes = 0;
+    u64 waits = 0;
+    u64 waited_us = 0;
+    u64 longest_us = 0;
+};
+
+// A task that a processor should be running and does not.
+struct MonitorStranded {
+    char name[32]{};
+    u32 core = 0;
+    u64 waited_us = 0;
+};
+
 struct MonitorHost {
-    // The scheduler slot that runs and its task.
+    // The scheduler slot that runs on the boot CPU and its task. Asked
+    // without the lock.
     void (*current_task)(i32& slot, u32& task_addr) = nullptr;
+    // Takes the system's lock if no processor holds it, so that snapshot,
+    // inspect, refresh_screen and stranded may read what the tasks keep; leave
+    // gives it back after a true enter. With one processor enter always
+    // succeeds.
+    bool (*enter)() = nullptr;
+    void (*leave)() = nullptr;
+    // False with one processor, which takes no lock.
+    bool (*lock_stats)(MonitorLockStats& out) = nullptr;
+    // True once for each task found stranded; asked now and then.
+    bool (*stranded)(u64 now_us, MonitorStranded& out) = nullptr;
     // Covers the Amiga display and gives the framebuffer to draw on; false
     // when it cannot be had now.
     bool (*take_screen)(Framebuffer& out) = nullptr;
@@ -58,7 +85,7 @@ struct MonitorHost {
     void (*inspect)(u32 slot, u32 task_addr, const TrapFrame& frame,
                     MonitorInspect& out) = nullptr;
     // Posts a request to suspend, resume or end a task, carried out in
-    // normal context.
+    // normal context. Needs no lock.
     void (*rescue)(const MonitorRequest& request) = nullptr;
     // Posts a request to list a directory or put a disk in a drive or take
     // it out, carried out in normal context.

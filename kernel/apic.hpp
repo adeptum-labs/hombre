@@ -101,8 +101,8 @@ void apic_eoi();
 bool apic_active();
 
 // Updates the calling CPU's tick counters and sends EOI for the periodic timer
-// vector.
-void apic_handle_timer_irq();
+// vector. True when this tick ends a time slice.
+bool apic_handle_timer_irq();
 
 u64 timer_ticks();
 

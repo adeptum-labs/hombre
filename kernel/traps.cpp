@@ -27,6 +27,7 @@
 #include "apic.hpp"
 #include "descriptors.hpp"
 #include "gdt.hpp"
+#include "m68k_run.hpp"
 #include "monitor.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
@@ -252,7 +253,8 @@ void write_heading(u64 vector) {
 
 extern "C" void trap_dispatch(TrapFrame* frame) {
     if (frame->vector == kApicTimerVector) {
-        apic_handle_timer_irq();
+        const bool slice_end = apic_handle_timer_irq();
+        m68k_timer_tick(*frame, slice_end);
         // The USB devices, the log lines and the monitor are the boot CPU's.
         if (this_cpu().cpu_id == 0) {
             monitor_timer_tick(*frame);

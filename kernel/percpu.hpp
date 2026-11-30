@@ -38,6 +38,9 @@ struct PerCpu {
     u64 ticks;
     bool need_resched;
     bool halted;
+    // The CPU's number among those that run tasks, counted from 0 without a
+    // gap; the boot CPU is 0.
+    u32 core;
 };
 
 // Points the calling CPU's GS base at cpu so this_cpu() finds it.
@@ -48,6 +51,7 @@ inline void percpu_init(PerCpu& cpu, u32 cpu_id) {
     cpu.ticks = 0;
     cpu.need_resched = false;
     cpu.halted = false;
+    cpu.core = 0;
     const u64 base = reinterpret_cast<u64>(&cpu);
     asm volatile("wrmsr"
                  :

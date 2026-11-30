@@ -56,9 +56,11 @@
 #include "../common/m68k_decode.hpp"
 #include "../common/m68k_jit.hpp"
 #include "../common/printable.hpp"
+#include "../common/sched_watchdog.hpp"
 #include "../common/hid_keyboard.hpp"
 #include "../common/hid_mouse.hpp"
 #include "../common/hid_rawkey.hpp"
+#include "../common/irq_ring.hpp"
 #include "../common/serial.hpp"
 #include "../common/shell.hpp"
 #include "../common/shell_commands.hpp"
@@ -72,7 +74,9 @@
 #include "code_region.hpp"
 #include "kheap.hpp"
 #include "panic.hpp"
+#include "percpu.hpp"
 #include "rtc.hpp"
+#include "task_cores.hpp"
 #include "task_switch.hpp"
 #include "usb_keyboard.hpp"
 
@@ -148,6 +152,10 @@ constinit u32 amiga_screen = 0;
 // the polls the tasks have made.
 constinit volatile bool amiga_display_ready = false;
 constinit volatile u32 task_polls = 0;
+// The monitor's requests to suspend, resume or end tasks, which the timer
+// interrupt queues and exec takes one at a time.
+constinit IrqRing<MonitorRequest, 4> rescue_requests{};
+constinit SchedWatchdog watchdog{};
 // The key slots of the last keyboard report seen.
 constinit u8 prev_key_slots[KeyDecoder::kKeySlots]{};
 // The one keyboard's decoder.
@@ -556,12 +564,15 @@ Console& active_console() {
     return last.open ? last : consoles[0];
 }
 
-// True when a Ready task wants the CPU rather than a key.
+// True when a Ready task wants the CPU rather than a key. With several
+// processors only a task this one may take counts: another's runs only once
+// this one lets the lock go, as it does when it halts.
 bool other_task_ready() {
     const Scheduler& sched = exec.scheduler();
     for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
         const Scheduler::Slot& slot = sched.slot(i);
-        if (slot.state != TaskState::Ready) {
+        if (slot.state != TaskState::Ready ||
+            (exec.multiprocessor() && !sched.may_take_now(static_cast<i32>(i)))) {
             continue;
         }
         bool waiting_for_a_key = false;
@@ -578,9 +589,6 @@ bool other_task_ready() {
     return false;
 }
 
-// Gives other tasks the CPU while one wants it. With only shells waiting at
-// their prompts left, one yield lets another shell run before this task
-// halts, so two idle shells do not switch to each other forever.
 // The boot shell opens over the whole screen. Once the Workbench desktop
 // is up, it moves to the lower part of the screen, so the volume icons and
 // drawer windows are in view.
@@ -599,6 +607,17 @@ void make_room_for_workbench(Console& c) {
     intuition.move_window_to(window, 0, kScreenHeight - kHeight);
 }
 
+// Halts the processor until an interrupt. With several processors the lock is
+// dropped meanwhile.
+void wait_for_interrupt() {
+    if (!exec.idle_unlocked()) {
+        idle_wait();
+    }
+}
+
+// Gives other tasks the CPU while one wants it. With only shells waiting at
+// their prompts left, one yield lets another shell run before this task
+// halts, so two idle shells do not switch to each other forever.
 void wait_for_work(const Console& c) {
     if (c.key_count > 0) {
         return;
@@ -617,7 +636,7 @@ void wait_for_work(const Console& c) {
     if (exec.yield_in_native() && (c.key_count > 0 || other_task_ready())) {
         return;
     }
-    idle_wait();
+    wait_for_interrupt();
 }
 
 void key_queue_clear(Console& c) {
@@ -963,9 +982,13 @@ void patch_self_test() {
 
 void task_host_poll(void*) {
     const SchedBusy busy(exec);
-    task_polls = task_polls + 1;
     // A request for tasks that all wait is carried out here.
     exec.run_rescue();
+    // The devices and the display are the boot processor's to look after.
+    if (this_cpu().core != 0) {
+        return;
+    }
+    task_polls = task_polls + 1;
     intuition.flush_palette();
     poll_mouse();
     poll_keys();
@@ -998,17 +1021,25 @@ void task_host_switch(void*, u32 from, u32 to) {
     task_stacks.switch_to(from, to);
 }
 
-// What is left of the running task's host stack below the caller; all
-// of it as far as anyone can tell on a stack that is no task's.
+// What is left below the caller of the task stack it runs on, be it a task's
+// or a processor's own; all of it as far as anyone can tell on another stack.
 u64 host_stack_left(void*) {
-    const i32 current = exec.scheduler().current();
-    const u32 id = current >= 0 ? static_cast<u32>(current) : 0;
-    const u64 bottom = task_stacks.stack_bottom(id);
     const u64 here = reinterpret_cast<u64>(__builtin_frame_address(0));
-    if (bottom == 0 || here < bottom || here >= task_stacks.stack_top(id)) {
-        return ~0ull;
+    const u64 bottom = task_stacks.bottom_holding(here);
+    return bottom != 0 ? here - bottom : ~0ull;
+}
+
+// What each processor but the boot one runs, on its own stack.
+void core_entry(void*) {
+    exec.enter_core();
+}
+
+// The end of the machine's work, for the processor that comes to it.
+[[noreturn]] void halt_system() {
+    if (exec.multiprocessor()) {
+        task_cores_halt_machine();
     }
-    return here - bottom;
+    halt_cpu();
 }
 
 void task_host_destroy(void*, u32 id) {
@@ -1016,8 +1047,44 @@ void task_host_destroy(void*, u32 id) {
 }
 
 void monitor_current_task(i32& slot, u32& task_addr) {
-    slot = exec.scheduler().current();
+    slot = exec.scheduler().current_of(0);
     task_addr = slot >= 0 ? exec.scheduler().slot(static_cast<u32>(slot)).task_addr : 0;
+}
+
+bool monitor_enter() {
+    return !exec.multiprocessor() || task_cores_lock().try_lock_past_owner(this_cpu().core);
+}
+
+void monitor_leave() {
+    if (exec.multiprocessor()) {
+        task_cores_lock().unlock();
+    }
+}
+
+bool monitor_lock_stats(MonitorLockStats& out) {
+    if (!exec.multiprocessor()) {
+        return false;
+    }
+    const Exec::LockStats stats = exec.lock_stats();
+    out = {stats.takes, stats.waits, stats.waited_us, stats.longest_us};
+    return true;
+}
+
+bool monitor_stranded(u64 now_us, MonitorStranded& out) {
+    if (!exec.multiprocessor()) {
+        return false;
+    }
+    const bool held = task_cores_lock().owner() != LibraryLock<>::kNobody;
+    SchedWatchdog::Stranded stranded;
+    if (!watchdog.look(exec.scheduler(), held, now_us, stranded)) {
+        return false;
+    }
+    TaskInfo info;
+    const bool known = exec.task_info(stranded.slot, info);
+    __builtin_memcpy(out.name, known ? info.name : "?", known ? sizeof out.name : 2);
+    out.core = stranded.core;
+    out.waited_us = stranded.waited_us;
+    return true;
 }
 
 bool monitor_take_screen(Framebuffer& out) {
@@ -1097,9 +1164,10 @@ void monitor_snapshot(MonitorSnapshot& out) {
     boot_disk_snapshot(out);
 }
 
-// A running task is where the tick found it, in translated code with the
-// address of its instruction in R15; another is where it last gave up the
-// processor.
+// A running task is where its processor's last tick found it, in translated
+// code with the address of its instruction in R15; another is where it last
+// gave up the processor. One that runs on another processor without the lock
+// has its registers there.
 void monitor_inspect(u32 slot, u32 task_addr, const TrapFrame& frame, MonitorInspect& out) {
     out = MonitorInspect{};
     TaskInfo info;
@@ -1108,6 +1176,11 @@ void monitor_inspect(u32 slot, u32 task_addr, const TrapFrame& frame, MonitorIns
     if (!exec.task_info(slot, info) || info.task_addr != task_addr ||
         !exec.task_context(slot, cpu, native)) {
         return;
+    }
+    const bool running = info.state == TaskState::Running;
+    const i32 core = running ? exec.scheduler().slot(slot).core : -1;
+    if (core >= 0) {
+        (void)jit.chain_registers(static_cast<u32>(core), cpu);
     }
     out.slot = slot;
     out.task_addr = task_addr;
@@ -1121,13 +1194,19 @@ void monitor_inspect(u32 slot, u32 task_addr, const TrapFrame& frame, MonitorIns
     for (u32 i = 0; native != nullptr && native[i] != '\0' && i + 1 < sizeof out.native; ++i) {
         out.native[i] = native[i];
     }
-    if (info.state == TaskState::Running) {
+    if (running) {
+        // The tick interrupted the boot processor; the others tell of theirs.
+        CoreSample at{frame.rip, frame.rsp, frame.rflags, frame.r15};
+        if (core > 0 && !task_cores_sample(static_cast<u32>(core), at)) {
+            out.valid = true;
+            return;
+        }
         out.has_x86 = true;
-        out.rip = frame.rip;
-        out.rsp = frame.rsp;
-        out.rflags = frame.rflags;
-        if (frame.rip - kCodeExecBase < jit.code_total()) {
-            out.pc = static_cast<u32>(frame.r15);
+        out.rip = at.rip;
+        out.rsp = at.rsp;
+        out.rflags = at.rflags;
+        if (at.rip - kCodeExecBase < jit.code_total()) {
+            out.pc = static_cast<u32>(at.r15);
             out.pc_exact = true;
         }
     } else if (const u64 saved = task_stacks.saved_rsp(slot); saved != 0) {
@@ -1144,7 +1223,18 @@ void monitor_inspect(u32 slot, u32 task_addr, const TrapFrame& frame, MonitorIns
     out.valid = true;
 }
 
+// A request the full queue has no room for is dropped: the user asks again.
 void monitor_rescue(const MonitorRequest& request) {
+    (void)rescue_requests.push(request);
+    jit.raise_attention();
+}
+
+// What exec calls, with the lock held, for the next of those requests.
+void take_rescue_request(void*) {
+    MonitorRequest request;
+    if (!rescue_requests.pop(request)) {
+        return;
+    }
     const Rescue op = request.op == MonitorOp::Suspend  ? Rescue::Suspend
                       : request.op == MonitorOp::Resume ? Rescue::Resume
                                                         : Rescue::End;
@@ -1312,9 +1402,16 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     jit.set_address_mask(address_mask);
     g_log = &log_line;
     jit.set_stack_probe(&host_stack_left, nullptr);
-    exec.set_task_host(TaskHost{&task_host_create, &task_host_switch, &task_host_destroy,
-                                &task_host_slice_over, &task_host_poll, &hook_trampoline,
-                                &task_host_now_us, nullptr});
+    TaskHost host{&task_host_create,     &task_host_switch, &task_host_destroy,
+                  &task_host_slice_over, &task_host_poll,   &hook_trampoline,
+                  &task_host_now_us,     nullptr};
+    // With more processors than the boot one, the tasks run on all of them.
+    const u32 cores = task_cores_prepare(task_stacks, &core_entry);
+    if (cores > 1) {
+        task_cores_host(host);
+    }
+    exec.set_task_host(host);
+    exec.set_rescue_source(&take_rescue_request, nullptr);
     if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes)) {
         fail("exec init failed");
         return false;
@@ -1324,7 +1421,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
 #ifdef HOMBRE_PATCH_SELFTEST
     patch_self_test();
 #endif
-    monitor_set_host(MonitorHost{&monitor_current_task, &monitor_take_screen,
+    monitor_set_host(MonitorHost{&monitor_current_task, &monitor_enter, &monitor_leave,
+                                 &monitor_lock_stats, &monitor_stranded, &monitor_take_screen,
                                  &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
                                  &monitor_pointer, &monitor_snapshot, &monitor_inspect,
                                  &monitor_rescue, &monitor_disk});
@@ -1415,6 +1513,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     if (!intuition.start_input_task()) {
         fail("intuition input task failed");
         return false;
+    }
+    if (exec.multiprocessor()) {
+        task_cores_start();
     }
     return true;
 }
@@ -2026,7 +2127,7 @@ void shell_loop(Console& c) {
     }
     if (c.index == 0) {
         c.shell.print_line(usb_keyboard_result().message);
-        halt_cpu();
+        halt_system();
     }
     c.shell.close();
     c.open = false;
@@ -2075,6 +2176,15 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
 static void boot_task_body(void* arg) {
     BootRun& run = *static_cast<BootRun*>(arg);
     run_boot_command(*run.info, *run.pages, *run.drives, run.path, run.args);
+    // With several processors the boot task ends on whichever runs it, and the
+    // caller's stack is the boot processor's: the machine's work ends here.
+    if (exec.multiprocessor()) {
+        if (!serial_at_line_start) {
+            serial::write_char('\n');
+        }
+        serial::write("halting\n");
+        halt_system();
+    }
     u64 unused = 0;
     task_switch(&unused, run.caller_rsp);
 }
@@ -2107,7 +2217,7 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
             const Deadline deadline = deadline_in_us(kStartupGraceUs);
             while (!expired(deadline) && !boot.break_script) {
                 poll_keys();
-                idle_wait();
+                wait_for_interrupt();
             }
         }
         log_line("startup: running S:Startup-Sequence");
@@ -2150,6 +2260,10 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
         // No keyboard: the window says why, and the boot ends as it always did.
         boot.shell.print_line(usb_keyboard_result().message);
     }
+}
+
+void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
+    task_cores_tick(frame, slice_end, jit);
 }
 
 void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& drives,

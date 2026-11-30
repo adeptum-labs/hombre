@@ -373,13 +373,15 @@ bool apic_active() {
     return timer_running;
 }
 
-void apic_handle_timer_irq() {
+bool apic_handle_timer_irq() {
     PerCpu& cpu = this_cpu();
     ++cpu.ticks;
-    if ((cpu.ticks % kApicReschedTicks) == 0) {
+    const bool slice_end = (cpu.ticks % kApicReschedTicks) == 0;
+    if (slice_end) {
         cpu.need_resched = true;
     }
     send_eoi();
+    return slice_end;
 }
 
 u64 timer_ticks() {

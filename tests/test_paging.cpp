@@ -591,6 +591,33 @@ void task_stack_failing_create_flushes_before_freeing() {
     CHECK_EQ(stacks.stack_bottom(0), 0u);
 }
 
+// Every task and every processor's own stack can have one, and an address is
+// traced back to the stack that holds it.
+void task_stacks_serve_tasks_and_processors() {
+    arena.reset();
+    PageTables root_tables(arena.allocator());
+    TaskStacks stacks;
+    stack_log = StackLog{&stacks};
+    CHECK(stacks.init(arena.allocator(), root_tables.root(), StackLog::free_page,
+                      StackLog::flush_range, nullptr));
+    constexpr u32 kLast = Scheduler::kMaxTasks + Scheduler::kMaxCores - 1;
+    CHECK_EQ(kMaxTaskStacks, kLast + 1);
+    for (u32 id = 0; id <= kLast; ++id) {
+        CHECK(stacks.create_with_trampoline(id, dummy_task_entry, nullptr, 0xCAFEBABEull,
+                                            4096));
+    }
+    CHECK(!stacks.create_with_trampoline(kLast + 1, dummy_task_entry, nullptr, 0xCAFEBABEull));
+    const u64 bottom = stacks.stack_bottom(kLast);
+    CHECK_EQ(stacks.bottom_holding(bottom), bottom);
+    CHECK_EQ(stacks.bottom_holding(bottom + 4095), bottom);
+    CHECK_EQ(stacks.bottom_holding(bottom + 4096), 0u);
+    CHECK_EQ(stacks.bottom_holding(bottom - 1), 0u);
+    CHECK_EQ(stacks.bottom_holding(kTaskStackBase - 8), 0u);
+    CHECK_EQ(stacks.bottom_holding(kTaskStackEnd), 0u);
+    stacks.destroy(kLast);
+    CHECK_EQ(stacks.bottom_holding(bottom), 0u);
+}
+
 }
 
 int main() {
@@ -619,5 +646,6 @@ int main() {
     protect_is_refused_without_touching_the_tables();
     task_stack_window_maps_4k_with_guard_and_reuses_slots();
     task_stack_failing_create_flushes_before_freeing();
+    task_stacks_serve_tasks_and_processors();
     return check::finish("test_paging");
 }

@@ -61,6 +61,11 @@ constexpr u32 kBands = (kMonitorHeight + kBandRows - 1) / kBandRows;
 constexpr u32 kBackdrop = 0xAAAAAA;
 constexpr u32 kLogLineBytes = 80;
 constexpr u32 kLogLines = 64;
+// How long the system's lock may be busy before the window shows the snapshot
+// taken last instead of waiting for a new one.
+constexpr u64 kBusyUs = 500000;
+// How often the tasks are looked over for one left waiting.
+constexpr u64 kWatchUs = 100000;
 
 // A serial line, composed whole: the timer interrupt may only write between
 // lines. Too long a line is cut rather than left unterminated.
@@ -127,6 +132,9 @@ constinit u64 next_render_us = 0;
 constinit u64 next_redraw_us = 0;
 constinit u64 restore_us = 0;
 constinit u32 polls_at_close = 0;
+// When the snapshot was last taken, or the monitor opened.
+constinit u64 taken_us = 0;
+constinit u64 next_watch_us = 0;
 constinit bool summary_logged = false;
 // The task Enter asked to see, and whether its registers have been logged.
 constinit MonitorRequest inspected{};
@@ -139,6 +147,57 @@ constinit bool log_pending = false;
 void log_text(const char* text) {
     LogLine line;
     line.add(text);
+    log_lines.push(line);
+}
+
+bool enter_system() {
+    return monitor_host.enter == nullptr || monitor_host.enter();
+}
+
+void leave_system() {
+    if (monitor_host.leave != nullptr) {
+        monitor_host.leave();
+    }
+}
+
+void log_lock_stats() {
+    MonitorLockStats stats;
+    if (monitor_host.lock_stats == nullptr || !monitor_host.lock_stats(stats)) {
+        return;
+    }
+    LogLine line;
+    line.add("monitor: lock taken ");
+    line.add_dec(stats.takes);
+    line.add(" waited ");
+    line.add_dec(stats.waits);
+    line.add(" for ");
+    line.add_dec(stats.waited_us);
+    line.add(" us max ");
+    line.add_dec(stats.longest_us);
+    line.add(" us");
+    log_lines.push(line);
+}
+
+void watch_tasks(u64 now) {
+    // A look the lock is busy for is tried again at the next tick.
+    if (monitor_host.stranded == nullptr || now < next_watch_us || !enter_system()) {
+        return;
+    }
+    next_watch_us = now + kWatchUs;
+    MonitorStranded stranded;
+    const bool found = monitor_host.stranded(now, stranded);
+    leave_system();
+    if (!found) {
+        return;
+    }
+    LogLine line;
+    line.add("watchdog: task ");
+    line.add(stranded.name);
+    line.add(" ready for cpu core ");
+    line.add_dec(stranded.core);
+    line.add(" not run for ");
+    line.add_dec(stranded.waited_us / 1000);
+    line.add(" ms");
     log_lines.push(line);
 }
 
@@ -220,9 +279,11 @@ void open_monitor() {
     next_redraw_us = 0;
     summary_logged = false;
     inspected = MonitorRequest{};
+    taken_us = clock_us();
     // The tasks must not go on thinking a key or button is held.
     usb_deliver_release();
     log_text("monitor: open");
+    log_lock_stats();
 }
 
 // Resets the machine by the chipset's reset register, then the keyboard
@@ -338,8 +399,8 @@ bool mouse_report_passes(const u8* report, u32 length) {
     return passes;
 }
 
-// Only the boot processor runs tasks, so its meter speaks for the machine;
-// the application processors only idle.
+// The meter samples the boot processor, the monitor's own; no load is
+// measured for the others.
 void fill_cpus(MonitorSnapshot& out) {
     const u32 boot_apic_id = this_cpu().apic_id;
     u32 count = 0;
@@ -376,17 +437,26 @@ void log_inspect(const MonitorInspect& out) {
     log_lines.push(line);
 }
 
-// Asks the machine how it is and lays the window out to match.
-void refresh_window(u64 now, const TrapFrame& frame) {
-    if (monitor_host.snapshot != nullptr) {
-        monitor_host.snapshot(snapshot);
-    }
-    if (inspected.op == MonitorOp::Inspect && monitor_host.inspect != nullptr) {
-        monitor_host.inspect(inspected.slot, inspected.task_addr, frame, snapshot.inspect);
-        if (snapshot.inspect.valid && !inspect_logged) {
-            inspect_logged = true;
-            log_inspect(snapshot.inspect);
+// Asks the machine how it is and lays the window out to match. While the
+// system's lock stays busy the snapshot taken last is shown again; false,
+// with nothing done, until it has been busy that long.
+bool refresh_window(u64 now, const TrapFrame& frame) {
+    const bool entered = enter_system();
+    if (entered) {
+        taken_us = now;
+        if (monitor_host.snapshot != nullptr) {
+            monitor_host.snapshot(snapshot);
         }
+        if (inspected.op == MonitorOp::Inspect && monitor_host.inspect != nullptr) {
+            monitor_host.inspect(inspected.slot, inspected.task_addr, frame, snapshot.inspect);
+            if (snapshot.inspect.valid && !inspect_logged) {
+                inspect_logged = true;
+                log_inspect(snapshot.inspect);
+            }
+        }
+        leave_system();
+    } else if (now - taken_us < kBusyUs) {
+        return false;
     }
     fill_cpus(snapshot);
     fill_task_cpu(snapshot);
@@ -398,10 +468,11 @@ void refresh_window(u64 now, const TrapFrame& frame) {
             row = true;
         }
     }
-    if (!summary_logged) {
+    if (!summary_logged && entered) {
         summary_logged = true;
         log_summary(snapshot);
     }
+    return true;
 }
 
 // Gives the screen the pixels first to last of a row of the window.
@@ -498,18 +569,20 @@ void run_monitor(const TrapFrame& frame) {
     }
     const u64 now = clock_us();
     if (open) {
-        if (band == kBands && (repaint || now >= next_render_us)) {
+        if (band == kBands && (repaint || now >= next_render_us) && refresh_window(now, frame)) {
             repaint = false;
             next_render_us = now + kRenderUs;
-            refresh_window(now, frame);
             band = 0;
         }
         paint_slice();
         move_pointer();
     } else if (restoring && now >= restore_us) {
-        restoring = false;
-        if (monitor_host.polls() == polls_at_close) {
+        if (monitor_host.polls() != polls_at_close) {
+            restoring = false;
+        } else if (enter_system()) {
+            restoring = false;
             monitor_host.refresh_screen();
+            leave_system();
         }
     }
 }
@@ -540,6 +613,7 @@ void monitor_timer_tick(const TrapFrame& frame) {
     u32 task = 0;
     monitor_host.current_task(slot, task);
     cpu_meter.sample(slot, task, cpu_halted());
+    watch_tasks(clock_us());
     run_monitor(frame);
 }
 

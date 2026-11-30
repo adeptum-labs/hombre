@@ -25,7 +25,8 @@
 
 namespace hombre {
 
-// Halts the calling CPU for good, with interrupts off. For an ordinary end of
+// Halts the calling CPU for good, with interrupts off, and takes it out of the
+// online CPUs, so that no TLB shootdown waits for it. For an ordinary end of
 // its work.
 [[noreturn]] void halt_cpu();
 

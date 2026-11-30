@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/paging.hpp"
+#include "../common/sched.hpp"
 #include "../common/types.hpp"
 
 namespace hombre {
@@ -43,7 +44,9 @@ inline constexpr u64 kTaskStackPages = kTaskStackBytes / 4096;
 inline constexpr u64 kTaskStackStride = 128 * 1024;
 // The most a stack of one slot can hold, above its guard page.
 inline constexpr u64 kTaskStackMaxBytes = kTaskStackStride - kTaskGuardBytes;
-inline constexpr u32 kMaxTaskStacks = 32;
+// One for each task, and one for each processor's own, which it stands on
+// while it has no task: those are numbered from Scheduler::kMaxTasks on.
+inline constexpr u32 kMaxTaskStacks = Scheduler::kMaxTasks + Scheduler::kMaxCores;
 inline constexpr u64 kTaskStackEnd = kTaskStackBase + kMaxTaskStacks * kTaskStackStride;
 
 extern "C" void task_switch(u64* save_rsp, u64 next_rsp);
@@ -158,6 +161,7 @@ public:
         frame[7] = trampoline_addr;                    // ret target
 
         vslot_used_[vslot] = true;
+        vslot_bytes_[vslot] = bytes;
         vslot_of_[id] = vslot;
         bytes_[id] = bytes;
         rsp_[id] = bottom + bytes - kFrameWords * sizeof(u64);
@@ -216,6 +220,18 @@ public:
     }
 
     u64 saved_rsp(u32 id) const { return id < kMaxTaskStacks ? rsp_[id] : 0; }
+
+    // The bottom of the stack that holds the address, 0 if none does.
+    u64 bottom_holding(u64 addr) const {
+        if (addr < kTaskStackBase || addr >= kTaskStackEnd) {
+            return 0;
+        }
+        const u32 vslot = static_cast<u32>((addr - kTaskStackBase) / kTaskStackStride);
+        const u64 bottom = slot_bottom(vslot);
+        return vslot_used_[vslot] && addr >= bottom && addr < bottom + vslot_bytes_[vslot]
+                   ? bottom
+                   : 0;
+    }
 
 private:
     static constexpr u32 kNoSlot = 0xFFFFFFFFu;
@@ -327,6 +343,7 @@ private:
     u32 vslot_of_[kMaxTaskStacks]{};
     u64 bytes_[kMaxTaskStacks]{};
     bool vslot_used_[kMaxTaskStacks]{};
+    u64 vslot_bytes_[kMaxTaskStacks]{};
     bool initialised_ = false;
 };
 

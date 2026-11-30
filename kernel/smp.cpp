@@ -186,6 +186,7 @@ constexpr u64 kCr4La57 = 1ull << 12;
 constexpr u32 kMsrEfer = 0xC0000080;
 constexpr u32 kMsrPat = 0x277;
 constexpr u32 kMsrTscAdjust = 0x3B;
+constexpr u64 kCr4Osfxsr = 1ull << 9;
 constexpr u32 kCpuidTscAdjust = 1u << 1;
 constexpr u32 kTscProbeRounds = 1000;
 constexpr u64 kTscSkewLimitUs = 2;
@@ -231,6 +232,19 @@ constinit u64 boot_cr0 = 0;
 constinit u64 boot_cr4 = 0;
 constinit u64 boot_efer = 0;
 constinit u64 boot_pat = 0;
+// The boot core's floating point control words, the second where it has SSE.
+constinit u16 boot_fpu_control = 0;
+constinit u32 boot_mxcsr = 0;
+
+// Has the calling CPU's x87 and SSE control words as the boot core's are, so
+// that code finds the same arithmetic on whichever runs it. The kernel itself
+// uses neither.
+void adopt_boot_fpu_control() {
+    asm volatile("fninit; fldcw %0" : : "m"(boot_fpu_control));
+    if ((boot_cr4 & kCr4Osfxsr) != 0) {
+        asm volatile("ldmxcsr %0" : : "m"(boot_mxcsr));
+    }
+}
 
 u64 read_cr0() {
     u64 value;
@@ -294,6 +308,10 @@ void read_boot_registers() {
     boot_cr4 = read_cr4();
     boot_efer = read_msr(kMsrEfer);
     boot_pat = read_msr(kMsrPat);
+    asm volatile("fnstcw %0" : "=m"(boot_fpu_control));
+    if ((boot_cr4 & kCr4Osfxsr) != 0) {
+        asm volatile("stmxcsr %0" : "=m"(boot_mxcsr));
+    }
     boot_has_tsc_adjust = has_tsc_adjust();
     boot_tsc_adjust = boot_has_tsc_adjust ? read_msr(kMsrTscAdjust) : 0;
 }
@@ -527,6 +545,7 @@ extern "C" [[noreturn]] void ap_main(PerCpu& cpu) {
     percpu_init(cpu, cpu_id);
     cpu.apic_id = boot.apic_id;
     idt_load();
+    adopt_boot_fpu_control();
     if (!apic_init_ap()) {
         halt_cpu();
     }
@@ -596,6 +615,18 @@ PerCpu* smp_cpu(u32 cpu_id) {
         return nullptr;
     }
     return cpu_table[cpu_id];
+}
+
+// The CPU is known by its APIC id, which CPUID gives also where a CPU has no
+// PerCpu yet.
+void smp_take_offline() {
+    const u32 apic_id = apic_cpu_id();
+    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+        const PerCpu* cpu = smp_cpu(cpu_id);
+        if (cpu != nullptr && cpu->apic_id == apic_id) {
+            __atomic_fetch_and(&online_mask, ~(1ull << cpu_id), __ATOMIC_SEQ_CST);
+        }
+    }
 }
 
 void smp_wake(u32 cpu_id) {

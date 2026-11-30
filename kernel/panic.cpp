@@ -43,6 +43,14 @@ u32 stopped_count() {
     return __atomic_load_n(&stopped, __ATOMIC_ACQUIRE);
 }
 
+// Halts for good and leaves the registry of online CPUs as it is: a CPU that
+// stops for a panic is counted by it.
+[[noreturn]] void park() {
+    for (;;) {
+        asm volatile("cli; hlt");
+    }
+}
+
 // Returns how many CPUs were sent the NMI.
 u32 stop_others(u32 self) {
     u32 sent = 0;
@@ -59,9 +67,11 @@ u32 stop_others(u32 self) {
 }
 
 [[noreturn]] void halt_cpu() {
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
+    irq_disable();
+    // With interrupts off it answers no shootdown from here on, so none must
+    // wait for it.
+    smp_take_offline();
+    park();
 }
 
 void panic_begin() {
@@ -74,7 +84,7 @@ void panic_begin() {
             return;
         }
         // The reporting CPU's NMI finds this one here.
-        halt_cpu();
+        park();
     }
     const u32 sent = stop_others(self);
     // With no other CPU there is nothing to wait for, and a failure early in
@@ -95,7 +105,7 @@ void panic_begin() {
     serial::write("\nsmp: stopped ");
     serial::write_dec(stopped_count());
     serial::write(" cpus\n");
-    halt_cpu();
+    park();
 }
 
 bool panic_underway() {
@@ -107,7 +117,7 @@ void panic_nmi() {
         return;
     }
     __atomic_fetch_add(&stopped, 1u, __ATOMIC_RELEASE);
-    halt_cpu();
+    park();
 }
 
 }

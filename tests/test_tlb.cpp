@@ -322,6 +322,30 @@ void a_silent_cpu_ends_the_wait() {
     CHECK_EQ(cpu.irq_depth, 0u);
 }
 
+// A processor that halts for good leaves the mask without answering, and the
+// sender waits for the others only.
+void a_cpu_that_goes_offline_is_not_waited_for() {
+    struct Leaving : Cpu {
+        u32 polls = 0;
+        // CPU 2 answers at once, CPU 1 goes offline without an answer.
+        void pause() {
+            if (++polls == 3) {
+                Cpu other{machine, 2};
+                machine.shootdown.answer(other, 2);
+                machine.online &= ~u64{0b0010};
+            }
+        }
+        bool timed_out() { return polls > 100; }
+    };
+    Machine machine;
+    machine.online = 0b0111;
+    Leaving cpu{{machine, 0}};
+    CHECK(machine.shootdown.run(cpu, 0, 0x4000, 2));
+    CHECK_EQ(cpu.polls, 3u);
+    CHECK_EQ(machine.flushes[2].load(), 1u);
+    CHECK_EQ(machine.flushes[1].load(), 0u);
+}
+
 }
 
 int main() {
@@ -330,6 +354,7 @@ int main() {
     answering_with_nothing_asked_flushes_nothing();
     senders_with_interrupts_off_do_not_deadlock();
     a_silent_cpu_ends_the_wait();
+    a_cpu_that_goes_offline_is_not_waited_for();
     a_cpu_coming_online_is_asked_or_sees_the_change();
     return check::finish("test_tlb");
 }

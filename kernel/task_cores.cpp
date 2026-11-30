@@ -1,0 +1,207 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "task_cores.hpp"
+
+#include "../common/serial.hpp"
+#include "apic.hpp"
+#include "panic.hpp"
+#include "percpu.hpp"
+#include "smp.hpp"
+#include "usb_keyboard.hpp"
+
+namespace hombre {
+
+namespace {
+
+static_assert(kMaxCpus <= Scheduler::kMaxCores);
+
+// The number of an online processor that runs no tasks.
+constexpr u32 kNoCore = ~u32{0};
+
+constinit LibraryLock<> library_lock;
+constinit u32 core_count = 1;
+// The CPU each processor is.
+constinit u32 cpu_of[kMaxCpus]{};
+constinit TaskStacks* core_stacks = nullptr;
+// Set once the processors are numbered, and once the machine's work ends.
+constinit bool numbered = false;
+constinit bool stopping = false;
+
+// The turn is odd while the processor writes its sample.
+struct alignas(64) TickRecord {
+    u32 turn = 0;
+    CoreSample sample{};
+};
+
+constinit TickRecord ticks[kMaxCpus]{};
+
+u32 core_number(void*) {
+    return this_cpu().core;
+}
+
+u32 counted_cores(void*) {
+    return core_count;
+}
+
+void kick(void*, u32 core) {
+    smp_wake(cpu_of[core]);
+}
+
+// Interrupts come on only as the processor halts, so a kick sent after the
+// look at the count ends the halt.
+bool halt(void*, const u32* kicks, u32 seen) {
+    PerCpu& cpu = this_cpu();
+    irq_disable();
+    if (__atomic_load_n(kicks, __ATOMIC_ACQUIRE) == seen) {
+        cpu.halted = true;
+        asm volatile("sti; hlt" : : : "memory");
+        cpu.halted = false;
+    } else {
+        irq_enable();
+    }
+    return usb_keyboard_status() == UsbStatus::Ready;
+}
+
+void serialize(void*) {
+    u32 eax = 0;
+    u32 ebx = 0;
+    u32 ecx = 0;
+    u32 edx = 0;
+    asm volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx) : : "memory");
+}
+
+void relax(void*) {
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+        halt_cpu();
+    }
+    asm volatile("pause" : : : "memory");
+}
+
+// What an application processor runs from its halt loop: it leaves that
+// loop's stack, for good, for the one of its own among the task stacks.
+void leave_for_own_stack(void*) {
+    u64 unused = 0;
+    task_switch(&unused, core_stacks->saved_rsp(Scheduler::kMaxTasks + this_cpu().core));
+}
+
+}  // namespace
+
+u32 task_cores_prepare(TaskStacks& stacks, void (*enter)(void*)) {
+    core_stacks = &stacks;
+    core_count = 1;
+    cpu_of[0] = 0;
+    for (u32 cpu_id = 1; cpu_id < kMaxCpus; ++cpu_id) {
+        PerCpu* cpu = smp_cpu(cpu_id);
+        if (cpu == nullptr) {
+            continue;
+        }
+        if (!stacks.create(Scheduler::kMaxTasks + core_count, enter, nullptr)) {
+            serial::write("smp: no stack for cpu ");
+            serial::write_dec(cpu_id);
+            serial::write("\n");
+            cpu->core = kNoCore;
+            continue;
+        }
+        cpu->core = core_count;
+        cpu_of[core_count] = cpu_id;
+        ++core_count;
+    }
+    __atomic_store_n(&numbered, core_count > 1, __ATOMIC_RELEASE);
+    return core_count;
+}
+
+void task_cores_host(TaskHost& host) {
+    host.lock = &library_lock;
+    host.core = core_number;
+    host.core_count = counted_cores;
+    host.kick = kick;
+    host.halt = halt;
+    host.serialize = serialize;
+    host.relax = relax;
+}
+
+void task_cores_start() {
+    u32 sent = 1;
+    for (u32 core = 1; core < core_count; ++core) {
+        if (smp_start_call(cpu_of[core], &leave_for_own_stack, nullptr)) {
+            ++sent;
+        } else {
+            serial::write("smp: cpu ");
+            serial::write_dec(cpu_of[core]);
+            serial::write(" does not answer\n");
+        }
+    }
+    serial::write("smp: ");
+    serial::write_dec(sent);
+    serial::write(" cpus run tasks\n");
+}
+
+LibraryLock<>& task_cores_lock() {
+    return library_lock;
+}
+
+void task_cores_tick(const TrapFrame& frame, bool slice_end, m68k::Jit& jit) {
+    if (!__atomic_load_n(&numbered, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    const u32 core = this_cpu().core;
+    if (core >= core_count) {
+        return;
+    }
+    TickRecord& record = ticks[core];
+    __atomic_store_n(&record.turn, record.turn + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    record.sample = {frame.rip, frame.rsp, frame.rflags, frame.r15};
+    __atomic_store_n(&record.turn, record.turn + 1, __ATOMIC_RELEASE);
+    if (slice_end) {
+        jit.request_resched(core);
+    }
+}
+
+bool task_cores_sample(u32 core, CoreSample& out) {
+    if (core >= core_count) {
+        return false;
+    }
+    const TickRecord& record = ticks[core];
+    // A few tries do: the processor writes once a millisecond.
+    for (u32 attempt = 0; attempt < 8; ++attempt) {
+        const u32 turn = __atomic_load_n(&record.turn, __ATOMIC_ACQUIRE);
+        if (turn == 0 || (turn & 1) != 0) {
+            continue;
+        }
+        out = record.sample;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&record.turn, __ATOMIC_RELAXED) == turn) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void task_cores_halt_machine() {
+    __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
+    halt_cpu();
+}
+
+}

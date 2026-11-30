@@ -27,8 +27,13 @@
 #include "../common/boot_info.hpp"
 #include "../common/libs/dos.hpp"
 #include "page_alloc.hpp"
+#include "trap_frame.hpp"
 
 namespace hombre {
+
+// Called on every processor's timer tick, with what it interrupted and
+// whether the tick ends a time slice.
+void m68k_timer_tick(const TrapFrame& frame, bool slice_end);
 
 // Runs the 68000 program at `path` on the boot volume with the argument
 // line `args`, as translated code over exec and dos. The guest gets 16 MiB
@@ -40,7 +45,11 @@ namespace hombre {
 // then "m68k: <path> returned <d0>", or "m68k: <exit reason> at pc=0x<pc>"
 // ("budget exhausted" for the block budget), or "m68k: could not load
 // <path>". Diagnostics of the native libraries appear as lines of their
-// own. A setup step that fails logs one "m68k: " line. Always returns.
+// own. A setup step that fails logs one "m68k: " line.
+//
+// With several processors online its tasks run on all of them, and it does
+// not return: once the boot task is done it logs "halting" and halts them.
+// With one it returns.
 //
 // Call it once per boot, after mem_init and after the lower half is gone.
 // drives holds the volume in each floppy drive; DF0: must hold one, the

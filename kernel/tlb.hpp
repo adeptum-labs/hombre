@@ -60,9 +60,10 @@ public:
     static_assert(Cpus <= 64, "a CPU is a bit of a u64");
 
     // Flushes the pages from virt on CPU self and on every other online CPU,
-    // and returns true once all of them have. The caller may have interrupts
-    // off, and is no interrupt handler: self has one request at a time. False
-    // when the wait timed out; waiting(self) names the silent.
+    // and returns true once all of them have, but for one that goes offline
+    // meanwhile: that one uses no translation again. The caller may have
+    // interrupts off, and is no interrupt handler: self has one request at a
+    // time. False when the wait timed out; waiting(self) names the silent.
     template <typename Ops>
     bool run(Ops& ops, u32 self, u64 virt, u64 pages) {
         // The change to the tables is visible to all before the mask of online
@@ -86,10 +87,10 @@ public:
             }
         }
         ops.start_wait();
-        while (waiting(self) != 0) {
+        while ((waiting(self) & ops.online()) != 0) {
             answer(ops, self);
             if (ops.timed_out()) {
-                return waiting(self) == 0;
+                return (waiting(self) & ops.online()) == 0;
             }
             ops.pause();
         }
