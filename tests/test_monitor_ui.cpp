@@ -41,6 +41,7 @@ constexpr u8 kTab = 0x2B;
 constexpr u8 kRight = 0x4F;
 constexpr u8 kLeft = 0x50;
 constexpr u8 kDown = 0x51;
+constexpr u8 kC = 0x06;
 constexpr u8 kE = 0x08;
 constexpr u8 kK = 0x0E;
 constexpr u8 kN = 0x11;
@@ -99,6 +100,14 @@ const MonitorPart* find_kind(const MonitorView& view, MonitorPartKind kind) {
     return nullptr;
 }
 
+u32 kinds(const MonitorView& view, MonitorPartKind kind) {
+    u32 found = 0;
+    for (u32 i = 0; i < view.count; ++i) {
+        found += view.parts[i].kind == kind;
+    }
+    return found;
+}
+
 MonitorSnapshot sample_snapshot() {
     MonitorSnapshot snapshot;
     snapshot.uptime_us = 761000000;
@@ -121,9 +130,9 @@ MonitorSnapshot sample_snapshot() {
 
     snapshot.task_count = 2;
     snapshot.tasks[0] =
-        MonitorTask{0, 0x1000, "Clock", TaskState::Running, false, 0, 630, false, false};
-    snapshot.tasks[1] =
-        MonitorTask{1, 0x2000, "Workbench", TaskState::Waiting, false, 1, 4, false, false};
+        MonitorTask{0, 0x1000, "Clock", TaskState::Running, false, 0, 630, false, false, 0, 0};
+    snapshot.tasks[1] = MonitorTask{1,     0x2000, "Workbench", TaskState::Waiting, false, 1, 4,
+                                    false, false,  -1,          0};
 
     snapshot.drives[0] = MonitorDrive{true, "Workbench3.1"};
     snapshot.drives[1] = MonitorDrive{true, "Extras3.1"};
@@ -145,7 +154,7 @@ void main_window_shows_cpu_memory_lists_and_drives() {
     CHECK_EQ(parts_with_text(view, "MEM"), 1u);
     CHECK_EQ(parts_with_text(view, "chip 12/64 MiB   fast 40/512 MiB"), 1u);
     CHECK_EQ(parts_with_text(view, "kernel 3 MiB/8 MiB     free 2.1 GiB     code 4/64 KiB"), 1u);
-    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  cpu%"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
 
     const MonitorPart* gauge = find_kind(view, MonitorPartKind::Gauge);
     CHECK(gauge != nullptr);
@@ -159,8 +168,8 @@ void main_window_shows_cpu_memory_lists_and_drives() {
     CHECK(workbench != nullptr);
     CHECK(clock->selected);
     CHECK(!workbench->selected);
-    CHECK(trimmed_text(clock->text) == "  Clock                 run      0  63.0");
-    CHECK(trimmed_text(workbench->text) == "  Workbench             wait     1   0.4");
+    CHECK(trimmed_text(clock->text) == "  Clock                 run      0     0   63.0");
+    CHECK(trimmed_text(workbench->text) == "  Workbench             wait     1   (0)    0.4");
     CHECK(view.find(MonitorAction::SelectTask, 2) == nullptr);
 
     const MonitorPart* df0 = view.find(MonitorAction::SelectDrive, 0);
@@ -191,7 +200,209 @@ void many_cores_are_summarised() {
     ui.reset();
     ui.layout(snapshot, view);
 
-    CHECK_EQ(parts_with_text(view, "+53"), 1u);
+    CHECK_EQ(parts_with_text(view, "+33"), 1u);
+    CHECK_EQ(kinds(view, MonitorPartKind::Gauge), 31u);
+}
+
+// The core column holds the processor that runs the task, in brackets the one
+// it last ran on, and a dash for a task that never ran, each ending where the
+// others do.
+void core_column_says_where_each_task_runs_or_last_ran() {
+    MonitorSnapshot snapshot = sample_snapshot();
+    snapshot.task_count = 5;
+    const auto task = [&](u32 slot, TaskState state, i8 core, i8 last_core, u32 permille) {
+        snapshot.tasks[slot] = MonitorTask{slot, 0x1000 * (slot + 1), "t", state, false, 0,
+                                           permille, false, false, core, last_core};
+    };
+    task(0, TaskState::Running, 2, 2, 961);
+    task(1, TaskState::Waiting, -1, 31, 3);
+    task(2, TaskState::Ready, -1, -1, 0);
+    task(3, TaskState::Running, 31, 31, 1000);
+    task(4, TaskState::Waiting, -1, 7, 0);
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+
+    const char* rows[] = {"  t                     run      0     2   96.1",
+                          "  t                     wait     0  (31)    0.3",
+                          "  t                     ready    0     -    0.0",
+                          "  t                     run      0    31  100.0",
+                          "  t                     wait     0   (7)    0.0"};
+    for (u32 i = 0; i < 5; ++i) {
+        const MonitorPart* row = view.find(MonitorAction::SelectTask, i);
+        CHECK(row != nullptr);
+        CHECK(trimmed_text(row->text) == rows[i]);
+    }
+    char text[kMonitorCoreText];
+    monitor_core_text(snapshot.tasks[1], text);
+    CHECK(std::string(text) == "(31)");
+    monitor_core_text(snapshot.tasks[2], text);
+    CHECK(std::string(text) == "-");
+}
+
+bool overlap(const Rect& a, const Rect& b) {
+    return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+}
+
+// From 1 to 32 processors each has a cell of its own: its number, a gauge and
+// its load, inside the group, clear of every other part, with the task list
+// below.
+void every_core_count_up_to_32_shows_each_core() {
+    for (u32 cores = 1; cores <= 32; ++cores) {
+        MonitorSnapshot snapshot = sample_snapshot();
+        snapshot.task_cores = cores;
+        snapshot.cpu_count = cores;
+        for (u32 i = 0; i < cores; ++i) {
+            snapshot.cpus[i] = MonitorCpu{i, true, i % 2 == 0 ? 1000u : 10 * i};
+        }
+        snapshot.task_count = MonitorSnapshot::kMaxTasks;
+        for (u32 i = 0; i < MonitorSnapshot::kMaxTasks; ++i) {
+            snapshot.tasks[i].task_addr = 0x1000 + i * 0x100;
+        }
+        MonitorView view;
+        MonitorUi ui;
+        ui.reset();
+        ui.layout(snapshot, view);
+
+        CHECK(view.count < MonitorView::kMaxParts);
+        CHECK_EQ(kinds(view, MonitorPartKind::Gauge), cores);
+        const MonitorPart* group = find_kind(view, MonitorPartKind::Group);
+        CHECK(group != nullptr);
+        for (u32 i = 0; i < cores; ++i) {
+            const std::string number = std::to_string(i);
+            u32 named = 0;
+            for (u32 p = 0; p < view.count; ++p) {
+                const MonitorPart& part = view.parts[p];
+                const std::string text(part.text);
+                named += overlap(part.box, group->box) && text.find_first_not_of(' ') !=
+                             std::string::npos &&
+                         text.substr(text.find_first_not_of(' ')) == number;
+            }
+            CHECK_EQ(named, 1u);
+        }
+        CHECK_EQ(parts_with_text(view, "100%"), (cores + 1) / 2);
+        for (u32 i = 0; i < view.count; ++i) {
+            const MonitorPart& a = view.parts[i];
+            if (a.kind == MonitorPartKind::Window || a.kind == MonitorPartKind::Group ||
+                !overlap(a.box, group->box)) {
+                continue;
+            }
+            CHECK(a.box.x0 >= group->box.x0 + 4 && a.box.x1 <= group->box.x1 - 4);
+            CHECK(a.box.y0 > group->box.y0 && a.box.y1 < group->box.y1);
+            if (a.kind == MonitorPartKind::Text) {
+                CHECK(static_cast<i32>(std::string(a.text).size()) * 8 <=
+                      a.box.x1 - a.box.x0 + 1);
+                CHECK(a.box.y1 - a.box.y0 + 1 >= 8);
+            }
+            for (u32 j = 0; j < view.count; ++j) {
+                const MonitorPart& b = view.parts[j];
+                if (i == j || b.kind == MonitorPartKind::Window ||
+                    b.kind == MonitorPartKind::Group) {
+                    continue;
+                }
+                const Rect near{a.box.x0 - 1, a.box.y0, a.box.x1 + 1, a.box.y1};
+                CHECK(!overlap(near, b.box));
+            }
+        }
+        // Still a list to work with.
+        CHECK(view.find(MonitorAction::SelectTask, 11) != nullptr);
+    }
+}
+
+// The list shows as many rows as the processors leave room for, and keys keep
+// the selection among them.
+void the_selection_stays_in_view_below_many_cores() {
+    MonitorSnapshot snapshot = sample_snapshot();
+    snapshot.cpu_count = 32;
+    for (u32 i = 0; i < 32; ++i) {
+        snapshot.cpus[i] = MonitorCpu{i, true, 0};
+    }
+    snapshot.task_count = MonitorSnapshot::kMaxTasks;
+    for (u32 i = 0; i < MonitorSnapshot::kMaxTasks; ++i) {
+        snapshot.tasks[i].task_addr = 0x1000 + i * 0x100;
+        snapshot.tasks[i].slot = i;
+    }
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+    for (u32 i = 1; i < MonitorSnapshot::kMaxTasks; ++i) {
+        CHECK(press(ui, snapshot, kDown).op == MonitorOp::None);
+        ui.layout(snapshot, view);
+        const MonitorPart* row = view.find(MonitorAction::SelectTask, i);
+        CHECK(row != nullptr);
+        CHECK(row->selected);
+        const MonitorPart* scroller = view.find(MonitorAction::Scroll);
+        CHECK(row->box.y0 >= scroller->box.y0 && row->box.y1 <= scroller->box.y1);
+    }
+}
+
+// With several processors a button, and the C key, ask for one of them alone
+// or for all again, as the line beside it says things are.
+void the_core_toggle_asks_for_one_core_or_all() {
+    MonitorSnapshot snapshot = sample_snapshot();
+    snapshot.task_cores = 4;
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+    const MonitorPart* toggle = view.find(MonitorAction::Cores);
+    CHECK(toggle != nullptr);
+    CHECK(std::string(toggle->text) == "One core");
+    CHECK_EQ(parts_with_text(view, "tasks on all cores"), 1u);
+
+    const auto click = [&] {
+        const i32 x = (toggle->box.x0 + toggle->box.x1) / 2;
+        const i32 y = (toggle->box.y0 + toggle->box.y1) / 2;
+        CHECK(ui.mouse(MonitorMouse{x, y, 1, 0, 0}, snapshot, view).op == MonitorOp::None);
+        return ui.mouse(MonitorMouse{x, y, 0, 0, 1}, snapshot, view).op;
+    };
+    CHECK(click() == MonitorOp::OneCore);
+    CHECK(press(ui, snapshot, kC).op == MonitorOp::OneCore);
+
+    snapshot.one_core = true;
+    ui.layout(snapshot, view);
+    toggle = view.find(MonitorAction::Cores);
+    CHECK(std::string(toggle->text) == "All cores");
+    CHECK_EQ(parts_with_text(view, "tasks on core 0 only"), 1u);
+    CHECK(click() == MonitorOp::AllCores);
+    CHECK(press(ui, snapshot, kC).op == MonitorOp::AllCores);
+
+    // It is there beside the list of drives, the registers and the files too.
+    CHECK(press(ui, snapshot, kTab).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kC).op == MonitorOp::AllCores);
+    CHECK(press(ui, snapshot, kEnter).op == MonitorOp::ListDirectory);
+    ui.layout(snapshot, view);
+    CHECK(view.find(MonitorAction::Cores) != nullptr);
+    CHECK(press(ui, snapshot, kC).op == MonitorOp::AllCores);
+    CHECK(press(ui, snapshot, kEscape).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kTab).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kEnter).op == MonitorOp::Inspect);
+    ui.layout(snapshot, view);
+    CHECK(view.find(MonitorAction::Cores) != nullptr);
+    CHECK(press(ui, snapshot, kC).op == MonitorOp::AllCores);
+    CHECK(press(ui, snapshot, kEscape).op == MonitorOp::None);
+
+    // A question under way takes the key as a no.
+    CHECK(press(ui, snapshot, kR).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kC).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kY).op == MonitorOp::None);
+}
+
+void one_processor_has_no_core_toggle() {
+    MonitorSnapshot snapshot = sample_snapshot();
+    snapshot.cpu_count = 1;
+    snapshot.task_cores = 1;
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+    CHECK(view.find(MonitorAction::Cores) == nullptr);
+    CHECK_EQ(parts_with_text(view, "tasks on all cores"), 0u);
+    CHECK(press(ui, snapshot, kC).op == MonitorOp::None);
+    CHECK_EQ(kinds(view, MonitorPartKind::Gauge), 1u);
+    CHECK_EQ(parts_with_text(view, "68%"), 1u);
 }
 
 // Every core is named, and nothing in the processor group comes close enough
@@ -390,7 +601,7 @@ void inspect_view_shows_registers_and_waiting() {
 
     snapshot.task_count = 0;
     ui.layout(snapshot, view);
-    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  cpu%"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
     CHECK(view.find(MonitorAction::SelectTask, 0) == nullptr);
 }
 
@@ -484,7 +695,7 @@ void browsing_into_and_out_of_directories() {
     CHECK(press(ui, snapshot, kEscape).op == MonitorOp::None);
 
     ui.layout(snapshot, view);
-    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  cpu%"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
 }
 
 }
@@ -493,6 +704,11 @@ int main() {
     main_window_shows_cpu_memory_lists_and_drives();
     many_cores_are_summarised();
     cores_are_numbered_and_apart();
+    core_column_says_where_each_task_runs_or_last_ran();
+    every_core_count_up_to_32_shows_each_core();
+    the_selection_stays_in_view_below_many_cores();
+    the_core_toggle_asks_for_one_core_or_all();
+    one_processor_has_no_core_toggle();
     held_keys_act_once();
     requests_carry_their_fields();
     confirmations_are_accepted_and_refused();

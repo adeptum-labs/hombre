@@ -59,7 +59,8 @@ enum class MonitorAction : u8 {
     Back,
     Scroll,
     Confirm,
-    Dismiss
+    Dismiss,
+    Cores
 };
 
 // One painted and hit-tested piece of the monitor window. A part with an

@@ -20,14 +20,23 @@
 | Contact: info@adeptum.se
 
 | Keeps the processor to itself until something ends it: prints a line, takes
-| Forbid unless its argument starts with n, and loops.
+| Forbid unless its argument starts with n, and loops. With an argument that
+| starts with t it holds Forbid for HOLD_TICKS only: it says so before it
+| forbids, watches the clock, permits, says that too and loops on.
 
         .set    Forbid, -132
+        .set    Permit, -138
         .set    CloseLibrary, -414
         .set    OpenLibrary, -552
         .set    Write, -48
         .set    Output, -60
+        .set    DateStamp, -192
 
+        .set    ds_Minute, 4
+        .set    ds_Tick, 8
+        .set    DATESTAMP_BYTES, 12
+        .set    TICKS_PER_MINUTE, 3000
+        .set    HOLD_TICKS, 400
         .set    RETURN_FAIL, 20
 
         .text
@@ -44,18 +53,14 @@ _start:
         tst.l   %d0
         beq.s   fail
         movea.l %d0,%a5
-        movea.l %a5,%a6
-        jsr     Output(%a6)
-        move.l  %d0,%d1
         lea     message(%pc),%a0
-        move.l  %a0,%d2
-        move.l  %d3,-(%sp)
-        moveq   #message_end-message,%d3
-        jsr     Write(%a6)
-        move.l  (%sp)+,%d3
+        moveq   #message_end-message,%d0
+        bsr     print
         movea.l 4.w,%a6
         cmpi.b  #'n',%d3
         beq.s   spin
+        cmpi.b  #'t',%d3
+        beq.s   timed
         jsr     Forbid(%a6)
 spin:   bra.s   spin
 
@@ -63,7 +68,54 @@ fail:   moveq   #RETURN_FAIL,%d0
         movem.l (%sp)+,%d2-%d3/%a5-%a6
         rts
 
+| D4 = the time Forbid was taken, in ticks since midnight.
+timed:  lea     forbidding(%pc),%a0
+        moveq   #forbidding_end-forbidding,%d0
+        bsr.s   print
+        movea.l 4.w,%a6
+        jsr     Forbid(%a6)
+        bsr.s   now
+        move.l  %d0,%d4
+1:      move.w  #20000,%d0
+2:      dbra    %d0,2b
+        bsr.s   now
+        sub.l   %d4,%d0
+        cmpi.l  #HOLD_TICKS,%d0
+        blo.s   1b
+        movea.l 4.w,%a6
+        jsr     Permit(%a6)
+        lea     permitted(%pc),%a0
+        moveq   #permitted_end-permitted,%d0
+        bsr.s   print
+        bra.s   spin
+
+| Writes the D0 bytes at A0 to the output.
+print:  movem.l %d2-%d3/%a6,-(%sp)
+        move.l  %a0,%d2
+        move.l  %d0,%d3
+        movea.l %a5,%a6
+        jsr     Output(%a6)
+        move.l  %d0,%d1
+        jsr     Write(%a6)
+        movem.l (%sp)+,%d2-%d3/%a6
+        rts
+
+| D0 = the clock's ticks since midnight.
+now:    lea     -DATESTAMP_BYTES(%sp),%sp
+        move.l  %sp,%d1
+        movea.l %a5,%a6
+        jsr     DateStamp(%a6)
+        move.l  ds_Minute(%sp),%d0
+        mulu    #TICKS_PER_MINUTE,%d0
+        add.l   ds_Tick(%sp),%d0
+        lea     DATESTAMP_BYTES(%sp),%sp
+        rts
+
 dosname:        .asciz  "dos.library"
 message:        .ascii  "spintest: spinning\n"
 message_end:
+forbidding:     .ascii  "spintest: forbidding\n"
+forbidding_end:
+permitted:      .ascii  "spintest: permitted\n"
+permitted_end:
         .even

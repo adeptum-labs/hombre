@@ -614,15 +614,27 @@ check-smp: image image-fault5
 # Tasks on four processors: two busy commands run at the same moment, each
 # seeing the other count; a stress program's tasks keep their shared counters
 # exact under Forbid, Disable, a semaphore, the inline FORBID and the DOS
-# list's lock, wake each other and are removed; and the monitor opens beside
-# them.
+# list's lock, wake each other and are removed, while the monitor, open beside
+# them, takes the other processors out of use and gives them back. Then, with
+# four commands that spin, the monitor's core column and its core toggle: all
+# four processors run one each; told to use one, the first runs them all; and
+# all again. The same holds once a command that keeps Forbid for a while lets
+# go, though the toggle came while it forbade.
 MP_TYPE_STRESS := sendkey m;sendkey p;sendkey s;sendkey t;sendkey r;sendkey e;sendkey s;sendkey s;sendkey ret
+MP_TYPE_SPIN := r u n spc s p i n t e s t spc n ret
+MP_TYPE_HOLD := sendkey r;sendkey u;sendkey n;sendkey spc;sendkey s;sendkey p;sendkey i;sendkey n;sendkey t;sendkey e;sendkey s;sendkey t;sendkey spc;sendkey t;sendkey ret
+WAIT_1S := $(MONITOR_STEP);$(MONITOR_STEP)
+WAIT_3S := $(WAIT_1S);$(WAIT_1S);$(WAIT_1S)
+MP_TOGGLE := sendkey c;$(WAIT_1S)
+MP_STRESS_MONITOR := sendkey f12;$(WAIT_1S);$(MP_TOGGLE);$(MP_TOGGLE);$(MP_TOGGLE);$(MP_TOGGLE);sendkey f12;$(MONITOR_STEP)
+MP_ONE_AND_ALL := $(WAIT_1S);sendkey f12;$(WAIT_3S);sendkey c;$(WAIT_3S);sendkey c;$(WAIT_3S);sendkey f12;$(MONITOR_STEP)
+MP_ONE_UNDER_FORBID := $(MP_TYPE_HOLD);$(WAIT_3S);sendkey f12;$(MONITOR_STEP);sendkey c;$(WAIT_4S);$(WAIT_4S);sendkey f12;$(MONITOR_STEP);sendkey f12;$(WAIT_3S)
 
 check-mp: image $(TEST_DISK)
 	tools/boot_check.sh --smp 4 --disk $(TEST_DISK) \
 	    --keys "r u n spc m p b u s y spc a ret r u n spc m p b u s y spc b ret" \
 	    --mouse-after "mpbusy: B ran alongside A" \
-	    --mouse "$(MONITOR_STEP);$(MP_TYPE_STRESS);sendkey f12;$(WAIT_4S);sendkey f12;$(MONITOR_STEP)" \
+	    --mouse "$(MONITOR_STEP);$(MP_TYPE_STRESS);$(MP_STRESS_MONITOR)" \
 	    --absent "panic:" --absent "watchdog:" --absent "never ran alongside" \
 	    --absent "total wrong" --absent "signals wrong" --absent "removed task wrong" \
 	    "acpi: 4 cpus, 4 enabled" "smp: 4 cpus run tasks" \
@@ -632,7 +644,24 @@ check-mp: image $(TEST_DISK)
 	    "mpstress: dos list total ok" "mpstress: signals ok" \
 	    "mpstress: removed task stopped" "mpstress: done" \
 	    "m68k: C:mpstress returned 0" "monitor: lock taken " "monitor: closed" \
+	    "exec: tasks run on core 0 only" "exec: tasks run on all cores" \
 	    "dos: CLI 2 ended, returned 0" "dos: CLI 3 ended, returned 0"
+	tools/boot_check.sh --smp 4 --disk $(TEST_DISK) \
+	    --keys "$(MP_TYPE_SPIN) $(MP_TYPE_SPIN) $(MP_TYPE_SPIN) $(MP_TYPE_SPIN)" \
+	    --mouse-after "spintest: spinning" \
+	    --mouse "$(MP_ONE_AND_ALL);$(MP_ONE_UNDER_FORBID)" \
+	    --absent "panic:" --absent "watchdog:" --absent "monitor: request dropped" \
+	    "smp: 4 cpus run tasks" "monitor: core load " \
+	    "monitor: task C:spintest core 0 cpu " "monitor: task C:spintest core 1 cpu " \
+	    "monitor: task C:spintest core 2 cpu " "monitor: task C:spintest core 3 cpu " \
+	    "monitor: task C:spintest core (0) cpu " "spintest: permitted"
+	bash tools/log_order.sh build/serial.log \
+	    "monitor: tasks on all cores" "monitor: 4 of 4 cores run tasks: 0 1 2 3" \
+	    "exec: tasks run on core 0 only" "monitor: tasks on core 0 only" \
+	    "monitor: 1 of 4 cores run tasks: 0" "exec: tasks run on all cores" \
+	    "monitor: tasks on all cores" "monitor: 4 of 4 cores run tasks: 0 1 2 3" \
+	    "spintest: forbidding" "exec: tasks run on core 0 only" "spintest: permitted" \
+	    "monitor: tasks on core 0 only" "monitor: 1 of 4 cores run tasks: 0"
 
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not

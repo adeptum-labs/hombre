@@ -255,6 +255,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
     if (frame->vector == kApicTimerVector) {
         const bool slice_end = apic_handle_timer_irq();
         m68k_timer_tick(*frame, slice_end);
+        monitor_core_tick();
         // The USB devices, the log lines and the monitor are the boot CPU's.
         if (this_cpu().cpu_id == 0) {
             monitor_timer_tick(*frame);

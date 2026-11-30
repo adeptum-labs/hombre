@@ -53,9 +53,10 @@ struct MonitorStranded {
 };
 
 struct MonitorHost {
-    // The scheduler slot that runs on the boot CPU and its task. Asked
-    // without the lock.
-    void (*current_task)(i32& slot, u32& task_addr) = nullptr;
+    // The scheduler slot that the numbered processor runs and its task. False
+    // while another processor keeps it out, as under Forbid, when it only
+    // waits. Asked without the lock, by each processor of itself.
+    bool (*current_task)(u32 core, i32& slot, u32& task_addr) = nullptr;
     // Takes the system's lock if no processor holds it, so that snapshot,
     // inspect, refresh_screen and stranded may read what the tasks keep; leave
     // gives it back after a true enter. With one processor enter always
@@ -84,9 +85,10 @@ struct MonitorHost {
     // task_addr; frame is what the tick interrupted.
     void (*inspect)(u32 slot, u32 task_addr, const TrapFrame& frame,
                     MonitorInspect& out) = nullptr;
-    // Posts a request to suspend, resume or end a task, carried out in
-    // normal context. Needs no lock.
-    void (*rescue)(const MonitorRequest& request) = nullptr;
+    // Posts a request to suspend, resume or end a task, or to have one
+    // processor or all of them run tasks, carried out in normal context. Needs
+    // no lock. False when there is no room for it, and it is dropped.
+    bool (*rescue)(const MonitorRequest& request) = nullptr;
     // Posts a request to list a directory or put a disk in a drive or take
     // it out, carried out in normal context.
     void (*disk)(const MonitorRequest& request) = nullptr;
@@ -94,7 +96,11 @@ struct MonitorHost {
 
 void monitor_set_host(const MonitorHost& host);
 
-// Called on every tick of the timer.
+// Called on every tick of every processor's timer: counts what the processor
+// was doing.
+void monitor_core_tick();
+
+// Called on every tick of the boot processor's timer.
 void monitor_timer_tick(const TrapFrame& frame);
 
 }

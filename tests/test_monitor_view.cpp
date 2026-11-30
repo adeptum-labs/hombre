@@ -262,7 +262,7 @@ void list_shows_tasks_with_state_priority_and_cpu() {
     for (u32 i = 0; i < rig.view.count; ++i) {
         const MonitorPart& part = rig.view.parts[i];
         if (part.kind == MonitorPartKind::Text &&
-            std::string(part.text).find("state  pri  cpu%") != std::string::npos) {
+            std::string(part.text).find("state  pri  core  cpu%") != std::string::npos) {
             found_header = true;
         }
     }
@@ -564,6 +564,44 @@ void scroller_knob_drag_and_track_page() {
     CHECK(scroll->knob.y0 > track.y0);
 }
 
+// The core toggle lies clear of every other target, in each of the window's
+// views, is painted raised and sunk while held, and does nothing under a
+// dialog.
+void core_toggle_is_a_button_of_its_own() {
+    Rig rig;
+    rig.snapshot.task_cores = 4;
+    set_entries(rig.snapshot, "DH0:", {{"Disks", true}});
+    rig.layout();
+    check_parts_in_window(rig.view);
+    check_actions_do_not_overlap(rig.view);
+    const MonitorPart toggle = rig.part(MonitorAction::Cores);
+    CHECK(!toggle.pressed);
+
+    std::vector<u8> pens(kMonitorWidth * kMonitorHeight, 0xAB);
+    BitmapSurface bitmap;
+    bitmap.init(pens.data());
+    paint_monitor(bitmap.surface(), rig.view);
+    CHECK_EQ(pens[(toggle.box.y0 + 1) * kMonitorWidth + toggle.box.x0 + 1], chrome::kFrameLight);
+
+    const i32 x = (toggle.box.x0 + toggle.box.x1) / 2;
+    const i32 y = (toggle.box.y0 + toggle.box.y1) / 2;
+    CHECK(rig.ui.mouse(MonitorMouse{x, y, 1, 0, 0}, rig.snapshot, rig.view).op ==
+          MonitorOp::None);
+    CHECK(rig.part(MonitorAction::Cores).pressed);
+    CHECK(rig.ui.mouse(MonitorMouse{x, y, 0, 0, 1}, rig.snapshot, rig.view).op ==
+          MonitorOp::OneCore);
+
+    CHECK(key_press(rig.ui, rig.snapshot, kTab).op == MonitorOp::None);
+    CHECK(key_press(rig.ui, rig.snapshot, kEnter).op == MonitorOp::ListDirectory);
+    rig.layout();
+    check_actions_do_not_overlap(rig.view);
+    CHECK(click(rig, MonitorAction::Cores, 0, 1000).op == MonitorOp::OneCore);
+    CHECK(key_press(rig.ui, rig.snapshot, kEscape).op == MonitorOp::None);
+
+    CHECK(click(rig, MonitorAction::Reboot, 0, 2000).op == MonitorOp::None);
+    CHECK(click(rig, MonitorAction::Cores, 0, 3000).op == MonitorOp::None);
+}
+
 void close_gadget_requests_close() {
     Rig rig;
     const MonitorRequest request = click(rig, MonitorAction::Close, 0, 0);
@@ -796,6 +834,7 @@ int main() {
     browser_double_click_opens_drawer_or_inserts();
     wheel_scrolls_without_moving_the_selection();
     scroller_knob_drag_and_track_page();
+    core_toggle_is_a_button_of_its_own();
     close_gadget_requests_close();
     buttons_held_at_start_cause_no_click();
     row_gone_before_release_acts_on_nothing();

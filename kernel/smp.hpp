@@ -44,10 +44,6 @@ void smp_register_boot_cpu(PerCpu& cpu);
 // and interrupts are on, and before the boot disk work.
 void smp_start_aps(const BootInfo& info);
 
-// True when the application processor with this APIC id has marked itself
-// online.
-bool smp_cpu_online(u32 apic_id);
-
 // The online CPUs: bit n names cpu n. The boot core, cpu 0, is one until it
 // halts for good.
 u64 smp_online_mask();

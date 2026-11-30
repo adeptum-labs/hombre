@@ -597,15 +597,6 @@ void smp_start_aps(const BootInfo& info) {
     log_online_count(started);
 }
 
-bool smp_cpu_online(u32 apic_id) {
-    for (u32 i = 0; i < ap_count; ++i) {
-        if (aps[i].apic_id == apic_id) {
-            return smp_cpu(aps[i].cpu_id) != nullptr;
-        }
-    }
-    return false;
-}
-
 u64 smp_online_mask() {
     return __atomic_load_n(&online_mask, __ATOMIC_ACQUIRE);
 }

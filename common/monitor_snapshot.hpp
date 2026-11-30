@@ -23,13 +23,16 @@
 
 #pragma once
 
+#include "format.hpp"
 #include "sched.hpp"
 #include "types.hpp"
 
 namespace hombre {
 
 struct MonitorCpu {
-    u32 apic_id = 0;
+    // The processor's number, as the task list names it, for one that runs
+    // tasks; the others are numbered after those.
+    u32 number = 0;
     bool started = false;
     u32 busy_permille = 0;
 };
@@ -44,7 +47,33 @@ struct MonitorTask {
     u32 cpu_permille = 0;
     bool forbid = false;
     bool disable = false;
+    // The processor that runs it and the one it last ran on, -1 for none.
+    i8 core = -1;
+    i8 last_core = -1;
 };
+
+constexpr u32 kMonitorCoreText = 8;
+
+// The core column of the task list: the processor that runs the task, in
+// brackets the one it last ran on, a dash for a task that never ran.
+inline void monitor_core_text(const MonitorTask& task, char (&out)[kMonitorCoreText]) {
+    const i8 core = task.core >= 0 ? task.core : task.last_core;
+    u32 length = 0;
+    if (core < 0) {
+        out[length++] = '-';
+    } else {
+        const bool last = task.core < 0;
+        if (last) {
+            out[length++] = '(';
+        }
+        length += static_cast<u32>(
+            format_u64(out + length, kMonitorCoreText - length, static_cast<u64>(core), 10));
+        if (last) {
+            out[length++] = ')';
+        }
+    }
+    out[length] = '\0';
+}
 
 struct MonitorInspect {
     bool valid = false;
@@ -90,6 +119,9 @@ struct MonitorSnapshot {
 
     MonitorCpu cpus[kMaxCpus]{};
     u32 cpu_count = 0;
+    // How many processors may run tasks, and whether only the first one does.
+    u32 task_cores = 1;
+    bool one_core = false;
 
     u32 chip_free = 0;
     u32 chip_total = 0;

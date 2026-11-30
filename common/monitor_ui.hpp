@@ -43,6 +43,8 @@ enum class MonitorOp : u8 {
     ListDirectory,
     Insert,
     Eject,
+    OneCore,
+    AllCores,
 };
 
 struct MonitorRequest {
@@ -81,17 +83,13 @@ private:
     static constexpr i32 kTextHeight = 10;
     static constexpr i32 kCpuGroupHeight = 52;
     static constexpr i32 kMemoryGroupHeight = 40;
-    static constexpr i32 kCpuColumns = 6;
-    static constexpr i32 kCpuRows = 2;
-    static constexpr i32 kCpuCellWidth = 98;
-    static constexpr i32 kCpuCellHeight = 20;
-    // In a cell: the core's number, then its gauge and load, or "off".
-    static constexpr i32 kCpuIdWidth = 24;
-    static constexpr i32 kCpuGaugeOffset = 30;
-    static constexpr i32 kCpuGaugeWidth = 28;
-    static constexpr i32 kCpuGaugeHeight = 12;
-    static constexpr i32 kCpuLabelOffset = 62;
+    static constexpr i32 kCpuCellLeft = 8;
+    static constexpr i32 kCpuCellTop = 16;
     static constexpr i32 kCpuLabelWidth = 32;
+    // Beside the processor group's title: how many run tasks, and the button
+    // that changes it.
+    static constexpr i32 kToggleWidth = 88;
+    static constexpr i32 kToggleHeight = 13;
     static constexpr i32 kRowPitch = 11;
     static constexpr i32 kScrollerWidth = 14;
     static constexpr i32 kScrollerGap = 6;
@@ -121,18 +119,20 @@ private:
     static constexpr i32 content_bottom() {
         return kWindowMargin + kWindowHeight - 1 - kContentInset;
     }
-    static constexpr i32 header_top() {
-        return content_top() + kCpuGroupHeight + kGroupGap + kMemoryGroupHeight + kGroupGap;
-    }
-    static constexpr i32 rows_top() { return header_top() + kTextHeight; }
     static constexpr i32 status_top() { return content_bottom() - kTextHeight + 1; }
     static constexpr i32 drives_top() { return status_top() - kGroupGap - kDriveHeight; }
     static constexpr i32 buttons_top() { return drives_top() - kGroupGap - kButtonHeight; }
     static constexpr i32 rows_bottom() { return buttons_top() - kGroupGap - 1; }
-    static constexpr u32 list_rows() {
+    // The list begins below the processor group, whose height goes with the
+    // number of processors.
+    i32 header_top() const {
+        return content_top() + cpu_height_ + kGroupGap + kMemoryGroupHeight + kGroupGap;
+    }
+    i32 rows_top() const { return header_top() + kTextHeight; }
+    u32 list_rows() const {
         return static_cast<u32>((rows_bottom() - rows_top() + 1) / kRowPitch);
     }
-    static constexpr Rect list_row_box(u32 row) {
+    Rect list_row_box(u32 row) const {
         const i32 y = rows_top() + static_cast<i32>(row) * kRowPitch;
         return Rect{content_left(), y, content_right() - kScrollerWidth - kScrollerGap,
                     y + kTextHeight - 1};
@@ -140,6 +140,27 @@ private:
     static constexpr i32 button_left(u32 button) {
         return content_left() + static_cast<i32>(button) * (kButtonWidth + kButtonGap);
     }
+
+    // The cells of the processor group, row by row. In each: the processor's
+    // number, then its gauge and load, or "off".
+    struct CpuGrid {
+        u32 columns, rows;
+        i32 cell_width, row_pitch, id_width, gauge_offset, gauge_width, gauge_height,
+            label_offset;
+    };
+    static constexpr CpuGrid kWideCpus{6, 2, 98, 20, 24, 30, 28, 12, 62};
+    static constexpr CpuGrid kCloseCpus{8, 4, 73, 12, 16, 18, 14, 10, 34};
+
+    // Up to 12 processors have room between them; more stand closer.
+    static constexpr const CpuGrid& cpu_grid(u32 cores) {
+        return cores <= kWideCpus.columns * kWideCpus.rows ? kWideCpus : kCloseCpus;
+    }
+    static u32 cpu_count(const MonitorSnapshot& snapshot);
+    static i32 cpu_group_height(u32 cores);
+    static void add_cpu_cell(MonitorView& view, const CpuGrid& grid, i32 x, i32 y,
+                             const MonitorCpu& cpu);
+    void add_cpu_group(MonitorView& view, const Rect& box, const MonitorSnapshot& snapshot);
+    static MonitorRequest cores_request(const MonitorSnapshot& snapshot);
 
     struct Key {
         KeyCode code = KeyCode::Character;
@@ -196,6 +217,18 @@ private:
                 add('0');
             }
             add(digits);
+        }
+
+        // As add_field, with s against the field's right end.
+        void add_right(const char* s, u32 width) {
+            u32 used = 0;
+            while (s[used] != '\0') {
+                ++used;
+            }
+            for (; used < width; ++used) {
+                add(' ');
+            }
+            add(s);
         }
 
         void add_field(const char* s, u32 width) {
@@ -274,10 +307,10 @@ private:
     static void add_text_part(MonitorView& view, const Rect& box, const char* text, bool warning);
     static void add_button(MonitorView& view, const Rect& box, const char* label,
                            MonitorAction action, bool disabled);
-    static void add_scroller(MonitorView& view, const Rect& box, u32 total, u32 scroll);
+    void add_scroller(MonitorView& view, const Rect& box, u32 total, u32 scroll) const;
     void add_drive(MonitorView& view, u32 drive, const MonitorSnapshot& snapshot);
     static void clamp_scroll(u32& scroll, u32 total, u32 visible);
-    static void scroll_by(u32& scroll, i64 delta, u32 total);
+    void scroll_by(u32& scroll, i64 delta, u32 total) const;
 
     MonitorRequest mouse_press(const MonitorMouse& mouse_state, const MonitorSnapshot& snapshot,
                                const MonitorView& view);
@@ -310,6 +343,8 @@ private:
     char browser_path_[kPathBytes]{};
     u32 inspect_addr_ = 0;
     bool follow_selection_ = false;
+    // The height of the processor group in the snapshot looked at last.
+    i32 cpu_height_ = kCpuGroupHeight;
     i32 mouse_x_ = 0;
     i32 mouse_y_ = 0;
     u8 mouse_buttons_ = 0;
@@ -343,6 +378,7 @@ inline void MonitorUi::reset() {
     browser_path_[0] = '\0';
     inspect_addr_ = 0;
     follow_selection_ = false;
+    cpu_height_ = kCpuGroupHeight;
     mouse_x_ = 0;
     mouse_y_ = 0;
     mouse_buttons_ = 0;
@@ -549,7 +585,26 @@ inline MonitorRequest MonitorUi::path_request(MonitorOp op, u32 drive, const cha
     return request;
 }
 
+inline u32 MonitorUi::cpu_count(const MonitorSnapshot& snapshot) {
+    return snapshot.cpu_count < MonitorSnapshot::kMaxCpus ? snapshot.cpu_count
+                                                          : MonitorSnapshot::kMaxCpus;
+}
+
+inline i32 MonitorUi::cpu_group_height(u32 cores) {
+    const CpuGrid& grid = cpu_grid(cores);
+    const u32 filled = (cores + grid.columns - 1) / grid.columns;
+    const u32 rows = filled < grid.rows ? filled : grid.rows;
+    const i32 needed = kCpuCellTop + static_cast<i32>(rows - 1) * grid.row_pitch +
+                       grid.gauge_height + 5;
+    return rows != 0 && needed > kCpuGroupHeight ? needed : kCpuGroupHeight;
+}
+
+inline MonitorRequest MonitorUi::cores_request(const MonitorSnapshot& snapshot) {
+    return task_request(snapshot.one_core ? MonitorOp::AllCores : MonitorOp::OneCore, 0, 0);
+}
+
 inline void MonitorUi::sync(const MonitorSnapshot& snapshot) {
+    cpu_height_ = cpu_group_height(cpu_count(snapshot));
     const u32 total = task_count(snapshot);
     if (total == 0) {
         task_index_ = 0;
@@ -622,6 +677,9 @@ inline MonitorRequest MonitorUi::key_report(const u8 report[8],
 }
 
 inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapshot& snapshot) {
+    if (is_char(key, 'c') && snapshot.task_cores > 1) {
+        return cores_request(snapshot);
+    }
     switch (mode_) {
     case Mode::Main:
         return handle_main(key, snapshot);
@@ -948,9 +1006,14 @@ inline void MonitorUi::add_task_fields(const MonitorTask& task, Text<80>& text) 
     text.add_field(priority.text, 3);
     text.add(' ');
     text.add(' ');
+    char core[kMonitorCoreText];
+    monitor_core_text(task, core);
+    text.add_right(core, 4);
+    text.add(' ');
+    text.add(' ');
     Text<8> cpu;
     add_cpu(cpu, task.cpu_permille);
-    text.add_field(cpu.text, 5);
+    text.add_right(cpu.text, 5);
 }
 
 inline MonitorPart* MonitorUi::add_part(MonitorView& view, MonitorPartKind kind,
@@ -988,7 +1051,8 @@ inline void MonitorUi::add_button(MonitorView& view, const Rect& box, const char
     }
 }
 
-inline void MonitorUi::add_scroller(MonitorView& view, const Rect& box, u32 total, u32 scroll) {
+inline void MonitorUi::add_scroller(MonitorView& view, const Rect& box, u32 total,
+                                    u32 scroll) const {
     const u32 visible = list_rows();
     const i32 track = box.y1 - box.y0 + 1;
     i32 knob_height = track;
@@ -1034,7 +1098,7 @@ inline void MonitorUi::clamp_scroll(u32& scroll, u32 total, u32 visible) {
     }
 }
 
-inline void MonitorUi::scroll_by(u32& scroll, i64 delta, u32 total) {
+inline void MonitorUi::scroll_by(u32& scroll, i64 delta, u32 total) const {
     const u32 visible = list_rows();
     const u32 max = total > visible ? total - visible : 0;
     i64 value = static_cast<i64>(scroll) + delta;
@@ -1045,6 +1109,71 @@ inline void MonitorUi::scroll_by(u32& scroll, i64 delta, u32 total) {
         value = static_cast<i64>(max);
     }
     scroll = static_cast<u32>(value);
+}
+
+inline void MonitorUi::add_cpu_cell(MonitorView& view, const CpuGrid& grid, i32 x, i32 y,
+                                    const MonitorCpu& cpu) {
+    const i32 y1 = y + grid.gauge_height - 1;
+    Text<8> number;
+    number.add_padded(cpu.number, static_cast<u32>(grid.id_width / chrome::Metrics{}.font_width),
+                      ' ');
+    add_text_part(view, Rect{x, y, x + grid.id_width - 1, y1}, number.text, false);
+    const i32 left = x + grid.gauge_offset;
+    const i32 right = x + grid.label_offset + kCpuLabelWidth - 1;
+    if (!cpu.started) {
+        add_text_part(view, Rect{left, y, right, y1}, "off", false);
+        return;
+    }
+    const u32 permille = cpu.busy_permille > 1000 ? 1000 : cpu.busy_permille;
+    if (MonitorPart* gauge = add_part(view, MonitorPartKind::Gauge,
+                                      Rect{left, y, left + grid.gauge_width - 1, y1})) {
+        gauge->permille = permille;
+    }
+    Text<8> percent;
+    percent.add_padded(permille / 10, 2, ' ');
+    percent.add('%');
+    add_text_part(view, Rect{x + grid.label_offset, y, right, y1}, percent.text, false);
+}
+
+inline void MonitorUi::add_cpu_group(MonitorView& view, const Rect& box,
+                                     const MonitorSnapshot& snapshot) {
+    add_group(view, box, "CPU");
+    if (snapshot.task_cores > 1) {
+        const Rect toggle{box.x1 - kCpuCellLeft - kToggleWidth + 1, box.y0 + 2,
+                          box.x1 - kCpuCellLeft, box.y0 + 2 + kToggleHeight - 1};
+        add_button(view, toggle, snapshot.one_core ? "All cores" : "One core",
+                   MonitorAction::Cores, false);
+        const char* const now =
+            snapshot.one_core ? "tasks on core 0 only" : "tasks on all cores";
+        const i32 width = static_cast<i32>(text_length(now)) * chrome::Metrics{}.font_width;
+        add_text_part(view,
+                      Rect{toggle.x0 - kCpuCellLeft - width, box.y0 + 3,
+                           toggle.x0 - kCpuCellLeft - 1, box.y0 + 12},
+                      now, false);
+    }
+    const u32 cores = cpu_count(snapshot);
+    const CpuGrid& grid = cpu_grid(cores);
+    const u32 cells = grid.columns * grid.rows;
+    const u32 shown = cores > cells ? cells - 1 : cores;
+    const auto cell_left = [&](u32 i) {
+        return box.x0 + kCpuCellLeft + static_cast<i32>(i % grid.columns) * grid.cell_width;
+    };
+    const auto cell_top = [&](u32 i) {
+        return box.y0 + kCpuCellTop + static_cast<i32>(i / grid.columns) * grid.row_pitch;
+    };
+    for (u32 i = 0; i < shown; ++i) {
+        add_cpu_cell(view, grid, cell_left(i), cell_top(i), snapshot.cpus[i]);
+    }
+    if (cores > cells) {
+        Text<16> more;
+        more.add('+');
+        more.add_padded(cores - shown, 1, ' ');
+        add_text_part(view,
+                      Rect{cell_left(shown), cell_top(shown),
+                           cell_left(shown) + grid.label_offset + kCpuLabelWidth - 1,
+                           cell_top(shown) + grid.gauge_height - 1},
+                      more.text, false);
+    }
 }
 
 inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view) {
@@ -1091,47 +1220,8 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
                   uptime.text, false);
 
     const Rect cpu_box{content_left(), content_top(), content_right(),
-                       content_top() + kCpuGroupHeight - 1};
-    add_group(view, cpu_box, "CPU");
-    const u32 cores = snapshot.cpu_count < MonitorSnapshot::kMaxCpus ? snapshot.cpu_count
-                                                                     : MonitorSnapshot::kMaxCpus;
-    const u32 cells = static_cast<u32>(kCpuColumns) * static_cast<u32>(kCpuRows);
-    const u32 shown = cores > cells ? cells - 1 : cores;
-    for (u32 i = 0; i < shown; ++i) {
-        const i32 x = cpu_box.x0 + 8 + static_cast<i32>(i % kCpuColumns) * kCpuCellWidth;
-        const i32 y = cpu_box.y0 + 16 + static_cast<i32>(i / kCpuColumns) * kCpuCellHeight;
-        const MonitorCpu& cpu = snapshot.cpus[i];
-        const i32 y1 = y + kCpuGaugeHeight - 1;
-        Text<8> number;
-        number.add_padded(cpu.apic_id, 3, ' ');
-        add_text_part(view, Rect{x, y, x + kCpuIdWidth - 1, y1}, number.text, false);
-        const i32 left = x + kCpuGaugeOffset;
-        const i32 right = x + kCpuLabelOffset + kCpuLabelWidth - 1;
-        if (!cpu.started) {
-            add_text_part(view, Rect{left, y, right, y1}, "off", false);
-            continue;
-        }
-        const u32 permille = cpu.busy_permille > 1000 ? 1000 : cpu.busy_permille;
-        if (MonitorPart* gauge = add_part(view, MonitorPartKind::Gauge,
-                                          Rect{left, y, left + kCpuGaugeWidth - 1, y1})) {
-            gauge->permille = permille;
-        }
-        Text<8> percent;
-        percent.add_padded(permille / 10, 2, ' ');
-        percent.add('%');
-        add_text_part(view, Rect{x + kCpuLabelOffset, y, right, y1}, percent.text, false);
-    }
-    if (cores > cells) {
-        const i32 x = cpu_box.x0 + 8 + static_cast<i32>(shown % kCpuColumns) * kCpuCellWidth;
-        const i32 y = cpu_box.y0 + 16 + static_cast<i32>(shown / kCpuColumns) * kCpuCellHeight;
-        Text<16> more;
-        more.add('+');
-        more.add_padded(cores - shown, 1, ' ');
-        add_text_part(view,
-                      Rect{x, y, x + kCpuLabelOffset + kCpuLabelWidth - 1,
-                           y + kCpuGaugeHeight - 1},
-                      more.text, false);
-    }
+                       content_top() + cpu_height_ - 1};
+    add_cpu_group(view, cpu_box, snapshot);
 
     const i32 memory_top = cpu_box.y1 + 1 + kGroupGap;
     const Rect memory_box{content_left(), memory_top, content_right(),
@@ -1157,7 +1247,7 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
         while (header.length < 24) {
             header.add(' ');
         }
-        header.add("state  pri  cpu%");
+        header.add("state  pri  core  cpu%");
         break;
     case Mode::Browser:
         header.add("BROWSE  ");
@@ -1625,6 +1715,8 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         return finish_confirm(Key{KeyCode::Character, 'y'});
     case MonitorAction::Dismiss:
         return finish_confirm(Key{KeyCode::Character, 'n'});
+    case MonitorAction::Cores:
+        return cores_request(snapshot);
     default:
         return MonitorRequest{};
     }

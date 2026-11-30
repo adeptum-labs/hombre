@@ -63,6 +63,15 @@ void task_cores_start();
 // The lock of the system's code, which task_cores_host hands out.
 LibraryLock<>& task_cores_lock();
 
+// How many processors task_cores_prepare found to run tasks.
+u32 task_cores_count();
+
+// The calling processor's number among them; false for one that runs none.
+bool task_cores_self(u32& core);
+
+// Whether the processor with the APIC id is one of them.
+bool task_cores_include(u32 apic_id);
+
 // For every processor's timer tick, with what it interrupted: at the end of a
 // time slice the translator ends the processor's chain of blocks. Nothing
 // where only one processor runs tasks.

@@ -37,8 +37,7 @@
 #include "apic.hpp"
 #include "clock.hpp"
 #include "panic.hpp"
-#include "percpu.hpp"
-#include "smp.hpp"
+#include "task_cores.hpp"
 #include "usb_keyboard.hpp"
 
 namespace hombre {
@@ -59,13 +58,19 @@ constexpr u32 kBandRows = 16;
 constexpr u32 kBands = (kMonitorHeight + kBandRows - 1) / kBandRows;
 // Around the window on a larger screen, the Workbench grey.
 constexpr u32 kBackdrop = 0xAAAAAA;
-constexpr u32 kLogLineBytes = 80;
+constexpr u32 kLogLineBytes = 128;
 constexpr u32 kLogLines = 64;
 // How long the system's lock may be busy before the window shows the snapshot
 // taken last instead of waiting for a new one.
 constexpr u64 kBusyUs = 500000;
 // How often the tasks are looked over for one left waiting.
 constexpr u64 kWatchUs = 100000;
+// How long after the monitor opens, or the processors that run tasks change,
+// the log tells where they run: two of the meter's windows, so that the loads
+// are of the time since.
+constexpr u64 kReportUs = 2100000;
+// The processors whose loads share a line of that.
+constexpr u32 kLoadsPerLine = 16;
 
 // A serial line, composed whole: the timer interrupt may only write between
 // lines. Too long a line is cut rather than left unterminated.
@@ -136,6 +141,10 @@ constinit u32 polls_at_close = 0;
 constinit u64 taken_us = 0;
 constinit u64 next_watch_us = 0;
 constinit bool summary_logged = false;
+// When to log where the tasks run, 0 for not, and whether one processor alone
+// ran them when last looked.
+constinit u64 report_us = 0;
+constinit bool seen_one_core = false;
 // The task Enter asked to see, and whether its registers have been logged.
 constinit MonitorRequest inspected{};
 constinit bool inspect_logged = false;
@@ -231,6 +240,71 @@ void log_summary(const MonitorSnapshot& out) {
     }
 }
 
+// With several processors: which are given tasks, how busy each of those that
+// run them is, where each task is and how many run one.
+void log_cores(const MonitorSnapshot& out) {
+    log_text(out.one_core ? "monitor: tasks on core 0 only" : "monitor: tasks on all cores");
+    LogLine loads;
+    for (u32 core = 0; core < out.task_cores && core < out.cpu_count; ++core) {
+        if (core % kLoadsPerLine == 0) {
+            loads = LogLine{};
+            loads.add("monitor: core load");
+        }
+        loads.add(' ');
+        loads.add_dec(out.cpus[core].busy_permille / 10);
+        if (core % kLoadsPerLine == kLoadsPerLine - 1 || core + 1 == out.task_cores) {
+            log_lines.push(loads);
+        }
+    }
+    const u32 tasks =
+        out.task_count < MonitorSnapshot::kMaxTasks ? out.task_count : MonitorSnapshot::kMaxTasks;
+    u64 running = 0;
+    u32 runners = 0;
+    for (u32 i = 0; i < tasks; ++i) {
+        const MonitorTask& task = out.tasks[i];
+        if (task.core >= 0 && (running >> task.core & 1) == 0) {
+            running |= u64{1} << task.core;
+            ++runners;
+        }
+        char core[kMonitorCoreText];
+        monitor_core_text(task, core);
+        LogLine line;
+        line.add("monitor: task ");
+        line.add(task.name);
+        line.add(" core ");
+        line.add(core);
+        line.add(" cpu ");
+        line.add_dec(task.cpu_permille / 10);
+        line.add('.');
+        line.add_dec(task.cpu_permille % 10);
+        log_lines.push(line);
+    }
+    LogLine line;
+    line.add("monitor: ");
+    line.add_dec(runners);
+    line.add(" of ");
+    line.add_dec(out.task_cores);
+    line.add(" cores run tasks:");
+    for (u32 core = 0; core < out.task_cores; ++core) {
+        if ((running >> core & 1) != 0) {
+            line.add(' ');
+            line.add_dec(core);
+        }
+    }
+    log_lines.push(line);
+}
+
+void report_cores(u64 now) {
+    if (snapshot.one_core != seen_one_core) {
+        seen_one_core = snapshot.one_core;
+        report_us = now + kReportUs;
+    }
+    if (snapshot.task_cores > 1 && report_us != 0 && now >= report_us) {
+        report_us = 0;
+        log_cores(snapshot);
+    }
+}
+
 void close_monitor() {
     wanted = false;
     if (!open) {
@@ -280,6 +354,7 @@ void open_monitor() {
     summary_logged = false;
     inspected = MonitorRequest{};
     taken_us = clock_us();
+    report_us = taken_us + kReportUs;
     // The tasks must not go on thinking a key or button is held.
     usb_deliver_release();
     log_text("monitor: open");
@@ -334,9 +409,12 @@ void handle_request(const MonitorRequest& request) {
         inspected = request;
         inspect_logged = false;
     } else if ((request.op == MonitorOp::Suspend || request.op == MonitorOp::Resume ||
-                request.op == MonitorOp::End) &&
+                request.op == MonitorOp::End || request.op == MonitorOp::OneCore ||
+                request.op == MonitorOp::AllCores) &&
                monitor_host.rescue != nullptr) {
-        monitor_host.rescue(request);
+        if (!monitor_host.rescue(request)) {
+            log_text("monitor: request dropped, the queue is full");
+        }
     } else if ((request.op == MonitorOp::ListDirectory || request.op == MonitorOp::Insert ||
                 request.op == MonitorOp::Eject) &&
                monitor_host.disk != nullptr) {
@@ -399,17 +477,19 @@ bool mouse_report_passes(const u8* report, u32 length) {
     return passes;
 }
 
-// The meter samples the boot processor, the monitor's own; no load is
-// measured for the others.
+// The processors that run tasks, by their numbers, then the machine's others,
+// which are off.
 void fill_cpus(MonitorSnapshot& out) {
-    const u32 boot_apic_id = this_cpu().apic_id;
     u32 count = 0;
-    out.cpus[count++] = MonitorCpu{boot_apic_id, true, cpu_meter.busy_permille()};
+    while (count < task_cores_count() && count < MonitorSnapshot::kMaxCpus) {
+        out.cpus[count] = MonitorCpu{count, true, cpu_meter.busy_permille(count)};
+        ++count;
+    }
     const AcpiProcessorList& cpus = acpi_processors();
     for (u32 i = 0; i < cpus.count && count < MonitorSnapshot::kMaxCpus; ++i) {
-        const u32 apic_id = cpus.processors[i].apic_id;
-        if (apic_id != boot_apic_id) {
-            out.cpus[count++] = MonitorCpu{apic_id, smp_cpu_online(apic_id), 0};
+        if (!task_cores_include(cpus.processors[i].apic_id)) {
+            out.cpus[count] = MonitorCpu{count, false, 0};
+            ++count;
         }
     }
     out.cpu_count = count;
@@ -468,9 +548,13 @@ bool refresh_window(u64 now, const TrapFrame& frame) {
             row = true;
         }
     }
-    if (!summary_logged && entered) {
-        summary_logged = true;
-        log_summary(snapshot);
+    if (entered) {
+        if (!summary_logged) {
+            summary_logged = true;
+            seen_one_core = snapshot.one_core;
+            log_summary(snapshot);
+        }
+        report_cores(now);
     }
     return true;
 }
@@ -602,6 +686,17 @@ void monitor_set_host(const MonitorHost& host) {
     monitor_host = host;
 }
 
+void monitor_core_tick() {
+    u32 core = 0;
+    if (monitor_host.current_task == nullptr || !task_cores_self(core)) {
+        return;
+    }
+    i32 slot = -1;
+    u32 task = 0;
+    const bool let_run = monitor_host.current_task(core, slot, task);
+    cpu_meter.sample(core, slot, task, cpu_halted() || !let_run);
+}
+
 void monitor_timer_tick(const TrapFrame& frame) {
     static constexpr UsbFilter filter{&take_key_report, &mouse_report_passes};
     usb_pump_from_interrupt(&filter);
@@ -609,10 +704,6 @@ void monitor_timer_tick(const TrapFrame& frame) {
     if (monitor_host.current_task == nullptr) {
         return;
     }
-    i32 slot = -1;
-    u32 task = 0;
-    monitor_host.current_task(slot, task);
-    cpu_meter.sample(slot, task, cpu_halted());
     watch_tasks(clock_us());
     run_monitor(frame);
 }

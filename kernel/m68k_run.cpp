@@ -152,8 +152,9 @@ constinit u32 amiga_screen = 0;
 // the polls the tasks have made.
 constinit volatile bool amiga_display_ready = false;
 constinit volatile u32 task_polls = 0;
-// The monitor's requests to suspend, resume or end tasks, which the timer
-// interrupt queues and exec takes one at a time.
+// The monitor's requests to suspend, resume or end tasks, and to have one
+// processor or all run them, which the timer interrupt queues and exec takes
+// one at a time.
 constinit IrqRing<MonitorRequest, 4> rescue_requests{};
 constinit SchedWatchdog watchdog{};
 // The key slots of the last keyboard report seen.
@@ -1046,9 +1047,11 @@ void task_host_destroy(void*, u32 id) {
     task_stacks.destroy(id);
 }
 
-void monitor_current_task(i32& slot, u32& task_addr) {
-    slot = exec.scheduler().current_of(0);
+bool monitor_current_task(u32 core, i32& slot, u32& task_addr) {
+    slot = exec.scheduler().current_of(core);
     task_addr = slot >= 0 ? exec.scheduler().slot(static_cast<u32>(slot)).task_addr : 0;
+    const u32 owner = task_cores_lock().owner();
+    return owner == LibraryLock<>::kNobody || owner == core;
 }
 
 bool monitor_enter() {
@@ -1133,6 +1136,8 @@ void monitor_snapshot(MonitorSnapshot& out) {
         out.physical_total = page_allocator->managed_page_count() * page_size;
     }
 
+    out.task_cores = exec.cores();
+    out.one_core = exec.one_core();
     out.task_count = 0;
     for (u32 slot = 0; slot < MonitorSnapshot::kMaxTasks; ++slot) {
         TaskInfo info;
@@ -1147,6 +1152,8 @@ void monitor_snapshot(MonitorSnapshot& out) {
         task.forbid = info.forbid;
         task.disable = info.disable;
         task.suspended = info.suspended;
+        task.core = info.core;
+        task.last_core = info.last_core;
         for (u32 i = 0; i < sizeof info.name; ++i) {
             task.name[i] = info.name[i];
         }
@@ -1224,9 +1231,27 @@ void monitor_inspect(u32 slot, u32 task_addr, const TrapFrame& frame, MonitorIns
 }
 
 // A request the full queue has no room for is dropped: the user asks again.
-void monitor_rescue(const MonitorRequest& request) {
-    (void)rescue_requests.push(request);
+bool monitor_rescue(const MonitorRequest& request) {
+    const bool queued = rescue_requests.push(request);
     jit.raise_attention();
+    return queued;
+}
+
+Rescue rescue_of(MonitorOp op) {
+    switch (op) {
+    case MonitorOp::Suspend:
+        return Rescue::Suspend;
+    case MonitorOp::Resume:
+        return Rescue::Resume;
+    case MonitorOp::End:
+        return Rescue::End;
+    case MonitorOp::OneCore:
+        return Rescue::OneCore;
+    case MonitorOp::AllCores:
+        return Rescue::AllCores;
+    default:
+        return Rescue::None;
+    }
 }
 
 // What exec calls, with the lock held, for the next of those requests.
@@ -1235,10 +1260,7 @@ void take_rescue_request(void*) {
     if (!rescue_requests.pop(request)) {
         return;
     }
-    const Rescue op = request.op == MonitorOp::Suspend  ? Rescue::Suspend
-                      : request.op == MonitorOp::Resume ? Rescue::Resume
-                                                        : Rescue::End;
-    exec.request_rescue(op, request.slot, request.task_addr);
+    exec.request_rescue(rescue_of(request.op), request.slot, request.task_addr);
 }
 
 void monitor_disk(const MonitorRequest& request) {

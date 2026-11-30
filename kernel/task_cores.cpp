@@ -41,8 +41,9 @@ constexpr u32 kNoCore = ~u32{0};
 
 constinit LibraryLock<> library_lock;
 constinit u32 core_count = 1;
-// The CPU each processor is.
+// The CPU each processor is, and its APIC id.
 constinit u32 cpu_of[kMaxCpus]{};
+constinit u32 apic_of[kMaxCpus]{};
 constinit TaskStacks* core_stacks = nullptr;
 // Set once the processors are numbered, and once the machine's work ends.
 constinit bool numbered = false;
@@ -111,6 +112,7 @@ u32 task_cores_prepare(TaskStacks& stacks, void (*enter)(void*)) {
     core_stacks = &stacks;
     core_count = 1;
     cpu_of[0] = 0;
+    apic_of[0] = this_cpu().apic_id;
     for (u32 cpu_id = 1; cpu_id < kMaxCpus; ++cpu_id) {
         PerCpu* cpu = smp_cpu(cpu_id);
         if (cpu == nullptr) {
@@ -125,6 +127,7 @@ u32 task_cores_prepare(TaskStacks& stacks, void (*enter)(void*)) {
         }
         cpu->core = core_count;
         cpu_of[core_count] = cpu_id;
+        apic_of[core_count] = cpu->apic_id;
         ++core_count;
     }
     __atomic_store_n(&numbered, core_count > 1, __ATOMIC_RELEASE);
@@ -159,6 +162,31 @@ void task_cores_start() {
 
 LibraryLock<>& task_cores_lock() {
     return library_lock;
+}
+
+u32 task_cores_count() {
+    return core_count;
+}
+
+// Until the processors are numbered, and where only one runs tasks, that one is
+// the boot processor, number 0.
+bool task_cores_self(u32& core) {
+    const PerCpu& cpu = this_cpu();
+    if (!__atomic_load_n(&numbered, __ATOMIC_ACQUIRE)) {
+        core = 0;
+        return cpu.cpu_id == 0;
+    }
+    core = cpu.core;
+    return core < core_count;
+}
+
+bool task_cores_include(u32 apic_id) {
+    for (u32 core = 0; core < core_count; ++core) {
+        if (apic_of[core] == apic_id) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void task_cores_tick(const TrapFrame& frame, bool slice_end, m68k::Jit& jit) {
