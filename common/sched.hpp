@@ -80,6 +80,7 @@ public:
         slots_[0].last_core = 0;
         cores_[0].current = 0;
         core_ = 0;
+        core_limit_ = kMaxCores;
         next_seq_ = 1;
     }
 
@@ -91,13 +92,32 @@ public:
     // No core looks: no task is current and none can be picked.
     void unbind() { core_ = -1; }
 
+    // From now on only the cores below count, 1 at least, are given tasks. One
+    // past it has to leave the task it runs or stands on, and a task that
+    // waits for it to start it is core 0's instead.
+    void limit_cores(u32 count) {
+        core_limit_ = count == 0 ? 1 : count < kMaxCores ? count : kMaxCores;
+        for (Slot& s : slots_) {
+            if (s.start_core >= 0 && !allows(static_cast<u32>(s.start_core))) {
+                s.start_core = 0;
+            }
+        }
+    }
+
+    u32 core_limit() const { return core_limit_; }
+
+    // Whether the core is one that tasks are given to.
+    bool allows(u32 core) const { return core < core_limit_; }
+
     // Adds a task in the Ready state, or returns -1 when all slots are taken.
-    // The looking core, its creator's, has to run it first.
+    // The looking core, its creator's, has to run it first; core 0 where that
+    // one is past the limit.
     i32 add(u32 task_addr, i8 pri) {
         for (u32 i = 0; i < kMaxTasks; ++i) {
             if (slots_[i].state == TaskState::Free) {
                 slots_[i] = Slot{task_addr, pri, TaskState::Ready, next_seq_++};
-                slots_[i].start_core = static_cast<i8>(core_);
+                const bool past = core_ >= 0 && !allows(static_cast<u32>(core_));
+                slots_[i].start_core = static_cast<i8>(past ? 0 : core_);
                 return static_cast<i32>(i);
             }
         }
@@ -197,9 +217,10 @@ public:
     // Returns the highest-priority Ready task (FIFO within a priority) that
     // the looking core may take, or -1 when there is none. It may not take a
     // task that another core runs, stands on or has to run first, nor one
-    // below the priority that any other core runs.
+    // below the priority that any other core runs, and none at all past the
+    // limit.
     i32 pick_next() const {
-        if (core_ < 0) {
+        if (!looking_core_allowed()) {
             return -1;
         }
         const i32 floor = top_priority_besides(core_);
@@ -285,7 +306,7 @@ public:
 
     // Whether pick_next() would choose the task if no other came before it.
     bool may_take_now(i32 id) const {
-        return core_ >= 0 && valid_id(id) &&
+        return looking_core_allowed() && valid_id(id) &&
                may_take(slots_[id], core_, top_priority_besides(core_));
     }
 
@@ -317,15 +338,16 @@ public:
 
     // True when the looking core has to leave its task at once: it may take a
     // Ready task with strictly higher priority, or another core runs a higher
-    // one, and then there may be nothing to take. For a core that runs no
-    // task, true when it may take one.
+    // one, or it is past the limit, and then there may be nothing to take. For
+    // a core that runs no task, true when it may take one.
     bool should_switch_now() const {
         const i32 next = pick_next();
         if (!current_may_run()) {
             return next >= 0;
         }
         const i32 pri = slots_[current()].priority;
-        return pri < top_priority() || (next >= 0 && slots_[next].priority > pri);
+        return !looking_core_allowed() || pri < top_priority() ||
+               (next >= 0 && slots_[next].priority > pri);
     }
 
     // The highest priority any core runs, suspended tasks aside, or
@@ -357,7 +379,7 @@ public:
 
     // The number of Ready tasks pick_next() chooses among for `core`.
     u32 eligible_ready_count(u32 core) const {
-        if (core >= kMaxCores) {
+        if (!allows(core)) {
             return 0;
         }
         const i32 c = static_cast<i32>(core);
@@ -388,6 +410,10 @@ public:
 
 private:
     static bool valid_id(i32 id) { return id >= 0 && static_cast<u32>(id) < kMaxTasks; }
+
+    bool looking_core_allowed() const {
+        return core_ >= 0 && allows(static_cast<u32>(core_));
+    }
 
     static bool runnable(const Slot& s) { return s.state == TaskState::Ready && !s.suspended; }
 
@@ -441,6 +467,7 @@ private:
     Core cores_[kMaxCores]{};
     // The looking core, -1 for none.
     i32 core_ = 0;
+    u32 core_limit_ = kMaxCores;
     u64 next_seq_ = 1;
 };
 

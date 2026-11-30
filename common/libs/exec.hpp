@@ -457,8 +457,9 @@ struct MessageHook {
     void* ctx;
 };
 
-// What the system monitor may ask of a task.
-enum class Rescue : u8 { None, Suspend, Resume, End };
+// What the system monitor may ask: of a task, or, with several processors,
+// that only the first one or all of them run tasks.
+enum class Rescue : u8 { None, Suspend, Resume, End, OneCore, AllCores };
 
 // What an attempt at a semaphore for Hombre's own code came to. Open means
 // no task runs that could hold it, and none does: nothing was taken, and
@@ -474,6 +475,9 @@ struct TaskInfo {
     bool forbid = false;
     bool disable = false;
     bool suspended = false;
+    // The processor that runs it and the one it last ran on, -1 for none.
+    i8 core = -1;
+    i8 last_core = -1;
 };
 
 class Exec {
@@ -672,6 +676,14 @@ public:
     // Whether init was given several processors.
     bool multiprocessor() const { return multi_; }  // helper: reads exec's state
 
+    // How many processors may run tasks, 1 without several. Asked without the
+    // lock as well.
+    u32 cores() const;  // helper: the monitor's figure
+
+    // Whether only the first of several processors is given tasks.
+    // helper: reads exec's state
+    bool one_core() const { return multi_ && sched_.core_limit() == 1; }
+
     // How often processors took the lock, and what those that found it taken
     // waited. Each counter is read whole, but not all of them at one moment,
     // so that an interrupt may ask without the lock.
@@ -752,17 +764,21 @@ public:
     bool task_context(u32 slot, m68k::CpuState& cpu, const char*& native) const;
 
     // Asks that the task in slot, if it is still task_addr, be suspended,
-    // resumed or ended. Only remembers the request, in place of one still
-    // waiting, so an interrupt may call it at any time; run_rescue carries it
-    // out before the next block of 68000 code, and whatever polls in normal
-    // context calls it too. Suspending the running task takes effect at its
-    // next block outside any native, under Forbid too; ending it ends its
-    // 68000 code with Stopped. Ending a shell or the boot task stops only the
-    // command it runs; one at its prompt is ended through set_end_hook. Any
-    // other task is removed, a damaged one too. With several processors any
-    // carries it out, the others paused, but for an End of the code of a task
-    // another halts on: that is left to its processor, unless a newer request
-    // has come meanwhile.
+    // resumed or ended, or, naming no task, that from then on the first
+    // processor alone run tasks, or all of them. Every other one leaves its
+    // task to the first as soon as another could take its place there: not
+    // under Forbid or Disable, which keep that task the only one that runs,
+    // and not between the blocks of a patch run. Only remembers the request,
+    // in place of one still waiting, so an interrupt may call it at any time;
+    // run_rescue carries it out before the next block of 68000 code,
+    // and whatever polls in normal context calls it too. Suspending the
+    // running task takes effect at its next block outside any native, under
+    // Forbid too; ending it ends its 68000 code with Stopped. Ending a shell
+    // or the boot task stops only the command it runs; one at its prompt is
+    // ended through set_end_hook. Any other task is removed, a damaged one
+    // too. With several processors any carries it out, the others paused, but
+    // for an End of the code of a task another halts on: that is left to its
+    // processor, unless a newer request has come meanwhile.
     void request_rescue(Rescue op, u32 slot, u32 task_addr);  // helper: scheduler internals
     void run_rescue();  // helper: scheduler internals
 
@@ -1253,6 +1269,16 @@ private:
     i32 core_elsewhere(i32 slot) const;
     // Makes a processor look at its task again.
     void evict(u32 core);
+    // Gives tasks to the first processor alone, or to all of them again.
+    void use_one_core(bool one);
+    // What switch_to_task takes for the processor's own stack, where it has no
+    // task.
+    static constexpr i32 kOwnStack = static_cast<i32>(Scheduler::kMaxTasks);
+    // Whether the calling processor has a task and is to run none.
+    bool must_leave() const;
+    // What the processor goes to from its task: its own stack where it must
+    // leave, else the scheduler's pick, -1 for none.
+    i32 next_task() const;
     // Halts this processor, the lock dropped, until it is kicked or
     // interrupted. Its task stays its own, parked. What the host's halt said.
     bool idle_core();

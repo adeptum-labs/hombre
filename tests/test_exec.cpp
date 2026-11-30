@@ -5820,12 +5820,24 @@ void task_info_reports_the_occupying_slots_only() {
     CHECK_EQ(info.priority, 0);
     CHECK(!info.forbid);
     CHECK(!info.disable);
+    CHECK_EQ(info.core, 0);
+    CHECK_EQ(info.last_core, 0);
 
     CHECK(g_exec.task_info(1, info));
     CHECK_EQ(info.task_addr, child);
     CHECK(std::strcmp(info.name, "child") == 0);
     CHECK(info.state == TaskState::Ready);
     CHECK_EQ(info.priority, 3);
+    // It never ran.
+    CHECK_EQ(info.core, -1);
+    CHECK_EQ(info.last_core, -1);
+
+    // With one processor there is none to take out of use.
+    CHECK_EQ(g_exec.cores(), 1u);
+    g_exec.request_rescue(Rescue::OneCore, 0, 0);
+    g_exec.run_rescue();
+    CHECK(!g_exec.one_core());
+    CHECK(!logged_containing("tasks run on"));
 
     // Free slots and slots past the table have nothing to report.
     CHECK(!g_exec.task_info(2, info));

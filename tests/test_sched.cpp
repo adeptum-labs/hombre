@@ -863,6 +863,90 @@ void init_forgets_the_other_cores() {
     CHECK_EQ(s.current(), -1);
 }
 
+// Cores past the limit pick nothing, and what one of them runs has to give
+// way, also with nothing to take its place. Cores below it answer as before.
+void cores_past_the_limit_take_nothing() {
+    Scheduler s;
+    s.init(0x1000);
+    const i32 a = run_on(s, 1, 0x2000, 0);
+    const i32 b = add_open(s, 0x3000, 0);
+    s.bind(2);
+    CHECK_EQ(s.core_limit(), Scheduler::kMaxCores);
+    CHECK_EQ(s.pick_next(), b);
+    s.limit_cores(1);
+    CHECK_EQ(s.core_limit(), 1u);
+    CHECK(s.allows(0));
+    CHECK(!s.allows(1));
+    CHECK(!s.allows(Scheduler::kMaxCores));
+    CHECK_EQ(s.pick_next(), -1);
+    CHECK(!s.may_take_now(b));
+    CHECK_EQ(s.eligible_ready_count(2), 0u);
+    CHECK(!s.should_switch_now());
+    CHECK(!s.should_preempt());
+    s.bind(1);
+    CHECK(s.should_switch_now());
+    // It keeps its task, which counts as running, until it leaves it.
+    CHECK_EQ(s.current(), a);
+    CHECK_EQ(s.slot(a).core, 1);
+    CHECK_EQ(s.top_priority(), 0);
+    s.leave();
+    CHECK(!s.should_switch_now());
+    s.bind(0);
+    CHECK(!s.should_switch_now());
+    CHECK_EQ(s.pick_next(), b);  // queued before a was left
+    CHECK_EQ(s.eligible_ready_count(0), 2u);
+    CHECK(s.switch_to(a));
+    // Lifted, the others take tasks again.
+    s.limit_cores(Scheduler::kMaxCores);
+    s.bind(2);
+    CHECK_EQ(s.pick_next(), b);
+}
+
+// A task waiting for a core past the limit to start it is core 0's instead,
+// whether it was added before or after.
+void a_core_past_the_limit_starts_no_task() {
+    Scheduler s;
+    s.init(0x1000);
+    run_on(s, 2, 0x2000, 0);
+    const i32 before = s.add(0x3000, 0);
+    CHECK_EQ(s.slot(before).start_core, 2);
+    s.limit_cores(1);
+    CHECK_EQ(s.slot(before).start_core, 0);
+    const i32 after = s.add(0x4000, 0);
+    CHECK_EQ(s.slot(after).start_core, 0);
+    s.bind(0);
+    CHECK_EQ(s.pick_next(), before);
+    // One that never looked keeps no claim.
+    s.unbind();
+    CHECK_EQ(s.slot(s.add(0x5000, 0)).start_core, -1);
+}
+
+// A stack stays the core's that stands on it, limit or not, until that core
+// leaves it.
+void a_stack_stays_held_until_its_core_leaves_it() {
+    Scheduler s;
+    s.init(0x1000);
+    const i32 a = run_on(s, 1, 0x2000, 0);
+    s.park();
+    s.limit_cores(1);
+    s.bind(0);
+    s.wait(0);
+    CHECK_EQ(s.pick_next(), -1);
+    s.bind(1);
+    CHECK_EQ(s.pick_next(), -1);
+    s.leave();
+    s.bind(0);
+    CHECK_EQ(s.pick_next(), a);
+}
+
+void init_lifts_the_limit() {
+    Scheduler s;
+    s.init(0x1000);
+    s.limit_cores(1);
+    s.init(0x1000);
+    CHECK_EQ(s.core_limit(), Scheduler::kMaxCores);
+}
+
 // A repeatable source of numbers.
 struct Random {
     u64 state;
@@ -1156,6 +1240,10 @@ int main() {
     suspending_a_task_running_elsewhere();
     priority_changes_on_a_task_running_elsewhere();
     init_forgets_the_other_cores();
+    cores_past_the_limit_take_nothing();
+    a_core_past_the_limit_starts_no_task();
+    a_stack_stays_held_until_its_core_leaves_it();
+    init_lifts_the_limit();
     random_schedules_keep_the_rules();
     return check::finish("test_sched");
 }

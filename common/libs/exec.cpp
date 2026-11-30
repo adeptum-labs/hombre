@@ -618,7 +618,7 @@ struct ExecOps {
             }
             e.run_rescue();
             bool input = true;
-            if (e.m_->cpu.exit == ExitReason::None && !(may_switch && e.sched_.pick_next() >= 0)) {
+            if (e.m_->cpu.exit == ExitReason::None && !(may_switch && e.next_task() >= 0)) {
                 input = e.idle_core();
                 e.run_rescue();  // a request the halt ended for
             }
@@ -838,7 +838,7 @@ struct ExecOps {
     static void switch_away_after_block(Exec& e, Bus& b, i32 cur, u32 cur_addr, bool is_remove) {
         Machine& m = b.machine();
         for (;;) {
-            i32 next = e.sched_.pick_next();
+            i32 next = e.next_task();
             while (next < 0) {
                 // With several processors a removed task with none to follow
                 // it is left at once.
@@ -855,7 +855,7 @@ struct ExecOps {
                 if (is_remove && m.cpu.exit != ExitReason::None) {
                     m.cpu.exit = ExitReason::None;
                 }
-                next = e.sched_.pick_next();
+                next = e.next_task();
                 if (next >= 0) {
                     break;
                 }
@@ -890,7 +890,7 @@ struct ExecOps {
                         enqueue(b, e.base_ + TaskReady, cur_addr);
                     }
                 }
-                next = e.sched_.pick_next();
+                next = e.next_task();
                 const bool timer_pending = e.task_host_.now_us != nullptr && e.has_pending_timers();
                 if (next < 0 && !can_wake && !timer_pending && !e.others_may_run()) {
                     if (!is_remove && cur == 0 && e.sched_.active_count() == 1) {
@@ -1296,7 +1296,7 @@ struct ExecOps {
             give_up_kept_holds(e, b);
             e.kick_cores();
 
-            i32 next = e.sched_.pick_next();
+            i32 next = e.next_task();
             while (next < 0) {
                 e.expire_timers();
                 if (m.cpu.exit != ExitReason::None) {
@@ -1304,7 +1304,7 @@ struct ExecOps {
                     b.stop();
                     return 0;
                 }
-                next = e.sched_.pick_next();
+                next = e.next_task();
                 if (next >= 0) {
                     break;
                 }
@@ -1334,7 +1334,7 @@ struct ExecOps {
                         return 0;
                     }
                 }
-                next = e.sched_.pick_next();
+                next = e.next_task();
                 const bool still_timer = e.task_host_.now_us != nullptr && e.has_pending_timers();
                 if (next < 0 && !can_wake && !still_timer && !e.others_may_run()) {
                     if (cur == 0 && e.sched_.active_count() == 1) {
@@ -5194,6 +5194,9 @@ bool Exec::task_info(u32 slot, TaskInfo& out) const {
     out.state = s.state;
     out.priority = s.priority;
     out.suspended = s.suspended;
+    // A task that waits where its processor halts is no longer run by it.
+    out.core = s.state == TaskState::Running ? s.core : static_cast<i8>(-1);
+    out.last_core = s.last_core;
 
     // The monitor reads from the interrupt: a fault must not reach the CPU
     // of the code it interrupted, so it lands in a copy.
@@ -5486,7 +5489,7 @@ void Exec::sleep_us(u64 us) {
             }
             break;
         }
-        i32 next = sched_.pick_next();
+        i32 next = next_task();
         while (next < 0) {
             expire_timers();
             if (m_->cpu.exit != ExitReason::None) {
@@ -5494,7 +5497,7 @@ void Exec::sleep_us(u64 us) {
                 ExecOps::restore_task_from_wait(*this, b, cur, cur_addr);
                 return;
             }
-            next = sched_.pick_next();
+            next = next_task();
             if (next >= 0) {
                 break;
             }
@@ -5513,7 +5516,7 @@ void Exec::sleep_us(u64 us) {
                 ExecOps::restore_task_from_wait(*this, b, cur, cur_addr);
                 return;
             }
-            next = sched_.pick_next();
+            next = next_task();
             const bool still_timer = task_host_.now_us != nullptr && has_pending_timers();
             if (next < 0 && !can_wake && !still_timer && !others_may_run()) {
                 tasks_[cur].sleeping = false;
@@ -5741,6 +5744,10 @@ void Exec::run_rescue_now() {
     const u64 request = __atomic_exchange_n(&rescue_, 0, __ATOMIC_ACQ_REL);
     const Rescue op = static_cast<Rescue>(request >> kRescueOpShift);
     if (op == Rescue::None) {
+        return;
+    }
+    if (op == Rescue::OneCore || op == Rescue::AllCores) {
+        use_one_core(op == Rescue::OneCore);
         return;
     }
     const u32 slot = static_cast<u32>(request >> kRescueSlotShift) & kRescueSlotMask;
@@ -6051,7 +6058,7 @@ bool Exec::let_run(u32 task) {
     }
     const i32 id = slot_of(native::guest_address(*m_, task));
     if (id < 0 || id == sched_.current() ||
-        sched_.slot(static_cast<u32>(id)).state != TaskState::Ready) {
+        sched_.slot(static_cast<u32>(id)).state != TaskState::Ready || must_leave()) {
         return false;
     }
     // No processor takes a task below one that another runs.
@@ -6587,7 +6594,7 @@ void Exec::hold_while_suspended(bool preempted) {
                 .text(task_info(static_cast<u32>(cur), info) ? info.name : "?")
                 .text(" suspended in a patch run, other tasks wait").send();
         }
-        const i32 next = switch_hold_ != 0 ? -1 : sched_.pick_next();
+        const i32 next = switch_hold_ != 0 ? -1 : next_task();
         if (next >= 0 && task_host_.switch_to != nullptr) {
             if (!switch_to_task(next) || sched_.current() != cur) {
                 return;
@@ -6642,7 +6649,7 @@ void Exec::maybe_preempt() {
         return;
     }
     const bool has_timers = has_pending_timers();
-    if (sched_.active_count() <= 1 && !has_timers && !pending_switch()) {
+    if (sched_.active_count() <= 1 && !has_timers && !pending_switch() && !must_leave()) {
         return;
     }
     const bool slice_ended =
@@ -6656,6 +6663,11 @@ void Exec::maybe_preempt() {
     }
     // A switch that is due waits for the patch run to end.
     if (switch_hold_ != 0) {
+        return;
+    }
+    if (must_leave()) {
+        pending_switch() = false;
+        (void)switch_to_task(kOwnStack);
         return;
     }
     if (task_host_.switch_to == nullptr || sched_.active_count() <= 1) {
@@ -6690,23 +6702,25 @@ void Exec::maybe_preempt() {
 bool Exec::switch_to_task(i32 next_id) {
     const SchedBusy busy(*this);
     // A processor without a task leaves its own stack, and is back there
-    // once its task is removed and it may take no other.
+    // once its task is removed and it may take no other, or once it is to run
+    // no task and leaves its one for kOwnStack.
     const i32 from = sched_.current();
-    if ((from < 0 && !multi_) || next_id < 0 || from == next_id ||
-        from >= static_cast<i32>(Scheduler::kMaxTasks) ||
-        static_cast<u32>(next_id) >= Scheduler::kMaxTasks ||
-        sched_.slot(static_cast<u32>(next_id)).state != TaskState::Ready) {
+    const bool leaves = next_id == kOwnStack;
+    const bool takes = next_id >= 0 && next_id < kOwnStack && from != next_id &&
+                       sched_.slot(static_cast<u32>(next_id)).state == TaskState::Ready;
+    if (from >= kOwnStack || (from < 0 && !multi_) || (leaves ? from < 0 : !takes)) {
         return false;
     }
     Bus b(*m_);
     const u32 from_addr = from >= 0 ? tasks_[from].task_addr : 0;
-    const u32 to_addr = tasks_[next_id].task_addr;
     // A task that was woken while it could not run, as a suspended one is,
     // is Ready and on TaskReady already.
     const bool was_running =
         from >= 0 && sched_.slot(static_cast<u32>(from)).state == TaskState::Running;
 
-    if (!sched_.switch_to(next_id)) {
+    if (leaves) {
+        sched_.leave();
+    } else if (!sched_.switch_to(next_id)) {
         return false;
     }
     kick_cores();
@@ -6719,19 +6733,25 @@ bool Exec::switch_to_task(i32 next_id) {
         b.w8(from_addr + TC_STATE, TS_READY);
         enqueue(b, base_ + TaskReady, from_addr);
     }
-    if (to_addr != 0) {
-        unlink_task(to_addr);
-        b.w8(to_addr + TC_STATE, TS_RUN);
+    if (leaves) {
+        load_context(-1);
+        update_owner();
+    } else {
+        const u32 to_addr = tasks_[next_id].task_addr;
+        if (to_addr != 0) {
+            unlink_task(to_addr);
+            b.w8(to_addr + TC_STATE, TS_RUN);
+        }
+        load_identity(b, tasks_[next_id]);
     }
-
-    load_identity(b, tasks_[next_id]);
 
     if (task_host_.slice_over != nullptr) {
         (void)task_host_.slice_over(task_host_.ctx);
     }
     if (task_host_.switch_to != nullptr) {
-        const u32 left = from >= 0 ? static_cast<u32>(from) : Scheduler::kMaxTasks + this_core();
-        task_host_.switch_to(task_host_.ctx, left, static_cast<u32>(next_id));
+        const u32 own = Scheduler::kMaxTasks + this_core();
+        task_host_.switch_to(task_host_.ctx, from >= 0 ? static_cast<u32>(from) : own,
+                             leaves ? own : static_cast<u32>(next_id));
     }
 
     if (from >= 0 && sched_.current() == from) {
@@ -7212,7 +7232,10 @@ void Exec::idle_loop() {
         const bool input = ExecOps::poll_idle(*this);
         expire_timers();
         const bool timer_pending = task_host_.now_us != nullptr && has_pending_timers();
-        if (!input && !timer_pending && sched_.pick_next() < 0 && !others_may_run()) {
+        // A processor that is to run no task cannot tell: its pick is none
+        // whatever is ready.
+        if (!input && !timer_pending && sched_.allows(this_core()) && sched_.pick_next() < 0 &&
+            !others_may_run()) {
             ExecOps::note_every_task_waits(*this);
             Bus b(*m_);
             ExecOps::wake_boot_task(*this, b);
@@ -7245,16 +7268,23 @@ bool Exec::idle_unlocked() {
     if (abandon_if_removed(b)) {
         return true;
     }
-    queue_current(b);
-    (void)idle_core();
-    run_rescue();  // a request the halt ended for
-    if (abandon_if_removed(b)) {
-        return true;
+    if (!must_leave()) {
+        queue_current(b);
+        (void)idle_core();
+        run_rescue();  // a request the halt ended for
+        if (abandon_if_removed(b)) {
+            return true;
+        }
+        if (sched_.slot(static_cast<u32>(cur)).suspended) {
+            hold_while_suspended(false);
+        }
+        if (!must_leave()) {
+            resume_current(b);
+            return true;
+        }
     }
-    if (sched_.slot(static_cast<u32>(cur)).suspended) {
-        hold_while_suspended(false);
-    }
-    resume_current(b);
+    // Back once the first processor picks the task.
+    (void)switch_to_task(kOwnStack);
     return true;
 }
 
@@ -7400,7 +7430,7 @@ void Exec::kick_cores() {
         return;
     }
     const u32 me = this_core();
-    const u32 cores = std::min(task_host_.core_count(task_host_.ctx), Scheduler::kMaxCores);
+    const u32 count = cores();
     const auto idle = [&](u32 core) { return (idle_cores_ >> core & 1u) != 0; };
     // A Ready task only one processor may take wakes that one; for each of
     // the others an idle processor wakes.
@@ -7418,14 +7448,14 @@ void Exec::kick_cores() {
             kick_core(static_cast<u32>(claim));
         }
     }
-    for (u32 core = 0; core < cores && open != 0; ++core) {
-        if (core != me && idle(core)) {
+    for (u32 core = 0; core < count && open != 0; ++core) {
+        if (core != me && idle(core) && sched_.allows(core)) {
             kick_core(core);
             --open;
         }
     }
     // A processor whose task has to give way does so at once.
-    for (u32 core = 0; core < cores; ++core) {
+    for (u32 core = 0; core < count; ++core) {
         sched_.bind(core);
         const i32 cur = sched_.current();
         if (cur >= 0 && sched_.slot(static_cast<u32>(cur)).core == static_cast<i8>(core) &&
@@ -7437,6 +7467,31 @@ void Exec::kick_cores() {
         }
     }
     sched_.bind(me);
+}
+
+u32 Exec::cores() const {
+    return multi_ ? std::min(task_host_.core_count(task_host_.ctx), Scheduler::kMaxCores) : 1;
+}
+
+void Exec::use_one_core(bool one) {
+    if (!multi_ || one == one_core()) {
+        return;
+    }
+    sched_.limit_cores(one ? 1 : Scheduler::kMaxCores);
+    LogLine().text(one ? "exec: tasks run on core 0 only" : "exec: tasks run on all cores").send();
+    // Each of the others looks again, at its next block or out of its halt.
+    for (u32 core = 1; one && core < cores(); ++core) {
+        evict(core);
+    }
+    kick_cores();
+}
+
+bool Exec::must_leave() const {
+    return multi_ && sched_.current() >= 0 && !sched_.allows(this_core());
+}
+
+i32 Exec::next_task() const {
+    return must_leave() ? kOwnStack : sched_.pick_next();
 }
 
 i32 Exec::core_elsewhere(i32 slot) const {
@@ -7554,7 +7609,7 @@ void Exec::give_way() {
     queue_current(b);
     sched_.park();
     for (;;) {
-        const i32 next = sched_.pick_next();
+        const i32 next = next_task();
         if (next == cur || m_->cpu.exit != ExitReason::None) {
             break;
         }
@@ -7599,7 +7654,7 @@ bool Exec::yield_in_native() {
     if (task_host_.switch_to == nullptr) {
         return false;
     }
-    const i32 next = sched_.pick_next();
+    const i32 next = next_task();
     if (next < 0) {
         return false;
     }

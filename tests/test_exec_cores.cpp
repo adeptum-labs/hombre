@@ -2788,6 +2788,287 @@ void a_poll_that_waits_under_its_forbid_lets_the_others_in() {
     CHECK(nobody_owns(m));
 }
 
+// --- one processor alone --------------------------------------------------
+
+// As the monitor asks, for any of its requests that name no task.
+void ask(Rescue op) {
+    g_exec.request_rescue(op, 0, 0);
+    g_exec.run_rescue();
+}
+
+// A block of 68000 code, before which the running task is preempted if due.
+void run_a_block(Rig& r) {
+    r.code(kSub, {0x4EF8, 0x0400});
+    g_jit.flush();
+    CHECK_EQ(r.go(kSub), ExitReason::Halt);
+}
+
+// Whether the processor stands on its own stack, with no task.
+bool on_own_stack(const CoresRig& m, u32 core) {
+    return m.cores.context_of(core) == Scheduler::kMaxTasks + core;
+}
+
+// Told to run tasks on the first processor alone, another leaves its task for
+// that one at its next block, and takes tasks again once told so.
+void one_core_moves_the_tasks_to_the_first_processor() {
+    CoresRig m;
+    Rig& r = m.r;
+    bool taken_again = false;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        // Back once the boot task left processor 1, to be taken here.
+        CHECK(on_own_stack(m, 1));
+        CHECK_EQ(slot(0).state, TaskState::Ready);
+        CHECK_EQ(slot(0).core, -1);
+        CHECK_EQ(slot(0).stack_core, -1);
+        CHECK(on_list(r, TaskReady, m.boot));
+        CHECK(g_exec.yield_in_native());
+        CHECK_EQ(t_core, 1u);
+        taken_again = true;
+        CHECK(m.cores.go(0));
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    // The boot task, on processor 1.
+    CHECK_EQ(t_core, 1u);
+    CHECK_EQ(g_exec.cores(), 2u);
+    CHECK(!g_exec.one_core());
+    ask(Rescue::OneCore);
+    CHECK(g_exec.one_core());
+    CHECK(logged("exec: tasks run on core 0 only"));
+    run_a_block(r);
+    CHECK_EQ(t_core, 0u);
+    CHECK_EQ(m.cores.context_of(0), 0u);
+    CHECK_EQ(slot(0).core, 0);
+    CHECK_EQ(r.get8(m.boot + TC_STATE), TS_RUN);
+    CHECK(!on_list(r, TaskReady, m.boot));
+    CHECK_EQ(find_task(r), m.boot);
+    // Nothing there for it, whatever wakes it.
+    CHECK(m.cores.go(1));
+    CHECK(on_own_stack(m, 1));
+    m.cores.kicks.clear();
+    ask(Rescue::AllCores);
+    CHECK(!g_exec.one_core());
+    CHECK(logged("exec: tasks run on all cores"));
+    CHECK(m.cores.kicks_of(1) >= 1);
+    CHECK(m.cores.go(1));  // processor 1 takes w, which the boot task left
+    CHECK(taken_again);
+}
+
+// A processor halted on its waiting task's stack is woken to leave it.
+void a_halted_processor_past_the_limit_leaves_its_task() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task, which waits
+        CHECK(m.cores.halted[1]);
+        CHECK_EQ(slot(0).stack_core, 1);
+        m.cores.kicks.clear();
+        ask(Rescue::OneCore);
+        CHECK(m.cores.kicks_of(1) >= 1);
+        CHECK(m.cores.go(1));
+        CHECK(on_own_stack(m, 1));
+        CHECK_EQ(slot(0).stack_core, -1);
+        CHECK_EQ(slot(0).state, TaskState::Waiting);
+        CHECK(on_list(r, TaskWait, m.boot));
+        g_exec.signal_task(m.boot, 0x10000);
+        CHECK(g_exec.yield_in_native());
+        check::fail(__FILE__, __LINE__, "the boot task gave this processor back");
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    // On processor 1.
+    CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x10000u);
+    CHECK_EQ(t_core, 0u);
+    CHECK_EQ(slot(0).core, 0);
+    CHECK(!logged_containing("every task waits"));
+}
+
+// A task that holds Forbid or Disable stays where it is, the only one that
+// runs, until it lets go. The request reaches the processor that keeps the
+// others out through the translator, as the monitor's interrupt has it.
+void a_processor_past_the_limit_moves_once_its_task_lets_the_others_in(u32 hold, u32 let_go) {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        CHECK(on_own_stack(m, 1));
+        CHECK(g_exec.yield_in_native());
+        check::fail(__FILE__, __LINE__, "the boot task gave this processor back");
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    // On processor 1.
+    CHECK_EQ(r.exec(hold), ExitReason::Halt);
+    CHECK(owner(m, 1));
+    bool asked = false;
+    g_exec.set_rescue_source(
+        [](void* ctx) {
+            if (!std::exchange(*static_cast<bool*>(ctx), true)) {
+                g_exec.request_rescue(Rescue::OneCore, 0, 0);
+            }
+        },
+        &asked);
+    g_jit.raise_attention();
+    run_a_block(r);
+    g_exec.set_rescue_source(nullptr, nullptr);
+    CHECK(g_exec.one_core());
+    CHECK(!g_exec.yield_in_native());
+    run_a_block(r);
+    CHECK_EQ(t_core, 1u);
+    CHECK_EQ(slot(0).core, 1);
+    CHECK(owner(m, 1));
+    CHECK_EQ(r.exec(let_go), ExitReason::Halt);
+    run_a_block(r);
+    CHECK_EQ(t_core, 0u);
+    CHECK_EQ(slot(0).core, 0);
+    CHECK(nobody_owns(m));
+}
+
+// A patch run holds the switch off until it ends.
+void a_patch_run_on_a_processor_past_the_limit_ends_before_it_moves() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        CHECK(g_exec.yield_in_native());
+        check::fail(__FILE__, __LINE__, "the boot task gave this processor back");
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    ExecTest::hold_switches(g_exec, 1);
+    ask(Rescue::OneCore);
+    run_a_block(r);
+    CHECK_EQ(t_core, 1u);
+    ExecTest::hold_switches(g_exec, 0);
+    run_a_block(r);
+    CHECK_EQ(t_core, 0u);
+}
+
+// A yield on a processor past the limit moves the task, which let_run there
+// gives to no other.
+void a_yield_on_a_processor_past_the_limit_leaves_it() {
+    CoresRig m;
+    Rig& r = m.r;
+    Body none = [] {};
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        CHECK(on_own_stack(m, 1));
+        CHECK(g_exec.yield_in_native());  // n runs to its end, then the boot task
+        check::fail(__FILE__, __LINE__, "the boot task gave this processor back");
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    ask(Rescue::OneCore);
+    const u32 n_task = start_native(r, "n", none);
+    // Its creator's processor is past the limit: the first one starts it.
+    CHECK_EQ(slot(slot_of(n_task)).start_core, 0);
+    CHECK(!g_exec.let_run(n_task));
+    CHECK_EQ(slot(slot_of(n_task)).state, TaskState::Ready);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(t_core, 0u);
+    CHECK_EQ(slot_of(n_task), -1);
+}
+
+// A wait for a key, on a processor already past the limit or one that is put
+// past it while it halts, goes on on the first one.
+void a_key_wait_leaves_a_processor_past_the_limit(bool while_halted) {
+    CoresRig m;
+    Rig& r = m.r;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        if (while_halted) {
+            CHECK(m.cores.halted[1]);
+            ask(Rescue::OneCore);
+            CHECK(m.cores.go(1));
+        }
+        CHECK(on_own_stack(m, 1));
+        CHECK_EQ(slot(0).state, TaskState::Ready);
+        CHECK(on_list(r, TaskReady, m.boot));
+        CHECK(g_exec.yield_in_native());
+        check::fail(__FILE__, __LINE__, "the boot task gave this processor back");
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    if (!while_halted) {
+        ask(Rescue::OneCore);
+    }
+    CHECK(g_exec.idle_unlocked());
+    CHECK_EQ(t_core, 0u);
+    CHECK_EQ(slot(0).core, 0);
+    CHECK_EQ(r.get8(m.boot + TC_STATE), TS_RUN);
+    CHECK(!on_list(r, TaskReady, m.boot));
+}
+
+// A sleeping task and a suspended one leave too, and go on once their wait is
+// over.
+void a_wait_leaves_a_processor_past_the_limit(bool suspended) {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    m.cores.now_us = 1;  // 0 is no clock
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task, which waits
+        CHECK(m.cores.halted[1]);
+        ask(Rescue::OneCore);
+        CHECK(m.cores.go(1));
+        CHECK(on_own_stack(m, 1));
+        CHECK_EQ(slot(0).stack_core, -1);
+        if (suspended) {
+            g_exec.request_rescue(Rescue::Resume, 0, m.boot);
+            g_exec.run_rescue();
+        } else {
+            m.cores.now_us += 2000;
+        }
+        CHECK(g_exec.yield_in_native());
+        check::fail(__FILE__, __LINE__, "the boot task gave this processor back");
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    if (suspended) {
+        g_exec.request_rescue(Rescue::Suspend, 0, m.boot);
+        g_exec.run_rescue();
+        run_a_block(r);
+    } else {
+        g_exec.sleep_us(1000);
+    }
+    CHECK_EQ(t_core, 0u);
+    CHECK_EQ(slot(0).core, 0);
+    CHECK_EQ(slot(0).state, TaskState::Running);
+}
+
+// What the monitor shows of where each task runs and last ran.
+void task_info_names_the_processor_of_a_task() {
+    CoresRig m;
+    Rig& r = m.r;
+    u32 w_task = 0;
+    Body none = [] {};
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        wait_signals(r, 0x10000);
+    };
+    w_task = start_native(r, "w", w_body);
+    TaskInfo info;
+    CHECK(g_exec.task_info(static_cast<u32>(slot_of(w_task)), info));
+    CHECK_EQ(info.core, -1);
+    CHECK_EQ(info.last_core, -1);
+    CHECK(g_exec.yield_in_native());
+    CHECK(g_exec.task_info(0, info));
+    CHECK_EQ(info.core, 1);
+    CHECK_EQ(info.last_core, 1);
+    CHECK(g_exec.task_info(static_cast<u32>(slot_of(w_task)), info));
+    CHECK_EQ(info.core, 0);
+    CHECK_EQ(info.last_core, 0);
+    start_native(r, "x", none, -1);
+    CHECK(m.cores.go(0));  // w waits there
+    CHECK(g_exec.task_info(static_cast<u32>(slot_of(w_task)), info));
+    CHECK_EQ(info.core, -1);
+    CHECK_EQ(info.last_core, 0);
+}
+
 // --- processors in parallel ----------------------------------------------
 
 // 68000 code put together a word at a time.
@@ -3106,6 +3387,108 @@ void tasks_run_on_processors_in_parallel() {
     CHECK(m.cores.moves() > 0);
     CHECK(!logged_containing("every task waits"));
     CHECK(logged("exec: removing victim") || logged("exec: ending victim"));
+}
+
+// The processors but the first are taken out of use and given back again and
+// again while tasks hold each other to Forbid, Disable, semaphores and
+// signals: those stay exact, no wake is lost, and with the first processor
+// alone every task soon runs there.
+void processors_come_and_go_while_tasks_run() {
+    RigOn<ThreadProcessors> m(4);
+    Rig& r = m.r;
+    constexpr u32 kForbidders = 3;
+    constexpr u32 kRounds = 600;
+    constexpr u32 kPingRounds = 600;
+    constexpr u32 kCodeBytes = 512;
+
+    const Cells c{g_exec.raw_alloc(256, MEMF_PUBLIC | MEMF_CLEAR)};
+    CHECK(c.base != 0);
+    r.put32(c.boot(), m.boot);
+    const u32 code = g_exec.raw_alloc(8 * kCodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(code != 0);
+    const u32 spin = code;
+    r.code(spin, {0x343C, 500, 0x51CA, 0xFFFE, 0x4EF8, 0x0400});  // MOVE.W #500,D2 ; DBRA
+    forbidder_code(r, code + kCodeBytes, c, kRounds);
+    canary_code(r, code + 2 * kCodeBytes, c);
+    ping_code(r, code + 3 * kCodeBytes, c, 0, kPingRounds);
+    ping_code(r, code + 4 * kCodeBytes, c, 1, kPingRounds);
+    g_jit.flush();
+
+    // Waits as the kernel's key wait does: yields, and halts with nothing to
+    // yield to.
+    Body sleeper_body = [&] {
+        while (r.get32(c.finished()) < kForbidders + 2) {
+            if (!g_exec.yield_in_native()) {
+                (void)g_exec.idle_unlocked();
+            }
+        }
+        from_cpp(exec_lvo::Forbid);
+        r.put32(c.finished(), r.get32(c.finished()) + 1);
+        from_cpp(exec_lvo::Permit);
+        g_exec.signal_task(m.boot, SIGBREAKF_CTRL_C);
+    };
+
+    // Whether no task is on, or waits for, any processor but the first.
+    const auto all_on_the_first = [] {
+        for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+            const Scheduler::Slot& s = g_exec.scheduler().slot(i);
+            if (s.state != TaskState::Free && s.state != TaskState::Removed &&
+                (s.core > 0 || s.stack_core > 0 || s.start_core > 0)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    u32 rounds_alone = 0;
+
+    std::function<void()> scenario = [&] {
+        r.cpu().a[0] = c.semaphore();
+        CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
+        for (u32 i = 0; i < kForbidders; ++i) {
+            start_code(r, "forbidder", code + kCodeBytes);
+        }
+        start_code(r, "canary", code + 2 * kCodeBytes);
+        const u32 ping = start_code(r, "ping", code + 3 * kCodeBytes);
+        const u32 pong = start_code(r, "pong", code + 4 * kCodeBytes);
+        r.put32(c.partner(0), pong);
+        r.put32(c.partner(1), ping);
+        start_native(r, "sleeper", sleeper_body);
+
+        while (r.get32(c.finished()) < kForbidders + 3) {
+            ask(Rescue::OneCore);
+            while (!all_on_the_first()) {
+                CHECK_EQ(r.go(spin), ExitReason::Halt);
+            }
+            for (u32 i = 0; i < 4; ++i) {
+                CHECK_EQ(r.go(spin), ExitReason::Halt);
+                CHECK(all_on_the_first());
+            }
+            CHECK_EQ(t_core, 0u);
+            ++rounds_alone;
+            ask(Rescue::AllCores);
+            for (u32 i = 0; i < 8; ++i) {
+                CHECK_EQ(r.go(spin), ExitReason::Halt);
+            }
+        }
+        r.put32(c.stop(), 1);
+        while (g_exec.scheduler().active_count() != 1) {
+            CHECK_EQ(r.go(spin), ExitReason::Halt);
+        }
+        m.cores.finish();
+    };
+
+    std::signal(SIGALRM, stuck);
+    alarm(120);
+    m.cores.run_threads(scenario);
+    alarm(0);
+
+    CHECK_EQ(r.get32(c.failed()), 0u);
+    CHECK_EQ(r.get32(c.guarded()), kForbidders * kRounds * 2);
+    CHECK_EQ(r.get32(c.in_semaphore()), kForbidders * kRounds);
+    CHECK_EQ(r.get32(c.pings()), 2 * kPingRounds);
+    CHECK(rounds_alone > 1);
+    CHECK(m.cores.moves() > 0);
+    CHECK(!logged_containing("every task waits"));
 }
 
 // Two tasks take turns on two processors, each halting while the other runs:
@@ -3461,7 +3844,23 @@ int main() {
     a_polls_forbid_keeps_the_other_processors_out(Stands::Waiting, true, true, true);
     a_forbid_a_poll_leaves_ends_with_it();
     a_poll_that_waits_under_its_forbid_lets_the_others_in();
+    one_core_moves_the_tasks_to_the_first_processor();
+    a_halted_processor_past_the_limit_leaves_its_task();
+    a_processor_past_the_limit_moves_once_its_task_lets_the_others_in(exec_lvo::Forbid,
+                                                                      exec_lvo::Permit);
+    a_processor_past_the_limit_moves_once_its_task_lets_the_others_in(exec_lvo::Disable,
+                                                                      exec_lvo::Enable);
+    a_patch_run_on_a_processor_past_the_limit_ends_before_it_moves();
+    a_yield_on_a_processor_past_the_limit_leaves_it();
+    for (const bool while_halted : {false, true}) {
+        a_key_wait_leaves_a_processor_past_the_limit(while_halted);
+    }
+    for (const bool suspended : {false, true}) {
+        a_wait_leaves_a_processor_past_the_limit(suspended);
+    }
+    task_info_names_the_processor_of_a_task();
     tasks_run_on_processors_in_parallel();
+    processors_come_and_go_while_tasks_run();
     tasks_wake_each_other_across_processors();
     return check::finish("test_exec_cores");
 }
