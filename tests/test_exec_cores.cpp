@@ -27,9 +27,11 @@
 // wait hands the thread to it. In the last ones each processor is a host
 // thread of its own, and tasks move between the threads with their stacks.
 
+#include "libs/dos.hpp"
 #include "libs/exec.hpp"
 #include "check.hpp"
 #include "exec_rig.hpp"
+#include "ofs_writer.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -54,10 +56,11 @@ struct ExecTest {
     static void release(Exec& e) { e.release_core(); }
     static bool acquire(Exec& e) { return e.acquire_core(); }
     static u32 call_depth(const Exec& e) { return e.call_depth_; }
-    static bool rescue_pending(const Exec& e) { return e.rescue_op_ != Rescue::None; }
+    static bool rescue_pending(const Exec& e) { return e.rescue_ != 0; }
     static bool task_stop(const Exec& e, i32 slot) { return e.tasks_[slot].run_state.stop; }
     static u32 task_program(const Exec& e, i32 slot) { return e.tasks_[slot].program; }
     static bool program_alive(const Exec& e, u32 program) { return e.program_alive(program); }
+    static bool task_detached(const Exec& e, i32 slot) { return e.tasks_[slot].detached; }
     // As a patch called from C++ outside any run holds switches off.
     static void hold_switches(Exec& e, u32 count) { e.switch_hold_ = count; }
     static void reap(Exec& e) { e.reap_removed(); }
@@ -223,11 +226,13 @@ public:
     bool input = false;  // whether input can come, as a halt answers
     u64 now_us = 0;
     // Run once, in the next halt before it looks at the kicks, in the next
-    // poll, and in the next serialization, which a processor does on its way
-    // into new blocks.
+    // poll, in the next serialization, which a processor does on its way into
+    // new blocks, and in the next turn of a wait for another processor, as an
+    // interrupt there would.
     std::function<void()> before_halt;
     std::function<void()> on_poll;
     std::function<void()> on_serialize;
+    std::function<void()> on_relax;
     // The next halt ends at once, as by an interrupt.
     bool interrupted = false;
 
@@ -260,6 +265,9 @@ protected:
 
     virtual void wait_turn() {
         HOST_CHECK(++spins_ < kStuck);
+        if (on_relax) {
+            std::exchange(on_relax, nullptr)();
+        }
         run(back_from(t_core));
     }
 
@@ -2193,6 +2201,592 @@ void a_semaphore_passes_between_processors() {
     CHECK(got);
 }
 
+// --- requests of the monitor ----------------------------------------------
+
+// A request made while an earlier one is carried out, as by the monitor's
+// interrupt in the wait for another processor, is kept for the next time.
+void a_request_made_while_one_is_carried_out_is_kept() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 1000000);
+    const u32 p_task = start_code(r, "p", kSub);
+    Body none = [] {};
+    const u32 q_task = start_native(r, "q", none, -1);
+    const i32 p = slot_of(p_task);
+    const i32 q = slot_of(q_task);
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());  // p counts on processor 0
+    g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(p), p_task);
+    bool interrupted = false;
+    m.cores.on_relax = [&] {
+        interrupted = true;
+        g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(q), q_task);
+    };
+    g_exec.run_rescue();
+    CHECK(interrupted);
+    CHECK(slot(p).suspended);
+    CHECK(!slot(q).suspended);
+    CHECK(ExecTest::rescue_pending(g_exec));
+    g_exec.run_rescue();
+    CHECK(slot(q).suspended);
+    CHECK(!ExecTest::rescue_pending(g_exec));
+}
+
+// An End left for the processor a task halts on does not take the place of a
+// request made meanwhile.
+void a_newer_request_replaces_one_left_for_another_processor() {
+    CoresRig m(3);
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 1000000);
+    u32 p_task = 0;
+    Body none = [] {};
+    Body s_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        wait_signals(r, 0x10000);
+        check::fail(__FILE__, __LINE__, "the shell's wait ended");
+    };
+    m.cores.input = true;
+    const u32 s_task = start_native(r, "shell", s_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // s waits on processor 0
+    CHECK(m.cores.halted[0]);
+    p_task = start_code(r, "p", kSub);
+    const u32 q_task = start_native(r, "q", none, -1);
+    m.cores.on_serialize = [&] { m.cores.run(2); };
+    // p counts on processor 1, and processor 2 takes the boot task.
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(m.cores.context_of(1), static_cast<u32>(slot_of(p_task)));
+    CHECK(g_jit.in_translated_code(1));
+    const i32 s = slot_of(s_task);
+    const i32 q = slot_of(q_task);
+    g_exec.request_rescue(Rescue::End, static_cast<u32>(s), s_task);
+    bool interrupted = false;
+    m.cores.on_relax = [&] {
+        interrupted = true;
+        g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(q), q_task);
+    };
+    g_exec.run_rescue();
+    CHECK(interrupted);
+    CHECK(ExecTest::rescue_pending(g_exec));
+    g_exec.run_rescue();
+    CHECK(slot(q).suspended);
+    CHECK(!ExecTest::rescue_pending(g_exec));
+    CHECK(!ExecTest::task_stop(g_exec, s));
+}
+
+// --- what a removed task calls --------------------------------------------
+
+// What a native task may call after another processor removed it.
+enum class Late {
+    WaitFor,
+    AllocSignal,
+    FreeSignal,
+    Signal,
+    SignalCurrentTask,
+    ResetTaskState,
+    ResetTaskSignals,
+    ResetNestCounts,
+    CreatePort,
+    DeletePort,
+    PutMsg,
+    GetMsg,
+    ReplyMsg,
+    TimerReply,
+    BeginProgram,
+    EndProgram,
+    DetachTasks,
+    EndTasks,
+    EndChildTasks,
+    StopCode,
+    LetRun,
+    AddTask,
+    SpawnNative,
+    Vector,
+    Count
+};
+
+// A call of a native task another processor removed writes nothing: the task is
+// left for good first, as its memory may be someone else's by then.
+void a_removed_native_task_writes_nothing(Late late) {
+    CoresRig m;
+    Rig& r = m.r;
+    Body none = [] {};
+    const u32 child = start_native(r, "child", none, -1);
+    const u32 spare = new_task(r, "spare", -1);
+    const u32 port = g_exec.create_port();
+    const u32 queued = g_exec.raw_alloc(MN_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 message = g_exec.raw_alloc(MN_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 answer = g_exec.raw_alloc(MN_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    r.put32(answer + mn_ReplyPort, port);
+    CHECK(g_exec.post_message(port, queued));
+    const u32 program = g_exec.begin_program(m.boot, 0x1000 >> 2, true);
+    CHECK(program != 0);
+
+    u32 w_task = 0;
+    u32 own_port = 0;
+    i32 w = -1;
+    const i32 c = slot_of(child);
+    // What the call may write, which is not the task's own.
+    const auto others = [&] {
+        u32 tasks = 0;
+        for (u32 i = 0; i < 8; ++i) {
+            if (static_cast<i32>(i) != w) {
+                tasks |= static_cast<u32>(slot(static_cast<i32>(i)).state) << (3 * i);
+            }
+        }
+        return std::vector<u32>{r.get32(m.boot + TC_SIGALLOC),
+                                r.get32(m.boot + TC_SIGRECVD),
+                                r.get32(port + mp_MsgList + LH_HEAD),
+                                r.get32(port + mp_MsgList + LH_TAILPRED),
+                                r.get8(message + LN_TYPE),
+                                r.get8(answer + LN_TYPE),
+                                g_exec.free_bytes(),
+                                tasks,
+                                ExecTest::task_program(g_exec, c),
+                                ExecTest::task_detached(g_exec, c),
+                                ExecTest::program_alive(g_exec, program)};
+    };
+    const auto own = [&] {
+        return std::vector<u32>{r.get32(w_task + TC_SIGALLOC), r.get32(w_task + TC_SIGRECVD),
+                                r.get8(w_task + TC_TDNESTCNT), r.get8(w_task + TC_IDNESTCNT)};
+    };
+    const auto unchanged = [&](const std::vector<u32>& now, const std::vector<u32>& before) {
+        for (u32 i = 0; i < now.size(); ++i) {
+            if (now[i] != before[i]) {
+                std::fprintf(stderr, "call %u wrote value %u\n", static_cast<u32>(late), i);
+            }
+            CHECK_EQ(now[i], before[i]);
+        }
+    };
+    const auto call = [&] {
+        switch (late) {
+        case Late::WaitFor: (void)g_exec.wait_for(0x10000, 0); break;
+        case Late::AllocSignal: (void)g_exec.alloc_signal(~0u); break;
+        case Late::FreeSignal: g_exec.free_signal(16); break;
+        case Late::Signal: g_exec.signal_task(m.boot, 0x20000); break;
+        case Late::SignalCurrentTask: g_exec.signal_current_task(0x20000); break;
+        case Late::ResetTaskState: g_exec.reset_task_state(w_task); break;
+        case Late::ResetTaskSignals: g_exec.reset_task_signals(); break;
+        case Late::ResetNestCounts: g_exec.reset_nest_counts(); break;
+        case Late::CreatePort: (void)g_exec.create_port(); break;
+        case Late::DeletePort: g_exec.delete_port(own_port); break;
+        case Late::PutMsg: (void)g_exec.post_message(port, message); break;
+        case Late::GetMsg: (void)g_exec.get_message(port); break;
+        case Late::ReplyMsg: (void)g_exec.reply_message(answer); break;
+        case Late::TimerReply: (void)g_exec.reply_timer_message(answer); break;
+        case Late::BeginProgram: (void)g_exec.begin_program(child, 0x2000 >> 2, true); break;
+        case Late::EndProgram: g_exec.end_program(m.boot); break;
+        case Late::DetachTasks: g_exec.detach_tasks_of(m.boot); break;
+        case Late::EndTasks: g_exec.end_tasks_of(m.boot); break;
+        case Late::EndChildTasks: g_exec.end_child_tasks(); break;
+        case Late::StopCode: g_exec.stop_code_of(child); break;
+        case Late::LetRun: (void)g_exec.let_run(0); break;
+        case Late::AddTask: (void)g_exec.spawn(spare, kSub, 0, false); break;
+        case Late::SpawnNative:
+            (void)g_exec.spawn_native(spare, run_body, &none, -1, false);
+            break;
+        case Late::Vector: {
+            LibraryCall args;
+            args.d[1] = ~0u;  // SetSignal(0, all)
+            u32 d0 = 0;
+            (void)g_exec.call_library(g_exec.exec_base(), exec_lvo::SetSignal, args, d0);
+            break;
+        }
+        case Late::Count: break;
+        }
+    };
+    // Held out here: the task's stack goes without a destructor run on it.
+    std::vector<u32> shared;
+    std::vector<u32> mine;
+    Body w_body = [&] {
+        own_port = g_exec.create_port();
+        CHECK(!m.cores.go(1));  // removed meanwhile
+        shared = others();
+        mine = own();
+        call();
+        unchanged(others(), shared);
+        unchanged(own(), mine);
+        check::fail(__FILE__, __LINE__, "a removed task went on");
+    };
+    m.cores.input = true;
+    w_task = start_native(r, "w", w_body);
+    w = slot_of(w_task);
+    CHECK(g_exec.yield_in_native());
+    from_cpp(exec_lvo::RemTask, 0, w_task);
+    // What its memory holds now is another's.
+    r.put32(w_task + TC_SIGALLOC, 0x0001FFFF);
+    r.put32(w_task + TC_SIGRECVD, 0x00010003);
+    r.put8(w_task + TC_TDNESTCNT, 0x42);
+    r.put8(w_task + TC_IDNESTCNT, 0x42);
+    const std::vector<u32> before = others();
+    const std::vector<u32> its = own();
+    CHECK(m.cores.go(0));
+    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK(m.cores.was_destroyed(static_cast<u32>(w)));
+    unchanged(others(), before);
+    unchanged(own(), its);
+}
+
+// A task that removes itself is not one another processor removed: what its end
+// calls for it is done in full.
+void a_task_that_removes_itself_is_cleaned_up_in_full() {
+    CoresRig m;
+    Rig& r = m.r;
+    struct Cleanup {
+        u32 boot;
+        bool done = false;
+    } cleanup{m.boot};
+    g_exec.set_task_end_hook(
+        [](void* ctx, u32 task, bool self) {
+            Cleanup& c = *static_cast<Cleanup*>(ctx);
+            CHECK(self);
+            const u32 port = g_exec.create_port();
+            CHECK(port != 0);
+            g_exec.delete_port(port);
+            g_exec.signal_task(c.boot, 0x10000);
+            g_exec.signal_current_task(0x20000);
+            (void)g_exec.wait_for(0x10000, 0);
+            g_exec.reset_task_state(task);
+            LibraryCall args;
+            u32 d0 = 0;
+            CHECK(g_exec.call_library(g_exec.exec_base(), exec_lvo::SetSignal, args, d0));
+            c.done = true;
+        },
+        &cleanup);
+    Body w_body = [&] {
+        from_cpp(exec_lvo::RemTask);
+        check::fail(__FILE__, __LINE__, "a removed task went on");
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(cleanup.done);
+    CHECK_EQ(r.get32(m.boot + TC_SIGRECVD), 0x30000u);
+}
+
+// What the scheduler runs on the stack of a task another processor removed,
+// such as the monitor's End of a third, is done in full.
+void an_end_carried_out_on_a_removed_tasks_stack_is_done_in_full() {
+    CoresRig m;
+    Rig& r = m.r;
+    struct Ends {
+        u32 boot;
+        std::vector<u32> done;
+    } ends{m.boot, {}};
+    g_exec.set_task_end_hook(
+        [](void* ctx, u32 task, bool self) {
+            Ends& e = *static_cast<Ends*>(ctx);
+            CHECK(!self);
+            g_exec.signal_task(e.boot, 0x10000);
+            e.done.push_back(task);
+        },
+        &ends);
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        wait_signals(r, 0x40000);
+        check::fail(__FILE__, __LINE__, "a removed task went on");
+    };
+    m.cores.input = true;
+    const u32 w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // w waits on processor 0
+    r.code(kSub, {0x4E75});
+    g_jit.flush();
+    const u32 e_task = start_code(r, "e", kSub, -1);
+    from_cpp(exec_lvo::RemTask, 0, w_task);
+    r.put32(m.boot + TC_SIGRECVD, 0);
+    g_exec.request_rescue(Rescue::End, static_cast<u32>(slot_of(e_task)), e_task);
+    CHECK(m.cores.go(0));  // carried out where w halted
+    CHECK((ends.done == std::vector<u32>{w_task, e_task}));
+    CHECK_EQ(r.get32(m.boot + TC_SIGRECVD), 0x10000u);
+    CHECK_EQ(g_exec.scheduler().find(e_task), -1);
+    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+}
+
+Dos g_dos;
+
+void no_console(void*, const u8*, u32) {}
+
+// A program that runs until it is stopped.
+std::vector<u8> spinning_program() {
+    std::vector<u8> file;
+    // HUNK_HEADER for one hunk of one long, HUNK_CODE with BRA.S itself, and
+    // HUNK_END.
+    for (const u32 v : {1011u, 0u, 1u, 0u, 0u, 1u, 1001u, 1u, 0x60FE4E71u, 1010u}) {
+        for (u32 shift = 32; shift != 0; shift -= 8) {
+            file.push_back(static_cast<u8>(v >> (shift - 8)));
+        }
+    }
+    return file;
+}
+
+// A shell process another processor removed while a command ran in it leaves
+// dos as soon as the command's run is over: the process is cleaned up, and its
+// memory and context may be another's.
+void a_removed_shell_leaves_dos_after_its_command(bool through_run_command) {
+    CoresRig m;
+    Rig& r = m.r;
+    std::vector<u8> image = build_adf("Cores", false, {{"C/Spin", spinning_program()}});
+    AdfVolume volume{};
+    CHECK_EQ(adf_mount(image.data(), image.size(), volume), FsError::Ok);
+    CHECK(g_dos.init(r.m, g_exec, volume, no_console, nullptr));
+    r.cpu().a[7] = kStack;
+    u32 shell = 0;
+    u32 number = 0;
+    CHECK(g_dos.create_shell_process(1, shell, number));
+    // What the run's end would write, in a process and its CLI: filled in for
+    // the process that has taken the removed one's context.
+    std::vector<u32> written;
+    const auto untouched = [&] {
+        CHECK(!written.empty());
+        for (u32 i = 0; i < written.size(); ++i) {
+            CHECK_EQ(r.get32(written[i]), 0x5A5A0000u + i);
+        }
+    };
+    Body s_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        const u32 args = r.str(kData + 0x700, "");
+        const u32 seglist = through_run_command ? g_dos.load_seg("C:Spin") : 0;
+        m.cores.on_serialize = [&] { m.cores.run(1); };
+        if (through_run_command) {
+            CHECK(seglist != 0);
+            LibraryCall call;
+            call.d[1] = seglist;
+            call.d[2] = 4096;
+            call.d[3] = args;
+            u32 d0 = 0;
+            (void)g_exec.call_library(g_dos.dos_base(), dos_lvo::RunCommand, call, d0);
+        } else {
+            u32 result = 0;
+            (void)g_dos.run_command_in(shell, "C:Spin", "", result, ~0ull);
+        }
+        untouched();
+        check::fail(__FILE__, __LINE__, "a removed task went on");
+    };
+    m.cores.input = true;
+    CHECK_EQ(g_exec.spawn_native(shell, run_body, &s_body, 0, true), shell);
+    const i32 s = slot_of(shell);
+    CHECK(g_exec.yield_in_native());
+    CHECK(m.cores.go(0));  // its command runs on processor 0
+    CHECK(g_jit.in_translated_code(0));
+    from_cpp(exec_lvo::RemTask, 0, shell);
+    u32 next = 0;
+    CHECK(g_dos.create_shell_process(2, next, number));
+    const u32 cli = r.get32(next + pr_CLI) << 2;
+    written = {next + TC_SIGALLOC,   next + TC_SIGRECVD,  next + TC_SPLOWER,
+               next + TC_SPUPPER,    next + TC_SPREG,     next + pr_Arguments,
+               next + pr_CIS,        next + pr_COS,       next + pr_HomeDir,
+               next + pr_StackSize,  next + pr_ReturnAddr, cli + cli_Module,
+               cli + cli_ReturnCode};
+    for (u32 i = 0; i < written.size(); ++i) {
+        r.put32(written[i], 0x5A5A0000u + i);
+    }
+    const u32 free_before = g_exec.free_bytes();
+    CHECK(m.cores.go(0));
+    untouched();
+    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK(m.cores.was_destroyed(static_cast<u32>(s)));
+    // Nothing is given back after the removal.
+    CHECK_EQ(g_exec.free_bytes(), free_before);
+    CHECK(!logged_containing("C:Spin ended with"));
+}
+
+// --- polls on stacks of tasks that do not run ----------------------------
+
+// Where a processor stands when its poll or timer expiry runs.
+enum class Stands { Waiting, Suspended, Own };
+
+// What a probe saw: whether its processor kept the others out, and whether
+// processor 0 ran translated code.
+struct Seen {
+    CoresRig* m;
+    std::vector<std::pair<bool, bool>> at;
+};
+
+u16 add_probe(Seen& seen) {
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine&) {
+            Seen& s = *static_cast<Seen*>(ctx);
+            s.at.emplace_back(owner(*s.m, t_core), g_jit.in_translated_code(0));
+        },
+        &seen, "probe");
+    return static_cast<u16>(0xA000 | id);
+}
+
+// Code of a poll or a timer expiry that forbids and disables, by the calls or
+// inline, keeps the other processors out until it has permitted and enabled
+// again, on whatever stack it runs: a task's that waits or is suspended, or a
+// processor's own. A task that waits under a Forbid of its own keeps no one
+// out.
+void a_polls_forbid_keeps_the_other_processors_out(Stands on, bool inline_forbid, bool expiry,
+                                                   bool task_forbids = false) {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    constexpr u32 kPoll = kSub + 0x200;
+    Seen seen{&m, {}};
+    const u16 probe = add_probe(seen);
+    if (inline_forbid) {
+        // MOVEA.L 4.W,A6, then ADDQ.B and SUBQ.B #1 on the nest counts
+        r.code(kPoll, {0x2C78, 0x0004, 0x522E, TDNestCnt, probe, 0x522E, IDNestCnt, 0x532E,
+                       TDNestCnt, probe, 0x532E, IDNestCnt, probe, 0x4E75});
+    } else {
+        // MOVEA.L 4.W,A6, then Forbid, Disable, Permit and Enable
+        r.code(kPoll, {0x2C78, 0x0004, 0x4EAE, disp(exec_lvo::Forbid), probe, 0x4EAE,
+                       disp(exec_lvo::Disable), 0x4EAE, disp(exec_lvo::Permit), probe, 0x4EAE,
+                       disp(exec_lvo::Enable), probe, 0x4E75});
+    }
+    count_to(r, kSub, kCounter, 100);
+    r.code(kSub + 0x100, {0x4EF8, 0x0400});  // JMP $400.w
+    // JSR -Wait(A6) ; JMP $400.w, run with no flush once p is under way.
+    r.code(kSub + 0x140, {0x4EAE, disp(exec_lvo::Wait), 0x4EF8, 0x0400});
+    g_jit.flush();
+
+    bool ran = false;
+    std::function<void()> guest = [&] {
+        ran = true;
+        CHECK(nobody_owns(m));
+        CHECK(task_forbids || g_jit.in_translated_code(0));
+        CHECK_EQ(g_jit.call_guest(kPoll, 100), ExitReason::Returned);
+        CHECK(nobody_owns(m));
+        if (on == Stands::Waiting) {
+            g_exec.signal_task(m.boot, 0x10000);
+        } else if (on == Stands::Suspended) {
+            g_exec.request_rescue(Rescue::Resume, 0, m.boot);
+        }
+    };
+    // A timer expiry that runs the code is armed by a poll, so that it comes
+    // where the poll stood.
+    struct Timer {
+        bool due = false;
+        std::function<void()>* code = nullptr;
+    } timer{false, &guest};
+    if (expiry) {
+        CHECK(g_exec.add_timer_hook(TimerHook{
+            [](void* ctx, u64) {
+                Timer& t = *static_cast<Timer*>(ctx);
+                if (std::exchange(t.due, false)) {
+                    (*t.code)();
+                }
+            },
+            nullptr, &timer}));
+    }
+    const auto arm = [&] {
+        m.cores.on_poll = [&] {
+            if (expiry) {
+                timer.due = true;
+                m.cores.interrupted = true;  // the halt before the expiry ends
+            } else {
+                guest();
+            }
+        };
+    };
+    m.cores.input = true;
+    if (on == Stands::Own) {
+        // Processor 1 starts while the boot task runs a block on processor 0,
+        // and has no task to take.
+        arm();
+        m.cores.on_serialize = [&] { m.cores.run(1); };
+        CHECK_EQ(r.go(kSub + 0x100), ExitReason::Halt);
+    } else {
+        const u32 p_task = start_code(r, "p", kSub);
+        m.cores.on_serialize = [&] { m.cores.run(1); };
+        CHECK(g_exec.yield_in_native());  // p counts on processor 0
+        CHECK(g_exec.scheduler().find(p_task) >= 0);
+        if (task_forbids) {
+            from_cpp(exec_lvo::Forbid);
+        }
+        arm();
+        if (on == Stands::Waiting) {
+            r.cpu().a[6] = r.base();
+            r.cpu().d[0] = 0x10000;
+            CHECK_EQ(r.go(kSub + 0x140), ExitReason::Halt);
+        } else {
+            g_exec.request_rescue(Rescue::Suspend, 0, m.boot);
+            CHECK_EQ(r.go(kSub + 0x100), ExitReason::Halt);
+        }
+        CHECK(!slot(0).suspended);
+        if (task_forbids) {
+            CHECK(owner(m, 1));
+            from_cpp(exec_lvo::Permit);
+        }
+        CHECK(m.cores.go(0));  // p goes on to its end
+        CHECK_EQ(r.get32(kCounter), 100u);
+    }
+    CHECK(ran);
+    CHECK((seen.at == std::vector<std::pair<bool, bool>>{{true, false}, {true, false},
+                                                          {false, false}}));
+    CHECK(nobody_owns(m));
+}
+
+// A Forbid that a poll's code leaves behind keeps no one out once the poll is
+// over.
+void a_forbid_a_poll_leaves_ends_with_it() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kPoll = kSub + 0x200;
+    Seen seen{&m, {}};
+    const u16 probe = add_probe(seen);
+    // MOVEA.L 4.W,A6 ; JSR -Forbid(A6) ; probe ; RTS
+    r.code(kPoll, {0x2C78, 0x0004, 0x4EAE, disp(exec_lvo::Forbid), probe, 0x4E75});
+    r.code(kSub + 0x100, {0x4EF8, 0x0400});  // JMP $400.w
+    g_jit.flush();
+    bool looked = false;
+    m.cores.input = true;
+    m.cores.on_poll = [&] {
+        CHECK_EQ(g_jit.call_guest(kPoll, 100), ExitReason::Returned);
+        m.cores.before_halt = [&] {
+            CHECK(nobody_owns(m));
+            looked = true;
+        };
+    };
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK_EQ(r.go(kSub + 0x100), ExitReason::Halt);
+    CHECK((seen.at == std::vector<std::pair<bool, bool>>{{true, false}}));
+    CHECK(looked);
+}
+
+// A poll's code that waits under its Forbid lets the other processors in while
+// it does, and keeps them out again as it goes on.
+void a_poll_that_waits_under_its_forbid_lets_the_others_in() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kPoll = kSub + 0x200;
+    Seen seen{&m, {}};
+    const u16 probe = add_probe(seen);
+    // MOVEA.L 4.W,A6 ; Forbid ; probe ; MOVE.L #Ctrl+C,D0 ; Wait ; probe ;
+    // Permit ; probe ; RTS
+    r.code(kPoll, {0x2C78, 0x0004, 0x4EAE, disp(exec_lvo::Forbid), probe, 0x203C, 0x0000,
+                   static_cast<u16>(SIGBREAKF_CTRL_C), 0x4EAE, disp(exec_lvo::Wait), probe,
+                   0x4EAE, disp(exec_lvo::Permit), probe, 0x4E75});
+    r.code(kSub + 0x100, {0x4EF8, 0x0400});  // JMP $400.w
+    g_jit.flush();
+    // A timer is pending, so the end of a slice polls.
+    CHECK(g_exec.add_timer_hook(
+        TimerHook{nullptr, [](void*) { return true; }, nullptr}));
+    bool looked = false;
+    m.cores.input = true;
+    m.cores.slice_ended[0] = true;
+    m.cores.on_poll = [&] {
+        m.cores.before_halt = [&] {
+            CHECK(nobody_owns(m));
+            looked = true;
+            t_core = 1;
+            (void)ExecTest::acquire(g_exec);  // a processor without a task
+            g_exec.signal_task(m.boot, SIGBREAKF_CTRL_C);
+            ExecTest::release(g_exec);
+            t_core = 0;
+        };
+        CHECK_EQ(g_jit.call_guest(kPoll, 100), ExitReason::Returned);
+    };
+    CHECK_EQ(r.go(kSub + 0x100), ExitReason::Halt);
+    CHECK(looked);
+    CHECK_EQ(seen.at.size(), 3u);
+    CHECK(seen.at[0].first && seen.at[1].first && !seen.at[2].first);
+    CHECK(nobody_owns(m));
+}
+
 // --- processors in parallel ----------------------------------------------
 
 // 68000 code put together a word at a time.
@@ -2599,6 +3193,27 @@ int main() {
     idle_unlocked_drops_the_lock_around_the_halt();
     a_sleep_ends_when_any_processor_finds_it_over();
     a_semaphore_passes_between_processors();
+    a_request_made_while_one_is_carried_out_is_kept();
+    a_newer_request_replaces_one_left_for_another_processor();
+    for (u32 late = 0; late < static_cast<u32>(Late::Count); ++late) {
+        a_removed_native_task_writes_nothing(static_cast<Late>(late));
+    }
+    a_task_that_removes_itself_is_cleaned_up_in_full();
+    an_end_carried_out_on_a_removed_tasks_stack_is_done_in_full();
+    for (const bool through_run_command : {false, true}) {
+        a_removed_shell_leaves_dos_after_its_command(through_run_command);
+    }
+    for (const Stands on : {Stands::Waiting, Stands::Suspended, Stands::Own}) {
+        for (const bool inline_forbid : {false, true}) {
+            for (const bool expiry : {false, true}) {
+                a_polls_forbid_keeps_the_other_processors_out(on, inline_forbid, expiry);
+            }
+        }
+    }
+    a_polls_forbid_keeps_the_other_processors_out(Stands::Waiting, false, false, true);
+    a_polls_forbid_keeps_the_other_processors_out(Stands::Waiting, true, true, true);
+    a_forbid_a_poll_leaves_ends_with_it();
+    a_poll_that_waits_under_its_forbid_lets_the_others_in();
     tasks_run_on_processors_in_parallel();
     tasks_wake_each_other_across_processors();
     return check::finish("test_exec_cores");

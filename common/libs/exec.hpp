@@ -664,6 +664,15 @@ public:
     // meanwhile runs no further. False, and nothing done, with one processor.
     bool idle_unlocked();  // helper: scheduler internals
 
+    // Whether another processor removed the running task and this is a call of
+    // the task's own code, not of the scheduler's on its stack. It is then left
+    // for good before the call writes anything, as its memory may be someone
+    // else's, and what the removal cleaned up is not to be touched. The calls
+    // of exec that signal or change tasks ask this first; code that goes on
+    // after a run of 68000 code asks it there. Comes back only from a host
+    // whose switch returns, with the task's run ended.
+    bool leave_if_removed();  // helper: scheduler internals
+
     // Yields from the boot task when another task is Ready and scheduling is
     // permitted.
     void yield_if_ready();  // helper: scheduler internals
@@ -722,16 +731,17 @@ public:
     bool task_context(u32 slot, m68k::CpuState& cpu, const char*& native) const;
 
     // Asks that the task in slot, if it is still task_addr, be suspended,
-    // resumed or ended. Only remembers the request, so an interrupt may call
-    // it; run_rescue carries it out before the next block of 68000 code, and
-    // whatever polls in normal context calls it too. Suspending the running
-    // task takes effect at its next block outside any native, under Forbid
-    // too; ending it ends its 68000 code with Stopped. Ending a shell or the
-    // boot task stops only the command it runs; one at its prompt is ended
-    // through set_end_hook. Any other task is removed, a damaged one too.
-    // With several processors any carries it out, the others paused, but for
-    // an End of the code of a task another halts on: that is left to its
-    // processor.
+    // resumed or ended. Only remembers the request, in place of one still
+    // waiting, so an interrupt may call it at any time; run_rescue carries it
+    // out before the next block of 68000 code, and whatever polls in normal
+    // context calls it too. Suspending the running task takes effect at its
+    // next block outside any native, under Forbid too; ending it ends its
+    // 68000 code with Stopped. Ending a shell or the boot task stops only the
+    // command it runs; one at its prompt is ended through set_end_hook. Any
+    // other task is removed, a damaged one too. With several processors any
+    // carries it out, the others paused, but for an End of the code of a task
+    // another halts on: that is left to its processor, unless a newer request
+    // has come meanwhile.
     void request_rescue(Rescue op, u32 slot, u32 task_addr);  // helper: scheduler internals
     void run_rescue();  // helper: scheduler internals
 
@@ -946,6 +956,14 @@ private:
     friend struct ExecOps;
     friend struct ExecTest;
 
+    // The nest counts as a poll or a timer expiry found them. Its code keeps
+    // the other processors out while it holds either of them higher.
+    struct PollNest {
+        bool active = false;
+        i8 td = -1;
+        i8 id = -1;
+    };
+
     static constexpr u32 kMaxLibraries = 32;
     static constexpr u32 kMaxLoaded = 1024;
     static constexpr u32 kMaxSemaphores = 4096;
@@ -969,8 +987,11 @@ private:
         u32 switch_hold = 0;
         u32 internal_calls = 0;
         u32 forbid_scopes = 0;
+        PollNest poll_nest{};
         // Held, suspended, where it was preempted in a patch run.
         bool held_in_patch = false;
+        // Removed, and not by itself: what it still calls writes nothing.
+        bool removed_by_other = false;
         u32 task_addr = 0;
         u32 parent = 0;
         u64 budget = 0;
@@ -1101,7 +1122,9 @@ private:
     bool may_release() const;
     // Answers a change of the nest counts that translated code made.
     void nest_changed();
-    // Whether no other processor may run while the loaded task goes on.
+    // ExecBase's TDNestCnt or IDNestCnt, -1 while nothing holds it.
+    i8 nest_count(u32 field) const;
+    // Whether no other processor may run while what is loaded goes on.
     bool keeps_others_out() const;
     // Makes this processor the lock's owner, and pauses the others, exactly
     // while keeps_others_out says so.
@@ -1188,6 +1211,9 @@ private:
     u32 internal_calls_ = 0;
     // Above 0 while a library's code runs as under Forbid. Per task.
     u32 forbid_scopes_ = 0;
+    // What the outermost poll or timer expiry on the running stack found, while
+    // one runs. Per task.
+    PollNest poll_nest_{};
     // The slots of exec's gated functions, in the order of their
     // definitions.
     enum Gate : u32 {
@@ -1250,6 +1276,7 @@ private:
     bool has_stack_room() const;
     friend class SchedBusy;
     friend class ForbidScope;
+    friend class PollScope;
     u16 open_id_ = 0;
     u16 close_id_ = 0;
     u16 expunge_id_ = 0;
@@ -1297,10 +1324,14 @@ private:
     VectorStub stubs_[kMaxVectorStubs]{};
     u32 stub_count_ = 0;
     u32 cache_bits_ = 0;  // what CacheControl was last given
-    // The request waiting for run_rescue.
-    volatile Rescue rescue_op_ = Rescue::None;
-    volatile u32 rescue_slot_ = 0;
-    volatile u32 rescue_task_ = 0;
+    // The request waiting for run_rescue, 0 for none: the task's address, its
+    // slot above that and the operation in the top byte. One word, written,
+    // taken and put back each in one atomic access, so that an interrupt finds
+    // it whole at any instruction.
+    static constexpr u32 kRescueSlotShift = 32;
+    static constexpr u32 kRescueOpShift = 56;
+    static constexpr u32 kRescueSlotMask = 0xFFFFFF;
+    u64 rescue_ = 0;
     TaskHost task_host_{};
     struct DropHook {
         void (*fn)(void* ctx, u32 task) = nullptr;
@@ -1483,6 +1514,32 @@ public:
 
 private:
     Exec& e_;
+};
+
+// Held over a poll and over a timer expiry, which run on the stack of a task
+// that need not be running, or on a processor's own: while their code has the
+// nest counts above what they were at the start, by Forbid or Disable, no
+// other processor runs. What a task there holds already keeps no one out. With
+// one processor it changes nothing.
+class PollScope {
+public:
+    explicit PollScope(Exec& e) : e_(e), outer_(e.poll_nest_) {
+        if (!outer_.active) {
+            e_.poll_nest_ = {true, e_.nest_count(ndk::TDNestCnt),
+                             e_.nest_count(ndk::IDNestCnt)};
+        }
+    }
+    ~PollScope() {
+        e_.poll_nest_ = outer_;
+        e_.update_owner();
+    }
+
+    PollScope(const PollScope&) = delete;
+    PollScope& operator=(const PollScope&) = delete;
+
+private:
+    Exec& e_;
+    Exec::PollNest outer_;
 };
 
 }

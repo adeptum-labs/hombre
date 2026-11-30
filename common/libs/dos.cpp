@@ -9366,6 +9366,10 @@ struct DosOps {
         cpu.a[7] = top - 4;
         const GuestRun guest(*d.exec_);
         const ExitReason why = d.m_->jit->call_guest((seglist << 2) + 4, ~0ull);
+        // As after a command of run_command_in: the context may be another's.
+        if (d.exec_->leave_if_removed()) {
+            return 0xFFFFFFFF;
+        }
         u32 rc = 0xFFFFFFFF;
         if (why == ExitReason::Returned) {
             rc = cpu.d[0];
@@ -12364,6 +12368,11 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     p.exited = false;
     const GuestRun guest(*exec_);
     const ExitReason why = m_->jit->call_guest((seglist << 2) + 4, max_blocks);
+    // A process another processor removed is cleaned up already, and its
+    // memory and context may be another's by now.
+    if (exec_->leave_if_removed()) {
+        return false;
+    }
     p.running = false;
     // A program that put another seglist in cli_Module, or cut the link out
     // of its first segment, keeps that code for the processes it started:

@@ -24,6 +24,7 @@
 #include "exec.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace hombre {
 
@@ -607,16 +608,24 @@ struct ExecOps {
     static bool poll_idle(Exec& e, bool may_switch = true) {
         const SchedBusy busy(e);
         if (e.multi_) {
-            e.update_owner();  // blocking gives it up
+            // Blocking gives the others up, also what the code of a poll that
+            // blocks here had claimed, which has it back as it goes on.
+            const Exec::PollNest outer = std::exchange(e.poll_nest_, {});
+            e.update_owner();
             if (e.task_host_.poll != nullptr) {
+                const PollScope poll(e);
                 e.task_host_.poll(e.task_host_.ctx);
             }
             e.run_rescue();
-            if (e.m_->cpu.exit != ExitReason::None || (may_switch && e.sched_.pick_next() >= 0)) {
-                return true;
+            bool input = true;
+            if (e.m_->cpu.exit == ExitReason::None && !(may_switch && e.sched_.pick_next() >= 0)) {
+                input = e.idle_core();
+                e.run_rescue();  // a request the halt ended for
             }
-            const bool input = e.idle_core();
-            e.run_rescue();  // a request the halt ended for
+            e.poll_nest_ = outer;
+            if (outer.active) {
+                e.update_owner();
+            }
             return input;
         }
         if (e.task_host_.idle != nullptr) {
@@ -979,7 +988,7 @@ struct ExecOps {
     static void rem_task_id(Exec& e, Bus& b, i32 target_id) {
         Machine& m = b.machine();
         const i32 cur = e.sched_.current();
-        if (target_id < 0) {
+        if (target_id < 0 || target_id >= static_cast<i32>(Scheduler::kMaxTasks)) {
             return;
         }
         if (target_id == 0) {
@@ -1016,6 +1025,7 @@ struct ExecOps {
             b.w8(target_addr + TC_STATE, TS_REMOVED);
         }
         e.sched_.remove(target_id);
+        e.tasks_[target_id].removed_by_other = target_id != cur;
         if (relink) {
             e.rebuild_task_lists();
         }
@@ -3565,6 +3575,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
     idle_cores_ = 0;
     forbid_scopes_ = 0;
+    poll_nest_ = PollNest{};
     softint_logged_ = false;
     unknown_signal_addr_ = 0;
     every_task_waits_logged_ = false;
@@ -3741,7 +3752,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
     jit.set_preempt_hook(&ExecOps::preempt_hook, this);
     jit.set_attention_hook(&ExecOps::attention_hook, this);
-    rescue_op_ = Rescue::None;
+    __atomic_store_n(&rescue_, 0, __ATOMIC_RELAXED);
     if (task_host_.lock != nullptr) {
         if (!task_host_.create(task_host_.ctx, Scheduler::kMaxTasks)) {
             LogLine().text("exec: no stack of its own for the first processor").send();
@@ -4168,6 +4179,9 @@ void Exec::close_library(u32 base) {
 }
 
 u32 Exec::create_port() {
+    if (leave_if_removed()) {
+        return 0;
+    }
     const FunctionSlot& s = slots_[kGateCreateMsgPort];
     if (patched(s)) {
         const CallResult c = call_patched(s, kCreateMsgPort, base_, args_of<kCreateMsgPort>());
@@ -4179,6 +4193,9 @@ u32 Exec::create_port() {
 }
 
 void Exec::delete_port(u32 port) {
+    if (leave_if_removed()) {
+        return;
+    }
     const FunctionSlot& s = slots_[kGateDeleteMsgPort];
     if (patched(s) &&
         call_patched(s, kDeleteMsgPort, base_, args_of<kDeleteMsgPort>(port)).state !=
@@ -4189,6 +4206,9 @@ void Exec::delete_port(u32 port) {
 }
 
 bool Exec::post_message(u32 port, u32 message) {
+    if (leave_if_removed()) {
+        return false;
+    }
     const FunctionSlot& s = slots_[kGatePutMsg];
     if (patched(s)) {
         const CallResult c = call_patched(s, kPutMsg, base_, args_of<kPutMsg>(port, message));
@@ -4200,6 +4220,9 @@ bool Exec::post_message(u32 port, u32 message) {
 }
 
 u32 Exec::get_message(u32 port) {
+    if (leave_if_removed()) {
+        return 0;
+    }
     const FunctionSlot& s = slots_[kGateGetMsg];
     if (patched(s)) {
         const CallResult c = call_patched(s, kGetMsg, base_, args_of<kGetMsg>(port));
@@ -4211,6 +4234,9 @@ u32 Exec::get_message(u32 port) {
 }
 
 bool Exec::reply_message(u32 message) {
+    if (leave_if_removed()) {
+        return false;
+    }
     const FunctionSlot& s = slots_[kGateReplyMsg];
     if (patched(s)) {
         const CallResult c = call_patched(s, kReplyMsg, base_, args_of<kReplyMsg>(message));
@@ -4222,6 +4248,9 @@ bool Exec::reply_message(u32 message) {
 }
 
 bool Exec::reply_timer_message(u32 message) {
+    if (leave_if_removed()) {
+        return false;
+    }
     const FunctionSlot& s = slots_[kGateReplyMsg];
     if (patched(s)) {
         const CallResult c = call_patched(s, kReplyMsg, base_, args_of<kReplyMsg>(message));
@@ -4233,6 +4262,9 @@ bool Exec::reply_timer_message(u32 message) {
 }
 
 void Exec::signal_task(u32 task, u32 mask) {
+    if (leave_if_removed()) {
+        return;
+    }
     const FunctionSlot& s = slots_[kGateSignal];
     if (patched(s) &&
         call_patched(s, kSignal, base_, args_of<kSignal>(task, mask)).state !=
@@ -4243,6 +4275,9 @@ void Exec::signal_task(u32 task, u32 mask) {
 }
 
 u32 Exec::alloc_signal(u32 signal_num) {
+    if (leave_if_removed()) {
+        return 0xFFFFFFFF;
+    }
     const FunctionSlot& s = slots_[kGateAllocSignal];
     if (patched(s)) {
         const CallResult c = call_patched(s, kAllocSignal, base_, args_of<kAllocSignal>(signal_num));
@@ -4254,6 +4289,9 @@ u32 Exec::alloc_signal(u32 signal_num) {
 }
 
 void Exec::free_signal(u32 signal_num) {
+    if (leave_if_removed()) {
+        return;
+    }
     const FunctionSlot& s = slots_[kGateFreeSignal];
     if (patched(s) &&
         call_patched(s, kFreeSignal, base_, args_of<kFreeSignal>(signal_num)).state !=
@@ -4264,6 +4302,9 @@ void Exec::free_signal(u32 signal_num) {
 }
 
 u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {
+    if (leave_if_removed()) {
+        return 0;
+    }
     const FunctionSlot& s = slots_[kGateAddTask];
     if (patched(s)) {
         const CallResult c =
@@ -4574,7 +4615,7 @@ void Exec::free_entry_body(u32 list) {
 }
 
 bool Exec::call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0) {
-    if (m_ == nullptr || base == 0) {
+    if (m_ == nullptr || base == 0 || leave_if_removed()) {
         return false;
     }
     Bus b(*m_);
@@ -4809,7 +4850,7 @@ u32 Exec::spawn_body(u32 task, u32 init_pc, u32 final_pc, bool detached) {
 }
 
 u32 Exec::spawn_native(u32 task, void (*body)(void* arg), void* arg, i8 pri, bool detached) {
-    if (m_ == nullptr || body == nullptr) {
+    if (m_ == nullptr || body == nullptr || leave_if_removed()) {
         return 0;
     }
     Bus b(*m_);
@@ -5144,6 +5185,7 @@ void Exec::expire_timers() {
     if (m_ == nullptr || base_ == 0 || task_host_.now_us == nullptr) {
         return;
     }
+    const PollScope poll(*this);
     const u64 now = task_host_.now_us(task_host_.ctx);
     // Timers belong to every task, not to the one that happens to be running:
     // a fault while completing one is dropped instead of ending that run.
@@ -5347,7 +5389,7 @@ void Exec::sleep_us(u64 us) {
 }
 
 u32 Exec::wait_for(u32 mask, u64 us) {
-    if (m_ == nullptr) {
+    if (m_ == nullptr || leave_if_removed()) {
         return 0;
     }
     const i32 cur = sched_.current();
@@ -5377,7 +5419,7 @@ u32 Exec::wait_for(u32 mask, u64 us) {
 }
 
 void Exec::signal_current_task(u32 mask) {
-    if (m_ == nullptr) {
+    if (m_ == nullptr || leave_if_removed()) {
         return;
     }
     Bus b(*m_);
@@ -5402,6 +5444,9 @@ void Exec::signal_task_body(u32 task, u32 mask) {
 }
 
 void Exec::reset_task_signals() {
+    if (leave_if_removed()) {
+        return;
+    }
     sig_alloc_ = 0x0000FFFF;
     signals_ = 0;
     port_signals_ = 0;
@@ -5443,9 +5488,14 @@ bool Exec::forbidden() const {
 }
 
 void Exec::request_rescue(Rescue op, u32 slot, u32 task_addr) {
-    rescue_slot_ = slot;
-    rescue_task_ = task_addr;
-    rescue_op_ = op;
+    // A slot too large to keep names no task, as the one asked for.
+    const u64 request = op == Rescue::None
+                            ? 0
+                            : static_cast<u64>(op) << kRescueOpShift |
+                                  static_cast<u64>(std::min(slot, kRescueSlotMask))
+                                      << kRescueSlotShift |
+                                  task_addr;
+    __atomic_store_n(&rescue_, request, __ATOMIC_RELEASE);
     if (m_ != nullptr) {
         m_->jit->raise_attention();
     }
@@ -5453,8 +5503,7 @@ void Exec::request_rescue(Rescue op, u32 slot, u32 task_addr) {
 
 void Exec::run_rescue() {
     const SchedBusy busy(*this);
-    const Rescue op = rescue_op_;
-    if (op == Rescue::None || m_ == nullptr) {
+    if (__atomic_load_n(&rescue_, __ATOMIC_ACQUIRE) == 0 || m_ == nullptr) {
         return;
     }
     // The rescue runs on whatever task is running: a task whose Task or
@@ -5476,12 +5525,14 @@ void Exec::run_rescue() {
 
 void Exec::run_rescue_now() {
     const SchedBusy busy(*this);
-    const Rescue op = rescue_op_;
+    // Taken at once: what an interrupt asks from here on is the next request.
+    const u64 request = __atomic_exchange_n(&rescue_, 0, __ATOMIC_ACQ_REL);
+    const Rescue op = static_cast<Rescue>(request >> kRescueOpShift);
     if (op == Rescue::None) {
         return;
     }
-    const u32 slot = rescue_slot_;
-    const u32 task = rescue_task_;
+    const u32 slot = static_cast<u32>(request >> kRescueSlotShift) & kRescueSlotMask;
+    const u32 task = static_cast<u32>(request);
     TaskInfo info;
     const bool found = task_info(slot, info) && info.task_addr == task;
     const i32 id = static_cast<i32>(slot);
@@ -5495,12 +5546,15 @@ void Exec::run_rescue_now() {
         const TaskContext& tc = tasks_[slot];
         if (op == Rescue::End && sched_.slot(slot).core < 0 && (slot == 0 || tc.native_task) &&
             tc.run_state.run_depth != 0) {
+            // Left pending for it, unless a newer request has come meanwhile.
+            u64 none = 0;
+            (void)__atomic_compare_exchange_n(&rescue_, &none, request, false, __ATOMIC_ACQ_REL,
+                                              __ATOMIC_RELAXED);
             m_->jit->raise_attention(static_cast<u32>(other));
             evict(static_cast<u32>(other));
             return;
         }
     }
-    rescue_op_ = Rescue::None;
     if (!found) {
         return;
     }
@@ -5750,7 +5804,7 @@ bool Exec::program_holds(u32 program, u32 addr) const {
 }
 
 void Exec::stop_code_of(u32 task) {
-    if (m_ == nullptr) {
+    if (m_ == nullptr || leave_if_removed()) {
         return;
     }
     const i32 id = slot_of(native::guest_address(*m_, task));
@@ -5777,7 +5831,8 @@ void Exec::stop_code_of(u32 task) {
 }
 
 bool Exec::let_run(u32 task) {
-    if (m_ == nullptr || task_host_.switch_to == nullptr || sched_.current() < 0) {
+    if (m_ == nullptr || task_host_.switch_to == nullptr || sched_.current() < 0 ||
+        leave_if_removed()) {
         return false;
     }
     const i32 id = slot_of(native::guest_address(*m_, task));
@@ -5887,7 +5942,7 @@ u32 Exec::calling_program() const {
 }
 
 u32 Exec::begin_program(u32 task, u32 seglist, bool fresh) {
-    if (m_ == nullptr) {
+    if (m_ == nullptr || leave_if_removed()) {
         return 0;
     }
     const i32 id = slot_of(native::guest_address(*m_, task));
@@ -5934,7 +5989,7 @@ u32 Exec::begin_program(u32 task, u32 seglist, bool fresh) {
 }
 
 void Exec::end_program(u32 task) {
-    if (m_ == nullptr) {
+    if (m_ == nullptr || leave_if_removed()) {
         return;
     }
     const i32 id = slot_of(native::guest_address(*m_, task));
@@ -6379,6 +6434,7 @@ void Exec::maybe_preempt() {
         task_host_.slice_over != nullptr && task_host_.slice_over(task_host_.ctx);
     if (slice_ended) {
         if (task_host_.poll != nullptr) {
+            const PollScope poll(*this);
             task_host_.poll(task_host_.ctx);
         }
         expire_timers();
@@ -6483,6 +6539,7 @@ bool Exec::store_context(i32 slot) {
     tc.internal_calls = internal_calls_;
     tc.load_depth = load_depth_;
     tc.forbid_scopes = forbid_scopes_;
+    tc.poll_nest = poll_nest_;
     Bus b(*m_);
     tc.td_nest = static_cast<u8>(b.r8(base_ + TDNestCnt));
     tc.id_nest = static_cast<u8>(b.r8(base_ + IDNestCnt));
@@ -6504,6 +6561,7 @@ void Exec::load_context(i32 slot) {
     internal_calls_ = tc.internal_calls;
     load_depth_ = tc.load_depth;
     forbid_scopes_ = tc.forbid_scopes;
+    poll_nest_ = tc.poll_nest;
     Bus b(*m_);
     load_identity(b, tc);
 }
@@ -6767,10 +6825,22 @@ void Exec::nest_changed() {
     kick_cores();
 }
 
+i8 Exec::nest_count(u32 field) const {
+    u32 count = 0xFF;
+    m_->mem.read8(base_ + field, count);
+    return static_cast<i8>(count);
+}
+
 // A running task keeps the others out under Forbid, Disable and a library
 // call made as under Forbid. A suspended one does so only while held where it
-// was preempted in a patch run, which no other task may come into.
+// was preempted in a patch run, which no other task may come into. The code of
+// a poll or a timer expiry does while it holds a nest count above what the
+// poll found, whether a task runs, waits or there is none.
 bool Exec::keeps_others_out() const {
+    if (poll_nest_.active && (nest_count(TDNestCnt) > poll_nest_.td ||
+                              nest_count(IDNestCnt) > poll_nest_.id)) {
+        return true;
+    }
     const i32 cur = sched_.current();
     if (cur < 0) {
         return false;
@@ -6909,6 +6979,15 @@ bool Exec::boot_elsewhere() const {
            (s.start_core >= 0 && s.start_core != me);
 }
 
+bool Exec::leave_if_removed() {
+    const i32 cur = sched_.current();
+    if (cur < 0 || sched_busy_ != 0 || !tasks_[cur].removed_by_other) {
+        return false;
+    }
+    Bus b(*m_);
+    return abandon_if_removed(b);
+}
+
 bool Exec::abandon_if_removed(Bus& b) {
     const i32 cur = sched_.current();
     if (!ExecOps::removed_elsewhere(*this, cur)) {
@@ -7012,7 +7091,7 @@ void Exec::yield_if_ready() {
 }
 
 void Exec::end_child_tasks() {
-    if (m_ == nullptr) {
+    if (m_ == nullptr || leave_if_removed()) {
         return;
     }
     pending_switch() = false;
@@ -7284,7 +7363,7 @@ void Exec::write_vector(u32 lib, u32 vec, u32 function) {
 }
 
 void Exec::detach_tasks_of(u32 parent) {
-    if (parent == 0) {
+    if (parent == 0 || leave_if_removed()) {
         return;
     }
     for (u32 i = 1; i < Scheduler::kMaxTasks; ++i) {
@@ -7297,7 +7376,7 @@ void Exec::detach_tasks_of(u32 parent) {
 }
 
 void Exec::end_tasks_of(u32 parent) {
-    if (m_ == nullptr) {
+    if (m_ == nullptr || leave_if_removed()) {
         return;
     }
     u32 ended[Scheduler::kMaxTasks];
@@ -7344,6 +7423,7 @@ void Exec::end_tasks_of(u32 parent) {
                 drop_timer_requests_of(s.task_addr);
             }
             sched_.remove(static_cast<i32>(i));
+            tasks_[i].removed_by_other = static_cast<i32>(i) != sched_.current();
             if (relink) {
                 rebuild_task_lists();
             }
@@ -7362,6 +7442,9 @@ void Exec::end_tasks_of(u32 parent) {
 }
 
 void Exec::reset_task_state(u32 task) {
+    if (leave_if_removed()) {
+        return;
+    }
     i32 id = sched_.find(task);
     if (id < 0 && task == tasks_[0].task_addr) {
         id = 0;
