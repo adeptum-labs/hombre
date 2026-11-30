@@ -148,7 +148,8 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4 5
 
-.PHONY: all image image-nokernel disk-image run check check-smp check-workbench check-wbpattern \
+.PHONY: all image image-nokernel disk-image run check check-smp check-mp check-workbench \
+        check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching test \
         test-dms \
@@ -284,6 +285,11 @@ $(foreach n,$(FAULT_TESTS),$(eval $(call FAULT_VARIANT,$(n))))
 AUDIODEV ?= pa
 # SMP is the number of processors run gives the machine.
 SMP ?= 4
+# CORES is the number of processors the boot checks give the machine, as in
+# make check CORES=4; unset, QEMU's one. Boots that name a number of their own
+# keep it.
+CORES ?=
+BOOT_CHECK := tools/boot_check.sh $(if $(CORES),--smp $(CORES))
 
 run: image disk-image
 	cp $(OVMF)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS-run.fd
@@ -344,7 +350,7 @@ MONITOR_KILL    := $(MONITOR_SELECT);sendkey k;$(MONITOR_STEP);sendkey y;$(MONIT
 
 check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL) $(ZERO_DISK) $(CORRUPT_DISK)
 	sectors=$$(( ($$(stat -c %s $(TEST_DISK)) + 511) / 512 )) && \
-	tools/boot_check.sh --disk $(TEST_DISK) "Hombre loader" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) "Hombre loader" \
 	    "kernel loaded: entry=0xffffffff801" "Hombre kernel booted" "usable memory:" \
 	    "gdt loaded" "idt loaded" "breakpoint ok" "lower half unmapped" "cpu0 percpu ok" \
 	    "apic: timer 1000 Hz" \
@@ -356,131 +362,131 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "m68k: running C:Version" "Hombre test version 1" "m68k: C:Version returned 0" \
 	    "startup: ended, returned 0" "halting"
 	sectors=$$(( ($$(stat -c %s $(TEST_DISK)) + 511) / 512 )) && \
-	tools/boot_check.sh --disk $(TEST_DISK) --disk1 $(TEST_DISK) \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --disk1 $(TEST_DISK) \
 	    "virtio-blk: read ok" "volume: HombreTest (OFS)" \
 	    "drive 1: virtio-blk: $$sectors sectors" "drive 1: virtio-blk: read ok" \
 	    "drive 1: disk: DMS SIMPLE, 80 tracks" "drive 1: volume: HombreTest (OFS)" \
 	    "drive 2: no disk" "drive 3: no disk" "m68k: C:Version returned 0"
 	cp $(TEST_HDF) $(BUILD)/check.hdf
-	tools/boot_check.sh --disk $(TEST_DISK) --hdf $(BUILD)/check.hdf \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --hdf $(BUILD)/check.hdf \
 	    "hd0: virtio 16448 sectors" "hd0: table none, 1 partitions" \
 	    "hd0: DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
 	    "m68k: C:Version returned 0"
-	tools/boot_check.sh --no-disk --hdf $(BUILD)/check.hdf \
+	$(BOOT_CHECK) --no-disk --hdf $(BUILD)/check.hdf \
 	    --keys "e c h o spc h e j spc shift-less d h 0 shift-dot n o t e ret w h y ret" \
 	    "hd0: DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
 	    "startup: running S:Startup-Sequence" "m68k: C:Version returned 0" \
 	    "startup: ended, returned 0" "shell: builtin echo returned 0" \
 	    "shell: builtin why returned 0"
 	test "$$($(ADFTOOL) cat $(BUILD)/check.hdf note)" = "hej"
-	tools/boot_check.sh --no-disk --hdf $(BUILD)/check.hdf \
+	$(BOOT_CHECK) --no-disk --hdf $(BUILD)/check.hdf \
 	    --keys "e c h o spc d a spc shift-less shift-less d h 0 shift-dot n o t e ret w h y ret" \
 	    "shell: builtin echo returned 0" "shell: builtin why returned 0"
 	test "$$($(ADFTOOL) cat $(BUILD)/check.hdf note)" = "$$(printf 'hej\nda')"
 	cp $(TEST_HDF) $(BUILD)/check.hdf
-	tools/boot_check.sh --no-disk --hdf $(BUILD)/check.hdf --hdf-bus ahci \
+	$(BOOT_CHECK) --no-disk --hdf $(BUILD)/check.hdf --hdf-bus ahci \
 	    --keys "e c h o spc h e j spc shift-less d h 0 shift-dot n o t e ret w h y ret" \
 	    "ahci: port 1: QEMU HARDDISK, 16448 sectors, 512-byte sectors" \
 	    "hd1: DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
 	    "startup: ended, returned 0" "shell: builtin why returned 0"
 	test "$$($(ADFTOOL) cat $(BUILD)/check.hdf note)" = "hej"
 	cp $(TEST_HDF) $(BUILD)/check.hdf
-	tools/boot_check.sh --no-disk --hdf $(BUILD)/check.hdf --hdf-bus nvme \
+	$(BOOT_CHECK) --no-disk --hdf $(BUILD)/check.hdf --hdf-bus nvme \
 	    --keys "e c h o spc h e j spc shift-less d h 0 shift-dot n o t e ret w h y ret" \
 	    "nvme: ns 1: 16448 sectors, 512-byte sectors" \
 	    "hd1: DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
 	    "startup: ended, returned 0" "shell: builtin why returned 0"
 	test "$$($(ADFTOOL) cat $(BUILD)/check.hdf note)" = "hej"
 	cp $(TEST_HDF) $(BUILD)/check.hdf
-	tools/boot_check.sh --no-disk --hdf $(BUILD)/check.hdf --hdf-bus nvme4k \
+	$(BOOT_CHECK) --no-disk --hdf $(BUILD)/check.hdf --hdf-bus nvme4k \
 	    --keys "e c h o spc h e j spc shift-less d h 0 shift-dot n o t e ret w h y ret" \
 	    "nvme: ns 1: 2056 sectors, 4096-byte sectors" \
 	    "hd1: DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
 	    "startup: ended, returned 0" "shell: builtin why returned 0"
 	test "$$($(ADFTOOL) cat $(BUILD)/check.hdf note)" = "hej"
 	cp $(TEST_HDF4K) $(BUILD)/check.hdf
-	tools/boot_check.sh --no-disk --hdf $(BUILD)/check.hdf --hdf-bus nvme4k \
+	$(BOOT_CHECK) --no-disk --hdf $(BUILD)/check.hdf --hdf-bus nvme4k \
 	    --keys "e c h o spc h e j spc shift-less d h 0 shift-dot n o t e ret w h y ret" \
 	    "hd1: table GPT, 1 partitions" \
 	    "hd1: DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
 	    "startup: ended, returned 0" "shell: builtin why returned 0"
 	test "$$($(ADFTOOL) cat $(BUILD)/check.hdf note)" = "hej"
 	cp $(BROWSE_HDF) $(BUILD)/browse-check.hdf
-	tools/boot_check.sh --no-disk --hdf $(BUILD)/browse-check.hdf \
+	$(BOOT_CHECK) --no-disk --hdf $(BUILD)/browse-check.hdf \
 	    --keys "f12 tab down ret ret ret ret f12 d i r spc d f 1 shift-dot ret" \
 	    "dos: DF1: disk changed to HombreTest" "monitor: insert DF1 DH0:Disks/test.dms" \
 	    "shell: line: dir df1:"
 	cp $(BROWSE_HDF) $(BUILD)/browse-check.hdf
-	tools/boot_check.sh --no-disk --hdf $(BUILD)/browse-check.hdf \
+	$(BOOT_CHECK) --no-disk --hdf $(BUILD)/browse-check.hdf \
 	    --keys "f12 tab down ret ret ret ret f12 f12 tab down e f12 d i r spc d f 1 shift-dot ret" \
 	    "dos: DF1: disk changed to HombreTest" "dos: DF1: disk removed" \
 	    "monitor: insert DF1 DH0:Disks/test.dms" "monitor: eject DF1" \
 	    "shell: line: dir df1:"
-	tools/boot_check.sh --disk $(TEST_DISK) \
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "v e r s i o n ret z z z ret bracket_left apostrophe semicolon ret" \
 	    "usb: keyboard ready" "shell: ready" "shell: line: version" \
 	    "m68k: C:version returned 0" "shell: line: zzz" "shell: unknown command zzz" \
 	    "shell: line: \\xe5\\xe4\\xf6"
-	tools/boot_check.sh --disk $(TEST_DISK) --smp 4 --keys "f12 x f12 v e r s i o n ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --smp 4 --keys "f12 x f12 v e r s i o n ret" \
 	    "monitor: open" "monitor: closed" "monitor: cpus 4" "monitor: memory chip " \
 	    "monitor: task " "acpi: 4 cpus, 4 enabled" "shell: line: version" \
 	    "m68k: C:version returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "f12" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12" \
 	    --mouse-after "monitor: open" \
 	    --mouse "$(MONITOR_STEP);$(MONITOR_CLOSE);$(TYPE_VERSION)" \
 	    "monitor: open" "monitor: closed" "shell: line: version" \
 	    "m68k: C:version returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t ret" \
 	    --mouse-after "spintest: spinning" \
 	    --mouse "sendkey f12;mouse_move 0 0;mouse_move 0 0;sendkey down;mouse_move 0 0;sendkey down;mouse_move 0 0;sendkey ret" \
 	    "monitor: inspect C:spintest pc="
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t ret" \
 	    --mouse-after "spintest: spinning" \
 	    --mouse "$(MONITOR_SUSPEND);$(MONITOR_END);$(TYPE_VERSION)" \
 	    "exec: suspended C:spintest" "exec: resumed C:spintest" \
 	    "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
 	    "m68k: C:version returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) \
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "r u n spc c r a s h t e s t ret r u n spc s p i n t e s t ret" \
 	    --mouse-after "spintest: spinning" \
 	    --mouse "$(MONITOR_KILL);$(MONITOR_STEP);$(MONITOR_KILL)" \
 	    "crashtest: waiting" "exec: removing C:crashtest" "is off its list" \
 	    "dos: CLI 2 ended" "exec: task C:spintest ended with Stopped" "dos: CLI 3 ended"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
 	    --mouse-after "shell: new shell 2" \
 	    --mouse "$(MONITOR_STEP);$(MONITOR_CORNER);mouse_move 66 64;$(MONITOR_STEP);mouse_button 1;mouse_button 0;$(MONITOR_STEP)" \
 	    "exec: task HombreShell ended" "dos: CLI 2 ended"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
 	    --mouse-after "shell: new shell 2" \
 	    --mouse "$(MONITOR_STEP);$(TYPE_CRASHTEST);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_KILL);$(MONITOR_STEP);$(TYPE_VERSION);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_KILL)" \
 	    "crashtest: waiting" "exec: ending HombreShell" "m68k: C:version returned 0" \
 	    "exec: closing HombreShell" "exec: task HombreShell ended" "dos: CLI 2 ended"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
 	    --mouse-after "shell: new shell 2" \
 	    --mouse "$(MONITOR_STEP);$(TYPE_TIMER);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_KILL);$(WAIT_4S);$(WAIT_4S);$(TYPE_VERSION)" \
 	    --absent "exec: memory list is corrupt" \
 	    "crashtest: timing" "exec: ending HombreShell" \
 	    "exec: freed 2 blocks, 80 bytes, of an ended program; kept 1" \
 	    "m68k: C:version returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
 	    --mouse-after "shell: new shell 2" \
 	    --mouse "$(MONITOR_STEP);$(TYPE_ENDTEST);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_KILL);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_KILL)" \
 	    --absent "m68k: running C:timertest" \
 	    "crashtest: waiting" "exec: ending HombreShell" "exec: closing HombreShell"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "f12" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12" \
 	    --mouse-after "monitor: open" \
 	    --mouse "$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)" \
 	    "exec: closing Hombre Shell" "shell: boot shell ended"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "f12 r y" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" \
 	    "monitor: open" "monitor: reboot"
-	tools/boot_check.sh --disk $(TEST_DISK) \
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "c d spc c ret c d ret c d spc shift-7 ret e c h o spc h e j ret p a t h ret w h y ret up up up spc a ret up down down spc y ret e c x o spc h i left left left left backspace h ret" \
 	    "shell: builtin cd returned 0" "HombreTest:C" "hej" \
 	    "shell: builtin echo returned 0" "Current_directory" \
 	    "shell: builtin path returned 0" "The last command did not set a return code" \
 	    "shell: builtin why returned 0" "shell: line: echo hej a" "shell: line:  y" \
 	    "shell: line: echo hi"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
 	    --mouse-after "mousetest: ready" \
 	    --mouse "mouse_move 10 10;mouse_button 1;mouse_button 0;sendkey ctrl-c" \
 	    "usb: mouse ready" "mousetest: ready" "mousetest: active" \
@@ -488,22 +494,22 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "mousetest: select up at 130,110" "mousetest: break" \
 	    "mouse: down 1 at 330,210" "mouse: up 1 at 330,210" \
 	    "m68k: C:mousetest returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
 	    --mouse-after "mousetest: ready" \
 	    --mouse "mouse_move -100 -95;mouse_button 1;mouse_move 50 20;mouse_button 0;mouse_move 100 75;mouse_move 100 75;mouse_move 15 0;mouse_button 1;mouse_move -40 -30;mouse_button 0;sendkey ctrl-c" \
 	    "mousetest: change at 250,120 size 240x160" "mousetest: newsize 200x130" \
 	    "mousetest: change at 250,120 size 200x130" "mousetest: break" \
 	    "m68k: C:mousetest returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "c g x t e s t ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "c g x t e s t ret" \
 	    "cgxtest: mode 51001042" "cgxtest: locked ARGB32" "cgxtest: done" \
 	    "m68k: C:cgxtest returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "t a s k t e s t ret t a s k t e s t spc 2 ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t a s k t e s t ret t a s k t e s t spc 2 ret" \
 	    "tasktest: signalled" "tasktest: preempted" "tasktest: blocked wait ok" \
 	    "tasktest: run2" "tasktest: done" "m68k: C:tasktest returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "t i m e r t e s t ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t i m e r t e s t ret" \
 	    "timertest: timer ok" "timertest: abort ok" "timertest: delay ok" \
 	    "m68k: C:timertest returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "r u n spc t i m e r t e s t ret v e r s i o n ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc t i m e r t e s t ret v e r s i o n ret" \
 	    "[CLI 2]" "m68k: C:version returned 0" "timertest: delay ok" \
 	    "dos: CLI 2 ended, returned 0"
 	bash tools/log_order.sh build/serial.log "shell: builtin run returned 0" \
@@ -513,13 +519,13 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # is taken out, keys go straight to the shell again. A handler left by a
 # program the system monitor ends goes with it, and F12 works meanwhile. A
 # handler that never returns is taken out once its block budget is used.
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "i n p u t t e s t ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "i n p u t t e s t ret" \
 	    --mouse-after "inputtest: ready" \
 	    --mouse "sendkey x;sendkey q;sendkey a;sendkey ret;$(MONITOR_STEP);$(TYPE_VERSION)" \
 	    "input.device: added the handler inputtest at" "inputtest: qualifier 0" \
 	    "inputtest: read zya" "input.device: removed the handler inputtest at" \
 	    "inputtest: done" "m68k: C:inputtest returned 0" "m68k: C:version returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) \
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "r u n spc i n p u t t e s t spc w a i t ret" \
 	    --mouse-after "inputtest: waiting" \
 	    --mouse "$(MONITOR_KILL);$(MONITOR_STEP);$(TYPE_VERSION)" \
@@ -527,24 +533,24 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "input.device: removed the handler inputtest at" "its program was ended" \
 	    "dos: CLI 2 ended" \
 	    "m68k: C:version returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) \
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "r u n spc i n p u t t e s t spc s p i n ret" \
 	    --mouse-after "inputtest: waiting" \
 	    --mouse "sendkey f12;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION)" \
 	    "input.device: removed the handler inputtest at" "Budget" "monitor: open" \
 	    "monitor: closed" "m68k: C:version returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "l o a d w b ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "l o a d w b ret" \
 	    "m68k: running C:loadwb" "m68k: C:loadwb returned 0" \
 	    "workbench: started" "workbench: volume HombreTest" \
 	    "workbench: started wbtest" "shell: new shell" \
 	    "dos: process wbtest ended, returned 0" "workbench: wbtest ended"
 	bash tools/log_order.sh build/serial.log "workbench: started wbtest" "shell: new shell" \
 	    "dos: process wbtest ended, returned 0" "workbench: wbtest ended"
-	tools/boot_check.sh --disk $(TEST_DISK) \
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "n e w s h e l l ret v e r s i o n ret" \
 	    "shell: new shell 2" "shell: builtin newshell returned 0" \
 	    "m68k: C:version returned 0"
-	tools/boot_check.sh --disk $(TEST_DISK) --keys "t a s k t e s t spc f a u l t ret" \
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t a s k t e s t spc f a u l t ret" \
 	    --mouse-after "exec: task tasktest.fault ended with Illegal" \
 	    --mouse "sendkey ctrl-c;sendkey v;sendkey e;sendkey r;sendkey s;sendkey i;sendkey o;sendkey n;sendkey ret" \
 	    "exec: task tasktest.fault ended with Illegal" \
@@ -555,33 +561,33 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # steps 45 rows. Enough empty lines pass one page; Shift+Up, PageUp and one
 # wheel notch up (QEMU's mouse_move dz 1) scroll back, and a typed key
 # returns to the bottom.
-	tools/boot_check.sh --disk $(TEST_DISK) \
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "$(shell awk 'BEGIN { for (i = 0; i < 100; i++) printf "ret " }')shift-up pgup" \
 	    --mouse-after "shell: view 46" \
 	    --mouse "mouse_move 0 0 1;sendkey x" \
 	    "shell: view 1" "shell: view 46" "shell: view 49" "shell: view 0"
-	tools/boot_check.sh --disk $(ZERO_DISK) "virtio-blk: 2 sectors" "disk: unknown format" \
+	$(BOOT_CHECK) --disk $(ZERO_DISK) "virtio-blk: 2 sectors" "disk: unknown format" \
 	    "halting"
-	tools/boot_check.sh --disk $(CORRUPT_DISK) "disk: dms error: TrackCrc track 0" \
+	$(BOOT_CHECK) --disk $(CORRUPT_DISK) "disk: dms error: TrackCrc track 0" \
 	    "halting"
-	tools/boot_check.sh --no-disk "Hombre kernel booted" "framebuffer: " "pci: " \
+	$(BOOT_CHECK) --no-disk "Hombre kernel booted" "framebuffer: " "pci: " \
 	    "no boot disk" "halting"
-	tools/boot_check.sh --no-disk --no-kernel "KERNEL.ELF not found"
-	tools/boot_check.sh --no-disk --no-gop "no framebuffer" "halting"
-	tools/boot_check.sh --no-disk --fault-test 1 "fault test: 1" \
+	$(BOOT_CHECK) --no-disk --no-kernel "KERNEL.ELF not found"
+	$(BOOT_CHECK) --no-disk --no-gop "no framebuffer" "halting"
+	$(BOOT_CHECK) --no-disk --fault-test 1 "fault test: 1" \
 	    "*** exception 14 #PF (page fault)" "error: 0x0" "cs: 0x8 rflags: 0x" "ss: 0x10" \
 	    "cr2: 0x1000 cr3" "halting"
-	tools/boot_check.sh --no-disk --fault-test 2 "fault test: 2" \
+	$(BOOT_CHECK) --no-disk --fault-test 2 "fault test: 2" \
 	    "*** exception 8 #DF (double fault)" "cs: 0x8 rflags: 0x" "rsp: 0x1000 ss: 0x10" \
 	    "halting"
-	tools/boot_check.sh --no-disk --fault-test 3 "fault test: 3" \
+	$(BOOT_CHECK) --no-disk --fault-test 3 "fault test: 3" \
 	    "*** unexpected interrupt 128" "cs: 0x8 rflags: 0x" "halting"
-	tools/boot_check.sh --no-disk --fault-test 4 "fault test: 4" \
+	$(BOOT_CHECK) --no-disk --fault-test 4 "fault test: 4" \
 	    "fault test: guard page 0xffffc10000000000" \
 	    "*** exception 8 #DF (double fault)" "rsp: 0xffffc10000001000 ss: 0x10" \
 	    "cr2: 0xffffc10000000ff8" \
 	    "halting"
-	tools/boot_check.sh --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
+	$(BOOT_CHECK) --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
 
 # A fault on cpu 2 of four stops the other three, the one that waits for it
 # included, and is reported once.
@@ -605,12 +611,35 @@ check-smp: image image-fault5
 	    "smp: timers run on 4 cpus" "smp: tlb test ok" "halting"
 	tools/boot_check.sh --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
 
+# Tasks on four processors: two busy commands run at the same moment, each
+# seeing the other count; a stress program's tasks keep their shared counters
+# exact under Forbid, Disable, a semaphore, the inline FORBID and the DOS
+# list's lock, wake each other and are removed; and the monitor opens beside
+# them.
+MP_TYPE_STRESS := sendkey m;sendkey p;sendkey s;sendkey t;sendkey r;sendkey e;sendkey s;sendkey s;sendkey ret
+
+check-mp: image $(TEST_DISK)
+	tools/boot_check.sh --smp 4 --disk $(TEST_DISK) \
+	    --keys "r u n spc m p b u s y spc a ret r u n spc m p b u s y spc b ret" \
+	    --mouse-after "mpbusy: B ran alongside A" \
+	    --mouse "$(MONITOR_STEP);$(MP_TYPE_STRESS);sendkey f12;$(WAIT_4S);sendkey f12;$(MONITOR_STEP)" \
+	    --absent "panic:" --absent "watchdog:" --absent "never ran alongside" \
+	    --absent "total wrong" --absent "signals wrong" --absent "removed task wrong" \
+	    "acpi: 4 cpus, 4 enabled" "smp: 4 cpus run tasks" \
+	    "mpbusy: A ran alongside B" "mpbusy: B ran alongside A" \
+	    "mpstress: forbid total ok" "mpstress: disable total ok" \
+	    "mpstress: semaphore total ok" "mpstress: inline forbid total ok" \
+	    "mpstress: dos list total ok" "mpstress: signals ok" \
+	    "mpstress: removed task stopped" "mpstress: done" \
+	    "m68k: C:mpstress returned 0" "monitor: lock taken " "monitor: closed" \
+	    "dos: CLI 2 ended, returned 0" "dos: CLI 3 ended, returned 0"
+
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not
 # count. The markers are those of the Workbench disk and are pinned to it.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-workbench: image
-	tools/boot_check.sh --disk "$$DISK" "Hombre kernel booted" "pci: " \
+	$(BOOT_CHECK) --disk "$$DISK" "Hombre kernel booted" "pci: " \
 	    "virtio-blk: read ok" "disk: DMS HEAVY2, 80 tracks" \
 	    "volume: Workbench3.1 (FFS)" "  S/" "  C/" "S:Startup-Sequence:" \
 	    "; Startup-Sequence for low-density floppies" "usb: no controller" \
@@ -622,7 +651,7 @@ check-workbench: image
 	    "startup: ended, returned 0" "shell: boot shell ended" "halting"
 	bash tools/log_order.sh build/serial.log "startup: running S:Startup-Sequence" \
 	    "workbench: started" "shell: boot shell ended"
-	tools/boot_check.sh --no-startup --disk "$$DISK" \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
 	    --keys "d i r ret l i s t spc c ret t y p e spc s shift-dot s t a r t u p slash s e q u e n c e ret i n f o ret a s s i g n ret d a t e ret w h i c h spc d i r ret c d spc c ret c d spc shift-7 ret a s k spc q ret y ret w h y ret r u n spc w a i t spc 3 ret e c h o spc h i ret" \
 	    "m68k: C:dir returned 0" "m68k: C:list returned 0" "Directory \"C\" on" \
 	    "m68k: C:type returned 0" "Workbench3.1 [Mounted]" "m68k: C:info returned 0" \
@@ -633,25 +662,25 @@ check-workbench: image
 	    "shell: builtin echo returned 0" "dos: CLI 2 ended, returned 0"
 	bash tools/log_order.sh build/serial.log "shell: builtin echo returned 0" \
 	    "dos: CLI 2 ended, returned 0"
-	tools/boot_check.sh --no-startup --disk "$$DISK" \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
 	    --keys "n e w s h e l l ret s t a t u s ret r u n spc w a i t spc 6 0 ret b r e a k spc 3 ret s t a t u s ret" \
 	    "shell: new shell 2" "Process  2:" "[CLI 3]" \
 	    "m68k: C:break returned 0" "dos: CLI 3 ended"
-	bash tools/log_order.sh build/serial.log "m68k: C:break returned 0" \
+	bash tools/log_order.sh build/serial.log "m68k: running C:break" \
 	    "dos: CLI 3 ended"
-	tools/boot_check.sh --no-startup --disk "$$DISK" \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
 	    --keys "r u n spc u t i l i t i e s shift-7 c l o c k ret e c h o spc h i ret" \
 	    "[CLI 2]" "intuition: window Clock opened" "shell: builtin echo returned 0"
-	tools/boot_check.sh --no-startup --disk "$$DISK" --keys "l o a d w b ret" \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --keys "l o a d w b ret" \
 	    "m68k: running C:loadwb" "workbench: started" \
 	    "workbench: volume Workbench3.1" "workbench: volume Ram Disk" \
 	    "intuition: window Workbench opened"
-	tools/boot_check.sh --no-startup --disk "$$DISK" --keys "l o a d w b ret" \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --keys "l o a d w b ret" \
 	    --mouse-after "workbench: volume Ram Disk" \
 	    --mouse "mouse_move 95 -80;mouse_move 95 -80;mouse_move 70 0;mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0;mouse_move -75 12;mouse_move -100 0;mouse_move -100 0;mouse_move -100 0;mouse_move -55 0;mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0;mouse_move 125 40;mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0" \
 	    "workbench: opened Workbench3.1" "workbench: opened Utilities" \
 	    "workbench: started Clock" "intuition: window Clock opened"
-	tools/boot_check.sh --no-startup --disk "$$DISK" \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
 	    --keys "m a k e d i r spc r a m shift-dot x ret c o p y spc s shift-dot s t a r t u p slash s e q u e n c e spc r a m shift-dot x ret t y p e spc r a m shift-dot x shift-7 s t a r t u p slash s e q u e n c e ret r e n a m e spc r a m shift-dot x spc r a m shift-dot y ret p r o t e c t spc r a m shift-dot y shift-7 s t a r t u p slash s e q u e n c e spc s spc a d d ret f i l e n o t e spc r a m shift-dot y shift-7 s t a r t u p slash s e q u e n c e spc h e l l o ret l i s t spc r a m shift-dot y ret d e l e t e spc r a m shift-dot y spc a l l ret d i r spc r a m shift-dot ret s e t e n v spc f o o spc b a r ret g e t e n v spc f o o ret t y p e spc e n v shift-dot f o o ret i n f o ret w a i t spc 1 ret" \
 	    "m68k: C:makedir returned 0" "m68k: C:copy returned 0" \
 	    "; Startup-Sequence for low-density floppies" "m68k: C:rename returned 0" \
@@ -669,7 +698,7 @@ endif
 # so the title bar shows no other memory until a second run takes them off.
 ifneq ($(strip $(DISK)),)
 check-nofastmem: image
-	tools/boot_check.sh --no-startup --disk "$$DISK" \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
 	    --keys "l o a d w b ret w a i t spc 3 ret r u n spc s y s shift-dot s y s t e m shift-7 n o f a s t m e m ret w a i t spc 5 ret a v a i l ret r u n spc s y s shift-dot s y s t e m shift-7 n o f a s t m e m ret w a i t spc 5 ret e c h o spc d o n e ret" \
 	    --absent "original run" --absent "patch on" \
 	    "workbench: title other mem 0" "m68k: C:avail returned 0" \
@@ -686,7 +715,7 @@ endif
 check-patch-selftest: $(TEST_DISK)
 	touch kernel/m68k_run.cpp
 	$(MAKE) image KCXXEXTRA=-DHOMBRE_PATCH_SELFTEST
-	tools/boot_check.sh --no-startup --disk $(TEST_DISK) "patch: self-test ok"
+	$(BOOT_CHECK) --no-startup --disk $(TEST_DISK) "patch: self-test ok"
 	touch kernel/m68k_run.cpp
 
 # Runs WBPattern from the 3.1 Extras disk in DF1:, given as DISK1 beside the
@@ -713,7 +742,7 @@ WBPATTERN_PICTURE_MOUSE := mouse_move -90 -139;$(WBP_CLICK);mouse_move 0 22;$(WB
 
 ifneq ($(and $(strip $(DISK)),$(strip $(DISK1))),)
 check-wbpattern: image $(PIC_DISK)
-	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 "$$DISK1" \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 "$$DISK1" \
 	    --keys "a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret e x t r a s 3 dot 1 shift-dot p r e f s shift-7 w b p a t t e r n ret l o a d w b ret" \
 	    --mouse-after "intuition: window WBPattern Preferences opened" \
 	    --mouse "mouse_move 50 -88;mouse_button 1;mouse_button 0;mouse_move -52 31;mouse_button 1;mouse_button 0" \
@@ -722,7 +751,7 @@ check-wbpattern: image $(PIC_DISK)
 	    "workbench: backdrop patterns read"
 	bash tools/log_order.sh build/serial.log \
 	    "m68k: extras3.1:prefs/wbpattern returned 0" "workbench: backdrop patterns read"
-	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 "$$DISK1" --disk2 $(PIC_DISK) \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 "$$DISK1" --disk2 $(PIC_DISK) \
 	    --keys "a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret e x t r a s 3 dot 1 shift-dot p r e f s shift-7 w b p a t t e r n ret l o a d w b ret" \
 	    --mouse-after "intuition: window WBPattern Preferences opened" \
 	    --mouse "$(WBPATTERN_PICTURE_MOUSE)" \
@@ -757,7 +786,7 @@ BACKDROPS_MOUSE := mouse_move 95 -80;mouse_move 95 -80;mouse_move 70 0;\
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-backdrops: image $(BACKDROPS_HDF)
 	rm -f $(BACKDROPS_PPM)
-	tools/boot_check.sh --no-startup --no-disk --hdf $(BACKDROPS_HDF) \
+	$(BOOT_CHECK) --no-startup --no-disk --hdf $(BACKDROPS_HDF) \
 	    --keys "c o p y spc d h 0 shift-dot p i c s shift-7 w b p a t t e r n dot p r e f s spc e n v shift-dot s y s shift-7 w b p a t t e r n dot p r e f s ret l o a d w b ret" \
 	    --mouse-after "workbench: root window drawn" \
 	    --mouse "$(BACKDROPS_MOUSE)" \
@@ -772,7 +801,7 @@ check-backdrops: image $(BACKDROPS_HDF)
 	    "workbench: root window drawn" \
 	    "workbench: opened Workbench3.1"
 	@test -s $(BACKDROPS_PPM) || { echo "no screen dump in $(BACKDROPS_PPM)" >&2; exit 1; }
-	tools/boot_check.sh --no-startup --no-disk --hdf $(BACKDROPS_HDF) \
+	$(BOOT_CHECK) --no-startup --no-disk --hdf $(BACKDROPS_HDF) \
 	    --keys "c o p y spc d h 0 shift-dot p i c s shift-7 p i c t u r e s dot p r e f s spc e n v shift-dot s y s shift-7 w b p a t t e r n dot p r e f s ret l o a d w b ret" \
 	    --absent "unimplemented LVO" --absent "copy failed" \
 	    "workbench: backdrop picture DH0:Pics/True.ilbm" \
@@ -839,7 +868,7 @@ MULTIVIEW_MOUSE := sendkey down;mouse_move 313 195;mouse_button 1;mouse_move -10
     $(MV_DUMP)-original.ppm;mouse_button 1;mouse_button 0
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-multiview: image $(MULTIVIEW_DISK)
-	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(MULTIVIEW_DISK) \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(MULTIVIEW_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc b i g p i c s shift-dot l a r g e dot i l b m ret" \
 	    --mouse-after "intuition: window Loading... opened" \
 	    --mouse "$(MULTIVIEW_MOUSE)" \
@@ -877,7 +906,7 @@ endif
 # ILBM descriptor; once its first layout is over, the close gadget ends it.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-datatypes: image $(MULTIVIEW_DISK)
-	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(MULTIVIEW_DISK) \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(MULTIVIEW_DISK) \
 	    --keys "l i s t spc d e v s shift-dot d a t a t y p e s ret a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc b i g p i c s shift-dot l a r g e dot i l b m ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
 	    --mouse "mouse_move -311 -178;mouse_button 1;mouse_button 0" \
@@ -904,7 +933,7 @@ endif
 # the datatype's load line and the picture.datatype layout line.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-image-datatypes: image $(IMAGETYPES_DISK)
-	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
 	    --mouse "mouse_move -311 -178;mouse_button 1;mouse_button 0" \
@@ -915,7 +944,7 @@ check-image-datatypes: image $(IMAGETYPES_DISK)
 	    "m68k: running sys:utilities/multiview" "intuition: window Loading... opened" \
 	    "png.datatype: 640x480 loaded" "picture.datatype: 640x480x24 on 8 planes" \
 	    "mouse: down 1 at 9,22" "m68k: sys:utilities/multiview returned 0"
-	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot p h o t o dot j p g ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
 	    --mouse "mouse_move -311 -178;mouse_button 1;mouse_button 0" \
@@ -961,7 +990,7 @@ SAVE24_MOUSE := mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-save24: image $(IMAGETYPES_DISK)
 	rm -f $(BUILD)/save24-png.ppm $(BUILD)/save24-saved.ppm
-	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
 	    --mouse "$(SAVE24_MOUSE)" \
@@ -1031,7 +1060,7 @@ COPY_MOUSE := $(COPY_WAIT);mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2
     mouse_button 1;mouse_button 0
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-copy: image $(IMAGETYPES_DISK)
-	tools/boot_check.sh --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret a s s i g n spc c l i p s shift-dot spc r a m shift-dot c l i p b o a r d s ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
 	    --mouse "$(COPY_MOUSE)" \
@@ -1175,7 +1204,7 @@ $(ELF2HUNK): tools/elf2hunk.cpp
 M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
-                 spintest crashtest inputtest
+                 spintest crashtest inputtest mpbusy mpstress
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
