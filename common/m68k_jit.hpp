@@ -46,9 +46,10 @@
 // is bit 4 of sr.
 //
 // Several processors may share guest memory. Each byte, word or long is one
-// host access (MOVEM makes one for each register, MOVEP one for each byte)
-// and TAS on memory is one locked exchange. Other instructions that read and
-// then write memory can have another processor's store come between.
+// host access (MOVEM makes one for each register, MOVEP one for each byte),
+// and TAS, BCHG, BCLR and BSET on memory each change their byte with a locked
+// exchange. Other instructions that read and then write memory can have
+// another processor's store come between.
 //
 // Several processors may also share one Jit, and its translations, through a
 // Jit::CoreHost. A lock of the host's covers the Jit and the machine; run()
@@ -147,7 +148,7 @@ struct Prelude {
     usize helper_exit;
     usize read[3];   // byte, word, long
     usize write[3];
-    usize test_and_set;
+    usize update_byte;
     usize ccr_nzvc;
     usize ccr_nzvcx;
     usize ccr_extend;

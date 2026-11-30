@@ -641,8 +641,8 @@ check-mp: image $(TEST_DISK)
 	    "mpbusy: A ran alongside B" "mpbusy: B ran alongside A" \
 	    "mpstress: forbid total ok" "mpstress: disable total ok" \
 	    "mpstress: semaphore total ok" "mpstress: inline forbid total ok" \
-	    "mpstress: dos list total ok" "mpstress: signals ok" \
-	    "mpstress: removed task stopped" "mpstress: done" \
+	    "mpstress: dos list total ok" "mpstress: bset lock total ok" \
+	    "mpstress: signals ok" "mpstress: removed task stopped" "mpstress: done" \
 	    "m68k: C:mpstress returned 0" "monitor: lock taken " "monitor: closed" \
 	    "exec: tasks run on core 0 only" "exec: tasks run on all cores" \
 	    "dos: CLI 2 ended, returned 0" "dos: CLI 3 ended, returned 0"

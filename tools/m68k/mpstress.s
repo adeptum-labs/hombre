@@ -23,10 +23,11 @@
 |
 |  - WORKERS tasks each add to longs they share, ROUNDS times each, one long
 |    under Forbid, one under Disable, one under a semaphore, one after the
-|    inline FORBID macro, one under dos.library's LockDosList, and one with
-|    nothing at all. Each addition takes a while between its load and its
-|    store. Every long but the last must come out exact. Each round also
-|    allocates and frees memory.
+|    inline FORBID macro, one under dos.library's LockDosList, one behind a
+|    byte taken with BSET and given back with BCLR, and one with nothing at
+|    all. Each addition takes a while between its load and its store. Every
+|    long but the last must come out exact. Each round also allocates and
+|    frees memory.
 |  - A task and its parent wake each other with signals ECHOES times.
 |  - A task that spins is removed, and must count no further.
 
@@ -147,6 +148,7 @@ _start:
         check_total count_semaphore, msg_semaphore_ok, msg_semaphore_wrong
         check_total count_inline, msg_inline_ok, msg_inline_wrong
         check_total count_doslist, msg_doslist_ok, msg_doslist_wrong
+        check_total count_bset, msg_bset_ok, msg_bset_wrong
         lea     msg_unguarded_whole(%pc),%a0
         cmpi.l  #TOTAL,count_unguarded
         beq.s   5f
@@ -292,6 +294,11 @@ worker:
         jsr     UnLockDosList(%a6)
         movea.l 4.w,%a6
 
+3:      bset    #7,bset_lock
+        bne.s   3b
+        add_one count_bset
+        bclr    #7,bset_lock
+
         add_one count_unguarded
 
         moveq   #64,%d0
@@ -360,6 +367,8 @@ msg_inline_ok:          .asciz  "mpstress: inline forbid total ok\n"
 msg_inline_wrong:       .asciz  "mpstress: inline forbid total wrong\n"
 msg_doslist_ok:         .asciz  "mpstress: dos list total ok\n"
 msg_doslist_wrong:      .asciz  "mpstress: dos list total wrong\n"
+msg_bset_ok:            .asciz  "mpstress: bset lock total ok\n"
+msg_bset_wrong:         .asciz  "mpstress: bset lock total wrong\n"
 msg_unguarded_whole:    .asciz  "mpstress: unguarded total whole\n"
 msg_unguarded_lost:     .asciz  "mpstress: unguarded total lost updates\n"
 msg_echo_ok:            .asciz  "mpstress: signals ok\n"
@@ -387,6 +396,8 @@ count_disable:  .long   0
 count_semaphore: .long  0
 count_inline:   .long   0
 count_doslist:  .long   0
+count_bset:     .long   0
 count_unguarded: .long  0
 echoed:         .long   0
 spins:          .long   0
+bset_lock:      .byte   0

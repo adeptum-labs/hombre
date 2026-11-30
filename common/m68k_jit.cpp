@@ -166,10 +166,10 @@ void helper_window_write(detail::ChainState* chain, u8* base, u32 at, u32 value,
     }
 }
 
-// TAS on a processor's own byte, which no other processor reaches.
-u32 helper_window_test_and_set(detail::ChainState* chain, u8* base, u32 at) {
+// A change of a processor's own byte, which no other processor reaches.
+u32 helper_window_update(detail::ChainState* chain, u8* base, u32 at, u32 keep, u32 flip) {
     const u32 old = helper_window_read(chain, base, at, 1);
-    helper_window_write(chain, base, at, old | 0x80, 1);
+    helper_window_write(chain, base, at, (old & keep) ^ flip, 1);
     return old;
 }
 
@@ -222,10 +222,12 @@ usize emit_window_write(Emitter& e, u32 n) {
     return at;
 }
 
-usize emit_window_test_and_set(Emitter& e) {
+usize emit_window_update(Emitter& e) {
     const usize at = e.size();
     emit_window_enter(e);
-    emit_window_call(e, helper_address(helper_window_test_and_set));
+    e.mov_rr(RCX, R10, 32);
+    e.mov_rr(R8, R11, 32);
+    emit_window_call(e, helper_address(helper_window_update));
     return at;
 }
 
@@ -351,12 +353,12 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask) {
     e.alu_ri(Alu::Sub, RCX, static_cast<i32>(n), 64);
 }
 
-// TAS on the byte at the address in R8D: sets its bit 7 and returns the byte
-// as it was in EAX. One locked exchange does both, so no other processor can
-// find the bit clear in between; a processor's own byte of the window needs
-// none. Clobbers RCX and RDX.
-usize emit_test_and_set(Emitter& e, const detail::Prelude& p, u32 mask, u32 window,
-                        usize own_routine) {
+// For TAS, BCHG, BCLR and BSET: the byte at the address in R8D becomes
+// (byte AND R10D) XOR R11D, and EAX gets it as it was. One locked exchange
+// does both, so no other processor's access can come between; a processor's
+// own byte of the window needs none. Clobbers RCX and RDX.
+usize emit_update_byte(Emitter& e, const detail::Prelude& p, u32 mask, u32 window,
+                       usize own_routine) {
     const usize at = e.size();
     emit_access_check(e, p, 1, mask);
     if (window != 0) {
@@ -365,7 +367,8 @@ usize emit_test_and_set(Emitter& e, const detail::Prelude& p, u32 mask, u32 wind
     e.mov_load_idx(RAX, R12, RCX, 8);
     const usize again = e.size();
     e.mov_rr(RDX, RAX, 32);
-    e.alu_ri(Alu::Or, RDX, 0x80, 32);
+    e.alu_rr(Alu::And, RDX, R10, 32);
+    e.alu_rr(Alu::Xor, RDX, R11, 32);
     e.lock_cmpxchg_idx(R12, RCX, RDX, 8);  // reloads AL if the byte changed
     e.jcc_to(Cc::NE, again);
     e.movzx(RAX, RAX, 8);
@@ -412,13 +415,13 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window) {
 
     usize window_read[3]{};
     usize window_write[3]{};
-    usize window_test_and_set = 0;
+    usize window_update = 0;
     if (window != 0) {
         for (u32 i = 0; i < 3; ++i) {
             window_read[i] = emit_window_read(e, 1u << i);
             window_write[i] = emit_window_write(e, 1u << i);
         }
-        window_test_and_set = emit_window_test_and_set(e);
+        window_update = emit_window_update(e);
     }
 
     // Reads return the value zero-extended in EAX; writes store EAX. Both
@@ -454,7 +457,7 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window) {
         e.mov_store_idx(R12, RCX, RAX, 8 * n);
         e.ret();
     }
-    p.test_and_set = emit_test_and_set(e, p, mask, window, window_test_and_set);
+    p.update_byte = emit_update_byte(e, p, mask, window, window_update);
 
     p.ccr_nzvc = emit_ccr_from_flags(e, false, false);
     p.ccr_nzvcx = emit_ccr_from_flags(e, true, false);
@@ -821,6 +824,13 @@ private:
         }
     }
 
+    // The byte at the address in R8D becomes (byte AND R10D) XOR R11D in one
+    // locked access; EAX gets it as it was.
+    void update_byte() {
+        fault_pc();
+        e_.call_to(p_.update_byte);
+    }
+
     void logic_flags(Reg r, Size s) {
         e_.alu_rr(Alu::Or, r, r, bits_of(s));
         e_.call_to(p_.ccr_nzvc);
@@ -1036,23 +1046,25 @@ private:
             return;
         }
         address(in.dst, Size::Byte, dst_pc_);
-        fault_pc();
-        e_.call_to(p_.test_and_set);
+        e_.mov_ri(R10, 0x7F, 32);
+        e_.mov_ri(R11, 0x80, 32);
+        update_byte();
         e_.mov_rr(RDI, RAX, 32);
         logic_flags(RDI, Size::Byte);
     }
 
-    // BTST, BCHG, BCLR and BSET: the bit number is taken modulo 32 on a
-    // register and modulo 8 on memory; Z is the inverse of the old bit.
-    void bit(const Insn& in) {
-        const u32 w = in.dst.mode == Mode::Dn ? 32 : 8;
-        read(in.dst, in.size, RDI, dst_pc_);
+    // ECX = the bit number of BTST, BCHG, BCLR or BSET, modulo the width.
+    void bit_number(const Insn& in, u32 width) {
         if (in.src.mode == Mode::Imm) {
-            e_.mov_ri(RCX, in.src.value & (w - 1), 32);
+            e_.mov_ri(RCX, in.src.value & (width - 1), 32);
         } else {
             e_.mov_load(RCX, RBX, dreg(in.src.reg), 32);
-            e_.alu_ri(Alu::And, RCX, static_cast<i32>(w - 1), 32);
+            e_.alu_ri(Alu::And, RCX, static_cast<i32>(width - 1), 32);
         }
+    }
+
+    // Z = the inverse of the bit of EDI that ECX numbers.
+    void z_from_bit() {
         e_.mov_rr(RAX, RDI, 32);
         e_.shift_cl(Shift::Shr, RAX, 32);
         e_.alu_ri(Alu::And, RAX, 1, 32);
@@ -1062,6 +1074,42 @@ private:
         e_.alu_ri(Alu::And, RDX, static_cast<i32>(~kCcrZ), 32);
         e_.alu_rr(Alu::Or, RDX, RAX, 32);
         e_.mov_store(RBX, kOffSr, RDX, 16);
+    }
+
+    // BCHG, BCLR and BSET on memory. Programs take locks with them, so the
+    // read and the write are one locked access, as for TAS.
+    void change_memory_bit(const Insn& in) {
+        address(in.dst, Size::Byte, dst_pc_);
+        bit_number(in, 8);
+        // What update_byte takes: the bits it keeps and then flips.
+        e_.mov_ri(R11, 1, 32);
+        e_.shift_cl(Shift::Shl, R11, 32);
+        if (in.op == Op::BCHG) {
+            e_.mov_ri(R10, 0xFF, 32);
+        } else {
+            e_.mov_rr(R10, R11, 32);
+            e_.alu_ri(Alu::Xor, R10, -1, 32);
+        }
+        if (in.op == Op::BCLR) {
+            e_.mov_ri(R11, 0, 32);
+        }
+        update_byte();
+        e_.mov_rr(RDI, RAX, 32);
+        bit_number(in, 8);
+        z_from_bit();
+    }
+
+    // BTST, BCHG, BCLR and BSET: the bit number is taken modulo 32 on a
+    // register and modulo 8 on memory; Z is the inverse of the old bit.
+    void bit(const Insn& in) {
+        if (in.op != Op::BTST && in.dst.mode != Mode::Dn) {
+            change_memory_bit(in);
+            return;
+        }
+        const u32 w = in.dst.mode == Mode::Dn ? 32 : 8;
+        read(in.dst, in.size, RDI, dst_pc_);
+        bit_number(in, w);
+        z_from_bit();
         if (in.op == Op::BTST) {
             return;
         }

@@ -2092,6 +2092,103 @@ void test_and_set_memory_modes() {
     CHECK_EQ(r.get8(kByte), 0x81u);
 }
 
+// BCHG, BCLR and BSET on memory in every addressing mode they take, with the
+// bit number in the instruction and in D2: Z from the bit as it was, the other
+// flags kept, that bit changed and the bytes beside it left.
+void bit_changes_memory_modes() {
+    Rig r;
+    constexpr u32 kByte = 0x4000;
+    struct Form {
+        u16 ea;
+        std::vector<u16> extension;
+        u32 reg;  // the address register the form starts from
+        u32 before;
+        u32 after;
+    };
+    const Form forms[] = {
+        {0x10, {}, 0, kByte, kByte},                       // (A0)
+        {0x18, {}, 0, kByte, kByte + 1},                   // (A0)+
+        {0x20, {}, 0, kByte + 1, kByte},                   // -(A0)
+        {0x28, {0x0006}, 0, kByte - 6, kByte - 6},         // 6(A0)
+        {0x30, {0x1002}, 0, kByte - 0x12, kByte - 0x12},   // 2(A0,D1.W)
+        {0x38, {0x4000}, 0, 0, 0},                         // $4000.W
+        {0x39, {0x0000, 0x4000}, 0, 0, 0},                 // $4000.L
+        {0x1F, {}, 7, kByte, kByte + 2},                   // (A7)+
+        {0x27, {}, 7, kByte + 2, kByte},                   // -(A7)
+    };
+    constexpr u32 kBchg = 1;
+    constexpr u32 kBclr = 2;
+    constexpr u32 kBset = 3;
+    for (const Form& form : forms) {
+        for (const u32 type : {kBchg, kBclr, kBset}) {
+            for (const bool dynamic : {false, true}) {
+                for (const u32 number : {0u, 3u, 7u, 12u, 0xFEu}) {
+                    std::vector<u16> words = {
+                        static_cast<u16>((dynamic ? 0x0500 : 0x0800) | type << 6 | form.ea)};
+                    if (!dynamic) {
+                        words.push_back(static_cast<u16>(number));
+                    }
+                    words.insert(words.end(), form.extension.begin(), form.extension.end());
+                    const u32 pc = r.place({});
+                    u32 end = pc;
+                    for (const u16 word : words) {
+                        r.put16(end, word);
+                        end += 2;
+                    }
+                    r.put16(end, kJmpHalt[0]);
+                    r.put16(end + 2, kJmpHalt[1]);
+                    const u32 bit = 1u << (number & 7);
+                    // The register's number is taken modulo 8 too.
+                    const u32 d2 = dynamic ? 0xABCD0100 | number : 0x55555555;
+                    for (const u32 v : {0x00u, 0xFFu, 0x5Au, 0xA5u}) {
+                        for (const u16 flags : {u16(0), u16(kX | kN | kZ | kV | kC)}) {
+                            r.put8(kByte - 1, 0x55);
+                            r.put8(kByte, v);
+                            r.put8(kByte + 1, 0x2A);
+                            r.cpu().a[form.reg] = form.before;
+                            r.cpu().d[1] = 0x00050010;  // the index takes its low word
+                            r.cpu().d[2] = d2;
+                            r.cpu().sr = static_cast<u16>(0x2700 | flags);
+                            CHECK_EQ(r.go(pc), ExitReason::Halt);
+                            CHECK_EQ(r.cpu().sr,
+                                     static_cast<u16>(0x2700 | (flags & ~kZ) |
+                                                      ((v & bit) != 0 ? 0 : kZ)));
+                            CHECK_EQ(r.get8(kByte), type == kBchg   ? v ^ bit
+                                                    : type == kBclr ? v & ~bit
+                                                                    : v | bit);
+                            CHECK_EQ(r.get8(kByte - 1), 0x55u);
+                            CHECK_EQ(r.get8(kByte + 1), 0x2Au);
+                            CHECK_EQ(r.cpu().a[form.reg], form.after);
+                            CHECK_EQ(r.cpu().d[1], 0x00050010u);
+                            CHECK_EQ(r.cpu().d[2], d2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The last byte of guest memory, and the first past it.
+    const u32 plain = r.place({0x08D0, 0x0001});  // BSET #1,(A0)
+    r.cpu().a[0] = kTestGuestBytes - 1;
+    CHECK_EQ(r.go(plain), ExitReason::Halt);
+    CHECK_EQ(r.get8(kTestGuestBytes - 1), 0x02u);
+    r.cpu().a[0] = kTestGuestBytes;
+    r.cpu().sr = kX | kC;
+    CHECK_EQ(r.go(plain), ExitReason::BusError);
+    CHECK_EQ(r.cpu().trap_number, 2u);
+    CHECK_EQ(r.cpu().fault_addr, kTestGuestBytes);
+    CHECK_EQ(r.cpu().pc, plain);
+    CHECK_EQ(r.cpu().sr, kX | kC);
+
+    // Through the address mask.
+    g_jit.set_address_mask(0x00FFFFFF);
+    r.put8(kByte, 0x81);
+    r.cpu().a[0] = 0xFF000000 | kByte;
+    CHECK_EQ(r.go(plain), ExitReason::Halt);
+    CHECK_EQ(r.get8(kByte), 0x83u);
+}
+
 constexpr u32 kProcessors = 4;
 // Far more than any run here needs, so that a spin lock nobody can take
 // ends its run with Budget instead of hanging.
@@ -2140,6 +2237,72 @@ void test_and_set_locks_between_processors() {
     }
     CHECK_EQ(r.get32(kCounter), kProcessors * kRounds);
     CHECK_EQ(r.get8(kLock), 0u);
+}
+
+// The same with the lock the Amiga takes with BSET and gives back with BCLR,
+// with the bit number in the instruction and in D2. A BCLR undone by another
+// processor's BSET would leave the lock taken for good.
+void bit_changes_lock_between_processors() {
+    constexpr u32 kRounds = 20000;
+    constexpr u32 kLock = 0x4000;
+    constexpr u32 kCounter = 0x4100;
+    for (const bool dynamic : {false, true}) {
+        Rig r;
+        if (dynamic) {
+            // loop: BSET D2,(A0) ; BNE.S loop ; MOVE.L (A1),D0 ;
+            // ADDQ.L #1,D0 ; MOVE.L D0,(A1) ; BCLR D2,(A0) ; DBF D1,loop
+            r.program(kCode, {0x05D0, 0x66FC, 0x2011, 0x5280, 0x2280, 0x0590, 0x51C9, 0xFFF2});
+        } else {
+            // loop: BSET #7,(A0) ; BNE.S loop ; MOVE.L (A1),D0 ;
+            // ADDQ.L #1,D0 ; MOVE.L D0,(A1) ; BCLR #7,(A0) ; DBF D1,loop
+            r.program(kCode, {0x08D0, 0x0007, 0x66FA, 0x2011, 0x5280, 0x2280, 0x0890, 0x0007,
+                              0x51C9, 0xFFEE});
+        }
+        std::vector<std::unique_ptr<Processor>> processors;
+        for (u32 i = 0; i < kProcessors; ++i) {
+            processors.push_back(std::make_unique<Processor>(r.m.mem));
+            CpuState& cpu = processors.back()->m.cpu;
+            cpu.a[0] = kLock;
+            cpu.a[1] = kCounter;
+            cpu.d[1] = kRounds - 1;
+            cpu.d[2] = 7;
+        }
+        run_together(processors);
+        for (auto& p : processors) {
+            CHECK_EQ(p->m.cpu.exit, ExitReason::Halt);
+        }
+        CHECK_EQ(r.get32(kCounter), kProcessors * kRounds);
+        CHECK_EQ(r.get8(kLock), 0u);
+    }
+}
+
+// Each processor sets, flips and clears a bit of its own in one byte. It finds
+// the bit as it left it only if no processor's change of the byte undoes
+// another's.
+void bit_changes_of_one_byte_between_processors() {
+    constexpr u32 kRounds = 20000;
+    constexpr u32 kByte = 0x4000;
+    Rig r;
+    // loop: BSET D2,(A0) ; BEQ.S 1f ; ADDQ.L #1,D3 ; 1: BCHG D2,(A0) ;
+    // BNE.S 2f ; ADDQ.L #1,D3 ; 2: BCHG D2,(A0) ; BEQ.S 3f ; ADDQ.L #1,D3 ;
+    // 3: BCLR D2,(A0) ; BNE.S 4f ; ADDQ.L #1,D3 ; 4: DBF D1,loop
+    r.program(kCode, {0x05D0, 0x6702, 0x5283, 0x0550, 0x6602, 0x5283, 0x0550, 0x6702, 0x5283,
+                      0x0590, 0x6602, 0x5283, 0x51C9, 0xFFE6});
+    r.put8(kByte, 0xF0);  // bits nobody changes
+    std::vector<std::unique_ptr<Processor>> processors;
+    for (u32 i = 0; i < kProcessors; ++i) {
+        processors.push_back(std::make_unique<Processor>(r.m.mem));
+        CpuState& cpu = processors.back()->m.cpu;
+        cpu.a[0] = kByte;
+        cpu.d[1] = kRounds - 1;
+        cpu.d[2] = i;
+    }
+    run_together(processors);
+    for (auto& p : processors) {
+        CHECK_EQ(p->m.cpu.exit, ExitReason::Halt);
+        CHECK_EQ(p->m.cpu.d[3], 0u);
+    }
+    CHECK_EQ(r.get8(kByte), 0xF0u);
 }
 
 // While translated code stores words and longs of all zeros and all ones in
@@ -3422,7 +3585,8 @@ const std::vector<std::vector<u16>> kAccessForms = {
     {0x4A90},                                      // TST.L
     {0xE1D0}, {0xE2D0}, {0xE5D0}, {0xE6D0},        // ASL, LSR, ROXL, ROR (A0)
     {0x0810, 0x0002}, {0x0850, 0x0007},            // BTST, BCHG #
-    {0x0390}, {0x03D0},                            // BCLR, BSET D1
+    {0x0390}, {0x03D0}, {0x0350},                  // BCLR, BSET, BCHG D1
+    {0x0890, 0x0001}, {0x08D0, 0x0006},            // BCLR, BSET #
     {0x4AD0},                                      // TAS (A0)
     {0x50D0}, {0x51D0},                            // ST, SF
     {0xB388}, {0xB050}, {0xB5D0}, {0xD4D0},        // CMPM, CMP, CMPA, ADDA
@@ -3955,6 +4119,7 @@ void translator_tests() {
     check_bounds();
     test_and_set();
     test_and_set_memory_modes();
+    bit_changes_memory_modes();
     move_peripheral();
     block_limit_hook();
     address_mask_hook();
@@ -3966,6 +4131,8 @@ void translator_tests() {
 int main() {
     translator_tests();
     test_and_set_locks_between_processors();
+    bit_changes_lock_between_processors();
+    bit_changes_of_one_byte_between_processors();
     translated_stores_are_never_seen_in_parts();
     init_refuses_bad_setups();
     preempt_hook_runs_only_at_depth_one();
