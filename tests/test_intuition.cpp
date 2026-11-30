@@ -517,14 +517,14 @@ void open_screen_builds_struct_bitmap_and_colormap() {
     const u32 low_colors = r.get32(map + cm_LowColorBits);
     CHECK(colors != 0);
     CHECK(low_colors != 0);
-    CHECK_EQ(r.get16(colors), 0x0AABu);
-    CHECK_EQ(r.get16(colors + 2), 0x0112u);
+    CHECK_EQ(r.get16(colors), 0x0AAAu);
+    CHECK_EQ(r.get16(colors + 2), 0x0000u);
     CHECK_EQ(r.get16(colors + 4), 0x0FFFu);
-    CHECK_EQ(r.get16(colors + 6), 0x036Bu);
-    CHECK_EQ(r.get16(low_colors), 0x0060u);
-    CHECK_EQ(r.get16(low_colors + 2), 0x0CE2u);
+    CHECK_EQ(r.get16(colors + 6), 0x068Bu);
+    CHECK_EQ(r.get16(low_colors), 0x0AAAu);
+    CHECK_EQ(r.get16(low_colors + 2), 0x0000u);
     CHECK_EQ(r.get16(low_colors + 4), 0x0FFFu);
-    CHECK_EQ(r.get16(low_colors + 6), 0x0DF6u);
+    CHECK_EQ(r.get16(low_colors + 6), 0x068Bu);
 
     CHECK_EQ(r.intuition.front_screen(), screen);
     CHECK_EQ(r.display.front_screen, screen);
@@ -1016,10 +1016,10 @@ void open_screen_depth8_sets_default_and_chrome_palettes() {
     CHECK(r.get32(map + cm_ColorTable) != 0);
     CHECK(r.get32(map + cm_LowColorBits) != 0);
 
-    CHECK_EQ(colormap_rgb24(r, map, 0), 0xA0A6B0u);
-    CHECK_EQ(colormap_rgb24(r, map, 1), 0x1C1E22u);
+    CHECK_EQ(colormap_rgb24(r, map, 0), 0xAAAAAAu);
+    CHECK_EQ(colormap_rgb24(r, map, 1), 0x000000u);
     CHECK_EQ(colormap_rgb24(r, map, 2), 0xFFFFFFu);
-    CHECK_EQ(colormap_rgb24(r, map, 3), 0x3D6FB6u);
+    CHECK_EQ(colormap_rgb24(r, map, 3), 0x6688BBu);
     CHECK_EQ(colormap_rgb24(r, map, 4), 0x7A7E86u);
     CHECK_EQ(colormap_rgb24(r, map, 5), 0xC9CDD4u);
     CHECK_EQ(colormap_rgb24(r, map, 6), 0xAA907Cu);
@@ -1042,25 +1042,25 @@ void open_screen_depth8_sets_default_and_chrome_palettes() {
     // The chrome colours are worked out from the default DrawInfo pens: the
     // bars shade FILLPEN (3) and BACKGROUNDPEN (0), the frame takes
     // SHADOWPEN (1) and SHINEPEN (2), and the close stud keeps its red.
-    const u32 active[8] = {0x779ACC, 0x6C8FC1, 0x6184B6, 0x5679AB,
-                           0x4C6FA0, 0x416495, 0x36598A, 0x2B4E7F};
+    const u32 active[8] = {0x94ACCF, 0x89A1C4, 0x7E96B9, 0x738BAE,
+                           0x6880A4, 0x5D7599, 0x526A8E, 0x475F83};
     for (u32 i = 0; i < 8; ++i) {
         CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar0 + i), active[i]);
     }
-    const u32 inactive[6] = {0xAEB3BC, 0xA8ADB6, 0xA2A7B0, 0x9CA1AA, 0x969BA4, 0x90959E};
+    const u32 inactive[6] = {0xB7B7B7, 0xB1B1B1, 0xABABAB, 0xA5A5A5, 0x9F9F9F, 0x999999};
     for (u32 i = 0; i < 6; ++i) {
         CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar0 + i), inactive[i]);
     }
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kFrameDark), 0x1C1E22u);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kFrameDark), 0x000000u);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kFrameLight), 0xFFFFFFu);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kCloseFill), 0xE0605Au);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kCloseRing), 0x9A3330u);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kKnob0), 0xC6CAD0u);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kKnob1), 0xB3B8C0u);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kKnob2), 0xA0A6B0u);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kTrack), 0x787D84u);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kTitleActive), 0x1C1E22u);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kTitleInactive), 0x1C1E22u);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kKnob0), 0xCCCCCCu);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kKnob1), 0xBBBBBBu);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kKnob2), 0xAAAAAAu);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kTrack), 0x808080u);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kTitleActive), 0x000000u);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kTitleInactive), 0x000000u);
 
     r.cpu().a[0] = screen;
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
@@ -1071,7 +1071,7 @@ void open_screen_depth8_sets_default_and_chrome_palettes() {
     CHECK(depth3 != 0);
     const u32 map3 = r.get32(depth3 + sc_ViewPort + vp_ColorMap);
     CHECK_EQ(r.get16(map3 + cm_Count), 8u);
-    CHECK_EQ(colormap_rgb24(r, map3, 0), 0xA0A6B0u);
+    CHECK_EQ(colormap_rgb24(r, map3, 0), 0xAAAAAAu);
     CHECK_EQ(colormap_rgb24(r, map3, 7), 0xFFA997u);
     r.cpu().a[0] = depth3;
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
@@ -6636,8 +6636,8 @@ void shallow_modern_screens_hold_the_chrome_colours_at_the_mapped_pens() {
         const u32 pens = 1u << depth;
         CHECK_EQ(r.get16(map + cm_Count), pens);
 
-        CHECK_EQ(colormap_rgb24(r, map, 0), 0xA0A6B0u);
-        CHECK_EQ(colormap_rgb24(r, map, 3), 0x3D6FB6u);
+        CHECK_EQ(colormap_rgb24(r, map, 0), 0xAAAAAAu);
+        CHECK_EQ(colormap_rgb24(r, map, 3), 0x6688BBu);
         CHECK_EQ(colormap_rgb24(r, map, 8), 0x000000u);
         CHECK_EQ(colormap_rgb24(r, map, 9), 0x000033u);
 
@@ -8036,6 +8036,103 @@ void top_pens_follow_pens_four_to_seven() {
         CHECK_EQ(colormap_rgb24(r, map, first), 0x112233u);
         tops_match(0);
     }
+}
+
+// The type 8 records of a 3.1 Palette editor that nobody edited, as IPrefs
+// sends them: the eight colours it has without a prefs file.
+u32 put_editor_palette(GfxRig& r) {
+    const u32 colours[8] = {0xAAA, 0x000, 0xFFF, 0x68B, 0xE44, 0x5D5, 0x04D, 0xE90};
+    u32 at = kIPrefs;
+    for (u32 pen = 0; pen < 8; ++pen) {
+        r.put16(at, pen);
+        r.put16(at + 2, ((colours[pen] >> 8) & 0xF) * 0x1111);
+        r.put16(at + 4, ((colours[pen] >> 4) & 0xF) * 0x1111);
+        r.put16(at + 6, (colours[pen] & 0xF) * 0x1111);
+        at += 8;
+    }
+    r.put16(at, 0xFFFF);
+    return at + 2 - kIPrefs;
+}
+
+// The default screen has the editor's colours in pens 0..3, so using them
+// changes nothing. No eight-colour icon is drawn for the editor's colours of
+// pens 4..7, so those pens keep theirs; any other colour for one is taken.
+void the_editor_palette_changes_no_colour_of_the_default_screen() {
+    for (const u32 depth : {3u, 8u}) {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, 640, 400, depth, 0, 1, 0);
+        const u32 screen = open_new(r, kNewScreen);
+        CHECK(screen != 0);
+        r.intuition.set_default_screen(screen);
+        const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+        const u32 pens = 1u << depth;
+        u32 opened[256]{};
+        for (u32 pen = 0; pen < pens; ++pen) {
+            opened[pen] = colormap_rgb24(r, map, pen);
+        }
+        const auto unchanged = [&] {
+            for (u32 pen = 0; pen < pens; ++pen) {
+                CHECK_EQ(colormap_rgb24(r, map, pen), opened[pen]);
+            }
+        };
+
+        set_iprefs(r, kIPrefs, put_editor_palette(r), 8);
+        unchanged();
+
+        const u32 size = put_palette_pref(r, 6, 0x1100, 0x2200, 0x3300);
+        set_iprefs(r, kIPrefs, size, 8);
+        CHECK_EQ(colormap_rgb24(r, map, 6), 0x112233u);
+        if (depth == 8) {
+            CHECK_EQ(colormap_rgb24(r, map, pens - 2), 0x112233u);
+        }
+        // Back to the editor's defaults.
+        set_iprefs(r, kIPrefs, put_editor_palette(r), 8);
+        unchanged();
+    }
+}
+
+// Preferences hold the default screen's four colours and the pointer's, and
+// follow the colours IPrefs sends.
+void preferences_hold_the_default_and_the_iprefs_colours() {
+    constexpr u32 kPrefsAt = kData + 0x3800;
+    constexpr u32 kColor17 = 102;
+    constexpr u32 kColor0 = 110;
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    const auto read = [&](u32 lvo) {
+        for (u32 i = 0; i < 232; ++i) {
+            r.put8(kPrefsAt + i, 0x55);
+        }
+        r.cpu().a[0] = kPrefsAt;
+        r.cpu().d[0] = 232;
+        CHECK_EQ(r.result(Base::Intuition, lvo), kPrefsAt);
+    };
+    const auto defaults = [&] {
+        const u32 colours[4] = {0x0AAA, 0x0000, 0x0FFF, 0x068B};
+        for (u32 i = 0; i < 4; ++i) {
+            CHECK_EQ(r.get16(kPrefsAt + kColor0 + i * 2), colours[i]);
+        }
+        CHECK_EQ(r.get16(kPrefsAt + kColor17), 0x0E44u);
+        CHECK_EQ(r.get16(kPrefsAt + kColor17 + 2), 0x0000u);
+        CHECK_EQ(r.get16(kPrefsAt + kColor17 + 4), 0x0EECu);
+    };
+    read(intuition_lvo::GetDefPrefs);
+    defaults();
+    read(intuition_lvo::GetPrefs);
+    defaults();
+
+    set_iprefs(r, kIPrefs, put_palette_pref(r, 3, 0x1111, 0x2222, 0x3333), 8);
+    set_iprefs(r, kIPrefs, put_palette_pref(r, 8, 0x4444, 0x5555, 0x6666), 8);
+    read(intuition_lvo::GetPrefs);
+    CHECK_EQ(r.get16(kPrefsAt + kColor0), 0x0AAAu);
+    CHECK_EQ(r.get16(kPrefsAt + kColor0 + 6), 0x0123u);
+    CHECK_EQ(r.get16(kPrefsAt + kColor17), 0x0456u);
+    CHECK_EQ(r.get16(kPrefsAt + kColor17 + 4), 0x0EECu);
+    read(intuition_lvo::GetDefPrefs);
+    defaults();
 }
 
 void menu_strip_vectors_write_the_window_field() {
@@ -11718,6 +11815,8 @@ int main() {
     shallow_screens_draw_the_chrome_in_the_classic_pens();
     chrome_palette_follows_the_default_screen_pens();
     top_pens_follow_pens_four_to_seven();
+    the_editor_palette_changes_no_colour_of_the_default_screen();
+    preferences_hold_the_default_and_the_iprefs_colours();
     menu_strip_vectors_write_the_window_field();
     item_address_follows_the_menu_numbers();
     menu_right_press_opens_the_bar_and_the_second_item_picks();

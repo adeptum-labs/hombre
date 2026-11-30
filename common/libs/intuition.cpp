@@ -128,8 +128,10 @@ constexpr u32 NextImage = 16;
 
 constexpr u32 kMaxImageChain = 64;
 
+// Pens 0..3 have the colours the 3.1 Palette editor has without a prefs file;
+// pens 4..7 have the colours eight-colour icons are drawn for.
 constexpr u32 kBasePalette[8] = {
-    0xA0A6B0, 0x1C1E22, 0xFFFFFF, 0x3D6FB6, 0x7A7E86, 0xC9CDD4, 0xAA907C, 0xFFA997,
+    0xAAAAAA, 0x000000, 0xFFFFFF, 0x6688BB, 0x7A7E86, 0xC9CDD4, 0xAA907C, 0xFFA997,
 };
 constexpr u32 kCubeLevels[6] = {0x00, 0x33, 0x66, 0x99, 0xCC, 0xFF};
 // The pen whose colour the first of the top four pens takes.
@@ -137,6 +139,24 @@ constexpr u32 kTopPenSource = 4;
 // The planes Intuition's own complement highlights turn over: the two of a
 // four-colour image.
 constexpr u32 kHighlightPlanes = 3;
+// The colours the 3.1 Palette editor has for pens 4..7, which no icon is
+// drawn for.
+constexpr u32 kEditorUpperColours[chrome::kTopPens] = {0xEE4444, 0x55DD55, 0x0044DD, 0xEE9900};
+
+// The colour pen takes from a Palette prefs record of rgb: rgb, except that
+// one of pens 4..7 sent in the editor's own colour has the icons' colour.
+constexpr u32 prefs_pen_rgb24(u32 pen, u32 rgb) {
+    // Wraps past the four for a pen below 4.
+    const u32 upper = pen - kTopPenSource;
+    return upper < chrome::kTopPens && rgb == kEditorUpperColours[upper] ? kBasePalette[pen]
+                                                                         : rgb;
+}
+
+// A colour as a ColorMap's high nibbles and struct Preferences hold it: four
+// bits a gun.
+constexpr u32 rgb4_of(u32 rgb) {
+    return ((rgb >> 12) & 0xF00) | ((rgb >> 8) & 0x0F0) | ((rgb >> 4) & 0x00F);
+}
 
 // The colour pen has on a screen of depth planes unless a program changes it:
 // the base palette, then the colour cube, and from where the screen's chrome
@@ -1889,8 +1909,22 @@ struct IntuitionNatives {
         native::set_result(m, second >= first && second - first <= limit ? 1 : 0);
     }
 
-    // The default struct Preferences: topaz 8 and the double-click time;
-    // the rest stays 0 until SetPrefs gives more.
+    // A colour field of struct Preferences.
+    static void put_pref_colour(u8* prefs, u32 at, u32 rgb) {
+        const u32 value = rgb4_of(rgb);
+        prefs[at] = static_cast<u8>(value >> 8);
+        prefs[at + 1] = static_cast<u8>(value);
+    }
+
+    // The colours of struct Preferences: color17..color19 of the pointer and
+    // color0..color3 of the screen.
+    static constexpr u32 kPrefsColor17 = 102;
+    static constexpr u32 kPrefsColor0 = 110;
+    static constexpr u32 kPrefsPointerColours = 3;
+    static constexpr u32 kPrefsScreenColours = 4;
+
+    // The default struct Preferences: topaz 8, the double-click time and the
+    // default colours; the rest stays 0 until SetPrefs gives more.
     static void default_prefs(u8* prefs) {
         for (u32 i = 0; i < Intuition::kPrefsBytes; ++i) {
             prefs[i] = 0;
@@ -1903,6 +1937,34 @@ struct IntuitionNatives {
         for (u32 i = 0; i < 4; ++i) {
             prefs[kDoubleClick + i] = static_cast<u8>(seconds >> (24 - 8 * i));
             prefs[kDoubleClick + 4 + i] = static_cast<u8>(micros >> (24 - 8 * i));
+        }
+        for (u32 i = 0; i < kPrefsPointerColours; ++i) {
+            put_pref_colour(prefs, kPrefsColor17 + i * 2, kDefaultPointerShape.rgb[1 + i]);
+        }
+        for (u32 pen = 0; pen < kPrefsScreenColours; ++pen) {
+            put_pref_colour(prefs, kPrefsColor0 + pen * 2, kBasePalette[pen]);
+        }
+    }
+
+    // The current Preferences, the default ones until something changes them.
+    static u8* current_prefs(Intuition& in) {
+        if (!in.prefs_set_) {
+            default_prefs(in.prefs_);
+            in.prefs_set_ = true;
+        }
+        return in.prefs_;
+    }
+
+    // The colours of the current Preferences follow those IPrefs sends.
+    static void follow_palette_prefs(Intuition& in) {
+        u8* prefs = current_prefs(in);
+        for (u32 i = 0; i < kPrefsPointerColours; ++i) {
+            put_pref_colour(prefs, kPrefsColor17 + i * 2, in.pointer_shapes_[0].rgb[1 + i]);
+        }
+        for (u32 pen = 0; pen < kPrefsScreenColours; ++pen) {
+            if (in.palette_prefs_set_[pen]) {
+                put_pref_colour(prefs, kPrefsColor0 + pen * 2, in.palette_prefs_[pen]);
+            }
         }
     }
 
@@ -1925,12 +1987,7 @@ struct IntuitionNatives {
 
     // GetPrefs(prefs A0, size D0): the preferences in use into prefs.
     static void get_prefs(void* ctx, Machine& m) {
-        Intuition& in = of(ctx);
-        if (!in.prefs_set_) {
-            default_prefs(in.prefs_);
-            in.prefs_set_ = true;
-        }
-        copy_prefs_out(m, in.prefs_);
+        copy_prefs_out(m, current_prefs(of(ctx)));
     }
 
     // SetPrefs(prefs A0, size D0, inform D1): keeps prefs for GetPrefs.
@@ -1938,14 +1995,11 @@ struct IntuitionNatives {
     static void set_prefs(void* ctx, Machine& m) {
         Intuition& in = of(ctx);
         Bus b(m);
-        if (!in.prefs_set_) {
-            default_prefs(in.prefs_);
-            in.prefs_set_ = true;
-        }
+        u8* prefs = current_prefs(in);
         const u32 from = m.cpu.a[0];
         const u32 size = m.cpu.d[0] < Intuition::kPrefsBytes ? m.cpu.d[0] : Intuition::kPrefsBytes;
         for (u32 i = 0; from != 0 && i < size && b.ok(); ++i) {
-            in.prefs_[i] = static_cast<u8>(b.r8(from + i));
+            prefs[i] = static_cast<u8>(b.r8(from + i));
         }
         native::set_result(m, from);
     }
@@ -1969,6 +2023,7 @@ struct IntuitionNatives {
             result = in.store_pointer_prefs(prefs, size);
         } else if (m.cpu.d[1] == 8) {
             in.store_palette_prefs(prefs, size);
+            follow_palette_prefs(in);
             if (in.default_screen_ != 0) {
                 auto* rec = in.find_screen_record(in.default_screen_);
                 if (rec != nullptr) {
@@ -2906,7 +2961,7 @@ void Intuition::store_palette_prefs(u32 prefs, u32 size) {
             set_pointer_colour(pen - kFirstPointerPen + 1, rgb);
             pointer_changed = true;
         } else if (pen < 256) {
-            palette_prefs_[pen] = rgb;
+            palette_prefs_[pen] = prefs_pen_rgb24(pen, rgb);
             palette_prefs_set_[pen] = true;
         }
         at += 8;

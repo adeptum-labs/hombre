@@ -243,9 +243,9 @@ constexpr u32 screen_bar_rgb(u32 block, u32 step) {
 // the ghost is half of each.
 constexpr u32 kMenuPalette[4] = {
     0xFFFFFF,
-    0x1C1E22,
-    0x1C1E22,
-    detail::lerp_rgb(0xFFFFFF, 0x1C1E22, 50, 100),
+    0x000000,
+    0x000000,
+    detail::lerp_rgb(0xFFFFFF, 0x000000, 50, 100),
 };
 
 constexpr u32 kChromePalette[kChromeCount] = {
