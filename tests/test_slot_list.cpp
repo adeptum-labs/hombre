@@ -158,6 +158,23 @@ void no_memory_adds_nothing() {
     CHECK(list.add() != nullptr);
 }
 
+void a_reserved_record_is_added_without_memory() {
+    SlotList<Record> list(2);
+    {
+        const FailingMemory none(0);
+        CHECK(!list.reserve());
+    }
+    CHECK(list.reserve());
+    CHECK(list.empty());
+    {
+        const FailingMemory none(0);
+        CHECK(list.reserve());
+        CHECK(list.add() != nullptr);
+    }
+    CHECK(list.add() != nullptr);
+    CHECK(!list.reserve());
+}
+
 void a_list_that_grew_far_removes_without_memory() {
     SlotList<Record> list;
     for (u32 i = 0; i < 1000; ++i) {
@@ -176,6 +193,7 @@ void a_list_that_grew_far_removes_without_memory() {
 
 int main() {
     no_memory_adds_nothing();
+    a_reserved_record_is_added_without_memory();
     a_list_that_grew_far_removes_without_memory();
     records_keep_their_address_while_others_come_and_go();
     records_keep_the_order_they_were_added_in();

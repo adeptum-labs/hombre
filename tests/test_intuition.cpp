@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "failing_memory.hpp"
 #include "gfx_rig.hpp"
 #include "hid_mouse.hpp"
 #include "libs/chrome.hpp"
@@ -1667,24 +1668,31 @@ void clip_blit_uses_window_coordinates() {
     CHECK_EQ(pixel(wrp, 51, 40), 6u);
 }
 
-void open_window_limit_gives_zero() {
+void a_window_there_is_no_memory_for_gives_zero() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     const u32 screen = open_new(r, kNewScreen);
     CHECK(screen != 0);
     put_new_window(r, kNewWindow, 0, 0, 32, 32, 0, 0, 0, 0);
-    for (u32 i = 0; i < Intuition::kMaxWindows; ++i) {
+    {
+        const FailingMemory none(0);
+        gfx_test::g_lines.clear();
+        CHECK_EQ(open_win(r, kNewWindow), 0u);
+        CHECK(logged("intuition: no memory for another window"));
+        CHECK_EQ(r.get32(screen + sc_FirstWindow), 0u);
+    }
+    // Memory is all that bounds the windows.
+    constexpr u32 kWindows = 300;
+    for (u32 i = 0; i < kWindows; ++i) {
         CHECK(open_win(r, kNewWindow) != 0);
     }
-    CHECK_EQ(open_win(r, kNewWindow), 0u);
-    CHECK(logged("intuition: window limit reached"));
     u32 count = 0;
     u32 window = r.get32(screen + sc_FirstWindow);
-    while (window != 0 && count <= Intuition::kMaxWindows) {
+    while (window != 0 && count <= kWindows) {
         ++count;
         window = r.get32(window + wd_NextWindow);
     }
-    CHECK_EQ(count, Intuition::kMaxWindows);
+    CHECK_EQ(count, kWindows);
 }
 
 void more_than_sixteen_windows_open_and_close_in_any_order() {
@@ -11881,7 +11889,7 @@ int main() {
     windows_follow_the_pointer();
     open_window_null_newwindow_gives_zero_and_faults();
     open_window_alloc_failure_gives_zero_and_frees();
-    open_window_limit_gives_zero();
+    a_window_there_is_no_memory_for_gives_zero();
     more_than_sixteen_windows_open_and_close_in_any_order();
     window_text_goes_into_the_window_only();
     text_longer_than_window_is_clipped();

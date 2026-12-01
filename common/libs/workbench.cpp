@@ -1375,7 +1375,7 @@ Workbench::DrawerWindow& Workbench::attach_window(u32 id, u32 window, const char
 // the screen's bar, or an ordinary window of the same size that can be
 // dragged, sized and put behind the drawers, but not closed.
 void Workbench::open_root() {
-    if (windows_.full()) {
+    if (!windows_.reserve()) {
         LogLine().text("workbench: no window left for the backdrop").send();
         return;
     }
@@ -2109,7 +2109,7 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
         intuition_->window_to_front(existing->window);
         return;
     }
-    if (windows_.full()) {
+    if (!windows_.reserve()) {
         LogLine().text("workbench: no window left for ").text(name).send();
         return;
     }
@@ -6776,7 +6776,8 @@ void Workbench::handle_message(u32 message) {
 bool Workbench::pump() {
     bool more = false;
     if (reply_port_ != 0) {
-        for (u32 i = 0; i < kMaxTools; ++i) {
+        // The replies a pass takes; the rest wait for the next.
+        for (u32 i = 0; i < kMaxRepliesPerPump; ++i) {
             const u32 message = exec_->get_message(reply_port_);
             if (message == 0) {
                 break;
@@ -7034,8 +7035,8 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
 bool Workbench::start_program(const char* name, u32 seglist, const char* current_dir,
                               const StartupArg* args, u32 nargs, const char* tool_window,
                               u32 stack_size) {
-    if (tools_.full()) {
-        LogLine().text("workbench: too many programs running").send();
+    if (!tools_.reserve()) {
+        LogLine().text("workbench: no memory for another program").send();
         dos_->unload_seg(seglist);
         return false;
     }
@@ -7580,7 +7581,7 @@ void Workbench::keep_app_icons(void* ctx) {
 }
 
 u32 Workbench::record_app(AppKind kind, u32 id, u32 user) {
-    if (apps_.full()) {
+    if (!apps_.reserve()) {
         LogLine().text("workbench: application table full").send();
         return 0;
     }

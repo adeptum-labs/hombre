@@ -87,13 +87,14 @@ class Workbench {
 public:
     static constexpr u32 kMaxWindows = 64;  // the root window and 63 drawers
     static constexpr u32 kMaxIcons = 8192;
-    static constexpr u32 kMaxTools = 256;
     static constexpr u32 kMaxApps = 1024;
     static constexpr u32 kMaxDirEntries = 64;
     // The most objects a drawer to copy or delete may hold.
     static constexpr u32 kMaxTreeEntries = 8192;
-    // The most window messages a pass over the ports handles.
+    // The most window messages a pass over the ports handles, and the most
+    // replies of ended programs.
     static constexpr u32 kMaxMessagesPerPump = 64;
+    static constexpr u32 kMaxRepliesPerPump = 256;
     static constexpr u32 kNoIcon = 0xFFFFFFFF;
     static constexpr u32 kNoWindow = 0xFFFFFFFF;
     // The longest name a file can have on an Amiga disk.
@@ -1101,7 +1102,7 @@ private:
     // The drawers close_for_reset closed, in the order they were opened.
     std::vector<RememberedDrawer> remembered_;
     u32 open_count_ = 0;  // the drawers opened so far; the id of the last
-    SlotList<RunningTool> tools_{kMaxTools};
+    SlotList<RunningTool> tools_;
     SlotList<App> apps_{kMaxApps};
     IconDrag drag_{};
     BoxDrag box_{};

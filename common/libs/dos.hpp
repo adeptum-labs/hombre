@@ -23,16 +23,19 @@
 
 #pragma once
 
+#include "../addr_index.hpp"
 #include "../amiga_fs.hpp"
 #include "../dos_date.hpp"
 #include "../dos_errors.hpp"
 #include "../disk_unit.hpp"
 #include "../dos_pattern.hpp"
+#include "../guest_chunks.hpp"
 #include "../m68k_cpu.hpp"
 #include "../m68k_jit.hpp"
 #include "../ram_fs.hpp"
 #include "../rdb.hpp"
 #include "../slot_list.hpp"
+#include "../slot_table.hpp"
 #include "../types.hpp"
 #include "exec.hpp"
 #include "native.hpp"
@@ -772,8 +775,10 @@ public:
     static constexpr u32 kMaxArgs = 512;    // bytes of a command's argument line
     static constexpr u32 kMaxPath = 256;    // bytes of a resolved path, NUL included
     static constexpr u32 kMaxComment = 79;  // bytes of a FileInfoBlock comment
-    static constexpr u32 kMaxFiles = 16;    // files and console streams a program opens
-    static constexpr u32 kMaxLocks = 128;
+    // The file handles, the console pair among them, and the locks dos starts
+    // with; it takes room for more from exec as they run out.
+    static constexpr u32 kBlockHandles = 256;
+    static constexpr u32 kBlockLocks = 128;
     static constexpr u32 kMaxPathDirs = 16;  // directories in the CLI command search path
     static constexpr u32 kMaxAssigns = 1024;
     static constexpr u32 kMaxAssignDirs = 4;
@@ -782,7 +787,9 @@ public:
     static constexpr u32 kMaxAnchors = 1024;    // active MatchFirst/MatchNext anchors
     static constexpr u32 kMaxAnchorDepth = 8;
     static constexpr u32 kMaxLoggedActions = 32;
-    static constexpr u32 kMaxProcs = 8;  // processes and their CLI numbers
+    // The CLI numbers of one block on RootNode's lists; the first block's
+    // array is rn_TaskArray.
+    static constexpr u32 kClisPerBlock = 32;
     static constexpr u32 kMaxNotifies = 4096;  // active StartNotify requests
 
     // Makes dos.library over the volumes in the drives, which must stay
@@ -1220,7 +1227,8 @@ public:
     bool list_env_vars(void (*visit)(void* ctx, const char* name), void* ctx);
 
     u32 dos_base() const { return base_; }  // helper: reads dos's state
-    u32 process() const { return procs_[0].process; }  // helper: reads dos's state
+    // helper: reads dos's state
+    u32 process() const { return procs_.size() != 0 ? procs_[0].process : 0; }
     RamFs& ram() { return ram_; }                      // helper: reads dos's state
     const RamFs& ram() const { return ram_; }          // helper: reads dos's state
 
@@ -1288,7 +1296,6 @@ private:
 
     // Whether the calls of dos act on the process: it is the running one.
     bool target_runs(u32 process) const;
-    static constexpr u32 kHandles = 2 + kMaxFiles;  // the console in and out first
     static constexpr u8 kNoConsole = 0xFF;
     static constexpr u32 kMaxOverlays = 2;
     static constexpr u32 kMaxOverlayFiles = 8;
@@ -1326,6 +1333,8 @@ private:
     };
 
     struct ProcContext {
+        u32 index;     // its own place in procs_
+        bool claimed;  // taken by a process being made
         bool used;
         u32 process;       // guest Process
         u32 cli;           // guest CommandLineInterface, 0 when none
@@ -1345,7 +1354,7 @@ private:
         u32 seglist;        // the running seglist, when the context owns one
         bool free_seglist;
         u32 first_link;     // the link out of the seglist's first segment at the start
-        u32 cli_number;     // CLI number 1..kMaxProcs, 0 when the process has no CLI
+        u32 cli_number;     // CLI number from 1, 0 when the process has no CLI
         u32 process_bytes;  // bytes of the Process block, 0 when not owned
         u32 cli_bytes;      // bytes of the CLI block, 0 when not owned
         u32 stack_bytes;    // bytes of the stack, 0 when not owned
@@ -1359,7 +1368,14 @@ private:
         u32 path_nodes[kMaxPathDirs];
         u32 path_count;
     };
-    ProcContext procs_[kMaxProcs]{};
+    // The processes, the boot shell's at 0, and the place of each by the
+    // address of its Process.
+    SlotTable<ProcContext> procs_;
+    AddrIndex proc_index_;
+    // A bit for each CLI number in use, and the guest address of each CLI
+    // number block's array, the first block's in dos's own.
+    NothrowArray<u64> cli_used_;
+    NothrowArray<u32> cli_blocks_;
     // The context of the running task: the one whose process is exec's
     // this_task(), else context 0 (the boot shell's process).
     u32 cur_index() const;
@@ -1371,7 +1387,7 @@ private:
     // The console the process's streams read from and write to.
     u8 console_for_process(u32 process) const;
     // The owner value of the current context, 0 when it has no command running.
-    u8 cur_owner() const;
+    u32 cur_owner() const;
     void set_context_error(const ProcContext& p, u32 code);
 
     // What spawn_process and create_shell_process build a Process and its
@@ -1404,11 +1420,15 @@ private:
         u32 bytes;
     };
 
-    u32 free_proc_slot() const;
-    u32 free_cli_number() const;
+    // A place for a new process, claimed for it, and the lowest CLI number
+    // free, with its block; nullptr and 0 when there is no memory.
+    ProcContext* claim_process();
+    u32 claim_cli_number();
+    // Gives back the place and the CLI number of a process.
+    void release_process(ProcContext& p);
     bool build_process(const NewProcess& spec, u32& process, u32& cli_number);
     bool spawn_process(const NewProcess& spec, u32& process, u32& cli_number);
-    u32 open_nil(u8 owner);
+    u32 open_nil(u32 owner);
     void process_ended(u32 task, bool self);
     void defer_free(u32 at, u32 bytes);
     void drain_deferred();
@@ -1423,7 +1443,7 @@ private:
         u8 unget;
         bool has_last;
         u8 last_char;
-        u8 owner;
+        u32 owner;
         bool exclusive;
         u8 console;       // the console of a Console stream
         u8 generation;    // changes each time the slot is opened
@@ -1433,7 +1453,7 @@ private:
 
     struct LockSlot {
         bool used;
-        u8 owner;
+        u32 owner;
         bool exclusive;
         DirEntry entry;
         char path[kMaxPath];  // from the root, components separated by '/'
@@ -1446,7 +1466,7 @@ private:
         u32 block;
         u32 bytes;
         bool owns_rdargs;
-        u8 owner;
+        u32 owner;
     };
 
     // A StartNotify request that has not been ended yet, with the name it
@@ -1471,7 +1491,7 @@ private:
     };
 
     struct AnchorSlot {
-        u8 owner;
+        u32 owner;
         u32 anchor_addr;  // masked guest AnchorPath address
         bool is_wild;
         bool leaf_empty;
@@ -1527,11 +1547,14 @@ private:
     u32 ram_device_node_ = 0;
     u32 port_[kMaxDrives]{};  // each drive's file system MsgPort
     u32 ram_port_ = 0;        // the RAM: file system's MsgPort
-    u32 handles_ = 0;
-    u32 locks_ = 0;
     u32 assign_locks_ = 0;
 
-    FileSlot files_[kHandles]{};
+    // The file handles and the user locks, and where the guest structure of
+    // each lies.
+    SlotTable<FileSlot> files_;
+    GuestChunks handle_chunks_;
+    SlotTable<LockSlot> lock_slots_;
+    GuestChunks lock_chunks_;
     Overlay overlays_[kMaxOverlays]{};
     u32 overlay_count_ = 0;
     bool overlays_resolving_ = false;
@@ -1548,7 +1571,6 @@ private:
     void* file_closed_ctx_ = nullptr;
     SlotList<NotifySlot> notifies_{kMaxNotifies};
     u32 notify_reply_port_ = 0;  // dos's reply port for notification messages
-    LockSlot lock_slots_[kMaxLocks]{};
     LockSlot assign_lock_slots_[kMaxAssignLocks]{};
     SlotList<AssignEntry> assigns_{kMaxAssigns};
     // DosList nodes AddDosEntry put in the list, after the assigns.

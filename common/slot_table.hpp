@@ -104,6 +104,10 @@ public:
     // One more than the highest number with a record.
     u32 size() const { return __atomic_load_n(&size_, __ATOMIC_ACQUIRE); }
 
+    // Gives up every record and its memory. For a start again, with no one
+    // else looking and no pointer to a record left.
+    void reset() { release(); }
+
     // Makes every record as new and keeps them all. For a start again, with
     // no one else looking.
     void clear() {

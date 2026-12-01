@@ -24,6 +24,7 @@
 #include "addr_index.hpp"
 #include "check.hpp"
 #include "failing_memory.hpp"
+#include "guest_chunks.hpp"
 #include "nothrow_array.hpp"
 #include "slot_table.hpp"
 
@@ -135,6 +136,49 @@ void clearing_keeps_the_records_and_empties_them() {
     CHECK_EQ(far->value, 0u);
     CHECK(far->owned.empty());
     CHECK_EQ(far->made, kNew);
+}
+
+void a_table_given_up_starts_over() {
+    SlotTable<Record> table;
+    CHECK(table.reserve(2 * kChunk));
+    table.reset();
+    CHECK_EQ(table.size(), 0u);
+    CHECK(table.get(0) == nullptr);
+    const FailingMemory none(0);
+    CHECK(!table.reserve(0));
+}
+
+// Structures lie in a first block and in chunks added wherever there was
+// room, below or above the earlier ones.
+void guest_structures_are_found_by_their_addresses() {
+    GuestChunks chunks;
+    chunks.reset(0x1000, 3, 44);
+    CHECK_EQ(chunks.count(), 3u);
+    const u32 added[] = {0x9000, 0x4000, 0x20000, 0x6000};
+    for (u32 at : added) {
+        CHECK(chunks.reserve());
+        chunks.add(at);
+    }
+    CHECK_EQ(chunks.count(), 3 + 4 * GuestChunks::kPerChunk);
+    CHECK_EQ(chunks.chunk_bytes(), GuestChunks::kPerChunk * 44);
+    for (u32 number = 0; number < chunks.count(); ++number) {
+        const u32 at = chunks.address(number);
+        CHECK_EQ(chunks.number_at(at), static_cast<i64>(number));
+        CHECK_EQ(chunks.number_at(at + 4), -1);
+    }
+    CHECK_EQ(chunks.address(3), 0x9000u);
+    CHECK_EQ(chunks.address(3 + GuestChunks::kPerChunk), 0x4000u);
+    CHECK_EQ(chunks.number_at(0xFFC), -1);
+    CHECK_EQ(chunks.number_at(0x1000 + 3 * 44), -1);
+    CHECK_EQ(chunks.number_at(0x4000 - 44), -1);
+    CHECK_EQ(chunks.number_at(0x4000 + chunks.chunk_bytes()), -1);
+    CHECK_EQ(chunks.number_at(u64{1} << 32), -1);
+    chunks.reset(0x2000, 1, 8);
+    CHECK_EQ(chunks.count(), 1u);
+    CHECK_EQ(chunks.number_at(0x9000), -1);
+    const FailingMemory none(0);
+    // The room of the chunks before stays.
+    CHECK(chunks.reserve());
 }
 
 void a_moved_table_keeps_its_records() {
@@ -320,6 +364,8 @@ int main() {
     numbers_end_somewhere();
     clearing_keeps_the_records_and_empties_them();
     a_moved_table_keeps_its_records();
+    a_table_given_up_starts_over();
+    guest_structures_are_found_by_their_addresses();
     readers_see_only_whole_records_while_the_table_grows();
     addresses_find_their_numbers();
     an_index_agrees_with_a_map();

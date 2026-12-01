@@ -25,6 +25,7 @@
 #include "libs/dos.hpp"
 #include "libs/timer_device.hpp"
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "fs_check.hpp"
 #include "ofs_writer.hpp"
 #include "test_guest.hpp"
@@ -1105,7 +1106,7 @@ void dos_library_is_built() {
     CHECK_EQ(r.get32(ram_dev + dol_Type), DLT_DEVICE);
     CHECK(r.read_bstr(r.get32(ram_dev + dol_Name)) == "RAM");
     const u32 tasks = r.get32(root + rn_TaskArray) << 2;
-    CHECK_EQ(r.get32(tasks), Dos::kMaxProcs);
+    CHECK_EQ(r.get32(tasks), Dos::kClisPerBlock);
     CHECK_EQ(r.get32(tasks + 4), r.proc() + pr_MsgPort);
     // The semaphores are initialised: their wait queues are empty lists.
     const u32 queue = info + di_DevLock + SS_WAITQUEUE;
@@ -1842,25 +1843,28 @@ void high_byte_pointers_reach_their_24_bit_alias() {
     CHECK_EQ(r.cpu().fault_addr, 0x80000000 | kTestGuestBytes);
 }
 
-void file_table_is_bounded() {
+void a_file_handle_there_is_no_memory_for_is_refused() {
     Rig r;
     r.str(kData, "C:Echo");
-    std::vector<u32> handles;
-    for (u32 i = 0; i < Dos::kMaxFiles; ++i) {
-        const u32 fh = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
-        CHECK(fh != 0);
-        handles.push_back(fh);
-    }
-    g_lines.clear();
-    CHECK_EQ(r.call(dos_lvo::Open, kData, MODE_OLDFILE), 0u);
-    CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
-    CHECK(logged("dos: file handle table full, 16 entries in use"));
-    // The console takes a slot too.
-    g_lines.clear();
     r.str(kData + 0x200, "*");
-    CHECK_EQ(r.call(dos_lvo::Open, kData + 0x200, MODE_NEWFILE), 0u);
-    CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
-    CHECK(logged("dos: file handle table full, 16 entries in use"));
+    std::vector<u32> handles;
+    {
+        const FailingMemory none(0);
+        // The handles dos starts with take no memory.
+        for (u32 fh = r.call(dos_lvo::Open, kData, MODE_OLDFILE); fh != 0;
+             fh = r.call(dos_lvo::Open, kData, MODE_OLDFILE)) {
+            handles.push_back(fh);
+            CHECK(handles.size() < Dos::kBlockHandles);
+        }
+        CHECK_EQ(handles.size(), Dos::kBlockHandles - 2);
+        CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
+        CHECK(logged("dos: no memory for another file handle"));
+        // The console takes a slot too.
+        g_lines.clear();
+        CHECK_EQ(r.call(dos_lvo::Open, kData + 0x200, MODE_NEWFILE), 0u);
+        CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
+        CHECK(logged("dos: no memory for another file handle"));
+    }
     // Each handle reads on its own.
     CHECK_EQ(r.call(dos_lvo::Read, handles[0], kData + 0x100, 10), 10u);
     CHECK_EQ(r.call(dos_lvo::Read, handles[1], kData + 0x100, 1), 1u);
@@ -1983,23 +1987,27 @@ void locks_and_the_current_directory() {
     CHECK_EQ(r.call(dos_lvo::DupLock, file), 0u);
     CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
 
-    // The table is bounded.
+    // A lock there is no memory for is refused.
     r.call(dos_lvo::UnLock, root);
     r.call(dos_lvo::UnLock, dup);
     r.str(kData, "C:");
+    const FailingMemory none(0);
     u32 held = 0;
-    for (u32 i = 0; i < Dos::kMaxLocks; ++i) {
-        held = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
-        CHECK(held != 0);
+    for (u32 i = 0; i < Dos::kBlockLocks; ++i) {
+        const u32 lock = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+        if (lock == 0) {
+            break;
+        }
+        held = lock;
     }
     g_lines.clear();
     CHECK_EQ(r.call(dos_lvo::Lock, kData, SHARED_LOCK), 0u);
     CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
-    CHECK(logged("dos: lock table full, 128 entries in use"));
+    CHECK(logged("dos: no memory for another lock"));
     g_lines.clear();
     CHECK_EQ(r.call(dos_lvo::DupLock, held), 0u);
     CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
-    CHECK(logged("dos: lock table full, 128 entries in use"));
+    CHECK(logged("dos: no memory for another lock"));
 }
 
 struct Fib {
@@ -4908,28 +4916,23 @@ void match_end_releases_anchor() {
         r.call(dos_lvo::MatchEnd, anchor);
     }
 
-    // Each active anchor holds a user lock, and the lock table is smaller
-    // than the anchor table, so it is the lock table that fills first. The
-    // anchors sit at the top of guest memory, away from exec's allocations.
+    // Each active anchor holds a user lock, and the lock table grows with
+    // them. The anchors sit at the top of guest memory, away from exec's
+    // allocations.
     constexpr u32 kAnchorBase = kTestGuestBytes - 0x1000;
     constexpr u32 kAnchorStride = 0x400;
-    for (u32 i = 0; i < Dos::kMaxLocks; ++i) {
+    constexpr u32 kAnchors = Dos::kBlockLocks + 40;
+    for (u32 i = 0; i < kAnchors; ++i) {
         const u32 anchor = kAnchorBase - i * kAnchorStride;
         clear_anchor(r, anchor, 32);
         CHECK_EQ(r.call(dos_lvo::MatchFirst, pat, anchor), 0u);
     }
-    const u32 extra = kAnchorBase - Dos::kMaxLocks * kAnchorStride;
-    clear_anchor(r, extra, 32);
-    CHECK_EQ(r.call(dos_lvo::MatchFirst, pat, extra), ERROR_NO_FREE_STORE);
 
     // Reusing an active anchor resets its slot.
     CHECK_EQ(r.call(dos_lvo::MatchFirst, pat, kAnchorBase), 0u);
-    r.call(dos_lvo::MatchEnd, kAnchorBase);
-    CHECK_EQ(r.call(dos_lvo::MatchFirst, pat, extra), 0u);
-    for (u32 i = 1; i < Dos::kMaxLocks; ++i) {
+    for (u32 i = 0; i < kAnchors; ++i) {
         r.call(dos_lvo::MatchEnd, kAnchorBase - i * kAnchorStride);
     }
-    r.call(dos_lvo::MatchEnd, extra);
 }
 
 void match_dodir_enters_directory() {
@@ -6373,10 +6376,10 @@ void leaked_lock_and_file_are_reclaimed() {
     CHECK(cmd_l != 0);
     r.call(dos_lvo::UnLock, cmd_l);
 
-    // All remaining kMaxFiles - 1 file handle slots are available.
+    // The command's handles are free again.
     r.str(kData, "C:Echo");
     std::vector<u32> handles;
-    for (u32 i = 1; i < Dos::kMaxFiles; ++i) {
+    for (u32 i = 1; i < 16; ++i) {
         const u32 fh = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
         CHECK(fh != 0);
         handles.push_back(fh);
@@ -6683,10 +6686,11 @@ void match_first_sets_d0_on_failure() {
         CHECK_EQ(r.io_err(), c.expected);
     }
 
-    // Lock table exhaustion in alloc_achain_node sets APF_NOMEMERR and D0.
+    // No memory for a lock in alloc_achain_node sets APF_NOMEMERR and D0.
     std::vector<u32> locks;
     r.str(kData, "C:");
-    for (u32 i = 0; i < Dos::kMaxLocks; ++i) {
+    const FailingMemory none(0);
+    for (u32 i = 0; i < Dos::kBlockLocks; ++i) {
         const u32 l = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
         if (l == 0) {
             break;
@@ -8211,7 +8215,7 @@ void contexts_keep_their_state_apart() {
 
     const u32 root = r.get32(r.base() + dl_Root);
     const u32 tasks = r.get32(root + rn_TaskArray) << 2;
-    CHECK_EQ(r.get32(tasks), Dos::kMaxProcs);
+    CHECK_EQ(r.get32(tasks), Dos::kClisPerBlock);
     CHECK_EQ(r.get32(tasks + 2 * 4), p2 + pr_MsgPort);
     CHECK_EQ(r.get32(tasks + 3 * 4), p3 + pr_MsgPort);
 
@@ -8253,6 +8257,232 @@ void contexts_keep_their_state_apart() {
     r.cpu().a[1] = p3;
     CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
     CHECK(logged("dos: CLI 3 ended, returned 3"));
+}
+
+// The nodes of rn_CliList, each as its first CLI number and the longs of its
+// array, the count first.
+std::vector<std::pair<u32, std::vector<u32>>> cli_lists(Rig& r) {
+    const u32 list = r.get32(r.base() + dl_Root) + rn_CliList;
+    std::vector<std::pair<u32, std::vector<u32>>> blocks;
+    u32 pred = list;
+    for (u32 node = r.get32(list + MLH_HEAD); r.get32(node + LN_SUCC) != 0;
+         node = r.get32(node + LN_SUCC)) {
+        CHECK_EQ(r.get32(node + LN_PRED), pred);
+        pred = node;
+        const u32 array = r.get32(node + 12);
+        std::vector<u32> longs{r.get32(array)};
+        for (u32 i = 1; i <= longs[0]; ++i) {
+            longs.push_back(r.get32(array + i * 4));
+        }
+        blocks.emplace_back(r.get32(node + 8), longs);
+        CHECK(blocks.size() < 100);
+    }
+    CHECK_EQ(r.get32(list + MLH_TAILPRED), pred);
+    return blocks;
+}
+
+void end_process(Rig& r, u32 process) {
+    g_exec.set_this_task(r.proc());
+    r.cpu().a[1] = process;
+    CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+}
+
+// Handles and locks past those dos starts with come in further blocks of
+// guest memory, and the ones given out before stay what they were.
+void file_handles_and_locks_grow_with_their_use() {
+    Rig r;
+    r.str(kData, "C:Echo");
+    const u32 old = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
+    CHECK_EQ(r.call(dos_lvo::Close, old), DOSTRUE);
+    const u32 first = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
+    CHECK_EQ(handle_at(first), handle_at(old));
+    CHECK(first != old);
+    std::vector<u32> handles{first};
+    for (u32 i = 0; i < 3 * Dos::kBlockHandles; ++i) {
+        const u32 fh = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
+        CHECK(fh != 0);
+        // A handle's BPTR names an address in the first 16 MiB.
+        CHECK_EQ(r.get32(handle_at(fh) + fh_Args), i + 3);
+        handles.push_back(fh);
+    }
+    std::vector<u32> places;
+    for (u32 fh : handles) {
+        places.push_back(handle_at(fh));
+    }
+    std::sort(places.begin(), places.end());
+    CHECK(std::adjacent_find(places.begin(), places.end()) == places.end());
+    // The one closed before is still dead, the one opened before reads.
+    CHECK_EQ(r.call(dos_lvo::Read, old, kData + 0x100, 4), 0xFFFFFFFFu);
+    for (u32 fh : {handles.front(), handles[Dos::kBlockHandles], handles.back()}) {
+        CHECK_EQ(r.call(dos_lvo::Read, fh, kData + 0x100, 4), 4u);
+        CHECK_EQ(r.get8(kData + 0x100), echo_bytes()[0]);
+    }
+    const u32 far = handles[2 * Dos::kBlockHandles];
+    CHECK_EQ(r.call(dos_lvo::Close, far), DOSTRUE);
+    const u32 again = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
+    CHECK_EQ(handle_at(again), handle_at(far));
+    CHECK_EQ(r.call(dos_lvo::Close, far), DOSFALSE);
+    CHECK_EQ(r.call(dos_lvo::Close, again), DOSTRUE);
+    for (u32 fh : handles) {
+        if (fh != far) {
+            CHECK_EQ(r.call(dos_lvo::Close, fh), DOSTRUE);
+        }
+    }
+
+    r.str(kData, "C:");
+    std::vector<u32> locks;
+    for (u32 i = 0; i < 3 * Dos::kBlockLocks; ++i) {
+        locks.push_back(r.call(dos_lvo::Lock, kData, SHARED_LOCK));
+        CHECK(locks.back() != 0);
+    }
+    std::vector<u32> sorted = locks;
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+    const u32 dup = r.call(dos_lvo::DupLock, locks.back());
+    CHECK(dup != 0);
+    CHECK_EQ(r.call(dos_lvo::SameLock, dup, locks.front()), 0u);
+    r.call(dos_lvo::UnLock, dup);
+    g_lines.clear();
+    for (u32 lock : locks) {
+        r.call(dos_lvo::UnLock, lock);
+    }
+    CHECK(g_lines.empty());
+}
+
+// A process there is no memory for is not made, and leaves nothing behind.
+void a_process_there_is_no_memory_for_is_not_made() {
+    Rig r;
+    use_noop_task_host();
+    const u32 seglist = load_echo_seg(r);
+    u32 made = 0;
+    {
+        const FailingMemory none(0);
+        g_lines.clear();
+        while (create_cli(r, seglist, "many", "x") != 0) {
+            CHECK(++made < 200);
+        }
+        CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
+        CHECK(logged_containing(": no memory for "));
+    }
+    CHECK_EQ(r.call(dos_lvo::MaxCli), made + 1);
+    CHECK_EQ(r.call(dos_lvo::FindCliProc, made + 2), 0u);
+    const u32 after = create_cli(r, seglist, "after", "x");
+    CHECK(after != 0);
+    CHECK_EQ(r.get32(after + pr_TaskNum), made + 2);
+}
+
+// Past the numbers of the first block, a CLI number takes memory for its
+// block.
+void a_cli_number_there_is_no_memory_for_is_not_given() {
+    Rig r;
+    use_noop_task_host();
+    const u32 seglist = load_echo_seg(r);
+    for (u32 number = 2; number <= Dos::kClisPerBlock; ++number) {
+        CHECK(create_cli(r, seglist, "many", "x") != 0);
+    }
+    std::vector<std::pair<u32, u32>> eaten;
+    for (;;) {
+        const u32 largest = g_exec.avail_mem(MEMF_LARGEST);
+        if (largest == 0) {
+            break;
+        }
+        const u32 block = g_exec.raw_alloc(largest, 0);
+        CHECK(block != 0);
+        eaten.emplace_back(block, largest);
+    }
+    g_lines.clear();
+    CHECK_EQ(create_cli(r, seglist, "more", "x"), 0u);
+    CHECK(logged("dos: no memory for CLI number 33"));
+    CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
+    CHECK_EQ(cli_lists(r).size(), 1u);
+    CHECK_EQ(r.call(dos_lvo::MaxCli), Dos::kClisPerBlock);
+    for (const auto& [block, bytes] : eaten) {
+        g_exec.raw_free(block, bytes);
+    }
+    const u32 more = create_cli(r, seglist, "more", "x");
+    CHECK(more != 0);
+    CHECK_EQ(r.get32(more + pr_TaskNum), Dos::kClisPerBlock + 1);
+    CHECK_EQ(cli_lists(r).size(), 2u);
+}
+
+// Memory is all that bounds the processes: a hundred run beside each other,
+// each with a NIL: input, a current directory lock of its own and a CLI
+// number, which MaxCli, FindCliProc and the lists on the RootNode tell of.
+void a_hundred_processes_run_beside_each_other() {
+    Rig r;
+    use_noop_task_host();
+    const u32 seglist = load_echo_seg(r);
+    r.str(kData, "C:");
+    const u32 here = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(here != 0);
+    r.call(dos_lvo::CurrentDir, here);
+    constexpr u32 kCount = 100;
+    std::vector<u32> processes;
+    std::vector<u32> inputs;
+    std::vector<u32> directories;
+    for (u32 i = 0; i < kCount; ++i) {
+        const u32 p = create_cli(r, seglist, "many", "x");
+        CHECK(p != 0);
+        CHECK_EQ(r.get32(p + pr_TaskNum), i + 2);
+        processes.push_back(p);
+        inputs.push_back(r.get32(p + pr_CIS));
+        directories.push_back(r.get32(p + pr_CurrentDir));
+    }
+    for (std::vector<u32>* all : {&inputs, &directories}) {
+        std::vector<u32> sorted = *all;
+        std::sort(sorted.begin(), sorted.end());
+        CHECK(sorted.front() != 0);
+        CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+    }
+    CHECK_EQ(r.call(dos_lvo::MaxCli), kCount + 1);
+    for (u32 i = 0; i < kCount; ++i) {
+        CHECK_EQ(r.call(dos_lvo::FindCliProc, i + 2), processes[i]);
+    }
+    CHECK_EQ(r.call(dos_lvo::FindCliProc, kCount + 2), 0u);
+
+    // Blocks of 32 numbers, the first of them rn_TaskArray.
+    const auto blocks = cli_lists(r);
+    CHECK_EQ(blocks.size(), 4u);
+    const u32 root = r.get32(r.base() + dl_Root);
+    const u32 first_node = r.get32(root + rn_CliList + MLH_HEAD);
+    CHECK_EQ(r.get32(first_node + 12), r.get32(root + rn_TaskArray) << 2);
+    for (u32 block = 0; block < blocks.size(); ++block) {
+        CHECK_EQ(blocks[block].first, 1 + block * 32);
+        CHECK_EQ(blocks[block].second[0], 32u);
+        for (u32 i = 1; i <= 32; ++i) {
+            const u32 number = block * 32 + i;
+            const u32 port = number == 1 ? r.proc() + pr_MsgPort
+                             : number <= kCount + 1 ? processes[number - 2] + pr_MsgPort
+                                                    : 0;
+            CHECK_EQ(blocks[block].second[i], port);
+        }
+    }
+
+    // Each works for itself.
+    for (u32 i : {0u, 40u, 99u}) {
+        g_exec.set_this_task(processes[i]);
+        CHECK_EQ(r.call(dos_lvo::Input), inputs[i]);
+        CHECK_EQ(r.call(dos_lvo::Read, inputs[i], kData + 0x100, 4), 0u);
+        r.str(kData, "C:Hello");
+        const u32 lock = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+        CHECK(lock != 0);
+        r.call(dos_lvo::UnLock, lock);
+    }
+
+    // A number that is free again is the next one given out.
+    end_process(r, processes[40]);
+    CHECK_EQ(r.call(dos_lvo::FindCliProc, 42), 0u);
+    CHECK_EQ(cli_lists(r)[1].second[10], 0u);
+    const u32 again = create_cli(r, seglist, "again", "x");
+    CHECK_EQ(r.get32(again + pr_TaskNum), 42u);
+    processes[40] = again;
+    for (u32 p : processes) {
+        end_process(r, p);
+    }
+    CHECK_EQ(r.call(dos_lvo::MaxCli), 1u);
+    CHECK_EQ(r.call(dos_lvo::FindCliProc, 2), 0u);
+    CHECK_EQ(cli_lists(r).size(), 4u);
+    CHECK_EQ(cli_lists(r)[3].second[1], 0u);
 }
 
 // A Workbench tool such as System/CLI starts without a CLI, makes one with
@@ -10014,7 +10244,8 @@ int main() {
     time_and_waiting();
     open_read_seek_close();
     paths_resolve_like_amigados();
-    file_table_is_bounded();
+    a_file_handle_there_is_no_memory_for_is_refused();
+    file_handles_and_locks_grow_with_their_use();
     high_byte_pointers_reach_their_24_bit_alias();
     ffs_volumes_read_too();
     locks_and_the_current_directory();
@@ -10104,6 +10335,9 @@ int main() {
     global_variables();
     ram_handler_port_and_zero_dates();
     delay_blocks_and_wakes_with_fake_host();
+    a_hundred_processes_run_beside_each_other();
+    a_process_there_is_no_memory_for_is_not_made();
+    a_cli_number_there_is_no_memory_for_is_not_given();
     contexts_keep_their_state_apart();
     cli_of_alloc_dos_object_keeps_its_names();
     background_process_uses_and_leaves_its_shell_output();

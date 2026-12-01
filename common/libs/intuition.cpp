@@ -3680,7 +3680,7 @@ void Intuition::compose(u32 screen, Rect r) {
     std::vector<const WindowRecord*> order;
     order.reserve(window_records_.size());
     u32 win = srec->first_window;
-    while (win != 0 && order.size() < kMaxWindows) {
+    while (win != 0 && order.size() <= window_records_.size()) {
         const WindowRecord* wrec = find_window_record(win);
         if (wrec == nullptr) {
             break;
@@ -3947,7 +3947,7 @@ void Intuition::write_window_links(u32 screen) {
     };
     b.w32(screen + ndk::sc_LayerInfo + ndk::li_top_layer, 0);
     u32 window = srec->first_window;
-    for (u32 step = 0; step < kMaxWindows && window != 0; ++step) {
+    for (u32 step = 0; step <= window_records_.size() && window != 0; ++step) {
         WindowRecord* rec = find_window_record(window);
         if (rec == nullptr) {
             return;
@@ -4142,7 +4142,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
         a.height = 0xFFFF;
     }
 
-    if (screen_records_.full()) {
+    if (!screen_records_.reserve()) {
         LogLine().text("intuition: screen limit reached").send();
         return 0;
     }
@@ -4259,7 +4259,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     // The screen joins the list under IntuitionBase's lock.
     LockSet base(*exec_);
     base.add(ibase_lock_);
-    if (!base.acquire() || screen_records_.full()) {
+    if (!base.acquire() || !screen_records_.reserve()) {
         graphics_->detach_deep(bitmap);
         graphics_->detach_deep(backdrop_bitmap);
         graphics_->release_palette(map);
@@ -4953,7 +4953,7 @@ u32 Intuition::window_at(i32 x, i32 y) const {
         return 0;
     }
     u32 window = srec->first_window;
-    for (u32 step = 0; step < kMaxWindows && window != 0; ++step) {
+    for (u32 step = 0; step <= window_records_.size() && window != 0; ++step) {
         const WindowRecord* rec = find_window_record(window);
         if (rec == nullptr) {
             return 0;
@@ -5054,8 +5054,8 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     }
 
     ScreenRecord* srec = find_screen_record(screen);
-    if (window_records_.full() || srec == nullptr) {
-        LogLine().text("intuition: window limit reached").send();
+    if (srec == nullptr || !window_records_.reserve()) {
+        LogLine().text("intuition: no memory for another window").send();
         return 0;
     }
 
@@ -5357,7 +5357,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     // A patch on InitRastPort or SetFont, or a task that ran while this one
     // waited, may have closed the screen.
     srec = find_screen_record(screen);
-    if (!locked || srec == nullptr || window_records_.full()) {
+    if (!locked || srec == nullptr || !window_records_.reserve()) {
         return fail("intuition: the window cannot open now");
     }
 
@@ -5591,7 +5591,7 @@ void Intuition::destroy_window(u32 window) {
             srec->first_window = rec->next_window;
         } else {
             u32 prev = srec->first_window;
-            for (u32 step = 0; step < kMaxWindows && prev != 0; ++step) {
+            for (u32 step = 0; step <= window_records_.size() && prev != 0; ++step) {
                 WindowRecord* prec = find_window_record(prev);
                 if (prec == nullptr) {
                     break;
@@ -5671,7 +5671,7 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
     if (machine_ == nullptr || exec_ == nullptr || graphics_ == nullptr) {
         return 0;
     }
-    if (requesters_.full()) {
+    if (!requesters_.reserve()) {
         LogLine().text("intuition: requester limit reached").send();
         return 0;
     }
@@ -6643,7 +6643,7 @@ void Intuition::refresh_window_frame_now(u32 window) {
 u32 Intuition::last_normal_window(const ScreenRecord& srec, u32 skip_window) const {
     u32 last_normal = 0;
     u32 cur = srec.first_window;
-    for (u32 step = 0; step < kMaxWindows && cur != 0; ++step) {
+    for (u32 step = 0; step <= window_records_.size() && cur != 0; ++step) {
         const WindowRecord* wrec = find_window_record(cur);
         if (wrec == nullptr) {
             break;
@@ -6659,7 +6659,7 @@ u32 Intuition::last_normal_window(const ScreenRecord& srec, u32 skip_window) con
 u32 Intuition::last_window(const ScreenRecord& srec, u32 skip_window) const {
     u32 last = 0;
     u32 cur = srec.first_window;
-    for (u32 step = 0; step < kMaxWindows && cur != 0; ++step) {
+    for (u32 step = 0; step <= window_records_.size() && cur != 0; ++step) {
         const WindowRecord* wrec = find_window_record(cur);
         if (wrec == nullptr) {
             break;
@@ -6692,7 +6692,7 @@ bool Intuition::move_window_after(ScreenRecord& srec, WindowRecord& rec, u32 aft
     u32 cur_prev = 0;
     if (srec.first_window != rec.addr) {
         u32 p = srec.first_window;
-        for (u32 step = 0; step < kMaxWindows && p != 0; ++step) {
+        for (u32 step = 0; step <= window_records_.size() && p != 0; ++step) {
             const WindowRecord* prec = find_window_record(p);
             if (prec == nullptr) {
                 return false;
@@ -7392,7 +7392,7 @@ void Intuition::screen_locks(LockSet& locks, u32 screen) const {
     locks.add(screen + ndk::sc_LayerInfo + ndk::li_Lock);
     locks.add(graphics_->bitmap_lock(screen + ndk::sc_BitMap));
     u32 window = srec->first_window;
-    for (u32 step = 0; step < kMaxWindows && window != 0; ++step) {
+    for (u32 step = 0; step <= window_records_.size() && window != 0; ++step) {
         const WindowRecord* rec = find_window_record(window);
         if (rec == nullptr) {
             return;
@@ -8042,7 +8042,7 @@ void Intuition::write_mouse_position() {
     // Every window of the screen follows the pointer, active or not, as
     // programs that watch it from a window in the back expect.
     u32 window = srec->first_window;
-    for (u32 step = 0; step < kMaxWindows && window != 0; ++step) {
+    for (u32 step = 0; step <= window_records_.size() && window != 0; ++step) {
         const WindowRecord* rec = find_window_record(window);
         if (rec == nullptr) {
             return;

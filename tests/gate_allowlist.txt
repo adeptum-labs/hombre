@@ -26,11 +26,11 @@ total_bytes	common/hunk.hpp	3	the monitor's figures, and local names
 total_bytes	common/libs/exec.cpp	1	the monitor's figures, and local names
 total_bytes	common/libs/exec.hpp	1	the monitor's figures, and local names
 total_bytes	kernel/m68k_run.cpp	2	the monitor's figures, and local names
-raw_alloc	common/libs/dos.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_alloc	common/libs/dos.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
 raw_alloc	common/libs/exec.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_alloc	common/libs/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_alloc	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
-raw_free	common/libs/dos.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_free	common/libs/dos.cpp	4	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
 raw_free	common/libs/exec.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_free	common/libs/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_free	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches

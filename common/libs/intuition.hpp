@@ -223,7 +223,6 @@ public:
     };
 
     static constexpr u32 kMaxScreens = 16;
-    static constexpr u32 kMaxWindows = 256;
     static constexpr u32 kMaxTagItems = 256;
     static constexpr u32 kInvalidModeId = 0xFFFFFFFF;
     static constexpr u32 kMaxMessages = 4096;
@@ -1497,7 +1496,7 @@ private:
     std::vector<u32> windows_;
     std::vector<TrackedMessage> messages_;
     SlotList<ScreenRecord> screen_records_{kMaxScreens};
-    SlotList<WindowRecord> window_records_{kMaxWindows};
+    SlotList<WindowRecord> window_records_;
     SlotList<Requester> requesters_{kMaxRequesters};
     std::vector<GadgetHookEntry> gadget_hooks_;
     bool unhandled_gadget_types_[8]{};

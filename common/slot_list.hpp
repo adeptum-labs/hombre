@@ -84,6 +84,21 @@ public:
         return item;
     }
 
+    // Has the next add() give a record without needing memory. False at the
+    // cap and where there is none.
+    bool reserve() {
+        if (full()) {
+            return false;
+        }
+        if (spare_.empty()) {
+            if (add() == nullptr) {
+                return false;
+            }
+            retire(items_.size() - 1);
+        }
+        return true;
+    }
+
     // Removes the record; one not in the list is ignored.
     void remove(const T* record) {
         for (u32 i = 0; i < items_.size(); ++i) {

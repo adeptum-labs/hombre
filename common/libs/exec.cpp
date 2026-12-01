@@ -8175,8 +8175,7 @@ void Exec::end_tasks_of(u32 parent) {
     if (m_ == nullptr || leave_if_removed()) {
         return;
     }
-    // Marks the tasks the one at addr started, before another can be at its
-    // address.
+    // Marks the tasks that the task at addr started.
     auto mark_children = [&](u32 addr) {
         for (u32 i = 1; i < sched_.size(); ++i) {
             if (tasks_[i].parent == addr) {

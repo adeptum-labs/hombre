@@ -42,7 +42,6 @@ using namespace ndk;
 
 namespace {
 
-constexpr u32 kHandles = 2 + Dos::kMaxFiles;
 constexpr u32 kConsoleIn = 0;  // the handle slots of pr_CIS and pr_COS
 constexpr u32 kConsoleOut = 1;
 // A handle BPTR carries the slot generation in its top byte, above the
@@ -76,11 +75,17 @@ constexpr u32 align4(u32 v) {
 constexpr u32 kRootAt = 0;
 constexpr u32 kInfoAt = kRootAt + rn_SIZEOF;
 constexpr u32 kTaskArrayAt = align4(kInfoAt + di_SIZEOF);
-// Entry 0 is the highest CLI number, entry n the port of CLI n.
-constexpr u32 kTaskArrayEntries = Dos::kMaxProcs + 1;
+// The first block of CLI numbers: entry 0 is how many it holds, entry n the
+// port of CLI n. Its node on rn_CliList follows it.
+constexpr u32 kTaskArrayEntries = Dos::kClisPerBlock + 1;
+// A CliProcList: a MinNode, cpl_First and cpl_Array.
+constexpr u32 kCliNodeFirst = 8;
+constexpr u32 kCliNodeArray = 12;
+constexpr u32 kCliNodeBytes = 16;
+constexpr u32 kCliNodeAt = kTaskArrayAt + kTaskArrayEntries * 4;
 // Per drive a volume node with its name (a BSTR of up to 30 characters),
 // a device node with its device name (the same), and a file system port.
-constexpr u32 kVolumeAt = kTaskArrayAt + kTaskArrayEntries * 4;
+constexpr u32 kVolumeAt = kCliNodeAt + kCliNodeBytes;
 constexpr u32 kVolumeBytes = DosList_SIZEOF + 32;
 constexpr u32 kRamVolumeAt = kVolumeAt + Dos::kMaxDrives * kVolumeBytes;
 constexpr u32 kRamVolumeNameAt = kRamVolumeAt + DosList_SIZEOF;  // "Ram Disk" BSTR
@@ -106,8 +111,8 @@ constexpr u32 kCommandFileAt = kPromptAt + 260;
 constexpr u32 kCommandNameAt = kCommandFileAt + 4;         // up to 255 characters
 constexpr u32 kIdStringAt = kCommandNameAt + 260;
 constexpr u32 kHandlesAt = align4(kIdStringAt + sizeof kIdString);
-constexpr u32 kLocksAt = kHandlesAt + kHandles * fh_SIZEOF;
-constexpr u32 kAssignLocksAt = kLocksAt + Dos::kMaxLocks * fl_SIZEOF;
+constexpr u32 kLocksAt = kHandlesAt + Dos::kBlockHandles * fh_SIZEOF;
+constexpr u32 kAssignLocksAt = kLocksAt + Dos::kBlockLocks * fl_SIZEOF;
 constexpr u32 kArgsAt = kAssignLocksAt + Dos::kMaxAssignLocks * fl_SIZEOF;
 constexpr u32 kStackAt = (kArgsAt + Dos::kMaxArgs + 2 + 7) & ~7u;
 constexpr u32 kBlockBytes = kStackAt + Dos::kStackBytes;
@@ -702,28 +707,21 @@ struct DosOps {
     // The slot of an open handle, by its BPTR alone; -1 if it is not one or
     // its generation is not the slot's current one.
     static i64 handle_slot(const Dos& d, u32 bptr) {
-        const u64 at = static_cast<u64>(bptr & kHandleBptrMask) << 2;
-        if (at < d.handles_ || (at - d.handles_) % fh_SIZEOF != 0) {
-            return -1;
-        }
-        const u64 slot = (at - d.handles_) / fh_SIZEOF;
-        if (slot >= kHandles || d.files_[slot].stream == Dos::Stream::Closed ||
+        const i64 slot = d.handle_chunks_.number_at(static_cast<u64>(bptr & kHandleBptrMask)
+                                                    << 2);
+        if (slot < 0 || d.files_[slot].stream == Dos::Stream::Closed ||
             (bptr >> kHandleGenerationShift) != d.files_[slot].generation) {
             return -1;
         }
-        return static_cast<i64>(slot);
+        return slot;
     }
 
     static i64 lock_slot(const Dos& d, u32 bptr) {
-        const u64 at = static_cast<u64>(bptr) << 2;
-        if (at < d.locks_ || (at - d.locks_) % fl_SIZEOF != 0) {
+        const i64 slot = d.lock_chunks_.number_at(static_cast<u64>(bptr) << 2);
+        if (slot < 0 || !d.lock_slots_[slot].used) {
             return -1;
         }
-        const u64 slot = (at - d.locks_) / fl_SIZEOF;
-        if (slot >= Dos::kMaxLocks || !d.lock_slots_[slot].used) {
-            return -1;
-        }
-        return static_cast<i64>(slot);
+        return slot;
     }
 
     static i64 assign_lock_slot(const Dos& d, u32 bptr) {
@@ -751,16 +749,16 @@ struct DosOps {
     }
 
     static u32 handle_bptr(const Dos& d, u32 slot) {
-        return ((d.handles_ + slot * fh_SIZEOF) >> 2) |
+        return (d.handle_chunks_.address(slot) >> 2) |
                (static_cast<u32>(d.files_[slot].generation) << kHandleGenerationShift);
     }
-    static u32 lock_bptr(const Dos& d, u32 slot) { return (d.locks_ + slot * fl_SIZEOF) >> 2; }
+    static u32 lock_bptr(const Dos& d, u32 slot) { return d.lock_chunks_.address(slot) >> 2; }
     static u32 assign_lock_bptr(const Dos& d, u32 slot) {
         return (d.assign_locks_ + slot * fl_SIZEOF) >> 2;
     }
 
     static void init_handle(Dos& d, Bus& b, u32 slot, bool interactive) {
-        const u32 at = d.handles_ + slot * fh_SIZEOF;
+        const u32 at = d.handle_chunks_.address(slot);
         for (u32 i = 0; i < fh_SIZEOF; i += 4) {
             b.w32(at + i, 0);
         }
@@ -772,14 +770,53 @@ struct DosOps {
         b.w32(at + fh_Args, slot);
     }
 
-    // A free handle slot past the two console streams, or -1.
-    static i64 free_handle(const Dos& d) {
-        for (u32 slot = kConsoleOut + 1; slot < kHandles; ++slot) {
-            if (d.files_[slot].stream == Dos::Stream::Closed) {
-                return slot;
-            }
+    // Adds a chunk of guest structures, which lies below limit, and their
+    // records to a table. False when there is no memory for either.
+    template <typename Record>
+    static bool grow_table(Dos& d, GuestChunks& chunks, SlotTable<Record>& records, u32 memory,
+                           u64 limit) {
+        const u32 count = chunks.count() + GuestChunks::kPerChunk;
+        if (!chunks.reserve()) {
+            return false;
         }
-        return -1;
+        const u32 bytes = chunks.chunk_bytes();
+        const u32 at = d.exec_->raw_alloc(bytes, memory | MEMF_PUBLIC | MEMF_CLEAR);
+        if (at == 0) {
+            return false;
+        }
+        if (static_cast<u64>(at) + bytes > limit || !records.reserve(count - 1)) {
+            d.exec_->raw_free(at, bytes);
+            return false;
+        }
+        chunks.add(at);
+        return true;
+    }
+
+    // The lowest closed handle past the two console streams, the table grown
+    // for it when all are open; -1 when it cannot grow.
+    static i64 free_handle(Dos& d) {
+        u32 slot = kConsoleOut + 1;
+        while (slot < d.handle_chunks_.count() && d.files_[slot].stream != Dos::Stream::Closed) {
+            ++slot;
+        }
+        // From chip memory, which fills from the bottom: a handle must lie
+        // where its BPTR can name it.
+        if (slot == d.handle_chunks_.count() &&
+            !grow_table(d, d.handle_chunks_, d.files_, MEMF_CHIP,
+                        (static_cast<u64>(kHandleBptrMask) + 1) << 2)) {
+            return -1;
+        }
+        return slot;
+    }
+
+    // Fails with ERROR_NO_FREE_STORE for want of memory for one more.
+    static void no_memory_for(Dos& d, Bus& b, const char* what) {
+        log_no_memory_for(what);
+        fail(d, b, ERROR_NO_FREE_STORE, 0);
+    }
+
+    static void log_no_memory_for(const char* what) {
+        LogLine().text("dos: no memory for another ").text(what).send();
     }
 
     // Fails with ERROR_NO_FREE_STORE because a table of dos is full.
@@ -1058,7 +1095,8 @@ struct DosOps {
     // Whether a lock or an open file holds the object at header_block of the
     // volume: any of them with want_exclusive, otherwise only an exclusive one.
     static bool object_busy(const Dos& d, u8 vol, u32 header_block, bool want_exclusive) {
-        for (const Dos::LockSlot& l : d.lock_slots_) {
+        for (u32 i = 0; i < d.lock_slots_.size(); ++i) {
+            const Dos::LockSlot& l = d.lock_slots_[i];
             if (l.used && l.entry.volume == vol && l.entry.header_block == header_block &&
                 (want_exclusive || l.exclusive)) {
                 return true;
@@ -1070,7 +1108,7 @@ struct DosOps {
                 return true;
             }
         }
-        for (u32 i = kConsoleOut + 1; i < kHandles; ++i) {
+        for (u32 i = kConsoleOut + 1; i < d.files_.size(); ++i) {
             const Dos::FileSlot& f = d.files_[i];
             if (f.stream == Dos::Stream::File && f.entry.volume == vol &&
                 f.entry.header_block == header_block && (want_exclusive || f.exclusive)) {
@@ -1910,7 +1948,8 @@ struct DosOps {
             }
             copy_cstr(entry.name, leaf, sizeof entry.name);
         };
-        for (Dos::LockSlot& l : d.lock_slots_) {
+        for (u32 i = 0; i < d.lock_slots_.size(); ++i) {
+            Dos::LockSlot& l = d.lock_slots_[i];
             if (l.used && l.entry.volume == vol) {
                 refresh(l.entry, l.path);
             }
@@ -1920,13 +1959,14 @@ struct DosOps {
                 refresh(l.entry, l.path);
             }
         }
-        for (u32 i = kConsoleOut + 1; i < kHandles; ++i) {
+        for (u32 i = kConsoleOut + 1; i < d.files_.size(); ++i) {
             Dos::FileSlot& f = d.files_[i];
             if (f.stream == Dos::Stream::File && f.entry.volume == vol) {
                 refresh(f.entry, f.path);
             }
         }
-        for (Dos::ProcContext& p : d.procs_) {
+        for (u32 i = 0; i < d.procs_.size(); ++i) {
+            Dos::ProcContext& p = d.procs_[i];
             const u32 cur = p.used && p.cli != 0 ? b.r32(p.process + pr_CurrentDir) : 0;
             const Dos::LockSlot* slot = b.ok() && cur != 0 ? find_lock_slot(d, cur) : nullptr;
             if (slot != nullptr && slot->entry.volume == vol) {
@@ -1952,7 +1992,7 @@ struct DosOps {
         u32 err = fs_find(d, vol, resolved, entry);
         if (mode == MODE_NEWFILE || (mode == MODE_READWRITE && err == ERROR_OBJECT_NOT_FOUND)) {
             if (slot < 0) {
-                table_full(d, b, "file handle", Dos::kMaxFiles);
+                no_memory_for(d, b, "file handle");
                 return;
             }
             DiskTarget target{};
@@ -1971,7 +2011,7 @@ struct DosOps {
             } else if (tracked && object_busy(d, vol, entry.header_block, false)) {
                 err = ERROR_OBJECT_IN_USE;
             } else if (slot < 0) {
-                table_full(d, b, "file handle", Dos::kMaxFiles);
+                no_memory_for(d, b, "file handle");
                 return;
             }
         }
@@ -2861,7 +2901,7 @@ struct DosOps {
     // --- console and files -------------------------------------------------
 
     static Dos::FileSlot make_file_slot(Dos::Stream stream, const DirEntry& entry,
-                                          const char* path, u8 owner = 0,
+                                          const char* path, u32 owner = 0,
                                           bool exclusive = false, u8 console = 0) {
         Dos::FileSlot s{};
         s.stream = stream;
@@ -2994,7 +3034,7 @@ struct DosOps {
         const i64 slot = free_handle(d);
         if (is_console(name)) {
             if (slot < 0) {
-                table_full(d, b, "file handle", Dos::kMaxFiles);
+                no_memory_for(d, b, "file handle");
                 return;
             }
             open_slot(d, static_cast<u32>(slot),
@@ -3006,7 +3046,7 @@ struct DosOps {
         }
         if (is_nil(name)) {
             if (slot < 0) {
-                table_full(d, b, "file handle", Dos::kMaxFiles);
+                no_memory_for(d, b, "file handle");
                 return;
             }
             open_slot(d, static_cast<u32>(slot),
@@ -3038,7 +3078,7 @@ struct DosOps {
                 return;
             }
             if (slot < 0) {
-                table_full(d, b, "file handle", Dos::kMaxFiles);
+                no_memory_for(d, b, "file handle");
                 return;
             }
             char canonical[Dos::kMaxPath];
@@ -3076,7 +3116,7 @@ struct DosOps {
                 return false;
             }
             if (slot < 0) {
-                table_full(d, b, "file handle", Dos::kMaxFiles);
+                no_memory_for(d, b, "file handle");
                 return false;
             }
             u32 existing = RamFs::kNone;
@@ -3116,7 +3156,7 @@ struct DosOps {
                     return;
                 }
                 if (slot < 0) {
-                    table_full(d, b, "file handle", Dos::kMaxFiles);
+                    no_memory_for(d, b, "file handle");
                     return;
                 }
             } else if (mode == MODE_READWRITE && err == ERROR_OBJECT_NOT_FOUND) {
@@ -4755,7 +4795,8 @@ struct DosOps {
     static void max_cli(void* ctx, Machine& m) {
         Dos& d = of(ctx);
         u32 highest = 0;
-        for (const Dos::ProcContext& p : d.procs_) {
+        for (u32 i = 0; i < d.procs_.size(); ++i) {
+            const Dos::ProcContext& p = d.procs_[i];
             if (p.used && p.cli_number > highest) {
                 highest = p.cli_number;
             }
@@ -4766,7 +4807,8 @@ struct DosOps {
     static void find_cli_proc(void* ctx, Machine& m) {
         Dos& d = of(ctx);
         const u32 number = m.cpu.d[1];
-        for (const Dos::ProcContext& p : d.procs_) {
+        for (u32 i = 0; i < d.procs_.size(); ++i) {
+            const Dos::ProcContext& p = d.procs_[i];
             if (p.used && p.cli_number == number && number != 0) {
                 native::set_result(m, p.process);
                 return;
@@ -5306,20 +5348,25 @@ struct DosOps {
     }
 
     static void init_lock(Dos& d, Bus& b, u32 slot, u8 vol, u32 key, u32 access) {
-        init_lock_at(d, b, d.locks_ + slot * fl_SIZEOF, vol, key, access);
+        init_lock_at(d, b, d.lock_chunks_.address(slot), vol, key, access);
     }
 
-    static i64 free_lock(const Dos& d) {
-        for (u32 slot = 0; slot < Dos::kMaxLocks; ++slot) {
-            if (!d.lock_slots_[slot].used) {
-                return slot;
-            }
+    // The lowest user lock not in use, the table grown for it when all are;
+    // -1 when it cannot grow.
+    static i64 free_lock(Dos& d) {
+        u32 slot = 0;
+        while (slot < d.lock_chunks_.count() && d.lock_slots_[slot].used) {
+            ++slot;
         }
-        return -1;
+        if (slot == d.lock_chunks_.count() &&
+            !grow_table(d, d.lock_chunks_, d.lock_slots_, 0, u64{1} << 32)) {
+            return -1;
+        }
+        return slot;
     }
 
     static bool alloc_user_lock(Dos& d, Bus& b, const char* path, const DirEntry& entry,
-                                u32 access, u32& bptr_out, u8 owner) {
+                                u32 access, u32& bptr_out, u32 owner) {
         const bool exclusive = access == EXCLUSIVE_LOCK;
         if (writable(d, entry.volume) && entry.header_block > 0 &&
             object_busy(d, entry.volume, entry.header_block, exclusive)) {
@@ -5328,7 +5375,7 @@ struct DosOps {
         }
         const i64 slot = free_lock(d);
         if (slot < 0) {
-            table_full(d, b, "lock", Dos::kMaxLocks);
+            no_memory_for(d, b, "lock");
             return false;
         }
         Dos::LockSlot& l = d.lock_slots_[slot];
@@ -5455,7 +5502,7 @@ struct DosOps {
         }
         const i64 fslot = free_handle(d);
         if (fslot < 0) {
-            table_full(d, b, "file handle", Dos::kMaxFiles);
+            no_memory_for(d, b, "file handle");
             return;
         }
         open_slot(d, static_cast<u32>(fslot),
@@ -7839,13 +7886,13 @@ struct DosOps {
                 }
             }
         };
-        for (Dos::LockSlot& l : d.lock_slots_) {
-            update_lock_slot(l);
+        for (u32 i = 0; i < d.lock_slots_.size(); ++i) {
+            update_lock_slot(d.lock_slots_[i]);
         }
         for (Dos::LockSlot& l : d.assign_lock_slots_) {
             update_lock_slot(l);
         }
-        for (u32 i = kConsoleOut + 1; i < kHandles; ++i) {
+        for (u32 i = kConsoleOut + 1; i < d.files_.size(); ++i) {
             Dos::FileSlot& f = d.files_[i];
             if (f.stream == Dos::Stream::File && f.entry.volume == Dos::kVolRam &&
                 f.entry.header_block > 0) {
@@ -7873,7 +7920,8 @@ struct DosOps {
                 }
             }
         }
-        for (Dos::ProcContext& p : d.procs_) {
+        for (u32 i = 0; i < d.procs_.size(); ++i) {
+            Dos::ProcContext& p = d.procs_[i];
             if (!p.used || p.cli == 0) {
                 continue;
             }
@@ -8121,7 +8169,7 @@ struct DosOps {
             return false;
         }
         if ((vol == Dos::kVolRam || writable_disk(d, vol)) && free_lock(d) < 0) {
-            table_full(d, b, "lock", Dos::kMaxLocks);
+            no_memory_for(d, b, "lock");
             return false;
         }
         DirEntry entry{};
@@ -9023,7 +9071,7 @@ struct DosOps {
     // With release it is freed, for a command that was ended before it
     // could call FreeArgs; otherwise the command ended by itself and left it
     // to whoever still uses it, so it only stops being the command's.
-    static void end_args_of(Dos& d, u8 owner, bool release) {
+    static void end_args_of(Dos& d, u32 owner, bool release) {
         if (owner == 0) {
             return;
         }
@@ -9798,7 +9846,7 @@ struct DosOps {
     }
 
     static void cleanup_command(Dos& d, u32 process, u32 saved_current_dir, u32 saved_cis,
-                                u32 saved_cos, u8 owner) {
+                                u32 saved_cos, u32 owner) {
         d.m_->mem.write32(process + pr_CurrentDir, saved_current_dir);
         u32 cur_cis = 0;
         if (d.m_->mem.read32(process + pr_CIS, cur_cis)) {
@@ -9821,13 +9869,13 @@ struct DosOps {
             release_anchor_slot(d, a);
             return true;
         });
-        for (u32 i = kConsoleOut + 1; i < kHandles; ++i) {
+        for (u32 i = kConsoleOut + 1; i < d.files_.size(); ++i) {
             if (d.files_[i].stream != Dos::Stream::Closed && d.files_[i].owner == owner) {
                 release_entry(d, d.files_[i].entry);
                 close_slot(d, i);
             }
         }
-        for (u32 i = 0; i < Dos::kMaxLocks; ++i) {
+        for (u32 i = 0; i < d.lock_slots_.size(); ++i) {
             if (d.lock_slots_[i].used && d.lock_slots_[i].owner == owner &&
                 DosOps::lock_bptr(d, i) != saved_current_dir) {
                 release_entry(d, d.lock_slots_[i].entry);
@@ -10120,42 +10168,25 @@ bool Dos::add_rom_overlay(const char* dir, const RomFile* files, u32 count) {
 }
 
 u32 Dos::cur_index() const {
-    const u32 task = exec_ != nullptr ? exec_->this_task() : 0;
-    for (u32 i = 0; i < kMaxProcs; ++i) {
-        if (procs_[i].used && procs_[i].process == task) {
-            return i;
-        }
-    }
-    return 0;
+    const i32 index = proc_index_.find(exec_ != nullptr ? exec_->this_task() : 0);
+    return index >= 0 ? static_cast<u32>(index) : 0;
 }
 
 Dos::ProcContext& Dos::cur() { return procs_[cur_index()]; }
 
-u8 Dos::cur_owner() const {
+u32 Dos::cur_owner() const {
     const u32 i = cur_index();
-    return procs_[i].running ? static_cast<u8>(i + 1) : 0;
+    return procs_[i].running ? i + 1 : 0;
 }
 
 Dos::ProcContext& Dos::context_for(u32 process) {
-    if (process != 0) {
-        for (ProcContext& p : procs_) {
-            if (p.used && p.process == process) {
-                return p;
-            }
-        }
-    }
-    return procs_[0];
+    const i32 index = process != 0 ? proc_index_.find(process) : -1;
+    return procs_[index >= 0 ? static_cast<u32>(index) : 0];
 }
 
 const Dos::ProcContext& Dos::context_for(u32 process) const {
-    if (process != 0) {
-        for (const ProcContext& p : procs_) {
-            if (p.used && p.process == process) {
-                return p;
-            }
-        }
-    }
-    return procs_[0];
+    const i32 index = process != 0 ? proc_index_.find(process) : -1;
+    return procs_[index >= 0 ? static_cast<u32>(index) : 0];
 }
 
 u8 Dos::console_for_process(u32 process) const { return context_for(process).console; }
@@ -10171,42 +10202,93 @@ void Dos::set_context_error(const ProcContext& p, u32 code) {
     }
 }
 
-u32 Dos::task_array_at(u32 cli) const { return block_ + kTaskArrayAt + cli * 4; }
+u32 Dos::task_array_at(u32 cli) const {
+    return cli_blocks_[(cli - 1) / kClisPerBlock] + ((cli - 1) % kClisPerBlock + 1) * 4;
+}
 
 u32 Dos::stack_size_of(const ProcContext& p) const {
     return p.stack_bytes != 0 ? p.stack_bytes : kStackBytes;
 }
 
-u32 Dos::free_proc_slot() const {
-    for (u32 i = 1; i < kMaxProcs; ++i) {
-        if (!procs_[i].used) {
-            return i;
-        }
+Dos::ProcContext* Dos::claim_process() {
+    u32 index = 1;
+    while (index < procs_.size() && (procs_[index].used || procs_[index].claimed)) {
+        ++index;
     }
-    return kMaxProcs;
+    // The index has room for every place, so a claimed one needs no more.
+    if (!procs_.reserve(index) || !proc_index_.reserve(procs_.size())) {
+        DosOps::log_no_memory_for("process");
+        return nullptr;
+    }
+    ProcContext& p = procs_[index];
+    p = ProcContext{};
+    p.index = index;
+    p.claimed = true;
+    return &p;
 }
 
-u32 Dos::free_cli_number() const {
-    for (u32 number = 2; number <= kMaxProcs; ++number) {
-        bool used = false;
-        for (const ProcContext& p : procs_) {
-            if (p.used && p.cli_number == number) {
-                used = true;
-            }
-        }
-        if (!used) {
-            return number;
+u32 Dos::claim_cli_number() {
+    // Number 1, bit 0, is the boot shell's.
+    u32 word = 0;
+    while (word < cli_used_.size() && cli_used_[word] == ~u64{0}) {
+        ++word;
+    }
+    const u32 bit =
+        word < cli_used_.size() ? static_cast<u32>(__builtin_ctzll(~cli_used_[word])) : 0;
+    const u32 number = word * 64 + bit + 1;
+    bool room = word < cli_used_.size() || cli_used_.push_back(0);
+    // A number past the last block's brings the next block with it, which
+    // goes at the end of rn_CliList and stays.
+    while (room && (number - 1) / kClisPerBlock >= cli_blocks_.size()) {
+        constexpr u32 kBytes = kCliNodeBytes + kTaskArrayEntries * 4;
+        const u32 node = cli_blocks_.reserve(cli_blocks_.size() + 1)
+                             ? exec_->raw_alloc(kBytes, MEMF_PUBLIC | MEMF_CLEAR)
+                             : 0;
+        room = node != 0;
+        if (room) {
+            Bus b(*m_);
+            const u32 array = node + kCliNodeBytes;
+            b.w32(node + kCliNodeFirst, cli_blocks_.size() * kClisPerBlock + 1);
+            b.w32(node + kCliNodeArray, array);
+            b.w32(array, kClisPerBlock);
+            // Programs walk the list under Forbid.
+            const ForbidScope forbidding(*exec_);
+            const u32 list = root_ + rn_CliList;
+            const u32 last = b.r32(list + MLH_TAILPRED);
+            b.w32(node + LN_SUCC, list + MLH_TAIL);
+            b.w32(node + LN_PRED, last);
+            b.w32(last + LN_SUCC, node);
+            b.w32(list + MLH_TAILPRED, node);
+            (void)cli_blocks_.push_back(array);
         }
     }
-    return 0;
+    if (!room) {
+        LogLine().text("dos: no memory for CLI number ").dec(number).send();
+        return 0;
+    }
+    cli_used_[word] |= u64{1} << bit;
+    return number;
 }
 
-u32 Dos::open_nil(u8 owner) {
+void Dos::release_process(ProcContext& p) {
+    if (p.used) {
+        proc_index_.erase(p.process, p.index);
+    }
+    if (p.cli_number != 0) {
+        cli_used_[(p.cli_number - 1) / 64] &= ~(u64{1} << (p.cli_number - 1) % 64);
+    }
+    const u32 index = p.index;
+    p = ProcContext{};
+    p.index = index;
+}
+
+u32 Dos::open_nil(u32 owner) {
     if (m_ == nullptr) {
         return 0;
     }
     const i64 slot = DosOps::free_handle(*this);
     if (slot < 0) {
+        DosOps::log_no_memory_for("file handle");
         return 0;
     }
     Bus b(*m_);
@@ -10227,23 +10309,21 @@ bool Dos::open_console_handles(u8 console, u32& in_fh, u32& out_fh) {
         return false;
     }
     u32 slots[2] = {};
-    u32 found = 0;
-    for (u32 slot = kConsoleOut + 1; slot < kHandles && found < 2; ++slot) {
-        if (files_[slot].stream == Stream::Closed) {
-            slots[found++] = slot;
-        }
-    }
-    if (found < 2) {
-        LogLine().text("dos: file handle table full, ").dec(kMaxFiles)
-            .text(" entries in use").send();
-        return false;
-    }
     Bus b(*m_);
-    for (u32 slot : slots) {
-        DosOps::open_slot(*this, slot,
+    for (u32 found = 0; found < 2; ++found) {
+        const i64 slot = DosOps::free_handle(*this);
+        if (slot < 0) {
+            DosOps::log_no_memory_for("file handle");
+            if (found != 0) {
+                DosOps::close_slot(*this, slots[0]);
+            }
+            return false;
+        }
+        slots[found] = static_cast<u32>(slot);
+        DosOps::open_slot(*this, slots[found],
                           DosOps::make_file_slot(Stream::Console, DirEntry{}, "", 0, false,
                                                  console));
-        DosOps::init_handle(*this, b, slot, true);
+        DosOps::init_handle(*this, b, slots[found], true);
     }
     if (!b.ok()) {
         for (u32 slot : slots) {
@@ -10281,16 +10361,22 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     if (m_ == nullptr) {
         return false;
     }
-    const u32 index = free_proc_slot();
-    if (index >= kMaxProcs) {
+    ProcContext* const claimed = claim_process();
+    if (claimed == nullptr) {
+        set_context_error(cur(), ERROR_NO_FREE_STORE);
         return false;
     }
+    ProcContext& p = *claimed;
+    const u32 index = p.index;
     u32 cli = 0;
     if (spec.cli) {
-        cli = free_cli_number();
+        cli = claim_cli_number();
         if (cli == 0) {
+            release_process(p);
+            set_context_error(cur(), ERROR_NO_FREE_STORE);
             return false;
         }
+        p.cli_number = cli;
     }
     const char* name = spec.name != nullptr ? spec.name : "";
     const char* args = spec.args != nullptr ? spec.args : "";
@@ -10304,8 +10390,6 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     const u32 parent_cli = b.r32(parent.process + pr_CLI);
     const u32 parent_dir = b.r32(parent.process + pr_CurrentDir);
     const u32 parent_cos = b.r32(parent.process + pr_COS);
-    ProcContext& p = procs_[index];
-    p = ProcContext{};
     p.console = spec.console != kNoConsole ? spec.console : parent.console;
     u32 process = exec_->alloc_mem(process_bytes, MEMF_PUBLIC | MEMF_CLEAR);
     u32 cli_at = spec.cli ? exec_->alloc_mem(kCliBlockBytes, MEMF_PUBLIC | MEMF_CLEAR) : 0;
@@ -10318,6 +10402,8 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     u32 created_input = 0;
     u32 created_console_in = 0;
     u32 created_console_out = 0;
+    // Whether it is memory that the making of the process ran out of.
+    bool no_memory = false;
     auto rollback = [&]() -> bool {
         if (created_input != 0) {
             DosOps::close_handle(*this, created_input);
@@ -10341,10 +10427,14 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
         if (process != 0) {
             exec_->free_mem(process, process_bytes);
         }
-        p = ProcContext{};
+        release_process(p);
+        if (no_memory) {
+            set_context_error(cur(), ERROR_NO_FREE_STORE);
+        }
         return false;
     };
     if (process == 0 || (spec.cli && cli_at == 0) || stack == 0) {
+        no_memory = true;
         return rollback();
     }
     put_string(b, process + pr_SIZEOF, name);
@@ -10370,6 +10460,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
         u32 console_in = 0;
         u32 console_out = 0;
         if (!open_console_handles(spec.console, console_in, console_out)) {
+            no_memory = true;
             return rollback();
         }
         created_console_in = console_in;
@@ -10384,6 +10475,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
         input = created_input;
         close_input = true;
         if (input == 0) {
+            no_memory = true;
             return rollback();
         }
     }
@@ -10405,6 +10497,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
         const u32 node = exec_->alloc_mem(kPathNodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (node == 0) {
             DosOps::free_user_lock(*this, lock_bptr);
+            no_memory = true;
             return rollback();
         }
         b.w32(node, 0);
@@ -10511,6 +10604,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     }
     p.used = true;
     p.process = process;
+    (void)proc_index_.add(process, index);
     p.cli = cli_at;
     p.args = args_at;
     p.stack = stack;
@@ -10535,6 +10629,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     // it ends with the command that started it.
     const bool detached = spec.seglist != 0 && spec.free_seglist;
     if (spec.start && exec_->spawn(process, entry, 0, detached) == 0) {
+        no_memory = true;
         return rollback();
     }
     // A process with code of its own is a program of its own; one that
@@ -10551,7 +10646,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
         }
         const i64 slot = DosOps::handle_slot(*this, handle);
         if (slot > static_cast<i64>(kConsoleOut)) {
-            files_[slot].owner = static_cast<u8>(index + 1);
+            files_[slot].owner = index + 1;
         }
     };
     if (spec.console == kNoConsole) {
@@ -10561,12 +10656,12 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     if (spec.current_dir != 0) {
         const i64 lock = DosOps::lock_slot(*this, spec.current_dir);
         if (lock >= 0) {
-            lock_slots_[lock].owner = static_cast<u8>(index + 1);
+            lock_slots_[lock].owner = index + 1;
         }
     } else if (current_dir != 0) {
         const i64 lock = DosOps::lock_slot(*this, current_dir);
         if (lock >= 0) {
-            lock_slots_[lock].owner = static_cast<u8>(index + 1);
+            lock_slots_[lock].owner = index + 1;
         }
     }
     if (cli != 0) {
@@ -10584,7 +10679,8 @@ bool Dos::spawn_process(const NewProcess& spec, u32& process, u32& cli_number) {
 bool Dos::create_shell_process(u8 console, u32& process, u32& cli_number) {
     process = 0;
     cli_number = 0;
-    if (m_ == nullptr || console >= kMaxConsoles || procs_[0].process == 0) {
+    if (m_ == nullptr || console >= kMaxConsoles || procs_.size() == 0 ||
+        procs_[0].process == 0) {
         return false;
     }
     NewProcess spec{};
@@ -10606,16 +10702,11 @@ void Dos::process_ended(u32 task, bool self) {
         return;
     }
     drain_deferred();
-    u32 index = kMaxProcs;
-    for (u32 i = 0; i < kMaxProcs; ++i) {
-        if (procs_[i].used && procs_[i].process == task) {
-            index = i;
-            break;
-        }
-    }
-    if (index == kMaxProcs || index == 0) {
+    const i32 found = proc_index_.find(task);
+    if (found <= 0) {
         return;
     }
+    const u32 index = static_cast<u32>(found);
     ProcContext& p = procs_[index];
     Bus b(*m_);
     char name[kMaxName];
@@ -10642,20 +10733,20 @@ void Dos::process_ended(u32 task, bool self) {
     m_->mem.read32(p.process + pr_CIS, cis);
     m_->mem.read32(p.process + pr_COS, cos);
     DosOps::cleanup_command(*this, p.process, current_dir, cis, cos,
-                            static_cast<u8>(index + 1));
+                            index + 1);
     // The owner goes to the next process in this slot.
-    DosOps::end_args_of(*this, static_cast<u8>(index + 1), !self);
+    DosOps::end_args_of(*this, index + 1, !self);
     // cleanup_command keeps the process's current directory lock for this:
     // it goes only if the process owns it.
     const i64 dir_slot = DosOps::lock_slot(*this, current_dir);
-    if (dir_slot >= 0 && lock_slots_[dir_slot].owner == static_cast<u8>(index + 1)) {
+    if (dir_slot >= 0 && lock_slots_[dir_slot].owner == index + 1) {
         DosOps::free_user_lock(*this, current_dir);
     }
     // A shell's console handles live as long as a process still uses them as
     // its pr_CIS or pr_COS; the close passes to that process.
     auto other_user = [&](u32 handle, bool& as_input) -> ProcContext* {
         as_input = false;
-        for (u32 i = 0; i < kMaxProcs; ++i) {
+        for (u32 i = 0; i < procs_.size(); ++i) {
             ProcContext& q = procs_[i];
             if (i == index || !q.used) {
                 continue;
@@ -10734,7 +10825,7 @@ void Dos::process_ended(u32 task, bool self) {
             exec_->free_mem(p.process, p.process_bytes);
         }
     }
-    p = ProcContext{};
+    release_process(p);
 }
 
 u32 Dos::start_background(const char* path, const char* args) {
@@ -10826,14 +10917,15 @@ bool Dos::replace_disk(u32 drive, const AdfVolume* volume) {
     }
     // What the old disk had locked or open goes: a program that still holds
     // them finds the handles dead.
-    for (LockSlot& l : lock_slots_) {
+    for (u32 i = 0; i < lock_slots_.size(); ++i) {
+        LockSlot& l = lock_slots_[i];
         if (l.used && l.entry.volume == vol) {
             l.used = false;
             l.owner = 0;
             l.exclusive = false;
         }
     }
-    for (u32 i = kConsoleOut + 1; i < kHandles; ++i) {
+    for (u32 i = kConsoleOut + 1; i < files_.size(); ++i) {
         if (files_[i].stream == Stream::File && files_[i].entry.volume == vol) {
             DosOps::close_slot(*this, i);
         }
@@ -10905,11 +10997,19 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     }
     set_console(0, out, nullptr, nullptr, ctx);
     base_ = 0;
-    for (ProcContext& proc : procs_) {
-        proc = ProcContext{};
-    }
-    for (FileSlot& f : files_) {
-        f = DosOps::make_file_slot(Stream::Closed, DirEntry{}, "");
+    // The tables start over, each at the size it has on a boot.
+    procs_.reset();
+    proc_index_ = AddrIndex{};
+    cli_used_ = NothrowArray<u64>{};
+    cli_blocks_ = NothrowArray<u32>{};
+    files_.reset();
+    handle_chunks_ = GuestChunks{};
+    lock_slots_.reset();
+    lock_chunks_ = GuestChunks{};
+    if (!procs_.reserve(0) || !proc_index_.reserve(1) || !cli_used_.push_back(1) ||
+        !cli_blocks_.reserve(1) || !files_.reserve(kBlockHandles - 1) ||
+        !lock_slots_.reserve(kBlockLocks - 1)) {
+        return false;
     }
     for (Overlay& o : overlays_) {
         o = Overlay{};
@@ -10917,10 +11017,6 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     overlay_count_ = 0;
     overlays_resolving_ = false;
     overlays_current_ = false;
-    for (LockSlot& l : lock_slots_) {
-        l.used = false;
-        l.owner = 0;
-    }
     for (LockSlot& l : assign_lock_slots_) {
         l.used = false;
         l.owner = 0;
@@ -10981,8 +11077,10 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     proc.set_name = block_ + kSetNameAt;
     proc.prompt = block_ + kPromptAt;
     proc.command_name = block_ + kCommandNameAt;
-    handles_ = block_ + kHandlesAt;
-    locks_ = block_ + kLocksAt;
+    handle_chunks_.reset(block_ + kHandlesAt, kBlockHandles, fh_SIZEOF);
+    lock_chunks_.reset(block_ + kLocksAt, kBlockLocks, fl_SIZEOF);
+    (void)cli_blocks_.push_back(block_ + kTaskArrayAt);
+    (void)proc_index_.add(block_ + kProcessAt, 0);
     assign_locks_ = block_ + kAssignLocksAt;
     proc.args = block_ + kArgsAt;
     proc.stack = block_ + kStackAt;
@@ -11024,8 +11122,16 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     // RootNode, DosInfo and the volume's node.
     b.w32(root_ + rn_TaskArray, tasks >> 2);
     b.w32(root_ + rn_Info, info >> 2);
+    // The first block of CLI numbers is the list's first node.
+    const u32 cli_node = block_ + kCliNodeAt;
     new_list(b, root_ + rn_CliList);
-    b.w32(tasks, Dos::kMaxProcs);
+    b.w32(cli_node + LN_SUCC, root_ + rn_CliList + MLH_TAIL);
+    b.w32(cli_node + LN_PRED, root_ + rn_CliList);
+    b.w32(root_ + rn_CliList + MLH_HEAD, cli_node);
+    b.w32(root_ + rn_CliList + MLH_TAILPRED, cli_node);
+    b.w32(cli_node + kCliNodeFirst, 1);
+    b.w32(cli_node + kCliNodeArray, tasks);
+    b.w32(tasks, Dos::kClisPerBlock);
     b.w32(tasks + 4, proc.process + pr_MsgPort);
     b.w32(info + di_DevInfo, volume_node_[boot_vol_] >> 2);
     // A node a program adds to the list stays when the program is ended.
@@ -11094,8 +11200,8 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     b.w32(proc.process + pr_StackBase, (proc.stack + kStackBytes) >> 2);
     b.w32(proc.process + TC_SPLOWER, proc.stack);
     b.w32(proc.process + TC_SPUPPER, proc.stack + kStackBytes);
-    b.w32(proc.process + pr_CIS, (handles_ + kConsoleIn * fh_SIZEOF) >> 2);
-    b.w32(proc.process + pr_COS, (handles_ + kConsoleOut * fh_SIZEOF) >> 2);
+    b.w32(proc.process + pr_CIS, handle_chunks_.address(kConsoleIn) >> 2);
+    b.w32(proc.process + pr_COS, handle_chunks_.address(kConsoleOut) >> 2);
     b.w32(proc.process + pr_FileSystemTask, port_[boot_vol_]);
     b.w32(proc.process + pr_CLI, proc.cli >> 2);
     new_list(b, proc.process + pr_LocalVars);
@@ -12398,17 +12504,12 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     if (m_ == nullptr || path == nullptr || args == nullptr) {
         return false;
     }
-    u32 index = kMaxProcs;
-    for (u32 i = 0; i < kMaxProcs; ++i) {
-        if (procs_[i].used && procs_[i].process == process) {
-            index = i;
-            break;
-        }
-    }
-    if (index == kMaxProcs) {
+    const i32 found = proc_index_.find(process);
+    if (found < 0) {
         LogLine().text("dos: ").text(path).text(" for an unknown process ").hex(process).send();
         return false;
     }
+    const u32 index = static_cast<u32>(found);
     ProcContext& p = procs_[index];
     if (p.running) {
         LogLine().text("dos: ").text(path).text(" started while a command runs").send();
@@ -12534,13 +12635,13 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     exec_->end_tasks_of(p.process);
     exec_->reset_task_state(p.process);
     DosOps::cleanup_command(*this, p.process, saved_current_dir, saved_cis, saved_cos,
-                            static_cast<u8>(index + 1));
+                            index + 1);
     // A command that did not end by itself, as one the system monitor ended,
     // never reaches its FreeArgs. One whose processes outlive it may have
     // handed them its arguments.
     const bool ended_by_itself =
         why == ExitReason::Returned || (why == ExitReason::Halt && p.exited);
-    DosOps::end_args_of(*this, static_cast<u8>(index + 1), !ended_by_itself && !detached);
+    DosOps::end_args_of(*this, index + 1, !ended_by_itself && !detached);
     if (input != 0) {
         m_->mem.write32(p.process + pr_CIS, saved_cis);
     }
@@ -12585,12 +12686,7 @@ bool Dos::target_runs(u32 process) const {
     if (process == 0) {
         return task == procs_[0].process;
     }
-    for (const ProcContext& p : procs_) {
-        if (p.used && p.process == process) {
-            return task == process;
-        }
-    }
-    return false;
+    return proc_index_.find(process) >= 0 && task == process;
 }
 
 bool Dos::change_dir(const char* path, u32& error, u32 process) {
@@ -12635,8 +12731,7 @@ bool Dos::change_dir_body(const char* path, u32& error, u32 process) {
     DosOps::fs_canonical(*this, vol, resolved, canonical);
     // The boot shell's directory lock never ends; a process's does, so it
     // is owned by that process.
-    const u32 index = static_cast<u32>(&p - procs_);
-    const u8 owner = index == 0 ? 0 : static_cast<u8>(index + 1);
+    const u32 owner = p.index == 0 ? 0 : p.index + 1;
     u32 new_lock = 0;
     if (!DosOps::alloc_user_lock(*this, b, canonical, entry, SHARED_LOCK, new_lock, owner)) {
         error = b.r32(p.process + pr_Result2);

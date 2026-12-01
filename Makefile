@@ -663,8 +663,10 @@ check-smp: image image-fault5
 # command. One started so under Forbid keeps the system's lock: the monitor
 # ends it all the same, whether it runs on the monitor's processor, as the
 # first one does, or may have gone on on another while it waited, as the second,
-# and the shell goes on. The stress program runs again on 16 processors and on
-# 32, the most the kernel takes, and check-idle follows.
+# and the shell goes on. A program starts 48 commands that all run at once, on
+# four processors and on one, and the shell runs another command after them.
+# The stress program runs again on 16 processors and on 32, the most the
+# kernel takes, and check-idle follows.
 MP_STRESS_ABSENT := --absent "panic:" --absent "watchdog:" --absent "total wrong" \
                     --absent "signals wrong" --absent "removed task wrong"
 MP_STRESS_MARKERS := "mpstress: forbid total ok" "mpstress: disable total ok" \
@@ -730,6 +732,15 @@ check-mp: image $(TEST_DISK)
 	    --absent "panic:" --absent "watchdog:" --absent "exec: cannot end" \
 	    "smp: 4 cpus run tasks" $(MP_HELD_ENDED)
 	bash tools/log_order.sh build/serial.log $(MP_HELD_ENDED) $(MP_HELD_ENDED)
+	for cores in 4 1; do \
+	    tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "m a n y t e s t ret" \
+	        --mouse-after "m68k: C:manytest returned 0" --mouse "$(TYPE_VERSION)" \
+	        --absent "panic:" --absent "watchdog:" --absent "no memory" \
+	        "manytest: 48 commands run at once" "manytest: all of them ended" \
+	        "dos: CLI 2 ended, returned 0" "dos: CLI 49 ended, returned 0" \
+	        "m68k: C:version returned 0" || exit 1; \
+	done
 	for cores in 16 32; do \
 	    tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
 	        --keys "m p s t r e s s ret" $(MP_STRESS_ABSENT) \
@@ -1343,7 +1354,7 @@ $(ELF2HUNK): tools/elf2hunk.cpp
 M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
-                 spintest crashtest inputtest mpbusy mpstress
+                 spintest crashtest inputtest mpbusy mpstress manytest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
