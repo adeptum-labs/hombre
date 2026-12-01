@@ -148,8 +148,8 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4 5
 
-.PHONY: all image image-nokernel disk-image run check check-smp check-mp check-idle \
-        check-workbench \
+.PHONY: all image image-nokernel disk-image run check check-onecore check-smp \
+        check-mp check-idle check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching test \
@@ -286,10 +286,11 @@ $(foreach n,$(FAULT_TESTS),$(eval $(call FAULT_VARIANT,$(n))))
 AUDIODEV ?= pa
 # SMP is the number of processors run gives the machine.
 SMP ?= 4
-# CORES is the number of processors the boot checks give the machine, as in
-# make check CORES=4; unset, QEMU's one. Boots that name a number of their own
-# keep it.
-CORES ?=
+# CORES is the number of processors make check and the disk checks give the
+# machine: 4, as a PC has several, or another number, as in make check CORES=1.
+# Boots that name a number of their own keep it, so the one-processor boots of
+# check-onecore stay on one whatever CORES says.
+CORES ?= 4
 BOOT_CHECK := tools/boot_check.sh $(if $(CORES),--smp $(CORES))
 
 run: image disk-image
@@ -589,6 +590,43 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "cr2: 0xffffc10000000ff8" \
 	    "halting"
 	$(BOOT_CHECK) --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
+	$(MAKE) --no-print-directory check-onecore
+
+# A machine with one processor starts no others and has no system's lock to
+# take, so make check boots one a few times as well: the shell runs commands,
+# tasks wake and preempt each other, timer requests end in the foreground and
+# in a command run beside the shell, Ctrl+C breaks a wait, and the monitor
+# holds and ends a command that spins.
+ONECORE_CHECK := tools/boot_check.sh --smp 1 --disk $(TEST_DISK) \
+                 --absent "panic:" --absent "cpus run tasks"
+
+check-onecore: image $(TEST_DISK)
+	$(ONECORE_CHECK) --keys "v e r s i o n ret z z z ret" \
+	    "smp: 1 cpus online" "shell: line: version" \
+	    "m68k: C:version returned 0" "shell: unknown command zzz"
+	$(ONECORE_CHECK) \
+	    --keys "t a s k t e s t ret t a s k t e s t spc 2 ret t i m e r t e s t ret" \
+	    "tasktest: signalled" "tasktest: preempted" "tasktest: blocked wait ok" \
+	    "tasktest: run2" "tasktest: done" "m68k: C:tasktest returned 0" \
+	    "timertest: timer ok" "timertest: abort ok" "timertest: delay ok" \
+	    "m68k: C:timertest returned 0"
+	$(ONECORE_CHECK) \
+	    --keys "r u n spc t i m e r t e s t ret v e r s i o n ret" \
+	    "[CLI 2]" "m68k: C:version returned 0" "timertest: delay ok" \
+	    "dos: CLI 2 ended, returned 0"
+	bash tools/log_order.sh build/serial.log "shell: builtin run returned 0" \
+	    "timertest: slept" "dos: CLI 2 ended, returned 0"
+	$(ONECORE_CHECK) --keys "t a s k t e s t spc f a u l t ret" \
+	    --mouse-after "exec: task tasktest.fault ended with Illegal" \
+	    --mouse "sendkey ctrl-c;$(TYPE_VERSION)" \
+	    "exec: Wait interrupted by Ctrl+C" "m68k: Break at pc=" \
+	    "m68k: C:version returned 0"
+	$(ONECORE_CHECK) --keys "r u n spc s p i n t e s t ret" \
+	    --mouse-after "spintest: spinning" \
+	    --mouse "$(MONITOR_SUSPEND);$(MONITOR_END);$(TYPE_VERSION)" \
+	    "exec: suspended C:spintest" "exec: resumed C:spintest" \
+	    "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
+	    "m68k: C:version returned 0"
 
 # A fault on cpu 2 of four stops the other three, the one that waits for it
 # included, and is reported once.
@@ -625,7 +663,15 @@ check-smp: image image-fault5
 # command. One started so under Forbid keeps the system's lock: the monitor
 # ends it all the same, whether it runs on the monitor's processor, as the
 # first one does, or may have gone on on another while it waited, as the second,
-# and the shell goes on.
+# and the shell goes on. The stress program runs again on 16 processors and on
+# 32, the most the kernel takes, and check-idle follows.
+MP_STRESS_ABSENT := --absent "panic:" --absent "watchdog:" --absent "total wrong" \
+                    --absent "signals wrong" --absent "removed task wrong"
+MP_STRESS_MARKERS := "mpstress: forbid total ok" "mpstress: disable total ok" \
+                     "mpstress: semaphore total ok" "mpstress: inline forbid total ok" \
+                     "mpstress: dos list total ok" "mpstress: bset lock total ok" \
+                     "mpstress: signals ok" "mpstress: removed task stopped" \
+                     "mpstress: done" "m68k: C:mpstress returned 0"
 MP_TYPE_STRESS := sendkey m;sendkey p;sendkey s;sendkey t;sendkey r;sendkey e;sendkey s;sendkey s;sendkey ret
 MP_TYPE_SPIN := r u n spc s p i n t e s t spc n ret
 MP_TYPE_HOLD := sendkey r;sendkey u;sendkey n;sendkey spc;sendkey s;sendkey p;sendkey i;sendkey n;sendkey t;sendkey e;sendkey s;sendkey t;sendkey spc;sendkey t;sendkey ret
@@ -648,15 +694,10 @@ check-mp: image $(TEST_DISK)
 	    --keys "r u n spc m p b u s y spc a ret r u n spc m p b u s y spc b ret" \
 	    --mouse-after "mpbusy: B ran alongside A" \
 	    --mouse "$(MONITOR_STEP);$(MP_TYPE_STRESS);$(MP_STRESS_MONITOR)" \
-	    --absent "panic:" --absent "watchdog:" --absent "never ran alongside" \
-	    --absent "total wrong" --absent "signals wrong" --absent "removed task wrong" \
+	    $(MP_STRESS_ABSENT) --absent "never ran alongside" \
 	    "acpi: 4 cpus, 4 enabled" "smp: 4 cpus run tasks" \
 	    "mpbusy: A ran alongside B" "mpbusy: B ran alongside A" \
-	    "mpstress: forbid total ok" "mpstress: disable total ok" \
-	    "mpstress: semaphore total ok" "mpstress: inline forbid total ok" \
-	    "mpstress: dos list total ok" "mpstress: bset lock total ok" \
-	    "mpstress: signals ok" "mpstress: removed task stopped" "mpstress: done" \
-	    "m68k: C:mpstress returned 0" "monitor: lock taken " "monitor: closed" \
+	    $(MP_STRESS_MARKERS) "monitor: lock taken " "monitor: closed" \
 	    "exec: tasks run on core 0 only" "exec: tasks run on all cores" \
 	    "dos: CLI 2 ended, returned 0" "dos: CLI 3 ended, returned 0"
 	tools/boot_check.sh --smp 4 --disk $(TEST_DISK) \
@@ -689,6 +730,11 @@ check-mp: image $(TEST_DISK)
 	    --absent "panic:" --absent "watchdog:" --absent "exec: cannot end" \
 	    "smp: 4 cpus run tasks" $(MP_HELD_ENDED)
 	bash tools/log_order.sh build/serial.log $(MP_HELD_ENDED) $(MP_HELD_ENDED)
+	for cores in 16 32; do \
+	    tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "m p s t r e s s ret" $(MP_STRESS_ABSENT) \
+	        "smp: $$cores cpus run tasks" $(MP_STRESS_MARKERS) || exit 1; \
+	done
 	$(MAKE) --no-print-directory check-idle
 
 # A machine that idles at the shell's prompt takes the system's lock little
