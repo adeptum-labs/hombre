@@ -22,7 +22,9 @@
 | Keeps the processor to itself until something ends it: prints a line, takes
 | Forbid unless its argument starts with n, and loops. With an argument that
 | starts with t it holds Forbid for HOLD_TICKS only: it says so before it
-| forbids, watches the clock, permits, says that too and loops on.
+| forbids, watches the clock, permits, says that too and loops on. With one
+| that starts with s it runs "spintest n" through System(), which spins in a
+| run nested in that call.
 
         .set    Forbid, -132
         .set    Permit, -138
@@ -31,6 +33,7 @@
         .set    Write, -48
         .set    Output, -60
         .set    DateStamp, -192
+        .set    SystemTagList, -606
 
         .set    ds_Minute, 4
         .set    ds_Tick, 8
@@ -61,12 +64,23 @@ _start:
         beq.s   spin
         cmpi.b  #'t',%d3
         beq.s   timed
+        cmpi.b  #'s',%d3
+        beq.s   nested
         jsr     Forbid(%a6)
 spin:   bra.s   spin
 
 fail:   moveq   #RETURN_FAIL,%d0
         movem.l (%sp)+,%d2-%d3/%a5-%a6
         rts
+
+| Runs "spintest n" through System, so that it spins in a run inside a native.
+nested: lea     inner(%pc),%a0
+        move.l  %a0,%d1
+        moveq   #0,%d2
+        movea.l %a5,%a6
+        jsr     SystemTagList(%a6)
+        movea.l 4.w,%a6
+        bra.s   spin
 
 | D4 = the time Forbid was taken, in ticks since midnight.
 timed:  lea     forbidding(%pc),%a0
@@ -118,4 +132,5 @@ forbidding:     .ascii  "spintest: forbidding\n"
 forbidding_end:
 permitted:      .ascii  "spintest: permitted\n"
 permitted_end:
+inner:          .asciz  "spintest n"
         .even
