@@ -1391,17 +1391,12 @@ u64 task_host_now_us(void*) {
     return clock_us();
 }
 
-// The time the hardware's counters run on, read by any processor.
-u64 hardware_now_us(void*) {
-    return clock_us();
+u32 hardware_read(void* ctx, u32 address, u32 bytes) {
+    return static_cast<AmigaHardware*>(ctx)->read(address, bytes);
 }
 
-u32 hardware_read(void*, u32 address, u32 bytes) {
-    return amiga_hardware.read(address, bytes);
-}
-
-void hardware_write(void*, u32 address, u32 bytes, u32 value) {
-    amiga_hardware.write(address, bytes, value);
+void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
+    static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
 }
 
 constexpr bool is_console_printable(u8 c) {
@@ -1551,8 +1546,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
         return false;
     }
     jit.set_address_mask(address_mask);
-    amiga_hardware.init(&hardware_now_us, nullptr);
-    if (!jit.set_hardware({&hardware_read, &hardware_write, nullptr, kHardwareStart,
+    amiga_hardware.init(&task_host_now_us, nullptr);
+    if (!jit.set_hardware({&hardware_read, &hardware_write, &amiga_hardware, kHardwareStart,
                            kHardwareEnd})) {
         fail("translator hardware failed");
         return false;
