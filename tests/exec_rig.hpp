@@ -113,6 +113,7 @@ public:
         g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
         g_exec.set_idle_hook(IdleHook{nullptr, nullptr});
         g_exec.set_task_host(TaskHost{});
+        g_exec.set_forbid_watch(ForbidWatch{});
         g_exec.set_reply_handler(0, nullptr, nullptr);
         g_log = nullptr;
         munmap(rw_, kRegion);

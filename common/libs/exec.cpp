@@ -845,6 +845,9 @@ struct ExecOps {
     static void permit(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         nest(e, m, TDNestCnt, 0xFF);
+        if (e.nest_count(TDNestCnt) < 0) {
+            e.restart_forbid_clock(e.sched_.current());
+        }
         if (!e.forbidden() && e.sched_.should_switch_now()) {
             e.pending_switch() = true;
         }
@@ -881,6 +884,7 @@ struct ExecOps {
             b.stop();
             return false;
         }
+        e.restart_forbid_clock(cur);
         if (e.sched_.slot(static_cast<u32>(cur)).suspended) {
             e.hold_while_suspended(false);
         }
@@ -7103,6 +7107,12 @@ void Exec::maybe_preempt() {
         hold_while_suspended(!scheduler_run);
     }
     update_owner();
+    // A Forbid that keeps a pressed gadget from the input it waits for is
+    // ended, unlike on AmigaOS (see set_forbid_watch): the task runs on as
+    // after a Permit, and the poll below reads the input.
+    if (!scheduler_run && forbid_overdue(cur)) {
+        end_stuck_forbid(cur);
+    }
     // With several processors a library's code run as under Forbid is not
     // preempted either.
     if (forbidden() || (multi_ && forbid_scopes_ != 0)) {
@@ -7120,6 +7130,7 @@ void Exec::maybe_preempt() {
         }
         return;
     }
+    restart_forbid_clock(cur);
     const bool has_timers = has_pending_timers();
     if (sched_.active_count() <= 1 && !has_timers && !pending_switch() && !must_leave()) {
         return;
@@ -7177,6 +7188,61 @@ bool Exec::poll_at_slice_end() {
     return true;
 }
 
+bool Exec::forbid_overdue(i32 cur) {
+    if (forbid_watch_.gadget_pressed == nullptr || forbid_watch_.input_waiting == nullptr ||
+        task_host_.now_us == nullptr || task_ == 0) {
+        return false;
+    }
+    if (nest_count(TDNestCnt) < 0) {
+        restart_forbid_clock(cur);
+        return false;
+    }
+    // The task's own Forbid only: not with Disable as well, nor a library's
+    // code run as under Forbid or a patch run.
+    if (nest_count(IDNestCnt) >= 0 || forbid_scopes_ != 0 || switch_hold_ != 0) {
+        return false;
+    }
+    TaskContext& tc = tasks_[cur];
+    const u64 now = task_host_.now_us(task_host_.ctx);
+    if (!tc.forbid_timed) {
+        tc.forbid_timed = true;
+        tc.forbid_since_us = now;
+        return false;
+    }
+    return now - tc.forbid_since_us > kForbidWatchUs &&
+           forbid_watch_.gadget_pressed(forbid_watch_.ctx, task_) &&
+           forbid_watch_.input_waiting(forbid_watch_.ctx);
+}
+
+void Exec::end_stuck_forbid(i32 cur) {
+    Bus b(*m_);
+    b.w8(base_ + TDNestCnt, 0xFF);
+    b.w8(task_ + TC_TDNESTCNT, 0xFF);
+    TaskContext& tc = tasks_[cur];
+    tc.td_nest = 0xFF;
+    tc.forbid_timed = false;
+    if (!tc.forbid_broken) {
+        tc.forbid_broken = true;
+        TaskInfo info;
+        LogLine()
+            .text("exec: Forbid of ")
+            .text(task_info(static_cast<u32>(cur), info) ? info.name : "?")
+            .text(" broken: gadget press waiting for input")
+            .send();
+    }
+    update_owner();
+    if (!forbidden() && sched_.should_switch_now()) {
+        pending_switch() = true;
+    }
+    kick_cores();
+}
+
+void Exec::restart_forbid_clock(i32 slot) {
+    if (slot >= 0 && static_cast<u32>(slot) < tasks_.size()) {
+        tasks_[slot].forbid_timed = false;
+    }
+}
+
 bool Exec::switch_to_task(i32 next_id) {
     const SchedBusy busy(*this);
     // A processor without a task leaves its own stack, and is back there
@@ -7195,6 +7261,7 @@ bool Exec::switch_to_task(i32 next_id) {
     // is Ready and on TaskReady already.
     const bool was_running =
         from >= 0 && sched_.slot(static_cast<u32>(from)).state == TaskState::Running;
+    restart_forbid_clock(from);
 
     if (leaves) {
         sched_.leave();
@@ -7881,6 +7948,9 @@ bool Exec::may_release() const {
 }
 
 void Exec::nest_changed() {
+    if (nest_count(TDNestCnt) < 0) {
+        restart_forbid_clock(sched_.current());
+    }
     update_owner();
     if (!forbidden() && sched_.should_switch_now()) {
         pending_switch() = true;

@@ -446,6 +446,16 @@ struct TaskHost {
     bool (*reserve)(void* ctx, u32 id) = nullptr;
 };
 
+// What the watch on a long Forbid asks the kernel, which knows the windows
+// and the devices (see Exec::set_forbid_watch).
+struct ForbidWatch {
+    // Whether a gadget in one of the task's windows is held pressed.
+    bool (*gadget_pressed)(void* ctx, u32 task_addr) = nullptr;
+    // Whether pointer input waits that the devices' poll has not read.
+    bool (*input_waiting)(void* ctx) = nullptr;
+    void* ctx = nullptr;
+};
+
 // Called at slice end, yield points, and before idling in Wait/Delay to
 // complete due timer requests.
 struct TimerHook {
@@ -856,6 +866,18 @@ public:
         end_hook_ctx_ = ctx;
     }
 
+    // Unlike AmigaOS, a task's Forbid is ended when the task has held it
+    // for more than kForbidWatchUs without leaving it (a Permit to -1, a
+    // Wait or a switch away starts the clock again), a gadget of one of its
+    // windows is held pressed and pointer input waits that the poll cannot
+    // read while the Forbid lasts: a program that spins on its gadget under
+    // Forbid would otherwise never see the release. Without both hooks
+    // nothing is watched. Kept across init.
+    void set_forbid_watch(const ForbidWatch& watch) {  // helper: sets Hombre up
+        forbid_watch_ = watch;
+    }
+    static constexpr u64 kForbidWatchUs = 2000000;
+
     // The task FindTask(0) and ExecBase->ThisTask report, and whose
     // tc_SigRecvd SetSignal and Wait use. It may be set before init and is
     // kept across it. It names the boot task: with several processors, on one
@@ -1188,6 +1210,11 @@ private:
         u32 awaited = 0;
         // Held, suspended, where it was preempted in a patch run.
         bool held_in_patch = false;
+        // Since when the task holds the Forbid the watch times, if it does,
+        // and whether the watch has ended one of its Forbids yet.
+        bool forbid_timed = false;
+        u64 forbid_since_us = 0;
+        bool forbid_broken = false;
         // Removed, and not by itself: what it still calls writes nothing.
         bool removed_by_other = false;
         u32 task_addr = 0;
@@ -1264,6 +1291,12 @@ private:
                          const NativeVector* fns, u32 count, void* ctx, u32 pos_size,
                          FunctionSlot* slots);
     void maybe_preempt();
+    // The watch of set_forbid_watch: whether the running task's Forbid is to
+    // end now, which starts the clock at the first look; and the ending.
+    bool forbid_overdue(i32 cur);
+    void end_stuck_forbid(i32 cur);
+    // A Forbid left or given up, as by a Permit to -1 or a Wait.
+    void restart_forbid_clock(i32 slot);
     // Polls the devices if the time slice ended, which it then answers.
     bool poll_at_slice_end();
     // preempted says the task's own code was stopped, rather than that it
@@ -1580,6 +1613,7 @@ private:
     bool exception_declined_ = false;
     SegmentLoader loader_{nullptr, nullptr};
     IdleHook idle_{nullptr, nullptr};
+    ForbidWatch forbid_watch_{};
     MessageHook message_hook_{nullptr, nullptr};
     // A native vector SetFunction replaced: the stub that still calls its
     // native, and the six bytes the vector held.

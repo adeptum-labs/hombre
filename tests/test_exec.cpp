@@ -6191,6 +6191,156 @@ void an_inline_enable_serves_the_slice_end_owed_at_once() {
     g_exec.set_task_host(TaskHost{});
 }
 
+// --- the watch on a Forbid that keeps a pressed gadget from its input --------
+
+struct ForbidWatchFake {
+    bool gadget = true;
+    bool input = true;
+    u32 asked = 0;
+};
+ForbidWatchFake g_watch;
+
+bool fake_gadget_pressed(void*, u32 task) {
+    g_watch.asked = task;
+    return g_watch.gadget;
+}
+
+bool fake_input_waiting(void*) {
+    return g_watch.input;
+}
+
+// A timer that is always due keeps the scheduler polling at the end of a
+// slice, as the system's many tasks do.
+bool always_pending(void*) {
+    return true;
+}
+
+constexpr u64 kWatchUs = 2000000;
+const char* const kBrokenLine = "exec: Forbid of spinner broken: gadget press waiting for input";
+
+// The task "spinner" under Forbid at the end of every slice, the clock at
+// 1000 us and all three conditions met.
+u32 forbid_watch_rig(Rig& r, FakeHostState& host) {
+    g_watch = ForbidWatchFake{};
+    host.slice_over = true;
+    host.now_us = 1000;
+    g_exec.set_task_host(make_fake_host(host));
+    g_exec.set_forbid_watch(ForbidWatch{fake_gadget_pressed, fake_input_waiting, nullptr});
+    CHECK(g_exec.add_timer_hook(TimerHook{[](void*, u64) {}, always_pending, nullptr}));
+    const u32 task = make_test_task(r, kData);
+    r.put32(task + LN_NAME, r.str(kNames + 0x80, "spinner"));
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    host.poll_calls = 0;
+    return task;
+}
+
+void slice_end_after(Rig&, FakeHostState& host, u64 us) {
+    host.now_us += us;
+    ExecTest::preempt(g_exec);
+}
+
+void forbid_watch_ends_a_forbid_only_with_all_three() {
+    Rig r;
+    FakeHostState host{};
+    const u32 task = forbid_watch_rig(r, host);
+
+    slice_end_after(r, host, 0);  // the clock starts
+    slice_end_after(r, host, kWatchUs);
+    CHECK_EQ(r.get8(r.base() + TDNestCnt), 0u);
+    CHECK_EQ(host.poll_calls, 0u);
+    CHECK(!logged(kBrokenLine));
+
+    slice_end_after(r, host, 1);
+    CHECK_EQ(g_watch.asked, task);
+    CHECK_EQ(r.get8(r.base() + TDNestCnt), 0xFFu);
+    CHECK_EQ(r.get8(task + TC_TDNESTCNT), 0xFFu);
+    CHECK_EQ(ExecTest::task_td_nest(g_exec, 0), 0xFFu);
+    CHECK_EQ(host.poll_calls, 1u);
+    CHECK(logged(kBrokenLine));
+    g_exec.set_task_host(TaskHost{});
+}
+
+// A demo that holds Forbid with no gadget pressed, or with no input
+// waiting, or one that has not held it long enough, keeps it.
+void forbid_watch_leaves_a_forbid_missing_any_condition() {
+    for (u32 missing = 0; missing < 3; ++missing) {
+        Rig r;
+        FakeHostState host{};
+        forbid_watch_rig(r, host);
+        g_watch.gadget = missing != 0;
+        g_watch.input = missing != 1;
+        const u64 step = missing == 2 ? kWatchUs / 4 : kWatchUs;
+        slice_end_after(r, host, 0);
+        for (u32 i = 0; i < 4; ++i) {
+            slice_end_after(r, host, step);
+            if (missing == 2) {
+                // Permit and Forbid again, as code between two slice ends.
+                CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+                CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+            }
+        }
+        CHECK_EQ(r.get8(r.base() + TDNestCnt), 0u);
+        CHECK(!logged(kBrokenLine));
+        g_exec.set_task_host(TaskHost{});
+    }
+}
+
+bool signal_on_idle(void* ctx) {
+    g_exec.signal_task(*static_cast<u32*>(ctx), 0x0010);
+    return true;
+}
+
+// A Permit that ends the Forbid, and a Wait, which leaves it while the task
+// waits, start the clock again.
+void forbid_watch_clock_restarts_after_permit_and_wait() {
+    Rig r;
+    FakeHostState host{};
+    u32 task = forbid_watch_rig(r, host);
+
+    slice_end_after(r, host, 0);
+    slice_end_after(r, host, kWatchUs - 1000);
+    // The clock starts again at the end of the Forbid's run.
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    slice_end_after(r, host, kWatchUs);
+    CHECK_EQ(r.get8(r.base() + TDNestCnt), 0u);
+
+    host.on_idle = signal_on_idle;
+    host.on_idle_ctx = &task;
+    r.cpu().d[0] = 0x0010;
+    CHECK_EQ(r.exec(exec_lvo::Wait), ExitReason::Halt);
+    CHECK_EQ(r.get8(r.base() + TDNestCnt), 0u);
+    slice_end_after(r, host, kWatchUs);
+    CHECK_EQ(r.get8(r.base() + TDNestCnt), 0u);
+    CHECK(!logged(kBrokenLine));
+
+    slice_end_after(r, host, 1);
+    CHECK_EQ(r.get8(r.base() + TDNestCnt), 0xFFu);
+    CHECK(logged(kBrokenLine));
+    g_exec.set_task_host(TaskHost{});
+}
+
+// The same task stuck again is let go again, but logged once.
+void forbid_watch_logs_once_per_task() {
+    Rig r;
+    FakeHostState host{};
+    forbid_watch_rig(r, host);
+    for (u32 round = 0; round < 2; ++round) {
+        if (round != 0) {
+            CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+        }
+        slice_end_after(r, host, 0);
+        slice_end_after(r, host, kWatchUs + 1);
+        CHECK_EQ(r.get8(r.base() + TDNestCnt), 0xFFu);
+    }
+    u32 lines = 0;
+    for (const std::string& line : g_lines) {
+        lines += line == kBrokenLine ? 1 : 0;
+    }
+    CHECK_EQ(lines, 1u);
+    g_exec.set_task_host(TaskHost{});
+}
+
 // No 68000 block ends in a native's work that only yields, and every other task
 // may be waiting: the yield is where the devices are polled once the time slice
 // has ended, and what the poll wakes runs from the same yield.
@@ -7415,6 +7565,10 @@ int main() {
     an_inline_permit_lets_the_waiting_task_run_at_once();
     an_inline_enable_serves_the_slice_end_owed_at_once();
     an_end_taken_by_a_yields_poll_ends_the_run_at_once();
+    forbid_watch_ends_a_forbid_only_with_all_three();
+    forbid_watch_leaves_a_forbid_missing_any_condition();
+    forbid_watch_clock_restarts_after_permit_and_wait();
+    forbid_watch_logs_once_per_task();
     task_info_reports_the_occupying_slots_only();
     a_task_holding_forbid_is_suspended_and_resumed();
     a_run_is_opened_only_where_nothing_holds_it();
