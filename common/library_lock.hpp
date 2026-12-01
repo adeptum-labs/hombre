@@ -32,6 +32,14 @@ struct SpinPause {
     static void wait() { asm volatile("pause" : : : "memory"); }
 };
 
+// How an interrupt handler that only looks at what a lock guards, and asks
+// things of its holder, was let in.
+enum class LockEntry : u8 {
+    Busy,   // not at all: another processor holds the lock
+    Taken,  // it took the lock, and has to drop it
+    Held,   // its processor holds the lock already, in what it interrupted
+};
+
 // The lock that lets one processor at a time into the system's own code. A
 // processor, named by its number (below 32), holds it; it is not recursive.
 //
@@ -80,6 +88,15 @@ public:
     bool try_lock_past_owner(u32 core) {
         const u32 seen = load();
         return holder_of(seen) == kNone && take(seen, core);
+    }
+
+    // try_lock_past_owner, but let in as well where the processor holds the
+    // lock itself, and then what the lock guards may be half changed.
+    LockEntry enter_from_interrupt(u32 core) {
+        if (held_by(core)) {
+            return LockEntry::Held;
+        }
+        return try_lock_past_owner(core) ? LockEntry::Taken : LockEntry::Busy;
     }
 
     // Drops the lock; an owner stays one. Only for the holder. The noted

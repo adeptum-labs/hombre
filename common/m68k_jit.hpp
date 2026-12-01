@@ -313,10 +313,12 @@ public:
     // Whether the processor runs translated code without the lock.
     bool in_translated_code(u32 core) const;
 
-    // The registers the processor works on while it runs translated code
-    // without the lock, as they are at the moment: for a look from outside,
-    // which may find them between two instructions or half written. False,
-    // and nothing in out, for a processor that is not in translated code.
+    // The registers a chain of blocks works on, as they are at the moment: for
+    // a look from outside, which may find them between two instructions or half
+    // written. A processor in translated code without the lock is shown to
+    // anyone; in a chain that keeps the lock, or on its way in or out of one,
+    // only to itself, as from an interrupt there. False, and nothing in out,
+    // for any other.
     bool chain_registers(u32 core, CpuState& out) const;
 
     // Called at the top of the run loop of an open run. With a CoreHost that
@@ -442,6 +444,7 @@ private:
         // write.
         alignas(64) u32 events;
         u32 in_code;       // 1 while it runs blocks without the lock
+        u32 chaining;      // 1 while chain holds its registers
     };
 
     bool shared() const { return host_.core != nullptr; }

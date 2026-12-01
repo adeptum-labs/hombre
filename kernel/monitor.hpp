@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/cpu_meter.hpp"
+#include "../common/library_lock.hpp"
 #include "../common/monitor_snapshot.hpp"
 #include "../common/monitor_ui.hpp"
 #include "../common/pointer_image.hpp"
@@ -58,11 +59,12 @@ struct MonitorHost {
     // out, as under Forbid. Asked without the lock, by each processor of
     // itself.
     bool (*current_task)(u32 core, i32& slot, u32& task_addr) = nullptr;
-    // Takes the system's lock if no processor holds it, so that snapshot,
-    // inspect, refresh_screen and stranded may read what the tasks keep; leave
-    // gives it back after a true enter. With one processor enter always
-    // succeeds.
-    bool (*enter)() = nullptr;
+    // Lets snapshot, inspect and refresh_screen read what the tasks keep: it
+    // takes the system's lock if no processor holds it, which leave then
+    // drops, or finds the calling processor holding it, and what they read may
+    // then be half changed. stranded is asked only with the lock taken. With
+    // one processor, which has no lock, enter always answers Taken.
+    LockEntry (*enter)() = nullptr;
     void (*leave)() = nullptr;
     // False with one processor, which takes no lock.
     bool (*lock_stats)(MonitorLockStats& out) = nullptr;
@@ -82,6 +84,10 @@ struct MonitorHost {
     void (*pointer)(PointerShape& shape, i32& x, i32& y, u8& buttons) = nullptr;
     // Fills in what the host knows of the machine.
     void (*snapshot)(MonitorSnapshot& out) = nullptr;
+    // Fills in only what snapshot says of the tasks and the processors that
+    // run them. Needs no lock, for while another processor keeps it: what that
+    // one changes meanwhile may be half seen.
+    void (*tasks)(MonitorSnapshot& out) = nullptr;
     // The registers of the task in the scheduler slot, if that is still
     // task_addr; frame is what the tick interrupted.
     void (*inspect)(u32 slot, u32 task_addr, const TrapFrame& frame,

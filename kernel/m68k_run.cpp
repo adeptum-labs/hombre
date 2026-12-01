@@ -1135,8 +1135,9 @@ bool monitor_current_task(u32 core, i32& slot, u32& task_addr) {
     return !exec.waits_for_lock(core) && (owner == LibraryLock<>::kNobody || owner == core);
 }
 
-bool monitor_enter() {
-    return !exec.multiprocessor() || task_cores_lock().try_lock_past_owner(this_cpu().core);
+LockEntry monitor_enter() {
+    return exec.multiprocessor() ? task_cores_lock().enter_from_interrupt(this_cpu().core)
+                                 : LockEntry::Taken;
 }
 
 void monitor_leave() {
@@ -1203,20 +1204,7 @@ void monitor_pointer(PointerShape& shape, i32& x, i32& y, u8& buttons) {
     buttons = pointer.buttons();
 }
 
-void monitor_snapshot(MonitorSnapshot& out) {
-    out.chip_free = exec.free_bytes(ndk::MEMF_CHIP);
-    out.chip_total = exec.total_bytes(ndk::MEMF_CHIP);
-    out.fast_free = exec.free_bytes(ndk::MEMF_FAST);
-    out.fast_total = exec.total_bytes(ndk::MEMF_FAST);
-    out.heap_used = static_cast<u32>(kheap_bytes_in_use());
-    out.heap_size = static_cast<u32>(kheap_arena_bytes());
-    out.code_used = static_cast<u32>(jit.code_used());
-    out.code_total = static_cast<u32>(jit.code_total());
-    if (page_allocator != nullptr) {
-        out.physical_free = page_allocator->free_page_count() * page_size;
-        out.physical_total = page_allocator->managed_page_count() * page_size;
-    }
-
+void monitor_tasks(MonitorSnapshot& out) {
     out.task_cores = exec.cores();
     out.one_core = exec.one_core();
     out.task_count = 0;
@@ -1239,6 +1227,22 @@ void monitor_snapshot(MonitorSnapshot& out) {
             task.name[i] = info.name[i];
         }
     }
+}
+
+void monitor_snapshot(MonitorSnapshot& out) {
+    monitor_tasks(out);
+    out.chip_free = exec.free_bytes(ndk::MEMF_CHIP);
+    out.chip_total = exec.total_bytes(ndk::MEMF_CHIP);
+    out.fast_free = exec.free_bytes(ndk::MEMF_FAST);
+    out.fast_total = exec.total_bytes(ndk::MEMF_FAST);
+    out.heap_used = static_cast<u32>(kheap_bytes_in_use());
+    out.heap_size = static_cast<u32>(kheap_arena_bytes());
+    out.code_used = static_cast<u32>(jit.code_used());
+    out.code_total = static_cast<u32>(jit.code_total());
+    if (page_allocator != nullptr) {
+        out.physical_free = page_allocator->free_page_count() * page_size;
+        out.physical_total = page_allocator->managed_page_count() * page_size;
+    }
 
     for (u32 i = 0; i < MonitorSnapshot::kDriveCount; ++i) {
         out.drives[i].inserted = dos.has_disk(i);
@@ -1255,7 +1259,8 @@ void monitor_snapshot(MonitorSnapshot& out) {
 // A running task is where its processor's last tick found it, in translated
 // code with the address of its instruction in R15; another is where it last
 // gave up the processor. One that runs on another processor without the lock
-// has its registers there.
+// has its registers there, as has one whose chain of blocks this processor's
+// tick interrupted.
 void monitor_inspect(u32 slot, u32 task_addr, const TrapFrame& frame, MonitorInspect& out) {
     out = MonitorInspect{};
     TaskInfo info;
@@ -1527,8 +1532,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     monitor_set_host(MonitorHost{&monitor_current_task, &monitor_enter, &monitor_leave,
                                  &monitor_lock_stats, &monitor_stranded, &monitor_take_screen,
                                  &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
-                                 &monitor_pointer, &monitor_snapshot, &monitor_inspect,
-                                 &monitor_rescue, &monitor_disk});
+                                 &monitor_pointer, &monitor_snapshot, &monitor_tasks,
+                                 &monitor_inspect, &monitor_rescue, &monitor_disk});
     if (!timer_device.init(machine, exec)) {
         fail("timer init failed");
         return false;

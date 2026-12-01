@@ -393,6 +393,27 @@ void nothing_stands_in_front_of_the_owner() {
     lock.unlock();
 }
 
+// An interrupt handler takes a free lock, also past an owner, is let in
+// without a take where its own processor holds the lock, and stays out where
+// another does.
+void an_interrupt_is_let_in_past_its_own_processors_hold() {
+    Lock lock;
+    CHECK_EQ(lock.enter_from_interrupt(0), LockEntry::Taken);
+    CHECK(lock.held_by(0));
+    CHECK_EQ(lock.enter_from_interrupt(0), LockEntry::Held);
+    CHECK(lock.held_by(0));
+    lock.unlock();
+    lock.lock(1);
+    CHECK_EQ(lock.enter_from_interrupt(0), LockEntry::Busy);
+    CHECK(lock.held_by(1));
+    CHECK(lock.claim(1));
+    CHECK_EQ(lock.enter_from_interrupt(0), LockEntry::Busy);
+    lock.unlock();
+    CHECK_EQ(lock.enter_from_interrupt(0), LockEntry::Taken);
+    lock.unlock();
+    CHECK(lock.owned_by(1));
+}
+
 void the_holder_gives_a_noted_processor_its_turn() {
     Lock lock;
     lock.lock(0);
@@ -498,6 +519,7 @@ int main() {
     turns_go_round();
     nothing_stands_in_front_of_the_owner();
     the_holder_gives_a_noted_processor_its_turn();
+    an_interrupt_is_let_in_past_its_own_processors_hold();
     threads_count_under_contention();
     waiters_stay_out_between_the_owners_holds();
     ownership_passes_between_contending_threads();

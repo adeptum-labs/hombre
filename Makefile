@@ -622,7 +622,10 @@ check-smp: image image-fault5
 # all again. The same holds once a command that keeps Forbid for a while lets
 # go, though the toggle came while it forbade. While a program that another
 # started with System() spins, the shell still reads its keys and runs a
-# command.
+# command. One started so under Forbid keeps the system's lock: the monitor
+# ends it all the same, whether it runs on the monitor's processor, as the
+# first one does, or may have gone on on another while it waited, as the second,
+# and the shell goes on.
 MP_TYPE_STRESS := sendkey m;sendkey p;sendkey s;sendkey t;sendkey r;sendkey e;sendkey s;sendkey s;sendkey ret
 MP_TYPE_SPIN := r u n spc s p i n t e s t spc n ret
 MP_TYPE_HOLD := sendkey r;sendkey u;sendkey n;sendkey spc;sendkey s;sendkey p;sendkey i;sendkey n;sendkey t;sendkey e;sendkey s;sendkey t;sendkey spc;sendkey t;sendkey ret
@@ -632,6 +635,13 @@ MP_TOGGLE := sendkey c;$(WAIT_1S)
 MP_STRESS_MONITOR := sendkey f12;$(WAIT_1S);$(MP_TOGGLE);$(MP_TOGGLE);$(MP_TOGGLE);$(MP_TOGGLE);sendkey f12;$(MONITOR_STEP)
 MP_ONE_AND_ALL := $(WAIT_1S);sendkey f12;$(WAIT_3S);sendkey c;$(WAIT_3S);sendkey c;$(WAIT_3S);sendkey f12;$(MONITOR_STEP)
 MP_ONE_UNDER_FORBID := $(MP_TYPE_HOLD);$(WAIT_3S);sendkey f12;$(MONITOR_STEP);sendkey c;$(WAIT_4S);$(WAIT_4S);sendkey f12;$(MONITOR_STEP);sendkey f12;$(WAIT_3S)
+# The monitor's End of the third task listed, once the window has had time to
+# find the lock busy, and then a command.
+MP_END_HELD := sendkey f12;$(WAIT_3S);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(WAIT_1S);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(WAIT_3S)
+MP_TYPE_LATER := sendkey r;sendkey u;sendkey n;sendkey spc;sendkey s;sendkey p;sendkey i;sendkey n;sendkey t;sendkey e;sendkey s;sendkey t;sendkey spc;sendkey d;sendkey ret
+MP_HELD_ENDED := "spintest: spinning" "spintest: spinning" "exec: ending C:spintest" \
+                 "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
+                 "m68k: C:version returned 0"
 
 check-mp: image $(TEST_DISK)
 	tools/boot_check.sh --smp 4 --disk $(TEST_DISK) \
@@ -672,6 +682,13 @@ check-mp: image $(TEST_DISK)
 	    "smp: 4 cpus run tasks" "shell: line: version" "m68k: C:version returned 0"
 	bash tools/log_order.sh build/serial.log "spintest: spinning" \
 	    "spintest: spinning" "shell: line: version" "m68k: C:version returned 0"
+	tools/boot_check.sh --smp 4 --disk $(TEST_DISK) \
+	    --keys "r u n spc s p i n t e s t spc f ret" \
+	    --mouse-after "spintest: spinning" \
+	    --mouse "$(WAIT_3S);$(MP_END_HELD);$(MP_TYPE_LATER);$(WAIT_4S);$(MP_END_HELD)" \
+	    --absent "panic:" --absent "watchdog:" --absent "exec: cannot end" \
+	    "smp: 4 cpus run tasks" $(MP_HELD_ENDED)
+	bash tools/log_order.sh build/serial.log $(MP_HELD_ENDED) $(MP_HELD_ENDED)
 	$(MAKE) --no-print-directory check-idle
 
 # A machine that idles at the shell's prompt takes the system's lock little

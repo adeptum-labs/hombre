@@ -2775,6 +2775,36 @@ void a_chain_shows_its_registers() {
     CHECK(!g_jit.chain_registers(Jit::kMaxCores, seen));
 }
 
+// A chain that keeps the lock works on a copy of the registers too: its own
+// processor, as from an interrupt there, is shown that copy.
+void a_chain_that_keeps_the_lock_shows_its_processor_its_registers() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(5);
+    task.releasable = false;
+    task.cpu.a[7] = kStack;
+    task.cpu.d[2] = 0x12345678;
+    r.program(kCode, {0x7001});  // MOVEQ #1,D0
+    CpuState seen{};
+    bool shown = false;
+    bool other = true;
+    bool outside = true;
+    task.on_serialize = [&] {
+        // What the machine holds meanwhile is as old as the chain.
+        r.m.cpu.d[2] = 0;
+        shown = g_jit.chain_registers(5, seen);
+        other = g_jit.chain_registers(6, seen);
+        outside = !g_jit.in_translated_code(5);
+    };
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK_EQ(task.releases, 0u);
+    CHECK(shown);
+    CHECK(!other);
+    CHECK(outside);  // it holds the lock, so no pause waits for it
+    CHECK_EQ(seen.d[2], 0x12345678u);
+    CHECK(!g_jit.chain_registers(5, seen));
+}
+
 void events_reach_the_processor_they_are_for() {
     Rig r;
     SharedHost h(r.m);
@@ -4249,6 +4279,7 @@ int main() {
     the_budget_and_faults_end_a_chain();
     events_reach_the_processor_they_are_for();
     a_chain_shows_its_registers();
+    a_chain_that_keeps_the_lock_shows_its_processor_its_registers();
     a_stop_asked_for_before_a_chain_lets_one_block_run();
     a_stop_or_a_removal_from_outside_ends_the_run();
     each_processor_serializes_once_for_new_code();

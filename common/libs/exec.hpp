@@ -775,7 +775,9 @@ public:
 
     // Fills out with the task in scheduler slot when it is Ready, Running or
     // Waiting: its address, name, state, priority and whether it holds Forbid
-    // and Disable. Reads only, for the system monitor. False otherwise.
+    // and Disable. Reads only, for the system monitor, which asks from an
+    // interrupt, also while a processor changes what is read; the answer may
+    // then be half changed. False otherwise.
     bool task_info(u32 slot, TaskInfo& out) const;  // helper: reads exec's state
 
     // True while the running task holds Forbid or Disable, so code that must

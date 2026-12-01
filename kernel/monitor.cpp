@@ -30,6 +30,7 @@
 #include "../common/monitor_hotkey.hpp"
 #include "../common/monitor_paint.hpp"
 #include "../common/monitor_ui.hpp"
+#include "../common/monitor_visit.hpp"
 #include "../common/pointer_paint.hpp"
 #include "../common/port_io.hpp"
 #include "../common/serial.hpp"
@@ -60,9 +61,6 @@ constexpr u32 kBands = (kMonitorHeight + kBandRows - 1) / kBandRows;
 constexpr u32 kBackdrop = 0xAAAAAA;
 constexpr u32 kLogLineBytes = 128;
 constexpr u32 kLogLines = 64;
-// How long the system's lock may be busy before the window shows the snapshot
-// taken last instead of waiting for a new one.
-constexpr u64 kBusyUs = 500000;
 // How often the tasks are looked over for one left waiting.
 constexpr u64 kWatchUs = 100000;
 // How long after the monitor opens, or the processors that run tasks change,
@@ -141,6 +139,9 @@ constinit u32 polls_at_close = 0;
 constinit u64 taken_us = 0;
 constinit u64 next_watch_us = 0;
 constinit bool summary_logged = false;
+// Whether the log has told, since the monitor opened, of a lock that stayed
+// busy.
+constinit bool busy_logged = false;
 // When to log where the tasks run, 0 for not, and whether one processor alone
 // ran them when last looked.
 constinit u64 report_us = 0;
@@ -157,16 +158,6 @@ void log_text(const char* text) {
     LogLine line;
     line.add(text);
     log_lines.push(line);
-}
-
-bool enter_system() {
-    return monitor_host.enter == nullptr || monitor_host.enter();
-}
-
-void leave_system() {
-    if (monitor_host.leave != nullptr) {
-        monitor_host.leave();
-    }
 }
 
 void log_lock_stats() {
@@ -191,14 +182,8 @@ void log_lock_stats() {
 
 void watch_tasks(u64 now) {
     // A look the lock is busy for is tried again at the next tick.
-    if (monitor_host.stranded == nullptr || now < next_watch_us || !enter_system()) {
-        return;
-    }
-    next_watch_us = now + kWatchUs;
     MonitorStranded stranded;
-    const bool found = monitor_host.stranded(now, stranded);
-    leave_system();
-    if (!found) {
+    if (!monitor_watch(monitor_host, now, next_watch_us, kWatchUs, stranded)) {
         return;
     }
     LogLine line;
@@ -354,6 +339,7 @@ void open_monitor() {
     next_render_us = 0;
     next_redraw_us = 0;
     summary_logged = false;
+    busy_logged = false;
     inspected = MonitorRequest{};
     taken_us = clock_us();
     report_us = taken_us + kReportUs;
@@ -519,26 +505,32 @@ void log_inspect(const MonitorInspect& out) {
     log_lines.push(line);
 }
 
-// Asks the machine how it is and lays the window out to match. While the
-// system's lock stays busy the snapshot taken last is shown again; false,
-// with nothing done, until it has been busy that long.
+void inspect_task(const TrapFrame& frame) {
+    if (inspected.op != MonitorOp::Inspect || monitor_host.inspect == nullptr) {
+        return;
+    }
+    monitor_host.inspect(inspected.slot, inspected.task_addr, frame, snapshot.inspect);
+    if (snapshot.inspect.valid && !inspect_logged) {
+        inspect_logged = true;
+        log_inspect(snapshot.inspect);
+    }
+}
+
+// Asks the machine how it is and lays the window out to match. While another
+// processor keeps the system's lock, the tasks alone are asked for, and the
+// rest of the snapshot taken last is shown again; false, with nothing done,
+// until the lock has been busy that long.
 bool refresh_window(u64 now, const TrapFrame& frame) {
-    const bool entered = enter_system();
-    if (entered) {
-        taken_us = now;
-        if (monitor_host.snapshot != nullptr) {
-            monitor_host.snapshot(snapshot);
-        }
-        if (inspected.op == MonitorOp::Inspect && monitor_host.inspect != nullptr) {
-            monitor_host.inspect(inspected.slot, inspected.task_addr, frame, snapshot.inspect);
-            if (snapshot.inspect.valid && !inspect_logged) {
-                inspect_logged = true;
-                log_inspect(snapshot.inspect);
-            }
-        }
-        leave_system();
-    } else if (now - taken_us < kBusyUs) {
+    const MonitorRead read = monitor_read(monitor_host, snapshot, now - taken_us,
+                                          [&frame] { inspect_task(frame); });
+    if (read == MonitorRead::Nothing) {
         return false;
+    }
+    if (read == MonitorRead::Whole) {
+        taken_us = now;
+    } else if (!busy_logged) {
+        busy_logged = true;
+        log_text("monitor: the system stays busy");
     }
     fill_cpus(snapshot);
     fill_task_cpu(snapshot);
@@ -550,7 +542,7 @@ bool refresh_window(u64 now, const TrapFrame& frame) {
             row = true;
         }
     }
-    if (entered) {
+    if (read == MonitorRead::Whole) {
         if (!summary_logged) {
             summary_logged = true;
             seen_one_core = snapshot.one_core;
@@ -665,10 +657,9 @@ void run_monitor(const TrapFrame& frame) {
     } else if (restoring && now >= restore_us) {
         if (monitor_host.polls() != polls_at_close) {
             restoring = false;
-        } else if (enter_system()) {
+        } else if (const MonitorVisit visit(monitor_host); visit.may_read()) {
             restoring = false;
             monitor_host.refresh_screen();
-            leave_system();
         }
     }
 }

@@ -24,7 +24,9 @@
 | starts with t it holds Forbid for HOLD_TICKS only: it says so before it
 | forbids, watches the clock, permits, says that too and loops on. With one
 | that starts with s it runs "spintest n" through System(), which spins in a
-| run nested in that call.
+| run nested in that call. With one that starts with f it does so under
+| Forbid, and with d it first waits a second, so that it may go on on another
+| processor, and then does as with f.
 
         .set    Forbid, -132
         .set    Permit, -138
@@ -33,6 +35,7 @@
         .set    Write, -48
         .set    Output, -60
         .set    DateStamp, -192
+        .set    Delay, -198
         .set    SystemTagList, -606
 
         .set    ds_Minute, 4
@@ -40,6 +43,7 @@
         .set    DATESTAMP_BYTES, 12
         .set    TICKS_PER_MINUTE, 3000
         .set    HOLD_TICKS, 400
+        .set    DELAY_TICKS, 50
         .set    RETURN_FAIL, 20
 
         .text
@@ -66,12 +70,23 @@ _start:
         beq.s   timed
         cmpi.b  #'s',%d3
         beq.s   nested
+        cmpi.b  #'f',%d3
+        beq.s   held
+        cmpi.b  #'d',%d3
+        beq.s   later
         jsr     Forbid(%a6)
 spin:   bra.s   spin
 
 fail:   moveq   #RETURN_FAIL,%d0
         movem.l (%sp)+,%d2-%d3/%a5-%a6
         rts
+
+| Waits, then forbids and goes on as nested does.
+later:  moveq   #DELAY_TICKS,%d1
+        movea.l %a5,%a6
+        jsr     Delay(%a6)
+        movea.l 4.w,%a6
+held:   jsr     Forbid(%a6)
 
 | Runs "spintest n" through System, so that it spins in a run inside a native.
 nested: lea     inner(%pc),%a0

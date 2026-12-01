@@ -1919,7 +1919,10 @@ bool Jit::in_translated_code(u32 core) const {
 }
 
 bool Jit::chain_registers(u32 core, CpuState& out) const {
-    if (!in_translated_code(core)) {
+    const bool own = core < kMaxCores && shared() &&
+                     __atomic_load_n(&cores_[core].chaining, __ATOMIC_ACQUIRE) != 0 &&
+                     host_.core(host_.ctx) == core;
+    if (!own && !in_translated_code(core)) {
         return false;
     }
     out = cores_[core].chain.cpu;
@@ -2167,6 +2170,7 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     u8* const window = window_ != 0 ? base + window_ : nullptr;
     detail::ChainState& chain = core.chain;
     chain = detail::ChainState{cpu, window, window_, 0};
+    __atomic_store_n(&core.chaining, 1u, __ATOMIC_RELEASE);
     (void)take_event(core, kLeave);  // asked for by a pause that is over
     if (release) {
         if (window != nullptr) {
@@ -2199,6 +2203,7 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
         chain.window = window;
     }
     cpu = chain.cpu;
+    __atomic_store_n(&core.chaining, 0u, __ATOMIC_RELEASE);
     budget_left_ = left;
     if (chain.written != 0 && !gone) {
         // Only what was stored to: the host may have changed the rest.

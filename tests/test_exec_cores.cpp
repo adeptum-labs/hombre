@@ -3113,6 +3113,60 @@ void an_end_reaches_a_command_computing_elsewhere() {
     CHECK_EQ(g_exec.scheduler().find(c.shell), -1);
 }
 
+// An End as the system monitor asks for it: queued by its interrupt, and
+// taken by the processor that next holds the lock and looks.
+struct QueuedEnd {
+    u32 slot = 0;
+    u32 task = 0;
+    bool queued = false;
+
+    static void take(void* ctx) {
+        QueuedEnd& end = *static_cast<QueuedEnd*>(ctx);
+        if (std::exchange(end.queued, false)) {
+            g_exec.request_rescue(Rescue::End, end.slot, end.task);
+        }
+    }
+};
+
+// The monitor's interrupt comes while a command under Forbid computes in a run
+// that keeps the lock. On the processor that holds it the monitor is let in,
+// on another it stays out; either way it is told of the shell and of the
+// processor that runs it, and its End reaches the command at the next block.
+void an_end_reaches_a_command_that_keeps_the_lock(u32 monitor_core) {
+    ShellCommand<Processors> c(100000);
+    QueuedEnd end;
+    LockEntry entry = LockEntry::Taken;
+    bool listed = false;
+    c.at_start = [&] {
+        c.m.cores.on_serialize = [&] {
+            CHECK(c.m.cores.lock.held_by(0));
+            CHECK(!g_jit.in_translated_code(0));
+            entry = c.m.cores.lock.enter_from_interrupt(monitor_core);
+            const u32 s = static_cast<u32>(slot_of(c.shell));
+            TaskInfo info;
+            listed = g_exec.task_info(s, info) && info.task_addr == c.shell &&
+                     info.state == TaskState::Running && info.core == 0 && info.forbid;
+            end = {s, c.shell, true};
+            g_jit.raise_attention();
+        };
+    };
+    c.body = [&] {
+        from_cpp(exec_lvo::Forbid);
+        c.ended = run_segment(c.m.r);
+    };
+    g_exec.set_rescue_source(&QueuedEnd::take, &end);
+    c.start();  // back once the shell is gone
+    g_exec.set_rescue_source(nullptr, nullptr);
+    CHECK_EQ(entry, monitor_core == 0 ? LockEntry::Held : LockEntry::Busy);
+    CHECK(listed);
+    CHECK_EQ(c.ended, ExitReason::Stopped);
+    CHECK(c.counted() < 100000u);
+    CHECK_EQ(g_exec.scheduler().find(c.shell), -1);
+    CHECK(c.m.cores.lock.held_by(0));
+    CHECK(nobody_owns(c.m));
+    CHECK(lets_in(c.m, 1));
+}
+
 // The poll at a slice's end brings Ctrl+C to a command RunCommand runs.
 template <typename Cores>
 void ctrl_c_reaches_a_command_run_by_a_native() {
@@ -4763,6 +4817,8 @@ int main() {
     an_end_reaches_a_preempted_command<OneProcessor>();
     an_end_reaches_a_preempted_command<Processors>();
     an_end_reaches_a_command_computing_elsewhere();
+    an_end_reaches_a_command_that_keeps_the_lock(0);
+    an_end_reaches_a_command_that_keeps_the_lock(1);
     ctrl_c_reaches_a_command_run_by_a_native<OneProcessor>();
     ctrl_c_reaches_a_command_run_by_a_native<Processors>();
     commands_run_by_natives_move_between_processors();
