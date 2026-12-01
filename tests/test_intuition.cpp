@@ -1741,6 +1741,39 @@ void writes_to_the_screen_bitmap_stay_in_the_window_under_them() {
     CHECK_EQ(window_pixel(r, window, 65, 12), 1u);
 }
 
+// What a program drew through the screen's RastPort before a window opens
+// stays with the window that lay under it, and does not show in the new
+// one, as SysInfo's memory window over its main window shows.
+void screen_drawing_before_a_window_opens_stays_under_it() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 200, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 0, 0, 640, 200, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    const u32 under = open_win(r, kNewWindow);
+    CHECK(under != 0);
+    const u32 srp = screen + sc_RastPort;
+    r.cpu().a[1] = srp;
+    r.cpu().d[0] = 3;
+    r.call(Base::Graphics, graphics_lvo::SetAPen);
+    r.cpu().a[1] = srp;
+    r.cpu().d[0] = 100;
+    r.cpu().d[1] = 50;
+    r.cpu().d[2] = 120;
+    r.cpu().d[3] = 60;
+    r.call(Base::Graphics, graphics_lvo::RectFill);
+    CHECK_EQ(screen_pixel(r, screen, 110, 55), 3u);
+    put_new_window(r, kNewWindow, 50, 20, 300, 100, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    const u32 over = open_win(r, kNewWindow);
+    CHECK(over != 0);
+    CHECK_EQ(window_pixel(r, over, 60, 35), 0u);
+    CHECK_EQ(screen_pixel(r, screen, 110, 55), 0u);
+    CHECK_EQ(window_pixel(r, under, 110, 55), 3u);
+    r.cpu().a[0] = over;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    CHECK_EQ(screen_pixel(r, screen, 110, 55), 3u);
+}
+
 // A program may change its screen's BitMap: compose keeps to what the
 // bitmap has now, and never to what it had when it was last composed.
 void a_reshaped_screen_bitmap_is_composed_within_it() {
@@ -12087,6 +12120,7 @@ int main() {
     clip_blit_uses_window_coordinates();
     writes_to_the_screen_bitmap_stay_in_the_window_under_them();
     a_reshaped_screen_bitmap_is_composed_within_it();
+    screen_drawing_before_a_window_opens_stays_under_it();
     gimme_zero_zero_window_draws_inside_its_borders();
     super_bitmap_window_shows_and_keeps_its_bitmap();
     super_bitmap_window_shows_more_of_it_when_sized();

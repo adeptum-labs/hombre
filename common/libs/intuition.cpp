@@ -5656,6 +5656,8 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         b.w16(inner_layer + ndk::ly_Flags, refresh | backdrop);
     }
 
+    // What a program drew on the screen before stays with what lay there.
+    adopt_screen_writes(screen);
     WindowRecord* rec = window_records_.add();
     rec->addr = window;
     // The Workbench's windows stay the Workbench's even when IPrefs' task
