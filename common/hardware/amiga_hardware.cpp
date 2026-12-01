@@ -72,6 +72,7 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     timing_ = &timing;
     clock_ = clock;
     clock_ctx_ = ctx;
+    rom_ = nullptr;
     custom_.reset();
     cia_a_.reset(kCiaAInputMask, kCiaAInputLevels);
     cia_b_.reset(kCiaBInputMask, kCiaBInputLevels);
@@ -107,7 +108,14 @@ void AmigaHardware::write(u32 addr, u32 size, u32 value) {
     write_byte(addr, static_cast<u8>(value & 0xFF), video);
 }
 
+void AmigaHardware::set_rom(const u8* image) {
+    rom_ = image;
+}
+
 u32 AmigaHardware::read_byte(u32 addr, const VideoNow& video) {
+    if (rom_ != nullptr && addr >= kRomStart && addr < kHardwareEnd) {
+        return rom_[addr - kRomStart];
+    }
     if (is_cia(addr)) {
         if (selects_cia_a(addr)) {
             return cia_a_.read(cia_register(addr), video.frames);

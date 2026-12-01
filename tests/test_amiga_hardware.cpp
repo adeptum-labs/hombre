@@ -264,6 +264,30 @@ void polling_vhpos_terminates_with_an_advancing_clock() {
     CHECK(r.clock.calls >= 2u);
 }
 
+// The last 512 KiB show the memory under them, as a ROM does, and ignore
+// writes; the CIAs below them are untouched.
+void the_rom_range_shows_its_memory_and_ignores_writes() {
+    Rig r;
+    static u8 image[kHardwareEnd - kRomStart];
+    for (u32 i = 0; i < sizeof image; ++i) {
+        image[i] = static_cast<u8>(i * 7 + 3);
+    }
+    CHECK_EQ(r.hardware.read(kRomStart, 1), 0u);
+    r.hardware.set_rom(image);
+    CHECK_EQ(r.hardware.read(kRomStart, 1), image[0]);
+    CHECK_EQ(r.hardware.read(kRomStart + 1, 1), image[1]);
+    CHECK_EQ(r.hardware.read(kRomStart + 4, 2), static_cast<u32>(image[4] << 8 | image[5]));
+    CHECK_EQ(r.hardware.read(kRomStart + 8, 4),
+             static_cast<u32>(image[8] << 24 | image[9] << 16 | image[10] << 8 | image[11]));
+    CHECK_EQ(r.hardware.read(kHardwareEnd - 1, 1), image[sizeof image - 1]);
+    // A long at the end reads past it: zero there.
+    CHECK_EQ(r.hardware.read(kHardwareEnd - 2, 4) & 0xFFFFu, 0u);
+    r.hardware.write(kRomStart, 1, 0xFF);
+    CHECK_EQ(r.hardware.read(kRomStart, 1), image[0]);
+    CHECK_EQ(r.hardware.read(kRomStart - 1, 1), 0u);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1), 0xFCu);
+}
+
 }  // namespace
 
 int main() {
@@ -284,5 +308,6 @@ int main() {
     an_ntsc_machine_answers_as_one();
     time_of_day_survives_a_change_of_standard();
     polling_vhpos_terminates_with_an_advancing_clock();
+    the_rom_range_shows_its_memory_and_ignores_writes();
     return check::finish("test_amiga_hardware");
 }

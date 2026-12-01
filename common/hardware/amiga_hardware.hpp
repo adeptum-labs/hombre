@@ -41,6 +41,9 @@ public:
     using ClockFn = u64 (*)(void* ctx);
 
     void init(const VideoTiming& timing, ClockFn clock, void* ctx);
+    // The bytes the ROM range, from kRomStart to the end of the hardware's,
+    // shows. Called once, after init(), before any other processor reads.
+    void set_rom(const u8* image);
     u32 read(u32 addr, u32 size);
     void write(u32 addr, u32 size, u32 value);
 
@@ -55,6 +58,7 @@ private:
     Cia cia_a_;
     Cia cia_b_;
     const VideoTiming* timing_;
+    const u8* rom_;
     ClockFn clock_;
     void* clock_ctx_;
 };

@@ -26,12 +26,14 @@
 #include "../types.hpp"
 
 // The guest address range that holds hardware instead of memory: the CIAs
-// from 0xA00000 and the custom chips from 0xDFF000. Everything else in the
-// range reads zero and ignores writes.
+// from 0xA00000 and the custom chips from 0xDFF000. The last 512 KiB, where a
+// Kickstart ROM sits, show the memory under them and ignore writes. Everything
+// else in the range reads zero and ignores writes.
 
 namespace hombre {
 
 inline constexpr u32 kHardwareStart = 0xA00000;
 inline constexpr u32 kHardwareEnd = 0x1000000;
+inline constexpr u32 kRomStart = 0xF80000;
 
 }
