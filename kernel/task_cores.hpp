@@ -77,8 +77,9 @@ bool task_cores_self(u32& core);
 bool task_cores_include(u32 apic_id);
 
 // For every processor's timer tick, with what it interrupted: at the end of a
-// time slice the translator ends the processor's chain of blocks. Nothing
-// where only one processor runs tasks.
+// time slice the translator ends the processor's chain of blocks, the one
+// processor's too where only one runs tasks. Nothing for a processor that runs
+// none.
 void task_cores_tick(const TrapFrame& frame, bool slice_end, m68k::Jit& jit);
 
 // The last tick of processor core, which is not the caller's. False where

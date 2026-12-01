@@ -1779,7 +1779,6 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     native_frame_ = NativeFrame{};
     in_block_native_ = false;
     open_ = false;
-    attention_ = false;
     attention_hook_ = nullptr;
     attention_ctx_ = nullptr;
     flush();
@@ -1861,10 +1860,9 @@ bool Jit::set_core_host(const CoreHost& host) {
         }
     }
     host_ = host;
-    // An interrupt that raises attention from here on posts it itself.
+    // An interrupt that raises attention from here on posts it to each itself.
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    if (attention_) {
-        attention_ = false;
+    if (take_event(cores_[0], kAttention)) {
         raise_attention();
     }
     return true;
@@ -1885,33 +1883,21 @@ void Jit::request_resched(u32 core) {
     post_event(core, kResched);
 }
 
-void Jit::raise_attention() {
-    if (!shared()) {
-        attention_ = true;
-        return;
+void Jit::end_chain_at_permit(u32 nest_counts) {
+    if (!shared() && machine_ != nullptr && machine_->mem.range_ok(nest_counts, 2)) {
+        cores_[0].permit = machine_->mem.base + nest_counts;
     }
-    for (u32 core = 0; core < kMaxCores; ++core) {
+}
+
+void Jit::raise_attention() {
+    const u32 count = shared() ? kMaxCores : 1;
+    for (u32 core = 0; core < count; ++core) {
         post_event(core, kAttention);
     }
 }
 
 void Jit::raise_attention(u32 core) {
-    if (shared()) {
-        post_event(core, kAttention);
-    } else {
-        attention_ = true;
-    }
-}
-
-bool Jit::take_attention() {
-    if (shared()) {
-        return take_event(own_core(), kAttention);
-    }
-    if (!attention_) {
-        return false;
-    }
-    attention_ = false;
-    return true;
+    post_event(shared() ? core : 0, kAttention);
 }
 
 bool Jit::in_translated_code(u32 core) const {
@@ -1919,9 +1905,9 @@ bool Jit::in_translated_code(u32 core) const {
 }
 
 bool Jit::chain_registers(u32 core, CpuState& out) const {
-    const bool own = core < kMaxCores && shared() &&
+    const bool own = core < kMaxCores &&
                      __atomic_load_n(&cores_[core].chaining, __ATOMIC_ACQUIRE) != 0 &&
-                     host_.core(host_.ctx) == core;
+                     (shared() ? host_.core(host_.ctx) : 0) == core;
     if (!own && !in_translated_code(core)) {
         return false;
     }
@@ -2136,10 +2122,11 @@ void Jit::dispatch(u32 opcode) {
 }
 
 // A block may be written over code the processor has run before, even after
-// it serialized for an earlier one: the count tells it of each.
+// it serialized for an earlier one: the count tells it of each. One processor
+// alone sees its own writes.
 void Jit::serialize_for_new_code(Core& core) {
     const u64 published = __atomic_load_n(&published_, __ATOMIC_ACQUIRE);
-    if (core.published != published) {
+    if (shared() && core.published != published) {
         host_.serialize(host_.ctx);
         core.published = published;
     }
@@ -2147,7 +2134,9 @@ void Jit::serialize_for_new_code(Core& core) {
 
 // Runs blocks from code on, on the processor's own copy of the registers and
 // without the lock if the host lets this run go on without it, until
-// something needs the lock. A block that is cached is found without it.
+// something needs the lock or the host: a native, an exit, the end of the
+// budget, a block not yet translated, an event or the permit the chain is to
+// end at. A block that is cached is found without the lock.
 void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     CpuState& cpu = machine_->cpu;
     u8* const base = machine_->mem.base;
@@ -2159,7 +2148,7 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     // already told to stop is its last.
     const bool watched = kBlockWatch && block_watch_ != nullptr;
     const bool stopping = stop_;
-    const bool release = !watched && open_ && host_.may_release(host_.ctx);
+    const bool release = !watched && open_ && shared() && host_.may_release(host_.ctx);
     // In a run that is not open, a resched waits for the hook of an open one.
     const u32 wanted = kAttention | kLeave | (open_ ? kResched : 0);
     // What the chain needs of the Jit is taken now: without the lock the
@@ -2168,6 +2157,8 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     // The window in guest memory, which holds the running task's own bytes
     // while the lock is held.
     u8* const window = window_ != 0 ? base + window_ : nullptr;
+    const u8* const permit = core.permit;
+    core.permit = nullptr;
     detail::ChainState& chain = core.chain;
     chain = detail::ChainState{cpu, window, window_, 0};
     __atomic_store_n(&core.chaining, 1u, __ATOMIC_RELEASE);
@@ -2193,6 +2184,7 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     } while (aline == 0 && chain.cpu.exit == ExitReason::None && chain.written == 0 &&
              !watched && !stopping && count != max_blocks && left != 0 &&
              (__atomic_load_n(&core.events, __ATOMIC_RELAXED) & wanted) == 0 &&
+             (permit == nullptr || (permit[0] & permit[1]) != 0xFF) &&
              (code = lookup(chain.cpu.pc)) != nullptr);
     bool gone = false;
     if (release) {
@@ -2229,8 +2221,6 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
         return ExitReason::Unimplemented;  // not initialised
     }
     CpuState& cpu = machine_->cpu;
-    const Enter enter =
-        reinterpret_cast<Enter>(reinterpret_cast<usize>(region_.exec + prelude_.enter));
     if (run_depth_ == 0) {
         budget_left_ = max_blocks;
     }
@@ -2242,7 +2232,7 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
     cpu.exit = ExitReason::None;
     u64 count = 0;
     while (cpu.exit == ExitReason::None) {
-        if (take_attention() && attention_hook_ != nullptr) {
+        if (take_event(own_core(), kAttention) && attention_hook_ != nullptr) {
             attention_hook_(attention_ctx_);
         }
         if (stop_) {
@@ -2259,11 +2249,9 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
             break;
         }
         if (open_) {
-            if (shared()) {
-                // The hook serves what ended the last chain. It may switch
-                // tasks, and this one go on on another processor.
-                (void)take_event(own_core(), kResched);
-            }
+            // The hook serves what ended the last chain. It may switch tasks,
+            // and this one go on on another processor.
+            (void)take_event(own_core(), kResched);
             if (preempt_hook_ != nullptr) {
                 preempt_hook_(preempt_ctx_);
                 if (cpu.exit != ExitReason::None) {
@@ -2283,16 +2271,7 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
                 break;
             }
         }
-        if (shared()) {
-            run_chain(code, count, max_blocks);
-            continue;
-        }
-        ++count;
-        --budget_left_;
-        const u32 aline = enter(&cpu, machine_->mem.base, machine_->mem.size, code);
-        if (aline != 0 && cpu.exit == ExitReason::None) {
-            dispatch(aline);
-        }
+        run_chain(code, count, max_blocks);
     }
     open_ = caller_open;
     if (--run_depth_ == 0) {

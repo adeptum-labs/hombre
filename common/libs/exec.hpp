@@ -378,8 +378,8 @@ struct TaskHost {
     // Frees the context of a removed task that no processor runs or stands on.
     void (*destroy)(void* ctx, u32 id) = nullptr;
     // True once per time slice of the calling processor (take_need_resched).
-    // With several processors the tick that sets it also calls
-    // Jit::request_resched for its processor.
+    // The tick that sets it also calls Jit::request_resched for its
+    // processor, which has the preempt hook ask.
     bool (*slice_over)(void* ctx) = nullptr;
     // Polls input and flushes the display without halting; called at slice
     // end. With several processors every one calls it, holding the lock, also

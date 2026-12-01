@@ -6680,6 +6680,12 @@ void Exec::maybe_preempt() {
     // With several processors a library's code run as under Forbid is not
     // preempted either.
     if (forbidden() || (multi_ && forbid_scopes_ != 0)) {
+        // One processor has no window to tell of an instruction that permits.
+        // The chain of blocks ends there, for what is owed then: a switch, or
+        // the poll and the preemption of a time slice that has ended.
+        if (!multi_) {
+            m_->jit->end_chain_at_permit(base_ + IDNestCnt);
+        }
         return;
     }
     const bool has_timers = has_pending_timers();

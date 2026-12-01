@@ -190,11 +190,12 @@ public:
     // task at a time, whose registers and run state the host has in the
     // machine and the Jit while that processor holds the lock.
     //
-    // An open run (see call_guest) chains blocks on a copy of the registers
-    // its processor keeps, without the lock if may_release allows it. It takes
-    // the lock again for a native, an exit, the end of its budget, a block
-    // not yet translated, a store to the window or an event for the
-    // processor.
+    // A run chains blocks on a copy of the registers its processor keeps. A
+    // chain ends for a native, an exit, the end of the budget, a block not yet
+    // translated, a store to the window, an event for the processor or what
+    // end_chain_at_permit asked for. An open run (see call_guest) chains
+    // without the lock if may_release allows it, and takes it again as the
+    // chain ends. Without a host the one processor chains the same way.
     struct CoreHost {
         // The calling processor, below kMaxCores.
         u32 (*core)(void* ctx) = nullptr;
@@ -298,10 +299,21 @@ public:
     bool set_core_host(const CoreHost& host);
 
     // Makes the processor end its chain of blocks and call the preempt hook:
-    // when its time slice ends, or another processor has work for it. A task
-    // is stopped from another processor by marking its saved run state and
-    // calling this.
+    // when its time slice ends, or another processor has work for it. An
+    // interrupt may call it. A loop of translated blocks that calls no native
+    // calls the hooks only once its chain ends, as this and raise_attention
+    // make it do. A task is stopped from another processor by marking its
+    // saved run state and calling this. Where there is one processor it is
+    // number 0.
     void request_resched(u32 core);
+
+    // For the preempt hook of the one processor there is without a host: the
+    // chain it goes on with also ends after the first block that leaves both
+    // bytes at the guest address 0xFF, as ExecBase's nest counts are where a
+    // switch is permitted. For that chain only, so a hook that still finds
+    // the switch forbidden asks again. An address outside guest memory asks
+    // for nothing. Several processors have the window tell of such a store.
+    void end_chain_at_permit(u32 nest_counts);
 
     // Returns once no other processor runs translated code without the
     // lock, having made those that did leave after their block. They stay
@@ -317,12 +329,12 @@ public:
     // a look from outside, which may find them between two instructions or half
     // written. A processor in translated code without the lock is shown to
     // anyone; in a chain that keeps the lock, or on its way in or out of one,
-    // only to itself, as from an interrupt there. False, and nothing in out,
-    // for any other.
+    // only to itself, as from an interrupt there, and so is the one processor
+    // there is without a host. False, and nothing in out, for any other.
     bool chain_registers(u32 core, CpuState& out) const;
 
-    // Called at the top of the run loop of an open run. With a CoreHost that
-    // is once for each chain of blocks.
+    // Called at the top of the run loop of an open run, which is once for each
+    // chain of blocks.
     void set_preempt_hook(PreemptHook fn, void* ctx) {
         preempt_hook_ = fn;
         preempt_ctx_ = ctx;
@@ -399,8 +411,9 @@ public:
     // How many runs are inside one another; 0 outside 68000 code.
     u32 run_depth() const { return run_depth_; }
 
-    // Ends the running task's 68000 code, at every depth, with Stopped,
-    // before its next block.
+    // Ends the running task's 68000 code, at every depth, with Stopped: after
+    // one more block where the preempt hook asks for it, before the next one
+    // otherwise. For a native or a hook, not for an interrupt.
     void request_stop() { stop_ = true; }
 
     // True once request_stop was called and the running task's 68000 code
@@ -408,8 +421,8 @@ public:
     bool stop_requested() const { return stop_; }
 
     // Called once, before the next block at any depth, after
-    // raise_attention, which an interrupt may call. With a CoreHost each
-    // processor it was raised for calls it once.
+    // raise_attention, which an interrupt may call and which ends a chain.
+    // With a CoreHost each processor it was raised for calls it once.
     void set_attention_hook(PreemptHook fn, void* ctx) {
         attention_hook_ = fn;
         attention_ctx_ = ctx;
@@ -430,11 +443,13 @@ private:
     static constexpr u32 kLeave = 4;
 
     // What each processor has of its own. One processor alone uses the
-    // first, and of it only what continue_at sets.
+    // first.
     struct alignas(64) Core {
         detail::ChainState chain;  // what the blocks of its chain work on
         // Its own bytes of the window while it runs them without the lock.
         u8 own[kWindowBytes];
+        // The two bytes end_chain_at_permit named for the next chain, or null.
+        const u8* permit;
         u64 published;     // the count of blocks it last serialized for
         u32 continue_pc;
         // Set by continue_at until the opcode that called the native goes on
@@ -453,7 +468,6 @@ private:
     void post_event(u32 core, u32 event);
     // Serializes if blocks were added since the processor last did.
     void serialize_for_new_code(Core& core);
-    bool take_attention();
     void run_chain(const u8* code, u64& count, u64 max_blocks);
     // The window's offset in guest memory under the mask, 0 without a window
     // the host could use there.
@@ -483,7 +497,6 @@ private:
     bool open_ = false;  // whether the innermost run is open
     StackProbe stack_probe_ = nullptr;
     void* stack_probe_ctx_ = nullptr;
-    volatile bool attention_ = false;
     PreemptHook attention_hook_ = nullptr;
     void* attention_ctx_ = nullptr;
     PreemptHook preempt_hook_ = nullptr;

@@ -30,10 +30,12 @@
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <csignal>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <pthread.h>
 #include <string>
 #include <sys/mman.h>
 #include <thread>
@@ -3279,6 +3281,162 @@ void an_owner_runs_alone_between_its_holds() {
     CHECK_EQ(h.wrong.load(), 0u);
 }
 
+void count_one(void* ctx) {
+    ++*static_cast<u32*>(ctx);
+}
+
+// One processor chains cached blocks as one of several does: the hook is
+// called when a chain has ended, not before every block of it.
+void one_processor_calls_the_hook_once_for_each_chain() {
+    Rig r;
+    // MOVE.W #999,D0 ; MOVEQ #0,D1 ; loop: ADDQ.L #1,D1 ; DBF D0,loop
+    r.program(kCode, {0x303C, 999, 0x7200, 0x5281, 0x51C8, 0xFFFC});
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);  // translates it all
+    u32 calls = 0;
+    g_jit.set_preempt_hook(count_one, &calls);
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 1000u);
+    CHECK_EQ(calls, 1u);
+    // A budget ends a chain at its block.
+    CHECK_EQ(r.go(kCode, 10), ExitReason::Budget);
+    CHECK_EQ(r.cpu().d[1], 10u);
+    CHECK_EQ(calls, 2u);
+}
+
+struct PermitWatch {
+    Machine* m = nullptr;
+    std::vector<u32> at;  // the pc at each call of the hook
+};
+
+// A hook may ask for its chain to end where two bytes both come to be 0xFF.
+void a_chain_ends_at_the_permit_the_hook_asked_for() {
+    Rig r;
+    // MOVE.B #$FF,(A0) ; BRA.W next ; MOVE.B #$FF,1(A0) ; BRA.W next ;
+    // MOVEQ #1,D1 ; BRA.W next
+    r.program(kCode, {0x10BC, 0x00FF, 0x6000, 0x0002, 0x117C, 0x00FF, 0x0001, 0x6000, 0x0002,
+                      0x7201, 0x6000, 0x0002});
+    r.cpu().a[0] = kData;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);  // translates it all
+    r.put16(kData, 0);
+    PermitWatch watch;
+    watch.m = &r.m;
+    g_jit.set_preempt_hook(
+        [](void* ctx) {
+            PermitWatch& w = *static_cast<PermitWatch*>(ctx);
+            w.at.push_back(w.m->cpu.pc);
+            if (w.at.size() == 1) {
+                g_jit.end_chain_at_permit(kData);
+            }
+        },
+        &watch);
+    // One byte alone ends nothing: the chain ends after the second block.
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(watch.at.size(), 2u);
+    CHECK_EQ(watch.at.back(), kCode + 18);
+    // It was asked for that chain only.
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(watch.at.size(), 3u);
+    // Bytes outside guest memory are none to watch.
+    g_jit.end_chain_at_permit(0xFFFFFFFF);
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(watch.at.size(), 4u);
+}
+
+// What a test of one processor's events sees of its hooks.
+struct Interrupted {
+    std::atomic<u32> preempted{0};
+    std::atomic<u32> attended{0};
+};
+
+// An interrupt, here another thread, ends a chain of one processor with a
+// resched or with attention.
+void events_end_a_chain_of_one_processor() {
+    Rig r;
+    // ADDQ.L #1,(A0) ; BRA.S back
+    r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
+    r.cpu().a[0] = kData;
+    static Interrupted seen;
+    seen.preempted = 0;
+    seen.attended = 0;
+    g_jit.set_preempt_hook([](void*) { ++seen.preempted; }, nullptr);
+    g_jit.set_attention_hook(
+        [](void*) {
+            if (++seen.attended == 2) {
+                g_jit.request_stop();
+            }
+        },
+        nullptr);
+    std::thread interrupt([&r] {
+        wait_for_progress(r, kData);
+        const u32 before = seen.preempted;
+        g_jit.request_resched(0);
+        wait_until([&] { return seen.preempted > before; });
+        wait_for_progress(r, kData);
+        g_jit.raise_attention();
+        wait_until([] { return seen.attended > 0; });
+        wait_for_progress(r, kData);
+        // Where there is one processor, any number names it.
+        g_jit.raise_attention(7);
+    });
+    CHECK_EQ(r.go(kCode, 1ull << 40), ExitReason::Stopped);
+    interrupt.join();
+    CHECK_EQ(seen.attended.load(), 2u);
+    // Before the first block, and once after each of the three events at most.
+    CHECK(seen.preempted >= 2u);
+    CHECK(seen.preempted <= 4u);
+}
+
+CpuState g_interrupted_registers;
+volatile sig_atomic_t g_interrupted_in_chain = 0;
+
+// As a tick does: looks at the registers and ends the chain.
+void look_at_the_chain(int) {
+    if (g_jit.chain_registers(0, g_interrupted_registers) &&
+        !g_jit.chain_registers(1, g_interrupted_registers)) {
+        g_interrupted_in_chain = 1;
+        g_jit.request_resched(0);
+    }
+}
+
+// The registers of one processor's chain are its copy: an interrupt there is
+// shown them, as the machine's are as old as the chain.
+void a_chain_of_one_processor_shows_its_registers() {
+    Rig r;
+    // ADDQ.L #1,(A0) ; BRA.S back
+    r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
+    r.cpu().a[0] = kData;
+    r.cpu().d[2] = 0x12345678;
+    g_interrupted_in_chain = 0;
+    g_jit.set_preempt_hook(
+        [](void*) {
+            if (g_interrupted_in_chain != 0) {
+                g_jit.request_stop();
+            }
+        },
+        nullptr);
+    CpuState outside{};
+    CHECK(!g_jit.chain_registers(0, outside));
+    const auto old = std::signal(SIGUSR1, look_at_the_chain);
+    const pthread_t runner = pthread_self();
+    std::atomic<bool> done{false};
+    std::thread interrupt([&] {
+        wait_for_progress(r, kData);
+        wait_until([&] {
+            pthread_kill(runner, SIGUSR1);
+            std::this_thread::yield();
+            return done.load() || g_interrupted_in_chain != 0;
+        });
+    });
+    CHECK_EQ(r.go(kCode, 1ull << 40), ExitReason::Stopped);
+    done = true;
+    interrupt.join();
+    std::signal(SIGUSR1, old);
+    CHECK_EQ(g_interrupted_in_chain, 1);
+    CHECK_EQ(g_interrupted_registers.d[2], 0x12345678u);
+    CHECK_EQ(g_interrupted_registers.a[0], kData);
+    CHECK(!g_jit.chain_registers(0, outside));
+}
+
 constexpr u32 kWorkers = 4;
 constexpr u32 kPasses = 1000;
 
@@ -4249,6 +4407,10 @@ int main() {
     init_refuses_bad_setups();
     preempt_hook_runs_only_at_depth_one();
     a_run_opened_by_a_block_of_an_open_run_is_preempted();
+    one_processor_calls_the_hook_once_for_each_chain();
+    a_chain_ends_at_the_permit_the_hook_asked_for();
+    events_end_a_chain_of_one_processor();
+    a_chain_of_one_processor_shows_its_registers();
 
     g_rigs_are_shared = true;
     translator_tests();

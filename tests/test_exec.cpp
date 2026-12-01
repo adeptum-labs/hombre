@@ -5806,6 +5806,83 @@ void yield_in_native_and_per_task_state() {
     CHECK_EQ(r.get8(r.base() + TDNestCnt), 0xFFu);
 }
 
+// A program may permit with an instruction of its own, which calls no native:
+// the switch a task is owed still happens there, not when the chain of blocks
+// ends by itself.
+void an_inline_permit_lets_the_waiting_task_run_at_once() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+    // SUBQ.B #1,TDNestCnt(A6) ; MOVEQ #99,D0 ; loop: DBF D0,loop ; JMP $400.w
+    r.code(kCode, {0x532E, static_cast<u16>(TDNestCnt), 0x7063, 0x51C8, 0xFFFE, 0x4EF8, 0x0400});
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    const u32 child = setup_child_task(r, kData + 0x100, kData + 0x2000, 1, "child", kNames);
+    r.code(0x2000, {0x4EF8, 0x0400});  // JMP $400.w
+    r.cpu().a[1] = child;
+    r.cpu().a[2] = 0x2000;
+    r.cpu().a[3] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
+
+    // Forbidden once more than the program permits, to translate it all.
+    g_jit.flush();
+    r.put8(r.base() + TDNestCnt, 1);
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(host.switches.size(), 0u);
+
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(host.switches.size(), 1u);
+    CHECK_EQ(host.switches[0].to, 1u);
+    // The first task left after the block that permitted, which counts once.
+    CpuState left;
+    const char* native = nullptr;
+    CHECK(g_exec.task_context(0, left, native));
+    CHECK_EQ(left.d[0], 98u);
+    g_exec.set_task_host(TaskHost{});
+}
+
+// A time slice may end while the program disables with an instruction of its
+// own: the poll and the preemption it is owed come where it enables again, not
+// with a later tick.
+void an_inline_enable_serves_the_slice_end_owed_at_once() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+    const u32 child = setup_child_task(r, kData + 0x100, kData + 0x2000, 0, "child", kNames);
+    r.code(0x2000, {0x4EF8, 0x0400});  // JMP $400.w
+    r.cpu().a[1] = child;
+    r.cpu().a[2] = 0x2000;
+    r.cpu().a[3] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
+
+    // SUBQ.B #1,IDNestCnt(A6) ; MOVEQ #99,D0 ; loop: DBF D0,loop ; JMP $400.w
+    r.code(kCode, {0x532E, static_cast<u16>(IDNestCnt), 0x7063, 0x51C8, 0xFFFE, 0x4EF8, 0x0400});
+    g_jit.flush();
+    // Disabled once more than the program enables, to translate it all.
+    r.put8(r.base() + IDNestCnt, 1);
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+
+    host.slice_over = true;
+    host.on_poll = clear_slice_on_poll;
+    host.on_poll_ctx = &host;
+    r.put8(r.base() + IDNestCnt, 0);
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(host.poll_calls, 1u);
+    CHECK_EQ(host.switches.size(), 1u);
+    CHECK_EQ(host.switches[0].to, 1u);
+    // The first task left after the block that enabled, which counts once.
+    CpuState left;
+    const char* native = nullptr;
+    CHECK(g_exec.task_context(0, left, native));
+    CHECK_EQ(left.d[0], 98u);
+    g_exec.set_task_host(TaskHost{});
+}
+
 // No 68000 block ends in a native's work that only yields, and every other task
 // may be waiting: the yield is where the devices are polled once the time slice
 // has ended, and what the poll wakes runs from the same yield.
@@ -6956,6 +7033,8 @@ int main() {
     every_registered_drop_hook_sees_a_removed_task();
     yield_in_native_and_per_task_state();
     a_yield_at_the_end_of_a_slice_polls_the_devices();
+    an_inline_permit_lets_the_waiting_task_run_at_once();
+    an_inline_enable_serves_the_slice_end_owed_at_once();
     an_end_taken_by_a_yields_poll_ends_the_run_at_once();
     task_info_reports_the_occupying_slots_only();
     a_task_holding_forbid_is_suspended_and_resumed();

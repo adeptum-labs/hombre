@@ -233,11 +233,8 @@ bool task_cores_include(u32 apic_id) {
 }
 
 void task_cores_tick(const TrapFrame& frame, bool slice_end, m68k::Jit& jit) {
-    if (!__atomic_load_n(&numbered, __ATOMIC_ACQUIRE)) {
-        return;
-    }
-    const u32 core = this_cpu().core;
-    if (core >= core_count) {
+    u32 core = 0;
+    if (!task_cores_self(core)) {
         return;
     }
     TickRecord& record = ticks[core];
