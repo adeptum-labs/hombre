@@ -23,7 +23,7 @@
 
 #include "exec.hpp"
 
-#include "../hardware/amiga_hardware.hpp"
+#include "../hardware/address_map.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -44,7 +44,7 @@ constexpr u32 kLowestFree = 0x408;  // past the Jit's Halt and Returned stubs
 // exec's vector table spans every negative d16(A6) displacement, so a call
 // to any vector exec does not implement reaches the unimplemented native.
 constexpr u32 kExecNegSize = 32768;
-constexpr u32 kExecStrings = 96;
+constexpr u32 kExecStrings = 104;
 constexpr u32 kExecBlock = kExecNegSize + SYSBASESIZE + kExecStrings;
 constexpr u32 kGuestCallBlocks = 1u << 24;
 // Calls into 68000 code nested in one another, at most. A level takes
@@ -588,14 +588,32 @@ struct ExecOps {
     static void preempt_hook(void* ctx) { of(ctx).maybe_preempt(); }
     static void attention_hook(void* ctx) { of(ctx).run_rescue(); }
 
-    // As exec does on a 68000: a processor exception goes to the running
-    // task's tc_TrapCode, in supervisor mode, with the vector number pushed
-    // above the frame the 68000 stacked, SR and then the pc. The handler
-    // takes the number off and returns with RTE. A task without a
-    // tc_TrapCode ends as before, and so does one whose stack cannot take
+    // The exit of the exception with a 68000 vector number.
+    static ExitReason exit_of_vector(u32 vector) {
+        switch (vector) {
+        case 5: return ExitReason::DivideByZero;
+        case 6: return ExitReason::Chk;
+        case 8: return ExitReason::Privilege;
+        case 4:
+        case 10:
+        case 11: return ExitReason::Illegal;
+        default: return ExitReason::Trap;
+        }
+    }
+
+    // A processor exception goes to the running task's tc_TrapCode, which
+    // finds what exec gives it on a 68000: supervisor mode, and on A7 the
+    // vector number, then SR, then the pc. The handler takes the number off
+    // and returns with RTE. A7 is not banked, so the frame lies on the
+    // task's own stack; USP holds A7 as it was in user mode. A task with no
+    // handler of its own ends, and so does one whose stack has no room for
     // the frame.
     static bool exception_hook(void* ctx) {
         Exec& e = of(ctx);
+        if (e.exception_declined_) {
+            e.exception_declined_ = false;
+            return false;
+        }
         if (e.m_ == nullptr || e.task_ == 0) {
             return false;
         }
@@ -604,8 +622,17 @@ struct ExecOps {
         Bus b(m);
         const u32 handler = b.r32(e.task_ + TC_TRAPCODE);
         const u32 sp = cpu.a[7] - 10;
-        if (!b.ok() || handler == 0 || (sp & 1) != 0 || b.bytes_at(sp, 10) == nullptr) {
+        const u32 lower = b.r32(e.task_ + TC_SPLOWER);
+        const u32 upper = b.r32(e.task_ + TC_SPUPPER);
+        // A handler that faults again would otherwise stack frames below the
+        // task's stack until memory ran out.
+        const bool overflows = cpu.a[7] >= lower && cpu.a[7] <= upper && sp < lower;
+        if (!b.ok() || handler == 0 || handler == e.trap_stub_ || overflows || (sp & 1) != 0 ||
+            b.bytes_at(sp, 10) == nullptr) {
             return false;
+        }
+        if ((cpu.sr & 0x2000) == 0) {
+            cpu.usp = cpu.a[7];
         }
         b.w32(sp, cpu.trap_number);
         b.w16(sp + 4, cpu.sr);
@@ -1102,6 +1129,26 @@ struct ExecOps {
         const i32 target = arg == 0 ? e.sched_.current()
                                     : e.sched_.find(native::guest_address(m, arg));
         rem_task_id(e, b, target);
+    }
+
+    // The trap handler exec gives a task: a program's handler passes it the
+    // exceptions it does not want. The run ends as the exception would have
+    // ended it.
+    static void default_trap(void* ctx, Machine& m) {
+        Bus b(m);
+        const u32 sp = m.cpu.a[7];
+        const u32 vector = b.r32(sp);
+        const u16 sr = b.r16(sp + 4);
+        const u32 pc = b.r32(sp + 6);
+        if (!b.ok()) {
+            return;
+        }
+        m.cpu.a[7] = sp + 10;
+        m.cpu.sr = sr;
+        m.cpu.pc = pc;
+        m.cpu.trap_number = vector;
+        of(ctx).exception_declined_ = true;
+        end_run(m, exit_of_vector(vector));
     }
 
     static void task_exit_stub(void* ctx, Machine& m) {
@@ -3761,6 +3808,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     expunge_id_ = 0;
     reserved_id_ = 0;
     task_exit_stub_ = 0;
+    trap_stub_ = 0;
+    exception_declined_ = false;
     if (!sched_.init(0) || !tasks_.reserve(0)) {
         LogLine().text("exec: no memory for the task table").send();
         m_ = nullptr;
@@ -3925,6 +3974,15 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
     b.w16(task_exit_stub_, native::kALine | exit_id);
     b.w16(task_exit_stub_ + 2, native::kRts);
+    const u16 trap_id = jit.add_native(ExecOps::default_trap, this, "TaskTrap");
+    if (trap_id == 0) {
+        LogLine().text("exec: no native ids left for ").text(kExecName).send();
+        m_ = nullptr;
+        return false;
+    }
+    trap_stub_ = task_exit_stub_ + 4;
+    b.w16(trap_stub_, native::kALine | trap_id);
+    b.w16(trap_stub_ + 2, native::kRts);
 
     b.w8(base_ + LN_TYPE, NT_LIBRARY);
     b.w32(base_ + LN_NAME, name);
@@ -3941,6 +3999,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     b.w8(base_ + VBlankFrequency, 50);
     b.w8(base_ + PowerSupplyFrequency, 50);
     b.w32(base_ + ex_EClockFrequency, 709379);
+    b.w32(base_ + TaskTrapCode, trap_stub_);
     new_list(b, base_ + MemList, NT_MEMORY);
     new_list(b, base_ + ResourceList, NT_RESOURCE);
     new_list(b, base_ + DeviceList, NT_DEVICE);
@@ -5050,6 +5109,9 @@ u32 Exec::spawn_body(u32 task, u32 init_pc, u32 final_pc, bool detached) {
     if (existing_alloc == 0) {
         b.w32(task + TC_SIGALLOC, 0x0000FFFF);
     }
+    if (b.r32(task + TC_TRAPCODE) == 0) {
+        b.w32(task + TC_TRAPCODE, trap_stub_);
+    }
     b.w32(task + TC_SIGWAIT, 0);
     b.w32(task + TC_SIGRECVD, 0);
     b.w32(task + TC_SPREG, child_sp);
@@ -5144,6 +5206,9 @@ u32 Exec::spawn_native(u32 task, void (*body)(void* arg), void* arg, i8 pri, boo
     b.w8(task + TC_TDNESTCNT, 0xFF);
     if (existing_alloc == 0) {
         b.w32(task + TC_SIGALLOC, 0x0000FFFF);
+    }
+    if (b.r32(task + TC_TRAPCODE) == 0) {
+        b.w32(task + TC_TRAPCODE, trap_stub_);
     }
     b.w32(task + TC_SIGWAIT, 0);
     b.w32(task + TC_SIGRECVD, 0);

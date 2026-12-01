@@ -215,6 +215,7 @@ constexpr u32 ThisTask = 276;
 constexpr u32 IDNestCnt = 294;
 constexpr u32 TDNestCnt = 295;
 constexpr u32 AttnFlags = 296;
+constexpr u32 TaskTrapCode = 304;
 constexpr u32 MemList = 322;
 constexpr u32 ResourceList = 336;
 constexpr u32 DeviceList = 350;
@@ -515,8 +516,9 @@ public:
     // the machine's Jit, which must be initialised. The free memory is
     // [free_start, fast_end): chip memory up to chip_end, and from there fast
     // memory, which is left out when fast_end equals chip_end. Chip memory
-    // leaves the hardware's addresses out, and then is two regions. The free
-    // memory must lie above the Jit stubs (0x408) and inside guest
+    // leaves the hardware's addresses out, and then is two regions. Fast
+    // memory is not split: with hardware it must lie above those addresses.
+    // The free memory must lie above the Jit stubs (0x408) and inside guest
     // memory. False if it does not, or if it is too small.
     // helper: sets Hombre up
     bool init(m68k::Machine& m, u32 free_start, u32 chip_end, u32 fast_end);
@@ -1541,6 +1543,10 @@ private:
     u16 expunge_id_ = 0;
     u16 reserved_id_ = 0;
     u32 task_exit_stub_ = 0;
+    u32 trap_stub_ = 0;  // the default tc_TrapCode
+    // Set by the default trap handler for the exit it leaves the run with,
+    // which no handler is to get again.
+    bool exception_declined_ = false;
     SegmentLoader loader_{nullptr, nullptr};
     IdleHook idle_{nullptr, nullptr};
     MessageHook message_hook_{nullptr, nullptr};

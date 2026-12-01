@@ -25,7 +25,7 @@
 #include "libs/native_class_lib.hpp"
 #include "libs/timer_device.hpp"
 #include "exec_rig.hpp"
-#include "hardware/amiga_hardware.hpp"
+#include "hardware/address_map.hpp"
 #include "failing_memory.hpp"
 
 #include <algorithm>
@@ -5135,14 +5135,13 @@ void an_unimplemented_stub_names_its_vector() {
 // handler steps over it and returns with RTE. Without a tc_TrapCode the
 // run ends as before.
 void an_exception_goes_to_the_tasks_trap_code() {
-    constexpr u32 kTcTrapCode = 50;
     Rig r;
     const u32 task = make_test_task(r);
     // SUBQ.L #4,SP ; PMOVE CRP,(SP) ; ADDQ.L #4,SP ; MOVEQ #1,D1 ; JMP $400.w
     r.code(kCode, {0x598F, 0xF017, 0x4E00, 0x588F, 0x7201, 0x4EF8, 0x0400});
     // MOVE.L (SP)+,D0 ; ADDQ.L #4,2(SP) ; MOVE SR,D2 ; RTE
     r.code(kSub, {0x201F, 0x58AF, 0x0002, 0x40C2, 0x4E73});
-    r.put32(task + kTcTrapCode, kSub);
+    r.put32(task + TC_TRAPCODE, kSub);
     r.cpu().sr = 0x0004;
     CHECK_EQ(r.go(kCode), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 11u);
@@ -5151,12 +5150,67 @@ void an_exception_goes_to_the_tasks_trap_code() {
     CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
     CHECK_EQ(r.cpu().a[7], kStack);
 
-    r.put32(task + kTcTrapCode, 0);
+    r.put32(task + TC_TRAPCODE, 0);
     r.cpu().d[1] = 0;
     CHECK_EQ(r.go(kCode), ExitReason::Illegal);
     CHECK_EQ(r.cpu().pc, kCode + 2);
     CHECK_EQ(r.cpu().trap_number, 11u);
     CHECK_EQ(r.cpu().d[1], 0u);
+}
+
+// What a handler finds and may do: USP holds the stack as user mode left it,
+// the exception passed on to exec's own handler ends the run as it would
+// have, and a handler that faults again stops at the bottom of the stack.
+void a_trap_handler_may_read_usp_pass_on_or_fail() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    const u32 standard = r.get32(r.base() + TaskTrapCode);
+    CHECK(standard != 0);
+    // SUBQ.L #4,SP ; PMOVE CRP,(SP) ; ADDQ.L #4,SP ; JMP $400.w
+    r.code(kCode, {0x598F, 0xF017, 0x4E00, 0x588F, 0x4EF8, 0x0400});
+
+    // MOVE USP,A0 ; ADDQ.L #4,SP ; ADDQ.L #4,2(SP) ; RTE
+    r.code(kSub, {0x4E68, 0x588F, 0x58AF, 0x0002, 0x4E73});
+    r.put32(task + TC_TRAPCODE, kSub);
+    r.cpu().sr = 0;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().a[0], kStack - 4);
+
+    // JMP to the standard handler.
+    r.code(kSub + 0x20, {0x4EF9, static_cast<u16>(standard >> 16),
+                         static_cast<u16>(standard)});
+    r.put32(task + TC_TRAPCODE, kSub + 0x20);
+    r.cpu().sr = 0x0004;
+    r.cpu().a[7] = kStack;
+    CHECK_EQ(r.go(kCode), ExitReason::Illegal);
+    CHECK_EQ(r.cpu().pc, kCode + 2);
+    CHECK_EQ(r.cpu().trap_number, 11u);
+    CHECK_EQ(r.cpu().sr, 0x0004u);
+    CHECK_EQ(r.cpu().a[7], kStack - 4);
+
+    // ILLEGAL, again and again.
+    r.code(kSub + 0x40, {0x4AFC});
+    r.put32(task + TC_TRAPCODE, kSub + 0x40);
+    r.put32(task + TC_SPLOWER, kStack - 64);
+    r.put32(task + TC_SPUPPER, kStack);
+    r.put32(kStack - 68, 0x12345678);
+    r.cpu().sr = 0;
+    r.cpu().a[7] = kStack;
+    CHECK_EQ(r.go(kCode), ExitReason::Illegal);
+    CHECK(r.cpu().a[7] >= kStack - 64);
+    CHECK_EQ(r.get32(kStack - 68), 0x12345678u);
+}
+
+// A task that names no trap handler is given the standard one.
+void a_new_task_has_the_standard_trap_handler() {
+    Rig r;
+    const u32 child = kData;
+    for (u32 i = 0; i < TC_SIZE; ++i) {
+        r.put8(child + i, 0);
+    }
+    r.put32(child + TC_SPREG, kData + 0x1000);
+    CHECK_EQ(g_exec.spawn(child, kCode, 0, false), child);
+    CHECK_EQ(r.get32(child + TC_TRAPCODE), r.get32(r.base() + TaskTrapCode));
 }
 
 // let_run switches to a Ready task from a native that waits, Forbid or
@@ -7340,5 +7394,7 @@ int main() {
     a_program_ending_by_itself_leaves_its_patch();
     an_unimplemented_stub_names_its_vector();
     an_exception_goes_to_the_tasks_trap_code();
+    a_trap_handler_may_read_usp_pass_on_or_fail();
+    a_new_task_has_the_standard_trap_handler();
     return check::finish("test_exec");
 }
