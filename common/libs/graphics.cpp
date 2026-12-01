@@ -174,17 +174,15 @@ Rect unite(Rect a, const Rect& b) {
     return a;
 }
 
-// Tells the display about a change in the front screen's bitmap, or the
-// damage sink about a change in any other bitmap.
+// Tells the display about a change in the front screen's bitmap, and the
+// damage sink about a change in any bitmap.
 void report(const DisplayState* display, Machine& m, const View& v, const Rect& changed) {
     if (display == nullptr || changed.x1 < changed.x0) {
         return;
     }
-    if (display->front_screen != 0 && v.bitmap_addr == display->front_screen + ndk::sc_BitMap) {
-        if (display->sink.refresh != nullptr) {
-            display->sink.refresh(display->sink.ctx, m, display->front_screen, changed);
-        }
-        return;
+    if (display->front_screen != 0 && v.bitmap_addr == display->front_screen + ndk::sc_BitMap &&
+        display->sink.refresh != nullptr) {
+        display->sink.refresh(display->sink.ctx, m, display->front_screen, changed);
     }
     if (display->damage.damaged != nullptr) {
         display->damage.damaged(display->damage.ctx, m, v.bitmap_addr, changed);

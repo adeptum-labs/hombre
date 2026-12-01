@@ -1172,6 +1172,8 @@ private:
     // The same over the whole screen, before its windows move, change order,
     // open or close.
     void adopt_screen_writes(u32 screen);
+    // The same over r of the screen, as a draw into its bitmap reports it.
+    void adopt_screen_writes(u32 screen, const Rect& r);
     // Keeps r of the bitmap compose just made, to tell later writes by.
     void keep_composed(native::Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
                        const Rect& r);

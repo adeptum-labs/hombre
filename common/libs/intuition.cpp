@@ -4015,6 +4015,14 @@ void Intuition::adopt_screen_writes(Bus& b, ScreenRecord& srec, const raster::Bi
 }
 
 void Intuition::adopt_screen_writes(u32 screen) {
+    const ScreenRecord* srec = find_screen_record(screen);
+    if (srec != nullptr) {
+        adopt_screen_writes(screen, Rect{0, 0, static_cast<i32>(srec->width) - 1,
+                                         static_cast<i32>(srec->height) - 1});
+    }
+}
+
+void Intuition::adopt_screen_writes(u32 screen, const Rect& r) {
     ScreenRecord* srec = find_screen_record(screen);
     if (srec == nullptr || machine_ == nullptr || srec->width == 0 || srec->height == 0) {
         return;
@@ -4024,9 +4032,7 @@ void Intuition::adopt_screen_writes(u32 screen) {
     if (!raster::load_bitmap(b, screen + ndk::sc_BitMap, dst)) {
         return;
     }
-    adopt_screen_writes(b, *srec, dst,
-                        Rect{0, 0, static_cast<i32>(srec->width) - 1,
-                             static_cast<i32>(srec->height) - 1});
+    adopt_screen_writes(b, *srec, dst, r);
 }
 
 void Intuition::rebuild_shade_tables(ScreenRecord& srec) {
@@ -4147,6 +4153,12 @@ void Intuition::on_damage(void* ctx, Machine&, u32 bitmap, const Rect& rect) {
     for (const ScreenRecord& srec : self.screen_records_) {
         if (srec.backdrop_bitmap == bitmap) {
             self.compose(srec.addr, rect);
+            return;
+        }
+        // A write into the screen's own bitmap goes to the window it shows
+        // in at once, so that what the window draws later covers it.
+        if (srec.addr + ndk::sc_BitMap == bitmap) {
+            self.adopt_screen_writes(srec.addr, rect);
             return;
         }
     }

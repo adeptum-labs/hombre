@@ -5851,6 +5851,53 @@ void modify_prop_redraws_the_rest_of_the_list() {
     CHECK_EQ(window_pixel(r, window, 60, 20), 1u);
 }
 
+// A program that draws through the screen's RastPort over a window, and
+// then has the window's gadgets drawn again, sees the gadgets on top, as
+// on an Amiga, even where they come back as they were before.
+void gadgets_drawn_after_a_screen_write_cover_it() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    // A white box of 65 by 11 pixels round the gadget's 64 by 10.
+    constexpr u32 kPoints = kData + 0x900;
+    constexpr u32 kBorder = kData + 0x940;
+    const u32 points[] = {0, 0, 64, 0, 64, 10, 0, 10, 0, 0};
+    for (u32 i = 0; i < 10; ++i) {
+        r.put16(kPoints + 2 * i, points[i]);
+    }
+    r.put32(kBorder, 0);
+    r.put8(kBorder + 4, 1);
+    r.put8(kBorder + 5, 0);
+    r.put8(kBorder + 6, JAM1);
+    r.put8(kBorder + 7, 5);
+    r.put32(kBorder + 8, kPoints);
+    r.put32(kBorder + 12, 0);
+    put_gadget(r, kGad1, 0, 20, 20, 64, 10, GFLG_GADGHNONE, 0, GTYP_BOOLGADGET, 0);
+    r.put32(kGad1 + gg_GadgetRender, kBorder);
+    put_new_window(r, kNewWindow, 0, 20, 200, 120, WFLG_BORDERLESS, 0, 0, 0);
+    r.put32(kNewWindow + nw_FirstGadget, kGad1);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    // The border's bottom edge, on the screen.
+    const i32 x = static_cast<i32>(r.get16(window + wd_LeftEdge)) + 30;
+    const i32 y = static_cast<i32>(r.get16(window + wd_TopEdge)) + 30;
+    CHECK_EQ(screen_pixel(r, screen, x, y), 1u);
+
+    const u32 rp = screen + sc_RastPort;
+    r.graphics.set_pens(rp, 0, 0, JAM1);
+    r.graphics.rect_fill(rp, x - 5, y - 2, x + 10, y);
+    CHECK_EQ(screen_pixel(r, screen, x, y), 0u);
+
+    r.cpu().a[0] = kGad1;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
+    CHECK_EQ(screen_pixel(r, screen, x, y), 1u);
+    CHECK_EQ(screen_pixel(r, screen, x, y - 1), 0u);
+}
+
 void gadget_lvos_from_guest_calls() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -12376,6 +12423,7 @@ int main() {
     a_disabled_bool_gadget_is_ghosted();
     off_gadget_redraws_the_rest_of_the_list();
     modify_prop_redraws_the_rest_of_the_list();
+    gadgets_drawn_after_a_screen_write_cover_it();
     display_beep_returns();
     the_display_can_be_rethought();
     the_intuition_base_shows_the_screens_and_the_active_window();

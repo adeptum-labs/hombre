@@ -48,7 +48,7 @@ struct DisplaySink {
     void* ctx;
 };
 
-// Where a draw reports changes to any bitmap other than the front screen's.
+// Where a draw reports changes to any bitmap, the front screen's too.
 struct DamageSink {
     void (*damaged)(void* ctx, m68k::Machine& m, u32 bitmap, const Rect& rect);
     void* ctx;
@@ -73,7 +73,7 @@ struct DisplayState {
     // pixels are square.
     bool mode_deep = false;
     PixFmt mode_fmt = PixFmt::Lut8;
-    // Changes drawn into any bitmap other than the front screen's go here.
+    // Changes drawn into any bitmap go here, the front screen's too.
     DamageSink damage{nullptr, nullptr};
     PaletteSource palette{nullptr, nullptr};
     // The image of the mouse pointer, null for the built-in arrow.
