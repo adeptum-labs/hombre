@@ -5814,6 +5814,43 @@ void off_gadget_redraws_the_rest_of_the_list() {
     CHECK_EQ(window_pixel(r, window, 60, 20), 1u);
 }
 
+// ModifyProp redraws the prop gadget and every gadget after it in the list,
+// as its autodoc says; NewModifyProp redraws only the number it is given.
+void modify_prop_redraws_the_rest_of_the_list() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_prop_info(r, kProp1, AUTOKNOB | FREEVERT, 0, 0, MAXBODY, MAXBODY / 4);
+    put_gadget(r, kGad1, kGad2, 20, 20, 14, 50, 0, 0, GTYP_PROPGADGET, kProp1);
+    put_gadget(r, kGad2, 0, 60, 20, 16, 4, GFLG_GADGHNONE, 0, GTYP_BOOLGADGET, 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 120, 0, 0, 0, 0);
+    r.put32(kNewWindow + nw_FirstGadget, kGad1);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 before = window_pixel(r, window, 60, 20);
+    r.put16(kGad2 + gg_Flags, GFLG_GADGHNONE | GFLG_DISABLED);
+
+    r.cpu().a[0] = kGad1;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    r.cpu().d[0] = AUTOKNOB | FREEVERT;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = MAXPOT;
+    r.cpu().d[3] = MAXBODY;
+    r.cpu().d[4] = MAXBODY / 4;
+    r.cpu().d[5] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::NewModifyProp), ExitReason::Halt);
+    CHECK_EQ(window_pixel(r, window, 60, 20), before);
+
+    r.cpu().a[0] = kGad1;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    r.cpu().d[2] = 0;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ModifyProp), ExitReason::Halt);
+    CHECK(before != 1u);
+    CHECK_EQ(window_pixel(r, window, 60, 20), 1u);
+}
+
 void gadget_lvos_from_guest_calls() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -12338,6 +12375,7 @@ int main() {
     gadget_lvos_from_guest_calls();
     a_disabled_bool_gadget_is_ghosted();
     off_gadget_redraws_the_rest_of_the_list();
+    modify_prop_redraws_the_rest_of_the_list();
     display_beep_returns();
     the_display_can_be_rethought();
     the_intuition_base_shows_the_screens_and_the_active_window();

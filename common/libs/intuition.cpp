@@ -1789,10 +1789,11 @@ struct IntuitionNatives {
                                  static_cast<i16>(m.cpu.d[0] & 0xFFFF), 1));
     }
 
+    // As on an Amiga, the gadgets after the prop gadget are drawn too.
     static void modify_prop(void* ctx, Machine& m) {
         of(ctx).new_modify_prop(m.cpu.a[0], m.cpu.a[1], m.cpu.d[0] & 0xFFFF,
                                 m.cpu.d[1] & 0xFFFF, m.cpu.d[2] & 0xFFFF, m.cpu.d[3] & 0xFFFF,
-                                m.cpu.d[4] & 0xFFFF, 1);
+                                m.cpu.d[4] & 0xFFFF, -1);
     }
 
     static void off_gadget(void* ctx, Machine& m) {
