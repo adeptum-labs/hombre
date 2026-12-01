@@ -537,6 +537,9 @@ constexpr u32 SA_SysFont = 0x8000002C;
 constexpr u32 SA_DisplayID = 0x80000032;
 constexpr u32 SA_DClip = 0x80000033;
 constexpr u32 SA_Overscan = 0x80000034;
+constexpr u32 SA_Quiet = 0x80000038;
+// NewScreen.Type: Intuition is to draw nothing of its own on the screen.
+constexpr u32 SCREENQUIET = 0x0100;
 
 // OpenScreen error codes, as SA_ErrorCode reports them.
 constexpr u32 OSERR_UNKNOWNMODE = 6;

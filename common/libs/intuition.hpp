@@ -785,6 +785,7 @@ private:
         u32 height = 0;
         u32 depth = 0;
         u32 mode_id = kInvalidModeId;
+        bool quiet = false;  // the screen shows no title bar of Intuition's
         Surface surface{};
         // The 256 colours of a deep screen's pens, kept by graphics.
         const u32* palette = nullptr;

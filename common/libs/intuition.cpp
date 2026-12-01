@@ -262,6 +262,7 @@ struct OpenArgs {
     u32 font = 0;
     bool sys_font_given = false;
     u32 sys_font = 0;
+    bool quiet = false;  // SCREENQUIET or SA_Quiet
 };
 
 // A NewScreen's view mode with the extended bit is half of a 32 bit mode ID,
@@ -287,6 +288,7 @@ void read_new_screen(Bus& b, u32 ns, OpenArgs& a) {
     a.detail = b.r8(ns + ndk::ns_DetailPen);
     a.block = b.r8(ns + ndk::ns_BlockPen);
     a.view_modes = old_view_modes(b.r16(ns + ndk::ns_ViewModes));
+    a.quiet = (b.r16(ns + ndk::ns_Type) & ndk::SCREENQUIET) != 0;
     a.font = b.r32(ns + ndk::ns_Font);
     a.title = b.r32(ns + ndk::ns_DefaultTitle);
 }
@@ -335,6 +337,9 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
     case ndk::SA_SysFont:
         a.sys_font_given = true;
         a.sys_font = data;
+        break;
+    case ndk::SA_Quiet:
+        a.quiet = data != 0;
         break;
     default:
         break;
@@ -3417,8 +3422,9 @@ void Intuition::apply_font_prefs(u32 screen) {
                             rec->metrics);
     compose(screen, Rect{0, 0, right, bottom});
     // A window the higher bar would reach under moves down below it.
+    const bool quiet = rec->quiet;
     for (const WindowRecord& window : window_records_) {
-        if (window.screen == screen && window.top < bar &&
+        if (!quiet && window.screen == screen && window.top < bar &&
             (window.flags & ndk::WFLG_BACKDROP) == 0) {
             move_window_to(window.addr, window.left, bar);
         }
@@ -4563,6 +4569,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->height = a.height;
     rec->depth = a.depth;
     rec->mode_id = mode->id;
+    rec->quiet = a.quiet;
     rec->surface = surface;
     rec->palette = palette;
     graphics_->set_vp_mode_id(vp, mode->id);
@@ -5370,9 +5377,12 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         a.height = a.inner_height + border_top + border_bottom;
     }
     // A window asked for over the screen's title bar opens below it, as
-    // far down as its height still fits; a backdrop stays where it asked.
+    // far down as its height still fits; a backdrop stays where it asked,
+    // and so does any window of a quiet screen, which shows no bar.
     const i32 bar = static_cast<i32>(b.r8(screen + ndk::sc_BarHeight));
-    if ((a.flags & ndk::WFLG_BACKDROP) == 0 && top < bar) {
+    const ScreenRecord* host = find_screen_record(screen);
+    const bool quiet = host != nullptr && host->quiet;
+    if ((a.flags & ndk::WFLG_BACKDROP) == 0 && !quiet && top < bar) {
         const i32 fits = a.height == 0 ? bar : screen_h - static_cast<i32>(a.height);
         const i32 lowest = fits < bar ? fits : bar;
         top = lowest > top ? lowest : top;

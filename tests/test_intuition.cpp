@@ -483,6 +483,20 @@ void screen_font_is_a_textattr_naming_topaz() {
     CHECK(r.read_str(r.get32(attr + ta_Name)) == "topaz.font");
 }
 
+// A quiet screen shows no title bar, so a window opens where it asks.
+void windows_of_a_quiet_screen_open_where_they_ask() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    r.put16(kNewScreen + ns_Type, CUSTOMSCREEN | SCREENQUIET);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    CHECK(r.get8(screen + sc_BarHeight) > 3);
+    put_new_window(r, kNewWindow, 20, 3, 200, 100, 0, 0, screen, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    CHECK_EQ(r.get16(window + wd_TopEdge), 3u);
+}
+
 void open_screen_builds_struct_bitmap_and_colormap() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -12115,6 +12129,7 @@ int main() {
     open_window_draws_chrome();
     open_window_default_fills_the_screen_below_the_bar();
     windows_open_below_the_screen_bar();
+    windows_of_a_quiet_screen_open_where_they_ask();
     open_window_taglist_reads_wa_tags();
     open_window_on_unknown_screen_gives_zero();
     clip_blit_uses_window_coordinates();
