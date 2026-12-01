@@ -1,0 +1,235 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "hardware/amiga_hardware.hpp"
+#include "hardware/chipset.hpp"
+#include "check.hpp"
+
+using namespace hombre;
+
+namespace {
+
+struct FakeClock {
+    u64 now = 0;
+    u64 step = 0;
+    u32 calls = 0;
+
+    static u64 read(void* ctx) {
+        FakeClock& clock = *static_cast<FakeClock*>(ctx);
+        ++clock.calls;
+        const u64 sampled = clock.now;
+        clock.now += clock.step;
+        return sampled;
+    }
+};
+
+struct Rig {
+    FakeClock clock;
+    AmigaHardware hardware;
+
+    Rig() { hardware.init(FakeClock::read, &clock); }
+};
+
+void beam_reads_follow_the_clock() {
+    Rig r;
+    r.clock.now = 300 * ChipsetIdentity::kLineUs + 32;
+    CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA001u);
+    CHECK_EQ(r.hardware.read(0xDFF006, 2), 0x2C71u);
+
+    // Two frames and seven lines in, after the beam has wrapped twice.
+    r.clock.now = 2 * ChipsetIdentity::kFrameUs + 7 * ChipsetIdentity::kLineUs + 32;
+    CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA000u);
+    CHECK_EQ(r.hardware.read(0xDFF006, 2), 0x0771u);
+
+    r.clock.now = 256 * ChipsetIdentity::kLineUs;
+    CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA001u);
+    CHECK_EQ(r.hardware.read(0xDFF006, 2), 0x0000u);
+}
+
+void vposr_holds_id_long_frame_and_v8() {
+    Rig r;
+    r.clock.now = 0;
+    const u32 vposr = r.hardware.read(0xDFF004, 2);
+    CHECK((vposr & 0x8000u) != 0);
+    CHECK_EQ((vposr >> 8) & 0x7Fu, 0x20u);
+    CHECK_EQ(vposr & 1u, 0u);
+
+    r.clock.now = 300 * ChipsetIdentity::kLineUs;
+    CHECK_EQ(r.hardware.read(0xDFF004, 2) & 1u, 1u);
+}
+
+void long_beam_read_is_consistent_and_samples_once() {
+    Rig r;
+    r.clock.now = 300 * ChipsetIdentity::kLineUs + 32;
+    r.clock.step = ChipsetIdentity::kLineUs;
+    const u32 value = r.hardware.read(0xDFF004, 4);
+    CHECK_EQ(r.clock.calls, 1u);
+    CHECK_EQ(value >> 16, 0xA001u);
+    CHECK_EQ(value & 0xFFFFu, 0x2C71u);
+}
+
+void deniseid_is_fc() {
+    Rig r;
+    CHECK_EQ(r.hardware.read(0xDFF07C, 2), 0x00FCu);
+    CHECK_EQ(r.hardware.read(0xDFF07C, 1), 0x00u);
+    CHECK_EQ(r.hardware.read(0xDFF07D, 1), 0xFCu);
+}
+
+void set_clear_registers_and_masks() {
+    Rig r;
+    r.hardware.write(0xDFF096, 2, 0x8000u | 0x0037u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x0037u);
+
+    r.hardware.write(0xDFF096, 2, 0x8000u | 0x0F00u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x0737u);
+
+    r.hardware.write(0xDFF096, 2, 0x0700u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x0037u);
+
+    r.hardware.write(0xDFF09A, 2, 0x8000u | 0x4001u);
+    CHECK_EQ(r.hardware.read(0xDFF01C, 2), 0x4001u);
+
+    r.hardware.write(0xDFF09C, 2, 0x8000u | 0x0010u);
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2), 0x0010u);
+
+    r.hardware.write(0xDFF09E, 2, 0x8000u | 0x0800u);
+    CHECK_EQ(r.hardware.read(0xDFF010, 2), 0x0800u);
+}
+
+void custom_byte_reads_pick_the_matching_half() {
+    Rig r;
+    r.hardware.write(0xDFF096, 2, 0x8000u | 0x0102u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 1), 0x01u);
+    CHECK_EQ(r.hardware.read(0xDFF003, 1), 0x02u);
+}
+
+void custom_byte_write_duplicates_the_byte() {
+    Rig r;
+    r.hardware.write(0xDFF096, 2, 0x8000u | 0x00FFu);
+    // 0x81 becomes 0x8181, whose bit 15 sets the 0x0181 bits below it.
+    r.hardware.write(0xDFF097, 1, 0x81u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x01FFu);
+    // 0x01 becomes 0x0101, which clears those bits again.
+    r.hardware.write(0xDFF096, 1, 0x01u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x00FEu);
+}
+
+void long_write_is_two_word_writes() {
+    Rig r;
+    r.hardware.write(0xDFF096, 4, 0x80370000u);
+    CHECK_EQ(r.clock.calls, 1u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x0037u);
+}
+
+void cia_a_and_b_decode_by_parity() {
+    Rig r;
+    // 0xBFE001 is CIA-A register 0, the port A data register.
+    r.hardware.write(0xBFE001, 1, 0x02u);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1), 0xFEu);
+
+    // 0xBFE101 is CIA-A register 1, a plain shadow.
+    r.hardware.write(0xBFE101, 1, 0x77u);
+    CHECK_EQ(r.hardware.read(0xBFE101, 1), 0x77u);
+
+    // 0xBFD000 is CIA-B register 0, a plain shadow.
+    r.hardware.write(0xBFD000, 1, 0x42u);
+    CHECK_EQ(r.hardware.read(0xBFD000, 1), 0x42u);
+}
+
+void unselected_byte_lanes_read_zero() {
+    Rig r;
+    r.hardware.write(0xBFF000, 1, 0x55u);
+    CHECK_EQ(r.hardware.read(0xBFF000, 1), 0u);
+    r.hardware.write(0xBFF001, 1, 0x55u);
+    CHECK_EQ(r.hardware.read(0xBFF001, 1), 0u);
+}
+
+void word_access_uses_both_cia_chips() {
+    Rig r;
+    r.hardware.write(0xBFC000, 2, 0x1234u);
+    CHECK_EQ(r.hardware.read(0xBFC000, 1), 0x12u);
+    CHECK_EQ(r.hardware.read(0xBFC001, 1), 0xFCu);
+    CHECK_EQ(r.hardware.read(0xBFC000, 2), 0x12FCu);
+}
+
+void brief_examples_decode() {
+    Rig r;
+    // 0xBFEA01 is CIA-A register 10, the TOD high byte.
+    r.hardware.write(0xBFEA01, 1, 0x12u);
+    CHECK_EQ(r.hardware.read(0xBFEA01, 1), 0x12u);
+
+    // 0xBFD800 is CIA-B register 8, the TOD low byte.
+    r.hardware.write(0xBFD800, 1, 0x34u);
+    CHECK_EQ(r.hardware.read(0xBFD800, 1), 0x34u);
+}
+
+void unmodelled_addresses_read_zero() {
+    Rig r;
+    CHECK_EQ(r.hardware.read(0xC00000, 1), 0u);
+    CHECK_EQ(r.hardware.read(0xF00000, 2), 0u);
+    CHECK_EQ(r.hardware.read(0xDFF800, 2), 0u);
+    r.hardware.write(0xC00000, 4, 0xFFFFFFFFu);
+    CHECK_EQ(r.hardware.read(0xC00000, 4), 0u);
+}
+
+void accesses_near_the_end_are_bounded() {
+    Rig r;
+    CHECK_EQ(r.hardware.read(0xFFFFFE, 1), 0u);
+    CHECK_EQ(r.hardware.read(0xFFFFFE, 2), 0u);
+    CHECK_EQ(r.hardware.read(0xFFFFFC, 4), 0u);
+    CHECK_EQ(r.hardware.read(0xDFFFFE, 2), 0u);
+    r.hardware.write(0xFFFFFC, 4, 0x12345678u);
+    CHECK_EQ(r.hardware.read(0xFFFFFC, 4), 0u);
+}
+
+void polling_vhpos_terminates_with_an_advancing_clock() {
+    Rig r;
+    r.clock.step = ChipsetIdentity::kLineUs;
+    u32 polls = 0;
+    while (r.hardware.read(0xDFF006, 1) != 1u) {
+        ++polls;
+        CHECK(polls < 1000u);
+    }
+    CHECK(r.clock.calls >= 2u);
+}
+
+}  // namespace
+
+int main() {
+    beam_reads_follow_the_clock();
+    vposr_holds_id_long_frame_and_v8();
+    long_beam_read_is_consistent_and_samples_once();
+    deniseid_is_fc();
+    set_clear_registers_and_masks();
+    custom_byte_reads_pick_the_matching_half();
+    custom_byte_write_duplicates_the_byte();
+    long_write_is_two_word_writes();
+    cia_a_and_b_decode_by_parity();
+    unselected_byte_lanes_read_zero();
+    word_access_uses_both_cia_chips();
+    brief_examples_decode();
+    unmodelled_addresses_read_zero();
+    accesses_near_the_end_are_bounded();
+    polling_vhpos_terminates_with_an_advancing_clock();
+    return check::finish("test_amiga_hardware");
+}
