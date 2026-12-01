@@ -95,7 +95,11 @@ The wiki has the full story:
 - **[How it works](https://github.com/adeptum-labs/hombre/wiki/How-It-Works)**:
   the design, explained with diagrams.
 - **[The kernel](https://github.com/adeptum-labs/hombre/wiki/Kernel)**:
-  what it does and the data it keeps, with diagrams.
+  the boot, memory and faults, with diagrams.
+- **[Processor and tasks](https://github.com/adeptum-labs/hombre/wiki/Kernel-Processor)**:
+  interrupts, time, the other cores and task switching.
+- **[Devices](https://github.com/adeptum-labs/hombre/wiki/Kernel-Devices)**:
+  drivers, display, input and disks.
 - **[Multiple cores](https://github.com/adeptum-labs/hombre/wiki/Multiple-Cores)**:
   how Amiga programs stay correct when tasks run on all cores.
 - **[The scheduler](https://github.com/adeptum-labs/hombre/wiki/Scheduler)**:
