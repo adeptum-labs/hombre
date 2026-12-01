@@ -423,6 +423,11 @@ struct TaskHost {
     // in between. Where interrupts are off as it is called, it does not halt.
     // Optional: without it a processor that waits for the lock looks on.
     void (*park)(void* ctx, u32 core) = nullptr;
+    // Reports processors, a bit set for each, that did not leave translated
+    // code in time while the caller waited for them by now_us. It is meant to
+    // end the machine. Optional: without it, or without now_us, the wait has
+    // no limit.
+    void (*no_answer)(void* ctx, u32 cores) = nullptr;
 };
 
 // Called at slice end, yield points, and before idling in Wait/Delay to

@@ -600,6 +600,14 @@ struct ExecOps {
         host.relax(host.ctx);
     }
     static void window_written_hook(void* ctx) { of(ctx).nest_changed(); }
+    static u64 now_us_hook(void* ctx) {
+        const TaskHost& host = of(ctx).task_host_;
+        return host.now_us(host.ctx);
+    }
+    static void no_answer_hook(void* ctx, u32 cores) {
+        const TaskHost& host = of(ctx).task_host_;
+        host.no_answer(host.ctx, cores);
+    }
 
     // Waits for something to become due, as the running task blocks: with
     // several processors the lock is dropped for the halt. False when
@@ -3947,6 +3955,12 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
                                  this};
         host.window = base_ + ThisTask;
         host.window_written = ExecOps::window_written_hook;
+        if (task_host_.now_us != nullptr) {
+            host.now_us = ExecOps::now_us_hook;
+        }
+        if (task_host_.no_answer != nullptr) {
+            host.no_answer = ExecOps::no_answer_hook;
+        }
         if (!jit.set_core_host(host)) {
             LogLine().text("exec: the translator cannot serve several processors").send();
             unlock_core();

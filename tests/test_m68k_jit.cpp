@@ -162,6 +162,8 @@ public:
         Jit::CoreHost h{core_of, may_release, release, acquire, serialize, relax, this};
         h.window = window_;
         h.window_written = window_written;
+        h.now_us = clock;
+        h.no_answer = no_answer;
         return h;
     }
 
@@ -173,6 +175,11 @@ public:
     std::atomic<u32> wrong{0};
     // Runs in relax.
     std::function<void()> on_relax;
+    // The host's clock, which stands still unless this gives it.
+    std::function<u64()> on_clock;
+    // Runs when the host is told of processors that stay in translated code;
+    // without it that counts as wrong.
+    std::function<void(u32)> on_no_answer;
 
     // The task the calling thread runs.
     static inline thread_local SharedTask* running = nullptr;
@@ -233,6 +240,16 @@ private:
         ++task.reports;
         if (task.on_report) {
             task.on_report();
+        }
+    }
+
+    static u64 clock(void* ctx) { return of(ctx).on_clock ? of(ctx).on_clock() : 0; }
+
+    static void no_answer(void* ctx, u32 cores) {
+        if (of(ctx).on_no_answer) {
+            of(ctx).on_no_answer(cores);
+        } else {
+            ++of(ctx).wrong;
         }
     }
 
@@ -3132,7 +3149,10 @@ void a_task_goes_on_whichever_processor_it_is_moved_to() {
 
 // A task on a thread of its own that runs from pc until it is ended.
 struct Runner {
-    Runner(SharedHost& host, u32 core, u32 pc, u32 counter) : task(core) {
+    Runner(SharedHost& host, u32 core, u32 pc, u32 counter,
+           std::function<void()> on_serialize = nullptr)
+        : task(core) {
+        task.on_serialize = std::move(on_serialize);
         task.cpu.a[0] = counter;
         task.cpu.a[7] = kStack + 0x100 * core;
         thread = std::thread([this, &host, pc] {
@@ -3239,6 +3259,129 @@ void a_pause_holds_every_processor_out_of_translated_code() {
     stop_runner(h, main_task, one);
     stop_runner(h, main_task, two);
     CHECK_EQ(h.wrong.load(), 0u);
+}
+
+// Processors 1 and 2, held in translated code, on their way into their first
+// block, until they are let go.
+struct HeldRunners {
+    explicit HeldRunners(SharedHost& host)
+        : one(host, 1, kCode, 0x4000, [this] { hold(); }),
+          two(host, 2, kCode, 0x4100, [this] { hold(); }) {
+        wait_until([] { return g_jit.in_translated_code(1) && g_jit.in_translated_code(2); });
+    }
+
+    void hold() {
+        wait_until([this] { return free.load(); });
+    }
+
+    // Returns once both have left translated code. Any thread may call it.
+    void let_go() {
+        free = true;
+        wait_until([] { return !g_jit.in_translated_code(1) && !g_jit.in_translated_code(2); });
+    }
+
+    std::atomic<bool> free{false};
+    Runner one;
+    Runner two;
+};
+
+// A pause waits five seconds of the host's clock and then names the
+// processors still in translated code. No more than a millisecond counts
+// between two readings, so a clock that jumps ends no wait early.
+void a_pause_names_the_processors_that_do_not_leave() {
+    struct Clock {
+        u64 step;
+        u32 readings;  // the one the wait starts at, and one for each turn
+    };
+    for (const Clock clock : {Clock{400, 12501}, Clock{1000, 5001}, Clock{3600000000, 5001}}) {
+        Rig r;
+        SharedHost h(r.m);
+        SharedTask main_task(0);
+        r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
+        HeldRunners held(h);
+        u64 now = 123;
+        u32 readings = 0;
+        h.on_clock = [&] {
+            ++readings;
+            return now += clock.step;
+        };
+        std::vector<u32> named;
+        h.on_no_answer = [&](u32 cores) {
+            named.push_back(cores);
+            held.let_go();
+        };
+        h.enter(main_task);
+        g_jit.pause_world();
+        CHECK_EQ(named.size(), 1u);
+        CHECK(!named.empty() && named[0] == (1u << 1 | 1u << 2));
+        CHECK_EQ(readings, clock.readings);
+        CHECK(!g_jit.in_translated_code(1));
+        CHECK(!g_jit.in_translated_code(2));
+        h.on_clock = nullptr;
+        h.leave(main_task);
+        stop_runner(h, main_task, held.one);
+        stop_runner(h, main_task, held.two);
+        CHECK_EQ(h.wrong.load(), 0u);
+    }
+}
+
+// A machine that was stopped finds its clock far ahead once, which is no
+// longer a wait than a millisecond; a clock that goes back counts nothing.
+void a_pause_counts_no_time_it_did_not_see_pass() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask main_task(0);
+    r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
+    HeldRunners held(h);
+    u32 readings = 0;
+    h.on_clock = [&]() -> u64 {
+        if (++readings == 20000) {
+            held.let_go();
+        }
+        return readings == 1 ? 0 : 3600000000ull - readings;
+    };
+    h.enter(main_task);
+    g_jit.pause_world();
+    CHECK_EQ(readings, 20000u);
+    h.on_clock = nullptr;
+    h.leave(main_task);
+    stop_runner(h, main_task, held.one);
+    stop_runner(h, main_task, held.two);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+void a_pause_without_a_clock_or_a_report_waits_on() {
+    for (const bool clock : {false, true}) {
+        Rig r;
+        SharedHost h(r.m);
+        SharedTask main_task(0);
+        Jit::CoreHost host = h.host();
+        if (clock) {
+            host.no_answer = nullptr;
+        } else {
+            host.now_us = nullptr;
+        }
+        CHECK(g_jit.set_core_host(host));
+        r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
+        HeldRunners held(h);
+        u64 now = 0;
+        h.on_clock = [&] { return now += 1000; };
+        u32 turns = 0;
+        h.on_relax = [&] {
+            if (++turns == 20000) {
+                held.let_go();
+            }
+        };
+        h.enter(main_task);
+        g_jit.pause_world();
+        CHECK_EQ(turns, 20000u);
+        h.on_relax = nullptr;
+        h.on_clock = nullptr;
+        h.leave(main_task);
+        stop_runner(h, main_task, held.one);
+        stop_runner(h, main_task, held.two);
+        CHECK_EQ(h.wrong.load(), 0u);
+    }
 }
 
 // The owner of the lock runs its own code, letting the lock go again and
@@ -4452,6 +4595,9 @@ int main() {
     a_task_goes_on_whichever_processor_it_is_moved_to();
     events_cross_to_processors_in_translated_code();
     a_pause_holds_every_processor_out_of_translated_code();
+    a_pause_names_the_processors_that_do_not_leave();
+    a_pause_counts_no_time_it_did_not_see_pass();
+    a_pause_without_a_clock_or_a_report_waits_on();
     an_owner_runs_alone_between_its_holds();
     processors_run_while_the_code_is_flushed(1 << 20, 64, 400);
     processors_run_while_the_code_is_flushed(1 << 20, 2, 400);

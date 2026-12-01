@@ -181,6 +181,12 @@ public:
     using PreemptHook = void (*)(void* ctx);
 
     static constexpr u32 kMaxCores = Scheduler::kMaxCores;
+    static_assert(kMaxCores <= 32, "a processor is a bit of a u32");
+
+    // How long pause_world waits before it reports the processors that stay,
+    // and the most of it that one reading of the clock after another adds.
+    static constexpr u64 kPauseLimitUs = 5000000;
+    static constexpr u64 kPauseStepUs = 1000;
 
     // What several processors that share the Jit need of their host. The
     // host has a lock that covers the Jit and its machine, and a processor
@@ -234,6 +240,14 @@ public:
         // acquire finds removed. It must not switch tasks. Needed with a
         // window.
         void (*window_written)(void* ctx) = nullptr;
+        // Monotonic microseconds, from which pause_world counts its wait. It
+        // is called with the lock held. A clock that stands still, or a host
+        // without it or without no_answer, leaves that wait without a limit.
+        u64 (*now_us)(void* ctx) = nullptr;
+        // Called with the lock held once pause_world has waited five seconds,
+        // with a bit set for each processor still in translated code. It is
+        // meant to end the machine; should it return, the wait starts over.
+        void (*no_answer)(void* ctx, u32 cores) = nullptr;
     };
 
     // Takes the code region and the machine, writes the Halt and Returned
@@ -320,6 +334,8 @@ public:
     // out for as long as the caller keeps the lock from them. Nothing to do
     // for one processor. It does not wait for the caller's own processor, so
     // an interrupt handler that holds the lock must not call it, or flush().
+    // With the host's now_us and no_answer, a processor still there after
+    // kPauseLimitUs is reported.
     void pause_world();
 
     // Whether the processor runs translated code without the lock.
@@ -463,6 +479,10 @@ private:
     };
 
     bool shared() const { return host_.core != nullptr; }
+    // A bit for each processor but own that is in translated code without the
+    // lock.
+    u32 others_in_translated_code(u32 own) const;
+    void wait_for_cores_to_leave(u32 own);
     Core& own_core() { return cores_[shared() ? host_.core(host_.ctx) : 0]; }
     static bool take_event(Core& core, u32 event);
     void post_event(u32 core, u32 event);

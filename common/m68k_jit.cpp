@@ -1927,9 +1927,44 @@ void Jit::pause_world() {
             post_event(core, kLeave);
         }
     }
+    wait_for_cores_to_leave(own);
+}
+
+u32 Jit::others_in_translated_code(u32 own) const {
+    u32 cores = 0;
     for (u32 core = 0; core < kMaxCores; ++core) {
-        while (core != own && in_translated_code(core)) {
-            host_.relax(host_.ctx);
+        if (core != own && in_translated_code(core)) {
+            cores |= u32{1} << core;
+        }
+    }
+    return cores;
+}
+
+// The wait is counted in what the clock moved between two turns of it, and no
+// more than kPauseStepUs of that: time that passed while this processor did
+// not run, as in a stopped virtual machine, does not end it.
+void Jit::wait_for_cores_to_leave(u32 own) {
+    if (others_in_translated_code(own) == 0) {
+        return;
+    }
+    const bool limited = host_.now_us != nullptr && host_.no_answer != nullptr;
+    u64 last = limited ? host_.now_us(host_.ctx) : 0;
+    u64 waited = 0;
+    while (others_in_translated_code(own) != 0) {
+        host_.relax(host_.ctx);
+        if (!limited) {
+            continue;
+        }
+        const u64 now = host_.now_us(host_.ctx);
+        const u64 step = now > last ? now - last : 0;
+        waited += step < kPauseStepUs ? step : kPauseStepUs;
+        last = now;
+        if (waited >= kPauseLimitUs) {
+            const u32 cores = others_in_translated_code(own);
+            if (cores != 0) {
+                host_.no_answer(host_.ctx, cores);
+                waited = 0;
+            }
         }
     }
 }

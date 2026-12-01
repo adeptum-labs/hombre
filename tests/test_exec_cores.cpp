@@ -180,6 +180,7 @@ public:
         h.relax = relax;
         h.slow_tick = slow_tick;
         h.park = park;
+        h.no_answer = no_answer;
         return h;
     }
 
@@ -248,6 +249,11 @@ public:
     std::function<void()> on_poll;
     std::function<void()> on_serialize;
     std::function<void()> on_relax;
+    // While not 0, a turn of such a wait moves the clock on by this much and
+    // keeps the thread, so that no other processor goes on.
+    u64 turn_us = 0;
+    // The processors named as not answering, once for each report.
+    std::vector<u32> unanswered;
     // The next halt ends at once, as by an interrupt.
     bool interrupted = false;
 
@@ -301,6 +307,10 @@ protected:
         HOST_CHECK(!slow[t_core]);
         if (on_relax) {
             std::exchange(on_relax, nullptr)();
+        }
+        if (turn_us != 0) {
+            now_us += turn_us;
+            return;
         }
         run(back_from(t_core));
     }
@@ -364,6 +374,11 @@ private:
     }
     static void serialize(void* ctx) { of(ctx).entering_new_code(); }
     static void relax(void* ctx) { of(ctx).wait_turn(); }
+    // The report lets the processors go on.
+    static void no_answer(void* ctx, u32 cores) {
+        of(ctx).unanswered.push_back(cores);
+        of(ctx).turn_us = 0;
+    }
     static void park(void* ctx, u32 core) {
         HOST_CHECK(core == t_core);
         HOST_CHECK(!of(ctx).slow[core]);
@@ -2691,6 +2706,25 @@ void a_newer_request_replaces_one_left_for_another_processor() {
     CHECK(!ExecTest::task_stop(g_exec, s));
 }
 
+// The translator reads the host's clock while it waits for a processor to
+// leave translated code, and reports one that does not.
+void a_processor_that_stays_in_translated_code_is_reported() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 1000000);
+    const u32 p_task = start_code(r, "p", kSub);
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());  // p counts on processor 0
+    CHECK(g_jit.in_translated_code(0));
+    m.cores.turn_us = 1000;
+    g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(slot_of(p_task)), p_task);
+    g_exec.run_rescue();
+    CHECK_EQ(m.cores.unanswered.size(), 1u);
+    CHECK(!m.cores.unanswered.empty() && m.cores.unanswered[0] == 1u);
+    CHECK(slot(slot_of(p_task)).suspended);
+}
+
 // --- what a removed task calls --------------------------------------------
 
 // What a native task may call after another processor removed it.
@@ -4801,6 +4835,7 @@ int main() {
     a_semaphore_passes_between_processors();
     a_request_made_while_one_is_carried_out_is_kept();
     a_newer_request_replaces_one_left_for_another_processor();
+    a_processor_that_stays_in_translated_code_is_reported();
     for (u32 late = 0; late < static_cast<u32>(Late::Count); ++late) {
         a_removed_native_task_writes_nothing(static_cast<Late>(late));
     }

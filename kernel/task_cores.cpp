@@ -124,6 +124,20 @@ void relax(void*) {
     asm volatile("pause" : : : "memory");
 }
 
+void no_answer(void*, u32 cores) {
+    u64 cpus = 0;
+    for (u32 core = 0; core < core_count; ++core) {
+        if ((cores >> core & 1) != 0) {
+            cpus |= u64{1} << cpu_of[core];
+        }
+    }
+    panic_begin();
+    serial::write("m68k: no answer from cpu mask 0x");
+    serial::write_hex(cpus);
+    serial::write("\n");
+    panic();
+}
+
 // A halt would turn interrupts on, so one that waits with them off looks on.
 void park(void*, u32 core) {
     if ((irq_save() & kRflagsInterrupt) == 0) {
@@ -178,6 +192,7 @@ void task_cores_host(TaskHost& host) {
     host.relax = relax;
     host.slow_tick = slow_tick;
     host.park = park;
+    host.no_answer = no_answer;
 }
 
 void task_cores_unlock() {
