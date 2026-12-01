@@ -3933,6 +3933,7 @@ void Intuition::write_links() {
     for (usize i = 0; i < screens_.size(); ++i) {
         b.w32(screens_[i] + kScNextScreen, i + 1 < screens_.size() ? screens_[i + 1] : 0);
     }
+    sync_base();
 }
 
 // Writes the guest window list from the records, head first, and chains
@@ -4426,6 +4427,7 @@ bool Intuition::close_screen_body(u32 screen) {
         display_->front_screen = front_;
         set_front_mode(*display_, screen_mode_id(front_));
         display_->palette_dirty = false;
+        sync_base();
         if (front_ != 0) {
             refresh_screen(front_);
         } else {
@@ -4758,6 +4760,7 @@ void Intuition::set_active_window(u32 window) {
     if (window != 0) {
         b.w32(window + ndk::wd_Flags, b.r32(window + ndk::wd_Flags) | ndk::WFLG_WINDOWACTIVE);
     }
+    sync_base();
     if (prev != window) {
         show_pointer();
     }

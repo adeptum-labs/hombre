@@ -5477,6 +5477,32 @@ void the_intuition_base_shows_the_screens_and_the_active_window() {
     CHECK_EQ(r.get32(base + 60), screen);
 }
 
+// Programs that read FirstScreen, ActiveScreen and ActiveWindow without
+// LockIBase find them as they are now, after each change.
+void the_intuition_base_follows_without_a_lock() {
+    GfxRig r;
+    const u32 base = r.base(Base::Intuition);
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    CHECK(first != 0);
+    CHECK_EQ(r.get32(base + 60), first);
+    CHECK_EQ(r.get32(base + 34), first + sc_ViewPort);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(second != 0);
+    CHECK_EQ(r.get32(base + 60), second);
+    r.intuition.screen_to_front(first);
+    CHECK_EQ(r.get32(base + 60), first);
+    CHECK_EQ(r.get32(base + 34), first + sc_ViewPort);
+    put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    CHECK_EQ(r.get32(base + 52), window);
+    CHECK_EQ(r.get32(base + 56), r.get32(window + wd_WScreen));
+    r.cpu().a[0] = second;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
+    CHECK_EQ(r.get32(base + 60), first);
+}
+
 // MakeScreen, RemakeDisplay and RethinkDisplay rebuild what is shown from
 // what the screens hold; with nothing to rebuild they still answer 0.
 void the_display_can_be_rethought() {
@@ -12024,6 +12050,7 @@ int main() {
     display_beep_returns();
     the_display_can_be_rethought();
     the_intuition_base_shows_the_screens_and_the_active_window();
+    the_intuition_base_follows_without_a_lock();
     a_custom_typed_gadget_that_is_no_object_draws_its_border();
     modify_prop_ignores_non_prop_gadget();
     modify_prop_keeps_knobhit_during_drag();
