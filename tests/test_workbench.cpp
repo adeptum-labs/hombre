@@ -1647,6 +1647,21 @@ void the_desktop_waits_on_the_signals_of_its_ports() {
     CHECK(!r.workbench.pump());
 }
 
+// With more replies at the port than one pass takes, as with that many
+// programs ending at once, the pass asks for another.
+void replies_a_pass_leaves_ask_for_another_pass() {
+    Rig r;
+    r.workbench.open_desktop();
+    r.workbench.pump();
+    constexpr u32 kMessages = 300;
+    for (u32 i = 0; i < kMessages; ++i) {
+        CHECK(g_exec.post_message(r.workbench.reply_port(), kData + 0x1000 + i * 32));
+    }
+    CHECK(r.workbench.pump());
+    CHECK(!r.workbench.pump());
+    CHECK_EQ(g_exec.get_message(r.workbench.reply_port()), 0u);
+}
+
 void a_resized_drawer_is_measured_again() {
     Rig r;
     r.workbench.open_desktop();
@@ -7405,6 +7420,7 @@ int main() {
     open_parent_opens_the_drawer_above();
     a_click_shows_the_icon_selected_and_a_rescan_drops_the_selection();
     the_desktop_waits_on_the_signals_of_its_ports();
+    replies_a_pass_leaves_ask_for_another_pass();
     a_resized_drawer_is_measured_again();
     the_startup_message_signals_the_started_process();
     a_program_that_ends_without_replying_gives_back_what_it_held();

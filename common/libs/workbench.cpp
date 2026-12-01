@@ -6777,7 +6777,11 @@ bool Workbench::pump() {
     bool more = false;
     if (reply_port_ != 0) {
         // The replies a pass takes; the rest wait for the next.
-        for (u32 i = 0; i < kMaxRepliesPerPump; ++i) {
+        for (u32 i = 0;; ++i) {
+            if (i == kMaxRepliesPerPump) {
+                more = true;
+                break;
+            }
             const u32 message = exec_->get_message(reply_port_);
             if (message == 0) {
                 break;
