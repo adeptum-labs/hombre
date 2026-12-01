@@ -49,19 +49,16 @@ void CustomChips::reset() {
     adkcon_.store(0);
 }
 
-u16 CustomChips::read_word(u32 reg, u64 now_us) {
+u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     switch (reg) {
         case DMACONR:
             return dmacon_.load();
         case VPOSR: {
-            const BeamPosition beam = beam_at(now_us);
-            const u16 id = static_cast<u16>(ChipsetIdentity::kAgnusId << 8);
-            return static_cast<u16>(kLongFrame | id | ((beam.line >> 8) & 1u));
+            const u16 id = static_cast<u16>(timing_of(video.standard).agnus_id << 8);
+            return static_cast<u16>(kLongFrame | id | ((video.line >> 8) & 1u));
         }
-        case VHPOSR: {
-            const BeamPosition beam = beam_at(now_us);
-            return static_cast<u16>(((beam.line & 0xFFu) << 8) | (beam.hpos & 0xFFu));
-        }
+        case VHPOSR:
+            return static_cast<u16>(((video.line & 0xFFu) << 8) | (video.hpos & 0xFFu));
         case ADKCONR:
             return adkcon_.load();
         case POTGOR:

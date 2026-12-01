@@ -32,8 +32,7 @@ constexpr u32 kBitsPerByte = 8;
 
 }
 
-void Cia::reset(u32 tod_tick_us, u8 input_mask, u8 input_levels) {
-    tod_tick_us_.store(tod_tick_us);
+void Cia::reset(u8 input_mask, u8 input_levels) {
     input_mask_.store(input_mask);
     input_levels_.store(input_levels);
     for (u32 reg = 0; reg < 16; ++reg) {
@@ -50,15 +49,15 @@ void Cia::reset(u32 tod_tick_us, u8 input_mask, u8 input_levels) {
     interrupt_mask_.store(0);
 }
 
-u32 Cia::rate_count(u64 now_us) {
-    return static_cast<u32>((now_us / tod_tick_us_.load()) & kAllTodBits);
+u32 Cia::rate_count(u64 pulses) {
+    return static_cast<u32>(pulses & kAllTodBits);
 }
 
-u32 Cia::live_tod(u64 now_us) {
+u32 Cia::live_tod(u64 pulses) {
     if (tod_stopped_.load() != 0) {
         return tod_stopped_value_.load() & kAllTodBits;
     }
-    return (rate_count(now_us) + tod_offset_.load()) & kAllTodBits;
+    return (rate_count(pulses) + tod_offset_.load()) & kAllTodBits;
 }
 
 u8 Cia::read_pra() {
@@ -66,10 +65,10 @@ u8 Cia::read_pra() {
     return static_cast<u8>((shadow_[PRA].load() & ~mask) | (input_levels_.load() & mask));
 }
 
-u8 Cia::read(u32 reg, u64 now_us) {
+u8 Cia::read(u32 reg, u64 pulses) {
     reg &= kRegisterMask;
     if (reg >= TODLO && reg <= TODHI) {
-        return read_tod(reg, now_us);
+        return read_tod(reg, pulses);
     }
     if (reg == PRA) {
         return read_pra();
@@ -81,15 +80,15 @@ u8 Cia::read(u32 reg, u64 now_us) {
     return shadow_[reg].load();
 }
 
-u8 Cia::read_tod(u32 reg, u64 now_us) {
+u8 Cia::read_tod(u32 reg, u64 pulses) {
     // The high byte read takes the whole value; the three time of day
     // registers report it until a read of the low byte releases the latch.
     if (reg == TODHI && tod_latched_.load() == 0) {
-        tod_latched_value_.store(live_tod(now_us));
+        tod_latched_value_.store(live_tod(pulses));
         tod_latched_.store(1);
     }
     const bool latched = tod_latched_.load() != 0;
-    const u32 value = latched ? tod_latched_value_.load() : live_tod(now_us);
+    const u32 value = latched ? tod_latched_value_.load() : live_tod(pulses);
     const u8 byte = static_cast<u8>((value >> ((reg - TODLO) * kBitsPerByte)) & 0xFF);
     if (latched && reg == TODLO) {
         tod_latched_.store(0);
@@ -97,10 +96,10 @@ u8 Cia::read_tod(u32 reg, u64 now_us) {
     return byte;
 }
 
-void Cia::write(u32 reg, u8 value, u64 now_us) {
+void Cia::write(u32 reg, u8 value, u64 pulses) {
     reg &= kRegisterMask;
     if (reg >= TODLO && reg <= TODHI) {
-        write_tod(reg, value, now_us);
+        write_tod(reg, value, pulses);
         return;
     }
     if (reg == ICR) {
@@ -119,7 +118,7 @@ void Cia::write_icr(u8 value) {
     }
 }
 
-void Cia::write_tod(u32 reg, u8 value, u64 now_us) {
+void Cia::write_tod(u32 reg, u8 value, u64 pulses) {
     if ((shadow_[CRB].load() & kCrbAlarm) != 0) {
         alarm_[reg - TODLO].store(value);
         return;
@@ -129,7 +128,7 @@ void Cia::write_tod(u32 reg, u8 value, u64 now_us) {
     const u32 insert = static_cast<u32>(value) << shift;
     const bool stopped = tod_stopped_.load() != 0;
     // A stopped counter keeps its frozen value, a running one its present value.
-    const u32 base = stopped ? tod_stopped_value_.load() : live_tod(now_us);
+    const u32 base = stopped ? tod_stopped_value_.load() : live_tod(pulses);
     const u32 updated = (base & ~mask) | (insert & mask);
     if (reg == TODHI) {
         tod_stopped_value_.store(updated & kAllTodBits);
@@ -142,7 +141,7 @@ void Cia::write_tod(u32 reg, u8 value, u64 now_us) {
     }
     // The low byte restarts a stopped counter, and a write of the low or middle
     // byte keeps a running one going from the value it now holds.
-    tod_offset_.store((updated - rate_count(now_us)) & kAllTodBits);
+    tod_offset_.store((updated - rate_count(pulses)) & kAllTodBits);
     tod_stopped_.store(0);
 }
 

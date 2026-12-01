@@ -23,7 +23,6 @@
 
 #include "amiga_hardware.hpp"
 
-#include "chipset.hpp"
 
 namespace hombre {
 
@@ -34,11 +33,9 @@ constexpr u32 kCustomStart = 0xDFF000;
 constexpr u32 kCustomEnd = 0xE00000;
 
 // The port A inputs the board pulls up: CIA-A has bits 2 to 7 high and CIA-B
-// has bits 0 to 5 high.
-constexpr u32 kCiaATickUs = ChipsetIdentity::kFrameUs;
+// has bits 0 to 5 high. CIA-A's time of day counts frames, CIA-B's lines.
 constexpr u8 kCiaAInputMask = 0xFC;
 constexpr u8 kCiaAInputLevels = 0xFC;
-constexpr u32 kCiaBTickUs = ChipsetIdentity::kLineUs;
 constexpr u8 kCiaBInputMask = 0x3F;
 constexpr u8 kCiaBInputLevels = 0x3F;
 
@@ -71,69 +68,75 @@ bool selects_cia_b(u32 addr) {
 
 }
 
-void AmigaHardware::init(ClockFn clock, void* ctx) {
+void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
+    timing_ = &timing;
     clock_ = clock;
     clock_ctx_ = ctx;
     custom_.reset();
-    cia_a_.reset(kCiaATickUs, kCiaAInputMask, kCiaAInputLevels);
-    cia_b_.reset(kCiaBTickUs, kCiaBInputMask, kCiaBInputLevels);
+    cia_a_.reset(kCiaAInputMask, kCiaAInputLevels);
+    cia_b_.reset(kCiaBInputMask, kCiaBInputLevels);
+}
+
+// The time is taken before the timing is read, as VideoTiming asks.
+VideoNow AmigaHardware::sample() {
+    return timing_->at(clock_(clock_ctx_));
 }
 
 u32 AmigaHardware::read(u32 addr, u32 size) {
-    const u64 now_us = clock_(clock_ctx_);
+    const VideoNow video = sample();
     if (size == 4) {
-        return (read_word(addr, now_us) << 16) | read_word(addr + 2, now_us);
+        return (read_word(addr, video) << 16) | read_word(addr + 2, video);
     }
     if (size == 2) {
-        return read_word(addr, now_us);
+        return read_word(addr, video);
     }
-    return read_byte(addr, now_us);
+    return read_byte(addr, video);
 }
 
 void AmigaHardware::write(u32 addr, u32 size, u32 value) {
-    const u64 now_us = clock_(clock_ctx_);
+    const VideoNow video = sample();
     if (size == 4) {
-        write_word(addr, static_cast<u16>(value >> 16), now_us);
-        write_word(addr + 2, static_cast<u16>(value & 0xFFFF), now_us);
+        write_word(addr, static_cast<u16>(value >> 16), video);
+        write_word(addr + 2, static_cast<u16>(value & 0xFFFF), video);
         return;
     }
     if (size == 2) {
-        write_word(addr, static_cast<u16>(value & 0xFFFF), now_us);
+        write_word(addr, static_cast<u16>(value & 0xFFFF), video);
         return;
     }
-    write_byte(addr, static_cast<u8>(value & 0xFF), now_us);
+    write_byte(addr, static_cast<u8>(value & 0xFF), video);
 }
 
-u32 AmigaHardware::read_byte(u32 addr, u64 now_us) {
+u32 AmigaHardware::read_byte(u32 addr, const VideoNow& video) {
     if (is_cia(addr)) {
         if (selects_cia_a(addr)) {
-            return cia_a_.read(cia_register(addr), now_us);
+            return cia_a_.read(cia_register(addr), video.frames);
         }
         if (selects_cia_b(addr)) {
-            return cia_b_.read(cia_register(addr), now_us);
+            return cia_b_.read(cia_register(addr), video.lines);
         }
         return 0;
     }
     if (is_custom(addr)) {
-        const u16 word = custom_.read_word(custom_register(addr), now_us);
+        const u16 word = custom_.read_word(custom_register(addr), video);
         return static_cast<u32>((addr & 1) != 0 ? (word & 0xFF) : (word >> 8));
     }
     return 0;
 }
 
-u32 AmigaHardware::read_word(u32 addr, u64 now_us) {
+u32 AmigaHardware::read_word(u32 addr, const VideoNow& video) {
     if (is_custom(addr)) {
-        return custom_.read_word(custom_register(addr), now_us);
+        return custom_.read_word(custom_register(addr), video);
     }
-    return (read_byte(addr, now_us) << 8) | read_byte(addr + 1, now_us);
+    return (read_byte(addr, video) << 8) | read_byte(addr + 1, video);
 }
 
-void AmigaHardware::write_byte(u32 addr, u8 value, u64 now_us) {
+void AmigaHardware::write_byte(u32 addr, u8 value, const VideoNow& video) {
     if (is_cia(addr)) {
         if (selects_cia_a(addr)) {
-            cia_a_.write(cia_register(addr), value, now_us);
+            cia_a_.write(cia_register(addr), value, video.frames);
         } else if (selects_cia_b(addr)) {
-            cia_b_.write(cia_register(addr), value, now_us);
+            cia_b_.write(cia_register(addr), value, video.lines);
         }
         return;
     }
@@ -143,13 +146,13 @@ void AmigaHardware::write_byte(u32 addr, u8 value, u64 now_us) {
     }
 }
 
-void AmigaHardware::write_word(u32 addr, u16 value, u64 now_us) {
+void AmigaHardware::write_word(u32 addr, u16 value, const VideoNow& video) {
     if (is_custom(addr)) {
         custom_.write_word(custom_register(addr), value);
         return;
     }
-    write_byte(addr, static_cast<u8>(value >> 8), now_us);
-    write_byte(addr + 1, static_cast<u8>(value & 0xFF), now_us);
+    write_byte(addr, static_cast<u8>(value >> 8), video);
+    write_byte(addr + 1, static_cast<u8>(value & 0xFF), video);
 }
 
 }

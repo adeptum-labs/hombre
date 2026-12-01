@@ -29,8 +29,9 @@
 
 // One 8520 as the board wires it: the 24-bit time of day counter, the port A
 // data register and the interrupt mask behave, and every other register reads
-// back what was written to it. The counter ticks once per tod_tick_us, and the
-// input mask says which port A bits are inputs at the levels given.
+// back what was written to it. The counter counts the pulses on its time of
+// day input, which the board passes as the total since boot, and the input
+// mask says which port A bits are inputs at the levels given.
 
 namespace hombre {
 
@@ -49,19 +50,18 @@ public:
     static constexpr u8 kSetClear = 0x80;
     static constexpr u8 kIcrMask = 0x1F;
 
-    void reset(u32 tod_tick_us, u8 input_mask, u8 input_levels);
-    u8 read(u32 reg, u64 now_us);
-    void write(u32 reg, u8 value, u64 now_us);
+    void reset(u8 input_mask, u8 input_levels);
+    u8 read(u32 reg, u64 pulses);
+    void write(u32 reg, u8 value, u64 pulses);
 
 private:
-    u32 rate_count(u64 now_us);
-    u32 live_tod(u64 now_us);
+    static u32 rate_count(u64 pulses);
+    u32 live_tod(u64 pulses);
     u8 read_pra();
-    u8 read_tod(u32 reg, u64 now_us);
-    void write_tod(u32 reg, u8 value, u64 now_us);
+    u8 read_tod(u32 reg, u64 pulses);
+    void write_tod(u32 reg, u8 value, u64 pulses);
     void write_icr(u8 value);
 
-    Relaxed<u32> tod_tick_us_;
     Relaxed<u8> input_mask_;
     Relaxed<u8> input_levels_;
     Relaxed<u8> shadow_[16];

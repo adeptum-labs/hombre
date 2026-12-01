@@ -22,7 +22,6 @@
  */
 
 #include "hardware/amiga_hardware.hpp"
-#include "hardware/chipset.hpp"
 #include "check.hpp"
 
 using namespace hombre;
@@ -43,25 +42,34 @@ struct FakeClock {
     }
 };
 
+// A PAL line is 227 colour clocks, just under 64 us, and a frame 313 lines.
+constexpr u64 kLineUs = 64;
+constexpr u64 kFrameUs = 20032;
+
 struct Rig {
     FakeClock clock;
+    VideoTiming timing{};
     AmigaHardware hardware;
 
-    Rig() { hardware.init(FakeClock::read, &clock); }
+    explicit Rig(VideoStandard standard = VideoStandard::Pal) {
+        timing.init(FakeClock::read, &clock, standard);
+        hardware.init(timing, FakeClock::read, &clock);
+    }
 };
 
 void beam_reads_follow_the_clock() {
     Rig r;
-    r.clock.now = 300 * ChipsetIdentity::kLineUs + 32;
+    r.clock.now = 300 * kLineUs + 32;
     CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA001u);
     CHECK_EQ(r.hardware.read(0xDFF006, 2), 0x2C71u);
 
-    // Two frames and seven lines in, after the beam has wrapped twice.
-    r.clock.now = 2 * ChipsetIdentity::kFrameUs + 7 * ChipsetIdentity::kLineUs + 32;
+    // Two frames and seven lines in, after the beam has wrapped twice. The
+    // lines run a little short of 64 us, so the beam is 114 colour clocks in.
+    r.clock.now = 2 * kFrameUs + 7 * kLineUs + 32;
     CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA000u);
-    CHECK_EQ(r.hardware.read(0xDFF006, 2), 0x0771u);
+    CHECK_EQ(r.hardware.read(0xDFF006, 2), 0x0772u);
 
-    r.clock.now = 256 * ChipsetIdentity::kLineUs;
+    r.clock.now = 256 * kLineUs;
     CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA001u);
     CHECK_EQ(r.hardware.read(0xDFF006, 2), 0x0000u);
 }
@@ -74,14 +82,14 @@ void vposr_holds_id_long_frame_and_v8() {
     CHECK_EQ((vposr >> 8) & 0x7Fu, 0x20u);
     CHECK_EQ(vposr & 1u, 0u);
 
-    r.clock.now = 300 * ChipsetIdentity::kLineUs;
+    r.clock.now = 300 * kLineUs;
     CHECK_EQ(r.hardware.read(0xDFF004, 2) & 1u, 1u);
 }
 
 void long_beam_read_is_consistent_and_samples_once() {
     Rig r;
-    r.clock.now = 300 * ChipsetIdentity::kLineUs + 32;
-    r.clock.step = ChipsetIdentity::kLineUs;
+    r.clock.now = 300 * kLineUs + 32;
+    r.clock.step = kLineUs;
     const u32 value = r.hardware.read(0xDFF004, 4);
     CHECK_EQ(r.clock.calls, 1u);
     CHECK_EQ(value >> 16, 0xA001u);
@@ -207,9 +215,47 @@ void accesses_near_the_end_are_bounded() {
     CHECK_EQ(r.hardware.read(0xFFFFFC, 4), 0u);
 }
 
+// An NTSC machine has an NTSC Agnus and frames of 263 lines.
+void an_ntsc_machine_answers_as_one() {
+    Rig r(VideoStandard::Ntsc);
+    CHECK_EQ((r.hardware.read(0xDFF004, 2) >> 8) & 0x7Fu, 0x30u);
+    // 262 lines of 63.6 us in, the last line of the frame.
+    r.clock.now = 16700;
+    CHECK_EQ(r.hardware.read(0xDFF004, 2) & 1u, 1u);
+    CHECK_EQ(r.hardware.read(0xDFF006, 1), 262u - 256u);
+    r.clock.now = 16716;
+    CHECK_EQ(r.hardware.read(0xDFF004, 2) & 1u, 0u);
+    CHECK_EQ(r.hardware.read(0xDFF006, 1), 0u);
+    // A second of CIA-B time of day is 15734 lines, $3D76.
+    r.clock.now = 1000000;
+    CHECK_EQ(r.hardware.read(0xBFDA00, 1), 0x00u);
+    CHECK_EQ(r.hardware.read(0xBFD900, 1), 0x3Du);
+    CHECK_EQ(r.hardware.read(0xBFD800, 1), 0x76u);
+}
+
+// A change of standard carries the time of day counters over: they go on
+// from where they were, at the new rate.
+void time_of_day_survives_a_change_of_standard() {
+    Rig r;
+    r.clock.now = 1000000;
+    // PAL: 49 frames and 15625 lines, $3D09, in the first second.
+    CHECK_EQ(r.hardware.read(0xBFE801, 1), 49u);
+    CHECK_EQ(r.hardware.read(0xBFD800, 1), 0x09u);
+    CHECK(r.timing.select(VideoStandard::Ntsc));
+    CHECK_EQ(r.hardware.read(0xBFE801, 1), 49u);
+    CHECK_EQ(r.hardware.read(0xBFD800, 1), 0x09u);
+    CHECK_EQ((r.hardware.read(0xDFF004, 2) >> 8) & 0x7Fu, 0x30u);
+    CHECK_EQ(r.hardware.read(0xDFF006, 2), 0u);
+    // Another second at NTSC rates: 59 frames and 15734 lines more.
+    r.clock.now = 2000000;
+    CHECK_EQ(r.hardware.read(0xBFE801, 1), 49u + 59u);
+    CHECK_EQ(r.hardware.read(0xBFD900, 1), ((15625u + 15734u) >> 8) & 0xFFu);
+    CHECK_EQ(r.hardware.read(0xBFD800, 1), (15625u + 15734u) & 0xFFu);
+}
+
 void polling_vhpos_terminates_with_an_advancing_clock() {
     Rig r;
-    r.clock.step = ChipsetIdentity::kLineUs;
+    r.clock.step = kLineUs;
     u32 polls = 0;
     while (r.hardware.read(0xDFF006, 1) != 1u) {
         ++polls;
@@ -235,6 +281,8 @@ int main() {
     tod_registers_decode_at_their_addresses();
     unmodelled_addresses_read_zero();
     accesses_near_the_end_are_bounded();
+    an_ntsc_machine_answers_as_one();
+    time_of_day_survives_a_change_of_standard();
     polling_vhpos_terminates_with_an_advancing_clock();
     return check::finish("test_amiga_hardware");
 }

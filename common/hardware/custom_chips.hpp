@@ -26,9 +26,10 @@
 #include "../types.hpp"
 
 #include "relaxed.hpp"
+#include "video_timing.hpp"
 
 // The custom registers from 0xDFF000 that software polls: the beam position,
-// the chip identities, the pulled-up inputs, and the read and set/clear pairs
+// the chip identities of the standard the machine runs at, the pulled-up inputs, and the read and set/clear pairs
 // of DMACON, INTENA, INTREQ and ADKCON. Nothing acts on the interrupt and DMA
 // bits yet; they are kept so that a set followed by a clear reads back the way
 // it was written.
@@ -61,7 +62,7 @@ public:
     static constexpr u16 kAdkconMask = 0x7FFF;
 
     void reset();
-    u16 read_word(u32 reg, u64 now_us);
+    u16 read_word(u32 reg, const VideoNow& video);
     void write_word(u32 reg, u16 value);
 
 private:

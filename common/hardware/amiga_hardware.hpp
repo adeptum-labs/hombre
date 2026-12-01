@@ -28,10 +28,11 @@
 #include "address_map.hpp"
 #include "cia.hpp"
 #include "custom_chips.hpp"
+#include "video_timing.hpp"
 
 // The hardware in the guest address range. After init() read() and write()
-// may be called from any processor: each samples the clock once, and the
-// chips below keep their state in atomics.
+// may be called from any processor: each samples the clock and the video
+// timing once, and the chips below keep their state in atomics.
 
 namespace hombre {
 
@@ -39,19 +40,21 @@ class AmigaHardware {
 public:
     using ClockFn = u64 (*)(void* ctx);
 
-    void init(ClockFn clock, void* ctx);
+    void init(const VideoTiming& timing, ClockFn clock, void* ctx);
     u32 read(u32 addr, u32 size);
     void write(u32 addr, u32 size, u32 value);
 
 private:
-    u32 read_byte(u32 addr, u64 now_us);
-    u32 read_word(u32 addr, u64 now_us);
-    void write_byte(u32 addr, u8 value, u64 now_us);
-    void write_word(u32 addr, u16 value, u64 now_us);
+    u32 read_byte(u32 addr, const VideoNow& video);
+    u32 read_word(u32 addr, const VideoNow& video);
+    void write_byte(u32 addr, u8 value, const VideoNow& video);
+    void write_word(u32 addr, u16 value, const VideoNow& video);
+    VideoNow sample();
 
     CustomChips custom_;
     Cia cia_a_;
     Cia cia_b_;
+    const VideoTiming* timing_;
     ClockFn clock_;
     void* clock_ctx_;
 };

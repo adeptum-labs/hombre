@@ -22,15 +22,15 @@
  */
 
 #include "hardware/cia.hpp"
-#include "hardware/chipset.hpp"
 #include "check.hpp"
 
 using namespace hombre;
 
 namespace {
 
-constexpr u64 kLineUs = ChipsetIdentity::kLineUs;
-constexpr u64 kFrameUs = ChipsetIdentity::kFrameUs;
+// The time of day input's pulses: one is a line on CIA-B, a frame on CIA-A.
+constexpr u64 kLine = 1;
+constexpr u64 kFrame = 1;
 constexpr u8 kCiaAInputMask = 0xFC;
 constexpr u8 kCiaAInputLevels = 0xFC;
 constexpr u8 kCiaBInputMask = 0x3F;
@@ -41,37 +41,37 @@ u32 byte(u8 value) {
 }
 
 void reset_a(Cia& cia) {
-    cia.reset(static_cast<u32>(kFrameUs), kCiaAInputMask, kCiaAInputLevels);
+    cia.reset(kCiaAInputMask, kCiaAInputLevels);
 }
 
 void reset_b(Cia& cia) {
-    cia.reset(static_cast<u32>(kLineUs), kCiaBInputMask, kCiaBInputLevels);
+    cia.reset(kCiaBInputMask, kCiaBInputLevels);
 }
 
 void tod_counts_frames_on_a_and_lines_on_b() {
     Cia a;
     reset_a(a);
-    CHECK_EQ(byte(a.read(Cia::TODLO, kFrameUs)), 1u);
-    CHECK_EQ(byte(a.read(Cia::TODMID, kFrameUs)), 0u);
+    CHECK_EQ(byte(a.read(Cia::TODLO, kFrame)), 1u);
+    CHECK_EQ(byte(a.read(Cia::TODMID, kFrame)), 0u);
 
     Cia b;
     reset_b(b);
-    CHECK_EQ(byte(b.read(Cia::TODLO, 10 * kLineUs)), 10u);
-    CHECK_EQ(byte(b.read(Cia::TODMID, 10 * kLineUs)), 0u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, 10 * kLine)), 10u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, 10 * kLine)), 0u);
 }
 
 void reading_the_high_byte_latches_the_value() {
     Cia b;
     reset_b(b);
-    const u64 t0 = u64{0x123456} * kLineUs;
-    const u64 t1 = t0 + u64{0x10} * kLineUs;
+    const u64 t0 = u64{0x123456} * kLine;
+    const u64 t1 = t0 + u64{0x10} * kLine;
 
     CHECK_EQ(byte(b.read(Cia::TODHI, t0)), 0x12u);
     CHECK_EQ(byte(b.read(Cia::TODMID, t1)), 0x34u);
     CHECK_EQ(byte(b.read(Cia::TODLO, t1)), 0x56u);
 
     // The read of the low byte released the latch, so the next reads are live.
-    const u32 live = static_cast<u32>((t1 / kLineUs) & 0xFFFFFF);
+    const u32 live = static_cast<u32>((t1 / kLine) & 0xFFFFFF);
     CHECK_EQ(byte(b.read(Cia::TODLO, t1)), static_cast<u32>(live & 0xFF));
     CHECK_EQ(byte(b.read(Cia::TODMID, t1)), static_cast<u32>((live >> 8) & 0xFF));
 }
@@ -79,14 +79,14 @@ void reading_the_high_byte_latches_the_value() {
 void tod_wraps_at_24_bits() {
     Cia top;
     reset_b(top);
-    const u64 t = u64{0xFFFFFF} * kLineUs;
+    const u64 t = u64{0xFFFFFF} * kLine;
     CHECK_EQ(byte(top.read(Cia::TODHI, t)), 0xFFu);
     CHECK_EQ(byte(top.read(Cia::TODMID, t)), 0xFFu);
     CHECK_EQ(byte(top.read(Cia::TODLO, t)), 0xFFu);
 
     Cia wrapped;
     reset_b(wrapped);
-    const u64 past = u64{0x1000000} * kLineUs;
+    const u64 past = u64{0x1000000} * kLine;
     CHECK_EQ(byte(wrapped.read(Cia::TODHI, past)), 0u);
     CHECK_EQ(byte(wrapped.read(Cia::TODMID, past)), 0u);
     CHECK_EQ(byte(wrapped.read(Cia::TODLO, past)), 0u);
@@ -96,24 +96,24 @@ void writes_stop_and_restart_the_counter() {
     Cia b;
     reset_b(b);
     // At line 100 the value is 0x000064; writing the high byte stops it there.
-    b.write(Cia::TODHI, 0x12, u64{100} * kLineUs);
-    CHECK_EQ(byte(b.read(Cia::TODHI, u64{900} * kLineUs)), 0x12u);
-    CHECK_EQ(byte(b.read(Cia::TODMID, u64{900} * kLineUs)), 0x00u);
-    CHECK_EQ(byte(b.read(Cia::TODLO, u64{900} * kLineUs)), 0x64u);
+    b.write(Cia::TODHI, 0x12, u64{100} * kLine);
+    CHECK_EQ(byte(b.read(Cia::TODHI, u64{900} * kLine)), 0x12u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, u64{900} * kLine)), 0x00u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, u64{900} * kLine)), 0x64u);
 
     // A stopped counter takes a middle byte without starting again.
-    b.write(Cia::TODMID, 0x34, u64{200} * kLineUs);
-    CHECK_EQ(byte(b.read(Cia::TODMID, u64{900} * kLineUs)), 0x34u);
-    CHECK_EQ(byte(b.read(Cia::TODLO, u64{900} * kLineUs)), 0x64u);
+    b.write(Cia::TODMID, 0x34, u64{200} * kLine);
+    CHECK_EQ(byte(b.read(Cia::TODMID, u64{900} * kLine)), 0x34u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, u64{900} * kLine)), 0x64u);
 
     // The low byte write restarts it from the resulting value.
-    const u64 restart = u64{400} * kLineUs;
+    const u64 restart = u64{400} * kLine;
     b.write(Cia::TODLO, 0x78, restart);
     CHECK_EQ(byte(b.read(Cia::TODHI, restart)), 0x12u);
     CHECK_EQ(byte(b.read(Cia::TODMID, restart)), 0x34u);
     CHECK_EQ(byte(b.read(Cia::TODLO, restart)), 0x78u);
 
-    const u64 later = restart + u64{7} * kLineUs;
+    const u64 later = restart + u64{7} * kLine;
     CHECK_EQ(byte(b.read(Cia::TODHI, later)), 0x12u);
     CHECK_EQ(byte(b.read(Cia::TODMID, later)), 0x34u);
     CHECK_EQ(byte(b.read(Cia::TODLO, later)), 0x7Fu);
@@ -122,18 +122,18 @@ void writes_stop_and_restart_the_counter() {
 void writes_while_running_replace_a_byte() {
     Cia b;
     reset_b(b);
-    const u64 t0 = u64{0x100} * kLineUs;
+    const u64 t0 = u64{0x100} * kLine;
     b.write(Cia::TODLO, 0xAB, t0);
     CHECK_EQ(byte(b.read(Cia::TODHI, t0)), 0x00u);
     CHECK_EQ(byte(b.read(Cia::TODMID, t0)), 0x01u);
     CHECK_EQ(byte(b.read(Cia::TODLO, t0)), 0xABu);
-    CHECK_EQ(byte(b.read(Cia::TODLO, t0 + kLineUs)), 0xACu);
+    CHECK_EQ(byte(b.read(Cia::TODLO, t0 + kLine)), 0xACu);
 }
 
 void the_alarm_bit_keeps_writes_off_the_counter() {
     Cia b;
     reset_b(b);
-    const u64 t = u64{0x1000} * kLineUs;
+    const u64 t = u64{0x1000} * kLine;
 
     b.write(Cia::CRB, Cia::kCrbAlarm, t);
     b.write(Cia::TODHI, 0xAA, t);
@@ -144,13 +144,13 @@ void the_alarm_bit_keeps_writes_off_the_counter() {
     CHECK_EQ(byte(b.read(Cia::TODMID, t)), 0x10u);
     CHECK_EQ(byte(b.read(Cia::TODLO, t)), 0x00u);
 
-    const u32 live = static_cast<u32>((t / kLineUs) & 0xFFFFFF);
-    CHECK_EQ(byte(b.read(Cia::TODLO, t + kLineUs)), static_cast<u32>((live + 1) & 0xFF));
+    const u32 live = static_cast<u32>((t / kLine) & 0xFFFFFF);
+    CHECK_EQ(byte(b.read(Cia::TODLO, t + kLine)), static_cast<u32>((live + 1) & 0xFF));
 
     // With the alarm bit clear a write reaches the counter again.
     b.write(Cia::CRB, 0x00, t);
     b.write(Cia::TODHI, 0xAA, t);
-    CHECK_EQ(byte(b.read(Cia::TODHI, t + u64{1000} * kLineUs)), 0xAAu);
+    CHECK_EQ(byte(b.read(Cia::TODHI, t + u64{1000} * kLine)), 0xAAu);
 }
 
 void pra_a_keeps_only_two_bits() {

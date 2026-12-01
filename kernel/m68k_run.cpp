@@ -1546,7 +1546,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
         return false;
     }
     jit.set_address_mask(address_mask);
-    amiga_hardware.init(&task_host_now_us, nullptr);
+    g_video_timing.init(&task_host_now_us, nullptr, VideoStandard::Pal);
+    amiga_hardware.init(g_video_timing, &task_host_now_us, nullptr);
     if (!jit.set_hardware({&hardware_read, &hardware_write, &amiga_hardware, kHardwareStart,
                            kHardwareEnd})) {
         fail("translator hardware failed");

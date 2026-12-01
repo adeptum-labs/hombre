@@ -28,71 +28,45 @@ using namespace hombre;
 
 namespace {
 
-void identity_is_pal_ecs() {
-    CHECK_EQ(ChipsetIdentity::kLinesPerFrame, 313u);
-    CHECK_EQ(ChipsetIdentity::kColourClocksPerLine, 227u);
-    CHECK_EQ(ChipsetIdentity::kLineUs, 64u);
-    CHECK_EQ(ChipsetIdentity::kFrameUs, 20032u);
-    CHECK_EQ(static_cast<u32>(ChipsetIdentity::kAgnusId), 0x20u);
+void denise_is_ecs() {
     CHECK_EQ(static_cast<u32>(ChipsetIdentity::kDeniseId), 0xFCu);
 }
 
-void start_of_frame_and_line() {
-    const BeamPosition at_zero = beam_at(0);
-    CHECK_EQ(at_zero.line, 0u);
-    CHECK_EQ(at_zero.hpos, 0u);
-
-    // The last microsecond of a line is 63 * 227 / 64 colour clocks in.
-    const BeamPosition end_of_first_line = beam_at(63);
-    CHECK_EQ(end_of_first_line.line, 0u);
-    CHECK_EQ(end_of_first_line.hpos, 223u);
-
-    const BeamPosition second_line = beam_at(64);
-    CHECK_EQ(second_line.line, 1u);
-    CHECK_EQ(second_line.hpos, 0u);
+void pal_lines_are_all_227_clocks() {
+    const LineCount start = lines_after(kPalTiming, 0);
+    CHECK_EQ(start.lines, 0u);
+    CHECK_EQ(start.hpos, 0u);
+    CHECK_EQ(lines_after(kPalTiming, 226).hpos, 226u);
+    CHECK_EQ(lines_after(kPalTiming, 227).lines, 1u);
+    CHECK_EQ(lines_after(kPalTiming, 227).hpos, 0u);
+    CHECK_EQ(lines_after(kPalTiming, 454).lines, 2u);
+    CHECK_EQ(lines_after(kPalTiming, 313 * 227).lines, 313u);
+    CHECK_EQ(line_start(kPalTiming, 1), 227u);
+    CHECK_EQ(line_start(kPalTiming, 313), 313u * 227u);
 }
 
-void hpos_follows_the_colour_clock() {
-    // 32 us into line 300 is 32 * 227 / 64 = 113 colour clocks.
-    const BeamPosition p = beam_at(300 * 64 + 32);
-    CHECK_EQ(p.line, 300u);
-    CHECK_EQ(p.hpos, 113u);
-}
-
-void last_line_and_frame_wrap() {
-    const BeamPosition last = beam_at(ChipsetIdentity::kFrameUs - 1);
-    CHECK_EQ(last.line, 312u);
-    CHECK_EQ(last.hpos, 223u);
-
-    const BeamPosition wrapped = beam_at(ChipsetIdentity::kFrameUs);
-    CHECK_EQ(wrapped.line, 0u);
-    CHECK_EQ(wrapped.hpos, 0u);
-
-    const BeamPosition after_wrap = beam_at(2 * ChipsetIdentity::kFrameUs + 32);
-    CHECK_EQ(after_wrap.line, 0u);
-    CHECK_EQ(after_wrap.hpos, 113u);
-}
-
-void lines_above_256_are_reported() {
-    const BeamPosition p = beam_at(256 * 64);
-    CHECK_EQ(p.line, 256u);
-    CHECK_EQ(p.hpos, 0u);
-}
-
-void hpos_stays_within_the_line() {
-    for (u32 us = 0; us < ChipsetIdentity::kLineUs; ++us) {
-        CHECK(beam_at(us).hpos < ChipsetIdentity::kColourClocksPerLine);
+void ntsc_lines_take_turns_at_228_and_227_clocks() {
+    CHECK_EQ(lines_after(kNtscTiming, 227).lines, 0u);
+    CHECK_EQ(lines_after(kNtscTiming, 227).hpos, 227u);
+    CHECK_EQ(lines_after(kNtscTiming, 228).lines, 1u);
+    CHECK_EQ(lines_after(kNtscTiming, 454).hpos, 226u);
+    CHECK_EQ(lines_after(kNtscTiming, 455).lines, 2u);
+    CHECK_EQ(line_start(kNtscTiming, 1), 228u);
+    CHECK_EQ(line_start(kNtscTiming, 2), 455u);
+    // 263 lines make 59833 colour clocks.
+    CHECK_EQ(line_start(kNtscTiming, 263), 59833u);
+    for (u64 c = 0; c < 2000; ++c) {
+        const LineCount n = lines_after(kNtscTiming, c);
+        CHECK(c >= line_start(kNtscTiming, n.lines));
+        CHECK_EQ(c - line_start(kNtscTiming, n.lines), static_cast<u64>(n.hpos));
     }
 }
 
 }  // namespace
 
 int main() {
-    identity_is_pal_ecs();
-    start_of_frame_and_line();
-    hpos_follows_the_colour_clock();
-    last_line_and_frame_wrap();
-    lines_above_256_are_reported();
-    hpos_stays_within_the_line();
+    denise_is_ecs();
+    pal_lines_are_all_227_clocks();
+    ntsc_lines_take_turns_at_228_and_227_clocks();
     return check::finish("test_chipset");
 }
