@@ -3569,6 +3569,17 @@ void monitor_info_gives_standard_rows_and_clocks() {
         CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 56u);
         CHECK(r.read_str(kDisplayInfo + 16) == names[i]);
     }
+    // Its modes have the standard's lines as well: High Res Laced is 512
+    // lines on a PAL machine.
+    constexpr u32 kDims = 0x80001000;
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kDisplayInfo;
+    r.cpu().d[0] = 88;
+    r.cpu().d[1] = kDims;
+    r.cpu().d[2] = 0x8004;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 88u);
+    CHECK_EQ(r.get32(kDisplayInfo + 4), 0x8004u);
+    CHECK_EQ(r.get16(kDisplayInfo + 32), 511u);
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 

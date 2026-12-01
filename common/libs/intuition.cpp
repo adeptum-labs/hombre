@@ -388,11 +388,21 @@ bool wants_workbench_mode(const OpenArgs& a) {
            (wants_standard_size(a.height) || a.height == 400);
 }
 
+// The default monitor is the machine's own: a PAL monitor on a PAL machine,
+// with its lines, and an NTSC one otherwise.
+u32 on_this_machine(u32 mode_id) {
+    return (mode_id & display_modes::kMonitorIdMask) == display_modes::kDefaultMonitorId &&
+                   g_video_timing.standard() == VideoStandard::Pal
+               ? mode_id | display_modes::kPalMonitorId
+               : mode_id;
+}
+
 u32 requested_mode_id(const OpenArgs& a, bool workbench) {
     if (a.display_id != Intuition::kInvalidModeId) {
-        return a.display_id;
+        return on_this_machine(a.display_id);
     }
-    return workbench ? display_modes::kHiresLace : display_modes::from_view_modes(a.view_modes);
+    return on_this_machine(workbench ? display_modes::kHiresLace
+                                     : display_modes::from_view_modes(a.view_modes));
 }
 
 // The ViewModes bits of the mode: its ID without the monitor part.
@@ -400,10 +410,10 @@ u16 view_modes_of(const display_modes::Mode& mode) {
     return static_cast<u16>(mode.id & ~display_modes::kMonitorIdMask);
 }
 
-// The default monitor is the NTSC one here, so a mode of either names the
+// A mode of the default monitor and one of the machine's standard name the
 // same screen.
 u32 monitor_of(u32 mode_id) {
-    const u32 monitor = mode_id & display_modes::kMonitorIdMask;
+    const u32 monitor = on_this_machine(mode_id) & display_modes::kMonitorIdMask;
     return monitor == display_modes::kDefaultMonitorId ? display_modes::kNtscMonitorId : monitor;
 }
 

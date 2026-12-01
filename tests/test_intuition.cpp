@@ -757,13 +757,33 @@ void the_front_screen_picks_the_video_standard() {
     const u32 native = open_new(r, kNewScreen);
     CHECK(native != 0);
     expect_pal(true);
+    // Named by its view modes alone on a PAL machine, a screen is one of the
+    // PAL monitor and shows all of its lines.
+    CHECK_EQ(vp_mode_id(r, native), 0x29004u);
+    CHECK_EQ(r.get16(native + sc_Height), 512u);
+    CHECK_EQ(r.get16(native + sc_ViewPort + vp_DHeight), 512u);
 
     r.intuition.screen_to_front(ntsc);
     expect_pal(false);
     r.cpu().a[0] = ntsc;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
-    // The default monitor's screen is in front now, and keeps NTSC.
-    expect_pal(false);
+    // So is one that asks for a mode of the default monitor, or for nothing
+    // but the standard size.
+    const u32 named = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, 0x8000u},
+                                                        {SA_Depth, 2}, {TAG_DONE, 0}}));
+    CHECK(named != 0);
+    CHECK_EQ(vp_mode_id(r, named), 0x29000u);
+    CHECK_EQ(r.get16(named + sc_Height), 256u);
+    put_new_screen(r, kNewScreen, 0, 0, 2, 0, 1, 0);
+    const u32 plain = open_new(r, kNewScreen);
+    CHECK(plain != 0);
+    CHECK_EQ(r.get16(plain + sc_Height), 512u);
+    r.cpu().a[0] = plain;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
+    r.cpu().a[0] = named;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
+    // The screen that is in front now was opened as a PAL one.
+    expect_pal(true);
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 

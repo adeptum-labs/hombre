@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "hardware/video_timing.hpp"
 #include "libs/exec.hpp"
 #include "libs/graphics.hpp"
 #include "libs/intuition.hpp"
@@ -108,7 +109,10 @@ public:
         machine.cpu.a[7] = kStack;
     }
 
+    // A PAL screen makes the machine a PAL one: the next rig starts as an
+    // NTSC machine again.
     ~GfxRig() {
+        hombre::g_video_timing.init(nullptr, nullptr, hombre::VideoStandard::Ntsc);
         hombre::g_log = nullptr;
         munmap(rw_, kRegion);
         munmap(const_cast<u8*>(rx_), kRegion);

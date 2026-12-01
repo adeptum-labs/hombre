@@ -2788,6 +2788,15 @@ struct GraphicsNatives {
             native::set_result(m, 0);
             return;
         }
+        // The default monitor's modes have the lines and the names of the
+        // standard the machine runs at.
+        const display_modes::Mode* sized = mode;
+        if (monitor_of(mode->id) == display_modes::kDefaultMonitorId &&
+            g_video_timing.standard() == VideoStandard::Pal) {
+            const display_modes::Mode* pal =
+                display_modes::find(mode->id | display_modes::kPalMonitorId);
+            sized = pal != nullptr ? pal : mode;
+        }
         u8 data[96] = {};
         u32 bytes = 0;
         const auto put16 = [&](u32 at, u32 v) {
@@ -2801,8 +2810,8 @@ struct GraphicsNatives {
         const auto rect = [&](u32 at) {
             put16(at, 0);
             put16(at + 2, 0);
-            put16(at + 4, mode->width - 1);
-            put16(at + 6, mode->height - 1);
+            put16(at + 4, sized->width - 1);
+            put16(at + 6, sized->height - 1);
         };
         if (tag == kDisp) {
             bytes = 56;
@@ -2858,18 +2867,8 @@ struct GraphicsNatives {
             put32(84, hombre ? mode->id : display_modes::preferred(monitor));  // PreferredModeID
         } else if (tag == kName) {
             bytes = 56;
-            // The default monitor's modes are listed under its NTSC names.
-            const char* name = mode->name;
-            u32 at = 16;
-            if (monitor_of(mode->id) == display_modes::kDefaultMonitorId &&
-                g_video_timing.standard() == VideoStandard::Pal) {
-                for (const char c : {'P', 'A', 'L', ':'}) {
-                    data[at++] = static_cast<u8>(c);
-                }
-                name += sizeof "NTSC:" - 1;
-            }
-            for (u32 i = 0; name[i] != '\0'; ++i) {
-                data[at++] = static_cast<u8>(name[i]);
+            for (u32 i = 0; sized->name[i] != '\0'; ++i) {
+                data[16 + i] = static_cast<u8>(sized->name[i]);
             }
         }
         if (bytes == 0 || buf == 0) {
