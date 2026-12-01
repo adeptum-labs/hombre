@@ -5771,6 +5771,29 @@ void a_disabled_bool_gadget_is_ghosted() {
     CHECK_EQ(r.get8(rp + rp_FgPen), pen);
 }
 
+// OffGadget and OnGadget redraw the gadget and every one after it in the
+// window's list, so a gadget disabled by its flag shows it then.
+void off_gadget_redraws_the_rest_of_the_list() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_gadget(r, kGad1, kGad2, 20, 20, 16, 4, GFLG_GADGHNONE, 0, GTYP_BOOLGADGET, 0);
+    put_gadget(r, kGad2, 0, 60, 20, 16, 4, GFLG_GADGHNONE, 0, GTYP_BOOLGADGET, 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 120, 0, 0, 0, 0);
+    r.put32(kNewWindow + nw_FirstGadget, kGad1);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 before = window_pixel(r, window, 60, 20);
+    r.put16(kGad2 + gg_Flags, GFLG_GADGHNONE | GFLG_DISABLED);
+
+    r.cpu().a[0] = kGad1;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::OffGadget), ExitReason::Halt);
+    CHECK(before != 1u);
+    CHECK_EQ(window_pixel(r, window, 60, 20), 1u);
+}
+
 void gadget_lvos_from_guest_calls() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -12294,6 +12317,7 @@ int main() {
     mouse_buttons_carry_the_keyboard_qualifier();
     gadget_lvos_from_guest_calls();
     a_disabled_bool_gadget_is_ghosted();
+    off_gadget_redraws_the_rest_of_the_list();
     display_beep_returns();
     the_display_can_be_rethought();
     the_intuition_base_shows_the_screens_and_the_active_window();

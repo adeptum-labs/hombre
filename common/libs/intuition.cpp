@@ -11745,7 +11745,8 @@ void Intuition::set_gadget_disabled(u32 gadget, u32 window, bool disabled) {
     const u32 updated = disabled ? (flags | ndk::GFLG_DISABLED) : (flags & ~ndk::GFLG_DISABLED);
     b.w16(gadget + ndk::gg_Flags, updated);
     if (b.ok()) {
-        refresh_glist(gadget, window, 1);
+        // As on an Amiga, the gadgets after it in the list are drawn too.
+        refresh_glist(gadget, window, -1);
     }
 }
 
