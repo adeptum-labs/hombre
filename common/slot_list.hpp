@@ -23,11 +23,11 @@
 
 #pragma once
 
+#include "nothrow_array.hpp"
+#include "table_memory.hpp"
 #include "types.hpp"
 
-#include <cstddef>
-#include <memory>
-#include <vector>
+#include <utility>
 
 namespace hombre {
 
@@ -44,25 +44,50 @@ class SlotList {
 public:
     constexpr SlotList() = default;
     constexpr explicit SlotList(usize cap) : cap_(cap) {}
+    ~SlotList() { release(); }
 
-    // A new default record at the end, or nullptr at the cap.
+    SlotList(SlotList&& other) noexcept { swap(other); }
+    SlotList& operator=(SlotList&& other) noexcept {
+        if (this != &other) {
+            release();
+            swap(other);
+        }
+        return *this;
+    }
+    SlotList(const SlotList&) = delete;
+    SlotList& operator=(const SlotList&) = delete;
+
+    // A new default record at the end, or nullptr at the cap and where there
+    // is no memory.
     T* add() {
-        if (cap_ != 0 && items_.size() >= cap_) {
+        if (cap_ != 0 && size() >= cap_) {
             return nullptr;
         }
+        // Room for every record in both arrays, so that retiring one never
+        // needs memory.
+        const u32 records = items_.size() + spare_.size() + (spare_.empty() ? 1 : 0);
+        if (!items_.reserve(records) || !spare_.reserve(records)) {
+            return nullptr;
+        }
+        T* item = nullptr;
         if (spare_.empty()) {
-            items_.push_back(std::make_unique<T>());
+            void* block = TableMemory::take(sizeof(T));
+            if (block == nullptr) {
+                return nullptr;
+            }
+            item = ::new (block) T();
         } else {
-            items_.push_back(std::move(spare_.back()));
+            item = spare_.back();
             spare_.pop_back();
         }
-        return items_.back().get();
+        (void)items_.push_back(item);
+        return item;
     }
 
     // Removes the record; one not in the list is ignored.
     void remove(const T* record) {
-        for (usize i = 0; i < items_.size(); ++i) {
-            if (items_[i].get() == record) {
+        for (u32 i = 0; i < items_.size(); ++i) {
+            if (items_[i] == record) {
                 retire(i);
                 return;
             }
@@ -71,9 +96,9 @@ public:
 
     template <typename Pred>
     T* find_if(Pred pred) {
-        for (const std::unique_ptr<T>& item : items_) {
+        for (T* item : items_) {
             if (pred(*item)) {
-                return item.get();
+                return item;
             }
         }
         return nullptr;
@@ -81,9 +106,9 @@ public:
 
     template <typename Pred>
     const T* find_if(Pred pred) const {
-        for (const std::unique_ptr<T>& item : items_) {
+        for (const T* item : items_) {
             if (pred(*item)) {
-                return item.get();
+                return item;
             }
         }
         return nullptr;
@@ -92,7 +117,7 @@ public:
     // Removes every record pred accepts.
     template <typename Pred>
     void remove_if(Pred pred) {
-        for (usize i = 0; i < items_.size();) {
+        for (u32 i = 0; i < items_.size();) {
             if (pred(*items_[i])) {
                 retire(i);
             } else {
@@ -111,8 +136,8 @@ public:
     bool full() const { return cap_ != 0 && items_.size() >= cap_; }
     usize cap() const { return cap_; }
 
-    T& operator[](usize i) { return *items_[i]; }
-    const T& operator[](usize i) const { return *items_[i]; }
+    T& operator[](usize i) { return *items_[static_cast<u32>(i)]; }
+    const T& operator[](usize i) const { return *items_[static_cast<u32>(i)]; }
 
     // Iterates the records themselves, by position: adding or removing
     // records while iterating never leaves the iterator dangling, though it
@@ -150,15 +175,31 @@ public:
 private:
     static constexpr usize kEnd = ~usize{0};
 
-    void retire(usize at) {
-        std::unique_ptr<T> item = std::move(items_[at]);
-        items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(at));
+    void retire(u32 at) {
+        T* item = items_[at];
+        items_.erase(at);
         *item = T{};
-        spare_.push_back(std::move(item));
+        (void)spare_.push_back(item);
     }
 
-    std::vector<std::unique_ptr<T>> items_;
-    std::vector<std::unique_ptr<T>> spare_;
+    void release() {
+        for (NothrowArray<T*>* array : {&items_, &spare_}) {
+            for (T* item : *array) {
+                item->~T();
+                TableMemory::give(item);
+            }
+            array->clear();
+        }
+    }
+
+    void swap(SlotList& other) {
+        std::swap(items_, other.items_);
+        std::swap(spare_, other.spare_);
+        std::swap(cap_, other.cap_);
+    }
+
+    NothrowArray<T*> items_;
+    NothrowArray<T*> spare_;
     usize cap_ = 0;
 };
 

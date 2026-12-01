@@ -1171,6 +1171,8 @@ private:
         bool sleep_quiet = false;
         bool detached = false;
         u64 sleep_deadline_us = 0;
+        // The next sleeper while sleeping, -1 for none.
+        i32 sleep_next = -1;
         void (*native_body)(void*) = nullptr;
         void* native_arg = nullptr;
         // Started by spawn_native: a shell or the Workbench, whose own code
@@ -1194,6 +1196,8 @@ private:
         u32 code[kMaxProgramCode]{};  // seglist BPTRs
         bool doomed = false;  // ended by the system monitor
         bool uses_commodities = false;  // opened commodities.library
+        // A task of it was released, which may have been its last.
+        bool lost_task = false;
     };
 
     struct ProgramBlock {
@@ -1371,6 +1375,11 @@ private:
     void hide_task(u32 slot);
     bool shown(u32 slot) const { return (shown_ >> slot & 1u) != 0; }
     void reap_removed();
+    // Puts the task in slot on the list of sleepers, which is in the order
+    // they are due, and takes it off again. A task is sleeping exactly while
+    // it is on the list.
+    void begin_sleep(u32 slot, u64 deadline_us);
+    void end_sleep(u32 slot);
     void remove_sem_waiter(u32 task_id);
     bool has_sem_waiter(u32 sem_addr, u32 task_id) const;
     SemWaitQueue* sem_queue(u32 sem_addr, bool create);
@@ -1578,6 +1587,8 @@ private:
     // bit for each.
     u32 shown_ = 0;
     SlotList<SemWaitQueue> sem_queues_{kMaxSemaphores};
+    // The sleeper due first, -1 for none.
+    i32 sleep_head_ = -1;
     // A switch that is due, one for each processor.
     bool pending_switch_[Scheduler::kMaxCores]{};
     // Set by init for a host of several processors.

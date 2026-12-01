@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include "addr_index.hpp"
+#include "slot_table.hpp"
 #include "types.hpp"
 
 namespace hombre {
@@ -35,10 +37,16 @@ enum class TaskState : u8 {
     Removed,
 };
 
-// Fixed-capacity priority scheduler with FIFO ordering per priority and a
-// current task for each processor core. Only tasks of one priority, the
-// highest, are picked to run side by side. The caller serialises all calls:
-// one core at a time is the looking one, see bind().
+// Priority scheduler with FIFO ordering per priority and a current task for
+// each processor core. Only tasks of one priority, the highest, are picked to
+// run side by side. The caller serialises all calls: one core at a time is
+// the looking one, see bind(). Only current_of() and slot() may be called
+// without that, from an interrupt or another core.
+//
+// What a call costs grows with the cores and the Ready tasks, not with the
+// tasks there are: the running ones are the cores' current ones, the Ready
+// ones are listed in the order they are to run, and an index finds a task by
+// its address.
 // Holds no pointers to guest memory so it can be unit tested on the host.
 class Scheduler {
 public:
@@ -46,6 +54,14 @@ public:
     static constexpr u32 kMaxCores = 32;
     // What top_priority() answers when no core runs a task: below them all.
     static constexpr i32 kNoPriority = -129;
+
+    // What SchedWatchdog notes of a task. The scheduler never reads it.
+    struct Watched {
+        u64 seq = 0;
+        u64 since_us = 0;
+        u64 epoch = 0;  // 0 for no note
+        bool told = false;
+    };
 
     struct Slot {
         u32 task_addr = 0;
@@ -64,24 +80,56 @@ public:
         i8 stack_core = -1;
         // The core that has to run it first.
         i8 start_core = -1;
+        // The neighbours in the list its state puts it on, -1 at an end: that
+        // of the Ready tasks, or that of the Removed ones.
+        i32 next = -1;
+        i32 prev = -1;
+        mutable Watched watched{};
     };
 
-    // Resets the table and places the boot task in slot 0 as Running with
-    // priority 0 on core 0, which becomes the looking core.
-    void init(u32 boot_task_addr = 0) {
-        for (Slot& s : slots_) {
-            s = Slot{};
-        }
+    // Empties the table and places the boot task in slot 0 as Running with
+    // priority 0 on core 0, which becomes the looking core. False when there
+    // is no memory for it.
+    bool init(u32 boot_task_addr = 0) {
+        slots_.clear();
+        by_addr_.clear();
         for (Core& c : cores_) {
             c = Core{};
+        }
+        ready_ = List{};
+        removed_ = List{};
+        active_count_ = 0;
+        free_from_ = 0;
+        used_cores_ = 0;
+        core_ = 0;
+        core_limit_ = kMaxCores;
+        next_seq_ = 1;
+        if (!reserve(0)) {
+            return false;
         }
         slots_[0] = Slot{boot_task_addr, 0, TaskState::Running, 0};
         slots_[0].core = 0;
         slots_[0].last_core = 0;
-        cores_[0].current = 0;
-        core_ = 0;
-        core_limit_ = kMaxCores;
-        next_seq_ = 1;
+        (void)by_addr_.add(boot_task_addr, 0);
+        make_current(0, 0);
+        active_count_ = 1;
+        free_from_ = 1;
+        return true;
+    }
+
+    // Has slot id there, so that add() can take it without memory. False
+    // when there is none or id is past the last slot.
+    bool reserve(u32 id) {
+        return id < kMaxTasks && slots_.reserve(id) && by_addr_.reserve(slots_.size());
+    }
+
+    // The slot add() takes next, -1 when all are taken.
+    i32 next_free() const {
+        u32 id = free_from_;
+        while (id < slots_.size() && slots_[id].state != TaskState::Free) {
+            ++id;
+        }
+        return id < kMaxTasks ? static_cast<i32>(id) : -1;
     }
 
     // Makes `core` the looking one, whose current task current() gives and
@@ -97,7 +145,8 @@ public:
     // waits for it to start it is core 0's instead.
     void limit_cores(u32 count) {
         core_limit_ = count == 0 ? 1 : count < kMaxCores ? count : kMaxCores;
-        for (Slot& s : slots_) {
+        for (u32 id = 0; id < slots_.size(); ++id) {
+            Slot& s = slots_[id];
             if (s.start_core >= 0 && !allows(static_cast<u32>(s.start_core))) {
                 s.start_core = 0;
             }
@@ -109,19 +158,23 @@ public:
     // Whether the core is one that tasks are given to.
     bool allows(u32 core) const { return core < core_limit_; }
 
-    // Adds a task in the Ready state, or returns -1 when all slots are taken.
-    // The looking core, its creator's, has to run it first; core 0 where that
-    // one is past the limit.
+    // Adds a task in the Ready state in the lowest free slot, or returns -1
+    // when none can be had. The looking core, its creator's, has to run it
+    // first; core 0 where that one is past the limit.
     i32 add(u32 task_addr, i8 pri) {
-        for (u32 i = 0; i < kMaxTasks; ++i) {
-            if (slots_[i].state == TaskState::Free) {
-                slots_[i] = Slot{task_addr, pri, TaskState::Ready, next_seq_++};
-                const bool past = core_ >= 0 && !allows(static_cast<u32>(core_));
-                slots_[i].start_core = static_cast<i8>(past ? 0 : core_);
-                return static_cast<i32>(i);
-            }
+        const i32 id = next_free();
+        if (id < 0 || !reserve(static_cast<u32>(id))) {
+            return -1;
         }
-        return -1;
+        Slot& s = slots_[static_cast<u32>(id)];
+        s = Slot{task_addr, pri, TaskState::Ready, next_seq_++};
+        const bool past = core_ >= 0 && !allows(static_cast<u32>(core_));
+        s.start_core = static_cast<i8>(past ? 0 : core_);
+        (void)by_addr_.add(task_addr, static_cast<u32>(id));
+        queue(id);
+        ++active_count_;
+        free_from_ = static_cast<u32>(id) + 1;
+        return id;
     }
 
     // Marks an active slot Removed. The slot stays occupied until release() is
@@ -129,14 +182,17 @@ public:
     // keeps it as its current one and has to leave it itself. A caller that
     // removes a task another core runs pauses that core first.
     void remove(i32 id) {
-        if (!valid_id(id)) {
+        if (!occupied(id)) {
             return;
         }
-        Slot& s = slots_[id];
-        if (s.state == TaskState::Free || s.state == TaskState::Removed) {
-            return;
+        Slot& s = at(id);
+        if (s.state == TaskState::Ready) {
+            unlink(ready_, id);
         }
+        by_addr_.erase(s.task_addr, static_cast<u32>(id));
         s.state = TaskState::Removed;
+        link(removed_, id, removed_.tail);
+        --active_count_;
     }
 
     // Returns a Removed slot to Free so a later add() can reuse it, unless a
@@ -145,8 +201,12 @@ public:
         if (!valid_id(id)) {
             return;
         }
-        if (slots_[id].state == TaskState::Removed && !in_use(id)) {
-            slots_[id] = Slot{};
+        if (at(id).state == TaskState::Removed && !in_use(id)) {
+            unlink(removed_, id);
+            at(id) = Slot{};
+            if (static_cast<u32>(id) < free_from_) {
+                free_from_ = static_cast<u32>(id);
+            }
         }
     }
 
@@ -155,8 +215,8 @@ public:
         if (!valid_id(id)) {
             return;
         }
-        if (slots_[id].state == TaskState::Running) {
-            slots_[id].state = TaskState::Waiting;
+        if (at(id).state == TaskState::Running) {
+            at(id).state = TaskState::Waiting;
         }
     }
 
@@ -165,9 +225,10 @@ public:
         if (!valid_id(id)) {
             return;
         }
-        if (slots_[id].state == TaskState::Waiting) {
-            slots_[id].state = TaskState::Ready;
-            slots_[id].seq = next_seq_++;
+        if (at(id).state == TaskState::Waiting) {
+            at(id).state = TaskState::Ready;
+            at(id).seq = next_seq_++;
+            queue(id);
         }
     }
 
@@ -176,41 +237,40 @@ public:
     // suspends a task another core runs pauses that core first.
     void suspend(i32 id) {
         if (occupied(id)) {
-            slots_[id].suspended = true;
+            at(id).suspended = true;
         }
     }
 
     // A resumed task that is Ready joins the back of its priority's queue.
     void resume(i32 id) {
-        if (!occupied(id) || !slots_[id].suspended) {
+        if (!occupied(id) || !at(id).suspended) {
             return;
         }
-        slots_[id].suspended = false;
-        slots_[id].seq = next_seq_++;
+        at(id).suspended = false;
+        requeue(id);
     }
 
     // Updates priority, re-queueing at the back of the new priority if Ready,
     // and returns the previous priority.
     i8 set_priority(i32 id, i8 pri) {
-        if (!valid_id(id)) {
+        if (!occupied(id)) {
             return 0;
         }
-        Slot& s = slots_[id];
-        if (s.state == TaskState::Free || s.state == TaskState::Removed) {
-            return 0;
-        }
+        Slot& s = at(id);
         const i8 old = s.priority;
         s.priority = pri;
         if (s.state == TaskState::Ready) {
-            s.seq = next_seq_++;
+            requeue(id);
         }
         return old;
     }
 
     void set_task_addr(i32 id, u32 task_addr) {
-        if (valid_id(id) && slots_[id].state != TaskState::Free &&
-            slots_[id].state != TaskState::Removed) {
-            slots_[id].task_addr = task_addr;
+        if (occupied(id)) {
+            // The one entry makes room for the other.
+            by_addr_.erase(at(id).task_addr, static_cast<u32>(id));
+            at(id).task_addr = task_addr;
+            (void)by_addr_.add(task_addr, static_cast<u32>(id));
         }
     }
 
@@ -224,18 +284,12 @@ public:
             return -1;
         }
         const i32 floor = top_priority_besides(core_);
-        i32 best = -1;
-        for (u32 i = 0; i < kMaxTasks; ++i) {
-            const Slot& s = slots_[i];
-            if (!may_take(s, core_, floor)) {
-                continue;
-            }
-            if (best < 0 || s.priority > slots_[best].priority ||
-                (s.priority == slots_[best].priority && s.seq < slots_[best].seq)) {
-                best = static_cast<i32>(i);
+        for (i32 id = ready_.head; id >= 0 && at(id).priority >= floor; id = at(id).next) {
+            if (may_take(at(id), core_, floor)) {
+                return id;
             }
         }
-        return best;
+        return -1;
     }
 
     // Has the looking core run next_id, leaving its current task and that
@@ -245,24 +299,24 @@ public:
     // Ready, or it is another core's. The priority other cores run is not
     // checked: should_switch_now() tells a core that runs below it.
     bool switch_to(i32 next_id) {
-        if (core_ < 0 || !valid_id(next_id) || !runnable(slots_[next_id]) ||
-            !open_to(slots_[next_id], core_)) {
+        if (core_ < 0 || !valid_id(next_id) || !runnable(at(next_id)) ||
+            !open_to(at(next_id), core_)) {
             return false;
         }
         const i32 previous = current();
         if (valid_id(previous)) {
-            Slot& left = slots_[previous];
-            requeue_if_running(left);
-            left.core = -1;
-            left.stack_core = -1;
+            requeue_if_running(previous);
+            at(previous).core = -1;
+            at(previous).stack_core = -1;
         }
-        Slot& s = slots_[next_id];
+        unlink(ready_, next_id);
+        Slot& s = at(next_id);
         s.state = TaskState::Running;
         s.core = static_cast<i8>(core_);
         s.last_core = s.core;
         s.stack_core = -1;
         s.start_core = -1;
-        cores_[core_].current = next_id;
+        make_current(static_cast<u32>(core_), next_id);
         return true;
     }
 
@@ -272,13 +326,12 @@ public:
     // core may pick it, until the core switches to another one.
     void park() {
         const i32 id = current();
-        if (!valid_id(id) || slots_[id].state == TaskState::Free) {
+        if (!valid_id(id) || at(id).state == TaskState::Free) {
             return;
         }
-        Slot& s = slots_[id];
-        requeue_if_running(s);
-        s.core = -1;
-        s.stack_core = static_cast<i8>(core_);
+        requeue_if_running(id);
+        at(id).core = -1;
+        at(id).stack_core = static_cast<i8>(core_);
     }
 
     // The looking core leaves its current task and that task's stack for one
@@ -288,11 +341,10 @@ public:
         if (!valid_id(id)) {
             return;
         }
-        Slot& s = slots_[id];
-        requeue_if_running(s);
-        s.core = -1;
-        s.stack_core = -1;
-        cores_[core_].current = -1;
+        requeue_if_running(id);
+        at(id).core = -1;
+        at(id).stack_core = -1;
+        make_current(static_cast<u32>(core_), -1);
     }
 
     // The looking core's task, -1 when it has none or no core looks.
@@ -307,33 +359,27 @@ public:
     // Whether pick_next() would choose the task if no other came before it.
     bool may_take_now(i32 id) const {
         return looking_core_allowed() && valid_id(id) &&
-               may_take(slots_[id], core_, top_priority_besides(core_));
+               may_take(at(id), core_, top_priority_besides(core_));
     }
 
     // True while a core runs the task or stands on its stack.
     bool in_use(i32 id) const {
-        return valid_id(id) && (slots_[id].core >= 0 || slots_[id].stack_core >= 0);
+        return valid_id(id) && (at(id).core >= 0 || at(id).stack_core >= 0);
     }
 
-    i32 find(u32 task_addr) const {
-        for (u32 i = 0; i < kMaxTasks; ++i) {
-            const TaskState st = slots_[i].state;
-            if ((st == TaskState::Ready || st == TaskState::Running || st == TaskState::Waiting) &&
-                slots_[i].task_addr == task_addr) {
-                return static_cast<i32>(i);
-            }
-        }
-        return -1;
-    }
+    // The lowest slot of a task at the address, removed ones aside, -1 for
+    // none.
+    i32 find(u32 task_addr) const { return by_addr_.find(task_addr); }
 
     // True at time-slice end when the looking core may take a Ready task with
     // priority >= the one it runs, or runs none and may take any.
     bool should_preempt() const {
         const i32 next = pick_next();
-        if (!current_may_run()) {
+        const Slot* own = running_current();
+        if (own == nullptr) {
             return next >= 0;
         }
-        return next >= 0 && slots_[next].priority >= slots_[current()].priority;
+        return next >= 0 && at(next).priority >= own->priority;
     }
 
     // True when the looking core has to leave its task at once: it may take a
@@ -342,12 +388,13 @@ public:
     // a core that runs no task, true when it may take one.
     bool should_switch_now() const {
         const i32 next = pick_next();
-        if (!current_may_run()) {
+        const Slot* own = running_current();
+        if (own == nullptr) {
             return next >= 0;
         }
-        const i32 pri = slots_[current()].priority;
+        const i32 pri = own->priority;
         return !looking_core_allowed() || pri < top_priority() ||
-               (next >= 0 && slots_[next].priority > pri);
+               (next >= 0 && at(next).priority > pri);
     }
 
     // The highest priority any core runs, suspended tasks aside, or
@@ -357,21 +404,31 @@ public:
     // True while a core other than the looking one runs a task. A suspended
     // one counts until its core has left it.
     bool running_elsewhere() const {
-        for (const Slot& s : slots_) {
-            if (s.state == TaskState::Running && s.core != core_) {
+        for (u32 core = 0; core < used_cores_; ++core) {
+            if (static_cast<i32>(core) != core_ && running_on(core) >= 0) {
                 return true;
             }
         }
         return false;
     }
 
+    // The task the core runs, in state Running, -1 for none.
+    i32 running_on(u32 core) const {
+        const i32 id = current_of(core);
+        return id >= 0 && at(id).state == TaskState::Running &&
+                       at(id).core == static_cast<i8>(core)
+                   ? id
+                   : -1;
+    }
+
     // The cores, a bit for each, that run a task of lower priority than pri.
     // Suspended tasks do not count.
     u32 cores_below(i8 pri) const {
         u32 mask = 0;
-        for (const Slot& s : slots_) {
-            if (counts_as_running(s) && s.priority < pri) {
-                mask |= 1u << s.core;
+        for (u32 core = 0; core < used_cores_; ++core) {
+            const i32 id = running_on(core);
+            if (id >= 0 && !at(id).suspended && at(id).priority < pri) {
+                mask |= 1u << core;
             }
         }
         return mask;
@@ -385,31 +442,118 @@ public:
         const i32 c = static_cast<i32>(core);
         const i32 floor = top_priority_besides(c);
         u32 n = 0;
-        for (const Slot& s : slots_) {
+        for_each_ready([&](u32, const Slot& s) {
             if (may_take(s, c, floor)) {
                 ++n;
             }
-        }
+        });
         return n;
     }
 
     bool any_ready() const { return pick_next() >= 0; }
 
-    u32 active_count() const {
-        u32 n = 0;
-        for (const Slot& s : slots_) {
-            if (s.state == TaskState::Ready || s.state == TaskState::Running ||
-                s.state == TaskState::Waiting) {
-                ++n;
-            }
+    // The Ready, Running and Waiting tasks.
+    u32 active_count() const { return active_count_; }
+
+    // Calls fn with the slot number and the slot of every Ready task,
+    // suspended ones too, in the order they are to run. fn changes nothing
+    // here.
+    template <typename Fn>
+    void for_each_ready(Fn&& fn) const {
+        for (i32 id = ready_.head; id >= 0; id = at(id).next) {
+            fn(static_cast<u32>(id), at(id));
         }
-        return n;
     }
 
-    const Slot& slot(u32 id) const { return slots_[id]; }
+    // The first of them that pred accepts, -1 for none.
+    template <typename Pred>
+    i32 find_ready(Pred&& pred) const {
+        for (i32 id = ready_.head; id >= 0; id = at(id).next) {
+            if (pred(static_cast<u32>(id), at(id))) {
+                return id;
+            }
+        }
+        return -1;
+    }
+
+    // The first Removed task that no core runs or stands on, which release()
+    // would free, -1 for none.
+    i32 next_to_release() const {
+        i32 id = removed_.head;
+        while (id >= 0 && in_use(id)) {
+            id = at(id).next;
+        }
+        return id;
+    }
+
+    // One more than the highest slot there has been.
+    u32 size() const { return slots_.size(); }
+
+    // True for a number that names a slot there is.
+    bool valid(i32 id) const { return valid_id(id); }
+
+    // The slot numbered id; an empty one past size().
+    const Slot& slot(u32 id) const {
+        static const Slot none{};
+        const Slot* s = slots_.get(id);
+        return s != nullptr ? *s : none;
+    }
 
 private:
-    static bool valid_id(i32 id) { return id >= 0 && static_cast<u32>(id) < kMaxTasks; }
+    // A list through the slots' next and prev, -1 when empty.
+    struct List {
+        i32 head = -1;
+        i32 tail = -1;
+    };
+
+    bool valid_id(i32 id) const { return id >= 0 && static_cast<u32>(id) < slots_.size(); }
+
+    Slot& at(i32 id) { return slots_[static_cast<u32>(id)]; }
+    const Slot& at(i32 id) const { return slots_[static_cast<u32>(id)]; }
+
+    // Puts the task behind the one at after, first with -1.
+    void link(List& list, i32 id, i32 after) {
+        Slot& s = at(id);
+        s.prev = after;
+        s.next = after >= 0 ? at(after).next : list.head;
+        (after >= 0 ? at(after).next : list.head) = id;
+        (s.next >= 0 ? at(s.next).prev : list.tail) = id;
+    }
+
+    void unlink(List& list, i32 id) {
+        Slot& s = at(id);
+        (s.prev >= 0 ? at(s.prev).next : list.head) = s.next;
+        (s.next >= 0 ? at(s.next).prev : list.tail) = s.prev;
+        s.next = -1;
+        s.prev = -1;
+    }
+
+    // Lists a task that became Ready, or joins its priority's queue anew,
+    // behind the last of its priority or a higher one.
+    void queue(i32 id) {
+        i32 after = ready_.tail;
+        while (after >= 0 && at(after).priority < at(id).priority) {
+            after = at(after).prev;
+        }
+        link(ready_, id, after);
+    }
+
+    // Gives a task a new place in time, which moves a Ready one to the back
+    // of its priority's queue.
+    void requeue(i32 id) {
+        at(id).seq = next_seq_++;
+        if (at(id).state == TaskState::Ready) {
+            unlink(ready_, id);
+            queue(id);
+        }
+    }
+
+    void make_current(u32 core, i32 id) {
+        __atomic_store_n(&cores_[core].current, id, __ATOMIC_RELAXED);
+        if (core >= used_cores_) {
+            used_cores_ = core + 1;
+        }
+    }
 
     bool looking_core_allowed() const {
         return core_ >= 0 && allows(static_cast<u32>(core_));
@@ -434,37 +578,52 @@ private:
     // The highest priority run by a core other than `core`; -1 leaves none out.
     i32 top_priority_besides(i32 core) const {
         i32 top = kNoPriority;
-        for (const Slot& s : slots_) {
-            if (counts_as_running(s) && s.core != core && s.priority > top) {
-                top = s.priority;
+        for (u32 other = 0; other < used_cores_; ++other) {
+            const i32 id = running_on(other);
+            if (id >= 0 && static_cast<i32>(other) != core && !at(id).suspended &&
+                at(id).priority > top) {
+                top = at(id).priority;
             }
         }
         return top;
     }
 
-    void requeue_if_running(Slot& s) {
-        if (s.state == TaskState::Running) {
-            s.state = TaskState::Ready;
-            s.seq = next_seq_++;
+    void requeue_if_running(i32 id) {
+        if (at(id).state == TaskState::Running) {
+            at(id).state = TaskState::Ready;
+            at(id).seq = next_seq_++;
+            queue(id);
         }
     }
 
     bool occupied(i32 id) const {
-        return valid_id(id) && slots_[id].state != TaskState::Free &&
-               slots_[id].state != TaskState::Removed;
+        return valid_id(id) && at(id).state != TaskState::Free &&
+               at(id).state != TaskState::Removed;
     }
 
-    bool current_may_run() const {
+    // The looking core's task where it may run on, else nullptr.
+    const Slot* running_current() const {
         const i32 id = current();
-        return valid_id(id) && counts_as_running(slots_[id]);
+        return valid_id(id) && counts_as_running(at(id)) ? &at(id) : nullptr;
     }
 
     struct Core {
         i32 current = -1;
     };
 
-    Slot slots_[kMaxTasks]{};
+    SlotTable<Slot> slots_;
+    // The slots of the tasks that are not Removed, by task address.
+    AddrIndex by_addr_;
     Core cores_[kMaxCores]{};
+    // The Ready tasks, highest priority first, then by seq; the Removed ones
+    // in the order they were removed.
+    List ready_;
+    List removed_;
+    u32 active_count_ = 0;
+    // No slot below is Free.
+    u32 free_from_ = 0;
+    // One more than the highest core that has had a task.
+    u32 used_cores_ = 0;
     // The looking core, -1 for none.
     i32 core_ = 0;
     u32 core_limit_ = kMaxCores;

@@ -30,8 +30,8 @@ namespace hombre {
 
 // Looks, with several processors, for a Ready task that only one of them may
 // run and that no priority holds back, yet has not run for long: a sign that a
-// wake-up was lost. It only reads the table. The caller looks now and then,
-// while no processor changes it.
+// wake-up was lost. It only reads the table, where it keeps its notes. The
+// caller looks now and then, while no processor changes it.
 class SchedWatchdog {
 public:
     // How long such a task waits before it is told of.
@@ -51,48 +51,48 @@ public:
     // when none of their tasks can run. True once for each task found waiting
     // that long, with it in out.
     bool look(const Scheduler& sched, bool held, u64 now_us, Stranded& out) {
-        const bool broken = held || now_us - last_us_ > kGapUs;
-        last_us_ = now_us;
-        if (broken) {
-            for (Watch& watch : watches_) {
-                watch = Watch{};
-            }
+        // A gap or an owner makes every note an old one.
+        if (epoch_ == 0 || held || now_us - last_us_ > kGapUs) {
+            epoch_ = ++epochs_;
         }
+        last_us_ = now_us;
         if (held) {
             return false;
         }
         const i32 top = sched.top_priority();
-        for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
-            const Scheduler::Slot& s = sched.slot(i);
+        const i32 found = sched.find_ready([&](u32, const Scheduler::Slot& s) {
             const i32 claim = s.stack_core >= 0 ? s.stack_core : s.start_core;
-            Watch& watch = watches_[i];
-            if (s.state != TaskState::Ready || s.suspended || claim < 0 || s.priority < top) {
-                watch = Watch{};
-                continue;
+            Scheduler::Watched& note = s.watched;
+            if (s.suspended || claim < 0 || s.priority < top) {
+                note = {};
+                return false;
             }
             // A task that ran meanwhile has joined a queue anew.
-            if (!watch.seen || watch.seq != s.seq) {
-                watch = Watch{s.seq, now_us, true, false};
-                continue;
+            if (note.epoch != epoch_ || note.seq != s.seq) {
+                note = {s.seq, now_us, epoch_, false};
+                return false;
             }
-            if (!watch.told && now_us - watch.since_us >= kStrandedUs) {
-                watch.told = true;
-                out = {i, s.task_addr, static_cast<u32>(claim), now_us - watch.since_us};
-                return true;
+            if (note.told || now_us - note.since_us < kStrandedUs) {
+                return false;
             }
+            note.told = true;
+            return true;
+        });
+        if (found < 0) {
+            return false;
         }
-        return false;
+        const Scheduler::Slot& s = sched.slot(static_cast<u32>(found));
+        const i32 claim = s.stack_core >= 0 ? s.stack_core : s.start_core;
+        out = {static_cast<u32>(found), s.task_addr, static_cast<u32>(claim),
+               now_us - s.watched.since_us};
+        return true;
     }
 
 private:
-    struct Watch {
-        u64 seq = 0;
-        u64 since_us = 0;
-        bool seen = false;
-        bool told = false;
-    };
-
-    Watch watches_[Scheduler::kMaxTasks]{};
+    // No two watchdogs, and no two stretches of one, share a number, so a
+    // note says whose it is.
+    static inline u64 epochs_ = 0;
+    u64 epoch_ = 0;
     u64 last_us_ = 0;
 };
 

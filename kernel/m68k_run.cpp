@@ -581,24 +581,17 @@ Console& active_console() {
 // this one lets the lock go, as it does when it halts.
 bool other_task_ready() {
     const Scheduler& sched = exec.scheduler();
-    for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
-        const Scheduler::Slot& slot = sched.slot(i);
-        if (slot.state != TaskState::Ready ||
-            (exec.multiprocessor() && !sched.may_take_now(static_cast<i32>(i)))) {
-            continue;
+    return sched.find_ready([&](u32 id, const Scheduler::Slot& slot) {
+        if (exec.multiprocessor() && !sched.may_take_now(static_cast<i32>(id))) {
+            return false;
         }
-        bool waiting_for_a_key = false;
         for (const Console& c : consoles) {
             if (c.open && (c.line_mode || c.input_wait) && slot.task_addr == c.process) {
-                waiting_for_a_key = true;
-                break;
+                return false;  // it waits for a key
             }
         }
-        if (!waiting_for_a_key) {
-            return true;
-        }
-    }
-    return false;
+        return true;
+    }) >= 0;
 }
 
 constinit bool made_room = false;

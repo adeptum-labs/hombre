@@ -23,6 +23,9 @@
 
 #include "slot_list.hpp"
 #include "check.hpp"
+#include "failing_memory.hpp"
+
+#include <vector>
 
 using namespace hombre;
 
@@ -133,9 +136,47 @@ void removing_while_iterating_leaves_the_loop_in_the_list() {
     CHECK(list.empty());
 }
 
+void no_memory_adds_nothing() {
+    SlotList<Record> list;
+    Record* first = list.add();
+    first->addr = 1;
+    {
+        const FailingMemory none(0);
+        CHECK(list.add() == nullptr);
+        CHECK_EQ(list.size(), 1u);
+        // A removed record is given out again without any memory.
+        list.remove(first);
+        CHECK(list.add() == first);
+    }
+    // The first record of a list takes memory for it and for the arrays.
+    for (u32 allowed = 0; allowed < 3; ++allowed) {
+        SlotList<Record> empty;
+        const FailingMemory some(allowed);
+        CHECK(empty.add() == nullptr);
+        CHECK(empty.empty());
+    }
+    CHECK(list.add() != nullptr);
+}
+
+void a_list_that_grew_far_removes_without_memory() {
+    SlotList<Record> list;
+    for (u32 i = 0; i < 1000; ++i) {
+        list.add()->addr = i + 1;
+    }
+    const FailingMemory none(0);
+    list.clear();
+    CHECK(list.empty());
+    for (u32 i = 0; i < 1000; ++i) {
+        CHECK(list.add() != nullptr);
+    }
+    CHECK_EQ(FailingMemory::refused(), 0u);
+}
+
 }  // namespace
 
 int main() {
+    no_memory_adds_nothing();
+    a_list_that_grew_far_removes_without_memory();
     records_keep_their_address_while_others_come_and_go();
     records_keep_the_order_they_were_added_in();
     the_cap_stops_adding();

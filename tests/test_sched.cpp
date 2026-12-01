@@ -24,6 +24,9 @@
 #include "check.hpp"
 #include "sched.hpp"
 
+#include <algorithm>
+#include <vector>
+
 using namespace hombre;
 
 namespace {
@@ -1185,6 +1188,196 @@ void random_schedules_keep_the_rules() {
     CHECK(held_after_removal > 100);
 }
 
+// The answers a scan of every slot gives, which the lists, the counts and
+// the index have to agree with.
+namespace scan {
+
+bool listed(const Scheduler::Slot& slot) { return slot.state == TaskState::Ready; }
+
+bool active(const Scheduler::Slot& slot) {
+    return slot.state == TaskState::Ready || slot.state == TaskState::Running ||
+           slot.state == TaskState::Waiting;
+}
+
+i32 top_besides(const Scheduler& s, i32 core) {
+    i32 top = Scheduler::kNoPriority;
+    for (u32 i = 0; i < s.size(); ++i) {
+        const Scheduler::Slot& slot = s.slot(i);
+        if (slot.state == TaskState::Running && !slot.suspended &&
+            slot.core != static_cast<i8>(core) && slot.priority > top) {
+            top = slot.priority;
+        }
+    }
+    return top;
+}
+
+bool before(const Scheduler::Slot& a, const Scheduler::Slot& b) {
+    return a.priority != b.priority ? a.priority > b.priority : a.seq < b.seq;
+}
+
+i32 pick(const Scheduler& s, u32 core) {
+    if (!s.allows(core)) {
+        return -1;
+    }
+    i32 best = -1;
+    for (u32 i = 0; i < s.size(); ++i) {
+        if (may_take(s, i, core) &&
+            (best < 0 || before(s.slot(i), s.slot(static_cast<u32>(best))))) {
+            best = static_cast<i32>(i);
+        }
+    }
+    return best;
+}
+
+void check(Scheduler& s, u32 cores, const std::vector<u32>& addresses) {
+    std::vector<u32> ready;
+    u32 active_tasks = 0;
+    u32 first_removed = 0xFFFFFFFFu;
+    for (u32 i = 0; i < s.size(); ++i) {
+        const Scheduler::Slot& slot = s.slot(i);
+        active_tasks += active(slot) ? 1 : 0;
+        if (listed(slot)) {
+            ready.push_back(i);
+        }
+        if (slot.state == TaskState::Removed && !s.in_use(static_cast<i32>(i))) {
+            first_removed = i < first_removed ? i : first_removed;
+        }
+        // Every Running task is the current one of the core it names.
+        if (slot.state == TaskState::Running) {
+            CHECK_EQ(s.current_of(static_cast<u32>(slot.core)), static_cast<i32>(i));
+            CHECK_EQ(s.running_on(static_cast<u32>(slot.core)), static_cast<i32>(i));
+        }
+    }
+    std::sort(ready.begin(), ready.end(),
+              [&](u32 a, u32 b) { return before(s.slot(a), s.slot(b)); });
+    std::vector<u32> listed_ready;
+    s.for_each_ready([&](u32 id, const Scheduler::Slot& slot) {
+        CHECK(&slot == &s.slot(id));
+        listed_ready.push_back(id);
+    });
+    CHECK(listed_ready == ready);
+    CHECK_EQ(s.active_count(), active_tasks);
+    const i32 release = s.next_to_release();
+    CHECK((release >= 0) == (first_removed != 0xFFFFFFFFu));
+    if (release >= 0) {
+        CHECK(s.slot(static_cast<u32>(release)).state == TaskState::Removed);
+        CHECK(!s.in_use(release));
+    }
+    for (u32 address : addresses) {
+        i32 found = -1;
+        for (u32 i = 0; i < s.size() && found < 0; ++i) {
+            if (active(s.slot(i)) && s.slot(i).task_addr == address) {
+                found = static_cast<i32>(i);
+            }
+        }
+        CHECK_EQ(s.find(address), found);
+    }
+    CHECK_EQ(s.top_priority(), top_besides(s, -1));
+    for (u32 c = 0; c < cores; ++c) {
+        s.bind(c);
+        const i32 next = pick(s, c);
+        CHECK_EQ(s.pick_next(), next);
+        const i32 cur = s.current();
+        const bool may_run = cur >= 0 &&
+                             s.slot(static_cast<u32>(cur)).state == TaskState::Running &&
+                             !s.slot(static_cast<u32>(cur)).suspended;
+        bool preempt = next >= 0;
+        bool now = next >= 0;
+        if (may_run) {
+            const i32 own = s.slot(static_cast<u32>(cur)).priority;
+            const i32 other =
+                next >= 0 ? s.slot(static_cast<u32>(next)).priority : Scheduler::kNoPriority;
+            preempt = next >= 0 && other >= own;
+            now = !s.allows(c) || own < top_besides(s, -1) || (next >= 0 && other > own);
+        }
+        CHECK_EQ(s.should_preempt(), preempt);
+        CHECK_EQ(s.should_switch_now(), now);
+    }
+}
+
+}  // namespace scan
+
+// Random calls on up to eight cores, with tasks that share addresses and move
+// to others, and cores taken out of use and put back.
+void lists_and_queries_agree_with_a_full_scan() {
+    const std::vector<u32> addresses = {0, 0x2000, 0x2100, 0x2200, 0x2300, 0x2400, 0x2500};
+    u32 shared = 0;
+    u32 limited = 0;
+    for (u32 round = 0; round < 200; ++round) {
+        Random random{0xD1B54A32D192ED03ull * (round + 1)};
+        const u32 cores = 1 + round % 8;
+        const u32 slots = round % 2 == 0 ? 8 : Scheduler::kMaxTasks;
+        auto address = [&] {
+            return addresses[random.below(static_cast<u32>(addresses.size()))];
+        };
+        Scheduler s;
+        CHECK(s.init(0x1000));
+        for (u32 step = 0; step < 400; ++step) {
+            const u32 core = random.below(cores);
+            const i32 id = static_cast<i32>(random.below(slots + 1));
+            const i8 pri = static_cast<i8>(static_cast<i32>(random.below(5)) - 2);
+            s.bind(core);
+            switch (random.below(14)) {
+            case 0:
+            case 1:
+                if (s.next_free() >= 0 && static_cast<u32>(s.next_free()) < slots) {
+                    const u32 at = address();
+                    shared += s.find(at) >= 0 ? 1 : 0;
+                    const i32 expected = s.next_free();
+                    CHECK_EQ(s.add(at, pri), expected);
+                }
+                break;
+            case 2:
+                s.wake(id);
+                break;
+            case 3:
+                s.wait(s.current());
+                break;
+            case 4:
+                s.suspend(id);
+                break;
+            case 5:
+                s.resume(id);
+                break;
+            case 6:
+                s.remove(id);
+                break;
+            case 7:
+                s.set_priority(id, pri);
+                break;
+            case 8:
+                s.release(id);
+                break;
+            case 9:
+                s.set_task_addr(id, address());
+                break;
+            case 10:
+                s.park();
+                break;
+            case 11:
+                if (random.below(8) == 0) {
+                    const u32 limit = 1 + random.below(cores);
+                    s.limit_cores(limit);
+                    limited += limit < cores ? 1 : 0;
+                } else {
+                    s.leave();
+                }
+                break;
+            default: {
+                const i32 next = s.pick_next();
+                if (next >= 0 && s.should_preempt()) {
+                    CHECK(s.switch_to(next));
+                }
+                break;
+            }
+            }
+            scan::check(s, cores, addresses);
+        }
+    }
+    CHECK(shared > 500);
+    CHECK(limited > 100);
+}
+
 void each_cores_task_is_read_without_binding_it() {
     Scheduler s;
     s.init(0x1000);
@@ -1245,5 +1438,6 @@ int main() {
     a_stack_stays_held_until_its_core_leaves_it();
     init_lifts_the_limit();
     random_schedules_keep_the_rules();
+    lists_and_queries_agree_with_a_full_scan();
     return check::finish("test_sched");
 }
