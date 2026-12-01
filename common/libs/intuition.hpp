@@ -1251,6 +1251,7 @@ private:
     // are none while menus are open or a string gadget is being edited.
     bool find_command(u16 code, u16 qualifier, MenuPick& pick);
     bool take_command_key(u16 code, u16 qualifier);
+    static bool is_screen_key(u16 code, u16 qualifier);
     void draw_menu_overlay(native::Bus& b, raster::Bitmap& bitmap, const Rect& clip);
     Rect menu_overlay(const ScreenRecord& srec) const;
     bool start_drag(u32 window, i32 x, i32 y);

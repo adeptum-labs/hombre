@@ -5898,6 +5898,44 @@ void gadgets_drawn_after_a_screen_write_cover_it() {
     CHECK_EQ(screen_pixel(r, screen, x, y - 1), 0u);
 }
 
+// Left Amiga with M sends the front screen to the back and Left Amiga with N
+// brings the Workbench screen to the front, as Intuition does; the keys are
+// Intuition's and no window gets them.
+void left_amiga_m_and_n_switch_screens() {
+    GfxRig r;
+    constexpr u16 kLeftAmiga = 0x0040;
+    constexpr u16 kKeyM = 0x37;
+    constexpr u16 kKeyN = 0x36;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 workbench = open_new(r, kNewScreen);
+    CHECK(workbench != 0);
+    r.intuition.set_default_screen(workbench);
+    put_new_screen(r, kNewScreen, 320, 200, 2, 0, 1, 0);
+    const u32 other = open_new(r, kNewScreen);
+    CHECK(other != 0);
+    CHECK_EQ(r.intuition.front_screen(), other);
+
+    // M alone does nothing to the screens.
+    r.intuition.raw_key(kKeyM, 0);
+    CHECK_EQ(r.intuition.front_screen(), other);
+    CHECK(!r.intuition.is_command_key(kKeyM, 0));
+    CHECK(r.intuition.is_command_key(kKeyM, kLeftAmiga));
+    CHECK(r.intuition.is_command_key(kKeyM | kKeyUp, kLeftAmiga));
+
+    r.intuition.raw_key(kKeyM, kLeftAmiga);
+    r.intuition.raw_key(kKeyM | kKeyUp, kLeftAmiga);
+    CHECK_EQ(r.intuition.front_screen(), workbench);
+    CHECK_EQ(r.display.front_screen, workbench);
+    r.intuition.raw_key(kKeyM, kLeftAmiga);
+    CHECK_EQ(r.intuition.front_screen(), other);
+
+    r.intuition.raw_key(kKeyN, kLeftAmiga);
+    CHECK_EQ(r.intuition.front_screen(), workbench);
+    // The key's repeats go on doing nothing more.
+    r.intuition.raw_key(kKeyN, kLeftAmiga | 0x0200);
+    CHECK_EQ(r.intuition.front_screen(), workbench);
+}
+
 // Drawing the gadgets of a window leaves the program's pens, draw mode and
 // pen position in its RastPort as they were: a program may set JAM2, redraw a
 // gadget, and rely on its text still clearing what it prints over.
@@ -12462,6 +12500,7 @@ int main() {
     a_window_without_key_flags_gets_no_keys();
     mouse_buttons_carry_the_keyboard_qualifier();
     gadget_lvos_from_guest_calls();
+    left_amiga_m_and_n_switch_screens();
     refreshing_gadgets_keeps_the_rastport_of_the_program();
     a_disabled_bool_gadget_is_ghosted();
     off_gadget_redraws_the_rest_of_the_list();

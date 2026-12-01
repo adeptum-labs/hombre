@@ -7507,9 +7507,18 @@ bool Intuition::find_command(u16 code, u16 qualifier, MenuPick& pick) {
     return false;
 }
 
+// Left Amiga with M or N: the keys that change the screen in front, which
+// are Intuition's, whatever window is active.
+bool Intuition::is_screen_key(u16 code, u16 qualifier) {
+    constexpr u16 kKeyN = 0x36;
+    constexpr u16 kKeyM = 0x37;
+    const u16 key = static_cast<u16>(code & ~IECODE_UP_PREFIX);
+    return (qualifier & IEQUALIFIER_LCOMMAND) != 0 && (key == kKeyM || key == kKeyN);
+}
+
 bool Intuition::is_command_key(u16 code, u16 qualifier) {
     MenuPick pick;
-    return find_command(code, qualifier, pick);
+    return is_screen_key(code, qualifier) || find_command(code, qualifier, pick);
 }
 
 // Whether the key event is the menus': a command key's press, which picks its
@@ -7517,6 +7526,19 @@ bool Intuition::is_command_key(u16 code, u16 qualifier) {
 bool Intuition::take_command_key(u16 code, u16 qualifier) {
     const u16 key = static_cast<u16>(code & ~IECODE_UP_PREFIX);
     const bool repeat = (qualifier & IEQUALIFIER_REPEAT) != 0;
+    if (is_screen_key(code, qualifier)) {
+        if ((code & IECODE_UP_PREFIX) == 0 && !repeat) {
+            constexpr u16 kKeyM = 0x37;
+            // M sends the screen in front to the back, N brings the
+            // Workbench screen forward.
+            if (key == kKeyM) {
+                screen_to_back_now(front_);
+            } else if (default_screen_ != 0) {
+                screen_to_front_now(default_screen_);
+            }
+        }
+        return true;
+    }
     if ((code & IECODE_UP_PREFIX) != 0 || (repeat && key == command_down_)) {
         const bool ours = key == command_down_;
         if (!repeat && ours) {
