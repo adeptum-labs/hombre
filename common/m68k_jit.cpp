@@ -182,13 +182,18 @@ u64 helper_address(F* fn) {
 // access. Pushing the seven leaves the stack 16-byte aligned for the call.
 constexpr Reg kKeptAcrossAccess[] = {RDX, RSI, RDI, R8, R9, R10, R11};
 
+// The start of a routine that calls a helper.
+void emit_helper_enter(Emitter& e) {
+    for (Reg r : kKeptAcrossAccess) {
+        e.push(r);
+    }
+}
+
 // The start of a window routine, with the offset in guest memory in RCX: the
 // first three arguments of its helper are the ChainState, the guest memory
 // base and that offset.
 void emit_window_enter(Emitter& e) {
-    for (Reg r : kKeptAcrossAccess) {
-        e.push(r);
-    }
+    emit_helper_enter(e);
     e.mov_rr(RDX, RCX, 32);
     e.mov_rr(RDI, RBX, 64);
     e.mov_rr(RSI, R12, 64);
@@ -196,7 +201,7 @@ void emit_window_enter(Emitter& e) {
 
 // The call of the helper and the return. A result comes back zero-extended in
 // EAX.
-void emit_window_call(Emitter& e, u64 helper) {
+void emit_helper_call(Emitter& e, u64 helper) {
     e.call_abs(helper);
     e.mov_rr(RAX, RAX, 32);
     for (u32 i = sizeof kKeptAcrossAccess / sizeof kKeptAcrossAccess[0]; i > 0; --i) {
@@ -209,7 +214,7 @@ usize emit_window_read(Emitter& e, u32 n) {
     const usize at = e.size();
     emit_window_enter(e);
     e.mov_ri(RCX, n, 32);
-    emit_window_call(e, helper_address(helper_window_read));
+    emit_helper_call(e, helper_address(helper_window_read));
     return at;
 }
 
@@ -218,7 +223,7 @@ usize emit_window_write(Emitter& e, u32 n) {
     emit_window_enter(e);
     e.mov_rr(RCX, RAX, 32);
     e.mov_ri(R8, n, 32);
-    emit_window_call(e, helper_address(helper_window_write));
+    emit_helper_call(e, helper_address(helper_window_write));
     return at;
 }
 
@@ -227,7 +232,7 @@ usize emit_window_update(Emitter& e) {
     emit_window_enter(e);
     e.mov_rr(RCX, R10, 32);
     e.mov_rr(R8, R11, 32);
-    emit_window_call(e, helper_address(helper_window_update));
+    emit_helper_call(e, helper_address(helper_window_update));
     return at;
 }
 
@@ -248,6 +253,61 @@ void emit_window_check(Emitter& e, u32 n, u32 window, usize routine) {
     e.jcc_to(Cc::B, routine);
     e.patch(below);
     e.patch(between);
+}
+
+// --- hardware -----------------------------------------------------------
+//
+// An access that starts in the hardware's range goes to a routine here, in
+// place of guest memory, which calls the hooks.
+
+// A change of a register byte, a read and a write: hardware has no locked
+// exchange.
+u32 helper_hardware_update(const HardwareHooks* hardware, u32 address, u32 keep, u32 flip) {
+    const u32 old = hardware->read(hardware->ctx, address, 1);
+    hardware->write(hardware->ctx, address, 1, (old & keep) ^ flip);
+    return old;
+}
+
+usize emit_hardware_read(Emitter& e, const HardwareHooks& hardware, u32 n) {
+    const usize at = e.size();
+    emit_helper_enter(e);
+    e.mov_rr(RSI, RCX, 32);
+    e.mov_ri(RDI, reinterpret_cast<u64>(hardware.ctx), 64);
+    e.mov_ri(RDX, n, 32);
+    emit_helper_call(e, helper_address(hardware.read));
+    return at;
+}
+
+usize emit_hardware_write(Emitter& e, const HardwareHooks& hardware, u32 n) {
+    const usize at = e.size();
+    emit_helper_enter(e);
+    e.mov_rr(RSI, RCX, 32);
+    e.mov_rr(RCX, RAX, 32);
+    e.mov_ri(RDI, reinterpret_cast<u64>(hardware.ctx), 64);
+    e.mov_ri(RDX, n, 32);
+    emit_helper_call(e, helper_address(hardware.write));
+    return at;
+}
+
+usize emit_hardware_update(Emitter& e, const HardwareHooks& hardware) {
+    const usize at = e.size();
+    emit_helper_enter(e);
+    e.mov_rr(RSI, RCX, 32);
+    e.mov_ri(RDI, reinterpret_cast<u64>(&hardware), 64);
+    e.mov_rr(RDX, R10, 32);
+    e.mov_rr(RCX, R11, 32);
+    emit_helper_call(e, helper_address(helper_hardware_update));
+    return at;
+}
+
+// Sends an access that starts in the hardware's range, at the offset in RCX,
+// to the routine.
+void emit_hardware_check(Emitter& e, const HardwareHooks& hardware, usize routine) {
+    e.alu_ri(Alu::Cmp, RCX, static_cast<i32>(hardware.start), 32);
+    const usize below = e.jcc_rel32(Cc::B);
+    e.alu_ri(Alu::Cmp, RCX, static_cast<i32>(hardware.end), 32);
+    e.jcc_to(Cc::B, routine);
+    e.patch(below);
 }
 
 // --- the shared routines ------------------------------------------------
@@ -335,9 +395,11 @@ usize emit_fault(Emitter& e, const detail::Prelude& p, ExitReason why, u32 vecto
     return at;
 }
 
-// Alignment, then bounds, of an access of n bytes at R8D. Leaves the masked
-// address, the offset into guest memory, in RCX.
-void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask) {
+// Alignment, hardware, then bounds, of an access of n bytes at R8D. Leaves
+// the masked address, the offset into guest memory, in RCX. An access of the
+// hardware goes to its routine.
+void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask,
+                       const HardwareHooks& hardware, usize hardware_routine) {
     if (n > 1) {
         e.mov_rr(RCX, R8, 32);
         e.alu_ri(Alu::And, RCX, 1, 32);
@@ -346,6 +408,9 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask) {
     e.mov_rr(RCX, R8, 32);
     if (mask != kNoAddressMask) {
         e.alu_ri(Alu::And, RCX, static_cast<i32>(mask), 32);
+    }
+    if (hardware.end != 0) {
+        emit_hardware_check(e, hardware, hardware_routine);
     }
     e.alu_ri(Alu::Add, RCX, static_cast<i32>(n), 64);
     e.alu_rr(Alu::Cmp, RCX, R13, 64);
@@ -358,9 +423,10 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask) {
 // does both, so no other processor's access can come between; a processor's
 // own byte of the window needs none. Clobbers RCX and RDX.
 usize emit_update_byte(Emitter& e, const detail::Prelude& p, u32 mask, u32 window,
-                       usize own_routine) {
+                       usize own_routine, const HardwareHooks& hardware,
+                       usize hardware_routine) {
     const usize at = e.size();
-    emit_access_check(e, p, 1, mask);
+    emit_access_check(e, p, 1, mask, hardware, hardware_routine);
     if (window != 0) {
         emit_window_check(e, 1, window, own_routine);
     }
@@ -381,8 +447,10 @@ usize emit_update_byte(Emitter& e, const detail::Prelude& p, u32 mask, u32 windo
 // returns 0, or the A-line opcode the block stopped at. Six pushes keep the
 // stack 16-byte aligned at every call made from block level. With a window,
 // given as its offset in guest memory, the access routines look for it, and
-// cpu is the first part of a ChainState.
-void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window) {
+// cpu is the first part of a ChainState. With hardware, they send its range to
+// the hooks, whose address they keep.
+void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
+                  const HardwareHooks& hardware) {
     p.enter = e.size();
     e.push(RBX);
     e.push(RBP);
@@ -424,12 +492,23 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window) {
         window_update = emit_window_update(e);
     }
 
+    usize hardware_read[3]{};
+    usize hardware_write[3]{};
+    usize hardware_update = 0;
+    if (hardware.end != 0) {
+        for (u32 i = 0; i < 3; ++i) {
+            hardware_read[i] = emit_hardware_read(e, hardware, 1u << i);
+            hardware_write[i] = emit_hardware_write(e, hardware, 1u << i);
+        }
+        hardware_update = emit_hardware_update(e, hardware);
+    }
+
     // Reads return the value zero-extended in EAX; writes store EAX. Both
     // take the address in R8D and clobber RCX, and a write EAX.
     for (u32 i = 0; i < 3; ++i) {
         const u32 n = 1u << i;
         p.read[i] = e.size();
-        emit_access_check(e, p, n, mask);
+        emit_access_check(e, p, n, mask, hardware, hardware_read[i]);
         if (window != 0) {
             emit_window_check(e, n, window, window_read[i]);
         }
@@ -447,7 +526,7 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window) {
     for (u32 i = 0; i < 3; ++i) {
         const u32 n = 1u << i;
         p.write[i] = e.size();
-        emit_access_check(e, p, n, mask);
+        emit_access_check(e, p, n, mask, hardware, hardware_write[i]);
         if (window != 0) {
             emit_window_check(e, n, window, window_write[i]);
         }
@@ -457,7 +536,8 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window) {
         e.mov_store_idx(R12, RCX, RAX, 8 * n);
         e.ret();
     }
-    p.update_byte = emit_update_byte(e, p, mask, window, window_update);
+    p.update_byte =
+        emit_update_byte(e, p, mask, window, window_update, hardware, hardware_update);
 
     p.ccr_nzvc = emit_ccr_from_flags(e, false, false);
     p.ccr_nzvcx = emit_ccr_from_flags(e, true, false);
@@ -1768,7 +1848,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     }
     Emitter e(region.write, region.bytes);
     detail::Prelude prelude{};
-    emit_prelude(e, prelude, kNoAddressMask, 0);
+    emit_prelude(e, prelude, kNoAddressMask, 0, HardwareHooks{});
     if (!e.ok() || region.bytes < prelude.end + kMinBlockBytes) {
         return false;
     }
@@ -1788,6 +1868,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     block_limit_ = 64;
     address_mask_ = kNoAddressMask;
     window_ = 0;
+    hardware_ = HardwareHooks{};
     budget_left_ = 0;
     run_depth_ = 0;
     host_ = CoreHost{};
@@ -1855,10 +1936,28 @@ u32 Jit::window_under(const CoreHost& host, u32 mask) const {
 
 void Jit::write_prelude(u32 mask, u32 window) {
     Emitter e(region_.write, region_.bytes);
-    emit_prelude(e, prelude_, mask, window);
+    emit_prelude(e, prelude_, mask, window, hardware_);
     address_mask_ = mask;
     window_ = window;
     drop_blocks();
+}
+
+bool Jit::set_hardware(const HardwareHooks& hardware) {
+    if (machine_ == nullptr || hardware.read == nullptr || hardware.write == nullptr ||
+        hardware.start >= hardware.end) {
+        return false;
+    }
+    pause_world();
+    const HardwareHooks old = hardware_;
+    hardware_ = hardware;
+    write_prelude(address_mask_, window_);
+    // The hardware's routines take room the blocks need.
+    if (region_.bytes < prelude_.end + kMinBlockBytes) {
+        hardware_ = old;
+        write_prelude(address_mask_, window_);  // as it was, which fitted
+        return false;
+    }
+    return true;
 }
 
 bool Jit::set_core_host(const CoreHost& host) {

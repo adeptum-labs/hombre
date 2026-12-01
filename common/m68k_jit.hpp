@@ -128,6 +128,19 @@ constexpr bool window_own(u32 offset) {
     return offset < 4 || offset - kWindowNestCounts < 2;
 }
 
+// A range of guest addresses, [start, end), that holds hardware registers
+// instead of memory. An access that starts in it calls read or write with the
+// guest address and 1, 2 or 4 bytes; a value is in the low bits, its first
+// byte the most significant. They are called from any processor, with or
+// without the lock, so they must not use the Jit or take the lock.
+struct HardwareHooks {
+    u32 (*read)(void* ctx, u32 address, u32 bytes) = nullptr;
+    void (*write)(void* ctx, u32 address, u32 bytes, u32 value) = nullptr;
+    void* ctx = nullptr;
+    u32 start = 0;
+    u32 end = 0;
+};
+
 namespace detail {
 
 // What the translated code of one of several processors works on: RBX points
@@ -298,6 +311,14 @@ public:
     // The mask set_address_mask set. Natives apply it to the guest
     // addresses they are given, so that they see what translated code sees.
     u32 address_mask() const { return address_mask_; }
+
+    // Has translated code send the accesses of a range to hardware, instead
+    // of to guest memory, which may lack the range altogether. Instruction
+    // fetches and natives still reach memory. Call after init, which removes
+    // it. Drops every block. False, changing nothing, if a function is
+    // missing, the range is empty or the code region has no room for the
+    // routines.
+    bool set_hardware(const HardwareHooks& hardware);
 
     // Bytes of the code region that hold translated code, and its size.
     usize code_used() const { return used_; }
@@ -522,6 +543,9 @@ private:
     u32 block_limit_ = 64;
     u32 address_mask_ = 0xFFFFFFFF;
     u32 window_ = 0;  // the window the translated code looks for, if not 0
+    // The hardware translated code looks for, none while end is 0. Its
+    // address is written into the shared routines.
+    HardwareHooks hardware_{};
     u64 budget_left_ = 0;  // blocks the outermost run has left
     u32 run_depth_ = 0;
     const char* native_ = nullptr;

@@ -605,6 +605,111 @@ void movem_round_trip() {
     CHECK_EQ(r.get32(kStack - 4), 0x01010101u * 0x26);
 }
 
+// Hardware that notes every access. A read gives bytes that count up from
+// the low byte of the address; the byte at $DFF006 is 1 from the fifth read
+// of it on.
+struct FakeHardware {
+    struct Access {
+        bool write;
+        u32 address;
+        u32 bytes;
+        u32 value;
+    };
+
+    std::vector<Access> log;
+    u32 beam_reads = 0;
+
+    static u32 read(void* ctx, u32 address, u32 bytes) {
+        FakeHardware& h = *static_cast<FakeHardware*>(ctx);
+        u32 value = 0;
+        for (u32 i = 0; i < bytes; ++i) {
+            value = value << 8 | ((address + i) & 0xFF);
+        }
+        if (address == 0xDFF006 && bytes == 1) {
+            value = ++h.beam_reads >= 5 ? 1 : 0;
+        }
+        h.log.push_back({false, address, bytes, value});
+        return value;
+    }
+
+    static void write(void* ctx, u32 address, u32 bytes, u32 value) {
+        static_cast<FakeHardware*>(ctx)->log.push_back({true, address, bytes, value});
+    }
+
+    HardwareHooks hooks(u32 start, u32 end) { return {&read, &write, this, start, end}; }
+};
+
+void check_access(const FakeHardware& h, usize n, bool write, u32 address, u32 bytes,
+                  u32 value) {
+    CHECK(n < h.log.size());
+    if (n >= h.log.size()) {
+        return;
+    }
+    CHECK_EQ(h.log[n].write, write);
+    CHECK_EQ(h.log[n].address, address);
+    CHECK_EQ(h.log[n].bytes, bytes);
+    CHECK_EQ(h.log[n].value, value);
+}
+
+void hardware_takes_the_accesses_of_its_range() {
+    FakeHardware h;
+    Rig r;
+    // Without hardware the range is memory.
+    CHECK_EQ(r.go(r.place({0x33FC, 0x1234, 0x00DF, 0xF096})), ExitReason::Halt);
+    CHECK_EQ(r.get16(0xDFF096), 0x1234u);
+
+    CHECK(g_jit.set_hardware(h.hooks(0xA00000, 0x1000000)));
+    r.put16(0xDFF096, 0);
+    const u32 at = r.place({
+        0x1039, 0x00BF, 0xE801,          // MOVE.B $BFE801,D0
+        0x3239, 0x00DF, 0xF004,          // MOVE.W $DFF004,D1
+        0x2439, 0x00DF, 0xF004,          // MOVE.L $DFF004,D2
+        0x33FC, 0x1234, 0x00DF, 0xF096,  // MOVE.W #$1234,$DFF096
+        0x08F9, 0x0001, 0x00BF, 0xE001,  // BSET #1,$BFE001
+        0x48B9, 0x0003, 0x00DF, 0xF100,  // MOVEM.W D0-D1,$DFF100
+        0x41F9, 0x00BF, 0xD101,          // LEA $BFD101,A0
+        0x0188, 0x0000,                  // MOVEP.W D0,0(A0)
+        0x23FC, 0xCAFE, 0xF00D, 0x009F, 0xFFFC,  // MOVE.L #$CAFEF00D,$9FFFFC
+    });
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0] & 0xFF, 0x01u);
+    CHECK_EQ(r.cpu().d[1] & 0xFFFF, 0x0405u);
+    CHECK_EQ(r.cpu().d[2], 0x04050607u);
+    CHECK_EQ(h.log.size(), 10u);
+    check_access(h, 0, false, 0xBFE801, 1, 0x01);
+    check_access(h, 1, false, 0xDFF004, 2, 0x0405);
+    check_access(h, 2, false, 0xDFF004, 4, 0x04050607);
+    check_access(h, 3, true, 0xDFF096, 2, 0x1234);
+    check_access(h, 4, false, 0xBFE001, 1, 0x01);
+    check_access(h, 5, true, 0xBFE001, 1, 0x03);
+    check_access(h, 6, true, 0xDFF100, 2, 0x0001);
+    check_access(h, 7, true, 0xDFF102, 2, 0x0405);
+    check_access(h, 8, true, 0xBFD101, 1, 0x00);
+    check_access(h, 9, true, 0xBFD103, 1, 0x01);
+    CHECK_EQ(r.get16(0xDFF096), 0u);
+    CHECK_EQ(r.get32(0x9FFFFC), 0xCAFEF00Du);
+
+    // An odd word address faults before it reaches the hardware.
+    h.log.clear();
+    CHECK_EQ(r.go(r.place({0x3039, 0x00DF, 0xF005})), ExitReason::AddressError);
+    CHECK_EQ(h.log.size(), 0u);
+
+    // CMPI.B #1,$DFF006 ; BNE to it: a wait for the beam ends.
+    CHECK_EQ(r.go(r.place({0x0C39, 0x0001, 0x00DF, 0xF006, 0x66F6})), ExitReason::Halt);
+    CHECK_EQ(h.beam_reads, 5u);
+
+    // The range need not lie in memory.
+    h.log.clear();
+    CHECK(g_jit.set_hardware(h.hooks(0x2000000, 0x2001000)));
+    CHECK_EQ(r.go(r.place({0x1039, 0x0200, 0x0010})), ExitReason::Halt);
+    check_access(h, 0, false, 0x2000010, 1, 0x10);
+    CHECK_EQ(r.go(r.place({0x1039, 0x0200, 0x1000})), ExitReason::BusError);
+
+    CHECK(!g_jit.set_hardware(HardwareHooks{}));
+    CHECK(!g_jit.set_hardware(h.hooks(0x1000, 0x1000)));
+}
+
 void bus_and_address_errors() {
     Rig r;
     r.program(kCode, {0x2010});  // MOVE.L (A0),D0
@@ -4519,6 +4624,7 @@ void translator_tests() {
     dbf_loop_counts_down();
     jsr_and_rts();
     movem_round_trip();
+    hardware_takes_the_accesses_of_its_range();
     bus_and_address_errors();
     endless_loop_runs_out_of_budget();
     natives_are_called_by_their_aline_opcode();
