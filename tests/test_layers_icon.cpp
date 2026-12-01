@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "libs/battclock_resource.hpp"
 #include "libs/dos.hpp"
 #include "libs/exec.hpp"
 #include "libs/icon.hpp"
@@ -57,10 +58,16 @@ Dos g_dos;
 Layers g_layers;
 VersionLibrary g_version;
 ExpansionLibrary g_expansion;
+BattClockResource g_battclock;
 Icon g_icon;
 std::vector<std::string> g_lines;
 
 void capture(const char* line) { g_lines.push_back(line); }
+
+// The host time the battery clock reads, in microseconds.
+u64 g_now_us = 0;
+
+u64 now_us(void*) { return g_now_us; }
 
 bool logged_containing(const std::string& text) {
     for (const std::string& line : g_lines) {
@@ -97,6 +104,8 @@ public:
         CHECK(g_layers.init(m, g_exec));
         CHECK(g_version.init(m, g_exec));
         CHECK(g_expansion.init(m, g_exec));
+        g_now_us = 0;
+        CHECK(g_battclock.init(m, g_exec, &now_us, nullptr));
         CHECK(adf_mount(image_.data(), image_.size(), volume) == FsError::Ok);
         CHECK(g_dos.init(m, g_exec, volume, nullptr, nullptr));
         CHECK(g_icon.init(m, g_exec, g_dos));
@@ -370,6 +379,44 @@ void expansion_library_has_no_boards() {
     CHECK_EQ(r.call(base, expansion_lvo::MakeDosNode), ExitReason::Unimplemented);
 }
 
+// battclock.resource is on the resource list. Its clock reads 0 until it is
+// set, then counts whole seconds with the host time; WriteBattClock sets it,
+// ResetBattClock puts it back to the start of 1978, and the two private
+// vectors return 0 instead of ending the run.
+void battclock_resource_keeps_the_time() {
+    Rig r;
+    r.m.cpu.a[1] = r.str(kData, "battclock.resource");
+    const u32 base = r.result(g_exec.exec_base(), exec_lvo::OpenResource);
+    CHECK(base != 0);
+    CHECK_EQ(base, g_battclock.base());
+    CHECK_EQ(r.get8(base + LN_TYPE), static_cast<u32>(NT_RESOURCE));
+
+    r.m.cpu.d[0] = 0x12345678;
+    CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 0u);
+
+    g_now_us = 5000000;
+    g_battclock.set_time(1000);
+    CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 1000u);
+    g_now_us += 2500000;
+    CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 1002u);
+
+    r.m.cpu.d[0] = 50000;
+    CHECK_EQ(r.call(base, battclock_lvo::WriteBattClock), ExitReason::Halt);
+    CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 50000u);
+    g_now_us += 1000000;
+    CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 50001u);
+
+    CHECK_EQ(r.call(base, battclock_lvo::ResetBattClock), ExitReason::Halt);
+    CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 0u);
+    g_now_us += 3000000;
+    CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 3u);
+
+    for (u32 lvo : {battclock_lvo::Private1, battclock_lvo::Private2}) {
+        r.m.cpu.d[0] = 0x12345678;
+        CHECK_EQ(r.result(base, lvo), 0u);
+    }
+}
+
 void icon_reads_what_is_there_and_defaults_the_rest() {
     Rig r;
     r.str(kData, "NoIcon");
@@ -406,5 +453,6 @@ int main() {
     version_library_carries_the_system_version();
     expansion_library_lists_its_boot_nodes();
     expansion_library_has_no_boards();
+    battclock_resource_keeps_the_time();
     return check::finish("test_layers_icon");
 }
