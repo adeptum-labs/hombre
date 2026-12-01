@@ -948,6 +948,10 @@ public:
     // Current monotonic microseconds from TaskHost::now_us, or 0 if unset.
     u64 now_us() const;  // helper: reads exec's state
 
+    // Writes the vertical blank and power supply rates and the E clock of
+    // the video standard the machine runs at into ExecBase.
+    void publish_video_standard();  // helper: writes exec's state
+
     // Sets the bits of mask in the current task's tc_SigRecvd.
     void signal_current_task(u32 mask);  // helper: scheduler internals
 

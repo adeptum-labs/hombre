@@ -30,6 +30,7 @@
 #include "libs/keymap_library.hpp"
 #include "libs/raster.hpp"
 #include "libs/utility.hpp"
+#include "hardware/video_timing.hpp"
 
 #include <string>
 #include <vector>
@@ -695,6 +696,61 @@ void open_screen_display_id_of_a_super_hires_mode() {
     CHECK_EQ(r.get16(screen + sc_Height), 512u);
     CHECK_EQ(r.get16(screen + sc_ViewPort + vp_Modes), 0x8024u);
     CHECK_EQ(vp_mode_id(r, screen), kModePalSuperLace);
+}
+
+// The front screen's monitor decides whether the machine is a PAL or an
+// NTSC one, and ExecBase and GfxBase say which; the default monitor keeps
+// the standard there is.
+void the_front_screen_picks_the_video_standard() {
+    static u64 now = 1000;
+    g_video_timing.init([](void*) -> u64 { return now; }, nullptr, VideoStandard::Ntsc);
+    GfxRig r;
+    const u32 exec = r.base(Base::Exec);
+    const u32 gfx = r.base(Base::Graphics);
+    constexpr u32 kVBlankFrequency = 530;
+    constexpr u32 kPowerSupplyFrequency = 531;
+    constexpr u32 kEClockFrequency = 568;
+    constexpr u32 kDisplayFlags = 206;
+    constexpr u32 kNormalDisplayRows = 216;
+    const auto expect_pal = [&](bool pal) {
+        CHECK_EQ(g_video_timing.standard(), pal ? VideoStandard::Pal : VideoStandard::Ntsc);
+        CHECK_EQ(r.get8(exec + kVBlankFrequency), pal ? 50u : 60u);
+        CHECK_EQ(r.get8(exec + kPowerSupplyFrequency), pal ? 50u : 60u);
+        CHECK_EQ(r.get32(exec + kEClockFrequency), pal ? 709379u : 715909u);
+        CHECK_EQ(r.get16(gfx + kDisplayFlags), pal ? 0x14u : 0x01u);
+        CHECK_EQ(r.get16(gfx + kNormalDisplayRows), pal ? 256u : 200u);
+    };
+    expect_pal(false);
+
+    const u32 pal_tags = r.tags(kTagList, {{SA_DisplayID, kModePalSuperLace}, {SA_Depth, 2},
+                                           {TAG_DONE, 0}});
+    const u32 pal = open_tags(r, 0, pal_tags);
+    CHECK(pal != 0);
+    expect_pal(true);
+
+    const u32 ntsc_tags = r.tags(kTagList, {{SA_DisplayID, 0x19004u}, {SA_Depth, 2},
+                                            {TAG_DONE, 0}});
+    const u32 ntsc = open_tags(r, 0, ntsc_tags);
+    CHECK(ntsc != 0);
+    expect_pal(false);
+
+    now += 50000;
+    r.intuition.screen_to_front(pal);
+    expect_pal(true);
+
+    put_new_screen(r, kNewScreen, 0, 0, 2, 0, 1, 0);
+    r.put16(kNewScreen + ns_ViewModes, kViewHires | kViewLace);
+    const u32 native = open_new(r, kNewScreen);
+    CHECK(native != 0);
+    expect_pal(true);
+
+    r.intuition.screen_to_front(ntsc);
+    expect_pal(false);
+    r.cpu().a[0] = ntsc;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
+    // The default monitor's screen is in front now, and keeps NTSC.
+    expect_pal(false);
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 
 void display_mode_geometry_follows_the_front_screen() {
@@ -11903,6 +11959,7 @@ int main() {
     open_screen_display_id_gives_the_modes_size();
     open_screen_display_id_of_a_super_hires_mode();
     display_mode_geometry_follows_the_front_screen();
+    the_front_screen_picks_the_video_standard();
     open_screen_dclip_sets_the_standard_size();
     open_screen_too_deep_or_unknown_mode_fails_with_an_error_code();
     open_screen_null_newscreen_and_taglist_gives_zero_and_faults();

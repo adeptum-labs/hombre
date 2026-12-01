@@ -22,6 +22,7 @@
  */
 
 #include "../common/font.hpp"
+#include "hardware/video_timing.hpp"
 #include "gfx_rig.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
@@ -3502,6 +3503,16 @@ void monitor_info_gives_standard_rows_and_clocks() {
         CHECK_EQ(r.get16(kDisplayInfo + 36), rows[i]);
         CHECK_EQ(r.get16(kDisplayInfo + 38), 226u);
     }
+    // The default monitor is the one of the standard the machine runs at.
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Pal);
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kDisplayInfo;
+    r.cpu().d[0] = 96;
+    r.cpu().d[1] = kMntr;
+    r.cpu().d[2] = 0x8000;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 96u);
+    CHECK_EQ(r.get16(kDisplayInfo + 36), 312u);
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 
 void display_info_presents_hombre_modes() {

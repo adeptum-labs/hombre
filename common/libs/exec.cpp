@@ -24,6 +24,7 @@
 #include "exec.hpp"
 
 #include "../hardware/address_map.hpp"
+#include "../hardware/video_timing.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -3996,10 +3997,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     b.w8(base_ + IDNestCnt, 0xFF);
     b.w8(base_ + TDNestCnt, 0xFF);
     b.w16(base_ + AttnFlags, 0);  // a plain 68000
-    b.w8(base_ + VBlankFrequency, 50);
-    b.w8(base_ + PowerSupplyFrequency, 50);
-    b.w32(base_ + ex_EClockFrequency, 709379);
     b.w32(base_ + TaskTrapCode, trap_stub_);
+    publish_video_standard();
     new_list(b, base_ + MemList, NT_MEMORY);
     new_list(b, base_ + ResourceList, NT_RESOURCE);
     new_list(b, base_ + DeviceList, NT_DEVICE);
@@ -5499,6 +5498,18 @@ bool Exec::reply_timer_message_body(u32 message) {
     m_->cpu.fault_addr = saved_fault;
     m_->cpu.trap_number = saved_trap;
     return replied;
+}
+
+void Exec::publish_video_standard() {
+    if (m_ == nullptr || base_ == 0) {
+        return;
+    }
+    Bus b(*m_);
+    const VideoStandard standard = g_video_timing.standard();
+    const StandardTiming& timing = timing_of(standard);
+    b.w8(base_ + VBlankFrequency, timing.vblank_hz);
+    b.w8(base_ + PowerSupplyFrequency, timing.supply_hz);
+    b.w32(base_ + ex_EClockFrequency, eclock_hz(standard));
 }
 
 u64 Exec::now_us() const {

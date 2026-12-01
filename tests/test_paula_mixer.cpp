@@ -123,6 +123,24 @@ void source_bytes_consumed_follow_the_period() {
     }
 }
 
+// A PAL machine's Paula counts periods against its own colour clock, so the
+// same period plays a little lower than on an NTSC one.
+void periods_count_the_colour_clock_of_the_standard() {
+    static u64 now = 0;
+    g_video_timing.init([](void*) -> u64 { return now; }, nullptr, VideoStandard::Ntsc);
+    CHECK(g_video_timing.select(VideoStandard::Pal));
+    Rig r;
+    Mixer::Events events;
+    CHECK(r.mixer.queue(0, wave(0, 20000, 428, 64)));
+    std::vector<i16> out(2 * 48000);
+    CHECK_EQ(r.mixer.render(out.data(), 48000, events), 48000u);
+    // 3546895 / 428 bytes a second.
+    const u32 ideal = 3546895 / 428;
+    CHECK(r.mixer.byte_position(0) <= ideal);
+    CHECK(r.mixer.byte_position(0) + 1 >= ideal);
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
+}
+
 void periods_below_the_minimum_are_raised() {
     Rig r;
     CHECK(r.mixer.queue(0, wave(0, 4000, 50, 64)));
@@ -406,6 +424,7 @@ void unusable_buffers_and_voices_are_refused() {
 
 int main() {
     source_bytes_consumed_follow_the_period();
+    periods_count_the_colour_clock_of_the_standard();
     periods_below_the_minimum_are_raised();
     volume_scales_the_sample();
     two_full_voices_per_side_reach_full_scale_without_overflow();

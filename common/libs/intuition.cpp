@@ -23,6 +23,7 @@
 
 #include "intuition.hpp"
 
+#include "../hardware/video_timing.hpp"
 #include "../hid_mouse.hpp"
 #include "chrome.hpp"
 #include "chrome_amiga.hpp"
@@ -3194,7 +3195,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     graphics_->set_vp_mode_id(screen + ndk::sc_ViewPort, mode->id);
     ++display_->palette_gen;
     if (display_->front_screen == screen) {
-        set_front_mode(*display_, mode->id);
+        show_front_mode(mode->id);
     }
     if (rec.draw_info != 0) {
         // The pens that fit the new depth, as a DrawInfo made now would have.
@@ -3928,6 +3929,24 @@ u32 Intuition::screen_mode_id(u32 screen) const {
     return rec != nullptr ? rec->mode_id : kInvalidModeId;
 }
 
+// A mode of the PAL or the NTSC monitor makes the machine one of that
+// standard; the default monitor, the machine's own, and a monitor of no
+// chip set leave it as it is.
+void Intuition::show_front_mode(u32 mode_id) {
+    set_front_mode(*display_, mode_id);
+    const u32 monitor = mode_id & display_modes::kMonitorIdMask;
+    VideoStandard standard = VideoStandard::Ntsc;
+    if (monitor == display_modes::kPalMonitorId) {
+        standard = VideoStandard::Pal;
+    } else if (monitor != display_modes::kNtscMonitorId) {
+        return;
+    }
+    if (g_video_timing.select(standard)) {
+        exec_->publish_video_standard();
+        graphics_->publish_video_standard();
+    }
+}
+
 void Intuition::write_links() {
     Bus b(*machine_);
     for (usize i = 0; i < screens_.size(); ++i) {
@@ -4280,7 +4299,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     screens_.insert(screens_.begin(), screen);
     front_ = screen;
     display_->front_screen = screen;
-    set_front_mode(*display_, mode->id);
+    show_front_mode(mode->id);
     display_->palette_dirty = false;
     write_links();
     ScreenRecord* rec = screen_records_.add();
@@ -4425,7 +4444,7 @@ bool Intuition::close_screen_body(u32 screen) {
     if (was_front) {
         front_ = screens_.empty() ? 0 : screens_.front();
         display_->front_screen = front_;
-        set_front_mode(*display_, screen_mode_id(front_));
+        show_front_mode(screen_mode_id(front_));
         display_->palette_dirty = false;
         sync_base();
         if (front_ != 0) {
@@ -4460,7 +4479,7 @@ void Intuition::screen_to_front_now(u32 screen) {
     std::rotate(screens_.begin(), at, at + 1);
     front_ = screen;
     display_->front_screen = screen;
-    set_front_mode(*display_, screen_mode_id(screen));
+    show_front_mode(screen_mode_id(screen));
     display_->palette_dirty = false;
     write_links();
     refresh_screen(screen);
@@ -4474,7 +4493,7 @@ void Intuition::screen_to_back_now(u32 screen) {
     std::rotate(at, at + 1, screens_.end());
     front_ = screens_.front();
     display_->front_screen = front_;
-    set_front_mode(*display_, screen_mode_id(front_));
+    show_front_mode(screen_mode_id(front_));
     display_->palette_dirty = false;
     write_links();
     refresh_screen(front_);

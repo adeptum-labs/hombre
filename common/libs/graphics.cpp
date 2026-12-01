@@ -23,6 +23,7 @@
 
 #include "graphics.hpp"
 
+#include "../hardware/video_timing.hpp"
 #include "../image/remap.hpp"
 #include "chrome_palette.hpp"
 #include "display_modes.hpp"
@@ -66,6 +67,16 @@ constexpr char kTopazName[] = "topaz.font";
 constexpr u32 kGfxBaseSize = 0x228;
 constexpr u32 gb_TextFonts = 140;
 constexpr u32 gb_DefaultFont = 154;
+// What GfxBase says of the video standard: its DisplayFlags, the size of a
+// normal display in lines and hires pixels, and a line's length in
+// microseconds times 256.
+constexpr u32 gb_DisplayFlags = 206;
+constexpr u32 gb_NormalDisplayRows = 216;
+constexpr u32 gb_NormalDisplayColumns = 218;
+constexpr u32 gb_MicrosPerLine = 232;
+constexpr u32 kDisplayNtsc = 0x01;
+constexpr u32 kDisplayPal = 0x04;
+constexpr u32 kDisplayReallyPal = 0x10;
 constexpr u32 kNtFont = 12;
 constexpr u32 kMaxFonts = 1024;
 constexpr i32 kExactFontMatch = 32767;  // MAXFONTMATCHWEIGHT
@@ -2811,7 +2822,11 @@ struct GraphicsNatives {
                 native::set_result(m, 0);
                 return;
             }
-            const bool pal = monitor == display_modes::kPalMonitorId;
+            // The default monitor is the one of the standard the machine
+            // runs at.
+            const bool pal = monitor == display_modes::kPalMonitorId ||
+                             (monitor == display_modes::kDefaultMonitorId &&
+                              g_video_timing.standard() == VideoStandard::Pal);
             const bool hombre = monitor == display_modes::kHombreMonitorId;
             bytes = 96;
             put32(16, spec);  // Mspc
@@ -3465,6 +3480,23 @@ void Graphics::free_deep_bitmap_body(u32 bitmap) {
     deep_bitmaps_.remove(bitmap);
 }
 
+void Graphics::publish_video_standard() {
+    if (machine_ == nullptr || base_ == 0) {
+        return;
+    }
+    Bus b(*machine_);
+    const bool pal = g_video_timing.standard() == VideoStandard::Pal;
+    const StandardTiming& t = timing_of(g_video_timing.standard());
+    // The length of an average line: a pair of lines over two.
+    const u64 micros = (static_cast<u64>(t.line_pair_clocks) * 1000000 * 256 / 2 +
+                        t.colour_clock_hz / 2) /
+                       t.colour_clock_hz;
+    b.w16(base_ + gb_DisplayFlags, pal ? kDisplayPal | kDisplayReallyPal : kDisplayNtsc);
+    b.w16(base_ + gb_NormalDisplayRows, pal ? 256 : 200);
+    b.w16(base_ + gb_NormalDisplayColumns, 640);
+    b.w16(base_ + gb_MicrosPerLine, static_cast<u32>(micros));
+}
+
 bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     machine_ = &m;
     deep_bitmaps_ = DeepBitmaps{};
@@ -3530,6 +3562,7 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     // another font takes its place.
     b.w32(base + gb_DefaultFont, topaz_);
     acquire_font(b, topaz_);
+    publish_video_standard();
 
     const char* named = nullptr;
     u32 name = 0;

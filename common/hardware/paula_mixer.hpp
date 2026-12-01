@@ -25,10 +25,13 @@
 
 #include "../types.hpp"
 
+#include "video_timing.hpp"
+
 // A four-voice mixer that plays 8-bit samples the way the Amiga's Paula chip
 // does and renders them as 16-bit signed stereo at 48000 Hz. Voices 0 and 3
 // go to the left channel and voices 1 and 2 to the right one, as on the
-// Amiga. Sample bytes are fetched through a callback, so the mixer holds no
+// Amiga. A period counts colour clocks of the standard the machine runs at
+// when the voice takes it. Sample bytes are fetched through a callback, so the mixer holds no
 // guest pointers and renders the same output for the same calls every time.
 
 namespace hombre {
@@ -37,7 +40,6 @@ class PaulaMixer {
 public:
     static constexpr u32 kVoices = 4;
     static constexpr u32 kOutputRate = 48000;
-    static constexpr u32 kPaulaClock = 3579545;
     static constexpr u16 kMinPeriod = 124;
     static constexpr u16 kMaxVolume = 64;
 
@@ -237,7 +239,8 @@ private:
     static void load_settings(Voice& v, u16 period, u16 volume) {
         v.period = period < kMinPeriod ? kMinPeriod : period;
         v.volume = volume > kMaxVolume ? kMaxVolume : volume;
-        v.step = static_cast<u32>((static_cast<u64>(kPaulaClock) << 16) /
+        const u64 clock = timing_of(g_video_timing.standard()).colour_clock_hz;
+        v.step = static_cast<u32>((clock << 16) /
                                   (static_cast<u64>(v.period) * kOutputRate));
     }
 

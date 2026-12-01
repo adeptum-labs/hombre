@@ -70,8 +70,6 @@ constexpr u16 TR_ADDREQUEST = 9;
 constexpr u16 TR_GETSYSTIME = 10;
 constexpr u16 TR_SETSYSTIME = 11;
 
-constexpr u32 kEClockFrequency = 709379;
-
 }
 
 // Fixed-capacity deadline-ordered queue of pending timer requests.

@@ -183,6 +183,11 @@ public:
     // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, DisplayState& display);
 
+    // Writes the display flags and the normal display size of the video
+    // standard the machine runs at into GfxBase.
+    // helper: writes the library's own state
+    void publish_video_standard();
+
     // A deep bitmap of width by height pixels in fmt: its BitMap in public
     // memory, its pixels cleared in fast memory, rows 16-byte aligned. 0,
     // with nothing kept, when either does not fit.

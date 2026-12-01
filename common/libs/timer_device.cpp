@@ -23,6 +23,8 @@
 
 #include "timer_device.hpp"
 
+#include "../hardware/video_timing.hpp"
+
 namespace hombre {
 
 using m68k::Machine;
@@ -38,20 +40,17 @@ void fault_null(Bus& b) {
     b.bytes_at(0, b.machine().mem.size + 1);
 }
 
+// The microseconds ticks of the E clock take at the present rate, rounded
+// up.
 u64 eclock_to_us(u64 ticks) {
-    const u64 whole = ticks / kEClockFrequency;
-    const u64 rem = ticks % kEClockFrequency;
-    const u64 extra = (rem * kMicroPerSec + kEClockFrequency - 1) / kEClockFrequency;
+    const u64 hz = eclock_hz(g_video_timing.standard());
+    const u64 whole = ticks / hz;
+    const u64 rem = ticks % hz;
+    const u64 extra = (rem * kMicroPerSec + hz - 1) / hz;
     if (whole > (~u64(0) - extra) / kMicroPerSec) {
         return ~u64(0);
     }
     return whole * kMicroPerSec + extra;
-}
-
-u64 us_to_eclock(u64 us) {
-    const u64 whole = us / kMicroPerSec;
-    const u64 rem = us % kMicroPerSec;
-    return whole * kEClockFrequency + (rem * kEClockFrequency) / kMicroPerSec;
 }
 
 void normalize_timeval(u32 secs, u32 micro, u64& out_secs, u32& out_micro) {
@@ -212,7 +211,7 @@ struct TimerOps {
         }
         case UNIT_WAITECLOCK: {
             const u64 target_ticks = (static_cast<u64>(f0) << 32) | f1;
-            deadline_us = eclock_to_us(target_ticks);
+            deadline_us = g_video_timing.us_at_eclock(target_ticks);
             already_past = deadline_us <= now;
             break;
         }
@@ -343,11 +342,13 @@ struct TimerOps {
             fault_null(b);
             return;
         }
-        const u64 ticks = us_to_eclock(t.current_now_us());
-        b.w32(dest + EV_HI, static_cast<u32>(ticks >> 32));
-        b.w32(dest + EV_LO, static_cast<u32>(ticks));
+        // The count and its rate come from one epoch of the video timing,
+        // so the count never goes back when the standard changes.
+        const VideoNow video = g_video_timing.at(t.current_now_us());
+        b.w32(dest + EV_HI, static_cast<u32>(video.eclocks >> 32));
+        b.w32(dest + EV_LO, static_cast<u32>(video.eclocks));
         if (b.ok()) {
-            native::set_result(m, kEClockFrequency);
+            native::set_result(m, eclock_hz(video.standard));
         }
     }
 
@@ -418,7 +419,7 @@ bool TimerDevice::init(Machine& m, Exec& exec) {
     Bus b(m);
     const u32 exec_base = exec.exec_base();
     if (exec_base != 0 && b.r32(exec_base + ex_EClockFrequency) == 0) {
-        b.w32(exec_base + ex_EClockFrequency, kEClockFrequency);
+        b.w32(exec_base + ex_EClockFrequency, eclock_hz(g_video_timing.standard()));
     }
     if (!b.ok()) {
         m_ = nullptr;

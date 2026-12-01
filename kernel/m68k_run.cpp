@@ -1546,7 +1546,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
         return false;
     }
     jit.set_address_mask(address_mask);
-    g_video_timing.init(&task_host_now_us, nullptr, VideoStandard::Pal);
+    // The machine starts as an NTSC one, the standard of the default
+    // monitor's modes, until a PAL screen comes to the front.
+    g_video_timing.init(&task_host_now_us, nullptr, VideoStandard::Ntsc);
     amiga_hardware.init(g_video_timing, &task_host_now_us, nullptr);
     if (!jit.set_hardware({&hardware_read, &hardware_write, &amiga_hardware, kHardwareStart,
                            kHardwareEnd})) {

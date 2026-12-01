@@ -1169,6 +1169,9 @@ private:
     ScreenRecord* find_screen_record(u32 screen);
     const ScreenRecord* find_screen_record(u32 screen) const;
     void write_links();
+    // Shows the front screen's mode, and runs the machine at the video
+    // standard of the mode's monitor.
+    void show_front_mode(u32 mode_id);
     void write_window_links(u32 screen);
     void refresh_screen(u32 screen);
     WindowRecord* find_window_record(u32 window);

@@ -22,6 +22,7 @@
  */
 
 #include "libs/timer_device.hpp"
+#include "hardware/video_timing.hpp"
 #include "check.hpp"
 #include "test_guest.hpp"
 
@@ -34,6 +35,15 @@
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
+
+namespace {
+
+// The E clock of the standard the machine runs at.
+u32 eclock_now() {
+    return eclock_hz(g_video_timing.standard());
+}
+
+}
 
 namespace {
 
@@ -339,7 +349,7 @@ void add_sub_cmp_time_carry_borrow_and_signs() {
 
 void sys_time_setsystime_and_readeclock() {
     Rig r;
-    CHECK_EQ(r.get32(g_exec.exec_base() + ex_EClockFrequency), kEClockFrequency);
+    CHECK_EQ(r.get32(g_exec.exec_base() + ex_EClockFrequency), eclock_now());
     CHECK_EQ(r.get16(g_timer.device_base() + LIB_VERSION), 40u);
 
     // Boot offset + monotonic progression.
@@ -352,13 +362,13 @@ void sys_time_setsystime_and_readeclock() {
     CHECK_EQ(r.get32(tv + TV_MICRO), 350000u);
 
     // ReadEClock frequency and monotonic ticks.
-    r.host.now_us = 2000000ull;  // 2.0 s -> 2 * 709379 = 1418758 ticks
+    r.host.now_us = 2000000ull;  // 2.0 s -> twice the rate
     const u32 ev = kData + 0x210;
     r.m.cpu.a[0] = ev;
     CHECK_EQ(r.call_timer(timer_lvo::ReadEClock), ExitReason::Returned);
-    CHECK_EQ(r.m.cpu.d[0], kEClockFrequency);
+    CHECK_EQ(r.m.cpu.d[0], eclock_now());
     CHECK_EQ(r.get32(ev + EV_HI), 0u);
-    CHECK_EQ(r.get32(ev + EV_LO), 2u * kEClockFrequency);
+    CHECK_EQ(r.get32(ev + EV_LO), 2u * eclock_now());
 
     // OpenDevice + TR_SETSYSTIME + TR_GETSYSTIME.
     CHECK_EQ(r.call_exec(exec_lvo::CreateMsgPort), ExitReason::Returned);
@@ -521,6 +531,31 @@ void requests_idle_until_deadline_abort_and_queue_full() {
     CHECK_EQ(r.call_exec(exec_lvo::DeleteMsgPort), ExitReason::Returned);
 }
 
+// ReadEClock gives the rate of the standard the machine runs at, and its
+// count goes on without a step back when the standard changes.
+void readeclock_follows_the_standard() {
+    Rig r;
+    static FakeTimerHost* host = nullptr;
+    host = &r.host;
+    g_video_timing.init([](void*) -> u64 { return host->now_us; }, nullptr, VideoStandard::Pal);
+    const u32 ev = kData + 0x210;
+    r.host.now_us = 1000000;
+    r.m.cpu.a[0] = ev;
+    CHECK_EQ(r.call_timer(timer_lvo::ReadEClock), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 709379u);
+    CHECK_EQ(r.get32(ev + EV_LO), 709379u);
+    CHECK(g_video_timing.select(VideoStandard::Ntsc));
+    r.m.cpu.a[0] = ev;
+    CHECK_EQ(r.call_timer(timer_lvo::ReadEClock), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 715909u);
+    CHECK_EQ(r.get32(ev + EV_LO), 709379u);
+    r.host.now_us = 2000000;
+    r.m.cpu.a[0] = ev;
+    CHECK_EQ(r.call_timer(timer_lvo::ReadEClock), ExitReason::Returned);
+    CHECK_EQ(r.get32(ev + EV_LO), 709379u + 715909u);
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
+}
+
 void waituntil_and_eclock_units() {
     Rig r;
     r.host.now_us = 1000000;
@@ -555,7 +590,7 @@ void waituntil_and_eclock_units() {
     r.m.cpu.a[1] = req;
     CHECK_EQ(r.call_exec(exec_lvo::CloseDevice), ExitReason::Returned);
 
-    // UNIT_WAITECLOCK: wait until eclock = 2 * 709379 (2.0 s monotonic).
+    // UNIT_WAITECLOCK: wait until the E clock has counted 2.0 s.
     r.m.cpu.a[0] = r.str(kNames, "timer.device");
     r.m.cpu.d[0] = UNIT_WAITECLOCK;
     r.m.cpu.a[1] = req;
@@ -565,7 +600,7 @@ void waituntil_and_eclock_units() {
 
     r.put16(req + io_Command, TR_ADDREQUEST);
     r.put32(req + ev_hi, 0);
-    r.put32(req + ev_lo, 2 * kEClockFrequency);
+    r.put32(req + ev_lo, 2 * eclock_now());
     r.m.cpu.a[1] = req;
     CHECK_EQ(r.call_exec(exec_lvo::DoIO), ExitReason::Returned);
     CHECK_EQ(r.m.cpu.d[0], 0u);
@@ -704,6 +739,7 @@ int main() {
     sys_time_setsystime_and_readeclock();
     requests_idle_until_deadline_abort_and_queue_full();
     waituntil_and_eclock_units();
+    readeclock_follows_the_standard();
     timer_queue_remove_task_keeps_other_tasks();
     drop_requests_of_removes_only_that_tasks_requests();
     expire_timers_replies_while_the_run_has_ended();
