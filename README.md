@@ -98,7 +98,8 @@ ends with `LoadWB`, so you land on the Workbench. Press Ctrl+D while Hombre
 boots to stop the script and get the shell prompt instead.
 
 `make test` runs the host unit tests and `make check` runs the headless
-boot checks; `make check-mp` checks tasks on four cores. See the
+boot checks on four cores; `make check-mp` checks tasks side by side on up
+to 32 cores. See the
 [Developer notes](https://github.com/adeptum-labs/hombre/wiki/Developer-Notes).
 
 ## Third-party code
