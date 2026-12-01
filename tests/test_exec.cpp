@@ -5099,6 +5099,36 @@ void an_unimplemented_stub_names_its_vector() {
     CHECK(logged("test: unimplemented LVO -30"));
 }
 
+// A processor exception goes to the running task's tc_TrapCode with the
+// vector number on top of a 68000 frame, in supervisor mode: here an MMU
+// probe, PMOVE CRP,(SP), which a 68000 takes as a line F opcode. The
+// handler steps over it and returns with RTE. Without a tc_TrapCode the
+// run ends as before.
+void an_exception_goes_to_the_tasks_trap_code() {
+    constexpr u32 kTcTrapCode = 50;
+    Rig r;
+    const u32 task = make_test_task(r);
+    // SUBQ.L #4,SP ; PMOVE CRP,(SP) ; ADDQ.L #4,SP ; MOVEQ #1,D1 ; JMP $400.w
+    r.code(kCode, {0x598F, 0xF017, 0x4E00, 0x588F, 0x7201, 0x4EF8, 0x0400});
+    // MOVE.L (SP)+,D0 ; ADDQ.L #4,2(SP) ; MOVE SR,D2 ; RTE
+    r.code(kSub, {0x201F, 0x58AF, 0x0002, 0x40C2, 0x4E73});
+    r.put32(task + kTcTrapCode, kSub);
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 11u);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().d[2] & 0xFF00u, 0x2000u);  // the handler ran with S set
+    CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+
+    r.put32(task + kTcTrapCode, 0);
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.go(kCode), ExitReason::Illegal);
+    CHECK_EQ(r.cpu().pc, kCode + 2);
+    CHECK_EQ(r.cpu().trap_number, 11u);
+    CHECK_EQ(r.cpu().d[1], 0u);
+}
+
 // let_run switches to a Ready task from a native that waits, Forbid or
 // not; never to the caller or a task that is not Ready.
 void let_run_switches_to_a_ready_task() {
@@ -7278,5 +7308,6 @@ int main() {
     a_monitor_end_leaves_a_patch_under_another();
     a_program_ending_by_itself_leaves_its_patch();
     an_unimplemented_stub_names_its_vector();
+    an_exception_goes_to_the_tasks_trap_code();
     return check::finish("test_exec");
 }

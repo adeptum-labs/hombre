@@ -356,6 +356,20 @@ public:
         preempt_ctx_ = ctx;
     }
 
+    // Called when the code of a run takes an exception the 68000 stacks a
+    // short frame for: ILLEGAL and the opcodes a 68000 does not have, the line
+    // F opcodes, a privileged instruction with S clear, TRAP, TRAPV, CHK and
+    // a division by zero. cpu.pc and cpu.trap_number are what the 68000
+    // would stack and the vector it would take. A hook that hands the
+    // exception to guest code points cpu.pc there and returns true, and the
+    // run goes on; false ends the run with the exit as it is. Bus and
+    // address errors always end it.
+    using ExceptionHook = bool (*)(void* ctx);
+    void set_exception_hook(ExceptionHook fn, void* ctx) {
+        exception_hook_ = fn;
+        exception_ctx_ = ctx;
+    }
+
     // Called with the machine at the start of each block before it runs,
     // when kBlockWatch is set; the BOOPSI trace watches the dispatchers of
     // classes through it. Null removes it.
@@ -521,6 +535,8 @@ private:
     void* attention_ctx_ = nullptr;
     PreemptHook preempt_hook_ = nullptr;
     void* preempt_ctx_ = nullptr;
+    ExceptionHook exception_hook_ = nullptr;
+    void* exception_ctx_ = nullptr;
     BlockWatch block_watch_ = nullptr;
     void* block_watch_ctx_ = nullptr;
     u32 blocks_ = 0;

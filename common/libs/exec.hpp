@@ -278,6 +278,7 @@ constexpr u32 TC_TDNESTCNT = 17;
 constexpr u32 TC_SIGALLOC = 18;
 constexpr u32 TC_SIGWAIT = 22;
 constexpr u32 TC_SIGRECVD = 26;
+constexpr u32 TC_TRAPCODE = 50;
 constexpr u32 TC_SPREG = 54;
 constexpr u32 TC_SPLOWER = 58;
 constexpr u32 TC_SPUPPER = 62;

@@ -1649,10 +1649,26 @@ void exits_and_privilege() {
         CHECK_EQ(r.cpu().usp, 0x1234u);
         CHECK_EQ(r.cpu().a[2], 0x5678u);
     }
-    // With S set, RESET, STOP and RTE mean nothing without exceptions
-    // being delivered, so the run stops there.
-    for (const auto& op : {std::initializer_list<u16>{0x4E70}, std::initializer_list<u16>{0x4E72, 0x2700},
-                           std::initializer_list<u16>{0x4E73}}) {
+    // With S set, RTE takes the 68000 frame, SR and then the pc, off A7 and
+    // goes on there, with the SR bits a 68000 has.
+    const u32 rte = r.place({0x7009, 0x4E73});
+    const u32 back = r.place({0x700A});
+    r.put16(0x4000, 0x5FFF);  // T and S clear
+    r.put32(0x4002, back);
+    r.cpu().a[7] = 0x4000;
+    r.cpu().sr = 0x2700;
+    CHECK_EQ(r.go(rte), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 10u);
+    CHECK_EQ(r.cpu().a[7], 0x4006u);
+    CHECK_EQ(r.cpu().sr, 0x0710u);  // MOVEQ cleared N, Z, V and C
+    // A frame at an odd address faults at the read.
+    r.cpu().a[7] = 0x4001;
+    r.cpu().sr = 0x2700;
+    CHECK_EQ(r.go(rte), ExitReason::AddressError);
+    CHECK_EQ(r.cpu().a[7], 0x4001u);
+    // With S set, RESET and STOP mean nothing without interrupts and a
+    // reset line, so the run stops there.
+    for (const auto& op : {std::initializer_list<u16>{0x4E70}, std::initializer_list<u16>{0x4E72, 0x2700}}) {
         const u32 at = r.place({0x7008});
         r.code(at + 2, op);
         r.cpu().sr = 0x2700;

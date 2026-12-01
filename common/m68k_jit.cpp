@@ -1668,10 +1668,25 @@ bool Translator::insn(const Insn& in, u32 pc) {
         e_.patch(clear);
         return false;
     }
+    case Op::RTE:
+        // The 68000 frame an exception handler returns through: SR, then
+        // the pc.
+        require_supervisor();
+        e_.mov_load(R8, RBX, areg(7), 32);
+        read_mem(Size::Word);
+        e_.mov_rr(R10, RAX, 32);
+        e_.alu_ri(Alu::Add, R8, 2, 32);
+        read_mem(Size::Long);
+        e_.alu_ri(Alu::Add, R8, 4, 32);
+        e_.mov_store(RBX, areg(7), R8, 32);
+        e_.alu_ri(Alu::And, R10, static_cast<i32>(kSrBits), 32);
+        e_.mov_store(RBX, kOffSr, R10, 16);
+        end_reg(RAX);
+        return true;
     case Op::RESET:
     case Op::STOP:
-    case Op::RTE:
-        // Without exceptions delivered to the guest these mean nothing.
+        // Without interrupts or a reset line delivered to the guest these
+        // mean nothing.
         require_supervisor();
         return stop(ExitReason::Unimplemented, pc_, 0);
     case Op::FLine:
@@ -1734,6 +1749,13 @@ void trace_block(const GuestMemory& mem, u32 pc, u32 mask) {
 }
 #endif
 
+// The exits of the exceptions set_exception_hook names.
+bool guest_exception(ExitReason why) {
+    return why == ExitReason::Illegal || why == ExitReason::Privilege ||
+           why == ExitReason::Trap || why == ExitReason::Chk ||
+           why == ExitReason::DivideByZero;
+}
+
 }
 
 bool Jit::init(const CodeRegion& region, Machine& machine) {
@@ -1774,6 +1796,8 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     }
     preempt_hook_ = nullptr;
     preempt_ctx_ = nullptr;
+    exception_hook_ = nullptr;
+    exception_ctx_ = nullptr;
     native_ = nullptr;
     stop_ = false;
     native_frame_ = NativeFrame{};
@@ -2307,6 +2331,10 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
             }
         }
         run_chain(code, count, max_blocks);
+        if (exception_hook_ != nullptr && guest_exception(cpu.exit) &&
+            exception_hook_(exception_ctx_)) {
+            cpu.exit = ExitReason::None;
+        }
     }
     open_ = caller_open;
     if (--run_depth_ == 0) {

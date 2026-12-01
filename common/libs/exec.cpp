@@ -586,6 +586,34 @@ struct ExecOps {
     static void preempt_hook(void* ctx) { of(ctx).maybe_preempt(); }
     static void attention_hook(void* ctx) { of(ctx).run_rescue(); }
 
+    // As exec does on a 68000: a processor exception goes to the running
+    // task's tc_TrapCode, in supervisor mode, with the vector number pushed
+    // above the frame the 68000 stacked, SR and then the pc. The handler
+    // takes the number off and returns with RTE. A task without a
+    // tc_TrapCode ends as before, and so does one whose stack cannot take
+    // the frame.
+    static bool exception_hook(void* ctx) {
+        Exec& e = of(ctx);
+        if (e.m_ == nullptr || e.task_ == 0) {
+            return false;
+        }
+        Machine& m = *e.m_;
+        CpuState& cpu = m.cpu;
+        Bus b(m);
+        const u32 handler = b.r32(e.task_ + TC_TRAPCODE);
+        const u32 sp = cpu.a[7] - 10;
+        if (!b.ok() || handler == 0 || (sp & 1) != 0 || b.bytes_at(sp, 10) == nullptr) {
+            return false;
+        }
+        b.w32(sp, cpu.trap_number);
+        b.w16(sp + 4, cpu.sr);
+        b.w32(sp + 6, cpu.pc);
+        cpu.a[7] = sp;
+        cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
+        cpu.pc = handler;
+        return true;
+    }
+
     // What the translator asks of exec with several processors.
     static u32 core_hook(void* ctx) { return of(ctx).this_core(); }
     static bool may_release_hook(void* ctx) { return of(ctx).may_release(); }
@@ -3939,6 +3967,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
     jit.set_preempt_hook(&ExecOps::preempt_hook, this);
     jit.set_attention_hook(&ExecOps::attention_hook, this);
+    jit.set_exception_hook(&ExecOps::exception_hook, this);
     __atomic_store_n(&rescue_, 0, __ATOMIC_RELAXED);
     if (task_host_.lock != nullptr) {
         if (!task_host_.create(task_host_.ctx, TaskHost::kCoreContext)) {
