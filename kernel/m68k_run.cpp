@@ -1535,7 +1535,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     }
     const u32 guest_bytes = m68k::kChipBytes + fast_bytes;
     serial::write("memory: chip ");
-    serial::write_dec(m68k::kChipBytes >> 20);
+    serial::write_dec(m68k::kChipRamBytes >> 20);
     serial::write(" MiB, fast ");
     serial::write_dec(fast_bytes >> 20);
     serial::write(" MiB\n");
