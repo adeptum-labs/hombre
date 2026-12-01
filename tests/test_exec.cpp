@@ -4557,6 +4557,36 @@ void no_memory_for_another_task_fails_add_task() {
     CHECK_EQ(g_exec.scheduler().active_count(), live + 1);
 }
 
+// Exec goes over the scheduler's slots and reads the record of each, so a
+// task there is no memory for adds no slot without one.
+void a_task_there_is_no_memory_for_adds_no_slot() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+    // Every slot is taken up to where the tables next need a block.
+    constexpr u32 kChunk = SlotTable<u8>::kChunk;
+    const u32 full = (g_exec.task_slots() + kChunk - 1) / kChunk * kChunk;
+    const std::vector<u32> tasks = make_room_for_tasks(r, full);
+    for (u32 i = 0; i + 1 < full; ++i) {
+        CHECK_EQ(add_task(r, tasks[i]), tasks[i]);
+    }
+    const u32 next = tasks.back();
+    bool made = false;
+    for (u32 allowed = 0; allowed < 8 && !made; ++allowed) {
+        const FailingMemory some(allowed);
+        made = add_task(r, next) != 0;
+        if (!made) {
+            CHECK_EQ(g_exec.task_slots(), full);
+            // Both go over every slot there is.
+            g_exec.detach_tasks_of(next);
+            g_exec.end_tasks_of(next);
+        }
+    }
+    CHECK(made);
+    CHECK_EQ(g_exec.task_slots(), full + 1);
+}
+
 
 // A task made the amiga.lib CreateTask way ends itself: its Task and its
 // stack are on its own tc_MemEntry, and RemTask(0) gives them back once
@@ -7185,6 +7215,7 @@ int main() {
     two_hundred_tasks_queue_on_one_semaphore();
     many_sleepers_wake_in_the_order_they_are_due();
     no_memory_for_another_task_fails_add_task();
+    a_task_there_is_no_memory_for_adds_no_slot();
     semaphores_abort_break_release_guard_and_sigwait();
     shared_semaphore_nests_while_exclusive_waiter_queues();
     a_semaphore_wait_without_memory_ends_the_run();

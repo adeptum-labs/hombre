@@ -219,9 +219,10 @@ void no_memory_for_a_task_leaves_the_table_as_it_was() {
         CHECK_EQ(s.add(0x99999, 0), 7);
     }
     {
-        // Memory for the slots, none for the index.
+        // Memory for one of the slots and the index, none for the other.
         const FailingMemory one(1);
         CHECK_EQ(s.add(0x99998, 0), -1);
+        CHECK_EQ(s.size(), 64u);
         CHECK_EQ(s.find(0x99998), -1);
         CHECK_EQ(s.active_count(), 64u);
     }

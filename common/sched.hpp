@@ -121,8 +121,14 @@ public:
     }
 
     // Has slot id there, so that add() can take it without memory. False
-    // when there is none.
-    bool reserve(u32 id) { return slots_.reserve(id) && by_addr_.reserve(slots_.size()); }
+    // when there is none, with size() as it was: the index grows first.
+    bool reserve(u32 id) {
+        if (id >= SlotTable<Slot>::kMaxIds) {
+            return false;
+        }
+        const u32 slots = id < slots_.size() ? slots_.size() : id + 1;
+        return by_addr_.reserve(slots) && slots_.reserve(id);
+    }
 
     // The slot add() takes next, -1 when all are taken.
     i32 next_free() const {

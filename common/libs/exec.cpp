@@ -5137,8 +5137,11 @@ bool Exec::reserve_slot() {
         return false;
     }
     const u32 slot = static_cast<u32>(id);
-    return sched_.reserve(slot) && tasks_.reserve(slot) &&
-           (task_host_.reserve == nullptr || task_host_.reserve(task_host_.ctx, slot));
+    // The scheduler last: its slots are gone over and each one's record
+    // read, so it has no slot before the record is there.
+    return tasks_.reserve(slot) &&
+           (task_host_.reserve == nullptr || task_host_.reserve(task_host_.ctx, slot)) &&
+           sched_.reserve(slot);
 }
 
 void Exec::set_task_end_hook(void (*hook)(void* ctx, u32 task, bool self), void* ctx) {
