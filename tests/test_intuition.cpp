@@ -5737,6 +5737,40 @@ void display_beep_returns() {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
 }
 
+// A disabled boolean gadget is drawn over with a dot of the screen's block
+// pen every fourth pixel, the dots of every other row two pixels along, and
+// the window's RastPort stays as it was.
+void a_disabled_bool_gadget_is_ghosted() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 120, 0, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    put_gadget(r, kGad1, 0, 20, 20, 16, 4, GFLG_GADGHNONE | GFLG_DISABLED, 0, GTYP_BOOLGADGET, 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    const u32 pen = r.get8(rp + rp_FgPen);
+    const u32 beside = window_pixel(r, window, 36, 20);
+
+    r.cpu().a[0] = window;
+    r.cpu().a[1] = kGad1;
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::AddGadget), 0u);
+    const u32 inside = window_pixel(r, window, 21, 20);
+    r.cpu().a[0] = kGad1;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
+
+    for (u32 x = 0; x < 16; ++x) {
+        CHECK_EQ(window_pixel(r, window, 20 + x, 20), x % 4 == 0 ? 1u : inside);
+        CHECK_EQ(window_pixel(r, window, 20 + x, 21), x % 4 == 2 ? 1u : inside);
+    }
+    CHECK_EQ(window_pixel(r, window, 36, 20), beside);
+    CHECK_EQ(r.get8(rp + rp_FgPen), pen);
+}
+
 void gadget_lvos_from_guest_calls() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -12259,6 +12293,7 @@ int main() {
     a_window_without_key_flags_gets_no_keys();
     mouse_buttons_carry_the_keyboard_qualifier();
     gadget_lvos_from_guest_calls();
+    a_disabled_bool_gadget_is_ghosted();
     display_beep_returns();
     the_display_can_be_rethought();
     the_intuition_base_shows_the_screens_and_the_active_window();

@@ -1204,6 +1204,7 @@ private:
     void activate_window(u32 window);
     void set_active_window(u32 window);
     void complement_box(native::Bus& b, u32 rp, const Rect& box);
+    void ghost_box(native::Bus& b, u32 window, u32 rp, const Rect& box);
     static bool bar_behind_text(void* ctx, u32 rp, u32 bg, const Rect& box, Rect& keep);
     // SetPointer and ClearPointer: the window's own pointer from the sprite
     // data at sprite, or none.

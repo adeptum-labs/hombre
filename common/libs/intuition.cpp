@@ -11304,6 +11304,38 @@ void Intuition::draw_bool_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
     if (selected && highlight == ndk::GFLG_GADGHCOMP) {
         complement_gadget(b, window, rp, gadget);
     }
+    if ((flags & ndk::GFLG_DISABLED) != 0) {
+        ghost_box(b, window, rp, box);
+    }
+}
+
+// A disabled gadget's box under a dot of the screen's block pen every fourth
+// pixel, the dots of every other row two pixels along. The RastPort's pens,
+// draw mode and area pattern stay the program's.
+void Intuition::ghost_box(Bus& b, u32 window, u32 rp, const Rect& box) {
+    const WindowRecord* rec = find_window_record(window);
+    if (rec == nullptr || rp == 0) {
+        return;
+    }
+    const u32 block = b.r8(rec->screen + ndk::sc_BlockPen);
+    const u32 fg = b.r8(rp + ndk::rp_FgPen);
+    const u32 bg = b.r8(rp + ndk::rp_BgPen);
+    const u32 mode = b.r8(rp + ndk::rp_DrawMode);
+    const u32 pattern = b.r32(rp + ndk::rp_AreaPtrn);
+    if (!b.ok()) {
+        return;
+    }
+    begin_batch();
+    b.w32(rp + ndk::rp_AreaPtrn, 0);
+    graphics_->set_pens(rp, block, 0, ndk::JAM1);
+    for (i32 y = box.y0; y <= box.y1; ++y) {
+        for (i32 x = box.x0 + 2 * ((y - box.y0) & 1); x <= box.x1; x += 4) {
+            graphics_->rect_fill(rp, x, y, x, y);
+        }
+    }
+    graphics_->set_pens(rp, fg, bg, mode);
+    b.w32(rp + ndk::rp_AreaPtrn, pattern);
+    end_batch();
 }
 
 // A gadtools gadget gadtools draws; true when it did.
