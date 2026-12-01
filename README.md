@@ -47,6 +47,8 @@ The wiki has the full story:
   what it does and the data it keeps, with diagrams.
 - **[Multiple cores](https://github.com/adeptum-labs/hombre/wiki/Multiple-Cores)**:
   how tasks run on all cores and what programs can notice.
+- **[The scheduler](https://github.com/adeptum-labs/hombre/wiki/Scheduler)**:
+  which task runs where, idle cores and how many tasks there can be.
 - **[Resource tracking](https://github.com/adeptum-labs/hombre/wiki/Resource-Tracking)**:
   what Hombre gives back when a program ends or is killed.
 - **[System monitor](https://github.com/adeptum-labs/hombre/wiki/System-Monitor)**:
