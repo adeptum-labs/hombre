@@ -219,6 +219,17 @@ constinit Console consoles[Dos::kMaxConsoles]{};
 // The console the last keyboard report went to.
 constinit u8 last_active_console = 0;
 
+// A task that waits for what its console brings, as its shell at the prompt
+// or as a reader of its input.
+struct ConsoleWaiter {
+    u32 task = 0;
+    const Console* console = nullptr;
+    bool prompt = false;
+};
+
+// One for each scheduler slot, task 0 for none.
+constinit ConsoleWaiter console_waiters[Scheduler::kMaxTasks]{};
+
 // Whether what reached the serial log so far ends a line.
 constinit bool serial_at_line_start = true;
 
@@ -590,15 +601,21 @@ bool other_task_ready() {
     return false;
 }
 
+constinit bool made_room = false;
+
+// Whether the boot shell is to move out of the Workbench's way.
+bool wants_room(const Console& c) {
+    return !made_room && c.index == 0 && workbench.desktop_open() && c.shell.is_open();
+}
+
 // The boot shell opens over the whole screen. Once the Workbench desktop
 // is up, it moves to the lower part of the screen, so the volume icons and
 // drawer windows are in view.
 void make_room_for_workbench(Console& c) {
-    static constinit bool moved = false;
-    if (moved || c.index != 0 || !workbench.desktop_open() || !c.shell.is_open()) {
+    if (!wants_room(c)) {
         return;
     }
-    moved = true;
+    made_room = true;
     // The Workbench screen is 640 x 400.
     constexpr i32 kScreenWidth = 640;
     constexpr i32 kScreenHeight = 400;
@@ -616,13 +633,46 @@ void wait_for_interrupt() {
     }
 }
 
-// Gives other tasks the CPU while one wants it. With only shells waiting at
-// their prompts left, one yield lets another shell run before this task
-// halts, so two idle shells do not switch to each other forever.
-void wait_for_work(const Console& c) {
-    if (c.key_count > 0) {
-        return;
+// The close gadget of its window, or an End from the system monitor while
+// it waits at its prompt, ends a shell as EndCLI does. A command that runs
+// finishes first.
+bool shell_closing(const Console& c) {
+    return c.end_requested || c.shell.close_requested();
+}
+
+// Whether a task that waits on the console has something to go on with: keys,
+// or a keyboard that is gone, and for the shell at its prompt its end or a
+// move of its window.
+bool console_has_news(const Console& c, bool prompt) {
+    if (c.key_count > 0 || usb_keyboard_status() != UsbStatus::Ready) {
+        return true;
     }
+    return prompt && (shell_closing(c) || (c.index != 0 && !c.shell.is_open()) ||
+                      wants_room(c));
+}
+
+// Signals each task whose wait on its console is over.
+void wake_console_waiters() {
+    for (u32 slot = 0; slot < Scheduler::kMaxTasks; ++slot) {
+        ConsoleWaiter& waiter = console_waiters[slot];
+        if (waiter.task == 0) {
+            continue;
+        }
+        const Scheduler::Slot& s = exec.scheduler().slot(slot);
+        // A task removed while it waited never comes back for its entry.
+        if (s.task_addr != waiter.task || s.state == TaskState::Removed) {
+            waiter = ConsoleWaiter{};
+        } else if (console_has_news(*waiter.console, waiter.prompt)) {
+            exec.signal_task(waiter.task, ndk::SIGF_SINGLE);
+        }
+    }
+}
+
+// The wait of a task that cannot block where it is. It gives other tasks the CPU
+// while one wants it; with only shells waiting at their prompts left, one yield
+// lets another shell run before this task halts, so two idle shells do not
+// switch to each other forever.
+void yield_for_work(const Console& c) {
     // Waiting for a key is the Wait of an Amiga program, which lets
     // input.device's task run under Forbid too: the keys come through it.
     // A task in the middle of a pass has taken its events off the queue
@@ -638,6 +688,26 @@ void wait_for_work(const Console& c) {
         return;
     }
     wait_for_interrupt();
+}
+
+// Waits, for at most us, until the console has something for the running task:
+// prompt for its shell at the prompt. The task blocks as in a Wait, and so
+// costs nothing until the first processor's poll signals it.
+void wait_for_work(const Console& c, bool prompt, u64 us = ~u64{0}) {
+    if (console_has_news(c, prompt)) {
+        return;
+    }
+    const i32 slot = exec.scheduler().current();
+    if (slot >= 0) {
+        ConsoleWaiter& waiter = console_waiters[slot];
+        waiter = {exec.scheduler().slot(static_cast<u32>(slot)).task_addr, &c, prompt};
+        const bool waited = exec.await_signals(ndk::SIGF_SINGLE, us);
+        waiter = ConsoleWaiter{};
+        if (waited) {
+            return;
+        }
+    }
+    yield_for_work(c);
 }
 
 void key_queue_clear(Console& c) {
@@ -1007,6 +1077,7 @@ void task_host_poll(void*) {
     for (Console& c : consoles) {
         c.shell.refresh();
     }
+    wake_console_waiters();
     pump_audio();
     boot_disk_poll_media(dos);
     boot_disk_poll(dos, exec);
@@ -1314,7 +1385,7 @@ u32 console_read(void* ctx, u8* buf, u32 size) {
             }
             task_host_poll(nullptr);
             c.input_wait = true;
-            wait_for_work(c);
+            wait_for_work(c, false);
             c.input_wait = false;
             continue;
         }
@@ -1361,8 +1432,8 @@ bool console_ready(void* ctx, u32 timeout_us) {
     if (timeout_us == 0 || clock_us() == 0) {
         return false;
     }
-    const Deadline deadline = deadline_in_us(timeout_us);
-    while (!expired(deadline)) {
+    const u64 until = clock_us() + timeout_us;
+    for (u64 now = clock_us(); now < until; now = clock_us()) {
         task_host_poll(nullptr);
         if (c.key_count > 0) {
             return true;
@@ -1374,7 +1445,7 @@ bool console_ready(void* ctx, u32 timeout_us) {
             return false;
         }
         c.input_wait = true;
-        wait_for_work(c);
+        wait_for_work(c, false, until - now);
         c.input_wait = false;
     }
     return false;
@@ -1888,8 +1959,6 @@ bool script_capture(void* ctx, const char* line, char* out, u32 size) {
     return ok;
 }
 
-bool shell_closing(const Console& c);
-
 // Ctrl+D, an End of one of its commands from the system monitor, or the
 // close gadget of the shell's window stops a script before its next line.
 bool script_break(void* ctx) {
@@ -2006,13 +2075,6 @@ void log_new_shell(u32 cli) {
 void shell_loop(Console& c);
 void shell_task(void* arg);
 
-// The close gadget of its window, or an End from the system monitor while
-// it waits at its prompt, ends a shell as EndCLI does. A command that runs
-// finishes first.
-bool shell_closing(const Console& c) {
-    return c.end_requested || c.shell.close_requested();
-}
-
 // The system monitor's End of a task that runs no 68000 code: a shell's
 // ends that shell.
 bool end_shell_of(void*, u32 task) {
@@ -2104,7 +2166,7 @@ void end_boot_shell(Console& boot) {
     while (usb_keyboard_status() == UsbStatus::Ready) {
         task_host_poll(nullptr);
         key_queue_clear(boot);
-        wait_for_work(boot);
+        wait_for_work(boot, false);
     }
 }
 
@@ -2151,7 +2213,7 @@ void shell_loop(Console& c) {
             break;
         }
         make_room_for_workbench(c);
-        wait_for_work(c);
+        wait_for_work(c, true);
     }
     c.line_mode = false;
     if (c.index == 0 && (c.commands.ended() || shell_closing(c))) {
