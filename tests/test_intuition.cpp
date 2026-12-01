@@ -1741,6 +1741,46 @@ void writes_to_the_screen_bitmap_stay_in_the_window_under_them() {
     CHECK_EQ(window_pixel(r, window, 65, 12), 1u);
 }
 
+// A program may change its screen's BitMap: compose keeps to what the
+// bitmap has now, and never to what it had when it was last composed.
+void a_reshaped_screen_bitmap_is_composed_within_it() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 200, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 0, 0, 640, 200, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 bitmap = screen + sc_BitMap;
+    const u32 wrp = r.get32(window + wd_RPort);
+    const auto fill = [&](u32 pen, i32 x0, i32 y0, i32 x1, i32 y1) {
+        r.cpu().a[1] = wrp;
+        r.cpu().d[0] = pen;
+        r.call(Base::Graphics, graphics_lvo::SetAPen);
+        r.cpu().a[1] = wrp;
+        r.cpu().d[0] = static_cast<u32>(x0);
+        r.cpu().d[1] = static_cast<u32>(y0);
+        r.cpu().d[2] = static_cast<u32>(x1);
+        r.cpu().d[3] = static_cast<u32>(y1);
+        r.call(Base::Graphics, graphics_lvo::RectFill);
+    };
+    fill(1, 0, 0, 639, 199);
+    // The same bytes, rows twice as long and half as many.
+    r.put16(bitmap + bm_BytesPerRow, 160);
+    r.put16(bitmap + bm_Rows, 100);
+    fill(2, 0, 150, 639, 199);
+    fill(3, 600, 0, 639, 199);
+    // Fewer rows and planes, then more planes than there are.
+    r.put16(bitmap + bm_BytesPerRow, 80);
+    r.put16(bitmap + bm_Rows, 50);
+    r.put8(bitmap + bm_Depth, 1);
+    fill(1, 0, 0, 639, 199);
+    r.put16(bitmap + bm_Rows, 200);
+    r.put8(bitmap + bm_Depth, 2);
+    fill(2, 0, 0, 639, 199);
+    CHECK_EQ(screen_pixel(r, screen, 10, 10), 2u);
+}
+
 void clip_blit_uses_window_coordinates() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
@@ -12046,6 +12086,7 @@ int main() {
     open_window_on_unknown_screen_gives_zero();
     clip_blit_uses_window_coordinates();
     writes_to_the_screen_bitmap_stay_in_the_window_under_them();
+    a_reshaped_screen_bitmap_is_composed_within_it();
     gimme_zero_zero_window_draws_inside_its_borders();
     super_bitmap_window_shows_and_keeps_its_bitmap();
     super_bitmap_window_shows_more_of_it_when_sized();

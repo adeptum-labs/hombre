@@ -801,6 +801,9 @@ private:
         // differs from them was written into the bitmap by other means.
         NothrowArray<u8> composed;
         u32 composed_planes[8]{};
+        u32 composed_bytes_per_row = 0;
+        u32 composed_rows = 0;
+        u32 composed_depth = 0;
         // PubScreenStatus made it private: LockPubScreen refuses it.
         bool pub_private = false;
         // The task that opened it went while visitors held it open.

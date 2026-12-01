@@ -3775,10 +3775,13 @@ void Intuition::compose(u32 screen, Rect r) {
 
 namespace {
 
-// Whether the planar bitmap has planes compose can compare, and the bytes
-// of one of them.
+// Whether the planar bitmap has planes compose can compare, and fits a
+// copy whose size a u32 holds.
 bool comparable_planes(const raster::Bitmap& bm) {
     if (bm.deep || bm.depth == 0 || bm.depth > 8 || bm.bytes_per_row == 0 || bm.rows == 0) {
+        return false;
+    }
+    if (static_cast<u64>(bm.bytes_per_row) * bm.rows * bm.depth > 0xFFFFFFFFull) {
         return false;
     }
     for (u32 p = 0; p < bm.depth; ++p) {
@@ -3793,13 +3796,39 @@ u32 plane_bytes(const raster::Bitmap& bm) {
     return bm.bytes_per_row * bm.rows;
 }
 
-bool same_planes(const raster::Bitmap& bm, const u32* kept) {
+// Whether the copy kept is of this bitmap as it is now: the same planes,
+// rows, row length and depth.
+bool kept_matches(const raster::Bitmap& bm, const u32* planes, u32 bytes_per_row, u32 rows,
+                  u32 depth) {
+    if (bm.bytes_per_row != bytes_per_row || bm.rows != rows || bm.depth != depth) {
+        return false;
+    }
     for (u32 p = 0; p < 8; ++p) {
-        if ((p < bm.depth ? bm.planes[p] : 0) != kept[p]) {
+        if ((p < bm.depth ? bm.planes[p] : 0) != planes[p]) {
             return false;
         }
     }
     return true;
+}
+
+// r inside the bitmap's pixels; empty when none of it is.
+Rect clip_to_planes(const Rect& r, const raster::Bitmap& bm) {
+    Rect c = r;
+    const i64 right = static_cast<i64>(bm.bytes_per_row) * 8 - 1;
+    const i64 bottom = static_cast<i64>(bm.rows) - 1;
+    if (c.x0 < 0) {
+        c.x0 = 0;
+    }
+    if (c.y0 < 0) {
+        c.y0 = 0;
+    }
+    if (c.x1 > right) {
+        c.x1 = static_cast<i32>(right);
+    }
+    if (c.y1 > bottom) {
+        c.y1 = static_cast<i32>(bottom);
+    }
+    return c;
 }
 
 u8 load_byte(const u8* at) {
@@ -3827,10 +3856,13 @@ void Intuition::keep_composed(Bus& b, ScreenRecord& srec, const raster::Bitmap& 
         return;
     }
     const u32 bytes = plane_bytes(dst);
-    const bool fresh = srec.composed.size() != bytes * dst.depth || !same_planes(dst, srec.composed_planes);
-    Rect keep = r;
+    const bool fresh =
+        srec.composed.size() != bytes * dst.depth ||
+        !kept_matches(dst, srec.composed_planes, srec.composed_bytes_per_row,
+                      srec.composed_rows, srec.composed_depth);
+    Rect keep = clip_to_planes(r, dst);
     if (fresh) {
-        // A new bitmap is taken whole, as it is now.
+        // A new bitmap, or one changed, is taken whole, as it is now.
         if (!srec.composed.resize(bytes * dst.depth, 0)) {
             srec.composed.clear();
             return;
@@ -3838,8 +3870,14 @@ void Intuition::keep_composed(Bus& b, ScreenRecord& srec, const raster::Bitmap& 
         for (u32 p = 0; p < 8; ++p) {
             srec.composed_planes[p] = p < dst.depth ? dst.planes[p] : 0;
         }
+        srec.composed_bytes_per_row = dst.bytes_per_row;
+        srec.composed_rows = dst.rows;
+        srec.composed_depth = dst.depth;
         keep = Rect{0, 0, static_cast<i32>(dst.bytes_per_row * 8) - 1,
                     static_cast<i32>(dst.rows) - 1};
+    }
+    if (keep.x1 < keep.x0 || keep.y1 < keep.y0) {
+        return;
     }
     const u32 col0 = static_cast<u32>(keep.x0) / 8;
     const u32 col1 = static_cast<u32>(keep.x1) / 8;
@@ -3860,9 +3898,14 @@ void Intuition::keep_composed(Bus& b, ScreenRecord& srec, const raster::Bitmap& 
 }
 
 void Intuition::adopt_screen_writes(Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
-                                    const Rect& r) {
+                                    const Rect& area) {
     if (!comparable_planes(dst) || srec.composed.size() != plane_bytes(dst) * dst.depth ||
-        !same_planes(dst, srec.composed_planes)) {
+        !kept_matches(dst, srec.composed_planes, srec.composed_bytes_per_row, srec.composed_rows,
+                      srec.composed_depth)) {
+        return;
+    }
+    const Rect r = clip_to_planes(area, dst);
+    if (r.x1 < r.x0 || r.y1 < r.y0) {
         return;
     }
     struct Owner {
