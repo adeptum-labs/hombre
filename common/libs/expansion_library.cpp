@@ -22,6 +22,7 @@
  */
 
 #include "expansion_library.hpp"
+#include "version.hpp"
 
 namespace hombre {
 
@@ -119,7 +120,7 @@ bool ExpansionLibrary::init(Machine& m, Exec& exec) {
     for (const Function& f : kFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
-    const u32 base = exec.make_native_library(kName, 40, vectors_, kVectors, this, kBaseBytes);
+    const u32 base = exec.make_native_library(kName, kHombreLibVersion, vectors_, kVectors, this, kBaseBytes);
     if (base == 0) {
         return false;
     }

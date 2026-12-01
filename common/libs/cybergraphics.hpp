@@ -25,6 +25,7 @@
 
 #include "../types.hpp"
 #include "exec.hpp"
+#include "version.hpp"
 
 // cybergraphics.library version 41 for programs written for CyberGraphX
 // cards: it names Hombre's deep display modes, tells a bitmap's layout and
@@ -122,7 +123,7 @@ constexpr u32 CTABFMT_XRGB8 = 0;
 
 class CyberGraphics {
 public:
-    static constexpr u16 kVersion = 41;
+    static constexpr u16 kVersion = kHombreLibVersion;
 
     // Makes "cybergraphics.library" version 41 over the deep bitmaps of
     // graphics.library, which must be initialised, and registers its

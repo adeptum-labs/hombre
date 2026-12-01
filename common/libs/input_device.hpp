@@ -25,6 +25,7 @@
 
 #include "../types.hpp"
 #include "exec.hpp"
+#include "version.hpp"
 
 // input.device implemented as a native Exec device.
 //
@@ -111,7 +112,7 @@ struct InputEventData {
 
 class InputDevice {
 public:
-    static constexpr u16 kVersion = 40;
+    static constexpr u16 kVersion = kHombreLibVersion;
     static constexpr i8 kTaskPriority = 20;
     // Where the sink stands in the chain, as Intuition's handler.
     static constexpr i8 kSinkPriority = 50;

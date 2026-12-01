@@ -350,7 +350,7 @@ void add_sub_cmp_time_carry_borrow_and_signs() {
 void sys_time_setsystime_and_readeclock() {
     Rig r;
     CHECK_EQ(r.get32(g_exec.exec_base() + ex_EClockFrequency), eclock_now());
-    CHECK_EQ(r.get16(g_timer.device_base() + LIB_VERSION), 40u);
+    CHECK_EQ(r.get16(g_timer.device_base() + LIB_VERSION), 60u);
 
     // Boot offset + monotonic progression.
     g_timer.set_sys_time_us(1000ull * 1000000ull + 250000ull, 50000ull);

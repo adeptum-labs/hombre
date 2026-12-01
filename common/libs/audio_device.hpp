@@ -26,6 +26,7 @@
 #include "../hardware/paula_mixer.hpp"
 #include "../types.hpp"
 #include "exec.hpp"
+#include "version.hpp"
 
 // audio.device implemented as a native Exec device on top of a PaulaMixer.
 // The four channels of the device are the four voices of the mixer. Time
@@ -71,7 +72,7 @@ constexpr i8 ADIOERR_CHANNELSTOLEN = -12;
 
 class AudioDevice {
 public:
-    static constexpr u16 kVersion = 37;
+    static constexpr u16 kVersion = kHombreLibVersion;
 
     // Creates "audio.device" version 37 on ExecBase->DeviceList and registers
     // its hooks with exec. exec must be initialised.

@@ -26,6 +26,7 @@
 #include "../types.hpp"
 #include "exec.hpp"
 #include "keymap_library.hpp"
+#include "version.hpp"
 
 #include <vector>
 
@@ -67,7 +68,7 @@ constexpr u32 CONU_SNIPMAP = 3;
 
 class ConsoleDevice {
 public:
-    static constexpr u16 kVersion = 40;
+    static constexpr u16 kVersion = kHombreLibVersion;
 
     // Creates "console.device" version 40 on ExecBase->DeviceList. exec and
     // keymaps must be initialised, and outlive the device.

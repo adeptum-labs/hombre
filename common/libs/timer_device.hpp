@@ -25,6 +25,7 @@
 
 #include "../types.hpp"
 #include "exec.hpp"
+#include "version.hpp"
 
 #include <vector>
 
@@ -143,7 +144,7 @@ private:
 
 class TimerDevice {
 public:
-    static constexpr u16 kVersion = 40;
+    static constexpr u16 kVersion = kHombreLibVersion;
 
     // Creates "timer.device" version 40 on ExecBase->DeviceList and registers
     // its expiry and task-drop hooks with exec. exec must be initialised.

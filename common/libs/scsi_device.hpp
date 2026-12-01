@@ -26,6 +26,7 @@
 #include "../disk_unit.hpp"
 #include "../types.hpp"
 #include "exec.hpp"
+#include "version.hpp"
 
 // scsi.device: a native Exec device that exposes every DiskUnit as one unit
 // of a SCSI direct access disk. It answers the trackdisk commands and
@@ -111,7 +112,7 @@ constexpr i8 IOERR_BADADDRESS = -5;
 
 class ScsiDevice {
 public:
-    static constexpr u16 kVersion = 40;
+    static constexpr u16 kVersion = kHombreLibVersion;
 
     // Creates "scsi.device" version 40 on ExecBase->DeviceList. Unit n is
     // openable when units is not null and holds more than n units. exec
