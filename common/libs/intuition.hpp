@@ -511,6 +511,11 @@ public:
     u32 active_window() const { return active_window_; }
     // helper: reads state
     u32 dropped_messages() const { return dropped_messages_; }
+    // Whether a press of a gadget in one of task's windows is in progress:
+    // a proportional gadget's knob held, SELECTED, or a pressed gadget not
+    // yet let go.
+    // helper: reads state
+    bool gadget_held_by(u32 task) const;
     // helper: feeds input
     void pointer_event(i32 x, i32 y, u8 buttons, u8 pressed, u8 released, bool moved);
 

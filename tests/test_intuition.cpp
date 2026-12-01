@@ -5181,18 +5181,25 @@ void knob_drag_updates_pot_and_hook() {
                kProp1);
     put_new_window(r, kNewWindow, 50, 50, 200, 120, 0, 0, 0, 0);
     r.put32(kNewWindow + nw_FirstGadget, kGad1);
+    constexpr u32 kOwner = 0x7000;
+    r.exec.set_this_task(kOwner);
     const u32 window = open_win(r, kNewWindow);
+    r.exec.set_this_task(0);
     r.put32(kNewWindow + nw_FirstGadget, 0);
     CHECK(window != 0);
 
     g_prop_pots.clear();
     g_prop_hook_gadget = 0;
     r.intuition.set_gadget_hook(kGad1, &record_prop_hook, &g_prop_pots);
+    CHECK(!r.intuition.gadget_held_by(kOwner));
 
     // Grab near bottom of knob (screen y = 50 + 30 = 80, offset = 9 inside 21..35).
     press(r, 77, 80);
     CHECK((r.get16(kProp1 + pi_Flags) & KNOBHIT) != 0);
     CHECK((r.get16(kGad1 + gg_Flags) & GFLG_SELECTED) != 0);
+    // The knob is held for the window's task only.
+    CHECK(r.intuition.gadget_held_by(kOwner));
+    CHECK(!r.intuition.gadget_held_by(kOwner + 0x100));
 
     // Move slightly down: grab offset preserved -> knob top moves 5px -> pot ~ 5/45 * 65535.
     move_to(r, 77, 85);
@@ -5203,6 +5210,7 @@ void knob_drag_updates_pot_and_hook() {
 
     CHECK((r.get16(kProp1 + pi_Flags) & KNOBHIT) == 0);
     CHECK((r.get16(kGad1 + gg_Flags) & GFLG_SELECTED) == 0);
+    CHECK(!r.intuition.gadget_held_by(kOwner));
     CHECK_EQ(g_prop_hook_gadget, kGad1);
     CHECK_EQ(g_prop_pots.size(), 4u);
     for (usize i = 1; i < g_prop_pots.size(); ++i) {

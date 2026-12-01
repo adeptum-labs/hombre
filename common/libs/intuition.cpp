@@ -4780,6 +4780,23 @@ const Intuition::WindowRecord* Intuition::find_window_record(u32 window) const {
     return window_records_.find_if([&](const WindowRecord& rec) { return rec.addr == window; });
 }
 
+bool Intuition::gadget_held_by(u32 task) const {
+    if (machine_ == nullptr || task == 0) {
+        return false;
+    }
+    const auto owned = [&](u32 window) {
+        const WindowRecord* rec = window != 0 ? find_window_record(window) : nullptr;
+        return rec != nullptr && rec->owner == task;
+    };
+    if (drag_ == Drag::Prop && drag_gadget_ != 0 && owned(drag_window_)) {
+        const u32 gadget = native::guest_address(*machine_, drag_gadget_);
+        u32 flags = 0;
+        return machine_->mem.read16(gadget + ndk::gg_Flags, flags) &&
+               (flags & ndk::GFLG_SELECTED) != 0;
+    }
+    return pressed_gadget_ != GadgetKind::None && owned(pressed_gadget_window_);
+}
+
 void Intuition::reply_message(void* ctx, u32 message) {
     static_cast<Intuition*>(ctx)->free_tracked_message(message);
 }
