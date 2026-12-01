@@ -70,6 +70,8 @@ constexpr u32 Disable = 120;
 constexpr u32 Enable = 126;
 constexpr u32 Forbid = 132;
 constexpr u32 Permit = 138;
+constexpr u32 AddIntServer = 168;
+constexpr u32 RemIntServer = 174;
 constexpr u32 AllocMem = 198;
 constexpr u32 FreeMem = 210;
 constexpr u32 AvailMem = 216;
@@ -211,6 +213,8 @@ constexpr u8 LIBF_DELEXP = 0x08;
 // struct ExecBase
 constexpr u32 SoftVer = 34;
 constexpr u32 MaxLocMem = 62;
+constexpr u32 IntVects = 84;
+constexpr u32 IV_SIZE = 12;
 constexpr u32 ThisTask = 276;
 constexpr u32 IDNestCnt = 294;
 constexpr u32 TDNestCnt = 295;
@@ -351,6 +355,7 @@ constexpr i8 IOERR_BADLENGTH = -4;
 
 // Node types
 constexpr u8 NT_TASK = 1;
+constexpr u8 NT_INTERRUPT = 2;
 constexpr u8 NT_DEVICE = 3;
 constexpr u8 NT_MSGPORT = 4;
 constexpr u8 NT_MESSAGE = 5;
@@ -947,6 +952,13 @@ public:
 
     // Current monotonic microseconds from TaskHost::now_us, or 0 if unset.
     u64 now_us() const;  // helper: reads exec's state
+
+    // Calls every server on the vertical blank chain once, in their order,
+    // as under Disable: VERTB servers return with Z set, so none ends the
+    // chain. A server that does not return is taken off it. With
+    // others_out the caller keeps the other tasks out already, as a task
+    // under Forbid does.
+    void call_vertb_servers(bool others_out = false);  // helper: scheduler internals
 
     // Writes the vertical blank and power supply rates and the E clock of
     // the video standard the machine runs at into ExecBase.
@@ -1548,6 +1560,21 @@ private:
     u16 reserved_id_ = 0;
     u32 task_exit_stub_ = 0;
     u32 trap_stub_ = 0;  // the default tc_TrapCode
+    // The lists of the server chains, made by the first AddIntServer, and
+    // the task that calls the vertical blank servers once a frame.
+    u32 server_lists_ = 0;
+    u32 vertb_task_ = 0;
+    u32 vertb_stack_top_ = 0;
+    // The last frame whose vertical blank servers were called.
+    u64 vertb_frame_ = 0;
+    // Whether a frame began whose servers have not been called; claims it.
+    bool claim_vertb_frame();
+    // The list of interrupt num's server chain, 0 for an interrupt that has
+    // none; with make, the lists are made when there are none yet.
+    u32 server_chain(u32 num, bool make);
+    // Starts the vertical blank task, or wakes it for a new server.
+    void wake_vertb();
+    static void vertb_body(void* arg);
     // Set by the default trap handler for the exit it leaves the run with,
     // which no handler is to get again.
     bool exception_declined_ = false;

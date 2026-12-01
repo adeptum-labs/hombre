@@ -63,6 +63,25 @@ constexpr u32 kMaxName = 256;
 constexpr u32 kMaxSegments = 64;
 constexpr u32 kMaxInitCommands = 1u << 16;
 constexpr u32 kMaxQueued = 4096;
+
+// The interrupts with server chains: PORTS, COPER, VERTB, EXTER and NMI.
+constexpr u32 kServerInterrupts[] = {3, 4, 5, 13, 15};
+constexpr u32 kIntVertb = 5;
+// struct Interrupt: its Node, then is_Data and is_Code.
+constexpr u32 kIsData = 14;
+constexpr u32 kIsCode = 18;
+// The vertical blank task: its Task with its name after it, its stack, the
+// signal that wakes it, and the blocks a server may run before it is taken
+// off its chain.
+constexpr char kVertbName[] = "vertical blank";
+constexpr u32 kVertbNameAt = 92;
+constexpr u32 kVertbTaskBytes = kVertbNameAt + sizeof kVertbName;
+constexpr u32 kVertbStackBytes = 8192;
+constexpr i8 kVertbPriority = 127;
+constexpr u32 kVertbWake = 16;
+constexpr u64 kServerBlocks = 1ull << 22;
+constexpr u32 kMaxServers = 256;
+constexpr u32 kCustomChips = 0xDFF000;
 constexpr u32 kTaskMemEntry = 74;  // tc_MemEntry, which dos.hpp names
 constexpr u32 kMaxMemLists = 4096;
 // The MemEntries RemTask takes from a task's tc_MemEntry, at most.
@@ -569,6 +588,33 @@ struct ExecOps {
     static void rem_tail_node(void*, Machine& m) {
         Bus b(m);
         native::set_result(m, rem_tail(b, m.cpu.a[0]));
+    }
+
+    // AddIntServer(intNum D0, interrupt A1): the Interrupt joins the server
+    // chain of the interrupt by its priority. Only the vertical blank chain
+    // is ever called, once a frame; nothing raises the others.
+    static void add_int_server(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        const u32 num = m.cpu.d[0] & 0x1F;
+        const u32 list = e.server_chain(num, true);
+        if (list == 0) {
+            return;
+        }
+        Bus b(m);
+        enqueue(b, list, m.cpu.a[1]);
+        if (b.ok() && num == kIntVertb) {
+            e.wake_vertb();
+        }
+    }
+
+    // RemIntServer(intNum D0, interrupt A1): takes the Interrupt off the
+    // chain. No server of the chain runs while it does.
+    static void rem_int_server(void* ctx, Machine& m) {
+        if (of(ctx).server_chain(m.cpu.d[0] & 0x1F, false) == 0) {
+            return;
+        }
+        Bus b(m);
+        remove(b, m.cpu.a[1]);
     }
 
     static void enqueue_node(void*, Machine& m) {
@@ -3713,6 +3759,8 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::RemHead, ExecOps::rem_head_node, "RemHead"},
     {exec_lvo::RemTail, ExecOps::rem_tail_node, "RemTail"},
     {exec_lvo::Enqueue, ExecOps::enqueue_node, "Enqueue"},
+    {exec_lvo::AddIntServer, ExecOps::add_int_server, "AddIntServer"},
+    {exec_lvo::RemIntServer, ExecOps::rem_int_server, "RemIntServer"},
     {exec_lvo::FindName, ExecOps::find_name_node, "FindName"},
     {exec_lvo::AddTask, ExecOps::add_task_lvo, "AddTask"},
     {exec_lvo::RemTask, ExecOps::rem_task_lvo, "RemTask"},
@@ -3784,6 +3832,10 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     // stack never holds a full Exec temporary.
     m_ = nullptr;
     base_ = 0;
+    server_lists_ = 0;
+    vertb_task_ = 0;
+    vertb_stack_top_ = 0;
+    vertb_frame_ = 0;
     for (Region& region : regions_) {
         region = Region{};
     }
@@ -5500,6 +5552,158 @@ bool Exec::reply_timer_message_body(u32 message) {
     return replied;
 }
 
+u32 Exec::server_chain(u32 num, bool make) {
+    u32 index = 0;
+    while (index < sizeof kServerInterrupts / sizeof kServerInterrupts[0] &&
+           kServerInterrupts[index] != num) {
+        ++index;
+    }
+    if (index == sizeof kServerInterrupts / sizeof kServerInterrupts[0] || m_ == nullptr ||
+        base_ == 0) {
+        return 0;
+    }
+    Bus b(*m_);
+    if (server_lists_ == 0) {
+        if (!make) {
+            return 0;
+        }
+        constexpr u32 count = sizeof kServerInterrupts / sizeof kServerInterrupts[0];
+        server_lists_ = alloc_mem(count * LH_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+        if (server_lists_ == 0) {
+            return 0;
+        }
+        // Each chain's list is the iv_Data of its IntVects entry.
+        for (u32 i = 0; i < count; ++i) {
+            const u32 list = server_lists_ + i * LH_SIZE;
+            new_list(b, list, NT_INTERRUPT);
+            b.w32(base_ + IntVects + kServerInterrupts[i] * IV_SIZE, list);
+        }
+    }
+    return server_lists_ + index * LH_SIZE;
+}
+
+void Exec::wake_vertb() {
+    if (vertb_task_ != 0) {
+        signal_task(vertb_task_, 1u << kVertbWake);
+        return;
+    }
+    const u32 task = alloc_mem(kVertbTaskBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 stack = alloc_mem(kVertbStackBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    Bus b(*m_);
+    if (task != 0 && stack != 0) {
+        for (u32 i = 0; i < sizeof kVertbName; ++i) {
+            b.w8(task + kVertbNameAt + i, static_cast<u8>(kVertbName[i]));
+        }
+        b.w8(task + LN_TYPE, NT_TASK);
+        b.w8(task + LN_PRI, static_cast<u8>(kVertbPriority));
+        b.w32(task + LN_NAME, task + kVertbNameAt);
+        b.w32(task + TC_SIGALLOC, 0x0000FFFF | (1u << kVertbWake));
+        b.w32(task + TC_SPLOWER, stack);
+        b.w32(task + TC_SPUPPER, stack + kVertbStackBytes);
+        b.w32(task + TC_SPREG, stack + kVertbStackBytes);
+        vertb_stack_top_ = stack + kVertbStackBytes;
+        if (b.ok() && spawn_native(task, vertb_body, this, kVertbPriority, true) != 0) {
+            vertb_task_ = task;
+            return;
+        }
+    }
+    LogLine().text("exec: cannot start the vertical blank task").send();
+    if (task != 0) {
+        free_mem(task, kVertbTaskBytes);
+    }
+    if (stack != 0) {
+        free_mem(stack, kVertbStackBytes);
+    }
+}
+
+// Waits for a server while the chain is empty, and otherwise for the start
+// of each frame of the standard the machine runs at.
+void Exec::vertb_body(void* arg) {
+    Exec& e = *static_cast<Exec*>(arg);
+    for (;;) {
+        Bus b(*e.m_);
+        const u32 list = e.server_chain(kIntVertb, false);
+        if (list == 0 || b.r32(b.r32(list + LH_HEAD) + LN_SUCC) == 0) {
+            e.wait_for(1u << kVertbWake, ~u64(0));
+        } else {
+            const u64 now = e.now_us();
+            const u64 next = g_video_timing.next_frame_us(now);
+            if (next > now) {
+                e.sleep_us(next - now);
+            }
+            e.m_->cpu.exit = ExitReason::None;
+            if (e.claim_vertb_frame()) {
+                e.call_vertb_servers();
+            }
+        }
+        e.m_->cpu.exit = ExitReason::None;
+    }
+}
+
+bool Exec::claim_vertb_frame() {
+    const u64 frame = g_video_timing.at(now_us()).frames;
+    u64 served = __atomic_load_n(&vertb_frame_, __ATOMIC_RELAXED);
+    while (frame > served) {
+        if (__atomic_compare_exchange_n(&vertb_frame_, &served, frame, false, __ATOMIC_RELAXED,
+                                        __ATOMIC_RELAXED)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Exec::call_vertb_servers(bool others_out) {
+    const u32 list = server_chain(kIntVertb, false);
+    if (list == 0 || m_ == nullptr) {
+        return;
+    }
+    Bus b(*m_);
+    // No other task runs while the chain does, as with interrupts off.
+    const u32 id = b.r8(base_ + IDNestCnt);
+    const u32 td = b.r8(base_ + TDNestCnt);
+    if (!others_out) {
+        b.w8(base_ + IDNestCnt, id + 1);
+        update_owner();
+    }
+    u32 node = b.r32(list + LH_HEAD);
+    for (u32 count = 0; b.ok() && count < kMaxServers; ++count) {
+        const u32 succ = b.r32(node + LN_SUCC);
+        if (!b.ok() || succ == 0) {
+            break;
+        }
+        const u32 code = b.r32(node + kIsCode);
+        const u32 data = b.r32(node + kIsData);
+        if (b.ok() && code != 0 && enter_nested_run()) {
+            const m68k::CpuState saved = m_->cpu;
+            m_->cpu.exit = ExitReason::None;
+            m_->cpu.a[0] = kCustomChips;
+            m_->cpu.a[1] = data;
+            m_->cpu.a[5] = code;
+            m_->cpu.a[6] = base_;
+            m_->cpu.a[7] = vertb_stack_top_ != 0 ? vertb_stack_top_ : saved.a[7];
+            ExitReason why = ExitReason::None;
+            {
+                const GuestRun guest(*this);
+                why = m_->jit->call_guest(code, kServerBlocks);
+            }
+            leave_nested_run();
+            m_->cpu = saved;
+            if (why != ExitReason::Returned) {
+                LogLine().text("exec: took the vertical blank server at ").hex(node)
+                    .text(" off its chain: ").text(m68k::exit_reason_name(why)).send();
+                remove(b, node);
+            }
+        }
+        node = succ;
+    }
+    // Forbid and Disable do not outlast the chain.
+    b.w8(base_ + IDNestCnt, id);
+    b.w8(base_ + TDNestCnt, td);
+    if (!others_out) {
+        update_owner();
+    }
+}
+
 void Exec::publish_video_standard() {
     if (m_ == nullptr || base_ == 0) {
         return;
@@ -6902,6 +7106,12 @@ void Exec::maybe_preempt() {
     // With several processors a library's code run as under Forbid is not
     // preempted either.
     if (forbidden() || (multi_ && forbid_scopes_ != 0)) {
+        // Forbid keeps the vertical blank task out but not the interrupt:
+        // the servers run here, in the task that holds it, unless it has
+        // interrupts off too.
+        if (server_lists_ != 0 && nest_count(IDNestCnt) < 0 && claim_vertb_frame()) {
+            call_vertb_servers(true);
+        }
         // One processor has no window to tell of an instruction that permits.
         // The chain of blocks ends there, for what is owed then: a switch, or
         // the poll and the preemption of a time slice that has ended.

@@ -7222,7 +7222,73 @@ void guest_68k_device_vectors_use_call_guest() {
 
 }
 
+// AddIntServer puts a server on its chain by priority, the vertical blank
+// chain is called in that order, every server of it, and RemIntServer
+// takes one off. A server that does not return is taken off too. The chains are ExecBase's IntVects lists.
+void vertical_blank_servers_run_in_priority_order() {
+    Rig r;
+    constexpr u32 kLow = kData + 0x100;
+    constexpr u32 kHigh = kData + 0x140;
+    constexpr u32 kStop = kData + 0x180;
+    constexpr u32 kCounts = kData + 0x200;
+    constexpr u32 kCountCode = kSub;
+    constexpr u32 kStopCode = kSub + 0x40;
+    // ADDQ.L #1,(A1) ; MOVEQ #0,D0 ; RTS, and MOVEQ #1,D0 ; RTS.
+    r.code(kCountCode, {0x5291, 0x7000, 0x4E75});
+    r.code(kStopCode, {0x7001, 0x4E75});
+    const auto server = [&](u32 node, i8 pri, u32 data, u32 code) {
+        for (u32 i = 0; i < 22; ++i) {
+            r.put8(node + i, 0);
+        }
+        r.put8(node + LN_TYPE, NT_INTERRUPT);
+        r.put8(node + LN_PRI, static_cast<u8>(pri));
+        r.put32(node + 14, data);
+        r.put32(node + 18, code);
+    };
+    server(kLow, -5, kCounts, kCountCode);
+    server(kHigh, 10, kCounts + 4, kCountCode);
+    r.put32(kCounts, 0);
+    r.put32(kCounts + 4, 0);
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kLow;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kHigh;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    const u32 list = r.get32(g_exec.exec_base() + 84 + 5 * 12);
+    CHECK(list != 0);
+    CHECK_EQ(r.get32(list + LH_HEAD), kHigh);
+    CHECK_EQ(r.get32(kHigh + LN_SUCC), kLow);
+
+    r.cpu().a[6] = 0x1234;
+    g_exec.call_vertb_servers();
+    CHECK_EQ(r.get32(kCounts), 1u);
+    CHECK_EQ(r.get32(kCounts + 4), 1u);
+    CHECK_EQ(r.cpu().a[6], 0x1234u);
+
+    // ILLEGAL: a server that faults leaves the chain, the others run on.
+    r.code(kStopCode, {0x4AFC});
+    server(kStop, 0, 0, kStopCode);
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kStop;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    g_exec.call_vertb_servers();
+    CHECK_EQ(r.get32(kCounts), 2u);
+    CHECK_EQ(r.get32(kCounts + 4), 2u);
+    CHECK_EQ(r.get32(kHigh + LN_SUCC), kLow);
+
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kHigh;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    g_exec.call_vertb_servers();
+    CHECK_EQ(r.get32(kCounts), 3u);
+    CHECK_EQ(r.get32(kCounts + 4), 2u);
+    // The chain leaves Disable as it found it.
+    CHECK_EQ(r.get8(g_exec.exec_base() + IDNestCnt), 0xFFu);
+}
+
 int main() {
+    vertical_blank_servers_run_in_priority_order();
     version_is_hombres_own();
     layout_matches_the_ndk();
     exec_base_is_built();
