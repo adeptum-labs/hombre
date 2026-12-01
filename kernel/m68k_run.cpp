@@ -33,6 +33,7 @@
 #include "../common/hardware/amiga_hardware.hpp"
 #include "../common/hardware/rom_image.hpp"
 #include "../common/libs/audio_device.hpp"
+#include "../common/libs/battclock_resource.hpp"
 #include "../common/libs/cybergraphics.hpp"
 #include "../common/libs/display_modes.hpp"
 #include "../common/libs/scsi_device.hpp"
@@ -142,6 +143,7 @@ constinit ImageDataType image_datatype{};
 constinit Layers layers{};
 constinit VersionLibrary version_library{};
 constinit ExpansionLibrary expansion_library{};
+constinit BattClockResource battclock{};
 constinit KeymapLibrary keymap_library{};
 constinit ConsoleDevice console_device{};
 constinit InputDevice input_device{};
@@ -445,6 +447,7 @@ void start_dos_clock() {
         (static_cast<u64>(stamp.days) * 1440 + stamp.minutes) * 3000 + stamp.ticks;
     const u64 boot_clock_us = clock_us();
     timer_device.set_sys_time_us(boot_dos_ticks * 20000, boot_clock_us);
+    battclock.set_time(static_cast<u32>(boot_dos_ticks / 50));
     dos.set_clock(&dos_now_ticks);
     serial::write("clock: ");
     serial::write_dec(now.year);
@@ -1627,6 +1630,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     }
     if (!expansion_library.init(machine, exec)) {
         fail("expansion init failed");
+        return false;
+    }
+    if (!battclock.init(machine, exec, &task_host_now_us, nullptr)) {
+        fail("battclock init failed");
         return false;
     }
     if (!keymap_library.init(machine, exec)) {
