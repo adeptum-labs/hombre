@@ -513,9 +513,10 @@ public:
     // Builds ExecBase and exec's memory list in guest memory, stores the
     // ExecBase address at guest address 4 and registers exec's natives with
     // the machine's Jit, which must be initialised. The free memory is
-    // [free_start, fast_end) in two regions: chip memory up to chip_end, and
-    // from there fast memory, which is left out when fast_end equals
-    // chip_end. It must lie above the Jit stubs (0x408) and inside guest
+    // [free_start, fast_end): chip memory up to chip_end, and from there fast
+    // memory, which is left out when fast_end equals chip_end. Chip memory
+    // leaves the hardware's addresses out, and then is two regions. The free
+    // memory must lie above the Jit stubs (0x408) and inside guest
     // memory. False if it does not, or if it is too small.
     // helper: sets Hombre up
     bool init(m68k::Machine& m, u32 free_start, u32 chip_end, u32 fast_end);
@@ -1432,6 +1433,9 @@ private:
 
     static bool accepts(const Region& region, u32 flags);
     bool make_region(native::Bus& b, u32 from, u32 until, u32 attributes, u8 priority);
+    // Chip memory in [from, until), as one region or, around the hardware's
+    // addresses, two. False if no region could be made.
+    bool make_chip_regions(native::Bus& b, u32 from, u32 until);
     u32 alloc_from(Region& region, u32 size);
     u32 largest_free(const Region& region) const;
     // The index of the region that holds [addr, addr + bytes), region_count_
@@ -1440,7 +1444,7 @@ private:
 
     m68k::Machine* m_ = nullptr;
     u32 base_ = 0;
-    Region regions_[2]{};  // in MemList order
+    Region regions_[3]{};  // in MemList order
     u32 region_count_ = 0;
     u32 task_ = 0;
     u32 sig_alloc_ = 0x0000FFFF;  // while no task is set

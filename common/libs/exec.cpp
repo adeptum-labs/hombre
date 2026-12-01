@@ -23,6 +23,8 @@
 
 #include "exec.hpp"
 
+#include "../hardware/amiga_hardware.hpp"
+
 #include <algorithm>
 #include <utility>
 
@@ -3849,7 +3851,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     Bus b(m);
     if ((fast_end > chip_end &&
          !make_region(b, chip_end, fast_end, MEMF_FAST | MEMF_PUBLIC, kFastPriority)) ||
-        !make_region(b, free_start, chip_end, MEMF_CHIP | MEMF_PUBLIC, kChipPriority)) {
+        !make_chip_regions(b, free_start, chip_end)) {
         m_ = nullptr;
         return false;
     }
@@ -4042,6 +4044,17 @@ bool Exec::make_region(Bus& b, u32 from, u32 until, u32 attributes, u8 priority)
     b.w32(region.lower + MC_NEXT, 0);
     b.w32(region.lower + MC_BYTES, region.free_bytes);
     return b.ok();
+}
+
+bool Exec::make_chip_regions(Bus& b, u32 from, u32 until) {
+    constexpr u32 kAttributes = MEMF_CHIP | MEMF_PUBLIC;
+    const u32 below = std::min(until, kHardwareStart);
+    const u32 above = std::max(from, kHardwareEnd);
+    bool made = from < below && make_region(b, from, below, kAttributes, kChipPriority);
+    if (above < until) {
+        made = make_region(b, above, until, kAttributes, kChipPriority) || made;
+    }
+    return made;
 }
 
 u32 Exec::region_holding(u32 addr, u32 bytes) const {

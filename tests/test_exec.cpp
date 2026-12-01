@@ -25,6 +25,7 @@
 #include "libs/native_class_lib.hpp"
 #include "libs/timer_device.hpp"
 #include "exec_rig.hpp"
+#include "hardware/amiga_hardware.hpp"
 #include "failing_memory.hpp"
 
 #include <algorithm>
@@ -669,6 +670,35 @@ void type_of_mem_names_the_region() {
     CHECK_EQ(g_exec.type_of_mem(kTestChipEnd), 0u);
     CHECK_EQ(type_through_vector(r, kTestGuestBytes), 0u);
     CHECK_EQ(g_exec.type_of_mem(0xFFFFFFFF), 0u);
+}
+
+// Chip memory that reaches past the hardware's addresses is a region below
+// them and one above, and none of it is ever given out.
+void chip_memory_leaves_the_hardware_out() {
+    constexpr u32 kBytes = 24u << 20;
+    constexpr u32 kChipEnd = 18u << 20;
+    std::vector<u8> memory(kBytes);
+    Rig r;
+    r.m.mem = GuestMemory{memory.data(), kBytes};
+    CHECK(g_exec.init(r.m, kFreeStart, kChipEnd, kBytes));
+    const u32 chip = MEMF_CHIP | MEMF_PUBLIC;
+    CHECK_EQ(g_exec.type_of_mem(kHardwareStart - 8), chip);
+    for (u32 at : {kHardwareStart, 0xBFE001u, 0xDFF000u, kHardwareEnd - 1}) {
+        CHECK_EQ(g_exec.type_of_mem(at), 0u);
+    }
+    CHECK_EQ(g_exec.type_of_mem(kHardwareEnd + MH_SIZE), chip);
+    const u32 total = (kHardwareStart - kFreeStart - MH_SIZE) +
+                      (kChipEnd - kHardwareEnd - MH_SIZE);
+    CHECK_EQ(g_exec.total_bytes(MEMF_CHIP), total);
+
+    constexpr u32 kBlock = 256u << 10;
+    u32 blocks = 0;
+    for (u32 at = g_exec.raw_alloc(kBlock, MEMF_CHIP); at != 0;
+         at = g_exec.raw_alloc(kBlock, MEMF_CHIP)) {
+        CHECK(at + kBlock <= kHardwareStart || at >= kHardwareEnd);
+        ++blocks;
+    }
+    CHECK(blocks >= total / kBlock - 1);
 }
 
 void free_mem_returns_blocks_to_their_region() {
@@ -7154,6 +7184,7 @@ int main() {
     avail_mem_counts_the_matching_regions();
     total_bytes_counts_the_region_sizes();
     type_of_mem_names_the_region();
+    chip_memory_leaves_the_hardware_out();
     free_mem_returns_blocks_to_their_region();
     lists_through_vectors();
     resources_are_added_found_and_removed();
