@@ -286,6 +286,8 @@ constexpr u8 TS_WAIT = 4;
 constexpr u8 TS_REMOVED = 6;
 
 constexpr u32 SIGBREAKF_CTRL_C = 1u << 12;
+// The signal the system's own code may use for one wait at a time.
+constexpr u32 SIGF_SINGLE = 1u << 4;
 
 // struct SignalSemaphore
 constexpr u32 SS_NESTCOUNT = 14;
@@ -712,7 +714,8 @@ public:
     // scheduling is permitted, returning true after switching back or false
     // when no switch took place. With several processors one that waits for
     // the lock is let in first, whether a switch follows or not, as long as
-    // this one keeps none out.
+    // this one keeps none out. Under the same terms the devices are polled
+    // once the time slice has ended, so a task the poll wakes is switched to.
     bool yield_in_native();  // helper: scheduler internals
 
     // Removes and reaps every non-detached task the boot task created, and
@@ -887,6 +890,13 @@ public:
     // tc_SigRecvd, or 0 when the time ran out. With us == 0 or no clock
     // wired it only takes the signals already set.
     u32 wait_for(u32 mask, u64 us);  // helper: scheduler internals
+
+    // As wait_for, for a native of the system's own that waits for what the
+    // system brings, as a shell for its keys: Ctrl+C neither ends the wait nor
+    // is taken, and an exit left from before, outside any run, does not cut it
+    // short and stays. True once a signal of mask came or the time ran out;
+    // false where the running task cannot block, or the wait ended its run.
+    bool await_signals(u32 mask, u64 us);  // helper: scheduler internals
 
     // Current monotonic microseconds from TaskHost::now_us, or 0 if unset.
     u64 now_us() const;  // helper: reads exec's state
@@ -1127,6 +1137,8 @@ private:
         bool sleeping = false;
         // Signals that end the task's sleep early, for wait_for.
         u32 sleep_signals = 0;
+        // Ctrl+C neither ends the sleep nor is taken, as await_signals asks.
+        bool sleep_quiet = false;
         bool detached = false;
         u64 sleep_deadline_us = 0;
         void (*native_body)(void*) = nullptr;
@@ -1186,10 +1198,17 @@ private:
                          const NativeVector* fns, u32 count, void* ctx, u32 pos_size,
                          FunctionSlot* slots);
     void maybe_preempt();
+    // Polls the devices if the time slice ended, which it then answers.
+    bool poll_at_slice_end();
     // preempted says the task's own code was stopped, rather than that it
     // waited.
     void hold_while_suspended(bool preempted);
     void end_for_rescue(u32 slot, const TaskInfo& info);
+    // sleep_us, quiet where Ctrl+C neither ends it nor is taken.
+    void sleep_task(u64 us, bool quiet);
+    // sleep_task, with an exit left from before outside any run kept. False
+    // when the caller's wait has to give up, as sleep_turn answers.
+    bool sleep_keeping_exit(u64 us, bool quiet);
     void run_rescue_now();
     void stop_command_of(u32 slot);
     bool unlink_task(u32 addr);
@@ -1260,7 +1279,7 @@ private:
     // while keeps_others_out says so.
     void update_owner();
     // Interrupts the processors that now have something to do: an idle one for
-    // a Ready task it may take, one whose task has to give way.
+    // a Ready task it may take and would, one whose task has to give way.
     void kick_cores();
     // Wakes a processor out of its halt, or interrupts it.
     void kick_core(u32 core);
@@ -1281,7 +1300,12 @@ private:
     i32 next_task() const;
     // Halts this processor, the lock dropped, until it is kicked or
     // interrupted. Its task stays its own, parked. What the host's halt said.
-    bool idle_core();
+    // With may_switch a processor other than the first, which polls for
+    // none, halts again after each interrupt without the lock until it is
+    // kicked, for as long as input can come and it is not the lock's owner.
+    // Without, it keeps its task whatever else is ready: it comes back at each
+    // interrupt, and no task any processor may take wakes it.
+    bool idle_core(bool may_switch);
     // Whether a task runs on another processor, or is ready there.
     bool others_may_run() const;
     // Whether another processor has a claim on the boot task.
@@ -1533,6 +1557,8 @@ private:
     static constexpr u32 kLetInTurns = 1000;
     // The processors that halt in idle_core and were not kicked since.
     u32 idle_cores_ = 0;
+    // Those whose latest halt there was to keep their task.
+    u32 keeping_cores_ = 0;
     bool softint_logged_ = false;
     u32 unknown_signal_addr_ = 0;  // the last logged unknown Signal target
     bool every_task_waits_logged_ = false;

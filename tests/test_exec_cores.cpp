@@ -65,6 +65,7 @@ struct ExecTest {
     // As a patch called from C++ outside any run holds switches off.
     static void hold_switches(Exec& e, u32 count) { e.switch_hold_ = count; }
     static void reap(Exec& e) { e.reap_removed(); }
+    static void kick(Exec& e, u32 core) { e.kick_core(core); }
 };
 }  // namespace hombre
 
@@ -2143,6 +2144,281 @@ void idle_unlocked_drops_the_lock_around_the_halt() {
     CHECK_EQ(find_task(r), m.boot);
 }
 
+// The boot task's key wait looks after the timers, which a halted processor
+// other than the first leaves to the first.
+void idle_unlocked_expires_the_timers() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.now_us = 1;  // 0 is no clock
+    Body w_body = [&] {
+        g_exec.sleep_us(1000);
+        check::fail(__FILE__, __LINE__, "the sleeper ran");
+    };
+    const u32 w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(slot(slot_of(w_task)).state, TaskState::Waiting);
+    m.cores.before_halt = [&] {
+        m.cores.now_us += 2000;
+        m.cores.interrupted = true;
+    };
+    CHECK(g_exec.idle_unlocked());
+    CHECK_EQ(slot(slot_of(w_task)).state, TaskState::Ready);
+}
+
+// With input to wake them, the processors other than the first stay halted
+// through their interrupts, without the lock, until they are kicked. The first
+// looks around at every interrupt.
+void an_idle_processor_stays_halted_until_kicked() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    Body w_body = [&] {
+        CHECK_EQ(m.cores.kicks_of(1), 1u);  // the boot task is left for it
+        CHECK(m.cores.go(1));
+        check::fail(__FILE__, __LINE__, "the boot task gave its processor back");
+    };
+    CHECK(m.cores.go(1));  // takes nothing, and halts
+    CHECK(m.cores.halted[1]);
+    const u64 takes = g_exec.lock_stats().takes;
+    const u32 halts = m.cores.halts[1];
+    const u32 polls = m.cores.polls[1];
+    for (u32 tick = 0; tick < 3; ++tick) {
+        CHECK(m.cores.go(1));
+    }
+    // Only processor 0 took the lock, as it went on after each.
+    CHECK_EQ(g_exec.lock_stats().takes, takes + 3);
+    CHECK_EQ(m.cores.halts[1], halts + 3);
+    CHECK_EQ(m.cores.polls[1], polls);
+    // A kick ends the halt.
+    m.cores.kicks.clear();
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(t_core, 1u);
+    CHECK_EQ(slot(0).core, 1);
+}
+
+void run_a_block(Rig& r);
+
+// A processor that halts as the owner, as one held in a patch run does, looks
+// around at every interrupt: no other can carry out what is asked meanwhile.
+void an_idle_owner_looks_around_at_every_interrupt() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    bool looked = false;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        check::fail(__FILE__, __LINE__, "the held task gave this processor back");
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    // On processor 1.
+    CHECK_EQ(t_core, 1u);
+    ExecTest::hold_switches(g_exec, 1);
+    g_exec.request_rescue(Rescue::Suspend, 0, m.boot);
+    m.cores.before_halt = [&] {
+        CHECK(owner(m, 1));
+        // Asked as by the monitor's interrupt, which kicks nobody.
+        g_exec.set_rescue_source(
+            [](void* ctx) {
+                if (!std::exchange(*static_cast<bool*>(ctx), true)) {
+                    g_exec.request_rescue(Rescue::Resume, 0, g_exec.scheduler().slot(0).task_addr);
+                }
+            },
+            &looked);
+        m.cores.interrupted = true;
+    };
+    run_a_block(r);
+    g_exec.set_rescue_source(nullptr, nullptr);
+    CHECK(looked);
+    CHECK_EQ(t_core, 1u);
+    CHECK(!slot(0).suspended);
+    ExecTest::hold_switches(g_exec, 0);
+}
+
+// A processor held with a task that waited in a patch run owns nothing, and may
+// resume that task itself, which nobody kicks it for: it comes back from its
+// halt at the next interrupt.
+void a_held_processor_looks_around_at_every_interrupt() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    bool went_on = false;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task, which is held
+        CHECK(m.cores.halted[1]);
+        CHECK(!slot(0).suspended);
+        CHECK(m.cores.go(1));  // an interrupt, and no kick
+        if (!went_on) {
+            check::fail(__FILE__, __LINE__, "the held processor halted on");
+            ExecTest::kick(g_exec, 1);
+            CHECK(m.cores.go(1));
+        }
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    // On processor 1.
+    CHECK_EQ(t_core, 1u);
+    ExecTest::hold_switches(g_exec, 1);
+    g_exec.request_rescue(Rescue::Suspend, 0, m.boot);
+    m.cores.interrupted = true;  // the halt that finds the task suspended
+    m.cores.on_poll = [&] {
+        CHECK(!owner(m, 1));
+        g_exec.request_rescue(Rescue::Resume, 0, m.boot);
+        g_exec.run_rescue();
+    };
+    CHECK(g_exec.idle_unlocked());
+    went_on = true;
+    CHECK_EQ(t_core, 1u);
+    CHECK_EQ(slot(0).state, TaskState::Running);
+    ExecTest::hold_switches(g_exec, 0);
+}
+
+// A task any processor may take wakes one that would take it, not one that is
+// held with a task of its own.
+void a_held_processor_is_not_kicked_for_a_task_it_cannot_take() {
+    CoresRig m(3);
+    Rig& r = m.r;
+    m.cores.input = true;
+    Body u_body = [&] {
+        wait_signals(r, 0x10000);
+        check::fail(__FILE__, __LINE__, "u went on");
+    };
+    const u32 u_task = start_native(r, "u", u_body);
+    CHECK(g_exec.yield_in_native());  // u waits, and any processor may take it
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task, which is held
+        CHECK(m.cores.go(2));  // processor 2 finds nothing, and halts
+        CHECK(slot(0).suspended);
+        CHECK(m.cores.halted[1] && m.cores.halted[2]);
+        m.cores.kicks.clear();
+        g_exec.signal_task(u_task, 0x10000);
+        CHECK_EQ(m.cores.kicks_of(1), 0u);
+        CHECK_EQ(m.cores.kicks_of(2), 1u);
+        g_exec.request_rescue(Rescue::Resume, 0, m.boot);
+        g_exec.run_rescue();
+        CHECK(m.cores.go(1));
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    // On processor 1.
+    CHECK_EQ(t_core, 1u);
+    ExecTest::hold_switches(g_exec, 1);
+    g_exec.request_rescue(Rescue::Suspend, 0, m.boot);
+    m.cores.interrupted = true;
+    CHECK(g_exec.idle_unlocked());
+    CHECK_EQ(t_core, 1u);
+    CHECK(!slot(0).suspended);
+    ExecTest::hold_switches(g_exec, 0);
+}
+
+// A yield at the end of a slice carries out what the poll asked: a task
+// suspended there goes no further until it is resumed.
+void a_task_suspended_by_a_yields_poll_waits_to_be_resumed() {
+    CoresRig m;
+    m.cores.input = true;
+    bool resumed = false;
+    m.cores.slice_ended[0] = true;
+    m.cores.on_poll = [&] {
+        g_exec.request_rescue(Rescue::Suspend, 0, m.boot);
+        g_exec.run_rescue();
+        m.cores.before_halt = [&] {
+            resumed = true;
+            g_exec.request_rescue(Rescue::Resume, 0, m.boot);
+            m.cores.interrupted = true;
+        };
+    };
+    CHECK(!g_exec.yield_in_native());
+    CHECK(resumed);
+    CHECK(!slot(0).suspended);
+    CHECK_EQ(slot(0).state, TaskState::Running);
+}
+
+// A wait of the system's own: Ctrl+C neither ends it nor is taken, a signal of
+// its mask and its time do, and an exit left from an earlier run stays. Nothing
+// waits where the running task cannot block.
+void a_quiet_wait_ends_with_its_signals_or_its_time() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    m.cores.now_us = 1;  // 0 is no clock
+    const auto received = [&](u32 task) { return r.get32(task + TC_SIGRECVD); };
+
+    Body boot_waker = [&] {
+        g_exec.signal_task(m.boot, SIGBREAKF_CTRL_C);
+        CHECK_EQ(slot(0).state, TaskState::Waiting);
+        CHECK_EQ(r.get8(m.boot + TC_STATE), TS_WAIT);
+        g_exec.signal_task(m.boot, SIGF_SINGLE);
+    };
+    start_native(r, "w", boot_waker);
+    r.cpu().exit = ExitReason::Break;
+    CHECK(g_exec.await_signals(SIGF_SINGLE, ~u64(0)));
+    CHECK_EQ(r.cpu().exit, ExitReason::Break);
+    r.cpu().exit = ExitReason::None;
+    CHECK_EQ(received(m.boot) & (SIGBREAKF_CTRL_C | SIGF_SINGLE), SIGBREAKF_CTRL_C);
+    CHECK(!logged_containing("Ctrl+C"));
+    CHECK_EQ(slot(0).state, TaskState::Running);
+
+    u32 q_task = 0;
+    bool woke = false;
+    Body q_body = [&] {
+        g_exec.signal_task(q_task, SIGBREAKF_CTRL_C);
+        CHECK(g_exec.await_signals(SIGF_SINGLE, ~u64(0)));
+        CHECK_EQ(r.cpu().exit, ExitReason::None);
+        CHECK((received(q_task) & SIGBREAKF_CTRL_C) != 0);
+        woke = true;
+    };
+    q_task = start_native(r, "q", q_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(slot(slot_of(q_task)).state, TaskState::Waiting);
+    g_exec.signal_task(q_task, SIGBREAKF_CTRL_C);
+    CHECK_EQ(slot(slot_of(q_task)).state, TaskState::Waiting);
+    g_exec.signal_task(q_task, SIGF_SINGLE);
+    CHECK(g_exec.yield_in_native());
+    CHECK(woke);
+
+    // Its time ends it too.
+    r.put32(m.boot + TC_SIGRECVD, 0);
+    m.cores.before_halt = [&] {
+        m.cores.now_us += 2000;
+        m.cores.interrupted = true;
+    };
+    CHECK(g_exec.await_signals(SIGF_SINGLE, 1000));
+    CHECK_EQ(slot(0).state, TaskState::Running);
+
+    ExecTest::hold_switches(g_exec, 1);
+    CHECK(!g_exec.await_signals(SIGF_SINGLE, 1000));
+    ExecTest::hold_switches(g_exec, 0);
+}
+
+// The monitor's End reaches a boot task that waits quietly while another task
+// has its processor: it wakes, to find its code stopped.
+void an_end_wakes_a_boot_task_that_waits_quietly() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    m.cores.now_us = 1;
+    const u16 wait = g_jit.add_native(
+        [](void*, Machine&) { (void)g_exec.await_signals(SIGF_SINGLE, ~u64(0)); }, nullptr,
+        "wait");
+    r.code(kSub, {static_cast<u16>(0xA000 | wait), 0x60FC});
+    g_jit.flush();
+    bool ended = false;
+    Body s_body = [&] {
+        CHECK_EQ(slot(0).state, TaskState::Waiting);
+        g_exec.request_rescue(Rescue::End, 0, m.boot);
+        g_exec.run_rescue();
+        ended = slot(0).state == TaskState::Ready;
+        if (!ended) {
+            g_exec.signal_task(m.boot, SIGF_SINGLE);  // so the test goes on
+        }
+    };
+    start_native(r, "s", s_body);
+    CHECK_EQ(g_jit.call_guest(kSub, 1000), ExitReason::Stopped);
+    r.cpu().exit = ExitReason::None;
+    CHECK(ended);
+}
+
 // A sleeping task halts on its processor and wakes when any processor finds its
 // time up.
 void a_sleep_ends_when_any_processor_finds_it_over() {
@@ -2677,7 +2953,12 @@ void a_polls_forbid_keeps_the_other_processors_out(Stands on, bool inline_forbid
         m.cores.on_poll = [&] {
             if (expiry) {
                 timer.due = true;
-                m.cores.interrupted = true;  // the halt before the expiry ends
+                // The halt before the expiry ends, by a kick: another processor
+                // than the first halts on through a mere interrupt.
+                m.cores.before_halt = [&] {
+                    ExecTest::kick(g_exec, t_core);
+                    m.cores.interrupted = true;
+                };
             } else {
                 guest();
             }
@@ -3821,6 +4102,14 @@ int main() {
     an_open_keeps_its_forbid_to_itself();
     no_processor_polls_during_a_forbid();
     idle_unlocked_drops_the_lock_around_the_halt();
+    idle_unlocked_expires_the_timers();
+    an_idle_processor_stays_halted_until_kicked();
+    an_idle_owner_looks_around_at_every_interrupt();
+    a_held_processor_looks_around_at_every_interrupt();
+    a_held_processor_is_not_kicked_for_a_task_it_cannot_take();
+    a_task_suspended_by_a_yields_poll_waits_to_be_resumed();
+    a_quiet_wait_ends_with_its_signals_or_its_time();
+    an_end_wakes_a_boot_task_that_waits_quietly();
     a_sleep_ends_when_any_processor_finds_it_over();
     a_semaphore_passes_between_processors();
     a_request_made_while_one_is_carried_out_is_kept();

@@ -619,7 +619,7 @@ struct ExecOps {
             e.run_rescue();
             bool input = true;
             if (e.m_->cpu.exit == ExitReason::None && !(may_switch && e.next_task() >= 0)) {
-                input = e.idle_core();
+                input = e.idle_core(may_switch);
                 e.run_rescue();  // a request the halt ended for
             }
             e.poll_nest_ = outer;
@@ -707,7 +707,7 @@ struct ExecOps {
             const bool ctrl_c = (recvd & SIGBREAKF_CTRL_C) != 0;
             // Ctrl+C also cuts a non-boot task's Delay short.
             const bool wake = e.tasks_[id].sleeping
-                                  ? ((ctrl_c && id != 0) ||
+                                  ? ((ctrl_c && id != 0 && !e.tasks_[id].sleep_quiet) ||
                                      (recvd & e.tasks_[id].sleep_signals) != 0)
                                   : ((recvd & wanted) != 0 || (id == 0 && ctrl_c));
             if (wake) {
@@ -3738,6 +3738,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         kicks_[core] = 0;
     }
     idle_cores_ = 0;
+    keeping_cores_ = 0;
     waiting_ = 0;
     lock_stats_ = LockStats{};
     forbid_scopes_ = 0;
@@ -5411,6 +5412,10 @@ void Exec::expire_timers() {
 }
 
 void Exec::sleep_us(u64 us) {
+    sleep_task(us, false);
+}
+
+void Exec::sleep_task(u64 us, bool quiet) {
     if (m_ == nullptr || us == 0 || task_host_.now_us == nullptr) {
         return;
     }
@@ -5431,10 +5436,11 @@ void Exec::sleep_us(u64 us) {
     const u64 deadline = (~u64(0) - now < us) ? ~u64(0) : now + us;
     tasks_[cur].sleeping = true;
     tasks_[cur].sleep_deadline_us = deadline;
+    tasks_[cur].sleep_quiet = quiet;
 
     const u32 cur_addr = tasks_[cur].task_addr;
     Bus b(*m_);
-    if (cur != 0 && cur_addr != 0) {
+    if (cur != 0 && cur_addr != 0 && !quiet) {
         const u32 recvd = b.r32(cur_addr + TC_SIGRECVD);
         if (b.ok() && (recvd & SIGBREAKF_CTRL_C) != 0) {
             b.w32(cur_addr + TC_SIGRECVD, recvd & ~SIGBREAKF_CTRL_C);
@@ -5459,7 +5465,7 @@ void Exec::sleep_us(u64 us) {
     // Ctrl+C wakes a non-boot task out of its sleep so that Break ends its
     // command; the boot task keeps its old end-of-delay check below.
     auto ctrl_c_break = [&]() -> bool {
-        if (cur == 0 || cur_addr == 0) {
+        if (cur == 0 || cur_addr == 0 || quiet) {
             return false;
         }
         const u32 recvd = b.r32(cur_addr + TC_SIGRECVD);
@@ -5564,7 +5570,7 @@ void Exec::sleep_us(u64 us) {
         }
     }
 
-    if (cur == 0 && m_->cpu.exit == ExitReason::None) {
+    if (cur == 0 && !quiet && m_->cpu.exit == ExitReason::None) {
         const u32 after = ExecOps::signals(*this, b);
         if (b.ok() && (after & SIGBREAKF_CTRL_C) != 0) {
             ExecOps::store_signals(*this, b, after & ~SIGBREAKF_CTRL_C);
@@ -5575,6 +5581,10 @@ void Exec::sleep_us(u64 us) {
 }
 
 bool Exec::sleep_turn(u64 us) {
+    return sleep_keeping_exit(us, false);
+}
+
+bool Exec::sleep_keeping_exit(u64 us, bool quiet) {
     if (m_ == nullptr || now_us() == 0 || sched_.current() < 0 || native::run_ended(*m_)) {
         return false;
     }
@@ -5586,7 +5596,7 @@ bool Exec::sleep_turn(u64 us) {
     if (outside) {
         cpu.exit = ExitReason::None;
     }
-    sleep_us(us);
+    sleep_task(us, quiet);
     if (cpu.exit != ExitReason::None) {
         return false;
     }
@@ -5627,6 +5637,27 @@ u32 Exec::wait_for(u32 mask, u64 us) {
         return 0;
     }
     return take();
+}
+
+bool Exec::await_signals(u32 mask, u64 us) {
+    if (m_ == nullptr || leave_if_removed() || now_us() == 0 || !may_wait()) {
+        return false;
+    }
+    const i32 cur = sched_.current();
+    Bus b(*m_);
+    if ((ExecOps::signals(*this, b) & mask) == 0) {
+        tasks_[cur].sleep_signals = mask;
+        const bool slept = sleep_keeping_exit(us, true);
+        tasks_[cur].sleep_signals = 0;
+        if (!slept || sched_.current() != cur) {
+            return false;
+        }
+    }
+    const u32 pending = ExecOps::signals(*this, b);
+    if (b.ok()) {
+        ExecOps::store_signals(*this, b, pending & ~mask);
+    }
+    return b.ok();
 }
 
 void Exec::signal_current_task(u32 mask) {
@@ -5817,7 +5848,10 @@ void Exec::end_for_rescue(u32 slot, const TaskInfo& info) {
     } else if (!current && slot == 0 && tc.run_state.run_depth != 0) {
         doom_program_of(slot);
         tasks_[0].run_state.stop = true;
-        signal_task(info.task_addr, SIGBREAKF_CTRL_C);
+        // A quiet wait, which Ctrl+C leaves alone, ends as well.
+        const TaskContext& boot = tasks_[0];
+        const u32 quiet = boot.sleeping && boot.sleep_quiet ? boot.sleep_signals : 0;
+        signal_task(info.task_addr, SIGBREAKF_CTRL_C | quiet);
     } else if (!current && slot != 0 && tc.native_task && tc.run_state.run_depth != 0) {
         doom_program_of(slot);
         stop_command_of(slot);
@@ -6652,13 +6686,8 @@ void Exec::maybe_preempt() {
     if (sched_.active_count() <= 1 && !has_timers && !pending_switch() && !must_leave()) {
         return;
     }
-    const bool slice_ended =
-        task_host_.slice_over != nullptr && task_host_.slice_over(task_host_.ctx);
+    const bool slice_ended = poll_at_slice_end();
     if (slice_ended) {
-        if (task_host_.poll != nullptr) {
-            const PollScope poll(*this);
-            task_host_.poll(task_host_.ctx);
-        }
         expire_timers();
     }
     // A switch that is due waits for the patch run to end.
@@ -6697,6 +6726,17 @@ void Exec::maybe_preempt() {
             give_way();
         }
     }
+}
+
+bool Exec::poll_at_slice_end() {
+    if (task_host_.slice_over == nullptr || !task_host_.slice_over(task_host_.ctx)) {
+        return false;
+    }
+    if (task_host_.poll != nullptr) {
+        const PollScope poll(*this);
+        task_host_.poll(task_host_.ctx);
+    }
+    return true;
 }
 
 bool Exec::switch_to_task(i32 next_id) {
@@ -7270,8 +7310,10 @@ bool Exec::idle_unlocked() {
     }
     if (!must_leave()) {
         queue_current(b);
-        (void)idle_core();
+        (void)idle_core(false);
         run_rescue();  // a request the halt ended for
+        // The halted processors leave the timers to those that go on.
+        expire_timers();
         if (abandon_if_removed(b)) {
             return true;
         }
@@ -7433,7 +7475,7 @@ void Exec::kick_cores() {
     const u32 count = cores();
     const auto idle = [&](u32 core) { return (idle_cores_ >> core & 1u) != 0; };
     // A Ready task only one processor may take wakes that one; for each of
-    // the others an idle processor wakes.
+    // the others an idle processor wakes, one that would take it.
     const i32 top = sched_.top_priority();
     u32 open = 0;
     for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
@@ -7449,7 +7491,8 @@ void Exec::kick_cores() {
         }
     }
     for (u32 core = 0; core < count && open != 0; ++core) {
-        if (core != me && idle(core) && sched_.allows(core)) {
+        if (core != me && idle(core) && (keeping_cores_ >> core & 1u) == 0 &&
+            sched_.allows(core)) {
             kick_core(core);
             --open;
         }
@@ -7503,7 +7546,7 @@ i32 Exec::core_elsewhere(i32 slot) const {
     return core == static_cast<i32>(this_core()) ? -1 : core;
 }
 
-bool Exec::idle_core() {
+bool Exec::idle_core(bool may_switch) {
     const u32 me = this_core();
     sched_.park();
     update_owner();  // blocking gives it up
@@ -7511,8 +7554,19 @@ bool Exec::idle_core() {
     // Read under the lock: a later kick finds this processor halting.
     const u32 seen = kicks_[me];
     idle_cores_ |= 1u << me;
+    keeping_cores_ = (keeping_cores_ & ~(1u << me)) | (may_switch ? 0u : 1u << me);
+    // The first processor polls the devices and looks after the timers, and
+    // whatever wakes a task for another kicks it. An owner keeps the others
+    // out, so only it can carry out what is asked of it meanwhile. One that
+    // keeps its task may resume it itself, which kicks nobody.
+    const bool stays = may_switch && me != 0 && !task_host_.lock->owned_by(me);
     release_core();
-    const bool input = task_host_.halt(task_host_.ctx, &kicks_[me], seen);
+    bool input = false;
+    do {
+        input = task_host_.halt(task_host_.ctx, &kicks_[me], seen);
+        // With no input to come, every processor looks whether every task
+        // waits.
+    } while (stays && input && __atomic_load_n(&kicks_[me], __ATOMIC_ACQUIRE) == seen);
     (void)acquire_core();
     idle_cores_ &= ~(1u << me);
     return input;
@@ -7648,6 +7702,21 @@ bool Exec::yield_in_native() {
         let_others_in();
         if (abandon_if_removed(gone)) {
             return false;
+        }
+        // No 68000 block ends in this code, and every other task may wait: here
+        // the devices are looked after, as at a preemption.
+        if (poll_at_slice_end()) {
+            if (abandon_if_removed(gone)) {
+                return false;
+            }
+            if (sched_.slot(static_cast<u32>(sched_.current())).suspended) {
+                hold_while_suspended(false);
+            }
+            // An End of this task ends its run here: the caller's work may be
+            // long in reaching a 68000 block.
+            if (m_->jit->stop_requested()) {
+                end_run(*m_, ExitReason::Stopped);
+            }
         }
     }
     expire_timers();

@@ -4359,6 +4359,8 @@ struct ExecTest {
     }
 
     static u32& load_depth(Exec& e) { return e.load_depth_; }
+    // Above 0 as in a patch called from C++ outside any run.
+    static u32& switch_hold(Exec& e) { return e.switch_hold_; }
     static u32 task_load_depth(const Exec& e, u32 id) { return e.tasks_[id].load_depth; }
     static u32 task_parent(const Exec& e, u32 id) { return e.tasks_[id].parent; }
     static void set_task_parent(Exec& e, u32 id, u32 parent) { e.tasks_[id].parent = parent; }
@@ -5804,6 +5806,76 @@ void yield_in_native_and_per_task_state() {
     CHECK_EQ(r.get8(r.base() + TDNestCnt), 0xFFu);
 }
 
+// No 68000 block ends in a native's work that only yields, and every other task
+// may be waiting: the yield is where the devices are polled once the time slice
+// has ended, and what the poll wakes runs from the same yield.
+void a_yield_at_the_end_of_a_slice_polls_the_devices() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+
+    CHECK(!g_exec.yield_in_native());
+    CHECK_EQ(host.poll_calls, 0u);
+
+    host.slice_over = true;
+    // Not where this task keeps the others from running.
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(!g_exec.yield_in_native());
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    ExecTest::switch_hold(g_exec) = 1;
+    CHECK(!g_exec.yield_in_native());
+    ExecTest::switch_hold(g_exec) = 0;
+    CHECK_EQ(host.poll_calls, 0u);
+
+    // A yield the poll itself makes does not poll again.
+    host.on_poll = [](void*) { CHECK(!g_exec.yield_in_native()); };
+    CHECK(!g_exec.yield_in_native());
+    CHECK_EQ(host.poll_calls, 1u);
+
+    // As a poll that signals a waiting task.
+    static u32 woken;
+    woken = setup_child_task(r, kData + 0x100, kData + 0x2000, 0, "woken", kNames);
+    host.on_poll = [](void*) {
+        CHECK_EQ(g_exec.spawn_native(woken, [](void*) {}, nullptr, 0, false), woken);
+    };
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(host.poll_calls, 2u);
+    CHECK_EQ(host.switches.size(), 1u);
+    CHECK_EQ(host.switches[0].to, 1u);
+    g_exec.set_task_host(TaskHost{});
+}
+
+// An End of the running task that a yield's poll takes ends its run there, for
+// the native's own work to see.
+void an_end_taken_by_a_yields_poll_ends_the_run_at_once() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    static u32 boot;
+    boot = make_test_task(r, kData);
+    host.on_poll = [](void*) {
+        g_exec.request_rescue(Rescue::End, 0, boot);
+        g_exec.run_rescue();
+    };
+    static bool ended;
+    ended = false;
+    host.slice_over = true;
+    const u16 work = g_jit.add_native(
+        [](void*, Machine& m) {
+            (void)g_exec.yield_in_native();
+            ended = m.cpu.exit == ExitReason::Stopped;
+        },
+        nullptr, "work");
+    r.code(kCode, {static_cast<u16>(0xA000 | work), 0x4EF8, 0x0400});  // work ; JMP $400.w
+    g_jit.flush();
+    CHECK_EQ(r.go(kCode), ExitReason::Stopped);
+    CHECK_EQ(host.poll_calls, 1u);
+    CHECK(ended);
+    r.cpu().exit = ExitReason::None;
+    g_exec.set_task_host(TaskHost{});
+}
+
 void task_info_reports_the_occupying_slots_only() {
     Rig r;
     const u32 boot = make_test_task(r, kData);
@@ -6845,6 +6917,8 @@ int main() {
     every_registered_timer_hook_runs();
     every_registered_drop_hook_sees_a_removed_task();
     yield_in_native_and_per_task_state();
+    a_yield_at_the_end_of_a_slice_polls_the_devices();
+    an_end_taken_by_a_yields_poll_ends_the_run_at_once();
     task_info_reports_the_occupying_slots_only();
     a_task_holding_forbid_is_suspended_and_resumed();
     the_only_task_waits_while_suspended_until_resumed();

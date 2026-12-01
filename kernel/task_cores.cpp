@@ -81,6 +81,11 @@ bool halt(void*, const u32* kicks, u32 seen) {
     } else {
         irq_enable();
     }
+    // A processor may halt time after time without the lock, so the end of the
+    // machine's work has to reach it here too.
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+        halt_cpu();
+    }
     return usb_keyboard_status() == UsbStatus::Ready;
 }
 
