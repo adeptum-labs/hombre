@@ -94,6 +94,8 @@ The wiki has the full story:
   the processor, firmware, display, input and disks Hombre needs.
 - **[How it works](https://github.com/adeptum-labs/hombre/wiki/How-It-Works)**:
   the design, explained with diagrams.
+- **[The Amiga hardware](https://github.com/adeptum-labs/hombre/wiki/Amiga-Hardware)**:
+  the chips Amiga programs find, register by register, with diagrams.
 - **[The kernel](https://github.com/adeptum-labs/hombre/wiki/Kernel)**:
   the boot, memory and faults, with diagrams.
 - **[Processor and tasks](https://github.com/adeptum-labs/hombre/wiki/Kernel-Processor)**:
