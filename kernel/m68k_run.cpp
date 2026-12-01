@@ -30,6 +30,7 @@
 #include "../common/console_keys.hpp"
 #include "../common/dos_date.hpp"
 #include "../common/format.hpp"
+#include "../common/hardware/amiga_hardware.hpp"
 #include "../common/libs/audio_device.hpp"
 #include "../common/libs/cybergraphics.hpp"
 #include "../common/libs/display_modes.hpp"
@@ -120,6 +121,8 @@ constexpr u8 kWheelDownCode = 0x7B;
 // constructor run.
 constinit m68k::Machine machine{};
 constinit m68k::Jit jit{};
+// The Amiga's registers, which translated code reaches in place of memory.
+constinit AmigaHardware amiga_hardware{};
 // The page allocator start() was given, kept for the system monitor.
 constinit PhysAllocator* page_allocator = nullptr;
 constinit Exec exec{};
@@ -1388,6 +1391,19 @@ u64 task_host_now_us(void*) {
     return clock_us();
 }
 
+// The time the hardware's counters run on, read by any processor.
+u64 hardware_now_us(void*) {
+    return clock_us();
+}
+
+u32 hardware_read(void*, u32 address, u32 bytes) {
+    return amiga_hardware.read(address, bytes);
+}
+
+void hardware_write(void*, u32 address, u32 bytes, u32 value) {
+    amiga_hardware.write(address, bytes, value);
+}
+
 constexpr bool is_console_printable(u8 c) {
     return (c >= 0x20 && c <= 0x7e) || c >= 0xa0;
 }
@@ -1535,6 +1551,12 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
         return false;
     }
     jit.set_address_mask(address_mask);
+    amiga_hardware.init(&hardware_now_us, nullptr);
+    if (!jit.set_hardware({&hardware_read, &hardware_write, nullptr, kHardwareStart,
+                           kHardwareEnd})) {
+        fail("translator hardware failed");
+        return false;
+    }
     g_log = &log_line;
     jit.set_stack_probe(&host_stack_left, nullptr);
     TaskHost host{&task_host_create,     &task_host_switch, &task_host_destroy,
