@@ -4458,6 +4458,12 @@ u32 Exec::make_native_device(const char* name, u16 version, const NativeVector* 
     return make_native_node(name, version, NT_DEVICE, DeviceList, fns, count, ctx, pos_size, slots);
 }
 
+u32 Exec::make_native_resource(const char* name, u16 version, const NativeVector* fns, u32 count,
+                               void* ctx, u32 pos_size, FunctionSlot* slots) {
+    return make_native_node(name, version, NT_RESOURCE, ResourceList, fns, count, ctx, pos_size,
+                            slots);
+}
+
 bool Exec::add_library_provider(const LibraryProvider& provider) {
     if (provider.leaf == nullptr || provider.make == nullptr ||
         provider_count_ == kMaxLibraryProviders) {

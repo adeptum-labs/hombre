@@ -586,6 +586,13 @@ public:
                            void* ctx = nullptr, u32 pos_size = ndk::LIB_SIZE,
                            FunctionSlot* slots = nullptr);
 
+    // Like make_native_library, but sets LN_TYPE = NT_RESOURCE and enqueues
+    // on ExecBase->ResourceList, where OpenResource finds it.
+    // helper: builds a native library
+    u32 make_native_resource(const char* name, u16 version, const NativeVector* fns, u32 count,
+                             void* ctx = nullptr, u32 pos_size = ndk::LIB_SIZE,
+                             FunctionSlot* slots = nullptr);
+
     // OpenLibrary of a library not in the list asks this for LIBS:<name>.
     // It may be set before init and is kept across it.
     // helper: sets Hombre up
