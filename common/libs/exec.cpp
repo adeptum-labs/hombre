@@ -3949,7 +3949,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         host.window_written = ExecOps::window_written_hook;
         if (!jit.set_core_host(host)) {
             LogLine().text("exec: the translator cannot serve several processors").send();
-            task_host_.lock->unlock();
+            unlock_core();
             multi_ = false;
             m_ = nullptr;
             return false;
@@ -7339,11 +7339,7 @@ void Exec::lock_core() {
     const u32 core = this_core();
     if (!task_host_.lock->try_lock(core)) {
         const u64 from = now_us();
-        __atomic_add_fetch(&waiting_, 1, __ATOMIC_RELAXED);
-        while (!task_host_.lock->try_lock(core)) {
-            task_host_.relax(task_host_.ctx);
-        }
-        __atomic_sub_fetch(&waiting_, 1, __ATOMIC_RELAXED);
+        wait_for_lock(core, from);
         const u64 waited = now_us() - from;
         count_up(lock_stats_.waits, 1);
         count_up(lock_stats_.waited_us, waited);
@@ -7352,6 +7348,44 @@ void Exec::lock_core() {
         }
     }
     count_up(lock_stats_.takes, 1);
+}
+
+// A holder is soon done as a rule, and an owner is not: a processor looks for
+// the lock a short while unless another owns it, and then halts, so that it
+// takes no time of the host's. Woken by a release that named it, it looks as
+// long again, as the lock may soon be let go once more. One that has waited
+// long has a turn.
+void Exec::wait_for_lock(u32 core, u64 from) {
+    LibraryLock<>& lock = *task_host_.lock;
+    __atomic_fetch_or(&waiting_, 1u << core, __ATOMIC_RELAXED);
+    u64 looking_from = from;
+    do {
+        const u64 now = now_us();
+        if (now - from >= kTurnAfterUs) {
+            lock.give_turn(core);
+        }
+        if (task_host_.park == nullptr ||
+            (now - looking_from < kLookUs && !lock.owned_elsewhere(core))) {
+            task_host_.relax(task_host_.ctx);
+        } else if (lock.note_waiter(core)) {
+            task_host_.park(task_host_.ctx, core);
+            if (!lock.noted(core)) {
+                looking_from = now_us();
+            }
+        }
+    } while (!lock.try_lock(core));
+    __atomic_fetch_and(&waiting_, ~(1u << core), __ATOMIC_RELAXED);
+}
+
+void Exec::unlock_core() {
+    const u32 next = task_host_.lock->unlock();
+    if (next != LibraryLock<>::kNobody) {
+        task_host_.kick(task_host_.ctx, next);
+    }
+}
+
+bool Exec::waits_for_lock(u32 core) const {
+    return (__atomic_load_n(&waiting_, __ATOMIC_RELAXED) >> core & 1u) != 0;
 }
 
 Exec::LockStats Exec::lock_stats() const {
@@ -7365,9 +7399,12 @@ void Exec::let_others_in() {
     if (!multi_ || __atomic_load_n(&waiting_, __ATOMIC_RELAXED) == 0) {
         return;
     }
+    // One that halts for the lock takes a while to wake: it has a turn, so
+    // that the lock stays its to take.
+    task_host_.lock->give_waiter_turn();
     release_core();
     // The lock has no queue: taken back at once, it would be gone again before
-    // a waiting processor saw it free.
+    // a processor that looks for it saw it free.
     for (u32 turn = 0; turn < kLetInTurns && !task_host_.lock->held() &&
                        __atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0;
          ++turn) {
@@ -7380,7 +7417,7 @@ void Exec::release_core() {
     // A Task that cannot be written leaves the saved context whole.
     (void)store_context(sched_.current());
     sched_.unbind();
-    task_host_.lock->unlock();
+    unlock_core();
 }
 
 bool Exec::acquire_core() {

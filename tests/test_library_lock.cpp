@@ -25,7 +25,11 @@
 #include "check.hpp"
 
 #include <atomic>
+#include <condition_variable>
+#include <csignal>
+#include <mutex>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace hombre;
@@ -33,6 +37,14 @@ using namespace hombre;
 namespace {
 
 constexpr u32 kThreads = 4;
+
+// As CHECK, from any thread: nothing is counted.
+#define CHECK_FROM_THREAD(expr)                    \
+    do {                                           \
+        if (!(expr)) {                             \
+            check::fail(__FILE__, __LINE__, #expr); \
+        }                                          \
+    } while (false)
 
 // A wait that lets another thread run, and counts each thread's turns.
 struct CountingPause {
@@ -245,14 +257,250 @@ void ownership_passes_between_contending_threads() {
     CHECK_EQ(lock.owner(), Lock::kNobody);
 }
 
+void a_release_names_a_noted_processor_once() {
+    Lock lock;
+    lock.lock(0);
+    CHECK(lock.note_waiter(2));
+    CHECK(lock.note_waiter(1));
+    CHECK(lock.noted(1) && lock.noted(2));
+    CHECK_EQ(lock.unlock(), 1u);
+    CHECK(!lock.noted(1));
+    CHECK(lock.noted(2));
+    // A free lock is nothing to halt for.
+    CHECK(!lock.note_waiter(3));
+    CHECK(!lock.noted(3));
+    lock.lock(1);
+    CHECK_EQ(lock.unlock(), 2u);
+    lock.lock(3);
+    CHECK_EQ(lock.unlock(), Lock::kNobody);
+}
+
+// The noted processors are woken going round from the one that lets go, also
+// past the last the system can have.
+void releases_wake_the_noted_processors_going_round() {
+    Lock lock;
+    lock.lock(2);
+    CHECK(lock.note_waiter(0));
+    CHECK(lock.note_waiter(31));
+    CHECK_EQ(lock.unlock(), 31u);
+    lock.lock(31);
+    CHECK(lock.note_waiter(1));
+    CHECK_EQ(lock.unlock(), 0u);
+    lock.lock(0);
+    CHECK_EQ(lock.unlock(), 1u);
+}
+
+void a_processor_that_takes_the_lock_is_noted_no_more() {
+    Lock lock;
+    lock.lock(0);
+    CHECK(lock.note_waiter(1));
+    CHECK(lock.note_waiter(2));
+    CHECK_EQ(lock.unlock(), 1u);
+    CHECK(lock.try_lock(2));  // before the one woken
+    CHECK(!lock.noted(2));
+    CHECK_EQ(lock.unlock(), Lock::kNobody);
+}
+
+void only_the_owner_is_woken_while_there_is_one() {
+    Lock lock;
+    lock.lock(1);
+    CHECK(lock.claim(1));
+    CHECK(lock.owned_elsewhere(2));
+    CHECK(!lock.owned_elsewhere(1));
+    CHECK(lock.note_waiter(2));
+    CHECK_EQ(lock.unlock(), Lock::kNobody);
+    CHECK(lock.noted(2));
+    // The owner waits only for an interrupt handler that got past it.
+    CHECK(lock.try_lock_past_owner(0));
+    CHECK(lock.note_waiter(1));
+    CHECK_EQ(lock.unlock(), 1u);
+    lock.lock(1);
+    CHECK(lock.disclaim(1));
+    CHECK(!lock.owned_elsewhere(2));
+    CHECK_EQ(lock.unlock(), 2u);
+}
+
+void a_processor_with_a_turn_goes_next() {
+    Lock lock;
+    lock.lock(0);
+    CHECK(lock.note_waiter(1));
+    CHECK(lock.note_waiter(2));
+    lock.give_turn(2);
+    CHECK_EQ(lock.unlock(), 2u);
+    CHECK(!lock.try_lock(0));
+    CHECK(!lock.try_lock(1));
+    // Free, but nothing for it to take yet.
+    CHECK(lock.note_waiter(1));
+    CHECK(!lock.note_waiter(2));
+    CHECK(lock.try_lock(2));
+    CHECK_EQ(lock.unlock(), 1u);
+    CHECK(lock.try_lock(0));  // the turn is used up
+    lock.unlock();
+}
+
+// Turns go round in the order of the processors' numbers, so that one given a
+// turn again waits behind the others that have one.
+void turns_go_round() {
+    Lock lock;
+    lock.lock(0);
+    lock.give_turn(3);
+    lock.give_turn(1);
+    lock.give_turn(2);
+    lock.unlock();
+    CHECK(!lock.try_lock(2));
+    CHECK(!lock.try_lock(3));
+    CHECK(lock.try_lock(1));
+    lock.give_turn(1);
+    lock.unlock();
+    CHECK(!lock.try_lock(1));
+    CHECK(!lock.try_lock(3));
+    CHECK(lock.try_lock(2));
+    lock.unlock();
+    CHECK(!lock.try_lock(1));
+    CHECK(lock.try_lock(3));
+    lock.unlock();
+    CHECK(lock.try_lock(1));
+    lock.unlock();
+    CHECK(lock.try_lock(0));
+    lock.unlock();
+}
+
+void nothing_stands_in_front_of_the_owner() {
+    Lock lock;
+    lock.lock(1);
+    CHECK(lock.claim(1));
+    lock.give_turn(2);
+    lock.unlock();
+    CHECK(!lock.try_lock(2));
+    CHECK(lock.note_waiter(2));
+    CHECK(!lock.note_waiter(1));
+    CHECK(lock.try_lock(1));
+    CHECK_EQ(lock.unlock(), Lock::kNobody);
+    CHECK(lock.try_lock_past_owner(0));  // whoever has a turn
+    lock.unlock();
+    CHECK(lock.try_lock(1));
+    CHECK(lock.disclaim(1));
+    CHECK_EQ(lock.unlock(), 2u);
+    CHECK(!lock.try_lock(1));
+    CHECK(lock.try_lock(2));
+    lock.unlock();
+    // An interrupt handler gets past a turn and leaves it to be had.
+    lock.give_turn(3);
+    CHECK(lock.try_lock_past_owner(0));
+    lock.unlock();
+    CHECK(!lock.try_lock(0));
+    CHECK(lock.try_lock(3));
+    lock.unlock();
+}
+
+void the_holder_gives_a_noted_processor_its_turn() {
+    Lock lock;
+    lock.lock(0);
+    lock.give_waiter_turn();  // nobody is noted
+    CHECK_EQ(lock.unlock(), Lock::kNobody);
+    lock.lock(0);
+    CHECK(lock.note_waiter(2));
+    lock.give_waiter_turn();
+    CHECK_EQ(lock.unlock(), 2u);
+    CHECK(!lock.try_lock(0));
+    CHECK(lock.try_lock(2));
+    lock.unlock();
+}
+
+// Processors that halt until a release names them, with no tick to wake them
+// otherwise: a wake that is lost, or a turn nobody takes, leaves the test
+// stuck.
+void halting_waiters_lose_no_wake() {
+    constexpr u32 kRounds = 4000;
+    struct Halt {
+        std::mutex mutex;
+        std::condition_variable woken;
+    };
+    Lock lock;
+    Halt halts[kThreads];
+    u64 counter = 0;
+    u32 last = Lock::kNobody;
+    std::atomic<u32> intruded{0};
+    std::atomic<u64> halted{0};
+    const auto release = [&] {
+        const u32 next = lock.unlock();
+        if (next != Lock::kNobody) {
+            { const std::lock_guard held(halts[next].mutex); }
+            halts[next].woken.notify_all();
+        }
+    };
+    const auto acquire = [&](u32 i) {
+        for (u32 failed = 1; !lock.try_lock(i); ++failed) {
+            if (failed % 3 == 0) {
+                lock.give_turn(i);
+            }
+            if (lock.note_waiter(i)) {
+                ++halted;
+                std::unique_lock held(halts[i].mutex);
+                halts[i].woken.wait(held, [&] { return !lock.noted(i); });
+            }
+        }
+    };
+    std::vector<std::thread> threads;
+    for (u32 i = 0; i < kThreads; ++i) {
+        threads.emplace_back([&, i] {
+            CountingPause::thread = i;
+            for (u32 n = 0; n < kRounds; ++n) {
+                acquire(i);
+                ++counter;
+                if (n % 5 == i) {
+                    CHECK_FROM_THREAD(lock.claim(i));
+                    last = i;
+                    release();
+                    std::this_thread::yield();
+                    acquire(i);
+                    intruded += last != i;
+                    CHECK_FROM_THREAD(lock.disclaim(i));
+                } else if (n % 7 == i) {
+                    lock.give_waiter_turn();
+                }
+                release();
+            }
+        });
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    CHECK_EQ(counter, u64{kThreads} * kRounds);
+    CHECK_EQ(intruded.load(), 0u);
+    CHECK(halted.load() > 0);
+    for (u32 i = 0; i < kThreads; ++i) {
+        CHECK(!lock.noted(i));
+        CHECK(lock.try_lock(i));  // no turn is left over
+        lock.unlock();
+    }
+}
+
+void stuck(int) {
+    static constexpr char kText[] = "test_library_lock: a processor was never woken\n";
+    (void)!write(STDERR_FILENO, kText, sizeof kText - 1);
+    _exit(1);
+}
+
 }
 
 int main() {
+    std::signal(SIGALRM, stuck);
+    alarm(120);
     one_processor_holds_it_at_a_time();
     only_the_holder_becomes_the_owner();
     an_owned_lock_refuses_every_other_processor();
+    a_release_names_a_noted_processor_once();
+    releases_wake_the_noted_processors_going_round();
+    a_processor_that_takes_the_lock_is_noted_no_more();
+    only_the_owner_is_woken_while_there_is_one();
+    a_processor_with_a_turn_goes_next();
+    turns_go_round();
+    nothing_stands_in_front_of_the_owner();
+    the_holder_gives_a_noted_processor_its_turn();
     threads_count_under_contention();
     waiters_stay_out_between_the_owners_holds();
     ownership_passes_between_contending_threads();
+    halting_waiters_lose_no_wake();
     return check::finish("test_library_lock");
 }

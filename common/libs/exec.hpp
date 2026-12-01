@@ -416,6 +416,13 @@ struct TaskHost {
     // to end, and gives it the normal rate again before the processor goes on
     // to anything else. Optional.
     void (*slow_tick)(void* ctx, bool slow) = nullptr;
+    // Halts the calling processor, which waits for the lock and is noted with
+    // it, until an interrupt, such as the kick of the release that names it or
+    // its timer tick. Returns at once, without halting, once the lock has it
+    // noted no more: it looks with interrupts off and halts with no interrupt
+    // in between. Where interrupts are off as it is called, it does not halt.
+    // Optional: without it a processor that waits for the lock looks on.
+    void (*park)(void* ctx, u32 core) = nullptr;
 };
 
 // Called at slice end, yield points, and before idling in Wait/Delay to
@@ -700,6 +707,10 @@ public:
         u64 longest_us = 0;
     };
     LockStats lock_stats() const;  // helper: the monitor's figure
+
+    // Whether the processor waits for the lock, so that it runs no task
+    // meanwhile. Asked without the lock.
+    bool waits_for_lock(u32 core) const;  // helper: the monitor's figure
 
     // Whether another processor removed the running task and this is a call of
     // the task's own code, not of the scheduler's on its stack. It is then left
@@ -1263,6 +1274,12 @@ private:
     bool& pending_switch() { return pending_switch_[this_core()]; }
     // Waits until the lock is this processor's.
     void lock_core();
+    // Looks for the lock, which another processor had at from, and halts for
+    // it, until it is this one's.
+    void wait_for_lock(u32 core, u64 from);
+    // Drops the lock and wakes the processor that halts for it and is to have
+    // it next.
+    void unlock_core();
     // Drops the lock for a processor that waits for it and takes it back once
     // one has had it. The caller's task stays this processor's.
     void let_others_in();
@@ -1552,14 +1569,18 @@ private:
     bool multi_ = false;
     // Counts the kicks of each processor, which its halt looks at.
     u32 kicks_[Scheduler::kMaxCores]{};
-    // The processors that wait for the lock, and what the waits came to; only
-    // its holder adds to the figures.
+    // The processors that wait for the lock, a bit for each, and what the
+    // waits came to; only its holder adds to the figures.
     u32 waiting_ = 0;
     LockStats lock_stats_{};
     void (*rescue_source_)(void* ctx) = nullptr;
     void* rescue_source_ctx_ = nullptr;
     // How long a processor that lets another in looks for it to take the lock.
     static constexpr u32 kLetInTurns = 1000;
+    // How long a processor looks for a lock nobody else owns before it halts
+    // for it, and how long it waits before it has a turn.
+    static constexpr u64 kLookUs = 50;
+    static constexpr u64 kTurnAfterUs = 1000;
     // The processors that halt in idle_core and were not kicked since.
     u32 idle_cores_ = 0;
     // Those whose latest halt there was to keep their task.

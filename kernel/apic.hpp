@@ -47,6 +47,9 @@ inline void irq_disable() {
     asm volatile("cli" : : : "memory");
 }
 
+// The interrupt flag among those irq_save answers.
+inline constexpr u64 kRflagsInterrupt = 1ull << 9;
+
 inline u64 irq_save() {
     u64 flags;
     asm volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
@@ -54,7 +57,7 @@ inline u64 irq_save() {
 }
 
 inline void irq_restore(u64 flags) {
-    if ((flags & (1ull << 9)) != 0) {
+    if ((flags & kRflagsInterrupt) != 0) {
         irq_enable();
     }
 }

@@ -54,8 +54,9 @@ struct MonitorStranded {
 
 struct MonitorHost {
     // The scheduler slot that the numbered processor runs and its task. False
-    // while another processor keeps it out, as under Forbid, when it only
-    // waits. Asked without the lock, by each processor of itself.
+    // while it only waits: for the lock, or while another processor keeps it
+    // out, as under Forbid. Asked without the lock, by each processor of
+    // itself.
     bool (*current_task)(u32 core, i32& slot, u32& task_addr) = nullptr;
     // Takes the system's lock if no processor holds it, so that snapshot,
     // inspect, refresh_screen and stranded may read what the tasks keep; leave

@@ -70,14 +70,15 @@ void kick(void*, u32 core) {
     smp_wake(cpu_of[core]);
 }
 
-// Interrupts come on only as the processor halts, so a kick sent after the
-// look at the count ends the halt, as does the interrupt that follows the end
-// of the machine's work.
-bool halt(void*, const u32* kicks, u32 seen) {
+// Halts until the next interrupt, with interrupts on afterwards, unless due
+// says there is nothing to wait for. Interrupts come on only as the processor
+// halts, so a wake sent after that look ends the halt, as does the interrupt
+// that follows the end of the machine's work.
+template <typename Due>
+void halt_while(Due due) {
     PerCpu& cpu = this_cpu();
     irq_disable();
-    if (__atomic_load_n(kicks, __ATOMIC_ACQUIRE) == seen &&
-        !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+    if (due() && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
         cpu.halted = true;
         asm volatile("sti; hlt" : : : "memory");
         cpu.halted = false;
@@ -89,6 +90,10 @@ bool halt(void*, const u32* kicks, u32 seen) {
     if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
         halt_cpu();
     }
+}
+
+bool halt(void*, const u32* kicks, u32 seen) {
+    halt_while([&] { return __atomic_load_n(kicks, __ATOMIC_ACQUIRE) == seen; });
     return usb_keyboard_status() == UsbStatus::Ready;
 }
 
@@ -117,6 +122,15 @@ void relax(void*) {
         halt_cpu();
     }
     asm volatile("pause" : : : "memory");
+}
+
+// A halt would turn interrupts on, so one that waits with them off looks on.
+void park(void*, u32 core) {
+    if ((irq_save() & kRflagsInterrupt) == 0) {
+        relax(nullptr);
+        return;
+    }
+    halt_while([core] { return library_lock.noted(core); });
 }
 
 // What an application processor runs from its halt loop: it leaves that
@@ -163,6 +177,14 @@ void task_cores_host(TaskHost& host) {
     host.serialize = serialize;
     host.relax = relax;
     host.slow_tick = slow_tick;
+    host.park = park;
+}
+
+void task_cores_unlock() {
+    const u32 next = library_lock.unlock();
+    if (next != LibraryLock<>::kNobody) {
+        kick(nullptr, next);
+    }
 }
 
 void task_cores_start() {

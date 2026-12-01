@@ -1132,7 +1132,7 @@ bool monitor_current_task(u32 core, i32& slot, u32& task_addr) {
     slot = exec.scheduler().current_of(core);
     task_addr = slot >= 0 ? exec.scheduler().slot(static_cast<u32>(slot)).task_addr : 0;
     const u32 owner = task_cores_lock().owner();
-    return owner == LibraryLock<>::kNobody || owner == core;
+    return !exec.waits_for_lock(core) && (owner == LibraryLock<>::kNobody || owner == core);
 }
 
 bool monitor_enter() {
@@ -1141,7 +1141,7 @@ bool monitor_enter() {
 
 void monitor_leave() {
     if (exec.multiprocessor()) {
-        task_cores_lock().unlock();
+        task_cores_unlock();
     }
 }
 

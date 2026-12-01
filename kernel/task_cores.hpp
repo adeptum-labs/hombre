@@ -63,6 +63,10 @@ void task_cores_start();
 // The lock of the system's code, which task_cores_host hands out.
 LibraryLock<>& task_cores_lock();
 
+// Drops that lock, which the caller holds, and wakes the processor that halts
+// for it and is to have it next. For a holder outside exec.
+void task_cores_unlock();
+
 // How many processors task_cores_prepare found to run tasks.
 u32 task_cores_count();
 
@@ -82,7 +86,7 @@ void task_cores_tick(const TrapFrame& frame, bool slice_end, m68k::Jit& jit);
 bool task_cores_sample(u32 core, CoreSample& out);
 
 // Ends the work of the machine: the caller, which holds the lock, halts for
-// good, and every other processor does as it next waits for the lock or comes
+// good, and every other processor does as it next looks for the lock or comes
 // out of a halt, which the caller interrupts.
 [[noreturn]] void task_cores_halt_machine();
 

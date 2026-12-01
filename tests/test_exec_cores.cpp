@@ -178,6 +178,7 @@ public:
         h.serialize = serialize;
         h.relax = relax;
         h.slow_tick = slow_tick;
+        h.park = park;
         return h;
     }
 
@@ -230,14 +231,19 @@ public:
     u32 slowings[Scheduler::kMaxCores]{};
     u32 slow_halts[Scheduler::kMaxCores]{};
     bool halted[Scheduler::kMaxCores]{};
+    // How often each processor halted for the lock, and whether it does now.
+    u32 parks[Scheduler::kMaxCores]{};
+    bool parked[Scheduler::kMaxCores]{};
     bool slice_ended[Scheduler::kMaxCores]{};
     bool input = false;  // whether input can come, as a halt answers
     u64 now_us = 0;
     // Run once, in the next halt before it looks at the kicks, in the next
-    // poll, in the next serialization, which a processor does on its way into
-    // new blocks, and in the next turn of a wait for another processor, as an
-    // interrupt there would.
+    // halt for the lock before it looks whether it is still noted, in the
+    // next poll, in the next serialization, which a processor does on its way
+    // into new blocks, and in the next turn of a wait for another processor,
+    // as an interrupt there would.
     std::function<void()> before_halt;
+    std::function<void()> before_park;
     std::function<void()> on_poll;
     std::function<void()> on_serialize;
     std::function<void()> on_relax;
@@ -263,6 +269,23 @@ protected:
         return input;
     }
 
+    // As halt_core, for a processor that waits for the lock: it hands the
+    // thread back while the lock has it noted.
+    virtual void park_core(u32 me) {
+        HOST_CHECK(!lock.held_by(me));
+        HOST_CHECK(++spins_ < kStuck);
+        ++parks[me];
+        if (before_park) {
+            std::exchange(before_park, nullptr)();
+        }
+        if (lock.noted(me)) {
+            parked[me] = true;
+            run(back_from(me));
+            parked[me] = false;
+        }
+    }
+
+    virtual u64 clock() { return now_us; }
     virtual void kicked(u32 core) { kicks.push_back(core); }
     virtual bool take_slice() { return std::exchange(slice_ended[t_core], false); }
 
@@ -331,7 +354,7 @@ private:
             std::exchange(p.on_poll, nullptr)();
         }
     }
-    static u64 now(void* ctx) { return of(ctx).now_us; }
+    static u64 now(void* ctx) { return of(ctx).clock(); }
     static u32 core_of(void*) { return t_core; }
     static u32 core_count_of(void* ctx) { return of(ctx).count; }
     static void kick(void* ctx, u32 core) { of(ctx).kicked(core); }
@@ -340,6 +363,11 @@ private:
     }
     static void serialize(void* ctx) { of(ctx).entering_new_code(); }
     static void relax(void* ctx) { of(ctx).wait_turn(); }
+    static void park(void* ctx, u32 core) {
+        HOST_CHECK(core == t_core);
+        HOST_CHECK(!of(ctx).slow[core]);
+        of(ctx).park_core(core);
+    }
     // Changed only without the lock, and only to the other rate. A processor
     // that is slowed goes to nothing but its halt.
     static void slow_tick(void* ctx, bool slow) {
@@ -362,9 +390,10 @@ private:
 };
 
 // Processors that are host threads, the tasks' stacks moving between them. A
-// halted one wakes only when it is kicked, so that a lost wake leaves the test
-// stuck, which the watchdog ends; a tick ends each processor's slice now and
-// then.
+// halted one wakes only when it is kicked, and one halted for the lock only
+// when it is kicked after the lock named it, so that a lost wake leaves the
+// test stuck, which the watchdog ends; a tick ends each processor's slice now
+// and then.
 class ThreadProcessors : public Processors {
 public:
     explicit ThreadProcessors(u32 processors) : Processors(processors) {
@@ -412,19 +441,25 @@ public:
     // How often a task went on on another thread than it last ran on.
     u32 moves() const { return moves_; }
 
+    // How often a processor halted for the lock.
+    u32 lock_halts() const { return lock_halts_; }
+
 protected:
     bool halt_core(const u32* kicks, u32 seen) override {
-        const u32 me = t_core;
-        HOST_CHECK(!lock.held_by(me));
-        std::unique_lock held(mutex_[me]);
-        woken_[me].wait(held, [&] {
-            return done_ || __atomic_load_n(kicks, __ATOMIC_ACQUIRE) != seen;
-        });
-        if (done_) {
-            held.unlock();
-            leave();
-        }
+        sleep_until(t_core,
+                    [&] { return __atomic_load_n(kicks, __ATOMIC_ACQUIRE) != seen; });
         return false;
+    }
+
+    void park_core(u32 me) override {
+        ++lock_halts_;
+        sleep_until(me, [&] { return !lock.noted(me); });
+    }
+
+    u64 clock() override {
+        const auto since = std::chrono::steady_clock::now().time_since_epoch();
+        return static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::microseconds>(since).count());
     }
 
     void kicked(u32 core) override {
@@ -450,6 +485,19 @@ private:
         check::fail(__FILE__, __LINE__, "the scenario came back");
     }
 
+    // Sleeps until a kick finds due true, or leaves for good once the test
+    // is done.
+    template <typename Due>
+    void sleep_until(u32 me, Due due) {
+        HOST_CHECK(!lock.held_by(me));
+        std::unique_lock held(mutex_[me]);
+        woken_[me].wait(held, [&] { return done_ || due(); });
+        if (done_) {
+            held.unlock();
+            leave();
+        }
+    }
+
     // Back to the thread's own stack, for good.
     [[noreturn]] void leave() {
         jump(contexts_[current_[t_core]], native_[t_core]);
@@ -472,6 +520,7 @@ private:
     std::condition_variable woken_[Scheduler::kMaxCores];
     std::atomic<bool> slice_[Scheduler::kMaxCores]{};
     std::atomic<bool> done_{false};
+    std::atomic<u32> lock_halts_{0};
     u32 last_core_[Scheduler::kMaxTasks];
     u32 moves_ = 0;
 };
@@ -3845,6 +3894,7 @@ void processors_come_and_go_while_tasks_run() {
     CHECK_EQ(r.get32(c.pings()), 2 * kPingRounds);
     CHECK(rounds_alone > 1);
     CHECK(m.cores.moves() > 0);
+    CHECK(m.cores.lock_halts() > 0);
     CHECK(!logged_containing("every task waits"));
 }
 
@@ -3913,6 +3963,221 @@ void a_yield_lets_a_waiting_processor_in() {
     // With nobody waiting a yield keeps the lock.
     CHECK(!g_exec.yield_in_native());
     CHECK_EQ(g_exec.lock_stats().takes, after.takes);
+}
+
+// A processor that finds the lock held looks for it a while, then halts until
+// the release that names it kicks it.
+void a_wait_for_the_lock_halts_after_a_short_look() {
+    CoresRig m;
+    m.cores.input = true;
+    m.cores.run(1);  // it comes for the lock, which processor 0 holds
+    m.cores.now_us += 49;
+    m.cores.run(1);
+    CHECK_EQ(m.cores.parks[1], 0u);
+    CHECK(g_exec.waits_for_lock(1));
+    CHECK(!g_exec.waits_for_lock(0));
+    m.cores.now_us += 1;
+    m.cores.run(1);
+    CHECK(m.cores.parked[1]);
+    CHECK(g_exec.waits_for_lock(1));
+    CHECK_EQ(m.cores.slowings[1], 0u);
+    m.cores.kicks.clear();
+    ExecTest::release(g_exec);
+    CHECK_EQ(m.cores.kicks_of(1), 1u);
+    m.cores.run(1);
+    CHECK(m.cores.halted[1]);  // it had the lock, found nothing and halted
+    CHECK(!g_exec.waits_for_lock(1));
+    CHECK_EQ(g_exec.lock_stats().waits, 1u);
+    CHECK_EQ(g_exec.lock_stats().longest_us, 50u);
+    CHECK(ExecTest::acquire(g_exec));
+}
+
+// A processor a release named looks for the lock again before it halts for it
+// anew, as it is likely to be let go again soon. One an interrupt woke does
+// not.
+void a_processor_a_release_names_looks_again() {
+    CoresRig m;
+    m.cores.input = true;
+    m.cores.run(1);
+    m.cores.now_us += 50;
+    m.cores.run(1);
+    ExecTest::release(g_exec);
+    CHECK(ExecTest::acquire(g_exec));  // back before the other woke
+    m.cores.run(1);
+    CHECK(!m.cores.parked[1]);
+    CHECK_EQ(m.cores.parks[1], 1u);
+    m.cores.now_us += 50;
+    m.cores.run(1);
+    CHECK(m.cores.parked[1]);
+    m.cores.run(1);  // an interrupt, such as its tick
+    CHECK(m.cores.parked[1]);
+    CHECK_EQ(m.cores.parks[1], 3u);
+    ExecTest::release(g_exec);
+    m.cores.run(1);
+    CHECK(m.cores.halted[1]);
+    CHECK(ExecTest::acquire(g_exec));
+}
+
+// Behind an owner there is nothing to look for: the processor halts at once,
+// again after each interrupt, and only the release after the owner gave that up
+// wakes it.
+void a_wait_behind_an_owner_halts_at_once() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    m.cores.run(1);
+    CHECK(m.cores.parked[1]);
+    CHECK_EQ(m.cores.parks[1], 1u);
+    m.cores.kicks.clear();
+    ExecTest::release(g_exec);
+    CHECK_EQ(m.cores.kicks_of(1), 0u);
+    CHECK(ExecTest::acquire(g_exec));
+    m.cores.run(1);  // an interrupt, such as its tick
+    CHECK(m.cores.parked[1]);
+    CHECK_EQ(m.cores.parks[1], 2u);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    ExecTest::release(g_exec);
+    CHECK(m.cores.kicks_of(1) >= 1);
+    m.cores.run(1);
+    CHECK(m.cores.halted[1]);
+    CHECK(ExecTest::acquire(g_exec));
+}
+
+// A release between a processor's last look at the lock and its halt for it
+// ends the halt before it begins.
+void a_release_before_the_halt_for_the_lock_is_not_lost() {
+    CoresRig m;
+    m.cores.input = true;
+    m.cores.run(1);
+    m.cores.before_park = [&] {
+        t_core = 0;
+        ExecTest::release(g_exec);
+        t_core = 1;
+    };
+    m.cores.now_us += 50;
+    m.cores.run(1);
+    CHECK_EQ(m.cores.parks[1], 1u);
+    CHECK(!m.cores.parked[1]);
+    CHECK(m.cores.halted[1]);  // it had the lock
+    CHECK(ExecTest::acquire(g_exec));
+}
+
+// A processor that lets go of the lock and takes it back before the one that
+// waits looks has it every time, until that one has waited long: then it comes
+// next.
+void a_processor_that_waited_long_has_the_lock_next() {
+    CoresRig m;
+    m.cores.input = true;
+    m.cores.run(1);
+    for (u32 turn = 0; turn < 3; ++turn) {
+        m.cores.now_us += 300;
+        ExecTest::release(g_exec);
+        CHECK(ExecTest::acquire(g_exec));
+    }
+    CHECK_EQ(m.cores.halts[1], 0u);
+    m.cores.now_us += 100;
+    m.cores.run(1);
+    CHECK(m.cores.parked[1]);
+    ExecTest::release(g_exec);
+    CHECK(ExecTest::acquire(g_exec));
+    CHECK_EQ(m.cores.halts[1], 1u);
+    CHECK(m.cores.lock.held_by(0));
+}
+
+// The owner takes the lock back whoever has waited long, and that one has it
+// once the owner is none.
+void the_owner_waits_for_no_processor_that_waited_long() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    m.cores.run(1);
+    m.cores.now_us += 5000;
+    m.cores.run(1);
+    CHECK(m.cores.parked[1]);
+    ExecTest::release(g_exec);
+    CHECK(ExecTest::acquire(g_exec));
+    CHECK_EQ(m.cores.halts[1], 0u);
+    CHECK(m.cores.parked[1]);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    ExecTest::release(g_exec);
+    CHECK(ExecTest::acquire(g_exec));
+    CHECK_EQ(m.cores.halts[1], 1u);
+}
+
+// A yield lets in a processor that halts for the lock, also before it has
+// waited long.
+void a_yield_lets_a_processor_halted_for_the_lock_in() {
+    CoresRig m;
+    m.cores.input = true;
+    m.cores.run(1);
+    m.cores.now_us += 50;
+    m.cores.run(1);
+    CHECK(m.cores.parked[1]);
+    CHECK(!g_exec.yield_in_native());
+    CHECK_EQ(m.cores.halts[1], 1u);
+    CHECK(m.cores.lock.held_by(0));
+}
+
+// A kick that comes while a processor halts for the lock ends that halt only
+// until it looks again, and what it was kicked for is taken up once it has the
+// lock.
+void a_kick_during_a_halt_for_the_lock_is_not_lost() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    Body w_body = [&] {
+        CHECK_EQ(m.cores.kicks_of(1), 1u);  // the boot task is left for it
+        CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+        m.cores.run(1);
+        CHECK(m.cores.parked[1]);
+        CHECK(!m.cores.slow[1]);
+        ExecTest::kick(g_exec, 1);
+        m.cores.run(1);
+        CHECK(m.cores.parked[1]);
+        CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+        CHECK(m.cores.go(1));
+        check::fail(__FILE__, __LINE__, "the boot task gave its processor back");
+    };
+    CHECK(m.cores.go(1));  // takes nothing, and halts
+    m.cores.kicks.clear();
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(t_core, 1u);
+    CHECK_EQ(slot(0).core, 1);
+}
+
+// A task removed while its processor halts for the lock runs no further: the
+// processor takes the lock all the same, leaves the task, and keeps nobody out.
+void a_task_removed_while_its_processor_waits_for_the_lock_goes() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kCounter = kData + 0x800;
+    count_to(r, kSub, kCounter, 1000000);
+    m.cores.input = true;
+    const u32 p_task = start_code(r, "p", kSub);
+    const i32 p = slot_of(p_task);
+    m.cores.on_serialize = [&] { m.cores.run(1); };
+    CHECK(g_exec.yield_in_native());  // p counts on processor 0, we on 1
+    CHECK(g_jit.in_translated_code(0));
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(!g_jit.in_translated_code(0));
+    m.cores.now_us += 5000;
+    m.cores.run(0);
+    CHECK(m.cores.parked[0]);
+    CHECK(g_exec.waits_for_lock(0));
+    r.cpu().a[1] = p_task;
+    CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+    CHECK_EQ(slot(p).state, TaskState::Removed);
+    CHECK(!m.cores.was_destroyed(static_cast<u32>(p)));
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK(m.cores.go(0));
+    CHECK_EQ(r.get32(kCounter), 1u);
+    CHECK(m.cores.was_destroyed(static_cast<u32>(p)));
+    CHECK(m.cores.halted[0]);
+    CHECK(!g_exec.waits_for_lock(0));
+    CHECK(lets_in(m, 0));
 }
 
 // Requests an interrupt keeps are taken one at a time as run_rescue comes by.
@@ -4128,6 +4393,15 @@ int main() {
         }
     }
     a_yield_lets_a_waiting_processor_in();
+    a_wait_for_the_lock_halts_after_a_short_look();
+    a_processor_a_release_names_looks_again();
+    a_wait_behind_an_owner_halts_at_once();
+    a_release_before_the_halt_for_the_lock_is_not_lost();
+    a_processor_that_waited_long_has_the_lock_next();
+    the_owner_waits_for_no_processor_that_waited_long();
+    a_yield_lets_a_processor_halted_for_the_lock_in();
+    a_kick_during_a_halt_for_the_lock_is_not_lost();
+    a_task_removed_while_its_processor_waits_for_the_lock_goes();
     queued_rescue_requests_are_all_carried_out();
     init_leaves_the_first_processor_the_lock();
     each_processor_keeps_its_tasks_state();
