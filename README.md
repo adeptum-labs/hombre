@@ -22,9 +22,11 @@ software, on modern hardware and in virtual machines.
 - A system monitor on F12 to stop a hung program or swap floppies.
 - Resource tracking: a program that is killed gives back its windows, files
   and memory.
-- A 64-bit kernel with UEFI boot and preemptive multitasking.
+- A 64-bit kernel with UEFI boot and preemptive multitasking, with as many
+  tasks and processes as memory allows.
 - Multi-core: Amiga tasks run side by side on up to 32 processor cores, while
-  `Forbid`, `Disable` and the AmigaOS locks still exclude other tasks.
+  `Forbid`, `Disable` and the AmigaOS locks still exclude other tasks. Cores
+  with nothing to run sleep, so an idle machine costs the host little.
 
 ## Documentation
 
