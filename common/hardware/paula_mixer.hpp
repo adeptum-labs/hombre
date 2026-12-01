@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "types.hpp"
+#include "../types.hpp"
 
 // A four-voice mixer that plays 8-bit samples the way the Amiga's Paula chip
 // does and renders them as 16-bit signed stereo at 48000 Hz. Voices 0 and 3

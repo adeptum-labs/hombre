@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "paula_mixer.hpp"
+#include "hardware/paula_mixer.hpp"
 #include "check.hpp"
 
 #include <vector>

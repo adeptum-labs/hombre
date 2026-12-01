@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../paula_mixer.hpp"
+#include "../hardware/paula_mixer.hpp"
 #include "../types.hpp"
 #include "exec.hpp"
 
