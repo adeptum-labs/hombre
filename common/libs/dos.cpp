@@ -8507,7 +8507,8 @@ struct DosOps {
     }
 
     // A packet put straight to a file system port with PutMsg is done as
-    // SendPkt does it, so its reply comes back to the sender's port.
+    // SendPkt does it. Its reply goes to the packet's dp_Port, as a handler
+    // sends it, and to the message's reply port when dp_Port is empty.
     static bool take_message(void* ctx, u32 port, u32 message) {
         Dos& d = of(ctx);
         u8 vol = 0;
@@ -8516,8 +8517,14 @@ struct DosOps {
         }
         Bus b(*d.m_);
         const u32 packet = b.r32(message + LN_NAME);
-        const u32 reply = b.r32(message + mn_ReplyPort);
         if (packet == 0 || !b.ok()) {
+            return false;
+        }
+        u32 reply = b.r32(packet + dp_Port);
+        if (reply == 0) {
+            reply = b.r32(message + mn_ReplyPort);
+        }
+        if (!b.ok()) {
             return false;
         }
         run_packet(d, *d.m_, packet, port, reply);

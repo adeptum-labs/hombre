@@ -5209,6 +5209,17 @@ void dopkt_disk_info_and_unknown_action() {
     CHECK_EQ(r.get32(packet + dp_Res1), DOSTRUE);
     CHECK_EQ(r.call(dos_lvo::WaitPkt), packet);
 
+    // The reply port is the packet's dp_Port, as a handler takes it: a
+    // sender may leave the message's own reply port empty.
+    r.put32(packet + dp_Res1, 0);
+    r.put32(packet + dp_Port, reply);
+    r.put32(sp + mn_ReplyPort, 0);
+    r.cpu().a[0] = port;
+    exec_call(r, exec_lvo::PutMsg, 0, 0, sp);
+    CHECK_EQ(r.get32(packet + dp_Res1), DOSTRUE);
+    CHECK_EQ(r.get32(sp + mn_ReplyPort), reply);
+    CHECK_EQ(r.call(dos_lvo::WaitPkt), packet);
+
     CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_FREE_LOCK, parent), DOSTRUE);
     CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_FREE_LOCK, dup), DOSTRUE);
     CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_FREE_LOCK, sub), DOSTRUE);
