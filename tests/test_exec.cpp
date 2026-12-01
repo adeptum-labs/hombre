@@ -102,6 +102,10 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::DeleteMsgPort, 672u);
     CHECK_EQ(exec_lvo::AllocVec, 684u);
     CHECK_EQ(exec_lvo::FreeVec, 690u);
+    CHECK_EQ(exec_lvo::CreatePool, 696u);
+    CHECK_EQ(exec_lvo::DeletePool, 702u);
+    CHECK_EQ(exec_lvo::AllocPooled, 708u);
+    CHECK_EQ(exec_lvo::FreePooled, 714u);
     CHECK_EQ(lib_lvo::Open, 6u);
     CHECK_EQ(lib_lvo::Close, 12u);
     CHECK_EQ(lib_lvo::Expunge, 18u);
@@ -562,6 +566,230 @@ u32 type_through_vector(Rig& r, u32 address) {
     r.cpu().a[1] = address;
     CHECK_EQ(r.exec(exec_lvo::TypeOfMem), ExitReason::Halt);
     return r.cpu().d[0];
+}
+
+// --- memory pools -----------------------------------------------------
+
+u32 create_pool(Rig& r, u32 flags, u32 puddle, u32 thresh) {
+    r.cpu().d[0] = flags;
+    r.cpu().d[1] = puddle;
+    r.cpu().d[2] = thresh;
+    CHECK_EQ(r.exec(exec_lvo::CreatePool), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+u32 alloc_pooled(Rig& r, u32 pool, u32 bytes) {
+    r.cpu().a[0] = pool;
+    r.cpu().d[0] = bytes;
+    CHECK_EQ(r.exec(exec_lvo::AllocPooled), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+void free_pooled(Rig& r, u32 pool, u32 memory, u32 bytes) {
+    r.cpu().a[0] = pool;
+    r.cpu().a[1] = memory;
+    r.cpu().d[0] = bytes;
+    CHECK_EQ(r.exec(exec_lvo::FreePooled), ExitReason::Halt);
+}
+
+void delete_pool(Rig& r, u32 pool) {
+    r.cpu().a[0] = pool;
+    CHECK_EQ(r.exec(exec_lvo::DeletePool), ExitReason::Halt);
+}
+
+void pools_create_allocate_free_and_delete() {
+    Rig r;
+    const u32 before = g_exec.free_bytes();
+    const u32 pool = create_pool(r, MEMF_PUBLIC, 4096, 2048);
+    CHECK(pool != 0);
+    CHECK_EQ(pool & 7, 0u);
+    const u32 a = alloc_pooled(r, pool, 100);
+    const u32 b = alloc_pooled(r, pool, 3);
+    CHECK(a != 0 && b != 0);
+    CHECK(a != b);
+    CHECK_EQ(a & 7, 0u);
+    CHECK_EQ(b & 7, 0u);
+    CHECK(b + 3 <= a || a + 100 <= b);
+    CHECK(g_exec.free_bytes() < before);
+    // Both blocks are usable memory.
+    for (u32 i = 0; i < 100; ++i) {
+        r.put8(a + i, 0xAA);
+    }
+    free_pooled(r, pool, a, 100);
+    free_pooled(r, pool, b, 3);
+    delete_pool(r, pool);
+    CHECK_EQ(g_exec.free_bytes(), before);
+    CHECK(g_lines.empty());
+}
+
+void a_pool_gives_its_blocks_the_requirements_it_was_made_with() {
+    Rig r;
+    const u32 before = g_exec.free_bytes();
+    // Dirty memory first, so that a zero is the pool's doing.
+    const u32 dirty = g_exec.raw_alloc(256, MEMF_PUBLIC);
+    for (u32 i = 0; i < 256; ++i) {
+        r.put8(dirty + i, 0xFF);
+    }
+    g_exec.raw_free(dirty, 256);
+    const u32 clear = create_pool(r, MEMF_PUBLIC | MEMF_CLEAR, 1024, 512);
+    CHECK(clear != 0);
+    for (u32 round = 0; round < 3; ++round) {
+        const u32 block = alloc_pooled(r, clear, 200);
+        CHECK(block != 0);
+        for (u32 i = 0; i < 200; ++i) {
+            CHECK_EQ(r.get8(block + i), 0u);
+            r.put8(block + i, 0xFF);
+        }
+        free_pooled(r, clear, block, 200);
+    }
+    delete_pool(r, clear);
+
+    const u32 chip = create_pool(r, MEMF_CHIP, 1024, 512);
+    const u32 fast = create_pool(r, MEMF_FAST, 1024, 512);
+    CHECK(chip != 0 && fast != 0);
+    const u32 in_chip_block = alloc_pooled(r, chip, 64);
+    const u32 in_fast_block = alloc_pooled(r, fast, 64);
+    CHECK(in_chip(in_chip_block, 64));
+    CHECK(in_fast(in_fast_block, 64));
+    CHECK(in_chip(chip, 16));
+    CHECK(in_fast(fast, 16));
+    CHECK_EQ(type_through_vector(r, in_chip_block) & MEMF_CHIP, MEMF_CHIP);
+    CHECK_EQ(type_through_vector(r, in_fast_block) & MEMF_FAST, MEMF_FAST);
+    delete_pool(r, chip);
+    delete_pool(r, fast);
+    CHECK_EQ(g_exec.free_bytes(), before);
+}
+
+void pool_creation_and_allocation_refuse_what_cannot_be_made() {
+    Rig r;
+    const u32 before = g_exec.free_bytes();
+    // The threshold may not exceed the puddle size.
+    CHECK_EQ(create_pool(r, MEMF_PUBLIC, 100, 101), 0u);
+    CHECK(create_pool(r, MEMF_PUBLIC, 100, 100) != 0);
+    CHECK(g_exec.free_bytes() < before);
+    const u32 pool = create_pool(r, MEMF_PUBLIC, 4096, 2048);
+    CHECK(pool != 0);
+    CHECK_EQ(alloc_pooled(r, pool, 0), 0u);
+    CHECK_EQ(alloc_pooled(r, pool, 0xFFFFFFFC), 0u);
+    CHECK_EQ(alloc_pooled(r, pool, 0x7FFFFFF0), 0u);
+    const u32 held = g_exec.free_bytes();
+    CHECK(alloc_pooled(r, pool, 64) != 0);
+    CHECK(g_exec.free_bytes() < held);
+}
+
+void pool_functions_ignore_null_arguments() {
+    Rig r;
+    const u32 before = g_exec.free_bytes();
+    delete_pool(r, 0);
+    CHECK_EQ(alloc_pooled(r, 0, 64), 0u);
+    free_pooled(r, 0, 0x2000, 64);
+    const u32 pool = create_pool(r, MEMF_PUBLIC, 4096, 2048);
+    CHECK(pool != 0);
+    const u32 held = g_exec.free_bytes();
+    free_pooled(r, pool, 0, 64);
+    CHECK_EQ(g_exec.free_bytes(), held);
+    delete_pool(r, pool);
+    CHECK_EQ(g_exec.free_bytes(), before);
+    CHECK(g_lines.empty());
+}
+
+void deleting_a_pool_frees_every_block_still_in_it() {
+    Rig r;
+    const u32 before = g_exec.free_bytes();
+    const u32 pool = create_pool(r, MEMF_PUBLIC | MEMF_CLEAR, 1024, 512);
+    CHECK(pool != 0);
+    u32 blocks[20] = {};
+    for (u32 i = 0; i < 20; ++i) {
+        blocks[i] = alloc_pooled(r, pool, 10 + i * 40);
+        CHECK(blocks[i] != 0);
+    }
+    free_pooled(r, pool, blocks[7], 10 + 7 * 40);
+    free_pooled(r, pool, blocks[0], 10);
+    free_pooled(r, pool, blocks[19], 10 + 19 * 40);
+    CHECK(g_exec.free_bytes() < before);
+    delete_pool(r, pool);
+    CHECK_EQ(g_exec.free_bytes(), before);
+    CHECK(g_lines.empty());
+}
+
+void a_foreign_block_is_ignored_by_free_pooled() {
+    Rig r;
+    const u32 pool = create_pool(r, MEMF_PUBLIC, 4096, 2048);
+    const u32 other = create_pool(r, MEMF_PUBLIC, 4096, 2048);
+    const u32 mine = alloc_pooled(r, pool, 64);
+    const u32 theirs = alloc_pooled(r, other, 64);
+    const u32 plain = g_exec.raw_alloc(64, MEMF_PUBLIC);
+    CHECK(mine != 0 && theirs != 0 && plain != 0);
+    const u32 held = g_exec.free_bytes();
+    g_lines.clear();
+    free_pooled(r, pool, theirs, 64);          // another pool's block
+    CHECK(logged_containing("exec: FreeMem of a bad block at"));
+    g_lines.clear();
+    free_pooled(r, pool, plain, 64);           // not a pooled block at all
+    CHECK(logged_containing("exec: FreeMem of a bad block at"));
+    g_lines.clear();
+    free_pooled(r, pool, mine + 4, 64);        // inside a block, not its start
+    CHECK(logged_containing("exec: FreeMem of a bad block at"));
+    g_lines.clear();
+    free_pooled(r, pool, 0x00FFFFFE, 64);      // out of the guest's reach
+    CHECK(logged_containing("exec: FreeMem of a bad block at"));
+    CHECK_EQ(g_exec.free_bytes(), held);
+    // The blocks are all still where they were: a second pool frees them.
+    free_pooled(r, other, theirs, 64);
+    CHECK(g_exec.free_bytes() > held);
+    // A block freed twice is a foreign block the second time.
+    g_lines.clear();
+    free_pooled(r, other, theirs, 64);
+    CHECK(logged_containing("exec: FreeMem of a bad block at"));
+    g_exec.raw_free(plain, 64);
+    delete_pool(r, pool);
+    delete_pool(r, other);
+}
+
+void free_pooled_trusts_the_size_it_kept() {
+    Rig r;
+    const u32 before = g_exec.free_bytes();
+    const u32 pool = create_pool(r, MEMF_PUBLIC, 4096, 2048);
+    const u32 block = alloc_pooled(r, pool, 100);
+    const u32 held = g_exec.free_bytes();
+    free_pooled(r, pool, block, 4);             // far too small
+    CHECK(g_exec.free_bytes() > held);
+    const u32 big = alloc_pooled(r, pool, 100);
+    free_pooled(r, pool, big, 0x100000);        // far too big
+    delete_pool(r, pool);
+    CHECK_EQ(g_exec.free_bytes(), before);
+    CHECK(g_lines.empty());
+}
+
+void a_patched_create_pool_is_called() {
+    Rig r;
+    // MOVEQ #42,D0 ; RTS
+    r.code(kSub, {0x702A, 0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::CreatePool;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    CHECK_EQ(create_pool(r, MEMF_PUBLIC, 4096, 2048), 42u);
+}
+
+void pool_functions_are_patchable_gates() {
+    Rig r;
+    const u32 pairs[4] = {exec_lvo::CreatePool, exec_lvo::DeletePool, exec_lvo::AllocPooled,
+                          exec_lvo::FreePooled};
+    for (const u32 lvo : pairs) {
+        const u32 vec = r.base() - lvo;
+        const u32 word = r.get32(vec);
+        // RTS
+        r.code(kSub, {0x4E75});
+        r.cpu().a[1] = r.base();
+        r.cpu().a[0] = 0 - lvo;
+        r.cpu().d[0] = kSub;
+        CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+        CHECK(r.cpu().d[0] != 0);
+        CHECK(r.get32(vec) != word);
+    }
 }
 
 void requirements_choose_the_region() {
@@ -7460,6 +7688,15 @@ int main() {
     free_coalesces_and_survives_double_free();
     corrupt_free_list_fails_safely();
     memory_functions_through_vectors();
+    pools_create_allocate_free_and_delete();
+    a_pool_gives_its_blocks_the_requirements_it_was_made_with();
+    pool_creation_and_allocation_refuse_what_cannot_be_made();
+    pool_functions_ignore_null_arguments();
+    deleting_a_pool_frees_every_block_still_in_it();
+    a_foreign_block_is_ignored_by_free_pooled();
+    free_pooled_trusts_the_size_it_kept();
+    a_patched_create_pool_is_called();
+    pool_functions_are_patchable_gates();
     alloc_entry_fills_a_mem_list_and_free_entry_empties_it();
     requirements_choose_the_region();
     full_fast_memory_falls_back_to_chip();

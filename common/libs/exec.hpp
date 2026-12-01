@@ -142,6 +142,10 @@ constexpr u32 DeleteMsgPort = 672;
 constexpr u32 ObtainSemaphoreShared = 678;
 constexpr u32 AllocVec = 684;
 constexpr u32 FreeVec = 690;
+constexpr u32 CreatePool = 696;
+constexpr u32 DeletePool = 702;
+constexpr u32 AllocPooled = 708;
+constexpr u32 FreePooled = 714;
 constexpr u32 AttemptSemaphoreShared = 720;
 
 }
@@ -656,6 +660,10 @@ public:
     u32 avail_mem(u32 flags);               // gate: AvailMem
     u32 alloc_vec(u32 bytes, u32 flags);    // gate: AllocVec
     void free_vec(u32 addr);                // gate: FreeVec
+    u32 create_pool(u32 flags, u32 puddle, u32 thresh);  // gate: CreatePool
+    void delete_pool(u32 pool);                          // gate: DeletePool
+    u32 alloc_pooled(u32 pool, u32 bytes);               // gate: AllocPooled
+    void free_pooled(u32 pool, u32 memory, u32 bytes);   // gate: FreePooled
     u32 alloc_entry(u32 list);              // gate: AllocEntry
     void free_entry(u32 list);              // gate: FreeEntry
 
@@ -1540,6 +1548,10 @@ private:
         kGateFreeVec,
         kGateAllocEntry,
         kGateFreeEntry,
+        kGateCreatePool,
+        kGateDeletePool,
+        kGateAllocPooled,
+        kGateFreePooled,
         kGateTypeOfMem,
         kGateAddResource,
         kGateOpenLibrary,
@@ -1559,6 +1571,12 @@ private:
     u32 avail_mem_body(u32 flags) const;
     u32 alloc_vec_body(u32 bytes, u32 flags);
     void free_vec_body(u32 addr);
+    u32 create_pool_body(u32 flags, u32 puddle, u32 thresh);
+    void delete_pool_body(u32 pool);
+    u32 alloc_pooled_body(u32 pool, u32 bytes);
+    void free_pooled_body(u32 pool, u32 memory);
+    // The pool at addr as a guest address, 0 when it cannot be a pool.
+    u32 checked_pool(u32 pool) const;
     u32 alloc_entry_body(u32 list);
     // The block a patch answered, 0 when it is no block of bytes bytes.
     u32 checked_block(u32 block, u32 bytes, const char* function) const;

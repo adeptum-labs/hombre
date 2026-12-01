@@ -47,6 +47,17 @@ constexpr u32 kLowestFree = 0x408;  // past the Jit's Halt and Returned stubs
 constexpr u32 kExecNegSize = 32768;
 constexpr u32 kExecStrings = 104;
 constexpr u32 kExecBlock = kExecNegSize + SYSBASESIZE + kExecStrings;
+
+// A memory pool's header, and the header in front of each pooled block.
+constexpr u32 kPoolFlags = 0;
+constexpr u32 kPoolPuddle = 4;
+constexpr u32 kPoolThresh = 8;
+constexpr u32 kPoolHead = 12;
+constexpr u32 kPoolSize = 16;
+constexpr u32 kPooledHeader = 8;
+// The longest chain of blocks a pool is followed through: a loop in guest
+// memory ends there.
+constexpr u32 kMaxPooledBlocks = 1u << 24;
 constexpr u32 kGuestCallBlocks = 1u << 24;
 // Calls into 68000 code nested in one another, at most. A level takes
 // from under 1 KiB (a BOOPSI class) to about 5 KiB (a command or script
@@ -498,6 +509,29 @@ struct ExecOps {
     }
 
     static void free_vec(void* ctx, Machine& m) { of(ctx).free_vec_body(m.cpu.a[1]); }
+
+    static void create_pool(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        const u32 pool = e.create_pool_body(m.cpu.d[0], m.cpu.d[1], m.cpu.d[2]);
+        e.claim_for_program(pool, kPoolSize);
+        native::set_result(m, pool);
+    }
+
+    static void delete_pool(void* ctx, Machine& m) { of(ctx).delete_pool_body(m.cpu.a[0]); }
+
+    static void alloc_pooled(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        const u32 bytes = m.cpu.d[0];
+        const u32 memory = e.alloc_pooled_body(m.cpu.a[0], bytes);
+        if (memory != 0) {
+            e.claim_for_program(memory - kPooledHeader, bytes + kPooledHeader);
+        }
+        native::set_result(m, memory);
+    }
+
+    static void free_pooled(void* ctx, Machine& m) {
+        of(ctx).free_pooled_body(m.cpu.a[0], m.cpu.a[1]);
+    }
 
     static void copy_mem(void*, Machine& m) {
         Bus b(m);
@@ -3697,6 +3731,14 @@ constexpr FunctionDef kAllocEntry{exec_lvo::AllocEntry, "AllocEntry", ExecOps::a
                                   {Reg::A0}, false, 0x80000000u, false};
 constexpr FunctionDef kFreeEntry{exec_lvo::FreeEntry, "FreeEntry", ExecOps::free_entry, 1,
                                  {Reg::A0}, false, 0, true};
+constexpr FunctionDef kCreatePool{exec_lvo::CreatePool, "CreatePool", ExecOps::create_pool, 3,
+                                  {Reg::D0, Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kDeletePool{exec_lvo::DeletePool, "DeletePool", ExecOps::delete_pool, 1,
+                                  {Reg::A0}, false, 0, true};
+constexpr FunctionDef kAllocPooled{exec_lvo::AllocPooled, "AllocPooled", ExecOps::alloc_pooled, 2,
+                                   {Reg::A0, Reg::D0}, false, 0, false};
+constexpr FunctionDef kFreePooled{exec_lvo::FreePooled, "FreePooled", ExecOps::free_pooled, 3,
+                                  {Reg::A0, Reg::A1, Reg::D0}, false, 0, true};
 constexpr FunctionDef kTypeOfMem{exec_lvo::TypeOfMem, "TypeOfMem", ExecOps::type_of_mem, 1,
     {Reg::A1}, false, 0, true};
 constexpr FunctionDef kAddResource{exec_lvo::AddResource, "AddResource", ExecOps::add_resource_lvo, 1,
@@ -3727,6 +3769,10 @@ constexpr FunctionDef kAddTask{exec_lvo::AddTask, "AddTask", ExecOps::add_task_l
 // In the order of Exec::Gate.
 constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, &kAllocVec,
                                              &kFreeVec, &kAllocEntry, &kFreeEntry,
+    &kCreatePool,
+    &kDeletePool,
+    &kAllocPooled,
+    &kFreePooled,
     &kTypeOfMem,
     &kAddResource,
     &kOpenLibrary,
@@ -3826,6 +3872,10 @@ constexpr ExecFunction kExecFunctions[] = {
      "ObtainSemaphoreShared"},
     {exec_lvo::AllocVec, ExecOps::alloc_vec, "AllocVec"},
     {exec_lvo::FreeVec, ExecOps::free_vec, "FreeVec"},
+    {exec_lvo::CreatePool, ExecOps::create_pool, "CreatePool"},
+    {exec_lvo::DeletePool, ExecOps::delete_pool, "DeletePool"},
+    {exec_lvo::AllocPooled, ExecOps::alloc_pooled, "AllocPooled"},
+    {exec_lvo::FreePooled, ExecOps::free_pooled, "FreePooled"},
     {exec_lvo::AttemptSemaphoreShared, ExecOps::attempt_semaphore_shared_lvo,
      "AttemptSemaphoreShared"},
 };
@@ -4845,6 +4895,50 @@ void Exec::free_vec(u32 addr) {
     free_vec_body(addr);
 }
 
+u32 Exec::create_pool(u32 flags, u32 puddle, u32 thresh) {
+    const FunctionSlot& s = slots_[kGateCreatePool];
+    if (patched(s)) {
+        const CallResult c =
+            call_patched(s, kCreatePool, base_, args_of<kCreatePool>(flags, puddle, thresh));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return create_pool_body(flags, puddle, thresh);
+}
+
+void Exec::delete_pool(u32 pool) {
+    const FunctionSlot& s = slots_[kGateDeletePool];
+    if (patched(s) &&
+        call_patched(s, kDeletePool, base_, args_of<kDeletePool>(pool)).state !=
+            CallState::Refused) {
+        return;
+    }
+    delete_pool_body(pool);
+}
+
+u32 Exec::alloc_pooled(u32 pool, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateAllocPooled];
+    if (patched(s)) {
+        const CallResult c =
+            call_patched(s, kAllocPooled, base_, args_of<kAllocPooled>(pool, bytes));
+        if (c.state != CallState::Refused) {
+            return checked_block(c.d0, bytes, kAllocPooled.name);
+        }
+    }
+    return alloc_pooled_body(pool, bytes);
+}
+
+void Exec::free_pooled(u32 pool, u32 memory, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateFreePooled];
+    if (patched(s) &&
+        call_patched(s, kFreePooled, base_, args_of<kFreePooled>(pool, memory, bytes)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_pooled_body(pool, memory);
+}
+
 u32 Exec::alloc_entry(u32 list) {
     const FunctionSlot& s = slots_[kGateAllocEntry];
     if (patched(s)) {
@@ -4912,6 +5006,117 @@ void Exec::free_vec_body(u32 addr) {
         return;
     }
     free_mem(addr - 8, total);
+}
+
+// A memory pool is a header made with the pool's requirements: those
+// flags, the puddle size, the threshold size and the head of the chain of
+// the blocks allocated from it. Every pooled block is an ordinary block with
+// the link to the next one and its whole size, the 8 bytes of the header
+// included, in front of the address it gives out. The chain lets FreePooled
+// check what it is given and DeletePool free what is left.
+u32 Exec::checked_pool(u32 pool) const {
+    pool = native::guest_address(*m_, pool);
+    if (pool == 0) {
+        return 0;
+    }
+    if ((pool & 7) != 0 || !m_->mem.range_ok(pool, kPoolSize)) {
+        LogLine().text("exec: bad pool at ").hex(pool).send();
+        return 0;
+    }
+    return pool;
+}
+
+// body of: CreatePool
+u32 Exec::create_pool_body(u32 flags, u32 puddle, u32 thresh) {
+    if (thresh > puddle) {
+        return 0;
+    }
+    const u32 pool = alloc_mem(kPoolSize, flags);
+    GuestMemory& mem = m_->mem;
+    if (pool == 0 || !mem.write32(pool + kPoolFlags, flags) ||
+        !mem.write32(pool + kPoolPuddle, puddle) || !mem.write32(pool + kPoolThresh, thresh) ||
+        !mem.write32(pool + kPoolHead, 0)) {
+        return 0;
+    }
+    return pool;
+}
+
+// body of: DeletePool
+void Exec::delete_pool_body(u32 pool) {
+    pool = checked_pool(pool);
+    if (pool == 0) {
+        return;
+    }
+    GuestMemory& mem = m_->mem;
+    u32 block = 0;
+    mem.read32(pool + kPoolHead, block);
+    for (u32 count = 0; block != 0 && count < kMaxPooledBlocks; ++count) {
+        u32 next = 0;
+        u32 total = 0;
+        if (!mem.range_ok(block, kPooledHeader) || !mem.read32(block, next) ||
+            !mem.read32(block + 4, total) || total <= kPooledHeader) {
+            LogLine().text("exec: FreeMem of a bad block at ").hex(block).send();
+            break;
+        }
+        free_mem(block, total);
+        block = next;
+    }
+    free_mem(pool, kPoolSize);
+}
+
+// body of: AllocPooled
+u32 Exec::alloc_pooled_body(u32 pool, u32 bytes) {
+    if (bytes == 0 || bytes > 0xFFFFFFFFu - 8 - kPooledHeader) {
+        return 0;
+    }
+    pool = checked_pool(pool);
+    GuestMemory& mem = m_->mem;
+    u32 flags = 0;
+    u32 head = 0;
+    if (pool == 0 || !mem.read32(pool + kPoolFlags, flags) ||
+        !mem.read32(pool + kPoolHead, head)) {
+        return 0;
+    }
+    const u32 block = alloc_mem(bytes + kPooledHeader, flags);
+    if (block == 0 || !mem.write32(block, head) || !mem.write32(block + 4, bytes + kPooledHeader) ||
+        !mem.write32(pool + kPoolHead, block)) {
+        return 0;
+    }
+    return block + kPooledHeader;
+}
+
+// body of: FreePooled
+void Exec::free_pooled_body(u32 pool, u32 memory) {
+    memory = native::guest_address(*m_, memory);
+    if (memory == 0) {
+        return;
+    }
+    pool = checked_pool(pool);
+    if (pool == 0) {
+        return;
+    }
+    GuestMemory& mem = m_->mem;
+    u32 link = pool + kPoolHead;
+    u32 block = 0;
+    mem.read32(link, block);
+    for (u32 count = 0; block != 0 && count < kMaxPooledBlocks; ++count) {
+        u32 next = 0;
+        u32 total = 0;
+        if (!mem.range_ok(block, kPooledHeader) || !mem.read32(block, next) ||
+            !mem.read32(block + 4, total)) {
+            break;
+        }
+        if (block + kPooledHeader == memory) {
+            if (total <= kPooledHeader || !mem.write32(link, next)) {
+                break;
+            }
+            free_mem(block, total);
+            return;
+        }
+        link = block;
+        block = next;
+    }
+    LogLine().text("exec: FreeMem of a bad block at ").hex(memory).send();
 }
 
 // AllocEntry: the memory each MemEntry asks for, in a MemList of this call's
@@ -5103,6 +5308,8 @@ void Exec::quarantine(const FunctionSlot& slot, u32 base) {
     constexpr Gate kPairs[][2] = {{kGateAllocMem, kGateFreeMem},
                                   {kGateAllocVec, kGateFreeVec},
                                   {kGateAllocEntry, kGateFreeEntry},
+                                  {kGateCreatePool, kGateDeletePool},
+                                  {kGateAllocPooled, kGateFreePooled},
                                   {kGateAllocSignal, kGateFreeSignal}};
     for (const auto& pair : kPairs) {
         for (u32 side = 0; side < 2; ++side) {
