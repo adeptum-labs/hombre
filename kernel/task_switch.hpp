@@ -25,6 +25,7 @@
 
 #include "../common/paging.hpp"
 #include "../common/sched.hpp"
+#include "../common/slot_table.hpp"
 #include "../common/types.hpp"
 
 namespace hombre {
@@ -44,16 +45,18 @@ inline constexpr u64 kTaskStackPages = kTaskStackBytes / 4096;
 inline constexpr u64 kTaskStackStride = 128 * 1024;
 // The most a stack of one slot can hold, above its guard page.
 inline constexpr u64 kTaskStackMaxBytes = kTaskStackStride - kTaskGuardBytes;
-// One for each task, and one for each processor's own, which it stands on
-// while it has no task: those are numbered from Scheduler::kMaxTasks on.
-inline constexpr u32 kMaxTaskStacks = Scheduler::kMaxTasks + Scheduler::kMaxCores;
-inline constexpr u64 kTaskStackEnd = kTaskStackBase + kMaxTaskStacks * kTaskStackStride;
+// The window is all of its PML4 entry's 512 GiB.
+inline constexpr u64 kTaskStackEnd = kTaskStackBase + (u64{512} << 30);
 
 extern "C" void task_switch(u64* save_rsp, u64 next_rsp);
 extern "C" void task_entry_trampoline();
 
 // Manages per-task 64 KiB host stacks with an unmapped 4 KiB guard page below
-// each stack inside kTaskStackBase..kTaskStackEnd.
+// each stack inside kTaskStackBase..kTaskStackEnd. A stack belongs to a
+// context: a task's, numbered as its slot, or a processor's own, from
+// kCoreContext on. The records grow with the contexts, as far as the heap
+// allows. One caller at a time changes them; saved_rsp() and bottom_holding()
+// may be called meanwhile from any processor.
 class TaskStacks {
 public:
     using FreePageFn = void (*)(void* ctx, u64 phys);
@@ -76,11 +79,12 @@ public:
         free_page_ = free_page;
         flush_range_ = flush_range;
         free_ctx_ = free_ctx;
-        for (u32 i = 0; i < kMaxTaskStacks; ++i) {
-            rsp_[i] = 0;
-            vslot_of_[i] = kNoSlot;
-            vslot_used_[i] = false;
+        tasks_.clear();
+        for (Context& c : cores_) {
+            c = Context{};
         }
+        vslots_.clear();
+        free_from_ = 0;
         initialised_ = true;
         return true;
     }
@@ -88,9 +92,19 @@ public:
     // Kernel setup using the physical page allocator and live CR3.
     bool init_kernel(PhysAllocator& pages);
 
-    // Allocates a virtual stack slot and 64 KiB (or bytes) of physical pages for task id,
+    // Makes room for the records of context id and of one more stack, so that
+    // creating it takes pages only. False when there is no memory for them or
+    // id numbers no context.
+    bool reserve(u32 id) {
+        const u32 vslot = next_free_vslot();
+        return (id < kCoreContext ? tasks_.reserve(id)
+                                  : id - kCoreContext < Scheduler::kMaxCores) &&
+               vslot != kNoSlot && vslots_.reserve(vslot);
+    }
+
+    // Allocates a virtual stack slot and 64 KiB (or bytes) of physical pages for context id,
     // mapping them above an unmapped guard page and preparing the initial
-    // task_switch frame to enter entry(arg). False if out of slots or pages.
+    // task_switch frame to enter entry(arg). False if out of memory or pages.
     bool create(u32 id, void (*entry)(void*), void* arg, u64 bytes = kTaskStackBytes) {
         return create_with_trampoline(id, entry, arg,
                                       reinterpret_cast<u64>(&task_entry_trampoline), bytes);
@@ -100,22 +114,16 @@ public:
     // stack; its guard page stays below it.
     bool create_with_trampoline(u32 id, void (*entry)(void*), void* arg, u64 trampoline_addr,
                                 u64 bytes = kTaskStackBytes) {
-        if (!initialised_ || id >= kMaxTaskStacks || vslot_of_[id] != kNoSlot ||
-            entry == nullptr || bytes == 0 || bytes > kTaskStackMaxBytes ||
-            (bytes & (paging_detail::page_size - 1)) != 0) {
+        if (!initialised_ || entry == nullptr || bytes == 0 || bytes > kTaskStackMaxBytes ||
+            (bytes & (paging_detail::page_size - 1)) != 0 || !reserve(id)) {
+            return false;
+        }
+        Context& context = *context_of(id);
+        if (context.vslot != kNoSlot) {
             return false;
         }
         const u64 stack_pages = bytes / paging_detail::page_size;
-        u32 vslot = kNoSlot;
-        for (u32 s = 0; s < kMaxTaskStacks; ++s) {
-            if (!vslot_used_[s]) {
-                vslot = s;
-                break;
-            }
-        }
-        if (vslot == kNoSlot) {
-            return false;
-        }
+        const u32 vslot = next_free_vslot();
 
         const u64 bottom = slot_bottom(vslot);
         u64 top_page_phys = 0;
@@ -160,32 +168,42 @@ public:
         frame[6] = 0x2;                                // rflags (IF=0; trampoline sets IF)
         frame[7] = trampoline_addr;                    // ret target
 
-        vslot_used_[vslot] = true;
-        vslot_bytes_[vslot] = bytes;
-        vslot_of_[id] = vslot;
-        bytes_[id] = bytes;
-        rsp_[id] = bottom + bytes - kFrameWords * sizeof(u64);
+        Vslot& taken = vslots_[vslot];
+        __atomic_store_n(&taken.bytes, bytes, __ATOMIC_RELAXED);
+        __atomic_store_n(&taken.used, true, __ATOMIC_RELEASE);
+        free_from_ = vslot + 1;
+        context.vslot = vslot;
+        context.bytes = bytes;
+        __atomic_store_n(&context.rsp, bottom + bytes - kFrameWords * sizeof(u64),
+                         __ATOMIC_RELAXED);
         return true;
     }
 
     // Saves the current host context of `from` and switches to `to`.
     void switch_to(u32 from, u32 to) {
-        if (from < kMaxTaskStacks && to < kMaxTaskStacks) {
-            task_switch(&rsp_[from], rsp_[to]);
+        Context* const left = context_of(from);
+        const Context* const next = context_of(to);
+        if (left != nullptr && next != nullptr) {
+            task_switch(&left->rsp, next->rsp);
         }
     }
 
     // Unmaps and frees the stack of a non-running task and returns its virtual
     // slot to the pool.
     void destroy(u32 id) {
-        if (!initialised_ || id >= kMaxTaskStacks || vslot_of_[id] == kNoSlot) {
+        Context* const context = initialised_ ? context_of(id) : nullptr;
+        if (context == nullptr || context->vslot == kNoSlot) {
             return;
         }
-        const u32 vslot = vslot_of_[id];
-        rollback(slot_bottom(vslot), bytes_[id] / paging_detail::page_size);
-        vslot_used_[vslot] = false;
-        vslot_of_[id] = kNoSlot;
-        rsp_[id] = 0;
+        const u32 vslot = context->vslot;
+        __atomic_store_n(&vslots_[vslot].used, false, __ATOMIC_RELEASE);
+        rollback(slot_bottom(vslot), context->bytes / paging_detail::page_size);
+        if (vslot < free_from_) {
+            free_from_ = vslot;
+        }
+        context->vslot = kNoSlot;
+        context->bytes = 0;
+        __atomic_store_n(&context->rsp, 0, __ATOMIC_RELAXED);
     }
 
     // Translates a 4 KiB page inside the stack window; false if unmapped.
@@ -203,15 +221,16 @@ public:
     }
 
     u64 stack_bottom(u32 id) const {
-        if (id >= kMaxTaskStacks || vslot_of_[id] == kNoSlot) {
+        const Context* const context = context_of(id);
+        if (context == nullptr || context->vslot == kNoSlot) {
             return 0;
         }
-        return slot_bottom(vslot_of_[id]);
+        return slot_bottom(context->vslot);
     }
 
     u64 stack_top(u32 id) const {
         const u64 b = stack_bottom(id);
-        return b != 0 ? b + bytes_[id] : 0;
+        return b != 0 ? b + context_of(id)->bytes : 0;
     }
 
     u64 guard_page(u32 id) const {
@@ -219,22 +238,62 @@ public:
         return b != 0 ? b - kTaskGuardBytes : 0;
     }
 
-    u64 saved_rsp(u32 id) const { return id < kMaxTaskStacks ? rsp_[id] : 0; }
+    u64 saved_rsp(u32 id) const {
+        const Context* const context = context_of(id);
+        return context != nullptr ? __atomic_load_n(&context->rsp, __ATOMIC_RELAXED) : 0;
+    }
 
     // The bottom of the stack that holds the address, 0 if none does.
     u64 bottom_holding(u64 addr) const {
         if (addr < kTaskStackBase || addr >= kTaskStackEnd) {
             return 0;
         }
-        const u32 vslot = static_cast<u32>((addr - kTaskStackBase) / kTaskStackStride);
-        const u64 bottom = slot_bottom(vslot);
-        return vslot_used_[vslot] && addr >= bottom && addr < bottom + vslot_bytes_[vslot]
+        const u64 index = (addr - kTaskStackBase) / kTaskStackStride;
+        const Vslot* const vslot =
+            index < SlotTable<Vslot>::kMaxIds ? vslots_.get(static_cast<u32>(index)) : nullptr;
+        if (vslot == nullptr || !__atomic_load_n(&vslot->used, __ATOMIC_ACQUIRE)) {
+            return 0;
+        }
+        const u64 bottom = slot_bottom(static_cast<u32>(index));
+        return addr >= bottom && addr < bottom + __atomic_load_n(&vslot->bytes, __ATOMIC_RELAXED)
                    ? bottom
                    : 0;
     }
 
 private:
     static constexpr u32 kNoSlot = 0xFFFFFFFFu;
+
+    // The saved host context of a task or a processor, and its stack.
+    struct Context {
+        u64 rsp = 0;
+        u32 vslot = kNoSlot;
+        u64 bytes = 0;
+    };
+
+    // One stride of the window.
+    struct Vslot {
+        u64 bytes = 0;
+        bool used = false;
+    };
+
+    // The record of context id, nullptr where there is none.
+    const Context* context_of(u32 id) const {
+        if (id < kCoreContext) {
+            return tasks_.get(id);
+        }
+        return id - kCoreContext < Scheduler::kMaxCores ? &cores_[id - kCoreContext] : nullptr;
+    }
+    Context* context_of(u32 id) {
+        return const_cast<Context*>(static_cast<const TaskStacks*>(this)->context_of(id));
+    }
+
+    u32 next_free_vslot() const {
+        u32 vslot = free_from_;
+        while (vslot < vslots_.size() && vslots_[vslot].used) {
+            ++vslot;
+        }
+        return vslot < SlotTable<Vslot>::kMaxIds ? vslot : kNoSlot;
+    }
 
     static u64 slot_bottom(u32 vslot) {
         return kTaskStackBase + static_cast<u64>(vslot) * kTaskStackStride + kTaskGuardBytes;
@@ -339,11 +398,11 @@ private:
     FreePageFn free_page_ = nullptr;
     FlushRangeFn flush_range_ = nullptr;
     void* free_ctx_ = nullptr;
-    u64 rsp_[kMaxTaskStacks]{};
-    u32 vslot_of_[kMaxTaskStacks]{};
-    u64 bytes_[kMaxTaskStacks]{};
-    bool vslot_used_[kMaxTaskStacks]{};
-    u64 vslot_bytes_[kMaxTaskStacks]{};
+    SlotTable<Context> tasks_;
+    Context cores_[Scheduler::kMaxCores]{};
+    SlotTable<Vslot> vslots_;
+    // No vslot below is free.
+    u32 free_from_ = 0;
     bool initialised_ = false;
 };
 

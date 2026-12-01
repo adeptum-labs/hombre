@@ -111,6 +111,10 @@ void monitor_core_tick();
 // their normal rate again.
 void monitor_core_slowed(bool slow);
 
+// Makes room for the CPU counts of the task in the scheduler slot, before the
+// task is made: no interrupt allocates. False when there is no memory.
+bool monitor_reserve_task(u32 slot);
+
 // Called on every tick of the boot processor's timer.
 void monitor_timer_tick(const TrapFrame& frame);
 

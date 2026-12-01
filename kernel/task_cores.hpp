@@ -47,8 +47,8 @@ struct CoreSample {
 };
 
 // Numbers the online processors and gives each but the boot one a stack in
-// stacks, as its context Scheduler::kMaxTasks plus its number, on which it
-// calls enter once task_cores_start sends it there; enter must not return.
+// stacks, as its context kCoreContext plus its number, on which it calls enter
+// once task_cores_start sends it there; enter must not return.
 // Returns how many are to run tasks: 1 where only the boot one is. Call once,
 // on the boot processor.
 u32 task_cores_prepare(TaskStacks& stacks, void (*enter)(void*));

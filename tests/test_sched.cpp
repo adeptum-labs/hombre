@@ -22,9 +22,12 @@
  */
 
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "sched.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 using namespace hombre;
@@ -170,24 +173,99 @@ void remove_ready_waiting_and_running() {
     CHECK_EQ(s.active_count(), 1u);
 }
 
-void full_table_and_reuse() {
+void the_table_grows_and_the_lowest_free_slot_is_taken() {
     Scheduler s;
     s.init(0x1000);
-    i32 ids[Scheduler::kMaxTasks]{};
-    ids[0] = 0;
-    for (u32 i = 1; i < Scheduler::kMaxTasks; ++i) {
-        ids[i] = s.add(0x10000 + i * 0x100, 0);
-        CHECK_EQ(ids[i], static_cast<i32>(i));
+    for (u32 i = 1; i < 200; ++i) {
+        CHECK_EQ(s.add(0x10000 + i * 0x100, 0), static_cast<i32>(i));
     }
-    CHECK_EQ(s.add(0x99999, 0), -1);
-    CHECK_EQ(s.active_count(), Scheduler::kMaxTasks);
+    CHECK_EQ(s.active_count(), 200u);
+    CHECK_EQ(s.size(), 200u);
 
     // Removed slot stays unavailable until released.
     s.remove(5);
-    CHECK_EQ(s.add(0x99999, 0), -1);
+    s.remove(70);
+    CHECK_EQ(s.next_free(), 200);
+    s.release(70);
     s.release(5);
     CHECK_EQ(s.add(0x99999, 0), 5);
+    CHECK_EQ(s.add(0x99998, 0), 70);
+    CHECK_EQ(s.add(0x99997, 0), 200);
     CHECK_EQ(s.find(0x99999), 5);
+    CHECK_EQ(s.find(0x99998), 70);
+}
+
+void no_memory_for_a_task_leaves_the_table_as_it_was() {
+    Scheduler s;
+    {
+        const FailingMemory none(0);
+        CHECK(!s.init(0x1000));
+    }
+    CHECK(s.init(0x1000));
+    // The first slots come in one block.
+    for (u32 i = 1; i < 64; ++i) {
+        CHECK_EQ(s.add(0x10000 + i * 0x100, 0), static_cast<i32>(i));
+    }
+    {
+        const FailingMemory none(0);
+        CHECK_EQ(s.add(0x99999, 0), -1);
+        CHECK(!s.reserve(64));
+        CHECK_EQ(s.size(), 64u);
+        CHECK_EQ(s.find(0x99999), -1);
+        CHECK_EQ(s.active_count(), 64u);
+        // A free slot takes no memory.
+        s.remove(7);
+        s.release(7);
+        CHECK_EQ(s.add(0x99999, 0), 7);
+    }
+    {
+        // Memory for the slots, none for the index.
+        const FailingMemory one(1);
+        CHECK_EQ(s.add(0x99998, 0), -1);
+        CHECK_EQ(s.find(0x99998), -1);
+        CHECK_EQ(s.active_count(), 64u);
+    }
+    CHECK_EQ(s.add(0x99998, 0), 64);
+    CHECK_EQ(s.find(0x99998), 64);
+}
+
+// An interrupt reads the slots and each core's task, with no lock, while the
+// table grows.
+void slots_are_read_while_the_table_grows() {
+    constexpr u32 kTasks = 20000;
+    Scheduler s;
+    s.init(0x1000);
+    const i32 first = s.add(0x2000, 0);
+    const Scheduler::Slot& held = s.slot(static_cast<u32>(first));
+    std::atomic<bool> done{false};
+    std::atomic<u32> wrong{0};
+    std::atomic<u32> looks{0};
+    std::thread reader([&] {
+        while (!done.load() || looks.load() == 0) {
+            const u32 size = s.size();
+            for (u32 i = size > 200 ? size - 200 : 0; i < size + 2; ++i) {
+                const u32 address = s.slot(i).task_addr;
+                if (address != 0 && address != 0x1000 * (i + 1)) {
+                    wrong.fetch_add(1);
+                }
+            }
+            if (s.current_of(0) != 0) {
+                wrong.fetch_add(1);
+            }
+            looks.fetch_add(1);
+        }
+    });
+    for (u32 i = 2; i < kTasks; ++i) {
+        CHECK_EQ(s.add(0x1000 * (i + 1), static_cast<i8>(-1)), static_cast<i32>(i));
+    }
+    done.store(true);
+    reader.join();
+    CHECK_EQ(wrong.load(), 0u);
+    CHECK(&held == &s.slot(static_cast<u32>(first)));
+    CHECK_EQ(held.task_addr, 0x2000u);
+    CHECK_EQ(s.slot(kTasks - 1).task_addr, 0x1000 * kTasks);
+    CHECK_EQ(s.slot(kTasks + 5000).task_addr, 0u);
+    CHECK_EQ(s.pick_next(), first);
 }
 
 void set_priority_requeues() {
@@ -253,7 +331,7 @@ void switch_to_returns_bool_and_rejects_invalid_targets() {
 
     // Out-of-range, Free, Waiting, Removed and already-Running targets fail.
     CHECK(!s.switch_to(-1));
-    CHECK(!s.switch_to(Scheduler::kMaxTasks));
+    CHECK(!s.switch_to(1000));
     CHECK(!s.switch_to(10));
     CHECK(!s.switch_to(wtg));
     CHECK(!s.switch_to(rem));
@@ -760,9 +838,7 @@ void a_removed_slot_is_not_reused_while_a_core_stands_on_it() {
     const i32 waiting = run_on(s, 1, 0x2000, 0);
     s.wait(waiting);
     s.park();
-    for (u32 i = 2; i < Scheduler::kMaxTasks; ++i) {
-        add_open(s, 0x10000 + i * 0x100, 0);
-    }
+    add_open(s, 0x10000, 0);
 
     s.bind(0);
     s.remove(waiting);
@@ -771,7 +847,7 @@ void a_removed_slot_is_not_reused_while_a_core_stands_on_it() {
     CHECK(s.in_use(waiting));
     s.release(waiting);
     CHECK(s.slot(waiting).state == TaskState::Removed);
-    CHECK_EQ(s.add(0x99000, 0), -1);
+    CHECK_EQ(s.next_free(), 3);
     s.wake(waiting);
     CHECK(s.slot(waiting).state == TaskState::Removed);
 
@@ -790,7 +866,7 @@ void a_removed_slot_is_not_reused_while_a_core_stands_on_it() {
     CHECK_EQ(s.slot(waiting).start_core, 1);
     CHECK_EQ(s.slot(waiting).last_core, -1);
     CHECK(!s.in_use(-1));
-    CHECK(!s.in_use(Scheduler::kMaxTasks));
+    CHECK(!s.in_use(1000));
 }
 
 void suspending_a_task_running_elsewhere() {
@@ -970,7 +1046,7 @@ bool may_take(const Scheduler& s, u32 id, u32 core) {
         !at_most_on(slot.stack_core, core) || !at_most_on(slot.start_core, core)) {
         return false;
     }
-    for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+    for (u32 i = 0; i < s.size(); ++i) {
         const Scheduler::Slot& other = s.slot(i);
         if (other.state == TaskState::Running && !other.suspended &&
             other.core != static_cast<i8>(core) && other.priority > slot.priority) {
@@ -983,7 +1059,7 @@ bool may_take(const Scheduler& s, u32 id, u32 core) {
 void check_answers(Scheduler& s, u32 cores, i8 probe) {
     i32 top = Scheduler::kNoPriority;
     u32 below = 0;
-    for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+    for (u32 i = 0; i < s.size(); ++i) {
         const Scheduler::Slot& slot = s.slot(i);
         CHECK(slot.core < 0 || slot.stack_core < 0);
         if (slot.state == TaskState::Running) {
@@ -1023,7 +1099,7 @@ void check_answers(Scheduler& s, u32 cores, i8 probe) {
         bool elsewhere = false;
         u32 count = 0;
         i32 best = -1;
-        for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+        for (u32 i = 0; i < s.size(); ++i) {
             const Scheduler::Slot& slot = s.slot(i);
             elsewhere = elsewhere || (slot.state == TaskState::Running &&
                                       slot.core != static_cast<i8>(c));
@@ -1086,7 +1162,7 @@ void check_settled(Scheduler& s, u32 cores) {
     const i32 top = s.top_priority();
     u32 running = 0;
     bool open_at_top = false;
-    for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+    for (u32 i = 0; i < s.size(); ++i) {
         const Scheduler::Slot& slot = s.slot(i);
         if (slot.state == TaskState::Running) {
             ++running;
@@ -1158,7 +1234,7 @@ void random_schedules_keep_the_rules() {
                 s.set_priority(static_cast<i32>(id), pri);
                 break;
             case 8:
-                for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+                for (u32 i = 0; i < s.size(); ++i) {
                     const bool held = s.in_use(static_cast<i32>(i));
                     const bool removed = s.slot(i).state == TaskState::Removed;
                     s.release(static_cast<i32>(i));
@@ -1306,12 +1382,16 @@ void lists_and_queries_agree_with_a_full_scan() {
     for (u32 round = 0; round < 200; ++round) {
         Random random{0xD1B54A32D192ED03ull * (round + 1)};
         const u32 cores = 1 + round % 8;
-        const u32 slots = round % 2 == 0 ? 8 : Scheduler::kMaxTasks;
+        const u32 slots = round % 2 == 0 ? 8 : 80;
         auto address = [&] {
             return addresses[random.below(static_cast<u32>(addresses.size()))];
         };
         Scheduler s;
         CHECK(s.init(0x1000));
+        // The larger tables start past one block of slots.
+        for (u32 i = 1; slots > 8 && i < 70; ++i) {
+            s.add(address(), static_cast<i8>(static_cast<i32>(random.below(5)) - 2));
+        }
         for (u32 step = 0; step < 400; ++step) {
             const u32 core = random.below(cores);
             const i32 id = static_cast<i32>(random.below(slots + 1));
@@ -1413,7 +1493,9 @@ int main() {
     ordering_by_priority_and_fifo();
     wait_and_wake_order();
     remove_ready_waiting_and_running();
-    full_table_and_reuse();
+    the_table_grows_and_the_lowest_free_slot_is_taken();
+    no_memory_for_a_task_leaves_the_table_as_it_was();
+    slots_are_read_while_the_table_grows();
     set_priority_requeues();
     find_across_states();
     switch_to_returns_bool_and_rejects_invalid_targets();

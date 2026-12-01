@@ -626,7 +626,8 @@ struct ExecOps {
             }
             e.run_rescue();
             bool input = true;
-            if (e.m_->cpu.exit == ExitReason::None && !(may_switch && e.next_task() >= 0)) {
+            if (e.m_->cpu.exit == ExitReason::None &&
+                !(may_switch && e.next_task() != Exec::kNoTask)) {
                 input = e.idle_core(may_switch);
                 e.run_rescue();  // a request the halt ended for
             }
@@ -772,7 +773,7 @@ struct ExecOps {
     }
 
     static bool restore_task_from_wait(Exec& e, Bus& b, i32 cur, u32 cur_addr) {
-        if (cur < 0 || static_cast<u32>(cur) >= Scheduler::kMaxTasks) {
+        if (!e.sched_.valid(cur)) {
             b.stop();
             return false;
         }
@@ -847,7 +848,7 @@ struct ExecOps {
         Machine& m = b.machine();
         for (;;) {
             i32 next = e.next_task();
-            while (next < 0) {
+            while (next == Exec::kNoTask) {
                 // With several processors a removed task with none to follow
                 // it is left at once.
                 if (is_remove && e.multi_) {
@@ -864,7 +865,7 @@ struct ExecOps {
                     m.cpu.exit = ExitReason::None;
                 }
                 next = e.next_task();
-                if (next >= 0) {
+                if (next != Exec::kNoTask) {
                     break;
                 }
                 const bool can_wake = poll_idle(e);
@@ -900,7 +901,7 @@ struct ExecOps {
                 }
                 next = e.next_task();
                 const bool timer_pending = e.task_host_.now_us != nullptr && e.has_pending_timers();
-                if (next < 0 && !can_wake && !timer_pending && !e.others_may_run()) {
+                if (next == Exec::kNoTask && !can_wake && !timer_pending && !e.others_may_run()) {
                     if (!is_remove && cur == 0 && e.sched_.active_count() == 1) {
                         if (restore_task_from_wait(e, b, 0, cur_addr)) {
                             LogLine().text("exec: Wait with no signals pending").send();
@@ -996,7 +997,7 @@ struct ExecOps {
     static void rem_task_id(Exec& e, Bus& b, i32 target_id) {
         Machine& m = b.machine();
         const i32 cur = e.sched_.current();
-        if (target_id < 0 || target_id >= static_cast<i32>(Scheduler::kMaxTasks)) {
+        if (!e.sched_.valid(target_id)) {
             return;
         }
         if (target_id == 0) {
@@ -1307,7 +1308,7 @@ struct ExecOps {
             e.kick_cores();
 
             i32 next = e.next_task();
-            while (next < 0) {
+            while (next == Exec::kNoTask) {
                 e.expire_timers();
                 if (m.cpu.exit != ExitReason::None) {
                     restore_task_from_wait(e, b, cur, cur_addr);
@@ -1315,7 +1316,7 @@ struct ExecOps {
                     return 0;
                 }
                 next = e.next_task();
-                if (next >= 0) {
+                if (next != Exec::kNoTask) {
                     break;
                 }
                 const bool can_wake = poll_idle(e);
@@ -1346,7 +1347,7 @@ struct ExecOps {
                 }
                 next = e.next_task();
                 const bool still_timer = e.task_host_.now_us != nullptr && e.has_pending_timers();
-                if (next < 0 && !can_wake && !still_timer && !e.others_may_run()) {
+                if (next == Exec::kNoTask && !can_wake && !still_timer && !e.others_may_run()) {
                     if (cur == 0 && e.sched_.active_count() == 1) {
                         if (restore_task_from_wait(e, b, 0, cur_addr)) {
                             LogLine().text("exec: Wait with no signals pending").send();
@@ -3072,7 +3073,7 @@ struct ExecOps {
     // go on may need what a waiting one keeps before it releases what that
     // one waits for, so that one's holds are given back for it.
     static void give_up_kept_holds(Exec& e, Bus& b) {
-        for (u32 id = 0; id < Scheduler::kMaxTasks; ++id) {
+        for (u32 id = 0; id < e.sched_.size(); ++id) {
             Exec::TaskContext& tc = e.tasks_[id];
             if (tc.kept.empty() || !holder_stuck(e, tc.awaited)) {
                 continue;
@@ -3121,8 +3122,12 @@ struct ExecOps {
         }
 
         Exec::SemWaitQueue* q = cur >= 0 ? e.sem_queue(sem, true) : nullptr;
-        if (q == nullptr || q->count >= Scheduler::kMaxTasks) {
-            LogLine().text("exec: semaphore wait queue full").send();
+        // Room for the waiter first, so that nothing has to be taken back.
+        if (q == nullptr || !q->waiters.reserve(q->waiters.size() + 1)) {
+            if (q != nullptr && q->waiters.empty()) {
+                e.sem_queues_.remove(q);
+            }
+            LogLine().text("exec: no memory to wait for a semaphore").send();
             end_run(b.machine(), ExitReason::Unimplemented);
             b.stop();
             return false;
@@ -3135,7 +3140,7 @@ struct ExecOps {
                 return false;
             }
         }
-        q->waiters[q->count++] = Exec::SemWaitQueue::Waiter{static_cast<u32>(cur), shared};
+        (void)q->waiters.push_back({static_cast<u32>(cur), shared});
         b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
         if (!b.ok()) {
             e.remove_sem_waiter(static_cast<u32>(cur));
@@ -3202,7 +3207,8 @@ struct ExecOps {
 
     // Wakes those that wait for a semaphore that goes, without it.
     static void abandon_waiters(Exec& e, u32 sem) {
-        for (Exec::TaskContext& tc : e.tasks_) {
+        for (u32 id = 0; id < e.sched_.size(); ++id) {
+            Exec::TaskContext& tc = e.tasks_[id];
             if (tc.granted == sem) {
                 tc.granted = 0;
                 tc.abandoned = sem;
@@ -3213,10 +3219,10 @@ struct ExecOps {
             return;
         }
         Bus b(*e.m_);
-        while (q->count > 0) {
+        while (!q->waiters.empty()) {
             const u32 wid = q->waiters[0].id;
-            pop_waiter(*q);
-            if (wid < Scheduler::kMaxTasks) {
+            q->waiters.erase(0);
+            if (e.sched_.valid(static_cast<i32>(wid))) {
                 e.tasks_[wid].abandoned = sem;
                 wake_sem_waiter(e, b, wid);
             }
@@ -3255,15 +3261,8 @@ struct ExecOps {
         return 0;
     }
 
-    static void pop_waiter(Exec::SemWaitQueue& q) {
-        for (u32 i = 1; i < q.count; ++i) {
-            q.waiters[i - 1] = q.waiters[i];
-        }
-        --q.count;
-    }
-
     static void wake_sem_waiter(Exec& e, Bus& b, u32 wid) {
-        if (wid >= Scheduler::kMaxTasks || e.sched_.slot(wid).state != TaskState::Waiting) {
+        if (e.sched_.slot(wid).state != TaskState::Waiting) {
             return;
         }
         const u32 waddr = e.tasks_[wid].task_addr;
@@ -3319,17 +3318,17 @@ struct ExecOps {
         }
 
         Exec::SemWaitQueue* q = e.sem_queue(sem, false);
-        while (q != nullptr && q->count > 0) {
+        while (q != nullptr && !q->waiters.empty()) {
             if (e.sched_.slot(q->waiters[0].id).state != TaskState::Waiting) {
-                pop_waiter(*q);
+                q->waiters.erase(0);
                 const u16 qc = static_cast<u16>(b.r16(sem + SS_QUEUECOUNT) - 1);
                 b.w16(sem + SS_QUEUECOUNT, qc);
                 continue;
             }
             if (!q->waiters[0].shared) {
                 const u32 wid = q->waiters[0].id;
-                pop_waiter(*q);
-                if (q->count == 0) {
+                q->waiters.erase(0);
+                if (q->waiters.empty()) {
                     e.sem_queues_.remove(q);
                 }
                 b.w32(sem + SS_OWNER, e.tasks_[wid].task_addr);
@@ -3343,9 +3342,9 @@ struct ExecOps {
             }
             u32 woken = 0;
             b.w32(sem + SS_OWNER, 0);
-            while (q->count > 0 && q->waiters[0].shared) {
+            while (!q->waiters.empty() && q->waiters[0].shared) {
                 const u32 wid = q->waiters[0].id;
-                pop_waiter(*q);
+                q->waiters.erase(0);
                 if (e.sched_.slot(wid).state != TaskState::Waiting) {
                     const u16 qc = static_cast<u16>(b.r16(sem + SS_QUEUECOUNT) - 1);
                     b.w16(sem + SS_QUEUECOUNT, qc);
@@ -3357,7 +3356,7 @@ struct ExecOps {
             }
             if (woken > 0) {
                 b.w16(sem + SS_NESTCOUNT, static_cast<u16>(woken));
-                if (q->count == 0) {
+                if (q->waiters.empty()) {
                     e.sem_queues_.remove(q);
                 }
                 if (e.sched_.should_switch_now()) {
@@ -3732,20 +3731,20 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     expunge_id_ = 0;
     reserved_id_ = 0;
     task_exit_stub_ = 0;
-    if (!sched_.init(0)) {
+    if (!sched_.init(0) || !tasks_.reserve(0)) {
         LogLine().text("exec: no memory for the task table").send();
         m_ = nullptr;
         return false;
     }
-    for (TaskContext& tc : tasks_) {
-        tc = TaskContext{};
-    }
+    tasks_.clear();
     sleep_head_ = -1;
     for (TaskContext& tc : own_contexts_) {
         tc = TaskContext{};
         tc.run_state = m68k::Jit::RunState{~0ull, 0};
     }
-    shown_ = 0;
+    for (u32& slot : shown_) {
+        slot = 0;
+    }
     sem_queues_.clear();
     multi_ = false;
     for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
@@ -3791,11 +3790,11 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         load = DeviceLoad{};
     }
     loaded_.clear();
-    for (Program& p : programs_) {
-        p = Program{};
-    }
+    programs_.clear();
+    program_index_.clear();
     next_program_ = 1;
-    program_block_count_ = 0;
+    program_blocks_.clear();
+    blocks_unrecorded_logged_ = false;
     for (Releaser& r : releasers_) {
         r = Releaser{};
     }
@@ -3942,7 +3941,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     jit.set_attention_hook(&ExecOps::attention_hook, this);
     __atomic_store_n(&rescue_, 0, __ATOMIC_RELAXED);
     if (task_host_.lock != nullptr) {
-        if (!task_host_.create(task_host_.ctx, Scheduler::kMaxTasks)) {
+        if (!task_host_.create(task_host_.ctx, TaskHost::kCoreContext)) {
             LogLine().text("exec: no stack of its own for the first processor").send();
             m_ = nullptr;
             return false;
@@ -4977,6 +4976,11 @@ u32 Exec::spawn_body(u32 task, u32 init_pc, u32 final_pc, bool detached) {
     if (!b.ok()) {
         return 0;
     }
+    if (!reserve_slot()) {
+        LogLine().text("exec: no memory for another task (").dec(sched_.active_count())
+            .text(" live)").send();
+        return 0;
+    }
     const u32 child_sp = sp_reg - 4;
     b.w32(child_sp, final_pc != 0 ? final_pc : task_exit_stub_);
     if (!b.ok()) {
@@ -4990,6 +4994,9 @@ u32 Exec::spawn_body(u32 task, u32 init_pc, u32 final_pc, bool detached) {
         !task_host_.create(task_host_.ctx, static_cast<u32>(id))) {
         sched_.remove(id);
         sched_.release(id);
+        char name[kMaxName];
+        read_task_name(*m_, task, name);
+        LogLine().text("exec: no stack for ").text(name).send();
         return 0;
     }
     if (b.r8(task + LN_TYPE) == 0) {
@@ -5063,6 +5070,11 @@ u32 Exec::spawn_native(u32 task, void (*body)(void* arg), void* arg, i8 pri, boo
     if (!b.ok()) {
         return 0;
     }
+    if (!reserve_slot()) {
+        LogLine().text("exec: no memory for another task (").dec(sched_.active_count())
+            .text(" live)").send();
+        return 0;
+    }
     const u32 child_sp = sp_reg - 4;
     b.w32(child_sp, task_exit_stub_);
     if (!b.ok()) {
@@ -5076,6 +5088,9 @@ u32 Exec::spawn_native(u32 task, void (*body)(void* arg), void* arg, i8 pri, boo
         !task_host_.create(task_host_.ctx, static_cast<u32>(id))) {
         sched_.remove(id);
         sched_.release(id);
+        char name[kMaxName];
+        read_task_name(*m_, task, name);
+        LogLine().text("exec: no stack for ").text(name).send();
         return 0;
     }
     if (b.r8(task + LN_TYPE) == 0) {
@@ -5114,6 +5129,16 @@ u32 Exec::spawn_native(u32 task, void (*body)(void* arg), void* arg, i8 pri, boo
     }
     kick_cores();
     return task;
+}
+
+bool Exec::reserve_slot() {
+    const i32 id = sched_.next_free();
+    if (id < 0) {
+        return false;
+    }
+    const u32 slot = static_cast<u32>(id);
+    return sched_.reserve(slot) && tasks_.reserve(slot) &&
+           (task_host_.reserve == nullptr || task_host_.reserve(task_host_.ctx, slot));
 }
 
 void Exec::set_task_end_hook(void (*hook)(void* ctx, u32 task, bool self), void* ctx) {
@@ -5206,12 +5231,11 @@ void Exec::set_this_task(u32 task_addr) {
 }
 
 bool Exec::task_info(u32 slot, TaskInfo& out) const {
-    if (m_ == nullptr || slot >= Scheduler::kMaxTasks) {
-        return false;
-    }
     const Scheduler::Slot& s = sched_.slot(slot);
-    if (s.state != TaskState::Ready && s.state != TaskState::Running &&
-        s.state != TaskState::Waiting) {
+    const TaskContext* const tc = tasks_.get(slot);
+    if (m_ == nullptr || tc == nullptr ||
+        (s.state != TaskState::Ready && s.state != TaskState::Running &&
+         s.state != TaskState::Waiting)) {
         return false;
     }
     out = TaskInfo{};
@@ -5232,8 +5256,8 @@ bool Exec::task_info(u32 slot, TaskInfo& out) const {
         probe.mem.read8(base_ + TDNestCnt, td);
         probe.mem.read8(base_ + IDNestCnt, id);
     } else {
-        td = tasks_[slot].td_nest;
-        id = tasks_[slot].id_nest;
+        td = tc->td_nest;
+        id = tc->id_nest;
     }
     out.forbid = td != 0xFF;
     out.disable = id != 0xFF;
@@ -5470,7 +5494,7 @@ void Exec::sleep_task(u64 us, bool quiet) {
         return;
     }
     const i32 cur = sched_.current();
-    if (cur < 0 || static_cast<u32>(cur) >= Scheduler::kMaxTasks) {
+    if (!sched_.valid(cur)) {
         return;
     }
     Bus gone(*m_);
@@ -5545,7 +5569,7 @@ void Exec::sleep_task(u64 us, bool quiet) {
             break;
         }
         i32 next = next_task();
-        while (next < 0) {
+        while (next == kNoTask) {
             expire_timers();
             if (m_->cpu.exit != ExitReason::None) {
                 end_sleep(static_cast<u32>(cur));
@@ -5553,7 +5577,7 @@ void Exec::sleep_task(u64 us, bool quiet) {
                 return;
             }
             next = next_task();
-            if (next >= 0) {
+            if (next != kNoTask) {
                 break;
             }
             const bool can_wake = ExecOps::poll_idle(*this);
@@ -5573,7 +5597,7 @@ void Exec::sleep_task(u64 us, bool quiet) {
             }
             next = next_task();
             const bool still_timer = task_host_.now_us != nullptr && has_pending_timers();
-            if (next < 0 && !can_wake && !still_timer && !others_may_run()) {
+            if (next == kNoTask && !can_wake && !still_timer && !others_may_run()) {
                 end_sleep(static_cast<u32>(cur));
                 ExecOps::restore_task_from_wait(*this, b, cur, cur_addr);
                 return;
@@ -5663,7 +5687,7 @@ u32 Exec::wait_for(u32 mask, u64 us) {
         return 0;
     }
     const i32 cur = sched_.current();
-    if (cur < 0 || static_cast<u32>(cur) >= Scheduler::kMaxTasks) {
+    if (!sched_.valid(cur)) {
         return 0;
     }
     Bus b(*m_);
@@ -5975,7 +5999,7 @@ void Exec::rebuild_task_lists(u32 leave_out) {
     Bus b(*m_);
     new_list(b, base_ + TaskReady, NT_TASK);
     new_list(b, base_ + TaskWait, NT_TASK);
-    for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+    for (u32 i = 0; i < sched_.size(); ++i) {
         const Scheduler::Slot s = sched_.slot(i);
         const u32 addr = tasks_[i].task_addr != 0 ? tasks_[i].task_addr : s.task_addr;
         // The scheduler's state alone decides: the running task may be
@@ -5999,14 +6023,32 @@ void Exec::show_task(u32 slot) {
     Bus b(*m_);
     b.w8(addr + TC_STATE, TS_READY);
     enqueue(b, base_ + TaskReady, addr);
-    shown_ |= 1u << slot;
+    for (u32& place : shown_) {
+        if (place == 0 || place == slot + 1) {
+            place = slot + 1;
+            break;
+        }
+    }
+}
+
+bool Exec::shown(u32 slot) const {
+    for (const u32 place : shown_) {
+        if (place == slot + 1) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void Exec::hide_task(u32 slot) {
     if (!shown(slot)) {
         return;
     }
-    shown_ &= ~(1u << slot);
+    for (u32& place : shown_) {
+        if (place == slot + 1) {
+            place = 0;
+        }
+    }
     const u32 addr = tasks_[slot].task_addr;
     unlink_task(addr);
     Bus b(*m_);
@@ -6039,8 +6081,10 @@ void Exec::list_tasks_elsewhere(bool listed) {
             show_task(running[i]);
         }
     } else {
-        for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
-            hide_task(i);
+        for (const u32 place : shown_) {
+            if (place != 0) {
+                hide_task(place - 1);
+            }
         }
     }
     if (cpu.exit != exit) {
@@ -6093,12 +6137,9 @@ bool Exec::add_program_end_hook(void (*hook)(void* ctx, u32 program), void* ctx)
 }
 
 bool Exec::program_holds(u32 program, u32 addr) const {
-    const Program* p = nullptr;
-    for (const Program& candidate : programs_) {
-        if (program != 0 && candidate.id == program) {
-            p = &candidate;
-        }
-    }
+    const i32 entry = program_index_.find(program);
+    const Program* const p =
+        entry >= 0 ? &programs_[static_cast<u32>(entry)] : nullptr;
     if (p == nullptr || m_ == nullptr) {
         return false;
     }
@@ -6106,7 +6147,7 @@ bool Exec::program_holds(u32 program, u32 addr) const {
         return true;
     }
     u32 lo = 0;
-    u32 hi = program_block_count_;
+    u32 hi = program_blocks_.size();
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
         if (program_blocks_[mid].addr <= addr) {
@@ -6188,22 +6229,16 @@ i32 Exec::slot_of(u32 task) const {
 }
 
 Exec::Program* Exec::find_program(u32 id) {
-    if (id == 0) {
-        return nullptr;
-    }
-    for (Program& p : programs_) {
-        if (p.id == id) {
-            return &p;
-        }
-    }
-    return nullptr;
+    // No entry is indexed under 0, which stands for no program.
+    const i32 entry = program_index_.find(id);
+    return entry >= 0 ? &programs_[static_cast<u32>(entry)] : nullptr;
 }
 
 // A task that removed itself still runs until another takes over: its
 // program is not over before then. Nor is that of a removed task a processor
 // still runs or stands on.
 bool Exec::program_alive(u32 id) const {
-    for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+    for (u32 i = 0; i < sched_.size(); ++i) {
         const TaskState st = sched_.slot(i).state;
         const bool alive = st == TaskState::Ready || st == TaskState::Running ||
                            st == TaskState::Waiting ||
@@ -6251,12 +6286,9 @@ u32 Exec::calling_program() const {
     if (id == 0) {
         return 0;
     }
-    const Program* program = nullptr;
-    for (const Program& p : programs_) {
-        if (p.id == id) {
-            program = &p;
-        }
-    }
+    const i32 entry = program_index_.find(id);
+    const Program* const program =
+        entry >= 0 ? &programs_[static_cast<u32>(entry)] : nullptr;
     const u32 mask = m_->jit->address_mask();
     u32 ret = 0;
     if (program == nullptr || !m_->mem.read32(m_->cpu.a[7] & mask, ret)) {
@@ -6295,21 +6327,25 @@ u32 Exec::begin_program(u32 task, u32 seglist, bool fresh) {
         }
         return 0;
     }
-    for (Program& p : programs_) {
-        if (p.id != 0) {
-            continue;
-        }
-        p = Program{};
-        p.id = next_program_++;
-        if (next_program_ == 0) {
-            next_program_ = 1;
-        }
-        p.code[0] = seglist;
-        tc.program = p.id;
-        tc.program_root = true;
-        return p.id;
+    u32 entry = 0;
+    while (entry < programs_.size() && programs_[entry].id != 0) {
+        ++entry;
     }
-    return 0;
+    if (!programs_.reserve(entry) || !program_index_.reserve(program_index_.size() + 1)) {
+        LogLine().text("exec: no memory for another program").send();
+        return 0;
+    }
+    Program& p = programs_[entry];
+    p = Program{};
+    p.id = next_program_++;
+    if (next_program_ == 0) {
+        next_program_ = 1;
+    }
+    p.code[0] = seglist;
+    (void)program_index_.add(p.id, entry);
+    tc.program = p.id;
+    tc.program_root = true;
+    return p.id;
 }
 
 void Exec::end_program(u32 task) {
@@ -6387,11 +6423,11 @@ bool Exec::add_program_keeper(void (*keep)(void* ctx), void* ctx) {
     return false;
 }
 
-// The index of the first block at or above addr, program_block_count_ if
+// The index of the first block at or above addr, program_blocks_.size() if
 // none is.
 u32 Exec::first_block_at_or_after(u32 addr) const {
     u32 lo = 0;
-    u32 hi = program_block_count_;
+    u32 hi = program_blocks_.size();
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
         if (program_blocks_[mid].addr < addr) {
@@ -6404,10 +6440,7 @@ u32 Exec::first_block_at_or_after(u32 addr) const {
 }
 
 void Exec::erase_program_block(u32 index) {
-    for (u32 i = index + 1; i < program_block_count_; ++i) {
-        program_blocks_[i - 1] = program_blocks_[i];
-    }
-    --program_block_count_;
+    program_blocks_.erase(index);
 }
 
 // A block that overlaps one already recorded means the record is wrong
@@ -6416,7 +6449,7 @@ void Exec::record_program_block(u32 addr, u32 bytes, u32 program, u8 release) {
     const u64 end = static_cast<u64>(addr) + bytes;
     u32 at = first_block_at_or_after(addr);
     bool overlapped = false;
-    if (at < program_block_count_ && program_blocks_[at].addr < end) {
+    if (at < program_blocks_.size() && program_blocks_[at].addr < end) {
         erase_program_block(at);
         overlapped = true;
     }
@@ -6426,22 +6459,20 @@ void Exec::record_program_block(u32 addr, u32 bytes, u32 program, u8 release) {
         --at;
         overlapped = true;
     }
-    if (overlapped || program_block_count_ == kMaxProgramBlocks) {
-        return;
+    if (!overlapped &&
+        !program_blocks_.insert(at, ProgramBlock{addr, bytes, program, release, false}) &&
+        !blocks_unrecorded_logged_) {
+        blocks_unrecorded_logged_ = true;
+        LogLine().text("exec: no memory to record a program's blocks").send();
     }
-    for (u32 i = program_block_count_; i > at; --i) {
-        program_blocks_[i] = program_blocks_[i - 1];
-    }
-    program_blocks_[at] = ProgramBlock{addr, bytes, program, release, false};
-    ++program_block_count_;
 }
 
 void Exec::drop_program_blocks(u32 addr, u32 bytes) {
-    if (program_block_count_ == 0) {
+    if (program_blocks_.empty()) {
         return;
     }
     const u64 end = static_cast<u64>(addr) + ((static_cast<u64>(bytes) + 7) & ~u64(7));
-    u32 i = end > 0xFFFFFFFFull ? program_block_count_
+    u32 i = end > 0xFFFFFFFFull ? program_blocks_.size()
                                 : first_block_at_or_after(static_cast<u32>(end));
     while (i > 0) {
         const ProgramBlock& block = program_blocks_[i - 1];
@@ -6470,12 +6501,13 @@ void Exec::settle_program(u32 id) {
             return;
         }
     }
+    program_index_.erase(id, static_cast<u32>(program_index_.find(id)));
     *p = Program{};
     if (doomed) {
         free_program_blocks(id, keep_ports);
         return;
     }
-    for (u32 i = 0; i < program_block_count_;) {
+    for (u32 i = 0; i < program_blocks_.size();) {
         if (program_blocks_[i].program == id) {
             erase_program_block(i);
         } else {
@@ -6546,11 +6578,11 @@ void Exec::keep_list_nodes(u32 list, bool with_messages) {
 // another task waits for, a port with a reply handler, code a library
 // vector was set to and whatever a library's keeper names.
 void Exec::mark_kept_blocks() {
-    for (u32 i = 0; i < program_block_count_; ++i) {
-        program_blocks_[i].keep = false;
+    for (ProgramBlock& block : program_blocks_) {
+        block.keep = false;
     }
     const GuestMemory& mem = m_->mem;
-    for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+    for (u32 i = 0; i < sched_.size(); ++i) {
         const Scheduler::Slot s = sched_.slot(i);
         if (s.state == TaskState::Free ||
             (s.state == TaskState::Removed && !sched_.in_use(static_cast<i32>(i)))) {
@@ -6617,7 +6649,7 @@ void Exec::mark_kept_blocks() {
 // to one queues on it and signals no task.
 void Exec::keep_deaf_ports(u32 id) {
     Bus b(*m_);
-    for (u32 i = 0; i < program_block_count_; ++i) {
+    for (u32 i = 0; i < program_blocks_.size(); ++i) {
         ProgramBlock& block = program_blocks_[i];
         if (block.program == id && block.bytes == round8(MP_SIZE) &&
             b.r8(block.addr + LN_TYPE) == NT_MSGPORT) {
@@ -6634,7 +6666,7 @@ void Exec::free_program_blocks(u32 id, bool keep_ports) {
         keep_deaf_ports(id);
     }
     u32 kept = 0;
-    for (u32 i = 0; i < program_block_count_;) {
+    for (u32 i = 0; i < program_blocks_.size();) {
         if (program_blocks_[i].program == id && program_blocks_[i].keep) {
             erase_program_block(i);
             ++kept;
@@ -6648,10 +6680,10 @@ void Exec::free_program_blocks(u32 id, bool keep_ports) {
     // each round looks the next block up again.
     for (;;) {
         u32 i = 0;
-        while (i < program_block_count_ && program_blocks_[i].program != id) {
+        while (i < program_blocks_.size() && program_blocks_[i].program != id) {
             ++i;
         }
-        if (i == program_block_count_) {
+        if (i == program_blocks_.size()) {
             break;
         }
         const ProgramBlock block = program_blocks_[i];
@@ -6697,8 +6729,8 @@ void Exec::hold_while_suspended(bool preempted) {
                 .text(task_info(static_cast<u32>(cur), info) ? info.name : "?")
                 .text(" suspended in a patch run, other tasks wait").send();
         }
-        const i32 next = switch_hold_ != 0 ? -1 : next_task();
-        if (next >= 0 && task_host_.switch_to != nullptr) {
+        const i32 next = switch_hold_ != 0 ? kNoTask : next_task();
+        if (next != kNoTask && task_host_.switch_to != nullptr) {
             if (!switch_to_task(next) || sched_.current() != cur) {
                 return;
             }
@@ -6821,9 +6853,9 @@ bool Exec::switch_to_task(i32 next_id) {
     // no task and leaves its one for kOwnStack.
     const i32 from = sched_.current();
     const bool leaves = next_id == kOwnStack;
-    const bool takes = next_id >= 0 && next_id < kOwnStack && from != next_id &&
+    const bool takes = next_id >= 0 && from != next_id &&
                        sched_.slot(static_cast<u32>(next_id)).state == TaskState::Ready;
-    if (from >= kOwnStack || (from < 0 && !multi_) || (leaves ? from < 0 : !takes)) {
+    if ((from < 0 && !multi_) || (leaves ? from < 0 : !takes)) {
         return false;
     }
     Bus b(*m_);
@@ -6864,7 +6896,7 @@ bool Exec::switch_to_task(i32 next_id) {
         (void)task_host_.slice_over(task_host_.ctx);
     }
     if (task_host_.switch_to != nullptr) {
-        const u32 own = Scheduler::kMaxTasks + this_core();
+        const u32 own = TaskHost::kCoreContext + this_core();
         task_host_.switch_to(task_host_.ctx, from >= 0 ? static_cast<u32>(from) : own,
                              leaves ? own : static_cast<u32>(next_id));
     }
@@ -6950,8 +6982,9 @@ void Exec::reap_removed() {
     }
     // A program whose last task is gone is over: once all the memory the
     // tasks themselves held is back.
-    for (Program& p : programs_) {
-        if (lost && p.id != 0 && p.lost_task) {
+    for (u32 entry = 0; lost && entry < programs_.size(); ++entry) {
+        Program& p = programs_[entry];
+        if (p.id != 0 && p.lost_task) {
             p.lost_task = false;
             settle_program(p.id);
         }
@@ -6959,17 +6992,14 @@ void Exec::reap_removed() {
 }
 
 void Exec::remove_sem_waiter(u32 task_id) {
-    if (task_id < Scheduler::kMaxTasks) {
+    if (sched_.valid(static_cast<i32>(task_id))) {
         tasks_[task_id].kept.clear();
     }
     for (usize i = 0; i < sem_queues_.size();) {
         SemWaitQueue& q = sem_queues_[i];
-        for (u32 j = 0; j < q.count;) {
+        for (u32 j = 0; j < q.waiters.size();) {
             if (q.waiters[j].id == task_id) {
-                for (u32 k = j + 1; k < q.count; ++k) {
-                    q.waiters[k - 1] = q.waiters[k];
-                }
-                --q.count;
+                q.waiters.erase(j);
                 if (m_ != nullptr) {
                     u32 qc = 0;
                     if (m_->mem.read16(q.addr + SS_QUEUECOUNT, qc)) {
@@ -6980,7 +7010,7 @@ void Exec::remove_sem_waiter(u32 task_id) {
                 ++j;
             }
         }
-        if (q.count == 0) {
+        if (q.waiters.empty()) {
             sem_queues_.remove(&q);
         } else {
             ++i;
@@ -6993,8 +7023,8 @@ bool Exec::has_sem_waiter(u32 sem_addr, u32 task_id) const {
         if (q.addr != sem_addr) {
             continue;
         }
-        for (u32 i = 0; i < q.count; ++i) {
-            if (q.waiters[i].id == task_id) {
+        for (const SemWaitQueue::Waiter& waiter : q.waiters) {
+            if (waiter.id == task_id) {
                 return true;
             }
         }
@@ -7273,11 +7303,14 @@ void Exec::task_main(u32 id) {
     if (m_ == nullptr) {
         return;
     }
-    if (id >= Scheduler::kMaxTasks) {
+    if (id >= TaskHost::kCoreContext) {
         // The processor's own stack, which holds the lock and is loaded.
-        if (multi_ && id == Scheduler::kMaxTasks + this_core()) {
+        if (multi_ && id == TaskHost::kCoreContext + this_core()) {
             idle_loop();
         }
+        return;
+    }
+    if (id >= tasks_.size()) {
         return;
     }
     reap_removed();
@@ -7371,7 +7404,7 @@ void Exec::leave_removed(i32 slot) {
     update_owner();
     kick_cores();
     task_host_.switch_to(task_host_.ctx, static_cast<u32>(slot),
-                         Scheduler::kMaxTasks + this_core());
+                         TaskHost::kCoreContext + this_core());
 }
 
 bool Exec::idle_unlocked() {
@@ -7786,7 +7819,7 @@ void Exec::give_way() {
         if (next == cur || m_->cpu.exit != ExitReason::None) {
             break;
         }
-        if (next >= 0) {
+        if (next != kNoTask) {
             // Back here once a processor picks the task again.
             if (switch_to_task(next)) {
                 return;
@@ -7843,7 +7876,7 @@ bool Exec::yield_in_native() {
         return false;
     }
     const i32 next = next_task();
-    if (next < 0) {
+    if (next == kNoTask) {
         return false;
     }
     return switch_to_task(next);
@@ -8129,7 +8162,7 @@ void Exec::detach_tasks_of(u32 parent) {
     if (parent == 0 || leave_if_removed()) {
         return;
     }
-    for (u32 i = 1; i < Scheduler::kMaxTasks; ++i) {
+    for (u32 i = 1; i < sched_.size(); ++i) {
         const Scheduler::Slot s = sched_.slot(i);
         if (s.state != TaskState::Free && s.state != TaskState::Removed &&
             tasks_[i].parent == parent) {
@@ -8142,23 +8175,24 @@ void Exec::end_tasks_of(u32 parent) {
     if (m_ == nullptr || leave_if_removed()) {
         return;
     }
-    u32 ended[Scheduler::kMaxTasks];
-    u32 ended_count = 0;
-    ended[ended_count++] = parent;
-    auto is_ended = [&](u32 addr) {
-        for (u32 i = 0; i < ended_count; ++i) {
-            if (ended[i] == addr) {
-                return true;
+    // Marks the tasks the one at addr started, before another can be at its
+    // address.
+    auto mark_children = [&](u32 addr) {
+        for (u32 i = 1; i < sched_.size(); ++i) {
+            if (tasks_[i].parent == addr) {
+                tasks_[i].parent_ended = true;
             }
         }
-        return false;
     };
+    mark_children(parent);
+    // Pass after pass, for the children of the ones a pass ended.
     for (bool found = true; found;) {
         found = false;
-        for (u32 i = 1; i < Scheduler::kMaxTasks; ++i) {
+        for (u32 i = 1; i < sched_.size(); ++i) {
             const Scheduler::Slot s = sched_.slot(i);
             if (s.state == TaskState::Free || s.state == TaskState::Removed ||
-                tasks_[i].detached || !is_ended(tasks_[i].parent)) {
+                tasks_[i].detached ||
+                (!tasks_[i].parent_ended && tasks_[i].parent != parent)) {
                 continue;
             }
             // A child another processor runs executes nothing more from
@@ -8196,8 +8230,8 @@ void Exec::end_tasks_of(u32 parent) {
             }
             kick_cores();
             task_ended(s.task_addr, false);
-            if (s.task_addr != 0 && ended_count < Scheduler::kMaxTasks) {
-                ended[ended_count++] = s.task_addr;
+            if (s.task_addr != 0) {
+                mark_children(s.task_addr);
             }
             found = true;
         }

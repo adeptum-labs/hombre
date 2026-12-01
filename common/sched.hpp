@@ -29,6 +29,10 @@
 
 namespace hombre {
 
+// Where host contexts are numbered, the tasks' have their slots' numbers and
+// the stack of processor n's own, no task's, is kCoreContext + n.
+inline constexpr u32 kCoreContext = 0xFFFFFF00u;
+
 enum class TaskState : u8 {
     Free,
     Ready,
@@ -50,7 +54,6 @@ enum class TaskState : u8 {
 // Holds no pointers to guest memory so it can be unit tested on the host.
 class Scheduler {
 public:
-    static constexpr u32 kMaxTasks = 32;
     static constexpr u32 kMaxCores = 32;
     // What top_priority() answers when no core runs a task: below them all.
     static constexpr i32 kNoPriority = -129;
@@ -118,10 +121,8 @@ public:
     }
 
     // Has slot id there, so that add() can take it without memory. False
-    // when there is none or id is past the last slot.
-    bool reserve(u32 id) {
-        return id < kMaxTasks && slots_.reserve(id) && by_addr_.reserve(slots_.size());
-    }
+    // when there is none.
+    bool reserve(u32 id) { return slots_.reserve(id) && by_addr_.reserve(slots_.size()); }
 
     // The slot add() takes next, -1 when all are taken.
     i32 next_free() const {
@@ -129,7 +130,7 @@ public:
         while (id < slots_.size() && slots_[id].state != TaskState::Free) {
             ++id;
         }
-        return id < kMaxTasks ? static_cast<i32>(id) : -1;
+        return id < SlotTable<Slot>::kMaxIds ? static_cast<i32>(id) : -1;
     }
 
     // Makes `core` the looking one, whose current task current() gives and

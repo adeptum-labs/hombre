@@ -27,7 +27,10 @@
 #include "../m68k_cpu.hpp"
 #include "../m68k_jit.hpp"
 #include "../sched.hpp"
+#include "../addr_index.hpp"
+#include "../nothrow_array.hpp"
 #include "../slot_list.hpp"
+#include "../slot_table.hpp"
 #include "../types.hpp"
 #include "native.hpp"
 #include "patch_gate.hpp"
@@ -367,13 +370,16 @@ constexpr u8 NT_SIGNALSEM = 15;
 // own code, and the others call enter_core. A host without the lock is one
 // processor, and the services after it are not used.
 struct TaskHost {
+    // Processor n's own stack, no task's, is the context kCoreContext + n; a
+    // task's is numbered as its slot.
+    static constexpr u32 kCoreContext = hombre::kCoreContext;
+
     // Creates a host context that will call Exec::task_main(id) when first
     // switched to. False when no stack can be had.
     bool (*create)(void* ctx, u32 id) = nullptr;
-    // Saves the running host context of `from` and resumes `to`. The context
-    // Scheduler::kMaxTasks + n is processor n's own stack, no task's: the one
-    // it called enter_core on, and for processor 0, which calls none, one
-    // that create makes during init.
+    // Saves the running host context of `from` and resumes `to`. A processor's
+    // own is the one it called enter_core on, and for processor 0, which
+    // calls none, one that create makes during init.
     void (*switch_to)(void* ctx, u32 from, u32 to) = nullptr;
     // Frees the context of a removed task that no processor runs or stands on.
     void (*destroy)(void* ctx, u32 id) = nullptr;
@@ -428,6 +434,9 @@ struct TaskHost {
     // end the machine. Optional: without it, or without now_us, the wait has
     // no limit.
     void (*no_answer)(void* ctx, u32 cores) = nullptr;
+    // Makes room for what the host keeps of task id, before the task is made:
+    // false when there is no memory for it. Optional.
+    bool (*reserve)(void* ctx, u32 id) = nullptr;
 };
 
 // Called at slice end, yield points, and before idling in Wait/Delay to
@@ -785,6 +794,10 @@ public:
     // then be half changed. False otherwise.
     bool task_info(u32 slot, TaskInfo& out) const;  // helper: reads exec's state
 
+    // The scheduler slots there have been, which task_info answers for. As
+    // task_info, for the system monitor.
+    u32 task_slots() const { return sched_.size(); }  // helper: reads exec's state
+
     // True while the running task holds Forbid or Disable, so code that must
     // not run in the middle of a file system operation waits.
     bool forbidden() const;  // helper: reads exec's state
@@ -957,9 +970,8 @@ public:
     // as on an Amiga. One the system monitor ends gets its blocks freed once
     // its last task is gone, except a block that holds a task still alive,
     // its stack, a node on a system list or a message on a public port.
-    // Freeing a recorded block in any other way drops its record. When the
-    // record is full, further blocks are not recorded.
-    static constexpr u32 kMaxProgramBlocks = 2048;
+    // Freeing a recorded block in any other way drops its record. With no
+    // memory for a record, a block is not recorded.
     static constexpr u32 kMaxProgramCode = 4;
     static constexpr u32 kMaxReleasers = 15;
     static constexpr u32 kMaxKeptLists = 4;
@@ -1124,7 +1136,6 @@ private:
 
     static constexpr u32 kMaxLibraries = 32;
     static constexpr u32 kMaxLoaded = 1024;
-    static constexpr u32 kMaxSemaphores = 4096;
     static constexpr u32 kMaxLibraryProviders = 8;
     static constexpr u32 kMaxDeviceLoads = 8;
     static constexpr u32 kMaxDeviceName = 256;
@@ -1173,6 +1184,8 @@ private:
         u64 sleep_deadline_us = 0;
         // The next sleeper while sleeping, -1 for none.
         i32 sleep_next = -1;
+        // The parent was ended with its tasks, so this one is to end too.
+        bool parent_ended = false;
         void (*native_body)(void*) = nullptr;
         void* native_arg = nullptr;
         // Started by spawn_native: a shell or the Workbench, whose own code
@@ -1224,8 +1237,7 @@ private:
             bool shared = false;
         };
         u32 addr = 0;
-        Waiter waiters[Scheduler::kMaxTasks]{};
-        u32 count = 0;
+        NothrowArray<Waiter> waiters;  // in the order they came
     };
 
     u32 make_native_node(const char* name, u16 version, u8 node_type, u32 list_offset,
@@ -1330,13 +1342,14 @@ private:
     void evict(u32 core);
     // Gives tasks to the first processor alone, or to all of them again.
     void use_one_core(bool one);
-    // What switch_to_task takes for the processor's own stack, where it has no
-    // task.
-    static constexpr i32 kOwnStack = static_cast<i32>(Scheduler::kMaxTasks);
+    // Where a task's slot goes: none, and the processor's own stack, where it
+    // has no task.
+    static constexpr i32 kNoTask = -1;
+    static constexpr i32 kOwnStack = -2;
     // Whether the calling processor has a task and is to run none.
     bool must_leave() const;
     // What the processor goes to from its task: its own stack where it must
-    // leave, else the scheduler's pick, -1 for none.
+    // leave, else the scheduler's pick, kNoTask for none.
     i32 next_task() const;
     // Halts this processor, the lock dropped, until it is kicked or
     // interrupted. Its task stays its own, parked. What the host's halt said.
@@ -1373,8 +1386,12 @@ private:
     void show_task(u32 slot);
     // Takes a task shown so off TaskReady again; any other is left alone.
     void hide_task(u32 slot);
-    bool shown(u32 slot) const { return (shown_ >> slot & 1u) != 0; }
+    bool shown(u32 slot) const;
     void reap_removed();
+    // Makes room for one more task: its slot, its context and what the host
+    // keeps of it. False when there is no memory; what was made stays for
+    // the next.
+    bool reserve_slot();
     // Puts the task in slot on the list of sleepers, which is in the order
     // they are due, and takes it off again. A task is sleeping exactly while
     // it is on the list.
@@ -1578,15 +1595,16 @@ private:
     DropHook timer_drop_hooks_[kMaxTimerHooks]{};
     void drop_timer_requests_of(u32 task);
     Scheduler sched_{};
-    TaskContext tasks_[Scheduler::kMaxTasks]{};
+    // By slot, there for every slot the scheduler has.
+    SlotTable<TaskContext> tasks_;
     // What each processor's own stack is loaded with, and the 68000 stack it
     // has there for what a poll runs.
     static constexpr u32 kOwnStackBytes = 4096;
     TaskContext own_contexts_[Scheduler::kMaxCores]{};
-    // The slots of the tasks that list_tasks_elsewhere put on TaskReady, a
-    // bit for each.
-    u32 shown_ = 0;
-    SlotList<SemWaitQueue> sem_queues_{kMaxSemaphores};
+    // The slots of the tasks that list_tasks_elsewhere put on TaskReady,
+    // each plus one, 0 for a free place: no processor runs more than one.
+    u32 shown_[Scheduler::kMaxCores]{};
+    SlotList<SemWaitQueue> sem_queues_;
     // The sleeper due first, -1 for none.
     i32 sleep_head_ = -1;
     // A switch that is due, one for each processor.
@@ -1648,10 +1666,13 @@ private:
         u32 task = 0;
     };
     DeviceLoad device_loads_[kMaxDeviceLoads]{};
-    Program programs_[Scheduler::kMaxTasks]{};
+    // The programs, in entries that are free with id 0, and the entry of
+    // each id.
+    SlotTable<Program> programs_;
+    AddrIndex program_index_;
     u32 next_program_ = 1;
-    ProgramBlock program_blocks_[kMaxProgramBlocks]{};  // by address
-    u32 program_block_count_ = 0;
+    NothrowArray<ProgramBlock> program_blocks_;  // by address
+    bool blocks_unrecorded_logged_ = false;
     Releaser releasers_[kMaxReleasers + 1]{};  // 0 is exec's own free
     KeptList kept_lists_[kMaxKeptLists]{};
     u32 kept_list_count_ = 0;

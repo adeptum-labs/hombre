@@ -82,8 +82,10 @@ namespace {
         }                                                 \
     } while (false)
 
-// A context for each task's slot and one for each processor's own stack.
-constexpr u32 kContexts = Scheduler::kMaxTasks + Scheduler::kMaxCores;
+// A context for each task's slot, more than any test here makes, and one for
+// each processor's own stack.
+constexpr u32 kTaskContexts = 64;
+constexpr u32 kContexts = kTaskContexts + Scheduler::kMaxCores;
 constexpr usize kHostStackBytes = 256 * 1024;
 constexpr u32 kNoContext = ~u32{0};
 // The turns of a wait after which the processors are taken to be stuck.
@@ -202,11 +204,11 @@ public:
         }
         resumer_[d] = from;
         if (current_[d] == kNoContext) {
-            current_[d] = Scheduler::kMaxTasks + d;
-            make_context(contexts_[current_[d]], run_core_context, d);
+            current_[d] = TaskHost::kCoreContext + d;
+            make_context(context(current_[d]), run_core_context, d);
         }
         t_core = d;
-        jump(contexts_[current_[from]], contexts_[current_[d]]);
+        jump(context(current_[from]), context(current_[d]));
         CHECK_EQ(t_core, from);
     }
 
@@ -317,6 +319,12 @@ protected:
 
     virtual void switched(u32) {}
 
+    // The host context of a task's slot or of a processor's own stack.
+    Context& context(u32 id) {
+        HOST_CHECK(id < kTaskContexts || id - TaskHost::kCoreContext < Scheduler::kMaxCores);
+        return contexts_[id < kTaskContexts ? id : kTaskContexts + id - TaskHost::kCoreContext];
+    }
+
     Context contexts_[kContexts];
     u32 current_[Scheduler::kMaxCores];
 
@@ -325,8 +333,8 @@ private:
 
     // A task's context, or the one of processor 0's own stack.
     static bool create(void* ctx, u32 id) {
-        HOST_CHECK(id <= Scheduler::kMaxTasks);
-        make_context(of(ctx).contexts_[id], run_task_context, id);
+        HOST_CHECK(id < kTaskContexts || id == TaskHost::kCoreContext);
+        make_context(of(ctx).context(id), run_task_context, id);
         return true;
     }
 
@@ -339,19 +347,19 @@ private:
         for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
             HOST_CHECK(core == me || p.current_[core] != to);
         }
-        HOST_CHECK(to >= Scheduler::kMaxTasks || !p.contexts_[to].stack.empty() || to == 0);
+        HOST_CHECK(to >= TaskHost::kCoreContext || !p.context(to).stack.empty() || to == 0);
         p.current_[me] = to;
         p.switched(to);
-        jump(p.contexts_[from], p.contexts_[to]);
+        jump(p.context(from), p.context(to));
     }
 
     static void destroy(void* ctx, u32 id) {
         Processors& p = of(ctx);
-        HOST_CHECK(id != 0 && id < Scheduler::kMaxTasks);
+        HOST_CHECK(id != 0 && id < kTaskContexts);
         for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
             HOST_CHECK(p.current_[core] != id);
         }
-        p.contexts_[id].stack = std::vector<u8>();
+        p.context(id).stack = std::vector<u8>();
         p.destroyed.push_back(id);
     }
 
@@ -437,7 +445,7 @@ public:
         scenario_ = &scenario;
         use_this_stack(native_[0]);
         for (u32 core = 1; core < count; ++core) {
-            current_[core] = Scheduler::kMaxTasks + core;
+            current_[core] = TaskHost::kCoreContext + core;
         }
         std::thread ticker([this] { tick(); });
         std::vector<std::thread> others;
@@ -445,8 +453,8 @@ public:
             others.emplace_back([this, core] {
                 t_core = core;
                 use_this_stack(native_[core]);
-                make_context(contexts_[current_[core]], run_core_context, core);
-                jump(native_[core], contexts_[current_[core]]);
+                make_context(context(current_[core]), run_core_context, core);
+                jump(native_[core], context(current_[core]));
             });
         }
         jump(native_[0], contexts_[0]);
@@ -501,7 +509,7 @@ protected:
 
     // Under the lock, as every switch is.
     void switched(u32 to) override {
-        if (to < Scheduler::kMaxTasks) {
+        if (to < kTaskContexts) {
             moves_ += last_core_[to] != kNoContext && last_core_[to] != t_core;
             last_core_[to] = t_core;
         }
@@ -528,7 +536,7 @@ private:
 
     // Back to the thread's own stack, for good.
     [[noreturn]] void leave() {
-        jump(contexts_[current_[t_core]], native_[t_core]);
+        jump(context(current_[t_core]), native_[t_core]);
         check::fail(__FILE__, __LINE__, "a processor that stopped went on");
     }
 
@@ -549,7 +557,7 @@ private:
     std::atomic<bool> slice_[Scheduler::kMaxCores]{};
     std::atomic<bool> done_{false};
     std::atomic<u32> lock_halts_{0};
-    u32 last_core_[Scheduler::kMaxTasks];
+    u32 last_core_[kTaskContexts];
     u32 moves_ = 0;
 };
 
@@ -1494,7 +1502,7 @@ void a_waiting_task_removed_from_another_processor_never_returns(BlockedIn in,
     CHECK(m.cores.kicks_of(0) >= 1);
     CHECK(m.cores.go(0));
     CHECK(m.cores.halted[0]);
-    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK_EQ(m.cores.context_of(0), TaskHost::kCoreContext);
     CHECK(m.cores.was_destroyed(static_cast<u32>(w)));
     CHECK_EQ(ends, 1u);
     start_native(r, "t", t_body);
@@ -1524,7 +1532,7 @@ void a_removed_tasks_stack_and_memory_go_at_once() {
     CHECK(g_exec.yield_in_native());  // kid runs here; the boot task moves on
     CHECK(m.cores.go(0));             // kid returns, which ends it
     CHECK(m.cores.halted[0]);
-    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK_EQ(m.cores.context_of(0), TaskHost::kCoreContext);
     CHECK_EQ(slot(k).state, TaskState::Free);
     CHECK(m.cores.was_destroyed(static_cast<u32>(k)));
     CHECK(!ExecTest::program_alive(g_exec, program));
@@ -1540,7 +1548,7 @@ void a_removed_tasks_stack_and_memory_go_at_once() {
     CHECK_EQ(read_exec_base(r, ThisTask, false), m.boot);
     CHECK(m.cores.go(1));  // q ends there
     CHECK(m.cores.halted[1]);
-    CHECK_EQ(m.cores.context_of(1), Scheduler::kMaxTasks + 1);
+    CHECK_EQ(m.cores.context_of(1), TaskHost::kCoreContext + 1);
     CHECK(m.cores.was_destroyed(static_cast<u32>(q_slot)));
     CHECK_EQ(find_task(r), m.boot);
 }
@@ -1580,7 +1588,7 @@ void a_processor_polls_on_a_stack_of_its_own() {
     CHECK(m.cores.go(0));  // w removes itself there
     CHECK(m.cores.halted[0]);
     CHECK(nobody_owns(m));
-    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK_EQ(m.cores.context_of(0), TaskHost::kCoreContext);
     m.cores.on_poll = [&] {
         g_exec.signal_task(q, 0x10000);
         m.cores.slice_ended[0] = true;
@@ -1610,7 +1618,7 @@ void every_task_waiting_is_found_from_a_processors_own_stack() {
     CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Unimplemented);
     CHECK(logged("exec: every task waits"));
     CHECK(m.cores.kicks_of(1) >= 1);
-    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK_EQ(m.cores.context_of(0), TaskHost::kCoreContext);
     r.cpu().exit = ExitReason::None;
 }
 
@@ -2872,7 +2880,7 @@ void a_removed_native_task_writes_nothing(Late late) {
     const std::vector<u32> before = others();
     const std::vector<u32> its = own();
     CHECK(m.cores.go(0));
-    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK_EQ(m.cores.context_of(0), TaskHost::kCoreContext);
     CHECK(m.cores.was_destroyed(static_cast<u32>(w)));
     unchanged(others(), before);
     unchanged(own(), its);
@@ -2950,7 +2958,7 @@ void an_end_carried_out_on_a_removed_tasks_stack_is_done_in_full() {
     CHECK((ends.done == std::vector<u32>{w_task, e_task}));
     CHECK_EQ(r.get32(m.boot + TC_SIGRECVD), 0x10000u);
     CHECK_EQ(g_exec.scheduler().find(e_task), -1);
-    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK_EQ(m.cores.context_of(0), TaskHost::kCoreContext);
 }
 
 void stuck(int) {
@@ -3361,7 +3369,7 @@ void a_removed_shell_leaves_dos_after_its_command(RunBy by) {
     const u32 free_before = g_exec.free_bytes();
     CHECK(m.cores.go(0));
     untouched();
-    CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
+    CHECK_EQ(m.cores.context_of(0), TaskHost::kCoreContext);
     CHECK(m.cores.was_destroyed(static_cast<u32>(s)));
     // Nothing is given back after the removal.
     CHECK_EQ(g_exec.free_bytes(), free_before);
@@ -3585,7 +3593,7 @@ void run_a_block(Rig& r) {
 
 // Whether the processor stands on its own stack, with no task.
 bool on_own_stack(const CoresRig& m, u32 core) {
-    return m.cores.context_of(core) == Scheduler::kMaxTasks + core;
+    return m.cores.context_of(core) == TaskHost::kCoreContext + core;
 }
 
 // Told to run tasks on the first processor alone, another leaves its task for
@@ -4204,7 +4212,7 @@ void processors_come_and_go_while_tasks_run() {
 
     // Whether no task is on, or waits for, any processor but the first.
     const auto all_on_the_first = [] {
-        for (u32 i = 0; i < Scheduler::kMaxTasks; ++i) {
+        for (u32 i = 0; i < g_exec.scheduler().size(); ++i) {
             const Scheduler::Slot& s = g_exec.scheduler().slot(i);
             if (s.state != TaskState::Free && s.state != TaskState::Removed &&
                 (s.core > 0 || s.stack_core > 0 || s.start_core > 0)) {

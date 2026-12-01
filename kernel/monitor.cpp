@@ -61,6 +61,9 @@ constexpr u32 kBands = (kMonitorHeight + kBandRows - 1) / kBandRows;
 constexpr u32 kBackdrop = 0xAAAAAA;
 constexpr u32 kLogLineBytes = 128;
 constexpr u32 kLogLines = 64;
+// The tasks the log names, which leaves room in its queue for the rest of a
+// report; further ones are counted.
+constexpr u32 kLogTasks = 32;
 // How often the tasks are looked over for one left waiting.
 constexpr u64 kWatchUs = 100000;
 // How long after the monitor opens, or the processors that run tasks change,
@@ -199,6 +202,17 @@ void watch_tasks(u64 now) {
 
 // What the monitor shows, once per open; a line the full queue has no room
 // for is dropped.
+// Says how many tasks there are beyond the named ones.
+void log_further_tasks(const MonitorSnapshot& out, u32 named) {
+    if (out.tasks_total > named) {
+        LogLine more;
+        more.add("monitor: and ");
+        more.add_dec(out.tasks_total - named);
+        more.add(" more tasks");
+        log_lines.push(more);
+    }
+}
+
 void log_summary(const MonitorSnapshot& out) {
     LogLine cpus;
     cpus.add("monitor: cpus ");
@@ -217,14 +231,14 @@ void log_summary(const MonitorSnapshot& out) {
     memory.add(" MiB");
     log_lines.push(memory);
 
-    const u32 tasks =
-        out.task_count < MonitorSnapshot::kMaxTasks ? out.task_count : MonitorSnapshot::kMaxTasks;
+    const u32 tasks = out.task_count < kLogTasks ? out.task_count : kLogTasks;
     for (u32 i = 0; i < tasks; ++i) {
         LogLine task;
         task.add("monitor: task ");
         task.add(out.tasks[i].name);
         log_lines.push(task);
     }
+    log_further_tasks(out, tasks);
 }
 
 // With several processors: which are given tasks, how busy each of those that
@@ -244,15 +258,20 @@ void log_cores(const MonitorSnapshot& out) {
         }
     }
     const u32 tasks =
-        out.task_count < MonitorSnapshot::kMaxTasks ? out.task_count : MonitorSnapshot::kMaxTasks;
+        out.task_count < MonitorSnapshot::kMaxRows ? out.task_count : MonitorSnapshot::kMaxRows;
     u64 running = 0;
     u32 runners = 0;
+    u32 named = 0;
     for (u32 i = 0; i < tasks; ++i) {
         const MonitorTask& task = out.tasks[i];
         if (task.core >= 0 && (running >> task.core & 1) == 0) {
             running |= u64{1} << task.core;
             ++runners;
         }
+        if (named == kLogTasks) {
+            continue;
+        }
+        ++named;
         char core[kMonitorCoreText];
         monitor_core_text(task, core);
         LogLine line;
@@ -266,6 +285,7 @@ void log_cores(const MonitorSnapshot& out) {
         line.add_dec(task.cpu_permille % 10);
         log_lines.push(line);
     }
+    log_further_tasks(out, named);
     LogLine line;
     line.add("monitor: ");
     line.add_dec(runners);
@@ -484,8 +504,8 @@ void fill_cpus(MonitorSnapshot& out) {
 }
 
 void fill_task_cpu(MonitorSnapshot& out) {
-    const u32 count = out.task_count < MonitorSnapshot::kMaxTasks ? out.task_count
-                                                                  : MonitorSnapshot::kMaxTasks;
+    const u32 count = out.task_count < MonitorSnapshot::kMaxRows ? out.task_count
+                                                                 : MonitorSnapshot::kMaxRows;
     for (u32 i = 0; i < count; ++i) {
         MonitorTask& task = out.tasks[i];
         task.cpu_permille = cpu_meter.task_permille(task.slot, task.task_addr);
@@ -677,6 +697,10 @@ void write_log() {
 
 void monitor_set_host(const MonitorHost& host) {
     monitor_host = host;
+}
+
+bool monitor_reserve_task(u32 slot) {
+    return cpu_meter.reserve(slot);
 }
 
 void monitor_core_tick() {

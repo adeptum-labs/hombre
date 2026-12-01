@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "fake_pages.hpp"
 #include "paging.hpp"
 #include "task_switch.hpp"
@@ -600,22 +601,56 @@ void task_stacks_serve_tasks_and_processors() {
     stack_log = StackLog{&stacks};
     CHECK(stacks.init(arena.allocator(), root_tables.root(), StackLog::free_page,
                       StackLog::flush_range, nullptr));
-    constexpr u32 kLast = Scheduler::kMaxTasks + Scheduler::kMaxCores - 1;
-    CHECK_EQ(kMaxTaskStacks, kLast + 1);
-    for (u32 id = 0; id <= kLast; ++id) {
+    // More tasks than one chunk of records holds, then the processors.
+    constexpr u32 kTasks = 72;
+    constexpr u32 kLast = kCoreContext + Scheduler::kMaxCores - 1;
+    for (u32 i = 0; i < kTasks + Scheduler::kMaxCores; ++i) {
+        const u32 id = i < kTasks ? i : kCoreContext + (i - kTasks);
         CHECK(stacks.create_with_trampoline(id, dummy_task_entry, nullptr, 0xCAFEBABEull,
                                             4096));
+        CHECK_EQ(stacks.stack_bottom(id),
+                 kTaskStackBase + i * kTaskStackStride + kTaskGuardBytes);
     }
     CHECK(!stacks.create_with_trampoline(kLast + 1, dummy_task_entry, nullptr, 0xCAFEBABEull));
+    CHECK(!stacks.create_with_trampoline(SlotTable<u8>::kMaxIds, dummy_task_entry, nullptr,
+                                         0xCAFEBABEull));
+    CHECK_EQ(stacks.saved_rsp(kLast + 1), 0u);
+    CHECK_EQ(stacks.saved_rsp(1000), 0u);
     const u64 bottom = stacks.stack_bottom(kLast);
     CHECK_EQ(stacks.bottom_holding(bottom), bottom);
     CHECK_EQ(stacks.bottom_holding(bottom + 4095), bottom);
     CHECK_EQ(stacks.bottom_holding(bottom + 4096), 0u);
     CHECK_EQ(stacks.bottom_holding(bottom - 1), 0u);
     CHECK_EQ(stacks.bottom_holding(kTaskStackBase - 8), 0u);
+    CHECK_EQ(stacks.bottom_holding(kTaskStackEnd - 8), 0u);
     CHECK_EQ(stacks.bottom_holding(kTaskStackEnd), 0u);
     stacks.destroy(kLast);
     CHECK_EQ(stacks.bottom_holding(bottom), 0u);
+    CHECK_EQ(stacks.stack_bottom(kLast), 0u);
+}
+
+// With no memory for its records a context gets no stack; once reserved, it
+// takes none but the pages.
+void a_task_stack_needs_memory_for_its_records() {
+    arena.reset();
+    PageTables root_tables(arena.allocator());
+    TaskStacks stacks;
+    stack_log = StackLog{&stacks};
+    CHECK(stacks.init(arena.allocator(), root_tables.root(), StackLog::free_page,
+                      StackLog::flush_range, nullptr));
+    {
+        const FailingMemory none(0);
+        CHECK(!stacks.reserve(0));
+        CHECK(!stacks.create_with_trampoline(0, dummy_task_entry, nullptr, 0xCAFEBABEull, 4096));
+        CHECK_EQ(stacks.stack_bottom(0), 0u);
+    }
+    const hombre::usize pages = arena.allocated;
+    CHECK(stacks.reserve(100));
+    CHECK_EQ(arena.allocated, pages);
+    const FailingMemory none(0);
+    CHECK(stacks.create_with_trampoline(100, dummy_task_entry, nullptr, 0xCAFEBABEull, 4096));
+    CHECK(stacks.stack_bottom(100) != 0);
+    CHECK_EQ(FailingMemory::refused(), 0u);
 }
 
 }
@@ -647,5 +682,6 @@ int main() {
     task_stack_window_maps_4k_with_guard_and_reuses_slots();
     task_stack_failing_create_flushes_before_freeing();
     task_stacks_serve_tasks_and_processors();
+    a_task_stack_needs_memory_for_its_records();
     return check::finish("test_paging");
 }

@@ -22,12 +22,18 @@
  */
 
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "cpu_meter.hpp"
 #include "sched.hpp"
 
 using namespace hombre;
 
 namespace {
+
+// A meter with room for the slots the tests sample.
+struct Meter : CpuMeter {
+    Meter() { CHECK(reserve(63)); }
+};
 
 // Samples of processor 0, whose ticks close the window.
 void take_samples(CpuMeter& meter, u32 count, i32 slot, u32 task_addr, bool idle) {
@@ -37,14 +43,14 @@ void take_samples(CpuMeter& meter, u32 count, i32 slot, u32 task_addr, bool idle
 }
 
 void empty_meter() {
-    CpuMeter meter;
+    Meter meter;
     CHECK_EQ(meter.busy_permille(0), 0u);
     CHECK_EQ(meter.task_permille(0, 0x1000), 0u);
-    CHECK_EQ(meter.task_permille(Scheduler::kMaxTasks, 0x1000), 0u);
+    CHECK_EQ(meter.task_permille(64, 0x1000), 0u);
 }
 
 void partial_window() {
-    CpuMeter meter;
+    Meter meter;
     take_samples(meter, 250, 0, 0x1000, false);
     take_samples(meter, 250, 1, 0x2000, true);
     CHECK_EQ(meter.busy_permille(0), 500u);
@@ -53,7 +59,7 @@ void partial_window() {
 }
 
 void full_window_with_idle_and_two_tasks() {
-    CpuMeter meter;
+    Meter meter;
     take_samples(meter, 400, 0, 0x1000, false);
     take_samples(meter, 350, 1, 0x2000, false);
     take_samples(meter, 250, 0, 0x1000, true);
@@ -64,7 +70,7 @@ void full_window_with_idle_and_two_tasks() {
 }
 
 void published_window_stays_while_next_fills() {
-    CpuMeter meter;
+    Meter meter;
     take_samples(meter, 700, 0, 0x1000, false);
     take_samples(meter, 300, 0, 0x1000, true);
     CHECK_EQ(meter.busy_permille(0), 700u);
@@ -80,7 +86,7 @@ void published_window_stays_while_next_fills() {
 }
 
 void slot_reuse_by_another_task() {
-    CpuMeter meter;
+    Meter meter;
     take_samples(meter, 500, 0, 0x1000, false);
     take_samples(meter, 500, 1, 0x2000, false);
     CHECK_EQ(meter.task_permille(0, 0x1000), 500u);
@@ -99,12 +105,12 @@ void slot_reuse_by_another_task() {
 }
 
 void out_of_range_slot() {
-    CpuMeter meter;
-    meter.sample(0, static_cast<i32>(Scheduler::kMaxTasks), 0x1000, false);
+    Meter meter;
+    meter.sample(0, 64, 0x1000, false);
     meter.sample(0, -1, 0x1000, false);
     CHECK_EQ(meter.busy_permille(0), 1000u);
     CHECK_EQ(meter.task_permille(0, 0x1000), 0u);
-    CHECK_EQ(meter.task_permille(Scheduler::kMaxTasks, 0x1000), 0u);
+    CHECK_EQ(meter.task_permille(64, 0x1000), 0u);
 
     take_samples(meter, 2, 0, 0x1000, true);
     CHECK_EQ(meter.busy_permille(0), 500u);
@@ -125,7 +131,7 @@ void tick_cores(CpuMeter& meter, u32 count, const i32 (&slots)[Cores]) {
 }
 
 void each_processor_has_its_own_load() {
-    CpuMeter meter;
+    Meter meter;
     tick_cores<4>(meter, 500, {-1, 1, -1, 3});
     tick_cores<4>(meter, 500, {-1, 1, 2, -1});
     CHECK_EQ(meter.busy_permille(0), 0u);
@@ -139,7 +145,7 @@ void each_processor_has_its_own_load() {
 // A task's figure is its share of one processor, so tasks side by side each
 // come to the whole.
 void tasks_side_by_side_each_have_a_processor() {
-    CpuMeter meter;
+    Meter meter;
     tick_cores<4>(meter, 250, {0, 1, 2, 3});
     for (u32 slot = 0; slot < 4; ++slot) {
         CHECK_EQ(meter.task_permille(slot, 0x1000 * (slot + 1)), 1000u);  // running figures
@@ -152,7 +158,7 @@ void tasks_side_by_side_each_have_a_processor() {
 
 // A task that moved between processors in a window has what it ran on both.
 void a_task_that_moves_keeps_its_share() {
-    CpuMeter meter;
+    Meter meter;
     tick_cores<3>(meter, 300, {-1, 5, -1});
     tick_cores<3>(meter, 200, {-1, -1, 5});
     tick_cores<3>(meter, 500, {-1, -1, -1});
@@ -164,7 +170,7 @@ void a_task_that_moves_keeps_its_share() {
 // A processor whose ticks come slower, as one the host holds back, is measured
 // by its own.
 void each_processor_is_measured_by_its_own_ticks() {
-    CpuMeter meter;
+    Meter meter;
     for (u32 i = 0; i < CpuMeter::kWindowSamples; ++i) {
         if (i % 2 == 0) {
             meter.sample(1, 4, 0x5000, false);
@@ -178,7 +184,7 @@ void each_processor_is_measured_by_its_own_ticks() {
 // Samples that fall at a window's edge cannot make a task more than one
 // processor.
 void no_task_has_more_than_one_processor() {
-    CpuMeter meter;
+    Meter meter;
     meter.sample(1, 4, 0x5000, false);
     meter.sample(2, 4, 0x5000, false);
     tick_cores<1>(meter, CpuMeter::kWindowSamples, {-1});
@@ -188,7 +194,7 @@ void no_task_has_more_than_one_processor() {
 // What another processor counted for the task a slot had before is not the new
 // one's.
 void a_reused_slot_keeps_nothing_from_another_processor() {
-    CpuMeter meter;
+    Meter meter;
     for (u32 i = 0; i < 100; ++i) {
         meter.sample(1, 4, 0x5000, false);
         meter.sample(2, 4, 0x6000, false);
@@ -204,7 +210,7 @@ void a_reused_slot_keeps_nothing_from_another_processor() {
 // time: it is measured against the window, in which it was busy for those of its
 // samples that say so.
 void a_slowed_processor_is_measured_against_the_window() {
-    CpuMeter meter;
+    Meter meter;
     for (u32 i = 0; i < CpuMeter::kWindowSamples; ++i) {
         if (i < 100) {
             meter.sample(1, 4, 0x5000, false);
@@ -225,7 +231,7 @@ void a_slowed_processor_is_measured_against_the_window() {
 
 // Short halts bring no slow tick at all.
 void a_processor_slowed_between_its_busy_samples_is_not_all_busy() {
-    CpuMeter meter;
+    Meter meter;
     for (u32 i = 0; i < CpuMeter::kWindowSamples; ++i) {
         if (i % 4 == 0) {
             meter.sample(1, 4, 0x5000, false);
@@ -239,7 +245,7 @@ void a_processor_slowed_between_its_busy_samples_is_not_all_busy() {
 }
 
 void a_processor_stays_slowed_from_window_to_window() {
-    CpuMeter meter;
+    Meter meter;
     meter.slowed(1, true);
     tick_cores<1>(meter, CpuMeter::kWindowSamples, {-1});
     CHECK_EQ(meter.busy_permille(1), 0u);
@@ -265,16 +271,34 @@ void a_processor_stays_slowed_from_window_to_window() {
 }
 
 void a_processor_out_of_range_counts_nowhere() {
-    CpuMeter meter;
+    Meter meter;
     meter.sample(CpuMeter::kMaxCores, 0, 0x1000, false);
     meter.slowed(CpuMeter::kMaxCores, true);
     CHECK_EQ(meter.busy_permille(0), 0u);
     CHECK_EQ(meter.task_permille(0, 0x1000), 0u);
 }
 
+// A task far past one block of slots is counted once there is room for it,
+// and not before.
+void slots_are_counted_once_there_is_room() {
+    CpuMeter meter;
+    take_samples(meter, 500, 200, 0x1000, false);
+    CHECK_EQ(meter.task_permille(200, 0x1000), 0u);
+    {
+        const FailingMemory none(0);
+        CHECK(!meter.reserve(200));
+    }
+    CHECK(meter.reserve(200));
+    take_samples(meter, 250, 200, 0x1000, false);
+    CHECK_EQ(meter.task_permille(200, 0x1000), 333u);
+    take_samples(meter, 250, 200, 0x1000, false);
+    CHECK_EQ(meter.task_permille(200, 0x1000), 500u);
+}
+
 }  // namespace
 
 int main() {
+    slots_are_counted_once_there_is_room();
     empty_meter();
     partial_window();
     full_window_with_idle_and_two_tasks();

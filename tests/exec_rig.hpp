@@ -226,7 +226,7 @@ public:
     std::vector<u32> walk(u32 list) const {
         std::vector<u32> out;
         u32 pred = list;
-        for (u32 n = get32(list + LH_HEAD); get32(n + LN_SUCC) != 0 && out.size() < 100;
+        for (u32 n = get32(list + LH_HEAD); get32(n + LN_SUCC) != 0 && out.size() < 1000;
              n = get32(n + LN_SUCC)) {
             CHECK_EQ(get32(n + LN_PRED), pred);
             out.push_back(n);

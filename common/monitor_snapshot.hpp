@@ -113,7 +113,8 @@ struct MonitorListing {
 
 struct MonitorSnapshot {
     static constexpr u32 kMaxCpus = 64;
-    static constexpr u32 kMaxTasks = Scheduler::kMaxTasks;
+    // The tasks the view can list; tasks_total counts them all.
+    static constexpr u32 kMaxRows = 512;
     static constexpr u32 kDriveCount = 4;
     static constexpr u32 kMaxEntries = 256;
 
@@ -134,8 +135,9 @@ struct MonitorSnapshot {
     u32 code_used = 0;
     u32 code_total = 0;
 
-    MonitorTask tasks[kMaxTasks]{};
+    MonitorTask tasks[kMaxRows]{};
     u32 task_count = 0;
+    u32 tasks_total = 0;
 
     MonitorInspect inspect{};
 

@@ -256,8 +256,8 @@ void every_core_count_up_to_32_shows_each_core() {
         for (u32 i = 0; i < cores; ++i) {
             snapshot.cpus[i] = MonitorCpu{i, true, i % 2 == 0 ? 1000u : 10 * i};
         }
-        snapshot.task_count = MonitorSnapshot::kMaxTasks;
-        for (u32 i = 0; i < MonitorSnapshot::kMaxTasks; ++i) {
+        snapshot.task_count = MonitorSnapshot::kMaxRows;
+        for (u32 i = 0; i < MonitorSnapshot::kMaxRows; ++i) {
             snapshot.tasks[i].task_addr = 0x1000 + i * 0x100;
         }
         MonitorView view;
@@ -318,8 +318,8 @@ void the_selection_stays_in_view_below_many_cores() {
     for (u32 i = 0; i < 32; ++i) {
         snapshot.cpus[i] = MonitorCpu{i, true, 0};
     }
-    snapshot.task_count = MonitorSnapshot::kMaxTasks;
-    for (u32 i = 0; i < MonitorSnapshot::kMaxTasks; ++i) {
+    snapshot.task_count = MonitorSnapshot::kMaxRows;
+    for (u32 i = 0; i < MonitorSnapshot::kMaxRows; ++i) {
         snapshot.tasks[i].task_addr = 0x1000 + i * 0x100;
         snapshot.tasks[i].slot = i;
     }
@@ -327,7 +327,7 @@ void the_selection_stays_in_view_below_many_cores() {
     MonitorUi ui;
     ui.reset();
     ui.layout(snapshot, view);
-    for (u32 i = 1; i < MonitorSnapshot::kMaxTasks; ++i) {
+    for (u32 i = 1; i < MonitorSnapshot::kMaxRows; ++i) {
         CHECK(press(ui, snapshot, kDown).op == MonitorOp::None);
         ui.layout(snapshot, view);
         const MonitorPart* row = view.find(MonitorAction::SelectTask, i);
@@ -336,6 +336,20 @@ void the_selection_stays_in_view_below_many_cores() {
         const MonitorPart* scroller = view.find(MonitorAction::Scroll);
         CHECK(row->box.y0 >= scroller->box.y0 && row->box.y1 <= scroller->box.y1);
     }
+}
+
+// Tasks past the rows the list can hold are counted above it.
+void further_tasks_are_counted_above_the_list() {
+    MonitorSnapshot snapshot = sample_snapshot();
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    snapshot.tasks_total = snapshot.task_count;
+    ui.layout(snapshot, view);
+    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
+    snapshot.tasks_total = snapshot.task_count + 388;
+    ui.layout(snapshot, view);
+    CHECK_EQ(parts_with_text(view, "TASKS  +388 more        state  pri  core  cpu%"), 1u);
 }
 
 // With several processors a button, and the C key, ask for one of them alone
@@ -701,6 +715,7 @@ void browsing_into_and_out_of_directories() {
 }
 
 int main() {
+    further_tasks_are_counted_above_the_list();
     main_window_shows_cpu_memory_lists_and_drives();
     many_cores_are_summarised();
     cores_are_numbered_and_apart();

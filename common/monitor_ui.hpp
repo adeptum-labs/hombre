@@ -443,8 +443,8 @@ inline const MonitorTask* MonitorUi::find_task(const MonitorSnapshot& snapshot, 
 }
 
 inline u32 MonitorUi::task_count(const MonitorSnapshot& snapshot) {
-    return snapshot.task_count < MonitorSnapshot::kMaxTasks ? snapshot.task_count
-                                                            : MonitorSnapshot::kMaxTasks;
+    return snapshot.task_count < MonitorSnapshot::kMaxRows ? snapshot.task_count
+                                                           : MonitorSnapshot::kMaxRows;
 }
 
 inline u32 MonitorUi::entry_count(const MonitorSnapshot& snapshot) {
@@ -1244,6 +1244,11 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
     switch (mode_) {
     case Mode::Main:
         header.add("TASKS");
+        if (snapshot.tasks_total > tasks) {
+            header.add("  +");
+            header.add_padded(snapshot.tasks_total - tasks, 1, ' ');
+            header.add(" more");
+        }
         while (header.length < 24) {
             header.add(' ');
         }

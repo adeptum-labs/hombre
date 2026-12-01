@@ -39,6 +39,9 @@ using namespace hombre;
 
 namespace {
 
+// A list a few pages long.
+constexpr u32 kListed = 32;
+
 constexpr u8 kEnter = 0x28;
 constexpr u8 kEscape = 0x29;
 constexpr u8 kTab = 0x2B;
@@ -477,8 +480,8 @@ void browser_double_click_opens_drawer_or_inserts() {
 
 void wheel_scrolls_without_moving_the_selection() {
     Rig rig;
-    rig.snapshot.task_count = MonitorSnapshot::kMaxTasks;
-    for (u32 i = 0; i < MonitorSnapshot::kMaxTasks; ++i) {
+    rig.snapshot.task_count = kListed;
+    for (u32 i = 0; i < kListed; ++i) {
         MonitorTask& task = rig.snapshot.tasks[i];
         task.slot = i;
         task.task_addr = 0x1000 + i * 0x100;
@@ -516,8 +519,8 @@ void wheel_scrolls_without_moving_the_selection() {
 
 void scroller_knob_drag_and_track_page() {
     Rig rig;
-    rig.snapshot.task_count = MonitorSnapshot::kMaxTasks;
-    for (u32 i = 0; i < MonitorSnapshot::kMaxTasks; ++i) {
+    rig.snapshot.task_count = kListed;
+    for (u32 i = 0; i < kListed; ++i) {
         MonitorTask& task = rig.snapshot.tasks[i];
         task.slot = i;
         task.task_addr = 0x1000 + i * 0x100;
@@ -707,8 +710,8 @@ void odd_input_stays_in_bounds() {
     }
     {
         Rig rig;
-        rig.snapshot.task_count = MonitorSnapshot::kMaxTasks;
-        for (u32 i = 0; i < MonitorSnapshot::kMaxTasks; ++i) {
+        rig.snapshot.task_count = MonitorSnapshot::kMaxRows;
+        for (u32 i = 0; i < MonitorSnapshot::kMaxRows; ++i) {
             MonitorTask& task = rig.snapshot.tasks[i];
             task.slot = i;
             task.task_addr = 0x1000 + i;

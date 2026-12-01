@@ -220,15 +220,32 @@ constinit Console consoles[Dos::kMaxConsoles]{};
 constinit u8 last_active_console = 0;
 
 // A task that waits for what its console brings, as its shell at the prompt
-// or as a reader of its input.
+// or as a reader of its input. It lies on that task's stack while the task
+// waits, linked to the others.
 struct ConsoleWaiter {
+    u32 slot = 0;
     u32 task = 0;
     const Console* console = nullptr;
     bool prompt = false;
+    ConsoleWaiter* next = nullptr;
 };
 
-// One for each scheduler slot, task 0 for none.
-constinit ConsoleWaiter console_waiters[Scheduler::kMaxTasks]{};
+constinit ConsoleWaiter* console_waiters = nullptr;
+// Counts the waiters taken off the list.
+constinit u64 console_waiters_gone = 0;
+
+// Takes the waiters in [from, to) off the list.
+void unlink_console_waiters(u64 from, u64 to) {
+    for (ConsoleWaiter** link = &console_waiters; *link != nullptr;) {
+        const u64 at = reinterpret_cast<u64>(*link);
+        if (at >= from && at < to) {
+            *link = (*link)->next;
+            ++console_waiters_gone;
+        } else {
+            link = &(*link)->next;
+        }
+    }
+}
 
 // Whether what reached the serial log so far ends a line.
 constinit bool serial_at_line_start = true;
@@ -646,17 +663,19 @@ bool console_has_news(const Console& c, bool prompt) {
 
 // Signals each task whose wait on its console is over.
 void wake_console_waiters() {
-    for (u32 slot = 0; slot < Scheduler::kMaxTasks; ++slot) {
-        ConsoleWaiter& waiter = console_waiters[slot];
-        if (waiter.task == 0) {
+    for (ConsoleWaiter* waiter = console_waiters; waiter != nullptr; waiter = waiter->next) {
+        const Scheduler::Slot& s = exec.scheduler().slot(waiter->slot);
+        // A task removed while it waited stays listed until its stack goes.
+        if (s.task_addr != waiter->task || s.state == TaskState::Removed ||
+            !console_has_news(*waiter->console, waiter->prompt)) {
             continue;
         }
-        const Scheduler::Slot& s = exec.scheduler().slot(slot);
-        // A task removed while it waited never comes back for its entry.
-        if (s.task_addr != waiter.task || s.state == TaskState::Removed) {
-            waiter = ConsoleWaiter{};
-        } else if (console_has_news(*waiter.console, waiter.prompt)) {
-            exec.signal_task(waiter.task, ndk::SIGF_SINGLE);
+        const u64 gone = console_waiters_gone;
+        exec.signal_task(waiter->task, ndk::SIGF_SINGLE);
+        // A patch of Signal may have ended waits: the next poll sees to the
+        // rest.
+        if (gone != console_waiters_gone) {
+            return;
         }
     }
 }
@@ -692,10 +711,13 @@ void wait_for_work(const Console& c, bool prompt, u64 us = ~u64{0}) {
     }
     const i32 slot = exec.scheduler().current();
     if (slot >= 0) {
-        ConsoleWaiter& waiter = console_waiters[slot];
-        waiter = {exec.scheduler().slot(static_cast<u32>(slot)).task_addr, &c, prompt};
+        ConsoleWaiter waiter{static_cast<u32>(slot),
+                             exec.scheduler().slot(static_cast<u32>(slot)).task_addr, &c, prompt,
+                             console_waiters};
+        console_waiters = &waiter;
         const bool waited = exec.await_signals(ndk::SIGF_SINGLE, us);
-        waiter = ConsoleWaiter{};
+        const u64 at = reinterpret_cast<u64>(&waiter);
+        unlink_console_waiters(at, at + 1);
         if (waited) {
             return;
         }
@@ -1088,6 +1110,10 @@ void task_entry(void* arg) {
     exec.task_main(id);
 }
 
+bool task_host_reserve(void*, u32 id) {
+    return task_stacks.reserve(id) && monitor_reserve_task(id);
+}
+
 bool task_host_create(void*, u32 id) {
     return task_stacks.create(id, &task_entry, reinterpret_cast<void*>(static_cast<usize>(id)));
 }
@@ -1118,6 +1144,8 @@ void core_entry(void*) {
 }
 
 void task_host_destroy(void*, u32 id) {
+    // What the task left on lists from its stack goes before the stack does.
+    unlink_console_waiters(task_stacks.stack_bottom(id), task_stacks.stack_top(id));
     task_stacks.destroy(id);
 }
 
@@ -1201,9 +1229,15 @@ void monitor_tasks(MonitorSnapshot& out) {
     out.task_cores = exec.cores();
     out.one_core = exec.one_core();
     out.task_count = 0;
-    for (u32 slot = 0; slot < MonitorSnapshot::kMaxTasks; ++slot) {
+    out.tasks_total = 0;
+    const u32 slots = exec.task_slots();
+    for (u32 slot = 0; slot < slots; ++slot) {
         TaskInfo info;
         if (!exec.task_info(slot, info)) {
+            continue;
+        }
+        ++out.tasks_total;
+        if (out.task_count == MonitorSnapshot::kMaxRows) {
             continue;
         }
         MonitorTask& task = out.tasks[out.task_count++];
@@ -1506,6 +1540,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     TaskHost host{&task_host_create,     &task_host_switch, &task_host_destroy,
                   &task_host_slice_over, &task_host_poll,   &hook_trampoline,
                   &task_host_now_us,     nullptr};
+    host.reserve = &task_host_reserve;
     // With more processors than the boot one, the tasks run on all of them.
     const u32 cores = task_cores_prepare(task_stacks, &core_entry);
     if (cores > 1) {
@@ -2365,7 +2400,8 @@ void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& 
         return;
     }
     boot_run = BootRun{&info, &pages, &drives, path, args, 0};
-    if (!task_stacks.create(0, &boot_task_body, &boot_run, kBootStackBytes)) {
+    if (!monitor_reserve_task(0) ||
+        !task_stacks.create(0, &boot_task_body, &boot_run, kBootStackBytes)) {
         fail("boot task stack failed");
         return;
     }

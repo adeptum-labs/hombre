@@ -151,7 +151,7 @@ void park(void*, u32 core) {
 // loop's stack, for good, for the one of its own among the task stacks.
 void leave_for_own_stack(void*) {
     u64 unused = 0;
-    task_switch(&unused, core_stacks->saved_rsp(Scheduler::kMaxTasks + this_cpu().core));
+    task_switch(&unused, core_stacks->saved_rsp(kCoreContext + this_cpu().core));
 }
 
 }  // namespace
@@ -166,7 +166,7 @@ u32 task_cores_prepare(TaskStacks& stacks, void (*enter)(void*)) {
         if (cpu == nullptr) {
             continue;
         }
-        if (!stacks.create(Scheduler::kMaxTasks + core_count, enter, nullptr)) {
+        if (!stacks.create(kCoreContext + core_count, enter, nullptr)) {
             serial::write("smp: no stack for cpu ");
             serial::write_dec(cpu_id);
             serial::write("\n");

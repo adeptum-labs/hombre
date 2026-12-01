@@ -24,6 +24,7 @@
 #pragma once
 
 #include "sched.hpp"
+#include "slot_table.hpp"
 #include "types.hpp"
 
 namespace hombre {
@@ -36,21 +37,33 @@ namespace hombre {
 // A processor is measured by its own ticks. One that slowed them while it
 // halted is measured against the window, of which processor 0 counts the
 // ticks: the time it has few or no samples of counts as idle.
+//
+// A task has counts of its own once reserve() made room for its slot, which
+// the interrupts only look up.
 class CpuMeter {
 public:
     static constexpr u32 kWindowSamples = 1000;
     static constexpr u32 kMaxCores = Scheduler::kMaxCores;
 
+    // Makes room for the counts of the tasks in the slots up to this one.
+    // False when there is no memory. One caller at a time, and no interrupt.
+    bool reserve(u32 slot) { return tasks_.reserve(slot); }
+
     // idle is true when processor core was halted or only waited for others to
-    // let it go on; otherwise the task in slot ran on it. A slot outside the
-    // scheduler's range is busy with no task.
+    // let it go on; otherwise the task in slot ran on it. A slot there is no
+    // room for is busy with no task.
     void sample(u32 core, i32 slot, u32 task_addr, bool idle) {
         if (core >= kMaxCores) {
             return;
         }
-        if (!idle && slot >= 0 && static_cast<u32>(slot) < Scheduler::kMaxTasks) {
-            count_task(ran_[core][slot], task_addr);
-            __atomic_store_n(&tasks_[slot], task_addr, __ATOMIC_RELAXED);
+        Task* const task =
+            !idle && slot >= 0 ? tasks_.get(static_cast<u32>(slot)) : nullptr;
+        if (task != nullptr) {
+            if (core >= __atomic_load_n(&cores_seen_, __ATOMIC_RELAXED)) {
+                note_core(core);
+            }
+            count_task(task->ran[core], task_addr);
+            __atomic_store_n(&task->task_addr, task_addr, __ATOMIC_RELAXED);
         }
         const u64 ticks = __atomic_add_fetch(&ticks_[core], idle ? kTick : kTick | kBusyTick,
                                              __ATOMIC_RELAXED);
@@ -85,16 +98,17 @@ public:
 
     // The task's share of one processor, on whichever it ran.
     u32 task_permille(u32 slot, u32 task_addr) const {
-        if (slot >= Scheduler::kMaxTasks ||
-            __atomic_load_n(&tasks_[slot], __ATOMIC_RELAXED) != task_addr) {
+        const Task* const task = tasks_.get(slot);
+        if (task == nullptr ||
+            __atomic_load_n(&task->task_addr, __ATOMIC_RELAXED) != task_addr) {
             return 0;
         }
         if (has_published_) {
-            return published_[slot].task_addr == task_addr ? published_[slot].permille : 0;
+            return task->published.task_addr == task_addr ? task->published.permille : 0;
         }
         u32 share = 0;
         for (u32 core = 0; core < kMaxCores; ++core) {
-            const u64 ran = load(ran_[core][slot]);
+            const u64 ran = load(task->ran[core]);
             if (high(ran) == task_addr) {
                 share += permille(low(ran), running_ticks(core));
             }
@@ -107,6 +121,24 @@ private:
         u32 task_addr = 0;
         u32 permille = 0;
     };
+
+    // One slot's counts: per processor the ticks of the window under way that
+    // found its task running, that task as it was seen last, and the figure of
+    // the window closed last.
+    struct Task {
+        u64 ran[kMaxCores]{};
+        u32 task_addr = 0;
+        Share published{};
+    };
+
+    // Raises cores_seen_ to take in core.
+    void note_core(u32 core) {
+        u32 seen = __atomic_load_n(&cores_seen_, __ATOMIC_RELAXED);
+        while (seen <= core &&
+               !__atomic_compare_exchange_n(&cores_seen_, &seen, core + 1, true,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        }
+    }
 
     // A processor's word of ticks holds how many there were, and above that how
     // many of them found it busy.
@@ -164,31 +196,32 @@ private:
             ticks[core] = measured_by(low(counted), core == 0 ? 0 : ticks[0], slow != 0);
             busy_[core] = permille(high(counted), ticks[core]);
         }
-        for (u32 slot = 0; slot < Scheduler::kMaxTasks; ++slot) {
-            const u32 task_addr = __atomic_load_n(&tasks_[slot], __ATOMIC_RELAXED);
+        const u32 cores = __atomic_load_n(&cores_seen_, __ATOMIC_RELAXED);
+        const u32 slots = tasks_.size();
+        for (u32 slot = 0; slot < slots; ++slot) {
+            Task& task = *tasks_.get(slot);
+            const u32 task_addr = __atomic_load_n(&task.task_addr, __ATOMIC_RELAXED);
             u32 share = 0;
-            for (u32 core = 0; core < kMaxCores; ++core) {
-                const u64 ran = __atomic_exchange_n(&ran_[core][slot], 0, __ATOMIC_RELAXED);
+            for (u32 core = 0; core < cores; ++core) {
+                const u64 ran = __atomic_exchange_n(&task.ran[core], 0, __ATOMIC_RELAXED);
                 if (high(ran) == task_addr) {
                     share += permille(low(ran), ticks[core]);
                 }
             }
-            published_[slot] = Share{task_addr, at_most_whole(share)};
+            task.published = Share{task_addr, at_most_whole(share)};
         }
         has_published_ = true;
     }
 
-    // Counted in the window under way: per processor its ticks, and per
-    // processor and slot those that found a task running.
+    // Counted in the window under way: per processor its ticks.
     u64 ticks_[kMaxCores]{};
-    u64 ran_[kMaxCores][Scheduler::kMaxTasks]{};
-    // The task each slot was last seen to hold.
-    u32 tasks_[Scheduler::kMaxTasks]{};
+    SlotTable<Task> tasks_;
+    // One more than the highest processor that found a task running.
+    u32 cores_seen_ = 0;
     // Per processor the kSlow bits.
     u32 slow_[kMaxCores]{};
     // The figures of the window closed last.
     u32 busy_[kMaxCores]{};
-    Share published_[Scheduler::kMaxTasks]{};
     bool has_published_ = false;
 };
 

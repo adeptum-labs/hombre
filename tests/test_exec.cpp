@@ -25,7 +25,9 @@
 #include "libs/native_class_lib.hpp"
 #include "libs/timer_device.hpp"
 #include "exec_rig.hpp"
+#include "failing_memory.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -3215,6 +3217,7 @@ struct FakeHostState {
         u32 to;
     };
     bool create_ok = true;
+    bool reserve_ok = true;
     bool slice_over = false;
     bool idle_ok = false;
     u32 poll_calls = 0;
@@ -3275,9 +3278,15 @@ u64 fake_now_us(void* ctx) {
     return static_cast<FakeHostState*>(ctx)->now_us;
 }
 
+bool fake_reserve(void* ctx, u32) {
+    return static_cast<FakeHostState*>(ctx)->reserve_ok;
+}
+
 TaskHost make_fake_host(FakeHostState& state) {
-    return TaskHost{fake_create, fake_switch, fake_destroy, fake_slice_over,
-                    fake_poll,   fake_idle,   fake_now_us,  &state};
+    TaskHost host{fake_create, fake_switch, fake_destroy, fake_slice_over,
+                  fake_poll,   fake_idle,   fake_now_us,  &state};
+    host.reserve = fake_reserve;
+    return host;
 }
 
 u32 setup_child_task(Rig& r, u32 task_addr, u32 stack_top, i8 pri, const char* name,
@@ -3394,23 +3403,15 @@ void add_task_populates_lists_stack_and_d0() {
     CHECK_EQ(r.cpu().d[0], 0u);
     CHECK((r.walk(r.base() + TaskReady) == std::vector<u32>{child1, child2}));
 
-    // Full table returns d0 = 0.
+    // A host with no room for another returns d0 = 0.
     host.create_ok = true;
-    for (u32 i = 3; i < Scheduler::kMaxTasks; ++i) {
-        const u32 t =
-            setup_child_task(r, kData + 0x400 + i * 0x80, kData + 0x6000 + i * 0x100, 0, nullptr, 0);
-        r.cpu().a[1] = t;
-        r.cpu().a[2] = 0x2400;
-        r.cpu().a[3] = 0;
-        CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
-        CHECK_EQ(r.cpu().d[0], t);
-    }
-    const u32 overflow = setup_child_task(r, kData + 0x3F00, kData + 0x9000, 0, nullptr, 0);
-    r.cpu().a[1] = overflow;
-    r.cpu().a[2] = 0x2500;
+    host.reserve_ok = false;
+    r.cpu().a[1] = child3;
+    r.cpu().a[2] = 0x2400;
     r.cpu().a[3] = 0;
     CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK((r.walk(r.base() + TaskReady) == std::vector<u32>{child1, child2}));
 }
 
 void signal_wakes_waiting_task_and_switches_only_for_higher_priority() {
@@ -4344,20 +4345,7 @@ void shared_semaphore_nests_while_exclusive_waiter_queues() {
 namespace hombre {
 struct ExecTest {
     static void preempt(Exec& e) { e.maybe_preempt(); }
-    static void fill_sem_queue(Exec& e, u32 sem_addr) {
-        Exec::SemWaitQueue* q = e.sem_queue(sem_addr, true);
-        CHECK(q != nullptr);
-        q->count = Scheduler::kMaxTasks;
-    }
-
-    static void fill_all_sem_queues(Exec& e, u32 base_addr) {
-        for (u32 i = 0; i < Exec::kMaxSemaphores; ++i) {
-            Exec::SemWaitQueue* q = e.sem_queue(base_addr + i * 0x40, true);
-            CHECK(q != nullptr);
-            q->count = 1;
-        }
-    }
-
+    static void expire_timers(Exec& e) { e.expire_timers(); }
     static u32& load_depth(Exec& e) { return e.load_depth_; }
     // Above 0 as in a patch called from C++ outside any run.
     static u32& switch_hold(Exec& e) { return e.switch_hold_; }
@@ -4373,7 +4361,7 @@ struct ExecTest {
         e.tasks_[id].td_nest = td;
         e.tasks_[id].id_nest = id_nest;
     }
-    static u32 program_blocks(const Exec& e) { return e.program_block_count_; }
+    static u32 program_blocks(const Exec& e) { return e.program_blocks_.size(); }
     static u32 task_program(const Exec& e, u32 id) { return e.tasks_[id].program; }
     static void set_task_program(Exec& e, u32 id, u32 program) { e.tasks_[id].program = program; }
     static void set_task_run_depth(Exec& e, u32 id, u32 depth) {
@@ -4386,6 +4374,189 @@ struct ExecTest {
 }  // namespace hombre
 
 namespace {
+
+// Task structures and stacks for count tasks, 0x200 bytes for each.
+std::vector<u32> make_room_for_tasks(Rig& r, u32 count) {
+    constexpr u32 kEach = 0x200;
+    r.cpu().d[0] = count * kEach;
+    r.cpu().d[1] = MEMF_PUBLIC;
+    CHECK_EQ(r.exec(exec_lvo::AllocMem), ExitReason::Halt);
+    const u32 block = r.cpu().d[0];
+    CHECK(block != 0);
+    std::vector<u32> tasks;
+    for (u32 i = 0; i < count; ++i) {
+        tasks.push_back(setup_child_task(r, block + i * kEach, block + (i + 1) * kEach, 0,
+                                         nullptr, 0));
+    }
+    return tasks;
+}
+
+u32 add_task(Rig& r, u32 task) {
+    r.cpu().a[1] = task;
+    r.cpu().a[2] = 0x2000;
+    r.cpu().a[3] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+void signal(Rig& r, u32 task, u32 mask) {
+    r.cpu().a[1] = task;
+    r.cpu().d[0] = mask;
+    CHECK_EQ(r.exec(exec_lvo::Signal), ExitReason::Halt);
+}
+
+void wait(Rig& r, u32 mask) {
+    r.cpu().d[0] = mask;
+    CHECK_EQ(r.exec(exec_lvo::Wait), ExitReason::Halt);
+}
+
+void on_semaphore(Rig& r, u32 lvo, u32 sem) {
+    r.cpu().a[0] = sem;
+    CHECK_EQ(r.exec(lvo), ExitReason::Halt);
+}
+
+// Memory is all that bounds the tasks: two hundred of them are made, queue on
+// one semaphore and are granted it one after another.
+void two_hundred_tasks_queue_on_one_semaphore() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r, kData);
+    constexpr u32 kTasks = 200;
+    const std::vector<u32> tasks = make_room_for_tasks(r, kTasks);
+    const u32 sem = kData + 0x300;
+    for (u32 i = 0; i < SS_SIZE; ++i) {
+        r.put8(sem + i, 0);
+    }
+    on_semaphore(r, exec_lvo::InitSemaphore, sem);
+    on_semaphore(r, exec_lvo::ObtainSemaphore, sem);
+    for (u32 task : tasks) {
+        CHECK_EQ(add_task(r, task), task);
+    }
+    CHECK_EQ(g_exec.scheduler().active_count(), kTasks + 1);
+    CHECK(r.walk(r.base() + TaskReady) == tasks);
+    CHECK_EQ(g_exec.scheduler().find(tasks[150]), 151);
+    TaskInfo info;
+    CHECK(g_exec.task_info(kTasks, info));
+    CHECK_EQ(info.task_addr, tasks[kTasks - 1]);
+
+    wait(r, 0x10);
+    for (u32 i = 0; i < kTasks; ++i) {
+        CHECK_EQ(g_exec.scheduler().current(), static_cast<i32>(i + 1));
+        // The last one leaves the boot task something to wake for.
+        if (i == kTasks - 1) {
+            signal(r, boot, 0x10);
+        }
+        on_semaphore(r, exec_lvo::ObtainSemaphore, sem);
+    }
+    CHECK_EQ(g_exec.scheduler().current(), 0);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), kTasks);
+
+    on_semaphore(r, exec_lvo::ReleaseSemaphore, sem);
+    wait(r, 0x20);
+    for (u32 i = 0; i < kTasks; ++i) {
+        CHECK_EQ(g_exec.scheduler().current(), static_cast<i32>(i + 1));
+        CHECK_EQ(r.get32(sem + SS_OWNER), tasks[i]);
+        if (i == kTasks - 1) {
+            signal(r, boot, 0x20);
+        }
+        on_semaphore(r, exec_lvo::ReleaseSemaphore, sem);
+        wait(r, 0x40);
+    }
+    CHECK_EQ(g_exec.scheduler().current(), 0);
+    CHECK_EQ(r.get32(sem + SS_OWNER), 0u);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0xFFFFu);
+}
+
+// Sleeps that end together or apart wake their tasks in the order they are
+// due, however many sleep.
+void many_sleepers_wake_in_the_order_they_are_due() {
+    Rig r;
+    FakeHostState host{};
+    host.now_us = 1000;
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r, kData);
+    constexpr u32 kTasks = 100;
+    const std::vector<u32> tasks = make_room_for_tasks(r, kTasks);
+    for (u32 task : tasks) {
+        CHECK_EQ(add_task(r, task), task);
+    }
+    wait(r, 0x10);
+    std::vector<std::pair<u32, u32>> due;
+    for (u32 i = 0; i < kTasks; ++i) {
+        CHECK_EQ(g_exec.scheduler().current(), static_cast<i32>(i + 1));
+        if (i == kTasks - 1) {
+            signal(r, boot, 0x10);
+        }
+        // Each delay is taken twice, in no order.
+        const u32 delay = 10 + i * 37 % 50 * 10;
+        due.emplace_back(delay, tasks[i]);
+        r.m.cpu.exit = ExitReason::None;
+        g_exec.sleep_us(delay);
+    }
+    CHECK_EQ(g_exec.scheduler().current(), 0);
+    std::stable_sort(due.begin(), due.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<u32> woken;
+    for (const auto& [delay, task] : due) {
+        host.now_us = 1000 + delay;
+        ExecTest::expire_timers(g_exec);
+        woken.push_back(task);
+        const std::vector<u32> ready = r.walk(r.base() + TaskReady);
+        CHECK(ready.size() >= woken.size());
+        CHECK(std::equal(woken.begin(), woken.end(), ready.begin()));
+    }
+    CHECK(r.walk(r.base() + TaskReady) == woken);
+}
+
+// A task there is no memory for is not made, as on AmigaOS, and the next one
+// is, once there is.
+void no_memory_for_another_task_fails_add_task() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+    // The tables keep what they have grown to, so the memory runs out where
+    // they first have to grow again.
+    constexpr u32 kTasks = 600;
+    const std::vector<u32> tasks = make_room_for_tasks(r, kTasks);
+    u32 made = 0;
+    {
+        const FailingMemory none(0);
+        g_lines.clear();
+        while (add_task(r, tasks[made]) != 0) {
+            CHECK(++made < kTasks - 8);
+        }
+        CHECK(made > 20);
+        const u32 live = made + 1;
+        CHECK(logged("exec: no memory for another task (" + std::to_string(live) + " live)"));
+        CHECK(FailingMemory::refused() > 0);
+        CHECK_EQ(g_exec.scheduler().active_count(), live);
+        CHECK_EQ(g_exec.scheduler().find(tasks[made]), -1);
+        CHECK_EQ(r.walk(r.base() + TaskReady).size(), static_cast<usize>(made));
+        CHECK_EQ(host.created.size(), static_cast<usize>(made));
+        // A slot that is free again takes no memory.
+        r.cpu().a[1] = tasks[10];
+        CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+        CHECK_EQ(add_task(r, tasks[kTasks - 1]), tasks[kTasks - 1]);
+        CHECK_EQ(g_exec.scheduler().find(tasks[kTasks - 1]), 11);
+    }
+    const u32 live = g_exec.scheduler().active_count();
+    const u32 next = tasks[made];
+    // Wherever the memory runs out, nothing is left half made.
+    for (u32 allowed = 0; allowed < 8 && g_exec.scheduler().find(next) < 0; ++allowed) {
+        const FailingMemory some(allowed);
+        if (add_task(r, next) == 0) {
+            CHECK_EQ(g_exec.scheduler().active_count(), live);
+            CHECK_EQ(g_exec.scheduler().find(next), -1);
+        }
+    }
+    if (g_exec.scheduler().find(next) < 0) {
+        CHECK_EQ(add_task(r, next), next);
+    }
+    CHECK_EQ(g_exec.scheduler().active_count(), live + 1);
+}
+
 
 // A task made the amiga.lib CreateTask way ends itself: its Task and its
 // stack are on its own tc_MemEntry, and RemTask(0) gives them back once
@@ -5251,7 +5422,7 @@ void a_librarys_object_goes_back_through_its_own_release() {
     CHECK(r.chunks() == before);
 }
 
-void a_full_record_leaves_further_blocks_alone() {
+void blocks_there_is_no_memory_to_record_stay() {
     Rig r;
     FakeHostState host{};
     g_exec.set_task_host(make_fake_host(host));
@@ -5262,16 +5433,35 @@ void a_full_record_leaves_further_blocks_alone() {
     r.put32(kStack - 4, 0x1804);
     r.cpu().a[7] = kStack - 4;
     std::vector<u32> blocks;
-    for (u32 i = 0; i <= Exec::kMaxProgramBlocks; ++i) {
+    auto claim = [&] {
         blocks.push_back(g_exec.raw_alloc(8, 0));
+        CHECK(blocks.back() != 0);
         g_exec.claim_for_program(blocks.back(), 8);
+    };
+    // The record grows with the blocks there are.
+    while (blocks.size() < 3000) {
+        claim();
+    }
+    CHECK_EQ(ExecTest::program_blocks(g_exec), 3000u);
+    {
+        const FailingMemory none(0);
+        g_lines.clear();
+        while (g_lines.empty()) {
+            claim();
+            CHECK(blocks.size() < 100000);
+        }
+        claim();
+        CHECK_EQ(g_lines.size(), 1u);
+        CHECK(logged("exec: no memory to record a program's blocks"));
     }
     r.cpu().a[7] = kStack;
-    CHECK_EQ(ExecTest::program_blocks(g_exec), Exec::kMaxProgramBlocks);
+    CHECK_EQ(ExecTest::program_blocks(g_exec), static_cast<u32>(blocks.size()) - 2);
     end_boot_code_from_the_monitor(r, boot);
     g_exec.end_program(boot);
     CHECK_EQ(ExecTest::program_blocks(g_exec), 0u);
-    // The one past the record stays allocated, the rest are free.
+    // The two past the record stay allocated, the rest are free.
+    g_exec.raw_free(blocks.back(), 8);
+    blocks.pop_back();
     g_exec.raw_free(blocks.back(), 8);
     CHECK(r.chunks() == before);
 }
@@ -5335,7 +5525,7 @@ void ending_a_shell_stops_its_command_and_keeps_the_shell() {
     (void)boot;
 }
 
-void semaphore_wait_queue_full_logs_and_ends_run() {
+void a_semaphore_wait_without_memory_ends_the_run() {
     // Waiter array full on a single semaphore.
     {
         Rig r;
@@ -5361,41 +5551,15 @@ void semaphore_wait_queue_full_logs_and_ends_run() {
         r.cpu().d[0] = 0x0010;
         CHECK_EQ(r.exec(exec_lvo::Wait), ExitReason::Halt);
 
-        ExecTest::fill_sem_queue(g_exec, sem);
+        // With no memory for the wait, the task that would queue is told.
+        const FailingMemory none(0);
         g_lines.clear();
         r.cpu().a[0] = sem;
         CHECK_EQ(r.exec(exec_lvo::ObtainSemaphore), ExitReason::Unimplemented);
-        CHECK(logged("exec: semaphore wait queue full"));
-    }
-
-    // All host semaphore queue slots occupied.
-    {
-        Rig r;
-        FakeHostState host{};
-        g_exec.set_task_host(make_fake_host(host));
-        make_test_task(r, kData);
-        const u32 other = setup_child_task(r, kData + 0x100, kData + 0x2000, 1, "other", kNames);
-        const u32 sem = kData + 0x300;
-        for (u32 i = 0; i < SS_SIZE; ++i) {
-            r.put8(sem + i, 0);
-        }
-        r.cpu().a[0] = sem;
-        CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
-
-        r.cpu().a[1] = other;
-        r.cpu().a[2] = 0x2000;
-        r.cpu().a[3] = 0;
-        CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
-        r.cpu().a[0] = sem;
-        CHECK_EQ(r.exec(exec_lvo::ObtainSemaphore), ExitReason::Halt);
-        r.cpu().d[0] = 0x0010;
-        CHECK_EQ(r.exec(exec_lvo::Wait), ExitReason::Halt);
-
-        ExecTest::fill_all_sem_queues(g_exec, kData + 0x1000);
-        g_lines.clear();
-        r.cpu().a[0] = sem;
-        CHECK_EQ(r.exec(exec_lvo::ObtainSemaphore), ExitReason::Unimplemented);
-        CHECK(logged("exec: semaphore wait queue full"));
+        CHECK(logged("exec: no memory to wait for a semaphore"));
+        CHECK(FailingMemory::refused() > 0);
+        CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0u);
+        CHECK((r.walk(r.base() + TaskWait) == std::vector<u32>{other}));
     }
 }
 
@@ -5990,7 +6154,7 @@ void task_info_reports_the_occupying_slots_only() {
 
     // Free slots and slots past the table have nothing to report.
     CHECK(!g_exec.task_info(2, info));
-    CHECK(!g_exec.task_info(Scheduler::kMaxTasks, info));
+    CHECK(!g_exec.task_info(100000, info));
 
     // The running task's Forbid and Disable come from ExecBase.
     ExecTest::set_task_nests(g_exec, 0, 0xFF, 0xFF);
@@ -7018,9 +7182,12 @@ int main() {
     signal_task_wakes_a_waiting_task();
     ctrl_c_wakes_boot_task_regardless_of_sigwait();
     add_task_rejects_duplicate_task();
+    two_hundred_tasks_queue_on_one_semaphore();
+    many_sleepers_wake_in_the_order_they_are_due();
+    no_memory_for_another_task_fails_add_task();
     semaphores_abort_break_release_guard_and_sigwait();
     shared_semaphore_nests_while_exclusive_waiter_queues();
-    semaphore_wait_queue_full_logs_and_ends_run();
+    a_semaphore_wait_without_memory_ends_the_run();
     slice_end_calls_task_host_poll();
     end_child_tasks_removes_reaps_and_clears_sem_waiters();
     reset_nest_counts_clears_forbid_and_disable();
@@ -7060,7 +7227,7 @@ int main() {
     an_ended_commands_device_requests_go_before_its_memory();
     a_keeper_keeps_what_a_library_still_uses();
     a_command_that_ends_by_itself_keeps_its_requests();
-    a_full_record_leaves_further_blocks_alone();
+    blocks_there_is_no_memory_to_record_stay();
     ending_a_shell_stops_its_command_and_keeps_the_shell();
     device_create_open_do_send_check_wait_abort();
     device_loaded_through_the_segment_loader();

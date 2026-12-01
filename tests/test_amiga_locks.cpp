@@ -142,6 +142,7 @@ private:
     static Tasks& of(void* ctx) { return *static_cast<Tasks*>(ctx); }
 
     static bool create(void* ctx, u32 id) {
+        CHECK(id < kContexts);
         Context& c = of(ctx).contexts_[id];
         c.stack.assign(kHostStackBytes, 0);
         c.bottom = c.stack.data();
@@ -177,7 +178,9 @@ private:
     // The clock stands still: no timed wait ever runs out.
     static u64 now(void*) { return 1000; }
 
-    Context contexts_[Scheduler::kMaxTasks + Scheduler::kMaxCores];
+    // By task slot: more than any test here makes.
+    static constexpr u32 kContexts = 64;
+    Context contexts_[kContexts];
     std::vector<std::unique_ptr<std::function<void()>>> bodies_;
     bool stuck_ = false;
     u32 idles_ = 0;
