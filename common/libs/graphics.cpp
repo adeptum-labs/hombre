@@ -1609,6 +1609,22 @@ struct GraphicsNatives {
     // wait for.
     static void wait_blit(void*, Machine&) {}
 
+    // WaitTOF(): waits for the next vertical blank, the start of the next
+    // frame of the standard the machine runs at.
+    static void wait_tof(void* ctx, Machine&) {
+        Exec& exec = *of(ctx).exec_;
+        const u64 now = exec.now_us();
+        const u64 next = g_video_timing.next_frame_us(now);
+        if (next > now) {
+            exec.sleep_us(next - now);
+        }
+    }
+
+    // VBeamPos(): the line the beam is on.
+    static void v_beam_pos(void* ctx, Machine& m) {
+        native::set_result(m, g_video_timing.at(of(ctx).exec_->now_us()).line);
+    }
+
     // LockLayerRom(layer A5), UnlockLayerRom(layer A5) and
     // AttemptLockLayerRom(layer A5): the layer's lock, which drawing into the
     // layer takes and which layers.library's LockLayer takes too. A Layer
@@ -3191,6 +3207,8 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::InitArea, GraphicsNatives::init_area, "InitArea"},
     {graphics_lvo::InitTmpRas, GraphicsNatives::init_tmp_ras, "InitTmpRas"},
     {graphics_lvo::WaitBlit, GraphicsNatives::wait_blit, "WaitBlit"},
+    {graphics_lvo::WaitTOF, GraphicsNatives::wait_tof, "WaitTOF"},
+    {graphics_lvo::VBeamPos, GraphicsNatives::v_beam_pos, "VBeamPos"},
     {graphics_lvo::LockLayerRom, GraphicsNatives::lock_layer_rom, "LockLayerRom"},
     {graphics_lvo::UnlockLayerRom, GraphicsNatives::unlock_layer_rom, "UnlockLayerRom"},
     {graphics_lvo::AttemptLockLayerRom, GraphicsNatives::attempt_lock_layer_rom,

@@ -3465,6 +3465,50 @@ void display_info_presents_ntsc() {
 
 // The HOMBRE monitor's modes follow the Amiga ones once the kernel has
 // listed them, with their own names, depths and monitor.
+struct FrameHost {
+    u64 now_us = 1000;
+    u32 idle_calls = 0;
+};
+
+bool frame_create(void*, u32) { return true; }
+void frame_switch(void*, u32, u32) {}
+void frame_destroy(void*, u32) {}
+bool frame_slice_over(void*) { return false; }
+void frame_poll(void*) {}
+bool frame_idle(void* ctx) {
+    FrameHost& h = *static_cast<FrameHost*>(ctx);
+    ++h.idle_calls;
+    h.now_us += 1000;
+    return false;
+}
+u64 frame_now(void* ctx) { return static_cast<FrameHost*>(ctx)->now_us; }
+
+// WaitTOF waits for the next frame of the standard the machine runs at, and
+// VBeamPos tells the line the beam is on.
+void wait_tof_waits_for_the_next_frame() {
+    GfxRig r;
+    static FrameHost host;
+    host = FrameHost{};
+    r.exec.set_task_host(TaskHost{frame_create, frame_switch, frame_destroy, frame_slice_over,
+                                  frame_poll, frame_idle, frame_now, &host});
+    g_video_timing.init(frame_now, &host, VideoStandard::Pal);
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::WaitTOF), ExitReason::Halt);
+    // The first PAL frame ends 20032 us in.
+    CHECK(host.now_us >= 20032u);
+    CHECK(host.now_us < 21100u);
+    // A wait wakes within the millisecond of the idle step, early in a frame.
+    CHECK(r.result(Base::Graphics, graphics_lvo::VBeamPos) < 17u);
+    host.now_us = 20032 + 100 * 64 + 10;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::VBeamPos), 100u);
+    CHECK(g_video_timing.select(VideoStandard::Ntsc));
+    const u64 changed = host.now_us;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::WaitTOF), ExitReason::Halt);
+    // An NTSC frame is 16715 us, from the change on.
+    CHECK(host.now_us >= changed + 16716u);
+    CHECK(host.now_us < changed + 17800u);
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
+}
+
 // A handle names the record; the ID only counts when there is no handle,
 // so a caller that leaves 0 in D2 still gets its handle's mode.
 void display_info_handle_wins_over_id() {
@@ -3583,6 +3627,7 @@ int main() {
     set_chip_rev_reports_the_full_set();
     display_info_presents_ntsc();
     display_info_handle_wins_over_id();
+    wait_tof_waits_for_the_next_frame();
     monitor_info_gives_standard_rows_and_clocks();
     display_info_presents_hombre_modes();
     set_soft_style_keeps_the_drawn_styles();
