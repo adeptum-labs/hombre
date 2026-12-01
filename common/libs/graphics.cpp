@@ -2858,8 +2858,18 @@ struct GraphicsNatives {
             put32(84, hombre ? mode->id : display_modes::preferred(monitor));  // PreferredModeID
         } else if (tag == kName) {
             bytes = 56;
-            for (u32 i = 0; mode->name[i] != '\0'; ++i) {
-                data[16 + i] = static_cast<u8>(mode->name[i]);
+            // The default monitor's modes are listed under its NTSC names.
+            const char* name = mode->name;
+            u32 at = 16;
+            if (monitor_of(mode->id) == display_modes::kDefaultMonitorId &&
+                g_video_timing.standard() == VideoStandard::Pal) {
+                for (const char c : {'P', 'A', 'L', ':'}) {
+                    data[at++] = static_cast<u8>(c);
+                }
+                name += sizeof "NTSC:" - 1;
+            }
+            for (u32 i = 0; name[i] != '\0'; ++i) {
+                data[at++] = static_cast<u8>(name[i]);
             }
         }
         if (bytes == 0 || buf == 0) {

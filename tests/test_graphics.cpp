@@ -3556,6 +3556,19 @@ void monitor_info_gives_standard_rows_and_clocks() {
     r.cpu().d[2] = 0x8000;
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 96u);
     CHECK_EQ(r.get16(kDisplayInfo + 36), 312u);
+    // And so are the names of its modes; the NTSC monitor's stay.
+    constexpr u32 kName = 0x80003000;
+    const u32 modes[] = {0x8000, 0x19000};
+    const char* names[] = {"PAL:High Res", "NTSC:High Res"};
+    for (u32 i = 0; i < 2; ++i) {
+        r.cpu().a[0] = 0;
+        r.cpu().a[1] = kDisplayInfo;
+        r.cpu().d[0] = 56;
+        r.cpu().d[1] = kName;
+        r.cpu().d[2] = modes[i];
+        CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 56u);
+        CHECK(r.read_str(kDisplayInfo + 16) == names[i]);
+    }
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 
