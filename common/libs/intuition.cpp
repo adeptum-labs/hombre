@@ -3687,6 +3687,7 @@ void Intuition::compose(u32 screen, Rect r) {
         !raster::load_bitmap(b, srec->backdrop_bitmap, backdrop)) {
         return;
     }
+    adopt_screen_writes(b, *srec, dst, r);
     raster::copy_rect(b, backdrop, r.x0, r.y0, dst, r.x0, r.y0, r.x1 - r.x0 + 1, r.y1 - r.y0 + 1);
 
     std::vector<const WindowRecord*> order;
@@ -3763,10 +3764,209 @@ void Intuition::compose(u32 screen, Rect r) {
     if (b.ok() && menu_.active && menu_.screen == screen) {
         draw_menu_overlay(b, dst, r);
     }
+    if (b.ok()) {
+        keep_composed(b, *srec, dst, r);
+    }
     if (b.ok() && display_ != nullptr && display_->front_screen == screen &&
         display_->sink.refresh != nullptr) {
         display_->sink.refresh(display_->sink.ctx, *machine_, screen, r);
     }
+}
+
+namespace {
+
+// Whether the planar bitmap has planes compose can compare, and the bytes
+// of one of them.
+bool comparable_planes(const raster::Bitmap& bm) {
+    if (bm.deep || bm.depth == 0 || bm.depth > 8 || bm.bytes_per_row == 0 || bm.rows == 0) {
+        return false;
+    }
+    for (u32 p = 0; p < bm.depth; ++p) {
+        if (bm.planes[p] == 0 || bm.planes[p] == 0xFFFFFFFFu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+u32 plane_bytes(const raster::Bitmap& bm) {
+    return bm.bytes_per_row * bm.rows;
+}
+
+bool same_planes(const raster::Bitmap& bm, const u32* kept) {
+    for (u32 p = 0; p < 8; ++p) {
+        if ((p < bm.depth ? bm.planes[p] : 0) != kept[p]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+u8 load_byte(const u8* at) {
+    return __atomic_load_n(at, __ATOMIC_RELAXED);
+}
+
+// The bits of byte column col of a row that lie in x0 to x1.
+u8 column_mask(u32 col, i32 x0, i32 x1) {
+    u8 mask = 0xFF;
+    if (static_cast<i32>(col * 8) < x0) {
+        mask &= static_cast<u8>(0xFFu >> (x0 - static_cast<i32>(col * 8)));
+    }
+    if (static_cast<i32>(col * 8 + 7) > x1) {
+        mask &= static_cast<u8>(0xFFu << (static_cast<i32>(col * 8 + 7) - x1));
+    }
+    return mask;
+}
+
+}
+
+void Intuition::keep_composed(Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                              const Rect& r) {
+    if (!comparable_planes(dst)) {
+        srec.composed.clear();
+        return;
+    }
+    const u32 bytes = plane_bytes(dst);
+    const bool fresh = srec.composed.size() != bytes * dst.depth || !same_planes(dst, srec.composed_planes);
+    Rect keep = r;
+    if (fresh) {
+        // A new bitmap is taken whole, as it is now.
+        if (!srec.composed.resize(bytes * dst.depth, 0)) {
+            srec.composed.clear();
+            return;
+        }
+        for (u32 p = 0; p < 8; ++p) {
+            srec.composed_planes[p] = p < dst.depth ? dst.planes[p] : 0;
+        }
+        keep = Rect{0, 0, static_cast<i32>(dst.bytes_per_row * 8) - 1,
+                    static_cast<i32>(dst.rows) - 1};
+    }
+    const u32 col0 = static_cast<u32>(keep.x0) / 8;
+    const u32 col1 = static_cast<u32>(keep.x1) / 8;
+    for (u32 p = 0; p < dst.depth; ++p) {
+        for (i32 y = keep.y0; y <= keep.y1; ++y) {
+            const u32 row = static_cast<u32>(y) * dst.bytes_per_row;
+            const u8* src = b.bytes_at(dst.planes[p] + row + col0, col1 - col0 + 1);
+            if (src == nullptr) {
+                return;
+            }
+            u8* kept = &srec.composed[p * bytes + row];
+            for (u32 col = col0; col <= col1; ++col) {
+                const u8 mask = column_mask(col, keep.x0, keep.x1);
+                kept[col] = static_cast<u8>((kept[col] & ~mask) | (load_byte(src + col - col0) & mask));
+            }
+        }
+    }
+}
+
+void Intuition::adopt_screen_writes(Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                                    const Rect& r) {
+    if (!comparable_planes(dst) || srec.composed.size() != plane_bytes(dst) * dst.depth ||
+        !same_planes(dst, srec.composed_planes)) {
+        return;
+    }
+    struct Owner {
+        Rect box;
+        raster::Bitmap bitmap;
+    };
+    std::vector<Owner> owners;
+    bool listed = false;
+    const u32 bytes = plane_bytes(dst);
+    const u32 col0 = static_cast<u32>(r.x0) / 8;
+    const u32 col1 = static_cast<u32>(r.x1) / 8;
+    raster::Bitmap backdrop{};
+    for (i32 y = r.y0; y <= r.y1; ++y) {
+        const u32 row = static_cast<u32>(y) * dst.bytes_per_row;
+        for (u32 col = col0; col <= col1; ++col) {
+            u8 changed = 0;
+            for (u32 p = 0; p < dst.depth; ++p) {
+                const u8* at = b.bytes_at(dst.planes[p] + row + col, 1);
+                if (at == nullptr) {
+                    return;
+                }
+                changed |= static_cast<u8>(load_byte(at) ^ srec.composed[p * bytes + row + col]);
+            }
+            changed &= column_mask(col, r.x0, r.x1);
+            if (changed == 0) {
+                continue;
+            }
+            if (!listed) {
+                // The windows from the front back, each with its bitmap.
+                listed = true;
+                if (!raster::load_bitmap(b, srec.backdrop_bitmap, backdrop)) {
+                    return;
+                }
+                u32 win = srec.first_window;
+                while (win != 0 && owners.size() <= window_records_.size()) {
+                    const WindowRecord* wrec = find_window_record(win);
+                    if (wrec == nullptr) {
+                        break;
+                    }
+                    Owner owner{Rect{wrec->left, wrec->top, wrec->left + wrec->width - 1,
+                                     wrec->top + wrec->height - 1},
+                                raster::Bitmap{}};
+                    if (raster::load_bitmap(b, wrec->bitmap, owner.bitmap)) {
+                        owners.push_back(owner);
+                    }
+                    win = wrec->next_window;
+                }
+            }
+            for (u32 bit = 0; bit < 8; ++bit) {
+                if ((changed & (0x80u >> bit)) == 0) {
+                    continue;
+                }
+                const i32 x = static_cast<i32>(col * 8 + bit);
+                u32 written = 0;
+                u32 before = 0;
+                for (u32 p = 0; p < dst.depth; ++p) {
+                    const u8 mask = static_cast<u8>(0x80u >> bit);
+                    if ((load_byte(b.bytes_at(dst.planes[p] + row + col, 1)) & mask) != 0) {
+                        written |= 1u << p;
+                    }
+                    if ((srec.composed[p * bytes + row + col] & mask) != 0) {
+                        before |= 1u << p;
+                    }
+                }
+                const raster::Bitmap* target = &backdrop;
+                i32 tx = x;
+                i32 ty = y;
+                for (const Owner& owner : owners) {
+                    if (x >= owner.box.x0 && x <= owner.box.x1 && y >= owner.box.y0 &&
+                        y <= owner.box.y1) {
+                        target = &owner.bitmap;
+                        tx = x - owner.box.x0;
+                        ty = y - owner.box.y0;
+                        break;
+                    }
+                }
+                // What the owner drew there since wins over the write.
+                if (raster::read_pixel(b, *target, tx, ty) == before) {
+                    raster::write_pixel(b, *target, tx, ty, written);
+                }
+            }
+            // Each write is taken once.
+            for (u32 p = 0; p < dst.depth; ++p) {
+                u8& kept = srec.composed[p * bytes + row + col];
+                const u8 now = load_byte(b.bytes_at(dst.planes[p] + row + col, 1));
+                kept = static_cast<u8>((kept & ~changed) | (now & changed));
+            }
+        }
+    }
+}
+
+void Intuition::adopt_screen_writes(u32 screen) {
+    ScreenRecord* srec = find_screen_record(screen);
+    if (srec == nullptr || machine_ == nullptr || srec->width == 0 || srec->height == 0) {
+        return;
+    }
+    Bus b(*machine_);
+    raster::Bitmap dst{};
+    if (!raster::load_bitmap(b, screen + ndk::sc_BitMap, dst)) {
+        return;
+    }
+    adopt_screen_writes(b, *srec, dst,
+                        Rect{0, 0, static_cast<i32>(srec->width) - 1,
+                             static_cast<i32>(srec->height) - 1});
 }
 
 void Intuition::rebuild_shade_tables(ScreenRecord& srec) {
@@ -7674,6 +7874,27 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
                         [&](LockSet& set) { set.add(pub_list_lock_); })) {
             return false;
         }
+        break;
+    }
+    // What a program wrote into the screen's bitmap stays with the window
+    // it shows in, wherever that goes.
+    switch (change.kind) {
+    case Change::Kind::MoveBy:
+    case Change::Kind::MoveTo:
+    case Change::Kind::SizeBy:
+    case Change::Kind::SizeTo:
+    case Change::Kind::Box:
+    case Change::Kind::Zip:
+    case Change::Kind::WindowToFront:
+    case Change::Kind::WindowToBack:
+    case Change::Kind::CloseWindow: {
+        const WindowRecord* rec = find_window_record(target);
+        if (rec != nullptr) {
+            adopt_screen_writes(rec->screen);
+        }
+        break;
+    }
+    default:
         break;
     }
     switch (change.kind) {

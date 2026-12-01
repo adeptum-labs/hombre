@@ -97,6 +97,20 @@ public:
 
     bool push_back(const T& value) { return insert(size_, value); }
 
+    // Makes the array count values long, new ones a copy of value. False
+    // when there is no memory, with nothing changed.
+    bool resize(u32 count, const T& value) {
+        const T copy = value;
+        if (!reserve(count)) {
+            return false;
+        }
+        for (u32 i = size_; i < count; ++i) {
+            ::new (values_ + i) T(copy);
+        }
+        size_ = count;
+        return true;
+    }
+
     void erase(u32 at) {
         for (u32 i = at + 1; i < size_; ++i) {
             values_[i - 1] = values_[i];

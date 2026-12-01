@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../nothrow_array.hpp"
 #include "../pixel_format.hpp"
 #include "../slot_list.hpp"
 #include "../types.hpp"
@@ -795,6 +796,11 @@ private:
         Rect held = {0, 0, -1, -1};
         u8 strong_shade[256]{};
         u8 light_shade[256]{};
+        // The planes of the screen's bitmap as compose last left them, a
+        // planar screen's only, and the planes they were copied from. What
+        // differs from them was written into the bitmap by other means.
+        NothrowArray<u8> composed;
+        u32 composed_planes[8]{};
         // PubScreenStatus made it private: LockPubScreen refuses it.
         bool pub_private = false;
         // The task that opened it went while visitors held it open.
@@ -1154,6 +1160,17 @@ private:
     // recomposes every pixel, as OpenWorkBench starts the screen over.
     void reset_screen(u32 screen);
     void compose(u32 screen, Rect r);
+    // Gives what was written into the screen's bitmap in r, other than by
+    // compose, to the window it shows in, or to the backdrop, where that
+    // has not changed since: so it stays when r is composed again.
+    void adopt_screen_writes(native::Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                             const Rect& r);
+    // The same over the whole screen, before its windows move, change order,
+    // open or close.
+    void adopt_screen_writes(u32 screen);
+    // Keeps r of the bitmap compose just made, to tell later writes by.
+    void keep_composed(native::Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                       const Rect& r);
     // Writes the window's box into its layers: the whole window into the
     // outer one and, for a GimmeZeroZero window, what lies inside the
     // borders into the inner one. GZZWidth and GZZHeight follow.

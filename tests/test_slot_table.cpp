@@ -351,8 +351,25 @@ void an_array_grows_or_says_no() {
     CHECK_EQ(array.size(), held);
     CHECK(!array.reserve(10000));
     CHECK(!array.insert(0, 1));
+    CHECK(!array.resize(10000, 7));
+    CHECK_EQ(array.size(), held);
     CHECK_EQ(array[0], 0u);
     CHECK_EQ(array[99], 99u);
+}
+
+void an_array_resizes_with_a_fill() {
+    NothrowArray<u8> array;
+    CHECK(array.resize(300, 0xA5));
+    CHECK_EQ(array.size(), 300u);
+    CHECK_EQ(array[0], 0xA5u);
+    CHECK_EQ(array[299], 0xA5u);
+    array[10] = 1;
+    CHECK(array.resize(400, 0));
+    CHECK_EQ(array[10], 1u);
+    CHECK_EQ(array[350], 0u);
+    CHECK(array.resize(5, 9));
+    CHECK_EQ(array.size(), 5u);
+    CHECK_EQ(array[4], 0xA5u);
 }
 
 }  // namespace
@@ -371,5 +388,6 @@ int main() {
     an_index_agrees_with_a_map();
     a_reserved_index_adds_without_memory();
     an_array_grows_or_says_no();
+    an_array_resizes_with_a_fill();
     return check::finish("test_slot_table");
 }

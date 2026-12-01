@@ -1677,6 +1677,70 @@ void windows_follow_the_pointer() {
 // ClipBlit to and from a window reads and writes the window's own bitmap at
 // window coordinates, wherever the window sits on the screen: a gadget's
 // saved background comes back as it was.
+// A program may write the screen's bitmap itself, as SysInfo does when it
+// unpacks its picture into the planes of a screen a borderless window
+// covers. What it writes shows in the window under it, as on a screen
+// whose windows draw straight into its bitmap: drawing in the window keeps
+// it where the window does not draw, and the window carries it when it
+// moves.
+void writes_to_the_screen_bitmap_stay_in_the_window_under_them() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 200, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 100, 50, 200, 100, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 bitmap = screen + sc_BitMap;
+    const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
+    const auto poke = [&](i32 x, i32 y, u32 pen) {
+        for (u32 plane = 0; plane < 2; ++plane) {
+            const u32 at = r.get32(bitmap + bm_Planes + plane * 4) + static_cast<u32>(y) * bpr +
+                           static_cast<u32>(x) / 8;
+            const u32 bit = 0x80u >> (x & 7);
+            const u32 old = r.get8(at);
+            r.put8(at, (pen >> plane) & 1 ? (old | bit) : (old & ~bit));
+        }
+    };
+    poke(150, 60, 3);
+    poke(151, 60, 3);
+    poke(20, 20, 2);
+    // The window draws over part of what was written and next to the rest.
+    const u32 wrp = r.get32(window + wd_RPort);
+    r.cpu().a[1] = wrp;
+    r.cpu().d[0] = 1;
+    r.call(Base::Graphics, graphics_lvo::SetAPen);
+    r.cpu().a[1] = wrp;
+    r.cpu().d[0] = 51;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = 60;
+    r.cpu().d[3] = 20;
+    r.call(Base::Graphics, graphics_lvo::RectFill);
+    CHECK_EQ(screen_pixel(r, screen, 150, 60), 3u);
+    CHECK_EQ(screen_pixel(r, screen, 151, 60), 1u);
+    // The window takes it along, and the backdrop keeps its own.
+    r.cpu().a[0] = window;
+    r.cpu().d[0] = 10;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::MoveWindow), ExitReason::Halt);
+    CHECK_EQ(window_pixel(r, window, 50, 10), 3u);
+    CHECK_EQ(window_pixel(r, window, 51, 10), 1u);
+    CHECK_EQ(screen_pixel(r, screen, 160, 60), 3u);
+    CHECK_EQ(screen_pixel(r, screen, 161, 60), 1u);
+    CHECK_EQ(screen_pixel(r, screen, 150, 60), 0u);
+    CHECK_EQ(screen_pixel(r, screen, 20, 20), 2u);
+    // A window that draws over a written pixel keeps what it drew.
+    poke(175, 62, 2);
+    r.cpu().a[1] = wrp;
+    r.cpu().d[0] = 61;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = 70;
+    r.cpu().d[3] = 20;
+    r.call(Base::Graphics, graphics_lvo::RectFill);
+    CHECK_EQ(screen_pixel(r, screen, 175, 62), 1u);
+    CHECK_EQ(window_pixel(r, window, 65, 12), 1u);
+}
+
 void clip_blit_uses_window_coordinates() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
@@ -11981,6 +12045,7 @@ int main() {
     open_window_taglist_reads_wa_tags();
     open_window_on_unknown_screen_gives_zero();
     clip_blit_uses_window_coordinates();
+    writes_to_the_screen_bitmap_stay_in_the_window_under_them();
     gimme_zero_zero_window_draws_inside_its_borders();
     super_bitmap_window_shows_and_keeps_its_bitmap();
     super_bitmap_window_shows_more_of_it_when_sized();
