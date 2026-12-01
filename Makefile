@@ -148,7 +148,8 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4 5
 
-.PHONY: all image image-nokernel disk-image run check check-smp check-mp check-workbench \
+.PHONY: all image image-nokernel disk-image run check check-smp check-mp check-idle \
+        check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching test \
@@ -662,6 +663,24 @@ check-mp: image $(TEST_DISK)
 	    "monitor: tasks on all cores" "monitor: 4 of 4 cores run tasks: 0 1 2 3" \
 	    "spintest: forbidding" "exec: tasks run on core 0 only" "spintest: permitted" \
 	    "monitor: tasks on core 0 only" "monitor: 1 of 4 cores run tasks: 0"
+	$(MAKE) --no-print-directory check-idle
+
+# A machine that idles at the shell's prompt takes the system's lock little
+# more often than for the first processor's tick, however many processors it
+# has: the monitor, opened twice some seconds apart, tells how often it was
+# taken.
+MP_IDLE := $(WAIT_3S);sendkey f12;$(MONITOR_STEP);sendkey f12;$(WAIT_4S);$(WAIT_4S);sendkey f12;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION)
+MP_IDLE_TAKES := 2500
+
+check-idle: image $(TEST_DISK)
+	for cores in 4 16; do \
+	    tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --mouse-after "shell: ready" --mouse "$(MP_IDLE)" \
+	        --absent "panic:" --absent "watchdog:" \
+	        "smp: $$cores cpus run tasks" "monitor: closed" \
+	        "m68k: C:version returned 0" && \
+	    bash tools/lock_rate.sh build/serial.log $(MP_IDLE_TAKES) || exit 1; \
+	done
 
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not
