@@ -3416,7 +3416,7 @@ void display_info_presents_ntsc() {
     r.cpu().d[1] = kMntr;
     r.cpu().d[2] = kPalHiresLace;
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 96u);
-    CHECK_EQ(r.get16(kDisplayInfo + 36), 625u);
+    CHECK_EQ(r.get16(kDisplayInfo + 36), 312u);
     CHECK_EQ(r.get16(kDisplayInfo + 40), 29u);
     CHECK_EQ(r.get32(kDisplayInfo + 84), kPalHiresLace);
     const u32 pal_spec = r.get32(kDisplayInfo + 16);
@@ -3464,6 +3464,46 @@ void display_info_presents_ntsc() {
 
 // The HOMBRE monitor's modes follow the Amiga ones once the kernel has
 // listed them, with their own names, depths and monitor.
+// A handle names the record; the ID only counts when there is no handle,
+// so a caller that leaves 0 in D2 still gets its handle's mode.
+void display_info_handle_wins_over_id() {
+    GfxRig r;
+    constexpr u32 kDisplayInfo = kData + 0xE00;
+    constexpr u32 kName = 0x80003000;
+    constexpr u32 kHiresLace = 0x8004;
+    r.cpu().d[0] = kHiresLace;
+    const u32 handle = r.result(Base::Graphics, graphics_lvo::FindDisplayInfo);
+    CHECK(handle != 0);
+    r.cpu().a[0] = handle;
+    r.cpu().a[1] = kDisplayInfo;
+    r.cpu().d[0] = 56;
+    r.cpu().d[1] = kName;
+    r.cpu().d[2] = 0;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 56u);
+    CHECK(r.read_str(kDisplayInfo + 16) == "NTSC:High Res Laced");
+    CHECK_EQ(r.get32(kDisplayInfo + 4), kHiresLace);
+}
+
+// A MonitorInfo gives the lines of a frame and the length of a line, in
+// 280 ns units, of the standard monitors, laced or not.
+void monitor_info_gives_standard_rows_and_clocks() {
+    GfxRig r;
+    constexpr u32 kDisplayInfo = kData + 0xE00;
+    constexpr u32 kMntr = 0x80002000;
+    const u32 ids[] = {0x8000, 0x8004, 0x19004, 0x29000, 0x29004};
+    const u32 rows[] = {262, 262, 262, 312, 312};
+    for (u32 i = 0; i < 5; ++i) {
+        r.cpu().a[0] = 0;
+        r.cpu().a[1] = kDisplayInfo;
+        r.cpu().d[0] = 96;
+        r.cpu().d[1] = kMntr;
+        r.cpu().d[2] = ids[i];
+        CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 96u);
+        CHECK_EQ(r.get16(kDisplayInfo + 36), rows[i]);
+        CHECK_EQ(r.get16(kDisplayInfo + 38), 226u);
+    }
+}
+
 void display_info_presents_hombre_modes() {
     GfxRig r;
     constexpr u32 kDisplayInfo = kData + 0xE00;
@@ -3531,6 +3571,8 @@ int main() {
     video_control_accepts_requests();
     set_chip_rev_reports_the_full_set();
     display_info_presents_ntsc();
+    display_info_handle_wins_over_id();
+    monitor_info_gives_standard_rows_and_clocks();
     display_info_presents_hombre_modes();
     set_soft_style_keeps_the_drawn_styles();
     gfx_base_lists_the_memory_fonts();

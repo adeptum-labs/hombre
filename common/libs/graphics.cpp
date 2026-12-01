@@ -2747,14 +2747,15 @@ struct GraphicsNatives {
         constexpr u32 kName = 0x80003000;
         const u32 buf = m.cpu.a[1];
         const u32 tag = m.cpu.d[1];
+        // The handle names the record; the ID counts only without one.
         const display_modes::Mode* mode = nullptr;
-        if (m.cpu.d[2] != kInvalidId) {
-            mode = display_modes::find(m.cpu.d[2]);
-        } else {
-            const u32 handle = m.cpu.a[0];
+        const u32 handle = m.cpu.a[0];
+        if (handle != 0) {
             if (handle >= kHandleBase && handle - kHandleBase < display_modes::count()) {
                 mode = &display_modes::at(handle - kHandleBase);
             }
+        } else if (m.cpu.d[2] != kInvalidId) {
+            mode = display_modes::find(m.cpu.d[2]);
         }
         if (mode == nullptr) {
             native::set_result(m, 0);
@@ -2816,8 +2817,10 @@ struct GraphicsNatives {
             put32(16, spec);  // Mspc
             put16(24, 22);    // ViewResolution across
             put16(26, 22);    // and down
-            put16(36, hombre ? mode->height : pal ? 625 : 525);  // TotalRows
-            put16(38, 227);                                       // TotalColorClocks
+            // TotalRows: the lines of a frame; TotalColorClocks: a line's
+            // length in 280 ns units, the standard monitors' 226.
+            put16(36, hombre ? mode->height : pal ? 312 : 262);
+            put16(38, 226);
             put16(40, hombre ? 0 : pal ? 29 : 21);                // MinRow
             put16(76, 1);                // MouseTicks across
             put16(78, 1);                // and down
