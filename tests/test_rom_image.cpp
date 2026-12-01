@@ -46,7 +46,7 @@ void the_rom_image_holds_a_header_and_the_id_string() {
     CHECK(install_rom_image(mem, kExec, 60, 0));
     u32 value = 0;
     CHECK(mem.read32(kRomStart, value));
-    CHECK_EQ(value, 0x11114EF9u);
+    CHECK_EQ(value, 0x11144EF9u);  // the tag of a 512 KiB ROM
     CHECK(mem.read16(kRomStart + 12, value));
     CHECK_EQ(value, 60u);
     CHECK(mem.read16(kRomStart + 14, value));

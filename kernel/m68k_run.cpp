@@ -31,6 +31,7 @@
 #include "../common/dos_date.hpp"
 #include "../common/format.hpp"
 #include "../common/hardware/amiga_hardware.hpp"
+#include "../common/hardware/rom_image.hpp"
 #include "../common/libs/audio_device.hpp"
 #include "../common/libs/cybergraphics.hpp"
 #include "../common/libs/display_modes.hpp"
@@ -1571,6 +1572,11 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes)) {
         fail("exec init failed");
         return false;
+    }
+    // Programs look in the ROM for the system's version: the range shows a
+    // header and exec's ID string, which now lie there.
+    if (install_rom_image(machine.mem, exec.exec_base(), kHombreLibVersion, kHombreLibRevision)) {
+        amiga_hardware.set_rom(machine.mem.base + kRomStart);
     }
     exec.set_idle_hook(IdleHook{&hook_trampoline, nullptr});
     exec.set_end_hook(&end_shell_of, nullptr);

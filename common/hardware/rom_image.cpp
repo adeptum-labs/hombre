@@ -42,8 +42,9 @@ bool install_rom_image(m68k::GuestMemory& mem, u32 exec_base, u16 version, u16 r
     }
     u32 old = 0;
     mem.read32(exec_base + kLibIdString, old);
-    // The header of a 512 KiB ROM: the tag, a jump, the version and revision.
-    mem.write16(rom + 0, 0x1111);
+    // The header of a 512 KiB ROM: its tag ($1111 is a 256 KiB one), a jump,
+    // the version and revision.
+    mem.write16(rom + 0, 0x1114);
     mem.write16(rom + 2, 0x4EF9);
     mem.write32(rom + 4, rom + 0x10);
     mem.write32(rom + 8, 0);
