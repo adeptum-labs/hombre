@@ -5898,6 +5898,48 @@ void gadgets_drawn_after_a_screen_write_cover_it() {
     CHECK_EQ(screen_pixel(r, screen, x, y - 1), 0u);
 }
 
+// Drawing the gadgets of a window leaves the program's pens, draw mode and
+// pen position in its RastPort as they were: a program may set JAM2, redraw a
+// gadget, and rely on its text still clearing what it prints over.
+void refreshing_gadgets_keeps_the_rastport_of_the_program() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    // An IntuiText in pens 2 and 3, JAM1, and a gadget that shows it.
+    const u32 text = kBuffer + 0x40;
+    for (u32 i = 0; i < 20; ++i) {
+        r.put8(text + i, 0);
+    }
+    r.put8(text + 0, 2);
+    r.put8(text + 1, 3);
+    r.put8(text + 2, JAM1);
+    r.put16(text + 4, 4);
+    r.put16(text + 6, 2);
+    r.put32(text + 12, kBuffer + 0x80);
+    r.str(kBuffer + 0x80, "Go");
+    put_gadget(r, kGad1, 0, 20, 20, 40, 14, GFLG_GADGHNONE, 0, GTYP_BOOLGADGET, 0);
+    r.put32(kGad1 + gg_GadgetText, text);
+    put_new_window(r, kNewWindow, 50, 50, 200, 120, 0, 0, 0, 0);
+    r.put32(kNewWindow + nw_FirstGadget, kGad1);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    r.graphics.set_pens(rp, 1, 0, JAM2);
+    r.put16(rp + rp_cp_x, 77);
+    r.put16(rp + rp_cp_y, 33);
+
+    r.cpu().a[0] = kGad1;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
+    CHECK_EQ(r.get8(rp + rp_FgPen), 1u);
+    CHECK_EQ(r.get8(rp + rp_BgPen), 0u);
+    CHECK_EQ(r.get8(rp + rp_DrawMode), static_cast<u32>(JAM2));
+    CHECK_EQ(r.get16(rp + rp_cp_x), 77u);
+    CHECK_EQ(r.get16(rp + rp_cp_y), 33u);
+}
+
 void gadget_lvos_from_guest_calls() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -12420,6 +12462,7 @@ int main() {
     a_window_without_key_flags_gets_no_keys();
     mouse_buttons_carry_the_keyboard_qualifier();
     gadget_lvos_from_guest_calls();
+    refreshing_gadgets_keeps_the_rastport_of_the_program();
     a_disabled_bool_gadget_is_ghosted();
     off_gadget_redraws_the_rest_of_the_list();
     modify_prop_redraws_the_rest_of_the_list();

@@ -9729,6 +9729,40 @@ void Intuition::erase_image_body(u32 rp, u32 image, i32 left, i32 top) {
     }
 }
 
+namespace {
+
+// The pens, draw mode and pen position of a RastPort, put back when it goes
+// out of scope: what Intuition draws with the program's RastPort is not to
+// change what the program draws with it next.
+class RastPortKeeper {
+public:
+    RastPortKeeper(Bus& b, Graphics& graphics, u32 rp)
+        : b_(b), graphics_(graphics), rp_(rp), fg_(b.r8(rp + ndk::rp_FgPen)),
+          bg_(b.r8(rp + ndk::rp_BgPen)), mode_(b.r8(rp + ndk::rp_DrawMode)),
+          x_(b.r16(rp + ndk::rp_cp_x)), y_(b.r16(rp + ndk::rp_cp_y)) {}
+
+    ~RastPortKeeper() {
+        graphics_.set_pens(rp_, fg_, bg_, mode_);
+        b_.w16(rp_ + ndk::rp_cp_x, x_);
+        b_.w16(rp_ + ndk::rp_cp_y, y_);
+    }
+
+    RastPortKeeper(const RastPortKeeper&) = delete;
+    RastPortKeeper& operator=(const RastPortKeeper&) = delete;
+
+private:
+    Bus& b_;
+    Graphics& graphics_;
+    u32 rp_;
+    u32 fg_;
+    u32 bg_;
+    u32 mode_;
+    u32 x_;
+    u32 y_;
+};
+
+}
+
 void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
                                  bool border_only, bool laid_out_only) {
     if (window == 0 || first == 0 || max_count == 0 || !window_open(window)) {
@@ -9750,6 +9784,7 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
     }
     w.rp = rec->rp;
     const chrome::DrawInfoPens pens = screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth));
+    const RastPortKeeper keeper(b, *graphics_, w.rp);
     const u32 limit = max_count < kMaxGadgets ? max_count : kMaxGadgets;
     u32 gadget = first;
     for (u32 step = 0; step < limit && gadget != 0; ++step) {
@@ -11309,6 +11344,7 @@ void Intuition::draw_bool_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
     if (!w.ok || box.x1 < box.x0 || box.y1 < box.y0) {
         return;
     }
+    const RastPortKeeper keeper(b, *graphics_, rp);
     const bool selected = (flags & ndk::GFLG_SELECTED) != 0;
     const u32 highlight = flags & ndk::GFLG_GADGHIGHBITS;
     const u32 select = b.r32(gadget + ndk::gg_SelectRender);
