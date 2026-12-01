@@ -70,7 +70,7 @@ void vposr_holds_id_long_frame_and_v8() {
     Rig r;
     r.clock.now = 0;
     const u32 vposr = r.hardware.read(0xDFF004, 2);
-    CHECK((vposr & 0x8000u) != 0);
+    CHECK((vposr & CustomChips::kLongFrame) != 0);
     CHECK_EQ((vposr >> 8) & 0x7Fu, 0x20u);
     CHECK_EQ(vposr & 1u, 0u);
 
@@ -97,35 +97,35 @@ void deniseid_is_fc() {
 
 void set_clear_registers_and_masks() {
     Rig r;
-    r.hardware.write(0xDFF096, 2, 0x8000u | 0x0037u);
+    r.hardware.write(0xDFF096, 2, CustomChips::kSetClear | 0x0037u);
     CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x0037u);
 
-    r.hardware.write(0xDFF096, 2, 0x8000u | 0x0F00u);
+    r.hardware.write(0xDFF096, 2, CustomChips::kSetClear | 0x0F00u);
     CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x0737u);
 
     r.hardware.write(0xDFF096, 2, 0x0700u);
     CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x0037u);
 
-    r.hardware.write(0xDFF09A, 2, 0x8000u | 0x4001u);
+    r.hardware.write(0xDFF09A, 2, CustomChips::kSetClear | 0x4001u);
     CHECK_EQ(r.hardware.read(0xDFF01C, 2), 0x4001u);
 
-    r.hardware.write(0xDFF09C, 2, 0x8000u | 0x0010u);
+    r.hardware.write(0xDFF09C, 2, CustomChips::kSetClear | 0x0010u);
     CHECK_EQ(r.hardware.read(0xDFF01E, 2), 0x0010u);
 
-    r.hardware.write(0xDFF09E, 2, 0x8000u | 0x0800u);
+    r.hardware.write(0xDFF09E, 2, CustomChips::kSetClear | 0x0800u);
     CHECK_EQ(r.hardware.read(0xDFF010, 2), 0x0800u);
 }
 
 void custom_byte_reads_pick_the_matching_half() {
     Rig r;
-    r.hardware.write(0xDFF096, 2, 0x8000u | 0x0102u);
+    r.hardware.write(0xDFF096, 2, CustomChips::kSetClear | 0x0102u);
     CHECK_EQ(r.hardware.read(0xDFF002, 1), 0x01u);
     CHECK_EQ(r.hardware.read(0xDFF003, 1), 0x02u);
 }
 
 void custom_byte_write_duplicates_the_byte() {
     Rig r;
-    r.hardware.write(0xDFF096, 2, 0x8000u | 0x00FFu);
+    r.hardware.write(0xDFF096, 2, CustomChips::kSetClear | 0x00FFu);
     // 0x81 becomes 0x8181, whose bit 15 sets the 0x0181 bits below it.
     r.hardware.write(0xDFF097, 1, 0x81u);
     CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x01FFu);
@@ -136,14 +136,17 @@ void custom_byte_write_duplicates_the_byte() {
 
 void long_write_is_two_word_writes() {
     Rig r;
-    r.hardware.write(0xDFF096, 4, 0x80370000u);
+    const u32 value = static_cast<u32>(CustomChips::kSetClear | 0x0037u) << 16;
+    r.hardware.write(0xDFF096, 4, value);
     CHECK_EQ(r.clock.calls, 1u);
     CHECK_EQ(r.hardware.read(0xDFF002, 2), 0x0037u);
 }
 
 void cia_a_and_b_decode_by_parity() {
     Rig r;
-    // 0xBFE001 is CIA-A register 0, the port A data register.
+    // 0xBFE001 is CIA-A PRA. Bits 2 to 7 are pulled up, so it reads 0xFC plus
+    // the two bits that were written.
+    CHECK_EQ(r.hardware.read(0xBFE001, 1), 0xFCu);
     r.hardware.write(0xBFE001, 1, 0x02u);
     CHECK_EQ(r.hardware.read(0xBFE001, 1), 0xFEu);
 
@@ -151,9 +154,11 @@ void cia_a_and_b_decode_by_parity() {
     r.hardware.write(0xBFE101, 1, 0x77u);
     CHECK_EQ(r.hardware.read(0xBFE101, 1), 0x77u);
 
-    // 0xBFD000 is CIA-B register 0, a plain shadow.
-    r.hardware.write(0xBFD000, 1, 0x42u);
-    CHECK_EQ(r.hardware.read(0xBFD000, 1), 0x42u);
+    // 0xBFD000 is CIA-B PRA. Bits 0 to 5 are pulled up; bits 6 and 7 read back
+    // what was written.
+    CHECK_EQ(r.hardware.read(0xBFD000, 1), 0x3Fu);
+    r.hardware.write(0xBFD000, 1, 0x80u);
+    CHECK_EQ(r.hardware.read(0xBFD000, 1), 0xBFu);
 }
 
 void unselected_byte_lanes_read_zero() {
@@ -166,19 +171,19 @@ void unselected_byte_lanes_read_zero() {
 
 void word_access_uses_both_cia_chips() {
     Rig r;
-    r.hardware.write(0xBFC000, 2, 0x1234u);
-    CHECK_EQ(r.hardware.read(0xBFC000, 1), 0x12u);
-    CHECK_EQ(r.hardware.read(0xBFC001, 1), 0xFCu);
-    CHECK_EQ(r.hardware.read(0xBFC000, 2), 0x12FCu);
+    r.hardware.write(0xBFC100, 2, 0x1234u);
+    CHECK_EQ(r.hardware.read(0xBFC100, 1), 0x12u);
+    CHECK_EQ(r.hardware.read(0xBFC101, 1), 0x34u);
+    CHECK_EQ(r.hardware.read(0xBFC100, 2), 0x1234u);
 }
 
-void brief_examples_decode() {
+void tod_registers_decode_at_their_addresses() {
     Rig r;
-    // 0xBFEA01 is CIA-A register 10, the TOD high byte.
+    // 0xBFEA01 is CIA-A TODHI, the high byte of the time of day.
     r.hardware.write(0xBFEA01, 1, 0x12u);
     CHECK_EQ(r.hardware.read(0xBFEA01, 1), 0x12u);
 
-    // 0xBFD800 is CIA-B register 8, the TOD low byte.
+    // 0xBFD800 is CIA-B TODLO, the low byte of the time of day.
     r.hardware.write(0xBFD800, 1, 0x34u);
     CHECK_EQ(r.hardware.read(0xBFD800, 1), 0x34u);
 }
@@ -227,7 +232,7 @@ int main() {
     cia_a_and_b_decode_by_parity();
     unselected_byte_lanes_read_zero();
     word_access_uses_both_cia_chips();
-    brief_examples_decode();
+    tod_registers_decode_at_their_addresses();
     unmodelled_addresses_read_zero();
     accesses_near_the_end_are_bounded();
     polling_vhpos_terminates_with_an_advancing_clock();

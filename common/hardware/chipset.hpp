@@ -25,14 +25,14 @@
 
 #include "../types.hpp"
 
-// A PAL ECS machine: 312 lines of 64 us each make a 19968 us frame, and
-// every line holds 227 colour clocks. Agnus and Denise report themselves
-// through the custom register numbers held here.
+// A PAL ECS machine: 313 lines of 64 us each make a 20032 us frame, and
+// every line holds 227 colour clocks. The identity numbers Agnus and Denise
+// report and the timing are held here.
 
 namespace hombre {
 
 struct ChipsetIdentity {
-    static constexpr u32 kLinesPerFrame = 312;
+    static constexpr u32 kLinesPerFrame = 313;
     static constexpr u32 kColourClocksPerLine = 227;
     static constexpr u32 kLineUs = 64;
     static constexpr u32 kFrameUs = kLinesPerFrame * kLineUs;

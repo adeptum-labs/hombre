@@ -29,73 +29,69 @@ namespace hombre {
 
 namespace {
 
-u16 load(u16& reg) {
-    return __atomic_load_n(&reg, __ATOMIC_RELAXED);
-}
-
-void store(u16& reg, u16 value) {
-    __atomic_store_n(&reg, value, __ATOMIC_RELAXED);
-}
-
 // Bit 15 of a write picks between setting and clearing the bits below the
 // register's mask; a set and then a clear leaves the register as it was.
-void apply_set_clear(u16& reg, u16 value, u16 mask) {
+void apply_set_clear(Relaxed<u16>& reg, u16 value, u16 mask) {
     const u16 bits = value & mask;
-    if ((value & 0x8000) != 0) {
-        __atomic_fetch_or(&reg, bits, __ATOMIC_RELAXED);
+    if ((value & CustomChips::kSetClear) != 0) {
+        reg.fetch_or(bits);
     } else {
-        __atomic_fetch_and(&reg, static_cast<u16>(~bits), __ATOMIC_RELAXED);
+        reg.fetch_and(static_cast<u16>(~bits));
     }
 }
 
 }
 
 void CustomChips::reset() {
-    store(dmacon_, 0);
-    store(intena_, 0);
-    store(intreq_, 0);
-    store(adkcon_, 0);
+    dmacon_.store(0);
+    intena_.store(0);
+    intreq_.store(0);
+    adkcon_.store(0);
 }
 
-u16 CustomChips::read_word(u32 addr, u64 now_us) {
-    switch (addr & 0x1FE) {
-        case 0x002:
-            return load(dmacon_);
-        case 0x004: {
+u16 CustomChips::read_word(u32 reg, u64 now_us) {
+    switch (reg) {
+        case DMACONR:
+            return dmacon_.load();
+        case VPOSR: {
             const BeamPosition beam = beam_at(now_us);
             const u16 id = static_cast<u16>(ChipsetIdentity::kAgnusId << 8);
-            return static_cast<u16>(0x8000 | id | ((beam.line >> 8) & 1u));
+            return static_cast<u16>(kLongFrame | id | ((beam.line >> 8) & 1u));
         }
-        case 0x006: {
+        case VHPOSR: {
             const BeamPosition beam = beam_at(now_us);
             return static_cast<u16>(((beam.line & 0xFFu) << 8) | (beam.hpos & 0xFFu));
         }
-        case 0x010:
-            return load(adkcon_);
-        case 0x01C:
-            return load(intena_);
-        case 0x01E:
-            return load(intreq_);
-        case 0x07C:
+        case ADKCONR:
+            return adkcon_.load();
+        case POTGOR:
+            return 0xFF00;
+        case SERDATR:
+            return 0x3800;
+        case INTENAR:
+            return intena_.load();
+        case INTREQR:
+            return intreq_.load();
+        case DENISEID:
             return ChipsetIdentity::kDeniseId;
         default:
             return 0;
     }
 }
 
-void CustomChips::write_word(u32 addr, u16 value) {
-    switch (addr & 0x1FE) {
-        case 0x096:
+void CustomChips::write_word(u32 reg, u16 value) {
+    switch (reg) {
+        case DMACON:
             apply_set_clear(dmacon_, value, kDmaconMask);
             break;
-        case 0x09A:
+        case INTENA:
             apply_set_clear(intena_, value, kIntMask);
             break;
-        case 0x09C:
+        case INTREQ:
             apply_set_clear(intreq_, value, kIntMask);
             break;
-        case 0x09E:
-            apply_set_clear(adkcon_, value, kIntMask);
+        case ADKCON:
+            apply_set_clear(adkcon_, value, kAdkconMask);
             break;
         default:
             break;

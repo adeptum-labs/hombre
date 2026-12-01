@@ -25,27 +25,50 @@
 
 #include "../types.hpp"
 
-// The custom registers below 0xDFF000 that software polls: the beam position,
-// the chip identities, and the read and set/clear pairs of DMACON, INTENA,
-// INTREQ and ADKCON. Nothing acts on the interrupt and DMA bits yet; they are
-// kept so that a set followed by a clear reads back the way it was written.
+#include "relaxed.hpp"
+
+// The custom registers from 0xDFF000 that software polls: the beam position,
+// the chip identities, the pulled-up inputs, and the read and set/clear pairs
+// of DMACON, INTENA, INTREQ and ADKCON. Nothing acts on the interrupt and DMA
+// bits yet; they are kept so that a set followed by a clear reads back the way
+// it was written.
 
 namespace hombre {
 
 class CustomChips {
 public:
+    static constexpr u32 kRegisterMask = 0x1FE;
+
+    static constexpr u32 DMACONR = 0x002;
+    static constexpr u32 VPOSR = 0x004;
+    static constexpr u32 VHPOSR = 0x006;
+    static constexpr u32 ADKCONR = 0x010;
+    static constexpr u32 POTGOR = 0x016;
+    static constexpr u32 SERDATR = 0x018;
+    static constexpr u32 INTENAR = 0x01C;
+    static constexpr u32 INTREQR = 0x01E;
+    static constexpr u32 DENISEID = 0x07C;
+
+    static constexpr u32 DMACON = 0x096;
+    static constexpr u32 INTENA = 0x09A;
+    static constexpr u32 INTREQ = 0x09C;
+    static constexpr u32 ADKCON = 0x09E;
+
+    static constexpr u16 kLongFrame = 0x8000;
+    static constexpr u16 kSetClear = 0x8000;
     static constexpr u16 kDmaconMask = 0x07FF;
     static constexpr u16 kIntMask = 0x7FFF;
+    static constexpr u16 kAdkconMask = 0x7FFF;
 
     void reset();
-    u16 read_word(u32 addr, u64 now_us);
-    void write_word(u32 addr, u16 value);
+    u16 read_word(u32 reg, u64 now_us);
+    void write_word(u32 reg, u16 value);
 
 private:
-    u16 dmacon_;
-    u16 intena_;
-    u16 intreq_;
-    u16 adkcon_;
+    Relaxed<u16> dmacon_;
+    Relaxed<u16> intena_;
+    Relaxed<u16> intreq_;
+    Relaxed<u16> adkcon_;
 };
 
 }

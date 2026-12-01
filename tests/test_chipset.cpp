@@ -29,10 +29,10 @@ using namespace hombre;
 namespace {
 
 void identity_is_pal_ecs() {
-    CHECK_EQ(ChipsetIdentity::kLinesPerFrame, 312u);
+    CHECK_EQ(ChipsetIdentity::kLinesPerFrame, 313u);
     CHECK_EQ(ChipsetIdentity::kColourClocksPerLine, 227u);
     CHECK_EQ(ChipsetIdentity::kLineUs, 64u);
-    CHECK_EQ(ChipsetIdentity::kFrameUs, 19968u);
+    CHECK_EQ(ChipsetIdentity::kFrameUs, 20032u);
     CHECK_EQ(static_cast<u32>(ChipsetIdentity::kAgnusId), 0x20u);
     CHECK_EQ(static_cast<u32>(ChipsetIdentity::kDeniseId), 0xFCu);
 }
@@ -61,7 +61,7 @@ void hpos_follows_the_colour_clock() {
 
 void last_line_and_frame_wrap() {
     const BeamPosition last = beam_at(ChipsetIdentity::kFrameUs - 1);
-    CHECK_EQ(last.line, 311u);
+    CHECK_EQ(last.line, 312u);
     CHECK_EQ(last.hpos, 223u);
 
     const BeamPosition wrapped = beam_at(ChipsetIdentity::kFrameUs);

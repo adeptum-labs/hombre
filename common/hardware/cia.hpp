@@ -25,36 +25,53 @@
 
 #include "../types.hpp"
 
-// One 8520: the two timers, the serial and interrupt registers, and the
-// 24-bit time of day counter. CIA-A's counter ticks once a video frame and
-// CIA-B's once a horizontal line, so they run at 50 Hz and 15625 Hz. The
-// counter is read and written through registers 8, 9 and 10, and the CRB
-// alarm bit decides whether a write reaches the counter or the alarm.
+#include "relaxed.hpp"
+
+// One 8520 as the board wires it: the 24-bit time of day counter, the port A
+// data register and the interrupt mask behave, and every other register reads
+// back what was written to it. The counter ticks once per tod_tick_us, and the
+// input mask says which port A bits are inputs at the levels given.
 
 namespace hombre {
 
-enum class CiaId { A, B };
-
 class Cia {
 public:
-    void reset(CiaId id);
+    static constexpr u32 kRegisterMask = 0xF;
+
+    static constexpr u32 PRA = 0x0;
+    static constexpr u32 TODLO = 0x8;
+    static constexpr u32 TODMID = 0x9;
+    static constexpr u32 TODHI = 0xA;
+    static constexpr u32 ICR = 0xD;
+    static constexpr u32 CRB = 0xF;
+
+    static constexpr u8 kCrbAlarm = 0x80;
+    static constexpr u8 kSetClear = 0x80;
+    static constexpr u8 kIcrMask = 0x1F;
+
+    void reset(u32 tod_tick_us, u8 input_mask, u8 input_levels);
     u8 read(u32 reg, u64 now_us);
     void write(u32 reg, u8 value, u64 now_us);
 
 private:
     u32 rate_count(u64 now_us);
     u32 live_tod(u64 now_us);
+    u8 read_pra();
     u8 read_tod(u32 reg, u64 now_us);
     void write_tod(u32 reg, u8 value, u64 now_us);
+    void write_icr(u8 value);
 
-    u8 is_a_;
-    u8 shadow_[16];
-    u32 tod_offset_;
-    u8 tod_stopped_;
-    u32 tod_stopped_value_;
-    u8 tod_latched_;
-    u32 tod_latched_value_;
-    u8 alarm_[3];
+    Relaxed<u32> tod_tick_us_;
+    Relaxed<u8> input_mask_;
+    Relaxed<u8> input_levels_;
+    Relaxed<u8> shadow_[16];
+    Relaxed<u32> tod_offset_;
+    Relaxed<u8> tod_stopped_;
+    Relaxed<u32> tod_stopped_value_;
+    Relaxed<u8> tod_latched_;
+    Relaxed<u32> tod_latched_value_;
+    Relaxed<u8> alarm_[3];
+    Relaxed<u8> interrupt_mask_;
 };
 
 }

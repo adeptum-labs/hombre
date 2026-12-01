@@ -30,145 +30,171 @@ using namespace hombre;
 namespace {
 
 constexpr u64 kLineUs = ChipsetIdentity::kLineUs;
+constexpr u64 kFrameUs = ChipsetIdentity::kFrameUs;
+constexpr u8 kCiaAInputMask = 0xFC;
+constexpr u8 kCiaAInputLevels = 0xFC;
+constexpr u8 kCiaBInputMask = 0x3F;
+constexpr u8 kCiaBInputLevels = 0x3F;
 
 u32 byte(u8 value) {
     return static_cast<u32>(value);
 }
 
+void reset_a(Cia& cia) {
+    cia.reset(static_cast<u32>(kFrameUs), kCiaAInputMask, kCiaAInputLevels);
+}
+
+void reset_b(Cia& cia) {
+    cia.reset(static_cast<u32>(kLineUs), kCiaBInputMask, kCiaBInputLevels);
+}
+
 void tod_counts_frames_on_a_and_lines_on_b() {
     Cia a;
-    a.reset(CiaId::A);
-    CHECK_EQ(byte(a.read(8, ChipsetIdentity::kFrameUs)), 1u);
-    CHECK_EQ(byte(a.read(9, ChipsetIdentity::kFrameUs)), 0u);
+    reset_a(a);
+    CHECK_EQ(byte(a.read(Cia::TODLO, kFrameUs)), 1u);
+    CHECK_EQ(byte(a.read(Cia::TODMID, kFrameUs)), 0u);
 
     Cia b;
-    b.reset(CiaId::B);
-    CHECK_EQ(byte(b.read(8, 10 * kLineUs)), 10u);
-    CHECK_EQ(byte(b.read(9, 10 * kLineUs)), 0u);
+    reset_b(b);
+    CHECK_EQ(byte(b.read(Cia::TODLO, 10 * kLineUs)), 10u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, 10 * kLineUs)), 0u);
 }
 
 void reading_the_high_byte_latches_the_value() {
     Cia b;
-    b.reset(CiaId::B);
+    reset_b(b);
     const u64 t0 = u64{0x123456} * kLineUs;
     const u64 t1 = t0 + u64{0x10} * kLineUs;
 
-    CHECK_EQ(byte(b.read(10, t0)), 0x12u);
-    CHECK_EQ(byte(b.read(9, t1)), 0x34u);
-    CHECK_EQ(byte(b.read(8, t1)), 0x56u);
+    CHECK_EQ(byte(b.read(Cia::TODHI, t0)), 0x12u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, t1)), 0x34u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, t1)), 0x56u);
 
-    // The read of register 8 released the latch, so the next reads are live.
+    // The read of the low byte released the latch, so the next reads are live.
     const u32 live = static_cast<u32>((t1 / kLineUs) & 0xFFFFFF);
-    CHECK_EQ(byte(b.read(8, t1)), static_cast<u32>(live & 0xFF));
-    CHECK_EQ(byte(b.read(9, t1)), static_cast<u32>((live >> 8) & 0xFF));
+    CHECK_EQ(byte(b.read(Cia::TODLO, t1)), static_cast<u32>(live & 0xFF));
+    CHECK_EQ(byte(b.read(Cia::TODMID, t1)), static_cast<u32>((live >> 8) & 0xFF));
 }
 
 void tod_wraps_at_24_bits() {
     Cia top;
-    top.reset(CiaId::B);
+    reset_b(top);
     const u64 t = u64{0xFFFFFF} * kLineUs;
-    CHECK_EQ(byte(top.read(10, t)), 0xFFu);
-    CHECK_EQ(byte(top.read(9, t)), 0xFFu);
-    CHECK_EQ(byte(top.read(8, t)), 0xFFu);
+    CHECK_EQ(byte(top.read(Cia::TODHI, t)), 0xFFu);
+    CHECK_EQ(byte(top.read(Cia::TODMID, t)), 0xFFu);
+    CHECK_EQ(byte(top.read(Cia::TODLO, t)), 0xFFu);
 
     Cia wrapped;
-    wrapped.reset(CiaId::B);
+    reset_b(wrapped);
     const u64 past = u64{0x1000000} * kLineUs;
-    CHECK_EQ(byte(wrapped.read(10, past)), 0u);
-    CHECK_EQ(byte(wrapped.read(9, past)), 0u);
-    CHECK_EQ(byte(wrapped.read(8, past)), 0u);
+    CHECK_EQ(byte(wrapped.read(Cia::TODHI, past)), 0u);
+    CHECK_EQ(byte(wrapped.read(Cia::TODMID, past)), 0u);
+    CHECK_EQ(byte(wrapped.read(Cia::TODLO, past)), 0u);
 }
 
 void writes_stop_and_restart_the_counter() {
     Cia b;
-    b.reset(CiaId::B);
+    reset_b(b);
     // At line 100 the value is 0x000064; writing the high byte stops it there.
-    b.write(10, 0x12, u64{100} * kLineUs);
-    CHECK_EQ(byte(b.read(10, u64{900} * kLineUs)), 0x12u);
-    CHECK_EQ(byte(b.read(9, u64{900} * kLineUs)), 0x00u);
-    CHECK_EQ(byte(b.read(8, u64{900} * kLineUs)), 0x64u);
+    b.write(Cia::TODHI, 0x12, u64{100} * kLineUs);
+    CHECK_EQ(byte(b.read(Cia::TODHI, u64{900} * kLineUs)), 0x12u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, u64{900} * kLineUs)), 0x00u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, u64{900} * kLineUs)), 0x64u);
 
     // A stopped counter takes a middle byte without starting again.
-    b.write(9, 0x34, u64{200} * kLineUs);
-    CHECK_EQ(byte(b.read(9, u64{900} * kLineUs)), 0x34u);
-    CHECK_EQ(byte(b.read(8, u64{900} * kLineUs)), 0x64u);
+    b.write(Cia::TODMID, 0x34, u64{200} * kLineUs);
+    CHECK_EQ(byte(b.read(Cia::TODMID, u64{900} * kLineUs)), 0x34u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, u64{900} * kLineUs)), 0x64u);
 
     // The low byte write restarts it from the resulting value.
     const u64 restart = u64{400} * kLineUs;
-    b.write(8, 0x78, restart);
-    CHECK_EQ(byte(b.read(10, restart)), 0x12u);
-    CHECK_EQ(byte(b.read(9, restart)), 0x34u);
-    CHECK_EQ(byte(b.read(8, restart)), 0x78u);
+    b.write(Cia::TODLO, 0x78, restart);
+    CHECK_EQ(byte(b.read(Cia::TODHI, restart)), 0x12u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, restart)), 0x34u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, restart)), 0x78u);
 
     const u64 later = restart + u64{7} * kLineUs;
-    CHECK_EQ(byte(b.read(10, later)), 0x12u);
-    CHECK_EQ(byte(b.read(9, later)), 0x34u);
-    CHECK_EQ(byte(b.read(8, later)), 0x7Fu);
+    CHECK_EQ(byte(b.read(Cia::TODHI, later)), 0x12u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, later)), 0x34u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, later)), 0x7Fu);
 }
 
 void writes_while_running_replace_a_byte() {
     Cia b;
-    b.reset(CiaId::B);
+    reset_b(b);
     const u64 t0 = u64{0x100} * kLineUs;
-    b.write(8, 0xAB, t0);
-    CHECK_EQ(byte(b.read(10, t0)), 0x00u);
-    CHECK_EQ(byte(b.read(9, t0)), 0x01u);
-    CHECK_EQ(byte(b.read(8, t0)), 0xABu);
-    CHECK_EQ(byte(b.read(8, t0 + kLineUs)), 0xACu);
+    b.write(Cia::TODLO, 0xAB, t0);
+    CHECK_EQ(byte(b.read(Cia::TODHI, t0)), 0x00u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, t0)), 0x01u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, t0)), 0xABu);
+    CHECK_EQ(byte(b.read(Cia::TODLO, t0 + kLineUs)), 0xACu);
 }
 
 void the_alarm_bit_keeps_writes_off_the_counter() {
     Cia b;
-    b.reset(CiaId::B);
+    reset_b(b);
     const u64 t = u64{0x1000} * kLineUs;
 
-    b.write(15, 0x80, t);
-    b.write(10, 0xAA, t);
-    b.write(9, 0xBB, t);
-    b.write(8, 0xCC, t);
+    b.write(Cia::CRB, Cia::kCrbAlarm, t);
+    b.write(Cia::TODHI, 0xAA, t);
+    b.write(Cia::TODMID, 0xBB, t);
+    b.write(Cia::TODLO, 0xCC, t);
 
-    CHECK_EQ(byte(b.read(10, t)), 0x00u);
-    CHECK_EQ(byte(b.read(9, t)), 0x10u);
-    CHECK_EQ(byte(b.read(8, t)), 0x00u);
+    CHECK_EQ(byte(b.read(Cia::TODHI, t)), 0x00u);
+    CHECK_EQ(byte(b.read(Cia::TODMID, t)), 0x10u);
+    CHECK_EQ(byte(b.read(Cia::TODLO, t)), 0x00u);
 
     const u32 live = static_cast<u32>((t / kLineUs) & 0xFFFFFF);
-    CHECK_EQ(byte(b.read(8, t + kLineUs)), static_cast<u32>((live + 1) & 0xFF));
+    CHECK_EQ(byte(b.read(Cia::TODLO, t + kLineUs)), static_cast<u32>((live + 1) & 0xFF));
 
     // With the alarm bit clear a write reaches the counter again.
-    b.write(15, 0x00, t);
-    b.write(10, 0xAA, t);
-    CHECK_EQ(byte(b.read(10, t + u64{1000} * kLineUs)), 0xAAu);
+    b.write(Cia::CRB, 0x00, t);
+    b.write(Cia::TODHI, 0xAA, t);
+    CHECK_EQ(byte(b.read(Cia::TODHI, t + u64{1000} * kLineUs)), 0xAAu);
 }
 
 void pra_a_keeps_only_two_bits() {
     Cia a;
-    a.reset(CiaId::A);
-    CHECK_EQ(byte(a.read(0, 0)), 0xFCu);
-    a.write(0, 0x02, 0);
-    CHECK_EQ(byte(a.read(0, 0)), 0xFEu);
-    a.write(0, 0xFF, 0);
-    CHECK_EQ(byte(a.read(0, 0)), 0xFFu);
-    a.write(0, 0x04, 0);
-    CHECK_EQ(byte(a.read(0, 0)), 0xFCu);
+    reset_a(a);
+    CHECK_EQ(byte(a.read(Cia::PRA, 0)), 0xFCu);
+    a.write(Cia::PRA, 0x02, 0);
+    CHECK_EQ(byte(a.read(Cia::PRA, 0)), 0xFEu);
+    a.write(Cia::PRA, 0xFF, 0);
+    CHECK_EQ(byte(a.read(Cia::PRA, 0)), 0xFFu);
+    a.write(Cia::PRA, 0x04, 0);
+    CHECK_EQ(byte(a.read(Cia::PRA, 0)), 0xFCu);
 }
 
-void cia_b_pra_is_a_plain_shadow() {
+void cia_b_pra_has_pulled_up_inputs() {
     Cia b;
-    b.reset(CiaId::B);
-    CHECK_EQ(byte(b.read(0, 0)), 0u);
-    b.write(0, 0x42, 0);
-    CHECK_EQ(byte(b.read(0, 0)), 0x42u);
+    reset_b(b);
+    CHECK_EQ(byte(b.read(Cia::PRA, 0)), 0x3Fu);
+    b.write(Cia::PRA, 0xC0, 0);
+    CHECK_EQ(byte(b.read(Cia::PRA, 0)), 0xFFu);
+    b.write(Cia::PRA, 0x00, 0);
+    CHECK_EQ(byte(b.read(Cia::PRA, 0)), 0x3Fu);
+    b.write(Cia::PRA, 0x80, 0);
+    CHECK_EQ(byte(b.read(Cia::PRA, 0)), 0xBFu);
+}
+
+void icr_keeps_a_mask_and_reads_pending() {
+    Cia b;
+    reset_b(b);
+    b.write(Cia::ICR, static_cast<u8>(Cia::kSetClear | Cia::kIcrMask), 0);
+    CHECK_EQ(byte(b.read(Cia::ICR, 0)), 0u);
+    b.write(Cia::ICR, Cia::kIcrMask, 0);
+    CHECK_EQ(byte(b.read(Cia::ICR, 0)), 0u);
 }
 
 void other_registers_read_back_what_was_written() {
-    Cia a;
-    a.reset(CiaId::A);
+    Cia b;
+    reset_b(b);
     for (u32 reg = 1; reg < 16; ++reg) {
-        if (reg >= 8 && reg <= 10) {
+        if ((reg >= Cia::TODLO && reg <= Cia::TODHI) || reg == Cia::ICR) {
             continue;
         }
-        a.write(reg, static_cast<u8>(0x40 + reg), 0);
-        CHECK_EQ(byte(a.read(reg, 0)), 0x40u + reg);
+        b.write(reg, static_cast<u8>(0x40 + reg), 0);
+        CHECK_EQ(byte(b.read(reg, 0)), 0x40u + reg);
     }
 }
 
@@ -182,7 +208,8 @@ int main() {
     writes_while_running_replace_a_byte();
     the_alarm_bit_keeps_writes_off_the_counter();
     pra_a_keeps_only_two_bits();
-    cia_b_pra_is_a_plain_shadow();
+    cia_b_pra_has_pulled_up_inputs();
+    icr_keeps_a_mask_and_reads_pending();
     other_registers_read_back_what_was_written();
     return check::finish("test_cia");
 }

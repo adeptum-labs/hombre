@@ -25,18 +25,15 @@
 
 #include "../types.hpp"
 
+#include "address_map.hpp"
 #include "cia.hpp"
 #include "custom_chips.hpp"
 
-// The Amiga's hardware addresses: the CIAs from 0xA00000 and the custom
-// chips from 0xDFF000. Everything else in the range reads zero and ignores
-// writes. After init(), read() and write() may be called from any processor:
-// each samples the clock once, and the chips keep their state in atomics.
+// The hardware in the guest address range. After init() read() and write()
+// may be called from any processor: each samples the clock once, and the
+// chips below keep their state in atomics.
 
 namespace hombre {
-
-inline constexpr u32 kHardwareStart = 0xA00000;
-inline constexpr u32 kHardwareEnd = 0x1000000;
 
 class AmigaHardware {
 public:

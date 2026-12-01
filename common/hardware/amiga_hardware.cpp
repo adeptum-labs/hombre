@@ -23,6 +23,8 @@
 
 #include "amiga_hardware.hpp"
 
+#include "chipset.hpp"
+
 namespace hombre {
 
 namespace {
@@ -30,6 +32,15 @@ namespace {
 constexpr u32 kCiaEnd = 0xC00000;
 constexpr u32 kCustomStart = 0xDFF000;
 constexpr u32 kCustomEnd = 0xE00000;
+
+// The port A inputs the board pulls up: CIA-A has bits 2 to 7 high and CIA-B
+// has bits 0 to 5 high.
+constexpr u32 kCiaATickUs = ChipsetIdentity::kFrameUs;
+constexpr u8 kCiaAInputMask = 0xFC;
+constexpr u8 kCiaAInputLevels = 0xFC;
+constexpr u32 kCiaBTickUs = ChipsetIdentity::kLineUs;
+constexpr u8 kCiaBInputMask = 0x3F;
+constexpr u8 kCiaBInputLevels = 0x3F;
 
 bool is_cia(u32 addr) {
     return addr >= kHardwareStart && addr < kCiaEnd;
@@ -43,7 +54,11 @@ bool is_custom(u32 addr) {
 // with bit 12 clear and CIA-B even bytes with bit 13 clear, so a big-endian
 // word carries CIA-B in its high byte and CIA-A in its low one.
 u32 cia_register(u32 addr) {
-    return (addr >> 8) & 0xF;
+    return (addr >> 8) & Cia::kRegisterMask;
+}
+
+u32 custom_register(u32 addr) {
+    return addr & CustomChips::kRegisterMask;
 }
 
 bool selects_cia_a(u32 addr) {
@@ -60,8 +75,8 @@ void AmigaHardware::init(ClockFn clock, void* ctx) {
     clock_ = clock;
     clock_ctx_ = ctx;
     custom_.reset();
-    cia_a_.reset(CiaId::A);
-    cia_b_.reset(CiaId::B);
+    cia_a_.reset(kCiaATickUs, kCiaAInputMask, kCiaAInputLevels);
+    cia_b_.reset(kCiaBTickUs, kCiaBInputMask, kCiaBInputLevels);
 }
 
 u32 AmigaHardware::read(u32 addr, u32 size) {
@@ -100,7 +115,7 @@ u32 AmigaHardware::read_byte(u32 addr, u64 now_us) {
         return 0;
     }
     if (is_custom(addr)) {
-        const u16 word = custom_.read_word(addr & 0x1FE, now_us);
+        const u16 word = custom_.read_word(custom_register(addr), now_us);
         return static_cast<u32>((addr & 1) != 0 ? (word & 0xFF) : (word >> 8));
     }
     return 0;
@@ -108,7 +123,7 @@ u32 AmigaHardware::read_byte(u32 addr, u64 now_us) {
 
 u32 AmigaHardware::read_word(u32 addr, u64 now_us) {
     if (is_custom(addr)) {
-        return custom_.read_word(addr & 0x1FE, now_us);
+        return custom_.read_word(custom_register(addr), now_us);
     }
     return (read_byte(addr, now_us) << 8) | read_byte(addr + 1, now_us);
 }
@@ -123,13 +138,14 @@ void AmigaHardware::write_byte(u32 addr, u8 value, u64 now_us) {
         return;
     }
     if (is_custom(addr)) {
-        custom_.write_word(addr & 0x1FE, static_cast<u16>(value) | (static_cast<u16>(value) << 8));
+        custom_.write_word(custom_register(addr),
+                           static_cast<u16>(value) | (static_cast<u16>(value) << 8));
     }
 }
 
 void AmigaHardware::write_word(u32 addr, u16 value, u64 now_us) {
     if (is_custom(addr)) {
-        custom_.write_word(addr & 0x1FE, value);
+        custom_.write_word(custom_register(addr), value);
         return;
     }
     write_byte(addr, static_cast<u8>(value >> 8), now_us);
