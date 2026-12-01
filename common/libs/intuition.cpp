@@ -263,6 +263,17 @@ struct OpenArgs {
     u32 sys_font = 0;
 };
 
+// A NewScreen's view mode with the extended bit is half of a 32 bit mode ID,
+// whose other bits mean something only with the half that is missing. Of such
+// a value the flags every mode shares are all that count.
+u16 old_view_modes(u16 view_modes) {
+    constexpr u16 kShared = display_modes::kViewHires | display_modes::kViewLace |
+                            display_modes::kViewHam | display_modes::kViewExtraHalfBrite;
+    return (view_modes & display_modes::kViewExtendedMode) != 0
+               ? static_cast<u16>(view_modes & kShared)
+               : view_modes;
+}
+
 void read_new_screen(Bus& b, u32 ns, OpenArgs& a) {
     if (ns == 0) {
         return;
@@ -274,7 +285,7 @@ void read_new_screen(Bus& b, u32 ns, OpenArgs& a) {
     a.depth = b.r16(ns + ndk::ns_Depth);
     a.detail = b.r8(ns + ndk::ns_DetailPen);
     a.block = b.r8(ns + ndk::ns_BlockPen);
-    a.view_modes = static_cast<u16>(b.r16(ns + ndk::ns_ViewModes));
+    a.view_modes = old_view_modes(b.r16(ns + ndk::ns_ViewModes));
     a.font = b.r32(ns + ndk::ns_Font);
     a.title = b.r32(ns + ndk::ns_DefaultTitle);
 }

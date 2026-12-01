@@ -74,6 +74,7 @@ constexpr u32 kViewHires = 0x8000;
 constexpr u32 kViewLace = 0x0004;
 constexpr u32 kViewSuperHires = kSuperHires;
 constexpr u32 kViewHam = 0x0800;
+constexpr u32 kViewExtendedMode = 0x1000;
 constexpr u32 kViewExtraHalfBrite = 0x0080;
 
 struct Mode {

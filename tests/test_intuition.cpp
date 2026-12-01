@@ -637,6 +637,20 @@ void open_screen_view_modes_choose_the_default_monitor_mode() {
     CHECK_EQ(r.get16(low + sc_ViewPort + vp_DWidth), 320u);
 }
 
+// A view mode with the extended bit is the low half of a 32 bit mode ID,
+// here of a VGA mode, so only the old flags in it count: the screen is High
+// Res and not Super High Res.
+void open_screen_ignores_the_rest_of_a_truncated_mode_id() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 200, 3, 0, 1, 0);
+    r.put16(kNewScreen + ns_ViewModes, 0x9020);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    CHECK_EQ(r.get16(screen + sc_ViewPort + vp_Modes), kViewHires);
+    CHECK_EQ(r.get16(screen + sc_ViewPort + vp_DWidth), 640u);
+    CHECK_EQ(r.display.mode_width, 640u);
+}
+
 void open_screen_standard_size_without_view_modes_keeps_workbench_mode() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 0, 0, 5, 0, 1, 0);
@@ -11858,6 +11872,7 @@ int main() {
     open_screen_makes_it_front_and_refreshes_the_whole_screen();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();
+    open_screen_ignores_the_rest_of_a_truncated_mode_id();
     open_screen_standard_size_without_view_modes_keeps_workbench_mode();
     open_screen_display_id_gives_the_modes_size();
     open_screen_display_id_of_a_super_hires_mode();
