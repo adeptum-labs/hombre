@@ -687,6 +687,18 @@ void chip_memory_leaves_the_hardware_out() {
         CHECK_EQ(g_exec.type_of_mem(at), 0u);
     }
     CHECK_EQ(g_exec.type_of_mem(kHardwareEnd + MH_SIZE), chip);
+    // Programs that walk the memory list find only the chip below the
+    // hardware, and the fast memory.
+    const auto at32 = [&](u32 a) {
+        return u32{memory[a]} << 24 | u32{memory[a + 1]} << 16 | u32{memory[a + 2]} << 8 | memory[a + 3];
+    };
+    u32 listed = 0;
+    for (u32 n = at32(g_exec.exec_base() + MemList + LH_HEAD); at32(n + LN_SUCC) != 0 && listed < 16;
+         n = at32(n + LN_SUCC), ++listed) {
+        const u32 attributes = u32{memory[n + MH_ATTRIBUTES]} << 8 | memory[n + MH_ATTRIBUTES + 1];
+        CHECK(n < kHardwareStart || (attributes & MEMF_FAST) != 0);
+    }
+    CHECK_EQ(listed, 2u);
     const u32 total = (kHardwareStart - kFreeStart - MH_SIZE) +
                       (kChipEnd - kHardwareEnd - MH_SIZE);
     CHECK_EQ(g_exec.total_bytes(MEMF_CHIP), total);

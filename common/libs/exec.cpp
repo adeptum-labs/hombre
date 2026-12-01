@@ -84,6 +84,8 @@ constexpr u32 kMaxServers = 256;
 constexpr u32 kCustomChips = 0xDFF000;
 constexpr u32 kTaskMemEntry = 74;  // tc_MemEntry, which dos.hpp names
 constexpr u32 kMaxMemLists = 4096;
+// The highest address, plus one, that a 24-bit program reaches.
+constexpr u32 kHeaderReach = 0x1000000;
 // The MemEntries RemTask takes from a task's tc_MemEntry, at most.
 constexpr u32 kMaxTaskMemEntries = 4096;
 constexpr char kExecName[] = "exec.library";
@@ -4068,7 +4070,14 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     for (u32 i = 0; i < region_count_; ++i) {
         const u32 header = regions_[i].header;
         b.w32(header + LN_NAME, (regions_[i].attributes & MEMF_CHIP) != 0 ? chip_name : fast_name);
-        enqueue(b, base_ + MemList, header);
+        // Chip memory out of the reach of 24 bits stays allocatable, but is
+        // left off the list: programs that walk it keep a table of the first
+        // 16 MiB and overwrite their own data on a header beyond it.
+        const bool out_of_reach = (regions_[i].attributes & MEMF_CHIP) != 0 &&
+                                  regions_[i].lower >= kHeaderReach;
+        if (!out_of_reach) {
+            enqueue(b, base_ + MemList, header);
+        }
     }
     ExecOps::add_library(*this, b, base_);
     b.w32(base_ + ThisTask, task_);
