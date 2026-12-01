@@ -11390,15 +11390,19 @@ void Intuition::draw_bool_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
     }
 }
 
-// A disabled gadget's box under a dot of the screen's block pen every fourth
-// pixel, the dots of every other row two pixels along. The RastPort's pens,
-// draw mode and area pattern stay the program's.
+// A disabled gadget's box under a dot of the window's detail pen, the screen's
+// when the window has none, on every fourth pixel of the window: at x mod 4 = 1
+// in the even rows and 3 in the odd ones. The RastPort's pens, draw mode and
+// area pattern stay the program's.
 void Intuition::ghost_box(Bus& b, u32 window, u32 rp, const Rect& box) {
     const WindowRecord* rec = find_window_record(window);
     if (rec == nullptr || rp == 0) {
         return;
     }
-    const u32 block = b.r8(rec->screen + ndk::sc_BlockPen);
+    u32 ghost = b.r8(window + ndk::wd_DetailPen);
+    if (ghost == 0xFF) {
+        ghost = b.r8(rec->screen + ndk::sc_DetailPen);
+    }
     const u32 fg = b.r8(rp + ndk::rp_FgPen);
     const u32 bg = b.r8(rp + ndk::rp_BgPen);
     const u32 mode = b.r8(rp + ndk::rp_DrawMode);
@@ -11408,9 +11412,10 @@ void Intuition::ghost_box(Bus& b, u32 window, u32 rp, const Rect& box) {
     }
     begin_batch();
     b.w32(rp + ndk::rp_AreaPtrn, 0);
-    graphics_->set_pens(rp, block, 0, ndk::JAM1);
+    graphics_->set_pens(rp, ghost, 0, ndk::JAM1);
     for (i32 y = box.y0; y <= box.y1; ++y) {
-        for (i32 x = box.x0 + 2 * ((y - box.y0) & 1); x <= box.x1; x += 4) {
+        const i32 first = (y & 1) == 0 ? 1 : 3;
+        for (i32 x = box.x0 + ((first - box.x0) & 3); x <= box.x1; x += 4) {
             graphics_->rect_fill(rp, x, y, x, y);
         }
     }

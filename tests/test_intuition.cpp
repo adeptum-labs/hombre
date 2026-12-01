@@ -5757,14 +5757,15 @@ void display_beep_returns() {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
 }
 
-// A disabled boolean gadget is drawn over with a dot of the screen's block
-// pen every fourth pixel, the dots of every other row two pixels along, and
-// the window's RastPort stays as it was.
+// A disabled boolean gadget is drawn over with a dot of the window's detail
+// pen every fourth pixel of the window, the dots of the odd rows two pixels
+// along from those of the even ones, and the window's RastPort stays as it was.
 void a_disabled_bool_gadget_is_ghosted() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
     CHECK(open_new(r, kNewScreen) != 0);
     put_new_window(r, kNewWindow, 50, 50, 200, 120, 0, 0, 0, 0);
+    r.put8(kNewWindow + nw_DetailPen, 1);
     const u32 window = open_win(r, kNewWindow);
     CHECK(window != 0);
     put_gadget(r, kGad1, 0, 20, 20, 16, 4, GFLG_GADGHNONE | GFLG_DISABLED, 0, GTYP_BOOLGADGET, 0);
@@ -5783,9 +5784,13 @@ void a_disabled_bool_gadget_is_ghosted() {
     r.cpu().d[0] = 1;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
 
+    u32 ghost = r.get8(window + wd_DetailPen);
+    if (ghost == 0xFF) {
+        ghost = r.get8(r.intuition.front_screen() + sc_DetailPen);
+    }
     for (u32 x = 0; x < 16; ++x) {
-        CHECK_EQ(window_pixel(r, window, 20 + x, 20), x % 4 == 0 ? 1u : inside);
-        CHECK_EQ(window_pixel(r, window, 20 + x, 21), x % 4 == 2 ? 1u : inside);
+        CHECK_EQ(window_pixel(r, window, 20 + x, 20), (20 + x) % 4 == 1 ? ghost : inside);
+        CHECK_EQ(window_pixel(r, window, 20 + x, 21), (20 + x) % 4 == 3 ? ghost : inside);
     }
     CHECK_EQ(window_pixel(r, window, 36, 20), beside);
     CHECK_EQ(r.get8(rp + rp_FgPen), pen);
@@ -5800,18 +5805,23 @@ void off_gadget_redraws_the_rest_of_the_list() {
     put_gadget(r, kGad1, kGad2, 20, 20, 16, 4, GFLG_GADGHNONE, 0, GTYP_BOOLGADGET, 0);
     put_gadget(r, kGad2, 0, 60, 20, 16, 4, GFLG_GADGHNONE, 0, GTYP_BOOLGADGET, 0);
     put_new_window(r, kNewWindow, 50, 50, 200, 120, 0, 0, 0, 0);
+    r.put8(kNewWindow + nw_DetailPen, 1);
     r.put32(kNewWindow + nw_FirstGadget, kGad1);
     const u32 window = open_win(r, kNewWindow);
     CHECK(window != 0);
-    const u32 before = window_pixel(r, window, 60, 20);
+    const u32 before = window_pixel(r, window, 61, 20);
     r.put16(kGad2 + gg_Flags, GFLG_GADGHNONE | GFLG_DISABLED);
 
     r.cpu().a[0] = kGad1;
     r.cpu().a[1] = window;
     r.cpu().a[2] = 0;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::OffGadget), ExitReason::Halt);
-    CHECK(before != 1u);
-    CHECK_EQ(window_pixel(r, window, 60, 20), 1u);
+    u32 ghost = r.get8(window + wd_DetailPen);
+    if (ghost == 0xFF) {
+        ghost = r.get8(r.intuition.front_screen() + sc_DetailPen);
+    }
+    CHECK(before != ghost);
+    CHECK_EQ(window_pixel(r, window, 61, 20), ghost);
 }
 
 // ModifyProp redraws the prop gadget and every gadget after it in the list,
@@ -5824,10 +5834,11 @@ void modify_prop_redraws_the_rest_of_the_list() {
     put_gadget(r, kGad1, kGad2, 20, 20, 14, 50, 0, 0, GTYP_PROPGADGET, kProp1);
     put_gadget(r, kGad2, 0, 60, 20, 16, 4, GFLG_GADGHNONE, 0, GTYP_BOOLGADGET, 0);
     put_new_window(r, kNewWindow, 50, 50, 200, 120, 0, 0, 0, 0);
+    r.put8(kNewWindow + nw_DetailPen, 1);
     r.put32(kNewWindow + nw_FirstGadget, kGad1);
     const u32 window = open_win(r, kNewWindow);
     CHECK(window != 0);
-    const u32 before = window_pixel(r, window, 60, 20);
+    const u32 before = window_pixel(r, window, 61, 20);
     r.put16(kGad2 + gg_Flags, GFLG_GADGHNONE | GFLG_DISABLED);
 
     r.cpu().a[0] = kGad1;
@@ -5840,15 +5851,19 @@ void modify_prop_redraws_the_rest_of_the_list() {
     r.cpu().d[4] = MAXBODY / 4;
     r.cpu().d[5] = 1;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::NewModifyProp), ExitReason::Halt);
-    CHECK_EQ(window_pixel(r, window, 60, 20), before);
+    CHECK_EQ(window_pixel(r, window, 61, 20), before);
 
     r.cpu().a[0] = kGad1;
     r.cpu().a[1] = window;
     r.cpu().a[2] = 0;
     r.cpu().d[2] = 0;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ModifyProp), ExitReason::Halt);
-    CHECK(before != 1u);
-    CHECK_EQ(window_pixel(r, window, 60, 20), 1u);
+    u32 ghost = r.get8(window + wd_DetailPen);
+    if (ghost == 0xFF) {
+        ghost = r.get8(r.intuition.front_screen() + sc_DetailPen);
+    }
+    CHECK(before != ghost);
+    CHECK_EQ(window_pixel(r, window, 61, 20), ghost);
 }
 
 // A program that draws through the screen's RastPort over a window, and

@@ -410,6 +410,34 @@ void text_draws_glyphs_advances_cp_and_returns_nothing_unsafe() {
     }
 }
 
+// Text of spaces in JAM2 paints the cells in the background pen: it clears
+// what lay under them.
+void jam2_text_of_spaces_clears_its_cells() {
+    GfxRig r;
+    const Surface s = make_surface(r, kBitmap, kRastPort);
+    r.graphics.set_pens(s.rp, 3, 3, JAM2);
+    r.cpu().a[1] = s.rp;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = 63;
+    r.cpu().d[3] = 15;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::RectFill), ExitReason::Halt);
+    r.graphics.set_pens(s.rp, 1, 0, JAM2);
+    move(r, s.rp, 8, 8);
+    r.str(kStrings, "      ");
+    r.cpu().a[1] = s.rp;
+    r.cpu().a[0] = kStrings;
+    r.cpu().d[0] = 6;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::Text), ExitReason::Halt);
+    for (i32 y = 2; y < 10; ++y) {
+        for (i32 x = 8; x < 56; ++x) {
+            CHECK_EQ(read_pixel(r, s.rp, x, y), 0u);
+        }
+    }
+    CHECK_EQ(read_pixel(r, s.rp, 7, 5), 3u);
+    CHECK_EQ(read_pixel(r, s.rp, 56, 5), 3u);
+}
+
 void text_length_is_8_per_char() {
     GfxRig r;
     r.cpu().a[1] = kRastPort;
@@ -3686,6 +3714,7 @@ int main() {
     write_then_read_pixel_vectors();
     draw_moves_cp_and_sets_pixels();
     text_draws_glyphs_advances_cp_and_returns_nothing_unsafe();
+    jam2_text_of_spaces_clears_its_cells();
     text_length_is_8_per_char();
     set_font_updates_txheight_txbaseline();
     open_font_finds_the_nearest_font_of_the_name();
