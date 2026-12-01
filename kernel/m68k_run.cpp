@@ -1388,6 +1388,14 @@ bool task_host_slice_over(void*) {
     return take_need_resched();
 }
 
+bool forbid_gadget_pressed(void*, u32 task) {
+    return intuition.gadget_held_by(task);
+}
+
+bool forbid_input_waiting(void*) {
+    return usb_mouse_waiting();
+}
+
 u64 task_host_now_us(void*) {
     return clock_us();
 }
@@ -1580,6 +1588,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     }
     exec.set_idle_hook(IdleHook{&hook_trampoline, nullptr});
     exec.set_end_hook(&end_shell_of, nullptr);
+    exec.set_forbid_watch(ForbidWatch{&forbid_gadget_pressed, &forbid_input_waiting, nullptr});
 #ifdef HOMBRE_PATCH_SELFTEST
     patch_self_test();
 #endif

@@ -83,4 +83,8 @@ bool usb_mouse_present();
 // serial and clears usb_mouse_present() without affecting keyboard status.
 bool usb_mouse_poll(u8 report[4]);
 
+// Whether a mouse report waits that usb_mouse_poll would pop. It takes none
+// and touches no controller, so any processor may ask.
+bool usb_mouse_waiting();
+
 }

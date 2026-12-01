@@ -261,6 +261,10 @@ bool usb_mouse_present() {
     return controllers[active_controller].mouse_present();
 }
 
+bool usb_mouse_waiting() {
+    return !mouse_reports.empty();
+}
+
 bool usb_mouse_poll(u8 report[4]) {
     __builtin_memset(report, 0, 4);
     if (!apic_active()) {
