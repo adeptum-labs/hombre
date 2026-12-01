@@ -5997,6 +5997,44 @@ void a_task_holding_forbid_is_suspended_and_resumed() {
     CHECK(!g_exec.scheduler().slot(0).suspended);
 }
 
+// A native may open the run of a program it starts only where nothing keeps the
+// other processors out or the task on.
+void a_run_is_opened_only_where_nothing_holds_it() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+    CHECK(g_exec.may_open_run());
+    constexpr u32 kHolds[][2] = {{exec_lvo::Forbid, exec_lvo::Permit},
+                                 {exec_lvo::Disable, exec_lvo::Enable}};
+    for (const auto& hold : kHolds) {
+        CHECK_EQ(r.exec(hold[0]), ExitReason::Halt);
+        CHECK(!g_exec.may_open_run());
+        CHECK_EQ(r.exec(hold[1]), ExitReason::Halt);
+        CHECK(g_exec.may_open_run());
+    }
+    {
+        const ForbidScope alone(g_exec);
+        CHECK(!g_exec.may_open_run());
+    }
+    {
+        const NoWait at_once(g_exec);
+        CHECK(!g_exec.may_open_run());
+    }
+    {
+        const SchedBusy busy(g_exec);
+        CHECK(!g_exec.may_open_run());
+    }
+    {
+        const PollScope poll(g_exec);
+        CHECK(!g_exec.may_open_run());
+    }
+    ExecTest::switch_hold(g_exec) = 1;
+    CHECK(!g_exec.may_open_run());
+    ExecTest::switch_hold(g_exec) = 0;
+    CHECK(g_exec.may_open_run());
+}
+
 void the_only_task_waits_while_suspended_until_resumed() {
     Rig r;
     FakeHostState host{};
@@ -6921,6 +6959,7 @@ int main() {
     an_end_taken_by_a_yields_poll_ends_the_run_at_once();
     task_info_reports_the_occupying_slots_only();
     a_task_holding_forbid_is_suspended_and_resumed();
+    a_run_is_opened_only_where_nothing_holds_it();
     the_only_task_waits_while_suspended_until_resumed();
     a_task_woken_while_suspended_is_queued_once();
     ending_a_task_stops_its_code_or_removes_it();

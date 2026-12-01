@@ -8906,6 +8906,74 @@ void resident_commands_are_found_by_name() {
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident REMOVE Nosuch"), 0), 20u);
 }
 
+u32 g_deepest_preempted = 0;
+
+// The deepest run the preempt hook is called in, in place of exec's own, while
+// one call is made.
+template <typename Call>
+u32 deepest_preempted(Call call) {
+    g_deepest_preempted = 0;
+    g_jit.set_preempt_hook(
+        [](void*) {
+            g_deepest_preempted = std::max(g_deepest_preempted, g_jit.run_depth());
+        },
+        nullptr);
+    call();
+    return g_deepest_preempted;
+}
+
+// Runs C:Hello through System and returns 3 as it does.
+std::vector<u8> chain_command() {
+    Asm a;
+    a.open_dos().address(1, "hello").moveq(0, 2).dos(dos_lvo::SystemTagList);
+    a.rts().string("hello", "C:Hello");
+    return hunk_file(a.build());
+}
+
+// A command System, Execute or RunCommand runs is preempted as the program
+// that calls them is, however many such calls lie around it.
+void commands_run_by_calls_are_preempted() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Chain", chain_command()});
+    Rig r(files);
+    const u32 hello = r.str(kData, "C:Hello");
+    CHECK_EQ(deepest_preempted([&] { CHECK_EQ(r.call(dos_lvo::SystemTagList, hello, 0), 3u); }),
+             2u);
+    CHECK_EQ(deepest_preempted([&] {
+                 CHECK_EQ(r.call(dos_lvo::Execute, hello, 0, 0), DOSTRUE);
+             }),
+             2u);
+    const u32 seglist = r.call(dos_lvo::LoadSeg, hello);
+    CHECK(seglist != 0);
+    const u32 args = r.str(kData + 0x100, "");
+    CHECK_EQ(deepest_preempted([&] {
+                 CHECK_EQ(r.call(dos_lvo::RunCommand, seglist, 4096, args, 0), 3u);
+             }),
+             2u);
+    const u32 chain = r.str(kData + 0x200, "C:Chain");
+    CHECK_EQ(deepest_preempted([&] { CHECK_EQ(r.call(dos_lvo::SystemTagList, chain, 0), 3u); }),
+             3u);
+}
+
+// Under Forbid, and for a task that is no Process of its own and so runs its
+// command on the boot Process's state, the command's run keeps the lock.
+void commands_that_need_the_others_kept_out_are_not_preempted() {
+    Rig r;
+    const u32 hello = r.str(kData, "C:Hello");
+    const auto run = [&] { CHECK_EQ(r.call(dos_lvo::SystemTagList, hello, 0), 3u); };
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK_EQ(deepest_preempted(run), 1u);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK_EQ(deepest_preempted(run), 2u);
+    constexpr u32 kTask = kData + 0x400;
+    for (u32 i = 0; i < TC_SIZE; ++i) {
+        r.put8(kTask + i, 0);
+    }
+    g_exec.set_this_task(kTask);
+    CHECK_EQ(deepest_preempted(run), 1u);
+    g_exec.set_this_task(r.proc());
+}
+
 void console_star_follows_the_process_console() {
     Rig r;
     use_noop_task_host();
@@ -10058,6 +10126,8 @@ int main() {
     system_opens_a_new_shell();
     system_redirects_output_to_a_file();
     resident_commands_are_found_by_name();
+    commands_run_by_calls_are_preempted();
+    commands_that_need_the_others_kept_out_are_not_preempted();
     console_star_follows_the_process_console();
     paths_belong_to_each_process();
     start_notify_signals_the_watching_task();

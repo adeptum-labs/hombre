@@ -26,6 +26,7 @@
 #include "all_libs_rig.hpp"
 #include "abi/hombre_patch.h"
 
+#include <algorithm>
 #include <cstring>
 
 using namespace hombre;
@@ -423,9 +424,101 @@ void a_patched_change_dir_refuses_a_file() {
     CHECK(g_dos.delete_file("RAM:Plain.txt", error));
 }
 
+constexpr u32 kSegment = kData + 0x1000;  // a loaded command's one segment
+constexpr u32 kRan = kData + 0x1100;      // what the command stores
+constexpr u32 kPatch = kSub;
+constexpr u32 kProgram = kSub + 0x100;
+
+// The deepest run the preempt hook is called in, in place of exec's own, while
+// the boot process has a command at kSegment to run.
+struct Commands {
+    Libraries l;
+    u32 deepest = 0;
+
+    Commands() {
+        g_exec.set_this_task(g_dos.process());
+        // MOVE.L #kRan,kRan.L ; RTS
+        l.r.code(kSegment + 4, {0x23FC, 0x0000, kRan, 0x0000, kRan, 0x4E75});
+        l.r.put32(kRan, 0);
+        g_jit.set_preempt_hook(
+            [](void* ctx) {
+                u32& deepest = static_cast<Commands*>(ctx)->deepest;
+                deepest = std::max(deepest, g_jit.run_depth());
+            },
+            this);
+    }
+
+    // Writes code that calls RunCommand on the command, with A6 DOSBase as it
+    // is there; the address past it.
+    u32 call_run_command(u32 at) {
+        l.r.str(kData, "");
+        return l.r.code(at, {0x223C, 0x0000, kSegment >> 2,   // MOVE.L #segment,D1
+                             0x243C, 0x0000, 0x1000,          // MOVE.L #4096,D2
+                             0x263C, 0x0000, kData, 0x7800,   // D3 the arguments, D4 0
+                             0x4EAE, disp(dos_lvo::RunCommand)});
+    }
+
+    // A program calls RunCommand.
+    void run_program() {
+        l.r.code(call_run_command(kProgram), {0x4EF8, 0x0400});
+        g_jit.flush();
+        l.r.cpu().a[6] = l.dos;
+        CHECK_EQ(l.r.go(kProgram), ExitReason::Halt);
+        CHECK_EQ(l.r.get32(kRan), kRan);
+    }
+
+    u32 set_function(u32 lvo, u32 function) {
+        l.r.cpu().a[0] = 0u - lvo;
+        l.r.cpu().a[1] = l.dos;
+        l.r.cpu().d[0] = function;
+        CHECK_EQ(l.r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+        return l.r.cpu().d[0];
+    }
+};
+
+// A command is preempted as the program that starts it, through a patch in
+// 68000 code too.
+void a_command_run_through_a_68000_patch_is_preempted() {
+    Commands c;
+    const u32 old = c.set_function(dos_lvo::RunCommand, kPatch);
+    // JSR old ; RTS
+    c.l.r.code(kPatch, {0x4EB9, static_cast<u16>(old >> 16), static_cast<u16>(old), 0x4E75});
+    c.deepest = 0;
+    c.run_program();
+    CHECK_EQ(c.deepest, 2u);
+}
+
+// Behind an x86-64 patch its host code is under the command's run, which keeps
+// the lock.
+void a_command_run_through_an_x86_patch_is_not_preempted() {
+    Commands c;
+    Seen seen;
+    seen.pass = true;
+    install(c.l.dos, dos_lvo::RunCommand, seen);
+    c.deepest = 0;
+    c.run_program();
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(c.deepest, 1u);
+}
+
+// Nor is a command a patched function runs, here a LoadSeg that Hombre calls.
+void a_command_a_patched_function_runs_is_not_preempted() {
+    Commands c;
+    // MOVEQ #0,D0 ; RTS
+    c.l.r.code(c.call_run_command(kPatch), {0x7000, 0x4E75});
+    c.set_function(dos_lvo::LoadSeg, kPatch);
+    c.deepest = 0;
+    CHECK_EQ(g_dos.load_seg("RAM:Probe"), 0u);
+    CHECK_EQ(c.l.r.get32(kRan), kRan);
+    CHECK_EQ(c.deepest, 1u);
+}
+
 }  // namespace
 
 int main() {
+    a_command_run_through_a_68000_patch_is_preempted();
+    a_command_run_through_an_x86_patch_is_not_preempted();
+    a_command_a_patched_function_runs_is_not_preempted();
     strings_a_patch_leaves_unterminated_are_ended();
     a_patched_change_dir_refuses_a_file();
     for (const Probe& probe : kProbes) {

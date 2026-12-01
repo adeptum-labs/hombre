@@ -764,6 +764,13 @@ public:
     // Gives back a count enter_nested_run took.
     void leave_nested_run();  // helper: scheduler internals
 
+    // Whether the run of a program a native starts may be open (see
+    // Jit::call_guest): preempted and, with several processors, run without
+    // the lock as its caller's code is. Not under Forbid or Disable, in a
+    // library's code, a patch run from C++, a poll, a timer expiry or the
+    // scheduler, nor where no task may wait.
+    bool may_open_run() const;  // helper: scheduler internals
+
     const Scheduler& scheduler() const { return sched_; }  // helper: reads exec's state
 
     // Fills out with the task in scheduler slot when it is Ready, Running or
@@ -790,13 +797,14 @@ public:
     // in place of one still waiting, so an interrupt may call it at any time;
     // run_rescue carries it out before the next block of 68000 code,
     // and whatever polls in normal context calls it too. Suspending the
-    // running task takes effect at its next block outside any native, under
-    // Forbid too; ending it ends its 68000 code with Stopped. Ending a shell
-    // or the boot task stops only the command it runs; one at its prompt is
-    // ended through set_end_hook. Any other task is removed, a damaged one
-    // too. With several processors any carries it out, the others paused, but
-    // for an End of the code of a task another halts on: that is left to its
-    // processor, unless a newer request has come meanwhile.
+    // running task takes effect at its next block in an open run (see
+    // Jit::call_guest), under Forbid too; ending it ends its 68000 code with
+    // Stopped. Ending a shell or the boot task stops only the command it runs;
+    // one at its prompt is ended through set_end_hook. Any other task is
+    // removed, a damaged one too. With several processors any carries it out,
+    // the others paused, but for an End of the code of a task another halts
+    // on: that is left to its processor, unless a newer request has come
+    // meanwhile.
     void request_rescue(Rescue op, u32 slot, u32 task_addr);  // helper: scheduler internals
     void run_rescue();  // helper: scheduler internals
 

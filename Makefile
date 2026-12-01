@@ -620,7 +620,9 @@ check-smp: image image-fault5
 # four commands that spin, the monitor's core column and its core toggle: all
 # four processors run one each; told to use one, the first runs them all; and
 # all again. The same holds once a command that keeps Forbid for a while lets
-# go, though the toggle came while it forbade.
+# go, though the toggle came while it forbade. While a program that another
+# started with System() spins, the shell still reads its keys and runs a
+# command.
 MP_TYPE_STRESS := sendkey m;sendkey p;sendkey s;sendkey t;sendkey r;sendkey e;sendkey s;sendkey s;sendkey ret
 MP_TYPE_SPIN := r u n spc s p i n t e s t spc n ret
 MP_TYPE_HOLD := sendkey r;sendkey u;sendkey n;sendkey spc;sendkey s;sendkey p;sendkey i;sendkey n;sendkey t;sendkey e;sendkey s;sendkey t;sendkey spc;sendkey t;sendkey ret
@@ -663,6 +665,13 @@ check-mp: image $(TEST_DISK)
 	    "monitor: tasks on all cores" "monitor: 4 of 4 cores run tasks: 0 1 2 3" \
 	    "spintest: forbidding" "exec: tasks run on core 0 only" "spintest: permitted" \
 	    "monitor: tasks on core 0 only" "monitor: 1 of 4 cores run tasks: 0"
+	tools/boot_check.sh --smp 4 --disk $(TEST_DISK) \
+	    --keys "r u n spc s p i n t e s t spc s ret" \
+	    --mouse-after "spintest: spinning" --mouse "$(WAIT_3S);$(TYPE_VERSION)" \
+	    --absent "panic:" --absent "watchdog:" --absent "dos: CLI 2 ended" \
+	    "smp: 4 cpus run tasks" "shell: line: version" "m68k: C:version returned 0"
+	bash tools/log_order.sh build/serial.log "spintest: spinning" \
+	    "spintest: spinning" "shell: line: version" "m68k: C:version returned 0"
 	$(MAKE) --no-print-directory check-idle
 
 # A machine that idles at the shell's prompt takes the system's lock little

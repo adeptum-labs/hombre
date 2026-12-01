@@ -9472,7 +9472,12 @@ struct DosOps {
         cpu.a[0] = p.args;
         cpu.a[7] = top - 4;
         const GuestRun guest(*d.exec_);
-        const ExitReason why = d.m_->jit->call_guest((seglist << 2) + 4, ~0ull);
+        // The command goes on as its caller's code does, preempted and without
+        // the system's lock, unless something needs that held. A task with no
+        // Process of its own runs it on the boot Process's state, which it has
+        // to put back before that Process's own task goes on with it.
+        const bool open = p.process == d.exec_->this_task() && d.exec_->may_open_run();
+        const ExitReason why = d.m_->jit->call_guest((seglist << 2) + 4, ~0ull, open);
         // As after a command of run_command_in: the context may be another's.
         if (d.exec_->leave_if_removed()) {
             return 0xFFFFFFFF;

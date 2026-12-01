@@ -175,6 +175,7 @@ public:
         bool stop = false;
         NativeFrame native_frame{};
         bool in_block_native = false;
+        bool open = false;
     };
 
     using PreemptHook = void (*)(void* ctx);
@@ -189,8 +190,8 @@ public:
     // task at a time, whose registers and run state the host has in the
     // machine and the Jit while that processor holds the lock.
     //
-    // An outermost run chains blocks on a copy of the registers its
-    // processor keeps, without the lock if may_release allows it. It takes
+    // An open run (see call_guest) chains blocks on a copy of the registers
+    // its processor keeps, without the lock if may_release allows it. It takes
     // the lock again for a native, an exit, the end of its budget, a block
     // not yet translated, a store to the window or an event for the
     // processor.
@@ -198,8 +199,8 @@ public:
         // The calling processor, below kMaxCores.
         u32 (*core)(void* ctx) = nullptr;
         // Whether the running task's code may go on without the lock. Asked
-        // with the lock held before each chain of an outermost run; a run
-        // inside another one keeps the lock.
+        // with the lock held before each chain of an open run; any other run
+        // keeps the lock.
         bool (*may_release)(void* ctx) = nullptr;
         // Puts the running task's registers (machine.cpu) and run state
         // (save_run_state) away and drops the lock.
@@ -256,13 +257,19 @@ public:
     // budget; a run inside a native (through call_guest) draws on what is
     // left of it as well as on its own max_blocks, so that calls nested
     // in natives cannot multiply it. A Budget there is logged. With a
-    // CoreHost it is called with the lock held, and holds it on return.
-    ExitReason run(u64 max_blocks);
+    // CoreHost it is called with the lock held, and holds it on return. open
+    // is as call_guest's.
+    ExitReason run(u64 max_blocks, bool open = false);
 
     // Pushes kReturnStub, runs from entry until the code returns there and
     // comes back with Returned, cpu.exit cleared and cpu.pc as it was. Any
     // other exit is left in cpu.exit and returned.
-    ExitReason call_guest(u32 entry, u64 max_blocks);
+    //
+    // An open run calls the preempt hook and, with a CoreHost, may go on
+    // without the lock. The outermost run is open. One inside a native is
+    // only if open asks for it and a block of an open run called the native,
+    // so that no host code that may hold something lies between the two.
+    ExitReason call_guest(u32 entry, u64 max_blocks, bool open = false);
 
     // The most instructions in one block (at least 1). Drops every block.
     void set_block_limit(u32 instructions);
@@ -312,8 +319,8 @@ public:
     // and nothing in out, for a processor that is not in translated code.
     bool chain_registers(u32 core, CpuState& out) const;
 
-    // Called at the top of the run loop when run_depth_ == 1. With a
-    // CoreHost that is once for each chain of blocks.
+    // Called at the top of the run loop of an open run. With a CoreHost that
+    // is once for each chain of blocks.
     void set_preempt_hook(PreemptHook fn, void* ctx) {
         preempt_hook_ = fn;
         preempt_ctx_ = ctx;
@@ -335,7 +342,7 @@ public:
 
     RunState save_run_state() const {
         return RunState{budget_left_, run_depth_, native_, stop_, native_frame_,
-                        in_block_native_};
+                        in_block_native_, open_};
     }
 
     void restore_run_state(const RunState& state) {
@@ -345,6 +352,7 @@ public:
         stop_ = state.stop;
         native_frame_ = state.native_frame;
         in_block_native_ = state.in_block_native;
+        open_ = state.open;
     }
 
     // The running task's native frame: it goes with the run state. A
@@ -469,6 +477,7 @@ private:
     bool stop_ = false;
     NativeFrame native_frame_{};
     bool in_block_native_ = false;
+    bool open_ = false;  // whether the innermost run is open
     StackProbe stack_probe_ = nullptr;
     void* stack_probe_ctx_ = nullptr;
     volatile bool attention_ = false;

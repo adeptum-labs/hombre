@@ -57,6 +57,7 @@ struct ExecTest {
     static void release(Exec& e) { e.release_core(); }
     static bool acquire(Exec& e) { return e.acquire_core(); }
     static u32 call_depth(const Exec& e) { return e.call_depth_; }
+    static u32 run_depth(const Exec& e, i32 slot) { return e.tasks_[slot].run_state.run_depth; }
     static bool rescue_pending(const Exec& e) { return e.rescue_ != 0; }
     static bool task_stop(const Exec& e, i32 slot) { return e.tasks_[slot].run_state.stop; }
     static u32 task_program(const Exec& e, i32 slot) { return e.tasks_[slot].program; }
@@ -167,7 +168,7 @@ public:
     Processors(const Processors&) = delete;
     Processors& operator=(const Processors&) = delete;
 
-    TaskHost host() {
+    virtual TaskHost host() {
         TaskHost h{create, switch_to, destroy, slice_over_of, poll,
                    nullptr, now,       this};
         h.lock = &lock;
@@ -387,6 +388,18 @@ private:
 
     u32 resumer_[Scheduler::kMaxCores];
     u32 spins_ = 0;
+};
+
+// A machine with one processor, whose tasks take turns on stacks of their own.
+class OneProcessor : public Processors {
+public:
+    explicit OneProcessor(u32) : Processors(1) {}
+
+    TaskHost host() override {
+        TaskHost h = Processors::host();
+        h.lock = nullptr;
+        return h;
+    }
 };
 
 // Processors that are host threads, the tasks' stacks moving between them. A
@@ -2906,6 +2919,12 @@ void an_end_carried_out_on_a_removed_tasks_stack_is_done_in_full() {
     CHECK_EQ(m.cores.context_of(0), Scheduler::kMaxTasks);
 }
 
+void stuck(int) {
+    constexpr char kMessage[] = "test_exec_cores: the processors are stuck\n";
+    (void)!write(STDERR_FILENO, kMessage, sizeof kMessage - 1);
+    std::abort();
+}
+
 Dos g_dos;
 
 void no_console(void*, const u8*, u32) {}
@@ -2923,13 +2942,9 @@ std::vector<u8> spinning_program() {
     return file;
 }
 
-// A shell process another processor removed while a command ran in it leaves
-// dos as soon as the command's run is over: the process is cleaned up, and its
-// memory and context may be another's.
-void a_removed_shell_leaves_dos_after_its_command(bool through_run_command) {
-    CoresRig m;
-    Rig& r = m.r;
-    std::vector<u8> image = build_adf("Cores", false, {{"C/Spin", spinning_program()}});
+// dos over the disk in image, which must stay, and the Process of a shell
+// that no task runs yet.
+u32 shell_process(Rig& r, const std::vector<u8>& image) {
     AdfVolume volume{};
     CHECK_EQ(adf_mount(image.data(), image.size(), volume), FsError::Ok);
     CHECK(g_dos.init(r.m, g_exec, volume, no_console, nullptr));
@@ -2937,6 +2952,274 @@ void a_removed_shell_leaves_dos_after_its_command(bool through_run_command) {
     u32 shell = 0;
     u32 number = 0;
     CHECK(g_dos.create_shell_process(1, shell, number));
+    return shell;
+}
+
+// --- commands run by a native ---------------------------------------------
+
+constexpr u32 kSegment = kData + 0x1000;  // a loaded command's one segment
+constexpr u32 kCommand = kSegment + 4;    // where its code is
+constexpr u32 kCaller = kSub + 0x400;     // the code that runs it
+constexpr u32 kCounted = kData + 0x800;
+
+// Writes at caller code that calls RunCommand and ends.
+void write_caller(Rig& r, u32 caller) {
+    // JSR -RunCommand(A6) ; JMP $400.w
+    r.code(caller, {0x4EAE, disp(dos_lvo::RunCommand), 0x4EF8, 0x0400});
+    g_jit.flush();
+}
+
+// The running task runs the segment through that code: how its run ended.
+ExitReason run_segment(Rig& r, u32 segment = kSegment, u32 caller = kCaller) {
+    r.cpu().a[6] = g_dos.dos_base();
+    r.cpu().d[1] = segment >> 2;
+    r.cpu().d[2] = 4096;
+    r.cpu().d[3] = kData + 0x700;  // no argument bytes
+    r.cpu().d[4] = 0;
+    return r.go(caller, ~0ull);
+}
+
+// The A-line of a native that does what hook holds.
+u16 add_hook(std::function<void()>& hook) {
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine&) { (*static_cast<std::function<void()>*>(ctx))(); }, &hook,
+        "hook");
+    return static_cast<u16>(0xA000 | id);
+}
+
+// A shell whose task runs the command at kSegment by RunCommand once the boot
+// task lets it. The command first does what at_start holds, then counts to
+// last.
+template <typename Cores>
+struct ShellCommand {
+    explicit ShellCommand(u32 last) {
+        m.cores.input = true;
+        shell = shell_process(m.r, image);
+        m.r.code(kCommand, {add_hook(at_start)});
+        count_to(m.r, kCommand + 2, kCounted, last);
+        write_caller(m.r, kCaller);
+    }
+
+    // Starts the shell; back once the boot task goes on.
+    void start() {
+        CHECK_EQ(g_exec.spawn_native(shell, run_body, &body, 0, true), shell);
+        CHECK(g_exec.yield_in_native());
+    }
+
+    u32 counted() const { return m.r.get32(kCounted); }
+
+    RigOn<Cores> m;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    std::function<void()> at_start;
+    u32 shell = 0;
+    ExitReason ended = ExitReason::None;
+    u32 result = 0;  // D0 as the shell's code left it
+    Body body = [this] {
+        ended = run_segment(m.r);
+        result = m.r.cpu().d[0];
+    };
+};
+
+// Ends the slice of the processor the caller is on, as its tick does.
+void end_slice(Processors& cores) {
+    cores.slice_ended[t_core] = true;
+    g_jit.request_resched(t_core);
+}
+
+// Lets processor 1 in once this one is in the new code that follows.
+void let_processor_1_in(Processors& cores) {
+    cores.on_serialize = [&cores] { cores.run(1); };
+}
+
+// A command RunCommand runs is preempted at its slice's end, as the caller's
+// code is: here for a task of equal priority.
+template <typename Cores>
+void a_command_run_by_a_native_is_preempted() {
+    ShellCommand<Cores> c(1000);
+    c.at_start = [&] { end_slice(c.m.cores); };
+    c.start();
+    CHECK_EQ(c.counted(), 0u);
+    CHECK_EQ(ExecTest::run_depth(g_exec, slot_of(c.shell)), 2u);
+    CHECK(g_exec.yield_in_native());  // it goes on to its end
+    CHECK_EQ(c.counted(), 1000u);
+    CHECK_EQ(c.ended, ExitReason::Halt);
+    CHECK_EQ(g_exec.scheduler().find(c.shell), -1);
+}
+
+// While such a command computes its processor holds no lock, and another comes
+// into the system.
+void another_processor_comes_in_while_a_command_computes() {
+    ShellCommand<Processors> c(1000);
+    c.at_start = [&] { let_processor_1_in(c.m.cores); };
+    c.start();  // the boot task goes on on processor 1
+    CHECK_EQ(c.m.cores.context_of(1), 0u);
+    CHECK(g_jit.in_translated_code(0));
+    CHECK(c.m.cores.lock.held_by(1));
+    CHECK_EQ(c.counted(), 0u);
+    CHECK(c.m.cores.go(0));
+    CHECK_EQ(c.counted(), 1000u);
+    CHECK_EQ(c.ended, ExitReason::Halt);
+}
+
+// A Forbid held over the call keeps the others out while the command runs, and
+// its slice's end switches to no task.
+void a_forbid_over_a_command_keeps_the_others_out() {
+    ShellCommand<Processors> c(1000);
+    bool kept_out = false;
+    c.at_start = [&] {
+        end_slice(c.m.cores);
+        c.m.cores.on_serialize = [&] {
+            c.m.cores.run(1);
+            kept_out = owner(c.m, 0) && c.m.cores.parked[1];
+        };
+    };
+    c.body = [&] {
+        from_cpp(exec_lvo::Forbid);
+        c.ended = run_segment(c.m.r);
+        from_cpp(exec_lvo::Permit);
+    };
+    c.start();  // back once the shell is done
+    CHECK(kept_out);
+    CHECK_EQ(c.counted(), 1000u);
+    CHECK_EQ(c.ended, ExitReason::Halt);
+}
+
+// The monitor's End of the shell ends a command preempted inside RunCommand,
+// and the run that called for it.
+template <typename Cores>
+void an_end_reaches_a_preempted_command() {
+    ShellCommand<Cores> c(100000);
+    c.at_start = [&] { end_slice(c.m.cores); };
+    c.start();
+    g_exec.request_rescue(Rescue::End, static_cast<u32>(slot_of(c.shell)), c.shell);
+    g_exec.run_rescue();
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(c.ended, ExitReason::Stopped);
+    CHECK_EQ(c.counted(), 0u);
+    CHECK_EQ(g_exec.scheduler().find(c.shell), -1);
+}
+
+// So it does one that computes on another processor.
+void an_end_reaches_a_command_computing_elsewhere() {
+    ShellCommand<Processors> c(100000);
+    c.at_start = [&] { let_processor_1_in(c.m.cores); };
+    c.start();
+    CHECK(g_jit.in_translated_code(0));
+    g_exec.request_rescue(Rescue::End, static_cast<u32>(slot_of(c.shell)), c.shell);
+    g_exec.run_rescue();
+    CHECK(c.m.cores.go(0));
+    CHECK_EQ(c.ended, ExitReason::Stopped);
+    CHECK(c.counted() < 100000u);
+    CHECK_EQ(g_exec.scheduler().find(c.shell), -1);
+}
+
+// The poll at a slice's end brings Ctrl+C to a command RunCommand runs.
+template <typename Cores>
+void ctrl_c_reaches_a_command_run_by_a_native() {
+    ShellCommand<Cores> c(1);
+    // The command looks for Ctrl+C instead: 1 once it has it, 2 after 1000
+    // looks without.
+    c.m.r.code(kCommand + 2,
+               {0x2C78, 0x0004,                              // MOVEA.L 4.W,A6
+                0x263C, 0x0000, 1000,                        // MOVE.L #1000,D3
+                0x7000, 0x223C, 0x0000, SIGBREAKF_CTRL_C,    // the look: D0 0, D1 Ctrl+C
+                0x4EAE, disp(exec_lvo::SetSignal),           // JSR -SetSignal(A6)
+                0x0800, 12, 0x6608,                          // BTST #12,D0 ; BNE.S got
+                0x5383, 0x66EA,                              // SUBQ.L #1,D3 ; BNE.S look
+                0x7002, 0x4E75, 0x7001, 0x4E75});            // 2 ; got: 1
+    g_jit.flush();
+    c.at_start = [&] {
+        c.m.cores.on_poll = [&] { g_exec.signal_task(c.shell, SIGBREAKF_CTRL_C); };
+        end_slice(c.m.cores);
+    };
+    c.start();
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(c.result, 1u);
+    CHECK_EQ(c.ended, ExitReason::Halt);
+}
+
+// Commands that shells run by RunCommand are preempted on every processor and
+// go on on whichever takes them.
+void commands_run_by_natives_move_between_processors() {
+    RigOn<ThreadProcessors> m(4);
+    Rig& r = m.r;
+    constexpr u32 kShells = 5;
+    constexpr u32 kRounds = 20;
+    constexpr u32 kLast = 20000;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    u32 shells[kShells];
+    shells[0] = shell_process(r, image);
+    for (u32 i = 1; i < kShells; ++i) {
+        u32 number = 0;
+        CHECK(g_dos.create_shell_process(1, shells[i], number));
+    }
+    const u32 code = g_exec.raw_alloc(4096, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(code != 0);
+    const u32 spin = code;
+    r.code(spin, {0x343C, 500, 0x51CA, 0xFFFE, 0x4EF8, 0x0400});  // MOVE.W #500,D2 ; DBRA
+    u32 done = 0;
+    Body bodies[kShells];
+    for (u32 i = 0; i < kShells; ++i) {
+        const u32 segment = code + 0x100 + i * 0x40;
+        const u32 caller = code + 0x400 + i * 0x10;
+        const u32 counter = code + 0x600 + i * 4;
+        count_to(r, segment + 4, counter, kLast);
+        write_caller(r, caller);
+        bodies[i] = [&r, &done, segment, caller, counter] {
+            for (u32 round = 0; round < kRounds; ++round) {
+                r.put32(counter, 0);
+                HOST_CHECK(run_segment(r, segment, caller) == ExitReason::Halt);
+                HOST_CHECK(r.get32(counter) == kLast);
+            }
+            ++done;  // under the lock, as the native task's own code is
+        };
+    }
+
+    bool preempted_inside = false;
+    std::function<void()> scenario = [&] {
+        for (u32 i = 0; i < kShells; ++i) {
+            CHECK_EQ(g_exec.spawn_native(shells[i], run_body, &bodies[i], 0, true), shells[i]);
+        }
+        while (g_exec.scheduler().active_count() > 1) {
+            CHECK_EQ(r.go(spin), ExitReason::Halt);
+            for (const u32 shell : shells) {
+                const i32 s = slot_of(shell);
+                preempted_inside = preempted_inside ||
+                                   (s >= 0 && slot(s).state == TaskState::Ready &&
+                                    ExecTest::run_depth(g_exec, s) == 2);
+            }
+        }
+        m.cores.finish();
+    };
+
+    std::signal(SIGALRM, stuck);
+    alarm(120);
+    m.cores.run_threads(scenario);
+    alarm(0);
+
+    CHECK_EQ(done, kShells);
+    CHECK(preempted_inside);
+    CHECK(m.cores.moves() > 0);
+}
+
+// How a shell comes to the command it is removed in.
+enum class RunBy { RunCommandIn, RunCommandFromCpp, RunCommandFromCode };
+
+// A shell process another processor removed while a command ran in it leaves
+// dos as soon as the command's run is over: the process is cleaned up, and its
+// memory and context may be another's.
+void a_removed_shell_leaves_dos_after_its_command(RunBy by) {
+    CoresRig m;
+    Rig& r = m.r;
+    const std::vector<u8> image = build_adf("Cores", false, {{"C/Spin", spinning_program()}});
+    const u32 shell = shell_process(r, image);
+    u32 number = 0;
+    std::function<void()> let_in = [&] { let_processor_1_in(m.cores); };
+    if (by == RunBy::RunCommandFromCode) {
+        r.code(kCommand, {add_hook(let_in)});
+        count_to(r, kCommand + 2, kCounted, 1000000);
+        write_caller(r, kCaller);
+    }
     // What the run's end would write, in a process and its CLI: filled in for
     // the process that has taken the removed one's context.
     std::vector<u32> written;
@@ -2949,10 +3232,12 @@ void a_removed_shell_leaves_dos_after_its_command(bool through_run_command) {
     Body s_body = [&] {
         CHECK(m.cores.go(1));  // processor 1 takes the boot task
         const u32 args = r.str(kData + 0x700, "");
-        const u32 seglist = through_run_command ? g_dos.load_seg("C:Spin") : 0;
-        m.cores.on_serialize = [&] { m.cores.run(1); };
-        if (through_run_command) {
+        if (by == RunBy::RunCommandFromCode) {
+            (void)run_segment(r);
+        } else if (by == RunBy::RunCommandFromCpp) {
+            const u32 seglist = g_dos.load_seg("C:Spin");
             CHECK(seglist != 0);
+            let_processor_1_in(m.cores);
             LibraryCall call;
             call.d[1] = seglist;
             call.d[2] = 4096;
@@ -2960,6 +3245,7 @@ void a_removed_shell_leaves_dos_after_its_command(bool through_run_command) {
             u32 d0 = 0;
             (void)g_exec.call_library(g_dos.dos_base(), dos_lvo::RunCommand, call, d0);
         } else {
+            let_processor_1_in(m.cores);
             u32 result = 0;
             (void)g_dos.run_command_in(shell, "C:Spin", "", result, ~0ull);
         }
@@ -3647,12 +3933,6 @@ void victim_code(Rig& r, u32 at, u32 counter) {
     p.with_long(0x52B9, counter);  // ADDQ.L #1,counter
     p.back(0x6000, loop);          // BRA loop
     p.write(r);
-}
-
-void stuck(int) {
-    constexpr char kMessage[] = "test_exec_cores: the processors are stuck\n";
-    (void)!write(STDERR_FILENO, kMessage, sizeof kMessage - 1);
-    std::abort();
 }
 
 // Tasks run on four processors at once, moving between them: Forbid and
@@ -4472,9 +4752,20 @@ int main() {
     }
     a_task_that_removes_itself_is_cleaned_up_in_full();
     an_end_carried_out_on_a_removed_tasks_stack_is_done_in_full();
-    for (const bool through_run_command : {false, true}) {
-        a_removed_shell_leaves_dos_after_its_command(through_run_command);
+    for (const RunBy by :
+         {RunBy::RunCommandIn, RunBy::RunCommandFromCpp, RunBy::RunCommandFromCode}) {
+        a_removed_shell_leaves_dos_after_its_command(by);
     }
+    a_command_run_by_a_native_is_preempted<OneProcessor>();
+    a_command_run_by_a_native_is_preempted<Processors>();
+    another_processor_comes_in_while_a_command_computes();
+    a_forbid_over_a_command_keeps_the_others_out();
+    an_end_reaches_a_preempted_command<OneProcessor>();
+    an_end_reaches_a_preempted_command<Processors>();
+    an_end_reaches_a_command_computing_elsewhere();
+    ctrl_c_reaches_a_command_run_by_a_native<OneProcessor>();
+    ctrl_c_reaches_a_command_run_by_a_native<Processors>();
+    commands_run_by_natives_move_between_processors();
     for (const Stands on : {Stands::Waiting, Stands::Suspended, Stands::Own}) {
         for (const bool inline_forbid : {false, true}) {
             for (const bool expiry : {false, true}) {

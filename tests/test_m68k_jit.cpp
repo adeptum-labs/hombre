@@ -2482,6 +2482,57 @@ void preempt_hook_runs_only_at_depth_one() {
     CHECK_EQ(cap.calls, 3u);  // A-line block, JMP kHaltStub block, kHaltStub block
 }
 
+// What a native of a test calls, and whether it asks for an open run.
+struct Inner {
+    u32 target;
+    bool open;
+};
+
+void call_inner(void* ctx, Machine&) {
+    const Inner& inner = *static_cast<const Inner*>(ctx);
+    CHECK_EQ(g_jit.call_guest(inner.target, 16, inner.open), ExitReason::Returned);
+}
+
+// Runs the native a block calls: the one the id at ctx names, from C++.
+void call_from_c_plus_plus(void* ctx, Machine&) {
+    CHECK(g_jit.call_native(*static_cast<const u16*>(ctx)));
+}
+
+// The deepest run the preempt hook is called in while a block calls the native.
+u32 deepest_preempt(Rig& r, u16 native) {
+    PreemptCapture cap{};
+    g_jit.set_preempt_hook(record_preempt, &cap);
+    r.program(kCode, {static_cast<u16>(0xA000 | native)});
+    g_jit.flush();
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    return cap.max_depth;
+}
+
+void a_run_opened_by_a_block_of_an_open_run_is_preempted() {
+    Rig r;
+    constexpr u32 kPlain = 0x2000;
+    constexpr u32 kAsking = 0x2100;
+    Inner open{kPlain, true};
+    Inner closed{kPlain, false};
+    Inner open_asking{kAsking, true};
+    Inner closed_asking{kAsking, false};
+    u16 opens = g_jit.add_native(call_inner, &open, "opens");
+    const u16 closes = g_jit.add_native(call_inner, &closed, "closes");
+    const u16 opens_asking = g_jit.add_native(call_inner, &open_asking, "opens asking");
+    const u16 closes_asking = g_jit.add_native(call_inner, &closed_asking, "closes asking");
+    const u16 relays = g_jit.add_native(call_from_c_plus_plus, &opens, "relays");
+    r.code(kPlain, {0x4E75});
+    r.code(kAsking, {static_cast<u16>(0xA000 | opens), 0x4E75});
+
+    CHECK_EQ(deepest_preempt(r, opens), 2u);
+    CHECK_EQ(deepest_preempt(r, closes), 1u);
+    CHECK_EQ(deepest_preempt(r, opens_asking), 3u);
+    // Not inside a run that is not open, nor with host code in between.
+    CHECK_EQ(deepest_preempt(r, closes_asking), 1u);
+    CHECK_EQ(deepest_preempt(r, relays), 1u);
+    CHECK_EQ(deepest_preempt(r, opens), 2u);
+}
+
 void run_state_save_and_restore() {
     Rig r;
     r.program(kCode, {0x7001, 0x7202, 0x7403});
@@ -2644,6 +2695,37 @@ void only_an_outermost_run_lets_the_lock_go() {
     CHECK_EQ(task.cpu.d[4], 100u);
     CHECK(task.releases > 0);
     CHECK_EQ(task.deepest_release, 1u);
+    CHECK_EQ(h.wrong.load(), 0u);
+}
+
+void native_call_open_inwards(void* ctx, Machine& m) {
+    SharedTask& task = *SharedHost::running;
+    const u32 releases = task.releases;
+    CHECK_EQ(m.jit->call_guest(*static_cast<u32*>(ctx), 10000, true), ExitReason::Returned);
+    CHECK(task.releases > releases);
+    m.cpu.d[3] += 1;
+}
+
+void an_open_inner_run_lets_the_lock_go_and_is_preempted() {
+    Rig r;
+    SharedHost h(r.m);
+    SharedTask task(1);
+    task.cpu.a[7] = kStack;
+    static u32 entry = 0x2000;
+    const u16 id = g_jit.add_native(native_call_open_inwards, &entry, "inwards");
+    // MOVE.W #99,D0 ; loop: ADDQ.L #1,D1 ; DBF D0,loop ; RTS
+    r.code(0x2000, {0x303C, 99, 0x5281, 0x51C8, 0xFFFC, 0x4E75});
+    r.program(kCode, {static_cast<u16>(0xA000 | id), 0x2801});  // MOVE.L D1,D4
+    PreemptCapture cap{};
+    g_jit.set_preempt_hook(record_preempt, &cap);
+    // A resched ends the chain in the inner run, as in the outer one.
+    task.on_release = [] { g_jit.request_resched(1); };
+    CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
+    CHECK_EQ(task.cpu.d[3], 1u);
+    CHECK_EQ(task.cpu.d[4], 100u);
+    CHECK_EQ(task.deepest_release, 2u);
+    CHECK_EQ(cap.max_depth, 2u);
+    CHECK(cap.calls > 100u);  // once for each block of the loop
     CHECK_EQ(h.wrong.load(), 0u);
 }
 
@@ -4136,6 +4218,7 @@ int main() {
     translated_stores_are_never_seen_in_parts();
     init_refuses_bad_setups();
     preempt_hook_runs_only_at_depth_one();
+    a_run_opened_by_a_block_of_an_open_run_is_preempted();
 
     g_rigs_are_shared = true;
     translator_tests();
@@ -4162,6 +4245,7 @@ int main() {
     cached_blocks_take_no_lock();
     a_task_that_may_not_release_keeps_the_lock();
     only_an_outermost_run_lets_the_lock_go();
+    an_open_inner_run_lets_the_lock_go_and_is_preempted();
     the_budget_and_faults_end_a_chain();
     events_reach_the_processor_they_are_for();
     a_chain_shows_its_registers();

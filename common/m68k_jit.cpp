@@ -1778,6 +1778,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     stop_ = false;
     native_frame_ = NativeFrame{};
     in_block_native_ = false;
+    open_ = false;
     attention_ = false;
     attention_hook_ = nullptr;
     attention_ctx_ = nullptr;
@@ -2155,9 +2156,9 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     // already told to stop is its last.
     const bool watched = kBlockWatch && block_watch_ != nullptr;
     const bool stopping = stop_;
-    const bool release = !watched && run_depth_ == 1 && host_.may_release(host_.ctx);
-    // In a run inside another, a resched waits for the outermost one's hook.
-    const u32 wanted = kAttention | kLeave | (run_depth_ == 1 ? kResched : 0);
+    const bool release = !watched && open_ && host_.may_release(host_.ctx);
+    // In a run that is not open, a resched waits for the hook of an open one.
+    const u32 wanted = kAttention | kLeave | (open_ ? kResched : 0);
     // What the chain needs of the Jit is taken now: without the lock the
     // shared objects are other tasks'.
     u64 left = budget_left_;
@@ -2218,7 +2219,7 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     }
 }
 
-ExitReason Jit::run(u64 max_blocks) {
+ExitReason Jit::run(u64 max_blocks, bool open) {
     if (machine_ == nullptr) {
         return ExitReason::Unimplemented;  // not initialised
     }
@@ -2228,6 +2229,10 @@ ExitReason Jit::run(u64 max_blocks) {
     if (run_depth_ == 0) {
         budget_left_ = max_blocks;
     }
+    // Until this run's code calls a native, in_block_native_ tells how the
+    // native that makes the run was called.
+    const bool caller_open = open_;
+    open_ = run_depth_ == 0 || (open && caller_open && in_block_native_);
     ++run_depth_;
     cpu.exit = ExitReason::None;
     u64 count = 0;
@@ -2248,7 +2253,7 @@ ExitReason Jit::run(u64 max_blocks) {
             cpu.exit = ExitReason::Budget;
             break;
         }
-        if (run_depth_ == 1) {
+        if (open_) {
             if (shared()) {
                 // The hook serves what ended the last chain. It may switch
                 // tasks, and this one go on on another processor.
@@ -2284,13 +2289,14 @@ ExitReason Jit::run(u64 max_blocks) {
             dispatch(aline);
         }
     }
+    open_ = caller_open;
     if (--run_depth_ == 0) {
         stop_ = false;
     }
     return cpu.exit;
 }
 
-ExitReason Jit::call_guest(u32 entry, u64 max_blocks) {
+ExitReason Jit::call_guest(u32 entry, u64 max_blocks, bool open) {
     if (machine_ == nullptr) {
         return ExitReason::Unimplemented;  // not initialised
     }
@@ -2306,7 +2312,7 @@ ExitReason Jit::call_guest(u32 entry, u64 max_blocks) {
     }
     cpu.a[7] = sp;
     cpu.pc = entry;
-    const ExitReason why = run(max_blocks);
+    const ExitReason why = run(max_blocks, open);
     if (why == ExitReason::Returned) {
         cpu.exit = ExitReason::None;
         cpu.pc = caller_pc;

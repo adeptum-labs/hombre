@@ -8180,4 +8180,9 @@ void Exec::leave_nested_run() {
     }
 }
 
+bool Exec::may_open_run() const {
+    return switch_hold_ == 0 && sched_busy_ == 0 && forbid_scopes_ == 0 && no_wait_ == 0 &&
+           !poll_nest_.active && !forbidden();
+}
+
 }
