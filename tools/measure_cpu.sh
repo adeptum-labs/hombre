@@ -46,6 +46,8 @@
 #   busy       "run spintest n" spins without Forbid
 #   forbid     "run spintest" spins under Forbid
 #   system     "run spintest s" spins in a program started by System()
+#   contend    three "run spintest n", then "run spintest": the three wait
+#              while the fourth spins under Forbid
 #
 # Figures are per cent of one host thread, averaged over the samples:
 #   total    the whole QEMU process (min-max over the samples)
@@ -94,7 +96,7 @@ shift 2
 scenarios=("$@")
 for scenario in "${scenarios[@]}"; do
     case $scenario in
-        shell | shells | busy | forbid | system) ;;
+        shell | shells | busy | forbid | system | contend) ;;
         workbench)
             [[ -n $workbench_source ]] || { echo "$0: workbench needs --workbench <disk>" >&2; exit 2; }
             ;;
@@ -241,7 +243,7 @@ sample_figures() {
 
 # Boots, brings the machine into <scenario> and prints its table row.
 measure() {
-    local cores=$1 scenario=$2 boot_disk=$work/disk.img marker= count=1 line=
+    local cores=$1 scenario=$2 boot_disk=$work/disk.img marker= count=1 line= first=0
     case $scenario in
         shell) marker="shell: ready" ;;
         shells) line="newshell"; marker="shell: new shell 2" ;;
@@ -249,6 +251,7 @@ measure() {
         busy) line="run spintest n"; marker="spintest: spinning" ;;
         forbid) line="run spintest"; marker="spintest: spinning" ;;
         system) line="run spintest s"; marker="spintest: spinning"; count=2 ;;
+        contend) first=3; line="run spintest"; marker="spintest: spinning"; count=4 ;;
     esac
 
     : > "$work/serial.log"
@@ -280,6 +283,11 @@ measure() {
     fi
     if [[ -n $line ]]; then
         sleep 1
+        local spinner
+        for ((spinner = 1; spinner <= first; spinner++)); do
+            type_line "run spintest n"
+            wait_for "$marker" "$spinner" 60 || break
+        done
         type_line "$line"
         if ! wait_for "$marker" "$count" 60; then
             printf '%-5s %-9s  (did not reach "%s")\n' "$cores" "$scenario" "$marker"
