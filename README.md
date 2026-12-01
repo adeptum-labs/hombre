@@ -25,38 +25,7 @@ software, on modern hardware and in virtual machines.
 - A 64-bit kernel with UEFI boot and preemptive multitasking, with as many
   tasks and processes as memory allows.
 - Multi-core: Amiga tasks run side by side on up to 32 processor cores, while
-  `Forbid`, `Disable` and the AmigaOS locks still exclude other tasks. Cores
-  with nothing to run sleep, so an idle machine costs the host little.
-
-## Documentation
-
-The wiki has the full story:
-
-- **[Feature tour](https://github.com/adeptum-labs/hombre/wiki/Feature-Tour)**:
-  the Workbench, Amiga programs, Preferences, the shell and disks, with
-  screenshots.
-- **[Getting started](https://github.com/adeptum-labs/hombre/wiki/Getting-Started)**:
-  requirements, building, and booting your Workbench disks.
-- **[How it works](https://github.com/adeptum-labs/hombre/wiki/How-It-Works)**:
-  the design, explained with diagrams.
-- **[Compatibility and status](https://github.com/adeptum-labs/hombre/wiki/Compatibility-and-Status)**:
-  what runs today and what comes next.
-- **[Supported hardware](https://github.com/adeptum-labs/hombre/wiki/Supported-Hardware)**:
-  the processor, firmware, display, input and disks Hombre needs.
-- **[The kernel](https://github.com/adeptum-labs/hombre/wiki/Kernel)**:
-  what it does and the data it keeps, with diagrams.
-- **[Multiple cores](https://github.com/adeptum-labs/hombre/wiki/Multiple-Cores)**:
-  how tasks run on all cores and what programs can notice.
-- **[The scheduler](https://github.com/adeptum-labs/hombre/wiki/Scheduler)**:
-  which task runs where, idle cores and how many tasks there can be.
-- **[Resource tracking](https://github.com/adeptum-labs/hombre/wiki/Resource-Tracking)**:
-  what Hombre gives back when a program ends or is killed.
-- **[System monitor](https://github.com/adeptum-labs/hombre/wiki/System-Monitor)**:
-  what F12 shows and does, with screenshots.
-- **[HombreShell](https://github.com/adeptum-labs/hombre/wiki/HombreShell)**:
-  builtins, commands and keys.
-- **[Developer notes](https://github.com/adeptum-labs/hombre/wiki/Developer-Notes)**:
-  make targets, tests, boot checks and the probe script.
+  `Forbid`, `Disable` and the AmigaOS locks still exclude other tasks.
 
 ## Quick start
 
@@ -77,11 +46,13 @@ make run DISK="path/to/Workbench.dms"
 
 `DISK=` is the floppy in DF0:, a DMS archive or a raw ADF image. `DISK1=`,
 `DISK2=` and `DISK3=` put disks in DF1: to DF3:. Without `DISK=`, Hombre
-boots a generated test disk. The machine has four processor cores, and
-Amiga tasks run on all of them; `SMP=` sets another number. In the system
-monitor, F12, you can put them all on one core.
+boots a generated test disk.
 
 Hombre ships no AmigaOS files. Use your own, legally owned AmigaOS disks.
+
+Hombre runs the disk's `S:Startup-Sequence`. On the Workbench 3.1 disk it
+ends with `LoadWB`, so you land on the Workbench. Press Ctrl+D while Hombre
+boots to stop the script and get the shell prompt instead.
 
 Add a hard disk image with `HDF=`. `mkhdf` makes one, here a 128 MB disk
 whose bootable DH0: holds a copy of the floppy:
@@ -92,21 +63,52 @@ build/tools/mkhdf --size 128 dh0.hdf "path/to/Workbench.dms"
 make run HDF=dh0.hdf
 ```
 
-`mkhdf --size 128 --empty FFS Work work.hdf` makes an empty FFS disk
-instead. `HDF1=` to `HDF3=` add more disks, and `HDF_BUS=ahci` or
-`HDF_BUS=nvme` puts them on a SATA or NVMe controller. Hombre writes to
-the image, so a file you save is there after the next boot.
+Hombre writes to the image, so a file you save is there after the next
+boot.
 
-Hombre runs the disk's `S:Startup-Sequence`. On the Workbench 3.1 disk it
-ends with `LoadWB`, so you land on the Workbench. Press Ctrl+D while Hombre
-boots to stop the script and get the shell prompt instead.
+`make test` runs the host unit tests and `make check` the headless boot
+checks.
+[Getting started](https://github.com/adeptum-labs/hombre/wiki/Getting-Started)
+has the other options of `make run`, and the
+[Developer notes](https://github.com/adeptum-labs/hombre/wiki/Developer-Notes)
+the other checks.
 
-`make test` runs the host unit tests and `make check` runs the headless
-boot checks on four cores; `make check-mp` checks tasks side by side on up
-to 32 cores. See the
-[Developer notes](https://github.com/adeptum-labs/hombre/wiki/Developer-Notes).
+## Documentation
 
-## Third-party code
+The wiki has the full story:
+
+- **[Feature tour](https://github.com/adeptum-labs/hombre/wiki/Feature-Tour)**:
+  the Workbench, Amiga programs, Preferences, the shell and disks, with
+  screenshots.
+- **[Getting started](https://github.com/adeptum-labs/hombre/wiki/Getting-Started)**:
+  requirements, building, and booting your Workbench disks.
+- **[HombreShell](https://github.com/adeptum-labs/hombre/wiki/HombreShell)**:
+  builtins, commands and keys.
+- **[System monitor](https://github.com/adeptum-labs/hombre/wiki/System-Monitor)**:
+  what F12 shows and does, with screenshots.
+- **[Compatibility and status](https://github.com/adeptum-labs/hombre/wiki/Compatibility-and-Status)**:
+  what runs today and what comes next.
+- **[Library coverage](https://github.com/adeptum-labs/hombre/wiki/Library-Coverage)**:
+  how much of each AmigaOS 3.9 library Hombre implements.
+- **[Supported hardware](https://github.com/adeptum-labs/hombre/wiki/Supported-Hardware)**:
+  the processor, firmware, display, input and disks Hombre needs.
+- **[How it works](https://github.com/adeptum-labs/hombre/wiki/How-It-Works)**:
+  the design, explained with diagrams.
+- **[The kernel](https://github.com/adeptum-labs/hombre/wiki/Kernel)**:
+  what it does and the data it keeps, with diagrams.
+- **[Multiple cores](https://github.com/adeptum-labs/hombre/wiki/Multiple-Cores)**:
+  how Amiga programs stay correct when tasks run on all cores.
+- **[The scheduler](https://github.com/adeptum-labs/hombre/wiki/Scheduler)**:
+  which task runs where, idle cores and how many tasks there can be.
+- **[Resource tracking](https://github.com/adeptum-labs/hombre/wiki/Resource-Tracking)**:
+  what Hombre gives back when a program ends or is killed.
+- **[Developer notes](https://github.com/adeptum-labs/hombre/wiki/Developer-Notes)**:
+  make targets, tests, boot checks and the probe script.
+
+## License
+
+Hombre is free software under the GNU General Public License, version 3 or
+later. See `LICENSE`.
 
 Hombre decodes PNG and JPEG pictures with
 [Wuffs](https://github.com/google/wuffs), kept as a git submodule in
