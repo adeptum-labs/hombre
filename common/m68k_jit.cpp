@@ -264,7 +264,7 @@ void emit_window_check(Emitter& e, u32 n, u32 window, usize routine) {
 // exchange.
 u32 helper_hardware_update(const HardwareHooks* hardware, u32 address, u32 keep, u32 flip) {
     const u32 old = hardware->read(hardware->ctx, address, 1);
-    hardware->write(hardware->ctx, address, 1, (old & keep) ^ flip);
+    hardware->write(hardware->ctx, address, 1, ((old & keep) ^ flip) & 0xFF);
     return old;
 }
 
@@ -283,6 +283,10 @@ usize emit_hardware_write(Emitter& e, const HardwareHooks& hardware, u32 n) {
     emit_helper_enter(e);
     e.mov_rr(RSI, RCX, 32);
     e.mov_rr(RCX, RAX, 32);
+    if (n < 4) {
+        // A register keeps the bytes above those written.
+        e.alu_ri(Alu::And, RCX, n == 1 ? 0xFF : 0xFFFF, 32);
+    }
     e.mov_ri(RDI, reinterpret_cast<u64>(hardware.ctx), 64);
     e.mov_ri(RDX, n, 32);
     emit_helper_call(e, helper_address(hardware.write));
@@ -409,7 +413,7 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask,
     if (mask != kNoAddressMask) {
         e.alu_ri(Alu::And, RCX, static_cast<i32>(mask), 32);
     }
-    if (hardware.end != 0) {
+    if (hardware.present()) {
         emit_hardware_check(e, hardware, hardware_routine);
     }
     e.alu_ri(Alu::Add, RCX, static_cast<i32>(n), 64);
@@ -448,7 +452,8 @@ usize emit_update_byte(Emitter& e, const detail::Prelude& p, u32 mask, u32 windo
 // stack 16-byte aligned at every call made from block level. With a window,
 // given as its offset in guest memory, the access routines look for it, and
 // cpu is the first part of a ChainState. With hardware, they send its range to
-// the hooks, whose address they keep.
+// the hooks. They keep its functions and ctx, and its address for a change of
+// a byte, so it must stay where it is.
 void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
                   const HardwareHooks& hardware) {
     p.enter = e.size();
@@ -495,7 +500,7 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     usize hardware_read[3]{};
     usize hardware_write[3]{};
     usize hardware_update = 0;
-    if (hardware.end != 0) {
+    if (hardware.present()) {
         for (u32 i = 0; i < 3; ++i) {
             hardware_read[i] = emit_hardware_read(e, hardware, 1u << i);
             hardware_write[i] = emit_hardware_write(e, hardware, 1u << i);

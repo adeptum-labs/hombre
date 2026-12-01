@@ -690,6 +690,15 @@ void hardware_takes_the_accesses_of_its_range() {
     CHECK_EQ(r.get16(0xDFF096), 0u);
     CHECK_EQ(r.get32(0x9FFFFC), 0xCAFEF00Du);
 
+    // A write brings the hook only the bytes written, whatever else the
+    // register holds: MOVEM.W D0,$DFF100 ; ST $BFE001.
+    h.log.clear();
+    r.cpu().d[0] = 0x12345678;
+    CHECK_EQ(r.go(r.place({0x48B9, 0x0001, 0x00DF, 0xF100, 0x50F9, 0x00BF, 0xE001})),
+             ExitReason::Halt);
+    check_access(h, 0, true, 0xDFF100, 2, 0x5678);
+    check_access(h, h.log.size() - 1, true, 0xBFE001, 1, 0xFF);
+
     // An odd word address faults before it reaches the hardware.
     h.log.clear();
     CHECK_EQ(r.go(r.place({0x3039, 0x00DF, 0xF005})), ExitReason::AddressError);

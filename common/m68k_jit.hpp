@@ -139,6 +139,9 @@ struct HardwareHooks {
     void* ctx = nullptr;
     u32 start = 0;
     u32 end = 0;
+
+    // Whether there is any: a range that ends at 0 is none.
+    bool present() const { return end != 0; }
 };
 
 namespace detail {
@@ -315,8 +318,8 @@ public:
     // Has translated code send the accesses of a range to hardware, instead
     // of to guest memory, which may lack the range altogether. Instruction
     // fetches and natives still reach memory. Call after init, which removes
-    // it. Drops every block. False, changing nothing, if a function is
-    // missing, the range is empty or the code region has no room for the
+    // it. Drops every block. With several processors the caller holds the
+    // lock. False, changing nothing, if a function is missing, the range is empty or the code region has no room for the
     // routines.
     bool set_hardware(const HardwareHooks& hardware);
 
@@ -543,8 +546,8 @@ private:
     u32 block_limit_ = 64;
     u32 address_mask_ = 0xFFFFFFFF;
     u32 window_ = 0;  // the window the translated code looks for, if not 0
-    // The hardware translated code looks for, none while end is 0. Its
-    // address is written into the shared routines.
+    // The hardware translated code looks for, if present. Its address is
+    // written into the shared routines.
     HardwareHooks hardware_{};
     u64 budget_left_ = 0;  // blocks the outermost run has left
     u32 run_depth_ = 0;
