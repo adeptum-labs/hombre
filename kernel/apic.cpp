@@ -146,11 +146,23 @@ void init_lapic() {
     write_reg(kRegEsr, 0);
 }
 
+// The calling CPU's timer, as its TickPace changes it.
+struct LapicTimer {
+    u32 left() const { return read_reg(kRegTimerCurrent); }
+    void periodic(u32 count) const { start(kLvtTimerPeriodic, count); }
+    void once(u32 count) const { start(0, count); }
+
+private:
+    static void start(u32 lvt_mode, u32 count) {
+        write_reg(kRegLvtTimer, lvt_mode | kApicTimerVector);
+        write_reg(kRegTimerInitial, count);
+    }
+};
+
 // The calling CPU's timer, at the rate the boot CPU's calibration gave.
 void start_timer() {
     write_reg(kRegTimerDivide, kTimerDivide16);
-    write_reg(kRegLvtTimer, kLvtTimerPeriodic | kApicTimerVector);
-    write_reg(kRegTimerInitial, calibrated_initial_count);
+    LapicTimer{}.periodic(calibrated_initial_count);
 }
 
 bool wait_for_ipi_delivery() {
@@ -380,8 +392,29 @@ bool apic_handle_timer_irq() {
     if (slice_end) {
         cpu.need_resched = true;
     }
+    LapicTimer timer;
+    cpu.pace.tick(timer, calibrated_initial_count);
     send_eoi();
     return slice_end;
+}
+
+void apic_slow_timer() {
+    constexpr u32 kSlower = kApicTimerHz / kApicSlowTimerHz;
+    const u32 slow_count = calibrated_initial_count > kApicMaxInitialCount / kSlower
+                               ? kApicMaxInitialCount
+                               : calibrated_initial_count * kSlower;
+    // The timer's interrupt changes its pace too.
+    const u64 flags = irq_save();
+    LapicTimer timer;
+    this_cpu().pace.slow(timer, calibrated_initial_count, slow_count);
+    irq_restore(flags);
+}
+
+void apic_resume_timer() {
+    const u64 flags = irq_save();
+    LapicTimer timer;
+    this_cpu().pace.resume(timer);
+    irq_restore(flags);
 }
 
 u64 timer_ticks() {

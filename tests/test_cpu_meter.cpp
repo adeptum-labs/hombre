@@ -200,9 +200,74 @@ void a_reused_slot_keeps_nothing_from_another_processor() {
     CHECK_EQ(meter.task_permille(4, 0x6000), 1000u);
 }
 
+// A processor whose ticks are slowed while it halts has few samples of that
+// time: it is measured against the window, in which it was busy for those of its
+// samples that say so.
+void a_slowed_processor_is_measured_against_the_window() {
+    CpuMeter meter;
+    for (u32 i = 0; i < CpuMeter::kWindowSamples; ++i) {
+        if (i < 100) {
+            meter.sample(1, 4, 0x5000, false);
+        } else if (i == 100) {
+            meter.slowed(1, true);
+        } else if (i % 100 == 0) {
+            meter.sample(1, -1, 0, true);
+        }
+        if (i == 500) {
+            CHECK_EQ(meter.busy_permille(1), 200u);  // running figures
+            CHECK_EQ(meter.task_permille(4, 0x5000), 200u);
+        }
+        meter.sample(0, 0, 0x1000, true);
+    }
+    CHECK_EQ(meter.busy_permille(1), 100u);
+    CHECK_EQ(meter.task_permille(4, 0x5000), 100u);
+}
+
+// Short halts bring no slow tick at all.
+void a_processor_slowed_between_its_busy_samples_is_not_all_busy() {
+    CpuMeter meter;
+    for (u32 i = 0; i < CpuMeter::kWindowSamples; ++i) {
+        if (i % 4 == 0) {
+            meter.sample(1, 4, 0x5000, false);
+            meter.slowed(1, true);
+            meter.slowed(1, false);
+        }
+        meter.sample(0, 0, 0x1000, true);
+    }
+    CHECK_EQ(meter.busy_permille(1), 250u);
+    CHECK_EQ(meter.task_permille(4, 0x5000), 250u);
+}
+
+void a_processor_stays_slowed_from_window_to_window() {
+    CpuMeter meter;
+    meter.slowed(1, true);
+    tick_cores<1>(meter, CpuMeter::kWindowSamples, {-1});
+    CHECK_EQ(meter.busy_permille(1), 0u);
+    // It goes on halfway through the next one, with no slow tick before.
+    for (u32 i = 0; i < CpuMeter::kWindowSamples; ++i) {
+        if (i == 500) {
+            meter.slowed(1, false);
+        }
+        if (i >= 500) {
+            meter.sample(1, 4, 0x5000, false);
+        }
+        meter.sample(0, 0, 0x1000, true);
+    }
+    CHECK_EQ(meter.busy_permille(1), 500u);
+    // A window it was not slowed in is measured by its own ticks again.
+    for (u32 i = 0; i < CpuMeter::kWindowSamples; ++i) {
+        if (i % 2 == 0) {
+            meter.sample(1, 4, 0x5000, false);
+        }
+        meter.sample(0, 0, 0x1000, true);
+    }
+    CHECK_EQ(meter.busy_permille(1), 1000u);
+}
+
 void a_processor_out_of_range_counts_nowhere() {
     CpuMeter meter;
     meter.sample(CpuMeter::kMaxCores, 0, 0x1000, false);
+    meter.slowed(CpuMeter::kMaxCores, true);
     CHECK_EQ(meter.busy_permille(0), 0u);
     CHECK_EQ(meter.task_permille(0, 0x1000), 0u);
 }
@@ -222,6 +287,9 @@ int main() {
     each_processor_is_measured_by_its_own_ticks();
     no_task_has_more_than_one_processor();
     a_reused_slot_keeps_nothing_from_another_processor();
+    a_slowed_processor_is_measured_against_the_window();
+    a_processor_slowed_between_its_busy_samples_is_not_all_busy();
+    a_processor_stays_slowed_from_window_to_window();
     a_processor_out_of_range_counts_nowhere();
     return check::finish("test_cpu_meter");
 }

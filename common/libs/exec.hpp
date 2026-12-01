@@ -412,6 +412,10 @@ struct TaskHost {
     void (*serialize)(void* ctx) = nullptr;
     // One turn of a wait for another processor, such as for the lock.
     void (*relax)(void* ctx) = nullptr;
+    // Slows the calling processor's timer tick, for halts that only a kick is
+    // to end, and gives it the normal rate again before the processor goes on
+    // to anything else. Optional.
+    void (*slow_tick)(void* ctx, bool slow) = nullptr;
 };
 
 // Called at slice end, yield points, and before idling in Wait/Delay to
@@ -1303,8 +1307,9 @@ private:
     // With may_switch a processor other than the first, which polls for
     // none, halts again after each interrupt without the lock until it is
     // kicked, for as long as input can come and it is not the lock's owner.
-    // Without, it keeps its task whatever else is ready: it comes back at each
-    // interrupt, and no task any processor may take wakes it.
+    // Its timer tick is slow meanwhile. Without, it keeps its task whatever
+    // else is ready: it comes back at each interrupt, and no task any
+    // processor may take wakes it.
     bool idle_core(bool may_switch);
     // Whether a task runs on another processor, or is ready there.
     bool others_may_run() const;

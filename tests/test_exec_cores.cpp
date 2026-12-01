@@ -177,6 +177,7 @@ public:
         h.halt = halt;
         h.serialize = serialize;
         h.relax = relax;
+        h.slow_tick = slow_tick;
         return h;
     }
 
@@ -223,6 +224,11 @@ public:
     std::vector<u32> destroyed;  // the slots whose stacks were freed
     u32 polls[Scheduler::kMaxCores]{};
     u32 halts[Scheduler::kMaxCores]{};
+    // Whether each processor's tick is slowed, how often it was, and how many
+    // of its halts began so.
+    bool slow[Scheduler::kMaxCores]{};
+    u32 slowings[Scheduler::kMaxCores]{};
+    u32 slow_halts[Scheduler::kMaxCores]{};
     bool halted[Scheduler::kMaxCores]{};
     bool slice_ended[Scheduler::kMaxCores]{};
     bool input = false;  // whether input can come, as a halt answers
@@ -245,6 +251,7 @@ protected:
         const u32 me = t_core;
         HOST_CHECK(!lock.held_by(me));
         ++halts[me];
+        slow_halts[me] += slow[me];
         if (before_halt) {
             std::exchange(before_halt, nullptr)();
         }
@@ -267,6 +274,7 @@ protected:
 
     virtual void wait_turn() {
         HOST_CHECK(++spins_ < kStuck);
+        HOST_CHECK(!slow[t_core]);
         if (on_relax) {
             std::exchange(on_relax, nullptr)();
         }
@@ -292,6 +300,7 @@ private:
         Processors& p = of(ctx);
         const u32 me = t_core;
         HOST_CHECK(p.current_[me] == from);
+        HOST_CHECK(!p.slow[me]);
         // Never onto a stack another processor runs or stands on.
         for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
             HOST_CHECK(core == me || p.current_[core] != to);
@@ -317,6 +326,7 @@ private:
         Processors& p = of(ctx);
         // Polls without end are a processor that never halts.
         HOST_CHECK(++p.polls[t_core] < kStuck);
+        HOST_CHECK(!p.slow[t_core]);
         if (p.on_poll) {
             std::exchange(p.on_poll, nullptr)();
         }
@@ -330,6 +340,16 @@ private:
     }
     static void serialize(void* ctx) { of(ctx).entering_new_code(); }
     static void relax(void* ctx) { of(ctx).wait_turn(); }
+    // Changed only without the lock, and only to the other rate. A processor
+    // that is slowed goes to nothing but its halt.
+    static void slow_tick(void* ctx, bool slow) {
+        Processors& p = of(ctx);
+        const u32 me = t_core;
+        HOST_CHECK(!p.lock.held_by(me));
+        HOST_CHECK(p.slow[me] != slow);
+        p.slow[me] = slow;
+        p.slowings[me] += slow;
+    }
 
     // Where a processor that waits hands the thread: to the one that ran it
     // last, or processor 1 for processor 0 before any did.
@@ -2165,6 +2185,60 @@ void idle_unlocked_expires_the_timers() {
     CHECK_EQ(slot(slot_of(w_task)).state, TaskState::Ready);
 }
 
+// A halt that only a kick ends needs no tick: it is slowed once for the whole of
+// it, through every other interrupt, and has its rate again before the
+// processor takes the lock. The first processor's tick stays.
+void a_halt_until_a_kick_has_a_slow_tick() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // the kicked processor takes the boot task
+        check::fail(__FILE__, __LINE__, "the boot task gave its processor back");
+    };
+    CHECK(m.cores.go(1));  // takes nothing, and halts
+    CHECK(m.cores.halted[1]);
+    CHECK(m.cores.slow[1]);
+    for (u32 interrupt = 0; interrupt < 3; ++interrupt) {
+        CHECK(m.cores.go(1));
+        CHECK(m.cores.slow[1]);
+    }
+    CHECK_EQ(m.cores.slowings[1], 1u);
+    CHECK_EQ(m.cores.slow_halts[1], m.cores.halts[1]);
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(t_core, 1u);
+    CHECK(!m.cores.slow[1]);
+    CHECK_EQ(m.cores.slowings[0], 0u);
+}
+
+// A kick between the processor's last look and its halt ends the halt, and the
+// tick has its rate again.
+void a_kick_as_the_tick_slows_leaves_it_normal() {
+    CoresRig m;
+    m.cores.input = true;
+    m.cores.before_halt = [&] {
+        CHECK(m.cores.slow[1]);
+        ExecTest::kick(g_exec, 1);
+    };
+    CHECK(m.cores.go(1));  // the kicked halt, then one that stays
+    CHECK_EQ(m.cores.halts[1], 2u);
+    CHECK_EQ(m.cores.slowings[1], 2u);
+}
+
+// Where no input can come, a processor looks around at every interrupt, with its
+// normal tick while it does.
+void a_slow_halt_with_no_input_to_come_ends_at_an_interrupt() {
+    CoresRig m;
+    m.cores.input = true;
+    CHECK(m.cores.go(1));
+    CHECK(m.cores.slow[1]);
+    m.cores.input = false;
+    const u32 polls = m.cores.polls[1];
+    CHECK(m.cores.go(1));
+    CHECK_EQ(m.cores.polls[1], polls + 1);
+}
+
 // With input to wake them, the processors other than the first stay halted
 // through their interrupts, without the lock, until they are kicked. The first
 // looks around at every interrupt.
@@ -2233,6 +2307,7 @@ void an_idle_owner_looks_around_at_every_interrupt() {
     CHECK(looked);
     CHECK_EQ(t_core, 1u);
     CHECK(!slot(0).suspended);
+    CHECK_EQ(m.cores.slowings[1], 0u);  // it needs every tick
     ExecTest::hold_switches(g_exec, 0);
 }
 
@@ -2271,6 +2346,7 @@ void a_held_processor_looks_around_at_every_interrupt() {
     went_on = true;
     CHECK_EQ(t_core, 1u);
     CHECK_EQ(slot(0).state, TaskState::Running);
+    CHECK_EQ(m.cores.slowings[1], 0u);  // it needs every tick
     ExecTest::hold_switches(g_exec, 0);
 }
 
@@ -4103,6 +4179,9 @@ int main() {
     no_processor_polls_during_a_forbid();
     idle_unlocked_drops_the_lock_around_the_halt();
     idle_unlocked_expires_the_timers();
+    a_halt_until_a_kick_has_a_slow_tick();
+    a_kick_as_the_tick_slows_leaves_it_normal();
+    a_slow_halt_with_no_input_to_come_ends_at_an_interrupt();
     an_idle_processor_stays_halted_until_kicked();
     an_idle_owner_looks_around_at_every_interrupt();
     a_held_processor_looks_around_at_every_interrupt();

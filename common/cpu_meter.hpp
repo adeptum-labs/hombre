@@ -32,6 +32,10 @@ namespace hombre {
 // samples itself from its own timer interrupt, so each count is one word
 // changed atomically and nothing locks. The ticks of processor 0 close the
 // window, and the figures are read from its interrupt.
+//
+// A processor is measured by its own ticks. One that slowed them while it
+// halted is measured against the window, of which processor 0 counts the
+// ticks: the time it has few or no samples of counts as idle.
 class CpuMeter {
 public:
     static constexpr u32 kWindowSamples = 1000;
@@ -55,6 +59,19 @@ public:
         }
     }
 
+    // Told by processor core as it slows its ticks, and as they come at their
+    // normal rate again.
+    void slowed(u32 core, bool slow) {
+        if (core >= kMaxCores) {
+            return;
+        }
+        if (slow) {
+            __atomic_fetch_or(&slow_[core], kSlowNow | kSlowInWindow, __ATOMIC_RELAXED);
+        } else {
+            __atomic_fetch_and(&slow_[core], ~kSlowNow, __ATOMIC_RELAXED);
+        }
+    }
+
     u32 busy_permille(u32 core) const {
         if (core >= kMaxCores) {
             return 0;
@@ -63,7 +80,7 @@ public:
             return busy_[core];
         }
         const u64 ticks = load(ticks_[core]);
-        return permille(high(ticks), low(ticks));
+        return permille(high(ticks), running_ticks(core));
     }
 
     // The task's share of one processor, on whichever it ran.
@@ -79,7 +96,7 @@ public:
         for (u32 core = 0; core < kMaxCores; ++core) {
             const u64 ran = load(ran_[core][slot]);
             if (high(ran) == task_addr) {
-                share += permille(low(ran), low(load(ticks_[core])));
+                share += permille(low(ran), running_ticks(core));
             }
         }
         return at_most_whole(share);
@@ -107,6 +124,22 @@ private:
     // Ticks at a window's edge may count for one side only.
     static u32 at_most_whole(u32 share) { return share > 1000 ? 1000 : share; }
 
+    // The bits of a processor's word in slow_: its ticks are slow, and were at
+    // some time in the window under way.
+    static constexpr u32 kSlowNow = 1;
+    static constexpr u32 kSlowInWindow = 2;
+
+    // What a processor's counts are shares of, with own of its ticks and
+    // window of processor 0's.
+    static u32 measured_by(u32 own, u32 window, bool slowed) {
+        return slowed && window > own ? window : own;
+    }
+
+    u32 running_ticks(u32 core) const {
+        return measured_by(low(load(ticks_[core])), low(load(ticks_[0])),
+                           __atomic_load_n(&slow_[core], __ATOMIC_RELAXED) != 0);
+    }
+
     // A task's word holds its address above the ticks that found it running;
     // one of another task in the slot starts over.
     static void count_task(u64& ran, u32 task_addr) {
@@ -119,10 +152,16 @@ private:
     }
 
     void publish() {
+        // Processor 0 comes first: its ticks are the window.
         u32 ticks[kMaxCores];
         for (u32 core = 0; core < kMaxCores; ++core) {
             const u64 counted = __atomic_exchange_n(&ticks_[core], 0, __ATOMIC_RELAXED);
-            ticks[core] = low(counted);
+            // Ticks slow now are slow in the window that starts, too.
+            const u32 slow = __atomic_fetch_and(&slow_[core], kSlowNow, __ATOMIC_RELAXED);
+            if ((slow & kSlowNow) != 0) {
+                __atomic_fetch_or(&slow_[core], kSlowInWindow, __ATOMIC_RELAXED);
+            }
+            ticks[core] = measured_by(low(counted), core == 0 ? 0 : ticks[0], slow != 0);
             busy_[core] = permille(high(counted), ticks[core]);
         }
         for (u32 slot = 0; slot < Scheduler::kMaxTasks; ++slot) {
@@ -145,6 +184,8 @@ private:
     u64 ran_[kMaxCores][Scheduler::kMaxTasks]{};
     // The task each slot was last seen to hold.
     u32 tasks_[Scheduler::kMaxTasks]{};
+    // Per processor the kSlow bits.
+    u32 slow_[kMaxCores]{};
     // The figures of the window closed last.
     u32 busy_[kMaxCores]{};
     Share published_[Scheduler::kMaxTasks]{};

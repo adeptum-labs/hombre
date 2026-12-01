@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../common/tick_pace.hpp"
 #include "../common/types.hpp"
 
 namespace hombre {
@@ -41,6 +42,8 @@ struct PerCpu {
     // The CPU's number among those that run tasks, counted from 0 without a
     // gap; the boot CPU is 0.
     u32 core;
+    // The rate of its timer.
+    TickPace pace;
 };
 
 // Points the calling CPU's GS base at cpu so this_cpu() finds it.
@@ -52,6 +55,7 @@ inline void percpu_init(PerCpu& cpu, u32 cpu_id) {
     cpu.need_resched = false;
     cpu.halted = false;
     cpu.core = 0;
+    cpu.pace = TickPace{};
     const u64 base = reinterpret_cast<u64>(&cpu);
     asm volatile("wrmsr"
                  :

@@ -7561,12 +7561,20 @@ bool Exec::idle_core(bool may_switch) {
     // keeps its task may resume it itself, which kicks nobody.
     const bool stays = may_switch && me != 0 && !task_host_.lock->owned_by(me);
     release_core();
+    // Such a halt has no use for the ticks.
+    const bool slowed = stays && task_host_.slow_tick != nullptr;
+    if (slowed) {
+        task_host_.slow_tick(task_host_.ctx, true);
+    }
     bool input = false;
     do {
         input = task_host_.halt(task_host_.ctx, &kicks_[me], seen);
         // With no input to come, every processor looks whether every task
         // waits.
     } while (stays && input && __atomic_load_n(&kicks_[me], __ATOMIC_ACQUIRE) == seen);
+    if (slowed) {
+        task_host_.slow_tick(task_host_.ctx, false);
+    }
     (void)acquire_core();
     idle_cores_ &= ~(1u << me);
     return input;

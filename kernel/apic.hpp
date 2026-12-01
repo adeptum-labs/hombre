@@ -35,6 +35,8 @@ inline constexpr u8 kIpiWakeVector = 0xC0;
 inline constexpr u8 kIpiTlbVector = 0xE0;
 inline constexpr u8 kApicSpuriousVector = 0xFF;
 inline constexpr u32 kApicTimerHz = 1000;
+// The rate of the timer while a CPU's halt needs no tick.
+inline constexpr u32 kApicSlowTimerHz = 10;
 inline constexpr u64 kApicReschedTicks = 4;
 
 inline void irq_enable() {
@@ -103,6 +105,12 @@ bool apic_active();
 // Updates the calling CPU's tick counters and sends EOI for the periodic timer
 // vector. True when this tick ends a time slice.
 bool apic_handle_timer_irq();
+
+// apic_slow_timer slows the calling CPU's running timer to kApicSlowTimerHz.
+// apic_resume_timer has it go on at kApicTimerHz, first with what was left of
+// the period the slowing cut short.
+void apic_slow_timer();
+void apic_resume_timer();
 
 u64 timer_ticks();
 

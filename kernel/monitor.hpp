@@ -100,6 +100,10 @@ void monitor_set_host(const MonitorHost& host);
 // was doing.
 void monitor_core_tick();
 
+// Called by a processor as it slows its timer's ticks, and as it has them at
+// their normal rate again.
+void monitor_core_slowed(bool slow);
+
 // Called on every tick of the boot processor's timer.
 void monitor_timer_tick(const TrapFrame& frame);
 

@@ -25,6 +25,7 @@
 
 #include "../common/serial.hpp"
 #include "apic.hpp"
+#include "monitor.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
@@ -70,11 +71,13 @@ void kick(void*, u32 core) {
 }
 
 // Interrupts come on only as the processor halts, so a kick sent after the
-// look at the count ends the halt.
+// look at the count ends the halt, as does the interrupt that follows the end
+// of the machine's work.
 bool halt(void*, const u32* kicks, u32 seen) {
     PerCpu& cpu = this_cpu();
     irq_disable();
-    if (__atomic_load_n(kicks, __ATOMIC_ACQUIRE) == seen) {
+    if (__atomic_load_n(kicks, __ATOMIC_ACQUIRE) == seen &&
+        !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
         cpu.halted = true;
         asm volatile("sti; hlt" : : : "memory");
         cpu.halted = false;
@@ -87,6 +90,18 @@ bool halt(void*, const u32* kicks, u32 seen) {
         halt_cpu();
     }
     return usb_keyboard_status() == UsbStatus::Ready;
+}
+
+void slow_tick(void*, bool slow) {
+    // The meter hears of slow ticks from before they start until after they
+    // end.
+    if (slow) {
+        monitor_core_slowed(true);
+        apic_slow_timer();
+    } else {
+        apic_resume_timer();
+        monitor_core_slowed(false);
+    }
 }
 
 void serialize(void*) {
@@ -147,6 +162,7 @@ void task_cores_host(TaskHost& host) {
     host.halt = halt;
     host.serialize = serialize;
     host.relax = relax;
+    host.slow_tick = slow_tick;
 }
 
 void task_cores_start() {
@@ -234,6 +250,10 @@ bool task_cores_sample(u32 core, CoreSample& out) {
 
 void task_cores_halt_machine() {
     __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
+    // A processor halted until it is kicked has few ticks to see this by.
+    for (u32 core = 0; core < core_count; ++core) {
+        smp_wake(cpu_of[core]);
+    }
     halt_cpu();
 }
 

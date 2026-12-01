@@ -699,6 +699,13 @@ void monitor_core_tick() {
     cpu_meter.sample(core, slot, task, cpu_halted() || !let_run);
 }
 
+void monitor_core_slowed(bool slow) {
+    u32 core = 0;
+    if (task_cores_self(core)) {
+        cpu_meter.slowed(core, slow);
+    }
+}
+
 void monitor_timer_tick(const TrapFrame& frame) {
     static constexpr UsbFilter filter{&take_key_report, &mouse_report_passes};
     usb_pump_from_interrupt(&filter);

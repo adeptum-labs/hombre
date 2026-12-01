@@ -82,7 +82,8 @@ void task_cores_tick(const TrapFrame& frame, bool slice_end, m68k::Jit& jit);
 bool task_cores_sample(u32 core, CoreSample& out);
 
 // Ends the work of the machine: the caller, which holds the lock, halts for
-// good, and every other processor does as it next waits for the lock.
+// good, and every other processor does as it next waits for the lock or comes
+// out of a halt, which the caller interrupts.
 [[noreturn]] void task_cores_halt_machine();
 
 }
