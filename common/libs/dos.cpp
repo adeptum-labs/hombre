@@ -48,10 +48,12 @@ constexpr u32 kConsoleIn = 0;  // the handle slots of pr_CIS and pr_COS
 constexpr u32 kConsoleOut = 1;
 // How many bytes a CON: or RAW: window counts as having for a read.
 constexpr u32 kConReadable = 0x7FFFFFFF;
-// A handle BPTR carries the slot generation in its top byte, above the
-// handle's address >> 2.
+// A handle BPTR carries the low two bits of the slot generation in its top
+// two bits, which the shift of BADDR drops: a program that reads the
+// FileHandle through the BPTR finds it.
 constexpr u32 kHandleBptrMask = 0x003FFFFF;
-constexpr u32 kHandleGenerationShift = 24;
+constexpr u32 kHandleGenerationShift = 30;
+constexpr u32 kHandleGenerationMask = 3;
 constexpr u32 kMaxName = 256;                // bytes of a guest name dos reads, NUL included
 constexpr u32 kMaxLine = Dos::kMaxArgs + 1;  // a ReadArgs line, its newline included
 constexpr u32 kMaxTemplate = 512;
@@ -714,7 +716,8 @@ struct DosOps {
         const i64 slot = d.handle_chunks_.number_at(static_cast<u64>(bptr & kHandleBptrMask)
                                                     << 2);
         if (slot < 0 || d.files_[slot].stream == Dos::Stream::Closed ||
-            (bptr >> kHandleGenerationShift) != d.files_[slot].generation) {
+            (bptr >> kHandleGenerationShift) !=
+                (d.files_[slot].generation & kHandleGenerationMask)) {
             return -1;
         }
         return slot;
@@ -754,7 +757,7 @@ struct DosOps {
 
     static u32 handle_bptr(const Dos& d, u32 slot) {
         return (d.handle_chunks_.address(slot) >> 2) |
-               (static_cast<u32>(d.files_[slot].generation) << kHandleGenerationShift);
+               ((d.files_[slot].generation & kHandleGenerationMask) << kHandleGenerationShift);
     }
     static u32 lock_bptr(const Dos& d, u32 slot) { return d.lock_chunks_.address(slot) >> 2; }
     static u32 assign_lock_bptr(const Dos& d, u32 slot) {

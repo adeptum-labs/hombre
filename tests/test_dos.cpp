@@ -608,8 +608,9 @@ i32 as_signed(u32 v) {
     return static_cast<i32>(v);
 }
 
-// Where the FileHandle a BPTR names sits; the generation is above bit 22.
-u32 handle_at(u32 bptr) { return (bptr & 0x003FFFFFu) << 2; }
+// Where the FileHandle a BPTR names sits, as BADDR gives it: the generation
+// in the top two bits goes with the shift.
+u32 handle_at(u32 bptr) { return bptr << 2; }
 
 // --- layout -------------------------------------------------------------
 

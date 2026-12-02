@@ -74,7 +74,7 @@ struct Libraries {
         return r.m.cpu.d[0];
     }
 
-    u32 port_of(u32 fh) const { return r.get32(((fh & 0x003FFFFF) << 2) + fh_Type); }
+    u32 port_of(u32 fh) const { return r.get32((fh << 2) + fh_Type); }
 
     std::string read(u32 fh, u32 length = 64) {
         u8 buffer[256];
