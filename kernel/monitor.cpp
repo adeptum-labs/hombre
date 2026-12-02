@@ -699,6 +699,10 @@ void monitor_set_host(const MonitorHost& host) {
     monitor_host = host;
 }
 
+void monitor_log(const char* text) {
+    log_text(text);
+}
+
 bool monitor_reserve_task(u32 slot) {
     return cpu_meter.reserve(slot);
 }

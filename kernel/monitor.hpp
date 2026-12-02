@@ -118,4 +118,8 @@ bool monitor_reserve_task(u32 slot);
 // Called on every tick of the boot processor's timer.
 void monitor_timer_tick(const TrapFrame& frame);
 
+// Queues a line for the serial log from an interrupt, which writes it
+// between the lines other code writes; dropped when the queue is full.
+void monitor_log(const char* text);
+
 }

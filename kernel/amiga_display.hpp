@@ -71,6 +71,10 @@ inline constexpr BitSpreadTable kBitSpread = make_bit_spread_table();
 // only those two rectangles reach video memory, which is slow to write and
 // slower to read. Without a shadow large enough for the box, a move draws
 // the screen under both places again from its bitmap.
+//
+// While a program shows the chip set's own display, its lines fill the
+// framebuffer instead, and the front screen and the pointer are not drawn
+// until the program gives the display back.
 class AmigaDisplay {
 public:
     constexpr AmigaDisplay() = default;
@@ -131,7 +135,11 @@ public:
     // While covered, as by the system monitor, nothing is drawn; the owner
     // refreshes the front screen after uncovering it. An interrupt may cover
     // the display, which then stops at the row it is on.
-    void set_covered(bool covered) { covered_ = covered; }
+    void set_covered(bool covered) {
+        covered_ = covered;
+        // What covered the chip set's display is drawn over in full.
+        chipset_stale_ = chipset_stale_ || (!covered && chipset_);
+    }
 
     // A refresh is under way, or the adapter is changing mode: what an
     // interrupt must not draw over or take the framebuffer in.
@@ -207,7 +215,7 @@ public:
         if (!busy_.try_lock(kHolder)) {
             return false;
         }
-        const bool idle = !covered_ && shadowed() && applied_screen_ != 0;
+        const bool idle = !covered_ && !chipset_ && shadowed() && applied_screen_ != 0;
         if (idle) {
             const PointerAt at = where();
             pointer_x_ = at.x;
@@ -220,6 +228,47 @@ public:
         Framebuffer::flush();
         busy_.unlock();
         return idle;
+    }
+
+    // For an interrupt: shows the chip set's display, a window of width by
+    // height pixels scaled to fit the framebuffer, as move_pointer_if_idle
+    // draws, only when nobody draws, the display is not covered and the
+    // adapter keeps its mode. draw(put, whole) puts rows of width 0xRRGGBB
+    // pixels through put(row, pixels); whole says the framebuffer was
+    // cleared, so every row is to be put. False when it drew nothing.
+    template <typename Draw>
+    bool draw_chipset_if_idle(u32 width, u32 height, Draw draw) {
+        if (!busy_.try_lock(kHolder)) {
+            return false;
+        }
+        const bool idle = !covered_ && !switching_ && width > 0 && height > 0;
+        if (idle) {
+            const bool whole = !chipset_ || chipset_stale_ || width != chipset_width_ ||
+                               height != chipset_height_;
+            if (whole) {
+                enter_chipset(width, height);
+            }
+            draw([this](u32 row, const u32* pixels) { put_chipset_row(row, pixels); }, whole);
+        }
+        Framebuffer::flush();
+        busy_.unlock();
+        return idle;
+    }
+
+    // For an interrupt: gives the display back to the front screen, which
+    // the next refresh clears and draws whole. False, to be tried again,
+    // while somebody draws.
+    bool end_chipset_if_idle() {
+        if (!busy_.try_lock(kHolder)) {
+            return false;
+        }
+        if (chipset_) {
+            chipset_ = false;
+            applied_screen_ = 0;
+            chipset_left_ = true;
+        }
+        busy_.unlock();
+        return true;
     }
 
     u32 box_x() const { return box_x_; }
@@ -246,6 +295,7 @@ private:
     static constexpr u32 kMaxColours = 1u << kMaxPlanes;
     static constexpr u32 kBorder = 0xAAAAAA;
     static constexpr u32 kBars = 0x000000;
+    static constexpr u32 kChipsetBorder = 0x000000;
 
     // Holds the display for the code that changes it, which waits for an
     // interrupt's move of the pointer to end. drawing() is true from before
@@ -291,7 +341,7 @@ private:
     }
 
     void draw_screen(m68k::Machine& m, u32 screen, const Rect& dirty) {
-        if (covered_) {
+        if (covered_ || chipset_) {
             return;
         }
         if (screen == 0) {
@@ -468,7 +518,7 @@ private:
     // With a shadow, shows the pointer as the state wants it: at its place
     // in its shape, or not at all.
     void sync_pointer() {
-        if (!shadowed() || covered_) {
+        if (!shadowed() || covered_ || chipset_) {
             return;
         }
         const bool reshaped = take_pointer_shape();
@@ -606,7 +656,37 @@ private:
             pointer_pixel_height_ = at_least_one(box_height_ / kPointerPixelsDown);
         }
         map_mode();
-        clear(deep ? kBars : kBorder, deep || kind_changed);
+        // The chip set's display may have drawn outside the box.
+        clear(deep ? kBars : kBorder, deep || kind_changed || chipset_left_);
+        chipset_left_ = false;
+    }
+
+    // Clears the framebuffer for the chip set's display and fits its window.
+    void enter_chipset(u32 width, u32 height) {
+        chipset_ = true;
+        chipset_stale_ = false;
+        chipset_width_ = width;
+        chipset_height_ = height;
+        const Fit fit = fit_square(static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height()),
+                                   width, height);
+        chipset_fit_ = Fit{fit.x, fit.y, fit.width < kMaxBoxWidth ? fit.width : kMaxBoxWidth,
+                           fit.height};
+        pointer_drawn_ = false;
+        fb_.fill(kChipsetBorder);
+    }
+
+    // Row row of the chip set's window, its pixels in 0xRRGGBB, on the host
+    // rows it covers.
+    void put_chipset_row(u32 row, const u32* pixels) {
+        const Fit& fit = chipset_fit_;
+        const u64 top = fit.y + u64{row} * fit.height / chipset_height_;
+        const u64 bottom = fit.y + u64{row + 1} * fit.height / chipset_height_;
+        for (u64 i = 0; i < fit.width; ++i) {
+            plain_[i] = fb_.pixel_value(pixels[i * chipset_width_ / fit.width]);
+        }
+        for (u64 y = top; y < bottom && y < fb_.height(); ++y) {
+            fb_.store_row(fit.x, y, plain_, fit.width);
+        }
     }
 
     // The dirty part of a deep screen, a row at a time: its pixels from the
@@ -852,6 +932,15 @@ private:
     const DisplayState* state_ = nullptr;
     volatile bool covered_ = false;
     volatile bool switching_ = false;
+    // The chip set's display: whether it is shown, its window and where
+    // that lies, whether it was covered since it was drawn, and whether the
+    // front screen is to clear the whole framebuffer when it comes back.
+    bool chipset_ = false;
+    bool chipset_stale_ = false;
+    bool chipset_left_ = false;
+    u32 chipset_width_ = 0;
+    u32 chipset_height_ = 0;
+    Fit chipset_fit_{};
     u32 drawing_ = 0;
     SpinLock busy_;
 };

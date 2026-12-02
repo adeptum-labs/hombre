@@ -31,6 +31,7 @@
 #include "../common/dos_date.hpp"
 #include "../common/format.hpp"
 #include "../common/hardware/amiga_hardware.hpp"
+#include "../common/hardware/copper.hpp"
 #include "../common/hardware/rom_image.hpp"
 #include "../common/libs/audio_device.hpp"
 #include "../common/libs/battclock_resource.hpp"
@@ -183,6 +184,19 @@ constinit RawKeyTracker raw_tracker{};
 // The mouse buttons the last mouse report held.
 constinit u8 raw_mouse_buttons = 0;
 
+// The chip set's display: the copper's last frame, the frame it was run
+// for and its standard, whether that frame is drawn, and whether the
+// display shows it. The tick of the boot processor alone touches these.
+constinit CopperFrame copper_frame{};
+constinit WindowTracker copper_window{};
+constinit u64 copper_frame_number = ~0ull;
+constinit VideoStandard copper_standard = VideoStandard::Ntsc;
+constinit bool copper_drawn = true;
+constinit bool chipset_shown = false;
+// The task that last wrote the copper's location or DMA registers, which
+// gets them back from Hombre when it ends without giving them back itself.
+constinit volatile u32 copper_owner = 0;
+
 struct Console;
 
 // What a shell's line editor callbacks look up from their context.
@@ -311,6 +325,21 @@ void fail(const char* reason) {
     serial::write("\n");
 }
 
+// The copper and DMA as the system has them on an Amiga: the system's list
+// at COP1LC and the display's DMA on.
+void start_system_copper() {
+    constexpr u16 kBitplaneDma = 0x0100;
+    constexpr u16 kBlitterDma = 0x0040;
+    constexpr u16 kSpriteDma = 0x0020;
+    constexpr u16 kSystemDma = CustomChips::kSetClear | CustomChips::kDmaEnable |
+                               CustomChips::kCopperDma | kBitplaneDma | kBlitterDma | kSpriteDma;
+    CustomChips& chips = amiga_hardware.custom();
+    const u32 list = graphics.system_copper_list();
+    chips.write_word(CustomChips::COP1LCH, static_cast<u16>(list >> 16));
+    chips.write_word(CustomChips::COP1LCL, static_cast<u16>(list));
+    chips.write_word(CustomChips::DMACON, kSystemDma);
+}
+
 // Opens the default Amiga screen, when there is a framebuffer. Nothing is
 // drawn yet: a failure is logged and leaves the kernel's text console as the
 // display.
@@ -340,6 +369,7 @@ void open_amiga_screen(const BootInfo& info) {
     if (!image_datatype.init(machine, exec, intuition, dos)) {
         fail("image datatypes failed");
     }
+    start_system_copper();
     layers.set_graphics(graphics);
     console_device.set_display(graphics, intuition);
     con_handler.init(machine, exec, intuition, console_device, keymap_library);
@@ -1459,8 +1489,47 @@ u32 hardware_read(void* ctx, u32 address, u32 bytes) {
     return static_cast<AmigaHardware*>(ctx)->read(address, bytes);
 }
 
+// The task on this processor, as the scheduler has it: exec's own idea of
+// the running task holds only under the library lock.
+u32 running_task() {
+    u32 core = 0;
+    if (!task_cores_self(core)) {
+        return 0;
+    }
+    const i32 slot = exec.scheduler().current_of(core);
+    return slot >= 0 ? exec.scheduler().slot(static_cast<u32>(slot)).task_addr : 0;
+}
+
+constexpr u32 kCustomBase = 0xDFF000;
+
+bool takes_the_copper(u32 address) {
+    const u32 reg = address - kCustomBase;
+    return (reg >= CustomChips::COP1LCH && reg <= CustomChips::COPJMP2) ||
+           reg == CustomChips::DMACON;
+}
+
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
+    if (takes_the_copper(address)) {
+        copper_owner = running_task();
+    }
+}
+
+// A program that took the copper over and ended without pointing it back
+// at the system's list: the display goes back to the front screen.
+void give_back_copper_of(u32 task) {
+    if (task == 0 || task != copper_owner) {
+        return;
+    }
+    copper_owner = 0;
+    CustomChips& chips = amiga_hardware.custom();
+    const u32 list = graphics.system_copper_list();
+    if (list == 0 || chips.cop1lc() == list) {
+        return;
+    }
+    chips.write_word(CustomChips::COP1LCH, static_cast<u16>(list >> 16));
+    chips.write_word(CustomChips::COP1LCL, static_cast<u16>(list));
+    log_line("display: copper given back for an ended program");
 }
 
 constexpr bool is_console_printable(u8 c) {
@@ -1776,6 +1845,7 @@ void reclaim_after_program(u32 task) {
         exec.reset_task_signals();
     }
     reclaim_windows_of(task);
+    give_back_copper_of(task);
 }
 
 // A task exec removes, a program the Workbench started among them, leaves
@@ -1783,6 +1853,7 @@ void reclaim_after_program(u32 task) {
 void reclaim_after_task(void*, u32 task) {
     if (task != 0) {
         reclaim_windows_of(task);
+        give_back_copper_of(task);
     }
 }
 
@@ -2487,11 +2558,84 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     task_cores_tick(frame, slice_end, jit);
 }
 
+// The copper runs once a frame, at the first tick past the vertical blank,
+// after a program that waits for it has changed its list.
+constexpr u32 kCopperRunLine = 20;
+
+// Whether a program has the copper on a list of its own.
+bool chipset_wanted() {
+    CustomChips& chips = amiga_hardware.custom();
+    const u32 list = chips.cop1lc();
+    return chips.copper_dma_on() && list != 0 && list != graphics.system_copper_list();
+}
+
+void run_copper(const VideoNow& now) {
+    const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
+                                                               : m68k::kChipBytes;
+    run_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
+                     timing_of(now.standard), copper_frame);
+    copper_frame_number = now.frames;
+    copper_standard = now.standard;
+    copper_drawn = false;
+}
+
+// Draws the window's lines the frame changed, all of them when whole.
+template <typename Put>
+void draw_copper_lines(Put put, bool whole) {
+    if (whole) {
+        copper_window.invalidate();
+    }
+    const DisplayWindow window = display_window(copper_standard);
+    u32 pixels[kWindowWidth];
+    for (u32 row = 0; row < window.height; ++row) {
+        const CopperLine& line = copper_frame.line[window.first_line + row];
+        if (copper_window.changed(row, line)) {
+            window_row(line, pixels);
+            put(row, pixels);
+        }
+    }
+}
+
+// The chip set's display, from the boot processor's tick, which comes under
+// Forbid too: shown while a program has the copper, the front screen again
+// once it gives it back.
+void chipset_tick() {
+    if (!chipset_wanted()) {
+        if (chipset_shown && amiga_display.end_chipset_if_idle()) {
+            chipset_shown = false;
+            copper_frame_number = ~0ull;
+            display.palette_dirty = true;
+            monitor_log("display: front screen back");
+        }
+        return;
+    }
+    VideoNow now{};
+    if (!g_video_timing.try_at(clock_us(), now)) {
+        return;
+    }
+    if (now.frames != copper_frame_number && now.line >= kCopperRunLine) {
+        run_copper(now);
+    }
+    if (copper_drawn) {
+        return;
+    }
+    const DisplayWindow window = display_window(copper_standard);
+    copper_drawn = amiga_display.draw_chipset_if_idle(
+        kWindowWidth, window.height,
+        [](auto put, bool whole) { draw_copper_lines(put, whole); });
+    if (copper_drawn && !chipset_shown) {
+        chipset_shown = true;
+        monitor_log("display: chip set shown");
+    }
+}
+
 void m68k_pointer_tick() {
     if (!amiga_display_ready) {
         return;
     }
     (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
+    amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
+    chipset_tick();
     (void)amiga_display.move_pointer_if_idle(&shown_pointer_at);
 }
 
