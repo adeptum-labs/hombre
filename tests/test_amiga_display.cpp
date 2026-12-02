@@ -27,6 +27,7 @@
 #include "pointer_image.hpp"
 #include "read_trap.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <vector>
@@ -92,6 +93,18 @@ public:
 
     std::vector<u8> snapshot() const {
         return std::vector<u8>(memory_.begin() + kGuard, memory_.begin() + kGuard + size_);
+    }
+
+    // Sets the bytes of the pixels of a rectangle, as another's drawing over
+    // the screen would.
+    void fill_inside(u32 left, u32 top, u32 width, u32 height, u8 byte) {
+        for (u32 y = top; y < top + height && y < height_; ++y) {
+            const u32 right = left + width < width_ ? left + width : width_;
+            if (left < right) {
+                std::memset(base() + static_cast<usize>(y) * pitch_ + left * 4, byte,
+                            (right - left) * 4);
+            }
+        }
     }
 
 private:
@@ -1118,6 +1131,20 @@ public:
     void arm() { trap_.arm(); }
     void disarm() { trap_.disarm(); }
     u64 reads() const { return trap_.reads(); }
+    u64 writes() const { return trap_.writes(); }
+
+    // Whether every write noted lay on a pixel inside(x, y) accepts.
+    template <typename Inside>
+    bool wrote_only(Inside inside) const {
+        const u64 noted = writes() < ReadTrap::kWriteLog ? writes() : ReadTrap::kWriteLog;
+        for (u64 i = 0; i < noted; ++i) {
+            const usize offset = static_cast<usize>(trap_.written(i) - trap_.base());
+            if (!inside(static_cast<i64>(offset % pitch_ / 4), static_cast<i64>(offset / pitch_))) {
+                return false;
+            }
+        }
+        return writes() <= ReadTrap::kWriteLog;
+    }
 
     // The mapping is a whole number of pages, so of whole words.
     u64 hash() const {
@@ -1179,11 +1206,14 @@ void pattern_screen(Guest& guest) {
 // An Amiga screen drawn, the pointer shown and moved over it in steps, to the
 // edges of the screen and past them. A framebuffer of up to 16000 pixels
 // is drawn in full under the trap, a larger one only in small steps.
-Drawn amiga_pointer_run(u32 width, u32 height, u32 pitch_bytes, u32 format) {
+Drawn amiga_pointer_run(u32 width, u32 height, u32 pitch_bytes, u32 format,
+                        bool shadowed = false) {
     TrapScreen fb(width, height, pitch_bytes, format);
     Guest guest;
     pattern_screen(guest);
     AmigaDisplay display;
+    std::vector<u32> shadow(shadowed ? static_cast<usize>(width) * height : 0);
+    display.set_shadow(shadow.data(), shadow.size());
     Machine& m = guest.machine();
     const bool small = width * height <= 16000;
     auto at = [&](bool armed, i32 x, i32 y) {
@@ -1218,7 +1248,8 @@ Drawn amiga_pointer_run(u32 width, u32 height, u32 pitch_bytes, u32 format) {
     return draw_with_trap(fb, stages);
 }
 
-Drawn deep_pointer_run(u32 width, u32 height, u32 mode_width, u32 mode_height) {
+Drawn deep_pointer_run(u32 width, u32 height, u32 mode_width, u32 mode_height,
+                       bool shadowed = false) {
     TrapScreen fb(width, height, width * 4, kBgrx);
     DeepGuest guest(mode_width, mode_height);
     for (u32 x = 0; x < mode_width; ++x) {
@@ -1226,6 +1257,8 @@ Drawn deep_pointer_run(u32 width, u32 height, u32 mode_width, u32 mode_height) {
         guest.set_pixel(x, mode_height - 1, 0xFF00FF00u);
     }
     AmigaDisplay display;
+    std::vector<u32> shadow(shadowed ? static_cast<usize>(width) * height : 0);
+    display.set_shadow(shadow.data(), shadow.size());
     DisplayState state;
     state.mode_width = mode_width;
     state.mode_height = mode_height;
@@ -1265,22 +1298,257 @@ void expect_old_picture(const Drawn& drawn, u64 hash) {
     CHECK_EQ(drawn.hash, hash);
 }
 
-// Drawing and moving the pointer leaves the same pictures as ever, and reads
-// no byte of the framebuffer.
+// Drawing and moving the pointer leaves the same pictures as ever, with a
+// shadow or without, and reads no byte of the framebuffer.
 void drawing_and_moving_the_pointer_never_reads_the_framebuffer() {
     if (!ReadTrap::supported()) {
         return;
     }
-    expect_old_picture(amiga_pointer_run(1280, 800, 1280 * 4, kBgrx), 0x821f8889821f5a4full);
-    expect_old_picture(amiga_pointer_run(1280, 800, 1280 * 4 + 96, kFramebufferRgbx8),
-                       0xdac08efcf8172812ull);
-    expect_old_picture(amiga_pointer_run(1000, 700, 1000 * 4, kBgrx), 0x8b96919fb9b72b0full);
-    expect_old_picture(amiga_pointer_run(641, 401, 641 * 4 + 12, kFramebufferRgbx8),
-                       0x8c969d1dfd2ef3b5ull);
-    expect_old_picture(amiga_pointer_run(320, 200, 320 * 4, kBgrx), 0xd034e1ab35bafafeull);
-    expect_old_picture(amiga_pointer_run(640, 400, 640 * 4, kBgrx), 0x30cd09df1d621767ull);
-    expect_old_picture(deep_pointer_run(640, 400, 80, 60), 0x43804632ac6f7a97ull);
-    expect_old_picture(deep_pointer_run(500, 300, 320, 200), 0xd5fcac9400bde55aull);
+    for (const bool shadowed : {false, true}) {
+        expect_old_picture(amiga_pointer_run(1280, 800, 1280 * 4, kBgrx, shadowed),
+                           0x821f8889821f5a4full);
+        expect_old_picture(
+            amiga_pointer_run(1280, 800, 1280 * 4 + 96, kFramebufferRgbx8, shadowed),
+            0xdac08efcf8172812ull);
+        expect_old_picture(amiga_pointer_run(1000, 700, 1000 * 4, kBgrx, shadowed),
+                           0x8b96919fb9b72b0full);
+        expect_old_picture(
+            amiga_pointer_run(641, 401, 641 * 4 + 12, kFramebufferRgbx8, shadowed),
+            0x8c969d1dfd2ef3b5ull);
+        expect_old_picture(amiga_pointer_run(320, 200, 320 * 4, kBgrx, shadowed),
+                           0xd034e1ab35bafafeull);
+        expect_old_picture(amiga_pointer_run(640, 400, 640 * 4, kBgrx, shadowed),
+                           0x30cd09df1d621767ull);
+        expect_old_picture(deep_pointer_run(640, 400, 80, 60, shadowed), 0x43804632ac6f7a97ull);
+        expect_old_picture(deep_pointer_run(500, 300, 320, 200, shadowed),
+                           0xd5fcac9400bde55aull);
+    }
+}
+
+// A small generator of pseudo random numbers, the same run every time.
+class Lcg {
+public:
+    explicit Lcg(u64 seed) : state_(seed) {}
+
+    u32 next(u32 bound) {
+        state_ = state_ * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<u32>((state_ >> 33) % bound);
+    }
+
+    i32 between(i32 low, i32 high) { return low + static_cast<i32>(next(high - low + 1)); }
+
+private:
+    u64 state_;
+};
+
+void random_shape(Lcg& random, PointerShape& shape) {
+    shape = PointerShape{};
+    shape.width = static_cast<u16>(random.between(1, 20));
+    shape.height = static_cast<u16>(random.between(1, 20));
+    shape.hot_x = static_cast<i16>(random.next(shape.width));
+    shape.hot_y = static_cast<i16>(random.next(shape.height));
+    for (u32 y = 0; y < shape.height; ++y) {
+        for (u32 x = 0; x < shape.width; ++x) {
+            shape.pixels[y][x] = static_cast<u8>(random.next(2) == 0 ? 0 : random.between(1, 3));
+        }
+    }
+    for (u32 colour = 1; colour < 4; ++colour) {
+        shape.rgb[colour] = random.next(0x1000000);
+    }
+}
+
+// What the framebuffer of a display without a shadow shows when it draws the
+// whole screen with the pointer where shown has it.
+std::vector<u8> drawn_afresh(const AmigaDisplay& shown, const DisplayState& state, Machine& m,
+                             u32 width, u32 height, u32 pitch_bytes, u32 format) {
+    Screen fb(width, height, pitch_bytes, format);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, m, kScreen, Rect{0, 0, 4095, 4095});
+    display.move_pointer(m, kScreen, shown.pointer_x(), shown.pointer_y());
+    display.set_pointer_visible(m, kScreen, shown.pointer_visible());
+    return fb.snapshot();
+}
+
+// The screen's changes as the system makes them: a change of pixels, the
+// palette, the mode or the screen in front is followed by a refresh of what
+// changed, and the pointer moves, hides, shows, changes its shape and goes
+// under the system monitor and back. After every step the framebuffer holds,
+// byte for byte, what a display drawing everything afresh shows.
+void the_overlay_shows_what_a_full_redraw_shows(u32 width, u32 height, u32 pitch_bytes,
+                                                u32 format, u64 seed) {
+    Screen fb(width, height, pitch_bytes, format);
+    Guest guest(3);
+    Machine& m = guest.machine();
+    pattern_screen(guest);
+    std::vector<u32> shadow(static_cast<usize>(width) * height);
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size());
+    DisplayState state;
+    PointerShape shapes[2];
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    display.set_pointer_visible(m, kScreen, true);
+    Lcg random(seed);
+    const Rect whole{0, 0, 639, 399};
+    u32 mismatches = 0;
+    for (u32 step = 0; step < 160; ++step) {
+        const u32 op = random.next(16);
+        if (op < 6) {
+            display.move_pointer(m, kScreen, random.between(-30, 660), random.between(-30, 420));
+        } else if (op < 10) {
+            const i32 x = random.between(0, 620);
+            const i32 y = random.between(0, 380);
+            const Rect dirty{x, y, x + random.between(0, 40), y + random.between(0, 30)};
+            const u32 pen = random.next(8);
+            for (i32 py = dirty.y0; py <= dirty.y1 && py < 400; ++py) {
+                for (i32 px = dirty.x0; px <= dirty.x1 && px < 640; ++px) {
+                    if (random.next(3) != 0) {
+                        guest.set_pixel(static_cast<u32>(px), static_cast<u32>(py), pen);
+                    }
+                }
+            }
+            refresh(display, m, kScreen, dirty);
+        } else if (op == 10) {
+            // A new shape, the arrow, or the colours of the shape shown
+            // changed in place, as the pointer's preferences do.
+            const u32 which = random.next(4);
+            if (which < 2) {
+                random_shape(random, shapes[which]);
+                state.pointer = &shapes[which];
+            } else if (which == 2 || state.pointer == nullptr) {
+                state.pointer = nullptr;
+            } else {
+                PointerShape& shown = state.pointer == &shapes[0] ? shapes[0] : shapes[1];
+                shown.rgb[random.between(1, 3)] = random.next(0x1000000);
+            }
+            const i32 x = random.between(0, 600);
+            const i32 y = random.between(0, 380);
+            refresh(display, m, kScreen, Rect{x, y, x + 10, y + 10});
+        } else if (op == 11) {
+            display.set_pointer_visible(m, kScreen, !display.pointer_visible());
+        } else if (op == 12) {
+            guest.set_rgb24(random.next(8), random.next(0x1000000));
+            refresh(display, m, kScreen, whole);
+        } else if (op == 13) {
+            constexpr u16 kModes[][2] = {{640, 400}, {320, 200}, {640, 200}, {320, 256}};
+            const u32 mode = random.next(4);
+            state.mode_width = kModes[mode][0];
+            state.mode_height = kModes[mode][1];
+            refresh(display, m, kScreen, whole);
+        } else if (op == 14) {
+            refresh(display, m, 0, whole);
+            refresh(display, m, kScreen, whole);
+        } else {
+            display.set_covered(true);
+            fb.fill_inside(display.box_x(), display.box_y(), 200, 150, 0x5A);
+            display.move_pointer(m, kScreen, random.between(0, 639), random.between(0, 399));
+            guest.set_pixel(random.next(640), random.next(400), random.next(8));
+            refresh(display, m, kScreen, whole);
+            display.set_covered(false);
+            refresh(display, m, kScreen, whole);
+        }
+        if (fb.snapshot() != drawn_afresh(display, state, m, width, height, pitch_bytes, format)) {
+            if (mismatches++ == 0) {
+                std::fprintf(stderr, "overlay differs after step %u, operation %u\n", step, op);
+            }
+        }
+    }
+    CHECK_EQ(mismatches, 0u);
+    CHECK(fb.guards_intact());
+}
+
+void the_overlay_shows_what_a_full_redraw_shows() {
+    the_overlay_shows_what_a_full_redraw_shows(1280, 800, 1280 * 4 + 64, kBgrx, 1);
+    the_overlay_shows_what_a_full_redraw_shows(1000, 700, 1000 * 4, kFramebufferRgbx8, 2);
+    the_overlay_shows_what_a_full_redraw_shows(641, 401, 641 * 4 + 12, kBgrx, 3);
+    the_overlay_shows_what_a_full_redraw_shows(1920, 1080, 1920 * 4, kBgrx, 4);
+}
+
+// A deep screen keeps the pointer over its own pixels in the same way.
+void the_overlay_over_a_deep_screen_shows_what_a_full_redraw_shows() {
+    constexpr u32 kWidth = 500;
+    constexpr u32 kHeight = 300;
+    Screen fb(kWidth, kHeight, kWidth * 4, kBgrx);
+    DeepGuest guest(320, 200);
+    Machine& m = guest.machine();
+    std::vector<u32> shadow(kWidth * kHeight);
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size());
+    DisplayState state;
+    state.mode_width = 320;
+    state.mode_height = 200;
+    state.mode_deep = true;
+    state.mode_fmt = PixFmt::Argb32;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, m, kScreen, Rect{0, 0, 319, 199});
+    display.set_pointer_visible(m, kScreen, true);
+    Lcg random(5);
+    u32 mismatches = 0;
+    for (u32 step = 0; step < 120; ++step) {
+        if (random.next(2) == 0) {
+            display.move_pointer(m, kScreen, random.between(-20, 340), random.between(-20, 220));
+        } else {
+            const i32 x = random.between(0, 300);
+            const i32 y = random.between(0, 180);
+            const u32 argb = 0xFF000000u | random.next(0x1000000);
+            for (i32 py = y; py < y + 12; ++py) {
+                for (i32 px = x; px < x + 16; ++px) {
+                    guest.set_pixel(static_cast<u32>(px), static_cast<u32>(py), argb);
+                }
+            }
+            refresh(display, m, kScreen, Rect{x, y, x + 15, y + 11});
+        }
+        if (fb.snapshot() != drawn_afresh(display, state, m, kWidth, kHeight, kWidth * 4, kBgrx)) {
+            ++mismatches;
+        }
+    }
+    CHECK_EQ(mismatches, 0u);
+}
+
+// The host pixels the 16x16 default pointer may cover at x, y of a 640x400
+// screen on a 1280x800 framebuffer, two host pixels to a pointer pixel.
+bool under_default_pointer(i32 x, i32 y, i64 px, i64 py) {
+    return px >= 2 * x && px < 2 * x + 32 && py >= 2 * y && py < 2 * y + 32;
+}
+
+// With a shadow a move writes only where the pointer was and where it goes,
+// whatever the distance, at the edges too, and reads nothing.
+void a_shadowed_move_writes_only_the_old_and_new_pointer() {
+    if (!ReadTrap::supported()) {
+        return;
+    }
+    TrapScreen fb(1280, 800, 1280 * 4 + 64, kBgrx);
+    Guest guest;
+    pattern_screen(guest);
+    Machine& m = guest.machine();
+    std::vector<u32> shadow(1280 * 800);
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size());
+    display.init(fb.framebuffer());
+    refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    display.set_pointer_visible(m, kScreen, true);
+    const struct {
+        i32 x, y;
+    } path[] = {{1, 1}, {4, 7}, {300, 200}, {303, 201}, {634, 395}, {639, 399}, {-3, -3},
+                {0, 0}, {637, 0}, {0, 398}, {320, 200}, {320, 200}, {5, 390}};
+    i32 x = 0;
+    i32 y = 0;
+    for (const auto& to : path) {
+        fb.arm();
+        display.move_pointer(m, kScreen, to.x, to.y);
+        fb.disarm();
+        CHECK_EQ(fb.reads(), 0u);
+        CHECK(to.x == x && to.y == y ? fb.writes() == 0 : fb.writes() > 0);
+        CHECK(fb.wrote_only([&](i64 px, i64 py) {
+            return under_default_pointer(x, y, px, py) || under_default_pointer(to.x, to.y, px, py);
+        }));
+        x = to.x;
+        y = to.y;
+    }
 }
 
 }
@@ -1317,5 +1585,8 @@ int main() {
     changing_the_mode_clears_the_box_and_a_larger_screen_shows_its_top_left();
     pointer_keeps_its_host_size_in_a_low_res_mode_and_its_place_when_the_mode_changes();
     drawing_and_moving_the_pointer_never_reads_the_framebuffer();
+    a_shadowed_move_writes_only_the_old_and_new_pointer();
+    the_overlay_shows_what_a_full_redraw_shows();
+    the_overlay_over_a_deep_screen_shows_what_a_full_redraw_shows();
     return check::finish("test_amiga_display");
 }

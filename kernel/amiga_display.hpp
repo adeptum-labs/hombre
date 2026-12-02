@@ -63,9 +63,23 @@ inline constexpr BitSpreadTable kBitSpread = make_bit_spread_table();
 // in, so a mode that does not divide the box evenly has some pixels one host
 // pixel wider than others. The rest of the framebuffer, and the part of the
 // box a smaller screen does not cover, is in the border colour.
+//
+// The pointer lies over the screen like a sprite. With a shadow, a copy in
+// memory of the box as drawn without the pointer, a move puts back the
+// pixels where the pointer was from the copy and draws it where it goes:
+// only those two rectangles reach video memory, which is slow to write and
+// slower to read. Without a shadow large enough for the box, a move draws
+// the screen under both places again from its bitmap.
 class AmigaDisplay {
 public:
     constexpr AmigaDisplay() = default;
+
+    // Memory for the shadow, count pixels, given before init. A box larger
+    // than count is drawn without it.
+    void set_shadow(u32* pixels, u64 count) {
+        shadow_ = pixels;
+        shadow_capacity_ = pixels != nullptr ? count : 0;
+    }
 
     // Fits the box to the framebuffer and clears the framebuffer to the
     // border colour.
@@ -79,7 +93,7 @@ public:
         applied_width_ = kDefaultModeWidth;
         applied_height_ = kDefaultModeHeight;
         map_mode();
-        fb_.fill(kBorder);
+        clear(kBorder, true);
     }
 
     // A display adapter that can change mode: a deep screen then gets a
@@ -142,9 +156,97 @@ public:
             return;
         }
         const Drawing drawing(display);
+        display.draw_screen(m, screen, dirty);
+    }
+
+    void set_pointer_visible(m68k::Machine& m, u32 screen, bool visible) {
+        const Drawing drawing(*this);
+        pointer_visible_ = visible;
+        if (screen != 0) {
+            show_pointer_moved(m, screen, pointer_x_, pointer_y_);
+        }
+    }
+
+    void set_pointer_visible(bool visible) { pointer_visible_ = visible; }
+
+    bool pointer_visible() const { return pointer_visible_; }
+    i32 pointer_x() const { return pointer_x_; }
+    i32 pointer_y() const { return pointer_y_; }
+
+    void move_pointer(m68k::Machine& m, u32 screen, i32 x, i32 y) {
+        const Drawing drawing(*this);
+        const i32 old_x = pointer_x_;
+        const i32 old_y = pointer_y_;
+        pointer_x_ = x;
+        pointer_y_ = y;
+        if (pointer_visible_ && screen != 0) {
+            show_pointer_moved(m, screen, old_x, old_y);
+        }
+    }
+
+    u32 box_x() const { return box_x_; }
+    u32 box_y() const { return box_y_; }
+    u32 box_width() const { return box_width_; }
+    u32 box_height() const { return box_height_; }
+
+private:
+    static constexpr u32 kBoxWidthUnits = 16;
+    static constexpr u32 kBoxHeightUnits = 10;
+    // The tables below bound the box; framebuffers beyond it get a box of this size.
+    static constexpr u32 kMaxBoxWidth = 4096;
+    static constexpr u32 kMaxBoxHeight = kMaxBoxWidth * kBoxHeightUnits / kBoxWidthUnits;
+    // The widest nominal mode size, which the row buffer holds: the widest
+    // HOMBRE mode, and a native one of a monitor up to 4096 pixels across.
+    static constexpr u32 kMaxModeWidth = 4096;
+    static constexpr u32 kDefaultModeWidth = 640;
+    static constexpr u32 kDefaultModeHeight = 400;
+    // The pointer pixel is a High Res Laced pixel of the box.
+    static constexpr u32 kPointerPixelsAcross = 640;
+    static constexpr u32 kPointerPixelsDown = 400;
+    static constexpr u32 kMaxSide = 4096;
+    static constexpr u32 kMaxPlanes = 8;
+    static constexpr u32 kMaxColours = 1u << kMaxPlanes;
+    static constexpr u32 kBorder = 0xAAAAAA;
+    static constexpr u32 kBars = 0x000000;
+
+    struct Drawing {
+        explicit Drawing(AmigaDisplay& display) : display(display) { display.drawing_ = display.drawing_ + 1; }
+        ~Drawing() { display.drawing_ = display.drawing_ - 1; }
+        AmigaDisplay& display;
+    };
+
+    // Where the pointer's image lies, its top left corner, and the part of
+    // it shown over the screen, host pixels, right and bottom excluded.
+    struct Placement {
+        i64 left = 0;
+        i64 top = 0;
+        u32 x0 = 0;
+        u32 y0 = 0;
+        u32 x1 = 0;
+        u32 y1 = 0;
+
+        bool operator==(const Placement&) const = default;
+        bool holds_row(u64 y) const { return y >= y0 && y < y1; }
+    };
+
+    // Shows the pointer where it is now, which was at old_x, old_y.
+    void show_pointer_moved(m68k::Machine& m, u32 screen, i32 old_x, i32 old_y) {
+        if (screen == applied_screen_ && shadowed()) {
+            sync_pointer();
+            return;
+        }
+        draw_screen(m, screen, pointer_dirty(old_x, old_y, pointer_x_, pointer_y_));
+    }
+
+    void draw_screen(m68k::Machine& m, u32 screen, const Rect& dirty) {
+        if (covered_) {
+            return;
+        }
         if (screen == 0) {
-            display.fb_.fill(kBorder);
-            display.applied_screen_ = 0;
+            clear(kBorder, true);
+            applied_screen_ = 0;
+            area_right_ = box_x_;
+            area_bottom_ = box_y_;
             return;
         }
         native::Bus b(m);
@@ -181,15 +283,23 @@ public:
         if (!b.ok()) {
             return;
         }
-        display.adopt_front(screen);
-        if (display.applied_deep_) {
-            display.refresh_deep(b, bitmap, bytes_per_row, palette, width, height, dirty);
-            return;
-        }
+        adopt_front(screen);
         // TODO: scroll a screen larger than its mode's nominal area (autoscroll).
-        const u32 shown_width = width < display.applied_width_ ? width : display.applied_width_;
-        const u32 shown_height =
-            height < display.applied_height_ ? height : display.applied_height_;
+        const u32 shown_width = width < applied_width_ ? width : applied_width_;
+        const u32 shown_height = height < applied_height_ ? height : applied_height_;
+        cover_area(shown_width, shown_height);
+        if (applied_deep_) {
+            refresh_deep(b, bitmap, bytes_per_row, palette, shown_width, shown_height, dirty);
+        } else {
+            refresh_planes(b, planes, used, bytes_per_row, palette, shown_width, shown_height,
+                           dirty);
+        }
+        sync_pointer();
+    }
+
+    // The dirty part of a screen of bitplanes, a row at a time.
+    void refresh_planes(native::Bus& b, const u32* planes, u32 used, u32 bytes_per_row,
+                        const u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty) {
         const i32 last_x = at_most(dirty.x1, shown_width);
         const i32 last_y = at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
@@ -197,10 +307,10 @@ public:
         if (first_x > last_x || first_y > last_y) {
             return;
         }
-        const u32 host_left = display.host_column(first_x);
-        const u32 host_right = display.host_column(last_x + 1);
-        const u32 host_top = display.host_row(first_y);
-        const u32 host_bottom = display.host_row(last_y + 1);
+        const u32 host_left = host_column(first_x);
+        const u32 host_right = host_column(last_x + 1);
+        const u32 host_top = host_row(first_y);
+        const u32 host_bottom = host_row(last_y + 1);
         if (host_left == host_right || host_top == host_bottom) {
             return;
         }
@@ -208,10 +318,9 @@ public:
         const u32 first_bx = static_cast<u32>(first_x) >> 3;
         const u32 last_bx = (static_cast<u32>(first_x) + count - 1) >> 3;
         const u32 bx_count = last_bx - first_bx + 1;
-        u32* row = display.row_;
-        for (i32 y = first_y; y <= last_y && !display.covered_; ++y) {
-            const u32 rows_top = display.host_row(y);
-            const u32 rows_bottom = display.host_row(y + 1);
+        for (i32 y = first_y; y <= last_y && !covered_; ++y) {
+            const u32 rows_top = host_row(y);
+            const u32 rows_bottom = host_row(y + 1);
             if (rows_top == rows_bottom) {
                 continue;
             }
@@ -223,66 +332,152 @@ public:
             if (!b.ok()) {
                 return;
             }
-            chunky_row(row, plane_ptrs, used, palette, static_cast<u32>(first_x), count);
-            display.put_host_rows(rows_top, rows_bottom, host_left, host_right);
+            chunky_row(row_, plane_ptrs, used, palette, static_cast<u32>(first_x), count);
+            put_host_rows(rows_top, rows_bottom, host_left, host_right);
         }
     }
 
-    void set_pointer_visible(m68k::Machine& m, u32 screen, bool visible) {
-        pointer_visible_ = visible;
-        if (screen == 0) {
+    // Clears the framebuffer, or only the box, to rgb, and the shadow with
+    // it: the pointer is gone then.
+    void clear(u32 rgb, bool whole) {
+        if (whole) {
+            fb_.fill(rgb);
+        } else {
+            fb_.fill_rect(box_x_, box_y_, box_width_, box_height_, rgb);
+        }
+        pointer_drawn_ = false;
+        if (shadowed()) {
+            const u32 value = fb_.pixel_value(rgb);
+            const u64 count = u64{box_width_} * box_height_;
+            for (u64 i = 0; i < count; ++i) {
+                shadow_[i] = value;
+            }
+        }
+    }
+
+    bool shadowed() const {
+        return shadow_ != nullptr && u64{box_width_} * box_height_ <= shadow_capacity_;
+    }
+
+    // The shadow's pixel for host pixel x, y of the box.
+    u32* shadow_at(u64 x, u64 y) {
+        return shadow_ + (y - box_y_) * box_width_ + (x - box_x_);
+    }
+
+    // The pointer shows over the screen's pixels only: those of a screen
+    // shown_width by shown_height from the box's top left corner.
+    void cover_area(u32 shown_width, u32 shown_height) {
+        const u64 right = u64{box_x_} + host_column(static_cast<i32>(shown_width));
+        const u64 bottom = u64{box_y_} + host_row(static_cast<i32>(shown_height));
+        area_right_ = static_cast<u32>(right < fb_.width() ? right : fb_.width());
+        area_bottom_ = static_cast<u32>(bottom < fb_.height() ? bottom : fb_.height());
+        if (!shadowed()) {
+            // Without a shadow the pointer is drawn into the screen's rows,
+            // where it is now.
+            take_pointer_shape();
+            drawn_ = place(pointer_x_, pointer_y_);
+            pointer_drawn_ = pointer_visible_;
+        }
+    }
+
+    // Makes the pointer's shape that of the state; true when it changed.
+    bool take_pointer_shape() {
+        const PointerShape& shape = pointer_shape();
+        if (__builtin_memcmp(&shape, &shape_, sizeof shape_) == 0) {
+            return false;
+        }
+        shape_ = shape;
+        return true;
+    }
+
+    // Where the pointer at x, y of the applied mode lies.
+    Placement place(i32 x, i32 y) const {
+        const i64 left = box_x_ + host_offset(x, box_width_, applied_width_) -
+                         static_cast<i64>(shape_.hot_x) * pointer_pixel_width_;
+        const i64 top = box_y_ + host_offset(y, box_height_, applied_height_) -
+                        static_cast<i64>(shape_.hot_y) * pointer_pixel_height_;
+        const i64 right = left + i64{shape_.width < kMaxPointerWidth ? shape_.width
+                                                                     : kMaxPointerWidth} *
+                                     pointer_pixel_width_;
+        const i64 bottom = top + i64{shape_.height < kMaxPointerHeight ? shape_.height
+                                                                       : kMaxPointerHeight} *
+                                     pointer_pixel_height_;
+        const i64 x0 = left > box_x_ ? left : box_x_;
+        const i64 y0 = top > box_y_ ? top : box_y_;
+        const i64 x1 = right < area_right_ ? right : area_right_;
+        const i64 y1 = bottom < area_bottom_ ? bottom : area_bottom_;
+        if (x0 >= x1 || y0 >= y1) {
+            return Placement{left, top, 0, 0, 0, 0};
+        }
+        return Placement{left, top, static_cast<u32>(x0), static_cast<u32>(y0),
+                         static_cast<u32>(x1), static_cast<u32>(y1)};
+    }
+
+    // With a shadow, shows the pointer as the state wants it: at its place
+    // in its shape, or not at all.
+    void sync_pointer() {
+        if (!shadowed() || covered_) {
             return;
         }
-        refresh(this, m, screen, pointer_dirty(pointer_x_, pointer_y_, pointer_x_, pointer_y_));
-    }
-
-    void set_pointer_visible(bool visible) { pointer_visible_ = visible; }
-
-    bool pointer_visible() const { return pointer_visible_; }
-    i32 pointer_x() const { return pointer_x_; }
-    i32 pointer_y() const { return pointer_y_; }
-
-    void move_pointer(m68k::Machine& m, u32 screen, i32 x, i32 y) {
-        const i32 old_x = pointer_x_;
-        const i32 old_y = pointer_y_;
-        pointer_x_ = x;
-        pointer_y_ = y;
-        if (!pointer_visible_ || screen == 0) {
+        const bool reshaped = take_pointer_shape();
+        if (!pointer_visible_ || applied_screen_ == 0) {
+            put_pointer(Placement{});
             return;
         }
-        refresh(this, m, screen, pointer_dirty(old_x, old_y, x, y));
+        const Placement next = place(pointer_x_, pointer_y_);
+        if (!pointer_drawn_ || next != drawn_ || reshaped) {
+            put_pointer(next);
+        }
     }
 
-    u32 box_x() const { return box_x_; }
-    u32 box_y() const { return box_y_; }
-    u32 box_width() const { return box_width_; }
-    u32 box_height() const { return box_height_; }
+    // Puts back from the shadow what the pointer covers and does not cover
+    // at next, then draws it at next. Only the two rectangles are written.
+    void put_pointer(const Placement& next) {
+        if (pointer_drawn_) {
+            for (u64 y = drawn_.y0; y < drawn_.y1; ++y) {
+                if (!next.holds_row(y)) {
+                    restore(drawn_.x0, drawn_.x1, y);
+                    continue;
+                }
+                restore(drawn_.x0, next.x0 < drawn_.x1 ? next.x0 : drawn_.x1, y);
+                restore(next.x1 > drawn_.x0 ? next.x1 : drawn_.x0, drawn_.x1, y);
+            }
+        }
+        drawn_ = next;
+        pointer_drawn_ = next.x0 < next.x1;
+        const u64 width = next.x1 - next.x0;
+        for (u64 y = next.y0; y < next.y1 && pointer_drawn_; ++y) {
+            __builtin_memcpy(with_pointer_, shadow_at(next.x0, y), width * 4);
+            paint_into(with_pointer_, next.x0, y, width);
+            fb_.store_row(next.x0, y, with_pointer_, width);
+        }
+    }
 
-private:
-    static constexpr u32 kBoxWidthUnits = 16;
-    static constexpr u32 kBoxHeightUnits = 10;
-    // The tables below bound the box; framebuffers beyond it get a box of this size.
-    static constexpr u32 kMaxBoxWidth = 4096;
-    static constexpr u32 kMaxBoxHeight = kMaxBoxWidth * kBoxHeightUnits / kBoxWidthUnits;
-    // The widest nominal mode size, which the row buffer holds: the widest
-    // HOMBRE mode, and a native one of a monitor up to 4096 pixels across.
-    static constexpr u32 kMaxModeWidth = 4096;
-    static constexpr u32 kDefaultModeWidth = 640;
-    static constexpr u32 kDefaultModeHeight = 400;
-    // The pointer pixel is a High Res Laced pixel of the box.
-    static constexpr u32 kPointerPixelsAcross = 640;
-    static constexpr u32 kPointerPixelsDown = 400;
-    static constexpr u32 kMaxSide = 4096;
-    static constexpr u32 kMaxPlanes = 8;
-    static constexpr u32 kMaxColours = 1u << kMaxPlanes;
-    static constexpr u32 kBorder = 0xAAAAAA;
-    static constexpr u32 kBars = 0x000000;
+    void restore(u64 x0, u64 x1, u64 y) {
+        if (x0 < x1) {
+            fb_.store_row(x0, y, shadow_at(x0, y), x1 - x0);
+        }
+    }
 
-    struct Drawing {
-        explicit Drawing(AmigaDisplay& display) : display(display) { display.drawing_ = display.drawing_ + 1; }
-        ~Drawing() { display.drawing_ = display.drawing_ - 1; }
-        AmigaDisplay& display;
-    };
+    // Paints the drawn pointer over row, the count host pixels of row y from
+    // column left.
+    void paint_into(u32* row, u64 left, u64 y, u64 count) const {
+        const u64 first = left > drawn_.x0 ? left : drawn_.x0;
+        const u64 end = left + count < drawn_.x1 ? left + count : drawn_.x1;
+        if (!pointer_drawn_ || !drawn_.holds_row(y) || first >= end) {
+            return;
+        }
+        paint_pointer(shape_, drawn_.left, drawn_.top, pointer_pixel_width_,
+                      pointer_pixel_height_,
+                      Rect{static_cast<i32>(first), static_cast<i32>(y),
+                           static_cast<i32>(end - 1), static_cast<i32>(y)},
+                      [this, row, left](i64 x, i64, i64 width, i64, u32 rgb) {
+                          const u32 value = fb_.pixel_value(rgb);
+                          for (i64 i = 0; i < width; ++i) {
+                              row[static_cast<u64>(x) - left + i] = value;
+                          }
+                      });
+    }
 
     static u32 at_least_one(u32 value) { return value > 0 ? value : 1; }
 
@@ -356,22 +551,16 @@ private:
             pointer_pixel_height_ = at_least_one(box_height_ / kPointerPixelsDown);
         }
         map_mode();
-        if (deep || kind_changed) {
-            fb_.fill(deep ? kBars : kBorder);
-        } else {
-            fb_.fill_rect(box_x_, box_y_, box_width_, box_height_, kBorder);
-        }
+        clear(deep ? kBars : kBorder, deep || kind_changed);
     }
 
     // The dirty part of a deep screen, a row at a time: its pixels from the
     // bitmap's pixel memory, through the palette on LUT8.
     void refresh_deep(native::Bus& b, u32 bitmap, u32 bytes_per_row, const u32* palette,
-                      u32 width, u32 height, const Rect& dirty) {
+                      u32 shown_width, u32 shown_height, const Rect& dirty) {
         const PixFmt fmt = state_->mode_fmt;
         const u32 step = bytes_per_pixel(fmt);
         const u32 pixels = b.r32(bitmap + ndk::bm_Planes);
-        const u32 shown_width = width < applied_width_ ? width : applied_width_;
-        const u32 shown_height = height < applied_height_ ? height : applied_height_;
         const i32 last_x = at_most(dirty.x1, shown_width);
         const i32 last_y = at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
@@ -503,9 +692,9 @@ private:
 
     // Shows the screen row in row_ on the host rows rows_top to rows_bottom
     // (excluded) of the box, from host column host_left to host_right
-    // (excluded), with the pointer over it. The host row is built in memory,
-    // the pointer included, and stored once for each row it shows on, so that
-    // nothing is read back from video memory.
+    // (excluded), with the pointer over it, and keeps it in the shadow. The
+    // host row is built in memory, the pointer included, and stored once for
+    // each row it shows on, so that nothing is read back from video memory.
     void put_host_rows(u32 rows_top, u32 rows_bottom, u32 host_left, u32 host_right) {
         const u64 left = u64{box_x_} + host_left;
         if (left >= fb_.width()) {
@@ -516,36 +705,19 @@ private:
         for (u64 i = 0; i < span; ++i) {
             plain_[i] = fb_.pixel_value(row_[column_x_[host_left + i]]);
         }
-        const PointerShape& shape = pointer_shape();
-        const i64 image_left = box_x_ +
-                               host_offset(pointer_x_, box_width_, applied_width_) -
-                               static_cast<i64>(shape.hot_x) * pointer_pixel_width_;
-        const i64 image_top = box_y_ +
-                              host_offset(pointer_y_, box_height_, applied_height_) -
-                              static_cast<i64>(shape.hot_y) * pointer_pixel_height_;
-        const i64 image_bottom =
-            image_top + static_cast<i64>(shape.height < kMaxPointerHeight ? shape.height
-                                                                           : kMaxPointerHeight) *
-                            pointer_pixel_height_;
+        const bool shadowed = this->shadowed();
         for (u32 host_row = rows_top; host_row < rows_bottom; ++host_row) {
             const u64 y = u64{box_y_} + host_row;
             if (y >= fb_.height()) {
                 break;
             }
+            if (shadowed) {
+                __builtin_memcpy(shadow_at(left, y), plain_, span * 4);
+            }
             const u32* pixels = plain_;
-            if (pointer_visible_ && static_cast<i64>(y) >= image_top &&
-                static_cast<i64>(y) < image_bottom) {
+            if (pointer_drawn_ && drawn_.holds_row(y)) {
                 __builtin_memcpy(with_pointer_, plain_, span * 4);
-                paint_pointer(shape, image_left, image_top, pointer_pixel_width_,
-                              pointer_pixel_height_,
-                              Rect{static_cast<i32>(left), static_cast<i32>(y),
-                                   static_cast<i32>(left + span - 1), static_cast<i32>(y)},
-                              [this, left](i64 x, i64, i64 width, i64, u32 rgb) {
-                                  const u32 value = fb_.pixel_value(rgb);
-                                  for (i64 i = 0; i < width; ++i) {
-                                      with_pointer_[static_cast<u64>(x) - left + i] = value;
-                                  }
-                              });
+                paint_into(with_pointer_, left, y, span);
                 pixels = with_pointer_;
             }
             fb_.store_row(left, y, pixels, span);
@@ -610,6 +782,18 @@ private:
     i32 pointer_x_ = 0;
     i32 pointer_y_ = 0;
     bool pointer_visible_ = false;
+    // The box as drawn without the pointer, box_width_ pixels a row.
+    u32* shadow_ = nullptr;
+    u64 shadow_capacity_ = 0;
+    // The host pixels of the screen the pointer may cover, from the box's top
+    // left corner to these, excluded.
+    u32 area_right_ = 0;
+    u32 area_bottom_ = 0;
+    // The pointer as it is drawn: with a shadow, in the framebuffer; without
+    // one, into the rows of the screen the next refresh draws.
+    PointerShape shape_ = kDefaultPointerShape;
+    Placement drawn_{};
+    bool pointer_drawn_ = false;
     const DisplayState* state_ = nullptr;
     volatile bool covered_ = false;
     volatile bool switching_ = false;
