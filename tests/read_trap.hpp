@@ -41,10 +41,10 @@
 namespace hombre {
 
 // Memory that counts the reads made from it while armed, for code that must
-// treat video memory as write only. Armed, the pages admit no access: each
-// access faults, is counted as a read unless the processor reports a write,
-// and runs on a single step with the pages open, after which they close
-// again. Only available where the processor reports the kind of a fault, as
+// treat video memory as write only, and notes where it was written. Armed,
+// the pages admit no access: each access faults, is counted as a read unless
+// the processor reports a write, and runs on a single step with the pages
+// open, after which they close again. Only available where the processor reports the kind of a fault, as
 // on x86-64 Linux; elsewhere supported() is false and nothing is counted.
 class ReadTrap {
 public:
@@ -74,9 +74,10 @@ public:
     u8* base() const { return base_; }
     usize size() const { return size_; }
 
-    // From now on reads are counted and writes pass.
+    // From now on reads are counted and writes pass, noted.
     void arm() {
         reads_ = 0;
+        writes_ = 0;
         trap_base_ = base_;
         trap_size_ = size_;
         mprotect(base_, size_, PROT_NONE);
@@ -88,6 +89,12 @@ public:
     }
 
     u64 reads() const { return reads_; }
+
+    // The writes made while armed, and the first address of each of the
+    // first kWriteLog of them.
+    static constexpr u64 kWriteLog = 1 << 16;
+    u64 writes() const { return writes_; }
+    const u8* written(u64 index) const { return written_[index]; }
 
 private:
     static constexpr u64 kWriteFault = 2;
@@ -102,6 +109,11 @@ private:
         greg_t* registers = static_cast<ucontext_t*>(context)->uc_mcontext.gregs;
         if ((registers[REG_ERR] & kWriteFault) == 0) {
             reads_ = reads_ + 1;
+        } else {
+            if (writes_ < kWriteLog) {
+                written_[writes_] = at;
+            }
+            writes_ = writes_ + 1;
         }
         mprotect(trap_base_, trap_size_, PROT_READ | PROT_WRITE);
         registers[REG_EFL] |= kTrapFlag;
@@ -135,6 +147,8 @@ private:
     static inline u8* volatile trap_base_ = nullptr;
     static inline volatile usize trap_size_ = 0;
     static inline volatile u64 reads_ = 0;
+    static inline volatile u64 writes_ = 0;
+    static inline const u8* written_[kWriteLog]{};
 #else
     explicit ReadTrap(usize) {}
     u8* base() const { return nullptr; }
@@ -142,6 +156,8 @@ private:
     void arm() {}
     void disarm() {}
     u64 reads() const { return 0; }
+    u64 writes() const { return 0; }
+    const u8* written(u64) const { return nullptr; }
 #endif
 };
 
