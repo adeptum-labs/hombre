@@ -502,6 +502,10 @@ struct ExecOps {
         native::set_result(m, of(ctx).allocate_body(m.cpu.a[0], m.cpu.d[0]));
     }
 
+    static void deallocate(void* ctx, Machine& m) {
+        of(ctx).deallocate_body(m.cpu.a[0], m.cpu.a[1], m.cpu.d[0]);
+    }
+
     static void alloc_abs(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         const u32 block = e.alloc_abs_body(m.cpu.d[0], m.cpu.a[1]);
@@ -3756,6 +3760,8 @@ constexpr FunctionDef kAllocAbs{exec_lvo::AllocAbs, "AllocAbs", ExecOps::alloc_a
                                 {Reg::D0, Reg::A1}, false, 0, false};
 constexpr FunctionDef kAllocate{exec_lvo::Allocate, "Allocate", ExecOps::allocate, 2,
                                 {Reg::A0, Reg::D0}, false, 0, false};
+constexpr FunctionDef kDeallocate{exec_lvo::Deallocate, "Deallocate", ExecOps::deallocate, 3,
+                                  {Reg::A0, Reg::A1, Reg::D0}, false, 0, true};
 constexpr FunctionDef kAllocVec{exec_lvo::AllocVec, "AllocVec", ExecOps::alloc_vec, 2,
                                 {Reg::D0, Reg::D1}, false, 0, false};
 constexpr FunctionDef kFreeVec{exec_lvo::FreeVec, "FreeVec", ExecOps::free_vec, 1,
@@ -3808,6 +3814,7 @@ constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, 
     &kFreePooled,
     &kAllocAbs,
     &kAllocate,
+    &kDeallocate,
     &kTypeOfMem,
     &kAddResource,
     &kOpenLibrary,
@@ -3837,6 +3844,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::FreeMem, ExecOps::free_mem, "FreeMem"},
     {exec_lvo::AllocAbs, ExecOps::alloc_abs, "AllocAbs"},
     {exec_lvo::Allocate, ExecOps::allocate, "Allocate"},
+    {exec_lvo::Deallocate, ExecOps::deallocate, "Deallocate"},
     {exec_lvo::AvailMem, ExecOps::avail_mem, "AvailMem"},
     {exec_lvo::AllocEntry, ExecOps::alloc_entry, "AllocEntry"},
     {exec_lvo::FreeEntry, ExecOps::free_entry, "FreeEntry"},
@@ -5005,6 +5013,16 @@ u32 Exec::allocate_in(u32 header, u32 bytes) {
     return allocate_body(header, bytes);
 }
 
+void Exec::deallocate_in(u32 header, u32 memory, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateDeallocate];
+    if (patched(s) &&
+        call_patched(s, kDeallocate, base_, args_of<kDeallocate>(header, memory, bytes)).state !=
+            CallState::Refused) {
+        return;
+    }
+    deallocate_body(header, memory, bytes);
+}
+
 u32 Exec::alloc_entry(u32 list) {
     const FunctionSlot& s = slots_[kGateAllocEntry];
     if (patched(s)) {
@@ -5285,9 +5303,9 @@ u32 Exec::allocate_body(u32 header, u32 bytes) {
                 mem.write32(after + MC_BYTES, avail - size);
             }
             mem.write32(link, after);
-            u32 free = 0;
-            mem.read32(header + MH_FREE, free);
-            mem.write32(header + MH_FREE, free >= size ? free - size : 0);
+            u32 left = 0;
+            mem.read32(header + MH_FREE, left);
+            mem.write32(header + MH_FREE, left >= size ? left - size : 0);
             return chunk;
         }
         floor = chunk + avail;
@@ -5295,6 +5313,78 @@ u32 Exec::allocate_body(u32 header, u32 bytes) {
         chunk = next;
     }
     return 0;
+}
+
+// Deallocate: the block, from its start rounded down to a block to its end
+// rounded up, goes back into the header's list in address order, and joins
+// the chunks it touches. A chunk anywhere in guest memory is welcome, in or
+// out of the limits the header gives. A region of exec's own takes it as
+// FreeMem does.
+// body of: Deallocate deallocate_in
+void Exec::deallocate_body(u32 header, u32 memory, u32 bytes) {
+    header = m_ != nullptr ? checked_header(header) : 0;
+    memory = m_ != nullptr ? native::guest_address(*m_, memory) : 0;
+    const u64 total = static_cast<u64>(bytes) + (memory & 7);
+    if (header == 0 || bytes == 0 || memory == 0 || total > 0xFFFFFFF8u) {
+        return;
+    }
+    const u32 addr = memory & ~7u;
+    const u32 size = round8(static_cast<u32>(total));
+    for (u32 i = 0; i < region_count_; ++i) {
+        if (regions_[i].header == header) {
+            free(addr, size);
+            return;
+        }
+    }
+    GuestMemory& mem = m_->mem;
+    if (!mem.range_ok(addr, size)) {
+        LogLine().text("exec: Deallocate of a bad block at ").hex(addr).send();
+        return;
+    }
+    // The last free chunk below the block (prev) and the first at or above it.
+    u32 link = header + MH_FIRST;
+    u32 prev = 0;
+    u32 prev_bytes = 0;
+    u32 chunk = 0;
+    u32 chunk_next = 0;
+    u32 chunk_bytes = 0;
+    u32 floor = MC_SIZE;
+    mem.read32(link, chunk);
+    while (chunk != 0) {
+        if (!read_chunk(mem, chunk, floor, mem.size, chunk_next, chunk_bytes)) {
+            log_corrupt_memory_list();
+            return;
+        }
+        if (chunk >= addr) {
+            break;
+        }
+        prev = chunk;
+        prev_bytes = chunk_bytes;
+        floor = chunk + chunk_bytes;
+        link = chunk + MC_NEXT;
+        chunk = chunk_next;
+    }
+    if ((prev != 0 && prev + prev_bytes > addr) || (chunk != 0 && addr + size > chunk)) {
+        LogLine().text("exec: Deallocate of a free block at ").hex(addr).send();
+        return;
+    }
+    u32 merged = size;
+    u32 after = chunk;
+    if (chunk != 0 && addr + size == chunk) {
+        merged += chunk_bytes;
+        after = chunk_next;
+    }
+    if (prev != 0 && prev + prev_bytes == addr) {
+        mem.write32(prev + MC_BYTES, prev_bytes + merged);
+        mem.write32(prev + MC_NEXT, after);
+    } else {
+        mem.write32(addr + MC_NEXT, after);
+        mem.write32(addr + MC_BYTES, merged);
+        mem.write32(link, addr);
+    }
+    u32 left = 0;
+    mem.read32(header + MH_FREE, left);
+    mem.write32(header + MH_FREE, left + size);
 }
 
 // AllocEntry: the memory each MemEntry asks for, in a MemList of this call's
@@ -5486,6 +5576,7 @@ void Exec::quarantine(const FunctionSlot& slot, u32 base) {
     constexpr Gate kPairs[][2] = {{kGateAllocMem, kGateFreeMem},
                                   {kGateAllocVec, kGateFreeVec},
                                   {kGateAllocEntry, kGateFreeEntry},
+                                  {kGateAllocate, kGateDeallocate},
                                   {kGateCreatePool, kGateDeletePool},
                                   {kGateAllocPooled, kGateFreePooled},
                                   {kGateAllocSignal, kGateFreeSignal}};

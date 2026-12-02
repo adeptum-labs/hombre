@@ -74,6 +74,7 @@ constexpr u32 AddIntServer = 168;
 constexpr u32 RemIntServer = 174;
 constexpr u32 AllocMem = 198;
 constexpr u32 Allocate = 186;
+constexpr u32 Deallocate = 192;
 constexpr u32 AllocAbs = 204;
 constexpr u32 FreeMem = 210;
 constexpr u32 AvailMem = 216;
@@ -661,6 +662,7 @@ public:
     void free_mem(u32 addr, u32 bytes);     // gate: FreeMem
     u32 alloc_abs(u32 bytes, u32 location);  // gate: AllocAbs
     u32 allocate_in(u32 header, u32 bytes);  // gate: Allocate
+    void deallocate_in(u32 header, u32 memory, u32 bytes);  // gate: Deallocate
     u32 avail_mem(u32 flags);               // gate: AvailMem
     u32 alloc_vec(u32 bytes, u32 flags);    // gate: AllocVec
     void free_vec(u32 addr);                // gate: FreeVec
@@ -1559,6 +1561,7 @@ private:
         kGateFreePooled,
         kGateAllocAbs,
         kGateAllocate,
+        kGateDeallocate,
         kGateTypeOfMem,
         kGateAddResource,
         kGateOpenLibrary,
@@ -1578,6 +1581,7 @@ private:
     u32 avail_mem_body(u32 flags) const;
     u32 alloc_abs_body(u32 bytes, u32 location);
     u32 allocate_body(u32 header, u32 bytes);
+    void deallocate_body(u32 header, u32 memory, u32 bytes);
     // The MemHeader at addr as a guest address, 0 when it cannot be one.
     u32 checked_header(u32 header) const;
     u32 alloc_vec_body(u32 bytes, u32 flags);

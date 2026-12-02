@@ -63,6 +63,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::Permit, 138u);
     CHECK_EQ(exec_lvo::AllocMem, 198u);
     CHECK_EQ(exec_lvo::Allocate, 186u);
+    CHECK_EQ(exec_lvo::Deallocate, 192u);
     CHECK_EQ(exec_lvo::AllocAbs, 204u);
     CHECK_EQ(exec_lvo::FreeMem, 210u);
     CHECK_EQ(exec_lvo::AvailMem, 216u);
@@ -1280,6 +1281,146 @@ void a_patched_allocate_is_called() {
     g_jit.flush();
     CHECK_EQ(allocate(r, kHeader, 8), 40u);
     CHECK_EQ(g_exec.allocate_in(kHeader, 8), 40u);
+}
+
+// --- Deallocate ---------------------------------------------------------
+
+void deallocate(Rig& r, u32 header, u32 memory, u32 bytes) {
+    r.cpu().a[0] = header;
+    r.cpu().a[1] = memory;
+    r.cpu().d[0] = bytes;
+    CHECK_EQ(r.exec(exec_lvo::Deallocate), ExitReason::Halt);
+}
+
+void deallocate_returns_blocks_and_joins_the_chunks() {
+    Rig r;
+    make_pool_header(r, 0x1000);
+    const u32 a = allocate(r, kHeader, 100);
+    const u32 b = allocate(r, kHeader, 100);
+    const u32 c = allocate(r, kHeader, 100);
+    CHECK_EQ(b, a + 104);
+    CHECK_EQ(c, b + 104);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 312);
+
+    // The middle block is a chunk of its own, in front of the rest.
+    deallocate(r, kHeader, b, 100);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 208);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), b);
+    CHECK_EQ(r.get32(b + MC_BYTES), 104u);
+    CHECK_EQ(r.get32(b + MC_NEXT), c + 104);
+    // The first one joins it.
+    deallocate(r, kHeader, a, 100);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), a);
+    CHECK_EQ(r.get32(a + MC_BYTES), 208u);
+    CHECK_EQ(r.get32(a + MC_NEXT), c + 104);
+    // And the last one joins both chunks into the one there was.
+    deallocate(r, kHeader, c, 100);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), kPool);
+    CHECK_EQ(r.get32(kPool + MC_BYTES), 0x1000u);
+    CHECK_EQ(r.get32(kPool + MC_NEXT), 0u);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u);
+    CHECK(g_lines.empty());
+}
+
+void deallocate_frees_a_part_of_a_block_and_rounds_to_blocks() {
+    Rig r;
+    make_pool_header(r, 0x1000);
+    const u32 a = allocate(r, kHeader, 200);
+    CHECK_EQ(a, kPool);
+    // A sub-block of whole blocks from inside.
+    deallocate(r, kHeader, a + 32, 32);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), a + 32);
+    CHECK_EQ(r.get32(a + 32 + MC_BYTES), 32u);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 200 + 32);
+    // An address off a block goes down to it, and the size covers the
+    // bytes between: 10 bytes from 4 past a block are 16 from the block.
+    deallocate(r, kHeader, a + 84, 10);
+    CHECK_EQ(r.get32(a + 80 + MC_BYTES), 16u);
+    CHECK_EQ(r.get32(a + 32 + MC_NEXT), a + 80);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 200 + 48);
+    // The odd tail of a size is rounded up to a block, and the chunk
+    // above it joins the new one.
+    deallocate(r, kHeader, a + 72, 1);
+    CHECK_EQ(r.get32(a + 32 + MC_BYTES), 32u);
+    CHECK_EQ(r.get32(a + 32 + MC_NEXT), a + 72);
+    CHECK_EQ(r.get32(a + 72 + MC_BYTES), 24u);
+    CHECK_EQ(r.get32(a + 72 + MC_NEXT), a + 200);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 200 + 56);
+    CHECK(g_lines.empty());
+}
+
+void deallocate_ignores_nothing_and_refuses_what_is_free_already() {
+    Rig r;
+    make_pool_header(r, 0x1000);
+    const u32 a = allocate(r, kHeader, 64);
+    deallocate(r, kHeader, a, 0);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 64);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), kPool + 64);
+    CHECK(g_lines.empty());
+    // A block that is free, or runs into a free chunk, stays as it was.
+    deallocate(r, kHeader, a + 64, 8);
+    deallocate(r, kHeader, a + 56, 16);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 64);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), kPool + 64);
+    CHECK_EQ(r.get32(kPool + 64 + MC_BYTES), 0x1000u - 64);
+    CHECK_EQ(g_lines.size(), 2u);
+    // Memory that is not there, and a size that wraps around.
+    g_lines.clear();
+    deallocate(r, kHeader, kTestGuestBytes - 8, 16);
+    deallocate(r, kHeader, a, 0xFFFFFFF9);
+    deallocate(r, 0, a, 8);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 64);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), kPool + 64);
+}
+
+void deallocate_adds_a_region_in_address_order() {
+    Rig r;
+    make_pool_header(r, 0x1000);
+    // Far above the chunk, and below it, are new chunks of the list; the
+    // limits of the header are no longer true.
+    deallocate(r, kHeader, kPool + 0x2000, 64);
+    deallocate(r, kHeader, kPool - 0x100, 32);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), kPool - 0x100);
+    CHECK_EQ(r.get32(kPool - 0x100 + MC_BYTES), 32u);
+    CHECK_EQ(r.get32(kPool - 0x100 + MC_NEXT), kPool);
+    CHECK_EQ(r.get32(kPool + MC_NEXT), kPool + 0x2000);
+    CHECK_EQ(r.get32(kPool + 0x2000 + MC_NEXT), 0u);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u + 96);
+    // Allocate finds them in that order.
+    CHECK_EQ(allocate(r, kHeader, 32), kPool - 0x100);
+    CHECK_EQ(allocate(r, kHeader, 0x1000), kPool);
+    CHECK_EQ(allocate(r, kHeader, 8), kPool + 0x2000);
+    CHECK(g_lines.empty());
+}
+
+void deallocate_works_on_a_region_of_exec_too() {
+    Rig r;
+    const u32 header = r.get32(r.base() + MemList + LH_HEAD);
+    const u32 before = g_exec.free_bytes(MEMF_FAST);
+    const u32 block = allocate(r, header, 100);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before - 104);
+    deallocate(r, header, block, 100);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before);
+    CHECK_EQ(r.get32(header + MH_FREE), before);
+    CHECK(g_lines.empty());
+}
+
+void a_patched_deallocate_is_called() {
+    Rig r;
+    make_pool_header(r, 0x1000);
+    const u32 a = allocate(r, kHeader, 64);
+    // RTS
+    r.code(kSub, {0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::Deallocate;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    // The patch frees nothing, by the vector or by the gate.
+    deallocate(r, kHeader, a, 64);
+    g_exec.deallocate_in(kHeader, a, 64);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 64);
 }
 
 // --- lists --------------------------------------------------------------
@@ -8025,6 +8166,12 @@ int main() {
     allocate_works_on_a_region_of_exec_too();
     allocate_refuses_a_header_it_cannot_read();
     a_patched_allocate_is_called();
+    deallocate_returns_blocks_and_joins_the_chunks();
+    deallocate_frees_a_part_of_a_block_and_rounds_to_blocks();
+    deallocate_ignores_nothing_and_refuses_what_is_free_already();
+    deallocate_adds_a_region_in_address_order();
+    deallocate_works_on_a_region_of_exec_too();
+    a_patched_deallocate_is_called();
     lists_through_vectors();
     resources_are_added_found_and_removed();
     list_functions_on_bad_pointers();
