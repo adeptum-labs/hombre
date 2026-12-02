@@ -83,6 +83,15 @@ bool usb_mouse_present();
 // serial and clears usb_mouse_present() without affecting keyboard status.
 bool usb_mouse_poll(u8 report[4]);
 
+// What usb_mouse_poll does besides the pop: pumps the controller when no
+// timer does, and logs a mouse lost.
+void usb_mouse_service();
+
+// Pops one pending mouse report as usb_mouse_poll does, and nothing else:
+// for the timer interrupt, which pumps the controller itself. Only one
+// processor at a time may pop.
+bool usb_mouse_take(u8 report[4]);
+
 // Whether a mouse report waits that usb_mouse_poll would pop. It takes none
 // and touches no controller, so any processor may ask.
 bool usb_mouse_waiting();

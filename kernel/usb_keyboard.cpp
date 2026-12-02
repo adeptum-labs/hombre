@@ -266,11 +266,19 @@ bool usb_mouse_waiting() {
 }
 
 bool usb_mouse_poll(u8 report[4]) {
-    __builtin_memset(report, 0, 4);
+    usb_mouse_service();
+    return usb_mouse_take(report);
+}
+
+void usb_mouse_service() {
     if (!apic_active()) {
         usb_pump_from_interrupt(nullptr);
     }
     check_mouse_lost();
+}
+
+bool usb_mouse_take(u8 report[4]) {
+    __builtin_memset(report, 0, 4);
     MouseReport next{};
     if (!mouse_reports.pop(next)) {
         return false;
