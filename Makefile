@@ -103,6 +103,7 @@ BIOS_OBJ   := $(BUILD)/bios/stage2_entry.o $(BIOS_SRC:%.cpp=$(BUILD)/%.o) $(BUIL
 STAGE1     := $(BUILD)/bios/stage1.bin
 STAGE2     := $(BUILD)/bios/stage2.bin
 IMAGE_BIOS := $(BUILD)/hombre-bios.img
+IMAGE_BIOS_NOKERN := $(BUILD)/hombre-bios-nokernel.img
 
 # The kernel is an ELF64 executable built by g++ and linked at its physical
 # load address mapped into the higher half (see kernel/linker.ld).
@@ -171,7 +172,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4 5
 
-.PHONY: all image image-nokernel image-bios disk-image run check check-onecore check-smp \
+.PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
         check-mp check-idle check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -290,6 +291,9 @@ image-bios: $(IMAGE_BIOS)
 
 $(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh
 	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL)
+
+$(IMAGE_BIOS_NOKERN): $(STAGE1) $(STAGE2) tools/make_bios_image.sh
+	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2)
 
 # Same disk without KERNEL.ELF, to exercise the loader's missing-file path.
 $(IMAGE_NOKERN): $(LOADER) tools/make_image.sh
@@ -640,6 +644,44 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "halting"
 	$(BOOT_CHECK) --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
 	$(MAKE) --no-print-directory check-onecore
+
+# The BIOS loader's image under QEMU's SeaBIOS: make check's first boot on
+# the q35 and the pc machine with one processor and four; the monitor, the
+# mouse and a Workbench through QEMU's USB keyboard and mouse; a machine
+# without a display adapter, so without VBE; and the message for a missing
+# kernel.
+BIOS_CHECK := HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --bios
+BIOS_BOOT_MARKERS := "HEPFL" "Hombre loader" "bios: memory map from e820" \
+    "bios: rsdp at" "kernel loaded: entry=0xffffffff801" "bios: display mode " \
+    "Hombre kernel booted" "framebuffer: " "virtio-blk: read ok" \
+    "volume: HombreTest (OFS)" "m68k: C:Version returned 0" \
+    "startup: ended, returned 0"
+
+check-bios: image-bios $(IMAGE_BIOS_NOKERN) $(TEST_DISK)
+	for machine in q35 pc; do \
+	    for cores in 1 4; do \
+	        echo "check-bios: $$machine, $$cores cpus"; \
+	        $(BIOS_CHECK) --machine $$machine --smp $$cores --disk $(TEST_DISK) \
+	            --absent "panic:" --absent "bios: error:" $(BIOS_BOOT_MARKERS) \
+	            "acpi: $$cores cpus, $$cores enabled" "smp: $$cores cpus online" || exit 1; \
+	    done; \
+	done
+	$(BIOS_CHECK) --smp 4 --disk $(TEST_DISK) --keys "f12 x f12 v e r s i o n ret" \
+	    "monitor: open" "monitor: closed" "monitor: cpus 4" "shell: line: version" \
+	    "m68k: C:version returned 0"
+	$(BIOS_CHECK) --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
+	    --mouse-after "mousetest: ready" \
+	    --mouse "mouse_move 10 10;mouse_button 1;mouse_button 0;sendkey ctrl-c" \
+	    "usb: mouse ready" "mousetest: move at 130,110" \
+	    "mousetest: select down at 130,110" "mousetest: select up at 130,110" \
+	    "m68k: C:mousetest returned 0"
+	$(BIOS_CHECK) --disk $(TEST_DISK) --keys "l o a d w b ret" \
+	    "m68k: C:loadwb returned 0" "workbench: started" "workbench: volume HombreTest" \
+	    "workbench: started wbtest" "dos: process wbtest ended, returned 0"
+	$(BIOS_CHECK) --no-gop --no-disk --absent "bios: display mode " \
+	    "bios: no VBE, no framebuffer" "Hombre kernel booted" "no framebuffer" "halting"
+	$(BIOS_CHECK) --no-kernel --no-disk "HEPFL" "bios: error: KERNEL.ELF not found" \
+	    "bios: stopped while reading KERNEL.ELF"
 
 # A machine with one processor starts no others and has no system's lock to
 # take, so make check boots one a few times as well: the shell runs commands,
