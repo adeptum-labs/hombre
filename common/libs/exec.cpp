@@ -492,6 +492,52 @@ struct ExecOps {
         native::set_result(m, (m.cpu.d[0] & 0xFFFF0000u) | (m.cpu.sr & 0xFFu));
     }
 
+    // Supervisor: the function at A5 runs as the handler of an exception a
+    // 68000 takes: in supervisor mode with T clear, and on A7 a 68000 frame
+    // of the caller's SR and its return address, so that its RTE goes back
+    // to the caller with that SR. Called in supervisor mode, it is the same.
+    // A7 is not banked: the frame takes the return address's place on the
+    // caller's stack and reaches two bytes further down, and USP holds A7
+    // as the caller has it once the call is over. The registers are the
+    // function's to use and to give back. A frame that would go below the
+    // task's stack ends the run as the privilege violation exec could not
+    // deliver; a function at an odd address or outside memory ends it at
+    // the fetch, as on a 68000.
+    static void supervisor(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        CpuState& cpu = m.cpu;
+        Bus b(m);
+        const u32 sp = cpu.a[7];
+        const u32 frame = sp - 2;
+        if (e.task_ != 0) {
+            const u32 lower = b.r32(e.task_ + TC_SPLOWER);
+            const u32 upper = b.r32(e.task_ + TC_SPUPPER);
+            if (b.ok() && sp >= lower && sp <= upper && frame < lower) {
+                cpu.trap_number = 8;
+                end_run(m, ExitReason::Privilege);
+                return;
+            }
+        }
+        const u32 caller = b.r32(sp);
+        b.w16(frame, cpu.sr);
+        b.w32(frame + 2, caller);
+        if (!b.ok() || m.jit == nullptr) {
+            return;
+        }
+        const u16 sr = cpu.sr;
+        if ((sr & 0x2000) == 0) {
+            cpu.usp = sp + 4;
+        }
+        cpu.a[7] = frame;
+        cpu.sr = static_cast<u16>((sr | 0x2000) & ~0x8000);
+        if (!m.jit->continue_at(cpu.a[5])) {
+            // Not from 68000 code: there is no caller to come back to.
+            cpu.a[7] = sp;
+            cpu.sr = sr;
+            end_run(m, ExitReason::Unimplemented);
+        }
+    }
+
     // --- memory ----------------------------------------------------------
 
     // The natives run exec's own code, the gates' bodies, and claim for the
@@ -3860,6 +3906,7 @@ constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, 
 }  // namespace
 
 constexpr ExecFunction kExecFunctions[] = {
+    {exec_lvo::Supervisor, ExecOps::supervisor, "Supervisor"},
     {exec_lvo::InitStruct, ExecOps::init_struct_lvo, "InitStruct"},
     {exec_lvo::MakeLibrary, ExecOps::make_library_lvo, "MakeLibrary"},
     {exec_lvo::MakeFunctions, ExecOps::make_functions_lvo, "MakeFunctions"},

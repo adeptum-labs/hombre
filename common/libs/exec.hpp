@@ -61,6 +61,7 @@ namespace hombre {
 // description numbers them.
 namespace exec_lvo {
 
+constexpr u32 Supervisor = 30;
 constexpr u32 InitStruct = 78;
 constexpr u32 MakeLibrary = 84;
 constexpr u32 MakeFunctions = 90;

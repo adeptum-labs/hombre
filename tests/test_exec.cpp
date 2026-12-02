@@ -2013,8 +2013,8 @@ void unknown_exec_vector() {
     g_lines.clear();
     CHECK_EQ(r.exec(32766), ExitReason::Unimplemented);
     CHECK(logged("exec: unimplemented LVO -32766"));
-    CHECK_EQ(r.exec(30), ExitReason::Unimplemented);  // Supervisor
-    CHECK(logged("exec: unimplemented LVO -30"));
+    CHECK_EQ(r.exec(150), ExitReason::Unimplemented);  // SuperState
+    CHECK(logged("exec: unimplemented LVO -150"));
 }
 
 // A hand-assembled 68000 library in one segment.
@@ -6086,6 +6086,130 @@ void a_trap_handler_may_read_usp_pass_on_or_fail() {
     CHECK_EQ(r.get32(kStack - 68), 0x12345678u);
 }
 
+// Supervisor runs the function at A5 in supervisor mode, on a 68000 frame
+// of the caller's SR and return address, and the function's RTE goes back
+// to the caller with its SR as it was. The registers are the function's
+// result; Forbid and Disable stay as they were.
+void supervisor_runs_a_function_in_supervisor_mode() {
+    Rig r;
+    // MOVE USP,A0 ; MOVE SR,D1 ; MOVE.L #$12345678,D0 ; RTE
+    r.code(kSub, {0x4E68, 0x40C1, 0x203C, 0x1234, 0x5678, 0x4E73});
+    const u32 forbid = r.get8(r.base() + TDNestCnt);
+    const u32 disable = r.get8(r.base() + IDNestCnt);
+    r.cpu().a[5] = kSub;
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x12345678u);
+    CHECK_EQ(r.cpu().d[1] & 0xA000u, 0x2000u);  // S set, T clear
+    CHECK_EQ(r.cpu().a[0], kStack);  // USP: A7 as the caller has it after
+    CHECK_EQ(r.cpu().sr, 0x0004u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.get8(r.base() + TDNestCnt), forbid);
+    CHECK_EQ(r.get8(r.base() + IDNestCnt), disable);
+
+    // From supervisor mode: S stays set and USP is left alone.
+    r.cpu().sr = 0x2004;
+    r.cpu().usp = 0x5550;
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x12345678u);
+    CHECK_EQ(r.cpu().a[0], 0x5550u);
+    CHECK_EQ(r.cpu().usp, 0x5550u);
+    CHECK_EQ(r.cpu().sr, 0x2004u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
+// A function may call Supervisor again; each RTE returns one level.
+void supervisor_nests() {
+    Rig r;
+    // LEA $3040.l,A5 ; JSR -30(A6) ; MOVE SR,D1 ; ADDQ.L #1,D0 ; RTE
+    r.code(kSub, {0x4BF9, 0x0000, 0x3040, 0x4EAE, disp(exec_lvo::Supervisor), 0x40C1, 0x5280,
+                  0x4E73});
+    // MOVE SR,D2 ; MOVEQ #7,D0 ; RTE
+    r.code(kSub + 0x40, {0x40C2, 0x7007, 0x4E73});
+    r.cpu().a[5] = kSub;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 8u);
+    CHECK_EQ(r.cpu().d[1] & 0x2000u, 0x2000u);
+    CHECK_EQ(r.cpu().d[2] & 0x2000u, 0x2000u);
+    CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
+// A processor probe: MOVEC VBR,D0 is no 68000 opcode, so the function's
+// exception goes to the task's trap handler, which steps over it. USP stays
+// as Supervisor left it.
+void a_supervisor_function_may_take_an_exception() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    // MOVEC VBR,D0 ; RTE
+    r.code(kSub, {0x4E7A, 0x0801, 0x4E73});
+    // ADDQ.L #4,SP ; ADDQ.L #4,2(SP) ; MOVE USP,A0 ; MOVEQ #0,D0 ; RTE
+    r.code(kSub + 0x40, {0x588F, 0x58AF, 0x0002, 0x4E68, 0x7000, 0x4E73});
+    r.put32(task + TC_TRAPCODE, kSub + 0x40);
+    r.cpu().a[5] = kSub;
+    r.cpu().d[0] = 0xFFFF;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(r.cpu().a[0], kStack);
+    CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
+// A function at an odd address, or outside memory, ends the run as the
+// 68000 would, at the fetch; exec goes on. So does a call whose frame
+// would go below the task's stack.
+void supervisor_ends_at_a_bad_function_or_a_full_stack() {
+    Rig r;
+    r.cpu().a[5] = kSub + 1;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::AddressError);
+    CHECK_EQ(r.cpu().fault_addr, kSub + 1);
+    r.cpu().a[7] = kStack;
+    r.cpu().a[5] = 0x40000000;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::BusError);
+
+    // MOVEQ #5,D0 ; RTE
+    r.code(kSub, {0x7005, 0x4E73});
+    r.cpu().a[7] = kStack;
+    r.cpu().a[5] = kSub;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 5u);
+
+    const u32 task = make_test_task(r);
+    r.put32(task + TC_SPLOWER, kStack - 4);
+    r.put32(task + TC_SPUPPER, kStack);
+    r.put32(kStack - 8, 0x12345678);
+    r.cpu().d[0] = 0;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Privilege);
+    CHECK_EQ(r.cpu().trap_number, 8u);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+    CHECK_EQ(r.get32(kStack - 8), 0x12345678u);
+}
+
+void a_patched_supervisor_is_called() {
+    Rig r;
+    // MOVEQ #99,D0 ; RTS
+    r.code(kSub + 0x80, {0x7063, 0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::Supervisor;
+    r.cpu().d[0] = kSub + 0x80;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    r.cpu().a[5] = kSub;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 99u);
+    CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+}
+
 // A task that names no trap handler is given the standard one.
 void a_new_task_has_the_standard_trap_handler() {
     Rig r;
@@ -8536,6 +8660,11 @@ int main() {
     an_unimplemented_stub_names_its_vector();
     an_exception_goes_to_the_tasks_trap_code();
     a_trap_handler_may_read_usp_pass_on_or_fail();
+    supervisor_runs_a_function_in_supervisor_mode();
+    supervisor_nests();
+    a_supervisor_function_may_take_an_exception();
+    supervisor_ends_at_a_bad_function_or_a_full_stack();
+    a_patched_supervisor_is_called();
     a_new_task_has_the_standard_trap_handler();
     return check::finish("test_exec");
 }
