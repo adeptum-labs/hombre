@@ -154,6 +154,7 @@ constexpr u32 DeletePool = 702;
 constexpr u32 AllocPooled = 708;
 constexpr u32 FreePooled = 714;
 constexpr u32 AttemptSemaphoreShared = 720;
+constexpr u32 StackSwap = 732;
 constexpr u32 NewMinList = 828;
 
 }
@@ -302,6 +303,11 @@ constexpr u32 TC_SPREG = 54;
 constexpr u32 TC_SPLOWER = 58;
 constexpr u32 TC_SPUPPER = 62;
 constexpr u32 TC_SIZE = 92;
+
+// StackSwapStruct
+constexpr u32 STK_LOWER = 0;
+constexpr u32 STK_UPPER = 4;
+constexpr u32 STK_POINTER = 8;
 
 // The traps every task has allocated from the start: trap 15.
 constexpr u16 SYS_TRAPALLOC = 0x8000;

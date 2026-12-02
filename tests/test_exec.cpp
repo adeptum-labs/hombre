@@ -113,6 +113,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::DeletePool, 702u);
     CHECK_EQ(exec_lvo::AllocPooled, 708u);
     CHECK_EQ(exec_lvo::FreePooled, 714u);
+    CHECK_EQ(exec_lvo::StackSwap, 732u);
     CHECK_EQ(exec_lvo::NewMinList, 828u);
     CHECK_EQ(lib_lvo::Open, 6u);
     CHECK_EQ(lib_lvo::Close, 12u);
@@ -6337,6 +6338,144 @@ void a_patched_supervisor_is_called() {
     CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
 }
 
+// --- StackSwap --------------------------------------------------------
+
+constexpr u32 kSwapStruct = kData + 0x200;
+constexpr u32 kNewLower = 0xA000;
+constexpr u32 kNewUpper = 0xA400;
+
+// A task on [kStack - 0x400, kStack] and a StackSwapStruct for a new stack
+// with its pointer at the top.
+u32 make_swap_task(Rig& r) {
+    const u32 task = make_test_task(r);
+    r.put32(task + TC_SPLOWER, kStack - 0x400);
+    r.put32(task + TC_SPUPPER, kStack);
+    r.put32(kSwapStruct, kNewLower);
+    r.put32(kSwapStruct + 4, kNewUpper);
+    r.put32(kSwapStruct + 8, kNewUpper);
+    return task;
+}
+
+void check_swap_struct(Rig& r, u32 lower, u32 upper, u32 pointer) {
+    CHECK_EQ(r.get32(kSwapStruct), lower);
+    CHECK_EQ(r.get32(kSwapStruct + 4), upper);
+    CHECK_EQ(r.get32(kSwapStruct + 8), pointer);
+}
+
+// StackSwap gives the task the new stack and returns on it; the struct then
+// holds the old stack, with the pointer as the caller had it before the
+// call. Called in supervisor mode it swaps A7 alike and leaves SR and USP.
+void stack_swap_returns_on_the_new_stack() {
+    Rig r;
+    const u32 task = make_swap_task(r);
+    r.cpu().a[0] = kSwapStruct;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::StackSwap), ExitReason::Halt);
+    CHECK_EQ(r.cpu().a[7], kNewUpper);
+    CHECK_EQ(r.get32(task + TC_SPLOWER), kNewLower);
+    CHECK_EQ(r.get32(task + TC_SPUPPER), kNewUpper);
+    check_swap_struct(r, kStack - 0x400, kStack, kStack);
+
+    r.cpu().sr = 0x2004;
+    r.cpu().usp = 0x5550;
+    CHECK_EQ(r.exec(exec_lvo::StackSwap), ExitReason::Halt);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().sr, 0x2004u);
+    CHECK_EQ(r.cpu().usp, 0x5550u);
+    CHECK_EQ(r.get32(task + TC_SPLOWER), kStack - 0x400);
+    CHECK_EQ(r.get32(task + TC_SPUPPER), kStack);
+    check_swap_struct(r, kNewLower, kNewUpper, kNewUpper);
+    CHECK(g_lines.empty());
+}
+
+// The same struct swaps there and back: what is pushed on the first stack
+// is there to pop once the program is back on it.
+void stack_swap_twice_puts_the_old_stack_back() {
+    Rig r;
+    const u32 task = make_swap_task(r);
+    const u16 call = disp(exec_lvo::StackSwap);
+    r.code(kCode, {
+        0x2F3C, 0x1111, 0x1111,   // MOVE.L #$11111111,-(SP)
+        0x41F9, 0x0000, 0x9200,   // LEA kSwapStruct,A0
+        0x4EAE, call,             // JSR StackSwap(A6)
+        0x2F3C, 0x2222, 0x2222,   // MOVE.L #$22222222,-(SP)
+        0x240F,                   // MOVE.L SP,D2
+        0x261F,                   // MOVE.L (SP)+,D3
+        0x41F9, 0x0000, 0x9200,   // LEA kSwapStruct,A0
+        0x4EAE, call,             // JSR StackSwap(A6)
+        0x281F,                   // MOVE.L (SP)+,D4
+        0x4EF8, 0x0400});         // JMP $400.w
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[2], kNewUpper - 4);
+    CHECK_EQ(r.cpu().d[3], 0x22222222u);
+    CHECK_EQ(r.cpu().d[4], 0x11111111u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.get32(task + TC_SPLOWER), kStack - 0x400);
+    CHECK_EQ(r.get32(task + TC_SPUPPER), kStack);
+    check_swap_struct(r, kNewLower, kNewUpper, kNewUpper);
+}
+
+// exec checks no bounds, as the autodoc has it: a pointer outside them is
+// swapped in all the same.
+void stack_swap_takes_bounds_as_given() {
+    Rig r;
+    const u32 task = make_swap_task(r);
+    r.put32(kSwapStruct + 8, kNewUpper + 0x100);
+    r.cpu().a[0] = kSwapStruct;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::StackSwap), ExitReason::Halt);
+    CHECK_EQ(r.cpu().a[7], kNewUpper + 0x100);
+    CHECK_EQ(r.get32(task + TC_SPUPPER), kNewUpper);
+    check_swap_struct(r, kStack - 0x400, kStack, kStack);
+}
+
+// A struct that is none, or a stack pointer the caller could not push on,
+// ends the run at the call as the 68000 would end it, with the task, the
+// struct and the stack as they were.
+void stack_swap_ends_at_a_bad_struct_or_pointer() {
+    struct Case {
+        u32 swap_struct;
+        u32 pointer;
+        ExitReason why;
+    };
+    for (const Case& c : {Case{0, kNewUpper, ExitReason::BusError},
+                          Case{kSwapStruct + 1, kNewUpper, ExitReason::AddressError},
+                          Case{0x40000000, kNewUpper, ExitReason::BusError},
+                          Case{kSwapStruct, kNewUpper + 1, ExitReason::AddressError},
+                          Case{kSwapStruct, 0x40000000, ExitReason::BusError}}) {
+        Rig r;
+        const u32 task = make_swap_task(r);
+        r.put32(kSwapStruct + 8, c.pointer);
+        r.cpu().a[0] = c.swap_struct;
+        r.cpu().sr = 0;
+        CHECK_EQ(r.exec(exec_lvo::StackSwap), c.why);
+        CHECK_EQ(r.cpu().a[7], kStack - 4);
+        CHECK_EQ(r.get32(task + TC_SPLOWER), kStack - 0x400);
+        CHECK_EQ(r.get32(task + TC_SPUPPER), kStack);
+        check_swap_struct(r, kNewLower, kNewUpper, c.pointer);
+    }
+}
+
+void a_patched_stack_swap_is_called() {
+    Rig r;
+    const u32 task = make_swap_task(r);
+    // MOVEQ #99,D0 ; RTS
+    r.code(kSub, {0x7063, 0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::StackSwap;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    r.cpu().a[0] = kSwapStruct;
+    CHECK_EQ(r.exec(exec_lvo::StackSwap), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 99u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.get32(task + TC_SPUPPER), kStack);
+    check_swap_struct(r, kNewLower, kNewUpper, kNewUpper);
+}
+
 // A task that names no trap handler is given the standard one.
 void a_new_task_has_the_standard_trap_handler() {
     Rig r;
@@ -8798,6 +8937,11 @@ int main() {
     a_supervisor_function_may_take_an_exception();
     supervisor_ends_at_a_bad_function_or_a_full_stack();
     a_patched_supervisor_is_called();
+    stack_swap_returns_on_the_new_stack();
+    stack_swap_twice_puts_the_old_stack_back();
+    stack_swap_takes_bounds_as_given();
+    stack_swap_ends_at_a_bad_struct_or_pointer();
+    a_patched_stack_swap_is_called();
     a_new_task_has_the_standard_trap_handler();
     return check::finish("test_exec");
 }

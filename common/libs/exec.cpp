@@ -544,6 +544,48 @@ struct ExecOps {
         }
     }
 
+    // StackSwap: the task's stack bounds and A7 trade places with the
+    // StackSwapStruct at A0. The return address is taken off the old stack
+    // first, so the call returns on the new one, and the struct keeps the
+    // pointer as the caller has it once the call is over: the same struct
+    // swaps back. A7 is not banked, so supervisor mode swaps it alike. As
+    // documented, no bound is checked. A null struct, one the 68000 could
+    // not read, and a pointer it could not push on end the run at the call
+    // with nothing changed. The lock every native holds keeps the scheduler
+    // and the other processors from seeing the task half swapped.
+    static void stack_swap(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        CpuState& cpu = m.cpu;
+        Bus b(m);
+        const u32 swap = cpu.a[0];
+        if (native::guest_address(m, swap) == 0) {
+            fault_null(b);
+            return;
+        }
+        const u32 lower = b.r32(swap + STK_LOWER);
+        const u32 upper = b.r32(swap + STK_UPPER);
+        const u32 pointer = b.r32(swap + STK_POINTER);
+        b.r32(pointer - 4);  // where the caller pushes next
+        const u32 caller = b.r32(cpu.a[7]);
+        const u32 old_lower = e.task_ != 0 ? b.r32(e.task_ + TC_SPLOWER) : 0;
+        const u32 old_upper = e.task_ != 0 ? b.r32(e.task_ + TC_SPUPPER) : 0;
+        // Not from 68000 code: there is no stack of the caller's to swap.
+        if (!b.ok() || m.jit == nullptr || !m.jit->can_continue()) {
+            return;
+        }
+        b.w32(swap + STK_LOWER, old_lower);
+        b.w32(swap + STK_UPPER, old_upper);
+        b.w32(swap + STK_POINTER, cpu.a[7] + 4);
+        if (e.task_ != 0) {
+            b.w32(e.task_ + TC_SPLOWER, lower);
+            b.w32(e.task_ + TC_SPUPPER, upper);
+        }
+        if (b.ok()) {
+            cpu.a[7] = pointer;
+            m.jit->continue_at(caller);
+        }
+    }
+
     // --- memory ----------------------------------------------------------
 
     // The natives run exec's own code, the gates' bodies, and claim for the
@@ -4012,6 +4054,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::FreePooled, ExecOps::free_pooled, "FreePooled"},
     {exec_lvo::AttemptSemaphoreShared, ExecOps::attempt_semaphore_shared_lvo,
      "AttemptSemaphoreShared"},
+    {exec_lvo::StackSwap, ExecOps::stack_swap, "StackSwap"},
 };
 
 }
