@@ -98,6 +98,9 @@ LOADER     := $(BUILD)/BOOTX64.EFI
 # dispatches, with their tag lists and results, and the ones 68000 code
 # sends to 68000 dispatchers, seen as a block starting at a class's h_Entry
 # (see common/libs/boopsi_trace.hpp).
+# KCXXEXTRA=-DHOMBRE_TRACE_POINTER logs, every 200 pointer moves, the time
+# the moves took to draw and the time between mouse polls (see
+# common/pointer_trace.hpp).
 KCXXEXTRA ?=
 KCXX      := g++
 KLD       := ld.bfd

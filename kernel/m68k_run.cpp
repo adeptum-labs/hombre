@@ -58,6 +58,7 @@
 #include "../common/libs/workbench.hpp"
 #include "../common/m68k_decode.hpp"
 #include "../common/m68k_jit.hpp"
+#include "../common/pointer_trace.hpp"
 #include "../common/printable.hpp"
 #include "../common/sched_watchdog.hpp"
 #include "../common/hid_keyboard.hpp"
@@ -414,9 +415,24 @@ void log_mouse_buttons(const char* prefix, u8 mask, i32 x, i32 y) {
     }
 }
 
-void flush_mouse_move() {
+// The draw times and poll intervals of a kernel built with HOMBRE_TRACE_POINTER.
+PointerTrace pointer_trace;
+
+void draw_moved_pointer() {
+    const u64 start_us = kPointerTrace ? clock_us() : 0;
     amiga_display.move_pointer(machine, intuition.front_screen(), pointer_screen_x(),
                                pointer_screen_y());
+    if constexpr (kPointerTrace) {
+        if (pointer_trace.moved(clock_us() - start_us)) {
+            char line[PointerTrace::kLineBytes];
+            pointer_trace.take_line(line, sizeof(line));
+            serial::write(line);
+        }
+    }
+}
+
+void flush_mouse_move() {
+    draw_moved_pointer();
     intuition.pointer_event(pointer_screen_x(), pointer_screen_y(), pointer.buttons(), 0, 0, true);
 }
 
@@ -532,6 +548,9 @@ void submit_mouse_sample(const MouseSample& sample) {
 }
 
 void poll_mouse() {
+    if constexpr (kPointerTrace) {
+        pointer_trace.poll(clock_us());
+    }
     u8 report[4];
     bool moved = false;
     i32 wheel = 0;
