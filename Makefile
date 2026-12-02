@@ -173,7 +173,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
-        check-mp check-idle check-workbench \
+        check-mp check-idle check-copper check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching test \
@@ -854,6 +854,26 @@ check-idle: image $(TEST_DISK)
 	        "smp: $$cores cpus run tasks" "monitor: closed" \
 	        "m68k: C:version returned 0" && \
 	    bash tools/lock_rate.sh build/serial.log $(MP_IDLE_TAKES) || exit 1; \
+	done
+
+# Runs copperbars from the shell on one and four processors: the chip set's
+# display shows its bars, two screendumps a quarter of a second apart differ
+# as the bars move, and a click gives the shell back, drawn anew, with the
+# program returning 0.
+COPPER_SHOTS := $(BUILD)/copperbars
+COPPER_RUN := screendump $(COPPER_SHOTS)-1.ppm;screendump $(COPPER_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(COPPER_SHOTS)-3.ppm
+
+check-copper: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(COPPER_SHOTS)-1.ppm $(COPPER_SHOTS)-2.ppm $(COPPER_SHOTS)-3.ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "c o p p e r b a r s ret" \
+	        --mouse-after "display: chip set shown" --mouse "$(COPPER_RUN)" \
+	        --absent "panic:" \
+	        "display: chip set shown" "display: front screen back" \
+	        "m68k: C:copperbars returned 0" && \
+	    ! cmp -s $(COPPER_SHOTS)-1.ppm $(COPPER_SHOTS)-2.ppm && \
+	    ! cmp -s $(COPPER_SHOTS)-2.ppm $(COPPER_SHOTS)-3.ppm || exit 1; \
 	done
 
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
