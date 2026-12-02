@@ -211,6 +211,42 @@ void readers_on_other_cores_stay_monotonic() {
     CHECK_EQ(errors.load(), 0u);
 }
 
+// An interrupt that came while its own processor changes the standard
+// cannot wait for the change: try_at says so instead.
+struct ChangeClock {
+    VideoTiming* timing = nullptr;
+    u64 now = 0;
+    bool tried = false;
+    bool got = true;
+
+    static u64 read(void* ctx) {
+        ChangeClock& c = *static_cast<ChangeClock*>(ctx);
+        if (c.timing != nullptr && !c.tried) {
+            c.tried = true;
+            VideoNow v{};
+            c.got = c.timing->try_at(c.now, v);
+        }
+        return c.now;
+    }
+};
+
+void try_at_gives_up_during_a_change() {
+    ChangeClock clock;
+    VideoTiming t{};
+    t.init(ChangeClock::read, &clock, VideoStandard::Pal);
+    clock.now = 20032 + 64;
+    VideoNow v{};
+    CHECK(t.try_at(clock.now, v));
+    CHECK_EQ(v.line, 1u);
+    CHECK_EQ(v.frames, 1u);
+    clock.timing = &t;
+    CHECK(t.select(VideoStandard::Ntsc));
+    CHECK(clock.tried);
+    CHECK(!clock.got);
+    CHECK(t.try_at(clock.now, v));
+    CHECK(v.standard == VideoStandard::Ntsc);
+}
+
 }  // namespace
 
 int main() {
@@ -220,5 +256,6 @@ int main() {
     a_change_keeps_every_count();
     frame_starts_and_eclock_moments();
     readers_on_other_cores_stay_monotonic();
+    try_at_gives_up_during_a_change();
     return check::finish("test_video_timing");
 }

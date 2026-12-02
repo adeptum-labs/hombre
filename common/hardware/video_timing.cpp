@@ -63,19 +63,22 @@ void VideoTiming::init(ClockFn clock, void* ctx, VideoStandard standard) {
 }
 
 VideoTiming::Epoch VideoTiming::epoch() const {
-    for (;;) {
-        const u32 before = __atomic_load_n(&seq_, __ATOMIC_ACQUIRE);
-        if ((before & 1) != 0) {
-            __builtin_ia32_pause();
-            continue;
-        }
-        Epoch e{load(start_us_), load(frames_), load(lines_), load(eclocks_),
-                static_cast<VideoStandard>(load(standard_))};
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&seq_, __ATOMIC_RELAXED) == before) {
-            return e;
-        }
+    Epoch e{};
+    while (!try_epoch(e)) {
+        __builtin_ia32_pause();
     }
+    return e;
+}
+
+bool VideoTiming::try_epoch(Epoch& out) const {
+    const u32 before = __atomic_load_n(&seq_, __ATOMIC_ACQUIRE);
+    if ((before & 1) != 0) {
+        return false;
+    }
+    out = Epoch{load(start_us_), load(frames_), load(lines_), load(eclocks_),
+                static_cast<VideoStandard>(load(standard_))};
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return __atomic_load_n(&seq_, __ATOMIC_RELAXED) == before;
 }
 
 VideoNow VideoTiming::derive(const Epoch& e, u64 now_us) {
@@ -96,6 +99,15 @@ VideoNow VideoTiming::derive(const Epoch& e, u64 now_us) {
 
 VideoNow VideoTiming::at(u64 now_us) const {
     return derive(epoch(), now_us);
+}
+
+bool VideoTiming::try_at(u64 now_us, VideoNow& out) const {
+    Epoch e{};
+    if (!try_epoch(e)) {
+        return false;
+    }
+    out = derive(e, now_us);
+    return true;
 }
 
 VideoStandard VideoTiming::standard() const {

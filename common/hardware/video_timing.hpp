@@ -65,6 +65,10 @@ public:
     void init(ClockFn clock, void* ctx, VideoStandard standard);
 
     VideoNow at(u64 now_us) const;
+    // As at, for an interrupt, which must not wait for a change of standard
+    // the processor it interrupted may be making: false while one is under
+    // way.
+    bool try_at(u64 now_us, VideoNow& out) const;
     VideoStandard standard() const;
 
     // Changes the standard from this moment on. False when it already was
@@ -88,6 +92,7 @@ private:
     };
 
     Epoch epoch() const;
+    bool try_epoch(Epoch& out) const;
     static VideoNow derive(const Epoch& e, u64 now_us);
 
     u32 seq_;
