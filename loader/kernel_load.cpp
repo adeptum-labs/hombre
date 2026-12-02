@@ -25,6 +25,7 @@
 
 #include "../common/boot_info.hpp"
 #include "../common/elf.hpp"
+#include "../common/kernel_image.hpp"
 #include "../common/serial.hpp"
 #include "error_line.hpp"
 
@@ -111,34 +112,6 @@ EfiStatus read_kernel_file(EfiHandle image, EfiSystemTable* st, u8*& buffer, u64
     return efi_success;
 }
 
-// The page-aligned range [start, end) covering [address, address + length),
-// computed without wrapping. Fails when the range does not fit below the top
-// of the address space.
-bool page_range(u64 address, u64 length, u64& start, u64& end) {
-    constexpr u64 page_mask = efi_page_size - 1;
-    if (length > ~address) {
-        return false;
-    }
-    const u64 exact_end = address + length;
-    if (exact_end > ~page_mask) {
-        return false;
-    }
-    start = address & ~page_mask;
-    end = (exact_end + page_mask) & ~page_mask;
-    return true;
-}
-
-bool entry_in_segments(const ElfImage& image) {
-    for (u32 i = 0; i < image.segment_count; ++i) {
-        const Segment& seg = image.segments[i];
-        // vaddr <= entry first, so the subtraction cannot wrap.
-        if (image.entry >= seg.vaddr && image.entry - seg.vaddr < seg.mem_size) {
-            return true;
-        }
-    }
-    return false;
-}
-
 }
 
 EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
@@ -158,36 +131,11 @@ EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
         ErrorLine("KERNEL.ELF invalid: ").append(to_string(error)).emit(st);
         return efi_load_error;
     }
-    if (elf.segment_count == 0) {
+    // Every range is checked before anything is claimed.
+    const KernelLayoutError layout = check_kernel_layout(elf);
+    if (layout != KernelLayoutError::Ok) {
         bs->free_pool(file);
-        return fail(st, efi_load_error, "KERNEL.ELF invalid: no loadable segments");
-    }
-    if (!entry_in_segments(elf)) {
-        bs->free_pool(file);
-        return fail(st, efi_load_error, "KERNEL.ELF invalid: entry outside loaded segments");
-    }
-
-    // Check every range before claiming anything. The kernel is only reachable
-    // through the mapping of kKernelBase + x to x for the first
-    // kKernelWindowSize bytes, so every segment must sit inside it.
-    for (u32 i = 0; i < elf.segment_count; ++i) {
-        const Segment& seg = elf.segments[i];
-        u64 start = 0;
-        u64 end = 0;
-        if (!page_range(seg.paddr, seg.mem_size, start, end)) {
-            bs->free_pool(file);
-            return fail(st, efi_load_error, "KERNEL.ELF invalid: segment address overflow");
-        }
-        if (seg.vaddr - seg.paddr != kKernelBase) {
-            bs->free_pool(file);
-            return fail(st, efi_load_error,
-                        "KERNEL.ELF invalid: segment not at the kernel base offset");
-        }
-        if (end > kKernelWindowSize) {
-            bs->free_pool(file);
-            return fail(st, efi_load_error,
-                        "KERNEL.ELF invalid: segment beyond the kernel window");
-        }
+        return fail(st, efi_load_error, to_string(layout));
     }
 
     // The kernel is linked for the fixed physical address 1 MiB, so each
@@ -205,7 +153,7 @@ EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
 
         u64 start = 0;
         u64 end = 0;
-        page_range(seg.paddr, seg.mem_size, start, end);
+        kernel_page_range(seg.paddr, seg.mem_size, start, end);
 
         u64 claimed = start;
         status = bs->allocate_pages(EfiAllocateType::AllocateAddress, EfiMemoryType::LoaderData,

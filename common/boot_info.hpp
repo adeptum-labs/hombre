@@ -83,7 +83,12 @@ struct BootInfo {
     u64 magic;
     u32 version;
     u32 region_count;
+#if __SIZEOF_POINTER__ == 8
     MemoryRegion* regions;
+#else
+    // A 32-bit loader stores the kernel's 64-bit pointer as a number.
+    u64 regions;
+#endif
     FramebufferInfo fb;
     u64 rsdp_phys;
     u64 direct_map_base;

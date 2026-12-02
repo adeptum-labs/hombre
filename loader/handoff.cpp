@@ -25,8 +25,8 @@
 
 #include "../common/ap_trampoline.hpp"
 #include "../common/boot_info.hpp"
+#include "../common/boot_paging.hpp"
 #include "../common/memmap.hpp"
-#include "../common/paging.hpp"
 #include "../common/serial.hpp"
 #include "error_line.hpp"
 
@@ -34,16 +34,11 @@ namespace hombre {
 
 namespace {
 
-constexpr u64 large_page = 0x200000;
-constexpr u64 gib = 1ull << 30;
-constexpr u64 pdpt_span = 1ull << 39;
 constexpr u64 stack_pages = 16;  // 64 KiB
 constexpr u32 max_attempts = 8;
 // Room in the memory-map buffer for the descriptors that the loader's own
 // allocations add after the buffer has been sized.
 constexpr u64 spare_descriptors = 32;
-// Extra page-table pages beyond the estimate from the first memory map.
-constexpr u64 spare_table_pages = 16;
 
 [[noreturn]] void halt() {
     for (;;) {
@@ -63,10 +58,6 @@ constexpr u64 spare_table_pages = 16;
 }
 
 u64 pages_for(u64 bytes) { return (bytes + efi_page_size - 1) / efi_page_size; }
-
-u64 round_down_large(u64 value) { return value & ~(large_page - 1); }
-
-u64 round_up_large(u64 value) { return round_down_large(value + large_page - 1); }
 
 u64 allocate(EfiSystemTable* st, u64 pages, const char* what) {
     u64 phys = 0;
@@ -149,99 +140,6 @@ u64 find_rsdp(EfiSystemTable* st) {
     return 0;
 }
 
-// The physical ranges that get identity mapped and direct mapped:
-// [0, ram_end) and, when the framebuffer lies above it, [fb_start, fb_end).
-// All bounds are 2 MiB aligned.
-struct Coverage {
-    u64 ram_end;
-    u64 fb_start;
-    u64 fb_end;
-};
-
-Coverage coverage_of(const MemoryRegion* regions, u32 count, const FramebufferInfo& fb,
-                     u64 fb_bytes) {
-    u64 top = 0;
-    for (u32 i = 0; i < count; ++i) {
-        if (regions[i].type == MemType::Mmio) {
-            continue;
-        }
-        const u64 end = regions[i].phys + regions[i].pages * efi_page_size;
-        if (end > top) {
-            top = end;
-        }
-    }
-
-    Coverage coverage{round_up_large(top), 0, 0};
-    if (fb.phys != 0) {
-        // Only the part above ram_end needs a mapping of its own.
-        u64 start = round_down_large(fb.phys);
-        const u64 end = round_up_large(fb.phys + fb_bytes);
-        if (start < coverage.ram_end) {
-            start = coverage.ram_end;
-        }
-        if (end > start) {
-            coverage.fb_start = start;
-            coverage.fb_end = end;
-        }
-    }
-    return coverage;
-}
-
-// An upper bound on the PDPT and PD pages one range of `bytes` needs: a
-// range that is not aligned to a table's span can touch one more table at
-// each end.
-u64 tables_for(u64 bytes) { return bytes / gib + 2 + bytes / pdpt_span + 2; }
-
-u64 table_pages_for(const Coverage& coverage) {
-    const u64 identity_and_direct =
-        tables_for(coverage.ram_end) + tables_for(coverage.fb_end - coverage.fb_start);
-    return 1 + 2 * identity_and_direct + tables_for(kKernelWindowSize) + spare_table_pages;
-}
-
-// Hands out the pages of a block allocated before boot services were exited.
-// The firmware's identity mapping is still active while the tables are
-// built, so physical addresses can be used as pointers.
-struct TableArena {
-    u64 next;
-    u64 end;
-
-    static u64 alloc(void* ctx) {
-        TableArena* arena = static_cast<TableArena*>(ctx);
-        if (arena->next == arena->end) {
-            return 0;
-        }
-        const u64 phys = arena->next;
-        arena->next += efi_page_size;
-        u64* page = reinterpret_cast<u64*>(phys);
-        for (u64 i = 0; i < efi_page_size / sizeof(u64); ++i) {
-            page[i] = 0;
-        }
-        return phys;
-    }
-
-    static u64* to_ptr(void*, u64 phys) { return reinterpret_cast<u64*>(phys); }
-};
-
-u64 build_page_tables(const Coverage& coverage, TableArena& arena) {
-    PageTables tables(PageAllocator{&TableArena::alloc, &TableArena::to_ptr, &arena});
-    if (!tables.ok()) {
-        return 0;
-    }
-
-    const u64 flags = Present | Writable;
-    // The identity map keeps the loader running across the switch to these
-    // tables; the kernel itself only uses the direct map and its window.
-    bool ok = tables.map_2m(0, 0, coverage.ram_end, flags) &&
-              tables.map_2m(kDirectMapBase, 0, coverage.ram_end, flags) &&
-              tables.map_2m(kKernelBase, 0, kKernelWindowSize, flags);
-    if (ok && coverage.fb_end > coverage.fb_start) {
-        const u64 bytes = coverage.fb_end - coverage.fb_start;
-        ok = tables.map_2m(coverage.fb_start, coverage.fb_start, bytes, flags) &&
-             tables.map_2m(kDirectMapBase + coverage.fb_start, coverage.fb_start, bytes, flags);
-    }
-    return ok && tables.ok() ? tables.root() : 0;
-}
-
 // Interrupts must already be off. The kernel entry is entered as if called,
 // with a zero return address on its stack, so the stack is aligned the way
 // the SysV ABI expects at function entry.
@@ -318,7 +216,8 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     if (region_count == 0) {
         fatal(st, "cannot convert the memory map");
     }
-    const u64 table_pages = table_pages_for(coverage_of(regions, region_count, fb, fb_bytes));
+    const u64 table_pages =
+        boot_table_pages_for(boot_coverage_of(regions, region_count, fb, fb_bytes));
     const u64 tables_phys = allocate(st, table_pages, "page tables");
     const u64 stack_phys = allocate(st, stack_pages, "kernel stack");
     const u64 boot_info_phys = allocate(st, 1, "boot info");
@@ -366,9 +265,9 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
         fatal(nullptr, "cannot convert the final memory map");
     }
 
-    TableArena arena{tables_phys, tables_phys + table_pages * efi_page_size};
+    BootTableArena arena{tables_phys, tables_phys + table_pages * efi_page_size};
     const u64 root =
-        build_page_tables(coverage_of(regions, region_count, fb, fb_bytes), arena);
+        build_boot_page_tables(boot_coverage_of(regions, region_count, fb, fb_bytes), arena);
     if (root == 0) {
         fatal(nullptr, "cannot build the page tables");
     }
