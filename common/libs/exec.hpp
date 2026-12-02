@@ -98,6 +98,7 @@ constexpr u32 Signal = 324;
 constexpr u32 AllocSignal = 330;
 constexpr u32 FreeSignal = 336;
 constexpr u32 AllocTrap = 342;
+constexpr u32 FreeTrap = 348;
 constexpr u32 AddPort = 354;
 constexpr u32 RemPort = 360;
 constexpr u32 PutMsg = 366;
@@ -677,6 +678,7 @@ public:
     u32 alloc_pooled(u32 pool, u32 bytes);               // gate: AllocPooled
     void free_pooled(u32 pool, u32 memory, u32 bytes);   // gate: FreePooled
     u32 alloc_trap(u32 number);             // gate: AllocTrap
+    void free_trap(u32 number);             // gate: FreeTrap
     u32 alloc_entry(u32 list);              // gate: AllocEntry
     void free_entry(u32 list);              // gate: FreeEntry
 
@@ -1570,6 +1572,7 @@ private:
         kGateAllocate,
         kGateDeallocate,
         kGateAllocTrap,
+        kGateFreeTrap,
         kGateTypeOfMem,
         kGateAddResource,
         kGateOpenLibrary,
@@ -1590,6 +1593,7 @@ private:
     u32 alloc_abs_body(u32 bytes, u32 location);
     u32 allocate_body(u32 header, u32 bytes);
     u32 alloc_trap_body(u32 number);
+    void free_trap_body(u32 number);
     void deallocate_body(u32 header, u32 memory, u32 bytes);
     // The MemHeader at addr as a guest address, 0 when it cannot be one.
     u32 checked_header(u32 header) const;

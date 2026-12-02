@@ -84,6 +84,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::AllocSignal, 330u);
     CHECK_EQ(exec_lvo::FreeSignal, 336u);
     CHECK_EQ(exec_lvo::AllocTrap, 342u);
+    CHECK_EQ(exec_lvo::FreeTrap, 348u);
     CHECK_EQ(exec_lvo::AddPort, 354u);
     CHECK_EQ(exec_lvo::RemPort, 360u);
     CHECK_EQ(exec_lvo::PutMsg, 366u);
@@ -3417,6 +3418,60 @@ void a_patched_alloc_trap_is_called() {
     CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 7u);
     CHECK_EQ(g_exec.alloc_trap(0xFFFFFFFF), 7u);
     CHECK_EQ(r.get16(g_exec.this_task() + TC_TRAPALLOC), 0u);
+}
+
+void free_trap(Rig& r, u32 number) {
+    r.cpu().d[0] = number;
+    CHECK_EQ(r.exec(exec_lvo::FreeTrap), ExitReason::Halt);
+}
+
+void free_trap_gives_a_trap_back() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    CHECK_EQ(alloc_trap(r, 3), 3u);
+    CHECK_EQ(alloc_trap(r, 9), 9u);
+    free_trap(r, 3);
+    CHECK_EQ(r.get16(task + TC_TRAPALLOC), 0x8200u);
+    // It is the lowest free trap again, and may be asked for by number.
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 0u);
+    free_trap(r, 0);
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 0u);
+    free_trap(r, 0);
+    CHECK_EQ(alloc_trap(r, 3), 3u);
+    // A trap that was not allocated, and a number that is none, change
+    // nothing, and neither does the system's trap.
+    free_trap(r, 4);
+    free_trap(r, 16);
+    free_trap(r, 0xFFFFFFFF);
+    free_trap(r, 15);
+    CHECK_EQ(r.get16(task + TC_TRAPALLOC), 0x8208u);
+    // Without a pool the task still has trap 15.
+    r.put16(task + TC_TRAPALLOC, 0);
+    free_trap(r, 2);
+    CHECK_EQ(r.get16(task + TC_TRAPALLOC), 0u);
+    CHECK_EQ(alloc_trap(r, 15), 0xFFFFFFFFu);
+    // Without a task there is nothing to free.
+    g_exec.set_this_task(0);
+    free_trap(r, 3);
+    CHECK(g_lines.empty());
+}
+
+void a_patched_free_trap_is_called() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    CHECK_EQ(alloc_trap(r, 2), 2u);
+    // RTS
+    r.code(kSub, {0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::FreeTrap;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    // The patch frees nothing, by the vector or by the gate.
+    free_trap(r, 2);
+    g_exec.free_trap(2);
+    CHECK_EQ(r.get16(task + TC_TRAPALLOC), 0x8004u);
 }
 
 void put_and_get_msg_preserve_order_and_signal_the_task() {
@@ -8293,6 +8348,8 @@ int main() {
     alloc_trap_gives_a_trap_of_the_tasks_own();
     alloc_trap_keeps_the_pool_of_each_task_and_what_it_holds();
     a_patched_alloc_trap_is_called();
+    free_trap_gives_a_trap_back();
+    a_patched_free_trap_is_called();
     put_and_get_msg_preserve_order_and_signal_the_task();
     get_msg_on_empty_port_returns_zero();
     waitport_returns_a_queued_message_without_removing_it();

@@ -1421,6 +1421,8 @@ struct ExecOps {
         native::set_result(m, of(ctx).alloc_trap_body(m.cpu.d[0]));
     }
 
+    static void free_trap(void* ctx, Machine& m) { of(ctx).free_trap_body(m.cpu.d[0]); }
+
     static void free_signal_lvo(void* ctx, Machine& m) {
         Bus b(m);
         free_signal(of(ctx), b, m.cpu.d[0]);
@@ -3768,6 +3770,8 @@ constexpr FunctionDef kDeallocate{exec_lvo::Deallocate, "Deallocate", ExecOps::d
                                   {Reg::A0, Reg::A1, Reg::D0}, false, 0, true};
 constexpr FunctionDef kAllocTrap{exec_lvo::AllocTrap, "AllocTrap", ExecOps::alloc_trap, 1,
                                  {Reg::D0}, false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kFreeTrap{exec_lvo::FreeTrap, "FreeTrap", ExecOps::free_trap, 1,
+                                {Reg::D0}, false, 0, true};
 constexpr FunctionDef kAllocVec{exec_lvo::AllocVec, "AllocVec", ExecOps::alloc_vec, 2,
                                 {Reg::D0, Reg::D1}, false, 0, false};
 constexpr FunctionDef kFreeVec{exec_lvo::FreeVec, "FreeVec", ExecOps::free_vec, 1,
@@ -3822,6 +3826,7 @@ constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, 
     &kAllocate,
     &kDeallocate,
     &kAllocTrap,
+    &kFreeTrap,
     &kTypeOfMem,
     &kAddResource,
     &kOpenLibrary,
@@ -3876,6 +3881,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::AllocSignal, ExecOps::alloc_signal_lvo, "AllocSignal"},
     {exec_lvo::FreeSignal, ExecOps::free_signal_lvo, "FreeSignal"},
     {exec_lvo::AllocTrap, ExecOps::alloc_trap, "AllocTrap"},
+    {exec_lvo::FreeTrap, ExecOps::free_trap, "FreeTrap"},
     {exec_lvo::AddPort, ExecOps::add_port_lvo, "AddPort"},
     {exec_lvo::RemPort, ExecOps::rem_port_lvo, "RemPort"},
     {exec_lvo::PutMsg, ExecOps::put_msg_lvo, "PutMsg"},
@@ -5042,6 +5048,16 @@ u32 Exec::alloc_trap(u32 number) {
     return alloc_trap_body(number);
 }
 
+void Exec::free_trap(u32 number) {
+    const FunctionSlot& s = slots_[kGateFreeTrap];
+    if (patched(s) &&
+        call_patched(s, kFreeTrap, base_, args_of<kFreeTrap>(number)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_trap_body(number);
+}
+
 u32 Exec::alloc_entry(u32 list) {
     const FunctionSlot& s = slots_[kGateAllocEntry];
     if (patched(s)) {
@@ -5432,6 +5448,21 @@ u32 Exec::alloc_trap_body(u32 number) {
     return b.ok() ? chosen : 0xFFFFFFFFu;
 }
 
+// FreeTrap: the trap goes back to the running task's pool. A trap that was
+// not allocated, the system's, and a number that is no trap change nothing.
+// body of: FreeTrap free_trap
+void Exec::free_trap_body(u32 number) {
+    if (m_ == nullptr || task_ == 0 || number >= 16) {
+        return;
+    }
+    Bus b(*m_);
+    const u32 pool = b.r16(task_ + TC_TRAPALLOC);
+    const u32 freed = (pool & ~(1u << number)) | SYS_TRAPALLOC;
+    if (b.ok() && pool != 0 && freed != pool) {
+        b.w16(task_ + TC_TRAPALLOC, static_cast<u16>(freed));
+    }
+}
+
 // AllocEntry: the memory each MemEntry asks for, in a MemList of this call's
 // own. A failed allocation frees what it got and answers the requirements it
 // failed on, with bit 31 set.
@@ -5622,6 +5653,7 @@ void Exec::quarantine(const FunctionSlot& slot, u32 base) {
                                   {kGateAllocVec, kGateFreeVec},
                                   {kGateAllocEntry, kGateFreeEntry},
                                   {kGateAllocate, kGateDeallocate},
+                                  {kGateAllocTrap, kGateFreeTrap},
                                   {kGateCreatePool, kGateDeletePool},
                                   {kGateAllocPooled, kGateFreePooled},
                                   {kGateAllocSignal, kGateFreeSignal}};
