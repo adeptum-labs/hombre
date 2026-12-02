@@ -24,6 +24,12 @@
 # marker given on the command line shows up on the serial console. With
 # --fault-test <n> it boots build/hombre-fault<n>.img instead.
 #
+# --bios boots build/hombre-bios.img, or with --no-kernel
+# build/hombre-bios-nokernel.img, under QEMU's own legacy BIOS (SeaBIOS)
+# instead of OVMF. --machine q35|pc picks the machine, q35 by default.
+# HOMBRE_BUILD in the environment names the build directory, build/ by
+# default.
+#
 # --smp <n>[,<option>...] gives the machine n processors, as -smp does to
 # QEMU; for example --smp 4,maxcpus=8 lists eight processors but enables four.
 #
@@ -68,13 +74,16 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--absent <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--absent <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
-build_dir="$tools_dir/../build"
+build_dir=${HOMBRE_BUILD:-"$tools_dir/../build"}
 
 image_name=hombre.img
+bios=false
+no_kernel=false
+machine=q35
 smp_args=()
 vga_args=()
 usb_args=()
@@ -168,9 +177,16 @@ while [[ ${1:-} == --* ]]; do
             smp_args=(-smp "$2")
             shift
             ;;
-        --no-kernel) image_name=hombre-nokernel.img ;;
-        # Without a display adapter the q35 machine has no GOP, so the
-        # loader hands over a BootInfo without a framebuffer.
+        --no-kernel) no_kernel=true ;;
+        --bios) bios=true ;;
+        --machine)
+            [[ ${2:-} == q35 || ${2:-} == pc ]] || { echo "$usage" >&2; exit 2; }
+            machine=$2
+            shift
+            ;;
+        # Without a display adapter the q35 machine has no GOP, or no VBE
+        # under the BIOS, so the loader hands over a BootInfo without a
+        # framebuffer.
         --no-gop) vga_args=(-vga none) ;;
         --fault-test)
             [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "$usage" >&2; exit 2; }
@@ -183,6 +199,15 @@ while [[ ${1:-} == --* ]]; do
 done
 [[ $# -gt 0 ]] || { echo "$usage" >&2; exit 2; }
 [[ (-z $mouse_after && -z $mouse) || (-n $mouse_after && -n $mouse) ]] || { echo "$usage" >&2; exit 2; }
+if [[ $bios == true ]]; then
+    [[ $image_name == hombre.img ]] || { echo "$0: --bios has no fault-test images" >&2; exit 2; }
+    image_name=hombre-bios.img
+    if [[ $no_kernel == true ]]; then
+        image_name=hombre-bios-nokernel.img
+    fi
+elif [[ $no_kernel == true && $image_name == hombre.img ]]; then
+    image_name=hombre-nokernel.img
+fi
 
 if [[ $usb_kbd == true ]]; then
     usb_args=(-device qemu-xhci -device usb-kbd)
@@ -192,7 +217,7 @@ if [[ $usb_mouse == true ]]; then
 fi
 
 image=$build_dir/$image_name
-[[ -f $image ]] || { echo "missing $image (run make image, image-nokernel or image-fault<n>)" >&2; exit 1; }
+[[ -f $image ]] || { echo "missing $image (run make image, image-nokernel, image-bios or image-fault<n>)" >&2; exit 1; }
 
 disk_args=()
 case $disk_mode in
@@ -279,16 +304,22 @@ if [[ -n $qmp_socket ]]; then
 fi
 : > "$serial_log"
 # Firmware variables of this boot's own, and the boot image as a snapshot,
-# so that make run can boot beside it.
-ovmf_vars=$build_dir/OVMF_VARS.$$.fd
-cp "$ovmf_dir/OVMF_VARS_4M.fd" "$ovmf_vars"
+# so that make run can boot beside it. Without pflash QEMU starts its
+# SeaBIOS.
+firmware_args=()
+ovmf_vars=
+if [[ $bios == false ]]; then
+    ovmf_vars=$build_dir/OVMF_VARS.$$.fd
+    cp "$ovmf_dir/OVMF_VARS_4M.fd" "$ovmf_vars"
+    firmware_args=(-drive if=pflash,format=raw,readonly=on,file="$ovmf_dir/OVMF_CODE_4M.fd"
+                   -drive if=pflash,format=raw,file="$ovmf_vars")
+fi
 
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
-qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine q35 -m 1G \
+qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine" -m 1G \
     "${smp_args[@]}" "${vga_args[@]}" -display none -no-reboot -serial "file:$serial_log" \
-    -drive if=pflash,format=raw,readonly=on,file="$ovmf_dir/OVMF_CODE_4M.fd" \
-    -drive if=pflash,format=raw,file="$ovmf_vars" \
+    "${firmware_args[@]}" \
     -drive format=raw,snapshot=on,file="$image" "${disk_args[@]}" "${usb_args[@]}" \
     "${sound_args[@]}" "${monitor_args[@]}" &
 qemu_pid=$!
