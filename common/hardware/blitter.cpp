@@ -1,0 +1,285 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "blitter.hpp"
+
+#include "address_map.hpp"
+
+namespace hombre {
+
+namespace {
+
+constexpr u16 kPointerMask = 0xFFFE;
+constexpr u16 kModuloMask = 0xFFFE;
+
+constexpr u32 kWidthMask = 0x3F;
+constexpr u32 kHeightShift = 6;
+constexpr u32 kFullWidth = 64;
+constexpr u32 kFullHeight = 1024;
+
+constexpr u32 kMintermMask = 0x00FF;
+constexpr u32 kShiftShift = 12;
+constexpr u32 kShiftMask = 0x0F;
+constexpr u16 kUseA = 0x0800;
+constexpr u16 kUseB = 0x0400;
+constexpr u16 kUseC = 0x0200;
+constexpr u16 kUseD = 0x0100;
+
+constexpr u16 kDescending = 0x0002;
+constexpr u16 kLineMode = 0x0001;
+constexpr u16 kAreaFill = 0x000C;
+
+// C, B, A and D, in the order their registers come.
+constexpr u32 kChannelC = 0;
+constexpr u32 kChannelB = 1;
+constexpr u32 kChannelA = 2;
+constexpr u32 kChannelD = 3;
+
+// The minterm's bit for each value of A, B and C, A the highest.
+u16 combine(u32 minterm, u16 a, u16 b, u16 c) {
+    u16 result = 0;
+    for (u32 bit = 0; bit < 16; ++bit) {
+        const u32 index = (((a >> bit) & 1) << 2) | (((b >> bit) & 1) << 1) | ((c >> bit) & 1);
+        result = static_cast<u16>(result | (((minterm >> index) & 1) << bit));
+    }
+    return result;
+}
+
+// The shifted word, with the bits shifted out of the last one carried in.
+// Descending mode shifts the other way, as the blitter runs the other way.
+u16 shifted(u16 word, u16& carry, u32 shift, bool descending) {
+    if (shift == 0) {
+        return word;
+    }
+    const u16 out = descending
+                        ? static_cast<u16>((word << shift) | (carry >> (16 - shift)))
+                        : static_cast<u16>((word >> shift) | (carry << (16 - shift)));
+    carry = word;
+    return out;
+}
+
+u32 step(u32 addr, bool descending) {
+    return descending ? addr - 2 : addr + 2;
+}
+
+// The modulo moves the pointer on to the next row; descending runs back
+// through memory, so it takes the same modulo the other way.
+u32 next_row(u32 addr, u16 modulo, bool descending) {
+    const u32 delta = static_cast<u32>(static_cast<i16>(modulo));
+    return descending ? addr - delta : addr + delta;
+}
+
+}
+
+void Blitter::reset() {
+    con0_.store(0);
+    con1_.store(0);
+    afwm_.store(0);
+    alwm_.store(0);
+    for (auto& pointer : pointers_) {
+        for (Relaxed<u16>& word : pointer) {
+            word.store(0);
+        }
+    }
+    bltsize_.store(0);
+    for (Relaxed<u16>& modulo : modulos_) {
+        modulo.store(0);
+    }
+    for (Relaxed<u16>& data : data_) {
+        data.store(0);
+    }
+    zero_.store(0);
+    base_ = nullptr;
+    size_ = 0;
+}
+
+void Blitter::set_memory(u8* base, u32 size) {
+    base_ = base;
+    size_ = size;
+}
+
+u32 Blitter::pointer(u32 reg) {
+    const u32 channel = (reg - BLTCPTH) / 4;
+    return static_cast<u32>(pointers_[channel % 4][0].load()) << 16 |
+           pointers_[channel % 4][1].load();
+}
+
+void Blitter::set_pointer(u32 reg, u32 addr) {
+    const u32 channel = (reg - BLTCPTH) / 4;
+    pointers_[channel % 4][0].store(static_cast<u16>(addr >> 16));
+    pointers_[channel % 4][1].store(static_cast<u16>(addr) & kPointerMask);
+}
+
+bool Blitter::read_chip_word(u32 addr, u16& out) const {
+    if (base_ == nullptr || (addr & 1) != 0 || u64{addr} + 2 > size_ ||
+        (addr >= kHardwareStart && addr < kHardwareEnd)) {
+        return false;
+    }
+    using HostWord = u16 __attribute__((may_alias));
+    out = __builtin_bswap16(
+        __atomic_load_n(reinterpret_cast<const HostWord*>(base_ + addr), __ATOMIC_RELAXED));
+    return true;
+}
+
+void Blitter::write_chip_word(u32 addr, u16 value) const {
+    if (base_ == nullptr || (addr & 1) != 0 || u64{addr} + 2 > size_ ||
+        (addr >= kHardwareStart && addr < kHardwareEnd)) {
+        return;
+    }
+    using HostWord = u16 __attribute__((may_alias));
+    __atomic_store_n(reinterpret_cast<HostWord*>(base_ + addr), __builtin_bswap16(value),
+                     __ATOMIC_RELAXED);
+}
+
+bool Blitter::write_word(u32 reg, u16 value) {
+    switch (reg) {
+        case BLTCON0:
+            con0_.store(value);
+            return false;
+        case BLTCON1:
+            con1_.store(value);
+            return false;
+        case BLTAFWM:
+            afwm_.store(value);
+            return false;
+        case BLTALWM:
+            alwm_.store(value);
+            return false;
+        case BLTSIZE:
+            bltsize_.store(value);
+            return blit();
+        case BLTCMOD:
+        case BLTBMOD:
+        case BLTAMOD:
+        case BLTDMOD:
+            modulos_[(reg - BLTCMOD) / 2].store(value & kModuloMask);
+            return false;
+        case BLTCDAT:
+        case BLTBDAT:
+        case BLTADAT:
+            data_[(reg - BLTCDAT) / 2].store(value);
+            return false;
+        default:
+            if (reg >= BLTCPTH && reg <= BLTDPTL) {
+                const bool low = (reg & 2) != 0;
+                pointers_[(reg - BLTCPTH) / 4][low ? 1 : 0].store(low ? value & kPointerMask
+                                                                     : value);
+            }
+            return false;
+    }
+}
+
+bool Blitter::blit() {
+    const u16 con1 = con1_.load();
+    if ((con1 & kLineMode) != 0 || (con1 & kAreaFill) == kAreaFill) {
+        // TODO: area fill and line mode
+        return false;
+    }
+
+    const u16 con0 = con0_.load();
+    const u16 size = bltsize_.load();
+    const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
+    const u32 lines = (size >> kHeightShift) == 0 ? kFullHeight : (size >> kHeightShift);
+    const u32 minterm = con0 & kMintermMask;
+    const u32 ashift = (con0 >> kShiftShift) & kShiftMask;
+    const u32 bshift = (con1 >> kShiftShift) & kShiftMask;
+    const bool use_a = (con0 & kUseA) != 0;
+    const bool use_b = (con0 & kUseB) != 0;
+    const bool use_c = (con0 & kUseC) != 0;
+    const bool use_d = (con0 & kUseD) != 0;
+    const bool descending = (con1 & kDescending) != 0;
+
+    u32 apt = pointer(BLTAPTH);
+    u32 bpt = pointer(BLTBPTH);
+    u32 cpt = pointer(BLTCPTH);
+    u32 dpt = pointer(BLTDPTH);
+    const u16 amod = modulos_[kChannelA].load();
+    const u16 bmod = modulos_[kChannelB].load();
+    const u16 cmod = modulos_[kChannelC].load();
+    const u16 dmod = modulos_[kChannelD].load();
+    const u16 afwm = afwm_.load();
+    const u16 alwm = alwm_.load();
+    bool zero = true;
+    // The shifters keep their last word from one row to the next.
+    u16 carry_a = 0;
+    u16 carry_b = 0;
+
+    for (u32 line = 0; line < lines; ++line) {
+        for (u32 column = 0; column < words; ++column) {
+            u16 a = 0;
+            if (use_a) {
+                read_chip_word(apt, a);
+                apt = step(apt, descending);
+                if (column == 0) {
+                    a = static_cast<u16>(a & afwm);
+                }
+                if (column + 1 == words) {
+                    a = static_cast<u16>(a & alwm);
+                }
+                a = shifted(a, carry_a, ashift, descending);
+            } else {
+                a = data_[kChannelA].load();
+            }
+            u16 b = 0;
+            if (use_b) {
+                read_chip_word(bpt, b);
+                bpt = step(bpt, descending);
+                b = shifted(b, carry_b, bshift, descending);
+            } else {
+                b = data_[kChannelB].load();
+            }
+            u16 c = data_[kChannelC].load();
+            if (use_c) {
+                read_chip_word(cpt, c);
+                cpt = step(cpt, descending);
+            }
+            const u16 d = combine(minterm, a, b, c);
+            zero = zero && (d == 0);
+            if (use_d) {
+                write_chip_word(dpt, d);
+                dpt = step(dpt, descending);
+            }
+        }
+        if (use_a) {
+            apt = next_row(apt, amod, descending);
+        }
+        if (use_b) {
+            bpt = next_row(bpt, bmod, descending);
+        }
+        if (use_c) {
+            cpt = next_row(cpt, cmod, descending);
+        }
+        if (use_d) {
+            dpt = next_row(dpt, dmod, descending);
+        }
+    }
+
+    set_pointer(BLTAPTH, apt);
+    set_pointer(BLTBPTH, bpt);
+    set_pointer(BLTCPTH, cpt);
+    set_pointer(BLTDPTH, dpt);
+    zero_.store(zero ? 1 : 0);
+    return true;
+}
+
+}

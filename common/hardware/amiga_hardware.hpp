@@ -41,6 +41,8 @@ public:
     using ClockFn = u64 (*)(void* ctx);
 
     void init(const VideoTiming& timing, ClockFn clock, void* ctx);
+    // The chip memory the blitter works on, from address 0.
+    void set_chip_memory(u8* base, u32 size);
     // The bytes the ROM range, from kRomStart to the end of the hardware's,
     // shows. Called once, after init(), before any other processor reads.
     void set_rom(const u8* image);
@@ -49,6 +51,8 @@ public:
 
     // The registers as the copper and the display see them.
     CustomChips& custom() { return custom_; }
+    Cia& cia_a() { return cia_a_; }
+    Cia& cia_b() { return cia_b_; }
 
     // The left button of the mouse in port 1, which CIA-A port A shows.
     void set_left_button(bool pressed);

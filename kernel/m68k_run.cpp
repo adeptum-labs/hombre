@@ -1696,6 +1696,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     // monitor's modes, until a PAL screen comes to the front.
     g_video_timing.init(&task_host_now_us, nullptr, VideoStandard::Ntsc);
     amiga_hardware.init(g_video_timing, &task_host_now_us, nullptr);
+    const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
+                                                               : m68k::kChipBytes;
+    amiga_hardware.set_chip_memory(machine.mem.base, chip_bytes);
     if (!jit.set_hardware({&hardware_read, &hardware_write, &amiga_hardware, kHardwareStart,
                            kHardwareEnd})) {
         fail("translator hardware failed");

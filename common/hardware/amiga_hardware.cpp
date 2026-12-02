@@ -110,6 +110,10 @@ void AmigaHardware::write(u32 addr, u32 size, u32 value) {
     write_byte(addr, static_cast<u8>(value & 0xFF), video);
 }
 
+void AmigaHardware::set_chip_memory(u8* base, u32 size) {
+    custom_.set_chip_memory(base, size);
+}
+
 void AmigaHardware::set_left_button(bool pressed) {
     cia_a_.set_input(kLeftButton, !pressed);
 }
@@ -128,10 +132,10 @@ u32 AmigaHardware::read_byte(u32 addr, const VideoNow& video) {
     }
     if (is_cia(addr)) {
         if (selects_cia_a(addr)) {
-            return cia_a_.read(cia_register(addr), video.frames);
+            return cia_a_.read(cia_register(addr), video.frames, video.eclocks);
         }
         if (selects_cia_b(addr)) {
-            return cia_b_.read(cia_register(addr), video.lines);
+            return cia_b_.read(cia_register(addr), video.lines, video.eclocks);
         }
         return 0;
     }
@@ -152,9 +156,9 @@ u32 AmigaHardware::read_word(u32 addr, const VideoNow& video) {
 void AmigaHardware::write_byte(u32 addr, u8 value, const VideoNow& video) {
     if (is_cia(addr)) {
         if (selects_cia_a(addr)) {
-            cia_a_.write(cia_register(addr), value, video.frames);
+            cia_a_.write(cia_register(addr), value, video.frames, video.eclocks);
         } else if (selects_cia_b(addr)) {
-            cia_b_.write(cia_register(addr), value, video.lines);
+            cia_b_.write(cia_register(addr), value, video.lines, video.eclocks);
         }
         return;
     }

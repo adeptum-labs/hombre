@@ -25,17 +25,18 @@
 
 #include "../types.hpp"
 
+#include "blitter.hpp"
 #include "relaxed.hpp"
 #include "video_timing.hpp"
 
 // The custom registers from 0xDFF000 that software polls: the beam position,
 // the chip identities of the standard the machine runs at, the pulled-up
 // inputs, and the read and set/clear pairs of DMACON, INTENA, INTREQ and
-// ADKCON. Beside them the write-only registers of the copper and of the
-// display: they read zero, as on the chips, and keep what was written, by the
-// processor or by the copper, for the copper and the display to read. Of the
-// DMA bits only the copper's are acted on; of the interrupt bits the vertical
-// blank request follows the frames.
+// ADKCON. Beside them the write-only registers of the copper, the blitter and
+// the display: they read zero, as on the chips, and keep what was written, by
+// the processor or by the copper, for the copper, the blitter and the display
+// to read. Of the DMA bits only the copper's are acted on; of the interrupt
+// bits the vertical blank request follows the frames.
 
 namespace hombre {
 
@@ -52,6 +53,26 @@ public:
     static constexpr u32 INTENAR = 0x01C;
     static constexpr u32 INTREQR = 0x01E;
     static constexpr u32 COPCON = 0x02E;
+    static constexpr u32 BLTCON0 = 0x040;
+    static constexpr u32 BLTCON1 = 0x042;
+    static constexpr u32 BLTAFWM = 0x044;
+    static constexpr u32 BLTALWM = 0x046;
+    static constexpr u32 BLTCPTH = 0x048;
+    static constexpr u32 BLTCPTL = 0x04A;
+    static constexpr u32 BLTBPTH = 0x04C;
+    static constexpr u32 BLTBPTL = 0x04E;
+    static constexpr u32 BLTAPTH = 0x050;
+    static constexpr u32 BLTAPTL = 0x052;
+    static constexpr u32 BLTDPTH = 0x054;
+    static constexpr u32 BLTDPTL = 0x056;
+    static constexpr u32 BLTSIZE = 0x058;
+    static constexpr u32 BLTCMOD = 0x060;
+    static constexpr u32 BLTBMOD = 0x062;
+    static constexpr u32 BLTAMOD = 0x064;
+    static constexpr u32 BLTDMOD = 0x066;
+    static constexpr u32 BLTCDAT = 0x070;
+    static constexpr u32 BLTBDAT = 0x072;
+    static constexpr u32 BLTADAT = 0x074;
     static constexpr u32 DENISEID = 0x07C;
     static constexpr u32 COP1LCH = 0x080;
     static constexpr u32 COP1LCL = 0x082;
@@ -106,11 +127,15 @@ public:
     static constexpr u16 kCopperDma = 0x0080;   // COPEN
     static constexpr u16 kCopperDanger = 0x0002;  // COPCON CDANG
     static constexpr u16 kVerticalBlank = 0x0020;  // INTREQ VERTB
+    static constexpr u16 kBlitterInterrupt = 0x0040;  // INTREQ BLIT
+    static constexpr u16 kBlitterZero = 0x2000;       // DMACONR BZERO
     static constexpr u16 kBeamconPal = 0x0020;     // BEAMCON0 PAL
     static constexpr u16 kPotgorIdle = 0xFF00;
     static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
 
     void reset();
+    // The chip memory the blitter works on, from address 0.
+    void set_chip_memory(u8* base, u32 size);
     u16 read_word(u32 reg, const VideoNow& video);
     void write_word(u32 reg, u16 value, u64 frame = 0);
     // The right button of the mouse in port 1, which POTGOR shows.
@@ -145,6 +170,7 @@ private:
         return static_cast<u32>(words[0].load()) << 16 | words[1].load();
     }
 
+    Blitter blitter_;
     Relaxed<u16> dmacon_;
     Relaxed<u16> intena_;
     Relaxed<u16> intreq_;

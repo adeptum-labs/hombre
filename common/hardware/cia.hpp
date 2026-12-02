@@ -27,11 +27,15 @@
 
 #include "relaxed.hpp"
 
-// One 8520 as the board wires it: the 24-bit time of day counter, the port A
-// data register and the interrupt mask behave, and every other register reads
-// back what was written to it. The counter counts the pulses on its time of
-// day input, which the board passes as the total since boot, and the input
-// mask says which port A bits are inputs at the levels given.
+// One 8520 as the board wires it: the 24-bit time of day counter, the two
+// timers, the port A data register and the interrupt mask behave, and every
+// other register reads back what was written to it. The time of day counter
+// counts the pulses on its time of day input, which the board passes as the
+// total since boot, and the input mask says which port A bits are inputs at
+// the levels given. The timers count E clocks, worked out from the count
+// when they are read rather than ticked.
+//
+// TODO: timer B's counter and timer A inputs, and the serial port.
 
 namespace hombre {
 
@@ -40,30 +44,61 @@ public:
     static constexpr u32 kRegisterMask = 0xF;
 
     static constexpr u32 PRA = 0x0;
+    static constexpr u32 TALO = 0x4;
+    static constexpr u32 TAHI = 0x5;
+    static constexpr u32 TBLO = 0x6;
+    static constexpr u32 TBHI = 0x7;
     static constexpr u32 TODLO = 0x8;
     static constexpr u32 TODMID = 0x9;
     static constexpr u32 TODHI = 0xA;
     static constexpr u32 ICR = 0xD;
+    static constexpr u32 CRA = 0xE;
     static constexpr u32 CRB = 0xF;
 
     static constexpr u8 kCrbAlarm = 0x80;
     static constexpr u8 kSetClear = 0x80;
+    static constexpr u8 kIcrIr = 0x80;
     static constexpr u8 kIcrMask = 0x1F;
+    static constexpr u8 kIcrTimerA = 0x01;
+    static constexpr u8 kIcrTimerB = 0x02;
+    static constexpr u8 kCrStart = 0x01;
+    static constexpr u8 kCrRunMode = 0x08;
+    static constexpr u8 kCrLoad = 0x10;
 
     void reset(u8 input_mask, u8 input_levels);
-    u8 read(u32 reg, u64 pulses);
-    void write(u32 reg, u8 value, u64 pulses);
+    // The time of day input's pulses and the E clock count at one moment.
+    u8 read(u32 reg, u64 pulses, u64 eclocks = 0);
+    void write(u32 reg, u8 value, u64 pulses, u64 eclocks = 0);
+    // Whether an enabled source is pending at eclocks, without clearing it.
+    bool requesting(u64 eclocks);
     // Drives the port A inputs of bits high or low.
     void set_input(u8 bits, bool high);
 
 private:
+    struct Timer {
+        Relaxed<u16> latch;
+        Relaxed<u16> count;
+        Relaxed<u64> since;
+        Relaxed<u8> running;
+    };
+
     static u32 rate_count(u64 pulses);
     u32 live_tod(u64 pulses);
     u8 read_pra();
     u8 read_tod(u32 reg, u64 pulses);
+    u8 read_timer(u32 reg);
+    u8 read_control(u32 reg);
+    u8 read_icr();
     void write_tod(u32 reg, u8 value, u64 pulses);
+    void write_timer(u32 reg, u8 value, u64 eclocks);
+    void write_control(u32 reg, u8 value, u64 eclocks);
     void write_icr(u8 value);
+    void advance(Timer& timer, u64 eclocks, bool one_shot, u8 flag);
+    void advance_timers(u64 eclocks);
 
+    Timer timer_a_;
+    Timer timer_b_;
+    Relaxed<u8> pending_;
     Relaxed<u8> input_mask_;
     Relaxed<u8> input_levels_;
     Relaxed<u8> shadow_[16];

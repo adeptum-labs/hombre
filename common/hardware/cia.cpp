@@ -33,6 +33,14 @@ constexpr u32 kBitsPerByte = 8;
 }
 
 void Cia::reset(u8 input_mask, u8 input_levels) {
+    Timer* timers[] = {&timer_a_, &timer_b_};
+    for (Timer* timer : timers) {
+        timer->latch.store(0);
+        timer->count.store(0);
+        timer->since.store(0);
+        timer->running.store(0);
+    }
+    pending_.store(0);
     input_mask_.store(input_mask);
     input_levels_.store(input_levels);
     for (u32 reg = 0; reg < 16; ++reg) {
@@ -73,19 +81,52 @@ void Cia::set_input(u8 bits, bool high) {
     }
 }
 
-u8 Cia::read(u32 reg, u64 pulses) {
+u8 Cia::read(u32 reg, u64 pulses, u64 eclocks) {
     reg &= kRegisterMask;
+    advance_timers(eclocks);
     if (reg >= TODLO && reg <= TODHI) {
         return read_tod(reg, pulses);
+    }
+    if (reg >= TALO && reg <= TBHI) {
+        return read_timer(reg);
     }
     if (reg == PRA) {
         return read_pra();
     }
     if (reg == ICR) {
-        return 0;
+        return read_icr();
     }
-    // TODO: count the timers
+    if (reg == CRA || reg == CRB) {
+        return read_control(reg);
+    }
     return shadow_[reg].load();
+}
+
+u8 Cia::read_timer(u32 reg) {
+    const u16 count = (reg == TALO || reg == TAHI) ? timer_a_.count.load()
+                                                   : timer_b_.count.load();
+    return static_cast<u8>((reg & 1) != 0 ? count >> 8 : count & 0xFF);
+}
+
+u8 Cia::read_control(u32 reg) {
+    Timer& timer = reg == CRA ? timer_a_ : timer_b_;
+    // The load bit is a strobe and reads as zero.
+    const u8 value = shadow_[reg].load() & static_cast<u8>(~(kCrStart | kCrLoad));
+    return static_cast<u8>(value | (timer.running.load() != 0 ? kCrStart : 0));
+}
+
+// Every source that has happened shows, enabled or not; the top bit says
+// whether an enabled one is among them. Reading clears them all.
+u8 Cia::read_icr() {
+    const u8 pending = pending_.load();
+    pending_.store(0);
+    const bool request = (pending & interrupt_mask_.load()) != 0;
+    return static_cast<u8>(pending | (request ? kIcrIr : 0));
+}
+
+bool Cia::requesting(u64 eclocks) {
+    advance_timers(eclocks);
+    return (pending_.load() & interrupt_mask_.load()) != 0;
 }
 
 u8 Cia::read_tod(u32 reg, u64 pulses) {
@@ -104,17 +145,100 @@ u8 Cia::read_tod(u32 reg, u64 pulses) {
     return byte;
 }
 
-void Cia::write(u32 reg, u8 value, u64 pulses) {
+void Cia::write(u32 reg, u8 value, u64 pulses, u64 eclocks) {
     reg &= kRegisterMask;
+    advance_timers(eclocks);
     if (reg >= TODLO && reg <= TODHI) {
         write_tod(reg, value, pulses);
+        return;
+    }
+    if (reg >= TALO && reg <= TBHI) {
+        write_timer(reg, value, eclocks);
         return;
     }
     if (reg == ICR) {
         write_icr(value);
         return;
     }
+    if (reg == CRA || reg == CRB) {
+        write_control(reg, value, eclocks);
+        return;
+    }
     shadow_[reg].store(value);
+}
+
+void Cia::write_timer(u32 reg, u8 value, u64 eclocks) {
+    const bool high = (reg & 1) != 0;
+    Timer& timer = (reg == TALO || reg == TAHI) ? timer_a_ : timer_b_;
+    const u16 latch = timer.latch.load();
+    if (!high) {
+        timer.latch.store(static_cast<u16>((latch & 0xFF00) | value));
+        return;
+    }
+    timer.latch.store(static_cast<u16>((latch & 0x00FF) | (u16{value} << 8)));
+    // A one-shot timer loads and starts as its high byte is written, running
+    // or not; a continuous one loads only while it is stopped.
+    const bool one_shot = (shadow_[reg == TAHI ? CRA : CRB].load() & kCrRunMode) != 0;
+    if (timer.running.load() != 0 && !one_shot) {
+        return;
+    }
+    timer.count.store(timer.latch.load());
+    timer.since.store(eclocks);
+    if (one_shot) {
+        timer.running.store(1);
+    }
+}
+
+void Cia::write_control(u32 reg, u8 value, u64 eclocks) {
+    Timer& timer = reg == CRA ? timer_a_ : timer_b_;
+    shadow_[reg].store(value);
+    if ((value & kCrLoad) != 0) {
+        timer.count.store(timer.latch.load());
+        timer.since.store(eclocks);
+    }
+    if ((value & kCrStart) != 0) {
+        if (timer.running.load() == 0) {
+            timer.running.store(1);
+            timer.since.store(eclocks);
+        }
+    } else {
+        timer.running.store(0);
+    }
+}
+
+void Cia::advance_timers(u64 eclocks) {
+    advance(timer_a_, eclocks, (shadow_[CRA].load() & kCrRunMode) != 0, kIcrTimerA);
+    advance(timer_b_, eclocks, (shadow_[CRB].load() & kCrRunMode) != 0, kIcrTimerB);
+}
+
+// A continuous timer reloads its latch at every underflow, so the clocks
+// since it started divide into the first underflow and the periods after
+// it: the value and whether one passed follow without stepping through
+// them, however many there were.
+void Cia::advance(Timer& timer, u64 eclocks, bool one_shot, u8 flag) {
+    if (timer.running.load() == 0) {
+        return;
+    }
+    const u64 since = timer.since.load();
+    const u64 elapsed = eclocks > since ? eclocks - since : 0;
+    const u32 count = timer.count.load();
+    if (elapsed <= count) {
+        timer.count.store(static_cast<u16>(count - elapsed));
+        timer.since.store(eclocks);
+        return;
+    }
+    pending_.fetch_or(flag);
+    if (one_shot) {
+        timer.count.store(timer.latch.load());
+        timer.running.store(0);
+        timer.since.store(eclocks);
+        return;
+    }
+    const u32 latch = timer.latch.load();
+    const u64 period = u64{latch} + 1;
+    const u64 after = elapsed - (u64{count} + 1);
+    timer.count.store(static_cast<u16>(latch - static_cast<u32>(after % period)));
+    timer.since.store(eclocks);
 }
 
 void Cia::write_icr(u8 value) {

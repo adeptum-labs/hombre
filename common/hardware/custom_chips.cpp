@@ -43,6 +43,7 @@ void apply_set_clear(Relaxed<u16>& reg, u16 value, u16 mask) {
 }
 
 void CustomChips::reset() {
+    blitter_.reset();
     dmacon_.store(0);
     intena_.store(0);
     intreq_.store(0);
@@ -74,6 +75,10 @@ void CustomChips::reset() {
     }
 }
 
+void CustomChips::set_chip_memory(u8* base, u32 size) {
+    blitter_.set_memory(base, size);
+}
+
 void CustomChips::set_right_button(bool pressed) {
     potgor_.store(pressed ? static_cast<u16>(kPotgorIdle & ~kPotgorRightButton)
                           : kPotgorIdle);
@@ -88,7 +93,8 @@ void CustomChips::set_bplpt(u32 index, u32 addr) {
 u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     switch (reg) {
         case DMACONR:
-            return dmacon_.load();
+            return static_cast<u16>(dmacon_.load() |
+                                    (blitter_.zero() ? kBlitterZero : 0));
         case VPOSR: {
             const u16 id = static_cast<u16>(timing_of(video.standard).agnus_id << 8);
             return static_cast<u16>(kLongFrame | id | ((video.line >> 8) & 1u));
@@ -176,7 +182,11 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             beamcon0_.store(value & kBeamconMask);
             break;
         default:
-            if (reg >= BPL1PTH && reg <= BPL6PTL) {
+            if (reg >= BLTCON0 && reg <= BLTADAT) {
+                if (blitter_.write_word(reg, value)) {
+                    intreq_.fetch_or(kBlitterInterrupt);
+                }
+            } else if (reg >= BPL1PTH && reg <= BPL6PTL) {
                 const u32 offset = reg - BPL1PTH;
                 const bool low = (offset & 2) != 0;
                 bplpt_[offset / 4][low ? 1 : 0].store(low ? (value & kPointerMask) : value);

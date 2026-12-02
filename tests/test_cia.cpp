@@ -190,7 +190,8 @@ void other_registers_read_back_what_was_written() {
     Cia b;
     reset_b(b);
     for (u32 reg = 1; reg < 16; ++reg) {
-        if ((reg >= Cia::TODLO && reg <= Cia::TODHI) || reg == Cia::ICR) {
+        if ((reg >= Cia::TALO && reg <= Cia::TBHI) || (reg >= Cia::TODLO && reg <= Cia::TODHI) ||
+            reg == Cia::ICR) {
             continue;
         }
         b.write(reg, static_cast<u8>(0x40 + reg), 0);

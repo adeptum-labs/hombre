@@ -21,6 +21,8 @@
  * Contact: info@adeptum.se
  */
 
+#include <vector>
+
 #include "hardware/amiga_hardware.hpp"
 #include "check.hpp"
 
@@ -50,12 +52,28 @@ struct Rig {
     FakeClock clock;
     VideoTiming timing{};
     AmigaHardware hardware;
+    std::vector<u8> memory = std::vector<u8>(0x10000);
 
     explicit Rig(VideoStandard standard = VideoStandard::Pal) {
         timing.init(FakeClock::read, &clock, standard);
         hardware.init(timing, FakeClock::read, &clock);
+        hardware.set_chip_memory(memory.data(), static_cast<u32>(memory.size()));
+    }
+
+    void put(u32 at, u16 word) {
+        memory[at] = static_cast<u8>(word >> 8);
+        memory[at + 1] = static_cast<u8>(word);
+    }
+
+    u16 get(u32 at) const {
+        return static_cast<u16>(memory[at] << 8 | memory[at + 1]);
     }
 };
+
+// A second into the clock, where the E clock count is 709379 and every ten
+// microseconds after it are seven more.
+constexpr u64 kSecond = 1000000;
+constexpr u64 kTenMicroseconds = 10;
 
 void beam_reads_follow_the_clock() {
     Rig r;
@@ -402,6 +420,134 @@ void display_registers_store_with_their_masks() {
     }
 }
 
+// CIA-A's timer A counts the E clock down from the latch its high byte
+// loads, and the low byte reads the count.
+void cia_timer_a_counts_e_clocks() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFE401, 1, 0x10);  // TALO
+    r.hardware.write(0xBFE501, 1, 0x00);  // TAHI loads the stopped timer
+    CHECK_EQ(r.hardware.read(0xBFE401, 1), 0x10u);
+    r.hardware.write(0xBFEE01, 1, 0x01);  // CRA START
+    r.clock.now = kSecond + kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xBFE401, 1), 0x09u);
+    r.clock.now = kSecond + 2 * kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xBFE401, 1), 0x02u);
+    CHECK_EQ(r.hardware.read(0xBFE501, 1), 0u);
+}
+
+// The LOAD strobe of CRA puts the latch into the counter again.
+void cia_timer_load_strobe_reloads_the_latch() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFE401, 1, 0x10);
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.hardware.write(0xBFEE01, 1, 0x01);  // CRA START
+    r.clock.now = kSecond + kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xBFE401, 1), 0x09u);
+    r.hardware.write(0xBFEE01, 1, 0x11);  // CRA LOAD | START
+    CHECK_EQ(r.hardware.read(0xBFE401, 1), 0x10u);
+}
+
+// Underflow sets ICR's timer A bit, and reading ICR gives it and clears it.
+void cia_timer_underflow_reaches_icr() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFE401, 1, 0x03);
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.hardware.write(0xBFEE01, 1, 0x01);
+    r.hardware.write(0xBFED01, 1, 0x81);  // ICR: enable timer A
+    r.clock.now = kSecond + kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xBFED01, 1), 0x81u);
+    CHECK_EQ(r.hardware.read(0xBFED01, 1), 0u);
+    // Continuous mode reloaded the latch at the underflow three clocks ago.
+    CHECK_EQ(r.hardware.read(0xBFE401, 1), 0u);
+}
+
+// A source that is not enabled still shows in ICR, without the request bit.
+void cia_icr_shows_a_source_that_is_not_enabled() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFE401, 1, 0x03);
+    r.hardware.write(0xBFEE01, 1, 0x08);
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.clock.now = kSecond + kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xBFED01, 1), 0x01u);
+}
+
+// A one-shot timer starts as its high byte is written and stops with the
+// latch loaded again.
+void cia_timer_one_shot_stops_at_underflow() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFE401, 1, 0x03);
+    r.hardware.write(0xBFEE01, 1, 0x08);  // CRA one-shot
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.clock.now = kSecond + kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xBFE401, 1), 0x03u);
+    CHECK_EQ(r.hardware.read(0xBFE501, 1), 0u);
+    CHECK_EQ(r.hardware.read(0xBFEE01, 1) & 0x01u, 0u);
+}
+
+// CIA-B's timer B counts E clocks the same way, with ICR bit 1.
+void cia_timer_b_counts_e_clocks() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFD600, 1, 0x05);  // TBLO
+    r.hardware.write(0xBFD700, 1, 0x00);  // TBHI
+    CHECK_EQ(r.hardware.read(0xBFD600, 1), 0x05u);
+    r.hardware.write(0xBFDF00, 1, 0x01);  // CRB START
+    r.hardware.write(0xBFDD00, 1, 0x82);  // ICR: enable timer B
+    r.clock.now = kSecond + kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xBFD600, 1), 0x04u);
+    CHECK_EQ(r.hardware.read(0xBFDD00, 1), 0x82u);
+}
+
+// Asking whether the CIA requests an interrupt leaves the request pending.
+void a_cia_reports_its_request_without_clearing_it() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFE401, 1, 0x01);
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.hardware.write(0xBFEE01, 1, 0x01);
+    r.hardware.write(0xBFED01, 1, 0x81);
+    r.clock.now = kSecond + kTenMicroseconds;
+    const u64 eclocks = r.timing.at(r.clock.now).eclocks;
+    CHECK(r.hardware.cia_a().requesting(eclocks));
+    CHECK(r.hardware.cia_a().requesting(eclocks));
+    CHECK_EQ(r.hardware.read(0xBFED01, 1), 0x81u);
+}
+
+// The blitter starts through the registers the processor writes, and says
+// how it went in DMACONR and INTREQ.
+void the_blitter_runs_from_cpu_writes() {
+    Rig r;
+    r.put(0x100, 0x1234);
+    r.put(0x102, 0xABCD);
+    r.hardware.write(0xDFF050, 2, 0x0000);  // BLTAPTH
+    r.hardware.write(0xDFF052, 2, 0x0100);  // BLTAPTL
+    r.hardware.write(0xDFF054, 2, 0x0000);  // BLTDPTH
+    r.hardware.write(0xDFF056, 2, 0x0200);  // BLTDPTL
+    r.hardware.write(0xDFF040, 2, 0x09F0);  // A to D
+    r.hardware.write(0xDFF044, 4, 0xFFFFFFFFu);  // both word masks
+    r.hardware.write(0xDFF058, 2, 0x0002);  // 2 words, 1 line
+    CHECK_EQ(r.get(0x200), 0x1234u);
+    CHECK_EQ(r.get(0x202), 0xABCDu);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2) & CustomChips::kBlitterZero, 0u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2) & 0x4000u, 0u);  // BBUSY
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kBlitterInterrupt,
+             static_cast<u32>(CustomChips::kBlitterInterrupt));
+
+    r.hardware.write(0xDFF054, 2, 0x0000);  // BLTDPTH
+    r.hardware.write(0xDFF056, 2, 0x0200);  // BLTDPTL
+    r.hardware.write(0xDFF040, 2, 0x0100);  // D only, minterm 0
+    r.hardware.write(0xDFF058, 2, 0x0002);
+    CHECK_EQ(r.get(0x200), 0u);
+    CHECK_EQ(r.get(0x202), 0u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2) & CustomChips::kBlitterZero,
+             static_cast<u32>(CustomChips::kBlitterZero));
+}
+
 }  // namespace
 
 int main() {
@@ -428,5 +574,13 @@ int main() {
     time_of_day_survives_a_change_of_standard();
     polling_vhpos_terminates_with_an_advancing_clock();
     the_rom_range_shows_its_memory_and_ignores_writes();
+    cia_timer_a_counts_e_clocks();
+    cia_timer_load_strobe_reloads_the_latch();
+    cia_timer_underflow_reaches_icr();
+    cia_icr_shows_a_source_that_is_not_enabled();
+    cia_timer_one_shot_stops_at_underflow();
+    cia_timer_b_counts_e_clocks();
+    a_cia_reports_its_request_without_clearing_it();
+    the_blitter_runs_from_cpu_writes();
     return check::finish("test_amiga_hardware");
 }

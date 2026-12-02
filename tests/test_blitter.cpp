@@ -1,0 +1,278 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include <vector>
+
+#include "hardware/blitter.hpp"
+#include "check.hpp"
+
+using namespace hombre;
+
+namespace {
+
+constexpr u16 kACopy = 0x09F0;
+constexpr u16 kClear = 0x0100;
+constexpr u16 kAOrB = 0x0DFC;
+
+struct Rig {
+    std::vector<u8> memory = std::vector<u8>(0x10000);
+    Blitter blitter;
+
+    Rig() {
+        blitter.reset();
+        blitter.set_memory(memory.data(), static_cast<u32>(memory.size()));
+        blitter.write_word(Blitter::BLTAFWM, 0xFFFF);
+        blitter.write_word(Blitter::BLTALWM, 0xFFFF);
+    }
+
+    void put(u32 at, u16 word) {
+        memory[at] = static_cast<u8>(word >> 8);
+        memory[at + 1] = static_cast<u8>(word);
+    }
+
+    u16 get(u32 at) const {
+        return static_cast<u16>(memory[at] << 8 | memory[at + 1]);
+    }
+
+    void set_pointer(u32 reg, u32 at) {
+        blitter.write_word(reg, static_cast<u16>(at >> 16));
+        blitter.write_word(reg + 2, static_cast<u16>(at));
+    }
+
+    void set_modulo(u32 reg, i16 value) {
+        blitter.write_word(reg, static_cast<u16>(value));
+    }
+
+    void run(u16 con0, u16 con1, u32 words, u32 lines) {
+        blitter.write_word(Blitter::BLTCON0, con0);
+        blitter.write_word(Blitter::BLTCON1, con1);
+        blitter.write_word(Blitter::BLTSIZE, static_cast<u16>((lines << 6) | words));
+    }
+};
+
+void a_plain_blit_copies_a_to_d() {
+    Rig r;
+    r.put(0x100, 0x1234);
+    r.put(0x102, 0x5678);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTBPTH, 0x800);
+    r.set_pointer(Blitter::BLTCPTH, 0x900);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(kACopy, 0, 2, 1);
+    CHECK_EQ(r.get(0x200), 0x1234u);
+    CHECK_EQ(r.get(0x202), 0x5678u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x104u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x204u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTBPTH), 0x800u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x900u);
+    CHECK(!r.blitter.zero());
+}
+
+void clear_writes_zero_and_sets_bzero() {
+    Rig r;
+    for (u32 at = 0x200; at < 0x208; at += 2) {
+        r.put(at, 0xFFFF);
+    }
+    r.set_pointer(Blitter::BLTCPTH, 0x800);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(kClear, 0, 2, 2);
+    for (u32 at = 0x200; at < 0x208; at += 2) {
+        CHECK_EQ(r.get(at), 0u);
+    }
+    // The destination pointer moves on; the disabled sources' do not.
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x208u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x800u);
+    CHECK(r.blitter.zero());
+}
+
+// A or B through the minterm, with both sources shifted and A's first and
+// last words masked.
+void a_or_b_shifts_carries_between_words_and_masks_a() {
+    Rig r;
+    r.put(0x100, 0xFFFF);
+    r.put(0x102, 0xFFFF);
+    r.put(0x200, 0x0001);
+    r.put(0x202, 0x0000);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTBPTH, 0x200);
+    r.set_pointer(Blitter::BLTDPTH, 0x300);
+    r.blitter.write_word(Blitter::BLTAFWM, 0xF0F0);
+    r.blitter.write_word(Blitter::BLTALWM, 0x0F0F);
+    // ASH 1 in BLTCON0, BSH 3 in BLTCON1.
+    r.run(static_cast<u16>(kAOrB | 0x1000), 0x3000, 2, 1);
+    // A: $F0F0 shifted right one is $7878; $0F0F takes the carry's low bit
+    // on top, a 0, and is $0787. B: $0001 loses its bit, then $0000 takes
+    // it at the top as $2000.
+    CHECK_EQ(r.get(0x300), 0x7878u);
+    CHECK_EQ(r.get(0x302), 0x2787u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x104u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTBPTH), 0x204u);
+}
+
+// The bits shifted out of a row's last word lead the next row's first.
+void the_shifted_bits_carry_into_the_next_row() {
+    Rig r;
+    r.put(0x100, 0x0001);
+    r.put(0x102, 0x0000);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(static_cast<u16>(kACopy | 0x1000), 0, 1, 2);
+    CHECK_EQ(r.get(0x200), 0u);
+    CHECK_EQ(r.get(0x202), 0x8000u);
+}
+
+// A, B and C disabled take their data registers, and their pointers stay.
+void disabled_channels_take_their_data_registers() {
+    Rig r;
+    r.set_pointer(Blitter::BLTAPTH, 0x800);
+    r.set_pointer(Blitter::BLTBPTH, 0x900);
+    r.set_pointer(Blitter::BLTCPTH, 0xA00);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.blitter.write_word(Blitter::BLTADAT, 0xFFFF);
+    r.blitter.write_word(Blitter::BLTBDAT, 0x00FF);
+    r.blitter.write_word(Blitter::BLTCDAT, 0xF0F0);
+    r.run(0x0180, 0, 1, 1);  // D enabled, minterm A and B and C
+    CHECK_EQ(r.get(0x200), 0x00F0u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x800u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTBPTH), 0x900u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0xA00u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x202u);
+}
+
+void modulos_step_the_pointers_to_the_next_row() {
+    Rig r;
+    r.put(0x100, 0x1111);
+    r.put(0x102, 0x2222);
+    r.put(0x108, 0x3333);
+    r.put(0x10A, 0x4444);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x300);
+    r.set_modulo(Blitter::BLTAMOD, 4);
+    r.set_modulo(Blitter::BLTDMOD, 4);
+    r.run(kACopy, 0, 2, 2);
+    CHECK_EQ(r.get(0x300), 0x1111u);
+    CHECK_EQ(r.get(0x302), 0x2222u);
+    CHECK_EQ(r.get(0x308), 0x3333u);
+    CHECK_EQ(r.get(0x30A), 0x4444u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x110u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x310u);
+}
+
+void descending_runs_from_the_bottom_right_up() {
+    Rig r;
+    r.put(0x100, 0x1111);
+    r.put(0x102, 0x2222);
+    r.put(0x108, 0x3333);
+    r.put(0x10A, 0x4444);
+    r.set_pointer(Blitter::BLTAPTH, 0x10A);
+    r.set_pointer(Blitter::BLTDPTH, 0x30A);
+    r.set_modulo(Blitter::BLTAMOD, 4);
+    r.set_modulo(Blitter::BLTDMOD, 4);
+    r.run(kACopy, 0x0002, 2, 2);
+    CHECK_EQ(r.get(0x30A), 0x4444u);
+    CHECK_EQ(r.get(0x308), 0x3333u);
+    CHECK_EQ(r.get(0x302), 0x2222u);
+    CHECK_EQ(r.get(0x300), 0x1111u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x0FAu);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x2FAu);
+}
+
+// Descending fetches the rightmost word first, so that is the one the first
+// word mask reaches.
+void descending_masks_the_word_it_fetches_first() {
+    Rig r;
+    r.put(0x100, 0xFFFF);
+    r.put(0x102, 0xFFFF);
+    r.set_pointer(Blitter::BLTAPTH, 0x102);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.blitter.write_word(Blitter::BLTAFWM, 0xFF00);
+    r.blitter.write_word(Blitter::BLTALWM, 0x00FF);
+    r.run(kACopy, 0x0002, 2, 1);
+    CHECK_EQ(r.get(0x202), 0xFF00u);
+    CHECK_EQ(r.get(0x200), 0x00FFu);
+}
+
+void bzero_follows_the_last_blit() {
+    Rig r;
+    r.put(0x100, 0x8001);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(kACopy, 0, 1, 1);
+    CHECK(!r.blitter.zero());
+    r.run(kClear, 0, 1, 1);
+    CHECK(r.blitter.zero());
+}
+
+void fetches_and_writes_outside_chip_memory_reach_nothing() {
+    Rig r;
+    r.put(0x0FFFE, 0xCAFE);
+    r.set_pointer(Blitter::BLTAPTH, 0x0FFFE);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(kACopy, 0, 2, 1);
+    CHECK_EQ(r.get(0x200), 0xCAFEu);
+    CHECK_EQ(r.get(0x202), 0u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x10002u);
+
+    // A destination past the end writes what fits and skips the rest.
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x0FFFE);
+    r.put(0x100, 0x1234);
+    r.put(0x102, 0x5678);
+    r.run(kACopy, 0, 2, 1);
+    CHECK_EQ(r.get(0x0FFFE), 0x1234u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x10002u);
+
+    r.set_pointer(Blitter::BLTAPTH, 0xFFFFFFFC);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(kACopy, 0, 1, 1);
+    CHECK_EQ(r.get(0x200), 0u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0xFFFFFFFEu);
+}
+
+void fill_and_line_modes_do_nothing() {
+    Rig r;
+    r.put(0x100, 0x1234);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(kACopy, 0x0001, 1, 1);
+    CHECK_EQ(r.get(0x200), 0u);
+    r.run(kACopy, 0x000C, 1, 1);
+    CHECK_EQ(r.get(0x200), 0u);
+}
+
+}
+
+int main() {
+    a_plain_blit_copies_a_to_d();
+    clear_writes_zero_and_sets_bzero();
+    a_or_b_shifts_carries_between_words_and_masks_a();
+    the_shifted_bits_carry_into_the_next_row();
+    disabled_channels_take_their_data_registers();
+    modulos_step_the_pointers_to_the_next_row();
+    descending_runs_from_the_bottom_right_up();
+    descending_masks_the_word_it_fetches_first();
+    bzero_follows_the_last_blit();
+    fetches_and_writes_outside_chip_memory_reach_nothing();
+    fill_and_line_modes_do_nothing();
+    return check::finish("test_blitter");
+}
