@@ -586,7 +586,8 @@ void ConsoleTerminal::put(u8 c, TerminalCanvas& canvas) {
             column_ = right();
         }
     }
-    if (run_count_ != 0 && (run_row_ != row_ || run_column_ + run_count_ != column_)) {
+    if (run_count_ != 0 && (run_row_ != row_ || run_column_ + run_count_ != column_ ||
+                            run_count_ == kMaxColumns)) {
         flush(canvas);
     }
     if (run_count_ == 0) {

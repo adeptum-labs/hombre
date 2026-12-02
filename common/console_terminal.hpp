@@ -156,8 +156,21 @@ private:
 
     enum class State : u8 { Text, Escape, Sequence };
 
-    Cell& cell(u32 row, u32 column) { return cells_[row * columns_ + column]; }
-    const Cell& cell(u32 row, u32 column) const { return cells_[row * columns_ + column]; }
+    // A cell outside the grid, as a canvas that changes the terminal while
+    // it draws can leave a loop holding, reads and writes a spare one.
+    Cell& cell(u32 row, u32 column) {
+        if (row < rows_ && column < columns_) {
+            return cells_[static_cast<usize>(row) * columns_ + column];
+        }
+        spare_ = Cell{};
+        return spare_;
+    }
+    const Cell& cell(u32 row, u32 column) const {
+        static const Cell outside{};
+        return row < rows_ && column < columns_
+                   ? cells_[static_cast<usize>(row) * columns_ + column]
+                   : outside;
+    }
     Cell blank() const;
     u32 bottom() const { return page_rows() - 1; }
     u32 right() const { return page_columns() - 1; }
@@ -197,6 +210,7 @@ private:
     u32 column_ = 0;
     u32 row_ = 0;
     std::vector<Cell> cells_;
+    Cell spare_{};
     std::vector<bool> tabs_;
     TerminalStyle style_{};
     TerminalStyle default_style_{};

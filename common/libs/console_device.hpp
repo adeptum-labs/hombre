@@ -126,6 +126,7 @@ class ConsoleDevice {
 public:
     static constexpr u16 kVersion = kHombreLibVersion;
     static constexpr u32 kMaxUnits = 256;
+    static constexpr usize kMaxNested = 64 * 1024;
 
     // Creates "console.device" version 40 on ExecBase->DeviceList. exec and
     // keymaps must be initialised, and outlive the device.
@@ -200,6 +201,10 @@ private:
         u32 busy = 0;
         bool resized = false;
         bool closed = false;
+        // Text written to the unit from within one of its own writes, as a
+        // patched drawing function may do: the outer write runs it after
+        // its own, so the grid never changes under a write.
+        std::vector<u8> nested;
         ConsoleTerminal terminal;
     };
     class Canvas;

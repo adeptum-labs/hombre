@@ -190,7 +190,13 @@ bool ConsoleDevice::measure(Bus& b, u32 w, Geometry& g) {
     return b.ok() && g.rp != 0;
 }
 
+// Never while a write is under way: the terminal's grid is replaced, and the
+// write runs over it. The outer write lays the unit out when it ends.
 void ConsoleDevice::lay_out(Unit& u) {
+    if (u.busy != 0) {
+        u.resized = true;
+        return;
+    }
     Bus b(*machine_);
     u.resized = false;
     if (!measure(b, u.window, u.g)) {
@@ -311,25 +317,44 @@ void ConsoleDevice::write(u32 unit, const u8* data, u32 count) {
     if (u == nullptr || u->closed) {
         return;
     }
+    if (u->busy != 0) {
+        const usize room = kMaxNested - std::min(kMaxNested, u->nested.size());
+        u->nested.insert(u->nested.end(), data, data + std::min<usize>(count, room));
+        return;
+    }
     if (u->resized) {
         lay_out(*u);
     }
     ++u->busy;
-    const bool live = drawable(*u);
-    {
-        Canvas canvas(*this, *u, live);
-        if (live) {
-            intuition_->begin_batch();
+    std::vector<u8> more;
+    for (;;) {
+        const bool live = drawable(*u);
+        {
+            Canvas canvas(*this, *u, live);
+            if (live) {
+                intuition_->begin_batch();
+            }
+            u->terminal.write(data, count, canvas);
+            if (live) {
+                intuition_->end_batch();
+            }
         }
-        u->terminal.write(data, count, canvas);
-        if (live) {
-            intuition_->end_batch();
+        if (u->closed || u->nested.empty()) {
+            break;
         }
+        more.swap(u->nested);
+        u->nested.clear();
+        data = more.data();
+        count = static_cast<u32>(more.size());
     }
     --u->busy;
+    u->nested.clear();
     if (u->closed) {
         free_unit(unit);
         return;
+    }
+    if (u->resized) {
+        lay_out(*u);
     }
     Bus b(*machine_);
     sync(b, *u);
@@ -363,12 +388,12 @@ bool ConsoleDevice::fit_window(u32 unit) {
     if (changed) {
         lay_out(*u);
     }
-    return changed;
+    return changed && u->busy == 0;
 }
 
 void ConsoleDevice::redraw(u32 unit) {
     Unit* u = find(unit);
-    if (u == nullptr || u->closed || !drawable(*u)) {
+    if (u == nullptr || u->closed || u->busy != 0 || !drawable(*u)) {
         return;
     }
     ++u->busy;

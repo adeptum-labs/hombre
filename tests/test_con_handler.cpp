@@ -25,6 +25,7 @@
 // RAW: handlers dos opens such windows for.
 
 #include "all_libs_rig.hpp"
+#include "abi/hombre_patch.h"
 #include "libs/raster.hpp"
 
 #include <cstring>
@@ -171,10 +172,87 @@ void a_resized_window_is_laid_out_again() {
     g_console.close_unit(kRequest);
 }
 
+// A Move patch that writes to the unit being drawn, and resizes its
+// window, from within the unit's own write.
+struct Reentry {
+    u32 unit = 0;
+    u32 window = 0;
+    u32 calls = 0;
+};
+
+void write_from_move(HombreCall*, HombreRegs*, void* user) {
+    Reentry& e = *static_cast<Reentry*>(user);
+    if (e.calls++ != 0) {
+        return;
+    }
+    const char nested[] = "XY";
+    g_console.write(e.unit, reinterpret_cast<const u8*>(nested), 2);
+    g_intuition.size_window_to(e.window, 400, 200);
+    CHECK(!g_console.fit_window(e.unit));
+    g_console.redraw(e.unit);
+}
+
+std::string grid_of(u32 unit) {
+    const ConsoleTerminal* t = g_console.terminal(unit);
+    std::string out;
+    for (u32 row = 0; row < t->rows(); ++row) {
+        for (u32 column = 0; column < t->columns(); ++column) {
+            out += static_cast<char>(t->char_at(row, column));
+        }
+        out += '\n';
+    }
+    out += std::to_string(t->cursor_row()) + "," + std::to_string(t->cursor_column());
+    return out;
+}
+
+void a_write_from_within_a_write_runs_after_it() {
+    std::string expect;
+    {
+        Libraries l;
+        const u32 window = l.window(0, 20, 200, 100);
+        CHECK(g_console.open_unit(kRequest, window));
+        const u32 unit = l.r.get32(kRequest + io_Unit);
+        l.write(unit, "hello\nworld");
+        l.write(unit, "XY");
+        g_intuition.size_window_to(window, 400, 200);
+        CHECK(g_console.fit_window(unit));
+        expect = grid_of(unit);
+        g_console.close_unit(kRequest);
+    }
+    Libraries l;
+    const u32 window = l.window(0, 20, 200, 100);
+    CHECK(g_console.open_unit(kRequest, window));
+    const u32 unit = l.r.get32(kRequest + io_Unit);
+    const u32 old_max = l.r.get16(unit + cu_XMax);
+    Reentry e{unit, window, 0};
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), g_graphics.graphics_base(),
+                               -static_cast<i32>(graphics_lvo::Move), 0, write_from_move, &e,
+                               "console reentry"};
+    u32 handle = 0;
+    u32 old = 0;
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
+    l.write(unit, "hello\nworld");
+    CHECK(e.calls > 0);
+    CHECK(l.r.get16(unit + cu_XMax) > old_max);
+    CHECK(grid_of(unit) == expect);
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->remove(handle), HOMBRE_OK);
+    g_console.close_unit(kRequest);
+}
+
+void a_cell_outside_the_grid_is_a_blank() {
+    ConsoleTerminal t;
+    t.reset(10, 5);
+    CHECK_EQ(t.char_at(5, 0), static_cast<u8>(' '));
+    CHECK_EQ(t.char_at(0, 10), static_cast<u8>(' '));
+    CHECK_EQ(t.char_at(0xFFFFFFFFu, 0xFFFFFFFFu), static_cast<u8>(' '));
+}
+
 }
 
 int main() {
     a_unit_draws_its_text_into_the_window();
     a_resized_window_is_laid_out_again();
+    a_write_from_within_a_write_runs_after_it();
+    a_cell_outside_the_grid_is_a_blank();
     return check::finish("test_con_handler");
 }
