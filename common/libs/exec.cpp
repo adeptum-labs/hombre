@@ -775,18 +775,22 @@ struct ExecOps {
     // its address, its entry count and its entries' addresses and lengths;
     // each tag array adds its pointers up to its terminator, a pointer with
     // bit 31 set leading to the next array instead. Cycles and sizes past
-    // the bounds end the walk with what was summed so far.
+    // the bounds end the walk with what was summed so far; each walk adds
+    // at most kMaxListNodes entries or tags in all, so that long lists that
+    // link back to themselves end it as soon as short ones do.
     static void sum_kick_data(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         Bus b(m);
         u32 sum = 0;
         u32 list = b.r32(e.base_ + KickMemPtr);
+        u32 summed = 0;
         for (u32 lists = 0; list != 0 && b.ok(); ++lists) {
-            if (lists == kMaxMemLists) {
+            const u32 entries = b.r16(list + ML_NUMENTRIES);
+            if (lists == kMaxMemLists || entries > kMaxListNodes - summed) {
                 log_endless_list(list);
                 break;
             }
-            const u32 entries = b.r16(list + ML_NUMENTRIES);
+            summed += entries;
             sum += list;
             sum += entries;
             for (u32 i = 0; i < entries; ++i) {
@@ -797,14 +801,15 @@ struct ExecOps {
             list = b.r32(list + LN_SUCC);
         }
         u32 tags = b.r32(e.base_ + KickTagPtr);
+        summed = 0;
         for (u32 arrays = 0; tags != 0 && b.ok(); ++arrays) {
             if (arrays == kMaxMemLists) {
                 log_endless_list(tags);
                 break;
             }
             const u32 array = tags;
-            for (u32 i = 0;; ++i) {
-                if (i == kMaxListNodes) {
+            for (u32 i = 0;; ++i, ++summed) {
+                if (summed == kMaxListNodes) {
                     log_endless_list(array);
                     tags = 0;
                     break;

@@ -8830,6 +8830,31 @@ void sum_kick_data_bounds_cycles_and_bad_pointers() {
     g_lines.clear();
     CHECK_EQ(sum_kick_data(r), 0u);
     CHECK(logged_containing("has no end"));
+    // The walks share one bound on the longwords they add, so that long
+    // lists that link back to themselves cannot keep it going for minutes.
+    constexpr u32 kLong = 0x100000;
+    constexpr u32 kEntries = 1024;
+    r.put32(kLong + LN_SUCC, kLong);
+    r.put16(kLong + ML_NUMENTRIES, kEntries);
+    for (u32 i = 0; i < kEntries; ++i) {
+        r.put32(kLong + ML_ME + i * ME_SIZE + ME_ADDR, 1);
+        r.put32(kLong + ML_ME + i * ME_SIZE + ME_LENGTH, 0);
+    }
+    r.put32(r.base() + KickMemPtr, kLong);
+    r.put32(r.base() + KickTagPtr, 0);
+    g_lines.clear();
+    CHECK_EQ(sum_kick_data(r), (kLong + kEntries + kEntries) * 1024u);
+    CHECK(logged_containing("has no end"));
+    constexpr u32 kLongTags = 0x200000;
+    for (u32 i = 0; i < 512; ++i) {
+        r.put32(kLongTags + i * 4, 1);
+    }
+    r.put32(kLongTags + 512 * 4, 0x80000000u | kLongTags);
+    r.put32(r.base() + KickMemPtr, 0);
+    r.put32(r.base() + KickTagPtr, kLongTags);
+    g_lines.clear();
+    CHECK_EQ(sum_kick_data(r), 1u << 20);
+    CHECK(logged_containing("has no end"));
     // A pointer outside guest memory ends the run at the read.
     r.put32(r.base() + KickTagPtr, 0);
     r.put32(r.base() + KickMemPtr, kTestGuestBytes - 4);
