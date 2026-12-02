@@ -730,16 +730,16 @@ struct ExecOps {
     // AddMemList: the area at base becomes a region of its own, its header
     // and first free chunk at its start, and is put on MemList by its
     // priority. A range that is unaligned, too small for the header and a
-    // chunk, outside guest memory, over the hardware window or memory exec
-    // already hands out, or one the region table has no room for is left
-    // alone. Chip memory out of the reach of 24 bits is allocatable but
-    // stays off the list, as init leaves it.
+    // chunk, outside guest memory, below the free memory, over the hardware
+    // window or memory exec already hands out, or one the region table has
+    // no room for is left alone. Chip memory out of the reach of 24 bits is
+    // allocatable but stays off the list, as init leaves it.
     static void add_mem_list_lvo(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         const u32 size = m.cpu.d[0];
         const u32 base = native::guest_address(m, m.cpu.a[0]);
         const u64 end = static_cast<u64>(base) + size;
-        if (base == 0 || (base & 7) != 0 || end > m.mem.size ||
+        if (base < e.free_start_ || (base & 7) != 0 || end > m.mem.size ||
             (base < kHardwareEnd && end > kHardwareStart) ||
             e.region_count_ == Exec::kMaxRegions) {
             return;
@@ -4219,6 +4219,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         region = Region{};
     }
     region_count_ = 0;
+    free_start_ = 0;
     patches_.clear();
     retired_.clear();
     stub_count_ = 0;
@@ -4329,6 +4330,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         return false;
     }
     m_ = &m;
+    free_start_ = free_start;
     Bus b(m);
     if ((fast_end > chip_end &&
          !make_region(b, chip_end, fast_end, MEMF_FAST | MEMF_PUBLIC, kFastPriority)) ||

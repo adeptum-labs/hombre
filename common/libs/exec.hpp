@@ -1548,6 +1548,8 @@ private:
     static constexpr u32 kMaxRegions = 8;
     Region regions_[kMaxRegions]{};  // in MemList order
     u32 region_count_ = 0;
+    // Below it lie the vectors, the Jit's stubs and the boot stack.
+    u32 free_start_ = 0;
     u32 task_ = 0;
     u32 sig_alloc_ = 0x0000FFFF;  // while no task is set
     u32 signals_ = 0;             // while no task is set

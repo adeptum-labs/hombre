@@ -8869,7 +8869,10 @@ void set_sr_changes_the_condition_codes_only() {
 
 void add_mem_list_makes_the_region_allocatable() {
     Rig r;
-    constexpr u32 kBase = 0x2000;
+    // Memory past fast memory and below the hardware's addresses is no
+    // region's: it is what the call can add.
+    CHECK(g_exec.init(r.m, kFreeStart, 0x400000, 0x600000));
+    constexpr u32 kBase = 0x700000;
     constexpr u32 kBytes = 0x1000;
     const u32 fast = r.get32(r.base() + MemList + LH_HEAD);
     const u32 chip = r.get32(fast + LN_SUCC);
@@ -8907,6 +8910,47 @@ void add_mem_list_makes_the_region_allocatable() {
     CHECK_EQ(g_exec.free_bytes(), before + kBytes - MH_SIZE);
 }
 
+void add_mem_list_orders_by_priority_and_holds_eight_regions() {
+    Rig r;
+    CHECK(g_exec.init(r.m, kFreeStart, 0x400000, 0x600000));
+    constexpr u32 kBytes = 0x1000;
+    const u32 fast = r.get32(r.base() + MemList + LH_HEAD);
+    const u32 chip = r.get32(fast + LN_SUCC);
+    const i32 priorities[] = {-20, 10, 0, -10, 5, 0, 1};
+    u32 at[7] = {};
+    for (u32 i = 0; i < 7; ++i) {
+        at[i] = 0x700000 + i * kBytes;
+        r.cpu().d[0] = kBytes;
+        r.cpu().d[1] = MEMF_PUBLIC | MEMF_FAST;
+        r.cpu().d[2] = static_cast<u32>(priorities[i]);
+        r.cpu().a[0] = at[i];
+        r.cpu().a[1] = 0;
+        CHECK_EQ(r.exec(exec_lvo::AddMemList), ExitReason::Halt);
+    }
+    // The seventh would be a ninth region: the table has room for eight.
+    CHECK(r.walk(r.base() + MemList) ==
+          (std::vector<u32>{at[1], at[4], fast, at[2], at[5], chip, at[3], at[0]}));
+    CHECK_EQ(r.get8(at[6] + LN_TYPE), 0u);
+    // AllocMem looks at the regions in the order of the list.
+    const u32 whole = kBytes - MH_SIZE;
+    r.cpu().d[0] = whole;
+    r.cpu().d[1] = MEMF_ANY;
+    CHECK_EQ(r.exec(exec_lvo::AllocMem), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], at[1] + MH_SIZE);
+    r.cpu().d[0] = whole;
+    r.cpu().d[1] = MEMF_ANY;
+    CHECK_EQ(r.exec(exec_lvo::AllocMem), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], at[4] + MH_SIZE);
+    r.cpu().d[0] = whole;
+    r.cpu().d[1] = MEMF_ANY;
+    CHECK_EQ(r.exec(exec_lvo::AllocMem), ExitReason::Halt);
+    CHECK(r.cpu().d[0] >= fast && r.cpu().d[0] < 0x600000);
+    // TypeOfMem knows an added region by its attributes.
+    r.cpu().a[1] = at[0] + MH_SIZE;
+    CHECK_EQ(r.exec(exec_lvo::TypeOfMem), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], MEMF_PUBLIC | MEMF_FAST);
+}
+
 void add_mem_list_leaves_bad_ranges_alone() {
     Rig r;
     const std::vector<u32> headers = r.walk(r.base() + MemList);
@@ -8916,9 +8960,12 @@ void add_mem_list_leaves_bad_ranges_alone() {
         u32 base;
         u32 bytes;
     };
+    // Below the free memory lie the vectors, the translator's stubs and the
+    // boot stack: no region holds them, but they are not free either.
     const Bad bad[] = {{0x2000, MH_SIZE + MC_SIZE - 1}, {0x2004, 0x1000},
                        {kTestGuestBytes - 8, 0x1000}, {0, 0x1000},
-                       {headers[0] + 0x800, 0x1000}, {headers[0] - 8, 0x100}};
+                       {headers[0] + 0x800, 0x1000}, {headers[0] - 8, 0x100},
+                       {8, 0x1000}, {0x2000, 0x1000}, {kFreeStart - 0x100, 0x100}};
     for (const Bad& one : bad) {
         r.cpu().d[0] = one.bytes;
         r.cpu().d[1] = MEMF_PUBLIC;
@@ -9191,6 +9238,7 @@ int main() {
     sum_kick_data_bounds_cycles_and_bad_pointers();
     set_sr_changes_the_condition_codes_only();
     add_mem_list_makes_the_region_allocatable();
+    add_mem_list_orders_by_priority_and_holds_eight_regions();
     add_mem_list_leaves_bad_ranges_alone();
     debug_logs_and_changes_nothing();
     a_patched_debug_is_called();
