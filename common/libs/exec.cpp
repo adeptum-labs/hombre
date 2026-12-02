@@ -498,6 +498,10 @@ struct ExecOps {
 
     static void free_mem(void* ctx, Machine& m) { of(ctx).free(m.cpu.a[1], m.cpu.d[0]); }
 
+    static void allocate(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).allocate_body(m.cpu.a[0], m.cpu.d[0]));
+    }
+
     static void alloc_abs(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         const u32 block = e.alloc_abs_body(m.cpu.d[0], m.cpu.a[1]);
@@ -3750,6 +3754,8 @@ constexpr FunctionDef kAvailMem{exec_lvo::AvailMem, "AvailMem", ExecOps::avail_m
                                 {Reg::D1}, false, 0, true};
 constexpr FunctionDef kAllocAbs{exec_lvo::AllocAbs, "AllocAbs", ExecOps::alloc_abs, 2,
                                 {Reg::D0, Reg::A1}, false, 0, false};
+constexpr FunctionDef kAllocate{exec_lvo::Allocate, "Allocate", ExecOps::allocate, 2,
+                                {Reg::A0, Reg::D0}, false, 0, false};
 constexpr FunctionDef kAllocVec{exec_lvo::AllocVec, "AllocVec", ExecOps::alloc_vec, 2,
                                 {Reg::D0, Reg::D1}, false, 0, false};
 constexpr FunctionDef kFreeVec{exec_lvo::FreeVec, "FreeVec", ExecOps::free_vec, 1,
@@ -3801,6 +3807,7 @@ constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, 
     &kAllocPooled,
     &kFreePooled,
     &kAllocAbs,
+    &kAllocate,
     &kTypeOfMem,
     &kAddResource,
     &kOpenLibrary,
@@ -3829,6 +3836,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::AllocMem, ExecOps::alloc_mem, "AllocMem"},
     {exec_lvo::FreeMem, ExecOps::free_mem, "FreeMem"},
     {exec_lvo::AllocAbs, ExecOps::alloc_abs, "AllocAbs"},
+    {exec_lvo::Allocate, ExecOps::allocate, "Allocate"},
     {exec_lvo::AvailMem, ExecOps::avail_mem, "AvailMem"},
     {exec_lvo::AllocEntry, ExecOps::alloc_entry, "AllocEntry"},
     {exec_lvo::FreeEntry, ExecOps::free_entry, "FreeEntry"},
@@ -4986,6 +4994,17 @@ u32 Exec::alloc_abs(u32 bytes, u32 location) {
     return alloc_abs_body(bytes, location);
 }
 
+u32 Exec::allocate_in(u32 header, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateAllocate];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocate, base_, args_of<kAllocate>(header, bytes));
+        if (c.state != CallState::Refused) {
+            return checked_block(c.d0, bytes, kAllocate.name);
+        }
+    }
+    return allocate_body(header, bytes);
+}
+
 u32 Exec::alloc_entry(u32 list) {
     const FunctionSlot& s = slots_[kGateAllocEntry];
     if (patched(s)) {
@@ -5210,6 +5229,66 @@ u32 Exec::alloc_abs_body(u32 bytes, u32 location) {
             }
             take_from_count(region, size);
             return location;
+        }
+        floor = chunk + avail;
+        link = chunk + MC_NEXT;
+        chunk = next;
+    }
+    return 0;
+}
+
+// The MemHeader at addr as a guest address, 0 when it cannot be one.
+u32 Exec::checked_header(u32 header) const {
+    header = native::guest_address(*m_, header);
+    if (header == 0) {
+        return 0;
+    }
+    if ((header & 1) != 0 || !m_->mem.range_ok(header, MH_SIZE)) {
+        LogLine().text("exec: bad memory header at ").hex(header).send();
+        return 0;
+    }
+    return header;
+}
+
+// Allocate: the first free chunk of the header's list that is big enough,
+// from its start. The header may be any in guest memory, a pool of the
+// program's own; one of exec's regions keeps its count too.
+// body of: Allocate allocate_in
+u32 Exec::allocate_body(u32 header, u32 bytes) {
+    header = m_ != nullptr ? checked_header(header) : 0;
+    if (header == 0 || bytes == 0 || bytes > 0xFFFFFFF8u) {
+        return 0;
+    }
+    const u32 size = round8(bytes);
+    for (u32 i = 0; i < region_count_; ++i) {
+        if (regions_[i].header == header) {
+            return alloc_from(regions_[i], size);
+        }
+    }
+    GuestMemory& mem = m_->mem;
+    u32 link = header + MH_FIRST;
+    u32 chunk = 0;
+    u32 floor = MC_SIZE;
+    mem.read32(link, chunk);
+    while (chunk != 0) {
+        u32 next = 0;
+        u32 avail = 0;
+        if (!read_chunk(mem, chunk, floor, mem.size, next, avail)) {
+            log_corrupt_memory_list();
+            return 0;
+        }
+        if (avail >= size) {
+            u32 after = next;
+            if (avail > size) {
+                after = chunk + size;
+                mem.write32(after + MC_NEXT, next);
+                mem.write32(after + MC_BYTES, avail - size);
+            }
+            mem.write32(link, after);
+            u32 free = 0;
+            mem.read32(header + MH_FREE, free);
+            mem.write32(header + MH_FREE, free >= size ? free - size : 0);
+            return chunk;
         }
         floor = chunk + avail;
         link = chunk + MC_NEXT;

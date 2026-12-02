@@ -62,6 +62,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::Forbid, 132u);
     CHECK_EQ(exec_lvo::Permit, 138u);
     CHECK_EQ(exec_lvo::AllocMem, 198u);
+    CHECK_EQ(exec_lvo::Allocate, 186u);
     CHECK_EQ(exec_lvo::AllocAbs, 204u);
     CHECK_EQ(exec_lvo::FreeMem, 210u);
     CHECK_EQ(exec_lvo::AvailMem, 216u);
@@ -1153,6 +1154,132 @@ void a_patched_alloc_abs_is_called() {
     CHECK_EQ(alloc_abs(r, 8, r.chunks()[0].first), 42u);
     // The gate of Hombre's own code runs the patch too.
     CHECK_EQ(g_exec.alloc_abs(8, r.chunks()[0].first), 42u);
+}
+
+// --- Allocate -----------------------------------------------------------
+
+constexpr u32 kHeader = kData;
+constexpr u32 kPool = 0xA000;
+
+// A MemHeader of a pool of our own at kHeader, one free chunk of bytes at
+// kPool.
+void make_pool_header(Rig& r, u32 bytes) {
+    for (u32 i = 0; i < MH_SIZE; ++i) {
+        r.put8(kHeader + i, 0);
+    }
+    r.put8(kHeader + LN_TYPE, NT_MEMORY);
+    r.put32(kHeader + MH_FIRST, kPool);
+    r.put32(kHeader + MH_LOWER, kPool);
+    r.put32(kHeader + MH_UPPER, kPool + bytes);
+    r.put32(kHeader + MH_FREE, bytes);
+    r.put32(kPool + MC_NEXT, 0);
+    r.put32(kPool + MC_BYTES, bytes);
+}
+
+u32 allocate(Rig& r, u32 header, u32 bytes) {
+    r.cpu().a[0] = header;
+    r.cpu().d[0] = bytes;
+    CHECK_EQ(r.exec(exec_lvo::Allocate), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+void allocate_gives_the_first_block_that_fits() {
+    Rig r;
+    make_pool_header(r, 0x1000);
+    // Sizes are rounded up to whole blocks of 8 bytes.
+    CHECK_EQ(allocate(r, kHeader, 20), kPool);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 24);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), kPool + 24);
+    CHECK_EQ(r.get32(kPool + 24 + MC_BYTES), 0x1000u - 24);
+    CHECK_EQ(allocate(r, kHeader, 314), kPool + 24);
+    CHECK_EQ(allocate(r, kHeader, 1), kPool + 24 + 320);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0x1000u - 24 - 320 - 8);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), kPool + 24 + 320 + 8);
+    // The header's own limits stay as they were.
+    CHECK_EQ(r.get32(kHeader + MH_LOWER), kPool);
+    CHECK_EQ(r.get32(kHeader + MH_UPPER), kPool + 0x1000);
+    CHECK(g_lines.empty());
+}
+
+void allocate_skips_a_chunk_that_is_too_small_and_ends_when_none_fits() {
+    Rig r;
+    make_pool_header(r, 16);
+    // A second chunk of 64 bytes after a gap of 16.
+    r.put32(kPool + MC_NEXT, kPool + 32);
+    r.put32(kPool + 32 + MC_NEXT, 0);
+    r.put32(kPool + 32 + MC_BYTES, 64);
+    r.put32(kHeader + MH_FREE, 80);
+    CHECK_EQ(allocate(r, kHeader, 32), kPool + 32);
+    CHECK_EQ(r.get32(kPool + MC_NEXT), kPool + 64);
+    CHECK_EQ(r.get32(kPool + 64 + MC_BYTES), 32u);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 48u);
+    // A chunk of exactly the size goes from the list.
+    CHECK_EQ(allocate(r, kHeader, 32), kPool + 64);
+    CHECK_EQ(r.get32(kPool + MC_NEXT), 0u);
+    CHECK_EQ(allocate(r, kHeader, 16), kPool);
+    CHECK_EQ(r.get32(kHeader + MH_FIRST), 0u);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 0u);
+    // Nothing is left, and nothing was asked for.
+    CHECK_EQ(allocate(r, kHeader, 8), 0u);
+    make_pool_header(r, 64);
+    CHECK_EQ(allocate(r, kHeader, 0), 0u);
+    CHECK_EQ(allocate(r, kHeader, 65), 0u);
+    CHECK_EQ(allocate(r, kHeader, 0xFFFFFFFF), 0u);
+    CHECK_EQ(r.get32(kHeader + MH_FREE), 64u);
+    CHECK(g_lines.empty());
+}
+
+void allocate_stops_at_a_corrupt_chunk_list() {
+    Rig r;
+    make_pool_header(r, 64);
+    // A chunk past the end of memory, one not on a block, and an empty one.
+    for (const u32 bad : {kTestGuestBytes - 8, kPool + 4, 0u}) {
+        make_pool_header(r, 64);
+        r.put32(kHeader + MH_FIRST, kPool);
+        r.put32(kPool + MC_NEXT, bad != 0 ? bad : kPool + 16);
+        r.put32(kPool + MC_BYTES, 8);
+        r.put32(kPool + 16 + MC_BYTES, 0);
+        g_lines.clear();
+        CHECK_EQ(allocate(r, kHeader, 16), 0u);
+        CHECK(logged("exec: memory list is corrupt"));
+    }
+}
+
+void allocate_works_on_a_region_of_exec_too() {
+    Rig r;
+    const u32 header = r.get32(r.base() + MemList + LH_HEAD);
+    const u32 before = g_exec.free_bytes(MEMF_FAST);
+    const u32 block = allocate(r, header, 100);
+    CHECK(in_fast(block, 104));
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before - 104);
+    CHECK_EQ(r.get32(header + MH_FREE), before - 104);
+    r.cpu().a[1] = block;
+    r.cpu().d[0] = 100;
+    CHECK_EQ(r.exec(exec_lvo::FreeMem), ExitReason::Halt);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before);
+    CHECK(g_lines.empty());
+}
+
+void allocate_refuses_a_header_it_cannot_read() {
+    Rig r;
+    CHECK_EQ(allocate(r, 0, 8), 0u);
+    CHECK_EQ(allocate(r, kHeader + 1, 8), 0u);
+    CHECK_EQ(allocate(r, kTestGuestBytes - 8, 8), 0u);
+}
+
+void a_patched_allocate_is_called() {
+    Rig r;
+    make_pool_header(r, 64);
+    // MOVEQ #40,D0 ; RTS
+    r.code(kSub, {0x7028, 0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::Allocate;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    CHECK_EQ(allocate(r, kHeader, 8), 40u);
+    CHECK_EQ(g_exec.allocate_in(kHeader, 8), 40u);
 }
 
 // --- lists --------------------------------------------------------------
@@ -7892,6 +8019,12 @@ int main() {
     alloc_abs_refuses_what_is_not_free_memory();
     alloc_abs_stays_out_of_the_hardware();
     a_patched_alloc_abs_is_called();
+    allocate_gives_the_first_block_that_fits();
+    allocate_skips_a_chunk_that_is_too_small_and_ends_when_none_fits();
+    allocate_stops_at_a_corrupt_chunk_list();
+    allocate_works_on_a_region_of_exec_too();
+    allocate_refuses_a_header_it_cannot_read();
+    a_patched_allocate_is_called();
     lists_through_vectors();
     resources_are_added_found_and_removed();
     list_functions_on_bad_pointers();
