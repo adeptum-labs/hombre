@@ -8846,25 +8846,25 @@ void set_sr_changes_the_condition_codes_only() {
     CHECK_EQ(r.exec(exec_lvo::SetSR), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 0x2700u);
     CHECK_EQ(r.cpu().sr, 0x2712u);
-    // The mask may name the whole register, but only the condition-code
-    // byte is the caller's to change.
+    // The mask may name the whole register, but only the condition codes
+    // are the caller's to change: bits 5 to 7 do not exist on a 68000.
     r.cpu().d[0] = 0xFFFF;
     r.cpu().d[1] = 0xFFFF;
     CHECK_EQ(r.exec(exec_lvo::SetSR), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 0x2712u);
-    CHECK_EQ(r.cpu().sr, 0x27FFu);
+    CHECK_EQ(r.cpu().sr, 0x271Fu);
     // Supervisor state and interrupt level stay as they were.
     r.cpu().d[0] = 0;
     r.cpu().d[1] = 0x2700;
     CHECK_EQ(r.exec(exec_lvo::SetSR), ExitReason::Halt);
-    CHECK_EQ(r.cpu().d[0], 0x27FFu);
-    CHECK_EQ(r.cpu().sr, 0x27FFu);
+    CHECK_EQ(r.cpu().d[0], 0x271Fu);
+    CHECK_EQ(r.cpu().sr, 0x271Fu);
     // A mask of 0 gives the register back and changes nothing.
     r.cpu().d[0] = 0;
     r.cpu().d[1] = 0;
     CHECK_EQ(r.exec(exec_lvo::SetSR), ExitReason::Halt);
-    CHECK_EQ(r.cpu().d[0], 0x27FFu);
-    CHECK_EQ(r.cpu().sr, 0x27FFu);
+    CHECK_EQ(r.cpu().d[0], 0x271Fu);
+    CHECK_EQ(r.cpu().sr, 0x271Fu);
 }
 
 void add_mem_list_makes_the_region_allocatable() {

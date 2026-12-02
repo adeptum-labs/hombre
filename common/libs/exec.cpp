@@ -503,10 +503,10 @@ struct ExecOps {
     // them: the model banks no A7 and delivers no guest interrupt, so a
     // caller that switched either would only lock itself out of privileged
     // instructions or belie the level translated code sees. The trace bit is
-    // not modelled either, so it stays too.
+    // not modelled either, so it stays too. Bits 5 to 7 are no 68000 bits.
     static void set_sr(void*, Machine& m) {
         const u32 old = m.cpu.sr;
-        const u32 change = m.cpu.d[1] & 0xFF;
+        const u32 change = m.cpu.d[1] & 0x1F;
         m.cpu.sr = static_cast<u16>((old & ~change) | (m.cpu.d[0] & change));
         native::set_result(m, old);
     }
