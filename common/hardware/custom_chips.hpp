@@ -26,6 +26,7 @@
 #include "../types.hpp"
 
 #include "blitter.hpp"
+#include "paula.hpp"
 #include "relaxed.hpp"
 #include "video_timing.hpp"
 
@@ -35,8 +36,8 @@
 // ADKCON. Beside them the write-only registers of the copper, the blitter and
 // the display: they read zero, as on the chips, and keep what was written, by
 // the processor or by the copper, for the copper, the blitter and the display
-// to read. Of the DMA bits only the copper's are acted on; of the interrupt
-// bits the vertical blank request follows the frames.
+// to read. Of the DMA bits the copper's and the audio channels' are acted
+// on; of the interrupt bits the vertical blank request follows the frames.
 
 namespace hombre {
 
@@ -145,6 +146,7 @@ public:
     void set_right_button(bool pressed);
 
     u16 dmacon() { return dmacon_.load(); }
+    Paula& paula() { return paula_; }
     u16 intena() { return intena_.load(); }
     u16 intreq() { return intreq_.load(); }
     bool copper_dma_on() {
@@ -176,6 +178,7 @@ private:
     }
 
     Blitter blitter_;
+    Paula paula_;
     Relaxed<u16> dmacon_;
     Relaxed<u16> intena_;
     Relaxed<u16> intreq_;

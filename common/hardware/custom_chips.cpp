@@ -44,6 +44,7 @@ void apply_set_clear(Relaxed<u16>& reg, u16 value, u16 mask) {
 
 void CustomChips::reset() {
     blitter_.reset();
+    paula_.reset();
     dmacon_.store(0);
     intena_.store(0);
     intreq_.store(0);
@@ -127,6 +128,7 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
     switch (reg) {
         case DMACON:
             apply_set_clear(dmacon_, value, kDmaconMask);
+            paula_.set_dmacon(dmacon_.load());
             break;
         case INTENA:
             apply_set_clear(intena_, value, kIntMask);
@@ -192,6 +194,8 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
                 bplpt_[offset / 4][low ? 1 : 0].store(low ? (value & kPointerMask) : value);
             } else if (reg >= COLOR00 && reg < COLOR00 + kColours * 2) {
                 colours_[(reg - COLOR00) / 2].store(value & kColourMask);
+            } else if (reg >= Paula::AUD0LCH && reg <= Paula::kLastRegister) {
+                paula_.write(reg, value);
             }
             break;
     }
