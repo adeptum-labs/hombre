@@ -585,6 +585,15 @@ public:
     // helper: sets Hombre up
     void keep_through_workbench_reset(u32 window);
 
+    // A task that closed the Workbench and ended without opening it again:
+    // the Workbench opens its windows again, as OpenWorkBench has it do. On
+    // AmigaOS CloseWorkBench fails while a shell's window is open, as it is
+    // for a program run from one; here such windows stay through a reset,
+    // so the call goes through, and a program that leaves the Workbench
+    // closed would leave it so after it ends.
+    // helper: cleans up after a task
+    void reopen_workbench_closed_by(u32 task);
+
     // Rewrites the pens of the screen's existing DrawInfo from the set
     // IPrefs sent that fits its depth, when that set has arrived.
     // helper: sets Hombre up
@@ -1168,6 +1177,9 @@ private:
     // Clears the screen to its BACKGROUNDPEN, draws its title bar again and
     // recomposes every pixel, as OpenWorkBench starts the screen over.
     void reset_screen(u32 screen);
+    // Has the Workbench open its windows again after CloseWorkBench closed
+    // them; nothing when they are open.
+    void open_workbench_windows();
     void compose(u32 screen, Rect r);
     // Gives what was written into the screen's bitmap in r, other than by
     // compose, to the window it shows in, or to the backdrop, where that
@@ -1375,6 +1387,8 @@ private:
     u32 default_screen_ = 0;
     WorkbenchHooks workbench_hooks_{};
     bool workbench_closed_ = false;
+    // The task whose CloseWorkBench closed it.
+    u32 workbench_closer_ = 0;
     // The Workbench's task, and the task its open hook's windows belong to
     // while the hook runs.
     u32 workbench_task_ = 0;

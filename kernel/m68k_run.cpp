@@ -1859,6 +1859,7 @@ void reclaim_after_program(u32 task) {
     }
     reclaim_windows_of(task);
     give_back_copper_of(task);
+    intuition.reopen_workbench_closed_by(task);
 }
 
 // A task exec removes, a program the Workbench started among them, leaves
@@ -1867,6 +1868,7 @@ void reclaim_after_task(void*, u32 task) {
     if (task != 0) {
         reclaim_windows_of(task);
         give_back_copper_of(task);
+        intuition.reopen_workbench_closed_by(task);
     }
 }
 

@@ -8101,6 +8101,39 @@ void close_and_open_workbench_follow_the_windows_and_the_pens() {
     CHECK_EQ(hooks.opens, 1u);
 }
 
+// A program that closed the Workbench and ended without opening it again
+// has the Workbench open its windows again; another task's end, or the
+// end of one that opened it again itself, changes nothing.
+void a_workbench_closed_by_an_ended_program_opens_again() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    WorkbenchHookState hooks;
+    r.intuition.set_workbench_hooks(
+        Intuition::WorkbenchHooks{close_workbench_hook, open_workbench_hook, &hooks});
+    constexpr u32 task = kData + 0x900;
+    r.exec.set_this_task(task);
+    r.cpu().a[0] = 0;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseWorkBench), 1u);
+    r.intuition.reopen_workbench_closed_by(task + 0x80);
+    CHECK_EQ(hooks.opens, 0u);
+    r.intuition.reopen_workbench_closed_by(task);
+    CHECK_EQ(hooks.opens, 1u);
+    CHECK(logged("intuition: Workbench opened again after the program that closed it"));
+    r.intuition.reopen_workbench_closed_by(task);
+    CHECK_EQ(hooks.opens, 1u);
+
+    r.cpu().a[0] = 0;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseWorkBench), 1u);
+    r.cpu().a[0] = 0;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::OpenWorkBench), screen);
+    CHECK_EQ(hooks.opens, 2u);
+    r.intuition.reopen_workbench_closed_by(task);
+    CHECK_EQ(hooks.opens, 2u);
+}
+
 constexpr u32 kModeHighRes = 0x8000;
 constexpr u32 kModeEhbHighRes = 0x8080;
 constexpr u32 kModeNtscHiresLace = 0x19004;
@@ -12717,6 +12750,7 @@ int main() {
     default_screen_follows_the_screen_font_of_the_prefs();
     menu_bar_and_boxes_follow_the_screen_font();
     close_and_open_workbench_follow_the_windows_and_the_pens();
+    a_workbench_closed_by_an_ended_program_opens_again();
     set_iprefs_type_1_keeps_the_screen_mode_record();
     the_mode_iprefs_starts_with_keeps_the_workbench_screen();
     close_workbench_does_not_wait_for_a_window_marked_to_stay();

@@ -1565,6 +1565,7 @@ struct IntuitionNatives {
             return;
         }
         in.workbench_closed_ = true;
+        in.workbench_closer_ = in.exec_->this_task();
         LogLine().text("intuition: Workbench closed").send();
         native::set_result(m, 1);
     }
@@ -1597,15 +1598,7 @@ struct IntuitionNatives {
         }
         // The Workbench opens its windows with none of the screen's locks
         // held: it reads the disk for them.
-        if (in.workbench_closed_) {
-            in.workbench_closed_ = false;
-            if (in.workbench_hooks_.open != nullptr) {
-                const u32 outer = in.workbench_hook_caller_;
-                in.workbench_hook_caller_ = in.exec_->this_task();
-                in.workbench_hooks_.open(in.workbench_hooks_.ctx);
-                in.workbench_hook_caller_ = outer;
-            }
-        }
+        in.open_workbench_windows();
         LogLine().text("intuition: Workbench opened").send();
         native::set_result(m, screen);
     }
@@ -3307,6 +3300,28 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     end_batch();
     LogLine().text("intuition: Workbench screen ").dec(width).text("x").dec(height).text("x")
         .dec(depth).send();
+}
+
+void Intuition::open_workbench_windows() {
+    if (!workbench_closed_) {
+        return;
+    }
+    workbench_closed_ = false;
+    workbench_closer_ = 0;
+    if (workbench_hooks_.open != nullptr) {
+        const u32 outer = workbench_hook_caller_;
+        workbench_hook_caller_ = exec_->this_task();
+        workbench_hooks_.open(workbench_hooks_.ctx);
+        workbench_hook_caller_ = outer;
+    }
+}
+
+void Intuition::reopen_workbench_closed_by(u32 task) {
+    if (!workbench_closed_ || task == 0 || task != workbench_closer_) {
+        return;
+    }
+    open_workbench_windows();
+    LogLine().text("intuition: Workbench opened again after the program that closed it").send();
 }
 
 void Intuition::keep_through_workbench_reset(u32 window) {
