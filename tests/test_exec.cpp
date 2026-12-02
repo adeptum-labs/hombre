@@ -114,6 +114,8 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::AllocPooled, 708u);
     CHECK_EQ(exec_lvo::FreePooled, 714u);
     CHECK_EQ(exec_lvo::StackSwap, 732u);
+    CHECK_EQ(exec_lvo::CachePreDMA, 762u);
+    CHECK_EQ(exec_lvo::CachePostDMA, 768u);
     CHECK_EQ(exec_lvo::NewMinList, 828u);
     CHECK_EQ(lib_lvo::Open, 6u);
     CHECK_EQ(lib_lvo::Close, 12u);
@@ -3227,6 +3229,27 @@ void cache_control_keeps_the_bits() {
     r.cpu().d[1] = 0;
     CHECK_EQ(r.exec(exec_lvo::CacheControl), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 2u);
+}
+
+// There is no cache for DMA to miss: CachePreDMA answers the address as
+// the one to give the hardware, the length as asked, and CachePostDMA
+// changes nothing.
+void cache_dma_calls_leave_the_memory_as_it_is() {
+    Rig r;
+    r.put32(kData, 0x1000);
+    for (const u32 flags : {0u, 2u, 8u}) {
+        r.cpu().a[0] = 0x12346;
+        r.cpu().a[1] = kData;
+        r.cpu().d[0] = flags;
+        CHECK_EQ(r.exec(exec_lvo::CachePreDMA), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 0x12346u);
+        CHECK_EQ(r.get32(kData), 0x1000u);
+        r.cpu().d[0] = flags;
+        CHECK_EQ(r.exec(exec_lvo::CachePostDMA), ExitReason::Halt);
+        CHECK_EQ(r.cpu().a[0], 0x12346u);
+        CHECK_EQ(r.get32(kData), 0x1000u);
+        CHECK_EQ(r.cpu().a[7], kStack);
+    }
 }
 
 // --- RawDoFmt -----------------------------------------------------------
@@ -8805,6 +8828,7 @@ int main() {
     high_byte_pointers_reach_their_24_bit_alias();
     cache_clear_flushes_the_translations();
     cache_control_keeps_the_bits();
+    cache_dma_calls_leave_the_memory_as_it_is();
     raw_do_fmt_into_a_buffer();
     raw_do_fmt_through_a_character_routine();
     raw_do_fmt_on_bad_input();

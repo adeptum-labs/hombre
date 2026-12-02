@@ -693,6 +693,12 @@ struct ExecOps {
 
     static void cache_clear(void*, Machine& m) { m.jit->flush(); }
 
+    // The processor's caches are the host's, which keeps them coherent with
+    // DMA: the address is the one to give the hardware, the whole length
+    // can go at once, and after the DMA there is nothing to flush.
+    static void cache_pre_dma(void*, Machine& m) { native::set_result(m, m.cpu.a[0]); }
+    static void cache_post_dma(void*, Machine&) {}
+
     // CacheControl(bits D0, mask D1): the translations are the only cache,
     // so the bits are only kept: the ones in mask become bits, and the old
     // ones come back.
@@ -4055,6 +4061,8 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::AttemptSemaphoreShared, ExecOps::attempt_semaphore_shared_lvo,
      "AttemptSemaphoreShared"},
     {exec_lvo::StackSwap, ExecOps::stack_swap, "StackSwap"},
+    {exec_lvo::CachePreDMA, ExecOps::cache_pre_dma, "CachePreDMA"},
+    {exec_lvo::CachePostDMA, ExecOps::cache_post_dma, "CachePostDMA"},
 };
 
 }
