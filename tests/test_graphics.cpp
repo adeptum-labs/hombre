@@ -3595,8 +3595,9 @@ void wait_tof_waits_for_the_next_frame() {
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 
-// gb_copinit points at the system's copper list, in chip memory, which ends
-// at once; LoadView makes its view GfxBase's ActiView.
+// gb_copinit points at the system's copper list, in chip memory, which
+// jumps through COP2LC to the end that follows it; LoadView makes its view
+// GfxBase's ActiView.
 void load_view_and_the_system_copper_list() {
     GfxRig r;
     native::Bus b(r.machine);
@@ -3605,8 +3606,10 @@ void load_view_and_the_system_copper_list() {
     CHECK(copinit != 0);
     CHECK(copinit < kTestChipEnd);
     CHECK_EQ(copinit, r.graphics.system_copper_list());
-    CHECK_EQ(b.r16(copinit), 0xFFFFu);
-    CHECK_EQ(b.r16(copinit + 2), 0xFFFEu);
+    CHECK_EQ(b.r16(copinit), 0x008Au);
+    CHECK_EQ(b.r16(copinit + 4), 0xFFFFu);
+    CHECK_EQ(b.r16(copinit + 6), 0xFFFEu);
+    CHECK_EQ(r.graphics.system_view_list(), copinit + 4);
     CHECK_EQ(b.r32(base + 34), 0u);
     r.cpu().a[1] = kData;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);

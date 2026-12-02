@@ -338,6 +338,17 @@ void fail(const char* reason) {
     serial::write("\n");
 }
 
+// COP1LC at the system's list and COP2LC at the empty one it jumps to.
+void point_copper_at_system() {
+    CustomChips& chips = amiga_hardware.custom();
+    const u32 list = graphics.system_copper_list();
+    const u32 view = graphics.system_view_list();
+    chips.write_word(CustomChips::COP1LCH, static_cast<u16>(list >> 16));
+    chips.write_word(CustomChips::COP1LCL, static_cast<u16>(list));
+    chips.write_word(CustomChips::COP2LCH, static_cast<u16>(view >> 16));
+    chips.write_word(CustomChips::COP2LCL, static_cast<u16>(view));
+}
+
 // The copper and DMA as the system has them on an Amiga: the system's list
 // at COP1LC and the display's DMA on.
 void start_system_copper() {
@@ -346,11 +357,8 @@ void start_system_copper() {
     constexpr u16 kSpriteDma = 0x0020;
     constexpr u16 kSystemDma = CustomChips::kSetClear | CustomChips::kDmaEnable |
                                CustomChips::kCopperDma | kBitplaneDma | kBlitterDma | kSpriteDma;
-    CustomChips& chips = amiga_hardware.custom();
-    const u32 list = graphics.system_copper_list();
-    chips.write_word(CustomChips::COP1LCH, static_cast<u16>(list >> 16));
-    chips.write_word(CustomChips::COP1LCL, static_cast<u16>(list));
-    chips.write_word(CustomChips::DMACON, kSystemDma);
+    point_copper_at_system();
+    amiga_hardware.custom().write_word(CustomChips::DMACON, kSystemDma);
 }
 
 // Opens the default Amiga screen, when there is a framebuffer. Nothing is
@@ -1652,12 +1660,11 @@ void give_back_copper_of(u32 task) {
     }
     copper_owner = 0;
     CustomChips& chips = amiga_hardware.custom();
-    const u32 list = graphics.system_copper_list();
-    if (list == 0 || chips.cop1lc() == list) {
+    if (graphics.system_copper_list() == 0 || (chips.cop1lc() == graphics.system_copper_list() &&
+                                               chips.cop2lc() == graphics.system_view_list())) {
         return;
     }
-    chips.write_word(CustomChips::COP1LCH, static_cast<u16>(list >> 16));
-    chips.write_word(CustomChips::COP1LCL, static_cast<u16>(list));
+    point_copper_at_system();
     log_line("display: copper given back for an ended program");
 }
 
@@ -2703,14 +2710,19 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
 // after a program that waits for it has changed its list.
 constexpr u32 kCopperRunLine = 20;
 
-// Whether a program has the copper on a list of its own.
+// Whether a program has the copper on a list of its own: in COP1LC, or in
+// COP2LC, which the system's list jumps to.
 bool chipset_wanted() {
     if (copper_frame == nullptr || copper_window == nullptr) {
         return false;
     }
     CustomChips& chips = amiga_hardware.custom();
     const u32 list = chips.cop1lc();
-    return chips.copper_dma_on() && list != 0 && list != graphics.system_copper_list();
+    const u32 system = graphics.system_copper_list();
+    if (!chips.copper_dma_on() || list == 0) {
+        return false;
+    }
+    return list != system || (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_view_list());
 }
 
 void run_copper(const VideoNow& now) {

@@ -258,6 +258,10 @@ public:
     // gives the copper back points COP1LC at it.
     // helper: reads graphics' state
     u32 system_copper_list() const { return copinit_; }
+    // The empty list the system's list jumps to through COP2LC, which COP2LC
+    // names while the system draws.
+    // helper: reads graphics' state
+    u32 system_view_list() const;
     // helper: reads a font
     u32 topaz_font() const { return topaz_; }
     // The TextAttr that names the built-in font, as Screen.Font points to one.

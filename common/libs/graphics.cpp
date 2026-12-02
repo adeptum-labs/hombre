@@ -71,7 +71,12 @@ constexpr u32 gb_ActiView = 34;
 constexpr u32 gb_copinit = 38;
 // The system's copper list is the end of a list alone: the display shows
 // the front screen while COP1LC points at it, without running it.
-constexpr u16 kCopperListEnd[] = {0xFFFF, 0xFFFE};
+// The system's copper list: as on an Amiga it ends by jumping to the list
+// COP2LC names, which is the end that follows it while the system draws.
+// A program that turns interrupts off, so that nothing writes COP2LC again,
+// can put a list of its own there and keep COP1LC at the system's.
+constexpr u16 kCopperListEnd[] = {0x008A, 0x0000, 0xFFFF, 0xFFFE};
+constexpr u32 kViewListOffset = 4;
 constexpr u32 gb_TextFonts = 140;
 constexpr u32 gb_DefaultFont = 154;
 // What GfxBase says of the video standard: its DisplayFlags, the size of a
@@ -3576,8 +3581,9 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     base_ = base;
     copinit_ = copinit;
     Bus b(m);
-    b.w16(copinit, kCopperListEnd[0]);
-    b.w16(copinit + 2, kCopperListEnd[1]);
+    for (u32 i = 0; i < sizeof kCopperListEnd / sizeof kCopperListEnd[0]; ++i) {
+        b.w16(copinit + i * 2, kCopperListEnd[i]);
+    }
     b.w32(base + gb_copinit, copinit);
     const u32 fonts = base + gb_TextFonts;
     b.w32(fonts + ndk::LH_HEAD, fonts + ndk::LH_TAIL);
@@ -4869,6 +4875,10 @@ void Graphics::disown_blitter() {
     if (exec_ != nullptr && exec_->patched(s)) {
         exec_->call_patched(s, kDisownBlitter, base_, args_of<kDisownBlitter>());
     }
+}
+
+u32 Graphics::system_view_list() const {
+    return copinit_ == 0 ? 0 : copinit_ + kViewListOffset;
 }
 
 }
