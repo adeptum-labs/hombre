@@ -1060,6 +1060,22 @@ void alloc_abs_takes_a_fixed_block_from_the_free_chunks() {
     CHECK(g_lines.empty());
 }
 
+void free_mem_rounds_an_unaligned_block_out_to_the_blocks() {
+    Rig r;
+    const u32 before = g_exec.free_bytes(MEMF_FAST);
+    const auto original = r.chunks();
+    const u32 at = original[0].first + 0x1000;
+    // The location comes back as given; FreeMem takes the same two numbers.
+    CHECK_EQ(alloc_abs(r, 100, at + 4), at + 4);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before - 104);
+    r.cpu().a[1] = at + 4;
+    r.cpu().d[0] = 100;
+    CHECK_EQ(r.exec(exec_lvo::FreeMem), ExitReason::Halt);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before);
+    CHECK(r.chunks() == original);
+    CHECK(g_lines.empty());
+}
+
 void alloc_abs_takes_the_start_the_end_and_all_of_a_chunk() {
     Rig r;
     const auto original = r.chunks();
@@ -5832,6 +5848,54 @@ void an_ended_program_gives_back_what_it_asked_for() {
     CHECK_EQ(ExecTest::task_program(g_exec, 0), 0u);
 }
 
+void a_program_frees_an_unaligned_absolute_block_once() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    const auto before = r.chunks();
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    const u32 at = before[0].first + 0x1000;
+    CHECK_EQ(alloc_abs(r, 100, at + 4), at + 4);
+    CHECK_EQ(ExecTest::program_blocks(g_exec), 1u);
+    // Held to the program's end, the block is freed once.
+    end_boot_code_from_the_monitor(r, boot);
+    g_exec.end_program(boot);
+    CHECK_EQ(ExecTest::program_blocks(g_exec), 0u);
+    CHECK(!logged_containing("FreeMem of"));
+    CHECK(r.chunks() == before);
+
+    // Freed by the program first, nothing is left for its end to free.
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    CHECK_EQ(alloc_abs(r, 100, at + 4), at + 4);
+    r.cpu().a[1] = at + 4;
+    r.cpu().d[0] = 100;
+    CHECK_EQ(r.exec(exec_lvo::FreeMem), ExitReason::Halt);
+    CHECK_EQ(ExecTest::program_blocks(g_exec), 0u);
+    end_boot_code_from_the_monitor(r, boot);
+    g_exec.end_program(boot);
+    CHECK(!logged_containing("FreeMem of"));
+    CHECK(r.chunks() == before);
+}
+
+void a_refused_free_keeps_the_program_its_record() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    const auto before = r.chunks();
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    const u32 block = program_alloc_mem(r, 40);
+    r.cpu().a[1] = block;
+    r.cpu().d[0] = 0xFFFFFFF0;            // reaches past every region
+    CHECK_EQ(r.exec(exec_lvo::FreeMem), ExitReason::Halt);
+    CHECK(logged_containing("exec: FreeMem of a bad block at"));
+    CHECK_EQ(ExecTest::program_blocks(g_exec), 1u);
+    end_boot_code_from_the_monitor(r, boot);
+    g_exec.end_program(boot);
+    CHECK(r.chunks() == before);
+}
+
 // A commodity's broker list keeps naming its port: the port of a program that
 // opened commodities.library stays, and signals no one.
 void an_ended_commodity_keeps_its_port_deaf() {
@@ -8501,6 +8565,7 @@ int main() {
     chip_memory_leaves_the_hardware_out();
     free_mem_returns_blocks_to_their_region();
     alloc_abs_takes_a_fixed_block_from_the_free_chunks();
+    free_mem_rounds_an_unaligned_block_out_to_the_blocks();
     alloc_abs_takes_the_start_the_end_and_all_of_a_chunk();
     alloc_abs_rounds_to_the_blocks_and_contains_the_request();
     alloc_abs_takes_chip_memory_too();
@@ -8651,6 +8716,8 @@ int main() {
     ending_the_damaged_waiting_boot_task();
     ending_a_damaged_task_from_a_waiting_tasks_poll();
     an_ended_program_gives_back_what_it_asked_for();
+    a_program_frees_an_unaligned_absolute_block_once();
+    a_refused_free_keeps_the_program_its_record();
     an_ended_commodity_keeps_its_port_deaf();
     a_program_that_ends_by_itself_keeps_what_it_left();
     program_end_hooks_hear_of_a_program_the_monitor_ends();

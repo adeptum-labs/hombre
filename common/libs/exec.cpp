@@ -4485,17 +4485,20 @@ void Exec::free(u32 addr, u32 bytes) {
     if (addr == 0 || bytes == 0) {
         return;
     }
-    // Whatever frees a recorded block, or part of one, ends its record: a
-    // program's end never frees it a second time.
-    drop_program_blocks(addr, bytes);
-    const u32 held_by = region_holding(addr, bytes);
-    if ((addr & 7) != 0 || held_by == region_count_) {
-        LogLine().text("exec: FreeMem of a bad block at ").hex(addr).text(", ").dec(bytes)
+    const u32 given = addr;
+    // As with every allocation call, an address off the 8-byte blocks is
+    // rounded down and the size up to cover what was asked for: AllocAbs
+    // gives the location back as the program gave it.
+    const u64 covered = (static_cast<u64>(bytes) + (addr & 7) + 7) & ~u64(7);
+    const u32 size = static_cast<u32>(covered);
+    addr &= ~7u;
+    const u32 held_by = covered > 0xFFFFFFF8u ? region_count_ : region_holding(addr, size);
+    if (held_by == region_count_) {
+        LogLine().text("exec: FreeMem of a bad block at ").hex(given).text(", ").dec(bytes)
             .text(" bytes").send();
         return;
     }
     Region& region = regions_[held_by];
-    const u32 size = round8(bytes);
     GuestMemory& mem = m_->mem;
 
     // The last free chunk below the block (prev) and the first at or above it.
@@ -4526,6 +4529,9 @@ void Exec::free(u32 addr, u32 bytes) {
             .text(" bytes").send();
         return;
     }
+    // Whatever frees a recorded block, or part of one, ends its record: a
+    // program's end never frees it a second time.
+    drop_program_blocks(addr, size);
     // A library freeing itself takes its vectors, and their patches, along.
     forget_vectors(addr, addr + size);
     forget_semaphores(addr, addr + size);
