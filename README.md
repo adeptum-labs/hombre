@@ -100,14 +100,6 @@ The wiki has the full story:
   SysInfo's speed test on Hombre, and how to read it.
 - **[The kernel](https://github.com/adeptum-labs/hombre/wiki/Kernel)**:
   the boot, memory and faults, with diagrams.
-- **[Processor and tasks](https://github.com/adeptum-labs/hombre/wiki/Kernel-Processor)**:
-  interrupts, time, the other cores and task switching.
-- **[Devices](https://github.com/adeptum-labs/hombre/wiki/Kernel-Devices)**:
-  drivers, display, input and disks.
-- **[Multiple cores](https://github.com/adeptum-labs/hombre/wiki/Multiple-Cores)**:
-  how Amiga programs stay correct when tasks run on all cores.
-- **[The scheduler](https://github.com/adeptum-labs/hombre/wiki/Scheduler)**:
-  which task runs where, idle cores and how many tasks there can be.
 - **[Resource tracking](https://github.com/adeptum-labs/hombre/wiki/Resource-Tracking)**:
   what Hombre gives back when a program ends or is killed.
 - **[Developer notes](https://github.com/adeptum-labs/hombre/wiki/Developer-Notes)**:
