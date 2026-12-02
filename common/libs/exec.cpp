@@ -4481,13 +4481,13 @@ u32 Exec::alloc_from(Region& region, u32 size) {
     return 0;
 }
 
-void Exec::free(u32 addr, u32 bytes) {
+bool Exec::free(u32 addr, u32 bytes) {
     if (m_ == nullptr) {
-        return;
+        return false;
     }
     addr = native::guest_address(*m_, addr);
     if (addr == 0 || bytes == 0) {
-        return;
+        return true;
     }
     const u32 given = addr;
     // As with every allocation call, an address off the 8-byte blocks is
@@ -4500,7 +4500,7 @@ void Exec::free(u32 addr, u32 bytes) {
     if (held_by == region_count_) {
         LogLine().text("exec: FreeMem of a bad block at ").hex(given).text(", ").dec(bytes)
             .text(" bytes").send();
-        return;
+        return false;
     }
     Region& region = regions_[held_by];
     GuestMemory& mem = m_->mem;
@@ -4517,7 +4517,7 @@ void Exec::free(u32 addr, u32 bytes) {
     while (chunk != 0) {
         if (!read_chunk(mem, chunk, floor, region.upper, chunk_next, chunk_bytes)) {
             log_corrupt_memory_list();
-            return;
+            return false;
         }
         if (chunk >= addr) {
             break;
@@ -4531,7 +4531,7 @@ void Exec::free(u32 addr, u32 bytes) {
     if ((prev != 0 && prev + prev_bytes > addr) || (chunk != 0 && addr + size > chunk)) {
         LogLine().text("exec: FreeMem of a free block at ").hex(addr).text(", ").dec(bytes)
             .text(" bytes").send();
-        return;
+        return false;
     }
     // Whatever frees a recorded block, or part of one, ends its record: a
     // program's end never frees it a second time.
@@ -4555,6 +4555,7 @@ void Exec::free(u32 addr, u32 bytes) {
     }
     region.free_bytes += size;
     mem.write32(region.header + MH_FREE, region.free_bytes);
+    return true;
 }
 
 // body of: AddResource
@@ -5000,14 +5001,14 @@ u32 Exec::checked_block(u32 block, u32 bytes, const char* function, u32 alignmen
     return 0;
 }
 
-void Exec::free_mem(u32 addr, u32 bytes) {
+bool Exec::free_mem(u32 addr, u32 bytes) {
     const FunctionSlot& s = slots_[kGateFreeMem];
     if (patched(s) &&
         call_patched(s, kFreeMem, base_, args_of<kFreeMem>(addr, bytes)).state !=
             CallState::Refused) {
-        return;
+        return true;
     }
-    free(addr, bytes);
+    return free(addr, bytes);
 }
 
 u32 Exec::avail_mem(u32 flags) {
@@ -5255,12 +5256,19 @@ void Exec::delete_pool_body(u32 pool) {
     for (u32 count = 0; block != 0 && count < kMaxPooledBlocks; ++count) {
         u32 next = 0;
         u32 total = 0;
+        u32 tag = 0;
         if (!mem.range_ok(block, kPooledHeader) || !mem.read32(block + kPooledNext, next) ||
-            !mem.read32(block + kPooledTotal, total) || total <= kPooledHeader) {
+            !mem.read32(block + kPooledTotal, total) || !mem.read32(block + kPooledTag, tag) ||
+            tag != (pool ^ kPooledTagMask) || total <= kPooledHeader) {
             LogLine().text("exec: FreeMem of a bad block at ").hex(block).send();
             break;
         }
-        free_mem(block, total);
+        // The tag goes first: a chain that comes back here meets a bad block.
+        mem.write32(block + kPooledTag, 0);
+        // A refused block has been logged: the walk ends with it.
+        if (!free_mem(block, total)) {
+            break;
+        }
         block = next;
     }
     free_mem(pool, kPoolSize);

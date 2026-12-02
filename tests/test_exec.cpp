@@ -735,6 +735,22 @@ void deleting_a_pool_frees_every_block_still_in_it() {
     CHECK(g_lines.empty());
 }
 
+// DeletePool follows the chain only while it holds the pool's blocks: one
+// that leads back into itself is logged once and left.
+void deleting_a_pool_stops_at_the_first_bad_block() {
+    Rig r;
+    const u32 pool = create_pool(r, MEMF_PUBLIC, 4096, 2048);
+    const u32 first = alloc_pooled(r, pool, 64);
+    const u32 second = alloc_pooled(r, pool, 64);
+    CHECK(first != 0 && second != 0);
+    // The chain runs second, first, second, first, and so on.
+    r.put32(first - 16, second - 16);
+    g_lines.clear();
+    delete_pool(r, pool);
+    CHECK_EQ(g_lines.size(), 1u);
+    CHECK(logged_containing("exec: FreeMem of a bad block at"));
+}
+
 void a_foreign_block_is_ignored_by_free_pooled() {
     Rig r;
     const u32 pool = create_pool(r, MEMF_PUBLIC, 4096, 2048);
@@ -8574,6 +8590,7 @@ int main() {
     pool_creation_and_allocation_refuse_what_cannot_be_made();
     pool_functions_ignore_null_arguments();
     deleting_a_pool_frees_every_block_still_in_it();
+    deleting_a_pool_stops_at_the_first_bad_block();
     a_foreign_block_is_ignored_by_free_pooled();
     free_pooled_trusts_the_size_it_kept();
     free_pooled_does_not_walk_the_chain();

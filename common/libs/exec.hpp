@@ -669,7 +669,7 @@ public:
     // exec's memory functions, for Hombre's own calls: each runs the patch
     // on its vector when there is one.
     u32 alloc_mem(u32 bytes, u32 flags);    // gate: AllocMem
-    void free_mem(u32 addr, u32 bytes);     // gate: FreeMem
+    bool free_mem(u32 addr, u32 bytes);     // gate: FreeMem, false when refused
     u32 alloc_abs(u32 bytes, u32 location);  // gate: AllocAbs
     u32 allocate_in(u32 header, u32 bytes);  // gate: Allocate
     void deallocate_in(u32 header, u32 memory, u32 bytes);  // gate: Deallocate
@@ -1195,8 +1195,8 @@ private:
 
     // Returns a block to the free list of the region that holds it and
     // merges it with its neighbours. A block exec did not hand out, or one
-    // already free, is logged and left alone.
-    void free(u32 addr, u32 bytes);
+    // already free, is logged and left alone. False when it was refused.
+    bool free(u32 addr, u32 bytes);
 
     friend struct ExecOps;
     friend struct ExecTest;
