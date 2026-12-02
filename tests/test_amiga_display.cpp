@@ -25,8 +25,10 @@
 #include "check.hpp"
 #include "framebuffer.hpp"
 #include "pointer_image.hpp"
+#include "read_trap.hpp"
 
 #include <cstring>
+#include <functional>
 #include <vector>
 
 using namespace hombre;
@@ -1098,6 +1100,189 @@ void pointer_keeps_its_host_size_in_a_low_res_mode_and_its_place_when_the_mode_c
     CHECK(fb.guards_intact());
 }
 
+
+// A framebuffer in memory that counts its reads, and a hash of every byte
+// of it, padding and the rest of its last page included.
+class TrapScreen {
+public:
+    TrapScreen(u32 width, u32 height, u32 pitch_bytes, u32 format)
+        : trap_(static_cast<usize>(pitch_bytes) * height),
+          width_(width),
+          height_(height),
+          pitch_(pitch_bytes),
+          format_(format) {
+        std::memset(trap_.base(), 0x11, trap_.size());
+    }
+
+    Framebuffer framebuffer() { return Framebuffer(trap_.base(), width_, height_, pitch_, format_); }
+    void arm() { trap_.arm(); }
+    void disarm() { trap_.disarm(); }
+    u64 reads() const { return trap_.reads(); }
+
+    // The mapping is a whole number of pages, so of whole words.
+    u64 hash() const {
+        u64 value = 0xcbf29ce484222325ull;
+        for (usize i = 0; i < trap_.size(); i += 8) {
+            u64 word;
+            std::memcpy(&word, trap_.base() + i, sizeof(word));
+            value = (value ^ word) * 0x100000001b3ull;
+            value ^= value >> 29;
+        }
+        return value;
+    }
+
+private:
+    ReadTrap trap_;
+    u32 width_, height_, pitch_;
+    u32 format_;
+};
+
+struct Drawn {
+    u64 hash;
+    u64 reads;
+};
+
+// One step of a run. Steps that write much run unarmed, as each armed
+// access costs a trap; the picture after every step still goes into the hash.
+struct Stage {
+    bool armed;
+    std::function<void()> run;
+};
+
+Drawn draw_with_trap(TrapScreen& fb, const std::vector<Stage>& stages) {
+    Drawn drawn{0xcbf29ce484222325ull, 0};
+    for (const Stage& stage : stages) {
+        if (stage.armed) {
+            fb.arm();
+        }
+        stage.run();
+        fb.disarm();
+        drawn.reads += fb.reads();
+        drawn.hash = (drawn.hash ^ fb.hash()) * 0x100000001b3ull;
+    }
+    return drawn;
+}
+
+void pattern_screen(Guest& guest) {
+    guest.set_all_pixels(3);
+    for (u32 x = 0; x < 640; ++x) {
+        guest.set_pixel(x, x * 400 / 640, 1);
+        guest.set_pixel(x, (x * 7) % 400, 2);
+        guest.set_pixel(x, 399, 0);
+    }
+    for (u32 y = 0; y < 400; ++y) {
+        guest.set_pixel(0, y, 2);
+        guest.set_pixel(639, y, 1);
+    }
+}
+
+// An Amiga screen drawn, the pointer shown and moved over it in steps, to the
+// edges of the screen and past them. A framebuffer of up to 16000 pixels
+// is drawn in full under the trap, a larger one only in small steps.
+Drawn amiga_pointer_run(u32 width, u32 height, u32 pitch_bytes, u32 format) {
+    TrapScreen fb(width, height, pitch_bytes, format);
+    Guest guest;
+    pattern_screen(guest);
+    AmigaDisplay display;
+    Machine& m = guest.machine();
+    const bool small = width * height <= 16000;
+    auto at = [&](bool armed, i32 x, i32 y) {
+        return Stage{armed, [&display, &m, x, y] { display.move_pointer(m, kScreen, x, y); }};
+    };
+    const std::vector<Stage> stages = {
+        {small,
+         [&] {
+             display.init(fb.framebuffer());
+             refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+         }},
+        {true, [&] { display.set_pointer_visible(m, kScreen, true); }},
+        at(true, 1, 1),
+        at(true, 4, 7),
+        at(false, 300, 200),
+        at(true, 301, 201),
+        at(true, 303, 200),
+        at(false, 630, 390),
+        at(true, 634, 395),
+        at(true, 639, 399),
+        at(true, 636, 397),
+        at(false, 8, 4),
+        at(true, 1, 1),
+        at(true, -3, -3),
+        at(true, 0, 0),
+        at(false, 639, 2),
+        at(true, 637, 0),
+        at(false, 2, 399),
+        at(true, 0, 398),
+        {true, [&] { display.set_pointer_visible(m, kScreen, false); }},
+    };
+    return draw_with_trap(fb, stages);
+}
+
+Drawn deep_pointer_run(u32 width, u32 height, u32 mode_width, u32 mode_height) {
+    TrapScreen fb(width, height, width * 4, kBgrx);
+    DeepGuest guest(mode_width, mode_height);
+    for (u32 x = 0; x < mode_width; ++x) {
+        guest.set_pixel(x, x * mode_height / mode_width, 0xFFFF0000u);
+        guest.set_pixel(x, mode_height - 1, 0xFF00FF00u);
+    }
+    AmigaDisplay display;
+    DisplayState state;
+    state.mode_width = mode_width;
+    state.mode_height = mode_height;
+    state.mode_deep = true;
+    state.mode_fmt = PixFmt::Argb32;
+    Machine& m = guest.machine();
+    const i32 right = static_cast<i32>(mode_width) - 1;
+    const i32 bottom = static_cast<i32>(mode_height) - 1;
+    auto at = [&](bool armed, i32 x, i32 y) {
+        return Stage{armed, [&display, &m, x, y] { display.move_pointer(m, kScreen, x, y); }};
+    };
+    const std::vector<Stage> stages = {
+        {false,
+         [&] {
+             display.init(fb.framebuffer());
+             display.follow_pointer_shape(state);
+             refresh(display, m, kScreen, Rect{0, 0, right, bottom});
+         }},
+        {true, [&] { display.set_pointer_visible(m, kScreen, true); }},
+        at(true, 1, 1),
+        at(true, 3, 2),
+        at(false, right / 2, bottom / 2),
+        at(true, right / 2 + 1, bottom / 2),
+        at(false, right - 1, bottom - 1),
+        at(true, right, bottom),
+        at(true, right + 2, bottom + 2),
+        at(false, 1, bottom - 1),
+        at(true, 0, bottom),
+    };
+    return draw_with_trap(fb, stages);
+}
+
+// The hash is that of the picture the display drew before it stopped reading
+// video memory, byte for byte.
+void expect_old_picture(const Drawn& drawn, u64 hash) {
+    CHECK_EQ(drawn.reads, 0u);
+    CHECK_EQ(drawn.hash, hash);
+}
+
+// Drawing and moving the pointer leaves the same pictures as ever, and reads
+// no byte of the framebuffer.
+void drawing_and_moving_the_pointer_never_reads_the_framebuffer() {
+    if (!ReadTrap::supported()) {
+        return;
+    }
+    expect_old_picture(amiga_pointer_run(1280, 800, 1280 * 4, kBgrx), 0x821f8889821f5a4full);
+    expect_old_picture(amiga_pointer_run(1280, 800, 1280 * 4 + 96, kFramebufferRgbx8),
+                       0xdac08efcf8172812ull);
+    expect_old_picture(amiga_pointer_run(1000, 700, 1000 * 4, kBgrx), 0x8b96919fb9b72b0full);
+    expect_old_picture(amiga_pointer_run(641, 401, 641 * 4 + 12, kFramebufferRgbx8),
+                       0x8c969d1dfd2ef3b5ull);
+    expect_old_picture(amiga_pointer_run(320, 200, 320 * 4, kBgrx), 0xd034e1ab35bafafeull);
+    expect_old_picture(amiga_pointer_run(640, 400, 640 * 4, kBgrx), 0x30cd09df1d621767ull);
+    expect_old_picture(deep_pointer_run(640, 400, 80, 60), 0x43804632ac6f7a97ull);
+    expect_old_picture(deep_pointer_run(500, 300, 320, 200), 0xd5fcac9400bde55aull);
+}
+
 }
 
 int main() {
@@ -1131,5 +1316,6 @@ int main() {
     screen_smaller_than_its_mode_leaves_the_rest_of_the_box_in_border_colour();
     changing_the_mode_clears_the_box_and_a_larger_screen_shows_its_top_left();
     pointer_keeps_its_host_size_in_a_low_res_mode_and_its_place_when_the_mode_changes();
+    drawing_and_moving_the_pointer_never_reads_the_framebuffer();
     return check::finish("test_amiga_display");
 }

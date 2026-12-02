@@ -224,13 +224,7 @@ public:
                 return;
             }
             chunky_row(row, plane_ptrs, used, palette, static_cast<u32>(first_x), count);
-            display.fb_.put_mapped_row(display.box_x_ + host_left, display.box_y_ + rows_top,
-                                       rows_bottom - rows_top, row, display.column_x_ + host_left,
-                                       host_right - host_left);
-        }
-        if (display.pointer_visible_ && !display.covered_) {
-            display.draw_pointer(display.box_x_ + host_left, display.box_y_ + host_top,
-                                 display.box_x_ + host_right, display.box_y_ + host_bottom);
+            display.put_host_rows(rows_top, rows_bottom, host_left, host_right);
         }
     }
 
@@ -407,12 +401,7 @@ private:
                 return;
             }
             row_to_framebuffer(fmt, src, count, palette, true, row_ + first_x);
-            fb_.put_mapped_row(box_x_ + host_left, box_y_ + rows_top, rows_bottom - rows_top,
-                               row_, column_x_ + host_left, host_right - host_left);
-        }
-        if (pointer_visible_ && !covered_) {
-            draw_pointer(box_x_ + host_left, box_y_ + host_top, box_x_ + host_right,
-                         box_y_ + host_bottom);
+            put_host_rows(rows_top, rows_bottom, host_left, host_right);
         }
     }
 
@@ -512,11 +501,21 @@ private:
                     row_y_[last_row]};
     }
 
-    // Draws the pointer, each of its pixels a block of the pointer pixel size,
-    // where it lies between (left, top) and (right, bottom) of the framebuffer,
-    // the end excluded. The hot spot is at the host position of the pointer's
-    // screen position.
-    void draw_pointer(i64 left, i64 top, i64 right, i64 bottom) {
+    // Shows the screen row in row_ on the host rows rows_top to rows_bottom
+    // (excluded) of the box, from host column host_left to host_right
+    // (excluded), with the pointer over it. The host row is built in memory,
+    // the pointer included, and stored once for each row it shows on, so that
+    // nothing is read back from video memory.
+    void put_host_rows(u32 rows_top, u32 rows_bottom, u32 host_left, u32 host_right) {
+        const u64 left = u64{box_x_} + host_left;
+        if (left >= fb_.width()) {
+            return;
+        }
+        const u64 room = fb_.width() - left;
+        const u64 span = host_right - host_left < room ? host_right - host_left : room;
+        for (u64 i = 0; i < span; ++i) {
+            plain_[i] = fb_.pixel_value(row_[column_x_[host_left + i]]);
+        }
         const PointerShape& shape = pointer_shape();
         const i64 image_left = box_x_ +
                                host_offset(pointer_x_, box_width_, applied_width_) -
@@ -524,13 +523,33 @@ private:
         const i64 image_top = box_y_ +
                               host_offset(pointer_y_, box_height_, applied_height_) -
                               static_cast<i64>(shape.hot_y) * pointer_pixel_height_;
-        paint_pointer(shape, image_left, image_top, pointer_pixel_width_, pointer_pixel_height_,
-                      Rect{static_cast<i32>(left), static_cast<i32>(top),
-                           static_cast<i32>(right - 1), static_cast<i32>(bottom - 1)},
-                      [this](i64 x, i64 y, i64 width, i64 height, u32 rgb) {
-                          fb_.fill_rect(static_cast<u64>(x), static_cast<u64>(y),
-                                        static_cast<u64>(width), static_cast<u64>(height), rgb);
-                      });
+        const i64 image_bottom =
+            image_top + static_cast<i64>(shape.height < kMaxPointerHeight ? shape.height
+                                                                           : kMaxPointerHeight) *
+                            pointer_pixel_height_;
+        for (u32 host_row = rows_top; host_row < rows_bottom; ++host_row) {
+            const u64 y = u64{box_y_} + host_row;
+            if (y >= fb_.height()) {
+                break;
+            }
+            const u32* pixels = plain_;
+            if (pointer_visible_ && static_cast<i64>(y) >= image_top &&
+                static_cast<i64>(y) < image_bottom) {
+                __builtin_memcpy(with_pointer_, plain_, span * 4);
+                paint_pointer(shape, image_left, image_top, pointer_pixel_width_,
+                              pointer_pixel_height_,
+                              Rect{static_cast<i32>(left), static_cast<i32>(y),
+                                   static_cast<i32>(left + span - 1), static_cast<i32>(y)},
+                              [this, left](i64 x, i64, i64 width, i64, u32 rgb) {
+                                  const u32 value = fb_.pixel_value(rgb);
+                                  for (i64 i = 0; i < width; ++i) {
+                                      with_pointer_[static_cast<u64>(x) - left + i] = value;
+                                  }
+                              });
+                pixels = with_pointer_;
+            }
+            fb_.store_row(left, y, pixels, span);
+        }
     }
 
     // The offset of a box that fits wholly in the framebuffer, 0 when it
@@ -579,6 +598,10 @@ private:
     ModeSwitch mode_switch_ = nullptr;
     Fit amiga_box_{};
     u32 row_[kMaxModeWidth]{};
+    // One host row of the box as the framebuffer holds it, without and with
+    // the pointer.
+    u32 plain_[kMaxBoxWidth]{};
+    u32 with_pointer_[kMaxBoxWidth]{};
     u32 applied_width_ = kDefaultModeWidth;
     u32 applied_height_ = kDefaultModeHeight;
     u16 column_x_[kMaxBoxWidth]{};
