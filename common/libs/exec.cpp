@@ -498,6 +498,19 @@ struct ExecOps {
         native::set_result(m, (m.cpu.d[0] & 0xFFFF0000u) | (m.cpu.sr & 0xFFu));
     }
 
+    // SetSR: the condition codes change and the old register comes back in
+    // D0. The supervisor bit and the interrupt level stay as the kernel has
+    // them: the model banks no A7 and delivers no guest interrupt, so a
+    // caller that switched either would only lock itself out of privileged
+    // instructions or belie the level translated code sees. The trace bit is
+    // not modelled either, so it stays too.
+    static void set_sr(void*, Machine& m) {
+        const u32 old = m.cpu.sr;
+        const u32 change = m.cpu.d[1] & 0xFF;
+        m.cpu.sr = static_cast<u16>((old & ~change) | (m.cpu.d[0] & change));
+        native::set_result(m, old);
+    }
+
     // Debug: there is no ROMWack to run, so only the call is noted.
     static void debug(void*, Machine& m) {
         LogLine().text("exec: Debug ").hex(m.cpu.d[0]).send();
@@ -3978,6 +3991,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::Enable, ExecOps::enable, "Enable"},
     {exec_lvo::Forbid, ExecOps::forbid, "Forbid"},
     {exec_lvo::Permit, ExecOps::permit, "Permit"},
+    {exec_lvo::SetSR, ExecOps::set_sr, "SetSR"},
     {exec_lvo::AllocMem, ExecOps::alloc_mem, "AllocMem"},
     {exec_lvo::FreeMem, ExecOps::free_mem, "FreeMem"},
     {exec_lvo::AllocAbs, ExecOps::alloc_abs, "AllocAbs"},

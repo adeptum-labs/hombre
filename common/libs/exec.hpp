@@ -72,6 +72,7 @@ constexpr u32 Disable = 120;
 constexpr u32 Enable = 126;
 constexpr u32 Forbid = 132;
 constexpr u32 Permit = 138;
+constexpr u32 SetSR = 144;
 constexpr u32 AddIntServer = 168;
 constexpr u32 RemIntServer = 174;
 constexpr u32 AllocMem = 198;

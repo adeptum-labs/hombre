@@ -63,6 +63,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::Enable, 126u);
     CHECK_EQ(exec_lvo::Forbid, 132u);
     CHECK_EQ(exec_lvo::Permit, 138u);
+    CHECK_EQ(exec_lvo::SetSR, 144u);
     CHECK_EQ(exec_lvo::AllocMem, 198u);
     CHECK_EQ(exec_lvo::Allocate, 186u);
     CHECK_EQ(exec_lvo::Deallocate, 192u);
@@ -8738,6 +8739,35 @@ void vertical_blank_servers_run_in_priority_order() {
 
 // --- RemLibrary, SumKickData, SetSR, AddMemList and Debug ----------------
 
+void set_sr_changes_the_condition_codes_only() {
+    Rig r;
+    r.cpu().sr = 0x2700;
+    r.cpu().d[0] = 0x0012;
+    r.cpu().d[1] = 0x1F;
+    CHECK_EQ(r.exec(exec_lvo::SetSR), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x2700u);
+    CHECK_EQ(r.cpu().sr, 0x2712u);
+    // The mask may name the whole register, but only the condition-code
+    // byte is the caller's to change.
+    r.cpu().d[0] = 0xFFFF;
+    r.cpu().d[1] = 0xFFFF;
+    CHECK_EQ(r.exec(exec_lvo::SetSR), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x2712u);
+    CHECK_EQ(r.cpu().sr, 0x27FFu);
+    // Supervisor state and interrupt level stay as they were.
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0x2700;
+    CHECK_EQ(r.exec(exec_lvo::SetSR), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x27FFu);
+    CHECK_EQ(r.cpu().sr, 0x27FFu);
+    // A mask of 0 gives the register back and changes nothing.
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::SetSR), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x27FFu);
+    CHECK_EQ(r.cpu().sr, 0x27FFu);
+}
+
 void debug_logs_and_changes_nothing() {
     Rig r;
     r.cpu().d[0] = 0x12345678;
@@ -8992,6 +9022,7 @@ int main() {
     stack_swap_takes_bounds_as_given();
     stack_swap_ends_at_a_bad_struct_or_pointer();
     a_patched_stack_swap_is_called();
+    set_sr_changes_the_condition_codes_only();
     debug_logs_and_changes_nothing();
     a_patched_debug_is_called();
     a_new_task_has_the_standard_trap_handler();
