@@ -209,7 +209,9 @@ bool ConHandler::open_window(Stream& s) {
         flags |= spec.has(con_option::NoDepth) ? 0 : WFLG_DEPTHGADGET;
         flags |= spec.has(con_option::NoSize) ? 0 : WFLG_SIZEGADGET;
     }
-    if (spec.has(con_option::Close) && !spec.has(con_option::NoClose)) {
+    // WAIT waits for the close gadget, so it has one.
+    if ((spec.has(con_option::Close) || spec.has(con_option::Wait)) &&
+        !spec.has(con_option::NoClose)) {
         flags |= WFLG_CLOSEGADGET;
     }
     flags |= spec.has(con_option::NoBorder) ? WFLG_BORDERLESS : 0;
