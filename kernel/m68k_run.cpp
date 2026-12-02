@@ -2715,10 +2715,11 @@ void chipset_tick() {
 }
 
 // The front screen's planes the tick compares with what was drawn, and the
-// rows it draws again at most: a 640 by 256 screen of one plane is looked
-// through in 5 ms, and the framebuffer work stays a few rows a tick.
+// host pixels it stores at most for the rows that differ: a 640 by 256
+// screen of one plane is looked through in 5 ms, and the framebuffer work
+// stays about 128 KiB a tick, however large the framebuffer is.
 constexpr u32 kWatchBytesPerTick = 4096;
-constexpr u32 kWatchRowsPerTick = 8;
+constexpr u64 kWatchPixelsPerTick = 32768;
 
 void m68k_pointer_tick() {
     if (!amiga_display_ready) {
@@ -2730,7 +2731,7 @@ void m68k_pointer_tick() {
     chipset_tick();
     if (!chipset_shown) {
         (void)amiga_display.redraw_written_if_idle(machine, display.front_screen,
-                                                   kWatchBytesPerTick, kWatchRowsPerTick);
+                                                   kWatchBytesPerTick, kWatchPixelsPerTick);
     }
     (void)amiga_display.move_pointer_if_idle(&shown_pointer_at);
 }

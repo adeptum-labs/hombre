@@ -326,17 +326,17 @@ public:
     // For an interrupt: draws what a program wrote straight into the front
     // screen's planes, which nothing else draws. A copy keeps the planes as
     // drawn; each call compares the next rows of the screen with it, about
-    // budget bytes of them, and draws again the rows that differ, at most
-    // max_rows. Only when nobody draws, the display is not covered and
-    // screen is the screen drawn last, of planes that fit the copy. False
-    // when somebody draws.
-    bool redraw_written_if_idle(m68k::Machine& m, u32 screen, u32 budget, u32 max_rows) {
+    // budget bytes of them, and draws again the rows that differ until about
+    // max_pixels host pixels are stored, at least one row. Only when nobody
+    // draws, the display is not covered and screen is the screen drawn last,
+    // of planes that fit the copy. False when somebody draws.
+    bool redraw_written_if_idle(m68k::Machine& m, u32 screen, u32 budget, u64 max_pixels) {
         if (!busy_.try_lock(kHolder)) {
             return false;
         }
         if (!covered_ && !chipset_ && !switching_ && !applied_deep_ && screen != 0 &&
             screen == applied_screen_) {
-            watch_planes(m, screen, budget, max_rows);
+            watch_planes(m, screen, budget, max_pixels);
         }
         Framebuffer::flush();
         busy_.unlock();
@@ -560,9 +560,9 @@ private:
     }
 
     // Compares the next rows of the front screen's planes with the copy,
-    // about budget bytes of them, and draws again those that differ, at
-    // most max_rows.
-    void watch_planes(m68k::Machine& m, u32 screen, u32 budget, u32 max_rows) {
+    // about budget bytes of them, and draws again those that differ until
+    // max_pixels host pixels are stored.
+    void watch_planes(m68k::Machine& m, u32 screen, u32 budget, u64 max_pixels) {
         QuietBus b(m);
         FrontScreen front{};
         if (!read_screen(b, screen, front)) {
@@ -575,8 +575,9 @@ private:
         }
         bool palette_read = false;
         u32 looked = 0;
-        u32 drawn = 0;
-        for (u32 n = 0; n < shown_height && looked < budget && drawn < max_rows && !covered_;
+        u64 stored = 0;
+        const u64 row_pixels = host_column(static_cast<i32>(shown_width));
+        for (u32 n = 0; n < shown_height && looked < budget && stored < max_pixels && !covered_;
              ++n) {
             const u32 y = watch_row_ < shown_height ? watch_row_ : 0;
             watch_row_ = y + 1 < shown_height ? y + 1 : 0;
@@ -607,11 +608,12 @@ private:
                 kept[plane] = copy_row(plane, y);
             }
             chunky_row(row_, kept, front.used, watch_palette_, 0, shown_width);
-            put_host_rows(host_row(static_cast<i32>(y)), host_row(static_cast<i32>(y + 1)), 0,
-                          host_column(static_cast<i32>(shown_width)));
-            ++drawn;
+            const u32 top = host_row(static_cast<i32>(y));
+            const u32 bottom = host_row(static_cast<i32>(y + 1));
+            put_host_rows(top, bottom, 0, static_cast<u32>(row_pixels));
+            stored += u64{bottom - top} * row_pixels + 1;
         }
-        if (drawn > 0) {
+        if (stored > 0) {
             sync_pointer();
         }
     }
@@ -639,6 +641,8 @@ private:
         const u32 first_bx = static_cast<u32>(first_x) >> 3;
         const u32 last_bx = (static_cast<u32>(first_x) + count - 1) >> 3;
         const u32 bx_count = last_bx - first_bx + 1;
+        const u8 first_edge = static_cast<u8>(0xFFu >> (static_cast<u32>(first_x) & 7));
+        const u8 last_edge = static_cast<u8>(0xFF00u >> ((static_cast<u32>(last_x) & 7) + 1));
         for (i32 y = first_y; y <= last_y && !covered_; ++y) {
             const u32 rows_top = host_row(y);
             const u32 rows_bottom = host_row(y + 1);
@@ -655,7 +659,7 @@ private:
             }
             for (u32 plane = 0; copied && plane < used; ++plane) {
                 u8* kept = copy_row(plane, static_cast<u32>(y)) + first_bx;
-                __builtin_memcpy(kept, plane_ptrs[plane], bx_count);
+                keep_drawn_bits(kept, plane_ptrs[plane], bx_count, first_edge, last_edge);
                 plane_ptrs[plane] = kept;
             }
             chunky_row(row_, plane_ptrs, used, palette, static_cast<u32>(first_x), count);
@@ -979,6 +983,23 @@ private:
     // The position of a screen pixel as host pixels from the top left of the box.
     static i64 host_offset(i32 screen_pixel, u32 box_side, u32 mode_side) {
         return static_cast<i64>(screen_pixel) * box_side / mode_side;
+    }
+
+    // Takes into the copy only the bits of the pixels drawn: the edge bytes
+    // keep the rest as drawn before, so that the watch still finds a write
+    // beside the drawn pixels in the same byte.
+    static void keep_drawn_bits(u8* kept, const u8* from, u32 count, u8 first_edge,
+                                u8 last_edge) {
+        for (u32 i = 0; i < count; ++i) {
+            u8 mask = 0xFF;
+            if (i == 0) {
+                mask &= first_edge;
+            }
+            if (i + 1 == count) {
+                mask &= last_edge;
+            }
+            kept[i] = static_cast<u8>((kept[i] & ~mask) | (from[i] & mask));
+        }
     }
 
     // Converts count pixels of one screen row, starting at x, into row[x...],
