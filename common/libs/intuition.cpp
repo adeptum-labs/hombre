@@ -3437,9 +3437,11 @@ void Intuition::apply_font_prefs(u32 screen) {
     begin_batch();
     graphics_->set_pens(rec->backdrop_rp, background, background, ndk::JAM2);
     graphics_->rect_fill(rec->backdrop_rp, 0, 0, right, bottom);
-    chrome::draw_screen_bar(*graphics_, b, rec->backdrop_rp, rec->width, rec->title,
-                            screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
-                            rec->metrics);
+    if (!rec->quiet) {
+        chrome::draw_screen_bar(*graphics_, b, rec->backdrop_rp, rec->width, rec->title,
+                                screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
+                                rec->metrics);
+    }
     compose(screen, Rect{0, 0, right, bottom});
     // A window the higher bar would reach under moves down below it.
     const bool quiet = rec->quiet;
@@ -3628,9 +3630,11 @@ void Intuition::reset_screen(u32 screen) {
     begin_batch();
     graphics_->set_pens(rec->backdrop_rp, background, background, ndk::JAM2);
     graphics_->rect_fill(rec->backdrop_rp, 0, 0, right, bottom);
-    chrome::draw_screen_bar(*graphics_, b, rec->backdrop_rp, rec->width, rec->title,
-                            screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
-                            rec->metrics);
+    if (!rec->quiet) {
+        chrome::draw_screen_bar(*graphics_, b, rec->backdrop_rp, rec->width, rec->title,
+                                screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
+                                rec->metrics);
+    }
     compose(screen, Rect{0, 0, right, bottom});
     end_batch();
 }
@@ -4622,9 +4626,12 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     begin_batch();
     graphics_->set_pens(backdrop_rp, 0, 0, ndk::JAM2);
     graphics_->rect_fill(backdrop_rp, 0, 0, right, bottom);
-    chrome::draw_screen_bar(*graphics_, b, backdrop_rp, a.width, title,
-                            screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
-                            rec->metrics);
+    // A quiet screen shows no title bar: Intuition draws none on it.
+    if (!a.quiet) {
+        chrome::draw_screen_bar(*graphics_, b, backdrop_rp, a.width, title,
+                                screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
+                                rec->metrics);
+    }
     compose(screen, Rect{0, 0, right, bottom});
     end_batch();
     if (becomes_default && chrome::style_for_depth(a.depth) == chrome::Style::Modern) {
@@ -6894,9 +6901,11 @@ void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, 
             b.w32(rec->screen + ndk::sc_Title, copy);
             b.w32(rec->screen + ndk::sc_DefaultTitle, copy);
             begin_batch();
-            chrome::draw_screen_bar(*graphics_, b, srec->backdrop_rp, srec->width, srec->title,
-                                    screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)),
-                                    srec->metrics);
+            if (!srec->quiet) {
+                chrome::draw_screen_bar(
+                    *graphics_, b, srec->backdrop_rp, srec->width, srec->title,
+                    screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)), srec->metrics);
+            }
             end_batch();
             if (old_bytes != 0) {
                 exec_->free_mem(old, old_bytes);

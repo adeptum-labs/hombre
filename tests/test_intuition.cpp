@@ -8148,6 +8148,24 @@ u32 highest_pen_on_screen(GfxRig& r, u32 screen) {
     return highest;
 }
 
+// A quiet screen shows no title bar: Intuition draws nothing on it, not
+// even the bar's bottom line, where a screen of its kind has one.
+void a_quiet_screen_has_no_title_bar_drawn() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 256, 1, 0, 1, 0);
+    r.put16(kNewScreen + ns_Type, CUSTOMSCREEN | SCREENQUIET);
+    const u32 quiet = open_new(r, kNewScreen);
+    CHECK(quiet != 0);
+    CHECK_EQ(highest_pen_on_screen(r, quiet), 0u);
+
+    GfxRig loud;
+    put_new_screen(loud, kNewScreen, 640, 256, 1, 0, 1, 0);
+    loud.put16(kNewScreen + ns_Type, CUSTOMSCREEN);
+    const u32 screen = open_new(loud, kNewScreen);
+    CHECK(screen != 0);
+    CHECK_EQ(highest_pen_on_screen(loud, screen), 1u);
+}
+
 struct SizeHookState {
     GfxRig* rig = nullptr;
     u32 calls = 0;
@@ -12509,6 +12527,7 @@ int main() {
     open_window_default_fills_the_screen_below_the_bar();
     windows_open_below_the_screen_bar();
     windows_of_a_quiet_screen_open_where_they_ask();
+    a_quiet_screen_has_no_title_bar_drawn();
     open_window_taglist_reads_wa_tags();
     open_window_on_unknown_screen_gives_zero();
     clip_blit_uses_window_coordinates();
