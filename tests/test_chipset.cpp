@@ -62,11 +62,31 @@ void ntsc_lines_take_turns_at_228_and_227_clocks() {
     }
 }
 
+// A PAL bit as the system last wrote it follows the system's standard,
+// one the program changed picks its own; once picked, the bit rules.
+void beamcon_follows_the_system_until_the_program_changes_it() {
+    using enum StandardStep;
+    constexpr VideoStandard kPal = VideoStandard::Pal;
+    constexpr VideoStandard kNtsc = VideoStandard::Ntsc;
+    // The system went PAL just before the program took the copper, or
+    // while it had it, and the bit still says NTSC as written.
+    CHECK(program_standard_step(false, kNtsc, false, kPal) == FollowSystem);
+    CHECK(program_standard_step(true, kPal, false, kPal) == Keep);
+    CHECK(program_standard_step(true, kPal, false, kNtsc) == FollowSystem);
+    // The program wrote the other standard's bit.
+    CHECK(program_standard_step(false, kPal, false, kPal) == Pick);
+    CHECK(program_standard_step(true, kNtsc, false, kNtsc) == Pick);
+    // Picked: the bit stands even where it reads as the system wrote it.
+    CHECK(program_standard_step(false, kPal, true, kNtsc) == Keep);
+    CHECK(program_standard_step(true, kPal, true, kNtsc) == Pick);
+}
+
 }  // namespace
 
 int main() {
     denise_is_ecs();
     pal_lines_are_all_227_clocks();
     ntsc_lines_take_turns_at_228_and_227_clocks();
+    beamcon_follows_the_system_until_the_program_changes_it();
     return check::finish("test_chipset");
 }

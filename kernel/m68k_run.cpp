@@ -2799,9 +2799,19 @@ bool draw_copper_lines(Put put, bool whole) {
 //
 // The tick alone changes these; a program that gives the copper back reads
 // them, to give the system's standard back at once (give_back_standard_soon).
+// beamcon_standard is the standard whose bit the system last wrote, NTSC's
+// as the chips reset.
 constinit bool standard_taken = false;
 constinit VideoStandard system_standard = VideoStandard::Ntsc;
-constinit u8 beamcon_standard = 0xFF;
+constinit VideoStandard beamcon_standard = VideoStandard::Ntsc;
+
+void write_beamcon_standard(VideoStandard standard) {
+    beamcon_standard = standard;
+    CustomChips& chips = amiga_hardware.custom();
+    const u16 others = chips.beamcon0() & static_cast<u16>(~CustomChips::kBeamconPal);
+    chips.write_word(CustomChips::BEAMCON0,
+                     standard == VideoStandard::Pal ? others | CustomChips::kBeamconPal : others);
+}
 
 // The program pointed the copper back at the system's list, or turned it
 // off: the system's standard comes back at once, so that a screen it opens
@@ -2819,25 +2829,29 @@ void follow_system_standard() {
             return;
         }
         __atomic_store_n(&standard_taken, false, __ATOMIC_RELEASE);
-        beamcon_standard = 0xFF;
         monitor_log("display: system video standard back");
     }
     const VideoStandard standard = g_video_timing.standard();
-    if (beamcon_standard == static_cast<u8>(standard)) {
-        return;
+    const bool pal = (amiga_hardware.custom().beamcon0() & CustomChips::kBeamconPal) != 0;
+    if (beamcon_standard != standard || pal != (standard == VideoStandard::Pal)) {
+        write_beamcon_standard(standard);
     }
-    beamcon_standard = static_cast<u8>(standard);
-    CustomChips& chips = amiga_hardware.custom();
-    const u16 others = chips.beamcon0() & static_cast<u16>(~CustomChips::kBeamconPal);
-    chips.write_word(CustomChips::BEAMCON0,
-                     standard == VideoStandard::Pal ? others | CustomChips::kBeamconPal : others);
 }
 
+// The system's standard may have changed in the tick before the program
+// took the copper, or since: a bit the program left as the system wrote it
+// follows the system's standard, and only one it changed picks its own.
 void follow_program_standard() {
     const bool pal = (amiga_hardware.custom().beamcon0() & CustomChips::kBeamconPal) != 0;
     const VideoStandard wanted = pal ? VideoStandard::Pal : VideoStandard::Ntsc;
     const VideoStandard standard = g_video_timing.standard();
-    if (standard == wanted) {
+    const StandardStep step = program_standard_step(pal, beamcon_standard, standard_taken,
+                                                    standard);
+    if (step == StandardStep::FollowSystem) {
+        write_beamcon_standard(standard);
+        return;
+    }
+    if (step == StandardStep::Keep) {
         return;
     }
     if (!standard_taken) {

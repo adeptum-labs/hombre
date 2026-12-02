@@ -91,4 +91,25 @@ constexpr u64 line_start(const StandardTiming& t, u64 n) {
     return (n / 2) * t.line_pair_clocks + ((n & 1) != 0 ? t.first_line_clocks : 0);
 }
 
+// What to do with the machine's standard, current, while a program has the
+// copper and BEAMCON0's PAL bit says pal: the system last wrote the bit for
+// the standard written, and taken says the program's bit already picked the
+// standard. A bit as the system wrote it is the system's, not a pick: the
+// system's standard may have changed since, and then the bit follows it.
+// A bit the program changed picks its standard.
+enum class StandardStep : u8 {
+    Keep,
+    FollowSystem,  // write the bit for current
+    Pick,          // select the bit's standard
+};
+
+constexpr StandardStep program_standard_step(bool pal, VideoStandard written, bool taken,
+                                             VideoStandard current) {
+    const VideoStandard wanted = pal ? VideoStandard::Pal : VideoStandard::Ntsc;
+    if (!taken && wanted == written) {
+        return wanted == current ? StandardStep::Keep : StandardStep::FollowSystem;
+    }
+    return wanted == current ? StandardStep::Keep : StandardStep::Pick;
+}
+
 }
