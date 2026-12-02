@@ -3585,6 +3585,27 @@ void wait_tof_waits_for_the_next_frame() {
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 
+// gb_copinit points at the system's copper list, in chip memory, which ends
+// at once; LoadView makes its view GfxBase's ActiView.
+void load_view_and_the_system_copper_list() {
+    GfxRig r;
+    native::Bus b(r.machine);
+    const u32 base = r.base(Base::Graphics);
+    const u32 copinit = b.r32(base + 38);
+    CHECK(copinit != 0);
+    CHECK(copinit < kTestChipEnd);
+    CHECK_EQ(copinit, r.graphics.system_copper_list());
+    CHECK_EQ(b.r16(copinit), 0xFFFFu);
+    CHECK_EQ(b.r16(copinit + 2), 0xFFFEu);
+    CHECK_EQ(b.r32(base + 34), 0u);
+    r.cpu().a[1] = kData;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
+    CHECK_EQ(b.r32(base + 34), kData);
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
+    CHECK_EQ(b.r32(base + 34), 0u);
+}
+
 // A handle names the record; the ID only counts when there is no handle,
 // so a caller that leaves 0 in D2 still gets its handle's mode.
 void display_info_handle_wins_over_id() {
@@ -3728,6 +3749,7 @@ int main() {
     display_info_presents_ntsc();
     display_info_handle_wins_over_id();
     wait_tof_waits_for_the_next_frame();
+    load_view_and_the_system_copper_list();
     monitor_info_gives_standard_rows_and_clocks();
     display_info_presents_hombre_modes();
     set_soft_style_keeps_the_drawn_styles();

@@ -86,6 +86,7 @@ constexpr u32 DrawEllipse = 180;
 constexpr u32 AreaEllipse = 186;
 constexpr u32 WaitBlit = 228;
 constexpr u32 WaitTOF = 270;
+constexpr u32 LoadView = 222;
 constexpr u32 VBeamPos = 384;
 constexpr u32 SetRast = 234;
 constexpr u32 Move = 240;
@@ -251,6 +252,10 @@ public:
 
     // helper: gives the base
     u32 graphics_base() const { return base_; }
+    // The system's copper list, which gb_copinit points at: a program that
+    // gives the copper back points COP1LC at it.
+    // helper: reads graphics' state
+    u32 system_copper_list() const { return copinit_; }
     // helper: reads a font
     u32 topaz_font() const { return topaz_; }
     // The TextAttr that names the built-in font, as Screen.Font points to one.
@@ -388,6 +393,7 @@ private:
     Exec* exec_ = nullptr;
     DisplayState* display_ = nullptr;
     u32 base_ = 0;
+    u32 copinit_ = 0;
     u32 topaz_ = 0;
     u32 topaz_name_ = 0;
     u32 topaz_attr_ = 0;

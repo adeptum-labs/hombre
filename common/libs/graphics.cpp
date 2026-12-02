@@ -65,6 +65,13 @@ constexpr char kTopazName[] = "topaz.font";
 // fonts in memory, which diskfont.library's AvailFonts walks, and the font
 // InitRastPort gives a RastPort.
 constexpr u32 kGfxBaseSize = 0x228;
+// The View LoadView last showed, and the copper list a program that takes
+// the copper over gives back.
+constexpr u32 gb_ActiView = 34;
+constexpr u32 gb_copinit = 38;
+// The system's copper list is the end of a list alone: the display shows
+// the front screen while COP1LC points at it, without running it.
+constexpr u16 kCopperListEnd[] = {0xFFFF, 0xFFFE};
 constexpr u32 gb_TextFonts = 140;
 constexpr u32 gb_DefaultFont = 154;
 // What GfxBase says of the video standard: its DisplayFlags, the size of a
@@ -1616,6 +1623,13 @@ struct GraphicsNatives {
         if (next > now) {
             exec.sleep_us(next - now);
         }
+    }
+
+    // LoadView(view A1): the view to show. The display shows the front
+    // screen whichever it is, so only ActiView follows.
+    static void load_view(void* ctx, Machine& m) {
+        Bus b(m);
+        b.w32(of(ctx).base_ + gb_ActiView, m.cpu.a[1]);
     }
 
     // VBeamPos(): the line the beam is on.
@@ -3207,6 +3221,7 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::InitTmpRas, GraphicsNatives::init_tmp_ras, "InitTmpRas"},
     {graphics_lvo::WaitBlit, GraphicsNatives::wait_blit, "WaitBlit"},
     {graphics_lvo::WaitTOF, GraphicsNatives::wait_tof, "WaitTOF"},
+    {graphics_lvo::LoadView, GraphicsNatives::load_view, "LoadView"},
     {graphics_lvo::VBeamPos, GraphicsNatives::v_beam_pos, "VBeamPos"},
     {graphics_lvo::LockLayerRom, GraphicsNatives::lock_layer_rom, "LockLayerRom"},
     {graphics_lvo::UnlockLayerRom, GraphicsNatives::unlock_layer_rom, "UnlockLayerRom"},
@@ -3524,6 +3539,7 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     exec_ = &exec;
     display_ = &display;
     base_ = 0;
+    copinit_ = 0;
     topaz_ = 0;
     topaz_name_ = 0;
     topaz_attr_ = 0;
@@ -3542,11 +3558,16 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     const u32 base = exec.make_native_library(kGraphicsName, kHombreLibVersion, vectors_, kVectors,
                                               this, kGfxBaseSize, slots_);
     const u32 attr = exec.alloc_mem(ndk::TextAttr_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    if (base == 0 || attr == 0) {
+    const u32 copinit = exec.alloc_mem(sizeof kCopperListEnd, ndk::MEMF_CHIP);
+    if (base == 0 || attr == 0 || copinit == 0) {
         return false;
     }
     base_ = base;
+    copinit_ = copinit;
     Bus b(m);
+    b.w16(copinit, kCopperListEnd[0]);
+    b.w16(copinit + 2, kCopperListEnd[1]);
+    b.w32(base + gb_copinit, copinit);
     const u32 fonts = base + gb_TextFonts;
     b.w32(fonts + ndk::LH_HEAD, fonts + ndk::LH_TAIL);
     b.w32(fonts + ndk::LH_TAIL, 0);
