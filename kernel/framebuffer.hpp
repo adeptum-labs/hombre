@@ -101,31 +101,22 @@ public:
     }
 
     // Draws count 0xRRGGBB pixels starting at (left, top), each as a
-    // scale x scale block, clipped to the screen.
+    // scale x scale block, clipped to the screen. The row is built in
+    // memory and stored once for each row it covers.
     void put_row(u64 left, u64 top, const u32* rgb, u32 count, u32 scale) {
         if (rgb == nullptr || count == 0 || scale == 0 || left >= width_ || top >= height_) {
             return;
         }
         const u64 bottom = scale > height_ - top ? height_ : top + scale;
-        u8* first_row = base_ + top * pitch_;
-        u64 x = left;
-        for (u32 i = 0; i < count && x < width_; ++i) {
-            const u64 span = scale > width_ - x ? width_ - x : scale;
-            const u32 value = pixel_value(rgb[i]);
-            for (u64 s = 0; s < span; ++s, ++x) {
-                __builtin_memcpy(first_row + x * 4, &value, sizeof(value));
-            }
-        }
-        const u64 row_bytes = (x - left) * 4;
-        for (u64 y = top + 1; y < bottom; ++y) {
-            __builtin_memcpy(base_ + y * pitch_ + left * 4, first_row + left * 4, row_bytes);
-        }
+        const u64 wanted = static_cast<u64>(count) * scale;
+        const u64 span = wanted > width_ - left ? width_ - left : wanted;
+        put_blocks(left, top, bottom, span, [&](u64 i) { return pixel_value(rgb[i / scale]); });
     }
 
     // Draws count pixels starting at (left, top), rows high, clipped to the
     // screen. Pixel i takes the colour rgb[columns[i]], so a source pixel is
     // repeated as often as columns names it, which need not be the same for
-    // every pixel.
+    // every pixel. The row is built in memory and stored once for each row.
     void put_mapped_row(u64 left, u64 top, u64 rows, const u32* rgb, const u16* columns,
                         u32 count) {
         if (rgb == nullptr || columns == nullptr || count == 0 || rows == 0 || left >= width_ ||
@@ -134,17 +125,21 @@ public:
         }
         const u64 span = count > width_ - left ? width_ - left : count;
         const u64 bottom = rows > height_ - top ? height_ : top + rows;
-        u8* first_row = base_ + top * pitch_ + left * 4;
-        for (u64 i = 0; i < span; ++i) {
-            const u32 value = pixel_value(rgb[columns[i]]);
-            __builtin_memcpy(first_row + i * 4, &value, sizeof(value));
-        }
-        for (u64 y = top + 1; y < bottom; ++y) {
-            __builtin_memcpy(base_ + y * pitch_ + left * 4, first_row, span * 4);
-        }
+        put_blocks(left, top, bottom, span,
+                   [&](u64 i) { return pixel_value(rgb[columns[i]]); });
     }
 
-private:
+    // Stores count pixel values, already in the framebuffer's order (see
+    // pixel_value), on row y from column left, as far as they lie on screen.
+    // It only writes: video memory is slow to read.
+    void store_row(u64 left, u64 y, const u32* values, u64 count) {
+        if (left >= width_ || y >= height_) {
+            return;
+        }
+        const u64 span = count > width_ - left ? width_ - left : count;
+        __builtin_memcpy(base_ + y * pitch_ + left * 4, values, span * 4);
+    }
+
     // The pixel value whose little endian bytes are in the framebuffer's order.
     u32 pixel_value(u32 rgb) const {
         if (!rgbx_) {
@@ -154,6 +149,27 @@ private:
         const u32 green = (rgb >> 8) & 0xFF;
         const u32 blue = rgb & 0xFF;
         return red | (green << 8) | (blue << 16);  // R, G, B, X in memory
+    }
+
+private:
+    // How many pixels are built in memory at a time.
+    static constexpr u64 kChunk = 1024;
+
+    // Draws span pixels, pixel(i) the value of the i-th, on the rows top to
+    // bottom (excluded) from column left. Each chunk is built in memory once
+    // and stored on every row.
+    template <typename Pixel>
+    void put_blocks(u64 left, u64 top, u64 bottom, u64 span, Pixel pixel) {
+        u32 chunk[kChunk];
+        for (u64 first = 0; first < span; first += kChunk) {
+            const u64 count = span - first > kChunk ? kChunk : span - first;
+            for (u64 i = 0; i < count; ++i) {
+                chunk[i] = pixel(first + i);
+            }
+            for (u64 y = top; y < bottom; ++y) {
+                store_row(left + first, y, chunk, count);
+            }
+        }
     }
 
     u8* base_;

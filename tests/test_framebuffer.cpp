@@ -24,6 +24,7 @@
 #include "../common/font.hpp"
 #include "check.hpp"
 #include "framebuffer.hpp"
+#include "read_trap.hpp"
 
 #include <cstring>
 #include <vector>
@@ -491,6 +492,63 @@ void font_glyphs_are_present_and_distinct() {
 
 }
 
+// Rows drawn with put_row and put_mapped_row, whole and clipped by each edge,
+// and the hash of the picture they leave, which is the one they left before
+// they stopped reading the framebuffer; reads counts the reads made.
+u64 picture_of_rows_under_the_read_trap(u32 format, u64& reads) {
+    constexpr u32 kWidth = 40;
+    constexpr u32 kHeight = 30;
+    constexpr u32 kPitch = kWidth * 4 + 16;
+    ReadTrap memory(kPitch * kHeight);
+    std::memset(memory.base(), 0x11, memory.size());
+    Framebuffer fb(memory.base(), kWidth, kHeight, kPitch, format);
+    u32 row[64];
+    u16 columns[64];
+    for (u32 i = 0; i < 64; ++i) {
+        row[i] = 0x010203u * (i + 1) + (i << 20);
+        columns[i] = static_cast<u16>(i * 5 / 7);
+    }
+    memory.arm();
+    fb.fill(0x224466);
+    fb.put_row(0, 0, row, 3, 1);
+    fb.put_row(3, 2, row, 5, 2);
+    fb.put_row(7, 5, row, 4, 3);
+    fb.put_row(30, 10, row, 8, 3);
+    fb.put_row(35, 27, row, 8, 4);
+    fb.put_row(0, 29, row, 40, 1);
+    fb.put_row(0, 20, row, 64, 1);
+    fb.put_row(2, 22, row, 17, 5);
+    fb.put_row(39, 0, row, 2, 2);
+    fb.put_row(40, 0, row, 2, 2);
+    fb.put_mapped_row(0, 0, 1, row, columns, 40);
+    fb.put_mapped_row(1, 3, 4, row, columns, 12);
+    fb.put_mapped_row(30, 8, 3, row, columns, 30);
+    fb.put_mapped_row(5, 26, 9, row, columns, 64);
+    fb.put_mapped_row(39, 29, 4, row, columns, 3);
+    fb.put_mapped_row(0, 12, 6, row, columns, 64);
+    memory.disarm();
+    reads = memory.reads();
+    u64 value = 0xcbf29ce484222325ull;
+    for (usize i = 0; i < memory.size(); i += 8) {
+        u64 word;
+        std::memcpy(&word, memory.base() + i, sizeof(word));
+        value = (value ^ word) * 0x100000001b3ull;
+        value ^= value >> 29;
+    }
+    return value;
+}
+
+void row_drawing_does_not_read_the_framebuffer() {
+    if (!ReadTrap::supported()) {
+        return;
+    }
+    u64 reads = 1;
+    CHECK_EQ(picture_of_rows_under_the_read_trap(kBgrx, reads), 0x6bf29babeb19794aull);
+    CHECK_EQ(reads, 0u);
+    CHECK_EQ(picture_of_rows_under_the_read_trap(kFramebufferRgbx8, reads), 0x76edd46aa05feaacull);
+    CHECK_EQ(reads, 0u);
+}
+
 int main() {
     fill_sets_every_pixel();
     bgrx_and_rgbx_byte_order();
@@ -504,6 +562,7 @@ int main() {
     pitch_larger_than_width_is_respected();
     put_row_scales_and_clips();
     put_mapped_row_repeats_source_pixels_by_column_and_clips();
+    row_drawing_does_not_read_the_framebuffer();
     font_has_the_hombre_letters();
     font_glyphs_are_present_and_distinct();
     return check::finish("test_framebuffer");
