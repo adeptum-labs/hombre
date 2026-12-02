@@ -1606,6 +1606,7 @@ private:
     void delete_pool_body(u32 pool);
     u32 alloc_pooled_body(u32 pool, u32 bytes);
     void free_pooled_body(u32 pool, u32 memory);
+    bool unlink_pooled(u32 pool, u32 block, u32 memory);
     // The pool at addr as a guest address, 0 when it cannot be a pool.
     u32 checked_pool(u32 pool) const;
     u32 alloc_entry_body(u32 list);

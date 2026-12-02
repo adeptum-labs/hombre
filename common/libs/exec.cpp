@@ -54,7 +54,13 @@ constexpr u32 kPoolPuddle = 4;
 constexpr u32 kPoolThresh = 8;
 constexpr u32 kPoolHead = 12;
 constexpr u32 kPoolSize = 16;
-constexpr u32 kPooledHeader = 8;
+constexpr u32 kPooledNext = 0;
+constexpr u32 kPooledTotal = 4;
+constexpr u32 kPooledPrev = 8;
+constexpr u32 kPooledTag = 12;
+constexpr u32 kPooledHeader = 16;
+// The tag of a block is its pool's address with these bits flipped.
+constexpr u32 kPooledTagMask = 0x504F4F4C;
 // The longest chain of blocks a pool is followed through: a loop in guest
 // memory ends there.
 constexpr u32 kMaxPooledBlocks = 1u << 24;
@@ -5195,9 +5201,10 @@ void Exec::free_vec_body(u32 addr) {
 // A memory pool is a header made with the pool's requirements: those
 // flags, the puddle size, the threshold size and the head of the chain of
 // the blocks allocated from it. Every pooled block is an ordinary block with
-// the link to the next one and its whole size, the 8 bytes of the header
-// included, in front of the address it gives out. The chain lets FreePooled
-// check what it is given and DeletePool free what is left.
+// the links to the next and the previous one, its whole size, the 16 bytes of
+// the header included, and the tag of its pool in front of the address it
+// gives out. The tag and the links let FreePooled check what it is given and
+// take it off the chain at once, and DeletePool free what is left.
 u32 Exec::checked_pool(u32 pool) const {
     pool = native::guest_address(*m_, pool);
     if (pool == 0) {
@@ -5237,8 +5244,8 @@ void Exec::delete_pool_body(u32 pool) {
     for (u32 count = 0; block != 0 && count < kMaxPooledBlocks; ++count) {
         u32 next = 0;
         u32 total = 0;
-        if (!mem.range_ok(block, kPooledHeader) || !mem.read32(block, next) ||
-            !mem.read32(block + 4, total) || total <= kPooledHeader) {
+        if (!mem.range_ok(block, kPooledHeader) || !mem.read32(block + kPooledNext, next) ||
+            !mem.read32(block + kPooledTotal, total) || total <= kPooledHeader) {
             LogLine().text("exec: FreeMem of a bad block at ").hex(block).send();
             break;
         }
@@ -5262,7 +5269,11 @@ u32 Exec::alloc_pooled_body(u32 pool, u32 bytes) {
         return 0;
     }
     const u32 block = alloc_mem(bytes + kPooledHeader, flags);
-    if (block == 0 || !mem.write32(block, head) || !mem.write32(block + 4, bytes + kPooledHeader) ||
+    if (block == 0 || !mem.write32(block + kPooledNext, head) ||
+        !mem.write32(block + kPooledTotal, bytes + kPooledHeader) ||
+        !mem.write32(block + kPooledPrev, 0) ||
+        !mem.write32(block + kPooledTag, pool ^ kPooledTagMask) ||
+        (head != 0 && !mem.write32(head + kPooledPrev, block)) ||
         !mem.write32(pool + kPoolHead, block)) {
         return 0;
     }
@@ -5279,28 +5290,40 @@ void Exec::free_pooled_body(u32 pool, u32 memory) {
     if (pool == 0) {
         return;
     }
-    GuestMemory& mem = m_->mem;
-    u32 link = pool + kPoolHead;
-    u32 block = 0;
-    mem.read32(link, block);
-    for (u32 count = 0; block != 0 && count < kMaxPooledBlocks; ++count) {
-        u32 next = 0;
-        u32 total = 0;
-        if (!mem.range_ok(block, kPooledHeader) || !mem.read32(block, next) ||
-            !mem.read32(block + 4, total)) {
-            break;
-        }
-        if (block + kPooledHeader == memory) {
-            if (total <= kPooledHeader || !mem.write32(link, next)) {
-                break;
-            }
-            free_mem(block, total);
-            return;
-        }
-        link = block;
-        block = next;
+    if (!unlink_pooled(pool, memory - kPooledHeader, memory)) {
+        LogLine().text("exec: FreeMem of a bad block at ").hex(memory).send();
     }
-    LogLine().text("exec: FreeMem of a bad block at ").hex(memory).send();
+}
+
+// Takes the block of memory off the chain of pool and frees it, when its tag
+// names the pool and the chain's links agree with where it lies.
+bool Exec::unlink_pooled(u32 pool, u32 block, u32 memory) {
+    GuestMemory& mem = m_->mem;
+    u32 next = 0;
+    u32 total = 0;
+    u32 prev = 0;
+    u32 tag = 0;
+    if ((memory & 7) != 0 || memory < kPooledHeader || !mem.range_ok(block, kPooledHeader) ||
+        !mem.read32(block + kPooledNext, next) || !mem.read32(block + kPooledTotal, total) ||
+        !mem.read32(block + kPooledPrev, prev) || !mem.read32(block + kPooledTag, tag) ||
+        tag != (pool ^ kPooledTagMask) || total <= kPooledHeader ||
+        region_holding(block, total) == region_count_) {
+        return false;
+    }
+    // What the neighbours say must be what the block says.
+    u32 behind = 0;
+    u32 ahead = 0;
+    const u32 prev_link = prev != 0 ? prev + kPooledNext : pool + kPoolHead;
+    if (!mem.read32(prev_link, behind) || behind != block ||
+        (next != 0 && (!mem.read32(next + kPooledPrev, ahead) || ahead != block))) {
+        return false;
+    }
+    if (!mem.write32(prev_link, next) || (next != 0 && !mem.write32(next + kPooledPrev, prev))) {
+        return false;
+    }
+    mem.write32(block + kPooledTag, 0);
+    free_mem(block, total);
+    return true;
 }
 
 // AllocAbs: the free chunk of a region that holds the whole block, cut

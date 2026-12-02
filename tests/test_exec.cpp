@@ -29,6 +29,7 @@
 #include "failing_memory.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -766,6 +767,30 @@ void free_pooled_trusts_the_size_it_kept() {
     delete_pool(r, pool);
     CHECK_EQ(g_exec.free_bytes(), before);
     CHECK(g_lines.empty());
+}
+
+// FreePooled finds a block by the header in front of it, not by walking
+// the pool's chain: freeing the oldest of many blocks first stays quick.
+void free_pooled_does_not_walk_the_chain() {
+    Rig r;
+    const u32 before = g_exec.free_bytes();
+    const u32 pool = create_pool(r, MEMF_PUBLIC, 4096, 2048);
+    CHECK(pool != 0);
+    constexpr u32 kBlocks = 20000;
+    std::vector<u32> blocks;
+    for (u32 i = 0; i < kBlocks; ++i) {
+        blocks.push_back(g_exec.alloc_pooled(pool, 8));
+        CHECK(blocks.back() != 0);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    for (const u32 block : blocks) {
+        g_exec.free_pooled(pool, block, 8);
+    }
+    const auto taken = std::chrono::steady_clock::now() - start;
+    CHECK(taken < std::chrono::milliseconds(500));
+    CHECK(g_lines.empty());
+    delete_pool(r, pool);
+    CHECK_EQ(g_exec.free_bytes(), before);
 }
 
 void a_patched_create_pool_is_called() {
@@ -8464,6 +8489,7 @@ int main() {
     deleting_a_pool_frees_every_block_still_in_it();
     a_foreign_block_is_ignored_by_free_pooled();
     free_pooled_trusts_the_size_it_kept();
+    free_pooled_does_not_walk_the_chain();
     a_patched_create_pool_is_called();
     pool_functions_are_patchable_gates();
     alloc_entry_fills_a_mem_list_and_free_entry_empties_it();
