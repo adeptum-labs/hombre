@@ -285,13 +285,59 @@ std::vector<u8> many_types_info(u32 count) {
     return std::move(f.bytes);
 }
 
-// SelectRender set although the gadget does not highlight by image: no
-// second Image follows.
+// SelectRender set although the gadget does not highlight by image: the
+// second Image is in the file all the same, as SelectRender says.
 std::vector<u8> select_without_highlight_info() {
     Info f;
     put_header(f, 0, 1, 1, 1, 0, 0);
     put_image(f, 0, 0, 16, 2, 1, true, kSmallPlane, 1, 0);
+    put_image(f, 0, 0, 16, 2, 1, true, kSmallPlane, 1, 0);
     f.string("Tool");
+    return std::move(f.bytes);
+}
+
+// A drawer icon as icon editors of the NewIcons kind save it: complemented
+// highlighting (GFLG_GADGIMAGE alone) with a second Image still stored,
+// tool types after the images and the OS 2 extension at the end.
+std::vector<u8> complemented_drawer_info() {
+    Info f;
+    f.word(0xE310);
+    f.word(1);
+    put_gadget(f, 218, 138, 5, 6, 4, 1, 1, 1);
+    f.byte(kWBDrawer);
+    f.byte(0);
+    f.u32v(0);    // do_DefaultTool
+    f.u32v(1);    // do_ToolTypes
+    f.u32v(214);  // do_CurrentX
+    f.u32v(122);  // do_CurrentY
+    f.u32v(1);    // do_DrawerData
+    f.u32v(0);    // do_ToolWindow
+    f.u32v(0);    // do_StackSize
+    // OldDrawerData
+    f.word(157);
+    f.word(137);
+    f.word(394);
+    f.word(163);
+    f.byte(0xFF);
+    f.byte(0xFF);
+    for (u32 i = 0; i < 7; ++i) {
+        f.u32v(0);  // IDCMPFlags to BitMap
+    }
+    f.word(102);
+    f.word(72);
+    f.word(0xFFFF);
+    f.word(0xFFFF);
+    f.word(1);  // Type
+    f.u32v(0);  // dd_CurrentX
+    f.u32v(0);  // dd_CurrentY
+    const std::vector<u8> planes(30, 0xF8);
+    put_image(f, 0, 0, 5, 5, 3, true, planes, 7, 0);
+    put_image(f, 0, 0, 5, 5, 3, true, planes, 7, 0);
+    f.u32v((2 + 1) * 4);
+    f.string(" ");
+    f.string("*** DON'T EDIT THE FOLLOWING LINES!! ***");
+    f.u32v(0x0000ABCD);  // dd_Flags
+    f.word(0x0F0F);       // dd_ViewModes
     return std::move(f.bytes);
 }
 
@@ -345,6 +391,7 @@ std::vector<AdfFile> test_files() {
         {"Tools/Truncated.info", truncated},
         {"Tools/Many.info", many_types_info(300)},
         {"Tools/NoHighlight.info", select_without_highlight_info()},
+        {"Tools/Complemented.info", complemented_drawer_info()},
         {"Tools/NoData.info", image_without_data_info()},
         {"Tools/HighRev.info", drawer_info(0x12345601)},
         {"Tools/OldRev.info", drawer_info(0)},
@@ -616,6 +663,29 @@ void drawer_icon_carries_the_drawer_data_and_extension() {
     CHECK_EQ(r.get8(data), 0x80u);
     CHECK_EQ(r.get8(data + 8), 0x88u);
     CHECK_EQ(r.get8(data + 15), 0x8Fu);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+// The second Image of a complemented icon is passed over, not taken for
+// the tool types, and the icon keeps complementing.
+void complemented_icon_skips_its_second_image() {
+    Rig r;
+    const u32 obj = get_disk_object(r, "Tools/Complemented");
+    CHECK(obj != 0);
+    CHECK_EQ(r.get8(obj + do_Type), kWBDrawer);
+    CHECK_EQ(r.get32(obj + do_CurrentX), 214u);
+    CHECK_EQ(r.get32(obj + do_CurrentY), 122u);
+    CHECK(r.get32(obj + do_Gadget + gg_GadgetRender) != 0);
+    CHECK_EQ(r.get32(obj + do_Gadget + gg_SelectRender), 0u);
+    const u32 types = r.get32(obj + do_ToolTypes);
+    CHECK(types != 0);
+    CHECK(r.read_str(r.get32(types)) == " ");
+    CHECK(r.read_str(r.get32(types + 4)) == "*** DON'T EDIT THE FOLLOWING LINES!! ***");
+    CHECK_EQ(r.get32(types + 8), 0u);
+    const u32 drawer = r.get32(obj + do_DrawerData);
+    CHECK(drawer != 0);
+    CHECK_EQ(r.get32(drawer + dd_Flags), 0x0000ABCDu);
+    CHECK_EQ(r.get16(drawer + dd_ViewModes), 0x0F0Fu);
     CHECK_EQ(free_disk_object(r, obj), 0u);
 }
 
@@ -1290,6 +1360,7 @@ void delete_disk_object_removes_the_icon() {
 int main() {
     tool_icon_has_every_field();
     drawer_icon_carries_the_drawer_data_and_extension();
+    complemented_icon_skips_its_second_image();
     project_icon_has_both_images();
     malformed_and_missing_icons_fail();
     free_disk_object_returns_the_memory();

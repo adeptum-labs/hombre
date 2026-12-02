@@ -365,8 +365,15 @@ bool parse_info(const u8* data, u32 size, IconFile& out) {
     if (render != 0 && !parse_image(r, out.render)) {
         return false;
     }
-    if ((out.flags & kGflgGadghImage) != 0 && select != 0 && !parse_image(r, out.select)) {
-        return false;
+    // A non-zero SelectRender stores a second Image whatever the flags say.
+    // An icon that does not highlight by image passes over it, and keeps
+    // highlighting as its flags say.
+    if (select != 0) {
+        SourceImage unused;
+        const bool by_image = (out.flags & kGflgGadghImage) != 0;
+        if (!parse_image(r, by_image ? out.select : unused)) {
+            return false;
+        }
     }
     if (default_tool != 0) {
         if (!parse_string(r, out.default_tool, out.default_tool_bytes)) {
