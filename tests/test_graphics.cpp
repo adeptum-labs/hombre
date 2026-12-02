@@ -2376,6 +2376,16 @@ void init_tmp_ras_records_the_buffer_and_wait_blit_is_a_no_op() {
     CHECK_EQ(r.cpu().d[0], 0x1234u);
 }
 
+// The native drawing does not use the blitter, so taking it and giving it
+// back leave everything as it was.
+void own_and_disown_blitter_do_nothing() {
+    GfxRig r;
+    r.cpu().d[0] = 0x1234;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::OwnBlitter), ExitReason::Halt);
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::DisownBlitter), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x1234u);
+}
+
 }
 
 // --- regions -----------------------------------------------------------------
@@ -3820,6 +3830,7 @@ int main() {
     area_outline_uses_the_outline_pen();
     draw_ellipse_outline_has_no_gaps_and_leaves_the_inside_clear();
     init_tmp_ras_records_the_buffer_and_wait_blit_is_a_no_op();
+    own_and_disown_blitter_do_nothing();
     new_region_is_empty_and_dispose_frees_every_rectangle();
     or_rect_region_stores_rectangles_relative_to_the_bounds();
     or_rect_region_joins_overlapping_rectangles_without_overlap();

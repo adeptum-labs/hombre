@@ -85,6 +85,8 @@ constexpr u32 InitRastPort = 198;
 constexpr u32 DrawEllipse = 180;
 constexpr u32 AreaEllipse = 186;
 constexpr u32 WaitBlit = 228;
+constexpr u32 OwnBlitter = 456;
+constexpr u32 DisownBlitter = 462;
 constexpr u32 WaitTOF = 270;
 constexpr u32 LoadView = 222;
 constexpr u32 VBeamPos = 384;
@@ -366,6 +368,10 @@ public:
     // gate: ScrollRaster
     void scroll(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y1);
     void set_font(u32 rp, u32 font);  // gate: SetFont
+    // The native drawing draws without the chip's blitter, so taking it and
+    // giving it back change nothing.
+    void own_blitter();     // gate: OwnBlitter
+    void disown_blitter();  // gate: DisownBlitter
     // Records the display mode of a ViewPort, for GetVPModeID, and
     // forgets it.
     // helper: keeps the display modes

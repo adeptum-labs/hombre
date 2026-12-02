@@ -1614,6 +1614,11 @@ struct GraphicsNatives {
     // wait for.
     static void wait_blit(void*, Machine&) {}
 
+    // OwnBlitter() and DisownBlitter(): the native drawing does not use the
+    // chip's blitter, so there is nothing to take or give back.
+    static void own_blitter(void*, Machine&) {}
+    static void disown_blitter(void*, Machine&) {}
+
     // WaitTOF(): waits for the next vertical blank, the start of the next
     // frame of the standard the machine runs at.
     static void wait_tof(void* ctx, Machine&) {
@@ -3191,6 +3196,10 @@ constexpr FunctionDef kSetSoftStyle{graphics_lvo::SetSoftStyle, "SetSoftStyle",
                                     {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
 constexpr FunctionDef kText{graphics_lvo::Text, "Text", GraphicsNatives::text, 3,
                             {Reg::A1, Reg::A0, Reg::D0}, false, 0, true};
+constexpr FunctionDef kOwnBlitter{graphics_lvo::OwnBlitter, "OwnBlitter",
+                                  GraphicsNatives::own_blitter, 0, {}, false, 0, true};
+constexpr FunctionDef kDisownBlitter{graphics_lvo::DisownBlitter, "DisownBlitter",
+                                     GraphicsNatives::disown_blitter, 0, {}, false, 0, true};
 
 // The slot of the vector at lvo, as make_native_library fills them.
 constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
@@ -3220,6 +3229,8 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::InitArea, GraphicsNatives::init_area, "InitArea"},
     {graphics_lvo::InitTmpRas, GraphicsNatives::init_tmp_ras, "InitTmpRas"},
     {graphics_lvo::WaitBlit, GraphicsNatives::wait_blit, "WaitBlit"},
+    {graphics_lvo::OwnBlitter, GraphicsNatives::own_blitter, "OwnBlitter"},
+    {graphics_lvo::DisownBlitter, GraphicsNatives::disown_blitter, "DisownBlitter"},
     {graphics_lvo::WaitTOF, GraphicsNatives::wait_tof, "WaitTOF"},
     {graphics_lvo::LoadView, GraphicsNatives::load_view, "LoadView"},
     {graphics_lvo::VBeamPos, GraphicsNatives::v_beam_pos, "VBeamPos"},
@@ -4844,6 +4855,20 @@ void Graphics::set_font_body(u32 rp, u32 font) {
     b.w16(rp + ndk::rp_TxHeight, b.r16(font + ndk::tf_YSize));
     b.w16(rp + ndk::rp_TxWidth, b.r16(font + ndk::tf_XSize));
     b.w16(rp + ndk::rp_TxBaseline, b.r16(font + ndk::tf_Baseline));
+}
+
+void Graphics::own_blitter() {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::OwnBlitter)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        exec_->call_patched(s, kOwnBlitter, base_, args_of<kOwnBlitter>());
+    }
+}
+
+void Graphics::disown_blitter() {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::DisownBlitter)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        exec_->call_patched(s, kDisownBlitter, base_, args_of<kDisownBlitter>());
+    }
 }
 
 }
