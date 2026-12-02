@@ -26,15 +26,15 @@
 //   mkdisk <out.dms> <version.hunk> <hombretest.hunk> <mousetest.hunk> <tasktest.hunk>
 //          <timertest.hunk> <loadwb.hunk> <wbtest.hunk> <cgxtest.hunk>
 //          <spintest.hunk> <crashtest.hunk> <inputtest.hunk> <mpbusy.hunk>
-//          <mpstress.hunk> <manytest.hunk>
+//          <mpstress.hunk> <manytest.hunk> <copperbars.hunk>
 //
 // The disk is an OFS volume named HombreTest, packed as a DMS archive with
 // SIMPLE tracks. It holds S/Startup-Sequence, S/EndTest (a script that
-// runs C:crashtest, then C:timertest), C/Echo, Hello and the fourteen
+// runs C:crashtest, then C:timertest), C/Echo, Hello and the fifteen
 // hunk files, as C/Version, LIBS/hombretest.library, C/mousetest,
 // C/tasktest, C/timertest, C/LoadWB, C/cgxtest, C/spintest, C/crashtest,
-// C/inputtest, C/mpbusy, C/mpstress and C/manytest, and wbtest with its icon
-// in WBStartup, which SYS: names. The output depends
+// C/inputtest, C/mpbusy, C/mpstress, C/manytest and C/copperbars, and
+// wbtest with its icon in WBStartup, which SYS: names. The output depends
 // on nothing but this source and the hunk files, so two runs give identical
 // files.
 
@@ -134,7 +134,8 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
                                 const std::vector<u8>& inputtest,
                                 const std::vector<u8>& mpbusy,
                                 const std::vector<u8>& mpstress,
-                                const std::vector<u8>& manytest) {
+                                const std::vector<u8>& manytest,
+                                const std::vector<u8>& copperbars) {
     std::vector<u8> echo(kEchoBytes);
     for (usize i = 0; i < echo.size(); ++i) {
         // A repeating run A..Z that shows where a block boundary was crossed.
@@ -158,6 +159,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"C/mpbusy", mpbusy},
         {"C/mpstress", mpstress},
         {"C/manytest", manytest},
+        {"C/copperbars", copperbars},
         {"WBStartup/wbtest", wbtest},
         {"WBStartup/wbtest.info", wbtest_info()},
     };
@@ -202,12 +204,12 @@ bool write_file(const char* path, const std::vector<u8>& data) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 16) {
+    if (argc != 17) {
         std::fprintf(stderr,
                      "usage: mkdisk <out.dms> <version.hunk> <hombretest.hunk> <mousetest.hunk>"
                      " <tasktest.hunk> <timertest.hunk> <loadwb.hunk> <wbtest.hunk>"
                      " <cgxtest.hunk> <spintest.hunk> <crashtest.hunk> <inputtest.hunk>"
-                     " <mpbusy.hunk> <mpstress.hunk> <manytest.hunk>\n");
+                     " <mpbusy.hunk> <mpstress.hunk> <manytest.hunk> <copperbars.hunk>\n");
         return 2;
     }
     std::vector<u8> version;
@@ -224,13 +226,15 @@ int main(int argc, char** argv) {
     std::vector<u8> mpbusy;
     std::vector<u8> mpstress;
     std::vector<u8> manytest;
+    std::vector<u8> copperbars;
     if (!read_file(argv[2], version) || !read_file(argv[3], library) ||
         !read_file(argv[4], mousetest) || !read_file(argv[5], tasktest) ||
         !read_file(argv[6], timertest) || !read_file(argv[7], loadwb) ||
         !read_file(argv[8], wbtest) || !read_file(argv[9], cgxtest) ||
         !read_file(argv[10], spintest) || !read_file(argv[11], crashtest) ||
         !read_file(argv[12], inputtest) || !read_file(argv[13], mpbusy) ||
-        !read_file(argv[14], mpstress) || !read_file(argv[15], manytest)) {
+        !read_file(argv[14], mpstress) || !read_file(argv[15], manytest) ||
+        !read_file(argv[16], copperbars)) {
         return 1;
     }
     try {
@@ -238,7 +242,7 @@ int main(int argc, char** argv) {
             build_adf("HombreTest", false,
                       test_files(version, library, mousetest, tasktest, timertest, loadwb,
                                  wbtest, cgxtest, spintest, crashtest, inputtest, mpbusy,
-                                 mpstress, manytest));
+                                 mpstress, manytest, copperbars));
         const std::vector<u8> dms = build_dms(adf, kSimple, kDdTrackBytes);
         return write_file(argv[1], dms) ? 0 : 1;
     } catch (const std::exception& e) {
