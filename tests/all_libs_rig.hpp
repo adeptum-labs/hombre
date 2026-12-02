@@ -89,6 +89,7 @@ void make_every_library(Rig& r) {
     CHECK(g_icon.init(r.m, g_exec, g_dos));
     CHECK(g_graphics.init(r.m, g_exec, g_display));
     CHECK(g_intuition.init(r.m, g_exec, g_graphics, g_display));
+    g_console.set_display(g_graphics, g_intuition);
     CHECK(g_gadtools.init(r.m, g_exec, g_graphics));
     CHECK(g_cybergraphics.init(r.m, g_exec, g_graphics));
     CHECK(g_picture.init(r.m, g_exec, g_graphics, g_intuition));

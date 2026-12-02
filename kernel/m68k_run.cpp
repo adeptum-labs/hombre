@@ -337,6 +337,7 @@ void open_amiga_screen(const BootInfo& info) {
         fail("image datatypes failed");
     }
     layers.set_graphics(graphics);
+    console_device.set_display(graphics, intuition);
     intuition.set_clock(&clock_us);
     intuition.set_keymap_library(&keymap_library);
     splash_progress(8, kSplashKernelSteps);
