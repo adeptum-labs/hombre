@@ -1,0 +1,106 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "../types.hpp"
+
+#include "custom_chips.hpp"
+
+// The bitplane display of one line: what the bitplane DMA fetches for it,
+// from the display registers as they stand when the fetch starts, and the
+// pixels that come of it.
+//
+// A line inside the vertical window fetches, with bitplane and master DMA
+// on, BPLCON0's 1 to 6 planes from DDFSTRT to DDFSTOP: a word per plane in
+// each block of 8 colour clocks in low resolution, two in high resolution.
+// Each plane pointer then moves on by the words fetched and the modulo,
+// BPL1MOD for the odd planes and BPL2MOD for the even ones. The first
+// fetched pixel lands on low resolution position 2 * DDFSTRT + 17, so
+// DDFSTRT 0x38 lines up with the usual DIWSTRT of 0x81; the horizontal
+// window clips the pixels, and outside it, or past the data, they are 0,
+// the background.
+//
+// Only low resolution lines are shown, as one playfield of plain colours:
+// a pixel's planes give its colour register, plane 1 the lowest bit. High
+// resolution lines fetch, so the pointers move as on the chips, but show
+// only the background, and so do the ones of more than six planes.
+// TODO: high resolution, hold-and-modify, extra half bright, dual
+// playfield and BPLCON1's scroll.
+
+namespace hombre {
+
+// Low resolution words per plane from DDFSTRT 0x18 to DDFSTOP 0xD8, the
+// most the chips fetch.
+inline constexpr u32 kMaxFetchWords = 25;
+inline constexpr u32 kPlaneColours = 32;
+
+// The fetch of a line as the registers set it up.
+struct PlaneFetch {
+    // The planes fetched and the words each; 0 when there is no fetch.
+    u32 planes;
+    u32 words;
+    // Whether the fetch is shown, and the low resolution position of the
+    // first pixel fetched.
+    bool shown;
+    u32 first;
+};
+
+PlaneFetch plane_fetch(CustomChips& chips);
+
+// The colour clock the line's fetch starts at.
+u32 fetch_start(CustomChips& chips);
+
+// Whether line lies inside the vertical window: from DIWSTRT's line to
+// DIWSTOP's, whose bit 8 is the inverse of its bit 7.
+bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line);
+
+// What a line shows of the planes. A line with planes 0 shows only the
+// background; otherwise words words of each plane were fetched, the first
+// pixel at low resolution position first, inside the horizontal window from
+// window_start up to window_stop, in the colours of palette, whose entry 0
+// is not used: the background comes from COLOR00 as the beam meets it.
+struct BitplaneLine {
+    u8 planes;
+    u8 words;
+    u16 first;
+    u16 window_start;
+    u16 window_stop;
+    u16 palette[kPlaneColours];
+    u16 data[CustomChips::kBitplanes][kMaxFetchWords];
+
+    // Equal when the lines show the same pixels in the same colours: what
+    // neither shows is not compared.
+    bool operator==(const BitplaneLine& other) const;
+};
+
+// Starts out as the line fetch shows, as the window and colour registers
+// stand: everything but the data, which the fetch reads. A fetch that is
+// not shown leaves planes 0.
+void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out);
+
+// The colour registers of count pixels of line from low resolution
+// position left on; 0 for the background.
+void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out);
+
+}

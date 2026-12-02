@@ -25,6 +25,7 @@
 
 #include "../types.hpp"
 
+#include "bitplanes.hpp"
 #include "chipset.hpp"
 #include "custom_chips.hpp"
 
@@ -41,9 +42,12 @@
 // or from the hardware's addresses within it, stops the copper for the
 // frame, as does a MOVE to a register it may not write.
 //
-// What the frame shows is the background colour, COLOR00, as segments of
-// each line: what the display draws, with no bitplanes, sprites or other
-// colours.
+// What the frame shows is, for each line, the background colour, COLOR00,
+// as segments of the line, and over it the bitplanes the line fetches, in
+// the colours set when its fetch starts (bitplanes.hpp). The bitplane DMA
+// moves the plane pointers on line by line as on the chips, so a list
+// that does not load them again goes on where the last frame stopped.
+// Sprites are not shown.
 
 namespace hombre {
 
@@ -82,6 +86,7 @@ struct CopperFrame {
     u32 lines;
     u32 instructions;
     CopperLine line[kCopperMaxLines];
+    BitplaneLine bitplanes[kCopperMaxLines];
 };
 
 // Runs the list at COP1LC for one frame of timing, which out receives, as
@@ -102,8 +107,9 @@ struct DisplayWindow {
 
 DisplayWindow display_window(VideoStandard standard);
 
-// The 0xRRGGBB colours of the kWindowWidth pixels line shows.
-void window_row(const CopperLine& line, u32* rgb);
+// The 0xRRGGBB colours of the kWindowWidth pixels a line shows: its
+// background and its bitplanes.
+void window_row(const CopperLine& line, const BitplaneLine& planes, u32* rgb);
 
 // The window's lines as last drawn, to tell which a new frame changes.
 class WindowTracker {
@@ -113,12 +119,13 @@ public:
     // Everything is to be drawn again.
     void invalidate();
 
-    // Whether row now shows something else than line, which it then shows.
-    // A row past kMaxRows always has.
-    bool changed(u32 row, const CopperLine& line);
+    // Whether row now shows something else than line and planes, which it
+    // then shows. A row past kMaxRows always has.
+    bool changed(u32 row, const CopperLine& line, const BitplaneLine& planes);
 
 private:
     CopperLine rows_[kMaxRows]{};
+    BitplaneLine planes_[kMaxRows]{};
     bool known_[kMaxRows]{};
 };
 

@@ -267,8 +267,9 @@ void a_window_row_shows_the_line_colours() {
     line.count = 2;
     line.segments[0] = CopperSegment{0, 0x0F00};
     line.segments[1] = CopperSegment{0x90, 0x00F8};
+    const BitplaneLine none{};
     u32 row[kWindowWidth]{};
-    window_row(line, row);
+    window_row(line, none, row);
     CHECK_EQ(row[0], 0xFF0000u);
     // Pixel x shows colour clock (0x81 + x) / 2: 0x90 is pixel 0x9F.
     CHECK_EQ(row[0x9E], 0xFF0000u);
@@ -278,18 +279,279 @@ void a_window_row_shows_the_line_colours() {
 
 // Only the lines that differ from those drawn before count as changed.
 void the_tracker_reports_changed_lines() {
-    WindowTracker tracker;
+    auto tracker = std::make_unique<WindowTracker>();
     CopperLine black{};
     black.count = 1;
     CopperLine red = black;
     red.segments[0].rgb = kRed;
-    CHECK(tracker.changed(0, black));
-    CHECK(!tracker.changed(0, black));
-    CHECK(tracker.changed(0, red));
-    CHECK(!tracker.changed(0, red));
-    CHECK(tracker.changed(5, red));
-    tracker.invalidate();
-    CHECK(tracker.changed(0, red));
+    const BitplaneLine none{};
+    CHECK(tracker->changed(0, black, none));
+    CHECK(!tracker->changed(0, black, none));
+    CHECK(tracker->changed(0, red, none));
+    CHECK(!tracker->changed(0, red, none));
+    CHECK(tracker->changed(5, red, none));
+    tracker->invalidate();
+    CHECK(tracker->changed(0, red, none));
+
+    // A line of planes changes with a word of its data or a colour it
+    // uses, not with one it does not use.
+    BitplaneLine planes{};
+    planes.planes = 1;
+    planes.words = 2;
+    planes.window_start = 0x81;
+    planes.window_stop = 0x1C1;
+    planes.palette[1] = kBlue;
+    CHECK(tracker->changed(1, red, planes));
+    CHECK(!tracker->changed(1, red, planes));
+    planes.data[0][1] = 0x8000;
+    CHECK(tracker->changed(1, red, planes));
+    planes.palette[2] = kGreen;
+    planes.data[0][2] = 0x1234;
+    planes.data[1][0] = 0x1234;
+    CHECK(!tracker->changed(1, red, planes));
+    planes.palette[1] = kGreen;
+    CHECK(tracker->changed(1, red, planes));
+}
+
+constexpr u32 kPlanes = 0x4000;
+constexpr u32 kPlaneBytes = 40 * 256;
+
+// A list of the usual kind: a 320 by 256 window of planes planes, one after
+// the other at kPlanes, and colours.
+void put_planes_list(Rig& r, u32 planes, std::initializer_list<u16> colours) {
+    std::vector<u16> list{0x0108, 0x0000, 0x010A, 0x0000,
+                          0x0100, static_cast<u16>(planes << 12 | 0x0200),
+                          0x0092, 0x0038, 0x0094, 0x00D0, 0x008E, 0x2C81, 0x0090, 0x2CC1};
+    for (u32 plane = 0; plane < planes; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes;
+        const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+        list.insert(list.end(), {reg, static_cast<u16>(at >> 16), static_cast<u16>(reg + 2),
+                                 static_cast<u16>(at)});
+    }
+    u16 reg = CustomChips::COLOR00;
+    for (u16 colour : colours) {
+        list.insert(list.end(), {reg, colour});
+        reg += 2;
+    }
+    list.insert(list.end(), {0xFFFF, 0xFFFE});
+    u32 at = kList;
+    for (u16 word : list) {
+        r.put(at, {word});
+        at += 2;
+    }
+}
+
+void enable_bitplanes(Rig& r) {
+    r.chips.write_word(CustomChips::DMACON, CustomChips::kSetClear | 0x0100);
+}
+
+// Sets pixel x of line y (from the window's top) to colour in the planes at
+// kPlanes.
+void set_pixel(Rig& r, u32 planes, u32 x, u32 y, u32 colour) {
+    for (u32 plane = 0; plane < planes; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes + y * 40 + x / 8;
+        const u8 bit = static_cast<u8>(0x80 >> (x % 8));
+        if ((colour >> plane & 1) != 0) {
+            r.memory[at] |= bit;
+        } else {
+            r.memory[at] &= static_cast<u8>(~bit);
+        }
+    }
+}
+
+std::vector<u32> row_of(const Rig& r, u32 line) {
+    std::vector<u32> row(kWindowWidth);
+    window_row(r.frame->line[line], r.frame->bitplanes[line], row.data());
+    return row;
+}
+
+// Five planes give each pixel its colour register; the first window line
+// is 0x2C, the first pixel the first bit fetched.
+void five_planes_show_their_colours() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    put_planes_list(r, 5, {0x0000, 0x0F00, 0x00F0, 0x000F, 0x0FFF});
+    r.chips.write_word(CustomChips::COLOR00 + 31 * 2, 0x0888);
+    set_pixel(r, 5, 0, 0, 1);
+    set_pixel(r, 5, 1, 0, 2);
+    set_pixel(r, 5, 319, 0, 31);
+    set_pixel(r, 5, 160, 255, 4);
+    set_pixel(r, 5, 7, 100, 3);
+    r.run(kPalTiming);
+    const std::vector<u32> top = row_of(r, 0x2C);
+    CHECK_EQ(top[0], 0xFF0000u);
+    CHECK_EQ(top[1], 0x00FF00u);
+    CHECK_EQ(top[2], 0u);
+    CHECK_EQ(top[319], 0x888888u);
+    CHECK_EQ(row_of(r, 0x2C + 100)[7], 0x0000FFu);
+    CHECK_EQ(row_of(r, 0x2C + 255)[160], 0xFFFFFFu);
+    // Above and below the window the planes are not fetched.
+    CHECK_EQ(r.frame->bitplanes[0x2B].planes, 0u);
+    CHECK_EQ(r.frame->bitplanes[0x2C + 256].planes, 0u);
+    CHECK_EQ(r.frame->bitplanes[0x2C].planes, 5u);
+    CHECK_EQ(r.frame->bitplanes[0x2C].words, 20u);
+    // The DMA has moved each pointer on by the 256 lines it fetched.
+    for (u32 plane = 0; plane < 5; ++plane) {
+        CHECK_EQ(r.chips.bplpt(plane), kPlanes + plane * kPlaneBytes + kPlaneBytes);
+    }
+}
+
+// Without bitplane DMA, or with no planes, the line is all background.
+void no_dma_no_planes() {
+    Rig r(0x40000);
+    put_planes_list(r, 2, {0x0123, 0x0F00});
+    set_pixel(r, 2, 0, 0, 1);
+    r.run(kPalTiming);
+    CHECK_EQ(row_of(r, 0x2C)[0], 0x112233u);
+    CHECK_EQ(r.chips.bplpt(0), kPlanes);
+
+    Rig none(0x40000);
+    enable_bitplanes(none);
+    put_planes_list(none, 0, {0x0123, 0x0F00});
+    none.run(kPalTiming);
+    CHECK_EQ(none.frame->bitplanes[0x2C].planes, 0u);
+}
+
+// The modulos step over the rest of a wider memory row: BPL1MOD for plane 1,
+// BPL2MOD for plane 2. A negative modulo repeats a line.
+void modulos_step_odd_and_even_planes() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    put_planes_list(r, 2, {0x0000, 0x0F00, 0x00F0, 0x000F});
+    r.put(kList, {0x0108, 40, 0x010A, static_cast<u16>(-40)});
+    r.memory[kPlanes] = 0x80;
+    r.memory[kPlanes + 80] = 0x40;
+    r.memory[kPlanes + kPlaneBytes] = 0x20;
+    r.run(kPalTiming);
+    CHECK_EQ(row_of(r, 0x2C)[0], 0xFF0000u);
+    CHECK_EQ(row_of(r, 0x2C)[2], 0x00FF00u);
+    CHECK_EQ(row_of(r, 0x2D)[1], 0xFF0000u);
+    CHECK_EQ(row_of(r, 0x2D)[2], 0x00FF00u);
+    CHECK_EQ(row_of(r, 0x2D)[0], 0u);
+    CHECK_EQ(r.chips.bplpt(0), kPlanes + 256 * 80);
+    CHECK_EQ(r.chips.bplpt(1), kPlanes + kPlaneBytes);
+}
+
+// The window clips the fetched pixels; DDFSTRT places the first one.
+void the_window_and_the_fetch_place_the_pixels() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    put_planes_list(r, 1, {0x0000, 0x0FFF});
+    for (u32 i = 0; i < kPlaneBytes; ++i) {
+        r.memory[kPlanes + i] = 0xFF;
+    }
+    // A window from 0x91 to 0x1B1 and from line 0x30 to 0xC0.
+    r.put(kList + 22, {0x3091, 0x0090, 0xC0B1});
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x2F].planes, 0u);
+    CHECK_EQ(r.frame->bitplanes[0xBF].planes, 1u);
+    CHECK_EQ(r.frame->bitplanes[0xC0].planes, 0u);
+    const std::vector<u32> row = row_of(r, 0x30);
+    CHECK_EQ(row[0x0F], 0u);
+    CHECK_EQ(row[0x10], 0xFFFFFFu);
+    CHECK_EQ(row[0x12F], 0xFFFFFFu);
+    CHECK_EQ(row[0x130], 0u);
+    CHECK_EQ(r.chips.bplpt(0), kPlanes + 0x90 * 40);
+
+    // DDFSTRT 0x48 fetches two words less, from pixel 32 of the window.
+    Rig late(0x40000);
+    enable_bitplanes(late);
+    put_planes_list(late, 1, {0x0000, 0x0FFF});
+    late.put(kList + 14, {0x0048});
+    late.memory[kPlanes] = 0x80;
+    late.run(kPalTiming);
+    CHECK_EQ(late.frame->bitplanes[0x2C].words, 18u);
+    CHECK_EQ(row_of(late, 0x2C)[31], 0u);
+    CHECK_EQ(row_of(late, 0x2C)[32], 0xFFFFFFu);
+}
+
+// The copper changing the colours and pointers down the frame: each line
+// shows the colours set before its fetch, and COLOR00 changes within a
+// line still show around the planes.
+void copper_changes_colours_down_the_frame() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    put_planes_list(r, 1, {0x0000, 0x0F00});
+    for (u32 i = 0; i < kPlaneBytes; ++i) {
+        r.memory[kPlanes + i] = 0xF0;
+    }
+    const u32 end = kList + 14 * 2 + 4 * 2 + 2 * 4;
+    r.put(end, {0x4001, 0xFFFE, 0x0182, 0x00F0, 0x0180, 0x000F, 0x5051, 0xFFFE, 0x0180, 0x0F0F,
+                0xFFFF, 0xFFFE});
+    r.run(kPalTiming);
+    CHECK_EQ(row_of(r, 0x3F)[0], 0xFF0000u);
+    CHECK_EQ(row_of(r, 0x3F)[4], 0u);
+    CHECK_EQ(row_of(r, 0x40)[0], 0x00FF00u);
+    CHECK_EQ(row_of(r, 0x40)[4], 0x0000FFu);
+    // COLOR00 turns magenta at colour clock 0x53 or so of line 0x50.
+    const std::vector<u32> bar = row_of(r, 0x50);
+    CHECK_EQ(bar[0], 0x00FF00u);
+    CHECK_EQ(bar[4], 0x0000FFu);
+    CHECK_EQ(bar[0x24], 0xFF00FFu);
+    CHECK_EQ(bar[0x20], 0x00FF00u);
+}
+
+// Plane data outside chip memory reads as 0; the pointer moves on anyway.
+void plane_fetches_outside_chip_memory_read_zero() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    put_planes_list(r, 1, {0x0000, 0x0FFF});
+    r.put(kList + 28, {0x00E0, 0x0003, 0x00E2, 0xFFF0});
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x2C].planes, 1u);
+    CHECK_EQ(row_of(r, 0x2C)[0], 0u);
+    CHECK_EQ(r.chips.bplpt(0), 0x3FFF0u + kPlaneBytes);
+    // A pointer that runs past the end of the memory.
+    r.put(kList + 28, {0x00E0, 0x0003, 0x00E2, 0xFFFC});
+    r.memory[0x3FFFC] = 0xFF;
+    r.run(kPalTiming);
+    CHECK_EQ(row_of(r, 0x2C)[0], 0xFFFFFFu);
+    CHECK_EQ(row_of(r, 0x2C)[32], 0u);
+}
+
+// The plain fetch arithmetic: low and high resolution, the limits of
+// DDFSTRT and DDFSTOP, and the vertical window's bit 8.
+void the_fetch_follows_the_registers() {
+    CustomChips chips{};
+    chips.reset();
+    chips.write_word(CustomChips::DMACON, CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+    chips.write_word(CustomChips::BPLCON0, 0x4200);
+    chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+    PlaneFetch fetch = plane_fetch(chips);
+    CHECK_EQ(fetch.planes, 4u);
+    CHECK_EQ(fetch.words, 20u);
+    CHECK(fetch.shown);
+    CHECK_EQ(fetch.first, 0x81u);
+    chips.write_word(CustomChips::BPLCON0, 0xA200);
+    chips.write_word(CustomChips::DDFSTRT, 0x003C);
+    chips.write_word(CustomChips::DDFSTOP, 0x00D4);
+    fetch = plane_fetch(chips);
+    CHECK_EQ(fetch.planes, 2u);
+    CHECK_EQ(fetch.words, 40u);
+    CHECK(!fetch.shown);
+    chips.write_word(CustomChips::BPLCON0, 0x1200);
+    chips.write_word(CustomChips::DDFSTRT, 0x0000);
+    chips.write_word(CustomChips::DDFSTOP, 0x00FC);
+    fetch = plane_fetch(chips);
+    CHECK_EQ(fetch.words, 25u);
+    CHECK_EQ(fetch_start(chips), 0x18u);
+    chips.write_word(CustomChips::DDFSTRT, 0x00D0);
+    chips.write_word(CustomChips::DDFSTOP, 0x0038);
+    CHECK_EQ(plane_fetch(chips).planes, 0u);
+    chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+    chips.write_word(CustomChips::BPLCON0, 0x7200);
+    CHECK_EQ(plane_fetch(chips).planes, 0u);
+    chips.write_word(CustomChips::BPLCON0, 0x1200);
+    chips.write_word(CustomChips::DMACON, 0x0100);
+    CHECK_EQ(plane_fetch(chips).planes, 0u);
+
+    CHECK(in_vertical_window(0x2C81, 0x2CC1, 0x2C));
+    CHECK(in_vertical_window(0x2C81, 0x2CC1, 0x12B));
+    CHECK(!in_vertical_window(0x2C81, 0x2CC1, 0x12C));
+    CHECK(!in_vertical_window(0x2C81, 0x2CC1, 0x2B));
+    CHECK(in_vertical_window(0x2C81, 0xF4C1, 0xF3));
+    CHECK(!in_vertical_window(0x2C81, 0xF4C1, 0xF4));
 }
 
 }  // namespace
@@ -309,5 +571,12 @@ int main() {
     fetches_outside_chip_memory_stop_the_copper();
     a_window_row_shows_the_line_colours();
     the_tracker_reports_changed_lines();
+    five_planes_show_their_colours();
+    no_dma_no_planes();
+    modulos_step_odd_and_even_planes();
+    the_window_and_the_fetch_place_the_pixels();
+    copper_changes_colours_down_the_frame();
+    plane_fetches_outside_chip_memory_read_zero();
+    the_fetch_follows_the_registers();
     return check::finish("test_copper");
 }

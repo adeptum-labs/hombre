@@ -134,6 +134,8 @@ public:
     u16 bpl2mod() { return bpl2mod_.load(); }
     u16 beamcon0() { return beamcon0_.load(); }
     u32 bplpt(u32 index) { return long_of(bplpt_[index % kBitplanes]); }
+    // Moves bitplane pointer index on to addr, as the bitplane DMA does.
+    void set_bplpt(u32 index, u32 addr);
     u16 colour(u32 index) { return colours_[index % kColours].load(); }
 
 private:

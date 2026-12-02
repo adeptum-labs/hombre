@@ -81,6 +81,7 @@ public:
             ++out_.instructions;
         }
         start_lines_to(out_.lines - 1);
+        fetch_lines_before(end_);
     }
 
 private:
@@ -116,6 +117,7 @@ private:
             pc_ = reg == CustomChips::COPJMP1 ? chips_.cop1lc() : chips_.cop2lc();
             return true;
         }
+        fetch_lines_before(pos_);
         chips_.write_word(reg, value, frame_);
         if (reg == CustomChips::COLOR00) {
             change_colour(chips_.colour(0));
@@ -178,6 +180,41 @@ private:
         }
     }
 
+    // The bitplane fetches of the lines whose fetch starts before the beam
+    // reaches pos, with the registers as they are.
+    void fetch_lines_before(u64 pos) {
+        while (fetched_ < out_.lines &&
+               u64{fetched_} * kLineClocks + fetch_start(chips_) < pos) {
+            fetch_line(fetched_++);
+        }
+    }
+
+    // Reads the line's planes, as far as it shows them, and moves each
+    // pointer on past them and its modulo. A word outside chip memory, or
+    // in the hardware's addresses within it, reads 0.
+    void fetch_line(u32 line) {
+        BitplaneLine& out = out_.bitplanes[line];
+        out.planes = 0;
+        if (!in_vertical_window(chips_.diwstrt(), chips_.diwstop(), line)) {
+            return;
+        }
+        const PlaneFetch fetch = plane_fetch(chips_);
+        begin_line(chips_, fetch, out);
+        for (u32 plane = 0; plane < fetch.planes; ++plane) {
+            const u32 at = chips_.bplpt(plane);
+            for (u32 word = 0; out.planes != 0 && word < fetch.words; ++word) {
+                u16 value = 0;
+                if (!memory_.read_word(at + word * 2, value)) {
+                    value = 0;
+                }
+                out.data[plane][word] = value;
+            }
+            const u16 modulo = plane % 2 == 0 ? chips_.bpl1mod() : chips_.bpl2mod();
+            const i32 step = static_cast<i32>(fetch.words * 2) + static_cast<i16>(modulo);
+            chips_.set_bplpt(plane, at + static_cast<u32>(step));
+        }
+    }
+
     void change_colour(u16 colour) {
         const u32 line = static_cast<u32>(pos_ / kLineClocks);
         start_lines_to(line);
@@ -204,6 +241,7 @@ private:
     u16 colour_;
     u64 pos_ = 0;
     u32 line_ = 0;
+    u32 fetched_ = 0;
     bool skip_ = false;
 };
 
@@ -250,7 +288,9 @@ DisplayWindow display_window(VideoStandard standard) {
                          standard == VideoStandard::Pal ? kPalHeight : kNtscHeight};
 }
 
-void window_row(const CopperLine& line, u32* rgb) {
+void window_row(const CopperLine& line, const BitplaneLine& planes, u32* rgb) {
+    u8 pixels[kWindowWidth];
+    plane_pixels(planes, kWindowLeft, kWindowWidth, pixels);
     u32 next = 1;
     u32 value = rgb_of(line.segments[0].rgb);
     for (u32 x = 0; x < kWindowWidth; ++x) {
@@ -258,7 +298,7 @@ void window_row(const CopperLine& line, u32* rgb) {
         for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
             value = rgb_of(line.segments[next].rgb);
         }
-        rgb[x] = value;
+        rgb[x] = pixels[x] != 0 ? rgb_of(planes.palette[pixels[x]]) : value;
     }
 }
 
@@ -268,14 +308,15 @@ void WindowTracker::invalidate() {
     }
 }
 
-bool WindowTracker::changed(u32 row, const CopperLine& line) {
+bool WindowTracker::changed(u32 row, const CopperLine& line, const BitplaneLine& planes) {
     if (row >= kMaxRows) {
         return true;
     }
-    if (known_[row] && rows_[row] == line) {
+    if (known_[row] && rows_[row] == line && planes_[row] == planes) {
         return false;
     }
     rows_[row] = line;
+    planes_[row] = planes;
     known_[row] = true;
     return true;
 }

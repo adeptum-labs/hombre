@@ -79,6 +79,12 @@ void CustomChips::set_right_button(bool pressed) {
                           : kPotgorIdle);
 }
 
+void CustomChips::set_bplpt(u32 index, u32 addr) {
+    Relaxed<u16>* words = bplpt_[index % kBitplanes];
+    words[0].store(static_cast<u16>(addr >> 16));
+    words[1].store(static_cast<u16>(addr) & kPointerMask);
+}
+
 u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     switch (reg) {
         case DMACONR:

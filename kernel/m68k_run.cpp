@@ -187,8 +187,10 @@ constinit u8 raw_mouse_buttons = 0;
 // The chip set's display: the copper's last frame, the frame it was run
 // for and its standard, whether that frame is drawn, and whether the
 // display shows it. The tick of the boot processor alone touches these.
-constinit CopperFrame copper_frame{};
-constinit WindowTracker copper_window{};
+// The frame and the tracker, too large for the kernel image, come from the
+// heap with the Amiga display; without them nothing is shown.
+constinit CopperFrame* copper_frame = nullptr;
+constinit WindowTracker* copper_window = nullptr;
 constinit u64 copper_frame_number = ~0ull;
 constinit VideoStandard copper_standard = VideoStandard::Ntsc;
 constinit bool copper_drawn = true;
@@ -447,6 +449,8 @@ void show_amiga_screen(const BootInfo& info) {
     const u64 shadow_pixels = u64{fb.width()} * fb.height();
     amiga_display.set_shadow(new (std::nothrow) u32[shadow_pixels], shadow_pixels);
     amiga_display.init(fb);
+    copper_frame = new (std::nothrow) CopperFrame{};
+    copper_window = new (std::nothrow) WindowTracker{};
     if (bochs_vga_present()) {
         amiga_display.set_mode_switch(&bochs_vga_set_mode);
     }
@@ -2564,6 +2568,9 @@ constexpr u32 kCopperRunLine = 20;
 
 // Whether a program has the copper on a list of its own.
 bool chipset_wanted() {
+    if (copper_frame == nullptr || copper_window == nullptr) {
+        return false;
+    }
     CustomChips& chips = amiga_hardware.custom();
     const u32 list = chips.cop1lc();
     return chips.copper_dma_on() && list != 0 && list != graphics.system_copper_list();
@@ -2573,7 +2580,7 @@ void run_copper(const VideoNow& now) {
     const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
                                                                : m68k::kChipBytes;
     run_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
-                     timing_of(now.standard), copper_frame, now.frames);
+                     timing_of(now.standard), *copper_frame, now.frames);
     copper_frame_number = now.frames;
     copper_standard = now.standard;
     copper_drawn = false;
@@ -2583,14 +2590,15 @@ void run_copper(const VideoNow& now) {
 template <typename Put>
 void draw_copper_lines(Put put, bool whole) {
     if (whole) {
-        copper_window.invalidate();
+        copper_window->invalidate();
     }
     const DisplayWindow window = display_window(copper_standard);
     u32 pixels[kWindowWidth];
     for (u32 row = 0; row < window.height; ++row) {
-        const CopperLine& line = copper_frame.line[window.first_line + row];
-        if (copper_window.changed(row, line)) {
-            window_row(line, pixels);
+        const CopperLine& line = copper_frame->line[window.first_line + row];
+        const BitplaneLine& planes = copper_frame->bitplanes[window.first_line + row];
+        if (copper_window->changed(row, line, planes)) {
+            window_row(line, planes, pixels);
             put(row, pixels);
         }
     }
