@@ -1545,6 +1545,13 @@ void new_min_list_makes_an_empty_list() {
     CHECK_EQ(r.exec(exec_lvo::NewMinList), ExitReason::AddressError);
     r.cpu().a[0] = 0xFFFFFFF0;
     CHECK_EQ(r.exec(exec_lvo::NewMinList), ExitReason::BusError);
+    // A null list ends the run as the semaphore functions do, and leaves
+    // the words at the bottom of memory, ExecBase's pointer among them.
+    CHECK_EQ(r.get32(4), r.base());
+    r.cpu().a[0] = 0;
+    CHECK_EQ(r.exec(exec_lvo::NewMinList), ExitReason::BusError);
+    CHECK_EQ(r.get32(4), r.base());
+    CHECK_EQ(r.get32(0), 0u);
 }
 
 void resources_are_added_found_and_removed() {

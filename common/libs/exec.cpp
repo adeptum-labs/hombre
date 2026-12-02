@@ -682,6 +682,10 @@ struct ExecOps {
     static void new_min_list(void*, Machine& m) {
         Bus b(m);
         const u32 list = m.cpu.a[0];
+        if (list == 0) {
+            fault_null(b);
+            return;
+        }
         b.w32(list + LH_HEAD, list + LH_TAIL);
         b.w32(list + LH_TAIL, 0);
         b.w32(list + LH_TAILPRED, list + LH_HEAD);
