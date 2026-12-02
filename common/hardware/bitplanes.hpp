@@ -37,22 +37,26 @@
 // Each plane pointer then moves on by the words fetched and the modulo,
 // BPL1MOD for the odd planes and BPL2MOD for the even ones. The first
 // fetched pixel lands on low resolution position 2 * DDFSTRT + 17, so
-// DDFSTRT 0x38 lines up with the usual DIWSTRT of 0x81; the horizontal
-// window clips the pixels, and outside it, or past the data, they are 0,
-// the background.
+// DDFSTRT 0x38 lines up with the usual DIWSTRT of 0x81, and in high
+// resolution on 2 * DDFSTRT + 9, so that 0x3C does. BPLCON1 delays the odd
+// planes by its bits 3 to 0 and the even ones by bits 7 to 4, in low
+// resolution pixels; in high resolution by bits 2 to 0 and 6 to 4, each a
+// low resolution pixel too. The horizontal window clips the pixels, and
+// outside it, or past the data, they are 0, the background.
 //
-// Only low resolution lines are shown, as one playfield of plain colours:
-// a pixel's planes give its colour register, plane 1 the lowest bit. High
-// resolution lines fetch, so the pointers move as on the chips, but show
-// only the background, and so do the ones of more than six planes.
-// TODO: high resolution, hold-and-modify, extra half bright, dual
-// playfield and BPLCON1's scroll.
+// Positions count high resolution pixels, half a low resolution one: a
+// low resolution pixel covers two. A line shows one playfield of plain
+// colours: a pixel's planes give its colour register, plane 1 the lowest
+// bit. Lines of more planes than the resolution fetches, and super high
+// resolution ones, fetch, so the pointers move as on the chips, but show
+// only the background.
+// TODO: hold-and-modify, extra half bright and dual playfield.
 
 namespace hombre {
 
-// Low resolution words per plane from DDFSTRT 0x18 to DDFSTOP 0xD8, the
+// High resolution words per plane from DDFSTRT 0x18 to DDFSTOP 0xD8, the
 // most the chips fetch.
-inline constexpr u32 kMaxFetchWords = 25;
+inline constexpr u32 kMaxFetchWords = 50;
 inline constexpr u32 kPlaneColours = 32;
 
 // The fetch of a line as the registers set it up.
@@ -64,6 +68,7 @@ struct PlaneFetch {
     // first pixel fetched.
     bool shown;
     u32 first;
+    bool hires;
 };
 
 PlaneFetch plane_fetch(CustomChips& chips);
@@ -76,16 +81,21 @@ u32 fetch_start(CustomChips& chips);
 bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line);
 
 // What a line shows of the planes. A line with planes 0 shows only the
-// background; otherwise words words of each plane were fetched, the first
-// pixel at low resolution position first, inside the horizontal window from
-// window_start up to window_stop, in the colours of palette, whose entry 0
-// is not used: the background comes from COLOR00 as the beam meets it.
+// background; otherwise words words of each plane were fetched, in high
+// resolution when hires, the first pixel at low resolution position first,
+// the odd planes' delayed by delay[0] and the even ones' by delay[1] high
+// resolution pixels, inside the horizontal window from low resolution
+// position window_start up to window_stop, in the colours of palette, whose
+// entry 0 is not used: the background comes from COLOR00 as the beam meets
+// it.
 struct BitplaneLine {
     u8 planes;
     u8 words;
     u16 first;
     u16 window_start;
     u16 window_stop;
+    bool hires;
+    u8 delay[2];
     u16 palette[kPlaneColours];
     u16 data[CustomChips::kBitplanes][kMaxFetchWords];
 
@@ -99,8 +109,17 @@ struct BitplaneLine {
 // not shown leaves planes 0.
 void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out);
 
-// The colour registers of count pixels of line from low resolution
-// position left on; 0 for the background.
+// The colour registers of count high resolution pixels of line from high
+// resolution position left on; 0 for the background.
 void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out);
+
+// The low resolution positions from first up to stop where the line shows
+// planes; first == stop when it shows none.
+struct PlaneSpan {
+    u32 first;
+    u32 stop;
+};
+
+PlaneSpan plane_span(const BitplaneLine& line);
 
 }

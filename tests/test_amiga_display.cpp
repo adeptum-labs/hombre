@@ -546,6 +546,34 @@ void the_watch_draws_a_write_beside_a_refresh_in_the_same_byte() {
     CHECK(fb.guards_intact());
 }
 
+// The chip set's display fits its window by the width its pixels are
+// square at, whatever the columns; put reports the host pixels it stored.
+void the_chip_set_display_fits_by_its_aspect() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    std::vector<u32> row(768);
+    for (u32 x = 0; x < 768; ++x) {
+        row[x] = x < 384 ? 0xFF0000u : 0x0000FFu;
+    }
+    u64 stored = 0;
+    CHECK(display.draw_chipset_if_idle(768, 100, 384, [&](auto put, bool whole) {
+        CHECK(whole);
+        for (u32 r = 0; r < 100; ++r) {
+            stored += put(r, row.data());
+        }
+    }));
+    // 384 by 100 square pixels on 1280 by 800: 1280 by 333 rows.
+    CHECK_EQ(stored, 1280u * 333u);
+    CHECK_EQ(fb.pixel(0, 400), 0xFF0000u);
+    CHECK_EQ(fb.pixel(639, 400), 0xFF0000u);
+    CHECK_EQ(fb.pixel(640, 400), 0x0000FFu);
+    CHECK_EQ(fb.pixel(0, 200), 0u);
+    CHECK(display.draw_chipset_if_idle(768, 100, 384, [&](auto, bool whole) { CHECK(!whole); }));
+    CHECK(display.draw_chipset_if_idle(640, 100, 320, [&](auto, bool whole) { CHECK(whole); }));
+    CHECK(fb.guards_intact());
+}
+
 // No copy, another screen than the one drawn, or a covered display: the
 // watch draws nothing.
 void the_watch_needs_a_copy_and_the_screen_drawn() {
@@ -1743,6 +1771,7 @@ int main() {
     deep_screen_is_square_and_pillarboxed();
     the_watch_draws_what_was_written_into_the_planes();
     the_watch_draws_a_write_beside_a_refresh_in_the_same_byte();
+    the_chip_set_display_fits_by_its_aspect();
     the_watch_needs_a_copy_and_the_screen_drawn();
     adapter_switches_to_the_deep_screen_size_and_back();
     a_covered_display_draws_nothing();

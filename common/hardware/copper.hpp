@@ -29,12 +29,16 @@
 #include "chipset.hpp"
 #include "custom_chips.hpp"
 
-// The copper, run for a whole frame at a time. A frame starts at COP1LC, as
-// the chip restarts there at every vertical blank, and the copper's MOVEs
-// write the registers the processor writes, so a colour the frame ends with
-// is the one the next frame starts with. A strobe of COPJMP1 or COPJMP2 by
-// the processor restarts the copper within the frame it lands in, which a
-// copper run once a frame cannot place: it changes nothing that lasts.
+// The copper, run for a frame as the beam moves through it: a CopperBeam
+// runs the instructions and the bitplane fetches up to a line, and goes on
+// from there when asked for later lines, so that it reads its list and the
+// registers as the processor has them when the beam gets there. A frame
+// starts at COP1LC, as the chip restarts there at every vertical blank, and
+// the copper's MOVEs write the registers the processor writes, so a colour
+// the frame ends with is the one the next frame starts with. A strobe of
+// COPJMP1 or COPJMP2 by the processor restarts the copper within the frame
+// it lands in, which this copper does not place: it changes nothing that
+// lasts.
 //
 // The beam moves on 4 colour clocks for every instruction and on to the
 // place a WAIT names, so a list that loops for ever ends with the frame;
@@ -89,32 +93,84 @@ struct CopperFrame {
     BitplaneLine bitplanes[kCopperMaxLines];
 };
 
+// One frame of the copper, run in steps as the beam moves. Copper DMA must
+// be on when it starts.
+class CopperBeam {
+public:
+    // Starts the frame numbered frame of timing at COP1LC, which out
+    // receives.
+    void start(const CopperMemory& memory, CustomChips& chips, const StandardTiming& timing,
+               CopperFrame& out, u64 frame);
+    // Runs the instructions and fetches up to the start of line.
+    void run_to_line(u32 line);
+    // Runs the rest of the frame; out then holds it whole.
+    void finish();
+    bool started() const { return out_ != nullptr; }
+
+private:
+    bool step();
+    bool move(u32 reg, u16 value);
+    bool wait(u16 first, u16 second);
+    void run_until(u64 pos);
+    void start_lines_to(u32 last);
+    void fetch_lines_before(u64 pos);
+    void fetch_line(u32 line);
+    void change_colour(u16 colour);
+    CopperLine plain_line() const;
+
+    CopperMemory memory_{};
+    CustomChips* chips_ = nullptr;
+    CopperFrame* out_ = nullptr;
+    u64 frame_ = 0;
+    u64 end_ = 0;
+    u32 pc_ = 0;
+    u16 colour_ = 0;
+    u64 pos_ = 0;
+    u32 line_ = 0;
+    u32 fetched_ = 0;
+    bool skip_ = false;
+    bool stopped_ = false;
+};
+
 // Runs the list at COP1LC for one frame of timing, which out receives, as
 // the video frame numbered frame. The registers it writes are the only other
 // effect. Copper DMA must be on.
 void run_copper_frame(const CopperMemory& memory, CustomChips& chips,
                       const StandardTiming& timing, CopperFrame& out, u64 frame = 0);
 
-// The part of the beam the chip set's display shows: the lines of a normal
-// display of the standard, from line 0x2C, and 320 low resolution pixels
-// from DIWSTRT's usual 0x81.
-inline constexpr u32 kWindowWidth = 320;
+// The part of the beam the chip set's display shows, lines from first_line
+// and width low resolution pixels from left, shown as twice as many high
+// resolution columns. The normal one is a normal display of the standard,
+// from line 0x2C, and 320 pixels from DIWSTRT's usual 0x81. The overscan
+// one is all a monitor shows: from the first line bitplane DMA can fetch to
+// the end of the frame, and 384 pixels from 0x58, which a fetch from
+// DDFSTRT 0x18 on through the latest window stop fits in.
+inline constexpr u32 kMaxWindowColumns = 768;
 
 struct DisplayWindow {
     u32 first_line;
     u32 height;
+    u32 left;
+    u32 width;
+
+    u32 columns() const { return width * 2; }
 };
 
-DisplayWindow display_window(VideoStandard standard);
+DisplayWindow display_window(VideoStandard standard, bool overscan = false);
 
-// The 0xRRGGBB colours of the kWindowWidth pixels a line shows: its
+// Whether a line of the frame shows planes outside the standard's normal
+// window, which only the overscan one shows.
+bool needs_overscan(const CopperFrame& frame, VideoStandard standard);
+
+// The 0xRRGGBB colours of the window's columns a line shows: its
 // background and its bitplanes.
-void window_row(const CopperLine& line, const BitplaneLine& planes, u32* rgb);
+void window_row(const CopperLine& line, const BitplaneLine& planes, const DisplayWindow& window,
+                u32* rgb);
 
 // The window's lines as last drawn, to tell which a new frame changes.
 class WindowTracker {
 public:
-    static constexpr u32 kMaxRows = 256;
+    static constexpr u32 kMaxRows = kCopperMaxLines;
 
     // Everything is to be drawn again.
     void invalidate();

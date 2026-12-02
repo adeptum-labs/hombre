@@ -258,23 +258,38 @@ void fetches_outside_chip_memory_stop_the_copper() {
     CHECK_EQ(big.chips.colour(0), kBlue);
 }
 
-// The window of a standard and the colours of a row of its pixels.
+// The window of a standard and the colours of a row of its pixels, two
+// columns to a low resolution pixel.
 void a_window_row_shows_the_line_colours() {
-    CHECK_EQ(display_window(VideoStandard::Ntsc).first_line, 0x2Cu);
-    CHECK_EQ(display_window(VideoStandard::Ntsc).height, 200u);
+    const DisplayWindow ntsc = display_window(VideoStandard::Ntsc);
+    CHECK_EQ(ntsc.first_line, 0x2Cu);
+    CHECK_EQ(ntsc.height, 200u);
+    CHECK_EQ(ntsc.left, 0x81u);
+    CHECK_EQ(ntsc.columns(), 640u);
     CHECK_EQ(display_window(VideoStandard::Pal).height, 256u);
+    const DisplayWindow over = display_window(VideoStandard::Pal, true);
+    CHECK_EQ(over.first_line, 0x1Au);
+    CHECK_EQ(over.first_line + over.height, 0x138u);
+    CHECK_EQ(over.left, 0x58u);
+    CHECK_EQ(over.columns(), 768u);
+    CHECK_EQ(display_window(VideoStandard::Ntsc, true).first_line, 0x15u);
     CopperLine line{};
     line.count = 2;
     line.segments[0] = CopperSegment{0, 0x0F00};
     line.segments[1] = CopperSegment{0x90, 0x00F8};
     const BitplaneLine none{};
-    u32 row[kWindowWidth]{};
-    window_row(line, none, row);
+    u32 row[kMaxWindowColumns]{};
+    window_row(line, none, ntsc, row);
     CHECK_EQ(row[0], 0xFF0000u);
-    // Pixel x shows colour clock (0x81 + x) / 2: 0x90 is pixel 0x9F.
-    CHECK_EQ(row[0x9E], 0xFF0000u);
-    CHECK_EQ(row[0x9F], 0x00FF88u);
-    CHECK_EQ(row[kWindowWidth - 1], 0x00FF88u);
+    // Pixel x shows colour clock (0x81 + x) / 2: 0x90 is pixel 0x9F, which
+    // starts at column 0x13E.
+    CHECK_EQ(row[0x13D], 0xFF0000u);
+    CHECK_EQ(row[0x13E], 0x00FF88u);
+    CHECK_EQ(row[639], 0x00FF88u);
+    window_row(line, none, over, row);
+    CHECK_EQ(row[0], 0xFF0000u);
+    CHECK_EQ(row[2 * (0x120 - 0x58) - 1], 0xFF0000u);
+    CHECK_EQ(row[2 * (0x120 - 0x58)], 0x00FF88u);
 }
 
 // Only the lines that differ from those drawn before count as changed.
@@ -359,9 +374,17 @@ void set_pixel(Rig& r, u32 planes, u32 x, u32 y, u32 colour) {
     }
 }
 
+// The colours of the low resolution pixels of a line of the normal window:
+// the first of each pixel's two columns.
 std::vector<u32> row_of(const Rig& r, u32 line) {
-    std::vector<u32> row(kWindowWidth);
-    window_row(r.frame->line[line], r.frame->bitplanes[line], row.data());
+    const DisplayWindow window = display_window(VideoStandard::Pal);
+    std::vector<u32> columns(window.columns());
+    window_row(r.frame->line[line], r.frame->bitplanes[line], window, columns.data());
+    std::vector<u32> row(window.width);
+    for (u32 x = 0; x < window.width; ++x) {
+        CHECK_EQ(columns[2 * x], columns[2 * x + 1]);
+        row[x] = columns[2 * x];
+    }
     return row;
 }
 
@@ -530,7 +553,12 @@ void the_fetch_follows_the_registers() {
     fetch = plane_fetch(chips);
     CHECK_EQ(fetch.planes, 2u);
     CHECK_EQ(fetch.words, 40u);
-    CHECK(!fetch.shown);
+    CHECK(fetch.shown);
+    CHECK(fetch.hires);
+    CHECK_EQ(fetch.first, 0x81u);
+    // Five planes are more than a high resolution line fetches.
+    chips.write_word(CustomChips::BPLCON0, 0xD200);
+    CHECK(!plane_fetch(chips).shown);
     chips.write_word(CustomChips::BPLCON0, 0x1200);
     chips.write_word(CustomChips::DDFSTRT, 0x0000);
     chips.write_word(CustomChips::DDFSTOP, 0x00FC);
@@ -553,6 +581,131 @@ void the_fetch_follows_the_registers() {
     CHECK(!in_vertical_window(0x2C81, 0x2CC1, 0x2B));
     CHECK(in_vertical_window(0x2C81, 0xF4C1, 0xF3));
     CHECK(!in_vertical_window(0x2C81, 0xF4C1, 0xF4));
+}
+
+// A high resolution line puts a bit of each word in a column of its own,
+// from 2 * DDFSTRT + 9; BPLCON1 delays the odd planes by bits 3 to 0 and the
+// even ones by bits 7 to 4, in low resolution pixels, and in high
+// resolution by bits 2 to 0 and 6 to 4 only.
+void high_resolution_and_the_scroll_delay() {
+    BitplaneLine line{};
+    line.planes = 2;
+    line.words = 4;
+    line.first = 0x81;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.hires = true;
+    line.data[0][0] = 0x8001;
+    line.data[1][0] = 0x4000;
+    u8 pixels[40]{};
+    plane_pixels(line, 0x81 * 2, 40, pixels);
+    CHECK_EQ(pixels[0], 1u);
+    CHECK_EQ(pixels[1], 2u);
+    CHECK_EQ(pixels[2], 0u);
+    CHECK_EQ(pixels[15], 1u);
+    line.delay[0] = 6;
+    plane_pixels(line, 0x81 * 2, 40, pixels);
+    CHECK_EQ(pixels[0], 0u);
+    CHECK_EQ(pixels[1], 2u);
+    CHECK_EQ(pixels[6], 1u);
+    CHECK_EQ(pixels[21], 1u);
+
+    // The same in low resolution: two columns a bit.
+    line.hires = false;
+    line.delay[0] = 0;
+    line.delay[1] = 2;
+    plane_pixels(line, 0x81 * 2, 40, pixels);
+    CHECK_EQ(pixels[0], 1u);
+    CHECK_EQ(pixels[1], 1u);
+    CHECK_EQ(pixels[2], 0u);
+    CHECK_EQ(pixels[3], 0u);
+    CHECK_EQ(pixels[4], 2u);
+    CHECK_EQ(pixels[5], 2u);
+    CHECK_EQ(pixels[30], 1u);
+
+    CustomChips chips{};
+    chips.reset();
+    chips.write_word(CustomChips::DMACON,
+                     CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+    chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+    chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+    chips.write_word(CustomChips::BPLCON1, 0x00FF);
+    chips.write_word(CustomChips::BPLCON0, 0x2200);
+    BitplaneLine lores{};
+    begin_line(chips, plane_fetch(chips), lores);
+    CHECK_EQ(lores.delay[0], 30u);
+    CHECK_EQ(lores.delay[1], 30u);
+    chips.write_word(CustomChips::BPLCON0, 0xA200);
+    chips.write_word(CustomChips::BPLCON1, 0x00C3);
+    BitplaneLine hires{};
+    begin_line(chips, plane_fetch(chips), hires);
+    CHECK(hires.hires);
+    CHECK_EQ(hires.delay[0], 6u);
+    CHECK_EQ(hires.delay[1], 8u);
+}
+
+// A high resolution fetch from DDFSTRT 0x18 to 0xD8 takes 50 words a plane,
+// which a line keeps and shows.
+void a_wide_high_resolution_fetch_keeps_fifty_words() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    put_planes_list(r, 1, {0x0000, 0x0FFF});
+    r.put(kList + 8, {0x0100, 0x9200, 0x0092, 0x0018, 0x0094, 0x00D8, 0x008E, 0x2C58,
+                      0x0090, 0x2CD8});
+    r.memory[kPlanes + 98] = 0x00;
+    r.memory[kPlanes + 99] = 0x01;
+    r.run(kPalTiming);
+    const BitplaneLine& line = r.frame->bitplanes[0x2C];
+    CHECK_EQ(line.planes, 1u);
+    CHECK_EQ(line.words, 50u);
+    CHECK_EQ(line.data[0][49], 0x0001u);
+    CHECK_EQ(r.chips.bplpt(0), kPlanes + 256u * 100);
+    // The last pixel lies past the normal window: only overscan shows it.
+    CHECK(needs_overscan(*r.frame, VideoStandard::Pal));
+    const DisplayWindow over = display_window(VideoStandard::Pal, true);
+    std::vector<u32> row(over.columns());
+    window_row(r.frame->line[0x2C], line, over, row.data());
+    // 2 * 0x18 + 9 = 0x39, and 800 columns on: column 2 * (0x39 - 0x58) + 799.
+    const u32 last = 2 * 0x39 + 799 - 2 * 0x58;
+    CHECK_EQ(row[last], 0xFFFFFFu);
+    CHECK_EQ(row[last - 1], 0u);
+}
+
+// The usual window needs no overscan; planes on a line above it do.
+void overscan_follows_the_lines_with_planes() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    put_planes_list(r, 1, {0x0000, 0x0FFF});
+    r.run(kPalTiming);
+    CHECK(!needs_overscan(*r.frame, VideoStandard::Pal));
+    r.put(kList + 22, {0x1C81});
+    r.run(kPalTiming);
+    CHECK(needs_overscan(*r.frame, VideoStandard::Pal));
+}
+
+// Run a line at a time, the copper reads its list as the beam reaches each
+// instruction: a change to the list made before the beam gets there shows
+// in the frame, one made after shows only in the next.
+void the_beam_reads_the_list_as_it_gets_there() {
+    Rig r;
+    r.put(kList, {0x0180, kRed, 0x5001, 0xFFFE, 0x0180, kBlue, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(20);
+    CHECK_EQ(r.chips.colour(0), kRed);
+    r.put(kList + 2, {kGreen});
+    r.put(kList + 10, {kGreen});
+    beam.run_to_line(100);
+    CHECK_EQ(r.chips.colour(0), kGreen);
+    beam.finish();
+    CHECK(!beam.started());
+    CHECK_EQ(r.at(10, 0), kRed);
+    CHECK_EQ(r.at(0x60, 0), kGreen);
+    CHECK_EQ(r.at(300, 0), kGreen);
+    CHECK_EQ(r.frame->lines, 313u);
 }
 
 }  // namespace
@@ -578,6 +731,10 @@ int main() {
     the_window_and_the_fetch_place_the_pixels();
     copper_changes_colours_down_the_frame();
     plane_fetches_outside_chip_memory_read_zero();
+    high_resolution_and_the_scroll_delay();
+    a_wide_high_resolution_fetch_keeps_fifty_words();
+    overscan_follows_the_lines_with_planes();
+    the_beam_reads_the_list_as_it_gets_there();
     the_fetch_follows_the_registers();
     return check::finish("test_copper");
 }

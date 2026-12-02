@@ -45,11 +45,20 @@ constexpr u16 kLineBits = 0xFF00;
 // On an ECS Agnus the copper writes the registers below this one only with
 // COPCON's danger bit set.
 constexpr u32 kFirstFreeRegister = 0x080;
-// Pixel x of a low resolution line shows colour clock (x + 0x81) / 2.
-constexpr u32 kWindowLeft = 0x81;
+// The normal window, and the overscan one: from the first line bitplane DMA
+// fetches to the last a monitor shows, and from low resolution position
+// 0x58 to 0x1D8. A low resolution position is two colour clocks.
+constexpr u32 kNormalLeft = 0x81;
+constexpr u32 kNormalWidth = 320;
 constexpr u32 kNormalFirstLine = 0x2C;
 constexpr u32 kNtscHeight = 200;
 constexpr u32 kPalHeight = 256;
+constexpr u32 kOverscanLeft = 0x58;
+constexpr u32 kOverscanWidth = 384;
+constexpr u32 kPalOverscanFirstLine = 0x1A;
+constexpr u32 kPalOverscanHeight = 0x138 - kPalOverscanFirstLine;
+constexpr u32 kNtscOverscanFirstLine = 0x15;
+constexpr u32 kNtscOverscanHeight = 0x106 - kNtscOverscanFirstLine;
 
 u32 rgb_of(u16 colour) {
     const u32 red = ((colour >> 8) & 0xF) * 0x11;
@@ -58,193 +67,201 @@ u32 rgb_of(u16 colour) {
     return (red << 16) | (green << 8) | blue;
 }
 
-class CopperRun {
-public:
-    CopperRun(const CopperMemory& memory, CustomChips& chips, const StandardTiming& timing,
-              CopperFrame& out, u64 frame)
-        : memory_(memory),
-          chips_(chips),
-          out_(out),
-          frame_(frame),
-          end_(u64{timing.lines_per_frame < kCopperMaxLines ? timing.lines_per_frame
-                                                            : kCopperMaxLines} *
-               kLineClocks),
-          pc_(chips.cop1lc()),
-          colour_(chips.colour(0)) {
-        out_.lines = static_cast<u32>(end_ / kLineClocks);
-        out_.instructions = 0;
-        out_.line[0] = plain_line();
-    }
+u16 beam_bits(u64 pos) {
+    const u64 line = pos / kLineClocks;
+    const u64 hpos = pos % kLineClocks;
+    return static_cast<u16>(((line & 0xFF) << 8) | (hpos & 0xFE));
+}
 
-    void run() {
-        while (out_.instructions < kCopperMaxInstructions && pos_ < end_ && step()) {
-            ++out_.instructions;
-        }
-        start_lines_to(out_.lines - 1);
-        fetch_lines_before(end_);
-    }
+// Whether the beam at pos is at or past the place first and second name,
+// with the bits second enables.
+bool reached(u64 pos, u16 first, u16 second) {
+    const u16 enabled = static_cast<u16>((second & kEnableBits) | kAlwaysCompared);
+    return (beam_bits(pos) & enabled) >= (first & kPositionBits & enabled);
+}
 
-private:
-    // Runs one instruction; false when the copper stops for the frame.
-    bool step() {
-        u16 first = 0;
-        u16 second = 0;
-        if (!memory_.read_word(pc_, first) || !memory_.read_word(pc_ + 2, second)) {
-            return false;
-        }
-        pc_ += 4;
-        if ((first & 1) == 0) {
-            const bool skipped = skip_;
-            skip_ = false;
-            const bool goes_on = skipped || move(first & CustomChips::kRegisterMask, second);
-            pos_ += kInstructionClocks;
-            return goes_on;
-        }
-        pos_ += kInstructionClocks;
-        if ((second & 1) != 0) {
-            skip_ = reached(pos_, first, second);
-            return true;
-        }
-        skip_ = false;
-        return wait(first, second);
-    }
+}
 
-    bool move(u32 reg, u16 value) {
-        if (reg < kFirstFreeRegister && (chips_.copcon() & CustomChips::kCopperDanger) == 0) {
-            return false;
-        }
-        if (reg == CustomChips::COPJMP1 || reg == CustomChips::COPJMP2) {
-            pc_ = reg == CustomChips::COPJMP1 ? chips_.cop1lc() : chips_.cop2lc();
-            return true;
-        }
-        fetch_lines_before(pos_);
-        chips_.write_word(reg, value, frame_);
-        if (reg == CustomChips::COLOR00) {
-            change_colour(chips_.colour(0));
-        }
-        return reg != CustomChips::DMACON || chips_.copper_dma_on();
-    }
+void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
+                       const StandardTiming& timing, CopperFrame& out, u64 frame) {
+    memory_ = memory;
+    chips_ = &chips;
+    out_ = &out;
+    frame_ = frame;
+    end_ = u64{timing.lines_per_frame < kCopperMaxLines ? timing.lines_per_frame
+                                                        : kCopperMaxLines} *
+           kLineClocks;
+    pc_ = chips.cop1lc();
+    colour_ = chips.colour(0);
+    pos_ = 0;
+    line_ = 0;
+    fetched_ = 0;
+    skip_ = false;
+    stopped_ = false;
+    out.lines = static_cast<u32>(end_ / kLineClocks);
+    out.instructions = 0;
+    out.line[0] = plain_line();
+}
 
-    // Whether the beam at pos is at or past the place first and second
-    // name, with the bits second enables.
-    static bool reached(u64 pos, u16 first, u16 second) {
-        const u16 enabled = static_cast<u16>((second & kEnableBits) | kAlwaysCompared);
-        return (beam_bits(pos) & enabled) >= (first & kPositionBits & enabled);
+void CopperBeam::run_to_line(u32 line) {
+    if (out_ != nullptr) {
+        run_until(u64{line} * kLineClocks);
     }
+}
 
-    static u16 beam_bits(u64 pos) {
-        const u64 line = pos / kLineClocks;
-        const u64 hpos = pos % kLineClocks;
-        return static_cast<u16>(((line & 0xFF) << 8) | (hpos & 0xFE));
+void CopperBeam::finish() {
+    if (out_ == nullptr) {
+        return;
     }
+    run_until(end_);
+    start_lines_to(out_->lines - 1);
+    out_ = nullptr;
+}
 
-    // Moves the beam to the first place at or after it the WAIT is
-    // satisfied, and on by the wake-up. False when the frame ends first.
-    bool wait(u16 first, u16 second) {
-        const u16 enabled = static_cast<u16>((second & kEnableBits) | kAlwaysCompared);
-        const u16 wanted_line = first & kLineBits & enabled;
-        for (u64 pos = pos_; pos < end_; pos = (pos / kLineClocks + 1) * kLineClocks) {
-            const u16 line = beam_bits(pos) & kLineBits & enabled;
-            if (line > wanted_line) {
-                return wake_at(pos);
-            }
-            if (line < wanted_line) {
-                continue;
-            }
-            const u64 line_end = (pos / kLineClocks + 1) * kLineClocks;
-            for (u64 at = pos; at < line_end && at < end_; ++at) {
-                if (reached(at, first, second)) {
-                    return wake_at(at);
-                }
-            }
+// Runs the instructions the beam reaches before pos, each where the beam is
+// when it runs, and the fetches of the lines that start before it.
+void CopperBeam::run_until(u64 pos) {
+    const u64 until = pos < end_ ? pos : end_;
+    while (!stopped_ && pos_ < until && out_->instructions < kCopperMaxInstructions) {
+        if (!step()) {
+            stopped_ = true;
+            break;
         }
+        ++out_->instructions;
+    }
+    start_lines_to(static_cast<u32>((until - (until != 0 ? 1 : 0)) / kLineClocks));
+    fetch_lines_before(until);
+}
+
+// Runs one instruction; false when the copper stops for the frame.
+bool CopperBeam::step() {
+    u16 first = 0;
+    u16 second = 0;
+    if (!memory_.read_word(pc_, first) || !memory_.read_word(pc_ + 2, second)) {
         return false;
     }
-
-    bool wake_at(u64 pos) {
-        pos_ = pos + kWakeClocks;
+    pc_ += 4;
+    if ((first & 1) == 0) {
+        const bool skipped = skip_;
+        skip_ = false;
+        const bool goes_on = skipped || move(first & CustomChips::kRegisterMask, second);
+        pos_ += kInstructionClocks;
+        return goes_on;
+    }
+    pos_ += kInstructionClocks;
+    if ((second & 1) != 0) {
+        skip_ = reached(pos_, first, second);
         return true;
     }
+    skip_ = false;
+    return wait(first, second);
+}
 
-    CopperLine plain_line() const {
-        CopperLine line{};
-        line.count = 1;
-        line.segments[0] = CopperSegment{0, colour_};
-        return line;
+bool CopperBeam::move(u32 reg, u16 value) {
+    if (reg < kFirstFreeRegister && (chips_->copcon() & CustomChips::kCopperDanger) == 0) {
+        return false;
     }
-
-    // Lines up to last start in the colour the copper last wrote.
-    void start_lines_to(u32 last) {
-        while (line_ < last) {
-            out_.line[++line_] = plain_line();
-        }
+    if (reg == CustomChips::COPJMP1 || reg == CustomChips::COPJMP2) {
+        pc_ = reg == CustomChips::COPJMP1 ? chips_->cop1lc() : chips_->cop2lc();
+        return true;
     }
-
-    // The bitplane fetches of the lines whose fetch starts before the beam
-    // reaches pos, with the registers as they are.
-    void fetch_lines_before(u64 pos) {
-        while (fetched_ < out_.lines &&
-               u64{fetched_} * kLineClocks + fetch_start(chips_) < pos) {
-            fetch_line(fetched_++);
-        }
+    fetch_lines_before(pos_);
+    chips_->write_word(reg, value, frame_);
+    if (reg == CustomChips::COLOR00) {
+        change_colour(chips_->colour(0));
     }
+    return reg != CustomChips::DMACON || chips_->copper_dma_on();
+}
 
-    // Reads the line's planes, as far as it shows them, and moves each
-    // pointer on past them and its modulo. A word outside chip memory, or
-    // in the hardware's addresses within it, reads 0.
-    void fetch_line(u32 line) {
-        BitplaneLine& out = out_.bitplanes[line];
-        out.planes = 0;
-        if (!in_vertical_window(chips_.diwstrt(), chips_.diwstop(), line)) {
-            return;
+// Moves the beam to the first place at or after it the WAIT is satisfied,
+// and on by the wake-up. False when the frame ends first.
+bool CopperBeam::wait(u16 first, u16 second) {
+    const u16 enabled = static_cast<u16>((second & kEnableBits) | kAlwaysCompared);
+    const u16 wanted_line = first & kLineBits & enabled;
+    for (u64 pos = pos_; pos < end_; pos = (pos / kLineClocks + 1) * kLineClocks) {
+        const u16 line = beam_bits(pos) & kLineBits & enabled;
+        if (line > wanted_line) {
+            pos_ = pos + kWakeClocks;
+            return true;
         }
-        const PlaneFetch fetch = plane_fetch(chips_);
-        begin_line(chips_, fetch, out);
-        for (u32 plane = 0; plane < fetch.planes; ++plane) {
-            const u32 at = chips_.bplpt(plane);
-            for (u32 word = 0; out.planes != 0 && word < fetch.words; ++word) {
-                u16 value = 0;
-                if (!memory_.read_word(at + word * 2, value)) {
-                    value = 0;
-                }
-                out.data[plane][word] = value;
+        if (line < wanted_line) {
+            continue;
+        }
+        const u64 line_end = (pos / kLineClocks + 1) * kLineClocks;
+        for (u64 at = pos; at < line_end && at < end_; ++at) {
+            if (reached(at, first, second)) {
+                pos_ = at + kWakeClocks;
+                return true;
             }
-            const u16 modulo = plane % 2 == 0 ? chips_.bpl1mod() : chips_.bpl2mod();
-            const i32 step = static_cast<i32>(fetch.words * 2) + static_cast<i16>(modulo);
-            chips_.set_bplpt(plane, at + static_cast<u32>(step));
         }
     }
+    return false;
+}
 
-    void change_colour(u16 colour) {
-        const u32 line = static_cast<u32>(pos_ / kLineClocks);
-        start_lines_to(line);
-        colour_ = colour;
-        CopperLine& at = out_.line[line_];
-        CopperSegment& last = at.segments[at.count - 1];
-        const u8 hpos = static_cast<u8>(pos_ % kLineClocks);
-        if (last.rgb == colour) {
-            return;
-        }
-        if (last.hpos == hpos || at.count == kCopperMaxSegments) {
-            last.rgb = colour;
-            return;
-        }
-        at.segments[at.count++] = CopperSegment{hpos, colour};
+CopperLine CopperBeam::plain_line() const {
+    CopperLine line{};
+    line.count = 1;
+    line.segments[0] = CopperSegment{0, colour_};
+    return line;
+}
+
+// Lines up to last start in the colour the copper last wrote.
+void CopperBeam::start_lines_to(u32 last) {
+    while (line_ < last && line_ + 1 < out_->lines) {
+        out_->line[++line_] = plain_line();
     }
+}
 
-    const CopperMemory& memory_;
-    CustomChips& chips_;
-    CopperFrame& out_;
-    const u64 frame_;
-    const u64 end_;
-    u32 pc_;
-    u16 colour_;
-    u64 pos_ = 0;
-    u32 line_ = 0;
-    u32 fetched_ = 0;
-    bool skip_ = false;
-};
+// The bitplane fetches of the lines whose fetch starts before the beam
+// reaches pos, with the registers as they are.
+void CopperBeam::fetch_lines_before(u64 pos) {
+    while (fetched_ < out_->lines &&
+           u64{fetched_} * kLineClocks + fetch_start(*chips_) < pos) {
+        fetch_line(fetched_++);
+    }
+}
 
+// Reads the line's planes, as far as it shows them, and moves each pointer
+// on past them and its modulo. A word outside chip memory, or in the
+// hardware's addresses within it, reads 0.
+void CopperBeam::fetch_line(u32 line) {
+    BitplaneLine& out = out_->bitplanes[line];
+    out.planes = 0;
+    if (!in_vertical_window(chips_->diwstrt(), chips_->diwstop(), line)) {
+        return;
+    }
+    const PlaneFetch fetch = plane_fetch(*chips_);
+    begin_line(*chips_, fetch, out);
+    for (u32 plane = 0; plane < fetch.planes; ++plane) {
+        const u32 at = chips_->bplpt(plane);
+        for (u32 word = 0; out.planes != 0 && word < fetch.words; ++word) {
+            u16 value = 0;
+            if (!memory_.read_word(at + word * 2, value)) {
+                value = 0;
+            }
+            out.data[plane][word] = value;
+        }
+        const u16 modulo = plane % 2 == 0 ? chips_->bpl1mod() : chips_->bpl2mod();
+        const i32 step = static_cast<i32>(fetch.words * 2) + static_cast<i16>(modulo);
+        chips_->set_bplpt(plane, at + static_cast<u32>(step));
+    }
+}
+
+void CopperBeam::change_colour(u16 colour) {
+    const u32 line = static_cast<u32>(pos_ / kLineClocks);
+    start_lines_to(line);
+    colour_ = colour;
+    CopperLine& at = out_->line[line_];
+    CopperSegment& last = at.segments[at.count - 1];
+    const u8 hpos = static_cast<u8>(pos_ % kLineClocks);
+    if (last.rgb == colour) {
+        return;
+    }
+    if (last.hpos == hpos || at.count == kCopperMaxSegments) {
+        last.rgb = colour;
+        return;
+    }
+    at.segments[at.count++] = CopperSegment{hpos, colour};
 }
 
 bool CopperMemory::read_word(u32 addr, u16& out) const {
@@ -280,21 +297,49 @@ bool CopperLine::operator==(const CopperLine& other) const {
 
 void run_copper_frame(const CopperMemory& memory, CustomChips& chips,
                       const StandardTiming& timing, CopperFrame& out, u64 frame) {
-    CopperRun(memory, chips, timing, out, frame).run();
+    CopperBeam beam;
+    beam.start(memory, chips, timing, out, frame);
+    beam.finish();
 }
 
-DisplayWindow display_window(VideoStandard standard) {
-    return DisplayWindow{kNormalFirstLine,
-                         standard == VideoStandard::Pal ? kPalHeight : kNtscHeight};
+DisplayWindow display_window(VideoStandard standard, bool overscan) {
+    const bool pal = standard == VideoStandard::Pal;
+    if (overscan) {
+        return DisplayWindow{pal ? kPalOverscanFirstLine : kNtscOverscanFirstLine,
+                             pal ? kPalOverscanHeight : kNtscOverscanHeight, kOverscanLeft,
+                             kOverscanWidth};
+    }
+    return DisplayWindow{kNormalFirstLine, pal ? kPalHeight : kNtscHeight, kNormalLeft,
+                         kNormalWidth};
 }
 
-void window_row(const CopperLine& line, const BitplaneLine& planes, u32* rgb) {
-    u8 pixels[kWindowWidth];
-    plane_pixels(planes, kWindowLeft, kWindowWidth, pixels);
+bool needs_overscan(const CopperFrame& frame, VideoStandard standard) {
+    const DisplayWindow normal = display_window(standard);
+    for (u32 line = 0; line < frame.lines && line < kCopperMaxLines; ++line) {
+        const PlaneSpan span = plane_span(frame.bitplanes[line]);
+        if (span.first == span.stop) {
+            continue;
+        }
+        if (line < normal.first_line || line >= normal.first_line + normal.height ||
+            span.first < normal.left || span.stop > normal.left + normal.width) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void window_row(const CopperLine& line, const BitplaneLine& planes, const DisplayWindow& window,
+                u32* rgb) {
+    u8 pixels[kMaxWindowColumns];
+    const u32 columns = window.columns() < kMaxWindowColumns ? window.columns()
+                                                             : kMaxWindowColumns;
+    plane_pixels(planes, window.left * 2, columns, pixels);
     u32 next = 1;
     u32 value = rgb_of(line.segments[0].rgb);
-    for (u32 x = 0; x < kWindowWidth; ++x) {
-        const u32 hpos = (x + kWindowLeft) / 2;
+    for (u32 x = 0; x < columns; ++x) {
+        // Two high resolution columns to a low resolution position, and two
+        // of those to a colour clock.
+        const u32 hpos = (window.left * 2 + x) / 4;
         for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
             value = rgb_of(line.segments[next].rgb);
         }

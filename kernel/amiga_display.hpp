@@ -275,25 +275,28 @@ public:
         return idle;
     }
 
-    // For an interrupt: shows the chip set's display, a window of width by
-    // height pixels scaled to fit the framebuffer, as move_pointer_if_idle
-    // draws, only when nobody draws, the display is not covered and the
-    // adapter keeps its mode. draw(put, whole) puts rows of width 0xRRGGBB
-    // pixels through put(row, pixels); whole says the framebuffer was
-    // cleared, so every row is to be put. False when it drew nothing.
+    // For an interrupt: shows the chip set's display, a window of width
+    // columns by height rows scaled to fit the framebuffer as a picture
+    // aspect_width square pixels wide, as move_pointer_if_idle draws, only
+    // when nobody draws, the display is not covered and the adapter keeps
+    // its mode. draw(put, whole) puts rows of width 0xRRGGBB pixels through
+    // put(row, pixels), which returns the host pixels it stored; whole says
+    // the framebuffer was cleared, so every row is to be put. False when it
+    // drew nothing.
     template <typename Draw>
-    bool draw_chipset_if_idle(u32 width, u32 height, Draw draw) {
+    bool draw_chipset_if_idle(u32 width, u32 height, u32 aspect_width, Draw draw) {
         if (!busy_.try_lock(kHolder)) {
             return false;
         }
-        const bool idle = !covered_ && !switching_ && width > 0 && height > 0;
+        const bool idle = !covered_ && !switching_ && width > 0 && height > 0 && aspect_width > 0;
         if (idle) {
             const bool whole = !chipset_ || chipset_stale_ || width != chipset_width_ ||
-                               height != chipset_height_;
+                               height != chipset_height_ || aspect_width != chipset_aspect_;
             if (whole) {
-                enter_chipset(width, height);
+                enter_chipset(width, height, aspect_width);
             }
-            draw([this](u32 row, const u32* pixels) { put_chipset_row(row, pixels); }, whole);
+            draw([this](u32 row, const u32* pixels) { return put_chipset_row(row, pixels); },
+                 whole);
         }
         Framebuffer::flush();
         busy_.unlock();
@@ -891,13 +894,14 @@ private:
     }
 
     // Clears the framebuffer for the chip set's display and fits its window.
-    void enter_chipset(u32 width, u32 height) {
+    void enter_chipset(u32 width, u32 height, u32 aspect_width) {
         chipset_ = true;
         chipset_stale_ = false;
         chipset_width_ = width;
         chipset_height_ = height;
+        chipset_aspect_ = aspect_width;
         const Fit fit = fit_square(static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height()),
-                                   width, height);
+                                   aspect_width, height);
         chipset_fit_ = Fit{fit.x, fit.y, fit.width < kMaxBoxWidth ? fit.width : kMaxBoxWidth,
                            fit.height};
         pointer_drawn_ = false;
@@ -905,17 +909,20 @@ private:
     }
 
     // Row row of the chip set's window, its pixels in 0xRRGGBB, on the host
-    // rows it covers.
-    void put_chipset_row(u32 row, const u32* pixels) {
+    // rows it covers. Returns the host pixels stored.
+    u64 put_chipset_row(u32 row, const u32* pixels) {
         const Fit& fit = chipset_fit_;
         const u64 top = fit.y + u64{row} * fit.height / chipset_height_;
         const u64 bottom = fit.y + u64{row + 1} * fit.height / chipset_height_;
         for (u64 i = 0; i < fit.width; ++i) {
             plain_[i] = fb_.pixel_value(pixels[i * chipset_width_ / fit.width]);
         }
+        u64 stored = 0;
         for (u64 y = top; y < bottom && y < fb_.height(); ++y) {
             fb_.store_row(fit.x, y, plain_, fit.width);
+            stored += fit.width;
         }
+        return stored;
     }
 
     // The dirty part of a deep screen, a row at a time: its pixels from the
@@ -1186,6 +1193,7 @@ private:
     bool chipset_left_ = false;
     u32 chipset_width_ = 0;
     u32 chipset_height_ = 0;
+    u32 chipset_aspect_ = 0;
     Fit chipset_fit_{};
     // The copy of the front screen's planes as drawn, what it holds, the
     // bytes of each of its rows, and the row the watch looks at next, with

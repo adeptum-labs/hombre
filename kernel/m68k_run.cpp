@@ -187,17 +187,26 @@ constinit RawKeyTracker raw_tracker{};
 // The mouse buttons the last mouse report held.
 constinit u8 raw_mouse_buttons = 0;
 
-// The chip set's display: the copper's last frame, the frame it was run
-// for and its standard, whether that frame is drawn, and whether the
-// display shows it. The tick of the boot processor alone touches these.
-// The frame and the tracker, too large for the kernel image, come from the
-// heap with the Amiga display; without them nothing is shown.
+// The chip set's display: the copper's last whole frame, the frame it was
+// run for and its standard, whether that frame is drawn, the row its
+// drawing goes on from, whether the window is the overscan one, and
+// whether the display shows it; and the frame the copper runs through now,
+// with its number and standard. The tick of the boot processor alone
+// touches these. The frames and the tracker, too large for the kernel
+// image, come from the heap with the Amiga display; without them nothing is
+// shown.
 constinit CopperFrame* copper_frame = nullptr;
+constinit CopperFrame* copper_next = nullptr;
 constinit WindowTracker* copper_window = nullptr;
 constinit u64 copper_frame_number = ~0ull;
 constinit VideoStandard copper_standard = VideoStandard::Ntsc;
 constinit bool copper_drawn = true;
+constinit u32 copper_draw_row = 0;
+constinit bool copper_overscan = false;
 constinit bool chipset_shown = false;
+constinit CopperBeam copper_beam{};
+constinit u64 copper_beam_frame = ~0ull;
+constinit VideoStandard copper_beam_standard = VideoStandard::Ntsc;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
@@ -474,6 +483,7 @@ void show_amiga_screen(const BootInfo& info) {
     amiga_display.init(fb);
     amiga_display.set_plane_copy(new (std::nothrow) u8[kPlaneCopyBytes], kPlaneCopyBytes);
     copper_frame = new (std::nothrow) CopperFrame{};
+    copper_next = new (std::nothrow) CopperFrame{};
     copper_window = new (std::nothrow) WindowTracker{};
     if (bochs_vga_present()) {
         amiga_display.set_mode_switch(&bochs_vga_set_mode);
@@ -2706,14 +2716,10 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     raise_program_interrupt();
 }
 
-// The copper runs once a frame, at the first tick past the vertical blank,
-// after a program that waits for it has changed its list.
-constexpr u32 kCopperRunLine = 20;
-
 // Whether a program has the copper on a list of its own: in COP1LC, or in
 // COP2LC, which the system's list jumps to.
 bool chipset_wanted() {
-    if (copper_frame == nullptr || copper_window == nullptr) {
+    if (copper_frame == nullptr || copper_next == nullptr || copper_window == nullptr) {
         return false;
     }
     CustomChips& chips = amiga_hardware.custom();
@@ -2725,32 +2731,62 @@ bool chipset_wanted() {
     return list != system || (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_view_list());
 }
 
+// The copper goes on through its frame up to the beam, a tick's lines at a
+// time, so that it reads the list and the registers about when the chip
+// would: a program that changes its list at some line of a frame shows the
+// change from the next frame on, or later in the same one, as on an Amiga.
+// A frame the beam has left is finished and becomes the one to draw.
 void run_copper(const VideoNow& now) {
-    const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
-                                                               : m68k::kChipBytes;
-    run_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
-                     timing_of(now.standard), *copper_frame, now.frames);
-    copper_frame_number = now.frames;
-    copper_standard = now.standard;
-    copper_drawn = false;
+    if (now.frames != copper_beam_frame) {
+        if (copper_beam.started()) {
+            copper_beam.finish();
+            CopperFrame* const done = copper_next;
+            copper_next = copper_frame;
+            copper_frame = done;
+            copper_frame_number = copper_beam_frame;
+            copper_standard = copper_beam_standard;
+            copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
+            copper_drawn = false;
+            copper_draw_row = 0;
+        }
+        const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
+                                                                   : m68k::kChipBytes;
+        copper_beam.start(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
+                          timing_of(now.standard), *copper_next, now.frames);
+        copper_beam_frame = now.frames;
+        copper_beam_standard = now.standard;
+    }
+    copper_beam.run_to_line(now.line);
 }
 
-// Draws the window's lines the frame changed, all of them when whole.
+// The host pixels a tick stores at most for the chip set's display, about
+// 384 KiB: a whole window on a large framebuffer takes a few ticks, well
+// inside a frame.
+constexpr u64 kChipsetPixelsPerTick = 98304;
+
+// Draws the window's lines the frame changed from the row the drawing got
+// to on, all of them when whole, until the tick's pixels are stored. True
+// once the last row is done.
 template <typename Put>
-void draw_copper_lines(Put put, bool whole) {
+bool draw_copper_lines(Put put, bool whole) {
     if (whole) {
         copper_window->invalidate();
+        copper_draw_row = 0;
     }
-    const DisplayWindow window = display_window(copper_standard);
-    u32 pixels[kWindowWidth];
-    for (u32 row = 0; row < window.height; ++row) {
+    const DisplayWindow window = display_window(copper_standard, copper_overscan);
+    // The boot processor's tick alone draws: the row stays off its stack.
+    static u32 pixels[kMaxWindowColumns];
+    u64 stored = 0;
+    for (; copper_draw_row < window.height && stored < kChipsetPixelsPerTick; ++copper_draw_row) {
+        const u32 row = copper_draw_row;
         const CopperLine& line = copper_frame->line[window.first_line + row];
         const BitplaneLine& planes = copper_frame->bitplanes[window.first_line + row];
         if (copper_window->changed(row, line, planes)) {
-            window_row(line, planes, pixels);
-            put(row, pixels);
+            window_row(line, planes, window, pixels);
+            stored += put(row, pixels) + 1;
         }
     }
+    return copper_draw_row >= window.height;
 }
 
 // The video standard BEAMCON0's PAL bit picks while a program has the
@@ -2821,9 +2857,14 @@ void chipset_tick() {
     if (!chipset_wanted()) {
         if (chipset_shown && amiga_display.end_chipset_if_idle()) {
             chipset_shown = false;
-            copper_frame_number = ~0ull;
             display.palette_dirty = true;
             monitor_log("display: front screen back");
+        }
+        if (!chipset_shown) {
+            copper_frame_number = ~0ull;
+            copper_beam = CopperBeam{};
+            copper_beam_frame = ~0ull;
+            copper_overscan = false;
         }
         follow_system_standard();
         return;
@@ -2833,17 +2874,17 @@ void chipset_tick() {
     if (!g_video_timing.try_at(clock_us(), now)) {
         return;
     }
-    if (now.frames != copper_frame_number && now.line >= kCopperRunLine) {
-        run_copper(now);
-    }
-    if (copper_drawn) {
+    run_copper(now);
+    if (copper_drawn || copper_frame_number == ~0ull) {
         return;
     }
-    const DisplayWindow window = display_window(copper_standard);
-    copper_drawn = amiga_display.draw_chipset_if_idle(
-        kWindowWidth, window.height,
-        [](auto put, bool whole) { draw_copper_lines(put, whole); });
-    if (copper_drawn && !chipset_shown) {
+    const DisplayWindow window = display_window(copper_standard, copper_overscan);
+    bool done = false;
+    const bool drew = amiga_display.draw_chipset_if_idle(
+        window.columns(), window.height, window.width,
+        [&done](auto put, bool whole) { done = draw_copper_lines(put, whole); });
+    copper_drawn = drew && done;
+    if (drew && !chipset_shown) {
         chipset_shown = true;
         monitor_log("display: chip set shown");
     }
