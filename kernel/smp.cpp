@@ -528,6 +528,10 @@ extern "C" [[noreturn]] void ap_main(PerCpu& cpu) {
     // set while every other boot-core bit is copied.
     write_msr(kMsrEfer, (boot.efer | kEferLme | kEferNxe) & ~kEferLma);
     write_msr(kMsrPat, boot.pat);
+    // Its caches and TLB may hold pages as the table it started with typed
+    // them, the framebuffer's among them.
+    asm volatile("wbinvd" : : : "memory");
+    asm volatile("mov %0, %%cr3" : : "r"(read_cr3()) : "memory");
 
     if (apic_cpu_id() != boot.apic_id) {
         __atomic_store_n(&ap_mismatch, 1u, __ATOMIC_RELEASE);

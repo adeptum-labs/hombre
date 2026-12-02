@@ -31,9 +31,9 @@ namespace hombre {
 
 // Early memory setup, once per boot and after the loader's lower-half
 // mapping is gone: starts the physical page allocator on the loader's memory
-// map, turns on no-execute (the MMIO window needs it) and starts the MMIO
-// mapper on the live page tables. Logs one line and returns false when a step
-// fails. Both objects have to stay alive for as long as they are used.
+// map, turns on no-execute (the MMIO window needs it), starts the MMIO
+// mapper on the live page tables and makes the framebuffer write-combining
+// where it can. Logs one line and returns false when a step fails. Both objects have to stay alive for as long as they are used.
 bool mem_init(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio);
 
 }

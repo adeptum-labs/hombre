@@ -26,6 +26,7 @@
 #include "../common/serial.hpp"
 #include "../common/spin_lock.hpp"
 #include "percpu.hpp"
+#include "write_combining.hpp"
 
 namespace hombre {
 
@@ -94,6 +95,7 @@ bool mem_init(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
         serial::write("mmio init failed\n");
         return false;
     }
+    framebuffer_write_combining(info, PageTables::adopt(tables, cr3 & 0x000FFFFFFFFFF000));
     return true;
 }
 
