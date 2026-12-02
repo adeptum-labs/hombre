@@ -4518,6 +4518,40 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     return true;
 }
 
+bool Exec::enter_interrupt(u32 level) {
+    constexpr u32 kAutovectors = 0x60;
+    constexpr u32 kFrameBytes = 6;
+    constexpr u32 kHandlerBytes = 2;
+    if (m_ == nullptr || task_ == 0 || level < 1 || level > 7) {
+        return false;
+    }
+    CpuState& cpu = m_->cpu;
+    const u32 mask = (cpu.sr >> 8) & 7;
+    if (level <= mask && level != 7) {
+        return false;
+    }
+    Bus b(*m_);
+    const u32 handler = b.r32(kAutovectors + level * 4);
+    const u32 sp = cpu.a[7] - kFrameBytes;
+    const u32 lower = b.r32(task_ + TC_SPLOWER);
+    const u32 upper = b.r32(task_ + TC_SPUPPER);
+    const bool overflows = cpu.a[7] >= lower && cpu.a[7] <= upper && sp < lower;
+    if (!b.ok() || handler == 0 || (handler & 1) != 0 ||
+        b.bytes_at(handler, kHandlerBytes) == nullptr || overflows || (sp & 1) != 0 ||
+        b.bytes_at(sp, kFrameBytes) == nullptr) {
+        return false;
+    }
+    if ((cpu.sr & 0x2000) == 0) {
+        cpu.usp = cpu.a[7];
+    }
+    b.w16(sp, cpu.sr);
+    b.w32(sp + 2, cpu.pc);
+    cpu.a[7] = sp;
+    cpu.sr = static_cast<u16>(((cpu.sr | 0x2000) & ~0x8700) | (level << 8));
+    cpu.pc = handler;
+    return true;
+}
+
 bool Exec::accepts(const Region& region, u32 flags) {
     return (region.attributes & flags & kMemoryTypes) == (flags & kMemoryTypes);
 }

@@ -6202,6 +6202,48 @@ void an_exception_goes_to_the_tasks_trap_code() {
     CHECK_EQ(r.cpu().d[1], 0u);
 }
 
+// A hardware interrupt enters the handler at its autovector with the pc and
+// SR on the task's stack and the mask at its level; RTE goes back.
+void an_interrupt_enters_the_handler_at_its_autovector() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    r.code(kCode, {0x7201, 0x4EF8, 0x0400});  // MOVEQ #1,D1 ; JMP $400.w
+    r.code(kSub, {0x40C2, 0x7606, 0x4E73});   // MOVE SR,D2 ; MOVEQ #6,D3 ; RTE
+    r.put32(0x78, kSub);
+    r.cpu().sr = 0x0004;
+    r.cpu().pc = kCode;
+    CHECK(g_exec.enter_interrupt(6));
+    CHECK_EQ(r.cpu().pc, kSub);
+    CHECK_EQ(r.cpu().a[7], kStack - 6);
+    CHECK_EQ(r.cpu().usp, kStack);
+    CHECK_EQ(r.get16(kStack - 6), 0x0004u);
+    CHECK_EQ(r.get32(kStack - 4), kCode);
+    CHECK_EQ(r.go(r.cpu().pc), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[2] & 0xFF00u, 0x2600u);
+    CHECK_EQ(r.cpu().d[3], 6u);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().sr & 0xFF00u, 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+
+    // The mask holds it off, no handler or an odd one takes nothing, nor
+    // does a stack without room for the frame.
+    r.cpu().pc = kCode;
+    r.cpu().sr = 0x2600;
+    CHECK(!g_exec.enter_interrupt(6));
+    r.cpu().sr = 0;
+    r.put32(0x78, 0);
+    CHECK(!g_exec.enter_interrupt(6));
+    r.put32(0x78, kSub + 1);
+    CHECK(!g_exec.enter_interrupt(6));
+    r.put32(0x78, kSub);
+    r.put32(task + TC_SPLOWER, kStack - 4);
+    r.put32(task + TC_SPUPPER, kStack + 0x100);
+    CHECK(!g_exec.enter_interrupt(6));
+    CHECK_EQ(r.cpu().pc, kCode);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().sr, 0u);
+}
+
 // What a handler finds and may do: USP holds the stack as user mode left it,
 // the exception passed on to exec's own handler ends the run as it would
 // have, and a handler that faults again stops at the bottom of the stack.
@@ -9247,6 +9289,7 @@ int main() {
     a_program_ending_by_itself_leaves_its_patch();
     an_unimplemented_stub_names_its_vector();
     an_exception_goes_to_the_tasks_trap_code();
+    an_interrupt_enters_the_handler_at_its_autovector();
     a_trap_handler_may_read_usp_pass_on_or_fail();
     supervisor_runs_a_function_in_supervisor_mode();
     supervisor_nests();

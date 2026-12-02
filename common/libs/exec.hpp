@@ -936,6 +936,15 @@ public:
     // The running task's guest address.
     u32 this_task() const { return task_; }  // helper: reads exec's state
 
+    // Takes a hardware interrupt of the level, 1 to 7, as a 68000 does
+    // between two instructions, into the handler at the level's autovector,
+    // which a program that took the machine over put there: the pc and SR go
+    // on the running task's A7, below which there must be room on its stack,
+    // and the handler runs in supervisor mode with the mask at the level.
+    // False, changing nothing, while the mask holds the level off or when the
+    // vector names no code. The program's handler returns with RTE.
+    bool enter_interrupt(u32 level);  // helper: hardware for 68000 code
+
     // Adds task to the scheduler, starting at init_pc; final_pc is written
     // where its final RTS returns, the exit stub when it is 0. A detached
     // task outlives the command that started it: end_child_tasks leaves it
