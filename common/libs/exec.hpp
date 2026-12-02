@@ -110,6 +110,7 @@ constexpr u32 ReplyMsg = 378;
 constexpr u32 WaitPort = 384;
 constexpr u32 FindPort = 390;
 constexpr u32 AddLibrary = 396;
+constexpr u32 RemLibrary = 402;
 constexpr u32 OldOpenLibrary = 408;
 constexpr u32 CloseLibrary = 414;
 constexpr u32 SetFunction = 420;

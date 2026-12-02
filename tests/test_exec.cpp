@@ -96,6 +96,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::WaitPort, 384u);
     CHECK_EQ(exec_lvo::FindPort, 390u);
     CHECK_EQ(exec_lvo::AddLibrary, 396u);
+    CHECK_EQ(exec_lvo::RemLibrary, 402u);
     CHECK_EQ(exec_lvo::OldOpenLibrary, 408u);
     CHECK_EQ(exec_lvo::CloseLibrary, 414u);
     CHECK_EQ(exec_lvo::SumLibrary, 426u);
@@ -8739,6 +8740,35 @@ void vertical_blank_servers_run_in_priority_order() {
 
 // --- RemLibrary, SumKickData, SetSR, AddMemList and Debug ----------------
 
+u32 g_expunge_calls = 0;
+u32 g_expunge_a6 = 0;
+
+void test_expunge(void*, Machine& m) {
+    ++g_expunge_calls;
+    g_expunge_a6 = m.cpu.a[6];
+    native::set_result(m, 0x5A5A5A5Au);
+}
+
+void rem_library_calls_the_expunge_vector() {
+    Rig r;
+    const NativeVector fns[] = {{nullptr, nullptr}, {nullptr, nullptr},
+                                {test_expunge, "Expunge"}};
+    const u32 lib = g_exec.make_native_library("gone.library", 1, fns, 3);
+    CHECK(lib != 0);
+    g_expunge_calls = 0;
+    r.cpu().a[1] = lib;
+    CHECK_EQ(r.exec(exec_lvo::RemLibrary), ExitReason::Halt);
+    CHECK_EQ(g_expunge_calls, 1u);
+    CHECK_EQ(g_expunge_a6, lib);
+    CHECK_EQ(r.cpu().d[0], 0x5A5A5A5Au);
+    // The seglist Expunge gave back is one exec did not load: the library
+    // stays where its Expunge left it.
+    CHECK(r.walk(r.base() + LibList) == (std::vector<u32>{r.base(), lib}));
+    // A null library faults as a null device does.
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::RemLibrary), ExitReason::BusError);
+}
+
 void set_sr_changes_the_condition_codes_only() {
     Rig r;
     r.cpu().sr = 0x2700;
@@ -9022,6 +9052,7 @@ int main() {
     stack_swap_takes_bounds_as_given();
     stack_swap_ends_at_a_bad_struct_or_pointer();
     a_patched_stack_swap_is_called();
+    rem_library_calls_the_expunge_vector();
     set_sr_changes_the_condition_codes_only();
     debug_logs_and_changes_nothing();
     a_patched_debug_is_called();

@@ -3152,6 +3152,24 @@ struct ExecOps {
         }
     }
 
+    // RemLibrary: its Expunge vector asks the library to remove itself, as a
+    // device's does; what it gives back when it did is unloaded when exec
+    // loaded it.
+    static void rem_library_lvo(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        Bus b(m);
+        const u32 lib = m.cpu.a[1];
+        if (native::guest_address(m, lib) == 0) {
+            fault_null(b);
+            return;
+        }
+        u32 seglist = 0;
+        if (call_device_vector(e, b, lib, lib_lvo::Expunge, 0, 0, lib, seglist)) {
+            unload_expunged(e, seglist);
+            native::set_result(m, seglist);
+        }
+    }
+
     static void do_io_lvo(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         Bus b(m);
@@ -4031,6 +4049,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::WaitPort, ExecOps::wait_port_lvo, "WaitPort"},
     {exec_lvo::FindPort, ExecOps::find_port_lvo, "FindPort"},
     {exec_lvo::AddLibrary, ExecOps::add_library_lvo, "AddLibrary"},
+    {exec_lvo::RemLibrary, ExecOps::rem_library_lvo, "RemLibrary"},
     {exec_lvo::OldOpenLibrary, ExecOps::old_open_library, "OldOpenLibrary"},
     {exec_lvo::CloseLibrary, ExecOps::close_library, "CloseLibrary"},
     {exec_lvo::SumLibrary, ExecOps::sum_library_lvo, "SumLibrary"},
