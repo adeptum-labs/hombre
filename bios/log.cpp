@@ -196,9 +196,14 @@ void step(const char* what) {
 }
 
 void fatal(const char* why) {
+    fatal(why, "");
+}
+
+void fatal(const char* why, const char* more) {
     attribute = attr_error;
     put_text("bios: error: ");
     put_text(why);
+    put_text(more);
     put_text("\nbios: stopped while ");
     put_text(current_step);
     put_text("\n");

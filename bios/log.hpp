@@ -51,6 +51,9 @@ void step(const char* what);
 // screen, and halts. The keyboard can still reset the machine.
 [[noreturn]] void fatal(const char* why);
 
+// fatal() with the two texts one after the other.
+[[noreturn]] void fatal(const char* why, const char* more);
+
 // fatal() with a number after the text.
 [[noreturn]] void fatal_hex(const char* why, u64 value);
 

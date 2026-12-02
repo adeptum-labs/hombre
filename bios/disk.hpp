@@ -1,0 +1,46 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+
+#pragma once
+
+#include "../common/types.hpp"
+
+namespace hombre {
+
+// The boot disk, read through INT 13h extended reads. Every read goes
+// through the bounce buffer below 1 MiB, at most 64 sectors at a time, and
+// is tried three times with a disk reset between the tries.
+
+// Checks that the BIOS has the extended reads for the drive and that its
+// sectors are 512 bytes; stops the boot otherwise.
+void disk_init(u8 drive);
+
+// Reads count sectors from lba into dest, anywhere in the first 4 GiB.
+// With progress set, prints a dot for every MiB. The signature is the one
+// Fat32Device takes.
+bool disk_read(void* ctx, u64 lba, u32 count, void* dest);
+
+void disk_show_progress(bool on);
+
+}
