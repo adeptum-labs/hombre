@@ -97,6 +97,7 @@ constexpr u32 Wait = 318;
 constexpr u32 Signal = 324;
 constexpr u32 AllocSignal = 330;
 constexpr u32 FreeSignal = 336;
+constexpr u32 AllocTrap = 342;
 constexpr u32 AddPort = 354;
 constexpr u32 RemPort = 360;
 constexpr u32 PutMsg = 366;
@@ -290,11 +291,16 @@ constexpr u32 TC_TDNESTCNT = 17;
 constexpr u32 TC_SIGALLOC = 18;
 constexpr u32 TC_SIGWAIT = 22;
 constexpr u32 TC_SIGRECVD = 26;
+constexpr u32 TC_TRAPALLOC = 34;
+constexpr u32 TC_TRAPABLE = 36;
 constexpr u32 TC_TRAPCODE = 50;
 constexpr u32 TC_SPREG = 54;
 constexpr u32 TC_SPLOWER = 58;
 constexpr u32 TC_SPUPPER = 62;
 constexpr u32 TC_SIZE = 92;
+
+// The traps every task has allocated from the start: trap 15.
+constexpr u16 SYS_TRAPALLOC = 0x8000;
 
 constexpr u8 TS_RUN = 2;
 constexpr u8 TS_READY = 3;
@@ -670,6 +676,7 @@ public:
     void delete_pool(u32 pool);                          // gate: DeletePool
     u32 alloc_pooled(u32 pool, u32 bytes);               // gate: AllocPooled
     void free_pooled(u32 pool, u32 memory, u32 bytes);   // gate: FreePooled
+    u32 alloc_trap(u32 number);             // gate: AllocTrap
     u32 alloc_entry(u32 list);              // gate: AllocEntry
     void free_entry(u32 list);              // gate: FreeEntry
 
@@ -1562,6 +1569,7 @@ private:
         kGateAllocAbs,
         kGateAllocate,
         kGateDeallocate,
+        kGateAllocTrap,
         kGateTypeOfMem,
         kGateAddResource,
         kGateOpenLibrary,
@@ -1581,6 +1589,7 @@ private:
     u32 avail_mem_body(u32 flags) const;
     u32 alloc_abs_body(u32 bytes, u32 location);
     u32 allocate_body(u32 header, u32 bytes);
+    u32 alloc_trap_body(u32 number);
     void deallocate_body(u32 header, u32 memory, u32 bytes);
     // The MemHeader at addr as a guest address, 0 when it cannot be one.
     u32 checked_header(u32 header) const;

@@ -1417,6 +1417,10 @@ struct ExecOps {
         }
     }
 
+    static void alloc_trap(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).alloc_trap_body(m.cpu.d[0]));
+    }
+
     static void free_signal_lvo(void* ctx, Machine& m) {
         Bus b(m);
         free_signal(of(ctx), b, m.cpu.d[0]);
@@ -3762,6 +3766,8 @@ constexpr FunctionDef kAllocate{exec_lvo::Allocate, "Allocate", ExecOps::allocat
                                 {Reg::A0, Reg::D0}, false, 0, false};
 constexpr FunctionDef kDeallocate{exec_lvo::Deallocate, "Deallocate", ExecOps::deallocate, 3,
                                   {Reg::A0, Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kAllocTrap{exec_lvo::AllocTrap, "AllocTrap", ExecOps::alloc_trap, 1,
+                                 {Reg::D0}, false, 0xFFFFFFFFu, false};
 constexpr FunctionDef kAllocVec{exec_lvo::AllocVec, "AllocVec", ExecOps::alloc_vec, 2,
                                 {Reg::D0, Reg::D1}, false, 0, false};
 constexpr FunctionDef kFreeVec{exec_lvo::FreeVec, "FreeVec", ExecOps::free_vec, 1,
@@ -3815,6 +3821,7 @@ constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, 
     &kAllocAbs,
     &kAllocate,
     &kDeallocate,
+    &kAllocTrap,
     &kTypeOfMem,
     &kAddResource,
     &kOpenLibrary,
@@ -3868,6 +3875,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::Signal, ExecOps::signal_lvo, "Signal"},
     {exec_lvo::AllocSignal, ExecOps::alloc_signal_lvo, "AllocSignal"},
     {exec_lvo::FreeSignal, ExecOps::free_signal_lvo, "FreeSignal"},
+    {exec_lvo::AllocTrap, ExecOps::alloc_trap, "AllocTrap"},
     {exec_lvo::AddPort, ExecOps::add_port_lvo, "AddPort"},
     {exec_lvo::RemPort, ExecOps::rem_port_lvo, "RemPort"},
     {exec_lvo::PutMsg, ExecOps::put_msg_lvo, "PutMsg"},
@@ -5023,6 +5031,17 @@ void Exec::deallocate_in(u32 header, u32 memory, u32 bytes) {
     deallocate_body(header, memory, bytes);
 }
 
+u32 Exec::alloc_trap(u32 number) {
+    const FunctionSlot& s = slots_[kGateAllocTrap];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocTrap, base_, args_of<kAllocTrap>(number));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_trap_body(number);
+}
+
 u32 Exec::alloc_entry(u32 list) {
     const FunctionSlot& s = slots_[kGateAllocEntry];
     if (patched(s)) {
@@ -5385,6 +5404,32 @@ void Exec::deallocate_body(u32 header, u32 memory, u32 bytes) {
     u32 left = 0;
     mem.read32(header + MH_FREE, left);
     mem.write32(header + MH_FREE, left + size);
+}
+
+// AllocTrap: a trap of the running task's own pool, tc_TrapAlloc. A task
+// whose pool is empty has the trap the system keeps, trap 15, and no other.
+// Traps 0 to 15 are the TRAP instructions; -1 asks for
+// the lowest that is free. Where there is none the answer is -1.
+// body of: AllocTrap alloc_trap
+u32 Exec::alloc_trap_body(u32 number) {
+    if (m_ == nullptr || task_ == 0) {
+        return 0xFFFFFFFFu;
+    }
+    Bus b(*m_);
+    u32 pool = b.r16(task_ + TC_TRAPALLOC);
+    pool = pool != 0 ? pool : SYS_TRAPALLOC;
+    u32 chosen = number;
+    if (number == 0xFFFFFFFFu) {
+        chosen = 0;
+        while (chosen < 16 && (pool & (1u << chosen)) != 0) {
+            ++chosen;
+        }
+    }
+    if (chosen >= 16 || (pool & (1u << chosen)) != 0 || !b.ok()) {
+        return 0xFFFFFFFFu;
+    }
+    b.w16(task_ + TC_TRAPALLOC, static_cast<u16>(pool | (1u << chosen)));
+    return b.ok() ? chosen : 0xFFFFFFFFu;
 }
 
 // AllocEntry: the memory each MemEntry asks for, in a MemList of this call's

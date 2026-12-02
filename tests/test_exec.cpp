@@ -83,6 +83,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::Signal, 324u);
     CHECK_EQ(exec_lvo::AllocSignal, 330u);
     CHECK_EQ(exec_lvo::FreeSignal, 336u);
+    CHECK_EQ(exec_lvo::AllocTrap, 342u);
     CHECK_EQ(exec_lvo::AddPort, 354u);
     CHECK_EQ(exec_lvo::RemPort, 360u);
     CHECK_EQ(exec_lvo::PutMsg, 366u);
@@ -3347,6 +3348,75 @@ void alloc_signal_specific_bit_and_taken_bit_fails() {
     r.cpu().d[0] = 0xFFFFFFFF;
     CHECK_EQ(r.exec(exec_lvo::AllocSignal), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 0xFFFFFFFFu);
+}
+
+// --- traps ----------------------------------------------------------------
+
+u32 alloc_trap(Rig& r, u32 number) {
+    r.cpu().d[0] = number;
+    CHECK_EQ(r.exec(exec_lvo::AllocTrap), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+void alloc_trap_gives_a_trap_of_the_tasks_own() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    // The task starts with trap 15 the system's.
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 0u);
+    CHECK_EQ(r.get16(task + TC_TRAPALLOC), 0x8001u);
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 1u);
+    CHECK_EQ(alloc_trap(r, 5), 5u);
+    CHECK_EQ(r.get16(task + TC_TRAPALLOC), 0x8023u);
+    // A taken trap, the system's and a number that is none fail with -1.
+    CHECK_EQ(alloc_trap(r, 5), 0xFFFFFFFFu);
+    CHECK_EQ(alloc_trap(r, 15), 0xFFFFFFFFu);
+    CHECK_EQ(alloc_trap(r, 16), 0xFFFFFFFFu);
+    CHECK_EQ(alloc_trap(r, 0x80000000), 0xFFFFFFFFu);
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFE), 0xFFFFFFFFu);
+    CHECK_EQ(r.get16(task + TC_TRAPALLOC), 0x8023u);
+    // No trap is enabled by allocating it.
+    CHECK_EQ(r.get16(task + TC_TRAPABLE), 0u);
+    // The next free number is the lowest, until none is left.
+    for (const u32 expected : {2u, 3u, 4u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u}) {
+        CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), expected);
+    }
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 0xFFFFFFFFu);
+    CHECK_EQ(r.get16(task + TC_TRAPALLOC), 0xFFFFu);
+    CHECK(g_lines.empty());
+}
+
+void alloc_trap_keeps_the_pool_of_each_task_and_what_it_holds() {
+    Rig r;
+    const u32 first = make_test_task(r);
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 0u);
+    const u32 second = make_test_task(r, kData + 0x100);
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 0u);
+    CHECK_EQ(r.get16(first + TC_TRAPALLOC), 0x8001u);
+    CHECK_EQ(r.get16(second + TC_TRAPALLOC), 0x8001u);
+    // A pool the task was given is the one that counts.
+    r.put16(second + TC_TRAPALLOC, 0x8007);
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 3u);
+    CHECK_EQ(alloc_trap(r, 1), 0xFFFFFFFFu);
+    CHECK_EQ(r.get16(second + TC_TRAPALLOC), 0x800Fu);
+    // Without a task there is no pool.
+    g_exec.set_this_task(0);
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 0xFFFFFFFFu);
+}
+
+void a_patched_alloc_trap_is_called() {
+    Rig r;
+    make_test_task(r);
+    // MOVEQ #7,D0 ; RTS
+    r.code(kSub, {0x7007, 0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::AllocTrap;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    CHECK_EQ(alloc_trap(r, 0xFFFFFFFF), 7u);
+    CHECK_EQ(g_exec.alloc_trap(0xFFFFFFFF), 7u);
+    CHECK_EQ(r.get16(g_exec.this_task() + TC_TRAPALLOC), 0u);
 }
 
 void put_and_get_msg_preserve_order_and_signal_the_task() {
@@ -8220,6 +8290,9 @@ int main() {
     delete_port_frees_the_signal_of_the_task_it_signals();
     alloc_signal_picks_bit_16_first_and_free_signal_releases_it();
     alloc_signal_specific_bit_and_taken_bit_fails();
+    alloc_trap_gives_a_trap_of_the_tasks_own();
+    alloc_trap_keeps_the_pool_of_each_task_and_what_it_holds();
+    a_patched_alloc_trap_is_called();
     put_and_get_msg_preserve_order_and_signal_the_task();
     get_msg_on_empty_port_returns_zero();
     waitport_returns_a_queued_message_without_removing_it();
