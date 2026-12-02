@@ -86,6 +86,24 @@ LOADER_SRC := $(wildcard loader/*.cpp)
 LOADER_OBJ := $(LOADER_SRC:%.cpp=$(BUILD)/%.o) $(BUILD)/loader/mem.o
 LOADER     := $(BUILD)/BOOTX64.EFI
 
+# The BIOS loader boots its own image, hombre-bios.img (make image-bios):
+# stage 1 is the MBR's boot code and stage 2 a flat binary in the reserved
+# sectors of the image's FAT32 partition. Their 16-bit parts are GNU
+# assembler; stage 2's 32-bit core is C++ built by g++ for i386,
+# freestanding, with its own 64-bit division helpers, as there is no 32-bit
+# libgcc. min-pagesize=0 tells g++ that the BIOS data area and the other
+# low addresses stage 2 reads are memory like any other.
+BIOS_CXXFLAGS := -m32 -march=i686 -std=c++20 -Os -ffreestanding -fno-exceptions -fno-rtti \
+                 --param=min-pagesize=0 \
+                 -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie -mno-sse \
+                 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -nostdlib \
+                 -Wall -Wextra -Werror -MMD -MP
+BIOS_SRC   := $(wildcard bios/*.cpp)
+BIOS_OBJ   := $(BUILD)/bios/stage2_entry.o $(BIOS_SRC:%.cpp=$(BUILD)/%.o) $(BUILD)/bios/mem.o
+STAGE1     := $(BUILD)/bios/stage1.bin
+STAGE2     := $(BUILD)/bios/stage2.bin
+IMAGE_BIOS := $(BUILD)/hombre-bios.img
+
 # The kernel is an ELF64 executable built by g++ and linked at its physical
 # load address mapped into the higher half (see kernel/linker.ld).
 #
@@ -153,7 +171,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4 5
 
-.PHONY: all image image-nokernel disk-image run check check-onecore check-smp \
+.PHONY: all image image-nokernel image-bios disk-image run check check-onecore check-smp \
         check-mp check-idle check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -170,6 +188,18 @@ image-nokernel: $(IMAGE_NOKERN)
 $(filter-out %/mem.o,$(LOADER_OBJ)): $(BUILD)/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(filter-out %/mem.o,$(BIOS_SRC:%.cpp=$(BUILD)/%.o)): $(BUILD)/%.o: %.cpp
+	@mkdir -p $(@D)
+	$(KCXX) $(BIOS_CXXFLAGS) -c $< -o $@
+
+$(BUILD)/bios/%.o: bios/%.S bios/layout.h
+	@mkdir -p $(@D)
+	$(KCXX) -m32 -c $< -o $@
+
+$(BUILD)/bios/mem.o: common/mem.cpp
+	@mkdir -p $(@D)
+	$(KCXX) $(BIOS_CXXFLAGS) $(KMEMFLAGS) -c $< -o $@
 
 $(filter-out %/mem.o,$(KERNEL_OBJ)): $(BUILD)/%.o: %.cpp
 	@mkdir -p $(@D)
@@ -246,6 +276,20 @@ $(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) kernel/linker.ld
 
 $(IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh
 	tools/make_image.sh $@ $(LOADER) $(KERNEL)
+
+$(STAGE1): $(BUILD)/bios/stage1.o
+	$(KLD) -m elf_i386 -Ttext=0x7C00 -e start --oformat binary $< -o $@
+
+$(BUILD)/bios/stage2.elf: $(BIOS_OBJ) bios/linker.ld
+	$(KLD) -m elf_i386 -nostdlib --no-warn-rwx-segments -T bios/linker.ld $(BIOS_OBJ) -o $@
+
+$(STAGE2): $(BUILD)/bios/stage2.elf
+	objcopy -O binary $< $@
+
+image-bios: $(IMAGE_BIOS)
+
+$(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh
+	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL)
 
 # Same disk without KERNEL.ELF, to exercise the loader's missing-file path.
 $(IMAGE_NOKERN): $(LOADER) tools/make_image.sh
@@ -1456,6 +1500,7 @@ clean:
 
 -include $(LOADER_OBJ:.o=.d)
 -include $(KERNEL_OBJ:.o=.d)
+-include $(BIOS_OBJ:.o=.d)
 -include $(TEST_BIN:%=%.d)
 -include $(ADFTOOL).d
 -include $(MKHDF).d
