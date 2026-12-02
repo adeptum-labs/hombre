@@ -247,6 +247,44 @@ void try_at_gives_up_during_a_change() {
     CHECK(v.standard == VideoStandard::Ntsc);
 }
 
+// The same for an interrupt that wants a standard of its own: try_select
+// gives up while the change is under way and changes nothing; after it, it
+// selects, and says so for the standard already in effect too.
+struct SelectClock {
+    VideoTiming* timing = nullptr;
+    u64 now = 0;
+    bool tried = false;
+    bool got = true;
+
+    static u64 read(void* ctx) {
+        SelectClock& c = *static_cast<SelectClock*>(ctx);
+        if (c.timing != nullptr && !c.tried) {
+            c.tried = true;
+            c.got = c.timing->try_select(VideoStandard::Pal);
+        }
+        return c.now;
+    }
+};
+
+void try_select_gives_up_during_a_change() {
+    SelectClock clock;
+    VideoTiming t{};
+    t.init(SelectClock::read, &clock, VideoStandard::Pal);
+    clock.now = 20032 + 64;
+    clock.timing = &t;
+    CHECK(t.select(VideoStandard::Ntsc));
+    CHECK(clock.tried);
+    CHECK(!clock.got);
+    CHECK(t.standard() == VideoStandard::Ntsc);
+    clock.now += 1000;
+    CHECK(t.try_select(VideoStandard::Pal));
+    CHECK(t.standard() == VideoStandard::Pal);
+    const VideoNow v = t.at(clock.now);
+    CHECK(v.standard == VideoStandard::Pal);
+    CHECK_EQ(v.line, 0u);
+    CHECK(t.try_select(VideoStandard::Pal));
+}
+
 }  // namespace
 
 int main() {
@@ -257,5 +295,6 @@ int main() {
     frame_starts_and_eclock_moments();
     readers_on_other_cores_stay_monotonic();
     try_at_gives_up_during_a_change();
+    try_select_gives_up_during_a_change();
     return check::finish("test_video_timing");
 }

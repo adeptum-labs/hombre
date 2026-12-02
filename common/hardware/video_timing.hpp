@@ -74,6 +74,10 @@ public:
     // Changes the standard from this moment on. False when it already was
     // that standard.
     bool select(VideoStandard standard);
+    // As select, for an interrupt, which must not wait for a change the
+    // processor it interrupted may be making: false while one is under way,
+    // and then nothing changes; true once the standard is the one asked for.
+    bool try_select(VideoStandard standard);
 
     // The first frame start later than now_us.
     u64 next_frame_us(u64 now_us) const;
@@ -94,6 +98,9 @@ private:
     Epoch epoch() const;
     bool try_epoch(Epoch& out) const;
     static VideoNow derive(const Epoch& e, u64 now_us);
+    // Starts the epoch of standard, with the sequence count, which was seq,
+    // held odd; true when the standard changed.
+    bool change_held(VideoStandard standard, u32 seq);
 
     u32 seq_;
     u64 start_us_;

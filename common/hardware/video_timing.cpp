@@ -128,6 +128,26 @@ bool VideoTiming::select(VideoStandard standard) {
         __builtin_ia32_pause();
         seq = __atomic_load_n(&seq_, __ATOMIC_RELAXED);
     }
+    return change_held(standard, seq);
+}
+
+bool VideoTiming::try_select(VideoStandard standard) {
+    u32 seq = __atomic_load_n(&seq_, __ATOMIC_ACQUIRE);
+    if ((seq & 1) != 0) {
+        return false;
+    }
+    if (load(standard_) == static_cast<u8>(standard)) {
+        return true;
+    }
+    if (!__atomic_compare_exchange_n(&seq_, &seq, seq + 1, false, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED)) {
+        return false;
+    }
+    change_held(standard, seq);
+    return true;
+}
+
+bool VideoTiming::change_held(VideoStandard standard, u32 seq) {
     __atomic_thread_fence(__ATOMIC_RELEASE);
     const bool changes = load(standard_) != static_cast<u8>(standard);
     if (changes) {
