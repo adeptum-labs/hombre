@@ -128,6 +128,9 @@ public:
     static constexpr u16 kCopperDanger = 0x0002;  // COPCON CDANG
     static constexpr u16 kVerticalBlank = 0x0020;  // INTREQ VERTB
     static constexpr u16 kBlitterInterrupt = 0x0040;  // INTREQ BLIT
+    static constexpr u16 kPortsInterrupt = 0x0008;    // INTREQ PORTS, CIA-A
+    static constexpr u16 kExternalInterrupt = 0x2000; // INTREQ EXTER, CIA-B
+    static constexpr u16 kMasterEnable = 0x4000;      // INTENA INTEN
     static constexpr u16 kBlitterZero = 0x2000;       // DMACONR BZERO
     static constexpr u16 kBeamconPal = 0x0020;     // BEAMCON0 PAL
     static constexpr u16 kPotgorIdle = 0xFF00;
@@ -142,6 +145,7 @@ public:
     void set_right_button(bool pressed);
 
     u16 dmacon() { return dmacon_.load(); }
+    u16 intena() { return intena_.load(); }
     bool copper_dma_on() {
         const u16 needed = kDmaEnable | kCopperDma;
         return (dmacon() & needed) == needed;

@@ -62,6 +62,7 @@ public:
 private:
     u32 read_byte(u32 addr, const VideoNow& video);
     u32 read_word(u32 addr, const VideoNow& video);
+    u16 read_custom(u32 reg, const VideoNow& video);
     void write_byte(u32 addr, u8 value, const VideoNow& video);
     void write_word(u32 addr, u16 value, const VideoNow& video);
     VideoNow sample();

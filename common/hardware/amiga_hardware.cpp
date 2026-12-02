@@ -140,15 +140,30 @@ u32 AmigaHardware::read_byte(u32 addr, const VideoNow& video) {
         return 0;
     }
     if (is_custom(addr)) {
-        const u16 word = custom_.read_word(custom_register(addr), video);
+        const u16 word = read_custom(custom_register(addr), video);
         return static_cast<u32>((addr & 1) != 0 ? (word & 0xFF) : (word >> 8));
     }
     return 0;
 }
 
+// A CIA's interrupt line drives its INTREQ bit for as long as an enabled
+// source is pending in it, whatever was written to INTREQ.
+u16 AmigaHardware::read_custom(u32 reg, const VideoNow& video) {
+    u16 word = custom_.read_word(reg, video);
+    if (reg == CustomChips::INTREQR) {
+        if (cia_a_.requesting(video.eclocks)) {
+            word |= CustomChips::kPortsInterrupt;
+        }
+        if (cia_b_.requesting(video.eclocks)) {
+            word |= CustomChips::kExternalInterrupt;
+        }
+    }
+    return word;
+}
+
 u32 AmigaHardware::read_word(u32 addr, const VideoNow& video) {
     if (is_custom(addr)) {
-        return custom_.read_word(custom_register(addr), video);
+        return read_custom(custom_register(addr), video);
     }
     return (read_byte(addr, video) << 8) | read_byte(addr + 1, video);
 }

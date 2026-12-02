@@ -518,6 +518,33 @@ void a_cia_reports_its_request_without_clearing_it() {
     CHECK_EQ(r.hardware.read(0xBFED01, 1), 0x81u);
 }
 
+// INTREQR shows EXTER while CIA-B requests and PORTS while CIA-A does;
+// clearing the bit in INTREQ does not take it away, reading ICR does.
+void intreqr_shows_the_cias_requests() {
+    Rig r;
+    r.clock.now = kSecond;
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & 0x2008u, 0u);
+    r.hardware.write(0xBFDD00, 1, 0x81);  // CIA-B ICR: enable timer A
+    r.hardware.write(0xBFDE00, 1, 0x08);  // CRA one-shot
+    r.hardware.write(0xBFD400, 1, 0x03);  // TALO
+    r.hardware.write(0xBFD500, 1, 0x00);  // TAHI starts it
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & 0x2000u, 0u);
+    r.clock.now = kSecond + kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & 0x2008u, 0x2000u);
+    CHECK_EQ(r.hardware.read(0xDFF01F, 1) & 0x08u, 0u);
+    r.hardware.write(0xDFF09C, 2, 0x2000);  // INTREQ clear EXTER
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & 0x2000u, 0x2000u);
+    CHECK_EQ(r.hardware.read(0xBFDD00, 1), 0x81u);
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & 0x2000u, 0u);
+
+    r.hardware.write(0xBFE401, 1, 0x01);
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.hardware.write(0xBFEE01, 1, 0x01);
+    r.hardware.write(0xBFED01, 1, 0x81);
+    r.clock.now = kSecond + 2 * kTenMicroseconds;
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & 0x2008u, 0x0008u);
+}
+
 // The blitter starts through the registers the processor writes, and says
 // how it went in DMACONR and INTREQ.
 void the_blitter_runs_from_cpu_writes() {
@@ -581,6 +608,7 @@ int main() {
     cia_timer_one_shot_stops_at_underflow();
     cia_timer_b_counts_e_clocks();
     a_cia_reports_its_request_without_clearing_it();
+    intreqr_shows_the_cias_requests();
     the_blitter_runs_from_cpu_writes();
     return check::finish("test_amiga_hardware");
 }
