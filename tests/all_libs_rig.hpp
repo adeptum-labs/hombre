@@ -26,6 +26,7 @@
 // Exec with every native library and device in it.
 
 #include "libs/audio_device.hpp"
+#include "libs/con_handler.hpp"
 #include "libs/console_device.hpp"
 #include "libs/cybergraphics.hpp"
 #include "libs/dos.hpp"
@@ -59,6 +60,7 @@ VersionLibrary g_version;
 ExpansionLibrary g_expansion;
 KeymapLibrary g_keymap;
 ConsoleDevice g_console;
+ConHandler g_con;
 InputDevice g_input;
 Dos g_dos;
 Icon g_icon;
@@ -90,6 +92,9 @@ void make_every_library(Rig& r) {
     CHECK(g_graphics.init(r.m, g_exec, g_display));
     CHECK(g_intuition.init(r.m, g_exec, g_graphics, g_display));
     g_console.set_display(g_graphics, g_intuition);
+    g_con = ConHandler{};
+    g_con.init(r.m, g_exec, g_intuition, g_console, g_keymap);
+    g_dos.set_con_handler(&g_con);
     CHECK(g_gadtools.init(r.m, g_exec, g_graphics));
     CHECK(g_cybergraphics.init(r.m, g_exec, g_graphics));
     CHECK(g_picture.init(r.m, g_exec, g_graphics, g_intuition));

@@ -89,6 +89,8 @@
 
 namespace hombre {
 
+class ConHandler;
+
 // Library vector offsets of dos.library, n of LVO -n, as the 3.1 function
 // description numbers them.
 namespace dos_lvo {
@@ -870,6 +872,10 @@ public:
     // helper: sets Hombre up
     bool open_console_handles(u8 console, u32& in_fh, u32& out_fh);
 
+    // The CON: and RAW: handlers, which Open hands those names to.
+    // helper: sets Hombre up
+    void set_con_handler(ConHandler* handler) { con_ = handler; }
+
     // Sets the write, read and readiness callbacks and their context of
     // console. Console 0 is the boot console; other consoles have none
     // until set. Out-of-range consoles are ignored.
@@ -1320,7 +1326,8 @@ private:
         OverlayFile files[kMaxOverlayFiles];
     };
 
-    enum class Stream : u8 { Closed, Console, File, Nil };
+    // Con is a CON: or RAW: window, its handler port in the slot's con_port.
+    enum class Stream : u8 { Closed, Console, File, Nil, Con };
 
     // The callbacks of one console. Writes and reads keep their own context
     // so that init and set_console_input can each set their half.
@@ -1446,6 +1453,7 @@ private:
         u32 owner;
         bool exclusive;
         u8 console;       // the console of a Console stream
+        u32 con_port;     // the handler port of a Con stream
         u8 generation;    // changes each time the slot is opened
         bool written;     // a file written to since it was opened
         char path[kMaxPath];
@@ -1534,6 +1542,7 @@ private:
     RamFs ram_{};
     bool ram_defaults_deferred_ = false;
     ConsoleBinding consoles_[kMaxConsoles]{};
+    ConHandler* con_ = nullptr;
     NewShell new_shell_ = nullptr;
     void* new_shell_ctx_ = nullptr;
 

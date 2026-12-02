@@ -24,7 +24,9 @@
 #include "dos.hpp"
 
 #include "../amiga_fs_write.hpp"
+#include "../con_spec.hpp"
 #include "../hunk.hpp"
+#include "con_handler.hpp"
 #include "lock_set.hpp"
 
 #include <algorithm>
@@ -44,6 +46,8 @@ namespace {
 
 constexpr u32 kConsoleIn = 0;  // the handle slots of pr_CIS and pr_COS
 constexpr u32 kConsoleOut = 1;
+// How many bytes a CON: or RAW: window counts as having for a read.
+constexpr u32 kConReadable = 0x7FFFFFFF;
 // A handle BPTR carries the slot generation in its top byte, above the
 // handle's address >> 2.
 constexpr u32 kHandleBptrMask = 0x003FFFFF;
@@ -763,8 +767,9 @@ struct DosOps {
             b.w32(at + i, 0);
         }
         const Dos::FileSlot& f = d.files_[slot];
-        const u32 type =
-            f.stream == Dos::Stream::File ? port_for_volume(d, f.entry.volume) : d.port_[0];
+        const u32 type = f.stream == Dos::Stream::File  ? port_for_volume(d, f.entry.volume)
+                         : f.stream == Dos::Stream::Con ? f.con_port
+                                                        : d.port_[0];
         b.w32(at + fh_Interactive, interactive ? DOSTRUE : 0);
         b.w32(at + fh_Type, type);
         b.w32(at + fh_Args, slot);
@@ -842,6 +847,14 @@ struct DosOps {
             return true;
         }
         if (f.stream == Dos::Stream::Nil) {
+            return true;
+        }
+        if (f.stream == Dos::Stream::Con) {
+            u32 error = 0;
+            if (d.con_ == nullptr || d.con_->write(f.con_port, data, bytes, error) < 0) {
+                set_io_err(d, b, error != 0 ? error : ERROR_OBJECT_NOT_FOUND);
+                return false;
+            }
             return true;
         }
         if (overlay_file_of(d, f.entry) != nullptr) {
@@ -2596,7 +2609,7 @@ struct DosOps {
             native::set_result(m, DOSFALSE);
             return;
         }
-        if (is_console(name)) {
+        if (is_console(name) || is_con_name(name)) {
             native::set_result(m, DOSFALSE);
             return;
         }
@@ -2694,6 +2707,11 @@ struct DosOps {
         }
         if (fixed && (name[colon] != ':' || colon == 0)) {
             error = ERROR_OBJECT_NOT_FOUND;
+            return false;
+        }
+        // A window is no directory: CON: and RAW: take no locks.
+        if (name[colon] == ':' && is_con_name(name)) {
+            error = ERROR_ACTION_NOT_KNOWN;
             return false;
         }
         if (name[colon] == ':') {
@@ -2928,8 +2946,12 @@ struct DosOps {
 
     static void close_slot(Dos& d, u32 slot) {
         const u8 generation = d.files_[slot].generation;
+        const u32 con_port = d.files_[slot].stream == Dos::Stream::Con ? d.files_[slot].con_port : 0;
         d.files_[slot] = make_file_slot(Dos::Stream::Closed, DirEntry{}, "");
         d.files_[slot].generation = generation;
+        if (con_port != 0 && d.con_ != nullptr) {
+            d.con_->close(con_port);
+        }
     }
 
     // The console input of the current process: its argument line, then its
@@ -2961,6 +2983,10 @@ struct DosOps {
         }
         if (f.stream == Dos::Stream::Nil) {
             return buffered;
+        }
+        if (f.stream == Dos::Stream::Con) {
+            // What a window has comes as it is typed: a read asks for all.
+            return buffered + kConReadable;
         }
         const u32 size = fs_size(d, f.entry);
         const u32 left = f.pos < size ? size - f.pos : 0u;
@@ -2998,6 +3024,16 @@ struct DosOps {
             }
             p.input_pos += n;
             got += n;
+        } else if (f.stream == Dos::Stream::Con) {
+            if (got == 0) {
+                u32 error = 0;
+                const i32 n = d.con_ != nullptr ? d.con_->read(f.con_port, to, rem, error) : -1;
+                if (n < 0) {
+                    set_io_err(d, b, error != 0 ? error : ERROR_OBJECT_NOT_FOUND);
+                    return false;
+                }
+                got = static_cast<u32>(n);
+            }
         } else if (f.stream != Dos::Stream::Nil) {
             const u32 size = fs_size(d, f.entry);
             const u32 left = f.pos < size ? size - f.pos : 0u;
@@ -3022,6 +3058,51 @@ struct DosOps {
         return true;
     }
 
+    // Open of a CON: or RAW: name: a window of its own, which the handle's
+    // fh_Type is the handler port of.
+    static void open_con(Dos& d, Bus& b, i64 slot, const char* name) {
+        if (d.con_ == nullptr) {
+            fail(d, b, ERROR_DEVICE_NOT_MOUNTED, 0);
+            return;
+        }
+        if (slot < 0) {
+            no_memory_for(d, b, "file handle");
+            return;
+        }
+        u32 error = 0;
+        const u32 port = d.con_->open(name, error);
+        if (port == 0) {
+            fail(d, b, error, 0);
+            return;
+        }
+        Dos::FileSlot f = make_file_slot(Dos::Stream::Con, DirEntry{}, "", d.cur_owner());
+        f.con_port = port;
+        open_slot(d, static_cast<u32>(slot), f);
+        init_handle(d, b, static_cast<u32>(slot), true);
+        set_io_err(d, b, 0);
+        native::set_result(b.machine(), handle_bptr(d, static_cast<u32>(slot)));
+    }
+
+    // Open("*") of a process whose console is a CON: window: another handle
+    // on that window. False, with nothing done, for any other console.
+    static bool open_con_console(Dos& d, Bus& b, i64 slot) {
+        const u32 port = d.con_ != nullptr ? b.r32(d.cur().process + pr_ConsoleTask) : 0;
+        if (!b.ok() || port == 0 || !d.con_->owns(port)) {
+            return false;
+        }
+        if (slot < 0) {
+            no_memory_for(d, b, "file handle");
+            return true;
+        }
+        d.con_->attach(port);
+        Dos::FileSlot f = make_file_slot(Dos::Stream::Con, DirEntry{}, "", d.cur_owner());
+        f.con_port = port;
+        open_slot(d, static_cast<u32>(slot), f);
+        init_handle(d, b, static_cast<u32>(slot), true);
+        native::set_result(b.machine(), handle_bptr(d, static_cast<u32>(slot)));
+        return true;
+    }
+
     static void open(void* ctx, Machine& m) {
         Dos& d = of(ctx);
         Bus b(m);
@@ -3032,6 +3113,13 @@ struct DosOps {
             return;
         }
         const i64 slot = free_handle(d);
+        if (is_console(name) && open_con_console(d, b, slot)) {
+            return;
+        }
+        if (is_con_name(name)) {
+            open_con(d, b, slot, name);
+            return;
+        }
         if (is_console(name)) {
             if (slot < 0) {
                 no_memory_for(d, b, "file handle");
@@ -3531,7 +3619,7 @@ struct DosOps {
             error = ERROR_INVALID_LOCK;
         } else {
             Dos::FileSlot& f = d.files_[slot];
-            if (f.stream == Dos::Stream::Console) {
+            if (f.stream == Dos::Stream::Console || f.stream == Dos::Stream::Con) {
                 error = ERROR_ACTION_NOT_KNOWN;
             } else {
                 const u32 size = fs_size(d, f.entry);
@@ -3588,7 +3676,7 @@ struct DosOps {
             return;
         }
         Dos::FileSlot& f = d.files_[slot];
-        if (f.stream == Dos::Stream::Console) {
+        if (f.stream == Dos::Stream::Console || f.stream == Dos::Stream::Con) {
             fail(d, b, ERROR_ACTION_NOT_KNOWN, 0xFFFFFFFF);
             return;
         }
@@ -3780,6 +3868,9 @@ struct DosOps {
         const i64 slot = output_slot(d, b, m.cpu.d[1], "SetMode on");
         if (slot < 0) {
             native::set_result(m, DOSFALSE);
+        } else if (d.files_[slot].stream == Dos::Stream::Con) {
+            d.con_->set_mode(d.files_[slot].con_port, m.cpu.d[2] != 0);
+            native::set_result(m, DOSTRUE);
         } else if (d.files_[slot].stream != Dos::Stream::Console) {
             fail(d, b, ERROR_ACTION_NOT_KNOWN, DOSFALSE);
         } else {
@@ -4116,7 +4207,10 @@ struct DosOps {
             fail(d, b, ERROR_INVALID_LOCK, DOSFALSE);
             return;
         }
-        native::set_result(m, d.files_[slot].stream == Dos::Stream::Console ? DOSTRUE : DOSFALSE);
+        const Dos::Stream stream = d.files_[slot].stream;
+        native::set_result(m, stream == Dos::Stream::Console || stream == Dos::Stream::Con
+                                  ? DOSTRUE
+                                  : DOSFALSE);
     }
 
     static void set_vbuf(void*, Machine& m) { native::set_result(m, 0); }
@@ -4231,7 +4325,8 @@ struct DosOps {
                 return;
             }
             const i64 slot = handle_slot(d, fh);
-            const u32 out_slot = slot >= 0 && d.files_[slot].stream == Dos::Stream::Console
+            const u32 out_slot = slot >= 0 && (d.files_[slot].stream == Dos::Stream::Console ||
+                                               d.files_[slot].stream == Dos::Stream::Con)
                                      ? static_cast<u32>(slot)
                                      : kConsoleOut;
             Sink out(d, b, out_slot);
@@ -5304,6 +5399,11 @@ struct DosOps {
             return;
         }
         const Dos::FileSlot& f = d.files_[slot];
+        if (f.stream == Dos::Stream::Con) {
+            const bool ready = f.has_unget || d.con_->wait_char(f.con_port, timeout);
+            native::set_result(m, ready ? DOSTRUE : DOSFALSE);
+            return;
+        }
         if (f.stream == Dos::Stream::Console) {
             if (available_bytes(d, f) > 0) {
                 native::set_result(m, DOSTRUE);
@@ -6276,6 +6376,9 @@ struct DosOps {
             dvp_node = volume_node(d, cur_vol);
         } else if (is_console(name)) {
             fail(d, b, ERROR_DEVICE_NOT_MOUNTED, 0);
+            return;
+        } else if (is_con_name(name)) {
+            fail(d, b, ERROR_ACTION_NOT_KNOWN, 0);
             return;
         } else if (colon == 0) {
             const u32 current = b.r32(p.process + pr_CurrentDir);
@@ -8512,7 +8615,8 @@ struct DosOps {
     static bool take_message(void* ctx, u32 port, u32 message) {
         Dos& d = of(ctx);
         u8 vol = 0;
-        if (d.m_ == nullptr || !volume_of_port(d, port, vol)) {
+        if (d.m_ == nullptr ||
+            (!volume_of_port(d, port, vol) && (d.con_ == nullptr || !d.con_->owns(port)))) {
             return false;
         }
         Bus b(*d.m_);
@@ -8560,6 +8664,13 @@ struct DosOps {
         const u32 arg4 = m.cpu.d[6];
         const u32 guest_port = port == 0 ? 0 : native::guest_address(m, port);
         u8 port_vol = Dos::kVolDf0;
+        if (d.con_ != nullptr && d.con_->owns(guest_port)) {
+            u32 res2 = 0;
+            const u32 res1 = d.con_->packet(guest_port, action, arg1, arg2, arg3, res2);
+            set_io_err(d, b, res2);
+            native::set_result(m, res1);
+            return;
+        }
         if (!volume_of_port(d, guest_port, port_vol)) {
             fail(d, b, ERROR_ACTION_NOT_KNOWN, DOSFALSE);
             return;
@@ -13655,7 +13766,7 @@ bool Dos::handle_size(u32 fh, u32& size, u32& error) {
     const i64 slot = DosOps::handle_slot(*this, fh);
     if (slot < 0) {
         error = ERROR_INVALID_LOCK;
-    } else if (files_[slot].stream == Stream::Console) {
+    } else if (files_[slot].stream == Stream::Console || files_[slot].stream == Stream::Con) {
         error = ERROR_ACTION_NOT_KNOWN;
     } else {
         size = DosOps::fs_size(*this, files_[slot].entry);

@@ -37,6 +37,7 @@
 #include "../common/libs/cybergraphics.hpp"
 #include "../common/libs/display_modes.hpp"
 #include "../common/libs/scsi_device.hpp"
+#include "../common/libs/con_handler.hpp"
 #include "../common/libs/console_device.hpp"
 #include "../common/libs/datatype_descriptors.hpp"
 #include "../common/libs/dos.hpp"
@@ -150,6 +151,7 @@ constinit ExpansionLibrary expansion_library{};
 constinit BattClockResource battclock{};
 constinit KeymapLibrary keymap_library{};
 constinit ConsoleDevice console_device{};
+constinit ConHandler con_handler{};
 constinit InputDevice input_device{};
 constinit Icon icon{};
 constinit Workbench workbench{};
@@ -338,6 +340,8 @@ void open_amiga_screen(const BootInfo& info) {
     }
     layers.set_graphics(graphics);
     console_device.set_display(graphics, intuition);
+    con_handler.init(machine, exec, intuition, console_device, keymap_library);
+    dos.set_con_handler(&con_handler);
     intuition.set_clock(&clock_us);
     intuition.set_keymap_library(&keymap_library);
     splash_progress(8, kSplashKernelSteps);
