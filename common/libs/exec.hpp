@@ -67,6 +67,7 @@ constexpr u32 MakeLibrary = 84;
 constexpr u32 MakeFunctions = 90;
 constexpr u32 InitResident = 102;
 constexpr u32 Alert = 108;
+constexpr u32 Debug = 114;
 constexpr u32 Disable = 120;
 constexpr u32 Enable = 126;
 constexpr u32 Forbid = 132;

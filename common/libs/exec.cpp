@@ -498,6 +498,11 @@ struct ExecOps {
         native::set_result(m, (m.cpu.d[0] & 0xFFFF0000u) | (m.cpu.sr & 0xFFu));
     }
 
+    // Debug: there is no ROMWack to run, so only the call is noted.
+    static void debug(void*, Machine& m) {
+        LogLine().text("exec: Debug ").hex(m.cpu.d[0]).send();
+    }
+
     // Supervisor: the function at A5 runs as the handler of an exception a
     // 68000 takes: in supervisor mode with T clear, and on A7 a 68000 frame
     // of the caller's SR and its return address, so that its RTE goes back
@@ -4017,6 +4022,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::SumLibrary, ExecOps::sum_library_lvo, "SumLibrary"},
     {exec_lvo::SetFunction, ExecOps::set_function, "SetFunction"},
     {exec_lvo::Alert, ExecOps::alert, "Alert"},
+    {exec_lvo::Debug, ExecOps::debug, "Debug"},
     {exec_lvo::AddDevice, ExecOps::add_device_lvo, "AddDevice"},
     {exec_lvo::RemDevice, ExecOps::rem_device_lvo, "RemDevice"},
     {exec_lvo::OpenDevice, ExecOps::open_device_lvo, "OpenDevice"},

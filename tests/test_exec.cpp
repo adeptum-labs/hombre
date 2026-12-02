@@ -58,6 +58,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::MakeLibrary, 84u);
     CHECK_EQ(exec_lvo::MakeFunctions, 90u);
     CHECK_EQ(exec_lvo::InitResident, 102u);
+    CHECK_EQ(exec_lvo::Debug, 114u);
     CHECK_EQ(exec_lvo::Disable, 120u);
     CHECK_EQ(exec_lvo::Enable, 126u);
     CHECK_EQ(exec_lvo::Forbid, 132u);
@@ -8735,6 +8736,31 @@ void vertical_blank_servers_run_in_priority_order() {
     CHECK_EQ(r.get8(g_exec.exec_base() + IDNestCnt), 0xFFu);
 }
 
+// --- RemLibrary, SumKickData, SetSR, AddMemList and Debug ----------------
+
+void debug_logs_and_changes_nothing() {
+    Rig r;
+    r.cpu().d[0] = 0x12345678;
+    CHECK_EQ(r.exec(exec_lvo::Debug), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x12345678u);
+    CHECK(logged_containing("exec: Debug"));
+}
+
+void a_patched_debug_is_called() {
+    Rig r;
+    // MOVEQ #42,D0 ; RTS
+    r.code(kSub, {0x702A, 0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::Debug;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.exec(exec_lvo::Debug), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 42u);
+}
+
 int main() {
     vertical_blank_servers_run_in_priority_order();
     version_is_hombres_own();
@@ -8966,6 +8992,8 @@ int main() {
     stack_swap_takes_bounds_as_given();
     stack_swap_ends_at_a_bad_struct_or_pointer();
     a_patched_stack_swap_is_called();
+    debug_logs_and_changes_nothing();
+    a_patched_debug_is_called();
     a_new_task_has_the_standard_trap_handler();
     return check::finish("test_exec");
 }
