@@ -25,9 +25,8 @@
 
 #include "../types.hpp"
 
+#include "chip_lock.hpp"
 #include "relaxed.hpp"
-
-#include "../spin_lock.hpp"
 
 // One 8520 as the board wires it: the 24-bit time of day counter, the two
 // timers, the port A data register and the interrupt mask behave, and every
@@ -126,7 +125,7 @@ private:
     Relaxed<u8> alarm_[3];
     Relaxed<u8> interrupt_mask_;
     mutable Relaxed<u64> request_due_;
-    SpinLock busy_;
+    ChipLock busy_;
 };
 
 }

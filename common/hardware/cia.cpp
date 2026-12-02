@@ -29,12 +29,11 @@ namespace {
 
 constexpr u32 kAllTodBits = 0xFFFFFF;
 constexpr u32 kBitsPerByte = 8;
-// Who holds the lock only shows in a dump; the processor is not known here.
-constexpr u32 kHolder = 0;
 
 }
 
 void Cia::reset(u8 input_mask, u8 input_levels) {
+    busy_.free();
     Timer* timers[] = {&timer_a_, &timer_b_};
     for (Timer* timer : timers) {
         timer->latch.store(0);
@@ -85,7 +84,7 @@ void Cia::set_input(u8 bits, bool high) {
 }
 
 u8 Cia::read(u32 reg, u64 pulses, u64 eclocks) {
-    busy_.lock(kHolder);
+    busy_.lock();
     const u8 value = read_held(reg & kRegisterMask, pulses, eclocks);
     publish_request_due();
     busy_.unlock();
@@ -170,7 +169,7 @@ u8 Cia::read_tod(u32 reg, u64 pulses) {
 }
 
 void Cia::write(u32 reg, u8 value, u64 pulses, u64 eclocks) {
-    busy_.lock(kHolder);
+    busy_.lock();
     write_held(reg & kRegisterMask, value, pulses, eclocks);
     publish_request_due();
     busy_.unlock();

@@ -27,8 +27,6 @@ namespace hombre {
 
 namespace {
 
-// Who holds the lock only shows in a dump; the processor is not known here.
-constexpr u32 kHolder = 0;
 constexpr u32 kLocationHigh = 0x0;
 constexpr u32 kLocationLow = 0x2;
 constexpr u32 kLength = 0x4;
@@ -39,7 +37,8 @@ constexpr u32 kWordsWhenZero = 0x10000;
 }
 
 void Paula::reset() {
-    busy_.lock(kHolder);
+    busy_.free();
+    busy_.lock();
     for (u32 i = 0; i < kChannels; ++i) {
         channels_[i] = Channel{};
         channels_[i].stopped = true;
@@ -58,7 +57,7 @@ void Paula::write(u32 reg, u16 value) {
         return;
     }
     const u32 index = (reg - AUD0LCH) / kChannelStride;
-    busy_.lock(kHolder);
+    busy_.lock();
     Channel& c = channels_[index];
     switch ((reg - AUD0LCH) % kChannelStride) {
         case kLocationHigh:
@@ -89,7 +88,7 @@ void Paula::write(u32 reg, u16 value) {
 
 void Paula::set_dmacon(u16 dmacon) {
     const bool enabled = (dmacon & kDmaEnable) != 0;
-    busy_.lock(kHolder);
+    busy_.lock();
     for (u32 i = 0; i < kChannels; ++i) {
         Channel& c = channels_[i];
         const bool on = enabled && (dmacon & (1u << i)) != 0;
@@ -108,7 +107,7 @@ void Paula::set_dmacon(u16 dmacon) {
 }
 
 bool Paula::playing(u32 channel) {
-    busy_.lock(kHolder);
+    busy_.lock();
     const bool on = channel < kChannels && channels_[channel].on;
     busy_.unlock();
     return on;
@@ -116,7 +115,7 @@ bool Paula::playing(u32 channel) {
 
 void Paula::apply(PaulaMixer& mixer) {
     Channel taken[kChannels];
-    busy_.lock(kHolder);
+    busy_.lock();
     for (u32 i = 0; i < kChannels; ++i) {
         taken[i] = channels_[i];
         channels_[i].started = false;

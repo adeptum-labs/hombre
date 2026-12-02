@@ -25,7 +25,7 @@
 
 #include "../types.hpp"
 
-#include "../spin_lock.hpp"
+#include "chip_lock.hpp"
 #include "paula_mixer.hpp"
 
 // Paula's four sound channels as a program drives them through AUDxLC,
@@ -91,10 +91,10 @@ private:
     static u32 bytes_of(u16 length);
     void play(PaulaMixer& mixer, u32 index, const Channel& c);
 
-    Channel channels_[kChannels]{};
+    Channel channels_[kChannels];
     // The loop each mixer voice has queued or plays, which apply alone uses.
-    Played loops_[kChannels]{};
-    SpinLock busy_;
+    Played loops_[kChannels];
+    ChipLock busy_;
 };
 
 }
