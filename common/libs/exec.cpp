@@ -5232,7 +5232,8 @@ u32 Exec::create_pool_body(u32 flags, u32 puddle, u32 thresh) {
     if (thresh > puddle) {
         return 0;
     }
-    const u32 pool = alloc_mem(kPoolSize, flags);
+    // The header asks for no memory type: the pool's flags are for its blocks.
+    const u32 pool = alloc_mem(kPoolSize, MEMF_ANY);
     GuestMemory& mem = m_->mem;
     if (pool == 0 || !mem.write32(pool + kPoolFlags, flags) ||
         !mem.write32(pool + kPoolPuddle, puddle) || !mem.write32(pool + kPoolThresh, thresh) ||

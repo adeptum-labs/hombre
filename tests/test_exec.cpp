@@ -659,13 +659,28 @@ void a_pool_gives_its_blocks_the_requirements_it_was_made_with() {
     const u32 in_fast_block = alloc_pooled(r, fast, 64);
     CHECK(in_chip(in_chip_block, 64));
     CHECK(in_fast(in_fast_block, 64));
-    CHECK(in_chip(chip, 16));
+    // The pool's header takes no requirement from the pool.
+    CHECK(in_fast(chip, 16));
     CHECK(in_fast(fast, 16));
     CHECK_EQ(type_through_vector(r, in_chip_block) & MEMF_CHIP, MEMF_CHIP);
     CHECK_EQ(type_through_vector(r, in_fast_block) & MEMF_FAST, MEMF_FAST);
     delete_pool(r, chip);
     delete_pool(r, fast);
     CHECK_EQ(g_exec.free_bytes(), before);
+}
+
+void a_pool_of_fast_memory_is_made_with_no_fast_memory_left() {
+    Rig r;
+    const u32 fast_bytes = g_exec.free_bytes(MEMF_FAST);
+    const u32 all_fast = g_exec.raw_alloc(fast_bytes, MEMF_FAST);
+    CHECK(in_fast(all_fast, fast_bytes));
+    // The header is made with no requirement; the blocks need the fast.
+    const u32 pool = create_pool(r, MEMF_FAST, 1024, 512);
+    CHECK(pool != 0);
+    CHECK(in_chip(pool, 16));
+    CHECK_EQ(alloc_pooled(r, pool, 64), 0u);
+    delete_pool(r, pool);
+    g_exec.raw_free(all_fast, fast_bytes);
 }
 
 void pool_creation_and_allocation_refuse_what_cannot_be_made() {
@@ -8555,6 +8570,7 @@ int main() {
     memory_functions_through_vectors();
     pools_create_allocate_free_and_delete();
     a_pool_gives_its_blocks_the_requirements_it_was_made_with();
+    a_pool_of_fast_memory_is_made_with_no_fast_memory_left();
     pool_creation_and_allocation_refuse_what_cannot_be_made();
     pool_functions_ignore_null_arguments();
     deleting_a_pool_frees_every_block_still_in_it();
