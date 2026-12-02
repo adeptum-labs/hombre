@@ -35,6 +35,13 @@ namespace hombre {
 // whether the tick ends a time slice.
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end);
 
+// Called on the boot processor's timer tick once the USB devices are
+// pumped: moves the mouse's reports on and the pointer on the monitor with
+// them, unless the display is busy, so that the pointer follows the mouse
+// within a tick whatever the tasks do. Intuition still learns of moves and
+// buttons from the tasks' poll.
+void m68k_pointer_tick();
+
 // Runs the 68000 program at `path` on the boot volume with the argument
 // line `args`, as translated code over exec and dos. The guest gets 16 MiB
 // of memory from `pages`, seen through a 24-bit address bus as on a 68000,

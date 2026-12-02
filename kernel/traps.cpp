@@ -259,6 +259,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
         // The USB devices, the log lines and the monitor are the boot CPU's.
         if (this_cpu().cpu_id == 0) {
             monitor_timer_tick(*frame);
+            m68k_pointer_tick();
         }
         return;
     }

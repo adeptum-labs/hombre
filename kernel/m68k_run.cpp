@@ -65,6 +65,7 @@
 #include "../common/hid_mouse.hpp"
 #include "../common/hid_rawkey.hpp"
 #include "../common/irq_ring.hpp"
+#include "../common/mouse_feed.hpp"
 #include "../common/serial.hpp"
 #include "../common/shell.hpp"
 #include "../common/shell_commands.hpp"
@@ -155,6 +156,9 @@ constinit Workbench workbench{};
 constinit DisplayState display{};
 constinit AmigaDisplay amiga_display{};
 constinit PointerState pointer{};
+// The mouse reports between the USB driver and poll_mouse, and the pointer
+// as the monitor shows it: see MouseFeed for who owns what.
+constinit MouseFeed<> mouse_feed{};
 // The default Amiga screen; 0 until it is open.
 constinit u32 amiga_screen = 0;
 // For the system monitor: whether the Amiga screen is on the display, and
@@ -379,6 +383,20 @@ i32 pointer_screen_y() {
     return pointer.screen_y(display.mode_height);
 }
 
+// The feed learns the pointer as Intuition knows it, and whether the shown
+// pointer may run ahead of it: not while input handlers see the mouse.
+void follow_pointer() {
+    mouse_feed.follow(this_cpu().cpu_id, pointer, !input_device.chain_active());
+}
+
+// Where the pointer shows, in pixels of the front screen.
+AmigaDisplay::PointerAt shown_pointer_at() {
+    const MouseFeed<>::Position shown = mouse_feed.shown();
+    const PointerState at(pointer.width(), pointer.height(), shown.x, shown.y);
+    return AmigaDisplay::PointerAt{at.screen_x(display.mode_width),
+                                   at.screen_y(display.mode_height)};
+}
+
 // Hands the framebuffer to the Amiga screen: the kernel's text console stops
 // and the screen is painted in full.
 void show_amiga_screen(const BootInfo& info) {
@@ -397,7 +415,8 @@ void show_amiga_screen(const BootInfo& info) {
     }
     pointer.init(kPointerGridWidth, kPointerGridHeight, kPointerGridWidth / 2,
                  kPointerGridHeight / 2);
-    amiga_display.move_pointer(machine, amiga_screen, pointer_screen_x(), pointer_screen_y());
+    follow_pointer();
+    amiga_display.move_pointer_to(machine, amiga_screen, &shown_pointer_at);
     display.sink = amiga_display.sink();
     amiga_display.follow_pointer_shape(display);
     intuition.screen_to_front(amiga_screen);
@@ -427,8 +446,7 @@ PointerTrace pointer_trace;
 
 void draw_moved_pointer() {
     const u64 start_us = kPointerTrace ? clock_us() : 0;
-    amiga_display.move_pointer(machine, intuition.front_screen(), pointer_screen_x(),
-                               pointer_screen_y());
+    amiga_display.move_pointer_to(machine, intuition.front_screen(), &shown_pointer_at);
     if constexpr (kPointerTrace) {
         if (pointer_trace.moved(clock_us() - start_us)) {
             char line[PointerTrace::kLineBytes];
@@ -558,14 +576,13 @@ void poll_mouse() {
     if constexpr (kPointerTrace) {
         pointer_trace.poll(clock_us());
     }
-    u8 report[4];
+    usb_mouse_service();
+    MouseSample samples[poll_budget];
+    const u32 count = mouse_feed.take(this_cpu().cpu_id, &usb_mouse_take, samples, poll_budget);
     bool moved = false;
     i32 wheel = 0;
-    for (u32 i = 0; i < poll_budget && usb_mouse_poll(report); ++i) {
-        MouseSample sample{};
-        if (!decode_mouse_report(report, sizeof(report), sample)) {
-            continue;
-        }
+    for (u32 i = 0; i < count; ++i) {
+        const MouseSample& sample = samples[i];
         if (input_device.chain_active()) {
             submit_mouse_sample(sample);
             raw_mouse_buttons = sample.buttons;
@@ -596,6 +613,7 @@ void poll_mouse() {
                               pointer_screen_y());
         }
     }
+    follow_pointer();
     if (moved) {
         flush_mouse_move();
     }
@@ -988,6 +1006,7 @@ void input_event(void*, const InputEventData& e) {
     sample.dx = e.x;
     sample.dy = e.y;
     const PointerState::Update update = pointer.apply(sample);
+    follow_pointer();
     if (update.moved) {
         flush_mouse_move();
     }
@@ -1422,7 +1441,7 @@ bool forbid_gadget_pressed(void*, u32 task) {
 }
 
 bool forbid_input_waiting(void*) {
-    return usb_mouse_waiting();
+    return usb_mouse_waiting() || mouse_feed.waiting();
 }
 
 u64 task_host_now_us(void*) {
@@ -2459,6 +2478,14 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
 
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     task_cores_tick(frame, slice_end, jit);
+}
+
+void m68k_pointer_tick() {
+    if (!amiga_display_ready) {
+        return;
+    }
+    (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
+    (void)amiga_display.move_pointer_if_idle(&shown_pointer_at);
 }
 
 void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& drives,
