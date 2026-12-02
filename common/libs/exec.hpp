@@ -141,6 +141,7 @@ constexpr u32 FindSemaphore = 594;
 constexpr u32 AddSemaphore = 600;
 constexpr u32 RemSemaphore = 606;
 constexpr u32 SumKickData = 612;
+constexpr u32 AddMemList = 618;
 constexpr u32 CopyMem = 624;
 constexpr u32 CopyMemQuick = 630;
 constexpr u32 CacheClearU = 636;
@@ -1544,7 +1545,8 @@ private:
 
     m68k::Machine* m_ = nullptr;
     u32 base_ = 0;
-    Region regions_[3]{};  // in MemList order
+    static constexpr u32 kMaxRegions = 8;
+    Region regions_[kMaxRegions]{};  // in MemList order
     u32 region_count_ = 0;
     u32 task_ = 0;
     u32 sig_alloc_ = 0x0000FFFF;  // while no task is set

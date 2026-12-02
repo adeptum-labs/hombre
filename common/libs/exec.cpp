@@ -727,6 +727,49 @@ struct ExecOps {
         native::set_result(m, old);
     }
 
+    // AddMemList: the area at base becomes a region of its own, its header
+    // and first free chunk at its start, and is put on MemList by its
+    // priority. A range that is unaligned, too small for the header and a
+    // chunk, outside guest memory, over the hardware window or memory exec
+    // already hands out, or one the region table has no room for is left
+    // alone. Chip memory out of the reach of 24 bits is allocatable but
+    // stays off the list, as init leaves it.
+    static void add_mem_list_lvo(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        const u32 size = m.cpu.d[0];
+        const u32 base = native::guest_address(m, m.cpu.a[0]);
+        const u64 end = static_cast<u64>(base) + size;
+        if (base == 0 || (base & 7) != 0 || end > m.mem.size ||
+            (base < kHardwareEnd && end > kHardwareStart) ||
+            e.region_count_ == Exec::kMaxRegions) {
+            return;
+        }
+        for (u32 i = 0; i < e.region_count_; ++i) {
+            if (base < e.regions_[i].upper && end > e.regions_[i].header) {
+                return;
+            }
+        }
+        Bus b(m);
+        const u32 attributes = m.cpu.d[1] & 0xFFFF;
+        const u8 priority = static_cast<u8>(m.cpu.d[2]);
+        u32 at = 0;
+        while (at < e.region_count_ &&
+               static_cast<i8>(b.r8(e.regions_[at].header + LN_PRI)) >=
+                   static_cast<i8>(priority)) {
+            ++at;
+        }
+        if (!e.make_region(b, base, static_cast<u32>(end), attributes,
+                           priority)) {
+            return;
+        }
+        std::rotate(e.regions_ + at, e.regions_ + e.region_count_ - 1,
+                    e.regions_ + e.region_count_);
+        b.w32(base + LN_NAME, m.cpu.a[1]);
+        if (!((attributes & MEMF_CHIP) != 0 && base + MH_SIZE >= kHeaderReach)) {
+            enqueue(b, e.base_ + MemList, base);
+        }
+    }
+
     // SumKickData: the checksum of the KickMemPtr MemList chain and the
     // KickTagPtr arrays, as the ROM's delta list has them: each list adds
     // its address, its entry count and its entries' addresses and lengths;
@@ -4135,6 +4178,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::AddSemaphore, ExecOps::add_semaphore_lvo, "AddSemaphore"},
     {exec_lvo::RemSemaphore, ExecOps::rem_semaphore_lvo, "RemSemaphore"},
     {exec_lvo::SumKickData, ExecOps::sum_kick_data, "SumKickData"},
+    {exec_lvo::AddMemList, ExecOps::add_mem_list_lvo, "AddMemList"},
     {exec_lvo::CopyMem, ExecOps::copy_mem, "CopyMem"},
     {exec_lvo::CopyMemQuick, ExecOps::copy_mem, "CopyMemQuick"},
     {exec_lvo::CacheClearU, ExecOps::cache_clear, "CacheClearU"},

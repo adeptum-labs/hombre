@@ -104,6 +104,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::GetCC, 528u);
     CHECK_EQ(exec_lvo::OpenLibrary, 552u);
     CHECK_EQ(exec_lvo::SumKickData, 612u);
+    CHECK_EQ(exec_lvo::AddMemList, 618u);
     CHECK_EQ(exec_lvo::CopyMem, 624u);
     CHECK_EQ(exec_lvo::CopyMemQuick, 630u);
     CHECK_EQ(exec_lvo::CacheClearU, 636u);
@@ -8866,6 +8867,71 @@ void set_sr_changes_the_condition_codes_only() {
     CHECK_EQ(r.cpu().sr, 0x27FFu);
 }
 
+void add_mem_list_makes_the_region_allocatable() {
+    Rig r;
+    constexpr u32 kBase = 0x2000;
+    constexpr u32 kBytes = 0x1000;
+    const u32 fast = r.get32(r.base() + MemList + LH_HEAD);
+    const u32 chip = r.get32(fast + LN_SUCC);
+    const u32 name = r.str(kData + 0x600, "added memory");
+    const u32 before = g_exec.free_bytes();
+    r.cpu().d[0] = kBytes;
+    r.cpu().d[1] = MEMF_PUBLIC;
+    r.cpu().d[2] = 5;
+    r.cpu().a[0] = kBase;
+    r.cpu().a[1] = name;
+    CHECK_EQ(r.exec(exec_lvo::AddMemList), ExitReason::Halt);
+    CHECK_EQ(r.get8(kBase + LN_TYPE), NT_MEMORY);
+    CHECK_EQ(r.get8(kBase + LN_PRI), 5u);
+    CHECK_EQ(r.get16(kBase + MH_ATTRIBUTES), MEMF_PUBLIC);
+    CHECK_EQ(r.get32(kBase + LN_NAME), name);
+    CHECK_EQ(r.get32(kBase + MH_FIRST), kBase + MH_SIZE);
+    CHECK_EQ(r.get32(kBase + MH_LOWER), kBase + MH_SIZE);
+    CHECK_EQ(r.get32(kBase + MH_UPPER), kBase + kBytes);
+    CHECK_EQ(r.get32(kBase + MH_FREE), kBytes - MH_SIZE);
+    CHECK_EQ(r.get32(kBase + MH_SIZE + MC_NEXT), 0u);
+    CHECK_EQ(r.get32(kBase + MH_SIZE + MC_BYTES), kBytes - MH_SIZE);
+    CHECK(r.walk(r.base() + MemList) == (std::vector<u32>{kBase, fast, chip}));
+    CHECK_EQ(g_exec.free_bytes(), before + kBytes - MH_SIZE);
+    // The highest priority region is where AllocMem looks first.
+    r.cpu().d[0] = 100;
+    r.cpu().d[1] = MEMF_ANY;
+    CHECK_EQ(r.exec(exec_lvo::AllocMem), ExitReason::Halt);
+    const u32 block = r.cpu().d[0];
+    CHECK_EQ(block, kBase + MH_SIZE);
+    CHECK_EQ(r.get32(kBase + MH_FREE), kBytes - MH_SIZE - 104);
+    r.cpu().a[1] = block;
+    r.cpu().d[0] = 100;
+    CHECK_EQ(r.exec(exec_lvo::FreeMem), ExitReason::Halt);
+    CHECK_EQ(r.get32(kBase + MH_FREE), kBytes - MH_SIZE);
+    CHECK_EQ(g_exec.free_bytes(), before + kBytes - MH_SIZE);
+}
+
+void add_mem_list_leaves_bad_ranges_alone() {
+    Rig r;
+    const std::vector<u32> headers = r.walk(r.base() + MemList);
+    const u32 before = g_exec.free_bytes();
+    const u32 name = r.str(kData + 0x700, "bad");
+    struct Bad {
+        u32 base;
+        u32 bytes;
+    };
+    const Bad bad[] = {{0x2000, MH_SIZE + MC_SIZE - 1}, {0x2004, 0x1000},
+                       {kTestGuestBytes - 8, 0x1000}, {0, 0x1000},
+                       {headers[0] + 0x800, 0x1000}, {headers[0] - 8, 0x100}};
+    for (const Bad& one : bad) {
+        r.cpu().d[0] = one.bytes;
+        r.cpu().d[1] = MEMF_PUBLIC;
+        r.cpu().d[2] = 0;
+        r.cpu().a[0] = one.base;
+        r.cpu().a[1] = name;
+        CHECK_EQ(r.exec(exec_lvo::AddMemList), ExitReason::Halt);
+    }
+    CHECK(r.walk(r.base() + MemList) == headers);
+    CHECK_EQ(g_exec.free_bytes(), before);
+    CHECK(g_lines.empty());
+}
+
 void debug_logs_and_changes_nothing() {
     Rig r;
     r.cpu().d[0] = 0x12345678;
@@ -9124,6 +9190,8 @@ int main() {
     sum_kick_data_adds_the_mem_lists_and_tag_arrays();
     sum_kick_data_bounds_cycles_and_bad_pointers();
     set_sr_changes_the_condition_codes_only();
+    add_mem_list_makes_the_region_allocatable();
+    add_mem_list_leaves_bad_ranges_alone();
     debug_logs_and_changes_nothing();
     a_patched_debug_is_called();
     a_new_task_has_the_standard_trap_handler();
