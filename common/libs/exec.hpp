@@ -140,6 +140,7 @@ constexpr u32 ReleaseSemaphoreList = 588;
 constexpr u32 FindSemaphore = 594;
 constexpr u32 AddSemaphore = 600;
 constexpr u32 RemSemaphore = 606;
+constexpr u32 SumKickData = 612;
 constexpr u32 CopyMem = 624;
 constexpr u32 CopyMemQuick = 630;
 constexpr u32 CacheClearU = 636;
@@ -250,6 +251,9 @@ constexpr u32 SoftInts = 434;
 constexpr u32 VBlankFrequency = 530;
 constexpr u32 PowerSupplyFrequency = 531;
 constexpr u32 SemaphoreList = 532;
+constexpr u32 KickMemPtr = 546;
+constexpr u32 KickTagPtr = 550;
+constexpr u32 KickCheckSum = 554;
 constexpr u32 ex_EClockFrequency = 568;
 constexpr u32 SYSBASESIZE = 632;
 

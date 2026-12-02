@@ -103,6 +103,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::RawDoFmt, 522u);
     CHECK_EQ(exec_lvo::GetCC, 528u);
     CHECK_EQ(exec_lvo::OpenLibrary, 552u);
+    CHECK_EQ(exec_lvo::SumKickData, 612u);
     CHECK_EQ(exec_lvo::CopyMem, 624u);
     CHECK_EQ(exec_lvo::CopyMemQuick, 630u);
     CHECK_EQ(exec_lvo::CacheClearU, 636u);
@@ -183,6 +184,9 @@ void layout_matches_the_ndk() {
     CHECK_EQ(PowerSupplyFrequency, at + 1);
     at += 2;
     CHECK_EQ(SemaphoreList, at);
+    CHECK_EQ(KickMemPtr, at + LH_SIZE);
+    CHECK_EQ(KickTagPtr, KickMemPtr + 4);
+    CHECK_EQ(KickCheckSum, KickTagPtr + 4);
     at += LH_SIZE + 4 + 4 + 4 + 2 + 4 + 4;  // ..KickCheckSum, ex_Pad0, LaunchPoint, RamLibPrivate
     CHECK_EQ(ex_EClockFrequency, at);
     at += 4 + 4 + 4 + 5 * 4 + 4 + 3 * 4 + 12 + 4;  // ..ex_MemHandler
@@ -8769,6 +8773,70 @@ void rem_library_calls_the_expunge_vector() {
     CHECK_EQ(r.exec(exec_lvo::RemLibrary), ExitReason::BusError);
 }
 
+u32 sum_kick_data(Rig& r) {
+    CHECK_EQ(r.exec(exec_lvo::SumKickData), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+void sum_kick_data_adds_the_mem_lists_and_tag_arrays() {
+    Rig r;
+    const u32 list = kData + 0x200;
+    const u32 list2 = kData + 0x240;
+    const u32 tags = kData + 0x300;
+    const u32 more_tags = kData + 0x380;
+    CHECK_EQ(sum_kick_data(r), 0u);
+    r.put32(list + LN_SUCC, list2);
+    r.put16(list + ML_NUMENTRIES, 2);
+    r.put32(list + ML_ME + 0 * ME_SIZE + ME_ADDR, 0x11111111);
+    r.put32(list + ML_ME + 0 * ME_SIZE + ME_LENGTH, 0x100);
+    r.put32(list + ML_ME + 1 * ME_SIZE + ME_ADDR, 0x22222222);
+    r.put32(list + ML_ME + 1 * ME_SIZE + ME_LENGTH, 0x200);
+    r.put32(list2 + LN_SUCC, 0);
+    r.put16(list2 + ML_NUMENTRIES, 1);
+    r.put32(list2 + ML_ME + ME_ADDR, 0x33333333);
+    r.put32(list2 + ML_ME + ME_LENGTH, 0x300);
+    r.put32(tags + 0, 0x44444444);
+    r.put32(tags + 4, 0x80000000u | more_tags);
+    r.put32(more_tags + 0, 0x55555555);
+    r.put32(more_tags + 4, 0);
+    r.put32(r.base() + KickMemPtr, list);
+    r.put32(r.base() + KickTagPtr, tags);
+    const u32 expected = list + 2u + 0x11111111u + 0x100u + 0x22222222u + 0x200u +
+                         list2 + 1u + 0x33333333u + 0x300u + 0x44444444u + 0x55555555u;
+    CHECK_EQ(sum_kick_data(r), expected);
+    // The checksum is returned, not stored in ExecBase.
+    r.put32(r.base() + KickCheckSum, 0xDEADBEEF);
+    CHECK_EQ(sum_kick_data(r), expected);
+    CHECK_EQ(r.get32(r.base() + KickCheckSum), 0xDEADBEEFu);
+}
+
+void sum_kick_data_bounds_cycles_and_bad_pointers() {
+    Rig r;
+    const u32 list = kData + 0x400;
+    r.put32(list + LN_SUCC, list);
+    r.put16(list + ML_NUMENTRIES, 1);
+    r.put32(list + ML_ME + ME_ADDR, 1);
+    r.put32(list + ML_ME + ME_LENGTH, 2);
+    r.put32(r.base() + KickMemPtr, list);
+    const u32 per_list = list + 1u + 1u + 2u;
+    CHECK_EQ(sum_kick_data(r), per_list * 4096u);
+    CHECK(logged_containing("has no end"));
+    // An array that links to itself.
+    const u32 tags = kData + 0x500;
+    r.put32(tags, 0x80000000u | tags);
+    r.put32(r.base() + KickMemPtr, 0);
+    r.put32(r.base() + KickTagPtr, tags);
+    g_lines.clear();
+    CHECK_EQ(sum_kick_data(r), 0u);
+    CHECK(logged_containing("has no end"));
+    // A pointer outside guest memory ends the run at the read.
+    r.put32(r.base() + KickTagPtr, 0);
+    r.put32(r.base() + KickMemPtr, kTestGuestBytes - 4);
+    r.cpu().d[0] = 0x1234;
+    CHECK_EQ(r.exec(exec_lvo::SumKickData), ExitReason::BusError);
+    CHECK_EQ(r.cpu().d[0], 0x1234u);
+}
+
 void set_sr_changes_the_condition_codes_only() {
     Rig r;
     r.cpu().sr = 0x2700;
@@ -9053,6 +9121,8 @@ int main() {
     stack_swap_ends_at_a_bad_struct_or_pointer();
     a_patched_stack_swap_is_called();
     rem_library_calls_the_expunge_vector();
+    sum_kick_data_adds_the_mem_lists_and_tag_arrays();
+    sum_kick_data_bounds_cycles_and_bad_pointers();
     set_sr_changes_the_condition_codes_only();
     debug_logs_and_changes_nothing();
     a_patched_debug_is_called();

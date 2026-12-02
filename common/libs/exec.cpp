@@ -727,6 +727,60 @@ struct ExecOps {
         native::set_result(m, old);
     }
 
+    // SumKickData: the checksum of the KickMemPtr MemList chain and the
+    // KickTagPtr arrays, as the ROM's delta list has them: each list adds
+    // its address, its entry count and its entries' addresses and lengths;
+    // each tag array adds its pointers up to its terminator, a pointer with
+    // bit 31 set leading to the next array instead. Cycles and sizes past
+    // the bounds end the walk with what was summed so far.
+    static void sum_kick_data(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        Bus b(m);
+        u32 sum = 0;
+        u32 list = b.r32(e.base_ + KickMemPtr);
+        for (u32 lists = 0; list != 0 && b.ok(); ++lists) {
+            if (lists == kMaxMemLists) {
+                log_endless_list(list);
+                break;
+            }
+            const u32 entries = b.r16(list + ML_NUMENTRIES);
+            sum += list;
+            sum += entries;
+            for (u32 i = 0; i < entries; ++i) {
+                const u32 at = list + ML_ME + i * ME_SIZE;
+                sum += b.r32(at + ME_ADDR);
+                sum += b.r32(at + ME_LENGTH);
+            }
+            list = b.r32(list + LN_SUCC);
+        }
+        u32 tags = b.r32(e.base_ + KickTagPtr);
+        for (u32 arrays = 0; tags != 0 && b.ok(); ++arrays) {
+            if (arrays == kMaxMemLists) {
+                log_endless_list(tags);
+                break;
+            }
+            const u32 array = tags;
+            for (u32 i = 0;; ++i) {
+                if (i == kMaxListNodes) {
+                    log_endless_list(array);
+                    tags = 0;
+                    break;
+                }
+                const u32 tag = b.r32(array + i * 4);
+                if (!b.ok() || tag == 0) {
+                    tags = 0;
+                    break;
+                }
+                if ((tag & 0x80000000u) != 0) {
+                    tags = tag & 0x7FFFFFFFu;
+                    break;
+                }
+                sum += tag;
+            }
+        }
+        native::set_result(m, sum);
+    }
+
     // --- lists -----------------------------------------------------------
 
     static void insert_node(void*, Machine& m) {
@@ -4080,6 +4134,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::FindSemaphore, ExecOps::find_semaphore_lvo, "FindSemaphore"},
     {exec_lvo::AddSemaphore, ExecOps::add_semaphore_lvo, "AddSemaphore"},
     {exec_lvo::RemSemaphore, ExecOps::rem_semaphore_lvo, "RemSemaphore"},
+    {exec_lvo::SumKickData, ExecOps::sum_kick_data, "SumKickData"},
     {exec_lvo::CopyMem, ExecOps::copy_mem, "CopyMem"},
     {exec_lvo::CopyMemQuick, ExecOps::copy_mem, "CopyMemQuick"},
     {exec_lvo::CacheClearU, ExecOps::cache_clear, "CacheClearU"},
