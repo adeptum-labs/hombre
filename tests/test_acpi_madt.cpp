@@ -178,6 +178,66 @@ void rsdt_lists_processors() {
     CHECK_EQ(list.processors[1].apic_id, 9u);
 }
 
+// An RSDP of revision 2 or later that names both roots, the RSDT at
+// offset 16 and the XSDT at offset 24.
+void put_rsdp_both(u32 rsdt, u64 xsdt) {
+    put_text(kRsdp, "RSD PTR ", 8);
+    memory[kRsdp + 15] = 2;
+    put_u32(kRsdp + 16, rsdt);
+    put_u32(kRsdp + 20, 36);
+    put_u64(kRsdp + 24, xsdt);
+    seal(kRsdp + 8, kRsdp, 20);
+    seal(kRsdp + 32, kRsdp, 36);
+}
+
+// One processor with APIC id 5 in a MADT that both roots list.
+void put_tables_for_fallback() {
+    clear_memory();
+    u32 at = open_madt();
+    at += put_local_apic(at, 0, 5, 1);
+    close_madt(at);
+    put_root(kRsdt, "RSDT", false, kMadt);
+    put_root(kXsdt, "XSDT", true, kMadt);
+}
+
+void revision_0_reads_the_rsdt() {
+    put_tables_for_fallback();
+    put_rsdp(0, false, kRsdt);
+    const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
+    CHECK_EQ(list.count, 1u);
+    CHECK_EQ(list.processors[0].apic_id, 5u);
+}
+
+void rsdt_stands_in_for_a_missing_or_broken_xsdt() {
+    // No XSDT address.
+    put_tables_for_fallback();
+    put_rsdp_both(kRsdt, 0);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 1u);
+
+    // The extended part of the RSDP fails its checksum.
+    put_tables_for_fallback();
+    put_rsdp_both(kRsdt, kXsdt);
+    memory[kRsdp + 32] = static_cast<u8>(memory[kRsdp + 32] ^ 1);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 1u);
+
+    // The XSDT fails its checksum.
+    put_tables_for_fallback();
+    put_rsdp_both(kRsdt, kXsdt);
+    memory[kXsdt + 9] = static_cast<u8>(memory[kXsdt + 9] ^ 1);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 1u);
+
+    // The XSDT points at something other than a MADT.
+    put_tables_for_fallback();
+    put_root(kXsdt, "XSDT", true, kRsdt);
+    put_rsdp_both(kRsdt, kXsdt);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 1u);
+
+    // Neither root is valid.
+    put_tables_for_fallback();
+    put_rsdp_both(0, 0);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 0u);
+}
+
 void bad_checksum_gives_empty_list() {
     clear_memory();
     u32 at = open_madt();
@@ -293,6 +353,8 @@ void absent_apic_ids_are_skipped() {
 int main() {
     xsdt_lists_both_entry_kinds();
     rsdt_lists_processors();
+    revision_0_reads_the_rsdt();
+    rsdt_stands_in_for_a_missing_or_broken_xsdt();
     bad_checksum_gives_empty_list();
     truncated_entry_ends_the_walk();
     no_madt_gives_empty_list();

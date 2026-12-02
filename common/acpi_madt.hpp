@@ -136,11 +136,13 @@ inline const u8* find_table(u64 phys, AcpiRead read, const char* signature) {
     return table != nullptr && checksum_holds(table, length) ? table : nullptr;
 }
 
-// The root table the RSDP names: the XSDT from revision 2 on, the RSDT
-// before it.
+// The root tables the RSDP names: the RSDT, and from revision 2 on the
+// XSDT, 0 where there is none. An RSDP of revision 2 or later whose
+// extended part fails its length or checksum still names its RSDT, which
+// its first 20 bytes hold under their own checksum.
 struct Root {
-    u64 phys = 0;
-    bool extended = false;
+    u64 rsdt = 0;
+    u64 xsdt = 0;
 };
 
 inline bool read_root(u64 rsdp_phys, AcpiRead read, Root& root) {
@@ -149,24 +151,36 @@ inline bool read_root(u64 rsdp_phys, AcpiRead read, Root& root) {
         !checksum_holds(rsdp, kRsdpBytes)) {
         return false;
     }
-    if (rsdp[15] < 2) {
-        root = Root{load_u32(rsdp + 16), false};
-        return root.phys != 0;
+    root = Root{load_u32(rsdp + 16), 0};
+    if (rsdp[15] >= 2) {
+        const u8* extended = read(rsdp_phys, kRsdpExtendedBytes);
+        const u32 length = extended != nullptr ? load_u32(extended + 20) : 0;
+        if (length >= kRsdpExtendedBytes && length <= kMaxTableBytes) {
+            const u8* whole = read(rsdp_phys, length);
+            if (whole != nullptr && checksum_holds(whole, length)) {
+                root.xsdt = load_u64(whole + 24);
+            }
+        }
     }
-    const u8* extended = read(rsdp_phys, kRsdpExtendedBytes);
-    if (extended == nullptr) {
-        return false;
+    return root.rsdt != 0 || root.xsdt != 0;
+}
+
+// The MADT the root table at `phys` lists, or nullptr.
+inline const u8* find_madt(u64 phys, bool extended, AcpiRead read) {
+    const u32 entry_bytes = extended ? 8 : 4;
+    const u8* table = find_table(phys, read, extended ? "XSDT" : "RSDT");
+    if (table == nullptr) {
+        return nullptr;
     }
-    const u32 length = load_u32(extended + 20);
-    if (length < kRsdpExtendedBytes || length > kMaxTableBytes) {
-        return false;
+    const u32 length = load_u32(table + 4);
+    for (u32 offset = kSdtHeaderBytes; offset + entry_bytes <= length; offset += entry_bytes) {
+        const u64 entry = extended ? load_u64(table + offset) : load_u32(table + offset);
+        const u8* madt = entry != 0 ? find_table(entry, read, "APIC") : nullptr;
+        if (madt != nullptr) {
+            return madt;
+        }
     }
-    const u8* whole = read(rsdp_phys, length);
-    if (whole == nullptr || !checksum_holds(whole, length)) {
-        return false;
-    }
-    root = Root{load_u64(whole + 24), true};
-    return root.phys != 0;
+    return nullptr;
 }
 
 inline void note_processor(const AcpiProcessor& processor, AcpiProcessorList& list) {
@@ -216,8 +230,9 @@ inline bool acpi_processor_enabled(const AcpiProcessor& processor) {
 }
 
 // The processors the firmware's MADT lists as enabled or online capable, in
-// table order and each APIC id once. Empty when there is no RSDP, or a table
-// fails its length or its checksum. The list also counts every processor
+// table order and each APIC id once, read through the XSDT or, without a
+// usable one, the RSDT. Empty when there is no RSDP, or the tables fail
+// their lengths or checksums. The list also counts every processor
 // entry with an APIC id, and the enabled ones among them.
 inline AcpiProcessorList acpi_read_processors(u64 rsdp_phys, AcpiRead read) {
     AcpiProcessorList list{};
@@ -225,21 +240,14 @@ inline AcpiProcessorList acpi_read_processors(u64 rsdp_phys, AcpiRead read) {
     if (rsdp_phys == 0 || read == nullptr || !acpi_detail::read_root(rsdp_phys, read, root)) {
         return list;
     }
-    const u32 entry_bytes = root.extended ? 8 : 4;
-    const u8* table = acpi_detail::find_table(root.phys, read, root.extended ? "XSDT" : "RSDT");
-    if (table == nullptr) {
-        return list;
+    // The XSDT first; the RSDT when there is none, or it or its MADT is
+    // broken, as on boards that only half fill in ACPI 2.0.
+    const u8* madt = root.xsdt != 0 ? acpi_detail::find_madt(root.xsdt, true, read) : nullptr;
+    if (madt == nullptr && root.rsdt != 0) {
+        madt = acpi_detail::find_madt(root.rsdt, false, read);
     }
-    const u32 length = acpi_detail::load_u32(table + 4);
-    for (u32 offset = acpi_detail::kSdtHeaderBytes; offset + entry_bytes <= length;
-         offset += entry_bytes) {
-        const u64 phys = root.extended ? acpi_detail::load_u64(table + offset)
-                                       : acpi_detail::load_u32(table + offset);
-        const u8* madt = phys != 0 ? acpi_detail::find_table(phys, read, "APIC") : nullptr;
-        if (madt != nullptr) {
-            acpi_detail::add_processors(madt, list);
-            break;
-        }
+    if (madt != nullptr) {
+        acpi_detail::add_processors(madt, list);
     }
     return list;
 }
