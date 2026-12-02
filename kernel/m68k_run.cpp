@@ -91,6 +91,9 @@
 
 namespace hombre {
 
+// With the chip set's display, further down.
+void give_back_standard_soon();
+
 namespace {
 
 using m68k::ExitReason;
@@ -1516,6 +1519,7 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
     if (takes_the_copper(address)) {
         copper_owner = running_task();
+        give_back_standard_soon();
     }
 }
 
@@ -2604,6 +2608,67 @@ void draw_copper_lines(Put put, bool whole) {
     }
 }
 
+// The video standard BEAMCON0's PAL bit picks while a program has the
+// copper, as on an ECS Agnus. The system's display keeps the bit at the
+// standard it runs at, as graphics.library does, so that a program that
+// leaves BEAMCON0 alone keeps that standard; it changes the bit only when
+// its standard changes, so a program's own value stands until then. The
+// system's standard comes back with its display. Exec and graphics keep
+// theirs throughout: the program changed the chips, not the system.
+//
+// The tick alone changes these; a program that gives the copper back reads
+// them, to give the system's standard back at once (give_back_standard_soon).
+constinit bool standard_taken = false;
+constinit VideoStandard system_standard = VideoStandard::Ntsc;
+constinit u8 beamcon_standard = 0xFF;
+
+// The program pointed the copper back at the system's list, or turned it
+// off: the system's standard comes back at once, so that a screen it opens
+// next is of that standard. The tick finishes the change, and makes it when
+// this cannot.
+void give_back_standard_soon() {
+    if (__atomic_load_n(&standard_taken, __ATOMIC_ACQUIRE) && !chipset_wanted()) {
+        (void)g_video_timing.try_select(system_standard);
+    }
+}
+
+void follow_system_standard() {
+    if (standard_taken) {
+        if (!g_video_timing.try_select(system_standard)) {
+            return;
+        }
+        __atomic_store_n(&standard_taken, false, __ATOMIC_RELEASE);
+        beamcon_standard = 0xFF;
+        monitor_log("display: system video standard back");
+    }
+    const VideoStandard standard = g_video_timing.standard();
+    if (beamcon_standard == static_cast<u8>(standard)) {
+        return;
+    }
+    beamcon_standard = static_cast<u8>(standard);
+    CustomChips& chips = amiga_hardware.custom();
+    const u16 others = chips.beamcon0() & static_cast<u16>(~CustomChips::kBeamconPal);
+    chips.write_word(CustomChips::BEAMCON0,
+                     standard == VideoStandard::Pal ? others | CustomChips::kBeamconPal : others);
+}
+
+void follow_program_standard() {
+    const bool pal = (amiga_hardware.custom().beamcon0() & CustomChips::kBeamconPal) != 0;
+    const VideoStandard wanted = pal ? VideoStandard::Pal : VideoStandard::Ntsc;
+    const VideoStandard standard = g_video_timing.standard();
+    if (standard == wanted) {
+        return;
+    }
+    if (!standard_taken) {
+        system_standard = standard;
+    }
+    if (g_video_timing.try_select(wanted)) {
+        __atomic_store_n(&standard_taken, true, __ATOMIC_RELEASE);
+        monitor_log(wanted == VideoStandard::Pal ? "display: program picked PAL"
+                                                 : "display: program picked NTSC");
+    }
+}
+
 // The chip set's display, from the boot processor's tick, which comes under
 // Forbid too: shown while a program has the copper, the front screen again
 // once it gives it back.
@@ -2615,8 +2680,10 @@ void chipset_tick() {
             display.palette_dirty = true;
             monitor_log("display: front screen back");
         }
+        follow_system_standard();
         return;
     }
+    follow_program_standard();
     VideoNow now{};
     if (!g_video_timing.try_at(clock_us(), now)) {
         return;

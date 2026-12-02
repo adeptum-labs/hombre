@@ -106,6 +106,7 @@ public:
     static constexpr u16 kCopperDma = 0x0080;   // COPEN
     static constexpr u16 kCopperDanger = 0x0002;  // COPCON CDANG
     static constexpr u16 kVerticalBlank = 0x0020;  // INTREQ VERTB
+    static constexpr u16 kBeamconPal = 0x0020;     // BEAMCON0 PAL
     static constexpr u16 kPotgorIdle = 0xFF00;
     static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
 
