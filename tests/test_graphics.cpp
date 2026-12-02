@@ -387,6 +387,54 @@ void draw_moves_cp_and_sets_pixels() {
     CHECK_EQ(read_pixel(r, s.rp, 11, 3), 0u);
 }
 
+void draw_to(GfxRig& r, u32 rp, i32 x, i32 y) {
+    r.cpu().a[1] = rp;
+    r.cpu().d[0] = static_cast<u32>(x);
+    r.cpu().d[1] = static_cast<u32>(y);
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::Draw), ExitReason::Halt);
+}
+
+// In COMPLEMENT a line turns over the planes the RastPort's mask lets
+// through, so a box drawn twice, side by side, leaves no trace.
+void draw_complements_in_complement_mode() {
+    GfxRig r;
+    const Surface s = make_surface(r, kBitmap, kRastPort);
+    r.graphics.set_pens(s.rp, 2, 0, JAM2);
+    rect_fill(r, s.rp, 0, 0, 3, 3);
+    r.graphics.set_pens(s.rp, 1, 0, COMPLEMENT);
+    move(r, s.rp, 0, 1);
+    draw_to(r, s.rp, 6, 1);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 1), 1u);
+    CHECK_EQ(read_pixel(r, s.rp, 3, 1), 1u);
+    CHECK_EQ(read_pixel(r, s.rp, 4, 1), 3u);
+    CHECK_EQ(read_pixel(r, s.rp, 6, 1), 3u);
+    CHECK_EQ(read_pixel(r, s.rp, 7, 1), 0u);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 0), 2u);
+    move(r, s.rp, 0, 1);
+    draw_to(r, s.rp, 6, 1);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 1), 2u);
+    CHECK_EQ(read_pixel(r, s.rp, 6, 1), 0u);
+
+    constexpr i32 kSides[4][4] = {{2, 2, 12, 2}, {12, 2, 12, 9}, {12, 9, 2, 9}, {2, 9, 2, 2}};
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& side : kSides) {
+            move(r, s.rp, side[0], side[1]);
+            draw_to(r, s.rp, side[2], side[3]);
+        }
+        CHECK_EQ(read_pixel(r, s.rp, 7, 2), pass == 0 ? 3u : 0u);
+    }
+    for (i32 y = 0; y < 12; ++y) {
+        for (i32 x = 0; x < 14; ++x) {
+            CHECK_EQ(read_pixel(r, s.rp, x, y), x <= 3 && y <= 3 ? 2u : 0u);
+        }
+    }
+
+    r.put8(s.rp + rp_Mask, 1);
+    move(r, s.rp, 0, 0);
+    draw_to(r, s.rp, 0, 0);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 0), 3u);
+}
+
 void text_draws_glyphs_advances_cp_and_returns_nothing_unsafe() {
     GfxRig r;
     const Surface s = make_surface(r, kBitmap, kRastPort);
@@ -3713,6 +3761,7 @@ int main() {
     get_and_free_color_map_build_a_v39_map();
     write_then_read_pixel_vectors();
     draw_moves_cp_and_sets_pixels();
+    draw_complements_in_complement_mode();
     text_draws_glyphs_advances_cp_and_returns_nothing_unsafe();
     jam2_text_of_spaces_clears_its_cells();
     text_length_is_8_per_char();

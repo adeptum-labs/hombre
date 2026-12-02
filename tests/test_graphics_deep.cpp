@@ -110,6 +110,25 @@ void draw_and_text_on_deep_rastport() {
     r.cpu().d[1] = 20;
     r.call(Base::Graphics, lvo::Draw);
     CHECK_EQ(value_at(r, bm, 15, 20), 0xFFFFFFFFu);
+    // COMPLEMENT turns the colour over, and a second line puts it back.
+    r.cpu().a[1] = kRp;
+    r.cpu().d[0] = ndk::COMPLEMENT;
+    r.call(Base::Graphics, lvo::SetDrMd);
+    for (const u32 expected : {0xFF000000u, 0xFFFFFFFFu}) {
+        r.cpu().a[1] = kRp;
+        r.cpu().d[0] = 10;
+        r.cpu().d[1] = 20;
+        r.call(Base::Graphics, lvo::Move);
+        r.cpu().a[1] = kRp;
+        r.cpu().d[0] = 12;
+        r.cpu().d[1] = 20;
+        r.call(Base::Graphics, lvo::Draw);
+        CHECK_EQ(value_at(r, bm, 11, 20), expected);
+        CHECK_EQ(value_at(r, bm, 13, 20), 0xFFFFFFFFu);
+    }
+    r.cpu().a[1] = kRp;
+    r.cpu().d[0] = ndk::JAM2;
+    r.call(Base::Graphics, lvo::SetDrMd);
     r.str(kArray, "Hi");
     r.cpu().a[1] = kRp;
     r.cpu().d[0] = 0;

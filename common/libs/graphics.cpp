@@ -4410,9 +4410,11 @@ void Graphics::draw_line_body(u32 rp, i32 x1, i32 y1) {
     }
     Rect dirty{0, 0, -1, -1};
     if (v.ok) {
+        const raster::Pens p = pens(b, rp);
         dirty = raster::draw_line(b, v.bitmap, v.clip, cp_x(b, rp) + v.origin_x,
                                   cp_y(b, rp) + v.origin_y, x1 + v.origin_x, y1 + v.origin_y,
-                                  pens(b, rp).fg);
+                                  p.fg, (p.mode & ~ndk::INVERSVID) == ndk::COMPLEMENT,
+                                  b.r8(rp + ndk::rp_Mask));
     }
     // The pen moves even where the line cannot be drawn for a lock.
     b.w16(rp + ndk::rp_cp_x, static_cast<u32>(x1));

@@ -459,8 +459,24 @@ Rect fill_rect_part(native::Bus& bus, const Bitmap& bitmap, const Clip& clip, Re
                 static_cast<i32>(bottom)};
 }
 
+// Turns over the bits of mask in the pixel's pen, as COMPLEMENT does.
+void complement_plot(native::Bus& bus, const Bitmap& bitmap, const Clip& clip, i64 x, i64 y,
+                     u32 mask, Rect& dirty) {
+    if (!visible(bitmap, clip, x, y)) {
+        return;
+    }
+    if (bitmap.deep) {
+        chunky::complement(bus, bitmap, x, y, x, y, mask);
+    } else {
+        const i32 px = static_cast<i32>(x);
+        const i32 py = static_cast<i32>(y);
+        write_pixel(bus, bitmap, px, py, read_pixel(bus, bitmap, px, py) ^ mask);
+    }
+    grow(dirty, static_cast<i32>(x), static_cast<i32>(y));
+}
+
 Rect draw_line_part(native::Bus& bus, const Bitmap& bitmap, const Clip& clip, i32 x0, i32 y0,
-                    i32 x1, i32 y1, u32 pen) {
+                    i32 x1, i32 y1, u32 pen, bool complement, u32 mask) {
     Rect dirty = empty_rect();
     i64 x = x0;
     i64 y = y0;
@@ -470,7 +486,11 @@ Rect draw_line_part(native::Bus& bus, const Bitmap& bitmap, const Clip& clip, i3
     const i64 step_y = y0 < y1 ? 1 : -1;
     i64 error = dx + dy;
     for (u32 step = 0; step < kMaxLineSteps; ++step) {
-        plot(bus, bitmap, clip, x, y, pen, dirty);
+        if (complement) {
+            complement_plot(bus, bitmap, clip, x, y, mask, dirty);
+        } else {
+            plot(bus, bitmap, clip, x, y, pen, dirty);
+        }
         if (x == x1 && y == y1) {
             break;
         }
@@ -629,11 +649,14 @@ inline Rect complement_rect(native::Bus& bus, const Bitmap& bitmap, const Clip& 
     return dirty;
 }
 
+// With complement, each pixel of the line has the bits of mask turned over
+// instead of taking the pen.
 inline Rect draw_line(native::Bus& bus, const Bitmap& bitmap, const Clip& clip, i32 x0, i32 y0,
-                      i32 x1, i32 y1, u32 pen) {
+                      i32 x1, i32 y1, u32 pen, bool complement = false, u32 mask = 0xFF) {
     Rect dirty = empty_rect();
     walk_clip(bus, clip, [&](const Clip& part) {
-        dirty = unite_rects(dirty, draw_line_part(bus, bitmap, part, x0, y0, x1, y1, pen));
+        dirty = unite_rects(dirty, draw_line_part(bus, bitmap, part, x0, y0, x1, y1, pen,
+                                                  complement, mask));
         return true;
     });
     return dirty;
