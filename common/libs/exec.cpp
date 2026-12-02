@@ -619,6 +619,15 @@ struct ExecOps {
         add_tail(b, m.cpu.a[0], m.cpu.a[1]);
     }
 
+    // NewMinList: a MinList is the three pointers of a List, with no type.
+    static void new_min_list(void*, Machine& m) {
+        Bus b(m);
+        const u32 list = m.cpu.a[0];
+        b.w32(list + LH_HEAD, list + LH_TAIL);
+        b.w32(list + LH_TAIL, 0);
+        b.w32(list + LH_TAILPRED, list + LH_HEAD);
+    }
+
     static void remove_node(void*, Machine& m) {
         Bus b(m);
         remove(b, m.cpu.a[1]);
@@ -3865,6 +3874,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::AddHead, ExecOps::add_head_node, "AddHead"},
     {exec_lvo::AddTail, ExecOps::add_tail_node, "AddTail"},
     {exec_lvo::Remove, ExecOps::remove_node, "Remove"},
+    {exec_lvo::NewMinList, ExecOps::new_min_list, "NewMinList"},
     {exec_lvo::RemHead, ExecOps::rem_head_node, "RemHead"},
     {exec_lvo::RemTail, ExecOps::rem_tail_node, "RemTail"},
     {exec_lvo::Enqueue, ExecOps::enqueue_node, "Enqueue"},

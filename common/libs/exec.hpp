@@ -152,6 +152,7 @@ constexpr u32 DeletePool = 702;
 constexpr u32 AllocPooled = 708;
 constexpr u32 FreePooled = 714;
 constexpr u32 AttemptSemaphoreShared = 720;
+constexpr u32 NewMinList = 828;
 
 }
 

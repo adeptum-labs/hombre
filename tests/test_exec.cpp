@@ -111,6 +111,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::DeletePool, 702u);
     CHECK_EQ(exec_lvo::AllocPooled, 708u);
     CHECK_EQ(exec_lvo::FreePooled, 714u);
+    CHECK_EQ(exec_lvo::NewMinList, 828u);
     CHECK_EQ(lib_lvo::Open, 6u);
     CHECK_EQ(lib_lvo::Close, 12u);
     CHECK_EQ(lib_lvo::Expunge, 18u);
@@ -1433,6 +1434,38 @@ constexpr u32 kNodeB = kData + 0x120;
 constexpr u32 kNodeC = kData + 0x140;
 constexpr u32 kNodeD = kData + 0x160;
 constexpr u32 kNames = kData + 0x400;
+
+void new_min_list_makes_an_empty_list() {
+    Rig r;
+    for (u32 i = 0; i < 16; ++i) {
+        r.put8(kList + i, 0xAA);
+    }
+    r.cpu().a[0] = kList;
+    CHECK_EQ(r.exec(exec_lvo::NewMinList), ExitReason::Halt);
+    CHECK_EQ(r.get32(kList + LH_HEAD), kList + LH_TAIL);
+    CHECK_EQ(r.get32(kList + LH_TAIL), 0u);
+    CHECK_EQ(r.get32(kList + LH_TAILPRED), kList + LH_HEAD);
+    // A MinList has no type, and the bytes after it stay as they were.
+    CHECK_EQ(r.get8(kList + LH_TYPE), 0xAAu);
+    CHECK_EQ(r.get8(kList + LH_TYPE + 1), 0xAAu);
+    // The list works as one made by hand.
+    r.node(kNodeA, 0, kNames, "alpha");
+    r.cpu().a[0] = kList;
+    r.cpu().a[1] = kNodeA;
+    CHECK_EQ(r.exec(exec_lvo::AddTail), ExitReason::Halt);
+    CHECK(r.walk(kList) == std::vector<u32>{kNodeA});
+    r.cpu().a[0] = kList;
+    CHECK_EQ(r.exec(exec_lvo::RemHead), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], kNodeA);
+    r.cpu().a[0] = kList;
+    CHECK_EQ(r.exec(exec_lvo::RemHead), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    // On a bad pointer the run ends, as with the other list functions.
+    r.cpu().a[0] = kList + 1;
+    CHECK_EQ(r.exec(exec_lvo::NewMinList), ExitReason::AddressError);
+    r.cpu().a[0] = 0xFFFFFFF0;
+    CHECK_EQ(r.exec(exec_lvo::NewMinList), ExitReason::BusError);
+}
 
 void resources_are_added_found_and_removed() {
     Rig r;
@@ -8298,6 +8331,7 @@ int main() {
     deallocate_works_on_a_region_of_exec_too();
     a_patched_deallocate_is_called();
     lists_through_vectors();
+    new_min_list_makes_an_empty_list();
     resources_are_added_found_and_removed();
     list_functions_on_bad_pointers();
     open_exec_library();
