@@ -38,6 +38,8 @@ constexpr u8 kCiaAInputMask = 0xFC;
 constexpr u8 kCiaAInputLevels = 0xFC;
 constexpr u8 kCiaBInputMask = 0x3F;
 constexpr u8 kCiaBInputLevels = 0x3F;
+// CIA-A port A bit 6, /FIR0: low while the left button is held.
+constexpr u8 kLeftButton = 0x40;
 
 bool is_cia(u32 addr) {
     return addr >= kHardwareStart && addr < kCiaEnd;
@@ -106,6 +108,10 @@ void AmigaHardware::write(u32 addr, u32 size, u32 value) {
         return;
     }
     write_byte(addr, static_cast<u8>(value & 0xFF), video);
+}
+
+void AmigaHardware::set_left_button(bool pressed) {
+    cia_a_.set_input(kLeftButton, !pressed);
 }
 
 void AmigaHardware::set_rom(const u8* image) {

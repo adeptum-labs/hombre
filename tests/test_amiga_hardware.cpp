@@ -288,9 +288,52 @@ void the_rom_range_shows_its_memory_and_ignores_writes() {
     CHECK_EQ(r.hardware.read(0xBFE001, 1), 0xFCu);
 }
 
+// The copper's and the display's registers are write-only: they read zero
+// and keep what was written for the copper and the display to use.
+void copper_and_display_registers_keep_what_was_written() {
+    Rig r;
+    r.hardware.write(0xDFF080, 4, 0x00012340u);
+    r.hardware.write(0xDFF084, 2, 0x0002u);
+    r.hardware.write(0xDFF086, 2, 0x5670u);
+    r.hardware.write(0xDFF02E, 2, 0x0002u);
+    r.hardware.write(0xDFF100, 2, 0x0200u);
+    r.hardware.write(0xDFF08E, 2, 0x2C81u);
+    r.hardware.write(0xDFF090, 2, 0xF4C1u);
+    r.hardware.write(0xDFF180, 2, 0x0F00u);
+    r.hardware.write(0xDFF1BE, 2, 0x00F0u);
+    CustomChips& custom = r.hardware.custom();
+    CHECK_EQ(custom.cop1lc(), 0x00012340u);
+    CHECK_EQ(custom.cop2lc(), 0x00025670u);
+    CHECK_EQ(custom.copcon(), 0x0002u);
+    CHECK_EQ(custom.bplcon0(), 0x0200u);
+    CHECK_EQ(custom.diwstrt(), 0x2C81u);
+    CHECK_EQ(custom.diwstop(), 0xF4C1u);
+    CHECK_EQ(custom.colour(0), 0x0F00u);
+    CHECK_EQ(custom.colour(31), 0x00F0u);
+    CHECK_EQ(r.hardware.read(0xDFF080, 4), 0u);
+    CHECK_EQ(r.hardware.read(0xDFF180, 2), 0u);
+    // Colour registers hold 12 bits.
+    r.hardware.write(0xDFF182, 2, 0xFFFFu);
+    CHECK_EQ(custom.colour(1), 0x0FFFu);
+}
+
+// CIA-A port A bit 6 is the left button of the mouse in port 1, low while
+// it is held.
+void the_left_button_shows_on_cia_a_port_a() {
+    Rig r;
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0x40u);
+    r.hardware.set_left_button(true);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0u);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0xBCu, 0xBCu);
+    r.hardware.set_left_button(false);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1), 0xFCu);
+}
+
 }  // namespace
 
 int main() {
+    copper_and_display_registers_keep_what_was_written();
+    the_left_button_shows_on_cia_a_port_a();
     beam_reads_follow_the_clock();
     vposr_holds_id_long_frame_and_v8();
     long_beam_read_is_consistent_and_samples_once();

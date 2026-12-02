@@ -47,6 +47,12 @@ public:
     u32 read(u32 addr, u32 size);
     void write(u32 addr, u32 size, u32 value);
 
+    // The registers as the copper and the display see them.
+    CustomChips& custom() { return custom_; }
+
+    // The left button of the mouse in port 1, which CIA-A port A shows.
+    void set_left_button(bool pressed);
+
 private:
     u32 read_byte(u32 addr, const VideoNow& video);
     u32 read_word(u32 addr, const VideoNow& video);

@@ -47,6 +47,17 @@ void CustomChips::reset() {
     intena_.store(0);
     intreq_.store(0);
     adkcon_.store(0);
+    copcon_.store(0);
+    for (u32 half = 0; half < 2; ++half) {
+        cop1lc_[half].store(0);
+        cop2lc_[half].store(0);
+    }
+    bplcon0_.store(0);
+    diwstrt_.store(0);
+    diwstop_.store(0);
+    for (Relaxed<u16>& colour : colours_) {
+        colour.store(0);
+    }
 }
 
 u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
@@ -90,7 +101,30 @@ void CustomChips::write_word(u32 reg, u16 value) {
         case ADKCON:
             apply_set_clear(adkcon_, value, kAdkconMask);
             break;
+        case COPCON:
+            copcon_.store(value);
+            break;
+        case COP1LCH:
+        case COP1LCL:
+            cop1lc_[(reg - COP1LCH) / 2].store(value);
+            break;
+        case COP2LCH:
+        case COP2LCL:
+            cop2lc_[(reg - COP2LCH) / 2].store(value);
+            break;
+        case BPLCON0:
+            bplcon0_.store(value);
+            break;
+        case DIWSTRT:
+            diwstrt_.store(value);
+            break;
+        case DIWSTOP:
+            diwstop_.store(value);
+            break;
         default:
+            if (reg >= COLOR00 && reg < COLOR00 + kColours * 2) {
+                colours_[(reg - COLOR00) / 2].store(value & kColourMask);
+            }
             break;
     }
 }

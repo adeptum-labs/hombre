@@ -65,6 +65,14 @@ u8 Cia::read_pra() {
     return static_cast<u8>((shadow_[PRA].load() & ~mask) | (input_levels_.load() & mask));
 }
 
+void Cia::set_input(u8 bits, bool high) {
+    if (high) {
+        input_levels_.fetch_or(bits);
+    } else {
+        input_levels_.fetch_and(static_cast<u8>(~bits));
+    }
+}
+
 u8 Cia::read(u32 reg, u64 pulses) {
     reg &= kRegisterMask;
     if (reg >= TODLO && reg <= TODHI) {

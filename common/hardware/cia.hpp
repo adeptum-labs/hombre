@@ -53,6 +53,8 @@ public:
     void reset(u8 input_mask, u8 input_levels);
     u8 read(u32 reg, u64 pulses);
     void write(u32 reg, u8 value, u64 pulses);
+    // Drives the port A inputs of bits high or low.
+    void set_input(u8 bits, bool high);
 
 private:
     static u32 rate_count(u64 pulses);
