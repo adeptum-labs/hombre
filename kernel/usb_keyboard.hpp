@@ -76,7 +76,22 @@ bool usb_keyboard_poll(u8 report[8]);
 // Reads and discards the reports that are pending.
 void usb_keyboard_drain();
 
-// Returns true while a configured USB boot mouse is Ready.
+// A keyboard or mouse that is not on USB, the PS/2 ports', joins the USB
+// ones. Its reports go through the same queues as theirs, so every poll and
+// the status below treat it as one more device. A keyboard makes the status
+// Ready, with the line given as the result's message when no USB keyboard
+// is. The PS/2 driver calls this once, when its devices are up.
+void usb_attach_ps2(bool keyboard, bool mouse, const char* keyboard_line);
+
+// Queues a keyboard report, as an interrupt pump of a device does. False
+// when the queue is full, and the report is not queued. Only the timer
+// interrupt may call it.
+bool usb_queue_key_report(const u8 report[8]);
+
+// The same for a mouse report.
+bool usb_queue_mouse_report(const u8 report[4]);
+
+// Returns true while a configured USB boot mouse is Ready, or a PS/2 mouse.
 bool usb_mouse_present();
 
 // Pops one pending mouse report (up to 4 bytes, zero-padded). A failed transfer or unplugged mouse logs "usb: mouse lost" on

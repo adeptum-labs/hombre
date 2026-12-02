@@ -29,6 +29,7 @@
 #include "hard_disks.hpp"
 #include "hda.hpp"
 #include "nvme.hpp"
+#include "ps2.hpp"
 #include "usb_keyboard.hpp"
 
 #include "../common/amiga_fs.hpp"
@@ -628,6 +629,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     }
     splash_progress(4, kSplashKernelSteps);
     usb_keyboard_start(mmio, phys_pages);
+    ps2_init();
     hda_init(mmio, phys_pages);
     splash_progress(5, kSplashKernelSteps);
     const bool df0 = boot_loaded && mount_disk(boot, "", drive_volumes[0]);

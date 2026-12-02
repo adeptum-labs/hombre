@@ -30,6 +30,7 @@
 #include "../common/irq_ring.hpp"
 #include "../common/serial.hpp"
 #include "pci.hpp"
+#include "ps2.hpp"
 #include "xhci.hpp"
 
 namespace hombre {
@@ -57,6 +58,9 @@ constinit IrqRing<MouseReport, 32> mouse_reports{};
 // The controller is the interrupt's from the moment the keyboard is ready.
 volatile bool pumping = false;
 volatile bool keyboard_lost = false;
+// A PS/2 keyboard or mouse is attached beside any USB ones.
+constinit bool ps2_keyboard = false;
+constinit bool ps2_mouse = false;
 constinit const char* last_message = nullptr;
 
 void write_hex4(u32 value) {
@@ -192,10 +196,32 @@ void usb_deliver_release() {
     mouse_reports.push(MouseReport{});
 }
 
-void usb_pump_from_interrupt(const UsbFilter* filter) {
-    if (!pumping) {
-        return;
+void usb_attach_ps2(bool keyboard, bool mouse, const char* keyboard_line) {
+    ps2_mouse = mouse;
+    if (keyboard) {
+        ps2_keyboard = true;
+        if (status != UsbStatus::Ready) {
+            status = UsbStatus::Ready;
+            last_message = keyboard_line;
+        }
     }
+}
+
+bool usb_queue_key_report(const u8 report[8]) {
+    KeyReport item{};
+    __builtin_memcpy(item.bytes, report, sizeof item.bytes);
+    return key_reports.push(item);
+}
+
+bool usb_queue_mouse_report(const u8 report[4]) {
+    MouseReport item{};
+    __builtin_memcpy(item.bytes, report, sizeof item.bytes);
+    return mouse_reports.push(item);
+}
+
+namespace {
+
+void pump_xhci(const UsbFilter* filter) {
     Xhci& controller = controllers[active_controller];
     for (u32 i = 0; i < xhci::ReportQueue::kCapacity; ++i) {
         KeyReport report{};
@@ -226,6 +252,15 @@ void usb_pump_from_interrupt(const UsbFilter* filter) {
     }
 }
 
+}
+
+void usb_pump_from_interrupt(const UsbFilter* filter) {
+    if (pumping) {
+        pump_xhci(filter);
+    }
+    ps2_pump(filter);
+}
+
 bool usb_keyboard_poll(u8 report[8]) {
     if (status != UsbStatus::Ready) {
         return false;
@@ -241,7 +276,7 @@ bool usb_keyboard_poll(u8 report[8]) {
         return true;
     }
     __builtin_memset(report, 0, sizeof next.bytes);
-    if (keyboard_lost) {
+    if (keyboard_lost && !ps2_keyboard) {
         publish(UsbStatus::Failed, "usb: keyboard lost");
     }
     return false;
@@ -258,7 +293,7 @@ void usb_keyboard_drain() {
 
 bool usb_mouse_present() {
     check_mouse_lost();
-    return controllers[active_controller].mouse_present();
+    return ps2_mouse || controllers[active_controller].mouse_present();
 }
 
 bool usb_mouse_waiting() {
