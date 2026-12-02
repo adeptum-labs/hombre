@@ -27,6 +27,8 @@
 
 #include "relaxed.hpp"
 
+#include "../spin_lock.hpp"
+
 // One 8520 as the board wires it: the 24-bit time of day counter, the two
 // timers, the port A data register and the interrupt mask behave, and every
 // other register reads back what was written to it. The time of day counter
@@ -34,6 +36,11 @@
 // total since boot, and the input mask says which port A bits are inputs at
 // the levels given. The timers count E clocks, worked out from the count
 // when they are read rather than ticked.
+//
+// Reads and writes come from any processor and hold a lock of the chip's
+// own while they work the timers out. Each leaves behind the E clock count
+// from which the chip requests an interrupt, which an interrupt handler
+// reads without the lock.
 //
 // TODO: timer B's counter and timer A inputs, and the serial port.
 
@@ -64,13 +71,18 @@ public:
     static constexpr u8 kCrStart = 0x01;
     static constexpr u8 kCrRunMode = 0x08;
     static constexpr u8 kCrLoad = 0x10;
+    static constexpr u64 kNever = ~u64{0};
 
     void reset(u8 input_mask, u8 input_levels);
     // The time of day input's pulses and the E clock count at one moment.
     u8 read(u32 reg, u64 pulses, u64 eclocks = 0);
     void write(u32 reg, u8 value, u64 pulses, u64 eclocks = 0);
-    // Whether an enabled source is pending at eclocks, without clearing it.
-    bool requesting(u64 eclocks);
+    // Whether an enabled source is pending at eclocks, without clearing it
+    // and without the lock, as an interrupt asks.
+    bool requesting(u64 eclocks) const { return request_due_.load() <= eclocks; }
+    // The E clock count from which an enabled source is pending, as the last
+    // access left it; kNever when none can be without another access.
+    u64 request_due() const { return request_due_.load(); }
     // Drives the port A inputs of bits high or low.
     void set_input(u8 bits, bool high);
 
@@ -82,6 +94,8 @@ private:
         Relaxed<u8> running;
     };
 
+    u8 read_held(u32 reg, u64 pulses, u64 eclocks);
+    void write_held(u32 reg, u8 value, u64 pulses, u64 eclocks);
     static u32 rate_count(u64 pulses);
     u32 live_tod(u64 pulses);
     u8 read_pra();
@@ -95,6 +109,8 @@ private:
     void write_icr(u8 value);
     void advance(Timer& timer, u64 eclocks, bool one_shot, u8 flag);
     void advance_timers(u64 eclocks);
+    u64 due_of(Timer& timer, u8 flag);
+    void publish_request_due();
 
     Timer timer_a_;
     Timer timer_b_;
@@ -109,6 +125,8 @@ private:
     Relaxed<u32> tod_latched_value_;
     Relaxed<u8> alarm_[3];
     Relaxed<u8> interrupt_mask_;
+    mutable Relaxed<u64> request_due_;
+    SpinLock busy_;
 };
 
 }

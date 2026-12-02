@@ -29,6 +29,8 @@ namespace {
 
 constexpr u32 kAllTodBits = 0xFFFFFF;
 constexpr u32 kBitsPerByte = 8;
+// Who holds the lock only shows in a dump; the processor is not known here.
+constexpr u32 kHolder = 0;
 
 }
 
@@ -55,6 +57,7 @@ void Cia::reset(u8 input_mask, u8 input_levels) {
         alarm_[byte].store(0);
     }
     interrupt_mask_.store(0);
+    request_due_.store(kNever);
 }
 
 u32 Cia::rate_count(u64 pulses) {
@@ -82,7 +85,14 @@ void Cia::set_input(u8 bits, bool high) {
 }
 
 u8 Cia::read(u32 reg, u64 pulses, u64 eclocks) {
-    reg &= kRegisterMask;
+    busy_.lock(kHolder);
+    const u8 value = read_held(reg & kRegisterMask, pulses, eclocks);
+    publish_request_due();
+    busy_.unlock();
+    return value;
+}
+
+u8 Cia::read_held(u32 reg, u64 pulses, u64 eclocks) {
     advance_timers(eclocks);
     if (reg >= TODLO && reg <= TODHI) {
         return read_tod(reg, pulses);
@@ -124,9 +134,23 @@ u8 Cia::read_icr() {
     return static_cast<u8>(pending | (request ? kIcrIr : 0));
 }
 
-bool Cia::requesting(u64 eclocks) {
-    advance_timers(eclocks);
-    return (pending_.load() & interrupt_mask_.load()) != 0;
+// The E clock count at which a running timer whose source is enabled next
+// underflows, as the last access left its count.
+u64 Cia::due_of(Timer& timer, u8 flag) {
+    if (timer.running.load() == 0 || (interrupt_mask_.load() & flag) == 0) {
+        return kNever;
+    }
+    return timer.since.load() + timer.count.load() + 1;
+}
+
+void Cia::publish_request_due() {
+    if ((pending_.load() & interrupt_mask_.load()) != 0) {
+        request_due_.store(0);
+        return;
+    }
+    const u64 a = due_of(timer_a_, kIcrTimerA);
+    const u64 b = due_of(timer_b_, kIcrTimerB);
+    request_due_.store(a < b ? a : b);
 }
 
 u8 Cia::read_tod(u32 reg, u64 pulses) {
@@ -146,7 +170,13 @@ u8 Cia::read_tod(u32 reg, u64 pulses) {
 }
 
 void Cia::write(u32 reg, u8 value, u64 pulses, u64 eclocks) {
-    reg &= kRegisterMask;
+    busy_.lock(kHolder);
+    write_held(reg & kRegisterMask, value, pulses, eclocks);
+    publish_request_due();
+    busy_.unlock();
+}
+
+void Cia::write_held(u32 reg, u8 value, u64 pulses, u64 eclocks) {
     advance_timers(eclocks);
     if (reg >= TODLO && reg <= TODHI) {
         write_tod(reg, value, pulses);

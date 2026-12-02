@@ -199,6 +199,50 @@ void other_registers_read_back_what_was_written() {
     }
 }
 
+// A one-shot timer A with its source enabled, as a music player starts it:
+// the chip says from which E clock count it requests, without the lock and
+// without another access, and a read of ICR takes the request away.
+void a_one_shot_timer_publishes_when_it_requests() {
+    Cia b;
+    reset_b(b);
+    CHECK_EQ(b.request_due(), Cia::kNever);
+    b.write(Cia::ICR, static_cast<u8>(Cia::kSetClear | Cia::kIcrTimerA), 0, 100);
+    b.write(Cia::CRA, Cia::kCrRunMode, 0, 100);
+    b.write(Cia::TALO, 0x80, 0, 100);
+    CHECK_EQ(b.request_due(), Cia::kNever);
+    b.write(Cia::TAHI, 0x01, 0, 1000);
+    CHECK_EQ(b.request_due(), 1000u + 0x180u + 1u);
+    CHECK(!b.requesting(1000 + 0x180));
+    CHECK(b.requesting(1000 + 0x181));
+    CHECK_EQ(byte(b.read(Cia::ICR, 0, 2000)), 0x81u);
+    CHECK_EQ(b.request_due(), Cia::kNever);
+    CHECK(!b.requesting(5000));
+
+    // CRA START | LOAD | one-shot starts it again from the latch.
+    b.write(Cia::CRA, static_cast<u8>(Cia::kCrStart | Cia::kCrLoad | Cia::kCrRunMode), 0,
+            3000);
+    CHECK_EQ(b.request_due(), 3000u + 0x181u);
+}
+
+// A source that is not enabled requests nothing; a pending one requests at
+// once when it is enabled, and a continuous timer requests again at its
+// next underflow once ICR is read.
+void only_enabled_sources_request() {
+    Cia a;
+    reset_a(a);
+    a.write(Cia::TALO, 9, 0, 0);
+    a.write(Cia::TAHI, 0, 0, 0);
+    a.write(Cia::CRA, Cia::kCrStart, 0, 0);
+    CHECK_EQ(a.request_due(), Cia::kNever);
+    CHECK_EQ(byte(a.read(Cia::TALO, 0, 15)), 4u);
+    a.write(Cia::ICR, static_cast<u8>(Cia::kSetClear | Cia::kIcrTimerA), 0, 15);
+    CHECK_EQ(a.request_due(), 0u);
+    CHECK_EQ(byte(a.read(Cia::ICR, 0, 15)), 0x81u);
+    CHECK_EQ(a.request_due(), 15u + 4u + 1u);
+    a.write(Cia::ICR, Cia::kIcrTimerA, 0, 16);
+    CHECK_EQ(a.request_due(), Cia::kNever);
+}
+
 }  // namespace
 
 int main() {
@@ -212,5 +256,7 @@ int main() {
     cia_b_pra_has_pulled_up_inputs();
     icr_keeps_a_mask_and_reads_pending();
     other_registers_read_back_what_was_written();
+    a_one_shot_timer_publishes_when_it_requests();
+    only_enabled_sources_request();
     return check::finish("test_cia");
 }
