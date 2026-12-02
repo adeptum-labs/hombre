@@ -49,6 +49,9 @@
 # --disk takes, in DF<n>: at that point in the command list; "swap <n>" with
 # no file takes the disk out. It needs socat.
 #
+# --no-ps2 leaves out the machine's PS/2 controller, which otherwise gives
+# every boot a keyboard: a boot without --usb-kbd then has none.
+#
 # --usb-kbd attaches an xHCI controller with a USB keyboard. --keys "<names>"
 # implies it and, once "shell: ready" shows on the serial console, types the
 # space-separated QEMU key names (for example "v e r s i o n ret") through
@@ -74,7 +77,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--absent <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--absent <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -84,6 +87,7 @@ image_name=hombre.img
 bios=false
 no_kernel=false
 machine=q35
+machine_options=
 smp_args=()
 vga_args=()
 usb_args=()
@@ -138,6 +142,7 @@ while [[ ${1:-} == --* ]]; do
             hdf_bus=$2
             shift
             ;;
+        --no-ps2) machine_options=,i8042=off ;;
         --usb-kbd) usb_kbd=true ;;
         --no-startup)
             usb_kbd=true
@@ -317,7 +322,7 @@ fi
 
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
-qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine" -m 1G \
+qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine$machine_options" -m 1G \
     "${smp_args[@]}" "${vga_args[@]}" -display none -no-reboot -serial "file:$serial_log" \
     "${firmware_args[@]}" \
     -drive format=raw,snapshot=on,file="$image" "${disk_args[@]}" "${usb_args[@]}" \

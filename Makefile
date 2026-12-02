@@ -405,13 +405,14 @@ MONITOR_KILL    := $(MONITOR_SELECT);sendkey k;$(MONITOR_STEP);sendkey y;$(MONIT
 
 check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL) $(ZERO_DISK) $(CORRUPT_DISK)
 	sectors=$$(( ($$(stat -c %s $(TEST_DISK)) + 511) / 512 )) && \
-	$(BOOT_CHECK) --disk $(TEST_DISK) "Hombre loader" \
+	$(BOOT_CHECK) --no-ps2 --disk $(TEST_DISK) "Hombre loader" \
 	    "kernel loaded: entry=0xffffffff801" "Hombre kernel booted" "usable memory:" \
 	    "gdt loaded" "idt loaded" "breakpoint ok" "lower half unmapped" "cpu0 percpu ok" \
 	    "apic: timer 1000 Hz" \
 	    "framebuffer: " "pci: " "virtio-blk: $$sectors sectors" "virtio-blk: read ok" \
 	    "disk: DMS SIMPLE, 80 tracks" "volume: HombreTest (OFS)" "  S/" "  C/" "  Hello" \
 	    "S:Startup-Sequence:" "  Echo \"Hombre test startup\"" "usb: no controller" \
+	    "ps2: no controller" \
 	    "intuition: screen opened 640x400" \
 	    "intuition: window opened HombreShell" "startup: running S:Startup-Sequence" \
 	    "m68k: running C:Version" "Hombre test version 1" "m68k: C:Version returned 0" \
@@ -881,7 +882,7 @@ check-copper: image $(TEST_DISK)
 # count. The markers are those of the Workbench disk and are pinned to it.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-workbench: image
-	$(BOOT_CHECK) --disk "$$DISK" "Hombre kernel booted" "pci: " \
+	$(BOOT_CHECK) --no-ps2 --disk "$$DISK" "Hombre kernel booted" "pci: " \
 	    "virtio-blk: read ok" "disk: DMS HEAVY2, 80 tracks" \
 	    "volume: Workbench3.1 (FFS)" "  S/" "  C/" "S:Startup-Sequence:" \
 	    "; Startup-Sequence for low-density floppies" "usb: no controller" \
