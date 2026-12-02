@@ -110,6 +110,10 @@ public:
                         static_cast<i32>(static_cast<u32>(packed >> 32))};
     }
 
+    // The buttons of the newest report taken from the driver, which may not
+    // have reached the poll yet. Any processor may ask at any time.
+    u8 buttons() const { return __atomic_load_n(&buttons_, __ATOMIC_RELAXED); }
+
     // Whether samples wait for the poll.
     bool waiting() const {
         return __atomic_load_n(&head_, __ATOMIC_ACQUIRE) !=
@@ -132,6 +136,7 @@ private:
             if (!decode_mouse_report(report, sizeof report, sample)) {
                 continue;
             }
+            __atomic_store_n(&buttons_, sample.buttons, __ATOMIC_RELAXED);
             if (ahead_) {
                 shown_.apply(sample);
             }
@@ -186,6 +191,7 @@ private:
     MouseSample held_sample_{};
     bool held_ = false;
     bool ahead_ = false;
+    u8 buttons_ = 0;
     u64 packed_ = 0;
 };
 

@@ -207,6 +207,29 @@ void a_full_feed_adds_moves_up_and_holds_a_button_change() {
     CHECK_EQ(taken[Feed::kCapacity + 1].dx, 2);
 }
 
+// The buttons of the newest report the feed has decoded, for the hardware
+// to show while no poll takes the samples: a click that finds the feed
+// full is held, and shows all the same.
+void the_newest_buttons_show_while_the_feed_is_full() {
+    Feed feed;
+    Ring ring;
+    CHECK_EQ(feed.buttons(), 0);
+    ring.push(1, 0, 0);
+    CHECK(feed.pump_from_interrupt(0, ring.popper()));
+    CHECK_EQ(feed.buttons(), 1);
+    ring.push(0, 0, 0);
+    CHECK(feed.pump_from_interrupt(0, ring.popper()));
+    CHECK_EQ(feed.buttons(), 0);
+    for (u32 i = 0; i < Feed::kCapacity + 10; ++i) {
+        ring.push(0, 1, 0);
+    }
+    ring.push(1, 0, 0);
+    CHECK(feed.pump_from_interrupt(0, ring.popper()));
+    CHECK_EQ(feed.buttons(), 1);
+    take_all(feed, ring);
+    CHECK_EQ(feed.buttons(), 1);
+}
+
 }
 
 int main() {
@@ -214,5 +237,6 @@ int main() {
     the_interrupt_leaves_reports_while_the_poll_holds_the_feed();
     the_shown_pointer_runs_ahead_by_the_samples_waiting();
     a_full_feed_adds_moves_up_and_holds_a_button_change();
+    the_newest_buttons_show_while_the_feed_is_full();
     return check::finish("test_mouse_feed");
 }
