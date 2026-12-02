@@ -5742,19 +5742,24 @@ CallResult Exec::call_patched(const FunctionSlot& slot, const FunctionDef& f, u3
 void Exec::quarantine(const FunctionSlot& slot, u32 base) {
     take_vector_back(slot, base);
     // A patched allocator and its patched free function belong together:
-    // one left on would meet blocks the other side never made.
-    constexpr Gate kPairs[][2] = {{kGateAllocMem, kGateFreeMem},
-                                  {kGateAllocVec, kGateFreeVec},
-                                  {kGateAllocEntry, kGateFreeEntry},
-                                  {kGateAllocate, kGateDeallocate},
-                                  {kGateAllocTrap, kGateFreeTrap},
-                                  {kGateCreatePool, kGateDeletePool},
-                                  {kGateAllocPooled, kGateFreePooled},
-                                  {kGateAllocSignal, kGateFreeSignal}};
-    for (const auto& pair : kPairs) {
-        for (u32 side = 0; side < 2; ++side) {
-            const Gate other = pair[1 - side];
-            if (&slot == &slots_[pair[side]] && patched(slots_[other])) {
+    // one left on would meet blocks the other side never made. A group is
+    // the functions that share one kind of block, closed by kGates. AllocAbs
+    // makes the blocks FreeMem frees, so it goes with AllocMem and FreeMem.
+    constexpr Gate kGroups[][5] = {
+        {kGateAllocMem, kGateFreeMem, kGateAllocAbs, kGates, kGates},
+        {kGateAllocVec, kGateFreeVec, kGates, kGates, kGates},
+        {kGateAllocEntry, kGateFreeEntry, kGates, kGates, kGates},
+        {kGateAllocate, kGateDeallocate, kGates, kGates, kGates},
+        {kGateAllocTrap, kGateFreeTrap, kGates, kGates, kGates},
+        {kGateCreatePool, kGateDeletePool, kGateAllocPooled, kGateFreePooled, kGates},
+        {kGateAllocSignal, kGateFreeSignal, kGates, kGates, kGates}};
+    for (const auto& group : kGroups) {
+        bool member = false;
+        for (const Gate gate : group) {
+            member = member || (gate != kGates && &slot == &slots_[gate]);
+        }
+        for (const Gate other : group) {
+            if (member && other != kGates && &slot != &slots_[other] && patched(slots_[other])) {
                 LogLine().text("exec: patch on ").text(kExecGates[other]->name)
                     .text(" taken off with it").send();
                 take_vector_back(slots_[other], base_);

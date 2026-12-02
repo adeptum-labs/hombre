@@ -442,6 +442,46 @@ void a_faulting_allocator_patch_takes_its_partner_off() {
     }
 }
 
+// Functions that share one kind of block go off together, however many.
+void a_faulting_patch_takes_its_whole_group_off() {
+    struct Group {
+        u32 faulting;
+        std::vector<u32> others;
+        void (*call)();
+    };
+    const Group groups[] = {
+        {exec_lvo::AllocPooled, {exec_lvo::CreatePool, exec_lvo::DeletePool, exec_lvo::FreePooled},
+         [] { g_exec.alloc_pooled(0x4000, 8); }},
+        {exec_lvo::FreePooled, {exec_lvo::CreatePool, exec_lvo::DeletePool, exec_lvo::AllocPooled},
+         [] { g_exec.free_pooled(0x4000, 0x4010, 8); }},
+        {exec_lvo::DeletePool, {exec_lvo::CreatePool, exec_lvo::AllocPooled, exec_lvo::FreePooled},
+         [] { g_exec.delete_pool(0x4000); }},
+        {exec_lvo::AllocAbs, {exec_lvo::AllocMem, exec_lvo::FreeMem},
+         [] { g_exec.alloc_abs(8, 0x4000); }},
+        {exec_lvo::FreeMem, {exec_lvo::AllocMem, exec_lvo::AllocAbs},
+         [] { g_exec.free_mem(0x4000, 64); }}};
+    for (const Group& group : groups) {
+        Gated g;
+        g.r.code(kPatch, {0x4AFC});         // ILLEGAL
+        g.r.code(kPatch + 16, {0x4E75});    // RTS
+        std::vector<std::pair<u32, u32>> words;
+        std::vector<u32> offsets = group.others;
+        offsets.push_back(group.faulting);
+        for (const u32 offset : offsets) {
+            words.emplace_back(g.r.base() - offset, g.r.get32(g.r.base() - offset));
+            g.r.cpu().a[1] = g.r.base();
+            g.r.cpu().a[0] = 0 - offset;
+            g.r.cpu().d[0] = offset == group.faulting ? kPatch : kPatch + 16;
+            CHECK_EQ(g.r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+        }
+        g.r.cpu().exit = ExitReason::None;
+        group.call();
+        for (const auto& [vector, word] : words) {
+            CHECK_EQ(g.r.get32(vector), word);
+        }
+    }
+}
+
 void the_state_of_an_ended_run_survives_a_patch_run() {
     Gated g;
     double_triple(g);
@@ -619,6 +659,7 @@ int main() {
     a_call_from_cpp_gets_the_result_after_an_ended_run();
     a_faulting_patch_is_taken_off_and_the_caller_goes_on();
     a_faulting_allocator_patch_takes_its_partner_off();
+    a_faulting_patch_takes_its_whole_group_off();
     the_state_of_an_ended_run_survives_a_patch_run();
     a_looping_patch_ends_with_its_own_budget();
     a_looping_patch_leaves_the_outer_run_its_budget();
