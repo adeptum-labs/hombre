@@ -2993,6 +2993,21 @@ void events_reach_the_processor_they_are_for() {
     task.on_release = [] { g_jit.raise_attention(); };
     CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
     CHECK_EQ(task.releases, 32u);
+
+    // An interrupt for this processor ends the chain too; the one raised in
+    // the last chain waits for the next run. One for another processor
+    // does not end the chain.
+    HookCalls interrupted;
+    g_jit.set_interrupt_hook(count_hook, &interrupted);
+    task.on_release = [] { g_jit.raise_interrupt(3); };
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(task.releases, 42u);
+    CHECK_EQ(interrupted.of_core[3].load(), 9u);
+    task.on_release = [] { g_jit.raise_interrupt(4); };
+    CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
+    CHECK_EQ(task.releases, 43u);
+    CHECK_EQ(interrupted.of_core[3].load(), 10u);
+    g_jit.set_interrupt_hook(nullptr, nullptr);
     CHECK_EQ(attended.of_core[3].load(), 20u);
 
     // What was raised for a processor waits for it, and is taken once.
@@ -3574,6 +3589,47 @@ void one_processor_calls_the_hook_once_for_each_chain() {
     CHECK_EQ(r.go(kCode, 10), ExitReason::Budget);
     CHECK_EQ(r.cpu().d[1], 10u);
     CHECK_EQ(calls, 2u);
+}
+
+// What a test's interrupt hook does, as exec does for a 68000 interrupt:
+// the pc and SR go on A7 and the handler runs in supervisor mode.
+struct InterruptEntry {
+    Rig* r = nullptr;
+    u32 handler = 0;
+    u32 calls = 0;
+};
+
+void enter_handler(void* ctx) {
+    InterruptEntry& entry = *static_cast<InterruptEntry*>(ctx);
+    CpuState& cpu = entry.r->cpu();
+    ++entry.calls;
+    cpu.a[7] -= 6;
+    entry.r->put16(cpu.a[7], cpu.sr);
+    entry.r->put32(cpu.a[7] + 2, cpu.pc);
+    cpu.sr = static_cast<u16>(0x2600 | (cpu.sr & 0xFF));
+    cpu.pc = entry.handler;
+}
+
+// An interrupt raised for the processor is taken before the next block of
+// an open run, once; RTE in the handler goes back to where it came in.
+void an_interrupt_enters_its_handler_before_the_next_block() {
+    Rig r;
+    r.program(kCode, {0x7201});  // MOVEQ #1,D1
+    InterruptEntry entry{&r, r.place({0x742A, 0x4E73}), 0};  // MOVEQ #42,D2 ; RTE
+    g_jit.set_interrupt_hook(enter_handler, &entry);
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(entry.calls, 0u);
+    CHECK_EQ(r.cpu().d[2], 0u);
+
+    g_jit.raise_interrupt(0);
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(entry.calls, 1u);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().d[2], 42u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().sr & 0x2700u, 0u);
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(entry.calls, 1u);
 }
 
 struct PermitWatch {
@@ -4682,6 +4738,7 @@ int main() {
     preempt_hook_runs_only_at_depth_one();
     a_run_opened_by_a_block_of_an_open_run_is_preempted();
     one_processor_calls_the_hook_once_for_each_chain();
+    an_interrupt_enters_its_handler_before_the_next_block();
     a_chain_ends_at_the_permit_the_hook_asked_for();
     events_end_a_chain_of_one_processor();
     a_chain_of_one_processor_shows_its_registers();

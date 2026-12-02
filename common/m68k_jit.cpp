@@ -1891,6 +1891,8 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     open_ = false;
     attention_hook_ = nullptr;
     attention_ctx_ = nullptr;
+    interrupt_hook_ = nullptr;
+    interrupt_ctx_ = nullptr;
     flush();
     return true;
 }
@@ -2026,6 +2028,10 @@ void Jit::raise_attention() {
 
 void Jit::raise_attention(u32 core) {
     post_event(shared() ? core : 0, kAttention);
+}
+
+void Jit::raise_interrupt(u32 core) {
+    post_event(shared() ? core : 0, kInterrupt);
 }
 
 bool Jit::in_translated_code(u32 core) const {
@@ -2313,7 +2319,7 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     const bool stopping = stop_;
     const bool release = !watched && open_ && shared() && host_.may_release(host_.ctx);
     // In a run that is not open, a resched waits for the hook of an open one.
-    const u32 wanted = kAttention | kLeave | (open_ ? kResched : 0);
+    const u32 wanted = kAttention | kLeave | (open_ ? kResched | kInterrupt : 0);
     // What the chain needs of the Jit is taken now: without the lock the
     // shared objects are other tasks'.
     u64 left = budget_left_;
@@ -2420,6 +2426,9 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
                 if (cpu.exit != ExitReason::None) {
                     break;
                 }
+            }
+            if (take_event(own_core(), kInterrupt) && interrupt_hook_ != nullptr) {
+                interrupt_hook_(interrupt_ctx_);
             }
         }
         if constexpr (kBlockWatch) {

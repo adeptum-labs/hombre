@@ -486,6 +486,17 @@ public:
     // For one processor; where there is only one, as raise_attention().
     void raise_attention(u32 core);
 
+    // Called before the next block of an open run once raise_interrupt was
+    // called for the processor, which an interrupt may do: the hook may move
+    // the running task into an exception handler, as a 68000 takes an
+    // interrupt between two instructions. A nested run that is not open
+    // leaves it for the open one.
+    void set_interrupt_hook(PreemptHook fn, void* ctx) {
+        interrupt_hook_ = fn;
+        interrupt_ctx_ = ctx;
+    }
+    void raise_interrupt(u32 core);
+
 private:
     static constexpr u32 kSlotBits = 13;
     static constexpr u32 kSlots = 1u << kSlotBits;
@@ -495,6 +506,7 @@ private:
     static constexpr u32 kResched = 1;
     static constexpr u32 kAttention = 2;
     static constexpr u32 kLeave = 4;
+    static constexpr u32 kInterrupt = 8;
 
     // What each processor has of its own. One processor alone uses the
     // first.
@@ -560,6 +572,8 @@ private:
     void* stack_probe_ctx_ = nullptr;
     PreemptHook attention_hook_ = nullptr;
     void* attention_ctx_ = nullptr;
+    PreemptHook interrupt_hook_ = nullptr;
+    void* interrupt_ctx_ = nullptr;
     PreemptHook preempt_hook_ = nullptr;
     void* preempt_ctx_ = nullptr;
     ExceptionHook exception_hook_ = nullptr;
