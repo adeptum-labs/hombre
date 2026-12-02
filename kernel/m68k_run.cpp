@@ -204,6 +204,11 @@ constinit volatile u32 copper_owner = 0;
 // The task that last wrote INTENA. While it runs, the interrupts it enabled
 // there go to the handlers it put at the autovectors, until it ends.
 constinit volatile u32 interrupt_owner = 0;
+// The task that last wrote Paula's registers or DMACON's audio bits, whose
+// sound stops when it ends.
+constinit volatile u32 audio_owner = 0;
+// Plays what programs have Paula's channels play, beside audio.device.
+constinit PaulaMixer hardware_mixer{};
 
 struct Console;
 
@@ -1129,8 +1134,50 @@ void poll_keys() {
     }
 }
 
+i8 read_chip_sample(void*, u32 address) {
+    const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
+                                                               : m68k::kChipBytes;
+    return address < chip_bytes ? static_cast<i8>(machine.mem.base[address]) : 0;
+}
+
+bool hardware_sound_playing() {
+    for (u32 voice = 0; voice < PaulaMixer::kVoices; ++voice) {
+        if (hardware_mixer.playing(voice)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Adds the channels' sound to the frames, saturating.
+void mix_hardware_sound(i16* out, u32 frames) {
+    constexpr u32 kChunk = 256;
+    static i16 chunk[kChunk * 2];
+    PaulaMixer::Events events;
+    for (u32 done = 0; done < frames;) {
+        events.clear();
+        const u32 want = frames - done < kChunk ? frames - done : kChunk;
+        const u32 got = hardware_mixer.render(chunk, want, events);
+        for (u32 i = 0; i < got * 2; ++i) {
+            const i32 sum = i32{out[done * 2 + i]} + chunk[i];
+            const i32 kept = sum > 32767 ? 32767 : (sum < -32768 ? -32768 : sum);
+            out[done * 2 + i] = static_cast<i16>(kept);
+        }
+        done += got;
+    }
+}
+
 u32 audio_fill(void*, i16* out, u32 frames) {
-    return audio_device.pump(out, frames);
+    const u32 filled = audio_device.pump(out, frames);
+    amiga_hardware.custom().paula().apply(hardware_mixer);
+    if (!hardware_sound_playing()) {
+        return filled;
+    }
+    for (u32 i = filled * 2; i < frames * 2; ++i) {
+        out[i] = 0;
+    }
+    mix_hardware_sound(out, frames);
+    return frames;
 }
 
 // The sound card asks for frames as it plays them. Without one,
@@ -1529,8 +1576,13 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         copper_owner = running_task();
         give_back_standard_soon();
     }
-    if (address - kCustomBase == CustomChips::INTENA) {
+    const u32 reg = address - kCustomBase;
+    if (reg == CustomChips::INTENA) {
         interrupt_owner = running_task();
+    }
+    if ((reg >= Paula::AUD0LCH && reg <= Paula::kLastRegister) ||
+        (reg == CustomChips::DMACON && (value & Paula::kAudioDma) != 0)) {
+        audio_owner = running_task();
     }
 }
 
@@ -1575,6 +1627,20 @@ void take_program_interrupt(void*) {
 void give_back_interrupts_of(u32 task) {
     if (task != 0 && task == interrupt_owner) {
         interrupt_owner = 0;
+    }
+}
+
+// A program that ended, or was ended, with Paula's channels playing: they
+// stop, as its own end would have stopped them.
+void give_back_audio_of(u32 task) {
+    if (task == 0 || task != audio_owner) {
+        return;
+    }
+    audio_owner = 0;
+    CustomChips& chips = amiga_hardware.custom();
+    if ((chips.dmacon() & Paula::kAudioDma) != 0) {
+        chips.write_word(CustomChips::DMACON, Paula::kAudioDma);
+        log_line("audio: channels stopped for an ended program");
     }
 }
 
@@ -1749,6 +1815,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
                                                                : m68k::kChipBytes;
     amiga_hardware.set_chip_memory(machine.mem.base, chip_bytes);
+    hardware_mixer.set_reader(&read_chip_sample, nullptr);
     if (!jit.set_hardware({&hardware_read, &hardware_write, &amiga_hardware, kHardwareStart,
                            kHardwareEnd})) {
         fail("translator hardware failed");
@@ -1914,6 +1981,7 @@ void reclaim_after_program(u32 task) {
     reclaim_windows_of(task);
     give_back_copper_of(task);
     give_back_interrupts_of(task);
+    give_back_audio_of(task);
     intuition.reopen_workbench_closed_by(task);
 }
 
@@ -1924,6 +1992,7 @@ void reclaim_after_task(void*, u32 task) {
         reclaim_windows_of(task);
         give_back_copper_of(task);
         give_back_interrupts_of(task);
+        give_back_audio_of(task);
         intuition.reopen_workbench_closed_by(task);
     }
 }
