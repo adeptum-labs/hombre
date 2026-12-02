@@ -485,6 +485,13 @@ struct ExecOps {
 
     static void lib_null(void*, Machine& m) { native::set_result(m, 0); }
 
+    // GetCC: what MOVE SR,D0 gives a 68000 program, with the system byte
+    // left out: the condition codes in the low word of D0, which is all
+    // that changes.
+    static void get_cc(void*, Machine& m) {
+        native::set_result(m, (m.cpu.d[0] & 0xFFFF0000u) | (m.cpu.sr & 0xFFu));
+    }
+
     // --- memory ----------------------------------------------------------
 
     // The natives run exec's own code, the gates' bodies, and claim for the
@@ -3918,6 +3925,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::RemResource, ExecOps::rem_resource_lvo, "RemResource"},
     {exec_lvo::OpenResource, ExecOps::open_resource_lvo, "OpenResource"},
     {exec_lvo::RawDoFmt, ExecOps::raw_do_fmt, "RawDoFmt"},
+    {exec_lvo::GetCC, ExecOps::get_cc, "GetCC"},
     {exec_lvo::OpenLibrary, ExecOps::open_library_lvo, "OpenLibrary"},
     {exec_lvo::InitSemaphore, ExecOps::init_semaphore_lvo, "InitSemaphore"},
     {exec_lvo::ObtainSemaphore, ExecOps::obtain_semaphore_lvo, "ObtainSemaphore"},

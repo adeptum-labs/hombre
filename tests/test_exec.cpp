@@ -97,6 +97,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::CloseLibrary, 414u);
     CHECK_EQ(exec_lvo::SumLibrary, 426u);
     CHECK_EQ(exec_lvo::RawDoFmt, 522u);
+    CHECK_EQ(exec_lvo::GetCC, 528u);
     CHECK_EQ(exec_lvo::OpenLibrary, 552u);
     CHECK_EQ(exec_lvo::CopyMem, 624u);
     CHECK_EQ(exec_lvo::CopyMemQuick, 630u);
@@ -1434,6 +1435,44 @@ constexpr u32 kNodeB = kData + 0x120;
 constexpr u32 kNodeC = kData + 0x140;
 constexpr u32 kNodeD = kData + 0x160;
 constexpr u32 kNames = kData + 0x400;
+
+// --- GetCC ----------------------------------------------------------------
+
+void get_cc_gives_the_condition_codes_and_keeps_the_rest() {
+    Rig r;
+    for (const u16 codes : {0x0000, 0x0015, 0x001F, 0x000A, 0x0004}) {
+        // MOVE #codes,CCR ; JSR -528(A6) ; JMP $400.w
+        r.code(kCall, {0x44FC, codes, 0x4EAE, disp(exec_lvo::GetCC), 0x4EF8, 0x0400});
+        g_jit.flush();
+        for (u32 i = 1; i < 8; ++i) {
+            r.cpu().d[i] = 0x11111111 * i;
+        }
+        r.cpu().d[0] = 0xABCD1234;
+        r.cpu().a[6] = r.base();
+        CHECK_EQ(r.go(kCall), ExitReason::Halt);
+        // The word a 68000 gives for MOVE SR,D0: the condition codes alone in
+        // its low byte, the upper word of D0 as it was.
+        CHECK_EQ(r.cpu().d[0], 0xABCD0000u | codes);
+        CHECK_EQ(r.cpu().sr & 0x1Fu, static_cast<u32>(codes));
+        for (u32 i = 1; i < 8; ++i) {
+            CHECK_EQ(r.cpu().d[i], 0x11111111 * i);
+        }
+    }
+}
+
+void a_patched_get_cc_is_called() {
+    Rig r;
+    // MOVEQ #42,D0 ; RTS
+    r.code(kSub, {0x702A, 0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::GetCC;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    CHECK_EQ(r.exec(exec_lvo::GetCC), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 42u);
+}
 
 void new_min_list_makes_an_empty_list() {
     Rig r;
@@ -8331,6 +8370,8 @@ int main() {
     deallocate_works_on_a_region_of_exec_too();
     a_patched_deallocate_is_called();
     lists_through_vectors();
+    get_cc_gives_the_condition_codes_and_keeps_the_rest();
+    a_patched_get_cc_is_called();
     new_min_list_makes_an_empty_list();
     resources_are_added_found_and_removed();
     list_functions_on_bad_pointers();

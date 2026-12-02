@@ -124,6 +124,7 @@ constexpr u32 AddResource = 486;
 constexpr u32 RemResource = 492;
 constexpr u32 OpenResource = 498;
 constexpr u32 RawDoFmt = 522;
+constexpr u32 GetCC = 528;
 constexpr u32 TypeOfMem = 534;
 constexpr u32 OpenLibrary = 552;
 constexpr u32 InitSemaphore = 558;
