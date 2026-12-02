@@ -210,27 +210,35 @@ halt_real:
     jmp 1b
 
     .code32
-/* void enter_long_mode(u32 pml4, u32 cr4, const LongModeJump* jump): turns
- * on PAE with the cr4 bits given, loads the PML4, sets EFER.LME and paging,
- * and in 64-bit mode jumps to jump->entry on jump->stack with jump->info as
- * its first argument and a zero return address, as if called. Interrupts
- * must be off. */
+/* void enter_long_mode(u32 pml4, u32 cr4, const LongModeJump* jump): sets
+ * CR0 and CR4 the way the UEFI firmware leaves them (with PAE and the CR4
+ * bits given), initialises the FPU and SSE state, loads the PML4, sets
+ * EFER.LME and paging, and in 64-bit mode jumps to jump->entry on
+ * jump->stack with jump->info as its first argument and a zero return
+ * address, as if called. Interrupts must be off. */
     .globl enter_long_mode
 enter_long_mode:
-    movl 4(%esp), %eax
+    movl 4(%esp), %ebx
     movl 8(%esp), %edx
     movl 12(%esp), %esi
+    /* WP, NE, MP and ET set; CD, NW, TS and EM clear. */
+    movl %cr0, %eax
+    andl $~0x6000000C, %eax
+    orl $0x00010032, %eax
+    movl %eax, %cr0
     orl $0x20, %edx
     movl %edx, %cr4
-    movl %eax, %cr3
+    fninit
+    testl $0x200, %edx
+    jz 1f
+    ldmxcsr mxcsr_default
+1:  movl %ebx, %cr3
     movl $0xC0000080, %ecx
     rdmsr
     orl $0x100, %eax
     wrmsr
-    /* PG, WP, NE, MP and ET; CD, NW, TS and EM clear. */
     movl %cr0, %eax
-    andl $~0x6000000C, %eax
-    orl $0x80010032, %eax
+    orl $0x80000000, %eax
     movl %eax, %cr0
     ljmpl $SEL_CODE64, $long64
 
@@ -268,6 +276,9 @@ gdt_descriptor:
 real_idt:
     .word 0x3FF
     .long 0
+
+mxcsr_default:
+    .long 0x1F80
 
     .globl boot_drive
 boot_drive:
