@@ -110,7 +110,9 @@ constexpr u32 boot_stack = 0x8000;
 // exec's free memory: everything above the vectors, the stubs and the boot
 // stack.
 constexpr u32 free_start = 0x10000;
-constexpr u64 block_budget = 1ull << 24;
+// A command runs as long as it needs, as a task does: one that runs on and
+// on, as a demo does until a click, is ended from the system monitor.
+constexpr u64 block_budget = ~0ull;
 constexpr u32 poll_budget = 64;
 constexpr u8 usage_key_c = 0x06;
 constexpr u8 usage_key_d = 0x07;
