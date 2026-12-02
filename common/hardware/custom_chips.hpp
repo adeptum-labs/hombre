@@ -146,6 +146,7 @@ public:
 
     u16 dmacon() { return dmacon_.load(); }
     u16 intena() { return intena_.load(); }
+    u16 intreq() { return intreq_.load(); }
     bool copper_dma_on() {
         const u16 needed = kDmaEnable | kCopperDma;
         return (dmacon() & needed) == needed;

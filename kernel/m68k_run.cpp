@@ -201,6 +201,9 @@ constinit bool chipset_shown = false;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
+// The task that last wrote INTENA. While it runs, the interrupts it enabled
+// there go to the handlers it put at the autovectors, until it ends.
+constinit volatile u32 interrupt_owner = 0;
 
 struct Console;
 
@@ -1526,6 +1529,53 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         copper_owner = running_task();
         give_back_standard_soon();
     }
+    if (address - kCustomBase == CustomChips::INTENA) {
+        interrupt_owner = running_task();
+    }
+}
+
+// Whether a level 6 interrupt reaches the processor at eclocks: CIA-B's
+// line, or EXTER set in INTREQ, with the master and EXTER enabled. Only
+// that level is taken; Hombre's own interrupts serve the rest.
+bool level_six_requested(u64 eclocks) {
+    CustomChips& chips = amiga_hardware.custom();
+    const u16 wanted = CustomChips::kMasterEnable | CustomChips::kExternalInterrupt;
+    if ((chips.intena() & wanted) != wanted) {
+        return false;
+    }
+    return (chips.intreq() & CustomChips::kExternalInterrupt) != 0 ||
+           amiga_hardware.cia_b().requesting(eclocks);
+}
+
+// For the tick of each processor: the processor running the task that
+// enabled the interrupt takes it before its next block. Raised every tick
+// while requested, so one lost to a task switch comes again.
+void raise_program_interrupt() {
+    const u32 owner = interrupt_owner;
+    u32 core = 0;
+    VideoNow now{};
+    if (owner == 0 || !task_cores_self(core) || running_task() != owner ||
+        !g_video_timing.try_at(clock_us(), now) || !level_six_requested(now.eclocks)) {
+        return;
+    }
+    jit.raise_interrupt(core);
+}
+
+// The translator's interrupt hook, with the lock held between two blocks.
+void take_program_interrupt(void*) {
+    const u32 owner = interrupt_owner;
+    if (owner == 0 || running_task() != owner || exec.this_task() != owner ||
+        !level_six_requested(g_video_timing.at(clock_us()).eclocks)) {
+        return;
+    }
+    (void)exec.enter_interrupt(6);
+}
+
+// A program that ended with its interrupts still enabled takes no more.
+void give_back_interrupts_of(u32 task) {
+    if (task != 0 && task == interrupt_owner) {
+        interrupt_owner = 0;
+    }
 }
 
 // A program that took the copper over and ended without pointing it back
@@ -1704,6 +1754,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
         fail("translator hardware failed");
         return false;
     }
+    jit.set_interrupt_hook(&take_program_interrupt, nullptr);
     g_log = &log_line;
     jit.set_stack_probe(&host_stack_left, nullptr);
     TaskHost host{&task_host_create,     &task_host_switch, &task_host_destroy,
@@ -1862,6 +1913,7 @@ void reclaim_after_program(u32 task) {
     }
     reclaim_windows_of(task);
     give_back_copper_of(task);
+    give_back_interrupts_of(task);
     intuition.reopen_workbench_closed_by(task);
 }
 
@@ -1871,6 +1923,7 @@ void reclaim_after_task(void*, u32 task) {
     if (task != 0) {
         reclaim_windows_of(task);
         give_back_copper_of(task);
+        give_back_interrupts_of(task);
         intuition.reopen_workbench_closed_by(task);
     }
 }
@@ -2574,6 +2627,7 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
 
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     task_cores_tick(frame, slice_end, jit);
+    raise_program_interrupt();
 }
 
 // The copper runs once a frame, at the first tick past the vertical blank,
