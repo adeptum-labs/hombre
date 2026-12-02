@@ -329,11 +329,87 @@ void the_left_button_shows_on_cia_a_port_a() {
     CHECK_EQ(r.hardware.read(0xBFE001, 1), 0xFCu);
 }
 
+// POTGOR bit 10 is the right button of the mouse in port 1, low while it is
+// held.
+void the_right_button_shows_in_potgor() {
+    Rig r;
+    CHECK_EQ(r.hardware.read(0xDFF016, 2), 0xFF00u);
+    r.hardware.set_right_button(true);
+    CHECK_EQ(r.hardware.read(0xDFF016, 2) & CustomChips::kPotgorRightButton, 0u);
+    CHECK_EQ(r.hardware.read(0xDFF016, 1), 0xFBu);
+    CHECK_EQ(r.hardware.read(0xDFF016, 2), 0xFB00u);
+    r.hardware.set_right_button(false);
+    CHECK_EQ(r.hardware.read(0xDFF016, 2), 0xFF00u);
+}
+
+// VERTB is raised once a frame, stays raised until cleared, and may be set
+// by software besides.
+void vertical_blank_request_follows_the_frames() {
+    Rig r;
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kVerticalBlank, 0u);
+
+    r.clock.now = kFrameUs;
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kVerticalBlank,
+             static_cast<u32>(CustomChips::kVerticalBlank));
+    r.clock.now = 3 * kFrameUs;
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kVerticalBlank,
+             static_cast<u32>(CustomChips::kVerticalBlank));
+
+    // Cleared in frame 3, it stays clear there and comes back with frame 4.
+    r.hardware.write(0xDFF09C, 2, CustomChips::kVerticalBlank);
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kVerticalBlank, 0u);
+    r.clock.now = 3 * kFrameUs + kLineUs;
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kVerticalBlank, 0u);
+    r.clock.now = 4 * kFrameUs;
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kVerticalBlank,
+             static_cast<u32>(CustomChips::kVerticalBlank));
+
+    // Software sets it at once with the set form of INTREQ and clears it
+    // with the clear form. It is in the low byte, 0xDFF01F.
+    r.hardware.write(0xDFF09C, 2,
+                     static_cast<u16>(CustomChips::kSetClear | CustomChips::kVerticalBlank));
+    CHECK_EQ(r.hardware.read(0xDFF01E, 1), 0u);
+    CHECK_EQ(r.hardware.read(0xDFF01F, 1),
+             static_cast<u32>(CustomChips::kVerticalBlank));
+    r.hardware.write(0xDFF09C, 2, CustomChips::kVerticalBlank);
+    CHECK_EQ(r.hardware.read(0xDFF01F, 1), 0u);
+}
+
+// The display registers hold only their own bits, as the chips do.
+void display_registers_store_with_their_masks() {
+    Rig r;
+    CustomChips& custom = r.hardware.custom();
+
+    r.hardware.write(0xDFF092, 2, 0xFFFFu);
+    CHECK_EQ(custom.ddfstrt(), 0x00FCu);
+    r.hardware.write(0xDFF094, 2, 0x1234u);
+    CHECK_EQ(custom.ddfstop(), 0x0034u);
+    r.hardware.write(0xDFF102, 2, 0xFFFFu);
+    CHECK_EQ(custom.bplcon1(), 0x00FFu);
+    r.hardware.write(0xDFF104, 2, 0xFFFFu);
+    CHECK_EQ(custom.bplcon2(), 0x7CFFu);
+    r.hardware.write(0xDFF108, 2, 0xFFFFu);
+    CHECK_EQ(custom.bpl1mod(), 0xFFFEu);
+    r.hardware.write(0xDFF10A, 2, 0x0005u);
+    CHECK_EQ(custom.bpl2mod(), 0x0004u);
+    r.hardware.write(0xDFF1DC, 2, 0xFFFFu);
+    CHECK_EQ(custom.beamcon0(), 0x1FFFu);
+
+    // The pointers are even and written as a high and a low word.
+    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+        r.hardware.write(0xDFF0E0 + plane * 4, 4, 0x00012345u);
+        CHECK_EQ(custom.bplpt(plane), 0x00012344u);
+    }
+}
+
 }  // namespace
 
 int main() {
     copper_and_display_registers_keep_what_was_written();
     the_left_button_shows_on_cia_a_port_a();
+    the_right_button_shows_in_potgor();
+    vertical_blank_request_follows_the_frames();
+    display_registers_store_with_their_masks();
     beam_reads_follow_the_clock();
     vposr_holds_id_long_frame_and_v8();
     long_beam_read_is_consistent_and_samples_once();

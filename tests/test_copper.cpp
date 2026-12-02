@@ -184,6 +184,30 @@ void an_endless_list_ends_with_the_frame() {
     CHECK_EQ(r.frame->line[101].segments[0].rgb, last);
 }
 
+// The copper writes the display registers as the processor does, with the
+// masks of the chips.
+void copper_writes_display_registers_with_their_masks() {
+    Rig r;
+    r.put(kList, {0x0092, 0xFFFF, 0x0094, 0x1234, 0x0102, 0xFFFF, 0x0104, 0xFFFF,
+                  0x0108, 0xFFFF, 0x010A, 0x0005, 0x01DC, 0xFFFF,
+                  0x00E0, 0x0001, 0x00E2, 0x2345, 0x00E4, 0x0002, 0x00E6, 0x2347,
+                  0x00E8, 0x0003, 0x00EA, 0x2349, 0x00EC, 0x0004, 0x00EE, 0x234B,
+                  0x00F0, 0x0005, 0x00F2, 0x234D, 0x00F4, 0x0006, 0x00F6, 0x234F,
+                  0xFFFF, 0xFFFE});
+    r.run();
+    CHECK_EQ(r.chips.ddfstrt(), 0x00FCu);
+    CHECK_EQ(r.chips.ddfstop(), 0x0034u);
+    CHECK_EQ(r.chips.bplcon1(), 0x00FFu);
+    CHECK_EQ(r.chips.bplcon2(), 0x7CFFu);
+    CHECK_EQ(r.chips.bpl1mod(), 0xFFFEu);
+    CHECK_EQ(r.chips.bpl2mod(), 0x0004u);
+    CHECK_EQ(r.chips.beamcon0(), 0x1FFFu);
+    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+        const u32 low = (0x2345u + plane * 2) & CustomChips::kPointerMask;
+        CHECK_EQ(r.chips.bplpt(plane), (plane + 1) << 16 | low);
+    }
+}
+
 // Registers below 0x80 need the danger bit: without it the copper stops.
 void protected_registers_stop_the_copper() {
     Rig r;
@@ -279,6 +303,7 @@ int main() {
     skip_drops_the_next_move_once_passed();
     copjmp2_jumps_to_cop2lc();
     an_endless_list_ends_with_the_frame();
+    copper_writes_display_registers_with_their_masks();
     protected_registers_stop_the_copper();
     turning_copper_dma_off_stops_it();
     fetches_outside_chip_memory_stop_the_copper();

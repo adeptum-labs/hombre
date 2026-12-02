@@ -2573,7 +2573,7 @@ void run_copper(const VideoNow& now) {
     const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
                                                                : m68k::kChipBytes;
     run_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
-                     timing_of(now.standard), copper_frame);
+                     timing_of(now.standard), copper_frame, now.frames);
     copper_frame_number = now.frames;
     copper_standard = now.standard;
     copper_drawn = false;
@@ -2635,6 +2635,7 @@ void m68k_pointer_tick() {
     }
     (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
     amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
+    amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);
     chipset_tick();
     (void)amiga_display.move_pointer_if_idle(&shown_pointer_at);
 }

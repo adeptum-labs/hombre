@@ -114,6 +114,10 @@ void AmigaHardware::set_left_button(bool pressed) {
     cia_a_.set_input(kLeftButton, !pressed);
 }
 
+void AmigaHardware::set_right_button(bool pressed) {
+    custom_.set_right_button(pressed);
+}
+
 void AmigaHardware::set_rom(const u8* image) {
     rom_ = image;
 }
@@ -156,13 +160,14 @@ void AmigaHardware::write_byte(u32 addr, u8 value, const VideoNow& video) {
     }
     if (is_custom(addr)) {
         custom_.write_word(custom_register(addr),
-                           static_cast<u16>(value) | (static_cast<u16>(value) << 8));
+                           static_cast<u16>(value) | (static_cast<u16>(value) << 8),
+                           video.frames);
     }
 }
 
 void AmigaHardware::write_word(u32 addr, u16 value, const VideoNow& video) {
     if (is_custom(addr)) {
-        custom_.write_word(custom_register(addr), value);
+        custom_.write_word(custom_register(addr), value, video.frames);
         return;
     }
     write_byte(addr, static_cast<u8>(value >> 8), video);

@@ -47,17 +47,36 @@ void CustomChips::reset() {
     intena_.store(0);
     intreq_.store(0);
     adkcon_.store(0);
+    vblank_cleared_.store(0);
+    potgor_.store(kPotgorIdle);
     copcon_.store(0);
     for (u32 half = 0; half < 2; ++half) {
         cop1lc_[half].store(0);
         cop2lc_[half].store(0);
     }
+    for (u32 plane = 0; plane < kBitplanes; ++plane) {
+        for (Relaxed<u16>& word : bplpt_[plane]) {
+            word.store(0);
+        }
+    }
     bplcon0_.store(0);
+    bplcon1_.store(0);
+    bplcon2_.store(0);
     diwstrt_.store(0);
     diwstop_.store(0);
+    ddfstrt_.store(0);
+    ddfstop_.store(0);
+    bpl1mod_.store(0);
+    bpl2mod_.store(0);
+    beamcon0_.store(0);
     for (Relaxed<u16>& colour : colours_) {
         colour.store(0);
     }
+}
+
+void CustomChips::set_right_button(bool pressed) {
+    potgor_.store(pressed ? static_cast<u16>(kPotgorIdle & ~kPotgorRightButton)
+                          : kPotgorIdle);
 }
 
 u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
@@ -73,13 +92,18 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
         case ADKCONR:
             return adkcon_.load();
         case POTGOR:
-            return 0xFF00;
+            return potgor_.load();
         case SERDATR:
             return 0x3800;
         case INTENAR:
             return intena_.load();
-        case INTREQR:
-            return intreq_.load();
+        case INTREQR: {
+            u16 value = intreq_.load();
+            if (video.frames > vblank_cleared_.load()) {
+                value |= kVerticalBlank;
+            }
+            return value;
+        }
         case DENISEID:
             return ChipsetIdentity::kDeniseId;
         default:
@@ -87,7 +111,7 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     }
 }
 
-void CustomChips::write_word(u32 reg, u16 value) {
+void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
     switch (reg) {
         case DMACON:
             apply_set_clear(dmacon_, value, kDmaconMask);
@@ -96,6 +120,9 @@ void CustomChips::write_word(u32 reg, u16 value) {
             apply_set_clear(intena_, value, kIntMask);
             break;
         case INTREQ:
+            if ((value & kSetClear) == 0 && (value & kVerticalBlank) != 0) {
+                vblank_cleared_.store(frame);
+            }
             apply_set_clear(intreq_, value, kIntMask);
             break;
         case ADKCON:
@@ -112,8 +139,26 @@ void CustomChips::write_word(u32 reg, u16 value) {
         case COP2LCL:
             cop2lc_[(reg - COP2LCH) / 2].store(value);
             break;
+        case DDFSTRT:
+            ddfstrt_.store(value & kFetchMask);
+            break;
+        case DDFSTOP:
+            ddfstop_.store(value & kFetchMask);
+            break;
         case BPLCON0:
             bplcon0_.store(value);
+            break;
+        case BPLCON1:
+            bplcon1_.store(value & kBplcon1Mask);
+            break;
+        case BPLCON2:
+            bplcon2_.store(value & kBplcon2Mask);
+            break;
+        case BPL1MOD:
+            bpl1mod_.store(value & kModuloMask);
+            break;
+        case BPL2MOD:
+            bpl2mod_.store(value & kModuloMask);
             break;
         case DIWSTRT:
             diwstrt_.store(value);
@@ -121,8 +166,15 @@ void CustomChips::write_word(u32 reg, u16 value) {
         case DIWSTOP:
             diwstop_.store(value);
             break;
+        case BEAMCON0:
+            beamcon0_.store(value & kBeamconMask);
+            break;
         default:
-            if (reg >= COLOR00 && reg < COLOR00 + kColours * 2) {
+            if (reg >= BPL1PTH && reg <= BPL6PTL) {
+                const u32 offset = reg - BPL1PTH;
+                const bool low = (offset & 2) != 0;
+                bplpt_[offset / 4][low ? 1 : 0].store(low ? (value & kPointerMask) : value);
+            } else if (reg >= COLOR00 && reg < COLOR00 + kColours * 2) {
                 colours_[(reg - COLOR00) / 2].store(value & kColourMask);
             }
             break;

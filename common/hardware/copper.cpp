@@ -61,10 +61,11 @@ u32 rgb_of(u16 colour) {
 class CopperRun {
 public:
     CopperRun(const CopperMemory& memory, CustomChips& chips, const StandardTiming& timing,
-              CopperFrame& out)
+              CopperFrame& out, u64 frame)
         : memory_(memory),
           chips_(chips),
           out_(out),
+          frame_(frame),
           end_(u64{timing.lines_per_frame < kCopperMaxLines ? timing.lines_per_frame
                                                             : kCopperMaxLines} *
                kLineClocks),
@@ -115,7 +116,7 @@ private:
             pc_ = reg == CustomChips::COPJMP1 ? chips_.cop1lc() : chips_.cop2lc();
             return true;
         }
-        chips_.write_word(reg, value);
+        chips_.write_word(reg, value, frame_);
         if (reg == CustomChips::COLOR00) {
             change_colour(chips_.colour(0));
         }
@@ -197,6 +198,7 @@ private:
     const CopperMemory& memory_;
     CustomChips& chips_;
     CopperFrame& out_;
+    const u64 frame_;
     const u64 end_;
     u32 pc_;
     u16 colour_;
@@ -239,8 +241,8 @@ bool CopperLine::operator==(const CopperLine& other) const {
 }
 
 void run_copper_frame(const CopperMemory& memory, CustomChips& chips,
-                      const StandardTiming& timing, CopperFrame& out) {
-    CopperRun(memory, chips, timing, out).run();
+                      const StandardTiming& timing, CopperFrame& out, u64 frame) {
+    CopperRun(memory, chips, timing, out, frame).run();
 }
 
 DisplayWindow display_window(VideoStandard standard) {

@@ -84,10 +84,11 @@ struct CopperFrame {
     CopperLine line[kCopperMaxLines];
 };
 
-// Runs the list at COP1LC for one frame of timing, which out receives. The
-// registers it writes are the only other effect. Copper DMA must be on.
+// Runs the list at COP1LC for one frame of timing, which out receives, as
+// the video frame numbered frame. The registers it writes are the only other
+// effect. Copper DMA must be on.
 void run_copper_frame(const CopperMemory& memory, CustomChips& chips,
-                      const StandardTiming& timing, CopperFrame& out);
+                      const StandardTiming& timing, CopperFrame& out, u64 frame = 0);
 
 // The part of the beam the chip set's display shows: the lines of a normal
 // display of the standard, from line 0x2C, and 320 low resolution pixels

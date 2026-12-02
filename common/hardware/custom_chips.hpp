@@ -32,10 +32,10 @@
 // the chip identities of the standard the machine runs at, the pulled-up
 // inputs, and the read and set/clear pairs of DMACON, INTENA, INTREQ and
 // ADKCON. Beside them the write-only registers of the copper and of the
-// display's background: they read zero, as on the chips, and keep what was
-// written, by the processor or by the copper, for the copper and the
-// display to read. Of the DMA bits only the copper's are acted on; nothing
-// acts on the interrupt bits yet.
+// display: they read zero, as on the chips, and keep what was written, by the
+// processor or by the copper, for the copper and the display to read. Of the
+// DMA bits only the copper's are acted on; of the interrupt bits the vertical
+// blank request follows the frames.
 
 namespace hombre {
 
@@ -61,14 +61,34 @@ public:
     static constexpr u32 COPJMP2 = 0x08A;
     static constexpr u32 DIWSTRT = 0x08E;
     static constexpr u32 DIWSTOP = 0x090;
+    static constexpr u32 DDFSTRT = 0x092;
+    static constexpr u32 DDFSTOP = 0x094;
 
     static constexpr u32 DMACON = 0x096;
     static constexpr u32 INTENA = 0x09A;
     static constexpr u32 INTREQ = 0x09C;
     static constexpr u32 ADKCON = 0x09E;
+    static constexpr u32 BPL1PTH = 0x0E0;
+    static constexpr u32 BPL1PTL = 0x0E2;
+    static constexpr u32 BPL2PTH = 0x0E4;
+    static constexpr u32 BPL2PTL = 0x0E6;
+    static constexpr u32 BPL3PTH = 0x0E8;
+    static constexpr u32 BPL3PTL = 0x0EA;
+    static constexpr u32 BPL4PTH = 0x0EC;
+    static constexpr u32 BPL4PTL = 0x0EE;
+    static constexpr u32 BPL5PTH = 0x0F0;
+    static constexpr u32 BPL5PTL = 0x0F2;
+    static constexpr u32 BPL6PTH = 0x0F4;
+    static constexpr u32 BPL6PTL = 0x0F6;
     static constexpr u32 BPLCON0 = 0x100;
+    static constexpr u32 BPLCON1 = 0x102;
+    static constexpr u32 BPLCON2 = 0x104;
+    static constexpr u32 BPL1MOD = 0x108;
+    static constexpr u32 BPL2MOD = 0x10A;
     static constexpr u32 COLOR00 = 0x180;
+    static constexpr u32 BEAMCON0 = 0x1DC;
     static constexpr u32 kColours = 32;
+    static constexpr u32 kBitplanes = 6;
 
     static constexpr u16 kLongFrame = 0x8000;
     static constexpr u16 kSetClear = 0x8000;
@@ -76,13 +96,24 @@ public:
     static constexpr u16 kIntMask = 0x7FFF;
     static constexpr u16 kAdkconMask = 0x7FFF;
     static constexpr u16 kColourMask = 0x0FFF;
+    static constexpr u16 kPointerMask = 0xFFFE;
+    static constexpr u16 kBplcon1Mask = 0x00FF;
+    static constexpr u16 kBplcon2Mask = 0x7CFF;
+    static constexpr u16 kModuloMask = 0xFFFE;
+    static constexpr u16 kFetchMask = 0x00FC;
+    static constexpr u16 kBeamconMask = 0x1FFF;
     static constexpr u16 kDmaEnable = 0x0200;   // DMAEN
     static constexpr u16 kCopperDma = 0x0080;   // COPEN
     static constexpr u16 kCopperDanger = 0x0002;  // COPCON CDANG
+    static constexpr u16 kVerticalBlank = 0x0020;  // INTREQ VERTB
+    static constexpr u16 kPotgorIdle = 0xFF00;
+    static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
 
     void reset();
     u16 read_word(u32 reg, const VideoNow& video);
-    void write_word(u32 reg, u16 value);
+    void write_word(u32 reg, u16 value, u64 frame = 0);
+    // The right button of the mouse in port 1, which POTGOR shows.
+    void set_right_button(bool pressed);
 
     u16 dmacon() { return dmacon_.load(); }
     bool copper_dma_on() {
@@ -93,8 +124,16 @@ public:
     u32 cop2lc() { return long_of(cop2lc_); }
     u16 copcon() { return copcon_.load(); }
     u16 bplcon0() { return bplcon0_.load(); }
+    u16 bplcon1() { return bplcon1_.load(); }
+    u16 bplcon2() { return bplcon2_.load(); }
     u16 diwstrt() { return diwstrt_.load(); }
     u16 diwstop() { return diwstop_.load(); }
+    u16 ddfstrt() { return ddfstrt_.load(); }
+    u16 ddfstop() { return ddfstop_.load(); }
+    u16 bpl1mod() { return bpl1mod_.load(); }
+    u16 bpl2mod() { return bpl2mod_.load(); }
+    u16 beamcon0() { return beamcon0_.load(); }
+    u32 bplpt(u32 index) { return long_of(bplpt_[index % kBitplanes]); }
     u16 colour(u32 index) { return colours_[index % kColours].load(); }
 
 private:
@@ -107,12 +146,22 @@ private:
     Relaxed<u16> intena_;
     Relaxed<u16> intreq_;
     Relaxed<u16> adkcon_;
+    Relaxed<u64> vblank_cleared_;
+    Relaxed<u16> potgor_;
     Relaxed<u16> copcon_;
     Relaxed<u16> cop1lc_[2];
     Relaxed<u16> cop2lc_[2];
+    Relaxed<u16> bplpt_[kBitplanes][2];
     Relaxed<u16> bplcon0_;
+    Relaxed<u16> bplcon1_;
+    Relaxed<u16> bplcon2_;
     Relaxed<u16> diwstrt_;
     Relaxed<u16> diwstop_;
+    Relaxed<u16> ddfstrt_;
+    Relaxed<u16> ddfstop_;
+    Relaxed<u16> bpl1mod_;
+    Relaxed<u16> bpl2mod_;
+    Relaxed<u16> beamcon0_;
     Relaxed<u16> colours_[kColours];
 };
 

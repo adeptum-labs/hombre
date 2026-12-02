@@ -52,6 +52,8 @@ public:
 
     // The left button of the mouse in port 1, which CIA-A port A shows.
     void set_left_button(bool pressed);
+    // The right button of the mouse in port 1, which POTGOR shows.
+    void set_right_button(bool pressed);
 
 private:
     u32 read_byte(u32 addr, const VideoNow& video);
