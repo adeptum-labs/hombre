@@ -514,7 +514,8 @@ void plane_fetches_outside_chip_memory_read_zero() {
 void the_fetch_follows_the_registers() {
     CustomChips chips{};
     chips.reset();
-    chips.write_word(CustomChips::DMACON, CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+    chips.write_word(CustomChips::DMACON,
+                     CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
     chips.write_word(CustomChips::BPLCON0, 0x4200);
     chips.write_word(CustomChips::DDFSTRT, 0x0038);
     chips.write_word(CustomChips::DDFSTOP, 0x00D0);
