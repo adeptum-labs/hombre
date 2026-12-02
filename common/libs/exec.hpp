@@ -73,6 +73,7 @@ constexpr u32 Permit = 138;
 constexpr u32 AddIntServer = 168;
 constexpr u32 RemIntServer = 174;
 constexpr u32 AllocMem = 198;
+constexpr u32 AllocAbs = 204;
 constexpr u32 FreeMem = 210;
 constexpr u32 AvailMem = 216;
 constexpr u32 AllocEntry = 222;
@@ -657,6 +658,7 @@ public:
     // on its vector when there is one.
     u32 alloc_mem(u32 bytes, u32 flags);    // gate: AllocMem
     void free_mem(u32 addr, u32 bytes);     // gate: FreeMem
+    u32 alloc_abs(u32 bytes, u32 location);  // gate: AllocAbs
     u32 avail_mem(u32 flags);               // gate: AvailMem
     u32 alloc_vec(u32 bytes, u32 flags);    // gate: AllocVec
     void free_vec(u32 addr);                // gate: FreeVec
@@ -1503,6 +1505,7 @@ private:
     // addresses, two. False if no region could be made.
     bool make_chip_regions(native::Bus& b, u32 from, u32 until);
     u32 alloc_from(Region& region, u32 size);
+    void take_from_count(Region& region, u32 size);
     u32 largest_free(const Region& region) const;
     // The index of the region that holds [addr, addr + bytes), region_count_
     // if none does.
@@ -1552,6 +1555,7 @@ private:
         kGateDeletePool,
         kGateAllocPooled,
         kGateFreePooled,
+        kGateAllocAbs,
         kGateTypeOfMem,
         kGateAddResource,
         kGateOpenLibrary,
@@ -1569,6 +1573,7 @@ private:
     };
     FunctionSlot slots_[kGates]{};
     u32 avail_mem_body(u32 flags) const;
+    u32 alloc_abs_body(u32 bytes, u32 location);
     u32 alloc_vec_body(u32 bytes, u32 flags);
     void free_vec_body(u32 addr);
     u32 create_pool_body(u32 flags, u32 puddle, u32 thresh);
@@ -1579,7 +1584,8 @@ private:
     u32 checked_pool(u32 pool) const;
     u32 alloc_entry_body(u32 list);
     // The block a patch answered, 0 when it is no block of bytes bytes.
-    u32 checked_block(u32 block, u32 bytes, const char* function) const;
+    // A block that must be aligned to alignment bytes, 4 for the usual.
+    u32 checked_block(u32 block, u32 bytes, const char* function, u32 alignment = 4) const;
     void free_entry_body(u32 list);
     u32 type_of_mem_body(u32 addr) const;
     void add_resource_body(u32 node);

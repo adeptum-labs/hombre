@@ -62,6 +62,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::Forbid, 132u);
     CHECK_EQ(exec_lvo::Permit, 138u);
     CHECK_EQ(exec_lvo::AllocMem, 198u);
+    CHECK_EQ(exec_lvo::AllocAbs, 204u);
     CHECK_EQ(exec_lvo::FreeMem, 210u);
     CHECK_EQ(exec_lvo::AvailMem, 216u);
     CHECK_EQ(exec_lvo::AllocEntry, 222u);
@@ -973,6 +974,185 @@ void free_mem_returns_blocks_to_their_region() {
     CHECK_EQ(g_lines.size(), 2u);
     CHECK_EQ(g_exec.free_bytes(MEMF_CHIP), chip_free);
     CHECK_EQ(g_exec.free_bytes(MEMF_FAST), fast_free);
+}
+
+// --- AllocAbs ---------------------------------------------------------
+
+u32 alloc_abs(Rig& r, u32 bytes, u32 location) {
+    r.cpu().d[0] = bytes;
+    r.cpu().a[1] = location;
+    CHECK_EQ(r.exec(exec_lvo::AllocAbs), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+void alloc_abs_takes_a_fixed_block_from_the_free_chunks() {
+    Rig r;
+    const u32 before = g_exec.free_bytes(MEMF_FAST);
+    const u32 header = r.get32(r.base() + MemList + LH_HEAD);
+    const auto original = r.chunks();
+    CHECK_EQ(original.size(), 1u);
+    const u32 at = original[0].first + 0x1000;
+
+    CHECK_EQ(alloc_abs(r, 100, at), at);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before - 104);
+    CHECK_EQ(r.get32(header + MH_FREE), before - 104);
+    // The chunk is cut in two around the block.
+    auto chunks = r.chunks();
+    CHECK_EQ(chunks.size(), 2u);
+    CHECK_EQ(chunks[0].first, original[0].first);
+    CHECK_EQ(chunks[0].second, 0x1000u);
+    CHECK_EQ(chunks[1].first, at + 104);
+    CHECK_EQ(chunks[1].second, original[0].second - 0x1000 - 104);
+
+    // Taken memory is taken: the same range, or a part of it, fails.
+    CHECK_EQ(alloc_abs(r, 100, at), 0u);
+    CHECK_EQ(alloc_abs(r, 16, at + 96), 0u);
+    CHECK_EQ(alloc_abs(r, 16, at - 8), 0u);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before - 104);
+
+    // A block right after it, and one right before it.
+    CHECK_EQ(alloc_abs(r, 8, at + 104), at + 104);
+    CHECK_EQ(alloc_abs(r, 8, at - 8), at - 8);
+    chunks = r.chunks();
+    CHECK_EQ(chunks.size(), 2u);
+    CHECK_EQ(chunks[0].second, 0x1000u - 8);
+    CHECK_EQ(chunks[1].first, at + 112);
+
+    // What FreeMem gives back joins the chunks again.
+    for (const auto& block : {std::pair<u32, u32>{at - 8, 8}, {at, 100}, {at + 104, 8}}) {
+        r.cpu().a[1] = block.first;
+        r.cpu().d[0] = block.second;
+        CHECK_EQ(r.exec(exec_lvo::FreeMem), ExitReason::Halt);
+    }
+    CHECK(r.chunks() == original);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before);
+    CHECK(g_lines.empty());
+}
+
+void alloc_abs_takes_the_start_the_end_and_all_of_a_chunk() {
+    Rig r;
+    const auto original = r.chunks();
+    const u32 first = original[0].first;
+    const u32 end = first + original[0].second;
+
+    // At the start of the chunk, and at its very end.
+    CHECK_EQ(alloc_abs(r, 16, first), first);
+    CHECK_EQ(alloc_abs(r, 8, end - 8), end - 8);
+    auto chunks = r.chunks();
+    CHECK_EQ(chunks.size(), 1u);
+    CHECK_EQ(chunks[0].first, first + 16);
+    CHECK_EQ(chunks[0].second, original[0].second - 24);
+
+    // A chunk that is exactly the size asked for goes from the list.
+    const u32 at = first + 0x2000;
+    CHECK_EQ(alloc_abs(r, 104, at), at);
+    CHECK_EQ(alloc_abs(r, 104, at + 208), at + 208);
+    CHECK_EQ(r.chunks().size(), 3u);
+    CHECK_EQ(alloc_abs(r, 104, at + 104), at + 104);
+    chunks = r.chunks();
+    CHECK_EQ(chunks.size(), 2u);
+    CHECK_EQ(chunks[0].first, first + 16);
+    CHECK_EQ(chunks[0].second, 0x2000u - 16);
+    CHECK_EQ(chunks[1].first, at + 312);
+    CHECK(g_lines.empty());
+}
+
+void alloc_abs_rounds_to_the_blocks_and_contains_the_request() {
+    Rig r;
+    const u32 before = g_exec.free_bytes(MEMF_FAST);
+    const auto original = r.chunks();
+    const u32 at = original[0].first + 0x1000;
+    // 10 bytes from 4 bytes past a boundary run to 14 past it: two blocks.
+    CHECK_EQ(alloc_abs(r, 10, at + 4), at + 4);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), before - 16);
+    auto chunks = r.chunks();
+    CHECK_EQ(chunks.size(), 2u);
+    CHECK_EQ(chunks[0].second, 0x1000u);
+    CHECK_EQ(chunks[1].first, at + 16);
+    // The odd bytes below it are taken with it.
+    CHECK_EQ(alloc_abs(r, 4, at + 2), 0u);
+    // A size that is no multiple of 8 is rounded up.
+    CHECK_EQ(alloc_abs(r, 1, at + 16), at + 16);
+    CHECK_EQ(r.chunks()[1].first, at + 24);
+    CHECK(g_lines.empty());
+}
+
+void alloc_abs_takes_chip_memory_too() {
+    Rig r;
+    const u32 header = r.get32(r.get32(r.base() + MemList + LH_HEAD));
+    CHECK((r.get16(header + MH_ATTRIBUTES) & MEMF_CHIP) != 0);
+    const u32 chunk = r.get32(header + MH_FIRST);
+    const u32 before = g_exec.free_bytes(MEMF_CHIP);
+    const u32 fast = g_exec.free_bytes(MEMF_FAST);
+    CHECK_EQ(alloc_abs(r, 64, chunk + 0x400), chunk + 0x400);
+    CHECK_EQ(g_exec.free_bytes(MEMF_CHIP), before - 64);
+    CHECK_EQ(r.get32(header + MH_FREE), before - 64);
+    CHECK_EQ(type_through_vector(r, chunk + 0x400) & MEMF_CHIP, MEMF_CHIP);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), fast);
+}
+
+void alloc_abs_refuses_what_is_not_free_memory() {
+    Rig r;
+    const u32 fast = g_exec.free_bytes(MEMF_FAST);
+    const u32 chip = g_exec.free_bytes(MEMF_CHIP);
+    const auto original = r.chunks();
+    const u32 end = original[0].first + original[0].second;
+    CHECK_EQ(alloc_abs(r, 0, original[0].first + 0x100), 0u);
+    CHECK_EQ(alloc_abs(r, 8, 0), 0u);
+    // Low memory below any region, and exec's own block.
+    CHECK_EQ(alloc_abs(r, 8, 0x400), 0u);
+    CHECK_EQ(alloc_abs(r, 8, r.base()), 0u);
+    // The memory header itself, which is no free chunk.
+    CHECK_EQ(alloc_abs(r, 8, r.get32(r.base() + MemList + LH_HEAD)), 0u);
+    // Past the end of memory, or running off it.
+    CHECK_EQ(alloc_abs(r, 16, end - 8), 0u);
+    CHECK_EQ(alloc_abs(r, 8, end), 0u);
+    CHECK_EQ(alloc_abs(r, 0xFFFFFFF8, original[0].first), 0u);
+    CHECK_EQ(alloc_abs(r, 0xFFFFFFFF, original[0].first), 0u);
+    // A range that spans the two regions.
+    CHECK_EQ(alloc_abs(r, 16, kTestChipEnd - 8), 0u);
+    CHECK_EQ(g_exec.free_bytes(MEMF_FAST), fast);
+    CHECK_EQ(g_exec.free_bytes(MEMF_CHIP), chip);
+    CHECK(r.chunks() == original);
+    CHECK(g_lines.empty());
+}
+
+void alloc_abs_stays_out_of_the_hardware() {
+    constexpr u32 kBytes = 24u << 20;
+    constexpr u32 kChipEnd = 18u << 20;
+    std::vector<u8> memory(kBytes);
+    Rig r;
+    r.m.mem = GuestMemory{memory.data(), kBytes};
+    CHECK(g_exec.init(r.m, kFreeStart, kChipEnd, kBytes));
+    const u32 chip = g_exec.free_bytes(MEMF_CHIP);
+    // Across the hardware, at its start and inside it.
+    CHECK_EQ(g_exec.alloc_abs(16, kHardwareStart - 8), 0u);
+    CHECK_EQ(g_exec.alloc_abs(8, kHardwareStart), 0u);
+    CHECK_EQ(g_exec.alloc_abs(8, 0xBFE000), 0u);
+    CHECK_EQ(g_exec.alloc_abs(8, 0xDFF000), 0u);
+    CHECK_EQ(g_exec.alloc_abs(16, kHardwareEnd - 8), 0u);
+    // The memory header at the end of it is no memory either.
+    CHECK_EQ(g_exec.alloc_abs(8, kHardwareEnd), 0u);
+    CHECK_EQ(g_exec.free_bytes(MEMF_CHIP), chip);
+    // Right below and above it, there is memory.
+    CHECK_EQ(g_exec.alloc_abs(8, kHardwareStart - 8), kHardwareStart - 8);
+    CHECK_EQ(g_exec.alloc_abs(8, kHardwareEnd + 0x1000), kHardwareEnd + 0x1000);
+    CHECK_EQ(g_exec.free_bytes(MEMF_CHIP), chip - 16);
+}
+
+void a_patched_alloc_abs_is_called() {
+    Rig r;
+    // MOVEQ #42,D0 ; RTS
+    r.code(kSub, {0x702A, 0x4E75});
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::AllocAbs;
+    r.cpu().d[0] = kSub;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    CHECK(r.cpu().d[0] != 0);
+    g_jit.flush();
+    CHECK_EQ(alloc_abs(r, 8, r.chunks()[0].first), 42u);
+    // The gate of Hombre's own code runs the patch too.
+    CHECK_EQ(g_exec.alloc_abs(8, r.chunks()[0].first), 42u);
 }
 
 // --- lists --------------------------------------------------------------
@@ -7705,6 +7885,13 @@ int main() {
     type_of_mem_names_the_region();
     chip_memory_leaves_the_hardware_out();
     free_mem_returns_blocks_to_their_region();
+    alloc_abs_takes_a_fixed_block_from_the_free_chunks();
+    alloc_abs_takes_the_start_the_end_and_all_of_a_chunk();
+    alloc_abs_rounds_to_the_blocks_and_contains_the_request();
+    alloc_abs_takes_chip_memory_too();
+    alloc_abs_refuses_what_is_not_free_memory();
+    alloc_abs_stays_out_of_the_hardware();
+    a_patched_alloc_abs_is_called();
     lists_through_vectors();
     resources_are_added_found_and_removed();
     list_functions_on_bad_pointers();

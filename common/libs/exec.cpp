@@ -145,6 +145,20 @@ bool read_chunk(const GuestMemory& mem, u32 addr, u32 floor, u32 upper, u32& nex
     return bytes >= MC_SIZE && (bytes & 7) == 0 && static_cast<u64>(addr) + bytes <= upper;
 }
 
+// The blocks AllocAbs takes for the bytes at location: the start rounded
+// down to a block, the size rounded up to cover the odd bytes below the
+// location too. False for a request that cannot be a block.
+bool abs_extent(const Machine& m, u32 location, u32 bytes, u32& start, u32& size) {
+    const u32 at = native::guest_address(m, location);
+    const u64 total = static_cast<u64>(bytes) + (at & 7);
+    if (bytes == 0 || total > 0xFFFFFFF8u) {
+        return false;
+    }
+    start = at & ~7u;
+    size = round8(static_cast<u32>(total));
+    return true;
+}
+
 void log_corrupt_memory_list() {
     LogLine().text("exec: memory list is corrupt").send();
 }
@@ -483,6 +497,17 @@ struct ExecOps {
     }
 
     static void free_mem(void* ctx, Machine& m) { of(ctx).free(m.cpu.a[1], m.cpu.d[0]); }
+
+    static void alloc_abs(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        const u32 block = e.alloc_abs_body(m.cpu.d[0], m.cpu.a[1]);
+        u32 start = 0;
+        u32 size = 0;
+        if (block != 0 && abs_extent(m, block, m.cpu.d[0], start, size)) {
+            e.claim_for_program(start, size);
+        }
+        native::set_result(m, block);
+    }
 
     static void alloc_entry(void* ctx, Machine& m) {
         native::set_result(m, of(ctx).alloc_entry_body(m.cpu.a[0]));
@@ -3723,6 +3748,8 @@ constexpr FunctionDef kFreeMem{exec_lvo::FreeMem, "FreeMem", ExecOps::free_mem, 
                                {Reg::A1, Reg::D0}, false, 0, true};
 constexpr FunctionDef kAvailMem{exec_lvo::AvailMem, "AvailMem", ExecOps::avail_mem, 1,
                                 {Reg::D1}, false, 0, true};
+constexpr FunctionDef kAllocAbs{exec_lvo::AllocAbs, "AllocAbs", ExecOps::alloc_abs, 2,
+                                {Reg::D0, Reg::A1}, false, 0, false};
 constexpr FunctionDef kAllocVec{exec_lvo::AllocVec, "AllocVec", ExecOps::alloc_vec, 2,
                                 {Reg::D0, Reg::D1}, false, 0, false};
 constexpr FunctionDef kFreeVec{exec_lvo::FreeVec, "FreeVec", ExecOps::free_vec, 1,
@@ -3773,6 +3800,7 @@ constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, 
     &kDeletePool,
     &kAllocPooled,
     &kFreePooled,
+    &kAllocAbs,
     &kTypeOfMem,
     &kAddResource,
     &kOpenLibrary,
@@ -3800,6 +3828,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::Permit, ExecOps::permit, "Permit"},
     {exec_lvo::AllocMem, ExecOps::alloc_mem, "AllocMem"},
     {exec_lvo::FreeMem, ExecOps::free_mem, "FreeMem"},
+    {exec_lvo::AllocAbs, ExecOps::alloc_abs, "AllocAbs"},
     {exec_lvo::AvailMem, ExecOps::avail_mem, "AvailMem"},
     {exec_lvo::AllocEntry, ExecOps::alloc_entry, "AllocEntry"},
     {exec_lvo::FreeEntry, ExecOps::free_entry, "FreeEntry"},
@@ -4308,6 +4337,13 @@ u32 Exec::alloc(u32 bytes, u32 flags) {
     return 0;
 }
 
+// Takes size bytes off the region's count of free bytes, here and in its
+// header.
+void Exec::take_from_count(Region& region, u32 size) {
+    region.free_bytes = region.free_bytes >= size ? region.free_bytes - size : 0;
+    m_->mem.write32(region.header + MH_FREE, region.free_bytes);
+}
+
 u32 Exec::alloc_from(Region& region, u32 size) {
     GuestMemory& mem = m_->mem;
     u32 link = region.header + MH_FIRST;
@@ -4330,8 +4366,7 @@ u32 Exec::alloc_from(Region& region, u32 size) {
                 mem.write32(rest + MC_BYTES, avail - size);
                 mem.write32(link, rest);
             }
-            region.free_bytes = region.free_bytes >= size ? region.free_bytes - size : 0;
-            mem.write32(region.header + MH_FREE, region.free_bytes);
+            take_from_count(region, size);
             return chunk;
         }
         floor = chunk + avail;
@@ -4845,8 +4880,8 @@ u32 Exec::alloc_mem(u32 bytes, u32 flags) {
     return alloc(bytes, flags);
 }
 
-u32 Exec::checked_block(u32 block, u32 bytes, const char* function) const {
-    if (block == 0 || ((block & 3) == 0 && m_->mem.range_ok(block, bytes))) {
+u32 Exec::checked_block(u32 block, u32 bytes, const char* function, u32 alignment) const {
+    if (block == 0 || ((block & (alignment - 1)) == 0 && m_->mem.range_ok(block, bytes))) {
         return block;
     }
     LogLine().text("exec: patch on ").text(function).text(" gave a bad block at ").hex(block)
@@ -4937,6 +4972,18 @@ void Exec::free_pooled(u32 pool, u32 memory, u32 bytes) {
         return;
     }
     free_pooled_body(pool, memory);
+}
+
+u32 Exec::alloc_abs(u32 bytes, u32 location) {
+    const FunctionSlot& s = slots_[kGateAllocAbs];
+    if (patched(s)) {
+        const CallResult c =
+            call_patched(s, kAllocAbs, base_, args_of<kAllocAbs>(bytes, location));
+        if (c.state != CallState::Refused) {
+            return checked_block(c.d0, bytes, kAllocAbs.name, 1);
+        }
+    }
+    return alloc_abs_body(bytes, location);
 }
 
 u32 Exec::alloc_entry(u32 list) {
@@ -5117,6 +5164,58 @@ void Exec::free_pooled_body(u32 pool, u32 memory) {
         block = next;
     }
     LogLine().text("exec: FreeMem of a bad block at ").hex(memory).send();
+}
+
+// AllocAbs: the free chunk of a region that holds the whole block, cut
+// into what lies below the block and what lies above it. A block that is
+// not in one region, as one across the hardware's addresses, is not free
+// memory. What is given back is the location as the program gave it.
+// body of: AllocAbs
+u32 Exec::alloc_abs_body(u32 bytes, u32 location) {
+    u32 start = 0;
+    u32 size = 0;
+    if (m_ == nullptr || !abs_extent(*m_, location, bytes, start, size)) {
+        return 0;
+    }
+    const u32 held_by = region_holding(start, size);
+    if (held_by == region_count_) {
+        return 0;
+    }
+    Region& region = regions_[held_by];
+    GuestMemory& mem = m_->mem;
+    const u32 end = start + size;
+    u32 link = region.header + MH_FIRST;
+    u32 chunk = 0;
+    u32 floor = region.lower;
+    mem.read32(link, chunk);
+    while (chunk != 0 && chunk <= start) {
+        u32 next = 0;
+        u32 avail = 0;
+        if (!read_chunk(mem, chunk, floor, region.upper, next, avail)) {
+            log_corrupt_memory_list();
+            return 0;
+        }
+        if (end <= chunk + avail) {
+            u32 after = next;
+            if (chunk + avail > end) {
+                mem.write32(end + MC_NEXT, next);
+                mem.write32(end + MC_BYTES, chunk + avail - end);
+                after = end;
+            }
+            if (start > chunk) {
+                mem.write32(chunk + MC_BYTES, start - chunk);
+                mem.write32(chunk + MC_NEXT, after);
+            } else {
+                mem.write32(link, after);
+            }
+            take_from_count(region, size);
+            return location;
+        }
+        floor = chunk + avail;
+        link = chunk + MC_NEXT;
+        chunk = next;
+    }
+    return 0;
 }
 
 // AllocEntry: the memory each MemEntry asks for, in a MemList of this call's
