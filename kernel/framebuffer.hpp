@@ -140,6 +140,10 @@ public:
         __builtin_memcpy(base_ + y * pitch_ + left * 4, values, span * 4);
     }
 
+    // Sends on at once the writes the processor gathers, where the
+    // framebuffer is write-combining, instead of when it gets to them.
+    static void flush() { asm volatile("sfence" : : : "memory"); }
+
     // The pixel value whose little endian bytes are in the framebuffer's order.
     u32 pixel_value(u32 rgb) const {
         if (!rgbx_) {

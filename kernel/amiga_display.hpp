@@ -217,6 +217,7 @@ public:
                 put_pointer(next);
             }
         }
+        Framebuffer::flush();
         busy_.unlock();
         return idle;
     }
@@ -256,6 +257,7 @@ private:
             display.busy_.lock(kHolder);
         }
         ~Drawing() {
+            Framebuffer::flush();
             display.busy_.unlock();
             __atomic_sub_fetch(&display.drawing_, 1, __ATOMIC_SEQ_CST);
         }
@@ -563,6 +565,9 @@ private:
         // screen's own size, and the size it started in for an Amiga one.
         bool kind_changed = deep != applied_deep_;
         if (mode_switch_ != nullptr) {
+            // The adapter's framebuffer may be the same memory mapped
+            // otherwise: what goes to the old one goes first.
+            Framebuffer::flush();
             switching_ = true;
             const u32 want_width = deep ? width : home_width_;
             const u32 want_height = deep ? height : home_height_;
