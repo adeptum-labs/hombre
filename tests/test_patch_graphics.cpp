@@ -148,6 +148,17 @@ void set_b_pen_runs_the_patch() {
     CHECK_EQ(seen.regs.d[0], 0x34u);
 }
 
+void set_soft_style_runs_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(l.graphics, graphics_lvo::SetSoftStyle, seen);
+    CHECK_EQ(g_graphics.set_soft_style(0x89AB, 2, 7), kMarker);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[1], 0x89ABu);
+    CHECK_EQ(seen.regs.d[0], 2u);
+    CHECK_EQ(seen.regs.d[1], 7u);
+}
+
 void set_dr_md_runs_the_patch() {
     Libraries l;
     Seen seen;
@@ -435,6 +446,7 @@ int main() {
     close_font_runs_the_patch();
     init_rastport_runs_the_patch();
     set_a_pen_runs_the_patch();
+    set_soft_style_runs_the_patch();
     set_b_pen_runs_the_patch();
     set_dr_md_runs_the_patch();
     move_runs_the_patch();

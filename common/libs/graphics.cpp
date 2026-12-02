@@ -3082,19 +3082,8 @@ struct GraphicsNatives {
     // enable lets through and AskSoftStyle offers; the answer is the style
     // the text now has, the font's own included. Text draws those styles
     // over the font's glyphs.
-    static void set_soft_style(void*, Machine& m) {
-        Bus b(m);
-        const u32 rp = m.cpu.a[1];
-        if (rp == 0) {
-            native::set_result(m, 0);
-            return;
-        }
-        const u32 enable = m.cpu.d[1] & soft_styles(b, rp);
-        const u32 algo = (b.r8(rp + ndk::rp_AlgoStyle) & ~enable) | (m.cpu.d[0] & enable);
-        b.w8(rp + ndk::rp_AlgoStyle, algo & 0xFF);
-        const u32 font = b.r32(rp + ndk::rp_Font);
-        const u32 own = font != 0 ? b.r8(font + ndk::tf_Style) : 0;
-        native::set_result(m, (algo | own) & 0xFF);
+    static void set_soft_style(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).set_soft_style_body(m.cpu.a[1], m.cpu.d[0], m.cpu.d[1]));
     }
 
     // WeighTAMatch(reqTextAttr A0, targetTextAttr A1, targetTags A2): how
@@ -3183,6 +3172,9 @@ constexpr FunctionDef kCopySBitMap{graphics_lvo::CopySBitMap, "CopySBitMap",
                                    GraphicsNatives::copy_sbitmap, 1, {Reg::A0}, false, 0, true};
 constexpr FunctionDef kSyncSBitMap{graphics_lvo::SyncSBitMap, "SyncSBitMap",
                                    GraphicsNatives::sync_sbitmap, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kSetSoftStyle{graphics_lvo::SetSoftStyle, "SetSoftStyle",
+                                    GraphicsNatives::set_soft_style, 3,
+                                    {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
 constexpr FunctionDef kText{graphics_lvo::Text, "Text", GraphicsNatives::text, 3,
                             {Reg::A1, Reg::A0, Reg::D0}, false, 0, true};
 
@@ -3767,6 +3759,32 @@ void Graphics::set_pens(u32 rp, u32 fg, u32 bg, u32 mode) {
     set_a_pen(rp, fg);
     set_b_pen(rp, bg);
     set_dr_md(rp, mode);
+}
+
+u32 Graphics::set_soft_style(u32 rp, u32 style, u32 enable) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::SetSoftStyle)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kSetSoftStyle, base_, args_of<kSetSoftStyle>(rp, style, enable));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return set_soft_style_body(rp, style, enable);
+}
+
+// body of: SetSoftStyle set_soft_style
+u32 Graphics::set_soft_style_body(u32 rp, u32 style, u32 enable) {
+    if (rp == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    const u32 font = b.r32(rp + ndk::rp_Font);
+    const u32 own = font != 0 ? b.r8(font + ndk::tf_Style) : 0;
+    const u32 allowed = enable & GraphicsNatives::soft_styles(b, rp);
+    const u32 algo = (b.r8(rp + ndk::rp_AlgoStyle) & ~allowed) | (style & allowed);
+    b.w8(rp + ndk::rp_AlgoStyle, algo & 0xFF);
+    return b.ok() ? (algo | own) & 0xFF : 0;
 }
 
 void Graphics::set_a_pen(u32 rp, u32 pen) {

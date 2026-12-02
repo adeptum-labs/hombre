@@ -312,6 +312,9 @@ public:
     void set_a_pen(u32 rp, u32 pen);   // gate: SetAPen
     void set_b_pen(u32 rp, u32 pen);   // gate: SetBPen
     void set_dr_md(u32 rp, u32 mode);  // gate: SetDrMd
+    // The styles Text draws, as SetSoftStyle sets them: the answer is the
+    // style text now has.
+    u32 set_soft_style(u32 rp, u32 style, u32 enable);  // gate: SetSoftStyle
     void move(u32 rp, i32 x, i32 y);   // gate: Move
     void rect_fill(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1);  // gate: RectFill
     // BltBitMap: copies a rectangle between bitmaps, or within one, plane
@@ -429,6 +432,7 @@ private:
     void set_a_pen_body(u32 rp, u32 pen);
     void set_b_pen_body(u32 rp, u32 pen);
     void set_dr_md_body(u32 rp, u32 mode);
+    u32 set_soft_style_body(u32 rp, u32 style, u32 enable);
     void move_body(u32 rp, i32 x, i32 y);
     void rect_fill_body(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1);
     void draw_line_body(u32 rp, i32 x1, i32 y1);
