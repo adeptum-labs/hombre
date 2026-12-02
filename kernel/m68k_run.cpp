@@ -84,6 +84,8 @@
 #include "task_switch.hpp"
 #include "usb_keyboard.hpp"
 
+#include <new>
+
 namespace hombre {
 
 namespace {
@@ -384,7 +386,12 @@ void show_amiga_screen(const BootInfo& info) {
     // The splash ends: the Amiga screen takes the framebuffer.
     splash_progress(kSplashKernelSteps, kSplashKernelSteps);
     splash_end();
-    amiga_display.init(make_framebuffer(info));
+    const Framebuffer fb = make_framebuffer(info);
+    // The shadow lets the pointer move without redrawing the screen under
+    // it; a larger mode an adapter switches to goes without it.
+    const u64 shadow_pixels = u64{fb.width()} * fb.height();
+    amiga_display.set_shadow(new (std::nothrow) u32[shadow_pixels], shadow_pixels);
+    amiga_display.init(fb);
     if (bochs_vga_present()) {
         amiga_display.set_mode_switch(&bochs_vga_set_mode);
     }

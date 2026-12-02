@@ -28,6 +28,7 @@
 #include "panic.hpp"
 
 #include <bits/functexcept.h>
+#include <new>
 
 namespace {
 
@@ -51,6 +52,8 @@ void __throw_out_of_range(const char* message) { die(message); }
 void __throw_out_of_range_fmt(const char* format, ...) { die(format); }
 void __throw_invalid_argument(const char* message) { die(message); }
 void __throw_bad_function_call() { die("bad function call"); }
+
+const nothrow_t nothrow{};
 
 }
 
