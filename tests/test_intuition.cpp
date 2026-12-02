@@ -11156,6 +11156,120 @@ void draw_image_state_draws_a_sysiclass_image() {
     bo.dispose_object(image);
 }
 
+// frameiclass, which amigaguide.datatype makes by name: a bevelled box,
+// light on top and left unless recessed or selected, its inside filled
+// unless IA_EdgesOnly; IM_FRAMEBOX puts a frame around a box.
+void frameiclass_draws_a_bevel_and_frames_a_box() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 frame_class = bo.find_class_named("frameiclass");
+    CHECK(frame_class != 0);
+    CHECK_EQ(r.get32(frame_class + cl_Super), bo.find_class_named("imageclass"));
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    // The pens of no DrawInfo.
+    const u32 shine = 2;
+    const u32 shadow = 1;
+    const u32 fill = 3;
+    const u32 background = 0;
+    const i32 left = 40;
+    const i32 top = 30;
+    // The screen makes its DrawInfo once, for the first image drawn.
+    r.cpu().a[0] = r.get32(window + wd_WScreen);
+    CHECK(r.result(Base::Intuition, intuition_lvo::GetScreenDrawInfo) != 0);
+    const u32 before = r.exec.free_bytes();
+    const auto pixel = [&r, window, left, top](i32 x, i32 y) {
+        return window_pixel(r, window, left + x, top + y);
+    };
+
+    r.str(kTitle, "frameiclass");
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kTitle;
+    r.cpu().a[2] = r.tags(kTagList, {{IA_Width, 30}, {IA_Height, 12}, {TAG_DONE, 0}});
+    const u32 frame = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(frame != 0);
+    CHECK_EQ(r.get16(frame + img_Width), 30u);
+    CHECK_EQ(r.get16(frame + img_Height), 12u);
+
+    draw_image_state_at(r, rp, frame, left, top, IDS_SELECTED);
+    CHECK_EQ(pixel(0, 0), shadow);
+    CHECK_EQ(pixel(0, 11), shadow);
+    CHECK_EQ(pixel(29, 11), shine);
+    CHECK_EQ(pixel(29, 1), shine);
+    CHECK_EQ(pixel(15, 6), fill);
+
+    draw_image_state_at(r, rp, frame, left, top, IDS_NORMAL);
+    CHECK_EQ(pixel(0, 0), shine);
+    CHECK_EQ(pixel(15, 0), shine);
+    CHECK_EQ(pixel(0, 6), shine);
+    CHECK_EQ(pixel(29, 6), shadow);
+    CHECK_EQ(pixel(15, 11), shadow);
+    CHECK_EQ(pixel(1, 1), background);
+    CHECK_EQ(pixel(15, 6), background);
+    // Nothing outside the box.
+    CHECK_EQ(pixel(-1, -1), background);
+    CHECK_EQ(pixel(30, 12), background);
+
+    // Recessed, and only the edges: the inside keeps what was there.
+    draw_image_state_at(r, rp, frame, left, top, IDS_SELECTED);
+    const u32 set[] = {OM_SET, r.tags(kTagList, {{IA_Recessed, 1}, {IA_EdgesOnly, 1},
+                                                  {TAG_DONE, 0}}), 0};
+    bo.send(bo.class_of(frame), frame, set, 3);
+    draw_image_state_at(r, rp, frame, left, top, IDS_NORMAL);
+    CHECK_EQ(pixel(0, 0), shadow);
+    CHECK_EQ(pixel(29, 11), shine);
+    CHECK_EQ(pixel(15, 6), fill);
+
+    // A box of 20 by 8 at 10,10 gets a frame of its edges and a pixel of
+    // space around it; FRAMEF_SPECIFY keeps the frame's own size and
+    // centres the box in it.
+    r.put16(kBuffer + 0, 10);
+    r.put16(kBuffer + 2, 10);
+    r.put16(kBuffer + 4, 20);
+    r.put16(kBuffer + 6, 8);
+    const u32 framebox[] = {IM_FRAMEBOX, kBuffer, kBuffer + 8, 0, 0};
+    CHECK_EQ(bo.send(bo.class_of(frame), frame, framebox, 5), 1u);
+    CHECK_EQ(r.get16(kBuffer + 8), 8u);
+    CHECK_EQ(r.get16(kBuffer + 10), 8u);
+    CHECK_EQ(r.get16(kBuffer + 12), 24u);
+    CHECK_EQ(r.get16(kBuffer + 14), 12u);
+    r.put16(kBuffer + 12, 40);
+    r.put16(kBuffer + 14, 20);
+    const u32 specify[] = {IM_FRAMEBOX, kBuffer, kBuffer + 8, 0, FRAMEF_SPECIFY};
+    CHECK_EQ(bo.send(bo.class_of(frame), frame, specify, 5), 1u);
+    CHECK_EQ(r.get16(kBuffer + 8), 0u);
+    CHECK_EQ(r.get16(kBuffer + 10), 4u);
+    CHECK_EQ(r.get16(kBuffer + 12), 40u);
+    CHECK_EQ(r.get16(kBuffer + 14), 20u);
+    bo.dispose_object(frame);
+
+    // A button frame has sides two pixels wide.
+    const u32 button = bo.new_object(
+        frame_class, 0,
+        r.tags(kTagList, {{IA_FrameType, FRAME_BUTTON}, {IA_Width, 30}, {IA_Height, 12},
+                          {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    CHECK(bo.get_attr(IA_FrameType, button, kBuffer + 16) != 0);
+    CHECK_EQ(r.get32(kBuffer + 16), FRAME_BUTTON);
+    draw_image_state_at(r, rp, button, left, top, IDS_NORMAL);
+    CHECK_EQ(pixel(1, 6), shine);
+    CHECK_EQ(pixel(28, 6), shadow);
+    CHECK_EQ(pixel(2, 6), background);
+    r.put16(kBuffer + 12, 0);
+    const u32 button_box[] = {IM_FRAMEBOX, kBuffer, kBuffer + 8, 0, 0};
+    CHECK_EQ(bo.send(bo.class_of(button), button, button_box, 5), 1u);
+    CHECK_EQ(r.get16(kBuffer + 8), 7u);
+    CHECK_EQ(r.get16(kBuffer + 12), 26u);
+    bo.dispose_object(button);
+
+    CHECK_EQ(r.get32(frame_class + cl_ObjectCount), 0u);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
 // A program that draws a window frame of its own lays the border images
 // over the frame's lines, so each image has to carry the stretch it covers:
 // light along its top and left, dark along its bottom and right.
@@ -12362,6 +12476,7 @@ int main() {
     a_boopsi_notify_chains_through_an_object_target();
     sysiclass_sizes_and_lifecycle();
     draw_image_state_draws_a_sysiclass_image();
+    frameiclass_draws_a_bevel_and_frames_a_box();
     border_images_carry_the_frame_lines_they_cover();
     screen_font_is_a_textattr_naming_topaz();
     open_screen_builds_struct_bitmap_and_colormap();

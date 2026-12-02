@@ -157,7 +157,6 @@ constexpr u32 fri_Height = 16;
 constexpr u32 fri_Depth = 20;
 constexpr u32 fri_ColorMap = 28;
 constexpr u32 FrameInfo_SIZEOF = 36;
-constexpr u32 FRAMEF_SPECIFY = 1;
 
 // struct DisplayInfo and struct DimensionInfo (graphics/displayinfo.h).
 constexpr u32 DTAG_DISP = 0x80000000;

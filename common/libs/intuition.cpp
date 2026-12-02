@@ -84,6 +84,13 @@ constexpr u8 lower_case(u8 c) {
 // The instance data of propgclass, laid out with the class.
 constexpr u32 kPropClassBytes = 44;
 
+// The instance data of frameiclass: its IA_FrameType and its flags.
+constexpr u32 frame_Type = 0;
+constexpr u32 frame_Flags = 2;
+constexpr u32 kFrameClassBytes = 4;
+constexpr u32 kFrameRecessed = 1;
+constexpr u32 kFrameEdgesOnly = 2;
+
 u32 pack_point(i32 x, i32 y) {
     return (static_cast<u32>(x) << 16) | (static_cast<u32>(y) & 0xFFFF);
 }
@@ -2765,7 +2772,9 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     if (boopsi_.make_native_class("buttongclass", boopsi_.gadget_class(), 0, button_class,
                                   this) == 0 ||
         boopsi_.make_native_class("propgclass", boopsi_.gadget_class(), kPropClassBytes,
-                                  prop_class, this) == 0) {
+                                  prop_class, this) == 0 ||
+        boopsi_.make_native_class("frameiclass", boopsi_.find_class_named("imageclass"),
+                                  kFrameClassBytes, frame_class, this) == 0) {
         return false;
     }
     base_ = base;
@@ -10186,6 +10195,221 @@ u32 Intuition::button_dispatch(u32 cl, u32 object, u32 msg) {
         return 0;
     default:
         return boopsi_.call_super(cl, object, msg);
+    }
+}
+
+namespace {
+
+// The widths of a frame's sides and the heights of its top and bottom.
+struct FrameEdges {
+    i32 across;
+    i32 down;
+};
+
+FrameEdges frame_edges(u32 type) {
+    switch (type) {
+    case ndk::FRAME_BUTTON:
+        return {2, 1};
+    case ndk::FRAME_RIDGE:
+        return {2, 2};
+    case ndk::FRAME_ICONDROPBOX:
+        return {4, 2};
+    default:
+        return {1, 1};
+    }
+}
+
+// IA_FrameType, IA_Recessed and IA_EdgesOnly into the instance data, and
+// how many of them the tags gave.
+u32 set_frame_attrs(Bus& b, u32 data, u32 tags) {
+    u32 type = b.r16(data + frame_Type);
+    u32 flags = b.r16(data + frame_Flags);
+    u32 count = 0;
+    u32 budget = tags::kMaxTagItems;
+    u32 at = tags;
+    for (;;) {
+        const u32 item = tags::next(b, at, budget);
+        if (item == 0) {
+            break;
+        }
+        const u32 value = b.r32(item + 4);
+        switch (b.r32(item)) {
+        case ndk::IA_FrameType:
+            type = value;
+            break;
+        case ndk::IA_Recessed:
+            flags = value != 0 ? flags | kFrameRecessed : flags & ~kFrameRecessed;
+            break;
+        case ndk::IA_EdgesOnly:
+            flags = value != 0 ? flags | kFrameEdgesOnly : flags & ~kFrameEdgesOnly;
+            break;
+        default:
+            continue;
+        }
+        ++count;
+    }
+    b.w16(data + frame_Type, type);
+    b.w16(data + frame_Flags, flags);
+    return count;
+}
+
+}
+
+u32 Intuition::frame_class(void* ctx, u32 cl, u32 object, u32 msg) {
+    return static_cast<Intuition*>(ctx)->frame_dispatch(cl, object, msg);
+}
+
+// frameiclass: a frame of imageclass, of the IA_FrameType's kind. Selected
+// it looks pressed in, and IA_Recessed turns that round; its inside is
+// filled in the background pen, or the fill pen when selected, unless
+// IA_EdgesOnly. IM_FRAMEBOX gives the frame a box needs, with a pixel of
+// space between them.
+u32 Intuition::frame_dispatch(u32 cl, u32 object, u32 msg) {
+    Bus b(*machine_);
+    const u32 method = b.r32(msg);
+    if (!b.ok()) {
+        return 0;
+    }
+    const u32 offset = b.r16(cl + ndk::cl_InstOffset);
+    switch (method) {
+    case ndk::OM_NEW: {
+        const u32 made = boopsi_.call_super(cl, object, msg);
+        if (made == 0) {
+            return 0;
+        }
+        set_frame_attrs(b, made + offset, b.r32(msg + 4));
+        return b.ok() ? made : 0;
+    }
+    case ndk::OM_SET:
+    case ndk::OM_UPDATE:
+        return boopsi_.call_super(cl, object, msg) +
+               set_frame_attrs(b, object + offset, b.r32(msg + 4));
+    case ndk::OM_GET:
+        if (b.r32(msg + 4) == ndk::IA_FrameType) {
+            b.w32(b.r32(msg + 8), b.r16(object + offset + frame_Type));
+            return b.ok() ? 1 : 0;
+        }
+        return boopsi_.call_super(cl, object, msg);
+    case ndk::IM_DRAW:
+    case ndk::IM_DRAWFRAME: {
+        const u32 rp = b.r32(msg + 4);
+        const i32 left = static_cast<i16>(b.r16(msg + 8)) +
+                         static_cast<i16>(b.r16(object + image::LeftEdge));
+        const i32 top = static_cast<i16>(b.r16(msg + 10)) +
+                        static_cast<i16>(b.r16(object + image::TopEdge));
+        i32 width = static_cast<i16>(b.r16(object + image::Width));
+        i32 height = static_cast<i16>(b.r16(object + image::Height));
+        if (method == ndk::IM_DRAWFRAME) {
+            const i32 frame_width = static_cast<i16>(b.r16(msg + 20));
+            const i32 frame_height = static_cast<i16>(b.r16(msg + 22));
+            if (frame_width > 0 && frame_height > 0) {
+                width = frame_width;
+                height = frame_height;
+            }
+        }
+        const u32 type = b.r16(object + offset + frame_Type);
+        const u32 flags = b.r16(object + offset + frame_Flags);
+        if (b.ok() && rp != 0 && width > 0 && height > 0) {
+            draw_frame(b, rp, Rect{left, top, left + width - 1, top + height - 1}, type, flags,
+                       b.r32(msg + 12), b.r32(msg + 16));
+        }
+        return 0;
+    }
+    case ndk::IM_FRAMEBOX: {
+        const u32 contents = b.r32(msg + 4);
+        const u32 frame = b.r32(msg + 8);
+        const u32 frame_flags = b.r32(msg + 16);
+        const i32 left = static_cast<i16>(b.r16(contents));
+        const i32 top = static_cast<i16>(b.r16(contents + 2));
+        const i32 width = static_cast<i16>(b.r16(contents + 4));
+        const i32 height = static_cast<i16>(b.r16(contents + 6));
+        i32 frame_width = 0;
+        i32 frame_height = 0;
+        if ((frame_flags & ndk::FRAMEF_SPECIFY) != 0) {
+            frame_width = static_cast<i16>(b.r16(frame + 4));
+            frame_height = static_cast<i16>(b.r16(frame + 6));
+        } else {
+            const FrameEdges edges = frame_edges(b.r16(object + offset + frame_Type));
+            frame_width = width + 2 * (edges.across + 1);
+            frame_height = height + 2 * (edges.down + 1);
+        }
+        b.w16(frame, static_cast<u32>(left - (frame_width - width) / 2));
+        b.w16(frame + 2, static_cast<u32>(top - (frame_height - height) / 2));
+        b.w16(frame + 4, static_cast<u32>(frame_width));
+        b.w16(frame + 6, static_cast<u32>(frame_height));
+        return b.ok() ? 1 : 0;
+    }
+    default:
+        return boopsi_.call_super(cl, object, msg);
+    }
+}
+
+void Intuition::draw_frame(Bus& b, u32 rp, const Rect& box, u32 type, u32 flags, u32 state,
+                           u32 draw_info) {
+    if (graphics_ == nullptr) {
+        return;
+    }
+    u16 pens[sysimage::kPenCount];
+    sysimage::read_pens(b, draw_info, pens);
+    const bool selected = state == ndk::IDS_SELECTED || state == ndk::IDS_INACTIVESELECTED;
+    const bool sunk = ((flags & kFrameRecessed) != 0) != selected;
+    const u32 shine = pens[sunk ? sysimage::ShadowPen : sysimage::ShinePen];
+    const u32 shadow = pens[sunk ? sysimage::ShinePen : sysimage::ShadowPen];
+    // The caller's pens and draw mode stay as they were.
+    const u32 fg = b.r8(rp + ndk::rp_FgPen);
+    const u32 bg = b.r8(rp + ndk::rp_BgPen);
+    const u32 mode = b.r8(rp + ndk::rp_DrawMode);
+    Graphics& gfx = *graphics_;
+    // Light along the top and the left, dark along the bottom and the
+    // right, the sides thick pixels wide.
+    const auto bevel = [&](const Rect& r, u32 light, u32 dark, i32 thick) {
+        if (r.x1 < r.x0 || r.y1 < r.y0) {
+            return;
+        }
+        gfx.set_pens(rp, light, 0, ndk::JAM1);
+        gfx.move(rp, r.x0, r.y1);
+        gfx.draw_line(rp, r.x0, r.y0);
+        gfx.draw_line(rp, r.x1, r.y0);
+        if (thick > 1 && r.y1 > r.y0) {
+            gfx.move(rp, r.x0 + 1, r.y1 - 1);
+            gfx.draw_line(rp, r.x0 + 1, r.y0);
+        }
+        gfx.set_pens(rp, dark, 0, ndk::JAM1);
+        if (r.y1 > r.y0) {
+            gfx.move(rp, r.x1, r.y0 + 1);
+            gfx.draw_line(rp, r.x1, r.y1);
+            gfx.draw_line(rp, r.x0 + 1, r.y1);
+            if (thick > 1) {
+                gfx.move(rp, r.x1 - 1, r.y0 + 1);
+                gfx.draw_line(rp, r.x1 - 1, r.y1);
+            }
+        }
+    };
+    const FrameEdges edges = frame_edges(type);
+    if ((flags & kFrameEdgesOnly) == 0) {
+        const Rect inside{box.x0 + edges.across, box.y0 + edges.down, box.x1 - edges.across,
+                          box.y1 - edges.down};
+        if (inside.x0 <= inside.x1 && inside.y0 <= inside.y1) {
+            gfx.set_pens(rp, pens[selected ? sysimage::FillPen : sysimage::BackgroundPen], 0,
+                         ndk::JAM1);
+            gfx.rect_fill(rp, inside.x0, inside.y0, inside.x1, inside.y1);
+        }
+    }
+    switch (type) {
+    case ndk::FRAME_RIDGE:
+        bevel(box, shine, shadow, 1);
+        bevel(Rect{box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1}, shadow, shine, 1);
+        break;
+    case ndk::FRAME_ICONDROPBOX:
+        bevel(box, shine, shadow, 2);
+        bevel(Rect{box.x0 + 2, box.y0 + 1, box.x1 - 2, box.y1 - 1}, shadow, shine, 2);
+        break;
+    default:
+        bevel(box, shine, shadow, frame_edges(type).across);
+        break;
+    }
+    if (b.ok()) {
+        gfx.set_pens(rp, fg, bg, mode);
     }
 }
 

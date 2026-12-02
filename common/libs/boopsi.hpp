@@ -238,6 +238,19 @@ constexpr u32 IA_FGPen = IA_Dummy + 5;
 constexpr u32 IA_BGPen = IA_Dummy + 6;
 constexpr u32 IA_Data = IA_Dummy + 7;
 
+// frameiclass attributes and values (intuition/imageclass.h).
+constexpr u32 IA_Recessed = IA_Dummy + 0x15;
+constexpr u32 IA_EdgesOnly = IA_Dummy + 0x17;
+constexpr u32 IA_FrameType = IA_Dummy + 0x1B;
+
+constexpr u32 FRAME_DEFAULT = 0;
+constexpr u32 FRAME_BUTTON = 1;
+constexpr u32 FRAME_RIDGE = 2;
+constexpr u32 FRAME_ICONDROPBOX = 3;
+
+// imp_FrameFlags of IM_FRAMEBOX.
+constexpr u32 FRAMEF_SPECIFY = 1;
+
 // sysiclass attributes and values (intuition/imageclass.h).
 constexpr u32 SYSIA_Size = IA_Dummy + 0x0B;
 constexpr u32 SYSIA_Depth = IA_Dummy + 0x0C;
