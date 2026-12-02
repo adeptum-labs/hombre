@@ -58,6 +58,46 @@ inline constexpr BitSpreadTable kBitSpread = make_bit_spread_table();
 
 }
 
+// Guest memory read as native::Bus reads it, for an interrupt: the first
+// address outside it ends the reads, which then give 0, and nothing faults
+// for the task the interrupt came in on.
+class QuietBus {
+public:
+    explicit QuietBus(m68k::Machine& m)
+        : m_(m), mask_(m.jit != nullptr ? m.jit->address_mask() : 0xFFFFFFFF) {}
+
+    bool ok() const { return ok_; }
+
+    u32 r8(u32 addr) {
+        u32 v = 0;
+        ok_ = ok_ && m_.mem.read8(addr & mask_, v);
+        return ok_ ? v : 0;
+    }
+
+    u32 r16(u32 addr) {
+        u32 v = 0;
+        ok_ = ok_ && (addr & 1) == 0 && m_.mem.read16(addr & mask_, v);
+        return ok_ ? v : 0;
+    }
+
+    u32 r32(u32 addr) {
+        u32 v = 0;
+        ok_ = ok_ && (addr & 1) == 0 && m_.mem.read32(addr & mask_, v);
+        return ok_ ? v : 0;
+    }
+
+    const u8* bytes_at(u32 addr, u32 bytes) {
+        const u32 at = addr & mask_;
+        ok_ = ok_ && m_.mem.range_ok(at, bytes);
+        return ok_ ? m_.mem.base + at : nullptr;
+    }
+
+private:
+    m68k::Machine& m_;
+    u32 mask_;
+    bool ok_ = true;
+};
+
 // Draws the front screen's bitplanes into the framebuffer. The nominal area
 // of the screen's display mode fills the box, the largest 16:10 rectangle the
 // framebuffer holds, centred. Each host pixel shows the screen pixel it falls
@@ -75,6 +115,11 @@ inline constexpr BitSpreadTable kBitSpread = make_bit_spread_table();
 // While a program shows the chip set's own display, its lines fill the
 // framebuffer instead, and the front screen and the pointer are not drawn
 // until the program gives the display back.
+//
+// A program may write straight into the front screen's planes, as on an
+// Amiga, where the display shows whatever they hold. A copy of the planes
+// as drawn lets an interrupt find such writes, a few rows at a time, and
+// draw the rows they changed.
 class AmigaDisplay {
 public:
     constexpr AmigaDisplay() = default;
@@ -271,6 +316,33 @@ public:
         return true;
     }
 
+    // Memory for the copy of the front screen's planes, count bytes, given
+    // before init. Planes larger than count are not watched.
+    void set_plane_copy(u8* bytes, u64 count) {
+        planes_copy_ = bytes;
+        planes_copy_capacity_ = bytes != nullptr ? count : 0;
+    }
+
+    // For an interrupt: draws what a program wrote straight into the front
+    // screen's planes, which nothing else draws. A copy keeps the planes as
+    // drawn; each call compares the next rows of the screen with it, about
+    // budget bytes of them, and draws again the rows that differ, at most
+    // max_rows. Only when nobody draws, the display is not covered and
+    // screen is the screen drawn last, of planes that fit the copy. False
+    // when somebody draws.
+    bool redraw_written_if_idle(m68k::Machine& m, u32 screen, u32 budget, u32 max_rows) {
+        if (!busy_.try_lock(kHolder)) {
+            return false;
+        }
+        if (!covered_ && !chipset_ && !switching_ && !applied_deep_ && screen != 0 &&
+            screen == applied_screen_) {
+            watch_planes(m, screen, budget, max_rows);
+        }
+        Framebuffer::flush();
+        busy_.unlock();
+        return true;
+    }
+
     u32 box_x() const { return box_x_; }
     u32 box_y() const { return box_y_; }
     u32 box_width() const { return box_width_; }
@@ -352,19 +424,62 @@ private:
             return;
         }
         native::Bus b(m);
-        const u32 width = b.r16(screen + ndk::sc_Width);
-        const u32 height = b.r16(screen + ndk::sc_Height);
-        if (!b.ok() || width > kMaxSide || height > kMaxSide) {
+        FrontScreen front{};
+        u32 palette[kMaxColours]{};
+        if (!read_screen(b, screen, front) || !read_palette(b, screen, palette)) {
             return;
         }
-        const u32 bitmap = screen + ndk::sc_BitMap;
-        const u32 bytes_per_row = b.r16(bitmap + ndk::bm_BytesPerRow);
-        const u32 depth = b.r8(bitmap + ndk::bm_Depth);
-        const u32 used = depth < kMaxPlanes ? depth : kMaxPlanes;
-        u32 planes[kMaxPlanes]{};
-        for (u32 plane = 0; plane < used; ++plane) {
-            planes[plane] = b.r32(bitmap + ndk::bm_Planes + plane * 4);
+        adopt_front(screen);
+        // TODO: scroll a screen larger than its mode's nominal area (autoscroll).
+        const u32 shown_width = front.width < applied_width_ ? front.width : applied_width_;
+        const u32 shown_height = front.height < applied_height_ ? front.height : applied_height_;
+        cover_area(shown_width, shown_height);
+        if (applied_deep_) {
+            refresh_deep(b, front.bitmap, front.bytes_per_row, palette, shown_width,
+                         shown_height, dirty);
+        } else {
+            const bool copied = prepare_copy(b, front, shown_width, shown_height);
+            refresh_planes(b, front.planes, front.used, front.bytes_per_row, palette, shown_width,
+                           shown_height, dirty, copied);
         }
+        sync_pointer();
+    }
+
+    // The front screen's size and bitmap as the display reads them.
+    struct FrontScreen {
+        u32 screen;
+        u32 width;
+        u32 height;
+        u32 bitmap;
+        u32 bytes_per_row;
+        u32 used;
+        u32 planes[kMaxPlanes];
+    };
+
+    // False when the screen cannot be read or is larger than the display
+    // takes.
+    template <typename Reader>
+    static bool read_screen(Reader& b, u32 screen, FrontScreen& out) {
+        out.screen = screen;
+        out.width = b.r16(screen + ndk::sc_Width);
+        out.height = b.r16(screen + ndk::sc_Height);
+        if (!b.ok() || out.width > kMaxSide || out.height > kMaxSide) {
+            return false;
+        }
+        out.bitmap = screen + ndk::sc_BitMap;
+        out.bytes_per_row = b.r16(out.bitmap + ndk::bm_BytesPerRow);
+        const u32 depth = b.r8(out.bitmap + ndk::bm_Depth);
+        out.used = depth < kMaxPlanes ? depth : kMaxPlanes;
+        for (u32 plane = 0; plane < kMaxPlanes; ++plane) {
+            out.planes[plane] =
+                plane < out.used ? b.r32(out.bitmap + ndk::bm_Planes + plane * 4) : 0;
+        }
+        return b.ok();
+    }
+
+    // The screen's colours, as 0xRRGGBB, from its ColorMap.
+    template <typename Reader>
+    static bool read_palette(Reader& b, u32 screen, u32* palette) {
         const u32 colour_map = b.r32(screen + ndk::sc_ViewPort + ndk::vp_ColorMap);
         const u8 cm_type = static_cast<u8>(b.r8(colour_map + ndk::cm_Type));
         const u32 cm_count = b.r16(colour_map + ndk::cm_Count);
@@ -372,7 +487,6 @@ private:
         const u32 low_table =
             cm_type >= ndk::COLORMAP_TYPE_V39 ? b.r32(colour_map + ndk::cm_LowColorBits) : 0;
         const u32 palette_count = cm_count < kMaxColours ? cm_count : kMaxColours;
-        u32 palette[kMaxColours]{};
         if (low_table != 0) {
             for (u32 pen = 0; pen < palette_count; ++pen) {
                 palette[pen] = colour24(b.r16(table + pen * 2), b.r16(low_table + pen * 2));
@@ -382,26 +496,131 @@ private:
                 palette[pen] = colour(b.r16(table + pen * 2));
             }
         }
-        if (!b.ok()) {
+        return b.ok();
+    }
+
+    // What the copy of the planes holds: the shown part of a screen's planes.
+    struct CopiedPlanes {
+        u32 screen;
+        u32 planes[kMaxPlanes];
+        u32 used;
+        u32 bytes_per_row;
+        u32 width;
+        u32 height;
+
+        bool operator==(const CopiedPlanes&) const = default;
+    };
+
+    // Makes the copy hold the shown part of front's planes: true when it
+    // does, false when they do not fit it. A copy made anew is not what was
+    // drawn: it starts as the complement of the planes, so that the watch
+    // draws every row once more unless a refresh draws it first.
+    template <typename Reader>
+    bool prepare_copy(Reader& b, const FrontScreen& front, u32 shown_width, u32 shown_height) {
+        const CopiedPlanes wanted{front.screen,
+                                  {front.planes[0], front.planes[1], front.planes[2],
+                                   front.planes[3], front.planes[4], front.planes[5],
+                                   front.planes[6], front.planes[7]},
+                                  front.used,
+                                  front.bytes_per_row,
+                                  shown_width,
+                                  shown_height};
+        if (copy_valid_ && copied_ == wanted) {
+            return true;
+        }
+        copy_valid_ = false;
+        const u32 row_bytes = (shown_width + 7) / 8;
+        const u64 bytes = u64{row_bytes} * shown_height * front.used;
+        if (planes_copy_ == nullptr || bytes == 0 || bytes > planes_copy_capacity_ ||
+            row_bytes > front.bytes_per_row) {
+            return false;
+        }
+        copied_ = wanted;
+        copy_row_bytes_ = row_bytes;
+        for (u32 plane = 0; plane < front.used; ++plane) {
+            for (u32 y = 0; y < shown_height; ++y) {
+                const u8* from = b.bytes_at(front.planes[plane] + y * front.bytes_per_row,
+                                            row_bytes);
+                if (from == nullptr) {
+                    return false;
+                }
+                u8* to = copy_row(plane, y);
+                for (u32 i = 0; i < row_bytes; ++i) {
+                    to[i] = static_cast<u8>(~from[i]);
+                }
+            }
+        }
+        copy_valid_ = true;
+        watch_row_ = 0;
+        return true;
+    }
+
+    u8* copy_row(u32 plane, u32 y) {
+        return planes_copy_ + (u64{plane} * copied_.height + y) * copy_row_bytes_;
+    }
+
+    // Compares the next rows of the front screen's planes with the copy,
+    // about budget bytes of them, and draws again those that differ, at
+    // most max_rows.
+    void watch_planes(m68k::Machine& m, u32 screen, u32 budget, u32 max_rows) {
+        QuietBus b(m);
+        FrontScreen front{};
+        if (!read_screen(b, screen, front)) {
             return;
         }
-        adopt_front(screen);
-        // TODO: scroll a screen larger than its mode's nominal area (autoscroll).
-        const u32 shown_width = width < applied_width_ ? width : applied_width_;
-        const u32 shown_height = height < applied_height_ ? height : applied_height_;
-        cover_area(shown_width, shown_height);
-        if (applied_deep_) {
-            refresh_deep(b, bitmap, bytes_per_row, palette, shown_width, shown_height, dirty);
-        } else {
-            refresh_planes(b, planes, used, bytes_per_row, palette, shown_width, shown_height,
-                           dirty);
+        const u32 shown_width = front.width < applied_width_ ? front.width : applied_width_;
+        const u32 shown_height = front.height < applied_height_ ? front.height : applied_height_;
+        if (!prepare_copy(b, front, shown_width, shown_height)) {
+            return;
         }
-        sync_pointer();
+        bool palette_read = false;
+        u32 looked = 0;
+        u32 drawn = 0;
+        for (u32 n = 0; n < shown_height && looked < budget && drawn < max_rows && !covered_;
+             ++n) {
+            const u32 y = watch_row_ < shown_height ? watch_row_ : 0;
+            watch_row_ = y + 1 < shown_height ? y + 1 : 0;
+            const u8* rows[kMaxPlanes]{};
+            bool differs = false;
+            for (u32 plane = 0; plane < front.used; ++plane) {
+                rows[plane] = b.bytes_at(front.planes[plane] + y * front.bytes_per_row,
+                                         copy_row_bytes_);
+                if (rows[plane] == nullptr) {
+                    return;
+                }
+                differs = differs ||
+                          __builtin_memcmp(rows[plane], copy_row(plane, y), copy_row_bytes_) != 0;
+            }
+            looked += front.used * copy_row_bytes_;
+            if (!differs) {
+                continue;
+            }
+            if (!palette_read) {
+                palette_read = true;
+                if (!read_palette(b, screen, watch_palette_)) {
+                    return;
+                }
+            }
+            const u8* kept[kMaxPlanes]{};
+            for (u32 plane = 0; plane < front.used; ++plane) {
+                __builtin_memcpy(copy_row(plane, y), rows[plane], copy_row_bytes_);
+                kept[plane] = copy_row(plane, y);
+            }
+            chunky_row(row_, kept, front.used, watch_palette_, 0, shown_width);
+            put_host_rows(host_row(static_cast<i32>(y)), host_row(static_cast<i32>(y + 1)), 0,
+                          host_column(static_cast<i32>(shown_width)));
+            ++drawn;
+        }
+        if (drawn > 0) {
+            sync_pointer();
+        }
     }
 
     // The dirty part of a screen of bitplanes, a row at a time.
+    // With copied, the bytes drawn are kept in the copy and drawn from it.
     void refresh_planes(native::Bus& b, const u32* planes, u32 used, u32 bytes_per_row,
-                        const u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty) {
+                        const u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty,
+                        bool copied) {
         const i32 last_x = at_most(dirty.x1, shown_width);
         const i32 last_y = at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
@@ -433,6 +652,11 @@ private:
             }
             if (!b.ok()) {
                 return;
+            }
+            for (u32 plane = 0; copied && plane < used; ++plane) {
+                u8* kept = copy_row(plane, static_cast<u32>(y)) + first_bx;
+                __builtin_memcpy(kept, plane_ptrs[plane], bx_count);
+                plane_ptrs[plane] = kept;
             }
             chunky_row(row_, plane_ptrs, used, palette, static_cast<u32>(first_x), count);
             put_host_rows(rows_top, rows_bottom, host_left, host_right);
@@ -611,6 +835,7 @@ private:
         applied_screen_ = screen;
         applied_width_ = width;
         applied_height_ = height;
+        copy_valid_ = false;
         // With an adapter that changes mode, the display takes a deep
         // screen's own size, and the size it started in for an Amiga one.
         bool kind_changed = deep != applied_deep_;
@@ -941,6 +1166,16 @@ private:
     u32 chipset_width_ = 0;
     u32 chipset_height_ = 0;
     Fit chipset_fit_{};
+    // The copy of the front screen's planes as drawn, what it holds, the
+    // bytes of each of its rows, and the row the watch looks at next, with
+    // the colours it draws in.
+    u8* planes_copy_ = nullptr;
+    u64 planes_copy_capacity_ = 0;
+    CopiedPlanes copied_{};
+    bool copy_valid_ = false;
+    u32 copy_row_bytes_ = 0;
+    u32 watch_row_ = 0;
+    u32 watch_palette_[kMaxColours]{};
     u32 drawing_ = 0;
     SpinLock busy_;
 };

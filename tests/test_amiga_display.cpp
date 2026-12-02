@@ -461,6 +461,99 @@ void framebuffer_smaller_than_the_screen_shows_all_of_it_downscaled() {
     CHECK(fb.guards_intact());
 }
 
+// A program's writes straight into the planes are drawn by the watch, a
+// few rows at a time; what a refresh drew already is not drawn again.
+void the_watch_draws_what_was_written_into_the_planes() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    AmigaDisplay display;
+    std::vector<u8> copy(kPlanesBytes);
+    display.set_plane_copy(copy.data(), copy.size());
+    display.init(fb.framebuffer());
+    guest.set_all_pixels(1);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(20, 20), 0u);
+    // Nothing changed: nothing is drawn.
+    fb.fill_inside(0, 0, 1280, 800, 0x55);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1000));
+    CHECK_EQ(fb.pixel(20, 20), 0x55555555u);
+
+    guest.set_pixel(10, 10, 2);
+    guest.set_pixel(10, 11, 3);
+    guest.set_pixel(10, 300, 2);
+    // At most one row a call.
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1));
+    CHECK_EQ(fb.pixel(20, 20), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(22, 20), 0u);
+    CHECK_EQ(fb.pixel(20, 22), 0x55555555u);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1000));
+    CHECK_EQ(fb.pixel(20, 22), 0x6688BBu);
+    CHECK_EQ(fb.pixel(21, 601), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(20, 24), 0x55555555u);
+
+    // A refresh keeps the copy: the watch does not draw its rows again.
+    guest.set_pixel(30, 30, 0);
+    refresh(display, guest.machine(), kScreen, Rect{30, 30, 30, 30});
+    CHECK_EQ(fb.pixel(60, 60), 0xAAAAAAu);
+    fb.fill_inside(60, 60, 2, 2, 0x55);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1000));
+    CHECK_EQ(fb.pixel(60, 60), 0x55555555u);
+
+    // The budget bounds the bytes compared: 160 bytes are a row of two
+    // planes, so the row after the next one is not reached.
+    guest.set_pixel(0, 100, 2);
+    guest.set_pixel(0, 102, 2);
+    for (u32 i = 0; i < 400 && fb.pixel(0, 200) != 0xFFFFFFu; ++i) {
+        CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 160, 1000));
+    }
+    CHECK_EQ(fb.pixel(0, 200), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(0, 204), 0x55555555u);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 160, 1000));
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 160, 1000));
+    CHECK_EQ(fb.pixel(0, 204), 0xFFFFFFu);
+    CHECK(fb.guards_intact());
+}
+
+// No copy, another screen than the one drawn, or a covered display: the
+// watch draws nothing.
+void the_watch_needs_a_copy_and_the_screen_drawn() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    guest.set_all_pixels(1);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    guest.set_pixel(10, 10, 2);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1000));
+    CHECK_EQ(fb.pixel(20, 20), 0u);
+
+    AmigaDisplay watched;
+    std::vector<u8> copy(kPlanesBytes);
+    watched.set_plane_copy(copy.data(), copy.size());
+    watched.init(fb.framebuffer());
+    refresh(watched, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    guest.set_pixel(10, 10, 3);
+    CHECK(watched.redraw_written_if_idle(guest.machine(), kScreen + 4, 1u << 20, 1000));
+    CHECK_EQ(fb.pixel(20, 20), 0xFFFFFFu);
+    watched.set_covered(true);
+    CHECK(watched.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1000));
+    CHECK_EQ(fb.pixel(20, 20), 0xFFFFFFu);
+    watched.set_covered(false);
+    CHECK(watched.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1000));
+    CHECK_EQ(fb.pixel(20, 20), 0x6688BBu);
+
+    // Planes larger than the copy are not watched.
+    AmigaDisplay small;
+    std::vector<u8> little(1000);
+    small.set_plane_copy(little.data(), little.size());
+    small.init(fb.framebuffer());
+    refresh(small, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    guest.set_pixel(10, 10, 0);
+    CHECK(small.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1000));
+    CHECK_EQ(fb.pixel(20, 20), 0x6688BBu);
+    CHECK(fb.guards_intact());
+}
+
 void refresh_draws_pens_through_the_palette() {
     Screen fb(1280, 800, 1280 * 4, kBgrx);
     Guest guest;
@@ -1616,6 +1709,8 @@ void a_shadowed_move_writes_only_the_old_and_new_pointer() {
 
 int main() {
     deep_screen_is_square_and_pillarboxed();
+    the_watch_draws_what_was_written_into_the_planes();
+    the_watch_needs_a_copy_and_the_screen_drawn();
     adapter_switches_to_the_deep_screen_size_and_back();
     a_covered_display_draws_nothing();
     scale_two_at_1280x800_and_no_border();

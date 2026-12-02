@@ -439,6 +439,10 @@ AmigaDisplay::PointerAt shown_pointer_at() {
                                    at.screen_y(display.mode_height)};
 }
 
+// The copy of the front screen's planes, to find what programs write into
+// them: a 640 by 512 screen of six planes fits.
+constexpr u64 kPlaneCopyBytes = 256 * 1024;
+
 // Hands the framebuffer to the Amiga screen: the kernel's text console stops
 // and the screen is painted in full.
 void show_amiga_screen(const BootInfo& info) {
@@ -452,6 +456,7 @@ void show_amiga_screen(const BootInfo& info) {
     const u64 shadow_pixels = u64{fb.width()} * fb.height();
     amiga_display.set_shadow(new (std::nothrow) u32[shadow_pixels], shadow_pixels);
     amiga_display.init(fb);
+    amiga_display.set_plane_copy(new (std::nothrow) u8[kPlaneCopyBytes], kPlaneCopyBytes);
     copper_frame = new (std::nothrow) CopperFrame{};
     copper_window = new (std::nothrow) WindowTracker{};
     if (bochs_vga_present()) {
@@ -2704,6 +2709,12 @@ void chipset_tick() {
     }
 }
 
+// The front screen's planes the tick compares with what was drawn, and the
+// rows it draws again at most: a 640 by 256 screen of one plane is looked
+// through in 5 ms, and the framebuffer work stays a few rows a tick.
+constexpr u32 kWatchBytesPerTick = 4096;
+constexpr u32 kWatchRowsPerTick = 8;
+
 void m68k_pointer_tick() {
     if (!amiga_display_ready) {
         return;
@@ -2712,6 +2723,10 @@ void m68k_pointer_tick() {
     amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
     amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);
     chipset_tick();
+    if (!chipset_shown) {
+        (void)amiga_display.redraw_written_if_idle(machine, display.front_screen,
+                                                   kWatchBytesPerTick, kWatchRowsPerTick);
+    }
     (void)amiga_display.move_pointer_if_idle(&shown_pointer_at);
 }
 
