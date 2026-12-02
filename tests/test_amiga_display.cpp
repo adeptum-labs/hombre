@@ -1396,8 +1396,11 @@ void the_overlay_shows_what_a_full_redraw_shows(u32 width, u32 height, u32 pitch
     u32 mismatches = 0;
     for (u32 step = 0; step < 160; ++step) {
         const u32 op = random.next(16);
-        if (op < 6) {
+        if (op < 3) {
             display.move_pointer(m, kScreen, random.between(-30, 660), random.between(-30, 420));
+        } else if (op < 6) {
+            const AmigaDisplay::PointerAt at{random.between(-30, 660), random.between(-30, 420)};
+            CHECK(display.move_pointer_if_idle([at] { return at; }));
         } else if (op < 10) {
             const i32 x = random.between(0, 620);
             const i32 y = random.between(0, 380);
@@ -1509,6 +1512,58 @@ void the_overlay_over_a_deep_screen_shows_what_a_full_redraw_shows() {
     CHECK_EQ(mismatches, 0u);
 }
 
+// The timer interrupt moves the pointer over the shadow when nobody draws,
+// and otherwise leaves it for a later tick: while the display is held, as
+// by a refresh on another processor, while it is covered, and without a
+// shadow, it draws nothing.
+void the_interrupt_moves_the_pointer_only_when_the_display_is_idle() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    guest.set_all_pixels(3);
+    Machine& m = guest.machine();
+    std::vector<u32> shadow(1280 * 800);
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size());
+    display.init(fb.framebuffer());
+    refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    display.set_pointer_visible(m, kScreen, true);
+    using At = AmigaDisplay::PointerAt;
+
+    CHECK(display.move_pointer_if_idle([] { return At{30, 40}; }));
+    CHECK_EQ(display.pointer_x(), 30);
+    CHECK_EQ(fb.pixel(60, 80), 0xE04040u);
+    CHECK_EQ(fb.pixel(20, 20), 0x6688BBu);
+
+    bool moved_while_held = true;
+    display.move_pointer_to(m, kScreen, [&] {
+        moved_while_held = display.move_pointer_if_idle([] { return At{100, 100}; });
+        return At{31, 41};
+    });
+    CHECK(!moved_while_held);
+    CHECK_EQ(display.pointer_x(), 31);
+    CHECK_EQ(fb.pixel(62, 82), 0xE04040u);
+    CHECK_EQ(fb.pixel(200, 200), 0x6688BBu);
+    CHECK(display.move_pointer_if_idle([] { return At{100, 100}; }));
+    CHECK_EQ(fb.pixel(200, 200), 0xE04040u);
+    CHECK_EQ(fb.pixel(62, 82), 0x6688BBu);
+
+    display.set_covered(true);
+    const std::vector<u8> covered = fb.snapshot();
+    CHECK(!display.move_pointer_if_idle([] { return At{5, 5}; }));
+    CHECK(fb.snapshot() == covered);
+    display.set_covered(false);
+    CHECK(!display.drawing());
+
+    Screen plain_fb(1280, 800, 1280 * 4, kBgrx);
+    AmigaDisplay plain;
+    plain.init(plain_fb.framebuffer());
+    refresh(plain, m, kScreen, Rect{0, 0, 639, 399});
+    plain.set_pointer_visible(m, kScreen, true);
+    const std::vector<u8> before = plain_fb.snapshot();
+    CHECK(!plain.move_pointer_if_idle([] { return At{50, 50}; }));
+    CHECK(plain_fb.snapshot() == before);
+}
+
 // The host pixels the 16x16 default pointer may cover at x, y of a 640x400
 // screen on a 1280x800 framebuffer, two host pixels to a pointer pixel.
 bool under_default_pointer(i32 x, i32 y, i64 px, i64 py) {
@@ -1537,10 +1592,16 @@ void a_shadowed_move_writes_only_the_old_and_new_pointer() {
                 {0, 0}, {637, 0}, {0, 398}, {320, 200}, {320, 200}, {5, 390}};
     i32 x = 0;
     i32 y = 0;
+    bool from_interrupt = false;
     for (const auto& to : path) {
         fb.arm();
-        display.move_pointer(m, kScreen, to.x, to.y);
+        if (from_interrupt) {
+            CHECK(display.move_pointer_if_idle([&] { return AmigaDisplay::PointerAt{to.x, to.y}; }));
+        } else {
+            display.move_pointer(m, kScreen, to.x, to.y);
+        }
         fb.disarm();
+        from_interrupt = !from_interrupt;
         CHECK_EQ(fb.reads(), 0u);
         CHECK(to.x == x && to.y == y ? fb.writes() == 0 : fb.writes() > 0);
         CHECK(fb.wrote_only([&](i64 px, i64 py) {
@@ -1586,6 +1647,7 @@ int main() {
     pointer_keeps_its_host_size_in_a_low_res_mode_and_its_place_when_the_mode_changes();
     drawing_and_moving_the_pointer_never_reads_the_framebuffer();
     a_shadowed_move_writes_only_the_old_and_new_pointer();
+    the_interrupt_moves_the_pointer_only_when_the_display_is_idle();
     the_overlay_shows_what_a_full_redraw_shows();
     the_overlay_over_a_deep_screen_shows_what_a_full_redraw_shows();
     return check::finish("test_amiga_display");

@@ -28,6 +28,7 @@
 #include "../common/pixel_format.hpp"
 #include "../common/libs/native.hpp"
 #include "../common/pointer_paint.hpp"
+#include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
 #include "framebuffer.hpp"
 
@@ -134,7 +135,7 @@ public:
 
     // A refresh is under way, or the adapter is changing mode: what an
     // interrupt must not draw over or take the framebuffer in.
-    bool drawing() const { return drawing_ != 0; }
+    bool drawing() const { return __atomic_load_n(&drawing_, __ATOMIC_ACQUIRE) != 0; }
     bool switching_mode() const { return switching_; }
 
     const Framebuffer& framebuffer() const { return fb_; }
@@ -167,21 +168,57 @@ public:
         }
     }
 
-    void set_pointer_visible(bool visible) { pointer_visible_ = visible; }
-
     bool pointer_visible() const { return pointer_visible_; }
     i32 pointer_x() const { return pointer_x_; }
     i32 pointer_y() const { return pointer_y_; }
 
     void move_pointer(m68k::Machine& m, u32 screen, i32 x, i32 y) {
+        move_pointer_to(m, screen, [x, y] { return PointerAt{x, y}; });
+    }
+
+    // A pointer position in pixels of the applied mode.
+    struct PointerAt {
+        i32 x;
+        i32 y;
+    };
+
+    // Moves the pointer to where(), which is asked once the display is held:
+    // whoever draws, the pointer goes to the newest position.
+    template <typename Where>
+    void move_pointer_to(m68k::Machine& m, u32 screen, Where where) {
         const Drawing drawing(*this);
         const i32 old_x = pointer_x_;
         const i32 old_y = pointer_y_;
-        pointer_x_ = x;
-        pointer_y_ = y;
+        const PointerAt at = where();
+        pointer_x_ = at.x;
+        pointer_y_ = at.y;
         if (pointer_visible_ && screen != 0) {
             show_pointer_moved(m, screen, old_x, old_y);
         }
+    }
+
+    // For an interrupt, which must not wait: moves the pointer to where() as
+    // move_pointer_to does, but only over the shadow, which needs nothing of
+    // the screen, and only when nobody draws and the display is not covered.
+    // False when it did not, to be tried again later; the next move of the
+    // poll draws the pointer anyway.
+    template <typename Where>
+    bool move_pointer_if_idle(Where where) {
+        if (!busy_.try_lock(kHolder)) {
+            return false;
+        }
+        const bool idle = !covered_ && shadowed() && applied_screen_ != 0;
+        if (idle) {
+            const PointerAt at = where();
+            pointer_x_ = at.x;
+            pointer_y_ = at.y;
+            const Placement next = place(at.x, at.y);
+            if (pointer_visible_ && (!pointer_drawn_ || next != drawn_)) {
+                put_pointer(next);
+            }
+        }
+        busy_.unlock();
+        return idle;
     }
 
     u32 box_x() const { return box_x_; }
@@ -209,11 +246,24 @@ private:
     static constexpr u32 kBorder = 0xAAAAAA;
     static constexpr u32 kBars = 0x000000;
 
+    // Holds the display for the code that changes it, which waits for an
+    // interrupt's move of the pointer to end. drawing() is true from before
+    // the display is held until after it is let go, so that an interrupt
+    // that finds it false cannot wait on the code it interrupted.
     struct Drawing {
-        explicit Drawing(AmigaDisplay& display) : display(display) { display.drawing_ = display.drawing_ + 1; }
-        ~Drawing() { display.drawing_ = display.drawing_ - 1; }
+        explicit Drawing(AmigaDisplay& display) : display(display) {
+            __atomic_add_fetch(&display.drawing_, 1, __ATOMIC_SEQ_CST);
+            display.busy_.lock(kHolder);
+        }
+        ~Drawing() {
+            display.busy_.unlock();
+            __atomic_sub_fetch(&display.drawing_, 1, __ATOMIC_SEQ_CST);
+        }
         AmigaDisplay& display;
     };
+
+    // The lock notes who holds it for dumps alone; the display does not ask.
+    static constexpr u32 kHolder = 0;
 
     // Where the pointer's image lies, its top left corner, and the part of
     // it shown over the screen, host pixels, right and bottom excluded.
@@ -797,7 +847,8 @@ private:
     const DisplayState* state_ = nullptr;
     volatile bool covered_ = false;
     volatile bool switching_ = false;
-    volatile u32 drawing_ = 0;
+    u32 drawing_ = 0;
+    SpinLock busy_;
 };
 
 }
