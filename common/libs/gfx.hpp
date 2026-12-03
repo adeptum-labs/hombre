@@ -471,6 +471,7 @@ constexpr u32 MAXPOT = 0xFFFF;
 
 // IDCMP flags
 constexpr u32 IDCMP_NEWSIZE = 0x2;
+constexpr u32 IDCMP_REFRESHWINDOW = 0x4;
 constexpr u32 IDCMP_MOUSEBUTTONS = 0x8;
 constexpr u32 IDCMP_MOUSEMOVE = 0x10;
 constexpr u32 IDCMP_GADGETDOWN = 0x20;

@@ -7378,7 +7378,73 @@ void the_fuel_gauge_shows_on_a_24_bit_screen() {
     display_modes::configure_hombre(0, 0, 0);
 }
 
+std::vector<u8> bitmap_planes(Rig& r, u32 bitmap) {
+    const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
+    const u32 rows = r.get16(bitmap + bm_Rows);
+    const u32 depth = r.get8(bitmap + bm_Depth);
+    const u32 plane_bytes = bpr * rows;
+    std::vector<u8> out(plane_bytes * depth);
+    for (u32 plane = 0; plane < depth; ++plane) {
+        const u32 at = r.get32(bitmap + bm_Planes + plane * 4);
+        for (u32 i = 0; i < plane_bytes; ++i) {
+            out[plane * plane_bytes + i] = static_cast<u8>(r.get8(at + i));
+        }
+    }
+    return out;
+}
+
+// Writes every plane of a bitmap full, as a program with the display might.
+void scribble_bitmap(Rig& r, u32 bitmap) {
+    const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
+    const u32 rows = r.get16(bitmap + bm_Rows);
+    const u32 depth = r.get8(bitmap + bm_Depth);
+    for (u32 plane = 0; plane < depth; ++plane) {
+        const u32 at = r.get32(bitmap + bm_Planes + plane * 4);
+        for (u32 i = 0; i < bpr * rows; ++i) {
+            r.put8(at + i, 0xFF);
+        }
+    }
+}
+
+u32 window_bitmap(const Rig& r, u32 window) {
+    return r.get32(r.get32(window + wd_RPort) + rp_BitMap);
+}
+
+// A program that owned the copper may have written over the screen, the
+// backdrop and the Workbench's own bitmaps: the redraw draws the desktop,
+// its windows and its icons again.
+void a_redraw_brings_the_desktop_and_its_icons_back() {
+    Rig r;
+    r.workbench.open_desktop();
+    r.workbench.open_icon(Workbench::kRootWindow, r.find_icon("HombreTest"));
+    const u32 disk = r.find_window("HombreTest:");
+    CHECK(disk != Workbench::kNoWindow);
+    r.workbench.open_icon(disk, r.find_icon("Tools"));
+    const u32 tools = r.find_window("HombreTest:Tools");
+    CHECK(tools != Workbench::kNoWindow);
+
+    g_intuition.redraw_workbench_screen();
+    const u32 root = r.workbench.window(Workbench::kRootWindow).window;
+    const u32 disk_window = r.workbench.window(disk).window;
+    const u32 tools_window = r.workbench.window(tools).window;
+    const u32 backdrop = r.get32(g_intuition.backdrop_rastport(r.screen) + rp_BitMap);
+    const std::vector<u8> screen_before = bitmap_planes(r, r.screen + sc_BitMap);
+    const std::vector<u8> backdrop_before = bitmap_planes(r, backdrop);
+
+    scribble_bitmap(r, r.screen + sc_BitMap);
+    scribble_bitmap(r, backdrop);
+    scribble_bitmap(r, window_bitmap(r, root));
+    scribble_bitmap(r, window_bitmap(r, disk_window));
+    scribble_bitmap(r, window_bitmap(r, tools_window));
+
+    g_intuition.redraw_workbench_screen();
+
+    CHECK(bitmap_planes(r, r.screen + sc_BitMap) == screen_before);
+    CHECK(bitmap_planes(r, backdrop) == backdrop_before);
+}
+
 int main() {
+    a_redraw_brings_the_desktop_and_its_icons_back();
     the_fuel_gauge_shows_on_a_24_bit_screen();
     resets_give_back_their_memory();
     the_backdrop_shows_a_wbpattern_picture();

@@ -2647,6 +2647,10 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     screen_font_ = 0;
     screen_font_attr_ = 0;
     workbench_hooks_ = WorkbenchHooks{};
+    workbench_redraw_ = nullptr;
+    workbench_redraw_ctx_ = nullptr;
+    screen_redraw_ = nullptr;
+    screen_redraw_ctx_ = nullptr;
     workbench_closed_ = false;
     workbench_task_ = 0;
     workbench_hook_caller_ = 0;
@@ -2859,6 +2863,16 @@ void Intuition::flush_palette() {
 void Intuition::set_workbench_hooks(const WorkbenchHooks& hooks) {
     workbench_hooks_ = hooks;
     workbench_task_ = exec_ != nullptr ? exec_->this_task() : 0;
+}
+
+void Intuition::set_workbench_redraw(WorkbenchRedraw redraw, void* ctx) {
+    workbench_redraw_ = redraw;
+    workbench_redraw_ctx_ = ctx;
+}
+
+void Intuition::set_screen_redraw(ScreenRedraw redraw, void* ctx) {
+    screen_redraw_ = redraw;
+    screen_redraw_ctx_ = ctx;
 }
 
 void Intuition::set_default_screen(u32 screen) {
@@ -3337,6 +3351,13 @@ void Intuition::reopen_workbench_closed_by(u32 task) {
     LogLine().text("intuition: Workbench opened again after the program that closed it").send();
 }
 
+void Intuition::redraw_workbench_screen() {
+    if (default_screen_ == 0) {
+        return;
+    }
+    ask_change(Change{Change::Kind::RedrawScreen, default_screen_});
+}
+
 void Intuition::keep_through_workbench_reset(u32 window) {
     if (!window_open(window)) {
         return;
@@ -3665,6 +3686,72 @@ void Intuition::reset_screen(u32 screen) {
     }
     compose(screen, Rect{0, 0, right, bottom});
     end_batch();
+}
+
+void Intuition::redraw_workbench_screen_now(u32 screen) {
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || screen != default_screen_ || machine_ == nullptr ||
+        graphics_ == nullptr) {
+        return;
+    }
+    // What a program wrote into the screen bitmap while it had the display
+    // is no window's or backdrop's drawing: it is dropped rather than
+    // adopted, so that compose replaces it with what their owners drew.
+    rec->composed.clear();
+    reset_screen(screen);
+    rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        return;
+    }
+    std::vector<u32> windows;
+    for (u32 window = rec->first_window;
+         window != 0 && windows.size() <= window_records_.size();) {
+        const WindowRecord* wrec = find_window_record(window);
+        if (wrec == nullptr) {
+            break;
+        }
+        windows.push_back(window);
+        window = wrec->next_window;
+    }
+    begin_batch();
+    Bus b(*machine_);
+    for (const u32 window : windows) {
+        if (!window_open(window)) {
+            continue;
+        }
+        // The Workbench paints inside its windows' borders only: what a
+        // window held from its opening is cleared first.
+        const WindowRecord* held = find_window_record(window);
+        if (held != nullptr && (held->flags & ndk::WFLG_WBENCHWINDOW) != 0) {
+            graphics_->set_pens(held->rp, 0, 0, ndk::JAM2);
+            graphics_->rect_fill(held->rp, 0, 0, held->width - 1, held->height - 1);
+        }
+        refresh_window_frame_now(window);
+        const WindowRecord* wrec = find_window_record(window);
+        if (wrec == nullptr || wrec->screen != screen) {
+            continue;
+        }
+        const u32 first = b.r32(window + ndk::wd_FirstGadget);
+        if (b.ok() && first != 0) {
+            draw_gadget_list(b, window, first, kMaxGadgets);
+        }
+    }
+    if (workbench_redraw_ != nullptr) {
+        workbench_redraw_(workbench_redraw_ctx_, screen);
+    }
+    if (screen_redraw_ != nullptr) {
+        screen_redraw_(screen_redraw_ctx_, screen);
+    }
+    for (const u32 window : windows) {
+        const WindowRecord* wrec = find_window_record(window);
+        if (wrec == nullptr || wrec->screen != screen || wrec->closing ||
+            (wrec->flags & ndk::WFLG_REFRESHBITS) != ndk::WFLG_SIMPLE_REFRESH) {
+            continue;
+        }
+        post_intuimessage(window, ndk::IDCMP_REFRESHWINDOW, 0);
+    }
+    end_batch();
+    LogLine().text("intuition: Workbench screen redrawn").send();
 }
 
 void Intuition::end_batch() {
@@ -8070,6 +8157,17 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
             return false;
         }
         break;
+    case Change::Kind::RedrawScreen:
+        if (!take_locks(*exec_, locks, input_wait(wait), [&](LockSet& set) {
+                screen_locks(set, target);
+                const ScreenRecord* srec = find_screen_record(target);
+                if (srec != nullptr && graphics_ != nullptr) {
+                    set.add(graphics_->bitmap_lock(srec->backdrop_bitmap));
+                }
+            })) {
+            return false;
+        }
+        break;
     }
     // What a program wrote into the screen's bitmap stays with the window
     // it shows in, wherever that goes.
@@ -8158,6 +8256,9 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
         break;
     case Change::Kind::PublicList:
         visits_changed(target);
+        break;
+    case Change::Kind::RedrawScreen:
+        redraw_workbench_screen_now(target);
         break;
     }
     return true;
@@ -9215,6 +9316,11 @@ u32 Intuition::window_owner(u32 window) const {
     }
     const WindowRecord* rec = find_window_record(window);
     return rec != nullptr ? rec->owner : 0;
+}
+
+u32 Intuition::window_screen(u32 window) const {
+    const WindowRecord* rec = find_window_record(window);
+    return rec != nullptr ? rec->screen : 0;
 }
 
 bool Intuition::window_open(u32 window) const {

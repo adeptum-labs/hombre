@@ -12693,6 +12693,101 @@ void sizing_by_zoom_leaves_a_pending_newsize_alone_until_it_is_replied_to() {
     CHECK(queued_classes(r, window) == again);
 }
 
+// Writes every plane of a bitmap full, as a program with the display might.
+void scribble_bitmap(GfxRig& r, u32 bitmap) {
+    const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
+    const u32 rows = r.get16(bitmap + bm_Rows);
+    const u32 depth = r.get8(bitmap + bm_Depth);
+    for (u32 plane = 0; plane < depth; ++plane) {
+        const u32 at = r.get32(bitmap + bm_Planes + plane * 4);
+        for (u32 i = 0; i < bpr * rows; ++i) {
+            r.put8(at + i, 0xFF);
+        }
+    }
+}
+
+// A program that owned the copper may have written over the screen, the
+// backdrop and the frames of the Workbench's windows: the redraw brings
+// them back, and a plain window keeps what it drew in its own bitmap.
+void a_redraw_repairs_the_screen_backdrop_and_window_frames() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+
+    put_new_window(r, kNewWindow, 80, 40, 200, 120,
+                   WFLG_DRAGBAR | WFLG_CLOSEGADGET | WFLG_DEPTHGADGET, 0, screen,
+                   CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    fill_window_rect(r, window, 4, 16, 195, 115, 1);
+
+    r.intuition.redraw_workbench_screen();
+    const std::vector<u8> composed = screen_plane_bytes(r, screen);
+
+    scribble_bitmap(r, screen + sc_BitMap);
+    scribble_bitmap(r, r.get32(r.intuition.backdrop_rastport(screen) + rp_BitMap));
+    // The program wrote over the window's frame too; the window itself drew
+    // what lies inside it.
+    const u32 window_bm = window_bitmap(r, window);
+    const u32 bpr = r.get16(window_bm + bm_BytesPerRow);
+    const u32 depth = r.get8(window_bm + bm_Depth);
+    const u32 border_top = r.get8(window + wd_BorderTop);
+    CHECK(border_top > 0);
+    for (u32 plane = 0; plane < depth; ++plane) {
+        const u32 at = r.get32(window_bm + bm_Planes + plane * 4);
+        for (u32 i = 0; i < bpr * border_top; ++i) {
+            r.put8(at + i, 0xFF);
+        }
+    }
+
+    r.intuition.redraw_workbench_screen();
+
+    CHECK(screen_plane_bytes(r, screen) == composed);
+    CHECK_EQ(window_pixel(r, window, 100, 100), 1u);
+    CHECK_EQ(screen_pixel(r, screen, 100, 100), 1u);
+    CHECK_EQ(screen_pixel(r, screen, 300, 200), 0u);
+}
+
+// Only the Workbench screen is drawn again: a program's own screen keeps
+// what it drew. A simple-refresh window is asked to draw itself again.
+void a_redraw_keeps_a_programs_screen_and_asks_simple_refresh_windows() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+
+    put_new_window(r, kNewWindow, 20, 40, 200, 100, WFLG_SIMPLE_REFRESH, 0, screen,
+                   CUSTOMSCREEN);
+    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_REFRESHWINDOW);
+    const u32 simple = open_win(r, kNewWindow);
+    CHECK(simple != 0);
+    const u32 port = r.get32(simple + wd_UserPort);
+    CHECK(port != 0);
+
+    r.intuition.redraw_workbench_screen();
+    const u32 refresh = get_msg(r, port);
+    CHECK(refresh != 0);
+    CHECK_EQ(r.get32(refresh + im_Class), IDCMP_REFRESHWINDOW);
+    CHECK_EQ(r.get32(refresh + im_IDCMPWindow), simple);
+    reply_msg(r, refresh);
+    CHECK_EQ(get_msg(r, port), 0u);
+
+    r.str(kTitle, "ProgramScreen");
+    put_new_screen(r, kNewScreen, 320, 200, 8, 0, 1, kTitle);
+    const u32 own = open_new(r, kNewScreen);
+    CHECK(own != 0);
+    CHECK_EQ(r.intuition.front_screen(), own);
+    scribble_bitmap(r, own + sc_BitMap);
+    const std::vector<u8> own_planes = screen_plane_bytes(r, own);
+
+    r.intuition.redraw_workbench_screen();
+
+    CHECK(screen_plane_bytes(r, own) == own_planes);
+}
+
 int main() {
     intuiticks_reach_the_active_window_one_at_a_time();
     a_string_gadget_measures_its_own_font();
@@ -12942,6 +13037,8 @@ int main() {
     menu_bar_and_boxes_follow_the_screen_font();
     close_and_open_workbench_follow_the_windows_and_the_pens();
     a_workbench_closed_by_an_ended_program_opens_again();
+    a_redraw_repairs_the_screen_backdrop_and_window_frames();
+    a_redraw_keeps_a_programs_screen_and_asks_simple_refresh_windows();
     set_iprefs_type_1_keeps_the_screen_mode_record();
     the_mode_iprefs_starts_with_keeps_the_workbench_screen();
     close_workbench_does_not_wait_for_a_window_marked_to_stay();

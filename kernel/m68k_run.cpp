@@ -1752,20 +1752,25 @@ void give_back_audio_of(u32 task) {
     }
 }
 
-// A program that took the copper over and ended without pointing it back
-// at the system's list: the display goes back to the front screen.
+// A program that took the copper over and ended gives the display back to
+// the front screen, whether or not it pointed the copper back itself, and
+// the Workbench screen is drawn again where the program's writes damaged
+// it.
 void give_back_copper_of(u32 task) {
     if (task == 0 || task != copper_owner) {
         return;
     }
     copper_owner = 0;
     CustomChips& chips = amiga_hardware.custom();
-    if (graphics.system_copper_list() == 0 || (chips.cop1lc() == graphics.system_copper_list() &&
-                                               chips.cop2lc() == graphics.system_view_list())) {
+    if (graphics.system_copper_list() == 0) {
         return;
     }
-    point_copper_at_system();
-    log_line("display: copper given back for an ended program");
+    if (chips.cop1lc() != graphics.system_copper_list() ||
+        chips.cop2lc() != graphics.system_view_list()) {
+        point_copper_at_system();
+        log_line("display: copper given back for an ended program");
+    }
+    intuition.redraw_workbench_screen();
 }
 
 constexpr bool is_console_printable(u8 c) {
@@ -1866,6 +1871,17 @@ bool console_ready(void* ctx, u32 timeout_us) {
 // Registers a console's output and input with dos.
 void register_console(u8 index) {
     dos.set_console(index, &console_write, &console_read, &console_ready, &consoles[index]);
+}
+
+// The system's own windows on the screen a redraw of the Workbench reaches:
+// a shell's text, and the CON: and RAW: windows' terminals.
+void redraw_system_windows(void*, u32 screen) {
+    for (Console& c : consoles) {
+        if (c.shell.is_open() && intuition.window_screen(c.shell.window()) == screen) {
+            c.shell.redraw();
+        }
+    }
+    con_handler.redraw_windows(screen);
 }
 
 // Prepares guest memory, the translator, exec, utility and dos. Logs one
@@ -2044,6 +2060,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     }
     workbench.set_run_command(&run_in_new_shell, nullptr);
     dos.set_new_shell(&open_new_shell, nullptr);
+    intuition.set_screen_redraw(&redraw_system_windows, nullptr);
     consoles[0].index = 0;
     consoles[0].process = dos.process();
     consoles[0].cli = 1;

@@ -214,6 +214,14 @@ public:
         void* ctx;
     };
 
+    // Draws the Workbench's windows and icons again on screen, as its
+    // Redraw All menu item does.
+    using WorkbenchRedraw = void (*)(void* ctx, u32 screen);
+
+    // Draws the windows of the system's own programs, the console handlers',
+    // again on screen, after the Workbench screen is drawn.
+    using ScreenRedraw = void (*)(void* ctx, u32 screen);
+
     // A window's left edge, top edge, width and height. The other box of a
     // zoom gadget has a left and top of -1 for the place the window is at.
     struct WindowBox {
@@ -557,6 +565,10 @@ public:
     // helper: reads state
     u32 window_owner(u32 window) const;
 
+    // The screen the window is on, 0 when it is not open.
+    // helper: reads state
+    u32 window_screen(u32 window) const;
+
     // The screen shells open their windows on. A screen made the default
     // takes the palette and DrawInfo pens IPrefs has sent, and its chrome
     // colours are worked out again from them.
@@ -582,6 +594,16 @@ public:
     // helper: sets Hombre up
     void set_workbench_hooks(const WorkbenchHooks& hooks);
 
+    // What draws the Workbench's windows and icons again on a redraw of its
+    // screen.
+    // helper: sets Hombre up
+    void set_workbench_redraw(WorkbenchRedraw redraw, void* ctx);
+
+    // What draws the system's console windows again on the screen a redraw
+    // of the Workbench screen reaches. Called with the screen's locks held.
+    // helper: sets Hombre up
+    void set_screen_redraw(ScreenRedraw redraw, void* ctx);
+
     // Lets the window stay open through a Workbench reset: CloseWorkBench
     // does not wait for it, and OpenWorkBench keeps it, moved and sized to
     // fit the screen it starts over. For the system's own windows, which a
@@ -597,6 +619,14 @@ public:
     // closed would leave it so after it ends.
     // helper: cleans up after a task
     void reopen_workbench_closed_by(u32 task);
+
+    // Draws the Workbench screen again after a program that owned the
+    // copper ended: its backdrop and title bar, the frames, titles and
+    // gadgets of its windows, the Workbench's own windows and icons, and
+    // the console windows. What a program drew in a smart-refresh window
+    // stays; a simple-refresh one is asked to draw itself again.
+    // helper: cleans up after a task
+    void redraw_workbench_screen();
 
     // Rewrites the pens of the screen's existing DrawInfo from the set
     // IPrefs sent that fits its depth, when that set has arrived.
@@ -1008,6 +1038,8 @@ private:
             EndRequest,
             // The public screen list's node, brought up to date.
             PublicList,
+            // The Workbench screen, drawn again.
+            RedrawScreen,
         };
         Kind kind;
         // The window or screen it changes.
@@ -1219,6 +1251,7 @@ private:
     void show_front_mode(u32 mode_id);
     void write_window_links(u32 screen);
     void refresh_screen(u32 screen);
+    void redraw_workbench_screen_now(u32 screen);
     WindowRecord* find_window_record(u32 window);
     const WindowRecord* find_window_record(u32 window) const;
     u32 last_normal_window(const ScreenRecord& srec, u32 skip_window = 0) const;
@@ -1394,6 +1427,10 @@ private:
     u32 front_ = 0;
     u32 default_screen_ = 0;
     WorkbenchHooks workbench_hooks_{};
+    WorkbenchRedraw workbench_redraw_ = nullptr;
+    void* workbench_redraw_ctx_ = nullptr;
+    ScreenRedraw screen_redraw_ = nullptr;
+    void* screen_redraw_ctx_ = nullptr;
     bool workbench_closed_ = false;
     // The task whose CloseWorkBench closed it.
     u32 workbench_closer_ = 0;

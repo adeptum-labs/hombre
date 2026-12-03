@@ -85,6 +85,9 @@ public:
     // Draws what could not be drawn while another task held the window.
     void refresh();
 
+    // Draws the text and cursor of the window again, whatever it showed.
+    void redraw();
+
     bool is_open() const;
 
     // Whether the shell has no window and none is being opened.

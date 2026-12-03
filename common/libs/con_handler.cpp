@@ -126,6 +126,18 @@ u32 ConHandler::unit_of(u32 port) const {
     return s != nullptr ? s->unit : 0;
 }
 
+void ConHandler::redraw_windows(u32 screen) {
+    if (console_ == nullptr || intuition_ == nullptr) {
+        return;
+    }
+    for (const Stream& s : streams_) {
+        if (s.window != 0 && s.unit != 0 &&
+            intuition_->window_screen(s.window) == screen) {
+            console_->redraw(s.unit);
+        }
+    }
+}
+
 // A MsgPort nobody is signalled for: messages to it wait to be taken.
 u32 ConHandler::new_port() {
     const u32 port = exec_->alloc_mem(MP_SIZE, MEMF_PUBLIC | MEMF_CLEAR);

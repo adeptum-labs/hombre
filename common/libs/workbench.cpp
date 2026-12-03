@@ -7391,6 +7391,7 @@ void Workbench::open_desktop() {
     dos_->set_file_closed(&Workbench::file_closed, this);
     intuition_->set_workbench_hooks(
         Intuition::WorkbenchHooks{&Workbench::hook_close, &Workbench::hook_open, this});
+    intuition_->set_workbench_redraw(&Workbench::hook_redraw, this);
     draw_window(kRootWindow);
     LogLine().text("workbench: root window drawn").send();
     start_wbstartup();
@@ -7460,6 +7461,7 @@ bool Workbench::quit() {
     pattern_palette_ = 0;
     dos_->set_file_closed(nullptr, nullptr);
     intuition_->set_workbench_hooks({});
+    intuition_->set_workbench_redraw(nullptr, nullptr);
     exec_->delete_port(reply_port_);
     exec_->delete_port(window_port_);
     reply_port_ = 0;
@@ -7499,6 +7501,13 @@ void Workbench::open_after_reset() {
 }
 
 bool Workbench::hook_close(void* ctx) { return static_cast<Workbench*>(ctx)->close_for_reset(); }
+
+void Workbench::hook_redraw(void* ctx, u32 screen) {
+    Workbench& wb = *static_cast<Workbench*>(ctx);
+    if (wb.screen_ == screen) {
+        wb.redraw_all();
+    }
+}
 
 // The windows reopen in the Workbench's own task, so they belong to it and
 // not to the task that called OpenWorkBench; without a task of its own they
@@ -7852,6 +7861,7 @@ bool Workbench::init(Machine& m, Exec& exec, Dos& dos, Graphics& graphics, Intui
     gadtools_ = &gadtools;
     icon_ = &icon;
     intuition.set_workbench_hooks(Intuition::WorkbenchHooks{nullptr, nullptr, nullptr});
+    intuition.set_workbench_redraw(nullptr, nullptr);
     exec.add_program_keeper(&Workbench::keep_app_icons, this);
     base_ = 0;
     for (NativeVector& v : vectors_) {

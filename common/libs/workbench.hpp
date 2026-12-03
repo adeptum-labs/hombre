@@ -793,6 +793,7 @@ private:
     void wake_for_patterns();
     static bool hook_close(void* ctx);
     static void hook_open(void* ctx);
+    static void hook_redraw(void* ctx, u32 screen);
     void run();
     void handle_message(u32 message);
     void show_about();

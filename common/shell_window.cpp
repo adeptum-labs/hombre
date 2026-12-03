@@ -592,6 +592,14 @@ void ShellWindow::refresh() {
     }
 }
 
+void ShellWindow::redraw() {
+    if (!is_open()) {
+        return;
+    }
+    stale_ = true;
+    refresh();
+}
+
 void ShellWindow::scroll_by(i32 rows) {
     if (!is_open() || columns_ == 0 || rows_ == 0) {
         return;

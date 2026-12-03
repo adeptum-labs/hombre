@@ -100,6 +100,10 @@ public:
     u32 window_of(u32 port) const;  // helper: reads the handler's state
     u32 unit_of(u32 port) const;    // helper: reads the handler's state
 
+    // Draws the windows the streams have on screen again from their
+    // consoles' text.
+    void redraw_windows(u32 screen);  // helper: runs the handler's own program
+
 private:
     struct Stream {
         u32 port = 0;
