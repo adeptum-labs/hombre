@@ -708,6 +708,77 @@ void the_beam_reads_the_list_as_it_gets_there() {
     CHECK_EQ(r.frame->lines, 313u);
 }
 
+// A MOVE to BLTSIZE starts a blit that runs within the blitter's words of
+// each call; the copper waits for it before a MOVE to a blitter register
+// and at a WAIT with BFD clear, and goes on once a later call ends it.
+void copper_blits_run_within_the_words_allowed() {
+    Rig r;
+    constexpr u32 kSource = 0x4000;
+    constexpr u32 kTarget = 0x6000;
+    for (u32 i = 0; i < 64; ++i) {
+        r.put(kSource + i * 2, {static_cast<u16>(0x2000 + i)});
+    }
+    r.chips.set_chip_memory(r.memory.data(), static_cast<u32>(r.memory.size()));
+    r.chips.write_word(CustomChips::COPCON, CustomChips::kCopperDanger);
+    // Copy 64 words as 4 by 16, then write BLTCON1, set the colour red, wait
+    // for the blitter and the beam at line 0x40, and set it green.
+    r.put(kList, {0x0040, 0x09F0, 0x0042, 0x0000, 0x0044, 0xFFFF, 0x0046, 0xFFFF,
+                  0x0050, 0x0000, 0x0052, static_cast<u16>(kSource), 0x0054, 0x0000,
+                  0x0056, static_cast<u16>(kTarget), 0x0064, 0x0000, 0x0066, 0x0000,
+                  0x0058, static_cast<u16>((16 << 6) | 4), 0x0042, 0x0000,
+                  0x0180, kRed, 0x4001, 0x7FFE, 0x0180, kGreen, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.allow_blit_words(16);
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(10);
+    CHECK(r.chips.blitter_busy());
+    CHECK((r.chips.read_word(CustomChips::DMACONR, VideoNow{}) & CustomChips::kBlitterBusy) != 0);
+    CHECK_EQ(r.memory[kTarget + 31], 0x0Fu);
+    CHECK_EQ(r.memory[kTarget + 33], 0u);
+    // The copper waits before BLTCON1, so red is not set yet.
+    CHECK_EQ(r.chips.colour(0), 0u);
+    CHECK_EQ(r.chips.intreq() & CustomChips::kBlitterInterrupt, 0);
+
+    beam.allow_blit_words(32);
+    beam.run_to_line(20);
+    CHECK(r.chips.blitter_busy());
+    CHECK_EQ(r.chips.colour(0), 0u);
+
+    beam.allow_blit_words(32);
+    beam.run_to_line(30);
+    CHECK(!r.chips.blitter_busy());
+    CHECK((r.chips.intreq() & CustomChips::kBlitterInterrupt) != 0);
+    CHECK_EQ(r.chips.colour(0), kRed);
+    for (u32 i = 0; i < 64; ++i) {
+        CHECK_EQ(r.memory[kTarget + i * 2 + 1], static_cast<u8>(i));
+    }
+    beam.finish();
+    CHECK_EQ(r.chips.colour(0), kGreen);
+    CHECK_EQ(r.at(0x41, kVisible), kGreen);
+
+    // A blit still running at a WAIT with BFD clear holds the copper there,
+    // past the line it waits for, until the blit ends.
+    constexpr u32 kSecond = kList + 0x100;
+    r.chips.write_word(CustomChips::COLOR00, 0);
+    r.put(kSecond, {0x0052, static_cast<u16>(kSource), 0x0056, static_cast<u16>(kTarget),
+                    0x0058, static_cast<u16>((16 << 6) | 4), 0x0180, kRed, 0x4001, 0x7FFE,
+                    0x0180, kGreen, 0xFFFF, 0xFFFE});
+    r.point_cop1lc(kSecond);
+    beam.allow_blit_words(8);
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 2);
+    beam.run_to_line(0x50);
+    CHECK(r.chips.blitter_busy());
+    CHECK_EQ(r.chips.colour(0), kRed);
+    beam.allow_blit_words(64);
+    beam.run_to_line(0x60);
+    CHECK(!r.chips.blitter_busy());
+    CHECK_EQ(r.chips.colour(0), kGreen);
+    beam.finish();
+    CHECK_EQ(r.at(0x4F, kVisible), kRed);
+    CHECK_EQ(r.at(0x60, kVisible), kGreen);
+}
+
 }  // namespace
 
 int main() {
@@ -736,5 +807,6 @@ int main() {
     overscan_follows_the_lines_with_planes();
     the_beam_reads_the_list_as_it_gets_there();
     the_fetch_follows_the_registers();
+    copper_blits_run_within_the_words_allowed();
     return check::finish("test_copper");
 }

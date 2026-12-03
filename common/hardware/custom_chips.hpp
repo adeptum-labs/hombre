@@ -133,6 +133,7 @@ public:
     static constexpr u16 kExternalInterrupt = 0x2000; // INTREQ EXTER, CIA-B
     static constexpr u16 kMasterEnable = 0x4000;      // INTENA INTEN
     static constexpr u16 kBlitterZero = 0x2000;       // DMACONR BZERO
+    static constexpr u16 kBlitterBusy = 0x4000;       // DMACONR BBUSY
     static constexpr u16 kBeamconPal = 0x0020;     // BEAMCON0 PAL
     static constexpr u16 kPotgorIdle = 0xFF00;
     static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
@@ -144,6 +145,21 @@ public:
     void write_word(u32 reg, u16 value, u64 frame = 0);
     // The right button of the mouse in port 1, which POTGOR shows.
     void set_right_button(bool pressed);
+    // For the copper: starts the blit a BLTSIZE write of size asks for,
+    // which run_blit then runs. A processor's BLTSIZE write runs its blit
+    // whole instead, and does not wait for this one: a program waits for
+    // BBUSY first, as on the chips.
+    void start_blit(u16 size) { (void)blitter_.start(size); }
+    // Runs the blit started for as many of budget's words as its rows take,
+    // taking them off it, and requests BLIT when it ends. True while it has
+    // rows left.
+    bool run_blit(u32& budget) {
+        if (blitter_.run(budget)) {
+            intreq_.fetch_or(kBlitterInterrupt);
+        }
+        return blitter_.busy();
+    }
+    bool blitter_busy() { return blitter_.busy(); }
 
     u16 dmacon() { return dmacon_.load(); }
     Paula& paula() { return paula_; }

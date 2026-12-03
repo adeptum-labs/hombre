@@ -29,9 +29,10 @@
 
 // The blitter's area-mode copy, from the registers at 0xDFF040. A write of
 // BLTSIZE runs the whole blit at once over the chip memory the blitter is
-// given: channels A, B and C fetch from their pointers, or from their data
-// registers when disabled, the minterm combines them, and channel D writes
-// the result. A and B are shifted with the bits of the previous word carried
+// given; for the copper, start begins one that run goes on with a number of
+// rows at a time, busy until it ends. Channels A, B and C fetch from their
+// pointers, or from their data registers when disabled, the minterm
+// combines them, and channel D writes the result. A and B are shifted with the bits of the previous word carried
 // in, and A's first and last words take their masks, BLTADAT's too when A
 // is disabled. A disabled B takes BLTBDAT as its write shifted it, by
 // BLTCON1's shift then and with the word written before carried in. The
@@ -73,8 +74,19 @@ public:
     // The chip memory the blits work on, from address 0.
     void set_memory(u8* base, u32 size);
     // Writes one of the registers; a BLTSIZE write of an area-mode blit
-    // runs it and true says it did.
+    // runs it whole and true says it did.
     bool write_word(u32 reg, u16 value);
+    // Starts the blit a BLTSIZE write of size asks for, without running any
+    // of it: run does, a part at a time. False for one that is not done,
+    // which then writes nothing.
+    bool start(u16 size);
+    // Runs whole rows of the blit started, as long as their words fit in
+    // budget, and takes the words it ran off it; the pointers, the shifters
+    // and BZERO stand as the chip would leave them. True when this call
+    // ended the blit.
+    bool run(u32& budget);
+    // Whether a blit started has rows left, as DMACONR's BBUSY shows.
+    bool busy() { return rows_left_.load() != 0; }
     // Whether every result word of the last blit was zero, as DMACONR's
     // BZERO shows.
     bool zero() { return zero_.load() != 0; }
@@ -86,7 +98,17 @@ private:
     bool read_chip_word(u32 addr, u16& out) const;
     void write_chip_word(u32 addr, u16 value) const;
     void set_pointer(u32 reg, u32 addr);
-    bool blit();
+    // A blit between two runs: its rows left, the shifters' last words and
+    // whether every word so far was zero.
+    struct Progress {
+        u32 rows;
+        u16 carry_a;
+        u16 carry_b;
+        bool zero;
+    };
+    bool area_mode();
+    static u32 rows_of(u16 size);
+    void run_rows(Progress& progress, u32& budget);
 
     Relaxed<u16> con0_;
     Relaxed<u16> con1_;
@@ -101,6 +123,11 @@ private:
     Relaxed<u16> data_[3];
     Relaxed<u16> bhold_;
     Relaxed<u8> zero_;
+    // The blit started by start, as Progress has it; 0 rows for none.
+    Relaxed<u32> rows_left_;
+    Relaxed<u16> carry_a_;
+    Relaxed<u16> carry_b_;
+    Relaxed<u8> running_zero_;
     u8* base_;
     u32 size_;
 };

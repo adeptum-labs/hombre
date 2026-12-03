@@ -95,7 +95,8 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     switch (reg) {
         case DMACONR:
             return static_cast<u16>(dmacon_.load() |
-                                    (blitter_.zero() ? kBlitterZero : 0));
+                                    (blitter_.zero() ? kBlitterZero : 0) |
+                                    (blitter_.busy() ? kBlitterBusy : 0));
         case VPOSR: {
             const u16 id = static_cast<u16>(timing_of(video.standard).agnus_id << 8);
             return static_cast<u16>(kLongFrame | id | ((video.line >> 8) & 1u));

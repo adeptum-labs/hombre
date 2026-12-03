@@ -46,6 +46,14 @@
 // or from the hardware's addresses within it, stops the copper for the
 // frame, as does a MOVE to a register it may not write.
 //
+// A MOVE to BLTSIZE starts a blit that runs on beside the copper, as many
+// rows at a time as the blitter's words allowed for the call take, and on
+// in later calls (allow_blit_words): the work a timer interrupt does stays
+// bounded however many blits a list starts. The copper waits for that blit
+// before a MOVE to a blitter register, and at a WAIT or SKIP whose
+// blitter-finished-disable bit is clear; it waits up to the line it was
+// asked to run to, and goes on from there in a later call.
+//
 // What the frame shows is, for each line, the background colour, COLOR00,
 // as segments of the line, and over it the bitplanes the line fetches, in
 // the colours set when its fetch starts (bitplanes.hpp). The bitplane DMA
@@ -106,9 +114,15 @@ public:
     // Runs the rest of the frame; out then holds it whole.
     void finish();
     bool started() const { return out_ != nullptr; }
+    // The blitter's words the copper's blits may run from now on, until the
+    // next call; unbounded until the first.
+    void allow_blit_words(u32 words) { blit_words_ = words; }
 
 private:
-    bool step();
+    enum class Step { Next, Stop, Stall };
+
+    Step step();
+    bool waits_for_blitter(u16 first, u16 second);
     bool move(u32 reg, u16 value);
     bool wait(u16 first, u16 second);
     void run_until(u64 pos);
@@ -130,6 +144,7 @@ private:
     u32 fetched_ = 0;
     bool skip_ = false;
     bool stopped_ = false;
+    u32 blit_words_ = ~0u;
 };
 
 // Runs the list at COP1LC for one frame of timing, which out receives, as

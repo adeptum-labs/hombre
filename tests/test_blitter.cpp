@@ -86,6 +86,8 @@ void a_plain_blit_copies_a_to_d() {
     CHECK_EQ(r.blitter.pointer(Blitter::BLTBPTH), 0x800u);
     CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x900u);
     CHECK(!r.blitter.zero());
+    // The processor's blit ends with its write: the blitter is not busy.
+    CHECK(!r.blitter.busy());
 }
 
 void clear_writes_zero_and_sets_bzero() {
@@ -307,6 +309,65 @@ void a_c_fetch_outside_chip_memory_reads_zero() {
     CHECK(r.blitter.zero());
 }
 
+// A blit started runs a number of whole rows at a time, as far as the
+// budget's words reach, and ends as a whole one would.
+void a_started_blit_runs_rows_within_its_budget() {
+    Rig r;
+    for (u32 i = 0; i < 32; ++i) {
+        r.put(0x100 + i * 2, static_cast<u16>(0x1000 + i));
+    }
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x400);
+    r.blitter.write_word(Blitter::BLTCON0, kACopy);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    CHECK(r.blitter.start(static_cast<u16>((8 << 6) | 4)));
+    CHECK(r.blitter.busy());
+    CHECK_EQ(r.get(0x400), 0u);
+
+    u32 budget = 10;
+    CHECK(!r.blitter.run(budget));
+    CHECK_EQ(budget, 2u);
+    CHECK(r.blitter.busy());
+    CHECK_EQ(r.get(0x40E), 0x1007u);
+    CHECK_EQ(r.get(0x410), 0u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x110u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x410u);
+
+    // Too few words for a row run nothing.
+    CHECK(!r.blitter.run(budget));
+    CHECK_EQ(budget, 2u);
+    CHECK_EQ(r.get(0x410), 0u);
+
+    u32 more = 100;
+    CHECK(r.blitter.run(more));
+    CHECK_EQ(more, 76u);
+    CHECK(!r.blitter.busy());
+    for (u32 i = 0; i < 32; ++i) {
+        CHECK_EQ(r.get(0x400 + i * 2), 0x1000u + i);
+    }
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x440u);
+    CHECK(!r.blitter.zero());
+    CHECK(!r.blitter.run(more));
+}
+
+// The shifters carry across the parts of a blit as across its rows.
+void a_blit_in_parts_carries_its_shift_across_them() {
+    Rig r;
+    r.put(0x100, 0x0001);
+    r.put(0x102, 0x0000);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.blitter.write_word(Blitter::BLTCON0, static_cast<u16>(kACopy | 0x1000));
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    CHECK(r.blitter.start(static_cast<u16>((2 << 6) | 1)));
+    u32 one = 1;
+    CHECK(!r.blitter.run(one));
+    u32 another = 1;
+    CHECK(r.blitter.run(another));
+    CHECK_EQ(r.get(0x200), 0u);
+    CHECK_EQ(r.get(0x202), 0x8000u);
+}
+
 }
 
 int main() {
@@ -324,5 +385,7 @@ int main() {
     disabled_a_masks_and_shifts_its_data_register();
     disabled_b_shifts_its_data_register_as_written();
     a_c_fetch_outside_chip_memory_reads_zero();
+    a_started_blit_runs_rows_within_its_budget();
+    a_blit_in_parts_carries_its_shift_across_them();
     return check::finish("test_blitter");
 }

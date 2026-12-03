@@ -42,6 +42,9 @@ constexpr u16 kPositionBits = 0xFFFE;
 constexpr u16 kEnableBits = 0x7FFE;
 constexpr u16 kAlwaysCompared = 0x8000;
 constexpr u16 kLineBits = 0xFF00;
+// A WAIT or SKIP whose second word has this bit clear waits for the blitter
+// to finish too.
+constexpr u16 kBlitterFinishedDisable = 0x8000;
 // On an ECS Agnus the copper writes the registers below this one only with
 // COPCON's danger bit set.
 constexpr u32 kFirstFreeRegister = 0x080;
@@ -119,12 +122,22 @@ void CopperBeam::finish() {
 }
 
 // Runs the instructions the beam reaches before pos, each where the beam is
-// when it runs, and the fetches of the lines that start before it.
+// when it runs, and the fetches of the lines that start before it. A blit
+// the copper started goes on first, within what is left of the blitter's
+// words; a copper that waits for it waits up to pos.
 void CopperBeam::run_until(u64 pos) {
     const u64 until = pos < end_ ? pos : end_;
+    if (chips_->blitter_busy()) {
+        (void)chips_->run_blit(blit_words_);
+    }
     while (!stopped_ && pos_ < until && out_->instructions < kCopperMaxInstructions) {
-        if (!step()) {
+        const Step done = step();
+        if (done == Step::Stop) {
             stopped_ = true;
+            break;
+        }
+        if (done == Step::Stall) {
+            pos_ = until;
             break;
         }
         ++out_->instructions;
@@ -133,12 +146,26 @@ void CopperBeam::run_until(u64 pos) {
     fetch_lines_before(until);
 }
 
-// Runs one instruction; false when the copper stops for the frame.
-bool CopperBeam::step() {
+// Whether the copper has to wait for the blitter before the instruction:
+// a MOVE to a blitter register, or a WAIT or SKIP that waits for it, while
+// a blit it started has rows left that the blitter's words do not reach.
+bool CopperBeam::waits_for_blitter(u16 first, u16 second) {
+    const u32 reg = first & CustomChips::kRegisterMask;
+    const bool needs_idle =
+        (first & 1) == 0 ? !skip_ && reg >= CustomChips::BLTCON0 && reg <= CustomChips::BLTADAT
+                         : (second & kBlitterFinishedDisable) == 0;
+    return needs_idle && chips_->blitter_busy() && chips_->run_blit(blit_words_);
+}
+
+// Runs one instruction, or stalls before it for the blitter.
+CopperBeam::Step CopperBeam::step() {
     u16 first = 0;
     u16 second = 0;
     if (!memory_.read_word(pc_, first) || !memory_.read_word(pc_ + 2, second)) {
-        return false;
+        return Step::Stop;
+    }
+    if (waits_for_blitter(first, second)) {
+        return Step::Stall;
     }
     pc_ += 4;
     if ((first & 1) == 0) {
@@ -146,15 +173,15 @@ bool CopperBeam::step() {
         skip_ = false;
         const bool goes_on = skipped || move(first & CustomChips::kRegisterMask, second);
         pos_ += kInstructionClocks;
-        return goes_on;
+        return goes_on ? Step::Next : Step::Stop;
     }
     pos_ += kInstructionClocks;
     if ((second & 1) != 0) {
         skip_ = reached(pos_, first, second);
-        return true;
+        return Step::Next;
     }
     skip_ = false;
-    return wait(first, second);
+    return wait(first, second) ? Step::Next : Step::Stop;
 }
 
 bool CopperBeam::move(u32 reg, u16 value) {
@@ -166,6 +193,11 @@ bool CopperBeam::move(u32 reg, u16 value) {
         return true;
     }
     fetch_lines_before(pos_);
+    if (reg == CustomChips::BLTSIZE) {
+        chips_->start_blit(value);
+        (void)chips_->run_blit(blit_words_);
+        return true;
+    }
     chips_->write_word(reg, value, frame_);
     if (reg == CustomChips::COLOR00) {
         change_colour(chips_->colour(0));

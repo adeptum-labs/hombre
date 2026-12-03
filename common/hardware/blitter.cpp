@@ -111,6 +111,10 @@ void Blitter::reset() {
     }
     bhold_.store(0);
     zero_.store(0);
+    rows_left_.store(0);
+    carry_a_.store(0);
+    carry_b_.store(0);
+    running_zero_.store(0);
     base_ = nullptr;
     size_ = 0;
 }
@@ -167,9 +171,19 @@ bool Blitter::write_word(u32 reg, u16 value) {
         case BLTALWM:
             alwm_.store(value);
             return false;
-        case BLTSIZE:
+        case BLTSIZE: {
+            // The processor's blit runs whole on its own, apart from one the
+            // copper started, which the tick may be running meanwhile.
             bltsize_.store(value);
-            return blit();
+            if (!area_mode()) {
+                return false;
+            }
+            Progress whole{rows_of(value), 0, 0, true};
+            u32 unbounded = ~0u;
+            run_rows(whole, unbounded);
+            zero_.store(whole.zero ? 1 : 0);
+            return true;
+        }
         case BLTCMOD:
         case BLTBMOD:
         case BLTAMOD:
@@ -200,17 +214,54 @@ bool Blitter::write_word(u32 reg, u16 value) {
     }
 }
 
-bool Blitter::blit() {
+bool Blitter::area_mode() {
+    // TODO: area fill and line mode
     const u16 con1 = con1_.load();
-    if ((con1 & kLineMode) != 0 || (con1 & kFillModes) != 0) {
-        // TODO: area fill and line mode
+    return (con1 & kLineMode) == 0 && (con1 & kFillModes) == 0;
+}
+
+u32 Blitter::rows_of(u16 size) {
+    return (size >> kHeightShift) == 0 ? kFullHeight : (size >> kHeightShift);
+}
+
+bool Blitter::start(u16 size) {
+    bltsize_.store(size);
+    if (!area_mode()) {
+        rows_left_.store(0);
         return false;
     }
+    carry_a_.store(0);
+    carry_b_.store(0);
+    running_zero_.store(1);
+    rows_left_.store(rows_of(size));
+    return true;
+}
 
+bool Blitter::run(u32& budget) {
+    Progress progress{rows_left_.load(), carry_a_.load(), carry_b_.load(),
+                      running_zero_.load() != 0};
+    if (progress.rows == 0) {
+        return false;
+    }
+    run_rows(progress, budget);
+    carry_a_.store(progress.carry_a);
+    carry_b_.store(progress.carry_b);
+    running_zero_.store(progress.zero ? 1 : 0);
+    rows_left_.store(progress.rows);
+    if (progress.rows != 0) {
+        return false;
+    }
+    zero_.store(progress.zero ? 1 : 0);
+    return true;
+}
+
+// Runs the rows of progress while their words fit in budget.
+void Blitter::run_rows(Progress& progress, u32& budget) {
+    u32 rows = progress.rows;
     const u16 con0 = con0_.load();
+    const u16 con1 = con1_.load();
     const u16 size = bltsize_.load();
     const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
-    const u32 lines = (size >> kHeightShift) == 0 ? kFullHeight : (size >> kHeightShift);
     const u32 minterm = con0 & kMintermMask;
     const u32 ashift = (con0 >> kShiftShift) & kShiftMask;
     const u32 bshift = (con1 >> kShiftShift) & kShiftMask;
@@ -230,12 +281,12 @@ bool Blitter::blit() {
     const u16 dmod = modulos_[kChannelD].load();
     const u16 afwm = afwm_.load();
     const u16 alwm = alwm_.load();
-    bool zero = true;
+    bool zero = progress.zero;
     // The shifters keep their last word from one row to the next.
-    u16 carry_a = 0;
-    u16 carry_b = 0;
+    u16 carry_a = progress.carry_a;
+    u16 carry_b = progress.carry_b;
 
-    for (u32 line = 0; line < lines; ++line) {
+    for (; rows > 0 && budget >= words; --rows, budget -= words) {
         for (u32 column = 0; column < words; ++column) {
             // A disabled still takes its masks and its shift, from BLTADAT.
             u16 a = data_[kChannelA].load();
@@ -290,8 +341,7 @@ bool Blitter::blit() {
     set_pointer(BLTBPTH, bpt);
     set_pointer(BLTCPTH, cpt);
     set_pointer(BLTDPTH, dpt);
-    zero_.store(zero ? 1 : 0);
-    return true;
+    progress = Progress{rows, carry_a, carry_b, zero};
 }
 
 }

@@ -2716,6 +2716,11 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     raise_program_interrupt();
 }
 
+// The words of the copper's blits a tick runs at most, about half a
+// millisecond's work; a blit of 64 by 1024 words takes 16 ticks. The copper
+// waits for the rest, as for a blitter that is still busy.
+constexpr u32 kBlitWordsPerTick = 4096;
+
 // Whether a program has the copper on a list of its own: in COP1LC, or in
 // COP2LC, which the system's list jumps to.
 bool chipset_wanted() {
@@ -2737,6 +2742,7 @@ bool chipset_wanted() {
 // change from the next frame on, or later in the same one, as on an Amiga.
 // A frame the beam has left is finished and becomes the one to draw.
 void run_copper(const VideoNow& now) {
+    copper_beam.allow_blit_words(kBlitWordsPerTick);
     if (now.frames != copper_beam_frame) {
         if (copper_beam.started()) {
             copper_beam.finish();
@@ -2869,6 +2875,9 @@ void follow_program_standard() {
 // once it gives it back.
 void chipset_tick() {
     if (!chipset_wanted()) {
+        // A blit the copper started still ends, as on the chips.
+        u32 blit_words = kBlitWordsPerTick;
+        (void)amiga_hardware.custom().run_blit(blit_words);
         if (chipset_shown && amiga_display.end_chipset_if_idle()) {
             chipset_shown = false;
             display.palette_dirty = true;
