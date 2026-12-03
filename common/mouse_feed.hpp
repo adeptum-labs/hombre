@@ -123,12 +123,24 @@ public:
 
 private:
     // Takes the reports from pop while there is room. A report that finds
-    // no room is held until there is, and taken before any later one.
+    // no room is held until there is, and taken before any later one. The
+    // reports after it still come off the driver's queue, so that the
+    // buttons the hardware shows follow the mouse while no poll comes, as
+    // under a long Forbid: they wait as one more report behind the held
+    // one, with the newest buttons and the moves summed, so that Intuition
+    // still sees the held change and where the mouse went after it.
     template <typename Pop>
     void pump(Pop pop) {
         u8 report[4];
-        while (!held_ || place(held_sample_)) {
-            __atomic_store_n(&held_, false, __ATOMIC_RELEASE);
+        for (;;) {
+            if (held_ && place(held_sample_)) {
+                if (tail_held_) {
+                    held_sample_ = tail_sample_;
+                    tail_held_ = false;
+                    continue;
+                }
+                __atomic_store_n(&held_, false, __ATOMIC_RELEASE);
+            }
             if (!pop(report)) {
                 break;
             }
@@ -140,10 +152,29 @@ private:
             if (ahead_) {
                 shown_.apply(sample);
             }
-            held_sample_ = sample;
-            __atomic_store_n(&held_, true, __ATOMIC_RELEASE);
+            if (!held_) {
+                held_sample_ = sample;
+                __atomic_store_n(&held_, true, __ATOMIC_RELEASE);
+            } else if (!tail_held_) {
+                tail_sample_ = sample;
+                tail_held_ = true;
+            } else {
+                fold(tail_sample_, sample);
+            }
         }
         publish();
+    }
+
+    // Adds sample to into: the moves and the wheel summed as far as they
+    // fit, the buttons sample's.
+    static void fold(MouseSample& into, const MouseSample& sample) {
+        const auto clamp = [](i32 value, i32 low, i32 high) {
+            return value < low ? low : (value > high ? high : value);
+        };
+        into.buttons = sample.buttons;
+        into.dx = clamp(into.dx + sample.dx, -32768, 32767);
+        into.dy = clamp(into.dy + sample.dy, -32768, 32767);
+        into.wheel = static_cast<i8>(clamp(into.wheel + sample.wheel, -128, 127));
     }
 
     // Puts sample at the end of the feed. A full feed adds a move to its
@@ -190,6 +221,10 @@ private:
     // A report that found the feed full.
     MouseSample held_sample_{};
     bool held_ = false;
+    // The reports after the held one, folded into one while the feed is
+    // full.
+    MouseSample tail_sample_{};
+    bool tail_held_ = false;
     bool ahead_ = false;
     u8 buttons_ = 0;
     u64 packed_ = 0;

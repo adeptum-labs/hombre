@@ -181,7 +181,8 @@ void the_shown_pointer_runs_ahead_by_the_samples_waiting() {
 
 // A full feed adds the moves of later reports with the same buttons to its
 // last sample, so the shown pointer still follows the mouse, and holds a
-// report with other buttons, which is taken after the moves, not lost.
+// report with other buttons, which is taken after the moves, not lost, and
+// the report after it.
 void a_full_feed_adds_moves_up_and_holds_a_button_change() {
     Feed feed;
     Ring ring;
@@ -193,8 +194,8 @@ void a_full_feed_adds_moves_up_and_holds_a_button_change() {
     ring.push(1, 0, 0);
     ring.push(0, 2, 0);
     CHECK(feed.pump_from_interrupt(0, ring.popper()));
-    CHECK_EQ(ring.size(), 1u);
-    CHECK_EQ(feed.shown().x, static_cast<i32>(Feed::kCapacity + 10) * kPointerUnitsPerCount);
+    CHECK_EQ(ring.size(), 0u);
+    CHECK_EQ(feed.shown().x, static_cast<i32>(Feed::kCapacity + 12) * kPointerUnitsPerCount);
     const std::vector<MouseSample> taken = take_all(feed, ring);
     CHECK_EQ(taken.size(), Feed::kCapacity + 2);
     i32 moved = 0;
@@ -230,6 +231,48 @@ void the_newest_buttons_show_while_the_feed_is_full() {
     CHECK_EQ(feed.buttons(), 1);
 }
 
+
+// While no poll comes, as under a long Forbid, the reports still leave the
+// driver's queue, so the buttons the hardware shows follow a press and a
+// release however full the feed is. The poll gets the held press, then one
+// report with the newest buttons and the moves after it summed.
+void the_buttons_follow_a_click_while_no_poll_comes() {
+    Feed feed;
+    Ring ring;
+    for (u32 i = 0; i < Feed::kCapacity; ++i) {
+        ring.push(0, 1, 0);
+    }
+    CHECK(feed.pump_from_interrupt(0, ring.popper()));
+    ring.push(1, 0, 0);
+    CHECK(feed.pump_from_interrupt(0, ring.popper()));
+    CHECK_EQ(feed.buttons(), 1);
+    ring.push(1, 3, 0);
+    ring.push(0, 0, 0);
+    ring.push(0, 2, 1);
+    CHECK(feed.pump_from_interrupt(0, ring.popper()));
+    CHECK_EQ(ring.size(), 0u);
+    CHECK_EQ(feed.buttons(), 0);
+    ring.push(2, 0, 0);
+    CHECK(feed.pump_from_interrupt(0, ring.popper()));
+    CHECK_EQ(feed.buttons(), 2);
+    ring.push(0, 0, 0);
+    CHECK(feed.pump_from_interrupt(0, ring.popper()));
+    CHECK_EQ(feed.buttons(), 0);
+    const std::vector<MouseSample> taken = take_all(feed, ring);
+    CHECK_EQ(taken.size(), Feed::kCapacity + 2);
+    CHECK_EQ(taken[Feed::kCapacity].buttons, 1);
+    CHECK_EQ(taken[Feed::kCapacity + 1].buttons, 0);
+    CHECK_EQ(taken[Feed::kCapacity + 1].dx, 5);
+    CHECK_EQ(taken[Feed::kCapacity + 1].dy, 1);
+
+    // With room again, reports go on one by one.
+    ring.push(1, 0, 0);
+    ring.push(0, 0, 0);
+    const std::vector<MouseSample> after = take_all(feed, ring);
+    CHECK_EQ(after.size(), 2u);
+    CHECK_EQ(after[0].buttons, 1);
+    CHECK_EQ(after[1].buttons, 0);
+}
 }
 
 int main() {
@@ -238,5 +281,6 @@ int main() {
     the_shown_pointer_runs_ahead_by_the_samples_waiting();
     a_full_feed_adds_moves_up_and_holds_a_button_change();
     the_newest_buttons_show_while_the_feed_is_full();
+    the_buttons_follow_a_click_while_no_poll_comes();
     return check::finish("test_mouse_feed");
 }
