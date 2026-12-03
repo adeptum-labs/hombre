@@ -6804,17 +6804,19 @@ void Exec::run_softints() {
             drained = true;
             break;
         }
+        // One that cannot run now stays where it waits, for the next place.
+        if (m_->jit->save_run_state().stop || !enter_nested_run()) {
+            break;
+        }
         Bus b(*m_);
         const u32 code = b.r32(node + kIsCode);
         const u32 data = b.r32(node + kIsData);
         remove(b, node);
         b.w8(node + LN_TYPE, NT_INTERRUPT);
-        if (!b.ok()) {
+        if (!b.ok() || code == 0) {
             // Taken off as far as it goes; a list it broke starts over above.
             m_->cpu.exit = ExitReason::None;
-            continue;
-        }
-        if (code == 0 || !enter_nested_run()) {
+            leave_nested_run();
             continue;
         }
         const m68k::CpuState saved = m_->cpu;

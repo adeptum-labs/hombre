@@ -6753,6 +6753,45 @@ void a_software_interrupt_runs_on_the_servers_stack() {
     CHECK_EQ(r.cpu().a[7], kStack);
 }
 
+// A software interrupt that cannot run as the run is being stopped is not
+// lost: it waits for the next place, and runs there.
+void a_software_interrupt_waits_while_the_run_stops() {
+    Rig r;
+    constexpr u32 kLog = kData + 0x300;
+    constexpr u32 kIndex = kData + 0x3C0;
+    constexpr u32 kServer = kData + 0x400;
+    constexpr u32 kNode = kData + 0x440;
+    r.put32(kIndex, 0);
+    put_softint_log_handler(r, kLog, kIndex);
+    // MOVEQ #0,D0 ; RTS
+    r.code(kSub + 0x100, {0x7000, 0x4E75});
+    make_softint(r, kServer, 0, 0, kSub + 0x100);
+    make_softint(r, kNode, 0, kNode, kSub);
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    // Held off at level 3, it waits.
+    r.cpu().sr = 0x2300;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    r.cpu().sr = 0x2300;
+    // An empty chain, so that no server's run ends the stop.
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    r.cpu().sr = 0;
+    const Jit::RunState state = g_jit.save_run_state();
+    g_jit.request_stop();
+    g_exec.call_vertb_servers();  // ends with a dispatch
+    g_jit.restore_run_state(state);
+    CHECK_EQ(r.get32(kIndex), 0u);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_SOFTINT);
+    CHECK(r.walk(r.base() + SoftInts + 2 * SH_SIZE) == std::vector<u32>{kNode});
+    CHECK_EQ(r.exec(exec_lvo::GetCC), ExitReason::Halt);
+    CHECK_EQ(r.get32(kIndex), 1u);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_INTERRUPT);
+}
+
 // The handler is called as an interrupt server is: A1 is its is_Data, A6 the
 // exec base, and it runs in supervisor mode.
 void cause_calls_the_handler_with_the_interrupt_registers() {
@@ -9783,6 +9822,7 @@ int main() {
     cause_waits_for_the_interrupt_level_to_drop();
     a_software_interrupt_a_server_causes_runs_after_the_chain();
     a_software_interrupt_runs_on_the_servers_stack();
+    a_software_interrupt_waits_while_the_run_stops();
     cause_calls_the_handler_with_the_interrupt_registers();
     cause_on_a_bad_interrupt_pointer_faults();
     a_message_to_a_pa_softint_port_causes_its_interrupt();
