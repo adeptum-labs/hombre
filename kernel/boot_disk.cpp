@@ -22,6 +22,7 @@
  */
 
 #include "boot_disk.hpp"
+#include "boot_framebuffer.hpp"
 #include "bochs_vga.hpp"
 #include "clock.hpp"
 #include "ahci.hpp"
@@ -33,6 +34,7 @@
 #include "usb_keyboard.hpp"
 
 #include "../common/amiga_fs.hpp"
+#include "../common/boot_disk_kind.hpp"
 #include "../common/disk_browser.hpp"
 #include "../common/dms.hpp"
 #include "../common/libs/dos.hpp"
@@ -45,6 +47,7 @@
 #include "page_alloc.hpp"
 #include "pci.hpp"
 #include "splash.hpp"
+#include "text_console.hpp"
 #include "virtio_blk.hpp"
 #include "virtio_disk.hpp"
 
@@ -374,14 +377,18 @@ bool load_disk(PhysAllocator& phys_pages, MmioMapper& mmio, VirtioBlk& device,
 
 // Mounts the disk's volume. Logs, after the prefix, the volume or why it
 // does not mount.
-bool mount_disk(const Image& image, const char* prefix, AdfVolume& volume) {
-    const FsError error = adf_mount(image.data, image.bytes, volume);
+BootDiskVerdict mount_disk(const Image& image, const char* prefix, AdfVolume& volume) {
+    const BootDiskVerdict verdict = classify_boot_disk(image.data, image.bytes, volume);
     serial::write(prefix);
-    if (error != FsError::Ok) {
+    if (verdict.kind == BootDiskKind::BootBlock) {
+        serial::write("disk: boot block disk, no file system\n");
+        return verdict;
+    }
+    if (verdict.kind == BootDiskKind::NotBootable) {
         serial::write("disk: mount error: ");
-        serial::write(fs_error_name(error));
+        serial::write(fs_error_name(verdict.mount_error));
         serial::write("\n");
-        return false;
+        return verdict;
     }
     if (!volume.bootblock_checksum_ok) {
         serial::write("disk: bootblock checksum bad\n");
@@ -390,7 +397,7 @@ bool mount_disk(const Image& image, const char* prefix, AdfVolume& volume) {
     serial::write("volume: ");
     write_name(volume.name, sizeof(volume.name));
     serial::write(volume.ffs ? " (FFS)\n" : " (OFS)\n");
-    return true;
+    return verdict;
 }
 
 // The drive a virtio-blk device at the address is: its PCI slot on bus 0,
@@ -476,11 +483,19 @@ bool floppy_signature(VirtioBlk& device, u64& out) {
     return true;
 }
 
+// The page the signature reads go to, allocated once for the boot and the
+// polls after it.
+bool floppy_scratch_start(PhysAllocator& phys_pages) {
+    watch_pages = &phys_pages;
+    if (watch_scratch == 0) {
+        watch_scratch = phys_pages.alloc_pages(1);
+    }
+    return watch_scratch != 0;
+}
+
 // Starts watching the drives whose device came up.
 void floppy_watch_start(PhysAllocator& phys_pages, const bool* present) {
-    watch_pages = &phys_pages;
-    watch_scratch = phys_pages.alloc_pages(1);
-    if (watch_scratch == 0) {
+    if (!floppy_scratch_start(phys_pages)) {
         return;
     }
     for (u32 n = 0; n < kFloppyDrives; ++n) {
@@ -520,7 +535,7 @@ void floppy_reload(Dos& dos, u32 n) {
             break;
         }
     }
-    if (loaded && mount_disk(image, prefix, drive_volumes[n])) {
+    if (loaded && mount_disk(image, prefix, drive_volumes[n]).kind == BootDiskKind::Volume) {
         if (dos.replace_disk(n, &drive_volumes[n])) {
             forget_image(*watch_pages, n);
             remember_image(n, image);
@@ -534,6 +549,58 @@ void floppy_reload(Dos& dos, u32 n) {
         if (dos.replace_disk(n, nullptr)) {
             forget_image(*watch_pages, n);
         }
+    }
+}
+
+void console_print(TextConsole& console, const char* text) {
+    for (; *text != '\0'; ++text) {
+        console.put(*text);
+    }
+}
+
+// Shows why DF0: does not start, and asks for another disk.
+void show_insert_disk_panel(const BootInfo& info, const BootDiskVerdict& verdict) {
+    splash_end();
+    Framebuffer fb = make_framebuffer(info);
+    fb.fill_rect(0, 0, fb.width(), fb.height(), 0x000000);
+    TextConsole console;
+    console.init(fb, fb.height() / 3, 2, 0xFFFFFF, 0x000000);
+    console_print(console, "DF0: ");
+    console_print(console, boot_disk_reason(verdict));
+    console_print(console, ".\nHombre cannot start this disk. Start again with another one in DF0:.\n");
+}
+
+// Waits for a medium in DF0: that holds a volume, and returns the image it
+// loaded. It reads the drive directly: dos is not running yet.
+Image wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio,
+                            PciAddress address, BootDiskVerdict& verdict) {
+    show_insert_disk_panel(info, verdict);
+    serial::write("disk: DF0: waiting for another disk\n");
+    const bool watching = floppy_scratch_start(phys_pages);
+    u64 signature = 0;
+    if (watching) {
+        floppy_signature(drive_devices[0], signature);
+    }
+    for (;;) {
+        delay_us(media_poll_us);
+        u64 changed = 0;
+        if (!watching || !drive_devices[0].refresh_capacity() ||
+            !floppy_signature(drive_devices[0], changed) || changed == signature) {
+            continue;
+        }
+        signature = changed;
+        serial::write("disk: DF0: new disk\n");
+        Image image;
+        if (!load_disk(phys_pages, mmio, drive_devices[0], address, "", image)) {
+            continue;
+        }
+        AdfVolume volume{};
+        verdict = classify_boot_disk(image.data, image.bytes, volume);
+        if (verdict.kind == BootDiskKind::Volume) {
+            return image;
+        }
+        show_insert_disk_panel(info, verdict);
+        free_image(phys_pages, image);
     }
 }
 
@@ -615,8 +682,9 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         hard_boot = hard_boot || hard_volumes[i].bootable;
     }
 
-    // DF0: or a bootable hard disk partition holds the boot volume; without
-    // either nothing starts. dos picks between them by boot priority.
+    // DF0: or a bootable hard disk partition holds the boot volume; dos picks
+    // between them by boot priority. A DF0: without a volume waits for another
+    // disk unless a hard disk boots.
     if (!present[0] && !hard_boot) {
         serial::write("no boot disk\n");
         return;
@@ -632,15 +700,29 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     ps2_init();
     hda_init(mmio, phys_pages);
     splash_progress(5, kSplashKernelSteps);
-    const bool df0 = boot_loaded && mount_disk(boot, "", drive_volumes[0]);
-    if (boot_loaded && !df0) {
-        free_image(phys_pages, boot);
+    BootDiskVerdict verdict{BootDiskKind::NotBootable, FsError::NotDos};
+    bool df0 = false;
+    if (boot_loaded) {
+        verdict = mount_disk(boot, "", drive_volumes[0]);
+        df0 = verdict.kind == BootDiskKind::Volume;
+        if (df0) {
+            remember_image(0, boot);
+        } else {
+            free_image(phys_pages, boot);
+        }
     }
-    if (df0) {
+    if (!df0 && hard_boot) {
+        if (boot_loaded) {
+            serial::write("disk: DF0: not started: ");
+            serial::write(boot_disk_reason(verdict));
+            serial::write("\n");
+        }
+    } else if (!df0 && boot_loaded) {
+        boot = wait_for_bootable_df0(info, phys_pages, mmio, addresses[0], verdict);
+        // The wait returns only a volume.
+        (void)mount_disk(boot, "", drive_volumes[0]);
+        df0 = true;
         remember_image(0, boot);
-    }
-    if (!df0 && !hard_boot) {
-        return;
     }
     splash_progress(6, kSplashKernelSteps);
     if (df0) {
@@ -664,7 +746,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         }
         Image image;
         if (load_disk(phys_pages, mmio, drive_devices[n], addresses[n], prefix, image)) {
-            if (mount_disk(image, prefix, drive_volumes[n])) {
+            if (mount_disk(image, prefix, drive_volumes[n]).kind == BootDiskKind::Volume) {
                 drives.volume[n] = &drive_volumes[n];
                 remember_image(n, image);
             } else {

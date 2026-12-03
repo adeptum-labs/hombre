@@ -1,0 +1,68 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "amiga_fs.hpp"
+#include "types.hpp"
+
+namespace hombre {
+
+// What a floppy image in DF0: lets the machine do.
+enum class BootDiskKind : u8 {
+    Volume,      // a volume dos mounts: the normal boot
+    BootBlock,   // no volume, but a boot block an Amiga would run
+    NotBootable, // neither
+};
+
+struct BootDiskVerdict {
+    BootDiskKind kind;
+    FsError mount_error;  // FsError::Ok for a Volume, else why it did not mount
+};
+
+// Mounts the image into volume when it holds one. An image of a floppy's
+// size whose first block starts "DOS" and whose boot block checksum holds
+// is a boot block disk when it does not mount: a game disk, as the
+// Kickstart would boot it.
+inline BootDiskVerdict classify_boot_disk(const u8* image, usize bytes, AdfVolume& volume) {
+    const FsError error = adf_mount(image, bytes, volume);
+    if (error == FsError::Ok) {
+        return {BootDiskKind::Volume, FsError::Ok};
+    }
+    if (error != FsError::ImageSize && image[0] == 'D' && image[1] == 'O' && image[2] == 'S' &&
+        amiga_fs_detail::bootblock_sum_ok(image)) {
+        return {BootDiskKind::BootBlock, error};
+    }
+    return {BootDiskKind::NotBootable, error};
+}
+
+// The line that tells the user why DF0: does not start, without the
+// "DF0: " prefix and without a newline.
+inline const char* boot_disk_reason(const BootDiskVerdict& verdict) {
+    if (verdict.kind == BootDiskKind::BootBlock) {
+        return "a boot block disk with no file system";
+    }
+    return fs_error_name(verdict.mount_error);
+}
+
+}

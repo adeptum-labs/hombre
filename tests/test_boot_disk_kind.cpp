@@ -1,0 +1,154 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "boot_disk_kind.hpp"
+#include "check.hpp"
+#include "ofs_writer.hpp"
+
+#include <cstring>
+#include <vector>
+
+using namespace hombre;
+
+namespace {
+
+constexpr usize kDisk = 901120;
+constexpr usize kBlock = 512;
+constexpr u32 kBlockLongs = 128;
+
+void set32(std::vector<u8>& image, usize offset, u32 value) {
+    image[offset] = static_cast<u8>(value >> 24);
+    image[offset + 1] = static_cast<u8>(value >> 16);
+    image[offset + 2] = static_cast<u8>(value >> 8);
+    image[offset + 3] = static_cast<u8>(value);
+}
+
+u32 get32(const std::vector<u8>& image, usize offset) {
+    return (u32{image[offset]} << 24) | (u32{image[offset + 1]} << 16) |
+           (u32{image[offset + 2]} << 8) | u32{image[offset + 3]};
+}
+
+// Both blocks, the stored sum counted as zero, with the carry brought round.
+void fix_bootblock_sum(std::vector<u8>& image) {
+    u32 sum = 0;
+    for (u32 i = 0; i < 2 * kBlockLongs; ++i) {
+        if (i == 1) {
+            continue;
+        }
+        const u32 value = get32(image, i * 4);
+        if (0xFFFFFFFFu - sum < value) {
+            ++sum;
+        }
+        sum += value;
+    }
+    set32(image, 4, ~sum);
+}
+
+// The first block of a game disk: "DOS", and no file system behind it.
+std::vector<u8> bootblock_image() {
+    std::vector<u8> image(kDisk, 0);
+    image[0] = 'D';
+    image[1] = 'O';
+    image[2] = 'S';
+    image[3] = 0;
+    fix_bootblock_sum(image);
+    return image;
+}
+
+BootDiskVerdict classify(const std::vector<u8>& image) {
+    AdfVolume volume{};
+    return classify_boot_disk(image.data(), image.size(), volume);
+}
+
+void a_formatted_image_is_a_volume() {
+    const std::vector<u8> image = build_adf("Work", false, {});
+    const BootDiskVerdict verdict = classify(image);
+    CHECK(verdict.kind == BootDiskKind::Volume);
+    CHECK_EQ(verdict.mount_error, FsError::Ok);
+}
+
+void a_dos_boot_block_without_a_volume_is_a_boot_block_disk() {
+    const BootDiskVerdict verdict = classify(bootblock_image());
+    CHECK(verdict.kind == BootDiskKind::BootBlock);
+    // The mounted root is all zero: its checksum holds, its header type does not.
+    CHECK_EQ(verdict.mount_error, FsError::BadBlock);
+}
+
+void a_changed_boot_block_is_not_bootable() {
+    std::vector<u8> image = bootblock_image();
+    image[100] ^= 0x55;
+    const BootDiskVerdict verdict = classify(image);
+    CHECK(verdict.kind == BootDiskKind::NotBootable);
+    CHECK_EQ(verdict.mount_error, FsError::BadBlock);
+}
+
+void a_damaged_root_keeps_its_mount_error() {
+    std::vector<u8> image = build_adf("Work", false, {});
+    image[880 * kBlock] ^= 0x01;
+    const BootDiskVerdict verdict = classify(image);
+    CHECK(verdict.kind == BootDiskKind::BootBlock);
+    CHECK_EQ(verdict.mount_error, FsError::BadChecksum);
+}
+
+void kickstart_bytes_are_not_a_dos_disk() {
+    std::vector<u8> image(kDisk, 0);
+    image[0] = 'K';
+    image[1] = 'I';
+    image[2] = 'C';
+    image[3] = 'K';
+    const BootDiskVerdict verdict = classify(image);
+    CHECK(verdict.kind == BootDiskKind::NotBootable);
+    CHECK_EQ(verdict.mount_error, FsError::NotDos);
+}
+
+void a_short_image_is_not_read_past_its_end() {
+    // The size check keeps the boot block checksum from reading past the end.
+    std::vector<u8> image(1000, 0);
+    image[0] = 'D';
+    image[1] = 'O';
+    image[2] = 'S';
+    const BootDiskVerdict verdict = classify(image);
+    CHECK(verdict.kind == BootDiskKind::NotBootable);
+    CHECK_EQ(verdict.mount_error, FsError::ImageSize);
+}
+
+void reasons_describe_why_the_disk_does_not_start() {
+    const char* const boot_block_reason = "a boot block disk with no file system";
+    const BootDiskVerdict boot_block{BootDiskKind::BootBlock, FsError::BadBlock};
+    CHECK(std::strcmp(boot_disk_reason(boot_block), boot_block_reason) == 0);
+    const BootDiskVerdict not_dos{BootDiskKind::NotBootable, FsError::NotDos};
+    CHECK(std::strcmp(boot_disk_reason(not_dos), "not a DOS disk") == 0);
+}
+
+}
+
+int main() {
+    a_formatted_image_is_a_volume();
+    a_dos_boot_block_without_a_volume_is_a_boot_block_disk();
+    a_changed_boot_block_is_not_bootable();
+    a_damaged_root_keeps_its_mount_error();
+    kickstart_bytes_are_not_a_dos_disk();
+    a_short_image_is_not_read_past_its_end();
+    reasons_describe_why_the_disk_does_not_start();
+    return check::finish("test_boot_disk_kind");
+}
