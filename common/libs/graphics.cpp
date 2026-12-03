@@ -1636,10 +1636,17 @@ struct GraphicsNatives {
     }
 
     // LoadView(view A1): the view to show. The display shows the front
-    // screen whichever it is, so only ActiView follows.
+    // screen whichever it is, so ActiView follows, and COP2LC goes back to
+    // the system's end, as LoadView writes it on an Amiga: a program that
+    // put a list of its own there and gives the display back this way
+    // stops showing it.
     static void load_view(void* ctx, Machine& m) {
+        Graphics& g = of(ctx);
         Bus b(m);
-        b.w32(of(ctx).base_ + gb_ActiView, m.cpu.a[1]);
+        b.w32(g.base_ + gb_ActiView, m.cpu.a[1]);
+        if (g.view_loaded_ != nullptr) {
+            g.view_loaded_(g.view_loaded_ctx_);
+        }
     }
 
     // VBeamPos(): the line the beam is on.

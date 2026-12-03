@@ -364,6 +364,19 @@ void point_copper_at_system() {
     chips.write_word(CustomChips::COP2LCL, static_cast<u16>(view));
 }
 
+// LoadView: COP2LC follows the view again, the system's end, and with it
+// the system's standard comes back if the program has no list left.
+void view_loaded(void*) {
+    const u32 view = graphics.system_view_list();
+    if (view == 0) {
+        return;
+    }
+    CustomChips& chips = amiga_hardware.custom();
+    chips.write_word(CustomChips::COP2LCH, static_cast<u16>(view >> 16));
+    chips.write_word(CustomChips::COP2LCL, static_cast<u16>(view));
+    give_back_standard_soon();
+}
+
 // The copper and DMA as the system has them on an Amiga: the system's list
 // at COP1LC and the display's DMA on.
 void start_system_copper() {
@@ -396,6 +409,7 @@ void open_amiga_screen(const BootInfo& info) {
         fail("graphics init failed");
         return;
     }
+    graphics.set_view_loaded(&view_loaded, nullptr);
     // datatypes/picture.datatype, unless the disk has a newer one.
     if (!picture_datatype.init(machine, exec, graphics, intuition)) {
         fail("picture.datatype failed");

@@ -393,6 +393,15 @@ public:
         text_backdrop_ = backdrop;
         text_backdrop_ctx_ = ctx;
     }
+    // Called by LoadView, which on an Amiga has COP2LC follow the view it
+    // shows: the system's list then jumps to the system's end through it
+    // again, whatever list a program put there.
+    using ViewLoaded = void (*)(void* ctx);
+    // helper: sets Hombre up
+    void set_view_loaded(ViewLoaded loaded, void* ctx) {
+        view_loaded_ = loaded;
+        view_loaded_ctx_ = ctx;
+    }
 
 private:
     friend struct GraphicsNatives;
@@ -488,6 +497,8 @@ private:
     u32 blend_clock_ = 0;
     TextBackdrop text_backdrop_ = nullptr;
     void* text_backdrop_ctx_ = nullptr;
+    ViewLoaded view_loaded_ = nullptr;
+    void* view_loaded_ctx_ = nullptr;
     // A TextFont with its glyph tables, in one block of exec's memory and
     // at the end of the fonts in memory, named by the guest string at
     // name. 0 if exec has no memory for it.

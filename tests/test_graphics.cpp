@@ -3597,9 +3597,11 @@ void wait_tof_waits_for_the_next_frame() {
 
 // gb_copinit points at the system's copper list, in chip memory, which
 // jumps through COP2LC to the end that follows it; LoadView makes its view
-// GfxBase's ActiView.
+// GfxBase's ActiView and tells Hombre, which points COP2LC back there.
 void load_view_and_the_system_copper_list() {
     GfxRig r;
+    u32 loaded = 0;
+    r.graphics.set_view_loaded([](void* ctx) { ++*static_cast<u32*>(ctx); }, &loaded);
     native::Bus b(r.machine);
     const u32 base = r.base(Base::Graphics);
     const u32 copinit = b.r32(base + 38);
@@ -3614,9 +3616,12 @@ void load_view_and_the_system_copper_list() {
     r.cpu().a[1] = kData;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
     CHECK_EQ(b.r32(base + 34), kData);
+    CHECK_EQ(loaded, 1u);
     r.cpu().a[1] = 0;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
     CHECK_EQ(b.r32(base + 34), 0u);
+    CHECK_EQ(loaded, 2u);
+    r.graphics.set_view_loaded(nullptr, nullptr);
 }
 
 // A handle names the record; the ID only counts when there is no handle,
