@@ -77,6 +77,7 @@ constexpr u32 SuperState = 150;
 constexpr u32 UserState = 156;
 constexpr u32 AddIntServer = 168;
 constexpr u32 RemIntServer = 174;
+constexpr u32 Cause = 180;
 constexpr u32 AllocMem = 198;
 constexpr u32 Allocate = 186;
 constexpr u32 Deallocate = 192;
@@ -251,6 +252,9 @@ constexpr u32 PortList = 392;
 constexpr u32 TaskReady = 406;
 constexpr u32 TaskWait = 420;
 constexpr u32 SoftInts = 434;
+// struct SoftIntList: a List and a pad word.
+constexpr u32 SH_SIZE = 16;
+constexpr u32 SIH_QUEUES = 5;
 constexpr u32 VBlankFrequency = 530;
 constexpr u32 PowerSupplyFrequency = 531;
 constexpr u32 SemaphoreList = 532;
@@ -399,6 +403,7 @@ constexpr u8 NT_REPLYMSG = 7;
 constexpr u8 NT_RESOURCE = 8;
 constexpr u8 NT_LIBRARY = 9;
 constexpr u8 NT_MEMORY = 10;
+constexpr u8 NT_SOFTINT = 11;
 constexpr u8 NT_SIGNALSEM = 15;
 
 }
@@ -1357,6 +1362,19 @@ private:
                          const NativeVector* fns, u32 count, void* ctx, u32 pos_size,
                          FunctionSlot* slots);
     void maybe_preempt();
+    // Runs the software interrupts that wait, highest priority first and in
+    // the order they came within one, where interrupts allow.
+    void run_softints();
+    // Cause's queueing: the Interrupt node joins the SoftInts list of its
+    // priority unless it waits there already. False for a node that is not
+    // in memory.
+    bool queue_softint(native::Bus& b, u32 node);
+    // Where no dispatch may follow soon, as for a message that C++ code
+    // queues while every task waits, the vertical blank task runs them.
+    void wake_softint_host();
+    // Whether the running native was called from a block of an open run, so
+    // that 68000 code may run before it returns, as an interrupt would.
+    bool at_open_native() const;
     // The watch of set_forbid_watch: whether the running task's Forbid is to
     // end now, which starts the clock at the first look; and the ending.
     bool forbid_overdue(i32 cur);
@@ -1801,6 +1819,12 @@ private:
     u32 keeping_cores_ = 0;
     bool softint_logged_ = false;
     bool user_state_logged_ = false;
+    // Whether a node may wait on a SoftInts list; whether a handler runs from
+    // them now, which leaves a Cause inside it to the dispatch; and whether
+    // the vertical blank servers run, which hold the software level off.
+    bool softint_pending_ = false;
+    bool softint_running_ = false;
+    bool servers_running_ = false;
     u32 unknown_signal_addr_ = 0;  // the last logged unknown Signal target
     bool every_task_waits_logged_ = false;
     bool abort_to_boot_task_ = false;

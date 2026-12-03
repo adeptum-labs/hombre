@@ -2,7 +2,7 @@
 # tools/check_gates.py compares the tree with this list.
 call_guest	common/libs/boopsi.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/dos.cpp	2	calls into program code: hooks, dispatchers, handlers, commands
-call_guest	common/libs/exec.cpp	3	calls into program code: hooks, dispatchers, handlers, commands
+call_guest	common/libs/exec.cpp	4	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/gadtools.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/input_device.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/utility.cpp	1	calls into program code: hooks, dispatchers, handlers, commands

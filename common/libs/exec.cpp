@@ -963,6 +963,34 @@ struct ExecOps {
         remove(b, m.cpu.a[1]);
     }
 
+    // Cause: the Interrupt at A1 waits on the SoftInts list its priority
+    // truncates to, and runs once, highest first, as soon as interrupts
+    // allow: before the call returns when the caller is a task's code with
+    // them on.
+    static void cause(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        Bus b(m);
+        const u32 node = native::guest_address(m, m.cpu.a[1]);
+        if (node == 0) {
+            fault_null(b);
+            return;
+        }
+        if (!e.queue_softint(b, node)) {
+            return;
+        }
+        if (e.at_open_native()) {
+            e.run_softints();
+        }
+        // Held off by the caller's Disable, which a Wait may end with every
+        // task waiting, or called where no task's code goes on, the vertical
+        // blank task runs it unless an Enable or this dispatch comes first.
+        // At level 1 or above the end of the handler lets it run.
+        if (e.softint_pending_ && !e.softint_running_ && !e.servers_running_ &&
+            (m.cpu.sr & 0x0700) == 0) {
+            e.wake_vertb();
+        }
+    }
+
     static void enqueue_node(void*, Machine& m) {
         Bus b(m);
         enqueue(b, m.cpu.a[0], m.cpu.a[1]);
@@ -1205,6 +1233,9 @@ struct ExecOps {
     static void enable(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         nest(e, m, IDNestCnt, 0xFF);
+        if (e.softint_pending_ && e.at_open_native()) {
+            e.run_softints();
+        }
         if (!e.forbidden() && e.sched_.should_switch_now()) {
             e.pending_switch() = true;
         }
@@ -1976,9 +2007,15 @@ struct ExecOps {
                 e.signal_task(sig_task, 1u << sig_bit);
             }
         } else if (pa == PA_SOFTINT) {
-            if (!e.softint_logged_) {
+            // mp_SoftInt shares its place with mp_SigTask. The dispatch waits
+            // for the next safe place: the code queueing may be C++ that
+            // holds what a handler's calls would come into.
+            const u32 softint = native::guest_address(b.machine(), sig_task);
+            if (softint != 0 && e.queue_softint(b, softint)) {
+                e.wake_softint_host();
+            } else if (b.ok() && softint == 0 && !e.softint_logged_) {
                 e.softint_logged_ = true;
-                LogLine().text("exec: PA_SOFTINT not handled").send();
+                LogLine().text("exec: PA_SOFTINT port without an Interrupt").send();
             }
         }
         return b.ok();
@@ -4170,6 +4207,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::Enqueue, ExecOps::enqueue_node, "Enqueue"},
     {exec_lvo::AddIntServer, ExecOps::add_int_server, "AddIntServer"},
     {exec_lvo::RemIntServer, ExecOps::rem_int_server, "RemIntServer"},
+    {exec_lvo::Cause, ExecOps::cause, "Cause"},
     {exec_lvo::FindName, ExecOps::find_name_node, "FindName"},
     {exec_lvo::AddTask, ExecOps::add_task_lvo, "AddTask"},
     {exec_lvo::RemTask, ExecOps::rem_task_lvo, "RemTask"},
@@ -4320,6 +4358,9 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     poll_nest_ = PollNest{};
     softint_logged_ = false;
     user_state_logged_ = false;
+    softint_pending_ = false;
+    softint_running_ = false;
+    servers_running_ = false;
     unknown_signal_addr_ = 0;
     every_task_waits_logged_ = false;
     abort_to_boot_task_ = false;
@@ -4486,6 +4527,9 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     new_list(b, base_ + TaskReady, NT_TASK);
     new_list(b, base_ + TaskWait, NT_TASK);
     new_list(b, base_ + SemaphoreList, 0);
+    for (u32 q = 0; q < SIH_QUEUES; ++q) {
+        new_list(b, base_ + SoftInts + q * SH_SIZE, NT_INTERRUPT);
+    }
 
     for (u32 i = 0; i < region_count_; ++i) {
         const u32 header = regions_[i].header;
@@ -6576,10 +6620,13 @@ void Exec::wake_vertb() {
 }
 
 // Waits for a server while the chain is empty, and otherwise for the start
-// of each frame of the standard the machine runs at.
+// of each frame of the standard the machine runs at. Woken meanwhile, it
+// runs the software interrupts that no other place has run yet.
 void Exec::vertb_body(void* arg) {
     Exec& e = *static_cast<Exec*>(arg);
     for (;;) {
+        e.run_softints();
+        e.m_->cpu.exit = ExitReason::None;
         Bus b(*e.m_);
         const u32 list = e.server_chain(kIntVertb, false);
         if (list == 0 || b.r32(b.r32(list + LH_HEAD) + LN_SUCC) == 0) {
@@ -6587,11 +6634,9 @@ void Exec::vertb_body(void* arg) {
         } else {
             const u64 now = e.now_us();
             const u64 next = g_video_timing.next_frame_us(now);
-            if (next > now) {
-                e.sleep_us(next - now);
-            }
+            const bool woken = next > now && e.wait_for(1u << kVertbWake, next - now) != 0;
             e.m_->cpu.exit = ExitReason::None;
-            if (e.claim_vertb_frame()) {
+            if (!woken && e.claim_vertb_frame()) {
                 e.call_vertb_servers();
             }
         }
@@ -6624,6 +6669,8 @@ void Exec::call_vertb_servers(bool others_out) {
         b.w8(base_ + IDNestCnt, id + 1);
         update_owner();
     }
+    const bool servers_outside = servers_running_;
+    servers_running_ = true;
     u32 node = b.r32(list + LH_HEAD);
     for (u32 count = 0; b.ok() && count < kMaxServers; ++count) {
         const u32 succ = b.r32(node + LN_SUCC);
@@ -6661,6 +6708,143 @@ void Exec::call_vertb_servers(bool others_out) {
     if (!others_out) {
         update_owner();
     }
+    servers_running_ = servers_outside;
+    run_softints();
+}
+
+// A node of a list that is not in memory, or that leads out of it, would
+// otherwise keep the dispatch from ever ending; the list starts over empty.
+bool Exec::queue_softint(Bus& b, u32 node) {
+    const u32 type = b.r8(node + LN_TYPE);
+    if (!b.ok() || type == NT_SOFTINT) {
+        return b.ok();
+    }
+    const i32 pri = std::clamp(static_cast<i32>(static_cast<i8>(b.r8(node + LN_PRI))), -32, 32);
+    const u32 queue = static_cast<u32>((pri + 32) / 16);
+    b.w8(node + LN_TYPE, NT_SOFTINT);
+    add_tail(b, base_ + SoftInts + queue * SH_SIZE, node);
+    if (!b.ok()) {
+        return false;
+    }
+    softint_pending_ = true;
+    return true;
+}
+
+void Exec::wake_softint_host() {
+    // From a native's own code the preempt hook comes right after it returns.
+    if (!softint_pending_ || softint_running_ || servers_running_ ||
+        (at_open_native() && sched_busy_ == 0)) {
+        return;
+    }
+    wake_vertb();
+}
+
+bool Exec::at_open_native() const {
+    if (m_ == nullptr || m_->jit == nullptr) {
+        return false;
+    }
+    const m68k::Jit::RunState state = m_->jit->save_run_state();
+    return state.run_depth > 0 && state.open && state.in_block_native;
+}
+
+// Runs the software interrupts that wait, highest priority first and in the
+// order they came within one. A handler runs as an interrupt at level 1
+// does, in supervisor mode with interrupts off for the rest, so a Cause it
+// makes, of itself too, waits for this loop rather than nesting. Nothing
+// runs while the processor is at level 1 or above, has interrupts off, or
+// serves the vertical blank; the next place that allows it runs them. One
+// call runs a bounded number, so a handler that causes itself again and
+// again leaves the tasks to run in between.
+void Exec::run_softints() {
+    constexpr u32 kMaxPerRun = 64;
+    if (m_ == nullptr || base_ == 0 || !softint_pending_ || softint_running_ ||
+        servers_running_ || (m_->cpu.sr & 0x0700) != 0 || nest_count(IDNestCnt) >= 0) {
+        return;
+    }
+    // A fault in a list, or in a handler's node, is no fault of the code the
+    // dispatch comes between.
+    const ExitReason saved_exit = m_->cpu.exit;
+    const u32 saved_fault = m_->cpu.fault_addr;
+    const u32 saved_trap = m_->cpu.trap_number;
+    const u32 id = nest_count(IDNestCnt) & 0xFFu;
+    const u32 td = nest_count(TDNestCnt) & 0xFFu;
+    m_->mem.write8(base_ + IDNestCnt, id + 1);
+    update_owner();
+    softint_running_ = true;
+    // The vertical blank task has no 68000 stack in use but the servers'.
+    const u32 stack = task_ == vertb_task_ && vertb_task_ != 0 && vertb_stack_top_ != 0
+                          ? vertb_stack_top_
+                          : m_->cpu.a[7];
+    bool drained = false;
+    for (u32 count = 0; count < kMaxPerRun; ++count) {
+        u32 node = 0;
+        for (u32 q = SIH_QUEUES; q-- > 0 && node == 0;) {
+            Bus b(*m_);
+            const u32 list = base_ + SoftInts + q * SH_SIZE;
+            const u32 head = b.r32(list + LH_HEAD);
+            const u32 succ = b.r32(head + LN_SUCC);
+            if (!b.ok()) {
+                m_->cpu.exit = ExitReason::None;
+                LogLine().text("exec: SoftInts list ").dec(q).text(" broken, emptied").send();
+                Bus fresh(*m_);
+                new_list(fresh, list, NT_INTERRUPT);
+                continue;
+            }
+            if (succ != 0) {
+                node = head;
+            }
+        }
+        if (node == 0) {
+            drained = true;
+            break;
+        }
+        Bus b(*m_);
+        const u32 code = b.r32(node + kIsCode);
+        const u32 data = b.r32(node + kIsData);
+        remove(b, node);
+        b.w8(node + LN_TYPE, NT_INTERRUPT);
+        if (!b.ok()) {
+            // Taken off as far as it goes; a list it broke starts over above.
+            m_->cpu.exit = ExitReason::None;
+            continue;
+        }
+        if (code == 0 || !enter_nested_run()) {
+            continue;
+        }
+        const m68k::CpuState saved = m_->cpu;
+        m_->cpu.exit = ExitReason::None;
+        if ((saved.sr & 0x2000) == 0) {
+            m_->cpu.usp = saved.a[7];
+        }
+        m_->cpu.sr = static_cast<u16>((saved.sr & ~0x8700u) | 0x2100u);
+        m_->cpu.a[0] = kCustomChips;
+        m_->cpu.a[1] = data;
+        m_->cpu.a[5] = code;
+        m_->cpu.a[6] = base_;
+        m_->cpu.a[7] = stack;
+        ExitReason why = ExitReason::None;
+        {
+            const GuestRun guest(*this);
+            why = m_->jit->call_guest(code, kServerBlocks);
+        }
+        leave_nested_run();
+        m_->cpu = saved;
+        if (why != ExitReason::Returned) {
+            LogLine().text("exec: software interrupt at ").hex(node)
+                .text(" ended: ").text(m68k::exit_reason_name(why)).send();
+        }
+    }
+    if (drained) {
+        softint_pending_ = false;
+    }
+    softint_running_ = false;
+    // Forbid and Disable do not outlast the handlers.
+    m_->mem.write8(base_ + IDNestCnt, id);
+    m_->mem.write8(base_ + TDNestCnt, td);
+    update_owner();
+    m_->cpu.exit = saved_exit;
+    m_->cpu.fault_addr = saved_fault;
+    m_->cpu.trap_number = saved_trap;
 }
 
 void Exec::publish_video_standard() {
@@ -8062,6 +8246,9 @@ void Exec::maybe_preempt() {
         hold_while_suspended(!scheduler_run);
     }
     update_owner();
+    if (softint_pending_) {
+        run_softints();
+    }
     // A Forbid that keeps a pressed gadget from the input it waits for is
     // ended, unlike on AmigaOS (see set_forbid_watch): the task runs on as
     // after a Permit, and the poll below reads the input.

@@ -66,6 +66,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::SetSR, 144u);
     CHECK_EQ(exec_lvo::SuperState, 150u);
     CHECK_EQ(exec_lvo::UserState, 156u);
+    CHECK_EQ(exec_lvo::Cause, 180u);
     CHECK_EQ(exec_lvo::AllocMem, 198u);
     CHECK_EQ(exec_lvo::Allocate, 186u);
     CHECK_EQ(exec_lvo::Deallocate, 192u);
@@ -261,6 +262,9 @@ void layout_matches_the_ndk() {
     CHECK_EQ(NT_RESOURCE, 8u);
     CHECK_EQ(NT_LIBRARY, 9u);
     CHECK_EQ(NT_MEMORY, 10u);
+    CHECK_EQ(NT_SOFTINT, 11u);
+    CHECK_EQ(SH_SIZE, 16u);
+    CHECK_EQ(SIH_QUEUES, 5u);
     CHECK_EQ(LIBF_SUMUSED, 4u);
     CHECK_EQ(LIBF_DELEXP, 8u);
 }
@@ -309,6 +313,9 @@ void exec_base_is_built() {
     for (u32 list : {ResourceList, DeviceList, IntrList, PortList,
                      TaskReady, TaskWait, SemaphoreList}) {
         CHECK(r.walk(base + list).empty());
+    }
+    for (u32 q = 0; q < SIH_QUEUES; ++q) {
+        CHECK(r.walk(base + SoftInts + q * SH_SIZE).empty());
     }
     // Every vector of the whole d16(A6) range is a word of a native.
     const u32 neg = r.get16(base + LIB_NEGSIZE);
@@ -4887,31 +4894,6 @@ void semaphores_exclusive_shared_nesting_and_attempt() {
     CHECK_EQ(r.cpu().d[0], 0u);
 }
 
-void put_msg_pa_softint_logs_once_and_signals_other_task() {
-    Rig r;
-    FakeHostState host{};
-    g_exec.set_task_host(make_fake_host(host));
-    make_test_task(r, kData);
-
-    const u32 port = g_exec.create_port();
-    CHECK(port != 0);
-    r.put8(port + mp_Flags, PA_SOFTINT);
-    const u32 msg1 = kData + 0x200;
-    const u32 msg2 = kData + 0x240;
-    for (u32 i = 0; i < MN_SIZE; ++i) {
-        r.put8(msg1 + i, 0);
-        r.put8(msg2 + i, 0);
-    }
-
-    g_lines.clear();
-    CHECK(g_exec.post_message(port, msg1));
-    CHECK(g_exec.post_message(port, msg2));
-    CHECK_EQ(g_lines.size(), 1u);
-    CHECK(logged("exec: PA_SOFTINT not handled"));
-    CHECK_EQ(r.get32(kData + TC_SIGRECVD), 0u);
-    g_exec.delete_port(port);
-}
-
 struct WakeBootOnSecondIdle {
     u32 calls = 0;
     u32 boot = 0;
@@ -6510,6 +6492,335 @@ void an_exception_between_super_state_and_user_state_returns_to_it() {
     CHECK_EQ(r.cpu().d[3] & 0x2000u, 0x2000u);
     CHECK_EQ(r.cpu().d[2] & 0x2000u, 0u);
     CHECK_EQ(r.cpu().a[7], kStack);
+}
+
+// --- Cause ------------------------------------------------------------
+
+// An Interrupt node at at, with its data and code, not yet on a list.
+u32 make_softint(Rig& r, u32 at, i8 pri, u32 data, u32 code) {
+    for (u32 i = 0; i < 22; ++i) {
+        r.put8(at + i, 0);
+    }
+    r.put8(at + LN_TYPE, NT_INTERRUPT);
+    r.put8(at + LN_PRI, static_cast<u8>(pri));
+    r.put32(at + 14, data);
+    r.put32(at + 18, code);
+    return at;
+}
+
+// A handler that appends A1, its is_Data, to the log at log and counts the
+// entries at index; the long after index points at the next entry.
+void put_softint_log_handler(Rig& r, u32 log, u32 index) {
+    const u16 next_hi = static_cast<u16>((index + 4) >> 16);
+    const u16 next_lo = static_cast<u16>(index + 4);
+    const u16 index_hi = static_cast<u16>(index >> 16);
+    const u16 index_lo = static_cast<u16>(index);
+    r.put32(index + 4, log);
+    // MOVEA.L next.l,A0 ; MOVE.L A1,(A0)+ ; MOVE.L A0,next.l ;
+    // ADDQ.L #1,index.l ; RTS
+    r.code(kSub, {0x2079, next_hi, next_lo, 0x20C9, 0x23C8, next_hi, next_lo, 0x52B9, index_hi,
+                  index_lo, 0x4E75});
+}
+
+void cause_runs_softints_highest_priority_first() {
+    Rig r;
+    constexpr u32 kLog = kData + 0x300;
+    constexpr u32 kIndex = kData + 0x3C0;
+    constexpr u32 kLow = kData + 0x400;
+    constexpr u32 kMid = kData + 0x440;
+    constexpr u32 kHigh = kData + 0x480;
+    r.put32(kIndex, 0);
+    put_softint_log_handler(r, kLog, kIndex);
+    make_softint(r, kLow, -32, kLow, kSub);
+    make_softint(r, kMid, 0, kMid, kSub);
+    make_softint(r, kHigh, 32, kHigh, kSub);
+
+    // Held off by Disable, they wait on the list of their priority.
+    CHECK_EQ(r.exec(exec_lvo::Disable), ExitReason::Halt);
+    r.cpu().a[1] = kLow;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    r.cpu().a[1] = kHigh;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    r.cpu().a[1] = kMid;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    CHECK_EQ(r.get32(kIndex), 0u);
+    CHECK_EQ(r.get8(kLow + LN_TYPE), NT_SOFTINT);
+    CHECK(r.walk(r.base() + SoftInts) == std::vector<u32>{kLow});
+    CHECK(r.walk(r.base() + SoftInts + 2 * SH_SIZE) == std::vector<u32>{kMid});
+    CHECK(r.walk(r.base() + SoftInts + 4 * SH_SIZE) == std::vector<u32>{kHigh});
+    CHECK_EQ(r.exec(exec_lvo::Enable), ExitReason::Halt);
+
+    // Enable lets them run, the highest first, before it returns to the task.
+    CHECK_EQ(r.get32(kIndex), 3u);
+    CHECK_EQ(r.get32(kLog), kHigh);
+    CHECK_EQ(r.get32(kLog + 4), kMid);
+    CHECK_EQ(r.get32(kLog + 8), kLow);
+    for (u32 q = 0; q < SIH_QUEUES; ++q) {
+        CHECK(r.walk(r.base() + SoftInts + q * SH_SIZE).empty());
+    }
+    for (u32 node : {kLow, kMid, kHigh}) {
+        CHECK_EQ(r.get8(node + LN_TYPE), NT_INTERRUPT);
+    }
+    CHECK_EQ(r.get8(r.base() + IDNestCnt), 0xFFu);
+}
+
+void cause_runs_softints_of_one_priority_in_the_order_they_came() {
+    Rig r;
+    constexpr u32 kLog = kData + 0x300;
+    constexpr u32 kIndex = kData + 0x3C0;
+    constexpr u32 kFirst = kData + 0x400;
+    constexpr u32 kSecond = kData + 0x440;
+    constexpr u32 kThird = kData + 0x480;
+    r.put32(kIndex, 0);
+    put_softint_log_handler(r, kLog, kIndex);
+    for (u32 node : {kFirst, kSecond, kThird}) {
+        make_softint(r, node, 16, node, kSub);
+    }
+    CHECK_EQ(r.exec(exec_lvo::Disable), ExitReason::Halt);
+    for (u32 node : {kFirst, kSecond, kThird}) {
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    }
+    CHECK_EQ(r.exec(exec_lvo::Enable), ExitReason::Halt);
+    CHECK_EQ(r.get32(kIndex), 3u);
+    CHECK_EQ(r.get32(kLog), kFirst);
+    CHECK_EQ(r.get32(kLog + 4), kSecond);
+    CHECK_EQ(r.get32(kLog + 8), kThird);
+}
+
+void cause_truncates_a_priority_to_the_five_queues() {
+    Rig r;
+    constexpr u32 kFirst = kData + 0x400;
+    struct Case {
+        i8 pri;
+        u32 queue;
+    };
+    // Priorities in between go to the queue below them, as on the Amiga.
+    const Case cases[] = {{-31, 0}, {-16, 1}, {-1, 1}, {0, 2}, {15, 2}, {16, 3}, {31, 3},
+                          {32, 4}};
+    std::vector<u32> expected[SIH_QUEUES];
+    CHECK_EQ(r.exec(exec_lvo::Disable), ExitReason::Halt);
+    for (u32 i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        const u32 node = make_softint(r, kFirst + i * 0x40, cases[i].pri, 0, 0);
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+        expected[cases[i].queue].push_back(node);
+        for (u32 q = 0; q < SIH_QUEUES; ++q) {
+            CHECK(r.walk(r.base() + SoftInts + q * SH_SIZE) == expected[q]);
+        }
+    }
+    CHECK_EQ(r.exec(exec_lvo::Enable), ExitReason::Halt);
+    for (u32 q = 0; q < SIH_QUEUES; ++q) {
+        CHECK(r.walk(r.base() + SoftInts + q * SH_SIZE).empty());
+    }
+}
+
+void cause_leaves_an_interrupt_that_is_pending_already() {
+    Rig r;
+    constexpr u32 kLog = kData + 0x300;
+    constexpr u32 kIndex = kData + 0x3C0;
+    constexpr u32 kNode = kData + 0x400;
+    r.put32(kIndex, 0);
+    put_softint_log_handler(r, kLog, kIndex);
+    make_softint(r, kNode, 0, kNode, kSub);
+    CHECK_EQ(r.exec(exec_lvo::Disable), ExitReason::Halt);
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    CHECK(r.walk(r.base() + SoftInts + 2 * SH_SIZE) == std::vector<u32>{kNode});
+    CHECK_EQ(r.exec(exec_lvo::Enable), ExitReason::Halt);
+    CHECK_EQ(r.get32(kIndex), 1u);
+    CHECK_EQ(r.get32(kLog), kNode);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_INTERRUPT);
+}
+
+// A handler that causes itself waits for the dispatch that is running it, so
+// the calls do not nest; it runs until its count runs out.
+void a_software_interrupt_that_causes_itself_does_not_nest() {
+    Rig r;
+    constexpr u32 kCount = kData + 0x300;
+    constexpr u32 kNode = kData + 0x340;
+    r.put32(kCount, 20);
+    // SUBQ.L #1,(A1) ; BEQ.S done ; LEA node.l,A1 ; JSR Cause(A6) ; done: RTS
+    r.code(kSub, {0x5391, 0x670A, 0x43F9, 0x0000, static_cast<u16>(kNode), 0x4EAE,
+                  disp(exec_lvo::Cause), 0x4E75});
+    make_softint(r, kNode, 0, kCount, kSub);
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    CHECK_EQ(r.get32(kCount), 0u);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_INTERRUPT);
+    CHECK(r.walk(r.base() + SoftInts + 2 * SH_SIZE).empty());
+    CHECK(!logged_containing("nested too deep"));
+}
+
+// One that causes itself every time does not keep the caller from going on:
+// each dispatch runs a bounded number, and it waits for the next.
+void a_software_interrupt_that_always_causes_itself_lets_the_caller_go_on() {
+    Rig r;
+    constexpr u32 kCount = kData + 0x300;
+    constexpr u32 kNode = kData + 0x340;
+    r.put32(kCount, 0);
+    // ADDQ.L #1,(A1) ; LEA node.l,A1 ; JSR Cause(A6) ; RTS
+    r.code(kSub, {0x5291, 0x43F9, 0x0000, static_cast<u16>(kNode), 0x4EAE,
+                  disp(exec_lvo::Cause), 0x4E75});
+    make_softint(r, kNode, 0, kCount, kSub);
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    CHECK(r.get32(kCount) > 1u);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_SOFTINT);
+    CHECK(r.walk(r.base() + SoftInts + 2 * SH_SIZE) == std::vector<u32>{kNode});
+    CHECK_EQ(r.get8(r.base() + IDNestCnt), 0xFFu);
+}
+
+// Code at interrupt level 1 or above holds a software interrupt off; it runs
+// once the level is back at 0.
+void cause_waits_for_the_interrupt_level_to_drop() {
+    Rig r;
+    constexpr u32 kLog = kData + 0x300;
+    constexpr u32 kIndex = kData + 0x3C0;
+    constexpr u32 kNode = kData + 0x400;
+    r.put32(kIndex, 0);
+    put_softint_log_handler(r, kLog, kIndex);
+    make_softint(r, kNode, 0, kNode, kSub);
+    r.cpu().sr = 0x2300;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    CHECK_EQ(r.get32(kIndex), 0u);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_SOFTINT);
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::GetCC), ExitReason::Halt);
+    CHECK_EQ(r.get32(kIndex), 1u);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_INTERRUPT);
+}
+
+// A vertical blank server that causes a software interrupt goes on to its
+// end first; the software interrupt runs after the chain, with or without
+// the chain's own Disable.
+void a_software_interrupt_a_server_causes_runs_after_the_chain() {
+    for (bool others_out : {false, true}) {
+        Rig r;
+        constexpr u32 kServer = kData + 0x400;
+        constexpr u32 kNode = kData + 0x440;
+        constexpr u32 kDone = kData + 0x480;
+        constexpr u32 kSeen = kData + 0x484;
+        constexpr u32 kServerCode = kSub + 0x100;
+        r.put32(kDone, 0);
+        r.put32(kSeen, 0xFFFFFFFF);
+        // LEA node.l,A1 ; JSR Cause(A6) ; ADDQ.L #1,done.l ; MOVEQ #0,D0 ; RTS
+        r.code(kServerCode, {0x43F9, 0x0000, static_cast<u16>(kNode), 0x4EAE,
+                             disp(exec_lvo::Cause), 0x52B9, 0x0000, static_cast<u16>(kDone),
+                             0x7000, 0x4E75});
+        // MOVE.L done.l,seen.l ; RTS
+        r.code(kSub, {0x23F9, 0x0000, static_cast<u16>(kDone), 0x0000, static_cast<u16>(kSeen),
+                      0x4E75});
+        make_softint(r, kServer, 0, 0, kServerCode);
+        make_softint(r, kNode, 0, 0, kSub);
+        r.cpu().d[0] = 5;
+        r.cpu().a[1] = kServer;
+        CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+        g_exec.call_vertb_servers(others_out);
+        CHECK_EQ(r.get32(kDone), 1u);
+        CHECK_EQ(r.get32(kSeen), 1u);
+        CHECK_EQ(r.get8(kNode + LN_TYPE), NT_INTERRUPT);
+        CHECK_EQ(r.get8(r.base() + IDNestCnt), 0xFFu);
+    }
+}
+
+// The handler is called as an interrupt server is: A1 is its is_Data, A6 the
+// exec base, and it runs in supervisor mode.
+void cause_calls_the_handler_with_the_interrupt_registers() {
+    Rig r;
+    constexpr u32 kDataAt = kData + 0x300;
+    constexpr u32 kNode = kData + 0x340;
+    // MOVE.L A6,(A1) ; MOVE.L A1,4(A1) ; MOVE SR,D0 ; MOVE.W D0,8(A1) ; RTS
+    r.code(kSub, {0x228E, 0x2349, 0x0004, 0x40C0, 0x3340, 0x0008, 0x4E75});
+    make_softint(r, kNode, 0, kDataAt, kSub);
+    r.cpu().a[1] = kNode;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    CHECK_EQ(r.get32(kDataAt), r.base());
+    CHECK_EQ(r.get32(kDataAt + 4), kDataAt);
+    CHECK_EQ(r.get16(kDataAt + 8) & 0x2700u, 0x2100u);  // S set, at level 1
+    CHECK_EQ(r.cpu().sr, 0u);  // the caller's SR comes back
+}
+
+void cause_on_a_bad_interrupt_pointer_faults() {
+    Rig r;
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::BusError);
+    r.cpu().a[1] = kTestGuestBytes;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::BusError);
+}
+
+// A message to a PA_SOFTINT port causes the port's Interrupt, mp_SoftInt in
+// the place of mp_SigTask. From C++ it is not run there and then: the next
+// place that may run 68000 code does. From PutMsg in a task's code it runs
+// before that code goes on. A message while it waits already causes it no
+// second time.
+void a_message_to_a_pa_softint_port_causes_its_interrupt() {
+    Rig r;
+    constexpr u32 kLog = kData + 0x300;
+    constexpr u32 kIndex = kData + 0x3C0;
+    constexpr u32 kNode = kData + 0x400;
+    make_test_task(r, kData);
+    r.put32(kIndex, 0);
+    put_softint_log_handler(r, kLog, kIndex);
+    make_softint(r, kNode, 0, kNode, kSub);
+
+    const u32 port = g_exec.create_port();
+    CHECK(port != 0);
+    r.put8(port + mp_Flags, PA_SOFTINT);
+    r.put32(port + mp_SigTask, kNode);
+    const u32 msg1 = kData + 0x200;
+    const u32 msg2 = kData + 0x240;
+    const u32 msg3 = kData + 0x280;
+    for (u32 i = 0; i < MN_SIZE; ++i) {
+        r.put8(msg1 + i, 0);
+        r.put8(msg2 + i, 0);
+        r.put8(msg3 + i, 0);
+    }
+
+    g_lines.clear();
+    CHECK(g_exec.post_message(port, msg1));
+    CHECK(g_exec.post_message(port, msg2));
+    CHECK_EQ(r.get32(kIndex), 0u);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_SOFTINT);
+    CHECK_EQ(r.get32(kData + TC_SIGRECVD), 0u);
+    CHECK_EQ(r.get8(kData + LN_TYPE), NT_TASK);
+
+    // The next 68000 code runs the one that waits first, then PutMsg's.
+    r.cpu().a[0] = port;
+    r.cpu().a[1] = msg3;
+    CHECK_EQ(r.exec(exec_lvo::PutMsg), ExitReason::Halt);
+    CHECK_EQ(r.get32(kIndex), 2u);
+    CHECK_EQ(r.get32(kLog), kNode);
+    CHECK_EQ(r.get32(kLog + 4), kNode);
+    CHECK_EQ(r.get8(kNode + LN_TYPE), NT_INTERRUPT);
+    CHECK(r.walk(port + mp_MsgList) == (std::vector<u32>{msg1, msg2, msg3}));
+    CHECK(!logged_containing("PA_SOFTINT"));
+}
+
+// With no Interrupt in mp_SoftInt the message is queued and the port is
+// noted once.
+void a_pa_softint_port_without_an_interrupt_takes_the_message() {
+    Rig r;
+    make_test_task(r, kData);
+    const u32 port = g_exec.create_port();
+    CHECK(port != 0);
+    r.put8(port + mp_Flags, PA_SOFTINT);
+    r.put32(port + mp_SigTask, 0);
+    const u32 msg1 = kData + 0x200;
+    const u32 msg2 = kData + 0x240;
+    for (u32 i = 0; i < MN_SIZE; ++i) {
+        r.put8(msg1 + i, 0);
+        r.put8(msg2 + i, 0);
+    }
+    g_lines.clear();
+    CHECK(g_exec.post_message(port, msg1));
+    CHECK(g_exec.post_message(port, msg2));
+    CHECK_EQ(g_lines.size(), 1u);
+    CHECK(logged("exec: PA_SOFTINT port without an Interrupt"));
+    CHECK(r.walk(port + mp_MsgList) == (std::vector<u32>{msg1, msg2}));
 }
 
 // --- StackSwap --------------------------------------------------------
@@ -9343,7 +9654,6 @@ int main() {
     set_task_pri_and_find_task_across_lists();
     forbid_holds_off_switch_until_permit();
     semaphores_exclusive_shared_nesting_and_attempt();
-    put_msg_pa_softint_logs_once_and_signals_other_task();
     task_main_clears_exit_logs_name_and_switches_away();
     spawn_native_runs_the_body_and_ends_the_task();
     wait_for_takes_signals_already_set_without_blocking();
@@ -9437,6 +9747,18 @@ int main() {
     super_state_runs_privileged_code_on_the_callers_stack();
     super_state_from_supervisor_mode_gives_0();
     an_exception_between_super_state_and_user_state_returns_to_it();
+    cause_runs_softints_highest_priority_first();
+    cause_runs_softints_of_one_priority_in_the_order_they_came();
+    cause_truncates_a_priority_to_the_five_queues();
+    cause_leaves_an_interrupt_that_is_pending_already();
+    a_software_interrupt_that_causes_itself_does_not_nest();
+    a_software_interrupt_that_always_causes_itself_lets_the_caller_go_on();
+    cause_waits_for_the_interrupt_level_to_drop();
+    a_software_interrupt_a_server_causes_runs_after_the_chain();
+    cause_calls_the_handler_with_the_interrupt_registers();
+    cause_on_a_bad_interrupt_pointer_faults();
+    a_message_to_a_pa_softint_port_causes_its_interrupt();
+    a_pa_softint_port_without_an_interrupt_takes_the_message();
     stack_swap_returns_on_the_new_stack();
     stack_swap_twice_puts_the_old_stack_back();
     stack_swap_takes_bounds_as_given();
