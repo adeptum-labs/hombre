@@ -4767,6 +4767,34 @@ void click_icon(Rig& r, u32 window, u32 icon) {
     r.release(r.screen_x(window, at.left + 3), r.screen_y(window, at.top + 3));
 }
 
+// A double click opens its icon when the second press comes up, so that
+// a program it starts does not find the button still held. The pointer
+// moved meanwhile drags nothing.
+void a_double_click_opens_when_the_button_comes_up() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 volume = r.find_icon("HombreTest");
+    const Workbench::IconEntry at = r.workbench.icon(volume);
+    click_icon(r, 0, volume);
+    CHECK_EQ(r.find_window("HombreTest:"), Workbench::kNoWindow);
+    r.press(0, at.left + 3, at.top + 3);
+    CHECK_EQ(r.find_window("HombreTest:"), Workbench::kNoWindow);
+    CHECK(!r.workbench.drag().armed);
+    r.move_held(r.screen_x(0, at.left + 40), r.screen_y(0, at.top + 30));
+    CHECK(!r.workbench.drag().active);
+    CHECK_EQ(r.find_window("HombreTest:"), Workbench::kNoWindow);
+    r.release(r.screen_x(0, at.left + 40), r.screen_y(0, at.top + 30));
+    CHECK(r.find_window("HombreTest:") != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.icon(volume).left, at.left);
+    CHECK_EQ(r.workbench.icon(volume).top, at.top);
+
+    // The next press is the first of a pair again and drags the icon.
+    r.workbench.close_drawer(r.find_window("HombreTest:"));
+    r.drag(0, at.left + 3, at.top + 3, r.screen_x(0, at.left - 57), r.screen_y(0, at.top + 3));
+    CHECK_EQ(r.workbench.icon(volume).left, at.left - 60);
+    CHECK_EQ(r.find_window("HombreTest:"), Workbench::kNoWindow);
+}
+
 // A click with Shift held, adding the icon to the selection.
 void shift_click_icon(Rig& r, u32 window, u32 icon) {
     g_intuition.set_qualifier(1);
@@ -7389,6 +7417,7 @@ int main() {
     the_title_asks_avail_mem();
     drawer_icons_keep_their_positions_and_use_the_grid();
     clicks_select_and_double_click_opens();
+    a_double_click_opens_when_the_button_comes_up();
     clicks_shift_adds_and_removes_on_release();
     clicks_plain_press_on_a_member_collapses_on_release();
     clicks_shift_on_empty_keeps_the_selection();

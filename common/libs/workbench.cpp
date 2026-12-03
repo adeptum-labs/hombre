@@ -3802,7 +3802,8 @@ void Workbench::mouse_click(u32 window_id, i32 mx, i32 my, bool shift, u64 now_u
         break;
     case ClickAction::Open:
         repaint_selection(window_id, before);
-        open_icon(window_id, hit_id);
+        open_window_ = window_id;
+        open_icon_ = hit_id;
         break;
     case ClickAction::None:
         break;
@@ -4012,6 +4013,18 @@ void Workbench::select_box(u32 window_id, const Rect& area) {
 }
 
 void Workbench::end_drag(u32 window_id, i32 mx, i32 my) {
+    if (open_icon_ != kNoIcon) {
+        // The double click's icon opens as the button comes up, wherever
+        // the pointer went meanwhile.
+        const u32 window = open_window_;
+        const u32 icon = open_icon_;
+        open_window_ = kNoWindow;
+        open_icon_ = kNoIcon;
+        if (const IconEntry* entry = find_icon(icon); entry != nullptr && entry->owner == window) {
+            open_icon(window, icon);
+        }
+        return;
+    }
     if (drag_.armed && window_id == drag_.window) {
         end_icon_drag(window_id, mx, my);
         return;
@@ -4075,6 +4088,8 @@ void Workbench::end_box() {
 }
 
 void Workbench::cancel_drag() {
+    open_window_ = kNoWindow;
+    open_icon_ = kNoIcon;
     if (drag_.armed) {
         const DrawerWindow* drawer = find_window(drag_.window);
         if (drawer != nullptr) {

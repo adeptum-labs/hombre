@@ -1106,6 +1106,11 @@ private:
     SlotList<App> apps_{kMaxApps};
     IconDrag drag_{};
     BoxDrag box_{};
+    // The icon a double click opens when its second press comes up, and
+    // the window it is in, so that what it starts does not find the button
+    // still held; kNoIcon when no open waits.
+    u32 open_window_ = kNoWindow;
+    u32 open_icon_ = kNoIcon;
     NativeVector vectors_[kVectors]{};
     FunctionSlot slots_[kVectors]{};
 };
