@@ -385,6 +385,14 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
             if (block == kHunkEnd) {
                 break;
             }
+            // The next hunk's CODE, DATA or BSS ends this one without a
+            // HUNK_END, as LoadSeg accepts: it is read again as the type
+            // of the next.
+            const u32 next_type = block & kSizeMask;
+            if (next_type == kHunkCode || next_type == kHunkData || next_type == kHunkBss) {
+                reader.pos -= 4;
+                break;
+            }
             HunkError error = HunkError::Ok;
             if (block == kHunkReloc32) {
                 error = apply_reloc32(reader, mem, segments, hunk_count, current);

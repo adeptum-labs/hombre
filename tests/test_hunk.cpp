@@ -215,6 +215,53 @@ void segment_chain_links_head_to_tail() {
     CHECK_EQ(read_long(fixture.mem, 0x1024), 0u);
 }
 
+// As LoadSeg accepts: a hunk without HUNK_END ends where the next one's
+// CODE, DATA or BSS begins, its memory flags masked off, and only the last
+// hunk has the HUNK_END. An empty chip hunk in the middle, as some packed
+// programs have, loads too, and relocations before the next type apply.
+void a_following_hunk_ends_one_without_hunk_end() {
+    HunkFile file;
+    put_header(file, {2, 0 | 0x40000000, 1, 1});
+    file.push_long(kCode);
+    file.push_long(2);
+    file.push_long(0x11111111);
+    file.push_long(0);
+    file.push_long(kReloc32);
+    file.push_long(1);
+    file.push_long(2);
+    file.push_long(4);
+    file.push_long(0);
+    file.push_long(kCode | 0x40000000);
+    file.push_long(0);
+    file.push_long(kData);
+    file.push_long(1);
+    file.push_long(0x33333333);
+    file.push_long(kBss);
+    file.push_long(1);
+    file.push_long(kEnd);
+
+    Fixture fixture;
+    const Loaded loaded = load(file.bytes, fixture.mem, fixture.bump);
+    CHECK(loaded.error == HunkError::Ok);
+    CHECK(fixture.bump.flags == (std::vector<u32>{0, 2, 0, 0}));
+    CHECK_EQ(read_long(fixture.mem, 0x1008), 0x11111111u);
+    CHECK_EQ(read_long(fixture.mem, 0x100C), 0x1020u);  // hunk 2's data
+    CHECK_EQ(read_long(fixture.mem, 0x1020), 0x33333333u);
+    CHECK_EQ(read_long(fixture.mem, 0x1030), 0u);
+
+    // The last hunk still needs its end, and a cut file still fails.
+    HunkFile cut;
+    put_header(cut, {1, 1});
+    cut.push_long(kCode);
+    cut.push_long(1);
+    cut.push_long(0x4E754E75);
+    cut.push_long(kCode);
+    cut.push_long(1);
+    cut.push_long(0x4E754E75);
+    Fixture again;
+    CHECK(load(cut.bytes, again.mem, again.bump).error == HunkError::Truncated);
+}
+
 void each_hunk_asks_for_its_memory() {
     HunkFile file;
     put_header(file, {1 | 0x40000000, 1 | 0x80000000, 1, 1 | 0xC0000000});
@@ -487,6 +534,7 @@ int main() {
     copies_only_the_body_size_of_a_short_hunk();
     bss_segment_is_zero_filled();
     segment_chain_links_head_to_tail();
+    a_following_hunk_ends_one_without_hunk_end();
     each_hunk_asks_for_its_memory();
     rejects_bad_magic();
     rejects_a_file_cut_inside_a_code_hunk();
