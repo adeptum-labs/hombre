@@ -50,6 +50,7 @@ void CustomChips::reset() {
     intreq_.store(0);
     adkcon_.store(0);
     vblank_cleared_.store(0);
+    vblank_taken_.store(0);
     potgor_.store(kPotgorIdle);
     copcon_.store(0);
     for (u32 half = 0; half < 2; ++half) {
@@ -123,6 +124,15 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
         default:
             return 0;
     }
+}
+
+bool CustomChips::vertical_blank_requested(u64 frame) {
+    const u16 wanted = kMasterEnable | kVerticalBlank;
+    if ((intena_.load() & wanted) != wanted) {
+        return false;
+    }
+    return (intreq_.load() & kVerticalBlank) != 0 ||
+           (frame > vblank_cleared_.load() && frame > vblank_taken_.load());
 }
 
 void CustomChips::write_word(u32 reg, u16 value, u64 frame) {

@@ -165,6 +165,14 @@ public:
     Paula& paula() { return paula_; }
     u16 intena() { return intena_.load(); }
     u16 intreq() { return intreq_.load(); }
+    // Whether the vertical blank interrupt, level 3, reaches the processor
+    // in frame: the master bit and VERTB enabled, and VERTB set by software
+    // or raised by a frame that its handler has neither cleared nor been
+    // entered for. A handler that clears it ends the request until the
+    // next frame; one that does not is still entered once a frame.
+    bool vertical_blank_requested(u64 frame);
+    // The level 3 handler was entered for frame's request.
+    void take_vertical_blank(u64 frame) { vblank_taken_.store(frame); }
     bool copper_dma_on() {
         const u16 needed = kDmaEnable | kCopperDma;
         return (dmacon() & needed) == needed;
@@ -200,6 +208,7 @@ private:
     Relaxed<u16> intreq_;
     Relaxed<u16> adkcon_;
     Relaxed<u64> vblank_cleared_;
+    Relaxed<u64> vblank_taken_;
     Relaxed<u16> potgor_;
     Relaxed<u16> copcon_;
     Relaxed<u16> cop1lc_[2];

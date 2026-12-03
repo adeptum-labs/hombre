@@ -6248,6 +6248,27 @@ void an_interrupt_enters_the_handler_at_its_autovector() {
     CHECK_EQ(r.cpu().sr, 0u);
 }
 
+// The vertical blank, level 3, enters the handler at $6C; a level 6
+// handler's mask holds it off, and level 6 comes in over a level 3 one.
+void level_three_enters_at_its_vector_below_level_six() {
+    Rig r;
+    make_test_task(r);
+    r.code(kCode, {0x7201, 0x4EF8, 0x0400});  // MOVEQ #1,D1 ; JMP $400.w
+    r.code(kSub, {0x40C2, 0x4E73});           // MOVE SR,D2 ; RTE
+    r.put32(0x6C, kSub);
+    r.put32(0x78, kSub);
+    r.cpu().sr = 0x2000;
+    r.cpu().pc = kCode;
+    CHECK(g_exec.enter_interrupt(3));
+    CHECK_EQ(r.cpu().pc, kSub);
+    CHECK_EQ(r.cpu().sr & 0x0700u, 0x0300u);
+    CHECK(!g_exec.enter_interrupt(3));
+    CHECK(g_exec.enter_interrupt(6));
+    CHECK_EQ(r.cpu().sr & 0x0700u, 0x0600u);
+    CHECK(!g_exec.enter_interrupt(3));
+    CHECK_EQ(r.get16(r.cpu().a[7]) & 0x0700u, 0x0300u);
+}
+
 // What a handler finds and may do: USP holds the stack as user mode left it,
 // the exception passed on to exec's own handler ends the run as it would
 // have, and a handler that faults again stops at the bottom of the stack.
@@ -9294,6 +9315,7 @@ int main() {
     an_unimplemented_stub_names_its_vector();
     an_exception_goes_to_the_tasks_trap_code();
     an_interrupt_enters_the_handler_at_its_autovector();
+    level_three_enters_at_its_vector_below_level_six();
     a_trap_handler_may_read_usp_pass_on_or_fail();
     supervisor_runs_a_function_in_supervisor_mode();
     supervisor_nests();

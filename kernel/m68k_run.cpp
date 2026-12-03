@@ -214,10 +214,12 @@ constinit volatile u32 copper_owner = 0;
 // there go to the handlers it put at the autovectors, until it ends.
 constinit volatile u32 interrupt_owner = 0;
 // INTENA as it was before a program first took the interrupts, and the
-// level 6 autovector as the system keeps it: what a program that ends
-// with the interrupts gives back.
+// level 3 and level 6 autovectors as the system keeps them: what a program
+// that ends with the interrupts gives back.
 constinit volatile u16 system_intena = 0;
+constinit u32 system_level3_vector = 0;
 constinit u32 system_level6_vector = 0;
+constexpr u32 kLevel3Vector = 0x6C;
 constexpr u32 kLevel6Vector = 0x78;
 // The task that last wrote Paula's registers or DMACON's audio bits, whose
 // sound stops when it ends.
@@ -1663,8 +1665,7 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
 }
 
 // Whether a level 6 interrupt reaches the processor at eclocks: CIA-B's
-// line, or EXTER set in INTREQ, with the master and EXTER enabled. Only
-// that level is taken; Hombre's own interrupts serve the rest.
+// line, or EXTER set in INTREQ, with the master and EXTER enabled.
 bool level_six_requested(u64 eclocks) {
     CustomChips& chips = amiga_hardware.custom();
     const u16 wanted = CustomChips::kMasterEnable | CustomChips::kExternalInterrupt;
@@ -1675,6 +1676,14 @@ bool level_six_requested(u64 eclocks) {
            amiga_hardware.cia_b().requesting(eclocks);
 }
 
+// Whether a level 3 interrupt reaches the processor in frame: the vertical
+// blank, once a frame. Only levels 3 and 6 are taken; Hombre's own
+// interrupts serve the rest, and exec's vertical blank servers run as
+// before beside the program's handler.
+bool level_three_requested(u64 frame) {
+    return amiga_hardware.custom().vertical_blank_requested(frame);
+}
+
 // For the tick of each processor: the processor running the task that
 // enabled the interrupt takes it before its next block. Raised every tick
 // while requested, so one lost to a task switch comes again.
@@ -1683,27 +1692,35 @@ void raise_program_interrupt() {
     u32 core = 0;
     VideoNow now{};
     if (owner == 0 || !task_cores_self(core) || running_task() != owner ||
-        !g_video_timing.try_at(clock_us(), now) || !level_six_requested(now.eclocks)) {
+        !g_video_timing.try_at(clock_us(), now) ||
+        (!level_six_requested(now.eclocks) && !level_three_requested(now.frames))) {
         return;
     }
     jit.raise_interrupt(core);
 }
 
 // The translator's interrupt hook, with the lock held between two blocks.
+// Level 6 goes first; level 3 waits while its handler runs, and the mask
+// holds level 3 off there anyway.
 void take_program_interrupt(void*) {
     const u32 owner = interrupt_owner;
-    if (owner == 0 || running_task() != owner || exec.this_task() != owner ||
-        !level_six_requested(g_video_timing.at(clock_us()).eclocks)) {
+    if (owner == 0 || running_task() != owner || exec.this_task() != owner) {
         return;
     }
-    (void)exec.enter_interrupt(6);
+    const VideoNow now = g_video_timing.at(clock_us());
+    if (level_six_requested(now.eclocks) && exec.enter_interrupt(6)) {
+        return;
+    }
+    if (level_three_requested(now.frames) && exec.enter_interrupt(3)) {
+        amiga_hardware.custom().take_vertical_blank(now.frames);
+    }
 }
 
 // A program that ended, or was ended, with the interrupts still its own
 // takes no more, and the hardware is left as the system had it: INTENA as
-// before the program wrote it, CIA-B quiet and the level 6 autovector back,
-// so that a program that writes INTENA next does not reach a handler in
-// memory freed with this one.
+// before the program wrote it, CIA-B quiet and the level 3 and level 6
+// autovectors back, so that a program that writes INTENA next does not
+// reach a handler in memory freed with this one.
 void give_back_interrupts_of(u32 task) {
     if (task == 0 || task != interrupt_owner) {
         return;
@@ -1711,6 +1728,7 @@ void give_back_interrupts_of(u32 task) {
     interrupt_owner = 0;
     amiga_hardware.give_back_interrupts(system_intena);
     native::Bus bus(machine);
+    bus.w32(kLevel3Vector, system_level3_vector);
     bus.w32(kLevel6Vector, system_level6_vector);
     log_line("interrupts: given back for an ended program");
 }
@@ -1906,6 +1924,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
         return false;
     }
     jit.set_interrupt_hook(&take_program_interrupt, nullptr);
+    system_level3_vector = native::Bus(machine).r32(kLevel3Vector);
     system_level6_vector = native::Bus(machine).r32(kLevel6Vector);
     g_log = &log_line;
     jit.set_stack_probe(&host_stack_left, nullptr);

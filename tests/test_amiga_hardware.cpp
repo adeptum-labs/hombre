@@ -602,6 +602,47 @@ void interrupts_given_back_leave_nothing_requested() {
     CHECK_EQ(r.hardware.read(0xDFF01E, 2) & 0x2000u, 0u);
 }
 
+// Level 3 is requested once a frame while INTEN and VERTB are enabled: a
+// handler that clears VERTB ends the request until the next frame, and
+// one that does not is still entered only once a frame.
+void the_vertical_blank_interrupt_comes_once_a_frame() {
+    Rig r;
+    CustomChips& custom = r.hardware.custom();
+    r.clock.now = 2 * kFrameUs + kLineUs;
+    CHECK(!custom.vertical_blank_requested(2));
+    r.hardware.write(0xDFF09A, 2, 0x8020);  // VERTB without INTEN
+    CHECK(!custom.vertical_blank_requested(2));
+    r.hardware.write(0xDFF09A, 2, 0xC000);
+    CHECK(custom.vertical_blank_requested(2));
+
+    // The handler clears it in frame 2: nothing until frame 3.
+    custom.take_vertical_blank(2);
+    r.hardware.write(0xDFF09C, 2, CustomChips::kVerticalBlank);
+    CHECK(!custom.vertical_blank_requested(2));
+    CHECK(custom.vertical_blank_requested(3));
+
+    // A handler that leaves it set is entered again only in frame 4.
+    custom.take_vertical_blank(3);
+    CHECK(!custom.vertical_blank_requested(3));
+    CHECK(custom.vertical_blank_requested(4));
+
+    // Set by software it stays requested until cleared.
+    custom.take_vertical_blank(4);
+    r.hardware.write(0xDFF09C, 2,
+                     static_cast<u16>(CustomChips::kSetClear | CustomChips::kVerticalBlank));
+    CHECK(custom.vertical_blank_requested(4));
+    r.clock.now = 4 * kFrameUs + kLineUs;
+    r.hardware.write(0xDFF09C, 2, CustomChips::kVerticalBlank);
+    CHECK(!custom.vertical_blank_requested(4));
+
+    // INTENA cleared, or given back without VERTB, holds it off.
+    r.hardware.write(0xDFF09A, 2, CustomChips::kVerticalBlank);
+    CHECK(!custom.vertical_blank_requested(5));
+    r.hardware.write(0xDFF09A, 2, 0xC020);
+    r.hardware.give_back_interrupts(0x4000);
+    CHECK(!custom.vertical_blank_requested(5));
+}
+
 }  // namespace
 
 int main() {
@@ -638,5 +679,6 @@ int main() {
     intreqr_shows_the_cias_requests();
     the_blitter_runs_from_cpu_writes();
     interrupts_given_back_leave_nothing_requested();
+    the_vertical_blank_interrupt_comes_once_a_frame();
     return check::finish("test_amiga_hardware");
 }
