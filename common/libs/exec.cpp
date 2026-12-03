@@ -4530,6 +4530,11 @@ bool Exec::enter_interrupt(u32 level) {
     if (level <= mask && level != 7) {
         return false;
     }
+    // Disable turns INTENA's master bit off, which holds off every level
+    // but the non-maskable one.
+    if (level != 7 && nest_count(IDNestCnt) >= 0) {
+        return false;
+    }
     Bus b(*m_);
     const u32 handler = b.r32(kAutovectors + level * 4);
     const u32 sp = cpu.a[7] - kFrameBytes;

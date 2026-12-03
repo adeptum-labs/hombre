@@ -6231,6 +6231,10 @@ void an_interrupt_enters_the_handler_at_its_autovector() {
     r.cpu().sr = 0x2600;
     CHECK(!g_exec.enter_interrupt(6));
     r.cpu().sr = 0;
+    // Disable holds it off as well, until Enable.
+    r.put8(r.base() + IDNestCnt, 0);
+    CHECK(!g_exec.enter_interrupt(6));
+    r.put8(r.base() + IDNestCnt, 0xFF);
     r.put32(0x78, 0);
     CHECK(!g_exec.enter_interrupt(6));
     r.put32(0x78, kSub + 1);
