@@ -22,6 +22,7 @@
  */
 
 #include "spin_lock.hpp"
+#include "hardware/chip_lock.hpp"
 #include "check.hpp"
 
 #include <atomic>
@@ -184,6 +185,57 @@ void irq_lock_counts_under_contention() {
     CHECK_EQ(counter, u64{kThreads} * kIncrements);
 }
 
+// A chip's lock keeps interrupts off while held, so a timer interrupt on
+// the holder's processor never waits for it, and puts the flag back as the
+// holder had it; a reset frees it without touching the flag.
+void a_chip_lock_keeps_interrupts_off_while_held() {
+    BasicChipLock<FakeInterrupts> lock{};
+    FakeInterrupts::enabled = true;
+    lock.lock();
+    CHECK(lock.held());
+    CHECK(!FakeInterrupts::enabled);
+    lock.unlock();
+    CHECK(!lock.held());
+    CHECK(FakeInterrupts::enabled);
+
+    FakeInterrupts::enabled = false;
+    lock.lock();
+    lock.unlock();
+    CHECK(!FakeInterrupts::enabled);
+
+    FakeInterrupts::enabled = true;
+    lock.lock();
+    lock.free();
+    CHECK(!lock.held());
+    CHECK(!FakeInterrupts::enabled);
+    FakeInterrupts::enabled = true;
+}
+
+void a_chip_lock_waiter_spins_with_interrupts_on() {
+    BasicChipLock<FakeInterrupts> lock{};
+    FakeInterrupts::waits = 0;
+    FakeInterrupts::waited_with_interrupts_off = false;
+    FakeInterrupts::enabled = true;
+    lock.lock();
+    bool off_while_holding = false;
+    bool on_afterwards = false;
+    std::thread waiter([&] {
+        lock.lock();
+        off_while_holding = !FakeInterrupts::enabled;
+        lock.unlock();
+        on_afterwards = FakeInterrupts::enabled;
+    });
+    while (FakeInterrupts::waits == 0) {
+        std::this_thread::yield();
+    }
+    lock.unlock();
+    waiter.join();
+    CHECK(!FakeInterrupts::waited_with_interrupts_off);
+    CHECK(off_while_holding);
+    CHECK(on_afterwards);
+    CHECK(FakeInterrupts::enabled);
+}
+
 }
 
 int main() {
@@ -194,5 +246,7 @@ int main() {
     a_waiter_spins_with_interrupts_on();
     a_broken_lock_is_free_again();
     irq_lock_counts_under_contention();
+    a_chip_lock_keeps_interrupts_off_while_held();
+    a_chip_lock_waiter_spins_with_interrupts_on();
     return check::finish("test_spin_lock");
 }
