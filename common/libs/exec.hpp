@@ -73,6 +73,8 @@ constexpr u32 Enable = 126;
 constexpr u32 Forbid = 132;
 constexpr u32 Permit = 138;
 constexpr u32 SetSR = 144;
+constexpr u32 SuperState = 150;
+constexpr u32 UserState = 156;
 constexpr u32 AddIntServer = 168;
 constexpr u32 RemIntServer = 174;
 constexpr u32 AllocMem = 198;
@@ -1798,6 +1800,7 @@ private:
     // Those whose latest halt there was to keep their task.
     u32 keeping_cores_ = 0;
     bool softint_logged_ = false;
+    bool user_state_logged_ = false;
     u32 unknown_signal_addr_ = 0;  // the last logged unknown Signal target
     bool every_task_waits_logged_ = false;
     bool abort_to_boot_task_ = false;

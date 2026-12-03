@@ -64,6 +64,8 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::Forbid, 132u);
     CHECK_EQ(exec_lvo::Permit, 138u);
     CHECK_EQ(exec_lvo::SetSR, 144u);
+    CHECK_EQ(exec_lvo::SuperState, 150u);
+    CHECK_EQ(exec_lvo::UserState, 156u);
     CHECK_EQ(exec_lvo::AllocMem, 198u);
     CHECK_EQ(exec_lvo::Allocate, 186u);
     CHECK_EQ(exec_lvo::Deallocate, 192u);
@@ -2103,8 +2105,8 @@ void unknown_exec_vector() {
     g_lines.clear();
     CHECK_EQ(r.exec(32766), ExitReason::Unimplemented);
     CHECK(logged("exec: unimplemented LVO -32766"));
-    CHECK_EQ(r.exec(150), ExitReason::Unimplemented);  // SuperState
-    CHECK(logged("exec: unimplemented LVO -150"));
+    CHECK_EQ(r.exec(162), ExitReason::Unimplemented);  // SetIntVector
+    CHECK(logged("exec: unimplemented LVO -162"));
 }
 
 // A hand-assembled 68000 library in one segment.
@@ -6436,6 +6438,80 @@ void a_patched_supervisor_is_called() {
     CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
 }
 
+// --- SuperState and UserState -----------------------------------------
+
+// The usual sequence: old = SuperState() from user mode, privileged code on
+// the caller's own stack (ORI to SR among it), UserState(old). The stack
+// the caller is on stays A7 throughout, MOVE USP gives it as the caller had
+// it, and once back in user mode a privileged instruction is a privilege
+// violation again.
+void super_state_runs_privileged_code_on_the_callers_stack() {
+    Rig r;
+    // JSR SuperState(A6) ; MOVE.L D0,D7 ; MOVE.L SP,A2 ; MOVE USP,A3 ;
+    // MOVE SR,D1 ; ORI #$0001,SR ; MOVE.L D7,D0 ; JSR UserState(A6) ;
+    // MOVE SR,D2 ; MOVE.L SP,A4 ; MOVE USP,A0
+    r.code(kCode, {0x4EAE, disp(exec_lvo::SuperState), 0x2E00, 0x244F, 0x4E6B, 0x40C1, 0x007C,
+                   0x0001, 0x2007, 0x4EAE, disp(exec_lvo::UserState), 0x40C2, 0x284F, 0x4E68});
+    g_jit.flush();
+    r.cpu().a[6] = r.base();
+    r.cpu().a[7] = kStack;
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Privilege);
+    CHECK_EQ(r.cpu().trap_number, 8u);
+    CHECK_EQ(r.cpu().pc, kCode + 26);  // at the MOVE USP after UserState
+    CHECK(r.cpu().d[7] != 0);          // from user mode: not 0
+    CHECK_EQ(r.cpu().a[2], kStack);
+    CHECK_EQ(r.cpu().a[3], kStack);
+    CHECK_EQ(r.cpu().d[1] & 0xA700u, 0x2000u);  // S set, T clear, the level kept
+    CHECK_EQ(r.cpu().d[2] & 0x2000u, 0u);
+    CHECK_EQ(r.cpu().a[4], kStack);
+}
+
+// Called in supervisor mode SuperState changes nothing and gives 0, so that
+// the caller knows to leave UserState out. UserState called in user mode,
+// which the autodoc forbids, leaves the state alone.
+void super_state_from_supervisor_mode_gives_0() {
+    Rig r;
+    r.cpu().sr = 0x2004;
+    r.cpu().usp = 0x5550;
+    r.cpu().d[0] = 0xDEADBEEF;
+    CHECK_EQ(r.exec(exec_lvo::SuperState), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(r.cpu().sr, 0x2004u);
+    CHECK_EQ(r.cpu().usp, 0x5550u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+
+    r.cpu().sr = 0x0004;
+    r.cpu().d[0] = 0x1234;
+    CHECK_EQ(r.exec(exec_lvo::UserState), ExitReason::Halt);
+    CHECK_EQ(r.cpu().sr, 0x0004u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK(logged("exec: UserState in user mode"));
+}
+
+// An exception taken between SuperState and UserState stacks its frame on
+// the caller's stack and its handler's RTE comes back in supervisor mode.
+void an_exception_between_super_state_and_user_state_returns_to_it() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    // JSR SuperState(A6) ; MOVE.L D0,D7 ; ILLEGAL ; MOVE SR,D3 ;
+    // MOVE.L D7,D0 ; JSR UserState(A6) ; MOVE SR,D2 ; JMP $400.w
+    r.code(kCode, {0x4EAE, disp(exec_lvo::SuperState), 0x2E00, 0x4AFC, 0x40C3, 0x2007, 0x4EAE,
+                   disp(exec_lvo::UserState), 0x40C2, 0x4EF8, 0x0400});
+    // ADDQ.L #4,SP ; ADDQ.L #2,2(SP) ; MOVE SR,D4 ; RTE: past the ILLEGAL
+    r.code(kSub, {0x588F, 0x54AF, 0x0002, 0x40C4, 0x4E73});
+    r.put32(task + TC_TRAPCODE, kSub);
+    g_jit.flush();
+    r.cpu().a[6] = r.base();
+    r.cpu().a[7] = kStack;
+    r.cpu().sr = 0;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[4] & 0x2000u, 0x2000u);
+    CHECK_EQ(r.cpu().d[3] & 0x2000u, 0x2000u);
+    CHECK_EQ(r.cpu().d[2] & 0x2000u, 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
 // --- StackSwap --------------------------------------------------------
 
 constexpr u32 kSwapStruct = kData + 0x200;
@@ -9358,6 +9434,9 @@ int main() {
     a_supervisor_function_may_take_an_exception();
     supervisor_ends_at_a_bad_function_or_a_full_stack();
     a_patched_supervisor_is_called();
+    super_state_runs_privileged_code_on_the_callers_stack();
+    super_state_from_supervisor_mode_gives_0();
+    an_exception_between_super_state_and_user_state_returns_to_it();
     stack_swap_returns_on_the_new_stack();
     stack_swap_twice_puts_the_old_stack_back();
     stack_swap_takes_bounds_as_given();

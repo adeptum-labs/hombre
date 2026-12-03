@@ -562,6 +562,43 @@ struct ExecOps {
         }
     }
 
+    // SuperState: supervisor mode on the caller's stack. A7 is not banked, so
+    // the stack the caller is on is the one it goes on with in supervisor
+    // mode, and USP holds it as the caller has it once the call is over, as
+    // after Supervisor. With no system stack apart from it, that stack is
+    // also what comes back as the old system stack, for UserState: never 0,
+    // which tells a caller that was in supervisor mode already. Called in
+    // supervisor mode, it changes nothing and gives 0.
+    static void super_state(void*, Machine& m) {
+        CpuState& cpu = m.cpu;
+        if ((cpu.sr & 0x2000) != 0) {
+            native::set_result(m, 0);
+            return;
+        }
+        const u32 stack = cpu.a[7] + 4;
+        cpu.usp = stack;
+        cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
+        native::set_result(m, stack);
+    }
+
+    // UserState: back to user mode on the stack the caller is on, with the
+    // interrupt level and condition codes as they are. The system stack in
+    // D0 has nothing to go back to, A7 not being banked. Called in user
+    // mode, which the autodoc forbids, it leaves the state alone.
+    static void user_state(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        CpuState& cpu = m.cpu;
+        if ((cpu.sr & 0x2000) == 0) {
+            if (!e.user_state_logged_) {
+                e.user_state_logged_ = true;
+                LogLine().text("exec: UserState in user mode").send();
+            }
+            return;
+        }
+        cpu.usp = cpu.a[7] + 4;
+        cpu.sr = static_cast<u16>(cpu.sr & ~0x2000);
+    }
+
     // StackSwap: the task's stack bounds and A7 trade places with the
     // StackSwapStruct at A0. The return address is taken off the old stack
     // first, so the call returns on the new one, and the struct keeps the
@@ -4112,6 +4149,8 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::Forbid, ExecOps::forbid, "Forbid"},
     {exec_lvo::Permit, ExecOps::permit, "Permit"},
     {exec_lvo::SetSR, ExecOps::set_sr, "SetSR"},
+    {exec_lvo::SuperState, ExecOps::super_state, "SuperState"},
+    {exec_lvo::UserState, ExecOps::user_state, "UserState"},
     {exec_lvo::AllocMem, ExecOps::alloc_mem, "AllocMem"},
     {exec_lvo::FreeMem, ExecOps::free_mem, "FreeMem"},
     {exec_lvo::AllocAbs, ExecOps::alloc_abs, "AllocAbs"},
@@ -4280,6 +4319,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     release_wake_mask_ = 0;
     poll_nest_ = PollNest{};
     softint_logged_ = false;
+    user_state_logged_ = false;
     unknown_signal_addr_ = 0;
     every_task_waits_logged_ = false;
     abort_to_boot_task_ = false;
