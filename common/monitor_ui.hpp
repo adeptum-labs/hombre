@@ -45,6 +45,7 @@ enum class MonitorOp : u8 {
     Eject,
     OneCore,
     AllCores,
+    SetVolume,
 };
 
 struct MonitorRequest {
@@ -52,6 +53,9 @@ struct MonitorRequest {
     u32 slot = 0;
     u32 task_addr = 0;
     u32 drive = 0;
+    // The master volume SetVolume asks for.
+    u32 volume = 0;
+    bool muted = false;
     char path[256]{};
 };
 
@@ -103,6 +107,13 @@ private:
     static constexpr i32 kDialogHeight = 80;
     static constexpr i32 kDialogButtonWidth = 100;
     static constexpr i32 kDialogButtonHeight = 18;
+    // The knob's travel from silent to full, one step of the keys and wheel.
+    static constexpr i32 kVolumeTravel = 84;
+    static constexpr i32 kVolumeKnobWidth = 12;
+    static constexpr i32 kVolumeStep = 10;
+    static constexpr i32 kVolumeMax = 100;
+    static constexpr i32 kMuteWidth = 48;
+    static constexpr i32 kSpeakerGap = 5;
     static constexpr u64 kDoubleClickUs = 500000;
 
     static constexpr Rect window_box() {
@@ -140,6 +151,41 @@ private:
     static constexpr i32 button_left(u32 button) {
         return content_left() + static_cast<i32>(button) * (kButtonWidth + kButtonGap);
     }
+
+    // The volume controls stand on the status line, from the third drive's
+    // left edge: the speaker, the slider, the level and the mute button.
+    static constexpr Rect speaker_box() {
+        const i32 x = content_left() + 2 * (kDriveWidth + kDriveGap);
+        return Rect{x, status_top() - 1, x + kSpeakerWidth - 1, status_top() + kToggleHeight - 2};
+    }
+    static constexpr Rect slider_box() {
+        const i32 x = speaker_box().x1 + 1 + kSpeakerGap;
+        return Rect{x, speaker_box().y0, x + kVolumeTravel + kVolumeKnobWidth - 1,
+                    speaker_box().y1};
+    }
+    static constexpr Rect level_box() {
+        const i32 x = slider_box().x1 + 1 + kGroupGap;
+        return Rect{x, status_top(), x + 4 * chrome::Metrics{}.font_width - 1,
+                    status_top() + kTextHeight - 1};
+    }
+    static constexpr Rect mute_box() {
+        const i32 x = level_box().x1 + 1 + 8;
+        return Rect{x, speaker_box().y0, x + kMuteWidth - 1, speaker_box().y1};
+    }
+    static bool inside(const Rect& box, i32 x, i32 y) {
+        return x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
+    }
+    static u32 volume_of(const MonitorSnapshot& snapshot);
+    static u32 louder(u32 level);
+    static u32 quieter(u32 level);
+    static MonitorRequest volume_request(const MonitorSnapshot& snapshot, u32 level);
+    static MonitorRequest mute_request(const MonitorSnapshot& snapshot);
+    void add_volume(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    MonitorRequest press_slider(const MonitorMouse& mouse_state, const MonitorSnapshot& snapshot,
+                                const MonitorPart& part);
+    MonitorRequest drag_slider(i32 x, const MonitorSnapshot& snapshot) const;
+    bool wheel_over_volume(const MonitorMouse& mouse_state, const MonitorSnapshot& snapshot) const;
+    MonitorRequest turn_by_wheel(i32 wheel, const MonitorSnapshot& snapshot) const;
 
     // The cells of the processor group, row by row. In each: the processor's
     // number, then its gauge and load, or "off".
@@ -352,6 +398,7 @@ private:
     MonitorAction press_action_ = MonitorAction::None;
     u32 press_index_ = 0;
     bool scroll_drag_ = false;
+    bool volume_drag_ = false;
     i32 drag_offset_ = 0;
     bool click_valid_ = false;
     MonitorAction click_action_ = MonitorAction::None;
@@ -386,6 +433,7 @@ inline void MonitorUi::reset() {
     press_action_ = MonitorAction::None;
     press_index_ = 0;
     scroll_drag_ = false;
+    volume_drag_ = false;
     drag_offset_ = 0;
     click_valid_ = false;
     click_action_ = MonitorAction::None;
@@ -603,6 +651,37 @@ inline MonitorRequest MonitorUi::cores_request(const MonitorSnapshot& snapshot) 
     return task_request(snapshot.one_core ? MonitorOp::AllCores : MonitorOp::OneCore, 0, 0);
 }
 
+inline u32 MonitorUi::volume_of(const MonitorSnapshot& snapshot) {
+    return snapshot.volume < kVolumeMax ? snapshot.volume : kVolumeMax;
+}
+
+inline u32 MonitorUi::louder(u32 level) {
+    const u32 next = (level / kVolumeStep + 1) * kVolumeStep;
+    return next < kVolumeMax ? next : kVolumeMax;
+}
+
+inline u32 MonitorUi::quieter(u32 level) {
+    return level == 0 ? 0 : (level - 1) / kVolumeStep * kVolumeStep;
+}
+
+// A new level ends a mute; the level it already has asks for nothing.
+inline MonitorRequest MonitorUi::volume_request(const MonitorSnapshot& snapshot, u32 level) {
+    MonitorRequest request{};
+    if (level != volume_of(snapshot)) {
+        request.op = MonitorOp::SetVolume;
+        request.volume = level;
+    }
+    return request;
+}
+
+inline MonitorRequest MonitorUi::mute_request(const MonitorSnapshot& snapshot) {
+    MonitorRequest request{};
+    request.op = MonitorOp::SetVolume;
+    request.volume = volume_of(snapshot);
+    request.muted = !snapshot.muted;
+    return request;
+}
+
 inline void MonitorUi::sync(const MonitorSnapshot& snapshot) {
     cpu_height_ = cpu_group_height(cpu_count(snapshot));
     const u32 total = task_count(snapshot);
@@ -654,6 +733,7 @@ inline MonitorRequest MonitorUi::key_report(const u8 report[8],
     // A key must not leave an earlier mouse press to fire on its release.
     mouse_pressed_ = false;
     scroll_drag_ = false;
+    volume_drag_ = false;
     click_valid_ = false;
     u8 decoded[32];
     const usize count = decoder_.feed(report, decoded, sizeof decoded);
@@ -679,6 +759,17 @@ inline MonitorRequest MonitorUi::key_report(const u8 report[8],
 inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapshot& snapshot) {
     if (is_char(key, 'c') && snapshot.task_cores > 1) {
         return cores_request(snapshot);
+    }
+    if (snapshot.sound_present && key.code == KeyCode::Character) {
+        if (key.ch == '+') {
+            return volume_request(snapshot, louder(volume_of(snapshot)));
+        }
+        if (key.ch == '-') {
+            return volume_request(snapshot, quieter(volume_of(snapshot)));
+        }
+        if (is_char(key, 'm')) {
+            return mute_request(snapshot);
+        }
     }
     switch (mode_) {
     case Mode::Main:
@@ -1437,9 +1528,10 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
         status.add(snapshot.status);
     }
     add_text_part(view,
-                  Rect{content_left(), status_top(), uptime_x0 - 8,
+                  Rect{content_left(), status_top(), speaker_box().x0 - kGroupGap - 1,
                        status_top() + kTextHeight - 1},
                   status.text, warning);
+    add_volume(view, snapshot);
 
     if (confirm_ != Confirm::None) {
         const i32 left = static_cast<i32>(kMonitorWidth) / 2 - kDialogWidth / 2;
@@ -1474,6 +1566,94 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
     }
 }
 
+inline void MonitorUi::add_volume(MonitorView& view, const MonitorSnapshot& snapshot) const {
+    const u32 level = volume_of(snapshot);
+    const bool muted = snapshot.muted;
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Speaker, speaker_box())) {
+        part->action = MonitorAction::Mute;
+        part->index = 1;
+        part->selected = muted;
+        part->disabled = !snapshot.sound_present;
+        part->permille = level * 10;
+    }
+    if (!snapshot.sound_present) {
+        add_text_part(view,
+                      Rect{slider_box().x0, status_top(), mute_box().x1,
+                           status_top() + kTextHeight - 1},
+                      "no sound card", false);
+        return;
+    }
+    const Rect slider = slider_box();
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Slider, slider)) {
+        const i32 left = slider.x0 + static_cast<i32>(level) * kVolumeTravel / kVolumeMax;
+        part->action = MonitorAction::Volume;
+        part->knob = Rect{left, slider.y0, left + kVolumeKnobWidth - 1, slider.y1};
+        part->selected = volume_drag_;
+        // How far the track is filled: not at all while muted.
+        part->permille = muted ? 0 : level * 10;
+    }
+    Text<8> shown;
+    if (muted) {
+        shown.add("mute");
+    } else {
+        shown.add_padded(level, 3, ' ');
+        shown.add('%');
+    }
+    add_text_part(view, level_box(), shown.text, false);
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Button, mute_box())) {
+        part->action = MonitorAction::Mute;
+        part->selected = muted;
+        copy_into(part->text, "Mute");
+    }
+}
+
+// A press on the knob takes hold of it; one beside it takes a step that way.
+inline MonitorRequest MonitorUi::press_slider(const MonitorMouse& mouse_state,
+                                              const MonitorSnapshot& snapshot,
+                                              const MonitorPart& part) {
+    if (mouse_state.x >= part.knob.x0 && mouse_state.x <= part.knob.x1) {
+        volume_drag_ = true;
+        drag_offset_ = mouse_state.x - part.knob.x0;
+        return MonitorRequest{};
+    }
+    const u32 level = volume_of(snapshot);
+    return volume_request(snapshot,
+                          mouse_state.x < part.knob.x0 ? quieter(level) : louder(level));
+}
+
+inline MonitorRequest MonitorUi::drag_slider(i32 x, const MonitorSnapshot& snapshot) const {
+    i32 offset = x - drag_offset_ - slider_box().x0;
+    if (offset < 0) {
+        offset = 0;
+    }
+    if (offset > kVolumeTravel) {
+        offset = kVolumeTravel;
+    }
+    return volume_request(
+        snapshot,
+        static_cast<u32>((offset * kVolumeMax + kVolumeTravel / 2) / kVolumeTravel));
+}
+
+inline bool MonitorUi::wheel_over_volume(const MonitorMouse& mouse_state,
+                                         const MonitorSnapshot& snapshot) const {
+    return snapshot.sound_present && (inside(slider_box(), mouse_state.x, mouse_state.y) ||
+                                      inside(level_box(), mouse_state.x, mouse_state.y));
+}
+
+inline MonitorRequest MonitorUi::turn_by_wheel(i32 wheel, const MonitorSnapshot& snapshot) const {
+    if (confirm_ != Confirm::None) {
+        return MonitorRequest{};
+    }
+    u32 level = volume_of(snapshot);
+    for (i32 notch = wheel; notch > 0 && level < kVolumeMax; --notch) {
+        level = louder(level);
+    }
+    for (i32 notch = wheel; notch < 0 && level > 0; ++notch) {
+        level = quieter(level);
+    }
+    return volume_request(snapshot, level);
+}
+
 inline void MonitorUi::start_mouse(i32 x, i32 y, u8 buttons) {
     mouse_x_ = x;
     mouse_y_ = y;
@@ -1482,6 +1662,7 @@ inline void MonitorUi::start_mouse(i32 x, i32 y, u8 buttons) {
     press_action_ = MonitorAction::None;
     press_index_ = 0;
     scroll_drag_ = false;
+    volume_drag_ = false;
     drag_offset_ = 0;
     click_valid_ = false;
     click_action_ = MonitorAction::None;
@@ -1501,13 +1682,22 @@ inline MonitorRequest MonitorUi::mouse(const MonitorMouse& mouse_state,
     if (was_left && left && scroll_drag_) {
         drag_scroller(mouse_state.y, snapshot, view);
     }
-    if (mouse_state.wheel != 0 && !scroll_drag_) {
-        scroll_by_wheel(mouse_state.wheel, snapshot);
+    if (was_left && left && volume_drag_) {
+        request = drag_slider(mouse_state.x, snapshot);
     }
-    if (left && !was_left) {
-        request = mouse_press(mouse_state, snapshot, view);
-    } else if (!left && was_left) {
-        request = mouse_release(mouse_state, snapshot, view);
+    if (mouse_state.wheel != 0 && !scroll_drag_ && !volume_drag_) {
+        if (wheel_over_volume(mouse_state, snapshot)) {
+            request = turn_by_wheel(mouse_state.wheel, snapshot);
+        } else {
+            scroll_by_wheel(mouse_state.wheel, snapshot);
+        }
+    }
+    if (left != was_left) {
+        const MonitorRequest button = left ? mouse_press(mouse_state, snapshot, view)
+                                           : mouse_release(mouse_state, snapshot, view);
+        if (button.op != MonitorOp::None) {
+            request = button;
+        }
     }
     mouse_buttons_ = mouse_state.buttons;
     return request;
@@ -1518,6 +1708,7 @@ inline MonitorRequest MonitorUi::mouse_press(const MonitorMouse& mouse_state,
                                              const MonitorView& view) {
     mouse_pressed_ = false;
     scroll_drag_ = false;
+    volume_drag_ = false;
     const MonitorPart* part = view.at(mouse_state.x, mouse_state.y);
     if (part == nullptr || part->disabled) {
         click_valid_ = false;
@@ -1532,6 +1723,9 @@ inline MonitorRequest MonitorUi::mouse_press(const MonitorMouse& mouse_state,
         click_valid_ = false;
         press_scroller(mouse_state, snapshot, *part);
         return MonitorRequest{};
+    case MonitorAction::Volume:
+        click_valid_ = false;
+        return press_slider(mouse_state, snapshot, *part);
     default:
         click_valid_ = false;
         mouse_pressed_ = true;
@@ -1675,6 +1869,7 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
                                                const MonitorSnapshot& snapshot,
                                                const MonitorView& view) {
     scroll_drag_ = false;
+    volume_drag_ = false;
     if (!mouse_pressed_) {
         return MonitorRequest{};
     }
@@ -1722,6 +1917,8 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         return finish_confirm(Key{KeyCode::Character, 'n'});
     case MonitorAction::Cores:
         return cores_request(snapshot);
+    case MonitorAction::Mute:
+        return mute_request(snapshot);
     default:
         return MonitorRequest{};
     }

@@ -605,6 +605,150 @@ void core_toggle_is_a_button_of_its_own() {
     CHECK(click(rig, MonitorAction::Cores, 0, 3000).op == MonitorOp::None);
 }
 
+// Sends the mouse and takes up what it asks for, as the monitor does.
+MonitorRequest turn(Rig& rig, i32 x, i32 y, u8 buttons, i32 wheel) {
+    rig.layout();
+    const MonitorRequest request =
+        rig.ui.mouse(MonitorMouse{x, y, buttons, wheel, 0}, rig.snapshot, rig.view);
+    if (request.op == MonitorOp::SetVolume) {
+        rig.snapshot.volume = request.volume;
+        rig.snapshot.muted = request.muted;
+    }
+    return request;
+}
+
+void sound_rig(Rig& rig, u32 volume) {
+    rig.snapshot.sound_present = true;
+    rig.snapshot.volume = volume;
+}
+
+void volume_knob_is_dragged_by_where_it_was_taken() {
+    Rig rig;
+    sound_rig(rig, 50);
+    const MonitorPart slider = rig.part(MonitorAction::Volume);
+    const i32 y = slider.box.y0 + 3;
+    const i32 grab = slider.knob.x0 + 3;
+    CHECK(turn(rig, grab, y, 1, 0).op == MonitorOp::None);
+    CHECK(rig.part(MonitorAction::Volume).selected);
+    CHECK(turn(rig, grab + 21, y, 1, 0).op == MonitorOp::SetVolume);
+    CHECK_EQ(rig.snapshot.volume, 75u);
+    // Off the slider the knob still follows, to the ends and no further.
+    turn(rig, 639, 0, 1, 0);
+    CHECK_EQ(rig.snapshot.volume, 100u);
+    turn(rig, 0, 0, 1, 0);
+    CHECK_EQ(rig.snapshot.volume, 0u);
+    CHECK(turn(rig, 0, 0, 0, 0).op == MonitorOp::None);
+    CHECK(!rig.part(MonitorAction::Volume).selected);
+    CHECK(turn(rig, grab, y, 0, 0).op == MonitorOp::None);
+}
+
+void volume_track_takes_a_step_towards_the_pointer() {
+    Rig rig;
+    sound_rig(rig, 55);
+    rig.snapshot.muted = true;
+    const MonitorPart slider = rig.part(MonitorAction::Volume);
+    const i32 y = slider.box.y0 + 3;
+    CHECK(turn(rig, slider.box.x1, y, 1, 0).op == MonitorOp::SetVolume);
+    CHECK_EQ(rig.snapshot.volume, 60u);
+    CHECK(!rig.snapshot.muted);
+    turn(rig, slider.box.x1, y, 0, 0);
+    turn(rig, slider.box.x0, y, 1, 0);
+    CHECK_EQ(rig.snapshot.volume, 50u);
+    turn(rig, slider.box.x0, y, 0, 0);
+}
+
+void wheel_over_the_volume_turns_it_and_leaves_the_list() {
+    Rig rig;
+    sound_rig(rig, 50);
+    rig.snapshot.task_count = 100;
+    for (u32 i = 0; i < 100; ++i) {
+        rig.snapshot.tasks[i] = MonitorTask{i, 0x1000 + i * 16, "Task", TaskState::Ready};
+    }
+    const MonitorPart slider = rig.part(MonitorAction::Volume);
+    turn(rig, slider.box.x0 + 2, slider.box.y0 + 2, 0, 2);
+    CHECK_EQ(rig.snapshot.volume, 70u);
+    // The level beside the slider takes the wheel too.
+    turn(rig, slider.box.x1 + 10, slider.box.y0 + 5, 0, -3);
+    CHECK_EQ(rig.snapshot.volume, 40u);
+    CHECK(rig.view.find(MonitorAction::SelectTask, 0) != nullptr);
+    turn(rig, 100, 200, 0, -1);
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::SelectTask, 0) == nullptr);
+    CHECK_EQ(rig.snapshot.volume, 40u);
+}
+
+void mute_button_and_speaker_toggle_on_release() {
+    Rig rig;
+    sound_rig(rig, 60);
+    for (const u32 index : {0u, 1u}) {
+        const bool before = rig.snapshot.muted;
+        const i32 x = rig.centre_x(MonitorAction::Mute, index);
+        const i32 y = rig.centre_y(MonitorAction::Mute, index);
+        CHECK(turn(rig, x, y, 1, 0).op == MonitorOp::None);
+        CHECK(turn(rig, x, y, 0, 0).op == MonitorOp::SetVolume);
+        CHECK(rig.snapshot.muted != before);
+        CHECK_EQ(rig.snapshot.volume, 60u);
+        turn(rig, x, y, 1, 0);
+        CHECK(turn(rig, 2, 2, 0, 0).op == MonitorOp::None);
+    }
+
+    Rig silent;
+    CHECK(click(silent, MonitorAction::Mute, 1, 0).op == MonitorOp::None);
+}
+
+void volume_controls_are_targets_of_their_own() {
+    Rig rig;
+    sound_rig(rig, 100);
+    rig.layout();
+    check_parts_in_window(rig.view);
+    check_actions_do_not_overlap(rig.view);
+    CHECK(click(rig, MonitorAction::Reboot, 0, 0).op == MonitorOp::None);
+    const i32 x = 400;
+    const i32 y = 377;
+    CHECK(turn(rig, x, y, 0, -1).op == MonitorOp::None);
+    CHECK(turn(rig, x - 40, y, 1, 0).op == MonitorOp::None);
+}
+
+std::vector<u8> painted(Rig& rig) {
+    rig.layout();
+    std::vector<u8> pens(kMonitorWidth * kMonitorHeight, 0xAB);
+    BitmapSurface bitmap;
+    bitmap.init(pens.data());
+    paint_monitor(bitmap.surface(), rig.view);
+    return pens;
+}
+
+void volume_paints_its_level_and_speaker() {
+    const auto at = [](const std::vector<u8>& pens, i32 x, i32 y) {
+        return pens[static_cast<usize>(y) * kMonitorWidth + static_cast<usize>(x)];
+    };
+    Rig rig;
+    sound_rig(rig, 100);
+    std::vector<u8> pens = painted(rig);
+    // The cone, both waves, and the filled track left of the knob.
+    CHECK_EQ(at(pens, 320, 377), chrome::kFrameDark);
+    CHECK_EQ(at(pens, 327, 376), chrome::kFrameDark);
+    CHECK_EQ(at(pens, 330, 377), chrome::kFrameDark);
+    CHECK_EQ(at(pens, 337, 372), chrome::kActiveBar4);
+    CHECK_EQ(at(pens, 419, 383), chrome::kActiveBar4);
+
+    rig.snapshot.volume = 50;
+    pens = painted(rig);
+    CHECK_EQ(at(pens, 327, 376), chrome::kFrameDark);
+    CHECK(at(pens, 330, 377) != chrome::kFrameDark);
+    CHECK_EQ(at(pens, 431, 377), chrome::kTrack);
+
+    rig.snapshot.muted = true;
+    pens = painted(rig);
+    CHECK_EQ(at(pens, 326, 375), chrome::kFrameDark);
+    CHECK_EQ(at(pens, 337, 372), chrome::kTrack);
+
+    rig.snapshot.sound_present = false;
+    pens = painted(rig);
+    CHECK_EQ(at(pens, 320, 377), chrome::kTrack);
+    CHECK(at(pens, 326, 375) != chrome::kFrameDark);
+}
+
 void close_gadget_requests_close() {
     Rig rig;
     const MonitorRequest request = click(rig, MonitorAction::Close, 0, 0);
@@ -839,6 +983,12 @@ int main() {
     scroller_knob_drag_and_track_page();
     core_toggle_is_a_button_of_its_own();
     close_gadget_requests_close();
+    volume_knob_is_dragged_by_where_it_was_taken();
+    volume_track_takes_a_step_towards_the_pointer();
+    wheel_over_the_volume_turns_it_and_leaves_the_list();
+    mute_button_and_speaker_toggle_on_release();
+    volume_controls_are_targets_of_their_own();
+    volume_paints_its_level_and_speaker();
     buttons_held_at_start_cause_no_click();
     row_gone_before_release_acts_on_nothing();
     listing_arriving_between_press_and_release_inserts_nothing();

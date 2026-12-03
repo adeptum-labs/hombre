@@ -145,6 +145,12 @@ struct MonitorSnapshot {
 
     MonitorListing listing{};
 
+    // The master volume, 0 to 100, and whether it is muted; without a sound
+    // card there is nothing to turn.
+    bool sound_present = false;
+    u32 volume = 100;
+    bool muted = false;
+
     char status[80]{};
     u64 uptime_us = 0;
 };

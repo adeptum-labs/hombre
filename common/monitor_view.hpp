@@ -38,7 +38,9 @@ enum class MonitorPartKind : u8 {
     Scroller,
     Button,
     Drive,
-    Dialog
+    Dialog,
+    Slider,
+    Speaker
 };
 
 enum class MonitorAction : u8 {
@@ -60,8 +62,14 @@ enum class MonitorAction : u8 {
     Scroll,
     Confirm,
     Dismiss,
-    Cores
+    Cores,
+    Volume,
+    Mute
 };
+
+// The speaker icon beside the volume slider.
+inline constexpr i32 kSpeakerWidth = 11;
+inline constexpr i32 kSpeakerHeight = 9;
 
 // One painted and hit-tested piece of the monitor window. A part with an
 // action is a target; index is the task, entry or drive it stands for.

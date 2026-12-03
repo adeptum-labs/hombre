@@ -174,7 +174,7 @@ inline void paint_button(const chrome::Surface& surface, const MonitorPart& part
     if (part.action == MonitorAction::Close) {
         return;
     }
-    chrome::paint_box(surface, part.box, pens, part.pressed);
+    chrome::paint_box(surface, part.box, pens, part.pressed || part.selected);
     chrome::paint_label(surface, part.box, reinterpret_cast<const u8*>(part.text),
                         static_cast<u32>(paint_text_length(part.text)),
                         part.disabled ? chrome::kTitleInactive : chrome::kFrameDark, metrics);
@@ -186,6 +186,70 @@ inline void paint_drive(const chrome::Surface& surface, const MonitorPart& part,
     chrome::paint_label(surface, part.box, reinterpret_cast<const u8*>(part.text),
                         static_cast<u32>(paint_text_length(part.text)), chrome::kFrameDark,
                         metrics);
+}
+
+inline void paint_slider(const chrome::Surface& surface, const MonitorPart& part) {
+    chrome::PropChrome prop{};
+    prop.box = part.box;
+    prop.knob = part.knob;
+    prop.pflags = ndk::FREEHORIZ;
+    prop.gflags = part.selected ? ndk::GFLG_SELECTED : 0;
+    chrome::paint_modern_prop(surface, prop);
+    if (part.permille != 0 && part.knob.x0 - 1 >= part.box.x0 + 1) {
+        surface.fill(surface.ctx,
+                     Rect{part.box.x0 + 1, part.box.y0 + 1, part.knob.x0 - 1, part.box.y1},
+                     chrome::kActiveBar4);
+    }
+}
+
+// The speaker's rows, the leftmost column first: the cone, the wave of a low
+// level, the second wave of a high one and the cross of a mute.
+using SpeakerRows = const char[kSpeakerHeight][kSpeakerWidth + 1];
+
+inline constexpr SpeakerRows kSpeakerCone = {
+    "....#......", "...##......", "..###......", "#####......", "#####......",
+    "#####......", "..###......", "...##......", "....#......"};
+inline constexpr SpeakerRows kSpeakerNearWave = {
+    "...........", "...........", "......#....", ".......#...", ".......#...",
+    ".......#...", "......#....", "...........", "..........."};
+inline constexpr SpeakerRows kSpeakerFarWave = {
+    "........#..", ".........#.", "..........#", "..........#", "..........#",
+    "..........#", "..........#", ".........#.", "........#.."};
+inline constexpr SpeakerRows kSpeakerCross = {
+    "...........", "...........", "......#...#", ".......#.#.", "........#..",
+    ".......#.#.", "......#...#", "...........", "..........."};
+
+inline void paint_speaker_rows(const chrome::Surface& surface, i32 x, i32 y, SpeakerRows& rows,
+                               u8 pen) {
+    for (i32 row = 0; row < kSpeakerHeight; ++row) {
+        for (i32 column = 0; column < kSpeakerWidth; ++column) {
+            if (rows[row][column] == '#') {
+                surface.fill(surface.ctx, Rect{x + column, y + row, x + column, y + row}, pen);
+            }
+        }
+    }
+}
+
+// The box is the target; the picture lies level with the text beside it. A
+// disabled speaker, one without a sound card, is only a pale cone.
+inline void paint_speaker(const chrome::Surface& surface, const MonitorPart& part) {
+    const i32 x = part.box.x0;
+    const i32 y = part.box.y0 + (part.box.y1 - part.box.y0 + 1 - kSpeakerHeight) / 2;
+    const u8 pen = part.disabled ? chrome::kTrack : chrome::kFrameDark;
+    paint_speaker_rows(surface, x, y, kSpeakerCone, pen);
+    if (part.disabled) {
+        return;
+    }
+    if (part.selected) {
+        paint_speaker_rows(surface, x, y, kSpeakerCross, pen);
+        return;
+    }
+    if (part.permille > 0) {
+        paint_speaker_rows(surface, x, y, kSpeakerNearWave, pen);
+    }
+    if (part.permille > 500) {
+        paint_speaker_rows(surface, x, y, kSpeakerFarWave, pen);
+    }
 }
 
 inline void paint_dialog(const chrome::Surface& surface, const MonitorPart& part,
@@ -237,6 +301,12 @@ inline void paint_monitor(const chrome::Surface& surface, const MonitorView& vie
             break;
         case MonitorPartKind::Dialog:
             monitor_look::paint_dialog(surface, part, pens, metrics);
+            break;
+        case MonitorPartKind::Slider:
+            monitor_look::paint_slider(surface, part);
+            break;
+        case MonitorPartKind::Speaker:
+            monitor_look::paint_speaker(surface, part);
             break;
         }
     }

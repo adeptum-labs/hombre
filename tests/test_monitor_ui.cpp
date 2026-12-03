@@ -48,6 +48,12 @@ constexpr u8 kN = 0x11;
 constexpr u8 kR = 0x15;
 constexpr u8 kS = 0x16;
 constexpr u8 kY = 0x1C;
+constexpr u8 kM = 0x10;
+// The Swedish layout's plus and minus keys and those of the keypad.
+constexpr u8 kPlus = 0x2D;
+constexpr u8 kMinus = 0x38;
+constexpr u8 kPadMinus = 0x56;
+constexpr u8 kPadPlus = 0x57;
 
 std::array<u8, 8> report(u8 usage) {
     std::array<u8, 8> bytes{};
@@ -712,6 +718,127 @@ void browsing_into_and_out_of_directories() {
     CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
 }
 
+MonitorSnapshot sound_snapshot(u32 volume, bool muted) {
+    MonitorSnapshot snapshot = sample_snapshot();
+    snapshot.sound_present = true;
+    snapshot.volume = volume;
+    snapshot.muted = muted;
+    return snapshot;
+}
+
+void volume_controls_stand_on_the_status_line() {
+    const MonitorSnapshot snapshot = sound_snapshot(70, false);
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+
+    const MonitorPart* speaker = view.find(MonitorAction::Mute, 1);
+    CHECK(speaker != nullptr);
+    CHECK(speaker->kind == MonitorPartKind::Speaker);
+    CHECK(speaker->box.x0 == 320 && speaker->box.x1 == 330);
+    CHECK(speaker->box.y0 == 371 && speaker->box.y1 == 383);
+    CHECK(!speaker->selected && !speaker->disabled);
+    CHECK_EQ(speaker->permille, 700u);
+
+    const MonitorPart* slider = view.find(MonitorAction::Volume, 0);
+    CHECK(slider != nullptr);
+    CHECK(slider->kind == MonitorPartKind::Slider);
+    CHECK(slider->box.x0 == 336 && slider->box.x1 == 431);
+    CHECK(slider->box.y0 == 371 && slider->box.y1 == 383);
+    CHECK(slider->knob.x0 == 336 + 58 && slider->knob.x1 == 336 + 58 + 11);
+    CHECK_EQ(slider->permille, 700u);
+
+    const MonitorPart* mute = view.find(MonitorAction::Mute, 0);
+    CHECK(mute != nullptr);
+    CHECK(mute->box.x0 == 478 && mute->box.x1 == 525);
+    CHECK(std::string(mute->text) == "Mute");
+    CHECK(!mute->selected);
+    CHECK_EQ(parts_with_text(view, " 70%"), 1u);
+
+    bool status_found = false;
+    for (u32 i = 0; i < view.count; ++i) {
+        if (std::string(view.parts[i].text) == "monitor ready") {
+            CHECK_EQ(view.parts[i].box.x1, 313);
+            status_found = true;
+        }
+    }
+    CHECK(status_found);
+
+    ui.layout(sound_snapshot(70, true), view);
+    CHECK_EQ(parts_with_text(view, "mute"), 1u);
+    CHECK(view.find(MonitorAction::Mute, 0)->selected);
+    CHECK(view.find(MonitorAction::Mute, 1)->selected);
+    CHECK_EQ(view.find(MonitorAction::Volume, 0)->permille, 0u);
+    CHECK_EQ(view.find(MonitorAction::Volume, 0)->knob.x0, 336 + 58);
+}
+
+void without_a_sound_card_there_is_nothing_to_turn() {
+    const MonitorSnapshot snapshot = sample_snapshot();
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+
+    CHECK_EQ(parts_with_text(view, "no sound card"), 1u);
+    CHECK(view.find(MonitorAction::Volume, 0) == nullptr);
+    CHECK(view.find(MonitorAction::Mute, 0) == nullptr);
+    const MonitorPart* speaker = view.find(MonitorAction::Mute, 1);
+    CHECK(speaker != nullptr);
+    CHECK(speaker->disabled);
+    CHECK(press(ui, snapshot, kPlus).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kMinus).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kM).op == MonitorOp::None);
+}
+
+void keys_step_the_volume_to_the_tens() {
+    MonitorUi ui;
+    ui.reset();
+    const auto asked = [&](u32 volume, u8 usage) {
+        const MonitorRequest request = press(ui, sound_snapshot(volume, false), usage);
+        CHECK(request.op == MonitorOp::SetVolume);
+        CHECK(!request.muted);
+        return request.volume;
+    };
+    CHECK_EQ(asked(70, kPlus), 80u);
+    CHECK_EQ(asked(75, kPadPlus), 80u);
+    CHECK_EQ(asked(95, kPlus), 100u);
+    CHECK_EQ(asked(0, kPlus), 10u);
+    CHECK_EQ(asked(70, kMinus), 60u);
+    CHECK_EQ(asked(75, kPadMinus), 70u);
+    CHECK_EQ(asked(5, kMinus), 0u);
+    CHECK(press(ui, sound_snapshot(100, false), kPlus).op == MonitorOp::None);
+    CHECK(press(ui, sound_snapshot(0, false), kMinus).op == MonitorOp::None);
+
+    // A new level ends a mute, and a mute keeps the level.
+    MonitorRequest request = press(ui, sound_snapshot(70, true), kPlus);
+    CHECK(request.volume == 80 && !request.muted);
+    request = press(ui, sound_snapshot(70, false), kM);
+    CHECK(request.op == MonitorOp::SetVolume && request.volume == 70 && request.muted);
+    request = press(ui, sound_snapshot(70, true), kM);
+    CHECK(request.op == MonitorOp::SetVolume && request.volume == 70 && !request.muted);
+}
+
+// The volume keys work in every view; an open question takes any of them as
+// no.
+void volume_keys_work_in_every_view_but_not_under_a_question() {
+    const MonitorSnapshot snapshot = sound_snapshot(50, false);
+    MonitorUi ui;
+    ui.reset();
+    CHECK(press(ui, snapshot, kTab).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kEnter).op == MonitorOp::ListDirectory);
+    CHECK(press(ui, snapshot, kMinus).op == MonitorOp::SetVolume);
+    CHECK(press(ui, snapshot, kEscape).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kTab).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kEnter).op == MonitorOp::Inspect);
+    CHECK(press(ui, snapshot, kM).op == MonitorOp::SetVolume);
+    CHECK(press(ui, snapshot, kEscape).op == MonitorOp::None);
+
+    CHECK(press(ui, snapshot, kR).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kPlus).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kY).op == MonitorOp::None);
+}
+
 }
 
 int main() {
@@ -730,5 +857,9 @@ int main() {
     inspect_view_shows_registers_and_waiting();
     selection_follows_task_and_clamps();
     browsing_into_and_out_of_directories();
+    volume_controls_stand_on_the_status_line();
+    without_a_sound_card_there_is_nothing_to_turn();
+    keys_step_the_volume_to_the_tens();
+    volume_keys_work_in_every_view_but_not_under_a_question();
     return check::finish("test_monitor_ui");
 }
