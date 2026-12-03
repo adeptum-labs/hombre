@@ -1205,7 +1205,27 @@ void mix_hardware_sound(i16* out, u32 frames) {
     }
 }
 
-u32 audio_fill(void*, i16* out, u32 frames) {
+// The master volume, 0 to 100, and the mute bit above it, in one word: the
+// monitor sets it from the timer interrupt while a fill may be under way.
+constexpr u32 kMasterFull = 100;
+constexpr u32 kMasterMuted = 1u << 8;
+constinit u32 master_volume = kMasterFull;
+
+// Scales the frames by the square of the level, which the ear takes for an
+// even slope.
+void apply_master_volume(i16* out, u32 frames) {
+    const u32 master = __atomic_load_n(&master_volume, __ATOMIC_RELAXED);
+    if (master == kMasterFull) {
+        return;
+    }
+    const u32 level = (master & kMasterMuted) != 0 ? 0 : master;
+    const i32 gain = static_cast<i32>(level * level);
+    for (u32 i = 0; i < frames * 2; ++i) {
+        out[i] = static_cast<i16>(out[i] * gain / static_cast<i32>(kMasterFull * kMasterFull));
+    }
+}
+
+u32 mix_sound(i16* out, u32 frames) {
     const u32 filled = audio_device.pump(out, frames);
     amiga_hardware.custom().paula().apply(hardware_mixer);
     if (!hardware_sound_playing()) {
@@ -1216,6 +1236,12 @@ u32 audio_fill(void*, i16* out, u32 frames) {
     }
     mix_hardware_sound(out, frames);
     return frames;
+}
+
+u32 audio_fill(void*, i16* out, u32 frames) {
+    const u32 filled = mix_sound(out, frames);
+    apply_master_volume(out, filled);
+    return filled;
 }
 
 // The sound card asks for frames as it plays them. Without one,
@@ -1470,6 +1496,15 @@ void monitor_snapshot(MonitorSnapshot& out) {
         out.drives[i].volume[j] = '\0';
     }
     boot_disk_snapshot(out);
+    const u32 master = __atomic_load_n(&master_volume, __ATOMIC_RELAXED);
+    out.sound_present = hda_ready();
+    out.volume = master & ~kMasterMuted;
+    out.muted = (master & kMasterMuted) != 0;
+}
+
+void monitor_volume(u32 level, bool muted) {
+    const u32 master = (level < kMasterFull ? level : kMasterFull) | (muted ? kMasterMuted : 0);
+    __atomic_store_n(&master_volume, master, __ATOMIC_RELAXED);
 }
 
 // A running task is where its processor's last tick found it, in translated
@@ -1904,7 +1939,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
                                  &monitor_lock_stats, &monitor_stranded, &monitor_take_screen,
                                  &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
                                  &monitor_pointer, &monitor_snapshot, &monitor_tasks,
-                                 &monitor_inspect, &monitor_rescue, &monitor_disk});
+                                 &monitor_inspect, &monitor_rescue, &monitor_disk,
+                                 &monitor_volume});
     if (!timer_device.init(machine, exec)) {
         fail("timer init failed");
         return false;

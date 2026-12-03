@@ -430,6 +430,11 @@ void handle_request(const MonitorRequest& request) {
             log_disk_request(request);
         }
         monitor_host.disk(request);
+    } else if (request.op == MonitorOp::SetVolume && monitor_host.volume != nullptr) {
+        monitor_host.volume(request.volume, request.muted);
+        // Shown, and stepped from, before the next snapshot is taken.
+        snapshot.volume = request.volume;
+        snapshot.muted = request.muted;
     }
 }
 

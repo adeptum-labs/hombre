@@ -99,6 +99,9 @@ struct MonitorHost {
     // Posts a request to list a directory or put a disk in a drive or take
     // it out, carried out in normal context.
     void (*disk)(const MonitorRequest& request) = nullptr;
+    // Sets the master volume, 0 to 100, and whether it is muted. Needs no
+    // lock.
+    void (*volume)(u32 level, bool muted) = nullptr;
 };
 
 void monitor_set_host(const MonitorHost& host);
