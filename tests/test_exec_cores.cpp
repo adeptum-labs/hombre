@@ -983,6 +983,46 @@ void a_wait_after_an_inline_forbid_lets_the_others_in() {
     CHECK(lets_in(m, 1));
 }
 
+// A task that sends a message to a PA_SOFTINT port with interrupts off and
+// then waits leaves no code of its own to run the software interrupt; the
+// vertical blank task runs it.
+void a_software_interrupt_queued_under_disable_runs_while_its_task_waits() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSignals = 0x10000;
+    const u32 node = g_exec.raw_alloc(22, MEMF_PUBLIC | MEMF_CLEAR);  // an Interrupt
+    const u32 msg = g_exec.raw_alloc(MN_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 count = g_exec.raw_alloc(4, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 port = g_exec.create_port();
+    CHECK(node != 0 && msg != 0 && count != 0 && port != 0);
+    r.put8(port + mp_Flags, PA_SOFTINT);
+    r.put32(port + mp_SigTask, node);
+    r.put8(node + LN_TYPE, NT_INTERRUPT);
+    r.put32(node + 14, count);  // is_Data
+    r.put32(node + 18, kSub + 0x100);  // is_Code
+    // ADDQ.L #1,(A1) ; RTS
+    r.code(kSub + 0x100, {0x5291, 0x4E75});
+    // MOVEA.L 4.W,A6 ; JSR -Disable(A6) ; LEA port.l,A0 ; LEA msg.l,A1 ;
+    // JSR -PutMsg(A6) ; MOVE.L #kSignals,D0 ; JSR -Wait(A6) ;
+    // JSR -Enable(A6) ; RTS
+    r.code(kSub, {0x2C78, 0x0004, 0x4EAE, disp(exec_lvo::Disable), 0x41F9,
+                  static_cast<u16>(port >> 16), static_cast<u16>(port), 0x43F9,
+                  static_cast<u16>(msg >> 16), static_cast<u16>(msg), 0x4EAE,
+                  disp(exec_lvo::PutMsg), 0x203C, kSignals >> 16, 0x0000, 0x4EAE,
+                  disp(exec_lvo::Wait), 0x4EAE, disp(exec_lvo::Enable), 0x4E75});
+    g_jit.flush();
+    m.cores.input = true;
+    const u32 task = start_code(r, "softint", kSub);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(slot(slot_of(task)).state, TaskState::Waiting);
+    CHECK_EQ(r.get32(count), 1u);
+    CHECK_EQ(r.get8(node + LN_TYPE), NT_INTERRUPT);
+    g_exec.signal_task(task, kSignals);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(g_exec.scheduler().find(task), -1);
+    CHECK_EQ(r.get32(count), 1u);
+}
+
 // A wake of the vertical blank task that comes with the frame it waits for
 // does not cost that frame its servers.
 void a_wake_at_the_frame_still_runs_the_vertical_blank_servers() {
@@ -4818,6 +4858,7 @@ int main() {
     a_switch_to_another_task_gives_forbid_up();
     a_task_that_ends_under_forbid_lets_the_others_in();
     a_wait_after_an_inline_forbid_lets_the_others_in();
+    a_software_interrupt_queued_under_disable_runs_while_its_task_waits();
     a_wake_at_the_frame_still_runs_the_vertical_blank_servers();
     an_end_of_a_forbidding_task_lets_the_others_in();
     chains_keep_the_lock_where_no_other_processor_may_come_in();

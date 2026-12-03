@@ -6735,9 +6735,10 @@ bool Exec::queue_softint(Bus& b, u32 node) {
 }
 
 void Exec::wake_softint_host() {
-    // From a native's own code the preempt hook comes right after it returns.
+    // From a native's own code the preempt hook comes right after it returns,
+    // unless the caller has interrupts off and may Wait before an Enable.
     if (!softint_pending_ || softint_running_ || servers_running_ ||
-        (at_open_native() && sched_busy_ == 0)) {
+        (at_open_native() && sched_busy_ == 0 && nest_count(IDNestCnt) < 0)) {
         return;
     }
     wake_vertb();
