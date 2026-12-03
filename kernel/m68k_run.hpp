@@ -65,4 +65,11 @@ void m68k_pointer_tick();
 void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& drives,
                       const char* path, const char* args);
 
+// Runs the boot block of the disk in DF0: as trackdisk.device hands it over:
+// opens the device, reads the first 1024 bytes and calls the code at offset
+// 12 with A1 at the request and A6 at SysBase. The machine is the program's
+// from then on; when it ends, the sad disk stays on screen.
+[[noreturn]] void m68k_run_boot_block(const BootInfo& info, PhysAllocator& pages,
+                                     const Drives& drives);
+
 }

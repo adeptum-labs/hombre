@@ -44,6 +44,9 @@ struct MonitorSnapshot;
 // map only.
 void boot_disk_run(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio);
 
+// Shows the sad disk for good, for a boot block whose program has ended.
+[[noreturn]] void boot_disk_halt(const BootInfo& info);
+
 // Looks at the floppy drives, at most once a second, and gives dos the disk
 // of a drive whose medium has changed since it was last read: a different
 // disk, none, or one that does not mount. Call it from the kernel's polling;

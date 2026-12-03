@@ -56,6 +56,14 @@ inline BootDiskVerdict classify_boot_disk(const u8* image, usize bytes, AdfVolum
     return {BootDiskKind::NotBootable, error};
 }
 
+// DF0: counts as boot priority 5: a bootable hard disk partition with a
+// higher priority boots instead.
+inline constexpr i32 kDf0BootPriority = 5;
+
+inline constexpr bool hard_disk_boots_before_df0(bool hard_boot, i32 hard_boot_priority) {
+    return hard_boot && hard_boot_priority > kDf0BootPriority;
+}
+
 // The line that tells the user why DF0: does not start, without the
 // "DF0: " prefix and without a newline.
 inline const char* boot_disk_reason(const BootDiskVerdict& verdict) {

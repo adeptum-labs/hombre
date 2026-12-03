@@ -132,6 +132,15 @@ void a_short_image_is_not_read_past_its_end() {
     CHECK_EQ(verdict.mount_error, FsError::ImageSize);
 }
 
+void df0_boots_at_priority_five() {
+    CHECK(!hard_disk_boots_before_df0(false, 0));
+    CHECK(!hard_disk_boots_before_df0(true, -100));
+    CHECK(!hard_disk_boots_before_df0(true, 4));
+    CHECK(!hard_disk_boots_before_df0(true, kDf0BootPriority));
+    CHECK(hard_disk_boots_before_df0(true, kDf0BootPriority + 1));
+    CHECK(hard_disk_boots_before_df0(true, 100));
+}
+
 void reasons_describe_why_the_disk_does_not_start() {
     const char* const boot_block_reason = "a boot block disk with no file system";
     const BootDiskVerdict boot_block{BootDiskKind::BootBlock, FsError::BadBlock};
@@ -149,6 +158,7 @@ int main() {
     a_damaged_root_keeps_its_mount_error();
     kickstart_bytes_are_not_a_dos_disk();
     a_short_image_is_not_read_past_its_end();
+    df0_boots_at_priority_five();
     reasons_describe_why_the_disk_does_not_start();
     return check::finish("test_boot_disk_kind");
 }

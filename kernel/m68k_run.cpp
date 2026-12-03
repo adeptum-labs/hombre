@@ -114,6 +114,12 @@ constexpr u32 boot_stack = 0x8000;
 // exec's free memory: everything above the vectors, the stubs and the boot
 // stack.
 constexpr u32 free_start = 0x10000;
+// A boot block and the program it starts own the first megabyte: exec's
+// memory and the boot stack begin above it, as on a machine that starts a
+// game from a floppy.
+constexpr u32 boot_block_free_start = 0x100000;
+
+enum class BootMode : u8 { Command, BootBlock };
 // A command runs as long as it needs, as a task does: one that runs on and
 // on, as a demo does until a click, is ended from the system monitor.
 constexpr u64 block_budget = ~0ull;
@@ -491,11 +497,11 @@ AmigaDisplay::PointerAt shown_pointer_at() {
 // them: a 640 by 512 screen of six planes fits.
 constexpr u64 kPlaneCopyBytes = 256 * 1024;
 
-// Hands the framebuffer to the Amiga screen: the kernel's text console stops
-// and the screen is painted in full.
-void show_amiga_screen(const BootInfo& info) {
+// Hands the framebuffer to the Amiga display: the kernel's text console
+// stops and the screen, when there is one, is painted in full. Without a
+// screen the system's view stays blank until a program takes the copper.
+void start_amiga_display(const BootInfo& info, u32 screen) {
     serial::mirror = nullptr;
-    // The splash ends: the Amiga screen takes the framebuffer.
     splash_progress(kSplashKernelSteps, kSplashKernelSteps);
     splash_end();
     const Framebuffer fb = make_framebuffer(info);
@@ -514,14 +520,22 @@ void show_amiga_screen(const BootInfo& info) {
     pointer.init(kPointerGridWidth, kPointerGridHeight, kPointerGridWidth / 2,
                  kPointerGridHeight / 2);
     follow_pointer();
-    amiga_display.move_pointer_to(machine, amiga_screen, &shown_pointer_at);
+    if (screen != 0) {
+        amiga_display.move_pointer_to(machine, screen, &shown_pointer_at);
+    }
     display.sink = amiga_display.sink();
     amiga_display.follow_pointer_shape(display);
-    intuition.screen_to_front(amiga_screen);
-    amiga_display_ready = true;
-    if (usb_mouse_present()) {
-        amiga_display.set_pointer_visible(machine, amiga_screen, true);
+    if (screen != 0) {
+        intuition.screen_to_front(screen);
     }
+    amiga_display_ready = true;
+    if (screen != 0 && usb_mouse_present()) {
+        amiga_display.set_pointer_visible(machine, screen, true);
+    }
+}
+
+void show_amiga_screen(const BootInfo& info) {
+    start_amiga_display(info, amiga_screen);
 }
 
 void log_mouse_buttons(const char* prefix, u8 mask, i32 x, i32 y) {
@@ -1890,7 +1904,8 @@ void redraw_system_windows(void*, u32 screen) {
 void reclaim_after_task(void* ctx, u32 task);
 bool end_shell_of(void* ctx, u32 task);
 
-bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
+bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, BootMode mode) {
+    const bool boot_block = mode == BootMode::BootBlock;
     page_allocator = &pages;
     // As much fast memory as the PC can spare, chip memory always.
     u32 fast_bytes = m68k::kFastBytes;
@@ -1933,8 +1948,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     }
     jit.set_address_mask(address_mask);
     // The machine starts as an NTSC one, the standard of the default
-    // monitor's modes, until a PAL screen comes to the front.
-    g_video_timing.init(&task_host_now_us, nullptr, VideoStandard::Ntsc);
+    // monitor's modes, until a PAL screen comes to the front. A boot block
+    // starts the machine as a PAL one.
+    g_video_timing.init(&task_host_now_us, nullptr,
+                        boot_block ? VideoStandard::Pal : VideoStandard::Ntsc);
     amiga_hardware.init(g_video_timing, &task_host_now_us, nullptr);
     const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
                                                                : m68k::kChipBytes;
@@ -1962,7 +1979,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     }
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);
-    if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes)) {
+    if (!exec.init(machine, boot_block ? boot_block_free_start : free_start, m68k::kChipBytes,
+                   guest_bytes)) {
         fail("exec init failed");
         return false;
     }
@@ -2036,6 +2054,21 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
         return false;
     }
     input_device.set_sink(&input_event, nullptr);
+    if (boot_block) {
+        display_modes::configure_hombre(static_cast<u32>(info.fb.width),
+                                        static_cast<u32>(info.fb.height),
+                                        machine.mem.size > m68k::kChipBytes
+                                            ? machine.mem.size - m68k::kChipBytes
+                                            : 0);
+        if (!graphics.init(machine, exec, display)) {
+            fail("graphics init failed");
+            return false;
+        }
+        graphics.set_view_loaded(&view_loaded, nullptr);
+        start_system_copper();
+        start_amiga_display(info, 0);
+        return true;
+    }
     // A Startup-Sequence makes T: and ENV: itself; make_ram_defaults sees
     // to them once it is over, or when there is none.
     dos.defer_ram_defaults();
@@ -2731,16 +2764,18 @@ struct BootRun {
     const Drives* drives;
     const char* path;
     const char* args;
+    BootMode mode;
     u64 caller_rsp;
 };
 static constinit BootRun boot_run{};
 
 static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
-                             const Drives& drives, const char* path, const char* args);
+                             const Drives& drives, const char* path, const char* args,
+                             BootMode mode);
 
 static void boot_task_body(void* arg) {
     BootRun& run = *static_cast<BootRun*>(arg);
-    run_boot_command(*run.info, *run.pages, *run.drives, run.path, run.args);
+    run_boot_command(*run.info, *run.pages, *run.drives, run.path, run.args, run.mode);
     // With several processors the boot task ends on whichever runs it, and the
     // caller's stack is the boot processor's: the machine's work ends here.
     if (exec.multiprocessor()) {
@@ -2754,10 +2789,134 @@ static void boot_task_body(void* arg) {
     task_switch(&unused, run.caller_rsp);
 }
 
+// The program is over: the chip set's picture stops and the sad disk stays.
+[[noreturn]] void halt_boot_block(const BootInfo& info) {
+    amiga_display_ready = false;
+    boot_disk_halt(info);
+}
+
+// Says how the boot block's program ended, then halts.
+[[noreturn]] void end_boot_block(const BootInfo& info, const m68k::CpuState& cpu,
+                                 ExitReason why) {
+    serial::write("disk: ");
+    if (why == ExitReason::Returned) {
+        serial::write(cpu.d[0] == 0 ? "boot block returned\n" : "the boot block failed\n");
+    } else if (why == ExitReason::Trap && cpu.trap_number >= 32) {
+        serial::write("the program stopped: TRAP #");
+        serial::write_dec(cpu.trap_number - 32);
+        serial::write(" at pc=0x");
+        serial::write_hex(cpu.pc - 2);
+        serial::write("\n");
+    } else {
+        serial::write("the program stopped: ");
+        serial::write(m68k::exit_reason_name(why));
+        serial::write(" at pc=0x");
+        serial::write_hex(cpu.pc);
+        serial::write("\n");
+    }
+    halt_boot_block(info);
+}
+
+// Opens trackdisk.device unit 0, reads the first two sectors and calls the
+// code at offset 12 with A1 at the request and A6 at SysBase, as Kickstart
+// hands a boot block the machine.
+[[noreturn]] void run_boot_block_program(const BootInfo& info) {
+    constexpr u32 kTaskNameBytes = 16;
+    constexpr u32 kDeviceNameBytes = 24;
+    constexpr u32 kStackBytes = 4096;
+    constexpr u32 kBlockBytes = 1024;
+    static constexpr char kTaskName[] = "boot block";
+    static constexpr char kDeviceName[] = "trackdisk.device";
+
+    const u32 task = exec.alloc_mem(ndk::TC_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 strings = exec.alloc_mem(kTaskNameBytes + kDeviceNameBytes,
+                                       ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 stack =
+        exec.alloc_mem(kStackBytes, ndk::MEMF_CHIP | ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 ioreq =
+        exec.alloc_mem(ndk::IOSTD_SIZE, ndk::MEMF_CHIP | ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 buffer =
+        exec.alloc_mem(kBlockBytes, ndk::MEMF_CHIP | ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (task == 0 || strings == 0 || stack == 0 || ioreq == 0 || buffer == 0) {
+        fail("boot block: no memory");
+        halt_boot_block(info);
+    }
+    const u32 stack_top = stack + kStackBytes;
+    const u32 device_name = strings + kTaskNameBytes;
+    native::Bus b(machine);
+    for (u32 i = 0; i < sizeof kTaskName; ++i) {
+        b.w8(strings + i, static_cast<u8>(kTaskName[i]));
+    }
+    for (u32 i = 0; i < sizeof kDeviceName; ++i) {
+        b.w8(device_name + i, static_cast<u8>(kDeviceName[i]));
+    }
+    b.w8(task + ndk::LN_TYPE, ndk::NT_TASK);
+    b.w8(task + ndk::LN_PRI, 0);
+    b.w32(task + ndk::LN_NAME, strings);
+    b.w32(task + ndk::TC_SIGALLOC, 0x0000FFFF);
+    b.w32(task + ndk::TC_SPLOWER, stack);
+    b.w32(task + ndk::TC_SPUPPER, stack_top);
+    b.w32(task + ndk::TC_SPREG, stack_top);
+    if (!b.ok()) {
+        fail("boot block: bad memory");
+        halt_boot_block(info);
+    }
+    exec.set_this_task(task);
+    if (exec.multiprocessor()) {
+        task_cores_start();
+    }
+    machine.cpu.a[7] = stack_top;
+    machine.cpu.sr = 0;
+    machine.cpu.exit = ExitReason::None;
+
+    LibraryCall open{};
+    open.a[0] = device_name;
+    open.a[1] = ioreq;
+    u32 result = 0;
+    if (!exec.call_library(exec.exec_base(), exec_lvo::OpenDevice, open, result) ||
+        result != 0) {
+        fail("boot block: trackdisk open failed");
+        halt_boot_block(info);
+    }
+
+    b.w16(ioreq + ndk::io_Command, ndk::CMD_READ);
+    b.w32(ioreq + ndk::io_Data, buffer);
+    b.w32(ioreq + ndk::io_Length, kBlockBytes);
+    b.w32(ioreq + ndk::io_Offset, 0);
+    LibraryCall do_io{};
+    do_io.a[1] = ioreq;
+    if (!b.ok() || !exec.call_library(exec.exec_base(), exec_lvo::DoIO, do_io, result) ||
+        result != 0 || b.r32(ioreq + ndk::io_Actual) != kBlockBytes) {
+        fail("boot block: trackdisk read failed");
+        halt_boot_block(info);
+    }
+
+    for (u32& reg : machine.cpu.d) {
+        reg = 0;
+    }
+    for (u32 i = 0; i < 6; ++i) {
+        machine.cpu.a[i] = 0;
+    }
+    machine.cpu.a[1] = ioreq;
+    machine.cpu.a[6] = exec.exec_base();
+    machine.cpu.a[7] = stack_top;
+    machine.cpu.sr = 0;
+    machine.cpu.exit = ExitReason::None;
+    const ExitReason why = jit.call_guest(buffer + 12, block_budget);
+    end_boot_block(info, machine.cpu, why);
+}
+
 static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
-                             const Drives& drives, const char* path, const char* args) {
-    if (!start(info, pages, drives)) {
+                             const Drives& drives, const char* path, const char* args,
+                             BootMode mode) {
+    if (!start(info, pages, drives, mode)) {
+        if (mode == BootMode::BootBlock) {
+            halt_boot_block(info);
+        }
         return;
+    }
+    if (mode == BootMode::BootBlock) {
+        run_boot_block_program(info);
     }
     Console& boot = consoles[0];
     if (amiga_screen != 0) {
@@ -3057,13 +3216,28 @@ void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& 
         fail("task stack window init failed");
         return;
     }
-    boot_run = BootRun{&info, &pages, &drives, path, args, 0};
+    boot_run = BootRun{&info, &pages, &drives, path, args, BootMode::Command, 0};
     if (!monitor_reserve_task(0) ||
         !task_stacks.create(0, &boot_task_body, &boot_run, kBootStackBytes)) {
         fail("boot task stack failed");
         return;
     }
     task_switch(&boot_run.caller_rsp, task_stacks.saved_rsp(0));
+}
+
+void m68k_run_boot_block(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
+    if (!task_stacks.init_kernel(pages)) {
+        fail("task stack window init failed");
+        halt_boot_block(info);
+    }
+    boot_run = BootRun{&info, &pages, &drives, "", "", BootMode::BootBlock, 0};
+    if (!monitor_reserve_task(0) ||
+        !task_stacks.create(0, &boot_task_body, &boot_run, kBootStackBytes)) {
+        fail("boot task stack failed");
+        halt_boot_block(info);
+    }
+    task_switch(&boot_run.caller_rsp, task_stacks.saved_rsp(0));
+    halt_boot_block(info);
 }
 
 }

@@ -714,13 +714,22 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
                          disk_units);
     hard_volume_count = hard_count;
     bool hard_boot = false;
+    i32 hard_boot_priority = 0;
     for (u32 i = 0; i < hard_count; ++i) {
-        hard_boot = hard_boot || hard_volumes[i].bootable;
+        const HardVolume& hard = hard_volumes[i];
+        if (!hard.bootable) {
+            continue;
+        }
+        if (!hard_boot || hard.boot_pri > hard_boot_priority) {
+            hard_boot_priority = hard.boot_pri;
+        }
+        hard_boot = true;
     }
 
-    // DF0: or a bootable hard disk partition holds the boot volume; dos picks
-    // between them by boot priority. A DF0: without a volume waits for another
-    // disk unless a hard disk boots.
+    // DF0: is a bootable volume at priority 5, as on the Amiga; a bootable
+    // hard disk partition with a higher priority boots instead. A DF0: that
+    // cannot boot at all leaves the boot to a hard disk; without one it waits
+    // for another disk.
     if (!present[0] && !hard_boot) {
         serial::write("no boot disk\n");
         halt_with_sad_disk(info);
@@ -747,13 +756,23 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             free_image(phys_pages, boot);
         }
     }
-    if (!df0 && hard_boot) {
+    const bool boot_block = boot_loaded && verdict.kind == BootDiskKind::BootBlock;
+    const bool hard_boot_wins =
+        boot_block ? hard_disk_boots_before_df0(hard_boot, hard_boot_priority) : hard_boot;
+    if (!df0 && boot_block && !hard_boot_wins) {
+        bochs_vga_init(mmio);
+        Drives drives;
+        drives.units = &disk_units;
+        drives.floppy_units = &floppy_units;
+        m68k_run_boot_block(info, phys_pages, drives);
+    }
+    if (!df0 && hard_boot_wins) {
         if (boot_loaded) {
             serial::write("disk: DF0: not started: ");
             serial::write(boot_disk_reason(verdict));
             serial::write("\n");
         }
-    } else if (!df0 && boot_loaded) {
+    } else if (!df0 && boot_loaded && !boot_block) {
         boot = wait_for_bootable_df0(info, phys_pages, mmio, addresses[0], verdict);
         // The wait returns only a volume.
         (void)mount_disk(boot, "", drive_volumes[0]);
@@ -810,6 +829,10 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     floppy_watch_start(phys_pages, present);
     bochs_vga_init(mmio);
     m68k_run_command(info, phys_pages, drives, "C:Version", "");
+}
+
+void boot_disk_halt(const BootInfo& info) {
+    halt_with_sad_disk(info);
 }
 
 void boot_disk_poll_media(Dos& dos) {
