@@ -379,6 +379,21 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
     }
 }
 
+void RowSweep::restart(u32 rows) {
+    rows_ = rows;
+    if (at_ >= rows) {
+        at_ = 0;
+    }
+    left_ = rows;
+}
+
+u32 RowSweep::next() {
+    const u32 row = at_;
+    at_ = at_ + 1 < rows_ ? at_ + 1 : 0;
+    --left_;
+    return row;
+}
+
 void WindowTracker::invalidate() {
     for (bool& known : known_) {
         known = false;

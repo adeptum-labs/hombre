@@ -779,6 +779,34 @@ void copper_blits_run_within_the_words_allowed() {
     CHECK_EQ(r.at(0x60, kVisible), kGreen);
 }
 
+// Each frame looks at every row once, from where the frame before stopped.
+void the_row_sweep_goes_on_where_it_stopped() {
+    RowSweep sweep;
+    sweep.restart(4);
+    CHECK(!sweep.done());
+    CHECK_EQ(sweep.next(), 0u);
+    CHECK_EQ(sweep.next(), 1u);
+    // The next frame comes before the last two rows were looked at: it
+    // starts with them.
+    sweep.restart(4);
+    CHECK_EQ(sweep.next(), 2u);
+    CHECK_EQ(sweep.next(), 3u);
+    CHECK_EQ(sweep.next(), 0u);
+    CHECK_EQ(sweep.next(), 1u);
+    CHECK(sweep.done());
+    // A smaller window starts from its top when the place is past it.
+    sweep.restart(4);
+    CHECK_EQ(sweep.next(), 2u);
+    CHECK_EQ(sweep.next(), 3u);
+    sweep.restart(3);
+    CHECK_EQ(sweep.next(), 0u);
+    CHECK_EQ(sweep.next(), 1u);
+    CHECK_EQ(sweep.next(), 2u);
+    CHECK(sweep.done());
+    sweep.restart(0);
+    CHECK(sweep.done());
+}
+
 }  // namespace
 
 int main() {
@@ -808,5 +836,6 @@ int main() {
     the_beam_reads_the_list_as_it_gets_there();
     the_fetch_follows_the_registers();
     copper_blits_run_within_the_words_allowed();
+    the_row_sweep_goes_on_where_it_stopped();
     return check::finish("test_copper");
 }

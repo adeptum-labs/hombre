@@ -182,6 +182,27 @@ bool needs_overscan(const CopperFrame& frame, VideoStandard standard);
 void window_row(const CopperLine& line, const BitplaneLine& planes, const DisplayWindow& window,
                 u32* rgb);
 
+// The rows of a window a drawing looks at, a bounded number at a time: each
+// frame looks at every row once, from the row the frame before stopped at,
+// so that a window too large to draw before the next frame comes still has
+// every row drawn in turn rather than its top ones alone.
+class RowSweep {
+public:
+    // A new frame of rows rows: each is to be looked at again, from where
+    // the last frame stopped.
+    void restart(u32 rows);
+    // Whether every row of the frame has been looked at.
+    bool done() const { return left_ == 0; }
+    // The row to look at next, which then counts as looked at. Only while
+    // not done.
+    u32 next();
+
+private:
+    u32 rows_ = 0;
+    u32 at_ = 0;
+    u32 left_ = 0;
+};
+
 // The window's lines as last drawn, to tell which a new frame changes.
 class WindowTracker {
 public:

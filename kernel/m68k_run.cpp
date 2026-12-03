@@ -188,8 +188,8 @@ constinit RawKeyTracker raw_tracker{};
 constinit u8 raw_mouse_buttons = 0;
 
 // The chip set's display: the copper's last whole frame, the frame it was
-// run for and its standard, whether that frame is drawn, the row its
-// drawing goes on from, whether the window is the overscan one, and
+// run for and its standard, whether that frame is drawn, the rows its
+// drawing has still to look at, whether the window is the overscan one, and
 // whether the display shows it; and the frame the copper runs through now,
 // with its number and standard. The tick of the boot processor alone
 // touches these. The frames and the tracker, too large for the kernel
@@ -201,7 +201,7 @@ constinit WindowTracker* copper_window = nullptr;
 constinit u64 copper_frame_number = ~0ull;
 constinit VideoStandard copper_standard = VideoStandard::Ntsc;
 constinit bool copper_drawn = true;
-constinit u32 copper_draw_row = 0;
+constinit RowSweep copper_sweep{};
 constinit bool copper_overscan = false;
 constinit bool chipset_shown = false;
 constinit CopperBeam copper_beam{};
@@ -2772,7 +2772,7 @@ void run_copper(const VideoNow& now) {
             copper_standard = copper_beam_standard;
             copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
             copper_drawn = false;
-            copper_draw_row = 0;
+            copper_sweep.restart(display_window(copper_standard, copper_overscan).height);
         }
         const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
                                                                    : m68k::kChipBytes;
@@ -2789,21 +2789,21 @@ void run_copper(const VideoNow& now) {
 // inside a frame.
 constexpr u64 kChipsetPixelsPerTick = 98304;
 
-// Draws the window's lines the frame changed from the row the drawing got
-// to on, all of them when whole, until the tick's pixels are stored. True
-// once the last row is done.
+// Draws the window's lines the frame changed, all of them when whole, until
+// the tick's pixels are stored: the sweep goes on from the row the last
+// tick, or the last frame, stopped at. True once every row is done.
 template <typename Put>
 bool draw_copper_lines(Put put, bool whole) {
+    const DisplayWindow window = display_window(copper_standard, copper_overscan);
     if (whole) {
         copper_window->invalidate();
-        copper_draw_row = 0;
+        copper_sweep.restart(window.height);
     }
-    const DisplayWindow window = display_window(copper_standard, copper_overscan);
     // The boot processor's tick alone draws: the row stays off its stack.
     static u32 pixels[kMaxWindowColumns];
     u64 stored = 0;
-    for (; copper_draw_row < window.height && stored < kChipsetPixelsPerTick; ++copper_draw_row) {
-        const u32 row = copper_draw_row;
+    while (!copper_sweep.done() && stored < kChipsetPixelsPerTick) {
+        const u32 row = copper_sweep.next();
         const CopperLine& line = copper_frame->line[window.first_line + row];
         const BitplaneLine& planes = copper_frame->bitplanes[window.first_line + row];
         if (copper_window->changed(row, line, planes)) {
@@ -2811,7 +2811,7 @@ bool draw_copper_lines(Put put, bool whole) {
             stored += put(row, pixels) + 1;
         }
     }
-    return copper_draw_row >= window.height;
+    return copper_sweep.done();
 }
 
 // The video standard BEAMCON0's PAL bit picks while a program has the
