@@ -69,6 +69,9 @@ constexpr u32 kGfxBaseSize = 0x228;
 // the copper over gives back.
 constexpr u32 gb_ActiView = 34;
 constexpr u32 gb_copinit = 38;
+// The list the system's list jumps to through COP2LC, the long frame's: a
+// program that gives the copper back writes it to COP2LC, as on an Amiga.
+constexpr u32 gb_LOFlist = 50;
 // The system's copper list is the end of a list alone: the display shows
 // the front screen while COP1LC points at it, without running it.
 // The system's copper list: as on an Amiga it ends by jumping to the list
@@ -1639,11 +1642,12 @@ struct GraphicsNatives {
     // screen whichever it is, so ActiView follows, and COP2LC goes back to
     // the system's end, as LoadView writes it on an Amiga: a program that
     // put a list of its own there and gives the display back this way
-    // stops showing it.
+    // stops showing it. LOFlist names that end again.
     static void load_view(void* ctx, Machine& m) {
         Graphics& g = of(ctx);
         Bus b(m);
         b.w32(g.base_ + gb_ActiView, m.cpu.a[1]);
+        b.w32(g.base_ + gb_LOFlist, g.system_view_list());
         if (g.view_loaded_ != nullptr) {
             g.view_loaded_(g.view_loaded_ctx_);
         }
@@ -3592,6 +3596,7 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
         b.w16(copinit + i * 2, kCopperListEnd[i]);
     }
     b.w32(base + gb_copinit, copinit);
+    b.w32(base + gb_LOFlist, copinit + kViewListOffset);
     const u32 fonts = base + gb_TextFonts;
     b.w32(fonts + ndk::LH_HEAD, fonts + ndk::LH_TAIL);
     b.w32(fonts + ndk::LH_TAIL, 0);

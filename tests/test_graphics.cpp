@@ -3596,8 +3596,9 @@ void wait_tof_waits_for_the_next_frame() {
 }
 
 // gb_copinit points at the system's copper list, in chip memory, which
-// jumps through COP2LC to the end that follows it; LoadView makes its view
-// GfxBase's ActiView and tells Hombre, which points COP2LC back there.
+// jumps through COP2LC to the end that follows it and that gb_LOFlist
+// names; LoadView makes its view GfxBase's ActiView and tells Hombre,
+// which points COP2LC back there.
 void load_view_and_the_system_copper_list() {
     GfxRig r;
     u32 loaded = 0;
@@ -3612,10 +3613,14 @@ void load_view_and_the_system_copper_list() {
     CHECK_EQ(b.r16(copinit + 4), 0xFFFFu);
     CHECK_EQ(b.r16(copinit + 6), 0xFFFEu);
     CHECK_EQ(r.graphics.system_view_list(), copinit + 4);
+    // LOFlist names the end COP2LC holds while the system draws.
+    CHECK_EQ(b.r32(base + 50), copinit + 4);
     CHECK_EQ(b.r32(base + 34), 0u);
+    b.w32(base + 50, 0);
     r.cpu().a[1] = kData;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
     CHECK_EQ(b.r32(base + 34), kData);
+    CHECK_EQ(b.r32(base + 50), copinit + 4);
     CHECK_EQ(loaded, 1u);
     r.cpu().a[1] = 0;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
