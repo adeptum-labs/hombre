@@ -7633,6 +7633,41 @@ void forbid_watch_ends_a_forbid_only_with_all_three() {
     g_exec.set_task_host(TaskHost{});
 }
 
+// A task holding Forbid keeps the poll out, but its slice ends still call
+// the host's forbidden poll, which plays the sound on; without a slice end
+// nothing is called, and after Permit the poll comes back in its place.
+u32 forbidden_polls = 0;
+void count_forbidden_poll(void*) { ++forbidden_polls; }
+
+void a_forbid_leaves_the_forbidden_poll_its_slice_ends() {
+    Rig r;
+    FakeHostState host{};
+    forbidden_polls = 0;
+    TaskHost fake = make_fake_host(host);
+    fake.forbidden_poll = count_forbidden_poll;
+    g_exec.set_task_host(fake);
+    CHECK(g_exec.add_timer_hook(TimerHook{[](void*, u64) {}, always_pending, nullptr}));
+    make_test_task(r, kData);
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    host.poll_calls = 0;
+
+    ExecTest::preempt(g_exec);
+    CHECK_EQ(forbidden_polls, 0u);
+    host.slice_over = true;
+    ExecTest::preempt(g_exec);
+    ExecTest::preempt(g_exec);
+    CHECK_EQ(forbidden_polls, 2u);
+    CHECK_EQ(host.poll_calls, 0u);
+
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    const u32 after_permit = forbidden_polls;
+    const u32 polls = host.poll_calls;
+    ExecTest::preempt(g_exec);
+    CHECK_EQ(forbidden_polls, after_permit);
+    CHECK_EQ(host.poll_calls, polls + 1);
+    g_exec.set_task_host(TaskHost{});
+}
+
 // A demo that holds Forbid with no gadget pressed, or with no input
 // waiting, or one that has not held it long enough, keeps it.
 void forbid_watch_leaves_a_forbid_missing_any_condition() {
@@ -9264,6 +9299,7 @@ int main() {
     an_inline_enable_serves_the_slice_end_owed_at_once();
     an_end_taken_by_a_yields_poll_ends_the_run_at_once();
     forbid_watch_ends_a_forbid_only_with_all_three();
+    a_forbid_leaves_the_forbidden_poll_its_slice_ends();
     forbid_watch_leaves_a_forbid_missing_any_condition();
     forbid_watch_clock_restarts_after_permit_and_wait();
     forbid_watch_logs_once_per_task();

@@ -477,6 +477,11 @@ struct TaskHost {
     // Makes room for what the host keeps of task id, before the task is made:
     // false when there is no memory for it. Optional.
     bool (*reserve)(void* ctx, u32 id) = nullptr;
+    // Looks after what goes on while the calling processor's task holds
+    // Forbid, at its slice end, in place of poll: the sound, which plays on
+    // as Paula's DMA and audio.device's interrupts do. Holding the lock.
+    // Optional.
+    void (*forbidden_poll)(void* ctx) = nullptr;
 };
 
 // What the watch on a long Forbid asks the kernel, which knows the windows

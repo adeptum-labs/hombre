@@ -1315,6 +1315,11 @@ void task_host_poll(void*) {
     boot_disk_poll(dos, exec);
 }
 
+// A task holding Forbid keeps the polls out, but not its sound.
+void task_host_forbidden_poll(void*) {
+    pump_audio();
+}
+
 bool hook_trampoline(void*) {
     task_host_poll(nullptr);
     idle_wait();
@@ -1932,6 +1937,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
                   &task_host_slice_over, &task_host_poll,   &hook_trampoline,
                   &task_host_now_us,     nullptr};
     host.reserve = &task_host_reserve;
+    host.forbidden_poll = &task_host_forbidden_poll;
     // With more processors than the boot one, the tasks run on all of them.
     const u32 cores = task_cores_prepare(task_stacks, &core_entry);
     if (cores > 1) {
