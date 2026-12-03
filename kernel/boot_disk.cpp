@@ -764,6 +764,10 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         Drives drives;
         drives.units = &disk_units;
         drives.floppy_units = &floppy_units;
+        for (u32 n = 0; n < kFloppyDrives; ++n) {
+            drives.floppy_image[n] = drive_images[n].data;
+            drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
+        }
         m68k_run_boot_block(info, phys_pages, drives);
     }
     if (!df0 && hard_boot_wins) {

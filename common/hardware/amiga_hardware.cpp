@@ -114,6 +114,10 @@ void AmigaHardware::set_chip_memory(u8* base, u32 size) {
     custom_.set_chip_memory(base, size);
 }
 
+void AmigaHardware::set_floppy_image(u32 drive, const u8* image, u32 bytes) {
+    custom_.floppies().set_image(drive, image, bytes);
+}
+
 void AmigaHardware::set_left_button(bool pressed) {
     cia_a_.set_input(kLeftButton, !pressed);
 }
@@ -149,7 +153,11 @@ u32 AmigaHardware::read_byte(u32 addr, const VideoNow& video) {
     }
     if (is_cia(addr)) {
         if (selects_cia_a(addr)) {
-            return cia_a_.read(cia_register(addr), video.frames, video.eclocks);
+            const u32 reg = cia_register(addr);
+            if (reg == Cia::PRA) {
+                cia_a_.set_inputs(custom_.floppies().status(), 0x3C);
+            }
+            return cia_a_.read(reg, video.frames, video.eclocks);
         }
         if (selects_cia_b(addr)) {
             return cia_b_.read(cia_register(addr), video.lines, video.eclocks);
@@ -190,7 +198,11 @@ void AmigaHardware::write_byte(u32 addr, u8 value, const VideoNow& video) {
         if (selects_cia_a(addr)) {
             cia_a_.write(cia_register(addr), value, video.frames, video.eclocks);
         } else if (selects_cia_b(addr)) {
-            cia_b_.write(cia_register(addr), value, video.lines, video.eclocks);
+            const u32 reg = cia_register(addr);
+            if (reg == Cia::PRB) {
+                custom_.floppies().write_prb(value);
+            }
+            cia_b_.write(reg, value, video.lines, video.eclocks);
         }
         return;
     }

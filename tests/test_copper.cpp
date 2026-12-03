@@ -809,6 +809,23 @@ void the_row_sweep_goes_on_where_it_stopped() {
 
 }  // namespace
 
+// Without a copper list the frame is the registers themselves: each line
+// starts in COLOR00, and a later write to it is seen by the next frame.
+void a_static_frame_shows_the_registers() {
+    Rig r;
+    r.chips.write_word(CustomChips::COLOR00, kGreen);
+    static_copper_frame(CopperMemory{r.memory.data(), static_cast<u32>(r.memory.size())}, r.chips,
+                        kNtscTiming, *r.frame);
+    CHECK_EQ(r.frame->lines, 263u);
+    CHECK_EQ(r.at(0, 0), kGreen);
+    CHECK_EQ(r.at(262, 0xE2), kGreen);
+
+    r.chips.write_word(CustomChips::COLOR00, kBlue);
+    static_copper_frame(CopperMemory{r.memory.data(), static_cast<u32>(r.memory.size())}, r.chips,
+                        kNtscTiming, *r.frame);
+    CHECK_EQ(r.at(100, 0x60), kBlue);
+}
+
 int main() {
     an_empty_list_keeps_the_colour_the_register_holds();
     wait_and_move_make_a_bar();
@@ -837,5 +854,6 @@ int main() {
     the_fetch_follows_the_registers();
     copper_blits_run_within_the_words_allowed();
     the_row_sweep_goes_on_where_it_stopped();
+    a_static_frame_shows_the_registers();
     return check::finish("test_copper");
 }

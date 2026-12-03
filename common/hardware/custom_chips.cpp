@@ -45,6 +45,7 @@ void apply_set_clear(Relaxed<u16>& reg, u16 value, u16 mask) {
 void CustomChips::reset() {
     blitter_.reset();
     paula_.reset();
+    floppy_.reset();
     dmacon_.store(0);
     intena_.store(0);
     intreq_.store(0);
@@ -76,10 +77,23 @@ void CustomChips::reset() {
     for (Relaxed<u16>& colour : colours_) {
         colour.store(0);
     }
+    for (Relaxed<u16>& word : dskpt_) {
+        word.store(0);
+    }
+    dsklen_.store(0);
+    dsksync_.store(0);
+    chip_memory_ = nullptr;
+    chip_bytes_ = 0;
+    dsk_armed_ = false;
+    dsk_active_ = false;
+    dsk_write_ = false;
+    dsk_end_us_ = 0;
 }
 
 void CustomChips::set_chip_memory(u8* base, u32 size) {
     blitter_.set_memory(base, size);
+    chip_memory_ = base;
+    chip_bytes_ = base != nullptr ? size : 0;
 }
 
 void CustomChips::set_right_button(bool pressed) {
@@ -94,6 +108,7 @@ void CustomChips::set_bplpt(u32 index, u32 addr) {
 }
 
 u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
+    poll_disk_dma(video.now_us);
     switch (reg) {
         case DMACONR:
             return static_cast<u16>(dmacon_.load() |
@@ -113,6 +128,9 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
             return potgor_.load();
         case SERDATR:
             return 0x3800;
+        case DSKBYTR:
+            return static_cast<u16>((dsk_active_ ? 0x4000 : 0) |
+                                    (dsk_active_ && dsk_write_ ? 0x2000 : 0));
         case INTENAR:
             return intena_.load();
         case INTREQR: {
@@ -139,7 +157,11 @@ bool CustomChips::vertical_blank_requested(u64 frame) {
 }
 
 void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
-    write_word(reg, value, video.frames);
+    if (reg == DSKLEN) {
+        write_dsklen(value, video.now_us);
+    } else {
+        write_word(reg, value, video.frames);
+    }
     if (reg == Blitter::BLTSIZE) {
         // The blit is done in memory already; BBUSY shows it running for
         // its cycles, rounded up to whole microseconds.
@@ -154,6 +176,10 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
         case DMACON:
             apply_set_clear(dmacon_, value, kDmaconMask);
             paula_.set_dmacon(dmacon_.load());
+            if ((dmacon_.load() & (kDmaEnable | kDiskDma)) != (kDmaEnable | kDiskDma)) {
+                dsk_armed_ = false;
+                dsk_active_ = false;
+            }
             break;
         case INTENA:
             apply_set_clear(intena_, value, kIntMask);
@@ -177,6 +203,13 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
         case COP2LCH:
         case COP2LCL:
             cop2lc_[(reg - COP2LCH) / 2].store(value);
+            break;
+        case DSKPTH:
+        case DSKPTL:
+            dskpt_[(reg - DSKPTH) / 2].store(value);
+            break;
+        case DSKSYNC:
+            dsksync_.store(value);
             break;
         case DDFSTRT:
             ddfstrt_.store(value & kFetchMask);
@@ -224,6 +257,63 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             }
             break;
     }
+}
+
+void CustomChips::write_dsklen(u16 value, u64 now_us) {
+    dsklen_.store(value);
+    if ((value & kDiskStart) == 0) {
+        dsk_armed_ = false;
+        dsk_active_ = false;
+        return;
+    }
+    if (!dsk_armed_) {
+        dsk_armed_ = true;
+        return;
+    }
+    dsk_armed_ = false;
+    start_disk_dma(value, now_us);
+}
+
+void CustomChips::start_disk_dma(u16 value, u64 now_us) {
+    const u32 length = value & kDiskLength;
+    const u32 needed = kDmaEnable | kDiskDma;
+    if (length == 0 || chip_memory_ == nullptr || (dmacon_.load() & needed) != needed) {
+        dsk_active_ = false;
+        return;
+    }
+    dsk_write_ = (value & kDiskWrite) != 0;
+    dsk_end_us_ = now_us + u64{length} * 2;
+    dsk_active_ = true;
+    const u32 pointer = long_of(dskpt_);
+    if (pointer >= chip_bytes_ || dsk_write_) {
+        return;
+    }
+    const bool word_sync = (adkcon_.load() & kWordSync) != 0;
+    if (!floppy_.begin_read(word_sync, dsksync_.load())) {
+        dsk_active_ = false;
+        return;
+    }
+    if (word_sync) {
+        intreq_.fetch_or(kDiskSyncInterrupt);
+    }
+    const u32 capacity = (chip_bytes_ - pointer) / 2;
+    const u32 count = length < capacity ? length : capacity;
+    for (u32 i = 0; i < count; ++i) {
+        u16 word = 0;
+        if (!floppy_.next_word(word)) {
+            break;
+        }
+        chip_memory_[pointer + 2 * i] = static_cast<u8>(word >> 8);
+        chip_memory_[pointer + 2 * i + 1] = static_cast<u8>(word);
+    }
+}
+
+void CustomChips::poll_disk_dma(u64 now_us) {
+    if (!dsk_active_ || now_us < dsk_end_us_) {
+        return;
+    }
+    dsk_active_ = false;
+    intreq_.fetch_or(kDiskBlockInterrupt);
 }
 
 }

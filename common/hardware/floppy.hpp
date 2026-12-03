@@ -1,0 +1,95 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "../types.hpp"
+
+// The Amiga's floppy drives as the disk hardware sees them: four drives on
+// the CIA-B control lines, each a read-only ADF image, with the tracks
+// synthesized in the AmigaDOS MFM format for Paula's disk DMA.
+
+namespace hombre {
+
+inline constexpr u32 kFloppySectorBytes = 512;
+inline constexpr u32 kFloppyEncodedSectorBytes = 1088;
+inline constexpr u32 kFloppyTrackBytes = 12668;
+inline constexpr u32 kFloppyHighTrackBytes = 25336;
+inline constexpr u32 kFloppyMaxTrackBytes = kFloppyHighTrackBytes;
+inline constexpr u32 kFloppyMaxSectors = 22;
+inline constexpr u32 kFloppyTracks = 160;
+inline constexpr u32 kFloppyCylinders = 80;
+
+// Fills out with the MFM byte stream of track of an ADF image: the standard
+// AmigaDOS sectors and the gap that follows them. Returns the bytes written,
+// 0 when the image is too small or out is too short.
+u32 floppy_mfm_track(const u8* image, u32 bytes, u32 track, u8* out, u32 capacity);
+
+class FloppyDrives {
+public:
+    static constexpr u32 kDrives = 4;
+
+    void reset();
+    // The ADF image in a drive, read-only, null for none.
+    void set_image(u32 drive, const u8* image, u32 bytes);
+    // The control lines of CIA-B port B, as written: /STEP, /DIR, /SIDE,
+    // /SEL0 to /SEL3 and /MTR. A select falling while /MTR is low latches
+    // the drive's motor on; a direction bit high steps towards track 0.
+    void write_prb(u8 value);
+    // CIA-A port A's drive inputs, bits 2 to 5, high when inactive: /CHNG,
+    // /WPRO, /TK0 and /RDY.
+    u8 status() const;
+    // Starts a read of the selected drive's track. With word_sync, the
+    // words that follow the next word equal to sync are read. False when no
+    // drive with an image is selected, or no sync word is ahead.
+    bool begin_read(bool word_sync, u16 sync);
+    // The next word of the read, moving the drive's rotational position on.
+    bool next_word(u16& out);
+
+private:
+    struct Drive {
+        const u8* image;
+        u32 bytes;
+        u32 cylinder;
+        bool motor;
+        u32 word_position;
+    };
+
+    bool ensure_track(const Drive& drive);
+    u16 word_at(u32 position) const;
+
+    // No initialisers: a static instance stays constant initialised, and
+    // reset() sets every one before use.
+    Drive drives_[kDrives];
+    u8 prb_;
+    u32 selected_;
+    u32 side_;
+    u32 reading_;
+    u32 track_bytes_;
+    u32 cached_track_;
+    const u8* cached_image_;
+    u32 cached_bytes_;
+    u8 track_[kFloppyMaxTrackBytes];
+};
+
+}

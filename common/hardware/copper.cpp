@@ -83,6 +83,31 @@ bool reached(u64 pos, u16 first, u16 second) {
     return (beam_bits(pos) & enabled) >= (first & kPositionBits & enabled);
 }
 
+// Reads a line's planes, as far as it shows them, and moves each pointer on
+// past them and its modulo. A word outside chip memory, or in the hardware's
+// addresses within it, reads 0.
+void fetch_planes(const CopperMemory& memory, CustomChips& chips, u32 line, BitplaneLine& out) {
+    out.planes = 0;
+    if (!in_vertical_window(chips.diwstrt(), chips.diwstop(), line)) {
+        return;
+    }
+    const PlaneFetch fetch = plane_fetch(chips);
+    begin_line(chips, fetch, out);
+    for (u32 plane = 0; plane < fetch.planes; ++plane) {
+        const u32 at = chips.bplpt(plane);
+        for (u32 word = 0; out.planes != 0 && word < fetch.words; ++word) {
+            u16 value = 0;
+            if (!memory.read_word(at + word * 2, value)) {
+                value = 0;
+            }
+            out.data[plane][word] = value;
+        }
+        const u16 modulo = plane % 2 == 0 ? chips.bpl1mod() : chips.bpl2mod();
+        const i32 step = static_cast<i32>(fetch.words * 2) + static_cast<i16>(modulo);
+        chips.set_bplpt(plane, at + static_cast<u32>(step));
+    }
+}
+
 }
 
 void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
@@ -253,30 +278,8 @@ void CopperBeam::fetch_lines_before(u64 pos) {
     }
 }
 
-// Reads the line's planes, as far as it shows them, and moves each pointer
-// on past them and its modulo. A word outside chip memory, or in the
-// hardware's addresses within it, reads 0.
 void CopperBeam::fetch_line(u32 line) {
-    BitplaneLine& out = out_->bitplanes[line];
-    out.planes = 0;
-    if (!in_vertical_window(chips_->diwstrt(), chips_->diwstop(), line)) {
-        return;
-    }
-    const PlaneFetch fetch = plane_fetch(*chips_);
-    begin_line(*chips_, fetch, out);
-    for (u32 plane = 0; plane < fetch.planes; ++plane) {
-        const u32 at = chips_->bplpt(plane);
-        for (u32 word = 0; out.planes != 0 && word < fetch.words; ++word) {
-            u16 value = 0;
-            if (!memory_.read_word(at + word * 2, value)) {
-                value = 0;
-            }
-            out.data[plane][word] = value;
-        }
-        const u16 modulo = plane % 2 == 0 ? chips_->bpl1mod() : chips_->bpl2mod();
-        const i32 step = static_cast<i32>(fetch.words * 2) + static_cast<i16>(modulo);
-        chips_->set_bplpt(plane, at + static_cast<u32>(step));
-    }
+    fetch_planes(memory_, *chips_, line, out_->bitplanes[line]);
 }
 
 void CopperBeam::change_colour(u16 colour) {
@@ -332,6 +335,21 @@ void run_copper_frame(const CopperMemory& memory, CustomChips& chips,
     CopperBeam beam;
     beam.start(memory, chips, timing, out, frame);
     beam.finish();
+}
+
+void static_copper_frame(const CopperMemory& memory, CustomChips& chips,
+                         const StandardTiming& timing, CopperFrame& out) {
+    const u32 lines =
+        timing.lines_per_frame < kCopperMaxLines ? timing.lines_per_frame : kCopperMaxLines;
+    out.lines = lines;
+    out.instructions = 0;
+    const u16 colour = chips.colour(0);
+    for (u32 line = 0; line < lines; ++line) {
+        CopperLine& at = out.line[line];
+        at.count = 1;
+        at.segments[0] = CopperSegment{0, colour};
+        fetch_planes(memory, chips, line, out.bitplanes[line]);
+    }
 }
 
 DisplayWindow display_window(VideoStandard standard, bool overscan) {

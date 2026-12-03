@@ -1,0 +1,263 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "hardware/amiga_hardware.hpp"
+#include "hardware/floppy.hpp"
+#include "check.hpp"
+
+#include <algorithm>
+#include <vector>
+
+using namespace hombre;
+
+namespace {
+
+constexpr u32 kDiskBytes = 901120;
+constexpr u32 kSectors = 11;
+constexpr u32 kMfmMask = 0x55555555;
+constexpr u32 kMfmSync = 0x4489;
+constexpr u32 kSectorValues = 256;
+constexpr u32 kHeaderValues = 10;
+constexpr u32 kDecodedBytes = (kHeaderValues + 2 + 2 + kSectorValues) * 4;
+
+u16 get16(const u8* p) {
+    return static_cast<u16>((u32{p[0]} << 8) | u32{p[1]});
+}
+
+u32 get32(const u8* p) {
+    return (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
+}
+
+u32 value_at(const u8* p) {
+    return get32(p) & kMfmMask;
+}
+
+u32 joined(u32 odd, u32 even) {
+    return (odd << 1) | even;
+}
+
+std::vector<u8> make_image() {
+    std::vector<u8> image(kDiskBytes);
+    for (usize i = 0; i < image.size(); ++i) {
+        image[i] = static_cast<u8>((i * 31 + (i >> 9) * 17) & 0xFF);
+    }
+    return image;
+}
+
+struct DecodedSector {
+    u32 track;
+    u32 sector;
+    u32 offset;
+    std::vector<u8> data;
+};
+
+bool decode_at(const u8* at, usize left, DecodedSector& out) {
+    if (left < kDecodedBytes) {
+        return false;
+    }
+    u32 header_sum = 0;
+    for (u32 i = 0; i < kHeaderValues; ++i) {
+        header_sum ^= value_at(at + i * 4);
+    }
+    const u32 info = joined(value_at(at), value_at(at + 4));
+    if (header_sum != joined(value_at(at + 40), value_at(at + 44))) {
+        return false;
+    }
+    u32 data_sum = 0;
+    for (u32 i = 0; i < kSectorValues; ++i) {
+        data_sum ^= value_at(at + 56 + i * 4);
+    }
+    if (data_sum != joined(value_at(at + 48), value_at(at + 52))) {
+        return false;
+    }
+    if ((info >> 24) != 0xFF) {
+        return false;
+    }
+    out.track = (info >> 16) & 0xFF;
+    out.sector = (info >> 8) & 0xFF;
+    out.offset = info & 0xFF;
+    out.data.resize(512);
+    for (u32 i = 0; i < 128; ++i) {
+        const u32 data = joined(value_at(at + 56 + i * 4), value_at(at + 56 + (128 + i) * 4));
+        out.data[4 * i] = static_cast<u8>(data >> 24);
+        out.data[4 * i + 1] = static_cast<u8>(data >> 16);
+        out.data[4 * i + 2] = static_cast<u8>(data >> 8);
+        out.data[4 * i + 3] = static_cast<u8>(data);
+    }
+    return true;
+}
+
+std::vector<DecodedSector> decode_stream(const u8* bytes, usize size) {
+    std::vector<DecodedSector> out;
+    usize at = 0;
+    while (at + 2 <= size) {
+        if (get16(bytes + at) != kMfmSync) {
+            at += 2;
+            continue;
+        }
+        usize after = at + 2;
+        DecodedSector sector;
+        if (decode_at(bytes + after, size - after, sector)) {
+            out.push_back(sector);
+            at = after + kDecodedBytes;
+            continue;
+        }
+        if (after + 2 <= size && get16(bytes + after) == kMfmSync) {
+            after += 2;
+            if (decode_at(bytes + after, size - after, sector)) {
+                out.push_back(sector);
+                at = after + kDecodedBytes;
+                continue;
+            }
+        }
+        at += 2;
+    }
+    return out;
+}
+
+void mfm_track_decodes_to_the_adf_sectors() {
+    const std::vector<u8> image = make_image();
+    std::vector<u8> track(kFloppyTrackBytes);
+    CHECK_EQ(floppy_mfm_track(image.data(), static_cast<u32>(image.size()), 125, track.data(),
+                              static_cast<u32>(track.size())),
+             kFloppyTrackBytes);
+    const std::vector<DecodedSector> sectors =
+        decode_stream(track.data(), track.size());
+    CHECK_EQ(sectors.size(), kSectors);
+    for (const DecodedSector& sector : sectors) {
+        CHECK_EQ(sector.track, 125u);
+        CHECK(sector.sector < kSectors);
+        CHECK_EQ(sector.offset, kSectors - sector.sector);
+        const u32 base = (125 * kSectors + sector.sector) * kFloppySectorBytes;
+        CHECK(std::equal(sector.data.begin(), sector.data.end(), image.begin() + base));
+    }
+}
+
+void a_drive_steps_and_reports_its_state() {
+    const std::vector<u8> image = make_image();
+    FloppyDrives drives;
+    drives.reset();
+    drives.set_image(0, image.data(), static_cast<u32>(image.size()));
+
+    drives.write_prb(0x7F);  // every select high, motor off
+    drives.write_prb(0x73);  // DF0, motor on, side 1, outwards
+    CHECK_EQ(drives.status() & 0x20u, 0u);  // /RDY low
+    CHECK_EQ(drives.status() & 0x10u, 0u);  // /TK0 low
+    CHECK_EQ(drives.status() & 0x08u, 0u);  // /WPRO low
+
+    drives.write_prb(0x71);  // inwards
+    for (u32 step = 0; step < 62; ++step) {
+        drives.write_prb(0x70);
+        drives.write_prb(0x71);
+    }
+    CHECK_EQ(drives.status() & 0x10u, 0x10u);
+
+    drives.write_prb(0x73);  // outwards again
+    for (u32 step = 0; step < 62; ++step) {
+        drives.write_prb(0x72);
+        drives.write_prb(0x73);
+    }
+    CHECK_EQ(drives.status() & 0x10u, 0u);
+
+    drives.write_prb(0xFD);  // motor off, all drives deselected
+    drives.write_prb(0xF5);  // pulse /SEL0 while /MTR is high
+    drives.write_prb(0xFD);
+    CHECK_EQ(drives.status() & 0x20u, 0x20u);
+}
+
+struct FakeClock {
+    u64 now = 0;
+
+    static u64 read(void* ctx) { return static_cast<FakeClock*>(ctx)->now; }
+};
+
+struct DmaRig {
+    FakeClock clock;
+    VideoTiming timing{};
+    AmigaHardware hardware;
+    std::vector<u8> memory = std::vector<u8>(0x10000);
+
+    explicit DmaRig(const std::vector<u8>& image) {
+        timing.init(FakeClock::read, &clock, VideoStandard::Pal);
+        hardware.init(timing, FakeClock::read, &clock);
+        hardware.set_chip_memory(memory.data(), static_cast<u32>(memory.size()));
+        hardware.set_floppy_image(0, image.data(), static_cast<u32>(image.size()));
+    }
+
+    void prb(u8 value) { hardware.write(0xBFD100, 1, value); }
+    u32 pra() { return hardware.read(0xBFE001, 1); }
+    void word(u32 reg, u16 value) { hardware.write(0xDFF000 + reg, 2, value); }
+    u16 read(u32 reg) { return static_cast<u16>(hardware.read(0xDFF000 + reg, 2)); }
+};
+
+void disk_dma_reads_a_track_and_raises_dskblk_late() {
+    const std::vector<u8> image = make_image();
+    DmaRig rig(image);
+
+    rig.prb(0x7F);
+    rig.prb(0x73);  // DF0, motor on, side 1, outwards
+    rig.prb(0x71);  // inwards
+    for (u32 step = 0; step < 62; ++step) {
+        rig.prb(0x70);
+        rig.prb(0x71);
+    }
+    CHECK_EQ(rig.pra() & 0x20, 0u);  // /RDY low
+    CHECK_EQ(rig.pra() & 0x10, 0x10u);
+
+    rig.word(CustomChips::DMACON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kDmaEnable |
+                              CustomChips::kDiskDma));
+    rig.word(CustomChips::ADKCON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kWordSync | 0x1100));
+    rig.word(CustomChips::DSKPTH, 0);
+    rig.word(CustomChips::DSKPTL, 0x1000);
+    rig.word(CustomChips::DSKSYNC, static_cast<u16>(kMfmSync));
+    rig.word(CustomChips::DSKLEN, 0x9980);
+    rig.word(CustomChips::DSKLEN, 0x9980);
+
+    CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) == 0);
+    CHECK((rig.read(CustomChips::DSKBYTR) & 0x4000) != 0);
+    rig.clock.now = 13055;
+    CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) == 0);
+    rig.clock.now = 13056;
+    CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) != 0);
+    CHECK((rig.read(CustomChips::DSKBYTR) & 0x4000) == 0);
+
+    const std::vector<DecodedSector> sectors = decode_stream(rig.memory.data() + 0x1000, 6528 * 2);
+    CHECK_EQ(sectors.size(), kSectors);
+    for (const DecodedSector& sector : sectors) {
+        CHECK_EQ(sector.track, 125u);
+        CHECK(sector.sector < kSectors);
+        const u32 base = (125 * kSectors + sector.sector) * kFloppySectorBytes;
+        CHECK(std::equal(sector.data.begin(), sector.data.end(), image.begin() + base));
+    }
+}
+
+}
+
+int main() {
+    mfm_track_decodes_to_the_adf_sectors();
+    a_drive_steps_and_reports_its_state();
+    disk_dma_reads_a_track_and_raises_dskblk_late();
+    return check::finish("test_floppy");
+}

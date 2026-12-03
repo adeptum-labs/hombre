@@ -1,0 +1,256 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "floppy.hpp"
+
+namespace hombre {
+
+namespace {
+
+constexpr u32 kMfmMask = 0x55555555;
+constexpr u16 kMfmSync = 0x4489;
+constexpr u32 kFormatByte = 0xFF;
+
+u32 be32(const u8* bytes) {
+    return (u32{bytes[0]} << 24) | (u32{bytes[1]} << 16) | (u32{bytes[2]} << 8) | u32{bytes[3]};
+}
+
+// A data-only long, its bits in the odd positions, as 16 pairs of clock and
+// data bits. The clock bit is set when the bit before and this one are zero.
+void encode_value(u8*& at, u32& previous, u32 value) {
+    u32 encoded = 0;
+    for (i32 bit = 15; bit >= 0; --bit) {
+        const u32 data = (value >> (2 * bit)) & 1;
+        const u32 clock = previous == 0 && data == 0 ? 1 : 0;
+        encoded = (encoded << 2) | (clock << 1) | data;
+        previous = data;
+    }
+    *at++ = static_cast<u8>(encoded >> 24);
+    *at++ = static_cast<u8>(encoded >> 16);
+    *at++ = static_cast<u8>(encoded >> 8);
+    *at++ = static_cast<u8>(encoded);
+}
+
+void encode_odd_even(u8*& at, u32& previous, u32 value, u32* checksum) {
+    const u32 odd = (value >> 1) & kMfmMask;
+    encode_value(at, previous, odd);
+    if (checksum != nullptr) {
+        *checksum ^= odd;
+    }
+    const u32 even = value & kMfmMask;
+    encode_value(at, previous, even);
+    if (checksum != nullptr) {
+        *checksum ^= even;
+    }
+}
+
+}
+
+u32 floppy_mfm_track(const u8* image, u32 bytes, u32 track, u8* out, u32 capacity) {
+    if (image == nullptr || out == nullptr || track >= kFloppyTracks) {
+        return 0;
+    }
+    const u32 sectors = bytes >= kFloppyTracks * kFloppyMaxSectors * kFloppySectorBytes
+                            ? kFloppyMaxSectors
+                            : kFloppyMaxSectors / 2;
+    const u32 track_bytes = sectors == kFloppyMaxSectors ? kFloppyHighTrackBytes : kFloppyTrackBytes;
+    if (capacity < track_bytes ||
+        bytes < kFloppyTracks * sectors * kFloppySectorBytes) {
+        return 0;
+    }
+    u8* at = out;
+    u8* const end = out + track_bytes;
+    u32 previous = 0;
+    for (u32 sector = 0; sector < sectors; ++sector) {
+        const u32 offset = (track * sectors + sector) * kFloppySectorBytes;
+        u32 header = 0;
+        encode_value(at, previous, 0);
+        *at++ = static_cast<u8>(kMfmSync >> 8);
+        *at++ = static_cast<u8>(kMfmSync);
+        *at++ = static_cast<u8>(kMfmSync >> 8);
+        *at++ = static_cast<u8>(kMfmSync);
+        previous = 1;
+        const u32 info = (kFormatByte << 24) | (track << 16) | (sector << 8) | (sectors - sector);
+        encode_odd_even(at, previous, info, &header);
+        for (u32 label = 0; label < 4; ++label) {
+            encode_odd_even(at, previous, 0, &header);
+        }
+        encode_odd_even(at, previous, header, nullptr);
+
+        u32 data_sum = 0;
+        for (u32 word = 0; word < kFloppySectorBytes / 4; ++word) {
+            const u32 data = be32(image + offset + word * 4);
+            data_sum ^= (data >> 1) & kMfmMask;
+            data_sum ^= data & kMfmMask;
+        }
+        encode_odd_even(at, previous, data_sum, nullptr);
+        for (u32 word = 0; word < kFloppySectorBytes / 4; ++word) {
+            encode_value(at, previous, (be32(image + offset + word * 4) >> 1) & kMfmMask);
+        }
+        for (u32 word = 0; word < kFloppySectorBytes / 4; ++word) {
+            encode_value(at, previous, be32(image + offset + word * 4) & kMfmMask);
+        }
+    }
+    while (at + 4 <= end) {
+        encode_value(at, previous, 0);
+    }
+    return track_bytes;
+}
+
+void FloppyDrives::reset() {
+    for (Drive& drive : drives_) {
+        drive = Drive{};
+    }
+    prb_ = 0;
+    selected_ = kDrives;
+    side_ = 0;
+    reading_ = kDrives;
+    track_bytes_ = 0;
+    cached_track_ = 0;
+    cached_image_ = nullptr;
+    cached_bytes_ = 0;
+}
+
+void FloppyDrives::set_image(u32 drive, const u8* image, u32 bytes) {
+    if (drive >= kDrives) {
+        return;
+    }
+    drives_[drive] = Drive{};
+    drives_[drive].image = image;
+    drives_[drive].bytes = bytes;
+    track_bytes_ = 0;
+    cached_track_ = 0;
+    cached_image_ = nullptr;
+    cached_bytes_ = 0;
+}
+
+void FloppyDrives::write_prb(u8 value) {
+    const u8 old = prb_;
+    prb_ = value;
+    side_ = (value & 0x04) == 0 ? 1 : 0;
+    for (u32 drive = 0; drive < kDrives; ++drive) {
+        const u8 select = static_cast<u8>(0x08u << drive);
+        if ((old & select) != 0 && (value & select) == 0) {
+            drives_[drive].motor = (value & 0x80) == 0;
+        }
+    }
+    selected_ = kDrives;
+    for (u32 drive = 0; drive < kDrives; ++drive) {
+        if ((value & (0x08u << drive)) == 0) {
+            selected_ = drive;
+            break;
+        }
+    }
+    if ((old & 0x01) != 0 && (value & 0x01) == 0 && selected_ < kDrives) {
+        Drive& drive = drives_[selected_];
+        if ((value & 0x02) != 0) {
+            if (drive.cylinder > 0) {
+                --drive.cylinder;
+            }
+        } else {
+            if (drive.cylinder + 1 < kFloppyCylinders) {
+                ++drive.cylinder;
+            }
+        }
+    }
+}
+
+u8 FloppyDrives::status() const {
+    u8 levels = 0x3C;
+    if (selected_ >= kDrives || drives_[selected_].image == nullptr ||
+        drives_[selected_].bytes == 0) {
+        return levels;
+    }
+    const Drive& drive = drives_[selected_];
+    levels &= static_cast<u8>(~0x08);  // /WPRO low: the images are read-only
+    if (drive.cylinder == 0) {
+        levels &= static_cast<u8>(~0x10);  // /TK0 low
+    }
+    if (drive.motor) {
+        levels &= static_cast<u8>(~0x20);  // /RDY low
+    }
+    return levels;
+}
+
+bool FloppyDrives::ensure_track(const Drive& drive) {
+    const u32 track = drive.cylinder * 2 + side_;
+    if (drive.image == nullptr || drive.bytes == 0 || track >= kFloppyTracks) {
+        return false;
+    }
+    if (cached_image_ == drive.image && cached_bytes_ == drive.bytes &&
+        cached_track_ == track && track_bytes_ != 0) {
+        return true;
+    }
+    track_bytes_ =
+        floppy_mfm_track(drive.image, drive.bytes, track, track_, static_cast<u32>(sizeof track_));
+    cached_image_ = drive.image;
+    cached_bytes_ = drive.bytes;
+    cached_track_ = track;
+    return track_bytes_ != 0;
+}
+
+bool FloppyDrives::begin_read(bool word_sync, u16 sync) {
+    reading_ = kDrives;
+    if (selected_ >= kDrives || !ensure_track(drives_[selected_])) {
+        return false;
+    }
+    const u32 words = track_bytes_ / 2;
+    u32 position = drives_[selected_].word_position % words;
+    if (word_sync) {
+        u32 found = 0;
+        for (; found < words; ++found) {
+            if (word_at((position + found) % words) == sync) {
+                break;
+            }
+        }
+        if (found == words) {
+            return false;
+        }
+        position = (position + found + 1) % words;
+    }
+    drives_[selected_].word_position = position;
+    reading_ = selected_;
+    return true;
+}
+
+bool FloppyDrives::next_word(u16& out) {
+    if (reading_ >= kDrives) {
+        return false;
+    }
+    Drive& drive = drives_[reading_];
+    const u32 words = track_bytes_ / 2;
+    if (words == 0) {
+        return false;
+    }
+    drive.word_position %= words;
+    out = word_at(drive.word_position);
+    drive.word_position = (drive.word_position + 1) % words;
+    return true;
+}
+
+u16 FloppyDrives::word_at(u32 position) const {
+    const u32 at = position * 2;
+    return static_cast<u16>((u32{track_[at]} << 8) | u32{track_[at + 1]});
+}
+
+}

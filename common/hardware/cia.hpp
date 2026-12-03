@@ -50,6 +50,7 @@ public:
     static constexpr u32 kRegisterMask = 0xF;
 
     static constexpr u32 PRA = 0x0;
+    static constexpr u32 PRB = 0x1;
     static constexpr u32 TALO = 0x4;
     static constexpr u32 TAHI = 0x5;
     static constexpr u32 TBLO = 0x6;
@@ -84,6 +85,9 @@ public:
     u64 request_due() const { return request_due_.load(); }
     // Drives the port A inputs of bits high or low.
     void set_input(u8 bits, bool high);
+    // Drives the inputs of mask to levels, one bit at a time so that another
+    // source's bits are not lost.
+    void set_inputs(u8 levels, u8 mask);
 
 private:
     struct Timer {

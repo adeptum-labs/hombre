@@ -41,8 +41,11 @@ public:
     using ClockFn = u64 (*)(void* ctx);
 
     void init(const VideoTiming& timing, ClockFn clock, void* ctx);
-    // The chip memory the blitter works on, from address 0.
+    // The chip memory the blitter works on and the disk DMA writes to, from
+    // address 0.
     void set_chip_memory(u8* base, u32 size);
+    // The ADF image in a floppy drive, read-only, for the drive model.
+    void set_floppy_image(u32 drive, const u8* image, u32 bytes);
     // The bytes the ROM range, from kRomStart to the end of the hardware's,
     // shows. Called once, after init(), before any other processor reads.
     void set_rom(const u8* image);

@@ -83,6 +83,14 @@ void Cia::set_input(u8 bits, bool high) {
     }
 }
 
+void Cia::set_inputs(u8 levels, u8 mask) {
+    for (u8 bit = 1; bit != 0; bit = static_cast<u8>(bit << 1)) {
+        if ((mask & bit) != 0) {
+            set_input(bit, (levels & bit) != 0);
+        }
+    }
+}
+
 u8 Cia::read(u32 reg, u64 pulses, u64 eclocks) {
     busy_.lock();
     const u8 value = read_held(reg & kRegisterMask, pulses, eclocks);

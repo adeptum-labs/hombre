@@ -153,6 +153,12 @@ private:
 void run_copper_frame(const CopperMemory& memory, CustomChips& chips,
                       const StandardTiming& timing, CopperFrame& out, u64 frame = 0);
 
+// Fills out with the picture the chip set shows when no copper list runs:
+// every line starts in COLOR00, and the planes bitplane DMA fetches with the
+// registers as they are, the pointers moving on as the DMA does.
+void static_copper_frame(const CopperMemory& memory, CustomChips& chips,
+                         const StandardTiming& timing, CopperFrame& out);
+
 // The part of the beam the chip set's display shows, lines from first_line
 // and width low resolution pixels from left, shown as twice as many high
 // resolution columns. The normal one is a normal display of the standard,

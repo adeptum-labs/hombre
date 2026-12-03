@@ -750,6 +750,9 @@ struct Drives {
     const DiskUnits* units = nullptr;
     // The units trackdisk.device offers, null for none.
     const DiskUnits* floppy_units = nullptr;
+    // The ADF image in each floppy drive, for the drive model; null for none.
+    const u8* floppy_image[kFloppyDrives]{};
+    u32 floppy_bytes[kFloppyDrives]{};
 };
 
 class Dos {

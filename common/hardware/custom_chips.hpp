@@ -26,6 +26,7 @@
 #include "../types.hpp"
 
 #include "blitter.hpp"
+#include "floppy.hpp"
 #include "paula.hpp"
 #include "relaxed.hpp"
 #include "video_timing.hpp"
@@ -51,8 +52,13 @@ public:
     static constexpr u32 ADKCONR = 0x010;
     static constexpr u32 POTGOR = 0x016;
     static constexpr u32 SERDATR = 0x018;
+    static constexpr u32 DSKBYTR = 0x01A;
     static constexpr u32 INTENAR = 0x01C;
     static constexpr u32 INTREQR = 0x01E;
+    static constexpr u32 DSKPTH = 0x020;
+    static constexpr u32 DSKPTL = 0x022;
+    static constexpr u32 DSKLEN = 0x024;
+    static constexpr u32 DSKSYNC = 0x07E;
     static constexpr u32 COPCON = 0x02E;
     static constexpr u32 BLTCON0 = 0x040;
     static constexpr u32 BLTCON1 = 0x042;
@@ -126,7 +132,11 @@ public:
     static constexpr u16 kBeamconMask = 0x1FFF;
     static constexpr u16 kDmaEnable = 0x0200;   // DMAEN
     static constexpr u16 kCopperDma = 0x0080;   // COPEN
+    static constexpr u16 kDiskDma = 0x0010;      // DSKEN
     static constexpr u16 kCopperDanger = 0x0002;  // COPCON CDANG
+    static constexpr u16 kDiskBlockInterrupt = 0x0002;  // INTREQ DSKBLK
+    static constexpr u16 kDiskSyncInterrupt = 0x1000;   // INTREQ DSKSYN
+    static constexpr u16 kWordSync = 0x0400;            // ADKCON WORDSYNC
     static constexpr u16 kVerticalBlank = 0x0020;  // INTREQ VERTB
     static constexpr u16 kBlitterInterrupt = 0x0040;  // INTREQ BLIT
     static constexpr u16 kPortsInterrupt = 0x0008;    // INTREQ PORTS, CIA-A
@@ -139,8 +149,10 @@ public:
     static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
 
     void reset();
-    // The chip memory the blitter works on, from address 0.
+    // The chip memory the blitter works on and the disk DMA writes to, from
+    // address 0.
     void set_chip_memory(u8* base, u32 size);
+    FloppyDrives& floppies() { return floppy_; }
     u16 read_word(u32 reg, const VideoNow& video);
     void write_word(u32 reg, u16 value, u64 frame = 0);
     // As write_word at video's moment, which a processor's BLTSIZE write
@@ -199,13 +211,22 @@ public:
     u16 colour(u32 index) { return colours_[index % kColours].load(); }
 
 private:
+    static constexpr u16 kDiskStart = 0x8000;   // DSKLEN DMAEN
+    static constexpr u16 kDiskWrite = 0x4000;   // DSKLEN WRITE
+    static constexpr u16 kDiskLength = 0x3FFF;
+
     // A location register as its high and low words, written one at a time.
     static u32 long_of(Relaxed<u16>* words) {
         return static_cast<u32>(words[0].load()) << 16 | words[1].load();
     }
 
+    void write_dsklen(u16 value, u64 now_us);
+    void start_disk_dma(u16 value, u64 now_us);
+    void poll_disk_dma(u64 now_us);
+
     Blitter blitter_;
     Paula paula_;
+    FloppyDrives floppy_;
     Relaxed<u16> dmacon_;
     Relaxed<u16> intena_;
     Relaxed<u16> intreq_;
@@ -231,6 +252,15 @@ private:
     Relaxed<u16> bpl2mod_;
     Relaxed<u16> beamcon0_;
     Relaxed<u16> colours_[kColours];
+    Relaxed<u16> dskpt_[2];
+    Relaxed<u16> dsklen_;
+    Relaxed<u16> dsksync_;
+    u8* chip_memory_;
+    u32 chip_bytes_;
+    bool dsk_armed_;
+    bool dsk_active_;
+    bool dsk_write_;
+    u64 dsk_end_us_;
 };
 
 }

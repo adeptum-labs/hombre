@@ -214,6 +214,9 @@ constinit bool chipset_shown = false;
 constinit CopperBeam copper_beam{};
 constinit u64 copper_beam_frame = ~0ull;
 constinit VideoStandard copper_beam_standard = VideoStandard::Ntsc;
+// A boot-block program owns the machine: its chip set picture stays shown
+// even when it turns the copper off.
+constinit bool machine_owns_display = false;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
@@ -2055,6 +2058,12 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     input_device.set_sink(&input_event, nullptr);
     if (boot_block) {
+        for (u32 n = 0; n < kFloppyDrives; ++n) {
+            if (drives.floppy_image[n] != nullptr) {
+                amiga_hardware.set_floppy_image(n, drives.floppy_image[n], drives.floppy_bytes[n]);
+            }
+        }
+        machine_owns_display = true;
         display_modes::configure_hombre(static_cast<u32>(info.fb.width),
                                         static_cast<u32>(info.fb.height),
                                         machine.mem.size > m68k::kChipBytes
@@ -2999,10 +3008,7 @@ constexpr u32 kBlitWordsPerTick = 4096;
 
 // Whether a program has the copper on a list of its own: in COP1LC, or in
 // COP2LC, which the system's list jumps to.
-bool chipset_wanted() {
-    if (copper_frame == nullptr || copper_next == nullptr || copper_window == nullptr) {
-        return false;
-    }
+bool program_copper_running() {
     CustomChips& chips = amiga_hardware.custom();
     const u32 list = chips.cop1lc();
     const u32 system = graphics.system_copper_list();
@@ -3010,6 +3016,31 @@ bool chipset_wanted() {
         return false;
     }
     return list != system || (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_view_list());
+}
+
+// Whether the chip set's picture is shown. A program that owns the machine
+// keeps it, with the registers as they are, whether the copper runs or not.
+bool chipset_wanted() {
+    if (copper_frame == nullptr || copper_next == nullptr || copper_window == nullptr) {
+        return false;
+    }
+    return machine_owns_display || program_copper_running();
+}
+
+// Makes the frame the copper ran the one to draw.
+void finish_copper_frame() {
+    if (!copper_beam.started()) {
+        return;
+    }
+    copper_beam.finish();
+    CopperFrame* const done = copper_next;
+    copper_next = copper_frame;
+    copper_frame = done;
+    copper_frame_number = copper_beam_frame;
+    copper_standard = copper_beam_standard;
+    copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
+    copper_drawn = false;
+    copper_sweep.restart(display_window(copper_standard, copper_overscan).height);
 }
 
 // The copper goes on through its frame up to the beam, a tick's lines at a
@@ -3020,25 +3051,38 @@ bool chipset_wanted() {
 void run_copper(const VideoNow& now) {
     copper_beam.allow_blit_words(kBlitWordsPerTick);
     if (now.frames != copper_beam_frame) {
-        if (copper_beam.started()) {
-            copper_beam.finish();
-            CopperFrame* const done = copper_next;
-            copper_next = copper_frame;
-            copper_frame = done;
-            copper_frame_number = copper_beam_frame;
-            copper_standard = copper_beam_standard;
-            copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
-            copper_drawn = false;
-            copper_sweep.restart(display_window(copper_standard, copper_overscan).height);
-        }
-        const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
-                                                                   : m68k::kChipBytes;
+        finish_copper_frame();
+        const u32 chip_bytes =
+            machine.mem.size < m68k::kChipBytes ? machine.mem.size : m68k::kChipBytes;
         copper_beam.start(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
                           timing_of(now.standard), *copper_next, now.frames);
         copper_beam_frame = now.frames;
         copper_beam_standard = now.standard;
     }
     copper_beam.run_to_line(now.line);
+}
+
+// Shows the registers as they are when no copper list runs, a frame at a
+// time: COLOR00 and the planes bitplane DMA fetches.
+void run_static_copper(const VideoNow& now) {
+    if (now.frames == copper_beam_frame) {
+        return;
+    }
+    finish_copper_frame();
+    const u32 chip_bytes =
+        machine.mem.size < m68k::kChipBytes ? machine.mem.size : m68k::kChipBytes;
+    static_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
+                        timing_of(now.standard), *copper_next);
+    CopperFrame* const done = copper_next;
+    copper_next = copper_frame;
+    copper_frame = done;
+    copper_frame_number = now.frames;
+    copper_standard = now.standard;
+    copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
+    copper_drawn = false;
+    copper_sweep.restart(display_window(copper_standard, copper_overscan).height);
+    copper_beam_frame = now.frames;
+    copper_beam_standard = now.standard;
 }
 
 // The host pixels a tick stores at most for the chip set's display, about
@@ -3173,7 +3217,11 @@ void chipset_tick() {
     if (!g_video_timing.try_at(clock_us(), now)) {
         return;
     }
-    run_copper(now);
+    if (program_copper_running()) {
+        run_copper(now);
+    } else {
+        run_static_copper(now);
+    }
     if (copper_drawn || copper_frame_number == ~0ull) {
         return;
     }
