@@ -87,6 +87,10 @@ public:
     bool run(u32& budget);
     // Whether a blit started has rows left, as DMACONR's BBUSY shows.
     bool busy() { return rows_left_.load() != 0; }
+    // The colour clocks the chips take over the blit last written to
+    // BLTSIZE, with no other DMA competing: HRM Table 6-2's cycles a word
+    // for the channels BLTCON0 uses, or 4 a pixel for a line.
+    u32 cycles();
     // Whether every result word of the last blit was zero, as DMACONR's
     // BZERO shows.
     bool zero() { return zero_.load() != 0; }

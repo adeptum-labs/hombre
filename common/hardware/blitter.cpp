@@ -220,6 +220,20 @@ bool Blitter::area_mode() {
     return (con1 & kLineMode) == 0 && (con1 & kFillModes) == 0;
 }
 
+u32 Blitter::cycles() {
+    // Two cycles a word to start with; B adds one, and C and D together
+    // another. A comes free.
+    static constexpr u8 kCyclesPerWord[16] = {2, 2, 2, 3, 3, 3, 3, 4, 2, 2, 2, 3, 3, 3, 3, 4};
+    constexpr u32 kLineCycles = 4;
+    const u16 size = bltsize_.load();
+    const u32 rows = rows_of(size);
+    if ((con1_.load() & kLineMode) != 0) {
+        return rows * kLineCycles;
+    }
+    const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
+    return rows * words * kCyclesPerWord[(con0_.load() >> 8) & 0xF];
+}
+
 u32 Blitter::rows_of(u16 size) {
     return (size >> kHeightShift) == 0 ? kFullHeight : (size >> kHeightShift);
 }

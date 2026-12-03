@@ -557,10 +557,12 @@ void the_blitter_runs_from_cpu_writes() {
     r.hardware.write(0xDFF056, 2, 0x0200);  // BLTDPTL
     r.hardware.write(0xDFF040, 2, 0x09F0);  // A to D
     r.hardware.write(0xDFF044, 4, 0xFFFFFFFFu);  // both word masks
-    r.hardware.write(0xDFF058, 2, 0x0002);  // 2 words, 1 line
+    r.hardware.write(0xDFF058, 2, 0x0042);  // 2 words, 1 line
     CHECK_EQ(r.get(0x200), 0x1234u);
     CHECK_EQ(r.get(0x202), 0xABCDu);
     CHECK_EQ(r.hardware.read(0xDFF002, 2) & CustomChips::kBlitterZero, 0u);
+    // Two A to D words take the chips four colour clocks, about 1.1 us.
+    r.clock.now = 2;
     CHECK_EQ(r.hardware.read(0xDFF002, 2) & 0x4000u, 0u);  // BBUSY
     CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kBlitterInterrupt,
              static_cast<u32>(CustomChips::kBlitterInterrupt));
@@ -568,11 +570,66 @@ void the_blitter_runs_from_cpu_writes() {
     r.hardware.write(0xDFF054, 2, 0x0000);  // BLTDPTH
     r.hardware.write(0xDFF056, 2, 0x0200);  // BLTDPTL
     r.hardware.write(0xDFF040, 2, 0x0100);  // D only, minterm 0
-    r.hardware.write(0xDFF058, 2, 0x0002);
+    r.hardware.write(0xDFF058, 2, 0x0042);
     CHECK_EQ(r.get(0x200), 0u);
     CHECK_EQ(r.get(0x202), 0u);
     CHECK_EQ(r.hardware.read(0xDFF002, 2) & CustomChips::kBlitterZero,
              static_cast<u32>(CustomChips::kBlitterZero));
+}
+
+// Writes a blit of rows by words with con0 to D at 0x1000 at the rig's time.
+void start_cpu_blit(Rig& r, u16 con0, u32 rows, u32 words) {
+    r.hardware.write(0xDFF054, 4, 0x1000);  // BLTDPT
+    r.hardware.write(0xDFF040, 2, con0);
+    r.hardware.write(0xDFF042, 2, 0);
+    r.hardware.write(0xDFF066, 2, 0);  // BLTDMOD
+    r.hardware.write(0xDFF058, 2, (rows << 6) | words);
+}
+
+bool blitter_busy(Rig& r, u64 at) {
+    r.clock.now = at;
+    return (r.hardware.read(0xDFF002, 2) & 0x4000u) != 0;
+}
+
+// The processor's blit is done in memory at once, but BBUSY stays set for
+// as long as the chips take over it, by the cycles a word of HRM Table 6-2
+// at the standard's colour clock, so a program that times its frame by its
+// blits runs at the speed it does on the machine.
+void a_cpu_blit_keeps_bbusy_for_its_cycles() {
+    // A clear of 400 lines of 23 words, D only: 2 cycles a word, 18400
+    // colour clocks, 5187.6 us on PAL.
+    Rig r;
+    r.put(0x1000, 0xFFFF);
+    r.clock.now = 1000;
+    start_cpu_blit(r, 0x0100, 400, 23);
+    CHECK_EQ(r.get(0x1000), 0u);
+    CHECK(blitter_busy(r, 1000));
+    CHECK(blitter_busy(r, 1000 + 5187));
+    CHECK(!blitter_busy(r, 1000 + 5188));
+
+    // 5140.3 us on NTSC.
+    Rig n(VideoStandard::Ntsc);
+    n.clock.now = 1000;
+    start_cpu_blit(n, 0x0100, 400, 23);
+    CHECK(blitter_busy(n, 1000 + 5140));
+    CHECK(!blitter_busy(n, 1000 + 5141));
+
+    // A, B, C and D take 4 cycles a word: 18 lines of 2 words are 144
+    // colour clocks, 40.6 us.
+    r.clock.now = 20000;
+    start_cpu_blit(r, 0x0FCA, 18, 2);
+    CHECK(blitter_busy(r, 20000 + 40));
+    CHECK(!blitter_busy(r, 20000 + 41));
+
+    // B and D take 3 and A and C 2, whatever the minterm.
+    r.clock.now = 30000;
+    start_cpu_blit(r, 0x05CC, 100, 10);
+    CHECK(blitter_busy(r, 30000 + 845));
+    CHECK(!blitter_busy(r, 30000 + 846));
+    r.clock.now = 40000;
+    start_cpu_blit(r, 0x0A00, 100, 10);
+    CHECK(blitter_busy(r, 40000 + 563));
+    CHECK(!blitter_busy(r, 40000 + 564));
 }
 
 // A program's interrupts given back: INTENA as it was before, CIA-B with
@@ -678,6 +735,7 @@ int main() {
     a_cia_reports_its_request_without_clearing_it();
     intreqr_shows_the_cias_requests();
     the_blitter_runs_from_cpu_writes();
+    a_cpu_blit_keeps_bbusy_for_its_cycles();
     interrupts_given_back_leave_nothing_requested();
     the_vertical_blank_interrupt_comes_once_a_frame();
     return check::finish("test_amiga_hardware");

@@ -51,6 +51,7 @@ void CustomChips::reset() {
     adkcon_.store(0);
     vblank_cleared_.store(0);
     vblank_taken_.store(0);
+    blit_end_us_.store(0);
     potgor_.store(kPotgorIdle);
     copcon_.store(0);
     for (u32 half = 0; half < 2; ++half) {
@@ -97,7 +98,9 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
         case DMACONR:
             return static_cast<u16>(dmacon_.load() |
                                     (blitter_.zero() ? kBlitterZero : 0) |
-                                    (blitter_.busy() ? kBlitterBusy : 0));
+                                    (blitter_.busy() || video.now_us < blit_end_us_.load()
+                                         ? kBlitterBusy
+                                         : 0));
         case VPOSR: {
             const u16 id = static_cast<u16>(timing_of(video.standard).agnus_id << 8);
             return static_cast<u16>(kLongFrame | id | ((video.line >> 8) & 1u));
@@ -133,6 +136,17 @@ bool CustomChips::vertical_blank_requested(u64 frame) {
     }
     return (intreq_.load() & kVerticalBlank) != 0 ||
            (frame > vblank_cleared_.load() && frame > vblank_taken_.load());
+}
+
+void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
+    write_word(reg, value, video.frames);
+    if (reg == Blitter::BLTSIZE) {
+        // The blit is done in memory already; BBUSY shows it running for
+        // its cycles, rounded up to whole microseconds.
+        constexpr u64 kMicroPerSec = 1000000;
+        const u64 hz = timing_of(video.standard).colour_clock_hz;
+        blit_end_us_.store(video.now_us + (u64{blitter_.cycles()} * kMicroPerSec + hz - 1) / hz);
+    }
 }
 
 void CustomChips::write_word(u32 reg, u16 value, u64 frame) {

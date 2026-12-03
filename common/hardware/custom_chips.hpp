@@ -143,6 +143,9 @@ public:
     void set_chip_memory(u8* base, u32 size);
     u16 read_word(u32 reg, const VideoNow& video);
     void write_word(u32 reg, u16 value, u64 frame = 0);
+    // As write_word at video's moment, which a processor's BLTSIZE write
+    // keeps BBUSY set from for as long as the chips take over the blit.
+    void write_word(u32 reg, u16 value, const VideoNow& video);
     // The right button of the mouse in port 1, which POTGOR shows.
     void set_right_button(bool pressed);
     // For the copper: starts the blit a BLTSIZE write of size asks for,
@@ -209,6 +212,9 @@ private:
     Relaxed<u16> adkcon_;
     Relaxed<u64> vblank_cleared_;
     Relaxed<u64> vblank_taken_;
+    // When the processor's last blit ends on the chips, in the clock's
+    // microseconds.
+    Relaxed<u64> blit_end_us_;
     Relaxed<u16> potgor_;
     Relaxed<u16> copcon_;
     Relaxed<u16> cop1lc_[2];

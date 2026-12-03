@@ -196,14 +196,13 @@ void AmigaHardware::write_byte(u32 addr, u8 value, const VideoNow& video) {
     }
     if (is_custom(addr)) {
         custom_.write_word(custom_register(addr),
-                           static_cast<u16>(value) | (static_cast<u16>(value) << 8),
-                           video.frames);
+                           static_cast<u16>(value) | (static_cast<u16>(value) << 8), video);
     }
 }
 
 void AmigaHardware::write_word(u32 addr, u16 value, const VideoNow& video) {
     if (is_custom(addr)) {
-        custom_.write_word(custom_register(addr), value, video.frames);
+        custom_.write_word(custom_register(addr), value, video);
         return;
     }
     write_byte(addr, static_cast<u8>(value >> 8), video);
