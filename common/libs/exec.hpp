@@ -288,6 +288,7 @@ constexpr u32 MEMF_CHIP = 1u << 1;
 constexpr u32 MEMF_FAST = 1u << 2;
 constexpr u32 MEMF_CLEAR = 1u << 16;
 constexpr u32 MEMF_LARGEST = 1u << 17;
+constexpr u32 MEMF_REVERSE = 1u << 18;
 constexpr u32 MEMF_TOTAL = 1u << 19;
 
 // struct Resident
@@ -1572,6 +1573,7 @@ private:
     // addresses, two. False if no region could be made.
     bool make_chip_regions(native::Bus& b, u32 from, u32 until);
     u32 alloc_from(Region& region, u32 size);
+    u32 alloc_from_top(Region& region, u32 size);
     void take_from_count(Region& region, u32 size);
     u32 largest_free(const Region& region) const;
     // The index of the region that holds [addr, addr + bytes), region_count_

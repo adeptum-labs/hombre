@@ -381,6 +381,30 @@ void alloc_is_aligned_and_disjoint() {
     CHECK_EQ(r.get32(header + MH_FREE), total);
 }
 
+// MEMF_REVERSE takes the block from the top of the highest free chunk that
+// holds it, in the region the other flags pick, as exec has since V36.
+void reverse_allocates_from_the_top() {
+    Rig r;
+    const u32 low = g_exec.raw_alloc(100, MEMF_CHIP);
+    const u32 top = g_exec.raw_alloc(100, MEMF_CHIP | MEMF_REVERSE);
+    const u32 below = g_exec.raw_alloc(100, MEMF_CHIP | MEMF_REVERSE | MEMF_CLEAR);
+    CHECK(low != 0 && top != 0 && below != 0);
+    CHECK_EQ(top & 7, 0u);
+    CHECK(top + 104 <= kTestChipEnd);
+    CHECK(top >= kTestChipEnd - 0x10000);
+    CHECK_EQ(below + 104, top);
+    CHECK(low < below);
+    // Freed, the top comes back first.
+    g_exec.raw_free(top, 100);
+    CHECK_EQ(g_exec.raw_alloc(100, MEMF_CHIP | MEMF_REVERSE), top);
+    // A plain allocation still takes the lowest block that fits.
+    CHECK(g_exec.raw_alloc(100, MEMF_CHIP) < below);
+    // Without a type it finds fast memory first, and its top.
+    const u32 fast = g_exec.raw_alloc(100, MEMF_REVERSE);
+    CHECK(fast >= kTestGuestBytes - 0x10000 && fast + 104 <= kTestGuestBytes);
+    CHECK(g_lines.empty());
+}
+
 void clear_zeroes_a_dirty_block() {
     Rig r;
     const u32 a = g_exec.raw_alloc(64, MEMF_ANY);
@@ -9589,6 +9613,7 @@ int main() {
     exec_base_is_built();
     init_rejects_bad_ranges();
     alloc_is_aligned_and_disjoint();
+    reverse_allocates_from_the_top();
     clear_zeroes_a_dirty_block();
     free_coalesces_and_survives_double_free();
     corrupt_free_list_fails_safely();

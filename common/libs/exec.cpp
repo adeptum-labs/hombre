@@ -4747,7 +4747,8 @@ u32 Exec::alloc(u32 bytes, u32 flags) {
             continue;
         }
         const u32 size = round8(bytes);
-        const u32 block = alloc_from(regions_[i], size);
+        const u32 block = (flags & MEMF_REVERSE) != 0 ? alloc_from_top(regions_[i], size)
+                                                       : alloc_from(regions_[i], size);
         if (block == 0) {
             continue;
         }
@@ -4766,6 +4767,46 @@ u32 Exec::alloc(u32 bytes, u32 flags) {
 void Exec::take_from_count(Region& region, u32 size) {
     region.free_bytes = region.free_bytes >= size ? region.free_bytes - size : 0;
     m_->mem.write32(region.header + MH_FREE, region.free_bytes);
+}
+
+// As alloc_from, but from the top of the highest chunk that holds size.
+u32 Exec::alloc_from_top(Region& region, u32 size) {
+    GuestMemory& mem = m_->mem;
+    u32 link = region.header + MH_FIRST;
+    u32 chunk = 0;
+    u32 floor = region.lower;
+    u32 found_link = 0;
+    u32 found = 0;
+    u32 found_next = 0;
+    u32 found_avail = 0;
+    mem.read32(link, chunk);
+    while (chunk != 0) {
+        u32 next = 0;
+        u32 avail = 0;
+        if (!read_chunk(mem, chunk, floor, region.upper, next, avail)) {
+            log_corrupt_memory_list();
+            return 0;
+        }
+        if (avail >= size) {
+            found_link = link;
+            found = chunk;
+            found_next = next;
+            found_avail = avail;
+        }
+        floor = chunk + avail;
+        link = chunk + MC_NEXT;
+        chunk = next;
+    }
+    if (found == 0) {
+        return 0;
+    }
+    if (found_avail == size) {
+        mem.write32(found_link, found_next);
+    } else {
+        mem.write32(found + MC_BYTES, found_avail - size);
+    }
+    take_from_count(region, size);
+    return found + found_avail - size;
 }
 
 u32 Exec::alloc_from(Region& region, u32 size) {
