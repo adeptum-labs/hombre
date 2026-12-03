@@ -757,6 +757,13 @@ void set_soft_style_keeps_the_drawn_styles() {
     CHECK_EQ(r.get8(rp + rp_AlgoStyle), 0x00u);
 }
 
+// ExecBase's blitter IntVector holds GfxBase, where a boot block that takes
+// the machine over reads it.
+void exec_base_holds_gfx_base_for_the_blitter_interrupt() {
+    GfxRig r;
+    CHECK_EQ(r.get32(r.exec.exec_base() + IntVects + 6 * IV_SIZE), r.base(Base::Graphics));
+}
+
 // GfxBase holds the list of the fonts in memory: topaz 8 and hasklig in
 // three sizes, all from the ROM and each with its glyph tables.
 void gfx_base_lists_the_memory_fonts() {
@@ -3776,6 +3783,7 @@ int main() {
     monitor_info_gives_standard_rows_and_clocks();
     display_info_presents_hombre_modes();
     set_soft_style_keeps_the_drawn_styles();
+    exec_base_holds_gfx_base_for_the_blitter_interrupt();
     gfx_base_lists_the_memory_fonts();
     topaz_font_holds_the_built_in_glyphs();
     text_draws_a_proportional_font_from_its_tables();

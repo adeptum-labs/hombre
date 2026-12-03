@@ -65,6 +65,8 @@ constexpr char kTopazName[] = "topaz.font";
 // fonts in memory, which diskfont.library's AvailFonts walks, and the font
 // InitRastPort gives a RastPort.
 constexpr u32 kGfxBaseSize = 0x228;
+// ExecBase's IntVects entry for the blitter interrupt: INTB_BLIT.
+constexpr u32 kBlitIntVector = 6;
 // The View LoadView last showed, and the copper list a program that takes
 // the copper over gives back.
 constexpr u32 gb_ActiView = 34;
@@ -3597,6 +3599,9 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     }
     b.w32(base + gb_copinit, copinit);
     b.w32(base + gb_LOFlist, copinit + kViewListOffset);
+    // The blitter interrupt's data is GfxBase, where a program that takes
+    // the machine over reads it.
+    b.w32(exec.exec_base() + ndk::IntVects + kBlitIntVector * ndk::IV_SIZE, base);
     const u32 fonts = base + gb_TextFonts;
     b.w32(fonts + ndk::LH_HEAD, fonts + ndk::LH_TAIL);
     b.w32(fonts + ndk::LH_TAIL, 0);
