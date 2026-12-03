@@ -6634,9 +6634,13 @@ void Exec::vertb_body(void* arg) {
         } else {
             const u64 now = e.now_us();
             const u64 next = g_video_timing.next_frame_us(now);
-            const bool woken = next > now && e.wait_for(1u << kVertbWake, next - now) != 0;
+            if (next > now) {
+                (void)e.wait_for(1u << kVertbWake, next - now);
+            }
             e.m_->cpu.exit = ExitReason::None;
-            if (!woken && e.claim_vertb_frame()) {
+            // Woken early, the frame is not due yet and is not claimed; at
+            // or after it, a wake on the way does not keep the servers out.
+            if (e.claim_vertb_frame()) {
                 e.call_vertb_servers();
             }
         }

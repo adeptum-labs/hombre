@@ -27,6 +27,7 @@
 // wait hands the thread to it. In the last ones each processor is a host
 // thread of its own, and tasks move between the threads with their stacks.
 
+#include "hardware/video_timing.hpp"
 #include "libs/dos.hpp"
 #include "libs/exec.hpp"
 #include "libs/native_class_lib.hpp"
@@ -980,6 +981,36 @@ void a_wait_after_an_inline_forbid_lets_the_others_in() {
     CHECK(g_exec.yield_in_native());  // it goes on, forbidding, to its end
     CHECK_EQ(g_exec.scheduler().find(task), -1);
     CHECK(lets_in(m, 1));
+}
+
+// A wake of the vertical blank task that comes with the frame it waits for
+// does not cost that frame its servers.
+void a_wake_at_the_frame_still_runs_the_vertical_blank_servers() {
+    CoresRig m;
+    Rig& r = m.r;
+    const u32 first = g_exec.raw_alloc(22, MEMF_PUBLIC | MEMF_CLEAR);   // an Interrupt
+    const u32 second = g_exec.raw_alloc(22, MEMF_PUBLIC | MEMF_CLEAR);  // another
+    const u32 count = g_exec.raw_alloc(4, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(first != 0 && second != 0 && count != 0);
+    // ADDQ.L #1,(A1) ; MOVEQ #0,D0 ; RTS
+    r.code(kSub + 0x100, {0x5291, 0x7000, 0x4E75});
+    g_jit.flush();
+    r.put8(first + LN_TYPE, NT_INTERRUPT);
+    r.put32(first + 14, count);         // is_Data
+    r.put32(first + 18, kSub + 0x100);  // is_Code
+    from_cpp(exec_lvo::AddIntServer, 5, first);
+    m.cores.input = true;
+    CHECK(g_exec.yield_in_native());  // the task waits for the next frame
+    const u32 before = r.get32(count);
+    // The frame starts, and a wake comes on its way: a second server.
+    m.cores.now_us = g_video_timing.next_frame_us(m.cores.now_us);
+    r.put8(second + LN_TYPE, NT_INTERRUPT);
+    r.put32(second + 18, kSub + 0x200);
+    r.code(kSub + 0x200, {0x7000, 0x4E75});  // MOVEQ #0,D0 ; RTS
+    g_jit.flush();
+    from_cpp(exec_lvo::AddIntServer, 5, second);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(r.get32(count), before + 1);
 }
 
 // The monitor's End of a task that forbids reaches it, as its processor lets
@@ -4787,6 +4818,7 @@ int main() {
     a_switch_to_another_task_gives_forbid_up();
     a_task_that_ends_under_forbid_lets_the_others_in();
     a_wait_after_an_inline_forbid_lets_the_others_in();
+    a_wake_at_the_frame_still_runs_the_vertical_blank_servers();
     an_end_of_a_forbidding_task_lets_the_others_in();
     chains_keep_the_lock_where_no_other_processor_may_come_in();
     forbid_pauses_the_processors_in_translated_code(false);
