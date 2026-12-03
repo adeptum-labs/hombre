@@ -249,15 +249,62 @@ void fetches_and_writes_outside_chip_memory_reach_nothing() {
     CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0xFFFFFFFEu);
 }
 
+// Line mode, and either fill, IFE or EFE, writes nothing; FCI alone is no
+// fill and leaves a plain copy.
 void fill_and_line_modes_do_nothing() {
     Rig r;
     r.put(0x100, 0x1234);
+    for (const u16 con1 : {0x0001, 0x0008, 0x0010, 0x000C, 0x0014}) {
+        r.set_pointer(Blitter::BLTAPTH, 0x100);
+        r.set_pointer(Blitter::BLTDPTH, 0x200);
+        r.run(kACopy, con1, 1, 1);
+        CHECK_EQ(r.get(0x200), 0u);
+    }
     r.set_pointer(Blitter::BLTAPTH, 0x100);
     r.set_pointer(Blitter::BLTDPTH, 0x200);
-    r.run(kACopy, 0x0001, 1, 1);
+    r.run(kACopy, 0x0004, 1, 1);
+    CHECK_EQ(r.get(0x200), 0x1234u);
+}
+
+// A disabled A takes BLTADAT through its masks and its shift, as a fetched
+// word would go.
+void disabled_a_masks_and_shifts_its_data_register() {
+    Rig r;
+    r.set_pointer(Blitter::BLTAPTH, 0x800);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.blitter.write_word(Blitter::BLTADAT, 0xFFFF);
+    r.blitter.write_word(Blitter::BLTAFWM, 0x0FFF);
+    r.blitter.write_word(Blitter::BLTALWM, 0xFFF0);
+    r.run(0x41F0, 0, 2, 1);  // ASH 4, D enabled, minterm A
+    // $0FFF shifted right 4 is $00FF; $FFF0 takes $FFF from the carry.
+    CHECK_EQ(r.get(0x200), 0x00FFu);
+    CHECK_EQ(r.get(0x202), 0xFFFFu);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x800u);
+}
+
+// A disabled B takes BLTBDAT shifted as it was written, the word written
+// before carried in.
+void disabled_b_shifts_its_data_register_as_written() {
+    Rig r;
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.blitter.write_word(Blitter::BLTCON1, 0x4000);  // BSH 4
+    r.blitter.write_word(Blitter::BLTBDAT, 0x1234);
+    r.blitter.write_word(Blitter::BLTBDAT, 0xABCD);
+    r.run(0x01CC, 0x4000, 2, 1);  // D enabled, minterm B
+    CHECK_EQ(r.get(0x200), 0x4ABCu);
+    CHECK_EQ(r.get(0x202), 0x4ABCu);
+}
+
+// A C fetch outside chip memory reads zero, not BLTCDAT.
+void a_c_fetch_outside_chip_memory_reads_zero() {
+    Rig r;
+    r.put(0x200, 0xFFFF);
+    r.blitter.write_word(Blitter::BLTCDAT, 0xFFFF);
+    r.set_pointer(Blitter::BLTCPTH, 0x20000);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(0x03AA, 0, 1, 1);  // C and D enabled, minterm C
     CHECK_EQ(r.get(0x200), 0u);
-    r.run(kACopy, 0x000C, 1, 1);
-    CHECK_EQ(r.get(0x200), 0u);
+    CHECK(r.blitter.zero());
 }
 
 }
@@ -274,5 +321,8 @@ int main() {
     bzero_follows_the_last_blit();
     fetches_and_writes_outside_chip_memory_reach_nothing();
     fill_and_line_modes_do_nothing();
+    disabled_a_masks_and_shifts_its_data_register();
+    disabled_b_shifts_its_data_register_as_written();
+    a_c_fetch_outside_chip_memory_reads_zero();
     return check::finish("test_blitter");
 }

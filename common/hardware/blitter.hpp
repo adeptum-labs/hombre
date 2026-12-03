@@ -32,13 +32,16 @@
 // given: channels A, B and C fetch from their pointers, or from their data
 // registers when disabled, the minterm combines them, and channel D writes
 // the result. A and B are shifted with the bits of the previous word carried
-// in, and A's first and last words take their masks. The modulos step the
-// pointers to the next row, descending runs from the bottom right up, and a
-// size of 0 means 64 words of 1024 lines. A fetch or a write outside the
-// memory reads zero or reaches nothing, and every pointer still moves as the
-// chips leave it.
+// in, and A's first and last words take their masks, BLTADAT's too when A
+// is disabled. A disabled B takes BLTBDAT as its write shifted it, by
+// BLTCON1's shift then and with the word written before carried in. The
+// modulos step the pointers to the next row, descending runs from the
+// bottom right up, and a size of 0 means 64 words of 1024 lines. A fetch or
+// a write outside the memory reads zero or reaches nothing, and every
+// pointer still moves as the chips leave it.
 //
-// The fill modes of BLTCON1, area fill and line drawing, are not done.
+// Line drawing and the fill modes of BLTCON1, IFE and EFE, are not done: a
+// blit with either writes nothing.
 // TODO: area fill and line mode.
 
 namespace hombre {
@@ -94,8 +97,9 @@ private:
     Relaxed<u16> bltsize_;
     // C, B, A and D modulos.
     Relaxed<u16> modulos_[4];
-    // C, B and A data registers.
+    // C, B and A data registers, and B's as its write shifted it.
     Relaxed<u16> data_[3];
+    Relaxed<u16> bhold_;
     Relaxed<u8> zero_;
     u8* base_;
     u32 size_;

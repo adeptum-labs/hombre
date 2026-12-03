@@ -47,7 +47,8 @@ constexpr u16 kUseD = 0x0100;
 
 constexpr u16 kDescending = 0x0002;
 constexpr u16 kLineMode = 0x0001;
-constexpr u16 kAreaFill = 0x000C;
+// IFE and EFE, the inclusive and exclusive fills; FCI alone fills nothing.
+constexpr u16 kFillModes = 0x0018;
 
 // C, B, A and D, in the order their registers come.
 constexpr u32 kChannelC = 0;
@@ -108,6 +109,7 @@ void Blitter::reset() {
     for (Relaxed<u16>& data : data_) {
         data.store(0);
     }
+    bhold_.store(0);
     zero_.store(0);
     base_ = nullptr;
     size_ = 0;
@@ -174,8 +176,17 @@ bool Blitter::write_word(u32 reg, u16 value) {
         case BLTDMOD:
             modulos_[(reg - BLTCMOD) / 2].store(value & kModuloMask);
             return false;
+        case BLTBDAT: {
+            // B shifts its data as it is written, with the word written
+            // before carried in.
+            const u16 con1 = con1_.load();
+            u16 carry = data_[kChannelB].load();
+            bhold_.store(shifted(value, carry, (con1 >> kShiftShift) & kShiftMask,
+                                 (con1 & kDescending) != 0));
+            data_[kChannelB].store(value);
+            return false;
+        }
         case BLTCDAT:
-        case BLTBDAT:
         case BLTADAT:
             data_[(reg - BLTCDAT) / 2].store(value);
             return false;
@@ -191,7 +202,7 @@ bool Blitter::write_word(u32 reg, u16 value) {
 
 bool Blitter::blit() {
     const u16 con1 = con1_.load();
-    if ((con1 & kLineMode) != 0 || (con1 & kAreaFill) == kAreaFill) {
+    if ((con1 & kLineMode) != 0 || (con1 & kFillModes) != 0) {
         // TODO: area fill and line mode
         return false;
     }
@@ -226,30 +237,31 @@ bool Blitter::blit() {
 
     for (u32 line = 0; line < lines; ++line) {
         for (u32 column = 0; column < words; ++column) {
-            u16 a = 0;
+            // A disabled still takes its masks and its shift, from BLTADAT.
+            u16 a = data_[kChannelA].load();
             if (use_a) {
+                a = 0;
                 read_chip_word(apt, a);
                 apt = step(apt, descending);
-                if (column == 0) {
-                    a = static_cast<u16>(a & afwm);
-                }
-                if (column + 1 == words) {
-                    a = static_cast<u16>(a & alwm);
-                }
-                a = shifted(a, carry_a, ashift, descending);
-            } else {
-                a = data_[kChannelA].load();
             }
-            u16 b = 0;
+            if (column == 0) {
+                a = static_cast<u16>(a & afwm);
+            }
+            if (column + 1 == words) {
+                a = static_cast<u16>(a & alwm);
+            }
+            a = shifted(a, carry_a, ashift, descending);
+            // B disabled takes BLTBDAT as its write shifted it.
+            u16 b = bhold_.load();
             if (use_b) {
+                b = 0;
                 read_chip_word(bpt, b);
                 bpt = step(bpt, descending);
                 b = shifted(b, carry_b, bshift, descending);
-            } else {
-                b = data_[kChannelB].load();
             }
             u16 c = data_[kChannelC].load();
             if (use_c) {
+                c = 0;
                 read_chip_word(cpt, c);
                 cpt = step(cpt, descending);
             }
