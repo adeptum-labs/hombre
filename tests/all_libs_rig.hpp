@@ -48,12 +48,16 @@
 #include "exec_rig.hpp"
 #include "ofs_writer.hpp"
 
+#include <cstring>
+
 namespace exec_rig {
 
 // Static storage, as the kernel keeps them.
 TimerDevice g_timer;
 AudioDevice g_audio;
 ScsiDevice g_scsi;
+ScsiDevice g_trackdisk;
+DiskUnits g_floppy_units;
 Utility g_utility;
 Layers g_layers;
 VersionLibrary g_version;
@@ -73,6 +77,45 @@ PictureDataType g_picture;
 ImageDataType g_images;
 Workbench g_workbench;
 
+// A whole DD floppy whose byte at an offset tells its sector.
+std::vector<u8> make_floppy_image() {
+    std::vector<u8> image(901120);
+    for (usize i = 0; i < image.size(); ++i) {
+        image[i] = static_cast<u8>((i / 512) & 0xFF);
+    }
+    return image;
+}
+
+bool read_floppy(void* ctx, u64 sector, u8* out) {
+    const std::vector<u8>& image = *static_cast<const std::vector<u8>*>(ctx);
+    if (sector >= image.size() / 512) {
+        return false;
+    }
+    std::memcpy(out, image.data() + sector * 512, 512);
+    return true;
+}
+
+void name_product(DiskUnit& unit, const char* name) {
+    for (usize i = 0; i < sizeof(unit.product) - 1 && name[i] != '\0'; ++i) {
+        unit.product[i] = name[i];
+    }
+}
+
+// DF0: holds the floppy, DF1: none, as the test of trackdisk.device needs.
+void make_floppy_units() {
+    static std::vector<u8> image = make_floppy_image();
+    g_floppy_units = DiskUnits{};
+    g_floppy_units.count = 2;
+    DiskUnit& df0 = g_floppy_units.unit[0];
+    df0.ctx = &image;
+    df0.read = &read_floppy;
+    df0.sectors = image.size() / 512;
+    name_product(df0, "DF0");
+    DiskUnit& df1 = g_floppy_units.unit[1];
+    df1.read = &read_floppy;
+    name_product(df1, "DF1");
+}
+
 void make_every_library(Rig& r) {
     static std::vector<u8> image = build_adf("Cover", false, {});
     static AdfVolume volume;
@@ -80,6 +123,8 @@ void make_every_library(Rig& r) {
     CHECK(g_timer.init(r.m, g_exec));
     CHECK(g_audio.init(r.m, g_exec));
     CHECK(g_scsi.init(r.m, g_exec, nullptr));
+    make_floppy_units();
+    CHECK(g_trackdisk.init(r.m, g_exec, &g_floppy_units, "trackdisk.device", true));
     CHECK(g_utility.init(r.m, g_exec));
     CHECK(g_layers.init(r.m, g_exec));
     CHECK(g_version.init(r.m, g_exec));

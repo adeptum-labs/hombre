@@ -30,7 +30,8 @@
 
 // scsi.device: a native Exec device that exposes every DiskUnit as one unit
 // of a SCSI direct access disk. It answers the trackdisk commands and
-// HD_SCSICMD synchronously, inside BeginIO.
+// HD_SCSICMD synchronously, inside BeginIO. The same code serves
+// trackdisk.device over floppy units.
 
 namespace hombre {
 
@@ -67,6 +68,13 @@ constexpr u32 dg_DeviceType = 28;
 constexpr u32 dg_Flags = 29;
 constexpr u32 dg_Reserved = 30;
 constexpr u32 DG_SIZE = 32;
+
+// The drive type TD_GETDRIVETYPE reports, of devices/trackdisk.h.
+constexpr u32 DRIVE3_5 = 1;
+
+// struct DriveGeometry's device type and flags, of devices/scsidisk.h.
+constexpr u8 DG_DIRECT_ACCESS = 0;
+constexpr u8 DGF_REMOVABLE = 1;
 
 // Driver errors of devices/trackdisk.h.
 constexpr i8 TDERR_NotSpecified = 20;
@@ -114,10 +122,12 @@ class ScsiDevice {
 public:
     static constexpr u16 kVersion = kHombreLibVersion;
 
-    // Creates "scsi.device" version 40 on ExecBase->DeviceList. Unit n is
-    // openable when units is not null and holds more than n units. exec
-    // must be initialised.
-    bool init(m68k::Machine& m, Exec& exec, const DiskUnits* units);  // helper: sets Hombre up
+    // Creates the device `name` version 40 on ExecBase->DeviceList. Unit n is
+    // openable when units is not null and holds more than n units. With
+    // floppies, it answers as trackdisk.device over them. exec must be
+    // initialised.
+    bool init(m68k::Machine& m, Exec& exec, const DiskUnits* units,
+              const char* name = "scsi.device", bool floppies = false);  // helper: sets Hombre up
 
     u32 device_base() const { return base_; }  // helper: reads the device's state
 
@@ -131,6 +141,7 @@ private:
 
     Exec* exec_ = nullptr;
     const DiskUnits* units_ = nullptr;
+    bool floppies_ = false;
     u32 base_ = 0;
     u32 units_base_ = 0;
     u32 supported_commands_ = 0;

@@ -748,6 +748,8 @@ struct Drives {
     DriveInfo info[kDriveSlots]{};
     // The units scsi.device offers, null for none.
     const DiskUnits* units = nullptr;
+    // The units trackdisk.device offers, null for none.
+    const DiskUnits* floppy_units = nullptr;
 };
 
 class Dos {

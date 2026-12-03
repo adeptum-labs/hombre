@@ -171,16 +171,20 @@ struct ScsiOps {
             return;
         }
         const DiskGeometry geometry = disk_geometry(unit.sectors);
+        const u32 cylinders = d.floppies_ ? 80 : geometry.cylinders;
+        const u32 heads = d.floppies_ ? 2 : geometry.heads;
+        const u32 track_sectors =
+            d.floppies_ ? static_cast<u32>(unit.sectors / 160) : geometry.track_sectors;
         b.w32(data_addr + dg_SectorSize, kSectorSize);
         b.w32(data_addr + dg_TotalSectors,
               unit.sectors > 0xFFFFFFFF ? 0xFFFFFFFF : static_cast<u32>(unit.sectors));
-        b.w32(data_addr + dg_Cylinders, geometry.cylinders);
-        b.w32(data_addr + dg_CylSectors, geometry.heads * geometry.track_sectors);
-        b.w32(data_addr + dg_Heads, geometry.heads);
-        b.w32(data_addr + dg_TrackSectors, geometry.track_sectors);
+        b.w32(data_addr + dg_Cylinders, cylinders);
+        b.w32(data_addr + dg_CylSectors, heads * track_sectors);
+        b.w32(data_addr + dg_Heads, heads);
+        b.w32(data_addr + dg_TrackSectors, track_sectors);
         b.w32(data_addr + dg_BufMemType, MEMF_PUBLIC);
-        b.w8(data_addr + dg_DeviceType, 0);
-        b.w8(data_addr + dg_Flags, 0);
+        b.w8(data_addr + dg_DeviceType, d.floppies_ ? DG_DIRECT_ACCESS : 0);
+        b.w8(data_addr + dg_Flags, d.floppies_ ? DGF_REMOVABLE : 0);
         b.w16(data_addr + dg_Reserved, 0);
         b.w32(io_raw + io_Actual, DG_SIZE);
         complete_now(d, b, io_raw, flags, 0);
@@ -292,21 +296,25 @@ struct ScsiOps {
             return;
         case TD_MOTOR:
         case TD_CHANGENUM:
-        case TD_GETDRIVETYPE:
             b.w32(io_raw + io_Actual, 1);
             complete_now(d, b, io_raw, flags, 0);
             return;
+        case TD_GETDRIVETYPE:
+            b.w32(io_raw + io_Actual, DRIVE3_5);
+            complete_now(d, b, io_raw, flags, 0);
+            return;
         case TD_CHANGESTATE:
-            b.w32(io_raw + io_Actual, 0);
+            b.w32(io_raw + io_Actual, (d.floppies_ && u.sectors == 0) ? 1 : 0);
             complete_now(d, b, io_raw, flags, 0);
             return;
         case TD_PROTSTATUS:
-            b.w32(io_raw + io_Actual, u.write == nullptr ? 1 : 0);
+            b.w32(io_raw + io_Actual, (d.floppies_ || u.write == nullptr) ? 1 : 0);
             complete_now(d, b, io_raw, flags, 0);
             return;
         case TD_GETNUMTRACKS: {
             const DiskGeometry geometry = disk_geometry(u.sectors);
-            b.w32(io_raw + io_Actual, geometry.cylinders * geometry.heads);
+            b.w32(io_raw + io_Actual, d.floppies_ ? static_cast<u32>(u.sectors / 11)
+                                                  : geometry.cylinders * geometry.heads);
             complete_now(d, b, io_raw, flags, 0);
             return;
         }
@@ -351,7 +359,11 @@ struct ScsiOps {
             drive_geometry(d, b, io_raw, flags, u);
             return;
         case HD_SCSICMD:
-            scsi_command(d, b, io_raw, flags, u);
+            if (d.floppies_) {
+                complete_now(d, b, io_raw, flags, IOERR_NOCMD);
+            } else {
+                scsi_command(d, b, io_raw, flags, u);
+            }
             return;
         case NSCMD_DEVICEQUERY:
             device_query(d, b, io_raw, flags);
@@ -400,19 +412,22 @@ constexpr u32 kCommandListBytes =
 
 }
 
-bool ScsiDevice::init(Machine& m, Exec& exec, const DiskUnits* units) {
+bool ScsiDevice::init(Machine& m, Exec& exec, const DiskUnits* units, const char* name,
+                      bool floppies) {
     exec_ = &exec;
     units_ = units;
+    floppies_ = floppies;
     base_ = 0;
     units_base_ = 0;
     supported_commands_ = 0;
 
     constexpr u32 pos_size = LIB_SIZE + kMaxUnits * kUnitSize + kCommandListBytes;
-    base_ = exec.make_native_device("scsi.device", kVersion, kScsiVectors,
+    base_ = exec.make_native_device(name, kVersion, kScsiVectors,
                                     sizeof kScsiVectors / sizeof kScsiVectors[0], this, pos_size);
     if (base_ == 0) {
         exec_ = nullptr;
         units_ = nullptr;
+        floppies_ = false;
         return false;
     }
     units_base_ = base_ + LIB_SIZE;
@@ -431,6 +446,7 @@ bool ScsiDevice::init(Machine& m, Exec& exec, const DiskUnits* units) {
         supported_commands_ = 0;
         exec_ = nullptr;
         units_ = nullptr;
+        floppies_ = false;
         return false;
     }
     return true;

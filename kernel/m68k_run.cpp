@@ -142,6 +142,7 @@ constinit Exec exec{};
 constinit TimerDevice timer_device{};
 constinit AudioDevice audio_device{};
 constinit ScsiDevice scsi_device{};
+constinit ScsiDevice trackdisk_device{};
 constinit CyberGraphics cybergraphics{};
 constinit TaskStacks task_stacks{};
 constinit Utility utility{};
@@ -1992,6 +1993,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     }
     if (!scsi_device.init(machine, exec, drives.units)) {
         fail("scsi device init failed");
+        return false;
+    }
+    if (!trackdisk_device.init(machine, exec, drives.floppy_units, "trackdisk.device", true)) {
+        fail("trackdisk device init failed");
         return false;
     }
     if (!exec.add_timer_drop_hook(&reclaim_after_task, nullptr)) {

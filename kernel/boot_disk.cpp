@@ -36,6 +36,7 @@
 #include "../common/amiga_fs.hpp"
 #include "../common/boot_disk_kind.hpp"
 #include "../common/disk_browser.hpp"
+#include "../common/disk_unit.hpp"
 #include "../common/dms.hpp"
 #include "../common/libs/dos.hpp"
 #include "../common/libs/exec.hpp"
@@ -426,22 +427,49 @@ bool same_address(PciAddress a, PciAddress b) {
 // every lock and open file of the old disk.
 constinit AdfVolume drive_volumes[kFloppyDrives]{};
 
-struct DriveImage {
-    u64 phys = 0;
-    u64 pages = 0;
-};
+constinit Image drive_images[kFloppyDrives]{};
+constinit DiskUnits floppy_units{};
 
-constinit DriveImage drive_images[kFloppyDrives]{};
+// A floppy's sectors come from the image its drive holds in memory.
+bool read_floppy_sector(void* ctx, u64 sector, u8* out) {
+    const Image& image = *static_cast<const Image*>(ctx);
+    if (sector >= image.bytes / kVirtioBlkSectorSize) {
+        return false;
+    }
+    __builtin_memcpy(out, image.data + sector * kVirtioBlkSectorSize, kVirtioBlkSectorSize);
+    return true;
+}
+
+void set_floppy_unit(u32 n) {
+    DiskUnit& unit = floppy_units.unit[n];
+    unit.ctx = &drive_images[n];
+    unit.sectors = drive_images[n].bytes / kVirtioBlkSectorSize;
+}
+
+// One unit per drive. A drive without a disk has no sectors, so OpenDevice
+// succeeds and TD_CHANGESTATE says there is no disk, as on an Amiga.
+void start_floppy_units() {
+    floppy_units = DiskUnits{};
+    floppy_units.count = kFloppyDrives;
+    for (u32 n = 0; n < kFloppyDrives; ++n) {
+        DiskUnit& unit = floppy_units.unit[n];
+        unit.ctx = &drive_images[n];
+        unit.read = &read_floppy_sector;
+        unit.product[0] = 'D';
+        unit.product[1] = 'F';
+        unit.product[2] = static_cast<char>('0' + n);
+    }
+}
 
 void remember_image(u32 n, const Image& image) {
-    drive_images[n] = DriveImage{image.phys, image.pages};
+    drive_images[n] = image;
+    set_floppy_unit(n);
 }
 
 void forget_image(PhysAllocator& phys_pages, u32 n) {
-    if (drive_images[n].phys != 0) {
-        phys_pages.free_pages(drive_images[n].phys, drive_images[n].pages);
-    }
-    drive_images[n] = DriveImage{};
+    free_image(phys_pages, drive_images[n]);
+    drive_images[n] = Image{};
+    set_floppy_unit(n);
 }
 
 // --- floppy media ------------------------------------------------------------
@@ -508,8 +536,9 @@ void floppy_watch_start(PhysAllocator& phys_pages, const bool* present) {
     }
 }
 
-// Reads the drive's new disk and gives it to dos, or takes the disk out when
-// the medium holds none dos can use.
+// Reads the drive's new disk and gives it to dos when it holds a volume, and
+// to trackdisk.device when it holds a boot block; a medium with neither takes
+// the disk out.
 void floppy_reload(Dos& dos, u32 n) {
     char prefix[] = "drive 0: ";
     prefix[6] = static_cast<char>('0' + n);
@@ -535,21 +564,26 @@ void floppy_reload(Dos& dos, u32 n) {
             break;
         }
     }
-    if (loaded && mount_disk(image, prefix, drive_volumes[n]).kind == BootDiskKind::Volume) {
-        if (dos.replace_disk(n, &drive_volumes[n])) {
-            forget_image(*watch_pages, n);
-            remember_image(n, image);
-        } else {
-            free_image(*watch_pages, image);
-        }
-    } else {
-        if (loaded) {
-            free_image(*watch_pages, image);
-        }
+    if (!loaded) {
         if (dos.replace_disk(n, nullptr)) {
             forget_image(*watch_pages, n);
         }
+        return;
     }
+    const BootDiskVerdict verdict = mount_disk(image, prefix, drive_volumes[n]);
+    const bool readable = verdict.kind != BootDiskKind::NotBootable;
+    const bool replaced =
+        verdict.kind == BootDiskKind::Volume ? dos.replace_disk(n, &drive_volumes[n])
+                                             : dos.replace_disk(n, nullptr);
+    if (!replaced || !readable) {
+        free_image(*watch_pages, image);
+        if (replaced) {
+            forget_image(*watch_pages, n);
+        }
+        return;
+    }
+    forget_image(*watch_pages, n);
+    remember_image(n, image);
 }
 
 void console_print(TextConsole& console, const char* text) {
@@ -608,6 +642,7 @@ Image wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages, Mmi
 
 void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio) {
     disk_allocator = &phys_pages;
+    start_floppy_units();
     pci_scan(&log_pci_function, nullptr);
     splash_progress(3, kSplashKernelSteps);
 
@@ -705,7 +740,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     if (boot_loaded) {
         verdict = mount_disk(boot, "", drive_volumes[0]);
         df0 = verdict.kind == BootDiskKind::Volume;
-        if (df0) {
+        if (df0 || verdict.kind == BootDiskKind::BootBlock) {
             remember_image(0, boot);
         } else {
             free_image(phys_pages, boot);
@@ -722,6 +757,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         // The wait returns only a volume.
         (void)mount_disk(boot, "", drive_volumes[0]);
         df0 = true;
+        forget_image(phys_pages, 0);
         remember_image(0, boot);
     }
     splash_progress(6, kSplashKernelSteps);
@@ -733,6 +769,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     // DF1: to DF3: are empty unless their disk reads and mounts.
     Drives drives;
     drives.units = &disk_units;
+    drives.floppy_units = &floppy_units;
     if (df0) {
         drives.volume[0] = &drive_volumes[0];
     }
@@ -746,8 +783,11 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         }
         Image image;
         if (load_disk(phys_pages, mmio, drive_devices[n], addresses[n], prefix, image)) {
-            if (mount_disk(image, prefix, drive_volumes[n]).kind == BootDiskKind::Volume) {
+            const BootDiskVerdict mounted = mount_disk(image, prefix, drive_volumes[n]);
+            if (mounted.kind == BootDiskKind::Volume) {
                 drives.volume[n] = &drive_volumes[n];
+                remember_image(n, image);
+            } else if (mounted.kind == BootDiskKind::BootBlock) {
                 remember_image(n, image);
             } else {
                 free_image(phys_pages, image);
