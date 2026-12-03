@@ -213,6 +213,12 @@ constinit volatile u32 copper_owner = 0;
 // The task that last wrote INTENA. While it runs, the interrupts it enabled
 // there go to the handlers it put at the autovectors, until it ends.
 constinit volatile u32 interrupt_owner = 0;
+// INTENA as it was before a program first took the interrupts, and the
+// level 6 autovector as the system keeps it: what a program that ends
+// with the interrupts gives back.
+constinit volatile u16 system_intena = 0;
+constinit u32 system_level6_vector = 0;
+constexpr u32 kLevel6Vector = 0x78;
 // The task that last wrote Paula's registers or DMACON's audio bits, whose
 // sound stops when it ends.
 constinit volatile u32 audio_owner = 0;
@@ -1589,12 +1595,15 @@ bool takes_the_copper(u32 address) {
 }
 
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
+    const u32 reg = address - kCustomBase;
+    if (reg == CustomChips::INTENA && interrupt_owner == 0) {
+        system_intena = amiga_hardware.custom().intena();
+    }
     static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
     if (takes_the_copper(address)) {
         copper_owner = running_task();
         give_back_standard_soon();
     }
-    const u32 reg = address - kCustomBase;
     if (reg == CustomChips::INTENA) {
         interrupt_owner = running_task();
     }
@@ -1641,11 +1650,20 @@ void take_program_interrupt(void*) {
     (void)exec.enter_interrupt(6);
 }
 
-// A program that ended with its interrupts still enabled takes no more.
+// A program that ended, or was ended, with the interrupts still its own
+// takes no more, and the hardware is left as the system had it: INTENA as
+// before the program wrote it, CIA-B quiet and the level 6 autovector back,
+// so that a program that writes INTENA next does not reach a handler in
+// memory freed with this one.
 void give_back_interrupts_of(u32 task) {
-    if (task != 0 && task == interrupt_owner) {
-        interrupt_owner = 0;
+    if (task == 0 || task != interrupt_owner) {
+        return;
     }
+    interrupt_owner = 0;
+    amiga_hardware.give_back_interrupts(system_intena);
+    native::Bus bus(machine);
+    bus.w32(kLevel6Vector, system_level6_vector);
+    log_line("interrupts: given back for an ended program");
 }
 
 // A program that ended, or was ended, with Paula's channels playing: they
@@ -1839,6 +1857,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
         return false;
     }
     jit.set_interrupt_hook(&take_program_interrupt, nullptr);
+    system_level6_vector = native::Bus(machine).r32(kLevel6Vector);
     g_log = &log_line;
     jit.set_stack_probe(&host_stack_left, nullptr);
     TaskHost host{&task_host_create,     &task_host_switch, &task_host_destroy,

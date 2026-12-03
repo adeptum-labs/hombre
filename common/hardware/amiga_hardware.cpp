@@ -122,6 +122,23 @@ void AmigaHardware::set_right_button(bool pressed) {
     custom_.set_right_button(pressed);
 }
 
+void AmigaHardware::give_back_interrupts(u16 intena) {
+    const VideoNow video = sample();
+    custom_.write_word(CustomChips::INTENA, CustomChips::kIntMask, video.frames);
+    if (intena != 0) {
+        custom_.write_word(CustomChips::INTENA, CustomChips::kSetClear | intena, video.frames);
+    }
+    // An ICR write with bit 7 clear disables the sources it names.
+    cia_b_.write(Cia::ICR, Cia::kIcrMask, video.lines, video.eclocks);
+    const auto stop = [&](u32 reg) {
+        const u8 control = cia_b_.read(reg, video.lines, video.eclocks);
+        cia_b_.write(reg, static_cast<u8>(control & ~Cia::kCrStart), video.lines, video.eclocks);
+    };
+    stop(Cia::CRA);
+    stop(Cia::CRB);
+    (void)cia_b_.read(Cia::ICR, video.lines, video.eclocks);
+}
+
 void AmigaHardware::set_rom(const u8* image) {
     rom_ = image;
 }

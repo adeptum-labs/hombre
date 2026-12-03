@@ -58,6 +58,11 @@ public:
     void set_left_button(bool pressed);
     // The right button of the mouse in port 1, which POTGOR shows.
     void set_right_button(bool pressed);
+    // For a program that ended with interrupts of its own: INTENA goes back
+    // to intena, as it was before the program wrote it, and CIA-B's timers
+    // stop, its interrupt sources are all disabled and its pending ones
+    // taken, so that it requests nothing until another program sets it up.
+    void give_back_interrupts(u16 intena);
 
 private:
     u32 read_byte(u32 addr, const VideoNow& video);

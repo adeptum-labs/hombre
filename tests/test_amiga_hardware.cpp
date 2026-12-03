@@ -575,6 +575,33 @@ void the_blitter_runs_from_cpu_writes() {
              static_cast<u32>(CustomChips::kBlitterZero));
 }
 
+// A program's interrupts given back: INTENA as it was before, CIA-B with
+// its timers stopped and no source enabled or pending.
+void interrupts_given_back_leave_nothing_requested() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xDFF09A, 2, 0xC020);  // the system's INTEN and VERTB
+    r.hardware.write(0xDFF09A, 2, 0xA000);  // a program's EXTER
+    r.hardware.write(0xBFDD00, 1, 0x83);    // CIA-B ICR: timers A and B
+    r.hardware.write(0xBFD400, 1, 0x03);    // TALO
+    r.hardware.write(0xBFD500, 1, 0x00);    // TAHI
+    r.hardware.write(0xBFDE00, 1, 0x01);    // CRA START, continuous
+    r.hardware.write(0xBFD600, 1, 0x40);    // TBLO
+    r.hardware.write(0xBFD700, 1, 0x00);    // TBHI
+    r.hardware.write(0xBFDF00, 1, 0x11);    // CRB START with the load strobe
+    r.clock.now = kSecond + kTenMicroseconds;
+    CHECK(r.hardware.cia_b().requesting(r.timing.at(r.clock.now).eclocks));
+
+    r.hardware.give_back_interrupts(0x4020);
+    CHECK_EQ(r.hardware.read(0xDFF01C, 2), 0x4020u);
+    CHECK_EQ(r.hardware.read(0xBFDE00, 1) & 0x01u, 0u);
+    CHECK_EQ(r.hardware.read(0xBFDF00, 1) & 0x01u, 0u);
+    r.clock.now = kSecond * 2;
+    CHECK(!r.hardware.cia_b().requesting(r.timing.at(r.clock.now).eclocks));
+    CHECK_EQ(r.hardware.read(0xBFDD00, 1), 0u);
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & 0x2000u, 0u);
+}
+
 }  // namespace
 
 int main() {
@@ -610,5 +637,6 @@ int main() {
     a_cia_reports_its_request_without_clearing_it();
     intreqr_shows_the_cias_requests();
     the_blitter_runs_from_cpu_writes();
+    interrupts_given_back_leave_nothing_requested();
     return check::finish("test_amiga_hardware");
 }
