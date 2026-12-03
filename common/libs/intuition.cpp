@@ -51,6 +51,13 @@ using i16 = __INT16_TYPE__;
 
 namespace {
 
+// The pixels of screens and windows, and what a window hides, come cleared
+// from the top of their memory. Hombre's displays take far more chip
+// memory than an Amiga's did, and from the top they leave its low part
+// free, as a program written for a 512K machine expects when it writes
+// to fixed addresses there.
+constexpr u32 kDisplayMemory = ndk::MEMF_CLEAR | ndk::MEMF_REVERSE;
+
 // Two clicks this close together make a double click: 1.02 seconds, as
 // the 3.1 Devs:system-configuration has it.
 constexpr u64 kDoubleClickUs = 1020000;
@@ -3172,7 +3179,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
         }
         fit.planes = exec_->alloc_mem(fit.plane_bytes,
                                       (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) |
-                                          ndk::MEMF_CLEAR);
+                                          kDisplayMemory);
         allocated = fit.planes != 0;
     }
     // A deep screen and its windows each take an entry in graphics' table
@@ -4338,7 +4345,7 @@ bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface s
 
 bool Intuition::ScreenBuffers::allocate(Exec& exec) {
     constexpr u32 kType = ndk::MEMF_CHIP | ndk::MEMF_CLEAR;
-    const u32 pixel_type = surface.deep ? ndk::MEMF_FAST | ndk::MEMF_CLEAR : kType;
+    const u32 pixel_type = (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) | kDisplayMemory;
     planes = exec.alloc_mem(plane_bytes, pixel_type);
     backdrop_planes = planes != 0 ? exec.alloc_mem(plane_bytes, pixel_type) : 0;
     colors = exec.alloc_mem(color_bytes, kType);
@@ -5651,7 +5658,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         return fail();
     }
     planes = exec_->alloc_mem(planes_bytes, (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) |
-                                            ndk::MEMF_CLEAR);
+                                            kDisplayMemory);
     if (planes == 0) {
         return fail();
     }
@@ -11350,7 +11357,7 @@ bool Intuition::begin_request(u32 requester, u32 window) {
                                   box_w, box_h, 0xC0, 0xFF);
         }
     } else if (shown && depth != 0 && depth <= 8) {
-        block.saved = exec_->alloc_mem(bytes, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+        block.saved = exec_->alloc_mem(bytes, ndk::MEMF_CHIP | kDisplayMemory);
     }
     // A patch on AllocMem may have closed the window.
     rec = find_window_record(window);

@@ -4263,6 +4263,29 @@ void window_draws_into_private_bitmap() {
     CHECK_EQ(r.get16(layer + ly_MaxY), 159u);
 }
 
+// The planes of a screen and of its windows come from the top of chip
+// memory, so the system's displays leave the low chip memory free, where
+// programs written for a 512K machine write to fixed addresses.
+void screen_and_window_planes_come_from_the_top_of_chip_memory() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 256, 3, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 50, 60, 200, 100, 0, 0, screen, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 win_bm = r.get32(r.get32(window + wd_RPort) + rp_BitMap);
+    const u32 low = r.exec.alloc_mem(0x1000, MEMF_CHIP);
+    CHECK(low != 0);
+    for (u32 plane = 0; plane < 3; ++plane) {
+        const u32 shown = r.get32(screen + sc_BitMap + bm_Planes + plane * 4);
+        const u32 own = r.get32(win_bm + bm_Planes + plane * 4);
+        CHECK(shown >= kTestChipEnd / 2 && shown < kTestChipEnd);
+        CHECK(own >= kTestChipEnd / 2 && own < kTestChipEnd);
+        CHECK(low < shown && low < own);
+    }
+}
+
 void rectfill_in_window_shows_on_screen() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -12806,6 +12829,7 @@ int main() {
     reclaim_restores_the_front_screen();
     reclaim_owned_by_closes_only_that_owners_windows_screens_and_messages();
     window_draws_into_private_bitmap();
+    screen_and_window_planes_come_from_the_top_of_chip_memory();
     rectfill_in_window_shows_on_screen();
     upper_window_covers_lower_after_draw();
     close_reveals_lower_window();
