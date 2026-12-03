@@ -47,8 +47,8 @@
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 #include "pci.hpp"
+#include "sad_disk.hpp"
 #include "splash.hpp"
-#include "text_console.hpp"
 #include "virtio_blk.hpp"
 #include "virtio_disk.hpp"
 
@@ -586,39 +586,41 @@ void floppy_reload(Dos& dos, u32 n) {
     remember_image(n, image);
 }
 
-void console_print(TextConsole& console, const char* text) {
-    for (; *text != '\0'; ++text) {
-        console.put(*text);
-    }
-}
-
-// Shows why DF0: does not start, and asks for another disk.
-void show_insert_disk_panel(const BootInfo& info, const BootDiskVerdict& verdict) {
+// Takes the screen over from the splash for the sad disk.
+Framebuffer start_sad_disk(const BootInfo& info) {
     splash_end();
     Framebuffer fb = make_framebuffer(info);
     fb.fill_rect(0, 0, fb.width(), fb.height(), 0x000000);
-    TextConsole console;
-    console.init(fb, fb.height() / 3, 2, 0xFFFFFF, 0x000000);
-    console_print(console, "DF0: ");
-    console_print(console, boot_disk_reason(verdict));
-    console_print(console, ".\nHombre cannot start this disk. Start again with another one in DF0:.\n");
+    return fb;
+}
+
+// Nothing can be started and nothing watched: the sad disk weeps for good.
+[[noreturn]] void halt_with_sad_disk(const BootInfo& info) {
+    serial::write("halting\n");
+    Framebuffer fb = start_sad_disk(info);
+    for (u32 frame = 0;; ++frame) {
+        SadDisk(frame).paint(fb);
+        delay_us(kSadDiskFrameUs);
+    }
 }
 
 // Waits for a medium in DF0: that holds a volume, and returns the image it
 // loaded. It reads the drive directly: dos is not running yet.
 Image wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio,
                             PciAddress address, BootDiskVerdict& verdict) {
-    show_insert_disk_panel(info, verdict);
+    Framebuffer fb = start_sad_disk(info);
     serial::write("disk: DF0: waiting for another disk\n");
     const bool watching = floppy_scratch_start(phys_pages);
     u64 signature = 0;
     if (watching) {
         floppy_signature(drive_devices[0], signature);
     }
-    for (;;) {
-        delay_us(media_poll_us);
+    constexpr u32 kFramesPerPoll = media_poll_us / kSadDiskFrameUs;
+    for (u32 frame = 0;; ++frame) {
+        SadDisk(frame).paint(fb);
+        delay_us(kSadDiskFrameUs);
         u64 changed = 0;
-        if (!watching || !drive_devices[0].refresh_capacity() ||
+        if (frame % kFramesPerPoll != 0 || !watching || !drive_devices[0].refresh_capacity() ||
             !floppy_signature(drive_devices[0], changed) || changed == signature) {
             continue;
         }
@@ -633,7 +635,6 @@ Image wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages, Mmi
         if (verdict.kind == BootDiskKind::Volume) {
             return image;
         }
-        show_insert_disk_panel(info, verdict);
         free_image(phys_pages, image);
     }
 }
@@ -722,13 +723,13 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     // disk unless a hard disk boots.
     if (!present[0] && !hard_boot) {
         serial::write("no boot disk\n");
-        return;
+        halt_with_sad_disk(info);
     }
     Image boot;
     const bool boot_loaded =
         present[0] && load_disk(phys_pages, mmio, drive_devices[0], addresses[0], "", boot);
     if (!boot_loaded && !hard_boot) {
-        return;
+        halt_with_sad_disk(info);
     }
     splash_progress(4, kSplashKernelSteps);
     usb_keyboard_start(mmio, phys_pages);
