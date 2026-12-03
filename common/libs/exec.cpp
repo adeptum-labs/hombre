@@ -6775,10 +6775,11 @@ void Exec::run_softints() {
     m_->mem.write8(base_ + IDNestCnt, id + 1);
     update_owner();
     softint_running_ = true;
-    // The vertical blank task has no 68000 stack in use but the servers'.
-    const u32 stack = task_ == vertb_task_ && vertb_task_ != 0 && vertb_stack_top_ != 0
-                          ? vertb_stack_top_
-                          : m_->cpu.a[7];
+    // The handlers run on the vertical blank servers' stack where there is
+    // one, as the Amiga runs them on the system stack: never while a server
+    // runs, nor on another processor meanwhile, as the raised Disable keeps
+    // the others out. A task's own stack may be too small for them.
+    const u32 stack = vertb_stack_top_ != 0 ? vertb_stack_top_ : m_->cpu.a[7];
     bool drained = false;
     for (u32 count = 0; count < kMaxPerRun; ++count) {
         u32 node = 0;

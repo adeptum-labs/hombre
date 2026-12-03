@@ -6726,6 +6726,33 @@ void a_software_interrupt_a_server_causes_runs_after_the_chain() {
     }
 }
 
+// Once there is a stack for the vertical blank servers, the handlers run on
+// it, as on the Amiga's system stack, not on the stack of the task whose
+// code they come between.
+void a_software_interrupt_runs_on_the_servers_stack() {
+    Rig r;
+    constexpr u32 kServer = kData + 0x400;
+    constexpr u32 kNode = kData + 0x440;
+    constexpr u32 kSeen = kData + 0x480;
+    // MOVEQ #0,D0 ; RTS
+    r.code(kSub + 0x100, {0x7000, 0x4E75});
+    // MOVE.L A7,(A1) ; RTS
+    r.code(kSub, {0x228F, 0x4E75});
+    make_softint(r, kServer, 0, 0, kSub + 0x100);
+    make_softint(r, kNode, 0, kSeen, kSub);
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    r.put32(kSeen, 0);
+    r.cpu().sr = 0;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    const u32 sp = r.get32(kSeen);
+    CHECK(sp != 0);
+    CHECK(sp > kStack || sp < kStack - 0x100);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
 // The handler is called as an interrupt server is: A1 is its is_Data, A6 the
 // exec base, and it runs in supervisor mode.
 void cause_calls_the_handler_with_the_interrupt_registers() {
@@ -9755,6 +9782,7 @@ int main() {
     a_software_interrupt_that_always_causes_itself_lets_the_caller_go_on();
     cause_waits_for_the_interrupt_level_to_drop();
     a_software_interrupt_a_server_causes_runs_after_the_chain();
+    a_software_interrupt_runs_on_the_servers_stack();
     cause_calls_the_handler_with_the_interrupt_registers();
     cause_on_a_bad_interrupt_pointer_faults();
     a_message_to_a_pa_softint_port_causes_its_interrupt();
