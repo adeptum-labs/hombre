@@ -19,7 +19,10 @@ software, on modern hardware and in virtual machines.
 - ADF and DMS floppy images, and writable Amiga hard disk partitions on
   virtio, SATA and NVMe.
 - PAL, NTSC and widescreen modes up to 3840x2160, in 8, 16 and 24-bit.
-- A system monitor on F12 to stop a hung program or swap floppies.
+- A first part of an ECS chipset, for programs that drive the copper,
+  bitplanes, blitter, CIAs and Paula themselves.
+- A system monitor on F12 to stop a hung program, swap floppies or set the
+  sound volume.
 - Resource tracking: a program that is killed gives back its windows, files
   and memory.
 - A 64-bit kernel with UEFI boot and preemptive multitasking, with as many
