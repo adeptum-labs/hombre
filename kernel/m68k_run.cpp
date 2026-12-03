@@ -2862,6 +2862,7 @@ static void boot_task_body(void* arg) {
         halt_boot_block(info);
     }
     exec.set_this_task(task);
+    exec.set_machine_owner(task);
     if (exec.multiprocessor()) {
         task_cores_start();
     }

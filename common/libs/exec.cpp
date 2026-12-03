@@ -1022,6 +1022,32 @@ struct ExecOps {
         }
     }
 
+    // An exception of a task that owns the machine goes through the 68000's
+    // vector table with the 6-byte frame RTE expects; the frame lies on the
+    // task's current stack, without A7 banking. A vector that is missing or
+    // odd ends the run as the exception would have.
+    static bool machine_exception(Machine& m) {
+        CpuState& cpu = m.cpu;
+        const u32 vector = cpu.trap_number;
+        const u32 sp = cpu.a[7] - 6;
+        Bus b(m);
+        const u32 handler = b.r32(vector * 4);
+        if (!b.ok() || handler == 0 || (handler & 1) != 0 || (sp & 1) != 0 ||
+            b.bytes_at(sp, 6) == nullptr) {
+            LogLine().text("exec: exception ").dec(vector).text(" has no vector").send();
+            return false;
+        }
+        b.w16(sp, cpu.sr);
+        b.w32(sp + 2, cpu.pc);
+        if (!b.ok()) {
+            return false;
+        }
+        cpu.a[7] = sp;
+        cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
+        cpu.pc = handler;
+        return true;
+    }
+
     // A processor exception goes to the running task's tc_TrapCode, which
     // finds what exec gives it on a 68000: supervisor mode, and on A7 the
     // vector number, then SR, then the pc. The handler takes the number off
@@ -1040,6 +1066,9 @@ struct ExecOps {
         }
         Machine& m = *e.m_;
         CpuState& cpu = m.cpu;
+        if (e.task_ == e.machine_owner_) {
+            return machine_exception(m);
+        }
         Bus b(m);
         const u32 handler = b.r32(e.task_ + TC_TRAPCODE);
         const u32 sp = cpu.a[7] - 10;
@@ -4325,6 +4354,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     task_exit_stub_ = 0;
     trap_stub_ = 0;
     exception_declined_ = false;
+    machine_owner_ = 0;
     if (!sched_.init(0) || !tasks_.reserve(0)) {
         LogLine().text("exec: no memory for the task table").send();
         m_ = nullptr;
@@ -6433,6 +6463,10 @@ void Exec::set_this_task(u32 task_addr) {
             b.w8(task_addr + TC_IDNESTCNT, b.r8(base_ + IDNestCnt));
         }
     }
+}
+
+void Exec::set_machine_owner(u32 task_addr) {
+    machine_owner_ = task_addr;
 }
 
 bool Exec::task_info(u32 slot, TaskInfo& out) const {

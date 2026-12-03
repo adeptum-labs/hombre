@@ -6289,6 +6289,90 @@ void level_three_enters_at_its_vector_below_level_six() {
     CHECK_EQ(r.get16(r.cpu().a[7]) & 0x0700u, 0x0300u);
 }
 
+// A task that owns the machine takes TRAP #0 through the vector table: a
+// 68000 6-byte frame, supervisor mode, and RTE back to the instruction after
+// the TRAP.
+void a_trap_goes_through_the_vector_of_the_machine_owner() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    g_exec.set_machine_owner(task);
+    // TRAP #0 ; MOVEQ #1,D1 ; JMP $400.w
+    r.code(kCode, {0x4E40, 0x7201, 0x4EF8, 0x0400});
+    // MOVE SR,D2 ; RTE
+    r.code(kSub, {0x40C2, 0x4E73});
+    r.put32(0x80, kSub);
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().d[2] & 0xFF00u, 0x2000u);
+    CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.get16(kStack - 6), 0x0004u);
+    CHECK_EQ(r.get32(kStack - 4), kCode + 2);
+}
+
+// ILLEGAL enters its vector with the illegal instruction's address in the
+// frame, so the handler can step over it.
+void an_illegal_goes_through_the_vector_of_the_machine_owner() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    g_exec.set_machine_owner(task);
+    // ILLEGAL ; MOVEQ #1,D1 ; JMP $400.w
+    r.code(kCode, {0x4AFC, 0x7201, 0x4EF8, 0x0400});
+    // MOVE.L 2(SP),D0 ; ADDQ.L #2,2(SP) ; RTE
+    r.code(kSub, {0x202F, 0x0002, 0x54AF, 0x0002, 0x4E73});
+    r.put32(0x10, kSub);
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], kCode);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
+// A task that does not own the machine keeps tc_TrapCode: its vectors are
+// not used, even when the table holds them.
+void a_task_without_the_machine_keeps_its_trap_code() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    constexpr u32 kVectorHandler = kSub;
+    constexpr u32 kTrapHandler = kSub + 0x100;
+    constexpr u32 kIllegalHandler = kSub + 0x200;
+    // ADDQ.L #2,2(SP) ; MOVEQ #1,D3 ; RTE
+    r.code(kVectorHandler, {0x54AF, 0x0002, 0x7601, 0x4E73});
+    r.put32(0x80, kVectorHandler);
+    r.put32(0x10, kVectorHandler);
+    // MOVE.L (SP)+,D0 ; MOVEQ #1,D6 ; RTE
+    r.code(kTrapHandler, {0x201F, 0x7C01, 0x4E73});
+    // MOVE.L (SP)+,D0 ; ADDQ.L #2,2(SP) ; MOVEQ #2,D6 ; RTE
+    r.code(kIllegalHandler, {0x201F, 0x54AF, 0x0002, 0x7C02, 0x4E73});
+
+    // TRAP #0 ; MOVEQ #1,D1 ; JMP $400.w
+    r.code(kCode, {0x4E40, 0x7201, 0x4EF8, 0x0400});
+    r.put32(task + TC_TRAPCODE, kTrapHandler);
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 32u);
+    CHECK_EQ(r.cpu().d[6], 1u);
+    CHECK_EQ(r.cpu().d[3], 0u);
+    CHECK_EQ(r.cpu().d[1], 1u);
+
+    // ILLEGAL ; MOVEQ #1,D1 ; JMP $400.w
+    g_jit.flush();
+    r.code(kCode, {0x4AFC, 0x7201, 0x4EF8, 0x0400});
+    r.put32(task + TC_TRAPCODE, kIllegalHandler);
+    for (u32& reg : r.cpu().d) {
+        reg = 0;
+    }
+    r.cpu().a[7] = kStack;
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 4u);
+    CHECK_EQ(r.cpu().d[6], 2u);
+    CHECK_EQ(r.cpu().d[3], 0u);
+    CHECK_EQ(r.cpu().d[1], 1u);
+}
+
 // What a handler finds and may do: USP holds the stack as user mode left it,
 // the exception passed on to exec's own handler ends the run as it would
 // have, and a handler that faults again stops at the bottom of the stack.
@@ -9842,6 +9926,9 @@ int main() {
     an_exception_goes_to_the_tasks_trap_code();
     an_interrupt_enters_the_handler_at_its_autovector();
     level_three_enters_at_its_vector_below_level_six();
+    a_trap_goes_through_the_vector_of_the_machine_owner();
+    an_illegal_goes_through_the_vector_of_the_machine_owner();
+    a_task_without_the_machine_keeps_its_trap_code();
     a_trap_handler_may_read_usp_pass_on_or_fail();
     supervisor_runs_a_function_in_supervisor_mode();
     supervisor_nests();
