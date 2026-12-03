@@ -3358,6 +3358,168 @@ void hit_rectangles_hold_the_drawn_glyphs() {
     CHECK_EQ(screen_pixel(r, screen, depth_cx, cy), 0u);
 }
 
+// The screen's depth gadget is the window depth button on screens of the
+// modern look and the SDEPTHIMAGE cell on the others, and shows pressed while
+// the left button holds it.
+void screen_depth_gadget_is_drawn_in_both_looks() {
+    constexpr i32 kW = 640;
+    const chrome::Metrics metrics{};
+    const Rect cell = Intuition::screen_depth_box_rect(kW, metrics);
+    const Rect box = chrome::depth_button_box(kW, metrics);
+    CHECK_EQ(cell.x0, box.x0);
+
+    {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, kW, 40, 2, 0, 1, 0);
+        const u32 screen = open_new(r, kNewScreen);
+        CHECK(screen != 0);
+        const i32 cx = (cell.x0 + 1 + kW - 1) / 2;
+        const i32 cy = metrics.bar_height() / 2 - 1;
+
+        // The cell's left line, the block pen around the glyph and the trim
+        // line it carries along the bar's bottom.
+        CHECK_EQ(screen_pixel(r, screen, cell.x0, cy), 1u);
+        CHECK_EQ(screen_pixel(r, screen, cell.x0 + 1, cy), 2u);
+        CHECK_EQ(screen_pixel(r, screen, kW - 1, metrics.bar_height() - 1), 2u);
+        CHECK_EQ(screen_pixel(r, screen, kW - 1, metrics.bar_height()), 1u);
+        // The dark sheet at the back and the light one in front.
+        CHECK_EQ(screen_pixel(r, screen, cx - 3, cy - 3), 1u);
+        CHECK_EQ(screen_pixel(r, screen, cx - 2, cy - 2), 0u);
+        CHECK_EQ(screen_pixel(r, screen, cx - 1, cy - 1), 1u);
+        CHECK_EQ(screen_pixel(r, screen, cx + 1, cy), 2u);
+
+        // Held down, the bar's two pens swap.
+        r.intuition.pointer_event(cx, cy, kMouseLeft, kMouseLeft, 0, false);
+        CHECK_EQ(screen_pixel(r, screen, cx - 3, cy - 3), 2u);
+        CHECK_EQ(screen_pixel(r, screen, cx + 1, cy), 1u);
+        r.intuition.pointer_event(10, 30, 0, 0, kMouseLeft, false);
+        CHECK_EQ(screen_pixel(r, screen, cx - 3, cy - 3), 1u);
+        CHECK_EQ(screen_pixel(r, screen, cx + 1, cy), 2u);
+    }
+
+    {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, kW, 40, 8, 0, 1, 0);
+        const u32 screen = open_new(r, kNewScreen);
+        CHECK(screen != 0);
+        const i32 cx = (box.x0 + box.x1) / 2;
+        const i32 cy = (box.y0 + box.y1) / 2;
+
+        // The shaded body, its outline, and the two sheets of the glyph.
+        CHECK_EQ(screen_pixel(r, screen, box.x0, cy), static_cast<u32>(chrome::kFrameDark));
+        CHECK_EQ(screen_pixel(r, screen, box.x0 + 1, cy), static_cast<u32>(chrome::kKnob1));
+        CHECK_EQ(screen_pixel(r, screen, cx - 3, cy - 3), static_cast<u32>(chrome::kFrameDark));
+        CHECK_EQ(screen_pixel(r, screen, cx - 2, cy - 2), static_cast<u32>(chrome::kKnob2));
+        CHECK_EQ(screen_pixel(r, screen, cx + 1, cy - 1), static_cast<u32>(chrome::kFrameDark));
+        CHECK_EQ(screen_pixel(r, screen, cx, cy), static_cast<u32>(chrome::kFrameLight));
+        CHECK_EQ(screen_pixel(r, screen, kW - 1, metrics.bar_height() - 1),
+                 static_cast<u32>(chrome::kScreenBar3));
+        CHECK_EQ(screen_pixel(r, screen, kW - 1, metrics.bar_height()),
+                 static_cast<u32>(chrome::kMenuLabelPen));
+
+        // Held down, the body takes a held knob's shading and the sheet
+        // behind lets it show.
+        r.intuition.pointer_event(cx, cy, kMouseLeft, kMouseLeft, 0, false);
+        CHECK_EQ(screen_pixel(r, screen, box.x0 + 1, cy), static_cast<u32>(chrome::kActiveBar3));
+        CHECK_EQ(screen_pixel(r, screen, cx - 3, cy - 3),
+                 static_cast<u32>(chrome::kFrameLight));
+        CHECK_EQ(screen_pixel(r, screen, cx - 2, cy - 2),
+                 static_cast<u32>(chrome::kActiveBar2));
+        CHECK_EQ(screen_pixel(r, screen, cx + 1, cy - 1),
+                 static_cast<u32>(chrome::kFrameLight));
+        r.intuition.pointer_event(10, 30, 0, 0, kMouseLeft, false);
+        CHECK_EQ(screen_pixel(r, screen, box.x0 + 1, cy), static_cast<u32>(chrome::kKnob1));
+    }
+}
+
+// The title ends before the depth gadget in both looks: the gap between them
+// keeps the bar's pens.
+void screen_title_stops_short_of_the_depth_gadget() {
+    constexpr i32 kW = 160;
+    const chrome::Metrics metrics{};
+    const Rect cell = Intuition::screen_depth_box_rect(kW, metrics);
+    const i32 title_right = cell.x0 - chrome::kTitleGapRight;
+    for (const u32 depth : {8u, 2u}) {
+        GfxRig r;
+        r.str(kTitle, "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM");
+        put_new_screen(r, kNewScreen, kW, 40, depth, 0, 1, kTitle);
+        const u32 screen = open_new(r, kNewScreen);
+        CHECK(screen != 0);
+        const u32 title_pen = depth == 8 ? chrome::kMenuLabelPen : 1;
+        bool drawn = false;
+        for (i32 y = 3; y <= 10; ++y) {
+            for (i32 x = 1; x <= title_right; ++x) {
+                drawn = drawn || screen_pixel(r, screen, x, y) == title_pen;
+            }
+            const u32 bar = depth == 8
+                                ? chrome::kScreenBar0 +
+                                      (static_cast<u32>(y) * chrome::kScreenBarSteps) /
+                                          static_cast<u32>(metrics.bar_height())
+                                : 2;
+            for (i32 x = title_right + 1; x < cell.x0; ++x) {
+                CHECK_EQ(screen_pixel(r, screen, x, y), bar);
+            }
+        }
+        CHECK(drawn);
+    }
+}
+
+// Letting the left button go over the screen's depth gadget sends the front
+// screen to the back.
+void screen_depth_gadget_click_sends_the_front_screen_to_back() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(first != 0 && second != 0);
+    CHECK_EQ(r.intuition.front_screen(), second);
+    CHECK_EQ(r.display.front_screen, second);
+
+    const Rect cell = Intuition::screen_depth_box_rect(640);
+    const i32 x = cell.x0 + 2;
+    const i32 y = 3;
+    r.intuition.pointer_event(x, y, kMouseLeft, kMouseLeft, 0, false);
+    r.intuition.pointer_event(x, y, 0, 0, kMouseLeft, false);
+    CHECK_EQ(r.intuition.front_screen(), first);
+    CHECK_EQ(r.display.front_screen, first);
+    CHECK_EQ(r.get32(first), second);
+    CHECK_EQ(r.get32(second), 0u);
+}
+
+void screen_depth_gadget_release_outside_does_nothing() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(first != 0 && second != 0);
+    CHECK_EQ(r.intuition.front_screen(), second);
+
+    const Rect cell = Intuition::screen_depth_box_rect(640);
+    r.intuition.pointer_event(cell.x0 + 2, 3, kMouseLeft, kMouseLeft, 0, false);
+    r.intuition.pointer_event(10, chrome::Metrics{}.bar_height() + 20, 0, 0, kMouseLeft, false);
+    CHECK_EQ(r.intuition.front_screen(), second);
+    CHECK_EQ(r.display.front_screen, second);
+}
+
+void quiet_screen_has_no_depth_gadget() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    r.put16(kNewScreen + ns_Type, CUSTOMSCREEN | SCREENQUIET);
+    const u32 quiet = open_new(r, kNewScreen);
+    CHECK(first != 0 && quiet != 0);
+    CHECK_EQ(r.intuition.front_screen(), quiet);
+
+    const Rect cell = Intuition::screen_depth_box_rect(640);
+    for (i32 y = 0; y <= cell.y1; ++y) {
+        CHECK_EQ(screen_pixel(r, quiet, cell.x0, y), 0u);
+        CHECK_EQ(screen_pixel(r, quiet, cell.x0 + 5, y), 0u);
+    }
+    r.intuition.pointer_event(cell.x0 + 2, 3, kMouseLeft, kMouseLeft, 0, false);
+    r.intuition.pointer_event(cell.x0 + 2, 3, 0, 0, kMouseLeft, false);
+    CHECK_EQ(r.intuition.front_screen(), quiet);
+}
+
 void messages_carry_the_clock_time() {
     GfxRig r;
     r.intuition.set_clock(fake_clock);
@@ -12532,6 +12694,11 @@ int main() {
     screen_font_is_a_textattr_naming_topaz();
     open_screen_builds_struct_bitmap_and_colormap();
     open_screen_clears_and_draws_title_bar();
+    screen_depth_gadget_is_drawn_in_both_looks();
+    screen_title_stops_short_of_the_depth_gadget();
+    screen_depth_gadget_click_sends_the_front_screen_to_back();
+    screen_depth_gadget_release_outside_does_nothing();
+    quiet_screen_has_no_depth_gadget();
     open_screen_makes_it_front_and_refreshes_the_whole_screen();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();

@@ -2611,6 +2611,11 @@ Rect Intuition::zoom_box_rect(i32 left, i32 top, i32 width, u32 flags,
     return Rect{left + box.x0, top + box.y0, left + box.x1, top + box.y1};
 }
 
+Rect Intuition::screen_depth_box_rect(i32 width, const chrome::Metrics& metrics) {
+    const Rect box = chrome::depth_button_box(width, metrics);
+    return Rect{box.x0, 0, width - 1, metrics.bar_height()};
+}
+
 Rect Intuition::size_box_rect(i32 left, i32 top, i32 width, i32 height, u32 flags) {
     const i32 right = left + width - 1;
     const i32 bottom = top + height - 1;
@@ -2642,6 +2647,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     reply_port_ = 0;
     active_window_ = 0;
     pressed_gadget_window_ = 0;
+    pressed_gadget_screen_ = 0;
     pressed_gadget_ = GadgetKind::None;
     bar_button_lit_ = false;
     drag_ = Drag::None;
@@ -3455,7 +3461,7 @@ void Intuition::apply_font_prefs(u32 screen) {
     if (!rec->quiet) {
         chrome::draw_screen_bar(*graphics_, b, rec->backdrop_rp, rec->width, rec->title,
                                 screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
-                                rec->metrics);
+                                rec->metrics, screen_depth_held(screen));
     }
     compose(screen, Rect{0, 0, right, bottom});
     // A window the higher bar would reach under moves down below it.
@@ -3648,7 +3654,7 @@ void Intuition::reset_screen(u32 screen) {
     if (!rec->quiet) {
         chrome::draw_screen_bar(*graphics_, b, rec->backdrop_rp, rec->width, rec->title,
                                 screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
-                                rec->metrics);
+                                rec->metrics, screen_depth_held(screen));
     }
     compose(screen, Rect{0, 0, right, bottom});
     end_batch();
@@ -4645,7 +4651,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (!a.quiet) {
         chrome::draw_screen_bar(*graphics_, b, backdrop_rp, a.width, title,
                                 screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
-                                rec->metrics);
+                                rec->metrics, screen_depth_held(screen));
     }
     compose(screen, Rect{0, 0, right, bottom});
     end_batch();
@@ -4698,6 +4704,13 @@ bool Intuition::close_screen_body(u32 screen) {
     }
     if (drag_box_.screen == screen) {
         drag_box_ = DragBox{};
+    }
+    if (pressed_gadget_screen_ == screen) {
+        pressed_gadget_screen_ = 0;
+        if (pressed_gadget_ == GadgetKind::ScreenDepth) {
+            pressed_gadget_ = GadgetKind::None;
+            bar_button_lit_ = false;
+        }
     }
     screens_.erase(at);
     write_links();
@@ -5063,6 +5076,26 @@ void Intuition::redraw_window_bar(u32 window) {
     }
 }
 
+void Intuition::redraw_screen_bar(u32 screen) {
+    if (machine_ == nullptr || graphics_ == nullptr) {
+        return;
+    }
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || rec->quiet) {
+        return;
+    }
+    Bus b(*machine_);
+    chrome::draw_screen_bar(*graphics_, b, rec->backdrop_rp, rec->width, rec->title,
+                            screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
+                            rec->metrics, screen_depth_held(screen));
+    compose(screen, Rect{0, 0, static_cast<i32>(rec->width) - 1, rec->metrics.bar_height()});
+}
+
+bool Intuition::screen_depth_held(u32 screen) const {
+    return bar_button_lit_ && pressed_gadget_ == GadgetKind::ScreenDepth &&
+           pressed_gadget_screen_ == screen;
+}
+
 chrome::BarButton Intuition::held_bar_button(u32 window) const {
     if (!bar_button_lit_ || window == 0 || window != pressed_gadget_window_) {
         return chrome::BarButton::None;
@@ -5082,7 +5115,11 @@ void Intuition::light_bar_button(bool lit) {
         return;
     }
     bar_button_lit_ = lit;
-    redraw_window_bar(pressed_gadget_window_);
+    if (pressed_gadget_ == GadgetKind::ScreenDepth) {
+        redraw_screen_bar(pressed_gadget_screen_);
+    } else {
+        redraw_window_bar(pressed_gadget_window_);
+    }
 }
 
 // Makes the window the active one, 0 for none. WFLG_WINDOWACTIVE moves to
@@ -6919,7 +6956,8 @@ void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, 
             if (!srec->quiet) {
                 chrome::draw_screen_bar(
                     *graphics_, b, srec->backdrop_rp, srec->width, srec->title,
-                    screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)), srec->metrics);
+                    screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)), srec->metrics,
+                    screen_depth_held(srec->addr));
             }
             end_batch();
             if (old_bytes != 0) {
@@ -8254,6 +8292,7 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
     if ((pressed & kMouseLeft) != 0) {
         // A press that follows a lost release leaves no bar button down.
         light_bar_button(false);
+        pressed_gadget_screen_ = 0;
         // A press anywhere but on it ends the editing of a string gadget.
         if (string_.gadget != 0) {
             const u32 editing = string_.gadget;
@@ -8302,6 +8341,17 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
                     left_press_consumed = true;
                 }
             }
+        } else {
+            const ScreenRecord* srec = find_screen_record(front_);
+            if (srec != nullptr && !srec->quiet &&
+                in_rect(screen_depth_box_rect(static_cast<i32>(srec->width), srec->metrics), x,
+                        y)) {
+                pressed_gadget_window_ = 0;
+                pressed_gadget_screen_ = front_;
+                pressed_gadget_ = GadgetKind::ScreenDepth;
+                light_bar_button(true);
+                left_press_consumed = true;
+            }
         }
         if (!left_press_consumed) {
             pressed_gadget_window_ = 0;
@@ -8310,8 +8360,14 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
     }
 
     // A held bar button shows pressed only while the pointer is over it.
-    if (pressed_gadget_ == GadgetKind::Close || pressed_gadget_ == GadgetKind::Depth ||
-        pressed_gadget_ == GadgetKind::Zoom) {
+    if (pressed_gadget_ == GadgetKind::ScreenDepth) {
+        const ScreenRecord* srec = find_screen_record(pressed_gadget_screen_);
+        const bool over =
+            srec != nullptr && pressed_gadget_screen_ == front_ && hit == 0 &&
+            in_rect(screen_depth_box_rect(static_cast<i32>(srec->width), srec->metrics), x, y);
+        light_bar_button(over && (released & kMouseLeft) == 0);
+    } else if (pressed_gadget_ == GadgetKind::Close || pressed_gadget_ == GadgetKind::Depth ||
+               pressed_gadget_ == GadgetKind::Zoom) {
         bool over = false;
         if (hit == pressed_gadget_window_) {
             const WindowView w = load_window(b, hit);
@@ -8328,11 +8384,20 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
 
     if ((released & kMouseLeft) != 0 && pressed_gadget_ != GadgetKind::None) {
         const u32 gad_window = pressed_gadget_window_;
+        const u32 gad_screen = pressed_gadget_screen_;
         const GadgetKind gad_kind = pressed_gadget_;
         pressed_gadget_window_ = 0;
+        pressed_gadget_screen_ = 0;
         pressed_gadget_ = GadgetKind::None;
         left_release_consumed = true;
-        if (gad_kind == GadgetKind::Bool) {
+        if (gad_kind == GadgetKind::ScreenDepth) {
+            const ScreenRecord* srec = find_screen_record(gad_screen);
+            if (srec != nullptr && gad_screen == front_ && hit == 0 &&
+                in_rect(screen_depth_box_rect(static_cast<i32>(srec->width), srec->metrics), x,
+                        y)) {
+                screen_to_back_now(gad_screen);
+            }
+        } else if (gad_kind == GadgetKind::Bool) {
             release_bool_gadget(b, gad_window, x, y);
         } else if (gad_kind == GadgetKind::Requester) {
             release_requester_gadget(b, gad_window, x, y);
@@ -8963,6 +9028,7 @@ void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
         show_pointer();
     }
     pressed_gadget_window_ = 0;
+    pressed_gadget_screen_ = 0;
     pressed_gadget_ = GadgetKind::None;
     bar_button_lit_ = false;
     removing_ -= removal;

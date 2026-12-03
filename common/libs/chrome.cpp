@@ -690,7 +690,7 @@ u8 screen_bar_pen(i32 y, i32 bar_height) {
 }
 
 void draw_screen_bar(Graphics& graphics, Bus& b, u32 rp, u32 width, u32 title,
-                     const DrawInfoPens& pens, const Metrics& metrics) {
+                     const DrawInfoPens& pens, const Metrics& metrics, bool held) {
     if (rp == 0 || width == 0) {
         return;
     }
@@ -700,6 +700,7 @@ void draw_screen_bar(Graphics& graphics, Bus& b, u32 rp, u32 width, u32 title,
     const bool modern = style_for_depth(depth) == Style::Modern;
     const i32 right = static_cast<i32>(width) - 1;
     const i32 line = metrics.bar_height();
+    const Rect box = depth_button_box(static_cast<i32>(width), metrics);
 
     if (modern) {
         for (i32 y = 0; y < line; ++y) {
@@ -715,13 +716,20 @@ void draw_screen_bar(Graphics& graphics, Bus& b, u32 rp, u32 width, u32 title,
         graphics.rect_fill(rp, 0, line, right, line);
     }
 
+    AmigaSurface state{graphics, rp};
+    const Surface surface = amiga_surface(state, depth);
     if (title != 0) {
         u8 chars[kMaxTitleChars];
-        AmigaSurface state{graphics, rp};
         const Title text{chars, read_title(b, title, chars)};
-        paint_title(amiga_surface(state, depth), text, 1, right,
+        paint_title(surface, text, 1, box.x0 - kTitleGapRight,
                     modern ? look(kMenuLabelPen) : static_cast<u8>(pens.pen[BarDetailPen]),
                     metrics);
+    }
+    if (modern) {
+        draw_depth_button(surface, look, static_cast<i32>(width), metrics, true, held);
+    } else {
+        sysimage::draw(graphics, b, rp, ndk::SDEPTHIMAGE, Rect{box.x0, 0, right, line},
+                       held ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, pens.pen);
     }
     restore_rp(b, rp, saved);
 }

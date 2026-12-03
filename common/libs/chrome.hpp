@@ -208,8 +208,11 @@ struct MenuChrome {
     DrawInfoPens pens{};
 };
 
+// The title bar of a screen width pixels wide, its depth gadget at the right
+// end shown held while the pointer holds it.
 void draw_screen_bar(Graphics& graphics, native::Bus& b, u32 rp, u32 width, u32 title,
-                     const DrawInfoPens& pens, const Metrics& metrics = {});
+                     const DrawInfoPens& pens, const Metrics& metrics = {},
+                     bool held = false);
 // The bar and what changes with the window's state: the classic look takes
 // the whole frame, whose borders change colour with the bar.
 void draw_window_bar(Graphics& graphics, native::Bus& b, u32 rp, const WindowChrome& w);

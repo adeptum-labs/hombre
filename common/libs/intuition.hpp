@@ -241,6 +241,10 @@ public:
     // helper: computes a button box
     static Rect zoom_box_rect(i32 left, i32 top, i32 width, u32 flags,
                               const chrome::Metrics& metrics = {});
+    // The cell of the depth gadget of a screen width pixels wide: from its
+    // first column to the screen's right edge, down to the line under the bar.
+    // helper: computes a button box
+    static Rect screen_depth_box_rect(i32 width, const chrome::Metrics& metrics = {});
     // helper: computes a button box
     static Rect size_box_rect(i32 left, i32 top, i32 width, i32 height, u32 flags = 0);
 
@@ -966,6 +970,7 @@ private:
         Bool = 4,
         Zoom = 5,
         Requester = 6,  // a boolean gadget of a requester
+        ScreenDepth = 7,
     };
     enum class Drag : u8 { None = 0, Move = 1, Size = 2, Prop = 3 };
 
@@ -1234,6 +1239,9 @@ private:
     // own, else the one IPrefs gave, else the built-in one.
     void show_pointer();
     void redraw_window_bar(u32 window);
+    void redraw_screen_bar(u32 screen);
+    // Whether the screen's depth gadget shows pressed.
+    bool screen_depth_held(u32 screen) const;
     // The title-bar button of `window` that shows pressed: the one the left
     // button holds, while the pointer is over it.
     chrome::BarButton held_bar_button(u32 window) const;
@@ -1399,6 +1407,7 @@ private:
     u32 reply_port_ = 0;
     u32 active_window_ = 0;
     u32 pressed_gadget_window_ = 0;
+    u32 pressed_gadget_screen_ = 0;
     GadgetKind pressed_gadget_ = GadgetKind::None;
     ActiveCustom custom_;
     // How many methods to the active gadget are running, and the
@@ -1479,7 +1488,9 @@ private:
     Block top_request(u32 window) const;
     bool hit_requester_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     void release_requester_gadget(native::Bus& b, u32 window, i32 x, i32 y);
-    bool bar_button_lit_ = false;  // the held Close, Depth or Zoom button shows pressed
+    // The held Close, Depth or Zoom button, or the screen's depth gadget,
+    // shows pressed.
+    bool bar_button_lit_ = false;
     u32 pressed_bool_gadget_ = 0;  // the boolean gadget the left button holds
     GadgetRenderer gadget_renderer_ = nullptr;
     void* gadget_renderer_ctx_ = nullptr;

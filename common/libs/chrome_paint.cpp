@@ -129,25 +129,6 @@ void draw_close_button(const Surface& surface, const Look& look, const Metrics& 
     draw_frame_box(surface, Rect{cx - 3, cy - 2, cx + 3, cy + 2}, face, line);
 }
 
-// The depth button: two overlapping sheets, the light one in front of the
-// shaded one.
-void draw_depth_button(const Surface& surface, const Look& look, i32 width,
-                       const Metrics& metrics, bool active, bool pressed) {
-    const Rect box = depth_button_box(width, metrics);
-    draw_bar_button_body(surface, look, box, pressed);
-    const u8 line = look(pressed ? kFrameLight : (active ? kFrameDark : kTitleInactive));
-    const i32 cx = (box.x0 + box.x1) / 2;
-    const i32 cy = (box.y0 + box.y1) / 2;
-    const Rect behind{cx - 3, cy - 3, cx + 1, cy + 1};
-    if (pressed) {
-        // The sheet behind lets the held body's shading show through.
-        paint_outline_box(surface, behind, line);
-    } else {
-        draw_frame_box(surface, behind, look(kKnob2), line);
-    }
-    draw_frame_box(surface, Rect{cx - 1, cy - 1, cx + 3, cy + 3}, look(kFrameLight), line);
-}
-
 // The zoom button: a large sheet with a small light one in its top left
 // corner.
 void draw_zoom_button(const Surface& surface, const Look& look, const Rect& box, bool active,
@@ -343,6 +324,25 @@ void draw_modern_frame(const Surface& surface, const Look& look, const WindowChr
     }
 }
 
+}
+
+// The depth button: two overlapping sheets, the light one in front of the
+// shaded one.
+void draw_depth_button(const Surface& surface, const Look& look, i32 width,
+                       const Metrics& metrics, bool active, bool pressed) {
+    const Rect box = depth_button_box(width, metrics);
+    draw_bar_button_body(surface, look, box, pressed);
+    const u8 line = look(pressed ? kFrameLight : (active ? kFrameDark : kTitleInactive));
+    const i32 cx = (box.x0 + box.x1) / 2;
+    const i32 cy = (box.y0 + box.y1) / 2;
+    const Rect behind{cx - 3, cy - 3, cx + 1, cy + 1};
+    if (pressed) {
+        // The sheet behind lets the held body's shading show through.
+        paint_outline_box(surface, behind, line);
+    } else {
+        draw_frame_box(surface, behind, look(kKnob2), line);
+    }
+    draw_frame_box(surface, Rect{cx - 1, cy - 1, cx + 3, cy + 3}, look(kFrameLight), line);
 }
 
 void paint_outline_box(const Surface& surface, const Rect& box, u8 pen) {

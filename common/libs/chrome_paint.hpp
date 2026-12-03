@@ -55,6 +55,11 @@ void paint_window_interior(const Surface&, const WindowChrome&, const Rect* keep
 void paint_modern_window(const Surface&, const WindowChrome&, const Title&,
                          const Rect* keep = nullptr);
 void paint_modern_bar(const Surface&, const WindowChrome&, const Title&);
+// The modern depth button of a title bar width pixels wide: rounded, shaded
+// and outlined, the two sheets of its glyph in front. Held down, it takes
+// the shading of a held knob.
+void draw_depth_button(const Surface&, const Look&, i32 width, const Metrics&, bool active,
+                       bool pressed);
 // The modern track and knob of a prop gadget.
 void paint_modern_prop(const Surface&, const PropChrome&);
 // The characters of the title that fit from x to x1, on the title baseline.
