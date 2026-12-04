@@ -2067,6 +2067,14 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         }
         floppy_model_live = true;
         machine_owns_display = true;
+        constexpr u64 marks_pages = (sizeof(m68k::Jit::CodeMarks) + 4095) / 4096;
+        const u64 marks = page_allocator->alloc_pages(marks_pages);
+        if (marks == 0 ||
+            !jit.set_code_watch(
+                reinterpret_cast<m68k::Jit::CodeMarks*>(page_allocator->to_ptr(marks)))) {
+            fail("code watch init failed");
+            return false;
+        }
         display_modes::configure_hombre(static_cast<u32>(info.fb.width),
                                         static_cast<u32>(info.fb.height),
                                         machine.mem.size > m68k::kChipBytes

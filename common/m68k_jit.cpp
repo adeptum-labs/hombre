@@ -189,6 +189,13 @@ void emit_helper_enter(Emitter& e) {
     }
 }
 
+// The end of a helper call made in the middle of a routine.
+void emit_helper_leave(Emitter& e) {
+    for (u32 i = sizeof kKeptAcrossAccess / sizeof kKeptAcrossAccess[0]; i > 0; --i) {
+        e.pop(kKeptAcrossAccess[i - 1]);
+    }
+}
+
 // The start of a window routine, with the offset in guest memory in RCX: the
 // first three arguments of its helper are the ChainState, the guest memory
 // base and that offset.
@@ -204,9 +211,7 @@ void emit_window_enter(Emitter& e) {
 void emit_helper_call(Emitter& e, u64 helper) {
     e.call_abs(helper);
     e.mov_rr(RAX, RAX, 32);
-    for (u32 i = sizeof kKeptAcrossAccess / sizeof kKeptAcrossAccess[0]; i > 0; --i) {
-        e.pop(kKeptAcrossAccess[i - 1]);
-    }
+    emit_helper_leave(e);
     e.ret();
 }
 
@@ -312,6 +317,73 @@ void emit_hardware_check(Emitter& e, const HardwareHooks& hardware, usize routin
     e.alu_ri(Alu::Cmp, RCX, static_cast<i32>(hardware.end), 32);
     e.jcc_to(Cc::B, routine);
     e.patch(below);
+}
+
+// --- the code watch -----------------------------------------------------
+//
+// A store first tests the page mark of its first and last byte. A hit calls
+// the helper, which tests the word marks and remembers that translated code
+// was written over.
+
+struct CodeWatch {
+    const u8* pages = nullptr;
+    u64 jit = 0;
+    usize store = 0;
+};
+
+// Tests the mark byte of the page the address is in and jumps to the returned
+// patch offset when its bit is set. The address stays in its register.
+usize emit_code_page_test(Emitter& e, const u8* pages, Reg address) {
+    e.mov_rr(RDX, address, 32);
+    e.shift_i(Shift::Shr, RDX, 12, 32);
+    e.mov_rr(RAX, RDX, 32);
+    e.shift_i(Shift::Shr, RAX, 3, 32);
+    e.mov_ri(RDI, reinterpret_cast<u64>(pages), 64);
+    e.mov_load_idx(RAX, RDI, RAX, 8);
+    e.movzx(RAX, RAX, 8);
+    e.mov_rr(RCX, RDX, 32);
+    e.alu_ri(Alu::And, RCX, 7, 32);
+    e.shift_cl(Shift::Shr, RAX, 32);
+    e.alu_ri(Alu::And, RAX, 1, 32);
+    e.alu_rr(Alu::Or, RAX, RAX, 32);
+    return e.jcc_rel32(Cc::NE);
+}
+
+// A store of n bytes at the address in RCX, with its value in EAX: if either
+// end reaches a page the translator marked, the helper tests the words and
+// may set the chain's code_written. The store goes on with RCX and EAX as they
+// were.
+void emit_code_store_check(Emitter& e, u32 n, const CodeWatch& watch) {
+    e.push(RAX);
+    e.push(RSI);
+    e.push(RDI);
+    e.push(RDX);
+    e.mov_rr(RSI, RCX, 32);
+    const usize first = emit_code_page_test(e, watch.pages, RSI);
+    usize last = 0;
+    if (n > 1) {
+        e.mov_rr(RAX, RSI, 32);
+        e.alu_ri(Alu::Add, RAX, static_cast<i32>(n - 1), 32);
+        last = emit_code_page_test(e, watch.pages, RAX);
+    }
+    const usize none = e.jmp_rel32();
+    e.patch(first);
+    if (last != 0) {
+        e.patch(last);
+    }
+    emit_helper_enter(e);
+    e.mov_rr(RCX, RSI, 32);
+    e.mov_ri(RSI, watch.jit, 64);
+    e.mov_ri(RDX, n, 32);
+    e.mov_rr(RDI, RBX, 64);
+    e.call_abs(watch.store);
+    emit_helper_leave(e);
+    e.patch(none);
+    e.mov_rr(RCX, RSI, 32);
+    e.pop(RDX);
+    e.pop(RDI);
+    e.pop(RSI);
+    e.pop(RAX);
 }
 
 // --- the shared routines ------------------------------------------------
@@ -428,9 +500,12 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask,
 // own byte of the window needs none. Clobbers RCX and RDX.
 usize emit_update_byte(Emitter& e, const detail::Prelude& p, u32 mask, u32 window,
                        usize own_routine, const HardwareHooks& hardware,
-                       usize hardware_routine) {
+                       usize hardware_routine, const CodeWatch& watch) {
     const usize at = e.size();
     emit_access_check(e, p, 1, mask, hardware, hardware_routine);
+    if (watch.pages != nullptr) {
+        emit_code_store_check(e, 1, watch);
+    }
     if (window != 0) {
         emit_window_check(e, 1, window, own_routine);
     }
@@ -455,7 +530,7 @@ usize emit_update_byte(Emitter& e, const detail::Prelude& p, u32 mask, u32 windo
 // the hooks. They keep its functions and ctx, and its address for a change of
 // a byte, so it must stay where it is.
 void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
-                  const HardwareHooks& hardware) {
+                  const HardwareHooks& hardware, const CodeWatch& watch) {
     p.enter = e.size();
     e.push(RBX);
     e.push(RBP);
@@ -532,6 +607,9 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
         const u32 n = 1u << i;
         p.write[i] = e.size();
         emit_access_check(e, p, n, mask, hardware, hardware_write[i]);
+        if (watch.pages != nullptr) {
+            emit_code_store_check(e, n, watch);
+        }
         if (window != 0) {
             emit_window_check(e, n, window, window_write[i]);
         }
@@ -541,8 +619,8 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
         e.mov_store_idx(R12, RCX, RAX, 8 * n);
         e.ret();
     }
-    p.update_byte =
-        emit_update_byte(e, p, mask, window, window_update, hardware, hardware_update);
+    p.update_byte = emit_update_byte(e, p, mask, window, window_update, hardware,
+                                     hardware_update, watch);
 
     p.ccr_nzvc = emit_ccr_from_flags(e, false, false);
     p.ccr_nzvcx = emit_ccr_from_flags(e, true, false);
@@ -1853,7 +1931,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     }
     Emitter e(region.write, region.bytes);
     detail::Prelude prelude{};
-    emit_prelude(e, prelude, kNoAddressMask, 0, HardwareHooks{});
+    emit_prelude(e, prelude, kNoAddressMask, 0, HardwareHooks{}, CodeWatch{});
     if (!e.ok() || region.bytes < prelude.end + kMinBlockBytes) {
         return false;
     }
@@ -1873,6 +1951,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     block_limit_ = 64;
     address_mask_ = kNoAddressMask;
     window_ = 0;
+    marks_ = nullptr;
     hardware_ = HardwareHooks{};
     budget_left_ = 0;
     run_depth_ = 0;
@@ -1916,6 +1995,97 @@ void Jit::drop_blocks() {
     }
     blocks_ = 0;
     used_ = prelude_.end;
+    clear_code_marks();
+}
+
+void Jit::clear_code_marks() {
+    if (marks_ == nullptr || marks_->count == 0) {
+        return;
+    }
+    __builtin_memset(marks_->page_marks, 0, sizeof marks_->page_marks);
+    marks_->count = 0;
+}
+
+bool Jit::code_page_marked(u32 page) const {
+    return page < CodeMarks::kPages &&
+           (__atomic_load_n(&marks_->page_marks[page >> 3], __ATOMIC_ACQUIRE) &
+            static_cast<u8>(1u << (page & 7))) != 0;
+}
+
+// Marks every word of a newly translated block. A page without a word bitmap
+// left in the small pool has every word treated as code: a store there ends
+// the chain as well, which is slower but never stale.
+void Jit::mark_code(u32 start, u32 bytes) {
+    if (marks_ == nullptr || bytes == 0) {
+        return;
+    }
+    const u64 first = start / CodeMarks::kPageBytes;
+    const u64 last = (static_cast<u64>(start) + bytes - 1) / CodeMarks::kPageBytes;
+    const u64 end = static_cast<u64>(start) + bytes;
+    for (u64 at_page = first; at_page <= last && at_page < CodeMarks::kPages; ++at_page) {
+        const u32 page = static_cast<u32>(at_page);
+        const u32 base = page * CodeMarks::kPageBytes;
+        const u32 from = start > base ? start : base;
+        const u32 to = end < static_cast<u64>(base) + CodeMarks::kPageBytes
+                           ? static_cast<u32>(end)
+                           : base + CodeMarks::kPageBytes;
+        if (!code_page_marked(page)) {
+            u16 slot = CodeMarks::kNoSlot;
+            if (marks_->count < CodeMarks::kMaxCodePages) {
+                slot = static_cast<u16>(marks_->count++);
+                __builtin_memset(marks_->words[slot], 0, CodeMarks::kWordMapBytes);
+            }
+            __atomic_store_n(&marks_->page_slot[page], slot, __ATOMIC_RELAXED);
+            __atomic_fetch_or(&marks_->page_marks[page >> 3], static_cast<u8>(1u << (page & 7)),
+                              __ATOMIC_RELEASE);
+        }
+        const u16 slot = marks_->page_slot[page];
+        if (slot == CodeMarks::kNoSlot) {
+            continue;
+        }
+        for (u32 word = from & ~1u; word < to; word += 2) {
+            const u32 bit = (word - base) / 2;
+            __atomic_fetch_or(&marks_->words[slot][bit >> 3],
+                              static_cast<u8>(1u << (bit & 7)), __ATOMIC_RELEASE);
+        }
+    }
+}
+
+bool Jit::store_touches_code(u32 address, u32 bytes) const {
+    const u64 end = static_cast<u64>(address) + bytes;
+    for (u64 at_page = address / CodeMarks::kPageBytes; at_page <= (end - 1) / CodeMarks::kPageBytes;
+         ++at_page) {
+        const u32 page = static_cast<u32>(at_page);
+        if (page >= CodeMarks::kPages) {
+            return true;
+        }
+        if (!code_page_marked(page)) {
+            continue;
+        }
+        const u16 slot = __atomic_load_n(&marks_->page_slot[page], __ATOMIC_RELAXED);
+        if (slot >= __atomic_load_n(&marks_->count, __ATOMIC_RELAXED)) {
+            return true;
+        }
+        const u32 base = page * CodeMarks::kPageBytes;
+        const u32 from = address > base ? address : base;
+        const u32 to = end < static_cast<u64>(base) + CodeMarks::kPageBytes
+                           ? static_cast<u32>(end)
+                           : base + CodeMarks::kPageBytes;
+        for (u32 word = from & ~1u; word < to; word += 2) {
+            const u32 bit = (word - base) / 2;
+            if ((__atomic_load_n(&marks_->words[slot][bit >> 3], __ATOMIC_RELAXED) &
+                 static_cast<u8>(1u << (bit & 7))) != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void Jit::note_code_store(detail::ChainState* chain, Jit* jit, u32 bytes, u32 address) {
+    if (jit->store_touches_code(address, bytes)) {
+        chain->code_written = true;
+    }
 }
 
 void Jit::set_block_limit(u32 instructions) {
@@ -1942,11 +2112,38 @@ u32 Jit::window_under(const CoreHost& host, u32 mask) const {
 }
 
 void Jit::write_prelude(u32 mask, u32 window) {
+    CodeWatch watch{};
+    if (marks_ != nullptr) {
+        watch.pages = marks_->page_marks;
+        watch.jit = reinterpret_cast<u64>(this);
+        watch.store = helper_address(&Jit::note_code_store);
+    }
     Emitter e(region_.write, region_.bytes);
-    emit_prelude(e, prelude_, mask, window, hardware_);
+    emit_prelude(e, prelude_, mask, window, hardware_, watch);
     address_mask_ = mask;
     window_ = window;
     drop_blocks();
+}
+
+bool Jit::set_code_watch(CodeMarks* marks) {
+    if (machine_ == nullptr || marks_ == marks) {
+        return machine_ != nullptr;
+    }
+    pause_world();
+    CodeMarks* const old = marks_;
+    if (marks != nullptr) {
+        __builtin_memset(marks->page_marks, 0, sizeof marks->page_marks);
+        marks->count = 0;
+    }
+    marks_ = marks;
+    write_prelude(address_mask_, window_);
+    // The store checks take room the blocks need.
+    if (region_.bytes < prelude_.end + kMinBlockBytes) {
+        marks_ = old;
+        write_prelude(address_mask_, window_);  // as it was, which fitted
+        return false;
+    }
+    return true;
 }
 
 bool Jit::set_hardware(const HardwareHooks& hardware) {
@@ -2133,6 +2330,8 @@ const u8* Jit::translate(u32 pc) {
         u32 count = 0;
         usize good = begin;
         bool ended = false;
+        const u32 code_start = pc & address_mask_;
+        u32 code_end = code_start;
         while (count < block_limit_) {
             Insn in;
             if (!decode(mem, at & address_mask_, in)) {
@@ -2148,6 +2347,7 @@ const u8* Jit::translate(u32 pc) {
             }
             good = e.size();
             ++count;
+            code_end = (at + 2u * in.words) & address_mask_;
             if (ends) {
                 ended = true;
                 break;
@@ -2172,6 +2372,9 @@ const u8* Jit::translate(u32 pc) {
             end = tail.size();
         }
         used_ = end;
+        if (marks_ != nullptr && code_end > code_start) {
+            mark_code(code_start, code_end - code_start);
+        }
         u32 i = slot_of(pc, kSlotBits);
         while (cache_[i] != 0) {
             i = (i + 1) & (kSlots - 1);
@@ -2329,7 +2532,7 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     const u8* const permit = core.permit;
     core.permit = nullptr;
     detail::ChainState& chain = core.chain;
-    chain = detail::ChainState{cpu, window, window_, 0};
+    chain = detail::ChainState{cpu, window, window_, 0, false};
     __atomic_store_n(&core.chaining, 1u, __ATOMIC_RELEASE);
     (void)take_event(core, kLeave);  // asked for by a pause that is over
     if (release) {
@@ -2351,8 +2554,8 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
         --left;
         aline = enter(&chain.cpu, base, size, code);
     } while (aline == 0 && chain.cpu.exit == ExitReason::None && chain.written == 0 &&
-             !watched && !stopping && count != max_blocks && left != 0 &&
-             (__atomic_load_n(&core.events, __ATOMIC_RELAXED) & wanted) == 0 &&
+             !chain.code_written && !watched && !stopping && count != max_blocks &&
+             left != 0 && (__atomic_load_n(&core.events, __ATOMIC_RELAXED) & wanted) == 0 &&
              (permit == nullptr || (permit[0] & permit[1]) != 0xFF) &&
              (code = lookup(chain.cpu.pc)) != nullptr);
     bool gone = false;
@@ -2374,6 +2577,11 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
             }
         }
         host_.window_written(host_.ctx);
+    }
+    if (chain.code_written) {
+        // The chain has the lock again and is out of translated code, so the
+        // flush can make the other processors leave theirs.
+        flush();
     }
     // A task removed, or told to stop, while it was without the lock does
     // nothing more, not even call the native its chain ended at.

@@ -153,6 +153,7 @@ struct ChainState {
     u8* window;     // where the processor's own bytes of the window are
     u32 window_at;  // the window's offset in guest memory
     u32 written;    // a bit for each byte of the window the chain stored to
+    bool code_written;  // whether the chain stored to code it translated
 };
 
 // Offsets of the shared routines at the start of the code region.
@@ -282,6 +283,30 @@ public:
     // Drops every translated block, once no processor runs one without the
     // lock.
     void flush();
+
+    // The code watch's tables: a bit for each guest page a translation
+    // reaches and, for each such page, a bit for each guest word it covers.
+    // Too large to lie in the kernel's image, so the caller brings them.
+    struct CodeMarks {
+        static constexpr u32 kPageBytes = 4096;
+        static constexpr u32 kPages = (kGuestBytes + kPageBytes - 1) / kPageBytes;
+        static constexpr u32 kWordMapBytes = kPageBytes / 2 / 8;
+        static constexpr u32 kMaxCodePages = 1024;
+        static constexpr u16 kNoSlot = 0xFFFF;
+        u32 count;
+        u8 page_marks[(kPages + 7) / 8];
+        u16 page_slot[kPages];
+        u8 words[kMaxCodePages][kWordMapBytes];
+    };
+
+    // Watches the stores translated code makes for writes to guest words it
+    // translated, and drops every block after a chain that makes one: the
+    // store may have changed the code those blocks came from. marks, which
+    // must outlive the Jit, holds what is watched; null turns the watch off.
+    // False, changing nothing, if the region has no room for the routines or
+    // the translator is not initialised. Off after init; call it where code
+    // may change itself, as a boot block may.
+    bool set_code_watch(CodeMarks* marks);
 
     // Runs from cpu.pc until cpu.exit != None, or until max_blocks blocks
     // have run (Budget). Clears cpu.exit first. The outermost run sets the
@@ -546,6 +571,11 @@ private:
     // ones there are and drops every block.
     void write_prelude(u32 mask, u32 window);
     void drop_blocks();
+    bool code_page_marked(u32 page) const;
+    bool store_touches_code(u32 address, u32 bytes) const;
+    static void note_code_store(detail::ChainState* chain, Jit* jit, u32 bytes, u32 address);
+    void mark_code(u32 start, u32 bytes);
+    void clear_code_marks();
     const u8* lookup(u32 pc) const;
     const u8* translate(u32 pc);
     void dispatch(u32 opcode);
@@ -558,6 +588,7 @@ private:
     u32 block_limit_ = 64;
     u32 address_mask_ = 0xFFFFFFFF;
     u32 window_ = 0;  // the window the translated code looks for, if not 0
+    CodeMarks* marks_ = nullptr;
     // The hardware translated code looks for, if present. Its address is
     // written into the shared routines.
     HardwareHooks hardware_{};

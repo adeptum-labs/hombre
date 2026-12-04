@@ -4681,6 +4681,61 @@ void the_window_goes_with_its_host() {
     CHECK_EQ(fresh.get8(kExecBase + kTdNest), 1u);
 }
 
+Jit::CodeMarks g_code_marks;
+
+// A store to code the translator has run drops the blocks that came from it,
+// so a jump to the address runs what was stored there.
+void a_store_to_code_drops_the_blocks() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = r.place({0x7001});  // MOVEQ #1,D0
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 1u);
+    const u32 patch = r.place({
+        0x33FC, 0x7002, static_cast<u16>(at >> 16), static_cast<u16>(at),  // MOVE.W #$7002,at
+        0x4EF9, static_cast<u16>(at >> 16), static_cast<u16>(at),          // JMP at
+    });
+    CHECK_EQ(r.go(patch), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 2u);
+}
+
+// A word of the page that holds code, but not of the code, keeps the blocks.
+void a_store_beside_code_keeps_the_blocks() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = 0x20000;
+    for (u32 i = 0; i < 20; ++i) {
+        r.put16(at + 2 * i, 0x5281);  // ADDQ.L #1,D1
+    }
+    r.program(at + 40, {});
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    const usize before = g_jit.code_used();
+    const u32 data = at + 0x200;
+    r.program(at + 0x300, {0x33FC, 0x1234, static_cast<u16>(data >> 16),
+                           static_cast<u16>(data)});  // MOVE.W #$1234,data
+    CHECK_EQ(r.go(at + 0x300), ExitReason::Halt);
+    CHECK(g_jit.code_used() > before);
+}
+
+// An access whose last byte is in code drops the blocks, even when its first
+// byte is in the page before.
+void a_store_reaching_code_with_its_last_byte_drops_the_blocks() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = 0x20000;
+    for (u32 i = 0; i < 20; ++i) {
+        r.put16(at + 2 * i, 0x5281);  // ADDQ.L #1,D1
+    }
+    r.program(at + 40, {});
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    const usize before = g_jit.code_used();
+    const u32 address = at - 2;
+    r.program(at + 0x300, {0x23FC, 0x1122, 0x3344, static_cast<u16>(address >> 16),
+                           static_cast<u16>(address)});  // MOVE.L #$11223344,address
+    CHECK_EQ(r.go(at + 0x300), ExitReason::Halt);
+    CHECK(g_jit.code_used() < before);
+}
+
 // What a translator does for one processor, and for the one task of a
 // translator that several processors share.
 void translator_tests() {
@@ -4723,6 +4778,9 @@ void translator_tests() {
     move_peripheral();
     block_limit_hook();
     address_mask_hook();
+    a_store_to_code_drops_the_blocks();
+    a_store_beside_code_keeps_the_blocks();
+    a_store_reaching_code_with_its_last_byte_drops_the_blocks();
     run_state_save_and_restore();
 }
 
