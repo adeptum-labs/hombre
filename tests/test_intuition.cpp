@@ -7465,7 +7465,7 @@ void classic_arrow_buttons_are_the_system_images() {
                     u8 pens[20 * 14];
                     chrome::paint_arrow_button(pens, size[0], size[1],
                                                static_cast<chrome::Arrow>(arrow), pressed,
-                                               chrome::Style::Classic, 2, drawinfo);
+                                               chrome::Skin::Classic, 2, drawinfo);
                     sysimage::draw(r.graphics, bus, rp, images[arrow],
                                    Rect{20, 60, 20 + size[0] - 1, 60 + size[1] - 1},
                                    pressed ? IDS_SELECTED : IDS_NORMAL, drawinfo.pen);
@@ -7485,7 +7485,7 @@ void classic_arrow_buttons_are_the_system_images() {
     // the two the other way round; its triangle is SHADOWPEN.
     const chrome::DrawInfoPens defaults{{0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1}};
     u8 up[14 * 10];
-    chrome::paint_arrow_button(up, 14, 10, chrome::Arrow::Up, false, chrome::Style::Classic, 2,
+    chrome::paint_arrow_button(up, 14, 10, chrome::Arrow::Up, false, chrome::Skin::Classic, 2,
                                defaults);
     CHECK_EQ(static_cast<u32>(up[0]), 2u);
     CHECK_EQ(static_cast<u32>(up[13]), 1u);
@@ -7493,7 +7493,7 @@ void classic_arrow_buttons_are_the_system_images() {
     CHECK_EQ(static_cast<u32>(up[9 * 14 + 13]), 1u);
     CHECK_EQ(static_cast<u32>(up[5 * 14 + 3]), 3u);
     CHECK_EQ(static_cast<u32>(up[3 * 14 + 6]), 1u);
-    chrome::paint_arrow_button(up, 14, 10, chrome::Arrow::Up, true, chrome::Style::Classic, 2,
+    chrome::paint_arrow_button(up, 14, 10, chrome::Arrow::Up, true, chrome::Skin::Classic, 2,
                                defaults);
     CHECK_EQ(static_cast<u32>(up[0]), 1u);
     CHECK_EQ(static_cast<u32>(up[13]), 2u);
@@ -7513,9 +7513,9 @@ void shallow_modern_arrow_buttons_use_the_mapped_pens() {
                     u8 shallow[16 * 14];
                     const chrome::Arrow which = static_cast<chrome::Arrow>(arrow);
                     chrome::paint_arrow_button(full, size[0], size[1], which, pressed,
-                                               chrome::Style::Modern, 8, drawinfo);
+                                               chrome::Skin::Hombre, 8, drawinfo);
                     chrome::paint_arrow_button(shallow, size[0], size[1], which, pressed,
-                                               chrome::Style::Modern, depth, drawinfo);
+                                               chrome::Skin::Hombre, depth, drawinfo);
                     for (i32 i = 0; i < size[0] * size[1]; ++i) {
                         CHECK(full[i] >= chrome::kScreenBar0);
                         CHECK_EQ(static_cast<u32>(shallow[i]), chrome_pen_on(full[i], depth));

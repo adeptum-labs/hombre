@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../types.hpp"
+#include "chrome_theme.hpp"
 #include "gfx.hpp"
 #include "menu_layout.hpp"
 #include "native.hpp"
@@ -208,6 +209,10 @@ struct MenuChrome {
     DrawInfoPens pens{};
 };
 
+// The depth of the bitmap a RastPort draws on, 0 when the bus cannot read
+// it.
+u32 rastport_depth(native::Bus& b, u32 rp);
+
 // The title bar of a screen width pixels wide, its depth gadget at the right
 // end shown held while the pointer holds it.
 void draw_screen_bar(Graphics& graphics, native::Bus& b, u32 rp, u32 width, u32 title,
@@ -239,13 +244,13 @@ constexpr i32 arrow_rows(i32 across, i32 along) {
 }
 
 // A scroll arrow button as width x height pens of a screen of depth planes
-// in out, row by row, with a triangle pointing the arrow's way. The modern
+// in out, row by row, with a triangle pointing the arrow's way. The Hombre
 // look is that of the sliders' knobs: rounded, shaded and outlined, in the
 // chrome pens at physical_pen(depth); pressed, it takes the shading of a held
 // knob. The classic look is the 3.1 arrow image of an active window's border
 // in the DrawInfo pens: the fill pen with a raised edge, a sunken one when
-// pressed.
-void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool pressed, Style style,
+// pressed. The two newer skins fill the button and outline its face.
+void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool pressed, Skin skin,
                         u32 depth, const DrawInfoPens& drawinfo);
 
 // The gadget box of a fuel gauge across a window's left border, which
@@ -271,6 +276,7 @@ struct FuelGauge {
     i32 filled = 0;
     bool active = false;
     Style style = Style::Classic;
+    Skin skin = Skin::Classic;
     u32 depth = 0;
     DrawInfoPens pens{};
 };

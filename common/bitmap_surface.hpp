@@ -38,9 +38,75 @@ namespace hombre {
 constexpr u32 kMonitorWidth = 640;
 constexpr u32 kMonitorHeight = 400;
 
+namespace monitor_palette_detail {
+
+constexpr u32 isqrt(u32 value) {
+    u32 root = 0;
+    u32 bit = 1u << 30;
+    while (bit > value) {
+        bit >>= 2;
+    }
+    for (; bit != 0; bit >>= 2) {
+        if (value >= root + bit) {
+            value -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+    }
+    return root;
+}
+
+// One channel of a ramp at level of 15, through linear light.
+constexpr u32 blend_channel(u32 fg, u32 bg, u32 level) {
+    return isqrt((fg * fg * level + bg * bg * (15 - level)) / 15);
+}
+
+constexpr u32 blend_rgb(u32 fg, u32 bg, u32 level) {
+    const u32 r = blend_channel((fg >> 16) & 0xFF, (bg >> 16) & 0xFF, level);
+    const u32 g = blend_channel((fg >> 8) & 0xFF, (bg >> 8) & 0xFF, level);
+    const u32 b = blend_channel(fg & 0xFF, bg & 0xFF, level);
+    return (r << 16) | (g << 8) | b;
+}
+
+// The extended pens of a theme: the next free pen above the base palette,
+// filled the way the ramps name them.
+struct ExtendedPens {
+    u32* rgb;
+    u32 next = 4;
+
+    void add(u32 colour) { rgb[next++] = colour; }
+
+    bool used(u32 colour) const {
+        for (u32 pen = 0; pen < next; ++pen) {
+            if (rgb[pen] == colour) {
+                return true;
+            }
+        }
+        for (u32 pen = chrome::kScreenBar0; pen < chrome::kTopPenBase; ++pen) {
+            if (rgb[pen] == colour) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void ramp(u32 fg, u32 bg) {
+        constexpr u32 kLevels[4] = {3, 6, 9, 12};
+        for (const u32 level : kLevels) {
+            const u32 colour = blend_rgb(fg, bg, level);
+            if (!used(colour)) {
+                add(colour);
+            }
+        }
+    }
+};
+
+}
+
 // The colours of the pens the monitor draws in, 0xRRGGBB. The pens outside
-// the chrome range stay black.
-inline void monitor_palette(u32 (&rgb)[256]) {
+// the chrome range stay black, save a theme's extended pens.
+inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme) {
     for (u32 i = 0; i < 256; ++i) {
         rgb[i] = 0;
     }
@@ -48,15 +114,88 @@ inline void monitor_palette(u32 (&rgb)[256]) {
     rgb[1] = 0x000000;
     rgb[2] = 0xFFFFFF;
     rgb[3] = 0x6688BB;
-    for (u32 i = 0; i < chrome::kScreenBarSteps; ++i) {
-        rgb[chrome::kScreenBar0 + i] = chrome::screen_bar_rgb(0x6688BB, i);
+    if (theme == chrome::Theme::AmigaOS4 || theme == chrome::Theme::Elementary) {
+        const u32* table = theme == chrome::Theme::AmigaOS4 ? chrome::kOs4Palette
+                                                            : chrome::kElementaryPalette;
+        for (u32 i = 0; i < chrome::kDerivedCount; ++i) {
+            rgb[chrome::kDerivedBase + i] = table[i];
+        }
+    } else {
+        for (u32 i = 0; i < chrome::kScreenBarSteps; ++i) {
+            rgb[chrome::kScreenBar0 + i] = chrome::screen_bar_rgb(0x6688BB, i);
+        }
+        for (u32 i = 0; i < 4; ++i) {
+            rgb[chrome::kMenuPaperPen + i] = chrome::kMenuPalette[i];
+        }
+        for (u32 i = 0; i < chrome::kChromeCount; ++i) {
+            rgb[chrome::kChromeBase + i] = chrome::kChromePalette[i];
+        }
+        return;
     }
-    for (u32 i = 0; i < 4; ++i) {
-        rgb[chrome::kMenuPaperPen + i] = chrome::kMenuPalette[i];
+    const u32* table = theme == chrome::Theme::AmigaOS4 ? chrome::kOs4Palette
+                                                        : chrome::kElementaryPalette;
+    const auto colour = [table](u8 pen) { return table[pen - chrome::kScreenBar0]; };
+    monitor_palette_detail::ExtendedPens pens{&rgb[0]};
+    if (theme == chrome::Theme::AmigaOS4) {
+        pens.add(0x6C83A6);
+        pens.add(0x7F8794);
+        constexpr u8 kBacks[7] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
+                                  chrome::kInactiveBar2, chrome::kInactiveBar3,
+                                  chrome::kInactiveBar4, chrome::kInactiveBar5,
+                                  chrome::kKnob0};
+        for (const u8 bg : kBacks) {
+            pens.ramp(colour(chrome::kFrameDark), colour(bg));
+        }
+        constexpr u8 kTitleBgs[4] = {chrome::kActiveBar0, chrome::kActiveBar1,
+                                     chrome::kActiveBar2, chrome::kActiveBar3};
+        for (const u8 bg : kTitleBgs) {
+            pens.ramp(colour(chrome::kTitleActive), colour(bg));
+        }
+        constexpr u8 kLitBgs[3] = {chrome::kActiveBar4, chrome::kActiveBar5,
+                                   chrome::kActiveBar6};
+        for (const u8 bg : kLitBgs) {
+            pens.ramp(colour(chrome::kMenuLitPen), colour(bg));
+        }
+        constexpr u8 kTrackBgs[5] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
+                                     chrome::kInactiveBar2, chrome::kInactiveBar3,
+                                     chrome::kInactiveBar4};
+        for (const u8 bg : kTrackBgs) {
+            pens.ramp(colour(chrome::kTrack), colour(bg));
+        }
+        pens.ramp(colour(chrome::kCloseRing), colour(chrome::kKnob0));
+        pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar2));
+        return;
     }
-    for (u32 i = 0; i < chrome::kChromeCount; ++i) {
-        rgb[chrome::kChromeBase + i] = chrome::kChromePalette[i];
+    pens.add(0x485A6C);
+    pens.add(0x2F3B47);
+    pens.add(0x384654);
+    pens.add(0x3F4F5F);
+    pens.add(0x445566);
+    pens.add(0xD9D9D9);
+    pens.add(0x8FB1E0);
+    pens.add(0x6B747D);
+    pens.add(0x8F8F8F);
+    pens.add(0xD6D6D6);
+    pens.add(0xE6E6E6);
+    constexpr u8 kBacks[8] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
+                              chrome::kInactiveBar2, chrome::kInactiveBar4,
+                              chrome::kInactiveBar5, chrome::kActiveBar0,
+                              chrome::kActiveBar1, chrome::kActiveBar2};
+    for (const u8 bg : kBacks) {
+        pens.ramp(colour(chrome::kFrameDark), colour(bg));
     }
+    pens.ramp(colour(chrome::kMenuGhostPen), colour(chrome::kInactiveBar2));
+    pens.ramp(colour(chrome::kMenuLitPen), colour(chrome::kActiveBar4));
+    pens.ramp(colour(chrome::kMenuLitPen), colour(chrome::kActiveBar5));
+    pens.ramp(colour(chrome::kMenuPaperPen), colour(chrome::kFrameDark));
+    pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar0));
+    pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar2));
+}
+
+// The colours of the pens the monitor draws in, 0xRRGGBB, in the Hombre
+// theme. The pens outside the chrome range stay black.
+inline void monitor_palette(u32 (&rgb)[256]) {
+    monitor_palette(rgb, chrome::Theme::Hombre);
 }
 
 // An 8-bit bitmap of kMonitorWidth x kMonitorHeight pens in memory the

@@ -1058,6 +1058,7 @@ private:
     u32 arrows_ = 0;  // the arrow gadgets' images, made once
     // The depth and pens the arrow images were last painted for.
     u32 arrow_depth_ = 0;
+    chrome::Skin arrow_skin_ = chrome::Skin::Classic;
     chrome::DrawInfoPens arrow_pens_{};
     // The structs IPrefs passed over for the icon text font and the system
     // font: a TextAttr, a TextFont, a draw mode, a front and a back pen,

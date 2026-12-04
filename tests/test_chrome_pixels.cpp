@@ -461,6 +461,83 @@ void menu_scenes(GfxRig& r) {
     }
 }
 
+// A scene under a theme other than the default: its hash is printed for
+// the goldens to be recorded, and every painted pixel must be a pen of the
+// screen's chrome range or the pen 0 ground.
+template <typename Draw>
+u32 run_skin_scene(GfxRig& r, const char* base, chrome::Theme theme, const char* skin,
+                   u32 depth, Draw draw) {
+    chrome::set_theme(theme);
+    const Canvas canvas = make_canvas(r, 160, 90, depth);
+    draw(canvas);
+    u32 hash = 2166136261u;
+    u32 outside = 0;
+    const u32 first_chrome = chrome::physical_pen(chrome::kScreenBar0, depth);
+    for (i32 y = 0; y < 90; ++y) {
+        for (i32 x = 0; x < 160; ++x) {
+            r.cpu().a[1] = canvas.rp;
+            r.cpu().d[0] = static_cast<u32>(x);
+            r.cpu().d[1] = static_cast<u32>(y);
+            const u32 pen = r.result(Base::Graphics, graphics_lvo::ReadPixel);
+            const bool classic = chrome::skin_of(theme, depth) == chrome::Skin::Classic;
+            if (!classic && pen != 0 && pen != 1 && pen < first_chrome) {
+                ++outside;
+            }
+            hash ^= pen;
+            hash *= 16777619u;
+        }
+    }
+    char name[96];
+    std::snprintf(name, sizeof name, "%s_%s_depth%u", base, skin,
+                  static_cast<unsigned>(depth));
+    std::printf("%s: 0x%08x\n", name, static_cast<unsigned>(hash));
+    CHECK_EQ(outside, 0u);
+    free_canvas(r, canvas);
+    return hash;
+}
+
+void skin_scenes(GfxRig& r) {
+    constexpr i32 kW = 160;
+    constexpr i32 kH = 90;
+    constexpr Rect kVertical{8, 8, 20, 41};
+    constexpr Rect kVerticalKnob{9, 9, 19, 24};
+    r.str(kWindowTitle, "Window");
+    r.str(kScreenTitle, "Screen");
+    struct Run {
+        chrome::Theme theme;
+        const char* name;
+    };
+    const Run runs[] = {{chrome::Theme::Hombre, "hombre"},
+                        {chrome::Theme::Workbench31, "classic"},
+                        {chrome::Theme::AmigaOS4, "os4"},
+                        {chrome::Theme::Elementary, "elementary"}};
+    for (const Run& run : runs) {
+        for (const u32 depth : {8u, 5u}) {
+            run_skin_scene(r, "window_chrome_active", run.theme, run.name, depth,
+                           [&](const Canvas& c) {
+                const chrome::WindowChrome w =
+                    make_window(kW, kH, kAllGadgets | WFLG_ACTIVATE, kWindowTitle);
+                native::Bus b(r.machine);
+                chrome::draw_window_chrome(r.graphics, b, c.rp, w);
+            });
+            run_skin_scene(r, "screen_bar", run.theme, run.name, depth,
+                           [&](const Canvas& c) {
+                native::Bus b(r.machine);
+                chrome::draw_screen_bar(r.graphics, b, c.rp, static_cast<u32>(kW),
+                                        kScreenTitle, default_pens(), chrome::Metrics{});
+            });
+            run_skin_scene(r, "prop_vertical", run.theme, run.name, depth,
+                           [&](const Canvas& c) {
+                const chrome::PropChrome g = make_prop(
+                    kVertical, kVerticalKnob, static_cast<u16>(AUTOKNOB | FREEVERT), 0);
+                native::Bus b(r.machine);
+                chrome::draw_prop_gadget(r.graphics, b, c.rp, g);
+            });
+        }
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
 void put_new_screen(GfxRig& r, u32 at, u32 width, u32 height, u32 depth) {
     r.put16(at + ns_LeftEdge, 0);
     r.put16(at + ns_TopEdge, 0);
@@ -574,6 +651,7 @@ int main() {
     prop_scenes(r);
     menu_scenes(r);
     requester_scenes(r);
+    skin_scenes(r);
     CHECK_EQ(g_mismatches, 0u);
     return check::finish("test_chrome_pixels");
 }

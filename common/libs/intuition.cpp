@@ -28,6 +28,7 @@
 #include "chrome.hpp"
 #include "chrome_amiga.hpp"
 #include "chrome_paint.hpp"
+#include "chrome_skins.hpp"
 #include "chrome_palette.hpp"
 #include "display_modes.hpp"
 #include "exec.hpp"
@@ -195,7 +196,7 @@ constexpr u32 rgb4_of(u32 rgb) {
 // The colour pen has on a screen of depth planes unless a program changes it:
 // the base palette, then the colour cube, and from where the screen's chrome
 // pens start the colour of the chrome pen each holds.
-constexpr u32 default_palette_rgb24(u32 pen, u32 depth) {
+u32 default_palette_rgb24(u32 pen, u32 depth) {
     const u32 chrome_pen = chrome::logical_pen(pen, depth);
     if (chrome_pen == 0) {
         if (pen < 8) {
@@ -207,16 +208,12 @@ constexpr u32 default_palette_rgb24(u32 pen, u32 depth) {
         const u32 b = idx % 6;
         return (kCubeLevels[r] << 16) | (kCubeLevels[g] << 8) | kCubeLevels[b];
     }
-    if (chrome_pen < chrome::kMenuPaperPen) {
-        return chrome::screen_bar_rgb(kBasePalette[2], chrome_pen - chrome::kScreenBar0);
+    if (chrome_pen >= chrome::kTopPenBase) {
+        return kBasePalette[kTopPenSource + chrome_pen - chrome::kTopPenBase];
     }
-    if (chrome_pen < chrome::kChromeBase) {
-        return chrome::kMenuPalette[chrome_pen - chrome::kMenuPaperPen];
-    }
-    if (chrome_pen < chrome::kTopPenBase) {
-        return chrome::kChromePalette[chrome_pen - chrome::kChromeBase];
-    }
-    return kBasePalette[kTopPenSource + chrome_pen - chrome::kTopPenBase];
+    u32 palette[chrome::kDerivedCount]{};
+    chrome::theme_palette(chrome::theme(), nullptr, palette);
+    return palette[chrome_pen - chrome::kDerivedBase];
 }
 
 // Gives the top four pens of a screen of 16 colours or more the colours of
@@ -837,16 +834,15 @@ AxisFit fit_axis(i32 at, i32 size, i32 min, i32 lim, i32 old_room, i32 room) {
                    lim >= old_room ? room : smaller(lim, room)};
 }
 
-constexpr u8 kTopCornerInsets[3] = {3, 2, 1};
 constexpr i32 kShadowSize = 4;
 
-constexpr bool has_rounded_corners(u32 screen_depth, u32 window_flags) {
-    return chrome::style_for_depth(screen_depth) == chrome::Style::Modern &&
+bool has_rounded_corners(u32 screen_depth, u32 window_flags) {
+    return chrome::has_rounded_corners(chrome::skin_for_depth(screen_depth)) &&
            (window_flags & (ndk::WFLG_BORDERLESS | ndk::WFLG_BACKDROP)) == 0;
 }
 
-constexpr bool has_shadow(u32 screen_depth, u32 window_flags) {
-    return chrome::style_for_depth(screen_depth) == chrome::Style::Modern &&
+bool has_shadow(u32 screen_depth, u32 window_flags) {
+    return chrome::has_shadow(chrome::skin_for_depth(screen_depth)) &&
            (window_flags & (ndk::WFLG_BORDERLESS | ndk::WFLG_BACKDROP)) == 0;
 }
 
@@ -3721,7 +3717,7 @@ void Intuition::update_chrome_palette(u32 screen) {
         pen_rgb[i] = (static_cast<u32>(red) << 16) | (static_cast<u32>(green) << 8) | blue;
     }
     u32 palette[chrome::kDerivedCount]{};
-    chrome::palette_from_pens(pen_rgb, palette);
+    chrome::theme_palette(chrome::theme(), pen_rgb, palette);
     // A pen shared by several chrome pens has the colour of the one it takes
     // its colour from.
     for (u32 chrome_pen = chrome::kDerivedBase; chrome_pen < chrome::kTopPenBase;
@@ -3959,9 +3955,11 @@ void Intuition::compose(u32 screen, Rect r) {
             raster::Bitmap wbm{};
             if (raster::load_bitmap(b, wrec->bitmap, wbm)) {
                 if (has_rounded_corners(srec->depth, wrec->flags)) {
+                    const chrome::Skin skin = chrome::skin_for_depth(srec->depth);
                     raster::copy_rect_skip(b, wbm, wx0 - wrec->left, wy0 - wrec->top, dst, wx0,
                                            wy0, wx1 - wx0 + 1, wy1 - wy0 + 1, wrec->width,
-                                           kTopCornerInsets, 3);
+                                           chrome::corner_insets(skin),
+                                           chrome::corner_inset_rows(skin));
                 } else {
                     raster::copy_rect(b, wbm, wx0 - wrec->left, wy0 - wrec->top, dst, wx0, wy0,
                                       wx1 - wx0 + 1, wy1 - wy0 + 1);
@@ -4329,7 +4327,7 @@ void Intuition::rebuild_shade_tables(ScreenRecord& srec) {
 
 bool Intuition::shade_tables(u32 screen, const u8*& strong, const u8*& light) {
     ScreenRecord* srec = find_screen_record(screen);
-    if (srec == nullptr || chrome::style_for_depth(srec->depth) != chrome::Style::Modern) {
+    if (srec == nullptr || chrome::skin_for_depth(srec->depth) == chrome::Skin::Classic) {
         return false;
     }
     if (display_ != nullptr && srec->palette_gen != display_->palette_gen) {
@@ -5266,8 +5264,8 @@ void Intuition::redraw_window_bar(u32 window) {
         *graphics_, b, rec->rp,
         to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
                   screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
-    if (chrome::style_for_depth(srec->depth) == chrome::Style::Classic) {
-        // The classic look paints the whole frame in the pens of the
+    if (chrome::skin_for_depth(srec->depth) == chrome::Skin::Classic) {
+        // The classic skin paints the whole frame in the pens of the
         // window's state, over the gadgets in the borders, which come back
         // on top of it.
         if (w.first_gadget != 0) {
@@ -5401,7 +5399,8 @@ bool Intuition::bar_behind_text(void* ctx, u32 rp, u32 bg, const Rect& box, Rect
         }
         const ScreenRecord* srec = in.find_screen_record(screen);
         WindowView w = load_window(b, window);
-        if (srec == nullptr || !w.ok || (w.flags & ndk::WFLG_BORDERLESS) != 0) {
+        if (srec == nullptr || !w.ok || (w.flags & ndk::WFLG_BORDERLESS) != 0 ||
+            chrome::skin_for_depth(srec->depth) == chrome::Skin::Classic) {
             return false;
         }
         w.rp = rec->rp;
@@ -6430,13 +6429,24 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
     if (b.ok() && rp != 0) {
         const u32 depth = b.r8(b.r32(rp + ndk::rp_BitMap) + ndk::bm_Depth);
         const ScreenRecord* srec = find_screen_record(screen);
-        const chrome::BoxPens pens = chrome::requester_pens(
-            depth, screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)));
+        const chrome::DrawInfoPens drawinfo =
+            screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth));
+        const chrome::BoxPens pens = chrome::requester_pens(depth, drawinfo);
         begin_batch();
         chrome::AmigaSurface state{*graphics_, rp};
         const chrome::Surface surface = chrome::amiga_surface(state, depth);
+        const chrome::Skin skin = chrome::skin_for_depth(depth);
+        if (skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary) {
+            const chrome::Look look{depth};
+            const Rect paper{static_cast<i32>(chrome::kBorderLeft), border_top,
+                             req_w - static_cast<i32>(chrome::kBorderRight) - 1,
+                             req_h - static_cast<i32>(chrome::kBorderBottom) - 1};
+            if (paper.x1 >= paper.x0 && paper.y1 >= paper.y0) {
+                surface.fill(surface.ctx, paper, look(chrome::kInactiveBar2));
+            }
+        }
         if (text_box.x1 >= text_box.x0 && text_box.y1 >= text_box.y0) {
-            chrome::paint_box(surface, text_box, pens, true);
+            chrome::paint_requester_field(surface, depth, drawinfo, text_box);
             for (u32 i = 0; i < text_count; ++i) {
                 const i32 x = text_box.x0 + kRequesterTextPad + text[i].left;
                 const i32 top = text_box.y0 + kRequesterTextPad + text[i].top;
@@ -6449,7 +6459,7 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
             }
         }
         for (u32 i = 0; i < req.button_count; ++i) {
-            chrome::paint_box(surface, req.buttons[i], pens, false);
+            chrome::paint_requester_button(surface, depth, drawinfo, req.buttons[i], false);
             chrome::paint_label(surface, req.buttons[i],
                                 reinterpret_cast<const u8*>(req.labels[i]),
                                 req.label_length[i], pens.text, style);
@@ -6672,12 +6682,13 @@ void Intuition::draw_requester_button(u32 window, u32 index, bool pressed) {
     if (!b.ok() || srec == nullptr) {
         return;
     }
-    const chrome::BoxPens pens = chrome::requester_pens(
-        depth, screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)));
+    const chrome::DrawInfoPens drawinfo =
+        screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth));
+    const chrome::BoxPens pens = chrome::requester_pens(depth, drawinfo);
     begin_batch();
     chrome::AmigaSurface state{*graphics_, rp};
     const chrome::Surface surface = chrome::amiga_surface(state, depth);
-    chrome::paint_box(surface, req->buttons[index], pens, pressed);
+    chrome::paint_requester_button(surface, depth, drawinfo, req->buttons[index], pressed);
     chrome::paint_label(surface, req->buttons[index],
                         reinterpret_cast<const u8*>(req->labels[index]),
                         req->label_length[index], pens.text, window_metrics(window));
@@ -7547,7 +7558,7 @@ Rect Intuition::menu_overlay(const ScreenRecord& srec) const {
     Rect r{0, 0, static_cast<i32>(srec.width) - 1, srec.metrics.bar_height()};
     Rect box = menu_.item_count != 0 ? menu_.geometry.box : menu_layout::empty_rect();
     Rect sub = menu_.sub_count != 0 ? menu_.geometry.sub_box : menu_layout::empty_rect();
-    if (chrome::style_for_depth(srec.depth) == chrome::Style::Modern) {
+    if (chrome::skin_for_depth(srec.depth) != chrome::Skin::Classic) {
         if (menu_layout::valid(box)) {
             box.x1 += kShadowSize;
             box.y1 += kShadowSize;
@@ -7883,7 +7894,7 @@ void Intuition::draw_menu_overlay(Bus& b, raster::Bitmap& bitmap, const Rect& cl
     m.sub_item_count = menu_.sub_count;
     m.selected_sub = menu_.sub;
     m.depth = srec->depth;
-    if (chrome::style_for_depth(srec->depth) == chrome::Style::Modern) {
+    if (chrome::skin_for_depth(srec->depth) != chrome::Skin::Classic) {
         m.strong_shade = srec->strong_shade;
         m.light_shade = srec->light_shade;
     }
@@ -9857,7 +9868,7 @@ void Intuition::draw_drag_box(Bus& b, const raster::Bitmap& bitmap, const Screen
     // and those two pens themselves on a screen of the classic look.
     u32 dark = chrome::physical_pen(chrome::kFrameDark, srec.depth);
     u32 light = chrome::physical_pen(chrome::kFrameLight, srec.depth);
-    if (chrome::style_for_depth(srec.depth) != chrome::Style::Modern) {
+    if (chrome::skin_for_depth(srec.depth) == chrome::Skin::Classic) {
         const chrome::DrawInfoPens pens =
             screen_pens(b, srec.draw_info, pen_prefs_for(srec.depth));
         dark = pens.pen[sysimage::ShadowPen];
@@ -10689,6 +10700,31 @@ void Intuition::draw_frame(Bus& b, u32 rp, const Rect& box, u32 type, u32 flags,
     sysimage::read_pens(b, draw_info, pens);
     const bool selected = state == ndk::IDS_SELECTED || state == ndk::IDS_INACTIVESELECTED;
     const bool sunk = ((flags & kFrameRecessed) != 0) != selected;
+    const u32 depth = chrome::rastport_depth(b, rp);
+    const chrome::Skin skin = chrome::skin_for_depth(depth);
+    if (type == ndk::FRAME_BUTTON &&
+        (skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary)) {
+        const u32 fg_keep = b.r8(rp + ndk::rp_FgPen);
+        const u32 bg_keep = b.r8(rp + ndk::rp_BgPen);
+        const u32 mode_keep = b.r8(rp + ndk::rp_DrawMode);
+        chrome::AmigaSurface state_surface{*graphics_, rp};
+        const chrome::Surface surface = chrome::amiga_surface(state_surface, depth);
+        const chrome::Look look{depth};
+        const bool edges_only = (flags & kFrameEdgesOnly) != 0;
+        if (skin == chrome::Skin::AmigaOS4) {
+            chrome::os4_face(surface, look, box,
+                             sunk ? chrome::Os4State::Pressed : chrome::Os4State::Normal,
+                             !edges_only);
+        } else {
+            chrome::el_box(surface, look, box, chrome::kTrack, !edges_only,
+                           chrome::ElFace{chrome::kInactiveBar0, chrome::kInactiveBar0, 0},
+                           chrome::ElAa{false, 0}, chrome::kElAllCorners);
+        }
+        if (b.ok()) {
+            graphics_->set_pens(rp, fg_keep, bg_keep, mode_keep);
+        }
+        return;
+    }
     const u32 shine = pens[sunk ? sysimage::ShadowPen : sysimage::ShinePen];
     const u32 shadow = pens[sunk ? sysimage::ShinePen : sysimage::ShadowPen];
     // The caller's pens and draw mode stay as they were.

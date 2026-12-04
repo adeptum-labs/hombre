@@ -24,10 +24,13 @@
 #pragma once
 
 #include "bitmap_surface.hpp"
+#include "libs/chrome_theme.hpp"
 #include "libs/gfx.hpp"
 #include "types.hpp"
 
 namespace hombre {
+
+using MonitorTheme = chrome::Theme;
 
 enum class MonitorPartKind : u8 {
     Window,

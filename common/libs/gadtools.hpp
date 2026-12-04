@@ -245,7 +245,7 @@ private:
     void refresh_window_body(u32 window);
 
     void draw_cycle(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
-                    i32 bottom, i32 baseline, bool selected, u32 font);
+                    i32 bottom, i32 baseline, bool selected, u32 font, bool disabled);
     void draw_checkbox(u32 rp, i32 left, i32 top, i32 right, i32 bottom, bool selected);
     void draw_mx(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 width, u32 font);
     void draw_palette(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,

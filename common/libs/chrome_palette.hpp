@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../types.hpp"
+#include "chrome_theme.hpp"
 
 namespace hombre::chrome {
 
@@ -280,6 +281,26 @@ constexpr u32 kChromePalette[kChromeCount] = {
 constexpr u32 kDerivedBase = kScreenBar0;
 constexpr u32 kDerivedCount = kTopPenBase - kDerivedBase;
 
+// The AmigaOS 4 colours of pens kScreenBar0..kTitleInactive.
+constexpr u32 kOs4Palette[kDerivedCount] = {
+    0xF2F3F6, 0xE3E6EB, 0xD3D7DF, 0xC4C9D3,
+    0xEEF0F3, 0x000000, 0xFFFFFF, 0x8C929D,
+    0xDCE7F7, 0xC9D9F2, 0xB0C6EA, 0x9FB9E4, 0x4F7AC4, 0x4770B9, 0x3F66AD, 0x365BA0,
+    0xF4F5F7, 0xE8EAEE, 0xDCDFE5, 0xCED2DA, 0xC0C5CE, 0xB0B6C1,
+    0x1B1F27, 0xFFFFFF, 0xE0605A, 0x9A3330,
+    0xFBFCFD, 0xE4E7EC, 0xC6CBD4, 0x9AA1AD, 0x000000, 0x4C515B,
+};
+
+// The Elementary colours of pens kScreenBar0..kTitleInactive.
+constexpr u32 kElementaryPalette[kDerivedCount] = {
+    0x3B3B3B, 0x353535, 0x2F2F2F, 0x292929,
+    0xFFFFFF, 0x333333, 0xFFFFFF, 0xABACAE,
+    0xF4F4F4, 0xECECEC, 0xE2E2E2, 0x64BAFF, 0x3689E6, 0x2A77D4, 0x0D52BF, 0x002E99,
+    0xFFFFFF, 0xFAFAFA, 0xF5F5F5, 0xEAEAEA, 0xDEDEDE, 0xD4D4D4,
+    0x333333, 0xFFFFFF, 0xC6262E, 0xA10705,
+    0xFFFFFF, 0xF0F0F0, 0x8D8D8D, 0xBDBDBD, 0x333333, 0x8D8D8D,
+};
+
 static_assert(kChromePalette[kActiveBar0 - kChromeBase] == 0x6D9BE0u);
 static_assert(kChromePalette[kActiveBar7 - kChromeBase] == 0x2F5DA6u);
 static_assert(kChromePalette[kInactiveBar0 - kChromeBase] == 0xE6E8ECu);
@@ -292,5 +313,9 @@ static_assert(kChromePalette[kTitleInactive - kChromeBase] == 0x4A4F57u);
 // SHADOWPEN and SHINEPEN, and the screen bar and menu take BARBLOCKPEN and
 // BARDETAILPEN.
 void palette_from_pens(const u32* pen_rgb, u32* out);
+
+// The colours of pens kDerivedBase..kTopPenBase-1 for a theme. pen_rgb is
+// the 12 DrawInfo pen colours, or null for a screen that has none to follow.
+void theme_palette(Theme, const u32* pen_rgb, u32* out);
 
 }

@@ -25,6 +25,9 @@
 
 #include "boopsi.hpp"
 #include "chrome.hpp"
+#include "chrome_amiga.hpp"
+#include "chrome_palette.hpp"
+#include "chrome_skins.hpp"
 #include "graphics.hpp"
 
 namespace hombre::sysimage {
@@ -384,8 +387,8 @@ void read_pens(native::Bus& bus, u32 draw_info, u16 (&pens)[kPenCount]) {
     }
 }
 
-void draw(Graphics& graphics, native::Bus&, u32 rp, u32 which, const Rect& box_rect, u32 state,
-          const u16* pens) {
+void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& box_rect,
+          u32 state, const u16* pens) {
     if (rp == 0 || pens == nullptr || box_rect.x1 < box_rect.x0 || box_rect.y1 < box_rect.y0) {
         return;
     }
@@ -400,9 +403,81 @@ void draw(Graphics& graphics, native::Bus&, u32 rp, u32 which, const Rect& box_r
         draw_amigakey(graphics, rp, outer, pens);
         return;
     }
+    const u32 depth = chrome::rastport_depth(bus, rp);
+    const chrome::Skin skin = chrome::skin_for_depth(depth);
+    const chrome::Look look{depth};
+    if (skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary) {
+        const bool elementary = skin == chrome::Skin::Elementary;
+        chrome::AmigaSurface state_surface{graphics, rp};
+        const chrome::Surface surface = chrome::amiga_surface(state_surface, depth);
+        if (which == CHECKIMAGE) {
+            if (elementary) {
+                const u8 face = down ? chrome::kActiveBar4 : chrome::kInactiveBar0;
+                const u8 border = down ? chrome::kActiveBar6 : chrome::kTrack;
+                chrome::el_box(surface, look, box_rect, border, true,
+                               chrome::ElFace{face, face, 0}, chrome::ElAa{false, 0},
+                               chrome::kElAllCorners);
+                if (down) {
+                    check_mark(graphics, rp, look(chrome::kMenuLitPen), shrink(outer, 4, 2));
+                }
+            } else {
+                chrome::os4_field(surface, look, box_rect, true, chrome::kKnob0);
+                if (down) {
+                    check_mark(graphics, rp, look(chrome::kFrameDark), shrink(outer, 4, 2));
+                }
+            }
+            return;
+        }
+        if (which == MXIMAGE) {
+            u16 themed[kPenCount];
+            for (u32 i = 0; i < kPenCount; ++i) {
+                themed[i] = pens[i];
+            }
+            themed[ShadowPen] =
+                elementary ? look(chrome::kTrack) : look(chrome::kFrameDark);
+            themed[ShinePen] =
+                elementary ? look(chrome::kTrack) : look(chrome::kFrameLight);
+            themed[BackgroundPen] =
+                elementary ? look(chrome::kInactiveBar0) : look(chrome::kKnob0);
+            themed[FillPen] = look(chrome::kActiveBar4);
+            draw_mx(graphics, rp, outer, themed, down);
+            return;
+        }
+        if (which == UPIMAGE || which == DOWNIMAGE || which == LEFTIMAGE ||
+            which == RIGHTIMAGE) {
+            const chrome::Arrow arrow = which == UPIMAGE     ? chrome::Arrow::Up
+                                        : which == DOWNIMAGE ? chrome::Arrow::Down
+                                        : which == LEFTIMAGE ? chrome::Arrow::Left
+                                                             : chrome::Arrow::Right;
+            if (elementary) {
+                chrome::paint_el_arrow_button(surface, look, box_rect, arrow, down);
+            } else {
+                chrome::paint_os4_arrow_button(surface, look, box_rect, arrow, down);
+            }
+            return;
+        }
+    }
     if (which == MXIMAGE) {
         draw_mx(graphics, rp, outer, pens, down);
         return;
+    }
+    // The title bar gadgets of the two newer skins take their pens from the
+    // theme rather than the DrawInfo.
+    u16 skinned[kPenCount];
+    if (skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary) {
+        for (u32 i = 0; i < kPenCount; ++i) {
+            skinned[i] = pens[i];
+        }
+        skinned[ShinePen] = look(chrome::kFrameLight);
+        skinned[ShadowPen] = look(chrome::kFrameDark);
+        skinned[FillPen] = look(chrome::kActiveBar4);
+        skinned[BackgroundPen] = look(chrome::kInactiveBar2);
+        skinned[TextPen] = look(chrome::kFrameDark);
+        skinned[BarBlockPen] = look(chrome::kScreenBar1);
+        skinned[BarDetailPen] = look(skin == chrome::Skin::Elementary ? chrome::kMenuPaperPen
+                                                                      : chrome::kMenuLabelPen);
+        skinned[BarTrimPen] = look(chrome::kFrameDark);
+        pens = skinned;
     }
     // The border gadgets, the arrows among them, take the colour of the
     // border they sit in: the fill pen of an active window, the background

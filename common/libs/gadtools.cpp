@@ -24,6 +24,8 @@
 #include "gadtools.hpp"
 
 #include "chrome.hpp"
+#include "chrome_amiga.hpp"
+#include "chrome_skins.hpp"
 #include "intuition.hpp"
 #include "sysimage.hpp"
 
@@ -2034,6 +2036,10 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
     if (list == 0 || room < cell.x_size || row_h <= 0) {
         return;
     }
+    const u32 depth = chrome::rastport_depth(b, rp);
+    const chrome::Skin skin = chrome::skin_for_depth(depth);
+    const chrome::Look look{depth};
+    const bool themed = skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary;
     u32 ordinal = 0;
     i32 y = top + kListViewFrame;
     for (u32 node = b.r32(list); node != 0 && b.r32(node) != 0 && ordinal < kMaxListNodes &&
@@ -2047,7 +2053,7 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
         }
         const bool chosen = ordinal == selected;
         if (chosen) {
-            gfx.set_pens(rp, kFillPen, 0, ndk::JAM1);
+            gfx.set_pens(rp, themed ? look(chrome::kActiveBar4) : kFillPen, 0, ndk::JAM1);
             gfx.rect_fill(rp, left + 2, y, right - 2, y + row_h - 1);
         }
         char name[256];
@@ -2057,7 +2063,9 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
         if (shown > 0) {
             // The text sits in the middle of a row higher than the font.
             const i32 text_top = y + (row_h - cell.y_size) / 2;
-            gfx.set_pens(rp, chosen ? kFillTextPen : kTextPen, 0, ndk::JAM1);
+            const u8 ink = chosen ? (themed ? look(chrome::kMenuLitPen) : kFillTextPen)
+                                  : kTextPen;
+            gfx.set_pens(rp, ink, 0, ndk::JAM1);
             gfx.move(rp, left + 4, text_top + cell.baseline);
             gfx.plain_text_in(rp, font, chars, shown);
         }
@@ -2083,7 +2091,7 @@ void GadTools::draw_list_arrow(Bus& b, u32 rp, i32 left, i32 top, i32 width, i32
     const u32 depth = bitmap != 0 ? b.r8(bitmap + ndk::bm_Depth) : 0;
     u8 pens[kMaxArrowPixels];
     chrome::paint_arrow_button(pens, width, height, down ? chrome::Arrow::Down : chrome::Arrow::Up,
-                               pressed, chrome::style_for_depth(depth), depth, drawinfo);
+                               pressed, chrome::skin_for_depth(depth), depth, drawinfo);
     // Row by row, each run of one pen a line.
     for (i32 y = 0; y < height; ++y) {
         for (i32 x = 0; x < width;) {
@@ -2113,11 +2121,20 @@ void GadTools::draw_list_view(Bus& b, u32 window, u32 gadget) {
 }
 
 void GadTools::draw_cycle(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
-                          i32 bottom, i32 baseline, bool selected, u32 font) {
+                          i32 bottom, i32 baseline, bool selected, u32 font, bool disabled) {
     Graphics& gfx = *graphics_;
+    const u32 depth = chrome::rastport_depth(b, rp);
+    const chrome::Skin skin = chrome::skin_for_depth(depth);
+    const chrome::Look look{depth};
+    const bool themed = skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary;
+    const u8 ink = themed ? look(disabled ? (skin == chrome::Skin::Elementary
+                                                 ? chrome::kMenuGhostPen
+                                                 : chrome::kTrack)
+                                          : chrome::kFrameDark)
+                          : static_cast<u8>(selected ? kFillTextPen : kTextPen);
     const i32 gx = left + 4;
     const i32 gy = top + (bottom - top + 1 - kCycleGlyphHeight) / 2;
-    gfx.set_pens(rp, selected ? kFillTextPen : kTextPen, 0, ndk::JAM1);
+    gfx.set_pens(rp, ink, 0, ndk::JAM1);
     for (i32 row = 0; row < kCycleGlyphHeight; ++row) {
         for (i32 col = 0; col < kCycleGlyphWidth; ++col) {
             if (kCycleGlyph[row][col] == 'X') {
@@ -2127,10 +2144,21 @@ void GadTools::draw_cycle(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 rig
     }
     // The separator, a groove between the glyph and the choice.
     const i32 sx = left + kCycleKnob - 2;
-    gfx.set_pens(rp, kShadowPen, 0, ndk::JAM1);
-    gfx.rect_fill(rp, sx, top + 2, sx, bottom - 2);
-    gfx.set_pens(rp, kShinePen, 0, ndk::JAM1);
-    gfx.rect_fill(rp, sx + 1, top + 2, sx + 1, bottom - 2);
+    if (themed) {
+        gfx.set_pens(rp, look(chrome::kTrack), 0, ndk::JAM1);
+        if (skin == chrome::Skin::AmigaOS4) {
+            gfx.rect_fill(rp, sx, top + 2, sx, bottom - 2);
+            gfx.set_pens(rp, look(chrome::kFrameLight), 0, ndk::JAM1);
+            gfx.rect_fill(rp, sx + 1, top + 2, sx + 1, bottom - 2);
+        } else {
+            gfx.rect_fill(rp, sx, top + 3, sx, bottom - 3);
+        }
+    } else {
+        gfx.set_pens(rp, kShadowPen, 0, ndk::JAM1);
+        gfx.rect_fill(rp, sx, top + 2, sx, bottom - 2);
+        gfx.set_pens(rp, kShinePen, 0, ndk::JAM1);
+        gfx.rect_fill(rp, sx + 1, top + 2, sx + 1, bottom - 2);
+    }
     const u32 labels = b.r32(gadget + gt_Text);
     const u32 count = b.r16(gadget + gt_Count);
     const u32 active = b.r32(gadget + gt_Number);
@@ -2146,7 +2174,7 @@ void GadTools::draw_cycle(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 rig
         return;
     }
     const i32 span = static_cast<i32>(gfx.text_width(font, chars, shown));
-    gfx.set_pens(rp, selected ? kFillTextPen : kTextPen, 0, ndk::JAM1);
+    gfx.set_pens(rp, ink, 0, ndk::JAM1);
     gfx.move(rp, x0 + (right - 3 - x0 - span) / 2, baseline);
     gfx.plain_text_in(rp, font, chars, shown);
 }
@@ -2731,6 +2759,7 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     // A list view held down looks as it did: it has rows to pick, and is
     // no button.
     const bool selected = (flags & ndk::GFLG_SELECTED) != 0 && kind != LISTVIEW_KIND;
+    const bool disabled = (flags & ndk::GFLG_DISABLED) != 0;
     const bool framed = kind == BUTTON_KIND || (options & kOptBorder) != 0 ||
                         (kind != TEXT_KIND && kind != NUMBER_KIND);
     // A list view to pick from is raised, one only to read recessed.
@@ -2741,13 +2770,48 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     // The inside first, then the frame around it. Intuition draws a
     // scroller's or slider's box and knob, over which this would paint.
     const bool prop = kind == SCROLLER_KIND || kind == SLIDER_KIND || kind == kListScrollerKind;
-    gfx.set_pens(rp, selected ? kFillPen : 0, 0, ndk::JAM1);
+    const u32 depth = chrome::rastport_depth(b, rp);
+    const chrome::Skin skin = chrome::skin_for_depth(depth);
+    const chrome::Look look{depth};
+    const bool elementary = skin == chrome::Skin::Elementary;
+    const bool themed = skin == chrome::Skin::AmigaOS4 || elementary;
+    chrome::AmigaSurface surface_state{gfx, rp};
+    const chrome::Surface surface = chrome::amiga_surface(surface_state, depth);
+    const Rect box{left, top, right, bottom};
+    gfx.set_pens(rp, themed ? 0 : (selected ? kFillPen : 0), 0, ndk::JAM1);
     if (prop) {
         if (intuition_ != nullptr && window != 0) {
             intuition_->refresh_glist(gadget, window, 1);
         }
     } else if (kind == CHECKBOX_KIND) {
+        if (themed) {
+            gfx.set_pens(rp, 0, 0, ndk::JAM1);
+            gfx.rect_fill(rp, left, top, right, bottom);
+        }
         draw_checkbox(rp, left, top, right, bottom, selected);
+    } else if (themed) {
+        gfx.set_pens(rp, 0, 0, ndk::JAM1);
+        gfx.rect_fill(rp, left, top, right, bottom);
+        if (kind == BUTTON_KIND || kind == CYCLE_KIND) {
+            const bool pressed = selected && !disabled;
+            if (elementary) {
+                chrome::el_face(surface, look, box,
+                                disabled ? chrome::ElState::Disabled
+                                         : pressed ? chrome::ElState::Pressed
+                                                   : chrome::ElState::Normal,
+                                chrome::ElAa{false, 0});
+            } else {
+                chrome::os4_face(surface, look, box,
+                                 pressed ? chrome::Os4State::Pressed
+                                         : chrome::Os4State::Normal);
+            }
+        } else if (framed) {
+            if (elementary) {
+                chrome::el_field(surface, look, box);
+            } else {
+                chrome::os4_field(surface, look, box, false, 0);
+            }
+        }
     } else if (framed && width > 2 && height > 2) {
         gfx.rect_fill(rp, left + 1, top + 1, right - 1, bottom - 1);
         gfx.set_pens(rp, recessed ? kShadowPen : kShinePen, 0, ndk::JAM1);
@@ -2784,7 +2848,7 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     } else if (kind == NUMBER_KIND) {
         length = format_number(static_cast<i32>(b.r32(gadget + gt_Number)), text);
     } else if (kind == CYCLE_KIND) {
-        draw_cycle(b, rp, gadget, left, top, right, bottom, baseline, selected, font);
+        draw_cycle(b, rp, gadget, left, top, right, bottom, baseline, selected, font, disabled);
     } else if (kind == PALETTE_KIND) {
         draw_palette(b, rp, gadget, left, top, right, bottom);
     } else if (kind == LISTVIEW_KIND) {
@@ -2805,7 +2869,9 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     const u32 label_chars = read_label(b, b.r32(gadget + gt_Label), underscore, label,
                                        sizeof label);
     if (label_chars == 0) {
-        ghost(rp, flags, left, top, right, bottom);
+        if (!themed || (kind != BUTTON_KIND && kind != CYCLE_KIND)) {
+            ghost(rp, flags, left, top, right, bottom);
+        }
         return true;
     }
     const u8* label_text = reinterpret_cast<const u8*>(label);
@@ -2822,10 +2888,17 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     const Rect whole{left, top, left + full_width - 1, full_bottom};
     const TextOrigin at = text_origin(place, span, whole, width, baseline, cell);
     const bool inside = (place & PLACETEXT_IN) != 0;
-    gfx.set_pens(rp, inside && selected ? kFillTextPen : kTextPen, 0, ndk::JAM1);
+    u8 ink = inside && selected ? kFillTextPen : kTextPen;
+    if (themed && (kind == BUTTON_KIND || kind == CYCLE_KIND || inside)) {
+        ink = look(disabled ? (elementary ? chrome::kMenuGhostPen : chrome::kTrack)
+                            : chrome::kFrameDark);
+    }
+    gfx.set_pens(rp, ink, 0, ndk::JAM1);
     gfx.move(rp, at.x, at.y);
     gfx.plain_text_in(rp, font, label_text, label_chars);
-    ghost(rp, flags, left, top, right, bottom);
+    if (!themed || (kind != BUTTON_KIND && kind != CYCLE_KIND)) {
+        ghost(rp, flags, left, top, right, bottom);
+    }
     return true;
 }
 

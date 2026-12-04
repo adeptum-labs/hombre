@@ -27,6 +27,7 @@
 #include "chrome_amiga.hpp"
 #include "chrome_paint.hpp"
 #include "chrome_palette.hpp"
+#include "chrome_skins.hpp"
 #include "graphics.hpp"
 #include "intuition.hpp"
 #include "lock_set.hpp"
@@ -81,7 +82,7 @@ void restore_rp(Bus& b, u32 rp, const RpState& s) {
     b.w32(rp + ndk::rp_AreaPtrn, s.pattern);
 }
 
-u32 rastport_depth(Bus& b, u32 rp) {
+u32 rp_depth(Bus& b, u32 rp) {
     const u32 bitmap = b.r32(rp + ndk::rp_BitMap);
     if (bitmap == 0 || !b.ok()) {
         return 0;
@@ -216,11 +217,6 @@ void draw_classic_frame(Graphics& graphics, Bus& b, u32 rp, const Surface& surfa
     paint_bar_title(surface, w, title,
                     static_cast<u8>(w.active ? pens[FillTextPen] : pens[TextPen]));
 }
-
-// The menu separator on screens of eight planes: a dark line over a light
-// one, as the window frames use.
-constexpr u8 kMenuBarDark = kKnob2;
-constexpr u8 kMenuBarLight = kTitleActive;
 
 constexpr i32 kMenuTextInset = 4;
 // How far a title's name starts in from the left of its box.
@@ -404,7 +400,7 @@ void draw_menu_shadow(Bus& b, const raster::Bitmap& bitmap, const raster::Clip& 
 
 // The pens of a menu strip: the paper and the frame of the boxes, the text
 // of titles and items, its pen on the highlight and the line under the bar,
-// the text of a disabled entry, and how the modern look finds its other pens.
+// the text of a disabled entry, and how the skin finds its other pens.
 struct MenuPens {
     bool modern;
     u8 paper;
@@ -414,15 +410,21 @@ struct MenuPens {
     u8 frame;
     u8 rule;
     u8 ghost;
+    u8 title;
+    u8 separator_top;
+    u8 separator_bottom;
+    bool separator_second;
+    u8 highlight;
+    i32 highlight_steps;
     Look look;
 };
 
 // The classic menu is the screen bar's pens: BARBLOCKPEN paper, BARDETAILPEN
 // text and frames, BARTRIMPEN under the bar. Its highlight inverts the box,
 // so the text keeps its pen on it.
-MenuPens menu_pens(Style style, u32 depth, const DrawInfoPens& drawinfo) {
+MenuPens menu_pens(Skin skin, u32 depth, const DrawInfoPens& drawinfo) {
     const Look look{depth};
-    if (style == Style::Modern) {
+    if (skin == Skin::Hombre) {
         return MenuPens{true,
                         look(kMenuPaperPen),
                         look(kMenuLabelPen),
@@ -431,12 +433,53 @@ MenuPens menu_pens(Style style, u32 depth, const DrawInfoPens& drawinfo) {
                         look(kFrameDark),
                         look(kMenuLabelPen),
                         look(kMenuGhostPen),
+                        look(kMenuLabelPen),
+                        look(kKnob2),
+                        look(kTitleActive),
+                        true,
+                        kActiveBar0,
+                        8,
+                        look};
+    }
+    if (skin == Skin::AmigaOS4) {
+        return MenuPens{true,
+                        look(kMenuPaperPen),
+                        look(kMenuLabelPen),
+                        look(kMenuLabelPen),
+                        look(kMenuLitPen),
+                        look(kFrameDark),
+                        look(kMenuLabelPen),
+                        look(kMenuGhostPen),
+                        look(kMenuLabelPen),
+                        look(kKnob2),
+                        look(kFrameLight),
+                        true,
+                        kActiveBar4,
+                        4,
+                        look};
+    }
+    if (skin == Skin::Elementary) {
+        return MenuPens{true,
+                        look(kMenuPaperPen),
+                        look(kMenuLabelPen),
+                        look(kMenuLabelPen),
+                        look(kMenuLitPen),
+                        look(kTrack),
+                        look(kScreenBar3),
+                        look(kMenuGhostPen),
+                        look(kMenuPaperPen),
+                        look(kInactiveBar5),
+                        look(kMenuPaperPen),
+                        false,
+                        kActiveBar4,
+                        1,
                         look};
     }
     const u8 block = static_cast<u8>(drawinfo.pen[BarBlockPen]);
     const u8 detail = static_cast<u8>(drawinfo.pen[BarDetailPen]);
     const u8 trim = static_cast<u8>(drawinfo.pen[BarTrimPen]);
-    return MenuPens{false, block, detail, detail, detail, detail, trim, detail, look};
+    return MenuPens{false, block, detail, detail, detail, detail, trim, detail, detail,
+                    detail, detail, false, kActiveBar0, 8, look};
 }
 
 // The highlight under an item or the open title: the active title bar
@@ -444,7 +487,8 @@ MenuPens menu_pens(Style style, u32 depth, const DrawInfoPens& drawinfo) {
 void draw_highlight(Bus& b, const raster::Bitmap& bitmap, const raster::Clip& clip,
                     const Rect& r, const MenuPens& pens) {
     if (pens.modern) {
-        fill_rounded(b, bitmap, clip, r, kMenuCornerRadius, pens.look, kActiveBar0, 8);
+        fill_rounded(b, bitmap, clip, r, kMenuCornerRadius, pens.look, pens.highlight,
+                     pens.highlight_steps);
     }
 }
 
@@ -469,8 +513,10 @@ void draw_separator(Bus& b, const raster::Bitmap& bitmap, const raster::Clip& cl
     const i32 x1 = row.x1 - 3;
     const i32 y = (row.y0 + row.y1) / 2;
     if (pens.modern) {
-        fill(b, bitmap, clip, x0, y, x1, y, pens.look(kMenuBarDark));
-        fill(b, bitmap, clip, x0, y + 1, x1, y + 1, pens.look(kMenuBarLight));
+        fill(b, bitmap, clip, x0, y, x1, y, pens.separator_top);
+        if (pens.separator_second) {
+            fill(b, bitmap, clip, x0, y + 1, x1, y + 1, pens.separator_bottom);
+        }
     } else {
         fill(b, bitmap, clip, x0, y, x1, y, pens.label);
     }
@@ -606,6 +652,8 @@ void amiga_text(void* ctx, u32 font, i32 x, i32 baseline, u8 pen, const u8* char
 
 }
 
+u32 rastport_depth(native::Bus& b, u32 rp) { return rp_depth(b, rp); }
+
 Surface amiga_surface(AmigaSurface& state, u32 depth) {
     return Surface{&state, depth, amiga_fill, amiga_text_fit, amiga_text_width, amiga_text};
 }
@@ -669,8 +717,9 @@ bool draw_window_bar_part(Graphics& graphics, Bus& b, u32 rp, const WindowChrome
     if (rp == 0 || w.width < 2 || w.height <= w.metrics.bar_height()) {
         return false;
     }
-    const u32 depth = rastport_depth(b, rp);
-    if (style_for_depth(depth) != Style::Modern) {
+    const u32 depth = rp_depth(b, rp);
+    const Skin skin = skin_for_depth(depth);
+    if (skin == Skin::Classic) {
         return false;
     }
     const RpState saved = save_rp(b, rp);
@@ -678,7 +727,13 @@ bool draw_window_bar_part(Graphics& graphics, Bus& b, u32 rp, const WindowChrome
     const Surface surface{&state, depth, part_fill, part_text_fit, part_text_width, part_text};
     u8 chars[kMaxTitleChars];
     const Title title{chars, read_title(b, w.title, chars)};
-    paint_modern_bar(surface, w, title);
+    if (skin == Skin::Hombre) {
+        paint_modern_bar(surface, w, title);
+    } else if (skin == Skin::AmigaOS4) {
+        paint_os4_bar(surface, w, title);
+    } else {
+        paint_el_bar(surface, w, title);
+    }
     restore_rp(b, rp, saved);
     return true;
 }
@@ -695,9 +750,10 @@ void draw_screen_bar(Graphics& graphics, Bus& b, u32 rp, u32 width, u32 title,
         return;
     }
     const RpState saved = save_rp(b, rp);
-    const u32 depth = rastport_depth(b, rp);
+    const u32 depth = rp_depth(b, rp);
     const Look look{depth};
-    const bool modern = style_for_depth(depth) == Style::Modern;
+    const Skin skin = skin_for_depth(depth);
+    const bool modern = skin != Skin::Classic;
     const i32 right = static_cast<i32>(width) - 1;
     const i32 line = metrics.bar_height();
     const Rect box = depth_button_box(static_cast<i32>(width), metrics);
@@ -707,7 +763,8 @@ void draw_screen_bar(Graphics& graphics, Bus& b, u32 rp, u32 width, u32 title,
             graphics.set_pens(rp, look(screen_bar_pen(y, line)), 0, ndk::JAM2);
             graphics.rect_fill(rp, 0, y, right, y);
         }
-        graphics.set_pens(rp, look(kMenuLabelPen), 0, ndk::JAM2);
+        const u8 rule = skin == Skin::Elementary ? kScreenBar3 : kMenuLabelPen;
+        graphics.set_pens(rp, look(rule), 0, ndk::JAM2);
         graphics.rect_fill(rp, 0, line, right, line);
     } else {
         graphics.set_pens(rp, pens.pen[BarBlockPen], 0, ndk::JAM2);
@@ -721,12 +778,19 @@ void draw_screen_bar(Graphics& graphics, Bus& b, u32 rp, u32 width, u32 title,
     if (title != 0) {
         u8 chars[kMaxTitleChars];
         const Title text{chars, read_title(b, title, chars)};
-        paint_title(surface, text, 1, box.x0 - kTitleGapRight,
-                    modern ? look(kMenuLabelPen) : static_cast<u8>(pens.pen[BarDetailPen]),
-                    metrics);
+        const u8 ink = modern ? look(skin == Skin::Elementary ? kMenuPaperPen : kMenuLabelPen)
+                              : static_cast<u8>(pens.pen[BarDetailPen]);
+        paint_title(surface, text, 1, box.x0 - kTitleGapRight, ink, metrics);
     }
-    if (modern) {
+    if (skin == Skin::Hombre) {
         draw_depth_button(surface, look, static_cast<i32>(width), metrics, true, held);
+    } else if (skin == Skin::AmigaOS4) {
+        os4_face(surface, look, box, held ? Os4State::Pressed : Os4State::Normal);
+        paint_sheets(surface, box, look(kFrameDark), true, look(kKnob2), true,
+                     look(kFrameLight));
+    } else if (skin == Skin::Elementary) {
+        paint_sheets(surface, box, look(held ? kActiveBar3 : kMenuPaperPen), false, 0, true,
+                     look(kScreenBar1));
     } else {
         sysimage::draw(graphics, b, rp, ndk::SDEPTHIMAGE, Rect{box.x0, 0, right, line},
                        held ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, pens.pen);
@@ -739,15 +803,23 @@ void draw_window_bar(Graphics& graphics, Bus& b, u32 rp, const WindowChrome& w) 
         return;
     }
     const RpState saved = save_rp(b, rp);
-    const u32 depth = rastport_depth(b, rp);
+    const u32 depth = rp_depth(b, rp);
     AmigaSurface state{graphics, rp};
     const Surface surface = amiga_surface(state, depth);
-    if (style_for_depth(depth) == Style::Modern) {
-        u8 chars[kMaxTitleChars];
-        const Title title{chars, read_title(b, w.title, chars)};
-        paint_modern_bar(surface, w, title);
-    } else {
+    const Skin skin = skin_for_depth(depth);
+    if (skin == Skin::Classic) {
         draw_classic_frame(graphics, b, rp, surface, w);
+        restore_rp(b, rp, saved);
+        return;
+    }
+    u8 chars[kMaxTitleChars];
+    const Title title{chars, read_title(b, w.title, chars)};
+    if (skin == Skin::Hombre) {
+        paint_modern_bar(surface, w, title);
+    } else if (skin == Skin::AmigaOS4) {
+        paint_os4_bar(surface, w, title);
+    } else {
+        paint_el_bar(surface, w, title);
     }
     restore_rp(b, rp, saved);
 }
@@ -758,16 +830,23 @@ void draw_window_chrome(Graphics& graphics, Bus& b, u32 rp, const WindowChrome& 
         return;
     }
     const RpState saved = save_rp(b, rp);
-    const u32 depth = rastport_depth(b, rp);
+    const u32 depth = rp_depth(b, rp);
     AmigaSurface state{graphics, rp};
     const Surface surface = amiga_surface(state, depth);
     const bool shows_title = (w.flags & ndk::WFLG_BORDERLESS) == 0;
-    if (style_for_depth(depth) == Style::Modern) {
+    const Skin skin = skin_for_depth(depth);
+    if (skin != Skin::Classic) {
         u8 chars[kMaxTitleChars];
         const Title title{chars, shows_title ? read_title(b, w.title, chars) : 0};
-        paint_modern_window(surface, w, title, keep);
+        if (skin == Skin::Hombre) {
+            paint_modern_window(surface, w, title, keep);
+        } else if (skin == Skin::AmigaOS4) {
+            paint_os4_window(surface, w, title, keep);
+        } else {
+            paint_el_window(surface, w, title, keep);
+        }
     } else {
-        paint_window_clear(surface, w, keep, false);
+        paint_window_clear(surface, w, keep, Skin::Classic);
         if (shows_title) {
             draw_classic_frame(graphics, b, rp, surface, w);
         }
@@ -784,7 +863,7 @@ void draw_menu(Graphics& graphics, Bus& b, const raster::Bitmap& bitmap, const R
     }
     const raster::Clip clip{area.x0, area.y0, area.x1, area.y1};
     const MenuTarget target{graphics, b, bitmap, menu.bitmap_addr, clip};
-    const MenuPens pens = menu_pens(style_for_depth(menu.depth), menu.depth, menu.pens);
+    const MenuPens pens = menu_pens(skin_for_depth(menu.depth), menu.depth, menu.pens);
     const i32 right = menu.width - 1;
     const i32 line = menu.bar_height;
 
@@ -808,7 +887,7 @@ void draw_menu(Graphics& graphics, Bus& b, const raster::Bitmap& bitmap, const R
         }
         const bool enabled = menu.titles[i].enabled();
         const bool open = static_cast<i32>(i) == menu.selected_title && enabled;
-        u8 pen = pens.label;
+        u8 pen = pens.title;
         if (open) {
             draw_highlight(b, bitmap, clip, Rect{title.x0, 2, title.x1, line - 2}, pens);
             pen = pens.lit;
@@ -831,10 +910,32 @@ void draw_prop_gadget(Graphics& graphics, Bus& b, u32 rp, const PropChrome& g) {
         return;
     }
     const RpState saved = save_rp(b, rp);
-    const u32 depth = rastport_depth(b, rp);
-    if (style_for_depth(depth) == Style::Modern) {
+    const u32 depth = rp_depth(b, rp);
+    const Skin skin = skin_for_depth(depth);
+    if (skin != Skin::Classic) {
         AmigaSurface state{graphics, rp};
-        paint_modern_prop(amiga_surface(state, depth), g);
+        const Surface surface = amiga_surface(state, depth);
+        const Look look{depth};
+        const bool borderless = (g.pflags & ndk::PROPBORDERLESS) != 0;
+        const bool horiz_only = (g.pflags & ndk::FREEHORIZ) != 0 &&
+                                (g.pflags & ndk::FREEVERT) == 0;
+        const bool held = (g.gflags & ndk::GFLG_SELECTED) != 0;
+        if (skin == Skin::Hombre) {
+            paint_modern_prop(surface, g);
+        } else {
+            const u8 track = skin == Skin::AmigaOS4 ? kInactiveBar4 : kInactiveBar3;
+            surface.fill(surface.ctx, g.box, look(track));
+            if (skin == Skin::AmigaOS4 && !borderless) {
+                os4_sunken(surface, look, g.box, true, track);
+            }
+            if (g.knob.x0 <= g.knob.x1 && g.knob.y0 <= g.knob.y1) {
+                if (skin == Skin::AmigaOS4) {
+                    os4_knob(surface, look, g.knob, horiz_only, held);
+                } else {
+                    el_prop_knob(surface, look, g.knob, horiz_only, held);
+                }
+            }
+        }
     } else {
         const u16* pens = g.pens.pen;
         const bool borderless = (g.pflags & ndk::PROPBORDERLESS) != 0;
@@ -855,6 +956,22 @@ namespace {
 void put_arrow_pen(u8* out, i32 width, i32 height, i32 x, i32 y, u8 pen) {
     if (x >= 0 && x < width && y >= 0 && y < height) {
         out[y * width + x] = pen;
+    }
+}
+
+// A Surface over an arrow button's pens.
+struct ArrowCanvas {
+    u8* out;
+    i32 width;
+    i32 height;
+};
+
+void arrow_canvas_fill(void* ctx, const Rect& box, u8 pen) {
+    ArrowCanvas& canvas = *static_cast<ArrowCanvas*>(ctx);
+    for (i32 y = box.y0; y <= box.y1; ++y) {
+        for (i32 x = box.x0; x <= box.x1; ++x) {
+            put_arrow_pen(canvas.out, canvas.width, canvas.height, x, y, pen);
+        }
     }
 }
 
@@ -931,14 +1048,26 @@ u8 paint_classic_arrow_body(u8* out, i32 width, i32 height, bool vertical, bool 
 
 }
 
-void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool pressed, Style style,
+void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool pressed, Skin skin,
                         u32 depth, const DrawInfoPens& drawinfo) {
     if (out == nullptr || width <= 0 || height <= 0) {
         return;
     }
+    const Look look{depth};
+    if (skin == Skin::AmigaOS4 || skin == Skin::Elementary) {
+        ArrowCanvas canvas{out, width, height};
+        const Surface surface{&canvas, depth, arrow_canvas_fill, nullptr, nullptr, nullptr};
+        const Rect box{0, 0, width - 1, height - 1};
+        if (skin == Skin::AmigaOS4) {
+            paint_os4_arrow_button(surface, look, box, arrow, pressed);
+        } else {
+            paint_el_arrow_button(surface, look, box, arrow, pressed);
+        }
+        return;
+    }
     const bool vertical = arrow == Arrow::Up || arrow == Arrow::Down;
-    const u8 mark = style == Style::Modern
-                        ? paint_modern_arrow_body(out, width, height, pressed, Look{depth})
+    const u8 mark = skin == Skin::Hombre
+                        ? paint_modern_arrow_body(out, width, height, pressed, look)
                         : paint_classic_arrow_body(out, width, height, vertical, pressed,
                                                    drawinfo);
     const auto put = [&](i32 x, i32 y, u8 pen) { put_arrow_pen(out, width, height, x, y, pen); };
@@ -1037,29 +1166,32 @@ u8 classic_gauge_pen(const FuelGauge& g, i32 x, i32 y) {
 // The modern gauge: the track with its outline rounded as a knob's, the
 // border's face outside its corners. The used share ends in a line of the
 // outline's pen across the track.
-u8 modern_gauge_pen(const FuelGauge& g, i32 x, i32 y) {
+u8 skin_gauge_pen(const FuelGauge& g, i32 x, i32 y, u8 face, u8 outline, u8 track, u8 mark,
+                  u8 fill_base, bool shaded_fill) {
     const Look look{g.depth};
-    const u8 face = look(kInactiveBar5);
     const i32 x1 = g.width - 1;
     const i32 y1 = g.height - 1;
     if (x1 < 2 || y1 < 2) {
-        return face;
+        return look(face);
     }
     const i32 radius = min_i32(2, min_i32(x1 / 2, y1 / 2));
     const i32 dx = min_i32(x, x1 - x);
     const i32 dy = min_i32(y, y1 - y);
     const i32 inset = rounded_inset(dy, radius);
     if (dx < inset) {
-        return face;
+        return look(face);
     }
-    const u8 line = look(kFrameDark);
+    const u8 line = look(outline);
     if (dy == 0 || dx <= max_i32(inset, rounded_inset(dy - 1, radius) - 1)) {
         return line;
     }
     const i32 fill_top = y1 - g.filled;
-    if (y >= fill_top) {
+    if (g.filled > 0 && y >= fill_top) {
         constexpr i32 kShades = 4;
-        return look(static_cast<u8>(kActiveBar2 + ((y - fill_top) * kShades) / g.filled));
+        const u8 pen = shaded_fill
+                           ? static_cast<u8>(fill_base + ((y - fill_top) * kShades) / g.filled)
+                           : fill_base;
+        return look(pen);
     }
     if (g.filled > 0 && y == fill_top - 1) {
         return line;
@@ -1067,7 +1199,20 @@ u8 modern_gauge_pen(const FuelGauge& g, i32 x, i32 y) {
     bool second = false;
     const i32 length =
         mark_length(g, y, 1, fill_top - 1, kModernLongMark, kModernShortMark, second);
-    return x <= length ? look(kKnob2) : look(kTrack);
+    return x <= length ? look(mark) : look(track);
+}
+
+u8 gauge_pen(const FuelGauge& g, i32 x, i32 y) {
+    if (g.skin == Skin::AmigaOS4) {
+        return skin_gauge_pen(g, x, y, kInactiveBar5, kFrameDark, kTrack, kKnob2, kActiveBar4,
+                              true);
+    }
+    if (g.skin == Skin::Elementary) {
+        return skin_gauge_pen(g, x, y, kInactiveBar2, kTrack, kInactiveBar3, kInactiveBar5,
+                              kActiveBar4, false);
+    }
+    return skin_gauge_pen(g, x, y, kInactiveBar5, kFrameDark, kTrack, kKnob2, kActiveBar2,
+                          true);
 }
 
 }
@@ -1076,8 +1221,8 @@ u8 fuel_gauge_pen(const FuelGauge& gauge, i32 x, i32 y) {
     if (x < 0 || y < 0 || x >= gauge.width || y >= gauge.height) {
         return 0;
     }
-    return gauge.style == Style::Modern ? modern_gauge_pen(gauge, x, y)
-                                        : classic_gauge_pen(gauge, x, y);
+    return gauge.skin == Skin::Classic ? classic_gauge_pen(gauge, x, y)
+                                       : gauge_pen(gauge, x, y);
 }
 
 }

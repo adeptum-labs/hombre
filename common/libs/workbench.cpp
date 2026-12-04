@@ -2880,6 +2880,7 @@ void Workbench::fill_gauge_image(DrawerWindow& w) {
     gauge.filled = chrome::fuel_gauge_filled(w.gauge_height, w.gauge_used, w.gauge_total);
     gauge.active = intuition_->active_window() == w.window;
     gauge.style = chrome::style_for_depth(w.gauge_depth);
+    gauge.skin = chrome::skin_for_depth(w.gauge_depth);
     gauge.depth = w.gauge_depth;
     sysimage::read_pens(b, intuition_->screen_draw_info(screen_), gauge.pens.pen);
     const u32 height = static_cast<u32>(w.gauge_height);
@@ -2956,7 +2957,8 @@ void Workbench::paint_arrow_images() {
     depth = depth > kMaxArrowDepth ? kMaxArrowDepth : depth;
     chrome::DrawInfoPens drawinfo;
     sysimage::read_pens(b, draw_info, drawinfo.pen);
-    bool same = depth == arrow_depth_;
+    const chrome::Skin skin = chrome::skin_for_depth(depth);
+    bool same = depth == arrow_depth_ && skin == arrow_skin_;
     for (u32 i = 0; same && i < sysimage::kPenCount; ++i) {
         same = drawinfo.pen[i] == arrow_pens_.pen[i];
     }
@@ -2971,8 +2973,8 @@ void Workbench::paint_arrow_images() {
         const bool pressed = (i & 1) != 0;
         const bool vertical = arrow == chrome::Arrow::Up || arrow == chrome::Arrow::Down;
         const i32 height = vertical ? 10 : kArrowMaxHeight;
-        chrome::paint_arrow_button(pens, kArrowWidth, height, arrow, pressed,
-                                   chrome::style_for_depth(depth), depth, drawinfo);
+        chrome::paint_arrow_button(pens, kArrowWidth, height, arrow, pressed, skin, depth,
+                                   drawinfo);
         const u32 image = arrows_ + i * Image_SIZEOF;
         const u32 data = data_at + i * data_bytes;
         b.w16(image + im_Width, static_cast<u32>(kArrowWidth));
@@ -2995,6 +2997,7 @@ void Workbench::paint_arrow_images() {
     }
     if (b.ok()) {
         arrow_depth_ = depth;
+        arrow_skin_ = skin;
         arrow_pens_ = drawinfo;
     }
 }

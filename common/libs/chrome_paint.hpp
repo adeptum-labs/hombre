@@ -46,7 +46,7 @@ i32 rounded_inset(i32 d, i32 radius);
 
 void paint_outline_box(const Surface&, const Rect& box, u8 pen);
 void paint_bar_title(const Surface&, const WindowChrome&, const Title&, u8 pen);
-void paint_window_clear(const Surface&, const WindowChrome&, const Rect* keep, bool rounded);
+void paint_window_clear(const Surface&, const WindowChrome&, const Rect* keep, Skin);
 void paint_window_interior(const Surface&, const WindowChrome&, const Rect* keep);
 
 // The modern look: the clear of a whole window (all but keep when keep is
@@ -55,6 +55,14 @@ void paint_window_interior(const Surface&, const WindowChrome&, const Rect* keep
 void paint_modern_window(const Surface&, const WindowChrome&, const Title&,
                          const Rect* keep = nullptr);
 void paint_modern_bar(const Surface&, const WindowChrome&, const Title&);
+
+// The AmigaOS 4 and Elementary windows and their bars.
+void paint_os4_window(const Surface&, const WindowChrome&, const Title&,
+                      const Rect* keep = nullptr);
+void paint_os4_bar(const Surface&, const WindowChrome&, const Title&);
+void paint_el_window(const Surface&, const WindowChrome&, const Title&,
+                     const Rect* keep = nullptr);
+void paint_el_bar(const Surface&, const WindowChrome&, const Title&);
 // The modern depth button of a title bar width pixels wide: rounded, shaded
 // and outlined, the two sheets of its glyph in front. Held down, it takes
 // the shading of a held knob.
@@ -76,6 +84,11 @@ struct BoxPens {
 };
 
 BoxPens requester_pens(u32 depth, const DrawInfoPens&);
+
+// The text field and the buttons of a requester in the skin of the depth.
+void paint_requester_field(const Surface&, u32 depth, const DrawInfoPens&, const Rect&);
+void paint_requester_button(const Surface&, u32 depth, const DrawInfoPens&, const Rect&,
+                            bool pressed);
 
 // Paper with a two-pixel bevel, the light edge top left unless recessed.
 void paint_box(const Surface&, const Rect&, const BoxPens&, bool recessed);

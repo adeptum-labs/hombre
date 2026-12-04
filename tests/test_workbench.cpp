@@ -2732,6 +2732,7 @@ chrome::FuelGauge gauge_of(Rig& r, u32 drawer, u32 used, u32 total) {
     chrome::FuelGauge gauge;
     gauge.depth = r.get8(r.screen + sc_BitMap + bm_Depth);
     gauge.style = chrome::style_for_depth(gauge.depth);
+    gauge.skin = chrome::skin_for_depth(gauge.depth);
     gauge.width = chrome::fuel_gauge_width(gauge.style);
     gauge.height = static_cast<i32>(r.get16(w.gauge + gg_Height));
     gauge.filled = chrome::fuel_gauge_filled(gauge.height, used, total);
@@ -2819,6 +2820,8 @@ void the_fuel_gauge_fills_by_the_used_share() {
     }
     for (const chrome::Style style : {chrome::Style::Classic, chrome::Style::Modern}) {
         gauge.style = style;
+        gauge.skin = style == chrome::Style::Modern ? chrome::Skin::Hombre
+                                                    : chrome::Skin::Classic;
         gauge.depth = style == chrome::Style::Modern ? 8 : 2;
         gauge.width = chrome::fuel_gauge_width(style);
         for (i32 height = 1; height <= 12; ++height) {
@@ -3265,7 +3268,7 @@ void check_drawer_arrows(Rig& r, u32 drawer, u32 depth) {
             CHECK_EQ(r.get16(image + kImageDepth), depth);
             std::vector<u8> expected(static_cast<size_t>(width * height));
             chrome::paint_arrow_button(expected.data(), width, height, arrow, pressed,
-                                       chrome::style_for_depth(depth), depth, drawinfo);
+                                       chrome::skin_for_depth(depth), depth, drawinfo);
             const std::vector<u8> pens = image_pens(r, image);
             CHECK(pens == expected);
             if (chrome::style_for_depth(depth) == chrome::Style::Classic) {

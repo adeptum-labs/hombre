@@ -46,6 +46,46 @@ constexpr u32 darken(u32 rgb, u32 percent) {
 
 }
 
+namespace {
+
+// BARBLOCKPEN's colour while a screen has the 3.1 default pens: pen 2 of
+// the base palette.
+constexpr u32 kDefaultBarBlock = 0xFFFFFF;
+
+void default_palette(u32* out) {
+    for (u32 i = 0; i < kScreenBarSteps; ++i) {
+        out[kScreenBar0 - kDerivedBase + i] = screen_bar_rgb(kDefaultBarBlock, i);
+    }
+    for (u32 i = 0; i < 4; ++i) {
+        out[kMenuPaperPen - kDerivedBase + i] = kMenuPalette[i];
+    }
+    for (u32 i = 0; i < kChromeCount; ++i) {
+        out[kChromeBase - kDerivedBase + i] = kChromePalette[i];
+    }
+}
+
+}
+
+void theme_palette(Theme theme, const u32* pen_rgb, u32* out) {
+    if (theme == Theme::AmigaOS4) {
+        for (u32 i = 0; i < kDerivedCount; ++i) {
+            out[i] = kOs4Palette[i];
+        }
+        return;
+    }
+    if (theme == Theme::Elementary) {
+        for (u32 i = 0; i < kDerivedCount; ++i) {
+            out[i] = kElementaryPalette[i];
+        }
+        return;
+    }
+    if (pen_rgb != nullptr) {
+        palette_from_pens(pen_rgb, out);
+        return;
+    }
+    default_palette(out);
+}
+
 void palette_from_pens(const u32* pen_rgb, u32* out) {
     const u32 fill = pen_rgb[kFill];
     const u32 background = pen_rgb[kBackground];
