@@ -28,11 +28,12 @@
 
 namespace hombre {
 
-// Write-combining for the firmware's framebuffer: the processor gathers the
-// writes to it and sends them on in bursts, where uncached memory takes each
-// write alone. The page attribute table names the memory type of the pages
-// whose entries select it; entry 1, which a page selects with PWT alone, is
-// made write-combining, as no other mapping selects it.
+// Write-combining for a display adapter's video memory: the processor
+// gathers the writes to it and sends them on in bursts, where uncached
+// memory takes each write alone. The page attribute table names the memory
+// type of the pages whose entries select it; entry 1, which a page selects
+// with PWT alone, is made write-combining, and the framebuffer's and the
+// MMIO window's video memory mappings select it.
 
 inline constexpr u32 kPatEntryBits = 8;
 inline constexpr u64 kPatWriteCombining = 0x01;

@@ -29,6 +29,12 @@
 
 namespace hombre {
 
+// Makes entry 1 of the page attribute table write-combining, which a 2 MiB
+// page selects with PWT alone, and returns false where the CPU has no page
+// attribute table. Call it on the boot processor before the others read its
+// table, and before any mapping selects entry 1.
+bool write_combining_enable();
+
 // Makes the firmware's framebuffer write-combining through the page
 // attribute table, where its 2 MiB pages in the direct map hold nothing
 // else; otherwise it stays as the loader mapped it. Call it once on the

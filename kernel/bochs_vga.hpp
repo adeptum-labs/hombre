@@ -46,7 +46,8 @@ static_assert(!bochs_mode_fits(4096, 768, 2560, 1600, 64u << 20));
 static_assert(!bochs_mode_fits(0, 768, 2560, 1600, 64u << 20));
 
 // Finds the adapter (PCI 1234:1111), checks its DISPI interface and maps
-// its video memory. False, leaving nothing set up, without one.
+// its video memory write-combining. False, leaving nothing set up, without
+// one.
 bool bochs_vga_init(MmioMapper& mmio);
 
 bool bochs_vga_present();

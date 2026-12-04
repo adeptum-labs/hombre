@@ -67,22 +67,36 @@ void flush_caches_and_tlb() {
 
 }
 
+bool write_combining_enable() {
+    if (!has_pat()) {
+        return false;
+    }
+    const u64 pat = read_pat();
+    const u64 combined = pat_with_write_combining(pat);
+    if (pat == combined) {
+        return true;
+    }
+    const u64 saved = CpuInterrupts::save();
+    flush_caches_and_tlb();
+    write_pat(combined);
+    flush_caches_and_tlb();
+    CpuInterrupts::restore(saved);
+    return true;
+}
+
 void framebuffer_write_combining(const BootInfo& info, PageTables tables) {
     const u64 bytes = u64{info.fb.pitch_bytes} * info.fb.height;
     PhysRange range;
     const char* reason =
-        has_pat() ? framebuffer_stays_uncombined(info.fb.phys, bytes, info.regions,
-                                                 info.region_count, range)
-                  : "no page attribute table";
+        write_combining_enable() ? framebuffer_stays_uncombined(info.fb.phys, bytes, info.regions,
+                                                                info.region_count, range)
+                                 : "no page attribute table";
     if (reason == nullptr) {
         const u64 saved = CpuInterrupts::save();
-        const u64 pat = read_pat();
+        // The splash may have left the framebuffer's old type in the caches.
         flush_caches_and_tlb();
-        write_pat(pat_with_write_combining(pat));
-        // Nothing selected entry 1 before: the pages change type here alone.
         if (!tables.protect_2m(info.direct_map_base + range.start, range.end - range.start,
                                WriteThrough, 0)) {
-            write_pat(pat);
             reason = "not on 2 MiB pages of its own";
         }
         flush_caches_and_tlb();

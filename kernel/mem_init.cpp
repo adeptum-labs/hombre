@@ -90,6 +90,7 @@ bool mem_init(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
         serial::write("mmio init failed\n");
         return false;
     }
+    write_combining_enable();
     framebuffer_write_combining(info, PageTables::adopt(tables, cr3 & 0x000FFFFFFFFFF000));
     return true;
 }

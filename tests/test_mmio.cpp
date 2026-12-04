@@ -79,6 +79,7 @@ u64* window_directory(const Fixture& f) {
 }
 
 constexpr u64 kUncachedLeaf = (1ull << 63) | 0x9B;  // NX, PCD, PWT, PS, W, P
+constexpr u64 kWriteCombiningLeaf = (1ull << 63) | 0x8B;  // NX, PWT, PS, W, P
 
 void window_base_is_in_an_unused_slot() {
     CHECK_EQ(kMmioBase, 0xFFFFC00000000000ull);
@@ -105,6 +106,49 @@ void map_returns_offset_inside_window() {
     // The loader's mappings are untouched.
     CHECK(maps_to(f, kHigherHalf + 0x1234, 0x1234));
     CHECK(maps_to(f, kDirectMap + 0x5678, 0x5678));
+}
+
+void write_combining_requests_select_pwt_alone() {
+    Fixture f;
+    const u64 phys = 0xFD000000;
+    const u64 virt = as_u64(f.mapper.map_write_combining(phys, 4 * k2M));
+    CHECK_EQ(virt, kMmioBase);
+    CHECK(maps_to(f, virt + 0x1234, phys + 0x1234));
+    CHECK(maps_to(f, virt + 4 * k2M - 1, phys + 4 * k2M - 1));
+    const u64* pd = window_directory(f);
+    for (u64 i = 0; i < 4; ++i) {
+        CHECK_EQ(pd[i], (phys + i * k2M) | kWriteCombiningLeaf);
+    }
+    CHECK_EQ(pd[4], 0ull);
+
+    // The run is found again, and a request within one page keeps its offset.
+    CHECK_EQ(as_u64(f.mapper.map_write_combining(phys + 0x40, 8)), kMmioBase + 0x40);
+    CHECK_EQ(as_u64(f.mapper.map_write_combining(phys, 4 * k2M)), kMmioBase);
+    CHECK_EQ(pd[4], 0ull);
+}
+
+void one_physical_page_keeps_one_memory_type() {
+    Fixture f;
+    CHECK_EQ(as_u64(f.mapper.map(0xFD000000, 0x1000)), kMmioBase);
+    CHECK(f.mapper.map_write_combining(0xFD000000, 0x1000) == nullptr);
+    // A write-combining range that reaches into the uncached page is refused
+    // whole.
+    CHECK(f.mapper.map_write_combining(0xFD200000 - 0x1000, 0x2000) == nullptr);
+    const u64* pd = window_directory(f);
+    CHECK_EQ(pd[0], 0xFD000000ull | kUncachedLeaf);
+    CHECK_EQ(pd[1], 0ull);
+
+    Fixture g;
+    CHECK_EQ(as_u64(g.mapper.map_write_combining(0xFC000000, 0x1000)), kMmioBase);
+    CHECK(g.mapper.map(0xFC000000, 0x1000) == nullptr);
+    CHECK(g.mapper.map(0xFC200000 - 0x1000, 0x2000) == nullptr);
+    // The other type still takes the next slot.
+    CHECK_EQ(as_u64(g.mapper.map(0xFC400000, 0x1000)), kMmioBase + k2M);
+    CHECK_EQ(as_u64(g.mapper.map_write_combining(0xFC600000, 0x1000)), kMmioBase + 2 * k2M);
+    const u64* gd = window_directory(g);
+    CHECK_EQ(gd[0], 0xFC000000ull | kWriteCombiningLeaf);
+    CHECK_EQ(gd[1], 0xFC400000ull | kUncachedLeaf);
+    CHECK_EQ(gd[2], 0xFC600000ull | kWriteCombiningLeaf);
 }
 
 void same_2m_page_reused() {
@@ -281,6 +325,8 @@ void pair_does_not_fit_in_the_last_slot() {
 int main() {
     window_base_is_in_an_unused_slot();
     map_returns_offset_inside_window();
+    write_combining_requests_select_pwt_alone();
+    one_physical_page_keeps_one_memory_type();
     same_2m_page_reused();
     unaligned_phys_keeps_offset();
     range_crossing_2m_boundary_maps_two_pages();

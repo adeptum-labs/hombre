@@ -52,6 +52,7 @@ constexpr u16 kIdLast = 0xB0CF;
 constexpr u16 kEnabled = 0x01;
 constexpr u16 kGetCaps = 0x02;
 constexpr u16 kLinearFramebuffer = 0x40;
+constexpr u16 kNoClearMem = 0x80;
 
 struct State {
     bool present = false;
@@ -117,7 +118,8 @@ bool bochs_vga_init(MmioMapper& mmio) {
     const u32 max_width = read_reg(kRegXres);
     const u32 max_height = read_reg(kRegYres);
     write_reg(kRegEnable, enable);
-    u8* vram = static_cast<u8*>(const_cast<void*>(mmio.map(bar.phys, vram_bytes)));
+    u8* vram = static_cast<u8*>(
+        const_cast<void*>(mmio.map_write_combining(bar.phys, vram_bytes)));
     if (vram == nullptr || max_width == 0 || max_height == 0) {
         return false;
     }
@@ -146,7 +148,8 @@ bool bochs_vga_set_mode(u32 width, u32 height, Framebuffer& out) {
     write_reg(kRegVirtWidth, static_cast<u16>(width));
     write_reg(kRegXOffset, 0);
     write_reg(kRegYOffset, 0);
-    write_reg(kRegEnable, kEnabled | kLinearFramebuffer);
+    // The adapter keeps what the old mode drew; the next frame replaces it.
+    write_reg(kRegEnable, kEnabled | kLinearFramebuffer | kNoClearMem);
     out = Framebuffer(state.vram, width, height, width * 4, kFramebufferBgrx8);
     serial::write("display: ");
     serial::write_dec(width);
