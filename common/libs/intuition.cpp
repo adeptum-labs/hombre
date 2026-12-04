@@ -1196,6 +1196,8 @@ constexpr u32 kMuNextMenu = 0;
 constexpr u32 kMuLeftEdge = 4;
 constexpr u32 kMuWidth = 8;
 constexpr u32 kMuFlags = 12;
+constexpr u16 kMenuEnabled = 0x0001;
+constexpr u16 kItemEnabled = 0x0010;
 constexpr u32 kMuMenuName = 14;
 constexpr u32 kMuFirstItem = 18;
 constexpr u32 kMiNextItem = 0;
@@ -1955,6 +1957,63 @@ struct IntuitionNatives {
         native::set_result(m, second >= first && second - first <= limit ? 1 : 0);
     }
 
+    // CurrentTime(seconds A0, micros A1): the clock that stamps IntuiMessages.
+    static void current_time(void* ctx, Machine& m) {
+        const Intuition& in = of(ctx);
+        const u64 us = in.clock_ != nullptr ? in.clock_() : 0;
+        Bus b(m);
+        b.w32(m.cpu.a[0], static_cast<u32>(us / 1000000));
+        b.w32(m.cpu.a[1], static_cast<u32>(us % 1000000));
+    }
+
+    // OnMenu and OffMenu(window A0, menuNumber D0): the whole menu when the
+    // number names no item, the item when it names no subitem.
+    static void set_menu_enabled(Machine& m, bool on) {
+        Bus b(m);
+        const u32 window = m.cpu.a[0];
+        const u32 number = m.cpu.d[0] & 0xFFFF;
+        if (window == 0 || (number & 0x1F) == 0x1F) {
+            return;
+        }
+        auto nth = [&](u32 first, u32 next_at, u32 index) {
+            u32 at = first;
+            for (u32 i = 0; at != 0 && i < index && b.ok(); ++i) {
+                at = b.r32(at + next_at);
+            }
+            return at;
+        };
+        auto set = [&](u32 at, u16 bit) {
+            const u32 flags = b.r16(at);
+            b.w16(at, on ? flags | bit : flags & ~u32{bit});
+        };
+        const u32 menu = nth(b.r32(window + kWdMenuStrip), 0, number & 0x1F);
+        const u32 item_number = (number >> 5) & 0x3F;
+        if (menu == 0 || !b.ok()) {
+            return;
+        }
+        if (item_number == 0x3F) {
+            set(menu + kMuFlags, kMenuEnabled);
+            return;
+        }
+        u32 item = nth(b.r32(menu + kMuFirstItem), 0, item_number);
+        const u32 sub_number = (number >> 11) & 0x1F;
+        if (item != 0 && sub_number != 0x1F) {
+            item = nth(b.r32(item + kMiSubItem), 0, sub_number);
+        }
+        if (item != 0 && b.ok()) {
+            set(item + kMiFlags, kItemEnabled);
+        }
+    }
+
+    static void on_menu(void*, Machine& m) { set_menu_enabled(m, true); }
+
+    static void off_menu(void*, Machine& m) { set_menu_enabled(m, false); }
+
+    // ReportMouse(flag D0, window A0).
+    static void report_mouse(void* ctx, Machine& m) {
+        of(ctx).report_mouse_body(m.cpu.a[0], (m.cpu.d[0] & 0xFFFF) != 0);
+    }
+
     // A colour field of struct Preferences.
     static void put_pref_colour(u8* prefs, u32 at, u32 rgb) {
         const u32 value = rgb4_of(rgb);
@@ -2431,6 +2490,9 @@ constexpr FunctionDef kDrawImageState{intuition_lvo::DrawImageState, "DrawImageS
 constexpr FunctionDef kEraseImage{intuition_lvo::EraseImage, "EraseImage",
                                   IntuitionNatives::erase_image, 4,
                                   {Reg::A0, Reg::A1, Reg::D0, Reg::D1}, false, 0, false};
+constexpr FunctionDef kReportMouse{intuition_lvo::ReportMouse, "ReportMouse",
+                                   IntuitionNatives::report_mouse, 2, {Reg::D0, Reg::A0},
+                                   false, 0, false};
 constexpr FunctionDef kSetMenuStrip{intuition_lvo::SetMenuStrip, "SetMenuStrip",
                                     IntuitionNatives::set_menu_strip, 2, {Reg::A0, Reg::A1},
                                     false, 0, true};
@@ -2496,6 +2558,10 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::IntuiTextLength, IntuitionNatives::intui_text_length, "IntuiTextLength"},
     {intuition_lvo::InitRequester, IntuitionNatives::init_requester, "InitRequester"},
     {intuition_lvo::DoubleClick, IntuitionNatives::double_click, "DoubleClick"},
+    {intuition_lvo::CurrentTime, IntuitionNatives::current_time, "CurrentTime"},
+    {intuition_lvo::OnMenu, IntuitionNatives::on_menu, "OnMenu"},
+    {intuition_lvo::OffMenu, IntuitionNatives::off_menu, "OffMenu"},
+    {intuition_lvo::ReportMouse, IntuitionNatives::report_mouse, "ReportMouse"},
     {intuition_lvo::GetDefPrefs, IntuitionNatives::get_def_prefs, "GetDefPrefs"},
     {intuition_lvo::GetPrefs, IntuitionNatives::get_prefs, "GetPrefs"},
     {intuition_lvo::SetPrefs, IntuitionNatives::set_prefs, "SetPrefs"},
@@ -9626,6 +9692,18 @@ void Intuition::draw_image_state_body(u32 rp, u32 image, i32 left, i32 top, u32 
 }
 
 void Intuition::report_mouse(u32 window, bool on) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::ReportMouse)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kReportMouse, base_,
+                            args_of<kReportMouse>(on ? 1u : 0u, window))
+                .state != CallState::Refused) {
+        return;
+    }
+    report_mouse_body(window, on);
+}
+
+// body of: ReportMouse report_mouse
+void Intuition::report_mouse_body(u32 window, bool on) {
     if (machine_ == nullptr || !window_open(window)) {
         return;
     }

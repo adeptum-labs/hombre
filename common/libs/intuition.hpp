@@ -65,6 +65,10 @@ struct RastPortView;
 namespace intuition_lvo {
 
 constexpr u32 AddGadget = 42;
+constexpr u32 CurrentTime = 84;
+constexpr u32 OffMenu = 180;
+constexpr u32 OnMenu = 192;
+constexpr u32 ReportMouse = 234;
 constexpr u32 GetDefPrefs = 126;
 constexpr u32 GetPrefs = 132;
 constexpr u32 SetPrefs = 324;
@@ -480,8 +484,7 @@ public:
 
     // ReportMouse: whether the window gets IDCMP_MOUSEMOVE as the pointer
     // moves.
-    // helper: no native for ReportMouse
-    void report_mouse(u32 window, bool on);
+    void report_mouse(u32 window, bool on);  // gate: ReportMouse
 
     // An Image an application drags over its screen, with its top-left
     // corner at x, y.
@@ -720,6 +723,7 @@ private:
     void erase_image_body(u32 rp, u32 image, i32 left, i32 top);
     void set_menu_strip_body(u32 window, u32 menu);
     void clear_menu_strip_body(u32 window);
+    void report_mouse_body(u32 window, bool on);
     void move_window_to_body(u32 window, i32 left, i32 top);
     void size_window_to_body(u32 window, i32 width, i32 height);
     void change_window_box_body(u32 window, i32 left, i32 top, i32 width, i32 height);

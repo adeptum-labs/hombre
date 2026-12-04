@@ -9044,6 +9044,60 @@ void item_address_follows_the_menu_numbers() {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ItemAddress), 0u);
 }
 
+// OnMenu and OffMenu change the enable bit of what the number names.
+void on_menu_and_off_menu_follow_the_menu_numbers() {
+    GfxRig r;
+    constexpr u32 kStrip = 28;  // wd_MenuStrip
+    constexpr u32 kWindow = kNewWindow;
+    r.put32(kWindow + kStrip, kMenu);
+    r.put32(kMenu + mu_NextMenu, 0);
+    r.put16(kMenu + mu_Flags, MENUENABLED);
+    r.put32(kMenu + mu_FirstItem, kItem0);
+    r.put32(kItem0 + mi_NextItem, 0);
+    r.put16(kItem0 + mi_Flags, ITEMENABLED | ITEMTEXT);
+    r.put32(kItem0 + mi_SubItem, kSub0);
+    r.put32(kSub0 + mi_NextItem, 0);
+    r.put16(kSub0 + mi_Flags, ITEMENABLED);
+    r.put32(kSub0 + mi_SubItem, 0);
+    const auto call = [&](u32 lvo, u32 number) {
+        r.cpu().a[0] = kWindow;
+        r.cpu().d[0] = number;
+        CHECK_EQ(r.call(Base::Intuition, lvo), ExitReason::Halt);
+    };
+
+    call(intuition_lvo::OffMenu, 0xF800);  // item 0
+    CHECK_EQ(r.get16(kItem0 + mi_Flags), static_cast<u32>(ITEMTEXT));
+    CHECK_EQ(r.get16(kSub0 + mi_Flags), static_cast<u32>(ITEMENABLED));
+    CHECK_EQ(r.get16(kMenu + mu_Flags), static_cast<u32>(MENUENABLED));
+    call(intuition_lvo::OnMenu, 0xF800);
+    CHECK_EQ(r.get16(kItem0 + mi_Flags), static_cast<u32>(ITEMENABLED | ITEMTEXT));
+    call(intuition_lvo::OffMenu, 0x0000);  // subitem 0
+    CHECK_EQ(r.get16(kSub0 + mi_Flags), 0u);
+    call(intuition_lvo::OffMenu, 0xFFE0);  // the whole menu
+    CHECK_EQ(r.get16(kMenu + mu_Flags), 0u);
+    call(intuition_lvo::OnMenu, 0xFFE0);
+    CHECK_EQ(r.get16(kMenu + mu_Flags), static_cast<u32>(MENUENABLED));
+    call(intuition_lvo::OffMenu, 0xFFFF);  // names nothing
+    CHECK_EQ(r.get16(kMenu + mu_Flags), static_cast<u32>(MENUENABLED));
+}
+
+void report_mouse_sets_the_window_flag() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 60, 200, 100, 0, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const auto report = [&](u32 on) {
+        r.cpu().a[0] = window;
+        r.cpu().d[0] = on;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ReportMouse), ExitReason::Halt);
+        return r.get32(window + wd_Flags) & WFLG_REPORTMOUSE;
+    };
+    CHECK_EQ(report(1), static_cast<u32>(WFLG_REPORTMOUSE));
+    CHECK_EQ(report(0), 0u);
+}
+
 void put_menu(GfxRig& r, u32 at, u32 name, i32 left, u32 width, u16 flags, u32 first,
               u32 next) {
     r.put32(at + mu_NextMenu, next);
@@ -13107,6 +13161,8 @@ int main() {
     preferences_hold_the_default_and_the_iprefs_colours();
     menu_strip_vectors_write_the_window_field();
     item_address_follows_the_menu_numbers();
+    on_menu_and_off_menu_follow_the_menu_numbers();
+    report_mouse_sets_the_window_flag();
     menu_right_press_opens_the_bar_and_the_second_item_picks();
     menu_release_over_nothing_posts_menunull();
     menu_disabled_item_posts_menunull();
