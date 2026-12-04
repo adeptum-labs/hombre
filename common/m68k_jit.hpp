@@ -41,9 +41,11 @@
 //
 // Every guest access is checked for 68000 alignment (AddressError) and,
 // after the address mask, for addr + size <= mem.size (BusError); either
-// ends the run with fault_addr set and pc at the instruction. The
-// condition codes are computed after every instruction that sets them; X
-// is bit 4 of sr.
+// ends the run with fault_addr set and pc at the instruction. An
+// instruction fetched at or above the code limit (set_code_limit) is a bus
+// error as well, though data accesses may go on past it. The condition
+// codes are computed after every instruction that sets them; X is bit 4 of
+// sr.
 //
 // Several processors may share guest memory. Each byte, word or long is one
 // host access (MOVEM makes one for each register, MOVEP one for each byte),
@@ -340,6 +342,12 @@ public:
     // The most instructions in one block (at least 1). Drops every block.
     void set_block_limit(u32 instructions);
 
+    // Guest memory from bytes on may not hold code: an instruction fetched
+    // there ends the run with the bus error one outside memory gives, and
+    // the code watch ignores the stores there. init sets it to the size of
+    // guest memory. Call after init. Drops every block.
+    void set_code_limit(u32 bytes);
+
     // ANDed into every guest address before it reaches guest memory, the
     // instruction fetches included; the address registers and the pc keep
     // all 32 bits. 0x00FFFFFF gives the 68000's 24-bit address bus. Call
@@ -600,6 +608,7 @@ private:
     usize used_ = 0;
     u32 block_limit_ = 64;
     u32 address_mask_ = 0xFFFFFFFF;
+    u32 code_limit_ = 0xFFFFFFFF;
     u32 window_ = 0;  // the window the translated code looks for, if not 0
     CodeMarks* marks_ = nullptr;
     u8 stale_ = 0;  // memory_written() reached code

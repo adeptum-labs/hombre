@@ -4801,6 +4801,80 @@ void a_reported_host_write_drops_the_blocks() {
     CHECK_EQ(r.cpu().d[0], 2u);
 }
 
+// Code below the limit is watched as it is without one.
+void a_store_below_the_code_limit_drops_the_blocks() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    g_jit.set_code_limit(4u << 20);
+    const u32 at = r.place({0x7001});  // MOVEQ #1,D0
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    const u32 patch = r.place({
+        0x33FC, 0x7002, static_cast<u16>(at >> 16), static_cast<u16>(at),  // MOVE.W #$7002,at
+        0x4EF9, static_cast<u16>(at >> 16), static_cast<u16>(at),          // JMP at
+    });
+    CHECK_EQ(r.go(patch), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 2u);
+}
+
+// A store above the limit reaches no code and leaves the blocks alone.
+void a_store_above_the_code_limit_keeps_the_blocks() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    g_jit.set_code_limit(4u << 20);
+    const u32 at = r.place({0x7001});  // MOVEQ #1,D0
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    const u32 data = 8u << 20;
+    const u32 store = r.place({0x33FC, 0x1234, static_cast<u16>(data >> 16),
+                               static_cast<u16>(data)});  // MOVE.W #$1234,data
+    CHECK_EQ(r.go(store), ExitReason::Halt);
+    CHECK_EQ(r.get16(data), 0x1234u);
+    const usize before = g_jit.code_used();
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(g_jit.code_used(), before);
+}
+
+// Data above the limit is still memory.
+void data_above_the_code_limit_is_memory() {
+    Rig r;
+    g_jit.set_code_limit(4u << 20);
+    const u32 data = 8u << 20;
+    r.put32(data, 0x11223344);
+    const u32 at = r.place({0x2010, 0x3140, 0x0008});  // MOVE.L (A0),D0 ; MOVE.W D0,8(A0)
+    r.cpu().a[0] = data;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x11223344u);
+    CHECK_EQ(r.get16(data + 8), 0x3344u);
+}
+
+// A fetch above the limit faults as one outside memory does.
+void a_jump_above_the_code_limit_faults() {
+    Rig r;
+    g_jit.set_code_limit(4u << 20);
+    const u32 target = 8u << 20;
+    const u32 at = r.place({0x4EF9, static_cast<u16>(target >> 16),
+                            static_cast<u16>(target)});  // JMP target
+    CHECK_EQ(r.go(at), ExitReason::BusError);
+    CHECK_EQ(r.cpu().trap_number, 2u);
+    CHECK_EQ(r.cpu().fault_addr, target);
+}
+
+// A write the host reports above the limit reaches no code.
+void memory_written_above_the_code_limit_does_nothing() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    g_jit.set_code_limit(4u << 20);
+    const u32 first = r.place({0x7001});   // MOVEQ #1,D0
+    const u32 second = r.place({0x7201});  // MOVEQ #1,D1
+    CHECK_EQ(r.go(first), ExitReason::Halt);
+    CHECK_EQ(r.go(second), ExitReason::Halt);
+    const usize before = g_jit.code_used();
+    g_jit.memory_written(8u << 20, 2);
+    // Past the pages the code watch has a table for as well.
+    g_jit.memory_written(0x30000000, 2);
+    CHECK_EQ(r.go(second), ExitReason::Halt);
+    CHECK_EQ(g_jit.code_used(), before);
+}
+
 // What a translator does for one processor, and for the one task of a
 // translator that several processors share.
 void translator_tests() {
@@ -4850,6 +4924,11 @@ void translator_tests() {
     a_store_reaching_code_with_its_last_byte_drops_the_blocks();
     a_store_ahead_in_its_block_takes_effect();
     a_reported_host_write_drops_the_blocks();
+    a_store_below_the_code_limit_drops_the_blocks();
+    a_store_above_the_code_limit_keeps_the_blocks();
+    data_above_the_code_limit_is_memory();
+    a_jump_above_the_code_limit_faults();
+    memory_written_above_the_code_limit_does_nothing();
     run_state_save_and_restore();
 }
 

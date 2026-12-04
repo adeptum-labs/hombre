@@ -321,14 +321,15 @@ void emit_hardware_check(Emitter& e, const HardwareHooks& hardware, usize routin
 
 // --- the code watch -----------------------------------------------------
 //
-// A store first tests the page mark of its first and last byte. A hit calls
-// the helper, which tests the word marks and remembers that translated code
-// was written over.
+// A store below the code limit first tests the page mark of its first and last
+// byte. A hit calls the helper, which tests the word marks and remembers that
+// translated code was written over.
 
 struct CodeWatch {
     const u8* pages = nullptr;
     u64 jit = 0;
     usize store = 0;
+    u32 limit = 0xFFFFFFFF;
 };
 
 // Tests the mark byte of the page the address is in and jumps to the returned
@@ -349,16 +350,18 @@ usize emit_code_page_test(Emitter& e, const u8* pages, Reg address) {
     return e.jcc_rel32(Cc::NE);
 }
 
-// A store of n bytes at the address in RCX, with its value in EAX: if either
-// end reaches a page the translator marked, the helper tests the words and
-// may set the chain's code_written. The store goes on with RCX and EAX as they
-// were.
+// A store of n bytes at the address in RCX, with its value in EAX: below the
+// code limit, if either end reaches a page the translator marked, the helper
+// tests the words and may set the chain's code_written. The store goes on
+// with RCX and EAX as they were.
 void emit_code_store_check(Emitter& e, u32 n, const CodeWatch& watch) {
     e.push(RAX);
     e.push(RSI);
     e.push(RDI);
     e.push(RDX);
     e.mov_rr(RSI, RCX, 32);
+    e.alu_ri(Alu::Cmp, RSI, static_cast<i32>(watch.limit), 32);
+    const usize above = e.jcc_rel32(Cc::AE);
     const usize first = emit_code_page_test(e, watch.pages, RSI);
     usize last = 0;
     if (n > 1) {
@@ -379,6 +382,7 @@ void emit_code_store_check(Emitter& e, u32 n, const CodeWatch& watch) {
     e.call_abs(watch.store);
     emit_helper_leave(e);
     e.patch(none);
+    e.patch(above);  // past the helper, as a page test that misses
     e.mov_rr(RCX, RSI, 32);
     e.pop(RDX);
     e.pop(RDI);
@@ -1969,6 +1973,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     next_native_ = 2;
     block_limit_ = 64;
     address_mask_ = kNoAddressMask;
+    code_limit_ = mem.size;
     window_ = 0;
     marks_ = nullptr;
     stale_ = 0;
@@ -2111,7 +2116,14 @@ void Jit::mark_code(u32 start, u32 bytes) {
 }
 
 bool Jit::store_touches_code(u32 address, u32 bytes) const {
-    const u64 end = static_cast<u64>(address) + bytes;
+    if (address >= code_limit_) {
+        return false;
+    }
+    // The bytes at or above the limit are no code, even in a range that
+    // straddles it.
+    const u64 end = static_cast<u64>(address) + bytes < code_limit_
+                        ? static_cast<u64>(address) + bytes
+                        : code_limit_;
     for (u64 at_page = address / CodeMarks::kPageBytes; at_page <= (end - 1) / CodeMarks::kPageBytes;
          ++at_page) {
         const u32 page = static_cast<u32>(at_page);
@@ -2159,6 +2171,16 @@ void Jit::set_block_limit(u32 instructions) {
     flush();
 }
 
+// The limit is in the store checks of the prelude, so they are written again.
+void Jit::set_code_limit(u32 bytes) {
+    if (machine_ == nullptr) {
+        return;  // before init there is no prelude to rewrite
+    }
+    pause_world();
+    code_limit_ = bytes;
+    write_prelude(address_mask_, window_);
+}
+
 // The mask costs at most one instruction in each of the seven routines that
 // reach guest memory, far less than the room kept beyond the prelude for
 // blocks, so the prelude written again always fits.
@@ -2183,6 +2205,7 @@ void Jit::write_prelude(u32 mask, u32 window) {
         watch.pages = marks_->page_marks;
         watch.jit = reinterpret_cast<u64>(this);
         watch.store = helper_address(&Jit::note_code_store);
+        watch.limit = code_limit_;
     }
     Emitter e(region_.write, region_.bytes);
     emit_prelude(e, prelude_, mask, window, hardware_, watch);
@@ -2385,6 +2408,9 @@ const u8* Jit::lookup(u32 pc) const {
 const u8* Jit::translate(u32 pc) {
     CpuState& cpu = machine_->cpu;
     const GuestMemory& mem = machine_->mem;
+    // A fetch past the code limit fails as one past guest memory does; data
+    // accesses still reach the rest.
+    const GuestMemory fetch_mem{mem.base, mem.size < code_limit_ ? mem.size : code_limit_};
     if (blocks_ >= kSlots - kSlots / 4) {
         flush();
     }
@@ -2400,9 +2426,9 @@ const u8* Jit::translate(u32 pc) {
         u32 code_end = code_start;
         while (count < block_limit_) {
             Insn in;
-            if (!decode(mem, at & address_mask_, in)) {
+            if (!decode(fetch_mem, at & address_mask_, in)) {
                 if (count == 0) {
-                    fetch_fault(cpu, mem, at, address_mask_);
+                    fetch_fault(cpu, fetch_mem, at, address_mask_);
                     return nullptr;
                 }
                 break;  // the next block reports it
