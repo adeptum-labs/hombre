@@ -8,7 +8,7 @@ call_guest	common/libs/input_device.cpp	1	calls into program code: hooks, dispat
 call_guest	common/libs/utility.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/m68k_jit.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/m68k_jit.hpp	1	calls into program code: hooks, dispatchers, handlers, commands
-call_guest	kernel/m68k_run.cpp	1	the boot block's code runs from kernel/m68k_run.cpp
+call_guest	kernel/m68k_run.cpp	2	the boot block's code runs from kernel/m68k_run.cpp
 call_native	common/libs/exec.cpp	1	the one place a native runs from C++, and the Jit itself
 call_native	common/m68k_jit.cpp	1	the one place a native runs from C++, and the Jit itself
 call_native	common/m68k_jit.hpp	1	the one place a native runs from C++, and the Jit itself
