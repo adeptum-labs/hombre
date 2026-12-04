@@ -916,14 +916,14 @@ void requirements_choose_the_region() {
     CHECK_EQ(g_exec.raw_alloc(100, MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST), 0u);
 }
 
-// Boot-block mode gives the first megabyte to the program: exec's chip
+// A program owns the first megabyte, as both modes give it: exec's chip
 // memory starts above it.
-void boot_block_chip_memory_starts_above_one_megabyte() {
-    constexpr u32 kBootBlockFreeStart = 0x100000;
-    Rig r(kBootBlockFreeStart);
+void chip_memory_starts_above_one_megabyte() {
+    constexpr u32 kProgramFreeStart = 0x100000;
+    Rig r(kProgramFreeStart);
     for (u32 i = 0; i < 32; ++i) {
         const u32 block = g_exec.alloc_mem(1024, MEMF_CHIP | MEMF_CLEAR);
-        CHECK(block >= kBootBlockFreeStart);
+        CHECK(block >= kProgramFreeStart);
         CHECK(g_exec.free_mem(block, 1024));
     }
 }
@@ -9788,7 +9788,7 @@ int main() {
     pool_functions_are_patchable_gates();
     alloc_entry_fills_a_mem_list_and_free_entry_empties_it();
     requirements_choose_the_region();
-    boot_block_chip_memory_starts_above_one_megabyte();
+    chip_memory_starts_above_one_megabyte();
     full_fast_memory_falls_back_to_chip();
     avail_mem_counts_the_matching_regions();
     total_bytes_counts_the_region_sizes();

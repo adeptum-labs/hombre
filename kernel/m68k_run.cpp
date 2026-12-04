@@ -113,13 +113,10 @@ constexpr u64 kernel_reserve_bytes = 64ull << 20;
 constexpr u32 fast_step_bytes = 64u << 20;
 // The stack exec and dos start on; commands run on a stack dos allocates.
 constexpr u32 boot_stack = 0x8000;
-// exec's free memory: everything above the vectors, the stubs and the boot
-// stack.
-constexpr u32 free_start = 0x10000;
-// A boot block and the program it starts own the first megabyte: exec's
-// memory and the boot stack begin above it, as on a machine that starts a
-// game from a floppy.
-constexpr u32 boot_block_free_start = 0x100000;
+// A program owns the first megabyte, as a boot block's does: exec's memory
+// begins above it, out of the way of a program that reads or writes low
+// memory.
+constexpr u32 free_start = 0x100000;
 
 enum class BootMode : u8 { Command, BootBlock };
 // A command runs as long as it needs, as a task does: one that runs on and
@@ -293,7 +290,31 @@ struct Console {
     u32 capture_handle = 0;  // where a backquoted command's output goes
 };
 
-constinit Console consoles[Dos::kMaxConsoles]{};
+// The shells, too large for the kernel image, which must fit below the first
+// memory the firmware keeps: start() puts them in pages. Empty until then.
+struct Consoles {
+    Console* at = nullptr;
+
+    Console& operator[](u32 index) const { return at[index]; }
+    Console* begin() const { return at; }
+    Console* end() const { return at == nullptr ? at : at + Dos::kMaxConsoles; }
+};
+
+constinit Consoles consoles{};
+
+bool make_consoles(PhysAllocator& pages) {
+    constexpr u64 count = (Dos::kMaxConsoles * sizeof(Console) + page_size - 1) / page_size;
+    const u64 first = pages.alloc_pages(count);
+    if (first == 0) {
+        return false;
+    }
+    Console* const at = reinterpret_cast<Console*>(pages.to_ptr(first));
+    for (u32 i = 0; i < Dos::kMaxConsoles; ++i) {
+        new (at + i) Console{};
+    }
+    consoles.at = at;
+    return true;
+}
 
 // The console the last keyboard report went to.
 constinit u8 last_active_console = 0;
@@ -2041,6 +2062,10 @@ bool end_shell_of(void* ctx, u32 task);
 bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, BootMode mode) {
     const bool boot_block = mode == BootMode::BootBlock;
     page_allocator = &pages;
+    if (!make_consoles(pages)) {
+        fail("no memory for the shells");
+        return false;
+    }
     // As much fast memory as the PC can spare, chip memory always.
     u32 fast_bytes = m68k::kFastBytes;
     u64 guest = 0;
@@ -2126,8 +2151,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);
-    if (!exec.init(machine, boot_block ? boot_block_free_start : free_start, m68k::kChipBytes,
-                   guest_bytes)) {
+    if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes)) {
         fail("exec init failed");
         return false;
     }
