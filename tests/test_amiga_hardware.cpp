@@ -47,6 +47,8 @@ struct FakeClock {
 // A PAL line is 227 colour clocks, just under 64 us, and a frame 313 lines.
 constexpr u64 kLineUs = 64;
 constexpr u64 kFrameUs = 20032;
+// A double-sided, 80-cylinder ADF image.
+constexpr u32 kDiskBytes = 901120;
 
 struct Rig {
     FakeClock clock;
@@ -69,6 +71,13 @@ struct Rig {
         return static_cast<u16>(memory[at] << 8 | memory[at + 1]);
     }
 };
+
+// A loader's bset and bclr of a line of CIA-B port B.
+void change_port_b(Rig& r, u8 bit, bool high) {
+    const u8 value = static_cast<u8>(r.hardware.read(0xBFD100, 1));
+    const u8 changed = high ? static_cast<u8>(value | bit) : static_cast<u8>(value & ~bit);
+    r.hardware.write(0xBFD100, 1, changed);
+}
 
 // A second into the clock, where the E clock count is 709379 and every ten
 // microseconds after it are seven more.
@@ -851,6 +860,26 @@ void a_kickstart_machine_runs_with_its_interrupts_on() {
     CHECK(r.hardware.custom().vertical_blank_requested(1));
 }
 
+// A Kickstart machine leaves CIA-B port B driven and every line high, so
+// that a disk loader's first step of the head is a falling edge.
+void a_kickstart_machine_leaves_the_floppy_lines_high() {
+    Rig r;
+    std::vector<u8> image(kDiskBytes);
+    r.hardware.custom().floppies().set_image(0, image.data(), static_cast<u32>(image.size()));
+    CHECK_EQ(r.hardware.read(0xBFD100, 1), 0xFFu);
+    CHECK_EQ(r.hardware.read(0xBFD300, 1), 0xFFu);  // DDRB
+
+    change_port_b(r, 0x80, false);  // /MTR low
+    change_port_b(r, 0x08, true);   // /SEL0 high
+    change_port_b(r, 0x08, false);  // DF0 selected while the motor turns
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x10u, 0u);  // /TK0 low
+
+    change_port_b(r, 0x02, false);  // /DIR inwards
+    change_port_b(r, 0x01, false);  // /STEP falls and the head steps
+    change_port_b(r, 0x01, true);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x10u, 0x10u);  // /TK0 high
+}
+
 }  // namespace
 
 int main() {
@@ -896,5 +925,6 @@ int main() {
     interrupt_requests_show_the_cias_lines();
     interrupt_levels_take_the_highest_above_the_mask();
     a_kickstart_machine_runs_with_its_interrupts_on();
+    a_kickstart_machine_leaves_the_floppy_lines_high();
     return check::finish("test_amiga_hardware");
 }

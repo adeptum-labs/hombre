@@ -133,7 +133,7 @@ void FloppyDrives::reset() {
     for (Drive& drive : drives_) {
         drive = Drive{};
     }
-    prb_ = 0;
+    prb_ = 0xFF;
     selected_ = kDrives;
     side_ = 0;
     reading_ = kDrives;

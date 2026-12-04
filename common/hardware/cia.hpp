@@ -51,6 +51,7 @@ public:
 
     static constexpr u32 PRA = 0x0;
     static constexpr u32 PRB = 0x1;
+    static constexpr u32 DDRB = 0x3;
     static constexpr u32 TALO = 0x4;
     static constexpr u32 TAHI = 0x5;
     static constexpr u32 TBLO = 0x6;

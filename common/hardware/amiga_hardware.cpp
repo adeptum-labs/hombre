@@ -87,6 +87,10 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     custom_.reset();
     cia_a_.reset(kCiaAInputMask, kCiaAInputLevels);
     cia_b_.reset(kCiaBInputMask, kCiaBInputLevels);
+    // Kickstart leaves port B driven with every line high: no drive selected,
+    // the motor off, /STEP high and side 0, so a loader's first step falls.
+    cia_b_.write(Cia::DDRB, 0xFF, 0);
+    cia_b_.write(Cia::PRB, 0xFF, 0);
 }
 
 // The time is taken before the timing is read, as VideoTiming asks.
