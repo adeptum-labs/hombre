@@ -173,7 +173,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
-        check-mp check-idle check-copper check-workbench \
+        check-mp check-idle check-copper check-smc check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching test \
@@ -877,6 +877,17 @@ check-copper: image $(TEST_DISK)
 	    ! cmp -s $(COPPER_SHOTS)-2.ppm $(COPPER_SHOTS)-3.ppm || exit 1; \
 	done
 
+# Runs smctest from the shell on one and four processors: the program stores
+# a branch into its own code and runs it in the same basic block, so it counts
+# right only when the translator follows the stores its programs make.
+check-smc: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "s m c t e s t ret" \
+	        --absent "panic:" \
+	        "m68k: C:smctest returned 0" || exit 1; \
+	done
+
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not
 # count. The markers are those of the Workbench disk and are pinned to it.
@@ -1466,7 +1477,7 @@ $(ELF2HUNK): tools/elf2hunk.cpp
 M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
-                 spintest crashtest inputtest mpbusy mpstress manytest copperbars
+                 spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool

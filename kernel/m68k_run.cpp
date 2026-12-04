@@ -2314,6 +2314,19 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         return false;
     }
     input_device.set_sink(&input_event, nullptr);
+    // Any program may store a branch into its own code and run it in the same
+    // block, without a CacheClearU, so stores to code are watched for every
+    // program, not only for a boot block.
+    constexpr u64 marks_pages = (sizeof(m68k::Jit::CodeMarks) + 4095) / 4096;
+    const u64 marks = page_allocator->alloc_pages(marks_pages);
+    if (marks == 0 ||
+        !jit.set_code_watch(
+            reinterpret_cast<m68k::Jit::CodeMarks*>(page_allocator->to_ptr(marks)))) {
+        fail("code watch init failed");
+        return false;
+    }
+    amiga_hardware.set_written_hook(
+        [](void*, u32 addr, u32 bytes) { jit.memory_written(addr, bytes); }, nullptr);
     if (boot_block) {
         for (u32 n = 0; n < kFloppyDrives; ++n) {
             if (drives.floppy_image[n] != nullptr) {
@@ -2324,16 +2337,6 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         boot_input_live = true;
         amiga_hardware.set_chip_input(true);
         machine_owns_display = true;
-        constexpr u64 marks_pages = (sizeof(m68k::Jit::CodeMarks) + 4095) / 4096;
-        const u64 marks = page_allocator->alloc_pages(marks_pages);
-        if (marks == 0 ||
-            !jit.set_code_watch(
-                reinterpret_cast<m68k::Jit::CodeMarks*>(page_allocator->to_ptr(marks)))) {
-            fail("code watch init failed");
-            return false;
-        }
-        amiga_hardware.set_written_hook(
-            [](void*, u32 addr, u32 bytes) { jit.memory_written(addr, bytes); }, nullptr);
         display_modes::configure_hombre(static_cast<u32>(info.fb.width),
                                         static_cast<u32>(info.fb.height),
                                         machine.mem.size > m68k::kChipBytes
