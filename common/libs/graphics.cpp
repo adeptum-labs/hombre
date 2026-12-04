@@ -200,6 +200,14 @@ void report(const DisplayState* display, Machine& m, const View& v, const Rect& 
     }
     if (display->front_screen != 0 && v.bitmap_addr == display->front_screen + ndk::sc_BitMap &&
         display->sink.refresh != nullptr) {
+        // The display reads the screen's pixels, so the accelerator must be
+        // done with them first. A report of only a bitmap address has no
+        // loaded View to say whether they are in video memory.
+        if (v.bitmap.vram) {
+            raster::cpu_access(v.bitmap);
+        } else {
+            raster::wait_accel();
+        }
         display->sink.refresh(display->sink.ctx, m, display->front_screen, changed);
     }
     if (display->damage.damaged != nullptr) {
@@ -858,6 +866,7 @@ struct GraphicsNatives {
     static Graphics& of(void* ctx) { return *static_cast<Graphics*>(ctx); }
 
     static void clear_screen(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         Graphics& g = of(ctx);
         const u32 rp = m.cpu.a[1];
         if (rp == 0) {
@@ -979,6 +988,7 @@ struct GraphicsNatives {
 
     // Text(rp A1, string A0, count D0).
     static void text(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         Bus b(m);
         const u32 rp = m.cpu.a[1];
         const u32 addr = m.cpu.a[0];
@@ -1080,6 +1090,7 @@ struct GraphicsNatives {
     }
 
     static void set_rast(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         Graphics& g = of(ctx);
         const u32 rp = m.cpu.a[1];
         if (rp == 0) {
@@ -1134,6 +1145,7 @@ struct GraphicsNatives {
     // its layer. Parts of the source that other windows cover are copied
     // as they are on the screen.
     static void clip_blit(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         Graphics& g = of(ctx);
         Bus b(m);
         const auto word = [&](u32 r) { return static_cast<i32>(static_cast<i16>(r & 0xFFFF)); };
@@ -1432,6 +1444,7 @@ struct GraphicsNatives {
     // the A pen, outlines them with the outline pen when AREAOUTLINE is
     // set, and empties the table.
     static void area_end(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         Graphics& g = of(ctx);
         Bus b(m);
         const u32 rp = m.cpu.a[1];
@@ -1514,6 +1527,7 @@ struct GraphicsNatives {
     // area fill paints; FALSE for a start point that cannot be drawn. Needs
     // no TmpRas.
     static void flood(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         Graphics& g = of(ctx);
         Bus b(m);
         const u32 rp = m.cpu.a[1];
@@ -1688,15 +1702,18 @@ struct GraphicsNatives {
 
     // SyncSBitMap(layer A0), CopySBitMap(layer A0).
     static void sync_sbitmap(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         of(ctx).sync_super_bitmap_body(m.cpu.a[0]);
     }
     static void copy_sbitmap(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         of(ctx).copy_super_bitmap_body(m.cpu.a[0]);
     }
 
     // BltBitMapRastPort(src A0, x D0, y D1, rp A1, x D2, y D3, width D4,
     // height D5, minterm D6).
     static void blt_bitmap_rastport(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         const auto word = [&](u32 r) { return static_cast<i32>(static_cast<i16>(r & 0xFFFF)); };
         of(ctx).blt_bitmap_rastport_body(m.cpu.a[0], word(m.cpu.d[0]), word(m.cpu.d[1]),
                                          m.cpu.a[1], word(m.cpu.d[2]), word(m.cpu.d[3]),
@@ -1706,6 +1723,7 @@ struct GraphicsNatives {
     // BltMaskBitMapRastPort(src A0, x D0, y D1, rp A1, x D2, y D3, width
     // D4, height D5, minterm D6, mask A2).
     static void blt_mask_bitmap_rastport(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         const auto word = [&](u32 r) { return static_cast<i32>(static_cast<i16>(r & 0xFFFF)); };
         of(ctx).blt_mask_bitmap_rastport_body(m.cpu.a[0], word(m.cpu.d[0]), word(m.cpu.d[1]),
                                               m.cpu.a[1], word(m.cpu.d[2]), word(m.cpu.d[3]),
@@ -1716,6 +1734,7 @@ struct GraphicsNatives {
     // BltBitMap(src A0, x D0, y D1, dst A1, x D2, y D3, width D4, height
     // D5, minterm D6, mask D7, tempA A2): WORD positions and sizes.
     static void blt_bitmap(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         const auto word = [&](u32 r) { return static_cast<i32>(static_cast<i16>(r & 0xFFFF)); };
         native::set_result(m,
                            of(ctx).blt_bitmap_body(m.cpu.a[0], word(m.cpu.d[0]),
@@ -1750,6 +1769,7 @@ struct GraphicsNatives {
     }
 
     static void rect_fill(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         of(ctx).rect_fill_body(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]),
                                static_cast<i16>(m.cpu.d[1]), static_cast<i16>(m.cpu.d[2]),
                                static_cast<i16>(m.cpu.d[3]));
@@ -1759,6 +1779,7 @@ struct GraphicsNatives {
     // rectangle through the RastPort's layer, as EraseRect does where no
     // backfill hook draws.
     static void erase_rect(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         Graphics& g = of(ctx);
         const u32 rp = m.cpu.a[1];
         if (rp == 0) {
@@ -2012,6 +2033,7 @@ struct GraphicsNatives {
     }
 
     static void scroll_raster(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         of(ctx).scroll_body(m.cpu.a[1], static_cast<i16>(m.cpu.d[0]),
                             static_cast<i16>(m.cpu.d[1]), static_cast<i16>(m.cpu.d[2]),
                             static_cast<i16>(m.cpu.d[3]), static_cast<i16>(m.cpu.d[4]),
@@ -3968,6 +3990,7 @@ void Graphics::move_body(u32 rp, i32 x, i32 y) {
 
 u32 Graphics::blt_bitmap(u32 src_addr, i32 sx, i32 sy, u32 dst_addr, i32 dx, i32 dy,
                          i32 width, i32 height, u32 minterm, u32 mask) {
+    const raster::AccelGuard accel;
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::BltBitMap)];
     if (exec_ != nullptr && exec_->patched(s)) {
         const CallResult c = exec_->call_patched(
@@ -4003,6 +4026,7 @@ u32 Graphics::blt_bitmap_body(u32 src_addr, i32 sx, i32 sy, u32 dst_addr, i32 dx
 // layer and clip, at the RastPort's coordinates.
 void Graphics::blt_bitmap_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy,
                                    i32 width, i32 height, u32 minterm) {
+    const raster::AccelGuard accel;
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::BltBitMapRastPort)];
     if (exec_ != nullptr && exec_->patched(s) &&
         exec_->call_patched(s, kBltBitMapRastPort, base_,
@@ -4038,6 +4062,7 @@ void Graphics::blt_bitmap_rastport_body(u32 src_addr, i32 sx, i32 sy, u32 rp, i3
 // of a plane, or the row of a bitmap as wide as a deep source.
 void Graphics::blt_mask_bitmap_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy,
                                         i32 width, i32 height, u32 minterm, u32 mask) {
+    const raster::AccelGuard accel;
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::BltMaskBitMapRastPort)];
     if (exec_ != nullptr && exec_->patched(s) &&
         exec_->call_patched(s, kBltMaskBitMapRastPort, base_,
@@ -4094,6 +4119,7 @@ void Graphics::blt_alpha_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, 
 // The part of a super bitmap a layer shows starts at the layer's scroll
 // offset and is as large as the layer, past what the clip leaves out.
 void Graphics::copy_super_bitmap(u32 layer) {
+    const raster::AccelGuard accel;
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::CopySBitMap)];
     if (exec_ != nullptr && exec_->patched(s) &&
         exec_->call_patched(s, kCopySBitMap, base_, args_of<kCopySBitMap>(layer)).state !=
@@ -4128,6 +4154,7 @@ void Graphics::copy_super_bitmap_body(u32 layer) {
 }
 
 void Graphics::sync_super_bitmap(u32 layer) {
+    const raster::AccelGuard accel;
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::SyncSBitMap)];
     if (exec_ != nullptr && exec_->patched(s) &&
         exec_->call_patched(s, kSyncSBitMap, base_, args_of<kSyncSBitMap>(layer)).state !=
@@ -4457,6 +4484,7 @@ text_blend::Cache* Graphics::blend_for(u32 bitmap_addr, u32 depth) {
 }
 
 void Graphics::rect_fill(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1) {
+    const raster::AccelGuard accel;
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::RectFill)];
     if (exec_ != nullptr && exec_->patched(s) &&
         exec_->call_patched(s, kRectFill, base_, args_of<kRectFill>(rp, x0, y0, x1, y1)).state !=
@@ -4678,6 +4706,7 @@ bool Graphics::text_through_patch(u32 rp, u32 font, const u8* chars, u32 count, 
 }
 
 u32 Graphics::text(u32 rp, const u8* chars, u32 count) {
+    const raster::AccelGuard accel;
     u32 advance = 0;
     if (exec_->patched(slots_[slot_of(graphics_lvo::Text)]) &&
         text_through_patch(rp, topaz_, chars, count, advance)) {
@@ -4692,6 +4721,7 @@ u32 Graphics::text_body(u32 rp, const u8* chars, u32 count) {
 }
 
 u32 Graphics::text_in(u32 rp, u32 font, const u8* chars, u32 count) {
+    const raster::AccelGuard accel;
     if (rp == 0 || chars == nullptr) {
         return 0;
     }
@@ -4710,6 +4740,7 @@ u32 Graphics::text_in(u32 rp, u32 font, const u8* chars, u32 count) {
 }
 
 u32 Graphics::plain_text_in(u32 rp, u32 font, const u8* chars, u32 count) {
+    const raster::AccelGuard accel;
     if (rp == 0 || chars == nullptr) {
         return 0;
     }
@@ -4873,6 +4904,7 @@ Graphics::FontMetrics Graphics::font_metrics(u32 font) {
 }
 
 void Graphics::scroll(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y1) {
+    const raster::AccelGuard accel;
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::ScrollRaster)];
     if (exec_ != nullptr && exec_->patched(s) &&
         exec_->call_patched(s, kScrollRaster, base_,

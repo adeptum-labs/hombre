@@ -582,6 +582,7 @@ void refresh_full(DisplayState& display, Machine& m, u32 screen, u32 width, u32 
     if (display.sink.refresh == nullptr) {
         return;
     }
+    raster::wait_accel();
     const Rect full{0, 0, static_cast<i32>(width) - 1, static_cast<i32>(height) - 1};
     display.sink.refresh(display.sink.ctx, m, screen, full);
 }
@@ -3860,6 +3861,7 @@ void Intuition::end_batch() {
 }
 
 void Intuition::compose(u32 screen, Rect r) {
+    const raster::AccelGuard accel;
     if (screen == 0 || machine_ == nullptr) {
         return;
     }
@@ -3985,6 +3987,8 @@ void Intuition::compose(u32 screen, Rect r) {
     if (b.ok() && menu_.active && menu_.screen == screen) {
         draw_menu_overlay(b, dst, r);
     }
+    // The display and the kept copy read the pixels the accelerator drew.
+    raster::cpu_access(dst);
     if (b.ok()) {
         keep_composed(b, *srec, dst, r);
     }
@@ -9543,6 +9547,7 @@ void Intuition::report_image_damage(const raster::RastPortView& view, const Rect
     }
     if (display_->front_screen != 0 &&
         view.bitmap_addr == display_->front_screen + ndk::sc_BitMap) {
+        raster::cpu_access(view.bitmap);
         if (display_->sink.refresh != nullptr) {
             display_->sink.refresh(display_->sink.ctx, *machine_, display_->front_screen, rect);
         }
@@ -9944,6 +9949,7 @@ void Intuition::draw_image_mode(u32 rp, u32 image, i32 left, i32 top, u32 state,
 
 void Intuition::draw_image_view(Bus& b, const raster::RastPortView& view, u32 image, i32 left,
                                 i32 top, Complement complement, bool damage) {
+    const raster::AccelGuard accel;
     const i64 origin_x = static_cast<i64>(left) + view.origin_x;
     const i64 origin_y = static_cast<i64>(top) + view.origin_y;
     u32 current = image;
@@ -10068,6 +10074,7 @@ void Intuition::erase_image(u32 rp, u32 image, i32 left, i32 top) {
 
 // body of: EraseImage erase_image
 void Intuition::erase_image_body(u32 rp, u32 image, i32 left, i32 top) {
+    const raster::AccelGuard accel;
     if (machine_ == nullptr || rp == 0 || image == 0) {
         return;
     }

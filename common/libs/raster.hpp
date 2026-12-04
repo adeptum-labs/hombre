@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../gfx/accel2d.hpp"
 #include "../pixel_format.hpp"
 #include "../types.hpp"
 #include "deep_bitmaps.hpp"
@@ -47,6 +48,7 @@ struct Bitmap {
     u32 depth;
     u32 addr;
     bool deep = false;
+    bool vram = false;
     PixFmt fmt = PixFmt::Lut8;
     u32 width = 0;
     u32 pixels = 0;
@@ -57,6 +59,147 @@ struct Bitmap {
 inline const DeepBitmaps* g_deep_lookup = nullptr;
 
 inline void set_deep_lookup(const DeepBitmaps* lookup) { g_deep_lookup = lookup; }
+
+// The 2D accelerator video memory bitmaps draw through, and where a guest
+// address lies in its memory. Without both, every pixel goes through the
+// CPU as before.
+inline const gfx::Accel2D* g_accel = nullptr;
+inline u32 (*g_video_offset)(u32 address) = nullptr;
+inline u64 g_accel_fence = 0;
+inline bool g_accel_queued = false;
+
+// How often the CPU reached pixels in video memory, for tests.
+inline u32 g_cpu_accesses = 0;
+
+inline void wait_accel() {
+    if (g_accel_queued && g_accel != nullptr && g_accel->wait != nullptr) {
+        g_accel->wait(g_accel->ctx, g_accel_fence);
+    }
+    g_accel_queued = false;
+}
+
+inline void set_accel(const gfx::Accel2D* accel, u32 (*video_offset)(u32 address)) {
+    wait_accel();
+    g_accel = accel;
+    g_video_offset = video_offset;
+    g_cpu_accesses = 0;
+}
+
+// Waits for queued accelerator work before the CPU touches the pixels of a
+// video memory bitmap, and counts the access.
+inline void cpu_access(const Bitmap& bitmap) {
+    if (!bitmap.vram) {
+        return;
+    }
+    wait_accel();
+    ++g_cpu_accesses;
+}
+
+// Holds accelerator work queued in a native until the native returns.
+struct AccelGuard {
+    // helper: nothing to set up
+    AccelGuard() = default;
+    // helper: waits for the accelerator's queued work
+    ~AccelGuard() { wait_accel(); }
+};
+
+inline gfx::SurfaceFormat surface_format(PixFmt fmt) {
+    return fmt == PixFmt::Rgb16    ? gfx::SurfaceFormat::Rgb16
+           : fmt == PixFmt::Argb32 ? gfx::SurfaceFormat::Argb32
+                                   : gfx::SurfaceFormat::Lut8;
+}
+
+// Whether the bitmap's pixels lie where the accelerator can reach them.
+inline bool accel_surface(const Bitmap& bitmap, gfx::Surface& surface) {
+    if (g_accel == nullptr || g_video_offset == nullptr || !bitmap.deep || !bitmap.vram) {
+        return false;
+    }
+    surface = gfx::Surface{g_video_offset(bitmap.pixels), bitmap.bytes_per_row, bitmap.width,
+                           bitmap.rows, surface_format(bitmap.fmt)};
+    const gfx::AccelCaps& caps = g_accel->caps;
+    return (caps.offset_align <= 1 || surface.offset % caps.offset_align == 0) &&
+           (caps.pitch_align <= 1 || surface.pitch % caps.pitch_align == 0);
+}
+
+inline void queue_accel() {
+    g_accel_fence = g_accel->fence != nullptr ? g_accel->fence(g_accel->ctx) : 0;
+    g_accel_queued = true;
+}
+
+// Each of these draws through the accelerator when it can take the whole
+// operation, and leaves the operation to the CPU when it cannot.
+
+inline bool accel_fill(const Bitmap& bitmap, u32 x, u32 y, u32 w, u32 h, u32 value) {
+    gfx::Surface surface{};
+    if (!accel_surface(bitmap, surface) || g_accel->fill == nullptr ||
+        !g_accel->fill(g_accel->ctx, surface, x, y, w, h, value)) {
+        return false;
+    }
+    queue_accel();
+    return true;
+}
+
+inline bool accel_copy(const Bitmap& src, u32 sx, u32 sy, const Bitmap& dst, u32 dx, u32 dy,
+                       u32 w, u32 h) {
+    gfx::Surface from{};
+    gfx::Surface to{};
+    if (src.fmt != dst.fmt || !accel_surface(src, from) || !accel_surface(dst, to) ||
+        g_accel->copy == nullptr ||
+        !g_accel->copy(g_accel->ctx, from, sx, sy, to, dx, dy, w, h)) {
+        return false;
+    }
+    queue_accel();
+    return true;
+}
+
+inline bool accel_upload(const Bitmap& bitmap, u32 x, u32 y, u32 w, u32 h, const u8* src,
+                         u32 src_pitch) {
+    gfx::Surface surface{};
+    if (!accel_surface(bitmap, surface) || g_accel->upload == nullptr ||
+        !g_accel->upload(g_accel->ctx, surface, x, y, w, h, src, src_pitch)) {
+        return false;
+    }
+    queue_accel();
+    return true;
+}
+
+// Moves the area by -dx, -dy through the accelerator: the part whose source
+// stays in the area is copied, the rest filled.
+inline bool accel_scroll(const Bitmap& bitmap, i64 left, i64 top, i64 right, i64 bottom, i32 dx,
+                         i32 dy, u32 value) {
+    if (g_accel == nullptr || g_accel->copy == nullptr || g_accel->fill == nullptr) {
+        return false;
+    }
+    if (dx == 0 && dy == 0) {
+        return true;
+    }
+    const i64 width = right - left + 1;
+    const i64 height = bottom - top + 1;
+    const i64 step_x = dx < 0 ? -static_cast<i64>(dx) : dx;
+    const i64 step_y = dy < 0 ? -static_cast<i64>(dy) : dy;
+    const i64 move_w = width - step_x;
+    const i64 move_h = height - step_y;
+    if (move_w <= 0 || move_h <= 0) {
+        return accel_fill(bitmap, static_cast<u32>(left), static_cast<u32>(top),
+                          static_cast<u32>(width), static_cast<u32>(height), value);
+    }
+    const u32 from_x = static_cast<u32>(dx > 0 ? left + step_x : left);
+    const u32 from_y = static_cast<u32>(dy > 0 ? top + step_y : top);
+    const u32 to_x = static_cast<u32>(dx > 0 ? left : left + step_x);
+    const u32 to_y = static_cast<u32>(dy > 0 ? top : top + step_y);
+    if (!accel_copy(bitmap, from_x, from_y, bitmap, to_x, to_y, static_cast<u32>(move_w),
+                    static_cast<u32>(move_h))) {
+        return false;
+    }
+    if (step_y != 0 &&
+        !accel_fill(bitmap, static_cast<u32>(left), static_cast<u32>(dy > 0 ? top + move_h : top),
+                    static_cast<u32>(width), static_cast<u32>(step_y), value)) {
+        return false;
+    }
+    return step_x == 0 ||
+           accel_fill(bitmap, static_cast<u32>(dx > 0 ? left + move_w : left), to_y,
+                      static_cast<u32>(step_x), static_cast<u32>(move_h), value);
+}
 
 // The pixels across a row.
 inline i64 pixel_width(const Bitmap& bitmap) {
@@ -253,6 +396,7 @@ inline bool load_bitmap(native::Bus& bus, u32 bitmap_addr, Bitmap& out,
         if (const DeepBitmap* deep = g_deep_lookup->find(bitmap_addr)) {
             out = Bitmap{};
             out.deep = true;
+            out.vram = deep->vram;
             out.fmt = deep->fmt;
             out.width = deep->width;
             out.rows = deep->height;
@@ -430,8 +574,15 @@ Rect fill_rect_part(native::Bus& bus, const Bitmap& bitmap, const Clip& clip, Re
         return empty_rect();
     }
     if (bitmap.deep) {
-        chunky::fill(bus, bitmap, left, top, right, bottom, chunky::pen_value(bitmap, pen),
-                     plane_mask);
+        const u32 value = chunky::pen_value(bitmap, pen);
+        if (plane_mask == 0xFF &&
+            accel_fill(bitmap, static_cast<u32>(left), static_cast<u32>(top),
+                       static_cast<u32>(right - left + 1), static_cast<u32>(bottom - top + 1),
+                       value)) {
+            return Rect{static_cast<i32>(left), static_cast<i32>(top), static_cast<i32>(right),
+                        static_cast<i32>(bottom)};
+        }
+        chunky::fill(bus, bitmap, left, top, right, bottom, value, plane_mask);
         return Rect{static_cast<i32>(left), static_cast<i32>(top), static_cast<i32>(right),
                     static_cast<i32>(bottom)};
     }
@@ -533,8 +684,10 @@ Rect scroll_rect_part(native::Bus& bus, const Bitmap& bitmap, const Clip& clip, 
     const Rect area_done{static_cast<i32>(left), static_cast<i32>(top), static_cast<i32>(right),
                          static_cast<i32>(bottom)};
     if (bitmap.deep) {
-        chunky::scroll(bus, bitmap, left, top, right, bottom, dx, dy,
-                       chunky::pen_value(bitmap, bg_pen));
+        const u32 value = chunky::pen_value(bitmap, bg_pen);
+        if (!accel_scroll(bitmap, left, top, right, bottom, dx, dy, value)) {
+            chunky::scroll(bus, bitmap, left, top, right, bottom, dx, dy, value);
+        }
         return area_done;
     }
 
@@ -728,6 +881,9 @@ inline bool clip_copy_bounds(const Bitmap& src, const Bitmap& dst, i64& s_x, i64
 inline void copy_deep(native::Bus& bus, const Bitmap& src, u32 sx, u32 sy, const Bitmap& dst,
                       u32 dx, u32 dy, u32 w, u32 h) {
     const bool same_format = src.deep && dst.deep && src.fmt == dst.fmt;
+    if (same_format && accel_copy(src, sx, sy, dst, dx, dy, w, h)) {
+        return;
+    }
     const bool downward = src.pixels == dst.pixels && dy > sy;
     for (u32 i = 0; i < h && bus.ok(); ++i) {
         const u32 row_index = downward ? h - 1 - i : i;

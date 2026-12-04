@@ -108,8 +108,9 @@ inline u32 rgb_value(const Bitmap& bm, u32 xrgb) {
 }
 
 // count pixels of row y from x, or null when they are not all in guest
-// memory.
+// memory. Every CPU access to a deep bitmap's pixels comes through here.
 inline u8* row(native::Bus& bus, const Bitmap& bm, u32 x, u32 y, u32 count) {
+    cpu_access(bm);
     return bus.bytes_at(bm.pixels + y * bm.bytes_per_row + x * bpp(bm), count * bpp(bm));
 }
 

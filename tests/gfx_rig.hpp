@@ -173,6 +173,10 @@ public:
     u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
     u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
 
+    // The host's bytes of guest memory, as a video memory accelerator sees
+    // them.
+    u8* host(u32 at) { return memory_.data() + at; }
+
     u32 str(u32 at, const char* s) {
         for (usize i = 0; i <= std::strlen(s); ++i) {
             put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));

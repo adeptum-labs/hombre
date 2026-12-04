@@ -33,7 +33,7 @@ namespace hombre::gfx {
 
 class CpuAccel {
 public:
-    CpuAccel(u8* memory, u32 size) : memory_(memory), size_(size) {}
+    constexpr CpuAccel(u8* memory = nullptr, u32 size = 0) : memory_(memory), size_(size) {}
 
     Accel2D accel() {
         return Accel2D{AccelCaps{false, true, 1, 1}, this, fill, copy, scaled_copy, upload,

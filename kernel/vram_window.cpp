@@ -23,7 +23,9 @@
 
 #include "vram_window.hpp"
 
+#include "../common/gfx/cpu_accel.hpp"
 #include "../common/gfx/vram_window.hpp"
+#include "../common/libs/raster.hpp"
 #include "../common/serial.hpp"
 #include "bochs_vga.hpp"
 #include "fw_cfg.hpp"
@@ -44,9 +46,18 @@ struct VideoWindow {
     u32 ram_bytes = 0;
     u32 reserve = 0;
     gfx::VramHeap heap{};
+    gfx::CpuAccel accel{};
+    gfx::Accel2D accel2d{};
 };
 
 constinit VideoWindow video_window{};
+
+// Where a guest address of the window lies in the window's own memory,
+// which the accelerator works on.
+u32 video_offset(u32 address) {
+    const VideoWindow& window = video_window;
+    return address - window.ram_bytes;
+}
 
 // The heap offsets start at the window's first byte of video memory, which
 // the guest reaches just past its RAM.
@@ -129,6 +140,9 @@ void vram_window_open(m68k::Machine& machine, m68k::Jit& jit, PhysAllocator& pag
     video_window.reserve = static_cast<u32>(reserve);
     video_window.heap =
         gfx::VramHeap{static_cast<u32>(reserve), static_cast<u32>(reserve + bytes)};
+    video_window.accel = gfx::CpuAccel(machine.mem.base + ram_bytes, static_cast<u32>(bytes));
+    video_window.accel2d = video_window.accel.accel();
+    raster::set_accel(&video_window.accel2d, video_offset);
     jit.set_code_limit(ram_bytes);
     serial::write("vram: window ");
     serial::write_dec(bytes >> 20);

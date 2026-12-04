@@ -423,6 +423,7 @@ struct CyberGraphicsNatives {
     }
 
     static void write_pixel_array(void* ctx, Machine& m) {
+        const raster::AccelGuard accel;
         CyberGraphics& c = of(ctx);
         Bus b(m);
         const u32 source = m.cpu.a[0];
@@ -442,6 +443,38 @@ struct CyberGraphicsNatives {
             return;
         }
         const Area area = visible_area(v, dest_x, dest_y, size_x, size_y);
+        // A source already in the bitmap's format is one the accelerator can
+        // upload whole; a region's holes have no rectangle of their own.
+        const bool same_format = format == RECTFMT_RAW ||
+                                 (format == RECTFMT_LUT8 && v.bitmap.fmt == PixFmt::Lut8);
+        if (same_format && v.clip.region == 0 && area.x0 <= area.x1 && area.y0 <= area.y1) {
+            const u8* first = nullptr;
+            bool rows_ok = true;
+            for (i32 y = area.y0; y <= area.y1 && rows_ok; ++y) {
+                const u8* row = array_row(
+                    b, source, modulo, static_cast<u64>(source_y) + offset_of(y, dest_y),
+                    (static_cast<u64>(source_x) + offset_of(area.x0, dest_x)) * bpp,
+                    static_cast<u64>(area.x1 - area.x0 + 1) * bpp);
+                if (row == nullptr) {
+                    rows_ok = false;
+                } else if (first == nullptr) {
+                    first = row;
+                }
+            }
+            const u32 width = static_cast<u32>(area.x1 - area.x0 + 1);
+            const u32 height = static_cast<u32>(area.y1 - area.y0 + 1);
+            if (rows_ok &&
+                raster::accel_upload(v.bitmap, static_cast<u32>(area.x0),
+                                     static_cast<u32>(area.y0), width, height, first, modulo)) {
+                const u32 done = width * height;
+                if (b.ok()) {
+                    c.graphics_->report_bitmap(v.bitmap_addr,
+                                               Rect{area.x0, area.y0, area.x1, area.y1});
+                }
+                native::set_result(m, done);
+                return;
+            }
+        }
         u32 done = 0;
         for (i32 y = area.y0; y <= area.y1 && b.ok(); ++y) {
             const u8* row = array_row(
