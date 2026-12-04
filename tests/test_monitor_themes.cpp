@@ -548,7 +548,7 @@ void the_four_themes_paint_their_backdrops_bars_and_tabs() {
 
         const u8 tab = theme == MonitorTheme::Hombre       ? chrome::kActiveBar3
                        : theme == MonitorTheme::Workbench31 ? 0
-                       : theme == MonitorTheme::OS4    ? chrome::kInactiveBar2
+                       : theme == MonitorTheme::OS4    ? chrome::kActiveBar0
                                                             : chrome::kInactiveBar5;
         CHECK_EQ(pen_at(pens, 422, 17), tab);
 
@@ -561,6 +561,52 @@ void the_four_themes_paint_their_backdrops_bars_and_tabs() {
         if (part != nullptr) {
             CHECK_EQ(pen_at(pens, part->box.x0 + 5, part->box.y0 + 5), gauge);
         }
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
+// A held current tab looks as it did; a held tab that is not current is
+// pressed, in every skin.
+void a_held_current_tab_keeps_its_look() {
+    const MonitorTheme themes[4] = {MonitorTheme::Hombre, MonitorTheme::Workbench31,
+                                    MonitorTheme::OS4, MonitorTheme::Elementary};
+    for (const MonitorTheme theme : themes) {
+        Rig rig;
+        rig.ui.set_theme(theme);
+        rig.layout();
+        const MonitorPart* first = rig.tab_part(0);
+        CHECK(first != nullptr);
+        const i32 fx = (first->box.x0 + first->box.x1) / 2;
+        const i32 fy = (first->box.y0 + first->box.y1) / 2;
+        const std::vector<u8> plain = paint(rig.view);
+        rig.ui.mouse(MonitorMouse{fx, fy, 1, 0, 0}, rig.snapshot, rig.view);
+        rig.layout();
+        CHECK(rig.view.find(MonitorAction::Tab, 0)->pressed);
+        const std::vector<u8> held = paint(rig.view);
+        for (i32 y = first->box.y0; y < first->box.y1; ++y) {
+            for (i32 x = first->box.x0; x <= first->box.x1; ++x) {
+                CHECK_EQ(pen_at(held, x, y), pen_at(plain, x, y));
+            }
+        }
+        rig.ui.mouse(MonitorMouse{fx, fy, 0, 0, 0}, rig.snapshot, rig.view);
+        rig.layout();
+
+        const MonitorPart* second = rig.tab_part(1);
+        CHECK(second != nullptr);
+        const i32 sx = (second->box.x0 + second->box.x1) / 2;
+        const i32 sy = (second->box.y0 + second->box.y1) / 2;
+        rig.ui.mouse(MonitorMouse{sx, sy, 1, 0, 1000}, rig.snapshot, rig.view);
+        rig.layout();
+        CHECK(rig.view.find(MonitorAction::Tab, 1)->pressed);
+        const std::vector<u8> pressed = paint(rig.view);
+        u32 changed = 0;
+        for (i32 y = second->box.y0; y < second->box.y1; ++y) {
+            for (i32 x = second->box.x0; x <= second->box.x1; ++x) {
+                changed += pen_at(pressed, x, y) != pen_at(plain, x, y);
+            }
+        }
+        CHECK(changed != 0);
+        rig.ui.mouse(MonitorMouse{sx, sy, 0, 0, 1000}, rig.snapshot, rig.view);
     }
     chrome::set_theme(chrome::Theme::Hombre);
 }
@@ -778,6 +824,7 @@ int main() {
     the_warning_shows_after_a_failed_save();
     a_failure_before_the_monitor_opened_is_not_shown();
     the_four_themes_paint_their_backdrops_bars_and_tabs();
+    a_held_current_tab_keeps_its_look();
     the_warning_is_painted_in_each_theme();
     every_theme_lays_the_parts_out_alike();
     the_monitor_paint_does_not_follow_the_system_theme();

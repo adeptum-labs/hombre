@@ -1612,6 +1612,7 @@ struct IntuitionNatives {
                 in.apply_pen_prefs(screen);
                 in.update_chrome_palette(screen);
                 in.reset_screen(screen);
+                in.publish_pens();
             }
         }
         // The Workbench opens its windows with none of the screen's locks
@@ -2145,6 +2146,7 @@ struct IntuitionNatives {
                 }
                 in.update_chrome_palette(in.default_screen_);
                 in.flush_palette();
+                in.publish_pens();
             }
         } else if (m.cpu.d[1] == 9) {
             in.store_pen_prefs(prefs, size);
@@ -2972,6 +2974,7 @@ void Intuition::set_default_screen(u32 screen) {
     apply_pen_prefs(screen);
     update_chrome_palette(screen);
     flush_palette();
+    publish_pens();
 }
 
 void Intuition::apply_pen_prefs(u32 screen) {
@@ -2990,6 +2993,7 @@ void Intuition::apply_pen_prefs(u32 screen) {
     if (default_candidate(screen)) {
         update_chrome_palette(screen);
     }
+    publish_pens();
 }
 
 bool Intuition::default_candidate(u32 screen) const {
@@ -3318,7 +3322,8 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     fresh.attach(b, *graphics_, screen + ndk::sc_BitMap, rec.backdrop_bitmap, rec.colormap,
                  height, depth, rec.palette);
     write_default_palette(b, depth, fresh.colors, fresh.low_colors, nullptr, nullptr);
-    remember_chrome_pens(rec);
+    record_chrome_pens(rec);
+    rec.chrome_owned = rec.depth >= 5;
     if (surface.deep) {
         graphics_->palettes_changed();
     }
@@ -3681,7 +3686,7 @@ void Intuition::apply_palette_prefs(ScreenRecord& rec) {
         Bus b(*machine_);
         write_top_pens(b, rec.depth, rec.colors, rec.low_colors, palette_prefs_set_);
     }
-    remember_chrome_pens(rec);
+    record_chrome_pens(rec);
     // A deep screen's pens draw in graphics' copy of the palette.
     if (graphics_ != nullptr && rec.surface.deep) {
         graphics_->palettes_changed();
@@ -3744,7 +3749,10 @@ void Intuition::write_chrome_palette(ScreenRecord& rec, const u32* palette) {
         }
     }
     write_top_pens(b, rec.depth, rec.colors, rec.low_colors, palette_prefs_set_);
-    remember_chrome_pens(rec);
+    for (u32 i = 0; i < chrome::kDerivedCount; ++i) {
+        rec.chrome_written[i] = palette[i];
+    }
+    rec.chrome_owned = true;
     if (rec.surface.deep) {
         graphics_->palettes_changed();
     }
@@ -3774,6 +3782,9 @@ void Intuition::update_chrome_palette(u32 screen) {
     }
     u32 palette[chrome::kDerivedCount]{};
     chrome::theme_palette(chrome::theme(), pen_rgb, palette);
+    for (u32 i = 0; i < chrome::kDrawInfoPens; ++i) {
+        rec->chrome_basis[i] = pen_rgb[i];
+    }
     write_chrome_palette(*rec, palette);
     flush_palette();
 }
@@ -3805,23 +3816,85 @@ bool read_chrome_pens(Graphics& graphics, u32 colormap, u32 depth, u32* out) {
 
 }
 
-void Intuition::remember_chrome_pens(ScreenRecord& rec) {
-    rec.chrome_rgb_known = rec.depth >= 5 && rec.colors != 0 && graphics_ != nullptr &&
-                           read_chrome_pens(*graphics_, rec.colormap, rec.depth, rec.chrome_rgb);
-}
-
-// Compared with what Intuition wrote, not with what the theme would make of
-// the screen's pens now: a program that changes the base pens changes no
-// chrome pen.
-bool Intuition::chrome_pens_intact(ScreenRecord& rec) {
-    if (!rec.chrome_rgb_known || rec.depth < 5 || rec.colors == 0 || graphics_ == nullptr) {
-        return false;
+void Intuition::record_chrome_pens(ScreenRecord& rec) {
+    if (rec.depth < 5 || rec.colors == 0 || graphics_ == nullptr) {
+        return;
     }
     u32 now[chrome::kDerivedCount]{};
     if (!read_chrome_pens(*graphics_, rec.colormap, rec.depth, now)) {
-        return false;
+        return;
     }
-    return std::equal(std::begin(now), std::end(now), std::begin(rec.chrome_rgb));
+    for (u32 i = 0; i < chrome::kDerivedCount; ++i) {
+        const u32 chrome_pen = chrome::kDerivedBase + i;
+        const u32 pen = chrome::physical_pen(static_cast<u8>(chrome_pen), rec.depth);
+        if (chrome::logical_pen(pen, rec.depth) == chrome_pen) {
+            rec.chrome_written[i] = now[i];
+        }
+    }
+}
+
+chrome::Skin Intuition::gadget_skin(u32 rp) {
+    if (machine_ == nullptr || rp == 0) {
+        return chrome::Skin::Classic;
+    }
+    Bus b(*machine_);
+    const chrome::Skin skin = chrome::skin_for_depth(chrome::rastport_depth(b, rp));
+    if (skin != chrome::Skin::OS4 && skin != chrome::Skin::Elementary) {
+        return skin;
+    }
+    const u32 bitmap = b.r32(rp + ndk::rp_BitMap);
+    if (!b.ok() || bitmap == 0) {
+        return chrome::Skin::Classic;
+    }
+    u32 screen = 0;
+    for (const WindowRecord& wrec : window_records_) {
+        if (wrec.bitmap == bitmap) {
+            screen = wrec.screen;
+            break;
+        }
+    }
+    const ScreenRecord* srec = nullptr;
+    if (screen != 0) {
+        srec = find_screen_record(screen);
+    } else {
+        for (const ScreenRecord& rec : screen_records_) {
+            if (rec.addr + ndk::sc_BitMap == bitmap || rec.backdrop_bitmap == bitmap) {
+                srec = &rec;
+                break;
+            }
+        }
+    }
+    return srec != nullptr && srec->chrome_owned ? skin : chrome::Skin::Classic;
+}
+
+void Intuition::set_pen_watch(void (*watch)(void* ctx, const u32* pen_rgb), void* ctx) {
+    pen_watch_ = watch;
+    pen_watch_ctx_ = ctx;
+    pen_rgb_published_ = false;
+}
+
+void Intuition::publish_pens() {
+    if (pen_watch_ == nullptr || machine_ == nullptr) {
+        return;
+    }
+    const u32 screen = default_screen_ != 0 ? default_screen_ : front_;
+    ScreenRecord* rec = screen != 0 ? find_screen_record(screen) : nullptr;
+    if (rec == nullptr) {
+        return;
+    }
+    u32 pen_rgb[chrome::kDrawInfoPens]{};
+    if (!screen_pen_rgb(*rec, pen_rgb)) {
+        return;
+    }
+    if (pen_rgb_published_ &&
+        std::equal(std::begin(pen_rgb), std::end(pen_rgb), std::begin(published_pen_rgb_))) {
+        return;
+    }
+    for (u32 i = 0; i < chrome::kDrawInfoPens; ++i) {
+        published_pen_rgb_[i] = pen_rgb[i];
+    }
+    pen_rgb_published_ = true;
+    pen_watch_(pen_watch_ctx_, published_pen_rgb_);
 }
 
 // The input task makes the change, where it may wait for every lock it
@@ -3834,6 +3907,50 @@ void Intuition::set_theme(chrome::Theme theme) {
     ask_later(change);
 }
 
+void Intuition::refresh_screen_gadgets(u32 screen) {
+    const ScreenRecord* srec = find_screen_record(screen);
+    if (srec == nullptr || machine_ == nullptr) {
+        return;
+    }
+    std::vector<u32> windows;
+    u32 window = srec->first_window;
+    for (u32 step = 0; step <= window_records_.size() && window != 0; ++step) {
+        windows.push_back(window);
+        const WindowRecord* wrec = find_window_record(window);
+        if (wrec == nullptr) {
+            break;
+        }
+        window = wrec->next_window;
+    }
+    Bus b(*machine_);
+    for (const u32 id : windows) {
+        if (!window_open(id)) {
+            continue;
+        }
+        if (const Requester* req = find_requester(id)) {
+            paint_requester_body(*req);
+        }
+        const u32 first = b.r32(id + ndk::wd_FirstGadget);
+        if (b.ok() && first != 0) {
+            draw_gadget_list(b, id, first, kMaxGadgets);
+        }
+        // The window's requesters lie over its gadgets, the oldest lowest;
+        // each is drawn again whole, its gadgets with it.
+        std::vector<Block> requests;
+        for (const Block& block : blocks_) {
+            if (block.window == id) {
+                requests.push_back(block);
+            }
+        }
+        for (const Block& block : requests) {
+            if (window_open(id) && block.box.x1 >= block.box.x0 &&
+                block.box.y1 >= block.box.y0) {
+                draw_requester(b, block);
+            }
+        }
+    }
+}
+
 void Intuition::retheme_now(chrome::Theme theme) {
     const chrome::Theme old = chrome::theme();
     if (old == theme || machine_ == nullptr || graphics_ == nullptr) {
@@ -3841,7 +3958,7 @@ void Intuition::retheme_now(chrome::Theme theme) {
     }
     struct ScreenState {
         u32 addr;
-        bool intact;
+        bool owned;
     };
     std::vector<ScreenState> screens;
     screens.reserve(screen_records_.size());
@@ -3849,12 +3966,12 @@ void Intuition::retheme_now(chrome::Theme theme) {
         if (srec.addr == 0) {
             continue;
         }
-        screens.push_back(ScreenState{srec.addr, chrome_pens_intact(srec)});
+        screens.push_back(ScreenState{srec.addr, srec.chrome_owned});
     }
     chrome::set_theme(theme);
     begin_batch();
     for (const ScreenState& state : screens) {
-        if (!state.intact) {
+        if (!state.owned) {
             continue;
         }
         ScreenRecord* rec = find_screen_record(state.addr);
@@ -3891,33 +4008,11 @@ void Intuition::retheme_now(chrome::Theme theme) {
             redraw_screen_bar(screen);
         }
         for (const u32 id : windows) {
-            if (!window_open(id)) {
-                continue;
-            }
-            refresh_window_frame_now(id);
-            if (const Requester* req = find_requester(id)) {
-                paint_requester_body(*req);
-            }
-            Bus b(*machine_);
-            const u32 first = window_open(id) ? b.r32(id + ndk::wd_FirstGadget) : 0;
-            if (b.ok() && first != 0) {
-                draw_gadget_list(b, id, first, kMaxGadgets);
-            }
-            // The window's requesters lie over its gadgets, the oldest
-            // lowest; each is drawn again whole, its gadgets with it.
-            std::vector<Block> requests;
-            for (const Block& block : blocks_) {
-                if (block.window == id) {
-                    requests.push_back(block);
-                }
-            }
-            for (const Block& block : requests) {
-                if (window_open(id) && block.box.x1 >= block.box.x0 &&
-                    block.box.y1 >= block.box.y0) {
-                    draw_requester(b, block);
-                }
+            if (window_open(id)) {
+                refresh_window_frame_now(id);
             }
         }
+        refresh_screen_gadgets(screen);
         const ScreenRecord* after = find_screen_record(screen);
         if (after != nullptr) {
             compose(screen, Rect{0, 0, static_cast<i32>(after->width) - 1,
@@ -3925,6 +4020,45 @@ void Intuition::retheme_now(chrome::Theme theme) {
         }
     }
     end_batch();
+    publish_pens();
+}
+
+void Intuition::palette_moved_now(u32 screen) {
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec != nullptr && rec->depth >= 5) {
+        bool taken = false;
+        if (rec->chrome_owned && rec->colors != 0 && graphics_ != nullptr) {
+            for (u32 i = 0; i < chrome::kDerivedCount && !taken; ++i) {
+                const u32 chrome_pen = chrome::kDerivedBase + i;
+                const u32 pen = chrome::physical_pen(static_cast<u8>(chrome_pen), rec->depth);
+                if (chrome::logical_pen(pen, rec->depth) != chrome_pen) {
+                    continue;
+                }
+                u8 red = 0;
+                u8 green = 0;
+                u8 blue = 0;
+                if (graphics_->color_of(rec->colormap, pen, red, green, blue)) {
+                    const u32 colour = (static_cast<u32>(red) << 16) |
+                                       (static_cast<u32>(green) << 8) | blue;
+                    taken = colour != rec->chrome_written[i];
+                }
+            }
+        }
+        if (taken) {
+            rec->chrome_owned = false;
+            refresh_screen_gadgets(screen);
+        }
+        if (default_candidate(screen) && rec->chrome_owned) {
+            u32 pen_rgb[chrome::kDrawInfoPens]{};
+            rec = find_screen_record(screen);
+            if (rec != nullptr && screen_pen_rgb(*rec, pen_rgb) &&
+                !std::equal(std::begin(pen_rgb), std::end(pen_rgb),
+                            std::begin(rec->chrome_basis))) {
+                update_chrome_palette(screen);
+            }
+        }
+    }
+    publish_pens();
 }
 
 void Intuition::reset_screen(u32 screen) {
@@ -4082,9 +4216,11 @@ void Intuition::compose(u32 screen, Rect r) {
     }
     r = unite_rect(r, srec->held);
     srec->held = Rect{0, 0, -1, -1};
-    if (chrome::style_for_depth(srec->depth) == chrome::Style::Modern && display_ != nullptr &&
-        srec->palette_gen != display_->palette_gen) {
-        rebuild_shade_tables(*srec);
+    if (display_ != nullptr && srec->palette_gen != display_->palette_gen) {
+        ask_change(Change{Change::Kind::PaletteMoved, screen});
+        if (chrome::style_for_depth(srec->depth) == chrome::Style::Modern) {
+            rebuild_shade_tables(*srec);
+        }
     }
     Bus b(*machine_);
     raster::Bitmap dst{};
@@ -4518,6 +4654,7 @@ bool Intuition::shade_tables(u32 screen, const u8*& strong, const u8*& light) {
         return false;
     }
     if (display_ != nullptr && srec->palette_gen != display_->palette_gen) {
+        ask_change(Change{Change::Kind::PaletteMoved, screen});
         rebuild_shade_tables(*srec);
     }
     strong = srec->strong_shade;
@@ -5025,7 +5162,8 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->quiet = a.quiet;
     rec->surface = surface;
     rec->palette = palette;
-    remember_chrome_pens(*rec);
+    record_chrome_pens(*rec);
+    rec->chrome_owned = rec->depth >= 5;
     graphics_->set_vp_mode_id(vp, mode->id);
     rec->first_window = 0;
     rec->pending = Rect{0, 0, -1, -1};
@@ -5452,10 +5590,11 @@ void Intuition::redraw_window_bar(u32 window) {
         *graphics_, b, rec->rp,
         to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
                   screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
-    if (chrome::skin_for_depth(srec->depth) == chrome::Skin::Classic) {
-        // The classic skin paints the whole frame in the pens of the
-        // window's state, over the gadgets in the borders, which come back
-        // on top of it.
+    if (chrome::skin_for_depth(srec->depth) == chrome::Skin::Classic ||
+        chrome::skin_for_depth(srec->depth) == chrome::Skin::OS4) {
+        // These skins paint the whole frame in the pens of the window's
+        // state, over the gadgets in the borders, which come back on top of
+        // it.
         if (w.first_gadget != 0) {
             draw_gadget_list(b, window, w.first_gadget, kMaxGadgets, true);
         }
@@ -8352,6 +8491,12 @@ void Intuition::ask_change(const Change& change) {
 }
 
 void Intuition::ask_later(const Change& change) {
+    if (change.kind == Change::Kind::PaletteMoved &&
+        std::any_of(changes_.begin(), changes_.end(), [&](const Change& c) {
+            return c.kind == Change::Kind::PaletteMoved && c.target == change.target;
+        })) {
+        return;
+    }
     changes_.push_back(change);
     changes_.back().serial = ++change_serial_;
     wake_input();
@@ -8524,6 +8669,12 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
             return false;
         }
         break;
+    case Change::Kind::PaletteMoved:
+        if (!take_locks(*exec_, locks, input_wait(wait),
+                        [&](LockSet& set) { screen_locks(set, target); })) {
+            return false;
+        }
+        break;
     }
     // What a program wrote into the screen's bitmap stays with the window
     // it shows in, wherever that goes.
@@ -8599,6 +8750,9 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
         break;
     case Change::Kind::Retheme:
         retheme_now(static_cast<chrome::Theme>(change.theme));
+        break;
+    case Change::Kind::PaletteMoved:
+        palette_moved_now(target);
         break;
     case Change::Kind::RefreshGadgets: {
         Bus b(*machine_);
@@ -10152,7 +10306,8 @@ void Intuition::draw_sys_image(void* ctx, u32 rp, u32 which, i32 left, i32 top, 
     const u32 bg = b.r8(rp + ndk::rp_BgPen);
     const u32 mode = b.r8(rp + ndk::rp_DrawMode);
     sysimage::draw(*in.graphics_, b, rp, which,
-                   Rect{left, top, left + width - 1, top + height - 1}, state, pens);
+                   Rect{left, top, left + width - 1, top + height - 1}, state, pens,
+                   in.gadget_skin(rp));
     if (b.ok()) {
         in.graphics_->set_pens(rp, fg, bg, mode);
     }
@@ -10931,7 +11086,7 @@ void Intuition::draw_frame(Bus& b, u32 rp, const Rect& box, u32 type, u32 flags,
     const bool selected = state == ndk::IDS_SELECTED || state == ndk::IDS_INACTIVESELECTED;
     const bool sunk = ((flags & kFrameRecessed) != 0) != selected;
     const u32 depth = chrome::rastport_depth(b, rp);
-    const chrome::Skin skin = chrome::skin_for_depth(depth);
+    const chrome::Skin skin = gadget_skin(rp);
     if (type == ndk::FRAME_BUTTON &&
         (skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary)) {
         const u32 fg_keep = b.r8(rp + ndk::rp_FgPen);

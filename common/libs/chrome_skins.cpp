@@ -94,32 +94,27 @@ void os4_face(const Surface& surface, const Look& look, const Rect& box, Os4Stat
               bool face_rows) {
     const i32 w = box.x1 - box.x0 + 1;
     const i32 h = box.y1 - box.y0 + 1;
+    paint_outline_box(surface, box, look(kFrameDark));
     if (w < 5 || h < 5) {
-        paint_outline_box(surface, box, look(kFrameDark));
         return;
     }
-    const u8 line = look(kFrameDark);
-    fill(surface, box.x0 + 1, box.y0, box.x1 - 1, box.y0, line);
-    fill(surface, box.x0 + 1, box.y1, box.x1 - 1, box.y1, line);
-    fill(surface, box.x0, box.y0 + 1, box.x0, box.y1 - 1, line);
-    fill(surface, box.x1, box.y0 + 1, box.x1, box.y1 - 1, line);
     if (face_rows) {
         const i32 rows = h - 4;
         for (i32 i = 0; i < rows; ++i) {
             const u8 pen = state == Os4State::Normal
-                               ? static_cast<u8>(kInactiveBar0 + (i * 5) / rows)
+                               ? static_cast<u8>(kInactiveBar0 + 5 - (i * 3) / rows)
                            : state == Os4State::Pressed
-                               ? static_cast<u8>(kInactiveBar5 - (i * 3) / rows)
-                               : static_cast<u8>(kActiveBar4 + (i * 3) / rows);
+                               ? static_cast<u8>(kInactiveBar3 + (i * 3) / rows)
+                               : static_cast<u8>(kActiveBar4 - (i * 3) / rows);
             fill(surface, box.x0 + 2, box.y0 + 2 + i, box.x1 - 2, box.y0 + 2 + i, look(pen));
         }
     }
-    const u8 br = look(state == Os4State::Normal ? kInactiveBar5
-                     : state == Os4State::Pressed ? kInactiveBar2
-                                                  : kActiveBar3);
+    const u8 br = look(state == Os4State::Normal ? kTrack
+                     : state == Os4State::Pressed ? kFrameLight
+                                                  : kActiveBar6);
     const u8 tl = look(state == Os4State::Normal ? kFrameLight
                      : state == Os4State::Pressed ? kTrack
-                                                  : kActiveBar7);
+                                                  : kActiveBar0);
     fill(surface, box.x0 + 1, box.y1 - 1, box.x1 - 1, box.y1 - 1, br);
     fill(surface, box.x1 - 1, box.y0 + 1, box.x1 - 1, box.y1 - 1, br);
     fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y0 + 1, tl);
@@ -164,44 +159,45 @@ void os4_knob(const Surface& surface, const Look& look, const Rect& box, bool al
               bool held) {
     const i32 w = box.x1 - box.x0 + 1;
     const i32 h = box.y1 - box.y0 + 1;
+    paint_outline_box(surface, box, look(kFrameDark));
     if (w < 4 || h < 4) {
-        paint_outline_box(surface, box, look(kFrameDark));
         return;
     }
-    const u8 line = look(kFrameDark);
-    fill(surface, box.x0 + 1, box.y0, box.x1 - 1, box.y0, line);
-    fill(surface, box.x0 + 1, box.y1, box.x1 - 1, box.y1, line);
-    fill(surface, box.x0, box.y0 + 1, box.x0, box.y1 - 1, line);
-    fill(surface, box.x1, box.y0 + 1, box.x1, box.y1 - 1, line);
-    const u8 base = held ? kActiveBar1 : kKnob0;
+    const auto pen = [&](i32 i, i32 n) {
+        return held ? static_cast<u8>(kActiveBar3 - (i * 3) / n)
+                    : static_cast<u8>(kKnob2 - (i * 3) / n);
+    };
     if (along_x) {
         const i32 rows = h - 2;
         for (i32 i = 0; i < rows; ++i) {
             fill(surface, box.x0 + 1, box.y0 + 1 + i, box.x1 - 1, box.y0 + 1 + i,
-                 look(static_cast<u8>(base + (i * 3) / rows)));
+                 look(pen(i, rows)));
         }
     } else {
         const i32 columns = w - 2;
         for (i32 i = 0; i < columns; ++i) {
             fill(surface, box.x0 + 1 + i, box.y0 + 1, box.x0 + 1 + i, box.y1 - 1,
-                 look(static_cast<u8>(base + (i * 3) / columns)));
+                 look(pen(i, columns)));
         }
     }
+    fill(surface, box.x0 + 1, box.y1 - 1, box.x1 - 1, box.y1 - 1, look(kTrack));
+    fill(surface, box.x1 - 1, box.y0 + 1, box.x1 - 1, box.y1 - 1, look(kTrack));
     const u8 light = look(kFrameLight);
     fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y0 + 1, light);
     fill(surface, box.x0 + 1, box.y0 + 1, box.x0 + 1, box.y1 - 1, light);
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    constexpr i32 kGrip[3] = {-3, 0, 3};
-    if (along_x && w >= 12) {
-        for (const i32 d : kGrip) {
-            fill(surface, cx + d, box.y0 + 3, cx + d, box.y1 - 3, line);
-            fill(surface, cx + d + 1, box.y0 + 3, cx + d + 1, box.y1 - 3, light);
+    const u8 line = look(kFrameDark);
+    constexpr i32 kGripSteps[3] = {-2, 0, 2};
+    if (along_x && w >= 12 && h >= 6) {
+        for (const i32 dx : kGripSteps) {
+            fill(surface, cx + dx, cy - 1, cx + dx, cy - 1, line);
+            fill(surface, cx + dx, cy + 1, cx + dx, cy + 1, line);
         }
-    } else if (!along_x && h >= 12) {
-        for (const i32 d : kGrip) {
-            fill(surface, box.x0 + 3, cy + d, box.x1 - 3, cy + d, line);
-            fill(surface, box.x0 + 3, cy + d + 1, box.x1 - 3, cy + d + 1, light);
+    } else if (!along_x && h >= 12 && w >= 6) {
+        for (const i32 dy : kGripSteps) {
+            fill(surface, cx - 1, cy + dy, cx - 1, cy + dy, line);
+            fill(surface, cx + 1, cy + dy, cx + 1, cy + dy, line);
         }
     }
 }
@@ -245,20 +241,68 @@ void el_prop_knob(const Surface& surface, const Look& look, const Rect& knob, bo
 }
 
 u8 os4_bar_pen(u32 row, u32 rows, bool active) {
-    if (rows == 0) {
+    if (rows < 3) {
+        return active ? kActiveBar4 : kInactiveBar2;
+    }
+    if (active) {
+        if (row == 0) {
+            return kActiveBar2;
+        }
+        if (row == rows - 1) {
+            return kActiveBar7;
+        }
+        return static_cast<u8>(kActiveBar6 - ((row - 1) * 7) / (rows - 2));
+    }
+    if (row == 0) {
         return kInactiveBar0;
     }
-    if (!active) {
-        return static_cast<u8>(kInactiveBar0 + (row * 6) / rows);
+    if (row == rows - 1) {
+        return kInactiveBar5;
     }
-    const u32 half = rows / 2;
-    if (half == 0) {
-        return kActiveBar0;
+    return static_cast<u8>(kInactiveBar4 - ((row - 1) * 5) / (rows - 2));
+}
+
+void os4_sheet(const Surface& surface, const Rect& box, u8 line, bool pressed) {
+    paint_outline_box(surface, box, line);
+    fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1,
+         pressed ? kKnob2 : kKnob1);
+    const u8 edge = pressed ? kTrack : kFrameLight;
+    fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y0 + 1, edge);
+    fill(surface, box.x0 + 1, box.y0 + 1, box.x0 + 1, box.y1 - 1, edge);
+}
+
+namespace {
+
+constexpr char kSizeRows[7][8] = {
+    "......#",
+    ".....##",
+    "....#f#",
+    "...#ff#",
+    "..#fff#",
+    ".#ffff#",
+    "#######",
+};
+
+}
+
+void os4_size(const Surface& surface, const Look& look, const Rect& box) {
+    const i32 right =
+        box.x1 - (static_cast<i32>(kSizeBorderRight) - 7) / 2;
+    const i32 bottom = box.y1 - (static_cast<i32>(kSizeBorderBottom) - 7) / 2;
+    if (right < 6 || bottom < 6) {
+        return;
     }
-    if (row < half) {
-        return static_cast<u8>(kActiveBar0 + (row * 2) / half);
+    for (i32 row = 0; row < 7; ++row) {
+        for (i32 column = 0; column < 7; ++column) {
+            if (kSizeRows[row][column] == '#') {
+                fill(surface, right - 6 + column, bottom - 6 + row, right - 6 + column,
+                     bottom - 6 + row, look(kFrameDark));
+            } else if (kSizeRows[row][column] == 'f') {
+                fill(surface, right - 6 + column, bottom - 6 + row, right - 6 + column,
+                     bottom - 6 + row, look(kKnob0));
+            }
+        }
     }
-    return static_cast<u8>(kActiveBar2 + ((row - half) * 2) / (rows - half));
 }
 
 void el_box(const Surface& surface, const Look& look, const Rect& box, u8 border, bool has_face,
@@ -376,23 +420,6 @@ void paint_circle11(const Surface& surface, const Look& look, i32 x, i32 y, u8 r
     }
 }
 
-void paint_cross(const Surface& surface, i32 x, i32 y, u8 pen) {
-    constexpr const char* kRows[5] = {
-        "##...##",
-        ".##.##.",
-        "..###..",
-        ".##.##.",
-        "##...##",
-    };
-    for (i32 row = 0; row < 5; ++row) {
-        for (i32 col = 0; col < 7; ++col) {
-            if (kRows[row][col] == '#') {
-                fill(surface, x + col, y + row, x + col, y + row, pen);
-            }
-        }
-    }
-}
-
 void paint_xmark(const Surface& surface, i32 x, i32 y, u8 pen) {
     constexpr const char* kRows[5] = {
         "#...#",
@@ -477,6 +504,154 @@ void paint_el_arrow_button(const Surface& surface, const Look& look, const Rect&
                            Arrow arrow, bool pressed) {
     fill(surface, box.x0, box.y0, box.x1, box.y1, look(kInactiveBar3));
     paint_arrow_triangle(surface, box, arrow, look(pressed ? kFrameDark : kKnob2));
+}
+
+namespace {
+
+// A tab's two cut top corners and its sides, shared by Hombre and OS4.
+void tab_outline(const Surface& surface, i32 x0, i32 x1, i32 top, i32 bottom, u8 pen) {
+    fill(surface, x0 + 2, top, x1 - 2, top, pen);
+    fill(surface, x0 + 1, top + 1, x0 + 1, top + 1, pen);
+    fill(surface, x1 - 1, top + 1, x1 - 1, top + 1, pen);
+    fill(surface, x0, top + 2, x0, bottom, pen);
+    fill(surface, x1, top + 2, x1, bottom, pen);
+}
+
+void classic_strip(const Surface& surface, const TabPens& pens, i32 x0, i32 x1, i32 s0) {
+    fill(surface, x0, s0, x1, s0, pens.flat ? pens.text : pens.shine);
+}
+
+void classic_tab(const Surface& surface, const TabPens& pens, const Tab& tab) {
+    const i32 x0 = tab.box.x0;
+    const i32 x1 = tab.box.x1;
+    const i32 s0 = tab.box.y1 + 1;
+    const bool current = tab.state == TabState::Current;
+    const bool pressed = tab.state == TabState::Pressed;
+    const i32 top = current ? tab.box.y0 : tab.box.y0 + 2;
+    const i32 bottom = current ? s0 : tab.box.y1;
+    u8 shine = pens.flat ? pens.text : pens.shine;
+    u8 shadow = pens.flat ? pens.text : pens.shadow;
+    if (pressed) {
+        fill(surface, x0 + 1, top + 1, x1 - 1, bottom,
+             pens.flat ? pens.text : pens.fill);
+        const u8 swap = shine;
+        shine = shadow;
+        shadow = swap;
+    } else if (current) {
+        fill(surface, x0 + 1, top + 1, x1 - 1, bottom, pens.ground);
+    }
+    fill(surface, x0, top, x1 - 1, top, shine);
+    fill(surface, x0, top, x0, bottom, shine);
+    fill(surface, x1, top, x1, bottom, shadow);
+    if (pens.flat && current) {
+        fill(surface, x0 + 1, top + 1, x1 - 1, top + 1, shine);
+    }
+}
+
+void hombre_tab(const Surface& surface, const Look& look, const Tab& tab) {
+    const i32 x0 = tab.box.x0;
+    const i32 x1 = tab.box.x1;
+    const bool current = tab.state == TabState::Current;
+    const bool lit = tab.state != TabState::Other;
+    const i32 top = current ? tab.box.y0 : tab.box.y0 + 2;
+    const i32 n = tab.box.y1 - top;
+    for (i32 i = 0; i < n; ++i) {
+        const u8 pen = lit ? static_cast<u8>(kActiveBar2 + (i * 4) / n)
+                           : static_cast<u8>(kKnob0 + (i * 3) / n);
+        fill(surface, i == 0 ? x0 + 2 : x0 + 1, top + 1 + i, i == 0 ? x1 - 2 : x1 - 1,
+             top + 1 + i, look(pen));
+    }
+    tab_outline(surface, x0, x1, top, tab.box.y1, look(kFrameDark));
+}
+
+void os4_tab(const Surface& surface, const Look& look, const Tab& tab) {
+    const i32 x0 = tab.box.x0;
+    const i32 x1 = tab.box.x1;
+    const i32 s0 = tab.box.y1 + 1;
+    const bool current = tab.state == TabState::Current;
+    const bool pressed = tab.state == TabState::Pressed;
+    if (current) {
+        tab_outline(surface, x0, x1, tab.box.y0, s0, look(kFrameDark));
+        const i32 n = tab.box.y1 - tab.box.y0 - 1;
+        for (i32 i = 0; i < n; ++i) {
+            fill(surface, x0 + 2, tab.box.y0 + 2 + i, x1 - 1, tab.box.y0 + 2 + i,
+                 look(static_cast<u8>(kActiveBar0 + (i * 3) / n)));
+        }
+        fill(surface, x0 + 2, s0, x1 - 1, s0, look(kActiveBar2));
+        fill(surface, x0 + 2, tab.box.y0 + 1, x1 - 2, tab.box.y0 + 1, look(kFrameLight));
+        fill(surface, x0 + 1, tab.box.y0 + 2, x0 + 1, s0, look(kFrameLight));
+        return;
+    }
+    const i32 top = tab.box.y0 + 2;
+    const i32 bottom = tab.box.y1;
+    tab_outline(surface, x0, x1, top, bottom, look(kFrameDark));
+    if (pressed) {
+        fill(surface, x0 + 2, top + 1, x1 - 2, top + 1, look(kInactiveBar5));
+        fill(surface, x0 + 1, top + 2, x1 - 1, bottom, look(kInactiveBar5));
+        return;
+    }
+    fill(surface, x0 + 2, top + 2, x1 - 2, bottom, look(kInactiveBar2));
+    fill(surface, x1 - 1, top + 2, x1 - 1, bottom, look(kInactiveBar4));
+    fill(surface, x0 + 2, top + 1, x1 - 2, top + 1, look(kFrameLight));
+    fill(surface, x0 + 1, top + 2, x0 + 1, bottom, look(kFrameLight));
+}
+
+void el_tab(const Surface& surface, const Look& look, const Tab& tab, ElAa aa) {
+    u8 corners = 0;
+    if (tab.first) {
+        corners |= kElTopLeft | kElBottomLeft;
+    }
+    if (tab.last) {
+        corners |= kElTopRight | kElBottomRight;
+    }
+    const ElState state = tab.state == TabState::Current
+                              ? ElState::Selected
+                          : tab.state == TabState::Pressed ? ElState::Pressed
+                                                            : ElState::Normal;
+    el_face(surface, look, Rect{tab.box.x0, tab.box.y0, tab.join, tab.box.y1 - 1}, state, aa,
+            corners);
+}
+
+}
+
+i32 tab_label_top(Skin skin, const Tab& tab, i32 font_height) {
+    const i32 height = tab.box.y1 - tab.box.y0 + 1;
+    if (skin == Skin::Elementary) {
+        return tab.box.y0 + (height - 1 - font_height) / 2;
+    }
+    return tab.box.y0 + 2 + (height - font_height - 3) / 2 +
+           (tab.state == TabState::Current ? 0 : 1);
+}
+
+void paint_tab_strip(const Surface& surface, const Look& look, Skin skin, const TabPens& pens,
+                     i32 x0, i32 x1, i32 s0) {
+    if (skin == Skin::Classic) {
+        classic_strip(surface, pens, x0, x1, s0);
+    } else if (skin == Skin::Hombre) {
+        fill(surface, x0, s0, x1, s0, look(kFrameDark));
+    } else if (skin == Skin::OS4) {
+        fill(surface, x0, s0, x1, s0, look(kFrameDark));
+        fill(surface, x0, s0 + 1, x1, s0 + 1, look(kActiveBar2));
+        fill(surface, x0, s0 + 2, x1, s0 + 2, look(kActiveBar5));
+    }
+}
+
+void paint_tab(const Surface& surface, const Look& look, Skin skin, const TabPens& pens,
+               const Tab& tab, ElAa aa) {
+    switch (skin) {
+    case Skin::Classic:
+        classic_tab(surface, pens, tab);
+        break;
+    case Skin::Hombre:
+        hombre_tab(surface, look, tab);
+        break;
+    case Skin::OS4:
+        os4_tab(surface, look, tab);
+        break;
+    case Skin::Elementary:
+        el_tab(surface, look, tab, aa);
+        break;
+    }
 }
 
 }

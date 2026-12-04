@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../types.hpp"
+#include "chrome_theme.hpp"
 #include "gfx.hpp"
 #include "native.hpp"
 
@@ -59,9 +60,9 @@ constexpr u32 BarTrimPen = 11;
 void read_pens(native::Bus& bus, u32 draw_info, u16 (&pens)[kPenCount]);
 
 // Draws the system image of the given SYSIA_Which in box as state shows it,
-// keeping its glyph inside the box.
+// keeping its glyph inside the box, in the skin its caller picked.
 void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& box, u32 state,
-          const u16* pens);
+          const u16* pens, chrome::Skin skin);
 
 }
 

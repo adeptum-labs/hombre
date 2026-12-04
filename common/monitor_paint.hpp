@@ -484,86 +484,41 @@ inline void paint_preview(const chrome::Surface& surface, const MonitorPart& par
     }
 }
 
-// The tab in the title bar, drawn in the active theme's look.
+// The tab in the title bar, drawn by the painters clicktab.gadget shares,
+// with the theme's label ink and font.
 inline void paint_tab(const chrome::Surface& surface, const MonitorPart& part,
                       MonitorTheme theme) {
     const Rect& b = part.box;
     const chrome::Look look{surface.depth};
-    const bool on = part.selected || part.pressed;
+    const chrome::Skin skin = chrome::skin_of(theme, surface.depth);
+    const Rect box{b.x0, b.y0, b.x1, b.y1 - 1};
+    const chrome::TabState state = part.selected ? chrome::TabState::Current
+                                  : part.pressed ? chrome::TabState::Pressed
+                                                 : chrome::TabState::Other;
+    const chrome::Tab tab{box, part.index == 0 ? b.x1 + 1 : b.x1, state, part.index == 0,
+                          part.index == 1};
+    const chrome::TabPens pens{2, 1, 0, 3, 0, false};
+    chrome::paint_tab(surface, look, skin, pens, tab, chrome::ElAa{true, 9});
+    const chrome::Metrics metrics =
+        theme == MonitorTheme::Hombre || theme == MonitorTheme::Workbench31
+            ? chrome::Metrics{}
+            : chrome::Metrics{1, 8, 5, 6};
+    const i32 top = chrome::tab_label_top(skin, tab, metrics.font_height);
+    u8 ink = chrome::kFrameDark;
     if (theme == MonitorTheme::Hombre) {
-        const Rect box{b.x0, b.y0, b.x1, b.y1 - 2};
-        chrome::paint_bar_button_body(surface, look, box, on);
-        chrome::paint_label(surface, box, reinterpret_cast<const u8*>(part.text),
-                            static_cast<u32>(paint_text_length(part.text)),
-                            on ? chrome::kFrameLight : chrome::kFrameDark, chrome::Metrics{});
-        return;
+        ink = state == chrome::TabState::Other ? chrome::kFrameDark : chrome::kFrameLight;
+    } else if (theme == MonitorTheme::Workbench31) {
+        ink = state == chrome::TabState::Current
+                  ? chrome::kTitleInactive
+              : state == chrome::TabState::Pressed ? chrome::kMenuLitPen
+                                                  : chrome::kTitleActive;
+    } else if (theme == MonitorTheme::OS4 && state == chrome::TabState::Current) {
+        ink = chrome::kActiveBar7;
     }
-    if (theme == MonitorTheme::Elementary) {
-        const i32 grow = part.index == 0 ? 1 : 0;
-        const Rect box{b.x0, b.y0, b.x1 + grow, b.y1 - 2};
-        const chrome::ElState state = part.pressed ? chrome::ElState::Pressed
-                                     : part.selected ? chrome::ElState::Selected
-                                                     : chrome::ElState::Normal;
-        const u8 corners = part.index == 0
-                               ? static_cast<u8>(chrome::kElTopLeft | chrome::kElBottomLeft)
-                               : static_cast<u8>(chrome::kElTopRight |
-                                                 chrome::kElBottomRight);
-        chrome::el_face(surface, look, box, state, chrome::ElAa{true, 9}, corners);
-        chrome::paint_label(surface, Rect{b.x0, b.y0, b.x1, b.y1 - 2},
-                            reinterpret_cast<const u8*>(part.text),
-                            static_cast<u32>(paint_text_length(part.text)),
-                            look(chrome::kFrameDark), chrome::Metrics{1, 8, 5, 6});
-        return;
-    }
-    if (theme == MonitorTheme::Workbench31) {
-        if (on) {
-            monitor_theme::fill(surface, b.x0 + 1, b.y0 + 1, b.x1 - 1, b.y1, 0);
-            monitor_theme::fill(surface, b.x0, b.y0, b.x1 - 1, b.y0, 2);
-            monitor_theme::fill(surface, b.x0, b.y0, b.x0, b.y1, 2);
-            monitor_theme::fill(surface, b.x1, b.y0, b.x1, b.y1, 1);
-            chrome::paint_label(surface, Rect{b.x0, b.y0 + 1, b.x1, b.y0 + 10},
-                                reinterpret_cast<const u8*>(part.text),
-                                static_cast<u32>(paint_text_length(part.text)),
-                                chrome::kTitleInactive, chrome::Metrics{});
-        } else {
-            monitor_theme::fill(surface, b.x0, b.y0 + 2, b.x1 - 1, b.y0 + 2, 2);
-            monitor_theme::fill(surface, b.x0, b.y0 + 2, b.x0, b.y1 - 1, 2);
-            monitor_theme::fill(surface, b.x1, b.y0 + 2, b.x1, b.y1 - 1, 1);
-            chrome::paint_label(surface, Rect{b.x0, b.y0 + 3, b.x1, b.y0 + 10},
-                                reinterpret_cast<const u8*>(part.text),
-                                static_cast<u32>(paint_text_length(part.text)),
-                                chrome::kTitleActive, chrome::Metrics{});
-        }
-        return;
-    }
-    const i32 top = on ? b.y0 : b.y0 + 2;
-    const i32 bottom = on ? b.y1 : b.y1 - 1;
-    monitor_theme::fill(surface, b.x0 + 2, top, b.x1 - 2, top, look(chrome::kFrameDark));
-    monitor_theme::fill(surface, b.x0 + 1, top + 1, b.x0 + 1, top + 1, look(chrome::kFrameDark));
-    monitor_theme::fill(surface, b.x1 - 1, top + 1, b.x1 - 1, top + 1, look(chrome::kFrameDark));
-    monitor_theme::fill(surface, b.x0, top + 2, b.x0, bottom, look(chrome::kFrameDark));
-    monitor_theme::fill(surface, b.x1, top + 2, b.x1, bottom, look(chrome::kFrameDark));
-    if (on) {
-        monitor_theme::fill(surface, b.x0 + 2, top + 1, b.x1 - 2, top + 1, look(chrome::kFrameLight));
-        monitor_theme::fill(surface, b.x0 + 1, top + 2, b.x0 + 1, bottom, look(chrome::kFrameLight));
-        monitor_theme::fill(surface, b.x0 + 2, top + 2, b.x1 - 1, bottom, look(chrome::kInactiveBar2));
-        chrome::paint_label(surface, Rect{b.x0, b.y0 + 1, b.x1, b.y0 + 10},
-                            reinterpret_cast<const u8*>(part.text),
-                            static_cast<u32>(paint_text_length(part.text)),
-                            look(chrome::kFrameDark), chrome::Metrics{1, 8, 5, 6});
-    } else {
-        const i32 n = bottom - top;
-        for (i32 i = 0; i < n; ++i) {
-            const i32 lo = i == 0 ? b.x0 + 2 : b.x0 + 1;
-            const i32 hi = i == 0 ? b.x1 - 2 : b.x1 - 1;
-            monitor_theme::fill(surface, lo, top + 1 + i, hi, top + 1 + i,
-                 look(static_cast<u8>(chrome::kInactiveBar3 + (i * 3) / n)));
-        }
-        chrome::paint_label(surface, Rect{b.x0, b.y0 + 3, b.x1, b.y0 + 10},
-                            reinterpret_cast<const u8*>(part.text),
-                            static_cast<u32>(paint_text_length(part.text)),
-                            look(chrome::kFrameDark), chrome::Metrics{1, 8, 5, 6});
-    }
+    chrome::paint_label(surface, Rect{b.x0, top, b.x1, top + metrics.font_height - 1},
+                        reinterpret_cast<const u8*>(part.text),
+                        static_cast<u32>(paint_text_length(part.text)),
+                        skin == chrome::Skin::Classic ? ink : look(ink), metrics);
 }
 
 } // namespace monitor_look

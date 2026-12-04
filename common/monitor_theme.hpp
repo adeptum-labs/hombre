@@ -318,17 +318,20 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
     }
     f(1, 14, right - 1, 14, chrome::kFrameDark);
     f(2, 15, right - 2, bottom - 2, chrome::kInactiveBar2);
-    f(1, 15, 1, bottom - 1, chrome::kFrameLight);
-    f(right - 1, 15, right - 1, bottom - 1, chrome::kInactiveBar5);
-    f(2, bottom - 1, right - 1, bottom - 1, chrome::kInactiveBar5);
+    if (view.find(MonitorAction::Tab) != nullptr) {
+        f(2, 15, right - 2, 15, chrome::kActiveBar2);
+        f(2, 16, right - 2, 16, chrome::kActiveBar5);
+    }
+    f(1, 15, 1, bottom - 1, chrome::kActiveBar3);
+    f(right - 1, 15, right - 1, bottom - 1, chrome::kActiveBar4);
+    f(2, bottom - 1, right - 1, bottom - 1, chrome::kActiveBar4);
     const MonitorPart* close = view.find(MonitorAction::Close);
     const bool pressed = close != nullptr && close->pressed;
     if (close != nullptr) {
-        chrome::os4_face(surface, look, close->box,
-                         pressed ? chrome::Os4State::Pressed : chrome::Os4State::Normal);
         const i32 cx = (close->box.x0 + close->box.x1) / 2;
         const i32 cy = (close->box.y0 + close->box.y1) / 2;
-        chrome::paint_cross(surface, cx - 3, cy - 2, look(chrome::kFrameDark));
+        chrome::os4_sheet(surface, Rect{cx - 3, cy - 3, cx + 3, cy + 3},
+                          look(chrome::kFrameDark), pressed);
     }
     surface.text(surface.ctx, kMetrics.font, b.x0 + 19, b.y0 + 3 + kMetrics.font_baseline,
                  look(chrome::kTitleActive), reinterpret_cast<const u8*>(part.text),
@@ -337,9 +340,13 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
     if (scroller != nullptr) {
         const Rect field{b.x0 + 7, scroller->box.y0 - 1, scroller->box.x0 - 6,
                          scroller->box.y1 + 1};
-        outline(surface, field, look(chrome::kTrack));
+        outline(surface, field, look(chrome::kFrameDark));
+        fill(surface, field.x0 + 1, field.y1 + 1, field.x1 + 1, field.y1 + 1,
+             look(chrome::kFrameLight));
+        fill(surface, field.x1 + 1, field.y0 + 1, field.x1 + 1, field.y1,
+             look(chrome::kFrameLight));
         fill(surface, field.x0 + 1, field.y0 + 1, field.x1 - 1, field.y1 - 1,
-             look(chrome::kKnob0));
+             look(chrome::kInactiveBar3));
     }
 }
 
@@ -380,10 +387,10 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
             os4::window(surface, look, part, view);
             break;
         case MonitorPartKind::Group:
-            outline(surface, Rect{b.x0 + 1, b.y0 + 1, b.x1, b.y1}, look(chrome::kFrameLight));
-            outline(surface, Rect{b.x0, b.y0, b.x1 - 1, b.y1 - 1}, look(chrome::kTrack));
+            fill(surface, b.x0, b.y0, b.x1, b.y0, look(chrome::kTrack));
+            fill(surface, b.x0, b.y0 + 1, b.x1, b.y0 + 1, look(chrome::kFrameLight));
             left_text(surface, Rect{b.x0 + 8, b.y0 + 3, b.x1 - 8, b.y0 + 12}, part.text,
-                      look(chrome::kFrameDark), os4::kMetrics, 0);
+                      look(chrome::kCloseFill), os4::kMetrics, 0);
             break;
         case MonitorPartKind::Text:
             left_text(surface, b, part.text,
@@ -429,9 +436,9 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
                 : part.selected ? chrome::Os4State::Selected
                                 : chrome::Os4State::Normal;
             chrome::os4_face(surface, look, b, state);
-            const bool chosen = part.selected && !part.pressed;
+            const bool chosen = state == chrome::Os4State::Selected;
             label(surface, b, part.text,
-                  look(part.disabled ? chrome::kTrack
+                  look(part.disabled ? chrome::kMenuGhostPen
                        : chosen ? chrome::kMenuLitPen
                                 : chrome::kFrameDark),
                   os4::kMetrics);
@@ -445,7 +452,7 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
             if (part.permille != 0 && centre > b.x0 + 1) {
                 for (i32 i = 0; i < 3; ++i) {
                     fill(surface, b.x0 + 1, cy - 1 + i, centre, cy - 1 + i,
-                         look(chrome::kActiveBar4 + i));
+                         look(chrome::kActiveBar3 + i));
                 }
             }
             chrome::os4_knob(surface, look, part.knob, true, part.selected);

@@ -283,12 +283,12 @@ constexpr u32 kDerivedCount = kTopPenBase - kDerivedBase;
 
 // The OS4 colours of pens kScreenBar0..kTitleInactive.
 constexpr u32 kOs4Palette[kDerivedCount] = {
-    0xF2F3F6, 0xE3E6EB, 0xD3D7DF, 0xC4C9D3,
-    0xEEF0F3, 0x000000, 0xFFFFFF, 0x8C929D,
-    0xDCE7F7, 0xC9D9F2, 0xB0C6EA, 0x9FB9E4, 0x4F7AC4, 0x4770B9, 0x3F66AD, 0x365BA0,
-    0xF4F5F7, 0xE8EAEE, 0xDCDFE5, 0xCED2DA, 0xC0C5CE, 0xB0B6C1,
-    0x1B1F27, 0xFFFFFF, 0xE0605A, 0x9A3330,
-    0xFBFCFD, 0xE4E7EC, 0xC6CBD4, 0x9AA1AD, 0x000000, 0x4C515B,
+    0xF4F3F1, 0xE9E7E4, 0xDDDBD8, 0xCFCDCA,
+    0xF0EEEA, 0x000000, 0x000000, 0x8E8C89,
+    0xC4D9F5, 0xABC7EE, 0x92B4E6, 0x79A0DB, 0x5E8ACB, 0x527EC0, 0x4671B4, 0x2D5193,
+    0xF7F5F2, 0xF2F0EC, 0xECE9E5, 0xDAD9D7, 0xCFCFCF, 0xC4C4C5,
+    0x1B2040, 0xFFFFFF, 0xE02828, 0xA02020,
+    0xF6F6F6, 0xDEDEDE, 0xBABABC, 0x8C8C90, 0x000000, 0x4A4C5C,
 };
 
 // The Elementary colours of pens kScreenBar0..kTitleInactive.
@@ -322,6 +322,12 @@ void theme_palette(Theme, const u32* pen_rgb, u32* out);
 // are not what the monitor draws with, so the monitor's own table is given
 // here; pen_rgb is as for theme_palette, null for the default pens.
 void monitor_theme_palette(Theme, const u32* pen_rgb, u32* out);
+
+// The backdrops the monitor's two newer themes add as their pen 4, and the
+// OS4 shadow they cast on the paper.
+constexpr u32 kOs4MonitorBackdrop = 0x445E88;
+constexpr u32 kOs4MonitorShadow = 0x9A9792;
+constexpr u32 kElementaryMonitorBackdrop = 0x485A6C;
 
 // The colour of the backdrop a monitor theme adds as its pen 4. Hombre and
 // Workbench 3.1 add none; their backdrop is pen 0's colour.

@@ -74,6 +74,7 @@ void anything_else_is_hombre() {
     CHECK(parse("") == chrome::Theme::Hombre);
     CHECK(parse("theme=") == chrome::Theme::Hombre);
     CHECK(parse("theme=unknown") == chrome::Theme::Hombre);
+    CHECK(parse("theme=amigaos4") == chrome::Theme::Hombre);
     CHECK(parse("hombre") == chrome::Theme::Hombre);
     CHECK(parse("other=os4") == chrome::Theme::Hombre);
     CHECK(parse("theme") == chrome::Theme::Hombre);

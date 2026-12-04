@@ -38,6 +38,8 @@ void os4_field(const Surface&, const Look&, const Rect&, bool has_paper, u8 pape
 void os4_sunken(const Surface&, const Look&, const Rect&, bool has_paper, u8 paper);
 void os4_knob(const Surface&, const Look&, const Rect&, bool along_x, bool held);
 u8 os4_bar_pen(u32 row, u32 rows, bool active);
+void os4_sheet(const Surface&, const Rect&, u8 line, bool pressed);
+void os4_size(const Surface&, const Look&, const Rect& box);
 void el_prop_knob(const Surface&, const Look&, const Rect&, bool along_x, bool held);
 
 enum class ElState : u8 { Normal, Pressed, Selected, Disabled, Suggested, SuggestedPressed };
@@ -72,7 +74,6 @@ i32 pill_inset(i32 d);
 
 // The close button's circle, 11 by 11, and the glyphs that sit in buttons.
 void paint_circle11(const Surface&, const Look&, i32 x, i32 y, u8 ring, u8 face, ElAa);
-void paint_cross(const Surface&, i32 x, i32 y, u8 pen);
 void paint_xmark(const Surface&, i32 x, i32 y, u8 pen);
 void paint_arrow_triangle(const Surface&, const Rect&, Arrow, u8 pen);
 
@@ -85,5 +86,34 @@ void paint_zoom_sheet(const Surface&, const Rect& button, u8 line, bool filled, 
 
 void paint_os4_arrow_button(const Surface&, const Look&, const Rect&, Arrow, bool pressed);
 void paint_el_arrow_button(const Surface&, const Look&, const Rect&, Arrow, bool pressed);
+
+// The tabs the monitor and clicktab.gadget share: the shape only. The
+// caller draws the label in its own font.
+enum class TabState : u8 { Other, Current, Pressed };
+
+// A tab's box lies x0, ty0 .. x1, ty1 without the strip below it. join is
+// the last column of an Elementary face, the next tab's first or its own.
+struct Tab {
+    Rect box;
+    i32 join;
+    TabState state;
+    bool first;
+    bool last;
+};
+
+// The DrawInfo pens of a Classic tab, masked to the screen's depth; flat
+// when two of them are one.
+struct TabPens {
+    u8 shine;
+    u8 shadow;
+    u8 ground;
+    u8 fill;
+    u8 text;
+    bool flat;
+};
+
+void paint_tab_strip(const Surface&, const Look&, Skin, const TabPens&, i32 x0, i32 x1, i32 s0);
+void paint_tab(const Surface&, const Look&, Skin, const TabPens&, const Tab&, ElAa);
+i32 tab_label_top(Skin, const Tab&, i32 font_height);
 
 }

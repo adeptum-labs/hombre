@@ -115,6 +115,19 @@ constinit u8 shown[kMonitorWidth * kMonitorHeight]{};
 constinit bool stale[kMonitorHeight]{};
 constinit u32 colours[256]{};
 constinit u32 row_colours[kMonitorWidth]{};
+// The pen colours of the default screen: those a task published, under the
+// sequence counter, and those this side last took of them. The counter is
+// odd while a publish writes.
+constinit u32 published_pens[chrome::kDrawInfoPens] = {
+    0xAAAAAA, 0x000000, 0x000000, 0xFFFFFF, 0x000000, 0x6688BB,
+    0x000000, 0xAAAAAA, 0xFFFFFF, 0x000000, 0xFFFFFF, 0x000000,
+};
+constinit u32 published_seq = 0;
+constinit u32 current_pens[chrome::kDrawInfoPens] = {
+    0xAAAAAA, 0x000000, 0x000000, 0xFFFFFF, 0x000000, 0x6688BB,
+    0x000000, 0xAAAAAA, 0xFFFFFF, 0x000000, 0xFFFFFF, 0x000000,
+};
+constinit u32 current_pens_seq = 0;
 constinit BitmapSurface bitmap{};
 constinit Framebuffer screen{};
 constinit MonitorPlacement place{1, 0, 0};
@@ -314,6 +327,26 @@ void report_cores(u64 now) {
 
 u32 backdrop_rgb(MonitorTheme theme);
 
+// Takes the published pen colours when they changed and the read is whole.
+bool take_published_pens() {
+    const u32 seq = __atomic_load_n(&published_seq, __ATOMIC_ACQUIRE);
+    if (seq == current_pens_seq || (seq & 1) != 0) {
+        return false;
+    }
+    u32 pens[chrome::kDrawInfoPens]{};
+    for (u32 i = 0; i < chrome::kDrawInfoPens; ++i) {
+        pens[i] = __atomic_load_n(&published_pens[i], __ATOMIC_RELAXED);
+    }
+    if (__atomic_load_n(&published_seq, __ATOMIC_ACQUIRE) != seq) {
+        return false;
+    }
+    for (u32 i = 0; i < chrome::kDrawInfoPens; ++i) {
+        current_pens[i] = pens[i];
+    }
+    current_pens_seq = seq;
+    return true;
+}
+
 void close_monitor() {
     wanted = false;
     if (!open) {
@@ -336,8 +369,9 @@ void open_monitor() {
     place = monitor_placement(screen.width(), screen.height());
     const MonitorTheme theme = ui.theme();
     bitmap.init(painted);
-    bitmap.set_theme(theme);
-    monitor_palette(colours, theme);
+    take_published_pens();
+    bitmap.set_theme(theme, current_pens);
+    monitor_palette(colours, theme, current_pens);
     screen.fill(backdrop_rgb(theme));
     i32 x = kPointerGridWidth / 2;
     i32 y = kPointerGridHeight / 2;
@@ -423,8 +457,8 @@ u32 backdrop_rgb(MonitorTheme theme) {
 
 void set_theme_now(MonitorTheme theme, bool tell_host) {
     ui.set_theme(theme);
-    bitmap.set_theme(theme);
-    monitor_palette(colours, theme);
+    bitmap.set_theme(theme, current_pens);
+    monitor_palette(colours, theme, current_pens);
     if (open) {
         screen.fill(backdrop_rgb(theme));
         for (bool& row : stale) {
@@ -586,6 +620,15 @@ void inspect_task(const TrapFrame& frame) {
 // rest of the snapshot taken last is shown again; false, with nothing done,
 // until the lock has been busy that long.
 bool refresh_window(u64 now, const TrapFrame& frame) {
+    if (take_published_pens()) {
+        bitmap.set_theme(ui.theme(), current_pens);
+        monitor_palette(colours, ui.theme(), current_pens);
+        screen.fill(backdrop_rgb(ui.theme()));
+        for (bool& row : stale) {
+            row = true;
+        }
+        band = 0;
+    }
     const MonitorRead read = monitor_read(monitor_host, snapshot, now - taken_us,
                                           [&frame] { inspect_task(frame); });
     if (read == MonitorRead::Nothing) {
@@ -746,6 +789,16 @@ void monitor_set_host(const MonitorHost& host) {
 
 void monitor_set_theme(chrome::Theme theme) {
     set_theme_now(static_cast<MonitorTheme>(theme), false);
+}
+
+void monitor_set_pens(const u32 pen_rgb[chrome::kDrawInfoPens]) {
+    const u32 seq = __atomic_load_n(&published_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&published_seq, seq + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    for (u32 i = 0; i < chrome::kDrawInfoPens; ++i) {
+        __atomic_store_n(&published_pens[i], pen_rgb[i], __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&published_seq, seq + 2, __ATOMIC_RELEASE);
 }
 
 void monitor_log(const char* text) {

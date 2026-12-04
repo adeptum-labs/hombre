@@ -131,4 +131,8 @@ void monitor_log(const char* text);
 // The theme the monitor opens with, until the user picks another.
 void monitor_set_theme(chrome::Theme theme);
 
+// The 12 DrawInfo pen colours of the default screen, which the monitor
+// paints its palette from. Called from task context; only copies.
+void monitor_set_pens(const u32 pen_rgb[chrome::kDrawInfoPens]);
+
 }

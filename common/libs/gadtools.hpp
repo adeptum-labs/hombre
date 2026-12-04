@@ -25,6 +25,7 @@
 
 #include "../m68k_cpu.hpp"
 #include "../types.hpp"
+#include "chrome_theme.hpp"
 #include "exec.hpp"
 #include "native.hpp"
 #include "version.hpp"
@@ -244,10 +245,15 @@ private:
     void free_gadgets_body(u32 first);
     void refresh_window_body(u32 window);
 
+    // The skin a gadget of the RastPort draws in: the depth's, but Classic
+    // where a screen the program recoloured owns no chrome pens.
+    chrome::Skin gadget_skin(u32 rp) const;
     void draw_cycle(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
                     i32 bottom, i32 baseline, bool selected, u32 font, bool disabled);
-    void draw_checkbox(u32 rp, i32 left, i32 top, i32 right, i32 bottom, bool selected);
-    void draw_mx(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 width, u32 font);
+    void draw_checkbox(u32 rp, i32 left, i32 top, i32 right, i32 bottom, bool selected,
+                       chrome::Skin skin);
+    void draw_mx(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 width, u32 font,
+                 chrome::Skin skin);
     void draw_palette(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
                       i32 bottom);
     void draw_list(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,

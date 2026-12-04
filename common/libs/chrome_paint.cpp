@@ -338,11 +338,6 @@ void draw_modern_frame(const Surface& surface, const Look& look, const WindowChr
 
 }
 
-void paint_bar_button_body(const Surface& surface, const Look& look, const Rect& box,
-                           bool pressed) {
-    draw_bar_button_body(surface, look, box, pressed);
-}
-
 // The depth button: two overlapping sheets, the light one in front of the
 // shaded one.
 void draw_depth_button(const Surface& surface, const Look& look, i32 width,
@@ -553,32 +548,34 @@ void paint_modern_prop(const Surface& surface, const PropChrome& g) {
 
 namespace {
 
-void os4_button_face(const Surface& surface, const Look& look, const Rect& box, bool pressed) {
-    os4_face(surface, look, box, pressed ? Os4State::Pressed : Os4State::Normal);
-}
-
 void os4_close_button(const Surface& surface, const Look& look, const Metrics& metrics,
                       bool active, bool pressed) {
     const Rect box = close_button_box(metrics);
-    os4_button_face(surface, look, box, pressed);
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    paint_cross(surface, cx - 3, cy - 2, look(active ? kFrameDark : kTitleInactive));
+    os4_sheet(surface, Rect{cx - 3, cy - 3, cx + 3, cy + 3},
+              look(active ? kFrameDark : kTitleInactive), pressed);
 }
 
 void os4_depth_button(const Surface& surface, const Look& look, i32 width,
                       const Metrics& metrics, bool active, bool pressed) {
     const Rect box = depth_button_box(width, metrics);
-    os4_button_face(surface, look, box, pressed);
-    paint_sheets(surface, box, look(active ? kFrameDark : kTitleInactive), true,
-                 look(kKnob2), true, look(kFrameLight));
+    const u8 line = look(active ? kFrameDark : kTitleInactive);
+    if (pressed) {
+        paint_sheets(surface, box, line, true, look(kTrack), true, look(kKnob1));
+    } else {
+        paint_sheets(surface, box, line, true, look(kKnob2), true, look(kFrameLight));
+    }
 }
 
 void os4_zoom_button(const Surface& surface, const Look& look, const Rect& box, bool active,
                      bool pressed) {
-    os4_button_face(surface, look, box, pressed);
-    paint_zoom_sheet(surface, box, look(active ? kFrameDark : kTitleInactive), true,
-                     look(kKnob2), look(kFrameLight));
+    const u8 line = look(active ? kFrameDark : kTitleInactive);
+    if (pressed) {
+        paint_zoom_sheet(surface, box, line, true, look(kTrack), look(kKnob1));
+    } else {
+        paint_zoom_sheet(surface, box, line, true, look(kKnob2), look(kFrameLight));
+    }
 }
 
 void el_depth_button(const Surface& surface, const Look& look, i32 width,
@@ -611,18 +608,70 @@ void el_close_button(const Surface& surface, const Look& look, const Metrics& me
     paint_xmark(surface, cx - 2, cy - 2, look(active ? kFrameDark : kKnob2));
 }
 
-void draw_os4_bar(const Surface& surface, const Look& look, const WindowChrome& w,
-                  const Title& title) {
-    const i32 left = 1;
-    const i32 right = w.width - 2;
+// Everything of an OS4 window but the clear and the interior: the outline,
+// the bar, its line, the borders, their inner edges, the size gadget and
+// the bar buttons.
+void paint_os4_frame(const Surface& surface, const Look& look, const WindowChrome& w,
+                    const Title& title) {
+    const i32 right = w.width - 1;
+    const i32 bottom = w.height - 1;
     const Metrics& metrics = w.metrics;
     const i32 line = metrics.bar_height();
+    paint_outline_box(surface, Rect{0, 0, right, bottom}, look(kFrameDark));
+    if ((w.flags & ndk::WFLG_BORDERLESS) != 0) {
+        return;
+    }
     const i32 rows = line - 1;
     for (i32 y = 1; y < line; ++y) {
-        fill(surface, left, y, right, y, look(os4_bar_pen(static_cast<u32>(y - 1),
-                                                          static_cast<u32>(rows), w.active)));
+        fill(surface, 1, y, right - 1, y,
+             look(os4_bar_pen(static_cast<u32>(y - 1), static_cast<u32>(rows), w.active)));
     }
-    fill(surface, left, line, right, line, look(kFrameDark));
+    fill(surface, 1, line, right - 1, line, look(kFrameDark));
+
+    const i32 body_top = static_cast<i32>(w.border_top);
+    const i32 body_bottom = bottom - 1;
+    if (body_top <= body_bottom && w.width >= 3) {
+        const u8 left_pen = look(w.active ? kActiveBar3 : kInactiveBar1);
+        const u8 border_pen = look(w.active ? kActiveBar4 : kInactiveBar4);
+        const u8 edge = look(w.active ? kActiveBar7 : kTrack);
+        fill(surface, 1, body_top, 1, body_bottom, left_pen);
+        const i32 bl = static_cast<i32>(w.border_left);
+        const i32 br = static_cast<i32>(w.border_right);
+        const i32 bb = static_cast<i32>(w.border_bottom);
+        if (bl > 2) {
+            const i32 lx1 = min_i32(bl - 1, right - 1);
+            if (2 <= lx1) {
+                fill(surface, 2, body_top, lx1, body_bottom, border_pen);
+            }
+        }
+        if (br >= 2) {
+            const i32 rx0 = max_i32(w.width - br, 2);
+            if (rx0 <= right - 1) {
+                fill(surface, rx0, body_top, right - 1, body_bottom, border_pen);
+            }
+        }
+        if (bb >= 2) {
+            const i32 by0 = max_i32(w.height - bb, body_top);
+            if (by0 <= body_bottom && 2 <= right - 1) {
+                fill(surface, 2, by0, right - 1, body_bottom, border_pen);
+            }
+        }
+        if (bl >= 4) {
+            fill(surface, bl - 1, body_top, bl - 1, bottom - bb - 1, edge);
+        }
+        if (br >= 4) {
+            fill(surface, w.width - br, body_top, w.width - br, bottom - bb - 1, edge);
+        }
+        if (bb >= 4) {
+            fill(surface, bl, bottom - bb, w.width - br - 1, bottom - bb, edge);
+        }
+        if (br >= 4 && bb >= 4) {
+            fill(surface, w.width - br, bottom - bb, w.width - br, bottom - bb, edge);
+        }
+    }
+    if ((w.flags & ndk::WFLG_SIZEGADGET) != 0) {
+        os4_size(surface, look, Rect{0, 0, right, bottom});
+    }
     if ((w.flags & ndk::WFLG_CLOSEGADGET) != 0) {
         os4_close_button(surface, look, metrics, w.active, w.pressed == BarButton::Close);
     }
@@ -757,7 +806,7 @@ void draw_el_frame(const Surface& surface, const Look& look, const WindowChrome&
 }
 
 void paint_os4_bar(const Surface& surface, const WindowChrome& w, const Title& title) {
-    draw_os4_bar(surface, Look{surface.depth}, w, title);
+    paint_os4_frame(surface, Look{surface.depth}, w, title);
 }
 
 void paint_os4_window(const Surface& surface, const WindowChrome& w, const Title& title,
@@ -765,13 +814,8 @@ void paint_os4_window(const Surface& surface, const WindowChrome& w, const Title
     if (w.width <= 0 || w.height <= 0) {
         return;
     }
-    const Look look{surface.depth};
     paint_window_clear(surface, w, keep, Skin::OS4);
-    paint_outline_box(surface, Rect{0, 0, w.width - 1, w.height - 1}, look(kFrameDark));
-    if ((w.flags & ndk::WFLG_BORDERLESS) == 0) {
-        draw_os4_bar(surface, look, w, title);
-        draw_window_body(surface, look, w, kFrameLight, kInactiveBar5, kFrameDark);
-    }
+    paint_os4_frame(surface, Look{surface.depth}, w, title);
     paint_window_interior(surface, w, keep);
 }
 

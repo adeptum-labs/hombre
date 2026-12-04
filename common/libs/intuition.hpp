@@ -617,6 +617,21 @@ public:
     // helper: changes the system theme
     void set_theme(chrome::Theme theme);
 
+    // The skin an image or gadget of the RastPort draws in: the depth's,
+    // but Classic where it is OS4 or Elementary and the screen has no
+    // chrome pens of Intuition's.
+    // helper: picks the skin of a RastPort
+    chrome::Skin gadget_skin(u32 rp);
+
+    // What hears of the DrawInfo pen colours of the default screen when
+    // they change; it only copies the 12 colours.
+    // helper: registers the pen colour watch
+    void set_pen_watch(void (*watch)(void* ctx, const u32* pen_rgb), void* ctx);
+    // Gives the watch the pens of the default candidate screen when they
+    // differ from the ones last published.
+    // helper: tells the pen colour watch
+    void publish_pens();
+
     // What draws the system's console windows again on the screen a redraw
     // of the Workbench screen reaches. Called with the screen's locks held.
     // helper: sets Hombre up
@@ -865,10 +880,13 @@ private:
         Rect held = {0, 0, -1, -1};
         u8 strong_shade[256]{};
         u8 light_shade[256]{};
-        // The colours of the chrome pens as Intuition last wrote them: a
-        // pen that differs from them was changed by a program.
-        u32 chrome_rgb[chrome::kDerivedCount]{};
-        bool chrome_rgb_known = false;
+        // The colours of the chrome pens Intuition last wrote, and the
+        // pens it worked them out from. chrome_owned stays false once a
+        // program changes one of those pens: they do not come back while
+        // the screen is open.
+        u32 chrome_written[chrome::kDerivedCount]{};
+        u32 chrome_basis[chrome::kDrawInfoPens]{};
+        bool chrome_owned = false;
         // The planes of the screen's bitmap as compose last left them, a
         // planar screen's only, and the planes they were copied from. What
         // differs from them was written into the bitmap by other means.
@@ -1080,6 +1098,8 @@ private:
             RedrawScreen,
             // The system's theme, changed.
             Retheme,
+            // A screen's palette was written straight into its ColorMap.
+            PaletteMoved,
         };
         Kind kind;
         // The window or screen it changes.
@@ -1188,12 +1208,9 @@ private:
     // The colours the screen's DrawInfo pens have, in DrawInfo's order.
     // False when they cannot be read.
     bool screen_pen_rgb(ScreenRecord& rec, u32* pen_rgb);
-    // Whether each of the screen's chrome pens still has the colour
-    // Intuition last wrote into it.
-    bool chrome_pens_intact(ScreenRecord& rec);
     // Keeps the colours the screen's chrome pens have now as those
-    // Intuition wrote.
-    void remember_chrome_pens(ScreenRecord& rec);
+    // Intuition wrote, after Intuition wrote them.
+    void record_chrome_pens(ScreenRecord& rec);
     // Gives every chrome pen of the screen its colour in palette and marks
     // the palette changed.
     void write_chrome_palette(ScreenRecord& rec, const u32* palette);
@@ -1203,6 +1220,12 @@ private:
     // The theme's chrome for every screen, the bars and every window's
     // frame, gadgets and requester body, and the screens composed again.
     void retheme_now(chrome::Theme theme);
+    // PaletteMoved: a screen's pens were written straight into its
+    // ColorMap, so its ownership of the chrome pens is checked and the
+    // colour watch hears of the new pens.
+    void palette_moved_now(u32 screen);
+    // Draws every window of the screen's gadgets again.
+    void refresh_screen_gadgets(u32 screen);
     // The field, text and buttons of a system requester's body.
     void paint_requester_body(const Requester& req);
     // CloseWindow in two parts: what the program can still reach through the
@@ -1500,6 +1523,10 @@ private:
     void* workbench_retheme_ctx_ = nullptr;
     ScreenRedraw screen_redraw_ = nullptr;
     void* screen_redraw_ctx_ = nullptr;
+    void (*pen_watch_)(void* ctx, const u32* pen_rgb) = nullptr;
+    void* pen_watch_ctx_ = nullptr;
+    u32 published_pen_rgb_[chrome::kDrawInfoPens]{};
+    bool pen_rgb_published_ = false;
     bool workbench_closed_ = false;
     // The task whose CloseWorkBench closed it.
     u32 workbench_closer_ = 0;

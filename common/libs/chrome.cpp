@@ -171,7 +171,8 @@ void draw_classic_frame(Graphics& graphics, Bus& b, u32 rp, const Surface& surfa
         // title.
         const Rect cell{0, 0, close_button_box(w.metrics).x1 + 1, bar};
         sysimage::draw(graphics, b, rp, ndk::CLOSEIMAGE, cell,
-                       gadget_state(w.active, w.pressed == BarButton::Close), pens);
+                       gadget_state(w.active, w.pressed == BarButton::Close), pens,
+                       Skin::Classic);
     }
     // The zoom and depth gadgets share a column, so the one held is drawn
     // last for its sunken edge to show.
@@ -185,7 +186,7 @@ void draw_classic_frame(Graphics& graphics, Bus& b, u32 rp, const Surface& surfa
             const Rect cell = has_depth ? Rect{box.x0 - 1, 0, box.x1, bar}
                                         : Rect{box.x0, 0, right, bar};
             sysimage::draw(graphics, b, rp, ndk::ZOOMIMAGE, cell,
-                           gadget_state(w.active, zoom_held), pens);
+                           gadget_state(w.active, zoom_held), pens, Skin::Classic);
             if (!has_depth) {
                 // The image's top line ends in its last column; at the
                 // window's edge that corner is the right edge's.
@@ -200,7 +201,8 @@ void draw_classic_frame(Graphics& graphics, Bus& b, u32 rp, const Surface& surfa
     if (has_depth) {
         const Rect cell{depth_button_box(w.width, w.metrics).x0, 0, right, bar};
         sysimage::draw(graphics, b, rp, ndk::DEPTHIMAGE, cell,
-                       gadget_state(w.active, w.pressed == BarButton::Depth), pens);
+                       gadget_state(w.active, w.pressed == BarButton::Depth), pens,
+                       Skin::Classic);
     }
     if (zoom_held) {
         draw_zoom();
@@ -210,7 +212,7 @@ void draw_classic_frame(Graphics& graphics, Bus& b, u32 rp, const Surface& surfa
         const Rect corner{w.width - static_cast<i32>(kSizeBorderRight),
                           w.height - static_cast<i32>(kSizeBorderBottom), right, bottom};
         sysimage::draw(graphics, b, rp, ndk::SIZEIMAGE, corner, gadget_state(w.active, false),
-                       pens);
+                       pens, Skin::Classic);
     }
     u8 chars[kMaxTitleChars];
     const Title title{chars, read_title(b, w.title, chars)};
@@ -458,8 +460,8 @@ MenuPens menu_pens(Skin skin, u32 depth, const DrawInfoPens& drawinfo) {
                         look(kKnob2),
                         look(kFrameLight),
                         true,
-                        kActiveBar4,
-                        4,
+                        kActiveBar3,
+                        2,
                         look,
                         false};
     }
@@ -801,15 +803,19 @@ void draw_screen_bar(Graphics& graphics, Bus& b, u32 rp, u32 width, u32 title,
     if (skin == Skin::Hombre) {
         draw_depth_button(surface, look, static_cast<i32>(width), metrics, true, held);
     } else if (skin == Skin::OS4) {
-        os4_face(surface, look, box, held ? Os4State::Pressed : Os4State::Normal);
-        paint_sheets(surface, box, look(kFrameDark), true, look(kKnob2), true,
-                     look(kFrameLight));
+        if (held) {
+            paint_sheets(surface, box, look(kFrameDark), true, look(kTrack), true,
+                         look(kKnob1));
+        } else {
+            paint_sheets(surface, box, look(kFrameDark), true, look(kKnob2), true,
+                         look(kFrameLight));
+        }
     } else if (skin == Skin::Elementary) {
         paint_sheets(surface, box, look(held ? kActiveBar3 : kMenuPaperPen), false, 0, true,
                      look(kScreenBar1));
     } else {
         sysimage::draw(graphics, b, rp, ndk::SDEPTHIMAGE, Rect{box.x0, 0, right, line},
-                       held ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, pens.pen);
+                       held ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, pens.pen, Skin::Classic);
     }
     restore_rp(b, rp, saved);
 }

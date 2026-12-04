@@ -7483,7 +7483,8 @@ void classic_arrow_buttons_are_the_system_images() {
                                                chrome::Skin::Classic, 2, drawinfo);
                     sysimage::draw(r.graphics, bus, rp, images[arrow],
                                    Rect{20, 60, 20 + size[0] - 1, 60 + size[1] - 1},
-                                   pressed ? IDS_SELECTED : IDS_NORMAL, drawinfo.pen);
+                                   pressed ? IDS_SELECTED : IDS_NORMAL, drawinfo.pen,
+                                   chrome::Skin::Classic);
                     for (i32 y = 0; y < size[1]; ++y) {
                         for (i32 x = 0; x < size[0]; ++x) {
                             CHECK_EQ(static_cast<u32>(pens[y * size[0] + x]),
@@ -7710,7 +7711,9 @@ void flush_palette_recomposes_8plane_shadows_and_end_batch_flushes() {
     // Shadow pixels are still stale until flush_palette() runs.
     CHECK(screen_pixel(r, screen, 180, 60) != 200u);
     r.intuition.flush_palette();
-    CHECK_EQ(r.refreshes.size(), 1u);
+    // The screen is composed again, and once more where the chrome pens
+    // follow the pen that changed.
+    CHECK(!r.refreshes.empty() && r.refreshes.size() <= 2u);
     CHECK_EQ(r.refreshes[0].x0, 0);
     CHECK_EQ(r.refreshes[0].y0, 0);
     CHECK_EQ(r.refreshes[0].x1, 639);
@@ -12923,7 +12926,7 @@ void a_theme_change_recolours_and_repaints_the_chrome() {
     CHECK(window != 0);
     const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
     const u32 hombro = colormap_rgb24(r, map, chrome::kActiveBar0);
-    CHECK(hombro != 0xDCE7F7u);
+    CHECK(hombro != 0xC4D9F5u);
     CHECK_EQ(screen_pixel(r, screen, 85, 81), static_cast<u32>(chrome::kFrameLight));
     const u32 width = r.get16(window + wd_Width);
     const u32 height = r.get16(window + wd_Height);
@@ -12936,10 +12939,10 @@ void a_theme_change_recolours_and_repaints_the_chrome() {
     r.intuition.set_theme(chrome::Theme::OS4);
     r.intuition.run_input();
     CHECK(chrome::theme() == chrome::Theme::OS4);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar0), 0xDCE7F7u);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar1), 0xE8EAEEu);
-    CHECK_EQ(colormap_rgb24(r, map, chrome::kTitleInactive), 0x4C515Bu);
-    CHECK_EQ(screen_pixel(r, screen, 85, 81), static_cast<u32>(chrome::kActiveBar0));
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar0), 0xC4D9F5u);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar1), 0xF2F0ECu);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kTitleInactive), 0x4A4C5Cu);
+    CHECK_EQ(screen_pixel(r, screen, 85, 81), static_cast<u32>(chrome::kActiveBar2));
     CHECK_EQ(r.get16(window + wd_Width), width);
     CHECK_EQ(r.get16(window + wd_Height), height);
     CHECK_EQ(r.get16(window + wd_LeftEdge), left);
@@ -12964,13 +12967,17 @@ void a_theme_change_keeps_the_pens_a_program_changed() {
     CHECK(screen != 0);
     r.intuition.set_default_screen(screen);
     const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
-    const u32 colours = r.get32(map + cm_ColorTable);
-    const u32 low = r.get32(map + cm_LowColorBits);
-    r.put16(colours + chrome::kActiveBar4 * 2, 0x0F00);
-    r.put16(low + chrome::kActiveBar4 * 2, 0x0F00);
+    r.cpu().a[0] = screen + sc_ViewPort;
+    r.cpu().d[0] = chrome::kActiveBar4;
+    r.cpu().d[1] = 0xFF000000u;
+    r.cpu().d[2] = 0u;
+    r.cpu().d[3] = 0u;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB32), ExitReason::Halt);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar4), 0xFF0000u);
     const u32 other = colormap_rgb24(r, map, chrome::kInactiveBar0);
-    CHECK(other != 0xF4F5F7u);
+    CHECK(other != 0xF7F5F2u);
+    r.intuition.flush_palette();
+    r.intuition.run_input();
 
     r.intuition.set_theme(chrome::Theme::OS4);
     r.intuition.run_input();
@@ -12981,6 +12988,138 @@ void a_theme_change_keeps_the_pens_a_program_changed() {
     r.intuition.run_input();
     CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar4), 0xFF0000u);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar0), other);
+}
+
+// A type 8 palette reaches the derived chrome of the two themes that work
+// theirs out from the pens.
+void a_type_8_palette_reaches_the_derived_chrome() {
+    for (const chrome::Theme theme : {chrome::Theme::OS4, chrome::Theme::Elementary}) {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+        const u32 screen = open_new(r, kNewScreen);
+        CHECK(screen != 0);
+        r.intuition.set_default_screen(screen);
+        r.intuition.set_theme(theme);
+        r.intuition.run_input();
+        put_new_window(r, kNewWindow, 40, 40, 160, 80, WFLG_ACTIVATE, 0, screen,
+                       CUSTOMSCREEN);
+        const u32 window = open_win(r, kNewWindow);
+        CHECK(window != 0);
+        const chrome::Skin skin = theme == chrome::Theme::OS4 ? chrome::Skin::OS4
+                                                               : chrome::Skin::Elementary;
+        CHECK(r.intuition.gadget_skin(r.get32(window + ndk::wd_RPort)) == skin);
+        const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+        const u32 before = colormap_rgb24(r, map, chrome::kTitleInactive);
+        const u32 size = put_palette_pref(r, 1, 0x8080, 0x0000, 0x0000);
+        set_iprefs(r, kIPrefs, size, 8);
+        CHECK(colormap_rgb24(r, map, chrome::kTitleInactive) != before);
+        r.intuition.set_theme(chrome::Theme::Hombre);
+        r.intuition.run_input();
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
+// A palette loaded straight into the default screen's ColorMap reaches the
+// chrome; one that writes the chrome pens takes the screen's ownership of
+// them away, and a later theme change leaves them alone.
+void load_rgb32_reaches_the_chrome_and_a_taken_palette_stays() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    r.intuition.set_theme(chrome::Theme::OS4);
+    r.intuition.run_input();
+    put_new_window(r, kNewWindow, 40, 40, 200, 100, WFLG_ACTIVATE, 0, screen, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + ndk::wd_RPort);
+    CHECK(r.intuition.gadget_skin(rp) == chrome::Skin::OS4);
+    const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+
+    const auto load = [&](u32 first, const u32* colours, u32 count) {
+        const u32 table = r.exec.raw_alloc(4 + count * 12 + 4, MEMF_PUBLIC | MEMF_CLEAR);
+        CHECK(table != 0);
+        r.put32(table, (count << 16) | first);
+        for (u32 i = 0; i < count; ++i) {
+            r.put32(table + 4 + i * 12, ((colours[i] >> 16) & 0xFF) << 24);
+            r.put32(table + 8 + i * 12, ((colours[i] >> 8) & 0xFF) << 24);
+            r.put32(table + 12 + i * 12, (colours[i] & 0xFF) << 24);
+        }
+        r.cpu().a[0] = screen + ndk::sc_ViewPort;
+        r.cpu().a[1] = table;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadRGB32), ExitReason::Halt);
+        r.intuition.flush_palette();
+        r.intuition.run_input();
+    };
+
+    const u32 title_before = colormap_rgb24(r, map, chrome::kTitleInactive);
+    const u32 bases[4] = {0xAAAAAAu, 0x800000u, 0x101010u, 0xEEEEEEu};
+    load(0, bases, 4);
+    CHECK(colormap_rgb24(r, map, chrome::kTitleInactive) != title_before);
+
+    const u32 taken[4] = {0x400000u, 0x400000u, 0x400000u, 0x400000u};
+    load(220, taken, 4);
+    CHECK_EQ(colormap_rgb24(r, map, 220), 0x400000u);
+    CHECK(r.intuition.gadget_skin(rp) == chrome::Skin::Classic);
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+    CHECK_EQ(colormap_rgb24(r, map, 220), 0x400000u);
+
+    // A RastPort over no screen has no chrome of its own to fall back on.
+    r.cpu().d[0] = 16;
+    r.cpu().d[1] = 8;
+    r.cpu().d[2] = 8;
+    r.cpu().d[3] = 0;
+    r.cpu().a[0] = 0;
+    const u32 bitmap = r.result(Base::Graphics, graphics_lvo::AllocBitMap);
+    CHECK(bitmap != 0);
+    const u32 loose = kData + 0x3000;
+    r.cpu().a[1] = loose;
+    r.call(Base::Graphics, graphics_lvo::InitRastPort);
+    r.put32(loose + rp_BitMap, bitmap);
+    const chrome::Skin no_screen[chrome::kThemeCount] = {
+        chrome::Skin::Hombre, chrome::Skin::Classic, chrome::Skin::Classic,
+        chrome::Skin::Classic,
+    };
+    for (u32 i = 0; i < chrome::kThemeCount; ++i) {
+        chrome::set_theme(static_cast<chrome::Theme>(i));
+        CHECK(r.intuition.gadget_skin(loose) == no_screen[i]);
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
+// An OS4 window's borders take the active and inactive colours, and its
+// border gadgets come back over them.
+void os4_borders_follow_the_active_state() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    r.intuition.set_theme(chrome::Theme::OS4);
+    r.intuition.run_input();
+    put_new_window(r, kNewWindow, 80, 60, 200, 120,
+                   WFLG_ACTIVATE | WFLG_SIZEGADGET, 0, screen, CUSTOMSCREEN);
+    const u32 first = open_win(r, kNewWindow);
+    CHECK(first != 0);
+    put_new_window(r, kNewWindow, 320, 60, 120, 80, WFLG_ACTIVATE, 0, screen, CUSTOMSCREEN);
+    const u32 second = open_win(r, kNewWindow);
+    CHECK(second != 0);
+    const i32 left = static_cast<i16>(r.get16(first + ndk::wd_LeftEdge));
+    const i32 top = static_cast<i16>(r.get16(first + ndk::wd_TopEdge));
+    const i32 width = static_cast<i16>(r.get16(first + ndk::wd_Width));
+    const i32 height = static_cast<i16>(r.get16(first + ndk::wd_Height));
+    CHECK_EQ(screen_pixel(r, screen, left + width - 2, top + 40),
+             static_cast<u32>(chrome::kInactiveBar4));
+    r.cpu().a[0] = first;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ActivateWindow), ExitReason::Halt);
+    CHECK_EQ(screen_pixel(r, screen, left + width - 2, top + 40),
+             static_cast<u32>(chrome::kActiveBar4));
+    CHECK_EQ(screen_pixel(r, screen, left + width - 4, top + height - 10),
+             static_cast<u32>(chrome::kFrameDark));
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
 }
 
 // A screen without chrome pens keeps its four base pens as the theme
@@ -13518,6 +13657,9 @@ int main() {
     zipwindow_and_changewindowbox_move_and_size_through_the_vectors();
     sizing_by_zoom_leaves_a_pending_newsize_alone_until_it_is_replied_to();
     a_theme_change_recolours_and_repaints_the_chrome();
+    a_type_8_palette_reaches_the_derived_chrome();
+    load_rgb32_reaches_the_chrome_and_a_taken_palette_stays();
+    os4_borders_follow_the_active_state();
     a_theme_change_keeps_the_pens_a_program_changed();
     a_theme_change_leaves_a_classic_screen_alone();
     a_requester_body_is_painted_again_for_a_new_theme();

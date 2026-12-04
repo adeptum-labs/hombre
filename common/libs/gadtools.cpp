@@ -2019,6 +2019,17 @@ u32 palette_pen(Bus& b, u32 gadget, i32 index) {
 
 }  // namespace
 
+chrome::Skin GadTools::gadget_skin(u32 rp) const {
+    if (intuition_ != nullptr && rp != 0) {
+        return intuition_->gadget_skin(rp);
+    }
+    if (machine_ == nullptr) {
+        return chrome::Skin::Classic;
+    }
+    Bus b(*machine_);
+    return chrome::skin_for_depth(chrome::rastport_depth(b, rp));
+}
+
 // A list view's rows: the names of its nodes a row each from its top
 // ordinal on, as many as it has rows for. The selected one shows in the
 // fill pens when GTLV_ShowSelected was given.
@@ -2036,9 +2047,8 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
     if (list == 0 || room < cell.x_size || row_h <= 0) {
         return;
     }
-    const u32 depth = chrome::rastport_depth(b, rp);
-    const chrome::Skin skin = chrome::skin_for_depth(depth);
-    const chrome::Look look{depth};
+    const chrome::Skin skin = gadget_skin(rp);
+    const chrome::Look look{chrome::rastport_depth(b, rp)};
     const bool themed = skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary;
     u32 ordinal = 0;
     i32 y = top + kListViewFrame;
@@ -2081,17 +2091,18 @@ void GadTools::draw_list_arrow(Bus& b, u32 rp, i32 left, i32 top, i32 width, i32
     Graphics& gfx = *graphics_;
     chrome::DrawInfoPens drawinfo;
     sysimage::read_pens(b, 0, drawinfo.pen);
+    const chrome::Skin skin = gadget_skin(rp);
     if (static_cast<u32>(width) * static_cast<u32>(height) > kMaxArrowPixels) {
         sysimage::draw(gfx, b, rp, down ? ndk::DOWNIMAGE : ndk::UPIMAGE,
                        Rect{left, top, left + width - 1, top + height - 1},
-                       pressed ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, drawinfo.pen);
+                       pressed ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, drawinfo.pen, skin);
         return;
     }
     const u32 bitmap = b.r32(rp + ndk::rp_BitMap);
     const u32 depth = bitmap != 0 ? b.r8(bitmap + ndk::bm_Depth) : 0;
     u8 pens[kMaxArrowPixels];
     chrome::paint_arrow_button(pens, width, height, down ? chrome::Arrow::Down : chrome::Arrow::Up,
-                               pressed, chrome::skin_for_depth(depth), depth, drawinfo);
+                               pressed, skin, depth, drawinfo);
     // Row by row, each run of one pen a line.
     for (i32 y = 0; y < height; ++y) {
         for (i32 x = 0; x < width;) {
@@ -2123,14 +2134,10 @@ void GadTools::draw_list_view(Bus& b, u32 window, u32 gadget) {
 void GadTools::draw_cycle(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
                           i32 bottom, i32 baseline, bool selected, u32 font, bool disabled) {
     Graphics& gfx = *graphics_;
-    const u32 depth = chrome::rastport_depth(b, rp);
-    const chrome::Skin skin = chrome::skin_for_depth(depth);
-    const chrome::Look look{depth};
+    const chrome::Skin skin = gadget_skin(rp);
+    const chrome::Look look{chrome::rastport_depth(b, rp)};
     const bool themed = skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary;
-    const u8 ink = themed ? look(disabled ? (skin == chrome::Skin::Elementary
-                                                 ? chrome::kMenuGhostPen
-                                                 : chrome::kTrack)
-                                          : chrome::kFrameDark)
+    const u8 ink = themed ? look(disabled ? chrome::kMenuGhostPen : chrome::kFrameDark)
                           : static_cast<u8>(selected ? kFillTextPen : kTextPen);
     const i32 gx = left + 4;
     const i32 gy = top + (bottom - top + 1 - kCycleGlyphHeight) / 2;
@@ -2228,7 +2235,8 @@ void GadTools::draw_palette(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 r
 // A set of radio buttons: each button as sysiclass's MXIMAGE in the default
 // pens, the chosen one holding its dot, with its label to its left or, with
 // PLACETEXT_RIGHT, to its right; the title, when it has one, beside them all.
-void GadTools::draw_mx(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 width, u32 font) {
+void GadTools::draw_mx(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 width, u32 font,
+                       chrome::Skin skin) {
     Graphics& gfx = *graphics_;
     u16 pens[sysimage::kPenCount];
     sysimage::read_pens(b, 0, pens);
@@ -2250,7 +2258,7 @@ void GadTools::draw_mx(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 width,
         const i32 y = top + static_cast<i32>(i) * pitch;
         const Rect box{left, y, left + width - 1, y + button_height - 1};
         sysimage::draw(gfx, b, rp, ndk::MXIMAGE, box,
-                       i == active ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, pens);
+                       i == active ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, pens, skin);
         const u32 chars = read_label(b, b.r32(labels + i * 4), underscore, label, sizeof label);
         if (chars == 0) {
             continue;
@@ -2307,13 +2315,13 @@ bool GadTools::press(u32 window, u32 gadget, i32, i32 y, u16& code) {
 // A checkbox: a raised box filled with the background, and a check mark
 // in the text pen when selected.
 void GadTools::draw_checkbox(u32 rp, i32 left, i32 top, i32 right, i32 bottom,
-                             bool selected) {
+                             bool selected, chrome::Skin skin) {
     // The checkbox looks as sysiclass's CHECKIMAGE, in the default pens.
     Bus b(*machine_);
     u16 pens[sysimage::kPenCount];
     sysimage::read_pens(b, 0, pens);
     sysimage::draw(*graphics_, b, rp, ndk::CHECKIMAGE, Rect{left, top, right, bottom},
-                   selected ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, pens);
+                   selected ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, pens, skin);
 }
 
 // A scroller Intuition moved: its top from the knob's place, which its
@@ -2745,8 +2753,9 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     Graphics& gfx = *graphics_;
     const i32 right = left + width - 1;
     const i32 bottom = top + height - 1;
+    const chrome::Skin skin = gadget_skin(rp);
     if (kind == MX_KIND) {
-        draw_mx(b, rp, gadget, left, top, width, b.r32(gadget + gt_Font));
+        draw_mx(b, rp, gadget, left, top, width, b.r32(gadget + gt_Font), skin);
         ghost(rp, flags, left, top, right, bottom);
         return true;
     }
@@ -2771,7 +2780,6 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     // scroller's or slider's box and knob, over which this would paint.
     const bool prop = kind == SCROLLER_KIND || kind == SLIDER_KIND || kind == kListScrollerKind;
     const u32 depth = chrome::rastport_depth(b, rp);
-    const chrome::Skin skin = chrome::skin_for_depth(depth);
     const chrome::Look look{depth};
     const bool elementary = skin == chrome::Skin::Elementary;
     const bool themed = skin == chrome::Skin::OS4 || elementary;
@@ -2788,7 +2796,7 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
             gfx.set_pens(rp, 0, 0, ndk::JAM1);
             gfx.rect_fill(rp, left, top, right, bottom);
         }
-        draw_checkbox(rp, left, top, right, bottom, selected);
+        draw_checkbox(rp, left, top, right, bottom, selected, skin);
     } else if (themed) {
         gfx.set_pens(rp, 0, 0, ndk::JAM1);
         gfx.rect_fill(rp, left, top, right, bottom);
@@ -2890,8 +2898,7 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     const bool inside = (place & PLACETEXT_IN) != 0;
     u8 ink = inside && selected ? kFillTextPen : kTextPen;
     if (themed && (kind == BUTTON_KIND || kind == CYCLE_KIND || inside)) {
-        ink = look(disabled ? (elementary ? chrome::kMenuGhostPen : chrome::kTrack)
-                            : chrome::kFrameDark);
+        ink = look(disabled ? chrome::kMenuGhostPen : chrome::kFrameDark);
     }
     gfx.set_pens(rp, ink, 0, ndk::JAM1);
     gfx.move(rp, at.x, at.y);

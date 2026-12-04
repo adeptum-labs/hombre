@@ -63,9 +63,6 @@ void paint_os4_bar(const Surface&, const WindowChrome&, const Title&);
 void paint_el_window(const Surface&, const WindowChrome&, const Title&,
                      const Rect* keep = nullptr);
 void paint_el_bar(const Surface&, const WindowChrome&, const Title&);
-// The body of a title-bar button: rounded, shaded and outlined, the shading
-// of a held knob while pressed.
-void paint_bar_button_body(const Surface&, const Look&, const Rect&, bool pressed);
 
 // The modern depth button of a title bar width pixels wide: rounded, shaded
 // and outlined, the two sheets of its glyph in front. Held down, it takes

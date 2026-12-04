@@ -388,7 +388,7 @@ void read_pens(native::Bus& bus, u32 draw_info, u16 (&pens)[kPenCount]) {
 }
 
 void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& box_rect,
-          u32 state, const u16* pens) {
+          u32 state, const u16* pens, chrome::Skin skin) {
     if (rp == 0 || pens == nullptr || box_rect.x1 < box_rect.x0 || box_rect.y1 < box_rect.y0) {
         return;
     }
@@ -404,7 +404,6 @@ void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& b
         return;
     }
     const u32 depth = chrome::rastport_depth(bus, rp);
-    const chrome::Skin skin = chrome::skin_for_depth(depth);
     const chrome::Look look{depth};
     if (skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary) {
         const bool elementary = skin == chrome::Skin::Elementary;

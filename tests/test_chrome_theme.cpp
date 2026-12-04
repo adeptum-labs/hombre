@@ -24,6 +24,7 @@
 #include "bitmap_surface.hpp"
 #include "check.hpp"
 #include "libs/chrome_palette.hpp"
+#include "libs/chrome_skins.hpp"
 #include "libs/chrome_theme.hpp"
 
 #include <cstring>
@@ -87,12 +88,12 @@ void the_skins_round_their_corners_and_cast_shadows() {
 }
 
 constexpr u32 kOs4Pens[chrome::kDerivedCount] = {
-    0xF2F3F6, 0xE3E6EB, 0xD3D7DF, 0xC4C9D3,
-    0xEEF0F3, 0x000000, 0xFFFFFF, 0x8C929D,
-    0xDCE7F7, 0xC9D9F2, 0xB0C6EA, 0x9FB9E4, 0x4F7AC4, 0x4770B9, 0x3F66AD, 0x365BA0,
-    0xF4F5F7, 0xE8EAEE, 0xDCDFE5, 0xCED2DA, 0xC0C5CE, 0xB0B6C1,
-    0x1B1F27, 0xFFFFFF, 0xE0605A, 0x9A3330,
-    0xFBFCFD, 0xE4E7EC, 0xC6CBD4, 0x9AA1AD, 0x000000, 0x4C515B,
+    0xF4F3F1, 0xE9E7E4, 0xDDDBD8, 0xCFCDCA,
+    0xF0EEEA, 0x000000, 0x000000, 0x8E8C89,
+    0xC4D9F5, 0xABC7EE, 0x92B4E6, 0x79A0DB, 0x5E8ACB, 0x527EC0, 0x4671B4, 0x2D5193,
+    0xF7F5F2, 0xF2F0EC, 0xECE9E5, 0xDAD9D7, 0xCFCFCF, 0xC4C4C5,
+    0x1B2040, 0xFFFFFF, 0xE02828, 0xA02020,
+    0xF6F6F6, 0xDEDEDE, 0xBABABC, 0x8C8C90, 0x000000, 0x4A4C5C,
 };
 
 constexpr u32 kElementaryPens[chrome::kDerivedCount] = {
@@ -141,9 +142,12 @@ void the_theme_palette_follows_pens_or_the_table() {
         u32 pens_out[chrome::kDerivedCount]{};
         chrome::theme_palette(theme, nullptr, null_out);
         chrome::theme_palette(theme, pens, pens_out);
-        CHECK_EQ(std::memcmp(null_out, pens_out, sizeof null_out), 0);
         const u32* expected = theme == chrome::Theme::OS4 ? kOs4Pens : kElementaryPens;
         CHECK_EQ(std::memcmp(null_out, expected, sizeof null_out), 0);
+        CHECK(std::memcmp(null_out, pens_out, sizeof null_out) != 0);
+        u32 default_out[chrome::kDerivedCount]{};
+        chrome::theme_palette(theme, chrome::kDefaultPenRgb, default_out);
+        CHECK_EQ(std::memcmp(default_out, expected, sizeof default_out), 0);
     }
 }
 
@@ -193,11 +197,11 @@ void the_monitor_palette_has_the_new_columns() {
         CHECK_EQ(rgb[1], 0x000000u);
         CHECK_EQ(rgb[2], 0xFFFFFFu);
         CHECK_EQ(rgb[3], 0x6688BBu);
-        CHECK_EQ(rgb[4], theme == chrome::Theme::OS4 ? 0x6C83A6u : 0x485A6Cu);
+        CHECK_EQ(rgb[4], theme == chrome::Theme::OS4 ? 0x445E88u : 0x485A6Cu);
         CHECK_EQ(rgb[4], chrome::monitor_theme_backdrop(theme, nullptr));
     }
     monitor_palette(rgb, chrome::Theme::OS4);
-    CHECK_EQ(rgb[5], 0x7F8794u);
+    CHECK_EQ(rgb[5], 0x9A9792u);
     monitor_palette(rgb, chrome::Theme::Elementary);
     constexpr u32 kFixed[11] = {
         0x485A6C, 0x2F3B47, 0x384654, 0x3F4F5F, 0x445566, 0xD9D9D9,
@@ -274,6 +278,144 @@ void the_preview_slots_hold_each_themes_colours() {
     }
 }
 
+u32 luma(u32 colour) {
+    return (54 * ((colour >> 16) & 0xFF) + 183 * ((colour >> 8) & 0xFF) +
+            19 * (colour & 0xFF)) >> 8;
+}
+
+bool clear_of(u32 ink, const u32* grounds, u32 count, u32 need) {
+    for (u32 i = 0; i < count; ++i) {
+        const u32 a = luma(ink);
+        const u32 b = luma(grounds[i]);
+        const u32 distance = a > b ? a - b : b - a;
+        if (distance < need) {
+            return false;
+        }
+    }
+    return true;
+}
+
+u32 farthest(u32 one, u32 other) {
+    u32 far = 0;
+    for (u32 i = 0; i < 3; ++i) {
+        const u32 a = (one >> (16 - 8 * i)) & 0xFF;
+        const u32 b = (other >> (16 - 8 * i)) & 0xFF;
+        const u32 distance = a > b ? a - b : b - a;
+        if (distance > far) {
+            far = distance;
+        }
+    }
+    return far;
+}
+
+struct SamplePalette {
+    const char* name;
+    u32 pen[chrome::kDrawInfoPens];
+};
+
+constexpr SamplePalette kSamples[] = {
+    {"sand", {0xAAAAAA, 0x000000, 0x201000, 0xFFF8E0, 0x201000, 0xC06030, 0x201000,
+              0xC8B080, 0xFFFFFF, 0x201000, 0xFFF8E0, 0x000000}},
+    {"dark", {0xAAAAAA, 0x000000, 0xD0D0D0, 0xD0D0D0, 0x000000, 0x2868B0, 0xFFFFFF,
+              0x404448, 0xFFFFFF, 0xD0D0D0, 0x202428, 0x000000}},
+    {"yellow", {0xAAAAAA, 0x000000, 0x000000, 0xFFFFFF, 0x000000, 0xFFD020, 0x000000,
+                0xAAAAAA, 0xFFFFFF, 0x000000, 0xFFFFFF, 0x000000}},
+    {"flat", {0xAAAAAA, 0x000000, 0x808080, 0x909090, 0x808080, 0x8C8C8C, 0x808080,
+              0x888888, 0xFFFFFF, 0x808080, 0x909090, 0x000000}},
+};
+
+void the_sample_palettes_follow_the_rules() {
+    const auto index = [](u8 pen) { return pen - chrome::kDerivedBase; };
+    u32 sand[chrome::kDerivedCount]{};
+    chrome::monitor_theme_palette(chrome::Theme::OS4, kSamples[0].pen, sand);
+    CHECK_EQ(sand[index(chrome::kActiveBar4)], 0xD06228u);
+    CHECK_EQ(sand[index(chrome::kActiveBar7)], 0x982900u);
+    CHECK_EQ(sand[index(chrome::kMenuLitPen)], 0x201000u);
+    u32 elementary_sand[chrome::kDerivedCount]{};
+    chrome::monitor_theme_palette(chrome::Theme::Elementary, kSamples[0].pen,
+                                  elementary_sand);
+    CHECK_EQ(elementary_sand[index(chrome::kActiveBar4)], 0xEB6100u);
+    CHECK_EQ(elementary_sand[index(chrome::kMenuLitPen)], 0xFFF8E0u);
+    u32 yellow[chrome::kDerivedCount]{};
+    chrome::monitor_theme_palette(chrome::Theme::OS4, kSamples[2].pen, yellow);
+    CHECK_EQ(yellow[index(chrome::kActiveBar4)], 0xFFD218u);
+    CHECK_EQ(yellow[index(chrome::kActiveBar7)], 0x000000u);
+    u32 elementary_yellow[chrome::kDerivedCount]{};
+    chrome::monitor_theme_palette(chrome::Theme::Elementary, kSamples[2].pen,
+                                  elementary_yellow);
+    CHECK_EQ(elementary_yellow[index(chrome::kActiveBar4)], 0xFFD100u);
+    CHECK_EQ(elementary_yellow[index(chrome::kMenuLitPen)], 0x000000u);
+
+    for (const SamplePalette& sample : kSamples) {
+        u32 out[chrome::kDerivedCount]{};
+        chrome::monitor_theme_palette(chrome::Theme::OS4, sample.pen, out);
+        const u32 ab4 = out[index(chrome::kActiveBar4)];
+        const u32 ab7 = out[index(chrome::kActiveBar7)];
+        const u32 ib0 = out[index(chrome::kInactiveBar0)];
+        const u32 ib2 = out[index(chrome::kInactiveBar2)];
+        const u32 ib3 = out[index(chrome::kInactiveBar3)];
+        const u32 ib5 = out[index(chrome::kInactiveBar5)];
+        const u32 mp = out[index(chrome::kMenuPaperPen)];
+        const u32 ml = out[index(chrome::kMenuLabelPen)];
+        const u32 mlit = out[index(chrome::kMenuLitPen)];
+        const u32 mg = out[index(chrome::kMenuGhostPen)];
+        const u32 fd = out[index(chrome::kFrameDark)];
+        const u32 ta = out[index(chrome::kTitleActive)];
+        const u32 ti = out[index(chrome::kTitleInactive)];
+        const u32 cr = out[index(chrome::kCloseRing)];
+        const u32 close = out[index(chrome::kCloseFill)];
+        CHECK(farthest(ab4, ib2) >= 40);
+        CHECK(farthest(ab4, ib3) >= 40);
+        const u32 surfaces[2] = {ib0, ib5};
+        CHECK(clear_of(fd, surfaces, 2, 96));
+        const u32 titles[2] = {out[index(chrome::kActiveBar0)],
+                               out[index(chrome::kActiveBar6)]};
+        CHECK(clear_of(ta, titles, 2, 96));
+        CHECK(clear_of(ti, surfaces, 2, 64));
+        const u32 selection[2] = {out[index(chrome::kActiveBar2)], ab4};
+        CHECK(clear_of(mlit, selection, 2, 96));
+        const u32 tab[2] = {out[index(chrome::kActiveBar0)],
+                            out[index(chrome::kActiveBar2)]};
+        CHECK(clear_of(ab7, tab, 2, 96));
+        const u32 menu[1] = {mp};
+        CHECK(clear_of(ml, menu, 1, 96));
+        const u32 bar[3] = {mp, out[index(chrome::kScreenBar0)],
+                            out[index(chrome::kScreenBar3)]};
+        CHECK(clear_of(ml, bar, 3, 96));
+        const u32 ghost[2] = {ib3, ib5};
+        CHECK(clear_of(mg, ghost, 2, 40));
+        const u32 warning[2] = {ib2, ib3};
+        if (std::strcmp(sample.name, "dark") != 0) {
+            CHECK(clear_of(cr, warning, 2, 64));
+        }
+        const u32 group[1] = {ib2};
+        CHECK(clear_of(close, group, 1, 64));
+    }
+}
+
+void the_os4_bar_shades_thirteen_rows() {
+    constexpr u8 kActive[13] = {
+        chrome::kActiveBar2, chrome::kActiveBar6, chrome::kActiveBar6,
+        chrome::kActiveBar5, chrome::kActiveBar5, chrome::kActiveBar4,
+        chrome::kActiveBar3, chrome::kActiveBar3, chrome::kActiveBar2,
+        chrome::kActiveBar1, chrome::kActiveBar1, chrome::kActiveBar0,
+        chrome::kActiveBar7,
+    };
+    constexpr u8 kInactive[13] = {
+        chrome::kInactiveBar0, chrome::kInactiveBar4, chrome::kInactiveBar4,
+        chrome::kInactiveBar4, chrome::kInactiveBar3, chrome::kInactiveBar3,
+        chrome::kInactiveBar2, chrome::kInactiveBar2, chrome::kInactiveBar1,
+        chrome::kInactiveBar1, chrome::kInactiveBar0, chrome::kInactiveBar0,
+        chrome::kInactiveBar5,
+    };
+    for (u32 row = 0; row < 13; ++row) {
+        CHECK_EQ(static_cast<u32>(chrome::os4_bar_pen(row, 13, true)), kActive[row]);
+        CHECK_EQ(static_cast<u32>(chrome::os4_bar_pen(row, 13, false)), kInactive[row]);
+    }
+    CHECK_EQ(static_cast<u32>(chrome::os4_bar_pen(0, 2, true)), chrome::kActiveBar4);
+    CHECK_EQ(static_cast<u32>(chrome::os4_bar_pen(0, 2, false)), chrome::kInactiveBar2);
+}
+
 void the_pens_a_palette_names_are_read() {
     const u32 pens[chrome::kDrawInfoPens] = {
         0x201000, 0x000000, 0x201000, 0xFFF8E0, 0x201000, 0xC06030,
@@ -306,6 +448,8 @@ int main() {
     the_monitor_palette_has_the_new_columns();
     the_monitor_theme_tables_hold_the_defaults();
     the_preview_slots_hold_each_themes_colours();
+    the_sample_palettes_follow_the_rules();
+    the_os4_bar_shades_thirteen_rows();
     the_pens_a_palette_names_are_read();
     return check::finish("test_chrome_theme");
 }

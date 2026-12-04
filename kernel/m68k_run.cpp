@@ -104,6 +104,8 @@ namespace {
 
 using m68k::ExitReason;
 
+void monitor_pen_watch(void*, const u32* pen_rgb);
+
 constexpr u64 page_size = 4096;
 // Generated code; the translator starts over when it is full.
 constexpr u64 code_region_bytes = 2ull << 20;
@@ -530,6 +532,7 @@ void open_amiga_screen(const BootInfo& info) {
     intuition.set_gadget_press(&GadTools::press_gadget);
     intuition.set_gadget_prop_code(&GadTools::prop_gadget_moved);
     intuition.set_gadget_wheel(&GadTools::wheel_gadget);
+    intuition.set_pen_watch(&monitor_pen_watch, nullptr);
     gadtools.set_intuition(&intuition);
     constexpr char title[] = "Hombre Workbench";
     const u32 new_screen = exec.alloc_mem(ndk::NewScreen_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
@@ -1447,6 +1450,10 @@ void make_sys_dir(const char* path) {
 
 // Runs from a poll, on whatever process it interrupted: the IoErr that
 // process had is put back once the files are written.
+void monitor_pen_watch(void*, const u32* pen_rgb) {
+    monitor_set_pens(pen_rgb);
+}
+
 void save_monitor_theme(chrome::Theme theme) {
     char line[32]{};
     const u32 bytes = monitor_prefs::format_theme(theme, line, sizeof line);
