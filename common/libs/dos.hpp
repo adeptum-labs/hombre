@@ -1554,6 +1554,9 @@ private:
     // Guest addresses.
     u32 base_ = 0;
     u32 block_ = 0;
+    // The stub a BCPL command's initial A5 points at: a native that ends it
+    // as unsupported.
+    u32 bcpl_stub_ = 0;
     u32 root_ = 0;
     u32 volume_node_[kMaxDrives]{};
     u32 ram_volume_node_ = 0;

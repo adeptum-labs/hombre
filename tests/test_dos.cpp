@@ -303,6 +303,15 @@ std::vector<u8> unknown_command() {
     return hunk_file(a.build());
 }
 
+// A BCPL command's startup: A2's globals, then the first jump through A5,
+// where AmigaDOS puts the BCPL runtime for such a program.
+std::vector<u8> bcpl_command() {
+    Asm a;
+    // MOVEA.L 356(A2),A4 ; MOVEQ #12,D0 ; JSR (A5) ; RTS
+    a.op({0x286A, 0x0164, 0x700C, 0x4E95, 0x4E75});
+    return hunk_file(a.build());
+}
+
 // Stores A0, D0, 4(A7), A7 and (A7) at kOut.
 std::vector<u8> entry_command() {
     Asm a;
@@ -1171,6 +1180,21 @@ void command_writes_to_the_console() {
     CHECK(g_dos.run_command("c:hello", "", result, kBlocks));
     CHECK(g_console == "hi\nhi\n");
     CHECK(r.chunks() == before);
+}
+
+// A BCPL command jumps through the A5 AmigaDOS gives it, where a BCPL
+// runtime would be. There is none: the command ends with the message and
+// return code 5, which does not stop a script.
+void a_bcpl_command_ends_with_a_message() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", bcpl_command()});
+    Rig r(files);
+    u32 result = 0;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 5u);
+    CHECK(g_console == "C:Bcpl is a BCPL program, which is not supported\n");
+    CHECK(logged("dos: C:Bcpl is a BCPL program, which is not supported"));
+    CHECK_EQ(r.cpu().exit, ExitReason::None);
 }
 
 void command_entry_state() {
@@ -10239,6 +10263,7 @@ int main() {
     layout_matches_the_ndk();
     dos_library_is_built();
     command_writes_to_the_console();
+    a_bcpl_command_ends_with_a_message();
     command_entry_state();
     exit_ends_the_command();
     unknown_vector_ends_the_run();
