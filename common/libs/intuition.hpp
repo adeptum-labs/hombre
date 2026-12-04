@@ -865,6 +865,10 @@ private:
         Rect held = {0, 0, -1, -1};
         u8 strong_shade[256]{};
         u8 light_shade[256]{};
+        // The colours of the chrome pens as Intuition last wrote them: a
+        // pen that differs from them was changed by a program.
+        u32 chrome_rgb[chrome::kDerivedCount]{};
+        bool chrome_rgb_known = false;
         // The planes of the screen's bitmap as compose last left them, a
         // planar screen's only, and the planes they were copied from. What
         // differs from them was written into the bitmap by other means.
@@ -1184,9 +1188,12 @@ private:
     // The colours the screen's DrawInfo pens have, in DrawInfo's order.
     // False when they cannot be read.
     bool screen_pen_rgb(ScreenRecord& rec, u32* pen_rgb);
-    // Whether each of the screen's chrome pens has the colour the theme
-    // gives it on that screen.
-    bool chrome_pens_intact(ScreenRecord& rec, chrome::Theme theme);
+    // Whether each of the screen's chrome pens still has the colour
+    // Intuition last wrote into it.
+    bool chrome_pens_intact(ScreenRecord& rec);
+    // Keeps the colours the screen's chrome pens have now as those
+    // Intuition wrote.
+    void remember_chrome_pens(ScreenRecord& rec);
     // Gives every chrome pen of the screen its colour in palette and marks
     // the palette changed.
     void write_chrome_palette(ScreenRecord& rec, const u32* palette);

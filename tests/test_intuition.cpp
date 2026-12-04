@@ -13005,6 +13005,151 @@ void a_theme_change_leaves_a_classic_screen_alone() {
     r.intuition.run_input();
 }
 
+// A theme is changed by the input task, never by whoever asks for it, and a
+// pick back to the theme in use while another waits is kept.
+void a_theme_change_waits_for_the_input_task() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    CHECK(chrome::theme() == chrome::Theme::Hombre);
+
+    r.intuition.set_theme(chrome::Theme::AmigaOS4);
+    CHECK(chrome::theme() == chrome::Theme::Hombre);
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+    CHECK(chrome::theme() == chrome::Theme::Hombre);
+
+    r.intuition.set_theme(chrome::Theme::Elementary);
+    r.intuition.run_input();
+    CHECK(chrome::theme() == chrome::Theme::Elementary);
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+    CHECK(chrome::theme() == chrome::Theme::Hombre);
+}
+
+// A program that changes the four base pens of the Workbench screen leaves
+// the chrome pens Intuition wrote as they were: a new theme still
+// recolours them.
+void a_theme_change_recolours_after_the_base_pens_change() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+    const u32 colours = r.get32(map + cm_ColorTable);
+    const u32 low = r.get32(map + cm_LowColorBits);
+    const u32 hombre_bar = colormap_rgb24(r, map, chrome::kActiveBar0);
+    for (u32 pen = 0; pen < 4; ++pen) {
+        r.put16(colours + pen * 2, 0x0123 + pen);
+        r.put16(low + pen * 2, 0x0456 + pen);
+    }
+    r.intuition.set_theme(chrome::Theme::AmigaOS4);
+    r.intuition.run_input();
+    CHECK(chrome::theme() == chrome::Theme::AmigaOS4);
+    CHECK(colormap_rgb24(r, map, chrome::kActiveBar0) != hombre_bar);
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+}
+
+// An Elementary button frame shows its pressed face while selected; with
+// only its edges, it draws the border alone.
+void an_elementary_button_frame_shows_its_pressed_face() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, screen, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    r.cpu().a[0] = screen;
+    CHECK(r.result(Base::Intuition, intuition_lvo::GetScreenDrawInfo) != 0);
+    const u32 button = bo.new_object(
+        bo.find_class_named("frameiclass"), 0,
+        r.tags(kTagList, {{IA_FrameType, FRAME_BUTTON}, {IA_Width, 40}, {IA_Height, 14},
+                          {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    chrome::set_theme(chrome::Theme::Elementary);
+    const i32 left = 40;
+    const i32 top = 30;
+    draw_image_state_at(r, rp, button, left, top, IDS_NORMAL);
+    CHECK_EQ(window_pixel(r, window, left + 20, top + 7),
+             static_cast<u32>(chrome::kInactiveBar0));
+    draw_image_state_at(r, rp, button, left, top, IDS_SELECTED);
+    CHECK_EQ(window_pixel(r, window, left + 20, top + 7),
+             static_cast<u32>(chrome::kInactiveBar4));
+    CHECK_EQ(window_pixel(r, window, left + 20, top + 1),
+             static_cast<u32>(chrome::kInactiveBar5));
+    CHECK_EQ(window_pixel(r, window, left, top + 7), static_cast<u32>(chrome::kTrack));
+
+    // Only the edges: the inside keeps what the pressed face left there.
+    const u32 set[] = {OM_SET, r.tags(kTagList, {{IA_EdgesOnly, 1}, {TAG_DONE, 0}}), 0};
+    bo.send(bo.class_of(button), button, set, 3);
+    draw_image_state_at(r, rp, button, left, top, IDS_NORMAL);
+    CHECK_EQ(window_pixel(r, window, left + 20, top + 7),
+             static_cast<u32>(chrome::kInactiveBar4));
+    CHECK_EQ(window_pixel(r, window, left, top + 7), static_cast<u32>(chrome::kTrack));
+    chrome::set_theme(chrome::Theme::Hombre);
+    bo.dispose_object(button);
+}
+
+// The gadgets of a requester Request shows are drawn again in the new
+// theme, over the window's own.
+void a_requester_gadget_is_drawn_again_for_a_new_theme() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    put_new_window(r, kNewWindow, 50, 50, 300, 150, WFLG_ACTIVATE, 0, screen, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    r.cpu().a[0] = screen;
+    CHECK(r.result(Base::Intuition, intuition_lvo::GetScreenDrawInfo) != 0);
+    const u32 button = bo.new_object(
+        bo.find_class_named("frameiclass"), 0,
+        r.tags(kTagList, {{IA_FrameType, FRAME_BUTTON}, {IA_Width, 60}, {IA_Height, 16},
+                          {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    const u32 req_gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, req_gad, 0, 10, 10, 60, 16, GFLG_GADGIMAGE, GACT_RELVERIFY | GACT_ENDGADGET,
+               GTYP_BOOLGADGET | 0x1000, 0);
+    r.put32(req_gad + gg_GadgetRender, button);
+    const u32 req = kBuffer + 0x100;
+    r.cpu().a[0] = req;
+    r.call(Base::Intuition, intuition_lvo::InitRequester);
+    r.put16(req + 4, 20);
+    r.put16(req + 6, 30);
+    r.put16(req + 8, 120);
+    r.put16(req + 10, 60);
+    r.put32(req + 16, req_gad);
+    r.put8(req + 30, 0);
+    r.cpu().a[0] = req;
+    r.cpu().a[1] = window;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::Request), 1u);
+    // The left edge of the button, half way down: 20,30 plus 10,10 plus 0,8.
+    const i32 x = 30;
+    const i32 y = 48;
+    CHECK(window_pixel(r, window, x, y) != static_cast<u32>(chrome::kTrack));
+
+    r.intuition.set_theme(chrome::Theme::Elementary);
+    r.intuition.run_input();
+    CHECK_EQ(window_pixel(r, window, x, y), static_cast<u32>(chrome::kTrack));
+
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+    CHECK(window_pixel(r, window, x, y) != static_cast<u32>(chrome::kTrack));
+    r.cpu().a[0] = req;
+    r.cpu().a[1] = window;
+    r.call(Base::Intuition, intuition_lvo::EndRequest);
+    bo.dispose_object(button);
+}
+
 // A system requester keeps its text, and its body is painted again in the
 // new theme.
 void a_requester_body_is_painted_again_for_a_new_theme() {
@@ -13376,5 +13521,9 @@ int main() {
     a_theme_change_keeps_the_pens_a_program_changed();
     a_theme_change_leaves_a_classic_screen_alone();
     a_requester_body_is_painted_again_for_a_new_theme();
+    a_theme_change_waits_for_the_input_task();
+    a_theme_change_recolours_after_the_base_pens_change();
+    a_requester_gadget_is_drawn_again_for_a_new_theme();
+    an_elementary_button_frame_shows_its_pressed_face();
     return check::finish("test_intuition");
 }

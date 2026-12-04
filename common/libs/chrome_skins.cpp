@@ -214,6 +214,19 @@ void el_prop_knob(const Surface& surface, const Look& look, const Rect& knob, bo
         return;
     }
     const u8 pen = look(held ? kFrameDark : kKnob2);
+    // Too short along its travel for the pill's rounded ends, which would
+    // leave a speck of a few pixels, the knob is a bar as thick as a long
+    // one's middle.
+    constexpr i32 kShortKnob = 8;
+    if ((along_x ? w : h) < kShortKnob) {
+        const i32 edge = (along_x ? h : w) < 10 ? 1 : 3;
+        if (along_x) {
+            fill(surface, knob.x0 + 1, knob.y0 + edge, knob.x1 - 1, knob.y1 - edge, pen);
+        } else {
+            fill(surface, knob.x0 + edge, knob.y0 + 1, knob.x1 - edge, knob.y1 - 1, pen);
+        }
+        return;
+    }
     if (along_x) {
         const i32 edge = h < 10 ? 1 : 3;
         for (i32 x = knob.x0 + 1; x < knob.x1; ++x) {

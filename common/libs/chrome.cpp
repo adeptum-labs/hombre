@@ -417,6 +417,9 @@ struct MenuPens {
     u8 highlight;
     i32 highlight_steps;
     Look look;
+    // A classic menu on a screen of five planes or more paints its
+    // highlight in the highlight pen instead of complementing the box.
+    bool classic_paint;
 };
 
 // The classic menu is the screen bar's pens: BARBLOCKPEN paper, BARDETAILPEN
@@ -439,7 +442,8 @@ MenuPens menu_pens(Skin skin, u32 depth, const DrawInfoPens& drawinfo) {
                         true,
                         kActiveBar0,
                         8,
-                        look};
+                        look,
+                        false};
     }
     if (skin == Skin::AmigaOS4) {
         return MenuPens{true,
@@ -456,7 +460,8 @@ MenuPens menu_pens(Skin skin, u32 depth, const DrawInfoPens& drawinfo) {
                         true,
                         kActiveBar4,
                         4,
-                        look};
+                        look,
+                        false};
     }
     if (skin == Skin::Elementary) {
         return MenuPens{true,
@@ -473,22 +478,33 @@ MenuPens menu_pens(Skin skin, u32 depth, const DrawInfoPens& drawinfo) {
                         false,
                         kActiveBar4,
                         1,
-                        look};
+                        look,
+                        false};
     }
     const u8 block = static_cast<u8>(drawinfo.pen[BarBlockPen]);
     const u8 detail = static_cast<u8>(drawinfo.pen[BarDetailPen]);
     const u8 trim = static_cast<u8>(drawinfo.pen[BarTrimPen]);
+    // Complementing every plane of a deep screen lands on pens of no
+    // relation to the bar's: there the highlight is a BARDETAILPEN bar with
+    // BARBLOCKPEN text.
+    if (depth >= 5) {
+        return MenuPens{false, block, detail, detail, block, detail, trim, detail, detail,
+                        detail, detail, false, detail, 1, look, true};
+    }
     return MenuPens{false, block, detail, detail, detail, detail, trim, detail, detail,
-                    detail, detail, false, kActiveBar0, 8, look};
+                    detail, detail, false, kActiveBar0, 8, look, false};
 }
 
 // The highlight under an item or the open title: the active title bar
-// gradient. The classic highlight is made once the text is drawn.
+// gradient, or the classic highlight pen on a deep screen. The other
+// classic highlight is made once the text is drawn.
 void draw_highlight(Bus& b, const raster::Bitmap& bitmap, const raster::Clip& clip,
                     const Rect& r, const MenuPens& pens) {
     if (pens.modern) {
         fill_rounded(b, bitmap, clip, r, kMenuCornerRadius, pens.look, pens.highlight,
                      pens.highlight_steps);
+    } else if (pens.classic_paint) {
+        fill(b, bitmap, clip, r.x0, r.y0, r.x1, r.y1, pens.highlight);
     }
 }
 
@@ -500,7 +516,7 @@ void finish_classic_entry(const MenuTarget& t, const Rect& r, bool highlighted, 
     if (pens.modern) {
         return;
     }
-    if (highlighted) {
+    if (highlighted && !pens.classic_paint) {
         raster::complement_rect(t.b, t.bitmap, t.clip, r, (1u << t.bitmap.depth) - 1);
     } else if (ghosted) {
         ghost(t.b, t.bitmap, t.clip, r, pens.paper);
@@ -553,7 +569,7 @@ void draw_menu_items(const MenuTarget& t, const menu_layout::Item* items, const 
         u8 label = pens.label;
         u8 shortcut = pens.shortcut;
         if (highlighted) {
-            draw_highlight(b, bitmap, clip, lit, pens);
+            draw_highlight(b, bitmap, clip, pens.modern ? lit : row, pens);
             label = pens.lit;
             shortcut = pens.lit;
         } else if (ghosted && pens.modern) {
@@ -889,7 +905,10 @@ void draw_menu(Graphics& graphics, Bus& b, const raster::Bitmap& bitmap, const R
         const bool open = static_cast<i32>(i) == menu.selected_title && enabled;
         u8 pen = pens.title;
         if (open) {
-            draw_highlight(b, bitmap, clip, Rect{title.x0, 2, title.x1, line - 2}, pens);
+            draw_highlight(b, bitmap, clip,
+                           pens.modern ? Rect{title.x0, 2, title.x1, line - 2}
+                                       : Rect{title.x0, 0, title.x1, line - 1},
+                           pens);
             pen = pens.lit;
         } else if (!enabled && pens.modern) {
             pen = pens.ghost;

@@ -461,6 +461,78 @@ void menu_scenes(GfxRig& r) {
     }
 }
 
+// The classic menu on a screen of five planes or more: the highlighted item
+// is a BARDETAILPEN bar with BARBLOCKPEN text, not the box complemented,
+// which on so many planes lands on pens of no relation to the bar's.
+void classic_menu_highlight_on_a_deep_screen(GfxRig& r) {
+    constexpr i32 kW = 220;
+    constexpr i32 kH = 140;
+    const u32 title_name = r.str(kMenuTitle, "File");
+    const u32 label = r.str(kCheckedLabel, "Item");
+    const menu_layout::Title titles[1] = {{0, 64, 0, title_name, menu_layout::kTitleEnabled}};
+    const menu_layout::Item items[2] = {
+        {0, 0, 110, 10, 0, label, 0, 0,
+         static_cast<u16>(menu_layout::kItemText | menu_layout::kItemEnabled), 0},
+        {0, 10, 110, 10, 0, label, 0, 0,
+         static_cast<u16>(menu_layout::kItemText | menu_layout::kItemEnabled), 0},
+    };
+    const chrome::DrawInfoPens pens = default_pens();
+    const u32 block = pens.pen[sysimage::BarBlockPen];
+    const u32 detail = pens.pen[sysimage::BarDetailPen];
+    chrome::set_theme(chrome::Theme::Workbench31);
+    for (const u32 depth : {8u, 5u}) {
+        const Canvas c = make_canvas(r, kW, kH, depth);
+        const menu_layout::Geometry g = menu_layout::compute(
+            titles, 1, items, 2, nullptr, 0, chrome::Metrics{}.bar_height() + 1, 0, 2, kW);
+        chrome::MenuChrome m{};
+        m.width = kW;
+        m.titles = titles;
+        m.title_rects = g.title;
+        m.title_count = 1;
+        m.selected_title = 0;
+        m.box = g.box;
+        m.items = items;
+        m.item_rects = g.item;
+        m.item_count = 2;
+        m.selected_item = 1;
+        m.selected_sub = -1;
+        m.depth = depth;
+        m.bar_height = chrome::Metrics{}.bar_height();
+        m.metrics = chrome::Metrics{};
+        m.bitmap_addr = c.bitmap;
+        m.pens = pens;
+        native::Bus b(r.machine);
+        raster::Bitmap bitmap{};
+        CHECK(raster::load_bitmap(b, c.bitmap, bitmap));
+        chrome::draw_menu(r.graphics, b, bitmap, Rect{0, 0, kW - 1, kH - 1}, m);
+        const auto pixel = [&](i32 x, i32 y) {
+            r.cpu().a[1] = c.rp;
+            r.cpu().d[0] = static_cast<u32>(x);
+            r.cpu().d[1] = static_cast<u32>(y);
+            return r.result(Base::Graphics, graphics_lvo::ReadPixel);
+        };
+        const Rect lit = g.item[1];
+        u32 bar = 0;
+        u32 text = 0;
+        for (i32 y = lit.y0; y <= lit.y1; ++y) {
+            for (i32 x = lit.x0; x <= lit.x1; ++x) {
+                const u32 pen = pixel(x, y);
+                CHECK(pen == detail || pen == block);
+                bar += pen == detail;
+                text += pen == block;
+            }
+        }
+        CHECK(bar > text);
+        CHECK(text != 0);
+        // The open title is lit the same way.
+        CHECK_EQ(pixel(g.title[0].x0, 0), detail);
+        // An item not highlighted keeps the BARBLOCKPEN paper.
+        CHECK_EQ(pixel(g.item[0].x0 + 1, g.item[0].y0), block);
+        free_canvas(r, c);
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
 // A scene under a theme other than the default: its hash is printed for
 // the goldens to be recorded, and every painted pixel must be a pen of the
 // screen's chrome range or the pen 0 ground.
@@ -652,6 +724,7 @@ int main() {
     menu_scenes(r);
     requester_scenes(r);
     skin_scenes(r);
+    classic_menu_highlight_on_a_deep_screen(r);
     CHECK_EQ(g_mismatches, 0u);
     return check::finish("test_chrome_pixels");
 }

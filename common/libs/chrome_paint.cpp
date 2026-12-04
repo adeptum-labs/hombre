@@ -76,9 +76,12 @@ void draw_size_gadget(const Surface& surface, const Look& look, i32 width, i32 h
 
 // True when a window clears its top corners and compose cuts them off.
 bool window_rounded(const WindowChrome& w, Skin skin) {
+    // The Elementary corners cut five pixels in from each side of the top
+    // row, which a window narrower than eleven has no room for.
+    const i32 min_width = skin == Skin::Elementary ? 11 : 7;
     return has_rounded_corners(skin) &&
-           (w.flags & (ndk::WFLG_BORDERLESS | ndk::WFLG_BACKDROP)) == 0 && w.width >= 7 &&
-           w.height >= 4;
+           (w.flags & (ndk::WFLG_BORDERLESS | ndk::WFLG_BACKDROP)) == 0 &&
+           w.width >= min_width && w.height >= 4;
 }
 
 void draw_rounded_outline(const Surface& surface, const Rect& box, i32 radius, u8 pen) {
@@ -645,8 +648,13 @@ i32 el_own_start(i32 row) {
     return max_i32(kElTopInsets[row], prev - 1) + 1;
 }
 
-void el_bar_row(const Surface& surface, const Look& look, i32 width, i32 row, u8 pen) {
+void el_bar_row(const Surface& surface, const Look& look, i32 width, i32 row, u8 pen,
+                bool rounded) {
     const i32 right = width - 1;
+    if (!rounded) {
+        fill(surface, 1, row, right - 1, row, pen);
+        return;
+    }
     if (row < 5 && row > 0) {
         const i32 ins = kElTopInsets[row];
         const i32 end = max_i32(ins, kElTopInsets[row - 1] - 1);
@@ -663,12 +671,14 @@ void draw_el_bar(const Surface& surface, const Look& look, const WindowChrome& w
     const i32 right = w.width - 1;
     const Metrics& metrics = w.metrics;
     const i32 line = metrics.bar_height();
-    el_bar_row(surface, look, w.width, 1, look(kFrameLight));
+    // The corners are cut only where the frame is rounded.
+    const bool rounded = window_rounded(w, Skin::Elementary);
+    el_bar_row(surface, look, w.width, 1, look(kFrameLight), rounded);
     for (i32 y = 2; y < line; ++y) {
         const u8 pen = w.active
                            ? static_cast<u8>(kActiveBar0 + ((y - 2) * 3) / (line - 2))
                            : static_cast<u8>(kInactiveBar2);
-        el_bar_row(surface, look, w.width, y, look(pen));
+        el_bar_row(surface, look, w.width, y, look(pen), rounded);
     }
     fill(surface, 1, line, right - 1, line, look(kTrack));
     if ((w.flags & ndk::WFLG_CLOSEGADGET) != 0) {

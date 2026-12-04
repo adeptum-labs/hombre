@@ -23,6 +23,8 @@
 
 #include "bitmap_surface.hpp"
 #include "check.hpp"
+#include "libs/chrome_paint.hpp"
+#include "libs/chrome_skins.hpp"
 #include "monitor_paint.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_ui.hpp"
@@ -341,6 +343,7 @@ void the_warning_is_painted_in_each_theme() {
     for (const MonitorTheme theme : themes) {
         Rig rig;
         rig.ui.set_theme(theme);
+        rig.layout();
         rig.snapshot.theme_failures = 1;
         const MonitorPart* notice = rig.notice();
         CHECK(notice != nullptr);
@@ -423,6 +426,85 @@ void font_one_is_six_pixels_wide() {
     CHECK(inked != 0);
 }
 
+u32 count_pen(const std::vector<u8>& pens, const Rect& box, u8 pen) {
+    u32 count = 0;
+    for (i32 y = box.y0; y <= box.y1; ++y) {
+        for (i32 x = box.x0; x <= box.x1; ++x) {
+            count += pen_at(pens, x, y) == pen;
+        }
+    }
+    return count;
+}
+
+// An Elementary knob too short along its travel for the pill's rounded ends
+// is a bar as thick as a long one, not a pill shrunk to a few pixels.
+void a_short_elementary_knob_is_a_bar() {
+    const chrome::Look look{8};
+    const u8 pen = look(chrome::kKnob2);
+    for (const bool along_x : {true, false}) {
+        std::vector<u8> pens(kMonitorWidth * kMonitorHeight, 0);
+        BitmapSurface bitmap;
+        bitmap.init(pens.data());
+        const Rect knob = along_x ? Rect{10, 10, 14, 17} : Rect{10, 10, 17, 14};
+        chrome::el_prop_knob(bitmap.surface(), look, knob, along_x, false);
+        // One pixel clear of the knob's box all round.
+        const Rect bar{knob.x0 + 1, knob.y0 + 1, knob.x1 - 1, knob.y1 - 1};
+        CHECK_EQ(count_pen(pens, bar, pen), 18u);
+        CHECK_EQ(count_pen(pens, knob, pen), 18u);
+    }
+    // A long knob keeps its rounded ends.
+    std::vector<u8> pens(kMonitorWidth * kMonitorHeight, 0);
+    BitmapSurface bitmap;
+    bitmap.init(pens.data());
+    chrome::el_prop_knob(bitmap.surface(), look, Rect{10, 10, 39, 17}, true, false);
+    CHECK(pen_at(pens, 11, 11) != pen);
+    CHECK_EQ(pen_at(pens, 25, 11), pen);
+}
+
+// The Elementary title bar cuts its top corners only where the frame is
+// rounded: a backdrop window and one too narrow for the corners are square.
+void the_elementary_bar_is_square_where_the_frame_is() {
+    const chrome::Look look{8};
+    struct Case {
+        i32 width;
+        u32 flags;
+        bool rounded;
+    };
+    const Case cases[] = {{100, 0, true}, {100, ndk::WFLG_BACKDROP, false}, {10, 0, false}};
+    for (const Case& c : cases) {
+        std::vector<u8> pens(kMonitorWidth * kMonitorHeight, 0);
+        BitmapSurface bitmap;
+        bitmap.init(pens.data());
+        chrome::WindowChrome w{};
+        w.width = c.width;
+        w.height = 40;
+        w.flags = c.flags;
+        w.active = true;
+        w.border_left = chrome::kBorderLeft;
+        w.border_top = static_cast<u32>(w.metrics.border_top());
+        w.border_right = chrome::kBorderRight;
+        w.border_bottom = chrome::kBorderBottom;
+        chrome::paint_el_bar(bitmap.surface(), w, chrome::Title{nullptr, 0});
+        CHECK_EQ(pen_at(pens, 1, 1) == look(chrome::kFrameLight), !c.rounded);
+        CHECK_EQ(pen_at(pens, c.width - 2, 1) == look(chrome::kFrameLight), !c.rounded);
+        CHECK_EQ(pen_at(pens, c.width / 2, 1), look(chrome::kFrameLight));
+    }
+}
+
+// A save that fails after the monitor closed is not shown when it opens
+// again: only a failure while it is open is.
+void a_failure_after_the_monitor_closed_is_not_shown() {
+    Rig rig;
+    rig.layout();
+    CHECK(key_press(rig.ui, rig.snapshot, kUsageT).op == MonitorOp::SetTheme);
+    rig.layout();
+    rig.snapshot.theme_failures = 1;
+    rig.ui.reset();
+    CHECK(rig.notice() == nullptr);
+    rig.snapshot.theme_failures = 2;
+    CHECK(rig.notice() != nullptr);
+}
+
 }
 
 int main() {
@@ -437,5 +519,8 @@ int main() {
     every_theme_lays_the_parts_out_alike();
     the_monitor_paint_does_not_follow_the_system_theme();
     font_one_is_six_pixels_wide();
+    a_failure_after_the_monitor_closed_is_not_shown();
+    a_short_elementary_knob_is_a_bar();
+    the_elementary_bar_is_square_where_the_frame_is();
     return check::finish("test_monitor_themes");
 }

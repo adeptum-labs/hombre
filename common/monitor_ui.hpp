@@ -429,6 +429,9 @@ private:
     u32 theme_failures_seen_ = 0;
     bool theme_notice_ = false;
     u64 theme_notice_us_ = 0;
+    // Whether a snapshot has been seen since the window opened: the
+    // failures it already holds came while it was closed and are not shown.
+    bool theme_failures_known_ = false;
 };
 
 inline void MonitorUi::reset() {
@@ -467,6 +470,7 @@ inline void MonitorUi::reset() {
     theme_failures_seen_ = theme_failures_;
     theme_notice_ = false;
     theme_notice_us_ = 0;
+    theme_failures_known_ = false;
 }
 
 inline MonitorUi::Key MonitorUi::decode_key(const u8* data, usize count, usize& index) {
@@ -1368,6 +1372,10 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
     view.count = 0;
     view.theme = theme_;
     theme_failures_ = snapshot.theme_failures;
+    if (!theme_failures_known_) {
+        theme_failures_known_ = true;
+        theme_failures_seen_ = snapshot.theme_failures;
+    }
     if (snapshot.theme_failures > theme_failures_seen_ && !theme_notice_) {
         theme_notice_ = true;
         theme_notice_us_ = snapshot.uptime_us;

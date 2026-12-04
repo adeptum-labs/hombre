@@ -1134,6 +1134,16 @@ public:
     u32 last_error(u32 process = 0) const;  // gate: IoErr
     // helper: sets the process's error
     void set_last_error(u32 code);
+    // The running process's pr_Result2 and its CLI's cli_Result2, which
+    // work done for no process of its own, such as a poll's, puts back.
+    struct SavedError {
+        u32 process = 0;
+        u32 cli = 0;
+    };
+    // helper: reads the running process's error
+    SavedError save_error() const;
+    // helper: puts the running process's error back
+    void restore_error(const SavedError& saved);
     // What SetIoErr does: the running process's pr_Result2 alone, leaving
     // its CLI's cli_Result2 as it was.
     void set_io_err(u32 code);  // gate: SetIoErr

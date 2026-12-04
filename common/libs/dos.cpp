@@ -13247,6 +13247,36 @@ void Dos::set_last_error(u32 code) {
     set_context_error(cur(), code);
 }
 
+Dos::SavedError Dos::save_error() const {
+    SavedError saved{};
+    if (m_ == nullptr) {
+        return saved;
+    }
+    const ProcContext& p = procs_[cur_index()];
+    if (p.process == 0) {
+        return saved;
+    }
+    Bus b(*m_);
+    saved.process = b.r32(p.process + pr_Result2);
+    saved.cli = p.cli != 0 ? b.r32(p.cli + cli_Result2) : 0;
+    return saved;
+}
+
+void Dos::restore_error(const SavedError& saved) {
+    if (m_ == nullptr) {
+        return;
+    }
+    const ProcContext& p = cur();
+    if (p.process == 0) {
+        return;
+    }
+    Bus b(*m_);
+    b.w32(p.process + pr_Result2, saved.process);
+    if (p.cli != 0) {
+        b.w32(p.cli + cli_Result2, saved.cli);
+    }
+}
+
 void Dos::set_io_err(u32 code) {
     const FunctionSlot& s = slots_[slot_of(dos_lvo::SetIoErr)];
     if (m_ != nullptr && exec_ != nullptr && exec_->patched(s)) {

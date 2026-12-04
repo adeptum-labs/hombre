@@ -1445,12 +1445,15 @@ void make_sys_dir(const char* path) {
     dos.make_dir(path, error);
 }
 
+// Runs from a poll, on whatever process it interrupted: the IoErr that
+// process had is put back once the files are written.
 void save_monitor_theme(chrome::Theme theme) {
     char line[32]{};
     const u32 bytes = monitor_prefs::format_theme(theme, line, sizeof line);
     if (bytes == 0) {
         return;
     }
+    const Dos::SavedError saved = dos.save_error();
     make_sys_dir("ENV:Sys");
     make_sys_dir("ENVARC:Sys");
     u32 error = 0;
@@ -1460,6 +1463,7 @@ void save_monitor_theme(chrome::Theme theme) {
         __atomic_add_fetch(&theme_failures, 1, __ATOMIC_RELAXED);
         serial::write("monitor: theme cannot be saved: ENVARC: is not available\n");
     }
+    dos.restore_error(saved);
 }
 
 // The monitor's interrupt side names a theme; the boot block has no dos or
@@ -1484,6 +1488,8 @@ void poll_theme() {
     __atomic_store_n(&theme_requested, false, __ATOMIC_RELAXED);
     const chrome::Theme theme = static_cast<chrome::Theme>(
         __atomic_load_n(&theme_pending, __ATOMIC_RELAXED));
+    // Queued for Intuition's input task: this poll runs on whatever task it
+    // interrupted, which may be in the middle of drawing with its locks held.
     intuition.set_theme(theme);
     save_monitor_theme(theme);
 }
