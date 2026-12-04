@@ -677,9 +677,11 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::SetFileDate, 396u);
     CHECK_EQ(dos_lvo::NameFromLock, 402u);
     CHECK_EQ(dos_lvo::NameFromFH, 408u);
+    CHECK_EQ(dos_lvo::SplitName, 414u);
     CHECK_EQ(dos_lvo::SameLock, 420u);
     CHECK_EQ(dos_lvo::SetMode, 426u);
     CHECK_EQ(dos_lvo::ExAll, 432u);
+    CHECK_EQ(dos_lvo::ChangeMode, 450u);
     CHECK_EQ(dos_lvo::SetFileSize, 456u);
     CHECK_EQ(dos_lvo::SetIoErr, 462u);
     CHECK_EQ(dos_lvo::Fault, 468u);
@@ -748,6 +750,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::VPrintf, 954u);
     CHECK_EQ(dos_lvo::ParsePatternNoCase, 966u);
     CHECK_EQ(dos_lvo::MatchPatternNoCase, 972u);
+    CHECK_EQ(dos_lvo::SameDevice, 984u);
     CHECK_EQ(dos_lvo::ExAllEnd, 990u);
     CHECK_EQ(dos_lvo::SetOwner, 996u);
 
@@ -1249,8 +1252,8 @@ void unknown_vector_ends_the_run() {
     CHECK(logged_containing("C:Unknown"));
     // The last vector of the table, and one next to implemented ones.
     g_lines.clear();
-    CHECK_EQ(r.dos(984), ExitReason::Unimplemented);  // SameDevice
-    CHECK(logged("dos: unimplemented LVO -984"));
+    CHECK_EQ(r.dos(936), ExitReason::Unimplemented);  // CliInitRun
+    CHECK(logged("dos: unimplemented LVO -936"));
     CHECK_EQ(r.dos(258), ExitReason::Unimplemented);  // ReplyPkt
     CHECK(logged("dos: unimplemented LVO -258"));
 }
@@ -4440,6 +4443,143 @@ void same_lock_and_dup_lock_from_fh() {
     r.call(dos_lvo::UnLock, other);
     r.call(dos_lvo::UnLock, lock2);
     r.call(dos_lvo::UnLock, lock1);
+}
+
+void split_name_splits_a_path() {
+    Rig r;
+    const u32 name = kData;
+    const u32 buf = kData + 0x100;
+
+    r.str(name, "SYS:C/Echo");
+    CHECK_EQ(r.call(dos_lvo::SplitName, name, ':', buf, 0, 64), 4u);
+    CHECK(r.read_str(buf) == "SYS");
+    CHECK_EQ(r.call(dos_lvo::SplitName, name, '/', buf, 4, 64), 6u);
+    CHECK(r.read_str(buf) == "C");
+    CHECK_EQ(as_signed(r.call(dos_lvo::SplitName, name, '/', buf, 6, 64)), -1);
+    CHECK(r.read_str(buf) == "Echo");
+
+    // A piece longer than the buffer is cut to size-1, but the position is
+    // the one after the separator that ends it.
+    r.str(name, "abcdef/gh");
+    CHECK_EQ(r.call(dos_lvo::SplitName, name, '/', buf, 0, 4), 7u);
+    CHECK(r.read_str(buf) == "abc");
+    CHECK_EQ(as_signed(r.call(dos_lvo::SplitName, name, '/', buf, 7, 4)), -1);
+    CHECK(r.read_str(buf) == "gh");
+
+    // A size of one leaves just the terminator.
+    CHECK_EQ(r.call(dos_lvo::SplitName, name, '/', buf, 0, 1), 7u);
+    CHECK(r.read_str(buf).empty());
+
+    // Without a separator the rest of the name comes back with -1.
+    r.str(name, "plain");
+    CHECK_EQ(as_signed(r.call(dos_lvo::SplitName, name, '/', buf, 0, 64)), -1);
+    CHECK(r.read_str(buf) == "plain");
+
+    // The end of the name, reached directly or by the position given.
+    r.str(name, "");
+    CHECK_EQ(as_signed(r.call(dos_lvo::SplitName, name, '/', buf, 0, 64)), -1);
+    CHECK(r.read_str(buf).empty());
+    r.str(name, "a/b");
+    CHECK_EQ(as_signed(r.call(dos_lvo::SplitName, name, '/', buf, 3, 64)), -1);
+    CHECK(r.read_str(buf).empty());
+
+    // A size without room for a byte leaves the buffer untouched.
+    const u32 kept = kData + 0x180;
+    r.str(kept, "keep");
+    CHECK_EQ(as_signed(r.call(dos_lvo::SplitName, name, '/', kept, 0, 0)), -1);
+    CHECK(r.read_str(kept) == "keep");
+}
+
+void same_device_and_change_mode() {
+    Floppy df0(build_adf("HombreTest", false, standard_files()));
+    Partition part_a(build_adf("Work", true, work_files()), "DH0");
+    Partition part_b(build_adf("Work2", true, work_files()), "DH1");
+    Partition part_c(build_adf("Work3", true, work_files()), "DH2");
+    part_c.info.unit = 4;
+    Rig r(with_partitions(&df0.volume, {&part_a, &part_b, &part_c}));
+    CHECK(r.booted);
+
+    r.str(kData, "DH0:");
+    const u32 work = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    r.str(kData, "DH1:");
+    const u32 same_unit = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    r.str(kData, "DH2:");
+    const u32 other_unit = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(work != 0 && same_unit != 0 && other_unit != 0);
+
+    // A second lock on the same volume, two partitions of one device unit,
+    // and a partition on another unit.
+    r.str(kData, "DH0:");
+    const u32 work_again = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK_EQ(r.call(dos_lvo::SameDevice, work, work_again), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::SameDevice, work, same_unit), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::SameDevice, work, other_unit), DOSFALSE);
+
+    // RAM: has a handler of its own.
+    r.str(kData, "RAM:");
+    const u32 ram = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(ram != 0);
+    CHECK_EQ(r.call(dos_lvo::SameDevice, work, ram), DOSFALSE);
+
+    r.set_io_err(ERROR_NO_FREE_STORE);
+    CHECK_EQ(r.call(dos_lvo::SameDevice, 0x777, work), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
+
+    // A shared lock becomes exclusive only when no other holder is left.
+    r.str(kData, "RAM:");
+    const u32 ram_again = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(ram_again != 0);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_LOCK, ram, SHARED_LOCK), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_LOCK, ram, EXCLUSIVE_LOCK), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    r.call(dos_lvo::UnLock, ram_again);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_LOCK, ram, EXCLUSIVE_LOCK), DOSTRUE);
+    r.str(kData, "RAM:");
+    CHECK_EQ(r.call(dos_lvo::Lock, kData, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_LOCK, ram, SHARED_LOCK), DOSTRUE);
+    r.str(kData, "RAM:");
+    const u32 ram_after = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(ram_after != 0);
+
+    // The same for a file handle.
+    r.str(kData + 0x300, "RAM:file");
+    const u32 fh = r.call(dos_lvo::Open, kData + 0x300, MODE_READWRITE);
+    CHECK(fh != 0);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_FH, fh, SHARED_LOCK), DOSTRUE);
+    const u32 fh2 = r.call(dos_lvo::Open, kData + 0x300, MODE_OLDFILE);
+    CHECK(fh2 != 0);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_FH, fh, EXCLUSIVE_LOCK), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    r.call(dos_lvo::Close, fh2);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_FH, fh, EXCLUSIVE_LOCK), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Open, kData + 0x300, MODE_OLDFILE), 0u);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_FH, fh, SHARED_LOCK), DOSTRUE);
+    const u32 fh3 = r.call(dos_lvo::Open, kData + 0x300, MODE_OLDFILE);
+    CHECK(fh3 != 0);
+    r.call(dos_lvo::Close, fh3);
+    r.call(dos_lvo::Close, fh);
+
+    // Bad objects, types and modes.
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_LOCK, 0x777, EXCLUSIVE_LOCK), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_FH, 0x777, EXCLUSIVE_LOCK), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
+    const u32 input = r.call(dos_lvo::Input);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_FH, input, EXCLUSIVE_LOCK), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_ACTION_NOT_KNOWN);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, 7, ram, EXCLUSIVE_LOCK), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_ACTION_NOT_KNOWN);
+    CHECK_EQ(r.call(dos_lvo::ChangeMode, CHANGE_LOCK, ram, 123), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_BAD_NUMBER);
+
+    r.call(dos_lvo::UnLock, ram_after);
+    r.call(dos_lvo::UnLock, ram);
+    r.call(dos_lvo::UnLock, work_again);
+    r.call(dos_lvo::UnLock, other_unit);
+    r.call(dos_lvo::UnLock, same_unit);
+    r.call(dos_lvo::UnLock, work);
 }
 
 void fgets_fgetc_ungetc_on_a_file() {
@@ -10308,6 +10448,8 @@ int main() {
     add_part_file_part_path_part();
     name_from_lock_and_parent_dir();
     same_lock_and_dup_lock_from_fh();
+    split_name_splits_a_path();
+    same_device_and_change_mode();
     fgets_fgetc_ungetc_on_a_file();
     fread_fwrite_counts();
     read_item_and_find_arg();

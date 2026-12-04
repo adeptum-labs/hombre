@@ -1110,24 +1110,28 @@ struct DosOps {
 
     // Whether a lock or an open file holds the object at header_block of the
     // volume: any of them with want_exclusive, otherwise only an exclusive one.
-    static bool object_busy(const Dos& d, u8 vol, u32 header_block, bool want_exclusive) {
+    // A holder passed in is the one being changed and does not count.
+    static bool object_busy(const Dos& d, u8 vol, u32 header_block, bool want_exclusive,
+                            const Dos::LockSlot* changed_lock = nullptr,
+                            const Dos::FileSlot* changed_file = nullptr) {
         for (u32 i = 0; i < d.lock_slots_.size(); ++i) {
             const Dos::LockSlot& l = d.lock_slots_[i];
-            if (l.used && l.entry.volume == vol && l.entry.header_block == header_block &&
-                (want_exclusive || l.exclusive)) {
+            if (&l != changed_lock && l.used && l.entry.volume == vol &&
+                l.entry.header_block == header_block && (want_exclusive || l.exclusive)) {
                 return true;
             }
         }
         for (const Dos::LockSlot& l : d.assign_lock_slots_) {
-            if (l.used && l.entry.volume == vol && l.entry.header_block == header_block &&
-                (want_exclusive || l.exclusive)) {
+            if (&l != changed_lock && l.used && l.entry.volume == vol &&
+                l.entry.header_block == header_block && (want_exclusive || l.exclusive)) {
                 return true;
             }
         }
         for (u32 i = kConsoleOut + 1; i < d.files_.size(); ++i) {
             const Dos::FileSlot& f = d.files_[i];
-            if (f.stream == Dos::Stream::File && f.entry.volume == vol &&
-                f.entry.header_block == header_block && (want_exclusive || f.exclusive)) {
+            if (&f != changed_file && f.stream == Dos::Stream::File &&
+                f.entry.volume == vol && f.entry.header_block == header_block &&
+                (want_exclusive || f.exclusive)) {
                 return true;
             }
         }
@@ -2517,6 +2521,44 @@ struct DosOps {
             }
         }
         native::set_result(m, last);
+    }
+
+    // The next component of name from oldpos, cut at separator, in a buffer
+    // of size bytes: the position after the separator, or -1 with the rest of
+    // the name when there is none. The buffer keeps size-1 bytes of the
+    // component at most.
+    static void split_name(void*, Machine& m) {
+        Bus b(m);
+        const u32 name = m.cpu.d[1];
+        const u8 separator = static_cast<u8>(m.cpu.d[2]);
+        const u32 buf = m.cpu.d[3];
+        const i32 size = static_cast<i32>(m.cpu.d[5]);
+        if (name == 0 || buf == 0 || size <= 0) {
+            native::set_result(m, 0xFFFFFFFF);
+            return;
+        }
+        u32 in = m.cpu.d[4];
+        u32 out = 0;
+        const u32 room = static_cast<u32>(size) - 1;
+        u32 c = 0;
+        for (;;) {
+            c = b.r8(name + in);
+            if (!b.ok()) {
+                return;
+            }
+            if (c == 0 || c == separator) {
+                break;
+            }
+            if (out < room) {
+                b.w8(buf + out++, c);
+            }
+            ++in;
+        }
+        b.w8(buf + out, 0);
+        if (!b.ok()) {
+            return;
+        }
+        native::set_result(m, c == separator ? in + 1 : 0xFFFFFFFF);
     }
 
     static void add_part(void* ctx, Machine& m) {
@@ -5761,6 +5803,86 @@ struct DosOps {
         Dos& d = of(ctx);
         Bus b(m);
         same_lock_impl(d, b, m.cpu.d[1], m.cpu.d[2]);
+    }
+
+    // The volumes share a handler, or are partitions of one device unit.
+    static bool same_device_volumes(const Dos& d, u8 a, u8 b) {
+        if (a == b) {
+            return true;
+        }
+        if (!is_drive(a) || !is_drive(b)) {
+            return false;
+        }
+        const u32 unit = d.drives_[a].info.unit;
+        return unit != ~0u && unit == d.drives_[b].info.unit;
+    }
+
+    static void same_device(void* ctx, Machine& m) {
+        Dos& d = of(ctx);
+        Bus b(m);
+        DirEntry e1{};
+        DirEntry e2{};
+        const char* p1 = nullptr;
+        const char* p2 = nullptr;
+        if (!lock_entry(d, b, m.cpu.d[1], e1, p1) ||
+            !lock_entry(d, b, m.cpu.d[2], e2, p2)) {
+            native::set_result(m, DOSFALSE);
+            return;
+        }
+        native::set_result(m, same_device_volumes(d, e1.volume, e2.volume) ? DOSTRUE : DOSFALSE);
+    }
+
+    // Turns a lock or a file handle from shared to exclusive, or back: an
+    // exclusive use cannot be granted while another lock or file holds the
+    // object.
+    static void change_mode(void* ctx, Machine& m) {
+        Dos& d = of(ctx);
+        Bus b(m);
+        const u32 type = m.cpu.d[1];
+        const u32 object = m.cpu.d[2];
+        const u32 newmode = m.cpu.d[3];
+        if (newmode != SHARED_LOCK && newmode != EXCLUSIVE_LOCK) {
+            fail(d, b, ERROR_BAD_NUMBER, DOSFALSE);
+            return;
+        }
+        const bool exclusive = newmode == EXCLUSIVE_LOCK;
+        if (type == CHANGE_LOCK) {
+            const i64 slot = lock_slot(d, object);
+            if (slot < 0) {
+                fail(d, b, ERROR_INVALID_LOCK, DOSFALSE);
+                return;
+            }
+            Dos::LockSlot& l = d.lock_slots_[slot];
+            if (exclusive &&
+                object_busy(d, l.entry.volume, l.entry.header_block, true, &l)) {
+                fail(d, b, ERROR_OBJECT_IN_USE, DOSFALSE);
+                return;
+            }
+            l.exclusive = exclusive;
+            native::set_result(m, DOSTRUE);
+            return;
+        }
+        if (type == CHANGE_FH) {
+            const i64 slot = handle_slot(d, object);
+            if (slot < 0) {
+                fail(d, b, ERROR_INVALID_LOCK, DOSFALSE);
+                return;
+            }
+            Dos::FileSlot& f = d.files_[slot];
+            if (f.stream != Dos::Stream::File) {
+                fail(d, b, ERROR_ACTION_NOT_KNOWN, DOSFALSE);
+                return;
+            }
+            if (exclusive &&
+                object_busy(d, f.entry.volume, f.entry.header_block, true, nullptr, &f)) {
+                fail(d, b, ERROR_OBJECT_IN_USE, DOSFALSE);
+                return;
+            }
+            f.exclusive = exclusive;
+            native::set_result(m, DOSTRUE);
+            return;
+        }
+        fail(d, b, ERROR_ACTION_NOT_KNOWN, DOSFALSE);
     }
 
     static void write_volume_path(Dos& d, Bus& b, u8 vol, const char* path, u32 buffer, u32 len) {
@@ -10125,8 +10247,10 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::SetFileDate, DosOps::set_file_date, "SetFileDate"},
     {dos_lvo::NameFromLock, DosOps::name_from_lock, "NameFromLock"},
     {dos_lvo::NameFromFH, DosOps::name_from_fh, "NameFromFH"},
+    {dos_lvo::SplitName, DosOps::split_name, "SplitName"},
     {dos_lvo::SameLock, DosOps::same_lock, "SameLock"},
     {dos_lvo::SetMode, DosOps::set_mode, "SetMode"},
+    {dos_lvo::ChangeMode, DosOps::change_mode, "ChangeMode"},
     {dos_lvo::ExAll, DosOps::ex_all, "ExAll"},
     {dos_lvo::SetFileSize, DosOps::set_file_size, "SetFileSize"},
     {dos_lvo::SetIoErr, DosOps::set_io_err_lvo, "SetIoErr"},
@@ -10200,6 +10324,7 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::VPrintf, DosOps::vprintf, "VPrintf"},
     {dos_lvo::ParsePatternNoCase, DosOps::parse_pattern_nc, "ParsePatternNoCase"},
     {dos_lvo::MatchPatternNoCase, DosOps::match_pattern_nc, "MatchPatternNoCase"},
+    {dos_lvo::SameDevice, DosOps::same_device, "SameDevice"},
     {dos_lvo::ExAllEnd, DosOps::ex_all_end, "ExAllEnd"},
 };
 
