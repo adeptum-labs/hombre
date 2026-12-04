@@ -38,6 +38,8 @@ public:
 
     void store(T written) { __atomic_store_n(&value_, written, __ATOMIC_RELAXED); }
 
+    T exchange(T written) { return __atomic_exchange_n(&value_, written, __ATOMIC_RELAXED); }
+
     void fetch_or(T bits) { static_cast<void>(__atomic_fetch_or(&value_, bits, __ATOMIC_RELAXED)); }
 
     void fetch_and(T bits) {

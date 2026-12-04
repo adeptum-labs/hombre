@@ -192,6 +192,8 @@ public:
     Paula& paula() { return paula_; }
     u16 intena() { return intena_.load(); }
     u16 intreq() { return intreq_.load(); }
+    // Raises DSKBLK for a disk read whose time has passed. From any processor.
+    void poll_disk_dma(u64 now_us);
     // Whether a frame's vertical blank asks for the interrupt, set by
     // software in INTREQ or raised by a frame that its handler has neither
     // cleared nor been entered for.
@@ -260,7 +262,6 @@ private:
 
     void write_dsklen(u16 value, u64 now_us);
     void start_disk_dma(u16 value, u64 now_us);
-    void poll_disk_dma(u64 now_us);
 
     Blitter blitter_;
     Paula paula_;
@@ -298,7 +299,7 @@ private:
     u8* chip_memory_;
     u32 chip_bytes_;
     bool dsk_armed_;
-    bool dsk_active_;
+    Relaxed<u8> dsk_active_;
     bool dsk_write_;
     u64 dsk_end_us_;
 };

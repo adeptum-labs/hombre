@@ -6333,6 +6333,10 @@ void an_interrupt_does_not_enter_the_system_handler() {
     CHECK(!g_exec.enter_interrupt(6));
     CHECK_EQ(r.cpu().pc, kCode);
     CHECK_EQ(r.cpu().a[7], kStack);
+    // Nor an autovector's own stub, which a program has not replaced.
+    CHECK(install_system_vectors(r.m.mem));
+    CHECK(!g_exec.enter_interrupt(6));
+    CHECK_EQ(r.cpu().pc, kCode);
 }
 
 // A task takes TRAP #0 through the vector table: a 68000 6-byte frame,

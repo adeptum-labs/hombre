@@ -38,7 +38,7 @@ constexpr u32 kMaxIdString = 64;
 constexpr u32 kRomImageBytes = 0x100;
 
 constexpr u16 kMoveWordImmediate = 0x33FC;   // MOVE.W #imm,(xxx).L
-constexpr u16 kMoveByteToD0 = 0x1039;        // MOVE.B (xxx).L,D0
+constexpr u16 kTestByte = 0x4A39;            // TST.B (xxx).L
 constexpr u16 kRte = 0x4E73;
 constexpr u32 kIntreq = 0x00DFF09C;
 constexpr u32 kAutovectors = 0x60;
@@ -71,7 +71,7 @@ bool install_system_vectors(m68k::GuestMemory& mem) {
             at += 8;
         }
         if (cia_icr != 0) {
-            ok = mem.write16(at, kMoveByteToD0) && ok;
+            ok = mem.write16(at, kTestByte) && ok;
             ok = mem.write32(at + 2, cia_icr) && ok;
             at += 6;
         }

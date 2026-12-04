@@ -41,6 +41,9 @@ namespace hombre {
 // taken point at. exec sends an exception to tc_TrapCode instead.
 inline constexpr u32 kSystemHandler = kRomStart + 0x80;
 
+// Where the system's handlers end: the end of what is written at kRomStart.
+inline constexpr u32 kSystemHandlersEnd = kRomStart + 0x100;
+
 // Writes a ROM header for the version and revision, and an ID string, at
 // kRomStart, and has the ExecBase at exec_base point to the string. False
 // when guest memory does not reach the range.

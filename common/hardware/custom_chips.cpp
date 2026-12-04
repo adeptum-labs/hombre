@@ -87,7 +87,7 @@ void CustomChips::reset() {
     chip_memory_ = nullptr;
     chip_bytes_ = 0;
     dsk_armed_ = false;
-    dsk_active_ = false;
+    dsk_active_.store(0);
     dsk_write_ = false;
     dsk_end_us_ = 0;
 }
@@ -161,8 +161,8 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
         case SERDATR:
             return 0x3800;
         case DSKBYTR:
-            return static_cast<u16>((dsk_active_ ? 0x4000 : 0) |
-                                    (dsk_active_ && dsk_write_ ? 0x2000 : 0));
+            return static_cast<u16>((dsk_active_.load() != 0 ? 0x4000 : 0) |
+                                    (dsk_active_.load() != 0 && dsk_write_ ? 0x2000 : 0));
         case INTENAR:
             return intena_.load();
         case INTREQR: {
@@ -211,7 +211,7 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             paula_.set_dmacon(dmacon_.load());
             if ((dmacon_.load() & (kDmaEnable | kDiskDma)) != (kDmaEnable | kDiskDma)) {
                 dsk_armed_ = false;
-                dsk_active_ = false;
+                dsk_active_.store(0);
             }
             break;
         case INTENA:
@@ -296,7 +296,7 @@ void CustomChips::write_dsklen(u16 value, u64 now_us) {
     dsklen_.store(value);
     if ((value & kDiskStart) == 0) {
         dsk_armed_ = false;
-        dsk_active_ = false;
+        dsk_active_.store(0);
         return;
     }
     if (!dsk_armed_) {
@@ -311,19 +311,19 @@ void CustomChips::start_disk_dma(u16 value, u64 now_us) {
     const u32 length = value & kDiskLength;
     const u32 needed = kDmaEnable | kDiskDma;
     if (length == 0 || chip_memory_ == nullptr || (dmacon_.load() & needed) != needed) {
-        dsk_active_ = false;
+        dsk_active_.store(0);
         return;
     }
     dsk_write_ = (value & kDiskWrite) != 0;
     dsk_end_us_ = now_us + u64{length} * 2;
-    dsk_active_ = true;
+    dsk_active_.store(1);
     const u32 pointer = long_of(dskpt_);
     if (pointer >= chip_bytes_ || dsk_write_) {
         return;
     }
     const bool word_sync = (adkcon_.load() & kWordSync) != 0;
     if (!floppy_.begin_read(word_sync, dsksync_.load())) {
-        dsk_active_ = false;
+        dsk_active_.store(0);
         return;
     }
     if (word_sync) {
@@ -342,10 +342,9 @@ void CustomChips::start_disk_dma(u16 value, u64 now_us) {
 }
 
 void CustomChips::poll_disk_dma(u64 now_us) {
-    if (!dsk_active_ || now_us < dsk_end_us_) {
+    if (dsk_active_.load() == 0 || now_us < dsk_end_us_ || dsk_active_.exchange(0) == 0) {
         return;
     }
-    dsk_active_ = false;
     intreq_.fetch_or(kDiskBlockInterrupt);
 }
 

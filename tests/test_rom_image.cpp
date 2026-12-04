@@ -119,7 +119,7 @@ void the_autovector_stubs_acknowledge_their_level() {
         u32 rte_at = stub + 8;
         if (levels[level - 1].cia_icr != 0) {
             CHECK(mem.read16(rte_at, word));
-            CHECK_EQ(word, 0x1039u);  // MOVE.B (icr).L,D0
+            CHECK_EQ(word, 0x4A39u);  // TST.B (icr).L
             CHECK(mem.read32(rte_at + 2, address));
             CHECK_EQ(address, levels[level - 1].cia_icr);
             rte_at += 6;

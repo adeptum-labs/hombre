@@ -167,6 +167,8 @@ void AmigaHardware::set_joystick_fire(bool pressed) {
 // beam is in and the CIAs give the lines; INTENA says which reach the
 // processor.
 u16 AmigaHardware::interrupt_requests(const VideoNow& video) {
+    // A handler waits for DSKBLK without reading any register.
+    custom_.poll_disk_dma(video.now_us);
     const u16 intena = custom_.intena();
     if ((intena & CustomChips::kMasterEnable) == 0) {
         return 0;
@@ -190,15 +192,19 @@ void AmigaHardware::give_back_interrupts(u16 intena) {
     if (intena != 0) {
         custom_.write_word(CustomChips::INTENA, CustomChips::kSetClear | intena, video.frames);
     }
-    // An ICR write with bit 7 clear disables the sources it names.
-    cia_b_.write(Cia::ICR, Cia::kIcrMask, video.lines, video.eclocks);
-    const auto stop = [&](u32 reg) {
-        const u8 control = cia_b_.read(reg, video.lines, video.eclocks);
-        cia_b_.write(reg, static_cast<u8>(control & ~Cia::kCrStart), video.lines, video.eclocks);
-    };
-    stop(Cia::CRA);
-    stop(Cia::CRB);
-    (void)cia_b_.read(Cia::ICR, video.lines, video.eclocks);
+    Cia* const cias[] = {&cia_a_, &cia_b_};
+    for (Cia* cia : cias) {
+        // An ICR write with bit 7 clear disables the sources it names.
+        cia->write(Cia::ICR, Cia::kIcrMask, video.lines, video.eclocks);
+        const auto stop = [&](u32 reg) {
+            const u8 control = cia->read(reg, video.lines, video.eclocks);
+            cia->write(reg, static_cast<u8>(control & ~Cia::kCrStart), video.lines,
+                       video.eclocks);
+        };
+        stop(Cia::CRA);
+        stop(Cia::CRB);
+        (void)cia->read(Cia::ICR, video.lines, video.eclocks);
+    }
 }
 
 void AmigaHardware::set_rom(const u8* image) {
