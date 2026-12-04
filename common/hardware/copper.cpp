@@ -83,18 +83,33 @@ bool reached(u64 pos, u16 first, u16 second) {
     return (beam_bits(pos) & enabled) >= (first & kPositionBits & enabled);
 }
 
+u16 plane_modulo(CustomChips& chips, u32 plane) {
+    return plane % 2 == 0 ? chips.bpl1mod() : chips.bpl2mod();
+}
+
+// What a line's fetch did as far as its DMA goes: the colour clocks it took,
+// the planes it fetched and its blocks of 8 colour clocks, low resolution.
+struct FetchedPlanes {
+    u32 clocks;
+    u32 planes;
+    u32 blocks;
+};
+
 // Reads a line's planes, as far as it shows them, and moves each pointer on
-// past them and its modulo. A word outside chip memory, or in the hardware's
-// addresses within it, reads 0; one a processor's blit has yet to write
-// reads as it was before. Returns the colour clocks the fetch takes.
-u32 fetch_planes(const CopperMemory& memory, const BlitShadow* shadow, CustomChips& chips,
-                 u32 line, BitplaneLine& out) {
+// past the words it reads; add_modulo adds the modulos at once, as a frame
+// without a beam does, and otherwise they wait for the line's fetch to end.
+// A word outside chip memory, or in the hardware's addresses within it, reads
+// 0; one a processor's blit has yet to write reads as it was before.
+FetchedPlanes fetch_planes(const CopperMemory& memory, const BlitShadow* shadow, CustomChips& chips,
+                           u32 line, BitplaneLine& out, bool add_modulo = true) {
     out.planes = 0;
     if (!in_vertical_window(chips.diwstrt(), chips.diwstop(), line)) {
-        return 0;
+        return FetchedPlanes{};
     }
     const PlaneFetch fetch = plane_fetch(chips);
     begin_line(chips, fetch, out);
+    const FetchedPlanes done{fetch.planes * fetch.words, fetch.planes,
+                             fetch.hires ? fetch.words / 2 : fetch.words};
     for (u32 plane = 0; plane < fetch.planes; ++plane) {
         const u32 at = chips.bplpt(plane);
         const BlitShadow* blits =
@@ -108,11 +123,13 @@ u32 fetch_planes(const CopperMemory& memory, const BlitShadow* shadow, CustomChi
             }
             out.data[plane][word] = value;
         }
-        const u16 modulo = plane % 2 == 0 ? chips.bpl1mod() : chips.bpl2mod();
-        const i32 step = static_cast<i32>(fetch.words * 2) + static_cast<i16>(modulo);
-        chips.set_bplpt(plane, at + static_cast<u32>(step));
+        u32 step = fetch.words * 2;
+        if (add_modulo) {
+            step += static_cast<u32>(static_cast<i16>(plane_modulo(chips, plane)));
+        }
+        chips.set_bplpt(plane, at + step);
     }
-    return fetch.planes * fetch.words;
+    return done;
 }
 
 }
@@ -132,6 +149,8 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     line_ = 0;
     fetched_ = 0;
     checked_ = 0;
+    pending_planes_ = 0;
+    pending_end_ = 0;
     busy_ = 0;
     skip_ = false;
     stopped_ = false;
@@ -151,6 +170,7 @@ void CopperBeam::finish() {
         return;
     }
     run_until(end_);
+    apply_pending_modulo();
     start_lines_to(out_->lines - 1);
     out_ = nullptr;
 }
@@ -281,18 +301,35 @@ void CopperBeam::start_lines_to(u32 last) {
 // The bitplane fetches of the lines whose fetch starts before the beam
 // reaches pos, with the registers as they are. The chips start a line's
 // fetch where the beam meets DDFSTRT: a line whose start lies before the
-// place the beam had reached when DDFSTRT took its value has none.
+// place the beam had reached when DDFSTRT took its value has none. The
+// modulos wait for the fetch to end: one whose end lies before pos is added
+// at once, so a register write at pos sees it, and one that ends later waits
+// for the next fetch to start.
 void CopperBeam::fetch_lines_before(u64 pos) {
     while (fetched_ < out_->lines) {
         const u64 start = u64{fetched_} * kLineClocks + fetch_start(*chips_);
         if (start >= pos) {
             break;
         }
+        apply_pending_modulo();
         fetch_line(fetched_++, start >= checked_);
+    }
+    if (pending_planes_ != 0 && pending_end_ <= pos) {
+        apply_pending_modulo();
     }
     if (pos > checked_) {
         checked_ = pos;
     }
+}
+
+// Adds the modulos the registers hold now to the pointers the last fetch left:
+// the chips add them as its last fetch of the line ends.
+void CopperBeam::apply_pending_modulo() {
+    for (u32 plane = 0; plane < pending_planes_; ++plane) {
+        const u32 step = static_cast<u32>(static_cast<i16>(plane_modulo(*chips_, plane)));
+        chips_->set_bplpt(plane, chips_->bplpt(plane) + step);
+    }
+    pending_planes_ = 0;
 }
 
 // A processor's blits run on to where the line's fetch starts, through the
@@ -308,7 +345,13 @@ void CopperBeam::fetch_line(u32 line, bool started) {
         busy_ = 0;
         return;
     }
-    busy_ = fetch_planes(memory_, shadow_, *chips_, line, out_->bitplanes[line]);
+    const FetchedPlanes fetched =
+        fetch_planes(memory_, shadow_, *chips_, line, out_->bitplanes[line], false);
+    busy_ = fetched.clocks;
+    if (fetched.planes != 0) {
+        pending_planes_ = fetched.planes;
+        pending_end_ = u64{line} * kLineClocks + fetch_start(*chips_) + fetched.blocks * 8;
+    }
 }
 
 void CopperBeam::change_colour(u16 colour) {

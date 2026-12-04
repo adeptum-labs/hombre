@@ -134,6 +134,7 @@ private:
     void start_lines_to(u32 last);
     void fetch_lines_before(u64 pos);
     void fetch_line(u32 line, bool started);
+    void apply_pending_modulo();
     void change_colour(u16 colour);
     CopperLine plain_line() const;
 
@@ -149,6 +150,12 @@ private:
     u32 fetched_ = 0;
     // How far the beam has gone looking for the fetches' starts.
     u64 checked_ = 0;
+    // How many planes the last line's fetch has still to add the modulos to,
+    // and the clock its fetch ends at: a BPLxPT the copper writes between the
+    // two gets the written value plus the modulo here, where the chips would
+    // also add the words yet to fetch.
+    u32 pending_planes_ = 0;
+    u64 pending_end_ = 0;
     // The colour clocks the last line's fetch took.
     u32 busy_ = 0;
     BlitShadow* shadow_ = nullptr;

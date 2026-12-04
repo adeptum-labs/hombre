@@ -374,6 +374,37 @@ void set_pixel(Rig& r, u32 planes, u32 x, u32 y, u32 colour) {
     }
 }
 
+// The list of the modulo tests: four low resolution planes fetched from
+// DDFSTRT 0x30 to DDFSTOP 0xD0, their pointers set at the start of line, and
+// both modulos moved at colour clock hpos of that line.
+void put_modulo_list(Rig& r, u32 line, u16 mod1, u16 mod2, u32 hpos, u16 new1, u16 new2,
+                     bool one_wait = false) {
+    enable_bitplanes(r);
+    std::vector<u16> list{0x0100, 0x4200, 0x0092, 0x0030, 0x0094, 0x00D0,
+                          0x008E, 0x2C81, 0x0090, 0x2CC1, 0x0108, mod1,
+                          0x010A, mod2, static_cast<u16>((line << 8) | 1), 0xFFFE};
+    for (u32 plane = 0; plane < 4; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes;
+        const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+        list.insert(list.end(), {reg, static_cast<u16>(at >> 16), static_cast<u16>(reg + 2),
+                                 static_cast<u16>(at)});
+    }
+    // The pointer writes leave the beam at colour clock 0x22.
+    // One WAIT reaches hpos with nothing between; MOVEs step to it.
+    if (one_wait) {
+        list.insert(list.end(), {static_cast<u16>((line << 8) | hpos | 1), 0xFFFE});
+    }
+    for (u32 at = 0x22; !one_wait && at < hpos; at += 4) {
+        list.insert(list.end(), {0x0180, 0x0000});
+    }
+    list.insert(list.end(), {0x0108, new1, 0x010A, new2, 0xFFFF, 0xFFFE});
+    u32 at = kList;
+    for (u16 word : list) {
+        r.put(at, {word});
+        at += 2;
+    }
+}
+
 // The colours of the low resolution pixels of a line of the normal window:
 // the first of each pixel's two columns.
 std::vector<u32> row_of(const Rig& r, u32 line) {
@@ -453,6 +484,79 @@ void modulos_step_odd_and_even_planes() {
     CHECK_EQ(row_of(r, 0x2D)[0], 0u);
     CHECK_EQ(r.chips.bplpt(0), kPlanes + 256 * 80);
     CHECK_EQ(r.chips.bplpt(1), kPlanes + kPlaneBytes);
+}
+
+// A line's modulos are added when its fetch ends: a BPLxMOD the copper moves
+// during the fetch applies to that line, one it moves after the end to the
+// next line's, and both written in the frame's last line still apply.
+void the_modulo_applies_when_the_fetch_ends() {
+    constexpr u32 kLine = 0x50;
+    constexpr u16 kMod1 = 0x0040;
+    constexpr u16 kMod2 = 0x0020;
+
+    Rig during(0x40000);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes;
+        during.put(at, {static_cast<u16>(0x1100 + plane)});
+        during.put(at + 42, {static_cast<u16>(0x2200 + plane)});
+    }
+    // Both modulos move at colour clock 0x32, past the fetch start and before
+    // its end at 0xD8: line 0x51 starts a plain fetch of 21 words on.
+    put_modulo_list(during, kLine, kMod1, kMod2, 0x32, 0x0000, 0x0000);
+    during.run(kNtscTiming);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        CHECK_EQ(during.frame->bitplanes[kLine].data[plane][0], 0x1100u + plane);
+        CHECK_EQ(during.frame->bitplanes[kLine + 1].data[plane][0], 0x2200u + plane);
+    }
+
+    // Moved at colour clock 0xDA, past the fetch end: line 0x51 keeps its old
+    // modulo, and the new one comes in at the end of line 0x51.
+    constexpr u16 kNew1 = 0x0010;
+    constexpr u16 kNew2 = 0x0008;
+    Rig after(0x40000);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes;
+        const u32 old = plane % 2 == 0 ? kMod1 : kMod2;
+        const u32 next = plane % 2 == 0 ? kNew1 : kNew2;
+        after.put(at + 42 + old, {static_cast<u16>(0x2200 + plane)});
+        after.put(at + 84 + old + next, {static_cast<u16>(0x3300 + plane)});
+    }
+    put_modulo_list(after, kLine, kMod1, kMod2, 0xDA, kNew1, kNew2);
+    after.run(kNtscTiming);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        CHECK_EQ(after.frame->bitplanes[kLine + 1].data[plane][0], 0x2200u + plane);
+        CHECK_EQ(after.frame->bitplanes[kLine + 2].data[plane][0], 0x3300u + plane);
+    }
+
+    // A 256 line frame's last line is line 0xFF; both modulos moved during
+    // its fetch still end the frame's pointers.
+    constexpr StandardTiming kShortTiming{3546895, 0x100, 228, 455, 0x30, 60, 60};
+    Rig last(0x40000);
+    put_modulo_list(last, 0xFF, kMod1, kMod2, 0x32, 0x0020, 0x0010);
+    last.run(kShortTiming);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes;
+        const u32 modulo = plane % 2 == 0 ? 0x0020u : 0x0010u;
+        CHECK_EQ(last.chips.bplpt(plane), at + 42 + modulo);
+    }
+}
+
+// A WAIT past the fetch end, with no instruction after the fetch start before
+// it, leaves the line its old modulos.
+void a_modulo_moved_after_a_wait_past_the_fetch_waits_a_line() {
+    constexpr u32 kLine = 0x50;
+    constexpr u16 kMod1 = 0x0040;
+    constexpr u16 kMod2 = 0x0020;
+    Rig r(0x40000);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        const u32 old = plane % 2 == 0 ? kMod1 : kMod2;
+        r.put(kPlanes + plane * kPlaneBytes + 42 + old, {static_cast<u16>(0x2200 + plane)});
+    }
+    put_modulo_list(r, kLine, kMod1, kMod2, 0xDC, 0x0000, 0x0000, true);
+    r.run(kNtscTiming);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        CHECK_EQ(r.frame->bitplanes[kLine + 1].data[plane][0], 0x2200u + plane);
+    }
 }
 
 // The window clips the fetched pixels; DDFSTRT places the first one.
@@ -888,6 +992,8 @@ int main() {
     five_planes_show_their_colours();
     no_dma_no_planes();
     modulos_step_odd_and_even_planes();
+    the_modulo_applies_when_the_fetch_ends();
+    a_modulo_moved_after_a_wait_past_the_fetch_waits_a_line();
     the_window_and_the_fetch_place_the_pixels();
     copper_changes_colours_down_the_frame();
     plane_fetches_outside_chip_memory_read_zero();
