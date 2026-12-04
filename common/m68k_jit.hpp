@@ -154,6 +154,9 @@ struct ChainState {
     u32 window_at;  // the window's offset in guest memory
     u32 written;    // a bit for each byte of the window the chain stored to
     bool code_written;  // whether the chain stored to code it translated
+    // Where it did: the bytes [code_low, code_high) hold every such store.
+    u32 code_low;
+    u32 code_high;
 };
 
 // Offsets of the shared routines at the start of the code region.
@@ -300,12 +303,14 @@ public:
     };
 
     // Watches the stores translated code makes for writes to guest words it
-    // translated, and drops every block after a chain that makes one: the
-    // store may have changed the code those blocks came from. marks, which
+    // translated, and drops the blocks that reach those words after a chain
+    // that makes one: the store changed the code they came from. Other
+    // processors are not stopped for it, as a 68000's caches would not be;
+    // one inside such a block goes on to its end. marks, which
     // must outlive the Jit, holds what is watched; null turns the watch off.
     // False, changing nothing, if the region has no room for the routines or
-    // the translator is not initialised. Off after init; call it where code
-    // may change itself, as a boot block may.
+    // the translator is not initialised. Off after init; call it before a
+    // program runs, since any program may change its own code.
     bool set_code_watch(CodeMarks* marks);
 
     // Tells the code watch of bytes the host or the hardware wrote into guest
@@ -576,6 +581,9 @@ private:
     // ones there are and drops every block.
     void write_prelude(u32 mask, u32 window);
     void drop_blocks();
+    // Drops the blocks that reach a byte of [from, to) and forgets that those
+    // words are code. Their host code stays where it is until the next flush.
+    void drop_written(u32 from, u32 to);
     bool code_page_marked(u32 page) const;
     bool store_touches_code(u32 address, u32 bytes) const;
     static void note_code_store(detail::ChainState* chain, Jit* jit, u32 bytes, u32 address);
@@ -622,6 +630,12 @@ private:
     // A block's guest pc in the high half and its offset in the code region
     // in the low half; 0 marks an empty slot.
     u64 cache_[kSlots]{};
+    // A slot whose block was dropped: a lookup goes past it, and the next
+    // block translated may take it.
+    static constexpr u64 kDeadEntry = ~u64{0};
+    // The guest bytes each slot's block was translated from.
+    u32 block_start_[kSlots]{};
+    u32 block_end_[kSlots]{};
     NativeSlot natives_[kNatives]{};
     CoreHost host_{};
     // Counts the blocks added. Any of them may lie where other code was.

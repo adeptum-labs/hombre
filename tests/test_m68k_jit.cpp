@@ -4717,7 +4717,44 @@ void a_store_beside_code_keeps_the_blocks() {
     CHECK(g_jit.code_used() > before);
 }
 
-// An access whose last byte is in code drops the blocks, even when its first
+// A store into one block's code drops that block and keeps the others.
+void a_store_to_code_keeps_the_other_blocks() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 patched = 0x20000;
+    const u32 other = 0x20100;
+    r.program(patched, {0x7001});  // MOVEQ #1,D0
+    r.program(other, {0x7201});    // MOVEQ #1,D1
+    CHECK_EQ(r.go(patched), ExitReason::Halt);
+    CHECK_EQ(r.go(other), ExitReason::Halt);
+    r.program(0x20200, {0x33FC, 0x7002, static_cast<u16>(patched >> 16),
+                        static_cast<u16>(patched)});  // MOVE.W #$7002,patched
+    CHECK_EQ(r.go(0x20200), ExitReason::Halt);
+    const usize before = g_jit.code_used();
+    CHECK_EQ(r.go(other), ExitReason::Halt);
+    CHECK_EQ(g_jit.code_used(), before);
+    CHECK_EQ(r.go(patched), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 2u);
+    CHECK(g_jit.code_used() > before);
+}
+
+// A block patched over and over runs each new instruction.
+void a_block_patched_repeatedly_runs_each_patch() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 target = 0x20000;
+    r.program(target, {0x7000});
+    for (u16 value = 1; value <= 20; ++value) {
+        const u32 patch = 0x21000 + value * 32u;
+        r.program(patch, {0x33FC, static_cast<u16>(0x7000 | value),
+                          static_cast<u16>(target >> 16), static_cast<u16>(target),
+                          0x4EF9, static_cast<u16>(target >> 16), static_cast<u16>(target)});
+        CHECK_EQ(r.go(patch), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], static_cast<u32>(value));
+    }
+}
+
+// An access whose last byte is in code drops the block, even when its first
 // byte is in the page before.
 void a_store_reaching_code_with_its_last_byte_drops_the_blocks() {
     Rig r;
@@ -4728,12 +4765,12 @@ void a_store_reaching_code_with_its_last_byte_drops_the_blocks() {
     }
     r.program(at + 40, {});
     CHECK_EQ(r.go(at), ExitReason::Halt);
-    const usize before = g_jit.code_used();
     const u32 address = at - 2;
-    r.program(at + 0x300, {0x23FC, 0x1122, 0x3344, static_cast<u16>(address >> 16),
-                           static_cast<u16>(address)});  // MOVE.L #$11223344,address
+    r.program(at + 0x300, {0x23FC, 0x1122, 0x7002, static_cast<u16>(address >> 16),
+                           static_cast<u16>(address)});  // MOVE.L #$11227002,address
     CHECK_EQ(r.go(at + 0x300), ExitReason::Halt);
-    CHECK(g_jit.code_used() < before);
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 2u);  // MOVEQ #2,D0 stands where the first ADDQ did
 }
 
 // A store over a later instruction of its own block takes effect.
@@ -4808,6 +4845,8 @@ void translator_tests() {
     address_mask_hook();
     a_store_to_code_drops_the_blocks();
     a_store_beside_code_keeps_the_blocks();
+    a_store_to_code_keeps_the_other_blocks();
+    a_block_patched_repeatedly_runs_each_patch();
     a_store_reaching_code_with_its_last_byte_drops_the_blocks();
     a_store_ahead_in_its_block_takes_effect();
     a_reported_host_write_drops_the_blocks();

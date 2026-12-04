@@ -2025,6 +2025,38 @@ void Jit::drop_blocks() {
     clear_code_marks();
 }
 
+void Jit::drop_written(u32 from, u32 to) {
+    for (u32 i = 0; i < kSlots; ++i) {
+        const u64 entry = cache_[i];
+        if (entry == 0 || entry == kDeadEntry) {
+            continue;
+        }
+        // A block that wraps round the address mask has no range to test.
+        const bool wraps = block_end_[i] <= block_start_[i];
+        if (wraps || (block_start_[i] < to && from < block_end_[i])) {
+            __atomic_store_n(&cache_[i], kDeadEntry, __ATOMIC_RELEASE);
+        }
+    }
+    // A processor still in translated code may be inside a block dropped just
+    // now, and must go on seeing stores to its words.
+    if (shared() && others_in_translated_code(host_.core(host_.ctx)) != 0) {
+        return;
+    }
+    for (u64 at = from & ~1u; at < to; at += 2) {
+        const u32 page = static_cast<u32>(at / CodeMarks::kPageBytes);
+        if (!code_page_marked(page)) {
+            continue;
+        }
+        const u16 slot = marks_->page_slot[page];
+        if (slot >= marks_->count) {
+            continue;
+        }
+        const u32 bit = static_cast<u32>(at % CodeMarks::kPageBytes) / 2;
+        __atomic_fetch_and(&marks_->words[slot][bit >> 3],
+                           static_cast<u8>(~(1u << (bit & 7))), __ATOMIC_RELEASE);
+    }
+}
+
 void Jit::clear_code_marks() {
     if (marks_ == nullptr || marks_->count == 0) {
         return;
@@ -2112,6 +2144,13 @@ bool Jit::store_touches_code(u32 address, u32 bytes) const {
 void Jit::note_code_store(detail::ChainState* chain, Jit* jit, u32 bytes, u32 address) {
     if (jit->store_touches_code(address, bytes)) {
         chain->code_written = true;
+        if (address < chain->code_low) {
+            chain->code_low = address;
+        }
+        const u32 end = address + bytes < address ? 0xFFFFFFFF : address + bytes;
+        if (end > chain->code_high) {
+            chain->code_high = end;
+        }
     }
 }
 
@@ -2336,7 +2375,7 @@ const u8* Jit::lookup(u32 pc) const {
         if (entry == 0) {
             return nullptr;
         }
-        if (entry >> 32 == pc) {
+        if (entry != kDeadEntry && entry >> 32 == pc) {
             return region_.exec + static_cast<u32>(entry);
         }
     }
@@ -2407,13 +2446,18 @@ const u8* Jit::translate(u32 pc) {
             mark_code(code_start, code_end - code_start);
         }
         u32 i = slot_of(pc, kSlotBits);
-        while (cache_[i] != 0) {
+        while (cache_[i] != 0 && cache_[i] != kDeadEntry) {
             i = (i + 1) & (kSlots - 1);
         }
+        const bool reused = cache_[i] == kDeadEntry;
+        block_start_[i] = code_start;
+        block_end_[i] = code_end;
         __atomic_store_n(&published_, published_ + 1, __ATOMIC_RELEASE);
         __atomic_store_n(&cache_[i], static_cast<u64>(pc) << 32 | static_cast<u32>(begin),
                          __ATOMIC_RELEASE);
-        ++blocks_;
+        if (!reused) {
+            ++blocks_;
+        }
 #if defined(HOMBRE_M68K_TRACE)
         trace_block(mem, pc, address_mask_);
 #endif
@@ -2563,7 +2607,7 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     const u8* const permit = core.permit;
     core.permit = nullptr;
     detail::ChainState& chain = core.chain;
-    chain = detail::ChainState{cpu, window, window_, 0, false};
+    chain = detail::ChainState{cpu, window, window_, 0, false, 0xFFFFFFFF, 0};
     __atomic_store_n(&core.chaining, 1u, __ATOMIC_RELEASE);
     (void)take_event(core, kLeave);  // asked for by a pause that is over
     if (release) {
@@ -2611,9 +2655,8 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
         host_.window_written(host_.ctx);
     }
     if (chain.code_written) {
-        // The chain has the lock again and is out of translated code, so the
-        // flush can make the other processors leave theirs.
-        flush();
+        // The chain has the lock again, which translating takes too.
+        drop_written(chain.code_low, chain.code_high);
     }
     // A task removed, or told to stop, while it was without the lock does
     // nothing more, not even call the native its chain ended at.
