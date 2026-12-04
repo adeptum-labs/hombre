@@ -3092,7 +3092,12 @@ static void boot_task_body(void* arg) {
     machine.cpu.a[7] = stack_top;
     machine.cpu.sr = 0;
     machine.cpu.exit = ExitReason::None;
-    const ExitReason why = jit.call_guest(buffer + 12, block_budget);
+    ExitReason why = jit.call_guest(buffer + 12, block_budget);
+    // A boot block that returns 0 with an address in A0 goes on there.
+    if (why == ExitReason::Returned && machine.cpu.d[0] == 0 && machine.cpu.a[0] != 0) {
+        machine.cpu.exit = ExitReason::None;
+        why = jit.call_guest(machine.cpu.a[0], block_budget);
+    }
     end_boot_block(info, machine.cpu, why);
 }
 

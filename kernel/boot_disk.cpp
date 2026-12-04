@@ -758,14 +758,37 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             free_image(phys_pages, boot);
         }
     }
+    // DF1: to DF3: are empty unless their disk reads and mounts. They are read
+    // before DF0: may start from its boot block, which never comes back.
+    Drives drives;
+    drives.units = &disk_units;
+    drives.floppy_units = &floppy_units;
+    for (u32 n = 1; n < kFloppyDrives; ++n) {
+        char prefix[] = "drive 0: ";
+        prefix[6] = static_cast<char>('0' + n);
+        if (!present[n]) {
+            serial::write(prefix);
+            serial::write("no disk\n");
+            continue;
+        }
+        Image image;
+        if (load_disk(phys_pages, mmio, drive_devices[n], addresses[n], prefix, image)) {
+            const BootDiskVerdict mounted = mount_disk(image, prefix, drive_volumes[n]);
+            if (mounted.kind == BootDiskKind::Volume) {
+                drives.volume[n] = &drive_volumes[n];
+                remember_image(n, image);
+            } else if (mounted.kind == BootDiskKind::BootBlock) {
+                remember_image(n, image);
+            } else {
+                free_image(phys_pages, image);
+            }
+        }
+    }
     const bool boot_block = boot_loaded && verdict.kind == BootDiskKind::BootBlock;
     const bool hard_boot_wins =
         boot_block ? hard_disk_boots_before_df0(hard_boot, hard_boot_priority) : hard_boot;
     if (!df0 && boot_block && !hard_boot_wins) {
         bochs_vga_init(mmio);
-        Drives drives;
-        drives.units = &disk_units;
-        drives.floppy_units = &floppy_units;
         for (u32 n = 0; n < kFloppyDrives; ++n) {
             drives.floppy_image[n] = drive_images[n].data;
             drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
@@ -788,38 +811,11 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     }
     splash_progress(6, kSplashKernelSteps);
     if (df0) {
+        drives.volume[0] = &drive_volumes[0];
         print_root(drive_volumes[0]);
         print_startup_sequence(drive_volumes[0]);
     }
 
-    // DF1: to DF3: are empty unless their disk reads and mounts.
-    Drives drives;
-    drives.units = &disk_units;
-    drives.floppy_units = &floppy_units;
-    if (df0) {
-        drives.volume[0] = &drive_volumes[0];
-    }
-    for (u32 n = 1; n < kFloppyDrives; ++n) {
-        char prefix[] = "drive 0: ";
-        prefix[6] = static_cast<char>('0' + n);
-        if (!present[n]) {
-            serial::write(prefix);
-            serial::write("no disk\n");
-            continue;
-        }
-        Image image;
-        if (load_disk(phys_pages, mmio, drive_devices[n], addresses[n], prefix, image)) {
-            const BootDiskVerdict mounted = mount_disk(image, prefix, drive_volumes[n]);
-            if (mounted.kind == BootDiskKind::Volume) {
-                drives.volume[n] = &drive_volumes[n];
-                remember_image(n, image);
-            } else if (mounted.kind == BootDiskKind::BootBlock) {
-                remember_image(n, image);
-            } else {
-                free_image(phys_pages, image);
-            }
-        }
-    }
     // The hard disk partitions follow the floppy drives.
     for (u32 i = 0; i < hard_count && i < kHardVolumes; ++i) {
         const HardVolume& hard = hard_volumes[i];
