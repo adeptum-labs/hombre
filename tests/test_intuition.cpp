@@ -1109,6 +1109,57 @@ void open_screen_honours_depth_and_allocates_planes() {
     }
 }
 
+// The words of a display may hand FreeRaster a screen's plane: FreeRaster
+// and FreeMem must keep the block, which the screen will free itself, and
+// say so once.
+void freeing_a_plane_of_a_live_screen_keeps_the_block() {
+    GfxRig r;
+    const u32 before = heap_capacity(r);
+
+    // AllocRaster reads the low words too: 640 by 400 is 32000 bytes.
+    const u32 free_before_raster = r.exec.avail_mem(MEMF_CHIP);
+    r.cpu().d[0] = 0x00020000u | 640;
+    r.cpu().d[1] = 0x00020000u | 400;
+    const u32 raster = r.result(Base::Graphics, graphics_lvo::AllocRaster);
+    CHECK(raster != 0);
+    CHECK_EQ(free_before_raster - r.exec.avail_mem(MEMF_CHIP), 32000u);
+    r.cpu().a[0] = raster;
+    r.cpu().d[0] = 640;
+    r.cpu().d[1] = 400;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::FreeRaster), ExitReason::Halt);
+    CHECK_EQ(r.exec.avail_mem(MEMF_CHIP), free_before_raster);
+
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    const u32 bitmap = screen + sc_BitMap;
+    const u32 first = r.get32(bitmap + bm_Planes);
+    const u32 second = r.get32(bitmap + bm_Planes + 4);
+    CHECK(first != 0);
+    CHECK(second != 0);
+    const u32 free_before = r.exec.avail_mem(MEMF_CHIP);
+
+    // MOVE.W loads leave the upper halves of D0 and D1 as they were: only
+    // their low words are the width and height.
+    r.cpu().a[0] = second;
+    r.cpu().d[0] = 0x00010000u | 640;
+    r.cpu().d[1] = 0x00010000u | 400;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::FreeRaster), ExitReason::Halt);
+    CHECK_EQ(r.exec.avail_mem(MEMF_CHIP), free_before);
+    CHECK(gfx_test::logged_containing("the planes of a live bitmap"));
+
+    // FreeMem on a plane pointer keeps it too, as the screen owns both
+    // planes in one block.
+    r.cpu().a[1] = first;
+    r.cpu().d[0] = 80 * 400;
+    CHECK_EQ(r.call(Base::Exec, exec_lvo::FreeMem), ExitReason::Halt);
+    CHECK_EQ(r.exec.avail_mem(MEMF_CHIP), free_before);
+
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+    CHECK_EQ(heap_capacity(r), before);
+}
+
 void open_screen_depth8_sets_default_and_chrome_palettes() {
     GfxRig r;
     const u32 before = heap_capacity(r);
@@ -12837,6 +12888,7 @@ int main() {
     reopen_after_close_reuses_memory();
     get_screen_data_copies_struct();
     open_screen_honours_depth_and_allocates_planes();
+    freeing_a_plane_of_a_live_screen_keeps_the_block();
     open_screen_depth8_sets_default_and_chrome_palettes();
     unimplemented_vector_ends_run();
     open_window_builds_struct_rastport_and_layer();

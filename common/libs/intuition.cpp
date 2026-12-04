@@ -2712,6 +2712,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     messages_.clear();
     screen_records_.clear();
     window_records_.clear();
+    exec.set_free_guard(&Intuition::keeps_plane_memory, this);
     requesters_.clear();
     gadget_hooks_.clear();
     blocks_.clear();
@@ -4450,6 +4451,34 @@ void Intuition::ScreenBuffers::release(Exec& exec) {
     exec.free_mem(colors, color_bytes);
     exec.free_mem(low_colors, color_bytes);
     *this = ScreenBuffers{};
+}
+
+bool Intuition::plane_memory_kept(u32 addr, u32 bytes) const {
+    // A free that starts in the block is one of its planes, unless it gives
+    // the whole block back as the screen itself does.
+    const auto inside = [&](u32 block, u32 block_bytes) {
+        if (block == 0 || bytes == 0 || addr < block ||
+            static_cast<u64>(addr) >= static_cast<u64>(block) + block_bytes) {
+            return false;
+        }
+        return !(addr == block && bytes == block_bytes);
+    };
+    for (const ScreenRecord& rec : screen_records_) {
+        if (inside(rec.planes, rec.planes_bytes) ||
+            inside(rec.backdrop_planes, rec.backdrop_planes_bytes)) {
+            return true;
+        }
+    }
+    for (const WindowRecord& rec : window_records_) {
+        if (inside(rec.planes, rec.planes_bytes)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Intuition::keeps_plane_memory(void* ctx, u32 addr, u32 bytes) {
+    return static_cast<const Intuition*>(ctx)->plane_memory_kept(addr, bytes);
 }
 
 bool Intuition::ScreenBuffers::attach(Bus& b, Graphics& graphics, u32 bitmap,

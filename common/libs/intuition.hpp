@@ -1245,6 +1245,11 @@ private:
     u32 colormap_of_bitmap(u32 bitmap) const;
     ScreenRecord* find_screen_record(u32 screen);
     const ScreenRecord* find_screen_record(u32 screen) const;
+    // Whether [addr, addr+bytes) is part of a live screen or window's plane
+    // block without being that whole block: a program may free a plane it
+    // was handed, which would take the block from under the display.
+    bool plane_memory_kept(u32 addr, u32 bytes) const;
+    static bool keeps_plane_memory(void* ctx, u32 addr, u32 bytes);
     void write_links();
     // Shows the front screen's mode, and runs the machine at the video
     // standard of the mode's monitor.

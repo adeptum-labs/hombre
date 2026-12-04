@@ -4329,6 +4329,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     // stack never holds a full Exec temporary.
     m_ = nullptr;
     base_ = 0;
+    free_guard_ = nullptr;
+    free_guard_ctx_ = nullptr;
     server_lists_ = 0;
     vertb_task_ = 0;
     vertb_stack_top_ = 0;
@@ -4888,6 +4890,11 @@ bool Exec::free(u32 addr, u32 bytes) {
         return true;
     }
     const u32 given = addr;
+    if (free_guard_ != nullptr && free_guard_(free_guard_ctx_, given, bytes)) {
+        LogLine().text("exec: kept ").dec(bytes).text(" bytes at ").hex(given)
+            .text(", the planes of a live bitmap").send();
+        return true;
+    }
     // As with every allocation call, an address off the 8-byte blocks is
     // rounded down and the size up to cover what was asked for: AllocAbs
     // gives the location back as the program gave it.

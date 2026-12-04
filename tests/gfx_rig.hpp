@@ -83,6 +83,15 @@ inline bool logged(const std::string& text) {
     return false;
 }
 
+inline bool logged_containing(const std::string& text) {
+    for (const std::string& line : g_lines) {
+        if (line.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 class GfxRig {
 public:
     GfxRig() : memory_(kTestGuestBytes) {

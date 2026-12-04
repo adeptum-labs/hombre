@@ -941,6 +941,16 @@ public:
     }
     static constexpr u64 kForbidWatchUs = 2000000;
 
+    // A free the guard keeps, as one inside a live screen's plane block, is
+    // not given back: the object that owns the block frees it. Called with
+    // the address and size of every free, before the memory list changes;
+    // true keeps the block. Reset on init.
+    // helper: sets Hombre up
+    void set_free_guard(bool (*keep)(void* ctx, u32 addr, u32 bytes), void* ctx) {
+        free_guard_ = keep;
+        free_guard_ctx_ = ctx;
+    }
+
     // The task FindTask(0) and ExecBase->ThisTask report, and whose
     // tc_SigRecvd SetSignal and Wait use. It may be set before init and is
     // kept across it. It names the boot task: with several processors, on one
@@ -1751,6 +1761,9 @@ private:
     SegmentLoader loader_{nullptr, nullptr};
     IdleHook idle_{nullptr, nullptr};
     ForbidWatch forbid_watch_{};
+    // The guard of set_free_guard.
+    bool (*free_guard_)(void* ctx, u32 addr, u32 bytes) = nullptr;
+    void* free_guard_ctx_ = nullptr;
     MessageHook message_hook_{nullptr, nullptr};
     // A native vector SetFunction replaced: the stub that still calls its
     // native, and the six bytes the vector held.

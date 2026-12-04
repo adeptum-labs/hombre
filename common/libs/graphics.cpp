@@ -319,11 +319,12 @@ bool write_rgb32_entry(Bus& b, const ColorMapTables& t, u32 index, u32 r, u32 g,
     return b.ok();
 }
 
-// The bytes AllocRaster hands out for width and height, 0 if they do not
-// fit in a guest block.
+// The bytes AllocRaster hands out for width and height, which are UWORDs: a
+// caller that loaded them with MOVE.W leaves anything above them. 0 if they
+// do not fit in a guest block.
 u32 raster_bytes(u32 width, u32 height) {
-    const u64 row = (static_cast<u64>(width) + 15) / 16 * 2;
-    const u64 total = row * height;
+    const u64 row = (static_cast<u64>(width & 0xFFFF) + 15) / 16 * 2;
+    const u64 total = row * (height & 0xFFFF);
     return total <= 0xFFFFFFFF ? static_cast<u32>(total) : 0;
 }
 
