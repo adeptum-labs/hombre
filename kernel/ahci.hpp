@@ -37,6 +37,19 @@ namespace hombre {
 // (AHCI), above the revision byte.
 inline constexpr u32 kAhciClassCode = 0x010601;
 
+// Class 0x01 (storage) and subclass 0x01 (IDE), above the programming
+// interface and the revision.
+inline constexpr u32 kIdeClassCode = 0x0101;
+
+// The Intel ICH8 SATA controllers that run their ports in IDE mode; the
+// AHCI-programmed sibling of 0x2828 is 0x2829.
+constexpr bool ahci_ide_mode_sata(u16 vendor, u16 device, u32 class_register) {
+    if (vendor != 0x8086 || (device != 0x2820 && device != 0x2825 && device != 0x2828)) {
+        return false;
+    }
+    return ((class_register >> 16) & 0xFFFFu) == kIdeClassCode;
+}
+
 inline constexpr u32 kAhciSectorBytes = 512;
 inline constexpr u32 kAhciMaxSectorBytes = 4096;
 

@@ -284,6 +284,21 @@ void sector_placement() {
     CHECK_EQ(top.offset, 7u * 512u);
 }
 
+void recognises_ide_mode_sata() {
+    // Revision in the low byte, programming interface 0x80, IDE class.
+    constexpr u32 kIdeClass = 0x01018000;
+    constexpr u32 kAhciClass = 0x01060100;
+    CHECK(ahci_ide_mode_sata(0x8086, 0x2820, kIdeClass));
+    CHECK(ahci_ide_mode_sata(0x8086, 0x2825, kIdeClass));
+    CHECK(ahci_ide_mode_sata(0x8086, 0x2828, kIdeClass));
+    // 0x2829 is the AHCI-programmed sibling, and other vendors or classes
+    // are not this machine's IDE mode.
+    CHECK(!ahci_ide_mode_sata(0x8086, 0x2829, kIdeClass));
+    CHECK(!ahci_ide_mode_sata(0x8086, 0x2828, kAhciClass));
+    CHECK(!ahci_ide_mode_sata(0x1AF4, 0x2828, kIdeClass));
+    CHECK(!ahci_ide_mode_sata(0x8086, 0x2922, kIdeClass));
+}
+
 }
 
 int main() {
@@ -300,5 +315,6 @@ int main() {
     identify_rejects_empty_drive();
     sector_sizes();
     sector_placement();
+    recognises_ide_mode_sata();
     return check::finish("test_ahci");
 }

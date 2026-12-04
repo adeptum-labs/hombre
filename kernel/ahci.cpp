@@ -702,6 +702,8 @@ struct OpenState {
     Disk* out;
     u32 max;
     u32 opened;
+    bool controller_seen;
+    bool ide_mode_sata;
 };
 
 bool open_controller_at(void* ctx, PciAddress address, u16, u16) {
@@ -709,6 +711,7 @@ bool open_controller_at(void* ctx, PciAddress address, u16, u16) {
         return false;
     }
     OpenState& state = *static_cast<OpenState*>(ctx);
+    state.controller_seen = true;
     u32 room = state.max - state.opened;
     const u32 free_contexts = kMaxAhciDisks - disk_context_count;
     if (room > free_contexts) {
@@ -721,14 +724,28 @@ bool open_controller_at(void* ctx, PciAddress address, u16, u16) {
     return state.opened >= state.max || disk_context_count >= kMaxAhciDisks;
 }
 
+bool find_ide_mode_sata(void* ctx, PciAddress address, u16 vendor, u16 device) {
+    if (!ahci_ide_mode_sata(vendor, device, pci_read32(address, kPciClassOffset))) {
+        return false;
+    }
+    *static_cast<bool*>(ctx) = true;
+    return true;
+}
+
 }
 
 u32 ahci_open_disks(MmioMapper& mmio, PhysAllocator& pages, Disk* out, u32 max) {
     if (out == nullptr || max == 0) {
         return 0;
     }
-    OpenState state{&mmio, &pages, out, max, 0};
+    OpenState state{&mmio, &pages, out, max, 0, false, false};
     pci_scan(&open_controller_at, &state);
+    if (!state.controller_seen) {
+        pci_scan(&find_ide_mode_sata, &state.ide_mode_sata);
+        if (state.ide_mode_sata) {
+            serial::write("ahci: SATA controller in IDE mode, set it to AHCI in the BIOS\n");
+        }
+    }
     return state.opened;
 }
 
