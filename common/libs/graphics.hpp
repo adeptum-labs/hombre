@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../gfx/video_memory.hpp"
 #include "../types.hpp"
 #include "deep_bitmaps.hpp"
 #include "gfx.hpp"
@@ -402,6 +403,19 @@ public:
         view_loaded_ = loaded;
         view_loaded_ctx_ = ctx;
     }
+    // Where the pixels of display bitmaps go: the guest's window onto the
+    // adapter's video memory, when it has one. Without it every pixel comes
+    // from exec's memory, as before.
+    // helper: sets Hombre up
+    void set_video_memory(const gfx::VideoMemory& memory) { video_memory_ = memory; }
+    // The cleared pixels of bytes from the video memory window, or 0 when
+    // there is no window or no room in it, which is logged once.
+    // helper: video memory
+    u32 alloc_video_memory(u32 bytes, gfx::VramHeap::Kind kind);
+    // Gives a video memory address back; false, changing nothing, for one
+    // that is not in the window.
+    // helper: video memory
+    bool free_video_memory(u32 address);
 
 private:
     friend struct GraphicsNatives;
@@ -449,7 +463,7 @@ private:
     // The vectors of the gated functions, as make_native_library fills them.
     FunctionSlot slots_[kVectors]{};
 
-    u32 alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt);
+    u32 alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt, bool video);
     void free_deep_bitmap_body(u32 bitmap);
     u32 open_font_body(u32 text_attr);
     void close_font_body(u32 font);
@@ -499,6 +513,9 @@ private:
     void* text_backdrop_ctx_ = nullptr;
     ViewLoaded view_loaded_ = nullptr;
     void* view_loaded_ctx_ = nullptr;
+    gfx::VideoMemory video_memory_{};
+    bool video_full_logged_ = false;
+    bool in_video_memory(u32 address) const;
     // A TextFont with its glyph tables, in one block of exec's memory and
     // at the end of the fonts in memory, named by the guest string at
     // name. 0 if exec has no memory for it.

@@ -787,11 +787,12 @@ private:
 
         // Works the sizes out for the screen's size and depth. False when
         // the planes are more bytes than an address reaches. A deep screen
-        // keeps its pixels where planes go, in fast memory.
+        // keeps its pixels where planes go, in fast memory or the video
+        // memory window.
         bool size(u32 width, u32 height, u32 depth, Surface surface);
-        // False, with nothing left allocated, when exec is out of memory.
-        bool allocate(Exec& exec);
-        void release(Exec& exec);
+        // False, with nothing left allocated, when there is no memory.
+        bool allocate(Exec& exec, Graphics& graphics);
+        void release(Exec& exec, Graphics& graphics);
         // Points the screen's BitMap, its backdrop's and its ColorMap at the
         // buffers; deep BitMaps join graphics' table with the palette.
         // False when graphics' table of deep bitmaps has no room for them.

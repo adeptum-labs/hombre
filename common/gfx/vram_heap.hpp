@@ -43,7 +43,9 @@ public:
     static constexpr u32 kFailed = 0xFFFFFFFFu;
     static constexpr u32 kMaxBlocks = 256;
 
-    VramHeap(u32 reserve, u32 total) : reserve_(reserve), total_(total) {
+    constexpr VramHeap() = default;
+
+    constexpr VramHeap(u32 reserve, u32 total) : reserve_(reserve), total_(total) {
         if (reserve < total) {
             blocks_[0] = Block{reserve, total - reserve, Kind::Screen, false};
             count_ = 1;
@@ -174,8 +176,8 @@ private:
 
     Block blocks_[kMaxBlocks] = {};
     u32 count_ = 0;
-    u32 reserve_;
-    u32 total_;
+    u32 reserve_ = 0;
+    u32 total_ = 0;
     u32 bitmap_used_ = 0;
 };
 

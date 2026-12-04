@@ -58,6 +58,14 @@ namespace {
 // to fixed addresses there.
 constexpr u32 kDisplayMemory = ndk::MEMF_CLEAR | ndk::MEMF_REVERSE;
 
+// The pixels of a screen go back where they came from: the video memory
+// window, or exec.
+void free_display_pixels(Exec& exec, Graphics& graphics, u32 address, u32 bytes) {
+    if (!graphics.free_video_memory(address)) {
+        exec.free_mem(address, bytes);
+    }
+}
+
 // Two clicks this close together make a double click: 1.02 seconds, as
 // the 3.1 Devs:system-configuration has it.
 constexpr u64 kDoubleClickUs = 1020000;
@@ -3229,7 +3237,8 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     };
     std::vector<WindowFit> fits;
     ScreenBuffers fresh;
-    bool allocated = fresh.size(width, height, depth, surface) && fresh.allocate(*exec_);
+    bool allocated =
+        fresh.size(width, height, depth, surface) && fresh.allocate(*exec_, *graphics_);
     for (const WindowRecord& w : window_records_) {
         if (!allocated) {
             break;
@@ -3270,7 +3279,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
         allocated = false;
     }
     if (!allocated) {
-        fresh.release(*exec_);
+        fresh.release(*exec_, *graphics_);
         for (const WindowFit& fit : fits) {
             if (fit.planes != 0) {
                 exec_->free_mem(fit.planes, fit.plane_bytes);
@@ -3282,8 +3291,8 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
 
     Bus b(*machine_);
     const u32 screen = rec.addr;
-    exec_->free_mem(rec.planes, rec.planes_bytes);
-    exec_->free_mem(rec.backdrop_planes, rec.backdrop_planes_bytes);
+    free_display_pixels(*exec_, *graphics_, rec.planes, rec.planes_bytes);
+    free_display_pixels(*exec_, *graphics_, rec.backdrop_planes, rec.backdrop_planes_bytes);
     exec_->free_mem(rec.colors, rec.colors_bytes);
     exec_->free_mem(rec.low_colors, rec.low_colors_bytes);
     rec.take(fresh);
@@ -4497,23 +4506,32 @@ bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface s
     return true;
 }
 
-bool Intuition::ScreenBuffers::allocate(Exec& exec) {
+bool Intuition::ScreenBuffers::allocate(Exec& exec, Graphics& graphics) {
     constexpr u32 kType = ndk::MEMF_CHIP | ndk::MEMF_CLEAR;
     const u32 pixel_type = (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) | kDisplayMemory;
-    planes = exec.alloc_mem(plane_bytes, pixel_type);
-    backdrop_planes = planes != 0 ? exec.alloc_mem(plane_bytes, pixel_type) : 0;
+    const auto pixels = [&](u32 bytes) {
+        if (surface.deep) {
+            if (const u32 at = graphics.alloc_video_memory(bytes, gfx::VramHeap::Kind::Screen);
+                at != 0) {
+                return at;
+            }
+        }
+        return exec.alloc_mem(bytes, pixel_type);
+    };
+    planes = pixels(plane_bytes);
+    backdrop_planes = planes != 0 ? pixels(plane_bytes) : 0;
     colors = exec.alloc_mem(color_bytes, kType);
     low_colors = exec.alloc_mem(color_bytes, kType);
     if (planes != 0 && backdrop_planes != 0 && colors != 0 && low_colors != 0) {
         return true;
     }
-    release(exec);
+    release(exec, graphics);
     return false;
 }
 
-void Intuition::ScreenBuffers::release(Exec& exec) {
-    exec.free_mem(planes, plane_bytes);
-    exec.free_mem(backdrop_planes, plane_bytes);
+void Intuition::ScreenBuffers::release(Exec& exec, Graphics& graphics) {
+    free_display_pixels(exec, graphics, planes, plane_bytes);
+    free_display_pixels(exec, graphics, backdrop_planes, plane_bytes);
     exec.free_mem(colors, color_bytes);
     exec.free_mem(low_colors, color_bytes);
     *this = ScreenBuffers{};
@@ -4702,7 +4720,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
         if (backdrop_bitmap != 0) {
             exec_->free_mem(backdrop_bitmap, ndk::BitMap_SIZEOF);
         }
-        buffers.release(*exec_);
+        buffers.release(*exec_, *graphics_);
         if (screen != 0) {
             exec_->free_mem(screen, ndk::Screen_SIZEOF);
         }
@@ -4715,7 +4733,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
         return fail();
     }
     exec_->watch_semaphore(screen + ndk::sc_LayerInfo + ndk::li_Lock);
-    if (!buffers.allocate(*exec_)) {
+    if (!buffers.allocate(*exec_, *graphics_)) {
         return fail();
     }
     backdrop_bitmap = exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
@@ -4910,13 +4928,14 @@ bool Intuition::close_screen_body(u32 screen) {
         exec_->free_mem(rec->backdrop_rp, rec->backdrop_rp_bytes);
     }
     if (rec->backdrop_planes != 0) {
-        exec_->free_mem(rec->backdrop_planes, rec->backdrop_planes_bytes);
+        free_display_pixels(*exec_, *graphics_, rec->backdrop_planes,
+                            rec->backdrop_planes_bytes);
     }
     if (rec->backdrop_bitmap != 0) {
         exec_->free_mem(rec->backdrop_bitmap, rec->backdrop_bitmap_bytes);
     }
     if (rec->planes != 0) {
-        exec_->free_mem(rec->planes, rec->planes_bytes);
+        free_display_pixels(*exec_, *graphics_, rec->planes, rec->planes_bytes);
     }
     if (rec->low_colors != 0) {
         exec_->free_mem(rec->low_colors, rec->low_colors_bytes);

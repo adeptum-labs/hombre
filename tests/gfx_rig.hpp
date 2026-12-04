@@ -94,7 +94,9 @@ inline bool logged_containing(const std::string& text) {
 
 class GfxRig {
 public:
-    GfxRig() : memory_(kTestGuestBytes) {
+    // window_bytes behind the RAM, which a video memory hook may hand out
+    // from kTestGuestBytes on.
+    explicit GfxRig(u32 window_bytes = 0) : memory_(kTestGuestBytes + window_bytes) {
         fd_ = memfd_create("graphics", 0);
         CHECK(fd_ >= 0);
         CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
@@ -105,7 +107,8 @@ public:
         rw_ = static_cast<u8*>(rw);
         rx_ = static_cast<const u8*>(rx);
         machine.cpu = CpuState{};
-        machine.mem = GuestMemory{memory_.data(), kTestGuestBytes};
+        machine.mem =
+            GuestMemory{memory_.data(), kTestGuestBytes + window_bytes, kTestGuestBytes};
         machine.jit = nullptr;
         CHECK(jit.init(CodeRegion{rw_, rx_, kRegion}, machine));
         g_lines.clear();

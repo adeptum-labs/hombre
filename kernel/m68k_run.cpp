@@ -497,6 +497,7 @@ void open_amiga_screen(const BootInfo& info) {
         fail("graphics init failed");
         return;
     }
+    graphics.set_video_memory(vram_video_memory());
     graphics.set_view_loaded(&view_loaded, nullptr);
     // datatypes/picture.datatype, unless the disk has a newer one.
     if (!picture_datatype.init(machine, exec, graphics, intuition)) {
@@ -2361,6 +2362,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
             fail("graphics init failed");
             return false;
         }
+        graphics.set_video_memory(vram_video_memory());
         graphics.set_view_loaded(&view_loaded, nullptr);
         start_system_copper();
         start_amiga_display(info, 0);

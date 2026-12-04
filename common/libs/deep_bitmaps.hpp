@@ -51,6 +51,8 @@ struct DeepBitmap {
     // For a window's bitmap, the window's Layer: its bounds say where the
     // bitmap's first pixel sits on the screen. 0 for any other bitmap.
     u32 layer = 0;
+    // Whether the pixels lie in the guest's window onto video memory.
+    bool vram = false;
 };
 
 // The bytes of a row and of the whole of a deep bitmap of width by height

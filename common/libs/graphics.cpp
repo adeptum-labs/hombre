@@ -48,6 +48,7 @@ namespace {
 // BitMap flags (graphics/gfx.h) and the CyberGraphX pixel formats a
 // BMF_SPECIALFMT AllocBitMap names in its top byte (cybergraphx).
 constexpr u32 kBmfStandard = 1u << 3;
+constexpr u32 kBmfDisplayable = 1u << 1;
 constexpr u32 kBmfSpecialFmt = 1u << 7;
 constexpr u32 kPixFmtLut8 = 0;
 constexpr u32 kPixFmtRgb16 = 5;
@@ -2246,10 +2247,14 @@ struct GraphicsNatives {
             deep = false;
         }
         if (deep) {
-            const u32 bitmap = g.alloc_deep_bitmap_body(width, height, fmt);
+            const DeepBitmap* friend_bm = g.deep(m.cpu.a[0]);
+            const bool video = width >= 64 && height >= 64 &&
+                               ((flags & kBmfDisplayable) != 0 ||
+                                (friend_bm != nullptr && friend_bm->vram));
+            const u32 bitmap = g.alloc_deep_bitmap_body(width, height, fmt, video);
             // A friend's bitmap draws in the friend's colours, as a double
             // buffer of a screen must.
-            const DeepBitmap* friend_bm = g.deep(m.cpu.a[0]);
+            friend_bm = g.deep(m.cpu.a[0]);
             if (bitmap != 0 && friend_bm != nullptr) {
                 g.deep(bitmap)->palette = friend_bm->palette;
                 g.deep(bitmap)->colormap = friend_bm->colormap;
@@ -3395,6 +3400,36 @@ void Graphics::palettes_changed() {
     }
 }
 
+u32 Graphics::alloc_video_memory(u32 bytes, gfx::VramHeap::Kind kind) {
+    if (bytes == 0 || video_memory_.alloc == nullptr) {
+        return 0;
+    }
+    const u32 address = video_memory_.alloc(video_memory_.ctx, bytes, kind);
+    if (address == 0) {
+        if (!video_full_logged_) {
+            video_full_logged_ = true;
+            LogLine().text("vram: full, bitmap in fast memory").send();
+        }
+        return 0;
+    }
+    // A bitmap's pixels start clear, as MEMF_CLEAR left them.
+    __builtin_memset(machine_->mem.base + address, 0, bytes);
+    return address;
+}
+
+bool Graphics::free_video_memory(u32 address) {
+    if (video_memory_.free == nullptr || !in_video_memory(address)) {
+        return false;
+    }
+    video_memory_.free(video_memory_.ctx, address);
+    return true;
+}
+
+bool Graphics::in_video_memory(u32 address) const {
+    return address != 0 && video_memory_.contains != nullptr &&
+           video_memory_.contains(video_memory_.ctx, address);
+}
+
 bool Graphics::attach_deep(u32 bitmap, u32 pixels, u32 pixel_bytes, u32 bytes_per_row,
                            u32 width, u32 height, PixFmt fmt, const u32* palette,
                            u32 colormap) {
@@ -3404,6 +3439,7 @@ bool Graphics::attach_deep(u32 bitmap, u32 pixels, u32 pixel_bytes, u32 bytes_pe
     deep_bitmaps_.remove(bitmap);
     DeepBitmap entry{bitmap, pixels, pixel_bytes, width, height, bytes_per_row, fmt, colormap};
     entry.palette = palette;
+    entry.vram = in_video_memory(pixels);
     if (!deep_bitmaps_.add(entry)) {
         return false;
     }
@@ -3429,11 +3465,11 @@ u32 Graphics::alloc_deep_bitmap(u32 width, u32 height, PixFmt fmt) {
             return c.d0;
         }
     }
-    return alloc_deep_bitmap_body(width, height, fmt);
+    return alloc_deep_bitmap_body(width, height, fmt, false);
 }
 
 // body of: AllocBitMap alloc_deep_bitmap alloc_bitmap
-u32 Graphics::alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt) {
+u32 Graphics::alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt, bool video) {
     u32 row_bytes = 0;
     u32 pixel_bytes = 0;
     if (exec_ == nullptr || machine_ == nullptr || !deep_size(width, height, fmt, row_bytes,
@@ -3444,12 +3480,18 @@ u32 Graphics::alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt) {
     if (bitmap == 0) {
         return 0;
     }
-    const u32 pixels =
-        exec_->alloc_mem(static_cast<u32>(pixel_bytes), ndk::MEMF_FAST | ndk::MEMF_CLEAR);
+    u32 pixels = video ? alloc_video_memory(static_cast<u32>(pixel_bytes),
+                                            gfx::VramHeap::Kind::Bitmap)
+                       : 0;
+    if (pixels == 0) {
+        pixels = exec_->alloc_mem(static_cast<u32>(pixel_bytes),
+                                  ndk::MEMF_FAST | ndk::MEMF_CLEAR);
+    }
     DeepBitmap entry{bitmap, pixels, static_cast<u32>(pixel_bytes), width, height, row_bytes,
                      fmt, 0};
+    entry.vram = in_video_memory(pixels);
     if (pixels == 0 || !deep_bitmaps_.add(entry)) {
-        if (pixels != 0) {
+        if (pixels != 0 && !free_video_memory(pixels)) {
             exec_->free_mem(pixels, static_cast<u32>(pixel_bytes));
         }
         exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
@@ -3537,7 +3579,9 @@ void Graphics::free_deep_bitmap_body(u32 bitmap) {
         return;
     }
     drop_bitmap_lock(bitmap);
-    exec_->free_mem(deep->pixels, deep->pixel_bytes);
+    if (!free_video_memory(deep->pixels)) {
+        exec_->free_mem(deep->pixels, deep->pixel_bytes);
+    }
     exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
     deep_bitmaps_.remove(bitmap);
 }
@@ -3568,6 +3612,8 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     raster::set_deep_lookup(&deep_bitmaps_);
     exec_ = &exec;
     display_ = &display;
+    video_memory_ = gfx::VideoMemory{};
+    video_full_logged_ = false;
     base_ = 0;
     copinit_ = 0;
     topaz_ = 0;

@@ -39,6 +39,37 @@ constexpr u32 kForceBytes = sizeof kForce - 1;
 constexpr u32 kStartPattern = 0xC0DE5A17;
 constexpr u32 kEndPattern = 0x5A17C0DE;
 
+struct VideoWindow {
+    bool open = false;
+    u32 ram_bytes = 0;
+    u32 reserve = 0;
+    gfx::VramHeap heap{};
+};
+
+constinit VideoWindow video_window{};
+
+// The heap offsets start at the window's first byte of video memory, which
+// the guest reaches just past its RAM.
+u32 video_alloc(void* ctx, u32 bytes, gfx::VramHeap::Kind kind) {
+    VideoWindow& window = *static_cast<VideoWindow*>(ctx);
+    const u32 offset = window.heap.alloc(bytes, gfx::kVideoAlignment, kind);
+    if (offset == gfx::VramHeap::kFailed) {
+        return 0;
+    }
+    return window.ram_bytes + offset - window.reserve;
+}
+
+void video_free(void* ctx, u32 address) {
+    VideoWindow& window = *static_cast<VideoWindow*>(ctx);
+    window.heap.free(address - window.ram_bytes + window.reserve);
+}
+
+bool video_contains(void* ctx, u32 address) {
+    const VideoWindow& window = *static_cast<VideoWindow*>(ctx);
+    return address >= window.ram_bytes &&
+           address - window.ram_bytes < window.heap.capacity();
+}
+
 bool window_forced() {
     char value[sizeof kForce]{};
     u32 bytes = 0;
@@ -93,12 +124,24 @@ void vram_window_open(m68k::Machine& machine, m68k::Jit& jit, PhysAllocator& pag
         log_failed();
         return;
     }
+    video_window.open = true;
+    video_window.ram_bytes = ram_bytes;
+    video_window.reserve = static_cast<u32>(reserve);
+    video_window.heap =
+        gfx::VramHeap{static_cast<u32>(reserve), static_cast<u32>(reserve + bytes)};
     jit.set_code_limit(ram_bytes);
     serial::write("vram: window ");
     serial::write_dec(bytes >> 20);
     serial::write(" MiB at 0x");
     serial::write_hex(reinterpret_cast<u64>(machine.mem.base + ram_bytes));
     serial::write("\n");
+}
+
+gfx::VideoMemory vram_video_memory() {
+    if (!video_window.open) {
+        return {};
+    }
+    return {&video_window, video_alloc, video_free, video_contains};
 }
 
 }

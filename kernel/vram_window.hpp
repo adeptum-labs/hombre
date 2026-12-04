@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../common/gfx/video_memory.hpp"
 #include "../common/m68k_jit.hpp"
 #include "page_alloc.hpp"
 
@@ -36,5 +37,9 @@ namespace hombre {
 // memory size, though its pages stay mapped.
 void vram_window_open(m68k::Machine& machine, m68k::Jit& jit, PhysAllocator& pages,
                       u32 ram_bytes, bool ram_at_guest_base);
+
+// The open window as graphics.library may place bitmap pixels in it; a hook
+// without functions while there is no window.
+gfx::VideoMemory vram_video_memory();
 
 }
