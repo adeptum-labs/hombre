@@ -46,6 +46,7 @@ enum class MonitorOp : u8 {
     OneCore,
     AllCores,
     SetVolume,
+    SetTheme,
 };
 
 struct MonitorRequest {
@@ -56,6 +57,8 @@ struct MonitorRequest {
     // The master volume SetVolume asks for.
     u32 volume = 0;
     bool muted = false;
+    // The theme SetTheme asks for.
+    u8 theme = 0;
     char path[256]{};
 };
 
@@ -72,6 +75,8 @@ public:
     void start_mouse(i32 x, i32 y, u8 buttons);
     MonitorRequest mouse(const MonitorMouse& mouse_state, const MonitorSnapshot& snapshot,
                          const MonitorView& view);
+    void set_theme(MonitorTheme theme) { theme_ = theme; }
+    MonitorTheme theme() const { return theme_; }
 
 private:
     enum class Mode : u8 { Main, Browser, Inspect };
@@ -115,6 +120,14 @@ private:
     static constexpr i32 kMuteWidth = 48;
     static constexpr i32 kSpeakerGap = 5;
     static constexpr u64 kDoubleClickUs = 500000;
+    // The theme segments at the right of the title bar, and the warning laid
+    // over the last rows of the list.
+    static constexpr i32 kThemeLeft = 275;
+    static constexpr i32 kThemeTop = 12;
+    static constexpr i32 kThemeHeight = 11;
+    static constexpr i32 kThemeWidths[chrome::kThemeCount] = {60, 116, 84, 92};
+    static constexpr Rect kNoticeBox{110, 299, 529, 319};
+    static constexpr u64 kNoticeUs = 10000000;
 
     static constexpr Rect window_box() {
         return Rect{kWindowMargin, kWindowMargin, kWindowMargin + kWindowWidth - 1,
@@ -350,7 +363,12 @@ private:
     static void add_task_fields(const MonitorTask& task, Text<80>& text);
     static MonitorPart* add_part(MonitorView& view, MonitorPartKind kind, const Rect& box);
     static void add_group(MonitorView& view, const Rect& box, const char* title);
-    static void add_text_part(MonitorView& view, const Rect& box, const char* text, bool warning);
+    static void add_text_part(MonitorView& view, const Rect& box, const char* text, bool warning,
+                              bool right = false);
+    void add_theme_parts(MonitorView& view);
+    bool notice_showing(const MonitorSnapshot& snapshot) const;
+    void dismiss_notice(const MonitorSnapshot& snapshot);
+    MonitorRequest theme_request(const MonitorSnapshot& snapshot, u32 theme);
     static void add_button(MonitorView& view, const Rect& box, const char* label,
                            MonitorAction action, bool disabled);
     void add_scroller(MonitorView& view, const Rect& box, u32 total, u32 scroll) const;
@@ -404,6 +422,13 @@ private:
     MonitorAction click_action_ = MonitorAction::None;
     u32 click_key_ = 0;
     u64 click_us_ = 0;
+    MonitorTheme theme_ = MonitorTheme::Hombre;
+    // The failures the snapshot last held and those taken as read, and the
+    // warning shown since it first appeared.
+    u32 theme_failures_ = 0;
+    u32 theme_failures_seen_ = 0;
+    bool theme_notice_ = false;
+    u64 theme_notice_us_ = 0;
 };
 
 inline void MonitorUi::reset() {
@@ -439,6 +464,9 @@ inline void MonitorUi::reset() {
     click_action_ = MonitorAction::None;
     click_key_ = 0;
     click_us_ = 0;
+    theme_failures_seen_ = theme_failures_;
+    theme_notice_ = false;
+    theme_notice_us_ = 0;
 }
 
 inline MonitorUi::Key MonitorUi::decode_key(const u8* data, usize count, usize& index) {
@@ -738,6 +766,11 @@ inline MonitorRequest MonitorUi::key_report(const u8 report[8],
     u8 decoded[32];
     const usize count = decoder_.feed(report, decoded, sizeof decoded);
     usize index = 0;
+    if (count != 0) {
+        theme_failures_seen_ = snapshot.theme_failures;
+        theme_notice_ = false;
+        theme_notice_us_ = 0;
+    }
     if (confirm_ != Confirm::None) {
         if (index >= count) {
             return MonitorRequest{};
@@ -769,6 +802,15 @@ inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapsho
         }
         if (is_char(key, 'm')) {
             return mute_request(snapshot);
+        }
+    }
+    if (key.code == KeyCode::Character) {
+        const u32 count = chrome::kThemeCount;
+        if (key.ch == 't') {
+            return theme_request(snapshot, (static_cast<u32>(theme_) + 1) % count);
+        }
+        if (key.ch == 'T') {
+            return theme_request(snapshot, (static_cast<u32>(theme_) + count - 1) % count);
         }
     }
     switch (mode_) {
@@ -1126,11 +1168,51 @@ inline void MonitorUi::add_group(MonitorView& view, const Rect& box, const char*
 }
 
 inline void MonitorUi::add_text_part(MonitorView& view, const Rect& box, const char* text,
-                                     bool warning) {
+                                     bool warning, bool right) {
     if (MonitorPart* part = add_part(view, MonitorPartKind::Text, box)) {
         copy_into(part->text, text);
         part->warning = warning;
+        part->align = right ? 1 : 0;
     }
+}
+
+// The four theme segments at the right of the title bar, then the warning
+// over the list's last rows while it shows.
+inline void MonitorUi::add_theme_parts(MonitorView& view) {
+    i32 left = kThemeLeft;
+    for (u32 i = 0; i < chrome::kThemeCount; ++i) {
+        const Rect box{left, kThemeTop, left + kThemeWidths[i] - 1,
+                       kThemeTop + kThemeHeight - 1};
+        if (MonitorPart* part = add_part(view, MonitorPartKind::Theme, box)) {
+            part->action = MonitorAction::Theme;
+            part->index = static_cast<u16>(i);
+            part->selected = theme_ == static_cast<MonitorTheme>(i);
+            copy_into(part->text, kMonitorThemeNames[i]);
+        }
+        left += kThemeWidths[i];
+    }
+}
+
+inline bool MonitorUi::notice_showing(const MonitorSnapshot& snapshot) const {
+    return theme_notice_ && snapshot.uptime_us >= theme_notice_us_ &&
+           snapshot.uptime_us - theme_notice_us_ < kNoticeUs;
+}
+
+inline void MonitorUi::dismiss_notice(const MonitorSnapshot& snapshot) {
+    theme_failures_seen_ = snapshot.theme_failures;
+    theme_notice_ = false;
+    theme_notice_us_ = 0;
+}
+
+inline MonitorRequest MonitorUi::theme_request(const MonitorSnapshot& snapshot, u32 theme) {
+    theme_ = static_cast<MonitorTheme>(theme % chrome::kThemeCount);
+    theme_failures_seen_ = snapshot.theme_failures;
+    theme_notice_ = false;
+    theme_notice_us_ = 0;
+    MonitorRequest request{};
+    request.op = MonitorOp::SetTheme;
+    request.theme = static_cast<u8>(theme_);
+    return request;
 }
 
 inline void MonitorUi::add_button(MonitorView& view, const Rect& box, const char* label,
@@ -1208,7 +1290,7 @@ inline void MonitorUi::add_cpu_cell(MonitorView& view, const CpuGrid& grid, i32 
     Text<8> number;
     number.add_padded(cpu.number, static_cast<u32>(grid.id_width / chrome::Metrics{}.font_width),
                       ' ');
-    add_text_part(view, Rect{x, y, x + grid.id_width - 1, y1}, number.text, false);
+    add_text_part(view, Rect{x, y, x + grid.id_width - 1, y1}, number.text, false, true);
     const i32 left = x + grid.gauge_offset;
     const i32 right = x + grid.label_offset + kCpuLabelWidth - 1;
     if (!cpu.started) {
@@ -1240,7 +1322,7 @@ inline void MonitorUi::add_cpu_group(MonitorView& view, const Rect& box,
         add_text_part(view,
                       Rect{toggle.x0 - kCpuCellLeft - width, box.y0 + 3,
                            toggle.x0 - kCpuCellLeft - 1, box.y0 + 12},
-                      now, false);
+                      now, false, true);
     }
     const u32 cores = cpu_count(snapshot);
     const CpuGrid& grid = cpu_grid(cores);
@@ -1284,6 +1366,17 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
     }
 
     view.count = 0;
+    view.theme = theme_;
+    theme_failures_ = snapshot.theme_failures;
+    if (snapshot.theme_failures > theme_failures_seen_ && !theme_notice_) {
+        theme_notice_ = true;
+        theme_notice_us_ = snapshot.uptime_us;
+    }
+    if (theme_notice_ && snapshot.uptime_us >= theme_notice_us_ &&
+        snapshot.uptime_us - theme_notice_us_ >= kNoticeUs) {
+        theme_notice_ = false;
+        theme_failures_seen_ = snapshot.theme_failures;
+    }
     const Rect window = window_box();
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window)) {
         copy_into(part->text, "System Monitor");
@@ -1308,7 +1401,7 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
         content_right() - static_cast<i32>(uptime.length) * chrome::Metrics{}.font_width + 1;
     add_text_part(view,
                   Rect{uptime_x0, status_top(), content_right(), status_top() + kTextHeight - 1},
-                  uptime.text, false);
+                  uptime.text, false, true);
 
     const Rect cpu_box{content_left(), content_top(), content_right(),
                        content_top() + cpu_height_ - 1};
@@ -1532,6 +1625,13 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
                        status_top() + kTextHeight - 1},
                   status.text, warning);
     add_volume(view, snapshot);
+    add_theme_parts(view);
+    if (notice_showing(snapshot)) {
+        if (MonitorPart* part = add_part(view, MonitorPartKind::Notice, kNoticeBox)) {
+            part->action = MonitorAction::DismissNotice;
+            copy_into(part->text, "Theme cannot be saved: ENVARC: is not available");
+        }
+    }
 
     if (confirm_ != Confirm::None) {
         const i32 left = static_cast<i32>(kMonitorWidth) / 2 - kDialogWidth / 2;
@@ -1919,6 +2019,14 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         return cores_request(snapshot);
     case MonitorAction::Mute:
         return mute_request(snapshot);
+    case MonitorAction::Theme:
+        if (index != static_cast<u32>(theme_)) {
+            return theme_request(snapshot, index);
+        }
+        return MonitorRequest{};
+    case MonitorAction::DismissNotice:
+        dismiss_notice(snapshot);
+        return MonitorRequest{};
     default:
         return MonitorRequest{};
     }

@@ -102,6 +102,9 @@ struct MonitorHost {
     // Sets the master volume, 0 to 100, and whether it is muted. Needs no
     // lock.
     void (*volume)(u32 level, bool muted) = nullptr;
+    // The theme the monitor picked: the host saves it and has Intuition
+    // repaint the system. Called from the interrupt.
+    void (*theme)(chrome::Theme theme) = nullptr;
 };
 
 void monitor_set_host(const MonitorHost& host);
@@ -124,5 +127,8 @@ void monitor_timer_tick(const TrapFrame& frame);
 // Queues a line for the serial log from an interrupt, which writes it
 // between the lines other code writes; dropped when the queue is full.
 void monitor_log(const char* text);
+
+// The theme the monitor opens with, until the user picks another.
+void monitor_set_theme(chrome::Theme theme);
 
 }

@@ -26,6 +26,7 @@
 #include "libs/chrome_palette.hpp"
 #include "libs/chrome_surface.hpp"
 #include "libs/raster_text.hpp"
+#include "libs/rom_fonts.hpp"
 
 // The system monitor draws its windows into an 8-bit bitmap in memory the
 // caller owns, from a timer interrupt: an m68k::Machine over that memory
@@ -221,10 +222,23 @@ public:
         bitmap_.depth = 8;
         bitmap_.pixels = 0;
         bitmap_.palette = palette_;
-        monitor_palette(palette_);
+        build_font1();
+        set_theme(chrome::Theme::Hombre);
 
         set_clip(Rect{0, 0, static_cast<i32>(kMonitorWidth) - 1,
                       static_cast<i32>(kMonitorHeight) - 1});
+    }
+
+    // The monitor's palette for a theme, and the ramps of its anti-aliased
+    // text.
+    void set_theme(chrome::Theme theme) {
+        monitor_palette(palette_, theme);
+        for (u32 pen = 0; pen < 256; ++pen) {
+            palette8_[pen][0] = static_cast<u8>(palette_[pen] >> 16);
+            palette8_[pen][1] = static_cast<u8>(palette_[pen] >> 8);
+            palette8_[pen][2] = static_cast<u8>(palette_[pen]);
+        }
+        blend_.set_palette(palette8_, 256);
     }
 
     void set_clip(const Rect& clip) {
@@ -240,7 +254,52 @@ public:
     }
 
 private:
-    static constexpr i32 kGlyphWidth = static_cast<i32>(raster::kBuiltinSize);
+    static constexpr u32 kFont1Glyphs = 225;
+    static constexpr u32 kFont1LocBytes = kFont1Glyphs * 4;
+    static constexpr u32 kFont1CoverageBytes = 5408;
+
+    // The 8-row face of the ROM font, its coverage doubled, and the tables
+    // that let raster_text draw it. A font that does not fit falls back to
+    // the built-in one.
+    void build_font1() {
+        font1_ok_ = false;
+        RomFont rom{};
+        if (!rom_font(0, rom) || rom.y_size != 8 || rom.x_size == 0) {
+            return;
+        }
+        const u32 glyphs = rom.hi_char - rom.lo_char + 2;
+        const u32 coverage_bytes = rom.coverage_modulo * rom.y_size;
+        if (glyphs > kFont1Glyphs || coverage_bytes > kFont1CoverageBytes ||
+            rom.data == nullptr || rom.coverage == nullptr) {
+            return;
+        }
+        for (u32 i = 0; i < coverage_bytes; ++i) {
+            const u8 bits = rom.coverage[i];
+            const u32 high = static_cast<u32>(bits >> 4) * 2;
+            const u32 low = static_cast<u32>(bits & 0xF) * 2;
+            font1_coverage_[i] = static_cast<u8>((high > 15 ? 15 : high) << 4 |
+                                                 (low > 15 ? 15 : low));
+        }
+        raster::build_cell_loc(font1_loc_, glyphs, rom.x_size);
+        font1_ = raster::Font{};
+        font1_.data = rom.data;
+        font1_.loc = font1_loc_;
+        font1_.modulo = rom.modulo;
+        font1_.coverage = font1_coverage_;
+        font1_.coverage_modulo = rom.coverage_modulo;
+        font1_.lo_char = rom.lo_char;
+        font1_.glyphs = glyphs;
+        font1_.y_size = static_cast<i32>(rom.y_size);
+        font1_.x_size = static_cast<i32>(rom.x_size);
+        font1_.baseline = static_cast<i32>(rom.baseline);
+        font1_.bold_smear = static_cast<i32>(rom.bold_smear);
+        font1_ok_ = true;
+    }
+
+    i32 glyph_width(u32 font) const {
+        return font == 1 && font1_ok_ ? font1_.x_size
+                                      : static_cast<i32>(raster::kBuiltinSize);
+    }
 
     static void fill(void* ctx, const Rect& box, u8 pen) {
         if (box.x1 < box.x0 || box.y1 < box.y0) {
@@ -251,19 +310,21 @@ private:
         raster::fill_rect(bus, self.bitmap_, self.clip_, box, pen);
     }
 
-    static u32 text_fit(void*, u32, const u8*, u32 count, i32 room) {
-        if (room < kGlyphWidth) {
+    static u32 text_fit(void* ctx, u32 font, const u8*, u32 count, i32 room) {
+        const i32 width = static_cast<BitmapSurface*>(ctx)->glyph_width(font);
+        if (room < width) {
             return 0;
         }
-        const u32 fits = static_cast<u32>(room) / static_cast<u32>(kGlyphWidth);
+        const u32 fits = static_cast<u32>(room) / static_cast<u32>(width);
         return fits < count ? fits : count;
     }
 
-    static i32 text_width(void*, u32, const u8*, u32 count) {
-        return static_cast<i32>(count * static_cast<u32>(kGlyphWidth));
+    static i32 text_width(void* ctx, u32 font, const u8*, u32 count) {
+        return static_cast<i32>(count) * static_cast<BitmapSurface*>(ctx)->glyph_width(font);
     }
 
-    static void text(void* ctx, u32, i32 x, i32 baseline, u8 pen, const u8* chars, u32 count) {
+    static void text(void* ctx, u32 font, i32 x, i32 baseline, u8 pen, const u8* chars,
+                     u32 count) {
         if (count == 0) {
             return;
         }
@@ -271,6 +332,12 @@ private:
         native::Bus bus(self.machine_);
         const raster::Pens pens{pen, 0, static_cast<u8>(ndk::JAM1)};
         u32 advance = 0;
+        if (font == 1 && self.font1_ok_) {
+            raster::draw_text(bus, self.bitmap_, self.clip_, pens, self.font1_,
+                              raster::TextStyle{}, x, baseline, chars, count, advance,
+                              &self.blend_);
+            return;
+        }
         raster::draw_text(bus, self.bitmap_, self.clip_, pens, raster::builtin_font(),
                           raster::TextStyle{}, x, baseline, chars, count, advance);
     }
@@ -279,6 +346,12 @@ private:
     raster::Bitmap bitmap_{};
     raster::Clip clip_{};
     u32 palette_[256] = {};
+    u8 palette8_[256][3] = {};
+    raster::Font font1_{};
+    u8 font1_loc_[kFont1LocBytes] = {};
+    u8 font1_coverage_[kFont1CoverageBytes] = {};
+    bool font1_ok_ = false;
+    text_blend::Cache blend_{};
 };
 
 }

@@ -153,6 +153,8 @@ struct MonitorSnapshot {
 
     char status[80]{};
     u64 uptime_us = 0;
+    // How many saves of a theme change the host failed.
+    u32 theme_failures = 0;
 };
 
 }

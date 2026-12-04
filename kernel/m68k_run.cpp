@@ -2276,7 +2276,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                  &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
                                  &monitor_pointer, &monitor_snapshot, &monitor_tasks,
                                  &monitor_inspect, &monitor_rescue, &monitor_disk,
-                                 &monitor_volume});
+                                 &monitor_volume, nullptr});
     if (!timer_device.init(machine, exec)) {
         fail("timer init failed");
         return false;

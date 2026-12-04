@@ -312,6 +312,8 @@ void report_cores(u64 now) {
     }
 }
 
+u32 backdrop_rgb(MonitorTheme theme);
+
 void close_monitor() {
     wanted = false;
     if (!open) {
@@ -332,9 +334,11 @@ void open_monitor() {
     open = true;
     restoring = false;
     place = monitor_placement(screen.width(), screen.height());
-    screen.fill(kBackdrop);
+    const MonitorTheme theme = ui.theme();
+    screen.fill(backdrop_rgb(theme));
     bitmap.init(painted);
-    monitor_palette(colours);
+    bitmap.set_theme(theme);
+    monitor_palette(colours, theme);
     i32 x = kPointerGridWidth / 2;
     i32 y = kPointerGridHeight / 2;
     u8 buttons = 0;
@@ -407,9 +411,44 @@ void log_disk_request(const MonitorRequest& request) {
     log_lines.push(line);
 }
 
+void relayout();
+
+// The colour around the window, the monitor's pen 0 for the two older
+// themes and the backdrop the two newer ones add.
+u32 backdrop_rgb(MonitorTheme theme) {
+    if (theme == MonitorTheme::AmigaOS4) {
+        return 0x6C83A6;
+    }
+    if (theme == MonitorTheme::Elementary) {
+        return 0x485A6C;
+    }
+    return kBackdrop;
+}
+
+void set_theme_now(MonitorTheme theme, bool tell_host) {
+    ui.set_theme(theme);
+    bitmap.set_theme(theme);
+    monitor_palette(colours, theme);
+    if (open) {
+        screen.fill(backdrop_rgb(theme));
+        for (bool& row : stale) {
+            row = true;
+        }
+        band = 0;
+        relayout();
+    }
+    if (tell_host && monitor_host.theme != nullptr) {
+        monitor_host.theme(theme);
+    }
+}
+
 void handle_request(const MonitorRequest& request) {
     if (request.op == MonitorOp::Reboot) {
         reboot();
+    }
+    if (request.op == MonitorOp::SetTheme) {
+        set_theme_now(static_cast<MonitorTheme>(request.theme), true);
+        return;
     }
     if (request.op == MonitorOp::Close) {
         close_monitor();
@@ -702,6 +741,10 @@ void write_log() {
 
 void monitor_set_host(const MonitorHost& host) {
     monitor_host = host;
+}
+
+void monitor_set_theme(chrome::Theme theme) {
+    set_theme_now(static_cast<MonitorTheme>(theme), false);
 }
 
 void monitor_log(const char* text) {

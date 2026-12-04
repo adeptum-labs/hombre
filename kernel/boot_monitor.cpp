@@ -38,6 +38,8 @@ namespace {
 constinit const BootInfo* screen_info = nullptr;
 constinit volatile bool screen_taken = false;
 constinit volatile u32 poll_count = 0;
+// Here there is no dos to save a theme with, so every pick fails at once.
+constinit u32 theme_failures = 0;
 
 // No task runs while the sad disk is on screen.
 bool current_task(u32, i32& slot, u32& task_addr) {
@@ -82,6 +84,7 @@ u32 polls() {
 void snapshot(MonitorSnapshot& out) {
     new (&out) MonitorSnapshot{};
     out.task_cores = 1;
+    out.theme_failures = theme_failures;
     for (u32 i = 0; i < MonitorSnapshot::kDriveCount; ++i) {
         out.drives[i].inserted = boot_disk_has_image(i);
         if (out.drives[i].inserted) {
@@ -100,6 +103,8 @@ void disk(const MonitorRequest& request) {
     boot_disk_request(request);
 }
 
+void theme(chrome::Theme) { ++theme_failures; }
+
 MonitorHost host() {
     MonitorHost host{};
     host.current_task = &current_task;
@@ -111,6 +116,7 @@ MonitorHost host() {
     host.snapshot = &snapshot;
     host.tasks = &tasks;
     host.disk = &disk;
+    host.theme = &theme;
     return host;
 }
 

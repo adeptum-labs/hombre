@@ -27,6 +27,7 @@
 #include "libs/chrome_paint.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/chrome_surface.hpp"
+#include "monitor_theme.hpp"
 #include "monitor_view.hpp"
 #include "types.hpp"
 
@@ -79,23 +80,8 @@ struct OffsetSurface {
 };
 
 inline void paint_left_text(const chrome::Surface& surface, const Rect& box, const char* chars,
-                     u8 pen, const chrome::Metrics& metrics) {
-    if (chars[0] == '\0' || box.x1 < box.x0 || box.y1 < box.y0) {
-        return;
-    }
-    const i32 height = box.y1 - box.y0 + 1;
-    if (height < metrics.font_height) {
-        return;
-    }
-    const u8* bytes = reinterpret_cast<const u8*>(chars);
-    const u32 length = static_cast<u32>(paint_text_length(chars));
-    const u32 shown =
-        surface.text_fit(surface.ctx, metrics.font, bytes, length, box.x1 - box.x0 + 1);
-    if (shown == 0) {
-        return;
-    }
-    const i32 baseline = box.y0 + (height - metrics.font_height) / 2 + metrics.font_baseline;
-    surface.text(surface.ctx, metrics.font, box.x0, baseline, pen, bytes, shown);
+                     u8 pen, const chrome::Metrics& metrics, u8 align) {
+    monitor_theme::left_text(surface, box, chars, pen, metrics, align);
 }
 
 inline void paint_window(const chrome::Surface& surface, const MonitorPart& part,
@@ -124,13 +110,14 @@ inline void paint_group(const chrome::Surface& surface, const MonitorPart& part,
     chrome::paint_box(surface, part.box, pens, true);
     paint_left_text(surface,
                     Rect{part.box.x0 + 8, part.box.y0 + 3, part.box.x1 - 8, part.box.y0 + 12},
-                    part.text, chrome::kFrameDark, metrics);
+                    part.text, chrome::kFrameDark, metrics, 0);
 }
 
 inline void paint_text_part(const chrome::Surface& surface, const MonitorPart& part,
                      const chrome::Metrics& metrics) {
     paint_left_text(surface, part.box, part.text,
-                    part.warning ? chrome::kCloseRing : chrome::kFrameDark, metrics);
+                    part.warning ? chrome::kCloseRing : chrome::kFrameDark, metrics,
+                    part.align);
 }
 
 inline void paint_row(const chrome::Surface& surface, const MonitorPart& part,
@@ -140,7 +127,7 @@ inline void paint_row(const chrome::Surface& surface, const MonitorPart& part,
     }
     const u8 pen = part.selected ? chrome::kFrameLight
                                  : (part.warning ? chrome::kCloseRing : chrome::kFrameDark);
-    paint_left_text(surface, part.box, part.text, pen, metrics);
+    paint_left_text(surface, part.box, part.text, pen, metrics, 0);
 }
 
 inline void paint_gauge(const chrome::Surface& surface, const MonitorPart& part,
@@ -202,54 +189,10 @@ inline void paint_slider(const chrome::Surface& surface, const MonitorPart& part
     }
 }
 
-// The speaker's rows, the leftmost column first: the cone, the wave of a low
-// level, the second wave of a high one and the cross of a mute.
-using SpeakerRows = const char[kSpeakerHeight][kSpeakerWidth + 1];
-
-inline constexpr SpeakerRows kSpeakerCone = {
-    "....#......", "...##......", "..###......", "#####......", "#####......",
-    "#####......", "..###......", "...##......", "....#......"};
-inline constexpr SpeakerRows kSpeakerNearWave = {
-    "...........", "...........", "......#....", ".......#...", ".......#...",
-    ".......#...", "......#....", "...........", "..........."};
-inline constexpr SpeakerRows kSpeakerFarWave = {
-    "........#..", ".........#.", "..........#", "..........#", "..........#",
-    "..........#", "..........#", ".........#.", "........#.."};
-inline constexpr SpeakerRows kSpeakerCross = {
-    "...........", "...........", "......#...#", ".......#.#.", "........#..",
-    ".......#.#.", "......#...#", "...........", "..........."};
-
-inline void paint_speaker_rows(const chrome::Surface& surface, i32 x, i32 y, SpeakerRows& rows,
-                               u8 pen) {
-    for (i32 row = 0; row < kSpeakerHeight; ++row) {
-        for (i32 column = 0; column < kSpeakerWidth; ++column) {
-            if (rows[row][column] == '#') {
-                surface.fill(surface.ctx, Rect{x + column, y + row, x + column, y + row}, pen);
-            }
-        }
-    }
-}
-
 // The box is the target; the picture lies level with the text beside it. A
 // disabled speaker, one without a sound card, is only a pale cone.
 inline void paint_speaker(const chrome::Surface& surface, const MonitorPart& part) {
-    const i32 x = part.box.x0;
-    const i32 y = part.box.y0 + (part.box.y1 - part.box.y0 + 1 - kSpeakerHeight) / 2;
-    const u8 pen = part.disabled ? chrome::kTrack : chrome::kFrameDark;
-    paint_speaker_rows(surface, x, y, kSpeakerCone, pen);
-    if (part.disabled) {
-        return;
-    }
-    if (part.selected) {
-        paint_speaker_rows(surface, x, y, kSpeakerCross, pen);
-        return;
-    }
-    if (part.permille > 0) {
-        paint_speaker_rows(surface, x, y, kSpeakerNearWave, pen);
-    }
-    if (part.permille > 500) {
-        paint_speaker_rows(surface, x, y, kSpeakerFarWave, pen);
-    }
+    monitor_theme::paint_speaker(surface, part, chrome::kFrameDark, chrome::kTrack);
 }
 
 inline void paint_dialog(const chrome::Surface& surface, const MonitorPart& part,
@@ -258,14 +201,47 @@ inline void paint_dialog(const chrome::Surface& surface, const MonitorPart& part
     paint_left_text(surface,
                     Rect{part.box.x0 + 16, part.box.y0 + 10, part.box.x1 - 16,
                          part.box.y0 + 26},
-                    part.text, chrome::kFrameDark, metrics);
+                    part.text, chrome::kFrameDark, metrics, 0);
+}
+
+// A theme segment of the title bar: the bar's own button body, label light
+// while held or current.
+inline void paint_theme(const chrome::Surface& surface, const MonitorPart& part,
+                        const chrome::Metrics& metrics) {
+    const chrome::Look look{surface.depth};
+    const bool lit = part.pressed || part.selected;
+    chrome::paint_bar_button_body(surface, look, part.box, lit);
+    chrome::paint_label(surface, part.box, reinterpret_cast<const u8*>(part.text),
+                        static_cast<u32>(paint_text_length(part.text)),
+                        lit ? chrome::kFrameLight : chrome::kFrameDark, metrics);
+}
+
+inline void paint_notice(const chrome::Surface& surface, const MonitorPart& part,
+                         const chrome::BoxPens& pens, const chrome::Metrics& metrics) {
+    chrome::paint_box(surface, part.box, pens, false);
+    chrome::paint_label(surface, part.box, reinterpret_cast<const u8*>(part.text),
+                        static_cast<u32>(paint_text_length(part.text)), chrome::kCloseRing,
+                        metrics);
 }
 
 } // namespace monitor_look
 
-// Backdrop pen 0, the window chrome, then every part in array order.
+// The backdrop, the window chrome, then every part in array order.
 inline void paint_monitor(const chrome::Surface& surface, const MonitorView& view) {
-    const chrome::BoxPens pens = chrome::requester_pens(8, {});
+    if (view.theme == MonitorTheme::Workbench31) {
+        monitor_theme::paint_workbench(surface, view);
+        return;
+    }
+    if (view.theme == MonitorTheme::AmigaOS4) {
+        monitor_theme::paint_os4(surface, view);
+        return;
+    }
+    if (view.theme == MonitorTheme::Elementary) {
+        monitor_theme::paint_elementary(surface, view);
+        return;
+    }
+    const chrome::BoxPens pens{chrome::kFrameLight, chrome::kFrameDark,
+                               chrome::kInactiveBar0, chrome::kFrameDark};
     const chrome::Metrics metrics{};
     surface.fill(surface.ctx,
                  Rect{0, 0, static_cast<i32>(kMonitorWidth) - 1,
@@ -307,6 +283,12 @@ inline void paint_monitor(const chrome::Surface& surface, const MonitorView& vie
             break;
         case MonitorPartKind::Speaker:
             monitor_look::paint_speaker(surface, part);
+            break;
+        case MonitorPartKind::Theme:
+            monitor_look::paint_theme(surface, part, metrics);
+            break;
+        case MonitorPartKind::Notice:
+            monitor_look::paint_notice(surface, part, pens, metrics);
             break;
         }
     }

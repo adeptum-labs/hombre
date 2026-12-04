@@ -43,7 +43,9 @@ enum class MonitorPartKind : u8 {
     Drive,
     Dialog,
     Slider,
-    Speaker
+    Speaker,
+    Theme,
+    Notice
 };
 
 enum class MonitorAction : u8 {
@@ -67,7 +69,9 @@ enum class MonitorAction : u8 {
     Dismiss,
     Cores,
     Volume,
-    Mute
+    Mute,
+    Theme,
+    DismissNotice
 };
 
 // The speaker icon beside the volume slider.
@@ -84,13 +88,19 @@ struct MonitorPart {
     Rect knob;
     bool selected, disabled, pressed, warning;
     u32 permille = 0;
+    u8 align = 0;
     char text[80];
+};
+
+inline constexpr const char* kMonitorThemeNames[chrome::kThemeCount] = {
+    "Hombre", "Workbench 3.1", "AmigaOS 4", "Elementary",
 };
 
 struct MonitorView {
     static constexpr u32 kMaxParts = 160;
     MonitorPart parts[kMaxParts];
     u32 count = 0;
+    MonitorTheme theme = MonitorTheme::Hombre;
 
     // The topmost part with an action at the point, null if none; under a
     // dialog only its OK and Cancel.
