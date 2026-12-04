@@ -417,7 +417,7 @@ void relayout();
 // The colour around the window, the monitor's pen 0 for the two older
 // themes and the backdrop the two newer ones add.
 u32 backdrop_rgb(MonitorTheme theme) {
-    const bool own = theme == MonitorTheme::AmigaOS4 || theme == MonitorTheme::Elementary;
+    const bool own = theme == MonitorTheme::OS4 || theme == MonitorTheme::Elementary;
     return colours[own ? 4 : 0];
 }
 

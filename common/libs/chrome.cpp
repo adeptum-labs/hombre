@@ -445,7 +445,7 @@ MenuPens menu_pens(Skin skin, u32 depth, const DrawInfoPens& drawinfo) {
                         look,
                         false};
     }
-    if (skin == Skin::AmigaOS4) {
+    if (skin == Skin::OS4) {
         return MenuPens{true,
                         look(kMenuPaperPen),
                         look(kMenuLabelPen),
@@ -745,7 +745,7 @@ bool draw_window_bar_part(Graphics& graphics, Bus& b, u32 rp, const WindowChrome
     const Title title{chars, read_title(b, w.title, chars)};
     if (skin == Skin::Hombre) {
         paint_modern_bar(surface, w, title);
-    } else if (skin == Skin::AmigaOS4) {
+    } else if (skin == Skin::OS4) {
         paint_os4_bar(surface, w, title);
     } else {
         paint_el_bar(surface, w, title);
@@ -800,7 +800,7 @@ void draw_screen_bar(Graphics& graphics, Bus& b, u32 rp, u32 width, u32 title,
     }
     if (skin == Skin::Hombre) {
         draw_depth_button(surface, look, static_cast<i32>(width), metrics, true, held);
-    } else if (skin == Skin::AmigaOS4) {
+    } else if (skin == Skin::OS4) {
         os4_face(surface, look, box, held ? Os4State::Pressed : Os4State::Normal);
         paint_sheets(surface, box, look(kFrameDark), true, look(kKnob2), true,
                      look(kFrameLight));
@@ -832,7 +832,7 @@ void draw_window_bar(Graphics& graphics, Bus& b, u32 rp, const WindowChrome& w) 
     const Title title{chars, read_title(b, w.title, chars)};
     if (skin == Skin::Hombre) {
         paint_modern_bar(surface, w, title);
-    } else if (skin == Skin::AmigaOS4) {
+    } else if (skin == Skin::OS4) {
         paint_os4_bar(surface, w, title);
     } else {
         paint_el_bar(surface, w, title);
@@ -856,7 +856,7 @@ void draw_window_chrome(Graphics& graphics, Bus& b, u32 rp, const WindowChrome& 
         const Title title{chars, shows_title ? read_title(b, w.title, chars) : 0};
         if (skin == Skin::Hombre) {
             paint_modern_window(surface, w, title, keep);
-        } else if (skin == Skin::AmigaOS4) {
+        } else if (skin == Skin::OS4) {
             paint_os4_window(surface, w, title, keep);
         } else {
             paint_el_window(surface, w, title, keep);
@@ -942,13 +942,13 @@ void draw_prop_gadget(Graphics& graphics, Bus& b, u32 rp, const PropChrome& g) {
         if (skin == Skin::Hombre) {
             paint_modern_prop(surface, g);
         } else {
-            const u8 track = skin == Skin::AmigaOS4 ? kInactiveBar4 : kInactiveBar3;
+            const u8 track = skin == Skin::OS4 ? kInactiveBar4 : kInactiveBar3;
             surface.fill(surface.ctx, g.box, look(track));
-            if (skin == Skin::AmigaOS4 && !borderless) {
+            if (skin == Skin::OS4 && !borderless) {
                 os4_sunken(surface, look, g.box, true, track);
             }
             if (g.knob.x0 <= g.knob.x1 && g.knob.y0 <= g.knob.y1) {
-                if (skin == Skin::AmigaOS4) {
+                if (skin == Skin::OS4) {
                     os4_knob(surface, look, g.knob, horiz_only, held);
                 } else {
                     el_prop_knob(surface, look, g.knob, horiz_only, held);
@@ -1073,11 +1073,11 @@ void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool presse
         return;
     }
     const Look look{depth};
-    if (skin == Skin::AmigaOS4 || skin == Skin::Elementary) {
+    if (skin == Skin::OS4 || skin == Skin::Elementary) {
         ArrowCanvas canvas{out, width, height};
         const Surface surface{&canvas, depth, arrow_canvas_fill, nullptr, nullptr, nullptr};
         const Rect box{0, 0, width - 1, height - 1};
-        if (skin == Skin::AmigaOS4) {
+        if (skin == Skin::OS4) {
             paint_os4_arrow_button(surface, look, box, arrow, pressed);
         } else {
             paint_el_arrow_button(surface, look, box, arrow, pressed);
@@ -1222,7 +1222,7 @@ u8 skin_gauge_pen(const FuelGauge& g, i32 x, i32 y, u8 face, u8 outline, u8 trac
 }
 
 u8 gauge_pen(const FuelGauge& g, i32 x, i32 y) {
-    if (g.skin == Skin::AmigaOS4) {
+    if (g.skin == Skin::OS4) {
         return skin_gauge_pen(g, x, y, kInactiveBar5, kFrameDark, kTrack, kKnob2, kActiveBar4,
                               true);
     }

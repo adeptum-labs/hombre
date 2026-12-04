@@ -35,7 +35,7 @@ namespace {
 constexpr chrome::Theme kThemes[chrome::kThemeCount] = {
     chrome::Theme::Hombre,
     chrome::Theme::Workbench31,
-    chrome::Theme::AmigaOS4,
+    chrome::Theme::OS4,
     chrome::Theme::Elementary,
 };
 
@@ -52,8 +52,8 @@ void every_theme_and_depth_has_its_skin() {
                 CHECK(skin == chrome::Skin::Classic);
             } else if (theme == chrome::Theme::Hombre) {
                 CHECK(skin == chrome::Skin::Hombre);
-            } else if (theme == chrome::Theme::AmigaOS4) {
-                CHECK(skin == chrome::Skin::AmigaOS4);
+            } else if (theme == chrome::Theme::OS4) {
+                CHECK(skin == chrome::Skin::OS4);
             } else {
                 CHECK(skin == chrome::Skin::Elementary);
             }
@@ -74,11 +74,11 @@ void the_theme_can_be_set_and_read_back() {
 void the_skins_round_their_corners_and_cast_shadows() {
     CHECK(!chrome::has_rounded_corners(chrome::Skin::Classic));
     CHECK(chrome::has_rounded_corners(chrome::Skin::Hombre));
-    CHECK(!chrome::has_rounded_corners(chrome::Skin::AmigaOS4));
+    CHECK(!chrome::has_rounded_corners(chrome::Skin::OS4));
     CHECK(chrome::has_rounded_corners(chrome::Skin::Elementary));
     CHECK(!chrome::has_shadow(chrome::Skin::Classic));
     CHECK(chrome::has_shadow(chrome::Skin::Hombre));
-    CHECK(chrome::has_shadow(chrome::Skin::AmigaOS4));
+    CHECK(chrome::has_shadow(chrome::Skin::OS4));
     CHECK(chrome::has_shadow(chrome::Skin::Elementary));
     CHECK_EQ(static_cast<u32>(chrome::corner_inset_rows(chrome::Skin::Hombre)), 3u);
     CHECK_EQ(static_cast<u32>(chrome::corner_inset_rows(chrome::Skin::Elementary)), 5u);
@@ -136,13 +136,13 @@ void the_theme_palette_follows_pens_or_the_table() {
                      chrome::screen_bar_rgb(0xFFFFFF, i));
         }
     }
-    for (const chrome::Theme theme : {chrome::Theme::AmigaOS4, chrome::Theme::Elementary}) {
+    for (const chrome::Theme theme : {chrome::Theme::OS4, chrome::Theme::Elementary}) {
         u32 null_out[chrome::kDerivedCount]{};
         u32 pens_out[chrome::kDerivedCount]{};
         chrome::theme_palette(theme, nullptr, null_out);
         chrome::theme_palette(theme, pens, pens_out);
         CHECK_EQ(std::memcmp(null_out, pens_out, sizeof null_out), 0);
-        const u32* expected = theme == chrome::Theme::AmigaOS4 ? kOs4Pens : kElementaryPens;
+        const u32* expected = theme == chrome::Theme::OS4 ? kOs4Pens : kElementaryPens;
         CHECK_EQ(std::memcmp(null_out, expected, sizeof null_out), 0);
     }
 }
@@ -182,7 +182,7 @@ void the_monitor_palette_holds_the_chrome_colours() {
 
 void the_monitor_palette_has_the_new_columns() {
     u32 rgb[256];
-    for (const chrome::Theme theme : {chrome::Theme::AmigaOS4, chrome::Theme::Elementary}) {
+    for (const chrome::Theme theme : {chrome::Theme::OS4, chrome::Theme::Elementary}) {
         monitor_palette(rgb, theme);
         u32 table[chrome::kDerivedCount]{};
         chrome::monitor_theme_palette(theme, nullptr, table);
@@ -193,10 +193,10 @@ void the_monitor_palette_has_the_new_columns() {
         CHECK_EQ(rgb[1], 0x000000u);
         CHECK_EQ(rgb[2], 0xFFFFFFu);
         CHECK_EQ(rgb[3], 0x6688BBu);
-        CHECK_EQ(rgb[4], theme == chrome::Theme::AmigaOS4 ? 0x6C83A6u : 0x485A6Cu);
+        CHECK_EQ(rgb[4], theme == chrome::Theme::OS4 ? 0x6C83A6u : 0x485A6Cu);
         CHECK_EQ(rgb[4], chrome::monitor_theme_backdrop(theme, nullptr));
     }
-    monitor_palette(rgb, chrome::Theme::AmigaOS4);
+    monitor_palette(rgb, chrome::Theme::OS4);
     CHECK_EQ(rgb[5], 0x7F8794u);
     monitor_palette(rgb, chrome::Theme::Elementary);
     constexpr u32 kFixed[11] = {
@@ -228,10 +228,10 @@ void the_monitor_theme_tables_hold_the_defaults() {
     CHECK_EQ(workbench[chrome::kTitleActive - chrome::kDerivedBase], 0x000000u);
     CHECK_EQ(workbench[chrome::kTitleInactive - chrome::kDerivedBase], 0x000000u);
     CHECK_EQ(workbench[chrome::kCloseRing - chrome::kDerivedBase], 0x9A3330u);
-    for (const chrome::Theme theme : {chrome::Theme::AmigaOS4, chrome::Theme::Elementary}) {
+    for (const chrome::Theme theme : {chrome::Theme::OS4, chrome::Theme::Elementary}) {
         u32 table[chrome::kDerivedCount]{};
         chrome::monitor_theme_palette(theme, nullptr, table);
-        const u32* expected = theme == chrome::Theme::AmigaOS4 ? kOs4Pens : kElementaryPens;
+        const u32* expected = theme == chrome::Theme::OS4 ? kOs4Pens : kElementaryPens;
         CHECK_EQ(std::memcmp(table, expected, sizeof table), 0);
     }
 }
@@ -239,7 +239,7 @@ void the_monitor_theme_tables_hold_the_defaults() {
 void the_preview_slots_hold_each_themes_colours() {
     u32 rgb[256];
     for (const chrome::Theme active : {chrome::Theme::Hombre, chrome::Theme::Workbench31,
-                                       chrome::Theme::AmigaOS4, chrome::Theme::Elementary}) {
+                                       chrome::Theme::OS4, chrome::Theme::Elementary}) {
         monitor_palette(rgb, active);
         for (u32 preview = 0; preview < chrome::kThemeCount; ++preview) {
             const chrome::Theme theme = static_cast<chrome::Theme>(preview);

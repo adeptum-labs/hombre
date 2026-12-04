@@ -12933,9 +12933,9 @@ void a_theme_change_recolours_and_repaints_the_chrome() {
     const u32 base[4] = {r.get16(table), r.get16(table + 2), r.get16(table + 4),
                          r.get16(table + 6)};
 
-    r.intuition.set_theme(chrome::Theme::AmigaOS4);
+    r.intuition.set_theme(chrome::Theme::OS4);
     r.intuition.run_input();
-    CHECK(chrome::theme() == chrome::Theme::AmigaOS4);
+    CHECK(chrome::theme() == chrome::Theme::OS4);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar0), 0xDCE7F7u);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar1), 0xE8EAEEu);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kTitleInactive), 0x4C515Bu);
@@ -12972,7 +12972,7 @@ void a_theme_change_keeps_the_pens_a_program_changed() {
     const u32 other = colormap_rgb24(r, map, chrome::kInactiveBar0);
     CHECK(other != 0xF4F5F7u);
 
-    r.intuition.set_theme(chrome::Theme::AmigaOS4);
+    r.intuition.set_theme(chrome::Theme::OS4);
     r.intuition.run_input();
     CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar4), 0xFF0000u);
     CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar0), other);
@@ -13015,7 +13015,7 @@ void a_theme_change_waits_for_the_input_task() {
     r.intuition.set_default_screen(screen);
     CHECK(chrome::theme() == chrome::Theme::Hombre);
 
-    r.intuition.set_theme(chrome::Theme::AmigaOS4);
+    r.intuition.set_theme(chrome::Theme::OS4);
     CHECK(chrome::theme() == chrome::Theme::Hombre);
     r.intuition.set_theme(chrome::Theme::Hombre);
     r.intuition.run_input();
@@ -13046,9 +13046,9 @@ void a_theme_change_recolours_after_the_base_pens_change() {
         r.put16(colours + pen * 2, 0x0123 + pen);
         r.put16(low + pen * 2, 0x0456 + pen);
     }
-    r.intuition.set_theme(chrome::Theme::AmigaOS4);
+    r.intuition.set_theme(chrome::Theme::OS4);
     r.intuition.run_input();
-    CHECK(chrome::theme() == chrome::Theme::AmigaOS4);
+    CHECK(chrome::theme() == chrome::Theme::OS4);
     CHECK(colormap_rgb24(r, map, chrome::kActiveBar0) != hombre_bar);
     r.intuition.set_theme(chrome::Theme::Hombre);
     r.intuition.run_input();

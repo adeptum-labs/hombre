@@ -6488,7 +6488,7 @@ void Intuition::paint_requester_body(const Requester& req) {
                      req_h - static_cast<i32>(chrome::kBorderBottom) - 1};
     if (paper.x1 >= paper.x0 && paper.y1 >= paper.y0) {
         const bool papered =
-            skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary;
+            skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary;
         surface.fill(surface.ctx, paper, papered ? look(chrome::kInactiveBar2) : 0);
     }
     if (req.text_box.x1 >= req.text_box.x0 && req.text_box.y1 >= req.text_box.y0) {
@@ -10933,7 +10933,7 @@ void Intuition::draw_frame(Bus& b, u32 rp, const Rect& box, u32 type, u32 flags,
     const u32 depth = chrome::rastport_depth(b, rp);
     const chrome::Skin skin = chrome::skin_for_depth(depth);
     if (type == ndk::FRAME_BUTTON &&
-        (skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary)) {
+        (skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary)) {
         const u32 fg_keep = b.r8(rp + ndk::rp_FgPen);
         const u32 bg_keep = b.r8(rp + ndk::rp_BgPen);
         const u32 mode_keep = b.r8(rp + ndk::rp_DrawMode);
@@ -10941,7 +10941,7 @@ void Intuition::draw_frame(Bus& b, u32 rp, const Rect& box, u32 type, u32 flags,
         const chrome::Surface surface = chrome::amiga_surface(state_surface, depth);
         const chrome::Look look{depth};
         const bool edges_only = (flags & kFrameEdgesOnly) != 0;
-        if (skin == chrome::Skin::AmigaOS4) {
+        if (skin == chrome::Skin::OS4) {
             chrome::os4_face(surface, look, box,
                              sunk ? chrome::Os4State::Pressed : chrome::Os4State::Normal,
                              !edges_only);

@@ -36,7 +36,7 @@ chrome::Theme parse(const char* text) {
 
 void the_four_names_are_read_and_written() {
     const chrome::Theme themes[chrome::kThemeCount] = {
-        chrome::Theme::Hombre, chrome::Theme::Workbench31, chrome::Theme::AmigaOS4,
+        chrome::Theme::Hombre, chrome::Theme::Workbench31, chrome::Theme::OS4,
         chrome::Theme::Elementary,
     };
     for (const chrome::Theme theme : themes) {
@@ -51,20 +51,20 @@ void the_four_names_are_read_and_written() {
     }
     CHECK(std::strcmp(monitor_prefs::kFile[0], "theme=hombre\n") == 0);
     CHECK(std::strcmp(monitor_prefs::kFile[1], "theme=workbench31\n") == 0);
-    CHECK(std::strcmp(monitor_prefs::kFile[2], "theme=amigaos4\n") == 0);
+    CHECK(std::strcmp(monitor_prefs::kFile[2], "theme=os4\n") == 0);
     CHECK(std::strcmp(monitor_prefs::kFile[3], "theme=elementary\n") == 0);
 }
 
 void reading_ignores_case_spaces_and_a_carriage_return() {
     CHECK(parse("theme=workbench31\r\n") == chrome::Theme::Workbench31);
-    CHECK(parse(" THEME = AmigaOS4 \r\n") == chrome::Theme::AmigaOS4);
+    CHECK(parse(" THEME = OS4 \r\n") == chrome::Theme::OS4);
     CHECK(parse("theme=elementary") == chrome::Theme::Elementary);
     CHECK(parse("theme=WORKBENCH 31") == chrome::Theme::Workbench31);
     CHECK(parse("\ttheme=hombre\t\r\n") == chrome::Theme::Hombre);
 }
 
 void only_the_first_line_counts() {
-    CHECK(parse("theme=amigaos4\ntheme=elementary\n") == chrome::Theme::AmigaOS4);
+    CHECK(parse("theme=os4\ntheme=elementary\n") == chrome::Theme::OS4);
     CHECK(parse("theme=elementary\njunk") == chrome::Theme::Elementary);
     CHECK(parse("junk\ntheme=elementary") == chrome::Theme::Hombre);
     CHECK(parse("theme=elementary\ntheme=hombre") == chrome::Theme::Elementary);
@@ -75,7 +75,7 @@ void anything_else_is_hombre() {
     CHECK(parse("theme=") == chrome::Theme::Hombre);
     CHECK(parse("theme=unknown") == chrome::Theme::Hombre);
     CHECK(parse("hombre") == chrome::Theme::Hombre);
-    CHECK(parse("other=amigaos4") == chrome::Theme::Hombre);
+    CHECK(parse("other=os4") == chrome::Theme::Hombre);
     CHECK(parse("theme") == chrome::Theme::Hombre);
     CHECK(parse("themeworkbench31") == chrome::Theme::Hombre);
     char binary[4] = {'t', 'h', '\0', 'x'};

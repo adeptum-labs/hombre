@@ -26,7 +26,7 @@
 #include "../types.hpp"
 #include "chrome_paint.hpp"
 
-// The shapes of the AmigaOS 4 and Elementary skins, shared by the system
+// The shapes of the OS4 and Elementary skins, shared by the system
 // and the monitor. Every function fills only the pixels its rule names.
 
 namespace hombre::chrome {

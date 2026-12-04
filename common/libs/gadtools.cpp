@@ -2039,7 +2039,7 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
     const u32 depth = chrome::rastport_depth(b, rp);
     const chrome::Skin skin = chrome::skin_for_depth(depth);
     const chrome::Look look{depth};
-    const bool themed = skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary;
+    const bool themed = skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary;
     u32 ordinal = 0;
     i32 y = top + kListViewFrame;
     for (u32 node = b.r32(list); node != 0 && b.r32(node) != 0 && ordinal < kMaxListNodes &&
@@ -2126,7 +2126,7 @@ void GadTools::draw_cycle(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 rig
     const u32 depth = chrome::rastport_depth(b, rp);
     const chrome::Skin skin = chrome::skin_for_depth(depth);
     const chrome::Look look{depth};
-    const bool themed = skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary;
+    const bool themed = skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary;
     const u8 ink = themed ? look(disabled ? (skin == chrome::Skin::Elementary
                                                  ? chrome::kMenuGhostPen
                                                  : chrome::kTrack)
@@ -2146,7 +2146,7 @@ void GadTools::draw_cycle(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 rig
     const i32 sx = left + kCycleKnob - 2;
     if (themed) {
         gfx.set_pens(rp, look(chrome::kTrack), 0, ndk::JAM1);
-        if (skin == chrome::Skin::AmigaOS4) {
+        if (skin == chrome::Skin::OS4) {
             gfx.rect_fill(rp, sx, top + 2, sx, bottom - 2);
             gfx.set_pens(rp, look(chrome::kFrameLight), 0, ndk::JAM1);
             gfx.rect_fill(rp, sx + 1, top + 2, sx + 1, bottom - 2);
@@ -2774,7 +2774,7 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     const chrome::Skin skin = chrome::skin_for_depth(depth);
     const chrome::Look look{depth};
     const bool elementary = skin == chrome::Skin::Elementary;
-    const bool themed = skin == chrome::Skin::AmigaOS4 || elementary;
+    const bool themed = skin == chrome::Skin::OS4 || elementary;
     chrome::AmigaSurface surface_state{gfx, rp};
     const chrome::Surface surface = chrome::amiga_surface(surface_state, depth);
     const Rect box{left, top, right, bottom};

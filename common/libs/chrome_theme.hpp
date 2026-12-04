@@ -27,11 +27,11 @@
 
 namespace hombre::chrome {
 
-enum class Theme : u8 { Hombre = 0, Workbench31 = 1, AmigaOS4 = 2, Elementary = 3 };
+enum class Theme : u8 { Hombre = 0, Workbench31 = 1, OS4 = 2, Elementary = 3 };
 constexpr u32 kThemeCount = 4;
 
 // What a painter draws. Classic is the 3.1 look in DrawInfo pens.
-enum class Skin : u8 { Classic, Hombre, AmigaOS4, Elementary };
+enum class Skin : u8 { Classic, Hombre, OS4, Elementary };
 
 Theme theme();
 void set_theme(Theme);
@@ -40,7 +40,7 @@ constexpr Skin skin_of(Theme t, u32 depth) {
     if (depth < 5 || t == Theme::Workbench31) {
         return Skin::Classic;
     }
-    return t == Theme::AmigaOS4 ? Skin::AmigaOS4
+    return t == Theme::OS4 ? Skin::OS4
          : t == Theme::Elementary ? Skin::Elementary : Skin::Hombre;
 }
 

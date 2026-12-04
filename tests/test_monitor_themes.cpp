@@ -228,7 +228,7 @@ void a_preview_picks_a_theme_and_a_drag_off_does_nothing() {
     MonitorRequest request = rig.ui.mouse(MonitorMouse{x, y, 0, 0, 0}, rig.snapshot, rig.view);
     CHECK(request.op == MonitorOp::SetTheme);
     CHECK_EQ(request.theme, 2);
-    CHECK(rig.ui.theme() == MonitorTheme::AmigaOS4);
+    CHECK(rig.ui.theme() == MonitorTheme::OS4);
     CHECK(rig.ui.tab() == MonitorUi::Tab::Settings);
 
     request = click_point(rig, x, y, 1000);
@@ -395,7 +395,7 @@ void the_settings_tab_takes_its_own_keys() {
 // ramps below them, whatever the active theme.
 void the_previews_keep_to_their_pens_and_boxes() {
     const MonitorTheme themes[4] = {MonitorTheme::Hombre, MonitorTheme::Workbench31,
-                                    MonitorTheme::AmigaOS4, MonitorTheme::Elementary};
+                                    MonitorTheme::OS4, MonitorTheme::Elementary};
     for (const MonitorTheme theme : themes) {
         Rig rig;
         rig.ui.set_theme(theme);
@@ -526,7 +526,7 @@ void a_failure_before_the_monitor_opened_is_not_shown() {
 
 void the_four_themes_paint_their_backdrops_bars_and_tabs() {
     const MonitorTheme themes[4] = {MonitorTheme::Hombre, MonitorTheme::Workbench31,
-                                    MonitorTheme::AmigaOS4, MonitorTheme::Elementary};
+                                    MonitorTheme::OS4, MonitorTheme::Elementary};
     for (const MonitorTheme theme : themes) {
         Rig rig;
         rig.ui.set_theme(theme);
@@ -534,7 +534,7 @@ void the_four_themes_paint_their_backdrops_bars_and_tabs() {
         CHECK(rig.view.theme == theme);
         const std::vector<u8> pens = paint(rig.view);
         const Rect window = rig.view.parts[0].box;
-        const u8 backdrop = theme == MonitorTheme::AmigaOS4 ||
+        const u8 backdrop = theme == MonitorTheme::OS4 ||
                                     theme == MonitorTheme::Elementary
                                 ? 4
                                 : 0;
@@ -542,19 +542,19 @@ void the_four_themes_paint_their_backdrops_bars_and_tabs() {
 
         const u8 bar = theme == MonitorTheme::Hombre     ? chrome::kFrameLight
                        : theme == MonitorTheme::Workbench31 ? 3
-                       : theme == MonitorTheme::AmigaOS4    ? chrome::os4_bar_pen(0, 13, true)
+                       : theme == MonitorTheme::OS4    ? chrome::os4_bar_pen(0, 13, true)
                                                             : chrome::kFrameLight;
         CHECK_EQ(pen_at(pens, window.x0 + 5, window.y0 + 1), bar);
 
         const u8 tab = theme == MonitorTheme::Hombre       ? chrome::kActiveBar3
                        : theme == MonitorTheme::Workbench31 ? 0
-                       : theme == MonitorTheme::AmigaOS4    ? chrome::kInactiveBar2
+                       : theme == MonitorTheme::OS4    ? chrome::kInactiveBar2
                                                             : chrome::kInactiveBar5;
         CHECK_EQ(pen_at(pens, 422, 17), tab);
 
         const u8 gauge = theme == MonitorTheme::Hombre       ? chrome::kInactiveBar0
                          : theme == MonitorTheme::Workbench31 ? 0
-                         : theme == MonitorTheme::AmigaOS4    ? chrome::kKnob0
+                         : theme == MonitorTheme::OS4    ? chrome::kKnob0
                                                               : chrome::kInactiveBar4;
         const MonitorPart* part = find_kind(rig.view, MonitorPartKind::Gauge);
         CHECK(part != nullptr);
@@ -567,7 +567,7 @@ void the_four_themes_paint_their_backdrops_bars_and_tabs() {
 
 void the_warning_is_painted_in_each_theme() {
     const MonitorTheme themes[4] = {MonitorTheme::Hombre, MonitorTheme::Workbench31,
-                                    MonitorTheme::AmigaOS4, MonitorTheme::Elementary};
+                                    MonitorTheme::OS4, MonitorTheme::Elementary};
     for (const MonitorTheme theme : themes) {
         Rig rig;
         rig.ui.set_theme(theme);
@@ -578,7 +578,7 @@ void the_warning_is_painted_in_each_theme() {
         const std::vector<u8> pens = paint(rig.view);
         const u8 corner = theme == MonitorTheme::Hombre       ? chrome::kFrameLight
                           : theme == MonitorTheme::Workbench31 ? 1
-                          : theme == MonitorTheme::AmigaOS4    ? chrome::kFrameDark
+                          : theme == MonitorTheme::OS4    ? chrome::kFrameDark
                                                                : chrome::kFrameDark;
         CHECK_EQ(pen_at(pens, notice->box.x0 + (theme == MonitorTheme::Elementary ? 4 : 0),
                         notice->box.y0),
@@ -589,7 +589,7 @@ void the_warning_is_painted_in_each_theme() {
 
 void every_theme_lays_the_parts_out_alike() {
     const MonitorTheme themes[4] = {MonitorTheme::Hombre, MonitorTheme::Workbench31,
-                                    MonitorTheme::AmigaOS4, MonitorTheme::Elementary};
+                                    MonitorTheme::OS4, MonitorTheme::Elementary};
     MonitorView first;
     for (const MonitorTheme theme : themes) {
         Rig rig;

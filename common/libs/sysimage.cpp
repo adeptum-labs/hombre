@@ -406,7 +406,7 @@ void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& b
     const u32 depth = chrome::rastport_depth(bus, rp);
     const chrome::Skin skin = chrome::skin_for_depth(depth);
     const chrome::Look look{depth};
-    if (skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary) {
+    if (skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary) {
         const bool elementary = skin == chrome::Skin::Elementary;
         chrome::AmigaSurface state_surface{graphics, rp};
         const chrome::Surface surface = chrome::amiga_surface(state_surface, depth);
@@ -464,7 +464,7 @@ void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& b
     // The title bar gadgets of the two newer skins take their pens from the
     // theme rather than the DrawInfo.
     u16 skinned[kPenCount];
-    if (skin == chrome::Skin::AmigaOS4 || skin == chrome::Skin::Elementary) {
+    if (skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary) {
         for (u32 i = 0; i < kPenCount; ++i) {
             skinned[i] = pens[i];
         }

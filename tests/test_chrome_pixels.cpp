@@ -581,7 +581,7 @@ void skin_scenes(GfxRig& r) {
     };
     const Run runs[] = {{chrome::Theme::Hombre, "hombre"},
                         {chrome::Theme::Workbench31, "classic"},
-                        {chrome::Theme::AmigaOS4, "os4"},
+                        {chrome::Theme::OS4, "os4"},
                         {chrome::Theme::Elementary, "elementary"}};
     for (const Run& run : runs) {
         for (const u32 depth : {8u, 5u}) {

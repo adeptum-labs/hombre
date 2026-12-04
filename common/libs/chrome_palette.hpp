@@ -281,7 +281,7 @@ constexpr u32 kChromePalette[kChromeCount] = {
 constexpr u32 kDerivedBase = kScreenBar0;
 constexpr u32 kDerivedCount = kTopPenBase - kDerivedBase;
 
-// The AmigaOS 4 colours of pens kScreenBar0..kTitleInactive.
+// The OS4 colours of pens kScreenBar0..kTitleInactive.
 constexpr u32 kOs4Palette[kDerivedCount] = {
     0xF2F3F6, 0xE3E6EB, 0xD3D7DF, 0xC4C9D3,
     0xEEF0F3, 0x000000, 0xFFFFFF, 0x8C929D,

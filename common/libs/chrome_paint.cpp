@@ -389,7 +389,7 @@ BoxPens requester_pens(u32 depth, const DrawInfoPens& drawinfo) {
         return BoxPens{physical_pen(kFrameLight, depth), physical_pen(kFrameDark, depth),
                        physical_pen(kInactiveBar0, depth), physical_pen(kFrameDark, depth)};
     }
-    if (skin == Skin::AmigaOS4 || skin == Skin::Elementary) {
+    if (skin == Skin::OS4 || skin == Skin::Elementary) {
         return BoxPens{physical_pen(kFrameLight, depth), physical_pen(kFrameDark, depth),
                        physical_pen(kInactiveBar2, depth), physical_pen(kFrameDark, depth)};
     }
@@ -408,7 +408,7 @@ void paint_requester_field(const Surface& surface, u32 depth, const DrawInfoPens
         return;
     }
     const Look look{depth};
-    if (skin == Skin::AmigaOS4) {
+    if (skin == Skin::OS4) {
         os4_field(surface, look, box, true, kInactiveBar0);
     } else {
         el_box(surface, look, box, kInactiveBar5, true,
@@ -424,7 +424,7 @@ void paint_requester_button(const Surface& surface, u32 depth, const DrawInfoPen
         return;
     }
     const Look look{depth};
-    if (skin == Skin::AmigaOS4) {
+    if (skin == Skin::OS4) {
         os4_face(surface, look, box, pressed ? Os4State::Pressed : Os4State::Normal);
     } else {
         el_face(surface, look, box, pressed ? ElState::Pressed : ElState::Normal,
@@ -766,7 +766,7 @@ void paint_os4_window(const Surface& surface, const WindowChrome& w, const Title
         return;
     }
     const Look look{surface.depth};
-    paint_window_clear(surface, w, keep, Skin::AmigaOS4);
+    paint_window_clear(surface, w, keep, Skin::OS4);
     paint_outline_box(surface, Rect{0, 0, w.width - 1, w.height - 1}, look(kFrameDark));
     if ((w.flags & ndk::WFLG_BORDERLESS) == 0) {
         draw_os4_bar(surface, look, w, title);

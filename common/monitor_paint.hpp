@@ -392,14 +392,14 @@ inline void paint_preview_frame(const chrome::Surface& surface, const MonitorPar
                                 MonitorTheme theme) {
     const Rect& b = part.box;
     const chrome::Look look{surface.depth};
-    const u8 ink = theme == MonitorTheme::Hombre || theme == MonitorTheme::AmigaOS4
+    const u8 ink = theme == MonitorTheme::Hombre || theme == MonitorTheme::OS4
                        ? chrome::kFrameDark
                    : theme == MonitorTheme::Workbench31 ? 1
                                                         : chrome::kTrack;
     const u8 accent = theme == MonitorTheme::Workbench31 ? 3 : chrome::kActiveBar4;
     chrome::paint_outline_box(
         surface, Rect{b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1},
-        theme == MonitorTheme::AmigaOS4 || theme == MonitorTheme::Elementary ? look(ink)
+        theme == MonitorTheme::OS4 || theme == MonitorTheme::Elementary ? look(ink)
                                                                              : ink);
     if (!part.selected) {
         return;
@@ -407,7 +407,7 @@ inline void paint_preview_frame(const chrome::Surface& surface, const MonitorPar
     for (i32 grow = 2; grow <= 3; ++grow) {
         chrome::paint_outline_box(
             surface, Rect{b.x0 - grow, b.y0 - grow, b.x1 + grow, b.y1 + grow},
-            theme == MonitorTheme::AmigaOS4 || theme == MonitorTheme::Elementary
+            theme == MonitorTheme::OS4 || theme == MonitorTheme::Elementary
                 ? look(accent)
                 : accent);
     }
@@ -572,7 +572,7 @@ inline void paint_tab(const chrome::Surface& surface, const MonitorPart& part,
 inline void paint_monitor(const chrome::Surface& surface, const MonitorView& view) {
     if (view.theme == MonitorTheme::Workbench31) {
         monitor_theme::paint_workbench(surface, view);
-    } else if (view.theme == MonitorTheme::AmigaOS4) {
+    } else if (view.theme == MonitorTheme::OS4) {
         monitor_theme::paint_os4(surface, view);
     } else if (view.theme == MonitorTheme::Elementary) {
         monitor_theme::paint_elementary(surface, view);

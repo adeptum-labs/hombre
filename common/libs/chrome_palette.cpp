@@ -67,7 +67,7 @@ void default_palette(u32* out) {
 }
 
 void theme_palette(Theme theme, const u32* pen_rgb, u32* out) {
-    if (theme == Theme::AmigaOS4) {
+    if (theme == Theme::OS4) {
         for (u32 i = 0; i < kDerivedCount; ++i) {
             out[i] = kOs4Palette[i];
         }
@@ -87,8 +87,8 @@ void theme_palette(Theme theme, const u32* pen_rgb, u32* out) {
 }
 
 void monitor_theme_palette(Theme theme, const u32*, u32* out) {
-    if (theme == Theme::AmigaOS4 || theme == Theme::Elementary) {
-        const u32* table = theme == Theme::AmigaOS4 ? kOs4Palette : kElementaryPalette;
+    if (theme == Theme::OS4 || theme == Theme::Elementary) {
+        const u32* table = theme == Theme::OS4 ? kOs4Palette : kElementaryPalette;
         for (u32 i = 0; i < kDerivedCount; ++i) {
             out[i] = table[i];
         }
@@ -113,7 +113,7 @@ void monitor_theme_palette(Theme theme, const u32*, u32* out) {
 }
 
 u32 monitor_theme_backdrop(Theme theme, const u32*) {
-    if (theme == Theme::AmigaOS4) {
+    if (theme == Theme::OS4) {
         return 0x6C83A6;
     }
     if (theme == Theme::Elementary) {

@@ -33,11 +33,11 @@
 namespace hombre::monitor_prefs {
 
 inline constexpr const char* kFile[chrome::kThemeCount] = {
-    "theme=hombre\n", "theme=workbench31\n", "theme=amigaos4\n", "theme=elementary\n",
+    "theme=hombre\n", "theme=workbench31\n", "theme=os4\n", "theme=elementary\n",
 };
 
 inline constexpr const char* kName[chrome::kThemeCount] = {
-    "hombre", "workbench31", "amigaos4", "elementary",
+    "hombre", "workbench31", "os4", "elementary",
 };
 
 // The name of a theme, the first for one outside the four.

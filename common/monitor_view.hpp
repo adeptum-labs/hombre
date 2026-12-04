@@ -95,7 +95,7 @@ struct MonitorPart {
 };
 
 inline constexpr const char* kMonitorThemeNames[chrome::kThemeCount] = {
-    "Hombre", "Workbench 3.1", "AmigaOS 4", "Elementary",
+    "Hombre", "Workbench 3.1", "OS4", "Elementary",
 };
 
 struct MonitorView {

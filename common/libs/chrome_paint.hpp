@@ -56,7 +56,7 @@ void paint_modern_window(const Surface&, const WindowChrome&, const Title&,
                          const Rect* keep = nullptr);
 void paint_modern_bar(const Surface&, const WindowChrome&, const Title&);
 
-// The AmigaOS 4 and Elementary windows and their bars.
+// The OS4 and Elementary windows and their bars.
 void paint_os4_window(const Surface&, const WindowChrome&, const Title&,
                       const Rect* keep = nullptr);
 void paint_os4_bar(const Surface&, const WindowChrome&, const Title&);

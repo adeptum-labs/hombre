@@ -30,7 +30,7 @@
 #include "monitor_view.hpp"
 #include "types.hpp"
 
-// The monitor's parts drawn in the Workbench 3.1, AmigaOS 4 and Elementary
+// The monitor's parts drawn in the Workbench 3.1, OS4 and Elementary
 // themes, and what they share with the Hombre one.
 
 namespace hombre::monitor_theme {

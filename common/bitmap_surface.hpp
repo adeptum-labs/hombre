@@ -140,8 +140,8 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
         return theme_colours[pen - chrome::kDerivedBase];
     };
     monitor_palette_detail::ExtendedPens pens{&rgb[0]};
-    if (theme == chrome::Theme::AmigaOS4 || theme == chrome::Theme::Elementary) {
-        if (theme == chrome::Theme::AmigaOS4) {
+    if (theme == chrome::Theme::OS4 || theme == chrome::Theme::Elementary) {
+        if (theme == chrome::Theme::OS4) {
             pens.add(chrome::monitor_theme_backdrop(theme, pen_rgb));
             pens.add(0x7F8794);
             constexpr u8 kBacks[7] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
