@@ -78,6 +78,7 @@
 #include "apic.hpp"
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
+#include "guest_map.hpp"
 #include "clock.hpp"
 #include "code_region.hpp"
 #include "kheap.hpp"
@@ -112,6 +113,8 @@ constexpr u32 address_mask = 0xFFFFFFFF;
 constexpr u64 kernel_reserve_bytes = 64ull << 20;
 // Fast memory shrinks in steps of this size on a PC with too little memory.
 constexpr u32 fast_step_bytes = 64u << 20;
+constexpr u64 kGuestAlignPages = (2ull << 20) / page_size;
+static_assert((m68k::kChipBytes | fast_step_bytes | m68k::kFastBytes) % (2u << 20) == 0);
 // The stack exec and dos start on; commands run on a stack dos allocates.
 constexpr u32 boot_stack = 0x8000;
 // A program owns the first megabyte, as a boot block's does: exec's memory
@@ -2164,7 +2167,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     for (;;) {
         guest_pages = (m68k::kChipBytes + static_cast<u64>(fast_bytes)) / page_size;
         if (pages.free_page_count() >= guest_pages + kernel_reserve_bytes / page_size) {
-            guest = pages.alloc_pages(guest_pages);
+            // On a 2 MiB boundary, for guest_map.
+            guest = pages.alloc_pages_aligned(guest_pages, kGuestAlignPages);
         }
         if (guest != 0 || fast_bytes == 0) {
             break;
@@ -2188,9 +2192,15 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         return false;
     }
 
+    u8* guest_base = guest_map(pages, guest, guest_bytes);
+    if (guest_base == nullptr) {
+        serial::write("memory: guest left in the direct map\n");
+        guest_base = pages.to_ptr(guest);
+    }
+
     m68k::decode_init();
     machine.cpu = m68k::CpuState{};
-    machine.mem = m68k::GuestMemory{pages.to_ptr(guest), guest_bytes};
+    machine.mem = m68k::GuestMemory{guest_base, guest_bytes};
     machine.jit = nullptr;
     if (!jit.init(region, machine)) {
         fail("translator init failed");
