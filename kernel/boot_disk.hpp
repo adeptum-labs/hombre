@@ -51,7 +51,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio)
 // of a drive whose medium has changed since it was last read: a different
 // disk, none, or one that does not mount. Call it from the kernel's polling;
 // it does nothing before boot_disk_run has set the drives up.
-void boot_disk_poll_media(Dos& dos);
+void boot_disk_poll_media(Dos* dos);
 
 // Remembers a disk request of the monitor. The timer interrupt may call it;
 // boot_disk_poll carries the request out.
@@ -61,7 +61,10 @@ void boot_disk_request(const MonitorRequest& request);
 // and publishes the result for the monitor. It does nothing but say that a
 // request waits while exec.forbidden(), so no task is inside a file system
 // operation. Call it from normal context.
-void boot_disk_poll(Dos& dos, Exec& exec);
+void boot_disk_poll(Dos* dos, Exec& exec);
+
+// Whether a floppy drive holds a disk.
+bool boot_disk_has_image(u32 drive);
 
 // Copies the published listing and status into the monitor's snapshot. The
 // timer interrupt calls it; it only copies what boot_disk_poll wrote.

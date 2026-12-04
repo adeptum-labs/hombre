@@ -469,9 +469,16 @@ void remember_image(u32 n, const Image& image) {
 
 void forget_image(PhysAllocator& phys_pages, u32 n) {
     set_floppy_model_image(n, nullptr, 0);
-    free_image(phys_pages, drive_images[n]);
+    const Image old = drive_images[n];
     drive_images[n] = Image{};
     set_floppy_unit(n);
+    free_image(phys_pages, old);
+}
+
+// Changes the disk dos has in a drive. A boot block's program runs without
+// dos, which then has nothing to change.
+bool dos_replaces(Dos* dos, u32 n, const AdfVolume* volume) {
+    return dos == nullptr || dos->replace_disk(n, volume);
 }
 
 // --- floppy media ------------------------------------------------------------
@@ -541,7 +548,7 @@ void floppy_watch_start(PhysAllocator& phys_pages, const bool* present) {
 // Reads the drive's new disk and gives it to dos when it holds a volume, and
 // to trackdisk.device when it holds a boot block; a medium with neither takes
 // the disk out.
-void floppy_reload(Dos& dos, u32 n) {
+void floppy_reload(Dos* dos, u32 n) {
     char prefix[] = "drive 0: ";
     prefix[6] = static_cast<char>('0' + n);
     Image drive;
@@ -567,16 +574,22 @@ void floppy_reload(Dos& dos, u32 n) {
         }
     }
     if (!loaded) {
-        if (dos.replace_disk(n, nullptr)) {
+        if (dos_replaces(dos, n, nullptr)) {
             forget_image(*watch_pages, n);
         }
+        return;
+    }
+    // Without dos any disk will do: the program reads it itself.
+    if (dos == nullptr) {
+        forget_image(*watch_pages, n);
+        remember_image(n, image);
         return;
     }
     const BootDiskVerdict verdict = mount_disk(image, prefix, drive_volumes[n]);
     const bool readable = verdict.kind != BootDiskKind::NotBootable;
     const bool replaced =
-        verdict.kind == BootDiskKind::Volume ? dos.replace_disk(n, &drive_volumes[n])
-                                             : dos.replace_disk(n, nullptr);
+        verdict.kind == BootDiskKind::Volume ? dos->replace_disk(n, &drive_volumes[n])
+                                             : dos->replace_disk(n, nullptr);
     if (!replaced || !readable) {
         free_image(*watch_pages, image);
         if (replaced) {
@@ -789,6 +802,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         boot_block ? hard_disk_boots_before_df0(hard_boot, hard_boot_priority) : hard_boot;
     if (!df0 && boot_block && !hard_boot_wins) {
         bochs_vga_init(mmio);
+        floppy_watch_start(phys_pages, present);
         for (u32 n = 0; n < kFloppyDrives; ++n) {
             drives.floppy_image[n] = drive_images[n].data;
             drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
@@ -837,13 +851,18 @@ void boot_disk_halt(const BootInfo& info) {
     halt_with_sad_disk(info);
 }
 
-void boot_disk_poll_media(Dos& dos) {
+bool boot_disk_has_image(u32 drive) {
+    return drive < kFloppyDrives && drive_images[drive].data != nullptr;
+}
+
+void boot_disk_poll_media(Dos* dos) {
     if (watch_pages == nullptr || watch_scratch == 0) {
         return;
     }
     // A change that dos cannot take now is seen again by a later poll.
     const u64 now = clock_us();
-    if (now == 0 || now < watch_next_us || !dos.disk_change_possible()) {
+    if (now == 0 || now < watch_next_us ||
+        (dos != nullptr && !dos->disk_change_possible())) {
         return;
     }
     watch_next_us = now + media_poll_us;
@@ -1074,7 +1093,7 @@ void start_insert(const MonitorRequest& request) {
     publish_status("insert: reading", true);
 }
 
-void finish_insert(Dos& dos) {
+void finish_insert(Dos* dos) {
     const u32 drive = insert.drive;
     Image image{disk_allocator->to_ptr(insert.phys), insert.size, insert.phys, insert.pages};
     insert = InsertJob{};
@@ -1097,14 +1116,16 @@ void finish_insert(Dos& dos) {
         publish_status("insert: unknown format", false);
         return;
     }
+    // A disk for a boot block's program need not hold a volume.
     AdfVolume volume{};
-    const FsError error = adf_mount(image.data, image.bytes, volume);
+    const FsError error = dos == nullptr ? FsError::Ok
+                                         : adf_mount(image.data, image.bytes, volume);
     if (error != FsError::Ok) {
         free_image(*disk_allocator, image);
         publish_error("insert: mount", error);
         return;
     }
-    if (!dos.replace_disk(drive, &volume)) {
+    if (!dos_replaces(dos, drive, &volume)) {
         free_image(*disk_allocator, image);
         publish_status("insert: replace failed", false);
         return;
@@ -1115,12 +1136,14 @@ void finish_insert(Dos& dos) {
     u32 n = 0;
     append_text(text, sizeof text, n, "inserted DF");
     append_dec(text, sizeof text, n, drive);
-    append_text(text, sizeof text, n, ": ");
-    append_text(text, sizeof text, n, volume.name);
+    if (dos != nullptr) {
+        append_text(text, sizeof text, n, ": ");
+        append_text(text, sizeof text, n, volume.name);
+    }
     publish_status(text, false);
 }
 
-void run_insert_step(Dos& dos) {
+void run_insert_step(Dos* dos) {
     const u32 left = insert.size - insert.offset;
     const u32 want = left < insert_chunk_bytes ? left : insert_chunk_bytes;
     u8* out = disk_allocator->to_ptr(insert.phys) + insert.offset;
@@ -1141,12 +1164,12 @@ void run_insert_step(Dos& dos) {
     }
 }
 
-void eject(Dos& dos, const MonitorRequest& request) {
+void eject(Dos* dos, const MonitorRequest& request) {
     if (request.drive >= kFloppyDrives) {
         publish_status("eject: no such drive", false);
         return;
     }
-    if (!dos.replace_disk(request.drive, nullptr)) {
+    if (!dos_replaces(dos, request.drive, nullptr)) {
         publish_status("eject: replace failed", false);
         return;
     }
@@ -1158,7 +1181,7 @@ void eject(Dos& dos, const MonitorRequest& request) {
     publish_status(text, false);
 }
 
-void run_request(Dos& dos, const MonitorRequest& request) {
+void run_request(Dos* dos, const MonitorRequest& request) {
     switch (request.op) {
     case MonitorOp::ListDirectory:
         list_directory(request);
@@ -1192,15 +1215,16 @@ void boot_disk_request(const MonitorRequest& request) {
     ++request_seq;
 }
 
-void boot_disk_poll(Dos& dos, Exec& exec) {
+void boot_disk_poll(Dos* dos, Exec& exec) {
     if (disk_allocator == nullptr) {
         return;
     }
-    if (exec.forbidden()) {
+    // Forbid and the DOS list guard dos, which a boot block runs without.
+    if (dos != nullptr && exec.forbidden()) {
         note_waiting("disk request waiting: Forbid held");
         return;
     }
-    if (!dos.disk_change_possible()) {
+    if (dos != nullptr && !dos->disk_change_possible()) {
         note_waiting("disk request waiting: DOS list locked");
         return;
     }

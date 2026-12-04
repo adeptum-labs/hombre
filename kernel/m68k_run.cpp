@@ -1415,11 +1415,14 @@ void task_host_poll(void*) {
         return;
     }
     task_polls = task_polls + 1;
-    // A boot block's program has no intuition, console or dos to look after.
+    // A boot block's program has no intuition, console or dos to look after,
+    // but its disks can still be changed.
     if (boot_input_live) {
         poll_mouse();
         poll_keys();
         pump_audio();
+        boot_disk_poll_media(nullptr);
+        boot_disk_poll(nullptr, exec);
         return;
     }
     intuition.flush_palette();
@@ -1431,8 +1434,8 @@ void task_host_poll(void*) {
     }
     wake_console_waiters();
     pump_audio();
-    boot_disk_poll_media(dos);
-    boot_disk_poll(dos, exec);
+    boot_disk_poll_media(&dos);
+    boot_disk_poll(&dos, exec);
 }
 
 // A task holding Forbid keeps the polls out, but not its sound.
@@ -1614,8 +1617,11 @@ void monitor_snapshot(MonitorSnapshot& out) {
     }
 
     for (u32 i = 0; i < MonitorSnapshot::kDriveCount; ++i) {
-        out.drives[i].inserted = dos.has_disk(i);
-        const char* name = dos.volume_name(i);
+        // A boot block runs without dos: the drives tell what they hold.
+        out.drives[i].inserted = boot_input_live ? boot_disk_has_image(i) : dos.has_disk(i);
+        const char* name = !boot_input_live ? dos.volume_name(i)
+                           : out.drives[i].inserted ? "disk"
+                                                    : "";
         u32 j = 0;
         for (; j < sizeof out.drives[i].volume - 1 && name[j] != '\0'; ++j) {
             out.drives[i].volume[j] = name[j];
