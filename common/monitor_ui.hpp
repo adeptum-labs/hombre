@@ -69,6 +69,8 @@ class MonitorUi {
 public:
     static constexpr u32 kPathBytes = 256;
 
+    enum class Tab : u8 { Monitor, Settings };
+
     void reset();
     MonitorRequest key_report(const u8 report[8], const MonitorSnapshot& snapshot);
     void layout(const MonitorSnapshot& snapshot, MonitorView& view);
@@ -77,6 +79,7 @@ public:
                          const MonitorView& view);
     void set_theme(MonitorTheme theme) { theme_ = theme; }
     MonitorTheme theme() const { return theme_; }
+    Tab tab() const { return tab_; }
 
 private:
     enum class Mode : u8 { Main, Browser, Inspect };
@@ -120,14 +123,20 @@ private:
     static constexpr i32 kMuteWidth = 48;
     static constexpr i32 kSpeakerGap = 5;
     static constexpr u64 kDoubleClickUs = 500000;
-    // The theme segments at the right of the title bar, and the warning laid
-    // over the last rows of the list.
-    static constexpr i32 kThemeLeft = 275;
-    static constexpr i32 kThemeTop = 12;
-    static constexpr i32 kThemeHeight = 11;
-    static constexpr i32 kThemeWidths[chrome::kThemeCount] = {60, 116, 84, 92};
+    // The tabs at the right of the title bar and the warning laid over the
+    // last rows of the list.
+    static constexpr Rect kTabBox[2] = {{419, 12, 542, 24}, {543, 12, 626, 24}};
+    static constexpr const char* kTabText[2] = {"System Monitor", "Settings"};
     static constexpr Rect kNoticeBox{110, 299, 529, 319};
     static constexpr u64 kNoticeUs = 10000000;
+    // The Settings tab: four previews of 132 x 84 with a button each.
+    static constexpr i32 kPreviewLeft = 26;
+    static constexpr i32 kPreviewGap = 152;
+    static constexpr i32 kPreviewTop = 51;
+    static constexpr i32 kPreviewWidth = 132;
+    static constexpr i32 kPreviewHeight = 84;
+    static constexpr i32 kPreviewButtonTop = 141;
+    static constexpr i32 kPreviewButtonHeight = 18;
 
     static constexpr Rect window_box() {
         return Rect{kWindowMargin, kWindowMargin, kWindowMargin + kWindowWidth - 1,
@@ -365,7 +374,9 @@ private:
     static void add_group(MonitorView& view, const Rect& box, const char* title);
     static void add_text_part(MonitorView& view, const Rect& box, const char* text, bool warning,
                               bool right = false);
-    void add_theme_parts(MonitorView& view);
+    void add_tabs(MonitorView& view);
+    void layout_settings(MonitorView& view, const MonitorSnapshot& snapshot);
+    void mark_pressed(MonitorView& view) const;
     bool notice_showing(const MonitorSnapshot& snapshot) const;
     void dismiss_notice(const MonitorSnapshot& snapshot);
     MonitorRequest theme_request(const MonitorSnapshot& snapshot, u32 theme);
@@ -414,6 +425,7 @@ private:
     u8 mouse_buttons_ = 0;
     bool mouse_pressed_ = false;
     MonitorAction press_action_ = MonitorAction::None;
+    MonitorPartKind press_kind_ = MonitorPartKind::Window;
     u32 press_index_ = 0;
     bool scroll_drag_ = false;
     bool volume_drag_ = false;
@@ -422,6 +434,7 @@ private:
     MonitorAction click_action_ = MonitorAction::None;
     u32 click_key_ = 0;
     u64 click_us_ = 0;
+    Tab tab_ = Tab::Monitor;
     MonitorTheme theme_ = MonitorTheme::Hombre;
     // The failures the snapshot last held and those taken as read, and the
     // warning shown since it first appeared.
@@ -436,6 +449,7 @@ private:
 
 inline void MonitorUi::reset() {
     decoder_.reset();
+    tab_ = Tab::Monitor;
     mode_ = Mode::Main;
     focus_ = Focus::Tasks;
     confirm_ = Confirm::None;
@@ -794,6 +808,39 @@ inline MonitorRequest MonitorUi::key_report(const u8 report[8],
 }
 
 inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapshot& snapshot) {
+    if (key.code == KeyCode::Character) {
+        if (key.ch == '1') {
+            tab_ = Tab::Monitor;
+            return MonitorRequest{};
+        }
+        if (key.ch == '2') {
+            tab_ = Tab::Settings;
+            return MonitorRequest{};
+        }
+        const u32 count = chrome::kThemeCount;
+        if (key.ch == 't') {
+            return theme_request(snapshot, (static_cast<u32>(theme_) + 1) % count);
+        }
+        if (key.ch == 'T') {
+            return theme_request(snapshot, (static_cast<u32>(theme_) + count - 1) % count);
+        }
+    }
+    if (tab_ == Tab::Settings) {
+        const u32 count = chrome::kThemeCount;
+        switch (key.code) {
+        case KeyCode::Up:
+        case KeyCode::Left:
+            return theme_request(snapshot, (static_cast<u32>(theme_) + count - 1) % count);
+        case KeyCode::Down:
+        case KeyCode::Right:
+            return theme_request(snapshot, (static_cast<u32>(theme_) + 1) % count);
+        case KeyCode::Escape:
+            tab_ = Tab::Monitor;
+            return MonitorRequest{};
+        default:
+            return MonitorRequest{};
+        }
+    }
     if (is_char(key, 'c') && snapshot.task_cores > 1) {
         return cores_request(snapshot);
     }
@@ -806,15 +853,6 @@ inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapsho
         }
         if (is_char(key, 'm')) {
             return mute_request(snapshot);
-        }
-    }
-    if (key.code == KeyCode::Character) {
-        const u32 count = chrome::kThemeCount;
-        if (key.ch == 't') {
-            return theme_request(snapshot, (static_cast<u32>(theme_) + 1) % count);
-        }
-        if (key.ch == 'T') {
-            return theme_request(snapshot, (static_cast<u32>(theme_) + count - 1) % count);
         }
     }
     switch (mode_) {
@@ -1180,20 +1218,63 @@ inline void MonitorUi::add_text_part(MonitorView& view, const Rect& box, const c
     }
 }
 
-// The four theme segments at the right of the title bar, then the warning
-// over the list's last rows while it shows.
-inline void MonitorUi::add_theme_parts(MonitorView& view) {
-    i32 left = kThemeLeft;
+// The two tabs at the right of the title bar.
+inline void MonitorUi::add_tabs(MonitorView& view) {
+    for (u32 i = 0; i < 2; ++i) {
+        if (MonitorPart* part = add_part(view, MonitorPartKind::Tab, kTabBox[i])) {
+            part->action = MonitorAction::Tab;
+            part->index = static_cast<u16>(i);
+            part->selected = tab_ == static_cast<Tab>(i);
+            copy_into(part->text, kTabText[i]);
+        }
+    }
+}
+
+// The Settings tab: the theme choice and its four previews, then the tabs
+// and the warning.
+inline void MonitorUi::layout_settings(MonitorView& view, const MonitorSnapshot& snapshot) {
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
+        copy_into(part->text, "System Monitor");
+    }
+    const Rect close = chrome::close_button_box();
+    const Rect window = window_box();
+    if (MonitorPart* part =
+            add_part(view, MonitorPartKind::Button,
+                     Rect{window.x0 + close.x0, window.y0 + close.y0, window.x0 + close.x1,
+                          window.y0 + close.y1})) {
+        part->action = MonitorAction::Close;
+    }
+    add_group(view, Rect{18, 31, 621, 166}, "THEME");
     for (u32 i = 0; i < chrome::kThemeCount; ++i) {
-        const Rect box{left, kThemeTop, left + kThemeWidths[i] - 1,
-                       kThemeTop + kThemeHeight - 1};
-        if (MonitorPart* part = add_part(view, MonitorPartKind::Theme, box)) {
+        const i32 x = kPreviewLeft + static_cast<i32>(i) * kPreviewGap;
+        if (MonitorPart* part =
+                add_part(view, MonitorPartKind::Preview,
+                         Rect{x, kPreviewTop, x + kPreviewWidth - 1,
+                              kPreviewTop + kPreviewHeight - 1})) {
+            part->action = MonitorAction::Theme;
+            part->index = static_cast<u16>(i);
+            part->selected = theme_ == static_cast<MonitorTheme>(i);
+        }
+        if (MonitorPart* part =
+                add_part(view, MonitorPartKind::Button,
+                         Rect{x, kPreviewButtonTop, x + kPreviewWidth - 1,
+                              kPreviewButtonTop + kPreviewButtonHeight - 1})) {
             part->action = MonitorAction::Theme;
             part->index = static_cast<u16>(i);
             part->selected = theme_ == static_cast<MonitorTheme>(i);
             copy_into(part->text, kMonitorThemeNames[i]);
         }
-        left += kThemeWidths[i];
+    }
+    add_text_part(view, Rect{26, 174, 449, 183},
+                  "Pick a theme here, or step through them with t and T.", false);
+    add_text_part(view, Rect{26, 185, 369, 194},
+                  "The colours follow the Palette preferences.", false);
+    add_tabs(view);
+    if (notice_showing(snapshot)) {
+        if (MonitorPart* part = add_part(view, MonitorPartKind::Notice, kNoticeBox)) {
+            part->action = MonitorAction::DismissNotice;
+            copy_into(part->text, "Theme cannot be saved: ENVARC: is not available");
+        }
     }
 }
 
@@ -1384,6 +1465,11 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
         snapshot.uptime_us - theme_notice_us_ >= kNoticeUs) {
         theme_notice_ = false;
         theme_failures_seen_ = snapshot.theme_failures;
+    }
+    if (tab_ == Tab::Settings) {
+        layout_settings(view, snapshot);
+        mark_pressed(view);
+        return;
     }
     const Rect window = window_box();
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window)) {
@@ -1633,7 +1719,7 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
                        status_top() + kTextHeight - 1},
                   status.text, warning);
     add_volume(view, snapshot);
-    add_theme_parts(view);
+    add_tabs(view);
     if (notice_showing(snapshot)) {
         if (MonitorPart* part = add_part(view, MonitorPartKind::Notice, kNoticeBox)) {
             part->action = MonitorAction::DismissNotice;
@@ -1662,14 +1748,19 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
                    "Cancel", MonitorAction::Dismiss, false);
     }
 
-    if (mouse_pressed_ && (mouse_buttons_ & 1) != 0) {
-        for (u32 i = 0; i < view.count; ++i) {
-            MonitorPart& part = view.parts[i];
-            if (part.action == press_action_ && part.index == press_index_ &&
-                mouse_x_ >= part.box.x0 && mouse_x_ <= part.box.x1 && mouse_y_ >= part.box.y0 &&
-                mouse_y_ <= part.box.y1) {
-                part.pressed = true;
-            }
+    mark_pressed(view);
+}
+
+inline void MonitorUi::mark_pressed(MonitorView& view) const {
+    if (!mouse_pressed_ || (mouse_buttons_ & 1) == 0) {
+        return;
+    }
+    for (u32 i = 0; i < view.count && i < MonitorView::kMaxParts; ++i) {
+        MonitorPart& part = view.parts[i];
+        if (part.action == press_action_ && part.kind == press_kind_ &&
+            part.index == press_index_ && mouse_x_ >= part.box.x0 &&
+            mouse_x_ <= part.box.x1 && mouse_y_ >= part.box.y0 && mouse_y_ <= part.box.y1) {
+            part.pressed = true;
         }
     }
 }
@@ -1793,7 +1884,8 @@ inline MonitorRequest MonitorUi::mouse(const MonitorMouse& mouse_state,
     if (was_left && left && volume_drag_) {
         request = drag_slider(mouse_state.x, snapshot);
     }
-    if (mouse_state.wheel != 0 && !scroll_drag_ && !volume_drag_) {
+    if (mouse_state.wheel != 0 && !scroll_drag_ && !volume_drag_ &&
+        tab_ == Tab::Monitor) {
         if (wheel_over_volume(mouse_state, snapshot)) {
             request = turn_by_wheel(mouse_state.wheel, snapshot);
         } else {
@@ -1838,6 +1930,7 @@ inline MonitorRequest MonitorUi::mouse_press(const MonitorMouse& mouse_state,
         click_valid_ = false;
         mouse_pressed_ = true;
         press_action_ = part->action;
+        press_kind_ = part->kind;
         press_index_ = part->index;
         return MonitorRequest{};
     }
@@ -1983,11 +2076,13 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     }
     mouse_pressed_ = false;
     const MonitorAction action = press_action_;
+    const MonitorPartKind kind = press_kind_;
     const u32 index = press_index_;
     press_action_ = MonitorAction::None;
     press_index_ = 0;
     const MonitorPart* part = view.at(mouse_state.x, mouse_state.y);
-    if (part == nullptr || part->disabled || part->action != action || part->index != index) {
+    if (part == nullptr || part->disabled || part->action != action || part->index != index ||
+        part->kind != kind) {
         return MonitorRequest{};
     }
     switch (action) {
@@ -2034,6 +2129,11 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         return MonitorRequest{};
     case MonitorAction::DismissNotice:
         dismiss_notice(snapshot);
+        return MonitorRequest{};
+    case MonitorAction::Tab:
+        if (index < 2) {
+            tab_ = static_cast<Tab>(index);
+        }
         return MonitorRequest{};
     default:
         return MonitorRequest{};

@@ -40,6 +40,8 @@ namespace {
 constexpr u8 kUsageA = 0x04;
 constexpr u8 kUsageR = 0x15;
 constexpr u8 kUsageT = 0x17;
+constexpr u8 kUsage1 = 0x1E;
+constexpr u8 kUsage2 = 0x1F;
 constexpr u8 kShift = 0x02;
 
 std::array<u8, 8> report(u8 usage, u8 modifiers = 0) {
@@ -87,9 +89,24 @@ struct Rig {
 
     void layout() { ui.layout(snapshot, view); }
 
+    void open_settings() {
+        key_press(ui, snapshot, kUsage2);
+        layout();
+    }
+
+    void open_monitor() {
+        key_press(ui, snapshot, kUsage1);
+        layout();
+    }
+
     const MonitorPart* theme_part(u32 index) {
         layout();
         return view.find(MonitorAction::Theme, index);
+    }
+
+    const MonitorPart* tab_part(u32 index) {
+        layout();
+        return view.find(MonitorAction::Tab, index);
     }
 
     const MonitorPart* notice() {
@@ -128,37 +145,32 @@ const MonitorPart* find_kind(const MonitorView& view, MonitorPartKind kind) {
     return nullptr;
 }
 
-void the_title_bar_carries_four_theme_segments() {
+void the_monitor_opens_on_the_first_tab_with_two_tabs() {
     Rig rig;
     rig.layout();
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
     CHECK(rig.view.theme == MonitorTheme::Hombre);
-    u32 count = 0;
-    i32 left = 275;
-    constexpr i32 kWidths[4] = {60, 116, 84, 92};
-    for (u32 i = 0; i < chrome::kThemeCount; ++i) {
-        const MonitorPart* part = rig.view.find(MonitorAction::Theme, i);
-        CHECK(part != nullptr);
-        CHECK(part->kind == MonitorPartKind::Theme);
-        CHECK_EQ(part->box.x0, left);
-        CHECK_EQ(part->box.x1, left + kWidths[i] - 1);
-        CHECK_EQ(part->box.y0, 12);
-        CHECK_EQ(part->box.y1, 22);
-        CHECK(part->selected == (i == 0));
-        CHECK(part->text[0] != '\0');
-        left += kWidths[i];
-    }
-    for (u32 i = 0; i < rig.view.count; ++i) {
-        count += rig.view.parts[i].kind == MonitorPartKind::Theme;
-    }
-    CHECK_EQ(count, chrome::kThemeCount);
+    const MonitorPart* first = rig.tab_part(0);
+    const MonitorPart* second = rig.tab_part(1);
+    CHECK(first != nullptr && second != nullptr);
+    CHECK(first->kind == MonitorPartKind::Tab);
+    CHECK(second->kind == MonitorPartKind::Tab);
+    CHECK_EQ(first->box.x0, 419);
+    CHECK_EQ(first->box.y0, 12);
+    CHECK_EQ(first->box.x1, 542);
+    CHECK_EQ(first->box.y1, 24);
+    CHECK_EQ(second->box.x0, 543);
+    CHECK_EQ(second->box.x1, 626);
+    CHECK(std::string(first->text) == "System Monitor");
+    CHECK(std::string(second->text) == "Settings");
+    CHECK(first->selected && !second->selected);
 
-    rig.ui.set_theme(MonitorTheme::AmigaOS4);
-    rig.layout();
-    CHECK(rig.view.theme == MonitorTheme::AmigaOS4);
-    for (u32 i = 0; i < chrome::kThemeCount; ++i) {
-        const MonitorPart* part = rig.view.find(MonitorAction::Theme, i);
-        CHECK(part != nullptr && part->selected == (i == 2));
-    }
+    rig.open_settings();
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Settings);
+    CHECK(!rig.tab_part(0)->selected && rig.tab_part(1)->selected);
+    rig.open_monitor();
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
+    CHECK(rig.tab_part(0)->selected);
 }
 
 void t_and_T_pick_the_next_and_previous_theme() {
@@ -168,7 +180,8 @@ void t_and_T_pick_the_next_and_previous_theme() {
     CHECK_EQ(request.theme, 1);
     CHECK(rig.ui.theme() == MonitorTheme::Workbench31);
     rig.layout();
-    CHECK(rig.view.find(MonitorAction::Theme, 1)->selected);
+    CHECK(!rig.view.find(MonitorAction::Theme, 1));
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
 
     request = key_press(rig.ui, rig.snapshot, kUsageT);
     CHECK(request.op == MonitorOp::SetTheme);
@@ -201,12 +214,14 @@ void t_and_T_pick_the_next_and_previous_theme() {
     CHECK(rig.ui.theme() == MonitorTheme::Hombre);
 }
 
-void a_click_picks_a_theme_and_a_drag_off_does_nothing() {
+void a_preview_picks_a_theme_and_a_drag_off_does_nothing() {
     Rig rig;
-    const MonitorPart* segment = rig.theme_part(2);
-    CHECK(segment != nullptr);
-    const i32 x = (segment->box.x0 + segment->box.x1) / 2;
-    const i32 y = (segment->box.y0 + segment->box.y1) / 2;
+    rig.open_settings();
+    const MonitorPart* preview = rig.theme_part(2);
+    CHECK(preview != nullptr);
+    CHECK(preview->kind == MonitorPartKind::Preview);
+    const i32 x = (preview->box.x0 + preview->box.x1) / 2;
+    const i32 y = (preview->box.y0 + preview->box.y1) / 2;
     rig.ui.mouse(MonitorMouse{x, y, 1, 0, 0}, rig.snapshot, rig.view);
     rig.layout();
     CHECK(rig.view.find(MonitorAction::Theme, 2)->pressed);
@@ -214,31 +229,231 @@ void a_click_picks_a_theme_and_a_drag_off_does_nothing() {
     CHECK(request.op == MonitorOp::SetTheme);
     CHECK_EQ(request.theme, 2);
     CHECK(rig.ui.theme() == MonitorTheme::AmigaOS4);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Settings);
 
     request = click_point(rig, x, y, 1000);
     CHECK(request.op == MonitorOp::None);
 
-    rig.ui.set_theme(MonitorTheme::Hombre);
-    segment = rig.theme_part(1);
-    CHECK(segment != nullptr);
-    rig.layout();
-    rig.ui.mouse(MonitorMouse{(segment->box.x0 + segment->box.x1) / 2,
-                             (segment->box.y0 + segment->box.y1) / 2, 1, 0, 2000},
-                 rig.snapshot, rig.view);
-    rig.ui.mouse(MonitorMouse{600, 100, 0, 0, 2000}, rig.snapshot, rig.view);
-    CHECK(rig.ui.theme() == MonitorTheme::Hombre);
+    Rig buttons;
+    buttons.open_settings();
+    const MonitorPart* button = nullptr;
+    for (u32 i = 0; i < buttons.view.count; ++i) {
+        const MonitorPart& part = buttons.view.parts[i];
+        if (part.kind == MonitorPartKind::Button && part.action == MonitorAction::Theme &&
+            part.index == 1) {
+            button = &part;
+        }
+    }
+    CHECK(button != nullptr);
+    if (button == nullptr) {
+        return;
+    }
+    const i32 bx = (button->box.x0 + button->box.x1) / 2;
+    const i32 by = (button->box.y0 + button->box.y1) / 2;
+    request = click_point(buttons, bx, by, 2000);
+    CHECK(request.op == MonitorOp::SetTheme);
+    CHECK_EQ(request.theme, 1);
+
+    buttons.ui.set_theme(MonitorTheme::Hombre);
+    buttons.layout();
+    const MonitorPart* drag = buttons.view.find(MonitorAction::Theme, 0);
+    CHECK(drag != nullptr);
+    buttons.ui.mouse(MonitorMouse{drag->box.x0 + 5, drag->box.y0 + 5, 1, 0, 3000},
+                     buttons.snapshot, buttons.view);
+    buttons.ui.mouse(MonitorMouse{600, 100, 0, 0, 3000}, buttons.snapshot, buttons.view);
+    CHECK(buttons.ui.theme() == MonitorTheme::Hombre);
 }
 
-void a_dialog_hides_the_segments_from_the_pointer() {
+void a_dialog_hides_the_tabs_from_the_pointer() {
     Rig rig;
     CHECK(key_press(rig.ui, rig.snapshot, kUsageR).op == MonitorOp::None);
     rig.layout();
-    const MonitorPart* segment = rig.view.find(MonitorAction::Theme, 0);
-    CHECK(segment != nullptr);
-    const MonitorPart* hit =
-        rig.view.at((segment->box.x0 + segment->box.x1) / 2,
-                    (segment->box.y0 + segment->box.y1) / 2);
-    CHECK(hit == nullptr || hit->kind != MonitorPartKind::Theme);
+    const MonitorPart* tab = rig.view.find(MonitorAction::Tab, 0);
+    CHECK(tab != nullptr);
+    const MonitorPart* hit = rig.view.at((tab->box.x0 + tab->box.x1) / 2,
+                                         (tab->box.y0 + tab->box.y1) / 2);
+    CHECK(hit == nullptr || hit->kind != MonitorPartKind::Tab);
+}
+
+void a_click_on_a_tab_opens_it() {
+    Rig rig;
+    const MonitorPart* settings = rig.tab_part(1);
+    CHECK(settings != nullptr);
+    const i32 x = (settings->box.x0 + settings->box.x1) / 2;
+    const i32 y = (settings->box.y0 + settings->box.y1) / 2;
+    rig.ui.mouse(MonitorMouse{x, y, 1, 0, 0}, rig.snapshot, rig.view);
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::Tab, 1)->pressed);
+    CHECK(rig.ui.mouse(MonitorMouse{x, y, 0, 0, 0}, rig.snapshot, rig.view).op ==
+          MonitorOp::None);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Settings);
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::Tab, 1)->selected);
+
+    const MonitorPart* monitor = rig.view.find(MonitorAction::Tab, 0);
+    CHECK(monitor != nullptr);
+    CHECK(click_point(rig, (monitor->box.x0 + monitor->box.x1) / 2,
+                      (monitor->box.y0 + monitor->box.y1) / 2, 1000).op ==
+          MonitorOp::None);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
+}
+
+void the_settings_tab_holds_the_four_previews_and_their_buttons() {
+    Rig rig;
+    rig.open_settings();
+    CHECK(rig.view.theme == MonitorTheme::Hombre);
+    const MonitorPart* group = find_kind(rig.view, MonitorPartKind::Group);
+    CHECK(group != nullptr);
+    CHECK_EQ(group->box.x0, 18);
+    CHECK_EQ(group->box.y0, 31);
+    CHECK_EQ(group->box.x1, 621);
+    CHECK_EQ(group->box.y1, 166);
+    CHECK(std::string(group->text) == "THEME");
+    u32 previews = 0;
+    u32 buttons = 0;
+    for (u32 i = 0; i < chrome::kThemeCount; ++i) {
+        const i32 x = 26 + 152 * static_cast<i32>(i);
+        bool found_preview = false;
+        bool found_button = false;
+        for (u32 p = 0; p < rig.view.count; ++p) {
+            const MonitorPart& part = rig.view.parts[p];
+            if (part.action != MonitorAction::Theme || part.index != i) {
+                continue;
+            }
+            if (part.kind == MonitorPartKind::Preview) {
+                CHECK_EQ(part.box.x0, x);
+                CHECK_EQ(part.box.y0, 51);
+                CHECK_EQ(part.box.x1, x + 131);
+                CHECK_EQ(part.box.y1, 134);
+                found_preview = true;
+            } else if (part.kind == MonitorPartKind::Button) {
+                CHECK_EQ(part.box.x0, x);
+                CHECK_EQ(part.box.y0, 141);
+                CHECK_EQ(part.box.x1, x + 131);
+                CHECK_EQ(part.box.y1, 158);
+                CHECK(std::string(part.text) == kMonitorThemeNames[i]);
+                found_button = true;
+            }
+        }
+        CHECK(found_preview);
+        CHECK(found_button);
+        previews += found_preview;
+        buttons += found_button;
+    }
+    CHECK_EQ(previews, chrome::kThemeCount);
+    CHECK_EQ(buttons, chrome::kThemeCount);
+    CHECK(rig.tab_part(1)->selected);
+    bool texts = false;
+    for (u32 i = 0; i < rig.view.count; ++i) {
+        if (std::string(rig.view.parts[i].text) ==
+            "Pick a theme here, or step through them with t and T.") {
+            texts = true;
+        }
+    }
+    CHECK(texts);
+}
+
+void the_settings_tab_takes_its_own_keys() {
+    Rig rig;
+    rig.open_settings();
+    CHECK(key_press(rig.ui, rig.snapshot, 0x2B).op == MonitorOp::None);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Settings);
+    CHECK(key_press(rig.ui, rig.snapshot, kUsageR).op == MonitorOp::None);
+    CHECK(key_press(rig.ui, rig.snapshot, 0x04).op == MonitorOp::None);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Settings);
+
+    MonitorRequest request = key_press(rig.ui, rig.snapshot, 0x52);
+    CHECK(request.op == MonitorOp::SetTheme);
+    CHECK_EQ(request.theme, 3);
+    request = key_press(rig.ui, rig.snapshot, 0x51);
+    CHECK(request.op == MonitorOp::SetTheme);
+    CHECK_EQ(request.theme, 0);
+    request = key_press(rig.ui, rig.snapshot, 0x50);
+    CHECK(request.op == MonitorOp::SetTheme);
+    CHECK_EQ(request.theme, 3);
+    request = key_press(rig.ui, rig.snapshot, 0x4F);
+    CHECK(request.op == MonitorOp::SetTheme);
+    CHECK_EQ(request.theme, 0);
+
+    request = key_press(rig.ui, rig.snapshot, kUsageT);
+    CHECK(request.op == MonitorOp::SetTheme);
+    CHECK_EQ(request.theme, 1);
+    request = key_press(rig.ui, rig.snapshot, kUsageT, kShift);
+    CHECK(request.op == MonitorOp::SetTheme);
+    CHECK_EQ(request.theme, 0);
+
+    CHECK(key_press(rig.ui, rig.snapshot, 0x29).op == MonitorOp::None);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
+    rig.layout();
+    CHECK(rig.tab_part(0)->selected);
+    rig.open_settings();
+    CHECK(key_press(rig.ui, rig.snapshot, kUsage1).op == MonitorOp::None);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
+}
+
+// The previews draw only inside their boxes, in pens of their own 16 or the
+// ramps below them, whatever the active theme.
+void the_previews_keep_to_their_pens_and_boxes() {
+    const MonitorTheme themes[4] = {MonitorTheme::Hombre, MonitorTheme::Workbench31,
+                                    MonitorTheme::AmigaOS4, MonitorTheme::Elementary};
+    for (const MonitorTheme theme : themes) {
+        Rig rig;
+        rig.ui.set_theme(theme);
+        rig.open_settings();
+        const std::vector<u8> pens = paint(rig.view);
+        MonitorView without = rig.view;
+        u32 kept = 0;
+        for (u32 i = 0; i < without.count; ++i) {
+            if (without.parts[i].kind != MonitorPartKind::Preview) {
+                without.parts[kept++] = without.parts[i];
+            }
+        }
+        without.count = kept;
+        const std::vector<u8> reference = paint(without);
+        for (u32 i = 0; i < rig.view.count; ++i) {
+            const MonitorPart& part = rig.view.parts[i];
+            if (part.kind != MonitorPartKind::Preview) {
+                continue;
+            }
+            const u32 base = kPreviewBase + kPreviewSlots * part.index;
+            for (i32 y = part.box.y0; y <= part.box.y1; ++y) {
+                for (i32 x = part.box.x0; x <= part.box.x1; ++x) {
+                    const u8 pen = pen_at(pens, x, y);
+                    const bool own = pen >= base && pen < base + kPreviewSlots;
+                    // Smoothed text takes whichever pen of the palette is
+                    // nearest in colour.
+                    const bool smoothed = part.index >= 2;
+                    CHECK(own || smoothed || pen < kPreviewBase);
+                }
+            }
+            bool painted = false;
+            for (i32 y = part.box.y0; y <= part.box.y1; ++y) {
+                for (i32 x = part.box.x0; x <= part.box.x1; ++x) {
+                    painted = painted || pen_at(pens, x, y) >= base;
+                }
+            }
+            CHECK(painted);
+        }
+        u32 outside = 0;
+        for (i32 y = 0; y < static_cast<i32>(kMonitorHeight); ++y) {
+            for (i32 x = 0; x < static_cast<i32>(kMonitorWidth); ++x) {
+                bool excluded = false;
+                for (u32 i = 0; i < rig.view.count; ++i) {
+                    const MonitorPart& part = rig.view.parts[i];
+                    if (part.kind != MonitorPartKind::Preview) {
+                        continue;
+                    }
+                    excluded = excluded || (x >= part.box.x0 - 3 && x <= part.box.x1 + 3 &&
+                                            y >= part.box.y0 - 3 && y <= part.box.y1 + 3);
+                }
+                if (!excluded && pen_at(pens, x, y) != pen_at(reference, x, y)) {
+                    ++outside;
+                }
+            }
+        }
+        CHECK_EQ(outside, 0u);
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
 }
 
 void the_warning_shows_after_a_failed_save() {
@@ -284,6 +499,20 @@ void the_warning_shows_after_a_failed_save() {
     CHECK(rig.notice() == nullptr);
     rig.snapshot.theme_failures = 5;
     CHECK(rig.notice() != nullptr);
+
+    // The warning sits in the same place on the Settings tab.
+    rig.open_settings();
+    rig.snapshot.theme_failures = 6;
+    const MonitorPart* settings_notice = rig.notice();
+    CHECK(settings_notice != nullptr);
+    CHECK(settings_notice->kind == MonitorPartKind::Notice);
+    CHECK_EQ(settings_notice->box.x0, 110);
+    CHECK_EQ(settings_notice->box.y0, 299);
+    CHECK(click_point(rig, (settings_notice->box.x0 + settings_notice->box.x1) / 2,
+                      (settings_notice->box.y0 + settings_notice->box.y1) / 2, 20000)
+              .op == MonitorOp::None);
+    CHECK(rig.notice() == nullptr);
+    rig.open_monitor();
 }
 
 void a_failure_before_the_monitor_opened_is_not_shown() {
@@ -295,7 +524,7 @@ void a_failure_before_the_monitor_opened_is_not_shown() {
     CHECK(rig.notice() == nullptr);
 }
 
-void the_four_themes_paint_their_backdrops_bars_and_segments() {
+void the_four_themes_paint_their_backdrops_bars_and_tabs() {
     const MonitorTheme themes[4] = {MonitorTheme::Hombre, MonitorTheme::Workbench31,
                                     MonitorTheme::AmigaOS4, MonitorTheme::Elementary};
     for (const MonitorTheme theme : themes) {
@@ -317,12 +546,11 @@ void the_four_themes_paint_their_backdrops_bars_and_segments() {
                                                             : chrome::kFrameLight;
         CHECK_EQ(pen_at(pens, window.x0 + 5, window.y0 + 1), bar);
 
-        const u8 segment = theme == MonitorTheme::Hombre       ? chrome::kActiveBar2
-                           : theme == MonitorTheme::Workbench31 ? 3
-                           : theme == MonitorTheme::AmigaOS4    ? chrome::kActiveBar4
-                                                                : chrome::kInactiveBar5;
-        const i32 lefts[4] = {275, 335, 451, 535};
-        CHECK_EQ(pen_at(pens, lefts[static_cast<u32>(theme)] + 4, 14), segment);
+        const u8 tab = theme == MonitorTheme::Hombre       ? chrome::kActiveBar3
+                       : theme == MonitorTheme::Workbench31 ? 0
+                       : theme == MonitorTheme::AmigaOS4    ? chrome::kInactiveBar2
+                                                            : chrome::kInactiveBar5;
+        CHECK_EQ(pen_at(pens, 422, 17), tab);
 
         const u8 gauge = theme == MonitorTheme::Hombre       ? chrome::kInactiveBar0
                          : theme == MonitorTheme::Workbench31 ? 0
@@ -386,7 +614,38 @@ void every_theme_lays_the_parts_out_alike() {
             CHECK_EQ(a.knob.y0, b.knob.y0);
             CHECK_EQ(a.knob.x1, b.knob.x1);
             CHECK_EQ(a.knob.y1, b.knob.y1);
-            if (a.kind != MonitorPartKind::Theme) {
+            const bool chosen = a.kind == MonitorPartKind::Preview ||
+                                (a.kind == MonitorPartKind::Button &&
+                                 a.action == MonitorAction::Theme);
+            if (!chosen) {
+                CHECK_EQ(a.selected, b.selected);
+            }
+        }
+    }
+    MonitorView settings;
+    for (const MonitorTheme theme : themes) {
+        Rig rig;
+        rig.ui.set_theme(theme);
+        rig.open_settings();
+        if (theme == MonitorTheme::Hombre) {
+            settings = rig.view;
+            continue;
+        }
+        CHECK_EQ(rig.view.count, settings.count);
+        for (u32 i = 0; i < settings.count && i < MonitorView::kMaxParts; ++i) {
+            const MonitorPart& a = settings.parts[i];
+            const MonitorPart& b = rig.view.parts[i];
+            CHECK(a.kind == b.kind);
+            CHECK(a.action == b.action);
+            CHECK_EQ(a.index, b.index);
+            CHECK_EQ(a.box.x0, b.box.x0);
+            CHECK_EQ(a.box.y0, b.box.y0);
+            CHECK_EQ(a.box.x1, b.box.x1);
+            CHECK_EQ(a.box.y1, b.box.y1);
+            const bool chosen = a.kind == MonitorPartKind::Preview ||
+                                (a.kind == MonitorPartKind::Button &&
+                                 a.action == MonitorAction::Theme);
+            if (!chosen) {
                 CHECK_EQ(a.selected, b.selected);
             }
         }
@@ -508,13 +767,17 @@ void a_failure_after_the_monitor_closed_is_not_shown() {
 }
 
 int main() {
-    the_title_bar_carries_four_theme_segments();
+    the_monitor_opens_on_the_first_tab_with_two_tabs();
     t_and_T_pick_the_next_and_previous_theme();
-    a_click_picks_a_theme_and_a_drag_off_does_nothing();
-    a_dialog_hides_the_segments_from_the_pointer();
+    a_click_on_a_tab_opens_it();
+    a_preview_picks_a_theme_and_a_drag_off_does_nothing();
+    a_dialog_hides_the_tabs_from_the_pointer();
+    the_settings_tab_holds_the_four_previews_and_their_buttons();
+    the_settings_tab_takes_its_own_keys();
+    the_previews_keep_to_their_pens_and_boxes();
     the_warning_shows_after_a_failed_save();
     a_failure_before_the_monitor_opened_is_not_shown();
-    the_four_themes_paint_their_backdrops_bars_and_segments();
+    the_four_themes_paint_their_backdrops_bars_and_tabs();
     the_warning_is_painted_in_each_theme();
     every_theme_lays_the_parts_out_alike();
     the_monitor_paint_does_not_follow_the_system_theme();

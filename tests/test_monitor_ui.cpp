@@ -154,7 +154,7 @@ void main_window_shows_cpu_memory_lists_and_drives() {
     ui.reset();
     ui.layout(snapshot, view);
 
-    CHECK_EQ(parts_with_text(view, "System Monitor"), 1u);
+    CHECK_EQ(parts_with_text(view, "System Monitor"), 2u);
     CHECK_EQ(parts_with_text(view, "up 00:12:41"), 1u);
     CHECK_EQ(parts_with_text(view, "CPU"), 1u);
     CHECK_EQ(parts_with_text(view, "MEM"), 1u);

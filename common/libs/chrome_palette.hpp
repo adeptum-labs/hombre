@@ -318,4 +318,19 @@ void palette_from_pens(const u32* pen_rgb, u32* out);
 // the 12 DrawInfo pen colours, or null for a screen that has none to follow.
 void theme_palette(Theme, const u32* pen_rgb, u32* out);
 
+// The colours of the monitor's chrome pens for a theme. Those of the screens
+// are not what the monitor draws with, so the monitor's own table is given
+// here; pen_rgb is as for theme_palette, null for the default pens.
+void monitor_theme_palette(Theme, const u32* pen_rgb, u32* out);
+
+// The colour of the backdrop a monitor theme adds as its pen 4. Hombre and
+// Workbench 3.1 add none; their backdrop is pen 0's colour.
+u32 monitor_theme_backdrop(Theme, const u32* pen_rgb);
+
+// The 3.1 default colours of the 12 DrawInfo pens, in their order.
+constexpr u32 kDefaultPenRgb[kDrawInfoPens] = {
+    0xAAAAAA, 0x000000, 0x000000, 0xFFFFFF, 0x000000, 0x6688BB,
+    0x000000, 0xAAAAAA, 0xFFFFFF, 0x000000, 0xFFFFFF, 0x000000,
+};
+
 }

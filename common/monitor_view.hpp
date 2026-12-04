@@ -44,7 +44,8 @@ enum class MonitorPartKind : u8 {
     Dialog,
     Slider,
     Speaker,
-    Theme,
+    Tab,
+    Preview,
     Notice
 };
 
@@ -71,7 +72,8 @@ enum class MonitorAction : u8 {
     Volume,
     Mute,
     Theme,
-    DismissNotice
+    DismissNotice,
+    Tab
 };
 
 // The speaker icon beside the volume slider.

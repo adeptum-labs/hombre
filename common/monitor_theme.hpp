@@ -153,13 +153,14 @@ inline void button(const chrome::Surface& surface, const Rect& box, const char* 
     } else {
         bevel(surface, box, 2, 1);
     }
-    label(surface, box, text, down ? 2 : 1, kMetrics);
+    label(surface, box, text,
+          down ? chrome::kMenuLitPen : chrome::kTitleInactive, kMetrics);
     if (disabled) {
         for (i32 y = box.y0 + 1; y <= box.y1 - 1; ++y) {
             const i32 want = (y - box.y0 - 1) % 2 == 0 ? 1 : 3;
             for (i32 x = box.x0 + 1; x <= box.x1 - 1; ++x) {
                 if ((x - box.x0 - 1) % 4 == want) {
-                    fill(surface, x, y, x, y, 1);
+                    fill(surface, x, y, x, y, chrome::kTitleInactive);
                 }
             }
         }
@@ -209,16 +210,19 @@ inline void window(const chrome::Surface& surface, const MonitorPart& part,
     f(4, 5, 4, 9, 1);
     f(10, 5, 10, 9, 2);
     f(5, 9, 10, 9, 2);
-    surface.text(surface.ctx, kMetrics.font, b.x0 + 19, b.y0 + 9, 1,
-                 reinterpret_cast<const u8*>(part.text),
+    surface.text(surface.ctx, kMetrics.font, b.x0 + 19, b.y0 + 9,
+                 chrome::kTitleActive, reinterpret_cast<const u8*>(part.text),
                  static_cast<u32>(text_length(part.text)));
 }
 
 }
 
-inline void paint_workbench(const chrome::Surface& surface, const MonitorView& view) {
-    fill(surface, 0, 0, static_cast<i32>(kMonitorWidth) - 1,
-         static_cast<i32>(kMonitorHeight) - 1, 0);
+inline void paint_workbench(const chrome::Surface& surface, const MonitorView& view,
+                            bool full = true) {
+    if (full) {
+        fill(surface, 0, 0, static_cast<i32>(kMonitorWidth) - 1,
+             static_cast<i32>(kMonitorHeight) - 1, 0);
+    }
     const u32 count = view.count < MonitorView::kMaxParts ? view.count : MonitorView::kMaxParts;
     for (u32 i = 0; i < count; ++i) {
         const MonitorPart& part = view.parts[i];
@@ -229,11 +233,12 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
             break;
         case MonitorPartKind::Group:
             bevel(surface, b, 1, 2);
-            left_text(surface, Rect{b.x0 + 8, b.y0 + 3, b.x1 - 8, b.y0 + 12}, part.text, 1,
-                      workbench::kMetrics, 0);
+            left_text(surface, Rect{b.x0 + 8, b.y0 + 3, b.x1 - 8, b.y0 + 12}, part.text,
+                      chrome::kTitleInactive, workbench::kMetrics, 0);
             break;
         case MonitorPartKind::Text:
-            left_text(surface, b, part.text, part.warning ? chrome::kCloseRing : 1,
+            left_text(surface, b, part.text,
+                      part.warning ? chrome::kCloseRing : chrome::kTitleInactive,
                       workbench::kMetrics, part.align);
             break;
         case MonitorPartKind::Row:
@@ -241,7 +246,9 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
                 fill(surface, b.x0, b.y0, b.x1, b.y1, 3);
             }
             left_text(surface, b, part.text,
-                      part.selected ? 2 : (part.warning ? chrome::kCloseRing : 1),
+                      part.selected ? chrome::kMenuLitPen
+                                    : (part.warning ? chrome::kCloseRing
+                                                    : chrome::kTitleInactive),
                       workbench::kMetrics, 0);
             break;
         case MonitorPartKind::Gauge: {
@@ -258,7 +265,6 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
             break;
         case MonitorPartKind::Button:
         case MonitorPartKind::Drive:
-        case MonitorPartKind::Theme:
             if (part.action == MonitorAction::Close) {
                 break;
             }
@@ -269,7 +275,7 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
             workbench::prop(surface, b, part.knob, part.selected);
             break;
         case MonitorPartKind::Speaker:
-            paint_speaker(surface, part, 1, 2);
+            paint_speaker(surface, part, chrome::kTitleInactive, 2);
             break;
         case MonitorPartKind::Dialog:
         case MonitorPartKind::Notice:
@@ -279,10 +285,13 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
             if (part.kind == MonitorPartKind::Dialog) {
                 bevel(surface, Rect{b.x0 + 8, b.y0 + 6, b.x1 - 8, b.y0 + 31}, 1, 2);
                 left_text(surface, Rect{b.x0 + 16, b.y0 + 10, b.x1 - 16, b.y0 + 26}, part.text,
-                          1, workbench::kMetrics, 0);
+                          chrome::kTitleInactive, workbench::kMetrics, 0);
             } else {
-                label(surface, b, part.text, 1, workbench::kMetrics);
+                label(surface, b, part.text, chrome::kTitleInactive, workbench::kMetrics);
             }
+            break;
+        case MonitorPartKind::Tab:
+        case MonitorPartKind::Preview:
             break;
         }
     }
@@ -355,10 +364,13 @@ inline void dialog(const chrome::Surface& surface, const chrome::Look& look,
 
 }
 
-inline void paint_os4(const chrome::Surface& surface, const MonitorView& view) {
+inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
+                      bool full = true) {
     const chrome::Look look{surface.depth};
-    fill(surface, 0, 0, static_cast<i32>(kMonitorWidth) - 1,
-         static_cast<i32>(kMonitorHeight) - 1, look(4));
+    if (full) {
+        fill(surface, 0, 0, static_cast<i32>(kMonitorWidth) - 1,
+             static_cast<i32>(kMonitorHeight) - 1, look(4));
+    }
     const u32 count = view.count < MonitorView::kMaxParts ? view.count : MonitorView::kMaxParts;
     for (u32 i = 0; i < count; ++i) {
         const MonitorPart& part = view.parts[i];
@@ -408,8 +420,7 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view) {
             break;
         }
         case MonitorPartKind::Button:
-        case MonitorPartKind::Drive:
-        case MonitorPartKind::Theme: {
+        case MonitorPartKind::Drive: {
             if (part.action == MonitorAction::Close) {
                 break;
             }
@@ -448,6 +459,9 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view) {
             break;
         case MonitorPartKind::Notice:
             os4::dialog(surface, look, part, true);
+            break;
+        case MonitorPartKind::Tab:
+        case MonitorPartKind::Preview:
             break;
         }
     }
@@ -534,10 +548,13 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
 
 }
 
-inline void paint_elementary(const chrome::Surface& surface, const MonitorView& view) {
+inline void paint_elementary(const chrome::Surface& surface, const MonitorView& view,
+                             bool full = true) {
     const chrome::Look look{surface.depth};
-    fill(surface, 0, 0, static_cast<i32>(kMonitorWidth) - 1,
-         static_cast<i32>(kMonitorHeight) - 1, look(4));
+    if (full) {
+        fill(surface, 0, 0, static_cast<i32>(kMonitorWidth) - 1,
+             static_cast<i32>(kMonitorHeight) - 1, look(4));
+    }
     bool in_dialog = false;
     const u32 count = view.count < MonitorView::kMaxParts ? view.count : MonitorView::kMaxParts;
     for (u32 i = 0; i < count; ++i) {
@@ -593,39 +610,26 @@ inline void paint_elementary(const chrome::Surface& surface, const MonitorView& 
             }
             break;
         case MonitorPartKind::Button:
-        case MonitorPartKind::Drive:
-        case MonitorPartKind::Theme: {
+        case MonitorPartKind::Drive: {
             if (part.action == MonitorAction::Close) {
                 break;
             }
-            u8 corners = chrome::kElAllCorners;
-            if (part.kind == MonitorPartKind::Theme) {
-                corners = part.index == 0 ? static_cast<u8>(chrome::kElTopLeft |
-                                                            chrome::kElBottomLeft)
-                        : part.index == 3 ? static_cast<u8>(chrome::kElTopRight |
-                                                            chrome::kElBottomRight)
-                                          : 0;
-            }
             const bool suggested = in_dialog && part.action == MonitorAction::Confirm;
-            Rect box = b;
-            if (part.kind == MonitorPartKind::Theme && part.index < 3) {
-                box.x1 += 1;
-            }
             if (suggested) {
                 const u8 fill_pen = part.pressed ? chrome::kActiveBar5 : chrome::kActiveBar4;
-                chrome::el_box(surface, look, box, chrome::kActiveBar6, true,
+                chrome::el_box(surface, look, b, chrome::kActiveBar6, true,
                                elementary::face(fill_pen),
-                               chrome::ElAa{true, elementary::kAaAccent}, corners);
+                               chrome::ElAa{true, elementary::kAaAccent},
+                               chrome::kElAllCorners);
             } else if (part.disabled) {
-                chrome::el_face(surface, look, box, chrome::ElState::Disabled,
-                                chrome::ElAa{false, 0}, corners);
+                chrome::el_face(surface, look, b, chrome::ElState::Disabled,
+                                chrome::ElAa{false, 0});
             } else {
                 const chrome::ElState state =
                     part.pressed ? chrome::ElState::Pressed
                     : part.selected ? chrome::ElState::Selected
                                     : chrome::ElState::Normal;
-                chrome::el_face(surface, look, box, state,
-                                chrome::ElAa{true, elementary::kAa}, corners);
+                chrome::el_face(surface, look, b, state, chrome::ElAa{true, elementary::kAa});
             }
             label(surface, b, part.text,
                   look(suggested ? chrome::kMenuLitPen
@@ -675,6 +679,9 @@ inline void paint_elementary(const chrome::Surface& surface, const MonitorView& 
                            chrome::kElAllCorners);
             label(surface, b, part.text, look(chrome::kMenuPaperPen),
                   elementary::kMetrics);
+            break;
+        case MonitorPartKind::Tab:
+        case MonitorPartKind::Preview:
             break;
         }
     }

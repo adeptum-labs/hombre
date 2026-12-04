@@ -57,8 +57,6 @@ constexpr u64 kRestoreUs = 100000;
 // The rows of the window painted and shown in one piece.
 constexpr u32 kBandRows = 16;
 constexpr u32 kBands = (kMonitorHeight + kBandRows - 1) / kBandRows;
-// Around the window on a larger screen, the Workbench grey.
-constexpr u32 kBackdrop = 0xAAAAAA;
 constexpr u32 kLogLineBytes = 128;
 constexpr u32 kLogLines = 64;
 // The tasks the log names, which leaves room in its queue for the rest of a
@@ -152,6 +150,8 @@ constinit bool seen_one_core = false;
 // The task Enter asked to see, and whether its registers have been logged.
 constinit MonitorRequest inspected{};
 constinit bool inspect_logged = false;
+// The tab the window showed last, so a change can be logged once.
+constinit MonitorUi::Tab last_tab = MonitorUi::Tab::Monitor;
 // Lines waiting for the serial port to be between lines.
 constinit IrqRing<LogLine, kLogLines> log_lines{};
 constinit LogLine log_next{};
@@ -335,10 +335,10 @@ void open_monitor() {
     restoring = false;
     place = monitor_placement(screen.width(), screen.height());
     const MonitorTheme theme = ui.theme();
-    screen.fill(backdrop_rgb(theme));
     bitmap.init(painted);
     bitmap.set_theme(theme);
     monitor_palette(colours, theme);
+    screen.fill(backdrop_rgb(theme));
     i32 x = kPointerGridWidth / 2;
     i32 y = kPointerGridHeight / 2;
     u8 buttons = 0;
@@ -350,6 +350,7 @@ void open_monitor() {
     drawn_x = pointer.screen_x(kMonitorWidth);
     drawn_y = pointer.screen_y(kMonitorHeight);
     ui.reset();
+    last_tab = ui.tab();
     ui.start_mouse(drawn_x, drawn_y, buttons);
     // The first report after this one starts from the buttons held now.
     pointer.apply(MouseSample{buttons, 0, 0, 0});
@@ -416,13 +417,8 @@ void relayout();
 // The colour around the window, the monitor's pen 0 for the two older
 // themes and the backdrop the two newer ones add.
 u32 backdrop_rgb(MonitorTheme theme) {
-    if (theme == MonitorTheme::AmigaOS4) {
-        return 0x6C83A6;
-    }
-    if (theme == MonitorTheme::Elementary) {
-        return 0x485A6C;
-    }
-    return kBackdrop;
+    const bool own = theme == MonitorTheme::AmigaOS4 || theme == MonitorTheme::Elementary;
+    return colours[own ? 4 : 0];
 }
 
 void set_theme_now(MonitorTheme theme, bool tell_host) {
@@ -480,6 +476,11 @@ void handle_request(const MonitorRequest& request) {
 // Gives the window its parts again, to be painted from the top.
 void relayout() {
     ui.layout(snapshot, view);
+    if (ui.tab() != last_tab) {
+        last_tab = ui.tab();
+        log_text(last_tab == MonitorUi::Tab::Settings ? "monitor: tab settings"
+                                                       : "monitor: tab monitor");
+    }
     repaint = true;
 }
 

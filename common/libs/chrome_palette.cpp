@@ -86,6 +86,42 @@ void theme_palette(Theme theme, const u32* pen_rgb, u32* out) {
     default_palette(out);
 }
 
+void monitor_theme_palette(Theme theme, const u32*, u32* out) {
+    if (theme == Theme::AmigaOS4 || theme == Theme::Elementary) {
+        const u32* table = theme == Theme::AmigaOS4 ? kOs4Palette : kElementaryPalette;
+        for (u32 i = 0; i < kDerivedCount; ++i) {
+            out[i] = table[i];
+        }
+        return;
+    }
+    for (u32 i = 0; i < kScreenBarSteps; ++i) {
+        out[kScreenBar0 - kDerivedBase + i] = screen_bar_rgb(0x6688BB, i);
+    }
+    for (u32 i = 0; i < 4; ++i) {
+        out[kMenuPaperPen - kDerivedBase + i] = kMenuPalette[i];
+    }
+    for (u32 i = 0; i < kChromeCount; ++i) {
+        out[kChromeBase - kDerivedBase + i] = kChromePalette[i];
+    }
+    if (theme == Theme::Workbench31) {
+        // The 3.1 monitor draws its text in these pens; with the default
+        // pens they are black, black and white.
+        out[kMenuLitPen - kDerivedBase] = 0xFFFFFF;
+        out[kTitleActive - kDerivedBase] = 0x000000;
+        out[kTitleInactive - kDerivedBase] = 0x000000;
+    }
+}
+
+u32 monitor_theme_backdrop(Theme theme, const u32*) {
+    if (theme == Theme::AmigaOS4) {
+        return 0x6C83A6;
+    }
+    if (theme == Theme::Elementary) {
+        return 0x485A6C;
+    }
+    return 0;
+}
+
 void palette_from_pens(const u32* pen_rgb, u32* out) {
     const u32 fill = pen_rgb[kFill];
     const u32 background = pen_rgb[kBackground];

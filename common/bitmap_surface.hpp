@@ -105,98 +105,149 @@ struct ExtendedPens {
 
 }
 
+// The preview pens: each theme's miniature has 16 pens from 156, the
+// colour of one of its derived chrome pens, so it cannot show in the
+// active theme's own colours.
+constexpr u32 kPreviewBase = 156;
+constexpr u32 kPreviewSlots = 16;
+
+// The pen of the theme's table each preview slot takes.
+constexpr u8 kPreviewSlotSource[kPreviewSlots] = {
+    chrome::kFrameDark, chrome::kFrameLight, chrome::kMenuLitPen, chrome::kTitleActive,
+    chrome::kActiveBar0, chrome::kActiveBar2, chrome::kActiveBar4, chrome::kActiveBar6,
+    chrome::kInactiveBar0, chrome::kInactiveBar2, chrome::kInactiveBar5, chrome::kKnob0,
+    chrome::kKnob2, chrome::kTrack, 0, 0,
+};
+
 // The colours of the pens the monitor draws in, 0xRRGGBB. The pens outside
-// the chrome range stay black, save a theme's extended pens.
-inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme) {
+// the chrome range stay black, save a theme's extended pens and the
+// previews'. pen_rgb is as for monitor_theme_palette.
+inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen_rgb) {
     for (u32 i = 0; i < 256; ++i) {
         rgb[i] = 0;
     }
-    rgb[0] = 0xAAAAAA;
-    rgb[1] = 0x000000;
-    rgb[2] = 0xFFFFFF;
-    rgb[3] = 0x6688BB;
-    if (theme == chrome::Theme::AmigaOS4 || theme == chrome::Theme::Elementary) {
-        const u32* table = theme == chrome::Theme::AmigaOS4 ? chrome::kOs4Palette
-                                                            : chrome::kElementaryPalette;
-        for (u32 i = 0; i < chrome::kDerivedCount; ++i) {
-            rgb[chrome::kDerivedBase + i] = table[i];
-        }
-    } else {
-        for (u32 i = 0; i < chrome::kScreenBarSteps; ++i) {
-            rgb[chrome::kScreenBar0 + i] = chrome::screen_bar_rgb(0x6688BB, i);
-        }
-        for (u32 i = 0; i < 4; ++i) {
-            rgb[chrome::kMenuPaperPen + i] = chrome::kMenuPalette[i];
-        }
-        for (u32 i = 0; i < chrome::kChromeCount; ++i) {
-            rgb[chrome::kChromeBase + i] = chrome::kChromePalette[i];
-        }
-        return;
+    const u32* system = pen_rgb != nullptr ? pen_rgb : chrome::kDefaultPenRgb;
+    rgb[0] = system[7];
+    rgb[1] = system[4];
+    rgb[2] = system[3];
+    rgb[3] = system[5];
+    u32 theme_colours[chrome::kDerivedCount]{};
+    chrome::monitor_theme_palette(theme, pen_rgb, theme_colours);
+    for (u32 i = 0; i < chrome::kDerivedCount; ++i) {
+        rgb[chrome::kDerivedBase + i] = theme_colours[i];
     }
-    const u32* table = theme == chrome::Theme::AmigaOS4 ? chrome::kOs4Palette
-                                                        : chrome::kElementaryPalette;
-    const auto colour = [table](u8 pen) { return table[pen - chrome::kScreenBar0]; };
+    const auto colour = [&theme_colours](u8 pen) {
+        return theme_colours[pen - chrome::kDerivedBase];
+    };
     monitor_palette_detail::ExtendedPens pens{&rgb[0]};
-    if (theme == chrome::Theme::AmigaOS4) {
-        pens.add(0x6C83A6);
-        pens.add(0x7F8794);
-        constexpr u8 kBacks[7] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
-                                  chrome::kInactiveBar2, chrome::kInactiveBar3,
-                                  chrome::kInactiveBar4, chrome::kInactiveBar5,
-                                  chrome::kKnob0};
-        for (const u8 bg : kBacks) {
-            pens.ramp(colour(chrome::kFrameDark), colour(bg));
+    if (theme == chrome::Theme::AmigaOS4 || theme == chrome::Theme::Elementary) {
+        if (theme == chrome::Theme::AmigaOS4) {
+            pens.add(chrome::monitor_theme_backdrop(theme, pen_rgb));
+            pens.add(0x7F8794);
+            constexpr u8 kBacks[7] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
+                                      chrome::kInactiveBar2, chrome::kInactiveBar3,
+                                      chrome::kInactiveBar4, chrome::kInactiveBar5,
+                                      chrome::kKnob0};
+            for (const u8 bg : kBacks) {
+                pens.ramp(colour(chrome::kFrameDark), colour(bg));
+            }
+            constexpr u8 kTitleBgs[4] = {chrome::kActiveBar0, chrome::kActiveBar1,
+                                         chrome::kActiveBar2, chrome::kActiveBar3};
+            for (const u8 bg : kTitleBgs) {
+                pens.ramp(colour(chrome::kTitleActive), colour(bg));
+            }
+            constexpr u8 kLitBgs[3] = {chrome::kActiveBar4, chrome::kActiveBar5,
+                                       chrome::kActiveBar6};
+            for (const u8 bg : kLitBgs) {
+                pens.ramp(colour(chrome::kMenuLitPen), colour(bg));
+            }
+            constexpr u8 kTrackBgs[5] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
+                                         chrome::kInactiveBar2, chrome::kInactiveBar3,
+                                         chrome::kInactiveBar4};
+            for (const u8 bg : kTrackBgs) {
+                pens.ramp(colour(chrome::kTrack), colour(bg));
+            }
+            pens.ramp(colour(chrome::kCloseRing), colour(chrome::kKnob0));
+            pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar2));
+        } else {
+            pens.add(chrome::monitor_theme_backdrop(theme, pen_rgb));
+            pens.add(0x2F3B47);
+            pens.add(0x384654);
+            pens.add(0x3F4F5F);
+            pens.add(0x445566);
+            pens.add(0xD9D9D9);
+            pens.add(0x8FB1E0);
+            pens.add(0x6B747D);
+            pens.add(0x8F8F8F);
+            pens.add(0xD6D6D6);
+            pens.add(0xE6E6E6);
+            constexpr u8 kBacks[8] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
+                                      chrome::kInactiveBar2, chrome::kInactiveBar4,
+                                      chrome::kInactiveBar5, chrome::kActiveBar0,
+                                      chrome::kActiveBar1, chrome::kActiveBar2};
+            for (const u8 bg : kBacks) {
+                pens.ramp(colour(chrome::kFrameDark), colour(bg));
+            }
+            pens.ramp(colour(chrome::kMenuGhostPen), colour(chrome::kInactiveBar2));
+            pens.ramp(colour(chrome::kMenuLitPen), colour(chrome::kActiveBar4));
+            pens.ramp(colour(chrome::kMenuLitPen), colour(chrome::kActiveBar5));
+            pens.ramp(colour(chrome::kMenuPaperPen), colour(chrome::kFrameDark));
+            pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar0));
+            pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar2));
         }
-        constexpr u8 kTitleBgs[4] = {chrome::kActiveBar0, chrome::kActiveBar1,
-                                     chrome::kActiveBar2, chrome::kActiveBar3};
-        for (const u8 bg : kTitleBgs) {
-            pens.ramp(colour(chrome::kTitleActive), colour(bg));
-        }
-        constexpr u8 kLitBgs[3] = {chrome::kActiveBar4, chrome::kActiveBar5,
-                                   chrome::kActiveBar6};
-        for (const u8 bg : kLitBgs) {
-            pens.ramp(colour(chrome::kMenuLitPen), colour(bg));
-        }
-        constexpr u8 kTrackBgs[5] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
-                                     chrome::kInactiveBar2, chrome::kInactiveBar3,
-                                     chrome::kInactiveBar4};
-        for (const u8 bg : kTrackBgs) {
-            pens.ramp(colour(chrome::kTrack), colour(bg));
-        }
-        pens.ramp(colour(chrome::kCloseRing), colour(chrome::kKnob0));
-        pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar2));
-        return;
     }
-    pens.add(0x485A6C);
-    pens.add(0x2F3B47);
-    pens.add(0x384654);
-    pens.add(0x3F4F5F);
-    pens.add(0x445566);
-    pens.add(0xD9D9D9);
-    pens.add(0x8FB1E0);
-    pens.add(0x6B747D);
-    pens.add(0x8F8F8F);
-    pens.add(0xD6D6D6);
-    pens.add(0xE6E6E6);
-    constexpr u8 kBacks[8] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
-                              chrome::kInactiveBar2, chrome::kInactiveBar4,
-                              chrome::kInactiveBar5, chrome::kActiveBar0,
-                              chrome::kActiveBar1, chrome::kActiveBar2};
-    for (const u8 bg : kBacks) {
-        pens.ramp(colour(chrome::kFrameDark), colour(bg));
+    // Each preview's pens hold its theme's colours, whatever the active
+    // theme.
+    for (u32 preview = 0; preview < chrome::kThemeCount; ++preview) {
+        const chrome::Theme preview_theme = static_cast<chrome::Theme>(preview);
+        u32 table[chrome::kDerivedCount]{};
+        chrome::monitor_theme_palette(preview_theme, pen_rgb, table);
+        const u32 base = kPreviewBase + kPreviewSlots * preview;
+        for (u32 slot = 0; slot < kPreviewSlots - 2; ++slot) {
+            u8 source = kPreviewSlotSource[slot];
+            if (preview_theme == chrome::Theme::Workbench31 && slot == 0) {
+                source = chrome::kTitleInactive;
+            }
+            rgb[base + slot] = table[source - chrome::kDerivedBase];
+        }
+        const u32 backdrop = preview < 2
+                                 ? rgb[0]
+                                 : chrome::monitor_theme_backdrop(preview_theme, pen_rgb);
+        rgb[base + 14] = backdrop;
+        const u32 shadow_r = ((backdrop >> 16) & 0xFF) * 78 / 100;
+        const u32 shadow_g = ((backdrop >> 8) & 0xFF) * 78 / 100;
+        const u32 shadow_b = (backdrop & 0xFF) * 78 / 100;
+        rgb[base + 15] = (shadow_r << 16) | (shadow_g << 8) | shadow_b;
     }
-    pens.ramp(colour(chrome::kMenuGhostPen), colour(chrome::kInactiveBar2));
-    pens.ramp(colour(chrome::kMenuLitPen), colour(chrome::kActiveBar4));
-    pens.ramp(colour(chrome::kMenuLitPen), colour(chrome::kActiveBar5));
-    pens.ramp(colour(chrome::kMenuPaperPen), colour(chrome::kFrameDark));
-    pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar0));
-    pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar2));
+    // The anti-aliased text of the two previews with a coverage font takes
+    // ramps near its inks, below the preview pens so the active theme keeps
+    // its own room.
+    const auto preview_colour = [&rgb](u32 preview, u32 slot) {
+        return rgb[kPreviewBase + kPreviewSlots * preview + slot];
+    };
+    {
+        constexpr u8 kOs4Slots[7][2] = {{3, 4}, {3, 5}, {0, 11}, {0, 8},
+                                        {0, 9}, {0, 10}, {2, 6}};
+        for (const u8* pair : kOs4Slots) {
+            pens.ramp(preview_colour(2, pair[0]), preview_colour(2, pair[1]));
+        }
+        constexpr u8 kElementarySlots[4][2] = {{3, 4}, {3, 5}, {0, 8}, {2, 6}};
+        for (const u8* pair : kElementarySlots) {
+            pens.ramp(preview_colour(3, pair[0]), preview_colour(3, pair[1]));
+        }
+    }
+}
+
+// The colours of the pens the monitor draws in, 0xRRGGBB, in a theme with
+// the default pens.
+inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme) {
+    monitor_palette(rgb, theme, nullptr);
 }
 
 // The colours of the pens the monitor draws in, 0xRRGGBB, in the Hombre
-// theme. The pens outside the chrome range stay black.
+// theme. The pens outside the chrome range stay black, save the previews'.
 inline void monitor_palette(u32 (&rgb)[256]) {
-    monitor_palette(rgb, chrome::Theme::Hombre);
+    monitor_palette(rgb, chrome::Theme::Hombre, nullptr);
 }
 
 // An 8-bit bitmap of kMonitorWidth x kMonitorHeight pens in memory the
