@@ -38,8 +38,9 @@ struct MonitorSnapshot;
 // already running, see mem_init), reads the drive, unpacks it when it is a
 // DMS archive, mounts the Amiga volume, prints the root directory and
 // S/Startup-Sequence on the serial console and runs C:Version from it as
-// translated 68000 code (see m68k_run_command). Every failure logs one line
-// and returns, so boot continues.
+// translated 68000 code (see m68k_run_command). When nothing can boot, it
+// waits at the sad disk for a disk in DF0:, from the monitor or from a new
+// medium, and boots that as if it had been there at power-on.
 // Call it after the loader's lower-half mapping is gone: it uses the direct
 // map only.
 void boot_disk_run(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio);
@@ -62,6 +63,10 @@ void boot_disk_request(const MonitorRequest& request);
 // request waits while exec.forbidden(), so no task is inside a file system
 // operation. Call it from normal context.
 void boot_disk_poll(Dos* dos, Exec& exec);
+
+// The same for a boot that has no exec to ask, as the sad disk's loop has
+// none.
+void boot_disk_poll(Dos* dos);
 
 // Whether a floppy drive holds a disk.
 bool boot_disk_has_image(u32 drive);

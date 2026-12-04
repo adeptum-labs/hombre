@@ -24,6 +24,7 @@
 #include "boot_disk.hpp"
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
+#include "boot_monitor.hpp"
 #include "bochs_vga.hpp"
 #include "clock.hpp"
 #include "ahci.hpp"
@@ -405,6 +406,9 @@ bool same_address(PciAddress a, PciAddress b) {
 constinit AdfVolume drive_volumes[kFloppyDrives]{};
 
 constinit Image drive_images[kFloppyDrives]{};
+// Counts the changes to each drive's image, so the boot's wait for a disk
+// sees one the monitor makes.
+constinit u32 image_changes[kFloppyDrives]{};
 constinit DiskUnits floppy_units{};
 
 // A floppy's sectors come from the image its drive holds in memory.
@@ -440,6 +444,7 @@ void start_floppy_units() {
 
 void remember_image(u32 n, const Image& image) {
     drive_images[n] = image;
+    ++image_changes[n];
     set_floppy_unit(n);
     set_floppy_model_image(n, image.data, static_cast<u32>(image.bytes));
 }
@@ -448,6 +453,7 @@ void forget_image(PhysAllocator& phys_pages, u32 n) {
     set_floppy_model_image(n, nullptr, 0);
     const Image old = drive_images[n];
     drive_images[n] = Image{};
+    ++image_changes[n];
     set_floppy_unit(n);
     free_image(phys_pages, old);
 }
@@ -589,65 +595,125 @@ Framebuffer start_sad_disk(const BootInfo& info) {
     return fb;
 }
 
-// Nothing can be started and nothing watched: the sad disk weeps for good,
-// until Shift shows the boot log in its place.
-[[noreturn]] void halt_with_sad_disk(const BootInfo& info) {
-    serial::write("halting\n");
-    Framebuffer fb = start_sad_disk(info);
-    boot_log::sad_disk_ready();
-    for (u32 frame = 0;; ++frame) {
-        boot_log::poll_input();
-        if (!boot_log::shown()) {
-            SadDisk(frame).paint(fb);
-            // Shift may have shown the log while this frame was painted.
-            if (boot_log::shown()) {
-                boot_log::show();
-            }
+// One frame of the sad disk, which the monitor's window and the boot log
+// take turns to replace. The count of frames tells the monitor the boot still
+// runs.
+void sad_disk_frame(Framebuffer& fb, u32 frame) {
+    boot_monitor::poll();
+    boot_log::poll_input();
+    if (!boot_monitor::covered() && !boot_log::shown()) {
+        SadDisk(frame).paint(fb);
+        // Shift may have shown the log while this frame was painted.
+        if (boot_log::shown()) {
+            boot_log::show();
         }
-        delay_us(kSadDiskFrameUs);
     }
 }
 
-// Waits for a medium in DF0: that holds a volume, and returns the image it
-// loaded. It reads the drive directly: dos is not running yet.
-Image wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio,
-                            PciAddress address, BootDiskVerdict& verdict) {
+// Mounts what the monitor put in DF1: to DF3: while the boot waits, as the
+// disks read at boot were, and forgets one that cannot mount. `changes` holds
+// the image change each drive was last seen at.
+void follow_waiting_drives(PhysAllocator& phys_pages, Drives& drives,
+                           u32 (&changes)[kFloppyDrives]) {
+    for (u32 n = 1; n < kFloppyDrives; ++n) {
+        if (image_changes[n] == changes[n]) {
+            continue;
+        }
+        changes[n] = image_changes[n];
+        if (drive_images[n].data == nullptr) {
+            drives.volume[n] = nullptr;
+            continue;
+        }
+        char prefix[] = "drive 0: ";
+        prefix[6] = static_cast<char>('0' + n);
+        const BootDiskVerdict verdict = mount_disk(drive_images[n], prefix, drive_volumes[n]);
+        drives.volume[n] = verdict.kind == BootDiskKind::Volume ? &drive_volumes[n] : nullptr;
+        if (verdict.kind == BootDiskKind::NotBootable) {
+            forget_image(phys_pages, n);
+            changes[n] = image_changes[n];
+        }
+    }
+}
+
+// Puts a new medium of a DF0: that is there into the drive's image, in place
+// of what the monitor may have put there. A drive that is absent has no
+// medium to touch.
+void wait_for_df0_medium(PhysAllocator& phys_pages, MmioMapper& mmio, PciAddress address,
+                         bool watching, u64& signature) {
+    u64 changed = 0;
+    if (!watching || !drive_devices[0].refresh_capacity() ||
+        !floppy_signature(drive_devices[0], changed) || changed == signature) {
+        return;
+    }
+    signature = changed;
+    serial::write("disk: DF0: new disk\n");
+    Image image;
+    const bool loaded = load_disk(phys_pages, mmio, drive_devices[0], address, "", image);
+    forget_image(phys_pages, 0);
+    if (loaded) {
+        remember_image(0, image);
+    }
+}
+
+// Waits at the sad disk until DF0: holds a volume or a boot block disk, from
+// a new medium or from the monitor, and returns it mounted: a volume in
+// drive_volumes[0], a boot block disk in drive_images[0]. The monitor's
+// window holds the boot back until it is closed.
+BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages,
+                                      MmioMapper& mmio, const bool* present,
+                                      const PciAddress* addresses, Drives& drives) {
     Framebuffer fb = start_sad_disk(info);
     boot_log::sad_disk_ready();
     serial::write("disk: DF0: waiting for another disk\n");
-    const bool watching = floppy_scratch_start(phys_pages);
+    // The boot has nothing to start: the log says it stops here, as a
+    // machine without a disk always has.
+    serial::write("halting\n");
+    boot_monitor::start(info);
+    const bool watching = present[0] && floppy_scratch_start(phys_pages);
     u64 signature = 0;
     if (watching) {
         floppy_signature(drive_devices[0], signature);
     }
+    u32 changes[kFloppyDrives] = {image_changes[0], image_changes[1], image_changes[2],
+                                  image_changes[3]};
     constexpr u32 kFramesPerPoll = media_poll_us / kSadDiskFrameUs;
     for (u32 frame = 0;; ++frame) {
-        boot_log::poll_input();
-        if (!boot_log::shown()) {
-            SadDisk(frame).paint(fb);
-            if (boot_log::shown()) {
-                boot_log::show();
-            }
-        }
+        sad_disk_frame(fb, frame);
         delay_us(kSadDiskFrameUs);
-        u64 changed = 0;
-        if (frame % kFramesPerPoll != 0 || !watching || !drive_devices[0].refresh_capacity() ||
-            !floppy_signature(drive_devices[0], changed) || changed == signature) {
+        boot_disk_poll(nullptr);
+        follow_waiting_drives(phys_pages, drives, changes);
+        if (frame % kFramesPerPoll == 0) {
+            wait_for_df0_medium(phys_pages, mmio, addresses[0], watching, signature);
+        }
+        if (drive_images[0].data == nullptr || boot_monitor::covered()) {
             continue;
         }
-        signature = changed;
-        serial::write("disk: DF0: new disk\n");
-        Image image;
-        if (!load_disk(phys_pages, mmio, drive_devices[0], address, "", image)) {
+        const BootDiskVerdict verdict = mount_disk(drive_images[0], "", drive_volumes[0]);
+        if (verdict.kind == BootDiskKind::NotBootable) {
+            forget_image(phys_pages, 0);
             continue;
         }
-        AdfVolume volume{};
-        verdict = classify_boot_disk(image.data, image.bytes, volume);
-        if (verdict.kind == BootDiskKind::Volume) {
-            return image;
+        // A window that opened while the disk was mounted holds the boot
+        // back, as one open now would.
+        if (boot_monitor::covered()) {
+            continue;
         }
-        free_image(phys_pages, image);
+        boot_monitor::stop();
+        return verdict;
     }
+}
+
+// Starts the boot block's program from the disk in DF0:.
+[[noreturn]] void boot_boot_block(const BootInfo& info, PhysAllocator& phys_pages,
+                                  MmioMapper& mmio, Drives& drives, const bool* present) {
+    bochs_vga_init(mmio);
+    floppy_watch_start(phys_pages, present);
+    for (u32 n = 0; n < kFloppyDrives; ++n) {
+        drives.floppy_image[n] = drive_images[n].data;
+        drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
+    }
+    boot_log::wait_after_hardware_report();
+    m68k_run_boot_block(info, phys_pages, drives);
 }
 
 }
@@ -746,18 +812,14 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
 
     // DF0: is a bootable volume at priority 5, as on the Amiga; a bootable
     // hard disk partition with a higher priority boots instead. A DF0: that
-    // cannot boot at all leaves the boot to a hard disk; without one it waits
-    // for another disk.
+    // cannot boot at all leaves the boot to a hard disk; without one the
+    // boot waits at the sad disk for another.
     if (!present[0] && !hard_boot) {
         serial::write("no boot disk\n");
-        halt_with_sad_disk(info);
     }
     Image boot;
     const bool boot_loaded =
         present[0] && load_disk(phys_pages, mmio, drive_devices[0], addresses[0], "", boot);
-    if (!boot_loaded && !hard_boot) {
-        halt_with_sad_disk(info);
-    }
     splash_progress(4, kSplashKernelSteps);
     // The keyboard and the audio controller, step 5, came up before the
     // disks were looked at.
@@ -803,14 +865,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     const bool hard_boot_wins =
         boot_block ? hard_disk_boots_before_df0(hard_boot, hard_boot_priority) : hard_boot;
     if (!df0 && boot_block && !hard_boot_wins) {
-        bochs_vga_init(mmio);
-        floppy_watch_start(phys_pages, present);
-        for (u32 n = 0; n < kFloppyDrives; ++n) {
-            drives.floppy_image[n] = drive_images[n].data;
-            drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
-        }
-        boot_log::wait_after_hardware_report();
-        m68k_run_boot_block(info, phys_pages, drives);
+        boot_boot_block(info, phys_pages, mmio, drives, present);
     }
     if (!df0 && hard_boot_wins) {
         if (boot_loaded) {
@@ -818,13 +873,13 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             serial::write(boot_disk_reason(verdict));
             serial::write("\n");
         }
-    } else if (!df0 && boot_loaded && !boot_block) {
-        boot = wait_for_bootable_df0(info, phys_pages, mmio, addresses[0], verdict);
-        // The wait returns only a volume.
-        (void)mount_disk(boot, "", drive_volumes[0]);
+    } else if (!df0) {
+        const BootDiskVerdict waited =
+            wait_for_bootable_df0(info, phys_pages, mmio, present, addresses, drives);
+        if (waited.kind == BootDiskKind::BootBlock) {
+            boot_boot_block(info, phys_pages, mmio, drives, present);
+        }
         df0 = true;
-        forget_image(phys_pages, 0);
-        remember_image(0, boot);
     }
     splash_progress(6, kSplashKernelSteps);
     if (df0) {
@@ -852,7 +907,17 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
 }
 
 void boot_disk_halt(const BootInfo& info) {
-    halt_with_sad_disk(info);
+    // Nothing can be started and nothing watched: the sad disk weeps for
+    // good, until Shift shows the boot log in its place.
+    serial::write("halting\n");
+    Framebuffer fb = start_sad_disk(info);
+    boot_log::sad_disk_ready();
+    boot_monitor::start(info);
+    for (u32 frame = 0;; ++frame) {
+        sad_disk_frame(fb, frame);
+        delay_us(kSadDiskFrameUs);
+        boot_disk_poll(nullptr);
+    }
 }
 
 bool boot_disk_has_image(u32 drive) {
@@ -1219,15 +1284,12 @@ void boot_disk_request(const MonitorRequest& request) {
     ++request_seq;
 }
 
-void boot_disk_poll(Dos* dos, Exec& exec) {
+void boot_disk_poll(Dos* dos) {
     if (disk_allocator == nullptr) {
         return;
     }
-    // Forbid and the DOS list guard dos, which a boot block runs without.
-    if (dos != nullptr && exec.forbidden()) {
-        note_waiting("disk request waiting: Forbid held");
-        return;
-    }
+    // The DOS list guards dos, which a boot block and the sad disk run
+    // without.
     if (dos != nullptr && !dos->disk_change_possible()) {
         note_waiting("disk request waiting: DOS list locked");
         return;
@@ -1245,6 +1307,18 @@ void boot_disk_poll(Dos* dos, Exec& exec) {
     if (insert.active) {
         run_insert_step(dos);
     }
+}
+
+void boot_disk_poll(Dos* dos, Exec& exec) {
+    if (disk_allocator == nullptr) {
+        return;
+    }
+    // Forbid guards the DOS list as the tasks hold it.
+    if (dos != nullptr && exec.forbidden()) {
+        note_waiting("disk request waiting: Forbid held");
+        return;
+    }
+    boot_disk_poll(dos);
 }
 
 void boot_disk_snapshot(MonitorSnapshot& out) {
