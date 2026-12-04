@@ -892,9 +892,11 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     // the first floppy that has the file.
     chrome::Theme theme = chrome::Theme::Hombre;
     bool theme_found = false;
-    if (df0) {
+    const ThemeVolume theme_from =
+        theme_volume(df0, boot_block, hard_boot, hard_boot_priority);
+    if (theme_from == ThemeVolume::Df0) {
         theme_found = read_theme_file(drive_volumes[0], theme);
-    } else if (hard_boot_wins) {
+    } else if (theme_from == ThemeVolume::BootHard) {
         const HardVolume* boot_hard = nullptr;
         i32 best_priority = 0;
         for (u32 i = 0; i < hard_count && i < kHardVolumes; ++i) {
@@ -935,6 +937,12 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             wait_for_bootable_df0(info, phys_pages, mmio, present, addresses, drives);
         if (waited.kind == BootDiskKind::BootBlock) {
             boot_boot_block(info, phys_pages, mmio, drives, present);
+        }
+        // The disk the system now starts from names the theme, unless the
+        // user picked one at the sad disk.
+        if (!boot_monitor::theme_picked() && read_theme_file(drive_volumes[0], theme)) {
+            chrome::set_theme(theme);
+            monitor_set_theme(theme);
         }
         df0 = true;
     }

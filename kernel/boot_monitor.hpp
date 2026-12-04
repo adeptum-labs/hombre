@@ -45,6 +45,9 @@ bool covered();
 // Counts one poll of the boot's loop, which shows the boot runs.
 void poll();
 
+// Whether the user picked a theme in the monitor during this boot.
+bool theme_picked();
+
 }
 
 }

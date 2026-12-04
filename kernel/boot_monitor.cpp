@@ -27,6 +27,7 @@
 #include "boot_log.hpp"
 #include "monitor.hpp"
 
+#include "../common/libs/chrome_theme.hpp"
 #include "../common/monitor_snapshot.hpp"
 
 #include <new>
@@ -40,6 +41,9 @@ constinit volatile bool screen_taken = false;
 constinit volatile u32 poll_count = 0;
 // Here there is no dos to save a theme with, so every pick fails at once.
 constinit u32 theme_failures = 0;
+// The user picked a theme at the sad disk: a disk mounted later does not
+// replace it with the one it saved.
+constinit volatile bool picked = false;
 
 // No task runs while the sad disk is on screen.
 bool current_task(u32, i32& slot, u32& task_addr) {
@@ -103,7 +107,13 @@ void disk(const MonitorRequest& request) {
     boot_disk_request(request);
 }
 
-void theme(chrome::Theme) { ++theme_failures; }
+// Nothing but the boot runs yet, so the theme the system starts with is
+// set at once; only the save fails.
+void theme(chrome::Theme chosen) {
+    chrome::set_theme(chosen);
+    picked = true;
+    ++theme_failures;
+}
 
 MonitorHost host() {
     MonitorHost host{};
@@ -142,6 +152,10 @@ bool covered() {
 
 void poll() {
     poll_count = poll_count + 1;
+}
+
+bool theme_picked() {
+    return picked;
 }
 
 }

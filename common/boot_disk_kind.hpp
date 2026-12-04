@@ -64,6 +64,23 @@ inline constexpr bool hard_disk_boots_before_df0(bool hard_boot, i32 hard_boot_p
     return hard_boot && hard_boot_priority > kDf0BootPriority;
 }
 
+// Where the saved theme is read from: the volume the system starts from,
+// DF0: or the bootable hard disk partition of the highest priority, chosen
+// as dos chooses it; or, when a boot block starts or nothing can boot, the
+// first volume that has the file.
+enum class ThemeVolume : u8 { Df0, BootHard, FirstWithFile };
+
+inline constexpr ThemeVolume theme_volume(bool df0_volume, bool df0_boot_block, bool hard_boot,
+                                          i32 hard_boot_priority) {
+    if (df0_volume || df0_boot_block) {
+        if (hard_disk_boots_before_df0(hard_boot, hard_boot_priority)) {
+            return ThemeVolume::BootHard;
+        }
+        return df0_volume ? ThemeVolume::Df0 : ThemeVolume::FirstWithFile;
+    }
+    return hard_boot ? ThemeVolume::BootHard : ThemeVolume::FirstWithFile;
+}
+
 // The line that tells the user why DF0: does not start, without the
 // "DF0: " prefix and without a newline.
 inline const char* boot_disk_reason(const BootDiskVerdict& verdict) {

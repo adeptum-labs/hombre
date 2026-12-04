@@ -141,6 +141,18 @@ void df0_boots_at_priority_five() {
     CHECK(hard_disk_boots_before_df0(true, 100));
 }
 
+// The theme comes from the volume dos boots from: a hard partition above
+// priority 5 even with a volume in DF0:.
+void the_theme_is_read_where_the_system_boots() {
+    CHECK(theme_volume(true, false, false, 0) == ThemeVolume::Df0);
+    CHECK(theme_volume(true, false, true, kDf0BootPriority) == ThemeVolume::Df0);
+    CHECK(theme_volume(true, false, true, kDf0BootPriority + 1) == ThemeVolume::BootHard);
+    CHECK(theme_volume(false, true, true, kDf0BootPriority + 1) == ThemeVolume::BootHard);
+    CHECK(theme_volume(false, true, true, 0) == ThemeVolume::FirstWithFile);
+    CHECK(theme_volume(false, false, true, -10) == ThemeVolume::BootHard);
+    CHECK(theme_volume(false, false, false, 0) == ThemeVolume::FirstWithFile);
+}
+
 void reasons_describe_why_the_disk_does_not_start() {
     const char* const boot_block_reason = "a boot block disk with no file system";
     const BootDiskVerdict boot_block{BootDiskKind::BootBlock, FsError::BadBlock};
@@ -160,5 +172,6 @@ int main() {
     a_short_image_is_not_read_past_its_end();
     df0_boots_at_priority_five();
     reasons_describe_why_the_disk_does_not_start();
+    the_theme_is_read_where_the_system_boots();
     return check::finish("test_boot_disk_kind");
 }
