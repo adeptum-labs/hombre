@@ -794,6 +794,7 @@ private:
     static bool hook_close(void* ctx);
     static void hook_open(void* ctx);
     static void hook_redraw(void* ctx, u32 screen);
+    static void hook_retheme(void* ctx);
     void run();
     void handle_message(u32 message);
     void show_about();

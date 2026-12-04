@@ -7395,6 +7395,7 @@ void Workbench::open_desktop() {
     intuition_->set_workbench_hooks(
         Intuition::WorkbenchHooks{&Workbench::hook_close, &Workbench::hook_open, this});
     intuition_->set_workbench_redraw(&Workbench::hook_redraw, this);
+    intuition_->set_workbench_retheme(&Workbench::hook_retheme, this);
     draw_window(kRootWindow);
     LogLine().text("workbench: root window drawn").send();
     start_wbstartup();
@@ -7465,6 +7466,7 @@ bool Workbench::quit() {
     dos_->set_file_closed(nullptr, nullptr);
     intuition_->set_workbench_hooks({});
     intuition_->set_workbench_redraw(nullptr, nullptr);
+    intuition_->set_workbench_retheme(nullptr, nullptr);
     exec_->delete_port(reply_port_);
     exec_->delete_port(window_port_);
     reply_port_ = 0;
@@ -7509,6 +7511,21 @@ void Workbench::hook_redraw(void* ctx, u32 screen) {
     Workbench& wb = *static_cast<Workbench*>(ctx);
     if (wb.screen_ == screen) {
         wb.redraw_all();
+    }
+}
+
+// The cached images are made in the screen's skin; a theme change makes them
+// again, and the gauges keep the colours of the borders they sit in.
+void Workbench::hook_retheme(void* ctx) {
+    Workbench& wb = *static_cast<Workbench*>(ctx);
+    if (wb.arrows_ != 0) {
+        wb.arrow_depth_ = 0;
+        wb.paint_arrow_images();
+    }
+    for (DrawerWindow& w : wb.windows_) {
+        if (w.gauge_image != 0 && w.gauge_height > 0) {
+            wb.fill_gauge_image(w);
+        }
     }
 }
 
@@ -7865,6 +7882,7 @@ bool Workbench::init(Machine& m, Exec& exec, Dos& dos, Graphics& graphics, Intui
     icon_ = &icon;
     intuition.set_workbench_hooks(Intuition::WorkbenchHooks{nullptr, nullptr, nullptr});
     intuition.set_workbench_redraw(nullptr, nullptr);
+    intuition.set_workbench_retheme(nullptr, nullptr);
     exec.add_program_keeper(&Workbench::keep_app_icons, this);
     base_ = 0;
     for (NativeVector& v : vectors_) {

@@ -222,6 +222,10 @@ public:
     // Redraw All menu item does.
     using WorkbenchRedraw = void (*)(void* ctx, u32 screen);
 
+    // Drops the Workbench's cached arrow images and paints them and the
+    // gauges again in the theme's skin.
+    using WorkbenchRetheme = void (*)(void* ctx);
+
     // Draws the windows of the system's own programs, the console handlers',
     // again on screen, after the Workbench screen is drawn.
     using ScreenRedraw = void (*)(void* ctx, u32 screen);
@@ -602,6 +606,17 @@ public:
     // helper: sets Hombre up
     void set_workbench_redraw(WorkbenchRedraw redraw, void* ctx);
 
+    // What the Workbench does with the images it caches when the theme
+    // changes.
+    // helper: sets Hombre up
+    void set_workbench_retheme(WorkbenchRetheme retheme, void* ctx);
+
+    // Makes theme the system's theme: the chrome of every screen that the
+    // theme changes is painted again, and what a program drew itself stays.
+    // Callable from any task.
+    // helper: changes the system theme
+    void set_theme(chrome::Theme theme);
+
     // What draws the system's console windows again on the screen a redraw
     // of the Workbench screen reaches. Called with the screen's locks held.
     // helper: sets Hombre up
@@ -925,6 +940,14 @@ private:
     // button lies, its label kept for redrawing, and the button the pointer
     // holds down.
     struct Requester {
+        // One line of the text in the box, and where the box has it.
+        struct Run {
+            u32 offset = 0;
+            u32 length = 0;
+            i32 left = 0;
+            i32 top = 0;
+        };
+
         u32 window = 0;
         u32 idcmp = 0;
         u32 button_count = 0;
@@ -932,6 +955,12 @@ private:
         Rect buttons[kMaxRequesterButtons]{};
         char labels[kMaxRequesterButtons][kMaxRequesterLabel]{};
         u8 label_length[kMaxRequesterButtons]{};
+        // The body's text, kept for it to be painted again.
+        char text[kMaxRequesterText]{};
+        u32 text_bytes = 0;
+        Run runs[kMaxRequesterLines]{};
+        u32 run_count = 0;
+        Rect text_box{0, 0, -1, -1};
     };
 
     // The text of a requester: its characters and place in the text area.
@@ -1045,6 +1074,8 @@ private:
             PublicList,
             // The Workbench screen, drawn again.
             RedrawScreen,
+            // The system's theme, changed.
+            Retheme,
         };
         Kind kind;
         // The window or screen it changes.
@@ -1057,6 +1088,8 @@ private:
         u32 requester = 0;
         // Which request for an activation an Activate is, counting up.
         u32 activation = 0;
+        // The theme a Retheme asks for.
+        u8 theme = 0;
         // Counts up in the order the changes were left.
         u32 serial = 0;
     };
@@ -1148,6 +1181,23 @@ private:
     void screen_to_back_now(u32 screen);
     void activate_window_now(u32 window);
     void refresh_window_frame_now(u32 window);
+    // The colours the screen's DrawInfo pens have, in DrawInfo's order.
+    // False when they cannot be read.
+    bool screen_pen_rgb(ScreenRecord& rec, u32* pen_rgb);
+    // Whether each of the screen's chrome pens has the colour the theme
+    // gives it on that screen.
+    bool chrome_pens_intact(ScreenRecord& rec, chrome::Theme theme);
+    // Gives every chrome pen of the screen its colour in palette and marks
+    // the palette changed.
+    void write_chrome_palette(ScreenRecord& rec, const u32* palette);
+    // Gives every chrome pen of the screen the colours of the theme's static
+    // table.
+    void write_theme_palette(ScreenRecord& rec, chrome::Theme theme);
+    // The theme's chrome for every screen, the bars and every window's
+    // frame, gadgets and requester body, and the screens composed again.
+    void retheme_now(chrome::Theme theme);
+    // The field, text and buttons of a system requester's body.
+    void paint_requester_body(const Requester& req);
     // CloseWindow in two parts: what the program can still reach through the
     // window, and the window's place on its screen with its memory.
     void detach_window(u32 window);
@@ -1439,6 +1489,8 @@ private:
     WorkbenchHooks workbench_hooks_{};
     WorkbenchRedraw workbench_redraw_ = nullptr;
     void* workbench_redraw_ctx_ = nullptr;
+    WorkbenchRetheme workbench_retheme_ = nullptr;
+    void* workbench_retheme_ctx_ = nullptr;
     ScreenRedraw screen_redraw_ = nullptr;
     void* screen_redraw_ctx_ = nullptr;
     bool workbench_closed_ = false;

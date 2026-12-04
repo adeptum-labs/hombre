@@ -61,6 +61,21 @@ struct IntuitionTest {
         return req->buttons[index];
     }
 
+    static u32 text_runs(const Intuition& g, u32 window) {
+        const Intuition::Requester* req = g.find_requester(window);
+        return req != nullptr ? req->run_count : 0;
+    }
+
+    static u32 text_bytes(const Intuition& g, u32 window) {
+        const Intuition::Requester* req = g.find_requester(window);
+        return req != nullptr ? req->text_bytes : 0;
+    }
+
+    static Rect text_box(const Intuition& g, u32 window) {
+        const Intuition::Requester* req = g.find_requester(window);
+        return req != nullptr ? req->text_box : Rect{0, 0, -1, -1};
+    }
+
     static std::string label(const Intuition& g, u32 window, u32 index) {
         const Intuition::Requester* req = g.find_requester(window);
         if (req == nullptr || index >= req->button_count) {
@@ -12893,6 +12908,138 @@ void a_redraw_keeps_a_programs_screen_and_asks_simple_refresh_windows() {
     CHECK(screen_plane_bytes(r, own) == own_planes);
 }
 
+// A change of theme rewrites the chrome pens of the screens whose pens the
+// program left alone, and paints their bars, frames and gadgets again.
+void a_theme_change_recolours_and_repaints_the_chrome() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    r.str(kTitle, "Theme");
+    put_new_window(r, kNewWindow, 80, 80, 200, 100,
+                   WFLG_CLOSEGADGET | WFLG_ACTIVATE, kTitle, 0, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+    const u32 hombro = colormap_rgb24(r, map, chrome::kActiveBar0);
+    CHECK(hombro != 0xDCE7F7u);
+    CHECK_EQ(screen_pixel(r, screen, 85, 81), static_cast<u32>(chrome::kFrameLight));
+    const u32 width = r.get16(window + wd_Width);
+    const u32 height = r.get16(window + wd_Height);
+    const u32 left = r.get16(window + wd_LeftEdge);
+    const u32 top = r.get16(window + wd_TopEdge);
+    const u32 table = r.get32(map + cm_ColorTable);
+    const u32 base[4] = {r.get16(table), r.get16(table + 2), r.get16(table + 4),
+                         r.get16(table + 6)};
+
+    r.intuition.set_theme(chrome::Theme::AmigaOS4);
+    r.intuition.run_input();
+    CHECK(chrome::theme() == chrome::Theme::AmigaOS4);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar0), 0xDCE7F7u);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar1), 0xE8EAEEu);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kTitleInactive), 0x4C515Bu);
+    CHECK_EQ(screen_pixel(r, screen, 85, 81), static_cast<u32>(chrome::kActiveBar0));
+    CHECK_EQ(r.get16(window + wd_Width), width);
+    CHECK_EQ(r.get16(window + wd_Height), height);
+    CHECK_EQ(r.get16(window + wd_LeftEdge), left);
+    CHECK_EQ(r.get16(window + wd_TopEdge), top);
+    for (u32 pen = 0; pen < 4; ++pen) {
+        CHECK_EQ(r.get16(table + pen * 2), base[pen]);
+    }
+
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+    CHECK(chrome::theme() == chrome::Theme::Hombre);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar0), hombro);
+    CHECK_EQ(screen_pixel(r, screen, 85, 81), static_cast<u32>(chrome::kFrameLight));
+}
+
+// A screen whose program changed a chrome pen keeps every colour it has: the
+// theme does not write over the ones it changed, nor over the others.
+void a_theme_change_keeps_the_pens_a_program_changed() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+    const u32 colours = r.get32(map + cm_ColorTable);
+    const u32 low = r.get32(map + cm_LowColorBits);
+    r.put16(colours + chrome::kActiveBar4 * 2, 0x0F00);
+    r.put16(low + chrome::kActiveBar4 * 2, 0x0F00);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar4), 0xFF0000u);
+    const u32 other = colormap_rgb24(r, map, chrome::kInactiveBar0);
+    CHECK(other != 0xF4F5F7u);
+
+    r.intuition.set_theme(chrome::Theme::AmigaOS4);
+    r.intuition.run_input();
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar4), 0xFF0000u);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar0), other);
+
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kActiveBar4), 0xFF0000u);
+    CHECK_EQ(colormap_rgb24(r, map, chrome::kInactiveBar0), other);
+}
+
+// A screen without chrome pens keeps its four base pens as the theme
+// changes.
+void a_theme_change_leaves_a_classic_screen_alone() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 320, 200, 4, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+    u32 before[16]{};
+    for (u32 pen = 0; pen < 16; ++pen) {
+        before[pen] = colormap_rgb24(r, map, pen);
+    }
+    r.intuition.set_theme(chrome::Theme::Elementary);
+    r.intuition.run_input();
+    for (u32 pen = 0; pen < 16; ++pen) {
+        CHECK_EQ(colormap_rgb24(r, map, pen), before[pen]);
+    }
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+}
+
+// A system requester keeps its text, and its body is painted again in the
+// new theme.
+void a_requester_body_is_painted_again_for_a_new_theme() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    r.str(kEasyTitle, "R");
+    r.str(kEasyText, "one\ntwo");
+    r.str(kEasyGadgets, "OK");
+    put_easy(r, kEasy, 0, kEasyTitle, kEasyText, kEasyGadgets);
+    const u32 window = build_requester(r, 0, kEasy, 0, 0);
+    CHECK(window != 0);
+    CHECK_EQ(IntuitionTest::text_runs(r.intuition, window), 2u);
+    CHECK(IntuitionTest::text_bytes(r.intuition, window) != 0);
+    const Rect stored = IntuitionTest::text_box(r.intuition, window);
+    CHECK(stored.x1 > stored.x0 && stored.y1 > stored.y0);
+
+    const Rect button = IntuitionTest::button(r.intuition, window, 0);
+    CHECK(button.x1 >= button.x0 && button.y1 >= button.y0);
+    const i32 x = button.x0 + 1;
+    const i32 y = button.y0 + 1;
+    CHECK_EQ(window_pixel(r, window, x, y), static_cast<u32>(chrome::kFrameLight));
+
+    r.intuition.set_theme(chrome::Theme::Elementary);
+    r.intuition.run_input();
+    CHECK_EQ(window_pixel(r, window, x, y), static_cast<u32>(chrome::kTrack));
+    CHECK_EQ(IntuitionTest::text_runs(r.intuition, window), 2u);
+
+    r.intuition.set_theme(chrome::Theme::Hombre);
+    r.intuition.run_input();
+    CHECK_EQ(window_pixel(r, window, x, y), static_cast<u32>(chrome::kFrameLight));
+}
+
 int main() {
     intuiticks_reach_the_active_window_one_at_a_time();
     a_string_gadget_measures_its_own_font();
@@ -13225,5 +13372,9 @@ int main() {
     a_held_zoom_button_shows_pressed_on_a_modern_screen();
     zipwindow_and_changewindowbox_move_and_size_through_the_vectors();
     sizing_by_zoom_leaves_a_pending_newsize_alone_until_it_is_replied_to();
+    a_theme_change_recolours_and_repaints_the_chrome();
+    a_theme_change_keeps_the_pens_a_program_changed();
+    a_theme_change_leaves_a_classic_screen_alone();
+    a_requester_body_is_painted_again_for_a_new_theme();
     return check::finish("test_intuition");
 }

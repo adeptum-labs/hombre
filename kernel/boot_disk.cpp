@@ -43,10 +43,12 @@
 #include "../common/dms.hpp"
 #include "../common/libs/dos.hpp"
 #include "../common/libs/exec.hpp"
+#include "../common/monitor_prefs.hpp"
 #include "../common/monitor_ui.hpp"
 #include "../common/printable.hpp"
 #include "../common/serial.hpp"
 #include "m68k_run.hpp"
+#include "monitor.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 #include "pci.hpp"
@@ -377,6 +379,23 @@ BootDiskVerdict mount_disk(const Image& image, const char* prefix, AdfVolume& vo
     write_name(volume.name, sizeof(volume.name));
     serial::write(volume.ffs ? " (FFS)\n" : " (OFS)\n");
     return verdict;
+}
+
+// The monitor's prefs file in the volume, if it holds one. The first line
+// names the theme; anything else means Hombre, as a missing file does.
+bool read_theme_file(const AdfVolume& volume, chrome::Theme& theme) {
+    DirEntry file{};
+    if (adf_find(volume, "Prefs/Env-Archive/Sys/monitor.prefs", file) != FsError::Ok ||
+        file.is_dir) {
+        return false;
+    }
+    u8 line[64]{};
+    u32 read = 0;
+    if (adf_read(volume, file, 0, line, sizeof line, read) != FsError::Ok) {
+        return false;
+    }
+    theme = monitor_prefs::parse_theme(reinterpret_cast<const char*>(line), read);
+    return true;
 }
 
 // The drive a virtio-blk device at the address is: its PCI slot on bus 0,
@@ -826,9 +845,11 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     splash_progress(5, kSplashKernelSteps);
     BootDiskVerdict verdict{BootDiskKind::NotBootable, FsError::NotDos};
     bool df0 = false;
+    bool floppy_mounted[kFloppyDrives]{};
     if (boot_loaded) {
         verdict = mount_disk(boot, "", drive_volumes[0]);
         df0 = verdict.kind == BootDiskKind::Volume;
+        floppy_mounted[0] = df0;
         if (df0 || verdict.kind == BootDiskKind::BootBlock) {
             remember_image(0, boot);
         } else {
@@ -853,6 +874,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             const BootDiskVerdict mounted = mount_disk(image, prefix, drive_volumes[n]);
             if (mounted.kind == BootDiskKind::Volume) {
                 drives.volume[n] = &drive_volumes[n];
+                floppy_mounted[n] = true;
                 remember_image(n, image);
             } else if (mounted.kind == BootDiskKind::BootBlock) {
                 remember_image(n, image);
@@ -864,6 +886,41 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     const bool boot_block = boot_loaded && verdict.kind == BootDiskKind::BootBlock;
     const bool hard_boot_wins =
         boot_block ? hard_disk_boots_before_df0(hard_boot, hard_boot_priority) : hard_boot;
+    // The saved theme is in place before any 68k code runs, and before the
+    // sad disk: from the volume the system starts from, or, when a boot
+    // block starts or nothing can boot, the first hard partition and then
+    // the first floppy that has the file.
+    chrome::Theme theme = chrome::Theme::Hombre;
+    bool theme_found = false;
+    if (df0) {
+        theme_found = read_theme_file(drive_volumes[0], theme);
+    } else if (hard_boot_wins) {
+        const HardVolume* boot_hard = nullptr;
+        i32 best_priority = 0;
+        for (u32 i = 0; i < hard_count && i < kHardVolumes; ++i) {
+            const HardVolume& hard = hard_volumes[i];
+            if (hard.bootable && (boot_hard == nullptr || hard.boot_pri > best_priority)) {
+                boot_hard = &hard;
+                best_priority = hard.boot_pri;
+            }
+        }
+        if (boot_hard != nullptr) {
+            theme_found = read_theme_file(boot_hard->volume, theme);
+        }
+    } else {
+        for (u32 i = 0; i < hard_count && i < kHardVolumes && !theme_found; ++i) {
+            theme_found = read_theme_file(hard_volumes[i].volume, theme);
+        }
+        for (u32 n = 0; n < kFloppyDrives && !theme_found; ++n) {
+            if (floppy_mounted[n]) {
+                theme_found = read_theme_file(drive_volumes[n], theme);
+            }
+        }
+    }
+    if (theme_found) {
+        chrome::set_theme(theme);
+        monitor_set_theme(theme);
+    }
     if (!df0 && boot_block && !hard_boot_wins) {
         boot_boot_block(info, phys_pages, mmio, drives, present);
     }

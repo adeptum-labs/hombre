@@ -60,6 +60,7 @@
 #include "../common/libs/workbench.hpp"
 #include "../common/m68k_decode.hpp"
 #include "../common/m68k_jit.hpp"
+#include "../common/monitor_prefs.hpp"
 #include "../common/pointer_trace.hpp"
 #include "../common/printable.hpp"
 #include "../common/sched_watchdog.hpp"
@@ -237,6 +238,13 @@ constinit bool machine_owns_display = false;
 constinit bool floppy_model_live = false;
 // A boot block is running and the host's keyboard and mouse drive the chips.
 constinit bool boot_input_live = false;
+// A theme picked in the monitor, for the task side to apply and save, and
+// how many saves failed. The interrupt only stores these.
+constinit u8 theme_pending = 0;
+constinit bool theme_requested = false;
+constinit u32 theme_failures = 0;
+// dos and intuition are up, so a requested theme can be applied and saved.
+constinit bool theme_system_ready = false;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
@@ -497,6 +505,7 @@ void open_amiga_screen(const BootInfo& info) {
         fail("graphics init failed");
         return;
     }
+    theme_system_ready = true;
     graphics.set_video_memory(vram_video_memory());
     graphics.set_view_loaded(&view_loaded, nullptr);
     // datatypes/picture.datatype, unless the disk has a newer one.
@@ -1428,6 +1437,57 @@ void patch_self_test() {
 }
 #endif
 
+void make_sys_dir(const char* path) {
+    if (dos.examine(path).kind != Dos::TargetKind::Missing) {
+        return;
+    }
+    u32 error = 0;
+    dos.make_dir(path, error);
+}
+
+void save_monitor_theme(chrome::Theme theme) {
+    char line[32]{};
+    const u32 bytes = monitor_prefs::format_theme(theme, line, sizeof line);
+    if (bytes == 0) {
+        return;
+    }
+    make_sys_dir("ENV:Sys");
+    make_sys_dir("ENVARC:Sys");
+    u32 error = 0;
+    dos.write_file("ENV:Sys/monitor.prefs", reinterpret_cast<const u8*>(line), bytes, error);
+    if (!dos.write_file("ENVARC:Sys/monitor.prefs", reinterpret_cast<const u8*>(line), bytes,
+                        error)) {
+        __atomic_add_fetch(&theme_failures, 1, __ATOMIC_RELAXED);
+        serial::write("monitor: theme cannot be saved: ENVARC: is not available\n");
+    }
+}
+
+// The monitor's interrupt side names a theme; the boot block has no dos or
+// intuition to take it, so it fails at once. The task side applies and saves
+// it when the system is at a point where dos may read and write.
+void monitor_theme(chrome::Theme theme) {
+    if (boot_input_live) {
+        __atomic_add_fetch(&theme_failures, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    __atomic_store_n(&theme_pending, static_cast<u8>(theme), __ATOMIC_RELAXED);
+    __atomic_store_n(&theme_requested, true, __ATOMIC_RELEASE);
+}
+
+void poll_theme() {
+    if (!__atomic_load_n(&theme_requested, __ATOMIC_ACQUIRE) || !theme_system_ready) {
+        return;
+    }
+    if (exec.forbidden() || !dos.disk_change_possible()) {
+        return;
+    }
+    __atomic_store_n(&theme_requested, false, __ATOMIC_RELAXED);
+    const chrome::Theme theme = static_cast<chrome::Theme>(
+        __atomic_load_n(&theme_pending, __ATOMIC_RELAXED));
+    intuition.set_theme(theme);
+    save_monitor_theme(theme);
+}
+
 void task_host_poll(void*) {
     const SchedBusy busy(exec);
     // A request for tasks that all wait is carried out here.
@@ -1447,6 +1507,7 @@ void task_host_poll(void*) {
         boot_disk_poll(nullptr, exec);
         return;
     }
+    poll_theme();
     intuition.flush_palette();
     poll_mouse();
     poll_keys();
@@ -1655,6 +1716,7 @@ void monitor_snapshot(MonitorSnapshot& out) {
     out.sound_present = hda_ready();
     out.volume = master & ~kMasterMuted;
     out.muted = (master & kMasterMuted) != 0;
+    out.theme_failures = __atomic_load_n(&theme_failures, __ATOMIC_RELAXED);
 }
 
 void monitor_volume(u32 level, bool muted) {
@@ -2276,7 +2338,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                  &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
                                  &monitor_pointer, &monitor_snapshot, &monitor_tasks,
                                  &monitor_inspect, &monitor_rescue, &monitor_disk,
-                                 &monitor_volume, nullptr});
+                                 &monitor_volume, &monitor_theme});
     if (!timer_device.init(machine, exec)) {
         fail("timer init failed");
         return false;
