@@ -4736,6 +4736,34 @@ void a_store_reaching_code_with_its_last_byte_drops_the_blocks() {
     CHECK(g_jit.code_used() < before);
 }
 
+// A store over a later instruction of its own block takes effect.
+void a_store_ahead_in_its_block_takes_effect() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = 0x20000;
+    const u32 target = at + 8;
+    r.program(at, {0x33FC, 0x7002, static_cast<u16>(target >> 16),
+                   static_cast<u16>(target),  // MOVE.W #$7002,target
+                   0x7001});                  // MOVEQ #1,D0, overwritten
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 2u);
+}
+
+// Code the host wrote over runs anew once the translator is told of it.
+void a_reported_host_write_drops_the_blocks() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = r.place({0x7001});  // MOVEQ #1,D0
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    r.put16(at, 0x7002);
+    g_jit.memory_written(at + 0x400, 2);
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 1u);
+    g_jit.memory_written(at, 2);
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 2u);
+}
+
 // What a translator does for one processor, and for the one task of a
 // translator that several processors share.
 void translator_tests() {
@@ -4781,6 +4809,8 @@ void translator_tests() {
     a_store_to_code_drops_the_blocks();
     a_store_beside_code_keeps_the_blocks();
     a_store_reaching_code_with_its_last_byte_drops_the_blocks();
+    a_store_ahead_in_its_block_takes_effect();
+    a_reported_host_write_drops_the_blocks();
     run_state_save_and_restore();
 }
 

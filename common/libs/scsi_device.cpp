@@ -140,15 +140,24 @@ struct ScsiOps {
             return;
         }
         u32 done = 0;
+        bool failed = false;
         for (u64 i = 0; i < count; ++i) {
             const bool ok = writing ? unit.write(unit.ctx, start + i, data + i * kSectorSize)
                                     : unit.read(unit.ctx, start + i, data + i * kSectorSize);
             if (!ok) {
-                b.w32(io_raw + io_Actual, done);
-                complete_now(d, b, io_raw, flags, TDERR_NotSpecified);
-                return;
+                failed = true;
+                break;
             }
             done += kSectorSize;
+        }
+        // What was read may lie over code that has run.
+        if (!writing && b.machine().jit != nullptr) {
+            b.machine().jit->memory_written(data_addr, done);
+        }
+        if (failed) {
+            b.w32(io_raw + io_Actual, done);
+            complete_now(d, b, io_raw, flags, TDERR_NotSpecified);
+            return;
         }
         if (writing && unit.flush != nullptr && !unit.flush(unit.ctx)) {
             b.w32(io_raw + io_Actual, done);

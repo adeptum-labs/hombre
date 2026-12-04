@@ -308,6 +308,11 @@ public:
     // may change itself, as a boot block may.
     bool set_code_watch(CodeMarks* marks);
 
+    // Tells the code watch of bytes the host or the hardware wrote into guest
+    // memory: if they reach translated code, every block is dropped before
+    // the next one runs. May be called from a native or a hardware hook.
+    void memory_written(u32 address, u32 bytes);
+
     // Runs from cpu.pc until cpu.exit != None, or until max_blocks blocks
     // have run (Budget). Clears cpu.exit first. The outermost run sets the
     // budget; a run inside a native (through call_guest) draws on what is
@@ -589,6 +594,7 @@ private:
     u32 address_mask_ = 0xFFFFFFFF;
     u32 window_ = 0;  // the window the translated code looks for, if not 0
     CodeMarks* marks_ = nullptr;
+    u8 stale_ = 0;  // memory_written() reached code
     // The hardware translated code looks for, if present. Its address is
     // written into the shared routines.
     HardwareHooks hardware_{};

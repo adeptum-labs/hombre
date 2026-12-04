@@ -85,6 +85,8 @@ void CustomChips::reset() {
     dsklen_.store(0);
     dsksync_.store(0);
     chip_memory_ = nullptr;
+    written_ = nullptr;
+    written_ctx_ = nullptr;
     chip_bytes_ = 0;
     dsk_armed_ = false;
     dsk_active_.store(0);
@@ -331,13 +333,17 @@ void CustomChips::start_disk_dma(u16 value, u64 now_us) {
     }
     const u32 capacity = (chip_bytes_ - pointer) / 2;
     const u32 count = length < capacity ? length : capacity;
-    for (u32 i = 0; i < count; ++i) {
+    u32 stored = 0;
+    for (; stored < count; ++stored) {
         u16 word = 0;
         if (!floppy_.next_word(word)) {
             break;
         }
-        chip_memory_[pointer + 2 * i] = static_cast<u8>(word >> 8);
-        chip_memory_[pointer + 2 * i + 1] = static_cast<u8>(word);
+        chip_memory_[pointer + 2 * stored] = static_cast<u8>(word >> 8);
+        chip_memory_[pointer + 2 * stored + 1] = static_cast<u8>(word);
+    }
+    if (written_ != nullptr && stored != 0) {
+        written_(written_ctx_, pointer, 2 * stored);
     }
 }
 

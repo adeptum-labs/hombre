@@ -160,6 +160,12 @@ public:
     // The chip memory the blitter works on and the disk DMA writes to, from
     // address 0.
     void set_chip_memory(u8* base, u32 size);
+    // Told of each range of chip memory the disk DMA writes.
+    using WrittenFn = void (*)(void* ctx, u32 addr, u32 bytes);
+    void set_written_hook(WrittenFn written, void* ctx) {
+        written_ = written;
+        written_ctx_ = ctx;
+    }
     FloppyDrives& floppies() { return floppy_; }
     u16 read_word(u32 reg, const VideoNow& video);
     void write_word(u32 reg, u16 value, u64 frame = 0);
@@ -297,6 +303,8 @@ private:
     Relaxed<u16> dsklen_;
     Relaxed<u16> dsksync_;
     u8* chip_memory_;
+    WrittenFn written_;
+    void* written_ctx_;
     u32 chip_bytes_;
     bool dsk_armed_;
     Relaxed<u8> dsk_active_;

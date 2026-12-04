@@ -828,6 +828,21 @@ public:
     // Returns true if the instruction ends the block.
     bool insn(const Insn& in, u32 pc);
 
+    // Whether the instruction last translated stores to guest memory.
+    bool stored() const { return stored_; }
+
+    // Leaves the block for next if the chain has stored to translated code:
+    // what follows in the block may be what it overwrote. RBX points at the
+    // chain's state, which starts with the CpuState.
+    void leave_if_code_written(u32 next) {
+        e_.mov_load(RAX, RBX, __builtin_offsetof(detail::ChainState, code_written), 8);
+        e_.movzx(RAX, RAX, 8);
+        e_.alu_ri(Alu::Cmp, RAX, 0, 32);
+        const usize keep = e_.jcc_rel32(Cc::E);
+        end_at(next);
+        e_.patch(keep);
+    }
+
     // Leaves the block for the guest address target.
     void end_at(u32 target) {
         e_.mov_ri(RAX, target, 32);
@@ -872,6 +887,7 @@ private:
 
     void write_mem(Size s) {
         fault_pc();
+        stored_ = true;
         e_.call_to(p_.write[size_index(s)]);
     }
 
@@ -991,6 +1007,7 @@ private:
     // locked access; EAX gets it as it was.
     void update_byte() {
         fault_pc();
+        stored_ = true;
         e_.call_to(p_.update_byte);
     }
 
@@ -1547,12 +1564,14 @@ private:
     u32 src_pc_ = 0;
     u32 dst_pc_ = 0;
     bool pc_loaded_ = false;
+    bool stored_ = false;
 };
 
 bool Translator::insn(const Insn& in, u32 pc) {
     pc_ = pc;
     next_ = pc + 2u * in.words;
     pc_loaded_ = false;
+    stored_ = false;
     // A PC-relative operand counts from its own extension word. Only the
     // MOVEM load puts another word (its mask) before the source's.
     src_pc_ = pc + 2 + (in.op == Op::MOVEM && in.dst.mode == Mode::Imm ? 2 : 0);
@@ -1952,6 +1971,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     address_mask_ = kNoAddressMask;
     window_ = 0;
     marks_ = nullptr;
+    stale_ = 0;
     hardware_ = HardwareHooks{};
     budget_left_ = 0;
     run_depth_ = 0;
@@ -1989,7 +2009,14 @@ void Jit::flush() {
     drop_blocks();
 }
 
+void Jit::memory_written(u32 address, u32 bytes) {
+    if (marks_ != nullptr && bytes != 0 && store_touches_code(address & address_mask_, bytes)) {
+        __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_RELEASE);
+    }
+}
+
 void Jit::drop_blocks() {
+    __atomic_store_n(&stale_, static_cast<u8>(0), __ATOMIC_RELAXED);
     for (u64& entry : cache_) {
         entry = 0;
     }
@@ -2342,6 +2369,10 @@ const u8* Jit::translate(u32 pc) {
                 break;  // the next block reports it
             }
             const bool ends = t.insn(in, at);
+            // A block that ends here is checked by the chain.
+            if (!ends && marks_ != nullptr && t.stored()) {
+                t.leave_if_code_written(at + 2u * in.words);
+            }
             if (!e.ok()) {
                 break;  // the region is full: the block ends before it
             }
@@ -2554,7 +2585,8 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
         --left;
         aline = enter(&chain.cpu, base, size, code);
     } while (aline == 0 && chain.cpu.exit == ExitReason::None && chain.written == 0 &&
-             !chain.code_written && !watched && !stopping && count != max_blocks &&
+             !chain.code_written && __atomic_load_n(&stale_, __ATOMIC_ACQUIRE) == 0 &&
+             !watched && !stopping && count != max_blocks &&
              left != 0 && (__atomic_load_n(&core.events, __ATOMIC_RELAXED) & wanted) == 0 &&
              (permit == nullptr || (permit[0] & permit[1]) != 0xFF) &&
              (code = lookup(chain.cpu.pc)) != nullptr);
@@ -2643,6 +2675,9 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
             if (block_watch_ != nullptr) {
                 block_watch_(block_watch_ctx_, *machine_);
             }
+        }
+        if (__atomic_load_n(&stale_, __ATOMIC_ACQUIRE) != 0) {
+            flush();
         }
         const u8* code = lookup(cpu.pc);
         if (code == nullptr) {

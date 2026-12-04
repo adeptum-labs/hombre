@@ -44,6 +44,10 @@ public:
     // The chip memory the blitter works on and the disk DMA writes to, from
     // address 0.
     void set_chip_memory(u8* base, u32 size);
+    // Told of what the disk DMA writes into chip memory.
+    void set_written_hook(CustomChips::WrittenFn written, void* ctx) {
+        custom_.set_written_hook(written, ctx);
+    }
     // The ADF image in a floppy drive, read-only, for the drive model.
     void set_floppy_image(u32 drive, const u8* image, u32 bytes);
     // The bytes the ROM range, from kRomStart to the end of the hardware's,

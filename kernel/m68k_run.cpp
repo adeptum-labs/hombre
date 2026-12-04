@@ -2249,6 +2249,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
             fail("code watch init failed");
             return false;
         }
+        amiga_hardware.set_written_hook(
+            [](void*, u32 addr, u32 bytes) { jit.memory_written(addr, bytes); }, nullptr);
         display_modes::configure_hombre(static_cast<u32>(info.fb.width),
                                         static_cast<u32>(info.fb.height),
                                         machine.mem.size > m68k::kChipBytes

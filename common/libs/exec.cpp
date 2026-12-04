@@ -745,6 +745,10 @@ struct ExecOps {
                 to[i - 1] = from[i - 1];
             }
         }
+        // Loaders copy code over code and jump to it without a cache clear.
+        if (m.jit != nullptr) {
+            m.jit->memory_written(dst, bytes);
+        }
     }
 
     static void cache_clear(void*, Machine& m) { m.jit->flush(); }
