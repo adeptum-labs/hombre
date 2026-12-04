@@ -3594,6 +3594,14 @@ struct DosOps {
         return false;
     }
 
+    // Overlay loaders read code over code and jump to it without a cache
+    // clear.
+    static void wrote_guest(Machine& m, u32 address, u32 bytes) {
+        if (m.jit != nullptr) {
+            m.jit->memory_written(address, bytes);
+        }
+    }
+
     static void read(void* ctx, Machine& m) {
         Dos& d = of(ctx);
         Bus b(m);
@@ -3613,11 +3621,9 @@ struct DosOps {
             return;
         }
         u32 got = 0;
-        if (!read_from_slot(d, b, slot, to, n, got)) {
-            native::set_result(m, 0xFFFFFFFF);
-            return;
-        }
-        native::set_result(m, got);
+        const bool ok = read_from_slot(d, b, slot, to, n, got);
+        wrote_guest(m, m.cpu.d[2], ok ? got : n);
+        native::set_result(m, ok ? got : 0xFFFFFFFF);
     }
 
     static void write_to_fh(Dos& d, Bus& b, u32 fh, u32 buffer, u32 length, const char* what) {
@@ -4020,6 +4026,7 @@ struct DosOps {
         }
         b.w8(buf + i, 0);
         if (b.ok()) {
+            wrote_guest(m, buf, i + 1);
             native::set_result(m, buf);
         }
     }
@@ -4063,11 +4070,9 @@ struct DosOps {
             return;
         }
         u32 got = 0;
-        if (!read_from_slot(d, b, static_cast<u32>(slot), to, n, got)) {
-            native::set_result(m, 0);
-            return;
-        }
-        native::set_result(m, got / blocklen);
+        const bool ok = read_from_slot(d, b, static_cast<u32>(slot), to, n, got);
+        wrote_guest(m, buf, ok ? got : n);
+        native::set_result(m, ok ? got / blocklen : 0);
     }
 
     static void fwrite(void* ctx, Machine& m) {
