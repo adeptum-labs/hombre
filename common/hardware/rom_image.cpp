@@ -33,11 +33,68 @@ constexpr u32 kLibIdString = 24;  // in a library node
 constexpr u32 kIdStringAt = 0x30;
 constexpr u32 kMaxIdString = 64;
 
+// The handlers fit between the system handler at 0x80 and the header's end.
+constexpr u32 kRomImageBytes = 0x100;
+
+constexpr u16 kMoveWordImmediate = 0x33FC;   // MOVE.W #imm,(xxx).L
+constexpr u16 kMoveByteToD0 = 0x1039;        // MOVE.B (xxx).L,D0
+constexpr u16 kRte = 0x4E73;
+constexpr u32 kIntreq = 0x00DFF09C;
+constexpr u32 kAutovectors = 0x60;
+constexpr u32 kFirstVector = 0x08;
+constexpr u32 kLastVector = 0xBC;
+
+// What an autovector's stub acknowledges: the INTREQ bits of its level, and
+// the CIA ICR whose read takes the request back for levels 2 and 6.
+struct AutovectorHandler {
+    u16 ack;
+    u32 cia_icr;
+};
+
+constexpr AutovectorHandler kAutovectorHandlers[] = {
+    {0x0007, 0}, {0x0008, 0x00BFED01}, {0x0070, 0}, {0x0780, 0},
+    {0x1800, 0}, {0x2000, 0x00BFDD00}, {0, 0},
+};
+
+}
+
+bool install_system_vectors(m68k::GuestMemory& mem) {
+    if (!mem.range_ok(kRomStart, kRomImageBytes) ||
+        !mem.range_ok(kFirstVector, kLastVector + 4 - kFirstVector)) {
+        return false;
+    }
+    bool ok = mem.write16(kSystemHandler, kRte);
+    u32 at = kSystemHandler + 2;
+    for (u32 level = 1; level <= 7; ++level) {
+        const AutovectorHandler& handler = kAutovectorHandlers[level - 1];
+        const u32 stub = at;
+        if (handler.ack != 0) {
+            ok = mem.write16(at, kMoveWordImmediate) && ok;
+            ok = mem.write16(at + 2, handler.ack) && ok;
+            ok = mem.write32(at + 4, kIntreq) && ok;
+            at += 8;
+        }
+        if (handler.cia_icr != 0) {
+            ok = mem.write16(at, kMoveByteToD0) && ok;
+            ok = mem.write32(at + 2, handler.cia_icr) && ok;
+            at += 6;
+        }
+        ok = mem.write16(at, kRte) && ok;
+        at += 2;
+        ok = mem.write32(kAutovectors + level * 4, stub) && ok;
+    }
+    for (u32 vector = kFirstVector; vector <= kLastVector; vector += 4) {
+        if (vector >= kAutovectors + 4 && vector <= kAutovectors + 7 * 4) {
+            continue;
+        }
+        ok = mem.write32(vector, kSystemHandler) && ok;
+    }
+    return ok;
 }
 
 bool install_rom_image(m68k::GuestMemory& mem, u32 exec_base, u16 version, u16 revision) {
     const u32 rom = kRomStart;
-    if (!mem.range_ok(rom, 0x100) || !mem.range_ok(exec_base + kLibIdString, 4)) {
+    if (!mem.range_ok(rom, kRomImageBytes) || !mem.range_ok(exec_base + kLibIdString, 4)) {
         return false;
     }
     u32 old = 0;
