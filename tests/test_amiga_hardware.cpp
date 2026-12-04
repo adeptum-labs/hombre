@@ -759,6 +759,16 @@ void the_vertical_blank_interrupt_comes_once_a_frame() {
     CHECK(!custom.vertical_blank_requested(5));
 }
 
+// A Kickstart machine has its interrupts on at power-on, the master bit and
+// VERTB among them, so that a program that reads INTENAR keeps them.
+void a_kickstart_machine_runs_with_its_interrupts_on() {
+    Rig r;
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u16>(CustomChips::kSetClear | AmigaHardware::kKickstartIntena));
+    CHECK_EQ(r.hardware.read(0xDFF01C, 2), AmigaHardware::kKickstartIntena);
+    CHECK(r.hardware.custom().vertical_blank_requested(1));
+}
+
 }  // namespace
 
 int main() {
@@ -800,5 +810,6 @@ int main() {
     a_cpu_blit_keeps_bbusy_for_its_cycles();
     interrupts_given_back_leave_nothing_requested();
     the_vertical_blank_interrupt_comes_once_a_frame();
+    a_kickstart_machine_runs_with_its_interrupts_on();
     return check::finish("test_amiga_hardware");
 }

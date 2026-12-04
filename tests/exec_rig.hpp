@@ -24,6 +24,7 @@
 #pragma once
 
 #include "libs/exec.hpp"
+#include "hardware/rom_image.hpp"
 #include "check.hpp"
 #include "test_guest.hpp"
 
@@ -103,6 +104,7 @@ public:
         g_lines.clear();
         g_log = capture;
         CHECK(g_exec.init(m, first_free, kTestChipEnd, kTestGuestBytes));
+        CHECK(install_system_vectors(m.mem));
         m.cpu.a[7] = kStack;
     }
 

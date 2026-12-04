@@ -1809,17 +1809,26 @@ void take_program_interrupt(void*) {
 // takes no more, and the hardware is left as the system had it: INTENA as
 // before the program wrote it, CIA-B quiet and the level 3 and level 6
 // autovectors back, so that a program that writes INTENA next does not
-// reach a handler in memory freed with this one.
+// reach a handler in memory freed with this one. The program's exception
+// vectors go back too, unless it handed its code to tasks through
+// cli_Module that outlive it.
 void give_back_interrupts_of(u32 task) {
-    if (task == 0 || task != interrupt_owner) {
+    if (task == 0) {
         return;
     }
-    interrupt_owner = 0;
-    amiga_hardware.give_back_interrupts(system_intena);
-    native::Bus bus(machine);
-    bus.w32(kLevel3Vector, system_level3_vector);
-    bus.w32(kLevel6Vector, system_level6_vector);
-    log_line("interrupts: given back for an ended program");
+    if (task == interrupt_owner) {
+        interrupt_owner = 0;
+        amiga_hardware.give_back_interrupts(system_intena);
+        native::Bus bus(machine);
+        bus.w32(kLevel3Vector, system_level3_vector);
+        bus.w32(kLevel6Vector, system_level6_vector);
+        log_line("interrupts: given back for an ended program");
+    }
+    // Not while another program holds the interrupts: the autovectors in
+    // the table are its own.
+    if (interrupt_owner == 0 && exec.task_ends_program(task)) {
+        (void)install_system_vectors(machine.mem);
+    }
 }
 
 // A program that ended, or was ended, with Paula's channels playing: they
@@ -2032,6 +2041,18 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         return false;
     }
     jit.set_interrupt_hook(&take_program_interrupt, nullptr);
+    // A Kickstart machine runs with the system's exception vectors and its
+    // interrupts on; a boot block gets the machine as it powers on, with an
+    // empty vector table and INTENA clear.
+    if (!boot_block) {
+        if (!install_system_vectors(machine.mem)) {
+            fail("system vectors failed");
+            return false;
+        }
+        amiga_hardware.custom().write_word(
+            CustomChips::INTENA,
+            static_cast<u16>(CustomChips::kSetClear | AmigaHardware::kKickstartIntena));
+    }
     system_level3_vector = native::Bus(machine).r32(kLevel3Vector);
     system_level6_vector = native::Bus(machine).r32(kLevel6Vector);
     g_log = &log_line;

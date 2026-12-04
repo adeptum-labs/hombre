@@ -841,6 +841,7 @@ public:
 
     // Marks every live task whose parent is the task at parent detached, so
     // that it outlives its parent: end_tasks_of and end_child_tasks leave it.
+    // The program the parent started is marked detached too.
     void detach_tasks_of(u32 parent);  // helper: scheduler internals
 
     // Puts the task's nest counts back to -1 (0xFF), clears its received
@@ -946,9 +947,10 @@ public:
     // running another task, only the boot task's record changes.
     void set_this_task(u32 task_addr);  // helper: scheduler internals
 
-    // Makes task_addr the task whose processor exceptions go through the
-    // 68000's vector table, as a program that owns the machine expects; 0
-    // for none.
+    // Makes task_addr the program that owns a boot-block machine: its
+    // processor exceptions go through the 68000's vector table, and other
+    // tasks keep tc_TrapCode as on a machine whose program has taken the
+    // vectors; 0 for a machine whose tasks all use the table, as Kickstart's.
     void set_machine_owner(u32 task_addr);  // helper: scheduler internals
 
     // Has the host polled at a slice's end even while only one task runs,
@@ -960,12 +962,12 @@ public:
 
     // Takes a hardware interrupt of the level, 1 to 7, as a 68000 does
     // between two instructions, into the handler at the level's autovector,
-    // which a program that took the machine over put there: the pc and SR go
-    // on the running task's A7, below which there must be room on its stack,
-    // and the handler runs in supervisor mode with the mask at the level.
-    // False, changing nothing, while the mask holds the level off, while
-    // Disable does (below level 7), or when the vector names no code. The
-    // program's handler returns with RTE.
+    // which the program put there: the pc and SR go on the running task's
+    // A7, below which there must be room on its stack, and the handler runs
+    // in supervisor mode with the mask at the level. False, changing
+    // nothing, while the mask holds the level off, while Disable does (below
+    // level 7), or when the vector names no code. The program's handler
+    // returns with RTE.
     bool enter_interrupt(u32 level);  // helper: hardware for 68000 code
 
     // Adds task to the scheduler, starting at init_pc; final_pc is written
@@ -1226,6 +1228,11 @@ public:
     // The program the task at task runs, 0 for none.
     u32 program_of(u32 task) const;  // helper: reads exec's state
 
+    // Whether task is the root of the program it runs and the program did not
+    // hand its code to tasks through cli_Module that outlive it: the program
+    // ends with the task.
+    bool task_ends_program(u32 task) const;  // helper: reads exec's state
+
     // The machine exec runs on, null before init.
     m68k::Machine* machine() const { return m_; }  // helper: reads exec's state
 
@@ -1337,6 +1344,8 @@ private:
         u32 code[kMaxProgramCode]{};  // seglist BPTRs
         bool doomed = false;  // ended by the system monitor
         bool uses_commodities = false;  // opened commodities.library
+        // Handed its code to tasks through cli_Module, which outlive it.
+        bool detached = false;
         // A task of it was released, which may have been its last.
         bool lost_task = false;
     };
@@ -1597,7 +1606,8 @@ private:
     // Below it lie the vectors, the Jit's stubs and the boot stack.
     u32 free_start_ = 0;
     u32 task_ = 0;
-    // The task whose exceptions go through the vector table, 0 for none.
+    // The task whose exceptions go through the vector table on a boot-block
+    // machine, 0 for none.
     u32 machine_owner_ = 0;
     bool poll_alone_ = false;
     u32 sig_alloc_ = 0x0000FFFF;  // while no task is set

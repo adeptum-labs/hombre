@@ -6020,6 +6020,19 @@ void an_ended_commodity_keeps_its_port_deaf() {
     CHECK(!logged_containing("unknown task"));
 }
 
+// A program ends with the task that started it, unless that task handed its
+// code to tasks through cli_Module that outlive it.
+void a_program_ends_with_its_root_unless_it_detached() {
+    Rig r;
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    CHECK(g_exec.task_ends_program(boot));
+    g_exec.detach_tasks_of(boot);
+    CHECK(!g_exec.task_ends_program(boot));
+    g_exec.end_program(boot);
+    CHECK(!g_exec.task_ends_program(boot));
+}
+
 void a_program_that_ends_by_itself_keeps_what_it_left() {
     Rig r;
     FakeHostState host{};
@@ -6307,13 +6320,11 @@ void level_two_enters_at_its_vector() {
     CHECK_EQ(r.cpu().sr & 0x0700u, 0x0200u);
 }
 
-// A task that owns the machine takes TRAP #0 through the vector table: a
-// 68000 6-byte frame, supervisor mode, and RTE back to the instruction after
-// the TRAP.
-void a_trap_goes_through_the_vector_of_the_machine_owner() {
+// A task takes TRAP #0 through the vector table: a 68000 6-byte frame,
+// supervisor mode, and RTE back to the instruction after the TRAP.
+void a_trap_goes_through_its_vector() {
     Rig r;
-    const u32 task = make_test_task(r);
-    g_exec.set_machine_owner(task);
+    make_test_task(r);
     // TRAP #0 ; MOVEQ #1,D1 ; JMP $400.w
     r.code(kCode, {0x4E40, 0x7201, 0x4EF8, 0x0400});
     // MOVE SR,D2 ; RTE
@@ -6331,10 +6342,9 @@ void a_trap_goes_through_the_vector_of_the_machine_owner() {
 
 // ILLEGAL enters its vector with the illegal instruction's address in the
 // frame, so the handler can step over it.
-void an_illegal_goes_through_the_vector_of_the_machine_owner() {
+void an_illegal_goes_through_its_vector() {
     Rig r;
-    const u32 task = make_test_task(r);
-    g_exec.set_machine_owner(task);
+    make_test_task(r);
     // ILLEGAL ; MOVEQ #1,D1 ; JMP $400.w
     r.code(kCode, {0x4AFC, 0x7201, 0x4EF8, 0x0400});
     // MOVE.L 2(SP),D0 ; ADDQ.L #2,2(SP) ; RTE
@@ -6348,45 +6358,62 @@ void an_illegal_goes_through_the_vector_of_the_machine_owner() {
     CHECK_EQ(r.cpu().a[7], kStack);
 }
 
-// A task that does not own the machine keeps tc_TrapCode: its vectors are
-// not used, even when the table holds them.
-void a_task_without_the_machine_keeps_its_trap_code() {
+// A task takes the exceptions whose vectors a program changed through the
+// vector table, while a vector the table still holds as the system's goes to
+// tc_TrapCode.
+void a_task_takes_an_exception_through_its_vector() {
     Rig r;
     const u32 task = make_test_task(r);
-    constexpr u32 kVectorHandler = kSub;
-    constexpr u32 kTrapHandler = kSub + 0x100;
-    constexpr u32 kIllegalHandler = kSub + 0x200;
-    // ADDQ.L #2,2(SP) ; MOVEQ #1,D3 ; RTE
-    r.code(kVectorHandler, {0x54AF, 0x0002, 0x7601, 0x4E73});
-    r.put32(0x80, kVectorHandler);
-    r.put32(0x10, kVectorHandler);
+    // MOVEQ #1,D3 ; RTE
+    r.code(kSub, {0x7601, 0x4E73});
+    r.put32(0x80, kSub);
+    // ADDQ.L #2,2(SP) ; MOVEQ #1,D3 ; RTE, which steps over an ILLEGAL
+    r.code(kSub + 0x80, {0x54AF, 0x0002, 0x7601, 0x4E73});
     // MOVE.L (SP)+,D0 ; MOVEQ #1,D6 ; RTE
-    r.code(kTrapHandler, {0x201F, 0x7C01, 0x4E73});
-    // MOVE.L (SP)+,D0 ; ADDQ.L #2,2(SP) ; MOVEQ #2,D6 ; RTE
-    r.code(kIllegalHandler, {0x201F, 0x54AF, 0x0002, 0x7C02, 0x4E73});
+    r.code(kSub + 0x100, {0x201F, 0x7C01, 0x4E73});
+    r.put32(task + TC_TRAPCODE, kSub + 0x100);
 
     // TRAP #0 ; MOVEQ #1,D1 ; JMP $400.w
     r.code(kCode, {0x4E40, 0x7201, 0x4EF8, 0x0400});
-    r.put32(task + TC_TRAPCODE, kTrapHandler);
     r.cpu().sr = 0x0004;
     CHECK_EQ(r.go(kCode), ExitReason::Halt);
-    CHECK_EQ(r.cpu().d[0], 32u);
-    CHECK_EQ(r.cpu().d[6], 1u);
-    CHECK_EQ(r.cpu().d[3], 0u);
+    CHECK_EQ(r.cpu().d[3], 1u);
+    CHECK_EQ(r.cpu().d[6], 0u);
     CHECK_EQ(r.cpu().d[1], 1u);
 
     // ILLEGAL ; MOVEQ #1,D1 ; JMP $400.w
     g_jit.flush();
     r.code(kCode, {0x4AFC, 0x7201, 0x4EF8, 0x0400});
-    r.put32(task + TC_TRAPCODE, kIllegalHandler);
+    r.put32(0x10, kSub + 0x80);
     for (u32& reg : r.cpu().d) {
         reg = 0;
     }
     r.cpu().a[7] = kStack;
     r.cpu().sr = 0x0004;
     CHECK_EQ(r.go(kCode), ExitReason::Halt);
-    CHECK_EQ(r.cpu().d[0], 4u);
-    CHECK_EQ(r.cpu().d[6], 2u);
+    CHECK_EQ(r.cpu().d[3], 1u);
+    CHECK_EQ(r.cpu().d[6], 0u);
+    CHECK_EQ(r.cpu().d[1], 1u);
+}
+
+// On a boot-block machine the program that owns the machine takes the
+// vector table; a task it starts keeps tc_TrapCode.
+void a_boot_blocks_other_tasks_keep_their_trap_code() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    // ADDQ.L #2,2(SP) ; MOVEQ #1,D3 ; RTE
+    r.code(kSub, {0x54AF, 0x0002, 0x7601, 0x4E73});
+    r.put32(0x80, kSub);
+    // MOVE.L (SP)+,D0 ; MOVEQ #1,D6 ; RTE
+    r.code(kSub + 0x100, {0x201F, 0x7C01, 0x4E73});
+    r.put32(task + TC_TRAPCODE, kSub + 0x100);
+    g_exec.set_machine_owner(kData + 0x100);
+    // TRAP #0 ; MOVEQ #1,D1 ; JMP $400.w
+    r.code(kCode, {0x4E40, 0x7201, 0x4EF8, 0x0400});
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 32u);
+    CHECK_EQ(r.cpu().d[6], 1u);
     CHECK_EQ(r.cpu().d[3], 0u);
     CHECK_EQ(r.cpu().d[1], 1u);
 }
@@ -9907,6 +9934,7 @@ int main() {
     ending_a_damaged_task_from_a_waiting_tasks_poll();
     an_ended_program_gives_back_what_it_asked_for();
     a_program_frees_an_unaligned_absolute_block_once();
+    a_program_ends_with_its_root_unless_it_detached();
     a_refused_free_keeps_the_program_its_record();
     an_ended_commodity_keeps_its_port_deaf();
     a_program_that_ends_by_itself_keeps_what_it_left();
@@ -9945,9 +9973,10 @@ int main() {
     an_interrupt_enters_the_handler_at_its_autovector();
     level_three_enters_at_its_vector_below_level_six();
     level_two_enters_at_its_vector();
-    a_trap_goes_through_the_vector_of_the_machine_owner();
-    an_illegal_goes_through_the_vector_of_the_machine_owner();
-    a_task_without_the_machine_keeps_its_trap_code();
+    a_trap_goes_through_its_vector();
+    an_illegal_goes_through_its_vector();
+    a_task_takes_an_exception_through_its_vector();
+    a_boot_blocks_other_tasks_keep_their_trap_code();
     a_trap_handler_may_read_usp_pass_on_or_fail();
     supervisor_runs_a_function_in_supervisor_mode();
     supervisor_nests();

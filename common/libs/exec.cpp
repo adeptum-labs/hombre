@@ -24,6 +24,7 @@
 #include "exec.hpp"
 
 #include "../hardware/address_map.hpp"
+#include "../hardware/rom_image.hpp"
 #include "../hardware/video_timing.hpp"
 
 #include <algorithm>
@@ -1022,10 +1023,10 @@ struct ExecOps {
         }
     }
 
-    // An exception of a task that owns the machine goes through the 68000's
-    // vector table with the 6-byte frame RTE expects; the frame lies on the
-    // task's current stack, without A7 banking. A vector that is missing or
-    // odd ends the run as the exception would have.
+    // An exception whose vector table entry a program took goes through the
+    // 68000's vector table with the 6-byte frame RTE expects; the frame lies
+    // on the task's current stack, without A7 banking. A vector that is
+    // missing or odd ends the run as the exception would have.
     static bool machine_exception(Machine& m) {
         CpuState& cpu = m.cpu;
         const u32 vector = cpu.trap_number;
@@ -1048,13 +1049,16 @@ struct ExecOps {
         return true;
     }
 
-    // A processor exception goes to the running task's tc_TrapCode, which
-    // finds what exec gives it on a 68000: supervisor mode, and on A7 the
-    // vector number, then SR, then the pc. The handler takes the number off
-    // and returns with RTE. A7 is not banked, so the frame lies on the
-    // task's own stack; USP holds A7 as it was in user mode. A task with no
-    // handler of its own ends, and so does one whose stack has no room for
-    // the frame.
+    // A processor exception either goes through the 68000's vector table, if
+    // the vector holds a handler a program put there, or to the running
+    // task's tc_TrapCode, which finds what exec gives it on a 68000:
+    // supervisor mode, and on A7 the vector number, then SR, then the pc.
+    // The handler takes the number off and returns with RTE. A7 is not
+    // banked, so the frame lies on the task's own stack; USP holds A7 as it
+    // was in user mode. A task with no handler of its own ends, and so does
+    // one whose stack has no room for the frame. On a boot-block machine
+    // only the program that owns the machine takes the table: the tasks it
+    // starts keep their tc_TrapCode, as before.
     static bool exception_hook(void* ctx) {
         Exec& e = of(ctx);
         if (e.exception_declined_) {
@@ -1066,10 +1070,13 @@ struct ExecOps {
         }
         Machine& m = *e.m_;
         CpuState& cpu = m.cpu;
-        if (e.task_ == e.machine_owner_) {
-            return machine_exception(m);
-        }
         Bus b(m);
+        if (e.machine_owner_ == 0 || e.task_ == e.machine_owner_) {
+            const u32 vector_handler = b.r32(cpu.trap_number * 4);
+            if (!b.ok() || vector_handler != kSystemHandler) {
+                return machine_exception(m);
+            }
+        }
         const u32 handler = b.r32(e.task_ + TC_TRAPCODE);
         const u32 sp = cpu.a[7] - 10;
         const u32 lower = b.r32(e.task_ + TC_SPLOWER);
@@ -8855,6 +8862,15 @@ u32 Exec::program_of(u32 task) const {
     return id >= 0 ? tasks_[id].program : 0;
 }
 
+bool Exec::task_ends_program(u32 task) const {
+    const i32 id = m_ != nullptr ? slot_of(native::guest_address(*m_, task)) : -1;
+    if (id < 0 || !tasks_[id].program_root) {
+        return false;
+    }
+    const i32 entry = program_index_.find(tasks_[id].program);
+    return entry < 0 || !programs_[static_cast<u32>(entry)].detached;
+}
+
 void Exec::note_hold(u32 sem, u32 task, u32 program) {
     if (!semaphore_watched(sem)) {
         return;
@@ -9794,6 +9810,12 @@ void Exec::write_vector(u32 lib, u32 vec, u32 function) {
 void Exec::detach_tasks_of(u32 parent) {
     if (parent == 0 || leave_if_removed()) {
         return;
+    }
+    const i32 root = m_ != nullptr ? slot_of(native::guest_address(*m_, parent)) : -1;
+    if (root >= 0 && tasks_[root].program_root) {
+        if (Program* p = find_program(tasks_[root].program)) {
+            p->detached = true;
+        }
     }
     for (u32 i = 1; i < sched_.size(); ++i) {
         const Scheduler::Slot s = sched_.slot(i);

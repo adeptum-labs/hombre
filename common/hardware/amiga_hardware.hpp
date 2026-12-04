@@ -79,6 +79,10 @@ public:
     // taken, so that it requests nothing until another program sets it up.
     void give_back_interrupts(u16 intena);
 
+    // The interrupts a Kickstart machine runs with, which the kernel sets at
+    // power-on: master, EXTER, VERTB, PORTS and SOFTINT.
+    static constexpr u16 kKickstartIntena = 0x602C;
+
 private:
     u32 read_byte(u32 addr, const VideoNow& video);
     u32 read_word(u32 addr, const VideoNow& video);
