@@ -217,6 +217,8 @@ constinit VideoStandard copper_beam_standard = VideoStandard::Ntsc;
 // A boot-block program owns the machine: its chip set picture stays shown
 // even when it turns the copper off.
 constinit bool machine_owns_display = false;
+// A boot block is running and the floppy model holds the drive images.
+constinit bool floppy_model_live = false;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
@@ -2063,6 +2065,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                 amiga_hardware.set_floppy_image(n, drives.floppy_image[n], drives.floppy_bytes[n]);
             }
         }
+        floppy_model_live = true;
         machine_owns_display = true;
         display_modes::configure_hombre(static_cast<u32>(info.fb.width),
                                         static_cast<u32>(info.fb.height),
@@ -3272,6 +3275,12 @@ void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& 
         return;
     }
     task_switch(&boot_run.caller_rsp, task_stacks.saved_rsp(0));
+}
+
+void set_floppy_model_image(u32 drive, const u8* image, u32 bytes) {
+    if (floppy_model_live) {
+        amiga_hardware.set_floppy_image(drive, image, bytes);
+    }
 }
 
 void m68k_run_boot_block(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {

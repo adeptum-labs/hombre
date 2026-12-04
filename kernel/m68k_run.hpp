@@ -65,6 +65,11 @@ void m68k_pointer_tick();
 void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& drives,
                       const char* path, const char* args);
 
+// Points a floppy drive's model at a new image, or at none, before the image
+// it held is given back. Ignored outside boot-block mode, where the model
+// holds no image.
+void set_floppy_model_image(u32 drive, const u8* image, u32 bytes);
+
 // Runs the boot block of the disk in DF0: as trackdisk.device hands it over:
 // opens the device, reads the first 1024 bytes and calls the code at offset
 // 12 with A1 at the request and A6 at SysBase. The machine is the program's

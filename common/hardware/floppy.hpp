@@ -77,6 +77,12 @@ private:
 
     bool ensure_track(const Drive& drive);
     u16 word_at(u32 position) const;
+    // An image may be replaced on another processor while disk DMA reads it:
+    // every access to the drives and the track is under this lock, and the
+    // replacement waits for a read in hand before the old pages are given
+    // back.
+    void lock() const;
+    void unlock() const;
 
     // No initialisers: a static instance stays constant initialised, and
     // reset() sets every one before use.
@@ -89,6 +95,7 @@ private:
     u32 cached_track_;
     const u8* cached_image_;
     u32 cached_bytes_;
+    mutable u32 lock_;
     u8 track_[kFloppyMaxTrackBytes];
 };
 

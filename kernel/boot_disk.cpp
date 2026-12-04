@@ -464,9 +464,11 @@ void start_floppy_units() {
 void remember_image(u32 n, const Image& image) {
     drive_images[n] = image;
     set_floppy_unit(n);
+    set_floppy_model_image(n, image.data, static_cast<u32>(image.bytes));
 }
 
 void forget_image(PhysAllocator& phys_pages, u32 n) {
+    set_floppy_model_image(n, nullptr, 0);
     free_image(phys_pages, drive_images[n]);
     drive_images[n] = Image{};
     set_floppy_unit(n);

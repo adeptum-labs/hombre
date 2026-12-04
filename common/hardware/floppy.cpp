@@ -117,6 +117,18 @@ u32 floppy_mfm_track(const u8* image, u32 bytes, u32 track, u8* out, u32 capacit
     return track_bytes;
 }
 
+void FloppyDrives::lock() const {
+    u32 expected = 0;
+    while (!__atomic_compare_exchange_n(&lock_, &expected, 1, false, __ATOMIC_ACQUIRE,
+                                        __ATOMIC_RELAXED)) {
+        expected = 0;
+    }
+}
+
+void FloppyDrives::unlock() const {
+    __atomic_store_n(&lock_, 0, __ATOMIC_RELEASE);
+}
+
 void FloppyDrives::reset() {
     for (Drive& drive : drives_) {
         drive = Drive{};
@@ -129,22 +141,25 @@ void FloppyDrives::reset() {
     cached_track_ = 0;
     cached_image_ = nullptr;
     cached_bytes_ = 0;
+    lock_ = 0;
 }
 
 void FloppyDrives::set_image(u32 drive, const u8* image, u32 bytes) {
-    if (drive >= kDrives) {
-        return;
+    lock();
+    if (drive < kDrives) {
+        drives_[drive] = Drive{};
+        drives_[drive].image = image;
+        drives_[drive].bytes = bytes;
+        track_bytes_ = 0;
+        cached_track_ = 0;
+        cached_image_ = nullptr;
+        cached_bytes_ = 0;
     }
-    drives_[drive] = Drive{};
-    drives_[drive].image = image;
-    drives_[drive].bytes = bytes;
-    track_bytes_ = 0;
-    cached_track_ = 0;
-    cached_image_ = nullptr;
-    cached_bytes_ = 0;
+    unlock();
 }
 
 void FloppyDrives::write_prb(u8 value) {
+    lock();
     const u8 old = prb_;
     prb_ = value;
     side_ = (value & 0x04) == 0 ? 1 : 0;
@@ -173,22 +188,24 @@ void FloppyDrives::write_prb(u8 value) {
             }
         }
     }
+    unlock();
 }
 
 u8 FloppyDrives::status() const {
+    lock();
     u8 levels = 0x3C;
-    if (selected_ >= kDrives || drives_[selected_].image == nullptr ||
-        drives_[selected_].bytes == 0) {
-        return levels;
+    if (selected_ < kDrives && drives_[selected_].image != nullptr &&
+        drives_[selected_].bytes != 0) {
+        const Drive& drive = drives_[selected_];
+        levels &= static_cast<u8>(~0x08);  // /WPRO low: the images are read-only
+        if (drive.cylinder == 0) {
+            levels &= static_cast<u8>(~0x10);  // /TK0 low
+        }
+        if (drive.motor) {
+            levels &= static_cast<u8>(~0x20);  // /RDY low
+        }
     }
-    const Drive& drive = drives_[selected_];
-    levels &= static_cast<u8>(~0x08);  // /WPRO low: the images are read-only
-    if (drive.cylinder == 0) {
-        levels &= static_cast<u8>(~0x10);  // /TK0 low
-    }
-    if (drive.motor) {
-        levels &= static_cast<u8>(~0x20);  // /RDY low
-    }
+    unlock();
     return levels;
 }
 
@@ -210,42 +227,45 @@ bool FloppyDrives::ensure_track(const Drive& drive) {
 }
 
 bool FloppyDrives::begin_read(bool word_sync, u16 sync) {
+    lock();
     reading_ = kDrives;
-    if (selected_ >= kDrives || !ensure_track(drives_[selected_])) {
-        return false;
-    }
-    const u32 words = track_bytes_ / 2;
-    u32 position = drives_[selected_].word_position % words;
-    if (word_sync) {
-        u32 found = 0;
-        for (; found < words; ++found) {
-            if (word_at((position + found) % words) == sync) {
-                break;
+    bool ok = selected_ < kDrives && ensure_track(drives_[selected_]);
+    if (ok) {
+        const u32 words = track_bytes_ / 2;
+        u32 position = drives_[selected_].word_position % words;
+        if (word_sync) {
+            u32 found = 0;
+            for (; found < words; ++found) {
+                if (word_at((position + found) % words) == sync) {
+                    break;
+                }
+            }
+            ok = found != words;
+            if (ok) {
+                position = (position + found + 1) % words;
             }
         }
-        if (found == words) {
-            return false;
+        if (ok) {
+            drives_[selected_].word_position = position;
+            reading_ = selected_;
         }
-        position = (position + found + 1) % words;
     }
-    drives_[selected_].word_position = position;
-    reading_ = selected_;
-    return true;
+    unlock();
+    return ok;
 }
 
 bool FloppyDrives::next_word(u16& out) {
-    if (reading_ >= kDrives) {
-        return false;
+    lock();
+    bool ok = reading_ < kDrives && track_bytes_ != 0;
+    if (ok) {
+        Drive& drive = drives_[reading_];
+        const u32 words = track_bytes_ / 2;
+        drive.word_position %= words;
+        out = word_at(drive.word_position);
+        drive.word_position = (drive.word_position + 1) % words;
     }
-    Drive& drive = drives_[reading_];
-    const u32 words = track_bytes_ / 2;
-    if (words == 0) {
-        return false;
-    }
-    drive.word_position %= words;
-    out = word_at(drive.word_position);
-    drive.word_position = (drive.word_position + 1) % words;
-    return true;
+    unlock();
+    return ok;
 }
 
 u16 FloppyDrives::word_at(u32 position) const {
