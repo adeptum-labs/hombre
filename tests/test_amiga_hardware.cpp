@@ -360,6 +360,65 @@ void the_right_button_shows_in_potgor() {
     CHECK_EQ(r.hardware.read(0xDFF016, 2), 0xFF00u);
 }
 
+// A program decodes the stick from JOY1DAT: right and left are bits 1 and
+// 9, down and up whether bits 0 and 8 differ from them. Before a boot block
+// the register reads as it did with no model.
+void the_joystick_shows_in_joy1dat() {
+    Rig r;
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
+    r.hardware.set_boot_input(true);
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
+    for (u32 held = 0; held < 16; ++held) {
+        const bool up = (held & 1) != 0;
+        const bool down = (held & 2) != 0;
+        const bool left = (held & 4) != 0;
+        const bool right = (held & 8) != 0;
+        r.hardware.set_joystick(up, down, left, right);
+        const u32 value = r.hardware.read(0xDFF00C, 2);
+        CHECK_EQ((value & 0x0002u) != 0, right);
+        CHECK_EQ((value & 0x0200u) != 0, left);
+        CHECK_EQ((((value >> 1) ^ value) & 1u) != 0, down);
+        CHECK_EQ((((value >> 9) ^ (value >> 8)) & 1u) != 0, up);
+    }
+}
+
+// The mouse counters step each half of JOY0DAT, low byte X and high byte Y.
+void the_mouse_steps_joy0dat() {
+    Rig r;
+    r.hardware.set_boot_input(true);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
+    r.hardware.move_mouse(3, -2);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0xFE03u);
+    r.hardware.move_mouse(-5, 1);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0xFFFEu);
+}
+
+// The keyboard's byte is the key code rotated left and inverted, and the
+// fire button is low on CIA-A port A bit 7.
+void the_keyboard_and_fire_reach_cia_a() {
+    Rig r;
+    r.hardware.keyboard_key(0x65);
+    CHECK_EQ(r.hardware.read(0xBFEC01, 1), 0u);
+    r.hardware.set_boot_input(true);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0x80u);
+    r.hardware.set_joystick_fire(true);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
+    r.hardware.set_joystick_fire(false);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0x80u);
+
+    r.hardware.write(0xBFED01, 1,
+                     static_cast<u32>(Cia::kSetClear | Cia::kIcrSerial));
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u32>(CustomChips::kMasterEnable |
+                                      CustomChips::kPortsInterrupt));
+    r.hardware.keyboard_key(0x65);
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kPortsInterrupt,
+             static_cast<u32>(CustomChips::kPortsInterrupt));
+    CHECK_EQ(r.hardware.read(0xBFED01, 1), 0x88u);
+    CHECK_EQ(r.hardware.read(0xBFEC01, 1), 0x35u);
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kPortsInterrupt, 0u);
+}
+
 // VERTB is raised once a frame, stays raised until cleared, and may be set
 // by software besides.
 void vertical_blank_request_follows_the_frames() {
@@ -706,6 +765,9 @@ int main() {
     copper_and_display_registers_keep_what_was_written();
     the_left_button_shows_on_cia_a_port_a();
     the_right_button_shows_in_potgor();
+    the_joystick_shows_in_joy1dat();
+    the_mouse_steps_joy0dat();
+    the_keyboard_and_fire_reach_cia_a();
     vertical_blank_request_follows_the_frames();
     display_registers_store_with_their_masks();
     beam_reads_follow_the_clock();

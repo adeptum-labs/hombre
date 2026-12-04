@@ -54,6 +54,8 @@ void CustomChips::reset() {
     vblank_taken_.store(0);
     blit_end_us_.store(0);
     potgor_.store(kPotgorIdle);
+    joy0dat_.store(0);
+    joy1dat_.store(0);
     copcon_.store(0);
     for (u32 half = 0; half < 2; ++half) {
         cop1lc_[half].store(0);
@@ -101,6 +103,32 @@ void CustomChips::set_right_button(bool pressed) {
                           : kPotgorIdle);
 }
 
+void CustomChips::move_mouse(i32 dx, i32 dy) {
+    const u16 old = joy0dat_.load();
+    const u8 x = static_cast<u8>((old & 0xFF) + dx);
+    const u8 y = static_cast<u8>((old >> 8) + dy);
+    joy0dat_.store(static_cast<u16>(x | (u16{y} << 8)));
+}
+
+// JOY1DAT as a stick reads: right in bit 1 and left in bit 9, down as bit 0
+// differing from bit 1 and up as bit 8 differing from bit 9.
+void CustomChips::set_joystick(bool up, bool down, bool left, bool right) {
+    u16 value = 0;
+    if (right) {
+        value = static_cast<u16>(value | 0x0002);
+    }
+    if (left) {
+        value = static_cast<u16>(value | 0x0200);
+    }
+    if (down != right) {
+        value = static_cast<u16>(value | 0x0001);
+    }
+    if (up != left) {
+        value = static_cast<u16>(value | 0x0100);
+    }
+    joy1dat_.store(value);
+}
+
 void CustomChips::set_bplpt(u32 index, u32 addr) {
     Relaxed<u16>* words = bplpt_[index % kBitplanes];
     words[0].store(static_cast<u16>(addr >> 16));
@@ -122,6 +150,10 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
         }
         case VHPOSR:
             return static_cast<u16>(((video.line & 0xFFu) << 8) | (video.hpos & 0xFFu));
+        case JOY0DAT:
+            return joy0dat_.load();
+        case JOY1DAT:
+            return joy1dat_.load();
         case ADKCONR:
             return adkcon_.load();
         case POTGOR:

@@ -243,6 +243,32 @@ void only_enabled_sources_request() {
     CHECK_EQ(a.request_due(), Cia::kNever);
 }
 
+// A received byte waits in SDR and shows in ICR until it is read; a change
+// of CRA bit 6 lets the next one in.
+void serial_bytes_wait_in_sdr() {
+    Cia a;
+    reset_a(a);
+    a.write(Cia::ICR, static_cast<u8>(Cia::kSetClear | Cia::kIcrSerial), 0);
+    a.serial_input(0x35);
+    CHECK_EQ(a.request_due(), 0u);
+    CHECK_EQ(byte(a.read(Cia::ICR, 0)), 0x88u);
+    CHECK_EQ(byte(a.read(Cia::ICR, 0)), 0x88u);
+    CHECK_EQ(byte(a.read(Cia::SDR, 0)), 0x35u);
+    CHECK_EQ(byte(a.read(Cia::ICR, 0)), 0u);
+
+    a.write(Cia::CRA, Cia::kCrSpMode, 0);
+    a.write(Cia::CRA, 0, 0);
+    a.serial_input(0x36);
+    a.serial_input(0x37);
+    CHECK_EQ(byte(a.read(Cia::ICR, 0)), 0x88u);
+    CHECK_EQ(byte(a.read(Cia::SDR, 0)), 0x36u);
+    a.write(Cia::CRA, Cia::kCrSpMode, 0);
+    CHECK_EQ(byte(a.read(Cia::ICR, 0)), 0x88u);
+    a.write(Cia::CRA, 0, 0);
+    CHECK_EQ(byte(a.read(Cia::ICR, 0)), 0x88u);
+    CHECK_EQ(byte(a.read(Cia::SDR, 0)), 0x37u);
+}
+
 }  // namespace
 
 int main() {
@@ -258,5 +284,6 @@ int main() {
     other_registers_read_back_what_was_written();
     a_one_shot_timer_publishes_when_it_requests();
     only_enabled_sources_request();
+    serial_bytes_wait_in_sdr();
     return check::finish("test_cia");
 }

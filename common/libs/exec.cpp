@@ -4355,6 +4355,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     trap_stub_ = 0;
     exception_declined_ = false;
     machine_owner_ = 0;
+    poll_alone_ = false;
     if (!sched_.init(0) || !tasks_.reserve(0)) {
         LogLine().text("exec: no memory for the task table").send();
         m_ = nullptr;
@@ -8362,7 +8363,8 @@ void Exec::maybe_preempt() {
     }
     restart_forbid_clock(cur);
     const bool has_timers = has_pending_timers();
-    if (sched_.active_count() <= 1 && !has_timers && !pending_switch() && !must_leave()) {
+    if (sched_.active_count() <= 1 && !has_timers && !pending_switch() && !must_leave() &&
+        !poll_alone_) {
         return;
     }
     const bool slice_ended = poll_at_slice_end();

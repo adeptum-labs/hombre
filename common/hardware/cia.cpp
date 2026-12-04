@@ -47,6 +47,12 @@ void Cia::reset(u8 input_mask, u8 input_levels) {
     for (u32 reg = 0; reg < 16; ++reg) {
         shadow_[reg].store(0);
     }
+    sdr_.store(0);
+    serial_full_.store(0);
+    serial_unread_.store(0);
+    serial_used_.store(0);
+    serial_head_ = 0;
+    serial_count_ = 0;
     tod_offset_.store(0);
     tod_stopped_.store(0);
     tod_stopped_value_.store(0);
@@ -91,6 +97,45 @@ void Cia::set_inputs(u8 levels, u8 mask) {
     }
 }
 
+void Cia::serial_input(u8 value) {
+    busy_.lock();
+    serial_used_.store(1);
+    if (serial_count_ == kSerialCapacity) {
+        serial_head_ = static_cast<u8>((serial_head_ + 1) % kSerialCapacity);
+        --serial_count_;
+    }
+    serial_[(serial_head_ + serial_count_) % kSerialCapacity] = value;
+    ++serial_count_;
+    if (serial_full_.load() == 0) {
+        load_serial();
+    }
+    publish_request_due();
+    busy_.unlock();
+}
+
+// SDR full sets ICR bit 3, which stays reported until the guest reads the
+// byte, whatever it reads from ICR meanwhile.
+void Cia::load_serial() {
+    if (serial_count_ == 0) {
+        return;
+    }
+    sdr_.store(serial_[serial_head_]);
+    serial_head_ = static_cast<u8>((serial_head_ + 1) % kSerialCapacity);
+    --serial_count_;
+    serial_full_.store(1);
+    serial_unread_.store(1);
+    pending_.fetch_or(kIcrSerial);
+}
+
+u8 Cia::read_serial() {
+    if (serial_used_.load() == 0) {
+        return shadow_[SDR].load();
+    }
+    serial_unread_.store(0);
+    pending_.fetch_and(static_cast<u8>(~kIcrSerial));
+    return sdr_.load();
+}
+
 u8 Cia::read(u32 reg, u64 pulses, u64 eclocks) {
     busy_.lock();
     const u8 value = read_held(reg & kRegisterMask, pulses, eclocks);
@@ -109,6 +154,9 @@ u8 Cia::read_held(u32 reg, u64 pulses, u64 eclocks) {
     }
     if (reg == PRA) {
         return read_pra();
+    }
+    if (reg == SDR) {
+        return read_serial();
     }
     if (reg == ICR) {
         return read_icr();
@@ -133,10 +181,15 @@ u8 Cia::read_control(u32 reg) {
 }
 
 // Every source that has happened shows, enabled or not; the top bit says
-// whether an enabled one is among them. Reading clears them all.
+// whether an enabled one is among them. Reading clears them, but a serial
+// byte the guest has not read yet shows still.
 u8 Cia::read_icr() {
-    const u8 pending = pending_.load();
+    u8 pending = pending_.load();
     pending_.store(0);
+    if (serial_unread_.load() != 0) {
+        pending |= kIcrSerial;
+        pending_.store(kIcrSerial);
+    }
     const bool request = (pending & interrupt_mask_.load()) != 0;
     return static_cast<u8>(pending | (request ? kIcrIr : 0));
 }
@@ -228,7 +281,12 @@ void Cia::write_timer(u32 reg, u8 value, u64 eclocks) {
 
 void Cia::write_control(u32 reg, u8 value, u64 eclocks) {
     Timer& timer = reg == CRA ? timer_a_ : timer_b_;
+    const u8 old = shadow_[reg].load();
     shadow_[reg].store(value);
+    if (reg == CRA && ((old ^ value) & kCrSpMode) != 0 && serial_unread_.load() == 0) {
+        serial_full_.store(0);
+        load_serial();
+    }
     if ((value & kCrLoad) != 0) {
         timer.count.store(timer.latch.load());
         timer.since.store(eclocks);

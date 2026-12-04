@@ -6289,6 +6289,24 @@ void level_three_enters_at_its_vector_below_level_six() {
     CHECK_EQ(r.get16(r.cpu().a[7]) & 0x0700u, 0x0300u);
 }
 
+// The ports level enters at $68, below level 3, and a zero handler takes it
+// nowhere.
+void level_two_enters_at_its_vector() {
+    Rig r;
+    make_test_task(r);
+    r.code(kCode, {0x7201, 0x4EF8, 0x0400});  // MOVEQ #1,D1 ; JMP $400.w
+    r.code(kSub, {0x40C2, 0x4E73});           // MOVE SR,D2 ; RTE
+    r.cpu().sr = 0x2000;
+    r.cpu().pc = kCode;
+    r.put32(0x68, 0);
+    CHECK(!g_exec.enter_interrupt(2));
+    CHECK_EQ(r.cpu().pc, kCode);
+    r.put32(0x68, kSub);
+    CHECK(g_exec.enter_interrupt(2));
+    CHECK_EQ(r.cpu().pc, kSub);
+    CHECK_EQ(r.cpu().sr & 0x0700u, 0x0200u);
+}
+
 // A task that owns the machine takes TRAP #0 through the vector table: a
 // 68000 6-byte frame, supervisor mode, and RTE back to the instruction after
 // the TRAP.
@@ -9926,6 +9944,7 @@ int main() {
     an_exception_goes_to_the_tasks_trap_code();
     an_interrupt_enters_the_handler_at_its_autovector();
     level_three_enters_at_its_vector_below_level_six();
+    level_two_enters_at_its_vector();
     a_trap_goes_through_the_vector_of_the_machine_owner();
     an_illegal_goes_through_the_vector_of_the_machine_owner();
     a_task_without_the_machine_keeps_its_trap_code();

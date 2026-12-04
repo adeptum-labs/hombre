@@ -219,6 +219,8 @@ constinit VideoStandard copper_beam_standard = VideoStandard::Ntsc;
 constinit bool machine_owns_display = false;
 // A boot block is running and the floppy model holds the drive images.
 constinit bool floppy_model_live = false;
+// A boot block is running and the host's keyboard and mouse drive the chips.
+constinit bool boot_input_live = false;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
@@ -700,6 +702,10 @@ void poll_mouse() {
     i32 wheel = 0;
     for (u32 i = 0; i < count; ++i) {
         const MouseSample& sample = samples[i];
+        if (boot_input_live) {
+            amiga_hardware.move_mouse(sample.dx, sample.dy);
+            continue;
+        }
         if (input_device.chain_active()) {
             submit_mouse_sample(sample);
             raw_mouse_buttons = sample.buttons;
@@ -1135,6 +1141,26 @@ void input_event(void*, const InputEventData& e) {
     }
 }
 
+// The cursor keys and the fire keys as the joystick in port 2: the keys a HID
+// report holds, so a key that comes up clears its switch.
+void feed_boot_keyboard(const u8* report, const RawKeyEvent* events, usize event_count) {
+    for (usize k = 0; k < event_count; ++k) {
+        amiga_hardware.keyboard_key(events[k].code);
+    }
+    constexpr u8 kUsageLeft = 0x50;
+    constexpr u8 kUsageRight = 0x4F;
+    constexpr u8 kUsageDown = 0x51;
+    constexpr u8 kUsageUp = 0x52;
+    constexpr u8 kUsageSpace = 0x2C;
+    const u8* slots = report + 2;
+    amiga_hardware.set_joystick(slots_have_key(slots, kUsageUp),
+                                slots_have_key(slots, kUsageDown),
+                                slots_have_key(slots, kUsageLeft),
+                                slots_have_key(slots, kUsageRight));
+    amiga_hardware.set_joystick_fire((report[0] & kModRCtrl) != 0 ||
+                                     slots_have_key(slots, kUsageSpace));
+}
+
 // Reads the keyboard and routes each decoded byte to the active console:
 // Ctrl+C signals that console's shell process, Ctrl+\ ends its console
 // input, and every other byte waits for the console's reader or line editor.
@@ -1154,6 +1180,13 @@ void poll_keys() {
         const usize count = typed_decoder.feed(report, chars, sizeof(chars));
         RawKeyEvent events[RawKeyTracker::kMaxEvents];
         const usize event_count = raw_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
+        if (boot_input_live) {
+            feed_boot_keyboard(report, events, event_count);
+            for (usize s = 0; s < KeyDecoder::kKeySlots; ++s) {
+                prev_key_slots[s] = slots[s];
+            }
+            continue;
+        }
         update_peek_qualifier();
         if (input_device.chain_active()) {
             submit_keys(report, events, event_count);
@@ -1322,6 +1355,13 @@ void task_host_poll(void*) {
         return;
     }
     task_polls = task_polls + 1;
+    // A boot block's program has no intuition, console or dos to look after.
+    if (boot_input_live) {
+        poll_mouse();
+        poll_keys();
+        pump_audio();
+        return;
+    }
     intuition.flush_palette();
     poll_mouse();
     poll_keys();
@@ -1701,8 +1741,28 @@ bool level_six_requested(u64 eclocks) {
            amiga_hardware.cia_b().requesting(eclocks);
 }
 
+// Whether a level 2 interrupt reaches the processor at eclocks: the ports
+// line, from CIA-A's keyboard or INTREQ. A boot block's keyboard is the only
+// source Hombre puts there.
+bool level_two_requested(u64 eclocks) {
+    if (!boot_input_live) {
+        return false;
+    }
+    CustomChips& chips = amiga_hardware.custom();
+    const u16 wanted = CustomChips::kMasterEnable | CustomChips::kPortsInterrupt;
+    if ((chips.intena() & wanted) != wanted) {
+        return false;
+    }
+    u32 handler = 0;
+    if (!machine.mem.read32(0x68, handler) || handler == 0 || (handler & 1) != 0) {
+        return false;
+    }
+    return (chips.intreq() & CustomChips::kPortsInterrupt) != 0 ||
+           amiga_hardware.cia_a().requesting(eclocks);
+}
+
 // Whether a level 3 interrupt reaches the processor in frame: the vertical
-// blank, once a frame. Only levels 3 and 6 are taken; Hombre's own
+// blank, once a frame. Only levels 2, 3 and 6 are taken; Hombre's own
 // interrupts serve the rest, and exec's vertical blank servers run as
 // before beside the program's handler.
 bool level_three_requested(u64 frame) {
@@ -1718,15 +1778,16 @@ void raise_program_interrupt() {
     VideoNow now{};
     if (owner == 0 || !task_cores_self(core) || running_task() != owner ||
         !g_video_timing.try_at(clock_us(), now) ||
-        (!level_six_requested(now.eclocks) && !level_three_requested(now.frames))) {
+        (!level_six_requested(now.eclocks) && !level_three_requested(now.frames) &&
+         !level_two_requested(now.eclocks))) {
         return;
     }
     jit.raise_interrupt(core);
 }
 
 // The translator's interrupt hook, with the lock held between two blocks.
-// Level 6 goes first; level 3 waits while its handler runs, and the mask
-// holds level 3 off there anyway.
+// Level 6 goes first, then 3, then 2; a handler's mask and the vectors hold
+// the rest off.
 void take_program_interrupt(void*) {
     const u32 owner = interrupt_owner;
     if (owner == 0 || running_task() != owner || exec.this_task() != owner) {
@@ -1738,6 +1799,9 @@ void take_program_interrupt(void*) {
     }
     if (level_three_requested(now.frames) && exec.enter_interrupt(3)) {
         amiga_hardware.custom().take_vertical_blank(now.frames);
+    }
+    if (level_two_requested(now.eclocks) && exec.enter_interrupt(2)) {
+        return;
     }
 }
 
@@ -2066,6 +2130,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
             }
         }
         floppy_model_live = true;
+        boot_input_live = true;
+        amiga_hardware.set_boot_input(true);
         machine_owns_display = true;
         constexpr u64 marks_pages = (sizeof(m68k::Jit::CodeMarks) + 4095) / 4096;
         const u64 marks = page_allocator->alloc_pages(marks_pages);
@@ -2883,6 +2949,7 @@ static void boot_task_body(void* arg) {
     }
     exec.set_this_task(task);
     exec.set_machine_owner(task);
+    exec.set_poll_alone(true);
     if (exec.multiprocessor()) {
         task_cores_start();
     }

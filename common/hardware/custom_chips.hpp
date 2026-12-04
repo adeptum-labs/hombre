@@ -49,6 +49,8 @@ public:
     static constexpr u32 DMACONR = 0x002;
     static constexpr u32 VPOSR = 0x004;
     static constexpr u32 VHPOSR = 0x006;
+    static constexpr u32 JOY0DAT = 0x00A;
+    static constexpr u32 JOY1DAT = 0x00C;
     static constexpr u32 ADKCONR = 0x010;
     static constexpr u32 POTGOR = 0x016;
     static constexpr u32 SERDATR = 0x018;
@@ -160,6 +162,10 @@ public:
     void write_word(u32 reg, u16 value, const VideoNow& video);
     // The right button of the mouse in port 1, which POTGOR shows.
     void set_right_button(bool pressed);
+    // The mouse in port 1 moves: its counters in JOY0DAT.
+    void move_mouse(i32 dx, i32 dy);
+    // The switches of the joystick in port 2, as JOY1DAT encodes them.
+    void set_joystick(bool up, bool down, bool left, bool right);
     // For the copper: starts the blit a BLTSIZE write of size asks for,
     // which run_blit then runs. A processor's BLTSIZE write runs its blit
     // whole instead, and does not wait for this one: a program waits for
@@ -237,6 +243,8 @@ private:
     // microseconds.
     Relaxed<u64> blit_end_us_;
     Relaxed<u16> potgor_;
+    Relaxed<u16> joy0dat_;
+    Relaxed<u16> joy1dat_;
     Relaxed<u16> copcon_;
     Relaxed<u16> cop1lc_[2];
     Relaxed<u16> cop2lc_[2];

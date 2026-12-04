@@ -951,6 +951,10 @@ public:
     // for none.
     void set_machine_owner(u32 task_addr);  // helper: scheduler internals
 
+    // Has the host polled at a slice's end even while only one task runs,
+    // for a program that never waits and reads its input from the chips.
+    void set_poll_alone(bool alone) { poll_alone_ = alone; }  // helper: scheduler internals
+
     // The running task's guest address.
     u32 this_task() const { return task_; }  // helper: reads exec's state
 
@@ -1595,6 +1599,7 @@ private:
     u32 task_ = 0;
     // The task whose exceptions go through the vector table, 0 for none.
     u32 machine_owner_ = 0;
+    bool poll_alone_ = false;
     u32 sig_alloc_ = 0x0000FFFF;  // while no task is set
     u32 signals_ = 0;             // while no task is set
     u32 port_signals_ = 0;        // mp_SigBit mask of live exec-created ports

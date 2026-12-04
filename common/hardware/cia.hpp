@@ -41,7 +41,7 @@
 // from which the chip requests an interrupt, which an interrupt handler
 // reads without the lock.
 //
-// TODO: timer B's counter and timer A inputs, and the serial port.
+// TODO: timer B's counter and timer A inputs.
 
 namespace hombre {
 
@@ -58,6 +58,7 @@ public:
     static constexpr u32 TODLO = 0x8;
     static constexpr u32 TODMID = 0x9;
     static constexpr u32 TODHI = 0xA;
+    static constexpr u32 SDR = 0xC;
     static constexpr u32 ICR = 0xD;
     static constexpr u32 CRA = 0xE;
     static constexpr u32 CRB = 0xF;
@@ -68,9 +69,11 @@ public:
     static constexpr u8 kIcrMask = 0x1F;
     static constexpr u8 kIcrTimerA = 0x01;
     static constexpr u8 kIcrTimerB = 0x02;
+    static constexpr u8 kIcrSerial = 0x08;
     static constexpr u8 kCrStart = 0x01;
     static constexpr u8 kCrRunMode = 0x08;
     static constexpr u8 kCrLoad = 0x10;
+    static constexpr u8 kCrSpMode = 0x40;
     static constexpr u64 kNever = ~u64{0};
 
     void reset(u8 input_mask, u8 input_levels);
@@ -88,6 +91,9 @@ public:
     // Drives the inputs of mask to levels, one bit at a time so that another
     // source's bits are not lost.
     void set_inputs(u8 levels, u8 mask);
+    // A byte the serial port has received. It waits in SDR until the guest
+    // changes CRA bit 6 after reading it, which lets the next one in.
+    void serial_input(u8 value);
 
 private:
     struct Timer {
@@ -102,10 +108,12 @@ private:
     static u32 rate_count(u64 pulses);
     u32 live_tod(u64 pulses);
     u8 read_pra();
+    u8 read_serial();
     u8 read_tod(u32 reg, u64 pulses);
     u8 read_timer(u32 reg);
     u8 read_control(u32 reg);
     u8 read_icr();
+    void load_serial();
     void write_tod(u32 reg, u8 value, u64 pulses);
     void write_timer(u32 reg, u8 value, u64 eclocks);
     void write_control(u32 reg, u8 value, u64 eclocks);
@@ -115,12 +123,21 @@ private:
     u64 due_of(Timer& timer, u8 flag);
     void publish_request_due();
 
+    static constexpr u32 kSerialCapacity = 64;
+
     Timer timer_a_;
     Timer timer_b_;
     Relaxed<u8> pending_;
     Relaxed<u8> input_mask_;
     Relaxed<u8> input_levels_;
     Relaxed<u8> shadow_[16];
+    Relaxed<u8> sdr_;
+    Relaxed<u8> serial_full_;
+    Relaxed<u8> serial_unread_;
+    Relaxed<u8> serial_used_;
+    u8 serial_[kSerialCapacity];
+    u8 serial_head_;
+    u8 serial_count_;
     Relaxed<u32> tod_offset_;
     Relaxed<u8> tod_stopped_;
     Relaxed<u32> tod_stopped_value_;
