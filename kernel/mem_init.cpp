@@ -25,6 +25,7 @@
 
 #include "../common/serial.hpp"
 #include "../common/spin_lock.hpp"
+#include "nx.hpp"
 #include "percpu.hpp"
 #include "write_combining.hpp"
 
@@ -62,16 +63,10 @@ u64* table_page_ptr(void* ctx, u64 phys) {
 // The MMIO window maps device memory no-execute, which needs EFER.NXE.
 // Returns false when the CPU has no NX bit.
 bool enable_nx() {
-    constexpr u32 efer_msr = 0xC0000080;
-    constexpr u32 efer_nxe = 1u << 11;
-    u32 eax = 0x80000001, ebx, ecx = 0, edx;
-    asm volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
-    if ((edx & (1u << 20)) == 0) {
+    if (!nx::supported()) {
         return false;
     }
-    u32 lo, hi;
-    asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(efer_msr));
-    asm volatile("wrmsr" : : "a"(lo | efer_nxe), "d"(hi), "c"(efer_msr));
+    nx::enable();
     return true;
 }
 

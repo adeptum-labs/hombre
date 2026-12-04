@@ -32,6 +32,7 @@
 #include "clock.hpp"
 #include "gdt.hpp"
 #include "idt.hpp"
+#include "nx.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
 
@@ -107,9 +108,55 @@ ap_trampoline_code:
     movl %eax, %cr4
     leal 0x1000(%ebx), %eax
     movl %eax, %cr3
+    # A firmware that left Execute Disable off keeps IA32_MISC_ENABLE's XD
+    # disable set and reports no NX, so EFER.NXE would fault. On a
+    # GenuineIntel processor, clear the disable and ask CPUID again. EBP
+    # holds the code's base while CPUID clobbers EBX; ESI becomes the answer.
+    movl %ebx, %ebp
+    xorl %esi, %esi
+    xorl %edi, %edi
+    xorl %eax, %eax
+    cpuid
+    cmpl $0x756E6547, %ebx
+    jne .Lap_vendor_done
+    cmpl $0x49656E69, %edx
+    jne .Lap_vendor_done
+    cmpl $0x6C65746E, %ecx
+    jne .Lap_vendor_done
+    movl $1, %edi
+.Lap_vendor_done:
+    movl $0x80000000, %eax
+    cpuid
+    cmpl $0x80000001, %eax
+    jb .Lap_nx_done
+    movl $0x80000001, %eax
+    xorl %ecx, %ecx
+    cpuid
+    testl $0x00100000, %edx
+    jnz .Lap_nx
+    testl %edi, %edi
+    jz .Lap_nx_done
+    movl $0x000001A0, %ecx
+    rdmsr
+    btrl $2, %edx
+    jnc .Lap_nx_done
+    wrmsr
+    movl $0x80000001, %eax
+    xorl %ecx, %ecx
+    cpuid
+    testl $0x00100000, %edx
+    jz .Lap_nx_done
+.Lap_nx:
+    movl $1, %esi
+.Lap_nx_done:
+    movl %ebp, %ebx
     movl $0xC0000080, %ecx
     rdmsr
-    orl $0x00000900, %eax
+    orl $0x00000100, %eax
+    testl %esi, %esi
+    jz .Lap_efer_done
+    orl $0x00000800, %eax
+.Lap_efer_done:
     wrmsr
     movl $0x80000031, %eax
     movl %eax, %cr0
@@ -524,6 +571,15 @@ extern "C" [[noreturn]] void ap_main(PerCpu& cpu) {
     const ApTrampolineParams boot = *ap_params;
     write_cr4(boot.cr4 & ~kCr4La57);
     write_cr0(boot.cr0);
+    // The kernel's tables mark device memory no-execute, so this CPU must
+    // turn NX on as the boot core did, clearing a firmware's XD disable
+    // first. One that cannot must not run them.
+    if (!nx::supported()) {
+        __atomic_store_n(&ap_mismatch, 1u, __ATOMIC_RELEASE);
+        for (;;) {
+            asm volatile("cli; hlt");
+        }
+    }
     // LMA is read-only and set by the CPU; the trampoline's LME and NXE stay
     // set while every other boot-core bit is copied.
     write_msr(kMsrEfer, (boot.efer | kEferLme | kEferNxe) & ~kEferLma);
