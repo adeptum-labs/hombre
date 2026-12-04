@@ -31,7 +31,7 @@ namespace {
 
 // Every line counts colour clocks 0 to 0xE2; NTSC's longer lines are
 // taken as the others.
-constexpr u32 kLineClocks = 227;
+constexpr u32 kLineClocks = kBeamLineClocks;
 // An instruction takes two fetches of two colour clocks each, and the
 // copper wakes from a WAIT a fetch after the beam reaches its place.
 constexpr u32 kInstructionClocks = 4;
@@ -85,19 +85,25 @@ bool reached(u64 pos, u16 first, u16 second) {
 
 // Reads a line's planes, as far as it shows them, and moves each pointer on
 // past them and its modulo. A word outside chip memory, or in the hardware's
-// addresses within it, reads 0.
-void fetch_planes(const CopperMemory& memory, CustomChips& chips, u32 line, BitplaneLine& out) {
+// addresses within it, reads 0; one a processor's blit has yet to write
+// reads as it was before. Returns the colour clocks the fetch takes.
+u32 fetch_planes(const CopperMemory& memory, const BlitShadow* shadow, CustomChips& chips,
+                 u32 line, BitplaneLine& out) {
     out.planes = 0;
     if (!in_vertical_window(chips.diwstrt(), chips.diwstop(), line)) {
-        return;
+        return 0;
     }
     const PlaneFetch fetch = plane_fetch(chips);
     begin_line(chips, fetch, out);
     for (u32 plane = 0; plane < fetch.planes; ++plane) {
         const u32 at = chips.bplpt(plane);
+        const BlitShadow* blits =
+            shadow != nullptr && shadow->touches(at, at + fetch.words * 2 - 2) ? shadow : nullptr;
         for (u32 word = 0; out.planes != 0 && word < fetch.words; ++word) {
             u16 value = 0;
-            if (!memory.read_word(at + word * 2, value)) {
+            const u32 addr = at + word * 2;
+            if ((blits == nullptr || !blits->unwritten(addr, value)) &&
+                !memory.read_word(addr, value)) {
                 value = 0;
             }
             out.data[plane][word] = value;
@@ -106,6 +112,7 @@ void fetch_planes(const CopperMemory& memory, CustomChips& chips, u32 line, Bitp
         const i32 step = static_cast<i32>(fetch.words * 2) + static_cast<i16>(modulo);
         chips.set_bplpt(plane, at + static_cast<u32>(step));
     }
+    return fetch.planes * fetch.words;
 }
 
 }
@@ -124,6 +131,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     pos_ = 0;
     line_ = 0;
     fetched_ = 0;
+    busy_ = 0;
     skip_ = false;
     stopped_ = false;
     out.lines = static_cast<u32>(end_ / kLineClocks);
@@ -278,8 +286,13 @@ void CopperBeam::fetch_lines_before(u64 pos) {
     }
 }
 
+// A processor's blits run on to where the line's fetch starts, through the
+// line before, which leaves them what its own fetch did not take.
 void CopperBeam::fetch_line(u32 line) {
-    fetch_planes(memory_, *chips_, line, out_->bitplanes[line]);
+    if (shadow_ != nullptr) {
+        shadow_->run_to(frame_ * end_ + u64{line} * kLineClocks + fetch_start(*chips_), busy_);
+    }
+    busy_ = fetch_planes(memory_, shadow_, *chips_, line, out_->bitplanes[line]);
 }
 
 void CopperBeam::change_colour(u16 colour) {
@@ -330,6 +343,12 @@ bool CopperLine::operator==(const CopperLine& other) const {
     return true;
 }
 
+u64 beam_clock(const StandardTiming& timing, u64 frame, u32 line, u32 hpos) {
+    const u64 lines = timing.lines_per_frame < kCopperMaxLines ? timing.lines_per_frame
+                                                                : kCopperMaxLines;
+    return frame * lines * kLineClocks + u64{line} * kLineClocks + hpos;
+}
+
 void run_copper_frame(const CopperMemory& memory, CustomChips& chips,
                       const StandardTiming& timing, CopperFrame& out, u64 frame) {
     CopperBeam beam;
@@ -348,7 +367,7 @@ void static_copper_frame(const CopperMemory& memory, CustomChips& chips,
         CopperLine& at = out.line[line];
         at.count = 1;
         at.segments[0] = CopperSegment{0, colour};
-        fetch_planes(memory, chips, line, out.bitplanes[line]);
+        (void)fetch_planes(memory, nullptr, chips, line, out.bitplanes[line]);
     }
 }
 

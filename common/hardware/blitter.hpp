@@ -47,6 +47,20 @@
 
 namespace hombre {
 
+// The words a blit writes through channel D, in the order it writes them:
+// words words a row for rows rows from first, each row step bytes on from
+// the one before, down through memory when descending; a step below twice
+// the words makes rows overlap. cycles is what the chips take over each
+// word. A blit that writes nothing has 0 words.
+struct BlitWrites {
+    u32 first;
+    u32 words;
+    u32 rows;
+    i32 step;
+    bool descending;
+    u32 cycles;
+};
+
 class Blitter {
 public:
     static constexpr u32 BLTCON0 = 0x040;
@@ -91,6 +105,9 @@ public:
     // BLTSIZE, with no other DMA competing: HRM Table 6-2's cycles a word
     // for the channels BLTCON0 uses, or 4 a pixel for a line.
     u32 cycles();
+    // The words a BLTSIZE write of size would have the blit write, as the
+    // registers stand.
+    BlitWrites writes(u16 size);
     // Whether every result word of the last blit was zero, as DMACONR's
     // BZERO shows.
     bool zero() { return zero_.load() != 0; }

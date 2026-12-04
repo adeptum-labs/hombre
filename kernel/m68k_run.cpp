@@ -213,6 +213,18 @@ constinit bool chipset_shown = false;
 constinit CopperBeam copper_beam{};
 constinit u64 copper_beam_frame = ~0ull;
 constinit VideoStandard copper_beam_standard = VideoStandard::Ntsc;
+// Held around the copper's run through its frame and its passage to the
+// next: the tick runs it on as the beam moves, and a processor that starts
+// a blit or reads the beam position brings it up to the beam first
+// (catch_up_beam).
+constinit IrqSpinLock<> copper_beam_lock{};
+// The processor's blits as the copper's bitplane fetches see them run, in
+// buffers from the heap: kBlitShadowWords words, as many as the largest
+// blit writes, 64 by 1024, and room for kBlitShadowBlits blits, some
+// frames' worth of a game's.
+constexpr u32 kBlitShadowWords = 64 * 1024;
+constexpr u32 kBlitShadowBlits = 512;
+constinit BlitShadow blit_shadow{};
 // A boot-block program owns the machine: its chip set picture stays shown
 // even when it turns the copper off.
 constinit bool machine_owns_display = false;
@@ -576,6 +588,9 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
     copper_frame = new (std::nothrow) CopperFrame{};
     copper_next = new (std::nothrow) CopperFrame{};
     copper_window = new (std::nothrow) WindowTracker{};
+    blit_shadow.set_buffer(new (std::nothrow) u16[kBlitShadowWords], kBlitShadowWords,
+                           new (std::nothrow) BlitShadow::Blit[kBlitShadowBlits],
+                           kBlitShadowBlits);
     if (bochs_vga_present()) {
         amiga_display.set_mode_switch(&bochs_vga_set_mode);
     }
@@ -1753,7 +1768,65 @@ u64 task_host_now_us(void*) {
     return clock_us();
 }
 
+// Brings the copper and the bitplane fetches up to the beam, now, under
+// the copper's lock: the lines the beam has passed then show chip memory as
+// it was when the beam passed them, as on the chips, and not as a processor
+// leaves it after; the tick alone fetches them up to a millisecond, some 16
+// lines, late. A frame the beam has left is run to its end; the tick makes
+// it the one to draw and starts the next, whose lines before now it fetches
+// as they were. True when the copper runs with the beam, and now says
+// where the beam is.
+bool catch_up_beam_locked(VideoNow& now) {
+    if (!copper_beam.started() || !program_copper_running() ||
+        !g_video_timing.try_at(clock_us(), now) || now.standard != copper_beam_standard ||
+        now.frames < copper_beam_frame) {
+        return false;
+    }
+    copper_beam.run_to_line(now.frames == copper_beam_frame ? now.line : kCopperMaxLines);
+    return true;
+}
+
+// Before a processor acts on the beam position it reads.
+void catch_up_beam() {
+    if (__atomic_load_n(&copper_beam_frame, __ATOMIC_RELAXED) == ~0ull) {
+        return;
+    }
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    VideoNow now{};
+    (void)catch_up_beam_locked(now);
+    copper_beam_lock.unlock(saved);
+}
+
+// Before a processor's BLTSIZE write of size runs its blit whole: the beam
+// comes up to now, and the bitplane fetches see the blit run from now on,
+// after the ones before it, as the chips would run it (BlitShadow). While
+// the chip set's picture is not the copper's, they see memory as it is.
+void begin_processor_blit(u16 size) {
+    if (__atomic_load_n(&copper_beam_frame, __ATOMIC_RELAXED) == ~0ull) {
+        return;
+    }
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    VideoNow now{};
+    if (catch_up_beam_locked(now)) {
+        const u32 chip_bytes =
+            machine.mem.size < m68k::kChipBytes ? machine.mem.size : m68k::kChipBytes;
+        blit_shadow.record(machine.mem.base, chip_bytes, amiga_hardware.custom().blit_writes(size),
+                           beam_clock(timing_of(now.standard), now.frames, now.line, now.hpos));
+    } else {
+        blit_shadow.clear();
+    }
+    copper_beam_lock.unlock(saved);
+}
+
+// The custom chip registers that report the beam position: VPOSR and
+// VHPOSR, read a byte or a word at a time.
+constexpr u32 kBeamRegistersStart = 0xDFF004;
+constexpr u32 kBeamRegistersEnd = 0xDFF008;
+
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
+    if (address >= kBeamRegistersStart && address < kBeamRegistersEnd) {
+        catch_up_beam();
+    }
     return static_cast<AmigaHardware*>(ctx)->read(address, bytes);
 }
 
@@ -1817,6 +1890,16 @@ void post_program_interrupt() {
 
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     const u32 reg = address - kCustomBase;
+    if (reg == CustomChips::BLTSIZE) {
+        begin_processor_blit(static_cast<u16>(bytes == 4 ? value >> 16 : value));
+    } else if (reg + 2 == CustomChips::BLTSIZE && bytes == 4) {
+        // BLTDPTL and BLTSIZE in one write: the blit's pointer first.
+        static_cast<AmigaHardware*>(ctx)->write(address, 2, value >> 16);
+        begin_processor_blit(static_cast<u16>(value));
+        static_cast<AmigaHardware*>(ctx)->write(address + 2, 2, value & 0xFFFF);
+        post_program_interrupt();
+        return;
+    }
     if (reg == CustomChips::INTENA && interrupt_owner == 0) {
         system_intena = amiga_hardware.custom().intena();
     }
@@ -3247,6 +3330,7 @@ void run_copper(const VideoNow& now) {
         finish_copper_frame();
         const u32 chip_bytes =
             machine.mem.size < m68k::kChipBytes ? machine.mem.size : m68k::kChipBytes;
+        copper_beam.see_blits(&blit_shadow);
         copper_beam.start(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
                           timing_of(now.standard), *copper_next, now.frames);
         copper_beam_frame = now.frames;
@@ -3387,6 +3471,9 @@ void follow_program_standard() {
 // Forbid too: shown while a program has the copper, the front screen again
 // once it gives it back.
 void chipset_tick() {
+    // A processor holds the copper's lock only to bring the copper up to
+    // the beam, with its interrupts off.
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
     if (!chipset_wanted()) {
         // A blit the copper started still ends, as on the chips.
         u32 blit_words = kBlitWordsPerTick;
@@ -3399,9 +3486,11 @@ void chipset_tick() {
         if (!chipset_shown) {
             copper_frame_number = ~0ull;
             copper_beam = CopperBeam{};
+            blit_shadow.clear();
             copper_beam_frame = ~0ull;
             copper_overscan = false;
         }
+        copper_beam_lock.unlock(saved);
         follow_system_standard();
         // A blit that ends asks for level 3.
         post_program_interrupt();
@@ -3410,6 +3499,7 @@ void chipset_tick() {
     follow_program_standard();
     VideoNow now{};
     if (!g_video_timing.try_at(clock_us(), now)) {
+        copper_beam_lock.unlock(saved);
         return;
     }
     if (program_copper_running()) {
@@ -3417,6 +3507,7 @@ void chipset_tick() {
     } else {
         run_static_copper(now);
     }
+    copper_beam_lock.unlock(saved);
     // A list that wrote INTREQ reaches the program now, not a tick later.
     post_program_interrupt();
     if (copper_drawn || copper_frame_number == ~0ull) {

@@ -79,6 +79,13 @@ u16 shifted(u16 word, u16& carry, u32 shift, bool descending) {
     return out;
 }
 
+// HRM Table 6-2's cycles a word for the channels BLTCON0 uses: two to
+// start with; B adds one, and C and D together another. A comes free.
+u32 cycles_per_word(u16 con0) {
+    static constexpr u8 kCyclesPerWord[16] = {2, 2, 2, 3, 3, 3, 3, 4, 2, 2, 2, 3, 3, 3, 3, 4};
+    return kCyclesPerWord[(con0 >> 8) & 0xF];
+}
+
 u32 step(u32 addr, bool descending) {
     return descending ? addr - 2 : addr + 2;
 }
@@ -221,9 +228,6 @@ bool Blitter::area_mode() {
 }
 
 u32 Blitter::cycles() {
-    // Two cycles a word to start with; B adds one, and C and D together
-    // another. A comes free.
-    static constexpr u8 kCyclesPerWord[16] = {2, 2, 2, 3, 3, 3, 3, 4, 2, 2, 2, 3, 3, 3, 3, 4};
     constexpr u32 kLineCycles = 4;
     const u16 size = bltsize_.load();
     const u32 rows = rows_of(size);
@@ -231,7 +235,22 @@ u32 Blitter::cycles() {
         return rows * kLineCycles;
     }
     const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
-    return rows * words * kCyclesPerWord[(con0_.load() >> 8) & 0xF];
+    return rows * words * cycles_per_word(con0_.load());
+}
+
+BlitWrites Blitter::writes(u16 size) {
+    const u16 con0 = con0_.load();
+    const i32 modulo = static_cast<i16>(modulos_[kChannelD].load());
+    if ((con0 & kUseD) == 0 || !area_mode()) {
+        return BlitWrites{};
+    }
+    const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
+    return BlitWrites{pointer(BLTDPTH),
+                      words,
+                      rows_of(size),
+                      static_cast<i32>(words * 2) + modulo,
+                      (con1_.load() & kDescending) != 0,
+                      cycles_per_word(con0)};
 }
 
 u32 Blitter::rows_of(u16 size) {

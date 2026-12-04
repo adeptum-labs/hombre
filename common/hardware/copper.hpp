@@ -26,6 +26,7 @@
 #include "../types.hpp"
 
 #include "bitplanes.hpp"
+#include "blit_shadow.hpp"
 #include "chipset.hpp"
 #include "custom_chips.hpp"
 
@@ -117,6 +118,10 @@ public:
     // The blitter's words the copper's blits may run from now on, until the
     // next call; unbounded until the first.
     void allow_blit_words(u32 words) { blit_words_ = words; }
+    // The processor's blits the fetches see run, from the next fetch on;
+    // none for memory as it is. Beam time counts this frame's colour clocks
+    // from frame times the frame's length.
+    void see_blits(BlitShadow* shadow) { shadow_ = shadow; }
 
 private:
     enum class Step { Next, Stop, Stall };
@@ -142,10 +147,17 @@ private:
     u64 pos_ = 0;
     u32 line_ = 0;
     u32 fetched_ = 0;
+    // The colour clocks the last line's fetch took.
+    u32 busy_ = 0;
+    BlitShadow* shadow_ = nullptr;
     bool skip_ = false;
     bool stopped_ = false;
     u32 blit_words_ = ~0u;
 };
+
+// The beam time of colour clock hpos of line in frame number frame of
+// timing, as a CopperBeam counts it for the processor's blits.
+u64 beam_clock(const StandardTiming& timing, u64 frame, u32 line, u32 hpos);
 
 // Runs the list at COP1LC for one frame of timing, which out receives, as
 // the video frame numbered frame. The registers it writes are the only other

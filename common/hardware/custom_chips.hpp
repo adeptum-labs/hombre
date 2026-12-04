@@ -193,6 +193,8 @@ public:
         return blitter_.busy();
     }
     bool blitter_busy() { return blitter_.busy(); }
+    // The words a BLTSIZE write of size would have the blit write.
+    BlitWrites blit_writes(u16 size) { return blitter_.writes(size); }
 
     u16 dmacon() { return dmacon_.load(); }
     Paula& paula() { return paula_; }
