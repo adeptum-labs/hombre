@@ -1,0 +1,156 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "../common/types.hpp"
+#include "framebuffer.hpp"
+
+namespace hombre {
+
+// The last 64 KiB of the serial log, kept without allocation. A writer
+// reserves its byte with an atomic count and stores it; several CPUs may
+// write at once, and no writer ever waits, so an exception or a panic can
+// add to it from a stopped machine.
+class BootLogRing {
+public:
+    static constexpr u32 kBytes = 64 * 1024;
+    static constexpr u32 kMask = kBytes - 1;
+
+    void put(char c) {
+        const u32 at = __atomic_fetch_add(&written_, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&data_[at & kMask], c, __ATOMIC_RELAXED);
+    }
+
+    // The number of characters ever put, and the first one the ring still
+    // holds. Both are absolute indices into the stream.
+    u32 written() const { return __atomic_load_n(&written_, __ATOMIC_ACQUIRE); }
+    u32 begin() const {
+        const u32 end = written();
+        return end > kBytes ? end - kBytes : 0;
+    }
+    u32 size() const {
+        const u32 end = written();
+        return end > kBytes ? kBytes : end;
+    }
+
+    char at(u32 index) const { return __atomic_load_n(&data_[index & kMask], __ATOMIC_RELAXED); }
+
+    struct Lines {
+        u32 start;
+        u32 length;
+    };
+
+    // The last `count` lines: the characters after the `count`-th newline
+    // before the end, with a final newline left off so a line that has ended
+    // is not replayed as an empty one. When the ring holds fewer lines, all
+    // of it is returned, the oldest line perhaps cut short. count 0 gives an
+    // empty span.
+    Lines last_lines(u32 count) const {
+        const u32 end = written();
+        const u32 first = end > kBytes ? end - kBytes : 0;
+        if (count == 0 || first == end) {
+            return Lines{end, 0};
+        }
+        u32 last = end;
+        if (at(last - 1) == '\n') {
+            --last;
+        }
+        u32 start = last;
+        u32 seen = 0;
+        while (start > first) {
+            --start;
+            if (at(start) != '\n') {
+                continue;
+            }
+            if (++seen == count) {
+                ++start;
+                break;
+            }
+        }
+        return Lines{start, last - start};
+    }
+
+private:
+    // Mutable so a const reader can load a byte atomically.
+    mutable char data_[kBytes]{};
+    mutable u32 written_ = 0;
+};
+
+// The scale of a text console over the whole screen: the largest of 2 to 4
+// that still gives it at least 64 columns and 20 rows, and 1 when no larger
+// one does.
+constexpr u32 boot_log_scale(u32 width, u32 height) {
+    for (u32 scale = 4; scale > 1; --scale) {
+        if (width / (8 * scale) >= 64 && height / (8 * scale) >= 20) {
+            return scale;
+        }
+    }
+    return 1;
+}
+
+namespace boot_log {
+
+// Starts recording every character the serial console writes. Call it at the
+// start of kmain; the ring then records for the rest of the run.
+void start();
+
+// The framebuffer a show draws into. Without one the ring still records, and
+// show draws nothing.
+void set_screen(Framebuffer fb);
+
+// Replays the ring's last lines into a text console over the whole screen and
+// mirrors every later serial line into it until stop_drawing. It takes no
+// lock and never waits for another CPU, so a trap, a panic or the CPU that
+// stopped the others can call it.
+void show();
+
+// Whether the log is on screen.
+bool shown();
+
+// The Amiga display takes the framebuffer: the ring keeps recording, but the
+// log is no longer drawn and Shift no longer shows it.
+void stop_drawing();
+
+// Whether a keyboard report turns the log on: a Shift that goes down while
+// the kernel boots. `report` is a HID boot keyboard report, as the USB and
+// PS/2 drivers hand it on.
+void key_report(const u8 report[8]);
+
+// Called after the hardware report and again before a program takes the
+// machine, so a log that Shift showed can be photographed: waits for one
+// more key press, then returns. Does nothing unless Shift showed the log,
+// and nothing when no keyboard is ready.
+void wait_after_hardware_report();
+
+// Lets Shift show the log again for a sad disk, which can follow the Amiga
+// display.
+void sad_disk_ready();
+
+// Pumps the keyboard queues while the boot waits with nothing else to do, so
+// a Shift still reaches key_report.
+void poll_input();
+
+}
+
+}

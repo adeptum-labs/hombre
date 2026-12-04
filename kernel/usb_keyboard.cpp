@@ -29,6 +29,7 @@
 #include "../common/format.hpp"
 #include "../common/irq_ring.hpp"
 #include "../common/serial.hpp"
+#include "boot_log.hpp"
 #include "pci.hpp"
 #include "ps2.hpp"
 #include "xhci.hpp"
@@ -208,6 +209,7 @@ void usb_attach_ps2(bool keyboard, bool mouse, const char* keyboard_line) {
 }
 
 bool usb_queue_key_report(const u8 report[8]) {
+    boot_log::key_report(report);
     KeyReport item{};
     __builtin_memcpy(item.bytes, report, sizeof item.bytes);
     return key_reports.push(item);

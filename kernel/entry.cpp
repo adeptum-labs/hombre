@@ -27,6 +27,7 @@
 #include "apic.hpp"
 #include "boot_disk.hpp"
 #include "boot_framebuffer.hpp"
+#include "boot_log.hpp"
 #include "clock.hpp"
 #include "framebuffer.hpp"
 #include "gdt.hpp"
@@ -167,6 +168,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
     smp_register_boot_cpu(bsp_cpu);
 
     serial::init();
+    boot_log::start();
     if (info == nullptr || info->magic != boot_info_magic ||
         info->version != boot_info_version) {
         serial::write("kernel: unexpected boot info\n");
@@ -175,6 +177,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
 
     if (info->fb.phys != 0) {
         Framebuffer fb = make_framebuffer(*info);
+        boot_log::set_screen(fb);
         if (!splash_show(fb)) {
             fb.fill(0x000000);
         }
@@ -262,6 +265,8 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
         }
         boot_disk_run(*info, phys_pages, mmio);
     }
+    // The machine stops here: the log the ring holds stays on screen.
+    boot_log::show();
     serial::write("halting\n");
     halt_cpu();
 }

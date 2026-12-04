@@ -23,12 +23,14 @@
 
 #include "boot_disk.hpp"
 #include "boot_framebuffer.hpp"
+#include "boot_log.hpp"
 #include "bochs_vga.hpp"
 #include "clock.hpp"
 #include "ahci.hpp"
 #include "disk.hpp"
 #include "hard_disks.hpp"
 #include "hda.hpp"
+#include "hw_report.hpp"
 #include "nvme.hpp"
 #include "ps2.hpp"
 #include "usb_keyboard.hpp"
@@ -106,31 +108,6 @@ void free_image(PhysAllocator& phys_pages, const Image& image) {
     if (image.phys != 0) {
         phys_pages.free_pages(image.phys, image.pages);
     }
-}
-
-// Prints value in lowercase hex, zero padded to at least `digits` digits.
-void write_hex_padded(u64 value, u32 digits) {
-    char text[17];  // 16 hex digits for u64 max, plus the terminator
-    const usize count = format_u64(text, sizeof(text), value, 16);
-    for (usize i = count; i < digits; ++i) {
-        serial::write_char('0');
-    }
-    serial::write(text);
-}
-
-bool log_pci_function(void*, PciAddress address, u16 vendor, u16 device) {
-    serial::write("pci: ");
-    write_hex_padded(address.bus, 2);
-    serial::write(":");
-    write_hex_padded(address.device, 2);
-    serial::write(".");
-    write_hex_padded(address.function, 1);
-    serial::write(" ");
-    write_hex_padded(vendor, 4);
-    serial::write(":");
-    write_hex_padded(device, 4);
-    serial::write("\n");
-    return false;
 }
 
 // Starts a drive's device. Logs one line, after the prefix, and returns
@@ -601,20 +578,32 @@ void floppy_reload(Dos* dos, u32 n) {
     remember_image(n, image);
 }
 
-// Takes the screen over from the splash for the sad disk.
+// Takes the screen over from the splash for the sad disk, unless the boot
+// log is already on it.
 Framebuffer start_sad_disk(const BootInfo& info) {
     splash_end();
     Framebuffer fb = make_framebuffer(info);
-    fb.fill_rect(0, 0, fb.width(), fb.height(), 0x000000);
+    if (!boot_log::shown()) {
+        fb.fill_rect(0, 0, fb.width(), fb.height(), 0x000000);
+    }
     return fb;
 }
 
-// Nothing can be started and nothing watched: the sad disk weeps for good.
+// Nothing can be started and nothing watched: the sad disk weeps for good,
+// until Shift shows the boot log in its place.
 [[noreturn]] void halt_with_sad_disk(const BootInfo& info) {
     serial::write("halting\n");
     Framebuffer fb = start_sad_disk(info);
+    boot_log::sad_disk_ready();
     for (u32 frame = 0;; ++frame) {
-        SadDisk(frame).paint(fb);
+        boot_log::poll_input();
+        if (!boot_log::shown()) {
+            SadDisk(frame).paint(fb);
+            // Shift may have shown the log while this frame was painted.
+            if (boot_log::shown()) {
+                boot_log::show();
+            }
+        }
         delay_us(kSadDiskFrameUs);
     }
 }
@@ -624,6 +613,7 @@ Framebuffer start_sad_disk(const BootInfo& info) {
 Image wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio,
                             PciAddress address, BootDiskVerdict& verdict) {
     Framebuffer fb = start_sad_disk(info);
+    boot_log::sad_disk_ready();
     serial::write("disk: DF0: waiting for another disk\n");
     const bool watching = floppy_scratch_start(phys_pages);
     u64 signature = 0;
@@ -632,7 +622,13 @@ Image wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages, Mmi
     }
     constexpr u32 kFramesPerPoll = media_poll_us / kSadDiskFrameUs;
     for (u32 frame = 0;; ++frame) {
-        SadDisk(frame).paint(fb);
+        boot_log::poll_input();
+        if (!boot_log::shown()) {
+            SadDisk(frame).paint(fb);
+            if (boot_log::shown()) {
+                boot_log::show();
+            }
+        }
         delay_us(kSadDiskFrameUs);
         u64 changed = 0;
         if (frame % kFramesPerPoll != 0 || !watching || !drive_devices[0].refresh_capacity() ||
@@ -659,7 +655,14 @@ Image wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages, Mmi
 void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio) {
     disk_allocator = &phys_pages;
     start_floppy_units();
-    pci_scan(&log_pci_function, nullptr);
+    // The keyboard and the audio controller come up before the disks are
+    // looked at: a boot that ends at the sad disk can still show the log,
+    // and the hardware report has the codecs to describe.
+    usb_keyboard_start(mmio, phys_pages);
+    ps2_init();
+    hda_init(mmio, phys_pages);
+    log_hardware_report(info);
+    boot_log::wait_after_hardware_report();
     splash_progress(3, kSplashKernelSteps);
 
     // Each floppy by its slot; a single device elsewhere is DF0: as before
@@ -756,9 +759,8 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         halt_with_sad_disk(info);
     }
     splash_progress(4, kSplashKernelSteps);
-    usb_keyboard_start(mmio, phys_pages);
-    ps2_init();
-    hda_init(mmio, phys_pages);
+    // The keyboard and the audio controller, step 5, came up before the
+    // disks were looked at.
     splash_progress(5, kSplashKernelSteps);
     BootDiskVerdict verdict{BootDiskKind::NotBootable, FsError::NotDos};
     bool df0 = false;
@@ -807,6 +809,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             drives.floppy_image[n] = drive_images[n].data;
             drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
         }
+        boot_log::wait_after_hardware_report();
         m68k_run_boot_block(info, phys_pages, drives);
     }
     if (!df0 && hard_boot_wins) {
@@ -844,6 +847,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     }
     floppy_watch_start(phys_pages, present);
     bochs_vga_init(mmio);
+    boot_log::wait_after_hardware_report();
     m68k_run_command(info, phys_pages, drives, "C:Version", "");
 }
 

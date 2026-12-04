@@ -50,8 +50,20 @@ inline void init() {
     outb(com1 + 4, 0x0B);  // DTR, RTS and OUT2
 }
 
+// Set once the port stayed busy for kSendTries looks: a machine without one
+// may read so, and what is written after that is not sent.
+inline volatile bool port_dead = false;
+constexpr u32 kSendTries = 1u << 20;
+
 inline void send(char c) {
-    while (!(inb(com1 + 5) & line_status_transmit_empty)) {
+    if (port_dead) {
+        return;
+    }
+    for (u32 tries = 0; !(inb(com1 + 5) & line_status_transmit_empty); ++tries) {
+        if (tries == kSendTries) {
+            port_dead = true;
+            return;
+        }
     }
     outb(com1, static_cast<u8>(c));
 }
@@ -117,6 +129,9 @@ inline void take_over() {
     if (mid_line) {
         send('\n');
         mid_line = false;
+        if (mirror != nullptr) {
+            mirror('\n');
+        }
     }
 }
 

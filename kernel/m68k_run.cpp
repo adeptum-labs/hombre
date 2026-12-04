@@ -77,6 +77,7 @@
 #include "bochs_vga.hpp"
 #include "apic.hpp"
 #include "boot_framebuffer.hpp"
+#include "boot_log.hpp"
 #include "clock.hpp"
 #include "code_region.hpp"
 #include "kheap.hpp"
@@ -571,11 +572,12 @@ AmigaDisplay::PointerAt shown_pointer_at() {
 // them: a 640 by 512 screen of six planes fits.
 constexpr u64 kPlaneCopyBytes = 256 * 1024;
 
-// Hands the framebuffer to the Amiga display: the kernel's text console
-// stops and the screen, when there is one, is painted in full. Without a
-// screen the system's view stays blank until a program takes the copper.
+// Hands the framebuffer to the Amiga display: the boot log stops drawing,
+// though its ring keeps recording, and the screen, when there is one, is
+// painted in full. Without a screen the system's view stays blank until a
+// program takes the copper.
 void start_amiga_display(const BootInfo& info, u32 screen) {
-    serial::mirror = nullptr;
+    boot_log::stop_drawing();
     splash_progress(kSplashKernelSteps, kSplashKernelSteps);
     splash_end();
     const Framebuffer fb = make_framebuffer(info);

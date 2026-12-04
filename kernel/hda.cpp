@@ -103,6 +103,7 @@ constexpr u32 kSetConverterFormat = 0x2;
 constexpr u32 kSetAmpGainMute = 0x3;
 
 constexpr u32 kParamVendorId = 0x00;
+constexpr u32 kParamSubsystemId = 0x01;
 constexpr u32 kParamNodeCount = 0x04;
 constexpr u32 kParamFunctionType = 0x05;
 constexpr u32 kParamWidgetCaps = 0x09;
@@ -207,6 +208,7 @@ struct Hda {
     u32 corb_wp = 0;
     u32 rirb_rp = 0;
     u32 codec = 0;
+    u16 codec_mask = 0;
     // Set by the first verb that gets no response; later verbs are not sent.
     bool no_response = false;
     u32 widgets_first = 0;
@@ -220,6 +222,41 @@ struct Hda {
 };
 
 constinit Hda hda{};
+
+// What the hardware report says about the codecs, read once the command
+// rings run and kept apart from Hda so it survives a later setup failure.
+constexpr u32 kMaxReportCodecs = 15;
+constexpr u32 kMaxReportGroups = 16;
+constexpr u32 kMaxReportPins = 64;
+
+struct ReportPin {
+    u8 node;
+    u32 config;
+};
+
+struct ReportGroup {
+    u8 node;
+    u8 type;
+    u8 pins_first;
+    u8 pin_count;
+};
+
+struct ReportCodec {
+    u8 address;
+    u16 vendor;
+    u16 device;
+    u16 subsystem_vendor;
+    u16 subsystem;
+    u8 groups_first;
+    u8 group_count;
+};
+
+constinit ReportCodec report_codecs[kMaxReportCodecs]{};
+constinit ReportGroup report_groups[kMaxReportGroups]{};
+constinit ReportPin report_pins[kMaxReportPins]{};
+constinit u32 report_codec_count = 0;
+constinit u32 report_group_count = 0;
+constinit u32 report_pin_count = 0;
 
 void cpu_pause() {
     asm volatile("pause");
@@ -435,6 +472,67 @@ void subordinate_nodes(u32 node, u32& first, u32& end) {
     first = (count >> 16) & 0xFFu;
     const u32 last = first + (count & 0xFFu);
     end = last < kMaxNodes ? last : kMaxNodes;
+}
+
+// Reads one codec's ids, function groups and pins into the report arrays,
+// asking each function group for its subordinate nodes. A codec that stops
+// answering is kept as far as it got.
+void capture_codec(u32 codec) {
+    hda.codec = codec;
+    hda.no_response = false;
+    if (report_codec_count == kMaxReportCodecs) {
+        return;
+    }
+    const u32 ids = parameter(0, kParamVendorId);
+    const u32 subsystem = parameter(0, kParamSubsystemId);
+    ReportCodec& report = report_codecs[report_codec_count++];
+    report = ReportCodec{static_cast<u8>(codec), static_cast<u16>(ids >> 16),
+                         static_cast<u16>(ids), static_cast<u16>(subsystem >> 16),
+                         static_cast<u16>(subsystem), static_cast<u8>(report_group_count), 0};
+    u32 first = 0;
+    u32 end = 0;
+    subordinate_nodes(0, first, end);
+    for (u32 node = first; node < end && !hda.no_response; ++node) {
+        const u32 type = parameter(node, kParamFunctionType) & 0xFFu;
+        if (hda.no_response || report_group_count == kMaxReportGroups) {
+            break;
+        }
+        ReportGroup& group = report_groups[report_group_count++];
+        group = ReportGroup{static_cast<u8>(node), static_cast<u8>(type),
+                            static_cast<u8>(report_pin_count), 0};
+        ++report.group_count;
+        u32 widget_first = 0;
+        u32 widget_end = 0;
+        subordinate_nodes(node, widget_first, widget_end);
+        for (u32 widget = widget_first; widget < widget_end && !hda.no_response; ++widget) {
+            const u32 caps = parameter(widget, kParamWidgetCaps);
+            if (hda.no_response) {
+                break;
+            }
+            if (widget_type(caps) != kWidgetPin || report_pin_count == kMaxReportPins) {
+                continue;
+            }
+            const u32 config = verb(widget, kGetConfigDefault, 0);
+            if (hda.no_response) {
+                break;
+            }
+            report_pins[report_pin_count++] =
+                ReportPin{static_cast<u8>(widget), config};
+            ++group.pin_count;
+        }
+    }
+}
+
+void capture_codecs() {
+    report_codec_count = 0;
+    report_group_count = 0;
+    report_pin_count = 0;
+    for (u32 codec = 0; codec < kMaxReportCodecs; ++codec) {
+        if ((hda.codec_mask & (1u << codec)) != 0) {
+            capture_codec(codec);
+        }
+    }
+    hda.no_response = false;
 }
 
 bool is_widget(u32 node) {
@@ -697,6 +795,7 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages) {
     if (codecs == 0) {
         return fail(pages, "no codec");
     }
+    hda.codec_mask = codecs;
     const u16 gcap = read<u16>(hda.regs, kGcap);
     if (output_streams(gcap) == 0) {
         return fail(pages, "controller has no output stream");
@@ -712,6 +811,7 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages) {
     if (!start_command_rings(dma)) {
         return fail(pages, "command rings do not start");
     }
+    capture_codecs();
     if (const char* error = setup_codec(static_cast<u32>(__builtin_ctz(codecs)))) {
         return fail(pages, error);
     }
@@ -751,6 +851,45 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx) {
     // new frames.
     memory_fence();
     hda.write_frame = at;
+}
+
+void hda_log_codecs() {
+    for (u32 c = 0; c < report_codec_count; ++c) {
+        const ReportCodec& codec = report_codecs[c];
+        serial::write("hda: codec ");
+        serial::write_dec(codec.address);
+        serial::write(" vendor 0x");
+        serial::write_hex(codec.vendor);
+        serial::write(" device 0x");
+        serial::write_hex(codec.device);
+        serial::write(" subsys 0x");
+        serial::write_hex(codec.subsystem_vendor);
+        serial::write_char(':');
+        serial::write_hex(codec.subsystem);
+        serial::write_char('\n');
+        for (u32 g = 0; g < codec.group_count; ++g) {
+            const ReportGroup& group = report_groups[codec.groups_first + g];
+            serial::write("hda: codec ");
+            serial::write_dec(codec.address);
+            serial::write(" fg 0x");
+            serial::write_hex(group.node);
+            serial::write(" type ");
+            serial::write_dec(group.type);
+            serial::write(" pins");
+            if (group.pin_count == 0) {
+                serial::write(" none");
+            }
+            for (u32 p = 0; p < group.pin_count; ++p) {
+                const ReportPin& pin = report_pins[group.pins_first + p];
+                serial::write(" 0x");
+                serial::write_hex(pin.node);
+                serial::write_char(':');
+                serial::write("0x");
+                serial::write_hex(pin.config);
+            }
+            serial::write_char('\n');
+        }
+    }
 }
 
 }

@@ -152,6 +152,13 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages);
 // True once hda_init has started the stream.
 bool hda_ready();
 
+// Writes the hardware report's codec lines: for every codec its vendor,
+// device and subsystem ids, and for every function group its type and pins,
+// each pin's node id and default configuration, several pins per line. What
+// the codecs answered during hda_init is kept even when the setup after it
+// failed, so this works without the stream.
+void hda_log_codecs();
+
 // Keeps the ring written kHdaLeadFrames ahead of the play position. `fill`
 // writes up to `frames` interleaved stereo frames to `out` and returns how
 // many it wrote; the rest is written as silence. Call it every few

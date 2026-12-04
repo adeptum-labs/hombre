@@ -62,6 +62,9 @@ public:
         clear();
     }
 
+    // The cells the console has, for a caller that replays text into it.
+    u32 rows() const { return rows_; }
+
     void put(char c) {
         if (cols_ == 0 || rows_ == 0) {
             return;

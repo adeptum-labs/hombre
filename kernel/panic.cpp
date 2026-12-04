@@ -25,6 +25,7 @@
 
 #include "../common/serial.hpp"
 #include "apic.hpp"
+#include "boot_log.hpp"
 #include "clock.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
@@ -100,6 +101,9 @@ void panic_begin() {
 
 [[noreturn]] void panic() {
     panic_begin();
+    // The other CPUs are stopped and the port taken over: the ring can be
+    // replayed without a lock, and the lines below mirror into it.
+    boot_log::show();
     serial::write("panic: cpu ");
     serial::write_dec(this_cpu().cpu_id);
     serial::write("\nsmp: stopped ");
