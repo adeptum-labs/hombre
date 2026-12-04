@@ -142,11 +142,12 @@ constexpr HdaSpan hda_fill_span(u32 play, u32 write) {
 }
 
 // Brings up the first High Definition Audio controller (PCI class 0x04,
-// subclass 0x03) for polling, finds a path from an output pin of its first
-// codec to a converter and starts the output stream on the ring, silent at
-// first. Returns false, logging why on the serial line, when there is no
-// controller, codec or path or a step fails; the controller is then left
-// in reset and its pages are given back.
+// subclass 0x03) for polling, finds the first codec with an audio function
+// group, drives a speaker or line out pin and a headphone pin through it and
+// starts the output stream on the ring, silent at first. Returns false,
+// logging why on the serial line, when there is no controller, codec or path
+// or a step fails; the controller is then left in reset and its pages are
+// given back.
 bool hda_init(MmioMapper& mmio, PhysAllocator& pages);
 
 // True once hda_init has started the stream.
@@ -161,8 +162,9 @@ void hda_log_codecs();
 
 // Keeps the ring written kHdaLeadFrames ahead of the play position. `fill`
 // writes up to `frames` interleaved stereo frames to `out` and returns how
-// many it wrote; the rest is written as silence. Call it every few
-// milliseconds: the ring holds 85 ms. Does nothing unless hda_ready().
+// many it wrote; the rest is written as silence. It also follows the
+// headphone jack about ten times a second. Call it every few milliseconds:
+// the ring holds 85 ms. Does nothing unless hda_ready().
 void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx);
 
 }

@@ -24,7 +24,9 @@
 #include "hda.hpp"
 
 #include "../common/serial.hpp"
+#include "../common/spin_lock.hpp"
 #include "clock.hpp"
+#include "hda_codec.hpp"
 #include "pci.hpp"
 
 namespace hombre {
@@ -33,6 +35,9 @@ namespace {
 
 constexpr u8 kPciClassOffset = 0x08;
 constexpr u8 kPciBar0Offset = 0x10;
+constexpr u8 kPciTselOffset = 0x44;
+constexpr u32 kPciTselMask = 0x7;
+constexpr u16 kIntelVendorId = 0x8086;
 constexpr u32 kPciCommandInterruptDisable = 1u << 10;
 // Class 0x04 (multimedia) and subclass 0x03 (High Definition Audio), above
 // the programming interface and the revision.
@@ -89,66 +94,6 @@ constexpr u8 kSdReset = 1u << 0;
 constexpr u8 kSdRun = 1u << 1;
 constexpr u8 kSdStatusClear = 0x1C;  // BCIS, FIFOE and DESE
 
-// Verbs and the parameters of GET_PARAMETER.
-constexpr u32 kGetParameter = 0xF00;
-constexpr u32 kGetConnectionEntry = 0xF02;
-constexpr u32 kSetConnectionSelect = 0x701;
-constexpr u32 kSetPowerState = 0x705;
-constexpr u32 kSetChannelStreamId = 0x706;
-constexpr u32 kSetPinControl = 0x707;
-constexpr u32 kGetEapd = 0xF0C;
-constexpr u32 kSetEapd = 0x70C;
-constexpr u32 kGetConfigDefault = 0xF1C;
-constexpr u32 kSetConverterFormat = 0x2;
-constexpr u32 kSetAmpGainMute = 0x3;
-
-constexpr u32 kParamVendorId = 0x00;
-constexpr u32 kParamSubsystemId = 0x01;
-constexpr u32 kParamNodeCount = 0x04;
-constexpr u32 kParamFunctionType = 0x05;
-constexpr u32 kParamWidgetCaps = 0x09;
-constexpr u32 kParamPinCaps = 0x0C;
-constexpr u32 kParamInAmpCaps = 0x0D;
-constexpr u32 kParamConnectionLength = 0x0E;
-constexpr u32 kParamOutAmpCaps = 0x12;
-
-constexpr u32 kAudioFunctionGroup = 0x01;
-constexpr u32 kPowerD0 = 0;
-constexpr u32 kConnectionLongForm = 1u << 7;
-constexpr u32 kConnectionCountMask = 0x7Fu;
-
-constexpr u32 kWidgetTypeShift = 20;
-constexpr u32 kWidgetOutput = 0x0;
-constexpr u32 kWidgetMixer = 0x2;
-constexpr u32 kWidgetSelector = 0x3;
-constexpr u32 kWidgetPin = 0x4;
-constexpr u32 kWidgetInAmp = 1u << 1;
-constexpr u32 kWidgetOutAmp = 1u << 2;
-constexpr u32 kWidgetOwnAmpCaps = 1u << 3;
-constexpr u32 kWidgetConnectionList = 1u << 8;
-constexpr u32 kWidgetDigital = 1u << 9;
-constexpr u32 kWidgetPowerControl = 1u << 10;
-
-constexpr u32 kPinHeadphoneDrive = 1u << 3;
-constexpr u32 kPinOutput = 1u << 4;
-constexpr u32 kPinEapd = 1u << 16;
-constexpr u32 kPinControlOut = 1u << 6;
-constexpr u32 kPinControlHeadphone = 1u << 7;
-constexpr u32 kEapdEnable = 1u << 1;
-
-constexpr u32 kConfigPortShift = 30;
-constexpr u32 kConfigPortNone = 1;
-constexpr u32 kConfigDeviceShift = 20;
-constexpr u32 kDeviceLineOut = 0x0;
-constexpr u32 kDeviceSpeaker = 0x1;
-constexpr u32 kDeviceHeadphone = 0x2;
-constexpr u32 kPreferredDevices[] = {kDeviceLineOut, kDeviceSpeaker, kDeviceHeadphone};
-
-// Node ids are seven bits wide in a command.
-constexpr u32 kMaxNodes = 128;
-// A pin, at most three mixers or selectors, and the converter.
-constexpr u32 kMaxPathNodes = 5;
-
 constexpr u64 kResetTimeoutUs = 100000;
 // The link is held in reset for at least four frames of 20.8 us.
 constexpr u64 kLinkResetHoldUs = 100;
@@ -159,6 +104,8 @@ constexpr u64 kCodecWakeUs = 1000;
 constexpr u64 kPointerResetUs = 1000;
 constexpr u64 kVerbTimeoutUs = 100000;
 constexpr u64 kPowerSettleUs = 10000;
+// The headphone jack is looked at about ten times a second.
+constexpr u64 kSensePollUs = 100000;
 
 // One page holds the CORB (up to 256 four-byte entries), the RIRB (up to 256
 // eight-byte entries) and the buffer descriptor list, each 128-byte
@@ -173,8 +120,6 @@ constexpr u32 kRingBytes = kHdaRingFrames * kHdaFrameBytes;
 constexpr u64 kDmaPages = 1 + kRingBytes / kPageBytes;
 constexpr u64 kFourGiB = 1ull << 32;
 
-constexpr const char* kErrorNoResponse = "codec does not respond";
-
 struct BdlEntry {
     u64 address;
     u32 length;
@@ -183,17 +128,6 @@ struct BdlEntry {
 
 static_assert(sizeof(BdlEntry) == 16);
 static_assert(kBdlOffset + kHdaBuffers * sizeof(BdlEntry) <= kPageBytes);
-
-struct Path {
-    u32 nodes[kMaxPathNodes];
-    // The index in the connection list of nodes[k] that leads to nodes[k + 1],
-    // and how many connections nodes[k] has.
-    u32 select[kMaxPathNodes];
-    u32 choices[kMaxPathNodes];
-    u32 length;
-    u32 pin_caps;
-    u32 device;
-};
 
 struct Hda {
     PciAddress address{};
@@ -211,17 +145,28 @@ struct Hda {
     u16 codec_mask = 0;
     // Set by the first verb that gets no response; later verbs are not sent.
     bool no_response = false;
-    u32 widgets_first = 0;
-    u32 widgets_end = 0;
-    u32 widget_caps[kMaxNodes] = {};
-    u32 out_amp_caps = 0;
-    u32 in_amp_caps = 0;
+    HdaCodecState codec_state{};
     i16* samples = nullptr;
     u32 write_frame = 0;
+    u64 next_sense_us = 0;
     bool ready = false;
 };
 
 constinit Hda hda{};
+
+// The command rings are shared by the setup, which waits for each answer in
+// turn, and by the headphone poll, which must not wait. The poll takes the
+// lock only if it is free.
+constexpr u32 kVerbLockOwner = 0;
+constinit SpinLock verb_lock;
+
+// The command the poll has sent and not yet seen answered.
+struct PendingVerb {
+    bool pending = false;
+    u32 encoded = 0;
+};
+
+constinit PendingVerb pending_verb;
 
 // What the hardware report says about the codecs, read once the command
 // rings run and kept apart from Hda so it survives a later setup failure.
@@ -421,6 +366,36 @@ bool start_command_rings(u8* dma) {
            wait_for<u8>(regs, kRirbCtl, kRirbDmaEnable, kRirbDmaEnable, kResetTimeoutUs);
 }
 
+void send_to_corb(u32 encoded) {
+    hda.corb_wp = (hda.corb_wp + 1) & hda.corb_mask;
+    hda.corb[hda.corb_wp] = encoded;
+    memory_fence();
+    write<u16>(hda.regs, kCorbWp, static_cast<u16>(hda.corb_wp));
+}
+
+// Reads the answers in the RIRB, dropping unsolicited ones. True when the
+// answer to `encoded` was among them.
+bool take_response(u32 encoded, u32& response) {
+    bool found = false;
+    while (hda.rirb_rp != (read<u16>(hda.regs, kRirbWp) & hda.rirb_mask)) {
+        hda.rirb_rp = (hda.rirb_rp + 1) & hda.rirb_mask;
+        const u32 value = hda.rirb[2 * hda.rirb_rp];
+        const u32 extended = hda.rirb[2 * hda.rirb_rp + 1];
+        write<u8>(hda.regs, kRirbSts, kRirbStatusClear);
+        if ((extended & kRirbUnsolicited) != 0) {
+            continue;
+        }
+        if (pending_verb.pending) {
+            if (pending_verb.encoded == encoded) {
+                response = value;
+                found = true;
+            }
+            pending_verb.pending = false;
+        }
+    }
+    return found;
+}
+
 // Sends one command through the CORB and waits for its response in the
 // RIRB, passing over unsolicited ones. A command that gets no response sets
 // hda.no_response, after which no command is sent and every one returns 0,
@@ -429,10 +404,8 @@ u32 command(u32 encoded) {
     if (hda.no_response) {
         return 0;
     }
-    hda.corb_wp = (hda.corb_wp + 1) & hda.corb_mask;
-    hda.corb[hda.corb_wp] = encoded;
-    memory_fence();
-    write<u16>(hda.regs, kCorbWp, static_cast<u16>(hda.corb_wp));
+    verb_lock.lock(kVerbLockOwner);
+    send_to_corb(encoded);
     const Deadline deadline = deadline_in_us(kVerbTimeoutUs);
     while (!expired(deadline)) {
         while (hda.rirb_rp != (read<u16>(hda.regs, kRirbWp) & hda.rirb_mask)) {
@@ -441,37 +414,73 @@ u32 command(u32 encoded) {
             const u32 extended = hda.rirb[2 * hda.rirb_rp + 1];
             write<u8>(hda.regs, kRirbSts, kRirbStatusClear);
             if ((extended & kRirbUnsolicited) == 0) {
+                verb_lock.unlock();
                 return response;
             }
         }
         cpu_pause();
     }
     hda.no_response = true;
+    verb_lock.unlock();
     return 0;
+}
+
+// Sends one command without waiting for its answer, which a later call
+// collects. The timer interrupt calls this, so it never waits for the lock
+// or the codec; an answer that belongs to another command is dropped.
+u32 poll_command(u32 encoded) {
+    if (hda.no_response) {
+        return kHdaVerbPending;
+    }
+    if (!verb_lock.try_lock(kVerbLockOwner)) {
+        return kHdaVerbPending;
+    }
+    u32 response = kHdaVerbPending;
+    bool found = take_response(encoded, response);
+    if (!found && !pending_verb.pending) {
+        send_to_corb(encoded);
+        pending_verb.pending = true;
+        pending_verb.encoded = encoded;
+        found = take_response(encoded, response);
+    }
+    verb_lock.unlock();
+    return found ? response : kHdaVerbPending;
+}
+
+// The codec logic's one way to the codec. During setup it waits for each
+// answer; once the stream runs it only leaves commands and collects answers
+// as the poll finds them.
+u32 send_verb(void*, u32 codec, u32 node, u32 verb, u32 payload) {
+    if (codec != hda.codec) {
+        hda.codec = codec;
+        hda.no_response = false;
+    }
+    const u32 encoded = hda_encode_verb(codec, node, verb, payload);
+    if (!hda.ready) {
+        const u32 response = command(encoded);
+        return hda.no_response ? kHdaVerbPending : response;
+    }
+    return poll_command(encoded);
+}
+
+HdaVerbs verbs() {
+    return HdaVerbs{nullptr, &send_verb};
 }
 
 u32 verb(u32 node, u32 id, u32 payload) {
     return command(hda_verb(hda.codec, node, id, payload));
 }
 
-u32 verb16(u32 node, u32 id, u32 payload) {
-    return command(hda_verb16(hda.codec, node, id, payload));
-}
-
 u32 parameter(u32 node, u32 id) {
-    return verb(node, kGetParameter, id);
-}
-
-u32 widget_type(u32 caps) {
-    return (caps >> kWidgetTypeShift) & 0xFu;
+    return verb(node, kHdaVerbGetParameter, id);
 }
 
 // The subordinate nodes of `node`, limited to the ids a command can name.
 void subordinate_nodes(u32 node, u32& first, u32& end) {
-    const u32 count = parameter(node, kParamNodeCount);
+    const u32 count = parameter(node, kHdaParamNodeCount);
     first = (count >> 16) & 0xFFu;
     const u32 last = first + (count & 0xFFu);
-    end = last < kMaxNodes ? last : kMaxNodes;
+    end = last < kHdaMaxNodes ? last : kHdaMaxNodes;
 }
 
 // Reads one codec's ids, function groups and pins into the report arrays,
@@ -483,8 +492,8 @@ void capture_codec(u32 codec) {
     if (report_codec_count == kMaxReportCodecs) {
         return;
     }
-    const u32 ids = parameter(0, kParamVendorId);
-    const u32 subsystem = parameter(0, kParamSubsystemId);
+    const u32 ids = parameter(0, kHdaParamVendorId);
+    const u32 subsystem = parameter(0, kHdaParamSubsystemId);
     ReportCodec& report = report_codecs[report_codec_count++];
     report = ReportCodec{static_cast<u8>(codec), static_cast<u16>(ids >> 16),
                          static_cast<u16>(ids), static_cast<u16>(subsystem >> 16),
@@ -493,7 +502,7 @@ void capture_codec(u32 codec) {
     u32 end = 0;
     subordinate_nodes(0, first, end);
     for (u32 node = first; node < end && !hda.no_response; ++node) {
-        const u32 type = parameter(node, kParamFunctionType) & 0xFFu;
+        const u32 type = parameter(node, kHdaParamFunctionType) & 0xFFu;
         if (hda.no_response || report_group_count == kMaxReportGroups) {
             break;
         }
@@ -505,14 +514,14 @@ void capture_codec(u32 codec) {
         u32 widget_end = 0;
         subordinate_nodes(node, widget_first, widget_end);
         for (u32 widget = widget_first; widget < widget_end && !hda.no_response; ++widget) {
-            const u32 caps = parameter(widget, kParamWidgetCaps);
+            const u32 caps = parameter(widget, kHdaParamWidgetCaps);
             if (hda.no_response) {
                 break;
             }
-            if (widget_type(caps) != kWidgetPin || report_pin_count == kMaxReportPins) {
+            if (hda_widget_type(caps) != kHdaWidgetPin || report_pin_count == kMaxReportPins) {
                 continue;
             }
-            const u32 config = verb(widget, kGetConfigDefault, 0);
+            const u32 config = verb(widget, kHdaVerbGetConfigDefault, 0);
             if (hda.no_response) {
                 break;
             }
@@ -535,198 +544,25 @@ void capture_codecs() {
     hda.no_response = false;
 }
 
-bool is_widget(u32 node) {
-    return node >= hda.widgets_first && node < hda.widgets_end;
-}
-
-HdaConnections connections(u32 node) {
-    HdaConnections list{};
-    if ((hda.widget_caps[node] & kWidgetConnectionList) == 0) {
-        return list;
-    }
-    const u32 length = parameter(node, kParamConnectionLength);
-    const bool long_form = (length & kConnectionLongForm) != 0;
-    const u32 per_response = long_form ? 2 : 4;
-    const u32 count = length & kConnectionCountMask;
-    for (u32 i = 0; i < count; i += per_response) {
-        const u32 left = count - i;
-        hda_add_connections(list, verb(node, kGetConnectionEntry, i),
-                            left < per_response ? left : per_response, long_form);
-    }
-    return list;
-}
-
-bool on_path(const Path& path, u32 node) {
-    for (u32 k = 0; k < path.length; ++k) {
-        if (path.nodes[k] == node) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Extends `path` depth first from its last node through mixers and
-// selectors until it ends at an analog Audio Output converter.
-bool extend(Path& path) {
-    const u32 last = path.length - 1;
-    const HdaConnections list = connections(path.nodes[last]);
-    path.choices[last] = list.count;
-    for (u32 i = 0; i < list.count; ++i) {
-        const u32 node = list.nodes[i];
-        if (!is_widget(node) || on_path(path, node)) {
-            continue;
-        }
-        const u32 caps = hda.widget_caps[node];
-        const u32 type = widget_type(caps);
-        path.select[last] = i;
-        path.nodes[path.length++] = node;
-        if (type == kWidgetOutput && (caps & kWidgetDigital) == 0) {
-            return true;
-        }
-        if ((type == kWidgetMixer || type == kWidgetSelector) && path.length < kMaxPathNodes &&
-            extend(path)) {
-            return true;
-        }
-        --path.length;
-    }
-    return false;
-}
-
-// Tries the output-capable, connected pins by device type, Line Out first,
-// then Speaker, then HP Out, and takes the first with a path to a converter.
-bool find_path(Path& path) {
-    for (const u32 device : kPreferredDevices) {
-        for (u32 pin = hda.widgets_first; pin < hda.widgets_end; ++pin) {
-            if (widget_type(hda.widget_caps[pin]) != kWidgetPin) {
-                continue;
-            }
-            const u32 pin_caps = parameter(pin, kParamPinCaps);
-            const u32 config = verb(pin, kGetConfigDefault, 0);
-            if ((pin_caps & kPinOutput) == 0 || (config >> kConfigPortShift) == kConfigPortNone ||
-                ((config >> kConfigDeviceShift) & 0xFu) != device) {
-                continue;
-            }
-            path = Path{{pin}, {}, {}, 1, pin_caps, device};
-            if (extend(path)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-u32 amp_caps(u32 node, u32 parameter_id, u32 function_group_caps) {
-    return (hda.widget_caps[node] & kWidgetOwnAmpCaps) != 0 ? parameter(node, parameter_id)
-                                                             : function_group_caps;
-}
-
-// Powers every widget on the path, unmutes its amplifiers at 0 dB and
-// selects the next node where there is a choice, then enables the pin and
-// sets the converter to the stream's format and tag. A mixer sums its
-// inputs, so it gets no selection; a pin's input amplifier belongs to
-// recording and is left alone.
-void configure(const Path& path) {
-    for (u32 k = 0; k < path.length; ++k) {
-        const u32 node = path.nodes[k];
-        const u32 caps = hda.widget_caps[node];
-        const u32 type = widget_type(caps);
-        if ((caps & kWidgetPowerControl) != 0) {
-            verb(node, kSetPowerState, kPowerD0);
-        }
-        if ((caps & kWidgetOutAmp) != 0) {
-            verb16(node, kSetAmpGainMute,
-                   hda_amp_unmute(amp_caps(node, kParamOutAmpCaps, hda.out_amp_caps), true, 0));
-        }
-        if (k + 1 == path.length) {
-            continue;
-        }
-        if (type != kWidgetPin && (caps & kWidgetInAmp) != 0) {
-            verb16(node, kSetAmpGainMute,
-                   hda_amp_unmute(amp_caps(node, kParamInAmpCaps, hda.in_amp_caps), false,
-                                  path.select[k]));
-        }
-        if (type != kWidgetMixer && path.choices[k] > 1) {
-            verb(node, kSetConnectionSelect, path.select[k]);
-        }
-    }
-    const u32 pin = path.nodes[0];
-    const bool headphone =
-        path.device == kDeviceHeadphone && (path.pin_caps & kPinHeadphoneDrive) != 0;
-    verb(pin, kSetPinControl, kPinControlOut | (headphone ? kPinControlHeadphone : 0));
-    if ((path.pin_caps & kPinEapd) != 0) {
-        verb(pin, kSetEapd, verb(pin, kGetEapd, 0) | kEapdEnable);
-    }
-    const u32 converter = path.nodes[path.length - 1];
-    verb16(converter, kSetConverterFormat, kHdaStreamFormat);
-    verb(converter, kSetChannelStreamId, static_cast<u32>(kHdaStreamTag) << 4);
-}
-
 void log_codec(u32 vendor) {
     serial::write("hda: codec ");
-    serial::write_dec(hda.codec);
+    serial::write_dec(hda.codec_state.address);
     serial::write(" vendor 0x");
     serial::write_hex(vendor);
     serial::write_char('\n');
 }
 
-void log_path(const Path& path) {
-    serial::write("hda: pin ");
+void log_path(const HdaPath& path, bool headphone) {
+    serial::write(headphone ? "hda: headphone pin " : "hda: pin ");
     serial::write_dec(path.nodes[0]);
     serial::write(", converter ");
-    serial::write_dec(path.nodes[path.length - 1]);
+    serial::write_dec(hda_path_converter(path));
     serial::write(", path ");
     for (u32 k = 0; k < path.length; ++k) {
         serial::write(k == 0 ? "" : " > ");
         serial::write_dec(path.nodes[k]);
     }
     serial::write_char('\n');
-}
-
-// Sets up the audio function group of codec `codec` and a path from an
-// output pin to a converter. Returns why it failed, or nullptr.
-const char* setup_codec(u32 codec) {
-    hda.codec = codec;
-    const u32 vendor = parameter(0, kParamVendorId);
-    u32 first = 0;
-    u32 end = 0;
-    subordinate_nodes(0, first, end);
-    u32 group = 0;
-    for (u32 node = first; node < end && group == 0; ++node) {
-        if ((parameter(node, kParamFunctionType) & 0xFFu) == kAudioFunctionGroup) {
-            group = node;
-        }
-    }
-    if (hda.no_response) {
-        return kErrorNoResponse;
-    }
-    log_codec(vendor);
-    if (group == 0) {
-        return "codec has no audio function group";
-    }
-
-    verb(group, kSetPowerState, kPowerD0);
-    delay_us(kPowerSettleUs);
-    subordinate_nodes(group, hda.widgets_first, hda.widgets_end);
-    hda.out_amp_caps = parameter(group, kParamOutAmpCaps);
-    hda.in_amp_caps = parameter(group, kParamInAmpCaps);
-    for (u32 node = hda.widgets_first; node < hda.widgets_end; ++node) {
-        hda.widget_caps[node] = parameter(node, kParamWidgetCaps);
-    }
-
-    Path path{};
-    const bool found = find_path(path);
-    if (hda.no_response) {
-        return kErrorNoResponse;
-    }
-    if (!found) {
-        return "no output pin with a path to a converter";
-    }
-    configure(path);
-    if (hda.no_response) {
-        return kErrorNoResponse;
-    }
-    log_path(path);
-    return nullptr;
 }
 
 // Resets the stream, points it at the ring through four buffer descriptors
@@ -761,6 +597,7 @@ bool start_stream(u8* dma) {
 
 bool hda_init(MmioMapper& mmio, PhysAllocator& pages) {
     hda = Hda{};
+    pending_verb = PendingVerb{};
     if (!clock_init()) {
         return fail(pages, "no usable clock");
     }
@@ -770,6 +607,12 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages) {
         return fail(pages, "no controller");
     }
     hda.address = found.address;
+    // ICH controllers route their DMA by TCSEL; the default class can starve
+    // the stream.
+    if (pci_read16(hda.address, kPciVendorOffset) == kIntelVendorId) {
+        const u32 tsel = pci_read32(hda.address, kPciTselOffset);
+        pci_write32(hda.address, kPciTselOffset, tsel & ~kPciTselMask);
+    }
 
     const u32 bar_low = pci_read32(hda.address, kPciBar0Offset);
     const bool wide = (bar_low & 1u) == 0 && ((bar_low >> 1) & 3u) == 2;
@@ -812,8 +655,24 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages) {
         return fail(pages, "command rings do not start");
     }
     capture_codecs();
-    if (const char* error = setup_codec(static_cast<u32>(__builtin_ctz(codecs)))) {
+    u32 codec = 0;
+    u32 group = 0;
+    if (!hda_find_audio_codec(verbs(), codecs, codec, group)) {
+        return fail(pages, hda.no_response ? kHdaErrorNoResponse : kHdaErrorNoAudioGroup);
+    }
+    if (const char* error = hda_codec_begin(hda.codec_state, verbs(), codec, group)) {
         return fail(pages, error);
+    }
+    log_codec(hda.codec_state.vendor);
+    delay_us(kPowerSettleUs);
+    if (const char* error = hda_codec_setup(hda.codec_state, verbs())) {
+        return fail(pages, hda.no_response ? kHdaErrorNoResponse : error);
+    }
+    if (hda.codec_state.has_speaker) {
+        log_path(hda.codec_state.speaker, false);
+    }
+    if (hda.codec_state.has_headphone) {
+        log_path(hda.codec_state.headphone, true);
     }
     hda.stream = hda.regs + kStreams + input_streams(gcap) * kStreamBytes;
     if (!start_stream(dma)) {
@@ -832,6 +691,16 @@ bool hda_ready() {
 void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx) {
     if (!hda.ready) {
         return;
+    }
+    if (hda.codec_state.headphone_sense) {
+        const u64 now = clock_us();
+        if (now >= hda.next_sense_us) {
+            hda.next_sense_us = now + kSensePollUs;
+            if (hda_codec_poll_sense(hda.codec_state, verbs())) {
+                log(hda.codec_state.headphones ? "headphones plugged, speaker off"
+                                               : "headphones removed, speaker on");
+            }
+        }
     }
     const u32 play = read<u32>(hda.stream, kSdLpib) / kHdaFrameBytes % kHdaRingFrames;
     const HdaSpan span = hda_fill_span(play, hda.write_frame);
