@@ -583,6 +583,18 @@ void the_fetch_follows_the_registers() {
     CHECK(!in_vertical_window(0x2C81, 0xF4C1, 0xF4));
 }
 
+// A low resolution fetch counts the block its stop falls in.
+void a_low_resolution_fetch_counts_a_partial_block() {
+    CustomChips chips{};
+    chips.reset();
+    chips.write_word(CustomChips::DMACON,
+                     CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+    chips.write_word(CustomChips::BPLCON0, 0x4200);
+    chips.write_word(CustomChips::DDFSTRT, 0x0050);
+    chips.write_word(CustomChips::DDFSTOP, 0x00B7);
+    CHECK_EQ(plane_fetch(chips).words, 14u);
+}
+
 // A high resolution line puts a bit of each word in a column of its own,
 // from 2 * DDFSTRT + 9; BPLCON1 delays the odd planes by bits 3 to 0 and the
 // even ones by bits 7 to 4, in low resolution pixels, and in high
@@ -852,6 +864,7 @@ int main() {
     overscan_follows_the_lines_with_planes();
     the_beam_reads_the_list_as_it_gets_there();
     the_fetch_follows_the_registers();
+    a_low_resolution_fetch_counts_a_partial_block();
     copper_blits_run_within_the_words_allowed();
     the_row_sweep_goes_on_where_it_stopped();
     a_static_frame_shows_the_registers();

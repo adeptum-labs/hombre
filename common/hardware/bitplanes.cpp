@@ -69,7 +69,8 @@ PlaneFetch plane_fetch(CustomChips& chips) {
         return PlaneFetch{};
     }
     const bool hires = (con0 & kHires) != 0;
-    const u32 blocks = (stop - start) / kBlockClocks + 1;
+    const u32 blocks = hires ? (stop - start) / kBlockClocks + 1
+                             : (stop - start + kBlockClocks - 1) / kBlockClocks + 1;
     const bool shown =
         (con0 & kSuperHires) == 0 && planes <= (hires ? kMostHiresPlanes : kMostLoresPlanes);
     return PlaneFetch{planes, hires ? blocks * 2 : blocks, shown,
