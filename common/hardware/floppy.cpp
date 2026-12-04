@@ -147,9 +147,11 @@ void FloppyDrives::reset() {
 void FloppyDrives::set_image(u32 drive, const u8* image, u32 bytes) {
     lock();
     if (drive < kDrives) {
-        drives_[drive] = Drive{};
-        drives_[drive].image = image;
-        drives_[drive].bytes = bytes;
+        Drive& d = drives_[drive];
+        d.changed = d.changed || d.image != nullptr;
+        d.image = image;
+        d.bytes = bytes;
+        d.word_position = 0;
         track_bytes_ = 0;
         cached_track_ = 0;
         cached_image_ = nullptr;
@@ -178,6 +180,10 @@ void FloppyDrives::write_prb(u8 value) {
     }
     if ((old & 0x01) != 0 && (value & 0x01) == 0 && selected_ < kDrives) {
         Drive& drive = drives_[selected_];
+        // A step with a disk in answers the change.
+        if (drive.image != nullptr) {
+            drive.changed = false;
+        }
         if ((value & 0x02) != 0) {
             if (drive.cylinder > 0) {
                 --drive.cylinder;
@@ -204,6 +210,9 @@ u8 FloppyDrives::status() const {
         if (drive.motor) {
             levels &= static_cast<u8>(~0x20);  // /RDY low
         }
+    }
+    if (selected_ < kDrives && drives_[selected_].changed) {
+        levels &= static_cast<u8>(~0x04);  // /CHNG low
     }
     unlock();
     return levels;

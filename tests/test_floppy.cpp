@@ -185,6 +185,36 @@ void a_drive_steps_and_reports_its_state() {
     CHECK_EQ(drives.status() & 0x20u, 0x20u);
 }
 
+// A disk taken out or replaced shows on /CHNG until the head steps with a
+// disk in, and the head stays where it was.
+void a_changed_disk_shows_until_a_step() {
+    const std::vector<u8> first = make_image();
+    const std::vector<u8> second = make_image();
+    FloppyDrives drives;
+    drives.reset();
+    drives.set_image(0, first.data(), static_cast<u32>(first.size()));
+
+    drives.write_prb(0x7F);
+    drives.write_prb(0x71);  // DF0, motor on, inwards
+    drives.write_prb(0x70);
+    drives.write_prb(0x71);
+    CHECK_EQ(drives.status() & 0x04u, 0x04u);
+
+    drives.set_image(0, nullptr, 0);
+    CHECK_EQ(drives.status() & 0x04u, 0u);
+    drives.write_prb(0x70);
+    drives.write_prb(0x71);
+    CHECK_EQ(drives.status() & 0x04u, 0u);  // still no disk
+
+    drives.set_image(0, second.data(), static_cast<u32>(second.size()));
+    CHECK_EQ(drives.status() & 0x04u, 0u);
+    CHECK_EQ(drives.status() & 0x10u, 0x10u);  // off track 0 as before
+    CHECK_EQ(drives.status() & 0x20u, 0u);     // the motor still turns
+    drives.write_prb(0x70);
+    drives.write_prb(0x71);
+    CHECK_EQ(drives.status() & 0x04u, 0x04u);
+}
+
 struct FakeClock {
     u64 now = 0;
 
@@ -258,6 +288,7 @@ void disk_dma_reads_a_track_and_raises_dskblk_late() {
 int main() {
     mfm_track_decodes_to_the_adf_sectors();
     a_drive_steps_and_reports_its_state();
+    a_changed_disk_shows_until_a_step();
     disk_dma_reads_a_track_and_raises_dskblk_late();
     return check::finish("test_floppy");
 }

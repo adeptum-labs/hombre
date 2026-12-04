@@ -50,7 +50,9 @@ public:
     static constexpr u32 kDrives = 4;
 
     void reset();
-    // The ADF image in a drive, read-only, null for none.
+    // The ADF image in a drive, read-only, null for none. Taking a disk out,
+    // or putting another in, latches the drive's change signal; the head and
+    // the motor stay as they were.
     void set_image(u32 drive, const u8* image, u32 bytes);
     // The control lines of CIA-B port B, as written: /STEP, /DIR, /SIDE,
     // /SEL0 to /SEL3 and /MTR. A select falling while /MTR is low latches
@@ -72,6 +74,8 @@ private:
         u32 bytes;
         u32 cylinder;
         bool motor;
+        // The disk was changed and the head has not stepped since.
+        bool changed;
         u32 word_position;
     };
 
