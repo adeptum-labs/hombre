@@ -131,6 +131,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     pos_ = 0;
     line_ = 0;
     fetched_ = 0;
+    checked_ = 0;
     busy_ = 0;
     skip_ = false;
     stopped_ = false;
@@ -278,19 +279,34 @@ void CopperBeam::start_lines_to(u32 last) {
 }
 
 // The bitplane fetches of the lines whose fetch starts before the beam
-// reaches pos, with the registers as they are.
+// reaches pos, with the registers as they are. The chips start a line's
+// fetch where the beam meets DDFSTRT: a line whose start lies before the
+// place the beam had reached when DDFSTRT took its value has none.
 void CopperBeam::fetch_lines_before(u64 pos) {
-    while (fetched_ < out_->lines &&
-           u64{fetched_} * kLineClocks + fetch_start(*chips_) < pos) {
-        fetch_line(fetched_++);
+    while (fetched_ < out_->lines) {
+        const u64 start = u64{fetched_} * kLineClocks + fetch_start(*chips_);
+        if (start >= pos) {
+            break;
+        }
+        fetch_line(fetched_++, start >= checked_);
+    }
+    if (pos > checked_) {
+        checked_ = pos;
     }
 }
 
 // A processor's blits run on to where the line's fetch starts, through the
-// line before, which leaves them what its own fetch did not take.
-void CopperBeam::fetch_line(u32 line) {
+// line before, which leaves them what its own fetch did not take. A line
+// that misses its fetch shows no planes and leaves the pointers as they
+// are.
+void CopperBeam::fetch_line(u32 line, bool started) {
     if (shadow_ != nullptr) {
         shadow_->run_to(frame_ * end_ + u64{line} * kLineClocks + fetch_start(*chips_), busy_);
+    }
+    if (!started) {
+        out_->bitplanes[line].planes = 0;
+        busy_ = 0;
+        return;
     }
     busy_ = fetch_planes(memory_, shadow_, *chips_, line, out_->bitplanes[line]);
 }

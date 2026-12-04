@@ -791,6 +791,38 @@ void copper_blits_run_within_the_words_allowed() {
     CHECK_EQ(r.at(0x60, kVisible), kGreen);
 }
 
+// The fetch starts where the beam meets DDFSTRT. A list that moves DDFSTRT
+// back to a place the beam has passed on its line, with the planes about
+// to start, leaves that line without a fetch and its modulo: the planes
+// start on the next line at the pointers the list wrote.
+void a_fetch_start_the_beam_has_passed_waits_a_line() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    for (u32 row = 0; row < 4; ++row) {
+        r.put(kPlanes + row * 40, {static_cast<u16>(0x1000 + row)});
+    }
+    std::vector<u16> list{0x0092, 0x005F, 0x0094, 0x00A7, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                          0x0108, 0x0028, 0x0100, 0x0200, 0x500F, 0xFFFE, 0x0100, 0x1200,
+                          0x00E0, 0x0000, 0x00E2, static_cast<u16>(kPlanes)};
+    for (u32 i = 0; i < 9; ++i) {
+        list.insert(list.end(), {0x0182, kRed});
+    }
+    // The 12th MOVE after the WAIT runs at colour clock 0x3C, past 0x38.
+    list.insert(list.end(), {0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0x0000, 0xFFFF, 0xFFFE});
+    u32 at = kList;
+    for (u16 word : list) {
+        r.put(at, {word});
+        at += 2;
+    }
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x50].planes, 0u);
+    CHECK_EQ(r.frame->bitplanes[0x51].planes, 1u);
+    CHECK_EQ(r.frame->bitplanes[0x51].words, 20u);
+    CHECK_EQ(r.frame->bitplanes[0x51].data[0][0], 0x1000u);
+    CHECK_EQ(r.frame->bitplanes[0x52].data[0][0], 0x1001u);
+    CHECK_EQ(r.frame->bitplanes[0x53].data[0][0], 0x1002u);
+}
+
 // Each frame looks at every row once, from where the frame before stopped.
 void the_row_sweep_goes_on_where_it_stopped() {
     RowSweep sweep;
@@ -866,6 +898,7 @@ int main() {
     the_fetch_follows_the_registers();
     a_low_resolution_fetch_counts_a_partial_block();
     copper_blits_run_within_the_words_allowed();
+    a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();
     a_static_frame_shows_the_registers();
     return check::finish("test_copper");

@@ -133,7 +133,7 @@ private:
     void run_until(u64 pos);
     void start_lines_to(u32 last);
     void fetch_lines_before(u64 pos);
-    void fetch_line(u32 line);
+    void fetch_line(u32 line, bool started);
     void change_colour(u16 colour);
     CopperLine plain_line() const;
 
@@ -147,6 +147,8 @@ private:
     u64 pos_ = 0;
     u32 line_ = 0;
     u32 fetched_ = 0;
+    // How far the beam has gone looking for the fetches' starts.
+    u64 checked_ = 0;
     // The colour clocks the last line's fetch took.
     u32 busy_ = 0;
     BlitShadow* shadow_ = nullptr;
