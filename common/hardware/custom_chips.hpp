@@ -132,18 +132,24 @@ public:
     static constexpr u16 kModuloMask = 0xFFFE;
     static constexpr u16 kFetchMask = 0x00FC;
     static constexpr u16 kBeamconMask = 0x1FFF;
-    static constexpr u16 kDmaEnable = 0x0200;   // DMAEN
-    static constexpr u16 kCopperDma = 0x0080;   // COPEN
-    static constexpr u16 kDiskDma = 0x0010;      // DSKEN
+    static constexpr u16 kDmaEnable = 0x0200;     // DMAEN
+    static constexpr u16 kCopperDma = 0x0080;     // COPEN
+    static constexpr u16 kDiskDma = 0x0010;       // DSKEN
     static constexpr u16 kCopperDanger = 0x0002;  // COPCON CDANG
+    static constexpr u16 kWordSync = 0x0400;      // ADKCON WORDSYNC
+    static constexpr u16 kTransmitInterrupt = 0x0001;   // INTREQ TBE
     static constexpr u16 kDiskBlockInterrupt = 0x0002;  // INTREQ DSKBLK
+    static constexpr u16 kSoftInterrupt = 0x0004;       // INTREQ SOFTINT
+    static constexpr u16 kPortsInterrupt = 0x0008;      // INTREQ PORTS, CIA-A
+    static constexpr u16 kCopperInterrupt = 0x0010;     // INTREQ COPER
+    static constexpr u16 kVerticalBlank = 0x0020;       // INTREQ VERTB
+    static constexpr u16 kBlitterInterrupt = 0x0040;    // INTREQ BLIT
+    static constexpr u16 kAudioInterrupts = 0x0780;     // INTREQ AUD0-AUD3
+    static constexpr u16 kReceiveInterrupt = 0x0800;    // INTREQ RBF
     static constexpr u16 kDiskSyncInterrupt = 0x1000;   // INTREQ DSKSYN
-    static constexpr u16 kWordSync = 0x0400;            // ADKCON WORDSYNC
-    static constexpr u16 kVerticalBlank = 0x0020;  // INTREQ VERTB
-    static constexpr u16 kBlitterInterrupt = 0x0040;  // INTREQ BLIT
-    static constexpr u16 kPortsInterrupt = 0x0008;    // INTREQ PORTS, CIA-A
-    static constexpr u16 kExternalInterrupt = 0x2000; // INTREQ EXTER, CIA-B
-    static constexpr u16 kMasterEnable = 0x4000;      // INTENA INTEN
+    static constexpr u16 kExternalInterrupt = 0x2000;   // INTREQ EXTER, CIA-B
+    static constexpr u16 kMasterEnable = 0x4000;        // INTENA INTEN
+    static constexpr u32 kMaxInterruptLevel = 6;
     static constexpr u16 kBlitterZero = 0x2000;       // DMACONR BZERO
     static constexpr u16 kBlitterBusy = 0x4000;       // DMACONR BBUSY
     static constexpr u16 kBeamconPal = 0x0020;     // BEAMCON0 PAL
@@ -186,12 +192,38 @@ public:
     Paula& paula() { return paula_; }
     u16 intena() { return intena_.load(); }
     u16 intreq() { return intreq_.load(); }
+    // Whether a frame's vertical blank asks for the interrupt, set by
+    // software in INTREQ or raised by a frame that its handler has neither
+    // cleared nor been entered for.
+    bool vertical_blank_pending(u64 frame);
     // Whether the vertical blank interrupt, level 3, reaches the processor
-    // in frame: the master bit and VERTB enabled, and VERTB set by software
-    // or raised by a frame that its handler has neither cleared nor been
-    // entered for. A handler that clears it ends the request until the
-    // next frame; one that does not is still entered once a frame.
+    // in frame: the master bit and VERTB enabled, and vertical_blank_pending.
+    // A handler that clears it ends the request until the next frame; one
+    // that does not is still entered once a frame.
     bool vertical_blank_requested(u64 frame);
+    // The INTREQ bits the autovector of the level, 1 to 6, asks for; 0 for
+    // any other level.
+    static constexpr u16 level_requests(u32 level) {
+        switch (level) {
+        case 1: return kTransmitInterrupt | kDiskBlockInterrupt | kSoftInterrupt;
+        case 2: return kPortsInterrupt;
+        case 3: return kCopperInterrupt | kVerticalBlank | kBlitterInterrupt;
+        case 4: return kAudioInterrupts;
+        case 5: return kReceiveInterrupt | kDiskSyncInterrupt;
+        case 6: return kExternalInterrupt;
+        default: return 0;
+        }
+    }
+    // The highest level, 1 to 6, whose bits requests holds above mask, 0 for
+    // none.
+    static constexpr u32 highest_interrupt_level(u16 requests, u32 mask) {
+        for (u32 level = kMaxInterruptLevel; level >= 1; --level) {
+            if (level > mask && (requests & level_requests(level)) != 0) {
+                return level;
+            }
+        }
+        return 0;
+    }
     // The level 3 handler was entered for frame's request.
     void take_vertical_blank(u64 frame) { vblank_taken_.store(frame); }
     bool copper_dma_on() {

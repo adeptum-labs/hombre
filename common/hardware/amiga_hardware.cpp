@@ -83,7 +83,7 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     clock_ = clock;
     clock_ctx_ = ctx;
     rom_ = nullptr;
-    boot_input_ = false;
+    chip_input_.store(0);
     custom_.reset();
     cia_a_.reset(kCiaAInputMask, kCiaAInputLevels);
     cia_b_.reset(kCiaBInputMask, kCiaBInputLevels);
@@ -135,32 +135,53 @@ void AmigaHardware::set_right_button(bool pressed) {
     custom_.set_right_button(pressed);
 }
 
-void AmigaHardware::set_boot_input(bool enabled) {
-    boot_input_ = enabled;
+void AmigaHardware::set_chip_input(bool enabled) {
+    chip_input_.store(enabled ? 1 : 0);
 }
 
 void AmigaHardware::keyboard_key(u8 code) {
-    if (boot_input_) {
+    if (chip_input_.load() != 0) {
         cia_a_.serial_input(keyboard_serial_byte(code));
     }
 }
 
 void AmigaHardware::move_mouse(i32 dx, i32 dy) {
-    if (boot_input_) {
+    if (chip_input_.load() != 0) {
         custom_.move_mouse(dx, dy);
     }
 }
 
 void AmigaHardware::set_joystick(bool up, bool down, bool left, bool right) {
-    if (boot_input_) {
+    if (chip_input_.load() != 0) {
         custom_.set_joystick(up, down, left, right);
     }
 }
 
 void AmigaHardware::set_joystick_fire(bool pressed) {
-    if (boot_input_) {
+    if (chip_input_.load() != 0) {
         cia_a_.set_input(kFireButton, !pressed);
     }
+}
+
+// The master bit holds every line off; the request register, the frame the
+// beam is in and the CIAs give the lines; INTENA says which reach the
+// processor.
+u16 AmigaHardware::interrupt_requests(const VideoNow& video) {
+    const u16 intena = custom_.intena();
+    if ((intena & CustomChips::kMasterEnable) == 0) {
+        return 0;
+    }
+    u16 pending = custom_.intreq();
+    if (custom_.vertical_blank_pending(video.frames)) {
+        pending |= CustomChips::kVerticalBlank;
+    }
+    if (cia_a_.requesting(video.eclocks)) {
+        pending |= CustomChips::kPortsInterrupt;
+    }
+    if (cia_b_.requesting(video.eclocks)) {
+        pending |= CustomChips::kExternalInterrupt;
+    }
+    return pending & intena;
 }
 
 void AmigaHardware::give_back_interrupts(u16 intena) {
@@ -211,7 +232,8 @@ u32 AmigaHardware::read_byte(u32 addr, const VideoNow& video) {
 // A CIA's interrupt line drives its INTREQ bit for as long as an enabled
 // source is pending in it, whatever was written to INTREQ.
 u16 AmigaHardware::read_custom(u32 reg, const VideoNow& video) {
-    if (!boot_input_ && (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT)) {
+    if (chip_input_.load() == 0 &&
+        (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT)) {
         return 0;
     }
     u16 word = custom_.read_word(reg, video);

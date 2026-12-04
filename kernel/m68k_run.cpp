@@ -93,6 +93,8 @@ namespace hombre {
 
 // With the chip set's display, further down.
 void give_back_standard_soon();
+// Whether a program has the copper on a list of its own.
+bool program_copper_running();
 
 namespace {
 
@@ -228,11 +230,13 @@ constinit volatile u32 copper_owner = 0;
 // there go to the handlers it put at the autovectors, until it ends.
 constinit volatile u32 interrupt_owner = 0;
 // INTENA as it was before a program first took the interrupts, and the
-// level 3 and level 6 autovectors as the system keeps them: what a program
-// that ends with the interrupts gives back.
+// level 2, 3 and 6 autovectors as the system keeps them: what a program that
+// ends with the interrupts gives back.
 constinit volatile u16 system_intena = 0;
+constinit u32 system_level2_vector = 0;
 constinit u32 system_level3_vector = 0;
 constinit u32 system_level6_vector = 0;
+constexpr u32 kLevel2Vector = 0x68;
 constexpr u32 kLevel3Vector = 0x6C;
 constexpr u32 kLevel6Vector = 0x78;
 // The task that last wrote Paula's registers or DMACON's audio bits, whose
@@ -345,6 +349,36 @@ void log_line(const char* line) {
 // Reads the keyboard and gives what it decodes to the console of the active
 // window.
 void poll_keys();
+
+// Tells the program that owns INTENA at once that the hardware asks for an
+// interrupt, instead of at the next tick.
+void post_program_interrupt();
+
+// The keyboard, mouse and joystick reach the chips while a boot block has
+// them, or a normal program has taken the display or the level 2 vector.
+bool chip_input_wanted() {
+    if (boot_input_live) {
+        return true;
+    }
+    u32 handler = 0;
+    if (machine.mem.read32(kLevel2Vector, handler) && handler != 0 &&
+        handler != system_level2_vector && handler != kSystemHandler) {
+        return true;
+    }
+    return program_copper_running();
+}
+
+// Brings the chips' input in line with what the programs now own: a program
+// that gives the display and the level 2 vector back hands the keyboard,
+// mouse and joystick to intuition again, with the stick released.
+void follow_chip_input() {
+    const bool live = chip_input_wanted();
+    if (!live) {
+        amiga_hardware.set_joystick(false, false, false, false);
+        amiga_hardware.set_joystick_fire(false);
+    }
+    amiga_hardware.set_chip_input(live);
+}
 
 // What a program writes to a console. Newlines and tabs are kept.
 void console_write(void* ctx, const u8* data, u32 bytes) {
@@ -695,14 +729,16 @@ void poll_mouse() {
     if constexpr (kPointerTrace) {
         pointer_trace.poll(clock_us());
     }
+    follow_chip_input();
     usb_mouse_service();
     MouseSample samples[poll_budget];
     const u32 count = mouse_feed.take(this_cpu().cpu_id, &usb_mouse_take, samples, poll_budget);
+    const bool chip_input = chip_input_wanted();
     bool moved = false;
     i32 wheel = 0;
     for (u32 i = 0; i < count; ++i) {
         const MouseSample& sample = samples[i];
-        if (boot_input_live) {
+        if (chip_input) {
             amiga_hardware.move_mouse(sample.dx, sample.dy);
             continue;
         }
@@ -1143,7 +1179,7 @@ void input_event(void*, const InputEventData& e) {
 
 // The cursor keys and the fire keys as the joystick in port 2: the keys a HID
 // report holds, so a key that comes up clears its switch.
-void feed_boot_keyboard(const u8* report, const RawKeyEvent* events, usize event_count) {
+void feed_chip_keyboard(const u8* report, const RawKeyEvent* events, usize event_count) {
     for (usize k = 0; k < event_count; ++k) {
         amiga_hardware.keyboard_key(events[k].code);
     }
@@ -1167,9 +1203,11 @@ void feed_boot_keyboard(const u8* report, const RawKeyEvent* events, usize event
 // A window that reads keys as IDCMP messages gets raw key events instead of
 // the bytes.
 void poll_keys() {
+    follow_chip_input();
     if (usb_keyboard_status() != UsbStatus::Ready) {
         return;
     }
+    const bool chip_input = chip_input_wanted();
     u8 report[KeyDecoder::kReportBytes];
     for (u32 i = 0; i < poll_budget && usb_keyboard_poll(report); ++i) {
         Console& c = active_console();
@@ -1180,11 +1218,12 @@ void poll_keys() {
         const usize count = typed_decoder.feed(report, chars, sizeof(chars));
         RawKeyEvent events[RawKeyTracker::kMaxEvents];
         const usize event_count = raw_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
-        if (boot_input_live) {
-            feed_boot_keyboard(report, events, event_count);
+        if (chip_input) {
+            feed_chip_keyboard(report, events, event_count);
             for (usize s = 0; s < KeyDecoder::kKeySlots; ++s) {
                 prev_key_slots[s] = slots[s];
             }
+            post_program_interrupt();
             continue;
         }
         update_peek_qualifier();
@@ -1710,6 +1749,45 @@ bool takes_the_copper(u32 address) {
            reg == CustomChips::DMACON;
 }
 
+// The core that runs task, -1 for none. Asked without the lock, from a
+// hardware write of any processor.
+i32 core_running(u32 task) {
+    const u32 cores = task_cores_count();
+    for (u32 core = 0; core < cores; ++core) {
+        const i32 slot = exec.scheduler().current_of(core);
+        if (slot >= 0 && exec.scheduler().slot(static_cast<u32>(slot)).task_addr == task) {
+            return static_cast<i32>(core);
+        }
+    }
+    return -1;
+}
+
+// Tells the program that owns INTENA that the hardware asks for an
+// interrupt, so that it takes it between two blocks instead of at the next
+// tick. Safe with no lock held, as translated code and the tick call it: it
+// reads the chips, the video timing and the scheduler without taking a lock
+// and only posts the translator's event.
+void post_program_interrupt() {
+    const u32 owner = interrupt_owner;
+    if (owner == 0) {
+        return;
+    }
+    u32 core = 0;
+    if (!task_cores_self(core) || running_task() != owner) {
+        const i32 at = core_running(owner);
+        if (at < 0) {
+            return;
+        }
+        core = static_cast<u32>(at);
+    }
+    VideoNow now{};
+    if (!g_video_timing.try_at(clock_us(), now) ||
+        amiga_hardware.interrupt_requests(now) == 0) {
+        return;
+    }
+    jit.raise_interrupt(core);
+}
+
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     const u32 reg = address - kCustomBase;
     if (reg == CustomChips::INTENA && interrupt_owner == 0) {
@@ -1719,6 +1797,7 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     if (takes_the_copper(address)) {
         copper_owner = running_task();
         give_back_standard_soon();
+        follow_chip_input();
     }
     if (reg == CustomChips::INTENA) {
         interrupt_owner = running_task();
@@ -1727,46 +1806,12 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         (reg == CustomChips::DMACON && (value & Paula::kAudioDma) != 0)) {
         audio_owner = running_task();
     }
-}
-
-// Whether a level 6 interrupt reaches the processor at eclocks: CIA-B's
-// line, or EXTER set in INTREQ, with the master and EXTER enabled.
-bool level_six_requested(u64 eclocks) {
-    CustomChips& chips = amiga_hardware.custom();
-    const u16 wanted = CustomChips::kMasterEnable | CustomChips::kExternalInterrupt;
-    if ((chips.intena() & wanted) != wanted) {
-        return false;
+    // A write that enables, sets or completes a request, INTREQ's own or a
+    // blit's.
+    if (reg == CustomChips::INTENA || reg == CustomChips::INTREQ ||
+        reg == CustomChips::BLTSIZE) {
+        post_program_interrupt();
     }
-    return (chips.intreq() & CustomChips::kExternalInterrupt) != 0 ||
-           amiga_hardware.cia_b().requesting(eclocks);
-}
-
-// Whether a level 2 interrupt reaches the processor at eclocks: the ports
-// line, from CIA-A's keyboard or INTREQ. A boot block's keyboard is the only
-// source Hombre puts there.
-bool level_two_requested(u64 eclocks) {
-    if (!boot_input_live) {
-        return false;
-    }
-    CustomChips& chips = amiga_hardware.custom();
-    const u16 wanted = CustomChips::kMasterEnable | CustomChips::kPortsInterrupt;
-    if ((chips.intena() & wanted) != wanted) {
-        return false;
-    }
-    u32 handler = 0;
-    if (!machine.mem.read32(0x68, handler) || handler == 0 || (handler & 1) != 0) {
-        return false;
-    }
-    return (chips.intreq() & CustomChips::kPortsInterrupt) != 0 ||
-           amiga_hardware.cia_a().requesting(eclocks);
-}
-
-// Whether a level 3 interrupt reaches the processor in frame: the vertical
-// blank, once a frame. Only levels 2, 3 and 6 are taken; Hombre's own
-// interrupts serve the rest, and exec's vertical blank servers run as
-// before beside the program's handler.
-bool level_three_requested(u64 frame) {
-    return amiga_hardware.custom().vertical_blank_requested(frame);
 }
 
 // For the tick of each processor: the processor running the task that
@@ -1778,36 +1823,44 @@ void raise_program_interrupt() {
     VideoNow now{};
     if (owner == 0 || !task_cores_self(core) || running_task() != owner ||
         !g_video_timing.try_at(clock_us(), now) ||
-        (!level_six_requested(now.eclocks) && !level_three_requested(now.frames) &&
-         !level_two_requested(now.eclocks))) {
+        amiga_hardware.interrupt_requests(now) == 0) {
         return;
     }
     jit.raise_interrupt(core);
 }
 
-// The translator's interrupt hook, with the lock held between two blocks.
-// Level 6 goes first, then 3, then 2; a handler's mask and the vectors hold
-// the rest off.
+// The translator's interrupt hook, with the lock held between two blocks:
+// the highest enabled request above the task's mask enters its autovector,
+// unless the program has not taken it from the system. The vertical blank
+// counts as taken only when its request was among those delivered.
 void take_program_interrupt(void*) {
     const u32 owner = interrupt_owner;
     if (owner == 0 || running_task() != owner || exec.this_task() != owner) {
         return;
     }
     const VideoNow now = g_video_timing.at(clock_us());
-    if (level_six_requested(now.eclocks) && exec.enter_interrupt(6)) {
+    const u16 requests = amiga_hardware.interrupt_requests(now);
+    if (requests == 0) {
         return;
     }
-    if (level_three_requested(now.frames) && exec.enter_interrupt(3)) {
-        amiga_hardware.custom().take_vertical_blank(now.frames);
-    }
-    if (level_two_requested(now.eclocks) && exec.enter_interrupt(2)) {
-        return;
+    const u32 mask = (machine.cpu.sr >> 8) & 7;
+    for (u32 level = CustomChips::highest_interrupt_level(requests, mask); level >= 1;
+         --level) {
+        if (level <= mask || (requests & CustomChips::level_requests(level)) == 0) {
+            continue;
+        }
+        if (exec.enter_interrupt(level)) {
+            if (level == 3 && (requests & CustomChips::kVerticalBlank) != 0) {
+                amiga_hardware.custom().take_vertical_blank(now.frames);
+            }
+            return;
+        }
     }
 }
 
 // A program that ended, or was ended, with the interrupts still its own
 // takes no more, and the hardware is left as the system had it: INTENA as
-// before the program wrote it, CIA-B quiet and the level 3 and level 6
+// before the program wrote it, CIA-B quiet and the level 2, 3 and 6
 // autovectors back, so that a program that writes INTENA next does not
 // reach a handler in memory freed with this one. The program's exception
 // vectors go back too, unless it handed its code to tasks through
@@ -1820,6 +1873,7 @@ void give_back_interrupts_of(u32 task) {
         interrupt_owner = 0;
         amiga_hardware.give_back_interrupts(system_intena);
         native::Bus bus(machine);
+        bus.w32(kLevel2Vector, system_level2_vector);
         bus.w32(kLevel3Vector, system_level3_vector);
         bus.w32(kLevel6Vector, system_level6_vector);
         log_line("interrupts: given back for an ended program");
@@ -1829,6 +1883,7 @@ void give_back_interrupts_of(u32 task) {
     if (interrupt_owner == 0 && exec.task_ends_program(task)) {
         (void)install_system_vectors(machine.mem);
     }
+    follow_chip_input();
 }
 
 // A program that ended, or was ended, with Paula's channels playing: they
@@ -1863,6 +1918,7 @@ void give_back_copper_of(u32 task) {
         point_copper_at_system();
         log_line("display: copper given back for an ended program");
     }
+    follow_chip_input();
     intuition.redraw_workbench_screen();
 }
 
@@ -2053,6 +2109,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
             CustomChips::INTENA,
             static_cast<u16>(CustomChips::kSetClear | AmigaHardware::kKickstartIntena));
     }
+    system_level2_vector = native::Bus(machine).r32(kLevel2Vector);
     system_level3_vector = native::Bus(machine).r32(kLevel3Vector);
     system_level6_vector = native::Bus(machine).r32(kLevel6Vector);
     g_log = &log_line;
@@ -2152,7 +2209,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         }
         floppy_model_live = true;
         boot_input_live = true;
-        amiga_hardware.set_boot_input(true);
+        amiga_hardware.set_chip_input(true);
         machine_owns_display = true;
         constexpr u64 marks_pages = (sizeof(m68k::Jit::CodeMarks) + 4095) / 4096;
         const u64 marks = page_allocator->alloc_pages(marks_pages);
@@ -3309,6 +3366,8 @@ void chipset_tick() {
             copper_overscan = false;
         }
         follow_system_standard();
+        // A blit that ends asks for level 3.
+        post_program_interrupt();
         return;
     }
     follow_program_standard();
@@ -3321,6 +3380,8 @@ void chipset_tick() {
     } else {
         run_static_copper(now);
     }
+    // A list that wrote INTREQ reaches the program now, not a tick later.
+    post_program_interrupt();
     if (copper_drawn || copper_frame_number == ~0ull) {
         return;
     }
@@ -3347,6 +3408,7 @@ void m68k_pointer_tick() {
     if (!amiga_display_ready) {
         return;
     }
+    follow_chip_input();
     (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
     amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
     amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);

@@ -61,9 +61,10 @@ public:
     void set_left_button(bool pressed);
     // The right button of the mouse in port 1, which POTGOR shows.
     void set_right_button(bool pressed);
-    // The joystick and keyboard reach the chips only for a boot block: until
-    // then the joystick registers read zero and the setters below do nothing.
-    void set_boot_input(bool enabled);
+    // The joystick, keyboard and mouse reach the chips while a program has
+    // them: until then the joystick registers read zero and the setters
+    // below do nothing.
+    void set_chip_input(bool enabled);
     // A raw Amiga key code, the key-up bit included, as the keyboard sends it.
     void keyboard_key(u8 code);
     // The mouse in port 1 moves.
@@ -73,6 +74,10 @@ public:
     // The fire button of the joystick in port 2, which CIA-A port A bit 7
     // shows low while held.
     void set_joystick_fire(bool pressed);
+    // The INTREQ bits whose interrupt is enabled in INTENA and pending at
+    // video's moment, the master bit required: INTREQ's own bits, the
+    // vertical blank the chip set synthesises, and the CIAs' lines.
+    u16 interrupt_requests(const VideoNow& video);
     // For a program that ended with interrupts of its own: INTENA goes back
     // to intena, as it was before the program wrote it, and CIA-B's timers
     // stop, its interrupt sources are all disabled and its pending ones
@@ -98,7 +103,7 @@ private:
     const u8* rom_;
     ClockFn clock_;
     void* clock_ctx_;
-    bool boot_input_;
+    Relaxed<u8> chip_input_;
 };
 
 }

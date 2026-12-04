@@ -24,6 +24,7 @@
 #include "rom_image.hpp"
 
 #include "address_map.hpp"
+#include "custom_chips.hpp"
 
 namespace hombre {
 
@@ -44,16 +45,10 @@ constexpr u32 kAutovectors = 0x60;
 constexpr u32 kFirstVector = 0x08;
 constexpr u32 kLastVector = 0xBC;
 
-// What an autovector's stub acknowledges: the INTREQ bits of its level, and
-// the CIA ICR whose read takes the request back for levels 2 and 6.
-struct AutovectorHandler {
-    u16 ack;
-    u32 cia_icr;
-};
-
-constexpr AutovectorHandler kAutovectorHandlers[] = {
-    {0x0007, 0}, {0x0008, 0x00BFED01}, {0x0070, 0}, {0x0780, 0},
-    {0x1800, 0}, {0x2000, 0x00BFDD00}, {0, 0},
+// The CIA ICR whose read takes a level's request back, after its stub
+// acknowledges the INTREQ bits; 0 for the levels without one.
+constexpr u32 kAutovectorIcrs[] = {
+    0, 0x00BFED01, 0, 0, 0, 0x00BFDD00, 0,
 };
 
 }
@@ -66,17 +61,18 @@ bool install_system_vectors(m68k::GuestMemory& mem) {
     bool ok = mem.write16(kSystemHandler, kRte);
     u32 at = kSystemHandler + 2;
     for (u32 level = 1; level <= 7; ++level) {
-        const AutovectorHandler& handler = kAutovectorHandlers[level - 1];
+        const u16 ack = CustomChips::level_requests(level);
+        const u32 cia_icr = kAutovectorIcrs[level - 1];
         const u32 stub = at;
-        if (handler.ack != 0) {
+        if (ack != 0) {
             ok = mem.write16(at, kMoveWordImmediate) && ok;
-            ok = mem.write16(at + 2, handler.ack) && ok;
+            ok = mem.write16(at + 2, ack) && ok;
             ok = mem.write32(at + 4, kIntreq) && ok;
             at += 8;
         }
-        if (handler.cia_icr != 0) {
+        if (cia_icr != 0) {
             ok = mem.write16(at, kMoveByteToD0) && ok;
-            ok = mem.write32(at + 2, handler.cia_icr) && ok;
+            ok = mem.write32(at + 2, cia_icr) && ok;
             at += 6;
         }
         ok = mem.write16(at, kRte) && ok;

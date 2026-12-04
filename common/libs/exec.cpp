@@ -4663,7 +4663,7 @@ bool Exec::enter_interrupt(u32 level) {
     const u32 lower = b.r32(task_ + TC_SPLOWER);
     const u32 upper = b.r32(task_ + TC_SPUPPER);
     const bool overflows = cpu.a[7] >= lower && cpu.a[7] <= upper && sp < lower;
-    if (!b.ok() || handler == 0 || (handler & 1) != 0 ||
+    if (!b.ok() || handler == 0 || handler == kSystemHandler || (handler & 1) != 0 ||
         b.bytes_at(handler, kHandlerBytes) == nullptr || overflows || (sp & 1) != 0 ||
         b.bytes_at(sp, kFrameBytes) == nullptr) {
         return false;

@@ -966,8 +966,9 @@ public:
     // A7, below which there must be room on its stack, and the handler runs
     // in supervisor mode with the mask at the level. False, changing
     // nothing, while the mask holds the level off, while Disable does (below
-    // level 7), or when the vector names no code. The program's handler
-    // returns with RTE.
+    // level 7), or when the vector names no code or still the system's
+    // handler, which the processor never runs. The program's handler returns
+    // with RTE.
     bool enter_interrupt(u32 level);  // helper: hardware for 68000 code
 
     // Adds task to the scheduler, starting at init_pc; final_pc is written

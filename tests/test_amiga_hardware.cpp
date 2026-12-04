@@ -361,12 +361,12 @@ void the_right_button_shows_in_potgor() {
 }
 
 // A program decodes the stick from JOY1DAT: right and left are bits 1 and
-// 9, down and up whether bits 0 and 8 differ from them. Before a boot block
-// the register reads as it did with no model.
+// 9, down and up whether bits 0 and 8 differ from them. Until a program has
+// the chips' input the register reads as it did with no model.
 void the_joystick_shows_in_joy1dat() {
     Rig r;
     CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
-    r.hardware.set_boot_input(true);
+    r.hardware.set_chip_input(true);
     CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
     for (u32 held = 0; held < 16; ++held) {
         const bool up = (held & 1) != 0;
@@ -385,11 +385,18 @@ void the_joystick_shows_in_joy1dat() {
 // The mouse counters step each half of JOY0DAT, low byte X and high byte Y.
 void the_mouse_steps_joy0dat() {
     Rig r;
-    r.hardware.set_boot_input(true);
+    r.hardware.set_chip_input(true);
     CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
     r.hardware.move_mouse(3, -2);
     CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0xFE03u);
     r.hardware.move_mouse(-5, 1);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0xFFFEu);
+    // Given back, the mouse no longer moves the counters and the register
+    // reads as no model does.
+    r.hardware.set_chip_input(false);
+    r.hardware.move_mouse(5, 5);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
+    r.hardware.set_chip_input(true);
     CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0xFFFEu);
 }
 
@@ -399,7 +406,7 @@ void the_keyboard_and_fire_reach_cia_a() {
     Rig r;
     r.hardware.keyboard_key(0x65);
     CHECK_EQ(r.hardware.read(0xBFEC01, 1), 0u);
-    r.hardware.set_boot_input(true);
+    r.hardware.set_chip_input(true);
     CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0x80u);
     r.hardware.set_joystick_fire(true);
     CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
@@ -727,6 +734,7 @@ void the_vertical_blank_interrupt_comes_once_a_frame() {
     r.clock.now = 2 * kFrameUs + kLineUs;
     CHECK(!custom.vertical_blank_requested(2));
     r.hardware.write(0xDFF09A, 2, 0x8020);  // VERTB without INTEN
+    CHECK(custom.vertical_blank_pending(2));
     CHECK(!custom.vertical_blank_requested(2));
     r.hardware.write(0xDFF09A, 2, 0xC000);
     CHECK(custom.vertical_blank_requested(2));
@@ -757,6 +765,80 @@ void the_vertical_blank_interrupt_comes_once_a_frame() {
     r.hardware.write(0xDFF09A, 2, 0xC020);
     r.hardware.give_back_interrupts(0x4000);
     CHECK(!custom.vertical_blank_requested(5));
+}
+
+// The requests an interrupt takes: INTREQ's own bits and the vertical blank
+// a frame synthesises, each only with its INTENA bit and the master bit.
+void interrupt_requests_follow_intena_intreq_and_frames() {
+    Rig r;
+    r.clock.now = 2 * kFrameUs + kLineUs;
+    const VideoNow now = r.timing.at(r.clock.now);
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0u);
+
+    r.hardware.write(0xDFF09A, 2, 0x8020);  // VERTB without INTEN
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0u);
+    r.hardware.write(0xDFF09A, 2, 0xC000);  // and the master bit
+    CHECK_EQ(r.hardware.interrupt_requests(now), CustomChips::kVerticalBlank);
+
+    r.hardware.custom().take_vertical_blank(now.frames);
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0u);
+    r.hardware.write(0xDFF09C, 2, 0x8020);  // set VERTB by software
+    CHECK_EQ(r.hardware.interrupt_requests(now), CustomChips::kVerticalBlank);
+    r.hardware.write(0xDFF09C, 2, CustomChips::kVerticalBlank);
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0u);
+
+    // DSKBLK asks only once its INTENA bit is set, and the master bit holds
+    // every request off.
+    r.hardware.write(0xDFF09C, 2, 0x8002);  // set DSKBLK
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0u);
+    r.hardware.write(0xDFF09A, 2, 0x8002);
+    CHECK_EQ(r.hardware.interrupt_requests(now), CustomChips::kDiskBlockInterrupt);
+    r.hardware.write(0xDFF09A, 2, 0x4000);  // clear the master bit
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0u);
+}
+
+// The CIAs' lines ask as PORTS and EXTER while INTENA enables them.
+void interrupt_requests_show_the_cias_lines() {
+    Rig r;
+    r.hardware.write(0xDFF09A, 2, 0xC008);  // INTEN and PORTS
+    r.hardware.write(0xBFED01, 1, Cia::kSetClear | Cia::kIcrSerial);
+    r.hardware.set_chip_input(true);
+    r.hardware.keyboard_key(0x65);
+    VideoNow now = r.timing.at(r.clock.now);
+    CHECK_EQ(r.hardware.interrupt_requests(now), CustomChips::kPortsInterrupt);
+
+    // CIA-B's timer asks as EXTER instead.
+    r.hardware.write(0xDFF09A, 2, CustomChips::kPortsInterrupt);  // clear PORTS
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u16>(CustomChips::kSetClear |
+                                      CustomChips::kExternalInterrupt));
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFDD00, 1, Cia::kSetClear | Cia::kIcrTimerA);
+    r.hardware.write(0xBFD400, 1, 0x03);     // TALO
+    r.hardware.write(0xBFD500, 1, 0x00);     // TAHI
+    r.hardware.write(0xBFDE00, 1, 0x11);     // CRA: load and start
+    r.clock.now = kSecond + kTenMicroseconds;
+    now = r.timing.at(r.clock.now);
+    CHECK_EQ(r.hardware.interrupt_requests(now), CustomChips::kExternalInterrupt);
+}
+
+// Each autovector level asks for its INTREQ bits, and the highest request
+// above the SR mask is the one an interrupt takes.
+void interrupt_levels_take_the_highest_above_the_mask() {
+    CHECK_EQ(CustomChips::level_requests(1), 0x0007u);
+    CHECK_EQ(CustomChips::level_requests(2), 0x0008u);
+    CHECK_EQ(CustomChips::level_requests(3), 0x0070u);
+    CHECK_EQ(CustomChips::level_requests(4), 0x0780u);
+    CHECK_EQ(CustomChips::level_requests(5), 0x1800u);
+    CHECK_EQ(CustomChips::level_requests(6), 0x2000u);
+    CHECK_EQ(CustomChips::level_requests(7), 0u);
+
+    const u16 ports_and_vertb = CustomChips::kPortsInterrupt | CustomChips::kVerticalBlank;
+    const u16 all = ports_and_vertb | CustomChips::kExternalInterrupt;
+    CHECK_EQ(CustomChips::highest_interrupt_level(ports_and_vertb, 0), 3u);
+    CHECK_EQ(CustomChips::highest_interrupt_level(ports_and_vertb, 3), 0u);
+    CHECK_EQ(CustomChips::highest_interrupt_level(all, 3), 6u);
+    CHECK_EQ(CustomChips::highest_interrupt_level(CustomChips::kPortsInterrupt, 2), 0u);
 }
 
 // A Kickstart machine has its interrupts on at power-on, the master bit and
@@ -810,6 +892,9 @@ int main() {
     a_cpu_blit_keeps_bbusy_for_its_cycles();
     interrupts_given_back_leave_nothing_requested();
     the_vertical_blank_interrupt_comes_once_a_frame();
+    interrupt_requests_follow_intena_intreq_and_frames();
+    interrupt_requests_show_the_cias_lines();
+    interrupt_levels_take_the_highest_above_the_mask();
     a_kickstart_machine_runs_with_its_interrupts_on();
     return check::finish("test_amiga_hardware");
 }

@@ -179,13 +179,14 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     }
 }
 
-bool CustomChips::vertical_blank_requested(u64 frame) {
-    const u16 wanted = kMasterEnable | kVerticalBlank;
-    if ((intena_.load() & wanted) != wanted) {
-        return false;
-    }
+bool CustomChips::vertical_blank_pending(u64 frame) {
     return (intreq_.load() & kVerticalBlank) != 0 ||
            (frame > vblank_cleared_.load() && frame > vblank_taken_.load());
+}
+
+bool CustomChips::vertical_blank_requested(u64 frame) {
+    const u16 wanted = kMasterEnable | kVerticalBlank;
+    return (intena_.load() & wanted) == wanted && vertical_blank_pending(frame);
 }
 
 void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {

@@ -26,6 +26,7 @@
 #include "libs/timer_device.hpp"
 #include "exec_rig.hpp"
 #include "hardware/address_map.hpp"
+#include "hardware/rom_image.hpp"
 #include "failing_memory.hpp"
 
 #include <algorithm>
@@ -6320,6 +6321,20 @@ void level_two_enters_at_its_vector() {
     CHECK_EQ(r.cpu().sr & 0x0700u, 0x0200u);
 }
 
+// A vector that still holds the system's handler is never entered: only a
+// program's own handler takes an interrupt.
+void an_interrupt_does_not_enter_the_system_handler() {
+    Rig r;
+    make_test_task(r);
+    r.code(kCode, {0x4EF8, 0x0400});  // JMP $400.w
+    r.put32(0x78, kSystemHandler);
+    r.cpu().sr = 0x2000;
+    r.cpu().pc = kCode;
+    CHECK(!g_exec.enter_interrupt(6));
+    CHECK_EQ(r.cpu().pc, kCode);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
 // A task takes TRAP #0 through the vector table: a 68000 6-byte frame,
 // supervisor mode, and RTE back to the instruction after the TRAP.
 void a_trap_goes_through_its_vector() {
@@ -9973,6 +9988,7 @@ int main() {
     an_interrupt_enters_the_handler_at_its_autovector();
     level_three_enters_at_its_vector_below_level_six();
     level_two_enters_at_its_vector();
+    an_interrupt_does_not_enter_the_system_handler();
     a_trap_goes_through_its_vector();
     an_illegal_goes_through_its_vector();
     a_task_takes_an_exception_through_its_vector();
