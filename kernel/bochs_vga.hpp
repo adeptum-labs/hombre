@@ -52,6 +52,18 @@ bool bochs_vga_init(MmioMapper& mmio);
 
 bool bochs_vga_present();
 
+// The adapter's video memory: the kernel's write-combining mapping of it,
+// where it lies in physical memory, its size in bytes and the bytes of the
+// largest mode it can show at 4 bytes a pixel. All zero without an adapter.
+struct BochsVram {
+    volatile u8* base;
+    u64 phys;
+    u64 bytes;
+    u64 max_mode_bytes;
+};
+
+BochsVram bochs_vga_vram();
+
 // Switches to width by height in 32-bit pixels and gives the framebuffer
 // that then shows. False, the mode unchanged, for a size it cannot show.
 bool bochs_vga_set_mode(u32 width, u32 height, Framebuffer& out);

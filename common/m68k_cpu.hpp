@@ -90,6 +90,10 @@ struct GuestMemory {
 
     u8* base;
     u32 size;
+    // Where RAM ends. A window of memory that is not RAM, such as an
+    // adapter's video memory the guest may reach, follows it when size is
+    // larger: [0, ram_size) is RAM and [ram_size, size) that window.
+    u32 ram_size = size;
 
     bool read8(u32 addr, u32& out) const {
         if (!range_ok(addr, 1)) {

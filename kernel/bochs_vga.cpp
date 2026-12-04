@@ -57,6 +57,7 @@ constexpr u16 kNoClearMem = 0x80;
 struct State {
     bool present = false;
     u8* vram = nullptr;
+    u64 vram_phys = 0;
     u64 vram_bytes = 0;
     u32 max_width = 0;
     u32 max_height = 0;
@@ -123,7 +124,7 @@ bool bochs_vga_init(MmioMapper& mmio) {
     if (vram == nullptr || max_width == 0 || max_height == 0) {
         return false;
     }
-    state = State{true, vram, vram_bytes, max_width, max_height};
+    state = State{true, vram, bar.phys, vram_bytes, max_width, max_height};
     serial::write("display: Bochs VGA, ");
     serial::write_dec(vram_bytes >> 20);
     serial::write(" MiB, up to ");
@@ -135,6 +136,11 @@ bool bochs_vga_init(MmioMapper& mmio) {
 }
 
 bool bochs_vga_present() { return state.present; }
+
+BochsVram bochs_vga_vram() {
+    return BochsVram{state.vram, state.vram_phys, state.vram_bytes,
+                     u64{state.max_width} * state.max_height * 4};
+}
 
 bool bochs_vga_set_mode(u32 width, u32 height, Framebuffer& out) {
     if (!state.present ||

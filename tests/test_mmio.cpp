@@ -84,7 +84,7 @@ constexpr u64 kWriteCombiningLeaf = (1ull << 63) | 0x8B;  // NX, PWT, PS, W, P
 void window_base_is_in_an_unused_slot() {
     CHECK_EQ(kMmioBase, 0xFFFFC00000000000ull);
     CHECK_EQ((kMmioBase >> 39) & 0x1FF, 384ull);
-    CHECK_EQ(kMmioMaxMappings, 16u);
+    CHECK_EQ(kMmioMaxMappings, 64u);
     Fixture f;
     CHECK_EQ(raw_table(f.live.root())[384], 0ull);
 }
@@ -249,8 +249,8 @@ void invalid_requests_return_nullptr() {
     CHECK(f.mapper.map(0xFEBD0000, 0) == nullptr);
     CHECK(f.mapper.map(~0ull, 2) == nullptr);                 // phys + bytes wraps
     CHECK(f.mapper.map(0xFEBD0000, ~0ull) == nullptr);
-    CHECK(f.mapper.map(0, 17 * k2M) == nullptr);              // more than the table holds
-    CHECK(f.mapper.map(0x1000, 16 * k2M) == nullptr);         // 17 pages
+    CHECK(f.mapper.map(0, (kMmioMaxMappings + 1) * k2M) == nullptr);  // more than the table holds
+    CHECK(f.mapper.map(0x1000, kMmioMaxMappings * k2M) == nullptr);   // one page too many
     CHECK_EQ(raw_table(f.live.root())[384], 0ull);            // nothing was mapped
     CHECK(f.mapper.map(0xFEBD0000, 0x1000) != nullptr);
 
@@ -296,17 +296,18 @@ void mapping_table_full_returns_nullptr() {
         const u64 phys = 0x100000000ull + i * 0x10000000ull;
         CHECK_EQ(as_u64(f.mapper.map(phys + 0x40, 8)), kMmioBase + i * k2M + 0x40);
     }
-    // Slot 17 and beyond.
-    CHECK(f.mapper.map(0x300000000ull, 8) == nullptr);
-    CHECK(f.mapper.map(0x300000000ull, 8) == nullptr);
+    // Past the last slot of the table.
+    CHECK(f.mapper.map(0x800000000ull, 8) == nullptr);
+    CHECK(f.mapper.map(0x800000000ull, 8) == nullptr);
 
     // Everything mapped earlier is still served, first to last.
     CHECK_EQ(as_u64(f.mapper.map(0x100000000ull + 0x80, 8)), kMmioBase + 0x80);
-    const u64 last = 0x100000000ull + 15 * 0x10000000ull;
-    CHECK_EQ(as_u64(f.mapper.map(last + 0x1FFFF8, 8)), kMmioBase + 15 * k2M + 0x1FFFF8);
+    const u64 last = 0x100000000ull + (kMmioMaxMappings - 1) * 0x10000000ull;
+    CHECK_EQ(as_u64(f.mapper.map(last + 0x1FFFF8, 8)),
+             kMmioBase + (kMmioMaxMappings - 1) * k2M + 0x1FFFF8);
     const u64* pd = window_directory(f);
-    CHECK_EQ(pd[15], last | kUncachedLeaf);
-    CHECK_EQ(pd[16], 0ull);
+    CHECK_EQ(pd[kMmioMaxMappings - 1], last | kUncachedLeaf);
+    CHECK_EQ(pd[kMmioMaxMappings], 0ull);
 }
 
 void pair_does_not_fit_in_the_last_slot() {
@@ -315,9 +316,9 @@ void pair_does_not_fit_in_the_last_slot() {
         CHECK(f.mapper.map(0x100000000ull + i * 0x10000000ull, 8) != nullptr);
     }
     // One slot is left; a range that needs two is refused whole.
-    CHECK(f.mapper.map(0x300000000ull + k2M - 4, 8) == nullptr);
-    CHECK_EQ(window_directory(f)[15], 0ull);
-    CHECK(f.mapper.map(0x300000000ull, 8) != nullptr);
+    CHECK(f.mapper.map(0x800000000ull + k2M - 4, 8) == nullptr);
+    CHECK_EQ(window_directory(f)[kMmioMaxMappings - 1], 0ull);
+    CHECK(f.mapper.map(0x800000000ull, 8) != nullptr);
 }
 
 }

@@ -88,6 +88,7 @@
 #include "task_cores.hpp"
 #include "task_switch.hpp"
 #include "usb_keyboard.hpp"
+#include "vram_window.hpp"
 
 #include <new>
 
@@ -486,8 +487,8 @@ void open_amiga_screen(const BootInfo& info) {
     // The HOMBRE modes fit this framebuffer and the fast memory there is.
     display_modes::configure_hombre(static_cast<u32>(info.fb.width),
                                     static_cast<u32>(info.fb.height),
-                                    machine.mem.size > m68k::kChipBytes
-                                        ? machine.mem.size - m68k::kChipBytes
+                                    machine.mem.ram_size > m68k::kChipBytes
+                                        ? machine.mem.ram_size - m68k::kChipBytes
                                         : 0);
     if (!graphics.init(machine, exec, display) ||
         !intuition.init(machine, exec, graphics, display) ||
@@ -1308,8 +1309,8 @@ void poll_keys() {
 }
 
 i8 read_chip_sample(void*, u32 address) {
-    const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
-                                                               : m68k::kChipBytes;
+    const u32 chip_bytes =
+        machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
     return address < chip_bytes ? static_cast<i8>(machine.mem.base[address]) : 0;
 }
 
@@ -1814,7 +1815,7 @@ void begin_processor_blit(u16 size) {
     VideoNow now{};
     if (catch_up_beam_locked(now)) {
         const u32 chip_bytes =
-            machine.mem.size < m68k::kChipBytes ? machine.mem.size : m68k::kChipBytes;
+            machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
         blit_shadow.record(machine.mem.base, chip_bytes, amiga_hardware.custom().blit_writes(size),
                            beam_clock(timing_of(now.standard), now.frames, now.line, now.hpos));
     } else {
@@ -2192,29 +2193,31 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         return false;
     }
 
-    u8* guest_base = guest_map(pages, guest, guest_bytes);
-    if (guest_base == nullptr) {
+    u8* const guest_base = guest_map(pages, guest, guest_bytes);
+    u8* guest_ptr = guest_base;
+    if (guest_ptr == nullptr) {
         serial::write("memory: guest left in the direct map\n");
-        guest_base = pages.to_ptr(guest);
+        guest_ptr = pages.to_ptr(guest);
     }
 
     m68k::decode_init();
     machine.cpu = m68k::CpuState{};
-    machine.mem = m68k::GuestMemory{guest_base, guest_bytes};
+    machine.mem = m68k::GuestMemory{guest_ptr, guest_bytes};
     machine.jit = nullptr;
     if (!jit.init(region, machine)) {
         fail("translator init failed");
         return false;
     }
     jit.set_address_mask(address_mask);
+    vram_window_open(machine, jit, pages, guest_bytes, guest_base != nullptr);
     // The machine starts as an NTSC one, the standard of the default
     // monitor's modes, until a PAL screen comes to the front. A boot block
     // starts the machine as a PAL one.
     g_video_timing.init(&task_host_now_us, nullptr,
                         boot_block ? VideoStandard::Pal : VideoStandard::Ntsc);
     amiga_hardware.init(g_video_timing, &task_host_now_us, nullptr);
-    const u32 chip_bytes = machine.mem.size < m68k::kChipBytes ? machine.mem.size
-                                                               : m68k::kChipBytes;
+    const u32 chip_bytes =
+        machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
     amiga_hardware.set_chip_memory(machine.mem.base, chip_bytes);
     hardware_mixer.set_reader(&read_chip_sample, nullptr);
     if (!jit.set_hardware({&hardware_read, &hardware_write, &amiga_hardware, kHardwareStart,
@@ -2351,8 +2354,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         machine_owns_display = true;
         display_modes::configure_hombre(static_cast<u32>(info.fb.width),
                                         static_cast<u32>(info.fb.height),
-                                        machine.mem.size > m68k::kChipBytes
-                                            ? machine.mem.size - m68k::kChipBytes
+                                        machine.mem.ram_size > m68k::kChipBytes
+                                            ? machine.mem.ram_size - m68k::kChipBytes
                                             : 0);
         if (!graphics.init(machine, exec, display)) {
             fail("graphics init failed");
@@ -3344,7 +3347,7 @@ void run_copper(const VideoNow& now) {
     if (now.frames != copper_beam_frame) {
         finish_copper_frame();
         const u32 chip_bytes =
-            machine.mem.size < m68k::kChipBytes ? machine.mem.size : m68k::kChipBytes;
+            machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
         copper_beam.see_blits(&blit_shadow);
         copper_beam.start(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
                           timing_of(now.standard), *copper_next, now.frames);
@@ -3362,7 +3365,7 @@ void run_static_copper(const VideoNow& now) {
     }
     finish_copper_frame();
     const u32 chip_bytes =
-        machine.mem.size < m68k::kChipBytes ? machine.mem.size : m68k::kChipBytes;
+        machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
     static_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
                         timing_of(now.standard), *copper_next);
     CopperFrame* const done = copper_next;

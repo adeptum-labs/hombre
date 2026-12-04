@@ -33,8 +33,10 @@ namespace hombre {
 // 0xFFFFFFFF80000000.
 inline constexpr u64 kMmioBase = 0xFFFFC00000000000ull;
 
-// How many 2 MiB pages the mapper tracks, so the window spans 32 MiB.
-inline constexpr u32 kMmioMaxMappings = 16;
+// How many 2 MiB pages the mapper tracks, so the window spans 128 MiB: an
+// adapter's 64 MiB of video memory mapped whole leaves room for the devices'
+// registers beside it.
+inline constexpr u32 kMmioMaxMappings = 64;
 
 // Maps device memory into the MMIO window on writable, no-execute 2 MiB
 // pages: uncached (PCD and PWT set), or write-combining (PWT alone, which

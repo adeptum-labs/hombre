@@ -318,7 +318,7 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         segments[i].data_bytes = static_cast<u32>(data_bytes);
         total_bytes += data_bytes + 8;
     }
-    if (total_bytes > mem.size) {
+    if (total_bytes > mem.ram_size) {
         return HunkError::OutOfMemory;
     }
 

@@ -70,6 +70,8 @@
 # --mouse-after <marker> and --mouse "<commands>" must be given together.
 # --sound <wav> attaches an Intel HD Audio controller with an output codec
 # whose sound QEMU writes to the WAV file <wav>.
+# --vram asks the kernel for a window onto the Bochs adapter's video memory
+# through fw_cfg and gives the adapter 64 MiB of it.
 # --mouse implies the USB devices of --usb-kbd and also attaches a USB mouse
 # (-device usb-mouse); once <marker> shows on the serial console and any
 # --keys have been sent, the ';'-separated HMP commands (for example
@@ -77,7 +79,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--absent <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--vram] [--absent <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -106,6 +108,7 @@ swappable=false
 hdf=
 hdf_bus=virtio
 no_startup=false
+vram=false
 absent=()
 while [[ ${1:-} == --* ]]; do
     case $1 in
@@ -177,6 +180,7 @@ while [[ ${1:-} == --* ]]; do
                         -device hda-output,audiodev=snd0)
             shift
             ;;
+        --vram) vram=true ;;
         --smp)
             [[ ${2:-} =~ ^[0-9]+(,[a-z]+=[0-9]+)*$ ]] || { echo "$usage" >&2; exit 2; }
             smp_args=(-smp "$2")
@@ -219,6 +223,13 @@ if [[ $usb_kbd == true ]]; then
 fi
 if [[ $usb_mouse == true ]]; then
     usb_args+=(-device usb-mouse)
+fi
+if [[ $vram == true ]]; then
+    # -global VGA.vgamem_mb would leave the machine without its default
+    # adapter, so the adapter is named, in the slot of the default one, which the network
+    # card would otherwise take.
+    vga_args+=(-fw_cfg name=opt/hombre/vram,string=force
+               -vga none -nic none -device VGA,vgamem_mb=64,addr=0x1)
 fi
 
 image=$build_dir/$image_name

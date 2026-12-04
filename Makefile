@@ -173,7 +173,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
-        check-mp check-idle check-copper check-smc check-workbench \
+        check-mp check-idle check-copper check-smc check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching test \
@@ -645,6 +645,13 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "halting"
 	$(BOOT_CHECK) --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
 	$(MAKE) --no-print-directory check-onecore
+
+# The guest's window onto the Bochs adapter's video memory, asked for through
+# fw_cfg: the boot finds it, writes through it, and starts the system as
+# usual.
+check-vram: image $(TEST_DISK)
+	$(BOOT_CHECK) --disk $(TEST_DISK) --vram --absent "vram: window failed" \
+	    "vram: window" "startup: running S:Startup-Sequence"
 
 # The BIOS loader's image under QEMU's SeaBIOS: make check's first boot on
 # the q35 and the pc machine with one processor and four; the monitor, the

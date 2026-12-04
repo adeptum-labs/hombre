@@ -8993,7 +8993,7 @@ struct DosOps {
                 const u64 link = native::guest_address(*d.m_, at << 2);
                 u32 size = 0;
                 u32 next = 0;
-                if (link < 4 || link + 4 > mem.size ||
+                if (link < 4 || link + 4 > mem.ram_size ||
                     !mem.read32(static_cast<u32>(link - 4), size) ||
                     !mem.read32(static_cast<u32>(link), next)) {
                     break;
@@ -9019,7 +9019,8 @@ struct DosOps {
             const u64 link = native::guest_address(*d.m_, bptr << 2);
             u32 size = 0;
             u32 next = 0;
-            if (link < 4 || link + 4 > mem.size || !mem.read32(static_cast<u32>(link - 4), size) ||
+            if (link < 4 || link + 4 > mem.ram_size ||
+                !mem.read32(static_cast<u32>(link - 4), size) ||
                 !mem.read32(static_cast<u32>(link), next)) {
                 break;
             }

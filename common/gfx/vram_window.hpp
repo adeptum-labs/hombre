@@ -1,0 +1,50 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "../types.hpp"
+
+// The screen keeps the start of the adapter's video memory; the guest's
+// window maps whole 2 MiB pages of what is left.
+
+namespace hombre::gfx {
+
+inline constexpr u64 kVramPageBytes = 2ull << 20;
+
+// The bytes of video memory the screen keeps to itself: those of the largest
+// mode the adapter can show, at most half of the memory, rounded up to a
+// page.
+constexpr u64 screen_reserve(u64 vram_bytes, u64 largest_mode_bytes) {
+    const u64 half = vram_bytes / 2;
+    const u64 wanted = largest_mode_bytes < half ? largest_mode_bytes : half;
+    return (wanted + kVramPageBytes - 1) / kVramPageBytes * kVramPageBytes;
+}
+
+// The bytes of video memory the window maps: the pages of [reserve, total).
+constexpr u64 window_bytes(u64 vram_bytes, u64 reserve_bytes) {
+    const u64 free = vram_bytes > reserve_bytes ? vram_bytes - reserve_bytes : 0;
+    return free / kVramPageBytes * kVramPageBytes;
+}
+
+}

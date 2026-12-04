@@ -39,4 +39,10 @@ inline constexpr u64 kGuestBase = 0xFFFFC20000000000ull;
 // is not aligned or no page table can be had. Once only.
 u8* guest_map(PhysAllocator& pages, u64 phys, u64 bytes);
 
+// Maps the 2 MiB-aligned physical range [phys, phys + bytes) write-combining
+// and no-execute at kGuestBase + ram_bytes, right after the guest's RAM.
+// False when the range is not aligned, the two would run past the address
+// space or no page table can be had. Once only.
+bool guest_map_vram(PhysAllocator& pages, u32 ram_bytes, u64 phys, u64 bytes);
+
 }

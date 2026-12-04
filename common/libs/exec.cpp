@@ -781,7 +781,7 @@ struct ExecOps {
         const u32 size = m.cpu.d[0];
         const u32 base = native::guest_address(m, m.cpu.a[0]);
         const u64 end = static_cast<u64>(base) + size;
-        if (base < e.free_start_ || (base & 7) != 0 || end > m.mem.size ||
+        if (base < e.free_start_ || (base & 7) != 0 || end > m.mem.ram_size ||
             (base < kHardwareEnd && end > kHardwareStart) ||
             e.region_count_ == Exec::kMaxRegions) {
             return;
@@ -2460,12 +2460,13 @@ struct ExecOps {
             const u64 link = static_cast<u64>(bptr) << 2;
             u32 size = 0;
             u32 next = 0;
-            if (link < 4 || link + 4 > mem.size || !mem.read32(static_cast<u32>(link - 4), size) ||
+            if (link < 4 || link + 4 > mem.ram_size ||
+                !mem.read32(static_cast<u32>(link - 4), size) ||
                 !mem.read32(static_cast<u32>(link), next)) {
                 return 0;
             }
             u64 end = link - 4 + size;
-            end = end > mem.size ? mem.size : end;
+            end = end > mem.ram_size ? mem.ram_size : end;
             for (u64 p = link + 4; p + RT_SIZE <= end; p += 2) {
                 u32 word = 0;
                 u32 tag = 0;
@@ -2492,7 +2493,8 @@ struct ExecOps {
             const u64 link = static_cast<u64>(bptr) << 2;
             u32 size = 0;
             u32 next = 0;
-            if (link < 4 || link + 4 > mem.size || !mem.read32(static_cast<u32>(link - 4), size) ||
+            if (link < 4 || link + 4 > mem.ram_size ||
+                !mem.read32(static_cast<u32>(link - 4), size) ||
                 !mem.read32(static_cast<u32>(link), next)) {
                 break;
             }
@@ -4451,7 +4453,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         h = EndHook{};
     }
     if (m.jit == nullptr || m.mem.base == nullptr || free_start < kLowestFree ||
-        chip_end <= free_start || fast_end < chip_end || fast_end > m.mem.size) {
+        chip_end <= free_start || fast_end < chip_end || fast_end > m.mem.ram_size) {
         return false;
     }
     if (task_host_.lock != nullptr && !serves_several(task_host_)) {
@@ -5843,7 +5845,7 @@ u32 Exec::allocate_body(u32 header, u32 bytes) {
     while (chunk != 0) {
         u32 next = 0;
         u32 avail = 0;
-        if (!read_chunk(mem, chunk, floor, mem.size, next, avail)) {
+        if (!read_chunk(mem, chunk, floor, mem.ram_size, next, avail)) {
             log_corrupt_memory_list();
             return 0;
         }
@@ -5903,7 +5905,7 @@ void Exec::deallocate_body(u32 header, u32 memory, u32 bytes) {
     u32 floor = MC_SIZE;
     mem.read32(link, chunk);
     while (chunk != 0) {
-        if (!read_chunk(mem, chunk, floor, mem.size, chunk_next, chunk_bytes)) {
+        if (!read_chunk(mem, chunk, floor, mem.ram_size, chunk_next, chunk_bytes)) {
             log_corrupt_memory_list();
             return;
         }
@@ -7829,7 +7831,8 @@ bool Exec::in_program_code(const Program& p, u32 pc) const {
             const u64 link = static_cast<u64>(bptr) << 2;
             u32 size = 0;
             u32 next = 0;
-            if (link < 4 || link + 4 > mem.size || !mem.read32(static_cast<u32>(link - 4), size) ||
+            if (link < 4 || link + 4 > mem.ram_size ||
+                !mem.read32(static_cast<u32>(link - 4), size) ||
                 !mem.read32(static_cast<u32>(link), next)) {
                 break;
             }
@@ -8185,7 +8188,7 @@ void Exec::mark_kept_blocks() {
         mem.read32(kept.head, bptr);
         for (u32 n = 0; bptr != 0 && n < 4096; ++n) {
             const u64 node = static_cast<u64>(bptr) << 2;
-            if (node + 4 > mem.size) {
+            if (node + 4 > mem.ram_size) {
                 break;
             }
             keep_block_holding(static_cast<u32>(node));
