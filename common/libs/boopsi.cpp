@@ -612,6 +612,13 @@ u32 Boopsi::dispatch(u32 cl, u32 object, u32 msg) {
         return 0;
     }
     if (const NativeClass* native = native_at(entry)) {
+        // Classes in C++ that send methods on in turn, as a page group
+        // does, may go round: the host stack's end answers 0 before an
+        // overflow would.
+        if (machine_->jit != nullptr && machine_->jit->host_stack_short()) {
+            LogLine().text("boopsi: methods nested too deep for the host stack").send();
+            return 0;
+        }
         return native->dispatcher(native->ctx, cl, object, msg);
     }
     Machine& m = *machine_;

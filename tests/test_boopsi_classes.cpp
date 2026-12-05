@@ -187,6 +187,68 @@ void add_gadget(GfxRig& r, u32 window, u32 gadget) {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
 }
 
+// A host stack of 64 KiB, measured from where the test starts.
+u64 g_stack_start = 0;
+u64 g_stack_deepest = 0;
+constexpr u64 kSmallStack = 64 * 1024;
+
+u64 small_stack(void*) {
+    const u64 here = reinterpret_cast<u64>(__builtin_frame_address(0));
+    const u64 used = g_stack_start - here;
+    if (used > g_stack_deepest) {
+        g_stack_deepest = used;
+    }
+    return used >= kSmallStack ? 0 : kSmallStack - used;
+}
+
+struct Round {
+    Boopsi* boopsi = nullptr;
+    u32 calls = 0;
+};
+
+// Sends every method it gets on to its own object again, a few thousand
+// times at most.
+u32 round_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    Round& round = *static_cast<Round*>(ctx);
+    native::Bus b(*g_machine);
+    if (b.r32(msg) != 0x7778) {
+        return round.boopsi->call_super(cl, object, msg);
+    }
+    if (++round.calls >= 5000) {
+        return 1;
+    }
+    return round.boopsi->coerce_method(cl, object, msg);
+}
+
+// Classes in C++ that call one another without end stop at the host
+// stack's end, not past it.
+void native_methods_stop_before_the_host_stack_ends() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    Round round;
+    round.boopsi = &bo;
+    const u32 cl = bo.make_native_class("roundgclass", bo.gadget_class(), 0, round_dispatch,
+                                        &round);
+    CHECK(cl != 0);
+    const u32 object = bo.new_object(cl, 0, 0);
+    CHECK(object != 0);
+    r.put32(kMessage, 0x7778);
+    g_stack_deepest = 0;
+    r.jit.set_stack_probe(small_stack, nullptr);
+    // The stack starts below the rig, which is large.
+    const u32 result = [&] {
+        g_stack_start = reinterpret_cast<u64>(__builtin_frame_address(0));
+        return bo.coerce_method(cl, object, kMessage);
+    }();
+    r.jit.set_stack_probe(nullptr, nullptr);
+    CHECK_EQ(result, 0u);
+    CHECK(round.calls > 1);
+    CHECK(round.calls < 5000);
+    CHECK(g_stack_deepest < kSmallStack);
+    bo.dispose_object(object);
+}
+
 void a_native_class_dispatches_without_68000_code() {
     GfxRig r;
     g_machine = &r.machine;
@@ -1362,6 +1424,7 @@ void with_an_input_task_events_wait_for_it_in_order() {
 
 int main() {
     a_native_class_dispatches_without_68000_code();
+    native_methods_stop_before_the_host_stack_ends();
     icclass_passes_updates_on_to_its_target();
     the_loop_counter_stops_a_notification_that_comes_round();
     modelclass_broadcasts_to_its_members();
