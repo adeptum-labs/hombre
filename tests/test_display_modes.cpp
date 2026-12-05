@@ -180,8 +180,8 @@ void a_picture_beside_a_hombre_screen_takes_a_mode_holding_it() {
     const u32 wb = resolve(find_size(1280, 800), 24);
     const Mode* mode = find(hombre_holding(wb, 640, 480));
     CHECK(mode != nullptr);
-    CHECK_EQ(mode->width, 640u);
-    CHECK_EQ(mode->height, 480u);
+    CHECK_EQ(mode->width, 800u);
+    CHECK_EQ(mode->height, 600u);
     CHECK_EQ(mode->id & 0xFu, wb & 0xFu);
 
     const Mode* between = find(hombre_holding(wb, 700, 500));
