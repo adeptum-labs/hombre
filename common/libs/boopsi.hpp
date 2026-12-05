@@ -228,6 +228,7 @@ constexpr u32 GA_TabCycle = GA_Dummy + 36;
 constexpr u32 GA_GadgetHelp = GA_Dummy + 37;
 constexpr u32 GA_Bounds = GA_Dummy + 38;
 constexpr u32 GA_RelSpecial = GA_Dummy + 39;
+constexpr u32 GA_TextAttr = GA_Dummy + 40;
 
 constexpr u32 IA_Dummy = 0x80020000;
 constexpr u32 IA_Left = IA_Dummy + 1;

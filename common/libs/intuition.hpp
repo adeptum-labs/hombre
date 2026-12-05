@@ -622,6 +622,10 @@ public:
     // chrome pens of Intuition's.
     // helper: picks the skin of a RastPort
     chrome::Skin gadget_skin(u32 rp);
+    // Whether the screen the RastPort draws on still has the chrome pens
+    // Intuition wrote into it.
+    // helper: reads state
+    bool gadget_chrome_owned(u32 rp);
 
     // What hears of the DrawInfo pen colours of the default screen when
     // they change; it only copies the 12 colours.

@@ -35,6 +35,7 @@
 #include "../common/hardware/rom_image.hpp"
 #include "../common/libs/audio_device.hpp"
 #include "../common/libs/battclock_resource.hpp"
+#include "../common/libs/clicktab.hpp"
 #include "../common/libs/cybergraphics.hpp"
 #include "../common/libs/display_modes.hpp"
 #include "../common/libs/scsi_device.hpp"
@@ -163,6 +164,7 @@ constinit Dos dos{};
 constinit Graphics graphics{};
 constinit Intuition intuition{};
 constinit GadTools gadtools{};
+constinit ClickTab clicktab{};
 constinit PictureDataType picture_datatype{};
 constinit ImageDataType image_datatype{};
 constinit Layers layers{};
@@ -534,6 +536,10 @@ void open_amiga_screen(const BootInfo& info) {
     intuition.set_gadget_wheel(&GadTools::wheel_gadget);
     intuition.set_pen_watch(&monitor_pen_watch, nullptr);
     gadtools.set_intuition(&intuition);
+    if (!clicktab.init(machine, exec, intuition, graphics)) {
+        fail("clicktab.gadget init failed");
+        return;
+    }
     constexpr char title[] = "Hombre Workbench";
     const u32 new_screen = exec.alloc_mem(ndk::NewScreen_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     const u32 title_at = exec.alloc_mem(sizeof(title), ndk::MEMF_PUBLIC);

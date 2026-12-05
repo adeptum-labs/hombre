@@ -3842,9 +3842,17 @@ chrome::Skin Intuition::gadget_skin(u32 rp) {
     if (skin != chrome::Skin::OS4 && skin != chrome::Skin::Elementary) {
         return skin;
     }
+    return gadget_chrome_owned(rp) ? skin : chrome::Skin::Classic;
+}
+
+bool Intuition::gadget_chrome_owned(u32 rp) {
+    if (machine_ == nullptr || rp == 0) {
+        return false;
+    }
+    Bus b(*machine_);
     const u32 bitmap = b.r32(rp + ndk::rp_BitMap);
     if (!b.ok() || bitmap == 0) {
-        return chrome::Skin::Classic;
+        return false;
     }
     u32 screen = 0;
     for (const WindowRecord& wrec : window_records_) {
@@ -3864,7 +3872,7 @@ chrome::Skin Intuition::gadget_skin(u32 rp) {
             }
         }
     }
-    return srec != nullptr && srec->chrome_owned ? skin : chrome::Skin::Classic;
+    return srec != nullptr && srec->chrome_owned;
 }
 
 void Intuition::set_pen_watch(void (*watch)(void* ctx, const u32* pen_rgb), void* ctx) {
