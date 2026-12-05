@@ -187,6 +187,7 @@ public:
     u64 now_us() override { return no_clock ? 0 : now_; }
     void delay_us(u32 us) override { now_ += us; }
 
+    // The mapping shows what video memory already holds.
     bool map_vram(u64 offset, u64 bytes) override {
         if (map_fail || bytes == 0 || offset > kVramBytes || bytes > kVramBytes - offset) {
             return false;
@@ -194,6 +195,17 @@ public:
         map_base_ = offset;
         map_bytes_ = bytes;
         bar1_.assign(bytes, 0);
+        for (const auto& [index, data] : pages_) {
+            const u64 start = index * kPageBytes;
+            if (data.empty() || start + kPageBytes <= offset || start >= offset + bytes) {
+                continue;
+            }
+            const u64 from = start > offset ? start : offset;
+            const u64 end = start + kPageBytes < offset + bytes ? start + kPageBytes : offset + bytes;
+            for (u64 at = from; at < end; ++at) {
+                bar1_[at - offset] = data[at - start];
+            }
+        }
         return true;
     }
 
@@ -208,6 +220,9 @@ public:
     void vram_flush() override { ++flushes_; }
 
     u32 pramin_rd32(u64 offset) override {
+        if (offset + 4 > vram_bytes_) {
+            ++pramin_past_vram_;
+        }
         const u32 saved = peek(0x1700);
         wr32(0x1700, static_cast<u32>(offset >> 16));
         const u32 value = read_vram(offset);
@@ -216,6 +231,9 @@ public:
     }
 
     void pramin_wr32(u64 offset, u32 value) override {
+        if (offset + 4 > vram_bytes_) {
+            ++pramin_past_vram_;
+        }
         const u32 saved = peek(0x1700);
         wr32(0x1700, static_cast<u32>(offset >> 16));
         write_vram(offset, value);
@@ -242,6 +260,10 @@ public:
     static constexpr u64 kPageBytes = 64ull << 10;
     static constexpr u64 kVbiosAddress = 0x03000000;
     static constexpr u64 kBar1Phys = 0xE0000000;
+    // Where the firmware keeps its LUT and its (hidden) cursor image, well
+    // past the VESA surface.
+    static constexpr u64 kFirmwareLut = 0x01000000;
+    static constexpr u64 kFirmwareCursor = 0x01010000;
 
     u32 peek(u32 offset) const {
         const auto it = regs_.find(offset);
@@ -328,6 +350,28 @@ public:
     u32 illegal_write() const { return illegal_write_; }
     u32 illegal_writes() const { return illegal_writes_; }
     u32 flushes() const { return flushes_; }
+    u32 pramin_past_vram() const { return pramin_past_vram_; }
+
+    // The firmware's LUT: a ramp of 257 entries with the same value in each
+    // 16-bit channel, as a VBIOS loads it.
+    void write_firmware_lut(u64 offset) {
+        for (u32 i = 0; i < 257; ++i) {
+            const u32 level = (i < 256 ? i : 255) * 0x101 >> 2;
+            write_vram(offset + i * 8, level | level << 16);
+            write_vram(offset + i * 8 + 4, level);
+        }
+    }
+
+    bool firmware_lut_intact(u64 offset) const {
+        for (u32 i = 0; i < 257; ++i) {
+            const u32 level = (i < 256 ? i : 255) * 0x101 >> 2;
+            if (read_vram32(offset + i * 8) != (level | level << 16) ||
+                read_vram32(offset + i * 8 + 4) != level) {
+                return false;
+            }
+        }
+        return true;
+    }
     bool modeset_happened() const { return modeset_happened_; }
 
     bool panel_ok() const {
@@ -393,6 +437,7 @@ public:
     u32 method_delay = 1;
     bool method_never = false;
     u32 error_on_method = 0;
+    bool error_once = false;  // the error on error_on_method happens once
     bool reset_assembly_on_acquire = false;
     bool dirty_unreplayable = false;
     bool supervisors_always = false;
@@ -427,6 +472,11 @@ private:
         regs_[0x61c030] = 0;
         regs_[0x610184] = 0x0000827d;
         regs_[0x614004] = 0x0000827d;
+        // The memory description the firmware's PIO mode uses.
+        regs_[0x610380] = 0;
+        regs_[0x610384] = 0x0FFFFFFF;
+        regs_[0x610388] = 0x00150000;
+        regs_[0x61038c] = 0;
 
         set_method(0x0600, 0x00000001);
         set_method(0x0804, 0x00815AAE);
@@ -436,7 +486,7 @@ private:
         set_method(0x0820, 0x039A060F);
         set_method(0x0824, 0x00000001);
         set_method(0x0840, 0xC0000000);
-        set_method(0x0844, 0x00000000);
+        set_method(0x0844, static_cast<u32>(kFirmwareLut >> 8));
         set_method(0x085c, 0x00000001);
         set_method(0x0860, 0x00000000);
         set_method(0x0864, 0x00000000);
@@ -445,7 +495,7 @@ private:
         set_method(0x0870, 0x0000CF00);
         set_method(0x0874, 0x00000001);
         set_method(0x0880, 0x05000000);
-        set_method(0x0884, 0x00000000);
+        set_method(0x0884, static_cast<u32>(kFirmwareCursor >> 8));
         set_method(0x089c, 0x00000001);
         set_method(0x08a4, 0x00000000);
         set_method(0x08c0, 0x00000000);
@@ -453,6 +503,7 @@ private:
         set_method(0x08d8, 0x038405A0);
         set_method(0x08dc, 0x038405A0);
 
+        write_firmware_lut(kFirmwareLut);
         VbiosBuilder builder;
         install_vbios(builder.bytes());
         remember_initial_armed();
@@ -636,6 +687,9 @@ private:
             return;
         }
         if (method == error_on_method) {
+            if (error_once) {
+                error_on_method = 0;
+            }
             channel_error(method, data);
             return;
         }
@@ -837,6 +891,7 @@ private:
     u32 illegal_write_ = 0;
     u32 illegal_writes_ = 0;
     u32 flushes_ = 0;
+    u32 pramin_past_vram_ = 0;
     u64 now_ = 1;
     u32 map_base_ = 0;
     u64 map_bytes_ = 0;

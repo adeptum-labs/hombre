@@ -56,6 +56,7 @@ enum class Refusal : u8 {
     ChannelBusy,
     AssemblyDirty,
     VramLayoutConflict,
+    FirmwareBufferInReserve,
     VramMapFailed,
     Bar1NotIdentity,
     HandoverTimeout,

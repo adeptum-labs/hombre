@@ -41,6 +41,7 @@ inline constexpr u32 kG80MaxSupervisorStages = 16;
 struct SupervisorStage {
     u8 stage = 0;
     u32 mask = 0;
+    u32 clock = 0;  // the head clock register, read in stage 2 only
 };
 
 struct SupervisorLog {
@@ -49,9 +50,9 @@ struct SupervisorLog {
     bool clock_request = false;
     bool modeset = false;
 
-    void record(u8 stage, u32 mask) {
+    void record(u8 stage, u32 mask, u32 clock = 0) {
         if (count < kG80MaxSupervisorStages) {
-            stages[count++] = SupervisorStage{stage, mask};
+            stages[count++] = SupervisorStage{stage, mask, clock};
         }
         if (stage == 2 && (mask & 0x600) != 0) {
             clock_request = true;
@@ -181,7 +182,8 @@ private:
 
     // Acknowledging a supervisor stage is mandatory even when the driver
     // wants nothing from it; the clock keeps the value the firmware set,
-    // because no method that changes the pixel clock is ever sent.
+    // because no method that changes the pixel clock is ever sent. Stage 2
+    // reads the head clock register for the log and never writes it.
     void supervise() {
         const u32 stages = (bus_.rd32(kG80DisplayIntr1) >> 4) & 0x7;
         if (stages == 0) {
@@ -189,7 +191,10 @@ private:
         }
         const u32 index = stages & (~stages + 1);
         const u8 stage = static_cast<u8>(index == 1 ? 1 : index == 2 ? 2 : 3);
-        supervisor_.record(stage, bus_.rd32(kG80SupervisorMask));
+        const u32 mask = bus_.rd32(kG80SupervisorMask);
+        const u32 clock =
+            stage == 2 ? bus_.rd32(kG80HeadClockControl + head_ * kG80HeadStride) : 0;
+        supervisor_.record(stage, mask, clock);
         bus_.wr32(kG80DisplayIntr1, 0x8u << stage);
         bus_.wr32(kG80SupervisorMask, kG80SupervisorAck);
     }

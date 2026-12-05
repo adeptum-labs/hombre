@@ -258,6 +258,24 @@ int main() {
         CHECK_EQ(bytes, 0x10000u);
     }
     {
+        // An image that claims more than video memory holds is cut at its end.
+        g80_test::FakeG84 fake;
+        fake.set_vram_bytes(g80_test::FakeG84::kVbiosAddress + 0x8000);
+        u8 buffer[kG80VbiosMaxBytes];
+        u32 bytes = 0;
+        CHECK_EQ(read_vbios_pramin(fake, buffer, sizeof buffer, bytes), Refusal::None);
+        CHECK_EQ(bytes, 0x8000u);
+        CHECK_EQ(fake.pramin_past_vram(), 0u);
+    }
+    {
+        g80_test::FakeG84 fake;
+        fake.set_vram_bytes(g80_test::FakeG84::kVbiosAddress);
+        u8 buffer[kG80VbiosMaxBytes];
+        u32 bytes = 0;
+        CHECK_EQ(read_vbios_pramin(fake, buffer, sizeof buffer, bytes), Refusal::VbiosMissing);
+        CHECK_EQ(fake.pramin_past_vram(), 0u);
+    }
+    {
         VbiosBuilder bad;
         const std::vector<u8> broken = bad.bad_signature().bytes();
         g80_test::FakeG84 fake;

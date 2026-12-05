@@ -356,6 +356,145 @@ int main() {
         CHECK_EQ(fake.cursor_positions[1], 0x003C0032u);
         CHECK_EQ(fake.illegal_write(), 0u);
     }
+    {
+        // A firmware LUT inside the reserve would be zeroed while scanned out.
+        FakeG84 fake;
+        fake.set_method(0x0844, 0x00001000);
+        fake.write_firmware_lut(0x00100000);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::FirmwareBufferInReserve);
+        CHECK(display.state() == DisplayState::Absent);
+        CHECK(capture.contains("g80: firmware lut=100000 cursor=1010000 (hidden)"));
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::NoDevice);
+        CHECK(fake.firmware_lut_intact(0x00100000));
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
+    {
+        FakeG84 fake;
+        fake.set_method(0x0880, 0x85000000);
+        fake.set_method(0x0884, 0x00002000);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::FirmwareBufferInReserve);
+        CHECK(capture.contains("cursor=200000 inside the reserve"));
+    }
+    {
+        // Outside the reserve the firmware's LUT is never touched.
+        FakeG84 fake;
+        G80Display display(fake);
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        CHECK(fake.firmware_lut_intact(FakeG84::kFirmwareLut));
+    }
+    {
+        // A failure before the first update puts the memory description back.
+        FakeG84 fake;
+        fake.error_on_method = 0x0840;
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::ChannelError);
+        CHECK(display.state() == DisplayState::Vesa);
+        CHECK(contains_write(fake, 0x610384, 0x1FEFFFFF));
+        CHECK_EQ(fake.peek(0x610380), 0u);
+        CHECK_EQ(fake.peek(0x610384), 0x0FFFFFFFu);
+        CHECK_EQ(fake.peek(0x610388), 0x00150000u);
+        CHECK_EQ(fake.peek(0x61038c), 0u);
+        CHECK(!capture.contains("pio memory was"));
+        CHECK(fake.panel_ok());
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
+    {
+        FakeG84 fake;
+        fake.poke(0x610388, 0x00140000);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        CHECK(capture.contains("g80: warning: pio memory was 0/fffffff/140000/0"));
+    }
+    {
+        // The fields of HEAD_SET_PARAMS outside the format keep their value.
+        FakeG84 fake;
+        fake.set_method(0x0870, 0x0011CF01);
+        G80Display display(fake);
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        CHECK_EQ(fake.method_armed(0x0870), 0x0011CF01u);
+        CHECK(display.set_mode(800, 600, fb));
+        CHECK_EQ(fake.method_armed(0x0870), 0x0011CF01u);
+    }
+    {
+        // A failed cursor update puts the firmware's picture back.
+        FakeG84 fake;
+        G80Display display(fake);
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        fake.error_on_method = 0x0884;
+        fake.error_once = true;
+        CHECK_EQ(display.cursor_show(true), Refusal::ChannelError);
+        CHECK(display.state() == DisplayState::Vesa);
+        CHECK(!display.cursor_available());
+        CHECK_EQ(fake.method_armed(0x0880), 0x05000000u);
+        CHECK_EQ(fake.method_armed(0x086c), 0x00101700u);
+        CHECK_EQ(fake.method_armed(0x0844), static_cast<u32>(FakeG84::kFirmwareLut >> 8));
+        CHECK_EQ(fake.peek(0x610384), 0x0FFFFFFFu);
+        CHECK(fake.panel_ok());
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
+    {
+        // Nothing to restore before a takeover.
+        FakeG84 fake;
+        G80Display display(fake);
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        fake.clear_writes();
+        CHECK(display.restore_vesa() != Refusal::None);
+        CHECK(fake.writes().empty());
+        CHECK(display.state() == DisplayState::Probed);
+    }
+    {
+        // A second probe after the takeover leaves the driver as it is.
+        FakeG84 fake;
+        G80Display display(fake);
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        fake.clear_writes();
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::ChannelBusy);
+        CHECK(fake.writes().empty());
+        CHECK(display.state() == DisplayState::Native);
+        CHECK(display.set_mode(800, 600, fb));
+        CHECK(display.state() == DisplayState::Native);
+    }
+    {
+        // Stage 2 reads the head clock register for the log and never
+        // writes it.
+        FakeG84 fake;
+        fake.supervisors_always = true;
+        fake.poke(0x614200, 0x00012345);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        CHECK(capture.contains("g80: supervisor 2 mask=80 614200=12345"));
+        for (const Write& write : fake.writes()) {
+            CHECK(write.first != 0x614200u);
+        }
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
 
     return check::finish("test_g80_display");
 }

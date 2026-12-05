@@ -551,8 +551,18 @@ inline Refusal read_vbios_pramin(G80Bus& bus, u8* out, u32 capacity, u32& bytes)
         return Refusal::VbiosMissing;
     }
     const u64 address = static_cast<u64>(window & 0xffffff00) << 8;
-    if (address == 0) {
+    const u64 vram = bus.vram_bytes();
+    if (address == 0 || address >= vram) {
         return Refusal::VbiosMissing;
+    }
+    // No read may reach past the end of video memory, whatever length the
+    // image claims.
+    const u64 room = (vram - address) & ~u64{3};
+    if (room < 0x20) {
+        return Refusal::VbiosInvalid;
+    }
+    if (capacity > room) {
+        capacity = static_cast<u32>(room);
     }
     const u32 first = capacity < kG80VbiosHeaderBytes ? capacity : kG80VbiosHeaderBytes;
     pramin_read_bytes(bus, address, out, first);

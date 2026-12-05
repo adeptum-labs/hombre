@@ -114,6 +114,8 @@ inline const char* refusal_text(Refusal refusal) {
         return "assembly dirty";
     case Refusal::VramLayoutConflict:
         return "vram layout conflict";
+    case Refusal::FirmwareBufferInReserve:
+        return "firmware buffer in reserve";
     case Refusal::VramMapFailed:
         return "vram map failed";
     case Refusal::Bar1NotIdentity:
@@ -195,8 +197,13 @@ public:
     // Reads the firmware state and checks it against the tables, the monitor
     // and the loader's framebuffer. Writes only the PRAMIN window register
     // through the bus, which restores it, and the cursor slot during the
-    // BAR1 identity check.
+    // BAR1 identity check. Once a takeover has begun the driver owns the
+    // core channel, and a second probe changes nothing.
     Refusal probe(const DisplayBoot& boot) {
+        if (state_ == DisplayState::Native || state_ == DisplayState::Vesa ||
+            state_ == DisplayState::Dead) {
+            return Refusal::ChannelBusy;
+        }
         boot_ = boot;
         state_ = DisplayState::Absent;
         last_refusal_ = Refusal::None;
@@ -229,11 +236,17 @@ public:
             return refuse(refusal);
         }
         const u8* edid = boot.edid_bytes == kEdidBytes ? boot.edid : nullptr;
+        FirmwareBuffers firmware{};
+        TakeoverPlan plan{};
         refusal = plan_takeover(snapshot_, vbios_, edid, boot.fb, bus_.vram_bytes(),
-                                bus_.bar1_bytes(), bus_.bar1_phys(), chosen_);
+                                bus_.bar1_bytes(), bus_.bar1_phys(), plan, &firmware);
+        if (refusal == Refusal::FirmwareBufferInReserve) {
+            log_firmware_buffers(firmware);
+        }
         if (refusal != Refusal::None) {
             return refuse(refusal);
         }
+        chosen_ = plan;
         if (!bus_.map_vram(chosen_.layout.base, chosen_.layout.reserve)) {
             return refuse(Refusal::VramMapFailed);
         }
@@ -303,6 +316,7 @@ public:
         spec.cursor_offset = chosen_.layout.cursor_offset;
         spec.cursor_visible = false;
         spec.scaler = 0;
+        spec.params = chosen_.params;
         const ScanoutBatch batch = build_scanout(spec);
         refusal = send_batch(batch);
         if (refusal != Refusal::None) {
@@ -312,8 +326,7 @@ public:
         if (refusal != Refusal::None) {
             return fail_vesa(refusal);
         }
-        core_.clear_supervisor();
-        refusal = core_.update();
+        refusal = update();
         if (refusal != Refusal::None) {
             return rollback_after(refusal);
         }
@@ -365,20 +378,20 @@ public:
         spec.cursor_offset = chosen_.layout.cursor_offset;
         spec.cursor_visible = cursor_visible_;
         spec.scaler = scaler;
+        spec.params = chosen_.params;
         const ScanoutBatch batch = build_scanout(spec);
         Refusal refusal = send_batch(batch);
         if (refusal == Refusal::None) {
             refusal = check_batch(batch);
         }
         if (refusal == Refusal::None) {
-            core_.clear_supervisor();
-            refusal = core_.update();
+            refusal = update();
         }
         if (refusal == Refusal::None) {
             refusal = verify(batch);
         }
         if (refusal != Refusal::None) {
-            const Refusal rolled = restore_vesa();
+            const Refusal rolled = rollback();
             busy_ = false;
             if (rolled != Refusal::None) {
                 return false;
@@ -428,10 +441,12 @@ public:
     }
 
     // Shows or hides the cursor with a cursor-only batch on the core channel.
-    void cursor_show(bool visible) {
-        cursor_visible_ = visible && cursor_available_;
+    // A failure comes after the takeover's update, so it puts the firmware's
+    // picture back, as a failed mode change does; state() then tells.
+    Refusal cursor_show(bool visible) {
         if (state_ != DisplayState::Native || !cursor_available_) {
-            return;
+            cursor_visible_ = false;
+            return Refusal::NoDevice;
         }
         busy_ = true;
         const ScanoutBatch batch =
@@ -441,31 +456,41 @@ public:
             refusal = check_batch(batch);
         }
         if (refusal == Refusal::None) {
-            core_.clear_supervisor();
-            refusal = core_.update();
+            refusal = update();
         }
         if (refusal != Refusal::None) {
             log_refusal(refusal);
+            cursor_visible_ = false;
+            rollback();
+            busy_ = false;
+            return refusal;
         }
+        cursor_visible_ = visible;
         busy_ = false;
         apply_queued_cursor();
+        return Refusal::None;
     }
 
     // Puts the scan-out methods back to the values the firmware had and
     // updates once. Nothing else is touched, and the core channel stays with
-    // this driver.
+    // this driver. Only a driver in native mode has anything to put back.
     Refusal restore_vesa() {
-        for (u32 i = 0; i < 4; ++i) {
-            bus_.wr32(kG80PioMemory + i * 4, snapshot_.pio_memory[i]);
+        if (state_ != DisplayState::Native) {
+            return Refusal::NoDevice;
         }
+        return rollback();
+    }
+
+private:
+    Refusal rollback() {
+        restore_pio_memory();
         const ScanoutBatch batch = build_restore(snapshot_, chosen_.head);
         Refusal refusal = send_batch(batch);
         if (refusal == Refusal::None) {
             refusal = check_batch(batch);
         }
         if (refusal == Refusal::None) {
-            core_.clear_supervisor();
-            refusal = core_.update();
+            refusal = update();
         }
         if (refusal == Refusal::None) {
             refusal = verify(batch);
@@ -480,7 +505,42 @@ public:
         return Refusal::None;
     }
 
-private:
+    // UPDATE, with the stage 2 head clock register logged when a
+    // supervisor stage 2 ran.
+    Refusal update() {
+        core_.clear_supervisor();
+        const Refusal refusal = core_.update();
+        const SupervisorLog& log = core_.supervisor();
+        for (u32 i = 0; i < log.count; ++i) {
+            if (log.stages[i].stage != 2) {
+                continue;
+            }
+            DisplayLogLine line;
+            line.text("g80: supervisor 2 mask=").hex(log.stages[i].mask);
+            line.text(" 614200=").hex(log.stages[i].clock).send(log_);
+        }
+        return refusal;
+    }
+
+    void restore_pio_memory() {
+        if (!pio_written_) {
+            return;
+        }
+        for (u32 i = 0; i < 4; ++i) {
+            bus_.wr32(kG80PioMemory + i * 4, snapshot_.pio_memory[i]);
+        }
+        pio_written_ = false;
+    }
+
+    void log_firmware_buffers(const FirmwareBuffers& firmware) {
+        DisplayLogLine line;
+        line.text("g80: firmware lut=").hex(static_cast<u32>(firmware.lut_offset));
+        line.text(firmware.lut ? "" : " (off)");
+        line.text(" cursor=").hex(static_cast<u32>(firmware.cursor_offset));
+        line.text(firmware.cursor ? "" : " (hidden)");
+        line.text(" inside the reserve").send(log_);
+    }
+
     Refusal refuse(Refusal refusal) {
         last_refusal_ = refusal;
         state_ = DisplayState::Absent;
@@ -488,7 +548,10 @@ private:
         return refusal;
     }
 
+    // No update has been sent, so the armed state is the firmware's; only
+    // the memory description may need its old values back.
     Refusal fail_vesa(Refusal refusal) {
+        restore_pio_memory();
         last_refusal_ = refusal;
         state_ = DisplayState::Vesa;
         log_refusal(refusal);
@@ -498,7 +561,7 @@ private:
     Refusal rollback_after(Refusal refusal) {
         log_refusal(refusal);
         last_refusal_ = refusal;
-        restore_vesa();
+        rollback();
         return refusal;
     }
 
@@ -661,10 +724,18 @@ private:
     }
 
     void write_pio_memory() {
+        const u32* firmware = snapshot_.pio_memory;
+        if (firmware[0] != 0 || firmware[2] != 0x00150000 || firmware[3] != 0) {
+            DisplayLogLine line;
+            line.text("g80: warning: pio memory was ").hex(firmware[0]).text("/");
+            line.hex(firmware[1]).text("/").hex(firmware[2]).text("/").hex(firmware[3]);
+            line.text(", not 0/limit/150000/0").send(log_);
+        }
         u64 limit = bus_.vram_bytes() - kG80VramTail;
         if (bus_.bar1_bytes() < limit) {
             limit = bus_.bar1_bytes();
         }
+        pio_written_ = true;
         bus_.wr32(kG80PioMemory, 0);
         bus_.wr32(kG80PioMemory + 4, static_cast<u32>(limit - 1));
         bus_.wr32(kG80PioMemory + 8, 0x00150000);
@@ -823,6 +894,7 @@ private:
     bool busy_ = false;
     bool queued_cursor_ = false;
     bool modeset_seen_ = false;
+    bool pio_written_ = false;
     u32 native_width_ = 0;
     u32 native_height_ = 0;
     u32 mode_width_ = 0;

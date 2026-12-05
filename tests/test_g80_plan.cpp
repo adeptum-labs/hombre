@@ -51,6 +51,19 @@ u32& armed(DisplaySnapshot& snapshot, u32 method) {
     return *slot;
 }
 
+// Sets a method's pending and effective copies alike, as a firmware that
+// finished its update leaves them.
+void settled(DisplaySnapshot& snapshot, u32 method, u32 value) {
+    for (u32 i = 0; i < snapshot.method_count; ++i) {
+        if (snapshot.methods[i].method == method) {
+            snapshot.methods[i].armed = value;
+            snapshot.methods[i].assembly = value;
+            return;
+        }
+    }
+    CHECK(false);
+}
+
 VbiosInfo good_vbios(std::vector<u8>& image) {
     VbiosBuilder builder;
     image = builder.bytes();
@@ -282,6 +295,63 @@ int main() {
         CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
                           fake.bar1_phys(), plan),
                  Refusal::VramLayoutConflict);
+    }
+
+    {
+        // The firmware's LUT and shown cursor must lie outside the reserve.
+        DisplaySnapshot snapshot = base;
+        FirmwareBuffers firmware{};
+        CHECK_EQ(plan_takeover(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
+                               fake.bar1_phys(), plan, &firmware),
+                 Refusal::None);
+        CHECK(firmware.lut);
+        CHECK_EQ(firmware.lut_offset, FakeG84::kFirmwareLut);
+        CHECK(!firmware.cursor);
+        CHECK_EQ(firmware.cursor_offset, FakeG84::kFirmwareCursor);
+
+        settled(snapshot, 0x0844, 0x00001000);
+        CHECK_EQ(plan_takeover(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
+                               fake.bar1_phys(), plan, &firmware),
+                 Refusal::FirmwareBufferInReserve);
+        CHECK_EQ(firmware.lut_offset, 0x100000u);
+        settled(snapshot, 0x0844, 0x00005fff);
+        CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
+                          fake.bar1_phys(), plan),
+                 Refusal::FirmwareBufferInReserve);
+        settled(snapshot, 0x0844, 0x00006000);
+        CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
+                          fake.bar1_phys(), plan),
+                 Refusal::None);
+        settled(snapshot, 0x0844, 0x00001000);
+        settled(snapshot, 0x0840, 0x40000000);
+        CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
+                          fake.bar1_phys(), plan),
+                 Refusal::None);
+
+        snapshot = base;
+        settled(snapshot, 0x0884, 0x00002000);
+        CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
+                          fake.bar1_phys(), plan),
+                 Refusal::None);
+        settled(snapshot, 0x0880, 0x85000000);
+        CHECK_EQ(plan_takeover(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
+                               fake.bar1_phys(), plan, &firmware),
+                 Refusal::FirmwareBufferInReserve);
+        CHECK(firmware.cursor);
+        CHECK_EQ(firmware.cursor_offset, 0x200000u);
+    }
+    {
+        DisplaySnapshot snapshot = base;
+        settled(snapshot, 0x0870, 0x0011CF01);
+        CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
+                          fake.bar1_phys(), plan),
+                 Refusal::None);
+        CHECK_EQ(plan.params, 0x0011CF01u);
+        ScanoutSpec spec{};
+        spec.params = 0x0011AB01;
+        CHECK_EQ(build_scanout(spec).entries[7].value, 0x0011CF01u);
+        spec.params = 0;
+        CHECK_EQ(build_scanout(spec).entries[7].value, 0x0000CF00u);
     }
 
     {

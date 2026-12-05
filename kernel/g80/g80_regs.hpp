@@ -63,6 +63,9 @@ inline constexpr u32 kG80SorCapsSource = 0x61c000;
 inline constexpr u32 kG80VpllControl = 0x614100;
 inline constexpr u32 kG80VpllStage1 = 0x614104;
 inline constexpr u32 kG80VpllStage2 = 0x614108;
+// The head clock register xf86-video-nv writes in supervisor stage 2. This
+// driver only reads it, for the log.
+inline constexpr u32 kG80HeadClockControl = 0x614200;
 inline constexpr u32 kG80SorPower = 0x61c004;
 inline constexpr u32 kG80SorStatus = 0x61c030;
 
@@ -141,6 +144,10 @@ inline constexpr u32 kG80LutEntryBytes = 8;
 inline constexpr u32 kG80LutBytes = kG80LutEntries * kG80LutEntryBytes;
 inline constexpr u32 kG80CursorBytes = 64 * 64 * 4;
 inline constexpr u32 kG80CursorSlotBytes = 16u << 10;
+// Bit 31 of HEAD_SET_BASE_LUT_LO enables the LUT; bit 31 of
+// HEAD_SET_CONTROL_CURSOR shows the cursor.
+inline constexpr u32 kG80LutEnable = 1u << 31;
+inline constexpr u32 kG80CursorShow = 1u << 31;
 
 struct MethodRegister {
     u32 method;
@@ -399,14 +406,14 @@ constexpr u32 g80_encode_scaler(u32 taps) {
     return taps & 0x1f;
 }
 
-// FORMAT 15:8 selects A8R8G8B8 and the remaining fields keep the VBIOS
-// defaults.
-constexpr u32 g80_encode_params() {
-    return 0x0000CF00;
+// FORMAT 15:8 selects A8R8G8B8. Every other field, KIND and PART_STRIDE
+// among them, keeps the value the firmware armed.
+constexpr u32 g80_encode_params(u32 armed) {
+    return (armed & ~0x0000FF00u) | 0x0000CF00u;
 }
 
 constexpr u32 g80_encode_cursor_control(bool visible) {
-    return 0x05000000 | (visible ? 1u << 31 : 0);
+    return 0x05000000 | (visible ? kG80CursorShow : 0);
 }
 
 constexpr u32 g80_encode_sor_control(u32 owner, u32 protocol, bool hsync, bool vsync, bool de) {

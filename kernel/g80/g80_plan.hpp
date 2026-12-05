@@ -90,17 +90,51 @@ inline Refusal layout_vram(u64 base, u32 native_width, u32 native_height, u32 ve
 struct TakeoverPlan {
     u32 head = 0;
     u32 sor = 0;
+    u32 params = 0;  // the armed HEAD_SET_PARAMS
     RasterState raster;
     VramLayout layout;
     bool edid_valid = false;
     EdidTiming edid;
 };
 
+// The LUT and the cursor image the firmware scans out of video memory.
+struct FirmwareBuffers {
+    bool lut = false;
+    u64 lut_offset = 0;
+    bool cursor = false;
+    u64 cursor_offset = 0;
+};
+
+inline FirmwareBuffers firmware_buffers(const DisplaySnapshot& snapshot, u32 head) {
+    const u32 base = head * kG80HeadMethodsOffset;
+    FirmwareBuffers buffers{};
+    buffers.lut = (snapshot_armed_or(snapshot, base + kG80MethodLutLo, 0) & kG80LutEnable) != 0;
+    buffers.lut_offset = static_cast<u64>(snapshot_armed_or(snapshot, base + kG80MethodLutHi, 0))
+                         << 8;
+    buffers.cursor =
+        (snapshot_armed_or(snapshot, base + kG80MethodCursorControl, 0) & kG80CursorShow) != 0;
+    buffers.cursor_offset =
+        static_cast<u64>(snapshot_armed_or(snapshot, base + kG80MethodCursorOffset, 0)) << 8;
+    return buffers;
+}
+
+// True when a buffer the firmware scans out lies in [base, base + bytes).
+constexpr bool firmware_buffer_inside(const FirmwareBuffers& buffers, u64 base, u64 bytes) {
+    const auto overlaps = [base, bytes](u64 start, u64 length) {
+        return start < base + bytes && base < start + length;
+    };
+    return (buffers.lut && overlaps(buffers.lut_offset, kG80LutBytes)) ||
+           (buffers.cursor && overlaps(buffers.cursor_offset, kG80CursorSlotBytes));
+}
+
 // Checks the state the firmware left against the tables, the monitor and
-// the loader's framebuffer. Any disagreement refuses.
+// the loader's framebuffer. Any disagreement refuses. When firmware is not
+// null it receives the firmware's LUT and cursor once the head is known,
+// also when a later check refuses.
 inline Refusal plan_takeover(const DisplaySnapshot& snapshot, const VbiosInfo& vbios,
                              const u8* edid, const FramebufferInfo& fb, u64 vram_bytes,
-                             u64 bar1_bytes, u64 bar1_phys, TakeoverPlan& out) {
+                             u64 bar1_bytes, u64 bar1_phys, TakeoverPlan& out,
+                             FirmwareBuffers* firmware = nullptr) {
     if (!vbios.has_lvds) {
         return Refusal::NoLvdsInDcb;
     }
@@ -120,6 +154,10 @@ inline Refusal plan_takeover(const DisplaySnapshot& snapshot, const VbiosInfo& v
         return Refusal::SorOwnerInvalid;
     }
     const u32 head = owner == 1 ? 0 : 1;
+    const FirmwareBuffers buffers = firmware_buffers(snapshot, head);
+    if (firmware != nullptr) {
+        *firmware = buffers;
+    }
     if ((vbios.lvds_head_mask & (1u << head)) == 0) {
         return Refusal::DcbHeadMismatch;
     }
@@ -189,8 +227,15 @@ inline Refusal plan_takeover(const DisplaySnapshot& snapshot, const VbiosInfo& v
     if (layout != Refusal::None) {
         return layout;
     }
+    // The takeover zeroes the reserve while the firmware still scans out of
+    // it; a LUT or cursor there would turn black, and stay black should the
+    // takeover fail before its update.
+    if (firmware_buffer_inside(buffers, plan.layout.base, plan.layout.reserve)) {
+        return Refusal::FirmwareBufferInReserve;
+    }
     plan.head = head;
     plan.sor = sor;
+    plan.params = params;
     plan.raster = raster;
     out = plan;
     return Refusal::None;
@@ -224,6 +269,7 @@ struct ScanoutSpec {
     u64 cursor_offset = 0;
     bool cursor_visible = false;
     u32 scaler = 0;
+    u32 params = 0;  // the armed HEAD_SET_PARAMS, whose format is replaced
 };
 
 // The scan-out methods in the order the engine expects them, with the head's
@@ -239,7 +285,7 @@ constexpr ScanoutBatch build_scanout(const ScanoutSpec& spec) {
     batch.add(base + kG80MethodSize,
               g80_encode_size(spec.surface_width, spec.surface_height));
     batch.add(base + kG80MethodStorage, g80_encode_storage(spec.surface_pitch));
-    batch.add(base + kG80MethodParams, g80_encode_params());
+    batch.add(base + kG80MethodParams, g80_encode_params(spec.params));
     batch.add(base + kG80MethodIsoDma, 1);
     batch.add(base + kG80MethodCursorControl, g80_encode_cursor_control(spec.cursor_visible));
     batch.add(base + kG80MethodCursorOffset, g80_encode_buffer_offset(spec.cursor_offset));
