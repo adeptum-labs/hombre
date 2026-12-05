@@ -852,6 +852,28 @@ void a_current_tab_set_before_the_labels_stays() {
     rig.r.intuition.boopsi().dispose_object(object);
 }
 
+// An object whose tags cannot be read is not made, and leaves nothing.
+void a_failed_new_object_leaves_no_memory_taken() {
+    Rig rig;
+    const u32 font_name = rig.r.str(kTextArea + 0x240, "topaz.font");
+    const u32 text_attr = kTextArea + 0x200;
+    rig.r.put32(text_attr + ta_Name, font_name);
+    rig.r.put16(text_attr + ta_YSize, 8);
+    rig.r.put16(text_attr + ta_Style, 0);
+    rig.r.put8(text_attr + ta_Flags, 0);
+    rig.r.tags(kTags, {{GA_TextAttr, text_attr}, {GA_Width, 198}, {TAG_DONE, 0}});
+    const u32 good = rig.r.intuition.boopsi().new_object(rig.cl, 0, kTags);
+    CHECK(good != 0);
+    rig.r.intuition.boopsi().dispose_object(good);
+    const u32 before = rig.r.exec.free_bytes();
+    rig.r.tags(kTags, {{GA_TextAttr, text_attr},
+                       {GA_Width, 198},
+                       {ClickTab::kLabels, 0xFFFFFF00u},
+                       {TAG_DONE, 0}});
+    CHECK_EQ(rig.r.intuition.boopsi().new_object(rig.cl, 0, kTags), 0u);
+    CHECK_EQ(rig.r.exec.free_bytes(), before);
+}
+
 u32 expected_pen(chrome::Skin skin, u32 classic_pen, u32 logical_pen, u32 depth) {
     return skin == chrome::Skin::Classic ? mask_pen(classic_pen, depth)
                                          : skin_pen(logical_pen, depth);
@@ -1002,5 +1024,6 @@ int main() {
     a_page_group_that_comes_round_is_left_out();
     a_render_draws_where_it_is_told();
     a_current_tab_set_before_the_labels_stays();
+    a_failed_new_object_leaves_no_memory_taken();
     return check::finish("test_clicktab");
 }

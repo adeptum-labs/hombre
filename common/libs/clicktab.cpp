@@ -777,7 +777,13 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         b.w32(instance + kCtKeyTab, 0xFFFFFFFFu);
         b.w16(made + gg_Activation, b.r16(made + gg_Activation) | GACT_RELVERIFY);
         self.set_object_attrs(b, made, b.r32(msg + 4), 0);
-        return b.ok() ? made : 0;
+        if (!b.ok()) {
+            // What gadgetclass made, and a font the tags opened, go again.
+            const u32 dispose[] = {OM_DISPOSE};
+            boopsi.send(cl, made, dispose, 1);
+            return 0;
+        }
+        return made;
     }
     case OM_DISPOSE:
         self.dispose_data(b, object);
