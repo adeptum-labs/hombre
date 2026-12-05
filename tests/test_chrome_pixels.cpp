@@ -124,7 +124,7 @@ const Golden kGoldens[] = {
     {"window_chrome_active_os4_depth8", 0xe52783cb},
     {"screen_bar_os4_depth8", 0x7807509a},
     {"prop_vertical_os4_depth8", 0x77fcc16f},
-    {"window_chrome_active_os4_depth5", 0x0b328423},
+    {"window_chrome_active_os4_depth5", 0xb2ff20e4},
     {"screen_bar_os4_depth5", 0xe57c3460},
     {"prop_vertical_os4_depth5", 0x1c7aecbe},
 };
@@ -656,6 +656,34 @@ void os4_inner_edges_meet_the_bottom_border(GfxRig& r) {
     chrome::set_theme(chrome::Theme::Hombre);
 }
 
+// The OS4 close button's sheet is drawn in the screen's own pens at every
+// depth, not in the chrome pens' numbers.
+void the_os4_close_sheet_takes_the_screens_pens(GfxRig& r) {
+    chrome::set_theme(chrome::Theme::OS4);
+    r.str(kWindowTitle, "Window");
+    for (const u32 depth : {8u, 5u}) {
+        const chrome::WindowChrome w =
+            make_window(160, 90, kAllGadgets | WFLG_ACTIVATE, kWindowTitle);
+        const Canvas c = make_canvas(r, 160, 90, depth);
+        native::Bus b(r.machine);
+        chrome::draw_window_chrome(r.graphics, b, c.rp, w);
+        const Rect box = chrome::close_button_box(w.metrics);
+        const i32 cx = (box.x0 + box.x1) / 2;
+        const i32 cy = (box.y0 + box.y1) / 2;
+        const auto pixel = [&](i32 x, i32 y) {
+            r.cpu().a[1] = c.rp;
+            r.cpu().d[0] = static_cast<u32>(x);
+            r.cpu().d[1] = static_cast<u32>(y);
+            return r.result(Base::Graphics, graphics_lvo::ReadPixel);
+        };
+        CHECK_EQ(pixel(cx + 1, cy + 1), chrome::physical_pen(chrome::kKnob1, depth));
+        CHECK_EQ(pixel(cx - 2, cy - 2), chrome::physical_pen(chrome::kFrameLight, depth));
+        CHECK_EQ(pixel(cx - 3, cy - 3), chrome::physical_pen(chrome::kFrameDark, depth));
+        free_canvas(r, c);
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
 void put_new_screen(GfxRig& r, u32 at, u32 width, u32 height, u32 depth) {
     r.put16(at + ns_LeftEdge, 0);
     r.put16(at + ns_TopEdge, 0);
@@ -772,6 +800,7 @@ int main() {
     skin_scenes(r);
     classic_menu_highlight_on_a_deep_screen(r);
     os4_inner_edges_meet_the_bottom_border(r);
+    the_os4_close_sheet_takes_the_screens_pens(r);
     CHECK_EQ(g_mismatches, 0u);
     return check::finish("test_chrome_pixels");
 }

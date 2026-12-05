@@ -553,7 +553,7 @@ void os4_close_button(const Surface& surface, const Look& look, const Metrics& m
     const Rect box = close_button_box(metrics);
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    os4_sheet(surface, Rect{cx - 3, cy - 3, cx + 3, cy + 3},
+    os4_sheet(surface, look, Rect{cx - 3, cy - 3, cx + 3, cy + 3},
               look(active ? kFrameDark : kTitleInactive), pressed);
 }
 

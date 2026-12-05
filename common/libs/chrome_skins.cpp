@@ -262,11 +262,12 @@ u8 os4_bar_pen(u32 row, u32 rows, bool active) {
     return static_cast<u8>(kInactiveBar4 - ((row - 1) * 5) / (rows - 2));
 }
 
-void os4_sheet(const Surface& surface, const Rect& box, u8 line, bool pressed) {
+void os4_sheet(const Surface& surface, const Look& look, const Rect& box, u8 line,
+               bool pressed) {
     paint_outline_box(surface, box, line);
     fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1,
-         pressed ? kKnob2 : kKnob1);
-    const u8 edge = pressed ? kTrack : kFrameLight;
+         look(pressed ? kKnob2 : kKnob1));
+    const u8 edge = look(pressed ? kTrack : kFrameLight);
     fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y0 + 1, edge);
     fill(surface, box.x0 + 1, box.y0 + 1, box.x0 + 1, box.y1 - 1, edge);
 }

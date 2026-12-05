@@ -330,7 +330,7 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
     if (close != nullptr) {
         const i32 cx = (close->box.x0 + close->box.x1) / 2;
         const i32 cy = (close->box.y0 + close->box.y1) / 2;
-        chrome::os4_sheet(surface, Rect{cx - 3, cy - 3, cx + 3, cy + 3},
+        chrome::os4_sheet(surface, look, Rect{cx - 3, cy - 3, cx + 3, cy + 3},
                           look(chrome::kFrameDark), pressed);
     }
     surface.text(surface.ctx, kMetrics.font, b.x0 + 19, b.y0 + 3 + kMetrics.font_baseline,
