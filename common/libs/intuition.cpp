@@ -4225,7 +4225,10 @@ void Intuition::compose(u32 screen, Rect r) {
     }
     r = unite_rect(r, srec->held);
     srec->held = Rect{0, 0, -1, -1};
+    // A palette that moved is seen once, at every depth: shade tables or
+    // not, the screen takes the display's count before the change runs.
     if (display_ != nullptr && srec->palette_gen != display_->palette_gen) {
+        srec->palette_gen = display_->palette_gen;
         ask_change(Change{Change::Kind::PaletteMoved, screen});
         if (chrome::style_for_depth(srec->depth) == chrome::Style::Modern) {
             rebuild_shade_tables(*srec);
@@ -4663,6 +4666,7 @@ bool Intuition::shade_tables(u32 screen, const u8*& strong, const u8*& light) {
         return false;
     }
     if (display_ != nullptr && srec->palette_gen != display_->palette_gen) {
+        srec->palette_gen = display_->palette_gen;
         ask_change(Change{Change::Kind::PaletteMoved, screen});
         rebuild_shade_tables(*srec);
     }

@@ -99,6 +99,16 @@ struct IntuitionTest {
     static const Intuition::ScreenModePrefs& screen_mode(const Intuition& g) {
         return g.wb_mode_;
     }
+
+    // Whether the screen has seen the display's last palette change, and
+    // how many changes wait.
+    static bool palette_seen(const Intuition& g, u32 screen) {
+        const Intuition::ScreenRecord* rec = g.find_screen_record(screen);
+        return rec != nullptr && g.display_ != nullptr &&
+               rec->palette_gen == g.display_->palette_gen;
+    }
+
+    static usize changes_waiting(const Intuition& g) { return g.changes_.size(); }
 };
 
 }
@@ -13019,6 +13029,37 @@ void a_type_8_palette_reaches_the_derived_chrome() {
     chrome::set_theme(chrome::Theme::Hombre);
 }
 
+// On a screen of few planes, which keeps no shade tables, a palette change
+// is seen once; the next compose asks for nothing more.
+void a_palette_change_is_seen_once_on_few_planes() {
+    for (const u32 depth : {1u, 2u, 4u, 8u}) {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, 640, 400, depth, 0, 1, 0);
+        const u32 screen = open_new(r, kNewScreen);
+        CHECK(screen != 0);
+        put_new_window(r, kNewWindow, 40, 40, 200, 100, WFLG_ACTIVATE, 0, screen,
+                       CUSTOMSCREEN);
+        const u32 window = open_win(r, kNewWindow);
+        CHECK(window != 0);
+        r.intuition.run_input();
+        r.cpu().a[0] = screen + ndk::sc_ViewPort;
+        r.cpu().d[0] = 1;
+        r.cpu().d[1] = 0x3;
+        r.cpu().d[2] = 0x5;
+        r.cpu().d[3] = 0x7;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+        r.intuition.flush_palette();
+        r.intuition.run_input();
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshWindowFrame), ExitReason::Halt);
+        r.intuition.run_input();
+        CHECK(IntuitionTest::palette_seen(r.intuition, screen));
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshWindowFrame), ExitReason::Halt);
+        CHECK_EQ(IntuitionTest::changes_waiting(r.intuition), 0u);
+    }
+}
+
 // A palette loaded straight into the default screen's ColorMap reaches the
 // chrome; one that writes the chrome pens takes the screen's ownership of
 // them away, and a later theme change leaves them alone.
@@ -13659,6 +13700,7 @@ int main() {
     a_theme_change_recolours_and_repaints_the_chrome();
     a_type_8_palette_reaches_the_derived_chrome();
     load_rgb32_reaches_the_chrome_and_a_taken_palette_stays();
+    a_palette_change_is_seen_once_on_few_planes();
     os4_borders_follow_the_active_state();
     a_theme_change_keeps_the_pens_a_program_changed();
     a_theme_change_leaves_a_classic_screen_alone();
