@@ -749,6 +749,37 @@ void a_nested_tab_gadget_leaves_the_outer_tabs_alone() {
     bo.dispose_object(inner);
 }
 
+// A page group that leads back to the gadget is not drawn inside it: not
+// the gadget itself, not two tab gadgets that are each other's page.
+void a_page_group_that_comes_round_is_left_out() {
+    Rig rig;
+    open_screen(rig.r, 8);
+    const u32 window = open_window(rig.r);
+    const u32 info = rig.r.intuition.make_gadget_info(window);
+    CHECK(info != 0);
+    const u32 rp = rig.r.get32(window + wd_RPort);
+    Boopsi& bo = rig.r.intuition.boopsi();
+    make_labels(rig, kList);
+    const u32 self_paged = make_object(rig, kList, 0, 0, true, 10, 10, 198, 3000);
+    set_attrs(rig, self_paged, {{ClickTab::kPageGroup, self_paged}});
+    render_object(rig, self_paged, info, rp);
+    CHECK_EQ(rig.r.get16(self_paged + gg_Height), 3000u);
+    CHECK_EQ(rig.r.get16(self_paged + gg_TopEdge), 10u);
+
+    const u32 first = make_object(rig, kList, 0, 0, true, 10, 10, 198, 3000);
+    const u32 second = make_object(rig, kList, 0, 0, true, 10, 10, 198, 3000);
+    set_attrs(rig, first, {{ClickTab::kPageGroup, second}});
+    set_attrs(rig, second, {{ClickTab::kPageGroup, first}});
+    render_object(rig, first, info, rp);
+    CHECK_EQ(rig.r.get16(first + gg_Height), 3000u);
+    CHECK_EQ(rig.r.get16(first + gg_TopEdge), 10u);
+    CHECK_EQ(rig.r.get16(second + gg_TopEdge), 26u);
+    CHECK_EQ(rig.r.get16(second + gg_Height), 2984u);
+    bo.dispose_object(first);
+    bo.dispose_object(second);
+    bo.dispose_object(self_paged);
+}
+
 u32 expected_pen(chrome::Skin skin, u32 classic_pen, u32 logical_pen, u32 depth) {
     return skin == chrome::Skin::Classic ? mask_pen(classic_pen, depth)
                                          : skin_pen(logical_pen, depth);
@@ -896,5 +927,6 @@ int main() {
     tab_pixels_follow_the_skin();
     tabs_past_thirty_two_are_reached();
     a_nested_tab_gadget_leaves_the_outer_tabs_alone();
+    a_page_group_that_comes_round_is_left_out();
     return check::finish("test_clicktab");
 }

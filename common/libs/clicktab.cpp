@@ -34,6 +34,8 @@
 #include "tags.hpp"
 #include "version.hpp"
 
+#include <iterator>
+
 namespace hombre {
 
 using namespace ndk;
@@ -1202,10 +1204,24 @@ void ClickTab::render_layout(Bus& b, u32 object, u32 info, Layout& out) const {
     }
 }
 
+bool ClickTab::drawing(u32 task, u32 object) const {
+    for (const Drawing& d : drawing_) {
+        if (d.task == task && d.object == object) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void ClickTab::draw_page(Bus& b, u32 object, u32 info, i32 rp, const Layout& out,
                          i32 origin_x, i32 origin_y) {
     const u32 page = b.r32(data_of(object) + kCtPageGroup);
     if (page == 0 || exec_ == nullptr) {
+        return;
+    }
+    // A page that is this gadget, or one drawing it now, would go round
+    // until the stack ran out.
+    if (page == object || drawing(exec_->this_task(), page)) {
         return;
     }
     Boopsi& boopsi = intuition_->boopsi();
@@ -1244,9 +1260,34 @@ void ClickTab::draw_page(Bus& b, u32 object, u32 info, i32 rp, const Layout& out
 }
 
 void ClickTab::render(Bus& b, u32 object, u32 info) {
-    if (object == 0 || graphics_ == nullptr || intuition_ == nullptr) {
+    if (object == 0 || graphics_ == nullptr || intuition_ == nullptr || exec_ == nullptr) {
         return;
     }
+    const u32 task = exec_->this_task();
+    if (drawing(task, object)) {
+        return;
+    }
+    class Entered {
+    public:
+        Entered(std::vector<Drawing>& list, Drawing entry) : list_(list), entry_(entry) {
+            list_.push_back(entry);
+        }
+        ~Entered() {
+            for (auto it = list_.rbegin(); it != list_.rend(); ++it) {
+                if (it->task == entry_.task && it->object == entry_.object) {
+                    list_.erase(std::next(it).base());
+                    return;
+                }
+            }
+        }
+        Entered(const Entered&) = delete;
+        Entered& operator=(const Entered&) = delete;
+
+    private:
+        std::vector<Drawing>& list_;
+        Drawing entry_;
+    };
+    const Entered entered(drawing_, Drawing{task, object});
     const u32 rp = info != 0 ? b.r32(info + gi_RastPort) : 0;
     const u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;
     if (!b.ok() || rp == 0) {

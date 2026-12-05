@@ -148,6 +148,7 @@ private:
     void render(native::Bus& b, u32 object, u32 info);
     void draw_page(native::Bus& b, u32 object, u32 info, i32 rp, const Layout& out,
                    i32 origin_x, i32 origin_y);
+    bool drawing(u32 task, u32 object) const;
 
     m68k::Machine* machine_ = nullptr;
     Exec* exec_ = nullptr;
@@ -157,6 +158,13 @@ private:
     FunctionSlot slots_[9]{};
     u32 base_ = 0;
     u32 class_ = 0;
+    // The gadgets each task is rendering now, so that a page group that
+    // leads back to one of them is not drawn inside it.
+    struct Drawing {
+        u32 task;
+        u32 object;
+    };
+    std::vector<Drawing> drawing_;
 };
 
 }
