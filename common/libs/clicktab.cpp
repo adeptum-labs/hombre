@@ -76,6 +76,8 @@ constexpr u32 kPageDummy = kTagUser + 0x5000000 + 0x7000 + 0x200;
 constexpr u32 kPageCurrent = kPageDummy + 3;
 
 constexpr u32 kGmDomain = 7;
+constexpr u32 kGDomainMaximum = 2;
+constexpr i32 kDomainMost = 0x7FFF;
 constexpr u32 kGmKeyTest = 8;
 constexpr u32 kGmKeyGoActive = 9;
 constexpr u32 kGmKeyGoInactive = 10;
@@ -857,11 +859,21 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         if (close_font) {
             self.graphics_->close_font(font);
         }
+        // The tabs shrink to fit no less than they stretch, so the least
+        // size is the nominal one; the most is as wide as a window may be,
+        // and as high with a page under the tabs.
+        i32 width = out.nominal_width;
+        if (b.r32(msg + 12) == kGDomainMaximum) {
+            width = kDomainMost;
+            if (page != 0) {
+                height = kDomainMost;
+            }
+        }
         b.w16(msg + 16, 0);
         b.w16(msg + 18, 0);
-        b.w16(msg + 20, static_cast<u32>(out.nominal_width));
+        b.w16(msg + 20, static_cast<u32>(width));
         b.w16(msg + 22, static_cast<u32>(height));
-        return 0;
+        return b.ok() ? 1 : 0;
     }
     case GM_LAYOUT:
         return 0;

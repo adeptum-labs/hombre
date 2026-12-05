@@ -228,25 +228,26 @@ u32 handle_input(Rig& rig, u32 object, u8 event_class, u16 code, i32 x, i32 y) {
 struct Domain {
     i32 width = 0;
     i32 height = 0;
+    u32 answer = 0;
 };
 
-Domain domain(Rig& rig, u32 object, u32 labels = 0) {
+Domain domain(Rig& rig, u32 object, u32 labels = 0, u32 which = 0) {
     for (u32 i = 0; i < 32; ++i) {
         rig.r.put8(kMsg + i, 0);
     }
     rig.r.put32(kMsg, kGmDomain);
     rig.r.put32(kMsg + 4, 0);
     rig.r.put32(kMsg + 8, 0);
-    rig.r.put32(kMsg + 12, 0);
+    rig.r.put32(kMsg + 12, which);
     rig.r.put32(kMsg + 24, 0);
+    Domain out;
     if (object != 0) {
-        rig.r.intuition.boopsi().coerce_method(rig.cl, object, kMsg);
+        out.answer = rig.r.intuition.boopsi().coerce_method(rig.cl, object, kMsg);
     } else {
         rig.r.tags(kTags, {{ClickTab::kLabels, labels}, {TAG_DONE, 0}});
         rig.r.put32(kMsg + 24, kTags);
-        rig.r.intuition.boopsi().coerce_method(rig.cl, 0, kMsg);
+        out.answer = rig.r.intuition.boopsi().coerce_method(rig.cl, 0, kMsg);
     }
-    Domain out;
     out.width = static_cast<i16>(rig.r.get16(kMsg + 20));
     out.height = static_cast<i16>(rig.r.get16(kMsg + 22));
     return out;
@@ -422,8 +423,17 @@ void the_domain_and_hit_areas_are_the_same_everywhere() {
         make_labels(rig, kList);
         const u32 object = make_object(rig, kList);
         Domain by_object = domain(rig, object);
+        CHECK_EQ(by_object.answer, 1u);
         CHECK_EQ(by_object.width, 198);
         CHECK_EQ(by_object.height, 16);
+        const Domain nominal = domain(rig, object, 0, 1);
+        CHECK_EQ(nominal.answer, 1u);
+        CHECK_EQ(nominal.width, 198);
+        CHECK_EQ(nominal.height, 16);
+        const Domain most = domain(rig, object, 0, 2);
+        CHECK_EQ(most.answer, 1u);
+        CHECK_EQ(most.width, 0x7FFF);
+        CHECK_EQ(most.height, 16);
         Domain by_attrs = domain(rig, 0, kList);
         CHECK_EQ(by_attrs.width, by_object.width);
         CHECK_EQ(by_attrs.height, by_object.height);
@@ -659,6 +669,7 @@ void the_page_group_is_told_the_current_page() {
     CHECK_EQ(get_attr(rig, object, ClickTab::kPageGroup), page);
     CHECK_EQ(get_attr(rig, object, ClickTab::kPageGroupBorder), 1u);
     CHECK_EQ(domain(rig, object).height, 66);
+    CHECK_EQ(domain(rig, object, 0, 2).height, 0x7FFF);
 
     CHECK_EQ(go_active(rig, object, 115, 8), GMR_MEACTIVE);
     CHECK((handle_input(rig, object, IECLASS_RAWMOUSE,
