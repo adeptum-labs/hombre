@@ -107,6 +107,10 @@ BIOS_OBJ   := $(BUILD)/bios/stage2_entry.o $(BIOS_SRC:%.cpp=$(BUILD)/%.o) $(BUIL
 STAGE1     := $(BUILD)/bios/stage1.bin
 STAGE2     := $(BUILD)/bios/stage2.bin
 IMAGE_BIOS := $(BUILD)/hombre-bios.img
+# The CD image (make iso) holds both disk images; its BIOS side needs a
+# stage 1 of its own.
+STAGE1_CD := $(BUILD)/bios/stage1-cd.bin
+IMAGE_ISO := $(BUILD)/hombre.iso
 IMAGE_BIOS_NOKERN := $(BUILD)/hombre-bios-nokernel.img
 
 # The kernel is an ELF64 executable built by g++ and linked at its physical
@@ -196,7 +200,7 @@ FAULT_TESTS := 1 2 3 4 5
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching test \
-        test-dms \
+        test-dms iso \
         test-m68k clean
 
 .PHONY: FORCE
@@ -316,6 +320,18 @@ $(STAGE2): $(BUILD)/bios/stage2.elf
 	objcopy -O binary $< $@
 
 image-bios: $(IMAGE_BIOS)
+
+$(BUILD)/bios/stage1-cd.o: bios/stage1.S bios/layout.h
+	@mkdir -p $(@D)
+	$(KCXX) -m32 -DSTAGE1_CHS -c $< -o $@
+
+$(STAGE1_CD): $(BUILD)/bios/stage1-cd.o
+	$(KLD) -m elf_i386 -Ttext=0x7C00 -e start --oformat binary $< -o $@
+
+iso: $(IMAGE_ISO)
+
+$(IMAGE_ISO): $(IMAGE_BIOS) $(STAGE1_CD) $(IMAGE) tools/make_iso.sh
+	tools/make_iso.sh $@ $(IMAGE_BIOS) $(STAGE1_CD) $(IMAGE)
 
 $(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh $(DISKS_STAMP)
 	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL) $(DISKS)
