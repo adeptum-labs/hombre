@@ -58,6 +58,11 @@ constinit u8 boot_drive = 0x80;
 constinit DiskAddressPacket packet{};
 constinit DriveParameters parameters{};
 constinit bool parameters_known = false;
+// Set when the boot drive has no extended reads, as the disk an El Torito CD
+// emulates has none; it is then read by cylinder, head and sector.
+constinit bool boot_chs = false;
+constinit u32 sectors_per_track = 0;
+constinit u32 head_count = 0;
 constinit bool progress = false;
 constinit u32 sectors_since_dot = 0;
 
@@ -109,6 +114,49 @@ bool read_chunk(u8 drive, u64 lba, u32 count) {
     return false;
 }
 
+bool read_geometry(u8 drive) {
+    BiosRegs regs{};
+    regs.eax = 0x0800;
+    regs.edx = drive;
+    bios_call(0x13, &regs);
+    if ((regs.eflags & kFlagCarry) != 0 || (regs.ecx & 0x3F) == 0) {
+        return false;
+    }
+    sectors_per_track = regs.ecx & 0x3F;
+    head_count = ((regs.edx >> 8) & 0xFF) + 1;
+    return true;
+}
+
+// count sectors within one track, into the bounce buffer.
+bool read_track(u8 drive, u64 lba, u32 count) {
+    const u32 track = static_cast<u32>(lba) / sectors_per_track;
+    const u32 sector = static_cast<u32>(lba) % sectors_per_track + 1;
+    const u32 cylinder = track / head_count;
+    if (lba > 0xFFFFFFFFu || cylinder > 1023) {
+        return false;
+    }
+    for (u32 attempt = 0; attempt < tries; ++attempt) {
+        BiosRegs regs{};
+        regs.eax = 0x0200 | count;
+        regs.ecx = (cylinder & 0xFF) << 8 | (cylinder >> 8) << 6 | sector;
+        regs.edx = (track % head_count) << 8 | drive;
+        regs.es = static_cast<u16>(BOUNCE_BUFFER >> 4);
+        regs.ebx = 0;
+        bios_call(0x13, &regs);
+        if ((regs.eflags & kFlagCarry) == 0) {
+            return true;
+        }
+        BiosRegs reset{};
+        reset.edx = drive;
+        bios_call(0x13, &reset);
+    }
+    bios_log::detail_begin();
+    bios_log::write("disk read failed at sector ");
+    bios_log::write_dec(lba);
+    bios_log::detail_end();
+    return false;
+}
+
 bool write_chunk(u8 drive, u64 lba, u32 count) {
     for (u32 attempt = 0; attempt < tries; ++attempt) {
         packet = DiskAddressPacket{sizeof(DiskAddressPacket), 0, static_cast<u16>(count), 0,
@@ -138,14 +186,20 @@ bool write_chunk(u8 drive, u64 lba, u32 count) {
 bool transfer(bool write, u8 drive, u64 lba, u32 count, void* buffer, bool show) {
     u8* data = static_cast<u8*>(buffer);
     while (count > 0) {
-        const u32 n = count < chunk_sectors ? count : chunk_sectors;
+        const bool chs = boot_chs && drive == boot_drive;
+        u32 n = count < chunk_sectors ? count : chunk_sectors;
+        if (chs) {
+            const u32 left =
+                sectors_per_track - static_cast<u32>(lba) % sectors_per_track;
+            n = n < left ? n : left;
+        }
         if (write) {
             __builtin_memcpy(reinterpret_cast<void*>(BOUNCE_BUFFER), data, n * 512);
             if (!write_chunk(drive, lba, n)) {
                 return false;
             }
         } else {
-            if (!read_chunk(drive, lba, n)) {
+            if (!(chs ? read_track(drive, lba, n) : read_chunk(drive, lba, n))) {
                 return false;
             }
             __builtin_memcpy(data, reinterpret_cast<const void*>(BOUNCE_BUFFER), n * 512);
@@ -169,7 +223,15 @@ bool transfer(bool write, u8 drive, u64 lba, u32 count, void* buffer, bool show)
 void disk_init(u8 drive) {
     boot_drive = drive;
     if (!has_extended_access(drive)) {
-        bios_log::fatal("the BIOS has no INT 13h extended reads for the boot drive");
+        if (!read_geometry(drive)) {
+            bios_log::fatal("the BIOS offers no way to read the boot drive");
+        }
+        boot_chs = true;
+        parameters_known = true;
+        bios_log::write("bios: disk ");
+        bios_log::write_hex(drive);
+        bios_log::write(": read by cylinder, head and sector\n");
+        return;
     }
 
     parameters_known = read_parameters(drive, parameters);

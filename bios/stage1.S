@@ -28,7 +28,9 @@
  * It finds the active partition, checks from that partition's boot sector
  * that its reserved sectors hold stage 2, loads stage 2 to STAGE2_LOAD with
  * INT 13h extended reads, checks its magic and length, and jumps to it with
- * the boot drive in DL. Each step prints one capital letter on the screen
+ * the boot drive in DL. Built with STAGE1_CHS it reads with INT 13h by
+ * cylinder, head and sector instead, which is all a BIOS offers for the
+ * disk an El Torito CD emulates. Each step prints one capital letter on the screen
  * and on COM1: H (running), E (INT 13h extensions present), P (active
  * partition found), F (its boot sector names enough reserved sectors) and
  * L (stage 2 loaded). A failure prints "!" and a small letter, then halts:
@@ -81,6 +83,21 @@ normalized:
     movb $'H', %al
     call putc
 
+#ifdef STAGE1_CHS
+    movb $'x', %al
+    pushw %ax
+    movb $0x08, %ah
+    movb drive, %dl
+    int $0x13
+    popw %ax
+    jc fail
+    andw $0x3F, %cx
+    jz fail
+    movw %cx, sectors_per_track
+    movb %dh, last_head
+    xorw %ax, %ax
+    movw %ax, %es
+#else
     movb $'x', %al
     pushw %ax
     movb $0x41, %ah
@@ -93,6 +110,7 @@ normalized:
     jne fail
     testb $1, %cl
     jz fail
+#endif
     movb $'E', %al
     call putc
 
@@ -135,7 +153,13 @@ found_active:
     jne fail
     movb $'s', %al
     movw STAGE2_LOAD + 4, %cx
+#ifdef STAGE1_CHS
+    /* fail lies beyond the reach of jcxz in this build. */
+    testw %cx, %cx
+    jz fail
+#else
     jcxz fail
+#endif
     cmpw $STAGE2_MAX_SECTORS, %cx
     ja fail
     movw %cx, %bx
@@ -164,6 +188,29 @@ read_sector:
     movl %eax, lba
     movw $3, %bp
 read_try:
+#ifdef STAGE1_CHS
+    /* The stage and the sectors it reads lie in the first 65536. */
+    movw lba, %ax
+    xorw %dx, %dx
+    divw sectors_per_track
+    movw %dx, %cx
+    incw %cx
+    xorw %dx, %dx
+    movzbw last_head, %bx
+    incw %bx
+    divw %bx
+    movb %al, %ch
+    shlb $6, %ah
+    orb %ah, %cl
+    movb %dl, %dh
+    movb drive, %dl
+    pushw %es
+    movw segment, %es
+    xorw %bx, %bx
+    movw $0x0201, %ax
+    int $0x13
+    popw %es
+#else
     movw $STAGE1_PACKET, %si
     movw $0x0010, (%si)
     movw $1, 2(%si)
@@ -176,6 +223,7 @@ read_try:
     movb $0x42, %ah
     movb drive, %dl
     int $0x13
+#endif
     jnc read_done
     xorb %ah, %ah
     movb drive, %dl
@@ -219,6 +267,12 @@ putc_wait:
 
 drive:
     .byte 0
+#ifdef STAGE1_CHS
+last_head:
+    .byte 0
+sectors_per_track:
+    .word 0
+#endif
 reserved:
     .word 0
 segment:
