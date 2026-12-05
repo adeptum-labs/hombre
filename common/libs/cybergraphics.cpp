@@ -816,6 +816,10 @@ struct CyberGraphicsNatives {
             native::set_result(m, 0);
             return;
         }
+        // The program reads and writes the pixels itself from here on: work
+        // the accelerator still has queued, from a native that did not wait
+        // for it, must land first.
+        raster::wait_accel();
         // A window's bitmap holds the window only, but a program locks it as
         // the screen's, as on a graphics card, and writes at the window's
         // place on the screen. The base moves back by that place, so those

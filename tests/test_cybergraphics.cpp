@@ -24,6 +24,7 @@
 #include "gfx_rig.hpp"
 #include "libs/cybergraphics.hpp"
 #include "libs/display_modes.hpp"
+#include "libs/raster.hpp"
 
 using namespace gfx_test;
 using hombre::CyberGraphics;
@@ -190,6 +191,42 @@ void lock_planar_bitmap_fails() {
     CHECK_EQ(r.get32(kValues), 0x12345678u);
     r.cpu().a[0] = 0x1234;
     CHECK_EQ(result_cyber(r, c, lvo::LockBitMapTagList), 0u);
+}
+
+// Counts the waits for queued accelerator work.
+struct CountingAccel {
+    hombre::gfx::Accel2D accel{};
+    u32 waits = 0;
+
+    CountingAccel() {
+        accel.ctx = this;
+        accel.wait = [](void* ctx, hombre::u64) { ++static_cast<CountingAccel*>(ctx)->waits; };
+    }
+};
+
+u32 offset_of(u32 address) {
+    return address;
+}
+
+void lock_waits_for_queued_accelerator_work() {
+    GfxRig r;
+    CyberGraphics c;
+    CHECK(c.init(r.machine, r.exec, r.graphics));
+    const u32 bm = deep_bitmap(r, 16, 8, PixFmt::Argb32);
+    CountingAccel counting;
+    hombre::raster::set_accel(&counting.accel, &offset_of);
+    // Work a native queued and left without waiting for it.
+    hombre::raster::g_accel_fence = 7;
+    hombre::raster::g_accel_queued = true;
+    r.tags(kTagsAt, {{0, 0}});
+    r.cpu().a[0] = bm;
+    r.cpu().a[1] = kTagsAt;
+    CHECK_EQ(result_cyber(r, c, lvo::LockBitMapTagList), bm);
+    CHECK_EQ(counting.waits, 1u);
+    CHECK(!hombre::raster::g_accel_queued);
+    r.cpu().a[0] = bm;
+    CHECK_EQ(result_cyber(r, c, lvo::UnLockBitMap), 0u);
+    hombre::raster::set_accel(nullptr, nullptr);
 }
 
 void get_cyber_map_attr_pixfmt_and_planar() {
@@ -661,6 +698,7 @@ void extract_color() {
 int main() {
     lock_returns_base_address_and_format();
     lock_planar_bitmap_fails();
+    lock_waits_for_queued_accelerator_work();
     get_cyber_map_attr_pixfmt_and_planar();
     get_cyber_id_attr();
     is_cyber_mode_id();
