@@ -4239,6 +4239,38 @@ void reclaim_clears_a_closed_active_window() {
     CHECK_EQ(r.intuition.active_window(), keep_win);
 }
 
+void screen_larger_than_its_mode_is_shown_whole() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 tags = r.tags(kTagList, {{SA_DisplayID, 0x8004u}, {SA_Width, 800},
+                                       {SA_Height, 600}, {SA_Depth, 2}, {TAG_DONE, 0}});
+    const u32 large = open_tags(r, 0, tags);
+    CHECK(first != 0 && large != 0);
+    CHECK_EQ(r.display.mode_width, 800u);
+    CHECK_EQ(r.display.mode_height, 600u);
+
+    r.cpu().a[0] = first;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToFront), ExitReason::Halt);
+    CHECK_EQ(r.display.mode_width, 640u);
+    CHECK_EQ(r.display.mode_height, 400u);
+    r.cpu().a[0] = large;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToFront), ExitReason::Halt);
+    CHECK_EQ(r.display.mode_height, 600u);
+}
+
+void reclaim_by_a_task_without_screens_leaves_the_front_screen() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 keep_scr = open_new(r, kNewScreen);
+    const u32 front = open_new(r, kNewScreen);
+    CHECK(keep_scr != 0 && front != 0);
+
+    r.intuition.reclaim_owned_by(kData + 0x900, 0, keep_scr);
+    CHECK_EQ(r.intuition.front_screen(), front);
+    CHECK_EQ(r.display.front_screen, front);
+}
+
 void reclaim_restores_the_front_screen() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -13529,6 +13561,8 @@ int main() {
     reclaim_frees_delivered_unreplied_messages_and_balances_memory();
     reclaim_clears_a_closed_active_window();
     reclaim_restores_the_front_screen();
+    reclaim_by_a_task_without_screens_leaves_the_front_screen();
+    screen_larger_than_its_mode_is_shown_whole();
     reclaim_owned_by_closes_only_that_owners_windows_screens_and_messages();
     window_draws_into_private_bitmap();
     screen_and_window_planes_come_from_the_top_of_chip_memory();

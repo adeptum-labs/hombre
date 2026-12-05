@@ -4749,6 +4749,15 @@ u32 Intuition::screen_mode_id(u32 screen) const {
 // chip set leave it as it is.
 void Intuition::show_front_mode(u32 mode_id) {
     set_front_mode(*display_, mode_id);
+    // A screen larger than its mode is shown whole: the display does not
+    // scroll over it, so what lay outside the mode could never be reached.
+    if (front_ != 0) {
+        Bus b(*machine_);
+        const u16 width = b.r16(front_ + ndk::sc_Width);
+        const u16 height = b.r16(front_ + ndk::sc_Height);
+        display_->mode_width = std::max(display_->mode_width, width);
+        display_->mode_height = std::max(display_->mode_height, height);
+    }
     const u32 monitor = mode_id & display_modes::kMonitorIdMask;
     VideoStandard standard = VideoStandard::Ntsc;
     if (monitor == display_modes::kPalMonitorId) {
@@ -9640,7 +9649,9 @@ void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
             }
         }
     }
-    if (front_ != keep_screen && has_screen(keep_screen)) {
+    // A task that opened no screen leaves the screens in the order they are:
+    // a program's helper processes end while its own screen is in front.
+    if (!scr_to_close.empty() && front_ != keep_screen && has_screen(keep_screen)) {
         screen_to_front(keep_screen);
     }
 
