@@ -28,9 +28,16 @@
 
 namespace hombre {
 
-// The boot disk, read through INT 13h extended reads. Every read goes
-// through the bounce buffer below 1 MiB, at most 64 sectors at a time, and
-// is tried three times with a disk reset between the tries.
+// The boot disk and the other hard disks, through INT 13h extended reads
+// and writes. Every transfer goes through the bounce buffer below 1 MiB, at
+// most 64 sectors at a time, and is tried three times with a disk reset
+// between the tries.
+
+// Another hard disk the BIOS reports with 512 byte sectors.
+struct DiskDrive {
+    u8 number;
+    u64 sectors;
+};
 
 // Checks that the BIOS has the extended reads for the drive and that its
 // sectors are 512 bytes; stops the boot otherwise.
@@ -42,5 +49,17 @@ void disk_init(u8 drive);
 bool disk_read(void* ctx, u64 lba, u32 count, void* dest);
 
 void disk_show_progress(bool on);
+
+// The boot medium's parameters came from the BIOS. An install is offered
+// only when they did.
+bool disk_boot_parameters_known();
+
+// The disks 0x80 to 0x87 besides the boot disk that support extended access
+// and report 512 byte sectors. Returns how many were put in drives.
+u32 disk_other_drives(DiskDrive* drives, u32 max);
+
+// Reads or writes count sectors of any drive through the bounce buffer.
+bool disk_drive_read(u8 drive, u64 lba, u32 count, void* dest);
+bool disk_drive_write(u8 drive, u64 lba, u32 count, const void* src);
 
 }

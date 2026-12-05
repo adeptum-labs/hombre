@@ -57,16 +57,39 @@ struct [[gnu::packed]] DriveParameters {
 constinit u8 boot_drive = 0x80;
 constinit DiskAddressPacket packet{};
 constinit DriveParameters parameters{};
+constinit bool parameters_known = false;
 constinit bool progress = false;
 constinit u32 sectors_since_dot = 0;
 
-bool read_chunk(u64 lba, u32 count) {
+bool has_extended_access(u8 drive) {
+    BiosRegs regs{};
+    regs.eax = 0x4100;
+    regs.ebx = 0x55AA;
+    regs.edx = drive;
+    bios_call(0x13, &regs);
+    return (regs.eflags & kFlagCarry) == 0 && (regs.ebx & 0xFFFF) == 0xAA55 &&
+           (regs.ecx & 1) != 0;
+}
+
+bool read_parameters(u8 drive, DriveParameters& out) {
+    out = DriveParameters{};
+    out.size = sizeof(DriveParameters);
+    BiosRegs regs{};
+    regs.eax = 0x4800;
+    regs.edx = drive;
+    regs.ds = real_segment(&out);
+    regs.esi = real_offset(&out);
+    bios_call(0x13, &regs);
+    return (regs.eflags & kFlagCarry) == 0;
+}
+
+bool read_chunk(u8 drive, u64 lba, u32 count) {
     for (u32 attempt = 0; attempt < tries; ++attempt) {
         packet = DiskAddressPacket{sizeof(DiskAddressPacket), 0, static_cast<u16>(count), 0,
                                    static_cast<u16>(BOUNCE_BUFFER >> 4), lba};
         BiosRegs regs{};
         regs.eax = 0x4200;
-        regs.edx = boot_drive;
+        regs.edx = drive;
         regs.ds = real_segment(&packet);
         regs.esi = real_offset(&packet);
         bios_call(0x13, &regs);
@@ -80,36 +103,78 @@ bool read_chunk(u64 lba, u32 count) {
         bios_log::write_hex((regs.eax >> 8) & 0xFF);
         bios_log::detail_end();
         BiosRegs reset{};
-        reset.edx = boot_drive;
+        reset.edx = drive;
         bios_call(0x13, &reset);
     }
     return false;
+}
+
+bool write_chunk(u8 drive, u64 lba, u32 count) {
+    for (u32 attempt = 0; attempt < tries; ++attempt) {
+        packet = DiskAddressPacket{sizeof(DiskAddressPacket), 0, static_cast<u16>(count), 0,
+                                   static_cast<u16>(BOUNCE_BUFFER >> 4), lba};
+        BiosRegs regs{};
+        regs.eax = 0x4300;
+        regs.edx = drive;
+        regs.ds = real_segment(&packet);
+        regs.esi = real_offset(&packet);
+        bios_call(0x13, &regs);
+        if ((regs.eflags & kFlagCarry) == 0) {
+            return true;
+        }
+        bios_log::detail_begin();
+        bios_log::write("disk write failed at sector ");
+        bios_log::write_dec(lba);
+        bios_log::write(", status ");
+        bios_log::write_hex((regs.eax >> 8) & 0xFF);
+        bios_log::detail_end();
+        BiosRegs reset{};
+        reset.edx = drive;
+        bios_call(0x13, &reset);
+    }
+    return false;
+}
+
+bool transfer(bool write, u8 drive, u64 lba, u32 count, void* buffer, bool show) {
+    u8* data = static_cast<u8*>(buffer);
+    while (count > 0) {
+        const u32 n = count < chunk_sectors ? count : chunk_sectors;
+        if (write) {
+            __builtin_memcpy(reinterpret_cast<void*>(BOUNCE_BUFFER), data, n * 512);
+            if (!write_chunk(drive, lba, n)) {
+                return false;
+            }
+        } else {
+            if (!read_chunk(drive, lba, n)) {
+                return false;
+            }
+            __builtin_memcpy(data, reinterpret_cast<const void*>(BOUNCE_BUFFER), n * 512);
+        }
+        data += n * 512;
+        lba += n;
+        count -= n;
+        if (show) {
+            sectors_since_dot += n;
+            if (sectors_since_dot >= 2048) {
+                sectors_since_dot -= 2048;
+                bios_log::write(".");
+            }
+        }
+    }
+    return true;
 }
 
 }
 
 void disk_init(u8 drive) {
     boot_drive = drive;
-    BiosRegs regs{};
-    regs.eax = 0x4100;
-    regs.ebx = 0x55AA;
-    regs.edx = drive;
-    bios_call(0x13, &regs);
-    if ((regs.eflags & kFlagCarry) != 0 || (regs.ebx & 0xFFFF) != 0xAA55 ||
-        (regs.ecx & 1) == 0) {
+    if (!has_extended_access(drive)) {
         bios_log::fatal("the BIOS has no INT 13h extended reads for the boot drive");
     }
 
-    parameters = DriveParameters{};
-    parameters.size = sizeof(DriveParameters);
-    regs = BiosRegs{};
-    regs.eax = 0x4800;
-    regs.edx = drive;
-    regs.ds = real_segment(&parameters);
-    regs.esi = real_offset(&parameters);
-    bios_call(0x13, &regs);
+    parameters_known = read_parameters(drive, parameters);
     u32 sector_bytes = 512;
-    if ((regs.eflags & kFlagCarry) == 0 && parameters.sector_bytes != 0) {
+    if (parameters_known && parameters.sector_bytes != 0) {
         sector_bytes = parameters.sector_bytes;
     }
     bios_log::write("bios: disk ");
@@ -125,30 +190,44 @@ void disk_init(u8 drive) {
 }
 
 bool disk_read(void*, u64 lba, u32 count, void* dest) {
-    u8* to = static_cast<u8*>(dest);
-    while (count > 0) {
-        const u32 n = count < chunk_sectors ? count : chunk_sectors;
-        if (!read_chunk(lba, n)) {
-            return false;
-        }
-        __builtin_memcpy(to, reinterpret_cast<const void*>(BOUNCE_BUFFER), n * 512);
-        to += n * 512;
-        lba += n;
-        count -= n;
-        if (progress) {
-            sectors_since_dot += n;
-            if (sectors_since_dot >= 2048) {
-                sectors_since_dot -= 2048;
-                bios_log::write(".");
-            }
-        }
-    }
-    return true;
+    return transfer(false, boot_drive, lba, count, dest, progress);
 }
 
 void disk_show_progress(bool on) {
     progress = on;
     sectors_since_dot = 0;
+}
+
+bool disk_boot_parameters_known() {
+    return parameters_known;
+}
+
+u32 disk_other_drives(DiskDrive* drives, u32 max) {
+    u32 filled = 0;
+    for (u32 number = 0x80; number <= 0x87; ++number) {
+        const u8 drive = static_cast<u8>(number);
+        if (drive == boot_drive || !has_extended_access(drive)) {
+            continue;
+        }
+        DriveParameters found{};
+        if (!read_parameters(drive, found) || found.sectors == 0 ||
+            found.sectors == ~0ull ||
+            (found.sector_bytes != 0 && found.sector_bytes != 512)) {
+            continue;
+        }
+        if (filled < max) {
+            drives[filled++] = DiskDrive{drive, found.sectors};
+        }
+    }
+    return filled;
+}
+
+bool disk_drive_read(u8 drive, u64 lba, u32 count, void* dest) {
+    return transfer(false, drive, lba, count, dest, false);
+}
+
+bool disk_drive_write(u8 drive, u64 lba, u32 count, const void* src) {
+    return transfer(true, drive, lba, count, const_cast<void*>(src), false);
 }
 
 }

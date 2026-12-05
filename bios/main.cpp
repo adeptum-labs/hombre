@@ -36,11 +36,13 @@
 #include "../common/boot_info.hpp"
 #include "../common/boot_paging.hpp"
 #include "../common/elf.hpp"
+#include "../common/install_plan.hpp"
 #include "../common/fat32_reader.hpp"
 #include "../common/kernel_image.hpp"
 #include "bios_call.hpp"
 #include "disk.hpp"
 #include "display.hpp"
+#include "install.hpp"
 #include "layout.h"
 #include "log.hpp"
 #include "machine.hpp"
@@ -287,6 +289,10 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     bios_log::write("bios: ");
     bios_log::write_dec(boot_file_count);
     bios_log::write(" boot files\n");
+
+    const u64 install_phys =
+        memory.allocate(pages_for(install_buffer_bytes), file_min, limit_4g);
+    install_offer(install_phys != 0 ? static_cast<u8*>(at(install_phys)) : nullptr);
 
     bios_log::step("finding the ACPI tables");
     const u64 rsdp = bios_find_rsdp(&read_phys);
