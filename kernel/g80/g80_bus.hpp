@@ -55,6 +55,8 @@ enum class Refusal : u8 {
     SurfaceMismatch,
     ChannelBusy,
     AssemblyDirty,
+    ContextHandleUnknown,
+    PioMemoryUnknown,
     VramLayoutConflict,
     FirmwareBufferInReserve,
     VramMapFailed,

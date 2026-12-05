@@ -273,15 +273,82 @@ int main() {
                  Refusal::ChannelBusy);
     }
     {
-        DisplaySnapshot snapshot = base;
-        for (u32 i = 0; i < snapshot.method_count; ++i) {
-            if (snapshot.methods[i].method == 0x0868) {
-                snapshot.methods[i].assembly ^= 1;
+        // Only a pending value the takeover never overwrites refuses: the
+        // panel head's scan-out and cleared methods and the replayable ones
+        // are written before the first update anyway.
+        struct Dirty {
+            u32 method;
+            Refusal expected;
+        };
+        static constexpr Dirty cases[] = {
+            {0x0868, Refusal::None},          {0x0084, Refusal::None},
+            {0x0800, Refusal::None},          {0x082c, Refusal::None},
+            {0x0804, Refusal::None},          {0x0600, Refusal::None},
+            {0x0830, Refusal::AssemblyDirty}, {0x0c68, Refusal::AssemblyDirty},
+            {0x0c00, Refusal::AssemblyDirty}, {0x0878, Refusal::AssemblyDirty},
+        };
+        for (const Dirty& dirty : cases) {
+            DisplaySnapshot snapshot = base;
+            for (u32 i = 0; i < snapshot.method_count; ++i) {
+                if (snapshot.methods[i].method == dirty.method) {
+                    snapshot.methods[i].assembly ^= 1;
+                }
             }
+            CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(),
+                              fake.bar1_bytes(), fake.bar1_phys(), plan),
+                     dirty.expected);
+            const MethodState* found = dirty_unwritten_method(snapshot, 0);
+            CHECK_EQ(found == nullptr ? 0u : found->method,
+                     dirty.expected == Refusal::None ? 0u : dirty.method);
         }
-        CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(), fake.bar1_bytes(),
-                          fake.bar1_phys(), plan),
-                 Refusal::AssemblyDirty);
+    }
+    {
+        // The rollback writes the firmware's context handles back, so only
+        // the video memory object or none will do.
+        struct Handle {
+            u32 method;
+            u32 value;
+            Refusal expected;
+        };
+        static constexpr Handle cases[] = {
+            {0x0874, 1, Refusal::None},
+            {0x0874, 0, Refusal::ContextHandleUnknown},
+            {0x0874, 2, Refusal::ContextHandleUnknown},
+            {0x085c, 0, Refusal::None},
+            {0x085c, 2, Refusal::ContextHandleUnknown},
+            {0x089c, 0, Refusal::None},
+            {0x089c, 0xf00, Refusal::ContextHandleUnknown},
+            {0x0c74, 0, Refusal::None},
+        };
+        for (const Handle& handle : cases) {
+            DisplaySnapshot snapshot = base;
+            settled(snapshot, handle.method, handle.value);
+            CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(),
+                              fake.bar1_bytes(), fake.bar1_phys(), plan),
+                     handle.expected);
+        }
+    }
+    {
+        struct Pio {
+            u32 words[4];
+            Refusal expected;
+        };
+        static constexpr Pio cases[] = {
+            {{0, 0x0FFFFFFF, 0x00150000, 0}, Refusal::None},
+            {{0, 0, 0x00150000, 0}, Refusal::None},
+            {{0x1000, 0x0FFFFFFF, 0x00150000, 0}, Refusal::PioMemoryUnknown},
+            {{0, 0x0FFFFFFF, 0x00140000, 0}, Refusal::PioMemoryUnknown},
+            {{0, 0x0FFFFFFF, 0x00150000, 1}, Refusal::PioMemoryUnknown},
+        };
+        for (const Pio& pio : cases) {
+            DisplaySnapshot snapshot = base;
+            for (u32 i = 0; i < 4; ++i) {
+                snapshot.pio_memory[i] = pio.words[i];
+            }
+            CHECK_EQ(run_plan(snapshot, vbios, nullptr, fb, fake.vram_bytes(),
+                              fake.bar1_bytes(), fake.bar1_phys(), plan),
+                     pio.expected);
+        }
     }
     {
         CHECK_EQ(run_plan(base, vbios, nullptr, fb, 5u << 20, fake.bar1_bytes(),
@@ -469,11 +536,61 @@ int main() {
         CHECK_EQ(lut[256 * 8 + 1], 0x3Fu);
     }
     {
-        const ScanoutBatch restore = build_restore(base, 0);
-        CHECK_EQ(restore.count, 17u);
-        CHECK_EQ(restore.entries[0].method, 0x0840u);
-        CHECK_EQ(restore.entries[0].value, 0xC0000000u);
-        CHECK_EQ(restore.entries[5].value, 0x038405A0u);
+        DisplaySnapshot snapshot = base;
+        settled(snapshot, 0x0084, 0x40000000);
+        settled(snapshot, 0x082c, 0x00000123);
+        const ScanoutBatch restore = build_restore(snapshot, 0);
+        CHECK_EQ(restore.count, 22u);
+        static constexpr u32 cleared[5] = {0x0084, 0x0088, 0x0800, 0x0810, 0x082c};
+        static constexpr u32 values[5] = {0x40000000, 0, 0, 0, 0x123};
+        for (u32 i = 0; i < 5; ++i) {
+            CHECK_EQ(restore.entries[i].method, cleared[i]);
+            CHECK_EQ(restore.entries[i].value, values[i]);
+        }
+        CHECK_EQ(restore.entries[5].method, 0x0840u);
+        CHECK_EQ(restore.entries[5].value, 0xC0000000u);
+        CHECK_EQ(restore.entries[10].value, 0x038405A0u);
+        const ScanoutBatch head1 = build_restore(snapshot, 1);
+        CHECK_EQ(head1.entries[0].method, 0x0084u);
+        CHECK_EQ(head1.entries[2].method, 0x0c00u);
+        CHECK_EQ(head1.entries[4].method, 0x0c2cu);
+        CHECK_EQ(head1.entries[5].method, 0x0c40u);
+    }
+    {
+        // The first batch of a takeover clears what xf86-video-nv clears
+        // after it takes the channel, then sends the scan-out methods; the
+        // ISO handle keeps the video memory object.
+        ScanoutSpec spec{};
+        spec.head = 1;
+        spec.surface_width = 1440;
+        spec.surface_height = 900;
+        spec.surface_pitch = 5888;
+        spec.out_width = 1440;
+        spec.out_height = 900;
+        const ScanoutBatch takeover = build_takeover(spec);
+        const ScanoutBatch scanout = build_scanout(spec);
+        CHECK_EQ(takeover.count, scanout.count + 5);
+        static constexpr u32 cleared[5] = {0x0084, 0x0088, 0x0c00, 0x0c10, 0x0c2c};
+        for (u32 i = 0; i < 5; ++i) {
+            CHECK_EQ(takeover.entries[i].method, cleared[i]);
+            CHECK_EQ(takeover.entries[i].value, 0u);
+        }
+        for (u32 i = 0; i < scanout.count; ++i) {
+            CHECK_EQ(takeover.entries[i + 5].method, scanout.entries[i].method);
+            CHECK_EQ(takeover.entries[i + 5].value, scanout.entries[i].value);
+        }
+        bool iso = false;
+        for (u32 i = 0; i < takeover.count; ++i) {
+            if (takeover.entries[i].method == 0x0c74) {
+                CHECK_EQ(takeover.entries[i].value, kG80VramHandle);
+                iso = true;
+            }
+        }
+        CHECK(iso);
+        CHECK(g80_has_cleared_method(0x0c2c, 1));
+        CHECK(!g80_has_cleared_method(0x082c, 1));
+        CHECK(g80_has_cleared_method(0x0088, 1));
+        CHECK(!g80_has_cleared_method(0x0874, 0));
     }
 
     CHECK_EQ(fake.illegal_write(), 0u);

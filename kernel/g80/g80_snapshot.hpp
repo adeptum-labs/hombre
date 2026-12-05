@@ -57,6 +57,8 @@ struct DisplaySnapshot {
     u32 vpll_control[2] = {};
     u32 vpll_stage1[2] = {};
     u32 vpll_stage2[2] = {};
+    u32 head_clock[2] = {};
+    u32 sor_clock[2] = {};
     u32 sor_power[2] = {};
     u32 sor_status[2] = {};
     u32 rom_window = 0;
@@ -153,12 +155,14 @@ inline Refusal capture_snapshot(G80Bus& bus, DisplaySnapshot& snapshot) {
         captured.vpll_control[head] = bus.rd32(kG80VpllControl + head * kG80HeadStride);
         captured.vpll_stage1[head] = bus.rd32(kG80VpllStage1 + head * kG80HeadStride);
         captured.vpll_stage2[head] = bus.rd32(kG80VpllStage2 + head * kG80HeadStride);
+        captured.head_clock[head] = bus.rd32(kG80HeadClockControl + head * kG80HeadStride);
     }
     for (u32 dac = 0; dac < 3; ++dac) {
         captured.dac_caps[dac] = bus.rd32(kG80DacCapsSource + dac * kG80DacStride);
     }
     for (u32 sor = 0; sor < 2; ++sor) {
         captured.sor_caps[sor] = bus.rd32(kG80SorCapsSource + sor * kG80SorStride);
+        captured.sor_clock[sor] = bus.rd32(kG80SorClockControl + sor * kG80SorStride);
         captured.sor_power[sor] = bus.rd32(kG80SorPower + sor * kG80SorStride);
         captured.sor_status[sor] = bus.rd32(kG80SorStatus + sor * kG80SorStride);
     }

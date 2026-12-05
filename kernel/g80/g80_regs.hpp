@@ -66,6 +66,9 @@ inline constexpr u32 kG80VpllStage2 = 0x614108;
 // The head clock register xf86-video-nv writes in supervisor stage 2. This
 // driver only reads it, for the log.
 inline constexpr u32 kG80HeadClockControl = 0x614200;
+// The SOR clock register a modeset's supervisor programs. Only read, to see
+// that an update left it alone.
+inline constexpr u32 kG80SorClockControl = 0x614300;
 inline constexpr u32 kG80SorPower = 0x61c004;
 inline constexpr u32 kG80SorStatus = 0x61c030;
 
@@ -104,6 +107,7 @@ inline constexpr u32 kG80MethodDacControl = 0x0400;
 inline constexpr u32 kG80MethodSorControl = 0x0600;
 inline constexpr u32 kG80MethodPiorControl = 0x0700;
 
+inline constexpr u32 kG80MethodPresentControl = 0x0800;
 inline constexpr u32 kG80MethodPixelClock = 0x0804;
 inline constexpr u32 kG80MethodHeadControl = 0x0808;
 inline constexpr u32 kG80MethodOverscan = 0x0810;
@@ -303,6 +307,27 @@ constexpr bool g80_has_frozen_method(u32 method) {
     }
 }
 
+// The methods xf86-video-nv sets to 0 once it holds the core channel: the
+// notifier and, on the head it drives, the present control, the overscan
+// colour and the default base colour. The first batch of a takeover clears
+// them the same way, and a rollback writes the firmware's values back.
+constexpr bool g80_has_cleared_method(u32 method, u32 head) {
+    if (method == kG80MethodNotifierControl || method == kG80MethodNotifierDma) {
+        return true;
+    }
+    if (!g80_is_head_method(method) || g80_method_head(method) != head) {
+        return false;
+    }
+    switch (g80_head_relative_method(method)) {
+    case kG80MethodPresentControl:
+    case kG80MethodOverscan:
+    case kG80MethodDefaultBaseColor:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // A frozen method that the hardware documents well enough to write its
 // effective value back.
 constexpr bool g80_has_replayable_method(u32 method) {
@@ -360,6 +385,16 @@ constexpr bool g80_has_scanout_method(u32 method) {
     default:
         return false;
     }
+}
+
+// A method whose pending value the takeover overwrites before its first
+// update: the scan-out and cleared methods of the panel's head, and the
+// replayable methods, which get their effective value back.
+constexpr bool g80_driver_writes(u32 method, u32 head) {
+    if (g80_has_cleared_method(method, head) || g80_has_replayable_method(method)) {
+        return true;
+    }
+    return g80_has_scanout_method(method) && g80_method_head(method) == head;
 }
 
 constexpr u32 g80_align_up(u32 value, u32 alignment) {

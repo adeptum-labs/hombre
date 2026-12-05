@@ -75,6 +75,9 @@ G80Display* display = nullptr;
 constinit bool probed = false;
 constinit bool probe_result = false;
 constinit bool taken = false;
+// One takeover per boot: after a failure or a restore the firmware's mode
+// stays.
+constinit bool attempted = false;
 constinit Framebuffer taken_framebuffer{};
 
 DeviceBus& bus_instance() {
@@ -122,6 +125,10 @@ bool g80_display_take_over(Framebuffer& out) {
         out = taken_framebuffer;
         return true;
     }
+    if (attempted) {
+        return false;
+    }
+    attempted = true;
     Framebuffer framebuffer;
     if (display->take_over(framebuffer) != Refusal::None) {
         return false;
@@ -130,6 +137,24 @@ bool g80_display_take_over(Framebuffer& out) {
     taken = true;
     out = framebuffer;
     return true;
+}
+
+void g80_display_log_probe() {
+    if (probe_result && !taken) {
+        display->log_probe();
+    }
+}
+
+bool g80_display_restore_vesa() {
+    if (display == nullptr || !taken) {
+        return false;
+    }
+    taken = false;
+    return display->restore_vesa() == Refusal::None;
+}
+
+bool g80_display_firmware_mode_kept() {
+    return display != nullptr && display->state() == DisplayState::Vesa;
 }
 
 bool g80_display_set_mode(u32 width, u32 height, Framebuffer& out) {

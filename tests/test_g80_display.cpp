@@ -79,6 +79,17 @@ struct LogCapture {
     }
 };
 
+// The index of the last line that starts with prefix, or -1.
+int last_line(const LogCapture& capture, const char* prefix) {
+    int found = -1;
+    for (usize i = 0; i < capture.lines.size(); ++i) {
+        if (capture.lines[i].rfind(prefix, 0) == 0) {
+            found = static_cast<int>(i);
+        }
+    }
+    return found;
+}
+
 void queue_move(void* context, u32) {
     static_cast<G80Display*>(context)->cursor_move(50, 60);
 }
@@ -89,9 +100,14 @@ std::vector<Write> takeover_writes() {
         {0x610024, 0x00000100}, {0x6194e8, 0x00000002}, {0x610200, 0x00002b00},
         {0x610300, 0x00000001}, {0x610200, 0x01000b03},
         {0x610270, 0x00002000}, {0x610270, 0x00000001},
-        {0x610380, 0x00000000}, {0x610384, 0x1FEFFFFF}, {0x610388, 0x00150000},
-        {0x61038c, 0x00000000},
     };
+    // The firmware's PIO limit already covers the reserve, so the memory
+    // description is not written; the cleared methods lead the batch.
+    static constexpr u32 cleared[5] = {0x0084, 0x0088, 0x0800, 0x0810, 0x082c};
+    for (const u32 method : cleared) {
+        expected.push_back({0x610304, 0x00000000});
+        expected.push_back({0x610300, method | port});
+    }
     static constexpr u32 methods[17] = {0x0840, 0x0844, 0x085c, 0x0860, 0x0864,
                                         0x0868, 0x086c, 0x0870, 0x0874, 0x0880,
                                         0x0884, 0x089c, 0x08a4, 0x08c0, 0x08c8,
@@ -125,8 +141,16 @@ int main() {
         }
         CHECK_EQ(fake.illegal_write(), 0u);
         CHECK_EQ(fake.read_vram32(display.chosen().layout.cursor_offset), 0u);
-        CHECK(capture.contains("g80: mthd="));
+        CHECK(capture.contains("g80 h0:"));
+        CHECK(capture.contains(" 868=38405a0"));
+        CHECK(capture.contains("g80 sor0: 600=1 61c004=1"));
         CHECK(capture.contains("g80: vpll="));
+        CHECK(!capture.contains("refused"));
+        for (const std::string& line : capture.lines) {
+            if (line.rfind("g80 ", 0) == 0) {
+                CHECK(line.size() <= DisplayDumpLine::kWidth);
+            }
+        }
     }
     {
         FakeG84 fake;
@@ -261,9 +285,10 @@ int main() {
         CHECK_EQ(display.take_over(fb), Refusal::MethodTimeout);
         CHECK(display.state() == DisplayState::Dead);
         CHECK(contains_write(fake, 0x610300, 0x80010081));
-        CHECK(contains_write(fake, 0x610380, 0x00000000));
+        CHECK(!contains_write(fake, 0x610384, 0x1FEFFFFF));
         CHECK(capture.contains("refused: method timeout"));
-        CHECK(capture.contains("g80: mthd="));
+        CHECK(capture.contains("g80: compared port="));
+        CHECK(capture.contains("g80 h0:"));
         CHECK_EQ(fake.illegal_write(), 0u);
     }
     {
@@ -366,7 +391,8 @@ int main() {
         display.set_log(capture.log());
         CHECK_EQ(display.probe(boot_of(fake)), Refusal::FirmwareBufferInReserve);
         CHECK(display.state() == DisplayState::Absent);
-        CHECK(capture.contains("g80: firmware lut=100000 cursor=1010000 (hidden)"));
+        CHECK(capture.lines.back() ==
+              "g80: firmware lut=100000 cursor=1010000 (hidden) inside the reserve");
         Framebuffer fb;
         CHECK_EQ(display.take_over(fb), Refusal::NoDevice);
         CHECK(fake.firmware_lut_intact(0x00100000));
@@ -394,6 +420,7 @@ int main() {
     {
         // A failure before the first update puts the memory description back.
         FakeG84 fake;
+        fake.poke(0x610384, 0x003FFFFF);
         fake.error_on_method = 0x0840;
         G80Display display(fake);
         LogCapture capture;
@@ -403,24 +430,30 @@ int main() {
         CHECK_EQ(display.take_over(fb), Refusal::ChannelError);
         CHECK(display.state() == DisplayState::Vesa);
         CHECK(contains_write(fake, 0x610384, 0x1FEFFFFF));
+        CHECK(capture.contains("g80: pio limit 3fffff raised to 1fefffff"));
+        CHECK(!contains_write(fake, 0x610380, 0));
+        CHECK(!contains_write(fake, 0x610388, 0x00150000));
+        CHECK(!contains_write(fake, 0x61038c, 0));
         CHECK_EQ(fake.peek(0x610380), 0u);
-        CHECK_EQ(fake.peek(0x610384), 0x0FFFFFFFu);
+        CHECK_EQ(fake.peek(0x610384), 0x003FFFFFu);
         CHECK_EQ(fake.peek(0x610388), 0x00150000u);
         CHECK_EQ(fake.peek(0x61038c), 0u);
-        CHECK(!capture.contains("pio memory was"));
         CHECK(fake.panel_ok());
         CHECK_EQ(fake.illegal_write(), 0u);
     }
     {
+        // A memory description of another shape is refused at the probe.
         FakeG84 fake;
         fake.poke(0x610388, 0x00140000);
         G80Display display(fake);
         LogCapture capture;
         display.set_log(capture.log());
-        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
-        Framebuffer fb;
-        CHECK_EQ(display.take_over(fb), Refusal::None);
-        CHECK(capture.contains("g80: warning: pio memory was 0/fffffff/140000/0"));
+        fake.clear_writes();
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::PioMemoryUnknown);
+        CHECK(capture.contains("g80: compared pio=0/fffffff/140000/0, wanted 0/any/150000/0"));
+        for (const Write& write : fake.writes()) {
+            CHECK_EQ(write.first, 0x001700u);
+        }
     }
     {
         // The fields of HEAD_SET_PARAMS outside the format keep their value.
@@ -492,6 +525,152 @@ int main() {
         CHECK(capture.contains("g80: supervisor 2 mask=80 614200=12345"));
         for (const Write& write : fake.writes()) {
             CHECK(write.first != 0x614200u);
+        }
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
+
+    {
+        // A refusal after the chipset check ends the log with the register
+        // dump, the panel's head and SOR last, then the reason and the values
+        // its check compared.
+        FakeG84 fake;
+        fake.poke(0x61c004, 0);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        fake.clear_writes();
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::SorNotPowered);
+        for (const Write& write : fake.writes()) {
+            CHECK_EQ(write.first, 0x001700u);
+        }
+        const int count = static_cast<int>(capture.lines.size());
+        CHECK(count >= 4);
+        CHECK(capture.lines[count - 1] == "g80: compared sor=0 power=0");
+        CHECK(capture.lines[count - 2] == "g80: refused: sor not powered");
+        CHECK_EQ(last_line(capture, "g80 sor0:"), count - 3);
+        CHECK(last_line(capture, "g80 h0:") < count - 3);
+        CHECK(last_line(capture, "g80 h1:") < last_line(capture, "g80 h0:"));
+        CHECK(last_line(capture, "g80 ctl:") < last_line(capture, "g80 sor1:"));
+        CHECK(capture.contains("g80 sor0: 600=1 61c004=0"));
+        for (const std::string& line : capture.lines) {
+            if (line.rfind("g80 ", 0) == 0) {
+                CHECK(line.size() <= DisplayDumpLine::kWidth);
+            }
+        }
+    }
+    {
+        // Before the chipset is known nothing is dumped.
+        FakeG84 fake;
+        fake.poke(0x000000, 0);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::WrongChipset);
+        CHECK(!capture.contains("g80 ctl:"));
+        CHECK(!capture.contains("compared"));
+        CHECK(capture.contains("g80: refused: wrong chipset"));
+    }
+    {
+        // The state is read before the VBIOS, so a missing VBIOS still shows
+        // the firmware's methods.
+        FakeG84 fake;
+        fake.poke(0x619f04, 0);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::VbiosMissing);
+        CHECK(capture.contains(" 868=38405a0"));
+        CHECK(capture.contains("g80: compared rom window=0"));
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
+    {
+        // A pending value the takeover never writes refuses, with the method.
+        FakeG84 fake;
+        fake.set_assembly(0x0830, 5);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::AssemblyDirty);
+        CHECK(capture.contains("g80: compared method=830 pending=5 armed=0"));
+        CHECK(capture.contains(" 830=5/0"));
+    }
+    {
+        // A pending scan-out value of the panel's head is overwritten anyway.
+        FakeG84 fake;
+        fake.set_assembly(0x0868, 0x00100010);
+        G80Display display(fake);
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        CHECK_EQ(fake.method_armed(0x0868), 0x038405A0u);
+        CHECK(fake.panel_ok());
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
+    {
+        FakeG84 fake;
+        fake.set_method(0x0874, 0);
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::ContextHandleUnknown);
+        CHECK(capture.contains("g80: compared iso=0 lut=1 cursor=1"));
+    }
+    {
+        // The cleared methods go to 0 with the takeover, stay there through
+        // a mode change and get the firmware's values back on the way out.
+        FakeG84 fake;
+        fake.set_method(0x0084, 0x40000000);
+        fake.set_method(0x082c, 0x00000123);
+        fake.set_method(0x0c2c, 0x00000456);
+        G80Display display(fake);
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        CHECK_EQ(fake.method_armed(0x0084), 0u);
+        CHECK_EQ(fake.method_armed(0x082c), 0u);
+        CHECK_EQ(fake.method_armed(0x0c2c), 0x00000456u);
+        CHECK(display.set_mode(800, 600, fb));
+        CHECK_EQ(fake.method_armed(0x082c), 0u);
+        CHECK_EQ(display.restore_vesa(), Refusal::None);
+        CHECK(display.state() == DisplayState::Vesa);
+        CHECK_EQ(fake.method_armed(0x0084), 0x40000000u);
+        CHECK_EQ(fake.method_armed(0x082c), 0x00000123u);
+        CHECK_EQ(fake.method_armed(0x0868), 0x038405A0u);
+        CHECK(fake.panel_ok());
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
+    {
+        // A short firmware limit is raised for the takeover alone.
+        FakeG84 fake;
+        fake.poke(0x610384, 0x003FFFFF);
+        G80Display display(fake);
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::None);
+        CHECK_EQ(fake.peek(0x610384), 0x1FEFFFFFu);
+        CHECK_EQ(display.restore_vesa(), Refusal::None);
+        CHECK_EQ(fake.peek(0x610384), 0x003FFFFFu);
+        CHECK_EQ(fake.illegal_write(), 0u);
+    }
+    {
+        // A clock register that moved by the update fails it; the driver
+        // never writes one to put it back.
+        FakeG84 fake;
+        G80Display display(fake);
+        LogCapture capture;
+        display.set_log(capture.log());
+        CHECK_EQ(display.probe(boot_of(fake)), Refusal::None);
+        fake.poke(0x614300, 5);
+        fake.clear_writes();
+        Framebuffer fb;
+        CHECK_EQ(display.take_over(fb), Refusal::VerifyFailed);
+        CHECK(display.state() == DisplayState::Dead);
+        CHECK(capture.contains("g80: 614300 changed from 0 to 5"));
+        CHECK(capture.contains("g80: compared 614300 wanted=0 read=5"));
+        CHECK(capture.contains("g80: refused: rollback failed"));
+        for (const Write& write : fake.writes()) {
+            CHECK(write.first < 0x614000u || write.first >= 0x615000u);
+            CHECK(write.first < 0x61c000u || write.first >= 0x61e000u);
         }
         CHECK_EQ(fake.illegal_write(), 0u);
     }

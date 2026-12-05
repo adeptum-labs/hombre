@@ -41,7 +41,13 @@ inline constexpr u64 kG80ReserveGranule = 2ull << 20;
 inline constexpr u64 kG80VramTail = 1ull << 20;
 inline constexpr u64 kG80CursorFromReserveEnd = 64ull << 10;
 inline constexpr u64 kG80LutFromReserveEnd = 48ull << 10;
-inline constexpr u32 kG80ScanoutEntryCount = 17;
+inline constexpr u32 kG80ScanoutEntryCount = 24;
+// The context handle the scan-out methods name: the firmware's DMA object
+// for video memory, which the driver keeps using.
+inline constexpr u32 kG80VramHandle = 1;
+// The third word of the PIO memory description the firmware and
+// xf86-video-nv both leave.
+inline constexpr u32 kG80PioMemoryMode = 0x00150000;
 inline constexpr u32 kG80CursorEntryCount = 3;
 
 constexpr u64 g80_align_u64(u64 value, u64 alignment) {
@@ -125,6 +131,38 @@ constexpr bool firmware_buffer_inside(const FirmwareBuffers& buffers, u64 base, 
     };
     return (buffers.lut && overlaps(buffers.lut_offset, kG80LutBytes)) ||
            (buffers.cursor && overlaps(buffers.cursor_offset, kG80CursorSlotBytes));
+}
+
+// The first method whose pending copy differs from its effective one and
+// that the takeover never overwrites, so an update would commit it; null
+// when there is none.
+inline const MethodState* dirty_unwritten_method(const DisplaySnapshot& snapshot, u32 head) {
+    for (u32 i = 0; i < snapshot.method_count; ++i) {
+        const MethodState& state = snapshot.methods[i];
+        if (state.assembly != state.armed && !g80_driver_writes(state.method, head)) {
+            return &state;
+        }
+    }
+    return nullptr;
+}
+
+// Whether the context handles the firmware armed on the head are ones a
+// rollback can write back: the ISO handle is the video memory object the
+// driver names itself, and the LUT and cursor handles are that object or
+// none.
+inline bool firmware_handles_known(const DisplaySnapshot& snapshot, u32 head) {
+    const u32 base = head * kG80HeadMethodsOffset;
+    const u32 iso = snapshot_armed_or(snapshot, base + kG80MethodIsoDma, ~0u);
+    const u32 lut = snapshot_armed_or(snapshot, base + kG80MethodLutDma, ~0u);
+    const u32 cursor = snapshot_armed_or(snapshot, base + kG80MethodCursorDma, ~0u);
+    return iso == kG80VramHandle && (lut == 0 || lut == kG80VramHandle) &&
+           (cursor == 0 || cursor == kG80VramHandle);
+}
+
+// Whether the PIO memory description has the shape the driver can extend
+// and put back: base 0, any limit, the usual mode word and a zero.
+constexpr bool firmware_pio_memory_known(const u32 (&words)[4]) {
+    return words[0] == 0 && words[2] == kG80PioMemoryMode && words[3] == 0;
 }
 
 // Checks the state the firmware left against the tables, the monitor and
@@ -211,8 +249,14 @@ inline Refusal plan_takeover(const DisplaySnapshot& snapshot, const VbiosInfo& v
         (snapshot.method_port & kG80MethodPending) != 0) {
         return Refusal::ChannelBusy;
     }
-    if (!snapshot_assembly_clean(snapshot)) {
+    if (dirty_unwritten_method(snapshot, head) != nullptr) {
         return Refusal::AssemblyDirty;
+    }
+    if (!firmware_handles_known(snapshot, head)) {
+        return Refusal::ContextHandleUnknown;
+    }
+    if (!firmware_pio_memory_known(snapshot.pio_memory)) {
+        return Refusal::PioMemoryUnknown;
     }
 
     u64 rom_address = 0;
@@ -300,6 +344,23 @@ constexpr ScanoutBatch build_scanout(const ScanoutSpec& spec) {
     return batch;
 }
 
+// The first batch of a takeover: the cleared methods with 0, then the
+// scan-out methods.
+constexpr ScanoutBatch build_takeover(const ScanoutSpec& spec) {
+    ScanoutBatch batch{};
+    const u32 base = spec.head * kG80HeadMethodsOffset;
+    batch.add(kG80MethodNotifierControl, 0);
+    batch.add(kG80MethodNotifierDma, 0);
+    batch.add(base + kG80MethodPresentControl, 0);
+    batch.add(base + kG80MethodOverscan, 0);
+    batch.add(base + kG80MethodDefaultBaseColor, 0);
+    const ScanoutBatch scanout = build_scanout(spec);
+    for (u32 i = 0; i < scanout.count; ++i) {
+        batch.add(scanout.entries[i].method, scanout.entries[i].value);
+    }
+    return batch;
+}
+
 // Showing or hiding the cursor alone still carries its offset and context,
 // because the engine refuses an ISO context without them.
 constexpr ScanoutBatch build_cursor_scanout(u32 head, u64 cursor_offset, bool visible) {
@@ -332,10 +393,17 @@ inline void build_lut(u8* out) {
     }
 }
 
-// The scan-out values in effect when the takeover began, for putting the
-// firmware's picture back.
+// The cleared and scan-out values in effect when the takeover began, for
+// putting the firmware's picture back.
 inline ScanoutBatch build_restore(const DisplaySnapshot& snapshot, u32 head) {
     ScanoutBatch batch{};
+    const u32 base = head * kG80HeadMethodsOffset;
+    const u32 cleared[] = {kG80MethodNotifierControl, kG80MethodNotifierDma,
+                           base + kG80MethodPresentControl, base + kG80MethodOverscan,
+                           base + kG80MethodDefaultBaseColor};
+    for (const u32 method : cleared) {
+        batch.add(method, snapshot_armed_or(snapshot, method, 0));
+    }
     for (const MethodRegister& entry : kG80HeadMethods) {
         const u32 method = entry.method + head * kG80HeadMethodsOffset;
         if (!g80_has_scanout_method(method)) {

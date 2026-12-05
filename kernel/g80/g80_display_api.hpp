@@ -35,6 +35,17 @@ namespace hombre::g80 {
 
 bool g80_display_probe(const BootInfo& info);
 bool g80_display_take_over(Framebuffer& out);
+
+// Logs the register dump and the plan of a successful probe again, so they
+// are the last lines of the boot log. Does nothing without one.
+void g80_display_log_probe();
+
+// Puts the firmware's scan-out back after a takeover. False when there was
+// none, or when the rollback failed and the panel's state is unknown.
+bool g80_display_restore_vesa();
+
+// Whether a takeover that failed left the firmware's picture in place.
+bool g80_display_firmware_mode_kept();
 bool g80_display_set_mode(u32 width, u32 height, Framebuffer& out);
 bool g80_cursor_available();
 void g80_cursor_shape(const u32* argb64x64, i32 hot_x, i32 hot_y);
