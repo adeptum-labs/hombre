@@ -144,7 +144,7 @@ private:
     i32 page_height(native::Bus& b, u32 page) const;
     Rect gadget_box(native::Bus& b, u32 object, const Rect& domain) const;
     bool hit_tab(const Layout& out, i32 x, i32 y, i32& tab) const;
-    void render_layout(native::Bus& b, u32 object, u32 info);
+    void render_layout(native::Bus& b, u32 object, u32 info, Layout& out) const;
     void render(native::Bus& b, u32 object, u32 info);
     void draw_page(native::Bus& b, u32 object, u32 info, i32 rp, const Layout& out,
                    i32 origin_x, i32 origin_y);
@@ -157,7 +157,6 @@ private:
     FunctionSlot slots_[9]{};
     u32 base_ = 0;
     u32 class_ = 0;
-    Layout layout_{};
 };
 
 }

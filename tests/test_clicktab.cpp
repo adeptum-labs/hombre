@@ -711,6 +711,44 @@ void tabs_past_thirty_two_are_reached() {
     rig.r.intuition.boopsi().dispose_object(object);
 }
 
+std::vector<u32> tab_rows(Rig& rig, u32 rp, i32 gx, i32 gy) {
+    std::vector<u32> pixels;
+    for (i32 y = 0; y <= 12; ++y) {
+        for (i32 x = 0; x < 198; ++x) {
+            pixels.push_back(window_pixel(rig.r, rp, gx + x, gy + y));
+        }
+    }
+    return pixels;
+}
+
+// A tab gadget whose page is another tab gadget keeps its own tabs.
+void a_nested_tab_gadget_leaves_the_outer_tabs_alone() {
+    Rig rig;
+    open_screen(rig.r, 8);
+    const u32 window = open_window(rig.r);
+    const u32 info = rig.r.intuition.make_gadget_info(window);
+    CHECK(info != 0);
+    const u32 rp = rig.r.get32(window + wd_RPort);
+    Boopsi& bo = rig.r.intuition.boopsi();
+    const u32 text[3] = {rig.r.str(kTextArea + 0x300, "A much wider label"),
+                         rig.r.str(kTextArea + 0x340, "X"), 0};
+    for (u32 i = 0; i < 3; ++i) {
+        rig.r.put32(kTextArray + i * 4, text[i]);
+    }
+    rig.r.tags(kTags, {{GA_Text, kTextArray}, {ClickTab::kCurrent, 1}, {TAG_DONE, 0}});
+    const u32 inner = bo.new_object(rig.cl, 0, kTags);
+    CHECK(inner != 0);
+    make_labels(rig, kList);
+    const u32 outer = make_object(rig, kList, 2, 0, true, 10, 10);
+    render_object(rig, outer, info, rp);
+    const std::vector<u32> alone = tab_rows(rig, rp, 10, 10);
+    set_attrs(rig, outer, {{ClickTab::kPageGroup, inner}});
+    render_object(rig, outer, info, rp);
+    CHECK(tab_rows(rig, rp, 10, 10) == alone);
+    bo.dispose_object(outer);
+    bo.dispose_object(inner);
+}
+
 u32 expected_pen(chrome::Skin skin, u32 classic_pen, u32 logical_pen, u32 depth) {
     return skin == chrome::Skin::Classic ? mask_pen(classic_pen, depth)
                                          : skin_pen(logical_pen, depth);
@@ -857,5 +895,6 @@ int main() {
     the_page_group_is_told_the_current_page();
     tab_pixels_follow_the_skin();
     tabs_past_thirty_two_are_reached();
+    a_nested_tab_gadget_leaves_the_outer_tabs_alone();
     return check::finish("test_clicktab");
 }

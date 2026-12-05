@@ -176,7 +176,6 @@ bool ClickTab::init(m68k::Machine& m, Exec& exec, Intuition& intuition, Graphics
     graphics_ = &graphics;
     base_ = 0;
     class_ = 0;
-    layout_ = Layout{};
     for (u32 i = 0; i < kVectorCount; ++i) {
         slots_[i] = FunctionSlot{};
     }
@@ -845,19 +844,20 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
             font = self.graphics_->open_font(attr);
             close_font = font != 0;
         }
-        self.layout_tabs(b, labels, ga_text, font, 0x7FFF, self.layout_);
+        Layout out;
+        self.layout_tabs(b, labels, ga_text, font, 0x7FFF, out);
         const u32 page = has_object ? b.r32(data + kCtPageGroup)
                                     : tags::data(b, kClickTabPageGroup, attrs, 0);
-        i32 height = self.layout_.nominal_height + self.page_height(b, page);
-        if (height < self.layout_.nominal_height) {
-            height = self.layout_.nominal_height;
+        i32 height = out.nominal_height + self.page_height(b, page);
+        if (height < out.nominal_height) {
+            height = out.nominal_height;
         }
         if (close_font) {
             self.graphics_->close_font(font);
         }
         b.w16(msg + 16, 0);
         b.w16(msg + 18, 0);
-        b.w16(msg + 20, static_cast<u32>(self.layout_.nominal_width));
+        b.w16(msg + 20, static_cast<u32>(out.nominal_width));
         b.w16(msg + 22, static_cast<u32>(height));
         return 0;
     }
@@ -878,9 +878,10 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         }
         const i32 x = word(b, msg + 8);
         const i32 y = word(b, msg + 10);
-        self.render_layout(b, object, b.r32(msg + 4));
+        Layout out;
+        self.render_layout(b, object, b.r32(msg + 4), out);
         i32 tab = -1;
-        return self.hit_tab(self.layout_, x, y, tab) ? GMR_GADGETHIT : 0;
+        return self.hit_tab(out, x, y, tab) ? GMR_GADGETHIT : 0;
     }
     case GM_GOACTIVE: {
         if (!has_object) {
@@ -892,10 +893,11 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         }
         const i32 x = word(b, msg + 16);
         const i32 y = word(b, msg + 18);
-        self.render_layout(b, object, info);
+        Layout out;
+        self.render_layout(b, object, info, out);
         i32 tab = -1;
         const i32 current = static_cast<i32>(b.r32(data + kCtCurrent));
-        if (self.hit_tab(self.layout_, x, y, tab) && tab != current) {
+        if (self.hit_tab(out, x, y, tab) && tab != current) {
             b.w32(data + kCtPressed, static_cast<u32>(tab));
             self.render(b, object, info);
             return GMR_MEACTIVE;
@@ -926,9 +928,10 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         }
         const i32 x = word(b, msg + 16);
         const i32 y = word(b, msg + 18);
-        self.render_layout(b, object, info);
+        Layout out;
+        self.render_layout(b, object, info, out);
         i32 tab = -1;
-        const bool over = self.hit_tab(self.layout_, x, y, tab);
+        const bool over = self.hit_tab(out, x, y, tab);
         if (code == (IECODE_LBUTTON | IECODE_UP_PREFIX)) {
             b.w32(data + kCtPressed, 0xFFFFFFFFu);
             if (!over) {
@@ -969,10 +972,11 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
             return 0;
         }
         const u32 key = b.r32(msg + 12) & 0xFF;
-        self.render_layout(b, object, b.r32(msg + 4));
+        Layout out;
+        self.render_layout(b, object, b.r32(msg + 4), out);
         b.w32(data + kCtKeyTab, 0xFFFFFFFFu);
-        for (u32 i = 0; i < self.layout_.count; ++i) {
-            const TabEntry& tab = self.layout_.tabs[i];
+        for (u32 i = 0; i < out.count; ++i) {
+            const TabEntry& tab = out.tabs[i];
             if (tab.disabled || tab.hot < 0 || static_cast<u32>(tab.hot) >= tab.length) {
                 continue;
             }
@@ -992,9 +996,10 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         if (!has_object) {
             return 0;
         }
-        self.render_layout(b, object, b.r32(msg + 4));
+        Layout out;
+        self.render_layout(b, object, b.r32(msg + 4), out);
         const u32 tab = b.r32(data + kCtKeyTab);
-        if (tab >= self.layout_.count) {
+        if (tab >= out.count) {
             return 0;
         }
         self.set_current(b, data, static_cast<i32>(tab));
@@ -1176,7 +1181,7 @@ bool ClickTab::hit_tab(const Layout& out, i32 x, i32 y, i32& tab) const {
     return false;
 }
 
-void ClickTab::render_layout(Bus& b, u32 object, u32 info) {
+void ClickTab::render_layout(Bus& b, u32 object, u32 info, Layout& out) const {
     if (object == 0) {
         return;
     }
@@ -1190,11 +1195,10 @@ void ClickTab::render_layout(Bus& b, u32 object, u32 info) {
     const i32 width = box.x1 - box.x0 + 1;
     const i32 height = box.y1 - box.y0 + 1;
     layout_tabs(b, labels, ga_text, static_cast<u32>(font_of(b, object, info)),
-                static_cast<u32>(width > 0 ? width : 0), layout_);
-    layout_.page = Rect{0, layout_.font_height + 8, width - 1,
-                        height > 0 ? height - 1 : -1};
+                static_cast<u32>(width > 0 ? width : 0), out);
+    out.page = Rect{0, out.font_height + 8, width - 1, height > 0 ? height - 1 : -1};
     if (!b.ok()) {
-        layout_.count = 0;
+        out.count = 0;
     }
 }
 
@@ -1262,12 +1266,14 @@ void ClickTab::render(Bus& b, u32 object, u32 info) {
         return;
     }
     const u32 data = data_of(object);
+    // Each render has its own layout: the page, an image or a patch may
+    // render another tab gadget before this one is done.
+    Layout out;
     layout_tabs(b, b.r32(data + kCtLabels), b.r32(data + kCtGaText),
-                static_cast<u32>(font_of(b, object, info)), static_cast<u32>(width), layout_);
+                static_cast<u32>(font_of(b, object, info)), static_cast<u32>(width), out);
     if (!b.ok()) {
         return;
     }
-    Layout& out = layout_;
     out.page = Rect{0, out.font_height + 8, width - 1, height - 1};
     const i32 current = static_cast<i32>(b.r32(data + kCtCurrent));
     const i32 pressed_value = static_cast<i32>(b.r32(data + kCtPressed));
