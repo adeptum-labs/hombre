@@ -313,9 +313,8 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
         fill(surface, b.x0 + x0, b.y0 + y0, b.x0 + x1, b.y0 + y1, look(pen));
     };
     outline(surface, b, look(chrome::kFrameDark));
-    for (i32 i = 0; i < 13; ++i) {
-        f(1, 1 + i, right - 1, 1 + i, chrome::os4_bar_pen(static_cast<u32>(i), 13, true));
-    }
+    chrome::os4_bar(surface, look, Rect{b.x0 + 1, b.y0 + 1, b.x0 + right - 1, b.y0 + 13},
+                    true);
     f(1, 14, right - 1, 14, chrome::kFrameDark);
     f(2, 15, right - 2, bottom - 2, chrome::kInactiveBar2);
     if (view.find(MonitorAction::Tab) != nullptr) {
@@ -331,7 +330,7 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
         const i32 cx = (close->box.x0 + close->box.x1) / 2;
         const i32 cy = (close->box.y0 + close->box.y1) / 2;
         chrome::os4_sheet(surface, look, Rect{cx - 3, cy - 3, cx + 3, cy + 3},
-                          look(chrome::kFrameDark), pressed);
+                          chrome::kFrameDark, pressed);
     }
     surface.text(surface.ctx, kMetrics.font, b.x0 + 19, b.y0 + 3 + kMetrics.font_baseline,
                  look(chrome::kTitleActive), reinterpret_cast<const u8*>(part.text),

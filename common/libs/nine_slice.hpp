@@ -32,6 +32,11 @@ namespace hombre::chrome {
 // kCallerPen is the pen the caller passes to paint_nine_slice.
 constexpr u8 kCallerPen = static_cast<u8>(1 + kChromeCount);
 
+// The chrome pen a picture role names.
+constexpr u8 chrome_pen_of_role(u8 role) {
+    return static_cast<u8>(kChromeBase + role - 1);
+}
+
 struct NineSlice {
     const u8* pixels;
     u16 width;

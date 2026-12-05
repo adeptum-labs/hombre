@@ -41,8 +41,7 @@ i32 source_axis(i32 i, i32 dst, i32 first, i32 last, i32 src) {
 }
 
 u8 role_pen(const Look& look, u8 role, u8 caller_pen) {
-    return role == kCallerPen ? look(caller_pen)
-                              : look(static_cast<u8>(kChromeBase + role - 1));
+    return look(role == kCallerPen ? caller_pen : chrome_pen_of_role(role));
 }
 
 }

@@ -25,6 +25,10 @@
 
 #include "chrome_palette.hpp"
 #include "chrome_skins.hpp"
+#include "nine_slice.hpp"
+
+// The pictures build on the NineSlice declared above.
+#include "chrome_themes.hpp"
 
 namespace hombre::chrome {
 
@@ -554,28 +558,27 @@ void os4_close_button(const Surface& surface, const Look& look, const Metrics& m
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
     os4_sheet(surface, look, Rect{cx - 3, cy - 3, cx + 3, cy + 3},
-              look(active ? kFrameDark : kTitleInactive), pressed);
+              active ? kFrameDark : kTitleInactive, pressed);
 }
 
 void os4_depth_button(const Surface& surface, const Look& look, i32 width,
                       const Metrics& metrics, bool active, bool pressed) {
     const Rect box = depth_button_box(width, metrics);
-    const u8 line = look(active ? kFrameDark : kTitleInactive);
-    if (pressed) {
-        paint_sheets(surface, box, line, true, look(kTrack), true, look(kKnob1));
-    } else {
-        paint_sheets(surface, box, line, true, look(kKnob2), true, look(kFrameLight));
-    }
+    const i32 cx = (box.x0 + box.x1) / 2;
+    const i32 cy = (box.y0 + box.y1) / 2;
+    paint_nine_slice(surface,
+                     pressed ? themes::os4::depth_pressed : themes::os4::depth_normal,
+                     Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look,
+                     active ? kFrameDark : kTitleInactive);
 }
 
 void os4_zoom_button(const Surface& surface, const Look& look, const Rect& box, bool active,
                      bool pressed) {
-    const u8 line = look(active ? kFrameDark : kTitleInactive);
-    if (pressed) {
-        paint_zoom_sheet(surface, box, line, true, look(kTrack), look(kKnob1));
-    } else {
-        paint_zoom_sheet(surface, box, line, true, look(kKnob2), look(kFrameLight));
-    }
+    const i32 cx = (box.x0 + box.x1) / 2;
+    const i32 cy = (box.y0 + box.y1) / 2;
+    paint_nine_slice(surface, pressed ? themes::os4::zoom_pressed : themes::os4::zoom_normal,
+                     Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look,
+                     active ? kFrameDark : kTitleInactive);
 }
 
 void el_depth_button(const Surface& surface, const Look& look, i32 width,
@@ -621,11 +624,7 @@ void paint_os4_frame(const Surface& surface, const Look& look, const WindowChrom
     if ((w.flags & ndk::WFLG_BORDERLESS) != 0) {
         return;
     }
-    const i32 rows = line - 1;
-    for (i32 y = 1; y < line; ++y) {
-        fill(surface, 1, y, right - 1, y,
-             look(os4_bar_pen(static_cast<u32>(y - 1), static_cast<u32>(rows), w.active)));
-    }
+    os4_bar(surface, look, Rect{1, 1, right - 1, line - 1}, w.active);
     fill(surface, 1, line, right - 1, line, look(kFrameDark));
 
     const i32 body_top = static_cast<i32>(w.border_top);

@@ -164,7 +164,8 @@ $(THEME_HEADER): tools/mktheme.py common/libs/chrome_palette.hpp $(THEME_MANIFES
 	@mkdir -p $(@D)
 	python3 -I tools/mktheme.py --out $@
 
-$(BUILD)/common/libs/chrome_skins.o $(BUILD)/host/common/libs/chrome_skins.o: \
+$(BUILD)/common/libs/chrome_skins.o $(BUILD)/host/common/libs/chrome_skins.o \
+    $(BUILD)/common/libs/chrome_paint.o $(BUILD)/host/common/libs/chrome_paint.o: \
     $(THEME_HEADER)
 
 # The PNG and JPEG decoder lives below common/image/, outside the COMMON_SRC

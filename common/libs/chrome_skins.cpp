@@ -180,49 +180,33 @@ void el_prop_knob(const Surface& surface, const Look& look, const Rect& knob, bo
 }
 
 u8 os4_bar_pen(u32 row, u32 rows, bool active) {
+    const NineSlice& slice =
+        active ? themes::os4::bar_active : themes::os4::bar_inactive;
     if (rows < 3) {
-        return active ? kActiveBar4 : kInactiveBar2;
+        const NineSlice& short_bar =
+            active ? themes::os4::bar_active_short : themes::os4::bar_inactive_short;
+        return chrome_pen_of_role(short_bar.pixels[0]);
     }
-    if (active) {
-        if (row == 0) {
-            return kActiveBar2;
-        }
-        if (row == rows - 1) {
-            return kActiveBar7;
-        }
-        return static_cast<u8>(kActiveBar6 - ((row - 1) * 7) / (rows - 2));
+    u32 source = 0;
+    if (row != 0) {
+        source = row == rows - 1
+                     ? slice.height - 1
+                     : 1 + ((row - 1) * (slice.height - 2)) / (rows - 2);
     }
-    if (row == 0) {
-        return kInactiveBar0;
-    }
-    if (row == rows - 1) {
-        return kInactiveBar5;
-    }
-    return static_cast<u8>(kInactiveBar4 - ((row - 1) * 5) / (rows - 2));
+    return chrome_pen_of_role(slice.pixels[source]);
+}
+
+void os4_bar(const Surface& surface, const Look& look, const Rect& box, bool active) {
+    paint_nine_slice(surface,
+                     active ? themes::os4::bar_active : themes::os4::bar_inactive, box,
+                     look, 0);
 }
 
 void os4_sheet(const Surface& surface, const Look& look, const Rect& box, u8 line,
                bool pressed) {
-    paint_outline_box(surface, box, line);
-    fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1,
-         look(pressed ? kKnob2 : kKnob1));
-    const u8 edge = look(pressed ? kTrack : kFrameLight);
-    fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y0 + 1, edge);
-    fill(surface, box.x0 + 1, box.y0 + 1, box.x0 + 1, box.y1 - 1, edge);
-}
-
-namespace {
-
-constexpr char kSizeRows[7][8] = {
-    "......#",
-    ".....##",
-    "....#f#",
-    "...#ff#",
-    "..#fff#",
-    ".#ffff#",
-    "#######",
-};
-
+    paint_nine_slice(surface,
+                     pressed ? themes::os4::sheet_pressed : themes::os4::sheet_normal, box,
+                     look, line);
 }
 
 void os4_size(const Surface& surface, const Look& look, const Rect& box) {
@@ -232,17 +216,8 @@ void os4_size(const Surface& surface, const Look& look, const Rect& box) {
     if (right < 6 || bottom < 6) {
         return;
     }
-    for (i32 row = 0; row < 7; ++row) {
-        for (i32 column = 0; column < 7; ++column) {
-            if (kSizeRows[row][column] == '#') {
-                fill(surface, right - 6 + column, bottom - 6 + row, right - 6 + column,
-                     bottom - 6 + row, look(kFrameDark));
-            } else if (kSizeRows[row][column] == 'f') {
-                fill(surface, right - 6 + column, bottom - 6 + row, right - 6 + column,
-                     bottom - 6 + row, look(kKnob0));
-            }
-        }
-    }
+    paint_nine_slice(surface, themes::os4::size_gadget,
+                     Rect{right - 6, bottom - 6, right, bottom}, look, 0);
 }
 
 void el_box(const Surface& surface, const Look& look, const Rect& box, u8 border, bool has_face,
@@ -570,9 +545,8 @@ void paint_tab_strip(const Surface& surface, const Look& look, Skin skin, const 
     } else if (skin == Skin::Hombre) {
         fill(surface, x0, s0, x1, s0, look(kFrameDark));
     } else if (skin == Skin::OS4) {
-        fill(surface, x0, s0, x1, s0, look(kFrameDark));
-        fill(surface, x0, s0 + 1, x1, s0 + 1, look(kActiveBar2));
-        fill(surface, x0, s0 + 2, x1, s0 + 2, look(kActiveBar5));
+        paint_nine_slice(surface, themes::os4::tab_strip, Rect{x0, s0, x1, s0 + 2}, look,
+                         0);
     }
 }
 
