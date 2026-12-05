@@ -608,7 +608,7 @@ void buttongclass_repeats_while_held() {
     CHECK(button != 0);
     CHECK_EQ(r.get32(bo.class_of(button) + cl_Super), bo.gadget_class());
     // The image's size.
-    CHECK_EQ(r.get16(button + gg_Width), 18u);
+    CHECK_EQ(r.get16(button + gg_Width), 14u);
     CHECK_EQ(r.get16(button + gg_Height), 11u);
     add_gadget(r, window, button);
 

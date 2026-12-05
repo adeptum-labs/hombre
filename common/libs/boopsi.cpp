@@ -24,6 +24,7 @@
 #include "boopsi.hpp"
 
 #include "boopsi_trace.hpp"
+#include "chrome.hpp"
 
 #include "gfx.hpp"
 #include "tags.hpp"
@@ -67,11 +68,16 @@ struct SysImageDimensions {
     u16 height;
 };
 
-// The MEDRES size of every sysiclass image; HIRES uses it too.
+// The MEDRES size of every sysiclass image; HIRES uses it too. The size
+// gadget and the arrows are as wide and high as the window borders they sit
+// in, which programs lay them out by.
+constexpr u16 kRightBorder = static_cast<u16>(chrome::kSizeBorderRight);
+constexpr u16 kBottomBorder = static_cast<u16>(chrome::kSizeBorderBottom);
 constexpr SysImageDimensions kSysImageDimensions[] = {
     {DEPTHIMAGE, 23, 11}, {ZOOMIMAGE, 23, 11},  {SDEPTHIMAGE, 23, 11},
-    {CLOSEIMAGE, 20, 11}, {SIZEIMAGE, 18, 10},  {LEFTIMAGE, 16, 10},
-    {RIGHTIMAGE, 16, 10}, {UPIMAGE, 18, 11},    {DOWNIMAGE, 18, 11},
+    {CLOSEIMAGE, 20, 11}, {SIZEIMAGE, kRightBorder, kBottomBorder},
+    {LEFTIMAGE, 16, kBottomBorder},             {RIGHTIMAGE, 16, kBottomBorder},
+    {UPIMAGE, kRightBorder, 11},                {DOWNIMAGE, kRightBorder, 11},
     {CHECKIMAGE, 26, 11}, {MXIMAGE, 17, 9},     {MENUCHECK, 15, 8},
     {AMIGAKEY, 23, 8},
 };
@@ -92,7 +98,10 @@ bool sys_image_dimensions(Bus& b, u32 which, u32 size, u32 reference_font, u16& 
     }
     width = found->width;
     height = found->height;
-    if (size == SYSISIZE_LOWRES && which != CHECKIMAGE && which != MXIMAGE) {
+    // The borders are the same on a low resolution screen, so what spans
+    // one is not halved there.
+    const bool spans_border = which == SIZEIMAGE || which == UPIMAGE || which == DOWNIMAGE;
+    if (size == SYSISIZE_LOWRES && which != CHECKIMAGE && which != MXIMAGE && !spans_border) {
         width = static_cast<u16>((width + 1) / 2);
     }
     // The size gadget and the arrows fit a window's borders, which no font

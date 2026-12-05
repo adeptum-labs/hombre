@@ -11550,7 +11550,7 @@ void sysiclass_sizes_and_lifecycle() {
         u32 height;
     };
     const BorderSized border_sized[] = {
-        {SIZEIMAGE, 10}, {UPIMAGE, 11}, {DOWNIMAGE, 11}, {LEFTIMAGE, 10}, {RIGHTIMAGE, 10}};
+        {SIZEIMAGE, 14}, {UPIMAGE, 11}, {DOWNIMAGE, 11}, {LEFTIMAGE, 14}, {RIGHTIMAGE, 14}};
     for (const BorderSized& sized : border_sized) {
         r.cpu().a[0] = 0;
         r.cpu().a[1] = kTitle;
@@ -11774,38 +11774,38 @@ void border_images_carry_the_frame_lines_they_cover() {
         bo.dispose_object(image);
     };
 
-    // An arrow of the right border, 18 by 11: the sunken box's light line
+    // An arrow of the right border, 14 by 11: the sunken box's light line
     // down its left, the window's dark edge down its right.
     for (const u32 which : {UPIMAGE, DOWNIMAGE}) {
         draw(which, IDS_NORMAL);
         CHECK(all(0, 0, 0, 10, shine));
-        CHECK(all(0, 0, 16, 0, shine));
-        CHECK(all(17, 0, 17, 10, shadow));
-        CHECK(all(1, 10, 17, 10, shadow));
+        CHECK(all(0, 0, 12, 0, shine));
+        CHECK(all(13, 0, 13, 10, shadow));
+        CHECK(all(1, 10, 13, 10, shadow));
         CHECK_EQ(window_pixel(r, window, left + 1, top + 1), fill);
     }
     // In an inactive window the lines stay and the face is the background.
     draw(UPIMAGE, IDS_INACTIVENORMAL);
     CHECK(all(0, 0, 0, 10, shine));
-    CHECK(all(17, 0, 17, 10, shadow));
+    CHECK(all(13, 0, 13, 10, shadow));
     CHECK_EQ(window_pixel(r, window, left + 1, top + 1), background);
 
-    // The size gadget, 18 by 10, in the window's corner: both of the
+    // The size gadget, 14 by 14, in the window's corner: both of the
     // window's dark edges run through it.
     draw(SIZEIMAGE, IDS_NORMAL);
-    CHECK(all(0, 0, 0, 8, shine));
-    CHECK(all(0, 0, 16, 0, shine));
-    CHECK(all(17, 0, 17, 9, shadow));
-    CHECK(all(0, 9, 17, 9, shadow));
+    CHECK(all(0, 0, 0, 12, shine));
+    CHECK(all(0, 0, 12, 0, shine));
+    CHECK(all(13, 0, 13, 13, shadow));
+    CHECK(all(0, 13, 13, 13, shadow));
 
-    // An arrow of the bottom border, 16 by 10: light along its top, the
+    // An arrow of the bottom border, 16 by 14: light along its top, the
     // window's dark edge along its bottom.
     for (const u32 which : {LEFTIMAGE, RIGHTIMAGE}) {
         draw(which, IDS_NORMAL);
         CHECK(all(0, 0, 15, 0, shine));
-        CHECK(all(0, 0, 0, 8, shine));
-        CHECK(all(0, 9, 15, 9, shadow));
-        CHECK(all(15, 1, 15, 9, shadow));
+        CHECK(all(0, 0, 0, 12, shine));
+        CHECK(all(0, 13, 15, 13, shadow));
+        CHECK(all(15, 1, 15, 13, shadow));
     }
 
     // The close gadget, 20 by 11, is a raised button: the window's light
