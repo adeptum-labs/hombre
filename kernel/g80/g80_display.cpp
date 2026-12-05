@@ -162,4 +162,12 @@ G80DisplayVram g80_display_vram() {
     return display != nullptr ? display->vram() : G80DisplayVram{};
 }
 
+bool g80_display_firmware_buffer_inside(u64 start, u64 bytes) {
+    if (!probe_result) {
+        return false;
+    }
+    const FirmwareBuffers buffers = firmware_buffers(display->snapshot(), display->chosen().head);
+    return firmware_buffer_inside(buffers, start, bytes);
+}
+
 }

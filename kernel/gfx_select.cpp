@@ -133,6 +133,14 @@ void choose_2d(bool display_native) {
         gfx::g80::kPageBytes > probe.bar1_bytes - page_at) {
         return;
     }
+    // The window and the page are written before the takeover, and after a
+    // failed one the firmware's LUT and cursor stay on screen: neither may
+    // lie in them.
+    if (g80::g80_display_firmware_buffer_inside(start, bytes) ||
+        g80::g80_display_firmware_buffer_inside(layout.page, gfx::g80::kPageBytes)) {
+        serial::write("2d: refused: firmware buffer\n");
+        return;
+    }
     volatile void* const page = state.mmio->map_write_combining(
         g80::g80_device().bar1_phys() + page_at, gfx::g80::kPageBytes);
     if (page == nullptr) {

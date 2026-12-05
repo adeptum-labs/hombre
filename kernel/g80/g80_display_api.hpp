@@ -42,4 +42,8 @@ void g80_cursor_move(i32 x, i32 y);
 void g80_cursor_show(bool visible);
 G80DisplayVram g80_display_vram();
 
+// Whether the LUT or the cursor image the firmware scans out lies in video
+// memory [start, start + bytes). False before a successful probe.
+bool g80_display_firmware_buffer_inside(u64 start, u64 bytes);
+
 }

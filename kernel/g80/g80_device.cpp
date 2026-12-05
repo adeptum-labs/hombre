@@ -24,6 +24,7 @@
 #include "g80_device.hpp"
 
 #include "../../common/serial.hpp"
+#include "../../common/spin_lock.hpp"
 #include "../mmio.hpp"
 #include "../pci.hpp"
 #include "g80_regs.hpp"
@@ -109,7 +110,12 @@ bool G80Device::probe(const BootInfo& info, MmioMapper& mmio) {
     if (bar1.is_io || bar1.phys == 0) {
         return fail("bar1");
     }
+    // The boot log draws in BAR1, which does not decode while it is sized:
+    // gathered writes go out first, and no interrupt here draws meanwhile.
+    asm volatile("sfence" : : : "memory");
+    const u64 interrupts = CpuInterrupts::save();
     const u64 bar1_size = pci_probe_bar_size(search.address, 0x14);
+    CpuInterrupts::restore(interrupts);
     if (bar1_size == 0) {
         return fail("bar1");
     }

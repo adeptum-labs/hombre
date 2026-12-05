@@ -36,9 +36,9 @@ namespace hombre::g80 {
 
 // The one G84 the kernel drives. Probing finds it on the PCI bus, maps its
 // registers and reads what the two drivers need to know of its memory. It
-// changes no device register; the BAR size probe writes only the PCI config
-// address dwords and puts them back. It runs at boot from one caller at a
-// time.
+// changes no device register; the BAR size probe writes only BAR1's PCI
+// config address dwords and the command register's memory decoding bit, and
+// puts them back. It runs at boot from one caller at a time.
 class G80Device {
 public:
     G80Device() = default;
