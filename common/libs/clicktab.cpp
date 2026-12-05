@@ -114,7 +114,7 @@ constexpr i32 kTabPad = 8;
 constexpr i32 kTabIndent = 4;
 constexpr i32 kTabGap = 2;
 constexpr i32 kMinTabWidth = 6;
-constexpr u32 kMaxNodeWalk = 1024;
+constexpr u32 kMaxNodeWalk = ClickTab::kMaxTabs;
 
 constexpr u32 slot_of(u32 lvo) { return lvo / LIB_VECTSIZE - 1; }
 
@@ -1076,7 +1076,7 @@ void ClickTab::layout_tabs(Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
                 break;
             }
             const u32 next = b.r32(node);
-            TabEntry& tab = out.tabs[count];
+            TabEntry& tab = out.tabs.emplace_back();
             tab.node = node;
             if (node_ok(b, node)) {
                 const u32 text = b.r32(node + kCtnText);
@@ -1104,7 +1104,7 @@ void ClickTab::layout_tabs(Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
             if (text == 0) {
                 break;
             }
-            TabEntry& tab = out.tabs[count];
+            TabEntry& tab = out.tabs.emplace_back();
             read_label(b, text, tab.text, tab.length, tab.hot);
             tab.number = static_cast<i32>(i);
             tab.label_width = static_cast<i32>(

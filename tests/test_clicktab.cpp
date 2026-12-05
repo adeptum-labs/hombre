@@ -683,6 +683,34 @@ void the_page_group_is_told_the_current_page() {
     bo.dispose_object(page);
 }
 
+// A long label list: every tab can be made current and hit, the last too.
+void tabs_past_thirty_two_are_reached() {
+    Rig rig;
+    new_list(rig.r, kList);
+    u32 nodes[40]{};
+    for (u32 i = 0; i < 40; ++i) {
+        nodes[i] = make_node(rig, "Ab", i, false);
+        CHECK(nodes[i] != 0);
+        add_tail(rig.r, kList, nodes[i]);
+    }
+    const u32 object = make_object(rig, kList, 0, 0, true, 0, 0, 2000, 60);
+    set_attrs(rig, object, {{ClickTab::kCurrent, 35}});
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 35u);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrentNode), nodes[35]);
+    set_attrs(rig, object, {{ClickTab::kCurrentNode, nodes[39]}});
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 39u);
+    // "Ab" is 16 columns of topaz: each tab is 32 wide, 2 apart, from 4.
+    const i32 last = 4 + 39 * 34 + 16;
+    CHECK_EQ(hit(rig, object, last, 8), GMR_GADGETHIT);
+    CHECK_EQ(go_active(rig, object, 4 + 36 * 34 + 16, 8), GMR_MEACTIVE);
+    CHECK((handle_input(rig, object, IECLASS_RAWMOUSE, IECODE_LBUTTON | IECODE_UP_PREFIX,
+                        4 + 36 * 34 + 16, 8) &
+           GMR_VERIFY) != 0);
+    CHECK_EQ(rig.r.get32(kTermination), 36u);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrentNode), nodes[36]);
+    rig.r.intuition.boopsi().dispose_object(object);
+}
+
 u32 expected_pen(chrome::Skin skin, u32 classic_pen, u32 logical_pen, u32 depth) {
     return skin == chrome::Skin::Classic ? mask_pen(classic_pen, depth)
                                          : skin_pen(logical_pen, depth);
@@ -828,5 +856,6 @@ int main() {
     labels_current_and_ga_text_follow_the_program();
     the_page_group_is_told_the_current_page();
     tab_pixels_follow_the_skin();
+    tabs_past_thirty_two_are_reached();
     return check::finish("test_clicktab");
 }

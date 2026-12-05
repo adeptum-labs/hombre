@@ -29,6 +29,8 @@
 #include "gfx.hpp"
 #include "native.hpp"
 
+#include <vector>
+
 // clicktab.gadget, the file-folder tabs gadget of gadgetclass, written in
 // C++. exec offers it as gadgets/clicktab.gadget at Hombre's version; a
 // disk copy of a newer version still wins. The library's first open makes
@@ -62,7 +64,8 @@ public:
     // gate: GetClickTabNodeAttrsA
     void GetClickTabNodeAttrsA(u32 node, u32 tags);
 
-    static constexpr u32 kMaxTabs = 32;
+    // As many tabs as a label list may have nodes.
+    static constexpr u32 kMaxTabs = 1024;
     static constexpr u32 kLabelChars = 128;
     static constexpr u32 kInstBytes = 48;
     static constexpr u32 kNodeBytes = 48;
@@ -99,7 +102,7 @@ private:
     };
 
     struct Layout {
-        TabEntry tabs[kMaxTabs];
+        std::vector<TabEntry> tabs;
         u32 count = 0;
         u32 font = 0;
         i32 font_height = 8;
