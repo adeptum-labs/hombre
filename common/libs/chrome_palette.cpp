@@ -192,6 +192,58 @@ u32 legible(u32 ink, const u32* grounds, u32 count, u32 need) {
     return sum / count >= 128 ? 0x000000 : 0xFFFFFF;
 }
 
+constexpr u32 luma_distance(u32 one, u32 other) {
+    const u32 a = luma(one);
+    const u32 b = luma(other);
+    return a > b ? a - b : b - a;
+}
+
+// The least distance of ink from any of the grounds.
+u32 nearest(u32 ink, const u32* grounds, u32 count) {
+    u32 least = 255;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 d = luma_distance(ink, grounds[i]);
+        if (d < least) {
+            least = d;
+        }
+    }
+    return least;
+}
+
+// An ink that legible already set for its grounds, also kept clear of one
+// more ground it stands on elsewhere: black or white when one of them
+// still clears the first grounds by need, else, with fall_back, the one
+// of ink, black and white farthest from all of them.
+u32 also_on(u32 ink, const u32* grounds, u32 count, u32 need, u32 other, u32 other_need,
+            bool fall_back) {
+    if (luma_distance(ink, other) >= other_need) {
+        return ink;
+    }
+    const u32 extremes[2] = {0x000000u, 0xFFFFFFu};
+    for (const u32 candidate : extremes) {
+        if (nearest(candidate, grounds, count) >= need &&
+            luma_distance(candidate, other) >= other_need) {
+            return candidate;
+        }
+    }
+    if (!fall_back) {
+        return ink;
+    }
+    u32 best = ink;
+    u32 best_distance = 0;
+    const u32 candidates[3] = {ink, 0x000000u, 0xFFFFFFu};
+    for (const u32 candidate : candidates) {
+        u32 d = nearest(candidate, grounds, count);
+        const u32 to_other = luma_distance(candidate, other);
+        d = to_other < d ? to_other : d;
+        if (d > best_distance) {
+            best = candidate;
+            best_distance = d;
+        }
+    }
+    return best;
+}
+
 u32 warn_ink(u32 ink, const u32* grounds, u32 count, u32 need) {
     u32 sum = 0;
     bool clear = true;
@@ -389,9 +441,32 @@ void os4_rules(const u32* table, const u32* pen_rgb, u32* out) {
             shift(out, pen, amount);
         }
     }
-    // 2: ink on the surfaces.
+    // 2: ink on the surfaces, and the outline beside the border it bounds,
+    // where the ink can be had without losing the surfaces.
     const u32 fd_grounds[2] = {out[kIb0], out[kIb5]};
     out[kFd] = legible(out[kFd], fd_grounds, 2, 96);
+    out[kFd] = also_on(out[kFd], fd_grounds, 2, 96, out[kAb4], 40, false);
+    // Else the border moves off the outline, as far as the selection stays
+    // clear of the paper and the list.
+    if (luma_distance(out[kFd], out[kAb4]) < 40) {
+        const i32 ink = static_cast<i32>(luma(out[kFd]));
+        const i32 target = ink >= 128 ? ink - 40 : ink + 40;
+        const i32 amount = target - static_cast<i32>(luma(out[kAb4]));
+        u32 moved[kDerivedCount];
+        for (u32 i = 0; i < kDerivedCount; ++i) {
+            moved[i] = out[i];
+        }
+        for (u32 pen = kAb4; pen <= kAb7; ++pen) {
+            shift(moved, pen, amount);
+        }
+        if (luma_distance(out[kFd], moved[kAb4]) >= 40 &&
+            farthest(moved[kAb4], out[kIb0 + 2]) >= 40 &&
+            farthest(moved[kAb4], out[kIb0 + 3]) >= 40) {
+            for (u32 pen = kAb4; pen <= kAb7; ++pen) {
+                out[pen] = moved[pen];
+            }
+        }
+    }
     // 3: the titles, and the bar under them.
     const u32 title_grounds[2] = {out[kAb0], out[kAb0 + 6]};
     out[kTa] = legible(out[kTa], title_grounds, 2, 96);
@@ -419,6 +494,8 @@ void os4_rules(const u32* table, const u32* pen_rgb, u32* out) {
     out[kMl] = legible(out[kMl], bar_grounds, 3, 96);
     const u32 ghost_grounds[2] = {out[kIb0 + 3], out[kIb5]};
     out[kMg] = legible(out[kMg], ghost_grounds, 2, 40);
+    // Ghosted menu items stand on the menu paper.
+    out[kMg] = also_on(out[kMg], ghost_grounds, 2, 40, out[kMp], 40, true);
     // 6: the warnings and the group titles.
     const u32 warning_grounds[2] = {out[kIb0 + 2], out[kIb0 + 3]};
     out[kCr] = warn_ink(out[kCr], warning_grounds, 2, 64);
@@ -483,6 +560,12 @@ void elementary_rules(const u32* table, const u32* pen_rgb, u32* out) {
                                : static_cast<i32>(96 - distance);
         for (u32 pen = 0; pen < kScreenBarSteps; ++pen) {
             shift(out, pen, amount);
+        }
+        // A shift that black or white stopped short goes to the far end.
+        for (u32 pen = 0; pen < kScreenBarSteps; ++pen) {
+            if (luma_distance(out[pen], out[kMp]) < 96) {
+                out[pen] = luma(out[kMp]) >= 128 ? 0x000000 : 0xFFFFFF;
+            }
         }
     }
     const u32 ghost_grounds[2] = {out[kMp], out[kIb0 + 2]};

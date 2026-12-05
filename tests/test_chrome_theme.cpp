@@ -393,6 +393,45 @@ void the_sample_palettes_follow_the_rules() {
     }
 }
 
+// Palettes that left an ink on one of its grounds: the menu ghost on the
+// menu paper and the outline on the border in OS4, the screen bar's text
+// on the bar in Elementary.
+void unusual_palettes_keep_their_inks_apart() {
+    const auto index = [](u8 pen) { return pen - chrome::kDerivedBase; };
+    const u32 ghost_pens[12] = {0x5A86B6, 0x1C01F3, 0x1C01F3, 0x8837D4, 0x1C01F3, 0x219705,
+                                0x1C01F3, 0x5A86B6, 0x8837D4, 0x1C01F3, 0x8837D4, 0x1C01F3};
+    u32 out[chrome::kDerivedCount]{};
+    chrome::theme_palette(chrome::Theme::OS4, ghost_pens, out);
+    const u32 paper[1] = {out[index(chrome::kMenuPaperPen)]};
+    CHECK(clear_of(out[index(chrome::kMenuGhostPen)], paper, 1, 24));
+
+    const u32 outline_pens[2][12] = {
+        {0xF1F1F1, 0x6A6A6A, 0x1A1A1A, 0x747474, 0xB6B6B6, 0xD7D7D7, 0x9C9C9C, 0x2A2A2A,
+         0x525252, 0x535353, 0x272727, 0x5C5C5C},
+        {0x222222, 0xB6B6B6, 0x4E4E4E, 0xC1C1C1, 0xD9D9D9, 0xF8F8F8, 0xFCFCFC, 0x1D1D1D,
+         0xA9A9A9, 0x4A4A4A, 0x8B8B8B, 0xFCFCFC}};
+    for (const auto& pens : outline_pens) {
+        chrome::theme_palette(chrome::Theme::OS4, pens, out);
+        const u32 border[1] = {out[index(chrome::kActiveBar4)]};
+        CHECK(clear_of(out[index(chrome::kFrameDark)], border, 1, 40));
+        const u32 surfaces[2] = {out[index(chrome::kInactiveBar0)],
+                                 out[index(chrome::kInactiveBar5)]};
+        CHECK(clear_of(out[index(chrome::kFrameDark)], surfaces, 2, 96));
+        CHECK(farthest(out[index(chrome::kActiveBar4)], out[index(chrome::kInactiveBar2)]) >=
+              40);
+        CHECK(farthest(out[index(chrome::kActiveBar4)], out[index(chrome::kInactiveBar3)]) >=
+              40);
+    }
+
+    const u32 bar_pens[12] = {0x636363, 0x242424, 0xD3D3D3, 0x7C7C7C, 0x9C9C9C, 0x5A5A5A,
+                              0x141414, 0x686868, 0xB5B5B5, 0xDCDCDC, 0xFEFEFE, 0x0E0E0E};
+    chrome::theme_palette(chrome::Theme::Elementary, bar_pens, out);
+    const u32 bar[4] = {out[index(chrome::kScreenBar0)], out[index(chrome::kScreenBar0) + 1],
+                        out[index(chrome::kScreenBar0) + 2], out[index(chrome::kScreenBar3)]};
+    CHECK(clear_of(out[index(chrome::kMenuPaperPen)], bar, 4, 96));
+
+}
+
 void the_os4_bar_shades_thirteen_rows() {
     constexpr u8 kActive[13] = {
         chrome::kActiveBar2, chrome::kActiveBar6, chrome::kActiveBar6,
@@ -450,6 +489,7 @@ int main() {
     the_preview_slots_hold_each_themes_colours();
     the_sample_palettes_follow_the_rules();
     the_os4_bar_shades_thirteen_rows();
+    unusual_palettes_keep_their_inks_apart();
     the_pens_a_palette_names_are_read();
     return check::finish("test_chrome_theme");
 }
