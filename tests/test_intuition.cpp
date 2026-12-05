@@ -7526,6 +7526,35 @@ void classic_arrow_buttons_are_the_system_images() {
     CHECK_EQ(static_cast<u32>(up[5 * 14 + 3]), 3u);
 }
 
+// In the Hombre look the system's arrow images, which programs put in their
+// borders, are the same knobs as the sliders', not the classic bevel.
+void hombre_arrow_images_are_knobs() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    native::Bus bus(r.machine);
+    const u32 rp = screen + sc_RastPort;
+    const u32 images[4] = {UPIMAGE, DOWNIMAGE, LEFTIMAGE, RIGHTIMAGE};
+    const chrome::DrawInfoPens drawinfo{{0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1}};
+    for (u32 arrow = 0; arrow < 4; ++arrow) {
+        for (const bool pressed : {false, true}) {
+            u8 pens[18 * 11];
+            chrome::paint_arrow_button(pens, 18, 11, static_cast<chrome::Arrow>(arrow), pressed,
+                                       chrome::Skin::Hombre, 8, drawinfo);
+            sysimage::draw(r.graphics, bus, rp, images[arrow], Rect{20, 60, 37, 70},
+                           pressed ? IDS_SELECTED : IDS_NORMAL, drawinfo.pen,
+                           chrome::Skin::Hombre);
+            for (i32 y = 0; y < 11; ++y) {
+                for (i32 x = 0; x < 18; ++x) {
+                    CHECK_EQ(static_cast<u32>(pens[y * 18 + x]),
+                             screen_pixel(r, screen, 20 + x, 60 + y));
+                }
+            }
+        }
+    }
+}
+
 // On a screen of 5, 6 or 7 planes an arrow button is the modern look's, the
 // pens of an eight-plane screen's at their place on that screen.
 void shallow_modern_arrow_buttons_use_the_mapped_pens() {
@@ -13591,6 +13620,7 @@ int main() {
     shallow_modern_screens_hold_the_chrome_colours_at_the_mapped_pens();
     shallow_modern_screens_cast_shadows_in_their_own_palette();
     classic_arrow_buttons_are_the_system_images();
+    hombre_arrow_images_are_knobs();
     shallow_modern_arrow_buttons_use_the_mapped_pens();
     depth2_screen_has_no_corners_and_no_shadow();
     shade_table_darkens_default_pen0_and_updates_on_setrgb32();

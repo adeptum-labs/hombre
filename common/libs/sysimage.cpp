@@ -38,6 +38,9 @@ namespace {
 
 constexpr u16 kDefaultPens[kPenCount] = {0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1};
 
+// The largest arrow image drawn as a knob; the borders' are far smaller.
+constexpr i32 kMaxKnobArrow = 32 * 32;
+
 bool selected(u32 state) {
     return state == IDS_SELECTED || state == IDS_INACTIVESELECTED;
 }
@@ -249,6 +252,36 @@ void draw_arrow(Graphics& graphics, u32 rp, const Area& area, u32 pen, u32 which
         } else {
             const i32 x = which == LEFTIMAGE ? left + i : left + rows - 1 - i;
             line(graphics, rp, pen, x, mid_y0 - i, x, mid_y1 + i);
+        }
+    }
+}
+
+// An arrow button of the Hombre look, as the sliders' knobs are, laid down a
+// run of one pen at a time.
+void draw_knob_arrow(Graphics& graphics, u32 rp, const Area& area, bool down, u32 which,
+                     u32 depth, const u16* pens) {
+    chrome::DrawInfoPens drawinfo;
+    for (u32 i = 0; i < kPenCount; ++i) {
+        drawinfo.pen[i] = pens[i];
+    }
+    const chrome::Arrow arrow = which == UPIMAGE     ? chrome::Arrow::Up
+                                : which == DOWNIMAGE ? chrome::Arrow::Down
+                                : which == LEFTIMAGE ? chrome::Arrow::Left
+                                                     : chrome::Arrow::Right;
+    const i32 width = area.width();
+    const i32 height = area.height();
+    u8 out[kMaxKnobArrow];
+    chrome::paint_arrow_button(out, width, height, arrow, down, chrome::Skin::Hombre, depth,
+                               drawinfo);
+    for (i32 y = 0; y < height; ++y) {
+        for (i32 x = 0; x < width;) {
+            const u8 pen = out[y * width + x];
+            i32 end = x;
+            while (end + 1 < width && out[y * width + end + 1] == pen) {
+                ++end;
+            }
+            fill(graphics, rp, pen, Area{area.x0 + x, area.y0 + y, area.x0 + end, area.y0 + y});
+            x = end + 1;
         }
     }
 }
@@ -477,6 +510,13 @@ void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& b
                                                                       : chrome::kMenuLabelPen);
         skinned[BarTrimPen] = look(chrome::kFrameDark);
         pens = skinned;
+    }
+    const bool is_arrow = which == UPIMAGE || which == DOWNIMAGE || which == LEFTIMAGE ||
+                          which == RIGHTIMAGE;
+    if (skin == chrome::Skin::Hombre && is_arrow &&
+        static_cast<i64>(outer.width()) * outer.height() <= kMaxKnobArrow) {
+        draw_knob_arrow(graphics, rp, outer, down, which, depth, pens);
+        return;
     }
     // The border gadgets, the arrows among them, take the colour of the
     // border they sit in: the fill pen of an active window, the background
