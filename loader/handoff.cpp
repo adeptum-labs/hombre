@@ -30,6 +30,7 @@
 #include "../common/memmap.hpp"
 #include "../common/serial.hpp"
 #include "error_line.hpp"
+#include "install.hpp"
 
 namespace hombre {
 
@@ -339,6 +340,7 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     // Read before the memory map is sized, so the images are described in it
     // and nothing allocates once boot services are about to be exited.
     const BootFileSet boot_file_set = read_boot_files(image, st);
+    install_offer(image, st);
 
     u64 fb_bytes = 0;
     const FramebufferInfo fb = find_framebuffer(st, fb_bytes);

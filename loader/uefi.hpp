@@ -43,12 +43,68 @@ struct EfiSimpleTextOutput {
     EfiStatus (*output_string)(EfiSimpleTextOutput* self, const char16_t* text);
 };
 
+struct EfiInputKey {
+    u16 scan_code;
+    char16_t unicode_char;
+};
+
+static_assert(sizeof(EfiInputKey) == 4);
+
+struct EfiSimpleTextInput {
+    void* reset;
+    EfiStatus (*read_key_stroke)(EfiSimpleTextInput* self, EfiInputKey* key);
+    void* wait_for_key;
+};
+
+static_assert(__builtin_offsetof(EfiSimpleTextInput, read_key_stroke) == 8);
+
 struct EfiGuid {
     u32 data1;
     u16 data2;
     u16 data3;
     u8 data4[8];
 };
+
+enum class EfiLocateSearchType : u32 {
+    AllHandles,
+    ByRegisterNotify,
+    ByProtocol,
+};
+
+// The leading fields of EFI_BLOCK_IO_MEDIA, which the loader reads.
+struct EfiBlockIoMedia {
+    u32 media_id;
+    bool removable_media;
+    bool media_present;
+    bool logical_partition;
+    bool read_only;
+    bool write_caching;
+    u32 block_size;
+    u32 io_align;
+    u64 last_block;
+};
+
+static_assert(__builtin_offsetof(EfiBlockIoMedia, media_present) == 5);
+static_assert(__builtin_offsetof(EfiBlockIoMedia, logical_partition) == 6);
+static_assert(__builtin_offsetof(EfiBlockIoMedia, read_only) == 7);
+static_assert(__builtin_offsetof(EfiBlockIoMedia, io_align) == 16);
+static_assert(__builtin_offsetof(EfiBlockIoMedia, last_block) == 24);
+static_assert(__builtin_offsetof(EfiBlockIoMedia, block_size) == 12);
+
+struct EfiBlockIo {
+    u64 revision;
+    EfiBlockIoMedia* media;
+    EfiStatus (*reset)(EfiBlockIo* self, bool extended);
+    EfiStatus (*read_blocks)(EfiBlockIo* self, u32 media_id, u64 lba, usize bytes, void* buffer);
+    EfiStatus (*write_blocks)(EfiBlockIo* self, u32 media_id, u64 lba, usize bytes,
+                              const void* buffer);
+    EfiStatus (*flush_blocks)(EfiBlockIo* self);
+};
+
+static_assert(__builtin_offsetof(EfiBlockIo, media) == 8);
+static_assert(__builtin_offsetof(EfiBlockIo, read_blocks) == 24);
+static_assert(__builtin_offsetof(EfiBlockIo, write_blocks) == 32);
+static_assert(__builtin_offsetof(EfiBlockIo, flush_blocks) == 40);
 
 enum class EfiAllocateType : u32 {
     AllocateAnyPages,
@@ -96,7 +152,7 @@ struct EfiBootServices {
     void* unload_image;
     EfiStatus (*exit_boot_services)(EfiHandle image, usize map_key);
     void* get_next_monotonic_count;
-    void* stall;
+    EfiStatus (*stall)(usize microseconds);
     EfiStatus (*set_watchdog_timer)(usize timeout, u64 code, usize data_size,
                                     const char16_t* data);
     void* connect_controller;
@@ -105,15 +161,19 @@ struct EfiBootServices {
     void* close_protocol;
     void* open_protocol_information;
     void* protocols_per_handle;
-    void* locate_handle_buffer;
+    EfiStatus (*locate_handle_buffer)(EfiLocateSearchType search_type, const EfiGuid* protocol,
+                                      void* search_key, usize* no_handles, EfiHandle** buffer);
     EfiStatus (*locate_protocol)(const EfiGuid* protocol, void* registration, void** interface);
 };
 
 static_assert(__builtin_offsetof(EfiBootServices, allocate_pages) == 40);
+static_assert(__builtin_offsetof(EfiBootServices, free_pool) == 72);
 static_assert(__builtin_offsetof(EfiBootServices, get_memory_map) == 56);
 static_assert(__builtin_offsetof(EfiBootServices, handle_protocol) == 152);
 static_assert(__builtin_offsetof(EfiBootServices, exit_boot_services) == 232);
+static_assert(__builtin_offsetof(EfiBootServices, stall) == 248);
 static_assert(__builtin_offsetof(EfiBootServices, set_watchdog_timer) == 256);
+static_assert(__builtin_offsetof(EfiBootServices, locate_handle_buffer) == 312);
 static_assert(__builtin_offsetof(EfiBootServices, locate_protocol) == 320);
 
 struct EfiConfigurationTable {
@@ -146,6 +206,7 @@ constexpr EfiStatus efi_success = 0;
 constexpr EfiStatus efi_load_error = efi_error_bit | 1;
 constexpr EfiStatus efi_invalid_parameter = efi_error_bit | 2;
 constexpr EfiStatus efi_buffer_too_small = efi_error_bit | 5;
+constexpr EfiStatus efi_not_ready = efi_error_bit | 6;
 constexpr EfiStatus efi_not_found = efi_error_bit | 14;
 
 constexpr usize efi_page_size = 4096;
@@ -177,6 +238,8 @@ struct EfiLoadedImage {
     EfiSystemTable* system_table;
     EfiHandle device_handle;
 };
+
+static_assert(__builtin_offsetof(EfiLoadedImage, device_handle) == 24);
 
 struct EfiTime {
     u16 year;
@@ -214,6 +277,10 @@ constexpr u64 efi_file_directory = 0x10;
 
 constexpr EfiGuid efi_loaded_image_guid = {
     0x5B1B31A1, 0x9562, 0x11D2, {0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+constexpr EfiGuid efi_device_path_guid = {
+    0x09576E91, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+constexpr EfiGuid efi_block_io_guid = {
+    0x964E5B21, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
 constexpr EfiGuid efi_simple_file_system_guid = {
     0x964E5B22, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
 constexpr EfiGuid efi_graphics_output_guid = {
