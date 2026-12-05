@@ -139,6 +139,7 @@ private:
     void set_labels(native::Bus& b, u32 data, u32 labels);
     void set_current(native::Bus& b, u32 data, i32 index);
     void tell_page(native::Bus& b, u32 data, u32 ginfo);
+    void notify_current(native::Bus& b, u32 object, u32 ginfo, u32 flags);
     void layout_tabs(native::Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
                      Layout& out) const;
     i32 page_height(native::Bus& b, u32 page) const;

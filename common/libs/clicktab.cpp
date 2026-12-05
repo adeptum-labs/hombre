@@ -689,6 +689,15 @@ void ClickTab::tell_page(Bus& b, u32 data, u32 ginfo) {
     exec_->free_mem(list, 3 * tags::kItemBytes);
 }
 
+// OM_NOTIFY with CLICKTAB_Current; gadgetclass adds GA_ID and passes it
+// on to ICA_TARGET.
+void ClickTab::notify_current(Bus& b, u32 object, u32 ginfo, u32 flags) {
+    const u32 pairs[] = {kClickTabCurrent, b.r32(data_of(object) + kCtCurrent)};
+    if (b.ok()) {
+        intuition_->boopsi().notify_attrs(object, pairs, 1, ginfo, flags);
+    }
+}
+
 u32 ClickTab::set_object_attrs(Bus& b, u32 object, u32 attrs, u32 ginfo) {
     if (object == 0) {
         return 0;
@@ -787,17 +796,28 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case OM_DISPOSE:
         self.dispose_data(b, object);
         return boopsi.call_super(cl, object, msg);
-    case OM_SET: {
-        const u32 result = boopsi.call_super(cl, object, msg);
-        return result + (has_object
-                             ? self.set_object_attrs(b, object, b.r32(msg + 4), b.r32(msg + 8))
-                             : 0);
-    }
+    case OM_SET:
     case OM_UPDATE: {
         const u32 result = boopsi.call_super(cl, object, msg);
-        return result + (has_object
-                             ? self.set_object_attrs(b, object, b.r32(msg + 4), b.r32(msg + 8))
-                             : 0);
+        if (!has_object) {
+            return result;
+        }
+        const u32 info = b.r32(msg + 8);
+        const u32 was = b.r32(data + kCtCurrent);
+        const u32 changed = self.set_object_attrs(b, object, b.r32(msg + 4), info);
+        // With a GadgetInfo the gadget is on show: it draws what changed
+        // and tells its targets of a new current tab, an interim update as
+        // interim.
+        if (info != 0 && b.ok()) {
+            if (result + changed != 0) {
+                self.render(b, object, info);
+            }
+            if (b.r32(data + kCtCurrent) != was) {
+                self.notify_current(b, object, info,
+                                    method == OM_UPDATE ? b.r32(msg + 12) & OPUF_INTERIM : 0);
+            }
+        }
+        return result + changed;
     }
     case OM_NOTIFY:
         return boopsi.call_super(cl, object, msg);
@@ -961,6 +981,7 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
             self.set_current(b, data, tab);
             self.tell_page(b, data, info);
             self.render(b, object, info);
+            self.notify_current(b, object, info, 0);
             if (termination != 0) {
                 b.w32(termination, static_cast<u32>(tab));
             }
@@ -1027,6 +1048,7 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         b.w32(data + kCtKeyTab, 0xFFFFFFFFu);
         self.tell_page(b, data, b.r32(msg + 4));
         self.render(b, object, b.r32(msg + 4));
+        self.notify_current(b, object, b.r32(msg + 4), 0);
         const u32 termination = b.r32(msg + 12);
         if (termination != 0) {
             b.w32(termination, tab);

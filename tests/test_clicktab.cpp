@@ -273,14 +273,14 @@ u32 open_screen(GfxRig& r, u32 depth) {
     return screen;
 }
 
-u32 open_window(GfxRig& r) {
+u32 open_window(GfxRig& r, u32 idcmp = IDCMP_GADGETUP) {
     r.put16(kNewWindow + nw_LeftEdge, 20);
     r.put16(kNewWindow + nw_TopEdge, 20);
     r.put16(kNewWindow + nw_Width, 320);
     r.put16(kNewWindow + nw_Height, 120);
     r.put8(kNewWindow + nw_DetailPen, 0);
     r.put8(kNewWindow + nw_BlockPen, 1);
-    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_GADGETUP);
+    r.put32(kNewWindow + nw_IDCMPFlags, idcmp);
     r.put32(kNewWindow + nw_Flags, WFLG_ACTIVATE);
     r.put32(kNewWindow + nw_FirstGadget, 0);
     r.put32(kNewWindow + nw_Title, 0);
@@ -877,6 +877,70 @@ void a_failed_new_object_leaves_no_memory_taken() {
     CHECK_EQ(rig.r.exec.free_bytes(), before);
 }
 
+// The next IDCMP_IDCMPUPDATE's CLICKTAB_Current, ~0 without one.
+u32 updated_current(Rig& rig, u32 window) {
+    const u32 port = rig.r.get32(window + wd_UserPort);
+    u32 current = 0xFFFFFFFFu;
+    for (u32 i = 0; i < 16 && current == 0xFFFFFFFFu; ++i) {
+        rig.r.cpu().a[0] = port;
+        const u32 msg = rig.r.result(Base::Exec, exec_lvo::GetMsg);
+        if (msg == 0) {
+            break;
+        }
+        if (rig.r.get32(msg + im_Class) == IDCMP_IDCMPUPDATE) {
+            const u32 list = rig.r.get32(msg + im_IAddress);
+            for (u32 at = list; rig.r.get32(at) != TAG_DONE; at += 8) {
+                if (rig.r.get32(at) == ClickTab::kCurrent) {
+                    current = rig.r.get32(at + 4);
+                }
+            }
+        }
+        rig.r.cpu().a[1] = msg;
+        rig.r.call(Base::Exec, exec_lvo::ReplyMsg);
+    }
+    return current;
+}
+
+// A new current tab reaches ICA_TARGET, picked or set, and a set one is
+// drawn at once.
+void a_new_current_tab_is_told_and_drawn() {
+    Rig rig;
+    open_screen(rig.r, 8);
+    const u32 window = open_window(rig.r, IDCMP_GADGETUP | IDCMP_IDCMPUPDATE);
+    make_labels(rig, kList, false);
+    const u32 object = make_object(rig, kList, 0, 0, true, 10, 10);
+    set_attrs(rig, object, {{ICA_TARGET, ICTARGET_IDCMP}});
+    add_gadget(rig, window, object);
+    const u32 rp = rig.r.get32(window + wd_RPort);
+    const i32 left = static_cast<i16>(rig.r.get16(window + wd_LeftEdge));
+    const i32 top = static_cast<i16>(rig.r.get16(window + wd_TopEdge));
+    rig.r.intuition.pointer_event(left + 125, top + 18, 1, 1, 0, true);
+    rig.r.intuition.pointer_event(left + 125, top + 18, 0, 0, 1, false);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 2u);
+    CHECK_EQ(updated_current(rig, window), 2u);
+
+    const std::vector<u32> before = tab_rows(rig, rp, 10, 10);
+    rig.r.tags(kTags, {{ClickTab::kCurrent, 3}, {TAG_DONE, 0}});
+    rig.r.cpu().a[0] = object;
+    rig.r.cpu().a[1] = window;
+    rig.r.cpu().a[2] = 0;
+    rig.r.cpu().a[3] = kTags;
+    rig.r.call(Base::Intuition, intuition_lvo::SetGadgetAttrsA);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 3u);
+    CHECK_EQ(updated_current(rig, window), 3u);
+    const std::vector<u32> after = tab_rows(rig, rp, 10, 10);
+    CHECK(after != before);
+    const u32 info = rig.r.intuition.make_gadget_info(window);
+    render_object(rig, object, info, rp);
+    CHECK(tab_rows(rig, rp, 10, 10) == after);
+
+    rig.r.cpu().a[0] = window;
+    rig.r.cpu().a[1] = object;
+    rig.r.cpu().d[0] = 0;
+    CHECK_EQ(rig.r.call(Base::Intuition, intuition_lvo::RemoveGList), ExitReason::Halt);
+    rig.r.intuition.boopsi().dispose_object(object);
+}
+
 u32 expected_pen(chrome::Skin skin, u32 classic_pen, u32 logical_pen, u32 depth) {
     return skin == chrome::Skin::Classic ? mask_pen(classic_pen, depth)
                                          : skin_pen(logical_pen, depth);
@@ -1028,5 +1092,6 @@ int main() {
     a_render_draws_where_it_is_told();
     a_current_tab_set_before_the_labels_stays();
     a_failed_new_object_leaves_no_memory_taken();
+    a_new_current_tab_is_told_and_drawn();
     return check::finish("test_clicktab");
 }
