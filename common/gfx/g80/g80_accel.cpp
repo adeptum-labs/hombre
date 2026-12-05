@@ -42,6 +42,22 @@ constexpr u32 kFaultRegisters[] = {
     0x400704,          0x400708,            kPfifoUserDmaGet,    kPfifoUserRef,
 };
 
+// More of the FIFO's and the graphics engine's state, each with its offset
+// as the label: the cache puller and its state, the interrupt summary, and
+// the graphics context and FIFO control.
+struct LabelledRegister {
+    const char* label;
+    u32 offset;
+};
+
+constexpr LabelledRegister kFaultDetail[] = {
+    {"3250", 0x003250},   {"3210", 0x003210},   {"3220", 0x003220},
+    {"3270", 0x003270},   {"251c", 0x00251c},   {"100", 0x000100},
+    {"400300", 0x400300}, {"40032c", 0x40032c}, {"400330", 0x400330},
+    {"400500", 0x400500}, {"400804", 0x400804},
+};
+constexpr u32 kFaultDetailPerLine = 6;
+
 constexpr u64 align_up(u64 value, u64 alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }
@@ -278,6 +294,16 @@ void G80Accel::fail(const char* reason) {
         line.hex(bus_.rd32 == nullptr ? 0 : bus_.rd32(bus_.ctx, reg));
     }
     line.send();
+    constexpr u32 count = sizeof kFaultDetail / sizeof kFaultDetail[0];
+    for (u32 first = 0; first < count; first += kFaultDetailPerLine) {
+        LogLine detail;
+        detail.text("g80:");
+        for (u32 i = first; i < count && i < first + kFaultDetailPerLine; ++i) {
+            detail.text(" ").text(kFaultDetail[i].label).text("=");
+            detail.hex(bus_.rd32 == nullptr ? 0 : bus_.rd32(bus_.ctx, kFaultDetail[i].offset));
+        }
+        detail.send();
+    }
 }
 
 bool G80Accel::check_surface(const Surface& surface) const {
@@ -1101,6 +1127,22 @@ bool G80Accel::test_scaled(ScaleConvention convention) {
     return true;
 }
 
+// Fills the ring with NOPs until writing goes back to its start, then
+// waits for a fence behind the jump, so a ring that cannot wrap fails here
+// and not in the middle of drawing.
+bool G80Accel::test_wrap() {
+    static constexpr u32 kZeros[PushBuffer::kMaxChunkWords] = {};
+    const u32 before = push_.wraps();
+    const u32 limit = PushBuffer::kCapacity / PushBuffer::kMaxChunkWords + 2;
+    for (u32 blocks = 0; push_.wraps() == before; ++blocks) {
+        if (blocks > limit || !push_.data(kMethodNop, kZeros, PushBuffer::kMaxChunkWords)) {
+            fail(push_.fault() == nullptr ? "ring wrap" : push_.fault());
+            return false;
+        }
+    }
+    return submit();
+}
+
 bool G80Accel::set_convention(ScaleConvention convention) {
     if (!push_.method(kMethodBlitControl,
                       convention == ScaleConvention::Corner ? kBlitControlOriginCorner : 0)) {
@@ -1121,6 +1163,9 @@ void G80Accel::self_test() {
     after_blit_ = false;
     scratch_reads_ = 0;
 
+    if (!test_wrap()) {
+        return;
+    }
     // The alignment comes first: every other test lays its surfaces out with
     // it, and on hardware that needs 256 they would fail at 64.
     if (!test_alignment(caps_.offset_align)) {

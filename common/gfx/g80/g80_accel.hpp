@@ -113,6 +113,7 @@ private:
     bool test_upload();
     bool test_alignment(u32 align);
     bool test_scaled(ScaleConvention convention);
+    bool test_wrap();
     bool set_convention(ScaleConvention convention);
     bool clock_runs();
     bool submit();

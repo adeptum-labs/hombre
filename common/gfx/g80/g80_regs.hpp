@@ -135,6 +135,7 @@ constexpr u32 kPgraphFifoPull = 0x00010001;
 // Methods of the 2D class and of the channel object it is bound to.
 constexpr u32 kMethodRefCount = 0x0050;
 constexpr u32 kMethodBind = 0x0000;
+constexpr u32 kMethodNop = 0x0100;
 constexpr u32 kMethodSerialize = 0x0110;
 constexpr u32 kMethodDmaNotify = 0x0180;
 constexpr u32 kMethodDmaDst = 0x0184;

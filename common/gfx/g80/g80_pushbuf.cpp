@@ -23,6 +23,7 @@
 
 #include "g80_pushbuf.hpp"
 
+#include "../../log.hpp"
 #include "g80_layout.hpp"
 #include "g80_regs.hpp"
 
@@ -34,6 +35,7 @@ constexpr u32 kGraphError = kPgraphIntrIllegalMethod | kPgraphIntrIllegalClass |
                             kPgraphIntrContextSwitch | kPgraphIntrDataError |
                             kPgraphIntrTrap;
 constexpr u32 kFifoError = kPfifoIntrCacheError | kPfifoIntrDmaPusher;
+constexpr const char* kFlushTimeout = "flush timeout";
 
 }
 
@@ -62,6 +64,8 @@ void PushBuffer::reset(const G80Bus& bus, volatile u8* page_cpu) {
                                 : reinterpret_cast<volatile u32*>(page_cpu + kPushBufferOffset);
     cur_ = 0;
     put_ = 0;
+    wraps_ = 0;
+    flushing_ = true;
     fault_ = nullptr;
     if (ring_ == nullptr || bus_.rd32 == nullptr || bus_.wr32 == nullptr ||
         bus_.now_us == nullptr) {
@@ -133,7 +137,9 @@ bool PushBuffer::reserve(u32 words) {
         return faulted("reserve size");
     }
 
-    if (cur_ + words + 1 <= kCapacity) {
+    // The command and the jump that may follow it stay clear of the last
+    // two words.
+    if (cur_ + words + 1 <= kUsable) {
         const u32 at = get();
         if (at <= cur_ || at - cur_ - 1 >= words) {
             return true;
@@ -170,6 +176,7 @@ bool PushBuffer::reserve(u32 words) {
     }
     ring_[put_] = g80_jump(0);
     cur_ = 0;
+    ++wraps_;
     return true;
 }
 
@@ -196,13 +203,22 @@ bool PushBuffer::kick() {
     if (bus_.wc_barrier != nullptr) {
         bus_.wc_barrier(bus_.ctx);
     }
-    bus_.wr32(bus_.ctx, kPfifoFlush, kPfifoFlushTrigger);
-    const u64 start = now();
-    u32 polls = 0;
-    while ((bus_.rd32(bus_.ctx, kPfifoFlush) & kPfifoFlushBusy) != 0) {
-        const char* why = poll(polls, start, "flush timeout");
-        if (why != nullptr) {
-            return faulted(why);
+    if (flushing_) {
+        bus_.wr32(bus_.ctx, kPfifoFlush, kPfifoFlushTrigger);
+        const u64 start = now();
+        u32 polls = 0;
+        while ((bus_.rd32(bus_.ctx, kPfifoFlush) & kPfifoFlushBusy) != 0) {
+            const char* why = poll(polls, start, kFlushTimeout);
+            if (why == kFlushTimeout) {
+                flushing_ = false;
+                LogLine line;
+                line.text("g80: bar flush stays busy (").hex(bus_.rd32(bus_.ctx, kPfifoFlush));
+                line.text("), no more flushes").send();
+                break;
+            }
+            if (why != nullptr) {
+                return faulted(why);
+            }
         }
     }
     bus_.wr32(bus_.ctx, kPfifoUserDmaPut, cur_ * 4);

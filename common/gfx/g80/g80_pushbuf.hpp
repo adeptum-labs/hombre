@@ -28,9 +28,11 @@
 // The ring of commands the FIFO reads from video memory. Commands are
 // method headers and their data; a kick flushes the writer's cache and
 // raises the put pointer. When the next command does not fit before the
-// end, the ring drains, a jump back to the start goes into the last word
-// and writing continues at the start. A wait for space first kicks what is
-// written, so the engine can reach the jump and free the space it waits for.
+// end, the ring drains, a jump back to the start goes in after the last
+// command and writing continues at the start. The last two words of the
+// ring are never written, as xf86-video-nv keeps them, so the engine never
+// fetches up to the very end. A wait for space first kicks what is written,
+// so the engine can reach the jump and free the space it waits for.
 
 namespace hombre::gfx::g80 {
 
@@ -52,6 +54,8 @@ const char* g80_fault(const G80Bus& bus);
 class PushBuffer {
 public:
     static constexpr u32 kCapacity = 0x20000;
+    // The words a command and the jump after it may use.
+    static constexpr u32 kUsable = kCapacity - 2;
     static constexpr u32 kMaxMethodWords = 2047;
     static constexpr u32 kMaxChunkWords = 1792;
     static constexpr u64 kTimeoutUs = 2000000;
@@ -69,7 +73,9 @@ public:
     // Waits for room for a command of one header and words data words.
     bool reserve(u32 words);
 
-    // Flushes the ring to the bus and raises the put pointer.
+    // Flushes the ring to the bus and raises the put pointer. A BAR flush
+    // that never finishes is logged once and not tried again; the put
+    // pointer still moves, and the engine stays up.
     bool kick();
 
     // A ring word, for tests and for commands written in pieces.
@@ -78,6 +84,9 @@ public:
     u32 put() const { return put_; }
     const char* fault() const { return fault_; }
     bool ok() const { return fault_ == nullptr; }
+    bool flushing() const { return flushing_; }
+    // How often writing went back to the start of the ring.
+    u32 wraps() const { return wraps_; }
 
 private:
     bool emit(u32 header, const u32* values, u32 count);
@@ -92,6 +101,8 @@ private:
     volatile u32* ring_ = nullptr;
     u32 cur_ = 0;
     u32 put_ = 0;
+    u32 wraps_ = 0;
+    bool flushing_ = true;
     const char* fault_ = nullptr;
 };
 

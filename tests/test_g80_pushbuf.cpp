@@ -90,6 +90,45 @@ void wrap_keeps_unread_words() {
     CHECK_EQ(at[3], 0x44u);
 }
 
+// The last two words of the ring are never written, wraps or not.
+void ring_end_stays_unwritten() {
+    Rig rig;
+    volatile u8* end = rig.fake.page_cpu() + kPushBufferOffset + kPushBufferBytes - 8;
+    for (u32 i = 0; i < 8; ++i) {
+        end[i] = 0xA5;
+    }
+    Accel2D gpu = rig.accel.accel();
+    const Surface surface = rig.surface();
+    u32 fills = 0;
+    while (rig.fake.jump_count() < 3 && fills < 100000) {
+        CHECK(gpu.fill(gpu.ctx, surface, 0, 0, 1, 1, 0x11223344));
+        ++fills;
+    }
+    CHECK(rig.fake.jump_count() >= 3);
+    for (u32 i = 0; i < 8; ++i) {
+        CHECK_EQ(end[i], 0xA5u);
+    }
+    CHECK(!rig.accel.failed());
+}
+
+// The self-test makes the ring wrap before it trusts any operation.
+void self_test_wraps_the_ring() {
+    Rig rig;
+    CHECK_EQ(rig.fake.jump_count(), 0u);
+    rig.accel.self_test();
+    CHECK(!rig.accel.failed());
+    CHECK(rig.fake.jump_count() >= 1);
+    CHECK(!rig.fake.word_read_after_overwrite());
+}
+
+// A ring that cannot get past its jump fails the engine in the self-test.
+void self_test_wrap_hang_fails() {
+    Rig rig;
+    rig.fake.hang = true;
+    rig.accel.self_test();
+    CHECK(rig.accel.failed());
+}
+
 void space_wait_timeout_fails_the_driver() {
     Rig rig;
     rig.fake.hang = true;
@@ -181,6 +220,9 @@ void sifc_chunks_words() {
 int main() {
     headers();
     wrap_keeps_unread_words();
+    ring_end_stays_unwritten();
+    self_test_wraps_the_ring();
+    self_test_wrap_hang_fails();
     space_wait_timeout_fails_the_driver();
     large_upload_wraps(0);
     large_upload_wraps(3);

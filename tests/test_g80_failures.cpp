@@ -225,17 +225,52 @@ void stopped_clock_waits_end() {
         CHECK(accel.failed());
         CHECK(accel.failure() != nullptr && std::string(accel.failure()) == "fence timeout");
     }
-    {
-        FakeG80 fake;
-        G80Accel accel;
-        CHECK(accel.init(config(fake)));
-        Accel2D gpu = accel.accel();
-        fake.clock_step = 0;
-        fake.stuck_flush = true;
-        CHECK_EQ(gpu.fence(gpu.ctx), 0u);
-        CHECK(accel.failed());
-        CHECK(accel.failure() != nullptr && std::string(accel.failure()) == "flush timeout");
+}
+
+std::vector<std::string> g_lines;
+
+void capture(const char* line) {
+    g_lines.emplace_back(line);
+}
+
+// A BAR flush that stays busy is logged once and left off; the engine goes
+// on without it.
+void stuck_flush_stops_flushing() {
+    g_lines.clear();
+    g_log = capture;
+    FakeG80 fake;
+    G80Accel accel;
+    CHECK(accel.init(config(fake)));
+    Accel2D gpu = accel.accel();
+    fake.clock_step = 0;
+    fake.stuck_flush = true;
+    const u64 first = gpu.fence(gpu.ctx);
+    CHECK(first != 0);
+    gpu.wait(gpu.ctx, first);
+    const usize flushes = fake.writes().size();
+    u32 flush_writes = 0;
+    for (u32 i = 0; i < 3; ++i) {
+        const Surface surface{0, 64, 4, 4, SurfaceFormat::Argb32};
+        CHECK(gpu.fill(gpu.ctx, surface, 0, 0, 1, 1, 0x11223344));
+        const u64 fence = gpu.fence(gpu.ctx);
+        CHECK(fence != 0);
+        gpu.wait(gpu.ctx, fence);
     }
+    for (usize i = flushes; i < fake.writes().size(); ++i) {
+        if (fake.writes()[i].reg == kPfifoFlush) {
+            ++flush_writes;
+        }
+    }
+    g_log = nullptr;
+    CHECK(!accel.failed());
+    CHECK_EQ(flush_writes, 0u);
+    u32 lines = 0;
+    for (const std::string& line : g_lines) {
+        if (line.find("g80: bar flush stays busy") == 0) {
+            ++lines;
+        }
+    }
+    CHECK_EQ(lines, 1u);
 }
 
 void window_must_clear_the_page() {
@@ -297,12 +332,6 @@ void ref_past_the_last_fence_fails() {
     CHECK(accel.failure() != nullptr && std::string(accel.failure()) == "fence range");
 }
 
-std::vector<std::string> g_lines;
-
-void capture(const char* line) {
-    g_lines.emplace_back(line);
-}
-
 void failure_is_logged_once() {
     g_lines.clear();
     g_log = capture;
@@ -322,6 +351,19 @@ void failure_is_logged_once() {
         }
     }
     CHECK_EQ(failures, 1u);
+    // The fault dump carries the labelled registers on lines of their own.
+    bool cache = false;
+    bool graph = false;
+    for (const std::string& line : g_lines) {
+        if (line.find("g80: 3250=$") == 0 && line.find(" 100=$") != std::string::npos) {
+            cache = true;
+        }
+        if (line.find("g80: 400300=$") == 0 && line.find(" 400804=$") != std::string::npos) {
+            graph = true;
+        }
+    }
+    CHECK(cache);
+    CHECK(graph);
 }
 
 }
@@ -342,5 +384,6 @@ int main() {
     stale_ref_is_not_a_fence();
     ref_past_the_last_fence_fails();
     failure_is_logged_once();
+    stuck_flush_stops_flushing();
     return check::finish("test_g80_failures");
 }
