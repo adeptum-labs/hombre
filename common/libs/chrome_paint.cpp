@@ -656,17 +656,20 @@ void paint_os4_frame(const Surface& surface, const Look& look, const WindowChrom
                 fill(surface, 2, by0, right - 1, body_bottom, border_pen);
             }
         }
+        // The bottom border's first row is h - bb, the last inner row the
+        // one above it.
+        const i32 inner_bottom = w.height - bb;
         if (bl >= 4) {
-            fill(surface, bl - 1, body_top, bl - 1, bottom - bb - 1, edge);
+            fill(surface, bl - 1, body_top, bl - 1, inner_bottom - 1, edge);
         }
         if (br >= 4) {
-            fill(surface, w.width - br, body_top, w.width - br, bottom - bb - 1, edge);
+            fill(surface, w.width - br, body_top, w.width - br, inner_bottom - 1, edge);
         }
         if (bb >= 4) {
-            fill(surface, bl, bottom - bb, w.width - br - 1, bottom - bb, edge);
+            fill(surface, bl, inner_bottom, w.width - br - 1, inner_bottom, edge);
         }
         if (br >= 4 && bb >= 4) {
-            fill(surface, w.width - br, bottom - bb, w.width - br, bottom - bb, edge);
+            fill(surface, w.width - br, inner_bottom, w.width - br, inner_bottom, edge);
         }
     }
     if ((w.flags & ndk::WFLG_SIZEGADGET) != 0) {

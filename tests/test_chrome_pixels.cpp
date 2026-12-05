@@ -121,6 +121,12 @@ const Golden kGoldens[] = {
     {"requester_depth2", 0xae4bf5d3},
     {"requester_held_depth8", 0x5150cf69},
     {"requester_held_depth2", 0x5e9e0127},
+    {"window_chrome_active_os4_depth8", 0xe52783cb},
+    {"screen_bar_os4_depth8", 0x7807509a},
+    {"prop_vertical_os4_depth8", 0x77fcc16f},
+    {"window_chrome_active_os4_depth5", 0x0b328423},
+    {"screen_bar_os4_depth5", 0xe57c3460},
+    {"prop_vertical_os4_depth5", 0x1c7aecbe},
 };
 
 u32 g_mismatches = 0;
@@ -535,7 +541,7 @@ void classic_menu_highlight_on_a_deep_screen(GfxRig& r) {
 
 // A scene under a theme other than the default: its hash is printed for
 // the goldens to be recorded, and every painted pixel must be a pen of the
-// screen's chrome range or the pen 0 ground.
+// screen's chrome range or the pen 0 ground. The OS4 scenes have goldens.
 template <typename Draw>
 u32 run_skin_scene(GfxRig& r, const char* base, chrome::Theme theme, const char* skin,
                    u32 depth, Draw draw) {
@@ -563,6 +569,9 @@ u32 run_skin_scene(GfxRig& r, const char* base, chrome::Theme theme, const char*
     std::snprintf(name, sizeof name, "%s_%s_depth%u", base, skin,
                   static_cast<unsigned>(depth));
     std::printf("%s: 0x%08x\n", name, static_cast<unsigned>(hash));
+    if (theme == chrome::Theme::OS4) {
+        expect_golden(name, "", hash);
+    }
     CHECK_EQ(outside, 0u);
     free_canvas(r, canvas);
     return hash;
@@ -605,6 +614,43 @@ void skin_scenes(GfxRig& r) {
                 native::Bus b(r.machine);
                 chrome::draw_prop_gadget(r.graphics, b, c.rp, g);
             });
+        }
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
+// The inner edges of an OS4 window's wide borders end on the last inner
+// row, and the bottom one lies on the bottom border's first row.
+void os4_inner_edges_meet_the_bottom_border(GfxRig& r) {
+    chrome::set_theme(chrome::Theme::OS4);
+    constexpr i32 kW = 160;
+    constexpr i32 kH = 90;
+    r.str(kWindowTitle, "Window");
+    for (const u32 depth : {8u, 5u}) {
+        const u32 edge = chrome::physical_pen(chrome::kActiveBar7, depth);
+        for (const u32 bottom : {chrome::kSizeBorderBottom, chrome::kBorderBottom}) {
+            chrome::WindowChrome w = make_window(kW, kH, kAllGadgets | WFLG_ACTIVATE,
+                                                 kWindowTitle);
+            w.border_bottom = bottom;
+            const Canvas c = make_canvas(r, kW, kH, depth);
+            native::Bus b(r.machine);
+            chrome::draw_window_chrome(r.graphics, b, c.rp, w);
+            const auto pixel = [&](i32 x, i32 y) {
+                r.cpu().a[1] = c.rp;
+                r.cpu().d[0] = static_cast<u32>(x);
+                r.cpu().d[1] = static_cast<u32>(y);
+                return r.result(Base::Graphics, graphics_lvo::ReadPixel);
+            };
+            const i32 bb = static_cast<i32>(bottom);
+            const i32 br = static_cast<i32>(w.border_right);
+            CHECK_EQ(pixel(kW - br, kH - bb - 1), edge);
+            CHECK(pixel(kW - br - 1, kH - bb - 1) != edge);
+            if (bb >= 4) {
+                CHECK_EQ(pixel(10, kH - bb), edge);
+                CHECK_EQ(pixel(kW - br, kH - bb), edge);
+                CHECK(pixel(10, kH - bb - 1) != edge);
+            }
+            free_canvas(r, c);
         }
     }
     chrome::set_theme(chrome::Theme::Hombre);
@@ -725,6 +771,7 @@ int main() {
     requester_scenes(r);
     skin_scenes(r);
     classic_menu_highlight_on_a_deep_screen(r);
+    os4_inner_edges_meet_the_bottom_border(r);
     CHECK_EQ(g_mismatches, 0u);
     return check::finish("test_chrome_pixels");
 }
