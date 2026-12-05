@@ -87,7 +87,11 @@ void paint_zoom_sheet(const Surface&, const Rect& button, u8 line, bool filled, 
                       u8 quarter);
 
 void paint_os4_arrow_button(const Surface&, const Look&, const Rect&, Arrow, bool pressed);
-void paint_el_arrow_button(const Surface&, const Look&, const Rect&, Arrow, bool pressed);
+// An arrow in a window's border takes the border's face and keeps the
+// window's outline: its right column for up and down, its bottom row for
+// left and right.
+void paint_el_arrow_button(const Surface&, const Look&, const Rect&, Arrow, bool pressed,
+                           bool in_border);
 
 // The tabs the monitor and clicktab.gadget share: the shape only. The
 // caller draws the label in its own font.

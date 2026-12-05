@@ -1074,7 +1074,7 @@ u8 paint_classic_arrow_body(u8* out, i32 width, i32 height, bool vertical, bool 
 }
 
 void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool pressed, Skin skin,
-                        u32 depth, const DrawInfoPens& drawinfo) {
+                        u32 depth, const DrawInfoPens& drawinfo, bool in_border) {
     if (out == nullptr || width <= 0 || height <= 0) {
         return;
     }
@@ -1086,7 +1086,7 @@ void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool presse
         if (skin == Skin::OS4) {
             paint_os4_arrow_button(surface, look, box, arrow, pressed);
         } else {
-            paint_el_arrow_button(surface, look, box, arrow, pressed);
+            paint_el_arrow_button(surface, look, box, arrow, pressed, in_border);
         }
         return;
     }

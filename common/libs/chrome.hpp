@@ -249,9 +249,10 @@ constexpr i32 arrow_rows(i32 across, i32 along) {
 // chrome pens at physical_pen(depth); pressed, it takes the shading of a held
 // knob. The classic look is the 3.1 arrow image of an active window's border
 // in the DrawInfo pens: the fill pen with a raised edge, a sunken one when
-// pressed. The two newer skins fill the button and outline its face.
+// pressed. The two newer skins fill the button and outline its face. In a
+// window's border the Elementary button keeps the window's outline.
 void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool pressed, Skin skin,
-                        u32 depth, const DrawInfoPens& drawinfo);
+                        u32 depth, const DrawInfoPens& drawinfo, bool in_border = false);
 
 // The gadget box of a fuel gauge across a window's left border, which
 // Intuition makes two pixels wider than the box's right edge. The classic

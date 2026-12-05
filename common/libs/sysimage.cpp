@@ -482,7 +482,7 @@ void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& b
                                         : which == LEFTIMAGE ? chrome::Arrow::Left
                                                              : chrome::Arrow::Right;
             if (elementary) {
-                chrome::paint_el_arrow_button(surface, look, box_rect, arrow, down);
+                chrome::paint_el_arrow_button(surface, look, box_rect, arrow, down, true);
             } else {
                 chrome::paint_os4_arrow_button(surface, look, box_rect, arrow, down);
             }

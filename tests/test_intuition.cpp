@@ -7587,6 +7587,41 @@ void hombre_arrow_images_are_knobs() {
     }
 }
 
+// An Elementary arrow in a window's border has the border's face and leaves
+// the window's outline whole: down the right of an up or down arrow, along
+// the bottom of a left or right one.
+void elementary_border_arrows_keep_the_window_outline() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    native::Bus bus(r.machine);
+    const u32 rp = screen + sc_RastPort;
+    const chrome::DrawInfoPens drawinfo{{0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1}};
+    const u32 images[4] = {UPIMAGE, DOWNIMAGE, LEFTIMAGE, RIGHTIMAGE};
+    for (u32 arrow = 0; arrow < 4; ++arrow) {
+        sysimage::draw(r.graphics, bus, rp, images[arrow], Rect{20, 60, 33, 73}, IDS_NORMAL,
+                       drawinfo.pen, chrome::Skin::Elementary);
+        const bool vertical = arrow < 2;
+        for (i32 i = 0; i < 13; ++i) {
+            CHECK_EQ(screen_pixel(r, screen, vertical ? 33 : 20 + i, vertical ? 60 + i : 73),
+                     u32{chrome::kKnob2});
+        }
+        CHECK_EQ(screen_pixel(r, screen, 20, 60), u32{chrome::kInactiveBar2});
+
+        // Workbench's own border arrows are the same picture.
+        u8 pens[14 * 14];
+        chrome::paint_arrow_button(pens, 14, 14, static_cast<chrome::Arrow>(arrow), false,
+                                   chrome::Skin::Elementary, 8, drawinfo, true);
+        for (i32 y = 0; y < 14; ++y) {
+            for (i32 x = 0; x < 14; ++x) {
+                CHECK_EQ(static_cast<u32>(pens[y * 14 + x]),
+                         screen_pixel(r, screen, 20 + x, 60 + y));
+            }
+        }
+    }
+}
+
 // On a screen of 5, 6 or 7 planes an arrow button is the modern look's, the
 // pens of an eight-plane screen's at their place on that screen.
 void shallow_modern_arrow_buttons_use_the_mapped_pens() {
@@ -13655,6 +13690,7 @@ int main() {
     shallow_modern_screens_cast_shadows_in_their_own_palette();
     classic_arrow_buttons_are_the_system_images();
     hombre_arrow_images_are_knobs();
+    elementary_border_arrows_keep_the_window_outline();
     shallow_modern_arrow_buttons_use_the_mapped_pens();
     depth2_screen_has_no_corners_and_no_shadow();
     shade_table_darkens_default_pen0_and_updates_on_setrgb32();

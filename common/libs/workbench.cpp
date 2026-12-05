@@ -2974,7 +2974,7 @@ void Workbench::paint_arrow_images() {
         const bool vertical = arrow == chrome::Arrow::Up || arrow == chrome::Arrow::Down;
         const i32 height = vertical ? 10 : kArrowMaxHeight;
         chrome::paint_arrow_button(pens, kArrowWidth, height, arrow, pressed, skin, depth,
-                                   drawinfo);
+                                   drawinfo, true);
         const u32 image = arrows_ + i * Image_SIZEOF;
         const u32 data = data_at + i * data_bytes;
         b.w16(image + im_Width, static_cast<u32>(kArrowWidth));

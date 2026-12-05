@@ -372,8 +372,14 @@ void paint_os4_arrow_button(const Surface& surface, const Look& look, const Rect
 }
 
 void paint_el_arrow_button(const Surface& surface, const Look& look, const Rect& box,
-                           Arrow arrow, bool pressed) {
-    fill(surface, box.x0, box.y0, box.x1, box.y1, look(kInactiveBar3));
+                           Arrow arrow, bool pressed, bool in_border) {
+    fill(surface, box.x0, box.y0, box.x1, box.y1,
+         look(in_border ? kInactiveBar2 : kInactiveBar3));
+    if (in_border) {
+        const bool vertical = arrow == Arrow::Up || arrow == Arrow::Down;
+        fill(surface, vertical ? box.x1 : box.x0, vertical ? box.y0 : box.y1, box.x1, box.y1,
+             look(kKnob2));
+    }
     paint_arrow_triangle(surface, box, arrow, look(pressed ? kFrameDark : kKnob2));
 }
 
