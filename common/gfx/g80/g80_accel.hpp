@@ -49,6 +49,8 @@ public:
     u64 completed() const { return completed_; }
     bool overlap_ok() const { return overlap_ok_; }
     ScaleConvention convention() const { return convention_; }
+    // Reads of video memory the self-test made to compare results.
+    u64 scratch_reads() const { return scratch_reads_; }
 
 private:
     enum Feature : u32 {
@@ -111,10 +113,12 @@ private:
     bool test_upload();
     bool test_alignment(u32 align);
     bool test_scaled(ScaleConvention convention);
+    bool set_convention(ScaleConvention convention);
+    bool clock_runs();
     bool submit();
     void clear_scratch(u8 value);
     void scratch_to_gpu();
-    bool scratch_matches(const char* feature);
+    bool scratch_matches(const char* feature, const Surface& written);
     void log_mismatch(const char* feature, u32 offset, u8 expected, u8 actual);
 
     G80Bus bus_{};
@@ -135,6 +139,7 @@ private:
     bool after_blit_ = false;
     u64 seq_ = 0;
     u64 completed_ = 0;
+    u64 scratch_reads_ = 0;
 };
 
 }

@@ -133,51 +133,57 @@ bool PushBuffer::reserve(u32 words) {
         return faulted("reserve size");
     }
 
-    for (;;) {
-        if (cur_ + words + 1 <= kCapacity) {
-            const u32 at = get();
-            if (at <= cur_ || at - cur_ - 1 >= words) {
-                return true;
-            }
-            const u64 start = now();
-            u32 polls = 0;
-            for (;;) {
-                if ((++polls & 63) == 0) {
-                    const char* why = g80_fault(bus_);
-                    if (why != nullptr) {
-                        return faulted(why);
-                    }
-                }
-                const u32 again = get();
-                if (again <= cur_ || again - cur_ - 1 >= words) {
-                    return true;
-                }
-                if (bus_.now_us != nullptr && now() - start >= kTimeoutUs) {
-                    return faulted("space timeout");
-                }
-            }
+    if (cur_ + words + 1 <= kCapacity) {
+        const u32 at = get();
+        if (at <= cur_ || at - cur_ - 1 >= words) {
+            return true;
         }
-
-        if (!kick()) {
+        // The engine is behind cur in the ring. After a wrap it may sit at
+        // the jump with nothing queued, so hand it the pending words first.
+        if (cur_ != put_ && !kick()) {
             return false;
         }
         const u64 start = now();
         u32 polls = 0;
-        while (get() != put_) {
-            if ((++polls & 63) == 0) {
-                const char* why = g80_fault(bus_);
-                if (why != nullptr) {
-                    return faulted(why);
-                }
+        for (;;) {
+            const u32 again = get();
+            if (again <= cur_ || again - cur_ - 1 >= words) {
+                return true;
             }
-            if (bus_.now_us != nullptr && now() - start >= kTimeoutUs) {
-                return faulted("drain timeout");
+            const char* why = poll(polls, start, "space timeout");
+            if (why != nullptr) {
+                return faulted(why);
             }
         }
-        ring_[put_] = g80_jump(0);
-        cur_ = 0;
-        return true;
     }
+
+    if (!kick()) {
+        return false;
+    }
+    const u64 start = now();
+    u32 polls = 0;
+    while (get() != put_) {
+        const char* why = poll(polls, start, "drain timeout");
+        if (why != nullptr) {
+            return faulted(why);
+        }
+    }
+    ring_[put_] = g80_jump(0);
+    cur_ = 0;
+    return true;
+}
+
+const char* PushBuffer::poll(u32& polls, u64 start, const char* timeout) const {
+    if ((++polls & 63) == 0) {
+        const char* why = g80_fault(bus_);
+        if (why != nullptr) {
+            return why;
+        }
+    }
+    if (polls >= kMaxPolls || now() - start >= kTimeoutUs) {
+        return timeout;
+    }
+    return nullptr;
 }
 
 bool PushBuffer::kick() {
@@ -194,14 +200,9 @@ bool PushBuffer::kick() {
     const u64 start = now();
     u32 polls = 0;
     while ((bus_.rd32(bus_.ctx, kPfifoFlush) & kPfifoFlushBusy) != 0) {
-        if ((++polls & 63) == 0) {
-            const char* why = g80_fault(bus_);
-            if (why != nullptr) {
-                return faulted(why);
-            }
-        }
-        if (bus_.now_us != nullptr && now() - start >= kTimeoutUs) {
-            return faulted("flush timeout");
+        const char* why = poll(polls, start, "flush timeout");
+        if (why != nullptr) {
+            return faulted(why);
         }
     }
     bus_.wr32(bus_.ctx, kPfifoUserDmaPut, cur_ * 4);

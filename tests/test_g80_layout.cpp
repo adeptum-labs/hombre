@@ -137,6 +137,31 @@ void refusals() {
     CHECK_EQ(static_cast<u32>(tiny.refusal), static_cast<u32>(G80Refusal::Memory));
 }
 
+void dma_object_base_bounds_the_page() {
+    const G80Layout above = g80_layout(probe(0x84, 64 * kMib, 32 * kMib, false, 1, 62 * kMib,
+                                             false, 0, 0, 0, 0));
+    CHECK(!above.usable);
+    CHECK_EQ(static_cast<u32>(above.refusal), static_cast<u32>(G80Refusal::Memory));
+
+    const G80Layout just = g80_layout(probe(0x84, 64 * kMib, 32 * kMib, false, 1, 60 * kMib,
+                                            false, 0, 0, 0, 0));
+    CHECK(just.usable);
+    CHECK_EQ(just.page, 60 * kMib);
+    CHECK_EQ(just.window_start, 60 * kMib);
+    CHECK_EQ(just.window_end, 60 * kMib);
+
+    const G80Layout window = g80_layout(probe(0x84, 64 * kMib, 32 * kMib, false, 1, 16 * kMib,
+                                              false, 0, 0, 0, 0));
+    CHECK(window.usable);
+    CHECK_EQ(window.window_start, 16 * kMib);
+    CHECK_EQ(window.window_end, 46 * kMib);
+
+    const G80Layout reserved = g80_layout(probe(0x84, 64 * kMib, 32 * kMib, false, 1, 16 * kMib,
+                                                false, 0, 20 * kMib, 0, 0));
+    CHECK(reserved.usable);
+    CHECK_EQ(reserved.window_start, 20 * kMib);
+}
+
 void dma_object_words() {
     constexpr u64 kChan = 0x0fe00000;  // 254 MiB
     constexpr u64 kLimit = 0x0fffffff;  // 256 MiB - 1
@@ -197,6 +222,7 @@ int main() {
     direct_layout();
     firmware_and_bar1_clamp_the_page();
     refusals();
+    dma_object_base_bounds_the_page();
     dma_object_words();
     handle_slots();
     return check::finish("test_g80_layout");

@@ -104,6 +104,21 @@ bool G80Accel::init(const G80Config& config) {
         fail("config");
         return false;
     }
+    // The window the guest draws into must lie inside what the engine may
+    // reach and keep clear of the driver page, or a drawing operation could
+    // overwrite the ring or the channel.
+    if (surface_bytes_ != 0 &&
+        (surface_base_linear_ > vram_dma_limit_ ||
+         surface_bytes_ - 1 > vram_dma_limit_ - surface_base_linear_ ||
+         (surface_base_linear_ < page_linear_ + kPageBytes &&
+          page_linear_ < surface_base_linear_ + surface_bytes_))) {
+        fail("window");
+        return false;
+    }
+    if (!clock_runs()) {
+        fail("clock");
+        return false;
+    }
 
     push_.reset(bus_, page_cpu_);
     if (!push_.ok()) {
@@ -173,6 +188,11 @@ bool G80Accel::init(const G80Config& config) {
         return false;
     }
 
+    // REF keeps its value across a warm reboot. Counting on from it means a
+    // stale value is never mistaken for a fence of this boot.
+    seq_ = bus_.rd32(bus_.ctx, kPfifoUserRef);
+    completed_ = seq_;
+
     const u64 f = fence();
     if (f == 0) {
         return false;
@@ -183,6 +203,21 @@ bool G80Accel::init(const G80Config& config) {
     }
     initialized_ = true;
     return true;
+}
+
+bool G80Accel::clock_runs() {
+    const u64 first = bus_.now_us(bus_.ctx);
+    if (first == 0) {
+        return false;
+    }
+    for (u32 polls = 0; polls < PushBuffer::kMaxPolls; ++polls) {
+        bus_.rd32(bus_.ctx, kPmcBoot0);
+        const u64 now = bus_.now_us(bus_.ctx);
+        if (now != first) {
+            return now > first;
+        }
+    }
+    return false;
 }
 
 Accel2D G80Accel::accel() {
@@ -248,6 +283,10 @@ void G80Accel::fail(const char* reason) {
 bool G80Accel::check_surface(const Surface& surface) const {
     if (surface.width > kMaxSurfaceDimension || surface.height > kMaxSurfaceDimension ||
         surface.pitch > kMaxPitch) {
+        return false;
+    }
+    // Rows that overlap are not a surface the engine draws like the CPU.
+    if (u64{surface.pitch} < u64{surface.width} * bytes_per_pixel(surface.format)) {
         return false;
     }
     if (caps_.pitch_align == 0 || surface.pitch % caps_.pitch_align != 0 ||
@@ -436,11 +475,18 @@ void G80Accel::wait(u64 fence_value) {
         if (value < completed_) {
             value += 1ull << 32;
         }
+        // REF only counts up to the last fence queued. Anything past it
+        // was not written by this driver.
+        if (value > seq_) {
+            fail("fence range");
+            break;
+        }
         if (value >= fence_value) {
             completed_ = value;
             break;
         }
-        if (bus_.now_us != nullptr && bus_.now_us(bus_.ctx) - start >= PushBuffer::kTimeoutUs) {
+        if (polls >= PushBuffer::kMaxPolls ||
+            (bus_.now_us != nullptr && bus_.now_us(bus_.ctx) - start >= PushBuffer::kTimeoutUs)) {
             fail("fence timeout");
             break;
         }
@@ -507,15 +553,17 @@ bool G80Accel::emit_copy(const Target& src, u32 sx, u32 sy, const Target& dst, u
     const u64 dst_end = dst_first + u64{h - 1} * dst.pitch + u64{w} * bpp;
     const bool overlaps = src_first < dst_end && dst_first < src_end;
 
+    // With different pitches the CPU's row order decides what an overlapping
+    // copy reads, and only the CPU reproduces it.
+    if (overlaps && src.pitch != dst.pitch) {
+        return false;
+    }
     if (overlaps && !overlap_ok_) {
-        if (src.pitch != dst.pitch) {
-            return false;
-        }
         const u64 row_bytes = u64{w} * bpp;
         if (row_bytes > kScratchBytes) {
             return false;
         }
-        const u32 pitch = static_cast<u32>(align_up(row_bytes, 64));
+        const u32 pitch = static_cast<u32>(align_up(row_bytes, caps_.pitch_align));
         u32 rows = static_cast<u32>(kScratchBytes / pitch);
         if (rows > h) {
             rows = h;
@@ -656,12 +704,48 @@ bool G80Accel::submit() {
     return !failed_;
 }
 
-bool G80Accel::scratch_matches(const char* feature) {
+// Reads through the write-combined mapping are slow, so only the rows of
+// the surface the operation wrote are compared, a word at a time where the
+// address allows. The machine is little-endian: byte i of a word read is
+// the byte at offset i.
+bool G80Accel::scratch_matches(const char* feature, const Surface& written) {
+    const u64 row_bytes = u64{written.width} * bytes_per_pixel(written.format);
+    if (written.height != 0 &&
+        u64{written.offset} + u64{written.height - 1} * written.pitch + row_bytes >
+            kSelfTestBytes) {
+        return false;
+    }
     const volatile u8* vram = page_cpu_ + kScratchOffset;
-    for (u32 i = 0; i < kSelfTestBytes; ++i) {
-        if (vram[i] != g_self_test[i]) {
-            log_mismatch(feature, i, g_self_test[i], vram[i]);
-            return false;
+    for (u32 y = 0; y < written.height; ++y) {
+        u32 at = written.offset + y * written.pitch;
+        const u32 end = at + static_cast<u32>(row_bytes);
+        while (at < end) {
+            if ((at & 3) == 0 && end - at >= 4) {
+                const u32 actual = *reinterpret_cast<const volatile u32*>(vram + at);
+                ++scratch_reads_;
+                const u32 expected = u32{g_self_test[at]} | (u32{g_self_test[at + 1]} << 8) |
+                                     (u32{g_self_test[at + 2]} << 16) |
+                                     (u32{g_self_test[at + 3]} << 24);
+                if (actual != expected) {
+                    for (u32 i = 0; i < 4; ++i) {
+                        const u8 want = static_cast<u8>(expected >> (8 * i));
+                        const u8 got = static_cast<u8>(actual >> (8 * i));
+                        if (want != got) {
+                            log_mismatch(feature, at + i, want, got);
+                            return false;
+                        }
+                    }
+                }
+                at += 4;
+                continue;
+            }
+            const u8 actual = vram[at];
+            ++scratch_reads_;
+            if (actual != g_self_test[at]) {
+                log_mismatch(feature, at, g_self_test[at], actual);
+                return false;
+            }
+            ++at;
         }
     }
     return true;
@@ -688,7 +772,8 @@ bool G80Accel::test_fill() {
     for (SurfaceFormat format : formats) {
         constexpr u32 kWidth = 37;
         constexpr u32 kHeight = 23;
-        const u32 pitch = static_cast<u32>(align_up(u64{kWidth} * bytes_per_pixel(format), 64));
+        const u32 pitch = static_cast<u32>(
+            align_up(u64{kWidth} * bytes_per_pixel(format), caps_.pitch_align));
         const Surface surface{0, pitch, kWidth, kHeight, format};
         const Target target{page_linear_ + kScratchOffset, pitch, kWidth, kHeight, format};
         const RectCase cases[] = {{0, 0, 1, 1},
@@ -706,7 +791,7 @@ bool G80Accel::test_fill() {
                     }
                     return false;
                 }
-                if (!submit() || !scratch_matches("fill")) {
+                if (!submit() || !scratch_matches("fill", surface)) {
                     return false;
                 }
             }
@@ -734,7 +819,7 @@ bool G80Accel::test_copy() {
             }
             return false;
         }
-        return submit() && scratch_matches("copy");
+        return submit() && scratch_matches("copy", dst);
     };
 
     {
@@ -792,7 +877,8 @@ bool G80Accel::test_copy() {
     for (SurfaceFormat format : formats) {
         constexpr u32 kWidth = 37;
         constexpr u32 kHeight = 19;
-        const u32 pitch = static_cast<u32>(align_up(u64{kWidth} * bytes_per_pixel(format), 64));
+        const u32 pitch = static_cast<u32>(
+            align_up(u64{kWidth} * bytes_per_pixel(format), caps_.pitch_align));
         clear_scratch(0x5a);
         for (u32 y = 0; y < kHeight; ++y) {
             for (u32 x = 0; x < kWidth; ++x) {
@@ -854,7 +940,7 @@ bool G80Accel::test_overlap() {
         if (!submit()) {
             return false;
         }
-        if (!scratch_matches("copy overlap")) {
+        if (!scratch_matches("copy overlap", surface)) {
             return false;
         }
     }
@@ -872,7 +958,8 @@ bool G80Accel::test_upload() {
     Accel2D reference = cpu.accel();
 
     for (SurfaceFormat format : formats) {
-        const u32 pitch = static_cast<u32>(align_up(u64{kWidth} * bytes_per_pixel(format), 64));
+        const u32 pitch = static_cast<u32>(
+            align_up(u64{kWidth} * bytes_per_pixel(format), caps_.pitch_align));
         const Surface surface{0x40000, pitch, kWidth, kHeight, format};
         const Target target{page_linear_ + kScratchOffset + 0x40000, pitch, kWidth, kHeight,
                             format};
@@ -891,7 +978,7 @@ bool G80Accel::test_upload() {
                 }
                 return false;
             }
-            if (!submit() || !scratch_matches("upload")) {
+            if (!submit() || !scratch_matches("upload", surface)) {
                 return false;
             }
         }
@@ -932,7 +1019,7 @@ bool G80Accel::test_alignment(u32 align) {
         }
         return false;
     }
-    return submit() && scratch_matches("alignment");
+    return submit() && scratch_matches("alignment", dst);
 }
 
 bool G80Accel::test_scaled(ScaleConvention convention) {
@@ -946,8 +1033,9 @@ bool G80Accel::test_scaled(ScaleConvention convention) {
 
     for (const Ratio& ratio : ratios) {
         {
-            const u32 src_pitch = static_cast<u32>(align_up(u64{ratio.source} * 4, 64));
-            const u32 dst_pitch = static_cast<u32>(align_up(u64{ratio.box} * 4, 64));
+            const u32 src_pitch =
+                static_cast<u32>(align_up(u64{ratio.source} * 4, caps_.pitch_align));
+            const u32 dst_pitch = static_cast<u32>(align_up(u64{ratio.box} * 4, caps_.pitch_align));
             const Surface src{0, src_pitch, ratio.source, 1, SurfaceFormat::Argb32};
             const Surface dst{0x40000, dst_pitch, ratio.box, 1, SurfaceFormat::Argb32};
             clear_scratch(0x5a);
@@ -972,14 +1060,18 @@ bool G80Accel::test_scaled(ScaleConvention convention) {
                 }
                 return false;
             }
-            if (!submit() || !scratch_matches("scaled")) {
+            if (!submit() || !scratch_matches("scaled", dst)) {
                 return false;
             }
         }
         {
-            constexpr u32 pitch = 64;
+            // A tall box may not fit the scratch at a wide pitch. The clip
+            // then keeps the rows that fit, which still span several tiles.
+            const u32 pitch = caps_.pitch_align;
+            const u32 room = (kSelfTestBytes - 0x40000) / pitch;
+            const u32 rows = ratio.box < room ? ratio.box : room;
             const Surface src{0, pitch, 1, ratio.source, SurfaceFormat::Argb32};
-            const Surface dst{0x40000, pitch, 1, ratio.box, SurfaceFormat::Argb32};
+            const Surface dst{0x40000, pitch, 1, rows, SurfaceFormat::Argb32};
             clear_scratch(0x5a);
             for (u32 y = 0; y < ratio.source; ++y) {
                 store_pixel(SurfaceFormat::Argb32, g_self_test + y * pitch,
@@ -987,27 +1079,35 @@ bool G80Accel::test_scaled(ScaleConvention convention) {
             }
             scratch_to_gpu();
             const Box box{0, 0, 1, ratio.box};
-            const Rect clip{0, 0, 0, static_cast<i32>(ratio.box) - 1};
+            const Rect clip{0, 0, 0, static_cast<i32>(rows) - 1};
             if (!reference.scaled_copy(reference.ctx, src, dst, box, clip, nullptr)) {
                 return false;
             }
             const Target from{page_linear_ + kScratchOffset, pitch, 1, ratio.source,
                               SurfaceFormat::Argb32};
-            const Target to{page_linear_ + kScratchOffset + 0x40000, pitch, 1, ratio.box,
+            const Target to{page_linear_ + kScratchOffset + 0x40000, pitch, 1, rows,
                             SurfaceFormat::Argb32};
-            if (!emit_scaled(from, to, box, 0, 0, 0, static_cast<i64>(ratio.box) - 1,
-                             convention)) {
+            if (!emit_scaled(from, to, box, 0, 0, 0, static_cast<i64>(rows) - 1, convention)) {
                 if (!push_.ok()) {
                     fail(push_.fault());
                 }
                 return false;
             }
-            if (!submit() || !scratch_matches("scaled")) {
+            if (!submit() || !scratch_matches("scaled", dst)) {
                 return false;
             }
         }
     }
     return true;
+}
+
+bool G80Accel::set_convention(ScaleConvention convention) {
+    if (!push_.method(kMethodBlitControl,
+                      convention == ScaleConvention::Corner ? kBlitControlOriginCorner : 0)) {
+        fail(push_.fault() == nullptr ? "queue" : push_.fault());
+        return false;
+    }
+    return submit();
 }
 
 void G80Accel::self_test() {
@@ -1019,14 +1119,30 @@ void G80Accel::self_test() {
     overlap_ok_ = true;
     convention_ = ScaleConvention::Center;
     after_blit_ = false;
+    scratch_reads_ = 0;
 
+    // The alignment comes first: every other test lays its surfaces out with
+    // it, and on hardware that needs 256 they would fail at 64.
+    if (!test_alignment(caps_.offset_align)) {
+        if (failed_) {
+            return;
+        }
+        caps_.pitch_align = 256;
+        caps_.offset_align = 256;
+        if (!test_alignment(caps_.offset_align)) {
+            features_ &= ~kCopy;
+        }
+    }
+    if (failed_) {
+        return;
+    }
     if (!test_fill()) {
         features_ &= ~kFill;
     }
     if (failed_) {
         return;
     }
-    if (!test_copy()) {
+    if ((features_ & kCopy) != 0 && !test_copy()) {
         features_ &= ~kCopy;
     }
     if (failed_) {
@@ -1038,16 +1154,6 @@ void G80Accel::self_test() {
     }
     if (!test_upload()) {
         features_ &= ~kUpload;
-    }
-    if (failed_) {
-        return;
-    }
-    if (!test_alignment(caps_.offset_align)) {
-        caps_.pitch_align = 256;
-        caps_.offset_align = 256;
-        if (!failed_) {
-            test_alignment(256);
-        }
     }
     if (failed_) {
         return;
@@ -1064,6 +1170,12 @@ void G80Accel::self_test() {
             features_ &= ~kScaled;
         }
     }
+    if (failed_) {
+        return;
+    }
+    // A failed CORNER test leaves BLIT_CONTROL at CORNER. Every blit after
+    // the self-test runs with the convention kept.
+    set_convention(convention_);
 }
 
 }

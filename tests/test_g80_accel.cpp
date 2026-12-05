@@ -40,9 +40,17 @@ constexpr u64 kVram = 32 * kMib;
 constexpr u64 kWindowBase = 8 * kMib;
 constexpr u64 kWindowBytes = 8 * kMib;
 
-constexpr u32 align64(u32 value) {
-    return (value + 63) & ~63u;
+constexpr u32 align_to(u32 value, u32 align) {
+    return (value + align - 1) & ~(align - 1);
 }
+
+struct Knobs {
+    FakeG80::Overlap overlap = FakeG80::Overlap::Safe;
+    u32 precision = 20;
+    FakeG80::Origin origin = FakeG80::Origin::Control;
+    u32 pitch_align = 0;
+    u32 address_align = 0;
+};
 
 struct Rig {
     FakeG80 fake;
@@ -52,13 +60,14 @@ struct Rig {
     Accel2D reference;
     Accel2D gpu;
 
-    Rig(FakeG80::Overlap overlap = FakeG80::Overlap::Safe, u32 precision = 20,
-        ScaleConvention convention = ScaleConvention::Center)
+    explicit Rig(const Knobs& knobs = {})
         : fake{kPage, kVram}, host(kWindowBytes, 0x5a),
           cpu{host.data(), static_cast<u32>(host.size())}, reference{cpu.accel()} {
-        fake.overlap = overlap;
-        fake.precision = precision;
-        fake.convention = convention;
+        fake.overlap = knobs.overlap;
+        fake.precision = knobs.precision;
+        fake.origin = knobs.origin;
+        fake.pitch_align = knobs.pitch_align;
+        fake.address_align = knobs.address_align;
         const G80Config config{fake.bus(), fake.page_cpu(), kPage, kWindowBase, kWindowBytes,
                                kVram - 1};
         CHECK(accel.init(config));
@@ -68,7 +77,8 @@ struct Rig {
     }
 
     Surface surface(SurfaceFormat format, u32 offset, u32 width, u32 height) {
-        return Surface{offset, align64(width * bytes_per_pixel(format)), width, height, format};
+        return Surface{offset, align_to(width * bytes_per_pixel(format), gpu.caps.pitch_align),
+                       width, height, format};
     }
 
     u8* at(const Surface& surface, u32 x, u32 y) {
@@ -311,6 +321,121 @@ void caps(Rig& rig) {
     CHECK_EQ(caps.offset_align, 64u);
 }
 
+void copy_refuses_overlap_with_other_pitch(Rig& rig) {
+    const Surface narrow{256, 256, 8, 6, SurfaceFormat::Argb32};
+    const Surface wide{256, 320, 8, 6, SurfaceFormat::Argb32};
+    rig.clear(0x5a);
+    for (u32 y = 0; y < narrow.height; ++y) {
+        for (u32 x = 0; x < narrow.width; ++x) {
+            rig.put(narrow, x, y, 0x5000u + x + y * 16);
+        }
+    }
+    rig.sync();
+    CHECK(rig.accel.overlap_ok());
+    CHECK(!rig.gpu.copy(rig.gpu.ctx, narrow, 1, 0, wide, 0, 1, 7, 5));
+    CHECK(!rig.gpu.copy(rig.gpu.ctx, wide, 0, 1, narrow, 1, 0, 7, 5));
+    CHECK(rig.done());
+    CHECK(rig.same());
+}
+
+void rows_must_not_overlap(Rig& rig) {
+    rig.clear(0x5a);
+    CHECK(!rig.gpu.fill(rig.gpu.ctx, Surface{0, 0, 4, 1, SurfaceFormat::Argb32}, 0, 0, 1, 1, 0));
+    CHECK(!rig.gpu.fill(rig.gpu.ctx, Surface{0, 64, 32, 2, SurfaceFormat::Argb32}, 0, 0, 1, 1,
+                        0));
+    CHECK(!rig.gpu.copy(rig.gpu.ctx, Surface{0, 0, 4, 4, SurfaceFormat::Lut8}, 0, 0,
+                        Surface{256, 64, 4, 4, SurfaceFormat::Lut8}, 0, 0, 1, 1));
+    CHECK(rig.done());
+    CHECK(rig.same());
+    CHECK(rig.gpu.fill(rig.gpu.ctx, Surface{0, 128, 32, 2, SurfaceFormat::Argb32}, 0, 0, 1, 1,
+                       0));
+    CHECK(rig.done());
+}
+
+void self_test_reads_little(Rig& rig) {
+    CHECK(rig.accel.scratch_reads() > 0);
+    CHECK(rig.accel.scratch_reads() < 1000000u);
+}
+
+// Fill, copy, upload and scaled copy on surfaces at 4 KiB boundaries, so
+// they suit any alignment the self-test settles on.
+void operations_on_aligned_surfaces(Rig& rig, bool copy_on) {
+    const Surface a = rig.surface(SurfaceFormat::Argb32, 0x1000, 12, 6);
+    const Surface b = rig.surface(SurfaceFormat::Argb32, 0x4000, 12, 6);
+    const Surface big = rig.surface(SurfaceFormat::Argb32, 0x8000, 29, 13);
+    rig.clear(0x5a);
+    for (u32 y = 0; y < a.height; ++y) {
+        for (u32 x = 0; x < a.width; ++x) {
+            rig.put(a, x, y, 0x7000u + x + y * 32);
+        }
+    }
+    rig.sync();
+    std::vector<u8> source(20 * 3);
+    for (usize i = 0; i < source.size(); ++i) {
+        source[i] = static_cast<u8>(i * 5 + 2);
+    }
+    const Box box{0, 0, 29, 13};
+    const Rect clip{0, 0, 28, 12};
+
+    CHECK(rig.gpu.fill(rig.gpu.ctx, a, 1, 1, 4, 3, 0x11223344));
+    CHECK(rig.reference.fill(rig.reference.ctx, a, 1, 1, 4, 3, 0x11223344));
+    CHECK_EQ(rig.gpu.copy(rig.gpu.ctx, a, 0, 0, b, 1, 1, 10, 4), copy_on);
+    if (copy_on) {
+        CHECK(rig.reference.copy(rig.reference.ctx, a, 0, 0, b, 1, 1, 10, 4));
+    }
+    CHECK(rig.gpu.upload(rig.gpu.ctx, b, 2, 2, 5, 3, source.data(), 20));
+    CHECK(rig.reference.upload(rig.reference.ctx, b, 2, 2, 5, 3, source.data(), 20));
+    CHECK_EQ(rig.gpu.scaled_copy(rig.gpu.ctx, a, big, box, clip, nullptr), copy_on);
+    if (copy_on) {
+        CHECK(rig.reference.scaled_copy(rig.reference.ctx, a, big, box, clip, nullptr));
+    }
+    CHECK(rig.done());
+    CHECK(rig.same());
+}
+
+void hardware_needing_256() {
+    Rig rig{Knobs{.pitch_align = 256, .address_align = 256}};
+    CHECK_EQ(rig.gpu.caps.pitch_align, 256u);
+    CHECK_EQ(rig.gpu.caps.offset_align, 256u);
+    CHECK(!rig.gpu.fill(rig.gpu.ctx, Surface{0x1000, 64, 4, 4, SurfaceFormat::Argb32}, 0, 0, 1,
+                        1, 0));
+    CHECK(!rig.gpu.fill(rig.gpu.ctx, Surface{0x1040, 256, 4, 4, SurfaceFormat::Argb32}, 0, 0,
+                        1, 1, 0));
+    operations_on_aligned_surfaces(rig, true);
+}
+
+void alignment_that_fails_twice_turns_off_copy() {
+    Rig rig{Knobs{.address_align = 512}};
+    CHECK_EQ(rig.gpu.caps.pitch_align, 256u);
+    CHECK_EQ(rig.gpu.caps.offset_align, 256u);
+    CHECK(!rig.accel.overlap_ok());
+    operations_on_aligned_surfaces(rig, false);
+}
+
+void blit_control_follows_the_convention() {
+    {
+        Rig rig;
+        CHECK_EQ(rig.accel.convention(), ScaleConvention::Center);
+        CHECK_EQ(rig.fake.blit_control(), 0u);
+    }
+    {
+        Rig rig{Knobs{.origin = FakeG80::Origin::AlwaysCorner}};
+        CHECK_EQ(rig.accel.convention(), ScaleConvention::Corner);
+        CHECK_EQ(rig.fake.blit_control(), kBlitControlOriginCorner);
+        scaled_copy_keeps_equal_format(rig);
+    }
+    {
+        Rig rig{Knobs{.origin = FakeG80::Origin::Swapped}};
+        CHECK_EQ(rig.accel.convention(), ScaleConvention::Center);
+        CHECK_EQ(rig.fake.blit_control(), 0u);
+        const Surface src = rig.surface(SurfaceFormat::Argb32, 64, 5, 3);
+        const Surface dst = rig.surface(SurfaceFormat::Argb32, 512, 17, 9);
+        CHECK(!rig.gpu.scaled_copy(rig.gpu.ctx, src, dst, Box{1, 1, 11, 7}, Rect{0, 0, 16, 8},
+                                   nullptr));
+        copy_between_surfaces(rig);
+    }
+}
+
 }
 
 int main() {
@@ -326,22 +451,24 @@ int main() {
         scaled_identity_uses_copy(rig);
         upload_rows_in_each_format(rig);
         refusals(rig);
+        copy_refuses_overlap_with_other_pitch(rig);
+        rows_must_not_overlap(rig);
+        self_test_reads_little(rig);
+        operations_on_aligned_surfaces(rig, true);
     }
     {
-        Rig rig{FakeG80::Overlap::Naive};
+        Rig rig{Knobs{.overlap = FakeG80::Overlap::Naive}};
         CHECK(!rig.accel.overlap_ok());
         copy_overlaps(rig);
         upload_rows_in_each_format(rig);
     }
     {
-        Rig rig{FakeG80::Overlap::Safe, 32};
+        Rig rig{Knobs{.precision = 32}};
         CHECK_EQ(rig.accel.convention(), ScaleConvention::Center);
         scaled_copy_keeps_equal_format(rig);
     }
-    {
-        Rig rig{FakeG80::Overlap::Safe, 20, ScaleConvention::Corner};
-        CHECK_EQ(rig.accel.convention(), ScaleConvention::Corner);
-        scaled_copy_keeps_equal_format(rig);
-    }
+    hardware_needing_256();
+    alignment_that_fails_twice_turns_off_copy();
+    blit_control_follows_the_convention();
     return check::finish("test_g80_accel");
 }

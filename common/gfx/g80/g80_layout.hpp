@@ -110,9 +110,18 @@ constexpr G80Layout g80_layout(const G80Probe& probe) {
         return layout;
     }
 
+    // Through a DMA object the CPU sees only VRAM from the object's base up:
+    // the page and the window must start there or above.
+    const u64 cpu_first = probe.bar1_direct ? 0 : probe.bar1_object_base;
+    if (limit - kPageBytes < cpu_first) {
+        layout.refusal = G80Refusal::Memory;
+        return layout;
+    }
+
     layout.cpu_limit = limit;
     layout.page = limit - kPageBytes;
-    layout.window_start = probe.screen_reserve < layout.page ? probe.screen_reserve : layout.page;
+    const u64 window_start = probe.screen_reserve > cpu_first ? probe.screen_reserve : cpu_first;
+    layout.window_start = window_start < layout.page ? window_start : layout.page;
     layout.window_end = layout.page;
     layout.vram_dma_limit = limit - 1;
 

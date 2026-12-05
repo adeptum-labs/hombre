@@ -56,6 +56,15 @@ public:
         Naive,
     };
 
+    // Where the engine samples a scaled blit: as BLIT_CONTROL bit 0 says
+    // (0 = CENTER, 1 = CORNER), with the bit's meaning swapped, or always
+    // at the corner whatever the bit.
+    enum class Origin {
+        Control,
+        Swapped,
+        AlwaysCorner,
+    };
+
     explicit FakeG80(u64 page_linear = 62 * kMib, u64 vram_bytes = 64 * kMib)
         : page_linear_(page_linear), vram_(static_cast<usize>(vram_bytes), 0),
           queued_(kCapacityWords, 0) {
@@ -105,6 +114,10 @@ public:
     u32 overwrite_count() const { return overwrite_count_; }
     u32 jump_count() const { return jump_count_; }
     u32 ref() const { return ref_; }
+    // REF as a warm reboot or a stray write leaves it.
+    void set_ref(u32 value) { ref_ = value; }
+    u32 blit_control() const { return blit_control_; }
+    void set_clock(u64 us) { now_ = us; }
     u32 dma_get() const { return dma_get_; }
     u32 dma_put() const { return dma_put_; }
     u32 barriers() const { return barriers_; }
@@ -121,8 +134,15 @@ public:
     bool search_full = false;
     bool force_precondition_failure = false;
     Overlap overlap = Overlap::Safe;
-    ScaleConvention convention = ScaleConvention::Center;
+    Origin origin = Origin::Control;
     u32 precision = 20;
+    // Microseconds each read of the clock adds; 0 stops the clock.
+    u64 clock_step = 10;
+    // Alignment the engine needs of surface pitches and addresses, a power
+    // of two. It drops the low bits of a value that is not aligned, so the
+    // pixels land in the wrong place. 0 needs none.
+    u32 pitch_align = 0;
+    u32 address_align = 0;
     u32 corrupt_fill_at = 0;
     u32 corrupt_copy_at = 0;
     u32 corrupt_upload_at = 0;
@@ -147,7 +167,7 @@ private:
     static void barrier(void* ctx) { ++static_cast<FakeG80*>(ctx)->barriers_; }
     static u64 clock(void* ctx) {
         FakeG80& fake = *static_cast<FakeG80*>(ctx);
-        fake.now_ += 10;
+        fake.now_ += fake.clock_step;
         return fake.now_;
     }
 
@@ -494,8 +514,18 @@ private:
         dma.valid = true;
     }
 
-    u64 src_address() const { return (u64{src_address_high_} << 32) | src_address_low_; }
-    u64 dst_address() const { return (u64{dst_address_high_} << 32) | dst_address_low_; }
+    static u64 aligned(u64 value, u32 align) {
+        return align > 1 ? value & ~u64{align - 1} : value;
+    }
+
+    u64 src_address() const {
+        return aligned((u64{src_address_high_} << 32) | src_address_low_, address_align);
+    }
+    u64 dst_address() const {
+        return aligned((u64{dst_address_high_} << 32) | dst_address_low_, address_align);
+    }
+    u64 src_pitch() const { return aligned(src_pitch_, pitch_align); }
+    u64 dst_pitch() const { return aligned(dst_pitch_, pitch_align); }
 
     static u32 format_bytes(u32 format) {
         switch (format) {
@@ -573,7 +603,7 @@ private:
         bool wrote = false;
         for (u32 y = top; y < bottom; ++y) {
             for (u32 x = left; x < right; ++x) {
-                const u64 address = dma_[1].base + dst_address() + u64{y} * dst_pitch_ +
+                const u64 address = dma_[1].base + dst_address() + u64{y} * dst_pitch() +
                                     u64{x} * bytes;
                 if (address + bytes - 1 > dma_[1].limit) {
                     data_error();
@@ -610,8 +640,14 @@ private:
         const i64 step_y = truncate(du_y);
         const i64 kx = static_cast<i64>(x - dst_x_);
         const i64 ky = static_cast<i64>(y - dst_y_);
-        const i64 half_x = convention == ScaleConvention::Center ? step_x / 2 : 0;
-        const i64 half_y = convention == ScaleConvention::Center ? step_y / 2 : 0;
+        bool corner = (blit_control_ & kBlitControlOriginCorner) != 0;
+        if (origin == Origin::Swapped) {
+            corner = !corner;
+        } else if (origin == Origin::AlwaysCorner) {
+            corner = true;
+        }
+        const i64 half_x = corner ? 0 : step_x / 2;
+        const i64 half_y = corner ? 0 : step_y / 2;
         const i64 sx = truncate(start_x) + kx * step_x + half_x;
         const i64 sy = truncate(start_y) + ky * step_y + half_y;
         return Sample{sx >> 32, sy >> 32};
@@ -681,7 +717,7 @@ private:
                 if (sy >= src_height_) {
                     sy = src_height_ - 1;
                 }
-                const u64 src_at = dma_[2].base + src_address() + static_cast<u64>(sy) * src_pitch_ +
+                const u64 src_at = dma_[2].base + src_address() + static_cast<u64>(sy) * src_pitch() +
                                    static_cast<u64>(sx) * src_bytes;
                 if (src_at + src_bytes - 1 > dma_[2].limit) {
                     data_error();
@@ -689,7 +725,7 @@ private:
                 }
                 const u32 value = read_pixel(src_at, src_bytes);
                 const u64 dst_at = dma_[1].base + dst_address() +
-                                   y * dst_pitch_ + x * dst_bytes;
+                                   y * dst_pitch() + x * dst_bytes;
                 if (dst_at + dst_bytes - 1 > dma_[1].limit) {
                     data_error();
                     return;
@@ -713,7 +749,7 @@ private:
                     const u32 value =
                         pixels[static_cast<usize>((y - dst_y_) * dst_w_ + (x - dst_x_))];
                     const u64 dst_at = dma_[1].base + dst_address() +
-                                       y * dst_pitch_ + x * dst_bytes;
+                                       y * dst_pitch() + x * dst_bytes;
                     if (!write_pixel(dst_at, value, dst_bytes)) {
                         return;
                     }
@@ -782,7 +818,7 @@ private:
                 data_error();
                 return;
             }
-            const u64 address = dma_[1].base + dst_address() + u64{y} * dst_pitch_ +
+            const u64 address = dma_[1].base + dst_address() + u64{y} * dst_pitch() +
                                 u64{x} * bytes;
             if (address + bytes - 1 > dma_[1].limit) {
                 data_error();

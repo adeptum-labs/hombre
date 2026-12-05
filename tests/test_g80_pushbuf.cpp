@@ -106,6 +106,45 @@ void space_wait_timeout_fails_the_driver() {
     CHECK_EQ(gpu.fence(gpu.ctx), 0u);
 }
 
+// A 1024 x 1024 Argb32 upload is four MiB of data words with no fence in
+// between, so the ring wraps eight times inside one operation.
+void large_upload_wraps(u32 execute_after_reads) {
+    Rig rig;
+    rig.fake.execute_after_reads = execute_after_reads;
+    Accel2D gpu = rig.accel.accel();
+    constexpr u32 kSide = 1024;
+    const Surface dst{0, kSide * 4, kSide, kSide, SurfaceFormat::Argb32};
+    std::vector<u8> data(static_cast<usize>(kSide) * kSide * 4);
+    for (usize i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<u8>(i * 131 + (i >> 12));
+    }
+
+    CHECK(gpu.upload(gpu.ctx, dst, 0, 0, kSide, kSide, data.data(), kSide * 4));
+    CHECK(!rig.accel.failed());
+    const u64 fence = gpu.fence(gpu.ctx);
+    CHECK(fence != 0);
+    gpu.wait(gpu.ctx, fence);
+    CHECK(!rig.accel.failed());
+    CHECK(rig.fake.jump_count() >= 7);
+    CHECK(!rig.fake.word_read_after_overwrite());
+    CHECK(std::memcmp(rig.fake.vram() + kSurfaceBase, data.data(), data.size()) == 0);
+}
+
+void stopped_clock_ring_wait_ends() {
+    Rig rig;
+    rig.fake.hang = true;
+    rig.fake.clock_step = 0;
+    Accel2D gpu = rig.accel.accel();
+    const Surface surface = rig.surface();
+
+    u32 fills = 0;
+    while (!rig.accel.failed() && fills < 20000) {
+        gpu.fill(gpu.ctx, surface, 0, 0, 1, 1, 0x11223344);
+        ++fills;
+    }
+    CHECK(rig.accel.failed());
+}
+
 void sifc_chunks_words() {
     Rig rig;
     Accel2D gpu = rig.accel.accel();
@@ -143,6 +182,9 @@ int main() {
     headers();
     wrap_keeps_unread_words();
     space_wait_timeout_fails_the_driver();
+    large_upload_wraps(0);
+    large_upload_wraps(3);
+    stopped_clock_ring_wait_ends();
     sifc_chunks_words();
     return check::finish("test_g80_pushbuf");
 }

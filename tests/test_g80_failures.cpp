@@ -135,7 +135,8 @@ void self_test_turns_off_fill() {
 
 void self_test_turns_off_copy() {
     FeatureRig rig;
-    rig.fake.corrupt_copy_at = 1;
+    // The first copy is the alignment test; the second is the copy test's.
+    rig.fake.corrupt_copy_at = 2;
     rig.init();
     CHECK(!rig.gpu.copy(rig.gpu.ctx, small(), 0, 0, small(), 0, 0, 1, 1));
     CHECK(!rig.gpu.scaled_copy(rig.gpu.ctx, small(), small(), Box{0, 0, 2, 2},
@@ -189,6 +190,113 @@ void refusals() {
     CHECK(!rig.gpu.fill(rig.gpu.ctx, bad_offset, 0, 0, 1, 1, 0));
 }
 
+void refused_init(const G80Config& settings, const char* reason) {
+    G80Accel accel;
+    CHECK(!accel.init(settings));
+    CHECK(accel.failed());
+    CHECK(accel.failure() != nullptr && std::string(accel.failure()) == reason);
+}
+
+void clock_must_run() {
+    {
+        FakeG80 fake;
+        fake.clock_step = 0;
+        refused_init(config(fake), "clock");
+    }
+    {
+        FakeG80 fake;
+        fake.set_clock(5000);
+        fake.clock_step = 0;
+        refused_init(config(fake), "clock");
+    }
+}
+
+void stopped_clock_waits_end() {
+    {
+        FakeG80 fake;
+        G80Accel accel;
+        CHECK(accel.init(config(fake)));
+        Accel2D gpu = accel.accel();
+        fake.clock_step = 0;
+        fake.hang = true;
+        const u64 fence = gpu.fence(gpu.ctx);
+        CHECK(fence != 0);
+        gpu.wait(gpu.ctx, fence);
+        CHECK(accel.failed());
+        CHECK(accel.failure() != nullptr && std::string(accel.failure()) == "fence timeout");
+    }
+    {
+        FakeG80 fake;
+        G80Accel accel;
+        CHECK(accel.init(config(fake)));
+        Accel2D gpu = accel.accel();
+        fake.clock_step = 0;
+        fake.stuck_flush = true;
+        CHECK_EQ(gpu.fence(gpu.ctx), 0u);
+        CHECK(accel.failed());
+        CHECK(accel.failure() != nullptr && std::string(accel.failure()) == "flush timeout");
+    }
+}
+
+void window_must_clear_the_page() {
+    FakeG80 fake;
+    const u64 page = fake.page_linear();
+    const u64 limit = fake.vram_bytes() - 1;
+    const G80Config over_page{fake.bus(), fake.page_cpu(), page, page - 2 * kMib, 4 * kMib,
+                              limit};
+    refused_init(over_page, "window");
+    const G80Config inside_page{fake.bus(), fake.page_cpu(), page, page + kMib, kMib, limit};
+    refused_init(inside_page, "window");
+    const G80Config past_limit{fake.bus(), fake.page_cpu(), page, 8 * kMib, 64 * kMib, limit};
+    refused_init(past_limit, "window");
+
+    G80Accel accel;
+    const G80Config below_page{fake.bus(), fake.page_cpu(), page, page - 2 * kMib, 2 * kMib,
+                               limit};
+    CHECK(accel.init(below_page));
+}
+
+void stale_ref_is_not_a_fence() {
+    const u32 stale[] = {5000u, 0xffffffffu};
+    for (u32 value : stale) {
+        FakeG80 fake;
+        fake.set_ref(value);
+        fake.hang = true;
+        G80Accel accel;
+        CHECK(!accel.init(config(fake)));
+        CHECK(accel.failed());
+    }
+
+    FakeG80 fake;
+    fake.set_ref(0xfffffffeu);
+    G80Accel accel;
+    CHECK(accel.init(config(fake)));
+    Accel2D gpu = accel.accel();
+    u64 fence = 0;
+    for (u32 i = 0; i < 3; ++i) {
+        fence = gpu.fence(gpu.ctx);
+        gpu.wait(gpu.ctx, fence);
+    }
+    CHECK(!accel.failed());
+    CHECK_EQ(fence, 0x100000002ull);
+    CHECK_EQ(accel.completed(), 0x100000002ull);
+    CHECK_EQ(fake.ref(), 2u);
+}
+
+void ref_past_the_last_fence_fails() {
+    FakeG80 fake;
+    G80Accel accel;
+    CHECK(accel.init(config(fake)));
+    Accel2D gpu = accel.accel();
+    fake.hang = true;
+    const u64 fence = gpu.fence(gpu.ctx);
+    CHECK(fence != 0);
+    fake.set_ref(static_cast<u32>(fence + 100));
+    gpu.wait(gpu.ctx, fence);
+    CHECK(accel.failed());
+    CHECK(accel.failure() != nullptr && std::string(accel.failure()) == "fence range");
+}
+
 std::vector<std::string> g_lines;
 
 void capture(const char* line) {
@@ -228,6 +336,11 @@ int main() {
     self_test_turns_off_upload();
     self_test_turns_off_scaled();
     refusals();
+    clock_must_run();
+    stopped_clock_waits_end();
+    window_must_clear_the_page();
+    stale_ref_is_not_a_fence();
+    ref_past_the_last_fence_fails();
     failure_is_logged_once();
     return check::finish("test_g80_failures");
 }

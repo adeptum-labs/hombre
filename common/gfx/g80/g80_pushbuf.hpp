@@ -29,7 +29,8 @@
 // method headers and their data; a kick flushes the writer's cache and
 // raises the put pointer. When the next command does not fit before the
 // end, the ring drains, a jump back to the start goes into the last word
-// and writing continues at the start.
+// and writing continues at the start. A wait for space first kicks what is
+// written, so the engine can reach the jump and free the space it waits for.
 
 namespace hombre::gfx::g80 {
 
@@ -54,6 +55,9 @@ public:
     static constexpr u32 kMaxMethodWords = 2047;
     static constexpr u32 kMaxChunkWords = 1792;
     static constexpr u64 kTimeoutUs = 2000000;
+    // Every wait also gives up after this many polls, so a clock that
+    // stops cannot hold it forever.
+    static constexpr u32 kMaxPolls = 200000;
 
     constexpr PushBuffer() = default;
     void reset(const G80Bus& bus, volatile u8* page_cpu);
@@ -79,6 +83,9 @@ private:
     bool emit(u32 header, const u32* values, u32 count);
     u32 get() const;
     u64 now() const;
+    // Counts one poll of a wait that began at start and checks the error
+    // registers every 64 polls. Returns the reason to stop, or null.
+    const char* poll(u32& polls, u64 start, const char* timeout) const;
     bool faulted(const char* reason);
 
     G80Bus bus_{};
