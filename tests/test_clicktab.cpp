@@ -768,6 +768,14 @@ void tabs_past_thirty_two_are_reached() {
     CHECK_EQ(rig.r.get32(kTermination), 36u);
     CHECK_EQ(get_attr(rig, object, ClickTab::kCurrentNode), nodes[36]);
     rig.r.intuition.boopsi().dispose_object(object);
+
+    // A list whose last node leads back to its first ends somewhere, and
+    // its width stays one a domain can hold.
+    rig.r.put32(nodes[39] + LN_SUCC, nodes[0]);
+    const u32 round = make_object(rig, kList, 0, 0, true, 0, 0, 2000, 60);
+    const Domain wide = domain(rig, round);
+    CHECK_EQ(wide.width, 0x7FFF);
+    rig.r.intuition.boopsi().dispose_object(round);
 }
 
 std::vector<u32> tab_rows(Rig& rig, u32 rp, i32 gx, i32 gy) {

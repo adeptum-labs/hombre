@@ -1183,6 +1183,11 @@ void ClickTab::layout_tabs(Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
     if (count == 0) {
         out.nominal_width = 2 * kTabIndent;
     }
+    // A label list that never ends gives up at kMaxTabs nodes, wider than
+    // a domain can say.
+    if (out.nominal_width > kDomainMost) {
+        out.nominal_width = kDomainMost;
+    }
 }
 
 Rect ClickTab::gadget_box(Bus& b, u32 object, const Rect& domain) const {
