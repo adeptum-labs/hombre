@@ -154,15 +154,16 @@ COMMON_SRC  := $(filter-out common/mem.cpp,$(wildcard common/*.cpp common/libs/*
 COMMON_KOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/%.o)
 COMMON_HOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/host/%.o)
 
-# The theme pictures and the constexpr header the build compiles them into.
+# The theme pictures and colours, and the constexpr headers built from them.
 THEME_MANIFESTS := $(wildcard themes/*/theme.json)
 THEME_PICTURES  := $(wildcard themes/*/*.png)
 THEME_HEADER    := $(BUILD)/chrome_themes.hpp
+THEME_COLOURS   := $(BUILD)/theme_colours.hpp
 
-$(THEME_HEADER): tools/mktheme.py common/libs/chrome_palette.hpp $(THEME_MANIFESTS) \
-                 $(THEME_PICTURES)
+$(THEME_HEADER) $(THEME_COLOURS) &: tools/mktheme.py common/libs/chrome_palette.hpp \
+                                    $(THEME_MANIFESTS) $(THEME_PICTURES)
 	@mkdir -p $(@D)
-	python3 -I tools/mktheme.py --out $@
+	python3 -I tools/mktheme.py --out $(THEME_HEADER) --colours $(THEME_COLOURS)
 
 $(BUILD)/common/libs/chrome_skins.o $(BUILD)/host/common/libs/chrome_skins.o \
     $(BUILD)/common/libs/chrome_paint.o $(BUILD)/host/common/libs/chrome_paint.o: \
@@ -216,7 +217,7 @@ $(BUILD)/bios/mem.o: common/mem.cpp
 	@mkdir -p $(@D)
 	$(KCXX) $(BIOS_CXXFLAGS) $(KMEMFLAGS) -c $< -o $@
 
-$(filter-out %/mem.o,$(KERNEL_OBJ)): $(BUILD)/%.o: %.cpp
+$(filter-out %/mem.o,$(KERNEL_OBJ)): $(BUILD)/%.o: %.cpp $(THEME_COLOURS)
 	@mkdir -p $(@D)
 	$(KCXX) $(KCXXFLAGS) -c $< -o $@
 
@@ -1392,11 +1393,12 @@ HOSTCFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined 
 TEST_SRC     := $(wildcard tests/test_*.cpp)
 TEST_BIN     := $(TEST_SRC:tests/%.cpp=$(BUILD)/tests/%)
 
-$(BUILD)/host/common/%.o: common/%.cpp
+$(BUILD)/host/common/%.o: common/%.cpp $(THEME_COLOURS)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) -c $< -o $@
 
-$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(THEME_HEADER)
+$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(THEME_HEADER) \
+                  $(THEME_COLOURS)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
 

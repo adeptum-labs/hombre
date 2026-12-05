@@ -25,6 +25,7 @@
 
 #include "../types.hpp"
 #include "chrome_theme.hpp"
+#include "theme_colours.hpp"
 
 namespace hombre::chrome {
 
@@ -243,37 +244,25 @@ constexpr u32 screen_bar_rgb(u32 block, u32 step) {
 // BARBLOCKPEN and BARDETAILPEN are pens 2 and 1 of the base palette, and
 // the ghost is half of each.
 constexpr u32 kMenuPalette[4] = {
-    0xFFFFFF,
-    0x000000,
-    0x000000,
-    detail::lerp_rgb(0xFFFFFF, 0x000000, 50, 100),
+    colours::workbench31::kMenuPaperPen,
+    colours::workbench31::kMenuLabelPen,
+    colours::workbench31::kMenuLitPen,
+    colours::workbench31::kMenuGhostPen,
 };
 
 constexpr u32 kChromePalette[kChromeCount] = {
-    detail::lerp_rgb(0x6D9BE0, 0x2F5DA6, 0, 7),
-    detail::lerp_rgb(0x6D9BE0, 0x2F5DA6, 1, 7),
-    detail::lerp_rgb(0x6D9BE0, 0x2F5DA6, 2, 7),
-    detail::lerp_rgb(0x6D9BE0, 0x2F5DA6, 3, 7),
-    detail::lerp_rgb(0x6D9BE0, 0x2F5DA6, 4, 7),
-    detail::lerp_rgb(0x6D9BE0, 0x2F5DA6, 5, 7),
-    detail::lerp_rgb(0x6D9BE0, 0x2F5DA6, 6, 7),
-    detail::lerp_rgb(0x6D9BE0, 0x2F5DA6, 7, 7),
-    detail::lerp_rgb(0xE6E8EC, 0xBFC3CA, 0, 5),
-    detail::lerp_rgb(0xE6E8EC, 0xBFC3CA, 1, 5),
-    detail::lerp_rgb(0xE6E8EC, 0xBFC3CA, 2, 5),
-    detail::lerp_rgb(0xE6E8EC, 0xBFC3CA, 3, 5),
-    detail::lerp_rgb(0xE6E8EC, 0xBFC3CA, 4, 5),
-    detail::lerp_rgb(0xE6E8EC, 0xBFC3CA, 5, 5),
-    0x2A2D33,
-    0xF4F5F7,
-    0xE0605A,
-    0x9A3330,
-    0xF2F4F7,
-    0xD7DBE1,
-    0xB8BEC7,
-    0x8E949D,
-    0xFFFFFF,
-    0x4A4F57,
+    colours::hombre::kActiveBar0,   colours::hombre::kActiveBar1,
+    colours::hombre::kActiveBar2,   colours::hombre::kActiveBar3,
+    colours::hombre::kActiveBar4,   colours::hombre::kActiveBar5,
+    colours::hombre::kActiveBar6,   colours::hombre::kActiveBar7,
+    colours::hombre::kInactiveBar0, colours::hombre::kInactiveBar1,
+    colours::hombre::kInactiveBar2, colours::hombre::kInactiveBar3,
+    colours::hombre::kInactiveBar4, colours::hombre::kInactiveBar5,
+    colours::hombre::kFrameDark,    colours::hombre::kFrameLight,
+    colours::hombre::kCloseFill,    colours::hombre::kCloseRing,
+    colours::hombre::kKnob0,        colours::hombre::kKnob1,
+    colours::hombre::kKnob2,        colours::hombre::kTrack,
+    colours::hombre::kTitleActive,  colours::hombre::kTitleInactive,
 };
 
 // The colours palette_from_pens computes: the screen bar and menu pens
@@ -283,29 +272,43 @@ constexpr u32 kDerivedCount = kTopPenBase - kDerivedBase;
 
 // The OS4 colours of pens kScreenBar0..kTitleInactive.
 constexpr u32 kOs4Palette[kDerivedCount] = {
-    0xF4F3F1, 0xE9E7E4, 0xDDDBD8, 0xCFCDCA,
-    0xF0EEEA, 0x000000, 0x000000, 0x8E8C89,
-    0xC4D9F5, 0xABC7EE, 0x92B4E6, 0x79A0DB, 0x5E8ACB, 0x527EC0, 0x4671B4, 0x2D5193,
-    0xF7F5F2, 0xF2F0EC, 0xECE9E5, 0xDAD9D7, 0xCFCFCF, 0xC4C4C5,
-    0x1B2040, 0xFFFFFF, 0xE02828, 0xA02020,
-    0xF6F6F6, 0xDEDEDE, 0xBABABC, 0x8C8C90, 0x000000, 0x4A4C5C,
+    colours::os4::kScreenBar0,     colours::os4::kScreenBar1,
+    colours::os4::kScreenBar2,     colours::os4::kScreenBar3,
+    colours::os4::kMenuPaperPen,   colours::os4::kMenuLabelPen,
+    colours::os4::kMenuLitPen,     colours::os4::kMenuGhostPen,
+    colours::os4::kActiveBar0,     colours::os4::kActiveBar1,
+    colours::os4::kActiveBar2,     colours::os4::kActiveBar3,
+    colours::os4::kActiveBar4,     colours::os4::kActiveBar5,
+    colours::os4::kActiveBar6,     colours::os4::kActiveBar7,
+    colours::os4::kInactiveBar0,   colours::os4::kInactiveBar1,
+    colours::os4::kInactiveBar2,   colours::os4::kInactiveBar3,
+    colours::os4::kInactiveBar4,   colours::os4::kInactiveBar5,
+    colours::os4::kFrameDark,      colours::os4::kFrameLight,
+    colours::os4::kCloseFill,      colours::os4::kCloseRing,
+    colours::os4::kKnob0,          colours::os4::kKnob1,
+    colours::os4::kKnob2,          colours::os4::kTrack,
+    colours::os4::kTitleActive,    colours::os4::kTitleInactive,
 };
 
 // The Elementary colours of pens kScreenBar0..kTitleInactive.
 constexpr u32 kElementaryPalette[kDerivedCount] = {
-    0x3B3B3B, 0x353535, 0x2F2F2F, 0x292929,
-    0xFFFFFF, 0x333333, 0xFFFFFF, 0xABACAE,
-    0xF4F4F4, 0xECECEC, 0xE2E2E2, 0x64BAFF, 0x3689E6, 0x2A77D4, 0x0D52BF, 0x002E99,
-    0xFFFFFF, 0xFAFAFA, 0xF5F5F5, 0xEAEAEA, 0xDEDEDE, 0xD4D4D4,
-    0x333333, 0xFFFFFF, 0xC6262E, 0xA10705,
-    0xFFFFFF, 0xF0F0F0, 0x8D8D8D, 0xBDBDBD, 0x333333, 0x8D8D8D,
+    colours::elementary::kScreenBar0,     colours::elementary::kScreenBar1,
+    colours::elementary::kScreenBar2,     colours::elementary::kScreenBar3,
+    colours::elementary::kMenuPaperPen,   colours::elementary::kMenuLabelPen,
+    colours::elementary::kMenuLitPen,     colours::elementary::kMenuGhostPen,
+    colours::elementary::kActiveBar0,     colours::elementary::kActiveBar1,
+    colours::elementary::kActiveBar2,     colours::elementary::kActiveBar3,
+    colours::elementary::kActiveBar4,     colours::elementary::kActiveBar5,
+    colours::elementary::kActiveBar6,     colours::elementary::kActiveBar7,
+    colours::elementary::kInactiveBar0,   colours::elementary::kInactiveBar1,
+    colours::elementary::kInactiveBar2,   colours::elementary::kInactiveBar3,
+    colours::elementary::kInactiveBar4,   colours::elementary::kInactiveBar5,
+    colours::elementary::kFrameDark,      colours::elementary::kFrameLight,
+    colours::elementary::kCloseFill,      colours::elementary::kCloseRing,
+    colours::elementary::kKnob0,          colours::elementary::kKnob1,
+    colours::elementary::kKnob2,          colours::elementary::kTrack,
+    colours::elementary::kTitleActive,    colours::elementary::kTitleInactive,
 };
-
-static_assert(kChromePalette[kActiveBar0 - kChromeBase] == 0x6D9BE0u);
-static_assert(kChromePalette[kActiveBar7 - kChromeBase] == 0x2F5DA6u);
-static_assert(kChromePalette[kInactiveBar0 - kChromeBase] == 0xE6E8ECu);
-static_assert(kChromePalette[kInactiveBar5 - kChromeBase] == 0xBFC3CAu);
-static_assert(kChromePalette[kTitleInactive - kChromeBase] == 0x4A4F57u);
 
 // Computes the colours of pens kDerivedBase..kTopPenBase - 1 from
 // the colours of a screen's DrawInfo pens, in DrawInfo's order in pen_rgb:
@@ -325,9 +328,9 @@ void monitor_theme_palette(Theme, const u32* pen_rgb, u32* out);
 
 // The backdrops the monitor's two newer themes add as their pen 4, and the
 // OS4 shadow they cast on the paper.
-constexpr u32 kOs4MonitorBackdrop = 0x445E88;
-constexpr u32 kOs4MonitorShadow = 0x9A9792;
-constexpr u32 kElementaryMonitorBackdrop = 0x485A6C;
+constexpr u32 kOs4MonitorBackdrop = colours::os4::kOs4MonitorBackdrop;
+constexpr u32 kOs4MonitorShadow = colours::os4::kOs4MonitorShadow;
+constexpr u32 kElementaryMonitorBackdrop = colours::elementary::kElementaryMonitorBackdrop;
 
 // The colour of the backdrop a monitor theme adds as its pen 4. Hombre and
 // Workbench 3.1 add none; their backdrop is pen 0's colour.
@@ -335,8 +338,12 @@ u32 monitor_theme_backdrop(Theme, const u32* pen_rgb);
 
 // The 3.1 default colours of the 12 DrawInfo pens, in their order.
 constexpr u32 kDefaultPenRgb[kDrawInfoPens] = {
-    0xAAAAAA, 0x000000, 0x000000, 0xFFFFFF, 0x000000, 0x6688BB,
-    0x000000, 0xAAAAAA, 0xFFFFFF, 0x000000, 0xFFFFFF, 0x000000,
+    colours::workbench31::DetailPen,        colours::workbench31::BlockPen,
+    colours::workbench31::TextPen,          colours::workbench31::ShinePen,
+    colours::workbench31::ShadowPen,        colours::workbench31::FillPen,
+    colours::workbench31::FillTextPen,      colours::workbench31::BackgroundPen,
+    colours::workbench31::HighlightTextPen, colours::workbench31::BarDetailPen,
+    colours::workbench31::BarBlockPen,      colours::workbench31::BarTrimPen,
 };
 
 }

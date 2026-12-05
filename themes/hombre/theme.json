@@ -1,4 +1,30 @@
 {
+  "colors": {
+    "kActiveBar0": "#6D9BE0",
+    "kActiveBar1": "#6492D8",
+    "kActiveBar2": "#5B89CF",
+    "kActiveBar3": "#5280C7",
+    "kActiveBar4": "#4A78BF",
+    "kActiveBar5": "#416FB7",
+    "kActiveBar6": "#3866AE",
+    "kActiveBar7": "#2F5DA6",
+    "kInactiveBar0": "#E6E8EC",
+    "kInactiveBar1": "#DEE1E5",
+    "kInactiveBar2": "#D6D9DE",
+    "kInactiveBar3": "#CFD2D8",
+    "kInactiveBar4": "#C7CAD1",
+    "kInactiveBar5": "#BFC3CA",
+    "kFrameDark": "#2A2D33",
+    "kFrameLight": "#F4F5F7",
+    "kCloseFill": "#E0605A",
+    "kCloseRing": "#9A3330",
+    "kKnob0": "#F2F4F7",
+    "kKnob1": "#D7DBE1",
+    "kKnob2": "#B8BEC7",
+    "kTrack": "#8E949D",
+    "kTitleActive": "#FFFFFF",
+    "kTitleInactive": "#4A4F57"
+  },
   "elements": {
     "size_gadget": {
       "image": "size_gadget.png",

@@ -1,0 +1,21 @@
+{
+  "colors": {
+    "DetailPen": "#AAAAAA",
+    "BlockPen": "#000000",
+    "TextPen": "#000000",
+    "ShinePen": "#FFFFFF",
+    "ShadowPen": "#000000",
+    "FillPen": "#6688BB",
+    "FillTextPen": "#000000",
+    "BackgroundPen": "#AAAAAA",
+    "HighlightTextPen": "#FFFFFF",
+    "BarDetailPen": "#000000",
+    "BarBlockPen": "#FFFFFF",
+    "BarTrimPen": "#000000",
+    "kMenuPaperPen": "#FFFFFF",
+    "kMenuLabelPen": "#000000",
+    "kMenuLitPen": "#000000",
+    "kMenuGhostPen": "#808080",
+    "kMonitorWarning": "#9A3330"
+  }
+}

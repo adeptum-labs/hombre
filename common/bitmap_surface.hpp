@@ -242,18 +242,21 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
         const u32 ib2_table = table_colour(table, chrome::kInactiveBar2);
         pens.add(monitor_palette_detail::mid_delta(
             colour(chrome::kTrack), ib2, table_colour(table, chrome::kTrack), ib2_table,
-            0xD9D9D9));
+            chrome::colours::elementary::kMonitorTrackTarget));
         pens.add(monitor_palette_detail::mid_delta(
             colour(chrome::kActiveBar6), ib2, table_colour(table, chrome::kActiveBar6),
-            ib2_table, 0x8FB1E0));
+            ib2_table, chrome::colours::elementary::kMonitorSelectionTarget));
         pens.add(monitor_palette_detail::mid_delta(
             colour(chrome::kKnob2), backdrop, table_colour(table, chrome::kKnob2),
-            chrome::kElementaryMonitorBackdrop, 0x6B747D));
+            chrome::kElementaryMonitorBackdrop,
+            chrome::colours::elementary::kMonitorKnobTarget));
         pens.add(monitor_palette_detail::mid_delta(
             colour(chrome::kFrameDark), ib2, table_colour(table, chrome::kFrameDark), ib2_table,
-            0x8F8F8F));
-        pens.add(monitor_palette_detail::add_delta(ib2, 0xD6D6D6, ib2_table));
-        pens.add(monitor_palette_detail::add_delta(ib2, 0xE6E6E6, ib2_table));
+            chrome::colours::elementary::kMonitorFrameTarget));
+        pens.add(monitor_palette_detail::add_delta(
+            ib2, chrome::colours::elementary::kMonitorPaleTarget, ib2_table));
+        pens.add(monitor_palette_detail::add_delta(
+            ib2, chrome::colours::elementary::kMonitorLightTarget, ib2_table));
         constexpr u8 kBacks[8] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
                                   chrome::kInactiveBar2, chrome::kInactiveBar4,
                                   chrome::kInactiveBar5, chrome::kActiveBar0,

@@ -66,8 +66,6 @@ constexpr u32 kTr = 29;
 constexpr u32 kTa = 30;
 constexpr u32 kTi = 31;
 
-constexpr u32 kDefaultFill = 0x6688BB;
-
 constexpr i32 clamp_channel(i32 value) {
     return value < 0 ? 0 : value > 255 ? 255 : value;
 }
@@ -311,13 +309,10 @@ constexpr u32 surface(u32 colour, const SurfaceOffset& offset) {
     return add(colour, offset.red, offset.green, offset.blue);
 }
 
-// BARBLOCKPEN's colour while a screen has the 3.1 default pens: pen 2 of
-// the base palette.
-constexpr u32 kDefaultBarBlock = 0xFFFFFF;
-
 void default_palette(u32* out) {
     for (u32 i = 0; i < kScreenBarSteps; ++i) {
-        out[kScreenBar0 - kDerivedBase + i] = screen_bar_rgb(kDefaultBarBlock, i);
+        out[kScreenBar0 - kDerivedBase + i] =
+            screen_bar_rgb(kDefaultPenRgb[kBarBlock], i);
     }
     for (u32 i = 0; i < 4; ++i) {
         out[kMenuPaperPen - kDerivedBase + i] = kMenuPalette[i];
@@ -329,7 +324,7 @@ void default_palette(u32* out) {
 
 void hombre_monitor_table(u32* table) {
     for (u32 i = 0; i < kScreenBarSteps; ++i) {
-        table[i] = screen_bar_rgb(kDefaultFill, i);
+        table[i] = screen_bar_rgb(kDefaultPenRgb[kFill], i);
     }
     for (u32 i = 0; i < 4; ++i) {
         table[kMp + i] = kMenuPalette[i];
@@ -626,7 +621,7 @@ void monitor_theme_palette(Theme theme, const u32* pen_rgb, u32* out) {
     out[kTi] = legible(pens[kText], text_grounds, 1, 96);
     out[kTa] = legible(pens[kFillText], fill_grounds, 1, 64);
     out[kMlit] = legible(pens[kShine], fill_grounds, 1, 64);
-    out[kCr] = warn_ink(0x9A3330, text_grounds, 1, 64);
+    out[kCr] = warn_ink(colours::workbench31::kMonitorWarning, text_grounds, 1, 64);
 }
 
 u32 monitor_theme_backdrop(Theme theme, const u32* pen_rgb) {
