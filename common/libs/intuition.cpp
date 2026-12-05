@@ -85,6 +85,7 @@ constexpr u32 IECODE_RBUTTON = 0x69;
 constexpr u32 IECODE_UP_PREFIX = 0x80;
 constexpr u32 IECODE_NOBUTTON = 0xFF;
 constexpr u32 IEQUALIFIER_LEFTBUTTON = 0x4000;
+constexpr u32 IEQUALIFIER_RBUTTON = 0x2000;
 constexpr u16 IEQUALIFIER_LALT = 0x0010;
 constexpr u16 IEQUALIFIER_RALT = 0x0020;
 constexpr u16 IEQUALIFIER_LCOMMAND = 0x0040;
@@ -8896,6 +8897,17 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
             if (moved) {
                 const bool held = ((buttons | released) & kMouseLeft) != 0;
                 custom_input(b, x, y, IECODE_NOBUTTON, held ? IEQUALIFIER_LEFTBUTTON : 0,
+                             IECLASS_RAWMOUSE);
+            }
+            // The right button goes to it as well: pressed, it takes back
+            // what the left one began.
+            const u32 held = ((buttons & kMouseLeft) != 0 ? IEQUALIFIER_LEFTBUTTON : 0) |
+                             ((buttons & kMouseRight) != 0 ? IEQUALIFIER_RBUTTON : 0);
+            if (custom_.gadget != 0 && (pressed & kMouseRight) != 0) {
+                custom_input(b, x, y, IECODE_RBUTTON, held, IECLASS_RAWMOUSE);
+            }
+            if (custom_.gadget != 0 && (released & kMouseRight) != 0) {
+                custom_input(b, x, y, IECODE_RBUTTON | IECODE_UP_PREFIX, held,
                              IECLASS_RAWMOUSE);
             }
             if (custom_.gadget != 0 && (released & kMouseLeft) != 0) {

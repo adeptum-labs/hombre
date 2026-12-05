@@ -553,6 +553,41 @@ void intuition_posts_the_selected_tab_number() {
     rig.r.intuition.boopsi().dispose_object(object);
 }
 
+// The right button, pressed while the left holds a tab, takes the press
+// back: letting go then picks nothing.
+void the_right_button_takes_a_press_back() {
+    Rig rig;
+    open_screen(rig.r, 8);
+    const u32 window = open_window(rig.r);
+    make_labels(rig, kList);
+    const u32 object = make_object(rig, kList, 0, 0, true, 10, 10);
+    add_gadget(rig, window, object);
+    const i32 left = static_cast<i16>(rig.r.get16(window + wd_LeftEdge));
+    const i32 top = static_cast<i16>(rig.r.get16(window + wd_TopEdge));
+    rig.r.intuition.pointer_event(left + 75, top + 18, 1, 1, 0, true);
+    rig.r.intuition.pointer_event(left + 125, top + 18, 1, 0, 0, true);
+    rig.r.intuition.pointer_event(left + 125, top + 18, 3, 2, 0, false);
+    rig.r.intuition.pointer_event(left + 125, top + 18, 2, 0, 1, false);
+    rig.r.intuition.pointer_event(left + 125, top + 18, 0, 0, 2, false);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 0u);
+    const u32 port = rig.r.get32(window + wd_UserPort);
+    for (u32 i = 0; i < 8; ++i) {
+        rig.r.cpu().a[0] = port;
+        const u32 msg = rig.r.result(Base::Exec, exec_lvo::GetMsg);
+        if (msg == 0) {
+            break;
+        }
+        CHECK(rig.r.get32(msg + im_Class) != IDCMP_GADGETUP);
+        rig.r.cpu().a[1] = msg;
+        rig.r.call(Base::Exec, exec_lvo::ReplyMsg);
+    }
+    rig.r.cpu().a[0] = window;
+    rig.r.cpu().a[1] = object;
+    rig.r.cpu().d[0] = 0;
+    CHECK_EQ(rig.r.call(Base::Intuition, intuition_lvo::RemoveGList), ExitReason::Halt);
+    rig.r.intuition.boopsi().dispose_object(object);
+}
+
 void a_hotkey_selects_without_pressing() {
     Rig rig;
     make_labels(rig, kList);
@@ -1082,6 +1117,7 @@ int main() {
     the_domain_and_hit_areas_are_the_same_everywhere();
     a_press_strums_and_selects_on_release();
     intuition_posts_the_selected_tab_number();
+    the_right_button_takes_a_press_back();
     a_hotkey_selects_without_pressing();
     labels_current_and_ga_text_follow_the_program();
     the_page_group_is_told_the_current_page();
