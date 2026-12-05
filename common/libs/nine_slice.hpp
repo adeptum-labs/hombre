@@ -28,9 +28,11 @@
 namespace hombre::chrome {
 
 // A skin's indexed picture. Index 0 leaves the pixel untouched, 1 + n is
-// the chrome pen kChromeBase + n of chrome_palette.hpp, and index
-// kCallerPen is the pen the caller passes to paint_nine_slice.
+// the chrome pen kChromeBase + n of chrome_palette.hpp, and the next
+// kCallerPens indexes name the pens the caller passes to paint_nine_slice;
+// a caller pen of 0 leaves the pixel untouched.
 constexpr u8 kCallerPen = static_cast<u8>(1 + kChromeCount);
+constexpr u32 kCallerPens = 4;
 
 // The chrome pen a picture role names.
 constexpr u8 chrome_pen_of_role(u8 role) {
@@ -55,5 +57,7 @@ struct NineSlice {
 // sampled nearest-neighbour. Below its minimum size the small shape is
 // drawn instead.
 void paint_nine_slice(const Surface&, const NineSlice&, const Rect&, const Look&, u8 caller_pen);
+void paint_nine_slice(const Surface&, const NineSlice&, const Rect&, const Look&,
+                      const u8 (&caller_pens)[kCallerPens]);
 
 }

@@ -23,7 +23,8 @@
 # Compiles themes/*/theme.json and the indexed PNGs it names into one
 # header of constexpr nine-slice tables. The PNG palette only keeps the
 # pictures viewable; a pixel is a role and its palette index means what
-# nine_slice.hpp says it means.
+# nine_slice.hpp says it means: 1 + n is a chrome pen, and the four indexes
+# 25..28 name caller pens, where 0 leaves the pixel untouched.
 
 import argparse
 import json
@@ -34,6 +35,7 @@ import zlib
 from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+CALLER_PENS = 4
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PEN_CONSTANT = re.compile(r"constexpr\s+u(?:8|32)\s+(k[A-Za-z0-9_]+)\s*=\s*(\d+)\s*;")
 
@@ -200,14 +202,15 @@ def load_theme(path, pens):
         else:
             fail(f"{path}: {name} names missing small element {small}")
     caller = 1 + pens["kChromeCount"]
+    last_role = caller + CALLER_PENS - 1
     for name, element in elements.items():
         rows = read_png(element["image"])
         if len(rows) > 0xFFFF or len(rows[0]) > 0xFFFF:
             fail(f"{path}: {name}'s picture is too large")
         for row in rows:
             for value in row:
-                if value > caller:
-                    fail(f"{path}: {name} uses palette index {value}, above {caller}")
+                if value > last_role:
+                    fail(f"{path}: {name} uses palette index {value}, above {last_role}")
         left, top, right, bottom = element["slice"]
         if left + right >= len(rows[0]) or top + bottom >= len(rows):
             fail(f"{path}: {name}'s slice leaves no middle")
@@ -246,8 +249,8 @@ def header(themes, pens):
         "//",
         "// A palette index is a role: 0 leaves the pixel untouched and 1 + n is",
         "// the chrome pen kChromeBase + n of chrome_palette.hpp, whose kChromeBase",
-        f"// is {pens['kChromeBase']}; index {caller}, one past the",
-        f"// {pens['kChromeCount']} chrome pens, is the caller's pen.",
+        f"// is {pens['kChromeBase']}; indexes {caller} to {caller + CALLER_PENS - 1} are",
+        "// the caller pens, 0 leaving the pixel untouched.",
         "",
         "#pragma once",
         "",

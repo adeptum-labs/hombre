@@ -291,65 +291,21 @@ void el_face(const Surface& surface, const Look& look, const Rect& box, ElState 
 }
 
 void el_field(const Surface& surface, const Look& look, const Rect& box) {
-    const i32 w = box.x1 - box.x0 + 1;
-    const i32 h = box.y1 - box.y0 + 1;
-    if (w < 3 || h < 3) {
-        paint_outline_box(surface, box, look(kFrameDark));
-        return;
-    }
-    const u8 pen = look(kTrack);
-    fill(surface, box.x0 + 1, box.y0, box.x1 - 1, box.y0, pen);
-    fill(surface, box.x0 + 1, box.y1, box.x1 - 1, box.y1, pen);
-    fill(surface, box.x0, box.y0 + 1, box.x0, box.y1 - 1, pen);
-    fill(surface, box.x1, box.y0 + 1, box.x1, box.y1 - 1, pen);
+    paint_nine_slice(surface, themes::elementary::field, box, look, 0);
 }
 
 i32 pill_inset(i32 d) { return d == 0 ? 2 : d == 1 ? 1 : 0; }
 
 void paint_circle11(const Surface& surface, const Look& look, i32 x, i32 y, u8 ring, u8 face,
                     ElAa aa) {
-    constexpr const char* kRows[11] = {
-        "...h###h...",
-        "..##fff##..",
-        ".#fffffff#.",
-        "h#fffffff#h",
-        "#fffffffff#",
-        "#fffffffff#",
-        "#fffffffff#",
-        "h#fffffff#h",
-        ".#fffffff#.",
-        "..##fff##..",
-        "...h###h...",
-    };
-    for (i32 row = 0; row < 11; ++row) {
-        for (i32 col = 0; col < 11; ++col) {
-            const char cls = kRows[row][col];
-            if (cls == '#') {
-                fill(surface, x + col, y + row, x + col, y + row, look(ring));
-            } else if (cls == 'f') {
-                fill(surface, x + col, y + row, x + col, y + row, look(face));
-            } else if (cls == 'h' && aa.has) {
-                fill(surface, x + col, y + row, x + col, y + row, look(aa.pen));
-            }
-        }
-    }
+    const u8 pens[kCallerPens] = {ring, face, static_cast<u8>(aa.has ? aa.pen : 0), 0};
+    paint_nine_slice(surface, themes::elementary::circle11, Rect{x, y, x + 10, y + 10}, look,
+                     pens);
 }
 
-void paint_xmark(const Surface& surface, i32 x, i32 y, u8 pen) {
-    constexpr const char* kRows[5] = {
-        "#...#",
-        ".#.#.",
-        "..#..",
-        ".#.#.",
-        "#...#",
-    };
-    for (i32 row = 0; row < 5; ++row) {
-        for (i32 col = 0; col < 5; ++col) {
-            if (kRows[row][col] == '#') {
-                fill(surface, x + col, y + row, x + col, y + row, pen);
-            }
-        }
-    }
+void paint_xmark(const Surface& surface, const Look& look, i32 x, i32 y, u8 pen) {
+    paint_nine_slice(surface, themes::elementary::xmark, Rect{x, y, x + 4, y + 4}, look,
+                     pen);
 }
 
 void paint_sheets(const Surface& surface, const Rect& button, u8 line, bool back_filled,
@@ -463,6 +419,15 @@ void classic_tab(const Surface& surface, const TabPens& pens, const Tab& tab) {
     }
 }
 
+u8 hombre_tab_pen(u32 row, u32 rows, bool lit) {
+    if (rows == 0) {
+        return 0;
+    }
+    const NineSlice& slice =
+        lit ? themes::hombre::tab_active : themes::hombre::tab_inactive;
+    return chrome_pen_of_role(slice.pixels[(row * slice.height) / rows]);
+}
+
 void hombre_tab(const Surface& surface, const Look& look, const Tab& tab) {
     const i32 x0 = tab.box.x0;
     const i32 x1 = tab.box.x1;
@@ -471,8 +436,8 @@ void hombre_tab(const Surface& surface, const Look& look, const Tab& tab) {
     const i32 top = current ? tab.box.y0 : tab.box.y0 + 2;
     const i32 n = tab.box.y1 - top;
     for (i32 i = 0; i < n; ++i) {
-        const u8 pen = lit ? static_cast<u8>(kActiveBar2 + (i * 4) / n)
-                           : static_cast<u8>(kKnob0 + (i * 3) / n);
+        const u8 pen =
+            hombre_tab_pen(static_cast<u32>(i), static_cast<u32>(n), lit);
         fill(surface, i == 0 ? x0 + 2 : x0 + 1, top + 1 + i, i == 0 ? x1 - 2 : x1 - 1,
              top + 1 + i, look(pen));
     }

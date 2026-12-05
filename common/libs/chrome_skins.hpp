@@ -76,7 +76,7 @@ i32 pill_inset(i32 d);
 
 // The close button's circle, 11 by 11, and the glyphs that sit in buttons.
 void paint_circle11(const Surface&, const Look&, i32 x, i32 y, u8 ring, u8 face, ElAa);
-void paint_xmark(const Surface&, i32 x, i32 y, u8 pen);
+void paint_xmark(const Surface&, const Look&, i32 x, i32 y, u8 pen);
 void paint_arrow_triangle(const Surface&, const Rect&, Arrow, u8 pen);
 
 // The depth button's and the zoom button's pictures, in the middle of a

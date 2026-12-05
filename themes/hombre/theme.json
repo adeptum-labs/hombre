@@ -1,0 +1,74 @@
+{
+  "elements": {
+    "size_gadget": {
+      "image": "size_gadget.png",
+      "slice": [0, 0, 0, 0],
+      "min": [7, 7]
+    },
+    "button_body": {
+      "image": "button_body.png",
+      "slice": [0, 0, 0, 0],
+      "min": [1, 1]
+    },
+    "button_body_pressed": {
+      "image": "button_body_pressed.png",
+      "slice": [0, 0, 0, 0],
+      "min": [1, 1]
+    },
+    "close_glyph": {
+      "image": "close_glyph.png",
+      "slice": [0, 0, 0, 0],
+      "min": [7, 5]
+    },
+    "zoom_normal": {
+      "image": "zoom_normal.png",
+      "slice": [0, 0, 0, 0],
+      "min": [7, 7]
+    },
+    "zoom_pressed": {
+      "image": "zoom_pressed.png",
+      "slice": [0, 0, 0, 0],
+      "min": [7, 7]
+    },
+    "depth_normal": {
+      "image": "depth_normal.png",
+      "slice": [0, 0, 0, 0],
+      "min": [7, 7]
+    },
+    "depth_pressed": {
+      "image": "depth_pressed.png",
+      "slice": [0, 0, 0, 0],
+      "min": [7, 7]
+    },
+    "grip_horizontal": {
+      "image": "grip_horizontal.png",
+      "slice": [0, 0, 0, 0],
+      "min": [1, 5]
+    },
+    "grip_vertical": {
+      "image": "grip_vertical.png",
+      "slice": [0, 0, 0, 0],
+      "min": [5, 1]
+    },
+    "tab_active": {
+      "image": "tab_active.png",
+      "slice": [0, 0, 0, 0],
+      "min": [1, 1]
+    },
+    "tab_inactive": {
+      "image": "tab_inactive.png",
+      "slice": [0, 0, 0, 0],
+      "min": [1, 1]
+    },
+    "bar_active": {
+      "image": "bar_active.png",
+      "slice": [0, 0, 0, 0],
+      "min": [1, 1]
+    },
+    "bar_inactive": {
+      "image": "bar_inactive.png",
+      "slice": [0, 0, 0, 0],
+      "min": [1, 1]
+    }
+  }
+}

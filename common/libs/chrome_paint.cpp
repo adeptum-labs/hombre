@@ -56,15 +56,10 @@ void fill(const Surface& surface, i32 x0, i32 y0, i32 x1, i32 y1, u8 pen) {
     surface.fill(surface.ctx, Rect{x0, y0, x1, y1}, pen);
 }
 
-void draw_frame_box(const Surface& surface, const Rect& box, u8 fill_pen, u8 border_pen) {
-    fill(surface, box.x0, box.y0, box.x1, box.y1, fill_pen);
-    paint_outline_box(surface, box, border_pen);
-}
-
 // The size gadget, as on 3.1: a corner pointing to the bottom right with a
 // small light box inside it.
 void draw_size_gadget(const Surface& surface, const Look& look, i32 width, i32 height,
-                      u8 edge) {
+                      u8 edge, const NineSlice& glyph) {
     if (width < static_cast<i32>(kSizeBorderRight) ||
         height < static_cast<i32>(kSizeBorderBottom)) {
         return;
@@ -72,10 +67,8 @@ void draw_size_gadget(const Surface& surface, const Look& look, i32 width, i32 h
     // The glyph sits in the middle of the corner the two borders share.
     const i32 right = width - 1 - (static_cast<i32>(kSizeBorderRight) - 7) / 2;
     const i32 bottom = height - 1 - (static_cast<i32>(kSizeBorderBottom) - 7) / 2;
-    fill(surface, right, bottom - 6, right, bottom, look(edge));
-    fill(surface, right - 6, bottom, right, bottom, look(edge));
-    draw_frame_box(surface, Rect{right - 3, bottom - 3, right, bottom}, look(kFrameLight),
-                   look(edge));
+    paint_nine_slice(surface, glyph, Rect{right - 6, bottom - 6, right, bottom}, look,
+                     edge);
 }
 
 // True when a window clears its top corners and compose cuts them off.
@@ -115,15 +108,10 @@ void draw_rounded_outline(const Surface& surface, const Rect& box, i32 radius, u
 // shading of a held knob.
 void draw_bar_button_body(const Surface& surface, const Look& look, const Rect& box,
                           bool pressed) {
-    const u8 shade = pressed ? kActiveBar2 : kKnob0;
-    const i32 steps = pressed ? 4 : 3;
-    const i32 inner_h = box.y1 - box.y0 - 1;
-    for (i32 y = box.y0 + 1; y < box.y1; ++y) {
-        const i32 dy = min_i32(y - box.y0, box.y1 - y);
-        const i32 ins = max_i32(1, rounded_inset(dy, kBarButtonRadius));
-        const u8 pen = look(static_cast<u8>(shade + ((y - box.y0 - 1) * steps) / inner_h));
-        fill(surface, box.x0 + ins, y, box.x1 - ins, y, pen);
-    }
+    paint_nine_slice(surface,
+                     pressed ? themes::hombre::button_body_pressed
+                             : themes::hombre::button_body,
+                     Rect{box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1}, look, 0);
     draw_rounded_outline(surface, box, kBarButtonRadius, look(kFrameDark));
 }
 
@@ -133,8 +121,8 @@ void draw_close_button(const Surface& surface, const Look& look, const Metrics& 
                        bool active, bool pressed) {
     const Rect box = close_button_box(metrics);
     draw_bar_button_body(surface, look, box, pressed);
-    u8 line = look(active ? kFrameDark : kTitleInactive);
-    u8 face = look(kFrameLight);
+    u8 line = static_cast<u8>(active ? kFrameDark : kTitleInactive);
+    u8 face = kFrameLight;
     if (pressed) {
         const u8 swap = line;
         line = face;
@@ -142,7 +130,9 @@ void draw_close_button(const Surface& surface, const Look& look, const Metrics& 
     }
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    draw_frame_box(surface, Rect{cx - 3, cy - 2, cx + 3, cy + 2}, face, line);
+    const u8 pens[kCallerPens] = {line, face, 0, 0};
+    paint_nine_slice(surface, themes::hombre::close_glyph,
+                     Rect{cx - 3, cy - 2, cx + 3, cy + 2}, look, pens);
 }
 
 // The zoom button: a large sheet with a small light one in its top left
@@ -150,17 +140,13 @@ void draw_close_button(const Surface& surface, const Look& look, const Metrics& 
 void draw_zoom_button(const Surface& surface, const Look& look, const Rect& box, bool active,
                       bool pressed) {
     draw_bar_button_body(surface, look, box, pressed);
-    const u8 line = look(pressed ? kFrameLight : (active ? kFrameDark : kTitleInactive));
+    const u8 line =
+        static_cast<u8>(pressed ? kFrameLight : (active ? kFrameDark : kTitleInactive));
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    const Rect sheet{cx - 3, cy - 3, cx + 3, cy + 3};
-    if (pressed) {
-        // The sheet lets the held body's shading show through.
-        paint_outline_box(surface, sheet, line);
-    } else {
-        draw_frame_box(surface, sheet, look(kKnob2), line);
-    }
-    draw_frame_box(surface, Rect{sheet.x0, sheet.y0, cx, cy}, look(kFrameLight), line);
+    paint_nine_slice(surface,
+                     pressed ? themes::hombre::zoom_pressed : themes::hombre::zoom_normal,
+                     Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look, line);
 }
 
 void draw_knob(const Surface& surface, const Look& look, const Rect& knob, u16 pflags,
@@ -222,9 +208,8 @@ void draw_knob(const Surface& surface, const Look& look, const Rect& knob, u16 p
             gx1 = cx + 2;
         }
         if (gx0 <= gx1) {
-            fill(surface, gx0, cy - 2, gx1, cy - 2, look(kFrameDark));
-            fill(surface, gx0, cy, gx1, cy, look(kFrameDark));
-            fill(surface, gx0, cy + 2, gx1, cy + 2, look(kFrameDark));
+            paint_nine_slice(surface, themes::hombre::grip_horizontal,
+                             Rect{gx0, cy - 2, gx1, cy + 2}, look, 0);
         }
     } else if (horiz_only && kw >= 12) {
         i32 gy0 = knob.y0 + 2 <= knob.y1 - 2 ? knob.y0 + 2 : knob.y0 + 1;
@@ -234,11 +219,19 @@ void draw_knob(const Surface& surface, const Look& look, const Rect& knob, u16 p
             gy1 = cy + 2;
         }
         if (gy0 <= gy1) {
-            fill(surface, cx - 2, gy0, cx - 2, gy1, look(kFrameDark));
-            fill(surface, cx, gy0, cx, gy1, look(kFrameDark));
-            fill(surface, cx + 2, gy0, cx + 2, gy1, look(kFrameDark));
+            paint_nine_slice(surface, themes::hombre::grip_vertical,
+                             Rect{cx - 2, gy0, cx + 2, gy1}, look, 0);
         }
     }
+}
+
+u8 modern_bar_pen(u32 row, u32 rows, bool active) {
+    if (rows == 0) {
+        return active ? kActiveBar0 : kInactiveBar0;
+    }
+    const NineSlice& slice =
+        active ? themes::hombre::bar_active : themes::hombre::bar_inactive;
+    return chrome_pen_of_role(slice.pixels[(row * slice.height) / rows]);
 }
 
 void draw_modern_bar(const Surface& surface, const Look& look, const WindowChrome& w,
@@ -261,14 +254,12 @@ void draw_modern_bar(const Surface& surface, const Look& look, const WindowChrom
         fill(surface, left, 1, right, 1, look(kFrameLight));
     }
 
-    const u8 base = w.active ? kActiveBar0 : kInactiveBar0;
-    const i32 steps = w.active ? 8 : 6;
-    const i32 rows = line - 2;
+    const u32 rows = static_cast<u32>(line - 2);
     for (i32 y = 2; y < line; ++y) {
-        const i32 step = ((y - 2) * steps) / rows;
         const i32 row_left = (rounded && y == 2) ? 2 : left;
         const i32 row_right = (rounded && y == 2) ? w.width - 3 : right;
-        fill(surface, row_left, y, row_right, y, look(static_cast<u8>(base + step)));
+        fill(surface, row_left, y, row_right, y,
+             look(modern_bar_pen(static_cast<u32>(y - 2), rows, w.active)));
     }
     fill(surface, left, line, right, line, look(kFrameDark));
 
@@ -335,7 +326,8 @@ void draw_modern_frame(const Surface& surface, const Look& look, const WindowChr
         }
 
         if ((w.flags & ndk::WFLG_SIZEGADGET) != 0) {
-            draw_size_gadget(surface, look, w.width, w.height, kFrameDark);
+            draw_size_gadget(surface, look, w.width, w.height, kFrameDark,
+                             themes::hombre::size_gadget);
         }
     }
 }
@@ -348,17 +340,13 @@ void draw_depth_button(const Surface& surface, const Look& look, i32 width,
                        const Metrics& metrics, bool active, bool pressed) {
     const Rect box = depth_button_box(width, metrics);
     draw_bar_button_body(surface, look, box, pressed);
-    const u8 line = look(pressed ? kFrameLight : (active ? kFrameDark : kTitleInactive));
+    const u8 line =
+        static_cast<u8>(pressed ? kFrameLight : (active ? kFrameDark : kTitleInactive));
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    const Rect behind{cx - 3, cy - 3, cx + 1, cy + 1};
-    if (pressed) {
-        // The sheet behind lets the held body's shading show through.
-        paint_outline_box(surface, behind, line);
-    } else {
-        draw_frame_box(surface, behind, look(kKnob2), line);
-    }
-    draw_frame_box(surface, Rect{cx - 1, cy - 1, cx + 3, cy + 3}, look(kFrameLight), line);
+    paint_nine_slice(surface,
+                     pressed ? themes::hombre::depth_pressed : themes::hombre::depth_normal,
+                     Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look, line);
 }
 
 void paint_outline_box(const Surface& surface, const Rect& box, u8 pen) {
@@ -584,15 +572,22 @@ void os4_zoom_button(const Surface& surface, const Look& look, const Rect& box, 
 void el_depth_button(const Surface& surface, const Look& look, i32 width,
                      const Metrics& metrics, bool active, bool pressed) {
     const Rect box = depth_button_box(width, metrics);
-    paint_sheets(surface, box,
-                 look(pressed ? kActiveBar4 : (active ? kFrameDark : kKnob2)), false, 0, true,
-                 look(kInactiveBar0));
+    const i32 cx = (box.x0 + box.x1) / 2;
+    const i32 cy = (box.y0 + box.y1) / 2;
+    const u8 line =
+        static_cast<u8>(pressed ? kActiveBar4 : (active ? kFrameDark : kKnob2));
+    paint_nine_slice(surface, themes::elementary::depth_button,
+                     Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look, line);
 }
 
 void el_zoom_button(const Surface& surface, const Look& look, const Rect& box, bool active,
                     bool pressed) {
-    paint_zoom_sheet(surface, box,
-                     look(pressed ? kActiveBar4 : (active ? kFrameDark : kKnob2)), false, 0, 0);
+    const i32 cx = (box.x0 + box.x1) / 2;
+    const i32 cy = (box.y0 + box.y1) / 2;
+    const u8 line =
+        static_cast<u8>(pressed ? kActiveBar4 : (active ? kFrameDark : kKnob2));
+    paint_nine_slice(surface, themes::elementary::zoom_button,
+                     Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look, line);
 }
 
 void el_close_button(const Surface& surface, const Look& look, const Metrics& metrics,
@@ -608,7 +603,7 @@ void el_close_button(const Surface& surface, const Look& look, const Metrics& me
                    kTrack, pressed ? kInactiveBar5 : kInactiveBar0, ElAa{false, 0});
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    paint_xmark(surface, cx - 2, cy - 2, look(active ? kFrameDark : kKnob2));
+    paint_xmark(surface, look, cx - 2, cy - 2, active ? kFrameDark : kKnob2);
 }
 
 // Everything of an OS4 window but the clear and the interior: the outline,
@@ -699,6 +694,16 @@ i32 el_own_start(i32 row) {
     return max_i32(kElTopInsets[row], prev - 1) + 1;
 }
 
+u8 el_bar_pen(u32 row, u32 rows, bool active) {
+    if (rows == 0) {
+        return active ? kActiveBar0 : kInactiveBar2;
+    }
+    const NineSlice& slice =
+        active ? themes::elementary::bar_active : themes::elementary::bar_inactive;
+    const u32 source = active ? (row * slice.height) / rows : 0;
+    return chrome_pen_of_role(slice.pixels[source]);
+}
+
 void el_bar_row(const Surface& surface, const Look& look, i32 width, i32 row, u8 pen,
                 bool rounded) {
     const i32 right = width - 1;
@@ -725,10 +730,10 @@ void draw_el_bar(const Surface& surface, const Look& look, const WindowChrome& w
     // The corners are cut only where the frame is rounded.
     const bool rounded = window_rounded(w, Skin::Elementary);
     el_bar_row(surface, look, w.width, 1, look(kFrameLight), rounded);
+    const u32 rows = static_cast<u32>(line - 2);
     for (i32 y = 2; y < line; ++y) {
-        const u8 pen = w.active
-                           ? static_cast<u8>(kActiveBar0 + ((y - 2) * 3) / (line - 2))
-                           : static_cast<u8>(kInactiveBar2);
+        const u8 pen =
+            el_bar_pen(static_cast<u32>(y - 2), rows, w.active);
         el_bar_row(surface, look, w.width, y, look(pen), rounded);
     }
     fill(surface, 1, line, right - 1, line, look(kTrack));
@@ -775,7 +780,8 @@ void draw_window_body(const Surface& surface, const Look& look, const WindowChro
         }
     }
     if ((w.flags & ndk::WFLG_SIZEGADGET) != 0) {
-        draw_size_gadget(surface, look, w.width, w.height, size_edge);
+        draw_size_gadget(surface, look, w.width, w.height, size_edge,
+                         themes::elementary::size_gadget);
     }
 }
 

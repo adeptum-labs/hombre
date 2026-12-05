@@ -536,8 +536,8 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
                                chrome::kTrack,
                                close->pressed ? chrome::kInactiveBar5 : chrome::kInactiveBar0,
                                chrome::ElAa{true, kAa});
-        chrome::paint_xmark(surface, close->box.x0 + 4, close->box.y0 + 3,
-                            look(chrome::kFrameDark));
+        chrome::paint_xmark(surface, look, close->box.x0 + 4, close->box.y0 + 3,
+                            chrome::kFrameDark);
     }
     surface.text(surface.ctx, kMetrics.font, b.x0 + 19, b.y0 + 3 + kMetrics.font_baseline,
                  look(chrome::kTitleActive), reinterpret_cast<const u8*>(part.text),

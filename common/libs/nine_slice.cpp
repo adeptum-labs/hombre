@@ -40,14 +40,24 @@ i32 source_axis(i32 i, i32 dst, i32 first, i32 last, i32 src) {
     return first + ((i - first) * (src - first - last)) / middle;
 }
 
-u8 role_pen(const Look& look, u8 role, u8 caller_pen) {
-    return look(role == kCallerPen ? caller_pen : chrome_pen_of_role(role));
+i32 role_pen(const Look& look, u8 role, const u8 (&caller_pens)[kCallerPens]) {
+    if (role >= kCallerPen) {
+        const u8 pen = caller_pens[role - kCallerPen];
+        return pen == 0 ? -1 : look(pen);
+    }
+    return look(chrome_pen_of_role(role));
 }
 
 }
 
 void paint_nine_slice(const Surface& surface, const NineSlice& slice, const Rect& box,
                       const Look& look, u8 caller_pen) {
+    const u8 caller_pens[kCallerPens] = {caller_pen, 0, 0, 0};
+    paint_nine_slice(surface, slice, box, look, caller_pens);
+}
+
+void paint_nine_slice(const Surface& surface, const NineSlice& slice, const Rect& box,
+                      const Look& look, const u8 (&caller_pens)[kCallerPens]) {
     const i32 w = box.x1 - box.x0 + 1;
     const i32 h = box.y1 - box.y0 + 1;
     if (w <= 0 || h <= 0) {
@@ -55,7 +65,7 @@ void paint_nine_slice(const Surface& surface, const NineSlice& slice, const Rect
     }
     if (w < slice.min_width || h < slice.min_height) {
         if (slice.small != nullptr) {
-            paint_nine_slice(surface, *slice.small, box, look, caller_pen);
+            paint_nine_slice(surface, *slice.small, box, look, caller_pens);
         } else if (slice.small_pen != 0) {
             paint_outline_box(surface, box, look(slice.small_pen));
         }
@@ -68,7 +78,7 @@ void paint_nine_slice(const Surface& surface, const NineSlice& slice, const Rect
         i32 run_pen = -1;
         for (i32 x = 0; x < w; ++x) {
             const u8 role = source[source_axis(x, w, slice.left, slice.right, slice.width)];
-            const i32 pen = role == 0 ? -1 : role_pen(look, role, caller_pen);
+            const i32 pen = role == 0 ? -1 : role_pen(look, role, caller_pens);
             if (pen == run_pen) {
                 continue;
             }
