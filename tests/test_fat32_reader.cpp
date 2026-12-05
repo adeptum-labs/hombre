@@ -28,6 +28,7 @@
 #include "check.hpp"
 #include "fat32_reader.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -111,13 +112,19 @@ struct Disk {
 };
 
 // A FAT32 volume of `mib` MiB at sector `offset` of its disk image, with
-// `cluster` sectors per cluster.
-std::string make_volume(const char* name, u32 mib, u32 offset, u32 cluster) {
+// `cluster` sectors per cluster and an optional volume label.
+std::string make_volume(const char* name, u32 mib, u32 offset, u32 cluster,
+                        const char* label = "") {
     const std::string image = scratch + "/" + name;
     run("rm -f " + image + " && truncate -s " + std::to_string(mib + 1) + "M " + image);
     const std::string at = image + "@@" + std::to_string(offset * 512);
-    run("mformat -i " + at + " -F -c " + std::to_string(cluster) + " -T " +
-        std::to_string(mib * 2048) + " ::");
+    std::string command = "mformat -i " + at + " -F -c " + std::to_string(cluster) + " -T " +
+                          std::to_string(mib * 2048);
+    if (label[0] != '\0') {
+        command += " -v ";
+        command += label;
+    }
+    run(command + " ::");
     return at;
 }
 
@@ -141,6 +148,46 @@ std::vector<u8> read_back(Disk& disk, u64 offset, const char* name, Fat32Error& 
     std::vector<u8> data(file.size);
     error = reader.read_file(file, data.data(), file.size);
     return data;
+}
+
+u32 u16_at(const std::vector<u8>& bytes, u32 at) {
+    return static_cast<u32>(bytes[at] | bytes[at + 1] << 8);
+}
+
+u32 u32_at(const std::vector<u8>& bytes, u32 at) {
+    return static_cast<u32>(bytes[at]) | static_cast<u32>(bytes[at + 1]) << 8 |
+           static_cast<u32>(bytes[at + 2]) << 16 | static_cast<u32>(bytes[at + 3]) << 24;
+}
+
+// Where the root directory's first cluster lies in the image.
+u64 root_directory_offset(Disk& disk) {
+    const std::vector<u8> bpb = disk.peek(0, 64);
+    const u32 reserved = u16_at(bpb, 14);
+    const u32 fats = bpb[16];
+    const u32 fat_size = u32_at(bpb, 36);
+    const u32 root_cluster = u32_at(bpb, 44);
+    const u32 sectors_per_cluster = bpb[13];
+    const u64 data_start = u64{reserved} + u64{fats} * fat_size;
+    return (data_start + u64{root_cluster - 2} * sectors_per_cluster) * 512;
+}
+
+void collect_name(void* ctx, const char16_t* name, const Fat32File&) {
+    auto& names = *static_cast<std::vector<std::string>*>(ctx);
+    std::string text;
+    for (u32 i = 0; name[i] != u'\0'; ++i) {
+        text.push_back(name[i] <= 0x7F ? static_cast<char>(name[i]) : '?');
+    }
+    names.push_back(text);
+}
+
+std::vector<std::string> list_root_names(Fat32Reader& reader) {
+    std::vector<std::string> names;
+    CHECK_EQ(reader.list_root(&collect_name, &names), Fat32Error::Ok);
+    return names;
+}
+
+bool contains(const std::vector<std::string>& names, const std::string& name) {
+    return std::find(names.begin(), names.end(), name) != names.end();
 }
 
 void reads_a_file_at_a_partition_offset() {
@@ -289,6 +336,50 @@ void stops_at_a_broken_chain() {
     CHECK(out == data);
 }
 
+void lists_long_names_but_not_directories_labels_or_deleted_files() {
+    const std::string volume = make_volume("list.img", 40, 0, 1, "TESTVOL");
+    run("mmd -i " + volume + " ::/DIR");
+    put_file(volume, "a long disk name.adf", pattern(100, 6));
+    put_file(volume, "lower disk.adf", pattern(50, 7));
+    put_file(volume, "GONE.DMS", pattern(10, 8));
+    run("mdel -i " + volume + " ::/GONE.DMS");
+    Disk disk{scratch + "/list.img"};
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::Ok);
+    const std::vector<std::string> names = list_root_names(reader);
+    CHECK_EQ(names.size(), 2u);
+    CHECK(contains(names, "a long disk name.adf"));
+    CHECK(contains(names, "lower disk.adf"));
+    CHECK(!contains(names, "DIR"));
+    CHECK(!contains(names, "GONE.DMS"));
+    CHECK(!contains(names, "TESTVOL"));
+}
+
+void falls_back_to_the_short_name_when_the_long_names_checksum_is_bad() {
+    const std::string volume = make_volume("badlfn.img", 40, 0, 1);
+    put_file(volume, "fallback disk.adf", pattern(64, 9));
+    Disk disk{scratch + "/badlfn.img"};
+    const u64 root = root_directory_offset(disk);
+    std::vector<u8> entries = disk.peek(root, 512);
+    bool patched = false;
+    for (u32 at = 0; at + 32 <= entries.size(); at += 32) {
+        if ((entries[at + 11] & 0x0F) == 0x0F) {
+            entries[at + 13] = static_cast<u8>(entries[at + 13] ^ 0xFF);
+            patched = true;
+        }
+    }
+    CHECK(patched);
+    disk.poke(root, entries);
+
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::Ok);
+    const std::vector<std::string> names = list_root_names(reader);
+    CHECK_EQ(names.size(), 1u);
+    CHECK(!contains(names, "fallback disk.adf"));
+    CHECK(names[0].size() >= 4u && names[0].size() <= 12u);
+    CHECK(names[0].substr(names[0].size() - 4) == std::string(".ADF"));
+}
+
 }
 
 int main() {
@@ -303,6 +394,8 @@ int main() {
     finds_names_past_long_names_and_a_full_first_cluster();
     refuses_what_is_not_fat32();
     stops_at_a_broken_chain();
+    lists_long_names_but_not_directories_labels_or_deleted_files();
+    falls_back_to_the_short_name_when_the_long_names_checksum_is_bad();
     run("rm -f " + scratch + "/*.img " + scratch + "/payload && rmdir " + scratch);
     return check::finish("test_fat32_reader");
 }

@@ -28,10 +28,11 @@
 namespace hombre {
 
 // A small read-only FAT32 reader: enough to find a file in the root
-// directory of a FAT32 volume, such as an EFI system partition, and read it
-// whole. Names are matched by their 8.3 short name, case-insensitively; long
-// names are skipped. It allocates nothing and keeps two sector buffers of
-// its own.
+// directory of a FAT32 volume, such as an EFI system partition, read it
+// whole and list the directory with its long names. A lookup matches the
+// 8.3 short name, case-insensitively; a listing prefers the VFAT long name
+// and falls back to the short one. It allocates nothing and keeps its two
+// sector buffers and the long name it assembles of its own.
 
 // Reads `count` sectors of the disk from `lba` into dest; false on an I/O
 // error.
@@ -81,6 +82,10 @@ struct Fat32File {
     u32 size = 0;
     u8 attributes = 0;
 };
+
+// Gets each file of a directory, by its long name when it has a valid one
+// and by its 8.3 name otherwise.
+using Fat32NameVisitor = void (*)(void* ctx, const char16_t* name, const Fat32File& file);
 
 class Fat32Reader {
 public:
@@ -192,6 +197,66 @@ public:
         return Fat32Error::BadChain;
     }
 
+    // Visits the ordinary files of the root directory. A long name is used
+    // when its entries are complete and match the short entry's checksum;
+    // otherwise the 8.3 name, with its dot, stands in. Directories, volume
+    // labels and deleted entries are skipped.
+    Fat32Error list_root(Fat32NameVisitor visit, void* ctx) {
+        if (!mounted_ || visit == nullptr) {
+            return Fat32Error::BadGeometry;
+        }
+        reset_long_name();
+        u32 cluster = root_cluster_;
+        for (u32 visited = 0; visited <= cluster_count_; ++visited) {
+            for (u32 s = 0; s < sectors_per_cluster_; ++s) {
+                if (!device_.read(device_.ctx, cluster_lba(cluster) + s, 1, sector_)) {
+                    return Fat32Error::ReadFailed;
+                }
+                for (u32 at = 0; at < sector_bytes_; at += 32) {
+                    const u8* entry = sector_ + at;
+                    if (entry[0] == 0x00) {
+                        return Fat32Error::Ok;
+                    }
+                    const u8 attributes = entry[11];
+                    if (entry[0] == 0xE5) {
+                        reset_long_name();
+                        continue;
+                    }
+                    if ((attributes & 0x0F) == 0x0F) {
+                        add_long_entry(entry);
+                        continue;
+                    }
+                    if ((attributes & 0x08) != 0 || (attributes & 0x10) != 0) {
+                        reset_long_name();
+                        continue;
+                    }
+                    Fat32File file;
+                    file.first_cluster = u32{u16_at(entry + 20)} << 16 | u16_at(entry + 26);
+                    file.size = u32_at(entry + 28);
+                    file.attributes = attributes;
+                    char16_t short_text[13];
+                    if (long_name_complete(entry)) {
+                        visit(ctx, long_name_, file);
+                    } else {
+                        short_name_text(entry, short_text);
+                        visit(ctx, short_text, file);
+                    }
+                    reset_long_name();
+                }
+            }
+            u32 next = 0;
+            const Fat32Error error = next_cluster(cluster, next);
+            if (error != Fat32Error::Ok) {
+                return error;
+            }
+            if (next == 0) {
+                return Fat32Error::Ok;
+            }
+            cluster = next;
+        }
+        return Fat32Error::BadChain;
+    }
+
     // Reads the whole file into dest, which holds capacity bytes. Clusters
     // that follow each other on the disk are read in one request.
     Fat32Error read_file(const Fat32File& file, u8* dest, u32 capacity) {
@@ -255,6 +320,101 @@ private:
     static u32 u32_at(const u8* p) {
         return static_cast<u32>(p[0]) | static_cast<u32>(p[1]) << 8 |
                static_cast<u32>(p[2]) << 16 | static_cast<u32>(p[3]) << 24;
+    }
+
+    static constexpr u32 kLongNameChars = 255;
+    static constexpr u32 kLongNameEntries = kLongNameChars / 13 + 1;
+
+    void reset_long_name() {
+        long_name_active_ = false;
+        long_name_checksum_ = 0;
+        long_name_next_ = 0;
+        long_name_end_ = 0;
+    }
+
+    // Adds one VFAT long name entry: the first carries the end-of-name flag
+    // and the highest sequence number, the ones after it count down.
+    bool add_long_entry(const u8* entry) {
+        const u8 sequence = entry[0] & 0x1F;
+        const bool last = (entry[0] & 0x40) != 0;
+        if (sequence == 0 || sequence > kLongNameEntries) {
+            reset_long_name();
+            return false;
+        }
+        if (last) {
+            long_name_active_ = true;
+            long_name_checksum_ = entry[13];
+            long_name_next_ = sequence - 1;
+            long_name_end_ = sequence * 13;
+        } else {
+            if (!long_name_active_ || sequence != long_name_next_ ||
+                entry[13] != long_name_checksum_) {
+                reset_long_name();
+                return false;
+            }
+            long_name_next_ = sequence - 1;
+        }
+        const u32 base = (sequence - 1) * 13;
+        for (u32 chunk = 0; chunk < 3; ++chunk) {
+            const u32 offset = chunk == 0 ? 1 : chunk == 1 ? 14 : 28;
+            const u32 start = chunk == 0 ? 0 : chunk == 1 ? 5 : 11;
+            const u32 chars = chunk == 0 ? 5 : chunk == 1 ? 6 : 2;
+            for (u32 i = 0; i < chars; ++i) {
+                const u32 index = base + start + i;
+                const u16 c = u16_at(entry + offset + i * 2);
+                if (index >= kLongNameChars) {
+                    if (c != 0) {
+                        reset_long_name();
+                        return false;
+                    }
+                    continue;
+                }
+                long_name_[index] = static_cast<char16_t>(c);
+            }
+        }
+        return true;
+    }
+
+    // The VFAT checksum of the eleven name bytes a long name belongs to.
+    static u8 short_name_checksum(const u8* entry) {
+        u8 sum = 0;
+        for (u32 i = 0; i < 11; ++i) {
+            sum = static_cast<u8>(((sum & 1) << 7) + (sum >> 1) + entry[i]);
+        }
+        return sum;
+    }
+
+    bool long_name_complete(const u8* short_entry) {
+        if (!long_name_active_ || long_name_next_ != 0 ||
+            short_name_checksum(short_entry) != long_name_checksum_) {
+            return false;
+        }
+        long_name_[long_name_end_ < kLongNameChars ? long_name_end_ : kLongNameChars] = u'\0';
+        return long_name_[0] != u'\0';
+    }
+
+    // The short entry's 8.3 name with its dot, trailing spaces dropped.
+    static void short_name_text(const u8* entry, char16_t* out) {
+        u32 base = 8;
+        while (base > 0 && entry[base - 1] == ' ') {
+            --base;
+        }
+        u32 extension = 3;
+        while (extension > 0 && entry[8 + extension - 1] == ' ') {
+            --extension;
+        }
+        u32 at = 0;
+        for (u32 i = 0; i < base; ++i) {
+            const u8 c = i == 0 && entry[0] == 0x05 ? 0xE5 : entry[i];
+            out[at++] = static_cast<char16_t>(c);
+        }
+        if (extension > 0) {
+            out[at++] = u'.';
+            for (u32 i = 0; i < extension; ++i) {
+                out[at++] = static_cast<char16_t>(entry[8 + i]);
+            }
+        }
+        out[at] = u'\0';
     }
 
     static char upper(char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c; }
@@ -362,6 +522,11 @@ private:
     u32 root_cluster_ = 0;
     u32 fat_sector_ = ~0u;
     bool mounted_ = false;
+    bool long_name_active_ = false;
+    u8 long_name_checksum_ = 0;
+    u8 long_name_next_ = 0;
+    u32 long_name_end_ = 0;
+    char16_t long_name_[kLongNameChars + 1]{};
     alignas(16) u8 sector_[kMaxSectorBytes]{};
     alignas(16) u8 fat_[kMaxSectorBytes]{};
 };
