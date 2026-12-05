@@ -605,10 +605,30 @@ void floppy_reload(Dos* dos, u32 n) {
     remember_image(n, image);
 }
 
+// A boot that starts nothing still drives the screen with the chosen driver,
+// so a machine without a system disk can show whether it works.
+void take_sad_disk_display(const BootInfo& info) {
+    gfx_select::select(g80::g80_display_probe(info));
+    if (!gfx_select::display_native()) {
+        return;
+    }
+    const bool log_shown = boot_log::shown();
+    boot_log::stop_drawing();
+    Framebuffer fb;
+    if (gfx_select::take_over_display(make_framebuffer(info), fb)) {
+        set_scanout_framebuffer(fb);
+        boot_log::set_screen(fb);
+    }
+    if (log_shown) {
+        boot_log::show();
+    }
+}
+
 // Takes the screen over from the splash for the sad disk, unless the boot
 // log is already on it.
 Framebuffer start_sad_disk(const BootInfo& info) {
     splash_end();
+    take_sad_disk_display(info);
     Framebuffer fb = make_framebuffer(info);
     if (!boot_log::shown()) {
         fb.fill_rect(0, 0, fb.width(), fb.height(), 0x000000);

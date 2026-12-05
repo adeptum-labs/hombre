@@ -58,7 +58,8 @@ bool display_native();
 // so the reason can be read; fb then stays the loader's. A careful boot
 // (Ctrl held in the loader) also stops for a key before the takeover and
 // keeps the native mode only when a key confirms it within ten seconds.
-// Call with the boot log no longer drawing; it leaves it so.
+// Call with the boot log no longer drawing; it leaves it so. Once the panel
+// is taken over, a later call hands back the framebuffer it is given.
 bool take_over_display(const Framebuffer& firmware, Framebuffer& fb);
 
 // The guest's window in video memory, when the 2D engine was chosen; bytes

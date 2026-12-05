@@ -56,6 +56,7 @@ struct State {
     bool attempted = false;
     bool engine = false;
     bool careful = false;
+    bool taken = false;
     MmioMapper* mmio = nullptr;
     G80Probe probe{};
     u64 page_linear = 0;
@@ -218,6 +219,10 @@ bool take_over_display(const Framebuffer& firmware, Framebuffer& fb) {
     if (!state.display) {
         return false;
     }
+    // Asked once: the caller already draws in the native mode.
+    if (state.taken) {
+        return true;
+    }
     if (state.careful) {
         g80::g80_display_log_probe();
         serial::write("display: careful boot, press a key to take the panel over\n");
@@ -228,6 +233,7 @@ bool take_over_display(const Framebuffer& firmware, Framebuffer& fb) {
         if (!pressed) {
             serial::write("display: no keyboard, firmware mode kept\n");
             state.display = false;
+            state.attempted = true;
             return false;
         }
     }
@@ -237,6 +243,7 @@ bool take_over_display(const Framebuffer& firmware, Framebuffer& fb) {
         // The engine draws only beside a display this kernel drives.
         raster::set_accel(nullptr, nullptr);
         state.engine = false;
+        state.attempted = true;
         const bool kept = g80::g80_display_firmware_mode_kept();
         serial::write(kept ? "display: g84 failed, firmware mode kept; press a key\n"
                            : "display: g84 failed and its rollback too\n");
@@ -251,6 +258,7 @@ bool take_over_display(const Framebuffer& firmware, Framebuffer& fb) {
         boot_log::stop_drawing();
         if (!kept) {
             state.display = false;
+            state.attempted = true;
             const bool restored = g80::g80_display_restore_vesa();
             serial::write(restored ? "display: no key, firmware mode restored; press a key\n"
                                    : "display: no key, and the firmware mode did not return\n");
@@ -260,6 +268,7 @@ bool take_over_display(const Framebuffer& firmware, Framebuffer& fb) {
         serial::write("display: g84 mode kept\n");
     }
     fb = native;
+    state.taken = true;
     return true;
 }
 
