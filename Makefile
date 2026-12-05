@@ -125,7 +125,7 @@ KCXX      := g++
 KLD       := ld.bfd
 KCXXFLAGS := -std=c++23 -O2 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector \
              -fno-pic -fno-pie -mno-red-zone -mcmodel=kernel -mno-sse -mno-mmx -nostdlib \
-             -Wall -Wextra -Werror -MMD -MP $(KCXXEXTRA)
+             -Wall -Wextra -Werror -MMD -MP -I$(BUILD) $(KCXXEXTRA)
 KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000
 # x86-64 patches run on their caller's stack in ring 0, where no FPU state
 # is saved.
@@ -153,6 +153,19 @@ COMMON_SRC  := $(filter-out common/mem.cpp,$(wildcard common/*.cpp common/libs/*
                     common/hardware/*.cpp))
 COMMON_KOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/%.o)
 COMMON_HOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/host/%.o)
+
+# The theme pictures and the constexpr header the build compiles them into.
+THEME_MANIFESTS := $(wildcard themes/*/theme.json)
+THEME_PICTURES  := $(wildcard themes/*/*.png)
+THEME_HEADER    := $(BUILD)/chrome_themes.hpp
+
+$(THEME_HEADER): tools/mktheme.py common/libs/chrome_palette.hpp $(THEME_MANIFESTS) \
+                 $(THEME_PICTURES)
+	@mkdir -p $(@D)
+	python3 -I tools/mktheme.py --out $@
+
+$(BUILD)/common/libs/chrome_skins.o $(BUILD)/host/common/libs/chrome_skins.o: \
+    $(THEME_HEADER)
 
 # The PNG and JPEG decoder lives below common/image/, outside the COMMON_SRC
 # glob. Its C parts build once per target; the kernel additionally gets the
@@ -1371,7 +1384,7 @@ endif
 # host compiler under the sanitizers and run in turn.
 HOSTCXX      := g++
 HOSTCXXFLAGS := -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
-                -fno-sanitize-recover=undefined -Icommon -Ikernel -I. -Itools -MMD -MP
+                -fno-sanitize-recover=undefined -Icommon -Ikernel -I. -Itools -I$(BUILD) -MMD -MP
 HOSTCC       := gcc
 HOSTCFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
                 -fno-sanitize-recover=undefined -MMD -MP
@@ -1382,7 +1395,7 @@ $(BUILD)/host/common/%.o: common/%.cpp
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) -c $< -o $@
 
-$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ)
+$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(THEME_HEADER)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
 

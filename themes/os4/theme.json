@@ -1,0 +1,102 @@
+{
+  "elements": {
+    "face_normal": {
+      "image": "face_normal.png",
+      "slice": [2, 2, 2, 2],
+      "min": [5, 5],
+      "small": "outline:kFrameDark"
+    },
+    "face_pressed": {
+      "image": "face_pressed.png",
+      "slice": [2, 2, 2, 2],
+      "min": [5, 5],
+      "small": "outline:kFrameDark"
+    },
+    "face_selected": {
+      "image": "face_selected.png",
+      "slice": [2, 2, 2, 2],
+      "min": [5, 5],
+      "small": "outline:kFrameDark"
+    },
+    "face_normal_plain": {
+      "image": "face_normal_plain.png",
+      "slice": [2, 2, 2, 2],
+      "min": [5, 5],
+      "small": "outline:kFrameDark"
+    },
+    "face_pressed_plain": {
+      "image": "face_pressed_plain.png",
+      "slice": [2, 2, 2, 2],
+      "min": [5, 5],
+      "small": "outline:kFrameDark"
+    },
+    "face_selected_plain": {
+      "image": "face_selected_plain.png",
+      "slice": [2, 2, 2, 2],
+      "min": [5, 5],
+      "small": "outline:kFrameDark"
+    },
+    "field": {
+      "image": "field.png",
+      "slice": [2, 2, 2, 2],
+      "min": [5, 5],
+      "small": "outline:kFrameDark"
+    },
+    "field_plain": {
+      "image": "field_plain.png",
+      "slice": [2, 2, 2, 2],
+      "min": [5, 5],
+      "small": "outline:kFrameDark"
+    },
+    "sunken": {
+      "image": "sunken.png",
+      "slice": [1, 1, 1, 1],
+      "min": [1, 1]
+    },
+    "sunken_plain": {
+      "image": "sunken_plain.png",
+      "slice": [1, 1, 1, 1],
+      "min": [1, 1]
+    },
+    "knob_x": {
+      "image": "knob_x.png",
+      "slice": [1, 1, 1, 1],
+      "min": [4, 4],
+      "small": "outline:kFrameDark"
+    },
+    "knob_x_held": {
+      "image": "knob_x_held.png",
+      "slice": [1, 1, 1, 1],
+      "min": [4, 4],
+      "small": "outline:kFrameDark"
+    },
+    "knob_y": {
+      "image": "knob_y.png",
+      "slice": [1, 1, 1, 1],
+      "min": [4, 4],
+      "small": "outline:kFrameDark"
+    },
+    "knob_y_held": {
+      "image": "knob_y_held.png",
+      "slice": [1, 1, 1, 1],
+      "min": [4, 4],
+      "small": "outline:kFrameDark"
+    },
+    "knob_bevel": {
+      "image": "knob_bevel.png",
+      "slice": [2, 2, 2, 2],
+      "min": [4, 4],
+      "small": "outline:kFrameDark"
+    },
+    "knob_grip_x": {
+      "image": "knob_grip_x.png",
+      "slice": [0, 0, 0, 0],
+      "min": [5, 3]
+    },
+    "knob_grip_y": {
+      "image": "knob_grip_y.png",
+      "slice": [0, 0, 0, 0],
+      "min": [3, 5]
+    }
+  }
+}

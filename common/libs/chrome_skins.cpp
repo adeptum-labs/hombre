@@ -24,6 +24,10 @@
 #include "chrome_skins.hpp"
 
 #include "chrome_palette.hpp"
+#include "nine_slice.hpp"
+
+// The pictures build on the NineSlice declared above.
+#include "chrome_themes.hpp"
 
 namespace hombre::chrome {
 
@@ -92,113 +96,48 @@ void set_theme(Theme value) {
 
 void os4_face(const Surface& surface, const Look& look, const Rect& box, Os4State state,
               bool face_rows) {
-    const i32 w = box.x1 - box.x0 + 1;
-    const i32 h = box.y1 - box.y0 + 1;
-    paint_outline_box(surface, box, look(kFrameDark));
-    if (w < 5 || h < 5) {
-        return;
-    }
-    if (face_rows) {
-        const i32 rows = h - 4;
-        for (i32 i = 0; i < rows; ++i) {
-            const u8 pen = state == Os4State::Normal
-                               ? static_cast<u8>(kInactiveBar0 + 5 - (i * 3) / rows)
-                           : state == Os4State::Pressed
-                               ? static_cast<u8>(kInactiveBar3 + (i * 3) / rows)
-                               : static_cast<u8>(kActiveBar4 - (i * 3) / rows);
-            fill(surface, box.x0 + 2, box.y0 + 2 + i, box.x1 - 2, box.y0 + 2 + i, look(pen));
-        }
-    }
-    const u8 br = look(state == Os4State::Normal ? kTrack
-                     : state == Os4State::Pressed ? kFrameLight
-                                                  : kActiveBar6);
-    const u8 tl = look(state == Os4State::Normal ? kFrameLight
-                     : state == Os4State::Pressed ? kTrack
-                                                  : kActiveBar0);
-    fill(surface, box.x0 + 1, box.y1 - 1, box.x1 - 1, box.y1 - 1, br);
-    fill(surface, box.x1 - 1, box.y0 + 1, box.x1 - 1, box.y1 - 1, br);
-    fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y0 + 1, tl);
-    fill(surface, box.x0 + 1, box.y0 + 1, box.x0 + 1, box.y1 - 1, tl);
+    const NineSlice& slice =
+        face_rows ? (state == Os4State::Normal     ? themes::os4::face_normal
+                     : state == Os4State::Pressed  ? themes::os4::face_pressed
+                                                   : themes::os4::face_selected)
+                  : (state == Os4State::Normal     ? themes::os4::face_normal_plain
+                     : state == Os4State::Pressed  ? themes::os4::face_pressed_plain
+                                                   : themes::os4::face_selected_plain);
+    paint_nine_slice(surface, slice, box, look, 0);
 }
 
 void os4_field(const Surface& surface, const Look& look, const Rect& box, bool has_paper,
                u8 paper) {
-    const i32 w = box.x1 - box.x0 + 1;
-    const i32 h = box.y1 - box.y0 + 1;
-    if (w < 5 || h < 5) {
-        paint_outline_box(surface, box, look(kFrameDark));
-        return;
-    }
-    const u8 dark = look(kTrack);
-    const u8 light = look(kFrameLight);
-    fill(surface, box.x0, box.y0, box.x1, box.y0, dark);
-    fill(surface, box.x0, box.y0, box.x0, box.y1, dark);
-    fill(surface, box.x1, box.y0, box.x1, box.y1, light);
-    fill(surface, box.x0 + 1, box.y1, box.x1, box.y1, light);
-    paint_outline_box(surface, Rect{box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1},
-                      look(kFrameDark));
-    if (has_paper) {
-        fill(surface, box.x0 + 2, box.y0 + 2, box.x1 - 2, box.y1 - 2, look(paper));
-    }
+    paint_nine_slice(surface, has_paper ? themes::os4::field : themes::os4::field_plain, box,
+                     look, paper);
 }
 
 void os4_sunken(const Surface& surface, const Look& look, const Rect& box, bool has_paper,
                 u8 paper) {
-    const u8 dark = look(kTrack);
-    const u8 light = look(kFrameLight);
-    fill(surface, box.x0, box.y0, box.x1, box.y0, dark);
-    fill(surface, box.x0, box.y0, box.x0, box.y1, dark);
-    fill(surface, box.x1, box.y0, box.x1, box.y1, light);
-    fill(surface, box.x0 + 1, box.y1, box.x1, box.y1, light);
-    if (has_paper) {
-        fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1, look(paper));
-    }
+    paint_nine_slice(surface, has_paper ? themes::os4::sunken : themes::os4::sunken_plain, box,
+                     look, paper);
 }
 
 void os4_knob(const Surface& surface, const Look& look, const Rect& box, bool along_x,
               bool held) {
+    const NineSlice& slice =
+        along_x ? (held ? themes::os4::knob_x_held : themes::os4::knob_x)
+                : (held ? themes::os4::knob_y_held : themes::os4::knob_y);
+    paint_nine_slice(surface, slice, box, look, 0);
     const i32 w = box.x1 - box.x0 + 1;
     const i32 h = box.y1 - box.y0 + 1;
-    paint_outline_box(surface, box, look(kFrameDark));
     if (w < 4 || h < 4) {
         return;
     }
-    const auto pen = [&](i32 i, i32 n) {
-        return held ? static_cast<u8>(kActiveBar3 - (i * 3) / n)
-                    : static_cast<u8>(kKnob2 - (i * 3) / n);
-    };
-    if (along_x) {
-        const i32 rows = h - 2;
-        for (i32 i = 0; i < rows; ++i) {
-            fill(surface, box.x0 + 1, box.y0 + 1 + i, box.x1 - 1, box.y0 + 1 + i,
-                 look(pen(i, rows)));
-        }
-    } else {
-        const i32 columns = w - 2;
-        for (i32 i = 0; i < columns; ++i) {
-            fill(surface, box.x0 + 1 + i, box.y0 + 1, box.x0 + 1 + i, box.y1 - 1,
-                 look(pen(i, columns)));
-        }
-    }
-    fill(surface, box.x0 + 1, box.y1 - 1, box.x1 - 1, box.y1 - 1, look(kTrack));
-    fill(surface, box.x1 - 1, box.y0 + 1, box.x1 - 1, box.y1 - 1, look(kTrack));
-    const u8 light = look(kFrameLight);
-    fill(surface, box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y0 + 1, light);
-    fill(surface, box.x0 + 1, box.y0 + 1, box.x0 + 1, box.y1 - 1, light);
+    paint_nine_slice(surface, themes::os4::knob_bevel, box, look, 0);
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    const u8 line = look(kFrameDark);
-    constexpr i32 kGripSteps[3] = {-2, 0, 2};
     if (along_x && w >= 12 && h >= 6) {
-        for (const i32 dx : kGripSteps) {
-            fill(surface, cx + dx, cy - 1, cx + dx, cy - 1, line);
-            fill(surface, cx + dx, cy + 1, cx + dx, cy + 1, line);
-        }
+        paint_nine_slice(surface, themes::os4::knob_grip_x,
+                         Rect{cx - 2, cy - 1, cx + 2, cy + 1}, look, 0);
     } else if (!along_x && h >= 12 && w >= 6) {
-        for (const i32 dy : kGripSteps) {
-            fill(surface, cx - 1, cy + dy, cx - 1, cy + dy, line);
-            fill(surface, cx + 1, cy + dy, cx + 1, cy + dy, line);
-        }
+        paint_nine_slice(surface, themes::os4::knob_grip_y,
+                         Rect{cx - 1, cy - 2, cx + 1, cy + 2}, look, 0);
     }
 }
 
