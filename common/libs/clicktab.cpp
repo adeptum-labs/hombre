@@ -83,7 +83,6 @@ constexpr u32 kGmKeyGoActive = 9;
 constexpr u32 kGmKeyGoInactive = 10;
 constexpr u32 kGmrKeyActive = 1u << 4;
 constexpr u32 kGmrKeyVerify = 1u << 5;
-constexpr u8 kIeClassTimer = 0x04;
 
 // The instance data of the class, after gadgetclass's ExtGadget.
 constexpr u32 kDataOffset = ExtGadget_SIZEOF;
@@ -937,9 +936,7 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         const u32 kind = b.r8(event + ie_Class);
         const u32 code = b.r16(event + ie_Code);
         const u32 qualifier = b.r16(event + ie_Qualifier);
-        if (kind == kIeClassTimer) {
-            return GMR_MEACTIVE;
-        }
+        // Timer ticks and every other event but the mouse's change nothing.
         if (kind != IECLASS_RAWMOUSE) {
             return GMR_MEACTIVE;
         }

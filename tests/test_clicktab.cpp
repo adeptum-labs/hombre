@@ -462,6 +462,9 @@ void a_press_strums_and_selects_on_release() {
     CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 0u);
 
     CHECK_EQ(go_active(rig, object, 65, 8), GMR_MEACTIVE);
+    // A timer tick and a pointer position change nothing.
+    CHECK_EQ(handle_input(rig, object, 0x06, IECODE_NOBUTTON, 300, 8), GMR_MEACTIVE);
+    CHECK_EQ(handle_input(rig, object, 0x04, IECODE_NOBUTTON, 300, 8), GMR_MEACTIVE);
     CHECK_EQ(handle_input(rig, object, IECLASS_RAWMOUSE, IECODE_LBUTTON, 115, 8),
              GMR_MEACTIVE);
     rig.r.put32(kTermination, 0xFFFFFFFFu);
