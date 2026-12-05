@@ -30,9 +30,24 @@
 
 namespace hombre {
 
+// The BootInfo flags the keys held at start give. shift_state is what INT
+// 16h AH=02h returns in AL: bit 2 is Ctrl, bit 3 Alt. Alt keeps every GPU
+// driver off; Ctrl asks for a careful boot of the G84 display driver.
+constexpr u32 boot_key_flags(u32 shift_state) {
+    u32 flags = 0;
+    if ((shift_state & 0x08) != 0) {
+        flags |= kBootFlagForceVesa;
+    }
+    if ((shift_state & 0x04) != 0) {
+        flags |= kBootFlagCareful;
+    }
+    return flags;
+}
+
 struct DisplayChoice {
     bool found = false;
     bool force_vesa = false;
+    bool careful = false;
     u16 mode = 0;
     FramebufferInfo fb{};
     // The bytes of the framebuffer the kernel draws in.

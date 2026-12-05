@@ -256,7 +256,8 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     info->kernel_phys_start = kernel_start;
     info->kernel_phys_end = kernel_end;
     info->ap_trampoline_phys = trampoline;
-    info->flags = display.force_vesa ? kBootFlagForceVesa : 0;
+    info->flags = (display.force_vesa ? kBootFlagForceVesa : 0) |
+                  (display.careful ? kBootFlagCareful : 0);
     info->edid_bytes = display.edid_bytes;
     __builtin_memcpy(info->edid, display.edid, sizeof info->edid);
 

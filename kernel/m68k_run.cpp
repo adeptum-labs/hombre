@@ -622,8 +622,7 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
     splash_progress(kSplashKernelSteps, kSplashKernelSteps);
     splash_end();
     Framebuffer fb = make_framebuffer(info);
-    const bool native_display =
-        gfx_select::display_native() && g80::g80_display_take_over(fb);
+    const bool native_display = gfx_select::take_over_display(make_framebuffer(info), fb);
     if (native_display) {
         follow_g84_scanout(fb);
     }

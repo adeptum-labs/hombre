@@ -76,6 +76,10 @@ inline constexpr u64 boot_info_magic = 0x484F4D4252450001ull;
 inline constexpr u32 boot_info_version = 3;
 
 inline constexpr u32 kBootFlagForceVesa = 1u << 0;
+// Ctrl held at boot: the G84 display driver stops for a key before it takes
+// the panel over, keeps its mode only when a key confirms it, and the 2D
+// engine stays off.
+inline constexpr u32 kBootFlagCareful = 1u << 1;
 inline constexpr u32 kBootInfoEdidBytes = 128;
 
 // What the loader passes to kmain. Every pointer in it is a virtual address
@@ -98,7 +102,7 @@ struct BootInfo {
     u64 kernel_phys_start;
     u64 kernel_phys_end;
     u64 ap_trampoline_phys;
-    u32 flags;  // kBootFlagForceVesa when the loader saw Alt held
+    u32 flags;  // kBootFlagForceVesa (Alt held), kBootFlagCareful (Ctrl held)
     u32 edid_bytes;  // kBootInfoEdidBytes when edid holds a valid block
     u8 edid[kBootInfoEdidBytes];
 };

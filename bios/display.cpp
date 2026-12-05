@@ -62,9 +62,14 @@ DisplayChoice choose_display() {
     BiosRegs keyboard{};
     keyboard.eax = 0x0200;
     bios_call(0x16, &keyboard);
-    if ((keyboard.eax & 0x08) != 0) {
+    const u32 keys = boot_key_flags(keyboard.eax & 0xFF);
+    if ((keys & kBootFlagForceVesa) != 0) {
         choice.force_vesa = true;
         bios_log::write("bios: Alt held, no GPU driver\n");
+    }
+    if ((keys & kBootFlagCareful) != 0) {
+        choice.careful = true;
+        bios_log::write("bios: Ctrl held, careful boot\n");
     }
     __builtin_memcpy(vbe_info, "VBE2", 4);
     BiosRegs regs{};

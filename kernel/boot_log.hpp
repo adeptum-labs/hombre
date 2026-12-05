@@ -109,6 +109,27 @@ constexpr u32 boot_log_scale(u32 width, u32 height) {
     return 1;
 }
 
+// Whether a HID boot keyboard report presses a key that the report before it
+// did not hold. Shift, Ctrl and Alt alone do not count: one held since the
+// loader would otherwise answer a question nobody has seen yet.
+constexpr bool key_newly_down(const u8 (&before)[8], const u8 (&now)[8]) {
+    for (u32 i = 2; i < 8; ++i) {
+        if (now[i] <= 3) {  // no key, or a rollover or error code
+            continue;
+        }
+        bool held = false;
+        for (u32 j = 2; j < 8; ++j) {
+            if (before[j] == now[i]) {
+                held = true;
+            }
+        }
+        if (!held) {
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace boot_log {
 
 // Starts recording every character the serial console writes. Call it at the
@@ -142,6 +163,11 @@ void key_report(const u8 report[8]);
 // more key press, then returns. Does nothing unless Shift showed the log,
 // and nothing when no keyboard is ready.
 void wait_after_hardware_report();
+
+// Waits for a key other than Shift, Ctrl or Alt to go down, for good when
+// timeout_us is 0. True when one did; false when the time ran out or no
+// keyboard is ready, which never waits.
+bool wait_key(u64 timeout_us);
 
 // Lets Shift show the log again for a sad disk, which can follow the Amiga
 // display.

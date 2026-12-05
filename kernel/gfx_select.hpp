@@ -25,6 +25,7 @@
 
 #include "../common/boot_info.hpp"
 #include "../common/gfx/accel2d.hpp"
+#include "framebuffer.hpp"
 
 // The one place that chooses the graphics drivers at boot: the G84's 2D
 // engine or the CPU, and the G84's display or the firmware's mode. Everything
@@ -41,7 +42,8 @@ namespace gfx_select {
 inline constexpr bool kEnable2d = true;
 
 // Finds and maps the G84 once, before anything probes it. With the boot
-// flag that forces the firmware mode it maps nothing and chooses no GPU.
+// flag that forces the firmware mode it maps nothing and chooses no GPU;
+// with the careful boot flag the 2D engine stays off.
 void start(const BootInfo& info, MmioMapper& mmio);
 
 // Picks the drivers from the probes done so far, prepares the 2D window and
@@ -49,6 +51,15 @@ void start(const BootInfo& info, MmioMapper& mmio);
 void select(bool display_native);
 
 bool display_native();
+
+// Takes the panel over with the G84's display when select chose it, and
+// hands back its framebuffer in fb. A takeover that fails with the
+// firmware's mode still on screen shows the boot log and waits for a key,
+// so the reason can be read; fb then stays the loader's. A careful boot
+// (Ctrl held in the loader) also stops for a key before the takeover and
+// keeps the native mode only when a key confirms it within ten seconds.
+// Call with the boot log no longer drawing; it leaves it so.
+bool take_over_display(const Framebuffer& firmware, Framebuffer& fb);
 
 // The guest's window in video memory, when the 2D engine was chosen; bytes
 // is 0 without one.

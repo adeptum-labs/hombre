@@ -25,6 +25,7 @@
 
 #include "../common/keymap_se.hpp"
 #include "../common/serial.hpp"
+#include "clock.hpp"
 #include "splash.hpp"
 #include "text_console.hpp"
 #include "usb_keyboard.hpp"
@@ -141,6 +142,31 @@ void wait_after_hardware_report() {
     for (;;) {
         if (usb_keyboard_poll(report) && key_down(report)) {
             return;
+        }
+        asm volatile("pause");
+    }
+}
+
+bool wait_key(u64 timeout_us) {
+    if (usb_keyboard_status() != UsbStatus::Ready) {
+        return false;
+    }
+    u8 held[8] = {};
+    u8 report[8];
+    // What is queued already was pressed before the question was asked.
+    while (usb_keyboard_poll(report)) {
+        __builtin_memcpy(held, report, sizeof held);
+    }
+    const u64 start = clock_us();
+    for (;;) {
+        if (usb_keyboard_poll(report)) {
+            if (key_newly_down(held, report)) {
+                return true;
+            }
+            __builtin_memcpy(held, report, sizeof held);
+        }
+        if (timeout_us != 0 && clock_us() - start >= timeout_us) {
+            return false;
         }
         asm volatile("pause");
     }

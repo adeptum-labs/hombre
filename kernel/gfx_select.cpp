@@ -26,7 +26,9 @@
 #include "../common/gfx/g80/g80_accel.hpp"
 #include "../common/gfx/g80/g80_layout.hpp"
 #include "../common/gfx/vram_window.hpp"
+#include "../common/libs/raster.hpp"
 #include "../common/serial.hpp"
+#include "boot_log.hpp"
 #include "g80/g80_device.hpp"
 #include "g80/g80_display_api.hpp"
 #include "g80/g80_mmio_bus.hpp"
@@ -41,6 +43,9 @@ using gfx::g80::G80Probe;
 using gfx::g80::G80Refusal;
 
 constexpr u64 kWindowCap = 64ull << 20;
+// How long a careful boot shows the native mode before it puts the
+// firmware's back.
+constexpr u64 kKeepModeUs = 10'000'000;
 
 struct State {
     bool started = false;
@@ -50,6 +55,7 @@ struct State {
     bool two_d = false;
     bool attempted = false;
     bool engine = false;
+    bool careful = false;
     MmioMapper* mmio = nullptr;
     G80Probe probe{};
     u64 page_linear = 0;
@@ -97,6 +103,10 @@ bool aperture(const G80Probe& probe, u64 linear, u64& out) {
 // is unknown, and drawing could overwrite them.
 void choose_2d(bool display_native) {
     if (!state.device || !kEnable2d || !display_native) {
+        return;
+    }
+    if (state.careful) {
+        serial::write("2d: off for a careful boot\n");
         return;
     }
     G80Probe probe = state.probe;
@@ -161,6 +171,7 @@ void start(const BootInfo& info, MmioMapper& mmio) {
         return;
     }
     state.started = true;
+    state.careful = (info.flags & kBootFlagCareful) != 0;
     if ((info.flags & kBootFlagForceVesa) != 0) {
         return;
     }
@@ -184,6 +195,72 @@ void select(bool display_native) {
 
 bool display_native() {
     return state.display;
+}
+
+namespace {
+
+// Shows the boot log on the screen and, when wait is set, holds the boot
+// until a key goes down, so the screen can be read or photographed. The log
+// stops drawing again before the boot goes on.
+void show_log(const Framebuffer& screen, bool wait) {
+    boot_log::set_screen(screen);
+    boot_log::show();
+    if (wait && !boot_log::wait_key(0)) {
+        serial::write("display: no keyboard to wait for\n");
+    }
+    boot_log::stop_drawing();
+}
+
+}
+
+bool take_over_display(const Framebuffer& firmware, Framebuffer& fb) {
+    fb = firmware;
+    if (!state.display) {
+        return false;
+    }
+    if (state.careful) {
+        g80::g80_display_log_probe();
+        serial::write("display: careful boot, press a key to take the panel over\n");
+        boot_log::set_screen(firmware);
+        boot_log::show();
+        const bool pressed = boot_log::wait_key(0);
+        boot_log::stop_drawing();
+        if (!pressed) {
+            serial::write("display: no keyboard, firmware mode kept\n");
+            state.display = false;
+            return false;
+        }
+    }
+    Framebuffer native = firmware;
+    if (!g80::g80_display_take_over(native)) {
+        state.display = false;
+        // The engine draws only beside a display this kernel drives.
+        raster::set_accel(nullptr, nullptr);
+        state.engine = false;
+        const bool kept = g80::g80_display_firmware_mode_kept();
+        serial::write(kept ? "display: g84 failed, firmware mode kept; press a key\n"
+                           : "display: g84 failed and its rollback too\n");
+        show_log(firmware, kept);
+        return false;
+    }
+    if (state.careful) {
+        serial::write("display: press a key within 10 seconds to keep this mode\n");
+        boot_log::set_screen(native);
+        boot_log::show();
+        const bool kept = boot_log::wait_key(kKeepModeUs);
+        boot_log::stop_drawing();
+        if (!kept) {
+            state.display = false;
+            const bool restored = g80::g80_display_restore_vesa();
+            serial::write(restored ? "display: no key, firmware mode restored; press a key\n"
+                                   : "display: no key, and the firmware mode did not return\n");
+            show_log(firmware, restored);
+            return false;
+        }
+        serial::write("display: g84 mode kept\n");
+    }
+    fb = native;
+    return true;
 }
 
 G84Window window() {
