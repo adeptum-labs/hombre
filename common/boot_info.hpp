@@ -73,7 +73,10 @@ inline constexpr u32 kFramebufferBgrx8 = 0;
 inline constexpr u32 kFramebufferRgbx8 = 1;
 
 inline constexpr u64 boot_info_magic = 0x484F4D4252450001ull;
-inline constexpr u32 boot_info_version = 2;
+inline constexpr u32 boot_info_version = 3;
+
+inline constexpr u32 kBootFlagForceVesa = 1u << 0;
+inline constexpr u32 kBootInfoEdidBytes = 128;
 
 // What the loader passes to kmain. Every pointer in it is a virtual address
 // valid under the kernel's page tables; rsdp_phys == 0 means no ACPI RSDP.
@@ -95,16 +98,22 @@ struct BootInfo {
     u64 kernel_phys_start;
     u64 kernel_phys_end;
     u64 ap_trampoline_phys;
+    u32 flags;  // kBootFlagForceVesa when the loader saw Alt held
+    u32 edid_bytes;  // kBootInfoEdidBytes when edid holds a valid block
+    u8 edid[kBootInfoEdidBytes];
 };
 
 static_assert(sizeof(MemoryRegion) == 24);
 static_assert(__builtin_offsetof(MemoryRegion, type) == 16);
 static_assert(sizeof(FramebufferInfo) == 24);
-static_assert(sizeof(BootInfo) == 88);
+static_assert(sizeof(BootInfo) == 224);
 static_assert(__builtin_offsetof(BootInfo, regions) == 16);
 static_assert(__builtin_offsetof(BootInfo, fb) == 24);
 static_assert(__builtin_offsetof(BootInfo, rsdp_phys) == 48);
 static_assert(__builtin_offsetof(BootInfo, kernel_phys_end) == 72);
 static_assert(__builtin_offsetof(BootInfo, ap_trampoline_phys) == 80);
+static_assert(__builtin_offsetof(BootInfo, flags) == 88);
+static_assert(__builtin_offsetof(BootInfo, edid_bytes) == 92);
+static_assert(__builtin_offsetof(BootInfo, edid) == 96);
 
 }

@@ -29,6 +29,8 @@
 #include "../common/serial.hpp"
 #include "bochs_vga.hpp"
 #include "fw_cfg.hpp"
+#include "g80/g80_device.hpp"
+#include "gfx_select.hpp"
 #include "guest_map.hpp"
 
 namespace hombre {
@@ -110,10 +112,61 @@ bool window_reads_back(u8* window, volatile u8* vram, u64 reserve, u64 bytes) {
     return adapter[0] == kStartPattern && adapter[bytes / 4 - 1] == kEndPattern;
 }
 
+// The same, through the card's BAR0 aperture, which reads absolute video
+// memory and so proves the window points where the 2D engine draws.
+bool g84_window_reads_back(u8* window, u64 start, u64 bytes) {
+    auto* const guest = reinterpret_cast<volatile u32*>(window);
+    guest[0] = kStartPattern;
+    guest[bytes / 4 - 1] = kEndPattern;
+    asm volatile("sfence" : : : "memory");
+    g80::G80Device& device = g80::g80_device();
+    return device.pramin_rd32(start) == kStartPattern &&
+           device.pramin_rd32(start + bytes - 4) == kEndPattern;
+}
+
+// Opens the window graphics.library draws in over the 2D engine's share of
+// the card's video memory. False, with the guest's memory as it was, when
+// the guest cannot reach it.
+bool open_g84_window(m68k::Machine& machine, m68k::Jit& jit, PhysAllocator& pages,
+                     u32 ram_bytes, bool ram_at_guest_base,
+                     const gfx_select::G84Window& window) {
+    if (!ram_at_guest_base || static_cast<u64>(ram_bytes) + window.bytes > 0xFFFFFFFFu ||
+        !guest_map_vram(pages, ram_bytes, window.phys, window.bytes)) {
+        return false;
+    }
+    machine.mem.size = ram_bytes + static_cast<u32>(window.bytes);
+    if (!g84_window_reads_back(machine.mem.base + ram_bytes, window.start, window.bytes)) {
+        machine.mem.size = ram_bytes;
+        return false;
+    }
+    video_window.open = true;
+    video_window.ram_bytes = ram_bytes;
+    video_window.reserve = static_cast<u32>(window.start);
+    video_window.heap = gfx::VramHeap{static_cast<u32>(window.start),
+                                      static_cast<u32>(window.start + window.bytes)};
+    if (gfx_select::start_2d()) {
+        raster::set_accel(gfx_select::accel(), video_offset);
+    }
+    jit.set_code_limit(ram_bytes);
+    serial::write("vram: window ");
+    serial::write_dec(window.bytes >> 20);
+    serial::write(" MiB at 0x");
+    serial::write_hex(reinterpret_cast<u64>(machine.mem.base + ram_bytes));
+    serial::write("\n");
+    return true;
+}
+
 }
 
 void vram_window_open(m68k::Machine& machine, m68k::Jit& jit, PhysAllocator& pages,
                       u32 ram_bytes, bool ram_at_guest_base) {
+    const gfx_select::G84Window g84 = gfx_select::window();
+    if (g84.bytes != 0) {
+        if (!open_g84_window(machine, jit, pages, ram_bytes, ram_at_guest_base, g84)) {
+            log_failed();
+        }
+        return;
+    }
     if (!window_forced()) {
         return;
     }

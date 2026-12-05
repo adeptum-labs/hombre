@@ -87,6 +87,16 @@ void decode_bar_memory32_ignores_high() {
     CHECK(!bar.is_64bit);
 }
 
+void bar_size_comes_from_the_mask() {
+    CHECK_EQ(pci_bar_size(0xFF000000, 0, false), 0x01000000ull);
+    CHECK_EQ(pci_bar_size(0xFFFFF000, 0, false), 0x1000ull);
+    // The prefetchable and type bits do not change the size.
+    CHECK_EQ(pci_bar_size(0xFF000008, 0, false), 0x01000000ull);
+    CHECK_EQ(pci_bar_size(0xF0000004, 0xFFFFFFFF, true), 0x10000000ull);
+    CHECK_EQ(pci_bar_size(0x0000C041, 0, false), 0ull);
+    CHECK_EQ(pci_bar_size(0, 0, false), 0ull);
+}
+
 }
 
 int main() {
@@ -96,5 +106,6 @@ int main() {
     decode_bar_io();
     decode_bar_masks_flag_bits();
     decode_bar_memory32_ignores_high();
+    bar_size_comes_from_the_mask();
     return check::finish("test_pci");
 }

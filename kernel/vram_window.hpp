@@ -29,12 +29,12 @@
 
 namespace hombre {
 
-// Opens the guest's window onto the free part of the Bochs adapter's video
-// memory when fw_cfg's opt/hombre/vram says force, the adapter is there and
-// the guest's RAM was mapped at kGuestBase. The window follows the RAM in
-// guest memory; a self-test writes through it and reads back through the
-// adapter's own mapping. A window that fails is left out of the guest's
-// memory size, though its pages stay mapped.
+// Opens the guest's window onto the free part of the adapter's video memory:
+// the G84's when gfx_select chose its 2D engine, else the Bochs adapter's
+// when fw_cfg's opt/hombre/vram says force. The window follows the RAM in
+// guest memory; a self-test writes through it and reads it back through the
+// adapter. A window that fails is left out of the guest's memory size,
+// though its pages stay mapped.
 void vram_window_open(m68k::Machine& machine, m68k::Jit& jit, PhysAllocator& pages,
                       u32 ram_bytes, bool ram_at_guest_base);
 

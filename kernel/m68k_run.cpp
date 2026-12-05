@@ -80,6 +80,8 @@
 #include "apic.hpp"
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
+#include "g80/g80_display_api.hpp"
+#include "gfx_select.hpp"
 #include "guest_map.hpp"
 #include "clock.hpp"
 #include "code_region.hpp"
@@ -603,7 +605,9 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
     boot_log::stop_drawing();
     splash_progress(kSplashKernelSteps, kSplashKernelSteps);
     splash_end();
-    const Framebuffer fb = make_framebuffer(info);
+    Framebuffer fb = make_framebuffer(info);
+    const bool native_display =
+        gfx_select::display_native() && g80::g80_display_take_over(fb);
     // The shadow lets the pointer move without redrawing the screen under
     // it; a larger mode an adapter switches to goes without it.
     const u64 shadow_pixels = u64{fb.width()} * fb.height();
@@ -616,7 +620,9 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
     blit_shadow.set_buffer(new (std::nothrow) u16[kBlitShadowWords], kBlitShadowWords,
                            new (std::nothrow) BlitShadow::Blit[kBlitShadowBlits],
                            kBlitShadowBlits);
-    if (bochs_vga_present()) {
+    if (native_display) {
+        amiga_display.set_mode_switch(&g80::g80_display_set_mode);
+    } else if (bochs_vga_present()) {
         amiga_display.set_mode_switch(&bochs_vga_set_mode);
     }
     pointer.init(kPointerGridWidth, kPointerGridHeight, kPointerGridWidth / 2,

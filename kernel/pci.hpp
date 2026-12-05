@@ -92,6 +92,52 @@ constexpr PciBar pci_decode_bar(u32 low, u32 high) {
     return PciBar{phys, false, wide};
 }
 
+// The size a memory BAR reports from the mask read back after all ones are
+// written: the lowest address bit the BAR decodes. 0 for an I/O BAR, a mask
+// without a size, or a 32-bit BAR whose size would not fit its own dword.
+constexpr u64 pci_bar_size(u32 low, u32 high, bool is_64bit) {
+    if ((low & 1u) != 0) {
+        return 0;
+    }
+    u64 mask = low & ~0xFu;
+    if (is_64bit) {
+        mask |= static_cast<u64>(high) << 32;
+    }
+    if (mask == 0) {
+        return 0;
+    }
+    // A 32-bit BAR's mask is negated within its own dword.
+    return is_64bit ? ~mask + 1 : static_cast<u32>(~mask + 1);
+}
+
+// Probes the memory BAR at offset by writing all ones to its address
+// dwords, reading the mask back and restoring them, with the device's memory
+// decoding off so that it answers at no stray address meanwhile. Must not
+// run while the device's memory is in use.
+inline u64 pci_probe_bar_size(PciAddress a, u8 offset) {
+    const u32 low = pci_read32(a, offset);
+    if ((low & 1u) != 0) {
+        return 0;
+    }
+    const bool is_64bit = ((low >> 1) & 3u) == 2;
+    const u32 high = is_64bit ? pci_read32(a, offset + 4) : 0;
+    // The status half is write-one-to-clear: zeroes leave it as it is.
+    const u32 command = pci_read32(a, kPciCommandOffset) & 0xFFFFu;
+    pci_write32(a, kPciCommandOffset, command & ~kPciCommandMemorySpace);
+    pci_write32(a, offset, 0xFFFFFFFFu);
+    if (is_64bit) {
+        pci_write32(a, offset + 4, 0xFFFFFFFFu);
+    }
+    const u32 mask_low = pci_read32(a, offset);
+    const u32 mask_high = is_64bit ? pci_read32(a, offset + 4) : 0;
+    pci_write32(a, offset, low);
+    if (is_64bit) {
+        pci_write32(a, offset + 4, high);
+    }
+    pci_write32(a, kPciCommandOffset, command);
+    return pci_bar_size(mask_low, mask_high, is_64bit);
+}
+
 // Called for every function found. Return true to stop the scan.
 using PciVisitor = bool (*)(void* ctx, PciAddress address, u16 vendor, u16 device);
 

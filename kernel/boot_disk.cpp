@@ -47,6 +47,8 @@
 #include "../common/monitor_ui.hpp"
 #include "../common/printable.hpp"
 #include "../common/serial.hpp"
+#include "g80/g80_display_api.hpp"
+#include "gfx_select.hpp"
 #include "m68k_run.hpp"
 #include "monitor.hpp"
 #include "mmio.hpp"
@@ -726,6 +728,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
 [[noreturn]] void boot_boot_block(const BootInfo& info, PhysAllocator& phys_pages,
                                   MmioMapper& mmio, Drives& drives, const bool* present) {
     bochs_vga_init(mmio);
+    gfx_select::select(g80::g80_display_probe(info));
     floppy_watch_start(phys_pages, present);
     for (u32 n = 0; n < kFloppyDrives; ++n) {
         drives.floppy_image[n] = drive_images[n].data;
@@ -739,6 +742,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
 
 void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio) {
     disk_allocator = &phys_pages;
+    gfx_select::start(info, mmio);
     start_floppy_units();
     // The keyboard and the audio controller come up before the disks are
     // looked at: a boot that ends at the sad disk can still show the log,
@@ -967,6 +971,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     }
     floppy_watch_start(phys_pages, present);
     bochs_vga_init(mmio);
+    gfx_select::select(g80::g80_display_probe(info));
     boot_log::wait_after_hardware_report();
     m68k_run_command(info, phys_pages, drives, "C:Version", "");
 }

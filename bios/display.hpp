@@ -26,15 +26,20 @@
 
 #include "../common/boot_info.hpp"
 #include "../common/types.hpp"
+#include "../common/vbe_mode.hpp"
 
 namespace hombre {
 
 struct DisplayChoice {
     bool found = false;
+    bool force_vesa = false;
     u16 mode = 0;
     FramebufferInfo fb{};
     // The bytes of the framebuffer the kernel draws in.
     u64 bytes = 0;
+    // The block read_edid accepted, for the display driver's own check.
+    u32 edid_bytes = 0;
+    u8 edid[kEdidBytes] = {};
 };
 
 // Asks VBE for its modes and the monitor's EDID and picks the mode to use

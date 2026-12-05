@@ -179,7 +179,7 @@ IMAGE_KOBJ  := $(BUILD)/common/image/decode.o $(BUILD)/common/image/wuffs.o \
 IMAGE_HOBJ  := $(BUILD)/host/common/image/decode.o $(BUILD)/host/common/image/wuffs.o \
                $(BUILD)/host/common/image/wuffs_impl.o
 
-KERNEL_SRC := $(wildcard kernel/*.cpp)
+KERNEL_SRC := $(wildcard kernel/*.cpp kernel/g80/*.cpp)
 KERNEL_OBJ := $(KERNEL_SRC:%.cpp=$(BUILD)/%.o) $(BUILD)/kernel/mem.o $(COMMON_KOBJ)
 KERNEL     := $(BUILD)/KERNEL.ELF
 

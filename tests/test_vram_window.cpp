@@ -58,6 +58,16 @@ void the_window_is_the_free_pages_that_remain() {
     CHECK_EQ(gfx::window_bytes(0, 0), 0u);
 }
 
+void the_window_between_two_bounds_is_whole_pages_up_to_the_cap() {
+    static_assert(gfx::window_span(8 * kMiB, 72 * kMiB, 64 * kMiB) == 64 * kMiB);
+    static_assert(gfx::window_span(8 * kMiB, 40 * kMiB, 64 * kMiB) == 32 * kMiB);
+    static_assert(gfx::window_span(8 * kMiB, 9 * kMiB, 64 * kMiB) == 0);
+    static_assert(gfx::window_span(9 * kMiB, 8 * kMiB, 64 * kMiB) == 0);
+    static_assert(gfx::window_span(8 * kMiB, 16 * kMiB, 5 * kMiB) == 4 * kMiB);
+    CHECK_EQ(gfx::window_span(8 * kMiB + 1, 10 * kMiB + 5, 64 * kMiB), 2u * kMiB);
+    CHECK_EQ(gfx::window_span(0, 64 * kMiB, 64 * kMiB), 64u * kMiB);
+}
+
 void put_be32(u8* bytes, u32 value) {
     bytes[0] = static_cast<u8>(value >> 24);
     bytes[1] = static_cast<u8>(value >> 16);
@@ -124,6 +134,7 @@ int main() {
     screen_reserve_is_the_largest_mode_rounded_up();
     screen_reserve_is_at_most_half_the_video_memory();
     the_window_is_the_free_pages_that_remain();
+    the_window_between_two_bounds_is_whole_pages_up_to_the_cap();
     the_directory_gives_a_file_its_selector_and_size();
     a_directory_that_lies_about_its_entries_finds_nothing();
     a_name_without_a_terminator_is_no_name();

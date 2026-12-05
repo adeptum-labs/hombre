@@ -47,4 +47,11 @@ constexpr u64 window_bytes(u64 vram_bytes, u64 reserve_bytes) {
     return free / kVramPageBytes * kVramPageBytes;
 }
 
+// The pages of [start, end) a window maps, at most cap bytes.
+constexpr u64 window_span(u64 start, u64 end, u64 cap) {
+    const u64 free = end > start ? (end - start) / kVramPageBytes * kVramPageBytes : 0;
+    const u64 allowed = cap / kVramPageBytes * kVramPageBytes;
+    return free < allowed ? free : allowed;
+}
+
 }

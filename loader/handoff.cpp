@@ -284,6 +284,8 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     info->kernel_phys_start = kernel.phys_start;
     info->kernel_phys_end = kernel.phys_end;
     info->ap_trampoline_phys = ap_trampoline_phys;
+    info->flags = 0;
+    info->edid_bytes = 0;
 
     enter_kernel(root, kDirectMapBase + stack_phys + stack_pages * efi_page_size,
                  kDirectMapBase + boot_info_phys, kernel.entry_virt);

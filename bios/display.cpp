@@ -59,6 +59,13 @@ bool read_edid(u32& width, u32& height) {
 
 DisplayChoice choose_display() {
     DisplayChoice choice;
+    BiosRegs keyboard{};
+    keyboard.eax = 0x0200;
+    bios_call(0x16, &keyboard);
+    if ((keyboard.eax & 0x08) != 0) {
+        choice.force_vesa = true;
+        bios_log::write("bios: Alt held, no GPU driver\n");
+    }
     __builtin_memcpy(vbe_info, "VBE2", 4);
     BiosRegs regs{};
     regs.eax = 0x4F00;
@@ -123,6 +130,8 @@ DisplayChoice choose_display() {
     u32 preferred_width = 0;
     u32 preferred_height = 0;
     if (read_edid(preferred_width, preferred_height)) {
+        choice.edid_bytes = kEdidBytes;
+        __builtin_memcpy(choice.edid, edid, kEdidBytes);
         bios_log::write("bios: the monitor prefers ");
         bios_log::write_dec(preferred_width);
         bios_log::write("x");

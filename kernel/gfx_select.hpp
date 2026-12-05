@@ -1,0 +1,70 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "../common/boot_info.hpp"
+#include "../common/gfx/accel2d.hpp"
+
+// The one place that chooses the graphics drivers at boot: the G84's 2D
+// engine or the CPU, and the G84's display or the firmware's mode. Everything
+// else takes its choice from here.
+
+namespace hombre {
+
+class MmioMapper;
+
+namespace gfx_select {
+
+// Turning this off leaves the 2D engine unused while the display takeover
+// stays.
+inline constexpr bool kEnable2d = true;
+
+// Finds and maps the G84 once, before anything probes it. With the boot
+// flag that forces the firmware mode it maps nothing and chooses no GPU.
+void start(const BootInfo& info, MmioMapper& mmio);
+
+// Picks the drivers from the probes done so far, prepares the 2D window and
+// logs both lines. Call once, after g80_display_probe.
+void select(bool display_native);
+
+bool display_native();
+
+// The guest's window in video memory, when the 2D engine was chosen; bytes
+// is 0 without one.
+struct G84Window {
+    u64 start = 0;
+    u64 bytes = 0;
+    u64 phys = 0;
+};
+G84Window window();
+
+// Brings the 2D engine up over the window the guest has mapped. False, with
+// the CPU left to draw, when the engine does not come up.
+bool start_2d();
+
+// The 2D engine's operations, or nullptr while there is none.
+const gfx::Accel2D* accel();
+
+}
+}
