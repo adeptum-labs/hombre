@@ -818,6 +818,30 @@ void a_render_draws_where_it_is_told() {
     rig.r.intuition.boopsi().dispose_object(object);
 }
 
+// CLICKTAB_Current given while no labels are there waits for them.
+void a_current_tab_set_before_the_labels_stays() {
+    Rig rig;
+    u32 nodes[4]{};
+    make_labels(rig, kList, false, nodes);
+    rig.r.tags(kTags, {{ClickTab::kCurrent, 2}, {ClickTab::kLabels, kList}, {TAG_DONE, 0}});
+    const u32 object = rig.r.intuition.boopsi().new_object(rig.cl, 0, kTags);
+    CHECK(object != 0);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 2u);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrentNode), nodes[2]);
+
+    set_attrs(rig, object, {{ClickTab::kLabels, 0xFFFFFFFFu}});
+    set_attrs(rig, object, {{ClickTab::kCurrent, 3}});
+    set_attrs(rig, object, {{ClickTab::kLabels, kList}});
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 3u);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrentNode), nodes[3]);
+
+    set_attrs(rig, object, {{ClickTab::kLabels, 0xFFFFFFFFu}});
+    set_attrs(rig, object, {{ClickTab::kCurrent, 9}});
+    set_attrs(rig, object, {{ClickTab::kLabels, kList}});
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 3u);
+    rig.r.intuition.boopsi().dispose_object(object);
+}
+
 u32 expected_pen(chrome::Skin skin, u32 classic_pen, u32 logical_pen, u32 depth) {
     return skin == chrome::Skin::Classic ? mask_pen(classic_pen, depth)
                                          : skin_pen(logical_pen, depth);
@@ -967,5 +991,6 @@ int main() {
     a_nested_tab_gadget_leaves_the_outer_tabs_alone();
     a_page_group_that_comes_round_is_left_out();
     a_render_draws_where_it_is_told();
+    a_current_tab_set_before_the_labels_stays();
     return check::finish("test_clicktab");
 }

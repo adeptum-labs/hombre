@@ -656,9 +656,11 @@ void ClickTab::set_current(Bus& b, u32 data, i32 index) {
         b.w32(data + kCtCurrentNode, 0);
         return;
     }
+    // Without labels the number waits for them; CLICKTAB_Labels fits it
+    // to the list.
     if (count > 0 && index >= count) {
         index = count - 1;
-    } else if (count == 0) {
+    } else if (count == 0 && (labels != 0 || ga_text != 0)) {
         index = 0;
     }
     const u32 node = labels != 0 && index >= 0 ? node_at(b, labels, index) : 0;
