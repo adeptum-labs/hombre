@@ -791,6 +791,33 @@ void a_page_group_that_comes_round_is_left_out() {
     bo.dispose_object(self_paged);
 }
 
+// GM_RENDER draws into the RastPort it names, not the GadgetInfo's.
+void a_render_draws_where_it_is_told() {
+    Rig rig;
+    open_screen(rig.r, 8);
+    const u32 window = open_window(rig.r);
+    const u32 info = rig.r.intuition.make_gadget_info(window);
+    CHECK(info != 0);
+    const u32 rp = rig.r.get32(window + wd_RPort);
+    make_labels(rig, kList);
+    const u32 object = make_object(rig, kList, 1, 0, true, 10, 10);
+    render_object(rig, object, info, rp);
+    const std::vector<u32> drawn = tab_rows(rig, rp, 10, 10);
+    rig.r.put16(kNewWindow + nw_LeftEdge, 300);
+    rig.r.put16(kNewWindow + nw_TopEdge, 250);
+    rig.r.cpu().a[0] = kNewWindow;
+    const u32 other = rig.r.result(Base::Intuition, intuition_lvo::OpenWindow);
+    CHECK(other != 0);
+    const u32 other_rp = rig.r.get32(other + wd_RPort);
+    const std::vector<u32> before = tab_rows(rig, rp, 10, 10);
+    const std::vector<u32> blank = tab_rows(rig, other_rp, 10, 10);
+    CHECK(blank != drawn);
+    render_object(rig, object, info, other_rp);
+    CHECK(tab_rows(rig, other_rp, 10, 10) == drawn);
+    CHECK(tab_rows(rig, rp, 10, 10) == before);
+    rig.r.intuition.boopsi().dispose_object(object);
+}
+
 u32 expected_pen(chrome::Skin skin, u32 classic_pen, u32 logical_pen, u32 depth) {
     return skin == chrome::Skin::Classic ? mask_pen(classic_pen, depth)
                                          : skin_pen(logical_pen, depth);
@@ -939,5 +966,6 @@ int main() {
     tabs_past_thirty_two_are_reached();
     a_nested_tab_gadget_leaves_the_outer_tabs_alone();
     a_page_group_that_comes_round_is_left_out();
+    a_render_draws_where_it_is_told();
     return check::finish("test_clicktab");
 }

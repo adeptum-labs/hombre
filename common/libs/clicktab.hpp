@@ -145,7 +145,7 @@ private:
     Rect gadget_box(native::Bus& b, u32 object, const Rect& domain) const;
     bool hit_tab(const Layout& out, i32 x, i32 y, i32& tab) const;
     void render_layout(native::Bus& b, u32 object, u32 info, Layout& out) const;
-    void render(native::Bus& b, u32 object, u32 info);
+    void render(native::Bus& b, u32 object, u32 info, u32 into = 0);
     void draw_page(native::Bus& b, u32 object, u32 info, i32 rp, const Layout& out,
                    i32 origin_x, i32 origin_y);
     bool drawing(u32 task, u32 object) const;

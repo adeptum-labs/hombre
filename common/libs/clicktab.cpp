@@ -879,7 +879,7 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return 0;
     case GM_RENDER:
         if (has_object) {
-            self.render(b, object, b.r32(msg + 4));
+            self.render(b, object, b.r32(msg + 4), b.r32(msg + 8));
         }
         return 0;
     case GM_HITTEST: {
@@ -1271,7 +1271,7 @@ void ClickTab::draw_page(Bus& b, u32 object, u32 info, i32 rp, const Layout& out
     boopsi.send(cl, page, render, 4);
 }
 
-void ClickTab::render(Bus& b, u32 object, u32 info) {
+void ClickTab::render(Bus& b, u32 object, u32 info, u32 into) {
     if (object == 0 || graphics_ == nullptr || intuition_ == nullptr || exec_ == nullptr) {
         return;
     }
@@ -1300,7 +1300,9 @@ void ClickTab::render(Bus& b, u32 object, u32 info) {
         Drawing entry_;
     };
     const Entered entered(drawing_, Drawing{task, object});
-    const u32 rp = info != 0 ? b.r32(info + gi_RastPort) : 0;
+    // GM_RENDER names its RastPort; the gadget's own input draws in the
+    // GadgetInfo's.
+    const u32 rp = into != 0 ? into : info != 0 ? b.r32(info + gi_RastPort) : 0;
     const u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;
     if (!b.ok() || rp == 0) {
         return;
