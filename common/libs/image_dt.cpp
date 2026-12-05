@@ -25,6 +25,7 @@
 
 #include "../image/ilbm.hpp"
 #include "boopsi.hpp"
+#include "display_modes.hpp"
 #include "dos.hpp"
 #include "intuition.hpp"
 #include "tags.hpp"
@@ -668,8 +669,16 @@ struct ImageDataType::Ops {
         return h.ok() ? 0 : DTERROR_INVALID_DATA;
     }
 
-    // The V42 mode ilbm.datatype would pick for the picture's size.
-    static u32 mode_of(u32 width, u32 height) {
+    // Beside a HOMBRE Workbench, the HOMBRE mode that holds the picture, so
+    // that a viewer's own screen shows it in true colour; else the V42 mode
+    // ilbm.datatype would pick for the picture's size.
+    u32 mode_of(u32 width, u32 height) const {
+        Intuition& intuition = *p.intuition_;
+        const u32 deep = display_modes::hombre_holding(
+            intuition.screen_mode_id(intuition.default_screen()), width, height);
+        if (deep != ~u32{0}) {
+            return deep;
+        }
         return (width >= kHiresWidth ? kHires : 0) | (height >= kLaceHeight ? kLace : 0);
     }
 

@@ -402,6 +402,38 @@ inline u32 resolve(u32 id, u32 depth) {
     return (id & ~0xFu) | code;
 }
 
+// The HOMBRE mode for a picture of width by height shown beside a screen in
+// the mode like: the smallest listed size that holds the picture, else the
+// largest, in like's format when that size has it. kInvalidModeId's value,
+// all ones, when like is not a HOMBRE mode.
+inline u32 hombre_holding(u32 like, u32 width, u32 height) {
+    if (!is_hombre(like)) {
+        return ~u32{0};
+    }
+    const Mode* best = nullptr;
+    bool best_holds = false;
+    u32 best_area = 0;
+    for (u32 i = 0; i < count(); ++i) {
+        const Mode& mode = at(i);
+        if (!mode.listed || !is_hombre(mode.id)) {
+            continue;
+        }
+        const bool holds = mode.width >= width && mode.height >= height;
+        const u32 area = u32{mode.width} * mode.height;
+        if (best == nullptr || (holds && !best_holds) ||
+            (holds == best_holds && (holds ? area < best_area : area > best_area))) {
+            best = &mode;
+            best_holds = holds;
+            best_area = area;
+        }
+    }
+    if (best == nullptr) {
+        return ~u32{0};
+    }
+    const u32 id = (best->id & ~0xFu) | (like & 0xFu);
+    return find(id) != nullptr ? id : resolve(best->id, 24);
+}
+
 constexpr u32 from_view_modes(u16 view_modes) {
     u32 key = kLores;
     if ((view_modes & kViewSuperHires) != 0) {

@@ -161,8 +161,41 @@ void depth_picks_the_format() {
 
 }
 
+// The listed HOMBRE mode of width by height.
+u32 find_size(u32 width, u32 height) {
+    for (u32 i = 0; i < count(); ++i) {
+        const Mode& mode = at(i);
+        if (mode.listed && is_hombre(mode.id) && mode.width == width && mode.height == height) {
+            return mode.id;
+        }
+    }
+    return 0;
+}
+
+void a_picture_beside_a_hombre_screen_takes_a_mode_holding_it() {
+    configure_hombre(1280, 800, 512 * kMiB);
+    CHECK_EQ(hombre_holding(kDefaultMonitorId | kHiresLace, 640, 480), ~u32{0});
+
+    // The smallest size that holds the picture, in the screen's format.
+    const u32 wb = resolve(find_size(1280, 800), 24);
+    const Mode* mode = find(hombre_holding(wb, 640, 480));
+    CHECK(mode != nullptr);
+    CHECK_EQ(mode->width, 640u);
+    CHECK_EQ(mode->height, 480u);
+    CHECK_EQ(mode->id & 0xFu, wb & 0xFu);
+
+    const Mode* between = find(hombre_holding(wb, 700, 500));
+    CHECK(between != nullptr && between->width >= 700 && between->height >= 500);
+
+    // A picture no mode holds takes the largest.
+    const Mode* largest = find(hombre_holding(wb, 30000, 30000));
+    CHECK(largest != nullptr && largest->deep);
+    configure_hombre(0, 0, 0);
+}
+
 int main() {
     amiga_modes_unchanged();
+    a_picture_beside_a_hombre_screen_takes_a_mode_holding_it();
     hombre_modes_listed_after_amiga();
     native_mode_added_for_unlisted_size();
     large_modes_dropped_when_fast_is_small();
