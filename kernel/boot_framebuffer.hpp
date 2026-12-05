@@ -28,9 +28,29 @@
 
 namespace hombre {
 
-// The framebuffer the loader handed over, seen through the direct map. Only
-// meaningful when info.fb.phys is not 0.
+namespace boot_framebuffer_detail {
+
+inline constinit Framebuffer scanout{};
+inline constinit bool scanout_set = false;
+
+}
+
+// A display driver that took the scan-out over from the loader's mode
+// hands its framebuffer here, and again after each mode change, so that the
+// kernel's own screens (the boot log a panic shows, the sad disk) draw in
+// what the panel shows.
+inline void set_scanout_framebuffer(const Framebuffer& fb) {
+    boot_framebuffer_detail::scanout = fb;
+    __atomic_store_n(&boot_framebuffer_detail::scanout_set, true, __ATOMIC_RELEASE);
+}
+
+// The framebuffer the loader handed over, seen through the direct map, or
+// the one a display driver took the scan-out over with. Only meaningful
+// when info.fb.phys is not 0.
 inline Framebuffer make_framebuffer(const BootInfo& info) {
+    if (__atomic_load_n(&boot_framebuffer_detail::scanout_set, __ATOMIC_ACQUIRE)) {
+        return boot_framebuffer_detail::scanout;
+    }
     return Framebuffer(reinterpret_cast<u8*>(info.direct_map_base + info.fb.phys), info.fb.width,
                        info.fb.height, info.fb.pitch_bytes, info.fb.format);
 }

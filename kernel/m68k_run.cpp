@@ -597,6 +597,22 @@ AmigaDisplay::PointerAt shown_pointer_at() {
 // them: a 640 by 512 screen of six planes fits.
 constexpr u64 kPlaneCopyBytes = 256 * 1024;
 
+// The kernel's own screens follow the G84's scan-out: a panic's boot log
+// or the sad disk drawn in the loader's mode would not match what the panel
+// shows.
+void follow_g84_scanout(const Framebuffer& fb) {
+    set_scanout_framebuffer(fb);
+    boot_log::set_screen(fb);
+}
+
+bool g84_set_mode(u32 width, u32 height, Framebuffer& out) {
+    if (!g80::g80_display_set_mode(width, height, out)) {
+        return false;
+    }
+    follow_g84_scanout(out);
+    return true;
+}
+
 // Hands the framebuffer to the Amiga display: the boot log stops drawing,
 // though its ring keeps recording, and the screen, when there is one, is
 // painted in full. Without a screen the system's view stays blank until a
@@ -608,6 +624,9 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
     Framebuffer fb = make_framebuffer(info);
     const bool native_display =
         gfx_select::display_native() && g80::g80_display_take_over(fb);
+    if (native_display) {
+        follow_g84_scanout(fb);
+    }
     // The shadow lets the pointer move without redrawing the screen under
     // it; a larger mode an adapter switches to goes without it.
     const u64 shadow_pixels = u64{fb.width()} * fb.height();
@@ -621,7 +640,7 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
                            new (std::nothrow) BlitShadow::Blit[kBlitShadowBlits],
                            kBlitShadowBlits);
     if (native_display) {
-        amiga_display.set_mode_switch(&g80::g80_display_set_mode);
+        amiga_display.set_mode_switch(&g84_set_mode);
     } else if (bochs_vga_present()) {
         amiga_display.set_mode_switch(&bochs_vga_set_mode);
     }
