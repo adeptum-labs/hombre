@@ -489,11 +489,15 @@ void a_press_strums_and_selects_on_release() {
     CHECK_EQ(go_active(rig, object, 169, 8), GMR_NOREUSE);
     CHECK_EQ(go_active(rig, object, 23, 20), GMR_NOREUSE);
 
+    // The current tab, pressed and let go, changes nothing and says so.
+    rig.r.put32(kTermination, 0xFFFFFFFFu);
     CHECK_EQ(go_active(rig, object, 115, 8), GMR_MEACTIVE);
-    CHECK((handle_input(rig, object, IECLASS_RAWMOUSE,
-                        IECODE_LBUTTON | IECODE_UP_PREFIX, 115, 8) &
-           GMR_VERIFY) != 0);
-    CHECK_EQ(rig.r.get32(kTermination), 2u);
+    const u32 again = handle_input(rig, object, IECLASS_RAWMOUSE,
+                                   IECODE_LBUTTON | IECODE_UP_PREFIX, 115, 8);
+    CHECK((again & GMR_NOREUSE) != 0);
+    CHECK((again & GMR_VERIFY) == 0);
+    CHECK_EQ(rig.r.get32(kTermination), 0xFFFFFFFFu);
+    CHECK_EQ(get_attr(rig, object, ClickTab::kCurrent), 2u);
 
     set_attrs(rig, object, {{GA_Disabled, 1}});
     CHECK_EQ(hit(rig, object, 23, 8), 0u);
@@ -676,6 +680,12 @@ void the_page_group_is_told_the_current_page() {
                         IECODE_LBUTTON | IECODE_UP_PREFIX, 115, 8) &
            GMR_VERIFY) != 0);
     CHECK_EQ(seen.current, 2u);
+    seen.told = false;
+    CHECK_EQ(go_active(rig, object, 115, 8), GMR_MEACTIVE);
+    CHECK((handle_input(rig, object, IECLASS_RAWMOUSE,
+                        IECODE_LBUTTON | IECODE_UP_PREFIX, 115, 8) &
+           GMR_VERIFY) == 0);
+    CHECK(!seen.told);
     set_attrs(rig, object, {{ClickTab::kCurrent, 3}});
     CHECK_EQ(seen.current, 3u);
     set_attrs(rig, object, {{ClickTab::kPageGroupBorder, 0}});

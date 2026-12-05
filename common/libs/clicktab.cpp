@@ -950,7 +950,8 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         const bool over = self.hit_tab(out, x, y, tab);
         if (code == (IECODE_LBUTTON | IECODE_UP_PREFIX)) {
             b.w32(data + kCtPressed, 0xFFFFFFFFu);
-            if (!over) {
+            // Let go over the tab that is current already, nothing changes.
+            if (!over || tab == static_cast<i32>(b.r32(data + kCtCurrent))) {
                 self.render(b, object, info);
                 return GMR_NOREUSE;
             }
