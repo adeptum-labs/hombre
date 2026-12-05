@@ -24,6 +24,7 @@
 #include "handoff.hpp"
 
 #include "../common/ap_trampoline.hpp"
+#include "../common/boot_files.hpp"
 #include "../common/boot_info.hpp"
 #include "../common/boot_paging.hpp"
 #include "../common/memmap.hpp"
@@ -140,6 +141,180 @@ u64 find_rsdp(EfiSystemTable* st) {
     return 0;
 }
 
+// The floppy images in the boot volume's root, kept in LoaderData so they
+// stay after boot services are gone.
+struct BootFileSet {
+    u64 phys = 0;
+    u32 count = 0;
+};
+
+constexpr u32 kEfiFileNameChars = 255;
+constexpr usize kFileInfoBytes = 1024;
+
+struct BootCandidate {
+    char name[sizeof(BootFile::name)];
+    char16_t file_name[kEfiFileNameChars + 1];
+    u64 bytes;
+};
+
+void log_boot_file_skip(const char16_t* file_name, const char* why) {
+    char name[sizeof(BootFile::name)];
+    boot_files::name_from_ucs2(name, file_name, boot_files::kBrowserNameChars);
+    serial::write("boot file skipped: ");
+    serial::write(name);
+    serial::write(": ");
+    serial::write(why);
+    serial::write("\n");
+}
+
+u32 list_boot_candidates(EfiFileProtocol* root, BootCandidate* out) {
+    alignas(8) u8 info_bytes[kFileInfoBytes];
+    boot_files::Limit limits;
+    u32 count = 0;
+    const u32 name_offset = __builtin_offsetof(EfiFileInfo, file_name);
+    for (;;) {
+        usize size = sizeof info_bytes;
+        const EfiStatus status = root->read(root, &size, info_bytes);
+        if (status != efi_success) {
+            serial::write("boot files: directory read failed\n");
+            break;
+        }
+        if (size == 0) {
+            break;
+        }
+        if (size < name_offset) {
+            serial::write("boot files: bad directory entry\n");
+            break;
+        }
+        const EfiFileInfo& info = *reinterpret_cast<const EfiFileInfo*>(info_bytes);
+        if (info.size < name_offset || info.size > size) {
+            serial::write("boot files: bad directory entry\n");
+            break;
+        }
+        if ((info.attribute & efi_file_directory) != 0) {
+            continue;
+        }
+        const char16_t* file_name =
+            reinterpret_cast<const char16_t*>(info_bytes + name_offset);
+        const u32 name_chars = static_cast<u32>((info.size - name_offset) / sizeof(char16_t));
+        u32 n = 0;
+        while (n < name_chars && file_name[n] != u'\0') {
+            ++n;
+        }
+        if (n == name_chars || n > kEfiFileNameChars) {
+            serial::write("boot files: bad directory entry\n");
+            break;
+        }
+        const boot_files::Verdict verdict =
+            boot_files::check(limits, file_name, info.file_size);
+        if (verdict == boot_files::Verdict::NotDiskImage) {
+            continue;
+        }
+        if (verdict != boot_files::Verdict::Accepted) {
+            log_boot_file_skip(file_name, boot_files::to_string(verdict));
+            continue;
+        }
+        BootCandidate& candidate = out[count++];
+        boot_files::name_from_ucs2(candidate.name, file_name,
+                                   boot_files::kBrowserNameChars);
+        __builtin_memcpy(candidate.file_name, file_name, (n + 1) * sizeof(char16_t));
+        candidate.bytes = info.file_size;
+        boot_files::take(limits, info.file_size);
+    }
+    return count;
+}
+
+BootFileSet read_boot_files(EfiHandle image, EfiSystemTable* st) {
+    BootFileSet files;
+    EfiBootServices* bs = st->boot_services;
+
+    EfiLoadedImage* loaded_image = nullptr;
+    EfiStatus status = bs->handle_protocol(image, &efi_loaded_image_guid,
+                                           reinterpret_cast<void**>(&loaded_image));
+    if (status != efi_success) {
+        serial::write("boot files: loaded image protocol unavailable\n");
+        return files;
+    }
+    EfiSimpleFileSystem* volume = nullptr;
+    status = bs->handle_protocol(loaded_image->device_handle, &efi_simple_file_system_guid,
+                                 reinterpret_cast<void**>(&volume));
+    if (status != efi_success) {
+        serial::write("boot files: boot volume has no file system\n");
+        return files;
+    }
+    EfiFileProtocol* root = nullptr;
+    status = volume->open_volume(volume, &root);
+    if (status != efi_success) {
+        serial::write("boot files: cannot open boot volume\n");
+        return files;
+    }
+
+    // Too large for the stack without the probe helper the loader does not link.
+    static BootCandidate candidates[kBootFileMaxCount];
+    const u32 candidate_count = list_boot_candidates(root, candidates);
+    if (candidate_count == 0) {
+        root->close(root);
+        return files;
+    }
+
+    const u64 array_pages = pages_for(sizeof(BootFile) * kBootFileMaxCount);
+    u64 array_phys = 0;
+    status = bs->allocate_pages(EfiAllocateType::AllocateAnyPages, EfiMemoryType::LoaderData,
+                                array_pages, &array_phys);
+    if (status != efi_success) {
+        serial::write("boot files: no memory for the list\n");
+        root->close(root);
+        return files;
+    }
+    BootFile* entries = reinterpret_cast<BootFile*>(array_phys);
+    for (u32 i = 0; i < candidate_count; ++i) {
+        const BootCandidate& candidate = candidates[i];
+        char16_t path[kEfiFileNameChars + 2];
+        path[0] = u'\\';
+        u32 n = 0;
+        while (candidate.file_name[n] != u'\0') {
+            path[n + 1] = candidate.file_name[n];
+            ++n;
+        }
+        path[n + 1] = u'\0';
+
+        EfiFileProtocol* file = nullptr;
+        status = root->open(root, &file, path, efi_file_mode_read, 0);
+        if (status != efi_success) {
+            log_boot_file_skip(candidate.file_name, "cannot open");
+            continue;
+        }
+        const u64 pages = pages_for(candidate.bytes);
+        u64 phys = 0;
+        status = bs->allocate_pages(EfiAllocateType::AllocateAnyPages,
+                                    EfiMemoryType::LoaderData, pages, &phys);
+        if (status != efi_success) {
+            file->close(file);
+            log_boot_file_skip(candidate.file_name, "no memory");
+            continue;
+        }
+        usize read_size = static_cast<usize>(candidate.bytes);
+        status = file->read(file, &read_size, reinterpret_cast<void*>(phys));
+        file->close(file);
+        if (status != efi_success || read_size != candidate.bytes) {
+            bs->free_pages(phys, pages);
+            log_boot_file_skip(candidate.file_name, "cannot read");
+            continue;
+        }
+        BootFile& entry = entries[files.count++];
+        entry.phys = phys;
+        entry.bytes = candidate.bytes;
+        __builtin_memcpy(entry.name, candidate.name, sizeof entry.name);
+    }
+    root->close(root);
+    if (files.count == 0) {
+        bs->free_pages(array_phys, array_pages);
+        return files;
+    }
+    files.phys = array_phys;
+    return files;
+}
+
 // Interrupts must already be off. The kernel entry is entered as if called,
 // with a zero return address on its stack, so the stack is aligned the way
 // the SysV ABI expects at function entry.
@@ -160,6 +335,10 @@ u64 find_rsdp(EfiSystemTable* st) {
 
 void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& kernel) {
     EfiBootServices* bs = st->boot_services;
+
+    // Read before the memory map is sized, so the images are described in it
+    // and nothing allocates once boot services are about to be exited.
+    const BootFileSet boot_file_set = read_boot_files(image, st);
 
     u64 fb_bytes = 0;
     const FramebufferInfo fb = find_framebuffer(st, fb_bytes);
@@ -286,6 +465,8 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     info->ap_trampoline_phys = ap_trampoline_phys;
     info->flags = 0;
     info->edid_bytes = 0;
+    info->file_count = boot_file_set.count;
+    info->files_phys = boot_file_set.phys;
 
     enter_kernel(root, kDirectMapBase + stack_phys + stack_pages * efi_page_size,
                  kDirectMapBase + boot_info_phys, kernel.entry_virt);

@@ -52,6 +52,10 @@ ADFTOOL   := $(BUILD)/tools/adftool
 DISK      ?= $(TEST_DISK)
 export DISK DISK1 DISK2 DISK3
 DISK_IMG  := $(BUILD)/disk.img
+# Extra disk images copied into the boot partition's root, space separated;
+# each keeps its base name so the monitor lists it under BOOT:.
+DISKS ?=
+DISKS_STAMP := $(BUILD)/disks.stamp
 
 # Hard disk images make run attaches after the floppies: HDF and the
 # optional HDF1 to HDF3, each an RDB-partitioned image or a bare DOS volume,
@@ -195,6 +199,15 @@ FAULT_TESTS := 1 2 3 4 5
         test-dms \
         test-m68k clean
 
+.PHONY: FORCE
+FORCE:
+
+# Holds the value DISKS had when the images were built, so a change to it
+# rebuilds them.
+$(DISKS_STAMP): FORCE
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(DISKS)' | cmp -s - $@ || printf '%s\n' '$(DISKS)' > $@
+
 all: image
 
 image: $(IMAGE)
@@ -290,8 +303,8 @@ $(LOADER): $(LOADER_OBJ)
 $(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) kernel/linker.ld
 	$(KLD) $(KLDFLAGS) $(KERNEL_OBJ) $(IMAGE_KOBJ) -o $@
 
-$(IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh
-	tools/make_image.sh $@ $(LOADER) $(KERNEL)
+$(IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(DISKS_STAMP)
+	tools/make_image.sh $@ $(LOADER) $(KERNEL) $(DISKS)
 
 $(STAGE1): $(BUILD)/bios/stage1.o
 	$(KLD) -m elf_i386 -Ttext=0x7C00 -e start --oformat binary $< -o $@
@@ -304,8 +317,8 @@ $(STAGE2): $(BUILD)/bios/stage2.elf
 
 image-bios: $(IMAGE_BIOS)
 
-$(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh
-	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL)
+$(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh $(DISKS_STAMP)
+	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL) $(DISKS)
 
 $(IMAGE_BIOS_NOKERN): $(STAGE1) $(STAGE2) tools/make_bios_image.sh
 	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2)

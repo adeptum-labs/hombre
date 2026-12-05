@@ -60,6 +60,14 @@ std::vector<std::string> expected(std::initializer_list<const char*> list) {
     return out;
 }
 
+void set_name(BootFile& file, const char* name) {
+    u32 i = 0;
+    for (; name[i] != '\0' && i + 1 < sizeof file.name; ++i) {
+        file.name[i] = name[i];
+    }
+    file.name[i] = '\0';
+}
+
 std::vector<AdfFile> sample_files() {
     return {
         {"Games/one.adf", {}},
@@ -178,6 +186,45 @@ void lists_partitions_as_directories() {
     CHECK(listing.error[0] == '\0');
 }
 
+void lists_boot_before_the_partitions() {
+    const char* devices[] = {"AA", "DH0"};
+    MonitorListing listing;
+    disk_browser_list_partitions(devices, 2, listing, true);
+
+    CHECK_EQ(listing.count, 3u);
+    CHECK(names(listing) == expected({"BOOT:", "AA:", "DH0:"}));
+    CHECK(listing.entries[0].is_dir);
+    CHECK(!listing.truncated);
+}
+
+void lists_boot_files_sorted() {
+    BootFile files[3]{};
+    set_name(files[0], "b.adf");
+    set_name(files[1], "A.DMS");
+    set_name(files[2], "c.txt");
+    MonitorListing listing;
+    disk_browser_list_boot_files(files, 3, "BOOT:", listing);
+
+    CHECK(std::string(listing.path) == std::string("BOOT:"));
+    CHECK(names(listing) == expected({"A.DMS", "b.adf", "c.txt"}));
+    CHECK(!listing.entries[0].is_dir);
+    CHECK(!listing.entries[1].is_dir);
+    CHECK(!listing.entries[2].is_dir);
+    CHECK(!listing.truncated);
+    CHECK(listing.error[0] == '\0');
+}
+
+void finds_boot_files_without_case() {
+    BootFile files[2]{};
+    set_name(files[0], "Some Disk.adf");
+    set_name(files[1], "other.dms");
+
+    CHECK(disk_browser_find_boot_file(files, 2, "some disk.ADF") == &files[0]);
+    CHECK(disk_browser_find_boot_file(files, 2, "OTHER.DMS") == &files[1]);
+    CHECK(disk_browser_find_boot_file(files, 2, "missing.adf") == nullptr);
+    CHECK(disk_browser_find_boot_file(nullptr, 0, "missing.adf") == nullptr);
+}
+
 void splits_paths() {
     char partition[kDiskPartitionBytes];
     char rest[kDiskPathBytes];
@@ -208,6 +255,9 @@ int main() {
     reports_an_unreadable_directory();
     marks_a_listing_it_cannot_hold_whole();
     lists_partitions_as_directories();
+    lists_boot_before_the_partitions();
+    lists_boot_files_sorted();
+    finds_boot_files_without_case();
     splits_paths();
     return check::finish("test_disk_browser");
 }

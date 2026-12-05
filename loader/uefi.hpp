@@ -178,6 +178,40 @@ struct EfiLoadedImage {
     EfiHandle device_handle;
 };
 
+struct EfiTime {
+    u16 year;
+    u8 month;
+    u8 day;
+    u8 hour;
+    u8 minute;
+    u8 second;
+    u8 pad1;
+    u32 nanosecond;
+    i16 time_zone;
+    u8 daylight;
+    u8 pad2;
+};
+
+static_assert(sizeof(EfiTime) == 16);
+
+// A directory read returns one of these, its name last. Size is the size of
+// the whole record, which the firmware fills in.
+struct EfiFileInfo {
+    u64 size;
+    u64 file_size;
+    u64 physical_size;
+    EfiTime create_time;
+    EfiTime last_access_time;
+    EfiTime modification_time;
+    u64 attribute;
+    char16_t file_name[1];
+};
+
+static_assert(__builtin_offsetof(EfiFileInfo, file_name) == 80);
+
+// A directory entry's attribute bit; a volume label has none.
+constexpr u64 efi_file_directory = 0x10;
+
 constexpr EfiGuid efi_loaded_image_guid = {
     0x5B1B31A1, 0x9562, 0x11D2, {0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
 constexpr EfiGuid efi_simple_file_system_guid = {

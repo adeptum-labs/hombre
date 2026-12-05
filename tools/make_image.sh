@@ -22,13 +22,22 @@
 
 # Builds a 64 MiB GPT disk image with one FAT32 EFI system partition that
 # holds the loader as the removable-media boot file and, when given, the
-# kernel as KERNEL.ELF in the root directory.
+# kernel as KERNEL.ELF in the root directory. Extra paths after it are
+# copied into the root under their base names.
 set -euo pipefail
 
-[[ $# -eq 2 || $# -eq 3 ]] || { echo "usage: $0 <image> <BOOTX64.EFI> [KERNEL.ELF]" >&2; exit 2; }
+[[ $# -ge 2 ]] || {
+    echo "usage: $0 <image> <BOOTX64.EFI> [KERNEL.ELF] [DISK...]" >&2
+    exit 2
+}
 image=$1
 loader=$2
-kernel=${3:-}
+shift 2
+kernel=''
+if [[ $# -gt 0 ]]; then
+    kernel=$1
+    shift
+fi
 
 size_mib=64
 partition_start_sector=2048
@@ -49,3 +58,6 @@ mcopy -i "$fat" "$loader" ::/EFI/BOOT/BOOTX64.EFI
 if [[ -n $kernel ]]; then
     mcopy -i "$fat" "$kernel" ::/KERNEL.ELF
 fi
+for disk in "$@"; do
+    mcopy -i "$fat" "$disk" "::/${disk##*/}"
+done

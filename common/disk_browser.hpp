@@ -24,6 +24,7 @@
 #pragma once
 
 #include "amiga_fs.hpp"
+#include "boot_files.hpp"
 #include "monitor_snapshot.hpp"
 #include "types.hpp"
 
@@ -117,6 +118,24 @@ inline void add_name(MonitorListing& listing, const char* name, bool is_dir, boo
     add_entry(listing, entry, truncated);
 }
 
+// Puts a name ahead of the sorted entries, where the boot partition's own
+// directory belongs.
+inline void add_first(MonitorListing& listing, const char* name, bool is_dir,
+                      bool& truncated) {
+    if (listing.count == MonitorSnapshot::kMaxEntries) {
+        truncated = true;
+        return;
+    }
+    for (u32 i = listing.count; i > 0; --i) {
+        listing.entries[i] = listing.entries[i - 1];
+    }
+    copy_name(listing.entries[0].name, name);
+    listing.entries[0].is_dir = is_dir;
+    ++listing.count;
+}
+
+static_assert(boot_files::kBrowserNameChars < sizeof(MonitorEntry::name));
+
 }
 
 // "DH0:Disks/x.adf" gives partition "DH0" and path "Disks/x.adf"; false
@@ -153,9 +172,9 @@ inline bool disk_browser_split(const char* path, char (&partition)[kDiskPartitio
 }
 
 // The partition's device names, without their colons, as directories
-// "DH0:" and on.
+// "DH0:" and on. With has_boot, "BOOT:" comes first.
 inline void disk_browser_list_partitions(const char* const* devices, u32 count,
-                                         MonitorListing& listing) {
+                                         MonitorListing& listing, bool has_boot = false) {
     listing = MonitorListing{};
     bool truncated = false;
     for (u32 i = 0; i < count; ++i) {
@@ -173,7 +192,37 @@ inline void disk_browser_list_partitions(const char* const* devices, u32 count,
         name[n] = '\0';
         disk_browser_detail::add_name(listing, name, true, truncated);
     }
+    if (has_boot) {
+        disk_browser_detail::add_first(listing, "BOOT:", true, truncated);
+    }
     listing.truncated = truncated;
+}
+
+// Lists the floppy images the loader read from the boot partition.
+inline void disk_browser_list_boot_files(const BootFile* files, u32 count, const char* path,
+                                         MonitorListing& listing) {
+    listing = MonitorListing{};
+    u32 n = 0;
+    for (; path[n] != '\0' && n + 1 < sizeof listing.path; ++n) {
+        listing.path[n] = path[n];
+    }
+    listing.path[n] = '\0';
+    bool truncated = false;
+    for (u32 i = 0; files != nullptr && i < count; ++i) {
+        disk_browser_detail::add_name(listing, files[i].name, false, truncated);
+    }
+    listing.truncated = truncated;
+}
+
+// The image a listing entry names, compared without regard to case.
+inline const BootFile* disk_browser_find_boot_file(const BootFile* files, u32 count,
+                                                   const char* name) {
+    for (u32 i = 0; files != nullptr && i < count; ++i) {
+        if (disk_browser_detail::same_name(files[i].name, name)) {
+            return &files[i];
+        }
+    }
+    return nullptr;
 }
 
 // Lists the directory path in volume: its directories and the files whose

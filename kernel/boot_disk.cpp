@@ -77,6 +77,10 @@ constinit u32 hard_volume_count = 0;
 constinit DiskUnits disk_units{};
 // The allocator the monitor's inserts take their image pages from.
 PhysAllocator* disk_allocator = nullptr;
+// The floppy images the loader read from the boot partition, which the
+// browser lists as BOOT:.
+constinit const BootFile* boot_file_list = nullptr;
+constinit u32 boot_file_count = 0;
 
 // The virtio-blk device in PCI slot kFirstDriveSlot + n is drive n; the one
 // in slot kFirstHardDiskSlot + n is hard disk n. The rest of the hard disk
@@ -89,7 +93,7 @@ constexpr u8 kLastHardDiskSlot = 0x1F;
 constexpr u64 page_size = 4096;
 constexpr u64 max_drive_bytes = 8ull << 20;
 constexpr u32 max_dms_image_bytes = 2u << 20;
-constexpr u32 max_insert_bytes = 4u << 20;
+constexpr u32 max_insert_bytes = kBootFileMaxBytes;
 // An insert reads this much per poll, so the machine stays responsive.
 constexpr u32 insert_chunk_bytes = 64u << 10;
 constexpr u32 startup_read_chunk = 512;
@@ -758,10 +762,50 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
     m68k_run_boot_block(info, phys_pages, drives);
 }
 
+// Accepts the loader's file list only when every field lies within what a
+// loader could have written; the browser then never reads outside it.
+void use_boot_files(const BootInfo& info, PhysAllocator& phys_pages) {
+    boot_file_list = nullptr;
+    boot_file_count = 0;
+    if (info.file_count == 0) {
+        return;
+    }
+    if (info.file_count > kBootFileMaxCount || info.files_phys == 0) {
+        serial::write("boot files: bad boot info\n");
+        return;
+    }
+    const BootFile* files =
+        reinterpret_cast<const BootFile*>(phys_pages.to_ptr(info.files_phys));
+    bool sane = files != nullptr;
+    u64 total = 0;
+    for (u32 i = 0; sane && i < info.file_count; ++i) {
+        const BootFile& file = files[i];
+        u32 name_length = 0;
+        while (name_length < sizeof file.name && file.name[name_length] != '\0') {
+            ++name_length;
+        }
+        sane = name_length != 0 && name_length < sizeof file.name &&
+               name_length <= boot_files::kBrowserNameChars && file.phys != 0 &&
+               file.bytes != 0 && file.bytes <= kBootFileMaxBytes;
+        total += file.bytes;
+        sane = sane && total <= kBootFilesMaxBytes;
+    }
+    if (!sane) {
+        serial::write("boot files: bad boot info\n");
+        return;
+    }
+    boot_file_list = files;
+    boot_file_count = info.file_count;
+    serial::write("boot files: ");
+    serial::write_dec(boot_file_count);
+    serial::write("\n");
+}
+
 }
 
 void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio) {
     disk_allocator = &phys_pages;
+    use_boot_files(info, phys_pages);
     gfx_select::start(info, mmio);
     start_floppy_units();
     // The keyboard and the audio controller come up before the disks are
@@ -1061,6 +1105,7 @@ struct InsertJob {
     bool active = false;
     u32 drive = 0;
     const AdfVolume* source = nullptr;
+    const BootFile* boot_file = nullptr;
     DirEntry file{};
     u32 size = 0;
     u32 offset = 0;
@@ -1179,17 +1224,29 @@ void list_directory(const MonitorRequest& request) {
         }
         ++publish_seq;
         memory_barrier();
-        disk_browser_list_partitions(devices, count, published_listing);
+        disk_browser_list_partitions(devices, count, published_listing,
+                                     boot_file_count != 0);
         memory_barrier();
         ++publish_seq;
         return;
     }
     char partition[kDiskPartitionBytes];
     char rest[kDiskPathBytes];
-    const AdfVolume* volume = nullptr;
-    if (disk_browser_split(request.path, partition, rest)) {
-        volume = partition_volume(partition);
+    const bool split = disk_browser_split(request.path, partition, rest);
+    if (split && same_device(partition, "BOOT") && boot_file_count != 0) {
+        if (rest[0] != '\0') {
+            publish_listing_error(request.path, "not a directory");
+            return;
+        }
+        ++publish_seq;
+        memory_barrier();
+        disk_browser_list_boot_files(boot_file_list, boot_file_count, request.path,
+                                     published_listing);
+        memory_barrier();
+        ++publish_seq;
+        return;
     }
+    const AdfVolume* volume = split ? partition_volume(partition) : nullptr;
     if (volume == nullptr) {
         publish_listing_error(request.path, "no such partition");
         return;
@@ -1209,33 +1266,49 @@ void start_insert(const MonitorRequest& request) {
     }
     char partition[kDiskPartitionBytes];
     char rest[kDiskPathBytes];
+    const bool split = disk_browser_split(request.path, partition, rest);
+    const bool from_boot = split && same_device(partition, "BOOT");
     const AdfVolume* volume = nullptr;
-    if (disk_browser_split(request.path, partition, rest)) {
-        volume = partition_volume(partition);
+    const BootFile* boot_file = nullptr;
+    DirEntry file{};
+    u32 size = 0;
+    if (from_boot) {
+        if (boot_file_count != 0) {
+            boot_file = disk_browser_find_boot_file(boot_file_list, boot_file_count, rest);
+        }
+        if (boot_file == nullptr) {
+            publish_status("insert: no such file", false);
+            return;
+        }
+        size = static_cast<u32>(boot_file->bytes);
+    } else {
+        if (split) {
+            volume = partition_volume(partition);
+        }
+        if (volume == nullptr) {
+            publish_status("insert: no such partition", false);
+            return;
+        }
+        const FsError error = adf_find(*volume, rest, file);
+        if (error != FsError::Ok) {
+            publish_error("insert", error);
+            return;
+        }
+        if (file.is_dir) {
+            publish_status("insert: not a file", false);
+            return;
+        }
+        size = file.size;
     }
-    if (volume == nullptr) {
-        publish_status("insert: no such partition", false);
-        return;
-    }
-    DirEntry file;
-    const FsError error = adf_find(*volume, rest, file);
-    if (error != FsError::Ok) {
-        publish_error("insert", error);
-        return;
-    }
-    if (file.is_dir) {
-        publish_status("insert: not a file", false);
-        return;
-    }
-    if (file.size > max_insert_bytes) {
+    if (size > max_insert_bytes) {
         publish_status("insert: file larger than 4 MiB", false);
         return;
     }
-    if (file.size == 0) {
+    if (size == 0) {
         publish_status("insert: empty file", false);
         return;
     }
-    const u64 pages = pages_for(file.size);
+    const u64 pages = pages_for(size);
     const u64 phys = disk_allocator->alloc_pages(pages);
     if (phys == 0) {
         publish_status("insert: no memory", false);
@@ -1245,8 +1318,9 @@ void start_insert(const MonitorRequest& request) {
     insert.active = true;
     insert.drive = request.drive;
     insert.source = volume;
+    insert.boot_file = boot_file;
     insert.file = file;
-    insert.size = file.size;
+    insert.size = size;
     insert.phys = phys;
     insert.pages = pages;
     publish_status("insert: reading", true);
@@ -1307,15 +1381,25 @@ void run_insert_step(Dos* dos) {
     const u32 want = left < insert_chunk_bytes ? left : insert_chunk_bytes;
     u8* out = disk_allocator->to_ptr(insert.phys) + insert.offset;
     u32 got = 0;
-    const FsError error = adf_read(*insert.source, insert.file, insert.offset, out, want, got);
-    if (error != FsError::Ok) {
-        publish_error("insert: read", error);
-        abandon_insert();
-        return;
-    }
-    if (got != want) {
-        fail_insert("insert: short read");
-        return;
+    if (insert.boot_file != nullptr) {
+        const u8* source = disk_allocator->to_ptr(insert.boot_file->phys);
+        if (source == nullptr) {
+            fail_insert("insert: source unavailable");
+            return;
+        }
+        __builtin_memcpy(out, source + insert.offset, want);
+        got = want;
+    } else {
+        const FsError error = adf_read(*insert.source, insert.file, insert.offset, out, want, got);
+        if (error != FsError::Ok) {
+            publish_error("insert: read", error);
+            abandon_insert();
+            return;
+        }
+        if (got != want) {
+            fail_insert("insert: short read");
+            return;
+        }
     }
     insert.offset += got;
     if (insert.offset == insert.size) {

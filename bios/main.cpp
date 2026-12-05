@@ -32,6 +32,7 @@
 #include "../common/ap_trampoline.hpp"
 #include "../common/bios_memory.hpp"
 #include "../common/bios_rsdp.hpp"
+#include "../common/boot_files.hpp"
 #include "../common/boot_info.hpp"
 #include "../common/boot_paging.hpp"
 #include "../common/elf.hpp"
@@ -116,6 +117,92 @@ void mount_boot_partition() {
     }
 }
 
+struct BootCandidate {
+    Fat32File file;
+    char name[sizeof(BootFile::name)];
+};
+
+struct BootList {
+    BootCandidate items[kBootFileMaxCount];
+    boot_files::Limit limits;
+    u32 count;
+};
+
+void write_boot_skip(const char* name, const char* why) {
+    bios_log::write("bios: boot file ");
+    bios_log::write(name);
+    bios_log::write(" skipped: ");
+    bios_log::write(why);
+    bios_log::write("\n");
+}
+
+void collect_boot_file(void* ctx, const char16_t* name, const Fat32File& file) {
+    BootList& list = *static_cast<BootList*>(ctx);
+    const boot_files::Verdict verdict = boot_files::check(list.limits, name, file.size);
+    if (verdict == boot_files::Verdict::NotDiskImage) {
+        return;
+    }
+    char text[sizeof(BootFile::name)];
+    boot_files::name_from_ucs2(text, name, boot_files::kBrowserNameChars);
+    if (verdict != boot_files::Verdict::Accepted) {
+        write_boot_skip(text, boot_files::to_string(verdict));
+        return;
+    }
+    BootCandidate& item = list.items[list.count++];
+    item.file = file;
+    __builtin_memcpy(item.name, text, sizeof text);
+    boot_files::take(list.limits, file.size);
+}
+
+// Reads the floppy images of the boot partition's root into memory and
+// fills the BootFile array files_phys points at. Files that do not fit are
+// skipped, one log line each; none of them stops the boot.
+u32 read_boot_files(u64& files_phys) {
+    BootList list{};
+    files_phys = 0;
+    const Fat32Error error = volume.list_root(&collect_boot_file, &list);
+    if (error != Fat32Error::Ok) {
+        bios_log::write("bios: boot file list failed: ");
+        bios_log::write(to_string(error));
+        bios_log::write("\n");
+        return 0;
+    }
+    if (list.count == 0) {
+        return 0;
+    }
+    const u64 array_pages = pages_for(sizeof(BootFile) * kBootFileMaxCount);
+    files_phys = memory.allocate(array_pages, file_min, limit_4g);
+    if (files_phys == 0) {
+        bios_log::write("bios: no memory for the boot files\n");
+        return 0;
+    }
+    BootFile* entries = static_cast<BootFile*>(at(files_phys));
+    u32 count = 0;
+    for (u32 i = 0; i < list.count; ++i) {
+        const BootCandidate& item = list.items[i];
+        const u64 pages = pages_for(item.file.size);
+        const u64 phys = memory.allocate(pages, file_min, limit_4g);
+        if (phys == 0) {
+            write_boot_skip(item.name, "no memory");
+            continue;
+        }
+        const Fat32Error read =
+            volume.read_file(item.file, static_cast<u8*>(at(phys)), item.file.size);
+        if (read != Fat32Error::Ok) {
+            write_boot_skip(item.name, to_string(read));
+            continue;
+        }
+        BootFile& entry = entries[count++];
+        entry.phys = phys;
+        entry.bytes = item.file.size;
+        __builtin_memcpy(entry.name, item.name, sizeof entry.name);
+    }
+    if (count == 0) {
+        files_phys = 0;
+    }
+    return count;
+}
+
 }
 
 extern "C" [[noreturn]] void stage2_main(u32 drive) {
@@ -194,6 +281,13 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     bios_log::write_dec(elf.segment_count);
     bios_log::write("\n");
 
+    bios_log::step("reading the boot files");
+    u64 boot_files_phys = 0;
+    const u32 boot_file_count = read_boot_files(boot_files_phys);
+    bios_log::write("bios: ");
+    bios_log::write_dec(boot_file_count);
+    bios_log::write(" boot files\n");
+
     bios_log::step("finding the ACPI tables");
     const u64 rsdp = bios_find_rsdp(&read_phys);
     if (rsdp != 0) {
@@ -260,6 +354,8 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
                   (display.careful ? kBootFlagCareful : 0);
     info->edid_bytes = display.edid_bytes;
     __builtin_memcpy(info->edid, display.edid, sizeof info->edid);
+    info->file_count = boot_file_count;
+    info->files_phys = boot_files_phys;
 
     static LongModeJump jump;
     jump.entry = elf.entry;

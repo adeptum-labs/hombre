@@ -93,7 +93,7 @@ inline MemType type_of(u32 e820_type) {
 class BiosMemory {
 public:
     static constexpr u32 kMaxEntries = 128;
-    static constexpr u32 kMaxClaims = 24;
+    static constexpr u32 kMaxClaims = 48;
     // Every range has two bounds, and the regions lie between them.
     static constexpr u32 kMaxRegions = 2 * (kMaxEntries + kMaxClaims);
 
