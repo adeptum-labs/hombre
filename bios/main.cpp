@@ -368,6 +368,11 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     __builtin_memcpy(info->edid, display.edid, sizeof info->edid);
     info->file_count = boot_file_count;
     info->files_phys = boot_files_phys;
+    // The file stays where it was read, in memory the map reports as Loader,
+    // so the kernel can place itself again for a warm restart.
+    boot_info_no_restart(*info);
+    info->kernel_elf_phys = file_phys;
+    info->kernel_elf_bytes = file.size;
 
     static LongModeJump jump;
     jump.entry = elf.entry;

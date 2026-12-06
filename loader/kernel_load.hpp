@@ -33,11 +33,15 @@ struct LoadedKernel {
     // Page-rounded physical range claimed for the kernel: [phys_start, phys_end).
     u64 phys_start;
     u64 phys_end;
+    // KERNEL.ELF as it was read, kept in pages of its own for the kernel.
+    u64 file_phys;
+    u64 file_bytes;
 };
 
 // Reads \KERNEL.ELF from the volume the loader was started from and places
-// its PT_LOAD segments at their physical addresses. Every failure is logged
-// to the serial port and the firmware console, and its status is returned.
+// its PT_LOAD segments at their physical addresses. The file stays in
+// memory, see LoadedKernel. Every failure is logged to the serial port and
+// the firmware console, and its status is returned.
 EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out);
 
 }

@@ -475,6 +475,9 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     info->edid_bytes = 0;
     info->file_count = boot_file_set.count;
     info->files_phys = boot_file_set.phys;
+    boot_info_no_restart(*info);
+    info->kernel_elf_phys = kernel.file_phys;
+    info->kernel_elf_bytes = kernel.file_bytes;
 
     enter_kernel(root, kDirectMapBase + stack_phys + stack_pages * efi_page_size,
                  kDirectMapBase + boot_info_phys, kernel.entry_virt);

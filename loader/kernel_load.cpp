@@ -43,8 +43,11 @@ EfiStatus fail_status(EfiSystemTable* st, EfiStatus status, const char* text) {
     return status;
 }
 
-// Reads the whole file into a pool buffer. On success *buffer must be freed
-// with free_pool.
+u64 file_pages(u64 bytes) { return (bytes + efi_page_size - 1) / efi_page_size; }
+
+// Reads the whole file into LoaderData pages of its own. The kernel keeps
+// them for a warm restart, so they stay allocated on success; a caller that
+// fails later gives them back with free_pages.
 EfiStatus read_kernel_file(EfiHandle image, EfiSystemTable* st, u8*& buffer, u64& size) {
     EfiBootServices* bs = st->boot_services;
 
@@ -91,8 +94,12 @@ EfiStatus read_kernel_file(EfiHandle image, EfiSystemTable* st, u8*& buffer, u64
         return fail_status(st, status, "cannot size KERNEL.ELF");
     }
 
-    void* memory = nullptr;
-    status = bs->allocate_pool(EfiMemoryType::LoaderData, file_size, &memory);
+    u64 memory_phys = 0;
+    status = file_size == 0 ? efi_load_error
+                            : bs->allocate_pages(EfiAllocateType::AllocateAnyPages,
+                                                 EfiMemoryType::LoaderData,
+                                                 file_pages(file_size), &memory_phys);
+    void* memory = reinterpret_cast<void*>(memory_phys);
     if (status != efi_success) {
         file->close(file);
         return fail_status(st, status, "cannot allocate buffer for KERNEL.ELF");
@@ -102,7 +109,7 @@ EfiStatus read_kernel_file(EfiHandle image, EfiSystemTable* st, u8*& buffer, u64
     status = file->read(file, &read_size, memory);
     file->close(file);
     if (status != efi_success || read_size != file_size) {
-        bs->free_pool(memory);
+        bs->free_pages(memory_phys, file_pages(file_size));
         return fail_status(st, status != efi_success ? status : efi_load_error,
                            "cannot read KERNEL.ELF");
     }
@@ -127,14 +134,14 @@ EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
     ElfImage elf{};
     const ElfError error = parse_elf(file, file_size, elf);
     if (error != ElfError::Ok) {
-        bs->free_pool(file);
+        bs->free_pages(reinterpret_cast<u64>(file), file_pages(file_size));
         ErrorLine("KERNEL.ELF invalid: ").append(to_string(error)).emit(st);
         return efi_load_error;
     }
     // Every range is checked before anything is claimed.
     const KernelLayoutError layout = check_kernel_layout(elf);
     if (layout != KernelLayoutError::Ok) {
-        bs->free_pool(file);
+        bs->free_pages(reinterpret_cast<u64>(file), file_pages(file_size));
         return fail(st, efi_load_error, to_string(layout));
     }
 
@@ -159,7 +166,7 @@ EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
         status = bs->allocate_pages(EfiAllocateType::AllocateAddress, EfiMemoryType::LoaderData,
                                     (end - start) / efi_page_size, &claimed);
         if (status != efi_success) {
-            bs->free_pool(file);
+            bs->free_pages(reinterpret_cast<u64>(file), file_pages(file_size));
             ErrorLine("cannot claim memory at ").append_hex(start).append(" status=")
                 .append_hex(status)
                 .append(": kernel does not fit at its fixed physical address").emit(st);
@@ -179,11 +186,13 @@ EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
         }
     }
 
-    bs->free_pool(file);
-
     out.entry_virt = elf.entry;
     out.phys_start = phys_start;
     out.phys_end = phys_end;
+    // The pages are LoaderData, which the memory map reports as Loader, so
+    // the kernel leaves them alone.
+    out.file_phys = reinterpret_cast<u64>(file);
+    out.file_bytes = file_size;
 
     serial::write("kernel loaded: entry=0x");
     serial::write_hex(elf.entry);
