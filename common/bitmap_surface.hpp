@@ -194,8 +194,10 @@ constexpr u8 kPreviewSlotSource[kPreviewSlots] = {
 
 // The colours of the pens the monitor draws in, 0xRRGGBB. The pens outside
 // the chrome range stay black, save a theme's extended pens and the
-// previews'. pen_rgb is as for monitor_theme_palette.
-inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen_rgb) {
+// previews'. pen_rgb is as for monitor_theme_palette. The previews' pens
+// are those of the themes from first_preview on, one slot each.
+inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen_rgb,
+                            u32 first_preview = 0) {
     for (u32 i = 0; i < 256; ++i) {
         rgb[i] = 0;
     }
@@ -292,10 +294,10 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
     }
     // Each preview's pens hold its theme's colours, whatever the active
     // theme.
-    const u32 previews =
-        chrome::kThemeCount < kPreviewsPerPage ? chrome::kThemeCount : kPreviewsPerPage;
+    const u32 left = first_preview < chrome::kThemeCount ? chrome::kThemeCount - first_preview : 0;
+    const u32 previews = left < kPreviewsPerPage ? left : kPreviewsPerPage;
     for (u32 preview = 0; preview < previews; ++preview) {
-        const chrome::Theme preview_theme = static_cast<chrome::Theme>(preview);
+        const chrome::Theme preview_theme = static_cast<chrome::Theme>(first_preview + preview);
         u32 preview_table[chrome::kDerivedCount]{};
         chrome::monitor_theme_palette(preview_theme, pen_rgb, preview_table);
         const u32 base = kPreviewBase + kPreviewSlots * preview;
@@ -325,7 +327,8 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
                                     {0, 9}, {0, 10}, {2, 6}};
     constexpr u8 kElementarySlots[4][2] = {{3, 4}, {3, 5}, {0, 8}, {2, 6}};
     for (u32 preview = 0; preview < previews; ++preview) {
-        const chrome::Skin preview_skin = chrome::theme_skin(static_cast<chrome::Theme>(preview));
+        const chrome::Skin preview_skin =
+            chrome::theme_skin(static_cast<chrome::Theme>(first_preview + preview));
         if (!chrome::smooths_text(preview_skin)) {
             continue;
         }
@@ -385,8 +388,8 @@ public:
 
     // The monitor's palette for a theme and the system's pen colours, and
     // the ramps of its anti-aliased text.
-    void set_theme(chrome::Theme theme, const u32* pen_rgb = nullptr) {
-        monitor_palette(palette_, theme, pen_rgb);
+    void set_theme(chrome::Theme theme, const u32* pen_rgb = nullptr, u32 first_preview = 0) {
+        monitor_palette(palette_, theme, pen_rgb, first_preview);
         for (u32 pen = 0; pen < 256; ++pen) {
             palette8_[pen][0] = static_cast<u8>(palette_[pen] >> 16);
             palette8_[pen][1] = static_cast<u8>(palette_[pen] >> 8);

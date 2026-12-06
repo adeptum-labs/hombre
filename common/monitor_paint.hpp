@@ -441,10 +441,10 @@ inline void paint_preview_frame(const chrome::Surface& surface, const MonitorPar
 // The preview's miniature: that theme's real parts at full size, with their
 // pens renamed to the preview's slots.
 inline void paint_preview(const chrome::Surface& surface, const MonitorPart& part,
-                          MonitorTheme theme) {
+                          MonitorTheme theme, u32 first_preview) {
     paint_preview_frame(surface, part, theme);
     u8 map[256]{};
-    const u32 slot = part.index;
+    const u32 slot = part.index - first_preview;
     const MonitorTheme preview_theme = static_cast<MonitorTheme>(part.index);
     const chrome::Skin preview_skin = chrome::theme_skin(preview_theme);
     preview_map(map, slot, preview_skin);
@@ -551,7 +551,7 @@ inline void paint_monitor(const chrome::Surface& surface, const MonitorView& vie
         if (part.kind == MonitorPartKind::Tab) {
             monitor_look::paint_tab(surface, part, view.theme);
         } else if (part.kind == MonitorPartKind::Preview) {
-            monitor_look::paint_preview(surface, part, view.theme);
+            monitor_look::paint_preview(surface, part, view.theme, view.preview_first);
         }
     }
 }

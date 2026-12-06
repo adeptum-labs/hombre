@@ -74,7 +74,9 @@ enum class MonitorAction : u8 {
     Mute,
     Theme,
     DismissNotice,
-    Tab
+    Tab,
+    // The page buttons of the previews: index 0 is back, 1 is on.
+    PreviewPage
 };
 
 // The speaker icon beside the volume slider.
@@ -95,6 +97,38 @@ struct MonitorPart {
     char text[80];
 };
 
+// The theme previews come kPreviewsPerPage to a page. A page is named by
+// the id of its first theme, and a list of more themes than a page holds
+// is paged, the pages and the themes wrapping around.
+struct PreviewPages {
+    u32 themes;
+
+    constexpr bool paged() const { return themes > kPreviewsPerPage; }
+    constexpr u32 pages() const { return (themes + kPreviewsPerPage - 1) / kPreviewsPerPage; }
+    // The first theme of the page a theme is on.
+    constexpr u32 first_of(u32 theme) const {
+        return theme < themes ? theme / kPreviewsPerPage * kPreviewsPerPage : 0;
+    }
+    // The previews on the page that starts at first.
+    constexpr u32 shown(u32 first) const {
+        const u32 left = first < themes ? themes - first : 0;
+        return left < kPreviewsPerPage ? left : kPreviewsPerPage;
+    }
+    constexpr u32 number(u32 first) const { return first / kPreviewsPerPage + 1; }
+    constexpr u32 next(u32 first) const {
+        const u32 after = first + kPreviewsPerPage;
+        return after < themes ? after : 0;
+    }
+    constexpr u32 previous(u32 first) const {
+        return first >= kPreviewsPerPage ? first - kPreviewsPerPage
+                                         : (pages() - 1) * kPreviewsPerPage;
+    }
+    // The theme after or before one, wrapping.
+    constexpr u32 step(u32 theme, bool forward) const {
+        return forward ? (theme + 1) % themes : (theme + themes - 1) % themes;
+    }
+};
+
 // The names shown under the theme previews.
 inline constexpr auto& kMonitorThemeNames = theme_names::kShown;
 
@@ -103,6 +137,8 @@ struct MonitorView {
     MonitorPart parts[kMaxParts];
     u32 count = 0;
     MonitorTheme theme = chrome::kDefaultTheme;
+    // The id of the first theme the previews show.
+    u8 preview_first = 0;
 
     // The topmost part with an action at the point, null if none; under a
     // dialog only its OK and Cancel.
