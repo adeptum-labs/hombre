@@ -1469,6 +1469,13 @@ private:
     bool in_open_run(bool inline_store) const;
     // Whether the running task holds a gated list's semaphore exclusively.
     bool writes_gated_list() const;
+    // Whether the task at the address does.
+    bool holds_gated_list(u32 task) const;
+    // A Forbid takes effect while writer still writes list: later ones do
+    // not wait for it again until it let go; the log names it once.
+    void give_up_on(u32 writer, const char* list);
+    // Forgets the writer given up on once it holds no gated list.
+    void forget_given_up();
     // Whether, with several processors served, tasks run on one alone, as
     // one_core says or as when the host has no other.
     bool tasks_on_one_core() const;

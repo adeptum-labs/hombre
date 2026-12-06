@@ -3259,6 +3259,85 @@ void a_forbid_gives_up_on_a_writer_that_holds_on() {
     CHECK(done);
 }
 
+// Only the time the lock is free counts towards the wait: one that comes for
+// it while another task keeps it, as by a Forbid of its own, holds the
+// writer up as well.
+void a_forbid_counts_only_its_wait_with_the_lock_free() {
+    CoresRig m;
+    Rig& r = m.r;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    bool done = false;
+    Body w_body = [&] {
+        CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+        CHECK(m.cores.go(1));  // the boot task forbids on processor 1
+        // Processor 1 comes for the lock while this one keeps it, for longer
+        // than the wait allows.
+        m.cores.on_relax = [&m] { m.cores.now_us += Exec::kForbidGateUs; };
+        m.cores.run(1);
+        CHECK(m.cores.go(1));  // its wait goes on
+        dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+        done = true;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(done);
+    CHECK(owner(m, 1));
+    CHECK(!logged_containing("Forbid went ahead"));
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK(m.cores.go(0));
+}
+
+// A writer given up on stays so until it lets go of the list: not waited for
+// again once it ran on after a Wait, nor forgotten while it waits.
+void a_forbid_waits_for_a_writer_given_up_on_only_after_it_let_go() {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSignals = 0x10000;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    bool done = false;
+    Body w_body = [&] {
+        CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+        CHECK(m.cores.go(1));  // the boot task forbids on processor 1
+        CHECK_EQ(wait_signals(r, kSignals), ExitReason::Halt);
+        CHECK(m.cores.go(1));  // it forbids again while this one runs
+        dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+        done = true;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    const u32 w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    m.cores.turn_us = 100000;
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(logged("exec: Forbid went ahead while w still wrote the DOS list"));
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    m.cores.turn_us = 0;
+    CHECK(m.cores.go(0));  // w waits, the list still its
+    CHECK_EQ(slot(slot_of(w_task)).state, TaskState::Waiting);
+    no_wait_turn(m);
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    g_exec.signal_task(w_task, kSignals);
+    m.cores.on_relax = nullptr;
+    CHECK(m.cores.go(0));  // w runs on with the list
+    CHECK_EQ(slot(slot_of(w_task)).state, TaskState::Running);
+    no_wait_turn(m);
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(owner(m, 1));
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    m.cores.on_relax = nullptr;
+    CHECK(!done);
+    CHECK(m.cores.go(0));
+    CHECK(done);
+}
+
 // The other way round: under a task's Forbid no other task gets the DOS
 // list, not even by AttemptLockDosList, until the Permit; and a task that
 // writes the DOS list keeps no one from another list's lock.
@@ -5253,6 +5332,8 @@ int main() {
         a_forbid_goes_ahead_at_once_past(holds);
     }
     a_forbid_gives_up_on_a_writer_that_holds_on();
+    a_forbid_counts_only_its_wait_with_the_lock_free();
+    a_forbid_waits_for_a_writer_given_up_on_only_after_it_let_go();
     the_dos_list_waits_for_a_forbid_and_for_no_other_lock(false);
     the_dos_list_waits_for_a_forbid_and_for_no_other_lock(true);
     a_forbid_in_a_closed_run_keeps_the_lock(false);

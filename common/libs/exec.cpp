@@ -9373,10 +9373,10 @@ bool Exec::tasks_on_one_core() const {
 }
 
 bool Exec::writes_gated_list() const {
-    if (m_ == nullptr || task_ == 0) {
-        return false;
-    }
-    const u32 self = native::guest_address(*m_, task_);
+    return m_ != nullptr && task_ != 0 && holds_gated_list(native::guest_address(*m_, task_));
+}
+
+bool Exec::holds_gated_list(u32 task) const {
     for (u32 g = 0; g < forbid_gate_count_; ++g) {
         const ForbidGate& gate = forbid_gates_[g];
         u32 semaphores[kGateSemaphores];
@@ -9385,7 +9385,7 @@ bool Exec::writes_gated_list() const {
         for (u32 i = 0; i < count; ++i) {
             i16 nest = 0;
             u32 owner = 0;
-            if (semaphore_state(semaphores[i], nest, owner) && nest > 0 && owner == self) {
+            if (semaphore_state(semaphores[i], nest, owner) && nest > 0 && owner == task) {
                 return true;
             }
         }
@@ -9407,7 +9407,10 @@ bool Exec::in_open_run(bool inline_store) const {
 // waits: there is nothing to wait for, and the writer is not preempted by
 // the tasks of its own priority instead. Only the task's own code in an open
 // run waits: what a native runs in a closed one, as a hook, a BOOPSI
-// dispatcher or a BeginIO, keeps the lock that native holds.
+// dispatcher or a BeginIO, keeps the lock that native holds. The clock
+// bounds the wait; one that reads 0 has no rate, as the kernel's when it
+// could not measure the processor's counter, or a host without one, and
+// would let the wait go on for good: then no Forbid waits.
 void Exec::pass_forbid_gates(bool inline_store) {
     if (!multi_ || tasks_on_one_core() || forbid_gate_count_ == 0 || m_ == nullptr ||
         task_ == 0 || nest_count(TDNestCnt) < 0 || nest_count(IDNestCnt) >= 0 ||
@@ -9424,36 +9427,24 @@ void Exec::pass_forbid_gates(bool inline_store) {
     if (s.state != TaskState::Running || s.suspended) {
         return;
     }
-    // A writer given up on once is waited for again only after it let go.
-    if (gate_given_up_ != 0) {
-        const u32 stuck = std::exchange(gate_given_up_, 0);
-        const bool still = gated_writer() == stuck;
-        gate_given_up_ = still ? stuck : 0;
-    }
+    forget_given_up();
     const char* list = nullptr;
     u32 writer = gated_writer(&list);
     if (writer == 0) {
         return;
     }
-    const u64 start = now_us();
+    // Only the time with the lock free counts: while another task's Forbid
+    // keeps it, the writer cannot go on either.
+    u64 waited = 0;
     tasks_[cur].forbid_gated = true;
     for (;;) {
         const forbid_gate::Step step =
-            forbid_gate::next_step(writer != 0, now_us() - start, kForbidGateUs);
+            forbid_gate::next_step(writer != 0, waited, kForbidGateUs);
         if (step == forbid_gate::Step::Pass) {
             break;
         }
         if (step == forbid_gate::Step::GiveUp) {
-            gate_given_up_ = writer;
-            if (writer != gate_logged_) {
-                gate_logged_ = writer;
-                TaskInfo info;
-                const i32 id = slot_of(writer);
-                const bool named = id >= 0 && task_info(static_cast<u32>(id), info);
-                LogLine().text("exec: Forbid went ahead while ")
-                    .text(named ? info.name : "a task").text(" still wrote ")
-                    .text(list).send();
-            }
+            give_up_on(writer, list);
             break;
         }
         // As in let_others_in: one that halts for the lock, as the writer
@@ -9462,6 +9453,7 @@ void Exec::pass_forbid_gates(bool inline_store) {
         if (__atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0) {
             task_host_.lock->give_waiter_turn();
         }
+        const u64 freed = now_us();
         release_core();
         task_host_.relax(task_host_.ctx);
         for (u32 turn = 0; turn < kLetInTurns && !task_host_.lock->held() &&
@@ -9469,6 +9461,8 @@ void Exec::pass_forbid_gates(bool inline_store) {
              ++turn) {
             task_host_.relax(task_host_.ctx);
         }
+        const u64 now = now_us();
+        waited += now > freed ? now - freed : 0;
         if (!acquire_core()) {
             tasks_[cur].forbid_gated = false;
             if (inline_store) {
@@ -9482,6 +9476,28 @@ void Exec::pass_forbid_gates(bool inline_store) {
         writer = gated_writer(&list);
     }
     tasks_[cur].forbid_gated = false;
+}
+
+void Exec::give_up_on(u32 writer, const char* list) {
+    gate_given_up_ = writer;
+    if (writer == gate_logged_) {
+        return;
+    }
+    gate_logged_ = writer;
+    TaskInfo info;
+    const i32 id = slot_of(writer);
+    const bool named = id >= 0 && task_info(static_cast<u32>(id), info);
+    LogLine().text("exec: Forbid went ahead while ")
+        .text(named ? info.name : "a task").text(" still wrote ")
+        .text(list != nullptr ? list : "a list").send();
+}
+
+// A writer given up on once is waited for again only after it let go of
+// every gated list, not while it merely waits or another writer comes first.
+void Exec::forget_given_up() {
+    if (gate_given_up_ != 0 && !holds_gated_list(gate_given_up_)) {
+        gate_given_up_ = 0;
+    }
 }
 
 void Exec::kick_core(u32 core) {
