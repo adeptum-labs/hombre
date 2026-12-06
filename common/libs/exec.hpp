@@ -965,9 +965,10 @@ public:
     // only delays the Forbid, never another list's locks. A writer that
     // waits, or is suspended, keeps no Forbid back: it changes nothing
     // until it runs again, which the Forbid keeps it from. Nor are waited
-    // for: Disable, a library's Open, Close, Expunge and init and the code
-    // of a poll, which take the lock as before; a Forbid taken up again
-    // after a Wait; and a writer with tasks on one processor alone, which
+    // for: Disable, a library's Open, Close, Expunge and init, the code of
+    // a poll and code a native runs in a closed run, as a hook, a BOOPSI
+    // dispatcher or a BeginIO, which take the lock as before or keep it; a
+    // Forbid taken up again after a Wait; and a writer with tasks on one processor alone, which
     // could not let go meanwhile: there the writer is not preempted by
     // tasks of its own priority instead. False when every place is taken; a
     // gate with the same semaphores and ctx is replaced. Init forgets them
@@ -1461,6 +1462,11 @@ private:
     // gated list's semaphore exclusively and can go on, 0 for none; list
     // names its list.
     u32 gated_writer(const char** list = nullptr) const;
+    // Whether the code that made a nest count change runs in an open run,
+    // where nothing of the host's lies between it and the task's own code:
+    // a native called from its block, or with inline_store a store of its
+    // translated code.
+    bool in_open_run(bool inline_store) const;
     // Whether the running task holds a gated list's semaphore exclusively.
     bool writes_gated_list() const;
     // Whether, with several processors served, tasks run on one alone, as

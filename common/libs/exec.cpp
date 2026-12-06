@@ -9393,16 +9393,27 @@ bool Exec::writes_gated_list() const {
     return false;
 }
 
+bool Exec::in_open_run(bool inline_store) const {
+    if (!inline_store) {
+        return at_open_native();
+    }
+    const m68k::Jit::RunState state = m_->jit->save_run_state();
+    return state.run_depth > 0 && state.open;
+}
+
 // The look and the claim of update_owner that follows are under one hold of
 // the lock: a writer takes a list's semaphore only in a call, which needs it.
 // With tasks on one processor alone a writer cannot let go while this one
 // waits: there is nothing to wait for, and the writer is not preempted by
-// the tasks of its own priority instead.
+// the tasks of its own priority instead. Only the task's own code in an open
+// run waits: what a native runs in a closed one, as a hook, a BOOPSI
+// dispatcher or a BeginIO, keeps the lock that native holds.
 void Exec::pass_forbid_gates(bool inline_store) {
     if (!multi_ || tasks_on_one_core() || forbid_gate_count_ == 0 || m_ == nullptr ||
         task_ == 0 || nest_count(TDNestCnt) < 0 || nest_count(IDNestCnt) >= 0 ||
         forbid_scopes_ != 0 || poll_nest_.active || switch_hold_ != 0 || sched_busy_ != 0 ||
-        task_host_.lock->owned_by(this_core()) || now_us() == 0) {
+        no_wait_ != 0 || task_host_.lock->owned_by(this_core()) || now_us() == 0 ||
+        !in_open_run(inline_store)) {
         return;
     }
     const i32 cur = sched_.current();

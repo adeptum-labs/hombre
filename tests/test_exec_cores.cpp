@@ -3306,6 +3306,62 @@ void the_dos_list_waits_for_a_forbid_and_for_no_other_lock(bool attempt) {
     CHECK(m.cores.go(0));
 }
 
+// A Forbid in code a native runs in a closed run, as a hook or a BOOPSI
+// dispatcher, takes effect at once while another task writes the DOS list:
+// the native holds the lock all through, and the wait would let it go in
+// its middle.
+void a_forbid_in_a_closed_run_keeps_the_lock(bool inline_forbid) {
+    CoresRig m;
+    Rig& r = m.r;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    bool done = false;
+    Body w_body = [&] {
+        CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+        CHECK(m.cores.go(1));  // the boot task forbids on processor 1
+        dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+        done = true;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    struct Probe {
+        CoresRig* m;
+        bool owned;
+    } probe{&m, false};
+    const u16 id = g_jit.add_native(
+        [](void* ctx, Machine&) {
+            Probe& p = *static_cast<Probe*>(ctx);
+            p.owned = owner(*p.m, 1);
+        },
+        &probe, "probe");
+    const u16 call = static_cast<u16>(0xA000 | id);
+    if (inline_forbid) {
+        // ADDQ.B #1,TDNestCnt(A6) ; probe ; SUBQ.B #1,TDNestCnt(A6) ; RTS
+        r.code(kSub + 0x100, {0x522E, TDNestCnt, call, 0x532E, TDNestCnt, 0x4E75});
+    } else {
+        // JSR Forbid(A6) ; probe ; JSR Permit(A6) ; RTS
+        r.code(kSub + 0x100, {0x4EAE, disp(exec_lvo::Forbid), call, 0x4EAE,
+                              disp(exec_lvo::Permit), 0x4E75});
+    }
+    const u16 hook = g_jit.add_native(
+        [](void*, Machine&) { CHECK(g_jit.call_guest(kSub + 0x100, 100) == ExitReason::Returned); },
+        nullptr, "hook");
+    r.code(kSub + 0x80, {static_cast<u16>(0xA000 | hook), 0x4EF8, 0x0400});
+    g_jit.flush();
+    no_wait_turn(m);
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kSub + 0x80), ExitReason::Halt);
+    m.cores.on_relax = nullptr;
+    CHECK(probe.owned);
+    CHECK(nobody_owns(m));
+    CHECK(!done);
+    CHECK(m.cores.go(0));
+    CHECK(done);
+}
+
 // --- commands run by a native ---------------------------------------------
 
 constexpr u32 kSegment = kData + 0x1000;  // a loaded command's one segment
@@ -5199,6 +5255,8 @@ int main() {
     a_forbid_gives_up_on_a_writer_that_holds_on();
     the_dos_list_waits_for_a_forbid_and_for_no_other_lock(false);
     the_dos_list_waits_for_a_forbid_and_for_no_other_lock(true);
+    a_forbid_in_a_closed_run_keeps_the_lock(false);
+    a_forbid_in_a_closed_run_keeps_the_lock(true);
     a_command_run_by_a_native_is_preempted<OneProcessor>();
     a_command_run_by_a_native_is_preempted<Processors>();
     another_processor_comes_in_while_a_command_computes();
