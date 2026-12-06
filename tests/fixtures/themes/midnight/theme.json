@@ -1,0 +1,35 @@
+{
+  "name": "Midnight",
+  "prefs": "midnight",
+  "aliases": ["midnite"],
+  "order": 50,
+  "base": "elementary",
+  "follow": "shift",
+  "colors": {
+    "kScreenBar0": "#1C2030",
+    "kScreenBar1": "#181C2A",
+    "kScreenBar2": "#141824",
+    "kScreenBar3": "#10131E",
+    "kActiveBar0": "#33406B",
+    "kActiveBar1": "#2D3A62",
+    "kActiveBar2": "#273459",
+    "kActiveBar3": "#222E50",
+    "kActiveBar4": "#1D2848",
+    "kActiveBar5": "#182240",
+    "kActiveBar6": "#131C37",
+    "kActiveBar7": "#0E162E",
+    "kInactiveBar0": "#3A3F4D",
+    "kInactiveBar1": "#363B48",
+    "kInactiveBar2": "#323643",
+    "kInactiveBar3": "#2E323E",
+    "kInactiveBar4": "#2A2E39",
+    "kInactiveBar5": "#262A34",
+    "kFrameDark": "#D5DBE8",
+    "kFrameLight": "#4A5575",
+    "kTitleActive": "#F0F4FF",
+    "kTitleInactive": "#9AA3B5"
+  },
+  "elements": {
+    "bar_active": {"image": "bar_active.png"}
+  }
+}

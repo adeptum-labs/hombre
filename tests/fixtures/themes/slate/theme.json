@@ -1,0 +1,26 @@
+{
+  "name": "Slate",
+  "prefs": "slate",
+  "order": 70,
+  "skin": "os4",
+  "base": "os4",
+  "follow": "fixed",
+  "colors": {
+    "kScreenBar0": "#D8DCE2",
+    "kScreenBar1": "#CDD1D8",
+    "kScreenBar2": "#C2C6CE",
+    "kScreenBar3": "#B7BBC4",
+    "kActiveBar0": "#C3CCDA",
+    "kActiveBar1": "#AAB6C8",
+    "kActiveBar2": "#91A0B7",
+    "kActiveBar3": "#788AA6",
+    "kActiveBar4": "#5E7494",
+    "kActiveBar5": "#526786",
+    "kActiveBar6": "#465A78",
+    "kActiveBar7": "#2D3E58"
+  },
+  "monitor": {
+    "backdrop": "#3E4C5F",
+    "shadow": "#8E939B"
+  }
+}

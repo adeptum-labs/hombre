@@ -1660,6 +1660,30 @@ $(BUILD)/tests/test_patch_abi: tests/test_patch_abi.cpp $(BUILD)/host/tests/abi_
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(BUILD)/host/tests/abi_c_check.o $(COMMON_HOBJ) \
 	    $(IMAGE_HOBJ) -o $@
 
+# The proof that a theme is a folder and nothing else: the fixture themes of
+# tests/fixtures/themes (three themes, two pages) join the shipped four in a
+# build of their own, which runs the tests that hold theme facts, the system
+# tests and the fixture test, and links the kernel image. No file outside the
+# fixtures and this target is made for them.
+THEME_EXTRA_TESTS := test_chrome_theme test_chrome_pixels test_monitor_prefs \
+                     test_monitor_themes test_clicktab test_nine_slice test_chrome_pictures \
+                     test_monitor_pens test_monitor_pages test_monitor_view test_intuition
+THEME_EXTRA_BIN   := $(THEME_EXTRA_TESTS:%=$(BUILD)/tests/%) $(BUILD)/tests/test_extra_themes
+
+# The fixture test lies outside the tests/test_*.cpp glob: it names the
+# fixture themes, which only the build above has.
+$(BUILD)/tests/test_extra_themes: tests/fixtures/test_extra_themes.cpp $(COMMON_HOBJ) \
+        $(IMAGE_HOBJ) | $(THEME_STAMP)
+	@mkdir -p $(@D)
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
+
+.PHONY: check-theme-extra theme-extra-run
+check-theme-extra:
+	$(MAKE) BUILD=build/theme-extra EXTRA_THEMES=tests/fixtures/themes theme-extra-run
+
+theme-extra-run: theme-check $(THEME_EXTRA_BIN) image
+	@for t in $(THEME_EXTRA_BIN); do $$t || exit 1; done
+
 # The test of the test disk needs the disk itself, which it finds through
 # the environment.
 test: check-patching theme-check $(TEST_BIN) $(TEST_DISK)
