@@ -583,8 +583,16 @@ private:
         return long_name_[0] != u'\0';
     }
 
-    // The short entry's 8.3 name with its dot, trailing spaces dropped.
+    // The short entry's 8.3 name with its dot, trailing spaces dropped. The
+    // case bits Windows NT keeps in byte 12 of the entry, 0x08 for the base
+    // name and 0x10 for the extension, show a name saved in lower case,
+    // such as "games", as it was saved rather than as "GAMES".
     static void short_name_text(const u8* entry, char16_t* out) {
+        const auto shown = [](u8 c, bool lower) {
+            return static_cast<char16_t>(lower && c >= 'A' && c <= 'Z' ? c + 32 : c);
+        };
+        const bool lower_base = (entry[12] & 0x08) != 0;
+        const bool lower_extension = (entry[12] & 0x10) != 0;
         u32 base = 8;
         while (base > 0 && entry[base - 1] == ' ') {
             --base;
@@ -596,12 +604,12 @@ private:
         u32 at = 0;
         for (u32 i = 0; i < base; ++i) {
             const u8 c = i == 0 && entry[0] == 0x05 ? 0xE5 : entry[i];
-            out[at++] = static_cast<char16_t>(c);
+            out[at++] = shown(c, lower_base);
         }
         if (extension > 0) {
             out[at++] = u'.';
             for (u32 i = 0; i < extension; ++i) {
-                out[at++] = static_cast<char16_t>(entry[8 + i]);
+                out[at++] = shown(entry[8 + i], lower_extension);
             }
         }
         out[at] = u'\0';

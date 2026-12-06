@@ -527,6 +527,25 @@ void walks_fat16_directories_and_names() {
     CHECK_EQ(reader.find_in_root("DISKS", file), Fat32Error::IsDirectory);
 }
 
+// mtools, as Windows NT does, keeps a name of one case that fits 8.3 as a
+// short entry alone and marks its lower case parts in byte 12.
+void shows_lower_case_short_names_as_saved() {
+    const std::string volume = make_fat16_volume("fat16case.img", 32, 4);
+    run("mmd -i " + volume + " ::/games ::/LOUD");
+    put_file(volume, "games/disk.adf", pattern(100, 31));
+    put_file(volume, "MIXED.adf", pattern(100, 32));
+    Disk disk{volume};
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::Ok);
+    const std::vector<ListedEntry> entries = list_dir_entries(reader, find_path_ok(reader, ""));
+    CHECK(contains_entry(entries, "games", true));
+    CHECK(contains_entry(entries, "LOUD", true));
+    CHECK(contains_entry(entries, "MIXED.adf", false));
+    const Fat32File games = find_path_ok(reader, "GAMES");
+    CHECK(contains_entry(list_dir_entries(reader, games), "disk.adf", false));
+    CHECK_EQ(find_path_ok(reader, "Games/DISK.ADF").size, 100u);
+}
+
 void finds_short_names_after_long_names() {
     const std::string volume = make_volume("aliases.img", 40, 0, 1);
     put_file(volume, "a long disk name.adf", pattern(1500, 24));
@@ -854,6 +873,7 @@ int main() {
     stops_at_a_broken_chain();
     lists_long_names_but_not_directories_labels_or_deleted_files();
     falls_back_to_the_short_name_when_the_long_names_checksum_is_bad();
+    shows_lower_case_short_names_as_saved();
     walks_fat16_directories_and_names();
     finds_short_names_after_long_names();
     finds_paths_through_fat32_directories();
