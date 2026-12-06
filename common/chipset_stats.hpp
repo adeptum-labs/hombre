@@ -1,0 +1,335 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "format.hpp"
+#include "types.hpp"
+
+// What the chip set's display costs and how fast a program that draws on it
+// runs: counts collected over about a second, turned into figures a second,
+// and the text they are shown as. Counting is adds alone; the divides are
+// left to the end of a span.
+
+namespace hombre {
+
+// The words a blit of a BLTSIZE write of size moves, a field of 0 being the
+// largest: 64 words, 1024 rows.
+constexpr u32 blit_words_of(u16 size) {
+    const u32 words = (size & 0x3F) == 0 ? 64 : size & 0x3F;
+    const u32 rows = (size >> 6) == 0 ? 1024 : size >> 6;
+    return words * rows;
+}
+
+// A second of the chip set's display. Frames: emulated by the copper, with a
+// row that changed, drawn to their last row, and replaced by the next one
+// before that. Rows and host pixels stored. Microseconds spent drawing, in
+// the copper and the bitplane fetches (its blits apart) and in blits, the
+// longest single tick of the display, and the share of the boot processor in
+// its timer interrupt. The words blitted and the reads of VPOSR and VHPOSR.
+// The core the program's task last ran on, -1 for none seen, and the window
+// shown in low resolution pixels by lines.
+struct ChipsetFigures {
+    u32 frames = 0;
+    u32 changed = 0;
+    u32 full = 0;
+    u32 replaced = 0;
+    u32 rows = 0;
+    u64 pixels = 0;
+    u32 draw_us = 0;
+    u32 copper_us = 0;
+    u32 longest_us = 0;
+    u32 irq_percent = 0;
+    u64 blit_words = 0;
+    u32 blit_us = 0;
+    u32 beam_reads = 0;
+    i32 core = -1;
+    u32 width = 0;
+    u32 height = 0;
+    bool hires = false;
+};
+
+// The counts of one span. Times are in whatever unit take's to_us turns into
+// microseconds.
+class ChipsetMeter {
+public:
+    // For the processor that draws.
+
+    // A frame of the copper became the one to draw; undrawn says the one
+    // before it was not drawn to its last row.
+    void frame_ready(bool undrawn) {
+        ++frames_;
+        replaced_ += undrawn ? 1 : 0;
+        frame_changed_ = false;
+    }
+
+    // A row of the frame differed and was stored as pixels host pixels.
+    void row_drawn(u64 pixels) {
+        ++rows_;
+        pixels_ += pixels;
+        if (!frame_changed_) {
+            frame_changed_ = true;
+            ++changed_;
+        }
+    }
+
+    void frame_drawn() { ++full_; }
+    void draw_took(u64 time) { draw_ += time; }
+    void interrupt_took(u64 time) { interrupt_ += time; }
+    void tick_took(u64 time) {
+        if (time > longest_) {
+            longest_ = time;
+        }
+    }
+
+    // For any processor.
+
+    // The copper and the fetches ran for time, its own blits included.
+    void copper_took(u64 time) { add(copper_, time); }
+    // A processor's blit of words words ran for time.
+    void blit_ran(u64 words, u64 time) {
+        add(blit_words_, words);
+        add(blit_time_, time);
+    }
+    void beam_read() { add(beam_reads_, 1); }
+
+    // Ends the span of span_us microseconds and starts the next.
+    // copper_words and copper_blit_time are the totals so far of the blits
+    // the copper started, which are part of the time copper_took was given.
+    // The core and the window are left for the caller to fill in.
+    template <typename ToUs>
+    ChipsetFigures take(u64 span_us, u64 copper_words, u64 copper_blit_time, ToUs to_us) {
+        const u64 copper = drain(copper_);
+        const u64 words = drain(blit_words_) + (copper_words - copper_words_seen_);
+        const u64 own_blits = copper_blit_time - copper_blit_seen_;
+        const u64 blit_time = drain(blit_time_) + own_blits;
+        const u64 reads = drain(beam_reads_);
+        copper_words_seen_ = copper_words;
+        copper_blit_seen_ = copper_blit_time;
+
+        ChipsetFigures out;
+        const auto each_second = [span_us](u64 count) {
+            return span_us == 0 ? u64{0} : (count * 1000000 + span_us / 2) / span_us;
+        };
+        const auto each_second32 = [&each_second](u64 count) {
+            return static_cast<u32>(each_second(count));
+        };
+        out.frames = each_second32(frames_);
+        out.changed = each_second32(changed_);
+        out.full = each_second32(full_);
+        out.replaced = each_second32(replaced_);
+        out.rows = each_second32(rows_);
+        out.pixels = each_second(pixels_);
+        out.draw_us = each_second32(to_us(draw_));
+        out.copper_us = each_second32(to_us(copper > own_blits ? copper - own_blits : 0));
+        out.longest_us = static_cast<u32>(to_us(longest_));
+        out.irq_percent =
+            span_us == 0 ? 0 : static_cast<u32>((to_us(interrupt_) * 100 + span_us / 2) / span_us);
+        out.blit_words = each_second(words);
+        out.blit_us = each_second32(to_us(blit_time));
+        out.beam_reads = each_second32(reads);
+
+        frames_ = changed_ = full_ = replaced_ = rows_ = 0;
+        pixels_ = draw_ = interrupt_ = longest_ = 0;
+        return out;
+    }
+
+private:
+    static void add(u64& counter, u64 value) {
+        __atomic_fetch_add(&counter, value, __ATOMIC_RELAXED);
+    }
+    static u64 drain(u64& counter) { return __atomic_exchange_n(&counter, 0, __ATOMIC_RELAXED); }
+
+    u64 frames_ = 0;
+    u64 changed_ = 0;
+    u64 full_ = 0;
+    u64 replaced_ = 0;
+    u64 rows_ = 0;
+    u64 pixels_ = 0;
+    u64 draw_ = 0;
+    u64 interrupt_ = 0;
+    u64 longest_ = 0;
+    bool frame_changed_ = false;
+    u64 copper_ = 0;
+    u64 blit_words_ = 0;
+    u64 blit_time_ = 0;
+    u64 beam_reads_ = 0;
+    u64 copper_words_seen_ = 0;
+    u64 copper_blit_seen_ = 0;
+};
+
+namespace detail {
+
+// Builds a text in a buffer of capacity bytes, cutting what does not fit.
+struct TextBuilder {
+    char* out;
+    u32 capacity;
+    u32 length = 0;
+
+    TextBuilder(char* buffer, u32 bytes) : out(buffer), capacity(bytes) {
+        if (capacity != 0) {
+            out[0] = '\0';
+        }
+    }
+
+    void add(const char* text) {
+        for (; *text != '\0' && length + 1 < capacity; ++text) {
+            out[length++] = *text;
+            out[length] = '\0';
+        }
+    }
+
+    void add_number(u64 value) {
+        char digits[21];
+        if (format_u64(digits, sizeof digits, value, 10) != 0) {
+            add(digits);
+        }
+    }
+
+    void add_signed(i64 value) {
+        if (value < 0) {
+            add("-");
+            value = -value;
+        }
+        add_number(static_cast<u64>(value));
+    }
+
+    // At most four characters up to 999 million.
+    void add_short(u64 value) {
+        if (value < 10000) {
+            add_number(value);
+        } else if (value < 1000000) {
+            add_number(value / 1000);
+            add("k");
+        } else {
+            add_number(value / 1000000);
+            add("M");
+        }
+    }
+
+    void field(const char* name, u64 value, const char* unit = "") {
+        add(name);
+        add_number(value);
+        add(unit);
+    }
+};
+
+}
+
+// The serial log's line of a second, which kChipsetLineBytes holds whole.
+inline constexpr u32 kChipsetLineBytes = 224;
+
+inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity) {
+    detail::TextBuilder line(out, capacity);
+    line.field("chipset: frames ", f.frames);
+    line.field(" new ", f.changed);
+    line.field(" full ", f.full);
+    line.field(" replaced ", f.replaced);
+    line.field(" rows ", f.rows);
+    line.field(" px ", f.pixels);
+    line.field(" draw ", f.draw_us, "us");
+    line.field(" copper ", f.copper_us, "us");
+    line.field(" tick ", f.longest_us, "us");
+    line.field(" irq ", f.irq_percent, "%");
+    line.field(" blit ", f.blit_words, "w");
+    line.field(" ", f.blit_us, "us");
+    line.field(" vpos ", f.beam_reads);
+    line.add(" core ");
+    line.add_signed(f.core);
+    line.field(" ", f.width);
+    line.field("x", f.height);
+    line.add(f.hires ? " hires" : " lores");
+}
+
+// The figures on the screen are a column of lines beside the picture, in
+// characters: a name and its value on one line where kChipsetNoteWide fit,
+// else the value, shortened, under its name. Fewer than kChipsetNoteNarrow
+// hold nothing.
+inline constexpr u32 kChipsetNoteWide = 13;
+inline constexpr u32 kChipsetNoteNarrow = 4;
+inline constexpr u32 kChipsetNoteItems = 16;
+
+// Calls line(index, text) for each line of the column, columns characters
+// wide, and returns how many there are.
+template <typename Line>
+u32 chipset_note_lines(const ChipsetFigures& f, u32 columns, Line line) {
+    if (columns < kChipsetNoteNarrow) {
+        return 0;
+    }
+    struct Item {
+        const char* name;
+        u64 value;
+        bool none = false;
+    };
+    const Item items[kChipsetNoteItems] = {
+        {"new", f.changed},
+        {"emu", f.frames},
+        {"full", f.full},
+        {"repl", f.replaced},
+        {"rows", f.rows},
+        {"px", f.pixels},
+        {"draw", f.draw_us},
+        {"cop", f.copper_us},
+        {"tick", f.longest_us},
+        {"irq%", f.irq_percent},
+        {"blt", f.blit_words},
+        {"bltt", f.blit_us},
+        {"vpos", f.beam_reads},
+        {"core", static_cast<u64>(f.core), f.core < 0},
+        {"wide", f.width},
+        {f.hires ? "hi" : "lo", f.height},
+    };
+    const bool wide = columns >= kChipsetNoteWide;
+    u32 count = 0;
+    for (const Item& item : items) {
+        char text[24];
+        detail::TextBuilder built(text, sizeof text);
+        built.add(item.name);
+        if (wide) {
+            while (built.length < 5) {
+                built.add(" ");
+            }
+        } else {
+            line(count++, text);
+            built = detail::TextBuilder(text, sizeof text);
+        }
+        if (item.none) {
+            built.add("-");
+        } else if (wide) {
+            built.add_number(item.value);
+        } else {
+            built.add_short(item.value);
+        }
+        line(count++, text);
+    }
+    return count;
+}
+
+// The system monitor's few words of it.
+inline void format_chipset_summary(u32 changed, u32 draw_us, char* out, u32 capacity) {
+    detail::TextBuilder text(out, capacity);
+    text.field("chip set ", changed, " fps");
+    text.field(", drawing ", (draw_us + 500) / 1000, " ms/s");
+}
+
+}

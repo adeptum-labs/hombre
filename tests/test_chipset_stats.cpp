@@ -1,0 +1,228 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "../common/chipset_stats.hpp"
+#include "../common/monitor_hotkey.hpp"
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "check.hpp"
+
+using namespace hombre;
+
+namespace {
+
+// Ten units of time to a microsecond.
+u64 tenths(u64 time) {
+    return time / 10;
+}
+
+void a_blit_size_gives_its_words() {
+    CHECK_EQ(blit_words_of(static_cast<u16>((20 << 6) | 21)), 420u);
+    CHECK_EQ(blit_words_of(0), 65536u);
+    CHECK_EQ(blit_words_of(1), 1024u);
+    CHECK_EQ(blit_words_of(1 << 6), 64u);
+}
+
+void frames_count_once_however_many_rows_change() {
+    ChipsetMeter meter;
+    meter.frame_ready(false);
+    meter.row_drawn(100);
+    meter.row_drawn(100);
+    meter.frame_drawn();
+    // A frame in which nothing differs.
+    meter.frame_ready(false);
+    meter.frame_drawn();
+    // One replaced before its last row.
+    meter.frame_ready(false);
+    meter.row_drawn(50);
+    meter.frame_ready(true);
+    const ChipsetFigures f = meter.take(1000000, 0, 0, tenths);
+    CHECK_EQ(f.frames, 4u);
+    CHECK_EQ(f.changed, 2u);
+    CHECK_EQ(f.full, 2u);
+    CHECK_EQ(f.replaced, 1u);
+    CHECK_EQ(f.rows, 3u);
+    CHECK_EQ(f.pixels, 250u);
+}
+
+void times_are_turned_into_microseconds_a_second() {
+    ChipsetMeter meter;
+    meter.draw_took(3000000);
+    meter.tick_took(8000);
+    meter.tick_took(5000);
+    meter.interrupt_took(2500000);
+    meter.copper_took(900);
+    meter.copper_took(100);
+    meter.blit_ran(300, 400);
+    meter.beam_read();
+    meter.beam_read();
+    // Of the copper's time, its own blits took 200.
+    const ChipsetFigures f = meter.take(2000000, 40, 200, tenths);
+    CHECK_EQ(f.draw_us, 150000u);
+    CHECK_EQ(f.longest_us, 800u);
+    CHECK_EQ(f.irq_percent, 13u);
+    CHECK_EQ(f.copper_us, 40u);
+    CHECK_EQ(f.blit_words, 170u);
+    CHECK_EQ(f.blit_us, 30u);
+    CHECK_EQ(f.beam_reads, 1u);
+}
+
+void a_span_starts_from_nothing() {
+    ChipsetMeter meter;
+    meter.frame_ready(true);
+    meter.row_drawn(10);
+    meter.draw_took(100);
+    meter.tick_took(100);
+    meter.copper_took(100);
+    meter.blit_ran(5, 5);
+    (void)meter.take(1000000, 30, 20, tenths);
+    // The copper's totals go on; only what they grew by counts.
+    const ChipsetFigures f = meter.take(1000000, 35, 20, tenths);
+    CHECK_EQ(f.frames, 0u);
+    CHECK_EQ(f.rows, 0u);
+    CHECK_EQ(f.draw_us, 0u);
+    CHECK_EQ(f.longest_us, 0u);
+    CHECK_EQ(f.copper_us, 0u);
+    CHECK_EQ(f.blit_words, 5u);
+    CHECK_EQ(f.blit_us, 0u);
+    CHECK_EQ(meter.take(0, 35, 20, tenths).frames, 0u);
+}
+
+ChipsetFigures large() {
+    ChipsetFigures f;
+    f.frames = 50;
+    f.changed = 25;
+    f.full = 49;
+    f.replaced = 1;
+    f.rows = 6400;
+    f.pixels = 7200000;
+    f.draw_us = 312456;
+    f.copper_us = 12345;
+    f.longest_us = 2100;
+    f.irq_percent = 34;
+    f.blit_words = 123456;
+    f.blit_us = 4567;
+    f.beam_reads = 98765;
+    f.core = 1;
+    f.width = 320;
+    f.height = 256;
+    return f;
+}
+
+void the_line_names_every_figure() {
+    char line[kChipsetLineBytes];
+    format_chipset_line(large(), line, sizeof line);
+    CHECK(std::strcmp(line, "chipset: frames 50 new 25 full 49 replaced 1 rows 6400 px 7200000"
+                            " draw 312456us copper 12345us tick 2100us irq 34% blit 123456w"
+                            " 4567us vpos 98765 core 1 320x256 lores") == 0);
+    ChipsetFigures none;
+    none.hires = true;
+    format_chipset_line(none, line, sizeof line);
+    CHECK(std::strstr(line, " core -1 0x0 hires") != nullptr);
+}
+
+void the_line_holds_the_largest_figures() {
+    ChipsetFigures f = large();
+    f.frames = f.changed = f.full = f.replaced = f.rows = 999999;
+    f.draw_us = f.copper_us = f.longest_us = f.blit_us = f.beam_reads = 9999999;
+    f.pixels = f.blit_words = 9999999999;
+    char line[kChipsetLineBytes];
+    format_chipset_line(f, line, sizeof line);
+    CHECK(std::strstr(line, "320x256 lores") != nullptr);
+    char cut[8];
+    format_chipset_line(f, cut, sizeof cut);
+    CHECK(std::strcmp(cut, "chipset") == 0);
+}
+
+std::vector<std::string> note(const ChipsetFigures& f, u32 columns) {
+    std::vector<std::string> lines;
+    const u32 count = chipset_note_lines(f, columns, [&lines](u32 index, const char* text) {
+        CHECK_EQ(index, lines.size());
+        lines.emplace_back(text);
+    });
+    CHECK_EQ(count, lines.size());
+    return lines;
+}
+
+void a_wide_border_names_each_value_on_its_line() {
+    const std::vector<std::string> lines = note(large(), kChipsetNoteWide);
+    CHECK_EQ(lines.size(), kChipsetNoteItems);
+    CHECK(lines[0] == "new  25");
+    CHECK(lines[5] == "px   7200000");
+    CHECK(lines[13] == "core 1");
+    CHECK(lines[15] == "lo   256");
+    for (const std::string& line : lines) {
+        CHECK(line.size() <= kChipsetNoteWide);
+    }
+}
+
+void a_narrow_border_puts_short_values_under_their_names() {
+    ChipsetFigures f = large();
+    f.core = -1;
+    const std::vector<std::string> lines = note(f, kChipsetNoteNarrow);
+    CHECK_EQ(lines.size(), kChipsetNoteItems * 2);
+    CHECK(lines[0] == "new");
+    CHECK(lines[1] == "25");
+    CHECK(lines[11] == "7M");
+    CHECK(lines[13] == "312k");
+    CHECK(lines[27] == "-");
+    for (const std::string& line : lines) {
+        CHECK(line.size() <= kChipsetNoteNarrow);
+    }
+    CHECK(note(f, kChipsetNoteNarrow - 1).empty());
+}
+
+void the_summary_is_frames_and_milliseconds() {
+    char text[48];
+    format_chipset_summary(25, 312456, text, sizeof text);
+    CHECK(std::strcmp(text, "chip set 25 fps, drawing 312 ms/s") == 0);
+}
+
+void f11_is_a_key_of_its_own() {
+    SystemKey key(kUsageF11);
+    u8 report[8] = {0, 0, kUsageF11, MonitorHotkey::kUsageF12};
+    CHECK(key.take(report));
+    CHECK_EQ(report[2], 0);
+    CHECK_EQ(report[3], MonitorHotkey::kUsageF12);
+    u8 held[8] = {0, 0, kUsageF11};
+    CHECK(!key.take(held));
+}
+
+}
+
+int main() {
+    a_blit_size_gives_its_words();
+    frames_count_once_however_many_rows_change();
+    times_are_turned_into_microseconds_a_second();
+    a_span_starts_from_nothing();
+    the_line_names_every_figure();
+    the_line_holds_the_largest_figures();
+    a_wide_border_names_each_value_on_its_line();
+    a_narrow_border_puts_short_values_under_their_names();
+    the_summary_is_frames_and_milliseconds();
+    f11_is_a_key_of_its_own();
+    return check::finish("test_chipset_stats");
+}

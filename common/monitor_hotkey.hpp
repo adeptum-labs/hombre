@@ -27,18 +27,18 @@
 
 namespace hombre {
 
-// F12 opens and closes the system monitor. No Amiga keyboard has it, so it
-// is kept from everything else.
-class MonitorHotkey {
+// A key of the boot keyboard that is Hombre's own: no Amiga keyboard has it,
+// so it is kept from everything else.
+class SystemKey {
 public:
-    static constexpr u8 kUsageF12 = 0x45;
+    constexpr explicit SystemKey(u8 usage) : usage_(usage) {}
 
-    // Takes F12 out of a boot keyboard report; true when it was not held in
-    // the report before.
+    // Takes the key out of a boot keyboard report; true when it was not held
+    // in the report before.
     bool take(u8 (&report)[8]) {
         bool held = false;
         for (u32 i = 2; i < 8; ++i) {
-            if (report[i] == kUsageF12) {
+            if (report[i] == usage_) {
                 held = true;
                 report[i] = 0;
             }
@@ -49,8 +49,20 @@ public:
     }
 
 private:
+    u8 usage_;
     bool held_ = false;
 };
+
+// F12 opens and closes the system monitor.
+class MonitorHotkey : public SystemKey {
+public:
+    static constexpr u8 kUsageF12 = 0x45;
+
+    constexpr MonitorHotkey() : SystemKey(kUsageF12) {}
+};
+
+// F11 shows and hides the figures beside the chip set's picture.
+inline constexpr u8 kUsageF11 = 0x44;
 
 // Whether a mouse report may reach the Amiga side: never while the monitor
 // is open, and after it closes not until a report shows no button held, that
