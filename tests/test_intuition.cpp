@@ -13215,13 +13215,17 @@ void load_rgb32_reaches_the_chrome_and_a_taken_palette_stays() {
     r.cpu().a[1] = loose;
     r.call(Base::Graphics, graphics_lvo::InitRastPort);
     r.put32(loose + rp_BitMap, bitmap);
-    const chrome::Skin no_screen[chrome::kThemeCount] = {
-        chrome::Skin::Hombre, chrome::Skin::Classic, chrome::Skin::Classic,
-        chrome::Skin::Classic,
-    };
+    // The skins that draw over their own windows' pens fall back to Classic
+    // for a RastPort of no screen; the others keep their skin.
     for (u32 i = 0; i < chrome::kThemeCount; ++i) {
-        chrome::set_theme(static_cast<chrome::Theme>(i));
-        CHECK(r.intuition.gadget_skin(loose) == no_screen[i]);
+        const chrome::Theme theme = static_cast<chrome::Theme>(i);
+        const chrome::Skin skin = chrome::theme_skin(theme);
+        const chrome::Skin expected =
+            skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary
+                ? chrome::Skin::Classic
+                : skin;
+        chrome::set_theme(theme);
+        CHECK(r.intuition.gadget_skin(loose) == expected);
     }
     chrome::set_theme(chrome::Theme::Hombre);
 }

@@ -26,6 +26,7 @@
 #include "libs/chrome.hpp"
 #include "libs/menu_layout.hpp"
 #include "libs/raster.hpp"
+#include "theme_lookup.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -583,14 +584,36 @@ u32 run_skin_scene(GfxRig& r, const char* base, chrome::Theme theme, const char*
             hash *= 16777619u;
         }
     }
-    char name[96];
-    std::snprintf(name, sizeof name, "%s_%s_depth%u", base, skin,
-                  static_cast<unsigned>(depth));
-    std::printf("%s: 0x%08x\n", name, static_cast<unsigned>(hash));
-    expect_golden(name, "", hash);
+    // A shipped theme has a golden; any other is held to the pens alone.
+    if (skin != nullptr) {
+        char name[96];
+        std::snprintf(name, sizeof name, "%s_%s_depth%u", base, skin,
+                      static_cast<unsigned>(depth));
+        std::printf("%s: 0x%08x\n", name, static_cast<unsigned>(hash));
+        expect_golden(name, "", hash);
+    }
     CHECK_EQ(outside, 0u);
     free_canvas(r, canvas);
     return hash;
+}
+
+// The golden name of a shipped theme, found by its prefs name; null for a
+// theme the goldens do not know.
+const char* golden_skin_name(chrome::Theme theme) {
+    struct Shipped {
+        const char* prefs;
+        const char* name;
+    };
+    const Shipped shipped[] = {{"hombre", "hombre"},
+                               {"workbench31", "classic"},
+                               {"os4", "os4"},
+                               {"elementary", "elementary"}};
+    for (const Shipped& one : shipped) {
+        if (test::theme_index(one.prefs) == static_cast<u32>(theme)) {
+            return one.name;
+        }
+    }
+    return nullptr;
 }
 
 void skin_scenes(GfxRig& r) {
@@ -600,30 +623,24 @@ void skin_scenes(GfxRig& r) {
     constexpr Rect kVerticalKnob{9, 9, 19, 24};
     r.str(kWindowTitle, "Window");
     r.str(kScreenTitle, "Screen");
-    struct Run {
-        chrome::Theme theme;
-        const char* name;
-    };
-    const Run runs[] = {{chrome::Theme::Hombre, "hombre"},
-                        {chrome::Theme::Workbench31, "classic"},
-                        {chrome::Theme::OS4, "os4"},
-                        {chrome::Theme::Elementary, "elementary"}};
-    for (const Run& run : runs) {
+    for (u32 index = 0; index < chrome::kThemeCount; ++index) {
+        const chrome::Theme theme = static_cast<chrome::Theme>(index);
+        const char* name = golden_skin_name(theme);
         for (const u32 depth : {8u, 5u}) {
-            run_skin_scene(r, "window_chrome_active", run.theme, run.name, depth,
+            run_skin_scene(r, "window_chrome_active", theme, name, depth,
                            [&](const Canvas& c) {
                 const chrome::WindowChrome w =
                     make_window(kW, kH, kAllGadgets | WFLG_ACTIVATE, kWindowTitle);
                 native::Bus b(r.machine);
                 chrome::draw_window_chrome(r.graphics, b, c.rp, w);
             });
-            run_skin_scene(r, "screen_bar", run.theme, run.name, depth,
+            run_skin_scene(r, "screen_bar", theme, name, depth,
                            [&](const Canvas& c) {
                 native::Bus b(r.machine);
                 chrome::draw_screen_bar(r.graphics, b, c.rp, static_cast<u32>(kW),
                                         kScreenTitle, default_pens(), chrome::Metrics{});
             });
-            run_skin_scene(r, "prop_vertical", run.theme, run.name, depth,
+            run_skin_scene(r, "prop_vertical", theme, name, depth,
                            [&](const Canvas& c) {
                 const chrome::PropChrome g = make_prop(
                     kVertical, kVerticalKnob, static_cast<u16>(AUTOKNOB | FREEVERT), 0);
