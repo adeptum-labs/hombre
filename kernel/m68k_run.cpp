@@ -207,19 +207,20 @@ constinit RawKeyTracker raw_tracker{};
 constinit u8 raw_mouse_buttons = 0;
 
 // The chip set's display: the copper's last whole frame, the frame it was
-// run for and its standard, whether that frame is drawn, the rows its
-// drawing has still to look at, whether the window is the overscan one, and
-// whether the display shows it; and the frame the copper runs through now,
-// with its number and standard. The tick of the boot processor alone
-// touches these. The frames and the tracker, too large for the kernel
-// image, come from the heap with the Amiga display; without them nothing is
-// shown.
+// run for and its standard, whether that frame is drawn and when it came,
+// the rows its drawing has still to look at, whether the window is the
+// overscan one, and whether the display shows it; and the frame the copper
+// runs through now, with its number and standard. The tick of the boot
+// processor alone touches these. The frames and the tracker, too large for
+// the kernel image, come from the heap with the Amiga display; without them
+// nothing is shown.
 constinit CopperFrame* copper_frame = nullptr;
 constinit CopperFrame* copper_next = nullptr;
 constinit WindowTracker* copper_window = nullptr;
 constinit u64 copper_frame_number = ~0ull;
 constinit VideoStandard copper_standard = VideoStandard::Ntsc;
 constinit bool copper_drawn = true;
+constinit u64 copper_frame_ready_us = 0;
 constinit RowSweep copper_sweep{};
 constinit bool copper_overscan = false;
 constinit bool chipset_shown = false;
@@ -3482,6 +3483,7 @@ bool chipset_wanted() {
 void new_frame_to_draw() {
     chipset_meter.frame_ready(!copper_drawn);
     copper_drawn = false;
+    copper_frame_ready_us = clock_us();
 }
 
 // Makes the frame the copper ran the one to draw.
@@ -3543,14 +3545,20 @@ void run_static_copper(const VideoNow& now) {
     copper_beam_standard = now.standard;
 }
 
-// The host pixels a tick stores at most for the chip set's display, about
-// 384 KiB: a whole window on a large framebuffer takes a few ticks, well
-// inside a frame.
-constexpr u64 kChipsetPixelsPerTick = 98304;
+// How long a tick draws the chip set's display. The tick takes the
+// processor from the program on it, which may wait for one line of the
+// beam, 64 us: the less the tick draws, the fewer of those it misses. The
+// floor keeps a tick short. A framebuffer in write-combined memory may take
+// 400 MB/s alone, 10 ms for a window of a million host pixels: half of a
+// PAL frame of 20 ticks, more than they draw at the floor. A tick behind
+// the frame's pace therefore goes on to the ceiling, which still leaves the
+// program a quarter of each tick and draws 15 ms of a frame.
+constexpr DrawPace kChipsetDrawPace{300, 750};
 
-// Draws the window's lines the frame changed, all of them when whole, until
-// the tick's pixels are stored: the sweep goes on from the row the last
-// tick, or the last frame, stopped at. True once every row is done.
+// Draws the window's lines the frame changed, all of them when whole, as
+// long as kChipsetDrawPace lets the tick: the sweep goes on from the row
+// the last tick, or the last frame, stopped at. True once every row is
+// done.
 template <typename Put>
 bool draw_copper_lines(Put put, bool whole) {
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
@@ -3558,18 +3566,25 @@ bool draw_copper_lines(Put put, bool whole) {
         copper_window->invalidate();
         copper_sweep.restart(window.height);
     }
+    // The pace has every row looked at by three quarters of the frame: the
+    // rows that changed may all come last in the sweep, after rows that
+    // cost little, and the ticks left then catch up at the ceiling.
+    const u64 now_us = clock_us();
+    const u64 elapsed_us = now_us > copper_frame_ready_us ? now_us - copper_frame_ready_us : 0;
+    const u32 due = rows_due(window.height, elapsed_us, 1000000 / kApicTimerHz,
+                             750000 / timing_of(copper_standard).vblank_hz);
     // The boot processor's tick alone draws: the row stays off its stack.
     static u32 pixels[kMaxWindowColumns];
-    u64 stored = 0;
-    while (!copper_sweep.done() && stored < kChipsetPixelsPerTick) {
+    const u64 from = __builtin_ia32_rdtsc();
+    while (!copper_sweep.done() &&
+           keeps_drawing(clock_ticks_to_us(__builtin_ia32_rdtsc() - from), copper_sweep.looked(),
+                         due, kChipsetDrawPace)) {
         const u32 row = copper_sweep.next();
         const CopperLine& line = copper_frame->line[window.first_line + row];
         const BitplaneLine& planes = copper_frame->bitplanes[window.first_line + row];
         if (copper_window->changed(row, line, planes)) {
             window_row(line, planes, window, pixels);
-            const u64 put_pixels = put(row, pixels);
-            stored += put_pixels + 1;
-            chipset_meter.row_drawn(put_pixels);
+            chipset_meter.row_drawn(put(row, pixels));
         }
     }
     return copper_sweep.done();

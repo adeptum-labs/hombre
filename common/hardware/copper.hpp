@@ -220,6 +220,8 @@ public:
     void restart(u32 rows);
     // Whether every row of the frame has been looked at.
     bool done() const { return left_ == 0; }
+    // The rows of the frame looked at so far.
+    u32 looked() const { return rows_ - left_; }
     // The row to look at next, which then counts as looked at. Only while
     // not done.
     u32 next();
@@ -229,6 +231,35 @@ private:
     u32 at_ = 0;
     u32 left_ = 0;
 };
+
+// How long a tick draws rows of a frame. Every tick may draw for floor_us,
+// which bounds what a program on the same processor loses. One that has
+// looked at fewer rows than the frame's pace asks for goes on, up to
+// ceiling_us, so that a slow framebuffer still has every row of a frame
+// looked at before the next frame comes, when that takes more than the
+// floor of every tick. The time is checked between rows: a tick ends at
+// most a row past either bound.
+struct DrawPace {
+    u64 floor_us;
+    u64 ceiling_us;
+};
+
+// The rows of a frame of rows rows due by the end of the tick, of tick_us,
+// that starts elapsed_us after the frame came: an even share of them in
+// each tick, all of them period_us after it came.
+constexpr u32 rows_due(u32 rows, u64 elapsed_us, u64 tick_us, u64 period_us) {
+    const u64 by = elapsed_us + tick_us;
+    if (period_us == 0 || by >= period_us) {
+        return rows;
+    }
+    return static_cast<u32>(u64{rows} * by / period_us);
+}
+
+// Whether a tick that drew for spent_us goes on to the next row, with
+// looked of the frame's rows looked at and due of them due.
+constexpr bool keeps_drawing(u64 spent_us, u32 looked, u32 due, DrawPace pace) {
+    return spent_us < pace.floor_us || (looked < due && spent_us < pace.ceiling_us);
+}
 
 // The window's lines as last drawn, to tell which a new frame changes.
 class WindowTracker {

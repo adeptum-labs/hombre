@@ -955,6 +955,41 @@ void the_row_sweep_goes_on_where_it_stopped() {
     CHECK(sweep.done());
 }
 
+// The sweep counts the rows looked at since the frame came.
+void the_row_sweep_counts_the_rows_looked_at() {
+    RowSweep sweep;
+    sweep.restart(4);
+    CHECK_EQ(sweep.looked(), 0u);
+    (void)sweep.next();
+    (void)sweep.next();
+    CHECK_EQ(sweep.looked(), 2u);
+    sweep.restart(4);
+    CHECK_EQ(sweep.looked(), 0u);
+}
+
+// The rows due grow evenly through the frame, and are all of them by the
+// tick that ends with it, or later.
+void rows_come_due_through_the_frame() {
+    CHECK_EQ(rows_due(256, 0, 1000, 20000), 12u);
+    CHECK_EQ(rows_due(256, 9000, 1000, 20000), 128u);
+    CHECK_EQ(rows_due(256, 18999, 1000, 20000), 255u);
+    CHECK_EQ(rows_due(256, 19000, 1000, 20000), 256u);
+    CHECK_EQ(rows_due(256, 50000, 1000, 20000), 256u);
+    CHECK_EQ(rows_due(256, 0, 1000, 0), 256u);
+}
+
+// A tick draws to its floor, and on to its ceiling only while behind.
+void a_tick_draws_to_its_floor_and_catches_up_to_its_ceiling() {
+    constexpr DrawPace pace{300, 750};
+    CHECK(keeps_drawing(0, 0, 0, pace));
+    CHECK(keeps_drawing(299, 40, 12, pace));
+    CHECK(!keeps_drawing(300, 40, 12, pace));
+    CHECK(keeps_drawing(300, 11, 12, pace));
+    CHECK(keeps_drawing(749, 11, 12, pace));
+    CHECK(!keeps_drawing(750, 11, 12, pace));
+    CHECK(!keeps_drawing(400, 12, 12, pace));
+}
+
 }  // namespace
 
 // Without a copper list the frame is the registers themselves: each line
@@ -1006,6 +1041,9 @@ int main() {
     copper_blits_run_within_the_words_allowed();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();
+    the_row_sweep_counts_the_rows_looked_at();
+    rows_come_due_through_the_frame();
+    a_tick_draws_to_its_floor_and_catches_up_to_its_ceiling();
     a_static_frame_shows_the_registers();
     return check::finish("test_copper");
 }
