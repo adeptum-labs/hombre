@@ -26,7 +26,11 @@
 #include "libs/chrome_palette.hpp"
 #include "libs/chrome_skins.hpp"
 #include "libs/chrome_theme.hpp"
+#include "libs/nine_slice.hpp"
 #include "theme_lookup.hpp"
+
+// The pictures build on the NineSlice declared above.
+#include "chrome_themes.hpp"
 
 #include <cstring>
 
@@ -516,6 +520,47 @@ void every_theme_palette_follows_its_table() {
     }
 }
 
+// True when the two themes of one skin hold the very same pictures: each
+// reference of the skin's set names one object.
+bool same_pictures(chrome::Theme one, chrome::Theme other) {
+    const chrome::ThemePictures& a = chrome::kThemePictures[static_cast<u32>(one)];
+    const chrome::ThemePictures& b = chrome::kThemePictures[static_cast<u32>(other)];
+    switch (chrome::theme_skin(one)) {
+    case chrome::Skin::Classic:
+        return true;
+    case chrome::Skin::Hombre:
+        return std::memcmp(&a.hombre, &b.hombre, sizeof a.hombre) == 0;
+    case chrome::Skin::OS4:
+        return std::memcmp(&a.os4, &b.os4, sizeof a.os4) == 0;
+    case chrome::Skin::Elementary:
+        return std::memcmp(&a.elementary, &b.elementary, sizeof a.elementary) == 0;
+    }
+    return false;
+}
+
+// Two themes of one skin differ in chrome exactly when a picture differs,
+// whatever their colours; the number a theme holds says which.
+void the_picture_set_of_a_theme_tells_what_it_draws() {
+    for (u32 from_index = 0; from_index < chrome::kThemeCount; ++from_index) {
+        for (u32 to_index = 0; to_index < chrome::kThemeCount; ++to_index) {
+            const chrome::Theme from = static_cast<chrome::Theme>(from_index);
+            const chrome::Theme to = static_cast<chrome::Theme>(to_index);
+            CHECK_EQ(chrome::chrome_differs(from, to, 8), chrome::chrome_differs(to, from, 8));
+            CHECK(!chrome::chrome_differs(from, to, 4));
+            if (chrome::theme_skin(from) != chrome::theme_skin(to)) {
+                CHECK(chrome::chrome_differs(from, to, 8));
+                continue;
+            }
+            CHECK_EQ(chrome::chrome_differs(from, to, 8), !same_pictures(from, to));
+            CHECK_EQ(chrome::theme_pictures(from) == chrome::theme_pictures(to),
+                     same_pictures(from, to));
+        }
+    }
+    // Out of range falls back to the default theme, as the other lookups do.
+    CHECK_EQ(chrome::theme_pictures(static_cast<chrome::Theme>(250)),
+             chrome::theme_pictures(chrome::kDefaultTheme));
+}
+
 void the_pens_a_palette_names_are_read() {
     const u32 pens[chrome::kDrawInfoPens] = {
         0x201000, 0x000000, 0x201000, 0xFFF8E0, 0x201000, 0xC06030,
@@ -552,6 +597,7 @@ int main() {
     the_os4_bar_shades_thirteen_rows();
     unusual_palettes_keep_their_inks_apart();
     every_theme_palette_follows_its_table();
+    the_picture_set_of_a_theme_tells_what_it_draws();
     the_pens_a_palette_names_are_read();
     return check::finish("test_chrome_theme");
 }

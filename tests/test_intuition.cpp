@@ -13285,6 +13285,46 @@ void a_theme_change_leaves_a_classic_screen_alone() {
     r.intuition.run_input();
 }
 
+// A change between two themes leaves the screen as a fresh one of the new
+// theme is: themes of one skin with pictures of their own repaint the bars
+// and frames, and themes that draw the same ask for no repaint.
+void a_theme_change_paints_the_pictures_of_the_new_theme() {
+    for (u32 from_index = 0; from_index < chrome::kThemeCount; ++from_index) {
+        for (u32 to_index = 0; to_index < chrome::kThemeCount; ++to_index) {
+            if (from_index == to_index) {
+                continue;
+            }
+            const chrome::Theme from = static_cast<chrome::Theme>(from_index);
+            const chrome::Theme to = static_cast<chrome::Theme>(to_index);
+            const auto scene = [](GfxRig& r, chrome::Theme first, chrome::Theme then) {
+                put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+                const u32 screen = open_new(r, kNewScreen);
+                CHECK(screen != 0);
+                r.intuition.set_default_screen(screen);
+                r.intuition.set_theme(first);
+                r.intuition.run_input();
+                r.str(kTitle, "Theme");
+                put_new_window(r, kNewWindow, 80, 80, 200, 100,
+                               WFLG_CLOSEGADGET | WFLG_DEPTHGADGET | WFLG_SIZEGADGET |
+                                   WFLG_ACTIVATE,
+                               kTitle, 0, CUSTOMSCREEN);
+                CHECK(open_win(r, kNewWindow) != 0);
+                r.intuition.set_theme(then);
+                r.intuition.run_input();
+                return screen;
+            };
+            GfxRig changed;
+            const u32 changed_screen = scene(changed, from, to);
+            GfxRig fresh;
+            const u32 fresh_screen = scene(fresh, to, to);
+            CHECK(chrome::theme() == to);
+            CHECK(screen_plane_bytes(changed, changed_screen) ==
+                  screen_plane_bytes(fresh, fresh_screen));
+        }
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
 // A theme is changed by the input task, never by whoever asks for it, and a
 // pick back to the theme in use while another waits is kept.
 void a_theme_change_waits_for_the_input_task() {
@@ -13808,6 +13848,7 @@ int main() {
     os4_borders_follow_the_active_state();
     a_theme_change_keeps_the_pens_a_program_changed();
     a_theme_change_leaves_a_classic_screen_alone();
+    a_theme_change_paints_the_pictures_of_the_new_theme();
     a_requester_body_is_painted_again_for_a_new_theme();
     a_theme_change_waits_for_the_input_task();
     a_theme_change_recolours_after_the_base_pens_change();

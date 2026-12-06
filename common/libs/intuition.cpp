@@ -3999,7 +3999,7 @@ void Intuition::retheme_now(chrome::Theme theme) {
     for (const ScreenState& state : screens) {
         const ScreenRecord* srec = find_screen_record(state.addr);
         if (srec == nullptr || srec->depth == 0 ||
-            chrome::skin_of(old, srec->depth) == chrome::skin_of(theme, srec->depth)) {
+            !chrome::chrome_differs(old, theme, srec->depth)) {
             continue;
         }
         const u32 screen = state.addr;

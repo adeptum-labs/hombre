@@ -151,7 +151,7 @@ class MkthemeTest(unittest.TestCase):
         self.assertIn("Elementary = 3,", themes)
         self.assertIn("kThemeCount = 4;", themes)
         self.assertIn("kDefaultTheme = Theme::Hombre;", themes)
-        self.assertIn("{Skin::Classic, Follow::Pens},  // workbench31", themes)
+        self.assertIn("{Skin::Classic, Follow::Pens, 1},  // workbench31", themes)
         names = fixture.read("theme_names.hpp")
         self.assertIn('"Workbench 3.1",', names)
         self.assertIn('"theme=os4\\n",', names)
@@ -402,7 +402,7 @@ class MkthemeTest(unittest.TestCase):
         del manifest["follow"]
         fixture.theme("two", manifest)
         self.assertEqual(fixture.run()[0], 0, fixture.run()[1])
-        self.assertIn("{Skin::OS4, Follow::Shift},  // two", fixture.read("theme_list.hpp"))
+        self.assertIn("{Skin::OS4, Follow::Shift, 1},  // two", fixture.read("theme_list.hpp"))
 
     def test_base_must_exist(self):
         self.expect_theme_error(other_theme(base="ghost"), "base 'ghost' is not a theme")
@@ -419,7 +419,7 @@ class MkthemeTest(unittest.TestCase):
         fixture.theme("main", main_theme())
         fixture.theme("child", {"name": "Child", "base": "main", "colors": {"kCloseFill": "#010203"}})
         self.assertEqual(fixture.run()[0], 0, fixture.run()[1])
-        self.assertIn("{Skin::Hombre, Follow::Pens},  // child", fixture.read("theme_list.hpp"))
+        self.assertIn("{Skin::Hombre, Follow::Pens, 0},  // child", fixture.read("theme_list.hpp"))
         colours = fixture.read("theme_colours.hpp")
         table = colours[colours.index("{  // child"):]
         self.assertIn("0x010203u", table.split("}")[0])
@@ -684,7 +684,7 @@ class MkthemeTest(unittest.TestCase):
         themes = fixture.read("theme_list.hpp")
         self.assertIn("Midnight = 4,", themes)
         self.assertIn("kThemeCount = 5;", themes)
-        self.assertIn("{Skin::Elementary, Follow::Shift},  // midnight", themes)
+        self.assertIn("{Skin::Elementary, Follow::Shift, 4},  // midnight", themes)
         self.assertIn('{"midnite", 4},', fixture.read("theme_names.hpp"))
         pictures = fixture.read("chrome_themes.hpp")
         self.assertIn("namespace hombre::chrome::overrides::midnight {", pictures)
@@ -706,6 +706,104 @@ class MkthemeTest(unittest.TestCase):
         marker = "constexpr u32 kTableCount"
         self.assertEqual(colours[:colours.index(marker)],
                          shipped_colours[:shipped_colours.index(marker)])
+
+    def bar_picture(self, skin, value):
+        reference = mktheme.read_png(SKINS / skin / "bar_active.png")
+        width, height = len(reference[0]), len(reference)
+        return png(width, height, [value] * (width * height))
+
+    def test_picture_sets_are_numbered_by_what_a_theme_draws(self):
+        fixture = self.fixture()
+        extra = fixture.path / "extra"
+        picture = {"bar.png": self.bar_picture("elementary", 5)}
+        override = {"bar_active": {"image": "bar.png"}}
+        fixture.theme("night", {"name": "Night", "base": "elementary", "order": 10,
+                                "elements": override}, root=extra, files=picture)
+        # The same picture again, from another file, and the skin's own.
+        fixture.theme("twin", {"name": "Twin", "base": "elementary", "order": 20,
+                               "elements": override}, root=extra, files=picture)
+        fixture.theme("plain", {"name": "Plain", "base": "elementary", "order": 30},
+                      root=extra)
+        # Another picture, and an inherited one.
+        fixture.theme("other", {"name": "Other", "base": "elementary", "order": 40,
+                                "elements": override}, root=extra,
+                      files={"bar.png": self.bar_picture("elementary", 6)})
+        fixture.theme("child", {"name": "Child", "base": "night", "order": 50},
+                      root=extra)
+        self.assertEqual(fixture.run([THEMES, extra]), (0, ""))
+        themes = fixture.read("theme_list.hpp")
+        numbers = {}
+        for line in themes.splitlines():
+            if line.startswith("    {Skin::"):
+                numbers[line.split("// ")[1]] = int(line.split(", ")[2].split("}")[0])
+        self.assertEqual(numbers["hombre"], 0)
+        self.assertEqual(numbers["plain"], numbers["elementary"])
+        self.assertEqual(numbers["twin"], numbers["night"])
+        self.assertEqual(numbers["child"], numbers["night"])
+        self.assertNotEqual(numbers["night"], numbers["elementary"])
+        self.assertNotEqual(numbers["other"], numbers["night"])
+        self.assertNotEqual(numbers["other"], numbers["elementary"])
+        self.assertLessEqual(max(numbers.values()), 5)
+        pictures = fixture.read("chrome_themes.hpp")
+        # One array for each picture: the three skins', night's and other's.
+        self.assertEqual(pictures.count("inline constexpr u8 kBarActivePixels[]"), 5)
+        self.assertNotIn("overrides::twin", pictures.replace("// twin", ""))
+        self.assertNotIn("overrides::child", pictures)
+        self.assertNotIn("namespace hombre::chrome::overrides::plain", pictures)
+        self.assertIn("overrides::night::bar_active,", self.picture_block(pictures, "child"))
+
+    def test_an_inherited_override_keeps_the_pixels_of_its_base(self):
+        fixture = self.fixture()
+        extra = fixture.path / "extra"
+        reference = mktheme.read_png(SKINS / "os4" / "bar_active_short.png")
+        width, height = len(reference[0]), len(reference)
+        fixture.theme("first", {
+            "name": "First", "base": "os4",
+            "elements": {"depth_normal": {"image": "depth.png"}},
+        }, root=extra, files={"depth.png": png(7, 7, [3] * 49)})
+        fixture.theme("second", {
+            "name": "Second", "base": "first",
+            "elements": {"bar_active_short": {"image": "short.png"}},
+        }, root=extra, files={"short.png": png(width, height, [4] * (width * height))})
+        self.assertEqual(fixture.run([THEMES, extra]), (0, ""))
+        pictures = fixture.read("chrome_themes.hpp")
+        second = pictures[pictures.index("overrides::second {"):]
+        second = second[:second.index("}  // namespace")]
+        self.assertNotIn("kDepthNormalPixels", second)
+        self.assertNotIn("depth_normal", second)
+        self.assertIn("kBarActiveShortPixels", second)
+        block = self.picture_block(pictures, "second")
+        self.assertIn("overrides::first::depth_normal,", block)
+        self.assertIn("overrides::second::bar_active_short,", block)
+        themes = fixture.read("theme_list.hpp")
+        self.assertIn("// first\n", themes)
+        self.assertNotEqual(self.set_of(themes, "first"), self.set_of(themes, "second"))
+        self.assertNotEqual(self.set_of(themes, "first"), self.set_of(themes, "os4"))
+
+    def picture_block(self, pictures, name):
+        start = pictures.index(f"    {{  // {name}\n")
+        return pictures[start:pictures.index("\n    },", start)]
+
+    def set_of(self, themes, name):
+        for line in themes.splitlines():
+            if line.endswith("// " + name):
+                return int(line.split(", ")[2].split("}")[0])
+        self.fail(name)
+
+    def test_tables_are_inline(self):
+        fixture = self.fixture()
+        self.assertEqual(fixture.run([THEMES]), (0, ""))
+        for name in ("chrome_themes.hpp", "theme_colours.hpp", "theme_list.hpp"):
+            for line in fixture.read(name).splitlines():
+                self.assertFalse(line.startswith("constexpr") and "[" in line.split("=")[0]
+                                 or line.startswith("constexpr NineSlice"), line)
+        self.assertIn("inline constexpr u32 kTable[][32] = {", fixture.read("theme_colours.hpp"))
+        self.assertIn("inline constexpr Monitor kMonitor[] = {",
+                      fixture.read("theme_colours.hpp"))
+        self.assertIn("inline constexpr ThemeInfo kThemeInfo[kThemeCount] = {",
+                      fixture.read("theme_list.hpp"))
+        self.assertIn("inline constexpr ThemePictures kThemePictures[] = {",
+                      fixture.read("chrome_themes.hpp"))
 
     def test_override_of_a_small_element_reaches_its_users(self):
         fixture = self.fixture()

@@ -38,6 +38,8 @@ enum class Follow : u8 { Pens, Shift, Fixed };
 struct ThemeInfo {
     Skin skin;
     Follow follow;
+    // Themes of one skin with the same number draw the same pictures.
+    u8 pictures;
 };
 
 }  // namespace hombre::chrome
@@ -64,8 +66,23 @@ constexpr Follow theme_follow(Theme t) {
     return kThemeInfo[index < kThemeCount ? index : 0].follow;
 }
 
+constexpr u8 theme_pictures(Theme t) {
+    const u32 index = static_cast<u32>(t);
+    return kThemeInfo[index < kThemeCount ? index : 0].pictures;
+}
+
 constexpr Skin skin_of(Theme t, u32 depth) {
     return depth < 5 ? Skin::Classic : theme_skin(t);
+}
+
+// True when a screen of this depth draws its chrome differently under the
+// two themes: another skin, or the same skin with pictures of the theme's
+// own. The colours of a theme are no reason: they are pens, and the pens are
+// written to the palette. A screen of fewer than five planes draws the
+// classic chrome, which has no pictures.
+constexpr bool chrome_differs(Theme from, Theme to, u32 depth) {
+    return skin_of(from, depth) != skin_of(to, depth) ||
+           (depth >= 5 && theme_pictures(from) != theme_pictures(to));
 }
 
 inline Skin skin_for_depth(u32 depth) { return skin_of(theme(), depth); }

@@ -79,7 +79,7 @@ CPP_KEYWORDS = frozenset("""
     xor xor_eq
 """.split())
 # The integer types and the namespace the generated pictures name.
-GENERATED_FOLDERS = frozenset({"skins", "u8", "u16", "u32"})
+GENERATED_FOLDERS = frozenset({"skins", "overrides", "u8", "u16", "u32"})
 GENERATED_ELEMENTS = GENERATED_FOLDERS | {"NineSlice"}
 # A skin folder also names a struct, ThemePictures among them.
 GENERATED_SKINS = GENERATED_FOLDERS | {"theme"}
@@ -780,7 +780,7 @@ def nine_slice(element, small, small_pen, pixels):
 
 
 def pixel_lines(name, rows):
-    lines = ["", f"constexpr u8 {array_name(name)}[] = {{"]
+    lines = ["", f"inline constexpr u8 {array_name(name)}[] = {{"]
     for row in rows:
         lines.append("    " + ", ".join(str(value) for value in row) + ",")
     lines.append("};")
@@ -835,7 +835,7 @@ def header(skins, pens):
             else:
                 small = "nullptr"
                 small_pen = element["small_pen"]
-            lines.append(f"constexpr NineSlice {name}{{"
+            lines.append(f"inline constexpr NineSlice {name}{{"
                          f"{nine_slice(element, small, small_pen, array_name(name))}}};")
         lines.append("")
         lines.append(f"}}  // namespace {skin.name}")
@@ -849,9 +849,63 @@ def struct_name(skin):
     return skin.name[:1].upper() + skin.name[1:] + "Pictures"
 
 
+def place_pictures(theme_list):
+    # Where each picture of each theme lives. A picture that a skin gives is
+    # the skin's; one that a theme overrides, or that reaches an override
+    # through its small shapes, is defined once, in the first theme that has
+    # it, and every other theme with the same picture points there. A theme
+    # that inherits overrides from its base so shares the base's arrays.
+    # Themes of one skin get the same picture set number when every picture
+    # of the skin is the same.
+    arrays = {}
+    objects = {}
+    sets = {}
+    for theme in theme_list:
+        skin = theme.skin
+        namespace = f"overrides::{theme.name}"
+        theme.places = {}
+        theme.pixel_defs = []
+        theme.object_defs = []
+        need = {n for n, e in theme.elements.items() if e["origin"] != "skin"}
+        own = {n for n in need if theme.elements[n]["origin"] == "own"}
+        check_array_names(theme.name, own, need)
+
+        def place_of(name):
+            return theme.places.get(name, (f"skins::{skin.name}", name))
+
+        for name in ordered(theme.elements, need):
+            element = theme.elements[name]
+            if element["origin"] == "own":
+                rows = tuple(tuple(row) for row in element["rows"])
+                if rows not in arrays:
+                    arrays[rows] = (namespace, array_name(name))
+                    theme.pixel_defs.append((name, element["rows"]))
+                pixels = arrays[rows]
+            else:
+                pixels = (f"skins::{skin.name}", array_name(name))
+            small = None
+            if element["small_element"] is not None:
+                small = place_of(element["small_element"])
+            signature = (skin.name, name, pixels, tuple(element["slice"]),
+                         tuple(element["min"]), small, element["small_pen"])
+            if signature not in objects:
+                objects[signature] = (namespace, name)
+                theme.object_defs.append((name, element, pixels, small))
+            theme.places[name] = objects[signature]
+        key = (skin.name, tuple(place_of(name) for name in skin.elements))
+        theme.picture_set = sets.setdefault(key, len(sets))
+    if len(sets) > 0xFF:
+        fail(f"{len(sets)} picture sets, at most 255 fit a ThemeInfo")
+
+
+def qualified(place, namespace):
+    where, name = place
+    return name if where == namespace else f"{where}::{name}"
+
+
 def picture_header(skins, theme_list):
-    # The skins' pictures under their own name, the overrides of each theme
-    # and the picture set of every theme.
+    # The skins' pictures under their own name, the pictures each theme adds
+    # to them and the picture set of every theme.
     lines = [
         "",
         "// The pictures of each theme: its skin's pictures with the theme's",
@@ -859,37 +913,25 @@ def picture_header(skins, theme_list):
     ]
     drawn = [s for s in sorted(skins.values(), key=lambda s: s.name) if s.elements]
     for theme in theme_list:
-        copies = {n: e for n, e in theme.elements.items() if e["origin"] != "skin"}
-        if not copies:
+        if not theme.object_defs:
             continue
-        skin = theme.skin
-        own = {n for n, e in copies.items() if e["origin"] == "own"}
-        check_array_names(theme.name, own, copies)
+        namespace = f"overrides::{theme.name}"
         lines.append("")
-        lines.append(f"namespace hombre::chrome::overrides::{theme.name} {{")
-        for name in sorted(own):
-            lines += pixel_lines(name, theme.elements[name]["rows"])
+        lines.append(f"namespace hombre::chrome::{namespace} {{")
+        for name, rows in theme.pixel_defs:
+            lines += pixel_lines(name, rows)
         lines.append("")
-        for name in ordered(theme.elements, set(copies)):
-            element = theme.elements[name]
-            small_name = element["small_element"]
-            if small_name is not None:
-                if small_name in copies:
-                    small = f"&{small_name}"
-                else:
-                    small = f"&skins::{skin.name}::{small_name}"
+        for name, element, pixels, small in theme.object_defs:
+            if small is not None:
+                small_text = f"&{qualified(small, namespace)}"
                 small_pen = 0
             else:
-                small = "nullptr"
+                small_text = "nullptr"
                 small_pen = element["small_pen"]
-            if element["origin"] == "own":
-                pixels = array_name(name)
-            else:
-                pixels = f"skins::{skin.name}::{array_name(name)}"
-            lines.append(f"constexpr NineSlice {name}{{"
-                         f"{nine_slice(element, small, small_pen, pixels)}}};")
+            lines.append(f"inline constexpr NineSlice {name}{{"
+                         f"{nine_slice(element, small_text, small_pen, qualified(pixels, namespace))}}};")
         lines.append("")
-        lines.append(f"}}  // namespace hombre::chrome::overrides::{theme.name}")
+        lines.append(f"}}  // namespace hombre::chrome::{namespace}")
     lines.append("")
     lines.append("namespace hombre::chrome {")
     lines.append("")
@@ -907,18 +949,17 @@ def picture_header(skins, theme_list):
     lines.append(f"constexpr u32 kThemePictureCount = {len(theme_list)};")
     lines.append("")
     lines.append("// By theme id.")
-    lines.append("constexpr ThemePictures kThemePictures[] = {")
+    lines.append("inline constexpr ThemePictures kThemePictures[] = {")
     for theme in theme_list:
         lines.append(f"    {{  // {theme.name}")
         for skin in drawn:
             lines.append("        {")
             for name in skin.elements:
-                element = theme.elements.get(name) if theme.skin is skin else None
-                if element is not None and element["origin"] != "skin":
-                    where = f"overrides::{theme.name}"
+                if theme.skin is skin and name in theme.places:
+                    place = theme.places[name]
                 else:
-                    where = f"skins::{skin.name}"
-                lines.append(f"            {where}::{name},")
+                    place = (f"skins::{skin.name}", name)
+                lines.append(f"            {qualified(place, '')},")
             lines.append("        },")
         lines.append("    },")
     lines.append("};")
@@ -941,18 +982,18 @@ def colour_header(defaults, pens, theme_list):
         "",
         "namespace hombre::chrome::colours {",
         "",
-        "constexpr u32 kDefaultPenRgb[12] = {",
+        "inline constexpr u32 kDefaultPenRgb[12] = {",
     ]
     lines += rows_of(defaults["drawinfo"], 6)
     lines.append("};")
-    lines.append("constexpr u32 kDefaultMenu[4] = {")
+    lines.append("inline constexpr u32 kDefaultMenu[4] = {")
     lines += rows_of(defaults["menu"], 4)
     lines.append("};")
     lines.append("")
     lines.append("// Pens kScreenBar0 to kTitleInactive; 0 where follow pens computes the")
     lines.append("// colour.")
     lines.append(f"constexpr u32 kTableCount = {len(theme_list)};")
-    lines.append("constexpr u32 kTable[][32] = {")
+    lines.append("inline constexpr u32 kTable[][32] = {")
     for theme in theme_list:
         lines.append(f"    {{  // {theme.name}")
         values = [theme.colours.get(name, 0) for name in pens.order]
@@ -964,7 +1005,7 @@ def colour_header(defaults, pens, theme_list):
     lines.append("    u32 " + ", ".join(MONITOR_KEYS) + ";")
     lines.append("};")
     lines.append("")
-    lines.append("constexpr Monitor kMonitor[] = {")
+    lines.append("inline constexpr Monitor kMonitor[] = {")
     for theme in theme_list:
         values = ", ".join(f"0x{theme.monitor.get(key, 0):06X}u" for key in MONITOR_KEYS)
         lines.append(f"    {{{values}}},  // {theme.name}")
@@ -1017,10 +1058,12 @@ def list_header(theme_list):
     lines.append(f"constexpr u32 kThemeCount = {len(theme_list)};")
     lines.append(f"constexpr Theme kDefaultTheme = Theme::{theme_list[0].enum};")
     lines.append("")
-    lines.append("constexpr ThemeInfo kThemeInfo[kThemeCount] = {")
+    lines.append("// The skin, the follow mode and the number of the picture set of each")
+    lines.append("// theme; themes of one skin with the same number draw the same pictures.")
+    lines.append("inline constexpr ThemeInfo kThemeInfo[kThemeCount] = {")
     for theme in theme_list:
-        lines.append(f"    {{Skin::{theme.skin.enum}, Follow::{FOLLOW_ENUM[theme.follow]}}},"
-                     f"  // {theme.name}")
+        lines.append(f"    {{Skin::{theme.skin.enum}, Follow::{FOLLOW_ENUM[theme.follow]}, "
+                     f"{theme.picture_set}}},  // {theme.name}")
     lines.append("};")
     lines.append("")
     lines.append("}  // namespace hombre::chrome")
@@ -1111,6 +1154,7 @@ def build(arguments):
     themes = discover(arguments.themes)
     resolve(themes, skins, pens)
     theme_list = order_themes(themes)
+    place_pictures(theme_list)
     notes = []
     for theme in theme_list:
         notes += warnings(theme, pens)
