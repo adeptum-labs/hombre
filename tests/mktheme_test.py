@@ -162,7 +162,7 @@ class MkthemeTest(unittest.TestCase):
         self.assertIn("constexpr u32 kDefaultPenRgb[12] = {", colours)
         self.assertIn("constexpr u32 kTableCount = 4;", colours)
         pictures = fixture.read("chrome_themes.hpp")
-        self.assertIn("namespace hombre::chrome::themes {", pictures)
+        self.assertIn("namespace hombre::chrome::skins {", pictures)
         self.assertIn("constexpr NineSlice face_normal{", pictures)
         self.assertIn("constexpr u32 kThemePictureCount = 4;", pictures)
         self.assertNotIn("namespace hombre::chrome::overrides::", pictures)

@@ -753,7 +753,7 @@ def header(skins, pens):
         "",
         '// Include libs/nine_slice.hpp before this header.',
         "",
-        "namespace hombre::chrome::themes {",
+        "namespace hombre::chrome::skins {",
     ]
     for skin in sorted(skins.values(), key=lambda s: s.name):
         elements = skin.elements
@@ -778,7 +778,7 @@ def header(skins, pens):
         lines.append("")
         lines.append(f"}}  // namespace {skin.name}")
     lines.append("")
-    lines.append("}  // namespace hombre::chrome::themes")
+    lines.append("}  // namespace hombre::chrome::skins")
     lines.append("")
     return "\n".join(lines)
 
@@ -792,15 +792,10 @@ def picture_header(skins, theme_list):
     # and the picture set of every theme.
     lines = [
         "",
-        "// The pictures of each skin, and of each theme: its skin's pictures with",
-        "// the theme's overrides in place of the ones they replace.",
-        "",
-        "namespace hombre::chrome::skins {",
+        "// The pictures of each theme: its skin's pictures with the theme's",
+        "// overrides in place of the ones they replace.",
     ]
     drawn = [s for s in sorted(skins.values(), key=lambda s: s.name) if s.elements]
-    for skin in drawn:
-        lines.append(f"namespace {skin.name} = themes::{skin.name};")
-    lines.append("}  // namespace hombre::chrome::skins")
     for theme in theme_list:
         copies = {n: e for n, e in theme.elements.items() if e["origin"] != "skin"}
         if not copies:
