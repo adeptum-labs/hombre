@@ -101,6 +101,10 @@ constexpr SetupPacket get_descriptor(u8 descriptor_type, u8 index, u16 length) {
     return {0x80, 6, static_cast<u16>((descriptor_type << 8) | index), 0, length};
 }
 
+constexpr SetupPacket set_address(u8 address) {
+    return {0x00, 5, static_cast<u16>(address & 0x7Fu), 0, 0};
+}
+
 constexpr SetupPacket set_configuration(u8 configuration) {
     return {0x00, 9, configuration, 0, 0};
 }

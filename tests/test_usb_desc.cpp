@@ -222,6 +222,13 @@ void setup_packets_hold_the_standard_and_class_requests() {
     const SetupPacket device = get_descriptor(kDescriptorDevice, 0, 18);
     CHECK_EQ(device.value, 0x0100);
 
+    const SetupPacket address = set_address(5);
+    CHECK_EQ(address.request_type, 0x00);
+    CHECK_EQ(address.request, 5);
+    CHECK_EQ(address.value, 5);
+    CHECK_EQ(address.index, 0);
+    CHECK_EQ(address.length, 0);
+
     const SetupPacket configuration = set_configuration(1);
     CHECK_EQ(configuration.request_type, 0x00);
     CHECK_EQ(configuration.request, 9);
