@@ -143,8 +143,10 @@ public:
     // Stops the controller, resets it and gives the root ports back to the
     // companions, so that it reads and writes no memory from then on, for a
     // warm restart. Does nothing for a controller init never mapped. Waits
-    // at most a second for each of the two steps.
-    void quiesce();
+    // at most a second for each of the two steps; a controller that does not
+    // halt is reset all the same. False when it is still not halted after
+    // the reset, so it may go on reading and writing memory.
+    bool quiesce();
 
     u32 port_count() const { return ports_; }
 
@@ -246,8 +248,9 @@ private:
 // for mass storage devices. Logs a "usb: ehci N ..." line for each.
 void ehci_start(MmioMapper& mmio, PhysAllocator& pages);
 
-// Stops and resets every controller ehci_start brought up.
-void ehci_quiesce();
+// Stops and resets every controller ehci_start brought up. False when one
+// of them did not stop.
+bool ehci_quiesce();
 
 // The pipes of the mass storage devices on EHCI controllers, at most `max`
 // of them; returns how many were stored.

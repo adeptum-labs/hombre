@@ -86,8 +86,8 @@ void usb_pump_from_interrupt(const UsbFilter* filter);
 void usb_deliver_release();
 
 // Stops and resets every xHCI and EHCI controller, for a warm restart. The interrupt
-// pumps nothing from then on.
-void usb_quiesce();
+// pumps nothing from then on. False when a controller did not stop.
+bool usb_quiesce();
 
 // Returns true when a new report arrived. A failed transfer or a device that
 // went away marks the keyboard Failed. Returns false when nothing is pending.

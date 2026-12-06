@@ -159,8 +159,10 @@ public:
     // Stops the controller and resets it, so that it reads and writes no
     // memory from then on, for a warm restart: the next kernel's init takes
     // it from there. Does nothing for a controller init never mapped. Waits
-    // at most a second for each of the two steps.
-    void quiesce();
+    // at most a second for each of the two steps; a controller that does not
+    // halt is reset all the same. False when it is still not halted after
+    // the reset, so it may go on reading and writing memory.
+    bool quiesce();
 
     // The number of ports HCSPARAMS1 reports.
     u32 port_count() const { return ports_; }

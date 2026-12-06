@@ -116,13 +116,14 @@ const char* with_prefix(const char* error) {
 
 }
 
-void usb_quiesce() {
+bool usb_quiesce() {
     pumping = false;
     asm volatile("" : : : "memory");
+    bool stopped = true;
     for (Xhci& controller : controllers) {
-        controller.quiesce();
+        stopped = controller.quiesce() && stopped;
     }
-    ehci_quiesce();
+    return ehci_quiesce() && stopped;
 }
 
 UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {

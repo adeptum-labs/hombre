@@ -260,21 +260,23 @@ u32 ehci_find(PciAddress* out, u32 capacity) {
     return state.found;
 }
 
-void Ehci::quiesce() {
+bool Ehci::quiesce() {
     if (operational_ == nullptr) {
-        return;
+        return true;
     }
     running_ = false;
-    // Run off first: a reset of a running controller is undefined.
+    // Run off first: a reset of a running controller is undefined. One that
+    // does not halt in time gets the reset anyway, as the last way left to
+    // stop it; whether it stopped is read back afterwards.
     write32(operational_, kUsbCmd, read32(operational_, kUsbCmd) & ~(kCmdRun | kCmdAsyncEnable));
-    if (!wait_bits(operational_, kUsbSts, kStsHalted, kStsHalted)) {
-        return;
-    }
+    wait_bits(operational_, kUsbSts, kStsHalted, kStsHalted);
     write32(operational_, kUsbCmd, kCmdReset);
-    wait_bits(operational_, kUsbCmd, kCmdReset, 0);
+    const bool reset = wait_bits(operational_, kUsbCmd, kCmdReset, 0);
     // The reset clears it too; written again so the ports are the
     // companions' whatever the controller did.
     write32(operational_, kConfigFlag, 0);
+    return reset && (read32(operational_, kUsbSts) & kStsHalted) != 0 &&
+           (read32(operational_, kUsbCmd) & kCmdRun) == 0;
 }
 
 bool Ehci::controller_alive() const {
@@ -1124,10 +1126,12 @@ void ehci_start(MmioMapper& mmio, PhysAllocator& pages) {
     __atomic_store_n(&controllers_started, count, __ATOMIC_RELEASE);
 }
 
-void ehci_quiesce() {
+bool ehci_quiesce() {
+    bool stopped = true;
     for (Ehci& controller : controllers) {
-        controller.quiesce();
+        stopped = controller.quiesce() && stopped;
     }
+    return stopped;
 }
 
 Ehci* ehci_controller(u32 i) {
