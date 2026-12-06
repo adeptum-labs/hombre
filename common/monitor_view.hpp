@@ -26,6 +26,7 @@
 #include "bitmap_surface.hpp"
 #include "libs/chrome_theme.hpp"
 #include "libs/gfx.hpp"
+#include "theme_names.hpp"
 #include "types.hpp"
 
 namespace hombre {
@@ -94,15 +95,14 @@ struct MonitorPart {
     char text[80];
 };
 
-inline constexpr const char* kMonitorThemeNames[chrome::kThemeCount] = {
-    "Hombre", "Workbench 3.1", "OS4", "Elementary",
-};
+// The names shown under the theme previews.
+inline constexpr auto& kMonitorThemeNames = theme_names::kShown;
 
 struct MonitorView {
     static constexpr u32 kMaxParts = 160;
     MonitorPart parts[kMaxParts];
     u32 count = 0;
-    MonitorTheme theme = MonitorTheme::Hombre;
+    MonitorTheme theme = chrome::kDefaultTheme;
 
     // The topmost part with an action at the point, null if none; under a
     // dialog only its OK and Cancel.

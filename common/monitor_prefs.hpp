@@ -24,23 +24,20 @@
 #pragma once
 
 #include "libs/chrome_theme.hpp"
+#include "theme_names.hpp"
 #include "types.hpp"
 
 // The monitor's prefs file: one line, theme=<name>. The first line alone is
 // read; spaces and a final CR are ignored, and a name the file does not hold
-// means Hombre, which is no error.
+// means the default theme, which is no error. A theme's prefs name and its
+// aliases are read, whatever their case.
 
 namespace hombre::monitor_prefs {
 
-inline constexpr const char* kFile[chrome::kThemeCount] = {
-    "theme=hombre\n", "theme=workbench31\n", "theme=os4\n", "theme=elementary\n",
-};
+inline constexpr auto& kFile = theme_names::kLine;
+inline constexpr auto& kName = theme_names::kPrefs;
 
-inline constexpr const char* kName[chrome::kThemeCount] = {
-    "hombre", "workbench31", "os4", "elementary",
-};
-
-// The name of a theme, the first for one outside the four.
+// The name of a theme, the default's for one outside the list.
 inline constexpr const char* theme_name(chrome::Theme theme) {
     const u32 index = static_cast<u32>(theme);
     return index < chrome::kThemeCount ? kName[index] : kName[0];
@@ -65,7 +62,7 @@ inline bool same_name(const char* a, const char* b) {
     }
 }
 
-// The theme the first line names, Hombre for anything else.
+// The theme the first line names, the default theme for anything else.
 inline chrome::Theme parse_theme(const char* data, u32 length) {
     char line[32]{};
     u32 kept = 0;
@@ -81,21 +78,27 @@ inline chrome::Theme parse_theme(const char* data, u32 length) {
     line[kept] = '\0';
     constexpr u32 kPrefix = 6;
     if (kept < kPrefix) {
-        return chrome::Theme::Hombre;
+        return chrome::kDefaultTheme;
     }
     char key[kPrefix + 1]{};
     for (u32 i = 0; i < kPrefix; ++i) {
         key[i] = line[i];
     }
     if (!same_name(key, "theme=")) {
-        return chrome::Theme::Hombre;
+        return chrome::kDefaultTheme;
     }
     for (u32 i = 0; i < chrome::kThemeCount; ++i) {
         if (same_name(line + kPrefix, kName[i])) {
             return static_cast<chrome::Theme>(i);
         }
     }
-    return chrome::Theme::Hombre;
+    for (const theme_names::Alias* alias = theme_names::kAliases; alias->name != nullptr;
+         ++alias) {
+        if (same_name(line + kPrefix, alias->name)) {
+            return static_cast<chrome::Theme>(alias->theme);
+        }
+    }
+    return chrome::kDefaultTheme;
 }
 
 // Writes the file's one line, and how many bytes it takes; 0 when it does

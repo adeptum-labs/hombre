@@ -24,7 +24,9 @@
 #include "check.hpp"
 #include "monitor_prefs.hpp"
 
+#include <cctype>
 #include <cstring>
+#include <string>
 
 using namespace hombre;
 
@@ -35,19 +37,26 @@ chrome::Theme parse(const char* text) {
 }
 
 void the_four_names_are_read_and_written() {
-    const chrome::Theme themes[chrome::kThemeCount] = {
-        chrome::Theme::Hombre, chrome::Theme::Workbench31, chrome::Theme::OS4,
-        chrome::Theme::Elementary,
-    };
-    for (const chrome::Theme theme : themes) {
+    for (u32 index = 0; index < chrome::kThemeCount; ++index) {
+        const chrome::Theme theme = static_cast<chrome::Theme>(index);
         char line[32]{};
         const u32 bytes = monitor_prefs::format_theme(theme, line, sizeof line);
         CHECK(bytes != 0);
         CHECK_EQ(static_cast<char>('\n'), line[bytes - 1]);
         CHECK(parse(line) == theme);
-        CHECK(parse(monitor_prefs::kFile[static_cast<u32>(theme)]) == theme);
-        CHECK(std::strcmp(monitor_prefs::theme_name(theme),
-                          monitor_prefs::kName[static_cast<u32>(theme)]) == 0);
+        CHECK(parse(monitor_prefs::kFile[index]) == theme);
+        CHECK(std::strcmp(monitor_prefs::theme_name(theme), monitor_prefs::kName[index]) == 0);
+        // The line is the prefs name, in upper case too.
+        std::string upper = std::string("THEME=") + monitor_prefs::kName[index];
+        for (char& c : upper) {
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+        CHECK(parse(upper.c_str()) == theme);
+    }
+    for (const theme_names::Alias* alias = theme_names::kAliases; alias->name != nullptr; ++alias) {
+        CHECK(alias->theme < chrome::kThemeCount);
+        CHECK(parse((std::string("theme=") + alias->name).c_str()) ==
+              static_cast<chrome::Theme>(alias->theme));
     }
     CHECK(std::strcmp(monitor_prefs::kFile[0], "theme=hombre\n") == 0);
     CHECK(std::strcmp(monitor_prefs::kFile[1], "theme=workbench31\n") == 0);
@@ -70,7 +79,7 @@ void only_the_first_line_counts() {
     CHECK(parse("theme=elementary\ntheme=hombre") == chrome::Theme::Elementary);
 }
 
-void anything_else_is_hombre() {
+void anything_else_is_the_default_theme() {
     CHECK(parse("") == chrome::Theme::Hombre);
     CHECK(parse("theme=") == chrome::Theme::Hombre);
     CHECK(parse("theme=unknown") == chrome::Theme::Hombre);
@@ -99,7 +108,7 @@ int main() {
     the_four_names_are_read_and_written();
     reading_ignores_case_spaces_and_a_carriage_return();
     only_the_first_line_counts();
-    anything_else_is_hombre();
+    anything_else_is_the_default_theme();
     the_line_needs_room_for_its_newline();
     return check::finish("test_monitor_prefs");
 }
