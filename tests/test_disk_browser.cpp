@@ -497,6 +497,23 @@ void splits_paths() {
     CHECK(!disk_browser_split(":x", partition, rest));
 }
 
+void splits_a_path_into_directory_and_name() {
+    char dir[kDiskPathBytes];
+    char name[kDiskPathBytes];
+    CHECK(disk_browser_split_leaf("games/sub/x.adf", dir, name));
+    CHECK(std::strcmp(dir, "games/sub") == 0);
+    CHECK(std::strcmp(name, "x.adf") == 0);
+    CHECK(disk_browser_split_leaf("root.dms", dir, name));
+    CHECK(std::strcmp(dir, "") == 0);
+    CHECK(std::strcmp(name, "root.dms") == 0);
+    CHECK(disk_browser_split_leaf("/x.adf", dir, name));
+    CHECK(std::strcmp(dir, "") == 0);
+    CHECK(std::strcmp(name, "x.adf") == 0);
+    CHECK(!disk_browser_split_leaf("", dir, name));
+    CHECK(!disk_browser_split_leaf("games/", dir, name));
+    CHECK(std::strcmp(name, "") == 0);
+}
+
 }
 
 int main() {
@@ -515,6 +532,7 @@ int main() {
     lists_boot_files_sorted();
     finds_boot_files_without_case();
     splits_paths();
+    splits_a_path_into_directory_and_name();
     lists_fat_directories_first_then_names();
     lists_fat16_directories_and_files();
     makes_fat_names_unique_after_the_browser_cut();

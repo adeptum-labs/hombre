@@ -264,6 +264,37 @@ inline bool disk_browser_split(const char* path, char (&partition)[kDiskPartitio
     return true;
 }
 
+// "Games/Sub/x.adf" gives directory "Games/Sub" and name "x.adf"; a path
+// without a slash names a file of the root, whose directory is "". False
+// for an empty name, as a path that ends in a slash has.
+inline bool disk_browser_split_leaf(const char* path, char (&dir)[kDiskPathBytes],
+                                    char (&name)[kDiskPathBytes]) {
+    dir[0] = '\0';
+    name[0] = '\0';
+    u32 length = 0;
+    u32 slash = ~0u;
+    for (; path[length] != '\0'; ++length) {
+        if (path[length] == '/') {
+            slash = length;
+        }
+    }
+    const u32 name_at = slash == ~0u ? 0 : slash + 1;
+    if (name_at == length || length >= kDiskPathBytes) {
+        return false;
+    }
+    const u32 dir_length = slash == ~0u ? 0 : slash;
+    for (u32 i = 0; i < dir_length; ++i) {
+        dir[i] = path[i];
+    }
+    dir[dir_length] = '\0';
+    u32 n = 0;
+    for (; path[name_at + n] != '\0'; ++n) {
+        name[n] = path[name_at + n];
+    }
+    name[n] = '\0';
+    return true;
+}
+
 // The partition's device names, without their colons, as directories
 // "DH0:" and on. With has_boot, "BOOT:" comes first.
 inline void disk_browser_list_partitions(const char* const* devices, u32 count,
