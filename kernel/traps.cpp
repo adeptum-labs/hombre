@@ -253,6 +253,7 @@ void write_heading(u64 vector) {
 
 extern "C" void trap_dispatch(TrapFrame* frame) {
     if (frame->vector == kApicTimerVector) {
+        const u64 from = __builtin_ia32_rdtsc();
         const bool slice_end = apic_handle_timer_irq();
         m68k_timer_tick(*frame, slice_end);
         monitor_core_tick();
@@ -260,6 +261,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
         if (this_cpu().cpu_id == 0) {
             monitor_timer_tick(*frame);
             m68k_pointer_tick();
+            m68k_interrupt_took(__builtin_ia32_rdtsc() - from);
         }
         return;
     }

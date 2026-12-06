@@ -24,6 +24,7 @@
 #include "monitor.hpp"
 
 #include "../common/bitmap_surface.hpp"
+#include "../common/chipset_stats.hpp"
 #include "../common/format.hpp"
 #include "../common/hid_mouse.hpp"
 #include "../common/irq_ring.hpp"
@@ -58,7 +59,7 @@ constexpr u64 kRestoreUs = 100000;
 // The rows of the window painted and shown in one piece.
 constexpr u32 kBandRows = 16;
 constexpr u32 kBands = (kMonitorHeight + kBandRows - 1) / kBandRows;
-constexpr u32 kLogLineBytes = 128;
+constexpr u32 kLogLineBytes = kChipsetLineBytes;
 constexpr u32 kLogLines = 64;
 // The tasks the log names, which leaves room in its queue for the rest of a
 // report; further ones are counted.
@@ -105,6 +106,9 @@ struct LogLine {
 constinit MonitorHost monitor_host{};
 constinit CpuMeter cpu_meter{};
 constinit MonitorHotkey hotkey{};
+// F11, and whether it last asked for the chip set's figures on the screen.
+constinit SystemKey figures_key{kUsageF11};
+constinit bool figures_wanted = false;
 constinit MonitorUi ui{};
 constinit MonitorSnapshot snapshot{};
 constinit MonitorView view{};
@@ -552,6 +556,10 @@ void relayout() {
 }
 
 bool take_key_report(u8 (&report)[8]) {
+    if (figures_key.take(report)) {
+        figures_wanted = !figures_wanted;
+        log_text(figures_wanted ? "chipset: figures shown" : "chipset: figures hidden");
+    }
     if (hotkey.take(report)) {
         if (open || wanted) {
             close_monitor();
@@ -836,6 +844,10 @@ void monitor_set_pens(const u32 pen_rgb[chrome::kDrawInfoPens]) {
 
 void monitor_log(const char* text) {
     log_text(text);
+}
+
+bool monitor_chipset_figures_wanted() {
+    return figures_wanted;
 }
 
 bool monitor_reserve_task(u32 slot) {

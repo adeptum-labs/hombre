@@ -173,7 +173,8 @@ void a_wide_border_names_each_value_on_its_line() {
     CHECK(lines[0] == "new  25");
     CHECK(lines[5] == "px   7200000");
     CHECK(lines[13] == "core 1");
-    CHECK(lines[15] == "lo   256");
+    CHECK(lines[15] == "high 256");
+    CHECK(lines[16] == "hres 0");
     for (const std::string& line : lines) {
         CHECK(line.size() <= kChipsetNoteWide);
     }
@@ -193,6 +194,30 @@ void a_narrow_border_puts_short_values_under_their_names() {
         CHECK(line.size() <= kChipsetNoteNarrow);
     }
     CHECK(note(f, kChipsetNoteNarrow - 1).empty());
+}
+
+void the_two_lines_hold_every_figure() {
+    char first[kChipsetDetailColumns + 1];
+    char second[kChipsetDetailColumns + 1];
+    format_chipset_detail(large(), first, second);
+    CHECK(std::strcmp(first, "new 25 of 50 full 49 repl 1 rows 6400 px 7M irq 34% core 1 320x256")
+          == 0);
+    CHECK(std::strcmp(second,
+                      "us: draw 312456 copper 12345 tick 2100 blit 4567 (123kw) vpos 98k") == 0);
+    ChipsetFigures f = large();
+    f.frames = f.changed = f.full = f.replaced = 99;
+    f.rows = 99999;
+    f.irq_percent = 100;
+    f.width = 384;
+    f.height = 283;
+    f.hires = true;
+    f.draw_us = f.copper_us = f.blit_us = 999999;
+    f.longest_us = 99999;
+    f.beam_reads = 999999;
+    f.blit_words = 999999;
+    format_chipset_detail(f, first, second);
+    CHECK(std::strstr(first, "384x283H") != nullptr);
+    CHECK(std::strstr(second, "vpos 999k") != nullptr);
 }
 
 void the_summary_is_frames_and_milliseconds() {
@@ -222,6 +247,7 @@ int main() {
     the_line_holds_the_largest_figures();
     a_wide_border_names_each_value_on_its_line();
     a_narrow_border_puts_short_values_under_their_names();
+    the_two_lines_hold_every_figure();
     the_summary_is_frames_and_milliseconds();
     f11_is_a_key_of_its_own();
     return check::finish("test_chipset_stats");

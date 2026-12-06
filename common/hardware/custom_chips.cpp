@@ -44,6 +44,8 @@ void apply_set_clear(Relaxed<u16>& reg, u16 value, u16 mask) {
 
 void CustomChips::reset() {
     blitter_.reset();
+    run_words_.store(0);
+    run_ticks_.store(0);
     paula_.reset();
     floppy_.reset();
     dmacon_.store(0);

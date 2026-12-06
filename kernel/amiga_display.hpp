@@ -321,6 +321,26 @@ public:
         return true;
     }
 
+    // Whether something, as the system monitor, covers the display.
+    bool covered() const { return covered_; }
+
+    // For an interrupt: while the chip set's display is shown and nobody
+    // draws, calls draw(framebuffer, picture) with where its picture lies,
+    // outside which alone draw writes. False when it was not called.
+    template <typename Draw>
+    bool chipset_border_if_idle(Draw draw) {
+        if (!busy_.try_lock(kHolder)) {
+            return false;
+        }
+        const bool idle = chipset_ && !covered_ && !switching_;
+        if (idle) {
+            draw(fb_, chipset_fit_);
+            Framebuffer::flush();
+        }
+        busy_.unlock();
+        return idle;
+    }
+
     // Memory for the copy of the front screen's planes, count bytes, given
     // before init. Planes larger than count are not watched.
     void set_plane_copy(u8* bytes, u64 count) {

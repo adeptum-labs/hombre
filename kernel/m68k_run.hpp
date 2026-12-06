@@ -31,6 +31,10 @@
 
 namespace hombre {
 
+// The time stamp counter ticks one of the boot processor's timer interrupts
+// took, for the figures of the chip set's display.
+void m68k_interrupt_took(u64 ticks);
+
 // Called on every processor's timer tick, with what it interrupted and
 // whether the tick ends a time slice.
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end);

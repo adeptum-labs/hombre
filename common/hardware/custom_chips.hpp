@@ -187,11 +187,22 @@ public:
     // taking them off it, and requests BLIT when it ends. True while it has
     // rows left.
     bool run_blit(u32& budget) {
+        if (!blitter_.busy()) {
+            return false;
+        }
+        const u32 before = budget;
+        const u64 from = __builtin_ia32_rdtsc();
         if (blitter_.run(budget)) {
             intreq_.fetch_or(kBlitterInterrupt);
         }
+        run_ticks_.store(run_ticks_.load() + (__builtin_ia32_rdtsc() - from));
+        run_words_.store(run_words_.load() + (before - budget));
         return blitter_.busy();
     }
+    // The words run_blit has run so far, and the counter ticks it took, for
+    // measurement.
+    u64 run_blit_words() { return run_words_.load(); }
+    u64 run_blit_ticks() { return run_ticks_.load(); }
     bool blitter_busy() { return blitter_.busy(); }
     // The words a BLTSIZE write of size would have the blit write.
     BlitWrites blit_writes(u16 size) { return blitter_.writes(size); }
@@ -272,6 +283,8 @@ private:
     void start_disk_dma(u16 value, u64 now_us);
 
     Blitter blitter_;
+    Relaxed<u64> run_words_;
+    Relaxed<u64> run_ticks_;
     Paula paula_;
     FloppyDrives floppy_;
     Relaxed<u16> dmacon_;

@@ -27,6 +27,7 @@
 #include "monitor.hpp"
 #include "splash.hpp"
 
+#include "../common/chipset_stats.hpp"
 #include "../common/console_keys.hpp"
 #include "../common/dos_date.hpp"
 #include "../common/format.hpp"
@@ -222,9 +223,25 @@ constinit bool copper_drawn = true;
 constinit RowSweep copper_sweep{};
 constinit bool copper_overscan = false;
 constinit bool chipset_shown = false;
+// What the chip set's display costs: the span being counted, when it began,
+// 0 for none, whether the monitor covered the display during it, the core
+// the program's task was last seen on, the figures of the last whole span
+// shown, and whether they stand beside the picture. The tick of the boot
+// processor alone touches these, the meter's counts for any processor aside.
+constinit ChipsetMeter chipset_meter{};
+constinit u64 chipset_span_start_us = 0;
+constinit bool chipset_span_covered = false;
+constinit i32 chipset_core = -1;
+constinit ChipsetFigures chipset_figures{};
+constinit bool chipset_figures_known = false;
+constinit bool chipset_note_shown = false;
 constinit CopperBeam copper_beam{};
 constinit u64 copper_beam_frame = ~0ull;
 constinit VideoStandard copper_beam_standard = VideoStandard::Ntsc;
+// The frame and line a processor last brought the copper up to, under the
+// copper's lock.
+constinit u64 caught_up_frame = ~0ull;
+constinit u32 caught_up_line = 0;
 // Held around the copper's run through its frame and its passage to the
 // next: the tick runs it on as the beam moves, and a processor that starts
 // a blit or reads the beam position brings it up to the beam first
@@ -1894,7 +1911,18 @@ bool catch_up_beam_locked(VideoNow& now) {
         now.frames < copper_beam_frame) {
         return false;
     }
-    copper_beam.run_to_line(now.frames == copper_beam_frame ? now.line : kCopperMaxLines);
+    const u32 line = now.frames == copper_beam_frame ? now.line : kCopperMaxLines;
+    // Only a step to another line has work worth timing: a program polls the
+    // beam far more often than that.
+    if (line == caught_up_line && copper_beam_frame == caught_up_frame) {
+        copper_beam.run_to_line(line);
+        return true;
+    }
+    caught_up_line = line;
+    caught_up_frame = copper_beam_frame;
+    const u64 from = __builtin_ia32_rdtsc();
+    copper_beam.run_to_line(line);
+    chipset_meter.copper_took(__builtin_ia32_rdtsc() - from);
     return true;
 }
 
@@ -1922,8 +1950,11 @@ void begin_processor_blit(u16 size) {
     if (catch_up_beam_locked(now)) {
         const u32 chip_bytes =
             machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
+        const u64 from = __builtin_ia32_rdtsc();
         blit_shadow.record(machine.mem.base, chip_bytes, amiga_hardware.custom().blit_writes(size),
                            beam_clock(timing_of(now.standard), now.frames, now.line, now.hpos));
+        // What the fetches need of the blit is part of its cost.
+        chipset_meter.blit_ran(0, __builtin_ia32_rdtsc() - from);
     } else {
         blit_shadow.clear();
     }
@@ -1937,6 +1968,7 @@ constexpr u32 kBeamRegistersEnd = 0xDFF008;
 
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
     if (address >= kBeamRegistersStart && address < kBeamRegistersEnd) {
+        chipset_meter.beam_read();
         catch_up_beam();
     }
     return static_cast<AmigaHardware*>(ctx)->read(address, bytes);
@@ -2000,6 +2032,13 @@ void post_program_interrupt() {
     jit.raise_interrupt(core);
 }
 
+// A write that has a processor's blit of size run, timed.
+void write_blit_size(void* ctx, u32 address, u32 bytes, u32 value, u16 size) {
+    const u64 from = __builtin_ia32_rdtsc();
+    static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
+    chipset_meter.blit_ran(blit_words_of(size), __builtin_ia32_rdtsc() - from);
+}
+
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     const u32 reg = address - kCustomBase;
     if (reg == CustomChips::BLTSIZE) {
@@ -2008,14 +2047,19 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         // BLTDPTL and BLTSIZE in one write: the blit's pointer first.
         static_cast<AmigaHardware*>(ctx)->write(address, 2, value >> 16);
         begin_processor_blit(static_cast<u16>(value));
-        static_cast<AmigaHardware*>(ctx)->write(address + 2, 2, value & 0xFFFF);
+        write_blit_size(ctx, address + 2, 2, value & 0xFFFF, static_cast<u16>(value));
         post_program_interrupt();
         return;
     }
     if (reg == CustomChips::INTENA && interrupt_owner == 0) {
         system_intena = amiga_hardware.custom().intena();
     }
-    static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
+    if (reg == CustomChips::BLTSIZE) {
+        write_blit_size(ctx, address, bytes, value,
+                        static_cast<u16>(bytes == 4 ? value >> 16 : value));
+    } else {
+        static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
+    }
     if (takes_the_copper(address)) {
         copper_owner = running_task();
         give_back_standard_soon();
@@ -3397,6 +3441,10 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
     }
 }
 
+void m68k_interrupt_took(u64 ticks) {
+    chipset_meter.interrupt_took(ticks);
+}
+
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     task_cores_tick(frame, slice_end, jit);
     raise_program_interrupt();
@@ -3428,6 +3476,12 @@ bool chipset_wanted() {
     return machine_owns_display || program_copper_running();
 }
 
+// The frame in copper_frame is one yet to draw.
+void new_frame_to_draw() {
+    chipset_meter.frame_ready(!copper_drawn);
+    copper_drawn = false;
+}
+
 // Makes the frame the copper ran the one to draw.
 void finish_copper_frame() {
     if (!copper_beam.started()) {
@@ -3440,7 +3494,7 @@ void finish_copper_frame() {
     copper_frame_number = copper_beam_frame;
     copper_standard = copper_beam_standard;
     copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
-    copper_drawn = false;
+    new_frame_to_draw();
     copper_sweep.restart(display_window(copper_standard, copper_overscan).height);
 }
 
@@ -3481,7 +3535,7 @@ void run_static_copper(const VideoNow& now) {
     copper_frame_number = now.frames;
     copper_standard = now.standard;
     copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
-    copper_drawn = false;
+    new_frame_to_draw();
     copper_sweep.restart(display_window(copper_standard, copper_overscan).height);
     copper_beam_frame = now.frames;
     copper_beam_standard = now.standard;
@@ -3511,7 +3565,9 @@ bool draw_copper_lines(Put put, bool whole) {
         const BitplaneLine& planes = copper_frame->bitplanes[window.first_line + row];
         if (copper_window->changed(row, line, planes)) {
             window_row(line, planes, window, pixels);
-            stored += put(row, pixels) + 1;
+            const u64 put_pixels = put(row, pixels);
+            stored += put_pixels + 1;
+            chipset_meter.row_drawn(put_pixels);
         }
     }
     return copper_sweep.done();
@@ -3627,11 +3683,13 @@ void chipset_tick() {
         copper_beam_lock.unlock(saved);
         return;
     }
+    const u64 copper_from = __builtin_ia32_rdtsc();
     if (program_copper_running()) {
         run_copper(now);
     } else {
         run_static_copper(now);
     }
+    chipset_meter.copper_took(__builtin_ia32_rdtsc() - copper_from);
     copper_beam_lock.unlock(saved);
     // A list that wrote INTREQ reaches the program now, not a tick later.
     post_program_interrupt();
@@ -3640,13 +3698,139 @@ void chipset_tick() {
     }
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
     bool done = false;
+    const u64 draw_from = __builtin_ia32_rdtsc();
     const bool drew = amiga_display.draw_chipset_if_idle(
         window.columns(), window.height, window.width,
         [&done](auto put, bool whole) { done = draw_copper_lines(put, whole); });
+    chipset_meter.draw_took(__builtin_ia32_rdtsc() - draw_from);
     copper_drawn = drew && done;
+    if (copper_drawn) {
+        chipset_meter.frame_drawn();
+    }
     if (drew && !chipset_shown) {
         chipset_shown = true;
         monitor_log("display: chip set shown");
+    }
+}
+
+constexpr u64 kChipsetSpanUs = 1000000;
+
+constexpr u64 kNoteMargin = 4;
+constexpr u32 kNoteFontSize = 8;
+constexpr u32 kNotePitch = 10;
+constexpr u32 kNoteColour = 0xC0C0C0;
+
+// A line of text on its own black ground, width pixels from left.
+void put_note_line(Framebuffer& fb, u64 left, u64 top, u64 width, const char* text, u32 scale) {
+    fb.fill_rect(left, top, width, u64{kNotePitch} * scale, 0x000000);
+    fb.draw_text(static_cast<u32>(left + kNoteMargin), static_cast<u32>(top), text, kNoteColour,
+                 scale);
+}
+
+// The column of figures in the black border right of the picture.
+void put_note_beside(Framebuffer& fb, u64 left, u64 width, const ChipsetFigures& figures) {
+    if (width <= 2 * kNoteMargin) {
+        return;
+    }
+    const u64 room = width - 2 * kNoteMargin;
+    const u32 scale = room >= u64{kChipsetNoteWide} * kNoteFontSize * 2 ? 2 : 1;
+    const u32 columns = static_cast<u32>(room / (kNoteFontSize * scale));
+    chipset_note_lines(figures, columns, [&](u32 index, const char* text) {
+        char shown[kChipsetNoteWide + 1];
+        u32 length = 0;
+        for (; length < columns && length < kChipsetNoteWide && text[length] != '\0'; ++length) {
+            shown[length] = text[length];
+        }
+        shown[length] = '\0';
+        put_note_line(fb, left, (1 + index * kNotePitch) * scale, width, shown, scale);
+    });
+}
+
+// The two lines of figures in the black border under the picture.
+void put_note_below(Framebuffer& fb, u64 top, const ChipsetFigures& figures) {
+    constexpr u64 kHeight = 2 * kNotePitch;
+    if (top + kHeight > fb.height() ||
+        fb.width() < u64{kChipsetDetailColumns} * kNoteFontSize + 2 * kNoteMargin) {
+        return;
+    }
+    char first[kChipsetDetailColumns + 1];
+    char second[kChipsetDetailColumns + 1];
+    format_chipset_detail(figures, first, second);
+    put_note_line(fb, 0, top, fb.width(), first, 1);
+    put_note_line(fb, 0, top + kNotePitch, fb.width(), second, 1);
+}
+
+// The figures in the black border right of the chip set's picture, or under
+// it where that is too narrow, or with none the border blank again. A picture
+// that fills the framebuffer leaves them to the system monitor. False when the
+// display could not be drawn on, to be tried again.
+bool draw_chipset_note(const ChipsetFigures* figures) {
+    return amiga_display.chipset_border_if_idle([figures](Framebuffer& fb, const Fit& picture) {
+        const u64 right = u64{picture.x} + picture.width;
+        const u64 below = u64{picture.y} + picture.height;
+        const u64 beside = right < fb.width() ? fb.width() - right : 0;
+        if (figures == nullptr) {
+            fb.fill_rect(right, 0, beside, fb.height(), 0x000000);
+            fb.fill_rect(0, below, fb.width(), fb.height(), 0x000000);
+        } else if (beside >= kChipsetNoteNarrow * kNoteFontSize + 2 * kNoteMargin) {
+            put_note_beside(fb, right, beside, *figures);
+        } else {
+            put_note_below(fb, below, *figures);
+        }
+    });
+}
+
+// Ends a span of the chip set's display about once a second: its figures go
+// to the serial log, to the system monitor and, when asked for, beside the
+// picture. A span the monitor covered any of is dropped, so the monitor shows
+// the last second the program had the screen to itself.
+void report_chipset() {
+    if (!chipset_shown) {
+        chipset_span_start_us = 0;
+        chipset_figures_known = false;
+        chipset_note_shown = false;
+        chipset_core = -1;
+        return;
+    }
+    const u32 owner = copper_owner != 0 ? copper_owner : interrupt_owner;
+    const i32 core = owner != 0 ? core_running(owner) : -1;
+    if (core >= 0) {
+        chipset_core = core;
+    }
+    chipset_span_covered = chipset_span_covered || amiga_display.covered();
+    const u64 now = clock_us();
+    const bool first = chipset_span_start_us == 0;
+    bool ended = false;
+    if (first || now - chipset_span_start_us >= kChipsetSpanUs) {
+        CustomChips& chips = amiga_hardware.custom();
+        ChipsetFigures figures =
+            chipset_meter.take(now - chipset_span_start_us, chips.run_blit_words(),
+                               chips.run_blit_ticks(), &clock_ticks_to_us);
+        chipset_span_start_us = now;
+        // What was counted before the display was shown is no whole span.
+        if (!first && !chipset_span_covered) {
+            const DisplayWindow window = display_window(copper_standard, copper_overscan);
+            figures.core = chipset_core;
+            figures.width = window.width;
+            figures.height = window.height;
+            for (u32 row = 0; row < window.height && !figures.hires; ++row) {
+                const BitplaneLine& planes = copper_frame->bitplanes[window.first_line + row];
+                figures.hires = planes.planes != 0 && planes.hires;
+            }
+            chipset_figures = figures;
+            chipset_figures_known = true;
+            ended = true;
+            char line[kChipsetLineBytes];
+            format_chipset_line(figures, line, sizeof line);
+            monitor_log(line);
+        }
+        chipset_span_covered = false;
+    }
+    const bool wanted = monitor_chipset_figures_wanted();
+    if (wanted && chipset_figures_known && (ended || !chipset_note_shown)) {
+        chipset_note_shown = draw_chipset_note(&chipset_figures) || chipset_note_shown;
+    } else if (!wanted && chipset_note_shown) {
+        chipset_note_shown = !draw_chipset_note(nullptr);
     }
 }
 
@@ -3665,7 +3849,10 @@ void m68k_pointer_tick() {
     (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
     amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
     amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);
+    const u64 from = __builtin_ia32_rdtsc();
     chipset_tick();
+    chipset_meter.tick_took(__builtin_ia32_rdtsc() - from);
+    report_chipset();
     if (!chipset_shown) {
         (void)amiga_display.redraw_written_if_idle(machine, display.front_screen,
                                                    kWatchBytesPerTick, kWatchPixelsPerTick);

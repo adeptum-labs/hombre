@@ -102,16 +102,19 @@ public:
         }
     }
 
-    // For any processor.
+    // For any processor. A program may poll the beam millions of times a
+    // second, so the first two are plain stores of totals that only grow:
+    // no locked instruction, at the price of a count lost when two
+    // processors add at once.
 
     // The copper and the fetches ran for time, its own blits included.
-    void copper_took(u64 time) { add(copper_, time); }
+    void copper_took(u64 time) { grow(copper_total_, time); }
+    void beam_read() { grow(beam_total_, 1); }
     // A processor's blit of words words ran for time.
     void blit_ran(u64 words, u64 time) {
         add(blit_words_, words);
         add(blit_time_, time);
     }
-    void beam_read() { add(beam_reads_, 1); }
 
     // Ends the span of span_us microseconds and starts the next.
     // copper_words and copper_blit_time are the totals so far of the blits
@@ -119,11 +122,11 @@ public:
     // The core and the window are left for the caller to fill in.
     template <typename ToUs>
     ChipsetFigures take(u64 span_us, u64 copper_words, u64 copper_blit_time, ToUs to_us) {
-        const u64 copper = drain(copper_);
+        const u64 copper = since(copper_total_, copper_seen_);
         const u64 words = drain(blit_words_) + (copper_words - copper_words_seen_);
         const u64 own_blits = copper_blit_time - copper_blit_seen_;
         const u64 blit_time = drain(blit_time_) + own_blits;
-        const u64 reads = drain(beam_reads_);
+        const u64 reads = since(beam_total_, beam_seen_);
         copper_words_seen_ = copper_words;
         copper_blit_seen_ = copper_blit_time;
 
@@ -159,6 +162,17 @@ private:
         __atomic_fetch_add(&counter, value, __ATOMIC_RELAXED);
     }
     static u64 drain(u64& counter) { return __atomic_exchange_n(&counter, 0, __ATOMIC_RELAXED); }
+    static void grow(u64& total, u64 value) {
+        __atomic_store_n(&total, __atomic_load_n(&total, __ATOMIC_RELAXED) + value,
+                         __ATOMIC_RELAXED);
+    }
+    // What total grew by since it was seen last.
+    static u64 since(const u64& total, u64& seen) {
+        const u64 now = __atomic_load_n(&total, __ATOMIC_RELAXED);
+        const u64 grown = now - seen;
+        seen = now;
+        return grown;
+    }
 
     u64 frames_ = 0;
     u64 changed_ = 0;
@@ -170,10 +184,12 @@ private:
     u64 interrupt_ = 0;
     u64 longest_ = 0;
     bool frame_changed_ = false;
-    u64 copper_ = 0;
+    u64 copper_total_ = 0;
+    u64 copper_seen_ = 0;
+    u64 beam_total_ = 0;
+    u64 beam_seen_ = 0;
     u64 blit_words_ = 0;
     u64 blit_time_ = 0;
-    u64 beam_reads_ = 0;
     u64 copper_words_seen_ = 0;
     u64 copper_blit_seen_ = 0;
 };
@@ -267,7 +283,7 @@ inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity
 // hold nothing.
 inline constexpr u32 kChipsetNoteWide = 13;
 inline constexpr u32 kChipsetNoteNarrow = 4;
-inline constexpr u32 kChipsetNoteItems = 16;
+inline constexpr u32 kChipsetNoteItems = 17;
 
 // Calls line(index, text) for each line of the column, columns characters
 // wide, and returns how many there are.
@@ -297,7 +313,8 @@ u32 chipset_note_lines(const ChipsetFigures& f, u32 columns, Line line) {
         {"vpos", f.beam_reads},
         {"core", static_cast<u64>(f.core), f.core < 0},
         {"wide", f.width},
-        {f.hires ? "hi" : "lo", f.height},
+        {"high", f.height},
+        {"hres", f.hires ? 1u : 0u},
     };
     const bool wide = columns >= kChipsetNoteWide;
     u32 count = 0;
@@ -323,6 +340,37 @@ u32 chipset_note_lines(const ChipsetFigures& f, u32 columns, Line line) {
         line(count++, text);
     }
     return count;
+}
+
+// All the figures as two lines of at most kChipsetDetailColumns characters,
+// for where there is width for them: under the picture, and in the system
+// monitor.
+inline constexpr u32 kChipsetDetailColumns = 73;
+
+inline void format_chipset_detail(const ChipsetFigures& f, char (&first)[kChipsetDetailColumns + 1],
+                                  char (&second)[kChipsetDetailColumns + 1]) {
+    detail::TextBuilder one(first, sizeof first);
+    one.field("new ", f.changed);
+    one.field(" of ", f.frames);
+    one.field(" full ", f.full);
+    one.field(" repl ", f.replaced);
+    one.field(" rows ", f.rows);
+    one.add(" px ");
+    one.add_short(f.pixels);
+    one.field(" irq ", f.irq_percent, "%");
+    one.add(" core ");
+    one.add_signed(f.core);
+    one.field(" ", f.width);
+    one.field("x", f.height, f.hires ? "H" : "");
+    detail::TextBuilder two(second, sizeof second);
+    two.field("us: draw ", f.draw_us);
+    two.field(" copper ", f.copper_us);
+    two.field(" tick ", f.longest_us);
+    two.field(" blit ", f.blit_us);
+    two.add(" (");
+    two.add_short(f.blit_words);
+    two.add("w) vpos ");
+    two.add_short(f.beam_reads);
 }
 
 // The system monitor's few words of it.

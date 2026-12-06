@@ -128,6 +128,10 @@ void monitor_timer_tick(const TrapFrame& frame);
 // between the lines other code writes; dropped when the queue is full.
 void monitor_log(const char* text);
 
+// Whether F11 last asked for the figures of the chip set's display to be
+// drawn beside its picture.
+bool monitor_chipset_figures_wanted();
+
 // The theme the monitor opens with, until the user picks another.
 void monitor_set_theme(chrome::Theme theme);
 
