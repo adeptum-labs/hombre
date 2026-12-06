@@ -22,7 +22,8 @@
 
 # Boots build/hombre.img headless under KVM and succeeds only when every
 # marker given on the command line shows up on the serial console. With
-# --fault-test <n> it boots build/hombre-fault<n>.img instead.
+# --fault-test <n> it boots build/hombre-fault<n>.img instead, and with
+# --image <name> build/<name>, under OVMF or with --bios under SeaBIOS.
 #
 # --bios boots build/hombre-bios.img, or with --no-kernel
 # build/hombre-bios-nokernel.img, under QEMU's own legacy BIOS (SeaBIOS)
@@ -73,6 +74,12 @@
 # wrote to it afterwards. The file itself is never changed.
 # --usb-storage-4k <file> does the same with a stick of 4096-byte blocks.
 #
+# --after <marker> counts the markers only where they show up after the
+# first line that holds <marker>: --after "warm: restart" checks what the
+# kernel logs once more after a restart. Given again, each one is looked
+# for after the line the one before matched, so two --after "warm: restart"
+# check what follows the second restart.
+#
 # --mouse-after <marker> and --mouse "<commands>" must be given together.
 # --sound <wav> attaches an Intel HD Audio controller with an output codec
 # whose sound QEMU writes to the WAV file <wav>.
@@ -85,13 +92,14 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--vram] [--absent <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
 build_dir=${HOMBRE_BUILD:-"$tools_dir/../build"}
 
 image_name=hombre.img
+image_override=
 bios=false
 no_kernel=false
 machine=q35
@@ -118,6 +126,7 @@ usb_storage_block=
 no_startup=false
 vram=false
 absent=()
+after=()
 while [[ ${1:-} == --* ]]; do
     case $1 in
         --disk)
@@ -189,6 +198,11 @@ while [[ ${1:-} == --* ]]; do
             absent+=("$2")
             shift
             ;;
+        --after)
+            [[ $# -ge 2 && $2 != --* && -n $2 ]] || { echo "$usage" >&2; exit 2; }
+            after+=("$2")
+            shift
+            ;;
         --sound)
             [[ $# -ge 2 && $2 != --* && -n $2 ]] || { echo "$usage" >&2; exit 2; }
             sound_args=(-audiodev "wav,id=snd0,path=$2" -device ich9-intel-hda
@@ -217,6 +231,11 @@ while [[ ${1:-} == --* ]]; do
             image_name=hombre-fault$2.img
             shift
             ;;
+        --image)
+            [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$usage" >&2; exit 2; }
+            image_override=$2
+            shift
+            ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
     shift
@@ -231,6 +250,9 @@ if [[ $bios == true ]]; then
     fi
 elif [[ $no_kernel == true && $image_name == hombre.img ]]; then
     image_name=hombre-nokernel.img
+fi
+if [[ -n $image_override ]]; then
+    image_name=$image_override
 fi
 
 if [[ $usb_kbd == true ]]; then
@@ -444,10 +466,21 @@ send_mouse() {
 }
 mouse_sent=false
 
+# The part of the serial log the markers are looked for in: all of it, or
+# what follows the lines the --after markers matched, one after the other.
+checked_log() {
+    local IFS=$'\x1f'
+    awk -v list="${after[*]}" '
+        BEGIN { count = split(list, wanted, "\x1f"); seen = 0 }
+        seen >= count { print; next }
+        index($0, wanted[seen + 1]) { seen++ }
+    ' "$serial_log"
+}
+
 all_markers_present() {
     local marker
     for marker in "$@"; do
-        grep -qF -- "$marker" "$serial_log" || return 1
+        grep -qF -- "$marker" < <(checked_log) || return 1
     done
 }
 
@@ -492,6 +525,6 @@ fail_on_absent
 all_markers_present "$@" && exit 0
 echo "markers missing from $serial_log:" >&2
 for marker in "$@"; do
-    grep -qF -- "$marker" "$serial_log" || echo "  $marker" >&2
+    grep -qF -- "$marker" < <(checked_log) || echo "  $marker" >&2
 done
 exit 1

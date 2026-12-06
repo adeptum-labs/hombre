@@ -205,10 +205,29 @@ bool write_file(const char* path, const std::vector<u8>& data) {
 
 }  // namespace
 
+// A second, smaller test disk, told apart from the first by its volume name
+// and its startup line: it checks that a disk put in DF0: from the monitor
+// is the one that boots after a restart.
+int write_second_disk(const char* out) {
+    try {
+        const std::vector<u8> adf = build_adf(
+            "HombreTwo", false, {{"S/Startup-Sequence", text("Echo \"Hombre second startup\"\n")}});
+        const std::vector<u8> dms = build_dms(adf, kSimple, kDdTrackBytes);
+        return write_file(out, dms) ? 0 : 1;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "mkdisk: %s\n", e.what());
+        return 1;
+    }
+}
+
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--second") {
+        return write_second_disk(argv[2]);
+    }
     if (argc != 18) {
         std::fprintf(stderr,
-                     "usage: mkdisk <out.dms> <version.hunk> <hombretest.hunk> <mousetest.hunk>"
+                     "usage: mkdisk --second <out.dms>\n"
+                     "       mkdisk <out.dms> <version.hunk> <hombretest.hunk> <mousetest.hunk>"
                      " <tasktest.hunk> <timertest.hunk> <loadwb.hunk> <wbtest.hunk>"
                      " <cgxtest.hunk> <spintest.hunk> <crashtest.hunk> <inputtest.hunk>"
                      " <mpbusy.hunk> <mpstress.hunk> <manytest.hunk> <copperbars.hunk>"
