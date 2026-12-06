@@ -8426,7 +8426,12 @@ void Exec::maybe_preempt() {
             do_switch = true;
         }
     }
-    if (!do_switch && slice_ended && sched_.should_preempt()) {
+    // With tasks on one processor, as the monitor's One core leaves them,
+    // a task that writes a gated list keeps its processor from the tasks of
+    // its own priority until it lets go: no Forbid could otherwise wait for
+    // it to finish the change, as on AmigaOS, where the lock call forbids.
+    if (!do_switch && slice_ended && sched_.should_preempt() &&
+        !(tasks_on_one_core() && writes_gated_list())) {
         do_switch = true;
     }
     if (!do_switch && multi_ && slice_ended && sched_.should_switch_now()) {
@@ -9318,6 +9323,19 @@ void Exec::remove_forbid_gate(void* ctx) {
     forbid_gate_count_ = kept;
 }
 
+bool Exec::semaphore_state(u32 sem, i16& nest, u32& owner) const {
+    const u32 at = native::guest_address(*m_, sem);
+    u32 count = 0;
+    u32 raw = 0;
+    if (at == 0 || !m_->mem.read16(at + SS_NESTCOUNT, count) ||
+        !m_->mem.read32(at + SS_OWNER, raw)) {
+        return false;
+    }
+    nest = static_cast<i16>(count);
+    owner = native::guest_address(*m_, raw);
+    return true;
+}
+
 u32 Exec::gated_writer(const char** list) const {
     const u32 self = native::guest_address(*m_, task_);
     for (u32 g = 0; g < forbid_gate_count_; ++g) {
@@ -9326,15 +9344,10 @@ u32 Exec::gated_writer(const char** list) const {
         const u32 count = std::min(gate.semaphores(gate.ctx, semaphores, kGateSemaphores),
                                    kGateSemaphores);
         for (u32 i = 0; i < count; ++i) {
-            const u32 at = native::guest_address(*m_, semaphores[i]);
-            u32 nest = 0;
+            i16 nest = 0;
             u32 owner = 0;
-            if (at == 0 || !m_->mem.read16(at + SS_NESTCOUNT, nest) ||
-                !m_->mem.read32(at + SS_OWNER, owner)) {
-                continue;
-            }
-            owner = native::guest_address(*m_, owner);
-            if (!forbid_gate::held_for_writing_by_other(static_cast<i16>(nest), owner, self)) {
+            if (!semaphore_state(semaphores[i], nest, owner) ||
+                !forbid_gate::held_for_writing_by_other(nest, owner, self)) {
                 continue;
             }
             const i32 id = slot_of(owner);
@@ -9355,14 +9368,40 @@ u32 Exec::gated_writer(const char** list) const {
     return 0;
 }
 
+bool Exec::tasks_on_one_core() const {
+    return multi_ && (one_core() || cores() <= 1);
+}
+
+bool Exec::writes_gated_list() const {
+    if (m_ == nullptr || task_ == 0) {
+        return false;
+    }
+    const u32 self = native::guest_address(*m_, task_);
+    for (u32 g = 0; g < forbid_gate_count_; ++g) {
+        const ForbidGate& gate = forbid_gates_[g];
+        u32 semaphores[kGateSemaphores];
+        const u32 count = std::min(gate.semaphores(gate.ctx, semaphores, kGateSemaphores),
+                                   kGateSemaphores);
+        for (u32 i = 0; i < count; ++i) {
+            i16 nest = 0;
+            u32 owner = 0;
+            if (semaphore_state(semaphores[i], nest, owner) && nest > 0 && owner == self) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The look and the claim of update_owner that follows are under one hold of
 // the lock: a writer takes a list's semaphore only in a call, which needs it.
 // With tasks on one processor alone a writer cannot let go while this one
-// waits: there is nothing to wait for.
+// waits: there is nothing to wait for, and the writer is not preempted by
+// the tasks of its own priority instead.
 void Exec::pass_forbid_gates(bool inline_store) {
-    if (!multi_ || one_core() || forbid_gate_count_ == 0 || m_ == nullptr || task_ == 0 ||
-        nest_count(TDNestCnt) < 0 || nest_count(IDNestCnt) >= 0 || forbid_scopes_ != 0 ||
-        poll_nest_.active || switch_hold_ != 0 || sched_busy_ != 0 ||
+    if (!multi_ || tasks_on_one_core() || forbid_gate_count_ == 0 || m_ == nullptr ||
+        task_ == 0 || nest_count(TDNestCnt) < 0 || nest_count(IDNestCnt) >= 0 ||
+        forbid_scopes_ != 0 || poll_nest_.active || switch_hold_ != 0 || sched_busy_ != 0 ||
         task_host_.lock->owned_by(this_core()) || now_us() == 0) {
         return;
     }

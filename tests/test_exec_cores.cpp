@@ -3952,6 +3952,32 @@ void one_core_moves_the_tasks_to_the_first_processor() {
     CHECK(taken_again);
 }
 
+// With tasks on the first processor alone, where no Forbid can wait for a
+// writer of the DOS list, the writer is not preempted by a task of its own
+// priority at the end of its time slice until it lets go of the list.
+void with_one_core_a_dos_list_writer_keeps_its_processor() {
+    CoresRig m;
+    Rig& r = m.r;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    ask(Rescue::OneCore);
+    bool ran = false;
+    Body w_body = [&] { ran = true; };
+    start_native(r, "w", w_body);
+    CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+    m.cores.slice_ended[0] = true;
+    run_a_block(r);
+    CHECK(!ran);
+    // A reader is preempted as ever.
+    dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+    CHECK(dos_list_call(dos_lvo::LockDosList, kListRead) != 0);
+    m.cores.slice_ended[0] = true;
+    run_a_block(r);
+    CHECK(ran);
+    dos_list_call(dos_lvo::UnLockDosList, kListRead);
+    ask(Rescue::AllCores);
+}
+
 // A processor halted on its waiting task's stack is woken to leave it.
 void a_halted_processor_past_the_limit_leaves_its_task() {
     CoresRig m;
@@ -5197,6 +5223,7 @@ int main() {
     a_forbid_a_poll_leaves_ends_with_it();
     a_poll_that_waits_under_its_forbid_lets_the_others_in();
     one_core_moves_the_tasks_to_the_first_processor();
+    with_one_core_a_dos_list_writer_keeps_its_processor();
     a_halted_processor_past_the_limit_leaves_its_task();
     a_processor_past_the_limit_moves_once_its_task_lets_the_others_in(exec_lvo::Forbid,
                                                                       exec_lvo::Permit);

@@ -968,8 +968,10 @@ public:
     // for: Disable, a library's Open, Close, Expunge and init and the code
     // of a poll, which take the lock as before; a Forbid taken up again
     // after a Wait; and a writer with tasks on one processor alone, which
-    // could not let go meanwhile. False when every place is taken; a gate
-    // with the same semaphores and ctx is replaced. Init forgets them all.
+    // could not let go meanwhile: there the writer is not preempted by
+    // tasks of its own priority instead. False when every place is taken; a
+    // gate with the same semaphores and ctx is replaced. Init forgets them
+    // all.
     bool add_forbid_gate(const ForbidGate& gate);  // helper: sets Hombre up
     void remove_forbid_gate(void* ctx);  // helper: sets Hombre up
     static constexpr u32 kForbidGates = 4;
@@ -1459,6 +1461,14 @@ private:
     // gated list's semaphore exclusively and can go on, 0 for none; list
     // names its list.
     u32 gated_writer(const char** list = nullptr) const;
+    // Whether the running task holds a gated list's semaphore exclusively.
+    bool writes_gated_list() const;
+    // Whether, with several processors served, tasks run on one alone, as
+    // one_core says or as when the host has no other.
+    bool tasks_on_one_core() const;
+    // The nest count and owner of the semaphore at sem; false if it cannot
+    // be read.
+    bool semaphore_state(u32 sem, i16& nest, u32& owner) const;
     // Polls the devices if the time slice ended, which it then answers.
     bool poll_at_slice_end();
     // preempted says the task's own code was stopped, rather than that it
