@@ -109,6 +109,7 @@ constexpr u64 kSpinsPerMs = 1ull << 16;
 
 constexpr u64 kFourGiB = 1ull << 32;
 constexpr u32 kMaxAhciDisks = 8;
+constexpr u32 kMaxAhciControllers = 8;
 
 void cpu_pause() {
     asm volatile("pause");
@@ -253,6 +254,18 @@ struct AhciDisk {
 constinit AhciDisk disk_contexts[kMaxAhciDisks]{};
 constinit u32 disk_context_count = 0;
 
+// Every controller whose ports were stopped and that may have had bus
+// mastering on since, so that a warm restart stops all of its ports and
+// not only those a disk was opened on.
+struct AhciController {
+    PciAddress address;
+    volatile u8* regs;
+    u32 implemented;
+};
+
+constinit AhciController controller_contexts[kMaxAhciControllers]{};
+constinit u32 controller_context_count = 0;
+
 // Clears start, then the FIS receive engine, and waits for both to leave
 // their running states before the port is given new memory.
 bool stop_port(volatile u8* port) {
@@ -278,12 +291,28 @@ bool stop_port(volatile u8* port) {
 
 }
 
-void ahci_quiesce() {
-    for (u32 i = 0; i < disk_context_count && i < kMaxAhciDisks; ++i) {
-        if (disk_contexts[i].regs != nullptr) {
-            stop_port(disk_contexts[i].regs);
+namespace {
+
+void set_command(PciAddress address, u32 set, u32 clear) {
+    const u32 command = pci_read32(address, kPciCommandOffset) & 0xFFFFu;
+    pci_write32(address, kPciCommandOffset, (command & ~clear) | set);
+}
+
+}
+
+bool ahci_quiesce() {
+    bool stopped = true;
+    for (u32 c = 0; c < controller_context_count && c < kMaxAhciControllers; ++c) {
+        const AhciController& controller = controller_contexts[c];
+        for (u32 p = 0; p < kPortCount; ++p) {
+            if ((controller.implemented & (1u << p)) != 0 &&
+                !stop_port(controller.regs + kPortBase + p * kPortBytes)) {
+                stopped = false;
+            }
         }
+        set_command(controller.address, 0, kPciCommandBusMaster);
     }
+    return stopped;
 }
 
 namespace {
@@ -400,11 +429,6 @@ bool take_ownership(volatile u8* regs) {
     write32(regs, kBohc, read32(regs, kBohc) | kBohcOsOwned);
     return wait_bits(regs, kBohc, kBohcBiosOwned, 0, kHandoffMs) &&
            wait_bits(regs, kBohc, kBohcBiosBusy, 0, kHandoffMs);
-}
-
-void set_command(PciAddress address, u32 set, u32 clear) {
-    const u32 command = pci_read32(address, kPciCommandOffset) & 0xFFFFu;
-    pci_write32(address, kPciCommandOffset, (command & ~clear) | set);
 }
 
 volatile u8* map_registers(PciAddress address, MmioMapper& mmio) {
@@ -601,6 +625,12 @@ void log_unsupported_sectors(u32 port, u32 sector_bytes) {
     serial::write("-byte sectors not supported, skipped\n");
 }
 
+void abandon_port(volatile u8* port, u32 p) {
+    if (!stop_port(port)) {
+        log_port(p, "will not stop");
+    }
+}
+
 u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, Disk* out,
                     u32 max) {
     // Memory decoding on so the registers can be reached; bus mastering stays
@@ -628,9 +658,15 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
     // kernel has since handed out. A port that will not stop keeps bus
     // mastering off for the whole controller.
     const u32 implemented = read32(regs, kPi);
+    if (controller_context_count >= kMaxAhciControllers) {
+        log_controller(address, "too many controllers, skipped");
+        return 0;
+    }
     if (!stop_ports(regs, implemented)) {
         return 0;
     }
+    controller_contexts[controller_context_count++] =
+        AhciController{address, regs, implemented};
     // With staggered spin-up the disks wait for their port to tell them.
     if ((cap & kCapStaggeredSpinUp) != 0) {
         for (u32 p = 0; p < kPortCount; ++p) {
@@ -668,8 +704,11 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
             log_port(p, "stop failed");
             continue;
         }
+        // A port that is not used is stopped again; its pages stay
+        // allocated, as a command it timed out on may still write to them.
         if (!start_port(port, memory[i].page_phys)) {
             log_port(p, "start failed");
+            abandon_port(port, p);
             continue;
         }
         AhciDisk disk{};
@@ -677,6 +716,7 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
         disk.memory = memory[i];
         if (!run_command(disk, kAhciCmdIdentify, false, 0, 0, kAhciSectorBytes)) {
             log_port(p, "IDENTIFY failed");
+            abandon_port(port, p);
             continue;
         }
         AhciIdentify info{};
@@ -686,6 +726,7 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
             } else {
                 log_unsupported_sectors(p, info.sector_bytes);
             }
+            abandon_port(port, p);
             continue;
         }
         disk.sector_bytes = info.sector_bytes;
