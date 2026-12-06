@@ -1,4 +1,9 @@
 {
+  "name": "Elementary",
+  "prefs": "elementary",
+  "order": 40,
+  "skin": "elementary",
+  "follow": "shift",
   "colors": {
     "kScreenBar0": "#3B3B3B",
     "kScreenBar1": "#353535",
@@ -31,56 +36,15 @@
     "kKnob2": "#8D8D8D",
     "kTrack": "#BDBDBD",
     "kTitleActive": "#333333",
-    "kTitleInactive": "#8D8D8D",
-    "kElementaryMonitorBackdrop": "#485A6C",
-    "kMonitorTrackTarget": "#D9D9D9",
-    "kMonitorSelectionTarget": "#8FB1E0",
-    "kMonitorKnobTarget": "#6B747D",
-    "kMonitorFrameTarget": "#8F8F8F",
-    "kMonitorPaleTarget": "#D6D6D6",
-    "kMonitorLightTarget": "#E6E6E6"
+    "kTitleInactive": "#8D8D8D"
   },
-  "elements": {
-    "field": {
-      "image": "field.png",
-      "slice": [1, 1, 1, 1],
-      "min": [3, 3],
-      "small": "outline:kFrameDark"
-    },
-    "circle11": {
-      "image": "circle11.png",
-      "slice": [0, 0, 0, 0],
-      "min": [11, 11]
-    },
-    "xmark": {
-      "image": "xmark.png",
-      "slice": [0, 0, 0, 0],
-      "min": [5, 5]
-    },
-    "depth_button": {
-      "image": "depth_button.png",
-      "slice": [0, 0, 0, 0],
-      "min": [7, 7]
-    },
-    "zoom_button": {
-      "image": "zoom_button.png",
-      "slice": [0, 0, 0, 0],
-      "min": [7, 7]
-    },
-    "size_gadget": {
-      "image": "size_gadget.png",
-      "slice": [0, 0, 0, 0],
-      "min": [7, 7]
-    },
-    "bar_active": {
-      "image": "bar_active.png",
-      "slice": [0, 0, 0, 0],
-      "min": [1, 1]
-    },
-    "bar_inactive": {
-      "image": "bar_inactive.png",
-      "slice": [0, 0, 0, 0],
-      "min": [1, 1]
-    }
+  "monitor": {
+    "backdrop": "#485A6C",
+    "track": "#D9D9D9",
+    "selection": "#8FB1E0",
+    "knob": "#6B747D",
+    "frame": "#8F8F8F",
+    "pale": "#D6D6D6",
+    "light": "#E6E6E6"
   }
 }

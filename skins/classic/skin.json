@@ -1,0 +1,6 @@
+{
+  "enum": "Classic",
+  "follow": ["pens"],
+  "monitor": ["warning"],
+  "elements": {}
+}
