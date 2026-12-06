@@ -573,6 +573,7 @@ Ehci::ControlResult Ehci::control_transfer(Device& device, const SetupPacket& se
     if (!wait_chain(queue, lengths, status_index + 1, false, kControlTimeoutUs, status)) {
         if (!reset_queue(queue, false, true)) {
             device.present = false;
+            device.stuck = true;
         }
         return ControlResult{UsbXfer::Timeout, 0};
     }
@@ -581,6 +582,7 @@ Ehci::ControlResult Ehci::control_transfer(Device& device, const SetupPacket& se
         // before; only the host side needs to be put back.
         if (!reset_queue(queue, false, true)) {
             device.present = false;
+            device.stuck = true;
         }
         return ControlResult{halt_is_stall(status.token) ? UsbXfer::Stall : UsbXfer::Error, 0};
     }
@@ -630,9 +632,9 @@ void Ehci::release_device(Device& device, PhysAllocator& pages) {
     if (device.page == nullptr) {
         return;
     }
-    // A device marked absent lost a queue head the controller never
-    // confirmed it let go of.
-    bool released = device.present;
+    // A stuck device lost a queue head the controller never confirmed it
+    // let go of.
+    bool released = !device.stuck;
     Queue* const queues[] = {&device.ep0, &device.in, &device.out};
     for (Queue* queue : queues) {
         if (queue->linked && !reset_queue(*queue, true, false)) {
@@ -663,6 +665,7 @@ void Ehci::scan(PhysAllocator& pages) {
     if (!running_) {
         return;
     }
+    pages_ = &pages;
     // The connections are debounced once for all ports.
     delay_us(kDebounceUs);
     for (u32 port = 0; port < ports_; ++port) {
@@ -673,75 +676,164 @@ void Ehci::scan(PhysAllocator& pages) {
         if ((status & kPortOwner) != 0) {
             continue;
         }
-        const PortAction action = port_action(status);
-        if (action == PortAction::Empty) {
-            continue;
-        }
-        if (action == PortAction::Companion) {
-            write_port_prefix(number_, port);
-            serial::write("low speed device, left to the companion\n");
-            write32(operational_, offset, port_write(status, kPortOwner, 0));
-            continue;
-        }
-        PortAfterReset after = PortAfterReset::Gone;
-        if (!reset_port(port, after) || after == PortAfterReset::Stuck) {
-            write_port_prefix(number_, port);
-            serial::write("reset does not end\n");
-            continue;
-        }
-        if (after == PortAfterReset::Gone) {
-            write_port_prefix(number_, port);
-            serial::write("device gone during reset\n");
-            continue;
-        }
-        if (after == PortAfterReset::Companion) {
-            write_port_prefix(number_, port);
-            serial::write("full speed device, left to the companion\n");
-            write32(operational_, offset,
-                    port_write(read32(operational_, offset), kPortOwner, 0));
-            continue;
-        }
-        delay_us(kResetRecoveryUs);
-        enumerate_port(port, pages);
+        u32 index = 0;
+        bring_up_port(port, status, index);
     }
+}
+
+// Resets the port whose status was read as `status` and brings its device
+// up. Logs a line for each port with a device on it.
+Ehci::Attach Ehci::bring_up_port(u32 port, u32 status, u32& index) {
+    const u32 offset = port_offset(port);
+    const PortAction action = port_action(status);
+    if (action == PortAction::Empty) {
+        return Attach::Other;
+    }
+    if (action == PortAction::Companion) {
+        write_port_prefix(number_, port);
+        serial::write("low speed device, left to the companion\n");
+        write32(operational_, offset, port_write(status, kPortOwner, 0));
+        return Attach::Other;
+    }
+    PortAfterReset after = PortAfterReset::Gone;
+    if (!reset_port(port, after) || after == PortAfterReset::Stuck) {
+        write_port_prefix(number_, port);
+        serial::write("reset does not end\n");
+        return Attach::Failed;
+    }
+    if (after == PortAfterReset::Gone) {
+        write_port_prefix(number_, port);
+        serial::write("device gone during reset\n");
+        return Attach::Failed;
+    }
+    if (after == PortAfterReset::Companion) {
+        write_port_prefix(number_, port);
+        serial::write("full speed device, left to the companion\n");
+        write32(operational_, offset, port_write(read32(operational_, offset), kPortOwner, 0));
+        return Attach::Other;
+    }
+    delay_us(kResetRecoveryUs);
+    return enumerate_port(port, *pages_, index);
+}
+
+// The lowest free USB address, or 0 when every one is taken.
+u8 Ehci::take_address() {
+    for (u32 address = 1; address <= kMaxAddress; ++address) {
+        u32& word = addresses_[address >> 5];
+        const u32 bit = 1u << (address & 31);
+        if ((word & bit) == 0) {
+            word |= bit;
+            return static_cast<u8>(address);
+        }
+    }
+    return 0;
+}
+
+PortSample Ehci::sample_port(u32 port) {
+    PortSample sample{};
+    if (!running_ || port >= ports_) {
+        sample.ours = false;
+        return sample;
+    }
+    const u32 offset = port_offset(port);
+    const u32 status = read32(operational_, offset);
+    if ((status & kPortChanges) != 0) {
+        write32(operational_, offset, port_write(status, status & kPortChanges, 0));
+    }
+    sample.connected = (status & kPortConnected) != 0;
+    sample.changed = (status & kPortConnectChange) != 0;
+    sample.overcurrent = (status & kPortOverCurrent) != 0;
+    sample.ours = (status & kPortOwner) == 0;
+    return sample;
+}
+
+Ehci::Attach Ehci::attach_port(u32 port, u32& index) {
+    if (!running_ || pages_ == nullptr || port >= ports_ || port >= kMaxPorts) {
+        return Attach::Failed;
+    }
+    const u32 status = read32(operational_, port_offset(port));
+    if ((status & kPortOwner) != 0) {
+        return Attach::Other;
+    }
+    if ((status & kPortConnected) == 0) {
+        write_port_prefix(number_, port);
+        serial::write("device gone before its reset\n");
+        return Attach::Failed;
+    }
+    return bring_up_port(port, status, index);
+}
+
+const void* Ehci::port_storage(u32 port) const {
+    for (u32 i = 0; i < storage_count_; ++i) {
+        if (storage_[i].page != nullptr && storage_[i].port == port) {
+            return &storage_[i];
+        }
+    }
+    return nullptr;
+}
+
+bool Ehci::detach_port(u32 port) {
+    bool released = true;
+    for (u32 i = 0; i < storage_count_; ++i) {
+        Device& device = storage_[i];
+        if (device.page == nullptr || device.port != port) {
+            continue;
+        }
+        // Unplugged, not stuck: the queue heads still leave the schedule
+        // through the doorbell handshake before the page goes back.
+        device.present = false;
+        released = !device.stuck;
+        if (pages_ != nullptr) {
+            release_device(device, *pages_);
+        }
+    }
+    if (port < kMaxPorts && port_address_[port] != 0) {
+        const u8 address = port_address_[port];
+        addresses_[address >> 5] &= ~(1u << (address & 31));
+        port_address_[port] = 0;
+    }
+    return released;
 }
 
 // Addresses the high speed device on `port` and reads its descriptors. A
 // Bulk-Only mass storage device is configured and kept; any other device
 // is left unconfigured at its address, with nothing of it in the schedule,
-// and its address is simply not used again.
-void Ehci::enumerate_port(u32 port, PhysAllocator& pages) {
-    if (storage_count_ == kMaxStorage) {
+// and its address is not used again until it is unplugged.
+Ehci::Attach Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index) {
+    u32 entry = kMaxStorage;
+    for (u32 i = 0; i < kMaxStorage && entry == kMaxStorage; ++i) {
+        if (storage_[i].page == nullptr) {
+            entry = i;
+        }
+    }
+    if (entry == kMaxStorage || port >= kMaxPorts) {
         write_port_prefix(number_, port);
         serial::write("no room for another device\n");
-        return;
+        return Attach::Failed;
     }
-    Device& device = storage_[storage_count_];
+    Device& device = storage_[entry];
     auto fail = [&](const char* reason) {
         write_port_prefix(number_, port);
         serial::write(reason);
         serial::write_char('\n');
         release_device(device, pages);
+        return Attach::Failed;
     };
     if (!prepare_device(device, port, pages)) {
-        fail("no memory below 4 GiB for the device");
-        return;
+        return fail("no memory below 4 GiB for the device");
     }
-    if (next_address_ > kMaxAddress) {
-        fail("no USB address left");
-        return;
+    if (entry >= storage_count_) {
+        storage_count_ = entry + 1;
     }
 
     ControlResult first = control_transfer(device, get_descriptor(kDescriptorDevice, 0, 8));
     if (first.result != UsbXfer::Ok || first.received < 8) {
-        fail("device descriptor read failed");
-        return;
+        return fail("device descriptor read failed");
     }
     const u8 max_packet0 = device.buffer[7];
     if (max_packet0 != 64) {
         if (max_packet0 != 8 && max_packet0 != 16 && max_packet0 != 32) {
-            fail("device descriptor is invalid");
-            return;
+            return fail("device descriptor is invalid");
         }
         // The queue head is idle, so its static fields may change.
         Qh& qh = device.ep0.qh->qh;
@@ -749,10 +841,15 @@ void Ehci::enumerate_port(u32 port, PhysAllocator& pages) {
         device.ep0.max_packet = max_packet0;
     }
 
-    const u8 address = next_address_++;
+    if (port_address_[port] == 0) {
+        port_address_[port] = take_address();
+    }
+    const u8 address = port_address_[port];
+    if (address == 0) {
+        return fail("no USB address left");
+    }
     if (control_transfer(device, set_address(address)).result != UsbXfer::Ok) {
-        fail("set address failed");
-        return;
+        return fail("set address failed");
     }
     delay_us(kAddressRecoveryUs);
     device.address = address;
@@ -764,8 +861,7 @@ void Ehci::enumerate_port(u32 port, PhysAllocator& pages) {
     DeviceDescriptor descriptor;
     if (full.result != UsbXfer::Ok ||
         !parse_device_descriptor(device.buffer, full.received, descriptor)) {
-        fail("device descriptor read failed");
-        return;
+        return fail("device descriptor read failed");
     }
     device.vendor = descriptor.vendor;
     device.product = descriptor.product;
@@ -773,20 +869,17 @@ void Ehci::enumerate_port(u32 port, PhysAllocator& pages) {
     const ControlResult header =
         control_transfer(device, get_descriptor(kDescriptorConfiguration, 0, 9));
     if (header.result != UsbXfer::Ok || header.received < 9) {
-        fail("configuration descriptor read failed");
-        return;
+        return fail("configuration descriptor read failed");
     }
     const u32 total = static_cast<u32>(device.buffer[2]) |
                       (static_cast<u32>(device.buffer[3]) << 8);
     if (total < 9 || total > kControlBufferBytes) {
-        fail("configuration descriptor is invalid");
-        return;
+        return fail("configuration descriptor is invalid");
     }
     const ControlResult config = control_transfer(
         device, get_descriptor(kDescriptorConfiguration, 0, static_cast<u16>(total)));
     if (config.result != UsbXfer::Ok || config.received < total) {
-        fail("configuration descriptor read failed");
-        return;
+        return fail("configuration descriptor read failed");
     }
 
     const MassStorageInterface storage = find_mass_storage(device.buffer, config.received);
@@ -799,11 +892,10 @@ void Ehci::enumerate_port(u32 port, PhysAllocator& pages) {
                           ? " is a hub; devices behind hubs are not supported\n"
                           : " is not a mass storage device\n");
         release_device(device, pages);
-        return;
+        return Attach::Other;
     }
     if (!configure_storage(device, storage)) {
-        fail("mass storage setup failed");
-        return;
+        return fail("mass storage setup failed");
     }
     write_port_prefix(number_, port);
     serial::write("mass storage ");
@@ -811,7 +903,8 @@ void Ehci::enumerate_port(u32 port, PhysAllocator& pages) {
     serial::write_char(':');
     write_hex4(device.product);
     serial::write_char('\n');
-    ++storage_count_;
+    index = entry;
+    return Attach::Storage;
 }
 
 // Selects the configuration and the interface setting, asks for the number
@@ -946,6 +1039,7 @@ UsbXfer Ehci::storage_bulk(Device& device, bool in, u64 phys, u32 length, u32& t
     if (!wait_chain(queue, lengths, static_cast<u32>(count), true, kBulkTimeoutUs, status)) {
         if (!reset_queue(queue, false, true)) {
             device.present = false;
+            device.stuck = true;
         }
         return UsbXfer::Timeout;
     }
@@ -977,6 +1071,7 @@ bool Ehci::storage_clear_halt(Device& device, u8 endpoint) {
     const bool host = reset_queue(*queue, true, true);
     if (!host) {
         device.present = false;
+        device.stuck = true;
         return false;
     }
     *halted = false;
@@ -1033,6 +1128,14 @@ void ehci_quiesce() {
     for (Ehci& controller : controllers) {
         controller.quiesce();
     }
+}
+
+Ehci* ehci_controller(u32 i) {
+    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
+    if (i >= started || !controllers[i].running()) {
+        return nullptr;
+    }
+    return &controllers[i];
 }
 
 u32 ehci_storage_pipes(UsbPipe* out, u32 max) {

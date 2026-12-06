@@ -26,6 +26,7 @@
 #include "../common/ehci_regs.hpp"
 #include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
+#include "../common/usb_port_watch.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 #include "pci.hpp"
@@ -111,8 +112,19 @@ public:
         u8 max_lun = 0;
         u16 vendor = 0;
         u16 product = 0;
-        // Cleared once the device or the controller failed for good.
+        // Cleared once the device or the controller failed for good, or
+        // the device was pulled out.
         bool present = false;
+        // A queue head was taken out of the schedule and the controller
+        // never confirmed it let go: the page must be left alone.
+        bool stuck = false;
+    };
+
+    // What attach_port found on a port.
+    enum class Attach {
+        Storage,  // a mass storage device, configured
+        Other,    // a hub or any other device, or one for the companion
+        Failed    // a step failed; the reason is logged
     };
 
     static constexpr u32 kMaxStorage = 8;
@@ -143,9 +155,30 @@ public:
     // device on it.
     void scan(PhysAllocator& pages);
 
-    // The mass storage devices scan() configured, and the pipe of one.
+    // The mass storage devices scan() and attach_port configured, and the
+    // pipe of one. Entries from 0 to storage_count() - 1 may be free.
     u32 storage_count() const { return storage_count_; }
     bool storage_pipe(u32 index, UsbPipe& out);
+
+    // For the hot plug of mass storage devices after boot, from task
+    // context. Ports count from 0, as here everywhere.
+    //
+    // sample_port reads the port's status and clears its change bits. A
+    // port a companion controller owns is not ours.
+    PortSample sample_port(u32 port);
+    // Resets the port and brings its device up as scan() does, with the
+    // same log lines. A full or low speed device is handed to the
+    // companion. Takes about 60 ms, and up to about a second on a device
+    // that does not answer.
+    Attach attach_port(u32 port, u32& index);
+    // The context of the pipe of the storage device on the port, or null.
+    const void* port_storage(u32 port) const;
+    // Lets go of the device on the port: the queue heads of a storage device
+    // leave the schedule and, once the controller confirmed it let go of
+    // them, its page is given back, and its USB address is free again.
+    // False when the page is kept. The pipe's user must be done with it,
+    // see usb_storage_detach.
+    bool detach_port(u32 port);
 
     // What the pipe of a storage device runs; see UsbPipe.
     UsbXfer storage_control(Device& device, const SetupPacket& setup, u8* data,
@@ -160,7 +193,9 @@ private:
     };
 
     bool reset_port(u32 port, ehci::PortAfterReset& after);
-    void enumerate_port(u32 port, PhysAllocator& pages);
+    Attach bring_up_port(u32 port, u32 status, u32& index);
+    Attach enumerate_port(u32 port, PhysAllocator& pages, u32& index);
+    u8 take_address();
     bool configure_storage(Device& device, const MassStorageInterface& info);
     bool prepare_device(Device& device, u32 port, PhysAllocator& pages);
     void release_device(Device& device, PhysAllocator& pages);
@@ -197,7 +232,12 @@ private:
     Queue* linked_[kMaxLinked] = {};
     u32 linked_count_ = 0;
     SpinLock schedule_lock_{};
-    u8 next_address_ = 1;
+    // The USB addresses in use, bit n for address n, and the address of the
+    // device on each port, 0 for none.
+    u32 addresses_[4] = {};
+    static constexpr u32 kMaxPorts = 16;
+    u8 port_address_[kMaxPorts] = {};
+    PhysAllocator* pages_ = nullptr;
     Device storage_[kMaxStorage]{};
     u32 storage_count_ = 0;
 };
@@ -212,5 +252,9 @@ void ehci_quiesce();
 // The pipes of the mass storage devices on EHCI controllers, at most `max`
 // of them; returns how many were stored.
 u32 ehci_storage_pipes(UsbPipe* out, u32 max);
+
+// Controller i of those ehci_start brought up, or null when there is no
+// such controller or it does not run.
+Ehci* ehci_controller(u32 i);
 
 }

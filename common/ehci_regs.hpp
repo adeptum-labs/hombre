@@ -84,6 +84,7 @@ inline constexpr u32 kPortConnected = 1u << 0;
 inline constexpr u32 kPortConnectChange = 1u << 1;
 inline constexpr u32 kPortEnabled = 1u << 2;
 inline constexpr u32 kPortEnableChange = 1u << 3;
+inline constexpr u32 kPortOverCurrent = 1u << 4;
 inline constexpr u32 kPortOverCurrentChange = 1u << 5;
 inline constexpr u32 kPortReset = 1u << 8;
 inline constexpr u32 kPortLineShift = 10;
