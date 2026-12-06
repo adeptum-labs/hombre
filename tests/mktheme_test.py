@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+# The Hombre Operating System.
+# Copyright © 2026 Adam Waldenberg and Adeptum AB.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# Website: https://www.adeptum.se
+# Contact: info@adeptum.se
+
+# Tests of tools/mktheme.py: the shipped themes build, every check of the
+# validation reports its message on a fixture, and a folder of extra themes
+# adds themes without any other change.
+
+import contextlib
+import importlib.util
+import io
+import json
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parent.parent
+SPEC = importlib.util.spec_from_file_location("mktheme", ROOT / "tools" / "mktheme.py")
+mktheme = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(mktheme)
+
+SKINS = ROOT / "skins"
+THEMES = ROOT / "themes"
+DEFAULTS = THEMES / "defaults.json"
+PENS = ROOT / "common" / "libs" / "chrome_palette.hpp"
+
+HOMBRE = json.loads((THEMES / "hombre" / "theme.json").read_text(encoding="utf-8"))["colors"]
+
+
+def png(width, height, pixels, colour_type=3, interlace=0, palette=29):
+    # A PNG of palette indexes, as the pictures of the skins are.
+    def chunk(kind, body):
+        return (struct.pack(">I", len(body)) + kind + body +
+                struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, colour_type, 0, 0, interlace)
+    raw = b"".join(b"\0" + bytes(pixels[y * width:(y + 1) * width]) for y in range(height))
+    return (mktheme.PNG_SIGNATURE + chunk(b"IHDR", header) +
+            chunk(b"PLTE", bytes(range(palette * 3))) +
+            chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def main_theme(**extra):
+    manifest = {"name": "Main", "default": True, "skin": "hombre", "follow": "pens",
+                "colors": dict(HOMBRE)}
+    manifest.update(extra)
+    return manifest
+
+
+def other_theme(**extra):
+    manifest = {"name": "Other", "skin": "hombre", "follow": "pens", "colors": dict(HOMBRE)}
+    manifest.update(extra)
+    return manifest
+
+
+class Fixture:
+    # A scratch folder with a theme root; themes are written as dictionaries.
+    def __init__(self, test):
+        self.directory = tempfile.TemporaryDirectory()
+        test.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name)
+        self.root = self.path / "themes"
+        self.root.mkdir()
+        self.skins = SKINS
+        self.out = self.path / "out"
+
+    def theme(self, name, manifest, root=None, files=None):
+        folder = (root or self.root) / name
+        folder.mkdir(parents=True, exist_ok=True)
+        text = manifest if isinstance(manifest, str) else json.dumps(manifest)
+        (folder / "theme.json").write_text(text, encoding="utf-8")
+        for file_name, data in (files or {}).items():
+            (folder / file_name).write_bytes(data)
+        return folder
+
+    def arguments(self, roots=None, check=False):
+        arguments = ["--skins", str(self.skins), "--defaults", str(DEFAULTS),
+                     "--pens", str(PENS)]
+        for root in roots or [self.root]:
+            arguments += ["--themes", str(root)]
+        for name, option in (("chrome_themes.hpp", "--out"), ("theme_colours.hpp", "--colours"),
+                             ("theme_list.hpp", "--list"), ("theme_names.hpp", "--names")):
+            arguments += [option, str(self.out / name)]
+        if check:
+            arguments.append("--check")
+        return arguments
+
+    def run(self, roots=None, check=False):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            code = mktheme.main(self.arguments(roots, check))
+        return code, errors.getvalue()
+
+    def read(self, name):
+        return (self.out / name).read_text(encoding="utf-8")
+
+
+class MkthemeTest(unittest.TestCase):
+    def fixture(self):
+        return Fixture(self)
+
+    def expect_error(self, fixture, text, roots=None):
+        code, errors = fixture.run(roots)
+        self.assertEqual(code, 1, errors)
+        self.assertIn(text, errors)
+        self.assertTrue(errors.startswith("mktheme: "), errors)
+        self.assertEqual(errors.count("\n"), 1, errors)
+        self.assertFalse((fixture.out / "theme_list.hpp").exists(), "wrote a header")
+        return errors
+
+    def expect_theme_error(self, manifest, text, other=None, files=None, name="other"):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        fixture.theme(name, manifest if other is None else other, files=files)
+        return self.expect_error(fixture, text)
+
+    # The shipped set.
+
+    def test_shipped_set_builds(self):
+        fixture = self.fixture()
+        code, errors = fixture.run([THEMES])
+        self.assertEqual((code, errors), (0, ""))
+        themes = fixture.read("theme_list.hpp")
+        self.assertIn("Hombre = 0,", themes)
+        self.assertIn("Workbench31 = 1,", themes)
+        self.assertIn("OS4 = 2,", themes)
+        self.assertIn("Elementary = 3,", themes)
+        self.assertIn("kThemeCount = 4;", themes)
+        self.assertIn("kDefaultTheme = Theme::Hombre;", themes)
+        self.assertIn("{Skin::Classic, Follow::Pens},  // workbench31", themes)
+        names = fixture.read("theme_names.hpp")
+        self.assertIn('"Workbench 3.1",', names)
+        self.assertIn('"theme=os4\\n",', names)
+        colours = fixture.read("theme_colours.hpp")
+        self.assertIn("namespace workbench31 {", colours)
+        self.assertIn("constexpr u32 kOs4MonitorBackdrop = 0x445E88u;", colours)
+        self.assertIn("constexpr u32 kMonitorKnobTarget = 0x6B747Du;", colours)
+        self.assertIn("constexpr u32 DetailPen = 0xAAAAAAu;", colours)
+        self.assertIn("constexpr u32 kTableCount = 4;", colours)
+        pictures = fixture.read("chrome_themes.hpp")
+        self.assertIn("namespace hombre::chrome::themes {", pictures)
+        self.assertIn("constexpr NineSlice face_normal{", pictures)
+        self.assertIn("constexpr u32 kThemePictureCount = 4;", pictures)
+        self.assertNotIn("namespace hombre::chrome::overrides::", pictures)
+
+    def test_headers_are_written_only_when_changed(self):
+        fixture = self.fixture()
+        self.assertEqual(fixture.run([THEMES])[0], 0)
+        paths = sorted(fixture.out.iterdir())
+        self.assertEqual(len(paths), 4)
+        before = [path.stat().st_mtime_ns for path in paths]
+        self.assertEqual(fixture.run([THEMES])[0], 0)
+        self.assertEqual([path.stat().st_mtime_ns for path in paths], before)
+
+    def test_check_writes_nothing(self):
+        fixture = self.fixture()
+        self.assertEqual(fixture.run([THEMES], check=True), (0, ""))
+        self.assertFalse(fixture.out.exists())
+
+    def test_check_reports_errors(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme(bogus=1))
+        code, errors = fixture.run(check=True)
+        self.assertEqual(code, 1)
+        self.assertIn("unknown keys ['bogus']", errors)
+
+    def test_default_theme_is_first_then_order_then_name(self):
+        fixture = self.fixture()
+        fixture.theme("zeta", other_theme(order=5))
+        fixture.theme("alpha", other_theme(order=5))
+        fixture.theme("late", other_theme(order=900))
+        fixture.theme("main", main_theme(order=9000))
+        self.assertEqual(fixture.run()[0], 0)
+        themes = fixture.read("theme_list.hpp")
+        positions = [themes.index(f"{name} = {index},") for index, name in
+                     enumerate(["Main", "Alpha", "Zeta", "Late"])]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("kDefaultTheme = Theme::Main;", themes)
+
+    # Names and identity.
+
+    def test_folder_name(self):
+        self.expect_theme_error(None, "theme folder name", other=other_theme(), name="Bad-Name")
+
+    def test_duplicate_folder_across_roots(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        second = fixture.path / "more"
+        fixture.theme("main", main_theme(), root=second)
+        errors = self.expect_error(fixture, "duplicate theme main", [fixture.root, second])
+        self.assertIn(str(second / "main"), errors)
+
+    def test_json_error_has_line_and_column(self):
+        self.expect_theme_error(None, "line 1 column", other='{"name": }')
+
+    def test_duplicate_key(self):
+        self.expect_theme_error(None, "duplicate key 'name'", other='{"name": "A", "name": "B"}')
+
+    def test_not_an_object(self):
+        self.expect_theme_error(None, "needs an object", other="[1]")
+
+    def test_unknown_keys(self):
+        self.expect_theme_error(other_theme(look="x"), "unknown keys ['look']")
+
+    def test_unknown_key_in_element(self):
+        self.expect_theme_error(
+            other_theme(elements={"size_gadget": {"image": "a.png", "extra": 1}}),
+            "size_gadget has unknown keys ['extra']")
+
+    def test_name_required(self):
+        manifest = other_theme()
+        del manifest["name"]
+        self.expect_theme_error(manifest, "name needs a string of 1 to 16")
+
+    def test_name_too_long(self):
+        self.expect_theme_error(other_theme(name="x" * 17), "name needs a string of 1 to 16")
+
+    def test_name_characters(self):
+        self.expect_theme_error(other_theme(name="Tab\there"), "not printable ASCII or Latin-1")
+        self.expect_theme_error(other_theme(name="Wide €"), "not printable ASCII or Latin-1")
+
+    def test_latin1_name_is_escaped(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme(name='A"\\é'))
+        self.assertEqual(fixture.run()[0], 0)
+        self.assertIn('"A\\"\\\\\\351"', fixture.read("theme_names.hpp"))
+
+    def test_prefs_rules(self):
+        self.expect_theme_error(other_theme(prefs="Has Space"), "prefs 'Has Space'")
+        self.expect_theme_error(other_theme(prefs="x" * 25), "prefs")
+        self.expect_theme_error(other_theme(prefs="main"), "prefs name 'main' is used by theme main")
+
+    def test_alias_rules(self):
+        self.expect_theme_error(other_theme(aliases=["Bad Name"]), "alias 'Bad Name'")
+        self.expect_theme_error(other_theme(aliases=["main"]), "prefs name 'main'")
+        self.expect_theme_error(other_theme(aliases=["same", "same"]), "prefs name 'same'")
+        self.expect_theme_error(other_theme(aliases="same"), "aliases needs a list")
+
+    def test_aliases_are_listed(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme(aliases=["first", "primary"]))
+        self.assertEqual(fixture.run()[0], 0)
+        names = fixture.read("theme_names.hpp")
+        self.assertIn('{"primary", 0},', names)
+        self.assertIn("{nullptr, 0},", names)
+
+    def test_enum_rules(self):
+        self.expect_theme_error(other_theme(enum="1x"), "enum needs a C++ name")
+        self.expect_theme_error(other_theme(enum="Main"), "enum Main is used by theme main")
+
+    def test_enum_defaults_to_the_folder_name(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        fixture.theme("night_owl", other_theme())
+        self.assertEqual(fixture.run()[0], 0)
+        self.assertIn("Night_owl = 1,", fixture.read("theme_list.hpp"))
+
+    def test_order_range(self):
+        self.expect_theme_error(other_theme(order=10000), "order needs an integer from 0 to 9999")
+        self.expect_theme_error(other_theme(order=-1), "order needs an integer")
+        self.expect_theme_error(other_theme(order="1"), "order needs an integer")
+
+    def test_exactly_one_default(self):
+        fixture = self.fixture()
+        fixture.theme("one", other_theme())
+        fixture.theme("two", other_theme())
+        self.expect_error(fixture, "exactly one theme needs default true, found 0")
+        fixture = self.fixture()
+        fixture.theme("one", main_theme())
+        fixture.theme("two", main_theme())
+        self.expect_error(fixture, "found 2")
+
+    def test_default_is_boolean(self):
+        self.expect_theme_error(other_theme(default=1), "default needs true or false")
+
+    def test_theme_count_limit(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        for index in range(200):
+            fixture.theme(f"t{index:03}", other_theme(prefs=f"p{index}", enum=f"E{index}"))
+        self.expect_error(fixture, "201 themes, at most 200")
+
+    # Skin, base and follow.
+
+    def test_skin_must_exist(self):
+        self.expect_theme_error(other_theme(skin="nothing"), "skin 'nothing' is not one of")
+
+    def test_skin_or_base_needed(self):
+        manifest = other_theme()
+        del manifest["skin"]
+        self.expect_theme_error(manifest, "needs a skin or a base")
+
+    def test_follow_must_suit_the_skin(self):
+        self.expect_theme_error(other_theme(skin="os4", follow="pens"),
+                                "follow 'pens' is not one of ['shift', 'fixed'] of skin os4")
+
+    def test_follow_defaults_to_the_skins_first(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        manifest = self.os4_theme(name="Two")
+        del manifest["follow"]
+        fixture.theme("two", manifest)
+        self.assertEqual(fixture.run()[0], 0, fixture.run()[1])
+        self.assertIn("{Skin::OS4, Follow::Shift},  // two", fixture.read("theme_list.hpp"))
+
+    def test_base_must_exist(self):
+        self.expect_theme_error(other_theme(base="ghost"), "base 'ghost' is not a theme")
+
+    def test_base_cycle(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        fixture.theme("a", other_theme(base="b"))
+        fixture.theme("b", other_theme(base="a", prefs="bee", enum="B"))
+        self.expect_error(fixture, "base cycle")
+
+    def test_base_gives_skin_colours_and_monitor(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        fixture.theme("child", {"name": "Child", "base": "main", "colors": {"kCloseFill": "#010203"}})
+        self.assertEqual(fixture.run()[0], 0, fixture.run()[1])
+        self.assertIn("{Skin::Hombre, Follow::Pens},  // child", fixture.read("theme_list.hpp"))
+        colours = fixture.read("theme_colours.hpp")
+        table = colours[colours.index("{  // child"):]
+        self.assertIn("0x010203u", table.split("}")[0])
+        self.assertIn("0x6D9BE0u", table.split("}")[0])
+
+    # Colours.
+
+    def test_unknown_pen(self):
+        manifest = other_theme()
+        manifest["colors"]["kNoSuchPen"] = "#000000"
+        self.expect_theme_error(manifest, "colors: unknown colour kNoSuchPen")
+
+    def test_bad_colour_value(self):
+        manifest = other_theme()
+        manifest["colors"]["kCloseFill"] = "red"
+        self.expect_theme_error(manifest, "colors.kCloseFill needs #rrggbb")
+        manifest["colors"]["kCloseFill"] = "#12345"
+        self.expect_theme_error(manifest, "colors.kCloseFill needs #rrggbb")
+
+    def test_missing_colours(self):
+        manifest = other_theme()
+        del manifest["colors"]["kTrack"]
+        self.expect_theme_error(manifest, "colors lacks ['kTrack']")
+
+    def test_screen_colours_have_no_effect_with_pens(self):
+        manifest = other_theme()
+        manifest["colors"]["kScreenBar0"] = "#000000"
+        self.expect_theme_error(manifest, "colors.kScreenBar0 has no effect with follow pens")
+
+    def test_shift_needs_all_32(self):
+        self.expect_theme_error(other_theme(follow="shift"), "colors lacks ['kScreenBar0'")
+
+    def test_inherited_screen_colours_are_dropped_with_pens(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        fixture.theme("full", {"name": "Full", "base": "main", "follow": "shift",
+                               "colors": {n: "#112233" for n in mktheme.Pens(PENS).screen}})
+        fixture.theme("lean", {"name": "Lean", "base": "full", "follow": "pens"})
+        self.assertEqual(fixture.run()[0], 0, fixture.run()[1])
+
+    # Monitor colours.
+
+    def os4_theme(self, **extra):
+        manifest = {"name": "Four", "skin": "os4", "follow": "shift",
+                    "colors": {n: "#101010" for n in mktheme.Pens(PENS).order},
+                    "monitor": {"backdrop": "#102030", "shadow": "#405060"}}
+        manifest.update(extra)
+        return manifest
+
+    def test_monitor_keys_follow_the_skin(self):
+        self.expect_theme_error(self.os4_theme(monitor={"backdrop": "#102030", "warning": "#000000"}),
+                                "monitor.warning is not a monitor colour of skin os4")
+
+    def test_monitor_colours_needed(self):
+        self.expect_theme_error(self.os4_theme(monitor={"backdrop": "#102030"}),
+                                "monitor lacks ['shadow']")
+
+    def test_monitor_colour_value(self):
+        self.expect_theme_error(self.os4_theme(monitor={"backdrop": "x", "shadow": "#405060"}),
+                                "monitor.backdrop needs #rrggbb")
+
+    def test_monitor_is_an_object(self):
+        self.expect_theme_error(self.os4_theme(monitor=[]), "monitor needs an object")
+
+    def test_a_skin_without_monitor_colours_takes_none(self):
+        self.expect_theme_error(other_theme(monitor={"backdrop": "#000000"}),
+                                "monitor.backdrop is not a monitor colour of skin hombre")
+
+    # Pictures.
+
+    def override(self, **entry):
+        element = {"image": "mine.png"}
+        element.update(entry)
+        return other_theme(elements={"size_gadget": element})
+
+    def test_override_must_name_a_skin_element(self):
+        self.expect_theme_error(
+            other_theme(elements={"nothing": {"image": "mine.png"}}),
+            "element nothing is not one of skin hombre")
+
+    def test_override_needs_an_image(self):
+        self.expect_theme_error(other_theme(elements={"size_gadget": {}}),
+                                "size_gadget needs a plain .png image name")
+        self.expect_theme_error(other_theme(elements={"size_gadget": {"image": "../x.png"}}),
+                                "size_gadget needs a plain .png image name")
+
+    def test_override_picture_must_exist(self):
+        self.expect_theme_error(self.override(), "mine.png: ")
+
+    def test_override_picture_must_be_a_png(self):
+        self.expect_theme_error(self.override(), "mine.png: not a PNG",
+                                files={"mine.png": b"hello"})
+
+    def test_override_picture_must_be_indexed(self):
+        data = png(7, 7, [1] * 49, colour_type=2)
+        self.expect_theme_error(self.override(), "mine.png: needs colour type 3, bit depth 8",
+                                files={"mine.png": data})
+
+    def test_override_picture_must_not_be_interlaced(self):
+        data = png(7, 7, [1] * 49, interlace=1)
+        self.expect_theme_error(self.override(), "not interlaced", files={"mine.png": data})
+
+    def test_override_picture_must_have_the_skins_size(self):
+        data = png(8, 7, [1] * 56)
+        self.expect_theme_error(self.override(), "size_gadget is 8x7, skin hombre has 7x7",
+                                files={"mine.png": data})
+
+    def test_override_picture_roles_are_limited(self):
+        data = png(7, 7, [29] * 49, palette=40)
+        self.expect_theme_error(self.override(), "uses palette index 29, above 28",
+                                files={"mine.png": data})
+
+    def test_override_slice_and_min_are_checked(self):
+        data = png(7, 7, [1] * 49)
+        self.expect_theme_error(self.override(slice=[1, 2]), "needs a slice of four",
+                                files={"mine.png": data})
+        self.expect_theme_error(self.override(slice=[4, 0, 3, 0]), "slice leaves no middle",
+                                files={"mine.png": data})
+        self.expect_theme_error(self.override(min=[0, 1]), "needs a min of two sizes",
+                                files={"mine.png": data})
+
+    def test_override_small_must_resolve(self):
+        data = png(7, 7, [1] * 49)
+        self.expect_theme_error(self.override(small="nothing"),
+                                "names missing small element nothing", files={"mine.png": data})
+        self.expect_theme_error(self.override(small="outline:kNoSuchPen"),
+                                "outlines unknown pen kNoSuchPen", files={"mine.png": data})
+        self.expect_theme_error(self.override(small="outline:kScreenBar0"),
+                                "not a chrome pen", files={"mine.png": data})
+        self.expect_theme_error(self.override(small="size_gadget"), "form a cycle",
+                                files={"mine.png": data})
+
+    def test_classic_has_no_pictures(self):
+        data = png(7, 7, [1] * 49)
+        self.expect_theme_error(
+            {"name": "Old", "skin": "classic", "base": "main", "follow": "pens",
+             "monitor": {"warning": "#9A3330"},
+             "elements": {"size_gadget": {"image": "mine.png"}}},
+            "element size_gadget is not one of skin classic", files={"mine.png": data})
+
+    # Skin and defaults files.
+
+    def test_skin_files_are_checked(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        skins = fixture.path / "skins"
+        shutil.copytree(SKINS, skins)
+        fixture.skins = skins
+        self.assertEqual(fixture.run()[0], 0)
+        for header in fixture.out.iterdir():
+            header.unlink()
+        manifest = skins / "classic" / "skin.json"
+        manifest.write_text('{"enum": "Classic", "follow": ["sideways"], "monitor": [],'
+                            ' "elements": {}}', encoding="utf-8")
+        self.expect_error(fixture, "follow needs a list of")
+        manifest.write_text('{"enum": "Classic", "follow": ["pens"], "monitor": ["glow"],'
+                            ' "elements": {}}', encoding="utf-8")
+        self.expect_error(fixture, "monitor needs a list of")
+        manifest.write_text('{"enum": "Classic", "follow": ["pens"], "monitor": [],'
+                            ' "elements": {}, "extra": 1}', encoding="utf-8")
+        self.expect_error(fixture, "unknown keys ['extra']")
+        manifest.unlink()
+        self.expect_error(fixture, "no skin.json")
+
+    def test_skin_picture_missing(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        skins = fixture.path / "skins"
+        shutil.copytree(SKINS, skins)
+        fixture.skins = skins
+        (skins / "hombre" / "size_gadget.png").unlink()
+        self.expect_error(fixture, "size_gadget.png: ")
+
+    def test_defaults_are_checked(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        for text, expected in (
+                ('{"drawinfo": {}, "menu": {}, "extra": 1}', "unknown keys ['extra']"),
+                ('{"menu": {}}', "needs a drawinfo object"),
+                ('{"drawinfo": {"DetailPen": "#000000"}, "menu": {}}', "drawinfo lacks"),
+                ('{"drawinfo": {"Nope": "#000000"}, "menu": {}}', "unknown colour Nope")):
+            defaults = fixture.path / "defaults.json"
+            defaults.write_text(text, encoding="utf-8")
+            arguments = fixture.arguments()
+            arguments[arguments.index("--defaults") + 1] = str(defaults)
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                code = mktheme.main(arguments)
+            self.assertEqual(code, 1)
+            self.assertIn(expected, errors.getvalue())
+
+    # Warnings.
+
+    def test_fixed_with_unreadable_titles_warns(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        colours = {n: "#808080" for n in mktheme.Pens(PENS).order}
+        fixture.theme("grey", {"name": "Grey", "skin": "os4", "follow": "fixed", "colors": colours,
+                               "monitor": {"backdrop": "#102030", "shadow": "#405060"}})
+        code, errors = fixture.run()
+        self.assertEqual(code, 0)
+        self.assertIn("warning: kTitleActive is close to its bar", errors)
+        self.assertIn("warning: kTitleInactive is close to its bar", errors)
+
+    # Extra theme folders.
+
+    def test_extra_theme_folder_adds_a_theme(self):
+        fixture = self.fixture()
+        extra = fixture.path / "extra"
+        reference = mktheme.read_png(SKINS / "elementary" / "bar_active.png")
+        width, height = len(reference[0]), len(reference)
+        pixels = [index % 9 + 1 for index in range(width * height)]
+        fixture.theme("midnight", {
+            "name": "Midnight", "base": "elementary", "aliases": ["midnite"], "order": 50,
+            "colors": {"kActiveBar0": "#050505"},
+            "elements": {"bar_active": {"image": "bar.png"}},
+        }, root=extra, files={"bar.png": png(width, height, pixels)})
+        code, errors = fixture.run([THEMES, extra])
+        self.assertEqual((code, errors), (0, ""))
+        themes = fixture.read("theme_list.hpp")
+        self.assertIn("Midnight = 4,", themes)
+        self.assertIn("kThemeCount = 5;", themes)
+        self.assertIn("{Skin::Elementary, Follow::Shift},  // midnight", themes)
+        self.assertIn('{"midnite", 4},', fixture.read("theme_names.hpp"))
+        pictures = fixture.read("chrome_themes.hpp")
+        self.assertIn("namespace hombre::chrome::overrides::midnight {", pictures)
+        for y in range(height):
+            row = ", ".join(str(v) for v in pixels[y * width:(y + 1) * width])
+            self.assertIn("    " + row + ",\n", pictures[pictures.index("overrides::midnight {"):])
+        self.assertIn("constexpr u32 kThemePictureCount = 5;", pictures)
+        self.assertIn("overrides::midnight::bar_active,", pictures)
+        self.assertIn("skins::elementary::bar_inactive,", pictures)
+        colours = fixture.read("theme_colours.hpp")
+        self.assertIn("constexpr u32 kTableCount = 5;", colours)
+        self.assertIn("namespace midnight {", colours)
+        self.assertIn("constexpr u32 kActiveBar0 = 0x050505u;", colours)
+        # The shipped part of the headers is the same with and without it.
+        shipped = self.fixture()
+        self.assertEqual(shipped.run([THEMES])[0], 0)
+        shipped_colours = shipped.read("theme_colours.hpp")
+        self.assertIn("namespace elementary {", shipped_colours)
+        self.assertEqual(colours[:colours.index("namespace midnight {")][:200],
+                         shipped_colours[:200])
+
+    def test_override_of_a_small_element_reaches_its_users(self):
+        fixture = self.fixture()
+        extra = fixture.path / "extra"
+        reference = mktheme.read_png(SKINS / "os4" / "bar_active_short.png")
+        width, height = len(reference[0]), len(reference)
+        fixture.theme("tall", {
+            "name": "Tall", "base": "os4",
+            "elements": {"bar_active_short": {"image": "short.png"}},
+        }, root=extra, files={"short.png": png(width, height, [3] * (width * height))})
+        self.assertEqual(fixture.run([THEMES, extra]), (0, ""))
+        pictures = fixture.read("chrome_themes.hpp")
+        self.assertIn("overrides::tall::bar_active,", pictures)
+        self.assertIn("overrides::tall::bar_active_short,", pictures)
+        tail = pictures[pictures.index("overrides::tall {"):]
+        self.assertIn("&bar_active_short, 0};", tail)
+        self.assertIn("skins::os4::kBarActivePixels", tail)
+        self.assertIn("skins::os4::face_normal,", pictures)
+
+
+if __name__ == "__main__":
+    unittest.main()
