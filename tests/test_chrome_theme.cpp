@@ -26,6 +26,7 @@
 #include "libs/chrome_palette.hpp"
 #include "libs/chrome_skins.hpp"
 #include "libs/chrome_theme.hpp"
+#include "theme_lookup.hpp"
 
 #include <cstring>
 
@@ -33,31 +34,40 @@ using namespace hombre;
 
 namespace {
 
-constexpr chrome::Theme kThemes[chrome::kThemeCount] = {
-    chrome::Theme::Hombre,
-    chrome::Theme::Workbench31,
-    chrome::Theme::OS4,
-    chrome::Theme::Elementary,
-};
-
-void the_default_theme_is_hombre() {
-    CHECK(chrome::theme() == chrome::Theme::Hombre);
+void the_default_theme_has_id_zero() {
+    CHECK(chrome::theme() == chrome::kDefaultTheme);
     CHECK_EQ(static_cast<u32>(chrome::theme()), 0u);
+    CHECK_EQ(static_cast<u32>(chrome::kDefaultTheme), 0u);
+    CHECK(chrome::kDefaultTheme == chrome::Theme::Hombre);
 }
 
+// A theme's skin is its own from depth 5 on and Classic below; the shipped
+// themes hold the skins they shipped with.
 void every_theme_and_depth_has_its_skin() {
-    for (const chrome::Theme theme : kThemes) {
+    for (u32 index = 0; index < chrome::kThemeCount; ++index) {
+        const chrome::Theme theme = static_cast<chrome::Theme>(index);
         for (u32 depth = 1; depth <= 8; ++depth) {
-            const chrome::Skin skin = chrome::skin_of(theme, depth);
-            if (depth < 5 || theme == chrome::Theme::Workbench31) {
-                CHECK(skin == chrome::Skin::Classic);
-            } else if (theme == chrome::Theme::Hombre) {
-                CHECK(skin == chrome::Skin::Hombre);
-            } else if (theme == chrome::Theme::OS4) {
-                CHECK(skin == chrome::Skin::OS4);
-            } else {
-                CHECK(skin == chrome::Skin::Elementary);
-            }
+            const chrome::Skin expected =
+                depth < 5 ? chrome::Skin::Classic : chrome::theme_skin(theme);
+            CHECK(chrome::skin_of(theme, depth) == expected);
+        }
+    }
+    struct Shipped {
+        const char* prefs;
+        chrome::Skin skin;
+    };
+    const Shipped shipped[] = {
+        {"hombre", chrome::Skin::Hombre},
+        {"workbench31", chrome::Skin::Classic},
+        {"os4", chrome::Skin::OS4},
+        {"elementary", chrome::Skin::Elementary},
+    };
+    for (const Shipped& one : shipped) {
+        const chrome::Theme theme = test::theme_named(one.prefs);
+        CHECK(chrome::theme_skin(theme) == one.skin);
+        for (u32 depth = 1; depth <= 8; ++depth) {
+            CHECK(chrome::skin_of(theme, depth) ==
+                  (depth < 5 ? chrome::Skin::Classic : one.skin));
         }
     }
 }
@@ -70,6 +80,14 @@ void the_theme_can_be_set_and_read_back() {
     chrome::set_theme(chrome::Theme::Hombre);
     CHECK(chrome::theme() == chrome::Theme::Hombre);
     CHECK(chrome::skin_for_depth(8) == chrome::Skin::Hombre);
+    for (u32 index = 0; index < chrome::kThemeCount; ++index) {
+        const chrome::Theme theme = static_cast<chrome::Theme>(index);
+        chrome::set_theme(theme);
+        CHECK(chrome::theme() == theme);
+        CHECK(chrome::skin_for_depth(8) == chrome::theme_skin(theme));
+        CHECK(chrome::skin_for_depth(4) == chrome::Skin::Classic);
+    }
+    chrome::set_theme(chrome::kDefaultTheme);
 }
 
 void the_skins_round_their_corners_and_cast_shadows() {
@@ -240,40 +258,51 @@ void the_monitor_theme_tables_hold_the_defaults() {
     }
 }
 
+// The previews' pens of every page hold the colours of the themes they show,
+// whatever theme is active; the slots of a page that is not full stay black.
 void the_preview_slots_hold_each_themes_colours() {
     u32 rgb[256];
-    for (const chrome::Theme active : {chrome::Theme::Hombre, chrome::Theme::Workbench31,
-                                       chrome::Theme::OS4, chrome::Theme::Elementary}) {
-        monitor_palette(rgb, active);
-        for (u32 preview = 0; preview < chrome::kThemeCount; ++preview) {
-            const chrome::Theme theme = static_cast<chrome::Theme>(preview);
-            u32 table[chrome::kDerivedCount]{};
-            chrome::monitor_theme_palette(theme, nullptr, table);
-            const u32 base = kPreviewBase + kPreviewSlots * preview;
-            const u32 ink_source = theme == chrome::Theme::Workbench31
-                                       ? chrome::kTitleInactive
-                                       : chrome::kFrameDark;
-            CHECK_EQ(rgb[base], table[ink_source - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 1], table[chrome::kFrameLight - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 2], table[chrome::kMenuLitPen - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 3], table[chrome::kTitleActive - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 4], table[chrome::kActiveBar0 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 5], table[chrome::kActiveBar2 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 6], table[chrome::kActiveBar4 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 7], table[chrome::kActiveBar6 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 8], table[chrome::kInactiveBar0 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 9], table[chrome::kInactiveBar2 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 10], table[chrome::kInactiveBar5 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 11], table[chrome::kKnob0 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 12], table[chrome::kKnob2 - chrome::kDerivedBase]);
-            CHECK_EQ(rgb[base + 13], table[chrome::kTrack - chrome::kDerivedBase]);
-            const u32 backdrop = preview < 2 ? rgb[0]
-                                 : chrome::monitor_theme_backdrop(theme, nullptr);
-            CHECK_EQ(rgb[base + 14], backdrop);
-            const u32 shadow_r = (((backdrop >> 16) & 0xFF) * 78) / 100;
-            const u32 shadow_g = (((backdrop >> 8) & 0xFF) * 78) / 100;
-            const u32 shadow_b = ((backdrop & 0xFF) * 78) / 100;
-            CHECK_EQ(rgb[base + 15], (shadow_r << 16) | (shadow_g << 8) | shadow_b);
+    for (u32 active_index = 0; active_index < chrome::kThemeCount; ++active_index) {
+        const chrome::Theme active = static_cast<chrome::Theme>(active_index);
+        for (u32 first = 0; first < chrome::kThemeCount; first += kPreviewsPerPage) {
+            monitor_palette(rgb, active, nullptr, first);
+            for (u32 slot_index = 0; slot_index < kPreviewsPerPage; ++slot_index) {
+                const u32 base = kPreviewBase + kPreviewSlots * slot_index;
+                if (first + slot_index >= chrome::kThemeCount) {
+                    for (u32 slot = 0; slot < kPreviewSlots; ++slot) {
+                        CHECK_EQ(rgb[base + slot], 0u);
+                    }
+                    continue;
+                }
+                const chrome::Theme theme = static_cast<chrome::Theme>(first + slot_index);
+                u32 table[chrome::kDerivedCount]{};
+                chrome::monitor_theme_palette(theme, nullptr, table);
+                const chrome::Skin skin = chrome::theme_skin(theme);
+                const u32 ink_source =
+                    skin == chrome::Skin::Classic ? chrome::kTitleInactive : chrome::kFrameDark;
+                CHECK_EQ(rgb[base], table[ink_source - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 1], table[chrome::kFrameLight - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 2], table[chrome::kMenuLitPen - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 3], table[chrome::kTitleActive - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 4], table[chrome::kActiveBar0 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 5], table[chrome::kActiveBar2 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 6], table[chrome::kActiveBar4 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 7], table[chrome::kActiveBar6 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 8], table[chrome::kInactiveBar0 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 9], table[chrome::kInactiveBar2 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 10], table[chrome::kInactiveBar5 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 11], table[chrome::kKnob0 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 12], table[chrome::kKnob2 - chrome::kDerivedBase]);
+                CHECK_EQ(rgb[base + 13], table[chrome::kTrack - chrome::kDerivedBase]);
+                const u32 backdrop = chrome::has_backdrop(skin)
+                                         ? chrome::monitor_theme_backdrop(theme, nullptr)
+                                         : rgb[0];
+                CHECK_EQ(rgb[base + 14], backdrop);
+                const u32 shadow_r = (((backdrop >> 16) & 0xFF) * 78) / 100;
+                const u32 shadow_g = (((backdrop >> 8) & 0xFF) * 78) / 100;
+                const u32 shadow_b = ((backdrop & 0xFF) * 78) / 100;
+                CHECK_EQ(rgb[base + 15], (shadow_r << 16) | (shadow_g << 8) | shadow_b);
+            }
         }
     }
 }
@@ -455,6 +484,38 @@ void the_os4_bar_shades_thirteen_rows() {
     CHECK_EQ(static_cast<u32>(chrome::os4_bar_pen(0, 2, false)), chrome::kInactiveBar2);
 }
 
+// Whatever the list holds, a theme that does not follow the pens gets its
+// table: as it is without pens, and always for a fixed one. One that follows
+// the pens gets its own window colours from the table.
+void every_theme_palette_follows_its_table() {
+    u32 pens[chrome::kDrawInfoPens] = {
+        0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x666666,
+        0x777777, 0x888888, 0x999999, 0xAAAAAA, 0xBBBBBB, 0xCCCCCC,
+    };
+    for (u32 index = 0; index < chrome::kThemeCount; ++index) {
+        const chrome::Theme theme = static_cast<chrome::Theme>(index);
+        const u32* table = chrome::theme_table(theme);
+        u32 bare[chrome::kDerivedCount]{};
+        u32 followed[chrome::kDerivedCount]{};
+        chrome::theme_palette(theme, nullptr, bare);
+        chrome::theme_palette(theme, pens, followed);
+        if (chrome::theme_follow(theme) == chrome::Follow::Pens) {
+            for (u32 i = chrome::kChromeBase - chrome::kDerivedBase;
+                 i < chrome::kDerivedCount; ++i) {
+                CHECK_EQ(bare[i], table[i]);
+            }
+            continue;
+        }
+        CHECK_EQ(std::memcmp(bare, table, sizeof bare), 0);
+        if (chrome::theme_follow(theme) == chrome::Follow::Fixed) {
+            CHECK_EQ(std::memcmp(followed, table, sizeof followed), 0);
+            u32 monitor[chrome::kDerivedCount]{};
+            chrome::monitor_theme_palette(theme, pens, monitor);
+            CHECK_EQ(std::memcmp(monitor, table, sizeof monitor), 0);
+        }
+    }
+}
+
 void the_pens_a_palette_names_are_read() {
     const u32 pens[chrome::kDrawInfoPens] = {
         0x201000, 0x000000, 0x201000, 0xFFF8E0, 0x201000, 0xC06030,
@@ -477,7 +538,7 @@ void the_pens_a_palette_names_are_read() {
 }
 
 int main() {
-    the_default_theme_is_hombre();
+    the_default_theme_has_id_zero();
     every_theme_and_depth_has_its_skin();
     the_theme_can_be_set_and_read_back();
     the_skins_round_their_corners_and_cast_shadows();
@@ -490,6 +551,7 @@ int main() {
     the_sample_palettes_follow_the_rules();
     the_os4_bar_shades_thirteen_rows();
     unusual_palettes_keep_their_inks_apart();
+    every_theme_palette_follows_its_table();
     the_pens_a_palette_names_are_read();
     return check::finish("test_chrome_theme");
 }
