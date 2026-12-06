@@ -502,6 +502,17 @@ struct ForbidWatch {
     void* ctx = nullptr;
 };
 
+// A list a task's own Forbid waits for while another task writes it, as the
+// DOS list (see Exec::add_forbid_gate).
+struct ForbidGate {
+    // What the log names the list by.
+    const char* list = nullptr;
+    // Writes the semaphores that guard the list to out, at most max of them:
+    // how many it wrote.
+    u32 (*semaphores)(void* ctx, u32* out, u32 max) = nullptr;
+    void* ctx = nullptr;
+};
+
 // Called at slice end, yield points, and before idling in Wait/Delay to
 // complete due timer requests.
 struct TimerHook {
@@ -941,6 +952,30 @@ public:
     }
     static constexpr u64 kForbidWatchUs = 2000000;
 
+    // With several processors, a task's own Forbid that is to keep the
+    // others out (the first, with interrupts on and no library code run as
+    // under Forbid) first waits while another task that can go on holds a
+    // semaphore of a gated list exclusively: on AmigaOS the call that locks
+    // such a list for writing forbids as well, which here would stop every
+    // processor for as long as the list is held. The wait is without the
+    // lock, so the writer can let go, and lasts at most kForbidGateUs, after
+    // which the Forbid takes effect anyway and the log names the writer
+    // once. The last look and the pause that follows are under one hold of
+    // the lock, which every call that takes a semaphore needs. Each list
+    // only delays the Forbid, never another list's locks. A writer that
+    // waits, or is suspended, keeps no Forbid back: it changes nothing
+    // until it runs again, which the Forbid keeps it from. Nor are waited
+    // for: Disable, a library's Open, Close, Expunge and init and the code
+    // of a poll, which take the lock as before; a Forbid taken up again
+    // after a Wait; and a writer with tasks on one processor alone, which
+    // could not let go meanwhile. False when every place is taken; a gate
+    // with the same semaphores and ctx is replaced. Init forgets them all.
+    bool add_forbid_gate(const ForbidGate& gate);  // helper: sets Hombre up
+    void remove_forbid_gate(void* ctx);  // helper: sets Hombre up
+    static constexpr u32 kForbidGates = 4;
+    static constexpr u32 kGateSemaphores = 8;
+    static constexpr u64 kForbidGateUs = 500000;
+
     // A free the guard keeps, as one inside a live screen's plane block, is
     // not given back: the object that owns the block frees it. Called with
     // the address and size of every free, before the memory list changes;
@@ -1314,6 +1349,9 @@ private:
         bool forbid_timed = false;
         u64 forbid_since_us = 0;
         bool forbid_broken = false;
+        // Under Forbid, but waiting for a gated list's writer: the Forbid
+        // keeps no one out yet.
+        bool forbid_gated = false;
         // Removed, and not by itself: what it still calls writes nothing.
         bool removed_by_other = false;
         u32 task_addr = 0;
@@ -1411,6 +1449,16 @@ private:
     void end_stuck_forbid(i32 cur);
     // A Forbid left or given up, as by a Permit to -1 or a Wait.
     void restart_forbid_clock(i32 slot);
+    // The wait of add_forbid_gate, for a Forbid the running task's TDNestCnt
+    // holds already, before it keeps the others out. Nothing where the
+    // Forbid keeps no one out or does so already. inline_store says the
+    // Forbid was a store of translated code, after which no task may be
+    // switched to: a removal found then ends the run.
+    void pass_forbid_gates(bool inline_store);
+    // The task that keeps the running task's Forbid back: one that holds a
+    // gated list's semaphore exclusively and can go on, 0 for none; list
+    // names its list.
+    u32 gated_writer(const char** list = nullptr) const;
     // Polls the devices if the time slice ended, which it then answers.
     bool poll_at_slice_end();
     // preempted says the task's own code was stopped, rather than that it
@@ -1761,6 +1809,12 @@ private:
     SegmentLoader loader_{nullptr, nullptr};
     IdleHook idle_{nullptr, nullptr};
     ForbidWatch forbid_watch_{};
+    ForbidGate forbid_gates_[kForbidGates]{};
+    u32 forbid_gate_count_ = 0;
+    // The writer a Forbid gave up on last, which no later one waits for
+    // while it holds the list, and the one the log named last.
+    u32 gate_given_up_ = 0;
+    u32 gate_logged_ = 0;
     // The guard of set_free_guard.
     bool (*free_guard_)(void* ctx, u32 addr, u32 bytes) = nullptr;
     void* free_guard_ctx_ = nullptr;

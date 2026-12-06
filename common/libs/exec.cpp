@@ -23,6 +23,7 @@
 
 #include "exec.hpp"
 
+#include "../forbid_gate.hpp"
 #include "../hardware/address_map.hpp"
 #include "../hardware/rom_image.hpp"
 #include "../hardware/video_timing.hpp"
@@ -1254,7 +1255,13 @@ struct ExecOps {
         }
     }
 
-    static void forbid(void* ctx, Machine& m) { nest(of(ctx), m, TDNestCnt, 1); }
+    static void forbid(void* ctx, Machine& m) {
+        Exec& e = of(ctx);
+        Bus b(m);
+        b.w8(e.base_ + TDNestCnt, b.r8(e.base_ + TDNestCnt) + 1);
+        e.pass_forbid_gates(false);
+        e.update_owner();
+    }
 
     static void permit(void* ctx, Machine& m) {
         Exec& e = of(ctx);
@@ -4396,6 +4403,12 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     waiting_ = 0;
     lock_stats_ = LockStats{};
     forbid_scopes_ = 0;
+    for (ForbidGate& gate : forbid_gates_) {
+        gate = ForbidGate{};
+    }
+    forbid_gate_count_ = 0;
+    gate_given_up_ = 0;
+    gate_logged_ = 0;
     no_wait_ = 0;
     watched_.clear();
     holds_.clear();
@@ -9214,6 +9227,7 @@ void Exec::nest_changed() {
     if (nest_count(TDNestCnt) < 0) {
         restart_forbid_clock(sched_.current());
     }
+    pass_forbid_gates(true);
     update_owner();
     if (!forbidden() && sched_.should_switch_now()) {
         pending_switch() = true;
@@ -9247,7 +9261,12 @@ bool Exec::keeps_others_out() const {
         return tasks_[cur].held_in_patch && s.state != TaskState::Waiting &&
                s.state != TaskState::Removed;
     }
-    return s.state == TaskState::Running && (forbidden() || forbid_scopes_ != 0);
+    if (s.state != TaskState::Running) {
+        return false;
+    }
+    // A Forbid that waits for a gated list's writer is not in force yet.
+    return forbid_scopes_ != 0 ||
+           (forbidden() && (!tasks_[cur].forbid_gated || nest_count(IDNestCnt) >= 0));
 }
 
 void Exec::update_owner() {
@@ -9267,6 +9286,152 @@ void Exec::update_owner() {
         list_tasks_elsewhere(false);
         (void)task_host_.lock->disclaim(core);
     }
+}
+
+bool Exec::add_forbid_gate(const ForbidGate& gate) {
+    if (gate.semaphores == nullptr) {
+        return false;
+    }
+    for (u32 i = 0; i < forbid_gate_count_; ++i) {
+        if (forbid_gates_[i].semaphores == gate.semaphores && forbid_gates_[i].ctx == gate.ctx) {
+            forbid_gates_[i] = gate;
+            return true;
+        }
+    }
+    if (forbid_gate_count_ == kForbidGates) {
+        return false;
+    }
+    forbid_gates_[forbid_gate_count_++] = gate;
+    return true;
+}
+
+void Exec::remove_forbid_gate(void* ctx) {
+    u32 kept = 0;
+    for (u32 i = 0; i < forbid_gate_count_; ++i) {
+        if (forbid_gates_[i].ctx != ctx) {
+            forbid_gates_[kept++] = forbid_gates_[i];
+        }
+    }
+    for (u32 i = kept; i < forbid_gate_count_; ++i) {
+        forbid_gates_[i] = ForbidGate{};
+    }
+    forbid_gate_count_ = kept;
+}
+
+u32 Exec::gated_writer(const char** list) const {
+    const u32 self = native::guest_address(*m_, task_);
+    for (u32 g = 0; g < forbid_gate_count_; ++g) {
+        const ForbidGate& gate = forbid_gates_[g];
+        u32 semaphores[kGateSemaphores];
+        const u32 count = std::min(gate.semaphores(gate.ctx, semaphores, kGateSemaphores),
+                                   kGateSemaphores);
+        for (u32 i = 0; i < count; ++i) {
+            const u32 at = native::guest_address(*m_, semaphores[i]);
+            u32 nest = 0;
+            u32 owner = 0;
+            if (at == 0 || !m_->mem.read16(at + SS_NESTCOUNT, nest) ||
+                !m_->mem.read32(at + SS_OWNER, owner)) {
+                continue;
+            }
+            owner = native::guest_address(*m_, owner);
+            if (!forbid_gate::held_for_writing_by_other(static_cast<i16>(nest), owner, self)) {
+                continue;
+            }
+            const i32 id = slot_of(owner);
+            if (id < 0) {
+                continue;
+            }
+            const Scheduler::Slot& s = sched_.slot(static_cast<u32>(id));
+            if (forbid_gate::keeps_forbid_back(
+                    s.state == TaskState::Running || s.state == TaskState::Ready, s.suspended,
+                    owner == gate_given_up_)) {
+                if (list != nullptr) {
+                    *list = gate.list != nullptr ? gate.list : "a list";
+                }
+                return owner;
+            }
+        }
+    }
+    return 0;
+}
+
+// The look and the claim of update_owner that follows are under one hold of
+// the lock: a writer takes a list's semaphore only in a call, which needs it.
+// With tasks on one processor alone a writer cannot let go while this one
+// waits: there is nothing to wait for.
+void Exec::pass_forbid_gates(bool inline_store) {
+    if (!multi_ || one_core() || forbid_gate_count_ == 0 || m_ == nullptr || task_ == 0 ||
+        nest_count(TDNestCnt) < 0 || nest_count(IDNestCnt) >= 0 || forbid_scopes_ != 0 ||
+        poll_nest_.active || switch_hold_ != 0 || sched_busy_ != 0 ||
+        task_host_.lock->owned_by(this_core()) || now_us() == 0) {
+        return;
+    }
+    const i32 cur = sched_.current();
+    if (cur < 0) {
+        return;
+    }
+    const Scheduler::Slot& s = sched_.slot(static_cast<u32>(cur));
+    if (s.state != TaskState::Running || s.suspended) {
+        return;
+    }
+    // A writer given up on once is waited for again only after it let go.
+    if (gate_given_up_ != 0) {
+        const u32 stuck = std::exchange(gate_given_up_, 0);
+        const bool still = gated_writer() == stuck;
+        gate_given_up_ = still ? stuck : 0;
+    }
+    const char* list = nullptr;
+    u32 writer = gated_writer(&list);
+    if (writer == 0) {
+        return;
+    }
+    const u64 start = now_us();
+    tasks_[cur].forbid_gated = true;
+    for (;;) {
+        const forbid_gate::Step step =
+            forbid_gate::next_step(writer != 0, now_us() - start, kForbidGateUs);
+        if (step == forbid_gate::Step::Pass) {
+            break;
+        }
+        if (step == forbid_gate::Step::GiveUp) {
+            gate_given_up_ = writer;
+            if (writer != gate_logged_) {
+                gate_logged_ = writer;
+                TaskInfo info;
+                const i32 id = slot_of(writer);
+                const bool named = id >= 0 && task_info(static_cast<u32>(id), info);
+                LogLine().text("exec: Forbid went ahead while ")
+                    .text(named ? info.name : "a task").text(" still wrote ")
+                    .text(list).send();
+            }
+            break;
+        }
+        // As in let_others_in: one that halts for the lock, as the writer
+        // on its way to let go, has a turn, and the lock stays free until a
+        // waiting processor took it.
+        if (__atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0) {
+            task_host_.lock->give_waiter_turn();
+        }
+        release_core();
+        task_host_.relax(task_host_.ctx);
+        for (u32 turn = 0; turn < kLetInTurns && !task_host_.lock->held() &&
+                           __atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0;
+             ++turn) {
+            task_host_.relax(task_host_.ctx);
+        }
+        if (!acquire_core()) {
+            tasks_[cur].forbid_gated = false;
+            if (inline_store) {
+                end_run(*m_, ExitReason::Stopped);
+            } else {
+                Bus b(*m_);
+                (void)abandon_if_removed(b);
+            }
+            return;
+        }
+        writer = gated_writer(&list);
+    }
+    tasks_[cur].forbid_gated = false;
 }
 
 void Exec::kick_core(u32 core) {
