@@ -60,6 +60,10 @@ struct UsbPipe {
     // CLEAR_FEATURE(ENDPOINT_HALT) on the device. True when both took.
     bool (*clear_halt)(void* ctx, u8 endpoint) = nullptr;
 
+    // Sets how long each later bulk transfer is waited for before it is
+    // cancelled and reported as a Timeout: kUsbBulkTimeoutUs until set.
+    void (*set_bulk_timeout)(void* ctx, u64 timeout_us) = nullptr;
+
     // Buffers for bulk must end at or below this physical address.
     u64 dma_limit = 0;
     // The largest bulk transfer one call takes.
@@ -76,5 +80,11 @@ struct UsbPipe {
 };
 
 inline constexpr u32 kUsbControlMaxBytes = 512;
+
+// A bulk transfer of a mass storage device may wait for the medium: a write
+// that the stick's controller has to erase blocks for, or a slow card
+// reader. Five seconds covers those and still lets a dead device be given
+// up on.
+inline constexpr u64 kUsbBulkTimeoutUs = 5000000;
 
 }

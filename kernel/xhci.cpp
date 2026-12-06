@@ -135,11 +135,6 @@ constexpr u64 kResetRecoveryUs = 10000;
 constexpr u64 kAddressRecoveryUs = 2000;
 constexpr u64 kResetSettleUs = 1000;
 constexpr u64 kControlTimeoutUs = 500000;
-// A bulk transfer of a mass storage device may wait for the medium: a
-// write that the stick's controller has to erase blocks for, or a slow card
-// reader. Five seconds covers those and still lets a dead device be given
-// up on.
-constexpr u64 kBulkTimeoutUs = 5000000;
 // The average TRB length xHCI suggests for bulk endpoints.
 constexpr u16 kBulkAverageTrb = 3072;
 constexpr u64 kFourGiB = 1ull << 32;
@@ -325,6 +320,10 @@ UsbXfer pipe_bulk(void* ctx, bool in, u64 phys, u32 length, u32& transferred) {
 bool pipe_clear_halt(void* ctx, u8 endpoint) {
     Xhci::StorageDevice& device = *static_cast<Xhci::StorageDevice*>(ctx);
     return device.owner->storage_clear_halt(device, endpoint);
+}
+
+void pipe_set_bulk_timeout(void* ctx, u64 timeout_us) {
+    static_cast<Xhci::StorageDevice*>(ctx)->bulk_timeout_us = timeout_us;
 }
 
 struct FindState {
@@ -1270,6 +1269,7 @@ bool Xhci::storage_pipe(u32 index, UsbPipe& out) {
     out.control = &pipe_control;
     out.bulk = &pipe_bulk;
     out.clear_halt = &pipe_clear_halt;
+    out.set_bulk_timeout = &pipe_set_bulk_timeout;
     out.dma_limit = ac64_ ? ~u64{0} : kFourGiB;
     out.max_bulk = static_cast<u32>(xhci::kTrbBoundary * (xhci::kMaxTdTrbs - 1));
     out.vendor = device.vendor;
@@ -1343,7 +1343,7 @@ UsbXfer Xhci::storage_bulk(StorageDevice& device, bool in, u64 phys, u32 length,
     }
 
     xhci::TransferCompletion done;
-    if (!wait_transfer(device.slot, endpoint.dci, kBulkTimeoutUs, done)) {
+    if (!wait_transfer(device.slot, endpoint.dci, device.bulk_timeout_us, done)) {
         reset_bulk(device, endpoint);
         return UsbXfer::Timeout;
     }

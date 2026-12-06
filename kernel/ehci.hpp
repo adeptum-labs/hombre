@@ -118,6 +118,7 @@ public:
         // A queue head was taken out of the schedule and the controller
         // never confirmed it let go: the page must be left alone.
         bool stuck = false;
+        u64 bulk_timeout_us = kUsbBulkTimeoutUs;
     };
 
     // What attach_port found on a port.

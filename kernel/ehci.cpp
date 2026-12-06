@@ -94,9 +94,6 @@ constexpr u64 kAddressRecoveryUs = 2000;
 // so this is far beyond what a working controller needs.
 constexpr u64 kAsyncAdvanceTimeoutUs = 100000;
 constexpr u64 kControlTimeoutUs = 500000;
-// A write a stick has to erase blocks for, or a slow card reader, may keep
-// a bulk transfer waiting; five seconds covers those, as on xHCI.
-constexpr u64 kBulkTimeoutUs = 5000000;
 constexpr u8 kMaxAddress = 127;
 
 constexpr const char* kErrorNoBar = "controller has no memory BAR";
@@ -223,6 +220,10 @@ UsbXfer pipe_bulk(void* ctx, bool in, u64 phys, u32 length, u32& transferred) {
 bool pipe_clear_halt(void* ctx, u8 endpoint) {
     Ehci::Device& device = *static_cast<Ehci::Device*>(ctx);
     return device.owner->storage_clear_halt(device, endpoint);
+}
+
+void pipe_set_bulk_timeout(void* ctx, u64 timeout_us) {
+    static_cast<Ehci::Device*>(ctx)->bulk_timeout_us = timeout_us;
 }
 
 struct FindState {
@@ -984,6 +985,7 @@ bool Ehci::storage_pipe(u32 index, UsbPipe& out) {
     out.control = &pipe_control;
     out.bulk = &pipe_bulk;
     out.clear_halt = &pipe_clear_halt;
+    out.set_bulk_timeout = &pipe_set_bulk_timeout;
     out.dma_limit = kFourGiB;
     out.max_bulk = kMaxBulkBytes;
     out.vendor = device.vendor;
@@ -1059,7 +1061,7 @@ UsbXfer Ehci::storage_bulk(Device& device, bool in, u64 phys, u32 length, u32& t
     start_queue(queue, queue.qtds_phys);
 
     ChainStatus status;
-    if (!wait_chain(queue, lengths, static_cast<u32>(count), true, kBulkTimeoutUs, status)) {
+    if (!wait_chain(queue, lengths, static_cast<u32>(count), true, device.bulk_timeout_us, status)) {
         if (!reset_queue(queue, false, true)) {
             device.present = false;
             device.stuck = true;

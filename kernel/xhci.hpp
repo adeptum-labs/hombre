@@ -137,6 +137,7 @@ public:
         bool in_use = false;
         // Cleared when the port reports the device gone.
         bool present = false;
+        u64 bulk_timeout_us = kUsbBulkTimeoutUs;
     };
 
     // What attach_port found on a port.
