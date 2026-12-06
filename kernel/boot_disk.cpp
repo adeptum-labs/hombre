@@ -1270,6 +1270,10 @@ constinit InsertJob insert{};
 // other mounted until it ends.
 constinit Fat32Reader browse_reader{};
 constinit Fat32Reader insert_reader{};
+// What each reader mounted: once the stick is pulled out, the reads through
+// it fail and the insert ends with a read error.
+constinit UsbVolumeMount browse_mount{};
+constinit UsbVolumeMount insert_mount{};
 
 void copy_text(char* out, u32 capacity, const char* text) {
     u32 i = 0;
@@ -1383,7 +1387,7 @@ void publish_listing_error(const char* path, const char* error) {
 // Lists a directory of a USB stick's volume. The listing is made in a
 // buffer of its own, as the reads take a while, and published whole.
 void list_usb_directory(const char* path, const char* device, const char* rest) {
-    const Fat32Error error = usb_volume_mount(device, browse_reader);
+    const Fat32Error error = usb_volume_mount(device, browse_reader, browse_mount);
     if (error != Fat32Error::Ok) {
         publish_listing_error(path, to_string(error));
         return;
@@ -1466,7 +1470,7 @@ void start_insert(const MonitorRequest& request) {
     Fat32File fat_file{};
     u32 size = 0;
     if (from_usb) {
-        const Fat32Error error = usb_volume_mount(partition, insert_reader);
+        const Fat32Error error = usb_volume_mount(partition, insert_reader, insert_mount);
         if (error != Fat32Error::Ok) {
             publish_fat_error("insert", error);
             return;

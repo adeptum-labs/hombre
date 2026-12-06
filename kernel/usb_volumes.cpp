@@ -32,22 +32,37 @@ namespace hombre {
 
 namespace {
 
-// One stick as the volumes read it: the whole disk through its cache.
-struct UsbDisk {
-    BlockCache* cache;
-    FatDiskWindow window;
+constexpr u64 kPageBytes = 4096;
+// A stick plugged in after boot is only browsed, so its cache is smaller
+// than the hard disks' own.
+constexpr u32 kHotCacheEntries = 1024;
+
+constexpr u64 pages_for(u64 bytes) {
+    return (bytes + kPageBytes - 1) / kPageBytes;
+}
+
+// One stick as the volumes read it: the whole disk through a cache, the
+// hard disks' one for a stick found at boot, the slot's own for one
+// plugged in later.
+struct Stick {
+    bool used = false;
+    const void* key = nullptr;
+    BlockCache* cache = nullptr;
+    FatDiskWindow window{};
+    UsbStickState state{};
 };
 
-struct UsbVolume {
-    UsbDisk* disk;
-    FatVolume volume;
-    char device[kFatVolumeNameBytes];
-};
-
-constinit UsbDisk usb_disks[kMaxUsbDisks]{};
-constinit UsbVolume usb_volumes[kMaxUsbVolumes]{};
-constinit u32 volume_count = 0;
-// The reader the boot's scan mounts each partition with to try it.
+constinit Stick sticks[kMaxUsbSticks]{};
+// The caches of the sticks plugged in after boot, one per slot once used.
+constinit BlockCache hot_caches[kMaxUsbSticks]{};
+constinit bool hot_cache_ready[kMaxUsbSticks]{};
+constinit BlockCache::Entry* hot_entries[kMaxUsbSticks]{};
+constinit u32* hot_buckets[kMaxUsbSticks]{};
+constinit u8* hot_data[kMaxUsbSticks]{};
+constinit UsbVolumeTable table{};
+constinit char names[kMaxUsbVolumes][kFatVolumeNameBytes]{};
+constinit u32 changes = 0;
+// The reader the scans mount each partition with to try it.
 constinit Fat32Reader scan_reader{};
 
 bool read_cached(void* ctx, u64 sector, u8* out) {
@@ -60,66 +75,209 @@ bool is_usb(const Disk& disk) {
            kind[3] == '\0';
 }
 
-const UsbVolume* find_volume(const char* name) {
-    u32 index = 0;
-    if (!fat_volume_index(name, index) || index >= volume_count) {
+void name_all() {
+    for (u32 n = 0; n < kMaxUsbVolumes; ++n) {
+        fat_volume_name(n, names[n]);
+    }
+}
+
+const UsbVolumeTable::Entry* find_volume(const char* name) {
+    u32 number = 0;
+    if (!fat_volume_index(name, number)) {
         return nullptr;
     }
-    return &usb_volumes[index];
+    return table.find(number);
+}
+
+// Takes the next free slot for a stick read through `cache`. Every slot
+// change makes a new generation, so no mount of the slot's last stick
+// reads this one.
+Stick* take_slot(u32& index, const void* key, BlockCache* cache, const Disk& disk) {
+    for (u32 i = 0; i < kMaxUsbSticks; ++i) {
+        Stick& stick = sticks[i];
+        if (stick.used) {
+            continue;
+        }
+        index = i;
+        stick.used = true;
+        stick.key = key;
+        stick.cache = cache;
+        stick.window = FatDiskWindow{&read_cached, cache, disk.sectors, disk.lba_bytes};
+        stick.state.present = true;
+        ++stick.state.generation;
+        return &stick;
+    }
+    return nullptr;
+}
+
+bool free_slot(u32& index) {
+    for (u32 i = 0; i < kMaxUsbSticks; ++i) {
+        if (!sticks[i].used) {
+            index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Finds the stick's volumes and adds them to the table. Logs each after
+// `prefix`, which ends in ": ".
+u32 add_volumes(Stick& stick, u32 index, void (*prefix)(u32), u32 prefix_value) {
+    FatVolume found[kMaxUsbVolumes];
+    const u32 count = fat_volumes_find(stick.window, scan_reader, found, kMaxUsbVolumes);
+    u32 added = 0;
+    for (u32 i = 0; i < count; ++i) {
+        u32 number = 0;
+        if (!table.add(index, found[i], number)) {
+            prefix(prefix_value);
+            serial::write("no room for another USB volume\n");
+            break;
+        }
+        ++added;
+        prefix(prefix_value);
+        serial::write(names[number]);
+        serial::write(": FAT volume, ");
+        serial::write_dec(found[i].sectors);
+        serial::write(" sectors\n");
+    }
+    return added;
+}
+
+void hard_disk_prefix(u32 n) {
+    serial::write("hd");
+    serial::write_dec(n);
+    serial::write(": ");
+}
+
+void storage_prefix(u32 n) {
+    serial::write("usb: storage ");
+    serial::write_dec(n);
+    serial::write(": ");
+}
+
+// The cache of a stick slot for sticks plugged in after boot, set up to
+// read `disk`. Its pages are taken the first time and kept.
+BlockCache* hot_cache(u32 index, const Disk& disk, PhysAllocator& pages) {
+    if (!hot_cache_ready[index]) {
+        const u64 entries =
+            pages.alloc_pages(pages_for(sizeof(BlockCache::Entry) * kHotCacheEntries));
+        const u64 buckets =
+            pages.alloc_pages(pages_for(sizeof(u32) * BlockCache::buckets_for(kHotCacheEntries)));
+        const u64 data = pages.alloc_pages(
+            pages_for(static_cast<u64>(BlockCache::kSectorBytes) * kHotCacheEntries));
+        if (entries == 0 || buckets == 0 || data == 0) {
+            // What was taken stays taken, as for the hard disks' caches.
+            return nullptr;
+        }
+        hot_entries[index] = reinterpret_cast<BlockCache::Entry*>(pages.to_ptr(entries));
+        hot_buckets[index] = reinterpret_cast<u32*>(pages.to_ptr(buckets));
+        hot_data[index] = pages.to_ptr(data);
+        hot_cache_ready[index] = true;
+    }
+    BlockCache& cache = hot_caches[index];
+    cache.init(disk.dev, hot_entries[index], hot_buckets[index], hot_data[index],
+               kHotCacheEntries);
+    return &cache;
 }
 
 }
 
 void usb_volumes_find(const Disk* disks, u32 count) {
-    volume_count = 0;
-    u32 disk_count = 0;
-    for (u32 n = 0; n < count && n < kMaxHardDisks && disk_count < kMaxUsbDisks; ++n) {
+    name_all();
+    table.clear();
+    for (u32 n = 0; n < count && n < kMaxHardDisks; ++n) {
         const Disk& disk = disks[n];
         BlockCache* cache = hard_disk_cache(n);
         if (disk.dev.read == nullptr || !is_usb(disk) || cache == nullptr) {
             continue;
         }
-        UsbDisk& usb = usb_disks[disk_count++];
-        usb.cache = cache;
-        usb.window = FatDiskWindow{&read_cached, cache, disk.sectors, disk.lba_bytes};
-        FatVolume found[kMaxUsbVolumes];
-        const u32 room = kMaxUsbVolumes - volume_count;
-        const u32 added = fat_volumes_find(usb.window, scan_reader, found, room);
-        for (u32 i = 0; i < added; ++i) {
-            UsbVolume& volume = usb_volumes[volume_count];
-            volume.disk = &usb;
-            volume.volume = found[i];
-            fat_volume_name(volume_count, volume.device);
-            ++volume_count;
-            serial::write("hd");
-            serial::write_dec(n);
-            serial::write(": ");
-            serial::write(volume.device);
-            serial::write(": FAT volume, ");
-            serial::write_dec(found[i].sectors);
-            serial::write(" sectors\n");
+        u32 index = 0;
+        Stick* stick = take_slot(index, disk.dev.ctx, cache, disk);
+        if (stick == nullptr) {
+            break;
         }
+        add_volumes(*stick, index, &hard_disk_prefix, n);
     }
 }
 
+u32 usb_volumes_add(const Disk& disk, u32 number, PhysAllocator& pages) {
+    if (names[0][0] == '\0') {
+        name_all();
+    }
+    u32 index = 0;
+    if (!free_slot(index)) {
+        storage_prefix(number);
+        serial::write("no room for another USB stick\n");
+        return 0;
+    }
+    BlockCache* cache = hot_cache(index, disk, pages);
+    if (cache == nullptr) {
+        storage_prefix(number);
+        serial::write("no memory for the stick's cache\n");
+        return 0;
+    }
+    Stick* stick = take_slot(index, disk.dev.ctx, cache, disk);
+    const u32 added = add_volumes(*stick, index, &storage_prefix, number);
+    if (added == 0) {
+        storage_prefix(number);
+        serial::write("no FAT volume\n");
+    }
+    ++changes;
+    return added;
+}
+
+void usb_volumes_remove(const void* key) {
+    if (key == nullptr) {
+        return;
+    }
+    for (u32 i = 0; i < kMaxUsbSticks; ++i) {
+        Stick& stick = sticks[i];
+        if (!stick.used || stick.key != key) {
+            continue;
+        }
+        u32 removed[kMaxUsbVolumes] = {};
+        const u32 count = table.remove_stick(i, removed);
+        for (u32 n = 0; n < count; ++n) {
+            serial::write("usb: ");
+            serial::write(names[removed[n]]);
+            serial::write(": volume removed\n");
+        }
+        // Every mount of the stick fails from here on.
+        stick.state.present = false;
+        ++stick.state.generation;
+        stick.used = false;
+        stick.key = nullptr;
+        stick.cache = nullptr;
+        stick.window = FatDiskWindow{};
+        ++changes;
+    }
+}
+
+u32 usb_volumes_changes() {
+    return changes;
+}
+
 u32 usb_volume_count() {
-    return volume_count;
+    return table.count();
 }
 
 const char* usb_volume_device(u32 i) {
-    return i < volume_count ? usb_volumes[i].device : "";
+    const UsbVolumeTable::Entry* entry = table.nth(i);
+    return entry != nullptr ? names[entry->number] : "";
 }
 
 bool usb_volume_exists(const char* name) {
     return find_volume(name) != nullptr;
 }
 
-Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader) {
-    const UsbVolume* volume = find_volume(name);
+Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMount& mount) {
+    mount = UsbVolumeMount{};
+    const UsbVolumeTable::Entry* volume = find_volume(name);
     if (volume == nullptr) {
         return Fat32Error::NotFound;
     }
-    return fat_volume_mount(reader, volume->disk->window, volume->volume);
+    const Stick& stick = sticks[volume->stick];
+    return usb_volume_mount_on(mount, stick.window, stick.state, volume->volume, reader);
 }
 
 }
