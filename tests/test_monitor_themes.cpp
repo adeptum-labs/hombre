@@ -30,6 +30,8 @@
 #include "monitor_ui.hpp"
 
 #include <array>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -810,6 +812,127 @@ void a_failure_after_the_monitor_closed_is_not_shown() {
     CHECK(rig.notice() != nullptr);
 }
 
+// FNV-1a over the bytes of a pen buffer or the words of a palette.
+u32 fnv_step(u32 hash, u32 byte) {
+    return (hash ^ (byte & 0xFF)) * 16777619u;
+}
+
+u32 hash_pens(const std::vector<u8>& pens) {
+    u32 hash = 2166136261u;
+    for (const u8 pen : pens) {
+        hash = fnv_step(hash, pen);
+    }
+    return hash;
+}
+
+u32 hash_palette(const u32 (&rgb)[256]) {
+    u32 hash = 2166136261u;
+    for (const u32 colour : rgb) {
+        for (u32 shift = 0; shift < 32; shift += 8) {
+            hash = fnv_step(hash, colour >> shift);
+        }
+    }
+    return hash;
+}
+
+// One full monitor frame as the monitor paints it, with the system's pen
+// colours or the default ones.
+struct Frame {
+    u32 pens_hash;
+    u32 palette_hash;
+};
+
+Frame full_frame(const MonitorView& view, const u32* pen_rgb) {
+    std::vector<u8> pens(kMonitorWidth * kMonitorHeight, 0xAB);
+    BitmapSurface bitmap;
+    bitmap.init(pens.data());
+    bitmap.set_theme(view.theme, pen_rgb);
+    paint_monitor(bitmap.surface(), view);
+    u32 rgb[256];
+    monitor_palette(rgb, view.theme, pen_rgb);
+    return Frame{hash_pens(pens), hash_palette(rgb)};
+}
+
+// The twelve DrawInfo pen colours of a screen whose palette was changed in
+// Preferences, in the order of the pens.
+constexpr u32 kCustomPenRgb[chrome::kDrawInfoPens] = {
+    0x203040, 0xF0F0E0, 0x101010, 0xE8E0C0, 0x303028, 0x4060A0,
+    0xFFFFFF, 0xC0B090, 0xFFE080, 0x802020, 0xE0E0E0, 0x60A060,
+};
+
+struct FrameGolden {
+    const char* name;
+    u32 pens_hash;
+    u32 palette_hash;
+};
+
+// Each shipped theme on both tabs, with the default pens and with a custom
+// pen set. The hashes cover every pen of the 640x400 buffer and the whole
+// 256-colour palette, so any change to a painter or a colour shows.
+const FrameGolden kFrameGoldens[] = {
+    {"hombre_monitor_default", 0x4f6b747e, 0x4c368531},
+    {"hombre_monitor_custom", 0x4f6b747e, 0x8e2e4287},
+    {"hombre_settings_default", 0x12b62c01, 0x4c368531},
+    {"hombre_settings_custom", 0xc0780de5, 0x8e2e4287},
+    {"classic_monitor_default", 0x16105e21, 0x90b1a545},
+    {"classic_monitor_custom", 0x16105e21, 0xc6758e5d},
+    {"classic_settings_default", 0xcf375cbc, 0x90b1a545},
+    {"classic_settings_custom", 0x726c0f6a, 0xc6758e5d},
+    {"os4_monitor_default", 0xcd9ce96b, 0xec87ba04},
+    {"os4_monitor_custom", 0xa47d3e53, 0xc20b1940},
+    {"os4_settings_default", 0x47b8ef2f, 0xec87ba04},
+    {"os4_settings_custom", 0x0b6bfaa2, 0xc20b1940},
+    {"elementary_monitor_default", 0xee779a52, 0xaa7e9c3c},
+    {"elementary_monitor_custom", 0x2a24daed, 0x64784d7e},
+    {"elementary_settings_default", 0x29db131c, 0xaa7e9c3c},
+    {"elementary_settings_custom", 0x96d53137, 0x64784d7e},
+};
+
+void the_monitor_frames_of_every_theme_keep_their_pixels_and_palettes() {
+    const MonitorTheme themes[4] = {MonitorTheme::Hombre, MonitorTheme::Workbench31,
+                                    MonitorTheme::OS4, MonitorTheme::Elementary};
+    const char* theme_names[4] = {"hombre", "classic", "os4", "elementary"};
+    u32 index = 0;
+    u32 mismatches = 0;
+    for (u32 t = 0; t < 4; ++t) {
+        for (const bool settings : {false, true}) {
+            u32 default_palette = 0;
+            for (const bool custom : {false, true}) {
+                Rig rig;
+                rig.ui.set_theme(themes[t]);
+                if (settings) {
+                    rig.open_settings();
+                } else {
+                    rig.layout();
+                }
+                const Frame frame = full_frame(rig.view, custom ? kCustomPenRgb : nullptr);
+                if (custom) {
+                    CHECK(frame.palette_hash != default_palette);
+                } else {
+                    default_palette = frame.palette_hash;
+                }
+                char name[64];
+                std::snprintf(name, sizeof name, "%s_%s_%s", theme_names[t],
+                              settings ? "settings" : "monitor",
+                              custom ? "custom" : "default");
+                const FrameGolden& golden = kFrameGoldens[index];
+                if (std::strcmp(golden.name, name) != 0 ||
+                    golden.pens_hash != frame.pens_hash ||
+                    golden.palette_hash != frame.palette_hash) {
+                    std::printf("    {\"%s\", 0x%08x, 0x%08x},\n", name,
+                                static_cast<unsigned>(frame.pens_hash),
+                                static_cast<unsigned>(frame.palette_hash));
+                    std::fflush(stdout);
+                    ++mismatches;
+                }
+                ++index;
+            }
+        }
+    }
+    CHECK_EQ(mismatches, 0u);
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
 }
 
 int main() {
@@ -831,6 +954,7 @@ int main() {
     font_one_is_six_pixels_wide();
     a_failure_after_the_monitor_closed_is_not_shown();
     a_short_elementary_knob_is_a_bar();
+    the_monitor_frames_of_every_theme_keep_their_pixels_and_palettes();
     the_elementary_bar_is_square_where_the_frame_is();
     return check::finish("test_monitor_themes");
 }
