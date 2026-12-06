@@ -1,0 +1,276 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+// The bitplanes' pixels and the window's rows of colours, compared with
+// both worked out a position at a time and a bit at a time. The buffers
+// are as long as what is asked for, so that the sanitizers see a step past
+// either end.
+
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include "check.hpp"
+#include "hardware/copper.hpp"
+
+using namespace hombre;
+
+namespace {
+
+class Noise {
+public:
+    explicit Noise(u64 seed) : state_(seed) {}
+
+    u32 next(u32 below) {
+        state_ = state_ * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<u32>((state_ >> 32) % below);
+    }
+
+private:
+    u64 state_;
+};
+
+void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
+    const u32 bits = u32{line.words} * 16;
+    const u32 planes = line.planes < CustomChips::kBitplanes ? line.planes
+                                                             : CustomChips::kBitplanes;
+    const u32 shift = line.hires ? 0 : 1;
+    const u32 first = u32{line.first} * 2;
+    const u32 window_start = u32{line.window_start} * 2;
+    const u32 window_stop = u32{line.window_stop} * 2;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 pos = left + i;
+        u32 value = 0;
+        if (planes != 0 && pos >= window_start && pos < window_stop) {
+            for (u32 plane = 0; plane < planes; ++plane) {
+                const u32 start = first + line.delay[plane % 2];
+                if (pos < start) {
+                    continue;
+                }
+                const u32 bit = (pos - start) >> shift;
+                if (bit < bits && (line.data[plane][bit >> 4] & (0x8000u >> (bit & 15))) != 0) {
+                    value |= 1u << plane;
+                }
+            }
+        }
+        out[i] = static_cast<u8>(value & (kPlaneColours - 1));
+    }
+}
+
+u32 rgb_of(u16 colour) {
+    return (((colour >> 8) & 0xFu) * 0x11u << 16) | (((colour >> 4) & 0xFu) * 0x11u << 8) |
+           ((colour & 0xFu) * 0x11u);
+}
+
+// A line of noise whose window and fetch lie anywhere from well left of a
+// display window to well right of it, empty windows among them.
+void noise_planes(Noise& noise, BitplaneLine& line) {
+    line.planes = static_cast<u8>(noise.next(CustomChips::kBitplanes + 1));
+    line.hires = noise.next(2) != 0;
+    // Few words often, so that the data ends inside what is asked for.
+    line.words =
+        static_cast<u8>(noise.next(noise.next(4) == 0 ? 4 : kMaxFetchWords + 1));
+    line.first = static_cast<u16>(noise.next(0x200));
+    line.window_start =
+        static_cast<u16>(noise.next(2) != 0 ? line.first + noise.next(32) : noise.next(0x300));
+    line.window_stop =
+        static_cast<u16>(noise.next(2) != 0 ? 0x100 + noise.next(0x100) : noise.next(0x400));
+    // A low resolution line is delayed by up to 30 high resolution pixels.
+    line.delay[0] = static_cast<u8>(noise.next(31));
+    line.delay[1] = static_cast<u8>(noise.next(4) == 0 ? line.delay[0] : noise.next(31));
+    for (u16& colour : line.palette) {
+        colour = static_cast<u16>(noise.next(0x1000));
+    }
+    for (auto& plane : line.data) {
+        for (u16& word : plane) {
+            word = static_cast<u16>(noise.next(0x10000));
+        }
+    }
+}
+
+void compare_pixels(const BitplaneLine& line, u32 left, u32 count) {
+    // Of count bytes also when count is 0, which a vector would give none.
+    const std::unique_ptr<u8[]> got(new u8[count]);
+    const std::unique_ptr<u8[]> want(new u8[count]);
+    std::memset(got.get(), 0xAA, count);
+    std::memset(want.get(), 0x55, count);
+    plane_pixels(line, left, count, got.get());
+    reference_pixels(line, left, count, want.get());
+    CHECK(std::memcmp(got.get(), want.get(), count) == 0);
+}
+
+// From a place around the line's data, so that most of what is asked for
+// shows something, or from anywhere.
+u32 noise_left(Noise& noise, const BitplaneLine& line) {
+    if (noise.next(4) == 0) {
+        return noise.next(0x800);
+    }
+    const u32 at = u32{line.first} * 2 + noise.next(96);
+    return at > 48 ? at - 48 : 0;
+}
+
+void random_lines_give_the_same_pixels() {
+    Noise noise(1);
+    auto line = std::make_unique<BitplaneLine>();
+    for (u32 i = 0; i < 40000; ++i) {
+        noise_planes(noise, *line);
+        compare_pixels(*line, noise_left(noise, *line), noise.next(kMaxWindowColumns + 40));
+    }
+}
+
+void every_delay_pair_gives_the_same_pixels() {
+    Noise noise(2);
+    auto line = std::make_unique<BitplaneLine>();
+    for (u32 hires = 0; hires < 2; ++hires) {
+        for (u32 planes = 0; planes <= CustomChips::kBitplanes; ++planes) {
+            for (u32 odd = 0; odd < 16; ++odd) {
+                for (u32 even = 0; even < 16; ++even) {
+                    noise_planes(noise, *line);
+                    line->planes = static_cast<u8>(planes);
+                    line->hires = hires != 0;
+                    line->delay[0] = static_cast<u8>(odd);
+                    line->delay[1] = static_cast<u8>(even);
+                    compare_pixels(*line, noise_left(noise, *line), 1 + noise.next(200));
+                }
+            }
+        }
+    }
+}
+
+void every_first_position_and_word_count_give_the_same_pixels() {
+    Noise noise(3);
+    auto line = std::make_unique<BitplaneLine>();
+    for (u32 hires = 0; hires < 2; ++hires) {
+        for (u32 first = 0; first < 0x200; ++first) {
+            noise_planes(noise, *line);
+            line->planes = static_cast<u8>(1 + noise.next(CustomChips::kBitplanes));
+            line->hires = hires != 0;
+            line->first = static_cast<u16>(first);
+            line->window_start = 0x58;
+            line->window_stop = 0x1D8;
+            compare_pixels(*line, 0x58 * 2, kMaxWindowColumns);
+        }
+        for (u32 words = 0; words <= kMaxFetchWords; ++words) {
+            for (u32 shift = 0; shift < 16; ++shift) {
+                noise_planes(noise, *line);
+                line->planes = 5;
+                line->hires = hires != 0;
+                line->words = static_cast<u8>(words);
+                line->first = 0x81;
+                line->window_start = 0;
+                line->window_stop = 0x3FF;
+                // Past the last word's pixels, whatever the resolution.
+                compare_pixels(*line, 0x81 * 2 - 8 + shift, words * 32 + 48 + (shift & 1));
+            }
+        }
+    }
+}
+
+// Each edge of the window and of what is asked for, a position at a time
+// across the first bytes of the data.
+void every_edge_gives_the_same_pixels() {
+    Noise noise(4);
+    auto line = std::make_unique<BitplaneLine>();
+    for (u32 hires = 0; hires < 2; ++hires) {
+        noise_planes(noise, *line);
+        line->planes = 5;
+        line->hires = hires != 0;
+        line->words = 4;
+        line->first = 0x40;
+        line->delay[0] = 6;
+        line->delay[1] = 14;
+        for (u32 start = 0x3C; start < 0x58; ++start) {
+            for (u32 stop = 0x3C; stop < 0x58; ++stop) {
+                line->window_start = static_cast<u16>(start);
+                line->window_stop = static_cast<u16>(stop);
+                compare_pixels(*line, 0x70 + noise.next(32), noise.next(64));
+            }
+        }
+        line->window_start = 0;
+        line->window_stop = 0x3FF;
+        for (u32 left = 0x70; left < 0xB0; ++left) {
+            for (u32 count = 0; count < 40; ++count) {
+                compare_pixels(*line, left, count);
+            }
+        }
+    }
+}
+
+// The window's row a column at a time, the segments walked along with it.
+void reference_row(const CopperLine& line, const BitplaneLine& planes,
+                   const DisplayWindow& window, u32 columns, u32* rgb) {
+    u8 pixels[kMaxWindowColumns];
+    reference_pixels(planes, window.left * 2, columns, pixels);
+    u32 next = 1;
+    u32 value = rgb_of(line.segments[0].rgb);
+    for (u32 x = 0; x < columns; ++x) {
+        const u32 hpos = (window.left * 2 + x) / 4;
+        for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
+            value = rgb_of(line.segments[next].rgb);
+        }
+        rgb[x] = pixels[x] != 0 ? rgb_of(planes.palette[pixels[x]]) : value;
+    }
+}
+
+// Lines of several segments, close together, past the window and at times
+// out of order, over windows of any place and width.
+void random_lines_give_the_same_rows() {
+    Noise noise(5);
+    auto planes = std::make_unique<BitplaneLine>();
+    for (u32 i = 0; i < 20000; ++i) {
+        noise_planes(noise, *planes);
+        CopperLine line{};
+        line.count = 1 + noise.next(kCopperMaxSegments);
+        const u32 apart = 1 + noise.next(40);
+        u32 hpos = 0;
+        for (u32 s = 0; s < line.count; ++s) {
+            line.segments[s] =
+                CopperSegment{static_cast<u8>(i % 16 == 0 ? noise.next(0x100) : hpos),
+                              static_cast<u16>(noise.next(0x1000))};
+            hpos += noise.next(apart);
+            hpos = hpos < 0xFF ? hpos : 0xFF;
+        }
+        DisplayWindow window{0, 1, noise.next(0x200), noise.next(kMaxWindowColumns / 2 + 8)};
+        if (noise.next(2) != 0) {
+            window = display_window(VideoStandard::Pal, noise.next(2) != 0);
+        }
+        const u32 columns =
+            window.columns() < kMaxWindowColumns ? window.columns() : kMaxWindowColumns;
+        std::vector<u32> got(columns, 0xAAAAAAAA);
+        std::vector<u32> want(columns, 0x55555555);
+        window_row(line, *planes, window, got.data());
+        reference_row(line, *planes, window, columns, want.data());
+        CHECK(got == want);
+    }
+}
+
+}
+
+int main() {
+    random_lines_give_the_same_pixels();
+    every_delay_pair_gives_the_same_pixels();
+    every_first_position_and_word_count_give_the_same_pixels();
+    every_edge_gives_the_same_pixels();
+    random_lines_give_the_same_rows();
+    return check::finish("test_bitplanes");
+}

@@ -23,6 +23,8 @@
 
 #include "bitplanes.hpp"
 
+#include "../bit_spread.hpp"
+
 namespace hombre {
 
 namespace {
@@ -50,6 +52,78 @@ constexpr u16 kHiresDelayBits = 0x7;
 constexpr u32 kWindowStopHigh = 0x100;
 constexpr u32 kLineHigh = 0x100;
 constexpr u16 kLineBit7 = 0x8000;
+// The planes that make up a colour register's number.
+constexpr u32 kColourPlanes = 5;
+static_assert(1u << kColourPlanes == kPlaneColours);
+constexpr u32 kChunk = 8;
+
+// Four bits with each one doubled: a nibble of a low resolution plane as
+// the eight high resolution pixels it covers.
+constexpr u8 kDoubled[16] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F,
+                             0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF};
+
+// The high resolution positions from first up to stop, and the buffer whose
+// first byte is position left.
+struct PixelRange {
+    u32 first;
+    u32 stop;
+    u32 left;
+    u8* out;
+};
+
+// ORs eight chunky pixels, the lowest byte at position at, into those of
+// them inside range.
+inline void add_chunk(const PixelRange& range, u32 at, u64 pixels) {
+    if (at >= range.first && at + kChunk <= range.stop) {
+        u64 held;
+        __builtin_memcpy(&held, range.out + (at - range.left), kChunk);
+        held |= pixels;
+        __builtin_memcpy(range.out + (at - range.left), &held, kChunk);
+        return;
+    }
+    for (u32 i = 0; i < kChunk; ++i) {
+        if (at + i >= range.first && at + i < range.stop) {
+            range.out[at + i - range.left] |= static_cast<u8>(pixels >> (i * 8));
+        }
+    }
+}
+
+// ORs into range's pixels the bits of every step-th plane from first_plane
+// on, a byte of the data at a time. All of them have first_plane's delay.
+template <bool Hires>
+void add_planes(const BitplaneLine& line, u32 first_plane, u32 step, u32 planes,
+                const PixelRange& range) {
+    // A byte of the data covers eight positions in high resolution and
+    // twice as many in low.
+    constexpr u32 kSpan = Hires ? kChunk : 2 * kChunk;
+    const u32 start = u32{line.first} * 2 + line.delay[first_plane % 2];
+    if (range.stop <= start) {
+        return;
+    }
+    const u32 words = line.words < kMaxFetchWords ? line.words : kMaxFetchWords;
+    const u32 reached = (range.stop - start + kSpan - 1) / kSpan;
+    const u32 end = reached < words * 2 ? reached : words * 2;
+    for (u32 byte = range.first > start ? (range.first - start) / kSpan : 0; byte < end; ++byte) {
+        // The high byte of a word holds its left pixels.
+        const u32 down = (byte & 1) != 0 ? 0 : 8;
+        u64 near = 0;
+        u64 far = 0;
+        for (u32 plane = first_plane; plane < planes; plane += step) {
+            const u8 bits = static_cast<u8>(line.data[plane][byte >> 1] >> down);
+            if constexpr (Hires) {
+                near |= kBitSpread.entries[bits] << plane;
+            } else {
+                near |= kBitSpread.entries[kDoubled[bits >> 4]] << plane;
+                far |= kBitSpread.entries[kDoubled[bits & 0xF]] << plane;
+            }
+        }
+        const u32 at = start + byte * kSpan;
+        add_chunk(range, at, near);
+        if constexpr (!Hires) {
+            add_chunk(range, at + kChunk, far);
+        }
+    }
+}
 
 }
 
@@ -133,30 +207,26 @@ bool BitplaneLine::operator==(const BitplaneLine& other) const {
 }
 
 void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
-    const u32 bits = u32{line.words} * 16;
-    const u32 planes = line.planes < CustomChips::kBitplanes ? line.planes
-                                                             : CustomChips::kBitplanes;
-    // A bit of the data covers two positions in low resolution, one in high.
-    const u32 shift = line.hires ? 0 : 1;
-    const u32 first = u32{line.first} * 2;
+    __builtin_memset(out, 0, count);
+    // The positions asked for that lie inside the horizontal window.
     const u32 window_start = u32{line.window_start} * 2;
     const u32 window_stop = u32{line.window_stop} * 2;
-    for (u32 i = 0; i < count; ++i) {
-        const u32 pos = left + i;
-        u32 value = 0;
-        if (planes != 0 && pos >= window_start && pos < window_stop) {
-            for (u32 plane = 0; plane < planes; ++plane) {
-                const u32 start = first + line.delay[plane % 2];
-                if (pos < start) {
-                    continue;
-                }
-                const u32 bit = (pos - start) >> shift;
-                if (bit < bits && (line.data[plane][bit >> 4] & (0x8000u >> (bit & 15))) != 0) {
-                    value |= 1u << plane;
-                }
-            }
+    const PixelRange range{left > window_start ? left : window_start,
+                           left + count < window_stop ? left + count : window_stop, left, out};
+    // The planes past the last that has a colour register change no pixel.
+    const u32 planes = line.planes < kColourPlanes ? line.planes : kColourPlanes;
+    if (planes == 0 || range.first >= range.stop) {
+        return;
+    }
+    // Planes delayed alike go in together.
+    const bool alike = line.delay[0] == line.delay[1];
+    const u32 groups = alike || planes == 1 ? 1 : 2;
+    for (u32 group = 0; group < groups; ++group) {
+        if (line.hires) {
+            add_planes<true>(line, group, groups, planes, range);
+        } else {
+            add_planes<false>(line, group, groups, planes, range);
         }
-        out[i] = static_cast<u8>(value & (kPlaneColours - 1));
     }
 }
 
