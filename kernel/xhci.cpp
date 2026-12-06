@@ -24,6 +24,7 @@
 #include "xhci.hpp"
 
 #include "clock.hpp"
+#include "percpu.hpp"
 
 namespace hombre {
 
@@ -131,6 +132,13 @@ constexpr u64 kResetRecoveryUs = 10000;
 constexpr u64 kAddressRecoveryUs = 2000;
 constexpr u64 kResetSettleUs = 1000;
 constexpr u64 kControlTimeoutUs = 500000;
+// A bulk transfer of a mass storage device may wait for the medium: a
+// write that the stick's controller has to erase blocks for, or a slow card
+// reader. Five seconds covers those and still lets a dead device be given
+// up on.
+constexpr u64 kBulkTimeoutUs = 5000000;
+// The average TRB length xHCI suggests for bulk endpoints.
+constexpr u16 kBulkAverageTrb = 3072;
 constexpr u64 kFourGiB = 1ull << 32;
 
 constexpr const char* kErrorNoBar = "controller has no memory BAR";
@@ -150,6 +158,7 @@ constexpr const char* kErrorConfigurationInvalid = "configuration descriptor is 
 constexpr const char* kErrorSetConfiguration = "set configuration failed";
 constexpr const char* kErrorSetProtocol = "set protocol failed";
 constexpr const char* kErrorConfigureEndpoint = "configure endpoint command failed";
+constexpr const char* kErrorStorageSetup = "mass storage setup failed";
 
 struct EventRingSegment {
     u64 base;
@@ -258,8 +267,8 @@ struct EndpointSetup {
     u16 max_esit;
 };
 
-void set_dword(u8* base, u32 offset, u32 value) {
-    *reinterpret_cast<u32*>(base + offset) = value;
+u32* context_dwords(u8* input, u8 dci, u32 context_size) {
+    return reinterpret_cast<u32*>(input + xhci::input_context_offset(dci, context_size));
 }
 
 // Builds the input context a command hands to the controller: the input
@@ -267,246 +276,21 @@ void set_dword(u8* base, u32 offset, u32 value) {
 void build_input_context(u8* input, u32 context_size, u8 speed, u32 port, u32 entries,
                          u32 add_flags, const EndpointSetup& endpoint) {
     __builtin_memset(input, 0, kPageBytes);
-    set_dword(input, 4, add_flags);
-    u8* slot = input + context_size;
-    set_dword(slot, 0, (static_cast<u32>(speed) << 20) | (entries << 27));
-    set_dword(slot, 4, port << 16);
-    u8* ep = input + (static_cast<u32>(endpoint.dci) + 1) * context_size;
-    set_dword(ep, 0, static_cast<u32>(endpoint.interval) << 16);
-    set_dword(ep, 4,
-              (3u << 1) | (static_cast<u32>(endpoint.type) << 3) |
-                  (static_cast<u32>(endpoint.max_packet) << 16));
-    set_dword(ep, 8, static_cast<u32>(endpoint.dequeue) | 1u);
-    set_dword(ep, 12, static_cast<u32>(endpoint.dequeue >> 32));
-    set_dword(ep, 16, static_cast<u32>(endpoint.average_trb) |
-                          (static_cast<u32>(endpoint.max_esit) << 16));
+    reinterpret_cast<u32*>(input)[1] = add_flags;
+    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size), speed,
+                            static_cast<u8>(entries), port);
+    xhci::EndpointConfig config;
+    config.type = endpoint.type;
+    config.max_packet = endpoint.max_packet;
+    config.interval = endpoint.interval;
+    config.dequeue = endpoint.dequeue;
+    config.average_trb = endpoint.average_trb;
+    config.max_esit = endpoint.max_esit;
+    xhci::fill_endpoint_context(context_dwords(input, endpoint.dci, context_size), config);
 }
 
-struct ControlResult {
-    bool ok;
-    u32 received;
-};
-
-// Clears a halted EP0: reset the endpoint, then move its dequeue pointer to
-// the ring's next free slot. A failure leaves the device unusable.
-void recover_ep0(Xhci& controller, u8 slot, xhci::ProducerRing& ring, u64 ring_phys) {
-    xhci::Trb completion{};
-    if (!controller.command(xhci::make_reset_endpoint(slot, 1), completion) ||
-        xhci::completion_code(completion) != 1) {
-        return;
-    }
-    const u64 dequeue = (ring_phys + ring.enqueue_index() * sizeof(xhci::Trb)) |
-                        (ring.cycle() ? 1u : 0u);
-    controller.command(xhci::make_set_tr_dequeue_pointer(dequeue, slot, 1), completion);
-}
-
-// Runs one control transfer on the slot's EP0 ring and waits for the event
-// that names the status TRB. The status stage is an IN transaction unless an
-// IN data stage came before it. The result carries the number of bytes the
-// data stage delivered.
-ControlResult control_transfer(Xhci& controller, u8 slot, xhci::ProducerRing& ring,
-                               u64 ring_phys, u64 data_phys, u16 length, bool in,
-                               u8 request_type, u8 request, u16 value, u16 index) {
-    const u32 transfer_type = length == 0 ? 0u : (in ? 3u : 2u);
-    if (!ring.push(xhci::make_setup_stage(request_type, request, value, index, length,
-                                          transfer_type)) ||
-        (length != 0 && !ring.push(xhci::make_data_stage(data_phys, length, in)))) {
-        return ControlResult{false, 0};
-    }
-    const u64 status_index = ring.enqueue_index();
-    if (!ring.push(xhci::make_status_stage(length == 0 || !in))) {
-        return ControlResult{false, 0};
-    }
-    const u64 status_phys = ring_phys + status_index * sizeof(xhci::Trb);
-    memory_fence();
-    controller.doorbells()[slot] = 1;
-
-    const Deadline deadline = deadline_in_us(kControlTimeoutUs);
-    while (!expired(deadline)) {
-        xhci::Trb event{};
-        if (!controller.poll_event(event)) {
-            cpu_pause();
-            continue;
-        }
-        if (xhci::event_type(event) != xhci::kTrbTransferEvent ||
-            xhci::event_slot(event) != slot || xhci::event_endpoint(event) != 1) {
-            continue;
-        }
-        const u32 code = xhci::completion_code(event);
-        if (code != 1 && code != 13) {
-            recover_ep0(controller, slot, ring, ring_phys);
-            return ControlResult{false, 0};
-        }
-        if (event.parameter != status_phys) {
-            continue;
-        }
-        const u32 requested = length;
-        const u32 residual = event.status & 0xFFFFFFu;
-        return ControlResult{true, residual < requested ? requested - residual : 0};
-    }
-    recover_ep0(controller, slot, ring, ring_phys);
-    return ControlResult{false, 0};
-}
-
-// Brings the device on `port` up far enough to tell what it is. The first boot
-// keyboard and the first boot mouse are left configured with their first
-// Normal TRB queued on the interrupt ring.
-Xhci::Scan enumerate_port(Xhci& controller, u32 port, u8 speed, PhysAllocator& pages,
-                          Xhci::HidDevice& keyboard, Xhci::HidDevice& mouse,
-                          const char*& error) {
-    const u64 output_phys = pages.alloc_pages(1);
-    const u64 input_phys = pages.alloc_pages(1);
-    const u64 ep0_phys = pages.alloc_pages(1);
-    const u64 data_phys = pages.alloc_pages(1);
-    if (output_phys == 0 || input_phys == 0 || ep0_phys == 0 || data_phys == 0) {
-        error = kErrorDeviceMemory;
-        return Xhci::Scan::Failed;
-    }
-    u8* input = pages.to_ptr(input_phys);
-    u8* data = pages.to_ptr(data_phys);
-
-    xhci::Trb completion{};
-    if (!controller.command(xhci::make_enable_slot(), completion) ||
-        xhci::completion_code(completion) != 1) {
-        error = kErrorEnableSlot;
-        return Xhci::Scan::Failed;
-    }
-    const u8 slot = xhci::event_slot(completion);
-    if (slot == 0 || slot > controller.slot_count()) {
-        error = kErrorEnableSlot;
-        return Xhci::Scan::Failed;
-    }
-
-    const u16 ep0_max_packet = speed == 1 ? 8 : xhci::default_ep0_max_packet(speed);
-    const EndpointSetup ep0{1, kEndpointControl, ep0_max_packet, 0, ep0_phys, 8, 0};
-    build_input_context(input, controller.context_size(), speed, port, 1, 1u | (1u << 1),
-                        ep0);
-    controller.dcbaa()[slot] = output_phys;
-    if (!controller.command(xhci::make_address_device(input_phys, slot, false),
-                            completion) ||
-        xhci::completion_code(completion) != 1) {
-        error = kErrorAddressDevice;
-        return Xhci::Scan::Failed;
-    }
-    delay_us(kAddressRecoveryUs);
-
-    xhci::ProducerRing ep0_ring;
-    ep0_ring.init(reinterpret_cast<xhci::Trb*>(pages.to_ptr(ep0_phys)), kRingTrbs,
-                  ep0_phys);
-
-    const ControlResult device = control_transfer(
-        controller, slot, ep0_ring, ep0_phys, data_phys, 8, true, 0x80, 6, 0x0100, 0);
-    if (!device.ok || device.received < 8) {
-        error = kErrorDeviceDescriptor;
-        return Xhci::Scan::Failed;
-    }
-    const u8 device_class = data[4];
-    if (speed == 1 && data[7] != ep0_max_packet) {
-        const u64 dequeue = ep0_phys + ep0_ring.enqueue_index() * sizeof(xhci::Trb);
-        const EndpointSetup updated{1, kEndpointControl, data[7], 0, dequeue, 8, 0};
-        build_input_context(input, controller.context_size(), speed, port, 1, 1u << 1,
-                            updated);
-        if (!controller.command(xhci::make_evaluate_context(input_phys, slot),
-                                completion) ||
-            xhci::completion_code(completion) != 1) {
-            error = kErrorEvaluateContext;
-            return Xhci::Scan::Failed;
-        }
-    }
-
-    const ControlResult header = control_transfer(
-        controller, slot, ep0_ring, ep0_phys, data_phys, 9, true, 0x80, 6, 0x0200, 0);
-    if (!header.ok || header.received < 9) {
-        error = kErrorConfigurationDescriptor;
-        return Xhci::Scan::Failed;
-    }
-    const u32 total = static_cast<u32>(data[2]) | (static_cast<u32>(data[3]) << 8);
-    if (total < 9 || total > kControlBufferBytes) {
-        error = kErrorConfigurationInvalid;
-        return Xhci::Scan::Failed;
-    }
-    const ControlResult config = control_transfer(
-        controller, slot, ep0_ring, ep0_phys, data_phys, static_cast<u16>(total), true,
-        0x80, 6, 0x0200, 0);
-    if (!config.ok || config.received < total) {
-        error = kErrorConfigurationDescriptor;
-        return Xhci::Scan::Failed;
-    }
-
-    xhci::KeyboardInterface info{};
-    Xhci::HidDevice* hid = nullptr;
-    u8 protocol = 0;
-    if (keyboard.state == Xhci::HidDevice::State::Absent &&
-        xhci::find_boot_hid(data, config.received, xhci::kKeyboardProtocol, info)) {
-        hid = &keyboard;
-        protocol = xhci::kKeyboardProtocol;
-    } else if (mouse.state == Xhci::HidDevice::State::Absent &&
-               xhci::find_boot_hid(data, config.received, xhci::kMouseProtocol, info)) {
-        hid = &mouse;
-        protocol = xhci::kMouseProtocol;
-    } else {
-        return device_class == 9 ? Xhci::Scan::OnlyHub : Xhci::Scan::NoKeyboard;
-    }
-
-    const ControlResult set_configuration = control_transfer(
-        controller, slot, ep0_ring, ep0_phys, data_phys, 0, false, 0x00, 9,
-        info.configuration_value, 0);
-    if (!set_configuration.ok) {
-        error = kErrorSetConfiguration;
-        return Xhci::Scan::Failed;
-    }
-    const ControlResult set_protocol = control_transfer(
-        controller, slot, ep0_ring, ep0_phys, data_phys, 0, false, 0x21, 0x0B, 0,
-        info.interface_number);
-    if (!set_protocol.ok) {
-        error = kErrorSetProtocol;
-        return Xhci::Scan::Failed;
-    }
-    // A boot HID device may stall SET_IDLE; EP0 is recovered by the failed transfer.
-    control_transfer(controller, slot, ep0_ring, ep0_phys, data_phys, 0, false, 0x21,
-                      0x0A, 0, info.interface_number);
-
-    const u64 ring_phys = pages.alloc_pages(1);
-    const u64 report_phys = pages.alloc_pages(1);
-    if (ring_phys == 0 || report_phys == 0) {
-        error = kErrorDeviceMemory;
-        return Xhci::Scan::Failed;
-    }
-    const u16 endpoint_max = info.max_packet & 0x7FFu;
-    const u16 min_report = protocol == xhci::kKeyboardProtocol ? 8 : 3;
-    if (endpoint_max < min_report) {
-        error = kErrorConfigurationInvalid;
-        return Xhci::Scan::Failed;
-    }
-    const u16 report_bytes = xhci::interrupt_transfer_length(info.max_packet);
-    const u8 dci = static_cast<u8>(2 * (info.endpoint_address & 0x0Fu) + 1);
-    const EndpointSetup endpoint{dci, kEndpointInterruptIn, endpoint_max,
-                                 xhci::endpoint_interval(speed, info.interval), ring_phys,
-                                 endpoint_max, endpoint_max};
-    build_input_context(input, controller.context_size(), speed, port, dci,
-                        1u | (1u << dci), endpoint);
-    if (!controller.command(xhci::make_configure_endpoint(input_phys, slot), completion) ||
-        xhci::completion_code(completion) != 1) {
-        error = kErrorConfigureEndpoint;
-        return Xhci::Scan::Failed;
-    }
-
-    hid->port = port;
-    hid->slot = slot;
-    hid->dci = dci;
-    hid->protocol = protocol;
-    hid->report_bytes = report_bytes;
-    hid->ring.init(reinterpret_cast<xhci::Trb*>(pages.to_ptr(ring_phys)), kRingTrbs,
-                   ring_phys);
-    hid->report = pages.to_ptr(report_phys);
-    hid->report_phys = report_phys;
-    hid->queue.clear();
-    // The transfers are queued only once every port is enumerated: one a
-    // key or a move completed meanwhile would end in another device's
-    // event loop, unseen.
-    hid->state = Xhci::HidDevice::State::Ready;
-    return protocol == xhci::kKeyboardProtocol ? Xhci::Scan::Keyboard
-                                               : Xhci::Scan::NoKeyboard;
+u32 cpu_number() {
+    return this_cpu().cpu_id;
 }
 
 // Queues a transfer into each of the device's report buffers.
@@ -520,6 +304,21 @@ bool queue_reports(Xhci::HidDevice& hid) {
         }
     }
     return true;
+}
+
+UsbXfer pipe_control(void* ctx, const SetupPacket& setup, u8* data, u32& transferred) {
+    Xhci::StorageDevice& device = *static_cast<Xhci::StorageDevice*>(ctx);
+    return device.owner->storage_control(device, setup, data, transferred);
+}
+
+UsbXfer pipe_bulk(void* ctx, bool in, u64 phys, u32 length, u32& transferred) {
+    Xhci::StorageDevice& device = *static_cast<Xhci::StorageDevice*>(ctx);
+    return device.owner->storage_bulk(device, in, phys, length, transferred);
+}
+
+bool pipe_clear_halt(void* ctx, u8 endpoint) {
+    Xhci::StorageDevice& device = *static_cast<Xhci::StorageDevice*>(ctx);
+    return device.owner->storage_clear_halt(device, endpoint);
 }
 
 struct FindState {
@@ -589,6 +388,7 @@ bool Xhci::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages,
     const u32 extended = (hccparams1 >> kHccParamsExtendedShift) & 0xFFFFu;
     const bool ac64 = (hccparams1 & kHccParamsAc64) != 0;
     ports_ = max_ports;
+    ac64_ = ac64;
     slots_ = max_slots < kMaxSlots ? max_slots : kMaxSlots;
     context_size_ = (hccparams1 & kHccParamsContext64) != 0 ? 64 : 32;
 
@@ -724,6 +524,17 @@ bool Xhci::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages,
         return false;
     }
 
+    // The completion table is host memory only; the controller never reads
+    // it, so it may lie anywhere.
+    const u64 table_bytes = xhci::CompletionTable::bytes_for(slots_);
+    const u64 table_phys = pages.alloc_pages((table_bytes + kPageBytes - 1) / kPageBytes);
+    if (table_phys == 0) {
+        error = kErrorMemory;
+        return false;
+    }
+    completions_.init(reinterpret_cast<xhci::CompletionTable::Entry*>(pages.to_ptr(table_phys)),
+                      slots_);
+
     *segment = EventRingSegment{event_phys_, kRingTrbs, 0};
     command_trbs_ = command_trbs;
     command_ring_.init(command_trbs, kRingTrbs, command_phys_);
@@ -750,6 +561,7 @@ bool Xhci::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages,
         error = kErrorNoop;
         return false;
     }
+    running_ = true;
     return true;
 }
 
@@ -757,24 +569,48 @@ bool Xhci::command(xhci::Trb trb, xhci::Trb& completion) {
     if (command_trbs_ == nullptr) {
         return false;
     }
+    const u32 cpu = cpu_number();
+    command_lock_.lock(cpu);
+    u64 saved = lock_.lock(cpu);
     const u64 index = command_ring_.enqueue_index();
     if (!command_ring_.push(trb)) {
+        lock_.unlock(saved);
+        command_lock_.unlock();
         return false;
     }
+    command_wait_ = command_phys_ + index * sizeof(xhci::Trb);
+    __atomic_store_n(&command_done_, false, __ATOMIC_RELEASE);
     memory_fence();
     doorbells_[0] = 0;
+    lock_.unlock(saved);
 
-    const u64 physical = command_phys_ + index * sizeof(xhci::Trb);
     const Deadline deadline = deadline_in_us(kCommandTimeoutUs);
-    while (!expired(deadline)) {
-        if (poll_event(completion) &&
-            xhci::event_type(completion) == xhci::kTrbCommandCompletionEvent &&
-            completion.parameter == physical) {
-            return true;
+    bool done = false;
+    for (;;) {
+        drain_if_free();
+        if (__atomic_load_n(&command_done_, __ATOMIC_ACQUIRE)) {
+            done = true;
+            break;
+        }
+        if (expired(deadline)) {
+            break;
         }
         cpu_pause();
     }
-    return false;
+    saved = lock_.lock(cpu);
+    if (!done) {
+        drain_locked();
+        done = __atomic_load_n(&command_done_, __ATOMIC_ACQUIRE);
+    }
+    // A command that never completes leaves the ring as it is: aborting it
+    // through CRCR is left to a later version, as before.
+    command_wait_ = 0;
+    if (done) {
+        completion = command_result_;
+    }
+    lock_.unlock(saved);
+    command_lock_.unlock();
+    return done;
 }
 
 bool Xhci::poll_event(xhci::Trb& out) {
@@ -788,6 +624,227 @@ bool Xhci::poll_event(xhci::Trb& out) {
     const u64 dequeue =
         event_phys_ + static_cast<u64>(event_ring_.dequeue_index()) * sizeof(xhci::Trb);
     write64(runtime_, kInterrupter0 + kErdp, dequeue | kErdpEhb);
+    return true;
+}
+
+void Xhci::drain_locked() {
+    xhci::Trb event{};
+    while (poll_event(event)) {
+        handle_event(event);
+    }
+}
+
+void Xhci::drain_if_free() {
+    u64 saved = 0;
+    if (lock_.try_lock(cpu_number(), saved)) {
+        drain_locked();
+        lock_.unlock(saved);
+    }
+}
+
+void Xhci::handle_event(const xhci::Trb& event) {
+    const u32 type = xhci::event_type(event);
+    if (type == xhci::kTrbCommandCompletionEvent) {
+        if (command_wait_ != 0 && event.parameter == command_wait_) {
+            command_result_ = event;
+            command_wait_ = 0;
+            __atomic_store_n(&command_done_, true, __ATOMIC_RELEASE);
+        }
+        return;
+    }
+    if (type == xhci::kTrbPortStatusChangeEvent) {
+        handle_port_change(xhci::port_id(event));
+        return;
+    }
+    if (type != xhci::kTrbTransferEvent) {
+        return;
+    }
+    const u8 slot = xhci::event_slot(event);
+    const u8 endpoint = xhci::event_endpoint(event);
+    if (keyboard_.state == HidDevice::State::Ready && slot == keyboard_.slot &&
+        endpoint == keyboard_.dci) {
+        handle_hid_transfer(keyboard_, event);
+    } else if (mouse_.state == HidDevice::State::Ready && slot == mouse_.slot &&
+               endpoint == mouse_.dci) {
+        handle_hid_transfer(mouse_, event);
+    } else {
+        // Anything nobody waits for, such as the event of a TD a timeout
+        // gave up on, is dropped here.
+        completions_.record(event);
+    }
+}
+
+void Xhci::handle_hid_transfer(HidDevice& device, const xhci::Trb& event) {
+    const u32 code = xhci::completion_code(event);
+    if (code != xhci::kCompletionSuccess && code != xhci::kCompletionShortPacket) {
+        device.state = HidDevice::State::Lost;
+        return;
+    }
+    const u32 requested = device.report_bytes;
+    const u32 residue = event.status & 0xFFFFFFu;
+    u32 length = residue < requested ? requested - residue : 1u;
+    if (length < 1u) {
+        length = 1u;
+    }
+    if (length > xhci::ReportQueue::kMaxReport) {
+        length = xhci::ReportQueue::kMaxReport;
+    }
+    // The buffer is the one the completed TRB was given, so an event
+    // missed or out of order cannot shift the stream.
+    u64 buffer_phys = 0;
+    u32 index = 0;
+    if (!device.ring.buffer_of(event.parameter, buffer_phys) ||
+        !xhci::report_buffer_index(buffer_phys, device.report_phys, HidDevice::kBufferStride,
+                                   HidDevice::kTransfers, index)) {
+        return;
+    }
+    const u32 offset = index * HidDevice::kBufferStride;
+    u8* const buffer = device.report + offset;
+    device.queue.push(buffer, length);
+    __builtin_memset(buffer, 0, device.report_bytes);
+    if (!device.ring.push(
+            xhci::make_normal(device.report_phys + offset, device.report_bytes))) {
+        device.state = HidDevice::State::Lost;
+        return;
+    }
+    memory_fence();
+    doorbells_[device.slot] = device.dci;
+}
+
+void Xhci::handle_port_change(u32 port) {
+    if (port == 0 || port > kMaxPorts) {
+        return;
+    }
+    const u32 bit = port - 1;
+    __atomic_fetch_or(&port_changes_[bit >> 5], 1u << (bit & 31), __ATOMIC_RELAXED);
+    const bool key_port = keyboard_.state == HidDevice::State::Ready && port == keyboard_.port;
+    const bool mouse_port = mouse_.state == HidDevice::State::Ready && port == mouse_.port;
+    bool storage_port = false;
+    for (u32 i = 0; i < storage_count_; ++i) {
+        storage_port = storage_port || (storage_[i].present && storage_[i].port == port);
+    }
+    if (!key_port && !mouse_port && !storage_port) {
+        return;
+    }
+    const u32 offset = port_offset(port);
+    const u32 status = read32(operational_, offset);
+    write32(operational_, offset, status & (kPortPower | kPortChanges));
+    if ((status & kPortConnected) != 0) {
+        return;
+    }
+    if (key_port) {
+        keyboard_.state = HidDevice::State::Lost;
+    }
+    if (mouse_port) {
+        mouse_.state = HidDevice::State::Lost;
+    }
+    for (u32 i = 0; i < storage_count_; ++i) {
+        if (storage_[i].port == port) {
+            storage_[i].present = false;
+        }
+    }
+}
+
+bool Xhci::take_port_change(u32 port) {
+    if (port == 0 || port > kMaxPorts) {
+        return false;
+    }
+    const u32 bit = port - 1;
+    const u32 mask = 1u << (bit & 31);
+    return (__atomic_fetch_and(&port_changes_[bit >> 5], ~mask, __ATOMIC_RELAXED) & mask) != 0;
+}
+
+bool Xhci::wait_transfer(u8 slot, u8 dci, u64 timeout_us, xhci::TransferCompletion& out) {
+    const Deadline deadline = deadline_in_us(timeout_us);
+    for (;;) {
+        drain_if_free();
+        if (completions_.take(slot, dci, out)) {
+            return true;
+        }
+        if (expired(deadline)) {
+            break;
+        }
+        cpu_pause();
+    }
+    const u64 saved = lock_.lock(cpu_number());
+    drain_locked();
+    const bool done = completions_.take(slot, dci, out);
+    if (!done) {
+        completions_.disarm(slot, dci);
+    }
+    lock_.unlock(saved);
+    return done;
+}
+
+// Clears EP0 after a failed transfer: a halted endpoint is reset, a running
+// one stopped, and either way its dequeue pointer moves to the ring's next
+// free slot, past whatever was queued.
+void Xhci::recover_ep0(u8 slot, xhci::ProducerRing& ring) {
+    xhci::Trb completion{};
+    if (!command(xhci::make_reset_endpoint(slot, 1), completion)) {
+        return;
+    }
+    if (xhci::completion_code(completion) != xhci::kCompletionSuccess &&
+        !command(xhci::make_stop_endpoint(slot, 1), completion)) {
+        return;
+    }
+    const u64 saved = lock_.lock(cpu_number());
+    const u64 dequeue = ring.physical_of(ring.enqueue_index()) | (ring.cycle() ? 1u : 0u);
+    lock_.unlock(saved);
+    command(xhci::make_set_tr_dequeue_pointer(dequeue, slot, 1), completion);
+}
+
+// Runs one control transfer on the slot's EP0 ring and waits for the event
+// of its status TRB. The status stage is an IN transaction unless an IN data
+// stage came before it. The result carries the bytes the data stage moved:
+// all of them, unless the controller reported a short packet.
+Xhci::ControlResult Xhci::control_transfer(u8 slot, xhci::ProducerRing& ring, u64 data_phys,
+                                           const SetupPacket& setup) {
+    const u16 length = setup.length;
+    const bool in = (setup.request_type & 0x80u) != 0;
+    const u32 transfer_type = length == 0 ? 0u : (in ? 3u : 2u);
+    u64 saved = lock_.lock(cpu_number());
+    const u32 first = static_cast<u32>(ring.enqueue_index());
+    const bool queued =
+        ring.push(xhci::make_setup_stage(setup.request_type, setup.request, setup.value,
+                                         setup.index, length, transfer_type)) &&
+        (length == 0 || ring.push(xhci::make_data_stage(data_phys, length, in))) &&
+        ring.push(xhci::make_status_stage(length == 0 || !in));
+    const u32 count = length == 0 ? 2u : 3u;
+    if (!queued ||
+        !completions_.arm(slot, 1, ring.base_physical(), ring.trb_count(), first, count, false)) {
+        lock_.unlock(saved);
+        return ControlResult{false, 0};
+    }
+    memory_fence();
+    doorbells_[slot] = 1;
+    lock_.unlock(saved);
+
+    xhci::TransferCompletion done;
+    if (!wait_transfer(slot, 1, kControlTimeoutUs, done)) {
+        recover_ep0(slot, ring);
+        return ControlResult{false, 0};
+    }
+    if (done.code != xhci::kCompletionSuccess && done.code != xhci::kCompletionShortPacket) {
+        recover_ep0(slot, ring);
+        return ControlResult{false, 0};
+    }
+    u32 received = length;
+    if (length != 0 && done.code == xhci::kCompletionShortPacket && done.offset == 1) {
+        received = done.residue < length ? length - done.residue : 0;
+    }
+    return ControlResult{true, received};
+}
+
+// Frees the slot of a device nobody uses. False when the controller did not
+// confirm it, and so may still use the slot's memory.
+bool Xhci::disable_slot(u8 slot) {
+    xhci::Trb completion{};
+    if (!command(xhci::make_disable_slot(slot), completion) ||
+        xhci::completion_code(completion) != xhci::kCompletionSuccess) {
+        return false;
+    }
+    dcbaa_[slot] = 0;
     return true;
 }
 
@@ -845,10 +902,440 @@ u8 Xhci::bring_up_port(u32 port) {
     return static_cast<u8>((status >> kPortSpeedShift) & kPortSpeedMask);
 }
 
+// Brings the device on `port` up far enough to tell what it is. The first boot
+// keyboard and the first boot mouse are left configured, their transfers
+// queued once the scan is over; a Bulk-Only mass storage device is left
+// configured with its bulk endpoints. Any other device, and one that fails
+// on the way, has its slot disabled and its pages returned.
+Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const char*& error) {
+    const u64 output_phys = pages.alloc_pages(1);
+    const u64 input_phys = pages.alloc_pages(1);
+    const u64 ep0_phys = pages.alloc_pages(1);
+    const u64 data_phys = pages.alloc_pages(1);
+    u8 slot = 0;
+    // Gives the device's pages back once the controller let go of the slot.
+    // A slot the controller does not confirm disabled keeps its pages, which
+    // it may still write.
+    auto release = [&](Scan result) {
+        if (slot != 0 && !disable_slot(slot)) {
+            return result;
+        }
+        const u64 all[] = {output_phys, input_phys, ep0_phys, data_phys};
+        for (u64 phys : all) {
+            if (phys != 0) {
+                pages.free_pages(phys, 1);
+            }
+        }
+        return result;
+    };
+    auto fail = [&](const char* reason) {
+        error = reason;
+        return release(Scan::Failed);
+    };
+    if (output_phys == 0 || input_phys == 0 || ep0_phys == 0 || data_phys == 0) {
+        return fail(kErrorDeviceMemory);
+    }
+    u8* input = pages.to_ptr(input_phys);
+    u8* data = pages.to_ptr(data_phys);
+
+    xhci::Trb completion{};
+    if (!command(xhci::make_enable_slot(), completion) ||
+        xhci::completion_code(completion) != 1) {
+        return fail(kErrorEnableSlot);
+    }
+    const u8 enabled = xhci::event_slot(completion);
+    if (enabled == 0 || enabled > slots_) {
+        return fail(kErrorEnableSlot);
+    }
+    slot = enabled;
+
+    const u16 ep0_max_packet = speed == 1 ? 8 : xhci::default_ep0_max_packet(speed);
+    const EndpointSetup ep0{1, kEndpointControl, ep0_max_packet, 0, ep0_phys, 8, 0};
+    build_input_context(input, context_size_, speed, port, 1, 1u | (1u << 1), ep0);
+    dcbaa_[slot] = output_phys;
+    if (!command(xhci::make_address_device(input_phys, slot, false), completion) ||
+        xhci::completion_code(completion) != 1) {
+        return fail(kErrorAddressDevice);
+    }
+    delay_us(kAddressRecoveryUs);
+
+    xhci::ProducerRing ep0_ring;
+    ep0_ring.init(reinterpret_cast<xhci::Trb*>(pages.to_ptr(ep0_phys)), kRingTrbs, ep0_phys);
+
+    const ControlResult device = control_transfer(
+        slot, ep0_ring, data_phys, get_descriptor(kDescriptorDevice, 0, 8));
+    if (!device.ok || device.received < 8) {
+        return fail(kErrorDeviceDescriptor);
+    }
+    const u8 device_class = data[4];
+    if (speed == 1 && data[7] != ep0_max_packet) {
+        const u64 dequeue = ep0_ring.physical_of(ep0_ring.enqueue_index());
+        const EndpointSetup updated{1, kEndpointControl, data[7], 0, dequeue, 8, 0};
+        build_input_context(input, context_size_, speed, port, 1, 1u << 1, updated);
+        if (!command(xhci::make_evaluate_context(input_phys, slot), completion) ||
+            xhci::completion_code(completion) != 1) {
+            return fail(kErrorEvaluateContext);
+        }
+    }
+
+    const ControlResult header = control_transfer(
+        slot, ep0_ring, data_phys, get_descriptor(kDescriptorConfiguration, 0, 9));
+    if (!header.ok || header.received < 9) {
+        return fail(kErrorConfigurationDescriptor);
+    }
+    const u32 total = static_cast<u32>(data[2]) | (static_cast<u32>(data[3]) << 8);
+    if (total < 9 || total > kControlBufferBytes) {
+        return fail(kErrorConfigurationInvalid);
+    }
+    const ControlResult config =
+        control_transfer(slot, ep0_ring, data_phys,
+                         get_descriptor(kDescriptorConfiguration, 0, static_cast<u16>(total)));
+    if (!config.ok || config.received < total) {
+        return fail(kErrorConfigurationDescriptor);
+    }
+
+    xhci::KeyboardInterface info{};
+    HidDevice* hid = nullptr;
+    u8 protocol = 0;
+    if (keyboard_.state == HidDevice::State::Absent &&
+        xhci::find_boot_hid(data, config.received, xhci::kKeyboardProtocol, info)) {
+        hid = &keyboard_;
+        protocol = xhci::kKeyboardProtocol;
+    } else if (mouse_.state == HidDevice::State::Absent &&
+               xhci::find_boot_hid(data, config.received, xhci::kMouseProtocol, info)) {
+        hid = &mouse_;
+        protocol = xhci::kMouseProtocol;
+    } else {
+        const MassStorageInterface storage = find_mass_storage(data, config.received);
+        if (!storage.found || storage_count_ == kMaxStorage) {
+            return release(device_class == 9 ? Scan::OnlyHub : Scan::NoKeyboard);
+        }
+        StorageDevice& found = storage_[storage_count_];
+        found = StorageDevice{};
+        found.owner = this;
+        found.port = port;
+        found.slot = slot;
+        found.speed = speed;
+        found.input_phys = input_phys;
+        found.input = input;
+        found.ep0_phys = ep0_phys;
+        found.ep0 = ep0_ring;
+        found.data_phys = data_phys;
+        found.data = data;
+        if (!configure_storage(found, storage)) {
+            const u64 rings[] = {found.in.ring_phys, found.out.ring_phys};
+            found = StorageDevice{};
+            error = kErrorStorageSetup;
+            if (!disable_slot(slot)) {
+                return Scan::Failed;
+            }
+            slot = 0;
+            for (u64 ring : rings) {
+                if (ring != 0) {
+                    pages.free_pages(ring, 1);
+                }
+            }
+            return release(Scan::Failed);
+        }
+        ++storage_count_;
+        return Scan::NoKeyboard;
+    }
+
+    const ControlResult configured = control_transfer(
+        slot, ep0_ring, data_phys, set_configuration(info.configuration_value));
+    if (!configured.ok) {
+        return fail(kErrorSetConfiguration);
+    }
+    const ControlResult boot_protocol = control_transfer(
+        slot, ep0_ring, data_phys, SetupPacket{0x21, 0x0B, 0, info.interface_number, 0});
+    if (!boot_protocol.ok) {
+        return fail(kErrorSetProtocol);
+    }
+    // A boot HID device may stall SET_IDLE; EP0 is recovered by the failed transfer.
+    control_transfer(slot, ep0_ring, data_phys,
+                     SetupPacket{0x21, 0x0A, 0, info.interface_number, 0});
+
+    const u64 ring_phys = pages.alloc_pages(1);
+    const u64 report_phys = pages.alloc_pages(1);
+    if (ring_phys == 0 || report_phys == 0) {
+        return fail(kErrorDeviceMemory);
+    }
+    const u16 endpoint_max = info.max_packet & 0x7FFu;
+    const u16 min_report = protocol == xhci::kKeyboardProtocol ? 8 : 3;
+    if (endpoint_max < min_report) {
+        return fail(kErrorConfigurationInvalid);
+    }
+    const u16 report_bytes = xhci::interrupt_transfer_length(info.max_packet);
+    const u8 dci = static_cast<u8>(2 * (info.endpoint_address & 0x0Fu) + 1);
+    const EndpointSetup endpoint{dci, kEndpointInterruptIn, endpoint_max,
+                                 xhci::endpoint_interval(speed, info.interval), ring_phys,
+                                 endpoint_max, endpoint_max};
+    build_input_context(input, context_size_, speed, port, dci, 1u | (1u << dci), endpoint);
+    if (!command(xhci::make_configure_endpoint(input_phys, slot), completion) ||
+        xhci::completion_code(completion) != 1) {
+        return fail(kErrorConfigureEndpoint);
+    }
+
+    hid->port = port;
+    hid->slot = slot;
+    hid->dci = dci;
+    hid->protocol = protocol;
+    hid->report_bytes = report_bytes;
+    hid->ring.init(reinterpret_cast<xhci::Trb*>(pages.to_ptr(ring_phys)), kRingTrbs,
+                   ring_phys);
+    hid->report = pages.to_ptr(report_phys);
+    hid->report_phys = report_phys;
+    hid->queue.clear();
+    // The transfers are queued only once every port is enumerated: one a
+    // key or a move completed meanwhile would end in another device's
+    // event loop, unseen.
+    hid->state = HidDevice::State::Ready;
+    return protocol == xhci::kKeyboardProtocol ? Scan::Keyboard : Scan::NoKeyboard;
+}
+
+// Selects the configuration and the interface setting, asks for the number
+// of logical units and adds both bulk endpoints, each on a ring of its own
+// page.
+bool Xhci::configure_storage(StorageDevice& device, const MassStorageInterface& info) {
+    if (!control_transfer(device.slot, device.ep0, device.data_phys,
+                          set_configuration(info.config_value))
+             .ok) {
+        return false;
+    }
+    if (info.alt_setting != 0 &&
+        !control_transfer(device.slot, device.ep0, device.data_phys,
+                          SetupPacket{0x01, 11, info.alt_setting, info.interface_number, 0})
+             .ok) {
+        return false;
+    }
+    // A device with one logical unit may stall GET_MAX_LUN.
+    device.max_lun = 0;
+    const ControlResult lun = control_transfer(device.slot, device.ep0, device.data_phys,
+                                               get_max_lun(info.interface_number));
+    if (lun.ok && lun.received >= 1) {
+        device.max_lun = device.data[0] & 0x0Fu;
+    }
+    device.interface_number = info.interface_number;
+
+    // The device descriptor names the vendor and the product.
+    const ControlResult descriptor = control_transfer(
+        device.slot, device.ep0, device.data_phys, get_descriptor(kDescriptorDevice, 0, 18));
+    DeviceDescriptor parsed;
+    if (descriptor.ok && parse_device_descriptor(device.data, descriptor.received, parsed)) {
+        device.vendor = parsed.vendor;
+        device.product = parsed.product;
+    }
+
+    device.in.address = info.bulk_in_ep;
+    device.in.dci = xhci::endpoint_dci(info.bulk_in_ep);
+    device.in.max_packet = xhci::bulk_max_packet(info.bulk_in_max_packet, device.speed);
+    device.out.address = info.bulk_out_ep;
+    device.out.dci = xhci::endpoint_dci(info.bulk_out_ep);
+    device.out.max_packet = xhci::bulk_max_packet(info.bulk_out_max_packet, device.speed);
+    // Only SuperSpeed endpoints burst.
+    if (device.speed >= 4) {
+        device.in.burst = info.bulk_in_burst > 15 ? 15 : info.bulk_in_burst;
+        device.out.burst = info.bulk_out_burst > 15 ? 15 : info.bulk_out_burst;
+    }
+    StorageDevice::Bulk* const bulks[] = {&device.in, &device.out};
+    for (StorageDevice::Bulk* bulk : bulks) {
+        bulk->ring_phys = ring_pages_ != nullptr ? ring_pages_->alloc_pages(1) : 0;
+        if (bulk->ring_phys == 0 || (!ac64_ && bulk->ring_phys + kPageBytes > kFourGiB)) {
+            return false;
+        }
+        bulk->ring.init(reinterpret_cast<xhci::Trb*>(ring_pages_->to_ptr(bulk->ring_phys)),
+                        kRingTrbs, bulk->ring_phys);
+    }
+    const u32 add = (1u << device.in.dci) | (1u << device.out.dci);
+    if (!configure_bulk(device, 0, add)) {
+        return false;
+    }
+    device.present = true;
+    return true;
+}
+
+// Runs a Configure Endpoint command that drops and adds the bulk endpoints
+// in the masks, with each added one starting at the beginning of its ring.
+bool Xhci::configure_bulk(StorageDevice& device, u32 drop, u32 add) {
+    u8* input = device.input;
+    __builtin_memset(input, 0, kPageBytes);
+    u32* control = reinterpret_cast<u32*>(input);
+    control[0] = drop;
+    // The slot context comes along, as some controllers require.
+    control[1] = add | 1u;
+    const u8 entries = device.in.dci > device.out.dci ? device.in.dci : device.out.dci;
+    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size_), device.speed,
+                            entries, device.port);
+    StorageDevice::Bulk* const bulks[] = {&device.in, &device.out};
+    for (StorageDevice::Bulk* bulk : bulks) {
+        if ((add & (1u << bulk->dci)) == 0) {
+            continue;
+        }
+        xhci::EndpointConfig config;
+        config.type = (bulk->address & 0x80u) != 0 ? xhci::kEndpointTypeBulkIn
+                                                   : xhci::kEndpointTypeBulkOut;
+        config.max_packet = bulk->max_packet;
+        config.max_burst = bulk->burst;
+        config.dequeue = bulk->ring.physical_of(bulk->ring.enqueue_index());
+        config.average_trb = kBulkAverageTrb;
+        xhci::fill_endpoint_context(context_dwords(input, bulk->dci, context_size_), config);
+    }
+    xhci::Trb completion{};
+    return command(xhci::make_configure_endpoint(device.input_phys, device.slot), completion) &&
+           xhci::completion_code(completion) == xhci::kCompletionSuccess;
+}
+
+// Puts the host side of a bulk endpoint back to its start: a halted one is
+// reset, a running one stopped, which cancels whatever TD it was on; then
+// the endpoint is dropped and added again on its emptied ring, which also
+// restarts its data toggle or sequence number, as CLEAR_FEATURE(HALT) does
+// on the device side.
+bool Xhci::reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint) {
+    xhci::Trb completion{};
+    // Either command may find the endpoint in the other state, or already
+    // stopped, and fail with a context state error; that is fine.
+    if (endpoint.halted) {
+        command(xhci::make_reset_endpoint(device.slot, endpoint.dci), completion);
+    } else {
+        command(xhci::make_stop_endpoint(device.slot, endpoint.dci), completion);
+    }
+    u64 saved = lock_.lock(cpu_number());
+    completions_.disarm(device.slot, endpoint.dci);
+    lock_.unlock(saved);
+    // The endpoint is stopped now, so its ring is the host's alone.
+    xhci::Trb* trbs = reinterpret_cast<xhci::Trb*>(ring_pages_->to_ptr(endpoint.ring_phys));
+    __builtin_memset(trbs, 0, kPageBytes);
+    endpoint.ring.init(trbs, kRingTrbs, endpoint.ring_phys);
+    const u32 mask = 1u << endpoint.dci;
+    const bool ok = configure_bulk(device, mask, mask);
+    endpoint.halted = !ok;
+    return ok;
+}
+
+bool Xhci::storage_pipe(u32 index, UsbPipe& out) {
+    if (index >= storage_count_ || !storage_[index].present) {
+        return false;
+    }
+    StorageDevice& device = storage_[index];
+    out = UsbPipe{};
+    out.ctx = &device;
+    out.control = &pipe_control;
+    out.bulk = &pipe_bulk;
+    out.clear_halt = &pipe_clear_halt;
+    out.dma_limit = ac64_ ? ~u64{0} : kFourGiB;
+    out.max_bulk = static_cast<u32>(xhci::kTrbBoundary * (xhci::kMaxTdTrbs - 1));
+    out.vendor = device.vendor;
+    out.product = device.product;
+    out.interface_number = device.interface_number;
+    out.bulk_in = device.in.address;
+    out.bulk_out = device.out.address;
+    out.max_lun = device.max_lun;
+    out.host = "xhci";
+    return true;
+}
+
+UsbXfer Xhci::storage_control(StorageDevice& device, const SetupPacket& setup, u8* data,
+                              u32& transferred) {
+    transferred = 0;
+    if (!device.present || setup.length > kControlBufferBytes ||
+        (setup.length != 0 && data == nullptr)) {
+        return UsbXfer::Error;
+    }
+    const bool in = (setup.request_type & 0x80u) != 0;
+    if (!in && setup.length != 0) {
+        __builtin_memcpy(device.data, data, setup.length);
+    }
+    const ControlResult result = control_transfer(device.slot, device.ep0, device.data_phys, setup);
+    if (!result.ok) {
+        // EP0 is recovered either way, and a control request a device does
+        // not support is answered with a STALL; the two are not told apart.
+        return UsbXfer::Stall;
+    }
+    transferred = result.received;
+    if (in && transferred != 0) {
+        __builtin_memcpy(data, device.data, transferred);
+    }
+    return UsbXfer::Ok;
+}
+
+UsbXfer Xhci::storage_bulk(StorageDevice& device, bool in, u64 phys, u32 length,
+                           u32& transferred) {
+    transferred = 0;
+    StorageDevice::Bulk& endpoint = in ? device.in : device.out;
+    if (!device.present) {
+        return UsbXfer::Error;
+    }
+    if (endpoint.halted) {
+        return UsbXfer::Stall;
+    }
+    if (!ac64_ && (phys >= kFourGiB || length > kFourGiB - phys)) {
+        return UsbXfer::Error;
+    }
+    xhci::Trb td[xhci::kMaxTdTrbs] = {};
+    const u32 count =
+        xhci::build_bulk_td(phys, length, endpoint.max_packet, in, td, xhci::kMaxTdTrbs);
+    if (count == 0) {
+        return UsbXfer::Error;
+    }
+    u64 saved = lock_.lock(cpu_number());
+    const u32 first = static_cast<u32>(endpoint.ring.enqueue_index());
+    bool queued = true;
+    for (u32 i = 0; i < count && queued; ++i) {
+        queued = endpoint.ring.push(td[i]);
+    }
+    queued = queued && completions_.arm(device.slot, endpoint.dci, endpoint.ring.base_physical(),
+                                        endpoint.ring.trb_count(), first, count, true);
+    if (queued) {
+        memory_fence();
+        doorbells_[device.slot] = endpoint.dci;
+    }
+    lock_.unlock(saved);
+    if (!queued) {
+        return UsbXfer::Error;
+    }
+
+    xhci::TransferCompletion done;
+    if (!wait_transfer(device.slot, endpoint.dci, kBulkTimeoutUs, done)) {
+        reset_bulk(device, endpoint);
+        return UsbXfer::Timeout;
+    }
+    if (done.code == xhci::kCompletionSuccess || done.code == xhci::kCompletionShortPacket) {
+        transferred = xhci::td_bytes_done(td, count, done.offset, done.residue);
+        return UsbXfer::Ok;
+    }
+    // A STALL, a babble or a transaction error the controller gave up on
+    // retrying: the endpoint is halted until clear_halt resets it.
+    endpoint.halted = true;
+    if (done.code == xhci::kCompletionStall) {
+        transferred = xhci::td_bytes_done(td, count, done.offset, done.residue);
+        return UsbXfer::Stall;
+    }
+    return UsbXfer::Error;
+}
+
+bool Xhci::storage_clear_halt(StorageDevice& device, u8 endpoint) {
+    StorageDevice::Bulk* bulk = nullptr;
+    if (endpoint == device.in.address) {
+        bulk = &device.in;
+    } else if (endpoint == device.out.address) {
+        bulk = &device.out;
+    }
+    if (bulk == nullptr || !device.present) {
+        return false;
+    }
+    const bool host = reset_bulk(device, *bulk);
+    const bool cleared =
+        control_transfer(device.slot, device.ep0, device.data_phys, clear_endpoint_halt(endpoint))
+            .ok;
+    return host && cleared;
+}
+
 Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
     error = nullptr;
     keyboard_ = HidDevice{};
     mouse_ = HidDevice{};
+    storage_count_ = 0;
+    ring_pages_ = &pages;
     bool hub = false;
     const char* failure = nullptr;
     // Ports report their devices late after Run; one window covers them all.
@@ -858,13 +1345,8 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
         u32 status = read32(operational_, offset);
         bool reported = false;
         while ((status & kPortConnected) == 0 && !reported && !expired(detect)) {
-            xhci::Trb event{};
-            while (poll_event(event)) {
-                if (xhci::event_type(event) == xhci::kTrbPortStatusChangeEvent &&
-                    static_cast<u32>(xhci::port_id(event)) == port) {
-                    reported = true;
-                }
-            }
+            drain_if_free();
+            reported = take_port_change(port);
             cpu_pause();
             status = read32(operational_, offset);
         }
@@ -876,8 +1358,7 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
             continue;
         }
         const char* port_error = nullptr;
-        const Scan result =
-            enumerate_port(*this, port, speed, pages, keyboard_, mouse_, port_error);
+        const Scan result = enumerate_port(port, speed, pages, port_error);
         if (result == Scan::OnlyHub) {
             hub = true;
         }
@@ -886,19 +1367,25 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
         }
     }
     if (keyboard_.state == HidDevice::State::Ready) {
-        if (!queue_reports(keyboard_)) {
+        const u64 saved = lock_.lock(cpu_number());
+        bool queued = queue_reports(keyboard_);
+        if (queued && mouse_.state == HidDevice::State::Ready && !queue_reports(mouse_)) {
+            mouse_ = HidDevice{};
+        }
+        if (queued) {
+            memory_fence();
+            doorbells_[keyboard_.slot] = keyboard_.dci;
+            if (mouse_.state == HidDevice::State::Ready) {
+                doorbells_[mouse_.slot] = mouse_.dci;
+            }
+        } else {
             keyboard_ = HidDevice{};
             mouse_ = HidDevice{};
+        }
+        lock_.unlock(saved);
+        if (!queued) {
             error = kErrorDeviceMemory;
             return Scan::Failed;
-        }
-        if (mouse_.state == HidDevice::State::Ready && !queue_reports(mouse_)) {
-            mouse_ = HidDevice{};
-        }
-        memory_fence();
-        doorbells_[keyboard_.slot] = keyboard_.dci;
-        if (mouse_.state == HidDevice::State::Ready) {
-            doorbells_[mouse_.slot] = mouse_.dci;
         }
         return Scan::Keyboard;
     }
@@ -911,95 +1398,30 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
 }
 
 void Xhci::pump_events() {
-    xhci::Trb event{};
-    while (poll_event(event)) {
-        if (xhci::event_type(event) == xhci::kTrbPortStatusChangeEvent) {
-            const u32 port = xhci::port_id(event);
-            const bool key_port =
-                keyboard_.state == HidDevice::State::Ready && port == keyboard_.port;
-            const bool mouse_port =
-                mouse_.state == HidDevice::State::Ready && port == mouse_.port;
-            if (key_port || mouse_port) {
-                const u32 offset = port_offset(port);
-                const u32 status = read32(operational_, offset);
-                write32(operational_, offset, status & (kPortPower | kPortChanges));
-                if ((status & kPortConnected) == 0) {
-                    if (key_port) {
-                        keyboard_.state = HidDevice::State::Lost;
-                    }
-                    if (mouse_port) {
-                        mouse_.state = HidDevice::State::Lost;
-                    }
-                }
-            }
-            continue;
-        }
-        if (xhci::event_type(event) != xhci::kTrbTransferEvent) {
-            continue;
-        }
-        HidDevice* device = nullptr;
-        if (keyboard_.state == HidDevice::State::Ready &&
-            xhci::event_slot(event) == keyboard_.slot &&
-            xhci::event_endpoint(event) == keyboard_.dci) {
-            device = &keyboard_;
-        } else if (mouse_.state == HidDevice::State::Ready &&
-                   xhci::event_slot(event) == mouse_.slot &&
-                   xhci::event_endpoint(event) == mouse_.dci) {
-            device = &mouse_;
-        }
-        if (device == nullptr) {
-            continue;
-        }
-        const u32 code = xhci::completion_code(event);
-        if (code != 1 && code != 13) {
-            device->state = HidDevice::State::Lost;
-            continue;
-        }
-        const u32 requested = device->report_bytes;
-        const u32 residue = event.status & 0xFFFFFFu;
-        u32 length = residue < requested ? requested - residue : 1u;
-        if (length < 1u) {
-            length = 1u;
-        }
-        if (length > xhci::ReportQueue::kMaxReport) {
-            length = xhci::ReportQueue::kMaxReport;
-        }
-        // The buffer is the one the completed TRB was given, so an event
-        // missed or out of order cannot shift the stream.
-        u64 buffer_phys = 0;
-        u32 index = 0;
-        if (!device->ring.buffer_of(event.parameter, buffer_phys) ||
-            !xhci::report_buffer_index(buffer_phys, device->report_phys,
-                                       HidDevice::kBufferStride, HidDevice::kTransfers,
-                                       index)) {
-            continue;
-        }
-        const u32 offset = index * HidDevice::kBufferStride;
-        u8* const buffer = device->report + offset;
-        device->queue.push(buffer, length);
-        __builtin_memset(buffer, 0, device->report_bytes);
-        if (!device->ring.push(xhci::make_normal(device->report_phys + offset,
-                                                 device->report_bytes))) {
-            device->state = HidDevice::State::Lost;
-            continue;
-        }
-        memory_fence();
-        doorbells_[device->slot] = device->dci;
+    if (running_) {
+        drain_if_free();
     }
 }
 
 Xhci::KeyEvent Xhci::poll_hid(HidDevice& device, u8* report, u32& length) {
-    if (device.state == HidDevice::State::Absent) {
+    if (device.state == HidDevice::State::Absent || !running_) {
         return KeyEvent::None;
     }
-    pump_events();
+    // Whoever holds the lock now moves the reports into the queue; they are
+    // popped at the next poll.
+    u64 saved = 0;
+    if (!lock_.try_lock(cpu_number(), saved)) {
+        return KeyEvent::None;
+    }
+    drain_locked();
+    KeyEvent result = KeyEvent::None;
     if (device.state == HidDevice::State::Lost) {
-        return KeyEvent::Lost;
+        result = KeyEvent::Lost;
+    } else if (device.queue.pop(report, length)) {
+        result = KeyEvent::Report;
     }
-    if (!device.queue.pop(report, length)) {
-        return KeyEvent::None;
-    }
-    return KeyEvent::Report;
+    lock_.unlock(saved);
+    return result;
 }
 
 Xhci::KeyEvent Xhci::poll_keyboard(u8 report[8]) {
@@ -1013,4 +1435,3 @@ Xhci::KeyEvent Xhci::poll_keyboard(u8 report[8]) {
 }
 
 }
-

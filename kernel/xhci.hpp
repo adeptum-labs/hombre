@@ -23,11 +23,14 @@
 
 #pragma once
 
+#include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
+#include "../common/xhci_transfer.hpp"
 #include "../common/xhci_trb.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 #include "pci.hpp"
+#include "usb_pipe.hpp"
 
 namespace hombre {
 
@@ -39,7 +42,20 @@ u32 xhci_find(PciAddress* out, u32 capacity);
 // An xHCI controller brought up for polling: interrupts stay off and every
 // wait has a deadline. init() takes the controller over from the firmware,
 // resets it and leaves it running on empty command and event rings;
-// command() and poll_event() drive it from there.
+// command() and the transfers drive it from there.
+//
+// One event ring serves every endpoint, so every event goes through one
+// place, handle_event(), under the controller's lock: boot HID reports go to
+// their queues, Command Completion events to the command that waits, and
+// every other Transfer Event to the completion table, keyed by slot and
+// endpoint. Whoever holds the lock drains the ring for everyone: the timer
+// interrupt's pump, or a command or transfer that waits for its own event.
+// A waiter queues its TRBs and rings the doorbell under the lock, then lets
+// go of it and polls its table entry, draining the ring itself whenever the
+// lock is free. So a transfer completes whether the timer pumps or not, with
+// interrupts on or off, and a waiter on one processor never keeps the
+// keyboard's reports from the pump on another. Commands are one at a time,
+// under a lock of their own, and so are the transfers of one endpoint.
 //
 // The default constructor is constant, so a file-scope object needs no
 // initialisation code.
@@ -85,9 +101,47 @@ public:
         State state = State::Absent;
     };
 
+    // A USB mass storage device configured for its Bulk-Only interface.
+    struct StorageDevice {
+        struct Bulk {
+            u8 address = 0;
+            u8 dci = 0;
+            u16 max_packet = 0;
+            u8 burst = 0;
+            // The endpoint halted on an error and is not reset yet.
+            bool halted = false;
+            u64 ring_phys = 0;
+            xhci::ProducerRing ring{};
+        };
+
+        Xhci* owner = nullptr;
+        u32 port = 0;
+        u8 slot = 0;
+        u8 speed = 0;
+        u8 interface_number = 0;
+        u8 max_lun = 0;
+        u16 vendor = 0;
+        u16 product = 0;
+        Bulk in{};
+        Bulk out{};
+        u64 input_phys = 0;
+        u8* input = nullptr;
+        u64 ep0_phys = 0;
+        xhci::ProducerRing ep0{};
+        u64 data_phys = 0;
+        u8* data = nullptr;
+        // Cleared when the port reports the device gone.
+        bool present = false;
+    };
+
+    static constexpr u32 kMaxStorage = 8;
+
     // Brings the controller up. On failure returns false and points `error`
     // at a static description; on success `error` is null.
     bool init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, const char*& error);
+
+    // True once init() succeeded.
+    bool running() const { return running_; }
 
     // The number of ports HCSPARAMS1 reports.
     u32 port_count() const { return ports_; }
@@ -114,27 +168,36 @@ public:
     // second for the Command Completion event that names the queued TRB.
     // Returns false when the ring is full or the event does not arrive;
     // `completion` is only valid on true and its completion code is left to
-    // the caller.
+    // the caller. Not from an interrupt handler.
     bool command(xhci::Trb trb, xhci::Trb& completion);
-
-    // Takes the next event the controller posted and moves the event ring
-    // dequeue pointer past it. Returns false when no event is pending.
-    bool poll_event(xhci::Trb& out);
 
     // Scans every port: each connected device is reset if it sits on a USB 2
     // port, addressed, and asked for its descriptors. The first boot keyboard
     // and the first boot mouse (when a keyboard is also present) are
-    // configured and left delivering reports. `error` describes a Failed
-    // scan and is null otherwise.
+    // configured and left delivering reports; mass storage devices with a
+    // Bulk-Only interface are configured for it. Every other device has its
+    // slot disabled again. `error` describes a Failed scan and is null
+    // otherwise.
     Scan scan(PhysAllocator& pages, const char*& error);
 
-    // Pops every pending event from the event ring, routing Transfer Events to
-    // the keyboard or mouse report queues and Port Status Change events to
-    // unplug detection.
+    // Pops every pending event from the event ring and routes it, unless
+    // someone else holds the lock and does so already. For the timer
+    // interrupt as much as for task context.
     void pump_events();
 
     // Pumps pending events and pops one queued report for `device`.
     KeyEvent poll_hid(HidDevice& device, u8* report, u32& length);
+
+    // The mass storage devices scan() configured, and the pipe of one.
+    u32 storage_count() const { return storage_count_; }
+    bool storage_pipe(u32 index, UsbPipe& out);
+
+    // What the pipe of a storage device runs; see UsbPipe.
+    UsbXfer storage_control(StorageDevice& device, const SetupPacket& setup, u8* data,
+                            u32& transferred);
+    UsbXfer storage_bulk(StorageDevice& device, bool in, u64 phys, u32 length,
+                         u32& transferred);
+    bool storage_clear_halt(StorageDevice& device, u8 endpoint);
 
     // Takes one pending report from the configured keyboard.
     KeyEvent poll_keyboard(u8 report[8]);
@@ -146,9 +209,36 @@ public:
     bool mouse_present() const { return mouse_.state == HidDevice::State::Ready; }
 
 private:
+    struct ControlResult {
+        bool ok;
+        u32 received;
+    };
+
     u8 bring_up_port(u32 port);
     void set_usb3(u32 first, u32 count);
     bool is_usb3(u32 port) const;
+    Scan enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const char*& error);
+    bool configure_storage(StorageDevice& device, const MassStorageInterface& info);
+    bool configure_bulk(StorageDevice& device, u32 drop, u32 add);
+    bool reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint);
+    bool disable_slot(u8 slot);
+    ControlResult control_transfer(u8 slot, xhci::ProducerRing& ring, u64 data_phys,
+                                   const SetupPacket& setup);
+    void recover_ep0(u8 slot, xhci::ProducerRing& ring);
+
+    // Takes the next event the controller posted and moves the event ring
+    // dequeue pointer past it. Returns false when no event is pending. Only
+    // with the lock held.
+    bool poll_event(xhci::Trb& out);
+    void drain_locked();
+    void drain_if_free();
+    void handle_event(const xhci::Trb& event);
+    void handle_hid_transfer(HidDevice& device, const xhci::Trb& event);
+    void handle_port_change(u32 port);
+    bool take_port_change(u32 port);
+    // Waits until the TD armed for the endpoint is over or `timeout_us`
+    // pass. On a timeout the entry is disarmed and false returned.
+    bool wait_transfer(u8 slot, u8 dci, u64 timeout_us, xhci::TransferCompletion& out);
 
     volatile u8* operational_ = nullptr;
     volatile u8* runtime_ = nullptr;
@@ -164,8 +254,23 @@ private:
     u32 ports_ = 0;
     u32 context_size_ = 32;
     u32 usb3_ports_[8] = {};
+    bool ac64_ = false;
+    bool running_ = false;
     HidDevice keyboard_{};
     HidDevice mouse_{};
+
+    IrqSpinLock<> lock_{};
+    SpinLock command_lock_{};
+    xhci::CompletionTable completions_{};
+    u64 command_wait_ = 0;
+    xhci::Trb command_result_{};
+    bool command_done_ = false;
+    // Ports whose Port Status Change event came and was not yet looked at.
+    u32 port_changes_[8] = {};
+    StorageDevice storage_[kMaxStorage]{};
+    // Where the bulk rings come from, as scan() was given.
+    PhysAllocator* ring_pages_ = nullptr;
+    u32 storage_count_ = 0;
 };
 
 }
