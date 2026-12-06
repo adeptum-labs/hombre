@@ -34,13 +34,21 @@ constexpr i32 min_i32(i32 a, i32 b) { return a < b ? a : b; }
 
 constexpr i32 max_i32(i32 a, i32 b) { return a > b ? a : b; }
 
+struct ThemePictures;
+
 // The pens the modern look draws in on a screen of depth planes: a chrome pen
-// of chrome_palette.hpp through its place on that screen.
+// of chrome_palette.hpp through its place on that screen, and the theme whose
+// pictures it draws. kCurrentTheme is the theme in force when the picture is
+// drawn; a preview of another theme names that theme instead.
 struct Look {
     u32 depth;
+    u8 theme = kCurrentTheme;
 
     constexpr u8 operator()(u8 chrome_pen) const { return physical_pen(chrome_pen, depth); }
 };
+
+// The pictures of the theme of a look.
+const ThemePictures& pictures(const Look&);
 
 i32 rounded_inset(i32 d, i32 radius);
 

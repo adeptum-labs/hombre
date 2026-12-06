@@ -97,46 +97,46 @@ void set_theme(Theme value) {
 void os4_face(const Surface& surface, const Look& look, const Rect& box, Os4State state,
               bool face_rows) {
     const NineSlice& slice =
-        face_rows ? (state == Os4State::Normal     ? themes::os4::face_normal
-                     : state == Os4State::Pressed  ? themes::os4::face_pressed
-                                                   : themes::os4::face_selected)
-                  : (state == Os4State::Normal     ? themes::os4::face_normal_plain
-                     : state == Os4State::Pressed  ? themes::os4::face_pressed_plain
-                                                   : themes::os4::face_selected_plain);
+        face_rows ? (state == Os4State::Normal     ? pictures(look).os4.face_normal
+                     : state == Os4State::Pressed  ? pictures(look).os4.face_pressed
+                                                   : pictures(look).os4.face_selected)
+                  : (state == Os4State::Normal     ? pictures(look).os4.face_normal_plain
+                     : state == Os4State::Pressed  ? pictures(look).os4.face_pressed_plain
+                                                   : pictures(look).os4.face_selected_plain);
     paint_nine_slice(surface, slice, box, look, 0);
 }
 
 void os4_field(const Surface& surface, const Look& look, const Rect& box, bool has_paper,
                u8 paper) {
-    paint_nine_slice(surface, has_paper ? themes::os4::field : themes::os4::field_plain, box,
-                     look, paper);
+    const Os4Pictures& os4 = pictures(look).os4;
+    paint_nine_slice(surface, has_paper ? os4.field : os4.field_plain, box, look, paper);
 }
 
 void os4_sunken(const Surface& surface, const Look& look, const Rect& box, bool has_paper,
                 u8 paper) {
-    paint_nine_slice(surface, has_paper ? themes::os4::sunken : themes::os4::sunken_plain, box,
-                     look, paper);
+    const Os4Pictures& os4 = pictures(look).os4;
+    paint_nine_slice(surface, has_paper ? os4.sunken : os4.sunken_plain, box, look, paper);
 }
 
 void os4_knob(const Surface& surface, const Look& look, const Rect& box, bool along_x,
               bool held) {
     const NineSlice& slice =
-        along_x ? (held ? themes::os4::knob_x_held : themes::os4::knob_x)
-                : (held ? themes::os4::knob_y_held : themes::os4::knob_y);
+        along_x ? (held ? pictures(look).os4.knob_x_held : pictures(look).os4.knob_x)
+                : (held ? pictures(look).os4.knob_y_held : pictures(look).os4.knob_y);
     paint_nine_slice(surface, slice, box, look, 0);
     const i32 w = box.x1 - box.x0 + 1;
     const i32 h = box.y1 - box.y0 + 1;
     if (w < 4 || h < 4) {
         return;
     }
-    paint_nine_slice(surface, themes::os4::knob_bevel, box, look, 0);
+    paint_nine_slice(surface, pictures(look).os4.knob_bevel, box, look, 0);
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
     if (along_x && w >= 12 && h >= 6) {
-        paint_nine_slice(surface, themes::os4::knob_grip_x,
+        paint_nine_slice(surface, pictures(look).os4.knob_grip_x,
                          Rect{cx - 2, cy - 1, cx + 2, cy + 1}, look, 0);
     } else if (!along_x && h >= 12 && w >= 6) {
-        paint_nine_slice(surface, themes::os4::knob_grip_y,
+        paint_nine_slice(surface, pictures(look).os4.knob_grip_y,
                          Rect{cx - 1, cy - 2, cx + 1, cy + 2}, look, 0);
     }
 }
@@ -179,12 +179,11 @@ void el_prop_knob(const Surface& surface, const Look& look, const Rect& knob, bo
     }
 }
 
-u8 os4_bar_pen(u32 row, u32 rows, bool active) {
-    const NineSlice& slice =
-        active ? themes::os4::bar_active : themes::os4::bar_inactive;
+u8 os4_bar_pen(u32 row, u32 rows, bool active, u8 theme) {
+    const Os4Pictures& os4 = pictures(Look{0, theme}).os4;
+    const NineSlice& slice = active ? os4.bar_active : os4.bar_inactive;
     if (rows < 3) {
-        const NineSlice& short_bar =
-            active ? themes::os4::bar_active_short : themes::os4::bar_inactive_short;
+        const NineSlice& short_bar = active ? os4.bar_active_short : os4.bar_inactive_short;
         return chrome_pen_of_role(short_bar.pixels[0]);
     }
     u32 source = 0;
@@ -198,15 +197,14 @@ u8 os4_bar_pen(u32 row, u32 rows, bool active) {
 
 void os4_bar(const Surface& surface, const Look& look, const Rect& box, bool active) {
     paint_nine_slice(surface,
-                     active ? themes::os4::bar_active : themes::os4::bar_inactive, box,
+                     active ? pictures(look).os4.bar_active : pictures(look).os4.bar_inactive, box,
                      look, 0);
 }
 
 void os4_sheet(const Surface& surface, const Look& look, const Rect& box, u8 line,
                bool pressed) {
-    paint_nine_slice(surface,
-                     pressed ? themes::os4::sheet_pressed : themes::os4::sheet_normal, box,
-                     look, line);
+    const Os4Pictures& os4 = pictures(look).os4;
+    paint_nine_slice(surface, pressed ? os4.sheet_pressed : os4.sheet_normal, box, look, line);
 }
 
 void os4_size(const Surface& surface, const Look& look, const Rect& box) {
@@ -216,7 +214,7 @@ void os4_size(const Surface& surface, const Look& look, const Rect& box) {
     if (right < 6 || bottom < 6) {
         return;
     }
-    paint_nine_slice(surface, themes::os4::size_gadget,
+    paint_nine_slice(surface, pictures(look).os4.size_gadget,
                      Rect{right - 6, bottom - 6, right, bottom}, look, 0);
 }
 
@@ -291,7 +289,7 @@ void el_face(const Surface& surface, const Look& look, const Rect& box, ElState 
 }
 
 void el_field(const Surface& surface, const Look& look, const Rect& box) {
-    paint_nine_slice(surface, themes::elementary::field, box, look, 0);
+    paint_nine_slice(surface, pictures(look).elementary.field, box, look, 0);
 }
 
 i32 pill_inset(i32 d) { return d == 0 ? 2 : d == 1 ? 1 : 0; }
@@ -299,12 +297,12 @@ i32 pill_inset(i32 d) { return d == 0 ? 2 : d == 1 ? 1 : 0; }
 void paint_circle11(const Surface& surface, const Look& look, i32 x, i32 y, u8 ring, u8 face,
                     ElAa aa) {
     const u8 pens[kCallerPens] = {ring, face, static_cast<u8>(aa.has ? aa.pen : 0), 0};
-    paint_nine_slice(surface, themes::elementary::circle11, Rect{x, y, x + 10, y + 10}, look,
+    paint_nine_slice(surface, pictures(look).elementary.circle11, Rect{x, y, x + 10, y + 10}, look,
                      pens);
 }
 
 void paint_xmark(const Surface& surface, const Look& look, i32 x, i32 y, u8 pen) {
-    paint_nine_slice(surface, themes::elementary::xmark, Rect{x, y, x + 4, y + 4}, look,
+    paint_nine_slice(surface, pictures(look).elementary.xmark, Rect{x, y, x + 4, y + 4}, look,
                      pen);
 }
 
@@ -425,12 +423,12 @@ void classic_tab(const Surface& surface, const TabPens& pens, const Tab& tab) {
     }
 }
 
-u8 hombre_tab_pen(u32 row, u32 rows, bool lit) {
+u8 hombre_tab_pen(u32 row, u32 rows, bool lit, u8 theme) {
     if (rows == 0) {
         return 0;
     }
-    const NineSlice& slice =
-        lit ? themes::hombre::tab_active : themes::hombre::tab_inactive;
+    const HombrePictures& hombre = pictures(Look{0, theme}).hombre;
+    const NineSlice& slice = lit ? hombre.tab_active : hombre.tab_inactive;
     return chrome_pen_of_role(slice.pixels[(row * slice.height) / rows]);
 }
 
@@ -443,7 +441,7 @@ void hombre_tab(const Surface& surface, const Look& look, const Tab& tab) {
     const i32 n = tab.box.y1 - top;
     for (i32 i = 0; i < n; ++i) {
         const u8 pen =
-            hombre_tab_pen(static_cast<u32>(i), static_cast<u32>(n), lit);
+            hombre_tab_pen(static_cast<u32>(i), static_cast<u32>(n), lit, look.theme);
         fill(surface, i == 0 ? x0 + 2 : x0 + 1, top + 1 + i, i == 0 ? x1 - 2 : x1 - 1,
              top + 1 + i, look(pen));
     }
@@ -516,7 +514,7 @@ void paint_tab_strip(const Surface& surface, const Look& look, Skin skin, const 
     } else if (skin == Skin::Hombre) {
         fill(surface, x0, s0, x1, s0, look(kFrameDark));
     } else if (skin == Skin::OS4) {
-        paint_nine_slice(surface, themes::os4::tab_strip, Rect{x0, s0, x1, s0 + 2}, look,
+        paint_nine_slice(surface, pictures(look).os4.tab_strip, Rect{x0, s0, x1, s0 + 2}, look,
                          0);
     }
 }

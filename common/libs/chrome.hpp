@@ -167,6 +167,7 @@ struct WindowChrome {
     BarButton pressed = BarButton::None;  // the bar button the pointer holds down
     Metrics metrics{};
     DrawInfoPens pens{};
+    u8 theme = kCurrentTheme;  // the theme whose pictures the window draws
 };
 
 struct PropChrome {
@@ -175,6 +176,7 @@ struct PropChrome {
     u16 pflags = 0;
     u16 gflags = 0;
     DrawInfoPens pens{};
+    u8 theme = kCurrentTheme;  // the theme whose pictures the knob draws
 };
 
 // One menu strip in menu mode: the bar titles, the open title's drop-down

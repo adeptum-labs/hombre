@@ -32,6 +32,13 @@
 
 namespace hombre::chrome {
 
+static_assert(kThemePictureCount == kThemeCount, "a picture set for every theme");
+
+const ThemePictures& pictures(const Look& look) {
+    const u32 id = look.theme == kCurrentTheme ? static_cast<u32>(theme()) : look.theme;
+    return kThemePictures[id < kThemePictureCount ? id : 0];
+}
+
 i32 rounded_inset(i32 d, i32 radius) {
     if (radius >= 2) {
         if (d == 0) {
@@ -109,8 +116,8 @@ void draw_rounded_outline(const Surface& surface, const Rect& box, i32 radius, u
 void draw_bar_button_body(const Surface& surface, const Look& look, const Rect& box,
                           bool pressed) {
     paint_nine_slice(surface,
-                     pressed ? themes::hombre::button_body_pressed
-                             : themes::hombre::button_body,
+                     pressed ? pictures(look).hombre.button_body_pressed
+                             : pictures(look).hombre.button_body,
                      Rect{box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1}, look, 0);
     draw_rounded_outline(surface, box, kBarButtonRadius, look(kFrameDark));
 }
@@ -131,7 +138,7 @@ void draw_close_button(const Surface& surface, const Look& look, const Metrics& 
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
     const u8 pens[kCallerPens] = {line, face, 0, 0};
-    paint_nine_slice(surface, themes::hombre::close_glyph,
+    paint_nine_slice(surface, pictures(look).hombre.close_glyph,
                      Rect{cx - 3, cy - 2, cx + 3, cy + 2}, look, pens);
 }
 
@@ -144,8 +151,8 @@ void draw_zoom_button(const Surface& surface, const Look& look, const Rect& box,
         static_cast<u8>(pressed ? kFrameLight : (active ? kFrameDark : kTitleInactive));
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    paint_nine_slice(surface,
-                     pressed ? themes::hombre::zoom_pressed : themes::hombre::zoom_normal,
+    const HombrePictures& hombre = pictures(look).hombre;
+    paint_nine_slice(surface, pressed ? hombre.zoom_pressed : hombre.zoom_normal,
                      Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look, line);
 }
 
@@ -208,7 +215,7 @@ void draw_knob(const Surface& surface, const Look& look, const Rect& knob, u16 p
             gx1 = cx + 2;
         }
         if (gx0 <= gx1) {
-            paint_nine_slice(surface, themes::hombre::grip_horizontal,
+            paint_nine_slice(surface, pictures(look).hombre.grip_horizontal,
                              Rect{gx0, cy - 2, gx1, cy + 2}, look, 0);
         }
     } else if (horiz_only && kw >= 12) {
@@ -219,18 +226,18 @@ void draw_knob(const Surface& surface, const Look& look, const Rect& knob, u16 p
             gy1 = cy + 2;
         }
         if (gy0 <= gy1) {
-            paint_nine_slice(surface, themes::hombre::grip_vertical,
+            paint_nine_slice(surface, pictures(look).hombre.grip_vertical,
                              Rect{cx - 2, gy0, cx + 2, gy1}, look, 0);
         }
     }
 }
 
-u8 modern_bar_pen(u32 row, u32 rows, bool active) {
+u8 modern_bar_pen(const Look& look, u32 row, u32 rows, bool active) {
     if (rows == 0) {
         return active ? kActiveBar0 : kInactiveBar0;
     }
-    const NineSlice& slice =
-        active ? themes::hombre::bar_active : themes::hombre::bar_inactive;
+    const HombrePictures& hombre = pictures(look).hombre;
+    const NineSlice& slice = active ? hombre.bar_active : hombre.bar_inactive;
     return chrome_pen_of_role(slice.pixels[(row * slice.height) / rows]);
 }
 
@@ -259,7 +266,7 @@ void draw_modern_bar(const Surface& surface, const Look& look, const WindowChrom
         const i32 row_left = (rounded && y == 2) ? 2 : left;
         const i32 row_right = (rounded && y == 2) ? w.width - 3 : right;
         fill(surface, row_left, y, row_right, y,
-             look(modern_bar_pen(static_cast<u32>(y - 2), rows, w.active)));
+             look(modern_bar_pen(look, static_cast<u32>(y - 2), rows, w.active)));
     }
     fill(surface, left, line, right, line, look(kFrameDark));
 
@@ -327,7 +334,7 @@ void draw_modern_frame(const Surface& surface, const Look& look, const WindowChr
 
         if ((w.flags & ndk::WFLG_SIZEGADGET) != 0) {
             draw_size_gadget(surface, look, w.width, w.height, kFrameDark,
-                             themes::hombre::size_gadget);
+                             pictures(look).hombre.size_gadget);
         }
     }
 }
@@ -344,8 +351,8 @@ void draw_depth_button(const Surface& surface, const Look& look, i32 width,
         static_cast<u8>(pressed ? kFrameLight : (active ? kFrameDark : kTitleInactive));
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    paint_nine_slice(surface,
-                     pressed ? themes::hombre::depth_pressed : themes::hombre::depth_normal,
+    const HombrePictures& hombre = pictures(look).hombre;
+    paint_nine_slice(surface, pressed ? hombre.depth_pressed : hombre.depth_normal,
                      Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look, line);
 }
 
@@ -506,7 +513,7 @@ void paint_window_interior(const Surface& surface, const WindowChrome& w, const 
 }
 
 void paint_modern_bar(const Surface& surface, const WindowChrome& w, const Title& title) {
-    draw_modern_bar(surface, Look{surface.depth}, w, title);
+    draw_modern_bar(surface, Look{surface.depth, w.theme}, w, title);
 }
 
 void paint_modern_window(const Surface& surface, const WindowChrome& w, const Title& title,
@@ -516,7 +523,7 @@ void paint_modern_window(const Surface& surface, const WindowChrome& w, const Ti
     }
     const bool rounded = window_rounded(w, Skin::Hombre);
     paint_window_clear(surface, w, keep, Skin::Hombre);
-    draw_modern_frame(surface, Look{surface.depth}, w, title, rounded);
+    draw_modern_frame(surface, Look{surface.depth, w.theme}, w, title, rounded);
     paint_window_interior(surface, w, keep);
 }
 
@@ -524,7 +531,7 @@ void paint_modern_prop(const Surface& surface, const PropChrome& g) {
     if (g.box.x1 < g.box.x0 || g.box.y1 < g.box.y0) {
         return;
     }
-    const Look look{surface.depth};
+    const Look look{surface.depth, g.theme};
     const bool borderless = (g.pflags & ndk::PROPBORDERLESS) != 0;
 
     fill(surface, g.box.x0, g.box.y0, g.box.x1, g.box.y1, look(kTrack));
@@ -555,7 +562,7 @@ void os4_depth_button(const Surface& surface, const Look& look, i32 width,
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
     paint_nine_slice(surface,
-                     pressed ? themes::os4::depth_pressed : themes::os4::depth_normal,
+                     pressed ? pictures(look).os4.depth_pressed : pictures(look).os4.depth_normal,
                      Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look,
                      active ? kFrameDark : kTitleInactive);
 }
@@ -564,7 +571,8 @@ void os4_zoom_button(const Surface& surface, const Look& look, const Rect& box, 
                      bool pressed) {
     const i32 cx = (box.x0 + box.x1) / 2;
     const i32 cy = (box.y0 + box.y1) / 2;
-    paint_nine_slice(surface, pressed ? themes::os4::zoom_pressed : themes::os4::zoom_normal,
+    const Os4Pictures& os4 = pictures(look).os4;
+    paint_nine_slice(surface, pressed ? os4.zoom_pressed : os4.zoom_normal,
                      Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look,
                      active ? kFrameDark : kTitleInactive);
 }
@@ -576,7 +584,7 @@ void el_depth_button(const Surface& surface, const Look& look, i32 width,
     const i32 cy = (box.y0 + box.y1) / 2;
     const u8 line =
         static_cast<u8>(pressed ? kActiveBar4 : (active ? kFrameDark : kKnob2));
-    paint_nine_slice(surface, themes::elementary::depth_button,
+    paint_nine_slice(surface, pictures(look).elementary.depth_button,
                      Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look, line);
 }
 
@@ -586,7 +594,7 @@ void el_zoom_button(const Surface& surface, const Look& look, const Rect& box, b
     const i32 cy = (box.y0 + box.y1) / 2;
     const u8 line =
         static_cast<u8>(pressed ? kActiveBar4 : (active ? kFrameDark : kKnob2));
-    paint_nine_slice(surface, themes::elementary::zoom_button,
+    paint_nine_slice(surface, pictures(look).elementary.zoom_button,
                      Rect{cx - 3, cy - 3, cx + 3, cy + 3}, look, line);
 }
 
@@ -694,12 +702,12 @@ i32 el_own_start(i32 row) {
     return max_i32(kElTopInsets[row], prev - 1) + 1;
 }
 
-u8 el_bar_pen(u32 row, u32 rows, bool active) {
+u8 el_bar_pen(const Look& look, u32 row, u32 rows, bool active) {
     if (rows == 0) {
         return active ? kActiveBar0 : kInactiveBar2;
     }
-    const NineSlice& slice =
-        active ? themes::elementary::bar_active : themes::elementary::bar_inactive;
+    const ElementaryPictures& elementary = pictures(look).elementary;
+    const NineSlice& slice = active ? elementary.bar_active : elementary.bar_inactive;
     const u32 source = active ? (row * slice.height) / rows : 0;
     return chrome_pen_of_role(slice.pixels[source]);
 }
@@ -733,7 +741,7 @@ void draw_el_bar(const Surface& surface, const Look& look, const WindowChrome& w
     const u32 rows = static_cast<u32>(line - 2);
     for (i32 y = 2; y < line; ++y) {
         const u8 pen =
-            el_bar_pen(static_cast<u32>(y - 2), rows, w.active);
+            el_bar_pen(look, static_cast<u32>(y - 2), rows, w.active);
         el_bar_row(surface, look, w.width, y, look(pen), rounded);
     }
     fill(surface, 1, line, right - 1, line, look(kTrack));
@@ -781,7 +789,7 @@ void draw_window_body(const Surface& surface, const Look& look, const WindowChro
     }
     if ((w.flags & ndk::WFLG_SIZEGADGET) != 0) {
         draw_size_gadget(surface, look, w.width, w.height, size_edge,
-                         themes::elementary::size_gadget);
+                         pictures(look).elementary.size_gadget);
     }
 }
 
@@ -814,7 +822,7 @@ void draw_el_frame(const Surface& surface, const Look& look, const WindowChrome&
 }
 
 void paint_os4_bar(const Surface& surface, const WindowChrome& w, const Title& title) {
-    paint_os4_frame(surface, Look{surface.depth}, w, title);
+    paint_os4_frame(surface, Look{surface.depth, w.theme}, w, title);
 }
 
 void paint_os4_window(const Surface& surface, const WindowChrome& w, const Title& title,
@@ -823,12 +831,12 @@ void paint_os4_window(const Surface& surface, const WindowChrome& w, const Title
         return;
     }
     paint_window_clear(surface, w, keep, Skin::OS4);
-    paint_os4_frame(surface, Look{surface.depth}, w, title);
+    paint_os4_frame(surface, Look{surface.depth, w.theme}, w, title);
     paint_window_interior(surface, w, keep);
 }
 
 void paint_el_bar(const Surface& surface, const WindowChrome& w, const Title& title) {
-    draw_el_bar(surface, Look{surface.depth}, w, title);
+    draw_el_bar(surface, Look{surface.depth, w.theme}, w, title);
 }
 
 void paint_el_window(const Surface& surface, const WindowChrome& w, const Title& title,
@@ -836,7 +844,7 @@ void paint_el_window(const Surface& surface, const WindowChrome& w, const Title&
     if (w.width <= 0 || w.height <= 0) {
         return;
     }
-    const Look look{surface.depth};
+    const Look look{surface.depth, w.theme};
     paint_window_clear(surface, w, keep, Skin::Elementary);
     draw_el_frame(surface, look, w, window_rounded(w, Skin::Elementary));
     if ((w.flags & ndk::WFLG_BORDERLESS) == 0) {

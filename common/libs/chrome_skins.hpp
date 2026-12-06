@@ -37,7 +37,7 @@ void os4_face(const Surface&, const Look&, const Rect&, Os4State, bool face_rows
 void os4_field(const Surface&, const Look&, const Rect&, bool has_paper, u8 paper);
 void os4_sunken(const Surface&, const Look&, const Rect&, bool has_paper, u8 paper);
 void os4_knob(const Surface&, const Look&, const Rect&, bool along_x, bool held);
-u8 os4_bar_pen(u32 row, u32 rows, bool active);
+u8 os4_bar_pen(u32 row, u32 rows, bool active, u8 theme = kCurrentTheme);
 void os4_bar(const Surface&, const Look&, const Rect&, bool active);
 // line is a logical chrome pen.
 void os4_sheet(const Surface&, const Look&, const Rect&, u8 line, bool pressed);
