@@ -467,16 +467,25 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
     for (u32 i = 0; i < kPlaneColours; ++i) {
         colours[i] = rgb_of(planes.palette[i]);
     }
-    u32 next = 1;
-    u32 value = rgb_of(line.segments[0].rgb);
-    for (u32 x = 0; x < columns; ++x) {
-        // Two high resolution columns to a low resolution position, and two
-        // of those to a colour clock.
-        const u32 hpos = (window.left * 2 + x) / 4;
-        for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
-            value = rgb_of(line.segments[next].rgb);
+    // A segment's columns at a time, its background as the colour of pixel 0.
+    const u32 left = window.left * 2;
+    colours[0] = rgb_of(line.segments[0].rgb);
+    u32 x = 0;
+    for (u32 next = 1; x < columns; ++next) {
+        u32 end = columns;
+        if (next < line.count) {
+            // Two high resolution columns to a low resolution position, and
+            // two of those to a colour clock.
+            const u32 from = u32{line.segments[next].hpos} * 4;
+            end = from > left + x ? from - left : x;
+            end = end < columns ? end : columns;
         }
-        rgb[x] = pixels[x] != 0 ? colours[pixels[x]] : value;
+        for (; x < end; ++x) {
+            rgb[x] = colours[pixels[x]];
+        }
+        if (next < line.count) {
+            colours[0] = rgb_of(line.segments[next].rgb);
+        }
     }
 }
 
