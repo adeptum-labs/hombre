@@ -121,12 +121,30 @@ const Golden kGoldens[] = {
     {"requester_depth2", 0xae4bf5d3},
     {"requester_held_depth8", 0x5150cf69},
     {"requester_held_depth2", 0x5e9e0127},
+    {"window_chrome_active_hombre_depth8", 0xfa2e938b},
+    {"screen_bar_hombre_depth8", 0xad89caf8},
+    {"prop_vertical_hombre_depth8", 0x7389da4c},
+    {"window_chrome_active_hombre_depth5", 0xbcf5743f},
+    {"screen_bar_hombre_depth5", 0x011e2629},
+    {"prop_vertical_hombre_depth5", 0x18917698},
+    {"window_chrome_active_classic_depth8", 0x77a82872},
+    {"screen_bar_classic_depth8", 0xab5b9b92},
+    {"prop_vertical_classic_depth8", 0x990e5465},
+    {"window_chrome_active_classic_depth5", 0x77a82872},
+    {"screen_bar_classic_depth5", 0xab5b9b92},
+    {"prop_vertical_classic_depth5", 0x990e5465},
     {"window_chrome_active_os4_depth8", 0xe52783cb},
     {"screen_bar_os4_depth8", 0x7807509a},
     {"prop_vertical_os4_depth8", 0x77fcc16f},
     {"window_chrome_active_os4_depth5", 0xb2ff20e4},
     {"screen_bar_os4_depth5", 0xe57c3460},
     {"prop_vertical_os4_depth5", 0x1c7aecbe},
+    {"window_chrome_active_elementary_depth8", 0xff628e7e},
+    {"screen_bar_elementary_depth8", 0xccca8514},
+    {"prop_vertical_elementary_depth8", 0xbb1f9805},
+    {"window_chrome_active_elementary_depth5", 0x5e28795a},
+    {"screen_bar_elementary_depth5", 0x6895dc25},
+    {"prop_vertical_elementary_depth5", 0xf70afd45},
 };
 
 u32 g_mismatches = 0;
@@ -539,9 +557,9 @@ void classic_menu_highlight_on_a_deep_screen(GfxRig& r) {
     chrome::set_theme(chrome::Theme::Hombre);
 }
 
-// A scene under a theme other than the default: its hash is printed for
-// the goldens to be recorded, and every painted pixel must be a pen of the
-// screen's chrome range or the pen 0 ground. The OS4 scenes have goldens.
+// A scene under a given theme: its hash is printed and compared with the
+// golden of the skin, and every painted pixel must be a pen of the screen's
+// chrome range or the pen 0 ground.
 template <typename Draw>
 u32 run_skin_scene(GfxRig& r, const char* base, chrome::Theme theme, const char* skin,
                    u32 depth, Draw draw) {
@@ -569,9 +587,7 @@ u32 run_skin_scene(GfxRig& r, const char* base, chrome::Theme theme, const char*
     std::snprintf(name, sizeof name, "%s_%s_depth%u", base, skin,
                   static_cast<unsigned>(depth));
     std::printf("%s: 0x%08x\n", name, static_cast<unsigned>(hash));
-    if (theme == chrome::Theme::OS4) {
-        expect_golden(name, "", hash);
-    }
+    expect_golden(name, "", hash);
     CHECK_EQ(outside, 0u);
     free_canvas(r, canvas);
     return hash;
