@@ -46,4 +46,26 @@ u32 usb_storage_open_disks(MmioMapper& mmio, PhysAllocator& pages, Disk* out, u3
 u32 usb_storage_open_pipes(const UsbPipe* pipes, u32 count, PhysAllocator& pages, Disk* out,
                            u32 max);
 
+// A device plugged in after boot is opened in steps, each bounded, from the
+// main loop's disk poll. usb_storage_begin takes a disk number for the
+// pipe, logged as N in "usb: storage N ...", and asks the device what it
+// is; false, with the reason logged, when that fails. usb_storage_ready
+// then sends one TEST UNIT READY per call: Again while the medium becomes
+// ready, to be asked again about 100 ms later, at most 50 times; Done once
+// it is, with the capacity read and `out` filled, logged as at boot; Failed
+// with the reason logged. A failed device's number may be taken again.
+enum class UsbOpen : u8 { Done, Again, Failed };
+
+bool usb_storage_begin(const UsbPipe& pipe, PhysAllocator& pages, u32& number);
+UsbOpen usb_storage_ready(u32 number, Disk& out);
+
+// The device behind the pipe whose ctx is `pipe_ctx` was pulled out: its
+// disk fails every read and write from now on, once a transfer running on
+// another processor ended, and "usb: storage N removed" is logged. A disk
+// opened at boot keeps its number, as the hard disks keep its Disk; any
+// other's number may be taken by the next device. Returns the disk's
+// dev.ctx, which names it to usb_volumes_remove, or null when the pipe had
+// no open disk. Call it before the controller frees the device.
+const void* usb_storage_detach(const void* pipe_ctx);
+
 }

@@ -168,10 +168,22 @@ struct UsbDisk {
     UsbPipe pipe{};
     PipeTransport transport{};
     u32 number = 0;
+    // The slot holds a device, opened or being opened.
+    bool used = false;
+    // Opened at boot: the hard disks keep its Disk, so the slot is never
+    // given to another device.
+    bool pinned = false;
+    // The device was pulled out: every read and write fails from then on.
+    // Set and read under `busy`.
+    bool gone = false;
+    // How many TEST UNIT READY polls a device opened after boot had.
+    u32 ready_polls = 0;
     u32 tag = 1;
     u8 lun = 0;
     u32 block_size = 0;
     u64 last_lba = 0;
+    char vendor[sizeof(Inquiry::vendor)] = {};
+    char product[sizeof(Inquiry::product)] = {};
     // One command at a time on a device, from whichever processor.
     SpinLock busy{};
     UsbBlocks blocks{};
@@ -267,13 +279,13 @@ private:
 bool read_sector(void* ctx, u64 sector, u8* out) {
     UsbDisk& disk = *static_cast<UsbDisk*>(ctx);
     const Busy busy(disk);
-    return disk.sectors.read(sector, out);
+    return !disk.gone && disk.sectors.read(sector, out);
 }
 
 bool write_sector(void* ctx, u64 sector, const u8* data) {
     UsbDisk& disk = *static_cast<UsbDisk*>(ctx);
     const Busy busy(disk);
-    return disk.sectors.write(sector, data);
+    return !disk.gone && disk.sectors.write(sector, data);
 }
 
 // SYNCHRONIZE CACHE puts what the device keeps in its own cache on the
@@ -282,6 +294,9 @@ bool write_sector(void* ctx, u64 sector, const u8* data) {
 bool flush(void* ctx) {
     UsbDisk& disk = *static_cast<UsbDisk*>(ctx);
     const Busy busy(disk);
+    if (disk.gone) {
+        return false;
+    }
     run_past_attention(disk, build_synchronize_cache10(0, 0), nullptr, 0, DataDirection::Out, 0);
     return true;
 }
@@ -370,45 +385,75 @@ const char* read_capacity(UsbDisk& disk) {
     return nullptr;
 }
 
-// Brings one device up as a disk. Returns 1 when `out` was filled.
-u32 open_one(const UsbPipe& pipe, PhysAllocator& pages, Disk& out) {
-    const u32 number = disks_opened;
-    if (number >= kMaxUsbDisks) {
-        return fail(number, "too many devices");
+// Takes a slot for a device: a free one, or one whose device was pulled out
+// and that the hard disks do not hold. Returns null when there is none.
+UsbDisk* take_disk() {
+    for (u32 i = 0; i < kMaxUsbDisks; ++i) {
+        UsbDisk& disk = disks[i];
+        if (!disk.used || (disk.gone && !disk.pinned)) {
+            if (i >= disks_opened) {
+                disks_opened = i + 1;
+            }
+            return &disk;
+        }
     }
-    ++disks_opened;
-    UsbDisk& disk = disks[number];
+    return nullptr;
+}
+
+// Points the disk at the pipe and asks the device what it is. The buffers
+// sit where the controller can reach them: below its DMA limit, the data
+// buffer on a 64 KiB boundary. A slot used before keeps its buffers when
+// the new pipe reaches them too. Returns null on success, else why not.
+const char* begin_disk(UsbDisk& disk, u32 number, const UsbPipe& pipe, PhysAllocator& pages) {
     disk.number = number;
     disk.pipe = pipe;
     disk.lun = 0;
     disk.tag = 1;
-
-    // The buffers sit where the controller can reach them: below its DMA
-    // limit, the data buffer on a 64 KiB boundary.
-    const u64 data_phys = pages.alloc_pages_aligned(kDataPages, kDataPages);
-    const u64 small_phys = pages.alloc_pages(1);
-    if (data_phys == 0 || small_phys == 0) {
-        return fail(number, "no memory");
+    disk.ready_polls = 0;
+    disk.block_size = 0;
+    disk.last_lba = 0;
+    disk.blocks = UsbBlocks{};
+    disk.sectors = MsdSectorAdapter<UsbBlocks>{};
+    if (disk.transport.data_phys != 0 &&
+        (disk.transport.data_phys + kDataBytes > pipe.dma_limit ||
+         disk.transport.small_phys + kPageBytes > pipe.dma_limit)) {
+        // The old buffers lie beyond this controller's reach: they stay
+        // allocated, and the device gets buffers of its own.
+        disk.transport.data_phys = 0;
     }
-    if (data_phys + kDataBytes > pipe.dma_limit || small_phys + kPageBytes > pipe.dma_limit) {
-        return fail(number, "no memory the controller reaches");
+    if (disk.transport.data_phys == 0) {
+        const u64 data_phys = pages.alloc_pages_aligned(kDataPages, kDataPages);
+        const u64 small_phys = pages.alloc_pages(1);
+        if (data_phys == 0 || small_phys == 0) {
+            return "no memory";
+        }
+        if (data_phys + kDataBytes > pipe.dma_limit ||
+            small_phys + kPageBytes > pipe.dma_limit) {
+            return "no memory the controller reaches";
+        }
+        disk.transport.data = pages.to_ptr(data_phys);
+        disk.transport.data_phys = data_phys;
+        disk.transport.small = pages.to_ptr(small_phys);
+        disk.transport.small_phys = small_phys;
     }
     disk.transport.pipe = &disk.pipe;
-    disk.transport.data = pages.to_ptr(data_phys);
-    disk.transport.data_phys = data_phys;
-    disk.transport.small = pages.to_ptr(small_phys);
-    disk.transport.small_phys = small_phys;
 
     Inquiry inquiry;
     if (!inquire(disk, inquiry)) {
-        return fail(number, "inquiry failed");
+        return "inquiry failed";
     }
     if (inquiry.peripheral_device_type != kDirectAccessDevice) {
-        return fail(number, "not a direct access device");
+        return "not a direct access device";
     }
-    if (const char* reason = wait_ready(disk)) {
-        return fail(number, reason);
-    }
+    __builtin_memcpy(disk.vendor, inquiry.vendor, sizeof disk.vendor);
+    __builtin_memcpy(disk.product, inquiry.product, sizeof disk.product);
+    return nullptr;
+}
+
+// Reads the capacity of a disk whose medium is ready and fills `out`.
+// Returns 1 when `out` was filled.
+u32 finish_disk(UsbDisk& disk, Disk& out) {
+    const u32 number = disk.number;
     if (const char* reason = read_capacity(disk)) {
         return fail(number, reason);
     }
@@ -437,11 +482,39 @@ u32 open_one(const UsbPipe& pipe, PhysAllocator& pages, Disk& out) {
     serial::write(" ready ");
     serial::write_dec(out.sectors);
     serial::write(" sectors ");
-    serial::write(inquiry.vendor);
+    serial::write(disk.vendor);
     serial::write_char(' ');
-    serial::write(inquiry.product);
+    serial::write(disk.product);
     serial::write_char('\n');
     return 1;
+}
+
+// Brings one device found at boot up as a disk. Returns 1 when `out` was
+// filled.
+u32 open_one(const UsbPipe& pipe, PhysAllocator& pages, Disk& out) {
+    UsbDisk* taken = take_disk();
+    if (taken == nullptr) {
+        return fail(disks_opened, "too many devices");
+    }
+    UsbDisk& disk = *taken;
+    const u32 number = static_cast<u32>(taken - disks);
+    // The hard disks may keep the Disk, whatever comes of it.
+    disk.used = true;
+    disk.pinned = true;
+    disk.gone = false;
+    if (const char* reason = begin_disk(disk, number, pipe, pages)) {
+        return fail(number, reason);
+    }
+    if (const char* reason = wait_ready(disk)) {
+        return fail(number, reason);
+    }
+    return finish_disk(disk, out);
+}
+
+// Lets go of a slot a device opened after boot holds: it may be taken again.
+void drop_disk(UsbDisk& disk) {
+    const Busy busy(disk);
+    disk.gone = true;
 }
 
 }
@@ -459,6 +532,81 @@ u32 usb_storage_open_disks(MmioMapper&, PhysAllocator& pages, Disk* out, u32 max
     UsbPipe pipes[kMaxUsbDisks];
     const u32 count = usb_storage_pipes(pipes, kMaxUsbDisks);
     return usb_storage_open_pipes(pipes, count, pages, out, max);
+}
+
+bool usb_storage_begin(const UsbPipe& pipe, PhysAllocator& pages, u32& number) {
+    UsbDisk* taken = take_disk();
+    if (taken == nullptr) {
+        fail(disks_opened, "too many devices");
+        return false;
+    }
+    UsbDisk& disk = *taken;
+    number = static_cast<u32>(taken - disks);
+    {
+        const Busy busy(disk);
+        disk.used = true;
+        disk.pinned = false;
+        disk.gone = false;
+    }
+    if (const char* reason = begin_disk(disk, number, pipe, pages)) {
+        fail(number, reason);
+        drop_disk(disk);
+        return false;
+    }
+    return true;
+}
+
+UsbOpen usb_storage_ready(u32 number, Disk& out) {
+    if (number >= kMaxUsbDisks || !disks[number].used || disks[number].gone) {
+        return UsbOpen::Failed;
+    }
+    UsbDisk& disk = disks[number];
+    const ScsiRunResult result = run_past_attention(disk, build_test_unit_ready(), nullptr, 0,
+                                                    DataDirection::Out, 0);
+    const char* reason = nullptr;
+    if (result.status == BotStatus::Ok) {
+        if (finish_disk(disk, out) == 1) {
+            return UsbOpen::Done;
+        }
+        drop_disk(disk);
+        return UsbOpen::Failed;
+    }
+    if (result.status != BotStatus::Failed) {
+        reason = "test unit ready failed";
+    } else if (result.sense == SenseClass::NotReadyNoMedium) {
+        reason = "no medium";
+    } else if (++disk.ready_polls < kBecomingReadyRetries) {
+        return UsbOpen::Again;
+    } else {
+        reason = "medium not ready";
+    }
+    fail(number, reason);
+    drop_disk(disk);
+    return UsbOpen::Failed;
+}
+
+const void* usb_storage_detach(const void* pipe_ctx) {
+    for (u32 i = 0; i < disks_opened && i < kMaxUsbDisks; ++i) {
+        UsbDisk& disk = disks[i];
+        if (!disk.used || disk.pipe.ctx != pipe_ctx) {
+            continue;
+        }
+        bool was_gone = false;
+        {
+            // Waits for a read or write on another processor to end; the
+            // pipe fails it at once, the device being gone.
+            const Busy busy(disk);
+            was_gone = disk.gone;
+            disk.gone = true;
+        }
+        if (was_gone) {
+            continue;
+        }
+        write_prefix(i);
+        serial::write(" removed\n");
+        return &disk;
+    }
+    return nullptr;
 }
 
 }
