@@ -156,10 +156,10 @@ class MkthemeTest(unittest.TestCase):
         self.assertIn('"Workbench 3.1",', names)
         self.assertIn('"theme=os4\\n",', names)
         colours = fixture.read("theme_colours.hpp")
-        self.assertIn("namespace workbench31 {", colours)
-        self.assertIn("constexpr u32 kOs4MonitorBackdrop = 0x445E88u;", colours)
-        self.assertIn("constexpr u32 kMonitorKnobTarget = 0x6B747Du;", colours)
-        self.assertIn("constexpr u32 DetailPen = 0xAAAAAAu;", colours)
+        self.assertNotIn("namespace workbench31 {", colours)
+        self.assertIn("0x445E88u, 0x9A9792u,", colours)
+        self.assertIn("0x6B747Du, 0x8F8F8Fu,", colours)
+        self.assertIn("constexpr u32 kDefaultPenRgb[12] = {", colours)
         self.assertIn("constexpr u32 kTableCount = 4;", colours)
         pictures = fixture.read("chrome_themes.hpp")
         self.assertIn("namespace hombre::chrome::themes {", pictures)
@@ -577,15 +577,16 @@ class MkthemeTest(unittest.TestCase):
         self.assertIn("skins::elementary::bar_inactive,", pictures)
         colours = fixture.read("theme_colours.hpp")
         self.assertIn("constexpr u32 kTableCount = 5;", colours)
-        self.assertIn("namespace midnight {", colours)
-        self.assertIn("constexpr u32 kActiveBar0 = 0x050505u;", colours)
+        self.assertIn("    {  // midnight\n", colours)
+        self.assertIn("        0x050505u, 0xECECECu,", colours)
         # The shipped part of the headers is the same with and without it.
         shipped = self.fixture()
         self.assertEqual(shipped.run([THEMES])[0], 0)
         shipped_colours = shipped.read("theme_colours.hpp")
-        self.assertIn("namespace elementary {", shipped_colours)
-        self.assertEqual(colours[:colours.index("namespace midnight {")][:200],
-                         shipped_colours[:200])
+        self.assertIn("    {  // elementary\n", shipped_colours)
+        marker = "constexpr u32 kTableCount"
+        self.assertEqual(colours[:colours.index(marker)],
+                         shipped_colours[:shipped_colours.index(marker)])
 
     def test_override_of_a_small_element_reaches_its_users(self):
         fixture = self.fixture()
