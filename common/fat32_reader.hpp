@@ -27,12 +27,13 @@
 
 namespace hombre {
 
-// A small read-only FAT32 reader: enough to find a file in the root
-// directory of a FAT32 volume, such as an EFI system partition, read it
-// whole and list the directory with its long names. A lookup matches the
-// 8.3 short name, case-insensitively; a listing prefers the VFAT long name
-// and falls back to the short one. It allocates nothing and keeps its two
-// sector buffers and the long name it assembles of its own.
+// A small read-only FAT16 and FAT32 reader: enough to find a file, list a
+// directory with its long names and read a file whole or in ranges, such as
+// the floppy images on a USB stick. The FAT type is the one the Microsoft
+// specification derives from the cluster count. A lookup matches the 8.3
+// short name, case-insensitively; a listing prefers the VFAT long name and
+// falls back to the short one. It allocates nothing and keeps its two sector
+// buffers and the long name it assembles of its own.
 
 // Reads `count` sectors of the disk from `lba` into dest; false on an I/O
 // error.
@@ -62,9 +63,9 @@ inline const char* to_string(Fat32Error error) {
     case Fat32Error::NoSignature:
         return "no boot sector signature";
     case Fat32Error::NotFat32:
-        return "not a FAT32 volume";
+        return "not a FAT16 or FAT32 volume";
     case Fat32Error::BadGeometry:
-        return "bad FAT32 geometry";
+        return "bad FAT volume geometry";
     case Fat32Error::NotFound:
         return "file not found";
     case Fat32Error::IsDirectory:
@@ -87,18 +88,25 @@ struct Fat32File {
 // and by its 8.3 name otherwise.
 using Fat32NameVisitor = void (*)(void* ctx, const char16_t* name, const Fat32File& file);
 
+// Gets each file and directory of a directory, named the same way.
+using Fat32DirVisitor = Fat32NameVisitor;
+
 class Fat32Reader {
 public:
     static constexpr u32 kMaxSectorBytes = 4096;
 
     // Reads the boot sector of the volume that starts at partition_lba on
-    // a disk of sector_bytes sectors and checks that it is FAT32: a FAT32
-    // BPB with no fixed root directory and no 16-bit FAT size.
+    // a disk of sector_bytes sectors. The FAT type follows the cluster count
+    // the Microsoft specification defines: fewer than 4085 clusters is FAT12,
+    // which is refused, fewer than 65525 is FAT16 and the rest is FAT32.
     Fat32Error mount(const Fat32Device& device, u64 partition_lba, u32 sector_bytes) {
         device_ = device;
         start_ = partition_lba;
         mounted_ = false;
+        fat16_ = false;
         fat_sector_ = ~0u;
+        cached_first_cluster_ = 0;
+        cached_size_ = 0;
         if (device.read == nullptr || sector_bytes < 512 || sector_bytes > kMaxSectorBytes ||
             (sector_bytes & (sector_bytes - 1)) != 0) {
             return Fat32Error::BadGeometry;
@@ -118,30 +126,54 @@ public:
         const u32 total16 = u16_at(sector_ + 19);
         const u32 fat_size16 = u16_at(sector_ + 22);
         const u32 total32 = u32_at(sector_ + 32);
-        fat_size_ = u32_at(sector_ + 36);
-        root_cluster_ = u32_at(sector_ + 44);
+        const u32 fat_size32 = u32_at(sector_ + 36);
+        const u32 root_cluster = u32_at(sector_ + 44);
 
-        if (root_entries != 0 || fat_size16 != 0 || fat_size_ == 0) {
-            return Fat32Error::NotFat32;
-        }
-        const u32 total = total16 != 0 ? total16 : total32;
         if (bytes_per_sector != sector_bytes || sectors_per_cluster_ == 0 ||
             (sectors_per_cluster_ & (sectors_per_cluster_ - 1)) != 0 || reserved == 0 ||
             fats == 0 || fats > 4) {
             return Fat32Error::BadGeometry;
         }
-        fat_start_ = reserved;
-        const u64 data_start = u64{reserved} + u64{fats} * fat_size_;
+        // A FAT16 volume has a fixed root directory after the FATs, counted
+        // in the data area the cluster count divides; a FAT32 volume has none.
+        const u32 fat_size = fat_size16 != 0 ? fat_size16 : fat_size32;
+        const u32 total = total16 != 0 ? total16 : total32;
+        const u32 root_sectors =
+            (root_entries * 32 + bytes_per_sector - 1) / bytes_per_sector;
+        if (fat_size == 0) {
+            return Fat32Error::NotFat32;
+        }
+        const u64 data_start = u64{reserved} + u64{fats} * fat_size + root_sectors;
         if (data_start >= total) {
             return Fat32Error::BadGeometry;
         }
+        const u32 cluster_count =
+            static_cast<u32>((u64{total} - data_start) / sectors_per_cluster_);
+        if (cluster_count < kFat12Clusters) {
+            return Fat32Error::NotFat32;
+        }
+        fat16_ = cluster_count < kFat16Clusters;
+        if (fat16_) {
+            if (root_entries == 0 || fat_size16 == 0) {
+                return Fat32Error::NotFat32;
+            }
+        } else if (root_entries != 0 || fat_size16 != 0 || root_cluster < 2 ||
+                   root_cluster - 2 >= cluster_count) {
+            return Fat32Error::NotFat32;
+        }
+        fat_start_ = reserved;
+        fat_size_ = fat_size;
+        root_start_ = reserved + fats * fat_size;
+        root_entries_ = fat16_ ? root_entries : 0;
+        root_sectors_ = fat16_ ? root_sectors : 0;
+        root_cluster_ = fat16_ ? 0 : root_cluster;
         data_start_ = static_cast<u32>(data_start);
-        cluster_count_ = (total - data_start_) / sectors_per_cluster_;
-        // Every cluster needs its four bytes in the FAT, past the two
-        // reserved entries.
-        const u64 fat_entries = u64{fat_size_} * (sector_bytes_ / 4);
-        if (cluster_count_ == 0 || fat_entries < u64{cluster_count_} + 2 ||
-            !valid_cluster(root_cluster_)) {
+        cluster_count_ = cluster_count;
+        // Every cluster needs its entry in the FAT, past the two reserved
+        // ones: two bytes on FAT16, four on FAT32.
+        const u32 entry_bytes = fat16_ ? 2 : 4;
+        const u64 fat_entries = u64{fat_size_} * (sector_bytes_ / entry_bytes);
+        if (cluster_count_ == 0 || fat_entries < u64{cluster_count_} + 2) {
             return Fat32Error::BadGeometry;
         }
         mounted_ = true;
@@ -159,42 +191,19 @@ public:
         if (!short_name(name, wanted)) {
             return Fat32Error::NotFound;
         }
-        u32 cluster = root_cluster_;
-        for (u32 visited = 0; visited <= cluster_count_; ++visited) {
-            for (u32 s = 0; s < sectors_per_cluster_; ++s) {
-                if (!device_.read(device_.ctx, cluster_lba(cluster) + s, 1, sector_)) {
-                    return Fat32Error::ReadFailed;
-                }
-                for (u32 at = 0; at < sector_bytes_; at += 32) {
-                    const u8* entry = sector_ + at;
-                    if (entry[0] == 0x00) {
-                        return Fat32Error::NotFound;
-                    }
-                    const u8 attributes = entry[11];
-                    if (entry[0] == 0xE5 || (attributes & 0x0F) == 0x0F ||
-                        (attributes & 0x08) != 0 || !same_name(entry, wanted)) {
-                        continue;
-                    }
-                    if ((attributes & 0x10) != 0) {
-                        return Fat32Error::IsDirectory;
-                    }
-                    out.first_cluster = u32{u16_at(entry + 20)} << 16 | u16_at(entry + 26);
-                    out.size = u32_at(entry + 28);
-                    out.attributes = attributes;
-                    return Fat32Error::Ok;
-                }
-            }
-            u32 next = 0;
-            const Fat32Error error = next_cluster(cluster, next);
-            if (error != Fat32Error::Ok) {
-                return error;
-            }
-            if (next == 0) {
-                return Fat32Error::NotFound;
-            }
-            cluster = next;
+        RootFind find{wanted, false, Fat32File{}};
+        const Fat32Error error = walk_directory(0, &find_root_entry, &find);
+        if (error != Fat32Error::Ok) {
+            return error;
         }
-        return Fat32Error::BadChain;
+        if (!find.found) {
+            return Fat32Error::NotFound;
+        }
+        if ((find.file.attributes & 0x10) != 0) {
+            return Fat32Error::IsDirectory;
+        }
+        out = find.file;
+        return Fat32Error::Ok;
     }
 
     // Visits the ordinary files of the root directory. A long name is used
@@ -205,56 +214,62 @@ public:
         if (!mounted_ || visit == nullptr) {
             return Fat32Error::BadGeometry;
         }
-        reset_long_name();
-        u32 cluster = root_cluster_;
-        for (u32 visited = 0; visited <= cluster_count_; ++visited) {
-            for (u32 s = 0; s < sectors_per_cluster_; ++s) {
-                if (!device_.read(device_.ctx, cluster_lba(cluster) + s, 1, sector_)) {
-                    return Fat32Error::ReadFailed;
-                }
-                for (u32 at = 0; at < sector_bytes_; at += 32) {
-                    const u8* entry = sector_ + at;
-                    if (entry[0] == 0x00) {
-                        return Fat32Error::Ok;
-                    }
-                    const u8 attributes = entry[11];
-                    if (entry[0] == 0xE5) {
-                        reset_long_name();
-                        continue;
-                    }
-                    if ((attributes & 0x0F) == 0x0F) {
-                        add_long_entry(entry);
-                        continue;
-                    }
-                    if ((attributes & 0x08) != 0 || (attributes & 0x10) != 0) {
-                        reset_long_name();
-                        continue;
-                    }
-                    Fat32File file;
-                    file.first_cluster = u32{u16_at(entry + 20)} << 16 | u16_at(entry + 26);
-                    file.size = u32_at(entry + 28);
-                    file.attributes = attributes;
-                    char16_t short_text[13];
-                    if (long_name_complete(entry)) {
-                        visit(ctx, long_name_, file);
-                    } else {
-                        short_name_text(entry, short_text);
-                        visit(ctx, short_text, file);
-                    }
-                    reset_long_name();
-                }
+        NamePass pass{visit, ctx, false};
+        return walk_directory(0, &pass_name, &pass);
+    }
+
+    // Visits every ordinary file and directory of dir, whose first_cluster 0
+    // means the volume's root. Volume labels, deleted entries and the '.'
+    // and '..' entries are skipped; names follow the same long name rules.
+    Fat32Error list_dir(const Fat32File& dir, Fat32DirVisitor visit, void* ctx) {
+        if (!mounted_ || visit == nullptr) {
+            return Fat32Error::BadGeometry;
+        }
+        NamePass pass{visit, ctx, true};
+        return walk_directory(dir.first_cluster, &pass_name, &pass);
+    }
+
+    // Looks a '/'-separated path up from the root. A component matches a
+    // long name first and an 8.3 name after it, without regard to ASCII
+    // case; a leading or trailing slash and repeated slashes are ignored,
+    // and an empty path names the root.
+    Fat32Error find_path(const char* path, Fat32File& out) {
+        if (!mounted_) {
+            return Fat32Error::BadGeometry;
+        }
+        Fat32File current;
+        current.attributes = 0x10;
+        const char* p = path;
+        while (*p == '/') {
+            ++p;
+        }
+        while (*p != '\0') {
+            u32 length = 0;
+            while (p[length] != '\0' && p[length] != '/') {
+                ++length;
             }
-            u32 next = 0;
-            const Fat32Error error = next_cluster(cluster, next);
+            PathFind find{p, length, false, Fat32File{}, false, Fat32File{}};
+            const Fat32Error error = walk_directory(current.first_cluster, &path_entry, &find);
             if (error != Fat32Error::Ok) {
                 return error;
             }
-            if (next == 0) {
-                return Fat32Error::Ok;
+            if (find.long_found) {
+                current = find.long_file;
+            } else if (find.short_found) {
+                current = find.short_file;
+            } else {
+                return Fat32Error::NotFound;
             }
-            cluster = next;
+            p += length;
+            while (*p == '/') {
+                ++p;
+            }
+            if (*p != '\0' && (current.attributes & 0x10) == 0) {
+                return Fat32Error::NotFound;
+            }
         }
-        return Fat32Error::BadChain;
+        out = current;
+        return Fat32Error::Ok;
     }
 
     // Reads the whole file into dest, which holds capacity bytes. Clusters
@@ -314,6 +329,98 @@ public:
         return Fat32Error::Ok;
     }
 
+    // Reads up to length bytes at offset from the file into dest and counts
+    // them in got; a range that runs past the file ends at its size. The
+    // chain is walked from the start or, for a range past the last one, from
+    // the cluster that read left off at. Clusters that follow each other on
+    // the disk are read in one request.
+    Fat32Error read_at(const Fat32File& file, u32 offset, u8* dest, u32 length, u32& got) {
+        got = 0;
+        if (!mounted_) {
+            return Fat32Error::BadGeometry;
+        }
+        if (offset >= file.size || length == 0) {
+            return Fat32Error::Ok;
+        }
+        if (dest == nullptr) {
+            return Fat32Error::BadGeometry;
+        }
+        if (!valid_cluster(file.first_cluster)) {
+            return Fat32Error::BadChain;
+        }
+        const u32 left = file.size - offset;
+        const u32 want = length < left ? length : left;
+        const u32 cluster_size = cluster_bytes();
+        const u32 start_index = offset / cluster_size;
+
+        u32 index = 0;
+        u32 cluster = file.first_cluster;
+        if (cached_first_cluster_ == file.first_cluster && cached_size_ == file.size &&
+            cached_index_ <= start_index) {
+            index = cached_index_;
+            cluster = cached_cluster_;
+        }
+        u32 visited = 0;
+        while (index < start_index) {
+            if (++visited > cluster_count_) {
+                return Fat32Error::BadChain;
+            }
+            u32 next = 0;
+            const Fat32Error error = next_cluster(cluster, next);
+            if (error != Fat32Error::Ok) {
+                return error;
+            }
+            if (next == 0) {
+                return Fat32Error::BadChain;
+            }
+            cluster = next;
+            ++index;
+        }
+
+        u32 done = 0;
+        while (done < want) {
+            const u32 within = (offset + done) % cluster_size;
+            const u32 run_start = cluster;
+            u32 run = 1;
+            u32 next = 0;
+            for (;;) {
+                if (++visited > cluster_count_) {
+                    return Fat32Error::BadChain;
+                }
+                const Fat32Error error = next_cluster(cluster, next);
+                if (error != Fat32Error::Ok) {
+                    return error;
+                }
+                const u64 covered = u64{done} + u64{run} * cluster_size - within;
+                if (next != cluster + 1 || covered >= want) {
+                    break;
+                }
+                cluster = next;
+                ++run;
+            }
+            const u64 run_bytes = u64{run} * cluster_size - within;
+            const u32 bytes = run_bytes < want - done ? static_cast<u32>(run_bytes) : want - done;
+            const Fat32Error error = read_bytes(cluster_lba(run_start), within, bytes, dest + done);
+            if (error != Fat32Error::Ok) {
+                return error;
+            }
+            cached_first_cluster_ = file.first_cluster;
+            cached_size_ = file.size;
+            cached_index_ = index + run - 1;
+            cached_cluster_ = run_start + run - 1;
+            done += bytes;
+            got = done;
+            if (done < want) {
+                if (next == 0) {
+                    return Fat32Error::BadChain;
+                }
+                cluster = next;
+                index += run;
+            }
+        }
+        return Fat32Error::Ok;
+    }
+
 private:
     static u16 u16_at(const u8* p) { return static_cast<u16>(p[0] | p[1] << 8); }
 
@@ -324,6 +431,89 @@ private:
 
     static constexpr u32 kLongNameChars = 255;
     static constexpr u32 kLongNameEntries = kLongNameChars / 13 + 1;
+    static constexpr u32 kEntryBytes = 32;
+    // The cluster counts at which the Microsoft specification puts the FAT
+    // type boundaries between FAT12, FAT16 and FAT32.
+    static constexpr u32 kFat12Clusters = 4085;
+    static constexpr u32 kFat16Clusters = 65525;
+
+    // What find_in_root looks for and what it found.
+    struct RootFind {
+        const char* wanted;
+        bool found;
+        Fat32File file;
+    };
+
+    // One path component being looked for: a long name match wins over a
+    // short name match seen earlier in the directory.
+    struct PathFind {
+        const char* component;
+        u32 length;
+        bool long_found;
+        Fat32File long_file;
+        bool short_found;
+        Fat32File short_file;
+    };
+
+    // A visitor for the public listings and whether directories go to it.
+    struct NamePass {
+        Fat32NameVisitor visit;
+        void* ctx;
+        bool directories;
+    };
+
+    // Visits one directory entry, with its long name when it has a valid one
+    // and always with its 8.3 name; false stops the walk.
+    using WalkVisitor = bool (*)(void* ctx, const u8* entry, const char16_t* long_name,
+                                 const char16_t* short_name, const Fat32File& file);
+
+    static bool pass_name(void* ctx, const u8*, const char16_t* long_name,
+                          const char16_t* short_name, const Fat32File& file) {
+        NamePass& pass = *static_cast<NamePass*>(ctx);
+        if (!pass.directories && (file.attributes & 0x10) != 0) {
+            return true;
+        }
+        pass.visit(pass.ctx, long_name != nullptr ? long_name : short_name, file);
+        return true;
+    }
+
+    static bool find_root_entry(void* ctx, const u8* entry, const char16_t*, const char16_t*,
+                                const Fat32File& file) {
+        RootFind& find = *static_cast<RootFind*>(ctx);
+        if (!same_name(entry, find.wanted)) {
+            return true;
+        }
+        find.found = true;
+        find.file = file;
+        return false;
+    }
+
+    static bool same_component(const char16_t* name, const char* text, u32 length) {
+        for (u32 i = 0; i < length; ++i) {
+            if (name[i] == u'\0' || name[i] > 0x7F) {
+                return false;
+            }
+            if (upper(static_cast<char>(name[i])) != upper(text[i])) {
+                return false;
+            }
+        }
+        return name[length] == u'\0';
+    }
+
+    static bool path_entry(void* ctx, const u8*, const char16_t* long_name,
+                           const char16_t* short_name, const Fat32File& file) {
+        PathFind& find = *static_cast<PathFind*>(ctx);
+        if (long_name != nullptr && same_component(long_name, find.component, find.length)) {
+            find.long_found = true;
+            find.long_file = file;
+            return false;
+        }
+        if (!find.short_found && same_component(short_name, find.component, find.length)) {
+            find.short_found = true;
+            find.short_file = file;
+        }
+        return true;
+    }
 
     void reset_long_name() {
         long_name_active_ = false;
@@ -468,9 +658,108 @@ private:
         return start_ + data_start_ + u64{cluster - 2} * sectors_per_cluster_;
     }
 
-    // The cluster after `cluster`, or 0 at the end of the chain.
+    // Visits the entries of one directory sector; false when the directory
+    // ends before the sector does.
+    bool walk_sector(const u8* entries, u32 count, WalkVisitor visit, void* ctx, bool& stop) {
+        for (u32 n = 0; n < count; ++n) {
+            const u8* entry = entries + n * kEntryBytes;
+            if (entry[0] == 0x00) {
+                return false;
+            }
+            if (entry[0] == 0xE5) {
+                reset_long_name();
+                continue;
+            }
+            const u8 attributes = entry[11];
+            if ((attributes & 0x0F) == 0x0F) {
+                add_long_entry(entry);
+                continue;
+            }
+            if ((attributes & 0x08) != 0 || entry[0] == '.') {
+                reset_long_name();
+                continue;
+            }
+            Fat32File file;
+            file.first_cluster = u32{u16_at(entry + 20)} << 16 | u16_at(entry + 26);
+            file.size = u32_at(entry + 28);
+            file.attributes = attributes;
+            char16_t short_text[13];
+            short_name_text(entry, short_text);
+            const bool has_long = long_name_complete(entry);
+            const bool more = visit(ctx, entry, has_long ? long_name_ : nullptr, short_text, file);
+            reset_long_name();
+            if (!more) {
+                stop = true;
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // Walks a directory whose first_cluster 0 means the volume's root, in
+    // either FAT's layout. The chain bound ends a looping directory.
+    Fat32Error walk_directory(u32 first_cluster, WalkVisitor visit, void* ctx) {
+        reset_long_name();
+        if (first_cluster == 0) {
+            if (fat16_) {
+                return walk_fixed_root(visit, ctx);
+            }
+            first_cluster = root_cluster_;
+        }
+        const u32 entries_per_sector = sector_bytes_ / kEntryBytes;
+        u32 cluster = first_cluster;
+        if (!valid_cluster(cluster)) {
+            return Fat32Error::BadChain;
+        }
+        for (u32 visited = 0; visited <= cluster_count_; ++visited) {
+            for (u32 s = 0; s < sectors_per_cluster_; ++s) {
+                if (!device_.read(device_.ctx, cluster_lba(cluster) + s, 1, sector_)) {
+                    return Fat32Error::ReadFailed;
+                }
+                bool stop = false;
+                const bool more = walk_sector(sector_, entries_per_sector, visit, ctx, stop);
+                if (stop || !more) {
+                    return Fat32Error::Ok;
+                }
+            }
+            u32 next = 0;
+            const Fat32Error error = next_cluster(cluster, next);
+            if (error != Fat32Error::Ok) {
+                return error;
+            }
+            if (next == 0) {
+                return Fat32Error::Ok;
+            }
+            cluster = next;
+        }
+        return Fat32Error::BadChain;
+    }
+
+    // The fixed root directory of a FAT16 volume, whose entry count bounds
+    // the walk rather than a cluster chain.
+    Fat32Error walk_fixed_root(WalkVisitor visit, void* ctx) {
+        const u32 entries_per_sector = sector_bytes_ / kEntryBytes;
+        u32 remaining = root_entries_;
+        for (u32 s = 0; s < root_sectors_ && remaining > 0; ++s) {
+            if (!device_.read(device_.ctx, start_ + root_start_ + s, 1, sector_)) {
+                return Fat32Error::ReadFailed;
+            }
+            const u32 count = remaining < entries_per_sector ? remaining : entries_per_sector;
+            bool stop = false;
+            const bool more = walk_sector(sector_, count, visit, ctx, stop);
+            if (stop || !more) {
+                return Fat32Error::Ok;
+            }
+            remaining -= count;
+        }
+        return Fat32Error::Ok;
+    }
+
+    // The cluster after `cluster`, or 0 at the end of the chain. A FAT16
+    // entry is sixteen bits and its end of chain starts at 0xFFF8.
     Fat32Error next_cluster(u32 cluster, u32& next) {
-        const u32 entries_per_sector = sector_bytes_ / 4;
+        const u32 entry_bytes = fat16_ ? 2 : 4;
+        const u32 entries_per_sector = sector_bytes_ / entry_bytes;
         const u32 sector = cluster / entries_per_sector;
         if (sector != fat_sector_) {
             if (!device_.read(device_.ctx, start_ + fat_start_ + sector, 1, fat_)) {
@@ -479,8 +768,10 @@ private:
             }
             fat_sector_ = sector;
         }
-        const u32 value = u32_at(fat_ + (cluster % entries_per_sector) * 4) & 0x0FFFFFFF;
-        if (value >= 0x0FFFFFF8) {
+        const u8* entry = fat_ + (cluster % entries_per_sector) * entry_bytes;
+        const u32 value = fat16_ ? u16_at(entry) : u32_at(entry) & 0x0FFFFFFF;
+        const u32 end_of_chain = fat16_ ? 0xFFF8 : 0x0FFFFFF8;
+        if (value >= end_of_chain) {
             next = 0;
             return Fat32Error::Ok;
         }
@@ -491,24 +782,45 @@ private:
         return Fat32Error::Ok;
     }
 
-    // Reads `bytes` from the clusters starting at `cluster`; a partial last
-    // sector goes through the sector buffer.
-    Fat32Error read_run(u32 cluster, u32 bytes, u8* dest) {
-        const u64 lba = cluster_lba(cluster);
-        const u32 whole = bytes / sector_bytes_;
-        const u32 tail = bytes % sector_bytes_;
-        if (whole > 0 && !device_.read(device_.ctx, lba, whole, dest)) {
-            return Fat32Error::ReadFailed;
-        }
-        if (tail > 0) {
-            if (!device_.read(device_.ctx, lba + whole, 1, sector_)) {
+    // Reads `bytes` at `skip` bytes into the sectors starting at `lba`; the
+    // parts of the first and last sector go through the sector buffer.
+    Fat32Error read_bytes(u64 lba, u32 skip, u32 bytes, u8* dest) {
+        u32 within = skip % sector_bytes_;
+        u64 sector = lba + skip / sector_bytes_;
+        u32 done = 0;
+        if (within != 0) {
+            if (!device_.read(device_.ctx, sector, 1, sector_)) {
                 return Fat32Error::ReadFailed;
             }
-            for (u32 i = 0; i < tail; ++i) {
-                dest[whole * sector_bytes_ + i] = sector_[i];
+            const u32 take = bytes < sector_bytes_ - within ? bytes : sector_bytes_ - within;
+            for (u32 i = 0; i < take; ++i) {
+                dest[i] = sector_[within + i];
+            }
+            done = take;
+            ++sector;
+        }
+        const u32 whole = (bytes - done) / sector_bytes_;
+        if (whole > 0) {
+            if (!device_.read(device_.ctx, sector, whole, dest + done)) {
+                return Fat32Error::ReadFailed;
+            }
+            done += whole * sector_bytes_;
+            sector += whole;
+        }
+        if (done < bytes) {
+            if (!device_.read(device_.ctx, sector, 1, sector_)) {
+                return Fat32Error::ReadFailed;
+            }
+            for (u32 i = 0; done < bytes; ++done, ++i) {
+                dest[done] = sector_[i];
             }
         }
         return Fat32Error::Ok;
+    }
+
+    // Reads `bytes` from the clusters starting at `cluster`.
+    Fat32Error read_run(u32 cluster, u32 bytes, u8* dest) {
+        return read_bytes(cluster_lba(cluster), 0, bytes, dest);
     }
 
     Fat32Device device_{};
@@ -520,8 +832,16 @@ private:
     u32 data_start_ = 0;
     u32 cluster_count_ = 0;
     u32 root_cluster_ = 0;
+    u32 root_start_ = 0;
+    u32 root_entries_ = 0;
+    u32 root_sectors_ = 0;
     u32 fat_sector_ = ~0u;
+    u32 cached_first_cluster_ = 0;
+    u32 cached_size_ = 0;
+    u32 cached_index_ = 0;
+    u32 cached_cluster_ = 0;
     bool mounted_ = false;
+    bool fat16_ = false;
     bool long_name_active_ = false;
     u8 long_name_checksum_ = 0;
     u8 long_name_next_ = 0;
