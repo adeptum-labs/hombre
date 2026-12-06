@@ -208,7 +208,7 @@ FAULT_TESTS := 1 2 3 4 5
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
-        check-usb-browse \
+        check-usb-browse check-usb-hotplug \
         test \
         test-dms iso \
         test-m68k clean
@@ -842,6 +842,59 @@ check-usb-browse: image image-bios $(USB_STICK) $(USB_STICK16)
 	    --keys "f12 tab down ret ret ret ret f12 d i r spc d f 1 shift-dot ret" \
 	    --absent "panic:" "monitor: insert DF1 USB0:games/test-disk2.dms" \
 	    "dos: DF1: disk changed to HombreTwo" "shell: line: dir df1:"
+
+# Sticks plugged in after boot. On the xHCI controller beside the keyboard,
+# under OVMF: a stick plugged in once the shell runs shows up as USB0:, the
+# monitor puts the second test disk from it in DF1:, the stick is pulled
+# out, its volume leaves, and plugged in again in the same port it is
+# USB0: once more and gives the disk again. Under SeaBIOS the stick comes
+# and goes once. On an EHCI controller the stick present at boot is pulled
+# out and plugged in again, then inserted from; last, a stick goes into an
+# empty EHCI controller. Every stick is the FAT32 one of check-usb-browse,
+# read-only.
+hotplug_add = drive_add 0 if=none,id=hp$(1),file=$(abspath $(USB_STICK)),format=raw,readonly=on;device_add usb-storage,id=hp$(1)dev,drive=hp$(1),bus=$(2).0,port=$(3)
+hotplug_keys = $(subst @, ,$(subst $(space),;,$(foreach k,$(1),sendkey@$(k))))
+space := $(subst ,, )
+USB_HOTPLUG_INSERT := $(call hotplug_keys,f12 tab down ret ret ret ret f12)
+USB_HOTPLUG_DIR := $(call hotplug_keys,d i r spc d f 1 shift-dot ret)
+USB_HOTPLUG_DF1 := "monitor: insert DF1 USB0:games/test-disk2.dms" \
+    "dos: DF1: disk changed to HombreTwo"
+
+check-usb-hotplug: image image-bios $(TEST_DISK) $(USB_STICK)
+	$(BOOT_CHECK) --disk $(TEST_DISK) --usb-kbd --absent "panic:" \
+	    --hmp-after "shell: ready" "$(call hotplug_add,0,xhci,2)" \
+	    --hmp-after "usb: storage 0: USB0: FAT volume" \
+	        "$(USB_HOTPLUG_INSERT);$(USB_HOTPLUG_DIR)" \
+	    --hmp-after "dos: DF1: disk changed to HombreTwo" "device_del hp0dev" \
+	    --hmp-after "usb: storage 0 removed" "$(call hotplug_add,1,xhci,2)" \
+	    --hmp-after "usb: storage 0: USB0: FAT volume" "$(USB_HOTPLUG_INSERT)" \
+	    --after "usb: xhci 0 port 2: mass storage 46f4:0001" \
+	    --after "usb: storage 0 removed" "usb: USB0: volume removed" \
+	    "usb: xhci 0 port 2: device removed" \
+	    "usb: xhci 0 port 2: mass storage 46f4:0001" \
+	    "usb: storage 0 ready 81920 sectors QEMU QEMU HARDDISK" \
+	    "usb: storage 0: USB0: FAT volume, 79872 sectors" $(USB_HOTPLUG_DF1)
+	$(BIOS_CHECK) --disk $(TEST_DISK) --usb-kbd --absent "panic:" \
+	    --hmp-after "shell: ready" "$(call hotplug_add,0,xhci,2)" \
+	    --hmp-after "usb: storage 0: USB0: FAT volume" \
+	        "$(USB_HOTPLUG_INSERT);$(USB_HOTPLUG_DIR)" \
+	    --hmp-after "dos: DF1: disk changed to HombreTwo" "device_del hp0dev" \
+	    --after "usb: storage 0: USB0: FAT volume" $(USB_HOTPLUG_DF1) \
+	    "usb: storage 0 removed" "usb: USB0: volume removed"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --usb-storage-ehci $(USB_STICK) --absent "panic:" \
+	    --hmp-after "shell: ready" "device_del stickehci" \
+	    --hmp-after "usb: storage 0 removed" "$(call hotplug_add,0,ehci,1)" \
+	    --hmp-after "usb: storage 1: USB0: FAT volume" \
+	        "$(USB_HOTPLUG_INSERT);$(USB_HOTPLUG_DIR)" \
+	    --after "usb: storage 0 removed" "usb: USB0: volume removed" \
+	    "usb: ehci 0 port 1: device removed" "usb: ehci 0 port 1: mass storage 46f4:0001" \
+	    "usb: storage 1 ready 81920 sectors QEMU QEMU HARDDISK" \
+	    "usb: storage 1: USB0: FAT volume, 79872 sectors" $(USB_HOTPLUG_DF1)
+	$(BIOS_CHECK) --disk $(TEST_DISK) --usb-ehci --absent "panic:" \
+	    --hmp-after "shell: ready" "$(call hotplug_add,0,ehci,3)" \
+	    "usb: ehci 0 port 3: mass storage 46f4:0001" \
+	    "usb: storage 0 ready 81920 sectors QEMU QEMU HARDDISK" \
+	    "usb: storage 0: USB0: FAT volume, 79872 sectors"
 
 # A machine with one processor starts no others and has no system's lock to
 # take, so make check boots one a few times as well: the shell runs commands,
