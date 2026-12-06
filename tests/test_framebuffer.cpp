@@ -447,6 +447,34 @@ void put_mapped_row_repeats_source_pixels_by_column_and_clips() {
     CHECK(clipped.guards_intact());
 }
 
+// store_row_wide leaves the bytes store_row leaves, wherever the row starts
+// and however long it is, with rows at addresses of four and of eight.
+void a_wide_store_matches_store_row() {
+    constexpr u32 kWidth = 23;
+    constexpr u32 kHeight = 4;
+    constexpr u32 kPitch = kWidth * 4 + 8;
+    u32 values[40];
+    for (u32 i = 0; i < 40; ++i) {
+        values[i] = 0x01020304u * (i + 1);
+    }
+    for (u32 left = 0; left <= kWidth; ++left) {
+        for (u32 count = 0; count <= kWidth + 2; ++count) {
+            for (u32 offset = 0; offset < 2; ++offset) {
+                Screen narrow(kWidth, kHeight, kPitch, kBgrx);
+                Screen wide(kWidth, kHeight, kPitch, kBgrx);
+                Framebuffer a = narrow.framebuffer();
+                Framebuffer b = wide.framebuffer();
+                for (u32 y = 0; y <= kHeight; ++y) {
+                    a.store_row(left, y, values + offset, count);
+                    b.store_row_wide(left, y, values + offset, count);
+                }
+                CHECK(wide.snapshot() == narrow.snapshot());
+                CHECK(wide.guards_intact());
+            }
+        }
+    }
+}
+
 void font_has_the_hombre_letters() {
     CHECK(glyph_is('H', kGlyphH));
     CHECK(glyph_is('O', kGlyphO));
@@ -562,6 +590,7 @@ int main() {
     pitch_larger_than_width_is_respected();
     put_row_scales_and_clips();
     put_mapped_row_repeats_source_pixels_by_column_and_clips();
+    a_wide_store_matches_store_row();
     row_drawing_does_not_read_the_framebuffer();
     font_has_the_hombre_letters();
     font_glyphs_are_present_and_distinct();

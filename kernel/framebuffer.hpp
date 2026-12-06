@@ -140,6 +140,30 @@ public:
         __builtin_memcpy(base_ + y * pitch_ + left * 4, values, span * 4);
     }
 
+    // As store_row, eight bytes at a time, in order of address: for rows
+    // stored often, which the kernel's memcpy, a byte at a time, is too slow
+    // for. A pixel before the first address of eight and one after the last
+    // eight are stored alone. rep movsq needs no vector state, which an
+    // interrupt does not save.
+    void store_row_wide(u64 left, u64 y, const u32* values, u64 count) {
+        if (left >= width_ || y >= height_) {
+            return;
+        }
+        u64 span = count > width_ - left ? width_ - left : count;
+        u8* to = base_ + y * pitch_ + left * 4;
+        if (span != 0 && (reinterpret_cast<u64>(to) & 7) != 0) {
+            __builtin_memcpy(to, values, 4);
+            to += 4;
+            ++values;
+            --span;
+        }
+        u64 pairs = span / 2;
+        asm volatile("rep movsq" : "+D"(to), "+S"(values), "+c"(pairs) : : "memory");
+        if (span % 2 != 0) {
+            __builtin_memcpy(to, values, 4);
+        }
+    }
+
     // Sends on at once the writes the processor gathers, where the
     // framebuffer is write-combining, instead of when it gets to them.
     static void flush() { asm volatile("sfence" : : : "memory"); }
