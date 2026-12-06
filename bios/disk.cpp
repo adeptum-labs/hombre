@@ -285,11 +285,19 @@ u64 disk_boot_sectors() {
     return parameters_known && !boot_chs ? parameters.sectors : 0;
 }
 
+// The BIOS data area counts the hard disks, but a BIOS that boots a CD in
+// hard disk emulation may leave the emulated disk out of the count while it
+// takes 0x80, so the last real disk lies one number past the count. One more
+// drive than counted is asked for, at most the eight drive numbers looked at
+// before; one that does not exist fails the extensions check at once.
 u32 disk_other_drives(DiskDrive* drives, u32 max) {
     constexpr usize bda_hard_disks = 0x475;
+    constexpr u32 max_drives = 8;
     u32 count = *reinterpret_cast<volatile u8*>(bda_hard_disks);
-    if (count == 0 || count > 8) {
-        count = 8;
+    if (count == 0 || count >= max_drives) {
+        count = max_drives;
+    } else {
+        ++count;
     }
     u32 filled = 0;
     for (u32 n = 0; n < count; ++n) {
