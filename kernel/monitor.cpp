@@ -461,11 +461,10 @@ void log_disk_request(const MonitorRequest& request) {
 
 void relayout();
 
-// The colour around the window, the monitor's pen 0 for the two older
-// themes and the backdrop the two newer ones add.
+// The colour around the window: the backdrop pen of a skin that has one,
+// else the monitor's pen 0.
 u32 backdrop_rgb(MonitorTheme theme) {
-    const bool own = theme == MonitorTheme::OS4 || theme == MonitorTheme::Elementary;
-    return colours[own ? 4 : 0];
+    return colours[chrome::has_backdrop(chrome::theme_skin(theme)) ? 4 : 0];
 }
 
 void set_theme_now(MonitorTheme theme, bool tell_host) {

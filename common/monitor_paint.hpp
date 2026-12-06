@@ -322,13 +322,15 @@ struct PreviewSurface {
     }
 };
 
-inline void preview_map(u8* map, u32 preview) {
+// The pens of a preview in pen slot `slot`: the miniature of a theme of the
+// given skin, its pens renamed to the slot's.
+inline void preview_map(u8* map, u32 slot, chrome::Skin skin) {
     for (u32 pen = 0; pen < 256; ++pen) {
         map[pen] = static_cast<u8>(pen);
     }
-    const u32 base = static_cast<u32>(kPreviewBase) + kPreviewSlots * preview;
+    const u32 base = static_cast<u32>(kPreviewBase) + kPreviewSlots * slot;
     const auto put = [&](u8 pen, u32 slot) { map[pen] = static_cast<u8>(base + slot); };
-    if (preview == 1) {
+    if (skin == chrome::Skin::Classic) {
         put(chrome::kTitleActive, 3);
         put(chrome::kTitleInactive, 0);
         put(chrome::kMenuLitPen, 2);
@@ -366,10 +368,10 @@ inline void preview_map(u8* map, u32 preview) {
     put(chrome::kKnob1, 11);
     put(chrome::kKnob2, 12);
     put(chrome::kTrack, 13);
-    if (preview >= 2) {
+    if (chrome::has_backdrop(skin)) {
         put(4, 14);
     }
-    if (preview == 3) {
+    if (skin == chrome::Skin::Elementary) {
         put(5, 15);
         put(6, 15);
         put(7, 15);
@@ -391,30 +393,48 @@ inline void preview_text(char* out, const char* text) {
     out[i] = '\0';
 }
 
+// The backdrop and every part but the tabs and the previews, in the look of
+// a skin.
+inline void paint_monitor_skin(const chrome::Surface& surface, const MonitorView& view,
+                               chrome::Skin skin, bool full = true) {
+    switch (skin) {
+    case chrome::Skin::Classic:
+        monitor_theme::paint_workbench(surface, view, full);
+        break;
+    case chrome::Skin::OS4:
+        monitor_theme::paint_os4(surface, view, full);
+        break;
+    case chrome::Skin::Elementary:
+        monitor_theme::paint_elementary(surface, view, full);
+        break;
+    case chrome::Skin::Hombre:
+        paint_hombre(surface, view, full);
+        break;
+    }
+}
+
 // The frame of a preview, in the active theme's ink and, when chosen, its
 // accent.
 inline void paint_preview_frame(const chrome::Surface& surface, const MonitorPart& part,
                                 MonitorTheme theme) {
     const Rect& b = part.box;
     const chrome::Look look{surface.depth, static_cast<u8>(theme)};
-    const u8 ink = theme == MonitorTheme::Hombre || theme == MonitorTheme::OS4
+    const chrome::Skin skin = chrome::theme_skin(theme);
+    const bool own = chrome::has_backdrop(skin);
+    const u8 ink = skin == chrome::Skin::Hombre || skin == chrome::Skin::OS4
                        ? chrome::kFrameDark
-                   : theme == MonitorTheme::Workbench31 ? 1
-                                                        : chrome::kTrack;
-    const u8 accent = theme == MonitorTheme::Workbench31 ? 3 : chrome::kActiveBar4;
-    chrome::paint_outline_box(
-        surface, Rect{b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1},
-        theme == MonitorTheme::OS4 || theme == MonitorTheme::Elementary ? look(ink)
-                                                                             : ink);
+                   : skin == chrome::Skin::Classic ? 1
+                                                   : chrome::kTrack;
+    const u8 accent = skin == chrome::Skin::Classic ? 3 : chrome::kActiveBar4;
+    chrome::paint_outline_box(surface, Rect{b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1},
+                              own ? look(ink) : ink);
     if (!part.selected) {
         return;
     }
     for (i32 grow = 2; grow <= 3; ++grow) {
         chrome::paint_outline_box(
             surface, Rect{b.x0 - grow, b.y0 - grow, b.x1 + grow, b.y1 + grow},
-            theme == MonitorTheme::OS4 || theme == MonitorTheme::Elementary
-                ? look(accent)
-                : accent);
+            own ? look(accent) : accent);
     }
 }
 
@@ -424,12 +444,14 @@ inline void paint_preview(const chrome::Surface& surface, const MonitorPart& par
                           MonitorTheme theme) {
     paint_preview_frame(surface, part, theme);
     u8 map[256]{};
-    preview_map(map, part.index);
+    const u32 slot = part.index;
+    const MonitorTheme preview_theme = static_cast<MonitorTheme>(part.index);
+    const chrome::Skin preview_skin = chrome::theme_skin(preview_theme);
+    preview_map(map, slot, preview_skin);
     PreviewSurface remap{surface, map, part.box};
     const chrome::Surface preview = remap.surface();
-    const u32 preview_theme = part.index;
     monitor_theme::fill(preview, part.box.x0, part.box.y0, part.box.x1, part.box.y1,
-                        preview_theme < 2 ? 0 : 4);
+                        chrome::has_backdrop(preview_skin) ? 4 : 0);
 
     const i32 px = part.box.x0;
     const i32 py = part.box.y0;
@@ -439,7 +461,7 @@ inline void paint_preview(const chrome::Surface& surface, const MonitorPart& par
     const i32 wy1 = py + 76;
     MonitorView& mini = preview_view;
     mini.count = 0;
-    mini.theme = static_cast<MonitorTheme>(preview_theme);
+    mini.theme = preview_theme;
     const auto add = [&](MonitorPartKind kind, const Rect& box, const char* text) {
         if (mini.count >= MonitorView::kMaxParts) {
             return static_cast<MonitorPart*>(nullptr);
@@ -478,15 +500,7 @@ inline void paint_preview(const chrome::Surface& surface, const MonitorPart& par
                 nullptr)) {
         gauge->permille = 600;
     }
-    if (preview_theme == 0) {
-        paint_hombre(preview, mini, false);
-    } else if (preview_theme == 1) {
-        monitor_theme::paint_workbench(preview, mini, false);
-    } else if (preview_theme == 2) {
-        monitor_theme::paint_os4(preview, mini, false);
-    } else {
-        monitor_theme::paint_elementary(preview, mini, false);
-    }
+    paint_monitor_skin(preview, mini, preview_skin, false);
 }
 
 // The tab in the title bar, drawn by the painters clicktab.gadget shares,
@@ -504,20 +518,19 @@ inline void paint_tab(const chrome::Surface& surface, const MonitorPart& part,
                           part.index == 1};
     const chrome::TabPens pens{2, 1, 0, 3, 0, false};
     chrome::paint_tab(surface, look, skin, pens, tab, chrome::ElAa{true, 9});
-    const chrome::Metrics metrics =
-        theme == MonitorTheme::Hombre || theme == MonitorTheme::Workbench31
-            ? chrome::Metrics{}
-            : chrome::Metrics{1, 8, 5, 6};
+    const chrome::Metrics metrics = skin == chrome::Skin::Hombre || skin == chrome::Skin::Classic
+                                        ? chrome::Metrics{}
+                                        : chrome::Metrics{1, 8, 5, 6};
     const i32 top = chrome::tab_label_top(skin, tab, metrics.font_height);
     u8 ink = chrome::kFrameDark;
-    if (theme == MonitorTheme::Hombre) {
+    if (skin == chrome::Skin::Hombre) {
         ink = state == chrome::TabState::Other ? chrome::kFrameDark : chrome::kFrameLight;
-    } else if (theme == MonitorTheme::Workbench31) {
+    } else if (skin == chrome::Skin::Classic) {
         ink = state == chrome::TabState::Current
                   ? chrome::kTitleInactive
               : state == chrome::TabState::Pressed ? chrome::kMenuLitPen
                                                   : chrome::kTitleActive;
-    } else if (theme == MonitorTheme::OS4 && state == chrome::TabState::Current) {
+    } else if (skin == chrome::Skin::OS4 && state == chrome::TabState::Current) {
         ink = chrome::kActiveBar7;
     }
     chrome::paint_label(surface, Rect{b.x0, top, b.x1, top + metrics.font_height - 1},
@@ -530,15 +543,7 @@ inline void paint_tab(const chrome::Surface& surface, const MonitorPart& part,
 
 // The backdrop, the window chrome, then every part in array order.
 inline void paint_monitor(const chrome::Surface& surface, const MonitorView& view) {
-    if (view.theme == MonitorTheme::Workbench31) {
-        monitor_theme::paint_workbench(surface, view);
-    } else if (view.theme == MonitorTheme::OS4) {
-        monitor_theme::paint_os4(surface, view);
-    } else if (view.theme == MonitorTheme::Elementary) {
-        monitor_theme::paint_elementary(surface, view);
-    } else {
-        monitor_look::paint_hombre(surface, view);
-    }
+    monitor_look::paint_monitor_skin(surface, view, chrome::theme_skin(view.theme));
     // The tabs and the previews paint over the window and group they sit on.
     const u32 count = view.count < MonitorView::kMaxParts ? view.count : MonitorView::kMaxParts;
     for (u32 i = 0; i < count; ++i) {
