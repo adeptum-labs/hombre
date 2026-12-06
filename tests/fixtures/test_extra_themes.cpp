@@ -180,6 +180,47 @@ u32 luma(u32 colour) {
             19 * (colour & 0xFF)) >> 8;
 }
 
+u32 apart(u32 one, u32 other) {
+    const u32 a = luma(one);
+    const u32 b = luma(other);
+    return a > b ? a - b : b - a;
+}
+
+// A fixed theme skips the legibility rules, so its own colours have to be
+// legible: every ink the monitor draws stands clear of the bars and
+// surfaces it is drawn on, as far as the rules of the shifting themes ask.
+void a_fixed_theme_keeps_its_inks_clear_of_their_grounds() {
+    const auto index = [](u8 pen) { return pen - chrome::kDerivedBase; };
+    for (u32 theme_index = 0; theme_index < kSeven; ++theme_index) {
+        const Theme theme = static_cast<Theme>(theme_index);
+        if (chrome::theme_follow(theme) != chrome::Follow::Fixed) {
+            continue;
+        }
+        u32 table[chrome::kDerivedCount]{};
+        chrome::monitor_theme_palette(theme, nullptr, table);
+        const u32 title = table[index(chrome::kTitleActive)];
+        // The title is drawn over the bar from its first to its last step.
+        for (u32 bar = 0; bar <= 6; ++bar) {
+            CHECK(apart(title, table[index(chrome::kActiveBar0) + bar]) >= 96);
+        }
+        const u32 inactive = table[index(chrome::kTitleInactive)];
+        for (u32 bar = 0; bar <= 5; ++bar) {
+            CHECK(apart(inactive, table[index(chrome::kInactiveBar0) + bar]) >= 64);
+            CHECK(apart(table[index(chrome::kFrameDark)],
+                        table[index(chrome::kInactiveBar0) + bar]) >= 96);
+        }
+        const u32 lit = table[index(chrome::kMenuLitPen)];
+        CHECK(apart(lit, table[index(chrome::kActiveBar2)]) >= 96);
+        CHECK(apart(lit, table[index(chrome::kActiveBar4)]) >= 96);
+        const u32 tab = table[index(chrome::kActiveBar7)];
+        CHECK(apart(tab, table[index(chrome::kActiveBar0)]) >= 96);
+        CHECK(apart(tab, table[index(chrome::kActiveBar2)]) >= 96);
+        for (const u8 ink : {chrome::kCloseRing, chrome::kCloseFill}) {
+            CHECK(apart(table[index(ink)], table[index(chrome::kInactiveBar2)]) >= 64);
+        }
+    }
+}
+
 void the_palettes_are_the_themes_own() {
     const auto index = [](u8 pen) { return pen - chrome::kDerivedBase; };
     const u32 pens[chrome::kDrawInfoPens] = {
@@ -425,6 +466,7 @@ int main() {
     the_names_and_the_alias_round_trip();
     the_override_picture_reaches_only_its_theme();
     the_palettes_are_the_themes_own();
+    a_fixed_theme_keeps_its_inks_clear_of_their_grounds();
     the_second_page_shows_the_three_extra_themes();
     the_palette_of_the_second_page_holds_its_themes();
     the_second_page_paints_inside_the_pen_ceiling();
