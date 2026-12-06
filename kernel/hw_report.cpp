@@ -153,8 +153,10 @@ void write_memory(const BootInfo& info) {
     u64 total_pages = 0;
     u64 usable_pages = 0;
     for (u32 i = 0; i < info.region_count; ++i) {
-        // Device windows are address space, not memory.
-        if (info.regions[i].type != MemType::Mmio) {
+        // Device windows are address space, not memory, and what a warm
+        // restart kept lies in a Usable region that is counted already.
+        if (info.regions[i].type != MemType::Mmio &&
+            info.regions[i].reserved != kRegionKeptByRestart) {
             total_pages += info.regions[i].pages;
         }
         if (info.regions[i].type == MemType::Usable) {
@@ -177,6 +179,9 @@ void write_memory(const BootInfo& info) {
         serial::write_hex(bytes != 0 ? region.phys + bytes - 1 : region.phys);
         serial::write_char(' ');
         serial::write(memory_type_name(region.type));
+        if (region.reserved == kRegionKeptByRestart) {
+            serial::write(" (kept by a restart)");
+        }
         serial::write_char('\n');
     }
 }

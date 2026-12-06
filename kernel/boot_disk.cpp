@@ -435,6 +435,12 @@ constinit Image drive_images[kFloppyDrives]{};
 // Counts the changes to each drive's image, so the boot's wait for a disk
 // sees one the monitor makes.
 constinit u32 image_changes[kFloppyDrives]{};
+// Where each drive's image came from, which a warm restart needs to know:
+// the index of a boot file, or one of these.
+constexpr i32 kSourceDevice = -1;  // the drive's own device, or no image
+constexpr i32 kSourceOther = -2;   // a file of a hard disk partition
+constinit i32 image_sources[kFloppyDrives]{kSourceDevice, kSourceDevice, kSourceDevice,
+                                           kSourceDevice};
 constinit DiskUnits floppy_units{};
 
 // A floppy's sectors come from the image its drive holds in memory.
@@ -468,8 +474,9 @@ void start_floppy_units() {
     }
 }
 
-void remember_image(u32 n, const Image& image) {
+void remember_image(u32 n, const Image& image, i32 source = kSourceDevice) {
     drive_images[n] = image;
+    image_sources[n] = source;
     ++image_changes[n];
     set_floppy_unit(n);
     set_floppy_model_image(n, image.data, static_cast<u32>(image.bytes));
@@ -479,6 +486,7 @@ void forget_image(PhysAllocator& phys_pages, u32 n) {
     set_floppy_model_image(n, nullptr, 0);
     const Image old = drive_images[n];
     drive_images[n] = Image{};
+    image_sources[n] = kSourceDevice;
     ++image_changes[n];
     set_floppy_unit(n);
     free_image(phys_pages, old);
@@ -1074,6 +1082,45 @@ bool boot_disk_has_image(u32 drive) {
     return drive < kFloppyDrives && drive_images[drive].data != nullptr;
 }
 
+static_assert(kFloppyDrives == kBootInfoDrives);
+
+void boot_disk_warm_drives(warm_boot::DriveState (&out)[kBootInfoDrives]) {
+    for (u32 n = 0; n < kFloppyDrives; ++n) {
+        warm_boot::DriveState& drive = out[n];
+        drive = warm_boot::DriveState{};
+        const Image& image = drive_images[n];
+        if (image.data == nullptr || image.phys == 0) {
+            continue;
+        }
+        drive.has_image = true;
+        drive.boot_file = image_sources[n] >= 0 ? image_sources[n] : -1;
+        drive.from_device = image_sources[n] == kSourceDevice;
+        drive.phys = image.phys;
+        drive.pages = image.pages;
+        drive.bytes = image.bytes;
+        // Mounted again, as the volume dos had may be another drive's: this
+        // only reads the image.
+        AdfVolume volume{};
+        if (adf_mount(image.data, image.bytes, volume) == FsError::Ok) {
+            sanitize_text(drive.volume, sizeof drive.volume, volume.name, sizeof volume.name);
+        }
+    }
+}
+
+const BootFile* boot_disk_files(u32& count) {
+    count = boot_file_count;
+    return boot_file_list;
+}
+
+void boot_disk_quiesce() {
+    for (VirtioBlk& device : drive_devices) {
+        device.quiesce();
+    }
+    for (VirtioBlk& device : hard_disk_devices) {
+        device.quiesce();
+    }
+}
+
 void boot_disk_poll_media(Dos* dos) {
     if (watch_pages == nullptr || watch_scratch == 0) {
         return;
@@ -1344,6 +1391,9 @@ void start_insert(const MonitorRequest& request) {
 
 void finish_insert(Dos* dos) {
     const u32 drive = insert.drive;
+    const i32 source = insert.boot_file != nullptr
+                           ? static_cast<i32>(insert.boot_file - boot_file_list)
+                           : kSourceOther;
     Image image{disk_allocator->to_ptr(insert.phys), insert.size, insert.phys, insert.pages};
     insert = InsertJob{};
     switch (detect_disk_format(image.data, image.bytes)) {
@@ -1380,7 +1430,7 @@ void finish_insert(Dos* dos) {
         return;
     }
     forget_image(*disk_allocator, drive);
-    remember_image(drive, image);
+    remember_image(drive, image, source);
     char text[sizeof published_status];
     u32 n = 0;
     append_text(text, sizeof text, n, "inserted DF");

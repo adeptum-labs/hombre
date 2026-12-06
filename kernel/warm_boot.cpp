@@ -1,0 +1,322 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "warm_boot.hpp"
+
+#include "../common/ap_trampoline.hpp"
+#include "../common/serial.hpp"
+#include "../common/warm_boot.hpp"
+#include "ahci.hpp"
+#include "apic.hpp"
+#include "bochs_vga.hpp"
+#include "boot_disk.hpp"
+#include "gfx_select.hpp"
+#include "hda.hpp"
+#include "nvme.hpp"
+#include "panic.hpp"
+#include "percpu.hpp"
+#include "smp.hpp"
+#include "usb_keyboard.hpp"
+
+// The copy code. It runs from the AP trampoline pages, reached through the
+// direct map, with interrupts off and RDI pointing at its StubParams (also
+// in the direct map); it touches nothing but those, the root table, the
+// kept KERNEL.ELF and the kernel's own pages, and uses no stack before it
+// has switched to the next kernel's. In order: the next stack; the loader's
+// root loaded and its entries copied back from the saved copy; CR3 loaded
+// again and CR4.PGE toggled, so no translation of the old kernel's windows
+// survives, global or not; each segment copied and its tail zeroed; and the
+// entry entered as the loader enters it, with a zero return address pushed
+// and RBP clear. The code is position independent and is copied as bytes.
+asm(R"(
+    .section .text
+    .balign 16
+    .globl warm_stub_code
+    .globl warm_stub_code_end
+warm_stub_code:
+    cli
+    cld
+    movq %rdi, %rbx
+    movq 24(%rbx), %rsp
+    movq 0(%rbx), %rax
+    movq %rax, %cr3
+    movq 16(%rbx), %rsi
+    movq 8(%rbx), %rdi
+    movl $512, %ecx
+    rep movsq
+    movq %cr4, %rax
+    movq %rax, %rdx
+    btrq $7, %rdx
+    movq %rdx, %cr4
+    movq %rax, %cr4
+    movq 0(%rbx), %rax
+    movq %rax, %cr3
+    movq 48(%rbx), %r12
+    leaq 64(%rbx), %r13
+1:
+    testq %r12, %r12
+    jz 2f
+    movq 0(%r13), %rdi
+    movq 8(%r13), %rsi
+    movq 16(%r13), %rcx
+    rep movsb
+    movq 24(%r13), %rcx
+    xorl %eax, %eax
+    rep stosb
+    addq $32, %r13
+    decq %r12
+    jmp 1b
+2:
+    movq 32(%rbx), %rdi
+    movq 40(%rbx), %rax
+    xorl %ebp, %ebp
+    pushq $0
+    jmp *%rax
+warm_stub_code_end:
+)");
+
+extern "C" const unsigned char warm_stub_code[];
+extern "C" const unsigned char warm_stub_code_end[];
+
+namespace hombre {
+
+namespace {
+
+using namespace warm_boot;
+
+// What kmain was entered with, copied before anything changed: the BootInfo
+// and the root table, the lower half still in it. On a kernel that a restart
+// started they are the restart's BootInfo and the loader's root put back.
+constinit BootInfo entry_info{};
+alignas(4096) constinit u64 loader_root[512]{};
+constinit u64 loader_root_phys = 0;
+
+struct Prepared {
+    bool ready = false;
+    const char* refusal = "not set up";
+    CopyPlan plan{};
+    BlockLayout layout{};
+    u64 block_phys = 0;
+};
+
+constinit Prepared prepared{};
+
+u64 direct_map() {
+    return entry_info.direct_map_base;
+}
+
+u64* table_ptr(void*, u64 phys) {
+    return reinterpret_cast<u64*>(direct_map() + phys);
+}
+
+bool loader_page(void*, u64 phys) {
+    return range_is_loader(entry_info.regions, entry_info.region_count, phys, kPageBytes);
+}
+
+void write_line(const char* a, const char* b = nullptr) {
+    serial::write(a);
+    if (b != nullptr) {
+        serial::write(b);
+    }
+    serial::write("\n");
+}
+
+const char* check_restart(const BootInfo& info, PhysAllocator& pages) {
+    if (info.kernel_elf_phys == 0 || info.kernel_elf_bytes == 0) {
+        return "the loader kept no kernel file";
+    }
+    if (!range_is_loader(info.regions, info.region_count, info.kernel_elf_phys,
+                         info.kernel_elf_bytes)) {
+        return "the kernel file is not in loader memory";
+    }
+    const u64 trampoline = info.ap_trampoline_phys;
+    if (!ap_trampoline_usable(trampoline) ||
+        !range_is_loader(info.regions, info.region_count, trampoline, kApTrampolineBytes)) {
+        return "no trampoline pages";
+    }
+    const u64 code_bytes = static_cast<u64>(warm_stub_code_end - warm_stub_code);
+    if (code_bytes > kStubParamsOffset) {
+        return "the copy code does not fit";
+    }
+    const CopyError error = plan_kernel_copy(
+        reinterpret_cast<const u8*>(info.direct_map_base + info.kernel_elf_phys),
+        info.kernel_elf_phys, info.kernel_elf_bytes, info.kernel_phys_start,
+        info.kernel_phys_end, prepared.plan);
+    if (error != CopyError::Ok) {
+        return to_string(error);
+    }
+    if (spans_overlap(Span{trampoline, trampoline + kApTrampolineBytes}, prepared.plan.kernel)) {
+        return "the trampoline pages overlap the kernel";
+    }
+    prepared.layout = block_layout(info.region_count);
+    prepared.block_phys = pages.alloc_pages(prepared.layout.pages);
+    if (prepared.block_phys == 0) {
+        return "no memory for the restart block";
+    }
+    return nullptr;
+}
+
+// After the machine has been stopped there is no way back: a failure resets
+// it instead.
+[[noreturn]] void give_up(void (*reset)(), const char* why) {
+    write_line("warm: restart failed, resetting: ", why);
+    reset();
+    panic();
+}
+
+}
+
+void warm_boot_capture(const BootInfo& info) {
+    entry_info = info;
+    u64 cr3;
+    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    loader_root_phys = cr3 & paging_detail::table_addr_mask;
+    const u64* root = reinterpret_cast<const u64*>(info.direct_map_base + loader_root_phys);
+    for (u32 i = 0; i < 512; ++i) {
+        loader_root[i] = root[i];
+    }
+}
+
+void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
+    if ((info.warm_flags & kWarmFlagRestarted) != 0) {
+        serial::write("warm: started by a restart\n");
+    }
+    prepared.refusal = check_restart(info, pages);
+    prepared.ready = prepared.refusal == nullptr;
+    if (!prepared.ready) {
+        write_line("warm: reboot resets the machine: ", prepared.refusal);
+        return;
+    }
+    serial::write("warm: ready, kernel file ");
+    serial::write_dec(info.kernel_elf_bytes);
+    serial::write(" bytes\n");
+}
+
+bool warm_boot_restart(void (*reset)()) {
+    if (!prepared.ready || this_cpu().cpu_id != 0) {
+        return false;
+    }
+
+    // 1. The other CPUs: stopped where they are by NMI, then INIT.
+    panic_begin();
+    serial::write("warm: restart\n");
+    smp_reset_aps();
+
+    // 2. This CPU's interrupts.
+    apic_quiesce();
+
+    // 3. The bus masters and the display.
+    usb_quiesce();
+    boot_disk_quiesce();
+    ahci_quiesce();
+    nvme_quiesce();
+    hda_quiesce();
+    if (!gfx_select::give_back_display()) {
+        give_up(reset, "the G84 did not give the firmware's mode back");
+    }
+    bochs_vga_restore(entry_info.fb);
+
+    // 4. The next kernel's BootInfo, map, files and stack, in the block.
+    const BlockLayout& layout = prepared.layout;
+    const u64 block = prepared.block_phys;
+    u8* const block_ptr = reinterpret_cast<u8*>(direct_map() + block);
+    BootInfo& next = *reinterpret_cast<BootInfo*>(block_ptr + layout.info_offset);
+    MemoryRegion* const regions =
+        reinterpret_cast<MemoryRegion*>(block_ptr + layout.regions_offset);
+    BootFile* const files = reinterpret_cast<BootFile*>(block_ptr + layout.files_offset);
+
+    DriveState drives[kBootInfoDrives];
+    boot_disk_warm_drives(drives);
+    u32 current_count = 0;
+    const BootFile* current = boot_disk_files(current_count);
+    const u32 lasting =
+        lasting_boot_files(current, current_count, entry_info.regions, entry_info.region_count);
+    const NextFiles next_files = plan_next_files(current, lasting, drives, files);
+
+    Span keep[kMaxKept];
+    u32 keep_count = 0;
+    keep[keep_count++] = Span{block, block + layout.pages * kPageBytes};
+    for (u32 i = 0; i < next_files.kept_count; ++i) {
+        keep[keep_count++] = next_files.kept[i];
+    }
+    for (u32 i = 0; i < keep_count; ++i) {
+        if (spans_overlap(keep[i], prepared.plan.kernel)) {
+            give_up(reset, "kept memory overlaps the kernel");
+        }
+    }
+    const u32 region_count = build_next_map(entry_info.regions, entry_info.region_count, keep,
+                                            keep_count, regions, layout.region_capacity);
+    if (region_count == 0) {
+        give_up(reset, "the memory map does not fit");
+    }
+    next = entry_info;
+    next.region_count = region_count;
+    next.regions = reinterpret_cast<MemoryRegion*>(direct_map() + block + layout.regions_offset);
+    next.file_count = next_files.count;
+    next.files_phys = next_files.count != 0 ? block + layout.files_offset : 0;
+    next.warm_flags = kWarmFlagRestarted;
+    for (u32 n = 0; n < kBootInfoDrives; ++n) {
+        next.df_file[n] = next_files.df_file[n];
+        if (next.df_file[n] == kNoBootFile) {
+            continue;
+        }
+        serial::write("warm: DF");
+        serial::write_dec(n);
+        serial::write(": keeps ");
+        write_line(files[next.df_file[n]].name);
+    }
+
+    // 5. The leaves of the loader's tables as the loader wrote them. The
+    //    caches are written back first, as the framebuffer's memory type
+    //    changes from write-combining back to write-back.
+    asm volatile("wbinvd" : : : "memory");
+    if (!scrub_loader_tables(loader_root, &table_ptr, &loader_page, nullptr)) {
+        give_up(reset, "the page tables are not the loader's");
+    }
+
+    // 6. The copy code and its parameters in the trampoline pages.
+    const u64 trampoline = entry_info.ap_trampoline_phys;
+    u8* const stub = reinterpret_cast<u8*>(direct_map() + trampoline);
+    const u64 code_bytes = static_cast<u64>(warm_stub_code_end - warm_stub_code);
+    __builtin_memcpy(stub, warm_stub_code, code_bytes);
+    __builtin_memcpy(stub + kStubRootCopyOffset, loader_root, sizeof loader_root);
+    StubParams& params = *reinterpret_cast<StubParams*>(stub + kStubParamsOffset);
+    params = StubParams{};
+    params.cr3 = loader_root_phys;
+    params.pml4 = direct_map() + loader_root_phys;
+    params.pml4_copy = direct_map() + trampoline + kStubRootCopyOffset;
+    params.stack_top = direct_map() + block + layout.stack_offset + layout.stack_bytes;
+    params.boot_info = direct_map() + block + layout.info_offset;
+    params.entry = prepared.plan.entry;
+    params.step_count = prepared.plan.step_count;
+    for (u32 i = 0; i < prepared.plan.step_count; ++i) {
+        const CopyStep& step = prepared.plan.steps[i];
+        params.steps[i] = StubStep{direct_map() + step.dst, direct_map() + step.src,
+                                   step.copy_bytes, step.zero_bytes};
+    }
+    serial::write("warm: entering the kernel again\n");
+    asm volatile("jmp *%0" : : "r"(stub), "D"(&params) : "memory");
+    __builtin_unreachable();
+}
+
+}

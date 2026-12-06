@@ -40,6 +40,7 @@
 #include "panic.hpp"
 #include "task_cores.hpp"
 #include "usb_keyboard.hpp"
+#include "warm_boot.hpp"
 
 namespace hombre {
 
@@ -410,7 +411,7 @@ void open_monitor() {
 
 // Resets the machine by the chipset's reset register, then the keyboard
 // controller's reset line, and last by faulting with no handlers left.
-[[noreturn]] void reboot() {
+[[noreturn]] void reset_machine() {
     constexpr u16 kResetControl = 0xCF9;
     constexpr u8 kHardReset = 0x02;
     constexpr u8 kResetNow = 0x04;
@@ -418,7 +419,7 @@ void open_monitor() {
     constexpr u8 kPulseReset = 0xFE;
     // The machine goes down: whoever was writing need not finish.
     serial::take_over();
-    serial::write_line_from_interrupt("monitor: reboot");
+    serial::write_line_from_interrupt("monitor: machine reset");
     outb(kResetControl, kHardReset);
     outb(kResetControl, kHardReset | kResetNow);
     delay_us(10000);
@@ -430,6 +431,18 @@ void open_monitor() {
     } const no_handlers{0, 0};
     asm volatile("lidt %0; int3" : : "m"(no_handlers));
     panic();
+}
+
+void reset_machine_now() {
+    reset_machine();
+}
+
+// Restarts Hombre without a machine reset, keeping the floppy disks (see
+// kernel/warm_boot.hpp), or resets the machine where that cannot be done.
+[[noreturn]] void reboot() {
+    serial::write_line_from_interrupt("monitor: reboot");
+    warm_boot_restart(&reset_machine_now);
+    reset_machine();
 }
 
 void log_disk_request(const MonitorRequest& request) {
@@ -475,6 +488,9 @@ void set_theme_now(MonitorTheme theme, bool tell_host) {
 void handle_request(const MonitorRequest& request) {
     if (request.op == MonitorOp::Reboot) {
         reboot();
+    }
+    if (request.op == MonitorOp::Reset) {
+        reset_machine();
     }
     if (request.op == MonitorOp::SetTheme) {
         set_theme_now(static_cast<MonitorTheme>(request.theme), true);

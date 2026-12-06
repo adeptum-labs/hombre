@@ -42,6 +42,7 @@
 #include "splash.hpp"
 #include "task_switch.hpp"
 #include "tlb.hpp"
+#include "warm_boot.hpp"
 
 #include <vector>
 
@@ -174,6 +175,9 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
         serial::write("kernel: unexpected boot info\n");
         panic();
     }
+    // Before anything changes the page tables: a warm restart puts them back
+    // as they are now.
+    warm_boot_capture(*info);
 
     if (info->fb.phys != 0) {
         Framebuffer fb = make_framebuffer(*info);
@@ -247,6 +251,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
             panic();
         }
         serial::write("kernel heap ok\n");
+        warm_boot_init(*info, phys_pages);
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 4
         guard_fault_test(phys_pages);
 #endif

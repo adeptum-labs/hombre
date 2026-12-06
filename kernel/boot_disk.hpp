@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/boot_info.hpp"
+#include "../common/warm_boot.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 
@@ -70,6 +71,15 @@ void boot_disk_poll(Dos* dos);
 
 // Whether a floppy drive holds a disk.
 bool boot_disk_has_image(u32 drive);
+
+// For a warm restart, which may run in interrupt context with every other
+// CPU stopped: what each floppy drive holds and where it came from, the
+// boot file list the browser shows (nullptr with count 0 for none), and
+// the reset of every virtio-blk device, floppy and hard disk, so none
+// writes to memory once the next kernel reuses it. None of them allocates.
+void boot_disk_warm_drives(warm_boot::DriveState (&out)[kBootInfoDrives]);
+const BootFile* boot_disk_files(u32& count);
+void boot_disk_quiesce();
 
 // Copies the published listing and status into the monitor's snapshot. The
 // timer interrupt calls it; it only copies what boot_disk_poll wrote.

@@ -47,6 +47,9 @@ enum class MonitorOp : u8 {
     AllCores,
     SetVolume,
     SetTheme,
+    // Reboot restarts Hombre without a machine reset where it can (see
+    // kernel/warm_boot.hpp); Reset always resets the machine.
+    Reset,
 };
 
 struct MonitorRequest {
@@ -1000,7 +1003,8 @@ inline MonitorRequest MonitorUi::finish_confirm(const Key& key) {
     case Confirm::End:
         return task_request(MonitorOp::End, confirm_slot_, confirm_addr_);
     case Confirm::Reboot:
-        return task_request(MonitorOp::Reboot, 0, 0);
+        // Shift held on the answer asks for the machine reset.
+        return task_request(key.ch == 'Y' ? MonitorOp::Reset : MonitorOp::Reboot, 0, 0);
     case Confirm::Eject:
         return drive_request(MonitorOp::Eject, confirm_drive_);
     case Confirm::None:
@@ -1157,7 +1161,7 @@ inline void MonitorUi::add_confirm_question(const MonitorSnapshot& snapshot,
         add_task_name(snapshot, text, confirm_addr_);
         break;
     case Confirm::Reboot:
-        text.add("Confirm reboot");
+        text.add("Confirm reboot (Shift+Y resets the machine)");
         break;
     case Confirm::Eject:
         text.add("Confirm eject of DF");

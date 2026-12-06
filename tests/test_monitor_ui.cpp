@@ -69,6 +69,16 @@ MonitorRequest press(MonitorUi& ui, const MonitorSnapshot& snapshot, u8 usage) {
     return request;
 }
 
+// The key with left Shift held.
+MonitorRequest press_shifted(MonitorUi& ui, const MonitorSnapshot& snapshot, u8 usage) {
+    std::array<u8, 8> down = report(usage);
+    down[0] = 0x02;
+    const MonitorRequest request = ui.key_report(down.data(), snapshot);
+    const std::array<u8, 8> released{};
+    ui.key_report(released.data(), snapshot);
+    return request;
+}
+
 template <usize N>
 void set_text(char (&destination)[N], const char* text) {
     usize i = 0;
@@ -576,7 +586,16 @@ void confirmations_are_accepted_and_refused() {
     CHECK(press(ui, snapshot, kY).op == MonitorOp::None);
 
     CHECK(press(ui, snapshot, kR).op == MonitorOp::None);
+    ui.layout(snapshot, view);
+    dialog = find_kind(view, MonitorPartKind::Dialog);
+    CHECK(dialog != nullptr);
+    CHECK(std::string(dialog->text) == "Confirm reboot (Shift+Y resets the machine)");
     CHECK(press(ui, snapshot, kY).op == MonitorOp::Reboot);
+    // Shift on the answer resets the machine; any other key refuses both.
+    CHECK(press(ui, snapshot, kR).op == MonitorOp::None);
+    CHECK(press_shifted(ui, snapshot, kY).op == MonitorOp::Reset);
+    CHECK(press(ui, snapshot, kR).op == MonitorOp::None);
+    CHECK(press_shifted(ui, snapshot, kN).op == MonitorOp::None);
 
     CHECK(press(ui, snapshot, kS).op == MonitorOp::None);
     snapshot.task_count = 0;
