@@ -102,10 +102,13 @@ constexpr u32 kIntelXhciDevices[] = {0x1E31u, 0x8C31u, 0x9C31u, 0x9CB1u};
 // PP and the bits it means to set. CSC through CEC are bits 17 to 23.
 constexpr u32 kPortConnected = 1u << 0;
 constexpr u32 kPortEnabled = 1u << 1;
+constexpr u32 kPortOverCurrent = 1u << 3;
 constexpr u32 kPortReset = 1u << 4;
 constexpr u32 kPortPower = 1u << 9;
 constexpr u32 kPortSpeedShift = 10;
 constexpr u32 kPortSpeedMask = 0xFu;
+constexpr u32 kPortConnectChange = 1u << 17;
+constexpr u32 kPortOverCurrentChange = 1u << 20;
 constexpr u32 kPortResetChange = 1u << 21;
 constexpr u32 kPortChanges = 0x7Fu << 17;
 
@@ -159,6 +162,9 @@ constexpr const char* kErrorSetConfiguration = "set configuration failed";
 constexpr const char* kErrorSetProtocol = "set protocol failed";
 constexpr const char* kErrorConfigureEndpoint = "configure endpoint command failed";
 constexpr const char* kErrorStorageSetup = "mass storage setup failed";
+constexpr const char* kErrorPortDown = "port does not come up";
+constexpr const char* kErrorNoRoom = "no room for another mass storage device";
+constexpr u32 kNoStorage = ~0u;
 
 struct EventRingSegment {
     u64 base;
@@ -752,7 +758,7 @@ void Xhci::handle_port_change(u32 port) {
         mouse_.state = HidDevice::State::Lost;
     }
     for (u32 i = 0; i < storage_count_; ++i) {
-        if (storage_[i].port == port) {
+        if (storage_[i].in_use && storage_[i].port == port) {
             storage_[i].present = false;
         }
     }
@@ -882,7 +888,7 @@ bool Xhci::is_usb3(u32 port) const {
 
 // Brings a connected port up and returns its speed id, or 0 when it does not
 // come up. USB 2 ports are reset; USB 3 links train on their own.
-u8 Xhci::bring_up_port(u32 port) {
+u8 Xhci::bring_up_port(u32 port, bool debounce) {
     const u32 offset = port_offset(port);
     u32 status = read32(operational_, offset);
     if ((status & kPortConnected) == 0) {
@@ -894,7 +900,9 @@ u8 Xhci::bring_up_port(u32 port) {
             return 0;
         }
     } else {
-        delay_us(kPortDebounceUs);
+        if (debounce) {
+            delay_us(kPortDebounceUs);
+        }
         write32(operational_, offset, (status & kPortPower) | kPortReset);
         const Deadline deadline = deadline_in_us(kPortResetTimeoutUs);
         for (;;) {
@@ -920,7 +928,8 @@ u8 Xhci::bring_up_port(u32 port) {
 // queued once the scan is over; a Bulk-Only mass storage device is left
 // configured with its bulk endpoints. Any other device, and one that fails
 // on the way, has its slot disabled and its pages returned.
-Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const char*& error) {
+Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const char*& error,
+                                bool storage_only, u32* storage_index) {
     const u64 output_phys = pages.alloc_pages(1);
     const u64 input_phys = pages.alloc_pages(1);
     const u64 ep0_phys = pages.alloc_pages(1);
@@ -1010,21 +1019,39 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     xhci::KeyboardInterface info{};
     HidDevice* hid = nullptr;
     u8 protocol = 0;
-    if (keyboard_.state == HidDevice::State::Absent &&
+    if (!storage_only && keyboard_.state == HidDevice::State::Absent &&
         xhci::find_boot_hid(data, config.received, xhci::kKeyboardProtocol, info)) {
         hid = &keyboard_;
         protocol = xhci::kKeyboardProtocol;
-    } else if (mouse_.state == HidDevice::State::Absent &&
+    } else if (!storage_only && mouse_.state == HidDevice::State::Absent &&
                xhci::find_boot_hid(data, config.received, xhci::kMouseProtocol, info)) {
         hid = &mouse_;
         protocol = xhci::kMouseProtocol;
     } else {
         const MassStorageInterface storage = find_mass_storage(data, config.received);
-        if (!storage.found || storage_count_ == kMaxStorage) {
+        u32 entry = kNoStorage;
+        for (u32 i = 0; i < kMaxStorage && entry == kNoStorage && storage.found; ++i) {
+            if (!storage_[i].in_use) {
+                entry = i;
+            }
+        }
+        if (!storage.found || entry == kNoStorage) {
+            if (storage.found) {
+                error = kErrorNoRoom;
+                return release(Scan::Failed);
+            }
             return release(device_class == 9 ? Scan::OnlyHub : Scan::NoKeyboard);
         }
-        StorageDevice& found = storage_[storage_count_];
+        StorageDevice& found = storage_[entry];
+        // The pump looks at the entries from the interrupt: it sees the
+        // entry either free or taken, never half written.
+        u64 saved = lock_.lock(cpu_number());
         found = StorageDevice{};
+        found.in_use = true;
+        if (entry >= storage_count_) {
+            storage_count_ = entry + 1;
+        }
+        lock_.unlock(saved);
         found.owner = this;
         found.port = port;
         found.slot = slot;
@@ -1035,9 +1062,12 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
         found.ep0 = ep0_ring;
         found.data_phys = data_phys;
         found.data = data;
+        found.output_phys = output_phys;
         if (!configure_storage(found, storage)) {
             const u64 rings[] = {found.in.ring_phys, found.out.ring_phys};
+            saved = lock_.lock(cpu_number());
             found = StorageDevice{};
+            lock_.unlock(saved);
             error = kErrorStorageSetup;
             if (!disable_slot(slot)) {
                 return Scan::Failed;
@@ -1050,7 +1080,9 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
             }
             return release(Scan::Failed);
         }
-        ++storage_count_;
+        if (storage_index != nullptr) {
+            *storage_index = entry;
+        }
         return Scan::NoKeyboard;
     }
 
@@ -1343,6 +1375,104 @@ bool Xhci::storage_clear_halt(StorageDevice& device, u8 endpoint) {
     return host && cleared;
 }
 
+PortSample Xhci::sample_port(u32 port) {
+    PortSample sample{};
+    if (!running_ || port == 0 || port > ports_) {
+        sample.ours = false;
+        return sample;
+    }
+    const u32 offset = port_offset(port);
+    const u64 saved = lock_.lock(cpu_number());
+    const u32 status = read32(operational_, offset);
+    const u32 taken = status & (kPortConnectChange | kPortOverCurrentChange);
+    if (taken != 0) {
+        write32(operational_, offset, (status & kPortPower) | taken);
+    }
+    sample.connected = (status & kPortConnected) != 0;
+    sample.changed = (status & kPortConnectChange) != 0;
+    sample.overcurrent = (status & kPortOverCurrent) != 0;
+    const bool hid_port =
+        (keyboard_.state != HidDevice::State::Absent && keyboard_.port == port) ||
+        (mouse_.state != HidDevice::State::Absent && mouse_.port == port);
+    sample.ours = !hid_port;
+    for (u32 i = 0; i < storage_count_; ++i) {
+        const StorageDevice& device = storage_[i];
+        if (device.in_use && device.port == port && !device.present) {
+            sample.changed = true;
+        }
+    }
+    lock_.unlock(saved);
+    return sample;
+}
+
+Xhci::Attach Xhci::attach_port(u32 port, u32& index, const char*& error) {
+    error = nullptr;
+    if (!running_ || ring_pages_ == nullptr || port == 0 || port > ports_) {
+        error = kErrorPortDown;
+        return Attach::Failed;
+    }
+    // The connection was debounced by the caller's watch of the port.
+    const u8 speed = bring_up_port(port, false);
+    if (speed == 0) {
+        error = kErrorPortDown;
+        return Attach::Failed;
+    }
+    u32 found = kNoStorage;
+    const Scan result = enumerate_port(port, speed, *ring_pages_, error, true, &found);
+    if (result == Scan::Failed) {
+        return Attach::Failed;
+    }
+    if (found != kNoStorage) {
+        index = found;
+        return Attach::Storage;
+    }
+    return result == Scan::OnlyHub ? Attach::Hub : Attach::Other;
+}
+
+const void* Xhci::port_storage(u32 port) const {
+    for (u32 i = 0; i < storage_count_; ++i) {
+        if (storage_[i].in_use && storage_[i].port == port) {
+            return &storage_[i];
+        }
+    }
+    return nullptr;
+}
+
+bool Xhci::detach_port(u32 port) {
+    bool released = true;
+    for (u32 i = 0; i < storage_count_; ++i) {
+        StorageDevice& device = storage_[i];
+        if (!device.in_use || device.port != port) {
+            continue;
+        }
+        u64 saved = lock_.lock(cpu_number());
+        device.present = false;
+        lock_.unlock(saved);
+        // Disable Slot stops every endpoint of the slot; once it completed
+        // the controller touches none of the device's memory.
+        if (disable_slot(device.slot)) {
+            saved = lock_.lock(cpu_number());
+            completions_.disarm(device.slot, 1);
+            completions_.disarm(device.slot, device.in.dci);
+            completions_.disarm(device.slot, device.out.dci);
+            lock_.unlock(saved);
+            const u64 all[] = {device.output_phys, device.input_phys, device.ep0_phys,
+                               device.data_phys, device.in.ring_phys, device.out.ring_phys};
+            for (u64 phys : all) {
+                if (phys != 0 && ring_pages_ != nullptr) {
+                    ring_pages_->free_pages(phys, 1);
+                }
+            }
+        } else {
+            released = false;
+        }
+        saved = lock_.lock(cpu_number());
+        device = StorageDevice{};
+        lock_.unlock(saved);
+    }
+    return released;
+}
+
 Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
     error = nullptr;
     keyboard_ = HidDevice{};
@@ -1366,12 +1496,12 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
         if ((status & kPortConnected) == 0) {
             continue;
         }
-        const u8 speed = bring_up_port(port);
+        const u8 speed = bring_up_port(port, true);
         if (speed == 0) {
             continue;
         }
         const char* port_error = nullptr;
-        const Scan result = enumerate_port(port, speed, pages, port_error);
+        const Scan result = enumerate_port(port, speed, pages, port_error, false, nullptr);
         if (result == Scan::OnlyHub) {
             hub = true;
         }

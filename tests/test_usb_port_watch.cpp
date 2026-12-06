@@ -29,10 +29,10 @@ using namespace hombre;
 
 namespace {
 
-constexpr PortSample kEmpty{false, false, true};
-constexpr PortSample kConnect{true, true, true};
-constexpr PortSample kConnected{true, false, true};
-constexpr PortSample kDisconnect{false, true, true};
+constexpr PortSample kEmpty{false, false, true, false};
+constexpr PortSample kConnect{true, true, true, false};
+constexpr PortSample kConnected{true, false, true, false};
+constexpr PortSample kDisconnect{false, true, true, false};
 
 void attach_after_debounce() {
     PortWatch watch;
@@ -113,16 +113,28 @@ void prime_states() {
 // A port that is not ours is never brought up, whatever it shows.
 void foreign_port() {
     PortWatch watch;
-    const PortSample keyboard{true, true, false};
+    const PortSample keyboard{true, true, false, false};
     for (u64 t = 0; t < 10; ++t) {
         CHECK(watch.step(keyboard, t * 100000) == PortWatchAction::None);
     }
     CHECK(watch.state == PortWatchState::Idle);
-    CHECK(watch.step(PortSample{false, true, false}, 2000000) == PortWatchAction::None);
+    CHECK(watch.step(PortSample{false, true, false, false}, 2000000) == PortWatchAction::None);
     CHECK(watch.state == PortWatchState::Empty);
     // Once the port is ours again a new device is looked at.
     CHECK(watch.step(kConnect, 3000000) == PortWatchAction::None);
     CHECK(watch.step(kConnected, 3000000 + kUsbPortDebounceUs) == PortWatchAction::Attach);
+}
+
+// Nothing is brought up on a port in over-current; once it is over, the
+// device settles again.
+void overcurrent_port() {
+    PortWatch watch;
+    const PortSample hot{true, true, true, true};
+    CHECK(watch.step(hot, 0) == PortWatchAction::None);
+    CHECK(watch.step(PortSample{true, false, true, true}, 500000) == PortWatchAction::None);
+    CHECK(watch.state == PortWatchState::Idle);
+    CHECK(watch.step(kConnect, 1000000) == PortWatchAction::None);
+    CHECK(watch.step(kConnected, 1000000 + kUsbPortDebounceUs) == PortWatchAction::Attach);
 }
 
 // A connection whose change bit someone else cleared still settles.
@@ -143,5 +155,6 @@ int main() {
     prime_states();
     foreign_port();
     missed_change();
+    overcurrent_port();
     return check::finish("test_usb_port_watch");
 }

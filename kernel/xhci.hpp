@@ -25,6 +25,7 @@
 
 #include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
+#include "../common/usb_port_watch.hpp"
 #include "../common/xhci_transfer.hpp"
 #include "../common/xhci_trb.hpp"
 #include "mmio.hpp"
@@ -130,8 +131,20 @@ public:
         xhci::ProducerRing ep0{};
         u64 data_phys = 0;
         u8* data = nullptr;
+        u64 output_phys = 0;
+        // The entry holds a device, from its configuration until
+        // detach_port lets go of it.
+        bool in_use = false;
         // Cleared when the port reports the device gone.
         bool present = false;
+    };
+
+    // What attach_port found on a port.
+    enum class Attach {
+        Storage,  // a mass storage device, configured
+        Hub,      // a hub, left alone
+        Other,    // any other device, left alone
+        Failed    // a step failed; `error` says which
     };
 
     static constexpr u32 kMaxStorage = 8;
@@ -194,9 +207,31 @@ public:
     // Pumps pending events and pops one queued report for `device`.
     KeyEvent poll_hid(HidDevice& device, u8* report, u32& length);
 
-    // The mass storage devices scan() configured, and the pipe of one.
+    // The mass storage devices scan() and attach_port configured, and the
+    // pipe of one. Entries from 0 to storage_count() - 1 may be free.
     u32 storage_count() const { return storage_count_; }
     bool storage_pipe(u32 index, UsbPipe& out);
+
+    // For the hot plug of mass storage devices after boot, from task
+    // context. Ports count from 1.
+    //
+    // sample_port reads the port's status and clears its Connect Status
+    // Change and Over-current Change, under the lock the event pump takes.
+    // A storage device on the port that the pump saw go counts as a change;
+    // ports of the boot keyboard and mouse are not ours.
+    PortSample sample_port(u32 port);
+    // Resets the port, unless it is a USB 3 one, and brings its device up
+    // as scan() does a mass storage device. No keyboard or mouse is taken
+    // on; a hub and any other device have their slot disabled again. Takes
+    // up to about a second on a device that does not answer.
+    Attach attach_port(u32 port, u32& index, const char*& error);
+    // The context of the pipe of the storage device on the port, or null.
+    const void* port_storage(u32 port) const;
+    // Lets go of the storage device on the port: its slot is disabled and,
+    // once the controller confirmed it, its pages are given back. False
+    // when the controller did not confirm, and the pages are kept. The
+    // pipe's user must be done with it, see usb_storage_detach.
+    bool detach_port(u32 port);
 
     // What the pipe of a storage device runs; see UsbPipe.
     UsbXfer storage_control(StorageDevice& device, const SetupPacket& setup, u8* data,
@@ -220,10 +255,11 @@ private:
         u32 received;
     };
 
-    u8 bring_up_port(u32 port);
+    u8 bring_up_port(u32 port, bool debounce);
     void set_usb3(u32 first, u32 count);
     bool is_usb3(u32 port) const;
-    Scan enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const char*& error);
+    Scan enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const char*& error,
+                        bool storage_only, u32* storage_index);
     bool configure_storage(StorageDevice& device, const MassStorageInterface& info);
     bool configure_bulk(StorageDevice& device, u32 drop, u32 add);
     bool reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint);

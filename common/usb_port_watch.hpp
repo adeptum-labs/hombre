@@ -51,6 +51,9 @@ struct PortSample {
     // False when the port is not the hot plug's to look after: handed to a
     // companion controller, or holding the boot keyboard or mouse.
     bool ours = true;
+    // Over-current Active: the port is not powered, so nothing on it is
+    // brought up.
+    bool overcurrent = false;
 };
 
 enum class PortWatchState : u8 {
@@ -92,7 +95,7 @@ struct PortWatch {
             settle(sample.connected && sample.ours, now_us);
             return PortWatchAction::Detach;
         }
-        if (!sample.ours) {
+        if (!sample.ours || sample.overcurrent) {
             state = sample.connected ? PortWatchState::Idle : PortWatchState::Empty;
             return PortWatchAction::None;
         }
