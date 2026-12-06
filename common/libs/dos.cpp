@@ -5999,6 +5999,23 @@ struct DosOps {
         return count;
     }
 
+    // The semaphores a task's own Forbid waits for while another task holds
+    // one of them for writing (see Exec::add_forbid_gate): every one of
+    // DosInfo's that LockDosList takes. No other lock delays the Forbid.
+    static u32 forbid_gate_semaphores(void* ctx, u32* out, u32 max) {
+        const Dos& d = of(ctx);
+        if (d.m_ == nullptr || d.block_ == 0) {
+            return 0;
+        }
+        u32 semaphores[3];
+        const u32 count =
+            std::min(dos_list_semaphores(d, LDF_ALL | LDF_ENTRY | LDF_DELETE, semaphores), max);
+        for (u32 i = 0; i < count; ++i) {
+            out[i] = semaphores[i];
+        }
+        return count;
+    }
+
     // The locks a change of the list takes, one that takes nodes away the
     // delete lock too. A program's call leaves out those its task holds
     // already, as one that locked the list to change it does. Code that
@@ -11395,6 +11412,9 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
         m_ = nullptr;
         return false;
     }
+    // Without Forbid in LockDosList, as on AmigaOS, a task that walks the
+    // list under Forbid alone waits for its writers instead.
+    (void)exec.add_forbid_gate(ForbidGate{"the DOS list", &DosOps::forbid_gate_semaphores, this});
 
     ram_.init(RamFs::Store{
         this,

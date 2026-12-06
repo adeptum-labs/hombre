@@ -3068,6 +3068,244 @@ u32 shell_process(Rig& r, const std::vector<u8>& image) {
     return shell;
 }
 
+// --- Forbid and the DOS list ----------------------------------------------
+
+// dos over the disk in image, which must stay, with no shell.
+void dos_over(Rig& r, const std::vector<u8>& image) {
+    AdfVolume volume{};
+    CHECK_EQ(adf_mount(image.data(), image.size(), volume), FsError::Ok);
+    CHECK(g_dos.init(r.m, g_exec, volume, no_console, nullptr));
+}
+
+// Calls the dos function at lvo from C++ with flags in D1: what it answers.
+u32 dos_list_call(u32 lvo, u32 flags) {
+    LibraryCall args;
+    args.d[1] = flags;
+    u32 result = 0;
+    CHECK(g_exec.call_library(g_dos.dos_base(), lvo, args, result));
+    return result;
+}
+
+constexpr u32 kListWrite = LDF_ALL | LDF_WRITE;
+constexpr u32 kListRead = LDF_ALL | LDF_READ;
+
+// The running task's Forbid, by the call or by the inline store.
+void forbid_now(Rig& r, bool inline_forbid) {
+    if (!inline_forbid) {
+        CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+        return;
+    }
+    // ADDQ.B #1,TDNestCnt(A6) ; JMP $400.w
+    r.code(kSub, {0x522E, TDNestCnt, 0x4EF8, 0x0400});
+    g_jit.flush();
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(kSub), ExitReason::Halt);
+}
+
+// A turn of a wait for another processor is not to come.
+void no_wait_turn(CoresRig& m) {
+    m.cores.on_relax = [] { check::fail(__FILE__, __LINE__, "a Forbid waited"); };
+}
+
+// A Forbid waits, without keeping the others out, until a task on another
+// processor that holds the DOS list for writing lets go of it: the writer
+// is never paused in the middle of a change.
+void a_forbid_waits_for_a_task_writing_the_dos_list(bool inline_forbid) {
+    CoresRig m;
+    Rig& r = m.r;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    bool unlocked = false;
+    bool done = false;
+    Body w_body = [&] {
+        CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+        CHECK(m.cores.go(1));  // the boot task forbids on processor 1
+        // Its Forbid waits for this one and keeps no one out meanwhile.
+        CHECK(nobody_owns(m));
+        dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+        unlocked = true;
+        CHECK(m.cores.go(1));
+        done = true;
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    forbid_now(r, inline_forbid);
+    CHECK(unlocked);
+    CHECK(owner(m, 1));
+    CHECK_EQ(read_exec_base(r, TDNestCnt, true), 0u);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK(nobody_owns(m));
+    CHECK(m.cores.go(0));
+    CHECK(done);
+}
+
+// Readers of the DOS list, a writer that waits, and any other list's lock
+// keep no Forbid back; nor does the DOS list with no gate for it.
+enum class Holds { ListShared, ListWriteWaiting, OtherLock, ListWriteNoGate };
+
+void a_forbid_goes_ahead_at_once_past(Holds holds) {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSem = kData + 0x600;
+    constexpr u32 kSignals = 0x10000;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    if (holds == Holds::ListWriteNoGate) {
+        g_exec.remove_forbid_gate(&g_dos);
+    }
+    m.cores.now_us = 1000;
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
+    bool permitted = false;
+    bool done = false;
+    u32 w_task = 0;
+    Body w_body = [&] {
+        if (holds == Holds::OtherLock) {
+            // As a layer's or IBase's lock, which is no list's the gate
+            // knows of.
+            r.cpu().a[0] = kSem;
+            CHECK_EQ(r.exec(exec_lvo::ObtainSemaphore), ExitReason::Halt);
+        } else {
+            const u32 flags = holds == Holds::ListShared ? kListRead : kListWrite;
+            CHECK(dos_list_call(dos_lvo::LockDosList, flags) != 0);
+        }
+        if (holds == Holds::ListWriteWaiting) {
+            CHECK_EQ(wait_signals(r, kSignals), ExitReason::Halt);
+        } else {
+            CHECK(m.cores.go(1));
+        }
+        // Only once the boot task's Forbid is over.
+        CHECK(permitted);
+        if (holds == Holds::OtherLock) {
+            r.cpu().a[0] = kSem;
+            CHECK_EQ(r.exec(exec_lvo::ReleaseSemaphore), ExitReason::Halt);
+        } else {
+            dos_list_call(dos_lvo::UnLockDosList,
+                          holds == Holds::ListShared ? kListRead : kListWrite);
+        }
+        done = true;
+        if (holds != Holds::ListWriteWaiting) {
+            CHECK(m.cores.go(1));
+        }
+    };
+    m.cores.input = true;
+    w_task = start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    if (holds == Holds::ListWriteWaiting) {
+        CHECK(m.cores.go(0));  // w waits
+        CHECK_EQ(slot(slot_of(w_task)).state, TaskState::Waiting);
+    }
+    no_wait_turn(m);
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(owner(m, t_core));
+    if (holds == Holds::ListWriteWaiting) {
+        // The Forbid's own task cannot have the list meanwhile, as on
+        // AmigaOS: AttemptLockDosList answers 0.
+        CHECK_EQ(dos_list_call(dos_lvo::AttemptLockDosList, kListRead), 0u);
+    }
+    m.cores.on_relax = nullptr;
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    permitted = true;
+    if (holds == Holds::ListWriteWaiting) {
+        g_exec.signal_task(w_task, kSignals);
+    }
+    if (t_core == 0) {
+        CHECK(g_exec.yield_in_native());
+    } else {
+        CHECK(m.cores.go(0));
+    }
+    CHECK(done);
+}
+
+// A writer that keeps the DOS list for longer than the wait allows does not
+// hold the Forbid up for good: it goes ahead, the log names the writer once,
+// and later Forbids do not wait for that writer again while it holds on.
+void a_forbid_gives_up_on_a_writer_that_holds_on() {
+    CoresRig m;
+    Rig& r = m.r;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    bool done = false;
+    Body w_body = [&] {
+        CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+        CHECK(m.cores.go(1));
+        dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+        done = true;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    // The turns of the wait keep the thread and move the clock on.
+    m.cores.turn_us = 100000;
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(owner(m, 1));
+    CHECK(m.cores.now_us >= 1000 + Exec::kForbidGateUs);
+    CHECK(m.cores.now_us < 1000 + Exec::kForbidGateUs + 2 * 100000);
+    CHECK(logged("exec: Forbid went ahead while w still wrote the DOS list"));
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    const u64 before = m.cores.now_us;
+    no_wait_turn(m);
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK_EQ(m.cores.now_us, before);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    m.cores.on_relax = nullptr;
+    m.cores.turn_us = 0;
+    CHECK(!done);
+    CHECK(m.cores.go(0));
+    CHECK(done);
+}
+
+// The other way round: under a task's Forbid no other task gets the DOS
+// list, not even by AttemptLockDosList, until the Permit; and a task that
+// writes the DOS list keeps no one from another list's lock.
+void the_dos_list_waits_for_a_forbid_and_for_no_other_lock(bool attempt) {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSem = kData + 0x600;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
+    bool permitted = false;
+    bool locked = false;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // the boot task forbids on processor 1
+        const u32 head = dos_list_call(
+            attempt ? dos_lvo::AttemptLockDosList : dos_lvo::LockDosList, kListWrite);
+        CHECK(head != 0);
+        CHECK(permitted);
+        locked = true;
+        CHECK(m.cores.go(1));
+        dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK(owner(m, 1));
+    CHECK(m.cores.go(0));  // w comes for the lock, in vain
+    CHECK(!locked);
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    permitted = true;
+    CHECK(m.cores.go(0));
+    CHECK(locked);
+    // w writes the list now; another lock is the boot task's at once.
+    no_wait_turn(m);
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::ObtainSemaphore), ExitReason::Halt);
+    CHECK_EQ(r.get32(kSem + SS_OWNER), find_task(r));
+    r.cpu().a[0] = kSem;
+    CHECK_EQ(r.exec(exec_lvo::ReleaseSemaphore), ExitReason::Halt);
+    m.cores.on_relax = nullptr;
+    CHECK(m.cores.go(0));
+}
+
 // --- commands run by a native ---------------------------------------------
 
 constexpr u32 kSegment = kData + 0x1000;  // a loaded command's one segment
@@ -4926,6 +5164,15 @@ int main() {
          {RunBy::RunCommandIn, RunBy::RunCommandFromCpp, RunBy::RunCommandFromCode}) {
         a_removed_shell_leaves_dos_after_its_command(by);
     }
+    a_forbid_waits_for_a_task_writing_the_dos_list(false);
+    a_forbid_waits_for_a_task_writing_the_dos_list(true);
+    for (const Holds holds :
+         {Holds::ListShared, Holds::ListWriteWaiting, Holds::OtherLock, Holds::ListWriteNoGate}) {
+        a_forbid_goes_ahead_at_once_past(holds);
+    }
+    a_forbid_gives_up_on_a_writer_that_holds_on();
+    the_dos_list_waits_for_a_forbid_and_for_no_other_lock(false);
+    the_dos_list_waits_for_a_forbid_and_for_no_other_lock(true);
     a_command_run_by_a_native_is_preempted<OneProcessor>();
     a_command_run_by_a_native_is_preempted<Processors>();
     another_processor_comes_in_while_a_command_computes();
