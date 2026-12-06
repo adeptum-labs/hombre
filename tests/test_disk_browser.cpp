@@ -436,6 +436,91 @@ void reports_fat_listing_errors() {
     CHECK_EQ(listing.count, 0u);
 }
 
+// The name the root listing shows for the drawer whose name starts with
+// `prefix`, or "" when there is none.
+std::string shown_drawer(const MonitorListing& listing, const std::string& prefix,
+                         u32 skip = 0) {
+    for (u32 i = 0; i < listing.count; ++i) {
+        const std::string name(listing.entries[i].name);
+        if (listing.entries[i].is_dir && name.compare(0, prefix.size(), prefix) == 0) {
+            if (skip == 0) {
+                return name;
+            }
+            --skip;
+        }
+    }
+    return "";
+}
+
+void opens_fat_drawers_by_their_shown_names() {
+    const std::string volume = make_fat_volume("fatdrawers.img", 40, 1);
+    const std::string long_name = "A drawer whose name is longer than the browser shows";
+    const std::string stem = "Collection of disk images, part ";
+    // The drawer names are UTF-8 to mtools, which makes long names of them.
+    run("LC_ALL=C.UTF-8 mmd -i " + volume + " \"::/" + long_name + "\" \"::/Spiele f\xc3\xbcr Kinder\" \"::/" +
+        stem + "one\" \"::/" + stem + "two\"");
+    put_file(volume, long_name + "/Long.adf", pattern(101, 20));
+    save(scratch + "/payload", pattern(104, 23));
+    run("LC_ALL=C.UTF-8 mcopy -o -i " + volume + " " + scratch + "/payload \"::/Spiele f\xc3\xbcr Kinder/Umlaut.adf\"");
+    put_file(volume, stem + "one/One.adf", pattern(102, 21));
+    put_file(volume, stem + "two/Two.adf", pattern(103, 22));
+    FatDisk disk{volume};
+    Fat32Reader reader;
+    mount_fat(disk, reader);
+
+    MonitorListing listing;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::Ok);
+    CHECK_EQ(listing.count, 4u);
+
+    // Cut to the browser's length.
+    const std::string cut = shown_drawer(listing, "A drawer");
+    CHECK(!cut.empty());
+    CHECK(cut.size() <= boot_files::kBrowserNameChars);
+    CHECK(cut != long_name);
+    CHECK_EQ(disk_browser_list_fat_directory(reader, cut.c_str(), listing), FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"Long.adf"}));
+    Fat32File file;
+    CHECK(disk_browser_find_fat_file(reader, cut.c_str(), "Long.adf", file));
+    CHECK_EQ(file.size, 101u);
+    CHECK(disk_browser_find_fat_file(reader, ("/" + cut + "/").c_str(), "LONG.ADF", file));
+    CHECK_EQ(file.size, 101u);
+
+    // A character the browser cannot show replaced.
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::Ok);
+    const std::string replaced = shown_drawer(listing, "Spiele");
+    CHECK(replaced == std::string("Spiele f?r Kinder"));
+    CHECK_EQ(disk_browser_list_fat_directory(reader, replaced.c_str(), listing),
+             FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"Umlaut.adf"}));
+    CHECK(disk_browser_find_fat_file(reader, replaced.c_str(), "Umlaut.adf", file));
+    CHECK_EQ(file.size, 104u);
+
+    // Two names that are the same once cut, made unique in directory order.
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::Ok);
+    const std::string first = shown_drawer(listing, "Collection");
+    const std::string second = shown_drawer(listing, "Collection", 1);
+    CHECK(!first.empty());
+    CHECK(!second.empty());
+    CHECK(first != second);
+    Fat32File one;
+    Fat32File two;
+    const bool first_is_one = disk_browser_find_fat_file(reader, first.c_str(), "One.adf", one);
+    const std::string other = first_is_one ? second : first;
+    CHECK(disk_browser_find_fat_file(reader, other.c_str(), "Two.adf", two));
+    if (!first_is_one) {
+        CHECK(disk_browser_find_fat_file(reader, second.c_str(), "One.adf", one));
+    }
+    CHECK_EQ(one.size, 102u);
+    CHECK_EQ(two.size, 103u);
+    CHECK(!disk_browser_find_fat_file(reader, other.c_str(), "One.adf", one));
+    CHECK_EQ(disk_browser_list_fat_directory(reader, other.c_str(), listing), FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"Two.adf"}));
+
+    // The full long name of a cut drawer is not a name the browser shows.
+    CHECK_EQ(disk_browser_list_fat_directory(reader, long_name.c_str(), listing),
+             FatDirStatus::NotFound);
+}
+
 void marks_a_fat_listing_it_cannot_hold_whole() {
     const std::string volume = make_fat_volume("fatmany.img", 40, 1);
     std::string command = "mmd -i " + volume;
@@ -538,6 +623,7 @@ int main() {
     makes_fat_names_unique_after_the_browser_cut();
     reports_fat_listing_errors();
     marks_a_fat_listing_it_cannot_hold_whole();
+    opens_fat_drawers_by_their_shown_names();
     makes_fat_display_names();
     run("rm -f " + scratch + "/*.img " + scratch + "/payload && rmdir " + scratch);
     return check::finish("test_disk_browser");

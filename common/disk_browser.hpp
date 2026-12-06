@@ -217,16 +217,85 @@ inline void fat_listing_error(MonitorListing& listing, const char* text) {
     listing.error[i] = '\0';
 }
 
-// Resolves a browser path to the FAT directory it names.
-inline FatDirStatus fat_directory(Fat32Reader& reader, const char* path, Fat32File& dir) {
-    const Fat32Error error = reader.find_path(path, dir);
-    if (error == Fat32Error::NotFound) {
-        return FatDirStatus::NotFound;
+// Makes a context ready to find `wanted` in one directory listing.
+inline void reset_fat_find(FatListContext& context, const char* wanted) {
+    context.listing = nullptr;
+    context.wanted = wanted;
+    context.wanted_file = Fat32File{};
+    context.found = false;
+    context.truncated = false;
+    context.taken_count = 0;
+}
+
+// Finds an entry the listing leaves out, by its display name before it is
+// made unique: a file that is no disk image, named as a directory.
+struct FatAnyFind {
+    const char* wanted;
+    bool found;
+    Fat32File file;
+};
+
+inline void find_any_fat_entry(void* ctx, const char16_t* name, const Fat32File& file) {
+    FatAnyFind& find = *static_cast<FatAnyFind*>(ctx);
+    char display[boot_files::kBrowserNameChars + 1];
+    fat_display_name(name, display);
+    if (!find.found && same_name(find.wanted, display)) {
+        find.found = true;
+        find.file = file;
     }
-    if (error != Fat32Error::Ok) {
-        return FatDirStatus::ReadError;
+}
+
+// Resolves a browser path to the FAT directory it names. Each component is
+// a name as the listing of the directory before it shows it, so a drawer
+// whose name was cut, made unique or had characters replaced is found by
+// the name the browser showed. Leading, trailing and repeated slashes are
+// ignored, and an empty path names the root. `scratch` is used for the
+// listing rules.
+inline FatDirStatus fat_directory(Fat32Reader& reader, const char* path, Fat32File& dir,
+                                  FatListContext& scratch) {
+    Fat32File current;
+    current.attributes = 0x10;
+    const char* p = path;
+    while (*p == '/') {
+        ++p;
     }
-    return (dir.attributes & 0x10) != 0 ? FatDirStatus::Ok : FatDirStatus::NotADirectory;
+    while (*p != '\0') {
+        char component[kDiskPathBytes];
+        u32 length = 0;
+        while (p[length] != '\0' && p[length] != '/') {
+            if (length + 1 >= sizeof component) {
+                return FatDirStatus::NotFound;
+            }
+            component[length] = p[length];
+            ++length;
+        }
+        component[length] = '\0';
+        reset_fat_find(scratch, component);
+        if (reader.list_dir(current, &list_fat_entry, &scratch) != Fat32Error::Ok) {
+            return FatDirStatus::ReadError;
+        }
+        if (scratch.found) {
+            current = scratch.wanted_file;
+        } else {
+            FatAnyFind any{component, false, Fat32File{}};
+            if (reader.list_dir(current, &find_any_fat_entry, &any) != Fat32Error::Ok) {
+                return FatDirStatus::ReadError;
+            }
+            if (!any.found) {
+                return FatDirStatus::NotFound;
+            }
+            current = any.file;
+        }
+        if ((current.attributes & 0x10) == 0) {
+            return FatDirStatus::NotADirectory;
+        }
+        p += length;
+        while (*p == '/') {
+            ++p;
+        }
+    }
+    dir = current;
+    return FatDirStatus::Ok;
 }
 
 }
@@ -402,14 +471,15 @@ inline FatDirStatus disk_browser_list_fat_directory(Fat32Reader& reader, const c
     listing.path[n] = '\0';
 
     Fat32File dir;
-    const FatDirStatus status = fat_directory(reader, path, dir);
+    FatListContext context;
+    const FatDirStatus status = fat_directory(reader, path, dir, context);
     if (status != FatDirStatus::Ok) {
         fat_listing_error(listing, status == FatDirStatus::NotFound  ? "not found"
                                   : status == FatDirStatus::NotADirectory ? "not a directory"
                                                                           : "i/o error");
         return status;
     }
-    FatListContext context;
+    reset_fat_find(context, nullptr);
     context.listing = &listing;
     const Fat32Error error = reader.list_dir(dir, &list_fat_entry, &context);
     if (error != Fat32Error::Ok) {
@@ -421,17 +491,18 @@ inline FatDirStatus disk_browser_list_fat_directory(Fat32Reader& reader, const c
 }
 
 // Finds the FAT entry a listing line of path names. The listing rules are
-// run again, so a name the 31 character form or the uniqueness suffix
-// changed resolves to the entry it was made from.
+// run again, for each drawer on the path too, so a name the 31 character
+// form or the uniqueness suffix changed resolves to the entry it was made
+// from.
 inline bool disk_browser_find_fat_file(Fat32Reader& reader, const char* dir_path,
                                        const char* display_name, Fat32File& out) {
     using namespace disk_browser_detail;
     Fat32File dir;
-    if (fat_directory(reader, dir_path, dir) != FatDirStatus::Ok) {
+    FatListContext context;
+    if (fat_directory(reader, dir_path, dir, context) != FatDirStatus::Ok) {
         return false;
     }
-    FatListContext context;
-    context.wanted = display_name;
+    reset_fat_find(context, display_name);
     if (reader.list_dir(dir, &list_fat_entry, &context) != Fat32Error::Ok) {
         return false;
     }
