@@ -201,7 +201,8 @@ FAULT_TESTS := 1 2 3 4 5
         check-mp check-idle check-copper check-smc check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage test \
+        check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
+        test \
         test-dms iso \
         test-m68k clean
 
@@ -776,6 +777,28 @@ check-usb-storage: image image-bios $(TEST_HDF) $(TEST_HDF4K) $(ADFTOOL)
 	    "DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
 	    "startup: ended, returned 0" "shell: builtin why returned 0"
 	test "$$($(ADFTOOL) cat $(BUILD)/boot-check-stick.img note)" = "hej"
+
+# The same stick on a USB 2.0 (EHCI) controller, typed at on the PS/2
+# keyboard, under UEFI and the BIOS; then one stick on each controller,
+# which both come up as disks.
+check-usb-ehci: image image-bios $(TEST_HDF) $(ADFTOOL)
+	$(BOOT_CHECK) --no-disk --usb-storage-ehci $(TEST_HDF) --keys "$(USB_WRITE_KEYS)" \
+	    --absent "panic:" "usb: ehci 0 port 1: mass storage" \
+	    "usb: storage 0 ready 16448 sectors QEMU QEMU HARDDISK" \
+	    "DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
+	    "startup: ended, returned 0" "shell: builtin echo returned 0" \
+	    "shell: builtin why returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/boot-check-stick-ehci.img note)" = "hej"
+	$(BIOS_CHECK) --no-disk --usb-storage-ehci $(TEST_HDF) --keys "$(USB_WRITE_KEYS)" \
+	    --absent "panic:" "usb: storage 0 ready 16448 sectors QEMU QEMU HARDDISK" \
+	    "DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
+	    "startup: ended, returned 0" "shell: builtin why returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/boot-check-stick-ehci.img note)" = "hej"
+	$(BOOT_CHECK) --no-disk --usb-storage $(TEST_HDF) --usb-storage-ehci $(TEST_HDF) \
+	    --absent "panic:" "usb: keyboard ready" \
+	    "usb: storage 0 ready 16448 sectors QEMU QEMU HARDDISK" \
+	    "usb: storage 1 ready 16448 sectors QEMU QEMU HARDDISK" \
+	    "startup: ended, returned 0"
 
 # A machine with one processor starts no others and has no system's lock to
 # take, so make check boots one a few times as well: the shell runs commands,

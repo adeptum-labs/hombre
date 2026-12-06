@@ -54,13 +54,14 @@
 # every boot a keyboard: a boot without --usb-kbd then has none.
 #
 # --usb-kbd attaches an xHCI controller with a USB keyboard. --keys "<names>"
-# implies it and, once "shell: ready" shows on the serial console, types the
+# implies it, unless an EHCI stick is attached (see --usb-storage-ehci),
+# and, once "shell: ready" shows on the serial console, types the
 # space-separated QEMU key names (for example "v e r s i o n ret") through
 # the QEMU monitor, which needs socat. Key names are key positions: on the
 # Swedish layout the keys to the right of p, l and the apostrophe key are
 # bracket_left (å), semicolon (ö) and apostrophe (ä).
 #
-# --no-startup implies --usb-kbd and types Ctrl+D from QEMU's start until
+# --no-startup implies --usb-kbd, as --keys does, and types Ctrl+D from QEMU's start until
 # the Startup-Sequence ends, which stops the disk's S:Startup-Sequence and
 # leaves the boot shell open.
 #
@@ -73,6 +74,11 @@
 # the same xHCI controller, writable, so a check can look at what the boot
 # wrote to it afterwards. The file itself is never changed.
 # --usb-storage-4k <file> does the same with a stick of 4096-byte blocks.
+# --usb-storage-ehci <file> attaches a copy of the file,
+# $build_dir/boot-check-stick-ehci.img, as a USB stick on a USB 2.0 (EHCI)
+# controller of its own, writable like the other. It does not imply
+# --usb-kbd: unless another option asks for the xHCI keyboard, --keys and
+# --no-startup type on the PS/2 keyboard.
 #
 # --after <marker> counts the markers only where they show up after the
 # first line that holds <marker>: --after "warm: restart" checks what the
@@ -92,7 +98,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -123,6 +129,10 @@ hdf=
 hdf_bus=virtio
 usb_storage=
 usb_storage_block=
+usb_storage_ehci=
+# --keys and --no-startup want a keyboard: the xHCI one unless an EHCI stick
+# is attached and nothing else asks for USB devices.
+keys_want_usb=false
 no_startup=false
 vram=false
 absent=()
@@ -171,13 +181,18 @@ while [[ ${1:-} == --* ]]; do
             [[ $1 == --usb-storage-4k ]] && usb_storage_block=4096
             shift
             ;;
+        --usb-storage-ehci)
+            [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
+            usb_storage_ehci=$2
+            shift
+            ;;
         --no-startup)
-            usb_kbd=true
+            keys_want_usb=true
             no_startup=true
             ;;
         --keys)
             [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
-            usb_kbd=true
+            keys_want_usb=true
             keys=$2
             shift
             ;;
@@ -255,7 +270,12 @@ if [[ -n $image_override ]]; then
     image_name=$image_override
 fi
 
+if [[ $keys_want_usb == true && -z $usb_storage_ehci ]]; then
+    usb_kbd=true
+fi
+keyboard_marker="ps2: keyboard ok"
 if [[ $usb_kbd == true ]]; then
+    keyboard_marker="usb: keyboard ready"
     usb_args=(-device qemu-xhci -device usb-kbd)
 fi
 if [[ $usb_mouse == true ]]; then
@@ -274,6 +294,14 @@ if [[ -n $usb_storage ]]; then
     else
         usb_args+=(-device usb-storage,drive=stick)
     fi
+fi
+if [[ -n $usb_storage_ehci ]]; then
+    [[ -f $usb_storage_ehci ]] || { echo "missing USB stick image $usb_storage_ehci" >&2; exit 1; }
+    stick_ehci=$build_dir/boot-check-stick-ehci.img
+    cp -- "$usb_storage_ehci" "$stick_ehci"
+    usb_args+=(-device usb-ehci,id=ehci
+               -drive "if=none,id=stickehci,format=raw,file=${stick_ehci//,/,,}"
+               -device usb-storage,bus=ehci.0,drive=stickehci)
 fi
 if [[ $vram == true ]]; then
     # -global VGA.vgamem_mb would leave the machine without its default
@@ -504,7 +532,7 @@ for ((i = 0; i < timeout_seconds * 4; i++)); do
     # before then: one that comes while the kernel sets up its USB devices
     # is no use to it.
     if [[ $no_startup == true && -S $monitor_socket ]] &&
-       grep -qF -- "usb: keyboard ready" "$serial_log" &&
+       grep -qF -- "$keyboard_marker" "$serial_log" &&
        ! grep -qF -- "startup: ended" "$serial_log"; then
         monitor_send "sendkey ctrl-d"
     fi
