@@ -218,6 +218,7 @@ private:
     bool reset_queue(Queue& queue, bool toggle_reset, bool relink);
     void link_queue(Queue& queue);
     void unlink_queue_locked(Queue& queue);
+    bool release_queue_locked(Queue& queue);
     bool async_advance_locked();
     bool controller_alive() const;
 

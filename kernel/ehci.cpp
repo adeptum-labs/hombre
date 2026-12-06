@@ -463,10 +463,31 @@ bool Ehci::async_advance_locked() {
     }
 }
 
+// Waits until the controller has let go of a queue head taken out of the
+// schedule. The doorbell handshake runs twice, as a controller may still
+// write the overlay back after answering the first. An overlay left active
+// is read across one more handshake: one that still changes then is being
+// worked on, and the queue head is not the host's.
+bool Ehci::release_queue_locked(Queue& queue) {
+    if (!async_advance_locked() || !async_advance_locked()) {
+        return false;
+    }
+    const Qh& qh = queue.qh->qh;
+    const u32 token = load(qh.token);
+    if (!qtd_active(token)) {
+        return true;
+    }
+    const u32 current = load(qh.current);
+    if (!async_advance_locked()) {
+        return false;
+    }
+    return load(qh.token) == token && load(qh.current) == current;
+}
+
 bool Ehci::reset_queue(Queue& queue, bool toggle_reset, bool relink) {
     schedule_lock_.lock(cpu_number());
     unlink_queue_locked(queue);
-    const bool released = async_advance_locked();
+    const bool released = release_queue_locked(queue);
     schedule_lock_.unlock();
     if (!released) {
         return false;
