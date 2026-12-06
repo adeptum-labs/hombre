@@ -34,6 +34,7 @@ OVMF         := /usr/share/OVMF
 # environment, so no character in them is shell syntax. Drive n sits in PCI
 # slot 0x10 + n, which is how the kernel tells the drives apart.
 TEST_DISK := $(BUILD)/test-disk.dms
+TEST_DISK2 := $(BUILD)/test-disk2.dms
 PIC_DISK  := $(BUILD)/pic-disk.adf
 # The disk of the MultiView boot check: one picture larger than the screen.
 MULTIVIEW_DISK := $(BUILD)/multiview-disk.adf
@@ -196,6 +197,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
+        check-warm \
         check-mp check-idle check-copper check-smc check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -335,6 +337,17 @@ $(IMAGE_ISO): $(IMAGE_BIOS) $(STAGE1_CD) $(IMAGE) tools/make_iso.sh
 
 $(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh $(DISKS_STAMP)
 	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL) $(DISKS)
+
+# Both test disks as boot files, for the restart checks.
+WARM_IMAGE      := $(BUILD)/hombre-warm.img
+WARM_IMAGE_BIOS := $(BUILD)/hombre-warm-bios.img
+
+$(WARM_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(TEST_DISK) $(TEST_DISK2)
+	tools/make_image.sh $@ $(LOADER) $(KERNEL) $(TEST_DISK) $(TEST_DISK2)
+
+$(WARM_IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh $(TEST_DISK) \
+                    $(TEST_DISK2)
+	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL) $(TEST_DISK) $(TEST_DISK2)
 
 $(IMAGE_BIOS_NOKERN): $(STAGE1) $(STAGE2) tools/make_bios_image.sh
 	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2)
@@ -577,8 +590,11 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    --mouse-after "monitor: open" \
 	    --mouse "$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)" \
 	    "exec: closing Hombre Shell" "shell: boot shell ended"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" \
-	    "monitor: open" "monitor: reboot"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" --after "warm: restart" \
+	    --absent "panic:" "Hombre kernel booted" "kernel heap ok" \
+	    "warm: started by a restart" "startup: ended, returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r shift-y" \
+	    --absent "warm: restart" "monitor: open" "monitor: machine reset"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "c d spc c ret c d ret c d spc shift-7 ret e c h o spc h e j ret p a t h ret w h y ret up up up spc a ret up down down spc y ret e c x o spc h i left left left left backspace h ret" \
 	    "shell: builtin cd returned 0" "HombreTest:C" "hej" \
@@ -805,6 +821,40 @@ SMP_FAULT_MARKERS := "fault test: 5" "*** unexpected interrupt 128" "cs: 0x8 rfl
 # Every enabled processor starts, runs its own timer and sees a remapping that
 # a TLB shootdown announces; with maxcpus the MADT lists the processors the
 # machine has room for, of which only the first few are enabled.
+# The monitor's Reboot starts Hombre again without a machine reset, under
+# OVMF and SeaBIOS, on one processor and four: the second kernel comes up as
+# the first did. A disk put in DF0: from BOOT: before the restart is the one
+# that boots after it, over the disk in the drive, and stays in DF0: through
+# a second restart.
+WARM_MARKERS := --absent "panic:" --after "warm: restart" "Hombre kernel booted" \
+    "kernel heap ok" "warm: started by a restart" "startup: ended, returned 0"
+WARM_SWAP_KEYS := "f12 tab ret ret down ret f12 f12 r y"
+WARM_SWAP_MARKERS := --absent "panic:" --after "warm: restart" \
+    "warm: DF0: test-disk2.dms" "volume: HombreTwo (OFS)" "Hombre second startup" \
+    "startup: ended, returned 0"
+
+check-warm: $(WARM_IMAGE) $(WARM_IMAGE_BIOS) $(TEST_DISK)
+	for loader in "" --bios; do \
+	    image=$(notdir $(WARM_IMAGE)); \
+	    [ -z "$$loader" ] || image=$(notdir $(WARM_IMAGE_BIOS)); \
+	    for cores in 1 4; do \
+	        echo "check-warm: $${loader:-uefi}, $$cores cpus"; \
+	        HOMBRE_BUILD=$(BUILD) tools/boot_check.sh $$loader --image $$image \
+	            --smp $$cores --disk $(TEST_DISK) --keys "f12 r y" $(WARM_MARKERS) \
+	            "smp: $$cores cpus online" || exit 1; \
+	        HOMBRE_BUILD=$(BUILD) tools/boot_check.sh $$loader --image $$image \
+	            --smp $$cores --disk $(TEST_DISK) --keys $(WARM_SWAP_KEYS) \
+	            $(WARM_SWAP_MARKERS) || exit 1; \
+	    done; \
+	done
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) --smp 4 \
+	    --disk $(TEST_DISK) --keys $(WARM_SWAP_KEYS) \
+	    --mouse-after "warm: started by a restart" \
+	    --mouse "$(WAIT_4S);$(WAIT_4S);$(WAIT_4S);sendkey f12;$(MONITOR_STEP);sendkey r;$(MONITOR_STEP);sendkey y" \
+	    --absent "panic:" --after "warm: restart" --after "warm: restart" \
+	    "warm: started by a restart" "warm: DF0: test-disk2.dms" \
+	    "volume: HombreTwo (OFS)" "Hombre second startup" "startup: ended, returned 0"
+
 check-smp: image image-fault5
 	tools/boot_check.sh --no-disk --smp 1 --absent "panic:" "acpi: 1 cpus, 1 enabled" \
 	    "smp: 1 cpus online" "smp: timers run on 1 cpus" "smp: tlb test ok" "halting"
@@ -1584,6 +1634,9 @@ $(BUILD)/m68k/%.hunk: $(BUILD)/m68k/%.elf $(ELF2HUNK)
 # is reproducible.
 $(TEST_DISK): $(MKDISK) $(M68K_HUNKS)
 	$(MKDISK) $@ $(M68K_HUNKS)
+
+$(TEST_DISK2): $(MKDISK)
+	$(MKDISK) --second $@
 
 $(ZERO_DISK):
 	@mkdir -p $(@D)
