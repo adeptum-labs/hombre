@@ -820,6 +820,40 @@ void use_boot_files(const BootInfo& info, PhysAllocator& phys_pages) {
     serial::write("\n");
 }
 
+bool insert_boot_file_now(u32 drive, const BootFile& file);
+const char* published_status_text();
+
+// Puts in each drive the boot file a warm restart named for it, the way the
+// monitor's insert does, so a DMS archive is unpacked as it is there. Marks
+// the drives that got their disk. A name outside the list is left out: the
+// field comes from memory the previous kernel wrote.
+void fill_drives_for_restart(const BootInfo& info, bool (&filled)[kFloppyDrives]) {
+    for (u32 n = 0; n < kFloppyDrives; ++n) {
+        filled[n] = false;
+        const u8 index = info.df_file[n];
+        if (index == kNoBootFile) {
+            continue;
+        }
+        serial::write("warm: DF");
+        serial::write_dec(n);
+        serial::write(": ");
+        if ((info.warm_flags & kWarmFlagRestarted) == 0 || index >= boot_file_count) {
+            serial::write("no such boot file\n");
+            continue;
+        }
+        write_name(boot_file_list[index].name, sizeof boot_file_list[index].name);
+        serial::write("\n");
+        filled[n] = insert_boot_file_now(n, boot_file_list[index]);
+        if (!filled[n]) {
+            serial::write("warm: DF");
+            serial::write_dec(n);
+            serial::write(": ");
+            serial::write(published_status_text());
+            serial::write("\n");
+        }
+    }
+}
+
 }
 
 void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio) {
@@ -921,16 +955,31 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         hard_boot = true;
     }
 
+    // A warm restart names the disks the monitor had put in the drives. They
+    // go in before anything is read from the drives' own devices, which then
+    // only come up to be watched for a new medium.
+    bool filled[kFloppyDrives]{};
+    fill_drives_for_restart(info, filled);
+
     // DF0: is a bootable volume at priority 5, as on the Amiga; a bootable
     // hard disk partition with a higher priority boots instead. A DF0: that
     // cannot boot at all leaves the boot to a hard disk; without one the
     // boot waits at the sad disk for another.
-    if (!present[0] && !hard_boot) {
+    if (!present[0] && !hard_boot && !filled[0]) {
         serial::write("no boot disk\n");
     }
     Image boot;
-    const bool boot_loaded =
-        present[0] && load_disk(phys_pages, mmio, drive_devices[0], addresses[0], "", boot);
+    bool boot_loaded = false;
+    if (filled[0]) {
+        boot = drive_images[0];
+        boot_loaded = true;
+        if (present[0]) {
+            open_drive(phys_pages, mmio, drive_devices[0], addresses[0], "");
+        }
+    } else {
+        boot_loaded =
+            present[0] && load_disk(phys_pages, mmio, drive_devices[0], addresses[0], "", boot);
+    }
     splash_progress(4, kSplashKernelSteps);
     // The keyboard and the audio controller, step 5, came up before the
     // disks were looked at.
@@ -942,11 +991,24 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         verdict = mount_disk(boot, "", drive_volumes[0]);
         df0 = verdict.kind == BootDiskKind::Volume;
         floppy_mounted[0] = df0;
-        if (df0 || verdict.kind == BootDiskKind::BootBlock) {
+        const bool keep = df0 || verdict.kind == BootDiskKind::BootBlock;
+        if (filled[0]) {
+            if (!keep) {
+                forget_image(phys_pages, 0);
+            }
+        } else if (keep) {
             remember_image(0, boot);
         } else {
             free_image(phys_pages, boot);
         }
+    }
+    // The disk the monitor put in DF0: before a warm restart was the user's
+    // choice: it boots before any hard disk partition, whose priorities then
+    // count as at most DF0:'s, and DF0: wins among equals.
+    const bool df0_chosen =
+        filled[0] && (df0 || (boot_loaded && verdict.kind == BootDiskKind::BootBlock));
+    if (df0_chosen && hard_boot_priority > kDf0BootPriority) {
+        hard_boot_priority = kDf0BootPriority;
     }
     // DF1: to DF3: are empty unless their disk reads and mounts. They are read
     // before DF0: may start from its boot block, which never comes back.
@@ -956,6 +1018,19 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     for (u32 n = 1; n < kFloppyDrives; ++n) {
         char prefix[] = "drive 0: ";
         prefix[6] = static_cast<char>('0' + n);
+        if (filled[n]) {
+            const BootDiskVerdict mounted = mount_disk(drive_images[n], prefix, drive_volumes[n]);
+            if (mounted.kind == BootDiskKind::Volume) {
+                drives.volume[n] = &drive_volumes[n];
+                floppy_mounted[n] = true;
+            } else if (mounted.kind != BootDiskKind::BootBlock) {
+                forget_image(phys_pages, n);
+            }
+            if (present[n]) {
+                open_drive(phys_pages, mmio, drive_devices[n], addresses[n], prefix);
+            }
+            continue;
+        }
         if (!present[n]) {
             serial::write(prefix);
             serial::write("no disk\n");
@@ -1051,7 +1126,8 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         DriveInfo& drive = drives.info[kFloppyDrives + i];
         drives.volume[kFloppyDrives + i] = &hard.volume;
         __builtin_memcpy(drive.device, hard.device, sizeof drive.device);
-        drive.boot_pri = hard.boot_pri;
+        drive.boot_pri = df0_chosen && hard.boot_pri > kDf0BootPriority ? kDf0BootPriority
+                                                                         : hard.boot_pri;
         drive.bootable = hard.bootable;
         __builtin_memcpy(drive.env, hard.env, sizeof drive.env);
         drive.has_env = true;
@@ -1471,6 +1547,26 @@ void run_insert_step(Dos* dos) {
     if (insert.offset == insert.size) {
         finish_insert(dos);
     }
+}
+
+// Carries out an insert of a boot file at once, for the boot itself: no dos
+// runs yet. True when the drive holds the disk afterwards.
+bool insert_boot_file_now(u32 drive, const BootFile& file) {
+    MonitorRequest request{};
+    request.op = MonitorOp::Insert;
+    request.drive = drive;
+    u32 n = 0;
+    append_text(request.path, sizeof request.path, n, "BOOT:");
+    append_text(request.path, sizeof request.path, n, file.name);
+    start_insert(request);
+    while (insert.active) {
+        run_insert_step(nullptr);
+    }
+    return drive_images[drive].data != nullptr && image_sources[drive] >= 0;
+}
+
+const char* published_status_text() {
+    return published_status;
 }
 
 void eject(Dos* dos, const MonitorRequest& request) {
