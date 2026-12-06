@@ -322,7 +322,7 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme) {
 // The colours of the pens the monitor draws in, 0xRRGGBB, in the Hombre
 // theme. The pens outside the chrome range stay black, save the previews'.
 inline void monitor_palette(u32 (&rgb)[256]) {
-    monitor_palette(rgb, chrome::Theme::Hombre, nullptr);
+    monitor_palette(rgb, chrome::kDefaultTheme, nullptr);
 }
 
 // An 8-bit bitmap of kMonitorWidth x kMonitorHeight pens in memory the
@@ -349,7 +349,7 @@ public:
         bitmap_.pixels = 0;
         bitmap_.palette = palette_;
         build_font1();
-        set_theme(chrome::Theme::Hombre);
+        set_theme(chrome::kDefaultTheme);
 
         set_clip(Rect{0, 0, static_cast<i32>(kMonitorWidth) - 1,
                       static_cast<i32>(kMonitorHeight) - 1});

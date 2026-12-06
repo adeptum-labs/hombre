@@ -1078,7 +1078,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     // sad disk: from the volume the system starts from, or, when a boot
     // block starts or nothing can boot, the first hard partition and then
     // the first floppy that has the file.
-    chrome::Theme theme = chrome::Theme::Hombre;
+    chrome::Theme theme = chrome::kDefaultTheme;
     bool theme_found = false;
     const ThemeVolume theme_from =
         theme_volume(df0, boot_block, hard_boot, hard_boot_priority);

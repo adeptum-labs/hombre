@@ -438,7 +438,7 @@ private:
     u32 click_key_ = 0;
     u64 click_us_ = 0;
     Tab tab_ = Tab::Monitor;
-    MonitorTheme theme_ = MonitorTheme::Hombre;
+    MonitorTheme theme_ = chrome::kDefaultTheme;
     // The failures the snapshot last held and those taken as read, and the
     // warning shown since it first appeared.
     u32 theme_failures_ = 0;

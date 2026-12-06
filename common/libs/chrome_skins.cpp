@@ -33,7 +33,7 @@ namespace hombre::chrome {
 
 namespace {
 
-u8 g_theme = static_cast<u8>(Theme::Hombre);
+u8 g_theme = static_cast<u8>(kDefaultTheme);
 
 void fill(const Surface& surface, i32 x0, i32 y0, i32 x1, i32 y1, u8 pen) {
     if (x0 <= x1 && y0 <= y1) {

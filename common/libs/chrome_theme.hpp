@@ -27,21 +27,45 @@
 
 namespace hombre::chrome {
 
-enum class Theme : u8 { Hombre = 0, Workbench31 = 1, OS4 = 2, Elementary = 3 };
-constexpr u32 kThemeCount = 4;
-
 // What a painter draws. Classic is the 3.1 look in DrawInfo pens.
 enum class Skin : u8 { Classic, Hombre, OS4, Elementary };
+
+// How a theme's colours follow the Palette preferences: Pens computes them
+// from the DrawInfo pens, Shift shifts and tints the theme's own colours by
+// how far the pens are from the 3.1 defaults, Fixed ignores the pens.
+enum class Follow : u8 { Pens, Shift, Fixed };
+
+struct ThemeInfo {
+    Skin skin;
+    Follow follow;
+};
+
+}  // namespace hombre::chrome
+
+// The Theme enum, kThemeCount, kDefaultTheme and kThemeInfo, written by
+// tools/mktheme.py from the theme folders. The default theme has id 0.
+#include "theme_list.hpp"
+
+namespace hombre::chrome {
+
+// Stands for the theme in force when a picture is drawn.
+constexpr u8 kCurrentTheme = 0xFF;
 
 Theme theme();
 void set_theme(Theme);
 
+constexpr Skin theme_skin(Theme t) {
+    const u32 index = static_cast<u32>(t);
+    return kThemeInfo[index < kThemeCount ? index : 0].skin;
+}
+
+constexpr Follow theme_follow(Theme t) {
+    const u32 index = static_cast<u32>(t);
+    return kThemeInfo[index < kThemeCount ? index : 0].follow;
+}
+
 constexpr Skin skin_of(Theme t, u32 depth) {
-    if (depth < 5 || t == Theme::Workbench31) {
-        return Skin::Classic;
-    }
-    return t == Theme::OS4 ? Skin::OS4
-         : t == Theme::Elementary ? Skin::Elementary : Skin::Hombre;
+    return depth < 5 ? Skin::Classic : theme_skin(t);
 }
 
 inline Skin skin_for_depth(u32 depth) { return skin_of(theme(), depth); }
