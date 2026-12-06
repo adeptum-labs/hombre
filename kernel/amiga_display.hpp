@@ -282,13 +282,15 @@ public:
     // its mode. draw(put, whole) puts rows of width 0xRRGGBB pixels through
     // put(row, pixels), which returns the host pixels it stored; whole says
     // the framebuffer was cleared, so every row is to be put. False when it
-    // drew nothing.
+    // drew nothing, as for a window wider than kMaxModeWidth or higher than
+    // kMaxChipsetRows.
     template <typename Draw>
     bool draw_chipset_if_idle(u32 width, u32 height, u32 aspect_width, Draw draw) {
         if (!busy_.try_lock(kHolder)) {
             return false;
         }
-        const bool idle = !covered_ && !switching_ && width > 0 && height > 0 && aspect_width > 0;
+        const bool idle = !covered_ && !switching_ && width > 0 && width <= kMaxModeWidth &&
+                          height > 0 && height <= kMaxChipsetRows && aspect_width > 0;
         if (idle) {
             const bool whole = !chipset_ || chipset_stale_ || width != chipset_width_ ||
                                height != chipset_height_ || aspect_width != chipset_aspect_;
@@ -371,6 +373,8 @@ private:
     static constexpr u32 kBorder = 0xAAAAAA;
     static constexpr u32 kBars = 0x000000;
     static constexpr u32 kChipsetBorder = 0x000000;
+    // Above the lines of any video standard.
+    static constexpr u32 kMaxChipsetRows = 512;
 
     // Holds the display for the code that changes it, which waits for an
     // interrupt's move of the pointer to end. drawing() is true from before
@@ -893,7 +897,9 @@ private:
         chipset_left_ = false;
     }
 
-    // Clears the framebuffer for the chip set's display and fits its window.
+    // Clears the framebuffer for the chip set's display, fits its window and
+    // looks up the window's column under every host column and the first
+    // host row of every row, so that drawing a row divides nothing.
     void enter_chipset(u32 width, u32 height, u32 aspect_width) {
         chipset_ = true;
         chipset_stale_ = false;
@@ -904,23 +910,36 @@ private:
                                    aspect_width, height);
         chipset_fit_ = Fit{fit.x, fit.y, fit.width < kMaxBoxWidth ? fit.width : kMaxBoxWidth,
                            fit.height};
+        for (u32 column = 0; column < chipset_fit_.width; ++column) {
+            chipset_column_[column] = static_cast<u16>(u64{column} * width / chipset_fit_.width);
+        }
+        for (u32 row = 0; row <= height; ++row) {
+            chipset_row_top_[row] = static_cast<u32>(fit.y + u64{row} * fit.height / height);
+        }
         pointer_drawn_ = false;
         fb_.fill(kChipsetBorder);
     }
 
     // Row row of the chip set's window, its pixels in 0xRRGGBB, on the host
-    // rows it covers. Returns the host pixels stored.
+    // rows it covers. Returns the host pixels stored. Each pixel is put in
+    // the framebuffer's order once, in row_, however many host columns show
+    // it.
     u64 put_chipset_row(u32 row, const u32* pixels) {
-        const Fit& fit = chipset_fit_;
-        const u64 top = fit.y + u64{row} * fit.height / chipset_height_;
-        const u64 bottom = fit.y + u64{row + 1} * fit.height / chipset_height_;
-        for (u64 i = 0; i < fit.width; ++i) {
-            plain_[i] = fb_.pixel_value(pixels[i * chipset_width_ / fit.width]);
+        if (row >= chipset_height_) {
+            return 0;
+        }
+        const u32 width = chipset_fit_.width;
+        for (u32 x = 0; x < chipset_width_; ++x) {
+            row_[x] = fb_.pixel_value(pixels[x]);
+        }
+        for (u32 i = 0; i < width; ++i) {
+            plain_[i] = row_[chipset_column_[i]];
         }
         u64 stored = 0;
-        for (u64 y = top; y < bottom && y < fb_.height(); ++y) {
-            fb_.store_row(fit.x, y, plain_, fit.width);
-            stored += fit.width;
+        const u32 bottom = chipset_row_top_[row + 1];
+        for (u32 y = chipset_row_top_[row]; y < bottom && y < fb_.height(); ++y) {
+            fb_.store_row_wide(chipset_fit_.x, y, plain_, width);
+            stored += width;
         }
         return stored;
     }
@@ -1195,6 +1214,8 @@ private:
     u32 chipset_height_ = 0;
     u32 chipset_aspect_ = 0;
     Fit chipset_fit_{};
+    u16 chipset_column_[kMaxBoxWidth]{};
+    u32 chipset_row_top_[kMaxChipsetRows + 1]{};
     // The copy of the front screen's planes as drawn, what it holds, the
     // bytes of each of its rows, and the row the watch looks at next, with
     // the colours it draws in.

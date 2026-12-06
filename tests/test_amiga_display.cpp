@@ -24,12 +24,14 @@
 #include "amiga_display.hpp"
 #include "check.hpp"
 #include "framebuffer.hpp"
+#include "hardware/copper.hpp"
 #include "pointer_image.hpp"
 #include "read_trap.hpp"
 
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <vector>
 
 using namespace hombre;
@@ -572,6 +574,153 @@ void the_chip_set_display_fits_by_its_aspect() {
     CHECK(display.draw_chipset_if_idle(768, 100, 384, [&](auto, bool whole) { CHECK(!whole); }));
     CHECK(display.draw_chipset_if_idle(640, 100, 320, [&](auto, bool whole) { CHECK(whole); }));
     CHECK(fb.guards_intact());
+}
+
+// Numbers that look random and are the same in every run.
+class Noise {
+public:
+    explicit Noise(u64 seed) : state_(seed * 0x9E3779B97F4A7C15ull + 1) {}
+
+    u32 next(u32 below) {
+        state_ ^= state_ << 13;
+        state_ ^= state_ >> 7;
+        state_ ^= state_ << 17;
+        return static_cast<u32>((state_ >> 16) % below);
+    }
+
+private:
+    u64 state_;
+};
+
+// A line of the chip set's display: its planes in low or high resolution,
+// and a background that changes colour along the line.
+struct ChipsetLine {
+    CopperLine line;
+    BitplaneLine planes;
+};
+
+ChipsetLine noise_line(u64 seed) {
+    Noise noise(seed);
+    ChipsetLine made{};
+    made.line.count = 1 + noise.next(kCopperMaxSegments);
+    u32 hpos = 0;
+    for (u32 i = 0; i < made.line.count; ++i) {
+        made.line.segments[i] =
+            CopperSegment{static_cast<u8>(hpos), static_cast<u16>(noise.next(0x1000))};
+        hpos += noise.next(32);
+    }
+    BitplaneLine& planes = made.planes;
+    planes.planes = static_cast<u8>(noise.next(CustomChips::kBitplanes + 1));
+    planes.hires = noise.next(2) != 0;
+    planes.words = static_cast<u8>(planes.hires ? 40 + noise.next(11) : 20 + noise.next(6));
+    planes.first = static_cast<u16>(0x58 + noise.next(0x40));
+    planes.window_start = static_cast<u16>(0x58 + noise.next(0x40));
+    planes.window_stop = static_cast<u16>(0x180 + noise.next(0x59));
+    planes.delay[0] = static_cast<u8>(noise.next(16));
+    planes.delay[1] = static_cast<u8>(noise.next(16));
+    for (u16& colour : planes.palette) {
+        colour = static_cast<u16>(noise.next(0x1000));
+    }
+    for (auto& plane : planes.data) {
+        for (u16& word : plane) {
+            word = static_cast<u16>(noise.next(0x10000));
+        }
+    }
+    return made;
+}
+
+// The window's row worked out a column at a time, each colour on its own.
+void reference_window_row(const ChipsetLine& from, const DisplayWindow& window, u32* rgb) {
+    const auto rgb_of = [](u16 colour) {
+        return (((colour >> 8) & 0xFu) * 0x11u << 16) | (((colour >> 4) & 0xFu) * 0x11u << 8) |
+               ((colour & 0xFu) * 0x11u);
+    };
+    u8 pixels[kMaxWindowColumns];
+    plane_pixels(from.planes, window.left * 2, window.columns(), pixels);
+    u32 next = 1;
+    u32 value = rgb_of(from.line.segments[0].rgb);
+    for (u32 x = 0; x < window.columns(); ++x) {
+        const u32 hpos = (window.left * 2 + x) / 4;
+        for (; next < from.line.count && from.line.segments[next].hpos <= hpos; ++next) {
+            value = rgb_of(from.line.segments[next].rgb);
+        }
+        rgb[x] = pixels[x] != 0 ? rgb_of(from.planes.palette[pixels[x]]) : value;
+    }
+}
+
+// A row of the window on its host rows, every host pixel's column and value
+// worked out on its own. Returns the host pixels stored.
+u64 reference_put(Framebuffer& fb, const DisplayWindow& window, u32 row, const u32* pixels) {
+    const Fit fit = fit_square(fb.width(), fb.height(), window.width, window.height);
+    const u64 top = fit.y + u64{row} * fit.height / window.height;
+    const u64 bottom = fit.y + u64{row + 1} * fit.height / window.height;
+    std::vector<u32> host(fit.width);
+    for (u64 i = 0; i < fit.width; ++i) {
+        host[i] = fb.pixel_value(pixels[i * window.columns() / fit.width]);
+    }
+    u64 stored = 0;
+    for (u64 y = top; y < bottom && y < fb.height(); ++y) {
+        fb.store_row(fit.x, y, host.data(), fit.width);
+        stored += fit.width;
+    }
+    return stored;
+}
+
+// The chip set's display holds, byte for byte, what working out every host
+// pixel on its own gives: on panels of several shapes and both orders of
+// colour, for every window, after a whole drawing and after rows drawn
+// again out of order.
+void the_chip_set_display_matches_a_pixel_by_pixel_drawing() {
+    struct Panel {
+        u32 width, height, padding;
+    };
+    const Panel panels[] = {{1440, 900, 0}, {1280, 800, 0},  {1024, 768, 4},
+                            {800, 600, 0},  {640, 480, 12},  {1366, 768, 0},
+                            {1001, 701, 4}, {333, 201, 0}};
+    const DisplayWindow windows[] = {display_window(VideoStandard::Pal),
+                                     display_window(VideoStandard::Pal, true),
+                                     display_window(VideoStandard::Ntsc),
+                                     display_window(VideoStandard::Ntsc, true)};
+    u64 seed = 0;
+    for (const Panel& panel : panels) {
+        for (const u32 format : {kBgrx, u32{kFramebufferRgbx8}}) {
+            const u32 pitch = panel.width * 4 + panel.padding;
+            Screen drawn(panel.width, panel.height, pitch, format);
+            Screen expected(panel.width, panel.height, pitch, format);
+            auto display = std::make_unique<AmigaDisplay>();
+            display->init(drawn.framebuffer());
+            Framebuffer reference = expected.framebuffer();
+            // One display goes through the windows in turn, so that each is
+            // entered after another.
+            for (const DisplayWindow& window : windows) {
+                const auto frame = [&](u32 step, bool first) {
+                    CHECK(display->draw_chipset_if_idle(
+                        window.columns(), window.height, window.width,
+                        [&](auto put, bool whole) {
+                            CHECK_EQ(whole, first);
+                            if (whole) {
+                                reference.fill(0);
+                            }
+                            for (u32 n = 0; n < window.height; n += step) {
+                                const u32 row = step == 1 ? n : window.height - 1 - n;
+                                const ChipsetLine line = noise_line(++seed);
+                                u32 got[kMaxWindowColumns];
+                                u32 want[kMaxWindowColumns];
+                                window_row(line.line, line.planes, window, got);
+                                reference_window_row(line, window, want);
+                                CHECK_EQ(put(row, got),
+                                         reference_put(reference, window, row, want));
+                            }
+                        }));
+                    CHECK(drawn.snapshot() == expected.snapshot());
+                };
+                frame(1, true);
+                frame(7, false);
+            }
+            CHECK(drawn.guards_intact());
+            CHECK(expected.guards_intact());
+        }
+    }
 }
 
 // No copy, another screen than the one drawn, or a covered display: the
@@ -1772,6 +1921,7 @@ int main() {
     the_watch_draws_what_was_written_into_the_planes();
     the_watch_draws_a_write_beside_a_refresh_in_the_same_byte();
     the_chip_set_display_fits_by_its_aspect();
+    the_chip_set_display_matches_a_pixel_by_pixel_drawing();
     the_watch_needs_a_copy_and_the_screen_drawn();
     adapter_switches_to_the_deep_screen_size_and_back();
     a_covered_display_draws_nothing();
