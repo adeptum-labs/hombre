@@ -25,7 +25,9 @@
 #include "disk_browser.hpp"
 #include "ofs_writer.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -37,6 +39,84 @@ namespace {
 
 constexpr u32 kBlock = 512;
 constexpr u32 kBlocks = 1760;
+
+std::string scratch;
+
+void run(const std::string& command) {
+    if (std::system(command.c_str()) != 0) {
+        std::fprintf(stderr, "command failed: %s\n", command.c_str());
+        std::abort();
+    }
+}
+
+void save(const std::string& path, const std::vector<u8>& data) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    CHECK(f != nullptr);
+    if (!data.empty()) {
+        CHECK_EQ(std::fwrite(data.data(), 1, data.size(), f), data.size());
+    }
+    std::fclose(f);
+}
+
+// Bytes that differ at every position, so a misplaced sector shows.
+std::vector<u8> pattern(u32 bytes, u32 seed) {
+    std::vector<u8> data(bytes);
+    u32 x = seed * 2654435761u + 1;
+    for (u32 i = 0; i < bytes; ++i) {
+        x = x * 1103515245u + 12345u;
+        data[i] = static_cast<u8>(x >> 16);
+    }
+    return data;
+}
+
+// A FAT32 volume of `mib` MiB at the start of its image, made by mtools as
+// tools/make_image.sh makes the boot image's ESP.
+std::string make_fat_volume(const char* name, u32 mib, u32 cluster) {
+    const std::string image = scratch + "/" + name;
+    run("rm -f " + image + " && truncate -s " + std::to_string(mib + 1) + "M " + image);
+    run("mformat -i " + image + " -F -c " + std::to_string(cluster) + " -T " +
+        std::to_string(mib * 2048) + " ::");
+    return image;
+}
+
+std::string make_fat16_volume(const char* name, u32 mib, u32 cluster) {
+    const std::string image = scratch + "/" + name;
+    run("rm -f " + image + " && truncate -s " + std::to_string(mib) + "M " + image);
+    run("mformat -i " + image + " -c " + std::to_string(cluster) + " -T " +
+        std::to_string(mib * 2048) + " ::");
+    return image;
+}
+
+void put_file(const std::string& volume, const std::string& name, const std::vector<u8>& data) {
+    const std::string host = scratch + "/payload";
+    save(host, data);
+    run("mcopy -o -i " + volume + " " + host + " \"::/" + name + "\"");
+}
+
+struct FatDisk {
+    std::string path;
+    u32 reads = 0;
+    u32 fail_after = ~0u;
+
+    static bool read(void* ctx, u64 lba, u32 count, void* dest) {
+        FatDisk* disk = static_cast<FatDisk*>(ctx);
+        if (disk->reads++ >= disk->fail_after) {
+            return false;
+        }
+        FILE* f = std::fopen(disk->path.c_str(), "rb");
+        CHECK(f != nullptr);
+        const bool ok = std::fseek(f, static_cast<long>(lba * 512), SEEK_SET) == 0 &&
+                        std::fread(dest, 512, count, f) == count;
+        std::fclose(f);
+        return ok;
+    }
+
+    Fat32Device device() { return Fat32Device{&FatDisk::read, this}; }
+};
+
+void mount_fat(FatDisk& disk, Fat32Reader& reader) {
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::Ok);
+}
 
 AdfVolume mount(const std::vector<u8>& image) {
     AdfVolume volume{};
@@ -225,6 +305,177 @@ void finds_boot_files_without_case() {
     CHECK(disk_browser_find_boot_file(nullptr, 0, "missing.adf") == nullptr);
 }
 
+void lists_fat_directories_first_then_names() {
+    const std::string volume = make_fat_volume("fatlist.img", 40, 1);
+    run("mmd -i " + volume + " ::/Games ::/Docs ::/Music");
+    put_file(volume, "Games/One.adf", pattern(100, 1));
+    put_file(volume, "Games/Two.DMS", pattern(120, 2));
+    put_file(volume, "Games/Notes.txt", pattern(10, 3));
+    put_file(volume, "Docs/readme", pattern(10, 4));
+    put_file(volume, "Music/song.mod", pattern(10, 5));
+    put_file(volume, "Beta.ADF", pattern(50, 6));
+    put_file(volume, "Alpha.dms", pattern(60, 7));
+    put_file(volume, "Gamma.txt", pattern(10, 8));
+    put_file(volume, "Empty.adf", {});
+    put_file(volume, "Big.adf", pattern(kBootFileMaxBytes + 1, 9));
+    FatDisk disk{volume};
+    Fat32Reader reader;
+    mount_fat(disk, reader);
+
+    MonitorListing listing;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::Ok);
+    CHECK_EQ(listing.count, 5u);
+    CHECK(!listing.truncated);
+    CHECK(listing.error[0] == '\0');
+    CHECK(std::string(listing.path).empty());
+    CHECK(names(listing) == expected({"Docs", "Games", "Music", "Alpha.dms", "Beta.ADF"}));
+    CHECK(listing.entries[0].is_dir);
+    CHECK(listing.entries[1].is_dir);
+    CHECK(listing.entries[2].is_dir);
+    CHECK(!listing.entries[3].is_dir);
+    CHECK(!listing.entries[4].is_dir);
+
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "Games", listing), FatDirStatus::Ok);
+    CHECK(std::string(listing.path) == std::string("Games"));
+    CHECK(names(listing) == expected({"One.adf", "Two.DMS"}));
+    CHECK(!listing.truncated);
+
+    // A listing line stands for the entry it was made from; a file the
+    // listing leaves out has no line.
+    Fat32File file;
+    CHECK(disk_browser_find_fat_file(reader, "Games", "One.adf", file));
+    CHECK_EQ(file.size, 100u);
+    CHECK(disk_browser_find_fat_file(reader, "games", "ONE.ADF", file));
+    CHECK_EQ(file.size, 100u);
+    CHECK(disk_browser_find_fat_file(reader, "", "Games", file));
+    CHECK((file.attributes & 0x10) != 0);
+    CHECK(!disk_browser_find_fat_file(reader, "Games", "Notes.txt", file));
+    CHECK(!disk_browser_find_fat_file(reader, "Games", "Missing.adf", file));
+    CHECK(!disk_browser_find_fat_file(reader, "Missing", "One.adf", file));
+}
+
+void lists_fat16_directories_and_files() {
+    const std::string volume = make_fat16_volume("fat16list.img", 32, 4);
+    run("mmd -i " + volume + " ::/Disks");
+    put_file(volume, "Disks/One.adf", pattern(100, 12));
+    put_file(volume, "Root.dms", pattern(120, 13));
+    FatDisk disk{volume};
+    Fat32Reader reader;
+    mount_fat(disk, reader);
+
+    MonitorListing listing;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"Disks", "Root.dms"}));
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "Disks", listing), FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"One.adf"}));
+    Fat32File file;
+    CHECK(disk_browser_find_fat_file(reader, "Disks", "One.adf", file));
+    CHECK_EQ(file.size, 100u);
+}
+
+void makes_fat_names_unique_after_the_browser_cut() {
+    const std::string volume = make_fat_volume("fatunique.img", 40, 1);
+    const std::string stem = "a disk image whose name is longer than the browser ";
+    put_file(volume, stem + "one.adf", pattern(111, 10));
+    put_file(volume, stem + "two.adf", pattern(222, 11));
+    FatDisk disk{volume};
+    Fat32Reader reader;
+    mount_fat(disk, reader);
+
+    MonitorListing listing;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::Ok);
+    CHECK_EQ(listing.count, 2u);
+    const std::string first(listing.entries[0].name);
+    const std::string second(listing.entries[1].name);
+    CHECK(first != second);
+    CHECK(first.size() <= boot_files::kBrowserNameChars);
+    CHECK(second.size() <= boot_files::kBrowserNameChars);
+    CHECK(first.substr(first.size() - 4) == std::string(".adf"));
+    CHECK(second.substr(second.size() - 4) == std::string(".adf"));
+
+    // The name the listing made up resolves to the file it was made for.
+    Fat32File one;
+    Fat32File two;
+    CHECK(disk_browser_find_fat_file(reader, "", first.c_str(), one));
+    CHECK(disk_browser_find_fat_file(reader, "", second.c_str(), two));
+    CHECK_EQ(one.size, 111u);
+    CHECK_EQ(two.size, 222u);
+    CHECK(one.first_cluster != two.first_cluster);
+    std::string upper = second;
+    for (char& c : upper) {
+        c = disk_browser_detail::fold_ascii(c);
+    }
+    Fat32File again;
+    CHECK(disk_browser_find_fat_file(reader, "", upper.c_str(), again));
+    CHECK_EQ(again.size, two.size);
+}
+
+void reports_fat_listing_errors() {
+    const std::string volume = make_fat_volume("faterrors.img", 40, 1);
+    run("mmd -i " + volume + " ::/Games");
+    put_file(volume, "Games/One.adf", pattern(100, 14));
+    put_file(volume, "Gamma.txt", pattern(10, 15));
+    FatDisk disk{volume};
+    Fat32Reader reader;
+    mount_fat(disk, reader);
+
+    MonitorListing listing;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "Missing", listing),
+             FatDirStatus::NotFound);
+    CHECK_EQ(listing.count, 0u);
+    CHECK(std::string(listing.path) == std::string("Missing"));
+    CHECK(std::string(listing.error) == std::string("not found"));
+
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "Gamma.txt", listing),
+             FatDirStatus::NotADirectory);
+    CHECK_EQ(listing.count, 0u);
+    CHECK(std::string(listing.error) == std::string("not a directory"));
+
+    disk.fail_after = disk.reads;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::ReadError);
+    CHECK_EQ(listing.count, 0u);
+}
+
+void marks_a_fat_listing_it_cannot_hold_whole() {
+    const std::string volume = make_fat_volume("fatmany.img", 40, 1);
+    std::string command = "mmd -i " + volume;
+    for (u32 i = 0; i < MonitorSnapshot::kMaxEntries + 4; ++i) {
+        char name[16];
+        std::snprintf(name, sizeof name, " ::/D%03u", i);
+        command += name;
+    }
+    run(command);
+    FatDisk disk{volume};
+    Fat32Reader reader;
+    mount_fat(disk, reader);
+
+    MonitorListing listing;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::Truncated);
+    CHECK_EQ(listing.count, MonitorSnapshot::kMaxEntries);
+    CHECK(listing.truncated);
+    CHECK(std::string(listing.entries[0].name) == std::string("D000"));
+    CHECK(std::string(listing.entries[MonitorSnapshot::kMaxEntries - 1].name) ==
+          std::string("D255"));
+}
+
+void makes_fat_display_names() {
+    char name[boot_files::kBrowserNameChars + 1];
+    disk_browser_detail::fat_display_name(u"a name that fits.adf", name);
+    CHECK(std::string(name) == std::string("a name that fits.adf"));
+
+    disk_browser_detail::fat_display_name(
+        u"a disk image name that is far too long for the browser to show.adf", name);
+    const std::string cut(name);
+    CHECK(cut.size() <= boot_files::kBrowserNameChars);
+    CHECK(cut.size() >= 4u);
+    CHECK(cut.substr(cut.size() - 4) == std::string(".adf"));
+
+    const char16_t accented[] = {u'c', u'a', u'f', static_cast<char16_t>(0xE9), u'.',
+                                 u'a', u'd', u'f', u'\0'};
+    disk_browser_detail::fat_display_name(accented, name);
+    CHECK(std::string(name) == std::string("caf?.adf"));
+}
+
 void splits_paths() {
     char partition[kDiskPartitionBytes];
     char rest[kDiskPathBytes];
@@ -249,6 +500,11 @@ void splits_paths() {
 }
 
 int main() {
+    char dir[] = "/tmp/hombre-disk-browser-XXXXXX";
+    if (mkdtemp(dir) == nullptr) {
+        return 1;
+    }
+    scratch = dir;
     lists_directories_first_then_names();
     lists_one_directory();
     reports_errors();
@@ -259,5 +515,12 @@ int main() {
     lists_boot_files_sorted();
     finds_boot_files_without_case();
     splits_paths();
+    lists_fat_directories_first_then_names();
+    lists_fat16_directories_and_files();
+    makes_fat_names_unique_after_the_browser_cut();
+    reports_fat_listing_errors();
+    marks_a_fat_listing_it_cannot_hold_whole();
+    makes_fat_display_names();
+    run("rm -f " + scratch + "/*.img " + scratch + "/payload && rmdir " + scratch);
     return check::finish("test_disk_browser");
 }

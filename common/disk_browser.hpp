@@ -25,6 +25,7 @@
 
 #include "amiga_fs.hpp"
 #include "boot_files.hpp"
+#include "fat32_reader.hpp"
 #include "monitor_snapshot.hpp"
 #include "types.hpp"
 
@@ -35,6 +36,16 @@ namespace hombre {
 
 inline constexpr u32 kDiskPartitionBytes = 32;
 inline constexpr u32 kDiskPathBytes = sizeof(MonitorListing::path);
+
+// The outcome of a FAT directory listing; Truncated is a listing the view
+// cannot hold whole but may still show.
+enum class FatDirStatus : u8 {
+    Ok,
+    NotFound,
+    NotADirectory,
+    ReadError,
+    Truncated,
+};
 
 namespace disk_browser_detail {
 
@@ -135,6 +146,88 @@ inline void add_first(MonitorListing& listing, const char* name, bool is_dir,
 }
 
 static_assert(boot_files::kBrowserNameChars < sizeof(MonitorEntry::name));
+
+// A directory name as the listing shows it: ASCII, at most
+// kBrowserNameChars long, with the extension kept when the name is cut.
+inline void fat_display_name(const char16_t* name,
+                             char (&out)[boot_files::kBrowserNameChars + 1]) {
+    char text[sizeof(BootFile::name)];
+    boot_files::name_from_ucs2(text, name, boot_files::kBrowserNameChars);
+    u32 i = 0;
+    for (; i + 1 < sizeof out && text[i] != '\0'; ++i) {
+        out[i] = text[i];
+    }
+    out[i] = '\0';
+}
+
+// What one FAT listing works out: the names it has shown so far, to keep
+// the browser names unique in directory order, and either the listing to
+// fill or the display name to find.
+struct FatListContext {
+    MonitorListing* listing = nullptr;
+    const char* wanted = nullptr;
+    Fat32File wanted_file{};
+    bool found = false;
+    bool truncated = false;
+    u32 taken_count = 0;
+    char taken[MonitorSnapshot::kMaxEntries][boot_files::kBrowserNameChars + 1]{};
+};
+
+inline void add_fat_name(FatListContext& context, const char16_t* name, const Fat32File& file) {
+    char display[boot_files::kBrowserNameChars + 1];
+    fat_display_name(name, display);
+    if (context.taken_count < MonitorSnapshot::kMaxEntries) {
+        boot_files::make_unique_name(display, context.taken, context.taken_count);
+        u32 i = 0;
+        for (; display[i] != '\0'; ++i) {
+            context.taken[context.taken_count][i] = display[i];
+        }
+        context.taken[context.taken_count][i] = '\0';
+        ++context.taken_count;
+    }
+    if (context.wanted != nullptr) {
+        if (same_name(context.wanted, display)) {
+            context.found = true;
+            context.wanted_file = file;
+        }
+        return;
+    }
+    add_name(*context.listing, display, (file.attributes & 0x10) != 0, context.truncated);
+}
+
+// A directory goes to the listing as it is; a file only when it is a disk
+// image the monitor can insert: an ADF or DMS of one byte to four MiB.
+inline void list_fat_entry(void* ctx, const char16_t* name, const Fat32File& file) {
+    FatListContext& context = *static_cast<FatListContext*>(ctx);
+    if ((file.attributes & 0x10) == 0 &&
+        (!boot_files::has_disk_suffix(name) || file.size == 0 ||
+         file.size > kBootFileMaxBytes)) {
+        return;
+    }
+    add_fat_name(context, name, file);
+}
+
+inline void fat_listing_error(MonitorListing& listing, const char* text) {
+    listing.count = 0;
+    listing.truncated = false;
+    u32 i = 0;
+    for (; text[i] != '\0' && i + 1 < sizeof listing.error; ++i) {
+        listing.error[i] = text[i];
+    }
+    listing.error[i] = '\0';
+}
+
+// Resolves a browser path to the FAT directory it names.
+inline FatDirStatus fat_directory(Fat32Reader& reader, const char* path, Fat32File& dir) {
+    const Fat32Error error = reader.find_path(path, dir);
+    if (error == Fat32Error::NotFound) {
+        return FatDirStatus::NotFound;
+    }
+    if (error != Fat32Error::Ok) {
+        return FatDirStatus::ReadError;
+    }
+    return (dir.attributes & 0x10) != 0 ? FatDirStatus::Ok : FatDirStatus::NotADirectory;
+}
 
 }
 
@@ -261,6 +354,61 @@ inline void disk_browser_list_directory(const AdfVolume& volume, const char* pat
         return;
     }
     listing.truncated = context.truncated;
+}
+
+// Lists the directory path on a FAT volume: its directories and the ADF and
+// DMS files of one byte to four MiB, directories first and otherwise by
+// name without regard to case. A long name becomes the browser's 31
+// character form and the names are made unique in directory order.
+inline FatDirStatus disk_browser_list_fat_directory(Fat32Reader& reader, const char* path,
+                                                    MonitorListing& listing) {
+    using namespace disk_browser_detail;
+    listing = MonitorListing{};
+    u32 n = 0;
+    for (; path[n] != '\0' && n + 1 < sizeof listing.path; ++n) {
+        listing.path[n] = path[n];
+    }
+    listing.path[n] = '\0';
+
+    Fat32File dir;
+    const FatDirStatus status = fat_directory(reader, path, dir);
+    if (status != FatDirStatus::Ok) {
+        fat_listing_error(listing, status == FatDirStatus::NotFound  ? "not found"
+                                  : status == FatDirStatus::NotADirectory ? "not a directory"
+                                                                          : "i/o error");
+        return status;
+    }
+    FatListContext context;
+    context.listing = &listing;
+    const Fat32Error error = reader.list_dir(dir, &list_fat_entry, &context);
+    if (error != Fat32Error::Ok) {
+        fat_listing_error(listing, to_string(error));
+        return FatDirStatus::ReadError;
+    }
+    listing.truncated = context.truncated;
+    return context.truncated ? FatDirStatus::Truncated : FatDirStatus::Ok;
+}
+
+// Finds the FAT entry a listing line of path names. The listing rules are
+// run again, so a name the 31 character form or the uniqueness suffix
+// changed resolves to the entry it was made from.
+inline bool disk_browser_find_fat_file(Fat32Reader& reader, const char* dir_path,
+                                       const char* display_name, Fat32File& out) {
+    using namespace disk_browser_detail;
+    Fat32File dir;
+    if (fat_directory(reader, dir_path, dir) != FatDirStatus::Ok) {
+        return false;
+    }
+    FatListContext context;
+    context.wanted = display_name;
+    if (reader.list_dir(dir, &list_fat_entry, &context) != Fat32Error::Ok) {
+        return false;
+    }
+    if (!context.found) {
+        return false;
+    }
+    out = context.wanted_file;
+    return true;
 }
 
 }
