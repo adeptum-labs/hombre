@@ -156,7 +156,8 @@ bool hda_ready();
 // Stops the stream and the command rings and leaves the controller in
 // reset, so it reads and writes no memory from then on, for a warm restart:
 // the next kernel's hda_init resets it again. Does nothing without one.
-void hda_quiesce();
+// False when the controller did not enter reset.
+bool hda_quiesce();
 
 // Writes the hardware report's codec lines: for every codec its vendor,
 // device and subsystem ids, and for every function group its type and pins,

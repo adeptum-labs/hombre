@@ -1198,13 +1198,15 @@ const BootFile* boot_disk_files(u32& count) {
     return boot_file_list;
 }
 
-void boot_disk_quiesce() {
+bool boot_disk_quiesce() {
+    bool stopped = true;
     for (VirtioBlk& device : drive_devices) {
-        device.quiesce();
+        stopped = device.quiesce() && stopped;
     }
     for (VirtioBlk& device : hard_disk_devices) {
-        device.quiesce();
+        stopped = device.quiesce() && stopped;
     }
+    return stopped;
 }
 
 void boot_disk_poll_media(Dos* dos) {

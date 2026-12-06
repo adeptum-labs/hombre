@@ -176,6 +176,14 @@ const char* check_restart(const BootInfo& info, PhysAllocator& pages) {
     return nullptr;
 }
 
+bool stopped_or_logged(bool stopped, const char* what) {
+    if (!stopped) {
+        serial::write("warm: ");
+        write_line(what, ": a device did not stop");
+    }
+    return stopped;
+}
+
 // After the machine has been stopped there is no way back: a failure resets
 // it instead.
 [[noreturn]] void give_up(void (*reset)(), const char* why) {
@@ -225,12 +233,17 @@ bool warm_boot_restart(void (*reset)()) {
     // 2. This CPU's interrupts.
     apic_quiesce();
 
-    // 3. The bus masters and the display.
-    usb_quiesce();
-    boot_disk_quiesce();
-    ahci_quiesce();
-    nvme_quiesce();
-    hda_quiesce();
+    // 3. The bus masters and the display. Each is stopped even when one
+    //    before it would not stop; a device that may still read or write
+    //    memory rules the restart out, as the next kernel reuses it.
+    bool stopped = stopped_or_logged(usb_quiesce(), "usb");
+    stopped = stopped_or_logged(boot_disk_quiesce(), "virtio-blk") && stopped;
+    stopped = stopped_or_logged(ahci_quiesce(), "ahci") && stopped;
+    stopped = stopped_or_logged(nvme_quiesce(), "nvme") && stopped;
+    stopped = stopped_or_logged(hda_quiesce(), "hda") && stopped;
+    if (!stopped) {
+        give_up(reset, "a device did not stop");
+    }
     if (!gfx_select::give_back_display()) {
         give_up(reset, "the G84 did not give the firmware's mode back");
     }

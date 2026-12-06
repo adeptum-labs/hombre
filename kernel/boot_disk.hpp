@@ -76,10 +76,11 @@ bool boot_disk_has_image(u32 drive);
 // CPU stopped: what each floppy drive holds and where it came from, the
 // boot file list the browser shows (nullptr with count 0 for none), and
 // the reset of every virtio-blk device, floppy and hard disk, so none
-// writes to memory once the next kernel reuses it. None of them allocates.
+// writes to memory once the next kernel reuses it, false when a reset did
+// not complete. None of them allocates.
 void boot_disk_warm_drives(warm_boot::DriveState (&out)[kBootInfoDrives]);
 const BootFile* boot_disk_files(u32& count);
-void boot_disk_quiesce();
+bool boot_disk_quiesce();
 
 // Copies the published listing and status into the monitor's snapshot. The
 // timer interrupt calls it; it only copies what boot_disk_poll wrote.

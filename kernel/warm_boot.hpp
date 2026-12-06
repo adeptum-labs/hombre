@@ -39,8 +39,9 @@
 //   3. Every driver that makes a device read or write memory stops it: the
 //      xHCI controllers are halted and reset, the virtio-blk devices reset,
 //      the AHCI ports stopped, the NVMe controllers disabled and the HD
-//      Audio controller put in reset. A G84 that took the panel over puts
-//      the firmware's mode back; the Bochs adapter goes back to the loader's
+//      Audio controller put in reset. A device that does not stop makes the
+//      restart a machine reset. A G84 that took the panel over puts the
+//      firmware's mode back; the Bochs adapter goes back to the loader's
 //      mode. Nothing else in the kernel runs a bus master.
 //   4. The next kernel's BootInfo, memory map, boot file list and stack are
 //      written into a block set aside at boot. The map is the one this

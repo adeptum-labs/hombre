@@ -354,10 +354,11 @@ bool VirtioBlk::stop() {
     return false;
 }
 
-void VirtioBlk::quiesce() {
+bool VirtioBlk::quiesce() {
     if (common_ != nullptr) {
         stop();
     }
+    return quiesced();
 }
 
 namespace {
