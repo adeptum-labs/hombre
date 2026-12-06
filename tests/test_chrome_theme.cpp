@@ -107,8 +107,8 @@ constexpr u32 kElementaryPens[chrome::kDerivedCount] = {
 
 void the_fixed_palettes_hold_the_table() {
     for (u32 i = 0; i < chrome::kDerivedCount; ++i) {
-        CHECK_EQ(chrome::kOs4Palette[i], kOs4Pens[i]);
-        CHECK_EQ(chrome::kElementaryPalette[i], kElementaryPens[i]);
+        CHECK_EQ(chrome::theme_table(chrome::Theme::OS4)[i], kOs4Pens[i]);
+        CHECK_EQ(chrome::theme_table(chrome::Theme::Elementary)[i], kElementaryPens[i]);
     }
 }
 

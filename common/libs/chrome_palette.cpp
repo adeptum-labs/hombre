@@ -309,7 +309,7 @@ constexpr u32 surface(u32 colour, const SurfaceOffset& offset) {
     return add(colour, offset.red, offset.green, offset.blue);
 }
 
-void default_palette(u32* out) {
+void default_palette(const u32* table, u32* out) {
     for (u32 i = 0; i < kScreenBarSteps; ++i) {
         out[kScreenBar0 - kDerivedBase + i] =
             screen_bar_rgb(kDefaultPenRgb[kBarBlock], i);
@@ -317,20 +317,23 @@ void default_palette(u32* out) {
     for (u32 i = 0; i < 4; ++i) {
         out[kMenuPaperPen - kDerivedBase + i] = kMenuPalette[i];
     }
-    for (u32 i = 0; i < kChromeCount; ++i) {
-        out[kChromeBase - kDerivedBase + i] = kChromePalette[i];
+    for (u32 i = kChromeBase - kDerivedBase; i < kDerivedCount; ++i) {
+        out[i] = table[i];
     }
 }
 
-void hombre_monitor_table(u32* table) {
+// The monitor's table of a theme that follows the pens: its window pens
+// round the screen bar and menu of the 3.1 defaults, the FILLPEN colour
+// shading the bar.
+void pens_monitor_table(const u32* theme, u32* table) {
     for (u32 i = 0; i < kScreenBarSteps; ++i) {
         table[i] = screen_bar_rgb(kDefaultPenRgb[kFill], i);
     }
     for (u32 i = 0; i < 4; ++i) {
         table[kMp + i] = kMenuPalette[i];
     }
-    for (u32 i = 0; i < kChromeCount; ++i) {
-        table[kAb0 + i] = kChromePalette[i];
+    for (u32 i = kAb0; i < kDerivedCount; ++i) {
+        table[i] = theme[i];
     }
 }
 
@@ -570,72 +573,100 @@ void elementary_rules(const u32* table, const u32* pen_rgb, u32* out) {
     out[kCr] = warn_ink(out[kCr], warning_grounds, 3, 64);
 }
 
-const u32* theme_table(Theme theme) {
-    return theme == Theme::OS4 ? kOs4Palette : kElementaryPalette;
+void copy_table(const u32* table, u32* out) {
+    for (u32 i = 0; i < kDerivedCount; ++i) {
+        out[i] = table[i];
+    }
+}
+
+// The colours the skin's rule makes of a table that follows the pens.
+void rules_of_skin(Skin skin, const u32* table, const u32* pens, u32* out, bool safeguards) {
+    switch (skin) {
+    case Skin::OS4:
+        os4_rules(table, pens, out);
+        break;
+    case Skin::Elementary:
+        elementary_rules(table, pens, out);
+        break;
+    default:
+        hombre_rules(table, pens, out, safeguards);
+        break;
+    }
 }
 
 }
 
 void theme_palette(Theme theme, const u32* pen_rgb, u32* out) {
-    if (theme == Theme::Hombre || theme == Theme::Workbench31) {
+    const u32* table = theme_table(theme);
+    switch (theme_follow(theme)) {
+    case Follow::Pens:
         if (pen_rgb != nullptr) {
-            palette_from_pens(pen_rgb, out);
+            palette_from_pens(pen_rgb, table, out);
         } else {
-            default_palette(out);
+            default_palette(table, out);
         }
-        return;
-    }
-    if (pen_rgb == nullptr) {
-        const u32* table = theme_table(theme);
-        for (u32 i = 0; i < kDerivedCount; ++i) {
-            out[i] = table[i];
+        break;
+    case Follow::Shift:
+        if (pen_rgb != nullptr) {
+            rules_of_skin(theme_skin(theme), table, pen_rgb, out, true);
+        } else {
+            copy_table(table, out);
         }
-        return;
-    }
-    if (theme == Theme::OS4) {
-        os4_rules(kOs4Palette, pen_rgb, out);
-    } else {
-        elementary_rules(kElementaryPalette, pen_rgb, out);
+        break;
+    case Follow::Fixed:
+        copy_table(table, out);
+        break;
     }
 }
 
 void monitor_theme_palette(Theme theme, const u32* pen_rgb, u32* out) {
     const u32* pens = pen_rgb != nullptr ? pen_rgb : kDefaultPenRgb;
-    if (theme == Theme::OS4 || theme == Theme::Elementary) {
-        if (theme == Theme::OS4) {
-            os4_rules(kOs4Palette, pens, out);
-        } else {
-            elementary_rules(kElementaryPalette, pens, out);
-        }
+    const u32* table = theme_table(theme);
+    const Skin skin = theme_skin(theme);
+    if (theme_follow(theme) == Follow::Fixed) {
+        copy_table(table, out);
         return;
     }
-    u32 table[kDerivedCount]{};
-    hombre_monitor_table(table);
-    hombre_rules(table, pens, out, theme == Theme::Hombre);
-    if (theme == Theme::Hombre) {
+    if (skin == Skin::OS4 || skin == Skin::Elementary) {
+        rules_of_skin(skin, table, pens, out, true);
         return;
     }
-    // The 3.1 monitor draws its text in pens the theme otherwise leaves.
+    u32 own[kDerivedCount]{};
+    if (theme_follow(theme) == Follow::Pens) {
+        pens_monitor_table(table, own);
+        table = own;
+    }
+    hombre_rules(table, pens, out, skin == Skin::Hombre);
+    if (skin == Skin::Hombre) {
+        return;
+    }
+    // The classic monitor draws its text in pens the theme otherwise leaves.
     const u32 text_grounds[1] = {pens[kBackground]};
     const u32 fill_grounds[1] = {pens[kFill]};
     out[kTi] = legible(pens[kText], text_grounds, 1, 96);
     out[kTa] = legible(pens[kFillText], fill_grounds, 1, 64);
     out[kMlit] = legible(pens[kShine], fill_grounds, 1, 64);
-    out[kCr] = warn_ink(colours::workbench31::kMonitorWarning, text_grounds, 1, 64);
+    out[kCr] = warn_ink(monitor_colours(theme).warning, text_grounds, 1, 64);
 }
 
 u32 monitor_theme_backdrop(Theme theme, const u32* pen_rgb) {
+    const Skin skin = theme_skin(theme);
+    if (skin != Skin::OS4 && skin != Skin::Elementary) {
+        return 0;
+    }
+    const u32 backdrop = monitor_colours(theme).backdrop;
+    if (theme_follow(theme) == Follow::Fixed) {
+        return backdrop;
+    }
     const u32* pens = pen_rgb != nullptr ? pen_rgb : kDefaultPenRgb;
-    if (theme == Theme::OS4) {
-        return accent(kOs4MonitorBackdrop, pens[kFill]);
-    }
-    if (theme == Theme::Elementary) {
-        return accent(kElementaryMonitorBackdrop, pens[kFill]);
-    }
-    return 0;
+    return accent(backdrop, pens[kFill]);
 }
 
 void palette_from_pens(const u32* pen_rgb, u32* out) {
+    palette_from_pens(pen_rgb, theme_table(kDefaultTheme), out);
+}
+
+void palette_from_pens(const u32* pen_rgb, const u32* table, u32* out) {
     const u32 fill = pen_rgb[kFill];
     const u32 background = pen_rgb[kBackground];
     const u32 active_top = lighten(fill, 30);
@@ -652,8 +683,8 @@ void palette_from_pens(const u32* pen_rgb, u32* out) {
     }
     out[kFrameDark - kDerivedBase] = pen_rgb[kShadow];
     out[kFrameLight - kDerivedBase] = pen_rgb[kShine];
-    out[kCloseFill - kDerivedBase] = kChromePalette[kCloseFill - kChromeBase];
-    out[kCloseRing - kDerivedBase] = kChromePalette[kCloseRing - kChromeBase];
+    out[kCloseFill - kDerivedBase] = table[kCloseFill - kDerivedBase];
+    out[kCloseRing - kDerivedBase] = table[kCloseRing - kDerivedBase];
     out[kKnob0 - kDerivedBase] = lighten(background, 40);
     out[kKnob1 - kDerivedBase] = lighten(background, 20);
     out[kKnob2 - kDerivedBase] = background;

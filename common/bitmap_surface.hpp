@@ -195,11 +195,13 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
     const auto table_colour = [](const u32* table, u8 pen) {
         return table[pen - chrome::kDerivedBase];
     };
-    if (theme == chrome::Theme::OS4) {
-        const u32* table = chrome::kOs4Palette;
+    const chrome::Skin skin = chrome::theme_skin(theme);
+    const u32* table = chrome::theme_table(theme);
+    const chrome::colours::Monitor& monitor = chrome::monitor_colours(theme);
+    if (skin == chrome::Skin::OS4) {
         pens.add(chrome::monitor_theme_backdrop(theme, pen_rgb));
         pens.add(monitor_palette_detail::add_delta(
-            colour(chrome::kInactiveBar2), chrome::kOs4MonitorShadow,
+            colour(chrome::kInactiveBar2), monitor.shadow,
             table_colour(table, chrome::kInactiveBar2)));
         constexpr u8 kBacks[4] = {chrome::kInactiveBar2, chrome::kInactiveBar3,
                                   chrome::kInactiveBar4, chrome::kInactiveBar5};
@@ -230,8 +232,7 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
         pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar3));
         pens.ramp(colour(chrome::kCloseRing), colour(chrome::kInactiveBar2));
         pens.ramp(colour(chrome::kCloseFill), colour(chrome::kInactiveBar2));
-    } else if (theme == chrome::Theme::Elementary) {
-        const u32* table = chrome::kElementaryPalette;
+    } else if (skin == chrome::Skin::Elementary) {
         const u32 backdrop = chrome::monitor_theme_backdrop(theme, pen_rgb);
         pens.add(backdrop);
         constexpr u32 kDarken[4] = {34, 22, 12, 5};
@@ -242,21 +243,18 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
         const u32 ib2_table = table_colour(table, chrome::kInactiveBar2);
         pens.add(monitor_palette_detail::mid_delta(
             colour(chrome::kTrack), ib2, table_colour(table, chrome::kTrack), ib2_table,
-            chrome::colours::elementary::kMonitorTrackTarget));
+            monitor.track));
         pens.add(monitor_palette_detail::mid_delta(
             colour(chrome::kActiveBar6), ib2, table_colour(table, chrome::kActiveBar6),
-            ib2_table, chrome::colours::elementary::kMonitorSelectionTarget));
+            ib2_table, monitor.selection));
         pens.add(monitor_palette_detail::mid_delta(
             colour(chrome::kKnob2), backdrop, table_colour(table, chrome::kKnob2),
-            chrome::kElementaryMonitorBackdrop,
-            chrome::colours::elementary::kMonitorKnobTarget));
+            monitor.backdrop, monitor.knob));
         pens.add(monitor_palette_detail::mid_delta(
             colour(chrome::kFrameDark), ib2, table_colour(table, chrome::kFrameDark), ib2_table,
-            chrome::colours::elementary::kMonitorFrameTarget));
-        pens.add(monitor_palette_detail::add_delta(
-            ib2, chrome::colours::elementary::kMonitorPaleTarget, ib2_table));
-        pens.add(monitor_palette_detail::add_delta(
-            ib2, chrome::colours::elementary::kMonitorLightTarget, ib2_table));
+            monitor.frame));
+        pens.add(monitor_palette_detail::add_delta(ib2, monitor.pale, ib2_table));
+        pens.add(monitor_palette_detail::add_delta(ib2, monitor.light, ib2_table));
         constexpr u8 kBacks[8] = {chrome::kInactiveBar0, chrome::kInactiveBar1,
                                   chrome::kInactiveBar2, chrome::kInactiveBar4,
                                   chrome::kInactiveBar5, chrome::kActiveBar0,
@@ -275,40 +273,46 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
     // theme.
     for (u32 preview = 0; preview < chrome::kThemeCount; ++preview) {
         const chrome::Theme preview_theme = static_cast<chrome::Theme>(preview);
-        u32 table[chrome::kDerivedCount]{};
-        chrome::monitor_theme_palette(preview_theme, pen_rgb, table);
+        u32 preview_table[chrome::kDerivedCount]{};
+        chrome::monitor_theme_palette(preview_theme, pen_rgb, preview_table);
         const u32 base = kPreviewBase + kPreviewSlots * preview;
         for (u32 slot = 0; slot < kPreviewSlots - 2; ++slot) {
             u8 source = kPreviewSlotSource[slot];
-            if (preview_theme == chrome::Theme::Workbench31 && slot == 0) {
+            if (chrome::theme_skin(preview_theme) == chrome::Skin::Classic && slot == 0) {
                 source = chrome::kTitleInactive;
             }
-            rgb[base + slot] = table[source - chrome::kDerivedBase];
+            rgb[base + slot] = preview_table[source - chrome::kDerivedBase];
         }
-        const u32 backdrop = preview < 2
-                                 ? rgb[0]
-                                 : chrome::monitor_theme_backdrop(preview_theme, pen_rgb);
+        const chrome::Skin preview_skin = chrome::theme_skin(preview_theme);
+        const bool has_backdrop =
+            preview_skin == chrome::Skin::OS4 || preview_skin == chrome::Skin::Elementary;
+        const u32 backdrop =
+            has_backdrop ? chrome::monitor_theme_backdrop(preview_theme, pen_rgb) : rgb[0];
         rgb[base + 14] = backdrop;
         const u32 shadow_r = ((backdrop >> 16) & 0xFF) * 78 / 100;
         const u32 shadow_g = ((backdrop >> 8) & 0xFF) * 78 / 100;
         const u32 shadow_b = (backdrop & 0xFF) * 78 / 100;
         rgb[base + 15] = (shadow_r << 16) | (shadow_g << 8) | shadow_b;
     }
-    // The anti-aliased text of the two previews with a coverage font takes
+    // The anti-aliased text of the previews with a coverage font takes
     // ramps near its inks, below the preview pens so the active theme keeps
     // its own room.
     const auto preview_colour = [&rgb](u32 preview, u32 slot) {
         return rgb[kPreviewBase + kPreviewSlots * preview + slot];
     };
-    {
-        constexpr u8 kOs4Slots[7][2] = {{3, 7}, {3, 6}, {3, 5}, {3, 4},
-                                        {0, 9}, {0, 10}, {2, 6}};
-        for (const u8* pair : kOs4Slots) {
-            pens.ramp(preview_colour(2, pair[0]), preview_colour(2, pair[1]));
-        }
-        constexpr u8 kElementarySlots[4][2] = {{3, 4}, {3, 5}, {0, 8}, {2, 6}};
-        for (const u8* pair : kElementarySlots) {
-            pens.ramp(preview_colour(3, pair[0]), preview_colour(3, pair[1]));
+    constexpr u8 kOs4Slots[7][2] = {{3, 7}, {3, 6}, {3, 5}, {3, 4},
+                                    {0, 9}, {0, 10}, {2, 6}};
+    constexpr u8 kElementarySlots[4][2] = {{3, 4}, {3, 5}, {0, 8}, {2, 6}};
+    for (u32 preview = 0; preview < chrome::kThemeCount; ++preview) {
+        const chrome::Skin preview_skin = chrome::theme_skin(static_cast<chrome::Theme>(preview));
+        if (preview_skin == chrome::Skin::OS4) {
+            for (const u8* pair : kOs4Slots) {
+                pens.ramp(preview_colour(preview, pair[0]), preview_colour(preview, pair[1]));
+            }
+        } else if (preview_skin == chrome::Skin::Elementary) {
+            for (const u8* pair : kElementarySlots) {
+                pens.ramp(preview_colour(preview, pair[0]), preview_colour(preview, pair[1]));
+            }
         }
     }
 }

@@ -243,78 +243,42 @@ constexpr u32 screen_bar_rgb(u32 block, u32 step) {
 // The menu pens' colours while a screen still has the 3.1 default pens:
 // BARBLOCKPEN and BARDETAILPEN are pens 2 and 1 of the base palette, and
 // the ghost is half of each.
-constexpr u32 kMenuPalette[4] = {
-    colours::workbench31::kMenuPaperPen,
-    colours::workbench31::kMenuLabelPen,
-    colours::workbench31::kMenuLitPen,
-    colours::workbench31::kMenuGhostPen,
-};
+constexpr const u32* kMenuPalette = colours::kDefaultMenu;
 
-constexpr u32 kChromePalette[kChromeCount] = {
-    colours::hombre::kActiveBar0,   colours::hombre::kActiveBar1,
-    colours::hombre::kActiveBar2,   colours::hombre::kActiveBar3,
-    colours::hombre::kActiveBar4,   colours::hombre::kActiveBar5,
-    colours::hombre::kActiveBar6,   colours::hombre::kActiveBar7,
-    colours::hombre::kInactiveBar0, colours::hombre::kInactiveBar1,
-    colours::hombre::kInactiveBar2, colours::hombre::kInactiveBar3,
-    colours::hombre::kInactiveBar4, colours::hombre::kInactiveBar5,
-    colours::hombre::kFrameDark,    colours::hombre::kFrameLight,
-    colours::hombre::kCloseFill,    colours::hombre::kCloseRing,
-    colours::hombre::kKnob0,        colours::hombre::kKnob1,
-    colours::hombre::kKnob2,        colours::hombre::kTrack,
-    colours::hombre::kTitleActive,  colours::hombre::kTitleInactive,
-};
+// The 3.1 default colours of the 12 DrawInfo pens, in their order.
+using colours::kDefaultPenRgb;
 
 // The colours palette_from_pens computes: the screen bar and menu pens
 // through the window chrome, pens kDerivedBase to kTopPenBase - 1.
 constexpr u32 kDerivedBase = kScreenBar0;
 constexpr u32 kDerivedCount = kTopPenBase - kDerivedBase;
 
-// The OS4 colours of pens kScreenBar0..kTitleInactive.
-constexpr u32 kOs4Palette[kDerivedCount] = {
-    colours::os4::kScreenBar0,     colours::os4::kScreenBar1,
-    colours::os4::kScreenBar2,     colours::os4::kScreenBar3,
-    colours::os4::kMenuPaperPen,   colours::os4::kMenuLabelPen,
-    colours::os4::kMenuLitPen,     colours::os4::kMenuGhostPen,
-    colours::os4::kActiveBar0,     colours::os4::kActiveBar1,
-    colours::os4::kActiveBar2,     colours::os4::kActiveBar3,
-    colours::os4::kActiveBar4,     colours::os4::kActiveBar5,
-    colours::os4::kActiveBar6,     colours::os4::kActiveBar7,
-    colours::os4::kInactiveBar0,   colours::os4::kInactiveBar1,
-    colours::os4::kInactiveBar2,   colours::os4::kInactiveBar3,
-    colours::os4::kInactiveBar4,   colours::os4::kInactiveBar5,
-    colours::os4::kFrameDark,      colours::os4::kFrameLight,
-    colours::os4::kCloseFill,      colours::os4::kCloseRing,
-    colours::os4::kKnob0,          colours::os4::kKnob1,
-    colours::os4::kKnob2,          colours::os4::kTrack,
-    colours::os4::kTitleActive,    colours::os4::kTitleInactive,
-};
+static_assert(colours::kTableCount == kThemeCount);
 
-// The Elementary colours of pens kScreenBar0..kTitleInactive.
-constexpr u32 kElementaryPalette[kDerivedCount] = {
-    colours::elementary::kScreenBar0,     colours::elementary::kScreenBar1,
-    colours::elementary::kScreenBar2,     colours::elementary::kScreenBar3,
-    colours::elementary::kMenuPaperPen,   colours::elementary::kMenuLabelPen,
-    colours::elementary::kMenuLitPen,     colours::elementary::kMenuGhostPen,
-    colours::elementary::kActiveBar0,     colours::elementary::kActiveBar1,
-    colours::elementary::kActiveBar2,     colours::elementary::kActiveBar3,
-    colours::elementary::kActiveBar4,     colours::elementary::kActiveBar5,
-    colours::elementary::kActiveBar6,     colours::elementary::kActiveBar7,
-    colours::elementary::kInactiveBar0,   colours::elementary::kInactiveBar1,
-    colours::elementary::kInactiveBar2,   colours::elementary::kInactiveBar3,
-    colours::elementary::kInactiveBar4,   colours::elementary::kInactiveBar5,
-    colours::elementary::kFrameDark,      colours::elementary::kFrameLight,
-    colours::elementary::kCloseFill,      colours::elementary::kCloseRing,
-    colours::elementary::kKnob0,          colours::elementary::kKnob1,
-    colours::elementary::kKnob2,          colours::elementary::kTrack,
-    colours::elementary::kTitleActive,    colours::elementary::kTitleInactive,
-};
+// The colours of pens kScreenBar0..kTitleInactive of a theme, indexed from
+// kDerivedBase. A theme that follows the pens leaves the screen bar and menu
+// entries, which it computes, at 0.
+constexpr const u32* theme_table(Theme theme) {
+    const u32 index = static_cast<u32>(theme);
+    return colours::kTable[index < kThemeCount ? index : 0];
+}
+
+// The colours of a theme's monitor, as its skin uses them.
+constexpr const colours::Monitor& monitor_colours(Theme theme) {
+    const u32 index = static_cast<u32>(theme);
+    return colours::kMonitor[index < kThemeCount ? index : 0];
+}
+
+// The window pens, kActiveBar0..kTitleInactive, of the default theme.
+constexpr const u32* kChromePalette = theme_table(kDefaultTheme) + (kChromeBase - kDerivedBase);
 
 // Computes the colours of pens kDerivedBase..kTopPenBase - 1 from
 // the colours of a screen's DrawInfo pens, in DrawInfo's order in pen_rgb:
 // the bars shade the FILLPEN and BACKGROUNDPEN colours, the frames take
 // SHADOWPEN and SHINEPEN, and the screen bar and menu take BARBLOCKPEN and
-// BARDETAILPEN.
+// BARDETAILPEN. The close button's colours are those of table, as theme_table
+// gives them; the second form takes the default theme's.
+void palette_from_pens(const u32* pen_rgb, const u32* table, u32* out);
 void palette_from_pens(const u32* pen_rgb, u32* out);
 
 // The colours of pens kDerivedBase..kTopPenBase-1 for a theme. pen_rgb is
@@ -326,24 +290,8 @@ void theme_palette(Theme, const u32* pen_rgb, u32* out);
 // here; pen_rgb is as for theme_palette, null for the default pens.
 void monitor_theme_palette(Theme, const u32* pen_rgb, u32* out);
 
-// The backdrops the monitor's two newer themes add as their pen 4, and the
-// OS4 shadow they cast on the paper.
-constexpr u32 kOs4MonitorBackdrop = colours::os4::kOs4MonitorBackdrop;
-constexpr u32 kOs4MonitorShadow = colours::os4::kOs4MonitorShadow;
-constexpr u32 kElementaryMonitorBackdrop = colours::elementary::kElementaryMonitorBackdrop;
-
-// The colour of the backdrop a monitor theme adds as its pen 4. Hombre and
-// Workbench 3.1 add none; their backdrop is pen 0's colour.
+// The colour of the backdrop a monitor theme adds as its pen 4. The classic
+// and Hombre skins add none; their backdrop is pen 0's colour.
 u32 monitor_theme_backdrop(Theme, const u32* pen_rgb);
-
-// The 3.1 default colours of the 12 DrawInfo pens, in their order.
-constexpr u32 kDefaultPenRgb[kDrawInfoPens] = {
-    colours::workbench31::DetailPen,        colours::workbench31::BlockPen,
-    colours::workbench31::TextPen,          colours::workbench31::ShinePen,
-    colours::workbench31::ShadowPen,        colours::workbench31::FillPen,
-    colours::workbench31::FillTextPen,      colours::workbench31::BackgroundPen,
-    colours::workbench31::HighlightTextPen, colours::workbench31::BarDetailPen,
-    colours::workbench31::BarBlockPen,      colours::workbench31::BarTrimPen,
-};
 
 }
