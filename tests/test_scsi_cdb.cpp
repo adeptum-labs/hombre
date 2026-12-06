@@ -136,6 +136,24 @@ void parse_fixed_sense_data() {
     CHECK_EQ(sense.ascq, 1);
 }
 
+// A device with more sense data than the 18 bytes asked for says so in the
+// additional length; the bytes read still hold the key and codes.
+void parse_fixed_sense_data_longer_than_read() {
+    u8 data[18] = {0x70, 0, 0x02, 0, 0, 0, 0, 0xF4, 0, 0, 0, 0, 0x04, 0x01};
+    SenseData sense;
+    CHECK(parse_sense(data, sizeof(data), sense));
+    CHECK_EQ(sense.key, 2);
+    CHECK_EQ(sense.asc, 0x04);
+    CHECK_EQ(sense.ascq, 1);
+    CHECK(classify_sense(sense.key, sense.asc, sense.ascq) ==
+          SenseClass::NotReadyBecomingReady);
+    data[7] = 10;
+    CHECK(parse_sense(data, 17, sense));
+    CHECK_EQ(sense.asc, 0x04);
+    CHECK(parse_sense(data, 14, sense));
+    CHECK_EQ(sense.ascq, 1);
+}
+
 void parse_descriptor_sense_data() {
     u8 data[12] = {};
     data[0] = 0x72;
@@ -163,8 +181,6 @@ void malformed_sense_data_is_refused() {
     CHECK(!parse_sense(fixed, 13, sense));
     fixed[7] = 4;
     CHECK(!parse_sense(fixed, sizeof(fixed), sense));
-    fixed[7] = 10;
-    CHECK(!parse_sense(fixed, 17, sense));
     CHECK(!parse_sense(nullptr, 18, sense));
 
     u8 descriptor[12] = {};
@@ -229,6 +245,7 @@ int main() {
     parse_an_inquiry_response();
     malformed_inquiry_responses_are_refused();
     parse_fixed_sense_data();
+    parse_fixed_sense_data_longer_than_read();
     parse_descriptor_sense_data();
     malformed_sense_data_is_refused();
     parse_capacity_data();

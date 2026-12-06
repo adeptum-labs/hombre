@@ -193,8 +193,11 @@ struct SenseData {
 };
 
 // Reads fixed format sense data (response 0x70 and 0x71) or descriptor
-// format sense data (0x72 and 0x73), checking that its length field stays
-// inside the buffer.
+// format sense data (0x72 and 0x73). Fixed format data needs the bytes up to
+// the sense code qualifier; an additional length that counts bytes past
+// those read, as devices that have more to say give when 18 are asked for,
+// is taken as data cut short there. Descriptor format data must fit its
+// length field.
 constexpr bool parse_sense(const u8* data, usize bytes, SenseData& out) {
     out = SenseData{};
     if (data == nullptr || bytes < 8) {
@@ -202,7 +205,7 @@ constexpr bool parse_sense(const u8* data, usize bytes, SenseData& out) {
     }
     const u8 response_code = data[0] & 0x7F;
     if (response_code == 0x70 || response_code == 0x71) {
-        if (bytes < 14 || data[7] < 10 || 8 + static_cast<usize>(data[7]) > bytes) {
+        if (bytes < 14 || data[7] < 10) {
             return false;
         }
         out.response_code = response_code;
