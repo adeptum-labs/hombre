@@ -9,7 +9,7 @@
     "depth_button": {"image": "depth_button.png", "slice": [0, 0, 0, 0], "min": [7, 7]},
     "zoom_button": {"image": "zoom_button.png", "slice": [0, 0, 0, 0], "min": [7, 7]},
     "size_gadget": {"image": "size_gadget.png", "slice": [0, 0, 0, 0], "min": [7, 7]},
-    "bar_active": {"image": "bar_active.png", "slice": [0, 0, 0, 0], "min": [1, 1]},
-    "bar_inactive": {"image": "bar_inactive.png", "slice": [0, 0, 0, 0], "min": [1, 1]}
+    "bar_active": {"image": "bar_active.png", "slice": [0, 0, 0, 0], "min": [1, 1], "strip": true},
+    "bar_inactive": {"image": "bar_inactive.png", "slice": [0, 0, 0, 0], "min": [1, 1], "strip": true}
   }
 }

@@ -532,6 +532,48 @@ class MkthemeTest(unittest.TestCase):
         self.expect_theme_error(self.override(), "uses palette index 29, above 28",
                                 files={"mine.png": data})
 
+    def test_a_strip_takes_chrome_pens_only(self):
+        reference = mktheme.read_png(SKINS / "hombre" / "bar_active.png")
+        width, height = len(reference[0]), len(reference)
+        count = mktheme.Pens(PENS).count
+
+        def bar(value):
+            return {"mine.png": png(width, height, [value] * (width * height))}
+
+        manifest = other_theme(elements={"bar_active": {"image": "mine.png"}})
+        for value in (0, count + 1, count + 4):
+            self.expect_theme_error(
+                manifest, f"mine.png: bar_active uses palette index {value}, outside 1 to "
+                f"{count}", files=bar(value))
+        # The first and the last chrome pen are fine, and so is a picture
+        # that is no strip: it may leave pixels alone and name caller pens.
+        for value in (1, count):
+            fixture = self.fixture()
+            fixture.theme("main", main_theme())
+            fixture.theme("other", manifest, files=bar(value))
+            self.assertEqual(fixture.run(), (0, ""))
+        for value in (0, count + 1, count + 4):
+            fixture = self.fixture()
+            fixture.theme("main", main_theme())
+            fixture.theme("other", self.override(), files={"mine.png": png(7, 7, [value] * 49)})
+            self.assertEqual(fixture.run(), (0, ""))
+
+    def test_a_theme_cannot_make_a_picture_a_strip(self):
+        self.expect_theme_error(self.override(strip=True), "size_gadget has unknown keys ['strip']",
+                                files={"mine.png": png(7, 7, [1] * 49)})
+
+    def test_a_skin_gives_strip_as_a_boolean(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        skins = fixture.path / "skins"
+        shutil.copytree(SKINS, skins)
+        fixture.skins = skins
+        manifest = skins / "elementary" / "skin.json"
+        text = manifest.read_text(encoding="utf-8")
+        self.assertIn('"strip": true', text)
+        manifest.write_text(text.replace('"strip": true', '"strip": "yes"', 1), encoding="utf-8")
+        self.expect_error(fixture, "bar_active needs a strip of true or false")
+
     def test_override_slice_and_min_are_checked(self):
         data = png(7, 7, [1] * 49)
         self.expect_theme_error(self.override(slice=[1, 2]), "needs a slice of four",
