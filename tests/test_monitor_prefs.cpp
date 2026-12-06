@@ -23,10 +23,12 @@
 
 #include "check.hpp"
 #include "monitor_prefs.hpp"
+#include "theme_lookup.hpp"
 
 #include <cctype>
 #include <cstring>
 #include <string>
+#include <vector>
 
 using namespace hombre;
 
@@ -36,10 +38,10 @@ chrome::Theme parse(const char* text) {
     return monitor_prefs::parse_theme(text, static_cast<u32>(std::strlen(text)));
 }
 
-void the_four_names_are_read_and_written() {
+void every_name_is_read_and_written() {
     for (u32 index = 0; index < chrome::kThemeCount; ++index) {
         const chrome::Theme theme = static_cast<chrome::Theme>(index);
-        char line[32]{};
+        char line[40]{};
         const u32 bytes = monitor_prefs::format_theme(theme, line, sizeof line);
         CHECK(bytes != 0);
         CHECK_EQ(static_cast<char>('\n'), line[bytes - 1]);
@@ -58,10 +60,48 @@ void the_four_names_are_read_and_written() {
         CHECK(parse((std::string("theme=") + alias->name).c_str()) ==
               static_cast<chrome::Theme>(alias->theme));
     }
-    CHECK(std::strcmp(monitor_prefs::kFile[0], "theme=hombre\n") == 0);
-    CHECK(std::strcmp(monitor_prefs::kFile[1], "theme=workbench31\n") == 0);
-    CHECK(std::strcmp(monitor_prefs::kFile[2], "theme=os4\n") == 0);
-    CHECK(std::strcmp(monitor_prefs::kFile[3], "theme=elementary\n") == 0);
+    for (const char* prefs : test::kShippedPrefs) {
+        const u32 index = test::theme_index(prefs);
+        CHECK(index < chrome::kThemeCount);
+        CHECK(std::string(monitor_prefs::kFile[index]) == std::string("theme=") + prefs + "\n");
+    }
+}
+
+// The names every theme brings fit where they are shown and written, no two
+// themes or aliases share a name in any case, and an alias names a theme
+// of the list.
+void the_names_of_every_theme_fit_and_stay_apart() {
+    std::vector<std::string> taken;
+    const auto lower = [](const char* name) {
+        std::string text = name;
+        for (char& c : text) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return text;
+    };
+    for (u32 index = 0; index < chrome::kThemeCount; ++index) {
+        const usize shown = std::strlen(theme_names::kShown[index]);
+        CHECK(shown >= 1 && shown <= 16);
+        const usize prefs = std::strlen(theme_names::kPrefs[index]);
+        CHECK(prefs >= 1 && prefs <= 25);
+        taken.push_back(lower(theme_names::kPrefs[index]));
+        // The name written back is the line the prefs file holds.
+        CHECK(std::string(theme_names::kLine[index]) ==
+              std::string("theme=") + theme_names::kPrefs[index] + "\n");
+    }
+    for (const theme_names::Alias* alias = theme_names::kAliases; alias->name != nullptr; ++alias) {
+        CHECK(alias->theme < chrome::kThemeCount);
+        const usize length = std::strlen(alias->name);
+        CHECK(length >= 1 && length <= 25);
+        taken.push_back(lower(alias->name));
+    }
+    for (usize a = 0; a < taken.size(); ++a) {
+        for (usize b = a + 1; b < taken.size(); ++b) {
+            CHECK(taken[a] != taken[b]);
+        }
+    }
+    // The default theme is the first.
+    CHECK_EQ(static_cast<u32>(chrome::kDefaultTheme), 0u);
 }
 
 void reading_ignores_case_spaces_and_a_carriage_return() {
@@ -105,7 +145,8 @@ void the_line_needs_room_for_its_newline() {
 }
 
 int main() {
-    the_four_names_are_read_and_written();
+    every_name_is_read_and_written();
+    the_names_of_every_theme_fit_and_stay_apart();
     reading_ignores_case_spaces_and_a_carriage_return();
     only_the_first_line_counts();
     anything_else_is_the_default_theme();
