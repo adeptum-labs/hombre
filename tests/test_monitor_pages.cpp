@@ -256,22 +256,26 @@ void the_wheel_over_the_theme_group_pages() {
     CHECK_EQ(rig.ui.preview_first(), 4u);
 }
 
-// The pens of a slot hold the colours of the theme it shows, so a page of
-// later themes has the pens the first page gave them.
+// The pens of a slot hold the colours of the theme it shows, so a page that
+// starts at any theme has the pens the page of that theme gave it.
 void a_later_page_has_the_pens_of_the_first() {
     for (u32 active = 0; active < chrome::kThemeCount; ++active) {
-        u32 first[256];
-        monitor_palette(first, static_cast<chrome::Theme>(active), nullptr, 0);
-        for (u32 start = 1; start < chrome::kThemeCount; ++start) {
+        for (u32 start = 0; start < chrome::kThemeCount; ++start) {
             u32 paged[256];
             monitor_palette(paged, static_cast<chrome::Theme>(active), nullptr, start);
             const u32 shown = chrome::kThemeCount - start < kPreviewsPerPage
                                   ? chrome::kThemeCount - start
                                   : kPreviewsPerPage;
             for (u32 slot = 0; slot < shown; ++slot) {
+                const u32 theme = start + slot;
+                const PreviewPages pages{chrome::kThemeCount};
+                const u32 own_first = pages.first_of(theme);
+                u32 own[256];
+                monitor_palette(own, static_cast<chrome::Theme>(active), nullptr, own_first);
+                const u32 own_slot = theme - own_first;
                 for (u32 pen = 0; pen < kPreviewSlots; ++pen) {
                     CHECK_EQ(paged[kPreviewBase + kPreviewSlots * slot + pen],
-                             first[kPreviewBase + kPreviewSlots * (start + slot) + pen]);
+                             own[kPreviewBase + kPreviewSlots * own_slot + pen]);
                 }
             }
             for (u32 slot = shown; slot < kPreviewsPerPage; ++slot) {
