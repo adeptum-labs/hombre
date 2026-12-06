@@ -88,6 +88,28 @@ struct AmigaPartitions {
     PcTable table;
 };
 
+enum class FatPartitionKind : u8 {
+    Mbr,
+    Gpt,
+    Superfloppy,
+};
+
+// A stretch of the disk that holds a FAT file system, as the FAT reader
+// mounts it: start_lba and sector_count count 512 byte sectors whatever the
+// disk's own logical sector size.
+struct FatPartition {
+    u64 start_lba;
+    u64 sector_count;
+    FatPartitionKind kind;
+    u8 type;  // the MBR partition type; 0 for a GPT partition or a superfloppy
+};
+
+enum class FatScan : u8 {
+    Ok,
+    Io,
+    Unsupported,  // a logical sector size that is no multiple of 512
+};
+
 namespace pc_partitions_detail {
 
 inline constexpr u32 sector_bytes = 512;
@@ -209,6 +231,149 @@ inline bool looks_like_amiga_volume(const u8* sector) {
     }
     return (rdb_detail::be32(sector) & 0xFFFFFF00u) == rdb_detail::dos_type_ofs &&
            sector[3] <= 7;
+}
+
+inline u32 le16(const u8* p) { return u32{p[0]} | (u32{p[1]} << 8); }
+
+// The MBR types that hold FAT16 or FAT32, the hidden copies included.
+inline bool mbr_fat(const u8* entry) {
+    switch (entry[4]) {
+    case 0x04:  // FAT16, smaller than 32 MiB
+    case 0x06:  // FAT16, 32 MiB and up
+    case 0x0B:  // FAT32, CHS
+    case 0x0C:  // FAT32, LBA
+    case 0x0E:  // FAT16, LBA
+    case 0x14:  // hidden FAT16, smaller than 32 MiB
+    case 0x16:  // hidden FAT16, 32 MiB and up
+    case 0x1B:  // hidden FAT32, CHS
+    case 0x1C:  // hidden FAT32, LBA
+    case 0x1E:  // hidden FAT16, LBA
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline bool mbr_used(const u8* sector) {
+    for (u32 i = 0; i < mbr_entries; ++i) {
+        if (sector[mbr_entry_base + i * mbr_entry_bytes + 4] != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A GPT type GUID in its mixed-endian on-disk form.
+inline bool gpt_type(const u8* entry, const u8 (&guid)[16]) {
+    for (u32 i = 0; i < 16; ++i) {
+        if (entry[i] != guid[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The GPT types a FAT volume sits in: Basic data and EFI System.
+inline bool gpt_fat(const u8* entry) {
+    constexpr u8 basic_data[16] = {0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
+                                   0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7};
+    constexpr u8 efi_system[16] = {0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
+                                   0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B};
+    return gpt_type(entry, basic_data) || gpt_type(entry, efi_system);
+}
+
+// Sector 0 of a disk without a usable partition table may be a FAT boot
+// sector: a BIOS jump, a sane BPB and the signature.
+inline bool fat_boot_sector(const u8* sector) {
+    if (!mbr_signature(sector) || (sector[0] != 0xEB && sector[0] != 0xE9)) {
+        return false;
+    }
+    const u32 bytes_per_sector = le16(sector + 11);
+    const u32 sectors_per_cluster = sector[13];
+    const u32 reserved = le16(sector + 14);
+    const u32 fats = sector[16];
+    const u32 total = le16(sector + 19) != 0 ? le16(sector + 19) : le32(sector + 32);
+    return bytes_per_sector >= 512 && bytes_per_sector <= 4096 &&
+           (bytes_per_sector & (bytes_per_sector - 1)) == 0 &&
+           sectors_per_cluster != 0 && (sectors_per_cluster & (sectors_per_cluster - 1)) == 0 &&
+           reserved != 0 && fats != 0 && fats <= 4 && total != 0;
+}
+
+inline bool inside_disk(u64 first, u64 sectors, u64 disk_lbas) {
+    return first != 0 && sectors != 0 && first < disk_lbas && sectors <= disk_lbas - first;
+}
+
+inline void add_fat_partition(FatPartition* out, u32 max, u32& count, u64 first, u64 sectors,
+                              FatPartitionKind kind, u8 type, u32 scale) {
+    if (count < max) {
+        out[count] = FatPartition{first * scale, sectors * scale, kind, type};
+        ++count;
+    }
+}
+
+// The FAT partitions of an extended partition's boot record chain. As with
+// the Amiga scan, a link that does not move forward or leaves the extended
+// partition ends the walk, and the chain bound ends a loop.
+inline FatScan scan_fat_ebr_chain(const TableDisk& disk, u64 extended_first,
+                                  u64 extended_sectors, FatPartition* out, u32 max,
+                                  u32& count) {
+    const u64 extended_end = extended_first + extended_sectors;
+    u64 ebr = extended_first;
+    u8 sector[sector_bytes];
+    for (u32 hop = 0; hop < max_ebr_chain; ++hop) {
+        if (ebr >= extended_end) {
+            break;
+        }
+        if (!disk.read_lba(ebr, sector)) {
+            return FatScan::Io;
+        }
+        if (!mbr_signature(sector)) {
+            break;
+        }
+        const u8* logical = sector + mbr_entry_base;
+        const u32 relative = le32(logical + 8);
+        const u64 first = ebr + relative;
+        const u64 sectors = le32(logical + 12);
+        if (mbr_fat(logical) && relative != 0 && first < extended_end && sectors != 0 &&
+            sectors <= extended_end - first) {
+            add_fat_partition(out, max, count, first, sectors, FatPartitionKind::Mbr, logical[4],
+                              disk.scale);
+        }
+        const u8* link = sector + mbr_entry_base + mbr_entry_bytes;
+        if (!mbr_extended(link)) {
+            break;
+        }
+        const u32 link_relative = le32(link + 8);
+        const u64 next = extended_first + link_relative;
+        const u64 link_sectors = le32(link + 12);
+        if (link_relative == 0 || next <= ebr || next >= extended_end || link_sectors == 0 ||
+            link_sectors > extended_end - next) {
+            break;
+        }
+        ebr = next;
+    }
+    return FatScan::Ok;
+}
+
+inline FatScan scan_fat_mbr(const TableDisk& disk, const u8* sector, FatPartition* out,
+                            u32 max, u32& count) {
+    for (u32 i = 0; i < mbr_entries; ++i) {
+        const u8* entry = sector + mbr_entry_base + i * mbr_entry_bytes;
+        const u64 first = le32(entry + 8);
+        const u64 sectors = le32(entry + 12);
+        if (mbr_fat(entry)) {
+            if (inside_disk(first, sectors, disk.lbas)) {
+                add_fat_partition(out, max, count, first, sectors, FatPartitionKind::Mbr,
+                                  entry[4], disk.scale);
+            }
+        } else if (mbr_extended(entry) && inside_disk(first, sectors, disk.lbas)) {
+            const FatScan error = scan_fat_ebr_chain(disk, first, sectors, out, max, count);
+            if (error != FatScan::Ok) {
+                return error;
+            }
+        }
+    }
+    return FatScan::Ok;
 }
 
 // Reads a PC partition as if it were a disk of its own.
@@ -411,6 +576,66 @@ inline GptRead gpt_array_crc(const TableDisk& disk, const GptHeader& header, u32
     return GptRead::Ok;
 }
 
+// The FAT partitions of one GPT copy. The header and the entry array are
+// checked with their CRC32s before any entry is looked at, and an entry that
+// leaves the disk is ignored.
+inline GptRead scan_fat_gpt_at(const TableDisk& disk, u64 header_lba, FatPartition* out,
+                               u32 max, u32& count) {
+    GptHeader header;
+    const GptRead header_result = read_gpt_header(disk, header_lba, header);
+    if (header_result != GptRead::Ok) {
+        return header_result;
+    }
+    u32 array_crc = 0;
+    const GptRead crc_result = gpt_array_crc(disk, header, array_crc);
+    if (crc_result != GptRead::Ok) {
+        return crc_result;
+    }
+    if (array_crc != header.array_crc) {
+        return GptRead::Bad;
+    }
+    u8 block[2 * sector_bytes];
+    for (u32 i = 0; i < header.entry_count; ++i) {
+        const u64 offset = u64{i} * header.entry_size;
+        const u64 array_sector = offset / sector_bytes;
+        const u32 within = static_cast<u32>(offset % sector_bytes);
+        if (!disk.read_lba(header.entry_lba, block, array_sector)) {
+            return GptRead::Io;
+        }
+        if (within + header.entry_size > sector_bytes &&
+            !disk.read_lba(header.entry_lba, block + sector_bytes, array_sector + 1)) {
+            return GptRead::Io;
+        }
+        const u8* entry = block + within;
+        bool used = false;
+        for (u32 b = 0; b < 16; ++b) {
+            used = used || entry[b] != 0;
+        }
+        if (!used || !gpt_fat(entry)) {
+            continue;
+        }
+        const u64 first = le64(entry + 32);
+        const u64 last = le64(entry + 40);
+        if (!inside_disk(first, last >= first ? last - first + 1 : 0, disk.lbas)) {
+            continue;
+        }
+        add_fat_partition(out, max, count, first, last - first + 1, FatPartitionKind::Gpt, 0,
+                          disk.scale);
+    }
+    return GptRead::Ok;
+}
+
+inline GptRead scan_fat_gpt(const TableDisk& disk, FatPartition* out, u32 max, u32& count) {
+    if (disk.lbas < 2) {
+        return GptRead::Bad;
+    }
+    GptRead result = scan_fat_gpt_at(disk, 1, out, max, count);
+    if (result == GptRead::Bad) {
+        result = scan_fat_gpt_at(disk, disk.lbas - 1, out, max, count);
+    }
+    return result;
+}
+
 // Scans one GPT copy: its header, its entry array, then every used entry that
 // lies inside the disk. An entry crossing a sector boundary is assembled from
 // the two sectors it touches.
@@ -589,6 +814,46 @@ inline RdbError find_amiga_partitions(DiskRead read, void* ctx, u64 disk_sectors
         return RdbError::Ok;
     }
     return scan_whole_disk(read, ctx, disk_sectors, out);
+}
+
+// Finds the FAT16 and FAT32 partitions of a disk of disk_sectors 512 byte
+// sectors whose own logical sectors are lba_bytes long, in table order: the
+// FAT entries of an MBR, the logical partitions of its extended partitions,
+// or the Basic data and EFI System entries of a GPT. A disk with no usable
+// partition table whose first sector is a FAT boot sector is one FAT volume,
+// a superfloppy. The stretch each partition covers counts 512 byte sectors.
+// count is 0 when the disk has no such partition or its table cannot be read.
+inline FatScan find_fat_partitions(DiskRead read, void* ctx, FatPartition* out, u32 max,
+                                   u64 disk_sectors, u32& count, u32 lba_bytes = 512) {
+    using namespace pc_partitions_detail;
+    count = 0;
+    if (lba_bytes < sector_bytes || lba_bytes % sector_bytes != 0) {
+        return FatScan::Unsupported;
+    }
+    if (read == nullptr || out == nullptr || max == 0 || disk_sectors == 0) {
+        return FatScan::Ok;
+    }
+    const u32 scale = lba_bytes / sector_bytes;
+    const TableDisk disk{read, ctx, scale, disk_sectors / scale};
+    if (disk.lbas == 0) {
+        return FatScan::Ok;
+    }
+    u8 sector[sector_bytes];
+    if (!read(ctx, 0, sector)) {
+        return FatScan::Io;
+    }
+    if (mbr_signature(sector) && mbr_protective(sector)) {
+        return scan_fat_gpt(disk, out, max, count) == GptRead::Io ? FatScan::Io : FatScan::Ok;
+    }
+    // A FAT boot sector can pass for a table; a valid MBR with used entries
+    // wins over it, as the superfloppy definition asks.
+    if (mbr_signature(sector) && valid_mbr(sector, disk.lbas) && mbr_used(sector)) {
+        return scan_fat_mbr(disk, sector, out, max, count);
+    }
+    if (fat_boot_sector(sector)) {
+        add_fat_partition(out, max, count, 0, disk_sectors, FatPartitionKind::Superfloppy, 0, 1);
+    }
+    return FatScan::Ok;
 }
 
 }
