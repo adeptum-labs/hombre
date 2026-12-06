@@ -86,6 +86,20 @@
 # for after the line the one before matched, so two --after "warm: restart"
 # check what follows the second restart.
 #
+# --usb-ehci attaches a USB 2.0 (EHCI) controller, ehci.0, with nothing on
+# it, for a --hmp-after command to plug a stick into. The xHCI controller
+# of --usb-kbd is xhci.0; the sticks of --usb-storage and
+# --usb-storage-ehci are the devices stick and stickehci.
+#
+# --hmp-after <marker> "<commands>", which may be given more than once,
+# sends the ';'-separated HMP commands to the QEMU monitor 0.25 s apart once
+# <marker> shows on the serial console, after any --keys were sent. Each
+# one waits for its turn, and for its marker on a line after the one the
+# marker of the one before matched, so
+#   --hmp-after "shell: ready" "drive_add 0 if=none,id=hp0,file=stick.img,format=raw;device_add usb-storage,id=hp0dev,drive=hp0,bus=xhci.0"
+#   --hmp-after "usb: storage 0 ready" "device_del hp0dev"
+# plugs a stick in once the shell runs and pulls it out once it is up.
+#
 # --mouse-after <marker> and --mouse "<commands>" must be given together.
 # --sound <wav> attaches an Intel HD Audio controller with an output codec
 # whose sound QEMU writes to the WAV file <wav>.
@@ -98,7 +112,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -130,6 +144,9 @@ hdf_bus=virtio
 usb_storage=
 usb_storage_block=
 usb_storage_ehci=
+usb_ehci=false
+hmp_markers=()
+hmp_commands=()
 # --keys and --no-startup want a keyboard: the xHCI one unless an EHCI stick
 # is attached and nothing else asks for USB devices.
 keys_want_usb=false
@@ -185,6 +202,13 @@ while [[ ${1:-} == --* ]]; do
             [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
             usb_storage_ehci=$2
             shift
+            ;;
+        --usb-ehci) usb_ehci=true ;;
+        --hmp-after)
+            [[ $# -ge 3 && $2 != --* && -n $2 && -n $3 ]] || { echo "$usage" >&2; exit 2; }
+            hmp_markers+=("$2")
+            hmp_commands+=("$3")
+            shift 2
             ;;
         --no-startup)
             keys_want_usb=true
@@ -276,7 +300,7 @@ fi
 keyboard_marker="ps2: keyboard ok"
 if [[ $usb_kbd == true ]]; then
     keyboard_marker="usb: keyboard ready"
-    usb_args=(-device qemu-xhci -device usb-kbd)
+    usb_args=(-device qemu-xhci,id=xhci -device usb-kbd)
 fi
 if [[ $usb_mouse == true ]]; then
     usb_args+=(-device usb-mouse)
@@ -292,7 +316,7 @@ if [[ -n $usb_storage ]]; then
         usb_args+=(-device usb-bot,id=stickbot
                    -device "scsi-hd,bus=stickbot.0,drive=stick,logical_block_size=$usb_storage_block,physical_block_size=$usb_storage_block")
     else
-        usb_args+=(-device usb-storage,drive=stick)
+        usb_args+=(-device usb-storage,id=stick,drive=stick)
     fi
 fi
 if [[ -n $usb_storage_ehci ]]; then
@@ -301,7 +325,9 @@ if [[ -n $usb_storage_ehci ]]; then
     cp -- "$usb_storage_ehci" "$stick_ehci"
     usb_args+=(-device usb-ehci,id=ehci
                -drive "if=none,id=stickehci,format=raw,file=${stick_ehci//,/,,}"
-               -device usb-storage,bus=ehci.0,drive=stickehci)
+               -device usb-storage,id=stickehci,bus=ehci.0,drive=stickehci)
+elif [[ $usb_ehci == true ]]; then
+    usb_args+=(-device usb-ehci,id=ehci)
 fi
 if [[ $vram == true ]]; then
     # -global VGA.vgamem_mb would leave the machine without its default
@@ -389,8 +415,8 @@ fi
 serial_log=$build_dir/serial.log
 monitor_socket=
 monitor_args=()
-if [[ -n $keys || -n $mouse || $no_startup == true ]]; then
-    command -v socat > /dev/null || { echo "$0: --keys, --mouse and --no-startup need socat" >&2; exit 1; }
+if [[ -n $keys || -n $mouse || $no_startup == true || ${#hmp_markers[@]} -gt 0 ]]; then
+    command -v socat > /dev/null || { echo "$0: --keys, --mouse, --hmp-after and --no-startup need socat" >&2; exit 1; }
     monitor_socket=$build_dir/monitor.$$.sock
     monitor_args=(-monitor "unix:$monitor_socket,server,nowait")
 fi
@@ -494,6 +520,26 @@ send_mouse() {
 }
 mouse_sent=false
 
+# The --hmp-after step whose marker is looked for next, and the log line the
+# marker of the step before matched.
+hmp_next=0
+hmp_line=0
+run_hmp_steps() {
+    local marker line cmds cmd
+    while ((hmp_next < ${#hmp_markers[@]})); do
+        marker=${hmp_markers[hmp_next]}
+        line=$(awk -v start="$hmp_line" -v m="$marker" \
+                   'NR > start && index($0, m) { print NR; exit }' "$serial_log")
+        [[ -n $line ]] || return 0
+        hmp_line=$line
+        IFS=';' read -ra cmds <<< "${hmp_commands[hmp_next]}"
+        hmp_next=$((hmp_next + 1))
+        for cmd in "${cmds[@]}"; do
+            [[ -n $cmd ]] && monitor_send "$cmd"
+        done
+    done
+}
+
 # The part of the serial log the markers are looked for in: all of it, or
 # what follows the lines the --after markers matched, one after the other.
 checked_log() {
@@ -544,6 +590,9 @@ for ((i = 0; i < timeout_seconds * 4; i++)); do
        grep -qF -- "$mouse_after" "$serial_log"; then
         mouse_sent=true
         send_mouse
+    fi
+    if [[ -z $keys || $keys_sent == true ]]; then
+        run_hmp_steps
     fi
     kill -0 "$qemu_pid" 2>/dev/null || break
     sleep 0.25
