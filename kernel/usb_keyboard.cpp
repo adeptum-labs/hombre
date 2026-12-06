@@ -158,6 +158,9 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
             if (init_failure == nullptr) {
                 init_failure = reason;
             }
+            // A controller that got as far as running is stopped again, so
+            // nothing of it touches memory.
+            controllers[i].quiesce();
             continue;
         }
         controller_ready = true;
