@@ -64,6 +64,11 @@ void read_write_and_cache_cdbs() {
     constexpr u8 kWrite10[10] = {0x2A, 0, 0x12, 0x34, 0x56, 0x78, 0, 0x01, 0x02, 0};
     constexpr u8 kSynchronize[10] = {0x35, 0, 0x01, 0x02, 0x03, 0x04, 0, 0x00, 0x05, 0};
     expect_cdb(build_read10(0x12345678, 0x0102), 10, kRead10);
+    const u8 kRead16[16] = {0x88, 0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+                            0x07, 0x08, 0x00, 0x01, 0x00, 0x02, 0, 0};
+    expect_cdb(build_read16(0x0102030405060708ull, 0x00010002), 16, kRead16);
+    const u8 kWrite16[16] = {0x8A, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x08, 0, 0};
+    expect_cdb(build_write16(0x80000000ull, 8), 16, kWrite16);
     expect_cdb(build_write10(0x12345678, 0x0102), 10, kWrite10);
     expect_cdb(build_synchronize_cache10(0x01020304, 5), 10, kSynchronize);
 }

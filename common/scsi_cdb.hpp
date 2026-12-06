@@ -132,6 +132,24 @@ constexpr Cdb build_write10(u32 lba, u16 blocks) {
     return cdb;
 }
 
+// READ(16) and WRITE(16) reach blocks past the 32-bit addresses of the
+// 10-byte commands.
+constexpr Cdb build_read16(u64 lba, u32 blocks) {
+    Cdb cdb;
+    cdb.bytes[0] = 0x88;
+    scsi_cdb_detail::put_be32(cdb.bytes + 2, static_cast<u32>(lba >> 32));
+    scsi_cdb_detail::put_be32(cdb.bytes + 6, static_cast<u32>(lba));
+    scsi_cdb_detail::put_be32(cdb.bytes + 10, blocks);
+    cdb.length = 16;
+    return cdb;
+}
+
+constexpr Cdb build_write16(u64 lba, u32 blocks) {
+    Cdb cdb = build_read16(lba, blocks);
+    cdb.bytes[0] = 0x8A;
+    return cdb;
+}
+
 constexpr Cdb build_synchronize_cache10(u32 lba, u16 blocks) {
     Cdb cdb;
     cdb.bytes[0] = 0x35;
