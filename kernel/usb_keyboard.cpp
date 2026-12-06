@@ -42,6 +42,9 @@ constexpr u32 kMaxControllers = 4;
 
 constinit Xhci controllers[kMaxControllers];
 constinit u32 active_controller = 0;
+// How many of controllers[] usb_keyboard_start went through; the timer pumps
+// those from the moment it is set.
+constinit u32 controllers_started = 0;
 constinit UsbStatus status = UsbStatus::NoController;
 constinit char failure_text[64] = {};
 
@@ -127,9 +130,13 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
     }
     const u32 count = found < kMaxControllers ? found : kMaxControllers;
     bool controller_ready = false;
+    bool keyboard = false;
     bool hub = false;
     const char* scan_failure = nullptr;
     const char* init_failure = nullptr;
+    UsbResult keyboard_result{};
+    // Every controller is brought up and scanned, for the storage devices on
+    // it, even once one has the keyboard.
     for (u32 i = 0; i < count; ++i) {
         const char* error = nullptr;
         if (!controllers[i].init(addresses[i], mmio, pages, error)) {
@@ -152,15 +159,16 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
 
         const char* port_error = nullptr;
         const Xhci::Scan scan = controllers[i].scan(pages, port_error);
-        if (scan == Xhci::Scan::Keyboard) {
+        if (scan == Xhci::Scan::Keyboard && !keyboard) {
+            keyboard = true;
             active_controller = i;
-            const UsbResult result = publish(UsbStatus::Ready, "usb: keyboard ready");
+            keyboard_result = publish(UsbStatus::Ready, "usb: keyboard ready");
             if (controllers[i].mouse_present()) {
                 write_line("usb: mouse ready");
             }
             asm volatile("" : : : "memory");
             pumping = true;
-            return result;
+            continue;
         }
         if (scan == Xhci::Scan::OnlyHub) {
             hub = true;
@@ -168,6 +176,10 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
         if (scan == Xhci::Scan::Failed && scan_failure == nullptr) {
             scan_failure = port_error;
         }
+    }
+    __atomic_store_n(&controllers_started, count, __ATOMIC_RELEASE);
+    if (keyboard) {
+        return keyboard_result;
     }
     if (!controller_ready) {
         return publish(UsbStatus::Failed,
@@ -182,6 +194,23 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
                        "usb: only a hub is attached; hubs are not supported");
     }
     return publish(UsbStatus::NoKeyboard, "usb: no keyboard found");
+}
+
+u32 usb_storage_pipes(UsbPipe* out, u32 max) {
+    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
+    u32 stored = 0;
+    for (u32 i = 0; i < started; ++i) {
+        Xhci& controller = controllers[i];
+        if (!controller.running()) {
+            continue;
+        }
+        for (u32 n = 0; n < controller.storage_count() && stored < max; ++n) {
+            if (controller.storage_pipe(n, out[stored])) {
+                ++stored;
+            }
+        }
+    }
+    return stored;
 }
 
 UsbStatus usb_keyboard_status() {
@@ -259,6 +288,14 @@ void pump_xhci(const UsbFilter* filter) {
 void usb_pump_from_interrupt(const UsbFilter* filter) {
     if (pumping) {
         pump_xhci(filter);
+    }
+    // The other controllers have no reports to hand on, but their events,
+    // storage transfers and port changes, are taken off the ring too.
+    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < started; ++i) {
+        if (!pumping || i != active_controller) {
+            controllers[i].pump_events();
+        }
     }
     ps2_pump(filter);
 }

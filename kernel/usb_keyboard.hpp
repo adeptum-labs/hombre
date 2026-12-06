@@ -26,6 +26,7 @@
 #include "../common/types.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
+#include "usb_pipe.hpp"
 
 namespace hombre {
 
@@ -42,10 +43,16 @@ struct UsbResult {
     const char* message;
 };
 
-// Scans the xHCI controllers for a USB boot keyboard on a root port, brings
-// the first one it finds up and leaves it delivering 8-byte reports. The
-// message of the result is also written to the serial console.
+// Brings every xHCI controller up and scans its root ports. The first USB
+// boot keyboard found is left delivering 8-byte reports, and every mass
+// storage device is configured for usb_storage_pipes. The message of the
+// result is also written to the serial console.
 UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages);
+
+// The pipes of the mass storage devices the controllers configured, at most
+// `max` of them; returns how many were stored. The controllers stay pumped
+// by the timer, and a pipe also drains its controller while it waits.
+u32 usb_storage_pipes(UsbPipe* out, u32 max);
 
 UsbStatus usb_keyboard_status();
 
@@ -60,9 +67,10 @@ struct UsbFilter {
     bool (*mouse)(const u8* report, u32 length);
 };
 
-// Moves the reports the controller has into the queues the polls read. The
-// timer interrupt calls it, and once the keyboard is ready nothing else
-// touches the controller.
+// Moves the reports the controller has into the queues the polls read, and
+// takes the events of every other controller off its ring. The timer
+// interrupt calls it; the controllers' locks keep it apart from the storage
+// transfers that run in task context meanwhile.
 void usb_pump_from_interrupt(const UsbFilter* filter);
 
 // Queues a keyboard and a mouse report with nothing held. Only a filter may
