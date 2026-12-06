@@ -49,6 +49,12 @@ TEST_HDF  := $(BUILD)/test.hdf
 TEST_HDF4K := $(BUILD)/test-gpt4k.hdf
 # A bootable hard disk whose DH0: holds the test disk as Disks/test.dms.
 BROWSE_HDF := $(BUILD)/browse.hdf
+# USB sticks as a PC formats them, one FAT32 and one FAT16, that hold the
+# test disk in the root, the second test disk as games/test-disk2.dms and a
+# text file the monitor's browser leaves out.
+USB_STICK   := $(BUILD)/usb-stick.img
+USB_STICK16 := $(BUILD)/usb-stick16.img
+USB_NOTE    := $(BUILD)/usb-stick-readme.txt
 ADFTOOL   := $(BUILD)/tools/adftool
 DISK      ?= $(TEST_DISK)
 export DISK DISK1 DISK2 DISK3
@@ -202,6 +208,7 @@ FAULT_TESTS := 1 2 3 4 5
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
+        check-usb-browse \
         test \
         test-dms iso \
         test-m68k clean
@@ -805,6 +812,36 @@ check-usb-ehci: image image-bios $(WARM_IMAGE) $(TEST_DISK) $(TEST_HDF) $(ADFTOO
 	    --absent "panic:" --after "warm: restart" "warm: started by a restart" \
 	    "usb: ehci 0 port 1: mass storage" "usb: storage 0 ready 16448 sectors" \
 	    "startup: ended, returned 0"
+
+# The monitor's browser lists the FAT volume of a USB stick as USB0: beside
+# the hard disk partitions. With no disk to boot from, the boot waits at the
+# sad disk; the monitor opens there, puts an image from the stick in DF0:
+# and closes, and the boot goes on from that disk. On the FAT32 stick the
+# browser enters games, goes back up with Backspace and in again, and
+# inserts the second test disk; on the FAT16 stick it inserts the test disk
+# from the root, which the text file sorted after it would push aside were
+# it listed. Last, a running system gets the second test disk in DF1:.
+USB_BROWSE_START := --mouse-after "disk: DF0: waiting for another disk"
+USB_BROWSE_GAMES := sendkey f12;$(MONITOR_STEP);sendkey tab;$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);sendkey backspace;$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);sendkey f12
+USB_BROWSE_ROOT := sendkey f12;$(MONITOR_STEP);sendkey tab;$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);sendkey f12
+USB_BROWSE_TWO := --absent "panic:" ": USB0: FAT volume, 79872 sectors" \
+    "monitor: insert DF0 USB0:games/test-disk2.dms" "volume: HombreTwo (OFS)" \
+    "Hombre second startup" "startup: ended, returned 0"
+
+check-usb-browse: image image-bios $(USB_STICK) $(USB_STICK16)
+	$(BOOT_CHECK) --no-disk --usb-storage $(USB_STICK) $(USB_BROWSE_START) \
+	    --mouse "$(USB_BROWSE_GAMES)" $(USB_BROWSE_TWO)
+	$(BIOS_CHECK) --no-disk --usb-storage $(USB_STICK) $(USB_BROWSE_START) \
+	    --mouse "$(USB_BROWSE_GAMES)" $(USB_BROWSE_TWO)
+	$(BOOT_CHECK) --no-disk --usb-storage $(USB_STICK16) $(USB_BROWSE_START) \
+	    --mouse "$(USB_BROWSE_ROOT)" --absent "panic:" \
+	    ": USB0: FAT volume, 30720 sectors" "monitor: insert DF0 USB0:test-disk.dms" \
+	    "volume: HombreTest (OFS)" "m68k: C:Version returned 0" \
+	    "startup: ended, returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --usb-storage $(USB_STICK) \
+	    --keys "f12 tab down ret ret ret ret f12 d i r spc d f 1 shift-dot ret" \
+	    --absent "panic:" "monitor: insert DF1 USB0:games/test-disk2.dms" \
+	    "dos: DF1: disk changed to HombreTwo" "shell: line: dir df1:"
 
 # A machine with one processor starts no others and has no system's lock to
 # take, so make check boots one a few times as well: the shell runs commands,
@@ -1582,6 +1619,18 @@ $(TEST_HDF4K): $(MKHDF) $(TEST_DISK)
 # fixed key sequence finds it.
 $(BROWSE_HDF): $(MKHDF) $(TEST_DISK) $(PIC_DISK)
 	$(MKHDF) --add DH0:Disks/test.dms=$(TEST_DISK) $@ $(PIC_DISK)
+
+$(USB_NOTE):
+	@mkdir -p $(@D)
+	printf 'Floppy images for Hombre\n' > $@
+
+$(USB_STICK): tools/make_usb_stick.sh $(TEST_DISK) $(TEST_DISK2) $(USB_NOTE)
+	tools/make_usb_stick.sh $@ fat32 $(TEST_DISK)=test-disk.dms \
+	    $(TEST_DISK2)=games/test-disk2.dms $(USB_NOTE)=readme.txt
+
+$(USB_STICK16): tools/make_usb_stick.sh $(TEST_DISK) $(TEST_DISK2) $(USB_NOTE)
+	tools/make_usb_stick.sh $@ fat16 $(TEST_DISK)=test-disk.dms \
+	    $(TEST_DISK2)=games/test-disk2.dms $(USB_NOTE)=readme.txt
 
 MKDISK    := $(BUILD)/tools/mkdisk
 
