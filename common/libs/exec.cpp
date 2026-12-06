@@ -1259,7 +1259,7 @@ struct ExecOps {
         Exec& e = of(ctx);
         Bus b(m);
         b.w8(e.base_ + TDNestCnt, b.r8(e.base_ + TDNestCnt) + 1);
-        e.pass_forbid_gates(false);
+        (void)e.pass_forbid_gates(Exec::GateAt::Call);
         e.update_owner();
     }
 
@@ -4409,6 +4409,9 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     forbid_gate_count_ = 0;
     gate_given_up_ = 0;
     gate_logged_ = 0;
+    gate_handoff_ = 0;
+    gate_handoff_us_ = 0;
+    gate_handoff_list_ = nullptr;
     no_wait_ = 0;
     watched_.clear();
     holds_.clear();
@@ -8364,6 +8367,12 @@ void Exec::maybe_preempt() {
     if (sched_.slot(static_cast<u32>(cur)).suspended) {
         hold_while_suspended(!scheduler_run);
     }
+    // A Forbid that hands its processor to a gated list's writer does so
+    // here, before the task's next instruction.
+    if (!scheduler_run && tasks_[cur].forbid_gated &&
+        !pass_forbid_gates(GateAt::PreemptHook)) {
+        return;
+    }
     update_owner();
     if (softint_pending_) {
         run_softints();
@@ -8419,22 +8428,37 @@ void Exec::maybe_preempt() {
         pending_switch() = false;
         return;
     }
+    // With tasks on one processor, as the monitor's One core leaves them,
+    // a task that writes a gated list keeps its processor from the tasks of
+    // its own priority until it lets go, and from every task while a Forbid
+    // that handed it the processor waits: as on AmigaOS, where the lock
+    // call forbids, the change is done before such a Forbid takes effect.
+    // A switch that has to wait is due again at the next look.
+    bool looked = false;
+    GateHold hold = GateHold::None;
+    const auto holding = [&] {
+        if (!looked) {
+            hold = gate_hold();
+            looked = true;
+        }
+        return hold;
+    };
     bool do_switch = false;
     if (pending_switch()) {
         pending_switch() = false;
         if (sched_.should_switch_now()) {
-            do_switch = true;
+            if (holding() == GateHold::All) {
+                pending_switch() = true;
+            } else {
+                do_switch = true;
+            }
         }
     }
-    // With tasks on one processor, as the monitor's One core leaves them,
-    // a task that writes a gated list keeps its processor from the tasks of
-    // its own priority until it lets go: no Forbid could otherwise wait for
-    // it to finish the change, as on AmigaOS, where the lock call forbids.
-    if (!do_switch && slice_ended && sched_.should_preempt() &&
-        !(tasks_on_one_core() && writes_gated_list())) {
+    if (!do_switch && slice_ended && sched_.should_preempt() && holding() == GateHold::None) {
         do_switch = true;
     }
-    if (!do_switch && multi_ && slice_ended && sched_.should_switch_now()) {
+    if (!do_switch && multi_ && slice_ended && sched_.should_switch_now() &&
+        holding() != GateHold::All) {
         do_switch = true;
     }
     if (do_switch) {
@@ -9232,7 +9256,7 @@ void Exec::nest_changed() {
     if (nest_count(TDNestCnt) < 0) {
         restart_forbid_clock(sched_.current());
     }
-    pass_forbid_gates(true);
+    (void)pass_forbid_gates(GateAt::InlineStore);
     update_owner();
     if (!forbidden() && sched_.should_switch_now()) {
         pending_switch() = true;
@@ -9372,10 +9396,6 @@ bool Exec::tasks_on_one_core() const {
     return multi_ && (one_core() || cores() <= 1);
 }
 
-bool Exec::writes_gated_list() const {
-    return m_ != nullptr && task_ != 0 && holds_gated_list(native::guest_address(*m_, task_));
-}
-
 bool Exec::holds_gated_list(u32 task) const {
     for (u32 g = 0; g < forbid_gate_count_; ++g) {
         const ForbidGate& gate = forbid_gates_[g];
@@ -9403,49 +9423,75 @@ bool Exec::in_open_run(bool inline_store) const {
 
 // The look and the claim of update_owner that follows are under one hold of
 // the lock: a writer takes a list's semaphore only in a call, which needs it.
-// With tasks on one processor alone a writer cannot let go while this one
-// waits: there is nothing to wait for, and the writer is not preempted by
-// the tasks of its own priority instead. Only the task's own code in an open
-// run waits: what a native runs in a closed one, as a hook, a BOOPSI
-// dispatcher or a BeginIO, keeps the lock that native holds. The clock
-// bounds the wait; one that reads 0 has no rate, as the kernel's when it
-// could not measure the processor's counter, or a host without one, and
-// would let the wait go on for good: then no Forbid waits.
-void Exec::pass_forbid_gates(bool inline_store) {
-    if (!multi_ || tasks_on_one_core() || forbid_gate_count_ == 0 || m_ == nullptr ||
-        task_ == 0 || nest_count(TDNestCnt) < 0 || nest_count(IDNestCnt) >= 0 ||
-        forbid_scopes_ != 0 || poll_nest_.active || switch_hold_ != 0 || sched_busy_ != 0 ||
-        no_wait_ != 0 || task_host_.lock->owned_by(this_core()) || now_us() == 0 ||
-        !in_open_run(inline_store)) {
-        return;
-    }
+// With tasks on one processor alone a writer that is Ready can go on only on
+// this one: it is handed the processor, which it keeps from every task until
+// it lets go (see gate_hold). That switch waits for the preempt hook of the
+// task's open run, before its next instruction, where it may be switched
+// from. Only the task's own code in an open run waits: what a native runs in
+// a closed one, as a hook, a BOOPSI dispatcher or a BeginIO, keeps the lock
+// that native holds. The clock bounds the wait; one that reads 0 has no
+// rate, as the kernel's when it could not measure the processor's counter,
+// or a host without one, and would let the wait go on for good: then no
+// Forbid waits.
+bool Exec::pass_forbid_gates(GateAt at) {
     const i32 cur = sched_.current();
-    if (cur < 0) {
-        return;
+    if (cur < 0 || m_ == nullptr) {
+        return true;
     }
+    // At the preempt hook, maybe_preempt's own hold of the scheduler counts.
+    const u32 busy = at == GateAt::PreemptHook ? 1 : 0;
     const Scheduler::Slot& s = sched_.slot(static_cast<u32>(cur));
-    if (s.state != TaskState::Running || s.suspended) {
-        return;
+    if (!multi_ || forbid_gate_count_ == 0 || task_ == 0 || nest_count(TDNestCnt) < 0 ||
+        nest_count(IDNestCnt) >= 0 || forbid_scopes_ != 0 || poll_nest_.active ||
+        switch_hold_ != 0 || sched_busy_ != busy || no_wait_ != 0 ||
+        task_host_.lock->owned_by(this_core()) || now_us() == 0 ||
+        (at != GateAt::PreemptHook && !in_open_run(at == GateAt::InlineStore)) ||
+        s.state != TaskState::Running || s.suspended) {
+        tasks_[cur].forbid_gated = false;
+        return true;
     }
     forget_given_up();
     const char* list = nullptr;
     u32 writer = gated_writer(&list);
-    if (writer == 0) {
-        return;
-    }
     // Only the time with the lock free counts: while another task's Forbid
-    // keeps it, the writer cannot go on either.
+    // keeps it, the writer cannot go on either. The time a writer has the
+    // processor this one handed it counts from the first time it had it.
     u64 waited = 0;
-    tasks_[cur].forbid_gated = true;
+    u32 handed = 0;
+    tasks_[cur].forbid_gated = writer != 0;
     for (;;) {
+        const u64 held = writer != 0 && writer == gate_handoff_ ? now_us() - gate_handoff_us_ : 0;
         const forbid_gate::Step step =
-            forbid_gate::next_step(writer != 0, waited, kForbidGateUs);
+            forbid_gate::next_step(writer != 0, waited + held, kForbidGateUs);
         if (step == forbid_gate::Step::Pass) {
             break;
         }
         if (step == forbid_gate::Step::GiveUp) {
             give_up_on(writer, list);
             break;
+        }
+        const i32 id = slot_of(writer);
+        if (tasks_on_one_core() && id >= 0 &&
+            sched_.slot(static_cast<u32>(id)).state == TaskState::Ready &&
+            sched_.may_take_now(id)) {
+            if (at != GateAt::PreemptHook) {
+                return true;
+            }
+            if (gate_handoff_ != writer) {
+                gate_handoff_ = writer;
+                gate_handoff_us_ = now_us();
+                gate_handoff_list_ = list;
+            }
+            handed = writer;
+            if (switch_to_task(id)) {
+                if (ExecOps::removed_elsewhere(*this, cur)) {
+                    tasks_[cur].forbid_gated = false;
+                    end_run(*m_, ExitReason::Stopped);
+                    return false;
+                }
+                writer = gated_writer(&list);
+                continue;
+            }
         }
         // As in let_others_in: one that halts for the lock, as the writer
         // on its way to let go, has a turn, and the lock stays free until a
@@ -9465,17 +9511,45 @@ void Exec::pass_forbid_gates(bool inline_store) {
         waited += now > freed ? now - freed : 0;
         if (!acquire_core()) {
             tasks_[cur].forbid_gated = false;
-            if (inline_store) {
-                end_run(*m_, ExitReason::Stopped);
-            } else {
+            if (at == GateAt::Call) {
                 Bus b(*m_);
                 (void)abandon_if_removed(b);
+            } else {
+                end_run(*m_, ExitReason::Stopped);
             }
-            return;
+            return false;
         }
         writer = gated_writer(&list);
     }
     tasks_[cur].forbid_gated = false;
+    if (handed != 0 && handed == gate_handoff_) {
+        gate_handoff_ = 0;
+    }
+    return true;
+}
+
+// The writer keeps its processor from every task only while a Forbid that
+// handed it over waits, and for kForbidGateUs at most, after which the
+// Forbid gives up on it.
+Exec::GateHold Exec::gate_hold() {
+    if (!tasks_on_one_core() || forbid_gate_count_ == 0 || m_ == nullptr || task_ == 0) {
+        return GateHold::None;
+    }
+    const u32 self = native::guest_address(*m_, task_);
+    if (!holds_gated_list(self)) {
+        if (gate_handoff_ == self) {
+            gate_handoff_ = 0;
+        }
+        return GateHold::None;
+    }
+    if (gate_handoff_ == self && now_us() - gate_handoff_us_ >= kForbidGateUs) {
+        gate_handoff_ = 0;
+        give_up_on(self, gate_handoff_list_);
+    }
+    if (gate_given_up_ == self) {
+        return GateHold::None;
+    }
+    return gate_handoff_ == self ? GateHold::All : GateHold::OwnPriority;
 }
 
 void Exec::give_up_on(u32 writer, const char* list) {

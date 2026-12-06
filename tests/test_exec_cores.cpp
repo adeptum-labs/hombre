@@ -4113,6 +4113,107 @@ void with_one_core_a_dos_list_writer_keeps_its_processor() {
     ask(Rescue::AllCores);
 }
 
+// The running task's Forbid, by the call or by the inline store at code,
+// which leaves kSub to another task's block.
+void forbid_from(Rig& r, u32 code, bool inline_forbid) {
+    if (!inline_forbid) {
+        CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+        return;
+    }
+    // ADDQ.B #1,TDNestCnt(A6) ; JMP $400.w
+    r.code(code, {0x522E, TDNestCnt, 0x4EF8, 0x0400});
+    g_jit.flush();
+    r.cpu().a[6] = r.base();
+    CHECK_EQ(r.go(code), ExitReason::Halt);
+}
+
+// With tasks on the first processor alone, a task of higher priority still
+// preempts a writer of the DOS list, which then waits behind the tasks of
+// its own priority. The Forbid of the one that runs first hands it the
+// processor, which it keeps from every task until it lets go; only then
+// does the Forbid take effect.
+void with_one_core_a_forbid_hands_the_processor_to_a_preempted_writer(bool inline_forbid) {
+    CoresRig m;
+    Rig& r = m.r;
+    constexpr u32 kSignals = 0x10000;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    ask(Rescue::OneCore);
+    bool unlocked = false;
+    bool forbade = false;
+    bool h_again = false;
+    Body h_body = [&] {
+        CHECK_EQ(wait_signals(r, kSignals), ExitReason::Halt);
+        CHECK_EQ(wait_signals(r, kSignals), ExitReason::Halt);
+        h_again = true;
+        CHECK_EQ(wait_signals(r, kSignals), ExitReason::Halt);
+    };
+    Body c_body = [&] {
+        forbid_from(r, kSub + 0x40, inline_forbid);
+        CHECK(unlocked);
+        forbade = true;
+        CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    };
+    const u32 h = start_native(r, "h", h_body, 1);
+    CHECK(g_exec.yield_in_native());  // h waits
+    start_native(r, "c", c_body);
+    CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+    g_exec.signal_task(h, kSignals);
+    // h preempts the boot task and waits again; c runs first and forbids.
+    run_a_block(r);
+    CHECK(!forbade);
+    CHECK(!owner(m, 0));
+    // Back with the list, as c's Forbid waits: h, woken, comes no sooner.
+    g_exec.signal_task(h, kSignals);
+    run_a_block(r);
+    CHECK(!h_again);
+    dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+    unlocked = true;
+    run_a_block(r);  // h, then c's Forbid takes effect
+    CHECK(h_again);
+    CHECK(forbade);
+    CHECK(!logged_containing("Forbid went ahead"));
+    ask(Rescue::AllCores);
+}
+
+// Told to run tasks on the first processor alone, a writer of the DOS list
+// on another leaves it in the middle of its change. The Forbid of the task
+// on the first hands it the processor and takes effect once it let go.
+void with_one_core_a_forbid_hands_the_processor_to_a_writer_that_moved(bool inline_forbid) {
+    CoresRig m;
+    Rig& r = m.r;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    bool unlocked = false;
+    bool forbade = false;
+    Body w_body = [&] {
+        CHECK(m.cores.go(1));  // processor 1 takes the boot task
+        // Back once the boot task, which writes the list, left processor 1.
+        CHECK(on_own_stack(m, 1));
+        CHECK_EQ(slot(0).state, TaskState::Ready);
+        forbid_from(r, kSub + 0x40, inline_forbid);
+        CHECK(unlocked);
+        forbade = true;
+        CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    };
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(t_core, 1u);
+    CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+    ask(Rescue::OneCore);
+    run_a_block(r);  // to processor 0, handed it by w's Forbid
+    CHECK_EQ(t_core, 0u);
+    CHECK(!forbade);
+    dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+    unlocked = true;
+    CHECK(g_exec.yield_in_native());
+    CHECK(forbade);
+    CHECK(!logged_containing("Forbid went ahead"));
+    ask(Rescue::AllCores);
+}
+
 // A processor halted on its waiting task's stack is woken to leave it.
 void a_halted_processor_past_the_limit_leaves_its_task() {
     CoresRig m;
@@ -5363,6 +5464,10 @@ int main() {
     a_poll_that_waits_under_its_forbid_lets_the_others_in();
     one_core_moves_the_tasks_to_the_first_processor();
     with_one_core_a_dos_list_writer_keeps_its_processor();
+    for (const bool inline_forbid : {false, true}) {
+        with_one_core_a_forbid_hands_the_processor_to_a_preempted_writer(inline_forbid);
+        with_one_core_a_forbid_hands_the_processor_to_a_writer_that_moved(inline_forbid);
+    }
     a_halted_processor_past_the_limit_leaves_its_task();
     a_processor_past_the_limit_moves_once_its_task_lets_the_others_in(exec_lvo::Forbid,
                                                                       exec_lvo::Permit);

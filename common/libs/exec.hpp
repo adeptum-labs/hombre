@@ -960,19 +960,24 @@ public:
     // processor for as long as the list is held. The wait is without the
     // lock, so the writer can let go, and lasts at most kForbidGateUs, after
     // which the Forbid takes effect anyway and the log names the writer
-    // once. The last look and the pause that follows are under one hold of
-    // the lock, which every call that takes a semaphore needs. Each list
-    // only delays the Forbid, never another list's locks. A writer that
-    // waits, or is suspended, keeps no Forbid back: it changes nothing
-    // until it runs again, which the Forbid keeps it from. Nor are waited
-    // for: Disable, a library's Open, Close, Expunge and init, the code of
-    // a poll and code a native runs in a closed run, as a hook, a BOOPSI
+    // once; later Forbids wait for that writer again only once it let go
+    // of the list. Only the time with the lock free counts. The last look
+    // and the pause that follows are under one hold of the lock, which
+    // every call that takes a semaphore needs. Each list only delays the
+    // Forbid, never another list's locks. A writer that waits, or is
+    // suspended, keeps no Forbid back: it changes nothing until it runs
+    // again, which the Forbid keeps it from. With tasks on one processor
+    // alone a writer that is Ready can go on there only: the Forbid hands
+    // it the processor, which it keeps from every task until it lets go,
+    // within the same kForbidGateUs; without a Forbid that waits it keeps
+    // it from the tasks of its own priority alone. Nor are waited for:
+    // Disable, a library's Open, Close, Expunge and init, the code of a
+    // poll and code a native runs in a closed run, as a hook, a BOOPSI
     // dispatcher or a BeginIO, which take the lock as before or keep it; a
-    // Forbid taken up again after a Wait; and a writer with tasks on one processor alone, which
-    // could not let go meanwhile: there the writer is not preempted by
-    // tasks of its own priority instead. False when every place is taken; a
-    // gate with the same semaphores and ctx is replaced. Init forgets them
-    // all.
+    // Forbid taken up again after a Wait; and one taken under Disable,
+    // which stays in force after the Enable. False when every place is
+    // taken; a gate with the same semaphores and ctx is replaced. Init
+    // forgets them all.
     bool add_forbid_gate(const ForbidGate& gate);  // helper: sets Hombre up
     void remove_forbid_gate(void* ctx);  // helper: sets Hombre up
     static constexpr u32 kForbidGates = 4;
@@ -1452,12 +1457,20 @@ private:
     void end_stuck_forbid(i32 cur);
     // A Forbid left or given up, as by a Permit to -1 or a Wait.
     void restart_forbid_clock(i32 slot);
+    // Where pass_forbid_gates is called: by the Forbid call, after a store
+    // of translated code to TDNestCnt, after which no task may be switched
+    // to, or at the preempt hook of the task's open run, for a Forbid that
+    // hands its processor to a writer.
+    enum class GateAt : u8 { Call, InlineStore, PreemptHook };
     // The wait of add_forbid_gate, for a Forbid the running task's TDNestCnt
     // holds already, before it keeps the others out. Nothing where the
-    // Forbid keeps no one out or does so already. inline_store says the
-    // Forbid was a store of translated code, after which no task may be
-    // switched to: a removal found then ends the run.
-    void pass_forbid_gates(bool inline_store);
+    // Forbid keeps no one out or does so already. A removal found ends the
+    // run, or after the call abandons the task: false then.
+    bool pass_forbid_gates(GateAt at);
+    // How the running task keeps its processor as a gated list's writer,
+    // with tasks on one processor alone (see maybe_preempt).
+    enum class GateHold : u8 { None, OwnPriority, All };
+    GateHold gate_hold();
     // The task that keeps the running task's Forbid back: one that holds a
     // gated list's semaphore exclusively and can go on, 0 for none; list
     // names its list.
@@ -1467,9 +1480,8 @@ private:
     // a native called from its block, or with inline_store a store of its
     // translated code.
     bool in_open_run(bool inline_store) const;
-    // Whether the running task holds a gated list's semaphore exclusively.
-    bool writes_gated_list() const;
-    // Whether the task at the address does.
+    // Whether the task at the address holds a gated list's semaphore
+    // exclusively.
     bool holds_gated_list(u32 task) const;
     // A Forbid takes effect while writer still writes list: later ones do
     // not wait for it again until it let go; the log names it once.
@@ -1838,6 +1850,11 @@ private:
     // while it holds the list, and the one the log named last.
     u32 gate_given_up_ = 0;
     u32 gate_logged_ = 0;
+    // With tasks on one processor alone, the writer a Forbid handed the
+    // processor to, since when it first had it, and its list.
+    u32 gate_handoff_ = 0;
+    u64 gate_handoff_us_ = 0;
+    const char* gate_handoff_list_ = nullptr;
     // The guard of set_free_guard.
     bool (*free_guard_)(void* ctx, u32 addr, u32 bytes) = nullptr;
     void* free_guard_ctx_ = nullptr;
