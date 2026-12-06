@@ -780,8 +780,9 @@ check-usb-storage: image image-bios $(TEST_HDF) $(TEST_HDF4K) $(ADFTOOL)
 
 # The same stick on a USB 2.0 (EHCI) controller, typed at on the PS/2
 # keyboard, under UEFI and the BIOS; then one stick on each controller,
-# which both come up as disks.
-check-usb-ehci: image image-bios $(TEST_HDF) $(ADFTOOL)
+# which both come up as disks; then a warm restart, after which the
+# controller is taken up again and finds the stick once more.
+check-usb-ehci: image image-bios $(WARM_IMAGE) $(TEST_DISK) $(TEST_HDF) $(ADFTOOL)
 	$(BOOT_CHECK) --no-disk --usb-storage-ehci $(TEST_HDF) --keys "$(USB_WRITE_KEYS)" \
 	    --absent "panic:" "usb: ehci 0 port 1: mass storage" \
 	    "usb: storage 0 ready 16448 sectors QEMU QEMU HARDDISK" \
@@ -798,6 +799,11 @@ check-usb-ehci: image image-bios $(TEST_HDF) $(ADFTOOL)
 	    --absent "panic:" "usb: keyboard ready" \
 	    "usb: storage 0 ready 16448 sectors QEMU QEMU HARDDISK" \
 	    "usb: storage 1 ready 16448 sectors QEMU QEMU HARDDISK" \
+	    "startup: ended, returned 0"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	    --disk $(TEST_DISK) --usb-storage-ehci $(TEST_HDF) --keys "f12 r y" \
+	    --absent "panic:" --after "warm: restart" "warm: started by a restart" \
+	    "usb: ehci 0 port 1: mass storage" "usb: storage 0 ready 16448 sectors" \
 	    "startup: ended, returned 0"
 
 # A machine with one processor starts no others and has no system's lock to
