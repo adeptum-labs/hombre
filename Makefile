@@ -1698,6 +1698,20 @@ check-theme-extra:
 theme-extra-run: theme-check $(THEME_EXTRA_BIN) image
 	@for t in $(THEME_EXTRA_BIN); do $$t || exit 1; done
 
+# Times the chip set's display stage by stage with the kernel's flags and
+# mem* routines. It lies outside the tests/test_*.cpp glob: it measures and
+# does not pass or fail.
+BENCH_FLAGS := -std=c++23 -O2 -mno-sse -mno-mmx -fno-exceptions -fno-rtti \
+               -ffunction-sections -fdata-sections -Wall -Wextra -Werror $(KMEMFLAGS)
+BENCH_SRC   := tests/bench_chipset.cpp $(wildcard common/hardware/*.cpp) common/mem.cpp
+
+.PHONY: bench-chipset
+bench-chipset: | $(THEME_STAMP)
+	@mkdir -p $(BUILD)/bench
+	$(HOSTCXX) $(BENCH_FLAGS) -Wl,--gc-sections -Icommon -Ikernel -I. -I$(BUILD) \
+	    $(BENCH_SRC) -o $(BUILD)/bench/bench_chipset
+	$(BUILD)/bench/bench_chipset
+
 # The test of the test disk needs the disk itself, which it finds through
 # the environment.
 test: check-patching theme-check $(TEST_BIN) $(TEST_DISK)
