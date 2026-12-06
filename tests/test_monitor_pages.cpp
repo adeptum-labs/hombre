@@ -239,6 +239,28 @@ void the_page_follows_the_theme() {
     CHECK_EQ(rig.ui.preview_first(), 4u);
 }
 
+// The monitor reopens on the page of the theme in force, not on the page it
+// was left at.
+void reopening_the_monitor_shows_the_page_of_the_theme() {
+    Rig rig(7);
+    rig.ui.set_theme(static_cast<MonitorTheme>(5));
+    CHECK_EQ(rig.ui.preview_first(), 4u);
+    rig.click(rig.page_button(1)->box.x0 + 3, rig.page_button(1)->box.y0 + 3);
+    CHECK_EQ(rig.ui.preview_first(), 0u);
+    rig.ui.reset();
+    CHECK(rig.ui.theme() == static_cast<MonitorTheme>(5));
+    CHECK_EQ(rig.ui.preview_first(), 4u);
+    key_press(rig.ui, rig.snapshot, kUsage2);
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::Theme, 5)->selected);
+    // And the first page for a theme of the first page.
+    rig.ui.set_theme(static_cast<MonitorTheme>(1));
+    rig.click(rig.page_button(1)->box.x0 + 3, rig.page_button(1)->box.y0 + 3);
+    CHECK_EQ(rig.ui.preview_first(), 4u);
+    rig.ui.reset();
+    CHECK_EQ(rig.ui.preview_first(), 0u);
+}
+
 void the_wheel_over_the_theme_group_pages() {
     Rig rig(7);
     MonitorRequest request = rig.wheel(300, 100, -1);
@@ -297,6 +319,7 @@ int main() {
     the_page_buttons_move_only_the_page();
     a_click_on_the_second_page_picks_that_theme();
     the_page_follows_the_theme();
+    reopening_the_monitor_shows_the_page_of_the_theme();
     the_wheel_over_the_theme_group_pages();
     a_later_page_has_the_pens_of_the_first();
     return check::finish("test_monitor_pages");

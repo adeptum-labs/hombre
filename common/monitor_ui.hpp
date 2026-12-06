@@ -512,6 +512,8 @@ inline void MonitorUi::reset() {
     theme_notice_ = false;
     theme_notice_us_ = 0;
     theme_failures_known_ = false;
+    // The theme in force is kept, so the page that shows it comes back.
+    preview_first_ = pages_.first_of(static_cast<u32>(theme_));
 }
 
 inline MonitorUi::Key MonitorUi::decode_key(const u8* data, usize count, usize& index) {
