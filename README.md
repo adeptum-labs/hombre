@@ -28,6 +28,9 @@ software, on modern hardware and in virtual machines.
 - Boots from a USB stick or CD on UEFI or legacy BIOS PCs, offers the
   Amiga disks on that medium in the monitor, and installs itself to a hard
   disk from the boot loader.
+- Reads and writes USB sticks (xHCI and EHCI), lets you browse FAT sticks
+  from the monitor, also when plugged in later, and restarts itself from the
+  monitor with a disk kept in DF0:.
 - A 64-bit kernel with UEFI boot and preemptive multitasking, with as many
   tasks and processes as memory allows.
 - Multi-core: Amiga tasks run side by side on up to 32 processor cores, while
