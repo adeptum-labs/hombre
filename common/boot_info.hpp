@@ -142,4 +142,27 @@ static_assert(__builtin_offsetof(BootInfo, edid) == 96);
 static_assert(__builtin_offsetof(BootInfo, file_count) == 224);
 static_assert(__builtin_offsetof(BootInfo, files_phys) == 232);
 
+// True when [phys, phys + bytes) lies inside one Loader region of the map.
+inline bool range_is_loader(const MemoryRegion* regions, u32 region_count, u64 phys, u64 bytes) {
+    constexpr u64 page_shift = 12;
+    if (regions == nullptr || bytes == 0) {
+        return false;
+    }
+    const u64 end = phys + bytes;
+    if (end < phys) {
+        return false;
+    }
+    for (u32 i = 0; i < region_count; ++i) {
+        const MemoryRegion& region = regions[i];
+        if (region.type != MemType::Loader || region.pages > (~region.phys >> page_shift)) {
+            continue;
+        }
+        const u64 region_end = region.phys + (region.pages << page_shift);
+        if (region.phys <= phys && end <= region_end) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }

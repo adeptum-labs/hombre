@@ -774,6 +774,11 @@ void use_boot_files(const BootInfo& info, PhysAllocator& phys_pages) {
         serial::write("boot files: bad boot info\n");
         return;
     }
+    const u64 array_bytes = u64{info.file_count} * sizeof(BootFile);
+    if (!range_is_loader(info.regions, info.region_count, info.files_phys, array_bytes)) {
+        serial::write("boot files: bad boot info\n");
+        return;
+    }
     const BootFile* files =
         reinterpret_cast<const BootFile*>(phys_pages.to_ptr(info.files_phys));
     bool sane = files != nullptr;
@@ -786,7 +791,12 @@ void use_boot_files(const BootInfo& info, PhysAllocator& phys_pages) {
         }
         sane = name_length != 0 && name_length < sizeof file.name &&
                name_length <= boot_files::kBrowserNameChars && file.phys != 0 &&
-               file.bytes != 0 && file.bytes <= kBootFileMaxBytes;
+               file.bytes != 0 && file.bytes <= kBootFileMaxBytes &&
+               range_is_loader(info.regions, info.region_count, file.phys, file.bytes);
+        for (u32 c = 0; sane && c < name_length; ++c) {
+            const u8 ch = static_cast<u8>(file.name[c]);
+            sane = ch >= 0x20 && ch <= 0x7E;
+        }
         total += file.bytes;
         sane = sane && total <= kBootFilesMaxBytes;
     }

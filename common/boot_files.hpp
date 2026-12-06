@@ -90,7 +90,91 @@ inline bool has_disk_suffix(const char16_t* name) {
 }
 
 inline char ascii_char(char16_t c) {
-    return c <= 0x7F ? static_cast<char>(c) : '?';
+    return c >= 0x20 && c <= 0x7E ? static_cast<char>(c) : '?';
+}
+
+inline char upper_char(char c) {
+    return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
+inline bool same_name(const char* a, const char* b) {
+    while (*a != '\0' && *b != '\0') {
+        if (upper_char(*a) != upper_char(*b)) {
+            return false;
+        }
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+// When a name case-insensitively matches one already taken, adds "~1" to
+// "~99" before its extension, shortening the stem so that the result stays
+// within kBrowserNameChars. True when the name was changed.
+template <usize N>
+bool make_unique_name(char (&name)[N], char (*taken)[N], u32 taken_count) {
+    static_assert(N > kBrowserNameChars);
+    bool collides = false;
+    for (u32 i = 0; i < taken_count && !collides; ++i) {
+        collides = same_name(name, taken[i]);
+    }
+    if (!collides) {
+        return false;
+    }
+
+    usize length = 0;
+    while (length < N && name[length] != '\0') {
+        ++length;
+    }
+    usize extension = length;
+    for (usize i = length; i > 0; --i) {
+        if (name[i - 1] == '.') {
+            extension = i - 1;
+            break;
+        }
+    }
+    const usize extension_chars = length - extension;
+
+    for (u32 number = 1; number <= 99; ++number) {
+        char suffix[4];
+        usize suffix_chars = 0;
+        suffix[suffix_chars++] = '~';
+        if (number >= 10) {
+            suffix[suffix_chars++] = static_cast<char>('0' + number / 10);
+        }
+        suffix[suffix_chars++] = static_cast<char>('0' + number % 10);
+        const usize room = kBrowserNameChars - suffix_chars;
+        const usize extension_keep = extension_chars < room ? extension_chars : room;
+        usize stem_keep = room - extension_keep;
+        if (stem_keep > extension) {
+            stem_keep = extension;
+        }
+
+        char candidate[kBrowserNameChars + 1];
+        usize at = 0;
+        for (usize i = 0; i < stem_keep; ++i) {
+            candidate[at++] = name[i];
+        }
+        for (usize i = 0; i < suffix_chars; ++i) {
+            candidate[at++] = suffix[i];
+        }
+        for (usize i = 0; i < extension_keep; ++i) {
+            candidate[at++] = name[extension + i];
+        }
+        candidate[at] = '\0';
+
+        bool used = false;
+        for (u32 i = 0; i < taken_count && !used; ++i) {
+            used = same_name(candidate, taken[i]);
+        }
+        if (!used) {
+            for (usize i = 0; i <= at; ++i) {
+                name[i] = candidate[i];
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 // Copies a UCS-2 name into the BootFile name field, non-ASCII characters as

@@ -179,6 +179,7 @@ u32 read_boot_files(u64& files_phys) {
         return 0;
     }
     BootFile* entries = static_cast<BootFile*>(at(files_phys));
+    char taken[kBootFileMaxCount][sizeof(BootFile::name)]{};
     u32 count = 0;
     for (u32 i = 0; i < list.count; ++i) {
         const BootCandidate& item = list.items[i];
@@ -194,10 +195,15 @@ u32 read_boot_files(u64& files_phys) {
             write_boot_skip(item.name, to_string(read));
             continue;
         }
-        BootFile& entry = entries[count++];
+        char name[sizeof(BootFile::name)];
+        __builtin_memcpy(name, item.name, sizeof name);
+        boot_files::make_unique_name(name, taken, count);
+        BootFile& entry = entries[count];
         entry.phys = phys;
         entry.bytes = item.file.size;
-        __builtin_memcpy(entry.name, item.name, sizeof entry.name);
+        __builtin_memcpy(entry.name, name, sizeof entry.name);
+        __builtin_memcpy(taken[count], name, sizeof name);
+        ++count;
     }
     if (count == 0) {
         files_phys = 0;

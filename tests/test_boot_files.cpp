@@ -24,6 +24,7 @@
 #include "boot_files.hpp"
 #include "check.hpp"
 
+#include <cstring>
 #include <string>
 
 using namespace hombre;
@@ -76,6 +77,66 @@ void cuts_long_names_before_the_extension() {
     CHECK(std::string(out).size() == boot_files::kBrowserNameChars);
 }
 
+void maps_control_characters_to_question_marks() {
+    CHECK_EQ(boot_files::ascii_char(0x1F), '?');
+    CHECK_EQ(boot_files::ascii_char(0x7F), '?');
+    CHECK_EQ(boot_files::ascii_char(0x20), ' ');
+    CHECK_EQ(boot_files::ascii_char(0x7E), '~');
+    CHECK_EQ(boot_files::ascii_char(0xE9), '?');
+}
+
+void makes_names_unique_after_the_cut() {
+    char taken[4][sizeof(BootFile::name)]{};
+
+    const std::string stem(27, 'a');
+    const std::string base = stem + ".adf";
+    char first[sizeof(BootFile::name)]{};
+    char second[sizeof(BootFile::name)]{};
+    char third[sizeof(BootFile::name)]{};
+    std::strcpy(first, base.c_str());
+    std::strcpy(second, base.c_str());
+    std::strcpy(third, base.c_str());
+
+    CHECK(!boot_files::make_unique_name(first, taken, 0));
+    std::strcpy(taken[0], first);
+    CHECK(boot_files::make_unique_name(second, taken, 1));
+    CHECK(std::string(second) == std::string(25, 'a') + "~1.adf");
+    std::strcpy(taken[1], second);
+    CHECK(boot_files::make_unique_name(third, taken, 2));
+    CHECK(std::string(third) == std::string(25, 'a') + "~2.adf");
+    CHECK(std::string(second).size() <= boot_files::kBrowserNameChars);
+    CHECK(std::string(third).size() <= boot_files::kBrowserNameChars);
+
+    char plain_taken[2][sizeof(BootFile::name)]{};
+    char plain[sizeof(BootFile::name)] = "disk";
+    char duplicate[sizeof(BootFile::name)] = "disk";
+    CHECK(!boot_files::make_unique_name(plain, plain_taken, 0));
+    std::strcpy(plain_taken[0], plain);
+    CHECK(boot_files::make_unique_name(duplicate, plain_taken, 1));
+    CHECK(std::string(duplicate) == "disk~1");
+
+    char case_taken[1][sizeof(BootFile::name)]{};
+    char upper[sizeof(BootFile::name)] = "Disk.ADF";
+    std::strcpy(case_taken[0], "disk.adf");
+    CHECK(boot_files::make_unique_name(upper, case_taken, 1));
+    CHECK(std::string(upper) == "Disk~1.ADF");
+}
+
+void checks_loader_ranges() {
+    const MemoryRegion regions[3] = {
+        {0x1000, 2, MemType::Loader, 0},
+        {0x3000, 8, MemType::Usable, 0},
+        {0x9000, 1, MemType::Loader, 0},
+    };
+    CHECK(range_is_loader(regions, 3, 0x1000, 0x2000));
+    CHECK(!range_is_loader(regions, 3, 0x2000, 0x2000));
+    CHECK(!range_is_loader(regions, 3, 0x3000, 0x1000));
+    CHECK(range_is_loader(regions, 3, 0x9000, 0x1000));
+    CHECK(!range_is_loader(nullptr, 0, 0x1000, 1));
+    CHECK(!range_is_loader(regions, 3, 0x1000, 0));
+    CHECK(!range_is_loader(regions, 3, ~0ull, 2));
+}
+
 void applies_the_limits() {
     boot_files::Limit used;
     CHECK_EQ(boot_files::check(used, u"x.txt", 10), boot_files::Verdict::NotDiskImage);
@@ -108,6 +169,9 @@ int main() {
     spots_disk_images();
     writes_names_that_become_ascii();
     cuts_long_names_before_the_extension();
+    maps_control_characters_to_question_marks();
+    makes_names_unique_after_the_cut();
+    checks_loader_ranges();
     applies_the_limits();
     return check::finish("test_boot_files");
 }

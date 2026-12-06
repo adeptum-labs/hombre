@@ -268,6 +268,7 @@ BootFileSet read_boot_files(EfiHandle image, EfiSystemTable* st) {
         return files;
     }
     BootFile* entries = reinterpret_cast<BootFile*>(array_phys);
+    char taken[kBootFileMaxCount][sizeof(BootFile::name)]{};
     for (u32 i = 0; i < candidate_count; ++i) {
         const BootCandidate& candidate = candidates[i];
         char16_t path[kEfiFileNameChars + 2];
@@ -302,10 +303,15 @@ BootFileSet read_boot_files(EfiHandle image, EfiSystemTable* st) {
             log_boot_file_skip(candidate.file_name, "cannot read");
             continue;
         }
-        BootFile& entry = entries[files.count++];
+        char name[sizeof(BootFile::name)];
+        __builtin_memcpy(name, candidate.name, sizeof name);
+        boot_files::make_unique_name(name, taken, files.count);
+        BootFile& entry = entries[files.count];
         entry.phys = phys;
         entry.bytes = candidate.bytes;
-        __builtin_memcpy(entry.name, candidate.name, sizeof entry.name);
+        __builtin_memcpy(entry.name, name, sizeof entry.name);
+        __builtin_memcpy(taken[files.count], name, sizeof name);
+        ++files.count;
     }
     root->close(root);
     if (files.count == 0) {
