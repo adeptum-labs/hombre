@@ -333,9 +333,10 @@ constexpr u64 nvme_disk_sectors(u64 logical_sectors, u32 sector_bytes) {
 // disks are used.
 u32 nvme_open_disks(MmioMapper& mmio, PhysAllocator& pages, Disk* out, u32 max);
 
-// Disables every controller a queue was set up on (CC.EN to 0, waiting for
-// CSTS.RDY to follow), so it reads and writes no memory from then on, for a
-// warm restart: the next kernel's nvme_open_disks enables it again.
-void nvme_quiesce();
+// Disables every controller nvme_open_disks enabled, whether or not it then
+// opened a disk on it (CC.EN to 0, waiting for CSTS.RDY to follow), so it
+// reads and writes no memory from then on, for a warm restart: the next
+// kernel's nvme_open_disks enables it again. False when one did not stop.
+bool nvme_quiesce();
 
 }

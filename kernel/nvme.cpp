@@ -56,6 +56,7 @@ constexpr u32 kCstsFatal = 1u << 1;
 
 constexpr u32 kMaxNvmeDisks = 8;
 constexpr u32 kMaxNvmeQueues = 8;
+constexpr u32 kMaxNvmeControllers = 8;
 constexpr u32 kNamespaceListEntries = kNvmePageBytes / 4;
 
 // One timeout unit is 500 ms. A pause round takes roughly 10 to 150 cycles,
@@ -108,6 +109,16 @@ constinit NvmeQueue queue_contexts[kMaxNvmeQueues]{};
 constinit NvmeDisk disk_contexts[kMaxNvmeDisks]{};
 constinit u32 queue_context_count = 0;
 constinit u32 disk_context_count = 0;
+
+// Every controller that was enabled, whether or not a queue was then set up
+// on it: a warm restart disables them all.
+struct NvmeEnabled {
+    volatile u8* regs;
+    u64 spins;
+};
+
+constinit NvmeEnabled enabled_controllers[kMaxNvmeControllers]{};
+constinit u32 enabled_controller_count = 0;
 
 void cpu_pause() {
     asm volatile("pause");
@@ -304,12 +315,13 @@ NvmeResult run_command(NvmeQueue& queue, const NvmeCommand& command, u32& status
     }
 }
 
+// Clears CC.EN and waits for CSTS.RDY to follow, also when EN was already
+// clear: a controller still leaving the ready state may yet use its queues.
 bool disable_controller(volatile u8* regs, u64 spins) {
     const u32 cc = read32(regs, kCc);
-    if ((cc & kCcEnable) == 0) {
-        return true;
+    if ((cc & kCcEnable) != 0) {
+        write32(regs, kCc, cc & ~kCcEnable);
     }
-    write32(regs, kCc, cc & ~kCcEnable);
     return wait_bits(regs, kCsts, kCstsReady, 0, spins);
 }
 
@@ -400,7 +412,8 @@ void log_identify_failure(u32 nsid, NvmeResult result) {
 
 u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, Disk* out,
                     u32 max) {
-    if (disk_context_count >= kMaxNvmeDisks || queue_context_count >= kMaxNvmeQueues) {
+    if (disk_context_count >= kMaxNvmeDisks || queue_context_count >= kMaxNvmeQueues ||
+        enabled_controller_count >= kMaxNvmeControllers) {
         return 0;
     }
     // Memory decoding and bus mastering on so the registers can be reached
@@ -465,6 +478,7 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
     write_address(regs, kAsq, asq_phys);
     write_address(regs, kAcq, acq_phys);
     memory_fence();
+    enabled_controllers[enabled_controller_count++] = NvmeEnabled{regs, spins};
     write32(regs, kCc, kCcEnable | (kCcIosqes << kCcIosqesShift) |
                            (kCcIocqes << kCcIocqesShift));
     if (!wait_bits(regs, kCsts, kCstsReady, kCstsReady, spins)) {
@@ -657,13 +671,13 @@ u32 nvme_open_disks(MmioMapper& mmio, PhysAllocator& pages, Disk* out, u32 max) 
     return state.opened;
 }
 
-void nvme_quiesce() {
-    for (u32 i = 0; i < queue_context_count && i < kMaxNvmeQueues; ++i) {
-        volatile u8* regs = queue_contexts[i].regs;
-        if (regs != nullptr) {
-            disable_controller(regs, timeout_spins(nvme_cap_timeout(read64(regs, kCap))));
-        }
+bool nvme_quiesce() {
+    bool stopped = true;
+    for (u32 i = 0; i < enabled_controller_count && i < kMaxNvmeControllers; ++i) {
+        const NvmeEnabled& controller = enabled_controllers[i];
+        stopped = disable_controller(controller.regs, controller.spins) && stopped;
     }
+    return stopped;
 }
 
 }
