@@ -135,6 +135,9 @@ constexpr u64 kResetRecoveryUs = 10000;
 constexpr u64 kAddressRecoveryUs = 2000;
 constexpr u64 kResetSettleUs = 1000;
 constexpr u64 kControlTimeoutUs = 500000;
+// The endpoint state field of an endpoint context, and its Running value.
+constexpr u32 kEndpointStateMask = 7;
+constexpr u32 kEndpointRunning = 1;
 // The average TRB length xHCI suggests for bulk endpoints.
 constexpr u16 kBulkAverageTrb = 3072;
 constexpr u64 kFourGiB = 1ull << 32;
@@ -1237,14 +1240,25 @@ bool Xhci::configure_bulk(StorageDevice& device, u32 drop, u32 add) {
 // the endpoint is dropped and added again on its emptied ring, which also
 // restarts its data toggle or sequence number, as CLEAR_FEATURE(HALT) does
 // on the device side.
+//
+// Either command may find the endpoint in the other state, or already
+// stopped, and fail with a context state error; the endpoint state in the
+// output context tells. When the controller does not answer, or the
+// endpoint still runs, its ring is left alone and the device fails: the
+// controller may still be reading the ring.
 bool Xhci::reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint) {
     xhci::Trb completion{};
-    // Either command may find the endpoint in the other state, or already
-    // stopped, and fail with a context state error; that is fine.
-    if (endpoint.halted) {
-        command(xhci::make_reset_endpoint(device.slot, endpoint.dci), completion);
-    } else {
-        command(xhci::make_stop_endpoint(device.slot, endpoint.dci), completion);
+    bool answered =
+        command(endpoint.halted ? xhci::make_reset_endpoint(device.slot, endpoint.dci)
+                                : xhci::make_stop_endpoint(device.slot, endpoint.dci),
+                completion);
+    if (answered && endpoint_state(device, endpoint.dci) == kEndpointRunning) {
+        answered = command(xhci::make_stop_endpoint(device.slot, endpoint.dci), completion);
+    }
+    if (!answered || endpoint_state(device, endpoint.dci) == kEndpointRunning) {
+        endpoint.halted = true;
+        device.present = false;
+        return false;
     }
     u64 saved = lock_.lock(cpu_number());
     completions_.disarm(device.slot, endpoint.dci);
@@ -1257,6 +1271,13 @@ bool Xhci::reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint) {
     const bool ok = configure_bulk(device, mask, mask);
     endpoint.halted = !ok;
     return ok;
+}
+
+// The state the controller keeps in the output context of an endpoint.
+u32 Xhci::endpoint_state(const StorageDevice& device, u8 dci) const {
+    const volatile u32* context = reinterpret_cast<const volatile u32*>(
+        ring_pages_->to_ptr(device.output_phys) + static_cast<u64>(dci) * context_size_);
+    return context[0] & kEndpointStateMask;
 }
 
 bool Xhci::storage_pipe(u32 index, UsbPipe& out) {

@@ -266,6 +266,7 @@ private:
     bool configure_storage(StorageDevice& device, const MassStorageInterface& info);
     bool configure_bulk(StorageDevice& device, u32 drop, u32 add);
     bool reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint);
+    u32 endpoint_state(const StorageDevice& device, u8 dci) const;
     bool disable_slot(u8 slot);
     ControlResult control_transfer(u8 slot, xhci::ProducerRing& ring, u64 data_phys,
                                    const SetupPacket& setup);
