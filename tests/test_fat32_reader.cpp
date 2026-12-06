@@ -373,6 +373,32 @@ void mounts_fat16_and_refuses_fat12() {
     CHECK_EQ(reader.mount(failing.device(), 0, 512), Fat32Error::ReadFailed);
 }
 
+// A volume laid out for FAT32 is FAT32 even with fewer clusters than the
+// count rule asks for: mtools only writes it larger, so the total is cut
+// down afterwards. Without the FAT32 extended boot signature the count
+// rule decides, and FAT16 needs a fixed root directory.
+void mounts_a_small_fat32_volume() {
+    const std::string volume = make_volume("smallfat32.img", 40, 0, 1);
+    const std::vector<u8> kernel = pattern(20000, 16);
+    put_file(volume, "KERNEL.ELF", kernel);
+    Disk disk{scratch + "/smallfat32.img"};
+    const std::vector<u8> bpb = disk.peek(0, 64);
+    const u32 reserved = bpb[14] | (bpb[15] << 8);
+    const u32 fats = bpb[16];
+    const u32 fat_size = bpb[36] | (bpb[37] << 8) | (bpb[38] << 16) | (bpb[39] << 24);
+    const u32 total = reserved + fats * fat_size + 40000;
+    disk.poke(32, {static_cast<u8>(total), static_cast<u8>(total >> 8),
+                   static_cast<u8>(total >> 16), static_cast<u8>(total >> 24)});
+    CHECK_EQ(disk.peek(66, 1)[0], 0x29);
+    Fat32Error error;
+    CHECK(read_back(disk, 0, "KERNEL.ELF", error) == kernel);
+    CHECK_EQ(error, Fat32Error::Ok);
+
+    disk.poke(66, {0});
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::NotFat32);
+}
+
 void stops_at_a_broken_chain() {
     const std::string volume = make_volume("loop.img", 40, 0, 1);
     const std::vector<u8> data = pattern(4000, 5);
@@ -870,6 +896,7 @@ int main() {
     follows_a_fragmented_chain();
     finds_names_past_long_names_and_a_full_first_cluster();
     mounts_fat16_and_refuses_fat12();
+    mounts_a_small_fat32_volume();
     stops_at_a_broken_chain();
     lists_long_names_but_not_directories_labels_or_deleted_files();
     falls_back_to_the_short_name_when_the_long_names_checksum_is_bad();

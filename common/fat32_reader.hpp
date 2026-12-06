@@ -96,7 +96,10 @@ public:
     static constexpr u32 kMaxSectorBytes = 4096;
 
     // Reads the boot sector of the volume that starts at partition_lba on
-    // a disk of sector_bytes sectors. The FAT type follows the cluster count
+    // a disk of sector_bytes sectors. A boot sector laid out for FAT32 (no
+    // 16-bit FAT size, no fixed root directory and the FAT32 extended boot
+    // signature) is FAT32 whatever its cluster count, as some tools write
+    // small FAT32 volumes. Otherwise the FAT type follows the cluster count
     // the Microsoft specification defines: fewer than 4085 clusters is FAT12,
     // which is refused, fewer than 65525 is FAT16 and the rest is FAT32.
     Fat32Error mount(const Fat32Device& device, u64 partition_lba, u32 sector_bytes) {
@@ -149,10 +152,13 @@ public:
         }
         const u32 cluster_count =
             static_cast<u32>((u64{total} - data_start) / sectors_per_cluster_);
-        if (cluster_count < kFat12Clusters) {
+        const bool fat32_layout = fat_size16 == 0 && root_entries == 0 && fat_size32 != 0 &&
+                                  (sector_[kExtendedSignatureOffset] == 0x28 ||
+                                   sector_[kExtendedSignatureOffset] == 0x29);
+        if (!fat32_layout && cluster_count < kFat12Clusters) {
             return Fat32Error::NotFat32;
         }
-        fat16_ = cluster_count < kFat16Clusters;
+        fat16_ = !fat32_layout && cluster_count < kFat16Clusters;
         if (fat16_) {
             if (root_entries == 0 || fat_size16 == 0) {
                 return Fat32Error::NotFat32;
@@ -435,6 +441,8 @@ private:
     // The cluster counts at which the Microsoft specification puts the FAT
     // type boundaries between FAT12, FAT16 and FAT32.
     static constexpr u32 kFat12Clusters = 4085;
+    // The boot signature of the FAT32 extended boot record.
+    static constexpr u32 kExtendedSignatureOffset = 66;
     static constexpr u32 kFat16Clusters = 65525;
 
     // What find_in_root looks for and what it found.
