@@ -371,8 +371,8 @@ void open_monitor() {
     const MonitorTheme theme = ui.theme();
     bitmap.init(painted);
     take_published_pens();
-    bitmap.set_theme(theme, current_pens);
-    monitor_palette(colours, theme, current_pens);
+    bitmap.set_theme(theme, current_pens, ui.preview_first());
+    monitor_palette(colours, theme, current_pens, ui.preview_first());
     screen.fill(backdrop_rgb(theme));
     i32 x = kPointerGridWidth / 2;
     i32 y = kPointerGridHeight / 2;
@@ -467,10 +467,24 @@ u32 backdrop_rgb(MonitorTheme theme) {
     return colours[chrome::has_backdrop(chrome::theme_skin(theme)) ? 4 : 0];
 }
 
+// Shows the previews of another page: their pens change, and the window is
+// painted again.
+void apply_preview_page() {
+    bitmap.set_theme(ui.theme(), current_pens, ui.preview_first());
+    monitor_palette(colours, ui.theme(), current_pens, ui.preview_first());
+    if (open) {
+        for (bool& row : stale) {
+            row = true;
+        }
+        band = 0;
+        relayout();
+    }
+}
+
 void set_theme_now(MonitorTheme theme, bool tell_host) {
     ui.set_theme(theme);
-    bitmap.set_theme(theme, current_pens);
-    monitor_palette(colours, theme, current_pens);
+    bitmap.set_theme(theme, current_pens, ui.preview_first());
+    monitor_palette(colours, theme, current_pens, ui.preview_first());
     if (open) {
         screen.fill(backdrop_rgb(theme));
         for (bool& row : stale) {
@@ -493,6 +507,10 @@ void handle_request(const MonitorRequest& request) {
     }
     if (request.op == MonitorOp::SetTheme) {
         set_theme_now(static_cast<MonitorTheme>(request.theme), true);
+        return;
+    }
+    if (request.op == MonitorOp::PreviewPage) {
+        apply_preview_page();
         return;
     }
     if (request.op == MonitorOp::Close) {
@@ -636,8 +654,8 @@ void inspect_task(const TrapFrame& frame) {
 // until the lock has been busy that long.
 bool refresh_window(u64 now, const TrapFrame& frame) {
     if (take_published_pens()) {
-        bitmap.set_theme(ui.theme(), current_pens);
-        monitor_palette(colours, ui.theme(), current_pens);
+        bitmap.set_theme(ui.theme(), current_pens, ui.preview_first());
+        monitor_palette(colours, ui.theme(), current_pens, ui.preview_first());
         screen.fill(backdrop_rgb(ui.theme()));
         for (bool& row : stale) {
             row = true;

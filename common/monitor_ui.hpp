@@ -47,6 +47,8 @@ enum class MonitorOp : u8 {
     AllCores,
     SetVolume,
     SetTheme,
+    // The previews show another page; the theme is the same.
+    PreviewPage,
     // Reboot restarts Hombre without a machine reset where it can (see
     // kernel/warm_boot.hpp); Reset always resets the machine.
     Reset,
@@ -80,8 +82,20 @@ public:
     void start_mouse(i32 x, i32 y, u8 buttons);
     MonitorRequest mouse(const MonitorMouse& mouse_state, const MonitorSnapshot& snapshot,
                          const MonitorView& view);
-    void set_theme(MonitorTheme theme) { theme_ = theme; }
+    void set_theme(MonitorTheme theme) {
+        theme_ = theme;
+        preview_first_ = pages_.first_of(static_cast<u32>(theme));
+    }
     MonitorTheme theme() const { return theme_; }
+    // The id of the first theme the previews show.
+    u32 preview_first() const { return preview_first_; }
+    // How many themes the list holds: the build's, unless a test pages a
+    // longer one.
+    void set_theme_count(u32 themes) {
+        pages_ = PreviewPages{themes};
+        preview_first_ = pages_.first_of(static_cast<u32>(theme_));
+    }
+    const PreviewPages& preview_pages() const { return pages_; }
     Tab tab() const { return tab_; }
 
 private:
@@ -140,6 +154,12 @@ private:
     static constexpr i32 kPreviewHeight = 84;
     static constexpr i32 kPreviewButtonTop = 141;
     static constexpr i32 kPreviewButtonHeight = 18;
+    // The theme group, and the page buttons and number in the free right
+    // end of the rows of hints below the previews.
+    static constexpr Rect kThemeGroup{18, 31, 621, 166};
+    static constexpr Rect kPageBack{520, 174, 539, 191};
+    static constexpr Rect kPageText{545, 178, 590, 187};
+    static constexpr Rect kPageOn{596, 174, 615, 191};
 
     static constexpr Rect window_box() {
         return Rect{kWindowMargin, kWindowMargin, kWindowMargin + kWindowWidth - 1,
@@ -383,6 +403,8 @@ private:
     bool notice_showing(const MonitorSnapshot& snapshot) const;
     void dismiss_notice(const MonitorSnapshot& snapshot);
     MonitorRequest theme_request(const MonitorSnapshot& snapshot, u32 theme);
+    MonitorRequest page_request(bool forward);
+    static const char* theme_name(u32 theme);
     static void add_button(MonitorView& view, const Rect& box, const char* label,
                            MonitorAction action, bool disabled);
     void add_scroller(MonitorView& view, const Rect& box, u32 total, u32 scroll) const;
@@ -439,6 +461,8 @@ private:
     u64 click_us_ = 0;
     Tab tab_ = Tab::Monitor;
     MonitorTheme theme_ = chrome::kDefaultTheme;
+    PreviewPages pages_{chrome::kThemeCount};
+    u32 preview_first_ = 0;
     // The failures the snapshot last held and those taken as read, and the
     // warning shown since it first appeared.
     u32 theme_failures_ = 0;
@@ -820,23 +844,21 @@ inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapsho
             tab_ = Tab::Settings;
             return MonitorRequest{};
         }
-        const u32 count = chrome::kThemeCount;
         if (key.ch == 't') {
-            return theme_request(snapshot, (static_cast<u32>(theme_) + 1) % count);
+            return theme_request(snapshot, pages_.step(static_cast<u32>(theme_), true));
         }
         if (key.ch == 'T') {
-            return theme_request(snapshot, (static_cast<u32>(theme_) + count - 1) % count);
+            return theme_request(snapshot, pages_.step(static_cast<u32>(theme_), false));
         }
     }
     if (tab_ == Tab::Settings) {
-        const u32 count = chrome::kThemeCount;
         switch (key.code) {
         case KeyCode::Up:
         case KeyCode::Left:
-            return theme_request(snapshot, (static_cast<u32>(theme_) + count - 1) % count);
+            return theme_request(snapshot, pages_.step(static_cast<u32>(theme_), false));
         case KeyCode::Down:
         case KeyCode::Right:
-            return theme_request(snapshot, (static_cast<u32>(theme_) + 1) % count);
+            return theme_request(snapshot, pages_.step(static_cast<u32>(theme_), true));
         case KeyCode::Escape:
             tab_ = Tab::Monitor;
             return MonitorRequest{};
@@ -1248,9 +1270,12 @@ inline void MonitorUi::layout_settings(MonitorView& view, const MonitorSnapshot&
                           window.y0 + close.y1})) {
         part->action = MonitorAction::Close;
     }
-    add_group(view, Rect{18, 31, 621, 166}, "THEME");
-    for (u32 i = 0; i < chrome::kThemeCount; ++i) {
-        const i32 x = kPreviewLeft + static_cast<i32>(i) * kPreviewGap;
+    add_group(view, kThemeGroup, "THEME");
+    view.preview_first = static_cast<u8>(preview_first_);
+    const u32 shown = pages_.shown(preview_first_);
+    for (u32 slot = 0; slot < shown; ++slot) {
+        const u32 i = preview_first_ + slot;
+        const i32 x = kPreviewLeft + static_cast<i32>(slot) * kPreviewGap;
         if (MonitorPart* part =
                 add_part(view, MonitorPartKind::Preview,
                          Rect{x, kPreviewTop, x + kPreviewWidth - 1,
@@ -1266,13 +1291,23 @@ inline void MonitorUi::layout_settings(MonitorView& view, const MonitorSnapshot&
             part->action = MonitorAction::Theme;
             part->index = static_cast<u16>(i);
             part->selected = theme_ == static_cast<MonitorTheme>(i);
-            copy_into(part->text, kMonitorThemeNames[i]);
+            copy_into(part->text, theme_name(i));
         }
     }
     add_text_part(view, Rect{26, 174, 449, 183},
                   "Pick a theme here, or step through them with t and T.", false);
     add_text_part(view, Rect{26, 185, 369, 194},
                   "The colours follow the Palette preferences.", false);
+    if (pages_.paged()) {
+        add_button(view, kPageBack, "<", MonitorAction::PreviewPage, false);
+        Text<16> number;
+        number.add_padded(pages_.number(preview_first_), 1, '0');
+        number.add('/');
+        number.add_padded(pages_.pages(), 1, '0');
+        add_text_part(view, kPageText, number.text, false);
+        add_button(view, kPageOn, ">", MonitorAction::PreviewPage, false);
+        view.parts[view.count - 1].index = 1;
+    }
     add_tabs(view);
     if (notice_showing(snapshot)) {
         if (MonitorPart* part = add_part(view, MonitorPartKind::Notice, kNoticeBox)) {
@@ -1293,8 +1328,20 @@ inline void MonitorUi::dismiss_notice(const MonitorSnapshot& snapshot) {
     theme_notice_us_ = 0;
 }
 
+inline const char* MonitorUi::theme_name(u32 theme) {
+    return theme < chrome::kThemeCount ? kMonitorThemeNames[theme] : "";
+}
+
+inline MonitorRequest MonitorUi::page_request(bool forward) {
+    preview_first_ = forward ? pages_.next(preview_first_) : pages_.previous(preview_first_);
+    MonitorRequest request{};
+    request.op = MonitorOp::PreviewPage;
+    return request;
+}
+
 inline MonitorRequest MonitorUi::theme_request(const MonitorSnapshot& snapshot, u32 theme) {
-    theme_ = static_cast<MonitorTheme>(theme % chrome::kThemeCount);
+    theme_ = static_cast<MonitorTheme>(theme % pages_.themes);
+    preview_first_ = pages_.first_of(static_cast<u32>(theme_));
     theme_failures_seen_ = snapshot.theme_failures;
     theme_notice_ = false;
     theme_notice_us_ = 0;
@@ -1896,6 +1943,11 @@ inline MonitorRequest MonitorUi::mouse(const MonitorMouse& mouse_state,
             scroll_by_wheel(mouse_state.wheel, snapshot);
         }
     }
+    if (mouse_state.wheel != 0 && tab_ == Tab::Settings && pages_.paged() &&
+        inside(kThemeGroup, mouse_state.x, mouse_state.y)) {
+        // Wheel up shows the page before, down the one after.
+        request = page_request(mouse_state.wheel < 0);
+    }
     if (left != was_left) {
         const MonitorRequest button = left ? mouse_press(mouse_state, snapshot, view)
                                            : mouse_release(mouse_state, snapshot, view);
@@ -2126,6 +2178,8 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         return cores_request(snapshot);
     case MonitorAction::Mute:
         return mute_request(snapshot);
+    case MonitorAction::PreviewPage:
+        return page_request(index != 0);
     case MonitorAction::Theme:
         if (index != static_cast<u32>(theme_)) {
             return theme_request(snapshot, index);
