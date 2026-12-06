@@ -78,6 +78,12 @@ constexpr bool has_rounded_corners(Skin skin) {
 
 constexpr bool has_shadow(Skin skin) { return skin != Skin::Classic; }
 
+// The monitor of such a skin paints a backdrop of its own around its window
+// (otherwise pen 0), and its text is anti-aliased in ramps of its inks.
+constexpr bool has_backdrop(Skin skin) { return skin == Skin::OS4 || skin == Skin::Elementary; }
+
+constexpr bool smooths_text(Skin skin) { return has_backdrop(skin); }
+
 constexpr u8 kHombreCornerInsets[3] = {3, 2, 1};
 constexpr u8 kElementaryCornerInsets[5] = {5, 3, 2, 1, 1};
 

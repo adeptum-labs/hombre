@@ -39,6 +39,14 @@ namespace hombre {
 constexpr u32 kMonitorWidth = 640;
 constexpr u32 kMonitorHeight = 400;
 
+// The preview pens: each theme's miniature has 16 pens from 156, the
+// colour of one of its derived chrome pens, so it cannot show in the
+// active theme's own colours. Four previews end at pen 219, just below the
+// chrome pens.
+constexpr u32 kPreviewBase = 156;
+constexpr u32 kPreviewSlots = 16;
+constexpr u32 kPreviewsPerPage = 4;
+
 namespace monitor_palette_detail {
 
 constexpr u32 isqrt(u32 value) {
@@ -123,12 +131,19 @@ constexpr u32 darken_percent(u32 colour, u32 percent) {
 }
 
 // The extended pens of a theme: the next free pen above the base palette,
-// filled the way the ramps name them.
+// filled the way the ramps name them. They stop below the preview pens: a
+// pen or a ramp that does not fit is dropped, and the text that wanted it
+// takes the nearest colour of the palette.
 struct ExtendedPens {
     u32* rgb;
     u32 next = 4;
+    u32 limit = kPreviewBase;
 
-    void add(u32 colour) { rgb[next++] = colour; }
+    void add(u32 colour) {
+        if (next < limit) {
+            rgb[next++] = colour;
+        }
+    }
 
     bool used(u32 colour) const {
         for (u32 pen = 0; pen < next; ++pen) {
@@ -146,22 +161,28 @@ struct ExtendedPens {
 
     void ramp(u32 fg, u32 bg) {
         constexpr u32 kLevels[4] = {3, 6, 9, 12};
+        u32 fresh[4];
+        u32 count = 0;
         for (const u32 level : kLevels) {
             const u32 colour = blend_rgb(fg, bg, level);
-            if (!used(colour)) {
-                add(colour);
+            bool known = used(colour);
+            for (u32 i = 0; i < count && !known; ++i) {
+                known = fresh[i] == colour;
             }
+            if (!known) {
+                fresh[count++] = colour;
+            }
+        }
+        if (next + count > limit) {
+            return;
+        }
+        for (u32 i = 0; i < count; ++i) {
+            add(fresh[i]);
         }
     }
 };
 
 }
-
-// The preview pens: each theme's miniature has 16 pens from 156, the
-// colour of one of its derived chrome pens, so it cannot show in the
-// active theme's own colours.
-constexpr u32 kPreviewBase = 156;
-constexpr u32 kPreviewSlots = 16;
 
 // The pen of the theme's table each preview slot takes.
 constexpr u8 kPreviewSlotSource[kPreviewSlots] = {
@@ -271,7 +292,9 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
     }
     // Each preview's pens hold its theme's colours, whatever the active
     // theme.
-    for (u32 preview = 0; preview < chrome::kThemeCount; ++preview) {
+    const u32 previews =
+        chrome::kThemeCount < kPreviewsPerPage ? chrome::kThemeCount : kPreviewsPerPage;
+    for (u32 preview = 0; preview < previews; ++preview) {
         const chrome::Theme preview_theme = static_cast<chrome::Theme>(preview);
         u32 preview_table[chrome::kDerivedCount]{};
         chrome::monitor_theme_palette(preview_theme, pen_rgb, preview_table);
@@ -283,11 +306,9 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
             }
             rgb[base + slot] = preview_table[source - chrome::kDerivedBase];
         }
-        const chrome::Skin preview_skin = chrome::theme_skin(preview_theme);
-        const bool has_backdrop =
-            preview_skin == chrome::Skin::OS4 || preview_skin == chrome::Skin::Elementary;
-        const u32 backdrop =
-            has_backdrop ? chrome::monitor_theme_backdrop(preview_theme, pen_rgb) : rgb[0];
+        const u32 backdrop = chrome::has_backdrop(chrome::theme_skin(preview_theme))
+                                 ? chrome::monitor_theme_backdrop(preview_theme, pen_rgb)
+                                 : rgb[0];
         rgb[base + 14] = backdrop;
         const u32 shadow_r = ((backdrop >> 16) & 0xFF) * 78 / 100;
         const u32 shadow_g = ((backdrop >> 8) & 0xFF) * 78 / 100;
@@ -303,8 +324,11 @@ inline void monitor_palette(u32 (&rgb)[256], chrome::Theme theme, const u32* pen
     constexpr u8 kOs4Slots[7][2] = {{3, 7}, {3, 6}, {3, 5}, {3, 4},
                                     {0, 9}, {0, 10}, {2, 6}};
     constexpr u8 kElementarySlots[4][2] = {{3, 4}, {3, 5}, {0, 8}, {2, 6}};
-    for (u32 preview = 0; preview < chrome::kThemeCount; ++preview) {
+    for (u32 preview = 0; preview < previews; ++preview) {
         const chrome::Skin preview_skin = chrome::theme_skin(static_cast<chrome::Theme>(preview));
+        if (!chrome::smooths_text(preview_skin)) {
+            continue;
+        }
         if (preview_skin == chrome::Skin::OS4) {
             for (const u8* pair : kOs4Slots) {
                 pens.ramp(preview_colour(preview, pair[0]), preview_colour(preview, pair[1]));
