@@ -64,6 +64,26 @@ PEN_CONSTANT = re.compile(r"constexpr\s+u(?:8|32)\s+(k[A-Za-z0-9_]+)\s*=\s*(\d+)
 FOLDER = re.compile(r"^[a-z][a-z0-9_]*$")
 PREFS_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
 
+# What a folder, an enum or an element name may not be: a C++ keyword, or a
+# name the generated headers use for something else.
+CPP_KEYWORDS = frozenset("""
+    alignas alignof and and_eq asm auto bitand bitor bool break case catch char
+    char8_t char16_t char32_t class compl concept const consteval constexpr
+    constinit const_cast continue co_await co_return co_yield decltype default
+    delete do double dynamic_cast else enum explicit export extern false float
+    for friend goto if inline int long mutable namespace new noexcept not
+    not_eq nullptr operator or or_eq private protected public register
+    reinterpret_cast requires return short signed sizeof static static_assert
+    static_cast struct switch template this thread_local throw true try typedef
+    typeid typename union unsigned using virtual void volatile wchar_t while
+    xor xor_eq
+""".split())
+# The integer types and the namespace the generated pictures name.
+GENERATED_FOLDERS = frozenset({"skins", "u8", "u16", "u32"})
+GENERATED_ELEMENTS = GENERATED_FOLDERS | {"NineSlice"}
+# A skin folder also names a struct, ThemePictures among them.
+GENERATED_SKINS = GENERATED_FOLDERS | {"theme"}
+
 MAX_THEMES = 200
 NAME_LENGTH = 16
 
@@ -95,6 +115,14 @@ class ThemeError(Exception):
 
 def fail(message):
     raise ThemeError(message)
+
+
+def check_name(path, what, name, reserved):
+    # A name that becomes a C++ identifier in a generated header.
+    if name in CPP_KEYWORDS:
+        fail(f"{path}: {what} {name!r} is a C++ keyword")
+    if name in reserved:
+        fail(f"{path}: {what} {name!r} is a name the generated headers use")
 
 
 class DuplicateKey(Exception):
@@ -287,6 +315,7 @@ def parse_element(path, folder, name, raw, skin_element):
     # gives image and takes the rest from the skin's element.
     if not IDENTIFIER.match(name):
         fail(f"{path}: element {name!r} is not a C++ name")
+    check_name(path, "element", name, GENERATED_ELEMENTS)
     if not isinstance(raw, dict):
         fail(f"{path}: {name} needs an object")
     check_keys(path, f"{name} has ", raw, ELEMENT_KEYS)
@@ -371,6 +400,7 @@ def load_skin(folder, pens, loaded):
     name = folder.name
     if not FOLDER.match(name):
         fail(f"{folder}: skin folder name must be lower case letters, digits and _")
+    check_name(folder, "skin folder name", name, GENERATED_SKINS)
     manifest = load_json(path)
     check_keys(path, "", manifest, SKIN_KEYS)
     skin = Skin()
@@ -379,6 +409,7 @@ def load_skin(folder, pens, loaded):
     enum = manifest.get("enum")
     if not isinstance(enum, str) or not IDENTIFIER.match(enum):
         fail(f"{path}: enum needs a C++ name")
+    check_name(path, "enum", enum, ())
     skin.enum = enum
     follow = manifest.get("follow")
     if (not isinstance(follow, list) or not follow or
@@ -404,8 +435,9 @@ def load_skin(folder, pens, loaded):
         load_picture(path, element, pens)
     skin.elements = elements
     for other in loaded:
-        if other.enum == skin.enum:
-            fail(f"{path}: enum {enum} is used by skin {other.name} too")
+        if other.enum.lower() == skin.enum.lower():
+            fail(f"{path}: enum {enum} is used by skin {other.name} too, "
+                 f"as {other.enum}; names that differ only by case clash")
     return skin
 
 
@@ -449,6 +481,7 @@ def load_theme(folder, root_index):
     name = folder.name
     if not FOLDER.match(name):
         fail(f"{folder}: theme folder name must match ^[a-z][a-z0-9_]*$")
+    check_name(folder, "theme folder name", name, GENERATED_FOLDERS)
     manifest = load_json(path)
     check_keys(path, "", manifest, THEME_KEYS)
     theme = Theme()
@@ -479,6 +512,7 @@ def load_theme(folder, root_index):
     enum = manifest.get("enum", first)
     if not isinstance(enum, str) or not IDENTIFIER.match(enum):
         fail(f"{path}: enum needs a C++ name")
+    check_name(path, "enum", enum, ())
     theme.enum = enum
     order = manifest.get("order", 1000)
     if type(order) is not int or not 0 <= order <= 9999:
@@ -546,7 +580,9 @@ def resolve(themes, skins, pens):
         if skin_name not in skins:
             fail(f"{theme.path}: skin {skin_name!r} is not one of {sorted(skins)}")
         theme.skin = skins[skin_name]
-        follow = theme.follow_name or theme.skin.follow[0]
+        follow = theme.follow_name
+        if follow is None:
+            follow = theme.skin.follow[0]
         if follow not in theme.skin.follow:
             fail(f"{theme.path}: follow {follow!r} is not one of {theme.skin.follow} "
                  f"of skin {theme.skin.name}")
@@ -683,9 +719,13 @@ def order_themes(themes):
                 fail(f"{theme.path}: prefs name {name!r} is used by theme "
                      f"{seen_prefs[key]} too")
             seen_prefs[key] = theme.name
-        if theme.enum in seen_enum:
-            fail(f"{theme.path}: enum {theme.enum} is used by theme {seen_enum[theme.enum]} too")
-        seen_enum[theme.enum] = theme.name
+        key = theme.enum.lower()
+        if key in seen_enum:
+            other = seen_enum[key]
+            how = "" if other.enum == theme.enum else (
+                f", as {other.enum}; names that differ only by case clash")
+            fail(f"{theme.path}: enum {theme.enum} is used by theme {other.name} too{how}")
+        seen_enum[key] = theme
     return ordered_themes
 
 
@@ -730,13 +770,18 @@ def pixel_lines(name, rows):
     return lines
 
 
-def check_array_names(owner, names):
+def check_array_names(owner, names, objects=()):
+    # The arrays of names and the NineSlice objects of objects share one
+    # namespace, and no array may take the name of an object.
     seen = {}
     for name in sorted(names):
         candidate = array_name(name)
         if candidate in seen:
             fail(f"{owner}: {name} and {seen[candidate]} share the array {candidate}")
         seen[candidate] = name
+    for name in sorted(set(objects) | set(names)):
+        if name in seen:
+            fail(f"{owner}: element {name} has the name of the array of {seen[name]}")
 
 
 def header(skins, pens):
@@ -802,7 +847,7 @@ def picture_header(skins, theme_list):
             continue
         skin = theme.skin
         own = {n for n, e in copies.items() if e["origin"] == "own"}
-        check_array_names(theme.name, own)
+        check_array_names(theme.name, own, copies)
         lines.append("")
         lines.append(f"namespace hombre::chrome::overrides::{theme.name} {{")
         for name in sorted(own):

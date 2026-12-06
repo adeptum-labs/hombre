@@ -272,6 +272,79 @@ class MkthemeTest(unittest.TestCase):
         self.expect_theme_error(other_theme(enum="1x"), "enum needs a C++ name")
         self.expect_theme_error(other_theme(enum="Main"), "enum Main is used by theme main")
 
+    def test_enum_names_differing_only_by_case_clash(self):
+        errors = self.expect_theme_error(other_theme(enum="MAIN"), "enum MAIN is used by theme main")
+        self.assertIn("as Main", errors)
+        self.assertIn("only by case", errors)
+        self.expect_theme_error(other_theme(enum="main"), "enum main is used by theme main")
+
+    def test_keywords_are_not_names(self):
+        for keyword in ("new", "class", "default", "auto", "union", "static", "namespace",
+                        "and", "nullptr"):
+            self.expect_theme_error(other_theme(), f"theme folder name {keyword!r} is a C++ keyword",
+                                    name=keyword)
+            self.expect_theme_error(other_theme(enum=keyword), f"enum {keyword!r} is a C++ keyword")
+
+    def test_generated_names_are_not_theme_folders(self):
+        for name in ("skins", "u8", "u16", "u32"):
+            self.expect_theme_error(other_theme(), f"theme folder name {name!r} is a name the "
+                                    "generated headers use", name=name)
+
+    def test_skin_names_are_checked(self):
+        for name, text in (("new", "is a C++ keyword"), ("skins", "is a name the generated"),
+                           ("theme", "is a name the generated")):
+            fixture = self.fixture()
+            fixture.theme("main", main_theme())
+            skins = fixture.path / "skins"
+            shutil.copytree(SKINS, skins)
+            shutil.copytree(skins / "classic", skins / name)
+            fixture.skins = skins
+            self.expect_error(fixture, f"skin folder name {name!r} {text}")
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        skins = fixture.path / "skins"
+        shutil.copytree(SKINS, skins)
+        fixture.skins = skins
+        manifest = skins / "classic" / "skin.json"
+        manifest.write_text('{"enum": "new", "follow": ["pens"], "monitor": [],'
+                            ' "elements": {}}', encoding="utf-8")
+        self.expect_error(fixture, "enum 'new' is a C++ keyword")
+        manifest.write_text('{"enum": "hombre", "follow": ["pens"], "monitor": [],'
+                            ' "elements": {}}', encoding="utf-8")
+        self.expect_error(fixture, "enum Hombre is used by skin classic too, as hombre")
+
+    def test_element_names_are_checked(self):
+        data = png(7, 7, [1] * 49)
+        for name, text in (("new", "is a C++ keyword"), ("skins", "is a name the generated"),
+                           ("NineSlice", "is a name the generated"), ("u8", "is a name the gen")):
+            fixture = self.fixture()
+            fixture.theme("main", main_theme())
+            skins = fixture.path / "skins"
+            shutil.copytree(SKINS, skins)
+            fixture.skins = skins
+            manifest = skins / "classic" / "skin.json"
+            manifest.write_text(json.dumps({
+                "enum": "Classic", "follow": ["pens"], "monitor": [],
+                "elements": {name: {"image": "x.png", "slice": [0, 0, 0, 0], "min": [1, 1]}}}),
+                encoding="utf-8")
+            (skins / "classic" / "x.png").write_bytes(data)
+            self.expect_error(fixture, f"element {name!r} {text}")
+
+    def test_element_cannot_take_the_name_of_an_array(self):
+        data = png(7, 7, [1] * 49)
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        skins = fixture.path / "skins"
+        shutil.copytree(SKINS, skins)
+        fixture.skins = skins
+        manifest = skins / "classic" / "skin.json"
+        element = {"image": "x.png", "slice": [0, 0, 0, 0], "min": [1, 1]}
+        manifest.write_text(json.dumps({
+            "enum": "Classic", "follow": ["pens"], "monitor": [],
+            "elements": {"dot": element, "kDotPixels": element}}), encoding="utf-8")
+        (skins / "classic" / "x.png").write_bytes(data)
+        self.expect_error(fixture, "element kDotPixels has the name of the array of dot")
+
     def test_enum_defaults_to_the_folder_name(self):
         fixture = self.fixture()
         fixture.theme("main", main_theme())
@@ -317,6 +390,10 @@ class MkthemeTest(unittest.TestCase):
     def test_follow_must_suit_the_skin(self):
         self.expect_theme_error(other_theme(skin="os4", follow="pens"),
                                 "follow 'pens' is not one of ['shift', 'fixed'] of skin os4")
+
+    def test_an_empty_follow_is_not_the_default(self):
+        self.expect_theme_error(other_theme(follow=""),
+                                "follow '' is not one of ['pens', 'shift', 'fixed']")
 
     def test_follow_defaults_to_the_skins_first(self):
         fixture = self.fixture()
