@@ -199,7 +199,7 @@ FAULT_TESTS := 1 2 3 4 5
         check-mp check-idle check-copper check-smc check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-nofastmem check-patch-selftest check-patching test \
+        check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage test \
         test-dms iso \
         test-m68k clean
 
@@ -734,6 +734,32 @@ check-bios: image-bios $(IMAGE_BIOS_NOKERN) $(TEST_DISK)
 	    "bios: no VBE, no framebuffer" "Hombre kernel booted" "no framebuffer" "halting"
 	$(BIOS_CHECK) --no-kernel --no-disk "HEPFL" "bios: error: KERNEL.ELF not found" \
 	    "bios: stopped while reading KERNEL.ELF"
+
+# A USB stick on the xHCI controller beside the keyboard, as the only hard
+# disk: its DH0: is found and booted from, and the shell writes a file to
+# it. Under UEFI and the BIOS, then again on a stick of 4096-byte blocks,
+# whose partition sits in a GPT. boot_check.sh writes to a copy of each
+# image, $(BUILD)/boot-check-stick.img, which is read back afterwards.
+USB_WRITE_KEYS := e c h o spc h e j spc shift-less d h 0 shift-dot n o t e ret w h y ret
+
+check-usb-storage: image image-bios $(TEST_HDF) $(TEST_HDF4K) $(ADFTOOL)
+	$(BOOT_CHECK) --no-disk --usb-storage $(TEST_HDF) --keys "$(USB_WRITE_KEYS)" \
+	    "usb: keyboard ready" "usb: storage 0 ready 16448 sectors QEMU QEMU HARDDISK" \
+	    "DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
+	    "startup: ended, returned 0" "shell: builtin echo returned 0" \
+	    "shell: builtin why returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/boot-check-stick.img note)" = "hej"
+	$(BIOS_CHECK) --no-disk --usb-storage $(TEST_HDF) --keys "$(USB_WRITE_KEYS)" \
+	    --absent "panic:" "usb: storage 0 ready 16448 sectors QEMU QEMU HARDDISK" \
+	    "DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
+	    "startup: ended, returned 0" "shell: builtin why returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/boot-check-stick.img note)" = "hej"
+	$(BOOT_CHECK) --no-disk --usb-storage-4k $(TEST_HDF4K) --keys "$(USB_WRITE_KEYS)" \
+	    "usb: storage 0 ready 18560 sectors QEMU QEMU HARDDISK" \
+	    "table GPT, 1 partitions" \
+	    "DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
+	    "startup: ended, returned 0" "shell: builtin why returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/boot-check-stick.img note)" = "hej"
 
 # A machine with one processor starts no others and has no system's lock to
 # take, so make check boots one a few times as well: the shell runs commands,

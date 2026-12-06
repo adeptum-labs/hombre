@@ -67,6 +67,12 @@
 # when that marker shows up on the serial console before the others are
 # all there.
 #
+# --usb-storage <file> implies --usb-kbd and also attaches a copy of the file,
+# $build_dir/boot-check-stick.img, as a USB stick (-device usb-storage) on
+# the same xHCI controller, writable, so a check can look at what the boot
+# wrote to it afterwards. The file itself is never changed.
+# --usb-storage-4k <file> does the same with a stick of 4096-byte blocks.
+#
 # --mouse-after <marker> and --mouse "<commands>" must be given together.
 # --sound <wav> attaches an Intel HD Audio controller with an output codec
 # whose sound QEMU writes to the WAV file <wav>.
@@ -79,7 +85,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--vram] [--absent <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--sound <wav>] [--vram] [--absent <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -107,6 +113,8 @@ disk3_source=
 swappable=false
 hdf=
 hdf_bus=virtio
+usb_storage=
+usb_storage_block=
 no_startup=false
 vram=false
 absent=()
@@ -147,6 +155,13 @@ while [[ ${1:-} == --* ]]; do
             ;;
         --no-ps2) machine_options=,i8042=off ;;
         --usb-kbd) usb_kbd=true ;;
+        --usb-storage|--usb-storage-4k)
+            [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
+            usb_kbd=true
+            usb_storage=$2
+            [[ $1 == --usb-storage-4k ]] && usb_storage_block=4096
+            shift
+            ;;
         --no-startup)
             usb_kbd=true
             no_startup=true
@@ -223,6 +238,20 @@ if [[ $usb_kbd == true ]]; then
 fi
 if [[ $usb_mouse == true ]]; then
     usb_args+=(-device usb-mouse)
+fi
+if [[ -n $usb_storage ]]; then
+    [[ -f $usb_storage ]] || { echo "missing USB stick image $usb_storage" >&2; exit 1; }
+    stick=$build_dir/boot-check-stick.img
+    cp -- "$usb_storage" "$stick"
+    usb_args+=(-drive "if=none,id=stick,format=raw,file=${stick//,/,,}")
+    # usb-storage leaves its disk at 512-byte blocks whatever it is told, so
+    # the 4096-byte stick is a Bulk-Only device with a SCSI disk of its own.
+    if [[ -n $usb_storage_block ]]; then
+        usb_args+=(-device usb-bot,id=stickbot
+                   -device "scsi-hd,bus=stickbot.0,drive=stick,logical_block_size=$usb_storage_block,physical_block_size=$usb_storage_block")
+    else
+        usb_args+=(-device usb-storage,drive=stick)
+    fi
 fi
 if [[ $vram == true ]]; then
     # -global VGA.vgamem_mb would leave the machine without its default
