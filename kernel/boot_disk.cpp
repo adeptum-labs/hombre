@@ -35,6 +35,7 @@
 #include "nvme.hpp"
 #include "ps2.hpp"
 #include "usb_keyboard.hpp"
+#include "usb_storage.hpp"
 
 #include "../common/amiga_fs.hpp"
 #include "../common/boot_disk_kind.hpp"
@@ -887,8 +888,13 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
                                            kMaxHardDisks - hard_disk_slots);
     }
     if (hard_disk_slots < kMaxHardDisks) {
-        nvme_open_disks(mmio, phys_pages, hard_disks + hard_disk_slots,
-                        kMaxHardDisks - hard_disk_slots);
+        hard_disk_slots += nvme_open_disks(mmio, phys_pages, hard_disks + hard_disk_slots,
+                                           kMaxHardDisks - hard_disk_slots);
+    }
+    // USB sticks last: their controllers came up with the keyboard.
+    if (hard_disk_slots < kMaxHardDisks) {
+        usb_storage_open_disks(mmio, phys_pages, hard_disks + hard_disk_slots,
+                               kMaxHardDisks - hard_disk_slots);
     }
     const u32 hard_count =
         hard_disks_mount(hard_disks, kMaxHardDisks, phys_pages, hard_volumes, kMaxHardVolumes,

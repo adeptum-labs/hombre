@@ -1,0 +1,464 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "usb_storage.hpp"
+
+#include "../common/scsi_cdb.hpp"
+#include "../common/serial.hpp"
+#include "../common/spin_lock.hpp"
+#include "../common/usb_bot.hpp"
+#include "../common/usb_msd_sector.hpp"
+#include "clock.hpp"
+#include "percpu.hpp"
+#include "usb_keyboard.hpp"
+
+namespace hombre {
+
+namespace {
+
+constexpr u32 kMaxUsbDisks = 8;
+constexpr u64 kPageBytes = 4096;
+
+// The data buffer of a disk: 64 KiB on a 64 KiB boundary, so a transfer of
+// up to its size is one TRB on xHCI and needs no cutting at all.
+constexpr u32 kDataPages = 16;
+constexpr u32 kDataBytes = kDataPages * kPageBytes;
+// Command and status blocks, sense data and other small transfers go
+// through a page of their own.
+constexpr u32 kSmallBytes = kPageBytes;
+
+// A medium that is still spinning up or being read in by a card reader:
+// 50 tries 100 ms apart.
+constexpr u32 kBecomingReadyRetries = 50;
+constexpr u64 kBecomingReadyDelayUs = 100000;
+// Unit attentions a fresh device reports, power-on reset and medium change,
+// before it answers commands.
+constexpr u32 kAttentionRetries = 4;
+
+constexpr u32 kInquiryBytes = 36;
+constexpr u32 kCapacity16Bytes = 32;
+constexpr u8 kDirectAccessDevice = 0;
+
+// The Bulk-Only transport over a pipe. Buffers inside the disk's data
+// buffer go to the controller as they are; any other buffer is copied
+// through the small page, or through the data buffer when it is larger.
+class PipeTransport {
+public:
+    const UsbPipe* pipe = nullptr;
+    u8* data = nullptr;
+    u64 data_phys = 0;
+    u8* small = nullptr;
+    u64 small_phys = 0;
+
+    u8 bulk_in_endpoint() const { return pipe->bulk_in; }
+    u8 bulk_out_endpoint() const { return pipe->bulk_out; }
+
+    bool bulk_out(const u8* bytes, u32 length) {
+        u64 phys = 0;
+        if (!place(bytes, length, phys, true)) {
+            return false;
+        }
+        u32 sent = 0;
+        return pipe->bulk(pipe->ctx, false, phys, length, sent) == UsbXfer::Ok && sent == length;
+    }
+
+    TransportResult bulk_in(u8* out, u32 length, u32& got) {
+        got = 0;
+        u64 phys = 0;
+        if (!place(out, length, phys, false)) {
+            return TransportResult::Error;
+        }
+        const UsbXfer result = pipe->bulk(pipe->ctx, true, phys, length, got);
+        if (got > length) {
+            got = length;
+        }
+        if (result == UsbXfer::Stall) {
+            return TransportResult::Stall;
+        }
+        if (result != UsbXfer::Ok) {
+            return TransportResult::Error;
+        }
+        const u8* bounce = bounce_of(out, length);
+        if (bounce != nullptr && got != 0) {
+            __builtin_memcpy(out, bounce, got);
+        }
+        return TransportResult::Ok;
+    }
+
+    bool clear_halt(u8 endpoint) { return pipe->clear_halt(pipe->ctx, endpoint); }
+
+    // Bulk-Only Mass Storage Reset, then the halts of both endpoints
+    // cleared, in the order the class specification gives.
+    bool reset_recovery() {
+        u32 moved = 0;
+        const bool reset = pipe->control(pipe->ctx, bulk_only_mass_storage_reset(pipe->interface_number),
+                                         nullptr, moved) == UsbXfer::Ok;
+        const bool in = clear_halt(pipe->bulk_in);
+        const bool out = clear_halt(pipe->bulk_out);
+        return reset && in && out;
+    }
+
+private:
+    bool inside_data(const u8* bytes, u32 length) const {
+        return bytes >= data && length <= kDataBytes &&
+               static_cast<u64>(bytes - data) <= kDataBytes - length;
+    }
+
+    // The bounce buffer `bytes` goes through, or null when the controller
+    // reaches it directly.
+    const u8* bounce_of(const u8* bytes, u32 length) const {
+        if (inside_data(bytes, length)) {
+            return nullptr;
+        }
+        return length <= kSmallBytes ? small : data;
+    }
+
+    bool place(const u8* bytes, u32 length, u64& phys, bool copy) {
+        if (length == 0) {
+            phys = small_phys;
+            return true;
+        }
+        if (bytes == nullptr || length > kDataBytes || length > pipe->max_bulk) {
+            return false;
+        }
+        if (inside_data(bytes, length)) {
+            phys = data_phys + static_cast<u64>(bytes - data);
+            return true;
+        }
+        u8* bounce = length <= kSmallBytes ? small : data;
+        phys = length <= kSmallBytes ? small_phys : data_phys;
+        if (copy) {
+            __builtin_memcpy(bounce, bytes, length);
+        }
+        return true;
+    }
+};
+
+struct UsbDisk;
+
+// The native blocks of a disk, for the 512-byte sector adapter.
+struct UsbBlocks {
+    UsbDisk* disk = nullptr;
+
+    bool read_blocks(u64 lba, u32 count, u8* out);
+    bool write_blocks(u64 lba, u32 count, const u8* in);
+};
+
+struct UsbDisk {
+    UsbPipe pipe{};
+    PipeTransport transport{};
+    u32 number = 0;
+    u32 tag = 1;
+    u8 lun = 0;
+    u32 block_size = 0;
+    u64 last_lba = 0;
+    // One command at a time on a device, from whichever processor.
+    SpinLock busy{};
+    UsbBlocks blocks{};
+    MsdSectorAdapter<UsbBlocks> sectors{};
+};
+
+constinit UsbDisk disks[kMaxUsbDisks];
+constinit u32 disks_opened = 0;
+
+void wait_becoming_ready() {
+    delay_us(kBecomingReadyDelayUs);
+}
+
+// Runs one SCSI command, with the sense data asked for when it fails. Each
+// command takes fresh tags: the runner numbers its own retries and sense
+// requests up from the tag given.
+ScsiRunResult run(UsbDisk& disk, const Cdb& cdb, u8* data, u32 length, DataDirection direction,
+                  u32 retries) {
+    const u32 tag = disk.tag;
+    disk.tag += 2 * (retries + 1) + 2;
+    return run_scsi_with_sense(disk.transport, disk.lun, cdb, data, length, direction, tag,
+                               retries, &wait_becoming_ready);
+}
+
+// As run, but a unit attention, which only says something changed since the
+// last command, is passed over by asking again.
+ScsiRunResult run_past_attention(UsbDisk& disk, const Cdb& cdb, u8* data, u32 length,
+                                 DataDirection direction, u32 retries) {
+    ScsiRunResult result{};
+    for (u32 attempt = 0; attempt <= kAttentionRetries; ++attempt) {
+        result = run(disk, cdb, data, length, direction, retries);
+        if (result.status != BotStatus::Failed || result.sense != SenseClass::UnitAttention) {
+            break;
+        }
+    }
+    return result;
+}
+
+// A 10-byte command reaches blocks up to 2^32 - 1; past them the 16-byte
+// ones are used.
+bool needs16(u64 lba, u32 count) {
+    return lba + count - 1 > 0xFFFFFFFFull;
+}
+
+// Several blocks per command would plug in here, through a multi-sector
+// callback of SectorDevice: the data buffer holds kDataBytes, so one READ
+// can move up to 128 sectors of 512 bytes with no other change. Today the
+// adapter asks for one native block at a time.
+bool UsbBlocks::read_blocks(u64 lba, u32 count, u8* out) {
+    UsbDisk& d = *disk;
+    const u64 bytes = static_cast<u64>(count) * d.block_size;
+    if (count == 0 || bytes > kDataBytes || lba > d.last_lba || count - 1 > d.last_lba - lba) {
+        return false;
+    }
+    const Cdb cdb = needs16(lba, count) ? build_read16(lba, count)
+                                         : build_read10(static_cast<u32>(lba),
+                                                        static_cast<u16>(count));
+    const ScsiRunResult result = run_past_attention(d, cdb, d.transport.data,
+                                                    static_cast<u32>(bytes), DataDirection::In, 0);
+    if (result.status != BotStatus::Ok || result.residue != 0) {
+        return false;
+    }
+    __builtin_memcpy(out, d.transport.data, bytes);
+    return true;
+}
+
+bool UsbBlocks::write_blocks(u64 lba, u32 count, const u8* in) {
+    UsbDisk& d = *disk;
+    const u64 bytes = static_cast<u64>(count) * d.block_size;
+    if (count == 0 || bytes > kDataBytes || lba > d.last_lba || count - 1 > d.last_lba - lba) {
+        return false;
+    }
+    __builtin_memcpy(d.transport.data, in, bytes);
+    const Cdb cdb = needs16(lba, count) ? build_write16(lba, count)
+                                         : build_write10(static_cast<u32>(lba),
+                                                         static_cast<u16>(count));
+    const ScsiRunResult result = run_past_attention(d, cdb, d.transport.data,
+                                                    static_cast<u32>(bytes), DataDirection::Out, 0);
+    return result.status == BotStatus::Ok && result.residue == 0;
+}
+
+class Busy {
+public:
+    explicit Busy(UsbDisk& disk) : disk_(disk) { disk_.busy.lock(this_cpu().cpu_id); }
+    ~Busy() { disk_.busy.unlock(); }
+    Busy(const Busy&) = delete;
+    Busy& operator=(const Busy&) = delete;
+
+private:
+    UsbDisk& disk_;
+};
+
+bool read_sector(void* ctx, u64 sector, u8* out) {
+    UsbDisk& disk = *static_cast<UsbDisk*>(ctx);
+    const Busy busy(disk);
+    return disk.sectors.read(sector, out);
+}
+
+bool write_sector(void* ctx, u64 sector, const u8* data) {
+    UsbDisk& disk = *static_cast<UsbDisk*>(ctx);
+    const Busy busy(disk);
+    return disk.sectors.write(sector, data);
+}
+
+// SYNCHRONIZE CACHE puts what the device keeps in its own cache on the
+// medium. Many sticks write through and refuse the command; that is no
+// failure.
+bool flush(void* ctx) {
+    UsbDisk& disk = *static_cast<UsbDisk*>(ctx);
+    const Busy busy(disk);
+    run_past_attention(disk, build_synchronize_cache10(0, 0), nullptr, 0, DataDirection::Out, 0);
+    return true;
+}
+
+void write_prefix(u32 number) {
+    serial::write("usb: storage ");
+    serial::write_dec(number);
+}
+
+u32 fail(u32 number, const char* reason) {
+    write_prefix(number);
+    serial::write(": ");
+    serial::write(reason);
+    serial::write_char('\n');
+    return 0;
+}
+
+// Asks the device what it is. The standard INQUIRY reply is 36 bytes, and
+// some devices misbehave when asked for more; but many give an additional
+// length that counts bytes beyond those 36, which the parser takes as a
+// reply cut short. The first 36 bytes are all that is read here, so such a
+// reply is read as if it had ended there.
+bool inquire(UsbDisk& disk, Inquiry& inquiry) {
+    u8* reply = disk.transport.data;
+    __builtin_memset(reply, 0, kInquiryBytes);
+    const ScsiRunResult result =
+        run_past_attention(disk, build_inquiry(kInquiryBytes), reply, kInquiryBytes,
+                           DataDirection::In, 0);
+    if (result.status != BotStatus::Ok || result.residue > kInquiryBytes) {
+        return false;
+    }
+    const u32 got = kInquiryBytes - result.residue;
+    if (parse_inquiry(reply, got, inquiry)) {
+        return true;
+    }
+    if (got < kInquiryBytes) {
+        return false;
+    }
+    reply[4] = static_cast<u8>(kInquiryBytes - 5);
+    return parse_inquiry(reply, got, inquiry);
+}
+
+// Waits for the medium. Returns null when it is ready, else why not.
+const char* wait_ready(UsbDisk& disk) {
+    const ScsiRunResult result = run_past_attention(disk, build_test_unit_ready(), nullptr, 0,
+                                                    DataDirection::Out, kBecomingReadyRetries);
+    if (result.status == BotStatus::Ok) {
+        return nullptr;
+    }
+    if (result.status != BotStatus::Failed) {
+        return "test unit ready failed";
+    }
+    if (result.sense == SenseClass::NotReadyNoMedium) {
+        return "no medium";
+    }
+    return "medium not ready";
+}
+
+// READ CAPACITY(10), and READ CAPACITY(16) for a medium too large for it.
+// Returns null when the size is known, else why not.
+const char* read_capacity(UsbDisk& disk) {
+    u8* reply = disk.transport.data;
+    __builtin_memset(reply, 0, kCapacity16Bytes);
+    ScsiRunResult result =
+        run_past_attention(disk, build_read_capacity10(), reply, 8, DataDirection::In, 0);
+    Capacity10 capacity10;
+    if (result.status != BotStatus::Ok || result.residue != 0 ||
+        !parse_capacity10(reply, 8, capacity10)) {
+        return "read capacity failed";
+    }
+    disk.last_lba = capacity10.last_lba;
+    disk.block_size = capacity10.block_size;
+    if (capacity10.last_lba != 0xFFFFFFFFu) {
+        return nullptr;
+    }
+    __builtin_memset(reply, 0, kCapacity16Bytes);
+    result = run_past_attention(disk, build_read_capacity16(), reply, kCapacity16Bytes,
+                                DataDirection::In, 0);
+    Capacity16 capacity16;
+    if (result.status != BotStatus::Ok || result.residue > kCapacity16Bytes ||
+        !parse_capacity16(reply, kCapacity16Bytes - result.residue, capacity16)) {
+        return "read capacity(16) failed";
+    }
+    disk.last_lba = capacity16.last_lba;
+    disk.block_size = capacity16.block_size;
+    return nullptr;
+}
+
+// Brings one device up as a disk. Returns 1 when `out` was filled.
+u32 open_one(const UsbPipe& pipe, PhysAllocator& pages, Disk& out) {
+    const u32 number = disks_opened;
+    if (number >= kMaxUsbDisks) {
+        return fail(number, "too many devices");
+    }
+    ++disks_opened;
+    UsbDisk& disk = disks[number];
+    disk.number = number;
+    disk.pipe = pipe;
+    disk.lun = 0;
+    disk.tag = 1;
+
+    // The buffers sit where the controller can reach them: below its DMA
+    // limit, the data buffer on a 64 KiB boundary.
+    const u64 data_phys = pages.alloc_pages_aligned(kDataPages, kDataPages);
+    const u64 small_phys = pages.alloc_pages(1);
+    if (data_phys == 0 || small_phys == 0) {
+        return fail(number, "no memory");
+    }
+    if (data_phys + kDataBytes > pipe.dma_limit || small_phys + kPageBytes > pipe.dma_limit) {
+        return fail(number, "no memory the controller reaches");
+    }
+    disk.transport.pipe = &disk.pipe;
+    disk.transport.data = pages.to_ptr(data_phys);
+    disk.transport.data_phys = data_phys;
+    disk.transport.small = pages.to_ptr(small_phys);
+    disk.transport.small_phys = small_phys;
+
+    Inquiry inquiry;
+    if (!inquire(disk, inquiry)) {
+        return fail(number, "inquiry failed");
+    }
+    if (inquiry.peripheral_device_type != kDirectAccessDevice) {
+        return fail(number, "not a direct access device");
+    }
+    if (const char* reason = wait_ready(disk)) {
+        return fail(number, reason);
+    }
+    if (const char* reason = read_capacity(disk)) {
+        return fail(number, reason);
+    }
+    disk.blocks.disk = &disk;
+    if (!disk.sectors.init(disk.blocks, disk.last_lba, disk.block_size)) {
+        write_prefix(number);
+        serial::write(": block size ");
+        serial::write_dec(disk.block_size);
+        serial::write(" not supported\n");
+        return 0;
+    }
+
+    out = Disk{};
+    out.dev.ctx = &disk;
+    out.dev.read = &read_sector;
+    out.dev.write = &write_sector;
+    out.dev.flush = &flush;
+    out.sectors = disk.sectors.sectors();
+    out.lba_bytes = disk.block_size;
+    // Write protection shows as a failed write; MODE SENSE, which would tell
+    // it in advance, is one of the commands cheap sticks get wrong.
+    out.read_only = false;
+    out.kind = "usb";
+
+    write_prefix(number);
+    serial::write(" ready ");
+    serial::write_dec(out.sectors);
+    serial::write(" sectors ");
+    serial::write(inquiry.vendor);
+    serial::write_char(' ');
+    serial::write(inquiry.product);
+    serial::write_char('\n');
+    return 1;
+}
+
+}
+
+u32 usb_storage_open_pipes(const UsbPipe* pipes, u32 count, PhysAllocator& pages, Disk* out,
+                           u32 max) {
+    u32 stored = 0;
+    for (u32 i = 0; i < count && stored < max; ++i) {
+        stored += open_one(pipes[i], pages, out[stored]);
+    }
+    return stored;
+}
+
+u32 usb_storage_open_disks(MmioMapper&, PhysAllocator& pages, Disk* out, u32 max) {
+    UsbPipe pipes[kMaxUsbDisks];
+    const u32 count = usb_storage_pipes(pipes, kMaxUsbDisks);
+    return usb_storage_open_pipes(pipes, count, pages, out, max);
+}
+
+}
