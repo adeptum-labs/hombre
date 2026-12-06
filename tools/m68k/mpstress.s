@@ -28,6 +28,10 @@
 |    all. Each addition takes a while between its load and its store. Every
 |    long but the last must come out exact. Each round also allocates and
 |    frees memory.
+|  - Under LockDosList the workers also add one to two longs in turn, a
+|    while apart, and under Forbid alone, by the call and inline, they look
+|    whether the two are the same. A Forbid must never find them apart, as
+|    on AmigaOS, where LockDosList forbids.
 |  - A task and its parent wake each other with signals ECHOES times.
 |  - A task that spins is removed, and must count no further.
 
@@ -148,6 +152,12 @@ _start:
         check_total count_semaphore, msg_semaphore_ok, msg_semaphore_wrong
         check_total count_inline, msg_inline_ok, msg_inline_wrong
         check_total count_doslist, msg_doslist_ok, msg_doslist_wrong
+        lea     msg_pair_ok(%pc),%a0
+        tst.l   pair_apart
+        beq.s   5f
+        lea     msg_pair_wrong(%pc),%a0
+        moveq   #RETURN_FAIL,%d7
+5:      bsr     print
         check_total count_bset, msg_bset_ok, msg_bset_wrong
         lea     msg_unguarded_whole(%pc),%a0
         cmpi.l  #TOTAL,count_unguarded
@@ -270,6 +280,7 @@ worker:
         move.l  #ROUNDS,%d2
 1:      jsr     Forbid(%a6)
         add_one count_forbid
+        bsr     look_at_pair
         jsr     Permit(%a6)
 
         jsr     Disable(%a6)
@@ -284,12 +295,17 @@ worker:
 
         addq.b  #1,TDNestCnt(%a6)
         add_one count_inline
+        bsr     look_at_pair
         jsr     Permit(%a6)
 
         movea.l dos_base,%a6
         moveq   #LDF_WRITE_DEVICES,%d1
         jsr     LockDosList(%a6)
         add_one count_doslist
+        addq.l  #1,pair_first
+        moveq   #99,%d1
+5:      dbra    %d1,5b
+        addq.l  #1,pair_second
         moveq   #LDF_WRITE_DEVICES,%d1
         jsr     UnLockDosList(%a6)
         movea.l 4.w,%a6
@@ -318,6 +334,14 @@ worker:
         move.l  #SIGBREAKF_CTRL_E,%d0
         jsr     Signal(%a6)
         rts
+
+| Counts it when the two longs a DOS list writer changes are apart.
+look_at_pair:
+        move.l  pair_first,%d0
+        cmp.l   pair_second,%d0
+        beq.s   1f
+        addq.l  #1,pair_apart
+1:      rts
 
 echo:
         movea.l 4.w,%a6
@@ -367,6 +391,8 @@ msg_inline_ok:          .asciz  "mpstress: inline forbid total ok\n"
 msg_inline_wrong:       .asciz  "mpstress: inline forbid total wrong\n"
 msg_doslist_ok:         .asciz  "mpstress: dos list total ok\n"
 msg_doslist_wrong:      .asciz  "mpstress: dos list total wrong\n"
+msg_pair_ok:            .asciz  "mpstress: dos list under forbid total ok\n"
+msg_pair_wrong:         .asciz  "mpstress: dos list under forbid total wrong\n"
 msg_bset_ok:            .asciz  "mpstress: bset lock total ok\n"
 msg_bset_wrong:         .asciz  "mpstress: bset lock total wrong\n"
 msg_unguarded_whole:    .asciz  "mpstress: unguarded total whole\n"
@@ -397,6 +423,9 @@ count_semaphore: .long  0
 count_inline:   .long   0
 count_doslist:  .long   0
 count_bset:     .long   0
+pair_first:     .long   0
+pair_second:    .long   0
+pair_apart:     .long   0
 count_unguarded: .long  0
 echoed:         .long   0
 spins:          .long   0

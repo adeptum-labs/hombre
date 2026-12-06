@@ -1033,7 +1033,8 @@ MP_STRESS_ABSENT := --absent "panic:" --absent "watchdog:" --absent "total wrong
                     --absent "signals wrong" --absent "removed task wrong"
 MP_STRESS_MARKERS := "mpstress: forbid total ok" "mpstress: disable total ok" \
                      "mpstress: semaphore total ok" "mpstress: inline forbid total ok" \
-                     "mpstress: dos list total ok" "mpstress: bset lock total ok" \
+                     "mpstress: dos list total ok" "mpstress: dos list under forbid total ok" \
+                     "mpstress: bset lock total ok" \
                      "mpstress: signals ok" "mpstress: removed task stopped" \
                      "mpstress: done" "m68k: C:mpstress returned 0"
 MP_TYPE_STRESS := sendkey m;sendkey p;sendkey s;sendkey t;sendkey r;sendkey e;sendkey s;sendkey s;sendkey ret
