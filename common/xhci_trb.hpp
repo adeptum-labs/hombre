@@ -48,10 +48,12 @@ inline constexpr u32 kTrbDataStage = 3;
 inline constexpr u32 kTrbStatusStage = 4;
 inline constexpr u32 kTrbLink = 6;
 inline constexpr u32 kTrbEnableSlot = 9;
+inline constexpr u32 kTrbDisableSlot = 10;
 inline constexpr u32 kTrbAddressDevice = 11;
 inline constexpr u32 kTrbConfigureEndpoint = 12;
 inline constexpr u32 kTrbEvaluateContext = 13;
 inline constexpr u32 kTrbResetEndpoint = 14;
+inline constexpr u32 kTrbStopEndpoint = 15;
 inline constexpr u32 kTrbSetTrDequeuePointer = 16;
 inline constexpr u32 kTrbNoOpCommand = 23;
 inline constexpr u32 kTrbTransferEvent = 32;
@@ -60,6 +62,8 @@ inline constexpr u32 kTrbPortStatusChangeEvent = 34;
 
 inline constexpr u32 kTrbCycle = 1u << 0;
 inline constexpr u32 kTrbToggleCycle = 1u << 1;
+inline constexpr u32 kTrbIsp = 1u << 2;
+inline constexpr u32 kTrbChain = 1u << 4;
 inline constexpr u32 kTrbIoc = 1u << 5;
 inline constexpr u32 kTrbIdt = 1u << 6;
 inline constexpr u32 kTrbBlockSetAddressRequest = 1u << 9;
@@ -67,6 +71,12 @@ inline constexpr u32 kTrbTypeShift = 10;
 inline constexpr u32 kTrbTypeMask = 0x3Fu;
 inline constexpr u32 kTrbDirection = 1u << 16;
 inline constexpr u32 kTrbSlotShift = 24;
+
+// Completion codes of the events the driver tells apart.
+inline constexpr u32 kCompletionSuccess = 1;
+inline constexpr u32 kCompletionStall = 6;
+inline constexpr u32 kCompletionShortPacket = 13;
+inline constexpr u32 kCompletionContextState = 19;
 
 // The setup stage carries the eight byte setup packet as immediate data.
 inline constexpr u32 kSetupPacketSize = 8;
@@ -81,6 +91,10 @@ constexpr Trb make_noop_command() {
 
 constexpr Trb make_enable_slot() {
     return {0, 0, kTrbEnableSlot << kTrbTypeShift};
+}
+
+constexpr Trb make_disable_slot(u8 slot) {
+    return {0, 0, (static_cast<u32>(slot) << kTrbSlotShift) | (kTrbDisableSlot << kTrbTypeShift)};
 }
 
 constexpr Trb make_address_device(u64 input_context, u8 slot, bool bsr) {
@@ -104,6 +118,12 @@ constexpr Trb make_reset_endpoint(u8 slot, u8 endpoint) {
     return {0, 0,
             (static_cast<u32>(slot) << kTrbSlotShift) |
                 (static_cast<u32>(endpoint) << 16) | (kTrbResetEndpoint << kTrbTypeShift)};
+}
+
+constexpr Trb make_stop_endpoint(u8 slot, u8 endpoint) {
+    return {0, 0,
+            (static_cast<u32>(slot) << kTrbSlotShift) |
+                (static_cast<u32>(endpoint) << 16) | (kTrbStopEndpoint << kTrbTypeShift)};
 }
 
 constexpr Trb make_set_tr_dequeue_pointer(u64 dequeue, u8 slot, u8 endpoint) {
@@ -164,7 +184,9 @@ inline bool report_buffer_index(u64 address, u64 first, u32 stride, u32 count, u
 
 // The producer side of a command or transfer ring. The last slot holds a Link
 // TRB back to the start, so only the other slots carry work, and the producer
-// cycle flips each time the Link TRB is written.
+// cycle flips each time the Link TRB is written. A Link TRB written right
+// after a TRB with the chain bit carries the chain bit too, as a Link TRB in
+// the middle of a TD must.
 class ProducerRing {
 public:
     // base is where the host writes the ring; base_physical is the address
@@ -183,7 +205,9 @@ public:
         }
         write(base_[index_], with_cycle(trb));
         if (++index_ == trbs_ - 1) {
-            write(base_[index_], with_cycle(make_link(base_physical_, true)));
+            Trb link = make_link(base_physical_, true);
+            link.control |= trb.control & kTrbChain;
+            write(base_[index_], with_cycle(link));
             index_ = 0;
             cycle_ = !cycle_;
         }
@@ -191,6 +215,13 @@ public:
     }
 
     u64 enqueue_index() const { return index_; }
+
+    u32 trb_count() const { return trbs_; }
+
+    u64 base_physical() const { return base_physical_; }
+
+    // The address the controller reads the TRB at `index` at.
+    u64 physical_of(u64 index) const { return base_physical_ + index * sizeof(Trb); }
 
     bool cycle() const { return cycle_; }
 
