@@ -479,9 +479,18 @@ void start_floppy_units() {
     }
 }
 
+// A warm restart, run from the timer interrupt, may stop this code anywhere
+// and read the drive (boot_disk_warm_drives): the image goes out first, the
+// source is set, and the image comes back with its data pointer last, so the
+// restart sees either no image or the new one with its own source.
 void remember_image(u32 n, const Image& image, i32 source = kSourceDevice) {
-    drive_images[n] = image;
-    image_sources[n] = source;
+    Image& kept = drive_images[n];
+    __atomic_store_n(&kept.data, nullptr, __ATOMIC_RELEASE);
+    __atomic_store_n(&image_sources[n], source, __ATOMIC_RELEASE);
+    kept.bytes = image.bytes;
+    kept.phys = image.phys;
+    kept.pages = image.pages;
+    __atomic_store_n(&kept.data, image.data, __ATOMIC_RELEASE);
     ++image_changes[n];
     set_floppy_unit(n);
     set_floppy_model_image(n, image.data, static_cast<u32>(image.bytes));
@@ -490,8 +499,10 @@ void remember_image(u32 n, const Image& image, i32 source = kSourceDevice) {
 void forget_image(PhysAllocator& phys_pages, u32 n) {
     set_floppy_model_image(n, nullptr, 0);
     const Image old = drive_images[n];
+    // The data pointer first, as remember_image orders it.
+    __atomic_store_n(&drive_images[n].data, nullptr, __ATOMIC_RELEASE);
     drive_images[n] = Image{};
-    image_sources[n] = kSourceDevice;
+    __atomic_store_n(&image_sources[n], kSourceDevice, __ATOMIC_RELEASE);
     ++image_changes[n];
     set_floppy_unit(n);
     free_image(phys_pages, old);
@@ -1175,12 +1186,13 @@ void boot_disk_warm_drives(warm_boot::DriveState (&out)[kBootInfoDrives]) {
         warm_boot::DriveState& drive = out[n];
         drive = warm_boot::DriveState{};
         const Image& image = drive_images[n];
-        if (image.data == nullptr || image.phys == 0) {
+        if (__atomic_load_n(&image.data, __ATOMIC_ACQUIRE) == nullptr || image.phys == 0) {
             continue;
         }
+        const i32 source = __atomic_load_n(&image_sources[n], __ATOMIC_ACQUIRE);
         drive.has_image = true;
-        drive.boot_file = image_sources[n] >= 0 ? image_sources[n] : -1;
-        drive.from_device = image_sources[n] == kSourceDevice;
+        drive.boot_file = source >= 0 ? source : -1;
+        drive.from_device = source == kSourceDevice;
         drive.phys = image.phys;
         drive.pages = image.pages;
         drive.bytes = image.bytes;
