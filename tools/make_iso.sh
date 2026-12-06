@@ -42,17 +42,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
+[[ $(stat -c %s "$stage1") -le $boot_code_bytes ]] ||
+    { echo "$stage1 is larger than $boot_code_bytes bytes" >&2; exit 1; }
+
 cp "$bios_image" "$work/hombre-bios.img"
 dd if="$stage1" of="$work/hombre-bios.img" bs=1 count=$boot_code_bytes conv=notrunc status=none
 
 # A BIOS takes the emulated disk's geometry from the partition entry's CHS
-# fields. 64 heads of 32 sectors make 1 MiB cylinders, so the partition ends
-# on one and the whole disk can be read: it starts at 2/0/1, ends at 63/63/32.
+# fields. 64 heads of 32 sectors make 1 MiB cylinders. The partition starts
+# at sector 2048, which is cylinder 1, head 0, sector 1, and ends on the
+# image's last cylinder, head and sector.
 put_bytes() {
     printf "$2" | dd of="$work/hombre-bios.img" bs=1 seek="$1" conv=notrunc status=none
 }
-put_bytes 447 '\x00\x01\x02'
-put_bytes 451 '\x3f\x20\x3f'
+image_bytes=$(stat -c %s "$bios_image")
+[[ $((image_bytes % 1048576)) -eq 0 ]] ||
+    { echo "$bios_image is not a whole number of MiB" >&2; exit 1; }
+cylinders=$((image_bytes / 1048576))
+[[ $cylinders -ge 2 && $cylinders -le 1024 ]] ||
+    { echo "$bios_image must hold between 2 and 1024 MiB" >&2; exit 1; }
+end_cylinder=$((cylinders - 1))
+end_sector=$((32 | ((end_cylinder >> 8) << 6)))
+printf -v end_chs '\\x%02x\\x%02x\\x%02x' 63 "$end_sector" $((end_cylinder & 0xFF))
+put_bytes 447 '\x00\x01\x01'
+put_bytes 451 "$end_chs"
 
 esp_end_sector=$(LC_ALL=C sgdisk -i 1 "$uefi_image" | awk '/^Last sector:/ {print $3}')
 dd if="$uefi_image" of="$work/efi.img" bs=512 skip=$esp_start_sector \
