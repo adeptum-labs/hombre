@@ -170,19 +170,43 @@ COMMON_KOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/%.o)
 COMMON_HOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/host/%.o)
 
 # The theme pictures and colours, and the constexpr headers built from them.
-THEME_MANIFESTS := $(wildcard themes/*/theme.json)
-THEME_PICTURES  := $(wildcard themes/*/*.png)
+# EXTRA_THEMES names more folders of theme folders. mktheme runs when a file
+# or a folder of the themes and skins changes, which is how an added or
+# removed theme or picture shows. It writes a header only when the text
+# changed, so a change that leaves a header alone rebuilds nothing; the
+# objects that read a header find it in their -MMD dependencies and wait
+# for the stamp through an order-only prerequisite.
+EXTRA_THEMES    ?=
+THEME_ROOTS     := themes $(EXTRA_THEMES)
+THEME_STAMP     := $(BUILD)/themes.stamp
 THEME_HEADER    := $(BUILD)/chrome_themes.hpp
 THEME_COLOURS   := $(BUILD)/theme_colours.hpp
+THEME_LIST      := $(BUILD)/theme_list.hpp
+THEME_NAMES     := $(BUILD)/theme_names.hpp
+THEME_HEADERS   := $(THEME_HEADER) $(THEME_COLOURS) $(THEME_LIST) $(THEME_NAMES)
+THEME_DIRS      := skins themes $(EXTRA_THEMES) \
+                   $(wildcard skins/*/) $(foreach r,$(THEME_ROOTS),$(wildcard $(r)/*/))
+THEME_INPUTS    := themes/defaults.json $(wildcard skins/*/skin.json skins/*/*.png) \
+                   $(foreach r,$(THEME_ROOTS),$(wildcard $(r)/*/theme.json $(r)/*/*.png))
+MKTHEME         := python3 -I tools/mktheme.py $(foreach r,$(THEME_ROOTS),--themes $(r)) \
+                   --out $(THEME_HEADER) --colours $(THEME_COLOURS) \
+                   --list $(THEME_LIST) --names $(THEME_NAMES)
 
-$(THEME_HEADER) $(THEME_COLOURS) &: tools/mktheme.py common/libs/chrome_palette.hpp \
-                                    $(THEME_MANIFESTS) $(THEME_PICTURES)
+$(THEME_STAMP): tools/mktheme.py common/libs/chrome_palette.hpp $(THEME_INPUTS) $(THEME_DIRS)
 	@mkdir -p $(@D)
-	python3 -I tools/mktheme.py --out $(THEME_HEADER) --colours $(THEME_COLOURS)
+	$(MKTHEME)
+	@touch $@
 
-$(BUILD)/common/libs/chrome_skins.o $(BUILD)/host/common/libs/chrome_skins.o \
-    $(BUILD)/common/libs/chrome_paint.o $(BUILD)/host/common/libs/chrome_paint.o: \
-    $(THEME_HEADER)
+# The headers are as new as the stamp, or newer. One that mktheme left alone
+# keeps its time, and so rebuilds nothing. One that is gone is written again.
+$(THEME_HEADERS) &: $(THEME_STAMP)
+	@test -f $(THEME_HEADER) -a -f $(THEME_COLOURS) -a -f $(THEME_LIST) \
+	    -a -f $(THEME_NAMES) || $(MKTHEME)
+
+.PHONY: theme-check
+theme-check:
+	python3 -I tools/mktheme.py --check $(foreach r,$(THEME_ROOTS),--themes $(r))
+	python3 -I tests/mktheme_test.py
 
 # The PNG and JPEG decoder lives below common/image/, outside the COMMON_SRC
 # glob. Its C parts build once per target; the kernel additionally gets the
@@ -244,7 +268,7 @@ $(BUILD)/bios/mem.o: common/mem.cpp
 	@mkdir -p $(@D)
 	$(KCXX) $(BIOS_CXXFLAGS) $(KMEMFLAGS) -c $< -o $@
 
-$(filter-out %/mem.o,$(KERNEL_OBJ)): $(BUILD)/%.o: %.cpp $(THEME_COLOURS)
+$(filter-out %/mem.o,$(KERNEL_OBJ)): $(BUILD)/%.o: %.cpp | $(THEME_STAMP)
 	@mkdir -p $(@D)
 	$(KCXX) $(KCXXFLAGS) -c $< -o $@
 
@@ -1617,12 +1641,11 @@ HOSTCFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined 
 TEST_SRC     := $(wildcard tests/test_*.cpp)
 TEST_BIN     := $(TEST_SRC:tests/%.cpp=$(BUILD)/tests/%)
 
-$(BUILD)/host/common/%.o: common/%.cpp $(THEME_COLOURS)
+$(BUILD)/host/common/%.o: common/%.cpp | $(THEME_STAMP)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) -c $< -o $@
 
-$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(THEME_HEADER) \
-                  $(THEME_COLOURS)
+$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) | $(THEME_STAMP)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
 
@@ -1639,7 +1662,7 @@ $(BUILD)/tests/test_patch_abi: tests/test_patch_abi.cpp $(BUILD)/host/tests/abi_
 
 # The test of the test disk needs the disk itself, which it finds through
 # the environment.
-test: check-patching $(TEST_BIN) $(TEST_DISK)
+test: check-patching theme-check $(TEST_BIN) $(TEST_DISK)
 	@for t in $(TEST_BIN); do HOMBRE_TEST_DISK="$(TEST_DISK)" $$t || exit 1; done
 
 # No library function can be bypassed unnoticed, and the register lists of
