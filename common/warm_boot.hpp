@@ -372,15 +372,34 @@ inline u64 loader_leaf(u64 entry) {
 }
 
 using TablePtr = u64* (*)(void* ctx, u64 phys);
+using LoaderPage = bool (*)(void* ctx, u64 phys);
+
+// The physical page the loader's tables map at the 2 MiB page `virt`, or
+// ~0 for an address the loader maps nothing at: the direct map maps phys
+// at kDirectMapBase + phys, the kernel window the first kKernelWindowSize
+// bytes at kKernelBase.
+inline u64 loader_target(u64 virt) {
+    if (virt >= kKernelBase) {
+        return virt - kKernelBase < kKernelWindowSize ? virt - kKernelBase : ~0ull;
+    }
+    return virt >= kDirectMapBase ? virt - kDirectMapBase : ~0ull;
+}
 
 // Puts every 2 MiB leaf of the tables that the upper half of `pml4` (the
-// loader's root as it was handed over) reaches back to loader_leaf. The
-// loader maps the direct map and the kernel window with 2 MiB pages only, and
-// the kernel adds its own windows under PML4 entries of their own, which the
-// restart drops with the rest of the root. A table that holds anything else,
-// a 1 GiB page or a 4 KiB page table, was not built by a loader: the tables
-// are then left as they are and false comes back.
-inline bool scrub_loader_tables(const u64* pml4, TablePtr to_ptr, void* ctx) {
+// loader's root as it was handed over) reaches back to loader_leaf, so the
+// next kernel can be entered on the loader's tables again.
+//
+// Only tables the loader built are accepted: every PDPT and PD must lie in
+// a page loader_page says the loader handed over, and every leaf must be a
+// 2 MiB page that maps what the loader maps at its address. The kernel adds
+// its own windows under PML4 entries of their own, which the restart drops
+// with the rest of the root, and only changes the attributes of the loader's
+// leaves; anything else (a table the kernel allocated, which the next
+// kernel reuses, a 1 GiB or 4 KiB page, a leaf that maps other memory) means
+// the tables are not what this code expects. Then nothing is changed and
+// false comes back.
+inline bool scrub_loader_tables(const u64* pml4, TablePtr to_ptr, LoaderPage loader_page,
+                                void* ctx) {
     using namespace paging_detail;
     constexpr u32 kEntries = 512;
     // Checked first, so that a refusal changes nothing.
@@ -389,7 +408,8 @@ inline bool scrub_loader_tables(const u64* pml4, TablePtr to_ptr, void* ctx) {
             if ((pml4[i] & Present) == 0) {
                 continue;
             }
-            u64* pdpt = to_ptr(ctx, pml4[i] & table_addr_mask);
+            const u64 pdpt_phys = pml4[i] & table_addr_mask;
+            u64* pdpt = loader_page(ctx, pdpt_phys) ? to_ptr(ctx, pdpt_phys) : nullptr;
             if (pdpt == nullptr) {
                 return false;
             }
@@ -397,10 +417,10 @@ inline bool scrub_loader_tables(const u64* pml4, TablePtr to_ptr, void* ctx) {
                 if ((pdpt[j] & Present) == 0) {
                     continue;
                 }
-                if ((pdpt[j] & entry_large) != 0) {
-                    return false;
-                }
-                u64* pd = to_ptr(ctx, pdpt[j] & table_addr_mask);
+                const u64 pd_phys = pdpt[j] & table_addr_mask;
+                u64* pd = (pdpt[j] & entry_large) == 0 && loader_page(ctx, pd_phys)
+                              ? to_ptr(ctx, pd_phys)
+                              : nullptr;
                 if (pd == nullptr) {
                     return false;
                 }
@@ -408,7 +428,10 @@ inline bool scrub_loader_tables(const u64* pml4, TablePtr to_ptr, void* ctx) {
                     if ((pd[k] & Present) == 0) {
                         continue;
                     }
-                    if ((pd[k] & entry_large) == 0) {
+                    const u64 virt = 0xFFFF000000000000ull | u64{i} << 39 | u64{j} << 30 |
+                                     u64{k} << 21;
+                    if ((pd[k] & entry_large) == 0 ||
+                        (pd[k] & large_addr_mask) != loader_target(virt)) {
                         return false;
                     }
                     if (pass == 1) {

@@ -389,6 +389,10 @@ struct Tables {
     }
 };
 
+bool loader_page(void*, u64 phys) {
+    return phys >= 0x10000 && phys < 0x20000;
+}
+
 void scrub_puts_the_loader_leaves_back() {
     using namespace paging_detail;
     Tables t;
@@ -396,18 +400,24 @@ void scrub_puts_the_loader_leaves_back() {
     u64* pdpt = t.page(0x11000);
     u64* pd = t.page(0x12000);
     u64* low = t.page(0x13000);
+    u64* window_pdpt = t.page(0x14000);
+    u64* window_pd = t.page(0x15000);
     pml4[0] = 0x13000 | Present | Writable;  // the identity map: left alone
-    low[0] = 0x14000 | Present | Writable;
+    low[0] = 0x99000 | Present | Writable;
     pml4[256] = 0x11000 | Present | Writable;
     pdpt[0] = 0x12000 | Present | Writable;
     pd[0] = 0x000000 | Present | Writable | entry_large;
     pd[1] = 0x200000 | Present | Writable | entry_large | NoExecute | (1u << 5) | (1u << 6);
     pd[2] = 0x400000 | Present | Writable | entry_large | WriteThrough;
-    CHECK(scrub_loader_tables(pml4, &Tables::to_ptr, &t));
+    pml4[511] = 0x14000 | Present | Writable;
+    window_pdpt[510] = 0x15000 | Present | Writable;
+    window_pd[1] = 0x200000 | Present | Writable | entry_large | NoExecute;
+    CHECK(scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
     CHECK_EQ(pd[0], 0x000000u | Present | Writable | entry_large);
     CHECK_EQ(pd[1], 0x200000u | Present | Writable | entry_large);
     CHECK_EQ(pd[2], 0x400000u | Present | Writable | entry_large);
-    CHECK_EQ(low[0], 0x14000u | Present | Writable);
+    CHECK_EQ(window_pd[1], 0x200000u | Present | Writable | entry_large);
+    CHECK_EQ(low[0], 0x99000u | Present | Writable);
 }
 
 void scrub_refuses_tables_a_loader_does_not_build() {
@@ -418,20 +428,35 @@ void scrub_refuses_tables_a_loader_does_not_build() {
     u64* pd = t.page(0x12000);
     pml4[256] = 0x11000 | Present | Writable;
     pdpt[0] = 0x12000 | Present | Writable;
-    pd[0] = 0x200000 | Present | Writable | entry_large | NoExecute;
+    pd[0] = 0x000000 | Present | Writable | entry_large | NoExecute;
+    const u64 marked = pd[0];
     pd[1] = 0x13000 | Present | Writable;  // a 4 KiB page table
-    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &t));
+    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
     // Nothing changed.
-    CHECK_EQ(pd[0], 0x200000u | Present | Writable | entry_large | NoExecute);
+    CHECK_EQ(pd[0], marked);
 
-    pd[1] = 0;
+    pd[1] = 0x400000 | Present | Writable | entry_large;  // maps other memory
+    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    pd[1] = 0x200000 | Present | Writable | entry_large;
     pdpt[1] = 0x40000000 | Present | Writable | entry_large;  // 1 GiB page
-    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &t));
-    pdpt[1] = 0x99000 | Present | Writable;  // a table that is not there
-    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &t));
+    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    t.page(0x30000);
+    pdpt[1] = 0x30000 | Present | Writable;  // a table outside the loader's
+    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    pdpt[1] = 0x19000 | Present | Writable;  // a table that is not there
+    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
     pdpt[1] = 0;
-    CHECK(scrub_loader_tables(pml4, &Tables::to_ptr, &t));
-    CHECK_EQ(pd[0], 0x200000u | Present | Writable | entry_large);
+    CHECK_EQ(pd[0], marked);
+    CHECK(scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    CHECK_EQ(pd[0], 0x000000u | Present | Writable | entry_large);
+}
+
+void loader_targets_follow_the_layout() {
+    CHECK_EQ(loader_target(kDirectMapBase), 0u);
+    CHECK_EQ(loader_target(kDirectMapBase + 0x40000000), 0x40000000u);
+    CHECK_EQ(loader_target(kKernelBase + 0x200000), 0x200000u);
+    CHECK_EQ(loader_target(kKernelBase + kKernelWindowSize), ~0ull);
+    CHECK_EQ(loader_target(0xFFFF7FFFFFE00000ull), ~0ull);
 }
 
 void no_restart_fields_are_empty() {
@@ -467,6 +492,7 @@ int main() {
     copy_plan_refuses_a_file_that_does_not_fit();
     scrub_puts_the_loader_leaves_back();
     scrub_refuses_tables_a_loader_does_not_build();
+    loader_targets_follow_the_layout();
     no_restart_fields_are_empty();
     return check::finish("test_warm_boot");
 }
