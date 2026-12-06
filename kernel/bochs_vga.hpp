@@ -68,4 +68,9 @@ BochsVram bochs_vga_vram();
 // that then shows. False, the mode unchanged, for a size it cannot show.
 bool bochs_vga_set_mode(u32 width, u32 height, Framebuffer& out);
 
+// Puts the adapter back in the mode of the loader's framebuffer `fb` when
+// that framebuffer is the adapter's own, for a warm restart: the next
+// kernel draws in fb as the loader described it. Does nothing otherwise.
+void bochs_vga_restore(const FramebufferInfo& fb);
+
 }

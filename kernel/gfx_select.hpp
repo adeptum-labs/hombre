@@ -62,6 +62,18 @@ bool display_native();
 // is taken over, a later call hands back the framebuffer it is given.
 bool take_over_display(const Framebuffer& firmware, Framebuffer& fb);
 
+// Puts the firmware's mode back on the panel when the G84's display took it
+// over, for a warm restart: the next kernel then finds the panel as the
+// loader left it and probes it afresh. True when there was nothing to give
+// back or the rollback worked; false when the panel's state is unknown, and
+// the caller must reset the machine instead. The 2D engine is left as it
+// is: its push buffer and its surfaces lie in video memory, which the next
+// kernel does not hand out as RAM, and it starts the engine again itself.
+//
+// The G84 cannot be run under QEMU, so this path has only been reasoned
+// about, not tried, on that hardware.
+bool give_back_display();
+
 // The guest's window in video memory, when the 2D engine was chosen; bytes
 // is 0 without one.
 struct G84Window {

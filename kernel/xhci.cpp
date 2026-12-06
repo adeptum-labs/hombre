@@ -347,6 +347,19 @@ u32 xhci_find(PciAddress* out, u32 capacity) {
     return state.found;
 }
 
+void Xhci::quiesce() {
+    if (operational_ == nullptr) {
+        return;
+    }
+    // Run off first: a reset of a running controller is undefined.
+    write32(operational_, kUsbCmd, read32(operational_, kUsbCmd) & ~kUsbCmdRun);
+    if (!wait_bits(operational_, kUsbSts, kUsbStsHalted, kUsbStsHalted)) {
+        return;
+    }
+    write32(operational_, kUsbCmd, kUsbCmdReset);
+    wait_bits(operational_, kUsbCmd, kUsbCmdReset, 0);
+}
+
 bool Xhci::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages,
                 const char*& error) {
     *this = Xhci{};

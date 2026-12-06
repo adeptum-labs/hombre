@@ -102,6 +102,12 @@ void apic_send_nmi(u32 apic_id);
 // Ends the interrupt the calling CPU's LAPIC delivered last.
 void apic_eoi();
 
+// Masks and stops the calling CPU's timer and ends every interrupt still in
+// service, for a warm restart: the next kernel finds the LAPIC taking any
+// vector again and starts the timer itself. The APIC stays enabled, in the
+// mode it is in.
+void apic_quiesce();
+
 // True once the LAPIC periodic timer has been started.
 bool apic_active();
 

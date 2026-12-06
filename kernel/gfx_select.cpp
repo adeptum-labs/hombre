@@ -272,6 +272,15 @@ bool take_over_display(const Framebuffer& firmware, Framebuffer& fb) {
     return true;
 }
 
+bool give_back_display() {
+    if (!state.taken) {
+        return true;
+    }
+    state.taken = false;
+    state.display = false;
+    return g80::g80_display_restore_vesa();
+}
+
 G84Window window() {
     return state.window;
 }

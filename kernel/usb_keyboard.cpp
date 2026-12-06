@@ -115,6 +115,14 @@ const char* with_prefix(const char* error) {
 
 }
 
+void usb_quiesce() {
+    pumping = false;
+    asm volatile("" : : : "memory");
+    for (Xhci& controller : controllers) {
+        controller.quiesce();
+    }
+}
+
 UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
     status = UsbStatus::NoController;
     active_controller = 0;

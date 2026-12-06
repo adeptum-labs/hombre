@@ -153,6 +153,11 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages);
 // True once hda_init has started the stream.
 bool hda_ready();
 
+// Stops the stream and the command rings and leaves the controller in
+// reset, so it reads and writes no memory from then on, for a warm restart:
+// the next kernel's hda_init resets it again. Does nothing without one.
+void hda_quiesce();
+
 // Writes the hardware report's codec lines: for every codec its vendor,
 // device and subsystem ids, and for every function group its type and pins,
 // each pin's node id and default configuration, several pins per line. What

@@ -711,6 +711,19 @@ bool smp_wait_calls(u64 timeout_us) {
     return true;
 }
 
+void smp_reset_aps() {
+    const u32 self = this_cpu().apic_id;
+    for (u32 i = 0; i < ap_count; ++i) {
+        if (aps[i].apic_id != self) {
+            apic_send_init(aps[i].apic_id);
+        }
+    }
+    if (ap_count != 0) {
+        delay_us(kInitWaitUs);
+    }
+    __atomic_store_n(&online_mask, 1ull << this_cpu().cpu_id, __ATOMIC_SEQ_CST);
+}
+
 void smp_check_timers() {
     u64 before[kMaxCpus]{};
     for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {

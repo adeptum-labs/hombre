@@ -388,6 +388,12 @@ public:
     // may still write to memory it was given.
     bool quiesced() const { return !wedged_; }
 
+    // Resets a device that init reached and turns its bus mastering off, so
+    // it touches no memory from then on, for a warm restart: the next
+    // kernel's init sets the device up again. Does nothing for one init
+    // never reached.
+    void quiesce();
+
 private:
     bool transfer(u32 type, u64 sector, u32 sectors, u64 phys);
     bool transfer_chunk(u32 type, u64 sector, u32 sectors, u64 phys);

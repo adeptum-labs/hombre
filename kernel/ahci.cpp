@@ -276,6 +276,18 @@ bool stop_port(volatile u8* port) {
     return true;
 }
 
+}
+
+void ahci_quiesce() {
+    for (u32 i = 0; i < disk_context_count && i < kMaxAhciDisks; ++i) {
+        if (disk_contexts[i].regs != nullptr) {
+            stop_port(disk_contexts[i].regs);
+        }
+    }
+}
+
+namespace {
+
 bool start_port(volatile u8* port, u64 page_phys) {
     write_address(port, kPortClb, page_phys + kAhciCmdListOffset);
     write_address(port, kPortFb, page_phys + kAhciFisOffset);

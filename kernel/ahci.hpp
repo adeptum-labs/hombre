@@ -252,4 +252,10 @@ constexpr u64 ahci_disk_sectors(u64 logical_sectors, u32 sector_bytes) {
 // disks are used.
 u32 ahci_open_disks(MmioMapper& mmio, PhysAllocator& pages, Disk* out, u32 max);
 
+// Stops the command list and FIS receive engines of every port a disk was
+// opened on, so the controller reads and writes no memory from then on, for
+// a warm restart: the next kernel's ahci_open_disks stops and probes the
+// ports again.
+void ahci_quiesce();
+
 }

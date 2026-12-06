@@ -71,4 +71,12 @@ bool smp_wait_calls(u64 timeout_us);
 // Waits until the timer of every online CPU has ticked and logs the outcome.
 void smp_check_timers();
 
+// Sends INIT to every application processor this kernel tried to start, for
+// a warm restart: each waits for a STARTUP from then on, as at power-on, and
+// runs none of this kernel's code or memory. The caller has stopped them
+// first (panic_begin), so none holds anything when INIT arrives. Only the
+// boot core calls; it must never send INIT to itself, which on the boot
+// processor would start the firmware again.
+void smp_reset_aps();
+
 }

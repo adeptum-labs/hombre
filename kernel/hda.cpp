@@ -688,6 +688,28 @@ bool hda_ready() {
     return hda.ready;
 }
 
+void hda_quiesce() {
+    hda.ready = false;
+    volatile u8* regs = hda.regs;
+    if (regs == nullptr) {
+        return;
+    }
+    const u16 gcap = read<u16>(regs, kGcap);
+    const u32 streams = input_streams(gcap) + output_streams(gcap) + bidirectional_streams(gcap);
+    write<u8>(regs, kCorbCtl, 0);
+    write<u8>(regs, kRirbCtl, 0);
+    for (u32 i = 0; i < streams; ++i) {
+        const u32 control = kStreams + i * kStreamBytes + kSdCtl;
+        write<u8>(regs, control, 0);
+        wait_for<u8>(regs, control, kSdRun, 0, kResetTimeoutUs);
+    }
+    wait_for<u8>(regs, kCorbCtl, kCorbRun, 0, kResetTimeoutUs);
+    wait_for<u8>(regs, kRirbCtl, kRirbDmaEnable, 0, kResetTimeoutUs);
+    // Reset stops whatever DMA is left; it stays asserted.
+    write<u32>(regs, kGctl, 0);
+    wait_for<u32>(regs, kGctl, kGctlRunning, 0, kResetTimeoutUs);
+}
+
 void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx) {
     if (!hda.ready) {
         return;

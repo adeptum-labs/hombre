@@ -657,4 +657,13 @@ u32 nvme_open_disks(MmioMapper& mmio, PhysAllocator& pages, Disk* out, u32 max) 
     return state.opened;
 }
 
+void nvme_quiesce() {
+    for (u32 i = 0; i < queue_context_count && i < kMaxNvmeQueues; ++i) {
+        volatile u8* regs = queue_contexts[i].regs;
+        if (regs != nullptr) {
+            disable_controller(regs, timeout_spins(nvme_cap_timeout(read64(regs, kCap))));
+        }
+    }
+}
+
 }

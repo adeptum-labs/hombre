@@ -77,6 +77,10 @@ void usb_pump_from_interrupt(const UsbFilter* filter);
 // call it.
 void usb_deliver_release();
 
+// Stops and resets every xHCI controller, for a warm restart. The interrupt
+// pumps nothing from then on.
+void usb_quiesce();
+
 // Returns true when a new report arrived. A failed transfer or a device that
 // went away marks the keyboard Failed. Returns false when nothing is pending.
 bool usb_keyboard_poll(u8 report[8]);

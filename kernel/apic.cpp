@@ -70,6 +70,9 @@ constexpr u32 kRegLvtError = 0x370;
 constexpr u32 kRegTimerInitial = 0x380;
 constexpr u32 kRegTimerCurrent = 0x390;
 constexpr u32 kRegTimerDivide = 0x3E0;
+// The in-service register: eight 32-bit words, 16 bytes apart.
+constexpr u32 kRegIsr = 0x100;
+constexpr u32 kIsrWords = 8;
 
 constexpr u32 kIcrDeliveryPending = 1u << 12;
 
@@ -379,6 +382,26 @@ void apic_send_nmi(u32 apic_id) {
 
 void apic_eoi() {
     send_eoi();
+}
+
+void apic_quiesce() {
+    if (mode == ApicMode::None) {
+        return;
+    }
+    write_reg(kRegLvtTimer, kLvtMask);
+    write_reg(kRegTimerInitial, 0);
+    timer_running = false;
+    // Each EOI ends the highest vector in service; at most one per vector.
+    for (u32 round = 0; round < 32 * kIsrWords; ++round) {
+        bool in_service = false;
+        for (u32 word = 0; word < kIsrWords; ++word) {
+            in_service = in_service || read_reg(kRegIsr + word * 0x10) != 0;
+        }
+        if (!in_service) {
+            break;
+        }
+        send_eoi();
+    }
 }
 
 bool apic_active() {

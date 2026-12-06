@@ -354,6 +354,12 @@ bool VirtioBlk::stop() {
     return false;
 }
 
+void VirtioBlk::quiesce() {
+    if (common_ != nullptr) {
+        stop();
+    }
+}
+
 namespace {
 
 struct FindAllState {

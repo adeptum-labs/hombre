@@ -142,6 +142,15 @@ BochsVram bochs_vga_vram() {
                      u64{state.max_width} * state.max_height * 4};
 }
 
+void bochs_vga_restore(const FramebufferInfo& fb) {
+    if (!state.present || fb.phys != state.vram_phys || fb.pitch_bytes != fb.width * 4 ||
+        fb.format != kFramebufferBgrx8) {
+        return;
+    }
+    Framebuffer unused;
+    bochs_vga_set_mode(fb.width, fb.height, unused);
+}
+
 bool bochs_vga_set_mode(u32 width, u32 height, Framebuffer& out) {
     if (!state.present ||
         !bochs_mode_fits(width, height, state.max_width, state.max_height, state.vram_bytes)) {
