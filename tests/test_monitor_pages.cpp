@@ -143,13 +143,24 @@ void the_pages_are_counted_from_the_theme_count() {
 }
 
 void a_short_list_has_no_page_controls() {
-    Rig rig(chrome::kThemeCount);
+    Rig rig(kPreviewsPerPage);
     CHECK(!rig.view.find(MonitorAction::PreviewPage, 0));
     CHECK(!rig.view.find(MonitorAction::PreviewPage, 1));
-    CHECK_EQ(rig.previews(), chrome::kThemeCount < 4 ? chrome::kThemeCount : 4u);
+    CHECK_EQ(rig.previews(), kPreviewsPerPage);
     CHECK_EQ(static_cast<u32>(rig.view.preview_first), 0u);
     CHECK(rig.wheel(100, 100, -1).op == MonitorOp::None);
     CHECK(rig.wheel(100, 100, 1).op == MonitorOp::None);
+}
+
+// The list the build has pages when it holds more than a page of themes,
+// and shows a full first page then.
+void the_built_list_is_paged_when_it_is_longer_than_a_page() {
+    Rig rig(chrome::kThemeCount);
+    const bool paged = chrome::kThemeCount > kPreviewsPerPage;
+    CHECK_EQ(rig.page_button(0) != nullptr, paged);
+    CHECK_EQ(rig.page_button(1) != nullptr, paged);
+    CHECK_EQ(rig.previews(), paged ? kPreviewsPerPage : chrome::kThemeCount);
+    CHECK_EQ(rig.has_text("1/1"), false);
 }
 
 void a_long_list_shows_a_page_of_four_and_its_controls() {
@@ -277,6 +288,7 @@ void a_later_page_has_the_pens_of_the_first() {
 int main() {
     the_pages_are_counted_from_the_theme_count();
     a_short_list_has_no_page_controls();
+    the_built_list_is_paged_when_it_is_longer_than_a_page();
     a_long_list_shows_a_page_of_four_and_its_controls();
     the_page_buttons_move_only_the_page();
     a_click_on_the_second_page_picks_that_theme();

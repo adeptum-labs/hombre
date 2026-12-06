@@ -93,11 +93,38 @@ void the_preview_pens_do_not_depend_on_the_active_theme() {
     }
 }
 
+// Of the pens from kPreviewBase to the first chrome pen, only the slots of
+// the previews a page shows are written, whatever theme is active and
+// whatever page is shown, so the ramps and the backdrop stay below them.
+// The pens of the chrome range are those of the active theme.
+void only_the_visible_previews_write_their_pens() {
+    for (u32 active = 0; active < chrome::kThemeCount; ++active) {
+        const chrome::Theme theme = static_cast<chrome::Theme>(active);
+        for (u32 first = 0; first < chrome::kThemeCount; first += kPreviewsPerPage) {
+            u32 rgb[256];
+            monitor_palette(rgb, theme, nullptr, first);
+            const u32 shown = chrome::kThemeCount - first < kPreviewsPerPage
+                                  ? chrome::kThemeCount - first
+                                  : kPreviewsPerPage;
+            for (u32 pen = kPreviewBase + kPreviewSlots * shown; pen < chrome::kScreenBar0;
+                 ++pen) {
+                CHECK_EQ(rgb[pen], 0u);
+            }
+            u32 table[chrome::kDerivedCount]{};
+            chrome::monitor_theme_palette(theme, nullptr, table);
+            for (u32 i = 0; i < chrome::kDerivedCount; ++i) {
+                CHECK_EQ(rgb[chrome::kDerivedBase + i], table[i]);
+            }
+        }
+    }
+}
+
 }
 
 int main() {
     extended_pens_stop_below_the_previews();
     a_ramp_that_does_not_fit_is_dropped_whole();
     the_preview_pens_do_not_depend_on_the_active_theme();
+    only_the_visible_previews_write_their_pens();
     return check::finish("test_monitor_pens");
 }

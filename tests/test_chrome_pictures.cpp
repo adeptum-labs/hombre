@@ -110,6 +110,26 @@ void a_look_of_another_theme_draws_as_that_theme() {
     set_theme(kDefaultTheme);
 }
 
+// Every theme draws the scene in pens of the screens' chrome range, or one
+// of the first two pens of the base palette: a theme brings colours, never
+// pens of its own.
+void every_theme_draws_in_chrome_pens_only() {
+    const Canvas blank;
+    for (u32 id = 0; id < kThemeCount; ++id) {
+        Canvas canvas;
+        draw_scene(canvas, static_cast<u8>(id), static_cast<u8>(id));
+        u32 painted = 0;
+        for (const u8 pen : canvas.pixels) {
+            if (pen == blank.pixels[0]) {
+                continue;
+            }
+            ++painted;
+            CHECK(pen <= 1 || pen >= kScreenBar0);
+        }
+        CHECK(painted > 0);
+    }
+}
+
 // A theme the build does not have falls back to the default theme's pictures.
 void an_unknown_theme_draws_the_default_pictures() {
     set_theme(kDefaultTheme);
@@ -121,6 +141,7 @@ void an_unknown_theme_draws_the_default_pictures() {
 int main() {
     a_look_picks_its_themes_pictures();
     a_look_of_another_theme_draws_as_that_theme();
+    every_theme_draws_in_chrome_pens_only();
     an_unknown_theme_draws_the_default_pictures();
     return check::finish("test_chrome_pictures");
 }
