@@ -37,6 +37,7 @@
 #include "ps2.hpp"
 #include "usb_keyboard.hpp"
 #include "usb_storage.hpp"
+#include "usb_volumes.hpp"
 
 #include "../common/amiga_fs.hpp"
 #include "../common/boot_disk_kind.hpp"
@@ -96,8 +97,10 @@ constexpr u64 page_size = 4096;
 constexpr u64 max_drive_bytes = 8ull << 20;
 constexpr u32 max_dms_image_bytes = 2u << 20;
 constexpr u32 max_insert_bytes = kBootFileMaxBytes;
-// An insert reads this much per poll, so the machine stays responsive.
+// An insert reads this much per poll, so the machine stays responsive. A
+// USB stick reads a sector per transfer, so it gets less.
 constexpr u32 insert_chunk_bytes = 64u << 10;
+constexpr u32 usb_insert_chunk_bytes = 16u << 10;
 constexpr u32 startup_read_chunk = 512;
 constexpr u32 startup_print_cap = 4096;
 
@@ -946,6 +949,8 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         hard_disks_mount(hard_disks, kMaxHardDisks, phys_pages, hard_volumes, kMaxHardVolumes,
                          disk_units);
     hard_volume_count = hard_count;
+    // The sticks' FAT volumes, for the monitor to insert floppy images from.
+    usb_volumes_find(hard_disks, kMaxHardDisks);
     bool hard_boot = false;
     i32 hard_boot_priority = 0;
     for (u32 i = 0; i < hard_count; ++i) {
@@ -1243,12 +1248,15 @@ constinit MonitorListing shown_listing{};
 constinit char shown_status[sizeof(MonitorSnapshot::status)]{};
 constinit bool waiting_published = false;
 
-// One file being read into the drive's next image, a chunk per poll.
+// One file being read into the drive's next image, a chunk per poll, from
+// a hard disk partition, a boot file or, with `fat`, a USB stick's volume.
 struct InsertJob {
     bool active = false;
     u32 drive = 0;
     const AdfVolume* source = nullptr;
     const BootFile* boot_file = nullptr;
+    bool fat = false;
+    Fat32File fat_file{};
     DirEntry file{};
     u32 size = 0;
     u32 offset = 0;
@@ -1257,6 +1265,11 @@ struct InsertJob {
 };
 
 constinit InsertJob insert{};
+// The USB volumes are mounted again for each request: the browser's on its
+// own reader, so that browsing goes on beside an insert, which keeps the
+// other mounted until it ends.
+constinit Fat32Reader browse_reader{};
+constinit Fat32Reader insert_reader{};
 
 void copy_text(char* out, u32 capacity, const char* text) {
     u32 i = 0;
@@ -1297,6 +1310,15 @@ void publish_error(const char* what, FsError error) {
     append_text(text, sizeof text, n, what);
     append_text(text, sizeof text, n, ": ");
     append_text(text, sizeof text, n, fs_error_name(error));
+    publish_status(text, false);
+}
+
+void publish_fat_error(const char* what, Fat32Error error) {
+    char text[sizeof published_status];
+    u32 n = 0;
+    append_text(text, sizeof text, n, what);
+    append_text(text, sizeof text, n, ": ");
+    append_text(text, sizeof text, n, to_string(error));
     publish_status(text, false);
 }
 
@@ -1358,12 +1380,33 @@ void publish_listing_error(const char* path, const char* error) {
     ++publish_seq;
 }
 
+// Lists a directory of a USB stick's volume. The listing is made in a
+// buffer of its own, as the reads take a while, and published whole.
+void list_usb_directory(const char* path, const char* device, const char* rest) {
+    const Fat32Error error = usb_volume_mount(device, browse_reader);
+    if (error != Fat32Error::Ok) {
+        publish_listing_error(path, to_string(error));
+        return;
+    }
+    static constinit MonitorListing listing{};
+    disk_browser_list_fat_directory(browse_reader, rest, listing);
+    ++publish_seq;
+    memory_barrier();
+    published_listing = listing;
+    copy_text(published_listing.path, sizeof published_listing.path, path);
+    memory_barrier();
+    ++publish_seq;
+}
+
 void list_directory(const MonitorRequest& request) {
     if (request.path[0] == '\0') {
-        const char* devices[kMaxHardVolumes];
+        const char* devices[kMaxHardVolumes + kMaxUsbVolumes];
         u32 count = 0;
         for (u32 i = 0; i < hard_volume_count && i < kMaxHardVolumes; ++i) {
             devices[count++] = hard_volumes[i].device;
+        }
+        for (u32 i = 0; i < usb_volume_count() && i < kMaxUsbVolumes; ++i) {
+            devices[count++] = usb_volume_device(i);
         }
         ++publish_seq;
         memory_barrier();
@@ -1390,6 +1433,10 @@ void list_directory(const MonitorRequest& request) {
         return;
     }
     const AdfVolume* volume = split ? partition_volume(partition) : nullptr;
+    if (volume == nullptr && split && usb_volume_exists(partition)) {
+        list_usb_directory(request.path, partition, rest);
+        return;
+    }
     if (volume == nullptr) {
         publish_listing_error(request.path, "no such partition");
         return;
@@ -1411,11 +1458,32 @@ void start_insert(const MonitorRequest& request) {
     char rest[kDiskPathBytes];
     const bool split = disk_browser_split(request.path, partition, rest);
     const bool from_boot = split && same_device(partition, "BOOT");
+    const bool from_usb = split && !from_boot && partition_volume(partition) == nullptr &&
+                          usb_volume_exists(partition);
     const AdfVolume* volume = nullptr;
     const BootFile* boot_file = nullptr;
     DirEntry file{};
+    Fat32File fat_file{};
     u32 size = 0;
-    if (from_boot) {
+    if (from_usb) {
+        const Fat32Error error = usb_volume_mount(partition, insert_reader);
+        if (error != Fat32Error::Ok) {
+            publish_fat_error("insert", error);
+            return;
+        }
+        char dir[kDiskPathBytes];
+        char name[kDiskPathBytes];
+        if (!disk_browser_split_leaf(rest, dir, name) ||
+            !disk_browser_find_fat_file(insert_reader, dir, name, fat_file)) {
+            publish_status("insert: no such file", false);
+            return;
+        }
+        if ((fat_file.attributes & 0x10) != 0) {
+            publish_status("insert: not a file", false);
+            return;
+        }
+        size = fat_file.size;
+    } else if (from_boot) {
         if (boot_file_count != 0) {
             boot_file = disk_browser_find_boot_file(boot_file_list, boot_file_count, rest);
         }
@@ -1462,6 +1530,8 @@ void start_insert(const MonitorRequest& request) {
     insert.drive = request.drive;
     insert.source = volume;
     insert.boot_file = boot_file;
+    insert.fat = from_usb;
+    insert.fat_file = fat_file;
     insert.file = file;
     insert.size = size;
     insert.phys = phys;
@@ -1524,10 +1594,23 @@ void finish_insert(Dos* dos) {
 
 void run_insert_step(Dos* dos) {
     const u32 left = insert.size - insert.offset;
-    const u32 want = left < insert_chunk_bytes ? left : insert_chunk_bytes;
+    const u32 chunk = insert.fat ? usb_insert_chunk_bytes : insert_chunk_bytes;
+    const u32 want = left < chunk ? left : chunk;
     u8* out = disk_allocator->to_ptr(insert.phys) + insert.offset;
     u32 got = 0;
-    if (insert.boot_file != nullptr) {
+    if (insert.fat) {
+        const Fat32Error error =
+            insert_reader.read_at(insert.fat_file, insert.offset, out, want, got);
+        if (error != Fat32Error::Ok) {
+            abandon_insert();
+            publish_fat_error("insert: read", error);
+            return;
+        }
+        if (got != want) {
+            fail_insert("insert: short read");
+            return;
+        }
+    } else if (insert.boot_file != nullptr) {
         const u8* source = disk_allocator->to_ptr(insert.boot_file->phys);
         if (source == nullptr) {
             fail_insert("insert: source unavailable");
