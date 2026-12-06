@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../common/bit_spread.hpp"
 #include "../common/display_fit.hpp"
 #include "../common/libs/gfx.hpp"
 #include "../common/pixel_format.hpp"
@@ -33,30 +34,6 @@
 #include "framebuffer.hpp"
 
 namespace hombre {
-
-namespace detail {
-
-struct BitSpreadTable {
-    u64 entries[256];
-};
-
-constexpr BitSpreadTable make_bit_spread_table() {
-    BitSpreadTable t{};
-    for (u32 v = 0; v < 256; ++v) {
-        u64 out = 0;
-        for (u32 k = 0; k < 8; ++k) {
-            if (((v >> (7 - k)) & 1u) != 0) {
-                out |= 1ULL << (k * 8);
-            }
-        }
-        t.entries[v] = out;
-    }
-    return t;
-}
-
-inline constexpr BitSpreadTable kBitSpread = make_bit_spread_table();
-
-}
 
 // Guest memory read as native::Bus reads it, for an interrupt: the first
 // address outside it ends the reads, which then give 0, and nothing faults
@@ -1056,7 +1033,7 @@ private:
         for (u32 bi = 0; remaining > 0; ++bi) {
             u64 packed = 0;
             for (u32 plane = 0; plane < used; ++plane) {
-                packed |= detail::kBitSpread.entries[plane_ptrs[plane][bi]] << plane;
+                packed |= kBitSpread.entries[plane_ptrs[plane][bi]] << plane;
             }
             const u32 bit_off = x & 7;
             const u32 avail = 8 - bit_off;
