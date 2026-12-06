@@ -42,6 +42,7 @@ constexpr u64 pages_for(u64 bytes) {
 // The caches and the partition contexts outlive the call: the mounted
 // volumes keep pointers to them.
 constinit BlockCache disk_caches[kMaxHardDisks]{};
+constinit bool disk_cache_ready[kMaxHardDisks]{};
 
 struct PartitionWindow {
     BlockCache* cache;
@@ -274,6 +275,7 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
         }
         BlockCache& cache = disk_caches[n];
         cache.init(disk.dev, memory.entries, memory.buckets, memory.data, kCacheEntries);
+        disk_cache_ready[n] = true;
 
         AmigaPartitions partitions{};
         const RdbError scan =
@@ -368,6 +370,10 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
         }
     }
     return mounted;
+}
+
+BlockCache* hard_disk_cache(u32 n) {
+    return n < kMaxHardDisks && disk_cache_ready[n] ? &disk_caches[n] : nullptr;
 }
 
 }

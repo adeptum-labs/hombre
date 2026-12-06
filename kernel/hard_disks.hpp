@@ -58,4 +58,8 @@ constexpr u32 kMaxHardVolumes = 8;
 u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, HardVolume* out,
                      u32 max, DiskUnits& units);
 
+// The sector cache hard_disks_mount put in front of disk n, which every
+// reader of the disk goes through, or null when it has none.
+BlockCache* hard_disk_cache(u32 n);
+
 }
