@@ -50,8 +50,10 @@ struct UsbResult {
 UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages);
 
 // The pipes of the mass storage devices the controllers configured, at most
-// `max` of them; returns how many were stored. The controllers stay pumped
-// by the timer, and a pipe also drains its controller while it waits.
+// `max` of them; returns how many were stored: those on xHCI controllers,
+// then those ehci_start found. The xHCI controllers stay pumped by the
+// timer, and a pipe also drains its controller while it waits; an EHCI
+// pipe drives its transfers itself.
 u32 usb_storage_pipes(UsbPipe* out, u32 max);
 
 UsbStatus usb_keyboard_status();
@@ -77,7 +79,7 @@ void usb_pump_from_interrupt(const UsbFilter* filter);
 // call it.
 void usb_deliver_release();
 
-// Stops and resets every xHCI controller, for a warm restart. The interrupt
+// Stops and resets every xHCI and EHCI controller, for a warm restart. The interrupt
 // pumps nothing from then on.
 void usb_quiesce();
 

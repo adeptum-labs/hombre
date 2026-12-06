@@ -29,6 +29,7 @@
 #include "clock.hpp"
 #include "ahci.hpp"
 #include "disk.hpp"
+#include "ehci.hpp"
 #include "hard_disks.hpp"
 #include "hda.hpp"
 #include "hw_report.hpp"
@@ -865,6 +866,9 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     // looked at: a boot that ends at the sad disk can still show the log,
     // and the hardware report has the codecs to describe.
     usb_keyboard_start(mmio, phys_pages);
+    // USB 2.0 controllers serve sticks only; their keyboards and mice
+    // belong to the companion controllers.
+    ehci_start(mmio, phys_pages);
     ps2_init();
     hda_init(mmio, phys_pages);
     log_hardware_report(info);

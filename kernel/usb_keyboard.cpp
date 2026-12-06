@@ -30,6 +30,7 @@
 #include "../common/irq_ring.hpp"
 #include "../common/serial.hpp"
 #include "boot_log.hpp"
+#include "ehci.hpp"
 #include "pci.hpp"
 #include "ps2.hpp"
 #include "xhci.hpp"
@@ -121,6 +122,7 @@ void usb_quiesce() {
     for (Xhci& controller : controllers) {
         controller.quiesce();
     }
+    ehci_quiesce();
 }
 
 UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
@@ -218,7 +220,8 @@ u32 usb_storage_pipes(UsbPipe* out, u32 max) {
             }
         }
     }
-    return stored;
+    // The sticks on EHCI controllers come after those on xHCI ones.
+    return stored + ehci_storage_pipes(out + stored, max - stored);
 }
 
 UsbStatus usb_keyboard_status() {
