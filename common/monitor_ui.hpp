@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "chipset_stats.hpp"
 #include "format.hpp"
 #include "hid_keyboard.hpp"
 #include "libs/chrome.hpp"
@@ -114,6 +115,11 @@ private:
     static constexpr i32 kMemoryGroupHeight = 40;
     static constexpr i32 kCpuCellLeft = 8;
     static constexpr i32 kCpuCellTop = 16;
+    // The chip set's figures stand on the processor group's title line,
+    // clear of its name.
+    static constexpr i32 kChipsetTextLeft = 48;
+    static constexpr i32 kChipsetDetailTop = 30;
+    static constexpr i32 kChipsetDetailPitch = 10;
     static constexpr i32 kCpuLabelWidth = 32;
     // Beside the processor group's title: how many run tasks, and the button
     // that changes it.
@@ -1449,6 +1455,18 @@ inline void MonitorUi::add_cpu_cell(MonitorView& view, const CpuGrid& grid, i32 
 inline void MonitorUi::add_cpu_group(MonitorView& view, const Rect& box,
                                      const MonitorSnapshot& snapshot) {
     add_group(view, box, "CPU");
+    if (snapshot.chipset_shown) {
+        Text<48> chipset;
+        char words[48];
+        format_chipset_summary(snapshot.chipset.changed, snapshot.chipset.draw_us, words,
+                               sizeof words);
+        chipset.add(words);
+        const i32 width = static_cast<i32>(chipset.length) * chrome::Metrics{}.font_width;
+        add_text_part(view,
+                      Rect{box.x0 + kChipsetTextLeft, box.y0 + 3,
+                           box.x0 + kChipsetTextLeft + width - 1, box.y0 + 12},
+                      chipset.text, false);
+    }
     if (snapshot.task_cores > 1) {
         const Rect toggle{box.x1 - kCpuCellLeft - kToggleWidth + 1, box.y0 + 2,
                           box.x1 - kCpuCellLeft, box.y0 + 2 + kToggleHeight - 1};
@@ -1464,6 +1482,20 @@ inline void MonitorUi::add_cpu_group(MonitorView& view, const Rect& box,
     }
     const u32 cores = cpu_count(snapshot);
     const CpuGrid& grid = cpu_grid(cores);
+    // One row of processors leaves room below it for the rest of the figures.
+    if (snapshot.chipset_shown && cores <= grid.columns) {
+        char first[kChipsetDetailColumns + 1];
+        char second[kChipsetDetailColumns + 1];
+        format_chipset_detail(snapshot.chipset, first, second);
+        const char* const lines[] = {first, second};
+        for (i32 i = 0; i < 2; ++i) {
+            const i32 top = box.y0 + kChipsetDetailTop + i * kChipsetDetailPitch;
+            add_text_part(view,
+                          Rect{box.x0 + kCpuCellLeft, top, box.x1 - kCpuCellLeft,
+                               top + kChipsetDetailPitch - 1},
+                          lines[i], false);
+        }
+    }
     const u32 cells = grid.columns * grid.rows;
     const u32 shown = cores > cells ? cells - 1 : cores;
     const auto cell_left = [&](u32 i) {

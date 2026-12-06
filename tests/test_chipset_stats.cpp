@@ -23,6 +23,7 @@
 
 #include "../common/chipset_stats.hpp"
 #include "../common/monitor_hotkey.hpp"
+#include "../common/monitor_ui.hpp"
 
 #include <cstring>
 #include <string>
@@ -226,6 +227,32 @@ void the_summary_is_frames_and_milliseconds() {
     CHECK(std::strcmp(text, "chip set 25 fps, drawing 312 ms/s") == 0);
 }
 
+u32 parts_saying(const MonitorSnapshot& snapshot, const char* text) {
+    static MonitorUi ui;
+    static MonitorView view;
+    ui.layout(snapshot, view);
+    u32 found = 0;
+    for (u32 i = 0; i < view.count; ++i) {
+        found += std::strstr(view.parts[i].text, text) != nullptr ? 1 : 0;
+    }
+    return found;
+}
+
+void the_monitor_says_it_only_while_a_program_has_the_display() {
+    static MonitorSnapshot snapshot;
+    CHECK_EQ(parts_saying(snapshot, "chip set"), 0u);
+    snapshot.chipset_shown = true;
+    snapshot.chipset = large();
+    snapshot.cpu_count = 2;
+    CHECK_EQ(parts_saying(snapshot, "chip set 25 fps, drawing 312 ms/s"), 1u);
+    CHECK_EQ(parts_saying(snapshot, "new 25 of 50 full 49"), 1u);
+    CHECK_EQ(parts_saying(snapshot, "us: draw 312456"), 1u);
+    // More processors than a row holds need the room themselves.
+    snapshot.cpu_count = 8;
+    CHECK_EQ(parts_saying(snapshot, "chip set 25 fps"), 1u);
+    CHECK_EQ(parts_saying(snapshot, "us: draw"), 0u);
+}
+
 void f11_is_a_key_of_its_own() {
     SystemKey key(kUsageF11);
     u8 report[8] = {0, 0, kUsageF11, MonitorHotkey::kUsageF12};
@@ -249,6 +276,7 @@ int main() {
     a_narrow_border_puts_short_values_under_their_names();
     the_two_lines_hold_every_figure();
     the_summary_is_frames_and_milliseconds();
+    the_monitor_says_it_only_while_a_program_has_the_display();
     f11_is_a_key_of_its_own();
     return check::finish("test_chipset_stats");
 }

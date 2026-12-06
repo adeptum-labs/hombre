@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "chipset_stats.hpp"
 #include "format.hpp"
 #include "sched.hpp"
 #include "types.hpp"
@@ -155,6 +156,10 @@ struct MonitorSnapshot {
     u64 uptime_us = 0;
     // How many saves of a theme change the host failed.
     u32 theme_failures = 0;
+    // A program has the chip set's display: the figures of its last whole
+    // second there.
+    bool chipset_shown = false;
+    ChipsetFigures chipset{};
 };
 
 }

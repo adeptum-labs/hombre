@@ -1777,6 +1777,8 @@ void monitor_snapshot(MonitorSnapshot& out) {
     out.volume = master & ~kMasterMuted;
     out.muted = (master & kMasterMuted) != 0;
     out.theme_failures = __atomic_load_n(&theme_failures, __ATOMIC_RELAXED);
+    out.chipset_shown = chipset_figures_known;
+    out.chipset = chipset_figures;
 }
 
 void monitor_volume(u32 level, bool muted) {
