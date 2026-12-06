@@ -34,6 +34,7 @@ namespace {
 
 constexpr u32 max_targets = 9;
 constexpr u64 chunk_bytes = u64{install_chunk_sectors} * install_sector_bytes;
+constinit u8 read_fill = 0xA5;
 
 struct Handles {
     EfiBootServices* services;
@@ -65,7 +66,9 @@ struct Target {
     BlockDevice device{};
     Bounce bounce{};
     u64 sectors = 0;
-    bool has_table = false;
+    bool removable = false;
+    InstallPartitionTable table = InstallPartitionTable::None;
+    char identity[24]{};
 };
 
 struct Offering {
@@ -114,6 +117,8 @@ bool make_bounce(EfiBootServices* bs, u32 io_align, u64 bytes, Bounce& out) {
 
 bool block_read(void* ctx, u64 sector, u32 count, u8* out) {
     BlockDevice& device = *static_cast<BlockDevice*>(ctx);
+    read_fill = static_cast<u8>(read_fill ^ 0xFF);
+    __builtin_memset(device.bounce, read_fill, count * install_sector_bytes);
     const EfiStatus status =
         device.io->read_blocks(device.io, device.io->media->media_id, sector,
                                count * install_sector_bytes, device.bounce);
@@ -179,6 +184,16 @@ bool escape_key(const EfiInputKey& key) {
     return key.unicode_char == u'\x1B' || key.scan_code == 0x17;
 }
 
+void drain_keys(EfiSimpleTextInput* input) {
+    EfiInputKey key{};
+    while (input->read_key_stroke(input, &key) == efi_success) {
+    }
+}
+
+void erase_last(EfiSystemTable* st) {
+    st->con_out->output_string(st->con_out, u"\b \b");
+}
+
 bool wait_for_install_key(EfiBootServices* bs, EfiSimpleTextInput* input) {
     for (u32 i = 0; i < 30; ++i) {
         EfiInputKey key{};
@@ -197,13 +212,19 @@ bool wait_for_install_key(EfiBootServices* bs, EfiSimpleTextInput* input) {
 
 bool choose_target(EfiSystemTable* st, EfiBootServices* bs, EfiSimpleTextInput* input,
                    const Target* targets, u32 count, u32& index) {
+    drain_keys(input);
     for (u32 i = 0; i < count; ++i) {
         ErrorLine line("");
         decimal(line, i + 1).append(": ");
         decimal(line, targets[i].sectors / 2048);
         line.append(" MiB, ")
-            .append(targets[i].has_table ? "partition table" : "no partition table")
-            .emit(st);
+            .append(partition_table_text(targets[i].table))
+            .append(", ")
+            .append(targets[i].identity);
+        if (targets[i].removable) {
+            line.append(", removable");
+        }
+        line.emit(st);
     }
     char number[21]{};
     say(st, "Choose a disk from 1 to ");
@@ -228,15 +249,14 @@ bool choose_target(EfiSystemTable* st, EfiBootServices* bs, EfiSimpleTextInput* 
 
 bool confirm_erase(EfiSystemTable* st, EfiBootServices* bs, EfiSimpleTextInput* input, u32 number,
                    u64 mib) {
+    drain_keys(input);
     ErrorLine line("Everything on disk ");
     decimal(line, number).append(" (");
     decimal(line, mib);
     line.append(" MiB) will be erased.").emit(st);
     say(st, "Type YES and press Enter: ");
 
-    char text[8]{};
-    u32 length = 0;
-    bool too_long = false;
+    YesLine typed;
     for (;;) {
         EfiInputKey key{};
         if (!wait_key(bs, input, key) || escape_key(key)) {
@@ -247,22 +267,18 @@ bool confirm_erase(EfiSystemTable* st, EfiBootServices* bs, EfiSimpleTextInput* 
             break;
         }
         if (key.unicode_char == u'\b') {
-            if (length > 0) {
-                --length;
+            if (typed.backspace()) {
+                erase_last(st);
             }
             continue;
         }
         if (key.unicode_char >= 0x20 && key.unicode_char < 0x7F) {
-            if (length < sizeof text) {
-                text[length++] = static_cast<char>(key.unicode_char);
-            } else {
-                too_long = true;
-            }
+            typed.push(static_cast<char>(key.unicode_char));
             echo(st, key.unicode_char);
         }
     }
     newline(st);
-    return !too_long && length == 3 && text[0] == 'Y' && text[1] == 'E' && text[2] == 'S';
+    return typed.is_yes();
 }
 
 bool sector_error(InstallResult result) {
@@ -284,6 +300,7 @@ void progress(void* ctx, u64 done, u64) {
 
 void install_offer(EfiHandle image, EfiSystemTable* st) {
     EfiBootServices* bs = st->boot_services;
+    bs->set_watchdog_timer(0, 0, 0, nullptr);
     if (st->con_out == nullptr || st->con_in == nullptr) {
         return;
     }
@@ -344,7 +361,9 @@ void install_offer(EfiHandle image, EfiSystemTable* st) {
     }
     u8* const buffer = offering.work.data;
     BlockDevice source_device{boot_io, offering.source.data};
-    const InstallSource source{&block_read, &source_device};
+    const u64 source_sectors =
+        boot_io->media->last_block == ~0ull ? 0 : boot_io->media->last_block + 1;
+    const InstallSource source{&block_read, &source_device, source_sectors};
 
     const InstallOutcome analysis = analyze_install_source(source, buffer);
     if (!analysis.ok()) {
@@ -378,12 +397,19 @@ void install_offer(EfiHandle image, EfiSystemTable* st) {
         target.device.io = io;
         target.device.bounce = target.bounce.data;
         target.sectors = sectors;
+        target.removable = media->removable_media;
         u8 first[install_sector_bytes];
         if (!block_read(&target.device, 0, 1, first)) {
             Offering::release_bounce(bs, target.bounce);
             continue;
         }
-        target.has_table = first[510] == 0x55 && first[511] == 0xAA;
+        target.table = partition_table_kind(first);
+        void* path = nullptr;
+        if (bs->handle_protocol(handles.list[i], &efi_device_path_guid, &path) != efi_success) {
+            path = nullptr;
+        }
+        device_path_describe(static_cast<const u8*>(path), target.identity,
+                             sizeof target.identity);
         ++offering.count;
     }
     if (offering.count == 0) {
@@ -414,7 +440,7 @@ void install_offer(EfiHandle image, EfiSystemTable* st) {
     newline(st);
     if (result.ok()) {
         if (target.device.io->flush_blocks(target.device.io) != efi_success) {
-            ErrorLine("Installation failed: cannot flush the target. The disk will not boot.")
+            ErrorLine("Installed, but the disk could not be flushed. Check that it boots.")
                 .emit(st);
             return;
         }
@@ -427,7 +453,9 @@ void install_offer(EfiHandle image, EfiSystemTable* st) {
         line.append(" at sector ");
         decimal(line, result.failed_sector);
     }
-    line.append(". The disk will not boot.").emit(st);
+    line.append(result.target_touched ? ". The disk will not boot."
+                                      : ". The disk was not changed.")
+        .emit(st);
 }
 
 }

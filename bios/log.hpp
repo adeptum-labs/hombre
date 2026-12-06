@@ -39,6 +39,10 @@ void write(const char* text);
 void write_hex(u64 value);
 void write_dec(u64 value);
 
+// Writes text through the BIOS teletype, which understands backspace, and
+// keeps the log's cursor position in step. For the installer's echo.
+void tty_write(const char* text);
+
 // Between these, what is written goes to COM1 only, as one line that
 // starts with "bios: ".
 void detail_begin();

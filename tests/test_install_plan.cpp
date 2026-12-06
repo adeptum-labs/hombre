@@ -26,6 +26,8 @@
 #include "rdb_writer.hpp"
 
 #include <cstring>
+#include <initializer_list>
+#include <string>
 #include <vector>
 
 using namespace hombre;
@@ -80,7 +82,7 @@ bool write_sectors(void* ctx, u64 first, u32 count, const u8* in) {
 }
 
 InstallSource source_of(Disk& disk) {
-    return InstallSource{&read_sectors, &disk};
+    return InstallSource{&read_sectors, &disk, disk.sectors()};
 }
 
 InstallTarget target_of(Disk& disk) {
@@ -101,12 +103,14 @@ void record_progress(void* ctx, u64 done, u64 total) {
 }
 
 InstallOutcome run(Disk& source, Disk& target, u64 target_sectors = 0,
-                   InstallProgress progress = nullptr, void* progress_ctx = nullptr) {
+                   InstallProgress progress = nullptr, void* progress_ctx = nullptr,
+                   u64 source_sectors = ~0ull) {
     Bytes buffer(install_buffer_bytes);
-    return install_boot_medium(source_of(source), target_of(target),
+    const u64 sectors = source_sectors == ~0ull ? source.sectors() : source_sectors;
+    return install_boot_medium(InstallSource{&read_sectors, &source, sectors},
+                               target_of(target),
                                target_sectors != 0 ? target_sectors : target.sectors(),
-                               buffer.data(),
-                               progress, progress_ctx);
+                               buffer.data(), progress, progress_ctx);
 }
 
 InstallOutcome analyze(Disk& source) {
@@ -230,7 +234,9 @@ void check_gpt_header(const Bytes& target, u64 lba, u64 my_lba, u64 alternate_lb
 void refuses_a_source_without_a_signature() {
     Disk source{Bytes(4096 * sector_bytes, 0)};
     Disk target{Bytes(8192 * sector_bytes, untouched)};
-    CHECK_EQ(run(source, target).result, InstallResult::NoSignature);
+    const InstallOutcome result = run(source, target);
+    CHECK_EQ(result.result, InstallResult::NoSignature);
+    CHECK(!result.target_touched);
     CHECK(target.writes.empty());
 }
 
@@ -238,7 +244,9 @@ void refuses_extended_partitions() {
     Disk source{Bytes(4096 * sector_bytes, 0)};
     write_mbr(source.image, {{0x05, 64, 1000, false}});
     Disk target{Bytes(8192 * sector_bytes, untouched)};
-    CHECK_EQ(run(source, target).result, InstallResult::BadMbr);
+    const InstallOutcome result = run(source, target);
+    CHECK_EQ(result.result, InstallResult::BadMbr);
+    CHECK(!result.target_touched);
     CHECK(target.writes.empty());
 }
 
@@ -246,11 +254,15 @@ void refuses_a_table_without_a_used_partition() {
     Disk source{Bytes(4096 * sector_bytes, 0)};
     write_mbr(source.image, std::vector<MbrPartitionSpec>{});
     Disk target{Bytes(8192 * sector_bytes, untouched)};
-    CHECK_EQ(run(source, target).result, InstallResult::NoPartition);
+    InstallOutcome result = run(source, target);
+    CHECK_EQ(result.result, InstallResult::NoPartition);
+    CHECK(!result.target_touched);
     CHECK(target.writes.empty());
 
     Disk gpt = gpt_without_entries();
-    CHECK_EQ(run(gpt, target).result, InstallResult::NoPartition);
+    result = run(gpt, target);
+    CHECK_EQ(result.result, InstallResult::NoPartition);
+    CHECK(!result.target_touched);
     CHECK(target.writes.empty());
 }
 
@@ -266,11 +278,24 @@ void refuses_an_image_past_one_gib() {
 void refuses_a_target_that_is_too_small() {
     Disk source = mbr_source(64, 2000);
     Disk target{Bytes(8192 * sector_bytes, untouched)};
-    CHECK_EQ(run(source, target, 2000).result, InstallResult::TargetTooSmall);
+    InstallOutcome result = run(source, target, 2000);
+    CHECK_EQ(result.result, InstallResult::TargetTooSmall);
+    CHECK(!result.target_touched);
     CHECK(target.writes.empty());
 
     Disk gpt = gpt_source(3000);
-    CHECK_EQ(run(gpt, target, 3001 + 32).result, InstallResult::TargetTooSmall);
+    result = run(gpt, target, 3001 + 32);
+    CHECK_EQ(result.result, InstallResult::TargetTooSmall);
+    CHECK(!result.target_touched);
+    CHECK(target.writes.empty());
+}
+
+void refuses_a_source_shorter_than_its_table() {
+    Disk source = mbr_source(64, 2000);
+    Disk target{Bytes(8192 * sector_bytes, untouched)};
+    const InstallOutcome result = run(source, target, 0, nullptr, nullptr, 2000);
+    CHECK_EQ(result.result, InstallResult::SourceTooShort);
+    CHECK(!result.target_touched);
     CHECK(target.writes.empty());
 }
 
@@ -279,25 +304,35 @@ void refuses_bad_primary_gpt_headers() {
 
     Disk signature = gpt_source(3000);
     signature.image[sector_bytes] = 'X';
-    CHECK_EQ(run(signature, target).result, InstallResult::BadGpt);
+    InstallOutcome result = run(signature, target);
+    CHECK_EQ(result.result, InstallResult::BadGpt);
+    CHECK(!result.target_touched);
 
     Disk header_crc = gpt_source(3000);
     header_crc.image[sector_bytes + 24] ^= 1;
-    CHECK_EQ(run(header_crc, target).result, InstallResult::BadGpt);
+    result = run(header_crc, target);
+    CHECK_EQ(result.result, InstallResult::BadGpt);
+    CHECK(!result.target_touched);
 
     Disk array_crc = gpt_source(3000);
     array_crc.image[2 * sector_bytes + 16] ^= 1;
-    CHECK_EQ(run(array_crc, target).result, InstallResult::BadGpt);
+    result = run(array_crc, target);
+    CHECK_EQ(result.result, InstallResult::BadGpt);
+    CHECK(!result.target_touched);
 
     Disk entry_size = gpt_source(3000);
     put_le32(entry_size.image.data() + sector_bytes + 84, 256);
     reseal_header(entry_size.image, 1);
-    CHECK_EQ(run(entry_size, target).result, InstallResult::BadGpt);
+    result = run(entry_size, target);
+    CHECK_EQ(result.result, InstallResult::BadGpt);
+    CHECK(!result.target_touched);
 
     Disk entry_count = gpt_source(3000);
     put_le32(entry_count.image.data() + sector_bytes + 80, 129);
     reseal_header(entry_count.image, 1);
-    CHECK_EQ(run(entry_count, target).result, InstallResult::BadGpt);
+    result = run(entry_count, target);
+    CHECK_EQ(result.result, InstallResult::BadGpt);
+    CHECK(!result.target_touched);
 
     CHECK(target.writes.empty());
 }
@@ -310,6 +345,7 @@ void refuses_source_read_errors_before_writing() {
     const InstallOutcome first = run(mbr, target);
     CHECK_EQ(first.result, InstallResult::SourceReadError);
     CHECK_EQ(first.failed_sector, 0u);
+    CHECK(!first.target_touched);
     CHECK(target.writes.empty());
 
     Disk gpt = gpt_source(3000);
@@ -317,6 +353,7 @@ void refuses_source_read_errors_before_writing() {
     const InstallOutcome second = run(gpt, target);
     CHECK_EQ(second.result, InstallResult::SourceReadError);
     CHECK_EQ(second.failed_sector, 2u);
+    CHECK(!second.target_touched);
     CHECK(target.writes.empty());
 }
 
@@ -329,6 +366,7 @@ void installs_an_mbr_image() {
     CHECK_EQ(result.result, InstallResult::Ok);
     CHECK_EQ(result.table, InstallTable::Mbr);
     CHECK_EQ(result.extent, 2064u);
+    CHECK(result.target_touched);
 
     CHECK(sector_equal(target.image, source.image, 0));
     for (u64 sector = 1; sector < 2064; ++sector) {
@@ -364,6 +402,7 @@ void installs_a_gpt_image() {
     CHECK_EQ(result.result, InstallResult::Ok);
     CHECK_EQ(result.table, InstallTable::Gpt);
     CHECK_EQ(result.extent, 3001u);
+    CHECK(result.target_touched);
 
     check_protective_mbr(target.image, 8192);
     check_gpt_header(target.image, 1, 1, 8191, 2, 8192);
@@ -400,20 +439,22 @@ void a_mid_write_failure_leaves_sector_zero_clear() {
     const InstallOutcome result = run(source, target);
     CHECK_EQ(result.result, InstallResult::TargetWriteError);
     CHECK_EQ(result.failed_sector, 5u);
+    CHECK(result.target_touched);
     CHECK(sector_is(target.image, 0, 0));
     CHECK(sector_is(target.image, 5, untouched));
     CHECK_EQ(target.writes.size(), 5u);
 }
 
-void a_source_read_failure_after_writing_leaves_sector_zero_clear() {
+void an_unreadable_sector_late_in_the_source_leaves_the_target_untouched() {
     Disk source = mbr_source(64, 2000);
-    source.fail_read = 5;
+    source.fail_read = 2000;
     Disk target{Bytes(8192 * sector_bytes, untouched)};
 
     const InstallOutcome result = run(source, target);
     CHECK_EQ(result.result, InstallResult::SourceReadError);
-    CHECK_EQ(result.failed_sector, 5u);
-    CHECK(sector_is(target.image, 0, 0));
+    CHECK_EQ(result.failed_sector, 2000u);
+    CHECK(!result.target_touched);
+    CHECK(target.writes.empty());
 }
 
 void a_read_back_mismatch_stops_the_install() {
@@ -424,6 +465,7 @@ void a_read_back_mismatch_stops_the_install() {
     const InstallOutcome result = run(source, target);
     CHECK_EQ(result.result, InstallResult::VerifyError);
     CHECK_EQ(result.failed_sector, 7u);
+    CHECK(result.target_touched);
     CHECK(sector_is(target.image, 0, 0));
 }
 
@@ -435,6 +477,7 @@ void a_read_back_failure_stops_the_install() {
     const InstallOutcome result = run(source, target);
     CHECK_EQ(result.result, InstallResult::TargetReadError);
     CHECK_EQ(result.failed_sector, 7u);
+    CHECK(result.target_touched);
     CHECK(sector_is(target.image, 0, 0));
 }
 
@@ -492,6 +535,113 @@ void compares_device_paths() {
     CHECK(!device_path_starts_with(long_end.data(), partition.data()));
 }
 
+Bytes path_of(std::initializer_list<Bytes> nodes) {
+    Bytes path;
+    for (const Bytes& node : nodes) {
+        path.insert(path.end(), node.begin(), node.end());
+    }
+    const Bytes end = end_node();
+    path.insert(path.end(), end.begin(), end.end());
+    return path;
+}
+
+void describes_device_paths() {
+    char out[24];
+    const Bytes pci = path_of({node(0x01, 0x01, {0x00, 0x1F})});
+    device_path_describe(pci.data(), out, sizeof out);
+    CHECK(std::string(out) == "PCI 31.0");
+
+    const Bytes sata = path_of({node(0x03, 0x12, {0x34, 0x12, 0x00, 0x00, 0x00, 0x00})});
+    device_path_describe(sata.data(), out, sizeof out);
+    CHECK(std::string(out) == "SATA port 4660");
+
+    const Bytes usb = path_of({node(0x03, 0x05, {})});
+    device_path_describe(usb.data(), out, sizeof out);
+    CHECK(std::string(out) == "USB");
+
+    const Bytes nvme = path_of({node(0x03, 0x17, {})});
+    device_path_describe(nvme.data(), out, sizeof out);
+    CHECK(std::string(out) == "NVMe");
+
+    const Bytes unknown = path_of({node(0x02, 0x01, {0x01})});
+    device_path_describe(unknown.data(), out, sizeof out);
+    CHECK(std::string(out) == "disk");
+
+    const Bytes last_wins = path_of({node(0x01, 0x01, {0x00, 0x1F}),
+                                     node(0x03, 0x05, {})});
+    device_path_describe(last_wins.data(), out, sizeof out);
+    CHECK(std::string(out) == "USB");
+
+    const Bytes malformed{0x01, 0x01, 0x03, 0x00};
+    device_path_describe(malformed.data(), out, sizeof out);
+    CHECK(std::string(out) == "disk");
+
+    const Bytes huge{0x01, 0x01, 0xFF, 0xFF};
+    device_path_describe(huge.data(), out, sizeof out);
+    CHECK(std::string(out) == "disk");
+
+    device_path_describe(nullptr, out, sizeof out);
+    CHECK(std::string(out) == "disk");
+
+    char small[5];
+    device_path_describe(sata.data(), small, sizeof small);
+    CHECK(std::string(small) == "SATA");
+}
+
+void reads_the_typed_yes() {
+    YesLine line;
+    CHECK(!line.is_yes());
+    line.push('Y');
+    line.push('E');
+    line.push('S');
+    CHECK(line.is_yes());
+    line.push('X');
+    CHECK(!line.is_yes());
+    CHECK(line.backspace());
+    CHECK(line.is_yes());
+
+    YesLine long_line;
+    for (u32 i = 0; i < 9; ++i) {
+        long_line.push(static_cast<char>('a' + i));
+    }
+    while (long_line.backspace()) {
+    }
+    long_line.push('Y');
+    long_line.push('E');
+    long_line.push('S');
+    CHECK(long_line.is_yes());
+
+    YesLine lower;
+    lower.push('y');
+    lower.push('e');
+    lower.push('s');
+    CHECK(!lower.is_yes());
+}
+
+void detects_target_tables() {
+    u8 sector[sector_bytes]{};
+    CHECK_EQ(partition_table_kind(sector), InstallPartitionTable::None);
+
+    Bytes mbr(sector_bytes, 0);
+    write_mbr(mbr, {{0x0C, 64, 100, false}});
+    CHECK_EQ(partition_table_kind(mbr.data()), InstallPartitionTable::Mbr);
+
+    Bytes gpt(sector_bytes, 0);
+    gpt[446 + 4] = 0xEE;
+    gpt[510] = 0x55;
+    gpt[511] = 0xAA;
+    CHECK_EQ(partition_table_kind(gpt.data()), InstallPartitionTable::Gpt);
+
+    Bytes protective_only(sector_bytes, 0);
+    protective_only[446 + 4] = 0xEE;
+    CHECK_EQ(partition_table_kind(protective_only.data()), InstallPartitionTable::Gpt);
+
+    CHECK(std::string(partition_table_text(InstallPartitionTable::None)) ==
+          "no partition table");
+    CHECK(std::string(partition_table_text(InstallPartitionTable::Mbr)) == "MBR");
+    CHECK(std::string(partition_table_text(InstallPartitionTable::Gpt)) == "GPT");
+}
+
 }
 
 int main() {
@@ -500,15 +650,19 @@ int main() {
     refuses_a_table_without_a_used_partition();
     refuses_an_image_past_one_gib();
     refuses_a_target_that_is_too_small();
+    refuses_a_source_shorter_than_its_table();
     refuses_bad_primary_gpt_headers();
     refuses_source_read_errors_before_writing();
     installs_an_mbr_image();
     an_mbr_image_fills_a_target_of_its_own_size();
     installs_a_gpt_image();
     a_mid_write_failure_leaves_sector_zero_clear();
-    a_source_read_failure_after_writing_leaves_sector_zero_clear();
+    an_unreadable_sector_late_in_the_source_leaves_the_target_untouched();
     a_read_back_mismatch_stops_the_install();
     a_read_back_failure_stops_the_install();
     compares_device_paths();
+    describes_device_paths();
+    reads_the_typed_yes();
+    detects_target_tables();
     return check::finish("test_install_plan");
 }

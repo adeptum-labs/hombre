@@ -24,6 +24,7 @@
 #include "install.hpp"
 
 #include "../common/install_plan.hpp"
+#include "../common/port_io.hpp"
 #include "bios_call.hpp"
 #include "disk.hpp"
 #include "log.hpp"
@@ -40,7 +41,8 @@ constexpr u32 flag_zero = 0x40;
 struct Target {
     u8 drive;
     u64 sectors;
-    bool has_table;
+    bool removable;
+    InstallPartitionTable table;
 };
 
 struct DriveContext {
@@ -64,13 +66,18 @@ u32 ticks() {
 }
 
 // Lets the BIOS timer run while the key is awaited, so the tick count
-// follows the clock. False when this BIOS has no such wait.
-bool wait_50ms() {
+// follows the clock. A BIOS without the wait gets a bounded spin.
+void wait_10ms() {
     BiosRegs regs{};
     regs.eax = 0x8600;
-    regs.edx = 50000;
+    regs.edx = 10000;
     bios_call(0x15, &regs);
-    return (regs.eflags & kFlagCarry) == 0;
+    if ((regs.eflags & kFlagCarry) == 0) {
+        return;
+    }
+    for (u32 i = 0; i < 100000; ++i) {
+        inb(0x80);
+    }
 }
 
 bool key_ready() {
@@ -98,9 +105,19 @@ bool escape_key(u16 key) {
     return ascii_of(key) == 0x1B || scan_of(key) == 0x01;
 }
 
+void drain_keys() {
+    while (key_ready()) {
+        key_read();
+    }
+}
+
 void echo(char c) {
     const char text[2] = {c, '\0'};
-    bios_log::write(text);
+    bios_log::tty_write(text);
+}
+
+void erase_last() {
+    bios_log::tty_write("\b \b");
 }
 
 void progress(void*, u64 done, u64) {
@@ -110,12 +127,18 @@ void progress(void*, u64 done, u64) {
 }
 
 bool choose_target(const Target* targets, u32 count, u32& index) {
+    drain_keys();
     for (u32 i = 0; i < count; ++i) {
         bios_log::write_dec(i + 1);
         bios_log::write(": ");
         bios_log::write_dec(targets[i].sectors / 2048);
         bios_log::write(" MiB, ");
-        bios_log::write(targets[i].has_table ? "partition table" : "no partition table");
+        bios_log::write(partition_table_text(targets[i].table));
+        bios_log::write(", BIOS drive ");
+        bios_log::write_hex(targets[i].drive);
+        if (targets[i].removable) {
+            bios_log::write(", removable");
+        }
         bios_log::write("\n");
     }
     bios_log::write("Choose a disk from 1 to ");
@@ -134,15 +157,14 @@ bool choose_target(const Target* targets, u32 count, u32& index) {
 }
 
 bool confirm_erase(u32 number, u64 mib) {
+    drain_keys();
     bios_log::write("Everything on disk ");
     bios_log::write_dec(number);
     bios_log::write(" (");
     bios_log::write_dec(mib);
     bios_log::write(" MiB) will be erased.\n");
     bios_log::write("Type YES and press Enter: ");
-    char text[8]{};
-    u32 length = 0;
-    bool too_long = false;
+    YesLine line;
     for (;;) {
         const u16 key = key_read();
         if (escape_key(key)) {
@@ -154,22 +176,18 @@ bool confirm_erase(u32 number, u64 mib) {
             break;
         }
         if (ascii == 0x08) {
-            if (length > 0) {
-                --length;
+            if (line.backspace()) {
+                erase_last();
             }
             continue;
         }
         if (ascii >= 0x20 && ascii < 0x7F) {
-            if (length < sizeof text) {
-                text[length++] = static_cast<char>(ascii);
-            } else {
-                too_long = true;
-            }
+            line.push(static_cast<char>(ascii));
             echo(static_cast<char>(ascii));
         }
     }
     bios_log::write("\n");
-    return !too_long && length == 3 && text[0] == 'Y' && text[1] == 'E' && text[2] == 'S';
+    return line.is_yes();
 }
 
 }
@@ -178,7 +196,7 @@ void install_offer(u8* buffer) {
     if (buffer == nullptr || !disk_boot_parameters_known()) {
         return;
     }
-    const InstallSource source{&source_read, nullptr};
+    const InstallSource source{&source_read, nullptr, disk_boot_sectors()};
     const InstallOutcome analysis = analyze_install_source(source, buffer);
     if (!analysis.ok()) {
         return;
@@ -195,17 +213,26 @@ void install_offer(u8* buffer) {
             continue;
         }
         targets[count++] = Target{drives[i].number, drives[i].sectors,
-                                  buffer[510] == 0x55 && buffer[511] == 0xAA};
+                                  drives[i].removable, partition_table_kind(buffer)};
     }
     if (count == 0) {
         return;
     }
 
     bios_log::write("Press I within 3 seconds to install Hombre to a hard disk");
-    const u32 start = ticks();
-    u32 waited_ms = 0;
+    u32 start = ticks();
+    u32 last = start;
     bool answer = false;
-    while (static_cast<u32>(ticks() - start) < prompt_ticks && waited_ms < 3000) {
+    for (;;) {
+        const u32 now = ticks();
+        if (now < last) {
+            start = now;
+            last = now;
+            continue;
+        }
+        if (static_cast<u32>(now - start) >= prompt_ticks) {
+            break;
+        }
         if (key_ready()) {
             const u8 ascii = ascii_of(key_read());
             if (ascii == 'i' || ascii == 'I') {
@@ -213,7 +240,11 @@ void install_offer(u8* buffer) {
                 break;
             }
         }
-        waited_ms += wait_50ms() ? 50 : 1;
+        if (now == last) {
+            wait_10ms();
+        } else {
+            last = now;
+        }
     }
     bios_log::write("\n");
     if (!answer) {
@@ -249,7 +280,8 @@ void install_offer(u8* buffer) {
         bios_log::write(" at sector ");
         bios_log::write_dec(result.failed_sector);
     }
-    bios_log::write(". The disk will not boot.\n");
+    bios_log::write(result.target_touched ? ". The disk will not boot.\n"
+                                         : ". The disk was not changed.\n");
 }
 
 }

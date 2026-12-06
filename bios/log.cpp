@@ -178,6 +178,27 @@ void write_dec(u64 value) {
     put_number(value, 10);
 }
 
+void tty_write(const char* text) {
+    for (; *text; ++text) {
+        serial_char(*text);
+        if (screen == nullptr) {
+            continue;
+        }
+        BiosRegs regs{};
+        regs.eax = 0x0E00 | static_cast<u8>(*text);
+        regs.ebx = 0x0007;
+        bios_call(0x10, &regs);
+    }
+    if (screen != nullptr) {
+        column = bda<u8>(bda_cursor);
+        row = bda<u8>(bda_cursor + 1);
+        if (column >= columns || row >= rows) {
+            column = 0;
+            row = 0;
+        }
+    }
+}
+
 void detail_begin() {
     screen_too = false;
     put_text("bios: ");

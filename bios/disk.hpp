@@ -37,6 +37,7 @@ namespace hombre {
 struct DiskDrive {
     u8 number;
     u64 sectors;
+    bool removable;
 };
 
 // Checks that the BIOS has the extended reads for the drive and that its
@@ -53,6 +54,10 @@ void disk_show_progress(bool on);
 // The boot medium's parameters came from the BIOS. An install is offered
 // only when they did.
 bool disk_boot_parameters_known();
+
+// The boot medium's sector count; 0 when unknown, which includes a boot
+// medium read by cylinder, head and sector.
+u64 disk_boot_sectors();
 
 // The disks 0x80 to 0x87 besides the boot disk that support extended access
 // and report 512 byte sectors. Returns how many were put in drives.

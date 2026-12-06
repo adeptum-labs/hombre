@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "format.hpp"
 #include "pc_partitions.hpp"
 #include "types.hpp"
 
@@ -54,6 +55,7 @@ enum class InstallResult : u8 {
     BadGpt,           // the source's primary GPT is not understood
     NoPartition,      // the source table has no used entry
     TooLarge,         // the image reaches past 1 GiB
+    SourceTooShort,   // the boot medium is shorter than its table says
     TargetTooSmall,   // the target cannot hold the image and a GPT's backup
     SourceReadError,  // the source could not be read at failed_sector
     TargetReadError,  // the target could not be read at failed_sector
@@ -66,6 +68,9 @@ struct InstallOutcome {
     InstallTable table = InstallTable::Mbr;
     u64 extent = 0;        // image sectors, sector 0 included
     u64 failed_sector = 0; // set by the read, write and verify errors
+    // Set when the first write to the target is attempted, which is the
+    // zeroing of sector 0.
+    bool target_touched = false;
 
     bool ok() const { return result == InstallResult::Ok; }
 };
@@ -80,6 +85,7 @@ using InstallProgress = void (*)(void* ctx, u64 done, u64 total);
 struct InstallSource {
     InstallRead read;
     void* ctx;
+    u64 sectors = 0;  // size of the boot medium, 0 when unknown
 };
 
 struct InstallTarget {
@@ -105,6 +111,8 @@ inline const char* install_result_text(InstallResult result) {
     case InstallResult::BadGpt: return "the boot medium's GPT cannot be copied";
     case InstallResult::NoPartition: return "the boot medium has no used partition";
     case InstallResult::TooLarge: return "the boot medium is larger than 1 GiB";
+    case InstallResult::SourceTooShort:
+        return "the boot medium is shorter than its partition table says";
     case InstallResult::TargetTooSmall: return "the target is too small";
     case InstallResult::SourceReadError: return "cannot read the boot medium";
     case InstallResult::TargetReadError: return "cannot read back the target";
@@ -113,6 +121,64 @@ inline const char* install_result_text(InstallResult result) {
     }
     return "unknown error";
 }
+
+enum class InstallPartitionTable : u8 {
+    None,
+    Mbr,
+    Gpt,
+};
+
+// What the target's sector 0 says. A protective entry marks GPT; otherwise
+// the MBR signature marks MBR.
+inline InstallPartitionTable partition_table_kind(const u8* sector) {
+    if (sector == nullptr) {
+        return InstallPartitionTable::None;
+    }
+    if (pc_partitions_detail::mbr_protective(sector)) {
+        return InstallPartitionTable::Gpt;
+    }
+    if (pc_partitions_detail::mbr_signature(sector)) {
+        return InstallPartitionTable::Mbr;
+    }
+    return InstallPartitionTable::None;
+}
+
+inline const char* partition_table_text(InstallPartitionTable table) {
+    switch (table) {
+    case InstallPartitionTable::None: return "no partition table";
+    case InstallPartitionTable::Mbr: return "MBR";
+    case InstallPartitionTable::Gpt: return "GPT";
+    }
+    return "no partition table";
+}
+
+// Collects the text typed at the erase question. Its length counts every
+// character, so a line that was typed long and then shortened to three
+// characters is still read as YES.
+struct YesLine {
+    static constexpr u32 kCapacity = 32;
+    char text[kCapacity]{};
+    u32 length = 0;
+
+    void push(char c) {
+        if (length < kCapacity) {
+            text[length] = c;
+        }
+        ++length;
+    }
+
+    bool backspace() {
+        if (length == 0) {
+            return false;
+        }
+        --length;
+        return true;
+    }
+
+    bool is_yes() const {
+        return length == 3 && text[0] == 'Y' && text[1] == 'E' && text[2] == 'S';
+    }
+};
 
 namespace install_detail {
 
@@ -123,6 +189,39 @@ inline constexpr u32 mbr_entries = 4;
 inline constexpr u32 gpt_entry_bytes = 128;
 inline constexpr u32 gpt_entries_max = 128;
 inline constexpr u32 gpt_header_bytes_min = 92;
+
+// A fixed output buffer for the short device descriptions.
+class Text {
+public:
+    Text(char* out, usize capacity) : out_(out), capacity_(capacity) {
+        if (capacity_ != 0) {
+            out_[0] = '\0';
+        }
+    }
+
+    Text& add(const char* text) {
+        for (; *text != '\0' && length_ + 1 < capacity_; ++text) {
+            out_[length_++] = *text;
+        }
+        if (capacity_ != 0) {
+            out_[length_] = '\0';
+        }
+        return *this;
+    }
+
+    Text& add_dec(u64 value) {
+        char digits[21];
+        if (format_u64(digits, sizeof digits, value, 10) != 0) {
+            add(digits);
+        }
+        return *this;
+    }
+
+private:
+    char* out_;
+    usize capacity_;
+    usize length_ = 0;
+};
 
 inline void put_le32(u8* p, u32 value) {
     p[0] = static_cast<u8>(value);
@@ -404,6 +503,10 @@ inline InstallOutcome install_boot_medium(const InstallSource& source, const Ins
     if (!out.ok()) {
         return out;
     }
+    if (source.sectors != 0 && out.extent > source.sectors) {
+        out.result = InstallResult::SourceTooShort;
+        return out;
+    }
     if (target_sectors < install_required_sectors(out)) {
         out.result = InstallResult::TargetTooSmall;
         return out;
@@ -446,6 +549,17 @@ inline InstallOutcome install_boot_medium(const InstallSource& source, const Ins
         }
     }
 
+    // Read the whole source once before the target is touched, so a medium
+    // that cannot be read in full changes nothing.
+    for (u64 at = 0; at < out.extent;) {
+        const u32 count = run_length(at, out.extent);
+        if (!read_run(source, at, count, buffer, out)) {
+            return out;
+        }
+        at += count;
+    }
+
+    out.target_touched = true;
     __builtin_memset(buffer, 0, sector_bytes);
     if (!write_verified(target, 0, 1, buffer, check, out)) {
         return out;
@@ -531,6 +645,50 @@ inline InstallOutcome install_boot_medium(const InstallSource& source, const Ins
 // node, is a node by node prefix of image_path. Node lengths are checked
 // against a bound, so a malformed path ends the walk instead of running on.
 inline constexpr usize device_path_limit = 4096;
+
+// Describes a UEFI device path by its last node the loader names: a PCI
+// function, a SATA port, USB or NVMe. Nothing recognised reads as "disk";
+// a malformed node ends the walk, keeping what was found before it.
+inline void device_path_describe(const u8* path, char* out, usize capacity) {
+    install_detail::Text text(out, capacity);
+    if (path == nullptr || capacity == 0) {
+        text.add("disk");
+        return;
+    }
+    char best[24];
+    install_detail::Text best_text(best, sizeof best);
+    best_text.add("disk");
+    usize at = 0;
+    while (at + 4 <= device_path_limit) {
+        const u8 type = path[at];
+        const u8 sub_type = path[at + 1];
+        const u16 bytes =
+            static_cast<u16>(path[at + 2] | static_cast<u16>(path[at + 3]) << 8);
+        if (bytes < 4 || bytes > device_path_limit - at) {
+            break;
+        }
+        if (type == 0x7F) {
+            break;
+        }
+        if (type == 0x01 && sub_type == 0x01 && bytes >= 6) {
+            install_detail::Text node(best, sizeof best);
+            node.add("PCI ").add_dec(path[at + 5]).add(".").add_dec(path[at + 4]);
+        } else if (type == 0x03 && sub_type == 0x12 && bytes >= 6) {
+            const u32 port =
+                static_cast<u32>(path[at + 4]) | static_cast<u32>(path[at + 5]) << 8;
+            install_detail::Text node(best, sizeof best);
+            node.add("SATA port ").add_dec(port);
+        } else if (type == 0x03 && sub_type == 0x05) {
+            install_detail::Text node(best, sizeof best);
+            node.add("USB");
+        } else if (type == 0x03 && sub_type == 0x17) {
+            install_detail::Text node(best, sizeof best);
+            node.add("NVMe");
+        }
+        at += bytes;
+    }
+    text.add(best);
+}
 
 inline bool device_path_starts_with(const u8* disk_path, const u8* image_path) {
     usize disk = 0;

@@ -65,6 +65,10 @@ constinit u32 sectors_per_track = 0;
 constinit u32 head_count = 0;
 constinit bool progress = false;
 constinit u32 sectors_since_dot = 0;
+// Some BIOSes write more than the 26 bytes they were asked for. The buffer
+// is larger than the 66 byte EDD block and is never on the stack.
+alignas(2) constinit u8 parameter_buffer[0x42 + 32]{};
+constinit u8 bounce_fill = 0xA5;
 
 bool has_extended_access(u8 drive) {
     BiosRegs regs{};
@@ -77,21 +81,33 @@ bool has_extended_access(u8 drive) {
 }
 
 bool read_parameters(u8 drive, DriveParameters& out) {
-    out = DriveParameters{};
-    out.size = sizeof(DriveParameters);
+    __builtin_memset(parameter_buffer, 0, sizeof parameter_buffer);
+    *reinterpret_cast<u16*>(parameter_buffer) = sizeof(DriveParameters);
     BiosRegs regs{};
     regs.eax = 0x4800;
     regs.edx = drive;
-    regs.ds = real_segment(&out);
-    regs.esi = real_offset(&out);
+    regs.ds = real_segment(parameter_buffer);
+    regs.esi = real_offset(parameter_buffer);
     bios_call(0x13, &regs);
-    return (regs.eflags & kFlagCarry) == 0;
+    if ((regs.eflags & kFlagCarry) != 0) {
+        return false;
+    }
+    __builtin_memcpy(&out, parameter_buffer, sizeof out);
+    return true;
+}
+
+// A read that reports success without moving data leaves this pattern,
+// which cannot match what the installer wrote.
+void poison_bounce(u32 count) {
+    __builtin_memset(reinterpret_cast<void*>(BOUNCE_BUFFER), bounce_fill, count * 512);
+    bounce_fill = static_cast<u8>(bounce_fill ^ 0xFF);
 }
 
 bool read_chunk(u8 drive, u64 lba, u32 count) {
     for (u32 attempt = 0; attempt < tries; ++attempt) {
         packet = DiskAddressPacket{sizeof(DiskAddressPacket), 0, static_cast<u16>(count), 0,
                                    static_cast<u16>(BOUNCE_BUFFER >> 4), lba};
+        poison_bounce(count);
         BiosRegs regs{};
         regs.eax = 0x4200;
         regs.edx = drive;
@@ -136,6 +152,7 @@ bool read_track(u8 drive, u64 lba, u32 count) {
         return false;
     }
     for (u32 attempt = 0; attempt < tries; ++attempt) {
+        poison_bounce(count);
         BiosRegs regs{};
         regs.eax = 0x0200 | count;
         regs.ecx = (cylinder & 0xFF) << 8 | (cylinder >> 8) << 6 | sector;
@@ -264,10 +281,19 @@ bool disk_boot_parameters_known() {
     return parameters_known;
 }
 
+u64 disk_boot_sectors() {
+    return parameters_known && !boot_chs ? parameters.sectors : 0;
+}
+
 u32 disk_other_drives(DiskDrive* drives, u32 max) {
+    constexpr usize bda_hard_disks = 0x475;
+    u32 count = *reinterpret_cast<volatile u8*>(bda_hard_disks);
+    if (count == 0 || count > 8) {
+        count = 8;
+    }
     u32 filled = 0;
-    for (u32 number = 0x80; number <= 0x87; ++number) {
-        const u8 drive = static_cast<u8>(number);
+    for (u32 n = 0; n < count; ++n) {
+        const u8 drive = static_cast<u8>(0x80 + n);
         if (drive == boot_drive || !has_extended_access(drive)) {
             continue;
         }
@@ -278,7 +304,8 @@ u32 disk_other_drives(DiskDrive* drives, u32 max) {
             continue;
         }
         if (filled < max) {
-            drives[filled++] = DiskDrive{drive, found.sectors};
+            drives[filled++] =
+                DiskDrive{drive, found.sectors, (found.flags & 0x04) != 0};
         }
     }
     return filled;
