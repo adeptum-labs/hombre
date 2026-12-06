@@ -172,13 +172,17 @@ COMMON_HOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/host/%.o)
 # The theme pictures and colours, and the constexpr headers built from them.
 # EXTRA_THEMES names more folders of theme folders. mktheme runs when a file
 # or a folder of the themes and skins changes, which is how an added or
-# removed theme or picture shows. It writes a header only when the text
+# removed theme or picture shows, and when the list of theme folders
+# changes: the list is kept in a file of the build folder, written only when
+# it differs, so a build with another EXTRA_THEMES in the same folder makes
+# the headers of its own set. mktheme writes a header only when the text
 # changed, so a change that leaves a header alone rebuilds nothing; the
 # objects that read a header find it in their -MMD dependencies and wait
 # for the stamp through an order-only prerequisite.
 EXTRA_THEMES    ?=
 THEME_ROOTS     := themes $(EXTRA_THEMES)
 THEME_STAMP     := $(BUILD)/themes.stamp
+THEME_ROOTS_FILE := $(BUILD)/theme_roots.txt
 THEME_HEADER    := $(BUILD)/chrome_themes.hpp
 THEME_COLOURS   := $(BUILD)/theme_colours.hpp
 THEME_LIST      := $(BUILD)/theme_list.hpp
@@ -192,7 +196,15 @@ MKTHEME         := python3 -I tools/mktheme.py $(foreach r,$(THEME_ROOTS),--them
                    --out $(THEME_HEADER) --colours $(THEME_COLOURS) \
                    --list $(THEME_LIST) --names $(THEME_NAMES)
 
-$(THEME_STAMP): tools/mktheme.py common/libs/chrome_palette.hpp $(THEME_INPUTS) $(THEME_DIRS)
+.PHONY: theme-roots-force
+theme-roots-force:
+
+$(THEME_ROOTS_FILE): theme-roots-force
+	@mkdir -p $(@D)
+	@echo '$(THEME_ROOTS)' | cmp -s - $@ || echo '$(THEME_ROOTS)' > $@
+
+$(THEME_STAMP): tools/mktheme.py common/libs/chrome_palette.hpp $(THEME_ROOTS_FILE) \
+        $(THEME_INPUTS) $(THEME_DIRS)
 	@mkdir -p $(@D)
 	$(MKTHEME)
 	@touch $@
@@ -398,7 +410,8 @@ FAULT$(1)_OBJ := $(KERNEL_SRC:%.cpp=$$(FAULT$(1)_DIR)/%.o) $$(FAULT$(1)_DIR)/ker
 .PHONY: image-fault$(1)
 image-fault$(1): $(BUILD)/hombre-fault$(1).img
 
-$$(filter-out %/mem.o $$(COMMON_KOBJ),$$(FAULT$(1)_OBJ)): $$(FAULT$(1)_DIR)/%.o: %.cpp
+$$(filter-out %/mem.o $$(COMMON_KOBJ),$$(FAULT$(1)_OBJ)): $$(FAULT$(1)_DIR)/%.o: %.cpp \
+        | $$(THEME_STAMP)
 	@mkdir -p $$(@D)
 	$$(KCXX) $$(KCXXFLAGS) -DHOMBRE_FAULT_TEST=$(1) -c $$< -o $$@
 
@@ -1886,6 +1899,7 @@ clean:
 -include $(KERNEL_OBJ:.o=.d)
 -include $(BIOS_OBJ:.o=.d)
 -include $(TEST_BIN:%=%.d)
+-include $(BUILD)/tests/test_extra_themes.d
 -include $(ADFTOOL).d
 -include $(MKHDF).d
 -include $(MKDISK).d
