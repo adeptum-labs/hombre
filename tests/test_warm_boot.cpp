@@ -1,0 +1,472 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "check.hpp"
+#include "page_alloc.hpp"
+#include "warm_boot.hpp"
+
+#include <cstring>
+#include <map>
+#include <vector>
+
+using namespace hombre;
+using namespace hombre::warm_boot;
+
+namespace {
+
+constexpr u64 kMiB = 1ull << 20;
+
+MemoryRegion usable(u64 phys, u64 pages) {
+    return MemoryRegion{phys, pages, MemType::Usable, 0};
+}
+
+MemoryRegion loader(u64 phys, u64 pages) {
+    return MemoryRegion{phys, pages, MemType::Loader, 0};
+}
+
+MemoryRegion kept(u64 phys, u64 pages) {
+    return MemoryRegion{phys, pages, MemType::Loader, kRegionKeptByRestart};
+}
+
+void next_map_appends_kept_regions() {
+    const MemoryRegion in[] = {usable(0x100000, 0x1000), loader(0x2000000, 16)};
+    const Span keep[] = {{0x400000, 0x404000}, {0x500000, 0x5E0000}};
+    MemoryRegion out[8]{};
+    CHECK_EQ(build_next_map(in, 2, keep, 2, out, 8), 4u);
+    CHECK_EQ(out[0].phys, 0x100000u);
+    CHECK(out[1].type == MemType::Loader);
+    CHECK_EQ(out[1].reserved, 0u);
+    CHECK(out[2].type == MemType::Loader);
+    CHECK_EQ(out[2].phys, 0x400000u);
+    CHECK_EQ(out[2].pages, 4u);
+    CHECK_EQ(out[2].reserved, kRegionKeptByRestart);
+    CHECK_EQ(out[3].pages, 0xE0u);
+    // The pages stay usable in the map, so range_is_loader sees them as
+    // Loader only through the kept region.
+    CHECK(range_is_loader(out, 4, 0x400000, 0x4000));
+    CHECK(!range_is_loader(out, 4, 0x404000, 0x1000));
+}
+
+void next_map_drops_what_an_earlier_restart_kept() {
+    const MemoryRegion in[] = {usable(0x100000, 0x1000), kept(0x400000, 4), loader(0x2000000, 1),
+                               kept(0x600000, 8)};
+    const Span keep[] = {{0x700000, 0x701000}};
+    MemoryRegion out[5]{};
+    CHECK_EQ(build_next_map(in, 4, keep, 1, out, 5), 3u);
+    CHECK_EQ(out[0].phys, 0x100000u);
+    CHECK_EQ(out[1].phys, 0x2000000u);
+    CHECK_EQ(out[2].phys, 0x700000u);
+    // A second restart from that map keeps the count where it was.
+    MemoryRegion again[5]{};
+    CHECK_EQ(build_next_map(out, 3, keep, 1, again, 5), 3u);
+}
+
+void next_map_refuses_what_does_not_fit() {
+    const MemoryRegion in[] = {usable(0x100000, 0x1000), loader(0x2000000, 16)};
+    const Span keep[] = {{0x400000, 0x404000}};
+    MemoryRegion out[3]{};
+    CHECK_EQ(build_next_map(in, 2, keep, 1, out, 2), 0u);
+    CHECK_EQ(build_next_map(in, 2, keep, 1, out, 1), 0u);
+    CHECK_EQ(build_next_map(nullptr, 2, keep, 1, out, 3), 0u);
+    CHECK_EQ(build_next_map(in, 0, keep, 1, out, 3), 0u);
+    const Span empty[] = {{0x400000, 0x400000}};
+    CHECK_EQ(build_next_map(in, 2, empty, 1, out, 3), 0u);
+    const Span unaligned[] = {{0x400010, 0x401000}};
+    CHECK_EQ(build_next_map(in, 2, unaligned, 1, out, 3), 0u);
+    const MemoryRegion only_kept[] = {kept(0x400000, 4)};
+    CHECK_EQ(build_next_map(only_kept, 1, nullptr, 0, out, 3), 0u);
+}
+
+BootFile file(u64 phys, u64 bytes, const char* name) {
+    BootFile f{};
+    f.phys = phys;
+    f.bytes = bytes;
+    std::strncpy(f.name, name, sizeof f.name - 1);
+    return f;
+}
+
+// The next kernel's page allocator never hands out a page the map keeps,
+// although the Usable region under it is still there.
+void allocator_leaves_kept_pages_alone() {
+    struct Ram {
+        std::vector<u8> bytes = std::vector<u8>(4 * kMiB);
+        static u8* to_ptr(void* ctx, u64 phys) {
+            return static_cast<Ram*>(ctx)->bytes.data() + phys;
+        }
+    } ram;
+    const MemoryRegion in[] = {usable(0x100000, 0x300), kept(0x200000, 0x10)};
+    const Span keep[] = {{0x300000, 0x320000}};
+    MemoryRegion map[4]{};
+    const u32 count = build_next_map(in, 2, keep, 1, map, 4);
+    CHECK_EQ(count, 2u);
+    PhysAllocator pages;
+    CHECK(pages.init(map, count, &Ram::to_ptr, &ram));
+    bool reused_old = false;
+    for (u64 phys = pages.alloc_pages(1); phys != 0; phys = pages.alloc_pages(1)) {
+        CHECK(phys < 0x300000 || phys >= 0x320000);
+        reused_old = reused_old || (phys >= 0x200000 && phys < 0x210000);
+    }
+    // What the earlier restart kept is free again.
+    CHECK(reused_old);
+}
+
+void lasting_files_end_at_the_first_carried_one() {
+    const MemoryRegion map[] = {usable(0x100000, 0x8000), loader(0x3000000, 0x400),
+                                kept(0x5000000, 0x100)};
+    const BootFile files[] = {file(0x3000000, 901120, "a.adf"), file(0x3100000, 1000, "b.dms"),
+                              file(0x5000000, 901120, "DF0-X.adf")};
+    CHECK_EQ(lasting_boot_files(files, 3, map, 3), 2u);
+    CHECK_EQ(lasting_boot_files(files, 2, map, 3), 2u);
+    CHECK_EQ(lasting_boot_files(files, 0, map, 3), 0u);
+    CHECK_EQ(lasting_boot_files(nullptr, 3, map, 3), 0u);
+    CHECK(in_kept_region(map, 3, 0x50FF000, 0x1000));
+    CHECK(!in_kept_region(map, 3, 0x5100000, 0x1000));
+    CHECK(!in_kept_region(map, 3, 0x5000000, 0));
+}
+
+void carry_names_are_printable_and_short() {
+    char name[sizeof(BootFile::name)];
+    carry_name(name, 0, "Workbench3.1");
+    CHECK(std::strcmp(name, "DF0-Workbench3.1.adf") == 0);
+    carry_name(name, 2, "");
+    CHECK(std::strcmp(name, "DF2-disk.adf") == 0);
+    carry_name(name, 1, nullptr);
+    CHECK(std::strcmp(name, "DF1-disk.adf") == 0);
+    carry_name(name, 3, "a:b/c\x01\xE5");
+    CHECK(std::strcmp(name, "DF3-a_b_c__.adf") == 0);
+    carry_name(name, 0, "AVeryLongVolumeNameThatGoesOnAndOn");
+    CHECK_EQ(std::strlen(name), static_cast<usize>(boot_files::kBrowserNameChars));
+    CHECK(std::strcmp(name + std::strlen(name) - 4, ".adf") == 0);
+}
+
+DriveState image(u64 phys, u64 bytes, const char* volume) {
+    DriveState d;
+    d.has_image = true;
+    d.phys = phys;
+    d.bytes = bytes;
+    d.pages = (bytes + kPageBytes - 1) / kPageBytes;
+    std::strncpy(d.volume, volume, sizeof d.volume - 1);
+    return d;
+}
+
+void boot_file_drives_keep_their_index() {
+    const BootFile current[] = {file(0x3000000, 901120, "a.adf"),
+                                file(0x3100000, 1000, "b.dms")};
+    DriveState drives[kBootInfoDrives];
+    drives[0] = image(0x8000000, 901120, "Second");
+    drives[0].boot_file = 1;
+    drives[1] = image(0x8100000, 901120, "First");
+    drives[1].boot_file = 0;
+    BootFile out[kBootFileMaxCount]{};
+    const NextFiles next = plan_next_files(current, 2, drives, out);
+    CHECK_EQ(next.count, 2u);
+    CHECK_EQ(next.df_file[0], 1u);
+    CHECK_EQ(next.df_file[1], 0u);
+    CHECK_EQ(next.df_file[2], kNoBootFile);
+    CHECK_EQ(next.df_file[3], kNoBootFile);
+    CHECK_EQ(next.kept_count, 0u);
+    CHECK_EQ(out[1].phys, 0x3100000u);
+    CHECK(std::strcmp(out[0].name, "a.adf") == 0);
+}
+
+void other_images_are_carried_in_place() {
+    const BootFile current[] = {file(0x3000000, 901120, "DF0-Work.adf")};
+    DriveState drives[kBootInfoDrives];
+    drives[0] = image(0x8000000, 901120, "Work");
+    drives[1] = image(0x8200000, 901120, "Dev");
+    drives[1].from_device = true;
+    drives[2] = image(0x8400000, 1024, "");
+    BootFile out[kBootFileMaxCount]{};
+    const NextFiles next = plan_next_files(current, 1, drives, out);
+    CHECK_EQ(next.count, 3u);
+    CHECK_EQ(next.df_file[0], 1u);
+    CHECK_EQ(next.df_file[1], kNoBootFile);
+    CHECK_EQ(next.df_file[2], 2u);
+    // The name the loader's file already has gets a suffix.
+    CHECK(std::strcmp(out[1].name, "DF0-Work~1.adf") == 0);
+    CHECK_EQ(out[1].phys, 0x8000000u);
+    CHECK_EQ(out[1].bytes, 901120u);
+    CHECK(std::strcmp(out[2].name, "DF2-disk.adf") == 0);
+    CHECK_EQ(next.kept_count, 2u);
+    CHECK_EQ(next.kept[0].start, 0x8000000u);
+    CHECK_EQ(next.kept[0].end, 0x8000000u + 220 * kPageBytes);
+    CHECK_EQ(next.kept[1].end, 0x8401000u);
+}
+
+void a_carried_boot_file_is_carried_again() {
+    // DF0: was filled from the entry an earlier restart carried, which the
+    // next map no longer keeps: the drive's own copy is carried instead.
+    const BootFile current[] = {file(0x3000000, 1000, "a.dms"),
+                                file(0x5000000, 901120, "DF0-Work.adf")};
+    DriveState drives[kBootInfoDrives];
+    drives[0] = image(0x8000000, 901120, "Work");
+    drives[0].boot_file = 1;
+    BootFile out[kBootFileMaxCount]{};
+    const NextFiles next = plan_next_files(current, 1, drives, out);
+    CHECK_EQ(next.count, 2u);
+    CHECK_EQ(next.df_file[0], 1u);
+    CHECK_EQ(out[1].phys, 0x8000000u);
+    CHECK(std::strcmp(out[1].name, "DF0-Work.adf") == 0);
+    CHECK_EQ(next.kept_count, 1u);
+}
+
+void carries_respect_the_list_limits() {
+    std::vector<BootFile> current;
+    for (u32 i = 0; i < kBootFileMaxCount; ++i) {
+        char name[16];
+        std::snprintf(name, sizeof name, "f%u.adf", i);
+        current.push_back(file(0x3000000 + i * kMiB, 1000, name));
+    }
+    DriveState drives[kBootInfoDrives];
+    drives[0] = image(0x8000000, 901120, "Full");
+    BootFile out[kBootFileMaxCount]{};
+    NextFiles next = plan_next_files(current.data(), kBootFileMaxCount, drives, out);
+    CHECK_EQ(next.count, kBootFileMaxCount);
+    CHECK_EQ(next.df_file[0], kNoBootFile);
+    CHECK_EQ(next.kept_count, 0u);
+
+    // 14 files of 4 MiB fill the 56 MiB the list may hold.
+    current.clear();
+    for (u32 i = 0; i < 14; ++i) {
+        char name[16];
+        std::snprintf(name, sizeof name, "g%u.adf", i);
+        current.push_back(file(0x10000000 + i * 4 * kMiB, kBootFileMaxBytes, name));
+    }
+    next = plan_next_files(current.data(), 14, drives, out);
+    CHECK_EQ(next.count, 14u);
+    CHECK_EQ(next.df_file[0], kNoBootFile);
+
+    DriveState big[kBootInfoDrives];
+    big[0] = image(0x8000000, kBootFileMaxBytes + 1, "Big");
+    next = plan_next_files(current.data(), 0, big, out);
+    CHECK_EQ(next.count, 0u);
+    CHECK_EQ(next.df_file[0], kNoBootFile);
+
+    DriveState unaligned[kBootInfoDrives];
+    unaligned[0] = image(0x8000010, 1000, "Odd");
+    next = plan_next_files(current.data(), 0, unaligned, out);
+    CHECK_EQ(next.df_file[0], kNoBootFile);
+}
+
+void block_layout_fits_everything() {
+    const BlockLayout layout = block_layout(100);
+    CHECK_EQ(layout.info_offset, 0u);
+    CHECK_EQ(layout.regions_offset, kPageBytes);
+    CHECK_EQ(layout.region_capacity, 100u + kMaxKept);
+    CHECK(layout.files_offset >= layout.regions_offset + 105 * sizeof(MemoryRegion));
+    CHECK_EQ(layout.files_offset % kPageBytes, 0u);
+    CHECK(layout.stack_offset >= layout.files_offset + kBootFileMaxCount * sizeof(BootFile));
+    CHECK_EQ(layout.stack_offset % kPageBytes, 0u);
+    CHECK_EQ(layout.stack_bytes, kStackPages * kPageBytes);
+    CHECK_EQ(layout.pages * kPageBytes, layout.stack_offset + layout.stack_bytes);
+}
+
+// A KERNEL.ELF with two segments at 1 MiB and 2 MiB, as test_elf builds them.
+void put(std::vector<u8>& b, u64 at, u64 value, unsigned bytes) {
+    for (unsigned i = 0; i < bytes; ++i) {
+        b[at + i] = static_cast<u8>(value >> (8 * i));
+    }
+}
+
+std::vector<u8> kernel_file(u64 data_paddr = 0x200000) {
+    constexpr u64 header = 64;
+    constexpr u64 phdr = 56;
+    std::vector<u8> b(header + 2 * phdr + 0x1000, 0);
+    b[0] = 0x7F;
+    b[1] = 'E';
+    b[2] = 'L';
+    b[3] = 'F';
+    b[4] = 2;
+    b[5] = 1;
+    b[6] = 1;
+    put(b, 16, 2, 2);
+    put(b, 18, 62, 2);
+    put(b, 20, 1, 4);
+    put(b, 24, kKernelBase + 0x100000, 8);
+    put(b, 32, header, 8);
+    put(b, 52, header, 2);
+    put(b, 54, phdr, 2);
+    put(b, 56, 2, 2);
+    const u64 text_offset = header + 2 * phdr;
+    const u64 loads[2][4] = {{text_offset, 0x100000, 0x10, 0x20},
+                             {text_offset + 0x10, data_paddr, 0x8, 0x1000}};
+    for (u64 i = 0; i < 2; ++i) {
+        const u64 at = header + phdr * i;
+        put(b, at + 0, 1, 4);
+        put(b, at + 4, i == 0 ? 5 : 6, 4);
+        put(b, at + 8, loads[i][0], 8);
+        put(b, at + 16, kKernelBase + loads[i][1], 8);
+        put(b, at + 24, loads[i][1], 8);
+        put(b, at + 32, loads[i][2], 8);
+        put(b, at + 40, loads[i][3], 8);
+        put(b, at + 48, 0x1000, 8);
+    }
+    return b;
+}
+
+void copy_plan_places_every_segment() {
+    const std::vector<u8> elf = kernel_file();
+    CopyPlan plan;
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), 0x100000, 0x201000, plan) ==
+          CopyError::Ok);
+    CHECK_EQ(plan.entry, kKernelBase + 0x100000);
+    CHECK_EQ(plan.step_count, 2u);
+    CHECK_EQ(plan.steps[0].dst, 0x100000u);
+    CHECK_EQ(plan.steps[0].src, 0x4000000u + 64 + 2 * 56);
+    CHECK_EQ(plan.steps[0].copy_bytes, 0x10u);
+    CHECK_EQ(plan.steps[0].zero_bytes, 0x10u);
+    CHECK_EQ(plan.steps[1].dst, 0x200000u);
+    CHECK_EQ(plan.steps[1].copy_bytes, 0x8u);
+    CHECK_EQ(plan.steps[1].zero_bytes, 0xFF8u);
+    CHECK_EQ(plan.kernel.start, 0x100000u);
+    CHECK_EQ(plan.kernel.end, 0x201000u);
+}
+
+void copy_plan_refuses_a_file_that_does_not_fit() {
+    const std::vector<u8> elf = kernel_file();
+    CopyPlan plan;
+    CHECK(plan_kernel_copy(nullptr, 0x4000000, elf.size(), 0x100000, 0x201000, plan) ==
+          CopyError::NoFile);
+    CHECK(plan_kernel_copy(elf.data(), 0, elf.size(), 0x100000, 0x201000, plan) ==
+          CopyError::NoFile);
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, 0, 0x100000, 0x201000, plan) ==
+          CopyError::NoFile);
+    std::vector<u8> bad = elf;
+    bad[1] = 'X';
+    CHECK(plan_kernel_copy(bad.data(), 0x4000000, bad.size(), 0x100000, 0x201000, plan) ==
+          CopyError::BadElf);
+    const std::vector<u8> high = kernel_file(kKernelWindowSize);
+    CHECK(plan_kernel_copy(high.data(), 0x8000000, high.size(), 0x100000, 0x201000, plan) ==
+          CopyError::BadLayout);
+    // Another kernel than the one the loader placed.
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), 0x100000, 0x200000, plan) ==
+          CopyError::NotWhereLoaded);
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), 0x101000, 0x201000, plan) ==
+          CopyError::NotWhereLoaded);
+    // A file inside the kernel's own pages would be overwritten while read.
+    CHECK(plan_kernel_copy(elf.data(), 0x180000, elf.size(), 0x100000, 0x201000, plan) ==
+          CopyError::FileInKernel);
+    CHECK(std::strcmp(to_string(CopyError::FileInKernel), "kernel file overlaps the kernel") ==
+          0);
+}
+
+// Page-table pages by physical address.
+struct Tables {
+    std::map<u64, std::vector<u64>> pages;
+
+    u64* page(u64 phys) {
+        auto& p = pages[phys];
+        if (p.empty()) {
+            p.assign(512, 0);
+        }
+        return p.data();
+    }
+
+    static u64* to_ptr(void* ctx, u64 phys) {
+        Tables* t = static_cast<Tables*>(ctx);
+        auto it = t->pages.find(phys);
+        return it == t->pages.end() ? nullptr : it->second.data();
+    }
+};
+
+void scrub_puts_the_loader_leaves_back() {
+    using namespace paging_detail;
+    Tables t;
+    u64* pml4 = t.page(0x10000);
+    u64* pdpt = t.page(0x11000);
+    u64* pd = t.page(0x12000);
+    u64* low = t.page(0x13000);
+    pml4[0] = 0x13000 | Present | Writable;  // the identity map: left alone
+    low[0] = 0x14000 | Present | Writable;
+    pml4[256] = 0x11000 | Present | Writable;
+    pdpt[0] = 0x12000 | Present | Writable;
+    pd[0] = 0x000000 | Present | Writable | entry_large;
+    pd[1] = 0x200000 | Present | Writable | entry_large | NoExecute | (1u << 5) | (1u << 6);
+    pd[2] = 0x400000 | Present | Writable | entry_large | WriteThrough;
+    CHECK(scrub_loader_tables(pml4, &Tables::to_ptr, &t));
+    CHECK_EQ(pd[0], 0x000000u | Present | Writable | entry_large);
+    CHECK_EQ(pd[1], 0x200000u | Present | Writable | entry_large);
+    CHECK_EQ(pd[2], 0x400000u | Present | Writable | entry_large);
+    CHECK_EQ(low[0], 0x14000u | Present | Writable);
+}
+
+void scrub_refuses_tables_a_loader_does_not_build() {
+    using namespace paging_detail;
+    Tables t;
+    u64* pml4 = t.page(0x10000);
+    u64* pdpt = t.page(0x11000);
+    u64* pd = t.page(0x12000);
+    pml4[256] = 0x11000 | Present | Writable;
+    pdpt[0] = 0x12000 | Present | Writable;
+    pd[0] = 0x200000 | Present | Writable | entry_large | NoExecute;
+    pd[1] = 0x13000 | Present | Writable;  // a 4 KiB page table
+    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &t));
+    // Nothing changed.
+    CHECK_EQ(pd[0], 0x200000u | Present | Writable | entry_large | NoExecute);
+
+    pd[1] = 0;
+    pdpt[1] = 0x40000000 | Present | Writable | entry_large;  // 1 GiB page
+    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &t));
+    pdpt[1] = 0x99000 | Present | Writable;  // a table that is not there
+    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &t));
+    pdpt[1] = 0;
+    CHECK(scrub_loader_tables(pml4, &Tables::to_ptr, &t));
+    CHECK_EQ(pd[0], 0x200000u | Present | Writable | entry_large);
+}
+
+void no_restart_fields_are_empty() {
+    BootInfo info{};
+    info.kernel_elf_phys = 1;
+    info.kernel_elf_bytes = 2;
+    info.warm_flags = kWarmFlagRestarted;
+    info.df_file[0] = 3;
+    boot_info_no_restart(info);
+    CHECK_EQ(info.kernel_elf_phys, 0u);
+    CHECK_EQ(info.kernel_elf_bytes, 0u);
+    CHECK_EQ(info.warm_flags, 0u);
+    for (u8 file : info.df_file) {
+        CHECK_EQ(file, kNoBootFile);
+    }
+}
+
+}
+
+int main() {
+    next_map_appends_kept_regions();
+    next_map_drops_what_an_earlier_restart_kept();
+    next_map_refuses_what_does_not_fit();
+    allocator_leaves_kept_pages_alone();
+    lasting_files_end_at_the_first_carried_one();
+    carry_names_are_printable_and_short();
+    boot_file_drives_keep_their_index();
+    other_images_are_carried_in_place();
+    a_carried_boot_file_is_carried_again();
+    carries_respect_the_list_limits();
+    block_layout_fits_everything();
+    copy_plan_places_every_segment();
+    copy_plan_refuses_a_file_that_does_not_fit();
+    scrub_puts_the_loader_leaves_back();
+    scrub_refuses_tables_a_loader_does_not_build();
+    no_restart_fields_are_empty();
+    return check::finish("test_warm_boot");
+}
