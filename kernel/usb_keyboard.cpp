@@ -224,6 +224,14 @@ u32 usb_storage_pipes(UsbPipe* out, u32 max) {
     return stored + ehci_storage_pipes(out + stored, max - stored);
 }
 
+Xhci* usb_xhci_controller(u32 i) {
+    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
+    if (i >= started || !controllers[i].running()) {
+        return nullptr;
+    }
+    return &controllers[i];
+}
+
 UsbStatus usb_keyboard_status() {
     return status;
 }

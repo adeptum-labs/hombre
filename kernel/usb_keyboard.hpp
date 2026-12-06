@@ -56,6 +56,12 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages);
 // pipe drives its transfers itself.
 u32 usb_storage_pipes(UsbPipe* out, u32 max);
 
+class Xhci;
+
+// xHCI controller i of those usb_keyboard_start went through, or null when
+// there is no such controller or it does not run.
+Xhci* usb_xhci_controller(u32 i);
+
 UsbStatus usb_keyboard_status();
 
 // The outcome of usb_keyboard_start, or of the keyboard since: its status

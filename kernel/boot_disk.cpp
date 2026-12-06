@@ -36,6 +36,7 @@
 #include "nvme.hpp"
 #include "ps2.hpp"
 #include "usb_keyboard.hpp"
+#include "usb_hotplug.hpp"
 #include "usb_storage.hpp"
 #include "usb_volumes.hpp"
 
@@ -1693,6 +1694,23 @@ void run_request(Dos* dos, const MonitorRequest& request) {
     }
 }
 
+// The USB volumes the shown listing of the partitions was made with: once
+// a stick comes or goes, the listing is made again.
+constinit u32 listed_usb_changes = 0;
+
+void poll_usb_sticks() {
+    usb_hotplug_poll(*disk_allocator);
+    const u32 changes = usb_volumes_changes();
+    if (changes == listed_usb_changes) {
+        return;
+    }
+    listed_usb_changes = changes;
+    if (published_listing.path[0] == '\0' && published_listing.error[0] == '\0' &&
+        request_seq == handled_seq) {
+        list_directory(MonitorRequest{});
+    }
+}
+
 void note_waiting(const char* why) {
     if (waiting_published || (request_seq == handled_seq && !insert.active)) {
         return;
@@ -1715,6 +1733,9 @@ void boot_disk_poll(Dos* dos) {
     if (disk_allocator == nullptr) {
         return;
     }
+    // Sticks come and go whatever dos does: the browser lists them and
+    // nothing of dos reads the ones plugged in after boot.
+    poll_usb_sticks();
     // The DOS list guards dos, which a boot block and the sad disk run
     // without.
     if (dos != nullptr && !dos->disk_change_possible()) {
@@ -1742,6 +1763,7 @@ void boot_disk_poll(Dos* dos, Exec& exec) {
     }
     // Forbid guards the DOS list as the tasks hold it.
     if (dos != nullptr && exec.forbidden()) {
+        poll_usb_sticks();
         note_waiting("disk request waiting: Forbid held");
         return;
     }
