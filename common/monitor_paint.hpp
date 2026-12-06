@@ -92,6 +92,7 @@ inline void paint_window(const chrome::Surface& surface, const MonitorPart& part
     window.height = part.box.y1 - part.box.y0 + 1;
     window.flags = ndk::WFLG_CLOSEGADGET | ndk::WFLG_ACTIVATE;
     window.active = true;
+    window.theme = static_cast<u8>(view.theme);
     window.border_left = 2;
     window.border_right = 2;
     window.border_bottom = 2;
@@ -148,8 +149,10 @@ inline void paint_gauge(const chrome::Surface& surface, const MonitorPart& part,
     }
 }
 
-inline void paint_scroller(const chrome::Surface& surface, const MonitorPart& part) {
+inline void paint_scroller(const chrome::Surface& surface, const MonitorPart& part,
+                           MonitorTheme theme) {
     chrome::PropChrome prop{};
+    prop.theme = static_cast<u8>(theme);
     prop.box = part.box;
     prop.knob = part.knob;
     prop.pflags = ndk::FREEVERT;
@@ -175,8 +178,10 @@ inline void paint_drive(const chrome::Surface& surface, const MonitorPart& part,
                         metrics);
 }
 
-inline void paint_slider(const chrome::Surface& surface, const MonitorPart& part) {
+inline void paint_slider(const chrome::Surface& surface, const MonitorPart& part,
+                         MonitorTheme theme) {
     chrome::PropChrome prop{};
+    prop.theme = static_cast<u8>(theme);
     prop.box = part.box;
     prop.knob = part.knob;
     prop.pflags = ndk::FREEHORIZ;
@@ -245,7 +250,7 @@ inline void paint_hombre(const chrome::Surface& surface, const MonitorView& view
             monitor_look::paint_row(surface, part, metrics);
             break;
         case MonitorPartKind::Scroller:
-            monitor_look::paint_scroller(surface, part);
+            monitor_look::paint_scroller(surface, part, view.theme);
             break;
         case MonitorPartKind::Button:
             monitor_look::paint_button(surface, part, pens, metrics);
@@ -257,7 +262,7 @@ inline void paint_hombre(const chrome::Surface& surface, const MonitorView& view
             monitor_look::paint_dialog(surface, part, pens, metrics);
             break;
         case MonitorPartKind::Slider:
-            monitor_look::paint_slider(surface, part);
+            monitor_look::paint_slider(surface, part, view.theme);
             break;
         case MonitorPartKind::Speaker:
             monitor_look::paint_speaker(surface, part);
@@ -391,7 +396,7 @@ inline void preview_text(char* out, const char* text) {
 inline void paint_preview_frame(const chrome::Surface& surface, const MonitorPart& part,
                                 MonitorTheme theme) {
     const Rect& b = part.box;
-    const chrome::Look look{surface.depth};
+    const chrome::Look look{surface.depth, static_cast<u8>(theme)};
     const u8 ink = theme == MonitorTheme::Hombre || theme == MonitorTheme::OS4
                        ? chrome::kFrameDark
                    : theme == MonitorTheme::Workbench31 ? 1
@@ -489,7 +494,7 @@ inline void paint_preview(const chrome::Surface& surface, const MonitorPart& par
 inline void paint_tab(const chrome::Surface& surface, const MonitorPart& part,
                       MonitorTheme theme) {
     const Rect& b = part.box;
-    const chrome::Look look{surface.depth};
+    const chrome::Look look{surface.depth, static_cast<u8>(theme)};
     const chrome::Skin skin = chrome::skin_of(theme, surface.depth);
     const Rect box{b.x0, b.y0, b.x1, b.y1 - 1};
     const chrome::TabState state = part.selected ? chrome::TabState::Current

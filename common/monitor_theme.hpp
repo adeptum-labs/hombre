@@ -372,7 +372,7 @@ inline void dialog(const chrome::Surface& surface, const chrome::Look& look,
 
 inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
                       bool full = true) {
-    const chrome::Look look{surface.depth};
+    const chrome::Look look{surface.depth, static_cast<u8>(view.theme)};
     if (full) {
         fill(surface, 0, 0, static_cast<i32>(kMonitorWidth) - 1,
              static_cast<i32>(kMonitorHeight) - 1, look(4));
@@ -556,7 +556,7 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
 
 inline void paint_elementary(const chrome::Surface& surface, const MonitorView& view,
                              bool full = true) {
-    const chrome::Look look{surface.depth};
+    const chrome::Look look{surface.depth, static_cast<u8>(view.theme)};
     if (full) {
         fill(surface, 0, 0, static_cast<i32>(kMonitorWidth) - 1,
              static_cast<i32>(kMonitorHeight) - 1, look(4));
