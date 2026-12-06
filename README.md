@@ -25,6 +25,9 @@ software, on modern hardware and in virtual machines.
   sound volume.
 - Resource tracking: a program that is killed gives back its windows, files
   and memory.
+- Boots from a USB stick or CD on UEFI or legacy BIOS PCs, offers the
+  Amiga disks on that medium in the monitor, and installs itself to a hard
+  disk from the boot loader.
 - A 64-bit kernel with UEFI boot and preemptive multitasking, with as many
   tasks and processes as memory allows.
 - Multi-core: Amiga tasks run side by side on up to 32 processor cores, while
@@ -85,6 +88,9 @@ The wiki has the full story:
   screenshots.
 - **[Getting started](https://github.com/adeptum-labs/hombre/wiki/Getting-Started)**:
   requirements, building, and booting your Workbench disks.
+- **[Installation](https://github.com/adeptum-labs/hombre/wiki/Installation)**:
+  making a USB stick or CD, putting Amiga disks on it, and installing to a
+  hard disk, with screenshots.
 - **[HombreShell](https://github.com/adeptum-labs/hombre/wiki/HombreShell)**:
   builtins, commands and keys.
 - **[System monitor](https://github.com/adeptum-labs/hombre/wiki/System-Monitor)**:
