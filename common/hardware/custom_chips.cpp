@@ -98,6 +98,8 @@ void CustomChips::reset() {
     chip_memory_ = nullptr;
     written_ = nullptr;
     written_ctx_ = nullptr;
+    change_ = nullptr;
+    change_ctx_ = nullptr;
     chip_bytes_ = 0;
     dsk_armed_ = false;
     dsk_active_.store(0);
@@ -111,21 +113,31 @@ void CustomChips::set_chip_memory(u8* base, u32 size) {
     chip_bytes_ = base != nullptr ? size : 0;
 }
 
-void CustomChips::set_right_button(bool pressed) {
-    potgor_.store(pressed ? static_cast<u16>(kPotgorIdle & ~kPotgorRightButton)
-                          : kPotgorIdle);
+bool CustomChips::set_right_button(bool pressed) {
+    const u16 value = pressed ? static_cast<u16>(kPotgorIdle & ~kPotgorRightButton)
+                              : kPotgorIdle;
+    if (potgor_.load() == value) {
+        return false;
+    }
+    potgor_.store(value);
+    return true;
 }
 
-void CustomChips::move_mouse(i32 dx, i32 dy) {
+bool CustomChips::move_mouse(i32 dx, i32 dy) {
     const u16 old = joy0dat_.load();
     const u8 x = static_cast<u8>((old & 0xFF) + dx);
     const u8 y = static_cast<u8>((old >> 8) + dy);
-    joy0dat_.store(static_cast<u16>(x | (u16{y} << 8)));
+    const u16 value = static_cast<u16>(x | (u16{y} << 8));
+    if (value == old) {
+        return false;
+    }
+    joy0dat_.store(value);
+    return true;
 }
 
 // JOY1DAT as a stick reads: right in bit 1 and left in bit 9, down as bit 0
 // differing from bit 1 and up as bit 8 differing from bit 9.
-void CustomChips::set_joystick(bool up, bool down, bool left, bool right) {
+bool CustomChips::set_joystick(bool up, bool down, bool left, bool right) {
     u16 value = 0;
     if (right) {
         value = static_cast<u16>(value | 0x0002);
@@ -139,7 +151,11 @@ void CustomChips::set_joystick(bool up, bool down, bool left, bool right) {
     if (up != left) {
         value = static_cast<u16>(value | 0x0100);
     }
+    if (joy1dat_.load() == value) {
+        return false;
+    }
     joy1dat_.store(value);
+    return true;
 }
 
 void CustomChips::set_bplpt(u32 index, u32 addr) {
@@ -242,6 +258,7 @@ void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
         constexpr u64 kMicroPerSec = 1000000;
         const u64 hz = timing_of(video.standard).colour_clock_hz;
         blit_end_us_.store(video.now_us + (u64{blitter_.cycles()} * kMicroPerSec + hz - 1) / hz);
+        changed();
     }
 }
 
@@ -254,15 +271,18 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
                 dsk_armed_ = false;
                 dsk_active_.store(0);
             }
+            changed();
             break;
         case INTENA:
             apply_set_clear(intena_, value, kIntMask);
+            changed();
             break;
         case INTREQ:
             if ((value & kSetClear) == 0 && (value & kVerticalBlank) != 0) {
                 vblank_cleared_.store(frame);
             }
             apply_set_clear(intreq_, value, kIntMask);
+            changed();
             break;
         case ADKCON:
             apply_set_clear(adkcon_, value, kAdkconMask);

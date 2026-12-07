@@ -136,6 +136,14 @@ constexpr bool window_own(u32 offset) {
     return offset < 4 || offset - kWindowNestCounts < 2;
 }
 
+// What a wait loop does with one value read: true when it goes round
+// again. keeps(ctx, value) may be called many times.
+struct IdleKeep {
+    bool (*keeps)(const void* ctx, u32 value);
+    const void* ctx;
+    bool operator()(u32 value) const { return keeps(ctx, value); }
+};
+
 // A range of guest addresses, [start, end), that holds hardware registers
 // instead of memory. An access that starts in it calls read or write with the
 // guest address and 1, 2 or 4 bytes; a value is in the low bits, its first
@@ -147,12 +155,15 @@ struct HardwareHooks {
     void* ctx = nullptr;
     u32 start = 0;
     u32 end = 0;
-    // For a loop that waits on the byte at address: the moment, in the idle
-    // hooks' clock, until which every read of it gives a value v whose bit
-    // v % 32 of keeps[v / 32] is set; 0 when that is not so now or not
-    // known, ~0 for no end. Optional; without it no loop that reads the
+    // For a loop that each turn reads bytes (1, 2 or 4) at address, in the
+    // range, and goes round again exactly when keep(value) holds for the
+    // value read: the moment, in the idle hooks' clock, until which every
+    // read keeps it going as far as time alone goes; 0 when that is not so
+    // now, not known, or a read of it changes the hardware; ~0 for no end by
+    // time. What changes it other than by time comes with
+    // Jit::hardware_changed. Optional; without it no loop that reads the
     // range halts.
-    u64 (*steady_until)(void* ctx, u32 address, const u32* keeps) = nullptr;
+    u64 (*steady_while)(void* ctx, u32 address, u32 bytes, const IdleKeep& keep) = nullptr;
     // Whether a word stored there goes to the interrupt enables, which does
     // nothing but enable and disable interrupts. Optional; without it no
     // loop that stores to the range halts.
@@ -369,6 +380,13 @@ public:
     // memory: if they reach translated code, every block is dropped before
     // the next one runs. May be called from a native or a hardware hook.
     void memory_written(u32 address, u32 bytes);
+
+    // The hardware changed in a way no time given by the hardware hooks
+    // foretold: an input, a request or enable another processor or the copper
+    // wrote, a CIA register written. Ends the halt of every processor that
+    // waits in a loop, and keeps one about to halt from halting. Any
+    // processor, or an interrupt, may call it.
+    void hardware_changed();
 
     // Runs from cpu.pc until cpu.exit != None, or until max_blocks blocks
     // have run (Budget). Clears cpu.exit first. The outermost run sets the
@@ -658,11 +676,11 @@ private:
                    const CpuState& cpu, u32 wanted);
     // The same for a longer loop: true when it is one, halted or not.
     bool idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
-                          const CpuState& cpu, u32 wanted, u64 now);
+                          const CpuState& cpu, u32 wanted, u64 now, u32 epoch);
     // Halts until an event in wanted, or until, unless the loop's first
-    // block is gone or code was written.
+    // block is gone or code was written, or the hardware changed since epoch.
     void idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u64 until,
-                   const void* watch);
+                   const void* watch, u32 epoch);
     // Wakes every processor that may be about to halt in a loop.
     void wake_idlers();
     // The index in idle_loops_ for one more loop: one not used yet, or that
@@ -700,6 +718,9 @@ private:
     u32 window_ = 0;  // the window the translated code looks for, if not 0
     CodeMarks* marks_ = nullptr;
     u8 stale_ = 0;  // memory_written() reached code
+    // Counts the hardware changes no time given by its hooks foretold: read
+    // before every halt, written by any processor. Own cache line.
+    alignas(64) u32 hardware_epoch_ = 0;
     // The hardware translated code looks for, if present. Its address is
     // written into the shared routines.
     HardwareHooks hardware_{};

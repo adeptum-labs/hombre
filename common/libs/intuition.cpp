@@ -4766,6 +4766,9 @@ void Intuition::show_front_mode(u32 mode_id) {
         return;
     }
     if (g_video_timing.select(standard)) {
+        if (machine_ != nullptr && machine_->jit != nullptr) {
+            machine_->jit->hardware_changed();
+        }
         exec_->publish_video_standard();
         graphics_->publish_video_standard();
     }

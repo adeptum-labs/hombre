@@ -87,8 +87,9 @@ public:
     // The E clock count from which an enabled source is pending, as the last
     // access left it; kNever when none can be without another access.
     u64 request_due() const { return request_due_.load(); }
-    // Drives the port A inputs of bits high or low.
-    void set_input(u8 bits, bool high);
+    // Drives the port A inputs of bits high or low. True when a level
+    // changed.
+    bool set_input(u8 bits, bool high);
     // Drives the inputs of mask to levels, one bit at a time so that another
     // source's bits are not lost.
     void set_inputs(u8 levels, u8 mask);

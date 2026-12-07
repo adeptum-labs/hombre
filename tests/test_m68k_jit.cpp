@@ -4985,10 +4985,16 @@ struct SteppingBeam {
     static void write(void*, u32, u32, u32) {}
 
     // Long after now the first two times, then not known.
-    static u64 steady_until(void* ctx, u32 address, const u32* keeps) {
+    static u64 steady_while(void* ctx, u32 address, u32 bytes, const IdleKeep& keep) {
         SteppingBeam& b = *static_cast<SteppingBeam*>(ctx);
+        CHECK_EQ(bytes, 1u);
         b.address = address;
-        std::memcpy(b.keeps, keeps, sizeof b.keeps);
+        std::memset(b.keeps, 0, sizeof b.keeps);
+        for (u32 v = 0; v < 256; ++v) {
+            if (keep(v)) {
+                b.keeps[v / 32] |= 1u << (v % 32);
+            }
+        }
         if (++b.asked > 2) {
             return 0;
         }
@@ -4998,7 +5004,7 @@ struct SteppingBeam {
 
     HardwareHooks hooks() {
         HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
-        h.steady_until = &steady_until;
+        h.steady_while = &steady_while;
         return h;
     }
 };
@@ -5031,6 +5037,136 @@ void a_loop_that_waits_on_the_beam_halts_while_the_hardware_says() {
     g_jit.set_idle_hooks({});
 }
 
+// A wait loop that reads a hardware word: the hardware says how long every
+// read keeps it waiting, and the halt lasts that long.
+struct WordBeam {
+    IdleHost* idle = nullptr;
+    u32 asked = 0;
+    u32 bytes = 0;
+    bool keeps_ok = true;
+    bool done = false;
+    u64 last_until = 0;
+
+    static u32 read(void* ctx, u32 address, u32 bytes) {
+        const WordBeam& b = *static_cast<WordBeam*>(ctx);
+        return address == 0xDFF006 && bytes == 2 && !b.done ? 0x1234 : 0xC800;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    static u64 steady_while(void* ctx, u32, u32 bytes, const IdleKeep& keep) {
+        WordBeam& b = *static_cast<WordBeam*>(ctx);
+        b.bytes = bytes;
+        b.keeps_ok = b.keeps_ok && !keep(0xC800) && keep(0xC7FF);
+        if (++b.asked > 1) {
+            return 0;
+        }
+        b.last_until = b.idle->clock + 5000;
+        return b.last_until;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.steady_while = &steady_while;
+        return h;
+    }
+};
+
+void a_loop_that_waits_on_a_hardware_word_halts() {
+    Rig r;
+    IdleHost idle;
+    WordBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    // CMPI.W #$C800,$DFF006.L ; BNE to it
+    r.program(kCode, {0x0C79, 0xC800, 0x00DF, 0xF006, 0x66F6});
+    idle.on_halt = [&] { beam.done = true; };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(beam.asked, 1u);
+    CHECK_EQ(beam.bytes, 2u);
+    CHECK(beam.keeps_ok);
+    CHECK_EQ(idle.until, beam.last_until);
+    g_jit.set_idle_hooks({});
+}
+
+// The hardware reports a change while the translator is asking how long the
+// loop keeps waiting: that look does not halt, the next one does.
+struct ChangingBeam {
+    IdleHost* idle = nullptr;
+    u32 asked = 0;
+    u32 halts_at_ask[2] = {};
+    bool done = false;
+    u64 last_until = 0;
+
+    static u32 read(void* ctx, u32 address, u32 bytes) {
+        const ChangingBeam& b = *static_cast<ChangingBeam*>(ctx);
+        return address == 0xDFF006 && bytes == 2 && !b.done ? 0x1234 : 0xC800;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    static u64 steady_while(void* ctx, u32, u32, const IdleKeep&) {
+        ChangingBeam& b = *static_cast<ChangingBeam*>(ctx);
+        const u32 n = b.asked++;
+        if (n < 2) {
+            b.halts_at_ask[n] = b.idle->halts.load();
+        }
+        if (n == 0) {
+            g_jit.hardware_changed();
+        }
+        if (n < 2) {
+            b.last_until = b.idle->clock + 5000;
+            return b.last_until;
+        }
+        return 0;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.steady_while = &steady_while;
+        return h;
+    }
+};
+
+void a_change_while_the_hardware_is_asked_keeps_the_loop_from_halting() {
+    Rig r;
+    IdleHost idle;
+    ChangingBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    // CMPI.W #$C800,$DFF006.L ; BNE to it
+    r.program(kCode, {0x0C79, 0xC800, 0x00DF, 0xF006, 0x66F6});
+    idle.on_halt = [&] { beam.done = true; };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(beam.asked, 2u);
+    CHECK_EQ(beam.halts_at_ask[1], 0u);
+    CHECK_EQ(idle.halts.load(), 1u);
+    g_jit.set_idle_hooks({});
+}
+
+// A change of the hardware ends the halt of a processor that waits on it.
+void a_change_wakes_a_processor_that_halts_on_hardware() {
+    Rig r;
+    IdleHost idle;
+    SteppingBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    idle.on_halt = [&] {
+        if (idle.halts == 1) {
+            g_jit.hardware_changed();
+        }
+    };
+    // CMPI.B #200,$DFF006 ; BNE to it
+    r.program(kCode, {0x0C39, 0x00C8, 0x00DF, 0xF006, 0x66F6});
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.wakes[0].load(), 1u);
+    g_jit.set_idle_hooks({});
+}
+
 // A store to the loop's code during the halt has the run go on with the new
 // code.
 void a_loop_whose_code_changes_while_it_halts_runs_the_new_code() {
@@ -5051,6 +5187,49 @@ void a_loop_whose_code_changes_while_it_halts_runs_the_new_code() {
     // The halting processor is told.
     CHECK_EQ(idle.wakes[0].load(), 1u);
     CHECK_EQ(r.cpu().pc, kHaltStub);
+    g_jit.set_idle_hooks({});
+}
+
+// A change of the hardware, reported while the translator is looking,
+// keeps that look from halting: the look after it halts.
+void a_change_before_a_halt_keeps_the_processor_from_halting() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    u32 looks = 0;
+    idle.on_look = [&] {
+        if (++looks == 3) {
+            g_jit.hardware_changed();
+        }
+    };
+    idle.on_halt = [&] { r.put16(kData, 2); };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    // The third look would have halted; the fourth did, and the loop left.
+    CHECK_EQ(looks, 4u);
+    CHECK_EQ(idle.halts.load(), 1u);
+    g_jit.set_idle_hooks({});
+}
+
+// A change of the hardware ends the halt of a processor that waits in a
+// loop, which then halts again.
+void a_change_of_the_hardware_wakes_a_processor_that_halts() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    idle.on_halt = [&] {
+        if (idle.halts == 1) {
+            g_jit.hardware_changed();
+        } else {
+            r.put16(kData, 2);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.wakes[0].load(), 1u);
+    CHECK_EQ(idle.halts.load(), 2u);
     g_jit.set_idle_hooks({});
 }
 
@@ -5514,7 +5693,12 @@ int main() {
     a_loop_that_waits_on_memory_halts();
     only_waits_with_an_unlimited_budget_halt();
     a_loop_that_waits_on_the_beam_halts_while_the_hardware_says();
+    a_loop_that_waits_on_a_hardware_word_halts();
+    a_change_while_the_hardware_is_asked_keeps_the_loop_from_halting();
+    a_change_wakes_a_processor_that_halts_on_hardware();
     a_loop_whose_code_changes_while_it_halts_runs_the_new_code();
+    a_change_before_a_halt_keeps_the_processor_from_halting();
+    a_change_of_the_hardware_wakes_a_processor_that_halts();
     code_written_just_before_a_halt_is_seen_by_the_halt();
     wait_loops_that_are_gone_make_room_for_new_ones();
     a_loop_spins_again_in_a_new_chain();

@@ -166,6 +166,8 @@ public:
     static constexpr u16 kPotgorIdle = 0xFF00;
     static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
 
+    using ChangeFn = void (*)(void* ctx);
+
     void reset();
     // The chip memory the blitter works on and the disk DMA writes to, from
     // address 0.
@@ -176,18 +178,28 @@ public:
         written_ = written;
         written_ctx_ = ctx;
     }
+    // Called after a change of what software reads that does not come by
+    // time: a request or enable written, a blit ended. Any processor may
+    // cause one.
+    void set_change_hook(ChangeFn fn, void* ctx) {
+        change_ = fn;
+        change_ctx_ = ctx;
+    }
     FloppyDrives& floppies() { return floppy_; }
     u16 read_word(u32 reg, const VideoNow& video);
     void write_word(u32 reg, u16 value, u64 frame = 0);
     // As write_word at video's moment, which a processor's BLTSIZE write
     // keeps BBUSY set from for as long as the chips take over the blit.
     void write_word(u32 reg, u16 value, const VideoNow& video);
-    // The right button of the mouse in port 1, which POTGOR shows.
-    void set_right_button(bool pressed);
-    // The mouse in port 1 moves: its counters in JOY0DAT.
-    void move_mouse(i32 dx, i32 dy);
-    // The switches of the joystick in port 2, as JOY1DAT encodes them.
-    void set_joystick(bool up, bool down, bool left, bool right);
+    // The right button of the mouse in port 1, which POTGOR shows. True
+    // when the register changed.
+    bool set_right_button(bool pressed);
+    // The mouse in port 1 moves: its counters in JOY0DAT. True when they
+    // changed.
+    bool move_mouse(i32 dx, i32 dy);
+    // The switches of the joystick in port 2, as JOY1DAT encodes them. True
+    // when the register changed.
+    bool set_joystick(bool up, bool down, bool left, bool right);
     // For the copper: starts the blit a BLTSIZE write of size asks for,
     // which run_blit then runs. A processor's BLTSIZE write runs its blit
     // whole instead, and does not wait for this one: a program waits for
@@ -204,6 +216,7 @@ public:
         const u64 from = __builtin_ia32_rdtsc();
         if (blitter_.run(budget)) {
             intreq_.fetch_or(kBlitterInterrupt);
+            changed();
         }
         run_ticks_.store(run_ticks_.load() + (__builtin_ia32_rdtsc() - from));
         run_words_.store(run_words_.load() + (before - budget));
@@ -312,6 +325,11 @@ private:
     void write_dsklen(u16 value, u64 now_us);
     void start_disk_dma(u16 value, u64 now_us);
     void write_sprite(u32 reg, u16 value);
+    void changed() {
+        if (change_ != nullptr) {
+            change_(change_ctx_);
+        }
+    }
 
     Blitter blitter_;
     Relaxed<u64> run_words_;
@@ -357,6 +375,8 @@ private:
     u8* chip_memory_;
     WrittenFn written_;
     void* written_ctx_;
+    ChangeFn change_;
+    void* change_ctx_;
     u32 chip_bytes_;
     bool dsk_armed_;
     Relaxed<u8> dsk_active_;

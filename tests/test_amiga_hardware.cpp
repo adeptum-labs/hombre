@@ -897,6 +897,86 @@ void a_halt_takes_the_place_of_turns_that_leave_intena_be() {
     CHECK_EQ(next(0x0022, {0x0002, 0x8002}), ~0ull);
 }
 
+// A wait for a button, the joystick or the mouse halts until an input
+// changes: none of them changes by time.
+void a_wait_for_an_input_halts_until_it_changes() {
+    Rig r;
+    u32 changes = 0;
+    r.hardware.set_change_hook([](void* ctx) { ++*static_cast<u32*>(ctx); }, &changes);
+
+    const auto left_up = [](u32 v) { return (v & 0x40) != 0; };
+    CHECK_EQ(r.hardware.steady_while(0xBFE001, 1, left_up), ~0ull);
+    r.hardware.set_left_button(true);
+    r.hardware.set_left_button(true);
+    CHECK_EQ(changes, 1u);
+    CHECK_EQ(r.hardware.steady_while(0xBFE001, 1, left_up), 0u);
+    // A line the floppy's status drives may change at any time: no halt.
+    const auto floppy_bit = [](u32 v) { return (v & 0x20) != 0; };
+    CHECK_EQ(r.hardware.steady_while(0xBFE001, 1, floppy_bit), 0u);
+
+    r.hardware.set_chip_input(true);
+    const auto right_free = [](u32 v) { return (v & 0x0002) == 0; };
+    CHECK_EQ(r.hardware.steady_while(0xDFF00C, 2, right_free), ~0ull);
+    CHECK_EQ(r.hardware.steady_while(0xDFF00C, 1, right_free), ~0ull);
+    CHECK_EQ(r.hardware.steady_while(0xDFF00D, 1, right_free), ~0ull);
+    r.hardware.set_joystick(false, false, false, true);
+    CHECK_EQ(r.hardware.steady_while(0xDFF00C, 2, right_free), 0u);
+    CHECK_EQ(r.hardware.steady_while(0xDFF00D, 1, right_free), 0u);
+    CHECK_EQ(r.hardware.steady_while(0xDFF00C, 1, right_free), ~0ull);
+
+    const auto right_up = [](u32 v) {
+        return (v & CustomChips::kPotgorRightButton) != 0;
+    };
+    CHECK_EQ(r.hardware.steady_while(0xDFF016, 2, right_up), ~0ull);
+    r.hardware.set_right_button(true);
+    CHECK_EQ(r.hardware.steady_while(0xDFF016, 2, right_up), 0u);
+
+    const auto mouse_still = [](u32 v) { return v == 0; };
+    CHECK_EQ(r.hardware.steady_while(0xDFF00A, 2, mouse_still), ~0ull);
+    r.hardware.move_mouse(1, 0);
+    CHECK_EQ(r.hardware.steady_while(0xDFF00A, 2, mouse_still), 0u);
+}
+
+// A change of an input, a request, an enable, a blit or a CIA register
+// tells the hook; a level or value that is already there does not.
+void a_change_of_the_hardware_reaches_the_hook() {
+    Rig r;
+    u32 changes = 0;
+    r.hardware.set_change_hook([](void* ctx) { ++*static_cast<u32*>(ctx); }, &changes);
+
+    r.hardware.set_left_button(true);
+    r.hardware.set_left_button(true);
+    r.hardware.set_left_button(false);
+    r.hardware.set_right_button(true);
+    r.hardware.set_right_button(true);
+    r.hardware.set_chip_input(true);
+    r.hardware.set_joystick(false, false, false, true);
+    r.hardware.set_joystick(false, false, false, true);
+    r.hardware.set_joystick_fire(true);
+    r.hardware.set_joystick_fire(true);
+    r.hardware.move_mouse(0, 0);
+    r.hardware.move_mouse(2, 0);
+    r.hardware.keyboard_key(0x65);
+    CHECK_EQ(changes, 7u);
+
+    r.hardware.write(0xDFF09A, 2, CustomChips::kSetClear | 0x0020);
+    r.hardware.write(0xDFF09C, 2, 0x0020);
+    r.hardware.write(0xDFF096, 2, CustomChips::kSetClear | 0x0200);
+    r.hardware.custom().write_word(CustomChips::INTREQ, 0x0002);
+    r.hardware.write(0xDFF058, 2, 0x0042);
+    r.hardware.write(0xBFE401, 1, 0x10);
+    r.hardware.set_floppy_image(0, nullptr, 0);
+    CHECK_EQ(changes, 14u);
+
+    // A blit the copper started tells the hook when it ends.
+    r.hardware.custom().write_word(CustomChips::BLTCON0, 0x09F0);
+    r.hardware.custom().write_word(CustomChips::BLTCON1, 0);
+    r.hardware.custom().start_blit(0x0042);
+    u32 budget = 0x100;
+    CHECK(!r.hardware.custom().run_blit(budget));
+    CHECK_EQ(changes, 15u);
+}
+
 // Each autovector level asks for its INTREQ bits, and the highest request
 // above the SR mask is the one an interrupt takes.
 void interrupt_levels_take_the_highest_above_the_mask() {
@@ -991,6 +1071,8 @@ int main() {
     interrupt_requests_show_the_cias_lines();
     timed_requests_come_with_frames_and_cia_timers();
     a_halt_takes_the_place_of_turns_that_leave_intena_be();
+    a_wait_for_an_input_halts_until_it_changes();
+    a_change_of_the_hardware_reaches_the_hook();
     interrupt_levels_take_the_highest_above_the_mask();
     a_kickstart_machine_runs_with_its_interrupts_on();
     a_kickstart_machine_leaves_the_floppy_lines_high();

@@ -81,12 +81,14 @@ u8 Cia::read_pra() {
     return static_cast<u8>((shadow_[PRA].load() & ~mask) | (input_levels_.load() & mask));
 }
 
-void Cia::set_input(u8 bits, bool high) {
+bool Cia::set_input(u8 bits, bool high) {
+    const bool changed = (input_levels_.load() & bits) != (high ? bits : 0);
     if (high) {
         input_levels_.fetch_or(bits);
     } else {
         input_levels_.fetch_and(static_cast<u8>(~bits));
     }
+    return changed;
 }
 
 void Cia::set_inputs(u8 levels, u8 mask) {

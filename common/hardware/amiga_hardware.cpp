@@ -53,6 +53,9 @@ bool is_cia(u32 addr) {
     return addr >= kHardwareStart && addr < kCiaEnd;
 }
 
+// The input levels of CIA-A's port A that the floppy drive's status drives.
+constexpr u8 kFloppyInputs = 0x3C;
+
 bool is_custom(u32 addr) {
     return addr >= kCustomStart && addr < kCustomEnd;
 }
@@ -83,6 +86,8 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     clock_ = clock;
     clock_ctx_ = ctx;
     rom_ = nullptr;
+    change_ = nullptr;
+    change_ctx_ = nullptr;
     chip_input_.store(0);
     custom_.reset();
     cia_a_.reset(kCiaAInputMask, kCiaAInputLevels);
@@ -96,6 +101,48 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
 // The time is taken before the timing is read, as VideoTiming asks.
 VideoNow AmigaHardware::sample() {
     return timing_->at(clock_(clock_ctx_));
+}
+
+u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const void*, u32),
+                                     const void* ctx) {
+    const VideoNow video = sample();
+    if (bytes == 1 && is_cia(addr) && selects_cia_a(addr) &&
+        cia_register(addr) == Cia::PRA) {
+        cia_a_.set_inputs(custom_.floppies().status(), kFloppyInputs);
+        const u32 v = cia_a_.read(Cia::PRA, video.frames, video.eclocks);
+        // Bits 2 to 5 are the floppy's lines, which may change at any time.
+        for (u32 floppy = 0; floppy < 16; ++floppy) {
+            if (!keep(ctx, (v & ~0x3Cu) | (floppy << 2))) {
+                return 0;
+            }
+        }
+        return ~0ull;
+    }
+    if (!is_custom(addr)) {
+        return 0;
+    }
+    const u32 reg = custom_register(addr);
+    if (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT ||
+        reg == CustomChips::POTGOR) {
+        if (bytes != 1 && bytes != 2) {
+            return 0;
+        }
+        const u32 word = read_custom(reg, video);
+        const u32 value = bytes == 2 ? word : (addr & 1) != 0 ? word & 0xFF : word >> 8;
+        return keep(ctx, value) ? ~0ull : 0;
+    }
+    // The low 8 bits of the beam's line: VHPOSR's high byte.
+    if (addr == kCustomStart + CustomChips::VHPOSR && bytes == 1) {
+        u32 keeps[8]{};
+        for (u32 v = 0; v < 256; ++v) {
+            if (keep(ctx, v)) {
+                keeps[v / 32] |= 1u << (v % 32);
+            }
+        }
+        const u64 us = us_until_line_not_kept(video, keeps);
+        return us == 0 || us == ~0ull ? us : video.now_us + us;
+    }
+    return 0;
 }
 
 u32 AmigaHardware::read(u32 addr, u32 size) {
@@ -123,20 +170,31 @@ void AmigaHardware::write(u32 addr, u32 size, u32 value) {
     write_byte(addr, static_cast<u8>(value & 0xFF), video);
 }
 
+void AmigaHardware::set_change_hook(ChangeFn fn, void* ctx) {
+    change_ = fn;
+    change_ctx_ = ctx;
+    custom_.set_change_hook(fn, ctx);
+}
+
 void AmigaHardware::set_chip_memory(u8* base, u32 size) {
     custom_.set_chip_memory(base, size);
 }
 
 void AmigaHardware::set_floppy_image(u32 drive, const u8* image, u32 bytes) {
     custom_.floppies().set_image(drive, image, bytes);
+    changed();
 }
 
 void AmigaHardware::set_left_button(bool pressed) {
-    cia_a_.set_input(kLeftButton, !pressed);
+    if (cia_a_.set_input(kLeftButton, !pressed)) {
+        changed();
+    }
 }
 
 void AmigaHardware::set_right_button(bool pressed) {
-    custom_.set_right_button(pressed);
+    if (custom_.set_right_button(pressed)) {
+        changed();
+    }
 }
 
 void AmigaHardware::set_chip_input(bool enabled) {
@@ -146,24 +204,25 @@ void AmigaHardware::set_chip_input(bool enabled) {
 void AmigaHardware::keyboard_key(u8 code) {
     if (chip_input_.load() != 0) {
         cia_a_.serial_input(keyboard_serial_byte(code));
+        changed();
     }
 }
 
 void AmigaHardware::move_mouse(i32 dx, i32 dy) {
-    if (chip_input_.load() != 0) {
-        custom_.move_mouse(dx, dy);
+    if (chip_input_.load() != 0 && custom_.move_mouse(dx, dy)) {
+        changed();
     }
 }
 
 void AmigaHardware::set_joystick(bool up, bool down, bool left, bool right) {
-    if (chip_input_.load() != 0) {
-        custom_.set_joystick(up, down, left, right);
+    if (chip_input_.load() != 0 && custom_.set_joystick(up, down, left, right)) {
+        changed();
     }
 }
 
 void AmigaHardware::set_joystick_fire(bool pressed) {
-    if (chip_input_.load() != 0) {
-        cia_a_.set_input(kFireButton, !pressed);
+    if (chip_input_.load() != 0 && cia_a_.set_input(kFireButton, !pressed)) {
+        changed();
     }
 }
 
@@ -266,7 +325,7 @@ u32 AmigaHardware::read_byte(u32 addr, const VideoNow& video) {
         if (selects_cia_a(addr)) {
             const u32 reg = cia_register(addr);
             if (reg == Cia::PRA) {
-                cia_a_.set_inputs(custom_.floppies().status(), 0x3C);
+                cia_a_.set_inputs(custom_.floppies().status(), kFloppyInputs);
             }
             return cia_a_.read(reg, video.frames, video.eclocks);
         }
@@ -319,6 +378,7 @@ void AmigaHardware::write_byte(u32 addr, u8 value, const VideoNow& video) {
             }
             cia_b_.write(reg, value, video.lines, video.eclocks);
         }
+        changed();
         return;
     }
     if (is_custom(addr)) {

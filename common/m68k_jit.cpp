@@ -1952,6 +1952,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     window_ = 0;
     marks_ = nullptr;
     stale_ = 0;
+    hardware_epoch_ = 0;
     hardware_ = HardwareHooks{};
     budget_left_ = 0;
     run_depth_ = 0;
@@ -1994,6 +1995,11 @@ u16 Jit::add_native(NativeFn fn, void* ctx, const char* name) {
 void Jit::flush() {
     pause_world();
     drop_blocks();
+}
+
+void Jit::hardware_changed() {
+    __atomic_fetch_add(&hardware_epoch_, 1, __ATOMIC_SEQ_CST);
+    wake_idlers();
 }
 
 void Jit::memory_written(u32 address, u32 bytes) {
@@ -2834,13 +2840,16 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
     if (entry.pc != cpu.pc) {
         return;
     }
+    // Before anything the halt rests on: a change after this that comes with
+    // hardware_changed either differs here or wakes the halt.
+    const u32 epoch = __atomic_load_n(&hardware_epoch_, __ATOMIC_SEQ_CST);
     const u64 now = idle_.now_us(idle_.ctx);
     if (core.idle_pc != entry.pc) {
         core.idle_pc = entry.pc;
         core.idle_since_us = now;
         return;
     }
-    if (idle_wait_longer(core, slot, code, entry, cpu, wanted, now)) {
+    if (idle_wait_longer(core, slot, code, entry, cpu, wanted, now, epoch)) {
         return;
     }
     const IdleLoop& loop = entry.loop;
@@ -2858,17 +2867,24 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
         const u32 address = read->value;
         const u64 end = u64{address} + bytes;
         if (hardware_.present() && address < hardware_.end && end > hardware_.start) {
-            if (hardware_.steady_until == nullptr || bytes != 1 || address < hardware_.start) {
+            if (hardware_.steady_while == nullptr || address < hardware_.start ||
+                end > hardware_.end) {
                 return;
             }
-            u32 keeps[8]{};
-            for (u32 v = 0; v < 256; ++v) {
-                read->value = v;
-                if (idle_loop_keeps(loop, src.value, dst.value)) {
-                    keeps[v / 32] |= 1u << (v % 32);
-                }
-            }
-            until = hardware_.steady_until(hardware_.ctx, address, keeps);
+            struct Probe {
+                const IdleLoop* loop;
+                IdleOperand src, dst;
+                bool read_is_src;
+            };
+            Probe probe{&loop, src, dst, read == &src};
+            const IdleKeep keep{
+                [](const void* ctx, u32 value) {
+                    const Probe& p = *static_cast<const Probe*>(ctx);
+                    return idle_loop_keeps(*p.loop, p.read_is_src ? value : p.src.value,
+                                           p.read_is_src ? p.dst.value : value);
+                },
+                &probe};
+            until = hardware_.steady_while(hardware_.ctx, address, bytes, keep);
             if (until == 0) {
                 return;
             }
@@ -2894,7 +2910,7 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
                       (read != nullptr && now - core.idle_since_us < kIdleSpinUs))) {
         return;
     }
-    idle_halt(core, slot, code, loop.pc, wanted, until, watch);
+    idle_halt(core, slot, code, loop.pc, wanted, until, watch, epoch);
 }
 
 // A longer loop reads only memory, which halts as a test of memory does.
@@ -2906,7 +2922,7 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
 // first one can be. A loop that stores to memory does not halt, as others
 // write there too.
 bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
-                           const CpuState& cpu, u32 wanted, u64 now) {
+                           const CpuState& cpu, u32 wanted, u64 now, u32 epoch) {
     if (!entry.longer) {
         return false;
     }
@@ -2952,12 +2968,12 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
             return true;
         }
     }
-    idle_halt(core, slot, code, entry.pc, wanted, until, nullptr);
+    idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
     return true;
 }
 
 void Jit::idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u64 until,
-                    const void* watch) {
+                    const void* watch, u32 epoch) {
     // Said before the last looks at what could end the halt: a block dropped
     // or code written after them, or an event posted, wakes the processor. A
     // wake of an earlier halt is forgotten before those looks, and one that
@@ -2966,7 +2982,8 @@ void Jit::idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u6
     (void)__atomic_fetch_and(&core.events, ~kWoken, __ATOMIC_SEQ_CST);
     const u64 entry = u64{pc} << 32 | static_cast<u32>(code - region_.exec);
     if (__atomic_load_n(&cache_[slot], __ATOMIC_SEQ_CST) == entry &&
-        __atomic_load_n(&stale_, __ATOMIC_SEQ_CST) == 0) {
+        __atomic_load_n(&stale_, __ATOMIC_SEQ_CST) == 0 &&
+        __atomic_load_n(&hardware_epoch_, __ATOMIC_SEQ_CST) == epoch) {
         (void)idle_.halt(idle_.ctx, &core.events, wanted | kWoken, until, watch);
     }
     __atomic_store_n(&core.idling, 0u, __ATOMIC_RELEASE);

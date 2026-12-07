@@ -2078,17 +2078,9 @@ u32 running_task() {
 
 constexpr u32 kCustomBase = 0xDFF000;
 
-// A loop that waits on VHPOSR's high byte, the low 8 bits of the beam's line,
-// keeps waiting until the first line its keeps leave out starts. Any other
-// register may change at any time.
-u64 hardware_steady_until(void*, u32 address, const u32* keeps) {
-    const u64 now_us = clock_us();
-    VideoNow now{};
-    if (address != kCustomBase + CustomChips::VHPOSR || !g_video_timing.try_at(now_us, now)) {
-        return 0;
-    }
-    const u64 us = us_until_line_not_kept(now, keeps);
-    return us == 0 || us == ~0ull ? us : now_us + us;
+// What the chips say of a wait loop's read; see AmigaHardware::steady_while.
+u64 hardware_steady_while(void* ctx, u32 address, u32 bytes, const m68k::IdleKeep& keep) {
+    return static_cast<AmigaHardware*>(ctx)->steady_while(address, bytes, keep);
 }
 
 bool hardware_is_interrupt_enables(void*, u32 address) {
@@ -2485,13 +2477,14 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     g_video_timing.init(&task_host_now_us, nullptr,
                         boot_block ? VideoStandard::Pal : VideoStandard::Ntsc);
     amiga_hardware.init(g_video_timing, &task_host_now_us, nullptr);
+    amiga_hardware.set_change_hook([](void*) { jit.hardware_changed(); }, nullptr);
     const u32 chip_bytes =
         machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
     amiga_hardware.set_chip_memory(machine.mem.base, chip_bytes);
     hardware_mixer.set_reader(&read_chip_sample, nullptr);
     m68k::HardwareHooks hardware_hooks{&hardware_read, &hardware_write, &amiga_hardware,
                                        kHardwareStart, kHardwareEnd};
-    hardware_hooks.steady_until = &hardware_steady_until;
+    hardware_hooks.steady_while = &hardware_steady_while;
     hardware_hooks.is_interrupt_enables = &hardware_is_interrupt_enables;
     hardware_hooks.quiet_until = &hardware_quiet_until;
     if (!jit.set_hardware(hardware_hooks)) {
@@ -3772,19 +3765,32 @@ void write_beamcon_standard(VideoStandard standard) {
                      standard == VideoStandard::Pal ? others | CustomChips::kBeamconPal : others);
 }
 
+// Changes the standard, telling the wait loops that the beam reads it that
+// it did.
+bool select_standard(VideoStandard standard) {
+    const VideoStandard before = g_video_timing.standard();
+    if (!g_video_timing.try_select(standard)) {
+        return false;
+    }
+    if (g_video_timing.standard() != before) {
+        jit.hardware_changed();
+    }
+    return true;
+}
+
 // The program pointed the copper back at the system's list, or turned it
 // off: the system's standard comes back at once, so that a screen it opens
 // next is of that standard. The tick finishes the change, and makes it when
 // this cannot.
 void give_back_standard_soon() {
     if (__atomic_load_n(&standard_taken, __ATOMIC_ACQUIRE) && !chipset_wanted()) {
-        (void)g_video_timing.try_select(system_standard);
+        (void)select_standard(system_standard);
     }
 }
 
 void follow_system_standard() {
     if (standard_taken) {
-        if (!g_video_timing.try_select(system_standard)) {
+        if (!select_standard(system_standard)) {
             return;
         }
         __atomic_store_n(&standard_taken, false, __ATOMIC_RELEASE);
@@ -3816,7 +3822,7 @@ void follow_program_standard() {
     if (!standard_taken) {
         system_standard = standard;
     }
-    if (g_video_timing.try_select(wanted)) {
+    if (select_standard(wanted)) {
         __atomic_store_n(&standard_taken, true, __ATOMIC_RELEASE);
         monitor_log(wanted == VideoStandard::Pal ? "display: program picked PAL"
                                                  : "display: program picked NTSC");

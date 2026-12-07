@@ -39,8 +39,12 @@ namespace hombre {
 class AmigaHardware {
 public:
     using ClockFn = u64 (*)(void* ctx);
+    using ChangeFn = void (*)(void* ctx);
 
     void init(const VideoTiming& timing, ClockFn clock, void* ctx);
+    // Called after a change to what steady_while answers from, that does not
+    // come by time: see below. Any processor may cause one.
+    void set_change_hook(ChangeFn fn, void* ctx);
     // The chip memory the blitter works on and the disk DMA writes to, from
     // address 0.
     void set_chip_memory(u8* base, u32 size);
@@ -103,6 +107,20 @@ public:
     // power-on: master, EXTER, VERTB, PORTS and SOFTINT.
     static constexpr u16 kKickstartIntena = 0x602C;
 
+    // For a wait loop that reads bytes at addr and goes round again while
+    // keep(value) holds: the moment, on the clock, until which every read
+    // keeps it going by time alone; 0 when not so now, unknown, or the read
+    // has side effects; ~0 for no end by time.
+    template <typename Keep>
+    u64 steady_while(u32 addr, u32 bytes, Keep keep) {
+        return steady_while_keep(
+            addr, bytes,
+            [](const void* ctx, u32 value) {
+                return (*static_cast<const Keep*>(ctx))(value);
+            },
+            &keep);
+    }
+
 private:
     // The requests interrupt_requests shows with intena as the enables.
     u16 requests_with(const VideoNow& video, u16 intena);
@@ -112,6 +130,13 @@ private:
     void write_byte(u32 addr, u8 value, const VideoNow& video);
     void write_word(u32 addr, u16 value, const VideoNow& video);
     VideoNow sample();
+    u64 steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const void*, u32),
+                          const void* ctx);
+    void changed() {
+        if (change_ != nullptr) {
+            change_(change_ctx_);
+        }
+    }
 
     CustomChips custom_;
     Cia cia_a_;
@@ -120,6 +145,8 @@ private:
     const u8* rom_;
     ClockFn clock_;
     void* clock_ctx_;
+    ChangeFn change_;
+    void* change_ctx_;
     Relaxed<u8> chip_input_;
 };
 
