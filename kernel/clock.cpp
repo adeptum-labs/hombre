@@ -154,6 +154,14 @@ bool expired(LocalDeadline d) {
     return expired_at(d, rdtsc());
 }
 
+u64 left_us(LocalDeadline d) {
+    const u64 passed = rdtsc() - d.start;
+    if (passed >= d.ticks) {
+        return 0;
+    }
+    return clock_ticks_to_us(d.ticks - passed);
+}
+
 void delay_us(u64 us) {
     if (tsc_khz == 0) {
         return;

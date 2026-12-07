@@ -43,7 +43,7 @@ void sleep_us(u64 us) {
     // kernel code stays on the processor it began on.
     const LocalDeadline end = local_deadline_in_us(us);
     while (!expired(end)) {
-        nap_unless([&end] { return expired(end); });
+        nap_unless([&end] { return expired(end); }, left_us(end));
     }
 }
 

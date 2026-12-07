@@ -35,12 +35,13 @@ void halt_irqs_off();
 
 // Halts until the next interrupt, unless ready() holds already; ready is
 // looked at with interrupts off, so whatever an interrupt makes ready after
-// that look ends the halt. The next timer tick ends it at the latest.
-// Where interrupts are off, or no timer runs that could end a halt, it
-// pauses once instead and leaves interrupts as they were. Otherwise
-// interrupts are on afterwards.
+// that look ends the halt. The next timer interrupt ends it at the latest,
+// and one is armed to come within max_us when that is not ~0, so the halt
+// ends by then too. Where interrupts are off, or no timer runs that could
+// end a halt, it pauses once instead and leaves interrupts as they were.
+// Otherwise interrupts are on afterwards.
 template <typename Ready>
-void nap_unless(Ready ready) {
+void nap_unless(Ready ready, u64 max_us = ~0ull) {
     const u64 flags = irq_save();
     if ((flags & kRflagsInterrupt) == 0 || !apic_active()) {
         irq_restore(flags);
@@ -51,16 +52,30 @@ void nap_unless(Ready ready) {
         irq_enable();
         return;
     }
+    if (max_us != ~0ull) {
+        (void)apic_wake_within_us(max_us);
+    }
     halt_irqs_off();
+    if (max_us != ~0ull) {
+        irq_disable();
+        apic_cancel_wake();
+        irq_enable();
+    }
 }
 
 inline void nap() {
     nap_unless([] { return false; });
 }
 
+// Halts until an interrupt comes, but no longer than max_us.
+inline void nap_us(u64 max_us) {
+    nap_unless([] { return false; }, max_us);
+}
+
 // Waits at least us microseconds, halted between timer interrupts where
-// nap can halt, and as delay_us does where it cannot. Ends up to one tick
-// late. For waits of a millisecond and more; a shorter one stays delay_us.
+// nap can halt, and as delay_us does where it cannot. The timer is woken at
+// the deadline, so the wait ends within the wake latency of it. For waits
+// of a millisecond and more; a shorter one stays delay_us.
 void sleep_us(u64 us);
 
 }

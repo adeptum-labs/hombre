@@ -72,6 +72,9 @@ LocalDeadline local_deadline_in_us(u64 us);
 
 bool expired(LocalDeadline d);
 
+// The microseconds left of a LocalDeadline, 0 once it has expired.
+u64 left_us(LocalDeadline d);
+
 // Microseconds since the successful calibration, 0 while there is none.
 u64 clock_us();
 
