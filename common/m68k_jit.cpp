@@ -2913,14 +2913,41 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
     idle_halt(core, slot, code, loop.pc, wanted, until, watch, epoch);
 }
 
-// A longer loop reads only memory, which halts as a test of memory does.
-// Its stores are left out while it halts, so only those to the interrupt
-// enables are allowed, and only while the hardware says a turn leaves them
-// as they are and enables nothing on the way that they do not: this is asked
-// anew before each halt, as another task may change them. The loop would
-// take a timed interrupt as soon as it is due, so the halt ends before the
-// first one can be. A loop that stores to memory does not halt, as others
-// write there too.
+namespace {
+
+// One turn of a longer wait with a value for its one hardware read.
+IdleTurn idle_turn_with_hardware(const IdleRun& run, const CpuState& cpu, u32 address_mask,
+                                 u32 hardware_address, u32 hardware_bytes, u32 value,
+                                 const GuestMemory& mem, u32 window) {
+    return idle_run_turn(
+        run, cpu, address_mask,
+        [&](u32 address, u32 bytes, u32& out) {
+            if (address == hardware_address && bytes == hardware_bytes) {
+                out = value;
+                return true;
+            }
+            if (window != 0 && address < u64{window} + kWindowBytes &&
+                u64{address} + bytes > window) {
+                return false;
+            }
+            return bytes == 1   ? mem.read8(address, out)
+                   : bytes == 2 ? mem.read16(address, out)
+                                : mem.read32(address, out);
+        },
+        [](u32, u16) { return false; });
+}
+
+}
+
+// A longer loop reads memory and may read one hardware register, which halts
+// for as long as the hardware says every read of it keeps the loop going. Its
+// stores are left out while it halts, so only those to the interrupt enables
+// are allowed, and only while the hardware says a turn leaves them as they
+// are and enables nothing on the way that they do not: this is asked anew
+// before each halt, as another task may change them. The loop would take a
+// timed interrupt as soon as it is due, so the halt ends before the first one
+// can be. A loop that stores to memory does not halt, as others write there
+// too.
 bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                            const CpuState& cpu, u32 wanted, u64 now, u32 epoch) {
     if (!entry.longer) {
@@ -2936,28 +2963,108 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         return window_ != 0 && address < u64{window_} + kWindowBytes &&
                u64{address} + bytes > window_;
     };
+    // The one hardware register the turn reads, and whether it stores to one.
+    u32 hardware_address = 0;
+    u32 hardware_bytes = 0;
+    bool hardware_read = false;
+    bool hardware_store = false;
+    const auto note = [&](const Ea& ea, u32 bytes, bool store) {
+        if (!detail::idle_memory(ea.mode)) {
+            return true;
+        }
+        u32 address = 0;
+        if (!detail::run_address(ea, cpu, address_mask_, address) ||
+            !in_hardware(address, bytes)) {
+            return true;
+        }
+        if (address < hardware_.start || u64{address} + bytes > hardware_.end) {
+            return false;  // only part of the range: not a read to halt on
+        }
+        if (store) {
+            hardware_store = true;
+            return true;
+        }
+        if (hardware_read && (address != hardware_address || bytes != hardware_bytes)) {
+            return false;
+        }
+        hardware_read = true;
+        hardware_address = address;
+        hardware_bytes = bytes;
+        return true;
+    };
+    for (u32 i = 0; i < entry.run.count; ++i) {
+        const Insn& in = entry.run.insns[i];
+        const u32 bytes = detail::run_bytes(in.size);
+        if (in.op == Op::Bcc || in.op == Op::BRA) {
+            continue;
+        }
+        if (in.op == Op::MOVE && in.dst.mode != Mode::Dn) {
+            if (!note(in.dst, bytes, true)) {
+                return true;
+            }
+            continue;
+        }
+        if (!note(in.src, in.op == Op::BTST ? 1 : bytes, false) ||
+            !note(in.dst, bytes, false)) {
+            return true;
+        }
+    }
+    if (hardware_read && hardware_store) {
+        return true;
+    }
     // What the turn writes to the interrupt enables.
     u16 enables[kIdleRunInsns];
     u32 enable_count = 0;
-    const IdleTurn turn = idle_run_turn(
-        entry.run, cpu, address_mask_,
-        [&](u32 address, u32 bytes, u32& value) {
-            if (in_hardware(address, bytes) || in_window(address, bytes)) {
-                return false;
-            }
-            return bytes == 1   ? mem.read8(address, value)
-                   : bytes == 2 ? mem.read16(address, value)
-                                : mem.read32(address, value);
-        },
-        [&](u32 address, u16 value) {
-            if (!in_hardware(address, 2) || hardware_.is_interrupt_enables == nullptr ||
-                hardware_.quiet_until == nullptr ||
-                !hardware_.is_interrupt_enables(hardware_.ctx, address)) {
-                return false;
-            }
-            enables[enable_count++] = value;
+    const auto read_memory = [&](u32 address, u32 bytes, u32& value) {
+        if (in_window(address, bytes)) {
+            return false;
+        }
+        return bytes == 1   ? mem.read8(address, value)
+               : bytes == 2 ? mem.read16(address, value)
+                            : mem.read32(address, value);
+    };
+    const auto store_enables = [&](u32 address, u16 value) {
+        if (!in_hardware(address, 2) || hardware_.is_interrupt_enables == nullptr ||
+            hardware_.quiet_until == nullptr ||
+            !hardware_.is_interrupt_enables(hardware_.ctx, address)) {
+            return false;
+        }
+        enables[enable_count++] = value;
+        return true;
+    };
+    if (hardware_read) {
+        if (hardware_.steady_while == nullptr) {
             return true;
-        });
+        }
+        struct Probe {
+            const IdleRun* run;
+            const CpuState* cpu;
+            u32 address_mask;
+            u32 address;
+            u32 bytes;
+            const GuestMemory* mem;
+            u32 window;
+        };
+        Probe probe{&entry.run, &cpu, address_mask_, hardware_address, hardware_bytes, &mem,
+                    window_};
+        const IdleKeep keep{
+            [](const void* ctx, u32 value) {
+                const Probe& p = *static_cast<const Probe*>(ctx);
+                return idle_turn_with_hardware(*p.run, *p.cpu, p.address_mask, p.address,
+                                               p.bytes, value, *p.mem, p.window) ==
+                       IdleTurn::Round;
+            },
+            &probe};
+        u64 until = hardware_.steady_while(hardware_.ctx, hardware_address, hardware_bytes,
+                                           keep);
+        if (until == 0) {
+            return true;
+        }
+        idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
+        return true;
+    }
+    const IdleTurn turn = idle_run_turn(entry.run, cpu, address_mask_, read_memory,
+                                        store_enables);
     if (turn != IdleTurn::Round || now - core.idle_since_us < kIdleSpinUs) {
         return true;
     }
