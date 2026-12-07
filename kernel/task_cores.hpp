@@ -86,6 +86,12 @@ void task_cores_tick(const TrapFrame& frame, bool slice_end, m68k::Jit& jit);
 // there is none to give.
 bool task_cores_sample(u32 core, CoreSample& out);
 
+// What the translator needs to halt a processor in a loop that only waits,
+// whether one processor runs tasks or several: a halt ends at any interrupt,
+// the next timer tick at the latest, and a wake is an interrupt from another
+// processor.
+m68k::Jit::IdleHooks task_cores_idle_hooks();
+
 // Ends the work of the machine: the caller, which holds the lock, halts for
 // good, and every other processor does as it next looks for the lock or comes
 // out of a halt, which the caller interrupts.

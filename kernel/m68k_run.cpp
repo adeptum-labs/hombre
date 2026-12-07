@@ -2047,6 +2047,19 @@ u32 running_task() {
 
 constexpr u32 kCustomBase = 0xDFF000;
 
+// A loop that waits on VHPOSR's high byte, the low 8 bits of the beam's line,
+// keeps waiting until the first line its keeps leave out starts. Any other
+// register may change at any time.
+u64 hardware_steady_until(void*, u32 address, const u32* keeps) {
+    const u64 now_us = clock_us();
+    VideoNow now{};
+    if (address != kCustomBase + CustomChips::VHPOSR || !g_video_timing.try_at(now_us, now)) {
+        return 0;
+    }
+    const u64 us = us_until_line_not_kept(now, keeps);
+    return us == 0 || us == ~0ull ? us : now_us + us;
+}
+
 bool takes_the_copper(u32 address) {
     const u32 reg = address - kCustomBase;
     return (reg >= CustomChips::COP1LCH && reg <= CustomChips::COPJMP2) ||
@@ -2430,8 +2443,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
     amiga_hardware.set_chip_memory(machine.mem.base, chip_bytes);
     hardware_mixer.set_reader(&read_chip_sample, nullptr);
-    if (!jit.set_hardware({&hardware_read, &hardware_write, &amiga_hardware, kHardwareStart,
-                           kHardwareEnd})) {
+    m68k::HardwareHooks hardware_hooks{&hardware_read, &hardware_write, &amiga_hardware,
+                                       kHardwareStart, kHardwareEnd};
+    hardware_hooks.steady_until = &hardware_steady_until;
+    if (!jit.set_hardware(hardware_hooks)) {
         fail("translator hardware failed");
         return false;
     }
@@ -2463,6 +2478,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     if (cores > 1) {
         task_cores_host(host);
     }
+    // A program that waits in a loop halts its processor, one alone as well.
+    jit.set_idle_hooks(task_cores_idle_hooks());
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);
     if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes)) {

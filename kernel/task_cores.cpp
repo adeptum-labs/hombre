@@ -25,6 +25,7 @@
 
 #include "../common/serial.hpp"
 #include "apic.hpp"
+#include "clock.hpp"
 #include "monitor.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
@@ -147,6 +148,39 @@ void park(void*, u32 core) {
     halt_while([core] { return library_lock.noted(core); });
 }
 
+// The timer's interrupt may come this much late; a beam wait closer than that
+// to its end spins instead.
+constexpr u64 kIdleWakeMarginUs = 250;
+
+// The look comes with interrupts off, so the tick it reckons with is the
+// one that ends the halt, if nothing comes before it; an event posted after
+// it comes with a wake, which ends the halt too.
+bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) {
+    if ((irq_save() & kRflagsInterrupt) == 0) {
+        return false;
+    }
+    irq_enable();
+    bool halted = false;
+    halt_while([&] {
+        u64 to_tick = 0;
+        halted = (__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) == 0 &&
+                 apic_us_to_tick(to_tick) &&
+                 (until_us == ~0ull || clock_us() + to_tick + kIdleWakeMarginUs < until_us);
+        return halted;
+    });
+    return halted;
+}
+
+void idle_wake(void*, u32 core) {
+    if (core < __atomic_load_n(&core_count, __ATOMIC_RELAXED)) {
+        smp_wake(cpu_of[core]);
+    }
+}
+
+u64 idle_now(void*) {
+    return clock_us();
+}
+
 // What an application processor runs from its halt loop: it leaves that
 // loop's stack, for good, for the one of its own among the task stacks.
 void leave_for_own_stack(void*) {
@@ -216,6 +250,10 @@ void task_cores_start() {
     serial::write("smp: ");
     serial::write_dec(sent);
     serial::write(" cpus run tasks\n");
+}
+
+m68k::Jit::IdleHooks task_cores_idle_hooks() {
+    return m68k::Jit::IdleHooks{&idle_halt, &idle_wake, &idle_now, nullptr};
 }
 
 LibraryLock<>& task_cores_lock() {

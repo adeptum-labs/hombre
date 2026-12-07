@@ -63,6 +63,9 @@ public:
         state_ = State::Resumed;
     }
 
+    // Whether ticks come slow_period counts apart now.
+    bool slowed() const { return state_ == State::Slow; }
+
     template <typename Timer>
     void tick(Timer& timer, u32 period) {
         if (state_ == State::Resumed) {

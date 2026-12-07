@@ -123,6 +123,11 @@ void apic_resume_timer();
 
 u64 timer_ticks();
 
+// The microseconds until the calling CPU's next timer interrupt, from its
+// timer's current count, in us; false when its timer does not run at the
+// normal rate. Call with interrupts off.
+bool apic_us_to_tick(u64& us);
+
 // Atomically reads and clears the reschedule flag set every four timer ticks.
 bool take_need_resched();
 

@@ -440,6 +440,14 @@ void apic_resume_timer() {
     irq_restore(flags);
 }
 
+bool apic_us_to_tick(u64& us) {
+    if (!timer_running || calibrated_initial_count == 0 || this_cpu().pace.slowed()) {
+        return false;
+    }
+    us = u64{LapicTimer{}.left()} * (1000000 / kApicTimerHz) / calibrated_initial_count;
+    return true;
+}
+
 u64 timer_ticks() {
     PerCpu& cpu = this_cpu();
     asm volatile("" : : "m"(cpu.ticks));

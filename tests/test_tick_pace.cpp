@@ -143,6 +143,16 @@ void short_stretches_are_counted_in_full() {
     CHECK_EQ(ticks, 70u);
 }
 
+void slowed_tells_whether_ticks_come_slow() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK(!pace.slowed());
+    pace.slow(timer, kPeriod, kSlowPeriod);
+    CHECK(pace.slowed());
+    pace.resume(timer);
+    CHECK(!pace.slowed());
+}
+
 void slowing_or_resuming_twice_changes_nothing() {
     FakeTimer timer;
     TickPace pace;
@@ -167,6 +177,7 @@ int main() {
     slowed_again_before_its_tick_keeps_what_is_left();
     a_period_that_ran_out_is_followed_by_a_whole_one();
     short_stretches_are_counted_in_full();
+    slowed_tells_whether_ticks_come_slow();
     slowing_or_resuming_twice_changes_nothing();
     return check::finish("test_tick_pace");
 }
