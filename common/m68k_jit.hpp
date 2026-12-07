@@ -300,6 +300,9 @@ public:
         // Monotonic microseconds, without the lock.
         u64 (*now_us)(void* ctx) = nullptr;
         void* ctx = nullptr;
+        // Whether the calling processor ever halts: one that does not neither
+        // calls the others nor draws their wakes. Null: every processor may.
+        bool (*may_halt)(void* ctx) = nullptr;
     };
 
     // Takes the code region and the machine, writes the Halt and Returned
@@ -585,6 +588,9 @@ private:
     static constexpr u32 kAttention = 2;
     static constexpr u32 kLeave = 4;
     static constexpr u32 kInterrupt = 8;
+    // Not a reason to end a chain: code was written or a block dropped while
+    // the processor said it halts, which ends that halt.
+    static constexpr u32 kWoken = 16;
 
     // What each processor has of its own. One processor alone uses the
     // first.
@@ -599,8 +605,8 @@ private:
         // Set by continue_at until the opcode that called the native goes on
         // at continue_pc.
         bool continued;
-        // The loop that only waits it last went round, 0 for none, and when
-        // it first did.
+        // The loop that only waits its chain last went round, 0 for none,
+        // and when it first did.
         u32 idle_pc;
         u64 idle_since_us;
         // Shared with the other processors, on a cache line the blocks do not
@@ -631,6 +637,10 @@ private:
                    const CpuState& cpu, u32 wanted);
     // Wakes every processor that may be about to halt in a loop.
     void wake_idlers();
+    // The index in idle_loops_ for one more loop: one not used yet, or that
+    // of a loop whose block is gone, once no processor can still look at it.
+    // kIdleLoops when the block of every loop is still there.
+    u32 idle_loop_entry();
     // The window's offset in guest memory under the mask, 0 without a window
     // the host could use there.
     u32 window_under(const CoreHost& host, u32 mask) const;
@@ -702,7 +712,7 @@ private:
     Core cores_[kMaxCores]{};
     // The loops that only wait among the blocks: for each slot, 0 or one
     // more than the loop's index. A loop's entry is written before its slot
-    // names it and stays as it is until every block is dropped.
+    // names it and stays as it is while that slot's block is there.
     static constexpr u32 kIdleLoops = 64;
     // How often a loop goes round between two looks at whether to halt.
     static constexpr u32 kIdleTurns = 64;

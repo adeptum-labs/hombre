@@ -152,18 +152,18 @@ void park(void*, u32 core) {
 // to its end spins instead.
 constexpr u64 kIdleWakeMarginUs = 250;
 
+// The boot processor never halts in a wait loop: its tick runs the copper and
+// draws the chip set's display, and a program that waits on it, as with one
+// core, lost lines of the beam and vertical blanks more often when that
+// processor halted between ticks than when it spun.
+bool idle_may_halt(void*) {
+    return this_cpu().cpu_id != 0;
+}
+
 // The look comes with interrupts off, so the tick it reckons with is the
 // one that ends the halt, if nothing comes before it; an event posted after
 // it comes with a wake, which ends the halt too.
-//
-// The boot processor never halts here: its tick runs the copper and draws
-// the chip set's display, and a program that waits on it, as with one core,
-// lost lines of the beam and vertical blanks more often when that processor
-// halted between ticks than when it spun.
 bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) {
-    if (this_cpu().cpu_id == 0) {
-        return false;
-    }
     // A wait that ends within the margin spins without a look at the timer.
     if (until_us != ~0ull && clock_us() + kIdleWakeMarginUs >= until_us) {
         return false;
@@ -265,7 +265,7 @@ void task_cores_start() {
 }
 
 m68k::Jit::IdleHooks task_cores_idle_hooks() {
-    return m68k::Jit::IdleHooks{&idle_halt, &idle_wake, &idle_now, nullptr};
+    return m68k::Jit::IdleHooks{&idle_halt, &idle_wake, &idle_now, nullptr, &idle_may_halt};
 }
 
 LibraryLock<>& task_cores_lock() {

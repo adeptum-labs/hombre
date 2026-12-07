@@ -5044,6 +5044,102 @@ void a_loop_whose_code_changes_while_it_halts_runs_the_new_code() {
     g_jit.set_idle_hooks({});
 }
 
+// Code written after the processor's last look at the loop, and before the
+// halt looks at its events, is still seen by that look, and only by it.
+void code_written_just_before_a_halt_is_seen_by_the_halt() {
+    Rig r;
+    IdleHost idle;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    std::vector<u32> due;
+    const auto look = [&] {
+        due.push_back(__atomic_load_n(idle.events, __ATOMIC_SEQ_CST) & idle.wanted);
+    };
+    idle.on_halt = [&] {
+        look();
+        if (idle.halts == 1) {
+            g_jit.memory_written(kCode + 8, 2);
+            look();
+        } else {
+            r.put16(kData, 2);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(due.size(), 3u);
+    CHECK(due.size() == 3 && due[0] == 0 && due[1] != 0 && due[2] == 0);
+    g_jit.set_idle_hooks({});
+}
+
+// Wait loops whose code was written over make room for new ones.
+void wait_loops_that_are_gone_make_room_for_new_ones() {
+    Rig r;
+    IdleHost idle;
+    SteppingBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    r.put16(kData, 0);
+    for (u32 i = 0; i < 200; ++i) {
+        const u32 at = 0x8000 + i * 32;
+        // TST.W kData.L ; BNE to it, which goes on at once.
+        r.program(at, {0x4A79, 0x0000, 0x4000, 0x66F8});
+        CHECK_EQ(r.go(at, ~0ull), ExitReason::Halt);
+        // MOVE.W #$4A79,at.L: a store over the loop drops its block.
+        const u32 store = r.place({0x33FC, 0x4A79, 0x0000, static_cast<u16>(at)});
+        CHECK_EQ(r.go(store, ~0ull), ExitReason::Halt);
+    }
+    // CMPI.B #200,$DFF006 ; BNE to it
+    r.program(kCode, {0x0C39, 0x00C8, 0x00DF, 0xF006, 0x66F6});
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 2u);
+    g_jit.set_idle_hooks({});
+}
+
+// A loop spins anew in each chain: another task may be at the same address.
+void a_loop_spins_again_in_a_new_chain() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    std::vector<u64> clocks;
+    idle.on_halt = [&] {
+        clocks.push_back(idle.clock);
+        if (idle.halts == 1) {
+            g_jit.request_resched(0);
+        } else {
+            r.put16(kData, 2);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clocks.size(), 2u);
+    // The first look of the new chain and two more, 50 us apart.
+    CHECK(clocks.size() == 2 && clocks[1] - clocks[0] >= 150);
+    g_jit.set_idle_hooks({});
+}
+
+// A processor that never halts does not look at whether to.
+void a_processor_that_never_halts_does_not_try() {
+    Rig r;
+    IdleHost idle;
+    SteppingBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    Jit::IdleHooks hooks = idle.hooks();
+    hooks.may_halt = [](void*) { return false; };
+    g_jit.set_idle_hooks(hooks);
+    // CMPI.B #200,$DFF006 ; BNE to it
+    r.program(kCode, {0x0C39, 0x00C8, 0x00DF, 0xF006, 0x66F6});
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 0u);
+    CHECK_EQ(idle.clock.load(), 0u);
+    CHECK_EQ(beam.asked, 0u);
+    g_jit.set_idle_hooks({});
+}
+
 // An event posted to a processor that halts in a loop wakes it, and only it.
 void an_event_wakes_a_processor_that_halts() {
     Rig r;
@@ -5168,6 +5264,10 @@ int main() {
     only_waits_with_an_unlimited_budget_halt();
     a_loop_that_waits_on_the_beam_halts_while_the_hardware_says();
     a_loop_whose_code_changes_while_it_halts_runs_the_new_code();
+    code_written_just_before_a_halt_is_seen_by_the_halt();
+    wait_loops_that_are_gone_make_room_for_new_ones();
+    a_loop_spins_again_in_a_new_chain();
+    a_processor_that_never_halts_does_not_try();
 
     g_rigs_are_shared = true;
     translator_tests();
