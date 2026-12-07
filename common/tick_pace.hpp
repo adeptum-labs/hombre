@@ -33,10 +33,15 @@ namespace hombre {
 // period the processor spends outside slow stretches, however short each one
 // is, and what is counted at those ticks stays true.
 //
+// A halt may also arm a one-shot that comes before the next tick, which only
+// wakes the processor: the period under way is cut in two, and the rest of it
+// follows the wake, so the tick still comes when it would have.
+//
 // Timer is the processor's own: left() is what the period under way has still
-// to count, 0 once a single one has run out; periodic(count) and once(count)
-// start periods of count anew, repeated or not. The caller keeps interrupts
-// off around slow and resume, and hands every timer interrupt to tick.
+// to count, 0 once a single one has run out; pending() tells whether an
+// interrupt of it has fired and not been taken yet; periodic(count) and
+// once(count) start periods of count anew, repeated or not. The caller keeps
+// interrupts off around these calls, and hands every timer interrupt to tick.
 class TickPace {
 public:
     // Ticks come slow_period counts apart from here on. period is the normal
@@ -46,9 +51,15 @@ public:
         if (state_ == State::Slow) {
             return;
         }
-        // A period that ran out has its tick on the way.
         const u32 left = timer.left();
-        left_ = left != 0 ? left : period;
+        if (state_ == State::Early) {
+            const bool on_way = timer.pending() || left == 0;
+            left_ = (on_way ? 0 : left) + rest_;
+            owed_ = on_way;
+        } else {
+            // A period that ran out has its tick on the way.
+            left_ = left != 0 ? left : period;
+        }
         timer.periodic(slow_period);
         state_ = State::Slow;
     }
@@ -66,20 +77,89 @@ public:
     // Whether ticks come slow_period counts apart now.
     bool slowed() const { return state_ == State::Slow; }
 
+    // Has an interrupt come within count counts, one that is no tick, unless
+    // the tick or another one comes by then anyway. True when an interrupt is
+    // sure to come within count; false while ticks come slow, and then
+    // nothing changes.
     template <typename Timer>
-    void tick(Timer& timer, u32 period) {
+    bool wake_in(Timer& timer, u32 count) {
+        if (state_ == State::Slow) {
+            return false;
+        }
+        if (timer.pending()) {
+            return true;
+        }
+        const u32 left = timer.left();
+        if (left == 0) {
+            return true;  // a single period ran out: its interrupt is on the way
+        }
+        // A timer counts at least once.
+        const u32 wake = count == 0 ? 1 : count;
+        if (wake >= left) {
+            return true;  // what is armed, the tick or a wake, comes first
+        }
+        const u32 to_tick = state_ == State::Early ? left + rest_ : left;
+        rest_ = to_tick - wake;
+        timer.once(wake);
+        state_ = State::Early;
+        return true;
+    }
+
+    // Takes a wake that has not come back: the tick comes when it would have.
+    // One whose interrupt is on its way is left to tick().
+    template <typename Timer>
+    void wake_off(Timer& timer) {
+        if (state_ != State::Early || timer.pending()) {
+            return;
+        }
+        const u32 left = timer.left();
+        if (left == 0) {
+            return;
+        }
+        timer.once(left + rest_);
+        state_ = State::Resumed;
+    }
+
+    // Counts to the next tick, while ticks do not come slow.
+    template <typename Timer>
+    u32 to_tick(const Timer& timer) const {
+        if (timer.pending()) {
+            return 0;
+        }
+        return state_ == State::Early ? timer.left() + rest_ : timer.left();
+    }
+
+    // Answers whether the interrupt that came was a tick.
+    template <typename Timer>
+    bool tick(Timer& timer, u32 period) {
+        if (owed_) {
+            owed_ = false;
+            return false;
+        }
+        if (state_ == State::Early) {
+            timer.once(rest_);
+            state_ = State::Resumed;
+            return false;
+        }
         if (state_ == State::Resumed) {
             timer.periodic(period);
             state_ = State::Normal;
         }
+        return true;
     }
 
 private:
-    // Resumed while the single period that ends the one put by runs.
-    enum class State : u8 { Normal, Slow, Resumed };
+    // Early: a one-shot that ends in a wake, which is no tick; rest_ counts
+    // from that wake to the tick. Resumed while the single period that ends
+    // the one put by runs.
+    enum class State : u8 { Normal, Slow, Resumed, Early };
 
     State state_ = State::Normal;
     u32 left_ = 0;
+    u32 rest_ = 0;
+    // An interrupt of a wake is on its way although the state has moved on:
+    // the next tick() it brings is no tick.
+    bool owed_ = false;
 };
 
 }

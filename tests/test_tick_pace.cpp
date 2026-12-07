@@ -32,31 +32,55 @@ constexpr u32 kPeriod = 100;
 constexpr u32 kSlowPeriod = 100 * kPeriod;
 
 // A processor's timer, counting down in periods; a tick goes to pace as soon as
-// its period runs out.
+// its period runs out, or waits until interrupts come back on.
 struct FakeTimer {
     u32 left() const { return current; }
     void periodic(u32 count) { start(count, true); }
     void once(u32 count) { start(count, false); }
+    bool pending() const { return waiting != 0; }
 
     // Lets so many counts pass, and answers how many ticks they brought.
     u32 pass(u32 counts, TickPace& pace) {
-        u32 ticks = 0;
+        const u32 before = ticks;
         for (u32 i = 0; i < counts; ++i) {
             if (current == 0 || --current != 0) {
                 continue;
             }
             current = repeats ? reload : 0;
-            ++ticks;
-            pace.tick(*this, kPeriod);
+            if (interrupts_off) {
+                ++waiting;
+            } else {
+                deliver(pace);
+            }
         }
-        return ticks;
+        return ticks - before;
+    }
+
+    // Delivers each expiry the processor has not taken yet.
+    void take_waiting(TickPace& pace) {
+        while (waiting != 0) {
+            --waiting;
+            deliver(pace);
+        }
     }
 
     u32 reload = kPeriod;
     u32 current = kPeriod;
     bool repeats = true;
+    bool interrupts_off = false;
+    u32 waiting = 0;
+    u32 ticks = 0;
+    u32 wakes = 0;
 
 private:
+    void deliver(TickPace& pace) {
+        if (pace.tick(*this, kPeriod)) {
+            ++ticks;
+        } else {
+            ++wakes;
+        }
+    }
+
     void start(u32 count, bool again) {
         CHECK(count != 0);  // a count of 0 stops the timer
         reload = count;
@@ -168,6 +192,159 @@ void slowing_or_resuming_twice_changes_nothing() {
     CHECK_EQ(timer.pass(1, pace), 1u);
 }
 
+void a_wake_comes_early_and_the_tick_on_time() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK_EQ(timer.pass(30, pace), 0u);
+    CHECK(pace.wake_in(timer, 20));
+    CHECK(!timer.repeats);
+    CHECK_EQ(timer.current, 20u);
+    CHECK_EQ(timer.pass(19, pace), 0u);
+    CHECK_EQ(timer.wakes, 0u);
+    CHECK_EQ(timer.pass(1, pace), 0u);
+    CHECK_EQ(timer.wakes, 1u);
+    CHECK_EQ(timer.pass(49, pace), 0u);
+    CHECK_EQ(timer.pass(1, pace), 1u);
+    CHECK_EQ(timer.pass(99, pace), 0u);
+    CHECK_EQ(timer.pass(1, pace), 1u);
+    CHECK(timer.repeats);
+}
+
+void a_wake_after_the_tick_changes_nothing() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK_EQ(timer.pass(30, pace), 0u);
+    CHECK(pace.wake_in(timer, 70));
+    CHECK(pace.wake_in(timer, 200));
+    CHECK(timer.repeats);
+    CHECK_EQ(timer.current, 70u);
+    CHECK_EQ(timer.pass(70, pace), 1u);
+    CHECK_EQ(timer.wakes, 0u);
+}
+
+void an_earlier_wake_replaces_a_later_one() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK_EQ(timer.pass(10, pace), 0u);
+    CHECK(pace.wake_in(timer, 50));
+    CHECK_EQ(timer.pass(10, pace), 0u);
+    CHECK(pace.wake_in(timer, 20));
+    CHECK_EQ(timer.current, 20u);
+    CHECK_EQ(timer.pass(20, pace), 0u);
+    CHECK_EQ(timer.wakes, 1u);
+    CHECK_EQ(timer.pass(59, pace), 0u);
+    CHECK_EQ(timer.pass(1, pace), 1u);
+}
+
+void a_later_wake_leaves_an_earlier_one() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK_EQ(timer.pass(10, pace), 0u);
+    CHECK(pace.wake_in(timer, 20));
+    CHECK(pace.wake_in(timer, 60));
+    CHECK_EQ(timer.current, 20u);
+    CHECK_EQ(timer.pass(20, pace), 0u);
+    CHECK_EQ(timer.wakes, 1u);
+    CHECK_EQ(timer.pass(70, pace), 1u);
+}
+
+void a_wake_off_puts_the_tick_back() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK_EQ(timer.pass(30, pace), 0u);
+    CHECK(pace.wake_in(timer, 20));
+    CHECK_EQ(timer.pass(5, pace), 0u);
+    pace.wake_off(timer);
+    CHECK(!timer.repeats);
+    CHECK_EQ(timer.current, 65u);
+    CHECK_EQ(timer.pass(64, pace), 0u);
+    CHECK_EQ(timer.pass(1, pace), 1u);
+    CHECK_EQ(timer.wakes, 0u);
+    CHECK(timer.repeats);
+}
+
+void a_pending_tick_is_not_taken_for_a_wake() {
+    FakeTimer timer;
+    TickPace pace;
+    timer.interrupts_off = true;
+    CHECK_EQ(timer.pass(100, pace), 0u);
+    CHECK(pace.wake_in(timer, 20));
+    CHECK(timer.repeats);
+    CHECK_EQ(timer.current, 100u);
+    timer.interrupts_off = false;
+    timer.take_waiting(pace);
+    CHECK_EQ(timer.ticks, 1u);
+    CHECK_EQ(timer.wakes, 0u);
+}
+
+void no_wake_while_slow() {
+    FakeTimer timer;
+    TickPace pace;
+    pace.slow(timer, kPeriod, kSlowPeriod);
+    CHECK(!pace.wake_in(timer, 20));
+    CHECK_EQ(timer.reload, kSlowPeriod);
+}
+
+void slowing_with_a_wake_armed_keeps_the_tick() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK_EQ(timer.pass(30, pace), 0u);
+    CHECK(pace.wake_in(timer, 20));
+    CHECK_EQ(timer.pass(10, pace), 0u);
+    pace.slow(timer, kPeriod, kSlowPeriod);
+    CHECK_EQ(timer.pass(5000, pace), 0u);
+    pace.resume(timer);
+    CHECK_EQ(timer.pass(59, pace), 0u);
+    CHECK_EQ(timer.pass(1, pace), 1u);
+}
+
+void slowing_as_a_wake_fires_owes_it() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK_EQ(timer.pass(30, pace), 0u);
+    CHECK(pace.wake_in(timer, 20));
+    timer.interrupts_off = true;
+    CHECK_EQ(timer.pass(20, pace), 0u);
+    pace.slow(timer, kPeriod, kSlowPeriod);
+    timer.interrupts_off = false;
+    timer.take_waiting(pace);
+    CHECK_EQ(timer.ticks, 0u);
+    CHECK_EQ(timer.wakes, 1u);
+    pace.resume(timer);
+    CHECK_EQ(timer.pass(49, pace), 0u);
+    CHECK_EQ(timer.pass(1, pace), 1u);
+}
+
+void to_tick_counts_through_a_wake() {
+    FakeTimer timer;
+    TickPace pace;
+    CHECK_EQ(timer.pass(30, pace), 0u);
+    CHECK_EQ(pace.to_tick(timer), 70u);
+    CHECK(pace.wake_in(timer, 20));
+    CHECK_EQ(pace.to_tick(timer), 70u);
+    CHECK_EQ(timer.pass(10, pace), 0u);
+    CHECK_EQ(pace.to_tick(timer), 60u);
+}
+
+void wakes_never_change_the_count_of_ticks() {
+    FakeTimer timer;
+    TickPace pace;
+    u32 ticks = 0;
+    u32 total = 0;
+    for (u32 i = 0; i < 1000; ++i) {
+        ticks += timer.pass(13, pace);
+        total += 13;
+        CHECK(pace.wake_in(timer, 1 + i % 50));
+        const u32 counts = i % 3 == 0 ? 60 : 1;
+        ticks += timer.pass(counts, pace);
+        total += counts;
+        pace.wake_off(timer);
+    }
+    ticks += timer.pass(200, pace);
+    total += 200;
+    CHECK_EQ(ticks, total / kPeriod);
+}
+
 }  // namespace
 
 int main() {
@@ -179,5 +356,16 @@ int main() {
     short_stretches_are_counted_in_full();
     slowed_tells_whether_ticks_come_slow();
     slowing_or_resuming_twice_changes_nothing();
+    a_wake_comes_early_and_the_tick_on_time();
+    a_wake_after_the_tick_changes_nothing();
+    an_earlier_wake_replaces_a_later_one();
+    a_later_wake_leaves_an_earlier_one();
+    a_wake_off_puts_the_tick_back();
+    a_pending_tick_is_not_taken_for_a_wake();
+    no_wake_while_slow();
+    slowing_with_a_wake_armed_keeps_the_tick();
+    slowing_as_a_wake_fires_owes_it();
+    to_tick_counts_through_a_wake();
+    wakes_never_change_the_count_of_ticks();
     return check::finish("test_tick_pace");
 }
