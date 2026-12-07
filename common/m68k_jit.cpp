@@ -25,6 +25,7 @@
 
 #include "log.hpp"
 #include "m68k_decode.hpp"
+#include "m68k_idle.hpp"
 #include "x86_emit.hpp"
 
 namespace hombre::m68k {
@@ -87,32 +88,6 @@ u32 size_index(Size s) {
     case Size::Byte: return 0;
     case Size::Word: return 1;
     default: return 2;
-    }
-}
-
-// Whether a condition holds for a CCR nibble (C bit 0, V 1, Z 2, N 3).
-constexpr bool cond_holds(u32 cond, u32 ccr) {
-    const bool c = (ccr & 1) != 0;
-    const bool v = (ccr & 2) != 0;
-    const bool z = (ccr & 4) != 0;
-    const bool n = (ccr & 8) != 0;
-    switch (cond) {
-    case 0: return true;
-    case 1: return false;
-    case 2: return !c && !z;
-    case 3: return c || z;
-    case 4: return !c;
-    case 5: return c;
-    case 6: return !z;
-    case 7: return z;
-    case 8: return !v;
-    case 9: return v;
-    case 10: return !n;
-    case 11: return n;
-    case 12: return n == v;
-    case 13: return n != v;
-    case 14: return !z && n == v;
-    default: return z || n != v;
     }
 }
 
