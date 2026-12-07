@@ -96,6 +96,9 @@ bool usb_keyboard_poll(u8 report[8]);
 // Reads and discards the reports that are pending.
 void usb_keyboard_drain();
 
+// Whether a key report waits to be polled. Safe with interrupts off.
+bool usb_key_waiting();
+
 // A keyboard or mouse that is not on USB, the PS/2 ports', joins the USB
 // ones. Its reports go through the same queues as theirs, so every poll and
 // the status below treat it as one more device. A keyboard makes the status

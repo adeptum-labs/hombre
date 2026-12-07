@@ -353,6 +353,10 @@ void usb_keyboard_drain() {
     }
 }
 
+bool usb_key_waiting() {
+    return !key_reports.empty();
+}
+
 bool usb_mouse_present() {
     check_mouse_lost();
     return ps2_mouse || controllers[active_controller].mouse_present();
