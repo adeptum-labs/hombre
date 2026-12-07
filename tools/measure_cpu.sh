@@ -34,15 +34,17 @@
 #            <build dir | image> <cores>[,<cores>...] <scenario>...
 #
 # <build dir> means <dir>/hombre.img. --disk is DF0: for every scenario but
-# workbench; it must hold C:spintest, as the test disk does, and defaults to
-# test-disk.dms next to the image. --workbench is a Workbench disk (.dms or
-# .adf) that boots into the Workbench. Disks are copied, never written.
+# workbench and saddisk; it must hold C:spintest, as the test disk does, and
+# defaults to test-disk.dms next to the image. --workbench is a Workbench disk
+# (.dms or .adf) that boots into the Workbench. Disks are copied, never written.
 # --no-sound leaves the HD Audio controller out.
 #
 # Scenarios:
 #   shell      the boot shell waits at its prompt
 #   shells     a second shell (NewShell) waits at its prompt too
 #   workbench  the Workbench disk's Startup-Sequence has opened the Workbench
+#   saddisk    a blank floppy in DF0: leaves the boot at the sad disk
+#   bootkey    the boot log is shown and the boot waits for a key
 #   busy       "run spintest n" spins without Forbid
 #   forbid     "run spintest" spins under Forbid
 #   system     "run spintest s" spins in a program started by System()
@@ -96,7 +98,7 @@ shift 2
 scenarios=("$@")
 for scenario in "${scenarios[@]}"; do
     case $scenario in
-        shell | shells | busy | forbid | system | contend) ;;
+        shell | shells | busy | forbid | system | contend | saddisk | bootkey) ;;
         workbench)
             [[ -n $workbench_source ]] || { echo "$0: workbench needs --workbench <disk>" >&2; exit 2; }
             ;;
@@ -133,8 +135,12 @@ trap cleanup EXIT
 trap '' PIPE
 
 needs_test_disk=false
+blank_disk=false
 for scenario in "${scenarios[@]}"; do
-    [[ $scenario == workbench ]] || needs_test_disk=true
+    if [[ $scenario == saddisk ]]; then
+        blank_disk=true
+    fi
+    [[ $scenario == workbench || $scenario == saddisk ]] || needs_test_disk=true
 done
 if [[ $needs_test_disk == true ]]; then
     [[ -f $disk_source ]] || { echo "$0: missing $disk_source (make $disk_source, or give --disk)" >&2; exit 2; }
@@ -142,6 +148,9 @@ if [[ $needs_test_disk == true ]]; then
 fi
 if [[ -n $workbench_source ]]; then
     "$tools_dir/make_disk.sh" "$workbench_source" "$work/workbench.img"
+fi
+if [[ $blank_disk == true ]]; then
+    head -c 901120 /dev/zero > "$work/blank.img"
 fi
 
 # The QEMU key names that type one character of a command line.
@@ -243,11 +252,14 @@ sample_figures() {
 
 # Boots, brings the machine into <scenario> and prints its table row.
 measure() {
-    local cores=$1 scenario=$2 boot_disk=$work/disk.img marker= count=1 line= first=0
+    local cores=$1 scenario=$2 boot_disk=$work/disk.img ready="shell: ready" limit=120
+    local marker= count=1 line= first=0
     case $scenario in
         shell) marker="shell: ready" ;;
         shells) line="newshell"; marker="shell: new shell 2" ;;
         workbench) boot_disk=$work/workbench.img; marker="intuition: window Workbench opened" ;;
+        saddisk) boot_disk=$work/blank.img; marker="halting" ;;
+        bootkey) ready="usb: keyboard ready"; marker="hw: framebuffer"; limit=60 ;;
         busy) line="run spintest n"; marker="spintest: spinning" ;;
         forbid) line="run spintest"; marker="spintest: spinning" ;;
         system) line="run spintest s"; marker="spintest: spinning"; count=2 ;;
@@ -273,13 +285,21 @@ measure() {
         "${sound_args[@]}" > /dev/null 2>&1 &
     qemu_pid=$!
 
-    local ready="shell: ready"
-    [[ $scenario == workbench ]] && ready=$marker
-    if ! wait_for "$ready" 1 120; then
+    [[ $scenario == workbench || $scenario == saddisk ]] && ready=$marker
+    if ! wait_for "$ready" 1 "$limit"; then
         printf '%-5s %-9s  (did not reach "%s")\n' "$cores" "$scenario" "$ready"
         monitor_close
         stop_qemu
         return
+    fi
+    if [[ $scenario == bootkey ]]; then
+        monitor_send "sendkey shift"
+        if ! wait_for "$marker" 1 60; then
+            printf '%-5s %-9s  (did not reach "%s")\n' "$cores" "$scenario" "$marker"
+            monitor_close
+            stop_qemu
+            return
+        fi
     fi
     if [[ -n $line ]]; then
         sleep 1
