@@ -241,6 +241,8 @@ public:
     u64 disk_dma_end_us() {
         return dsk_active_.load_acquire() != 0 ? dsk_end_us_.load_acquire() : ~0ull;
     }
+    // When the processor's last blit stops showing BBUSY, on the clock.
+    u64 blit_end_us() { return blit_end_us_.load(); }
     // Whether a frame's vertical blank asks for the interrupt, set by
     // software in INTREQ or raised by a frame that its handler has neither
     // cleared nor been entered for.

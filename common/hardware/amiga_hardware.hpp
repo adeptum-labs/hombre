@@ -132,6 +132,8 @@ private:
     VideoNow sample();
     u64 steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const void*, u32),
                           const void* ctx);
+    u64 steady_icr(Cia& cia, const VideoNow& video, bool (*keep)(const void*, u32),
+                   const void* ctx);
     void changed() {
         if (change_ != nullptr) {
             change_(change_ctx_);

@@ -70,6 +70,7 @@ public:
     static constexpr u8 kIcrMask = 0x1F;
     static constexpr u8 kIcrTimerA = 0x01;
     static constexpr u8 kIcrTimerB = 0x02;
+    static constexpr u8 kIcrAlarm = 0x04;
     static constexpr u8 kIcrSerial = 0x08;
     static constexpr u8 kCrStart = 0x01;
     static constexpr u8 kCrRunMode = 0x08;
@@ -96,6 +97,13 @@ public:
     // A byte the serial port has received. It waits in SDR until the guest
     // changes CRA bit 6 after reading it, which lets the next one in.
     void serial_input(u8 value);
+    // The ICR value a read would give at eclocks, without clearing it.
+    u8 peek_icr(u64 eclocks);
+    // The E clock count at which a running timer next underflows, whatever
+    // the interrupt mask; kNever when it does not run.
+    u64 underflow_due(u8 flag);
+    // The sources whose pending bits set ICR's request bit.
+    u8 icr_mask() { return interrupt_mask_.load(); }
 
 private:
     struct Timer {

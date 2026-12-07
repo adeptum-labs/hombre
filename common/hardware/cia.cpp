@@ -99,6 +99,23 @@ void Cia::set_inputs(u8 levels, u8 mask) {
     }
 }
 
+u8 Cia::peek_icr(u64 eclocks) {
+    busy_.lock();
+    advance_timers(eclocks);
+    u8 pending = pending_.load();
+    if (serial_unread_.load() != 0) {
+        pending |= kIcrSerial;
+    }
+    const bool request = (pending & interrupt_mask_.load()) != 0;
+    busy_.unlock();
+    return static_cast<u8>(pending | (request ? kIcrIr : 0));
+}
+
+u64 Cia::underflow_due(u8 flag) {
+    Timer& timer = flag == kIcrTimerA ? timer_a_ : timer_b_;
+    return timer.running.load() == 0 ? kNever : timer.since.load() + timer.count.load() + 1;
+}
+
 void Cia::serial_input(u8 value) {
     busy_.lock();
     serial_used_.store(1);

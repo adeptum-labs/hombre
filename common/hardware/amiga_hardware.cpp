@@ -106,43 +106,246 @@ VideoNow AmigaHardware::sample() {
 u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const void*, u32),
                                      const void* ctx) {
     const VideoNow video = sample();
-    if (bytes == 1 && is_cia(addr) && selects_cia_a(addr) &&
-        cia_register(addr) == Cia::PRA) {
-        cia_a_.set_inputs(custom_.floppies().status(), kFloppyInputs);
-        const u32 v = cia_a_.read(Cia::PRA, video.frames, video.eclocks);
-        // Bits 2 to 5 are the floppy's lines, which may change at any time.
-        for (u32 floppy = 0; floppy < 16; ++floppy) {
-            if (!keep(ctx, (v & ~0x3Cu) | (floppy << 2))) {
-                return 0;
+    // A byte of a word read, as read_byte picks it.
+    const auto part = [bytes, addr](u32 value) {
+        return bytes == 2 ? value : (addr & 1) != 0 ? value & 0xFF : value >> 8;
+    };
+    // The moment an answer at us from now is, or 0/~0 as they are.
+    const auto at = [&video](u64 us) {
+        return us == 0 || us == ~0ull ? us : video.now_us + us;
+    };
+    // A source a loop waits for, and when it comes due.
+    struct Due {
+        u16 bit;
+        u64 at;
+    };
+    const auto sort_due = [](Due* due, u32 count) {
+        for (u32 i = 1; i < count; ++i) {
+            for (u32 j = i; j > 0 && due[j].at < due[j - 1].at; --j) {
+                const Due swap = due[j];
+                due[j] = due[j - 1];
+                due[j - 1] = swap;
+            }
+        }
+    };
+    // Whether a subset of bits due at or before one of them ends the wait.
+    const auto first_failing = [keep, ctx, &part](u32 v, Due* due, u32 count) -> u64 {
+        for (u32 i = 0; i < count; ++i) {
+            u16 bits = 0;
+            for (u32 j = 0; j <= i; ++j) {
+                bits |= due[j].bit;
+            }
+            for (u16 subset = bits;; subset = static_cast<u16>((subset - 1) & bits)) {
+                if ((subset & due[i].bit) != 0 && !keep(ctx, part(v | subset))) {
+                    return due[i].at;
+                }
+                if (subset == 0) {
+                    break;
+                }
             }
         }
         return ~0ull;
+    };
+
+    if (bytes == 1 && is_cia(addr)) {
+        if (selects_cia_a(addr)) {
+            const u32 reg = cia_register(addr);
+            if (reg == Cia::PRA) {
+                cia_a_.set_inputs(custom_.floppies().status(), kFloppyInputs);
+                const u32 v = cia_a_.read(Cia::PRA, video.frames, video.eclocks);
+                // Bits 2 to 5 are the floppy's lines, which may change at any
+                // time: only a read that keeps waiting whichever way they are
+                // can halt.
+                for (u32 floppy = 0; floppy < 16; ++floppy) {
+                    if (!keep(ctx, (v & ~0x3Cu) | (floppy << 2))) {
+                        return 0;
+                    }
+                }
+                return ~0ull;
+            }
+            if (reg == Cia::ICR) {
+                return steady_icr(cia_a_, video, keep, ctx);
+            }
+        } else if (selects_cia_b(addr) && cia_register(addr) == Cia::ICR) {
+            return steady_icr(cia_b_, video, keep, ctx);
+        }
+        return 0;
     }
     if (!is_custom(addr)) {
         return 0;
     }
     const u32 reg = custom_register(addr);
+    if (reg == CustomChips::INTREQR && (bytes == 1 || bytes == 2)) {
+        const u32 v = read_custom(CustomChips::INTREQR, video);
+        if (!keep(ctx, part(v))) {
+            return 0;
+        }
+        // A DSKLEN write sets DSKSYNC without telling the hook: a wait that
+        // depends on it cannot halt.
+        if ((v & CustomChips::kDiskSyncInterrupt) == 0 &&
+            !keep(ctx, part(v | CustomChips::kDiskSyncInterrupt))) {
+            return 0;
+        }
+        Due due[5];
+        u32 count = 0;
+        const auto add = [&](u16 bit, u64 when) {
+            if ((v & bit) == 0 && when != ~0ull) {
+                due[count++] = Due{bit, when};
+            }
+        };
+        add(CustomChips::kVerticalBlank, timing_->next_frame_us(video.now_us));
+        const u64 ports = cia_a_.request_due();
+        if (ports != Cia::kNever) {
+            add(CustomChips::kPortsInterrupt, timing_->us_at_eclock(ports));
+        }
+        const u64 external = cia_b_.request_due();
+        if (external != Cia::kNever) {
+            add(CustomChips::kExternalInterrupt, timing_->us_at_eclock(external));
+        }
+        add(CustomChips::kDiskBlockInterrupt, custom_.disk_dma_end_us());
+        const u64 blit_end = custom_.blit_end_us();
+        if (video.now_us < blit_end) {
+            add(CustomChips::kBlitterInterrupt, blit_end);
+        }
+        sort_due(due, count);
+        return first_failing(v, due, count);
+    }
+    if (reg == CustomChips::DMACONR && (bytes == 1 || bytes == 2)) {
+        const u32 v = read_custom(CustomChips::DMACONR, video);
+        if (!keep(ctx, part(v))) {
+            return 0;
+        }
+        const u64 end = custom_.blit_end_us();
+        if (video.now_us < end) {
+            const u32 neither = v & ~(static_cast<u32>(CustomChips::kBlitterBusy) |
+                                      static_cast<u32>(CustomChips::kBlitterZero));
+            if (!keep(ctx, part(neither)) ||
+                !keep(ctx, part(neither | CustomChips::kBlitterZero))) {
+                return end;
+            }
+        }
+        return ~0ull;
+    }
     if (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT ||
         reg == CustomChips::POTGOR) {
         if (bytes != 1 && bytes != 2) {
             return 0;
         }
-        const u32 word = read_custom(reg, video);
-        const u32 value = bytes == 2 ? word : (addr & 1) != 0 ? word & 0xFF : word >> 8;
-        return keep(ctx, value) ? ~0ull : 0;
-    }
-    // The low 8 bits of the beam's line: VHPOSR's high byte.
-    if (addr == kCustomStart + CustomChips::VHPOSR && bytes == 1) {
-        u32 keeps[8]{};
-        for (u32 v = 0; v < 256; ++v) {
-            if (keep(ctx, v)) {
-                keeps[v / 32] |= 1u << (v % 32);
-            }
+        // With the chips' input off the counters may start showing what they
+        // held when the gate opens, which tells the hook nothing.
+        if (chip_input_.load() == 0 &&
+            (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT)) {
+            return 0;
         }
-        const u64 us = us_until_line_not_kept(video, keeps);
-        return us == 0 || us == ~0ull ? us : video.now_us + us;
+        return keep(ctx, part(read_custom(reg, video))) ? ~0ull : 0;
+    }
+    // The beam: VPOSR, its bytes, VHPOSR, its bytes, and the long at VPOSR.
+    const u32 lines = timing_of(video.standard).lines_per_frame;
+    const u32 agnus = static_cast<u32>(timing_of(video.standard).agnus_id) << 8;
+    const auto vposr_at = [agnus](u32 line, u32) {
+        return u32{CustomChips::kLongFrame} | agnus | ((line >> 8) & 1u);
+    };
+    const auto vhposr_at = [](u32 line, u32 hpos) {
+        return ((line & 0xFF) << 8) | (hpos & 0xFF);
+    };
+    const auto keep_value = [keep, ctx](u32 value) { return keep(ctx, value); };
+    if (addr == kCustomStart + CustomChips::VPOSR) {
+        if (bytes == 1) {
+            return at(us_until_beam_not_kept(
+                video, 2 * lines, false,
+                [&](u32 line, u32 hpos) { return vposr_at(line, hpos) >> 8; }, keep_value));
+        }
+        if (bytes == 2) {
+            return at(us_until_beam_not_kept(video, 2 * lines, false, vposr_at, keep_value));
+        }
+        if (bytes == 4) {
+            return at(us_until_beam_not_kept(
+                video, 18, true,
+                [&](u32 line, u32 hpos) {
+                    return vposr_at(line, hpos) << 16 | vhposr_at(line, hpos);
+                },
+                keep_value));
+        }
+        return 0;
+    }
+    if (addr == kCustomStart + CustomChips::VPOSR + 1 && bytes == 1) {
+        return at(us_until_beam_not_kept(
+            video, 2 * lines, false,
+            [&](u32 line, u32 hpos) { return vposr_at(line, hpos) & 0xFF; }, keep_value));
+    }
+    if (addr == kCustomStart + CustomChips::VHPOSR) {
+        if (bytes == 1) {
+            u32 keeps[8]{};
+            for (u32 v = 0; v < 256; ++v) {
+                if (keep(ctx, v)) {
+                    keeps[v / 32] |= 1u << (v % 32);
+                }
+            }
+            return at(us_until_line_not_kept(video, keeps));
+        }
+        if (bytes == 2) {
+            return at(us_until_beam_not_kept(video, 18, true, vhposr_at, keep_value));
+        }
+        return 0;
+    }
+    if (addr == kCustomStart + CustomChips::VHPOSR + 1 && bytes == 1) {
+        return at(us_until_beam_not_kept(
+            video, 18, true,
+            [&](u32 line, u32 hpos) { return vhposr_at(line, hpos) & 0xFF; }, keep_value));
     }
     return 0;
+}
+
+u64 AmigaHardware::steady_icr(Cia& cia, const VideoNow& video, bool (*keep)(const void*, u32),
+                              const void* ctx) {
+    const u8 v = cia.peek_icr(video.eclocks);
+    const u8 mask = cia.icr_mask();
+    // IR follows the sources and the mask.
+    const auto with_ir = [mask](u32 value) {
+        const u32 sources = value & static_cast<u32>(~Cia::kIcrIr);
+        return sources | ((sources & mask) != 0 ? Cia::kIcrIr : 0);
+    };
+    if (!keep(ctx, with_ir(v))) {
+        return 0;
+    }
+    // The alarm can match at any time, and nothing predicts it.
+    if ((v & Cia::kIcrAlarm) == 0 && !keep(ctx, with_ir(v | Cia::kIcrAlarm))) {
+        return 0;
+    }
+    struct Due {
+        u16 bit;
+        u64 at;
+    };
+    Due due[2];
+    u32 count = 0;
+    const auto add = [&](u8 bit) {
+        if ((v & bit) != 0) {
+            return;
+        }
+        const u64 at = cia.underflow_due(bit);
+        if (at != Cia::kNever) {
+            due[count++] = Due{bit, timing_->us_at_eclock(at)};
+        }
+    };
+    add(Cia::kIcrTimerA);
+    add(Cia::kIcrTimerB);
+    if (count == 2 && due[1].at < due[0].at) {
+        const Due swap = due[0];
+        due[0] = due[1];
+        due[1] = swap;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        const u16 bits = i == 0 ? due[0].bit : static_cast<u16>(due[0].bit | due[1].bit);
+        for (u16 subset = bits;; subset = static_cast<u16>((subset - 1) & bits)) {
+            if ((subset & due[i].bit) != 0 && !keep(ctx, with_ir(v | subset))) {
+                return due[i].at;
+            }
+            if (subset == 0) {
+                break;
+            }
+        }
+    }
+    return ~0ull;
 }
 
 u32 AmigaHardware::read(u32 addr, u32 size) {

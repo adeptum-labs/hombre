@@ -937,6 +937,102 @@ void a_wait_for_an_input_halts_until_it_changes() {
     CHECK_EQ(r.hardware.steady_while(0xDFF00A, 2, mouse_still), 0u);
 }
 
+// A wait for a request halts until the first one that comes due by time.
+void a_wait_for_a_request_halts_until_it_comes_due() {
+    Rig r;
+    r.clock.now = 2 * kFrameUs + kLineUs;
+    const VideoNow now = r.timing.at(r.clock.now);
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u16>(CustomChips::kSetClear | AmigaHardware::kKickstartIntena));
+    r.hardware.custom().take_vertical_blank(now.frames);
+    r.hardware.write(0xDFF09C, 2, CustomChips::kVerticalBlank);
+
+    const auto wait_vertb = [](u32 v) { return (v & 0x20) == 0; };
+    const u64 frame = r.timing.next_frame_us(r.clock.now);
+    CHECK_EQ(r.hardware.steady_while(0xDFF01F, 1, wait_vertb), frame);
+
+    // The bit already set ends the wait now.
+    r.hardware.write(0xDFF09C, 2,
+                     static_cast<u16>(CustomChips::kSetClear | CustomChips::kVerticalBlank));
+    CHECK_EQ(r.hardware.steady_while(0xDFF01F, 1, wait_vertb), 0u);
+
+    // A CIA-A timer's PORTS request, due before the next frame.
+    r.hardware.write(0xDFF09C, 2, CustomChips::kVerticalBlank);
+    r.hardware.write(0xBFED01, 1, static_cast<u32>(Cia::kSetClear | Cia::kIcrTimerA));
+    r.hardware.write(0xBFE401, 1, 100);
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.hardware.write(0xBFEE01, 1, 0x11);
+    const u64 due = r.hardware.cia_a().request_due();
+    CHECK(due != Cia::kNever);
+    const u64 expected = r.timing.us_at_eclock(due);
+    const auto wait_ports = [](u32 v) { return (v & 0x08) == 0; };
+    CHECK_EQ(r.hardware.steady_while(0xDFF01F, 1, wait_ports), expected);
+}
+
+// A wait for a beam position read as a word or long ends at that position.
+void a_wait_for_a_beam_word_halts_until_its_position() {
+    Rig r;
+    const auto before_line_200 = [](u32 v) { return v != 0xC800u; };
+    r.clock.now = 10 * kLineUs;
+    CHECK_EQ(r.hardware.steady_while(0xDFF006, 2, before_line_200),
+             r.clock.now + 1151u);
+    r.clock.now = 199 * kLineUs;
+    CHECK_EQ(r.hardware.steady_while(0xDFF006, 2, before_line_200),
+             r.clock.now + 63u);
+    r.clock.now = 200 * kLineUs;
+    CHECK_EQ(r.hardware.steady_while(0xDFF006, 2, before_line_200), 0u);
+
+    const auto before_line_300 = [](u32 v) { return (v & 0x1FF00u) != 0x12C00u; };
+    r.clock.now = 290 * kLineUs;
+    CHECK_EQ(r.hardware.steady_while(0xDFF004, 4, before_line_300),
+             r.clock.now + 639u);
+}
+
+// A wait for the blitter halts until its time is over, and does not halt
+// once it is.
+void a_wait_for_the_blitter_halts_until_it_is_done() {
+    Rig r;
+    r.clock.now = 1000;
+    start_cpu_blit(r, 0x0100, 400, 23);
+    const u64 end = r.hardware.custom().blit_end_us();
+    CHECK(end > r.clock.now);
+    const auto busy = [](u32 v) { return (v & 0x4000) != 0; };
+    CHECK_EQ(r.hardware.steady_while(0xDFF002, 2, busy), end);
+    r.clock.now = end;
+    CHECK_EQ(r.hardware.steady_while(0xDFF002, 2, busy), 0u);
+}
+
+// ICR can be looked at without taking what a read clears.
+void peeking_at_icr_leaves_it_for_the_read() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFE401, 1, 0x01);
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.hardware.write(0xBFEE01, 1, 0x01);
+    r.hardware.write(0xBFED01, 1, 0x81);
+    r.clock.now = kSecond + kTenMicroseconds;
+    const u64 eclocks = r.timing.at(r.clock.now).eclocks;
+    const u8 first = r.hardware.cia_a().peek_icr(eclocks);
+    CHECK_EQ(first & 0x81u, 0x81u);
+    CHECK_EQ(r.hardware.cia_a().peek_icr(eclocks), first);
+    CHECK_EQ(r.hardware.read(0xBFED01, 1), first);
+    CHECK_EQ(r.hardware.read(0xBFED01, 1), 0u);
+}
+
+// A wait for a CIA source halts until the source's timer comes due.
+void a_wait_for_a_cia_source_halts_until_it_comes_due() {
+    Rig r;
+    r.clock.now = kSecond;
+    r.hardware.write(0xBFE401, 1, 100);
+    r.hardware.write(0xBFE501, 1, 0x00);
+    r.hardware.write(0xBFEE01, 1, 0x11);
+    const u64 due = r.hardware.cia_a().underflow_due(Cia::kIcrTimerA);
+    CHECK(due != Cia::kNever);
+    const u64 expected = r.timing.us_at_eclock(due);
+    const auto timer_a_clear = [](u32 v) { return (v & Cia::kIcrTimerA) == 0; };
+    CHECK_EQ(r.hardware.steady_while(0xBFED01, 1, timer_a_clear), expected);
+}
+
 // A change of an input, a request, an enable, a blit or a CIA register
 // tells the hook; a level or value that is already there does not.
 void a_change_of_the_hardware_reaches_the_hook() {
@@ -1072,6 +1168,11 @@ int main() {
     timed_requests_come_with_frames_and_cia_timers();
     a_halt_takes_the_place_of_turns_that_leave_intena_be();
     a_wait_for_an_input_halts_until_it_changes();
+    a_wait_for_a_request_halts_until_it_comes_due();
+    a_wait_for_a_beam_word_halts_until_its_position();
+    a_wait_for_the_blitter_halts_until_it_is_done();
+    peeking_at_icr_leaves_it_for_the_read();
+    a_wait_for_a_cia_source_halts_until_it_comes_due();
     a_change_of_the_hardware_reaches_the_hook();
     interrupt_levels_take_the_highest_above_the_mask();
     a_kickstart_machine_runs_with_its_interrupts_on();
