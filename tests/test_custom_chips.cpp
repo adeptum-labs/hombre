@@ -118,6 +118,36 @@ void interrupt_and_audio_registers_mirror_and_mask() {
     CHECK_EQ(word(chips.read_word(CustomChips::ADKCONR, kStart)), 0x0800u);
 }
 
+void sprite_registers_keep_their_words_and_arm() {
+    CustomChips chips;
+    chips.reset();
+
+    // SPR3PTH and SPR3PTL join into one pointer whose bit 0 is always 0.
+    chips.write_word(CustomChips::SPR0PTH + 12, 0x0001);
+    chips.write_word(CustomChips::SPR0PTH + 14, 0x2345);
+    CHECK_EQ(chips.sprpt(3), 0x12344u);
+
+    chips.write_word(CustomChips::SPR0POS + 40, 0x2C40);
+    chips.write_word(CustomChips::SPR0CTL + 40, 0x3007);
+    chips.write_word(CustomChips::SPR0DATB + 40, 0x1234);
+    CHECK_EQ(word(chips.sprpos(5)), 0x2C40u);
+    CHECK_EQ(word(chips.sprctl(5)), 0x3007u);
+    CHECK_EQ(word(chips.sprdatb(5)), 0x1234u);
+    CHECK(!chips.sprite_armed(5));
+
+    chips.write_word(CustomChips::SPR0DATA + 40, 0x8001);
+    CHECK(chips.sprite_armed(5));
+    CHECK_EQ(word(chips.sprdata(5)), 0x8001u);
+    CHECK(!chips.sprite_armed(4));
+
+    chips.write_word(CustomChips::SPR0CTL + 40, 0x3007);
+    CHECK(!chips.sprite_armed(5));
+
+    CHECK_EQ(word(chips.read_word(CustomChips::SPR0PTH + 12, kStart)), 0u);
+    CHECK_EQ(word(chips.read_word(CustomChips::SPR0POS + 40, kStart)), 0u);
+    CHECK_EQ(word(chips.read_word(CustomChips::SPR0DATA + 40, kStart)), 0u);
+}
+
 void unmodelled_registers_and_writes_do_nothing() {
     CustomChips chips;
     chips.reset();
@@ -139,6 +169,7 @@ int main() {
     pulled_up_inputs_read_high();
     dmacon_sets_clears_and_masks();
     interrupt_and_audio_registers_mirror_and_mask();
+    sprite_registers_keep_their_words_and_arm();
     unmodelled_registers_and_writes_do_nothing();
     return check::finish("test_custom_chips");
 }

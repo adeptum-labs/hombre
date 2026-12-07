@@ -34,11 +34,12 @@
 // The custom registers from 0xDFF000 that software polls: the beam position,
 // the chip identities of the standard the machine runs at, the pulled-up
 // inputs, and the read and set/clear pairs of DMACON, INTENA, INTREQ and
-// ADKCON. Beside them the write-only registers of the copper, the blitter and
-// the display: they read zero, as on the chips, and keep what was written, by
-// the processor or by the copper, for the copper, the blitter and the display
-// to read. Of the DMA bits the copper's and the audio channels' are acted
-// on; of the interrupt bits the vertical blank request follows the frames.
+// ADKCON. Beside them the write-only registers of the copper, the blitter,
+// the display and the sprites: they read zero, as on the chips, and keep what
+// was written, by the processor or by the copper, for the copper, the
+// blitter, the display and the sprite DMA to read. Of the DMA bits the
+// copper's, the audio channels' and the sprites' are acted on; of the
+// interrupt bits the vertical blank request follows the frames.
 
 namespace hombre {
 
@@ -115,10 +116,18 @@ public:
     static constexpr u32 BPLCON2 = 0x104;
     static constexpr u32 BPL1MOD = 0x108;
     static constexpr u32 BPL2MOD = 0x10A;
+    static constexpr u32 SPR0PTH = 0x120;
+    static constexpr u32 SPR7PTL = 0x13E;
+    static constexpr u32 SPR0POS = 0x140;
+    static constexpr u32 SPR0CTL = 0x142;
+    static constexpr u32 SPR0DATA = 0x144;
+    static constexpr u32 SPR0DATB = 0x146;
+    static constexpr u32 SPR7DATB = 0x17E;
     static constexpr u32 COLOR00 = 0x180;
     static constexpr u32 BEAMCON0 = 0x1DC;
     static constexpr u32 kColours = 32;
     static constexpr u32 kBitplanes = 6;
+    static constexpr u32 kSprites = 8;
 
     static constexpr u16 kLongFrame = 0x8000;
     static constexpr u16 kSetClear = 0x8000;
@@ -135,6 +144,7 @@ public:
     static constexpr u16 kDmaEnable = 0x0200;     // DMAEN
     static constexpr u16 kCopperDma = 0x0080;     // COPEN
     static constexpr u16 kDiskDma = 0x0010;       // DSKEN
+    static constexpr u16 kSpriteDma = 0x0020;     // SPREN
     static constexpr u16 kCopperDanger = 0x0002;  // COPCON CDANG
     static constexpr u16 kWordSync = 0x0400;      // ADKCON WORDSYNC
     static constexpr u16 kTransmitInterrupt = 0x0001;   // INTREQ TBE
@@ -272,6 +282,19 @@ public:
     u32 bplpt(u32 index) { return long_of(bplpt_[index % kBitplanes]); }
     // Moves bitplane pointer index on to addr, as the bitplane DMA does.
     void set_bplpt(u32 index, u32 addr);
+    u32 sprpt(u32 index) { return long_of(sprpt_[index % kSprites]); }
+    // Moves sprite pointer index on to addr, as the sprite DMA does.
+    void set_sprpt(u32 index, u32 addr);
+    u16 sprpos(u32 index) { return sprpos_[index % kSprites].load(); }
+    u16 sprctl(u32 index) { return sprctl_[index % kSprites].load(); }
+    u16 sprdata(u32 index) { return sprdata_[index % kSprites].load(); }
+    u16 sprdatb(u32 index) { return sprdatb_[index % kSprites].load(); }
+    // Whether sprite index is armed: its SPRxDATA written since its SPRxCTL.
+    bool sprite_armed(u32 index) { return (sprites_armed_.load() >> (index % kSprites) & 1) != 0; }
+    bool sprite_dma_on() {
+        const u16 needed = kDmaEnable | kSpriteDma;
+        return (dmacon() & needed) == needed;
+    }
     u16 colour(u32 index) { return colours_[index % kColours].load(); }
 
 private:
@@ -286,6 +309,7 @@ private:
 
     void write_dsklen(u16 value, u64 now_us);
     void start_disk_dma(u16 value, u64 now_us);
+    void write_sprite(u32 reg, u16 value);
 
     Blitter blitter_;
     Relaxed<u64> run_words_;
@@ -317,6 +341,12 @@ private:
     Relaxed<u16> ddfstop_;
     Relaxed<u16> bpl1mod_;
     Relaxed<u16> bpl2mod_;
+    Relaxed<u16> sprpt_[kSprites][2];
+    Relaxed<u16> sprpos_[kSprites];
+    Relaxed<u16> sprctl_[kSprites];
+    Relaxed<u16> sprdata_[kSprites];
+    Relaxed<u16> sprdatb_[kSprites];
+    Relaxed<u16> sprites_armed_;
     Relaxed<u16> beamcon0_;
     Relaxed<u16> colours_[kColours];
     Relaxed<u16> dskpt_[2];

@@ -77,6 +77,15 @@ void CustomChips::reset() {
     ddfstop_.store(0);
     bpl1mod_.store(0);
     bpl2mod_.store(0);
+    for (u32 sprite = 0; sprite < kSprites; ++sprite) {
+        sprpt_[sprite][0].store(0);
+        sprpt_[sprite][1].store(0);
+        sprpos_[sprite].store(0);
+        sprctl_[sprite].store(0);
+        sprdata_[sprite].store(0);
+        sprdatb_[sprite].store(0);
+    }
+    sprites_armed_.store(0);
     beamcon0_.store(0);
     for (Relaxed<u16>& colour : colours_) {
         colour.store(0);
@@ -137,6 +146,34 @@ void CustomChips::set_bplpt(u32 index, u32 addr) {
     Relaxed<u16>* words = bplpt_[index % kBitplanes];
     words[0].store(static_cast<u16>(addr >> 16));
     words[1].store(static_cast<u16>(addr) & kPointerMask);
+}
+
+void CustomChips::set_sprpt(u32 index, u32 addr) {
+    Relaxed<u16>* words = sprpt_[index % kSprites];
+    words[0].store(static_cast<u16>(addr >> 16));
+    words[1].store(static_cast<u16>(addr) & kPointerMask);
+}
+
+void CustomChips::write_sprite(u32 reg, u16 value) {
+    const u32 offset = reg - SPR0POS;
+    const u32 index = offset / 8;
+    const u16 arm = static_cast<u16>(1u << index);
+    switch (offset % 8) {
+        case 0:
+            sprpos_[index].store(value);
+            break;
+        case 2:
+            sprctl_[index].store(value);
+            sprites_armed_.fetch_and(static_cast<u16>(~arm));
+            break;
+        case 4:
+            sprdata_[index].store(value);
+            sprites_armed_.fetch_or(arm);
+            break;
+        case 6:
+            sprdatb_[index].store(value);
+            break;
+    }
 }
 
 u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
@@ -287,6 +324,12 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
                 const u32 offset = reg - BPL1PTH;
                 const bool low = (offset & 2) != 0;
                 bplpt_[offset / 4][low ? 1 : 0].store(low ? (value & kPointerMask) : value);
+            } else if (reg >= SPR0PTH && reg <= SPR7PTL) {
+                const u32 offset = reg - SPR0PTH;
+                const bool low = (offset & 2) != 0;
+                sprpt_[offset / 4][low ? 1 : 0].store(low ? (value & kPointerMask) : value);
+            } else if (reg >= SPR0POS && reg <= SPR7DATB) {
+                write_sprite(reg, value);
             } else if (reg >= COLOR00 && reg < COLOR00 + kColours * 2) {
                 colours_[(reg - COLOR00) / 2].store(value & kColourMask);
             } else if (reg >= Paula::AUD0LCH && reg <= Paula::kLastRegister) {
