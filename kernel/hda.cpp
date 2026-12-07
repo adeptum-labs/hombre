@@ -594,8 +594,10 @@ bool start_stream(u8* dma) {
     return true;
 }
 
-// Runs the stream again from silence. The controller may have kept its
-// position or not; hda_fill_span starts writing past it either way.
+// Runs the stream again from silence. The ring counts as written the lead
+// ahead of the play position, wherever the controller kept it, so the first
+// pump renders no more than one that follows another: rendering the whole
+// lead at once would take Paula past what its program has set up.
 void restart_stream() {
     // A stop is let finish before RUN is set again.
     wait_for<u8>(hda.stream, kSdCtl, kSdRun, 0, kResetTimeoutUs);
@@ -749,6 +751,10 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
         return;
     }
     const u32 play = read<u32>(hda.stream, kSdLpib) / kHdaFrameBytes % kHdaRingFrames;
+    if (action == HdaRunGate::Action::Start) {
+        // Where a stream runs on from is known only once it runs.
+        hda.write_frame = (play + kHdaLeadFrames) % kHdaRingFrames;
+    }
     const HdaSpan span = hda_fill_span(play, hda.write_frame);
     u32 at = span.start;
     for (u32 left = span.frames; left != 0;) {
