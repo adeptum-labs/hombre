@@ -26,6 +26,7 @@
 #include "../common/keymap_se.hpp"
 #include "../common/serial.hpp"
 #include "clock.hpp"
+#include "nap.hpp"
 #include "splash.hpp"
 #include "text_console.hpp"
 #include "usb_keyboard.hpp"
@@ -143,7 +144,7 @@ void wait_after_hardware_report() {
         if (usb_keyboard_poll(report) && key_down(report)) {
             return;
         }
-        asm volatile("pause");
+        nap_unless([] { return usb_key_waiting(); });
     }
 }
 
@@ -168,7 +169,7 @@ bool wait_key(u64 timeout_us) {
         if (timeout_us != 0 && clock_us() - start >= timeout_us) {
             return false;
         }
-        asm volatile("pause");
+        nap_unless([] { return usb_key_waiting(); });
     }
 }
 
