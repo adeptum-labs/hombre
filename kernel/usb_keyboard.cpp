@@ -289,6 +289,7 @@ void pump_xhci(const UsbFilter* filter) {
         // A report that finds the queue full is dropped, as the controller's
         // own queue drops one.
         if (filter == nullptr || filter->key(report.bytes)) {
+            boot_log::key_report(report.bytes);
             key_reports.push(report);
         }
     }
