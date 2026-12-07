@@ -33,6 +33,7 @@
 #include "hard_disks.hpp"
 #include "hda.hpp"
 #include "hw_report.hpp"
+#include "nap.hpp"
 #include "nvme.hpp"
 #include "ps2.hpp"
 #include "usb_keyboard.hpp"
@@ -776,7 +777,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
     constexpr u32 kFramesPerPoll = media_poll_us / kSadDiskFrameUs;
     for (u32 frame = 0;; ++frame) {
         sad_disk_frame(fb, frame);
-        delay_us(kSadDiskFrameUs);
+        sleep_us(kSadDiskFrameUs);
         boot_disk_poll(nullptr);
         follow_waiting_drives(phys_pages, drives, changes);
         if (frame % kFramesPerPoll == 0) {
@@ -1230,7 +1231,7 @@ void boot_disk_halt(const BootInfo& info) {
     boot_monitor::start(info);
     for (u32 frame = 0;; ++frame) {
         sad_disk_frame(fb, frame);
-        delay_us(kSadDiskFrameUs);
+        sleep_us(kSadDiskFrameUs);
         boot_disk_poll(nullptr);
     }
 }
