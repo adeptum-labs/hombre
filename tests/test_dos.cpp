@@ -2179,6 +2179,75 @@ void a_disk_can_be_swapped_in_a_drive() {
     CHECK(!g_dos.replace_disk(Dos::kMaxDrives, &third_volume));
 }
 
+// A disk without a file system is in the drive and is no volume: the drive's
+// port says it is not a DOS disk, and every name on it fails so.
+void a_disk_without_a_file_system_is_not_a_dos_disk() {
+    Rig r(build_adf("HombreTest", false, standard_files()), second_disk("Second"), 1);
+    r.str(kData, "Second:Docs");
+    CHECK(r.call(dos_lvo::Lock, kData, SHARED_LOCK) != 0);
+    CHECK(!g_dos.not_dos_disk(1));
+
+    CHECK(g_dos.replace_disk(1, nullptr, true));
+    CHECK(!g_dos.has_disk(1));
+    CHECK(g_dos.not_dos_disk(1));
+    CHECK_EQ(g_dos.disk_serial(1), 1u);
+    CHECK(std::string(g_dos.volume_name(1)) == "");
+    r.str(kData, "DF1:");
+    CHECK_EQ(r.call(dos_lvo::Lock, kData, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NOT_A_DOS_DISK);
+    r.str(kData, "DF1:Notes");
+    CHECK_EQ(r.call(dos_lvo::Open, kData, MODE_OLDFILE), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NOT_A_DOS_DISK);
+    r.str(kData, "DF1:New");
+    CHECK_EQ(r.call(dos_lvo::Open, kData, MODE_NEWFILE), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NOT_A_DOS_DISK);
+    CHECK_EQ(r.call(dos_lvo::CreateDir, kData), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NOT_A_DOS_DISK);
+    CHECK_EQ(r.call(dos_lvo::DeleteFile, kData), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_NOT_A_DOS_DISK);
+
+    r.str(kData + 0x80, "DF1:");
+    const u32 dp = r.call(dos_lvo::GetDeviceProc, kData + 0x80, 0);
+    CHECK(dp != 0);
+    const u32 port = r.get32(dp + dvp_Port);
+    r.call(dos_lvo::FreeDeviceProc, dp);
+    const u32 id = kData + 0x400;
+    CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_DISK_INFO, id >> 2), DOSTRUE);
+    CHECK_EQ(r.get32(id + id_DiskType), ID_NOT_REALLY_DOS);
+    CHECK_EQ(r.get32(id + id_UnitNumber), 1u);
+    CHECK_EQ(r.get32(id + id_DiskState), ID_WRITE_PROTECTED);
+    CHECK_EQ(r.get32(id + id_VolumeNode), 0u);
+
+    const u32 head = r.call(dos_lvo::LockDosList, LDF_VOLUMES | LDF_READ);
+    r.str(kData + 0x200, "Second");
+    CHECK_EQ(r.call(dos_lvo::FindDosEntry, head, kData + 0x200, LDF_VOLUMES), 0u);
+    r.call(dos_lvo::UnLockDosList, LDF_VOLUMES | LDF_READ);
+
+    // Taken out, the drive is empty again.
+    CHECK(g_dos.replace_disk(1, nullptr));
+    CHECK(!g_dos.not_dos_disk(1));
+    r.str(kData, "DF1:");
+    CHECK_EQ(r.call(dos_lvo::Lock, kData, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NO_DISK);
+}
+
+// A drive may hold such a disk from the start.
+void a_start_with_a_disk_without_a_file_system() {
+    std::vector<u8> image = build_adf("HombreTest", false, standard_files());
+    AdfVolume volume{};
+    CHECK(adf_mount(image.data(), image.size(), volume) == FsError::Ok);
+    Drives drives;
+    drives.volume[0] = &volume;
+    drives.not_dos[2] = true;
+    Rig r(drives);
+    CHECK(r.booted);
+    CHECK(g_dos.not_dos_disk(2));
+    CHECK(!g_dos.has_disk(2));
+    r.str(kData, "DF2:");
+    CHECK_EQ(r.call(dos_lvo::Lock, kData, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NOT_A_DOS_DISK);
+}
+
 void add_buffers_counts_per_drive() {
     Rig r;
     r.str(kData, "DF0:");
@@ -10377,6 +10446,8 @@ int main() {
     a_second_drive_is_its_own_volume();
     add_buffers_counts_per_drive();
     a_disk_can_be_swapped_in_a_drive();
+    a_disk_without_a_file_system_is_not_a_dos_disk();
+    a_start_with_a_disk_without_a_file_system();
     a_made_dos_entry_joins_the_list_and_leaves_it();
     a_drive_without_a_disk_says_so();
     the_first_disk_wins_a_shared_name();

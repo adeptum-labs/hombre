@@ -487,6 +487,7 @@ constexpr u32 ID_WRITE_PROTECTED = 80;
 constexpr u32 ID_VALIDATED = 82;
 constexpr u32 ID_DOS_DISK = 0x444F5300;  // 'DOS\0'
 constexpr u32 ID_NO_DISK_PRESENT = 0xFFFFFFFF;  // -1
+constexpr u32 ID_NOT_REALLY_DOS = 0x4E444F53;   // 'NDOS'
 
 // struct CSource and struct RDArgs
 constexpr u32 CS_Buffer = 0;
@@ -745,11 +746,13 @@ struct DriveInfo {
     u32 unit = ~0u;
 };
 
-// The volume in each drive at boot; null for a drive without a disk. A slot
+// The volume in each drive at boot; null for a drive without one. A slot
 // after the floppy drives is a hard disk partition and counts only with a
 // device name.
 struct Drives {
     const AdfVolume* volume[kDriveSlots]{};
+    // A floppy drive without a volume that holds a disk all the same.
+    bool not_dos[kFloppyDrives]{};
     DriveInfo info[kDriveSlots]{};
     // The units scsi.device offers, null for none.
     const DiskUnits* units = nullptr;
@@ -976,11 +979,18 @@ public:
     }
 
     // Changes the disk in a floppy drive to the volume, which must stay
-    // mounted, or takes the disk out with nullptr. What the old disk had
-    // locked or open is dropped. False for a drive that is no floppy,
-    // before init, or while the DOS list's locks cannot be had.
+    // mounted, or takes the disk out with nullptr. With not_dos and no
+    // volume the drive holds a disk dos reads no files from. What the old
+    // disk had locked or open is dropped. False for a drive that is no
+    // floppy, before init, or while the DOS list's locks cannot be had.
     // helper: sets Hombre up
-    bool replace_disk(u32 drive, const AdfVolume* volume);
+    bool replace_disk(u32 drive, const AdfVolume* volume, bool not_dos = false);
+
+    // Whether the drive holds a disk without a volume; has_disk is false
+    // for it.
+    bool not_dos_disk(u32 drive) const {  // helper: reads dos's state
+        return drive < kMaxDrives && drives_[drive].not_dos;
+    }
 
     // Whether replace_disk could take the DOS list's locks now: it waits for
     // them where it may, else nobody may hold one.
@@ -1545,7 +1555,8 @@ private:
     // A drive and the volume of the disk in it. A hard disk slot in no use
     // has no device name.
     struct Drive {
-        bool has_disk = false;
+        bool has_disk = false;  // a disk with a volume
+        bool not_dos = false;   // a disk without one
         AdfVolume volume{};
         DriveInfo info{};
     };

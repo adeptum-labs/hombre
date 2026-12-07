@@ -966,6 +966,12 @@ struct DosOps {
         return is_drive(vol) && d.drives_[vol].has_disk ? &d.drives_[vol].volume : nullptr;
     }
 
+    // Why a drive without a volume answers nothing: the disk in it is not a
+    // DOS disk, or there is none.
+    static u32 no_volume_error(const Dos& d, u8 vol) {
+        return is_drive(vol) && d.drives_[vol].not_dos ? ERROR_NOT_A_DOS_DISK : ERROR_NO_DISK;
+    }
+
     // Whether the drive's disk can be written: it is read through a source
     // that also writes, and is of a type the writer knows.
     static bool writable_disk(const Dos& d, u8 vol) {
@@ -1364,7 +1370,7 @@ struct DosOps {
         }
         const AdfVolume* disk = disk_of(d, vol);
         if (disk == nullptr) {
-            return ERROR_NO_DISK;
+            return no_volume_error(d, vol);
         }
         const FsError err = adf_find(*disk, path, out);
         out.volume = vol;
@@ -1447,7 +1453,7 @@ struct DosOps {
         }
         const AdfVolume* disk = disk_of(d, vol);
         if (disk == nullptr) {
-            return ERROR_NO_DISK;
+            return no_volume_error(d, vol);
         }
         DriveVisit v{visitor, ctx, vol};
         const FsError err = adf_list(*disk, path, visit_on_drive, &v);
@@ -1526,7 +1532,7 @@ struct DosOps {
         const AdfVolume* disk = disk_of(d, entry.volume);
         if (disk == nullptr) {
             got = 0;
-            return ERROR_NO_DISK;
+            return no_volume_error(d, entry.volume);
         }
         const FsError err = adf_read(*disk, entry, pos, dst, n, got);
         return err == FsError::Ok ? 0 : io_error_of(err);
@@ -1657,7 +1663,7 @@ struct DosOps {
         FsError error = FsError::Ok;
         const AdfVolume* disk = disk_of(d, entry.volume);
         if (disk == nullptr) {
-            return ERROR_NO_DISK;
+            return no_volume_error(d, entry.volume);
         }
         u8 header_buf[block_bytes];
         const u8* header = load_header(*disk, entry.header_block, header_buf, error);
@@ -2780,7 +2786,7 @@ struct DosOps {
             u8 drive = 0;
             if (drive_of_volume(d, name, colon, drive) || drive_of_device(d, name, colon, drive)) {
                 if (!d.drives_[drive].has_disk) {
-                    error = ERROR_NO_DISK;
+                    error = no_volume_error(d, drive);
                     return false;
                 }
                 vol = drive;
@@ -8017,14 +8023,15 @@ struct DosOps {
                                u8 zero_vol = kBootVolume) {
         zero_vol = zero_volume(d, zero_vol);
         if (lock_bptr == 0 && is_drive(zero_vol) && !d.drives_[zero_vol].has_disk) {
-            // A drive with no disk in it.
+            // A drive with no volume in it.
             b.w32(id + id_NumSoftErrors, 0);
             b.w32(id + id_UnitNumber, zero_vol);
             b.w32(id + id_DiskState, ID_WRITE_PROTECTED);
             b.w32(id + id_NumBlocks, 0);
             b.w32(id + id_NumBlocksUsed, 0);
             b.w32(id + id_BytesPerBlock, 0);
-            b.w32(id + id_DiskType, ID_NO_DISK_PRESENT);
+            b.w32(id + id_DiskType,
+                  d.drives_[zero_vol].not_dos ? ID_NOT_REALLY_DOS : ID_NO_DISK_PRESENT);
             b.w32(id + id_VolumeNode, 0);
             b.w32(id + id_InUse, 0);
             if (b.ok()) {
@@ -11212,7 +11219,7 @@ void Dos::write_volume_node(Bus& b, u32 i) {
     b.w32(node + dol_Name, name_at >> 2);
 }
 
-bool Dos::replace_disk(u32 drive, const AdfVolume* volume) {
+bool Dos::replace_disk(u32 drive, const AdfVolume* volume, bool not_dos) {
     if (m_ == nullptr || drive >= kFloppyDrives) {
         return false;
     }
@@ -11253,6 +11260,7 @@ bool Dos::replace_disk(u32 drive, const AdfVolume* volume) {
     const bool readable =
         volume != nullptr && (volume->image != nullptr || volume->source.read != nullptr);
     d.has_disk = readable;
+    d.not_dos = !readable && not_dos;
     d.volume = readable ? *volume : AdfVolume{};
     Bus b(*m_);
     write_volume_node(b, drive);
@@ -11261,6 +11269,8 @@ bool Dos::replace_disk(u32 drive, const AdfVolume* volume) {
     if (readable) {
         LogLine().text("dos: ").text(d.info.device).text(": disk changed to ")
             .text(d.volume.name).send();
+    } else if (d.not_dos) {
+        LogLine().text("dos: ").text(d.info.device).text(": not a DOS disk").send();
     } else {
         LogLine().text("dos: ").text(d.info.device).text(": disk removed").send();
     }
@@ -11299,6 +11309,8 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
         if (readable) {
             drive.has_disk = true;
             drive.volume = *disk;
+        } else if (i < kFloppyDrives) {
+            drive.not_dos = drives.not_dos[i];
         }
     }
     ram_.reset();
