@@ -56,6 +56,24 @@ inline BootDiskVerdict classify_boot_disk(const u8* image, usize bytes, AdfVolum
     return {BootDiskKind::NotBootable, error};
 }
 
+// What dos has in a floppy drive given the disk. A disk of a floppy's size
+// goes in whether or not a file system is on it, as on an Amiga, where
+// trackdisk.device and the boot block read it all the same.
+enum class DriveDisk : u8 {
+    Volume,    // a volume dos mounts
+    NotDos,    // a disk dos reads no files from
+    Rejected,  // no floppy disk, or one that cannot be read
+};
+
+inline constexpr DriveDisk drive_disk(const BootDiskVerdict& verdict) {
+    if (verdict.kind == BootDiskKind::Volume) {
+        return DriveDisk::Volume;
+    }
+    const bool unusable =
+        verdict.mount_error == FsError::ImageSize || verdict.mount_error == FsError::Io;
+    return unusable ? DriveDisk::Rejected : DriveDisk::NotDos;
+}
+
 // DF0: counts as boot priority 5: a bootable hard disk partition with a
 // higher priority boots instead.
 inline constexpr i32 kDf0BootPriority = 5;

@@ -132,6 +132,31 @@ void a_short_image_is_not_read_past_its_end() {
     CHECK_EQ(verdict.mount_error, FsError::ImageSize);
 }
 
+DriveDisk drive_takes(const std::vector<u8>& image) {
+    return drive_disk(classify(image));
+}
+
+// A disk of a floppy's size stays in its drive: without a file system dos
+// has it as a disk it cannot read. Only an image that is no floppy at all,
+// or one that cannot be read, is turned away.
+void a_disk_without_a_volume_goes_in_the_drive() {
+    CHECK(drive_takes(build_adf("Work", false, {})) == DriveDisk::Volume);
+    // A game disk: a "DOS" boot block and no root block.
+    CHECK(drive_takes(bootblock_image()) == DriveDisk::NotDos);
+    std::vector<u8> broken_root = build_adf("Work", false, {});
+    broken_root[880 * kBlock] ^= 0x01;
+    CHECK(drive_takes(broken_root) == DriveDisk::NotDos);
+    std::vector<u8> changed_boot_block = bootblock_image();
+    changed_boot_block[100] ^= 0x55;
+    CHECK(drive_takes(changed_boot_block) == DriveDisk::NotDos);
+    CHECK(drive_takes(std::vector<u8>(kDisk, 0)) == DriveDisk::NotDos);
+    std::vector<u8> long_names = build_adf("Work", false, {});
+    long_names[3] = 7;
+    CHECK(drive_takes(long_names) == DriveDisk::NotDos);
+    CHECK(drive_takes(std::vector<u8>(1000, 0)) == DriveDisk::Rejected);
+    CHECK(drive_disk({BootDiskKind::NotBootable, FsError::Io}) == DriveDisk::Rejected);
+}
+
 void df0_boots_at_priority_five() {
     CHECK(!hard_disk_boots_before_df0(false, 0));
     CHECK(!hard_disk_boots_before_df0(true, -100));
@@ -170,6 +195,7 @@ int main() {
     a_damaged_root_keeps_its_mount_error();
     kickstart_bytes_are_not_a_dos_disk();
     a_short_image_is_not_read_past_its_end();
+    a_disk_without_a_volume_goes_in_the_drive();
     df0_boots_at_priority_five();
     reasons_describe_why_the_disk_does_not_start();
     the_theme_is_read_where_the_system_boots();
