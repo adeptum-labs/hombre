@@ -77,14 +77,19 @@ void SpriteChannels::run_to(u64 pos) {
         if (from == 0) {
             start_line(line);
         }
-        for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
-            const u32 slot = kSpriteSlot + sprite * kSpriteSlotStep;
-            if (from <= slot && slot < to) {
-                compare(line, sprite, from, slot);
-                fetch(line, sprite);
-                compare(line, sprite, slot, to);
-            } else {
-                compare(line, sprite, from, to);
+        // With the DMA off and no sprite armed nothing can happen: only a
+        // write changes that, and the beam is run up to every write.
+        const bool dma = chips_->sprite_dma_on();
+        if (dma || chips_->sprites_armed() != 0) {
+            for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
+                const u32 slot = kSpriteSlot + sprite * kSpriteSlotStep;
+                if (dma && from <= slot && slot < to) {
+                    compare(line, sprite, from, slot);
+                    fetch(line, sprite);
+                    compare(line, sprite, slot, to);
+                } else {
+                    compare(line, sprite, from, to);
+                }
             }
         }
         at_ = base + to;
@@ -113,18 +118,25 @@ void SpriteChannels::start_line(u32 line) {
 }
 
 void SpriteChannels::fetch(u32 line, u32 sprite) {
-    if (!chips_->sprite_dma_on() || line < control_line_ || line + 1 >= lines_) {
+    if (line < control_line_ || line + 1 >= lines_) {
         return;
     }
+    const bool control =
+        line == control_line_ || line == sprite_vstop(chips_->sprctl(sprite));
+    if (!control && (static_cast<u32>(active_) & (1u << sprite)) == 0) {
+        return;
+    }
+    // Asked only for a channel with something to fetch: it works the
+    // bitplanes' fetch out.
     if (fetch_lost(line, sprite)) {
         return;
     }
-    if (line == control_line_ || line == sprite_vstop(chips_->sprctl(sprite))) {
+    if (control) {
         const u16 pos = read(sprite);
         const u16 ctl = read(sprite);
         chips_->write_word(CustomChips::SPR0POS + sprite * 8, pos);
         chips_->write_word(CustomChips::SPR0CTL + sprite * 8, ctl);
-    } else if ((static_cast<u32>(active_) & (1u << sprite)) != 0) {
+    } else {
         const u16 data_a = read(sprite);
         const u16 data_b = read(sprite);
         chips_->write_word(CustomChips::SPR0DATA + sprite * 8, data_a);

@@ -291,6 +291,8 @@ public:
     u16 sprdatb(u32 index) { return sprdatb_[index % kSprites].load(); }
     // Whether sprite index is armed: its SPRxDATA written since its SPRxCTL.
     bool sprite_armed(u32 index) { return (sprites_armed_.load() >> (index % kSprites) & 1) != 0; }
+    // A bit for each armed sprite, sprite 0's lowest.
+    u16 sprites_armed() { return sprites_armed_.load(); }
     bool sprite_dma_on() {
         const u16 needed = kDmaEnable | kSpriteDma;
         return (dmacon() & needed) == needed;
