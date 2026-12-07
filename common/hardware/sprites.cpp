@@ -1,0 +1,317 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "sprites.hpp"
+
+#include "copper.hpp"
+
+namespace hombre {
+
+namespace {
+
+constexpr u32 kLineClocks = kBeamLineClocks;
+constexpr u32 kSpriteSlot = 0x15;
+constexpr u32 kSpriteSlotStep = 4;
+constexpr u32 kSecondSlot = 2;
+constexpr u32 kWindowStopHigh = 0x100;
+// BPLCON2's PF2P field, and the code past which every pair is in front.
+constexpr u32 kFrontShift = 3;
+constexpr u32 kFrontBits = 7;
+constexpr u32 kFrontPairs = 4;
+constexpr u16 kAttach = 0x80;
+constexpr u32 kSpriteWidth = 16;
+constexpr u32 kSpritePairs = 4;
+
+u8 sprite_value(u16 data_a, u16 data_b, u32 pixel) {
+    const u32 shift = 15 - pixel;
+    const u32 a = (data_a >> shift) & 1;
+    const u32 b = (data_b >> shift) & 1;
+    return static_cast<u8>(a | (b << 1));
+}
+
+}
+
+void SpriteChannels::start(const CopperMemory& memory, CustomChips& chips,
+                           const StandardTiming& timing, SpriteLine* out, u32 lines) {
+    memory_base_ = memory.base;
+    memory_size_ = memory.size;
+    chips_ = &chips;
+    out_ = out;
+    lines_ = lines;
+    control_line_ = sprite_control_line(timing);
+    at_ = 0;
+    active_ = 0;
+}
+
+void SpriteChannels::run_to(u64 pos) {
+    const u64 end = u64{lines_} * kLineClocks;
+    if (pos > end) {
+        pos = end;
+    }
+    while (at_ < pos) {
+        const u32 line = static_cast<u32>(at_ / kLineClocks);
+        const u64 base = u64{line} * kLineClocks;
+        const u32 from = static_cast<u32>(at_ - base);
+        const u64 left = pos - base;
+        const u32 to = static_cast<u32>(left < kLineClocks ? left : kLineClocks);
+        if (from == 0) {
+            start_line(line);
+        }
+        for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
+            const u32 slot = kSpriteSlot + sprite * kSpriteSlotStep;
+            if (from <= slot && slot < to) {
+                compare(line, sprite, from, slot);
+                fetch(line, sprite);
+                compare(line, sprite, slot, to);
+            } else {
+                compare(line, sprite, from, to);
+            }
+        }
+        at_ = base + to;
+    }
+}
+
+void SpriteChannels::start_line(u32 line) {
+    out_[line].count = 0;
+    if (line < control_line_ || line + 1 >= lines_) {
+        return;
+    }
+    if (line == control_line_) {
+        active_ = 0;
+        return;
+    }
+    for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
+        const u16 pos = chips_->sprpos(sprite);
+        const u16 ctl = chips_->sprctl(sprite);
+        if (line == sprite_vstart(pos, ctl)) {
+            active_ = static_cast<u8>(active_ | (1u << sprite));
+        }
+        if (line == sprite_vstop(ctl)) {
+            active_ = static_cast<u8>(active_ & ~(1u << sprite));
+        }
+    }
+}
+
+void SpriteChannels::fetch(u32 line, u32 sprite) {
+    if (!chips_->sprite_dma_on() || line < control_line_ || line + 1 >= lines_) {
+        return;
+    }
+    if (fetch_lost(line, sprite)) {
+        return;
+    }
+    if (line == control_line_ || line == sprite_vstop(chips_->sprctl(sprite))) {
+        const u16 pos = read(sprite);
+        const u16 ctl = read(sprite);
+        chips_->write_word(CustomChips::SPR0POS + sprite * 8, pos);
+        chips_->write_word(CustomChips::SPR0CTL + sprite * 8, ctl);
+    } else if ((static_cast<u32>(active_) & (1u << sprite)) != 0) {
+        const u16 data_a = read(sprite);
+        const u16 data_b = read(sprite);
+        chips_->write_word(CustomChips::SPR0DATA + sprite * 8, data_a);
+        chips_->write_word(CustomChips::SPR0DATB + sprite * 8, data_b);
+    }
+}
+
+bool SpriteChannels::fetch_lost(u32 line, u32 sprite) {
+    const PlaneFetch fetch = plane_fetch(*chips_);
+    return fetch.planes != 0 &&
+           in_vertical_window(chips_->diwstrt(), chips_->diwstop(), line) &&
+           fetch_start(*chips_) <= kSpriteSlot + sprite * kSpriteSlotStep + kSecondSlot;
+}
+
+u16 SpriteChannels::read(u32 sprite) {
+    const u32 addr = chips_->sprpt(sprite);
+    u16 word = 0;
+    const CopperMemory memory{memory_base_, memory_size_};
+    if (!memory.read_word(addr, word)) {
+        word = 0;
+    }
+    chips_->set_sprpt(sprite, addr + 2);
+    return word;
+}
+
+void SpriteChannels::compare(u32 line, u32 sprite, u32 from, u32 to) {
+    if (from >= to || !chips_->sprite_armed(sprite)) {
+        return;
+    }
+    const u16 pos = chips_->sprpos(sprite);
+    const u16 ctl = chips_->sprctl(sprite);
+    const u32 hstart = sprite_hstart(pos, ctl);
+    const u32 at = hstart / 2;
+    if (at < from || at >= to) {
+        return;
+    }
+    const u16 diwstrt = chips_->diwstrt();
+    const u16 diwstop = chips_->diwstop();
+    if (!in_vertical_window(diwstrt, diwstop, line)) {
+        return;
+    }
+    SpriteLine& out = out_[line];
+    if (static_cast<u32>(out.count) == kMaxSpriteStarts) {
+        return;
+    }
+    if (out.count == 0) {
+        out.window_start = static_cast<u16>(diwstrt & 0xFF);
+        out.window_stop = static_cast<u16>((diwstop & 0xFF) | kWindowStopHigh);
+        const u32 code = (chips_->bplcon2() >> kFrontShift) & kFrontBits;
+        out.front_pairs = static_cast<u8>(code > kFrontPairs ? kFrontPairs : code);
+        for (u32 i = 0; i < kSpriteColours; ++i) {
+            out.palette[i] = chips_->colour(16 + i);
+        }
+    }
+    out.starts[out.count++] =
+        SpriteStart{static_cast<u16>(hstart), chips_->sprdata(sprite),
+                    chips_->sprdatb(sprite), static_cast<u8>(sprite),
+                    static_cast<u8>((chips_->sprctl(sprite | 1) & kAttach) != 0)};
+}
+
+bool SpriteLine::operator==(const SpriteLine& other) const {
+    if (count != other.count) {
+        return false;
+    }
+    if (count == 0) {
+        return true;
+    }
+    if (front_pairs != other.front_pairs || window_start != other.window_start ||
+        window_stop != other.window_stop) {
+        return false;
+    }
+    for (u32 i = 1; i < kSpriteColours; ++i) {
+        if (palette[i] != other.palette[i]) {
+            return false;
+        }
+    }
+    const u32 kept = count;
+    for (u32 i = 0; i < kept; ++i) {
+        if (starts[i] != other.starts[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void add_sprite_pixels(const SpriteLine& line, u32 left, u32 count, u8* pixels) {
+    if (line.count == 0) {
+        return;
+    }
+    const u32 window_start = line.window_start;
+    const u32 window_stop = line.window_stop;
+    const u32 left_lores = left / 2;
+    const u32 right_lores = (left + count) / 2;
+    const u32 lo = left_lores > window_start ? left_lores : window_start;
+    const u32 hi = right_lores < window_stop ? right_lores : window_stop;
+    if (lo >= hi) {
+        return;
+    }
+    u8 colour[kMaxWindowColumns / 2];
+    u8 pair_of[kMaxWindowColumns / 2];
+    u8 bits[kMaxWindowColumns / 2];
+    const u32 starts = line.count;
+    __builtin_memset(colour, 0, hi - lo);
+    for (u32 p = kSpritePairs; p-- > 0u;) {
+        bool found = false;
+        bool attached = false;
+        for (u32 k = 0; k < starts; ++k) {
+            const SpriteStart& start = line.starts[k];
+            const u32 sprite = start.sprite;
+            if (sprite / 2 != p) {
+                continue;
+            }
+            if (!found) {
+                __builtin_memset(bits, 0, hi - lo);
+                found = true;
+                attached = start.attached != 0;
+            }
+            const u32 shift = (sprite & 1) != 0 ? 2 : 0;
+            u32 length = kSpriteWidth;
+            for (u32 j = k + 1; j < starts; ++j) {
+                if (static_cast<u32>(line.starts[j].sprite) == sprite) {
+                    const u32 cut = u32{line.starts[j].hstart} - start.hstart;
+                    length = cut < kSpriteWidth ? cut : kSpriteWidth;
+                    break;
+                }
+            }
+            for (u32 pixel = 0; pixel < length; ++pixel) {
+                const u32 x = u32{start.hstart} + kSpritePixelDelay + pixel;
+                if (x < lo || x >= hi) {
+                    continue;
+                }
+                const u32 value = sprite_value(start.data_a, start.data_b, pixel);
+                const u8 keep = static_cast<u8>(~(3u << shift));
+                bits[x - lo] =
+                    static_cast<u8>((bits[x - lo] & keep) | static_cast<u8>(value << shift));
+            }
+        }
+        if (!found) {
+            continue;
+        }
+        for (u32 x = lo; x < hi; ++x) {
+            const u32 b = bits[x - lo];
+            if (b == 0) {
+                continue;
+            }
+            const u32 value = (b & 3) != 0 ? (b & 3) : (b >> 2);
+            colour[x - lo] = static_cast<u8>(attached ? b : 4 * p + value);
+            pair_of[x - lo] = static_cast<u8>(p);
+        }
+    }
+    for (u32 x = lo; x < hi; ++x) {
+        const u8 value = colour[x - lo];
+        if (value == 0) {
+            continue;
+        }
+        const u32 first = 2 * x - left;
+        for (u32 column = first; column < first + 2; ++column) {
+            if (pixels[column] == 0 || pair_of[x - lo] < line.front_pairs) {
+                pixels[column] = static_cast<u8>(kSpritePixelBase + value);
+            }
+        }
+    }
+}
+
+PlaneSpan sprite_span(const SpriteLine& line) {
+    u32 first = 0;
+    u32 stop = 0;
+    const u32 starts = line.count;
+    const u32 window_start = line.window_start;
+    const u32 window_stop = line.window_stop;
+    for (u32 i = 0; i < starts; ++i) {
+        const u32 start = u32{line.starts[i].hstart} + kSpritePixelDelay;
+        const u32 end = start + kSpriteWidth;
+        const u32 from = start > window_start ? start : window_start;
+        const u32 to = end < window_stop ? end : window_stop;
+        if (from >= to) {
+            continue;
+        }
+        if (first == stop) {
+            first = from;
+            stop = to;
+        } else {
+            first = from < first ? from : first;
+            stop = to > stop ? to : stop;
+        }
+    }
+    return PlaneSpan{first, stop};
+}
+
+}

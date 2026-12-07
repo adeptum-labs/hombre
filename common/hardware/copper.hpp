@@ -29,6 +29,7 @@
 #include "blit_shadow.hpp"
 #include "chipset.hpp"
 #include "custom_chips.hpp"
+#include "sprites.hpp"
 
 // The copper, run for a frame as the beam moves through it: a CopperBeam
 // runs the instructions and the bitplane fetches up to a line, and goes on
@@ -100,6 +101,7 @@ struct CopperFrame {
     u32 instructions;
     CopperLine line[kCopperMaxLines];
     BitplaneLine bitplanes[kCopperMaxLines];
+    SpriteLine sprites[kCopperMaxLines];
 };
 
 // One frame of the copper, run in steps as the beam moves. Copper DMA must
@@ -145,6 +147,7 @@ private:
     CopperMemory memory_{};
     CustomChips* chips_ = nullptr;
     CopperFrame* out_ = nullptr;
+    SpriteChannels sprites_{};
     u64 frame_ = 0;
     u64 end_ = 0;
     u32 pc_ = 0;
@@ -211,9 +214,9 @@ DisplayWindow display_window(VideoStandard standard, bool overscan = false);
 bool needs_overscan(const CopperFrame& frame, VideoStandard standard);
 
 // The 0xRRGGBB colours of the window's columns a line shows: its
-// background and its bitplanes.
+// background, its bitplanes and its sprites.
 void window_row(const CopperLine& line, const BitplaneLine& planes, const DisplayWindow& window,
-                u32* rgb);
+                u32* rgb, const SpriteLine& sprites = kNoSprites);
 
 // The rows of a window a drawing looks at, a bounded number at a time: each
 // frame looks at every row once, from the row the frame before stopped at,

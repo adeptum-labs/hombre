@@ -158,6 +158,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     out.lines = static_cast<u32>(end_ / kLineClocks);
     out.instructions = 0;
     out.line[0] = plain_line();
+    sprites_.start(memory, chips, timing, out.sprites, out.lines);
 }
 
 void CopperBeam::run_to_line(u32 line) {
@@ -200,6 +201,7 @@ void CopperBeam::run_until(u64 pos) {
     }
     start_lines_to(static_cast<u32>((until - (until != 0 ? 1 : 0)) / kLineClocks));
     fetch_lines_before(until);
+    sprites_.run_to(until);
     // A line is final only once its fetch has had its say too, which a
     // DDFSTRT past the end of the line puts off into the next one.
     u32 left = static_cast<u32>(until / kLineClocks);
@@ -256,6 +258,7 @@ bool CopperBeam::move(u32 reg, u16 value) {
         return true;
     }
     fetch_lines_before(pos_);
+    sprites_.run_to(pos_);
     if (reg == CustomChips::BLTSIZE) {
         chips_->start_blit(value);
         (void)chips_->run_blit(blit_words_);
@@ -437,6 +440,9 @@ void static_copper_frame(const CopperMemory& memory, CustomChips& chips,
         at.segments[0] = CopperSegment{0, colour};
         (void)fetch_planes(memory, nullptr, chips, line, out.bitplanes[line]);
     }
+    SpriteChannels sprites;
+    sprites.start(memory, chips, timing, out.sprites, lines);
+    sprites.run_to(u64{lines} * kLineClocks);
 }
 
 DisplayWindow display_window(VideoStandard standard, bool overscan) {
@@ -466,15 +472,21 @@ bool needs_overscan(const CopperFrame& frame, VideoStandard standard) {
 }
 
 void window_row(const CopperLine& line, const BitplaneLine& planes, const DisplayWindow& window,
-                u32* rgb) {
+                u32* rgb, const SpriteLine& sprites) {
     u8 pixels[kMaxWindowColumns];
     const u32 columns = window.columns() < kMaxWindowColumns ? window.columns()
                                                              : kMaxWindowColumns;
     plane_pixels(planes, window.left * 2, columns, pixels);
-    // The planes' colours hold for the line: each is worked out once.
-    u32 colours[kPlaneColours];
+    // The planes' and sprites' colours hold for the line: each is worked out once.
+    u32 colours[kSpritePixelBase + kSpriteColours];
     for (u32 i = 0; i < kPlaneColours; ++i) {
         colours[i] = rgb_of(planes.palette[i]);
+    }
+    if (sprites.count != 0) {
+        add_sprite_pixels(sprites, window.left * 2, columns, pixels);
+        for (u32 i = 1; i < kSpriteColours; ++i) {
+            colours[kSpritePixelBase + i] = rgb_of(sprites.palette[i]);
+        }
     }
     // A segment's columns at a time, its background as the colour of pixel 0.
     const u32 left = window.left * 2;
