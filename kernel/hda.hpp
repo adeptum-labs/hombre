@@ -141,6 +141,45 @@ constexpr HdaSpan hda_fill_span(u32 play, u32 write) {
     return HdaSpan{(play + kHdaGuardFrames) % kHdaRingFrames, kHdaLeadFrames - kHdaGuardFrames};
 }
 
+// The output stream runs while there is sound, and for kHdaStopAfterUs of
+// silence after it, so that the ring, which then holds silence only, stops
+// without a click; the first sound starts it again.
+inline constexpr u64 kHdaStopAfterUs = 1000000;
+
+class HdaRunGate {
+public:
+    enum class Action : u8 { Keep, Stop, Start };
+
+    // Told at each pump: the time and whether there is sound.
+    constexpr Action pump(u64 now_us, bool sound) {
+        if (sound) {
+            quiet_since_us_ = now_us;
+            if (!running_) {
+                running_ = true;
+                return Action::Start;
+            }
+            return Action::Keep;
+        }
+        if (running_ && now_us - quiet_since_us_ >= kHdaStopAfterUs) {
+            running_ = false;
+            return Action::Stop;
+        }
+        return Action::Keep;
+    }
+
+    constexpr bool running() const { return running_; }
+
+    // The stream was just started; silence counts from now.
+    constexpr void started(u64 now_us) {
+        running_ = true;
+        quiet_since_us_ = now_us;
+    }
+
+private:
+    bool running_ = false;
+    u64 quiet_since_us_ = 0;
+};
+
 // Brings up the first High Definition Audio controller (PCI class 0x04,
 // subclass 0x03) for polling, finds the first codec with an audio function
 // group, drives a speaker or line out pin and a headphone pin through it and
@@ -168,9 +207,11 @@ void hda_log_codecs();
 
 // Keeps the ring written kHdaLeadFrames ahead of the play position. `fill`
 // writes up to `frames` interleaved stereo frames to `out` and returns how
-// many it wrote; the rest is written as silence. It also follows the
-// headphone jack about ten times a second. Call it every few milliseconds:
-// the ring holds 85 ms. Does nothing unless hda_ready().
-void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx);
+// many it wrote; the rest is written as silence. `sound` says whether there
+// is anything to be heard: after kHdaStopAfterUs of silence the stream
+// stops, and the first sound starts it again. It also follows the headphone
+// jack about ten times a second. Call it every few milliseconds: the ring
+// holds 85 ms. Does nothing unless hda_ready().
+void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool sound);
 
 }

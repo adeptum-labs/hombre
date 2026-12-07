@@ -1477,13 +1477,23 @@ u32 audio_fill(void*, i16* out, u32 frames) {
     return filled;
 }
 
+// Whether anything is to be heard: audio.device plays or waits for a
+// cycle, or a Paula channel's DMA is on.
+bool sound_to_play() {
+    if (audio_device.active()) {
+        return true;
+    }
+    amiga_hardware.custom().paula().apply(hardware_mixer);
+    return hardware_sound_playing();
+}
+
 // The sound card asks for frames as it plays them. Without one,
 // audio.device still plays in real time, its frames dropped, so programs
 // waiting for their sounds to end go on.
 void pump_audio() {
     static u64 last_us = 0;
     if (hda_ready()) {
-        hda_pump(&audio_fill, nullptr);
+        hda_pump(&audio_fill, nullptr, sound_to_play());
         return;
     }
     const u64 now = clock_us();

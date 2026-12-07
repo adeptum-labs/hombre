@@ -148,6 +148,7 @@ struct Hda {
     HdaCodecState codec_state{};
     i16* samples = nullptr;
     u32 write_frame = 0;
+    HdaRunGate gate;
     u64 next_sense_us = 0;
     bool ready = false;
 };
@@ -593,6 +594,16 @@ bool start_stream(u8* dma) {
     return true;
 }
 
+// Runs the stream again from silence. The controller may have kept its
+// position or not; hda_fill_span starts writing past it either way.
+void restart_stream() {
+    // A stop is let finish before RUN is set again.
+    wait_for<u8>(hda.stream, kSdCtl, kSdRun, 0, kResetTimeoutUs);
+    __builtin_memset(hda.samples, 0, kRingBytes);
+    memory_fence();
+    write<u8>(hda.stream, kSdCtl, kSdRun);
+}
+
 }
 
 bool hda_init(MmioMapper& mmio, PhysAllocator& pages) {
@@ -679,6 +690,7 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages) {
         return fail(pages, "output stream does not reset");
     }
     hda.samples = reinterpret_cast<i16*>(dma + kSamplesOffset);
+    hda.gate.started(clock_us());
     hda.ready = true;
     log("output stream running");
     return true;
@@ -710,7 +722,7 @@ bool hda_quiesce() {
     return wait_for<u32>(regs, kGctl, kGctlRunning, 0, kResetTimeoutUs);
 }
 
-void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx) {
+void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool sound) {
     if (!hda.ready) {
         return;
     }
@@ -723,6 +735,18 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx) {
                                                : "headphones removed, speaker on");
             }
         }
+    }
+    const HdaRunGate::Action action = hda.gate.pump(clock_us(), sound);
+    if (action == HdaRunGate::Action::Stop) {
+        // The ring holds silence by now: the stream stops without a click.
+        write<u8>(hda.stream, kSdCtl, 0);
+        return;
+    }
+    if (action == HdaRunGate::Action::Start) {
+        restart_stream();
+    }
+    if (!hda.gate.running()) {
+        return;
     }
     const u32 play = read<u32>(hda.stream, kSdLpib) / kHdaFrameBytes % kHdaRingFrames;
     const HdaSpan span = hda_fill_span(play, hda.write_frame);

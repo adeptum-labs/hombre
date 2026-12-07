@@ -190,6 +190,30 @@ void fill_never_reaches_the_guard() {
     }
 }
 
+void a_quiet_stream_stops() {
+    using Action = HdaRunGate::Action;
+    HdaRunGate g;
+    g.started(0);
+    CHECK(g.running());
+    CHECK(g.pump(0, false) == Action::Keep);
+    CHECK(g.pump(kHdaStopAfterUs - 1, false) == Action::Keep);
+    CHECK(g.pump(kHdaStopAfterUs, false) == Action::Stop);
+    CHECK(!g.running());
+    CHECK(g.pump(kHdaStopAfterUs + 5, false) == Action::Keep);
+    CHECK(g.pump(kHdaStopAfterUs + 9, true) == Action::Start);
+    CHECK(g.running());
+    CHECK(g.pump(kHdaStopAfterUs + 10, true) == Action::Keep);
+    // Sound restarts the count of silence:
+    const u64 t = 5000000;
+    CHECK(g.pump(t, true) == Action::Keep);
+    CHECK(g.pump(t + kHdaStopAfterUs - 1, false) == Action::Keep);
+    CHECK(g.pump(t + kHdaStopAfterUs, false) == Action::Stop);
+    // A gate never started starts at the first sound:
+    HdaRunGate fresh;
+    CHECK(fresh.pump(7, false) == Action::Keep);
+    CHECK(fresh.pump(8, true) == Action::Start);
+}
+
 }
 
 int main() {
@@ -207,5 +231,6 @@ int main() {
     fill_restarts_when_too_close();
     fill_restarts_after_an_underrun();
     fill_never_reaches_the_guard();
+    a_quiet_stream_stops();
     return check::finish("test_hda");
 }
