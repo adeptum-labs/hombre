@@ -543,7 +543,8 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
         case Op::CMP:
         case Op::CMPI: ccr = detail::sub_ccr(t, s, (t - s) & mask, msb); continue;
         case Op::BTST:
-            ccr = ((t >> (s % (bytes * 8))) & 1) == 0 ? 4u : 0u;
+            // Z alone: N, V and C stay as they were.
+            ccr = (ccr & ~4u) | (((t >> (s % (bytes * 8))) & 1) == 0 ? 4u : 0u);
             continue;
         case Op::MOVE:
         case Op::MOVEQ: r = s; ccr = detail::logic_ccr(r & mask, msb); break;

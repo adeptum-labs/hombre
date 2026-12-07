@@ -347,6 +347,32 @@ void a_loop_sets_the_flags_its_branches_look_at() {
     CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
 }
 
+// BTST changes Z alone: a branch after it still sees the N, V and C of the
+// instruction before it.
+void a_bit_test_leaves_the_other_flags() {
+    TurnMemory memory;
+    CpuState cpu{};
+    IdleRun run{};
+    // tst.w $40000.l; btst #0,$40002.l; bmi.s back
+    CHECK(recognise_run({0x4A79, 0x0004, 0x0000, 0x0839, 0x0000, 0x0004, 0x0002, 0x6BF0}, run));
+    memory.put16(0x40000, 0x8000);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.put16(0x40000, 1);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    // move.w $40000.l,d0; subq.w #1,d0; btst #0,d1; bcs.s back
+    CHECK(recognise_run({0x3039, 0x0004, 0x0000, 0x5340, 0x0801, 0x0000, 0x65F2}, run));
+    memory.put16(0x40000, 0);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.put16(0x40000, 2);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    // The same with bvs.s back
+    CHECK(recognise_run({0x3039, 0x0004, 0x0000, 0x5340, 0x0801, 0x0000, 0x69F2}, run));
+    memory.put16(0x40000, 0x8000);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.put16(0x40000, 2);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+}
+
 void loops_that_carry_or_change_more_are_not_long_waits() {
     // subq.w #1,d0; tst.w $40000.l; beq.s back: a counter
     CHECK(!run_recognised({0x5340, 0x4A79, 0x0004, 0x0000, 0x67F6}));
@@ -403,6 +429,7 @@ int main() {
     a_loop_over_two_tests_is_a_wait();
     a_loop_that_stores_constants_and_reads_counters_is_a_wait();
     a_loop_sets_the_flags_its_branches_look_at();
+    a_bit_test_leaves_the_other_flags();
     loops_that_carry_or_change_more_are_not_long_waits();
     a_turn_whose_reads_are_not_plain_has_no_known_outcome();
     a_compare_with_an_immediate_is_a_wait();
