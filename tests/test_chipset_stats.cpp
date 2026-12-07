@@ -112,6 +112,19 @@ void a_span_starts_from_nothing() {
     CHECK_EQ(meter.take(0, 35, 20, tenths).frames, 0u);
 }
 
+void late_wakes_are_counted_and_the_longest_kept() {
+    ChipsetMeter meter;
+    meter.wake_late(30);
+    meter.wake_late(30);
+    meter.wake_late(70);
+    const ChipsetFigures f = meter.take(1000000, 0, 0, tenths);
+    CHECK_EQ(f.late_wakes, 3u);
+    CHECK_EQ(f.latest_wake_us, 70u);
+    const ChipsetFigures next = meter.take(1000000, 0, 0, tenths);
+    CHECK_EQ(next.late_wakes, 0u);
+    CHECK_EQ(next.latest_wake_us, 0u);
+}
+
 ChipsetFigures large() {
     ChipsetFigures f;
     f.frames = 50;
@@ -138,7 +151,7 @@ void the_line_names_every_figure() {
     format_chipset_line(large(), line, sizeof line);
     CHECK(std::strcmp(line, "chipset: frames 50 new 25 full 49 replaced 1 rows 6400 px 7200000"
                             " draw 312456us copper 12345us tick 2100us irq 34% blit 123456w"
-                            " 4567us vpos 98765 core 1 320x256 lores") == 0);
+                            " 4567us vpos 98765 late 0 0us core 1 320x256 lores") == 0);
     ChipsetFigures none;
     none.hires = true;
     format_chipset_line(none, line, sizeof line);
@@ -270,6 +283,7 @@ int main() {
     frames_count_once_however_many_rows_change();
     times_are_turned_into_microseconds_a_second();
     a_span_starts_from_nothing();
+    late_wakes_are_counted_and_the_longest_kept();
     the_line_names_every_figure();
     the_line_holds_the_largest_figures();
     a_wide_border_names_each_value_on_its_line();

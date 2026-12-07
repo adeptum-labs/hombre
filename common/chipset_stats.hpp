@@ -63,6 +63,8 @@ struct ChipsetFigures {
     u64 blit_words = 0;
     u32 blit_us = 0;
     u32 beam_reads = 0;
+    u32 late_wakes = 0;
+    u32 latest_wake_us = 0;
     i32 core = -1;
     u32 width = 0;
     u32 height = 0;
@@ -110,6 +112,13 @@ public:
     // The copper and the fetches ran for time, its own blits included.
     void copper_took(u64 time) { grow(copper_total_, time); }
     void beam_read() { grow(beam_total_, 1); }
+    // A wait-loop halt ended time after the line it waited for.
+    void wake_late(u64 us) {
+        grow(late_total_, 1);
+        if (us > late_most_) {
+            __atomic_store_n(&late_most_, us, __ATOMIC_RELAXED);
+        }
+    }
     // A processor's blit of words words ran for time.
     void blit_ran(u64 words, u64 time) {
         add(blit_words_, words);
@@ -151,6 +160,9 @@ public:
         out.blit_words = each_second(words);
         out.blit_us = each_second32(to_us(blit_time));
         out.beam_reads = each_second32(reads);
+        out.late_wakes = each_second32(since(late_total_, late_seen_));
+        out.latest_wake_us =
+            static_cast<u32>(__atomic_exchange_n(&late_most_, 0, __ATOMIC_RELAXED));
 
         frames_ = changed_ = full_ = replaced_ = rows_ = 0;
         pixels_ = draw_ = interrupt_ = longest_ = 0;
@@ -192,6 +204,9 @@ private:
     u64 blit_time_ = 0;
     u64 copper_words_seen_ = 0;
     u64 copper_blit_seen_ = 0;
+    u64 late_total_ = 0;
+    u64 late_seen_ = 0;
+    u64 late_most_ = 0;
 };
 
 namespace detail {
@@ -253,7 +268,7 @@ struct TextBuilder {
 }
 
 // The serial log's line of a second, which kChipsetLineBytes holds whole.
-inline constexpr u32 kChipsetLineBytes = 224;
+inline constexpr u32 kChipsetLineBytes = 256;
 
 inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity) {
     detail::TextBuilder line(out, capacity);
@@ -270,6 +285,8 @@ inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity
     line.field(" blit ", f.blit_words, "w");
     line.field(" ", f.blit_us, "us");
     line.field(" vpos ", f.beam_reads);
+    line.field(" late ", f.late_wakes);
+    line.field(" ", f.latest_wake_us, "us");
     line.add(" core ");
     line.add_signed(f.core);
     line.field(" ", f.width);

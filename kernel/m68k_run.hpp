@@ -44,6 +44,14 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end);
 // a halt.
 void m68k_timer_wake();
 
+// Called when a wait-loop halt ended late, with how far past the line it
+// waited for it woke, in microseconds.
+void m68k_beam_wake_late(u64 us);
+
+// Whether a program has the chip set's display: its picture is shown, or its
+// copper list runs. Read without the lock, for a guess.
+bool m68k_display_taken();
+
 // Called on the boot processor's timer tick once the USB devices are
 // pumped: moves the mouse's reports on and the pointer on the monitor with
 // them, unless the display is busy, so that the pointer follows the mouse

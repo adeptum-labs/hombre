@@ -2525,10 +2525,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     const u32 cores = task_cores_prepare(task_stacks, &core_entry);
     if (cores > 1) {
         task_cores_host(host);
-        // A program that waits in a loop halts its processor, unless that is
-        // the boot one.
-        jit.set_idle_hooks(task_cores_idle_hooks());
     }
+    // A program that waits in a loop halts its processor, one alone too.
+    jit.set_idle_hooks(task_cores_idle_hooks());
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);
     if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes)) {
@@ -3571,6 +3570,10 @@ void m68k_interrupt_took(u64 ticks) {
     chipset_meter.interrupt_took(ticks);
 }
 
+void m68k_beam_wake_late(u64 us) {
+    chipset_meter.wake_late(us);
+}
+
 void m68k_timer_wake() {}
 
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
@@ -3593,6 +3596,11 @@ bool program_copper_running() {
         return false;
     }
     return list != system || (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_view_list());
+}
+
+bool m68k_display_taken() {
+    return __atomic_load_n(&chipset_shown, __ATOMIC_RELAXED) ||
+           program_copper_running();
 }
 
 // Whether the chip set's picture is shown. A program that owns the machine
