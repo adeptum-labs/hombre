@@ -338,6 +338,63 @@ void a_line_wait_never_ends_late() {
     }
 }
 
+// The word or long a read of the beam gives, as read_custom builds it.
+u32 beam_vhposr(u32 line, u32 hpos) {
+    return ((line & 0xFF) << 8) | (hpos & 0xFF);
+}
+
+u32 beam_vposr(VideoStandard standard, u32 line) {
+    return 0x8000u | static_cast<u32>(timing_of(standard).agnus_id) << 8 | ((line >> 8) & 1u);
+}
+
+u32 beam_long(VideoStandard standard, u32 line, u32 hpos) {
+    return beam_vposr(standard, line) << 16 | beam_vhposr(line, hpos);
+}
+
+// A wait that reads the beam as a word ends when the line it waits for
+// starts, and one that reads it as a long when its line and position do.
+void a_beam_word_wait_lasts_until_its_line_starts() {
+    const auto not_line_200 = [](u32 v) { return v != 0xC800u; };
+    CHECK_EQ(us_until_beam_not_kept(beam_at(VideoStandard::Pal, 10, 0), 18, true,
+                                    beam_vhposr, not_line_200),
+             1151u);
+    // Line 200 is the next line.
+    CHECK_EQ(us_until_beam_not_kept(beam_at(VideoStandard::Pal, 199, 0), 18, true,
+                                    beam_vhposr, not_line_200),
+             63u);
+    CHECK_EQ(us_until_beam_not_kept(beam_at(VideoStandard::Pal, 200, 0), 18, true,
+                                    beam_vhposr, not_line_200),
+             0u);
+    const auto not_line_300 = [](u32 v) { return (v & 0x1FF00u) != 0x12C00u; };
+    const auto value = [](u32 line, u32 hpos) {
+        return beam_long(VideoStandard::Pal, line, hpos);
+    };
+    CHECK_EQ(us_until_beam_not_kept(beam_at(VideoStandard::Pal, 290, 0), 18, true, value,
+                                    not_line_300),
+             639u);
+}
+
+// The time given is never past the moment a word read shows the value the
+// wait ends at.
+void a_beam_word_wait_never_ends_late() {
+    const auto not_line_200 = [](u32 v) { return v != 0xC800u; };
+    for (const VideoStandard standard : {VideoStandard::Pal, VideoStandard::Ntsc}) {
+        FakeClock clock;
+        VideoTiming t{};
+        t.init(FakeClock::read, &clock, standard);
+        u32 late = 0;
+        for (u64 us = 0; us < 40000; us += 7) {
+            const u64 left = us_until_beam_not_kept(t.at(us), 18, true, beam_vhposr,
+                                                    not_line_200);
+            for (u64 at = us; at < us + left; at += left > 400 && at + 200 < us + left ? 40 : 1) {
+                const VideoNow v = t.at(at);
+                late += beam_vhposr(v.line, v.hpos) == 0xC800u ? 1 : 0;
+            }
+        }
+        CHECK_EQ(late, 0u);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -351,5 +408,7 @@ int main() {
     try_select_gives_up_during_a_change();
     a_line_wait_lasts_until_its_line_starts();
     a_line_wait_never_ends_late();
+    a_beam_word_wait_lasts_until_its_line_starts();
+    a_beam_word_wait_never_ends_late();
     return check::finish("test_video_timing");
 }

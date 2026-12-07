@@ -119,6 +119,35 @@ private:
 // next two frames does.
 u64 us_until_line_not_kept(const VideoNow& now, const u32* keeps);
 
+// For a loop that reads the beam and goes on waiting while keep(value)
+// holds for value_of(line, hpos): 0 when now's value ends the wait;
+// otherwise the microseconds until the first later position whose value
+// does, rounded down, looked for over the next lines lines; past them, the
+// start of the first line not looked at. Positions that do not occur only
+// make the answer earlier.
+template <typename ValueOf, typename Keep>
+u64 us_until_beam_not_kept(const VideoNow& now, u32 lines, bool by_hpos,
+                           ValueOf value_of, Keep keep) {
+    const StandardTiming& t = timing_of(now.standard);
+    const auto clocks_to = [&](u32 k, u32 h) {
+        const u64 ahead = u64{k} * t.line_pair_clocks / 2 + h;
+        return ahead > now.hpos ? ahead - now.hpos : 0;
+    };
+    for (u32 k = 0; k < lines; ++k) {
+        const u32 line = (now.line + k) % t.lines_per_frame;
+        const u32 from = k == 0 ? now.hpos : 0;
+        const u32 end = by_hpos ? 228 : from + 1;
+        for (u32 h = from; h < end; ++h) {
+            if (!keep(value_of(line, h))) {
+                return k == 0 && h == now.hpos
+                           ? 0
+                           : clocks_to(k, h) * 1000000 / t.colour_clock_hz;
+            }
+        }
+    }
+    return clocks_to(lines, 0) * 1000000 / t.colour_clock_hz;
+}
+
 // The machine's video timing, shared by the hardware model and the
 // libraries.
 inline constinit VideoTiming g_video_timing{};
