@@ -87,7 +87,12 @@ public:
     // vertical blank at the next frame, a CIA's timer or alarm, the end of
     // the disk's DMA. Every other request comes from a write, by the program,
     // the copper or the blitter. 0 when one is due now, ~0 when none can come.
-    u64 next_timed_request_us(const VideoNow& video);
+    // For a program that each turn of a loop writes writes, count values in
+    // their order, to INTENA, and would stay halted instead: also 0 unless a
+    // turn leaves INTENA as it is now and on the way enables nothing that it
+    // does not now.
+    u64 next_timed_request_us(const VideoNow& video, const u16* writes = nullptr,
+                              u32 count = 0);
     // For a program that ended with interrupts of its own: INTENA goes back
     // to intena, as it was before the program wrote it, and CIA-B's timers
     // stop, its interrupt sources are all disabled and its pending ones
@@ -99,6 +104,8 @@ public:
     static constexpr u16 kKickstartIntena = 0x602C;
 
 private:
+    // The requests interrupt_requests shows with intena as the enables.
+    u16 requests_with(const VideoNow& video, u16 intena);
     u32 read_byte(u32 addr, const VideoNow& video);
     u32 read_word(u32 addr, const VideoNow& video);
     u16 read_custom(u32 reg, const VideoNow& video);

@@ -153,18 +153,18 @@ struct HardwareHooks {
     // known, ~0 for no end. Optional; without it no loop that reads the
     // range halts.
     u64 (*steady_until)(void* ctx, u32 address, const u32* keeps) = nullptr;
-    // Whether a store of a constant there, of bytes, only sets state that
-    // the same store again leaves as it is, and does nothing else but let
-    // interrupts through, as one to INTENA does: a loop that waits and
-    // makes it each turn may halt. Optional; without it no loop that
-    // stores to the range halts.
-    bool (*store_sets_state)(void* ctx, u32 address, u32 bytes) = nullptr;
-    // The moment, in the idle hooks' clock, before which no interrupt the
-    // program has enabled comes due by time alone; 0 when one is due now
-    // or that is not known, ~0 when none can. A loop that lets interrupts
-    // through takes such one as soon as it is due, so its halt ends before.
-    // Optional; needed by every loop that store_sets_state lets halt.
-    u64 (*quiet_until)(void* ctx) = nullptr;
+    // Whether a word stored there goes to the interrupt enables, which does
+    // nothing but enable and disable interrupts. Optional; without it no
+    // loop that stores to the range halts.
+    bool (*is_interrupt_enables)(void* ctx, u32 address) = nullptr;
+    // For a loop that each turn writes values, count of them in their order,
+    // to the interrupt enables: the moment, in the idle hooks' clock, before
+    // which no interrupt comes due by time alone with the enables as they
+    // are, ~0 when none can. 0 when the loop must run on: a turn would not
+    // leave the enables as they are, or would on the way enable what they
+    // do not, or an interrupt is due now, or that is not known. Optional;
+    // needed by every loop that writes the enables.
+    u64 (*quiet_until)(void* ctx, const u16* values, u32 count) = nullptr;
 
     // Whether there is any: a range that ends at 0 is none.
     bool present() const { return end != 0; }

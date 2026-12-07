@@ -171,9 +171,12 @@ void AmigaHardware::set_joystick_fire(bool pressed) {
 // beam is in and the CIAs give the lines; INTENA says which reach the
 // processor.
 u16 AmigaHardware::interrupt_requests(const VideoNow& video) {
+    return requests_with(video, custom_.intena());
+}
+
+u16 AmigaHardware::requests_with(const VideoNow& video, u16 intena) {
     // A handler waits for DSKBLK without reading any register.
     custom_.poll_disk_dma(video.now_us);
-    const u16 intena = custom_.intena();
     if ((intena & CustomChips::kMasterEnable) == 0) {
         return 0;
     }
@@ -190,11 +193,21 @@ u16 AmigaHardware::interrupt_requests(const VideoNow& video) {
     return pending & intena;
 }
 
-u64 AmigaHardware::next_timed_request_us(const VideoNow& video) {
-    if (interrupt_requests(video) != 0) {
+u64 AmigaHardware::next_timed_request_us(const VideoNow& video, const u16* writes, u32 count) {
+    // Read once: the writes are judged and the bound is worked out against
+    // the same enables, whatever others write meanwhile.
+    const u16 intena = custom_.intena();
+    u16 state = intena;
+    u16 ever = intena;
+    for (u32 i = 0; i < count; ++i) {
+        const u16 bits = writes[i] & CustomChips::kIntMask;
+        state = static_cast<u16>((writes[i] & CustomChips::kSetClear) != 0 ? state | bits
+                                                                           : state & ~bits);
+        ever |= state;
+    }
+    if (state != intena || ever != intena || requests_with(video, intena) != 0) {
         return 0;
     }
-    const u16 intena = custom_.intena();
     if ((intena & CustomChips::kMasterEnable) == 0) {
         return ~0ull;
     }

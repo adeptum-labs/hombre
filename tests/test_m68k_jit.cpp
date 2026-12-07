@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "hardware/amiga_hardware.hpp"
 #include "library_lock.hpp"
 #include "log.hpp"
 #include "m68k_jit.hpp"
@@ -5202,95 +5203,172 @@ void a_loop_that_stores_to_memory_does_not_halt() {
     g_jit.set_idle_hooks({});
 }
 
-// Interrupt enables at $DFF09A whose stores only set state, and a timed
-// interrupt 5 ms after each look. After 200000 stores the counter at kData
-// moves on, as an interrupt would have it.
-struct InterruptEnables {
-    u32 stores = 0;
-    u32 asked = 0;
-    bool sets_state = true;
-    u64 quiet = 0;
+// The chips behind the interrupt enables at $DFF09A, on the idle host's
+// clock. After 200000 writes of the enables the word at kData moves on to
+// moved_on, as an interrupt would have it.
+struct EnableChips {
     IdleHost* idle = nullptr;
     Rig* rig = nullptr;
+    VideoTiming timing{};
+    AmigaHardware chips;
+    u32 stores = 0;
+    u16 moved_on = 2;
+    bool offers_enables = true;
+    std::vector<u16> asked;
+    u64 answered = 0;
 
-    static InterruptEnables& of(void* ctx) { return *static_cast<InterruptEnables*>(ctx); }
+    EnableChips(IdleHost& host, Rig& guest) : idle(&host), rig(&guest) {
+        timing.init(&clock, this, VideoStandard::Pal);
+        chips.init(timing, &clock, this);
+    }
 
-    static u32 read(void*, u32, u32) { return 0; }
+    static EnableChips& of(void* ctx) { return *static_cast<EnableChips*>(ctx); }
 
-    static void write(void* ctx, u32 address, u32 bytes, u32) {
-        InterruptEnables& h = of(ctx);
-        if (address == 0xDFF09A && bytes == 2 && ++h.stores == 200000 && h.rig != nullptr) {
-            h.rig->put16(kData, 2);
+    static u64 clock(void* ctx) { return of(ctx).idle->clock; }
+
+    static u32 read(void* ctx, u32 address, u32 bytes) {
+        return of(ctx).chips.read(address, bytes);
+    }
+
+    static void write(void* ctx, u32 address, u32 bytes, u32 value) {
+        EnableChips& c = of(ctx);
+        c.chips.write(address, bytes, value);
+        if (address == 0xDFF09A && ++c.stores == 200000) {
+            c.rig->put16(kData, c.moved_on);
         }
     }
 
-    static bool store_sets_state(void* ctx, u32 address, u32 bytes) {
-        return of(ctx).sets_state && address == 0xDFF09A && bytes == 2;
+    static bool is_interrupt_enables(void* ctx, u32 address) {
+        return of(ctx).offers_enables && address == 0xDFF09A;
     }
 
-    static u64 quiet_until(void* ctx) {
-        InterruptEnables& h = of(ctx);
-        ++h.asked;
-        h.quiet = h.idle->clock + 5000;
-        return h.quiet;
+    static u64 quiet_until(void* ctx, const u16* values, u32 count) {
+        EnableChips& c = of(ctx);
+        c.asked.assign(values, values + count);
+        c.answered = c.chips.next_timed_request_us(c.timing.at(c.idle->clock), values, count);
+        return c.answered;
     }
 
     HardwareHooks hooks() {
         HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
-        h.store_sets_state = &store_sets_state;
+        h.is_interrupt_enables = &is_interrupt_enables;
         h.quiet_until = &quiet_until;
         return h;
     }
+
+    void set_enables(u16 value) { chips.write(0xDFF09A, 2, value); }
+    u16 enables() { return chips.custom().intena(); }
 };
 
-// The frame wait of a game: it turns an interrupt off and on again around a
-// look at how far the counter at kData is ahead of the one at kData+2.
-constexpr std::initializer_list<u16> kFrameWait = {
-    0x3D7C, 0x0002, 0x009A,  // MOVE.W #2,$9A(A6)
-    0x3039, 0x0000, 0x4000,  // MOVE.W kData.L,D0
-    0x9079, 0x0000, 0x4002,  // SUB.W kData+2.L,D0
-    0xB07C, 0x0002,          // CMP.W #2,D0
-    0x6408,                  // BCC past the loop
-    0x3D7C, 0x8002, 0x009A,  // MOVE.W #$8002,$9A(A6)
-    0x60E0,                  // BRA to the first
+// A game's frame wait in a race: it holds DSKBLK off around a look at how far
+// the counter at 0(A3) is ahead of the one at 2(A3).
+constexpr std::initializer_list<u16> kRaceWait = {
+    0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71,
+    0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71,  // ten NOPs
+    0x3D7C, 0x0002, 0x009A,                  // MOVE.W #2,$9A(A6)
+    0x302B, 0x0000,                          // MOVE.W 0(A3),D0
+    0x906B, 0x0002,                          // SUB.W 2(A3),D0
+    0xB07C, 0x0002,                          // CMP.W #2,D0
+    0x6408,                                  // BCC past the loop
+    0x3D7C, 0x8002, 0x009A,                  // MOVE.W #$8002,$9A(A6)
+    0x60D0,                                  // BRA to the first
 };
 
-// A loop that stores to the interrupt enables halts only until the next
-// interrupt that comes due by time, and only if the hardware says the stores
-// set state alone.
-void a_loop_that_lets_interrupts_through_halts_until_a_timed_one() {
+// It halts until the next interrupt that comes due by time, as long as the
+// enables are such that its turns leave them be.
+void a_loop_that_holds_an_interrupt_off_a_while_halts() {
     Rig r;
     IdleHost idle;
-    InterruptEnables enables;
-    enables.idle = &idle;
-    enables.rig = &r;
-    CHECK(g_jit.set_hardware(enables.hooks()));
+    EnableChips chips(idle, r);
+    CHECK(g_jit.set_hardware(chips.hooks()));
     g_jit.set_idle_hooks(idle.hooks());
-    r.program(kCode, kFrameWait);
+    r.program(kCode, kRaceWait);
+    r.cpu().a[3] = kData;
     r.cpu().a[6] = 0xDFF000;
     r.put16(kData, 1);
     r.put16(kData + 2, 0);
+    chips.set_enables(0xC022);  // INTEN, VERTB and DSKBLK
+    chips.chips.custom().take_vertical_blank(chips.timing.at(idle.clock).frames);
     std::vector<u64> untils;
     idle.on_halt = [&] {
         untils.push_back(idle.until);
+        CHECK_EQ(chips.enables(), 0x4022u);
         if (idle.halts == 2) {
             r.put16(kData, 2);
         }
     };
     CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
     CHECK_EQ(idle.halts.load(), 2u);
-    CHECK(untils.size() == 2 && untils[1] == enables.quiet);
-    CHECK(enables.stores > 0);
+    CHECK(chips.asked == (std::vector<u16>{0x0002, 0x8002}));
+    CHECK(untils.size() == 2 && untils[1] == chips.answered);
+    CHECK_EQ(chips.answered, chips.timing.next_frame_us(0));
     CHECK_EQ(r.cpu().d[0] & 0xFFFF, 2u);
 
-    // Stores the hardware says more of are no wait.
-    enables.sets_state = false;
-    enables.stores = 0;
+    // Another task turns the vertical blank off: the next halt knows.
+    r.put16(kData, 1);
     idle.halts = 0;
+    untils.clear();
+    idle.on_halt = [&] {
+        untils.push_back(idle.until);
+        if (idle.halts == 1) {
+            chips.set_enables(0x0020);
+        } else {
+            r.put16(kData, 2);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK(untils.size() == 2 && untils[1] == ~0ull);
+
+    // Without the hardware's word on the enables it does not halt.
+    chips.offers_enables = false;
+    chips.stores = 0;
+    idle.halts = 0;
+    idle.on_halt = nullptr;
     r.put16(kData, 1);
     CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
     CHECK_EQ(idle.halts.load(), 0u);
-    CHECK(enables.stores >= 200000);
+    CHECK(chips.stores >= 200000);
+    g_jit.set_idle_hooks({});
+}
+
+// A loop that opens interrupts for one look and closes them again does not
+// halt: halted with them closed it would never take the one it waits for.
+void a_loop_that_opens_interrupts_for_a_while_does_not_halt() {
+    Rig r;
+    IdleHost idle;
+    EnableChips chips(idle, r);
+    chips.moved_on = 1;
+    CHECK(g_jit.set_hardware(chips.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    // MOVE.W #$C000,$DFF09A.L ; TST.W kData.L ; BNE past the loop ;
+    // MOVE.W #$4000,$DFF09A.L ; BRA to the first
+    r.program(kCode, {0x33FC, 0xC000, 0x00DF, 0xF09A, 0x4A79, 0x0000, 0x4000, 0x660A, 0x33FC,
+                      0x4000, 0x00DF, 0xF09A, 0x60E6});
+    r.put16(kData, 0);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 0u);
+    CHECK(chips.stores >= 200000);
+    g_jit.set_idle_hooks({});
+}
+
+// A game's wait in its menu: two looks at two words, over two blocks.
+void a_menu_wait_over_two_words_halts() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    // TST.W 2(A3) ; BNE.W past the loop ; TST.W 0(A3) ; BEQ to the first
+    r.program(kCode, {0x4A6B, 0x0002, 0x6600, 0x0008, 0x4A6B, 0x0000, 0x67F2});
+    r.cpu().a[3] = kData;
+    r.put16(kData, 0);
+    r.put16(kData + 2, 0);
+    idle.on_halt = [&] {
+        if (idle.halts == 3) {
+            r.put16(kData, 1);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 3u);
+    CHECK_EQ(idle.until, ~0ull);
     g_jit.set_idle_hooks({});
 }
 
@@ -5443,7 +5521,9 @@ int main() {
     a_loop_over_two_blocks_that_waits_on_memory_halts();
     a_loop_over_two_blocks_that_counts_does_not_halt();
     a_loop_that_stores_to_memory_does_not_halt();
-    a_loop_that_lets_interrupts_through_halts_until_a_timed_one();
+    a_loop_that_holds_an_interrupt_off_a_while_halts();
+    a_loop_that_opens_interrupts_for_a_while_does_not_halt();
+    a_menu_wait_over_two_words_halts();
     a_processor_that_never_halts_does_not_try();
 
     g_rigs_are_shared = true;

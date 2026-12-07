@@ -864,6 +864,39 @@ void timed_requests_come_with_frames_and_cia_timers() {
     CHECK_EQ(r.hardware.next_timed_request_us(now), ~0ull);
 }
 
+// A loop that writes INTENA each turn may halt only if a turn leaves INTENA
+// as it is and enables nothing on the way that it does not already.
+void a_halt_takes_the_place_of_turns_that_leave_intena_be() {
+    Rig r;
+    r.clock.now = 2 * kFrameUs + kLineUs;
+    const VideoNow now = r.timing.at(r.clock.now);
+    const auto next = [&](u16 intena, std::initializer_list<u16> writes) {
+        r.hardware.write(0xDFF09A, 2, CustomChips::kIntMask);  // all off
+        r.hardware.write(0xDFF09A, 2, static_cast<u16>(CustomChips::kSetClear | intena));
+        r.hardware.custom().take_vertical_blank(now.frames);
+        return r.hardware.next_timed_request_us(now, writes.begin(),
+                                                static_cast<u32>(writes.size()));
+    };
+    const u64 frame = r.timing.next_frame_us(now.now_us);
+    // DSKBLK held off a while and back on, with it on between turns.
+    CHECK_EQ(next(0x4022, {0x0002, 0x8002}), frame);
+    // Off between turns: a turn would enable it for a while.
+    CHECK_EQ(next(0x4020, {0x8002, 0x0002}), 0ull);
+    CHECK_EQ(next(0x4020, {0x0002, 0x8002}), 0ull);
+    // Interrupts open for one look only.
+    CHECK_EQ(next(0x0020, {0xC000, 0x4000}), 0ull);
+    // Closed for a while with them open between turns: the bound is that of
+    // the enables as they are.
+    CHECK_EQ(next(0x4020, {0x4000, 0xC000}), frame);
+    // A turn that ends other than it began.
+    CHECK_EQ(next(0x4022, {0x0002}), 0ull);
+    CHECK_EQ(next(0x4020, {0xC000, 0x4000}), 0ull);
+    // Writes of what is there already, and one that clears nothing.
+    CHECK_EQ(next(0x4020, {0xC000, 0x8020, 0x0000}), frame);
+    // Master off before and during: nothing comes by time.
+    CHECK_EQ(next(0x0022, {0x0002, 0x8002}), ~0ull);
+}
+
 // Each autovector level asks for its INTREQ bits, and the highest request
 // above the SR mask is the one an interrupt takes.
 void interrupt_levels_take_the_highest_above_the_mask() {
@@ -957,6 +990,7 @@ int main() {
     interrupt_requests_follow_intena_intreq_and_frames();
     interrupt_requests_show_the_cias_lines();
     timed_requests_come_with_frames_and_cia_timers();
+    a_halt_takes_the_place_of_turns_that_leave_intena_be();
     interrupt_levels_take_the_highest_above_the_mask();
     a_kickstart_machine_runs_with_its_interrupts_on();
     a_kickstart_machine_leaves_the_floppy_lines_high();

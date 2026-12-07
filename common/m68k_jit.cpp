@@ -2898,11 +2898,13 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
 }
 
 // A longer loop reads only memory, which halts as a test of memory does.
-// Its stores are left out while it halts, so each must go to the hardware
-// and only set state the next turn sets again: one that lets interrupts
-// through would take a timed interrupt as soon as it is due, so the halt
-// ends before the first one can be. A loop that stores to memory does not
-// halt, as others write there too.
+// Its stores are left out while it halts, so only those to the interrupt
+// enables are allowed, and only while the hardware says a turn leaves them
+// as they are and enables nothing on the way that they do not: this is asked
+// anew before each halt, as another task may change them. The loop would
+// take a timed interrupt as soon as it is due, so the halt ends before the
+// first one can be. A loop that stores to memory does not halt, as others
+// write there too.
 bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                            const CpuState& cpu, u32 wanted, u64 now) {
     if (!entry.longer) {
@@ -2918,7 +2920,9 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         return window_ != 0 && address < u64{window_} + kWindowBytes &&
                u64{address} + bytes > window_;
     };
-    bool lets_interrupts = false;
+    // What the turn writes to the interrupt enables.
+    u16 enables[kIdleRunInsns];
+    u32 enable_count = 0;
     const IdleTurn turn = idle_run_turn(
         entry.run, cpu, address_mask_,
         [&](u32 address, u32 bytes, u32& value) {
@@ -2929,21 +2933,21 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
                    : bytes == 2 ? mem.read16(address, value)
                                 : mem.read32(address, value);
         },
-        [&](u32 address, u32 bytes) {
-            if (!in_hardware(address, bytes) || address < hardware_.start ||
-                hardware_.store_sets_state == nullptr || hardware_.quiet_until == nullptr ||
-                !hardware_.store_sets_state(hardware_.ctx, address, bytes)) {
+        [&](u32 address, u16 value) {
+            if (!in_hardware(address, 2) || hardware_.is_interrupt_enables == nullptr ||
+                hardware_.quiet_until == nullptr ||
+                !hardware_.is_interrupt_enables(hardware_.ctx, address)) {
                 return false;
             }
-            lets_interrupts = true;
+            enables[enable_count++] = value;
             return true;
         });
     if (turn != IdleTurn::Round || now - core.idle_since_us < kIdleSpinUs) {
         return true;
     }
     u64 until = ~0ull;
-    if (lets_interrupts) {
-        until = hardware_.quiet_until(hardware_.ctx);
+    if (enable_count != 0) {
+        until = hardware_.quiet_until(hardware_.ctx, enables, enable_count);
         if (until == 0) {
             return true;
         }

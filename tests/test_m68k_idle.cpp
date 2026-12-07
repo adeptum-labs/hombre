@@ -236,6 +236,7 @@ struct TurnMemory {
     bool stores_ok = true;
     u32 stores = 0;
     u32 last_store = 0;
+    std::vector<u16> stored;
 
     void put16(u32 at, u32 v) {
         bytes[at] = static_cast<u8>(v >> 8);
@@ -244,6 +245,7 @@ struct TurnMemory {
 
     IdleTurn turn(const IdleRun& run, const CpuState& cpu) {
         stores = 0;
+        stored.clear();
         return idle_run_turn(
             run, cpu, kNoMask,
             [this](u32 address, u32 size, u32& value) {
@@ -256,9 +258,10 @@ struct TurnMemory {
                 }
                 return true;
             },
-            [this](u32 address, u32) {
+            [this](u32 address, u16 value) {
                 ++stores;
                 last_store = address;
+                stored.push_back(value);
                 return stores_ok;
             });
     }
@@ -309,6 +312,7 @@ void a_loop_that_stores_constants_and_reads_counters_is_a_wait() {
     CHECK(memory.turn(run, cpu) == IdleTurn::Round);
     CHECK_EQ(memory.stores, 2u);
     CHECK_EQ(memory.last_store, 0xDFF09Au);
+    CHECK(memory.stored == (std::vector<u16>{0x0002, 0x8002}));
     // The registers are the caller's.
     CHECK_EQ(cpu.d[0], 0xABCD0000u);
     memory.put16(0x40000, 6);

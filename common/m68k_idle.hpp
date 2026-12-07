@@ -438,10 +438,11 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
 }
 
 // Works out one turn of run from cpu's registers. read(address, bytes,
-// value) gives memory, false when it cannot; store(address, bytes) says
-// whether a store of a constant there may be left out while the loop
-// waits. It must refuse memory, which others write too, and any address
-// that read gives.
+// value) gives memory, false when it cannot; store(address, value) says
+// whether the store of that constant word may be left out while the loop
+// waits, and is told the stores of a turn that goes round in their order.
+// It must refuse memory, which others write too, and any address that read
+// gives.
 template <typename Read, typename Store>
 IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask, Read&& read,
                        Store&& store) {
@@ -538,7 +539,7 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
         }
         u32 address = 0;
         if (!detail::run_address(in.dst, cpu, address_mask, address) || (address & 1) != 0 ||
-            !store(address, bytes)) {
+            !store(address, static_cast<u16>(r))) {
             return IdleTurn::Unknown;
         }
     }
