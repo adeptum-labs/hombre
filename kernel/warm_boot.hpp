@@ -28,7 +28,8 @@
 
 // The warm restart: Hombre starts again without a machine reset, so no
 // firmware runs and it behaves the same on every machine, and the disks the
-// monitor put in the floppy drives are still there afterwards.
+// monitor put in the floppy drives are still there afterwards, as is the
+// master volume.
 //
 // The kernel redoes what the loader did, from what the loader left behind
 // (see common/warm_boot.hpp for the plan and its checks):

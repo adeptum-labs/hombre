@@ -394,21 +394,45 @@ BootDiskVerdict mount_disk(const Image& image, const char* prefix, AdfVolume& vo
     return verdict;
 }
 
+// The start of a prefs file of the volume, if it holds one.
+bool read_prefs_file(const AdfVolume& volume, const char* path, u8 (&line)[64], u32& read) {
+    DirEntry file{};
+    if (adf_find(volume, path, file) != FsError::Ok || file.is_dir) {
+        return false;
+    }
+    read = 0;
+    return adf_read(volume, file, 0, line, sizeof line, read) == FsError::Ok;
+}
+
 // The monitor's prefs file in the volume, if it holds one. The first line
 // names the theme; anything else means Hombre, as a missing file does.
 bool read_theme_file(const AdfVolume& volume, chrome::Theme& theme) {
-    DirEntry file{};
-    if (adf_find(volume, "Prefs/Env-Archive/Sys/monitor.prefs", file) != FsError::Ok ||
-        file.is_dir) {
-        return false;
-    }
     u8 line[64]{};
     u32 read = 0;
-    if (adf_read(volume, file, 0, line, sizeof line, read) != FsError::Ok) {
+    if (!read_prefs_file(volume, "Prefs/Env-Archive/Sys/monitor.prefs", line, read)) {
         return false;
     }
     theme = monitor_prefs::parse_theme(reinterpret_cast<const char*>(line), read);
     return true;
+}
+
+// The saved master volume of the volume; a file that does not hold one counts
+// as none.
+bool read_volume_file(const AdfVolume& volume, monitor_prefs::Volume& saved) {
+    u8 line[64]{};
+    u32 read = 0;
+    return read_prefs_file(volume, "Prefs/Env-Archive/Sys/volume.prefs", line, read) &&
+           monitor_prefs::parse_volume(reinterpret_cast<const char*>(line), read, saved);
+}
+
+void log_master_volume(const char* from) {
+    monitor_prefs::Volume volume;
+    chosen_master_volume(volume);
+    serial::write("sound: volume ");
+    serial::write_dec(volume.level);
+    serial::write(volume.muted ? "% muted, " : "%, ");
+    serial::write(from);
+    serial::write("\n");
 }
 
 // The drive a virtio-blk device at the address is: its PCI slot on bus 0,
@@ -880,6 +904,13 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     use_boot_files(info, phys_pages);
     gfx_select::start(info, mmio);
     start_floppy_units();
+    // The volume a restart handed on is in place before anything can play,
+    // and before the sad disk, from where another restart hands it on again.
+    monitor_prefs::Volume carried;
+    const bool volume_carried = warm_volume(info.warm_flags, carried.level, carried.muted);
+    if (volume_carried) {
+        set_master_volume(carried);
+    }
     // The keyboard and the audio controller come up before the disks are
     // looked at: a boot that ends at the sad disk can still show the log,
     // and the hardware report has the codecs to describe.
@@ -1085,42 +1116,55 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     const bool boot_block = boot_loaded && verdict.kind == BootDiskKind::BootBlock;
     const bool hard_boot_wins =
         boot_block ? hard_disk_boots_before_df0(hard_boot, hard_boot_priority) : hard_boot;
-    // The saved theme is in place before any 68k code runs, and before the
-    // sad disk: from the volume the system starts from, or, when a boot
-    // block starts or nothing can boot, the first hard partition and then
-    // the first floppy that has the file.
-    chrome::Theme theme = chrome::kDefaultTheme;
-    bool theme_found = false;
-    const ThemeVolume theme_from =
+    // The saved theme and volume are in place before any 68k code runs, and
+    // before the sad disk: from the volume the system starts from, or, when a
+    // boot block starts or nothing can boot, the first hard partition and
+    // then the first floppy that has the file.
+    const ThemeVolume prefs_from =
         theme_volume(df0, boot_block, hard_boot, hard_boot_priority);
-    if (theme_from == ThemeVolume::Df0) {
-        theme_found = read_theme_file(drive_volumes[0], theme);
-    } else if (theme_from == ThemeVolume::BootHard) {
-        const HardVolume* boot_hard = nullptr;
-        i32 best_priority = 0;
+    const auto find_prefs = [&](auto read) {
+        if (prefs_from == ThemeVolume::Df0) {
+            return read(drive_volumes[0]);
+        }
+        if (prefs_from == ThemeVolume::BootHard) {
+            const HardVolume* boot_hard = nullptr;
+            i32 best_priority = 0;
+            for (u32 i = 0; i < hard_count && i < kHardVolumes; ++i) {
+                const HardVolume& hard = hard_volumes[i];
+                if (hard.bootable && (boot_hard == nullptr || hard.boot_pri > best_priority)) {
+                    boot_hard = &hard;
+                    best_priority = hard.boot_pri;
+                }
+            }
+            return boot_hard != nullptr && read(boot_hard->volume);
+        }
         for (u32 i = 0; i < hard_count && i < kHardVolumes; ++i) {
-            const HardVolume& hard = hard_volumes[i];
-            if (hard.bootable && (boot_hard == nullptr || hard.boot_pri > best_priority)) {
-                boot_hard = &hard;
-                best_priority = hard.boot_pri;
+            if (read(hard_volumes[i].volume)) {
+                return true;
             }
         }
-        if (boot_hard != nullptr) {
-            theme_found = read_theme_file(boot_hard->volume, theme);
-        }
-    } else {
-        for (u32 i = 0; i < hard_count && i < kHardVolumes && !theme_found; ++i) {
-            theme_found = read_theme_file(hard_volumes[i].volume, theme);
-        }
-        for (u32 n = 0; n < kFloppyDrives && !theme_found; ++n) {
-            if (floppy_mounted[n]) {
-                theme_found = read_theme_file(drive_volumes[n], theme);
+        for (u32 n = 0; n < kFloppyDrives; ++n) {
+            if (floppy_mounted[n] && read(drive_volumes[n])) {
+                return true;
             }
         }
-    }
-    if (theme_found) {
+        return false;
+    };
+    chrome::Theme theme = chrome::kDefaultTheme;
+    if (find_prefs([&](const AdfVolume& volume) { return read_theme_file(volume, theme); })) {
         chrome::set_theme(theme);
         monitor_set_theme(theme);
+    }
+    monitor_prefs::Volume saved;
+    if (volume_carried) {
+        log_master_volume("carried over the restart");
+    } else if (find_prefs([&](const AdfVolume& volume) {
+                   return read_volume_file(volume, saved);
+               })) {
+        set_master_volume(saved);
+        log_master_volume("saved");
+    } else {
+        log_master_volume("default");
     }
     if (!df0 && boot_block && !hard_boot_wins) {
         boot_boot_block(info, phys_pages, mmio, drives, present);
@@ -1143,6 +1187,10 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         if (!boot_monitor::theme_picked() && read_theme_file(drive_volumes[0], theme)) {
             chrome::set_theme(theme);
             monitor_set_theme(theme);
+        }
+        if (!volume_carried && read_volume_file(drive_volumes[0], saved)) {
+            set_master_volume(saved);
+            log_master_volume("saved");
         }
         df0 = true;
     }

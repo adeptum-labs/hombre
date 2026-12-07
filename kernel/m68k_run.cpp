@@ -269,6 +269,13 @@ constinit bool theme_requested = false;
 constinit u32 theme_failures = 0;
 // dos and intuition are up, so a requested theme can be applied and saved.
 constinit bool theme_system_ready = false;
+// A volume picked in the monitor that is not saved yet, and when the last
+// change of it was made. The interrupt only stores these.
+constinit bool volume_unsaved = false;
+constinit u64 volume_changed_us = 0;
+constinit bool volume_save_failed = false;
+// A drag over the slider is saved once, after it has come to rest.
+constexpr u64 kVolumeSaveDelayUs = 1000000;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
@@ -1404,9 +1411,17 @@ void mix_hardware_sound(i16* out, u32 frames) {
 
 // The master volume, 0 to 100, and the mute bit above it, in one word: the
 // monitor sets it from the timer interrupt while a fill may be under way.
-constexpr u32 kMasterFull = 100;
+// Chosen once it is more than the default nobody picked, which a restart
+// then hands on.
+constexpr u32 kMasterFull = monitor_prefs::kFullVolume;
 constexpr u32 kMasterMuted = 1u << 8;
-constinit u32 master_volume = kMasterFull;
+constinit u32 master_volume = monitor_prefs::kDefaultVolume;
+constinit bool master_chosen = false;
+
+monitor_prefs::Volume current_volume() {
+    const u32 master = __atomic_load_n(&master_volume, __ATOMIC_RELAXED);
+    return {master & ~kMasterMuted, (master & kMasterMuted) != 0};
+}
 
 // Scales the frames by the square of the level, which the ear takes for an
 // even slope.
@@ -1521,6 +1536,45 @@ void save_monitor_theme(chrome::Theme theme) {
     dos.restore_error(saved);
 }
 
+void save_monitor_volume(const monitor_prefs::Volume& volume) {
+    char line[32]{};
+    const u32 bytes = monitor_prefs::format_volume(volume, line, sizeof line);
+    if (bytes == 0) {
+        return;
+    }
+    const Dos::SavedError saved = dos.save_error();
+    make_sys_dir("ENV:Sys");
+    make_sys_dir("ENVARC:Sys");
+    u32 error = 0;
+    dos.write_file("ENV:Sys/volume.prefs", reinterpret_cast<const u8*>(line), bytes, error);
+    if (dos.write_file("ENVARC:Sys/volume.prefs", reinterpret_cast<const u8*>(line), bytes,
+                       error)) {
+        serial::write("monitor: saved ");
+        serial::write(line);
+    } else if (!volume_save_failed) {
+        volume_save_failed = true;
+        serial::write("monitor: volume cannot be saved: ENVARC: is not available\n");
+    }
+    dos.restore_error(saved);
+}
+
+// Saves the volume once it has rested, from the same safe point as a theme.
+// A boot block never gets here with dos up, so nothing is saved there.
+void poll_volume() {
+    if (!__atomic_load_n(&volume_unsaved, __ATOMIC_ACQUIRE) || !theme_system_ready) {
+        return;
+    }
+    // Read before the clock, so a change between the two cannot lie ahead.
+    const u64 changed = __atomic_load_n(&volume_changed_us, __ATOMIC_RELAXED);
+    if (clock_us() - changed < kVolumeSaveDelayUs || exec.forbidden() ||
+        !dos.disk_change_possible()) {
+        return;
+    }
+    // Cleared before the level is read: a change from here on is saved again.
+    __atomic_store_n(&volume_unsaved, false, __ATOMIC_SEQ_CST);
+    save_monitor_volume(current_volume());
+}
+
 // The monitor's interrupt side names a theme; the boot block has no dos or
 // intuition to take it, so it fails at once. The task side applies and saves
 // it when the system is at a point where dos may read and write.
@@ -1569,6 +1623,7 @@ void task_host_poll(void*) {
         return;
     }
     poll_theme();
+    poll_volume();
     intuition.flush_palette();
     poll_mouse();
     poll_keys();
@@ -1774,18 +1829,19 @@ void monitor_snapshot(MonitorSnapshot& out) {
         out.drives[i].volume[j] = '\0';
     }
     boot_disk_snapshot(out);
-    const u32 master = __atomic_load_n(&master_volume, __ATOMIC_RELAXED);
+    const monitor_prefs::Volume volume = current_volume();
     out.sound_present = hda_ready();
-    out.volume = master & ~kMasterMuted;
-    out.muted = (master & kMasterMuted) != 0;
+    out.volume = volume.level;
+    out.muted = volume.muted;
     out.theme_failures = __atomic_load_n(&theme_failures, __ATOMIC_RELAXED);
     out.chipset_shown = chipset_figures_known;
     out.chipset = chipset_figures;
 }
 
 void monitor_volume(u32 level, bool muted) {
-    const u32 master = (level < kMasterFull ? level : kMasterFull) | (muted ? kMasterMuted : 0);
-    __atomic_store_n(&master_volume, master, __ATOMIC_RELAXED);
+    set_master_volume({level, muted});
+    __atomic_store_n(&volume_changed_us, clock_us(), __ATOMIC_RELAXED);
+    __atomic_store_n(&volume_unsaved, true, __ATOMIC_RELEASE);
 }
 
 // A running task is where its processor's last tick found it, in translated
@@ -3918,6 +3974,18 @@ void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& 
         return;
     }
     task_switch(&boot_run.caller_rsp, task_stacks.saved_rsp(0));
+}
+
+void set_master_volume(const monitor_prefs::Volume& volume) {
+    const u32 level = volume.level < kMasterFull ? volume.level : kMasterFull;
+    __atomic_store_n(&master_volume, level | (volume.muted ? kMasterMuted : 0),
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&master_chosen, true, __ATOMIC_RELAXED);
+}
+
+bool chosen_master_volume(monitor_prefs::Volume& out) {
+    out = current_volume();
+    return __atomic_load_n(&master_chosen, __ATOMIC_RELAXED);
 }
 
 void set_floppy_model_image(u32 drive, const u8* image, u32 bytes) {

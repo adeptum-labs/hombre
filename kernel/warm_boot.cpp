@@ -32,6 +32,7 @@
 #include "boot_disk.hpp"
 #include "gfx_select.hpp"
 #include "hda.hpp"
+#include "m68k_run.hpp"
 #include "nvme.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
@@ -288,6 +289,10 @@ bool warm_boot_restart(void (*reset)()) {
     next.file_count = next_files.count;
     next.files_phys = next_files.count != 0 ? block + layout.files_offset : 0;
     next.warm_flags = kWarmFlagRestarted;
+    monitor_prefs::Volume volume;
+    if (chosen_master_volume(volume)) {
+        next.warm_flags |= warm_volume_flags(volume.level, volume.muted);
+    }
     for (u32 n = 0; n < kBootInfoDrives; ++n) {
         next.df_file[n] = next_files.df_file[n];
         if (next.df_file[n] == kNoBootFile) {

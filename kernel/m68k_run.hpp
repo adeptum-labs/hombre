@@ -26,6 +26,7 @@
 #include "../common/amiga_fs.hpp"
 #include "../common/boot_info.hpp"
 #include "../common/libs/dos.hpp"
+#include "../common/monitor_prefs.hpp"
 #include "page_alloc.hpp"
 #include "trap_frame.hpp"
 
@@ -68,6 +69,13 @@ void m68k_pointer_tick();
 // for good.
 void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& drives,
                       const char* path, const char* args);
+
+// Sets the master volume everything Hombre plays is scaled by.
+void set_master_volume(const monitor_prefs::Volume& volume);
+
+// The master volume in `out`; true when it was set, false while it is still
+// the default.
+bool chosen_master_volume(monitor_prefs::Volume& out);
 
 // Points a floppy drive's model at a new image, or at none, before the image
 // it held is given back. Ignored outside boot-block mode, where the model
