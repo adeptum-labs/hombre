@@ -142,6 +142,70 @@ void the_line_needs_room_for_its_newline() {
     CHECK(std::strcmp(line, "theme=elementary\n") == 0);
 }
 
+bool read_volume(const char* text, monitor_prefs::Volume& out) {
+    return monitor_prefs::parse_volume(text, static_cast<u32>(std::strlen(text)), out);
+}
+
+void the_volume_starts_at_forty_percent_unmuted() {
+    const monitor_prefs::Volume volume;
+    CHECK_EQ(volume.level, 40u);
+    CHECK(!volume.muted);
+}
+
+void every_volume_is_written_and_read_back() {
+    for (u32 level = 0; level <= 100; ++level) {
+        for (const bool muted : {false, true}) {
+            char line[32]{};
+            const u32 bytes = monitor_prefs::format_volume({level, muted}, line, sizeof line);
+            CHECK(bytes != 0);
+            CHECK_EQ(static_cast<char>('\n'), line[bytes - 1]);
+            const std::string expected =
+                "volume=" + std::to_string(level) + (muted ? " muted\n" : "\n");
+            CHECK(std::string(line) == expected);
+            monitor_prefs::Volume read{(level + 1) % 100, !muted};
+            CHECK(read_volume(line, read));
+            CHECK_EQ(read.level, level);
+            CHECK(read.muted == muted);
+        }
+    }
+}
+
+void a_volume_line_ignores_case_outer_spaces_and_what_follows() {
+    monitor_prefs::Volume volume;
+    CHECK(read_volume("  VOLUME=7 \t MUTED \r\nvolume=90\n", volume));
+    CHECK_EQ(volume.level, 7u);
+    CHECK(volume.muted);
+    CHECK(read_volume("volume=100", volume));
+    CHECK_EQ(volume.level, 100u);
+    CHECK(!volume.muted);
+}
+
+// A line that is not a volume is as good as no file: nothing is changed.
+void anything_else_is_no_volume() {
+    for (const char* text :
+         {"", "\n", "volume=", "volume= 40", "volume =40", "volume=101", "volume=1000",
+          "volume=4294967336", "volume=-1", "volume=4x", "volume=40muted", "volume=40 mute",
+          "volume=40 muted now", "volume=40 50", "theme=hombre", "40", "\nvolume=40"}) {
+        monitor_prefs::Volume volume{12, true};
+        CHECK(!read_volume(text, volume));
+        CHECK_EQ(volume.level, 12u);
+        CHECK(volume.muted);
+    }
+    monitor_prefs::Volume volume;
+    CHECK(!monitor_prefs::parse_volume(nullptr, 0, volume));
+}
+
+void the_volume_line_needs_room_for_its_newline() {
+    char line[32]{};
+    CHECK_EQ(monitor_prefs::format_volume({40, false}, nullptr, sizeof line), 0u);
+    CHECK_EQ(monitor_prefs::format_volume({40, false}, line, 10), 0u);
+    CHECK_EQ(monitor_prefs::format_volume({40, false}, line, 11), 10u);
+    CHECK(std::strcmp(line, "volume=40\n") == 0);
+    // A level beyond full is written as full.
+    CHECK_EQ(monitor_prefs::format_volume({250, true}, line, sizeof line), 17u);
+    CHECK(std::strcmp(line, "volume=100 muted\n") == 0);
+}
+
 }
 
 int main() {
@@ -151,5 +215,10 @@ int main() {
     only_the_first_line_counts();
     anything_else_is_the_default_theme();
     the_line_needs_room_for_its_newline();
+    the_volume_starts_at_forty_percent_unmuted();
+    every_volume_is_written_and_read_back();
+    a_volume_line_ignores_case_outer_spaces_and_what_follows();
+    anything_else_is_no_volume();
+    the_volume_line_needs_room_for_its_newline();
     return check::finish("test_monitor_prefs");
 }

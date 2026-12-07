@@ -31,6 +31,10 @@
 // read; spaces and a final CR are ignored, and a name the file does not hold
 // means the default theme, which is no error. A theme's prefs name and its
 // aliases are read, whatever their case.
+//
+// The master volume has a file of its own, one line, volume=<0 to 100>, with
+// " muted" after it when the sound is muted. Any other first line is as good
+// as no file.
 
 namespace hombre::monitor_prefs {
 
@@ -114,6 +118,118 @@ inline u32 format_theme(chrome::Theme theme, char* out, u32 capacity) {
     while (line[length] != '\0') {
         ++length;
     }
+    if (length + 1 > capacity) {
+        return 0;
+    }
+    for (u32 i = 0; i < length; ++i) {
+        out[i] = line[i];
+    }
+    out[length] = '\0';
+    return length;
+}
+
+inline constexpr u32 kFullVolume = 100;
+inline constexpr u32 kDefaultVolume = 40;
+
+struct Volume {
+    u32 level = kDefaultVolume;
+    bool muted = false;
+};
+
+// Steps over `word`, whatever its case, when the text at `at` starts with it.
+inline bool take_word(const char* data, u32 end, u32& at, const char* word) {
+    u32 i = at;
+    for (; *word != '\0'; ++word, ++i) {
+        if (i >= end) {
+            return false;
+        }
+        char c = data[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (c != *word) {
+            return false;
+        }
+    }
+    at = i;
+    return true;
+}
+
+// The volume the first line holds; false, with `out` left as it was, for a
+// line that holds none.
+inline bool parse_volume(const char* data, u32 length, Volume& out) {
+    if (data == nullptr) {
+        return false;
+    }
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    u32 end = 0;
+    while (end < length && data[end] != '\n') {
+        ++end;
+    }
+    while (end > 0 && blank(data[end - 1])) {
+        --end;
+    }
+    u32 at = 0;
+    while (at < end && blank(data[at])) {
+        ++at;
+    }
+    if (!take_word(data, end, at, "volume=")) {
+        return false;
+    }
+    u32 level = 0;
+    const u32 first_digit = at;
+    for (; at < end && data[at] >= '0' && data[at] <= '9'; ++at) {
+        level = level * 10 + static_cast<u32>(data[at] - '0');
+        if (level > kFullVolume) {
+            return false;
+        }
+    }
+    if (at == first_digit) {
+        return false;
+    }
+    bool muted = false;
+    if (at < end) {
+        if (!blank(data[at])) {
+            return false;
+        }
+        while (at < end && blank(data[at])) {
+            ++at;
+        }
+        if (!take_word(data, end, at, "muted") || at != end) {
+            return false;
+        }
+        muted = true;
+    }
+    out = Volume{level, muted};
+    return true;
+}
+
+// Writes the volume file's one line, and how many bytes it takes; 0 when it
+// does not fit.
+inline u32 format_volume(const Volume& volume, char* out, u32 capacity) {
+    if (out == nullptr) {
+        return 0;
+    }
+    char line[24]{};
+    u32 length = 0;
+    const auto add = [&](const char* text) {
+        while (*text != '\0') {
+            line[length++] = *text++;
+        }
+    };
+    const u32 level = volume.level < kFullVolume ? volume.level : kFullVolume;
+    add("volume=");
+    if (level >= 100) {
+        line[length++] = static_cast<char>('0' + level / 100);
+    }
+    if (level >= 10) {
+        line[length++] = static_cast<char>('0' + level / 10 % 10);
+    }
+    line[length++] = static_cast<char>('0' + level % 10);
+    if (volume.muted) {
+        add(" muted");
+    }
+    add("\n");
     if (length + 1 > capacity) {
         return 0;
     }

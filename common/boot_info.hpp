@@ -109,6 +109,30 @@ inline constexpr u32 kBootInfoEdidBytes = 128;
 // warm_flags: set by a warm restart (see kernel/warm_boot.hpp) in the
 // BootInfo it hands the next kernel; a loader leaves them 0.
 inline constexpr u32 kWarmFlagRestarted = 1u << 0;
+// The master volume the previous kernel had, when kWarmFlagVolume is set: its
+// level, 0 to kWarmVolumeFull, from bit kWarmVolumeShift up.
+inline constexpr u32 kWarmFlagVolume = 1u << 1;
+inline constexpr u32 kWarmFlagMuted = 1u << 2;
+inline constexpr u32 kWarmVolumeShift = 8;
+inline constexpr u32 kWarmVolumeFull = 100;
+
+inline constexpr u32 warm_volume_flags(u32 level, bool muted) {
+    return kWarmFlagVolume | (muted ? kWarmFlagMuted : 0) |
+           (level < kWarmVolumeFull ? level : kWarmVolumeFull) << kWarmVolumeShift;
+}
+
+// The volume a restart handed on; false, with both left as they were, when
+// there is none.
+inline bool warm_volume(u32 warm_flags, u32& level, bool& muted) {
+    constexpr u32 kNeeded = kWarmFlagRestarted | kWarmFlagVolume;
+    const u32 given = warm_flags >> kWarmVolumeShift & 0xFF;
+    if ((warm_flags & kNeeded) != kNeeded || given > kWarmVolumeFull) {
+        return false;
+    }
+    level = given;
+    muted = (warm_flags & kWarmFlagMuted) != 0;
+    return true;
+}
 // The value of df_file[n] for a drive the kernel does not fill from the
 // boot files.
 inline constexpr u8 kNoBootFile = 0xFF;
@@ -151,7 +175,7 @@ struct BootInfo {
     u64 files_phys;  // BootFile array, 0 when file_count is 0
     u64 kernel_elf_phys;
     u64 kernel_elf_bytes;
-    u32 warm_flags;  // kWarmFlagRestarted
+    u32 warm_flags;  // kWarmFlagRestarted and the volume
     u8 df_file[kBootInfoDrives];
 };
 

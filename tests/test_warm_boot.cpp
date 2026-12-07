@@ -474,6 +474,38 @@ void no_restart_fields_are_empty() {
     }
 }
 
+void a_restart_carries_the_volume() {
+    for (u32 level = 0; level <= 100; ++level) {
+        for (const bool muted : {false, true}) {
+            BootInfo info{};
+            info.warm_flags = kWarmFlagRestarted | warm_volume_flags(level, muted);
+            u32 read = 1000;
+            bool read_muted = !muted;
+            CHECK(warm_volume(info.warm_flags, read, read_muted));
+            CHECK_EQ(read, level);
+            CHECK(read_muted == muted);
+        }
+    }
+    CHECK((warm_volume_flags(0, false) & kWarmFlagRestarted) == 0);
+}
+
+void a_volume_not_given_is_left_alone() {
+    BootInfo info{};
+    info.warm_flags = kWarmFlagRestarted | warm_volume_flags(70, true);
+    boot_info_no_restart(info);
+    u32 level = 12;
+    bool muted = true;
+    CHECK(!warm_volume(info.warm_flags, level, muted));
+    // A restart with no volume to hand on, a word that did not come from a
+    // restart, and a level beyond full.
+    CHECK(!warm_volume(kWarmFlagRestarted, level, muted));
+    CHECK(!warm_volume(warm_volume_flags(70, false), level, muted));
+    CHECK(!warm_volume(kWarmFlagRestarted | kWarmFlagVolume | 101u << kWarmVolumeShift, level,
+                       muted));
+    CHECK_EQ(level, 12u);
+    CHECK(muted);
+}
+
 }
 
 int main() {
@@ -494,5 +526,7 @@ int main() {
     scrub_refuses_tables_a_loader_does_not_build();
     loader_targets_follow_the_layout();
     no_restart_fields_are_empty();
+    a_restart_carries_the_volume();
+    a_volume_not_given_is_left_alone();
     return check::finish("test_warm_boot");
 }
