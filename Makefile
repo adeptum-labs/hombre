@@ -240,7 +240,7 @@ FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
         check-warm \
-        check-mp check-idle check-copper check-smc check-vram check-workbench \
+        check-mp check-idle check-copper check-sprites check-smc check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
@@ -1161,6 +1161,26 @@ check-copper: image $(TEST_DISK)
 	    ! cmp -s $(COPPER_SHOTS)-2.ppm $(COPPER_SHOTS)-3.ppm || exit 1; \
 	done
 
+# Runs spritetest from the shell on one and four processors: the chip set's
+# display shows its magenta sprite and yellow attached pair, two screendumps
+# differ as they move, and a click gives the shell back with the program
+# returning 0.
+SPRITE_SHOTS := $(BUILD)/spritetest
+SPRITE_RUN := screendump $(SPRITE_SHOTS)-1.ppm;screendump $(SPRITE_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)
+
+check-sprites: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(SPRITE_SHOTS)-1.ppm $(SPRITE_SHOTS)-2.ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "s p r i t e t e s t ret" \
+	        --mouse-after "display: chip set shown" --mouse "$(SPRITE_RUN)" \
+	        --absent "panic:" \
+	        "display: chip set shown" "display: front screen back" \
+	        "m68k: C:spritetest returned 0" && \
+	    python3 -I tools/ppm_colours.py $(SPRITE_SHOTS)-1.ppm FF00FF FFFF00 && \
+	    ! cmp -s $(SPRITE_SHOTS)-1.ppm $(SPRITE_SHOTS)-2.ppm || exit 1; \
+	done
+
 # Runs smctest from the shell on one and four processors: the program stores
 # a branch into its own code and runs it in the same basic block, so it counts
 # right only when the translator follows the stores its programs make.
@@ -1811,7 +1831,8 @@ $(ELF2HUNK): tools/elf2hunk.cpp
 M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
-                 spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest
+                 spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
+                 spritetest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
