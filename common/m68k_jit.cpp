@@ -1972,8 +1972,15 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     attention_ctx_ = nullptr;
     interrupt_hook_ = nullptr;
     interrupt_ctx_ = nullptr;
+    idle_ = IdleHooks{};
     flush();
     return true;
+}
+
+void Jit::set_idle_hooks(const IdleHooks& hooks) {
+    idle_ = hooks.halt != nullptr && hooks.wake != nullptr && hooks.now_us != nullptr
+                ? hooks
+                : IdleHooks{};
 }
 
 u16 Jit::add_native(NativeFn fn, void* ctx, const char* name) {
@@ -1991,7 +1998,22 @@ void Jit::flush() {
 
 void Jit::memory_written(u32 address, u32 bytes) {
     if (marks_ != nullptr && bytes != 0 && store_touches_code(address & address_mask_, bytes)) {
-        __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_RELEASE);
+        // Before the look at who halts: one about to halt in a loop looks at
+        // this after it says so, and either sees it or is woken.
+        __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
+        wake_idlers();
+    }
+}
+
+void Jit::wake_idlers() {
+    if (idle_.wake == nullptr) {
+        return;
+    }
+    const u32 count = shared() ? kMaxCores : 1;
+    for (u32 core = 0; core < count; ++core) {
+        if (__atomic_load_n(&cores_[core].idling, __ATOMIC_SEQ_CST) != 0) {
+            idle_.wake(idle_.ctx, core);
+        }
     }
 }
 
@@ -2000,6 +2022,11 @@ void Jit::drop_blocks() {
     for (u64& entry : cache_) {
         entry = 0;
     }
+    // No processor is in a block now, nor looks at these.
+    for (u8& loop : idle_of_) {
+        loop = 0;
+    }
+    idle_count_ = 0;
     blocks_ = 0;
     used_ = prelude_.end;
     clear_code_marks();
@@ -2017,6 +2044,10 @@ void Jit::drop_written(u32 from, u32 to) {
             __atomic_store_n(&cache_[i], kDeadEntry, __ATOMIC_RELEASE);
         }
     }
+    // A processor about to halt in a loop dropped just now looks at its
+    // entry after it says so: it sees the entry dead, or is woken.
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    wake_idlers();
     // A processor still in translated code may be inside a block dropped just
     // now, and must go on seeing stores to its words.
     if (shared() && others_in_translated_code(host_.core(host_.ctx)) != 0) {
@@ -2264,9 +2295,15 @@ bool Jit::take_event(Core& core, u32 event) {
            (__atomic_fetch_and(&core.events, ~event, __ATOMIC_ACQUIRE) & event) != 0;
 }
 
+// The event is stored before the look at whether the processor halts, and a
+// processor that halts says so before its last look at its events: one of
+// the two sees the other.
 void Jit::post_event(u32 core, u32 event) {
     if (core < kMaxCores) {
-        __atomic_fetch_or(&cores_[core].events, event, __ATOMIC_RELEASE);
+        __atomic_fetch_or(&cores_[core].events, event, __ATOMIC_SEQ_CST);
+        if (idle_.wake != nullptr && __atomic_load_n(&cores_[core].idling, __ATOMIC_SEQ_CST) != 0) {
+            idle_.wake(idle_.ctx, core);
+        }
     }
 }
 
@@ -2367,20 +2404,21 @@ void Jit::wait_for_cores_to_leave(u32 own) {
 // Processors that share the Jit look blocks up without the lock while its
 // holder adds them: an entry is stored whole, after the code it names and the
 // count that includes it.
-const u8* Jit::lookup(u32 pc) const {
+const u8* Jit::lookup(u32 pc, u32& slot) const {
     for (u32 i = slot_of(pc, kSlotBits), n = 0; n < kSlots; i = (i + 1) & (kSlots - 1), ++n) {
         const u64 entry = __atomic_load_n(&cache_[i], __ATOMIC_ACQUIRE);
         if (entry == 0) {
             return nullptr;
         }
         if (entry != kDeadEntry && entry >> 32 == pc) {
+            slot = i;
             return region_.exec + static_cast<u32>(entry);
         }
     }
     return nullptr;
 }
 
-const u8* Jit::translate(u32 pc) {
+const u8* Jit::translate(u32 pc, u32& slot) {
     CpuState& cpu = machine_->cpu;
     const GuestMemory& mem = machine_->mem;
     // A fetch past the code limit fails as one past guest memory does; data
@@ -2399,6 +2437,10 @@ const u8* Jit::translate(u32 pc) {
         bool ended = false;
         const u32 code_start = pc & address_mask_;
         u32 code_end = code_start;
+        // The first two instructions, which may make a loop that only waits.
+        Insn first{};
+        Insn second{};
+        u32 second_at = 0;
         while (count < block_limit_) {
             Insn in;
             if (!decode(fetch_mem, at & address_mask_, in)) {
@@ -2407,6 +2449,12 @@ const u8* Jit::translate(u32 pc) {
                     return nullptr;
                 }
                 break;  // the next block reports it
+            }
+            if (count == 0) {
+                first = in;
+            } else if (count == 1) {
+                second = in;
+                second_at = at;
             }
             const bool ends = t.insn(in, at);
             // A block that ends here is checked by the chain.
@@ -2453,6 +2501,17 @@ const u8* Jit::translate(u32 pc) {
         const bool reused = cache_[i] == kDeadEntry;
         block_start_[i] = code_start;
         block_end_[i] = code_end;
+        // A processor without the lock may still look at the slot's old
+        // loop; it finds the entry changed before it halts.
+        IdleLoop loop{};
+        u8 idle = 0;
+        if (count == 2 && ended && idle_count_ < kIdleLoops &&
+            idle_loop_of(pc, first, second, second_at, loop)) {
+            idle_loops_[idle_count_] = loop;
+            idle = static_cast<u8>(++idle_count_);
+        }
+        __atomic_store_n(&idle_of_[i], idle, __ATOMIC_RELEASE);
+        slot = i;
         __atomic_store_n(&published_, published_ + 1, __ATOMIC_RELEASE);
         __atomic_store_n(&cache_[i], static_cast<u64>(pc) << 32 | static_cast<u32>(begin),
                          __ATOMIC_RELEASE);
@@ -2584,8 +2643,10 @@ void Jit::serialize_for_new_code(Core& core) {
 // without the lock if the host lets this run go on without it, until
 // something needs the lock or the host: a native, an exit, the end of the
 // budget, a block not yet translated, an event or the permit the chain is to
-// end at. A block that is cached is found without the lock.
-void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
+// end at. A block that is cached is found without the lock. A chain that may
+// halt its processor looks, every kIdleTurns turns of a loop that only
+// waits, at whether to.
+void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
     CpuState& cpu = machine_->cpu;
     u8* const base = machine_->mem.base;
     const u64 size = machine_->mem.size;
@@ -2602,6 +2663,13 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     // What the chain needs of the Jit is taken now: without the lock the
     // shared objects are other tasks'.
     u64 left = budget_left_;
+    // A halt runs no blocks, so a run with a budget never halts, nor one
+    // that keeps the lock from other processors, nor one inside a native
+    // that is not open: what called it may hold something.
+    const bool may_idle = idle_.halt != nullptr && open_ && !watched && !stopping &&
+                          (release || !shared()) && max_blocks == ~0ull &&
+                          left >= kUnlimitedBlocks;
+    u32 idle_turns = 0;
     // The window in guest memory, which holds the running task's own bytes
     // while the lock is held.
     u8* const window = window_ != 0 ? base + window_ : nullptr;
@@ -2628,13 +2696,27 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
         serialize_for_new_code(core);
         ++count;
         --left;
+        const u32 entered = chain.cpu.pc;
         aline = enter(&chain.cpu, base, size, code);
+        if (may_idle) {
+            const u8 idle = __atomic_load_n(&idle_of_[slot], __ATOMIC_ACQUIRE);
+            if (idle != 0 && aline == 0 && chain.cpu.pc == entered &&
+                chain.cpu.exit == ExitReason::None) {
+                if (++idle_turns >= kIdleTurns) {
+                    idle_turns = 0;
+                    idle_wait(core, slot, code, idle_loops_[idle - 1], chain.cpu, wanted);
+                }
+            } else {
+                idle_turns = 0;
+                core.idle_pc = 0;
+            }
+        }
     } while (aline == 0 && chain.cpu.exit == ExitReason::None && chain.written == 0 &&
              !chain.code_written && __atomic_load_n(&stale_, __ATOMIC_ACQUIRE) == 0 &&
              !watched && !stopping && count != max_blocks &&
              left != 0 && (__atomic_load_n(&core.events, __ATOMIC_RELAXED) & wanted) == 0 &&
              (permit == nullptr || (permit[0] & permit[1]) != 0xFF) &&
-             (code = lookup(chain.cpu.pc)) != nullptr);
+             (code = lookup(chain.cpu.pc, slot)) != nullptr);
     bool gone = false;
     if (release) {
         // Cleared before the wait for the lock: its holder may be waiting for
@@ -2667,6 +2749,83 @@ void Jit::run_chain(const u8* code, u64& count, u64 max_blocks) {
     if (aline != 0 && cpu.exit == ExitReason::None) {
         dispatch(aline);
     }
+}
+
+// The loop's outcome is worked out from the registers and memory as they are:
+// only one that would go round again halts. A loop that reads hardware
+// halts only for as long as the hardware says every read keeps it waiting;
+// one that reads memory only after spinning kIdleSpinUs, since another
+// processor's store to it wakes nobody and is seen at the next interrupt.
+void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleLoop& loop,
+                    const CpuState& cpu, u32 wanted) {
+    if (loop.pc != cpu.pc) {
+        return;
+    }
+    const u64 now = idle_.now_us(idle_.ctx);
+    if (core.idle_pc != loop.pc) {
+        core.idle_pc = loop.pc;
+        core.idle_since_us = now;
+        return;
+    }
+    IdleOperand src{};
+    IdleOperand dst{};
+    if (!idle_operands(loop, cpu, address_mask_, src, dst)) {
+        return;
+    }
+    IdleOperand* const read = src.memory ? &src : dst.memory ? &dst : nullptr;
+    const u32 bytes = idle_read_bytes(loop);
+    u64 until = ~0ull;
+    const void* watch = nullptr;
+    bool hardware = false;
+    if (read != nullptr) {
+        const u32 address = read->value;
+        const u64 end = u64{address} + bytes;
+        if (hardware_.present() && address < hardware_.end && end > hardware_.start) {
+            if (hardware_.steady_until == nullptr || bytes != 1 || address < hardware_.start) {
+                return;
+            }
+            u32 keeps[8]{};
+            for (u32 v = 0; v < 256; ++v) {
+                read->value = v;
+                if (idle_loop_keeps(loop, src.value, dst.value)) {
+                    keeps[v / 32] |= 1u << (v % 32);
+                }
+            }
+            until = hardware_.steady_until(hardware_.ctx, address, keeps);
+            if (until == 0) {
+                return;
+            }
+            hardware = true;
+        } else {
+            // The bytes each task has of its own are not where memory is.
+            if (window_ != 0 && address < u64{window_} + kWindowBytes && end > window_) {
+                return;
+            }
+            const GuestMemory& mem = machine_->mem;
+            u32 value = 0;
+            const bool ok = bytes == 1   ? mem.read8(address, value)
+                            : bytes == 2 ? mem.read16(address, value)
+                                         : mem.read32(address, value);
+            if (!ok) {
+                return;
+            }
+            read->value = value;
+            watch = mem.base + address;
+        }
+    }
+    if (!hardware && (!idle_loop_keeps(loop, src.value, dst.value) ||
+                      (read != nullptr && now - core.idle_since_us < kIdleSpinUs))) {
+        return;
+    }
+    // Said before the last looks at what could end the halt: a block dropped
+    // or code written after them, or an event posted, wakes the processor.
+    __atomic_store_n(&core.idling, 1u, __ATOMIC_SEQ_CST);
+    const u64 entry = u64{loop.pc} << 32 | static_cast<u32>(code - region_.exec);
+    if (__atomic_load_n(&cache_[slot], __ATOMIC_SEQ_CST) == entry &&
+        __atomic_load_n(&stale_, __ATOMIC_SEQ_CST) == 0) {
+        (void)idle_.halt(idle_.ctx, &core.events, wanted, until, watch);
+    }
+    __atomic_store_n(&core.idling, 0u, __ATOMIC_RELEASE);
 }
 
 ExitReason Jit::run(u64 max_blocks, bool open) {
@@ -2723,14 +2882,15 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
         if (__atomic_load_n(&stale_, __ATOMIC_ACQUIRE) != 0) {
             flush();
         }
-        const u8* code = lookup(cpu.pc);
+        u32 slot = 0;
+        const u8* code = lookup(cpu.pc, slot);
         if (code == nullptr) {
-            code = translate(cpu.pc);
+            code = translate(cpu.pc, slot);
             if (code == nullptr) {
                 break;
             }
         }
-        run_chain(code, count, max_blocks);
+        run_chain(code, slot, count, max_blocks);
         if (exception_hook_ != nullptr && guest_exception(cpu.exit) &&
             exception_hook_(exception_ctx_)) {
             cpu.exit = ExitReason::None;

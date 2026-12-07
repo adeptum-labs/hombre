@@ -4875,6 +4875,222 @@ void memory_written_above_the_code_limit_does_nothing() {
     CHECK_EQ(g_jit.code_used(), before);
 }
 
+// The host of a processor that halts in loops that only wait, with a clock
+// that moves 50 us each time it is read. What a halt does is up to the test.
+struct IdleHost {
+    std::atomic<u64> clock{0};
+    std::atomic<u32> halts{0};
+    std::atomic<u32> wakes[Jit::kMaxCores]{};
+    const u32* events = nullptr;
+    u32 wanted = 0;
+    u64 until = 0;
+    const void* watch = nullptr;
+    std::function<void()> on_halt;
+
+    Jit::IdleHooks hooks() { return {&halt, &wake, &now_us, this}; }
+
+    static IdleHost& of(void* ctx) { return *static_cast<IdleHost*>(ctx); }
+
+    static bool halt(void* ctx, const u32* events, u32 wanted, u64 until_us, const void* watch) {
+        IdleHost& h = of(ctx);
+        h.events = events;
+        h.wanted = wanted;
+        h.until = until_us;
+        h.watch = watch;
+        ++h.halts;
+        if (h.on_halt) {
+            h.on_halt();
+        }
+        return true;
+    }
+
+    static void wake(void* ctx, u32 core) {
+        if (core < Jit::kMaxCores) {
+            ++of(ctx).wakes[core];
+        }
+    }
+
+    static u64 now_us(void* ctx) { return of(ctx).clock += 50; }
+};
+
+// CMPI.W #2,kData.L ; BMI to it: waits until another task stores 2 or more.
+constexpr std::initializer_list<u16> kWaitForData = {0x0C79, 0x0002, 0x0000, 0x4000, 0x6BF6};
+
+// A loop that waits on memory halts once it has spun a while, until the
+// memory holds what it waits for; the halt is told the processor's events.
+void a_loop_that_waits_on_memory_halts() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    idle.on_halt = [&] {
+        if (idle.halts == 3) {
+            r.put16(kData, 2);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 3u);
+    CHECK(idle.events != nullptr);
+    // A resched and an interrupt end the halt, as they end a chain.
+    CHECK_EQ(idle.wanted & 9u, 9u);
+    CHECK_EQ(idle.until, ~0ull);
+    CHECK(idle.watch == r.m.mem.base + kData);
+    g_jit.set_idle_hooks({});
+}
+
+// A loop that changes a register is no wait, and a run with a budget never
+// halts.
+void only_waits_with_an_unlimited_budget_halt() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, {0x5380, 0x66FC});  // SUBQ.L #1,D0 ; BNE to it
+    r.cpu().d[0] = 1000;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(idle.halts.load(), 0u);
+
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    CHECK_EQ(r.go(kCode, 100000), ExitReason::Budget);
+    CHECK_EQ(idle.halts.load(), 0u);
+    g_jit.set_idle_hooks({});
+}
+
+// The byte at $DFF006 steps once every 1000 reads, from 190 on.
+struct SteppingBeam {
+    u32 reads = 0;
+    u32 asked = 0;
+    u32 address = 0;
+    u32 keeps[8]{};
+    IdleHost* idle = nullptr;
+    u64 last_until = 0;
+
+    static u32 read(void* ctx, u32 address, u32 bytes) {
+        SteppingBeam& b = *static_cast<SteppingBeam*>(ctx);
+        return address == 0xDFF006 && bytes == 1 ? 190 + b.reads++ / 1000 : 0;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    // Long after now the first two times, then not known.
+    static u64 steady_until(void* ctx, u32 address, const u32* keeps) {
+        SteppingBeam& b = *static_cast<SteppingBeam*>(ctx);
+        b.address = address;
+        std::memcpy(b.keeps, keeps, sizeof b.keeps);
+        if (++b.asked > 2) {
+            return 0;
+        }
+        b.last_until = b.idle->clock + 5000;
+        return b.last_until;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.steady_until = &steady_until;
+        return h;
+    }
+};
+
+// A loop that waits on the beam halts only for as long as the hardware says
+// the beam keeps it waiting.
+void a_loop_that_waits_on_the_beam_halts_while_the_hardware_says() {
+    Rig r;
+    IdleHost idle;
+    SteppingBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    std::vector<u64> untils;
+    idle.on_halt = [&] { untils.push_back(idle.until); };
+    // CMPI.B #200,$DFF006 ; BNE to it
+    r.program(kCode, {0x0C39, 0x00C8, 0x00DF, 0xF006, 0x66F6});
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(beam.reads / 1000, 10u);
+    CHECK_EQ(idle.halts.load(), 2u);
+    CHECK_EQ(untils.size(), 2u);
+    CHECK(untils.size() == 2 && untils[1] == beam.last_until);
+    CHECK(idle.watch == nullptr);
+    CHECK_EQ(beam.address, 0xDFF006u);
+    bool keeps_all_but_200 = true;
+    for (u32 v = 0; v < 256; ++v) {
+        keeps_all_but_200 = keeps_all_but_200 && ((beam.keeps[v / 32] >> (v % 32) & 1) != 0) == (v != 200);
+    }
+    CHECK(keeps_all_but_200);
+    g_jit.set_idle_hooks({});
+}
+
+// A store to the loop's code during the halt has the run go on with the new
+// code.
+void a_loop_whose_code_changes_while_it_halts_runs_the_new_code() {
+    Rig r;
+    IdleHost idle;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    idle.on_halt = [&] {
+        if (idle.halts == 2) {
+            r.put16(kCode + 8, 0x4E71);  // NOP over the BMI
+            g_jit.memory_written(kCode + 8, 2);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 2u);
+    // The halting processor is told.
+    CHECK_EQ(idle.wakes[0].load(), 1u);
+    CHECK_EQ(r.cpu().pc, kHaltStub);
+    g_jit.set_idle_hooks({});
+}
+
+// An event posted to a processor that halts in a loop wakes it, and only it.
+void an_event_wakes_a_processor_that_halts() {
+    Rig r;
+    SharedHost h(r.m);
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    SharedTask task(1);
+    task.cpu.a[7] = kStack;
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    std::atomic<bool> halting{false};
+    std::atomic<bool> done{false};
+    std::atomic<u32> late{0};
+    // Each halt lasts until an event the run wants, a wake, or the end of
+    // the test; a real one also ends at the next timer interrupt.
+    idle.on_halt = [&] {
+        const u32 woken = idle.wakes[1];
+        halting = true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while ((__atomic_load_n(idle.events, __ATOMIC_ACQUIRE) & idle.wanted) == 0 &&
+               idle.wakes[1] == woken && !done) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                ++late;
+                break;
+            }
+            std::this_thread::yield();
+        }
+        halting = false;
+    };
+    ExitReason why = ExitReason::None;
+    std::thread thread([&] { why = h.run(task, kCode, ~0ull); });
+    wait_until([&] { return halting.load(); });
+    g_jit.request_resched(1);
+    wait_until([&] { return !halting.load(); });
+    CHECK_EQ(idle.wakes[1].load(), 1u);
+    CHECK_EQ(idle.wakes[0].load(), 0u);
+    // It goes back to waiting, and on once the memory holds 2.
+    wait_until([&] { return idle.halts >= 2; });
+    r.put16(kData, 2);
+    done = true;
+    thread.join();
+    CHECK_EQ(why, ExitReason::Halt);
+    CHECK_EQ(late.load(), 0u);
+    CHECK_EQ(h.wrong.load(), 0u);
+    g_jit.set_idle_hooks({});
+}
+
 // What a translator does for one processor, and for the one task of a
 // translator that several processors share.
 void translator_tests() {
@@ -4948,6 +5164,10 @@ int main() {
     a_chain_ends_at_the_permit_the_hook_asked_for();
     events_end_a_chain_of_one_processor();
     a_chain_of_one_processor_shows_its_registers();
+    a_loop_that_waits_on_memory_halts();
+    only_waits_with_an_unlimited_budget_halt();
+    a_loop_that_waits_on_the_beam_halts_while_the_hardware_says();
+    a_loop_whose_code_changes_while_it_halts_runs_the_new_code();
 
     g_rigs_are_shared = true;
     translator_tests();
@@ -4997,5 +5217,6 @@ int main() {
     processors_run_while_the_code_is_flushed(1 << 20, 2, 400);
     processors_run_while_the_code_is_flushed(4096, 64, 100);
     a_block_is_translated_once_for_all_processors();
+    an_event_wakes_a_processor_that_halts();
     return check::finish("test_m68k_jit");
 }

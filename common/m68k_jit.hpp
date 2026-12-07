@@ -24,6 +24,7 @@
 #pragma once
 
 #include "m68k_cpu.hpp"
+#include "m68k_idle.hpp"
 #include "sched.hpp"
 #include "types.hpp"
 
@@ -85,6 +86,11 @@
 // opcode; run() calls the native from C++, so a native may call_guest() or
 // flush(), and then goes on at the instruction after the opcode (an RTS in a
 // library vector). Ids 0 and 1 are Halt and Returned.
+//
+// With idle hooks (set_idle_hooks) an open run may halt its processor in a
+// loop that only waits (m68k_idle.hpp) until something could change the
+// loop's outcome. A halt consumes no blocks, so only a run with an unlimited
+// budget halts.
 
 namespace hombre::m68k {
 
@@ -141,6 +147,12 @@ struct HardwareHooks {
     void* ctx = nullptr;
     u32 start = 0;
     u32 end = 0;
+    // For a loop that waits on the byte at address: the moment, in the idle
+    // hooks' clock, until which every read of it gives a value v whose bit
+    // v % 32 of keeps[v / 32] is set; 0 when that is not so now or not
+    // known, ~0 for no end. Optional; without it no loop that reads the
+    // range halts.
+    u64 (*steady_until)(void* ctx, u32 address, const u32* keeps) = nullptr;
 
     // Whether there is any: a range that ends at 0 is none.
     bool present() const { return end != 0; }
@@ -272,10 +284,33 @@ public:
         void (*no_answer)(void* ctx, u32 cores) = nullptr;
     };
 
+    // What a processor needs of its host to halt in a loop that only waits.
+    struct IdleHooks {
+        // Halts the calling processor until an interrupt, unless, looking
+        // with interrupts off, it finds (*events & wanted) != 0, or that its
+        // next timer interrupt might come too late for until_us (~0: no
+        // bound). watch is the host address of the memory the loop reads, or
+        // null. Called without the lock, or where there is none; must not
+        // halt with interrupts off. True when it halted.
+        bool (*halt)(void* ctx, const u32* events, u32 wanted, u64 until_us,
+                     const void* watch) = nullptr;
+        // Ends the halt of the processor, if it is halted. Any processor, or
+        // an interrupt, may call it.
+        void (*wake)(void* ctx, u32 core) = nullptr;
+        // Monotonic microseconds, without the lock.
+        u64 (*now_us)(void* ctx) = nullptr;
+        void* ctx = nullptr;
+    };
+
     // Takes the code region and the machine, writes the Halt and Returned
     // stubs into guest memory and drops all natives and translations. False
     // if the region is too small or guest memory cannot hold the stubs.
     bool init(const CodeRegion& region, Machine& machine);
+
+    // Lets processors halt in loops that only wait: all three functions, or
+    // none, which turns halting off. Call it after init and before any
+    // processor runs translated code.
+    void set_idle_hooks(const IdleHooks& hooks);
 
     // Ids 0 (Halt) and 1 (Returned) are reserved; user ids start at 2, at
     // most 4094 of them. Returns the A-line id, 0 if full.
@@ -564,11 +599,18 @@ private:
         // Set by continue_at until the opcode that called the native goes on
         // at continue_pc.
         bool continued;
+        // The loop that only waits it last went round, 0 for none, and when
+        // it first did.
+        u32 idle_pc;
+        u64 idle_since_us;
         // Shared with the other processors, on a cache line the blocks do not
         // write.
         alignas(64) u32 events;
         u32 in_code;       // 1 while it runs blocks without the lock
         u32 chaining;      // 1 while chain holds its registers
+        // 1 from before its last look at what could end a halt until after
+        // the halt: an event posted meanwhile wakes it.
+        u32 idling;
     };
 
     bool shared() const { return host_.core != nullptr; }
@@ -581,7 +623,14 @@ private:
     void post_event(u32 core, u32 event);
     // Serializes if blocks were added since the processor last did.
     void serialize_for_new_code(Core& core);
-    void run_chain(const u8* code, u64& count, u64 max_blocks);
+    void run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks);
+    // Halts the processor, if the loop of the block in slot, at code, would
+    // go round again with the registers and memory as they are, until
+    // something could change that.
+    void idle_wait(Core& core, u32 slot, const u8* code, const IdleLoop& loop,
+                   const CpuState& cpu, u32 wanted);
+    // Wakes every processor that may be about to halt in a loop.
+    void wake_idlers();
     // The window's offset in guest memory under the mask, 0 without a window
     // the host could use there.
     u32 window_under(const CoreHost& host, u32 mask) const;
@@ -597,8 +646,9 @@ private:
     static void note_code_store(detail::ChainState* chain, Jit* jit, u32 bytes, u32 address);
     void mark_code(u32 start, u32 bytes);
     void clear_code_marks();
-    const u8* lookup(u32 pc) const;
-    const u8* translate(u32 pc);
+    // The block at pc and its slot, or null.
+    const u8* lookup(u32 pc, u32& slot) const;
+    const u8* translate(u32 pc, u32& slot);
     void dispatch(u32 opcode);
     void run_native(const NativeSlot& slot);
 
@@ -650,6 +700,21 @@ private:
     // Counts the blocks added. Any of them may lie where other code was.
     u64 published_ = 0;
     Core cores_[kMaxCores]{};
+    // The loops that only wait among the blocks: for each slot, 0 or one
+    // more than the loop's index. A loop's entry is written before its slot
+    // names it and stays as it is until every block is dropped.
+    static constexpr u32 kIdleLoops = 64;
+    // How often a loop goes round between two looks at whether to halt.
+    static constexpr u32 kIdleTurns = 64;
+    // How long a loop that waits on memory spins before it halts, so that a
+    // handshake between processors does not wait for a timer interrupt.
+    static constexpr u64 kIdleSpinUs = 100;
+    // A budget at least this large counts as unlimited.
+    static constexpr u64 kUnlimitedBlocks = 1ull << 62;
+    IdleHooks idle_{};
+    u8 idle_of_[kSlots]{};
+    IdleLoop idle_loops_[kIdleLoops]{};
+    u32 idle_count_ = 0;
 };
 
 struct Machine {
