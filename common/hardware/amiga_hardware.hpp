@@ -82,6 +82,12 @@ public:
     // video's moment, the master bit required: INTREQ's own bits, the
     // vertical blank the chip set synthesises, and the CIAs' lines.
     u16 interrupt_requests(const VideoNow& video);
+    // The moment, on the clock of video, at which the first request
+    // interrupt_requests would show could come due by time alone: the
+    // vertical blank at the next frame, a CIA's timer or alarm, the end of
+    // the disk's DMA. Every other request comes from a write, by the program,
+    // the copper or the blitter. 0 when one is due now, ~0 when none can come.
+    u64 next_timed_request_us(const VideoNow& video);
     // For a program that ended with interrupts of its own: INTENA goes back
     // to intena, as it was before the program wrote it, and CIA-B's timers
     // stop, its interrupt sources are all disabled and its pending ones

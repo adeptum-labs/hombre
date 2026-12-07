@@ -190,6 +190,36 @@ u16 AmigaHardware::interrupt_requests(const VideoNow& video) {
     return pending & intena;
 }
 
+u64 AmigaHardware::next_timed_request_us(const VideoNow& video) {
+    if (interrupt_requests(video) != 0) {
+        return 0;
+    }
+    const u16 intena = custom_.intena();
+    if ((intena & CustomChips::kMasterEnable) == 0) {
+        return ~0ull;
+    }
+    u64 next = ~0ull;
+    const auto earlier = [&next](u64 at) {
+        if (at < next) {
+            next = at;
+        }
+    };
+    if ((intena & CustomChips::kVerticalBlank) != 0) {
+        earlier(timing_->next_frame_us(video.now_us));
+    }
+    const auto cia = [&](const Cia& chip, u16 line) {
+        if ((intena & line) != 0 && chip.request_due() != Cia::kNever) {
+            earlier(timing_->us_at_eclock(chip.request_due()));
+        }
+    };
+    cia(cia_a_, CustomChips::kPortsInterrupt);
+    cia(cia_b_, CustomChips::kExternalInterrupt);
+    if ((intena & CustomChips::kDiskBlockInterrupt) != 0) {
+        earlier(custom_.disk_dma_end_us());
+    }
+    return next;
+}
+
 void AmigaHardware::give_back_interrupts(u16 intena) {
     const VideoNow video = sample();
     custom_.write_word(CustomChips::INTENA, CustomChips::kIntMask, video.frames);

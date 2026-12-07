@@ -831,6 +831,39 @@ void interrupt_requests_show_the_cias_lines() {
     CHECK_EQ(r.hardware.interrupt_requests(now), CustomChips::kExternalInterrupt);
 }
 
+// When the first interrupt the program enabled can come due by time alone:
+// at once while one is due, at the next frame for VERTB, at a CIA timer's
+// underflow, and never without the master bit.
+void timed_requests_come_with_frames_and_cia_timers() {
+    Rig r;
+    r.clock.now = 2 * kFrameUs + kLineUs;
+    VideoNow now = r.timing.at(r.clock.now);
+    CHECK_EQ(r.hardware.next_timed_request_us(now), ~0ull);
+    r.hardware.write(0xDFF09A, 2, 0xC020);  // INTEN and VERTB
+    CHECK_EQ(r.hardware.next_timed_request_us(now), 0ull);
+    r.hardware.custom().take_vertical_blank(now.frames);
+    const u64 frame = r.timing.next_frame_us(now.now_us);
+    CHECK_EQ(frame, 3 * kFrameUs);
+    CHECK_EQ(r.hardware.next_timed_request_us(now), frame);
+
+    // CIA-B's timer A, 100 E clocks from now, as EXTER.
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u16>(CustomChips::kSetClear | CustomChips::kExternalInterrupt));
+    r.hardware.write(0xBFDD00, 1, Cia::kSetClear | Cia::kIcrTimerA);
+    r.hardware.write(0xBFD400, 1, 100);   // TALO
+    r.hardware.write(0xBFD500, 1, 0x00);  // TAHI
+    r.hardware.write(0xBFDE00, 1, 0x11);  // CRA: load and start
+    now = r.timing.at(r.clock.now);
+    const u64 timer = r.hardware.next_timed_request_us(now);
+    CHECK(timer > now.now_us && timer < now.now_us + 200);
+
+    // A timer whose line INTENA holds off does not count.
+    r.hardware.write(0xDFF09A, 2, CustomChips::kExternalInterrupt);
+    CHECK_EQ(r.hardware.next_timed_request_us(now), frame);
+    r.hardware.write(0xDFF09A, 2, 0x4000);  // clear the master bit
+    CHECK_EQ(r.hardware.next_timed_request_us(now), ~0ull);
+}
+
 // Each autovector level asks for its INTREQ bits, and the highest request
 // above the SR mask is the one an interrupt takes.
 void interrupt_levels_take_the_highest_above_the_mask() {
@@ -923,6 +956,7 @@ int main() {
     the_vertical_blank_interrupt_comes_once_a_frame();
     interrupt_requests_follow_intena_intreq_and_frames();
     interrupt_requests_show_the_cias_lines();
+    timed_requests_come_with_frames_and_cia_timers();
     interrupt_levels_take_the_highest_above_the_mask();
     a_kickstart_machine_runs_with_its_interrupts_on();
     a_kickstart_machine_leaves_the_floppy_lines_high();
