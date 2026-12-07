@@ -200,9 +200,199 @@ void operands_are_worked_out_from_the_registers() {
     CHECK_EQ(dst.value, 0x2001u);
 }
 
+// The words at kAt, and whether they make a longer loop that only waits.
+bool recognise_run(std::initializer_list<u16> words, IdleRun& out) {
+    std::vector<u8> bytes(0x2000);
+    u32 at = kAt;
+    for (u16 word : words) {
+        bytes[at++] = static_cast<u8>(word >> 8);
+        bytes[at++] = static_cast<u8>(word);
+    }
+    const GuestMemory memory{bytes.data(), static_cast<u32>(bytes.size())};
+    return idle_run_at(memory, kAt, kNoMask, out);
+}
+
+bool run_recognised(std::initializer_list<u16> words) {
+    IdleRun run{};
+    return recognise_run(words, run);
+}
+
+// Memory for a turn of a loop: words from 0x40000 on, the hardware from
+// 0xA00000 on, which it cannot read. Stores are allowed while stores_ok, and
+// counted.
+struct TurnMemory {
+    std::vector<u8> bytes = std::vector<u8>(0x50000);
+    bool stores_ok = true;
+    u32 stores = 0;
+    u32 last_store = 0;
+
+    void put16(u32 at, u32 v) {
+        bytes[at] = static_cast<u8>(v >> 8);
+        bytes[at + 1] = static_cast<u8>(v);
+    }
+
+    IdleTurn turn(const IdleRun& run, const CpuState& cpu) {
+        stores = 0;
+        return idle_run_turn(
+            run, cpu, kNoMask,
+            [this](u32 address, u32 size, u32& value) {
+                if (address + size > bytes.size()) {
+                    return false;
+                }
+                value = 0;
+                for (u32 i = 0; i < size; ++i) {
+                    value = value << 8 | bytes[address + i];
+                }
+                return true;
+            },
+            [this](u32 address, u32) {
+                ++stores;
+                last_store = address;
+                return stores_ok;
+            });
+    }
+};
+
+void a_loop_over_two_tests_is_a_wait() {
+    IdleRun run{};
+    // tst.w $40002.l; bne.w away; tst.w $40000.l; beq.s back
+    CHECK(recognise_run({0x4A79, 0x0004, 0x0002, 0x6600, 0x00F8, 0x4A79, 0x0004, 0x0000, 0x67EE},
+                        run));
+    CHECK_EQ(run.pc, kAt);
+    CHECK_EQ(run.end, kAt + 18);
+    CHECK_EQ(run.count, 4u);
+    TurnMemory memory;
+    CpuState cpu{};
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.put16(0x40000, 1);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    memory.put16(0x40000, 0);
+    memory.put16(0x40002, 1);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    CHECK_EQ(memory.stores, 0u);
+}
+
+// The frame wait of a game: it turns an interrupt off and on again around a
+// look at two counters.
+constexpr std::initializer_list<u16> kFrameWait = {
+    0x3D7C, 0x0002, 0x009A,  // move.w #2,$9a(a6)
+    0x3039, 0x0004, 0x0000,  // move.w $40000.l,d0
+    0x9079, 0x0004, 0x0002,  // sub.w $40002.l,d0
+    0xB07C, 0x0002,          // cmp.w #2,d0
+    0x6408,                  // bcc.s away
+    0x3D7C, 0x8002, 0x009A,  // move.w #$8002,$9a(a6)
+    0x60E0,                  // bra.s back
+};
+
+void a_loop_that_stores_constants_and_reads_counters_is_a_wait() {
+    IdleRun run{};
+    CHECK(recognise_run(kFrameWait, run));
+    CHECK_EQ(run.end, kAt + 32);
+    CHECK_EQ(run.count, 7u);
+    TurnMemory memory;
+    CpuState cpu{};
+    cpu.a[6] = 0xDFF000;
+    cpu.d[0] = 0xABCD0000;
+    memory.put16(0x40000, 5);
+    memory.put16(0x40002, 4);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    CHECK_EQ(memory.stores, 2u);
+    CHECK_EQ(memory.last_store, 0xDFF09Au);
+    // The registers are the caller's.
+    CHECK_EQ(cpu.d[0], 0xABCD0000u);
+    memory.put16(0x40000, 6);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    // A store the caller cannot allow leaves the outcome unknown.
+    memory.put16(0x40000, 5);
+    memory.stores_ok = false;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Unknown);
+}
+
+void a_loop_sets_the_flags_its_branches_look_at() {
+    TurnMemory memory;
+    CpuState cpu{};
+    IdleRun run{};
+    // move.w $40000.l,d0; bpl.s back
+    CHECK(recognise_run({0x3039, 0x0004, 0x0000, 0x6AF8}, run));
+    memory.put16(0x40000, 1);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.put16(0x40000, 0x8000);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    // move.w $40000.l,d0; andi.w #$ff,d0; beq.s back
+    CHECK(recognise_run({0x3039, 0x0004, 0x0000, 0x0240, 0x00FF, 0x67F4}, run));
+    memory.put16(0x40000, 0x1200);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.put16(0x40000, 0x1201);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    // move.w $40000.l,d0; addq.w #1,d0; beq.s back
+    CHECK(recognise_run({0x3039, 0x0004, 0x0000, 0x5240, 0x67F6}, run));
+    memory.put16(0x40000, 0xFFFF);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.put16(0x40000, 1);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    // move.w $40000.l,d0; bcs.s back: MOVE clears C.
+    CHECK(recognise_run({0x3039, 0x0004, 0x0000, 0x65F8}, run));
+    memory.put16(0x40000, 0xFFFF);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+}
+
+void loops_that_carry_or_change_more_are_not_long_waits() {
+    // subq.w #1,d0; tst.w $40000.l; beq.s back: a counter
+    CHECK(!run_recognised({0x5340, 0x4A79, 0x0004, 0x0000, 0x67F6}));
+    // move.w d0,$40000.l; tst.w $40002.l; beq.s back: a register stored
+    CHECK(!run_recognised({0x33C0, 0x0004, 0x0000, 0x4A79, 0x0004, 0x0002, 0x67F2}));
+    // bsr.w; tst.w $40000.l; beq.s back
+    CHECK(!run_recognised({0x6100, 0x0100, 0x4A79, 0x0004, 0x0000, 0x67F4}));
+    // tst.w $40002.l; bne.s into the loop; nop; tst.w $40000.l; beq.s back
+    CHECK(!run_recognised(
+        {0x4A79, 0x0004, 0x0002, 0x6602, 0x4E71, 0x4A79, 0x0004, 0x0000, 0x67EE}));
+    // btst #0,$40000.l; bmi.s back: BTST sets Z alone
+    CHECK(!run_recognised({0x0839, 0x0000, 0x0004, 0x0000, 0x6BF6}));
+    // tst.w (a0)+; tst.w $40000.l; beq.s back
+    CHECK(!run_recognised({0x4A58, 0x4A79, 0x0004, 0x0000, 0x67F6}));
+    // tst.w $40000.l; dbne d1,back
+    CHECK(!run_recognised({0x4A79, 0x0004, 0x0000, 0x56C9, 0xFFF8}));
+    // movea.l $40000.l,a0; tst.w (a0); beq.s back
+    CHECK(!run_recognised({0x2079, 0x0004, 0x0000, 0x4A50, 0x67F6}));
+    // move.w $40000.l,d0; add.w d0,$40002.l; beq.s back: memory changed
+    CHECK(!run_recognised({0x3039, 0x0004, 0x0000, 0xD179, 0x0004, 0x0002, 0x67F2}));
+    // Fifteen NOPs and a branch back fit, sixteen do not.
+    CHECK(run_recognised({0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71,
+                          0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x60E0}));
+    CHECK(!run_recognised({0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71,
+                           0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71,
+                           0x60DE}));
+}
+
+void a_turn_whose_reads_are_not_plain_has_no_known_outcome() {
+    TurnMemory memory;
+    CpuState cpu{};
+    IdleRun run{};
+    // move.w #1,$40000.l; tst.w $40000.l; bne.s back: it reads its own store
+    CHECK(recognise_run({0x33FC, 0x0001, 0x0004, 0x0000, 0x4A79, 0x0004, 0x0000, 0x66F0}, run));
+    CHECK(memory.turn(run, cpu) == IdleTurn::Unknown);
+    // move.w #$4e71,$1006.w; tst.w $40000.l; beq.s back: it stores into itself
+    CHECK(recognise_run({0x31FC, 0x4E71, 0x1006, 0x4A79, 0x0004, 0x0000, 0x67F2}, run));
+    CHECK(memory.turn(run, cpu) == IdleTurn::Unknown);
+    // move.w 1(a0),d0; tst.w d0; beq.s back: an odd word would fault
+    CHECK(recognise_run({0x3028, 0x0001, 0x4A40, 0x67F8}, run));
+    cpu.a[0] = 0x40000;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Unknown);
+    cpu.a[0] = 0x3FFFF;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    // tst.w $dff01e.l; beq.s back: the hardware is not read here
+    CHECK(recognise_run({0x4A79, 0x00DF, 0xF01E, 0x67F8}, run));
+    CHECK(memory.turn(run, cpu) == IdleTurn::Unknown);
+}
+
 }  // namespace
 
 int main() {
+    a_loop_over_two_tests_is_a_wait();
+    a_loop_that_stores_constants_and_reads_counters_is_a_wait();
+    a_loop_sets_the_flags_its_branches_look_at();
+    loops_that_carry_or_change_more_are_not_long_waits();
+    a_turn_whose_reads_are_not_plain_has_no_known_outcome();
     a_compare_with_an_immediate_is_a_wait();
     a_wait_for_a_beam_line_is_a_wait();
     a_compare_with_a_register_reads_its_source();
