@@ -115,6 +115,10 @@ public:
     // Runs the rest of the frame; out then holds it whole.
     void finish();
     bool started() const { return out_ != nullptr; }
+    // The lines of the frame whose picture is final, the beam having left
+    // them: neither the copper nor a fetch changes them again; every line
+    // once finished.
+    u32 lines_done() const { return done_lines_; }
     // The blitter's words the copper's blits may run from now on, until the
     // next call; unbounded until the first.
     void allow_blit_words(u32 words) { blit_words_ = words; }
@@ -148,6 +152,7 @@ private:
     u64 pos_ = 0;
     u32 line_ = 0;
     u32 fetched_ = 0;
+    u32 done_lines_ = 0;
     // How far the beam has gone looking for the fetches' starts.
     u64 checked_ = 0;
     // How many planes the last line's fetch has still to add the modulos to,
@@ -196,6 +201,7 @@ struct DisplayWindow {
     u32 width;
 
     u32 columns() const { return width * 2; }
+    bool operator==(const DisplayWindow&) const = default;
 };
 
 DisplayWindow display_window(VideoStandard standard, bool overscan = false);
@@ -218,6 +224,8 @@ public:
     // A new frame of rows rows: each is to be looked at again, from where
     // the last frame stopped.
     void restart(u32 rows);
+    // A frame drawn as the beam passes starts from its top.
+    void restart_at_top(u32 rows);
     // Whether every row of the frame has been looked at.
     bool done() const { return left_ == 0; }
     // The rows of the frame looked at so far.
@@ -225,6 +233,8 @@ public:
     // The row to look at next, which then counts as looked at. Only while
     // not done.
     u32 next();
+    // The row next() gives next. Only while not done.
+    u32 peek() const { return at_; }
 
 private:
     u32 rows_ = 0;

@@ -967,6 +967,69 @@ void the_row_sweep_counts_the_rows_looked_at() {
     CHECK_EQ(sweep.looked(), 0u);
 }
 
+// What the beam has left is final: later steps of the frame change neither
+// the colours nor the planes of those lines, and the count never goes back.
+void the_lines_the_beam_left_are_final() {
+    Rig r;
+    r.put(kList, {0x0180, kRed, 0x5001, 0xFFFE, 0x0180, kBlue, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    CHECK_EQ(beam.lines_done(), 0u);
+    beam.run_to_line(0x50);
+    CHECK_EQ(beam.lines_done(), 0x50u);
+    const CopperLine left = r.frame->line[0x4F];
+    beam.run_to_line(0x60);
+    CHECK_EQ(beam.lines_done(), 0x60u);
+    CHECK(r.frame->line[0x4F] == left);
+    CHECK_EQ(r.at(0x51, 0), kBlue);
+    CHECK_EQ(r.at(0x4F, kVisible), kRed);
+    beam.run_to_line(0x20);
+    CHECK_EQ(beam.lines_done(), 0x60u);
+    beam.finish();
+    CHECK_EQ(beam.lines_done(), 313u);
+}
+
+// A DDFSTRT past the end of the line puts a line's fetch into the next one:
+// the line is not final until the fetch has had its say.
+void a_line_whose_fetch_is_yet_to_start_is_not_final() {
+    Rig r;
+    r.chips.write_word(CustomChips::DDFSTRT, 0x00FC);
+    r.put(kList, {0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(10);
+    CHECK_EQ(beam.lines_done(), 9u);
+    beam.finish();
+    CHECK_EQ(beam.lines_done(), 313u);
+}
+
+// A frame drawn as the beam passes starts from its top, wherever the sweep
+// had come to.
+void the_row_sweep_restarts_at_the_top() {
+    RowSweep sweep;
+    sweep.restart(4);
+    CHECK_EQ(sweep.next(), 0u);
+    CHECK_EQ(sweep.next(), 1u);
+    sweep.restart_at_top(4);
+    CHECK_EQ(sweep.looked(), 0u);
+    CHECK_EQ(sweep.peek(), 0u);
+    CHECK_EQ(sweep.next(), 0u);
+    CHECK_EQ(sweep.next(), 1u);
+    CHECK_EQ(sweep.peek(), 2u);
+    CHECK_EQ(sweep.next(), 2u);
+    CHECK_EQ(sweep.next(), 3u);
+    CHECK(sweep.done());
+    sweep.restart_at_top(0);
+    CHECK(sweep.done());
+}
+
+void windows_compare_equal() {
+    CHECK(display_window(VideoStandard::Pal) == display_window(VideoStandard::Pal));
+    CHECK(display_window(VideoStandard::Pal) != display_window(VideoStandard::Pal, true));
+}
+
 // The rows due grow evenly through the frame, and are all of them by the
 // tick that ends with it, or later.
 void rows_come_due_through_the_frame() {
@@ -1045,5 +1108,9 @@ int main() {
     rows_come_due_through_the_frame();
     a_tick_draws_to_its_floor_and_catches_up_to_its_ceiling();
     a_static_frame_shows_the_registers();
+    the_lines_the_beam_left_are_final();
+    a_line_whose_fetch_is_yet_to_start_is_not_final();
+    the_row_sweep_restarts_at_the_top();
+    windows_compare_equal();
     return check::finish("test_copper");
 }

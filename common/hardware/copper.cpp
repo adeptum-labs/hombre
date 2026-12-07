@@ -148,6 +148,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     pos_ = 0;
     line_ = 0;
     fetched_ = 0;
+    done_lines_ = 0;
     checked_ = 0;
     pending_planes_ = 0;
     pending_end_ = 0;
@@ -172,6 +173,7 @@ void CopperBeam::finish() {
     run_until(end_);
     apply_pending_modulo();
     start_lines_to(out_->lines - 1);
+    done_lines_ = out_->lines;
     out_ = nullptr;
 }
 
@@ -198,6 +200,13 @@ void CopperBeam::run_until(u64 pos) {
     }
     start_lines_to(static_cast<u32>((until - (until != 0 ? 1 : 0)) / kLineClocks));
     fetch_lines_before(until);
+    // A line is final only once its fetch has had its say too, which a
+    // DDFSTRT past the end of the line puts off into the next one.
+    u32 left = static_cast<u32>(until / kLineClocks);
+    left = left < fetched_ ? left : fetched_;
+    if (left > done_lines_) {
+        done_lines_ = left;
+    }
 }
 
 // Whether the copper has to wait for the blitter before the instruction:
@@ -494,6 +503,12 @@ void RowSweep::restart(u32 rows) {
     if (at_ >= rows) {
         at_ = 0;
     }
+    left_ = rows;
+}
+
+void RowSweep::restart_at_top(u32 rows) {
+    rows_ = rows;
+    at_ = 0;
     left_ = rows;
 }
 
