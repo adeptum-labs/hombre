@@ -5121,6 +5121,150 @@ void a_loop_spins_again_in_a_new_chain() {
     g_jit.set_idle_hooks({});
 }
 
+// TST.W kData+2.L ; BNE.W past the loop ; TST.W kData.L ; BEQ to the first:
+// two blocks that wait until another task stores to either word.
+constexpr std::initializer_list<u16> kWaitForEither = {0x4A79, 0x0000, 0x4002, 0x6600, 0x000A,
+                                                       0x4A79, 0x0000, 0x4000, 0x67EE};
+
+// A loop over two blocks that waits on memory halts as one block does, and
+// leaves by either of its branches.
+void a_loop_over_two_blocks_that_waits_on_memory_halts() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForEither);
+    r.put16(kData, 0);
+    r.put16(kData + 2, 0);
+    idle.on_halt = [&] {
+        if (idle.halts == 3) {
+            r.put16(kData + 2, 1);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 3u);
+    CHECK_EQ(idle.wanted & 9u, 9u);
+    CHECK_EQ(idle.until, ~0ull);
+    CHECK(idle.watch == nullptr);
+
+    r.put16(kData + 2, 0);
+    idle.halts = 0;
+    idle.on_halt = [&] {
+        if (idle.halts == 2) {
+            r.put16(kData, 1);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 2u);
+    g_jit.set_idle_hooks({});
+}
+
+// A loop that counts a register down over two blocks does not halt.
+void a_loop_over_two_blocks_that_counts_does_not_halt() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    // SUBQ.L #1,D0 ; BEQ.W past the loop ; TST.W kData.L ; BEQ to the first
+    r.program(kCode, {0x5380, 0x6700, 0x000A, 0x4A79, 0x0000, 0x4000, 0x67F2});
+    r.put16(kData, 0);
+    r.cpu().d[0] = 100000;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(idle.halts.load(), 0u);
+    g_jit.set_idle_hooks({});
+}
+
+// Interrupt enables at $DFF09A whose stores only set state, and a timed
+// interrupt 5 ms after each look. After 200000 stores the counter at kData
+// moves on, as an interrupt would have it.
+struct InterruptEnables {
+    u32 stores = 0;
+    u32 asked = 0;
+    bool sets_state = true;
+    u64 quiet = 0;
+    IdleHost* idle = nullptr;
+    Rig* rig = nullptr;
+
+    static InterruptEnables& of(void* ctx) { return *static_cast<InterruptEnables*>(ctx); }
+
+    static u32 read(void*, u32, u32) { return 0; }
+
+    static void write(void* ctx, u32 address, u32 bytes, u32) {
+        InterruptEnables& h = of(ctx);
+        if (address == 0xDFF09A && bytes == 2 && ++h.stores == 200000 && h.rig != nullptr) {
+            h.rig->put16(kData, 2);
+        }
+    }
+
+    static bool store_sets_state(void* ctx, u32 address, u32 bytes) {
+        return of(ctx).sets_state && address == 0xDFF09A && bytes == 2;
+    }
+
+    static u64 quiet_until(void* ctx) {
+        InterruptEnables& h = of(ctx);
+        ++h.asked;
+        h.quiet = h.idle->clock + 5000;
+        return h.quiet;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.store_sets_state = &store_sets_state;
+        h.quiet_until = &quiet_until;
+        return h;
+    }
+};
+
+// The frame wait of a game: it turns an interrupt off and on again around a
+// look at how far the counter at kData is ahead of the one at kData+2.
+constexpr std::initializer_list<u16> kFrameWait = {
+    0x3D7C, 0x0002, 0x009A,  // MOVE.W #2,$9A(A6)
+    0x3039, 0x0000, 0x4000,  // MOVE.W kData.L,D0
+    0x9079, 0x0000, 0x4002,  // SUB.W kData+2.L,D0
+    0xB07C, 0x0002,          // CMP.W #2,D0
+    0x6408,                  // BCC past the loop
+    0x3D7C, 0x8002, 0x009A,  // MOVE.W #$8002,$9A(A6)
+    0x60E0,                  // BRA to the first
+};
+
+// A loop that stores to the interrupt enables halts only until the next
+// interrupt that comes due by time, and only if the hardware says the stores
+// set state alone.
+void a_loop_that_lets_interrupts_through_halts_until_a_timed_one() {
+    Rig r;
+    IdleHost idle;
+    InterruptEnables enables;
+    enables.idle = &idle;
+    enables.rig = &r;
+    CHECK(g_jit.set_hardware(enables.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kFrameWait);
+    r.cpu().a[6] = 0xDFF000;
+    r.put16(kData, 1);
+    r.put16(kData + 2, 0);
+    std::vector<u64> untils;
+    idle.on_halt = [&] {
+        untils.push_back(idle.until);
+        if (idle.halts == 2) {
+            r.put16(kData, 2);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 2u);
+    CHECK(untils.size() == 2 && untils[1] == enables.quiet);
+    CHECK(enables.stores > 0);
+    CHECK_EQ(r.cpu().d[0] & 0xFFFF, 2u);
+
+    // Stores the hardware says more of are no wait.
+    enables.sets_state = false;
+    enables.stores = 0;
+    idle.halts = 0;
+    r.put16(kData, 1);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 0u);
+    CHECK(enables.stores >= 200000);
+    g_jit.set_idle_hooks({});
+}
+
 // A processor that never halts does not look at whether to.
 void a_processor_that_never_halts_does_not_try() {
     Rig r;
@@ -5267,6 +5411,9 @@ int main() {
     code_written_just_before_a_halt_is_seen_by_the_halt();
     wait_loops_that_are_gone_make_room_for_new_ones();
     a_loop_spins_again_in_a_new_chain();
+    a_loop_over_two_blocks_that_waits_on_memory_halts();
+    a_loop_over_two_blocks_that_counts_does_not_halt();
+    a_loop_that_lets_interrupts_through_halts_until_a_timed_one();
     a_processor_that_never_halts_does_not_try();
 
     g_rigs_are_shared = true;

@@ -153,6 +153,18 @@ struct HardwareHooks {
     // known, ~0 for no end. Optional; without it no loop that reads the
     // range halts.
     u64 (*steady_until)(void* ctx, u32 address, const u32* keeps) = nullptr;
+    // Whether a store of a constant there, of bytes, only sets state that
+    // the same store again leaves as it is, and does nothing else but let
+    // interrupts through, as one to INTENA does: a loop that waits and
+    // makes it each turn may halt. Optional; without it no loop that
+    // stores to the range halts.
+    bool (*store_sets_state)(void* ctx, u32 address, u32 bytes) = nullptr;
+    // The moment, in the idle hooks' clock, before which no interrupt the
+    // program has enabled comes due by time alone; 0 when one is due now
+    // or that is not known, ~0 when none can. A loop that lets interrupts
+    // through takes such one as soon as it is due, so its halt ends before.
+    // Optional; needed by every loop that store_sets_state lets halt.
+    u64 (*quiet_until)(void* ctx) = nullptr;
 
     // Whether there is any: a range that ends at 0 is none.
     bool present() const { return end != 0; }
@@ -630,11 +642,27 @@ private:
     // Serializes if blocks were added since the processor last did.
     void serialize_for_new_code(Core& core);
     void run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks);
-    // Halts the processor, if the loop of the block in slot, at code, would
-    // go round again with the registers and memory as they are, until
-    // something could change that.
-    void idle_wait(Core& core, u32 slot, const u8* code, const IdleLoop& loop,
+    // A loop that only waits, which its first block names: a test and a
+    // branch back in that block (loop), or a longer one (run).
+    struct IdleEntry {
+        u32 pc;
+        u32 end;  // the address right after its branch back
+        bool longer;
+        IdleLoop loop;
+        IdleRun run;
+    };
+    // Halts the processor, if the loop whose first block is in slot, at
+    // code, would go round again with the registers and memory as they are,
+    // until something could change that.
+    void idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                    const CpuState& cpu, u32 wanted);
+    // The same for a longer loop: true when it is one, halted or not.
+    bool idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
+                          const CpuState& cpu, u32 wanted, u64 now);
+    // Halts until an event in wanted, or until, unless the loop's first
+    // block is gone or code was written.
+    void idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u64 until,
+                   const void* watch);
     // Wakes every processor that may be about to halt in a loop.
     void wake_idlers();
     // The index in idle_loops_ for one more loop: one not used yet, or that
@@ -723,7 +751,7 @@ private:
     static constexpr u64 kUnlimitedBlocks = 1ull << 62;
     IdleHooks idle_{};
     u8 idle_of_[kSlots]{};
-    IdleLoop idle_loops_[kIdleLoops]{};
+    IdleEntry idle_loops_[kIdleLoops]{};
     u32 idle_count_ = 0;
 };
 
