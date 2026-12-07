@@ -93,7 +93,7 @@ void CustomChips::reset() {
     dsk_armed_ = false;
     dsk_active_.store(0);
     dsk_write_ = false;
-    dsk_end_us_ = 0;
+    dsk_end_us_.store(0);
 }
 
 void CustomChips::set_chip_memory(u8* base, u32 size) {
@@ -319,8 +319,9 @@ void CustomChips::start_disk_dma(u16 value, u64 now_us) {
         return;
     }
     dsk_write_ = (value & kDiskWrite) != 0;
-    dsk_end_us_ = now_us + u64{length} * 2;
-    dsk_active_.store(1);
+    // The end before the flag that says there is one, for other processors.
+    dsk_end_us_.store_release(now_us + u64{length} * 2);
+    dsk_active_.store_release(1);
     const u32 pointer = long_of(dskpt_);
     if (pointer >= chip_bytes_ || dsk_write_) {
         return;
@@ -350,7 +351,8 @@ void CustomChips::start_disk_dma(u16 value, u64 now_us) {
 }
 
 void CustomChips::poll_disk_dma(u64 now_us) {
-    if (dsk_active_.load() == 0 || now_us < dsk_end_us_ || dsk_active_.exchange(0) == 0) {
+    if (dsk_active_.load_acquire() == 0 || now_us < dsk_end_us_.load_acquire() ||
+        dsk_active_.exchange(0) == 0) {
         return;
     }
     intreq_.fetch_or(kDiskBlockInterrupt);

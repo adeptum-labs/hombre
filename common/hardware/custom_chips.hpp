@@ -213,9 +213,11 @@ public:
     u16 intreq() { return intreq_.load(); }
     // Raises DSKBLK for a disk read whose time has passed. From any processor.
     void poll_disk_dma(u64 now_us);
-    // When the disk read under way raises DSKBLK, ~0 for none. From the
-    // processor that started it.
-    u64 disk_dma_end_us() { return dsk_active_.load() != 0 ? dsk_end_us_ : ~0ull; }
+    // When the disk read under way raises DSKBLK, ~0 for none. From any
+    // processor.
+    u64 disk_dma_end_us() {
+        return dsk_active_.load_acquire() != 0 ? dsk_end_us_.load_acquire() : ~0ull;
+    }
     // Whether a frame's vertical blank asks for the interrupt, set by
     // software in INTREQ or raised by a frame that its handler has neither
     // cleared nor been entered for.
@@ -327,7 +329,7 @@ private:
     bool dsk_armed_;
     Relaxed<u8> dsk_active_;
     bool dsk_write_;
-    u64 dsk_end_us_;
+    Relaxed<u64> dsk_end_us_;
 };
 
 }

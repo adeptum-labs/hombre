@@ -25,8 +25,8 @@
 
 #include "../types.hpp"
 
-// A value that only changes through relaxed atomic operations. Reads and
-// writes arrive on any processor with no lock held. There is no constructor,
+// A value that only changes through atomic operations, relaxed unless named
+// otherwise. Reads and writes arrive on any processor with no lock held. There is no constructor,
 // so a device whose state is held this way stays constant initialised.
 
 namespace hombre {
@@ -37,6 +37,12 @@ public:
     T load() { return __atomic_load_n(&value_, __ATOMIC_RELAXED); }
 
     void store(T written) { __atomic_store_n(&value_, written, __ATOMIC_RELAXED); }
+
+    // For a value that tells of others: a processor that acquires what was
+    // released sees everything written before the release.
+    T load_acquire() { return __atomic_load_n(&value_, __ATOMIC_ACQUIRE); }
+
+    void store_release(T written) { __atomic_store_n(&value_, written, __ATOMIC_RELEASE); }
 
     T exchange(T written) { return __atomic_exchange_n(&value_, written, __ATOMIC_RELAXED); }
 
