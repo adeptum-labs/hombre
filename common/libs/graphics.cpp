@@ -23,6 +23,7 @@
 
 #include "graphics.hpp"
 
+#include "../hardware/custom_chips.hpp"
 #include "../hardware/video_timing.hpp"
 #include "../image/remap.hpp"
 #include "chrome_palette.hpp"
@@ -75,14 +76,19 @@ constexpr u32 gb_copinit = 38;
 // The list the system's list jumps to through COP2LC, the long frame's: a
 // program that gives the copper back writes it to COP2LC, as on an Amiga.
 constexpr u32 gb_LOFlist = 50;
-// The system's copper list is the end of a list alone: the display shows
-// the front screen while COP1LC points at it, without running it.
-// The system's copper list: as on an Amiga it ends by jumping to the list
-// COP2LC names, which is the end that follows it while the system draws.
-// A program that turns interrupts off, so that nothing writes COP2LC again,
-// can put a list of its own there and keep COP1LC at the system's.
-constexpr u16 kCopperListEnd[] = {0x008A, 0x0000, 0xFFFF, 0xFFFE};
-constexpr u32 kViewListOffset = 4;
+// The system's copper list: the display shows the front screen while
+// COP1LC points at it, without running it. As on an Amiga it points the
+// sprites at a blank one and ends by jumping to the list COP2LC names,
+// which is the end that follows it while the system draws. A program that
+// turns interrupts off, so that nothing writes COP2LC again, can put a
+// list of its own there and keep COP1LC at the system's. The two zero
+// words after the end are the blank sprite.
+constexpr u32 kSpritePointerWords = 2 * CustomChips::kSprites;
+constexpr u32 kJumpOffset = kSpritePointerWords * 4;
+constexpr u32 kViewListOffset = kJumpOffset + 4;
+constexpr u32 kBlankSpriteOffset = kViewListOffset + 4;
+constexpr u32 kCopperListBytes = kBlankSpriteOffset + 4;
+constexpr u16 kJumpToViewList[] = {0x008A, 0x0000, 0xFFFF, 0xFFFE, 0x0000, 0x0000};
 constexpr u32 gb_TextFonts = 140;
 constexpr u32 gb_DefaultFont = 154;
 // What GfxBase says of the video standard: its DisplayFlags, the size of a
@@ -3656,15 +3662,20 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     const u32 base = exec.make_native_library(kGraphicsName, kHombreLibVersion, vectors_, kVectors,
                                               this, kGfxBaseSize, slots_);
     const u32 attr = exec.alloc_mem(ndk::TextAttr_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    const u32 copinit = exec.alloc_mem(sizeof kCopperListEnd, ndk::MEMF_CHIP);
+    const u32 copinit = exec.alloc_mem(kCopperListBytes, ndk::MEMF_CHIP);
     if (base == 0 || attr == 0 || copinit == 0) {
         return false;
     }
     base_ = base;
     copinit_ = copinit;
     Bus b(m);
-    for (u32 i = 0; i < sizeof kCopperListEnd / sizeof kCopperListEnd[0]; ++i) {
-        b.w16(copinit + i * 2, kCopperListEnd[i]);
+    const u32 blank = copinit + kBlankSpriteOffset;
+    for (u32 i = 0; i < kSpritePointerWords; ++i) {
+        b.w16(copinit + i * 4, static_cast<u16>(CustomChips::SPR0PTH + i * 2));
+        b.w16(copinit + i * 4 + 2, static_cast<u16>((i & 1) != 0 ? blank : blank >> 16));
+    }
+    for (u32 i = 0; i < sizeof kJumpToViewList / sizeof kJumpToViewList[0]; ++i) {
+        b.w16(copinit + kJumpOffset + i * 2, kJumpToViewList[i]);
     }
     b.w32(base + gb_copinit, copinit);
     b.w32(base + gb_LOFlist, copinit + kViewListOffset);
@@ -4971,6 +4982,10 @@ void Graphics::disown_blitter() {
     if (exec_ != nullptr && exec_->patched(s)) {
         exec_->call_patched(s, kDisownBlitter, base_, args_of<kDisownBlitter>());
     }
+}
+
+u32 Graphics::system_blank_sprite() const {
+    return copinit_ == 0 ? 0 : copinit_ + kBlankSpriteOffset;
 }
 
 u32 Graphics::system_view_list() const {

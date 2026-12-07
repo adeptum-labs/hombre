@@ -491,6 +491,26 @@ void point_copper_at_system() {
     chips.write_word(CustomChips::COP2LCL, static_cast<u16>(view));
 }
 
+// The sprite pointers as the system's list loads them each frame.
+void point_sprites_at_blank() {
+    const u32 blank = graphics.system_blank_sprite();
+    if (blank == 0) {
+        return;
+    }
+    for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
+        amiga_hardware.custom().set_sprpt(sprite, blank);
+    }
+}
+
+// The sprites once a program has left the display: none armed, as the
+// system's sprite DMA leaves them within a frame.
+void put_sprites_away() {
+    for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
+        amiga_hardware.custom().write_word(CustomChips::SPR0CTL + sprite * 8, 0);
+    }
+    point_sprites_at_blank();
+}
+
 // LoadView: COP2LC follows the view again, the system's end, and with it
 // the system's standard comes back if the program has no list left.
 void view_loaded(void*) {
@@ -513,6 +533,7 @@ void start_system_copper() {
                                CustomChips::kCopperDma | kBitplaneDma | kBlitterDma |
                                CustomChips::kSpriteDma;
     point_copper_at_system();
+    point_sprites_at_blank();
     amiga_hardware.custom().write_word(CustomChips::DMACON, kSystemDma);
 }
 
@@ -3627,6 +3648,11 @@ void run_static_copper(const VideoNow& now) {
     finish_copper_frame();
     const u32 chip_bytes =
         machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
+    // A copper that runs here runs the system's list, which loads the
+    // sprite pointers every frame.
+    if (amiga_hardware.custom().copper_dma_on() && amiga_hardware.custom().cop1lc() != 0) {
+        point_sprites_at_blank();
+    }
     static_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
                         timing_of(now.standard), *copper_next);
     CopperFrame* const done = copper_next;
@@ -3815,6 +3841,7 @@ void chipset_tick() {
         (void)amiga_hardware.custom().run_blit(blit_words);
         if (chipset_shown && amiga_display.end_chipset_if_idle()) {
             chipset_shown = false;
+            put_sprites_away();
             display.palette_dirty = true;
             monitor_log("display: front screen back");
         }

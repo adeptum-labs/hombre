@@ -259,6 +259,9 @@ public:
     // gives the copper back points COP1LC at it.
     // helper: reads graphics' state
     u32 system_copper_list() const { return copinit_; }
+    // Two zero words in chip memory: a sprite that shows nothing, where the
+    // system's list points the sprites.
+    u32 system_blank_sprite() const;
     // The empty list the system's list jumps to through COP2LC, which COP2LC
     // names while the system draws.
     // helper: reads graphics' state

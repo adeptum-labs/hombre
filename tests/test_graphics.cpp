@@ -3603,7 +3603,7 @@ void wait_tof_waits_for_the_next_frame() {
 }
 
 // gb_copinit points at the system's copper list, in chip memory, which
-// jumps through COP2LC to the end that follows it and that gb_LOFlist
+// blanks the sprites, jumps through COP2LC to the end that follows it and that gb_LOFlist
 // names; LoadView makes its view GfxBase's ActiView and tells Hombre,
 // which points COP2LC back there.
 void load_view_and_the_system_copper_list() {
@@ -3616,18 +3616,28 @@ void load_view_and_the_system_copper_list() {
     CHECK(copinit != 0);
     CHECK(copinit < kTestChipEnd);
     CHECK_EQ(copinit, r.graphics.system_copper_list());
-    CHECK_EQ(b.r16(copinit), 0x008Au);
-    CHECK_EQ(b.r16(copinit + 4), 0xFFFFu);
-    CHECK_EQ(b.r16(copinit + 6), 0xFFFEu);
-    CHECK_EQ(r.graphics.system_view_list(), copinit + 4);
+    // SPR0PT to SPR7PT get the blank sprite, then COPJMP2.
+    const u32 blank = r.graphics.system_blank_sprite();
+    CHECK(blank < kTestChipEnd);
+    CHECK_EQ(b.r32(blank), 0u);
+    for (u32 i = 0; i < 8; ++i) {
+        CHECK_EQ(b.r16(copinit + i * 8), 0x120u + i * 4);
+        CHECK_EQ(b.r16(copinit + i * 8 + 4), 0x122u + i * 4);
+        CHECK_EQ((u32{b.r16(copinit + i * 8 + 2)} << 16) | b.r16(copinit + i * 8 + 6), blank);
+    }
+    const u32 view = copinit + 68;
+    CHECK_EQ(b.r16(copinit + 64), 0x008Au);
+    CHECK_EQ(b.r16(view), 0xFFFFu);
+    CHECK_EQ(b.r16(view + 2), 0xFFFEu);
+    CHECK_EQ(r.graphics.system_view_list(), view);
     // LOFlist names the end COP2LC holds while the system draws.
-    CHECK_EQ(b.r32(base + 50), copinit + 4);
+    CHECK_EQ(b.r32(base + 50), view);
     CHECK_EQ(b.r32(base + 34), 0u);
     b.w32(base + 50, 0);
     r.cpu().a[1] = kData;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
     CHECK_EQ(b.r32(base + 34), kData);
-    CHECK_EQ(b.r32(base + 50), copinit + 4);
+    CHECK_EQ(b.r32(base + 50), view);
     CHECK_EQ(loaded, 1u);
     r.cpu().a[1] = 0;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
