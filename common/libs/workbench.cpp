@@ -1695,6 +1695,7 @@ void Workbench::add_volume(const char* label, const char* icon_path, u8 drive) {
     // the records are looked up again before they are used.
     const u32 icon_id = icon->id;
     icon->type = kDisk;
+    icon->not_dos = drive != kNoDrive && dos_->not_dos_disk(drive);
     u32 object = icon_path != nullptr ? icon_->load_object(icon_path) : 0;
     icon = find_icon(icon_id);
     if (icon == nullptr) {
@@ -1743,13 +1744,32 @@ void Workbench::add_volume_icons() {
     add_volume(kRamDiskName, "RAM:Disk", kNoDrive);
 }
 
+// The label of the icon the drive's disk has: its volume's name, or
+// "<device>:NDOS" for a disk without a volume. False for an empty drive.
+bool Workbench::disk_label(u32 drive, char (&out)[sizeof(IconEntry::name)]) const {
+    if (dos_->has_disk(drive)) {
+        copy_text(out, sizeof out, dos_->volume_name(drive));
+        return true;
+    }
+    if (!dos_->not_dos_disk(drive)) {
+        return false;
+    }
+    copy_text(out, sizeof out, dos_->device_name(drive));
+    const u32 length = text_length(out);
+    copy_text(out + length, sizeof out - length, ":NDOS");
+    return true;
+}
+
 // The icon of the disk in a drive, when the drive holds one.
 void Workbench::add_drive_volume(u32 drive) {
-    if (!dos_->has_disk(drive)) {
+    IconEntry probe;
+    if (!disk_label(drive, probe.name)) {
         return;
     }
-    IconEntry probe;
-    copy_text(probe.name, sizeof probe.name, dos_->volume_name(drive));
+    if (dos_->not_dos_disk(drive)) {
+        add_volume(probe.name, nullptr, static_cast<u8>(drive));
+        return;
+    }
     probe.type = kDisk;
     probe.drive = static_cast<u8>(drive);
     char root[Dos::kMaxPath];
@@ -1767,9 +1787,9 @@ void Workbench::refresh_volumes() {
     bool changed = false;
     for (;;) {
         IconEntry* stale = icons_.find_if([&](const IconEntry& icon) {
+            char label[sizeof icon.name];
             return icon.owner == kRootWindow && icon.type == kDisk && icon.drive != kNoDrive &&
-                   (!dos_->has_disk(icon.drive) ||
-                    !same_ci(dos_->volume_name(icon.drive), icon.name));
+                   (!disk_label(icon.drive, label) || !same_ci(label, icon.name));
         });
         if (stale == nullptr) {
             break;
@@ -1828,6 +1848,9 @@ void Workbench::refresh_volumes() {
 // or "<device>:" of its drive when another drive holds a disk of the same
 // name.
 bool Workbench::volume_root(const IconEntry& icon, char (&out)[Dos::kMaxPath]) const {
+    if (icon.not_dos) {
+        return false;
+    }
     bool shared = false;
     if (icon.drive != kNoDrive) {
         for (u32 n = 0; n < dos_->drive_count(); ++n) {
@@ -4310,6 +4333,10 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
         }
         char dest[Dos::kMaxPath];
         if (into_icon) {
+            if (on->not_dos) {
+                show_error("cannot copy", icon.file, ERROR_NOT_A_DOS_DISK);
+                return;
+            }
             if (!icon_target_path(*to, *on, dest)) {
                 continue;
             }
@@ -4634,6 +4661,8 @@ const char* error_text(u32 error) {
         return "Object not found";
     case ERROR_NO_FREE_STORE:
         return "Not enough memory";
+    case ERROR_NOT_A_DOS_DISK:
+        return "Not a DOS disk";
     default:
         return nullptr;
     }
@@ -4897,6 +4926,10 @@ bool Workbench::open_info(u32 window_id, u32 icon_id, InfoRequest& request) {
         const IconEntry* other = find_icon(icon_id);
         show_error("cannot show", other != nullptr ? other->name : "?",
                    ERROR_OBJECT_WRONG_TYPE);
+        return false;
+    }
+    if (icon->not_dos) {
+        show_error("cannot show", icon->name, ERROR_NOT_A_DOS_DISK);
         return false;
     }
     if (!can_show_dialog() || icon->object == 0) {

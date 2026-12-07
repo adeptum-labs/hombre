@@ -1367,6 +1367,38 @@ void a_swapped_disk_changes_the_desktop() {
     CHECK(r.find_icon("Ram Disk") != Workbench::kNoIcon);
 }
 
+// A disk without a file system has an icon named after its drive, which
+// opens nothing, and goes when the disk is taken out or changed.
+void a_disk_without_a_file_system_shows_an_ndos_icon() {
+    Rig r(test_files(), build_adf("Second", false, test_files()), 1);
+    r.workbench.open_desktop();
+    CHECK(g_dos.replace_disk(1, nullptr, true));
+    r.workbench.refresh_volumes();
+    CHECK_EQ(r.find_icon("Second"), Workbench::kNoIcon);
+    const u32 ndos = r.find_icon("DF1:NDOS");
+    CHECK(ndos != Workbench::kNoIcon);
+    r.workbench.refresh_volumes();
+    CHECK_EQ(r.find_icon("DF1:NDOS"), ndos);
+    r.workbench.open_icon(0, ndos);
+    CHECK_EQ(r.find_window("DF1:NDOS:"), Workbench::kNoWindow);
+    CHECK_EQ(r.find_window("DF1:"), Workbench::kNoWindow);
+
+    std::vector<u8> third = build_adf("Third", false, test_files());
+    AdfVolume third_volume{};
+    CHECK(adf_mount(third.data(), third.size(), third_volume) == FsError::Ok);
+    CHECK(g_dos.replace_disk(1, &third_volume));
+    r.workbench.refresh_volumes();
+    CHECK_EQ(r.find_icon("DF1:NDOS"), Workbench::kNoIcon);
+    CHECK(r.find_icon("Third") != Workbench::kNoIcon);
+
+    CHECK(g_dos.replace_disk(1, nullptr, true));
+    r.workbench.refresh_volumes();
+    CHECK(r.find_icon("DF1:NDOS") != Workbench::kNoIcon);
+    CHECK(g_dos.replace_disk(1, nullptr));
+    r.workbench.refresh_volumes();
+    CHECK_EQ(r.find_icon("DF1:NDOS"), Workbench::kNoIcon);
+}
+
 // The DiskObject an AppIcon shows stays when the system monitor ends the
 // program it came from: the Workbench still draws it.
 void an_app_icons_object_outlives_an_ended_program() {
@@ -7498,6 +7530,7 @@ int main() {
     reply_unloads_the_seglist_and_unlocks();
     a_project_starts_its_default_tool();
     a_swapped_disk_changes_the_desktop();
+    a_disk_without_a_file_system_shows_an_ndos_icon();
     a_bare_default_tool_is_found_on_the_command_path();
     a_leading_slash_default_tool_is_in_the_parent_drawer();
     app_registrations_add_and_remove();

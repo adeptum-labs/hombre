@@ -144,6 +144,8 @@ public:
         // A disk icon of a floppy or a hard disk partition: the drive it is
         // in; kNoDrive otherwise.
         u8 drive = kNoDrive;
+        // The disk in the drive has no volume, so the icon opens nothing.
+        bool not_dos = false;
     };
 
     // What a click did to the icons of its window.
@@ -840,6 +842,7 @@ private:
     u8 plain_type(const char* path, bool is_dir) const;
     void add_volume(const char* label, const char* icon_path, u8 drive);
     void add_drive_volume(u32 drive);
+    bool disk_label(u32 drive, char (&out)[sizeof(IconEntry::name)]) const;
     bool volume_root(const IconEntry& icon, char (&out)[Dos::kMaxPath]) const;
     void fill_drawer(DrawerWindow& drawer);
     void place_icons(const DrawerWindow& drawer);
