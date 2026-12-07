@@ -430,16 +430,23 @@ TimerIrq apic_handle_timer_irq() {
     return {tick, slice_end};
 }
 
-void apic_slow_timer() {
-    constexpr u32 kSlower = kApicTimerHz / kApicSlowTimerHz;
-    const u32 slow_count = calibrated_initial_count > kApicMaxInitialCount / kSlower
+void apic_slow_timer_to(u32 hz) {
+    if (!timer_running || calibrated_initial_count == 0 || hz == 0 || hz > kApicTimerHz) {
+        return;
+    }
+    const u32 slowness = kApicTimerHz / hz;
+    const u32 slow_count = calibrated_initial_count > kApicMaxInitialCount / slowness
                                ? kApicMaxInitialCount
-                               : calibrated_initial_count * kSlower;
+                               : calibrated_initial_count * slowness;
     // The timer's interrupt changes its pace too.
     const u64 flags = irq_save();
     LapicTimer timer;
     this_cpu().pace.slow(timer, calibrated_initial_count, slow_count);
     irq_restore(flags);
+}
+
+void apic_slow_timer() {
+    apic_slow_timer_to(kApicSlowTimerHz);
 }
 
 void apic_resume_timer() {

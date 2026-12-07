@@ -690,6 +690,16 @@ Framebuffer start_sad_disk(const BootInfo& info) {
     return fb;
 }
 
+// Waits one frame of the sad disk. Nothing but the monitor's window needs a
+// tick meanwhile, so core 0's may come slow while it is not over the screen.
+void sad_disk_wait_frame() {
+    if (!boot_monitor::covered()) {
+        apic_slow_timer_to(kApicIdleTimerHz);
+    }
+    sleep_us(kSadDiskFrameUs);
+    apic_resume_timer();
+}
+
 // One frame of the sad disk, which the monitor's window and the boot log
 // take turns to replace. The count of frames tells the monitor the boot still
 // runs.
@@ -777,7 +787,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
     constexpr u32 kFramesPerPoll = media_poll_us / kSadDiskFrameUs;
     for (u32 frame = 0;; ++frame) {
         sad_disk_frame(fb, frame);
-        sleep_us(kSadDiskFrameUs);
+        sad_disk_wait_frame();
         boot_disk_poll(nullptr);
         follow_waiting_drives(phys_pages, drives, changes);
         if (frame % kFramesPerPoll == 0) {
@@ -1231,7 +1241,7 @@ void boot_disk_halt(const BootInfo& info) {
     boot_monitor::start(info);
     for (u32 frame = 0;; ++frame) {
         sad_disk_frame(fb, frame);
-        sleep_us(kSadDiskFrameUs);
+        sad_disk_wait_frame();
         boot_disk_poll(nullptr);
     }
 }

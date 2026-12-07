@@ -658,6 +658,22 @@ void drop_requests_of_removes_only_that_tasks_requests() {
     CHECK_EQ(g_exec.get_message(port), 0u);
 }
 
+// exec knows when the device's first request is due, and that it has none.
+void next_deadline_follows_the_requests() {
+    Rig r;
+    r.host.now_us = 1000;
+    CHECK_EQ(g_exec.next_deadline_us(), ~u64{0});
+
+    u32 port = 0;
+    const u32 req = make_timer_request(r, port);
+    send_timer_request(r, req, 3000);
+    CHECK_EQ(g_exec.next_deadline_us(), 4000u);
+
+    r.m.cpu.a[1] = req;
+    CHECK_EQ(r.call_exec(exec_lvo::AbortIO), ExitReason::Returned);
+    CHECK_EQ(g_exec.next_deadline_us(), ~u64{0});
+}
+
 void expire_timers_replies_while_the_run_has_ended() {
     Rig r;
     r.host.now_us = 0;
@@ -742,6 +758,7 @@ int main() {
     readeclock_follows_the_standard();
     timer_queue_remove_task_keeps_other_tasks();
     drop_requests_of_removes_only_that_tasks_requests();
+    next_deadline_follows_the_requests();
     expire_timers_replies_while_the_run_has_ended();
     a_reply_to_a_freed_port_does_not_change_the_run_state();
     an_unreadable_reply_port_is_logged_and_dropped();

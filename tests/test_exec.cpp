@@ -8069,6 +8069,59 @@ void every_registered_timer_hook_runs() {
     CHECK(g_exec.has_pending_timers());
 }
 
+struct DeadlineProbe {
+    FakeHostState* host = nullptr;
+    u64 first = 0;
+    u32 calls = 0;
+};
+
+bool probe_deadline_idle(void* ctx) {
+    DeadlineProbe& p = *static_cast<DeadlineProbe*>(ctx);
+    if (p.calls++ == 0) {
+        p.first = g_exec.next_deadline_us();
+    }
+    p.host->now_us += 1000;
+    return false;
+}
+
+// The earliest deadline a device and a sleeping task wait for is the
+// smaller of the two, and none is left once both have passed.
+void next_deadline_takes_sleepers_and_timer_requests() {
+    Rig r;
+    FakeHostState host{};
+    DeadlineProbe probe{&host, 0, 0};
+    host.on_idle = probe_deadline_idle;
+    host.on_idle_ctx = &probe;
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+    TimerDevice timer;
+    CHECK(timer.init(r.m, g_exec));
+
+    CHECK_EQ(g_exec.next_deadline_us(), ~u64{0});
+    CHECK_EQ(r.exec(exec_lvo::CreateMsgPort), ExitReason::Halt);
+    const u32 port = r.cpu().d[0];
+    r.cpu().a[0] = port;
+    r.cpu().d[0] = TR_SIZE;
+    CHECK_EQ(r.exec(exec_lvo::CreateIORequest), ExitReason::Halt);
+    const u32 req = r.cpu().d[0];
+    r.cpu().a[0] = r.str(kNames + 0x100, "timer.device");
+    r.cpu().d[0] = UNIT_MICROHZ;
+    r.cpu().a[1] = req;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::OpenDevice), ExitReason::Halt);
+    r.put16(req + io_Command, TR_ADDREQUEST);
+    r.put32(req + TR_TIME, 0);
+    r.put32(req + TR_TIME + 4, 4000);
+    r.cpu().a[1] = req;
+    CHECK_EQ(r.exec(exec_lvo::SendIO), ExitReason::Halt);
+    CHECK_EQ(g_exec.next_deadline_us(), 4000u);
+
+    r.cpu().exit = ExitReason::None;
+    g_exec.sleep_us(5000);
+    CHECK_EQ(probe.first, 4000u);
+    CHECK_EQ(g_exec.next_deadline_us(), ~u64{0});
+}
+
 void every_registered_drop_hook_sees_a_removed_task() {
     Rig r;
     FakeHostState host{};
@@ -9930,6 +9983,7 @@ int main() {
     nested_runs_stop_when_the_host_stack_runs_short();
     timer_requests_of_a_removed_task_are_dropped();
     every_registered_timer_hook_runs();
+    next_deadline_takes_sleepers_and_timer_requests();
     every_registered_drop_hook_sees_a_removed_task();
     yield_in_native_and_per_task_state();
     a_yield_at_the_end_of_a_slice_polls_the_devices();

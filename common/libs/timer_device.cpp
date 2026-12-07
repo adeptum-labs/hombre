@@ -77,6 +77,11 @@ struct TimerOps {
         return false;
     }
 
+    static u64 next_due_hook(void* ctx) {
+        const u64 next = of(ctx).queue_.next_deadline();
+        return next != 0 ? next : ~u64{0};
+    }
+
     static void complete_now(TimerDevice& t, Bus& b, u32 io_raw, u8 flags, i8 err) {
         b.w8(io_raw + io_Error, static_cast<u8>(err));
         if (!b.ok()) {
@@ -427,7 +432,8 @@ bool TimerDevice::init(Machine& m, Exec& exec) {
         base_ = 0;
         return false;
     }
-    exec.set_timer_hook(TimerHook{TimerOps::expire_hook, TimerOps::has_pending_hook, this});
+    exec.set_timer_hook(TimerHook{TimerOps::expire_hook, TimerOps::has_pending_hook, this,
+                                  TimerOps::next_due_hook});
     exec.set_timer_drop_hook(TimerOps::drop_hook, this);
     return true;
 }

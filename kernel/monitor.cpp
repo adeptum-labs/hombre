@@ -850,6 +850,10 @@ bool monitor_chipset_figures_wanted() {
     return figures_wanted;
 }
 
+bool monitor_window_open() {
+    return __atomic_load_n(&open, __ATOMIC_RELAXED);
+}
+
 bool monitor_reserve_task(u32 slot) {
     return cpu_meter.reserve(slot);
 }

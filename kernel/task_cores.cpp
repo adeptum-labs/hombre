@@ -101,10 +101,15 @@ bool halt(void*, const u32* kicks, u32 seen) {
 
 void slow_tick(void*, bool slow) {
     // The meter hears of slow ticks from before they start until after they
-    // end.
+    // end. The boot processor keeps a rate the devices it polls can live
+    // with; a halted one that only a kick is to end needs no tick.
     if (slow) {
         monitor_core_slowed(true);
-        apic_slow_timer();
+        if (this_cpu().cpu_id == 0) {
+            apic_slow_timer_to(kApicIdleTimerHz);
+        } else {
+            apic_slow_timer();
+        }
     } else {
         apic_resume_timer();
         monitor_core_slowed(false);

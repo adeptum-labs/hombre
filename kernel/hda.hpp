@@ -192,6 +192,9 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages);
 // True once hda_init has started the stream.
 bool hda_ready();
 
+// True while the output stream runs: playing, or the silence that stops it.
+bool hda_stream_running();
+
 // Stops the stream and the command rings and leaves the controller in
 // reset, so it reads and writes no memory from then on, for a warm restart:
 // the next kernel's hda_init resets it again. Does nothing without one.

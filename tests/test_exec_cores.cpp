@@ -184,6 +184,7 @@ public:
         h.slow_tick = slow_tick;
         h.park = park;
         h.no_answer = no_answer;
+        h.may_slow_first = may_slow_first;
         return h;
     }
 
@@ -241,6 +242,11 @@ public:
     bool parked[Scheduler::kMaxCores]{};
     bool slice_ended[Scheduler::kMaxCores]{};
     bool input = false;  // whether input can come, as a halt answers
+    // What the first processor's halt is told when it asks whether its tick
+    // may come slow, and how often it was asked and what it heard.
+    std::function<bool(bool)> may_slow;
+    u32 slow_asks = 0;
+    bool last_all_idle = false;
     u64 now_us = 0;
     // Run once, in the next halt before it looks at the kicks, in the next
     // halt for the lock before it looks whether it is still noted, in the
@@ -392,6 +398,14 @@ private:
         HOST_CHECK(core == t_core);
         HOST_CHECK(!of(ctx).slow[core]);
         of(ctx).park_core(core);
+    }
+    static bool may_slow_first(void* ctx, bool all_idle) {
+        Processors& p = of(ctx);
+        HOST_CHECK(t_core == 0);
+        HOST_CHECK(p.lock.held_by(t_core));
+        ++p.slow_asks;
+        p.last_all_idle = all_idle;
+        return p.may_slow ? p.may_slow(all_idle) : false;
     }
     // Changed only without the lock, and only to the other rate. A processor
     // that is slowed goes to nothing but its halt.
@@ -2365,6 +2379,54 @@ void a_halt_until_a_kick_has_a_slow_tick() {
     CHECK(g_exec.yield_in_native());
     CHECK_EQ(t_core, 1u);
     CHECK(!m.cores.slow[1]);
+    CHECK_EQ(m.cores.slowings[0], 0u);
+}
+
+// The first processor's tick comes slow while every processor waits and the
+// host lets it, and has its rate again before it takes the lock.
+void the_first_processor_slows_with_every_processor_idle() {
+    CoresRig m;
+    m.cores.may_slow = [](bool all_idle) { return all_idle; };
+    CHECK(m.cores.go(1));  // takes nothing, and halts for a kick
+    CHECK(m.cores.halted[1]);
+    CHECK(m.cores.slow[1]);
+    CHECK_EQ(m.cores.slow_asks, 0u);  // the others take their own rate
+
+    bool all_idle_seen = false;
+    m.cores.before_halt = [&] {
+        CHECK_EQ(t_core, 0u);
+        CHECK(m.cores.slow[0]);
+        all_idle_seen = m.cores.last_all_idle;
+        m.cores.interrupted = true;
+    };
+    CHECK(g_exec.idle_unlocked());
+    CHECK(all_idle_seen);
+    CHECK_EQ(m.cores.slow_asks, 1u);
+    CHECK(!m.cores.slow[0]);
+    CHECK_EQ(m.cores.slowings[0], 1u);
+}
+
+// A processor still at work keeps the first one's tick at its normal rate.
+void the_first_processor_keeps_its_tick_while_another_works() {
+    CoresRig m;
+    m.cores.may_slow = [](bool all_idle) { return all_idle; };
+    m.cores.before_halt = [&] { m.cores.interrupted = true; };
+    CHECK(g_exec.idle_unlocked());
+    CHECK_EQ(m.cores.slow_asks, 1u);
+    CHECK(!m.cores.last_all_idle);
+    CHECK_EQ(m.cores.slowings[0], 0u);
+}
+
+// The host decides: with every processor idle it may still keep the tick for
+// what only it looks after.
+void the_first_processor_keeps_its_tick_when_the_host_says_so() {
+    CoresRig m;
+    m.cores.may_slow = [](bool) { return false; };
+    CHECK(m.cores.go(1));
+    CHECK(m.cores.slow[1]);
+    m.cores.before_halt = [&] { m.cores.interrupted = true; };
+    CHECK(g_exec.idle_unlocked());
+    CHECK(m.cores.last_all_idle);
     CHECK_EQ(m.cores.slowings[0], 0u);
 }
 
@@ -5403,6 +5465,9 @@ int main() {
     idle_unlocked_drops_the_lock_around_the_halt();
     idle_unlocked_expires_the_timers();
     a_halt_until_a_kick_has_a_slow_tick();
+    the_first_processor_slows_with_every_processor_idle();
+    the_first_processor_keeps_its_tick_while_another_works();
+    the_first_processor_keeps_its_tick_when_the_host_says_so();
     a_kick_as_the_tick_slows_leaves_it_normal();
     a_slow_halt_with_no_input_to_come_ends_at_an_interrupt();
     an_idle_processor_stays_halted_until_kicked();

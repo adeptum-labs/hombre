@@ -37,6 +37,8 @@ inline constexpr u8 kApicSpuriousVector = 0xFF;
 inline constexpr u32 kApicTimerHz = 1000;
 // The rate of the timer while a CPU's halt needs no tick.
 inline constexpr u32 kApicSlowTimerHz = 10;
+// The rate of the boot CPU's timer while the whole machine is idle.
+inline constexpr u32 kApicIdleTimerHz = 100;
 inline constexpr u64 kApicReschedTicks = 4;
 
 inline void irq_enable() {
@@ -121,9 +123,10 @@ struct TimerIrq {
 // time slice, or tells an early wake that is no tick; sends EOI either way.
 TimerIrq apic_handle_timer_irq();
 
-// apic_slow_timer slows the calling CPU's running timer to kApicSlowTimerHz.
+// apic_slow_timer_to slows the calling CPU's running timer to hz.
 // apic_resume_timer has it go on at kApicTimerHz, first with what was left of
 // the period the slowing cut short.
+void apic_slow_timer_to(u32 hz);
 void apic_slow_timer();
 void apic_resume_timer();
 

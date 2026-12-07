@@ -132,6 +132,9 @@ void monitor_log(const char* text);
 // drawn beside its picture.
 bool monitor_chipset_figures_wanted();
 
+// Whether the monitor's window is open and covers the screen.
+bool monitor_window_open();
+
 // The theme the monitor opens with, until the user picks another.
 void monitor_set_theme(chrome::Theme theme);
 

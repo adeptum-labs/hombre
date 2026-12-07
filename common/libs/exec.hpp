@@ -490,6 +490,11 @@ struct TaskHost {
     // as Paula's DMA and audio.device's interrupts do. Holding the lock.
     // Optional.
     void (*forbidden_poll)(void* ctx) = nullptr;
+    // Whether the first processor may slow its tick to the idle rate before
+    // this halt, all_idle true when every processor waits: nothing may need
+    // the tick sooner. Asked with the lock held, by the first processor
+    // alone. Optional.
+    bool (*may_slow_first)(void* ctx, bool all_idle) = nullptr;
 };
 
 // What the watch on a long Forbid asks the kernel, which knows the windows
@@ -519,6 +524,8 @@ struct TimerHook {
     void (*expire)(void* ctx, u64 now_us) = nullptr;
     bool (*has_pending)(void* ctx) = nullptr;
     void* ctx = nullptr;
+    // The earliest moment a request of the device waits for, ~0 for none.
+    u64 (*next_due_us)(void* ctx) = nullptr;
 };
 
 // Loads a file the way dos LoadSeg does and hands back its seglist BPTR.
@@ -1094,6 +1101,10 @@ public:
     // True when a task is sleeping in sleep_us or the timer hook reports
     // pending requests.
     bool has_pending_timers() const;  // helper: reads exec's state
+
+    // The earliest moment a sleeping task or a timer hook waits for, ~0 for
+    // none. With the lock held.
+    u64 next_deadline_us() const;  // helper: reads exec's state
 
     // Blocks the current task in the scheduler for at least us microseconds
     // (returns at once when us == 0 or no clock is wired, or with an exit

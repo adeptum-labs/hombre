@@ -34,6 +34,7 @@
 #include "../common/hardware/amiga_hardware.hpp"
 #include "../common/hardware/copper.hpp"
 #include "../common/hardware/rom_image.hpp"
+#include "../common/idle_pace.hpp"
 #include "../common/libs/audio_device.hpp"
 #include "../common/libs/battclock_resource.hpp"
 #include "../common/libs/clicktab.hpp"
@@ -1487,6 +1488,27 @@ bool sound_to_play() {
     return hardware_sound_playing();
 }
 
+// What the machine looks like to the question whether the boot processor's
+// tick may come slow.
+IdleQuiet idle_quiet(bool all_idle) {
+    IdleQuiet quiet{};
+    quiet.all_cores_idle = all_idle;
+    quiet.display_taken = m68k_display_taken();
+    quiet.sound = sound_to_play() || hda_stream_running();
+    quiet.interrupts_owned = __atomic_load_n(&interrupt_owner, __ATOMIC_RELAXED) != 0;
+    quiet.monitor_open = monitor_window_open();
+    quiet.keys_held = usb_keys_held();
+    quiet.now_us = clock_us();
+    quiet.last_input_us = usb_input_last_us();
+    quiet.next_deadline_us = exec.next_deadline_us();
+    return quiet;
+}
+
+// Asked by the first processor before a halt of its own, with the lock held.
+bool may_slow_first(void*, bool all_idle) {
+    return boot_tick_may_slow(idle_quiet(all_idle));
+}
+
 // The sound card asks for frames as it plays them. Without one,
 // audio.device still plays in real time, its frames dropped, so programs
 // waiting for their sounds to end go on.
@@ -1675,7 +1697,18 @@ void task_host_forbidden_poll(void*) {
 
 bool hook_trampoline(void*) {
     task_host_poll(nullptr);
+    // With one processor every task waits in this halt; the tick may come
+    // slow when nothing on the machine needs it sooner.
+    const bool slow = apic_active() && boot_tick_may_slow(idle_quiet(true));
+    if (slow) {
+        monitor_core_slowed(true);
+        apic_slow_timer_to(kApicIdleTimerHz);
+    }
     idle_wait();
+    if (slow) {
+        apic_resume_timer();
+        monitor_core_slowed(false);
+    }
     // Without a keyboard nothing could stop a blocked program: let the run end.
     return usb_keyboard_status() == UsbStatus::Ready;
 }
@@ -2529,6 +2562,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                   &task_host_now_us,     nullptr};
     host.reserve = &task_host_reserve;
     host.forbidden_poll = &task_host_forbidden_poll;
+    host.may_slow_first = &may_slow_first;
     // With more processors than the boot one, the tasks run on all of them.
     const u32 cores = task_cores_prepare(task_stacks, &core_entry);
     if (cores > 1) {

@@ -702,6 +702,10 @@ bool hda_ready() {
     return hda.ready;
 }
 
+bool hda_stream_running() {
+    return hda.ready && hda.gate.running();
+}
+
 bool hda_quiesce() {
     hda.ready = false;
     volatile u8* regs = hda.regs;

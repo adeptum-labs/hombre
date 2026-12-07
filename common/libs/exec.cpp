@@ -7028,6 +7028,18 @@ bool Exec::has_pending_timers() const {
     return false;
 }
 
+u64 Exec::next_deadline_us() const {
+    u64 next = sleep_head_ >= 0 ? tasks_[sleep_head_].sleep_deadline_us : ~u64{0};
+    for (const TimerHook& h : timer_hooks_) {
+        if (h.next_due_us == nullptr) {
+            continue;
+        }
+        const u64 due = h.next_due_us(h.ctx);
+        next = due < next ? due : next;
+    }
+    return next;
+}
+
 void Exec::expire_timers() {
     const SchedBusy busy(*this);
     if (m_ == nullptr || base_ == 0 || task_host_.now_us == nullptr) {
@@ -9693,9 +9705,15 @@ bool Exec::idle_core(bool may_switch) {
     // out, so only it can carry out what is asked of it meanwhile. One that
     // keeps its task may resume it itself, which kicks nobody.
     const bool stays = may_switch && me != 0 && !task_host_.lock->owned_by(me);
+    // The first processor's tick keeps the devices and the display going;
+    // it comes slow only while every processor waits and none of that is
+    // needed before the slow tick.
+    const u32 all = cores() >= 32 ? ~0u : (1u << cores()) - 1;
+    const bool all_idle = ((idle_cores_ | (1u << me)) & all) == all;
+    const bool slowed = task_host_.slow_tick != nullptr &&
+        (stays || (me == 0 && task_host_.may_slow_first != nullptr &&
+                   task_host_.may_slow_first(task_host_.ctx, all_idle)));
     release_core();
-    // Such a halt has no use for the ticks.
-    const bool slowed = stays && task_host_.slow_tick != nullptr;
     if (slowed) {
         task_host_.slow_tick(task_host_.ctx, true);
     }
