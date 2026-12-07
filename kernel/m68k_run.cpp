@@ -207,8 +207,9 @@ constinit RawKeyTracker raw_tracker{};
 constinit u8 raw_mouse_buttons = 0;
 
 // The chip set's display: the copper's last whole frame, the frame it was
-// run for and its standard, whether that frame is drawn and when it came,
-// the rows its drawing has still to look at, whether the window is the
+// run for and its standard; which frame the drawing follows, the one the
+// copper runs through or that last whole one, with the rows it has still to
+// look at, and when the frame drawn came; whether the window is the
 // overscan one, and whether the display shows it; and the frame the copper
 // runs through now, with its number and standard. The tick of the boot
 // processor alone touches these. The frames and the tracker, too large for
@@ -219,9 +220,8 @@ constinit CopperFrame* copper_next = nullptr;
 constinit WindowTracker* copper_window = nullptr;
 constinit u64 copper_frame_number = ~0ull;
 constinit VideoStandard copper_standard = VideoStandard::Ntsc;
-constinit bool copper_drawn = true;
+constinit FrameDraw copper_draw{};
 constinit u64 copper_frame_ready_us = 0;
-constinit RowSweep copper_sweep{};
 constinit bool copper_overscan = false;
 constinit bool chipset_shown = false;
 // What the chip set's display costs: the span being counted, when it began,
@@ -3536,14 +3536,17 @@ bool chipset_wanted() {
     return machine_owns_display || program_copper_running();
 }
 
-// The frame in copper_frame is one yet to draw.
-void new_frame_to_draw() {
-    chipset_meter.frame_ready(!copper_drawn);
-    copper_drawn = false;
-    copper_frame_ready_us = clock_us();
+// Counts a frame that became the one drawn, and when it did.
+void note_frame_change(FrameDraw::Change change) {
+    if (change.ready) {
+        chipset_meter.frame_ready(change.undrawn);
+        copper_frame_ready_us = clock_us();
+    }
 }
 
-// Makes the frame the copper ran the one to draw.
+// Makes the frame the copper ran the one to draw. A frame drawn as the beam
+// passed goes on as a whole one from the row the beam stopped at, or from
+// its top in the overscan window it turned out to need.
 void finish_copper_frame() {
     if (!copper_beam.started()) {
         return;
@@ -3553,10 +3556,11 @@ void finish_copper_frame() {
     copper_next = copper_frame;
     copper_frame = done;
     copper_frame_number = copper_beam_frame;
+    const DisplayWindow before = display_window(copper_standard, copper_overscan);
     copper_standard = copper_beam_standard;
     copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
-    new_frame_to_draw();
-    copper_sweep.restart(display_window(copper_standard, copper_overscan).height);
+    const DisplayWindow window = display_window(copper_standard, copper_overscan);
+    note_frame_change(copper_draw.finished(window.height, window == before));
 }
 
 // The copper goes on through its frame up to the beam, a tick's lines at a
@@ -3596,8 +3600,8 @@ void run_static_copper(const VideoNow& now) {
     copper_frame_number = now.frames;
     copper_standard = now.standard;
     copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
-    new_frame_to_draw();
-    copper_sweep.restart(display_window(copper_standard, copper_overscan).height);
+    note_frame_change(
+        copper_draw.finished(display_window(copper_standard, copper_overscan).height, false));
     copper_beam_frame = now.frames;
     copper_beam_standard = now.standard;
 }
@@ -3613,38 +3617,53 @@ void run_static_copper(const VideoNow& now) {
 constexpr DrawPace kChipsetDrawPace{300, 750};
 
 // Draws the window's lines the frame changed, all of them when whole, as
-// long as kChipsetDrawPace lets the tick: the sweep goes on from the row
-// the last tick, or the last frame, stopped at. True once every row is
-// done.
+// long as kChipsetDrawPace lets the tick. While the drawing follows the
+// frame the copper runs through, those are the rows of its first
+// beam_lines lines, which the beam has left, from its top; otherwise the
+// last whole frame's, the sweep going on from the row the last tick, or the
+// last frame, stopped at.
 template <typename Put>
-bool draw_copper_lines(Put put, bool whole) {
+void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
     if (whole) {
         copper_window->invalidate();
-        copper_sweep.restart(window.height);
+        copper_draw.redraw(window.height);
     }
-    // The pace has every row looked at by three quarters of the frame: the
-    // rows that changed may all come last in the sweep, after rows that
-    // cost little, and the ticks left then catch up at the ceiling.
-    const u64 now_us = clock_us();
-    const u64 elapsed_us = now_us > copper_frame_ready_us ? now_us - copper_frame_ready_us : 0;
-    const u32 due = rows_due(window.height, elapsed_us, 1000000 / kApicTimerHz,
-                             750000 / timing_of(copper_standard).vblank_hz);
+    const bool running = copper_draw.source() == FrameDraw::Source::Running;
+    // Lines below beam_lines no processor changes any more, though the
+    // copper may be run on over the rest meanwhile.
+    const CopperFrame& frame = running ? *copper_next : *copper_frame;
+    u32 final_rows = window.height;
+    u32 due = window.height;
+    if (running) {
+        // A row is due as soon as the beam has left it.
+        const u32 past = beam_lines > window.first_line ? beam_lines - window.first_line : 0;
+        final_rows = past < window.height ? past : window.height;
+        due = final_rows;
+    } else {
+        // The pace has every row looked at by three quarters of the frame:
+        // the rows that changed may all come last in the sweep, after rows
+        // that cost little, and the ticks left then catch up at the ceiling.
+        const u64 now_us = clock_us();
+        const u64 elapsed_us =
+            now_us > copper_frame_ready_us ? now_us - copper_frame_ready_us : 0;
+        due = rows_due(window.height, elapsed_us, 1000000 / kApicTimerHz,
+                       750000 / timing_of(copper_standard).vblank_hz);
+    }
     // The boot processor's tick alone draws: the row stays off its stack.
     static u32 pixels[kMaxWindowColumns];
     const u64 from = __builtin_ia32_rdtsc();
-    while (!copper_sweep.done() &&
-           keeps_drawing(clock_ticks_to_us(__builtin_ia32_rdtsc() - from), copper_sweep.looked(),
-                         due, kChipsetDrawPace)) {
-        const u32 row = copper_sweep.next();
-        const CopperLine& line = copper_frame->line[window.first_line + row];
-        const BitplaneLine& planes = copper_frame->bitplanes[window.first_line + row];
+    u32 row = 0;
+    while (keeps_drawing(clock_ticks_to_us(__builtin_ia32_rdtsc() - from), copper_draw.looked(),
+                         due, kChipsetDrawPace) &&
+           copper_draw.next(final_rows, row)) {
+        const CopperLine& line = frame.line[window.first_line + row];
+        const BitplaneLine& planes = frame.bitplanes[window.first_line + row];
         if (copper_window->changed(row, line, planes)) {
             window_row(line, planes, window, pixels);
             chipset_meter.row_drawn(put(row, pixels));
         }
     }
-    return copper_sweep.done();
 }
 
 // The video standard BEAMCON0's PAL bit picks while a program has the
@@ -3765,6 +3784,7 @@ void chipset_tick() {
         }
         if (!chipset_shown) {
             copper_frame_number = ~0ull;
+            copper_draw.reset();
             copper_beam = CopperBeam{};
             blit_shadow.clear();
             copper_beam_frame = ~0ull;
@@ -3784,28 +3804,38 @@ void chipset_tick() {
         return;
     }
     const u64 copper_from = __builtin_ia32_rdtsc();
-    if (program_copper_running()) {
+    const bool beam = program_copper_running();
+    if (beam) {
         run_copper(now);
     } else {
         run_static_copper(now);
     }
+    // Read under the lock: another processor may run the copper on, but only
+    // over later lines. A copper stopped in the middle of its frame leaves
+    // the lines it ran final until the frame ends.
+    const bool beam_frame = copper_beam.started() && copper_beam_standard == copper_standard;
+    const u32 beam_lines = beam_frame ? copper_beam.lines_done() : 0;
     chipset_meter.copper_took(__builtin_ia32_rdtsc() - copper_from);
     copper_beam_lock.unlock(saved);
     // A list that wrote INTREQ reaches the program now, not a tick later.
     post_program_interrupt();
     place_display_task(display_task());
-    if (copper_drawn || copper_frame_number == ~0ull) {
+    if (copper_frame_number == ~0ull) {
         return;
     }
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
-    bool done = false;
+    if (beam && beam_frame) {
+        note_frame_change(copper_draw.follow(window.height));
+    }
+    if (copper_draw.drawn()) {
+        return;
+    }
     const u64 draw_from = __builtin_ia32_rdtsc();
     const bool drew = amiga_display.draw_chipset_if_idle(
         window.columns(), window.height, window.width,
-        [&done](auto put, bool whole) { done = draw_copper_lines(put, whole); });
+        [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); });
     chipset_meter.draw_took(__builtin_ia32_rdtsc() - draw_from);
-    copper_drawn = drew && done;
-    if (copper_drawn) {
+    if (copper_draw.drawn()) {
         chipset_meter.frame_drawn();
     }
     if (drew && !chipset_shown) {
