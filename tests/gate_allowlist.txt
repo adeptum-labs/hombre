@@ -14,7 +14,7 @@ call_native	common/m68k_jit.cpp	1	the one place a native runs from C++, and the 
 call_native	common/m68k_jit.hpp	1	the one place a native runs from C++, and the Jit itself
 fill_with_native	common/libs/exec.cpp	2	builds a new table
 fill_with_native	common/libs/native.hpp	1	builds a new table
-free_bytes	common/libs/exec.cpp	12	exec's own count and the monitor's figures
+free_bytes	common/libs/exec.cpp	17	exec's own count and the monitor's figures
 free_bytes	common/libs/exec.hpp	2	exec's own count and the monitor's figures
 free_bytes	kernel/m68k_run.cpp	2	exec's own count and the monitor's figures
 kJmpAbsL	common/libs/exec.cpp	5	write_vector, MakeFunctions and the readers of jump vectors

@@ -601,6 +601,14 @@ public:
     // memory. False if it does not, or if it is too small.
     // helper: sets Hombre up
     bool init(m68k::Machine& m, u32 free_start, u32 chip_end, u32 fast_end);
+    // For a program that takes the memory MemList names as its own, from a
+    // region's header on, as one from a boot block may: moves the header of
+    // the region that holds ExecBase past what is allocated in it, so that
+    // MemList names only the free memory at its end. What lies below stays
+    // allocated, can be freed and is allocated from after the other
+    // regions. Nothing happens with ExecBase in chip memory.
+    // helper: sets a boot block's program up
+    void hide_system_memory();
 
     u32 exec_base() const { return base_; }  // helper: reads exec's state
 
@@ -1719,7 +1727,8 @@ private:
     m68k::Machine* m_ = nullptr;
     u32 base_ = 0;
     static constexpr u32 kMaxRegions = 8;
-    Region regions_[kMaxRegions]{};  // in MemList order
+    // In MemList order, then the part hide_system_memory took off it.
+    Region regions_[kMaxRegions]{};
     u32 region_count_ = 0;
     // Below it lie the vectors, the Jit's stubs and the boot stack.
     u32 free_start_ = 0;

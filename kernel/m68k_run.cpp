@@ -3520,6 +3520,8 @@ static void boot_task_body(void* arg) {
     machine.cpu.a[7] = stack_top;
     machine.cpu.sr = 0;
     machine.cpu.exit = ExitReason::None;
+    // The program may take the memory it finds in MemList as its own.
+    exec.hide_system_memory();
     ExitReason why = jit.call_guest(buffer + 12, block_budget);
     // A boot block that returns 0 with an address in A0 goes on there.
     if (why == ExitReason::Returned && machine.cpu.d[0] == 0 && machine.cpu.a[0] != 0) {

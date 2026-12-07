@@ -4737,6 +4737,64 @@ bool Exec::make_region(Bus& b, u32 from, u32 until, u32 attributes, u8 priority)
     return b.ok();
 }
 
+void Exec::hide_system_memory() {
+    const u32 at = m_ == nullptr ? region_count_ : region_holding(base_, 1);
+    if (at >= region_count_ || (regions_[at].attributes & MEMF_CHIP) != 0 ||
+        region_count_ == kMaxRegions) {
+        return;
+    }
+    Region& system = regions_[at];
+    GuestMemory& mem = m_->mem;
+    // The last free chunk, and the link that leads to it.
+    u32 link = system.header + MH_FIRST;
+    u32 before = link;
+    u32 last = 0;
+    u32 bytes = 0;
+    u32 floor = system.lower;
+    u32 chunk = 0;
+    mem.read32(link, chunk);
+    while (chunk != 0) {
+        u32 next = 0;
+        if (!read_chunk(mem, chunk, floor, system.upper, next, bytes)) {
+            log_corrupt_memory_list();
+            return;
+        }
+        last = chunk;
+        before = link;
+        floor = chunk + bytes;
+        link = chunk + MC_NEXT;
+        chunk = next;
+    }
+    if (last == 0 || last + bytes != system.upper || bytes < MH_SIZE + MC_SIZE) {
+        return;
+    }
+
+    Bus b(*m_);
+    Region open = system;
+    open.header = last;
+    open.lower = last + MH_SIZE;
+    open.free_bytes = open.upper - open.lower;
+    for (u32 i = 0; i < MH_SIZE; ++i) {
+        b.w8(open.header + i, b.r8(system.header + i));
+    }
+    b.w32(open.header + MH_FIRST, open.lower);
+    b.w32(open.header + MH_LOWER, open.lower);
+    b.w32(open.header + MH_FREE, open.free_bytes);
+    b.w32(open.lower + MC_NEXT, 0);
+    b.w32(open.lower + MC_BYTES, open.free_bytes);
+    // The new header takes the old one's place in MemList.
+    b.w32(b.r32(system.header + LN_PRED) + LN_SUCC, open.header);
+    b.w32(b.r32(system.header + LN_SUCC) + LN_PRED, open.header);
+
+    system.upper = last;
+    system.free_bytes -= bytes;
+    b.w32(before, 0);
+    b.w32(system.header + MH_UPPER, system.upper);
+    b.w32(system.header + MH_FREE, system.free_bytes);
+    regions_[region_count_++] = system;
+    system = open;
+}
+
 bool Exec::make_chip_regions(Bus& b, u32 from, u32 until) {
     constexpr u32 kAttributes = MEMF_CHIP | MEMF_PUBLIC;
     const u32 below = std::min(until, kHardwareStart);

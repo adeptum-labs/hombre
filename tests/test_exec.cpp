@@ -9727,6 +9727,43 @@ void add_mem_list_makes_the_region_allocatable() {
     CHECK_EQ(g_exec.free_bytes(), before + kBytes - MH_SIZE);
 }
 
+// A program that takes what MemList names, from a region's header on, must
+// find none of the system's memory there.
+void hiding_system_memory_leaves_mem_list_only_the_free_end() {
+    Rig r;
+    CHECK(g_exec.init(r.m, kFreeStart, 0x400000, 0x600000));
+    const u32 fast = r.get32(r.base() + MemList + LH_HEAD);
+    const u32 chip = r.get32(fast + LN_SUCC);
+    const u32 early = g_exec.alloc_mem(256, MEMF_PUBLIC);
+    const u32 hole = g_exec.alloc_mem(64, MEMF_PUBLIC);
+    const u32 late = g_exec.alloc_mem(256, MEMF_PUBLIC);
+    g_exec.free_mem(hole, 64);
+    const u32 before = g_exec.free_bytes();
+
+    g_exec.hide_system_memory();
+
+    const u32 open = r.get32(r.base() + MemList + LH_HEAD);
+    CHECK(open > r.base() && open > early && open > late);
+    CHECK(r.walk(r.base() + MemList) == (std::vector<u32>{open, chip}));
+    CHECK_EQ(r.get32(open + MH_LOWER), open + MH_SIZE);
+    CHECK_EQ(r.get32(open + MH_FIRST), open + MH_SIZE);
+    CHECK_EQ(r.get32(open + MH_UPPER), 0x600000u);
+    CHECK_EQ(r.get32(open + MH_FREE), 0x600000u - open - MH_SIZE);
+    CHECK_EQ(r.get8(open + LN_TYPE), NT_MEMORY);
+    CHECK_EQ(r.get32(fast + MH_UPPER), open);
+    CHECK_EQ(g_exec.free_bytes(), before - MH_SIZE);
+
+    // New memory comes from what MemList names.
+    CHECK(g_exec.alloc_mem(64, MEMF_PUBLIC) >= open + MH_SIZE);
+    // What was allocated before can still be given back, and the hole
+    // below the header is still there to use.
+    const u32 free_now = g_exec.free_bytes();
+    CHECK(g_exec.free_mem(early, 256));
+    CHECK(g_exec.free_mem(late, 256));
+    CHECK_EQ(g_exec.free_bytes(), free_now + 512);
+    CHECK(g_lines.empty());
+}
+
 void add_mem_list_orders_by_priority_and_holds_eight_regions() {
     Rig r;
     CHECK(g_exec.init(r.m, kFreeStart, 0x400000, 0x600000));
@@ -10086,6 +10123,7 @@ int main() {
     add_mem_list_makes_the_region_allocatable();
     add_mem_list_orders_by_priority_and_holds_eight_regions();
     add_mem_list_leaves_bad_ranges_alone();
+    hiding_system_memory_leaves_mem_list_only_the_free_end();
     debug_logs_and_changes_nothing();
     a_patched_debug_is_called();
     a_new_task_has_the_standard_trap_handler();
