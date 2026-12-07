@@ -80,17 +80,21 @@ void put_moves(Rig& r, std::initializer_list<u16> moves) {
 
 // The colours of the low resolution pixels of a line of the normal window:
 // the first of each pixel's two columns.
-std::vector<u32> row_of(const Rig& r, u32 line) {
+std::vector<u32> row_of(const CopperFrame& frame, u32 line) {
     const DisplayWindow window = display_window(VideoStandard::Pal);
     std::vector<u32> columns(window.columns());
-    window_row(r.frame->line[line], r.frame->bitplanes[line], window, columns.data(),
-               r.frame->sprites[line]);
+    window_row(frame.line[line], frame.bitplanes[line], window, columns.data(),
+               frame.sprites[line]);
     std::vector<u32> row(window.width);
     for (u32 x = 0; x < window.width; ++x) {
         CHECK_EQ(columns[2 * x], columns[2 * x + 1]);
         row[x] = columns[2 * x];
     }
     return row;
+}
+
+std::vector<u32> row_of(const Rig& r, u32 line) {
+    return row_of(*r.frame, line);
 }
 
 void sprite_positions_decode() {
@@ -230,6 +234,27 @@ void a_position_rewritten_in_the_line_shows_the_sprite_twice() {
     CHECK_EQ(row[112], 0u);
 }
 
+void a_later_start_cuts_the_one_before() {
+    SpriteLine line{};
+    line.count = 2;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.palette[1] = 0x0F00;
+    line.starts[0] = SpriteStart{0x80, 0xFFFF, 0x0000, 0, 0};
+    line.starts[1] = SpriteStart{0x88, 0x0000, 0x0000, 0, 0};
+
+    u8 pixels[640]{};
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    for (u32 x = 0; x < 8; ++x) {
+        CHECK_EQ(u32{pixels[2 * x]}, kSpritePixelBase + 1);
+        CHECK_EQ(u32{pixels[2 * x + 1]}, kSpritePixelBase + 1);
+    }
+    for (u32 x = 8; x < 24; ++x) {
+        CHECK_EQ(u32{pixels[2 * x]}, 0u);
+        CHECK_EQ(u32{pixels[2 * x + 1]}, 0u);
+    }
+}
+
 void sprites_show_only_inside_the_window() {
     Rig r;
     r.enable_sprite_dma();
@@ -241,6 +266,128 @@ void sprites_show_only_inside_the_window() {
     r.run();
     CHECK_EQ(r.frame->sprites[0x2B].count, 0u);
     CHECK_EQ(r.frame->sprites[0x2C].count, 1u);
+
+    // Pixels 0x79 to 0x80 are left of the window.
+    SpriteLine line{};
+    line.count = 1;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.palette[1] = 0x0F00;
+    line.starts[0] = SpriteStart{0x78, 0xFFFF, 0x0000, 0, 0};
+    u8 pixels[640]{};
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    for (u32 x = 0; x < 8; ++x) {
+        CHECK_EQ(u32{pixels[2 * x]}, kSpritePixelBase + 1);
+        CHECK_EQ(u32{pixels[2 * x + 1]}, kSpritePixelBase + 1);
+    }
+    CHECK_EQ(u32{pixels[16]}, 0u);
+    CHECK_EQ(u32{pixels[17]}, 0u);
+}
+
+std::unique_ptr<CopperFrame> priority_frame(u16 bplcon2) {
+    Rig r;
+    r.chips.write_word(CustomChips::DMACON,
+                       CustomChips::kSetClear | CustomChips::kDmaEnable |
+                           CustomChips::kCopperDma | kBitplaneDma | CustomChips::kSpriteDma);
+    r.put(kList, {0x0100, 0x1200, 0x008E, 0x2C81, 0x0090, 0x2CC1, 0x0180, 0x0000,
+                  0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0x0000, 0x00E0, 0x0000,
+                  0x00E2, 0x4000, 0x0182, 0x0888, 0x01A2, 0x0F00, 0x01AA, 0x00F0,
+                  0x0104, bplcon2, 0x0120, 0x0000, 0x0122, 0x2000, 0x0128, 0x0000,
+                  0x012A, 0x2100, 0xFFFF, 0xFFFE});
+    r.put(0x2000, {0x2C40, 0x2D00, 0xFFFF, 0x0000, 0x0000, 0x0000});
+    r.put(0x2100, {0x2C48, 0x2D00, 0xFFFF, 0x0000, 0x0000, 0x0000});
+    for (u32 i = 0; i < 40; ++i) {
+        r.memory[0x4000 + i] = 0xFF;
+    }
+    r.run();
+    return std::move(r.frame);
+}
+
+void priority_puts_pairs_in_front_of_or_behind_the_playfield() {
+    const auto behind = priority_frame(0x0000);
+    const std::vector<u32> behind_row = row_of(*behind, 0x2C);
+    CHECK_EQ(behind_row[0], 0x888888u);
+    CHECK_EQ(behind_row[16], 0x888888u);
+
+    const auto one = priority_frame(0x0008);
+    const std::vector<u32> one_row = row_of(*one, 0x2C);
+    CHECK_EQ(one_row[0], 0xFF0000u);
+    CHECK_EQ(one_row[16], 0x888888u);
+
+    const auto two = priority_frame(0x0010);
+    const std::vector<u32> two_row = row_of(*two, 0x2C);
+    CHECK_EQ(two_row[0], 0xFF0000u);
+    CHECK_EQ(two_row[16], 0x00FF00u);
+
+    const auto seven = priority_frame(0x0038);
+    const std::vector<u32> seven_row = row_of(*seven, 0x2C);
+    CHECK_EQ(seven_row[0], 0xFF0000u);
+    CHECK_EQ(seven_row[16], 0x00FF00u);
+
+    // A playfield pixel of colour 0 is behind every sprite, whatever the code.
+    SpriteLine line{};
+    line.count = 1;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.palette[1] = 0x0F00;
+    line.starts[0] = SpriteStart{0x80, 0xFFFF, 0x0000, 0, 0};
+    u8 pixels[640]{};
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 1);
+}
+
+void attached_pairs_take_fifteen_colours() {
+    SpriteLine line{};
+    line.count = 2;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.palette[3] = 0x000F;
+    line.palette[4] = 0x0F00;
+    line.palette[7] = 0x0ABC;
+    line.starts[0] = SpriteStart{0x80, 0x8000, 0x8000, 0, 1};
+    line.starts[1] = SpriteStart{0x80, 0xC000, 0x0000, 1, 1};
+
+    u8 pixels[640]{};
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 7);
+    CHECK_EQ(u32{pixels[2]}, kSpritePixelBase + 4);
+
+    line.starts[0].attached = 0;
+    line.starts[1].attached = 0;
+    __builtin_memset(pixels, 0, sizeof pixels);
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 3);
+    CHECK_EQ(u32{pixels[2]}, kSpritePixelBase + 1);
+
+    line.starts[0].attached = 1;
+    line.starts[1].attached = 1;
+    CopperLine copper{};
+    copper.count = 1;
+    const BitplaneLine planes{};
+    const DisplayWindow window = display_window(VideoStandard::Pal);
+    std::vector<u32> row(window.columns());
+    window_row(copper, planes, window, row.data(), line);
+    CHECK_EQ(row[0], 0xAABBCCu);
+    CHECK_EQ(row[1], 0xAABBCCu);
+}
+
+void a_lower_sprite_is_in_front() {
+    SpriteLine line{};
+    line.count = 2;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.starts[0] = SpriteStart{0x80, 0x8000, 0x0000, 0, 0};
+    line.starts[1] = SpriteStart{0x80, 0x8000, 0x8000, 2, 0};
+
+    u8 pixels[640]{};
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 1);
+
+    line.count = 1;
+    line.starts[0] = SpriteStart{0x80, 0x8000, 0x8000, 2, 0};
+    __builtin_memset(pixels, 0, sizeof pixels);
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 7);
 }
 
 std::unique_ptr<CopperFrame> early_fetch_frame(u16 ddfstrt) {
@@ -282,6 +429,46 @@ void a_static_frame_shows_a_manual_sprite() {
     CHECK_EQ(r.frame->sprites[0x20].count, 0u);
 }
 
+void the_tracker_sees_sprite_changes() {
+    auto tracker = std::make_unique<WindowTracker>();
+    CopperLine line{};
+    line.count = 1;
+    const BitplaneLine planes{};
+    SpriteLine sprites{};
+    sprites.count = 1;
+    sprites.window_start = 0x81;
+    sprites.window_stop = 0x1C1;
+    sprites.palette[1] = 0x0F00;
+    sprites.starts[0] = SpriteStart{0x80, 0x8000, 0x0000, 0, 0};
+    CHECK(tracker->changed(1, line, planes, sprites));
+    CHECK(!tracker->changed(1, line, planes, sprites));
+    sprites.starts[0].data_a = 0x0000;
+    CHECK(tracker->changed(1, line, planes, sprites));
+
+    // A line without sprites shows nothing of its palette.
+    const SpriteLine first{};
+    SpriteLine second{};
+    second.palette[1] = 0x0FFF;
+    CHECK(first == second);
+}
+
+void sprites_in_the_border_need_the_overscan_window() {
+    Rig r;
+    put_prefix(r, 0x2C58);
+    put_moves(r, {0xFFFF, 0xFFFE});
+    r.chips.write_word(CustomChips::SPR0POS, 0x2C30);
+    r.chips.write_word(CustomChips::SPR0CTL, 0x0000);
+    r.chips.write_word(CustomChips::SPR0DATB, 0x0000);
+    r.chips.write_word(CustomChips::SPR0DATA, 0x8000);
+    r.run();
+    CHECK(needs_overscan(*r.frame, VideoStandard::Pal));
+
+    // The normal window clips the sprite away.
+    r.put(kList + 6, {0x2C81});
+    r.run();
+    CHECK(!needs_overscan(*r.frame, VideoStandard::Pal));
+}
+
 }  // namespace
 
 int main() {
@@ -292,8 +479,14 @@ int main() {
     a_reused_channel_shows_its_second_sprite();
     manual_sprites_repeat_until_disarmed();
     a_position_rewritten_in_the_line_shows_the_sprite_twice();
+    a_later_start_cuts_the_one_before();
     sprites_show_only_inside_the_window();
+    priority_puts_pairs_in_front_of_or_behind_the_playfield();
+    attached_pairs_take_fifteen_colours();
+    a_lower_sprite_is_in_front();
     an_early_fetch_takes_the_last_sprites();
     a_static_frame_shows_a_manual_sprite();
+    the_tracker_sees_sprite_changes();
+    sprites_in_the_border_need_the_overscan_window();
     return check::finish("test_sprites");
 }

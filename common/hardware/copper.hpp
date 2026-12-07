@@ -61,7 +61,7 @@
 // the colours set when its fetch starts (bitplanes.hpp). The bitplane DMA
 // moves the plane pointers on line by line as on the chips, so a list
 // that does not load them again goes on where the last frame stopped.
-// Sprites are not shown.
+// Over them the sprites show as sprites.hpp describes.
 
 namespace hombre {
 
@@ -282,13 +282,15 @@ public:
     // Everything is to be drawn again.
     void invalidate();
 
-    // Whether row now shows something else than line and planes, which it
-    // then shows. A row past kMaxRows always has.
-    bool changed(u32 row, const CopperLine& line, const BitplaneLine& planes);
+    // Whether row now shows something else than line, planes and sprites,
+    // which it then shows. A row past kMaxRows always has.
+    bool changed(u32 row, const CopperLine& line, const BitplaneLine& planes,
+                 const SpriteLine& sprites = kNoSprites);
 
 private:
     CopperLine rows_[kMaxRows]{};
     BitplaneLine planes_[kMaxRows]{};
+    SpriteLine sprites_[kMaxRows]{};
     bool known_[kMaxRows]{};
 };
 

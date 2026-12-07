@@ -459,13 +459,16 @@ DisplayWindow display_window(VideoStandard standard, bool overscan) {
 bool needs_overscan(const CopperFrame& frame, VideoStandard standard) {
     const DisplayWindow normal = display_window(standard);
     for (u32 line = 0; line < frame.lines && line < kCopperMaxLines; ++line) {
-        const PlaneSpan span = plane_span(frame.bitplanes[line]);
-        if (span.first == span.stop) {
-            continue;
-        }
-        if (line < normal.first_line || line >= normal.first_line + normal.height ||
-            span.first < normal.left || span.stop > normal.left + normal.width) {
-            return true;
+        const PlaneSpan spans[2] = {plane_span(frame.bitplanes[line]),
+                                    sprite_span(frame.sprites[line])};
+        for (const PlaneSpan& span : spans) {
+            if (span.first == span.stop) {
+                continue;
+            }
+            if (line < normal.first_line || line >= normal.first_line + normal.height ||
+                span.first < normal.left || span.stop > normal.left + normal.width) {
+                return true;
+            }
         }
     }
     return false;
@@ -537,15 +540,18 @@ void WindowTracker::invalidate() {
     }
 }
 
-bool WindowTracker::changed(u32 row, const CopperLine& line, const BitplaneLine& planes) {
+bool WindowTracker::changed(u32 row, const CopperLine& line, const BitplaneLine& planes,
+                            const SpriteLine& sprites) {
     if (row >= kMaxRows) {
         return true;
     }
-    if (known_[row] && rows_[row] == line && planes_[row] == planes) {
+    if (known_[row] && rows_[row] == line && planes_[row] == planes &&
+        sprites_[row] == sprites) {
         return false;
     }
     rows_[row] = line;
     planes_[row] = planes;
+    sprites_[row] = sprites;
     known_[row] = true;
     return true;
 }

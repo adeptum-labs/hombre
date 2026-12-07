@@ -509,9 +509,9 @@ void view_loaded(void*) {
 void start_system_copper() {
     constexpr u16 kBitplaneDma = 0x0100;
     constexpr u16 kBlitterDma = 0x0040;
-    constexpr u16 kSpriteDma = 0x0020;
     constexpr u16 kSystemDma = CustomChips::kSetClear | CustomChips::kDmaEnable |
-                               CustomChips::kCopperDma | kBitplaneDma | kBlitterDma | kSpriteDma;
+                               CustomChips::kCopperDma | kBitplaneDma | kBlitterDma |
+                               CustomChips::kSpriteDma;
     point_copper_at_system();
     amiga_hardware.custom().write_word(CustomChips::DMACON, kSystemDma);
 }
@@ -3694,8 +3694,9 @@ void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
            copper_draw.next(final_rows, row)) {
         const CopperLine& line = frame.line[window.first_line + row];
         const BitplaneLine& planes = frame.bitplanes[window.first_line + row];
-        if (copper_window->changed(row, line, planes)) {
-            window_row(line, planes, window, pixels);
+        const SpriteLine& sprites = frame.sprites[window.first_line + row];
+        if (copper_window->changed(row, line, planes, sprites)) {
+            window_row(line, planes, window, pixels, sprites);
             chipset_meter.row_drawn(put(row, pixels));
         }
     }
