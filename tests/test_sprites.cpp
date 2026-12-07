@@ -282,6 +282,11 @@ void sprites_show_only_inside_the_window() {
     }
     CHECK_EQ(u32{pixels[16]}, 0u);
     CHECK_EQ(u32{pixels[17]}, 0u);
+
+    // A blanked sprite takes no room.
+    line.starts[0] = SpriteStart{0x90, 0x0000, 0x0000, 0, 0};
+    const PlaneSpan span = sprite_span(line);
+    CHECK_EQ(span.first, span.stop);
 }
 
 std::unique_ptr<CopperFrame> priority_frame(u16 bplcon2) {

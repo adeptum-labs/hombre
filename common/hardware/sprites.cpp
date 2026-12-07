@@ -77,8 +77,8 @@ void SpriteChannels::run_to(u64 pos) {
         if (from == 0) {
             start_line(line);
         }
-        // With the DMA off and no sprite armed nothing can happen: only a
-        // write changes that, and the beam is run up to every write.
+        // With the DMA off and no sprite armed nothing can happen until a
+        // write changes that.
         const bool dma = chips_->sprite_dma_on();
         if (dma || chips_->sprites_armed() != 0) {
             for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
@@ -308,6 +308,10 @@ PlaneSpan sprite_span(const SpriteLine& line) {
     const u32 window_start = line.window_start;
     const u32 window_stop = line.window_stop;
     for (u32 i = 0; i < starts; ++i) {
+        // A start with no bits set shows nothing, as a blanked sprite.
+        if ((line.starts[i].data_a | line.starts[i].data_b) == 0) {
+            continue;
+        }
         const u32 start = u32{line.starts[i].hstart} + kSpritePixelDelay;
         const u32 end = start + kSpriteWidth;
         const u32 from = start > window_start ? start : window_start;
