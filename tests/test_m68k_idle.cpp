@@ -212,9 +212,20 @@ bool recognise_run(std::initializer_list<u16> words, IdleRun& out) {
     return idle_run_at(memory, kAt, kNoMask, out);
 }
 
-bool run_recognised(std::initializer_list<u16> words) {
+bool run_recognised_words(const std::vector<u16>& words) {
+    std::vector<u8> bytes(0x2000);
+    u32 at = kAt;
+    for (u16 word : words) {
+        bytes[at++] = static_cast<u8>(word >> 8);
+        bytes[at++] = static_cast<u8>(word);
+    }
+    const GuestMemory memory{bytes.data(), static_cast<u32>(bytes.size())};
     IdleRun run{};
-    return recognise_run(words, run);
+    return idle_run_at(memory, kAt, kNoMask, run);
+}
+
+bool run_recognised(std::initializer_list<u16> words) {
+    return run_recognised_words(std::vector<u16>(words));
 }
 
 // Memory for a turn of a loop: words from 0x40000 on, the hardware from
@@ -356,12 +367,13 @@ void loops_that_carry_or_change_more_are_not_long_waits() {
     CHECK(!run_recognised({0x2079, 0x0004, 0x0000, 0x4A50, 0x67F6}));
     // move.w $40000.l,d0; add.w d0,$40002.l; beq.s back: memory changed
     CHECK(!run_recognised({0x3039, 0x0004, 0x0000, 0xD179, 0x0004, 0x0002, 0x67F2}));
-    // Fifteen NOPs and a branch back fit, sixteen do not.
-    CHECK(run_recognised({0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71,
-                          0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x60E0}));
-    CHECK(!run_recognised({0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71,
-                           0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71, 0x4E71,
-                           0x60DE}));
+    // Thirty-one NOPs and a branch back fit, thirty-two do not.
+    std::vector<u16> nops(31, 0x4E71);
+    nops.push_back(0x60C0);
+    CHECK(run_recognised_words(nops));
+    nops.back() = 0x4E71;
+    nops.push_back(0x60BE);
+    CHECK(!run_recognised_words(nops));
 }
 
 void a_turn_whose_reads_are_not_plain_has_no_known_outcome() {

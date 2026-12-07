@@ -188,7 +188,7 @@ inline bool idle_loop_keeps(const IdleLoop& loop, u32 src, u32 dst) {
 // before it wrote. So a turn that goes round again with memory as it was
 // leaves everything as the turn before it did, and it can be worked out
 // without running it.
-inline constexpr u32 kIdleRunInsns = 16;
+inline constexpr u32 kIdleRunInsns = 32;
 
 struct IdleRun {
     u32 pc;     // the first instruction's address
