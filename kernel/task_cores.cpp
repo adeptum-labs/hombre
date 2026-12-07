@@ -160,26 +160,37 @@ bool idle_may_halt(void*) {
     return this_cpu().cpu_id != 0;
 }
 
-// The look comes with interrupts off, so the tick it reckons with is the
-// one that ends the halt, if nothing comes before it; an event posted after
-// it comes with a wake, which ends the halt too.
+// The look comes with interrupts off. A wait with an end is woken by its
+// own timer interrupt kIdleWakeMarginUs before that end, or by the tick if
+// that comes sooner; within the margin it spins. An event posted after the
+// look comes with a wake, which ends the halt too.
 bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) {
-    // A wait that ends within the margin spins without a look at the timer.
     if (until_us != ~0ull && clock_us() + kIdleWakeMarginUs >= until_us) {
         return false;
     }
     if ((irq_save() & kRflagsInterrupt) == 0) {
         return false;
     }
-    irq_enable();
     bool halted = false;
     halt_while([&] {
-        u64 to_tick = 0;
-        halted = (__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) == 0 &&
-                 apic_us_to_tick(to_tick) &&
-                 (until_us == ~0ull || clock_us() + to_tick + kIdleWakeMarginUs < until_us);
+        if ((__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) != 0) {
+            return false;
+        }
+        if (until_us == ~0ull) {
+            u64 to_tick = 0;
+            halted = apic_us_to_tick(to_tick);   // a slowed timer: spin
+            return halted;
+        }
+        const u64 now = clock_us();
+        if (now + kIdleWakeMarginUs >= until_us) {
+            return false;
+        }
+        halted = apic_wake_within_us(until_us - kIdleWakeMarginUs - now);
         return halted;
     });
+    const u64 flags = irq_save();
+    apic_cancel_wake();
+    irq_restore(flags);
     return halted;
 }
 
