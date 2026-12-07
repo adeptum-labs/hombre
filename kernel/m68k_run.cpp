@@ -2477,9 +2477,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     const u32 cores = task_cores_prepare(task_stacks, &core_entry);
     if (cores > 1) {
         task_cores_host(host);
+        // A program that waits in a loop halts its processor, unless that is
+        // the boot one.
+        jit.set_idle_hooks(task_cores_idle_hooks());
     }
-    // A program that waits in a loop halts its processor, one alone as well.
-    jit.set_idle_hooks(task_cores_idle_hooks());
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);
     if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes)) {
