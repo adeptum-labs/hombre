@@ -285,6 +285,59 @@ void try_select_gives_up_during_a_change() {
     CHECK(t.try_select(VideoStandard::Pal));
 }
 
+// A wait that keeps on for every value of the line's low byte but ends.
+struct Keeps {
+    u32 bits[8];
+
+    explicit Keeps(u32 ends) {
+        for (u32& word : bits) {
+            word = ~0u;
+        }
+        if (ends < 256) {
+            bits[ends / 32] &= ~(1u << (ends % 32));
+        }
+    }
+};
+
+VideoNow beam_at(VideoStandard standard, u32 line, u32 hpos) {
+    VideoNow now{};
+    now.standard = standard;
+    now.line = line;
+    now.hpos = hpos;
+    return now;
+}
+
+void a_line_wait_lasts_until_its_line_starts() {
+    CHECK_EQ(us_until_line_not_kept(beam_at(VideoStandard::Pal, 10, 0), Keeps(200).bits), 12159u);
+    // Line 200 has passed: the next frame's.
+    CHECK_EQ(us_until_line_not_kept(beam_at(VideoStandard::Pal, 250, 100), Keeps(200).bits),
+             16803u);
+    CHECK_EQ(us_until_line_not_kept(beam_at(VideoStandard::Pal, 200, 50), Keeps(200).bits), 0u);
+    CHECK_EQ(us_until_line_not_kept(beam_at(VideoStandard::Pal, 10, 0), Keeps(256).bits), ~0ull);
+    CHECK_EQ(us_until_line_not_kept(beam_at(VideoStandard::Ntsc, 5, 0), Keeps(7).bits), 127u);
+    CHECK_EQ(us_until_line_not_kept(beam_at(VideoStandard::Ntsc, 5, 10), Keeps(8).bits), 187u);
+    // Only the line's low byte counts: line 0x105 ends a wait for 5.
+    CHECK_EQ(us_until_line_not_kept(beam_at(VideoStandard::Pal, 0x104, 0), Keeps(5).bits), 63u);
+}
+
+// The time given is never past the moment the beam shows the line.
+void a_line_wait_never_ends_late() {
+    for (const VideoStandard standard : {VideoStandard::Pal, VideoStandard::Ntsc}) {
+        FakeClock clock;
+        VideoTiming t{};
+        t.init(FakeClock::read, &clock, standard);
+        const Keeps keeps(200);
+        u32 late = 0;
+        for (u64 us = 0; us < 40000; us += 7) {
+            const u64 left = us_until_line_not_kept(t.at(us), keeps.bits);
+            for (u64 at = us; at < us + left; at += left > 400 && at + 200 < us + left ? 40 : 1) {
+                late += (t.at(at).line & 0xFF) == 200 ? 1 : 0;
+            }
+        }
+        CHECK_EQ(late, 0u);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -296,5 +349,7 @@ int main() {
     readers_on_other_cores_stay_monotonic();
     try_at_gives_up_during_a_change();
     try_select_gives_up_during_a_change();
+    a_line_wait_lasts_until_its_line_starts();
+    a_line_wait_never_ends_late();
     return check::finish("test_video_timing");
 }

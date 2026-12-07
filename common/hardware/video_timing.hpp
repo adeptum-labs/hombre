@@ -112,6 +112,13 @@ private:
     void* clock_ctx_;
 };
 
+// For a loop that reads the low 8 bits of the beam's line and goes on waiting
+// while bit v % 32 of keeps[v / 32] is set for the value v read: 0 when the
+// line the beam is on at now ends the wait; otherwise the microseconds until
+// the first later line that does starts, rounded down; ~0 when no line of the
+// next two frames does.
+u64 us_until_line_not_kept(const VideoNow& now, const u32* keeps);
+
 // The machine's video timing, shared by the hardware model and the
 // libraries.
 inline constinit VideoTiming g_video_timing{};

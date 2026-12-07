@@ -187,4 +187,25 @@ u64 VideoTiming::us_at_eclock(u64 eclocks) const {
     return e.start_us + us_for((eclocks - e.eclocks) * 5, timing_of(e.standard).colour_clock_hz);
 }
 
+u64 us_until_line_not_kept(const VideoNow& now, const u32* keeps) {
+    const StandardTiming& t = timing_of(now.standard);
+    const auto kept = [keeps](u32 line) {
+        const u32 value = line & 0xFF;
+        return (keeps[value / 32] >> (value % 32) & 1) != 0;
+    };
+    if (!kept(now.line)) {
+        return 0;
+    }
+    for (u32 k = 1; k <= 2 * t.lines_per_frame; ++k) {
+        if (!kept((now.line + k) % t.lines_per_frame)) {
+            // Half a pair to a line is never more than the lines take,
+            // whichever of the two comes first: early is the safe side.
+            const u64 ahead = u64{k} * t.line_pair_clocks / 2;
+            const u64 clocks = ahead > now.hpos ? ahead - now.hpos : 0;
+            return clocks * kMicroPerSec / t.colour_clock_hz;
+        }
+    }
+    return ~0ull;
+}
+
 }
