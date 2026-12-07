@@ -1030,6 +1030,139 @@ void windows_compare_equal() {
     CHECK(display_window(VideoStandard::Pal) != display_window(VideoStandard::Pal, true));
 }
 
+// A frame drawn to its last row lets the next be followed as the beam
+// leaves its rows; one followed to the end stays drawn.
+void a_drawn_frame_lets_the_next_be_followed() {
+    FrameDraw draw;
+    u32 row = 0;
+    CHECK(draw.source() == FrameDraw::Source::None);
+    CHECK(draw.drawn());
+    FrameDraw::Change change = draw.finished(4, true);
+    CHECK(change.ready);
+    CHECK(!change.undrawn);
+    CHECK(draw.source() == FrameDraw::Source::Whole);
+    CHECK(!draw.drawn());
+    for (u32 want = 0; want < 4; ++want) {
+        CHECK(draw.next(4, row));
+        CHECK_EQ(row, want);
+    }
+    CHECK(draw.drawn());
+
+    change = draw.follow(4);
+    CHECK(change.ready);
+    CHECK(!change.undrawn);
+    CHECK(draw.source() == FrameDraw::Source::Running);
+    CHECK(!draw.next(0, row));
+    CHECK(draw.next(2, row));
+    CHECK_EQ(row, 0u);
+    CHECK(draw.next(2, row));
+    CHECK_EQ(row, 1u);
+    CHECK(!draw.next(2, row));
+    CHECK_EQ(draw.looked(), 2u);
+    CHECK(draw.next(4, row));
+    CHECK_EQ(row, 2u);
+    CHECK(draw.next(4, row));
+    CHECK_EQ(row, 3u);
+    CHECK(draw.drawn());
+    CHECK(!draw.next(4, row));
+
+    change = draw.finished(4, true);
+    CHECK(!change.ready);
+    CHECK(draw.drawn());
+    CHECK(draw.source() == FrameDraw::Source::Whole);
+}
+
+// Follows a frame of 4 rows and looks at the first two of them.
+void follow_two_rows(FrameDraw& draw) {
+    u32 row = 0;
+    (void)draw.finished(4, true);
+    while (draw.next(4, row)) {
+    }
+    (void)draw.follow(4);
+    CHECK(draw.next(2, row));
+    CHECK(draw.next(2, row));
+}
+
+// The beam overtakes the drawing: the same frame goes on, now whole, from
+// the row the drawing stopped at.
+void a_followed_frame_left_unfinished_goes_on_whole() {
+    FrameDraw draw;
+    u32 row = 0;
+    follow_two_rows(draw);
+    const FrameDraw::Change change = draw.finished(4, true);
+    CHECK(!change.ready);
+    CHECK(draw.source() == FrameDraw::Source::Whole);
+    CHECK(!draw.drawn());
+    CHECK(draw.next(0, row));
+    CHECK_EQ(row, 2u);
+    CHECK(draw.next(0, row));
+    CHECK_EQ(row, 3u);
+    CHECK(draw.drawn());
+}
+
+// A frame that is not drawn to its end is not followed.
+void following_waits_for_a_drawn_frame() {
+    FrameDraw draw;
+    (void)draw.finished(4, true);
+    CHECK(!draw.follow(4).ready);
+    CHECK(draw.source() == FrameDraw::Source::Whole);
+
+    FrameDraw fresh;
+    CHECK(!fresh.follow(4).ready);
+    CHECK(fresh.source() == FrameDraw::Source::None);
+}
+
+// A whole frame replaced before its last row counts as undrawn, and the
+// sweep goes on where it stopped.
+void a_whole_frame_replaced_unfinished_counts_as_undrawn() {
+    FrameDraw draw;
+    u32 row = 0;
+    (void)draw.finished(4, true);
+    CHECK(draw.next(0, row));
+    CHECK(draw.next(0, row));
+    const FrameDraw::Change change = draw.finished(4, true);
+    CHECK(change.ready);
+    CHECK(change.undrawn);
+    for (u32 want : {2u, 3u, 0u, 1u}) {
+        CHECK(draw.next(0, row));
+        CHECK_EQ(row, want);
+    }
+    CHECK(draw.drawn());
+}
+
+// A followed frame whose window turns out another is drawn again.
+void a_followed_frame_of_another_window_is_drawn_again() {
+    FrameDraw draw;
+    u32 row = 0;
+    follow_two_rows(draw);
+    const FrameDraw::Change change = draw.finished(6, false);
+    CHECK(!change.ready);
+    CHECK(draw.source() == FrameDraw::Source::Whole);
+    CHECK_EQ(draw.looked(), 0u);
+    for (u32 i = 0; i < 6; ++i) {
+        CHECK(draw.next(0, row));
+    }
+    CHECK(draw.drawn());
+}
+
+// A redraw while following starts from the top again, and a reset forgets
+// the frame.
+void a_frame_can_be_redrawn_and_forgotten() {
+    FrameDraw draw;
+    u32 row = 0;
+    follow_two_rows(draw);
+    draw.redraw(4);
+    CHECK(draw.source() == FrameDraw::Source::Running);
+    CHECK(draw.next(4, row));
+    CHECK_EQ(row, 0u);
+    draw.reset();
+    CHECK(draw.source() == FrameDraw::Source::None);
+    CHECK(draw.drawn());
+    const FrameDraw::Change change = draw.finished(4, true);
+    CHECK(change.ready);
+    CHECK(!change.undrawn);
+}
+
 // The rows due grow evenly through the frame, and are all of them by the
 // tick that ends with it, or later.
 void rows_come_due_through_the_frame() {
@@ -1112,5 +1245,11 @@ int main() {
     a_line_whose_fetch_is_yet_to_start_is_not_final();
     the_row_sweep_restarts_at_the_top();
     windows_compare_equal();
+    a_drawn_frame_lets_the_next_be_followed();
+    a_followed_frame_left_unfinished_goes_on_whole();
+    following_waits_for_a_drawn_frame();
+    a_whole_frame_replaced_unfinished_counts_as_undrawn();
+    a_followed_frame_of_another_window_is_drawn_again();
+    a_frame_can_be_redrawn_and_forgotten();
     return check::finish("test_copper");
 }

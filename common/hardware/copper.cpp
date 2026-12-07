@@ -538,4 +538,50 @@ bool WindowTracker::changed(u32 row, const CopperLine& line, const BitplaneLine&
     return true;
 }
 
+FrameDraw::Change FrameDraw::finished(u32 rows, bool same_window) {
+    if (source_ == Source::Running) {
+        // The followed frame is the one just finished: it goes on, or stays
+        // drawn, unless it now shows in another window.
+        source_ = Source::Whole;
+        if (!same_window) {
+            sweep_.restart(rows);
+        }
+        return Change{false, false};
+    }
+    const bool undrawn = source_ == Source::Whole && !sweep_.done();
+    source_ = Source::Whole;
+    sweep_.restart(rows);
+    return Change{true, undrawn};
+}
+
+FrameDraw::Change FrameDraw::follow(u32 rows) {
+    if (source_ != Source::Whole || !sweep_.done()) {
+        return Change{false, false};
+    }
+    source_ = Source::Running;
+    sweep_.restart_at_top(rows);
+    return Change{true, false};
+}
+
+void FrameDraw::redraw(u32 rows) {
+    if (source_ == Source::Running) {
+        sweep_.restart_at_top(rows);
+    } else {
+        sweep_.restart(rows);
+    }
+}
+
+void FrameDraw::reset() {
+    sweep_ = RowSweep{};
+    source_ = Source::None;
+}
+
+bool FrameDraw::next(u32 final_rows, u32& row) {
+    if (sweep_.done() || (source_ == Source::Running && sweep_.peek() >= final_rows)) {
+        return false;
+    }
+    row = sweep_.next();
+    return true;
+}
+
 }

@@ -289,4 +289,42 @@ private:
     bool known_[kMaxRows]{};
 };
 
+// Which frame the rows to draw come from. A frame is followed as the beam
+// passes once the one before it was drawn to its last row; otherwise the
+// copper's last whole frame is drawn as RowSweep does, so a window too large
+// to draw in a frame still has every row drawn in turn.
+class FrameDraw {
+public:
+    // Running is the frame the copper is in, Whole the last one it finished.
+    enum class Source : u8 { None, Running, Whole };
+    // A new frame became the one drawn (ready); the one before it was left
+    // with rows not looked at (undrawn): what ChipsetMeter::frame_ready
+    // counts.
+    struct Change {
+        bool ready;
+        bool undrawn;
+    };
+
+    // The copper finished the frame it ran, of rows window rows, in the same
+    // window as before or another.
+    Change finished(u32 rows, bool same_window);
+    // Follows the frame the copper is in, if the one drawn is done.
+    Change follow(u32 rows);
+    // Every row of the frame drawn is to be looked at again.
+    void redraw(u32 rows);
+    void reset();
+    Source source() const { return source_; }
+    // Whether every row of the frame drawn has been looked at.
+    bool drawn() const { return sweep_.done(); }
+    u32 looked() const { return sweep_.looked(); }
+    // The row to look at next, which then counts as looked at; false when
+    // there is none yet. A followed frame has only its first final_rows rows
+    // to give; a whole one has them all.
+    bool next(u32 final_rows, u32& row);
+
+private:
+    RowSweep sweep_{};
+    Source source_ = Source::None;
+};
+
 }
