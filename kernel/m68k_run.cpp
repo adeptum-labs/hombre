@@ -1762,8 +1762,9 @@ void monitor_snapshot(MonitorSnapshot& out) {
 
     for (u32 i = 0; i < MonitorSnapshot::kDriveCount; ++i) {
         // A boot block runs without dos: the drives tell what they hold.
-        out.drives[i].inserted = boot_input_live ? boot_disk_has_image(i) : dos.has_disk(i);
-        const char* name = !boot_input_live ? dos.volume_name(i)
+        out.drives[i].inserted =
+            boot_input_live ? boot_disk_has_image(i) : dos.has_disk(i) || dos.not_dos_disk(i);
+        const char* name = !boot_input_live ? (dos.not_dos_disk(i) ? "NDOS" : dos.volume_name(i))
                            : out.drives[i].inserted ? "disk"
                                                     : "";
         u32 j = 0;

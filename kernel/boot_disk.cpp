@@ -378,7 +378,8 @@ BootDiskVerdict mount_disk(const Image& image, const char* prefix, AdfVolume& vo
         return verdict;
     }
     if (verdict.kind == BootDiskKind::NotBootable) {
-        serial::write("disk: mount error: ");
+        serial::write(drive_disk(verdict) == DriveDisk::NotDos ? "disk: no file system: "
+                                                                : "disk: mount error: ");
         serial::write(fs_error_name(verdict.mount_error));
         serial::write("\n");
         return verdict;
@@ -510,8 +511,8 @@ void forget_image(PhysAllocator& phys_pages, u32 n) {
 
 // Changes the disk dos has in a drive. A boot block's program runs without
 // dos, which then has nothing to change.
-bool dos_replaces(Dos* dos, u32 n, const AdfVolume* volume) {
-    return dos == nullptr || dos->replace_disk(n, volume);
+bool dos_replaces(Dos* dos, u32 n, const AdfVolume* volume, bool not_dos = false) {
+    return dos == nullptr || dos->replace_disk(n, volume, not_dos);
 }
 
 // --- floppy media ------------------------------------------------------------
@@ -578,8 +579,8 @@ void floppy_watch_start(PhysAllocator& phys_pages, const bool* present) {
     }
 }
 
-// Reads the drive's new disk and gives it to dos when it holds a volume, and
-// to trackdisk.device when it holds a boot block; a medium with neither takes
+// Reads the drive's new disk, which dos and trackdisk.device then have,
+// whether or not it holds a volume; a medium that is no floppy disk takes
 // the disk out.
 void floppy_reload(Dos* dos, u32 n) {
     char prefix[] = "drive 0: ";
@@ -618,12 +619,11 @@ void floppy_reload(Dos* dos, u32 n) {
         remember_image(n, image);
         return;
     }
-    const BootDiskVerdict verdict = mount_disk(image, prefix, drive_volumes[n]);
-    const bool readable = verdict.kind != BootDiskKind::NotBootable;
+    const DriveDisk disk = drive_disk(mount_disk(image, prefix, drive_volumes[n]));
     const bool replaced =
-        verdict.kind == BootDiskKind::Volume ? dos->replace_disk(n, &drive_volumes[n])
-                                             : dos->replace_disk(n, nullptr);
-    if (!replaced || !readable) {
+        dos->replace_disk(n, disk == DriveDisk::Volume ? &drive_volumes[n] : nullptr,
+                          disk == DriveDisk::NotDos);
+    if (!replaced || disk == DriveDisk::Rejected) {
         free_image(*watch_pages, image);
         if (replaced) {
             forget_image(*watch_pages, n);
@@ -681,8 +681,8 @@ void sad_disk_frame(Framebuffer& fb, u32 frame) {
 }
 
 // Mounts what the monitor put in DF1: to DF3: while the boot waits, as the
-// disks read at boot were, and forgets one that cannot mount. `changes` holds
-// the image change each drive was last seen at.
+// disks read at boot were, and forgets one that is no floppy disk. `changes`
+// holds the image change each drive was last seen at.
 void follow_waiting_drives(PhysAllocator& phys_pages, Drives& drives,
                            u32 (&changes)[kFloppyDrives]) {
     for (u32 n = 1; n < kFloppyDrives; ++n) {
@@ -692,13 +692,16 @@ void follow_waiting_drives(PhysAllocator& phys_pages, Drives& drives,
         changes[n] = image_changes[n];
         if (drive_images[n].data == nullptr) {
             drives.volume[n] = nullptr;
+            drives.not_dos[n] = false;
             continue;
         }
         char prefix[] = "drive 0: ";
         prefix[6] = static_cast<char>('0' + n);
-        const BootDiskVerdict verdict = mount_disk(drive_images[n], prefix, drive_volumes[n]);
-        drives.volume[n] = verdict.kind == BootDiskKind::Volume ? &drive_volumes[n] : nullptr;
-        if (verdict.kind == BootDiskKind::NotBootable) {
+        const DriveDisk disk =
+            drive_disk(mount_disk(drive_images[n], prefix, drive_volumes[n]));
+        drives.volume[n] = disk == DriveDisk::Volume ? &drive_volumes[n] : nullptr;
+        drives.not_dos[n] = disk == DriveDisk::NotDos;
+        if (disk == DriveDisk::Rejected) {
             forget_image(phys_pages, n);
             changes[n] = image_changes[n];
         }
@@ -1012,7 +1015,10 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         verdict = mount_disk(boot, "", drive_volumes[0]);
         df0 = verdict.kind == BootDiskKind::Volume;
         floppy_mounted[0] = df0;
-        const bool keep = df0 || verdict.kind == BootDiskKind::BootBlock;
+        // A disk that does not start stays in DF0: for dos, when a hard
+        // disk boots; without one the boot waits for another.
+        const bool keep = df0 || verdict.kind == BootDiskKind::BootBlock ||
+                          (hard_boot && drive_disk(verdict) == DriveDisk::NotDos);
         if (filled[0]) {
             if (!keep) {
                 forget_image(phys_pages, 0);
@@ -1031,8 +1037,8 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     if (df0_chosen && hard_boot_priority > kDf0BootPriority) {
         hard_boot_priority = kDf0BootPriority;
     }
-    // DF1: to DF3: are empty unless their disk reads and mounts. They are read
-    // before DF0: may start from its boot block, which never comes back.
+    // DF1: to DF3: are empty unless their disk reads. They are read before
+    // DF0: may start from its boot block, which never comes back.
     Drives drives;
     drives.units = &disk_units;
     drives.floppy_units = &floppy_units;
@@ -1040,11 +1046,14 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         char prefix[] = "drive 0: ";
         prefix[6] = static_cast<char>('0' + n);
         if (filled[n]) {
-            const BootDiskVerdict mounted = mount_disk(drive_images[n], prefix, drive_volumes[n]);
-            if (mounted.kind == BootDiskKind::Volume) {
+            const DriveDisk disk =
+                drive_disk(mount_disk(drive_images[n], prefix, drive_volumes[n]));
+            if (disk == DriveDisk::Volume) {
                 drives.volume[n] = &drive_volumes[n];
                 floppy_mounted[n] = true;
-            } else if (mounted.kind != BootDiskKind::BootBlock) {
+            } else if (disk == DriveDisk::NotDos) {
+                drives.not_dos[n] = true;
+            } else {
                 forget_image(phys_pages, n);
             }
             if (present[n]) {
@@ -1059,16 +1068,18 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         }
         Image image;
         if (load_disk(phys_pages, mmio, drive_devices[n], addresses[n], prefix, image)) {
-            const BootDiskVerdict mounted = mount_disk(image, prefix, drive_volumes[n]);
-            if (mounted.kind == BootDiskKind::Volume) {
+            const DriveDisk disk = drive_disk(mount_disk(image, prefix, drive_volumes[n]));
+            if (disk == DriveDisk::Rejected) {
+                free_image(phys_pages, image);
+                continue;
+            }
+            if (disk == DriveDisk::Volume) {
                 drives.volume[n] = &drive_volumes[n];
                 floppy_mounted[n] = true;
-                remember_image(n, image);
-            } else if (mounted.kind == BootDiskKind::BootBlock) {
-                remember_image(n, image);
             } else {
-                free_image(phys_pages, image);
+                drives.not_dos[n] = true;
             }
+            remember_image(n, image);
         }
     }
     const bool boot_block = boot_loaded && verdict.kind == BootDiskKind::BootBlock;
@@ -1115,6 +1126,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         boot_boot_block(info, phys_pages, mmio, drives, present);
     }
     if (!df0 && hard_boot_wins) {
+        drives.not_dos[0] = boot_loaded && drive_disk(verdict) == DriveDisk::NotDos;
         if (boot_loaded) {
             serial::write("disk: DF0: not started: ");
             serial::write(boot_disk_reason(verdict));
@@ -1584,16 +1596,22 @@ void finish_insert(Dos* dos) {
         publish_status("insert: unknown format", false);
         return;
     }
-    // A disk for a boot block's program need not hold a volume.
+    // A boot block's program reads the disk itself, so without dos there is
+    // nothing to mount. A disk without a volume goes in all the same: only
+    // an image that is no floppy disk is refused.
     AdfVolume volume{};
-    const FsError error = dos == nullptr ? FsError::Ok
-                                         : adf_mount(image.data, image.bytes, volume);
-    if (error != FsError::Ok) {
-        free_image(*disk_allocator, image);
-        publish_error("insert: mount", error);
-        return;
+    DriveDisk disk = DriveDisk::Volume;
+    if (dos != nullptr) {
+        const BootDiskVerdict verdict = classify_boot_disk(image.data, image.bytes, volume);
+        disk = drive_disk(verdict);
+        if (disk == DriveDisk::Rejected) {
+            free_image(*disk_allocator, image);
+            publish_error("insert: mount", verdict.mount_error);
+            return;
+        }
     }
-    if (!dos_replaces(dos, drive, &volume)) {
+    if (!dos_replaces(dos, drive, disk == DriveDisk::Volume ? &volume : nullptr,
+                      disk == DriveDisk::NotDos)) {
         free_image(*disk_allocator, image);
         publish_status("insert: replace failed", false);
         return;
@@ -1606,7 +1624,7 @@ void finish_insert(Dos* dos) {
     append_dec(text, sizeof text, n, drive);
     if (dos != nullptr) {
         append_text(text, sizeof text, n, ": ");
-        append_text(text, sizeof text, n, volume.name);
+        append_text(text, sizeof text, n, disk == DriveDisk::Volume ? volume.name : "NDOS");
     }
     publish_status(text, false);
 }
