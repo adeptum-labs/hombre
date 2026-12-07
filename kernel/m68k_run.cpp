@@ -3665,6 +3665,31 @@ void follow_program_standard() {
     }
 }
 
+// The task of the program the chip set's picture is shown for: the one that
+// took the copper, else a boot block's, which owns the machine.
+u32 display_task() {
+    const u32 copper = copper_owner;
+    return copper != 0 ? copper : machine_owns_display ? exec.machine_owner() : 0;
+}
+
+// The boot processor's tick draws the chip set's picture, for up to most of
+// a millisecond (kChipsetDrawPace), and a program that runs on that
+// processor and waits for a line of the beam may miss the line and wait a
+// whole frame. While other processors run tasks too, the program that
+// holds the display, task, runs on one of those: exec moves it at its next
+// block, even one that never waits, unless it holds Forbid or Disable,
+// which keep it where it is until they end. Other tasks still run on the
+// boot processor. With task 0 it is placed as any other again.
+void place_display_task(u32 task) {
+    if (!exec.multiprocessor() || task_cores_count() < 2 || exec.one_core()) {
+        return;
+    }
+    exec.keep_off_first_core(task);
+    if (task != 0 && core_running(task) == 0) {
+        jit.request_resched(0);
+    }
+}
+
 // The chip set's display, from the boot processor's tick, which comes under
 // Forbid too: shown while a program has the copper, the front screen again
 // once it gives it back.
@@ -3689,6 +3714,7 @@ void chipset_tick() {
             copper_overscan = false;
         }
         copper_beam_lock.unlock(saved);
+        place_display_task(0);
         follow_system_standard();
         // A blit that ends asks for level 3.
         post_program_interrupt();
@@ -3710,6 +3736,7 @@ void chipset_tick() {
     copper_beam_lock.unlock(saved);
     // A list that wrote INTREQ reaches the program now, not a tick later.
     post_program_interrupt();
+    place_display_task(display_task());
     if (copper_drawn || copper_frame_number == ~0ull) {
         return;
     }

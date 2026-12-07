@@ -4378,6 +4378,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     exception_declined_ = false;
     machine_owner_ = 0;
     poll_alone_ = false;
+    off_first_wanted_ = 0;
+    off_first_told_ = 0;
     if (!sched_.init(0) || !tasks_.reserve(0)) {
         LogLine().text("exec: no memory for the task table").send();
         m_ = nullptr;
@@ -8351,6 +8353,7 @@ void Exec::maybe_preempt() {
     const bool scheduler_run = sched_busy_ != 0;
     const SchedBusy busy(*this);
     run_rescue();
+    follow_off_first();
     const i32 cur = sched_.current();
     // A task another processor removed runs no more. What the scheduler runs
     // while its processor stands on the task's stack still does.
@@ -9646,8 +9649,21 @@ void Exec::use_one_core(bool one) {
     kick_cores();
 }
 
+void Exec::follow_off_first() {
+    const u32 wanted = __atomic_load_n(&off_first_wanted_, __ATOMIC_ACQUIRE);
+    if (wanted == off_first_told_) {
+        return;
+    }
+    off_first_told_ = wanted;
+    sched_.keep_off_first(wanted != 0 && multi_ && cores() > 1 ? sched_.find(wanted) : -1);
+    // The first processor, should it run the task, leaves it at its next
+    // look, and an idle one wakes for it.
+    kick_cores();
+}
+
 bool Exec::must_leave() const {
-    return multi_ && sched_.current() >= 0 && !sched_.allows(this_core());
+    const i32 cur = sched_.current();
+    return multi_ && cur >= 0 && !sched_.allows_task(cur, this_core());
 }
 
 i32 Exec::next_task() const {

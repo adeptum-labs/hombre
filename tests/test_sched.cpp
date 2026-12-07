@@ -1019,6 +1019,77 @@ void a_stack_stays_held_until_its_core_leaves_it() {
     CHECK_EQ(s.pick_next(), a);
 }
 
+// A task kept off core 0 goes on on another core: core 0 leaves it as a
+// core past the limit leaves its task, and still runs the others.
+void a_task_kept_off_core_0_runs_on_another() {
+    Scheduler s;
+    s.init(0x1000);
+    s.keep_off_first(0);
+    CHECK_EQ(s.kept_off_first(), 0);
+    CHECK(!s.allows_task(0, 0));
+    CHECK(s.allows_task(0, 1));
+    CHECK(s.allows_task(-1, 0));
+    s.bind(0);
+    CHECK(s.should_switch_now());
+    s.leave();
+    CHECK_EQ(s.pick_next(), -1);
+    CHECK(!s.may_take_now(0));
+    CHECK_EQ(s.eligible_ready_count(0), 0u);
+    CHECK(!s.should_switch_now());
+    s.bind(1);
+    CHECK_EQ(s.pick_next(), 0);
+    CHECK(s.switch_to(0));
+    CHECK(!s.should_switch_now());
+    const i32 b = add_open(s, 0x2000, 0);
+    s.bind(0);
+    CHECK_EQ(s.pick_next(), b);
+    CHECK(s.switch_to(b));
+    CHECK(!s.should_switch_now());
+    // With tasks on core 0 alone, or the task let go, core 0 runs it.
+    s.limit_cores(1);
+    CHECK(s.allows_task(0, 0));
+    s.limit_cores(Scheduler::kMaxCores);
+    CHECK(!s.allows_task(0, 0));
+    s.keep_off_first(-1);
+    CHECK(s.allows_task(0, 0));
+}
+
+// Core 0 still starts a task kept off it that it created, and goes on with
+// one on its stack, and then has to leave it: no task waits for good.
+void core_0_keeps_its_claims_on_a_task_kept_off_it() {
+    Scheduler s;
+    s.init(0x1000);
+    s.bind(0);
+    const i32 a = s.add(0x2000, 1);
+    CHECK_EQ(s.slot(a).start_core, 0);
+    s.keep_off_first(a);
+    CHECK_EQ(s.pick_next(), a);
+    CHECK(s.switch_to(a));
+    CHECK(s.should_switch_now());
+    s.park();
+    CHECK_EQ(s.slot(a).stack_core, 0);
+    s.bind(1);
+    CHECK(!s.may_take_now(a));
+    s.bind(0);
+    CHECK_EQ(s.pick_next(), a);
+    s.leave();
+    s.bind(1);
+    CHECK_EQ(s.pick_next(), a);
+}
+
+// The slot of a task kept off core 0 is free of the rule once released.
+void a_released_task_is_kept_off_no_more() {
+    Scheduler s;
+    s.init(0x1000);
+    const i32 a = add_open(s, 0x2000, 0);
+    s.keep_off_first(a);
+    s.remove(a);
+    s.release(a);
+    CHECK_EQ(s.kept_off_first(), -1);
+    CHECK_EQ(add_open(s, 0x3000, 0), a);
+    CHECK(s.allows_task(a, 0));
+}
+
 void init_lifts_the_limit() {
     Scheduler s;
     s.init(0x1000);
@@ -1040,11 +1111,20 @@ struct Random {
 
 bool at_most_on(i8 bound, u32 core) { return bound < 0 || bound == static_cast<i8>(core); }
 
+// Whether the task is kept off the core, past the claims core 0 keeps.
+bool kept_off(const Scheduler& s, u32 id, u32 core) {
+    return core == 0 && s.kept_off_first() == static_cast<i32>(id) && s.allows(1);
+}
+
 // What the rules say, worked out from the slots alone.
 bool may_take(const Scheduler& s, u32 id, u32 core) {
     const Scheduler::Slot& slot = s.slot(id);
     if (slot.state != TaskState::Ready || slot.suspended || !at_most_on(slot.core, core) ||
         !at_most_on(slot.stack_core, core) || !at_most_on(slot.start_core, core)) {
+        return false;
+    }
+    if (kept_off(s, id, core) && slot.stack_core != static_cast<i8>(core) &&
+        slot.start_core != static_cast<i8>(core)) {
         return false;
     }
     for (u32 i = 0; i < s.size(); ++i) {
@@ -1365,7 +1445,8 @@ void check(Scheduler& s, u32 cores, const std::vector<u32>& addresses) {
             const i32 other =
                 next >= 0 ? s.slot(static_cast<u32>(next)).priority : Scheduler::kNoPriority;
             preempt = next >= 0 && other >= own;
-            now = !s.allows(c) || own < top_besides(s, -1) || (next >= 0 && other > own);
+            now = !s.allows(c) || kept_off(s, static_cast<u32>(cur), c) ||
+                  own < top_besides(s, -1) || (next >= 0 && other > own);
         }
         CHECK_EQ(s.should_preempt(), preempt);
         CHECK_EQ(s.should_switch_now(), now);
@@ -1380,6 +1461,7 @@ void lists_and_queries_agree_with_a_full_scan() {
     const std::vector<u32> addresses = {0, 0x2000, 0x2100, 0x2200, 0x2300, 0x2400, 0x2500};
     u32 shared = 0;
     u32 limited = 0;
+    u32 kept = 0;
     for (u32 round = 0; round < 200; ++round) {
         Random random{0xD1B54A32D192ED03ull * (round + 1)};
         const u32 cores = 1 + round % 8;
@@ -1398,7 +1480,7 @@ void lists_and_queries_agree_with_a_full_scan() {
             const i32 id = static_cast<i32>(random.below(slots + 1));
             const i8 pri = static_cast<i8>(static_cast<i32>(random.below(5)) - 2);
             s.bind(core);
-            switch (random.below(14)) {
+            switch (random.below(15)) {
             case 0:
             case 1:
                 if (s.next_free() >= 0 && static_cast<u32>(s.next_free()) < slots) {
@@ -1444,6 +1526,12 @@ void lists_and_queries_agree_with_a_full_scan() {
                     s.leave();
                 }
                 break;
+            case 12:
+                if (random.below(4) == 0) {
+                    s.keep_off_first(random.below(3) == 0 ? -1 : id);
+                    kept += s.kept_off_first() >= 0 ? 1 : 0;
+                }
+                break;
             default: {
                 const i32 next = s.pick_next();
                 if (next >= 0 && s.should_preempt()) {
@@ -1457,6 +1545,7 @@ void lists_and_queries_agree_with_a_full_scan() {
     }
     CHECK(shared > 500);
     CHECK(limited > 100);
+    CHECK(kept > 500);
 }
 
 void each_cores_task_is_read_without_binding_it() {
@@ -1519,6 +1608,9 @@ int main() {
     cores_past_the_limit_take_nothing();
     a_core_past_the_limit_starts_no_task();
     a_stack_stays_held_until_its_core_leaves_it();
+    a_task_kept_off_core_0_runs_on_another();
+    core_0_keeps_its_claims_on_a_task_kept_off_it();
+    a_released_task_is_kept_off_no_more();
     init_lifts_the_limit();
     random_schedules_keep_the_rules();
     lists_and_queries_agree_with_a_full_scan();

@@ -803,6 +803,16 @@ public:
     // helper: reads exec's state
     bool one_core() const { return multi_ && sched_.core_limit() == 1; }
 
+    // Keeps the task at task_addr, 0 for none, off the first processor
+    // while others take tasks too, for a program that the work of that
+    // processor's own interrupts would hold up. Safe from an interrupt: it
+    // takes effect at the next look of a processor that runs a task's code,
+    // which the caller brings on with a resched of the one that runs it.
+    // helper: scheduler internals
+    void keep_off_first_core(u32 task_addr) {
+        __atomic_store_n(&off_first_wanted_, task_addr, __ATOMIC_RELEASE);
+    }
+
     // How often processors took the lock, and what those that found it taken
     // waited. Each counter is read whole, but not all of them at one moment,
     // so that an interrupt may ask without the lock.
@@ -1005,6 +1015,7 @@ public:
     // tasks keep tc_TrapCode as on a machine whose program has taken the
     // vectors; 0 for a machine whose tasks all use the table, as Kickstart's.
     void set_machine_owner(u32 task_addr);  // helper: scheduler internals
+    u32 machine_owner() const { return machine_owner_; }  // helper: reads exec's state
 
     // Has the host polled at a slice's end even while only one task runs,
     // for a program that never waits and reads its input from the chips.
@@ -1592,6 +1603,8 @@ private:
     void evict(u32 core);
     // Gives tasks to the first processor alone, or to all of them again.
     void use_one_core(bool one);
+    // Tells the scheduler of the task keep_off_first_core asked for, once.
+    void follow_off_first();
     // Where a task's slot goes: none, and the processor's own stack, where it
     // has no task.
     static constexpr i32 kNoTask = -1;
@@ -1704,6 +1717,10 @@ private:
     // machine, 0 for none.
     u32 machine_owner_ = 0;
     bool poll_alone_ = false;
+    // The task asked to be kept off the first processor, and the one asked
+    // for when the scheduler was last told.
+    u32 off_first_wanted_ = 0;
+    u32 off_first_told_ = 0;
     u32 sig_alloc_ = 0x0000FFFF;  // while no task is set
     u32 signals_ = 0;             // while no task is set
     u32 port_signals_ = 0;        // mp_SigBit mask of live exec-created ports

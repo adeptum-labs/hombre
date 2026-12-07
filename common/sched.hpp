@@ -106,6 +106,7 @@ public:
         used_cores_ = 0;
         core_ = 0;
         core_limit_ = kMaxCores;
+        off_first_ = -1;
         next_seq_ = 1;
         if (!reserve(0)) {
             return false;
@@ -165,6 +166,22 @@ public:
     // Whether the core is one that tasks are given to.
     bool allows(u32 core) const { return core < core_limit_; }
 
+    // Keeps the task in slot id, -1 for none, off core 0 while the cores
+    // past it take tasks too: core 0 takes it only where it has to, to
+    // start it or to go on with it on its stack, and then has to leave it as
+    // a core past the limit leaves its task. For a task that the work of
+    // core 0's own interrupts would hold up.
+    void keep_off_first(i32 id) { off_first_ = id; }
+
+    // The task kept off core 0, -1 for none.
+    i32 kept_off_first() const { return off_first_; }
+
+    // Whether the core may run the task in slot id, as far as the limit
+    // and keep_off_first() go.
+    bool allows_task(i32 id, u32 core) const {
+        return allows(core) && !(core == 0 && id >= 0 && id == off_first_ && allows(1));
+    }
+
     // Adds a task in the Ready state in the lowest free slot, or returns -1
     // when none can be had. The looking core, its creator's, has to run it
     // first; core 0 where that one is past the limit.
@@ -211,6 +228,9 @@ public:
         if (at(id).state == TaskState::Removed && !in_use(id)) {
             unlink(removed_, id);
             at(id) = Slot{};
+            if (id == off_first_) {
+                off_first_ = -1;
+            }
             if (static_cast<u32>(id) < free_from_) {
                 free_from_ = static_cast<u32>(id);
             }
@@ -292,7 +312,7 @@ public:
         }
         const i32 floor = top_priority_besides(core_);
         for (i32 id = ready_.head; id >= 0 && at(id).priority >= floor; id = at(id).next) {
-            if (may_take(at(id), core_, floor)) {
+            if (may_take(id, core_, floor)) {
                 return id;
             }
         }
@@ -366,7 +386,7 @@ public:
     // Whether pick_next() would choose the task if no other came before it.
     bool may_take_now(i32 id) const {
         return looking_core_allowed() && valid_id(id) &&
-               may_take(at(id), core_, top_priority_besides(core_));
+               may_take(id, core_, top_priority_besides(core_));
     }
 
     // True while a core runs the task or stands on its stack.
@@ -391,8 +411,9 @@ public:
 
     // True when the looking core has to leave its task at once: it may take a
     // Ready task with strictly higher priority, or another core runs a higher
-    // one, or it is past the limit, and then there may be nothing to take. For
-    // a core that runs no task, true when it may take one.
+    // one, or it is past the limit or the task is kept off it, and then there
+    // may be nothing to take. For a core that runs no task, true when it may
+    // take one.
     bool should_switch_now() const {
         const i32 next = pick_next();
         const Slot* own = running_current();
@@ -400,8 +421,8 @@ public:
             return next >= 0;
         }
         const i32 pri = own->priority;
-        return !looking_core_allowed() || pri < top_priority() ||
-               (next >= 0 && at(next).priority > pri);
+        return !looking_core_allowed() || !allows_task(current(), static_cast<u32>(core_)) ||
+               pri < top_priority() || (next >= 0 && at(next).priority > pri);
     }
 
     // The highest priority any core runs, suspended tasks aside, or
@@ -449,8 +470,8 @@ public:
         const i32 c = static_cast<i32>(core);
         const i32 floor = top_priority_besides(c);
         u32 n = 0;
-        for_each_ready([&](u32, const Slot& s) {
-            if (may_take(s, c, floor)) {
+        for_each_ready([&](u32 id, const Slot&) {
+            if (may_take(static_cast<i32>(id), c, floor)) {
                 ++n;
             }
         });
@@ -578,8 +599,12 @@ private:
         return none_or_own(s.core) && none_or_own(s.stack_core) && none_or_own(s.start_core);
     }
 
-    static bool may_take(const Slot& s, i32 core, i32 floor) {
-        return runnable(s) && open_to(s, core) && s.priority >= floor;
+    // A task kept off core 0 that core 0 has a claim on is still its own.
+    bool may_take(i32 id, i32 core, i32 floor) const {
+        const Slot& s = at(id);
+        const bool claimed = s.stack_core == core || s.start_core == core;
+        return runnable(s) && open_to(s, core) && s.priority >= floor &&
+               (claimed || allows_task(id, static_cast<u32>(core)));
     }
 
     // The highest priority run by a core other than `core`; -1 leaves none out.
@@ -634,6 +659,8 @@ private:
     // The looking core, -1 for none.
     i32 core_ = 0;
     u32 core_limit_ = kMaxCores;
+    // The task kept off core 0, -1 for none.
+    i32 off_first_ = -1;
     u64 next_seq_ = 1;
 };
 
