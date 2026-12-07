@@ -111,15 +111,30 @@ void apic_quiesce();
 // True once the LAPIC periodic timer has been started.
 bool apic_active();
 
-// Updates the calling CPU's tick counters and sends EOI for the periodic timer
-// vector. True when this tick ends a time slice.
-bool apic_handle_timer_irq();
+// What one interrupt of the calling CPU's timer was.
+struct TimerIrq {
+    bool tick;       // a tick, counted; false for an early wake
+    bool slice_end;  // the tick ends a time slice
+};
+
+// Takes the calling CPU's timer interrupt: counts a tick and whether it ends a
+// time slice, or tells an early wake that is no tick; sends EOI either way.
+TimerIrq apic_handle_timer_irq();
 
 // apic_slow_timer slows the calling CPU's running timer to kApicSlowTimerHz.
 // apic_resume_timer has it go on at kApicTimerHz, first with what was left of
 // the period the slowing cut short.
 void apic_slow_timer();
 void apic_resume_timer();
+
+// With interrupts off: makes sure the calling CPU takes a timer
+// interrupt within us microseconds. One armed for it is no tick, and the
+// tick still comes when it would have. True when an interrupt comes by
+// then; false while the timer does not run, or runs slow.
+bool apic_wake_within_us(u64 us);
+// With interrupts off: takes back the wake apic_wake_within_us armed, if
+// it has not come.
+void apic_cancel_wake();
 
 u64 timer_ticks();
 

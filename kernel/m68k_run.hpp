@@ -40,6 +40,10 @@ void m68k_interrupt_took(u64 ticks);
 // whether the tick ends a time slice.
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end);
 
+// Called on a processor's timer interrupt that is no tick, which only ended
+// a halt.
+void m68k_timer_wake();
+
 // Called on the boot processor's timer tick once the USB devices are
 // pumped: moves the mouse's reports on and the pointer on the monitor with
 // them, unless the display is busy, so that the pointer follows the mouse

@@ -73,6 +73,8 @@ constexpr u32 kRegTimerDivide = 0x3E0;
 // The in-service register: eight 32-bit words, 16 bytes apart.
 constexpr u32 kRegIsr = 0x100;
 constexpr u32 kIsrWords = 8;
+// The interrupt request register, laid out the same way.
+constexpr u32 kRegIrr = 0x200;
 
 constexpr u32 kIcrDeliveryPending = 1u << 12;
 
@@ -152,6 +154,10 @@ void init_lapic() {
 // The calling CPU's timer, as its TickPace changes it.
 struct LapicTimer {
     u32 left() const { return read_reg(kRegTimerCurrent); }
+    bool pending() const {
+        return (read_reg(kRegIrr + (kApicTimerVector / 32) * 0x10) >>
+                (kApicTimerVector % 32) & 1) != 0;
+    }
     void periodic(u32 count) const { start(kLvtTimerPeriodic, count); }
     void once(u32 count) const { start(0, count); }
 
@@ -408,17 +414,20 @@ bool apic_active() {
     return timer_running;
 }
 
-bool apic_handle_timer_irq() {
+TimerIrq apic_handle_timer_irq() {
     PerCpu& cpu = this_cpu();
-    ++cpu.ticks;
-    const bool slice_end = (cpu.ticks % kApicReschedTicks) == 0;
-    if (slice_end) {
-        cpu.need_resched = true;
-    }
     LapicTimer timer;
-    cpu.pace.tick(timer, calibrated_initial_count);
+    const bool tick = cpu.pace.tick(timer, calibrated_initial_count);
+    bool slice_end = false;
+    if (tick) {
+        ++cpu.ticks;
+        slice_end = (cpu.ticks % kApicReschedTicks) == 0;
+        if (slice_end) {
+            cpu.need_resched = true;
+        }
+    }
     send_eoi();
-    return slice_end;
+    return {tick, slice_end};
 }
 
 void apic_slow_timer() {
@@ -440,11 +449,29 @@ void apic_resume_timer() {
     irq_restore(flags);
 }
 
+bool apic_wake_within_us(u64 us) {
+    if (!timer_running || calibrated_initial_count == 0) {
+        return false;
+    }
+    // calibrated_initial_count counts one period of 1000 us.
+    const u64 counts = us * calibrated_initial_count / (1000000 / kApicTimerHz);
+    LapicTimer timer;
+    return this_cpu().pace.wake_in(timer,
+                                   static_cast<u32>(counts > 0xFFFFFFFFull ? 0xFFFFFFFFull : counts));
+}
+
+void apic_cancel_wake() {
+    LapicTimer timer;
+    this_cpu().pace.wake_off(timer);
+}
+
 bool apic_us_to_tick(u64& us) {
     if (!timer_running || calibrated_initial_count == 0 || this_cpu().pace.slowed()) {
         return false;
     }
-    us = u64{LapicTimer{}.left()} * (1000000 / kApicTimerHz) / calibrated_initial_count;
+    LapicTimer timer;
+    us = u64{this_cpu().pace.to_tick(timer)} * (1000000 / kApicTimerHz) /
+         calibrated_initial_count;
     return true;
 }
 

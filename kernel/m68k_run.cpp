@@ -3571,6 +3571,8 @@ void m68k_interrupt_took(u64 ticks) {
     chipset_meter.interrupt_took(ticks);
 }
 
+void m68k_timer_wake() {}
+
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     task_cores_tick(frame, slice_end, jit);
     raise_program_interrupt();

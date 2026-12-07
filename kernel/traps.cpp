@@ -254,8 +254,13 @@ void write_heading(u64 vector) {
 extern "C" void trap_dispatch(TrapFrame* frame) {
     if (frame->vector == kApicTimerVector) {
         const u64 from = __builtin_ia32_rdtsc();
-        const bool slice_end = apic_handle_timer_irq();
-        m68k_timer_tick(*frame, slice_end);
+        const TimerIrq irq = apic_handle_timer_irq();
+        if (!irq.tick) {
+            // An early wake: it ended a halt and does nothing else.
+            m68k_timer_wake();
+            return;
+        }
+        m68k_timer_tick(*frame, irq.slice_end);
         monitor_core_tick();
         // The USB devices, the log lines and the monitor are the boot CPU's.
         if (this_cpu().cpu_id == 0) {
