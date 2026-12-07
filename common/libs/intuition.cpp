@@ -52,6 +52,23 @@ using i16 = __INT16_TYPE__;
 
 namespace {
 
+// Holds the display's reading of the planes for as long as it lives.
+class HeldPlanes {
+public:
+    explicit HeldPlanes(PlaneHold hold) : hold_(hold) { set(true); }
+    ~HeldPlanes() { set(false); }
+    HeldPlanes(const HeldPlanes&) = delete;
+    HeldPlanes& operator=(const HeldPlanes&) = delete;
+
+private:
+    void set(bool on) {
+        if (hold_.hold != nullptr) {
+            hold_.hold(hold_.ctx, on);
+        }
+    }
+    PlaneHold hold_;
+};
+
 // The pixels of screens and windows, and what a window hides, come cleared
 // from the top of their memory. Hombre's displays take far more chip
 // memory than an Amiga's did, and from the top they leave its low part
@@ -4241,6 +4258,11 @@ void Intuition::compose(u32 screen, Rect r) {
         !raster::load_bitmap(b, srec->backdrop_bitmap, backdrop)) {
         return;
     }
+    // The front screen's planes are built up in place, erased first: the
+    // display must not show them until the rectangle is whole and reported.
+    const HeldPlanes held(display_ != nullptr && display_->front_screen == screen
+                              ? display_->plane_hold
+                              : PlaneHold{nullptr, nullptr});
     adopt_screen_writes(b, *srec, dst, r);
     raster::copy_rect(b, backdrop, r.x0, r.y0, dst, r.x0, r.y0, r.x1 - r.x0 + 1, r.y1 - r.y0 + 1);
 

@@ -48,6 +48,14 @@ struct DisplaySink {
     void* ctx;
 };
 
+// Keeps the display from reading the front screen's planes while they are
+// built up in steps: hold(ctx, true) before the first write, hold(ctx,
+// false) once what was built has been reported. The holds nest.
+struct PlaneHold {
+    void (*hold)(void* ctx, bool on);
+    void* ctx;
+};
+
 // Where a draw reports changes to any bitmap, the front screen's too.
 struct DamageSink {
     void (*damaged)(void* ctx, m68k::Machine& m, u32 bitmap, const Rect& rect);
@@ -63,6 +71,7 @@ struct DisplayState {
         void* ctx;
     };
     DisplaySink sink{nullptr, nullptr};
+    PlaneHold plane_hold{nullptr, nullptr};
     u32 front_screen = 0;
     // The nominal size and the display_modes flags of the front screen's mode;
     // the display fits that area to the monitor. 640x400 without a screen.

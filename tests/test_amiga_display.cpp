@@ -519,6 +519,33 @@ void the_watch_draws_what_was_written_into_the_planes() {
     CHECK(fb.guards_intact());
 }
 
+// While the planes are held, as they are while a screen is built up in
+// them, the watch draws nothing; the holds nest.
+void the_watch_leaves_held_planes_alone() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    AmigaDisplay display;
+    std::vector<u8> copy(kPlanesBytes);
+    display.set_plane_copy(copy.data(), copy.size());
+    display.init(fb.framebuffer());
+    guest.set_all_pixels(1);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    const PlaneHold held = display.plane_hold();
+    held.hold(held.ctx, true);
+    held.hold(held.ctx, true);
+    fb.fill_inside(0, 0, 1280, 800, 0x55);
+    guest.set_pixel(10, 10, 2);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1u << 20));
+    CHECK_EQ(fb.pixel(20, 20), 0x55555555u);
+    held.hold(held.ctx, false);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1u << 20));
+    CHECK_EQ(fb.pixel(20, 20), 0x55555555u);
+    held.hold(held.ctx, false);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1u << 20));
+    CHECK_EQ(fb.pixel(20, 20), 0xFFFFFFu);
+    CHECK(fb.guards_intact());
+}
+
 // A refresh of some pixels of a byte keeps only their bits in the copy, so
 // a write to a pixel beside them in the same byte, which the refresh did not
 // draw, is still found by the watch.
@@ -1919,6 +1946,7 @@ void a_shadowed_move_writes_only_the_old_and_new_pointer() {
 int main() {
     deep_screen_is_square_and_pillarboxed();
     the_watch_draws_what_was_written_into_the_planes();
+    the_watch_leaves_held_planes_alone();
     the_watch_draws_a_write_beside_a_refresh_in_the_same_byte();
     the_chip_set_display_fits_by_its_aspect();
     the_chip_set_display_matches_a_pixel_by_pixel_drawing();

@@ -697,6 +697,7 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
         amiga_display.move_pointer_to(machine, screen, &shown_pointer_at);
     }
     display.sink = amiga_display.sink();
+    display.plane_hold = amiga_display.plane_hold();
     amiga_display.follow_pointer_shape(display);
     if (screen != 0) {
         intuition.screen_to_front(screen);

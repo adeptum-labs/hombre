@@ -171,6 +171,7 @@ public:
     const Framebuffer& framebuffer() const { return fb_; }
 
     DisplaySink sink() { return DisplaySink{&AmigaDisplay::refresh, this}; }
+    PlaneHold plane_hold() { return PlaneHold{&AmigaDisplay::hold_planes, this}; }
 
     // Draws the pointer in the shape state publishes, without it the arrow,
     // and fits the mode state publishes for the front screen to the box.
@@ -331,13 +332,14 @@ public:
     // budget bytes of them, and draws again the rows that differ until about
     // max_pixels host pixels are stored, at least one row. Only when nobody
     // draws, the display is not covered and screen is the screen drawn last,
-    // of planes that fit the copy. False when somebody draws.
+    // of planes that fit the copy, and they are not held. False when somebody
+    // draws.
     bool redraw_written_if_idle(m68k::Machine& m, u32 screen, u32 budget, u64 max_pixels) {
         if (!busy_.try_lock(kHolder)) {
             return false;
         }
         if (!covered_ && !chipset_ && !switching_ && !applied_deep_ && screen != 0 &&
-            screen == applied_screen_) {
+            screen == applied_screen_ && !planes_held()) {
             watch_planes(m, screen, budget, max_pixels);
         }
         Framebuffer::flush();
@@ -389,6 +391,19 @@ private:
         }
         AmigaDisplay& display;
     };
+
+    bool planes_held() const { return __atomic_load_n(&holds_, __ATOMIC_SEQ_CST) != 0; }
+
+    // A watch under way on another processor has read the count already:
+    // the first hold waits for it to leave the display.
+    static void hold_planes(void* ctx, bool on) {
+        AmigaDisplay& display = *static_cast<AmigaDisplay*>(ctx);
+        if (!on) {
+            __atomic_sub_fetch(&display.holds_, 1, __ATOMIC_SEQ_CST);
+        } else if (__atomic_add_fetch(&display.holds_, 1, __ATOMIC_SEQ_CST) == 1) {
+            const Drawing wait(display);
+        }
+    }
 
     // The lock notes who holds it for dumps alone; the display does not ask.
     static constexpr u32 kHolder = 0;
@@ -581,7 +596,8 @@ private:
         u32 looked = 0;
         u64 stored = 0;
         const u64 row_pixels = host_column(static_cast<i32>(shown_width));
-        for (u32 n = 0; n < shown_height && looked < budget && stored < max_pixels && !covered_;
+        for (u32 n = 0; n < shown_height && looked < budget && stored < max_pixels && !covered_ &&
+                        !planes_held();
              ++n) {
             const u32 y = watch_row_ < shown_height ? watch_row_ : 0;
             watch_row_ = y + 1 < shown_height ? y + 1 : 0;
@@ -1224,6 +1240,7 @@ private:
     u32 watch_row_ = 0;
     u32 watch_palette_[kMaxColours]{};
     u32 drawing_ = 0;
+    u32 holds_ = 0;
     SpinLock busy_;
 };
 

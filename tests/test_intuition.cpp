@@ -12922,6 +12922,57 @@ void sizing_by_zoom_leaves_a_pending_newsize_alone_until_it_is_replied_to() {
     CHECK(queued_classes(r, window) == again);
 }
 
+// The planes of the front screen are held from before a moved or sized
+// window is composed in them until the rectangle has been reported.
+void a_window_is_composed_with_the_planes_held() {
+    struct Seen {
+        i32 depth = 0;
+        u32 holds = 0;
+        u32 refreshes = 0;
+        u32 bare_refreshes = 0;
+    };
+    GfxRig r;
+    put_zoom_box(r, 20, 40, 120, 60);
+    const u32 window = open_zoom_window(r, 2, IDCMP_NEWSIZE | IDCMP_CHANGEWINDOW);
+    Seen seen;
+    r.display.plane_hold = hombre::PlaneHold{
+        [](void* ctx, bool on) {
+            Seen& at = *static_cast<Seen*>(ctx);
+            at.depth += on ? 1 : -1;
+            at.holds += on ? 1 : 0;
+        },
+        &seen};
+    r.display.sink = hombre::DisplaySink{
+        [](void* ctx, hombre::m68k::Machine&, u32, const hombre::Rect&) {
+            Seen& at = *static_cast<Seen*>(ctx);
+            ++at.refreshes;
+            at.bare_refreshes += at.depth > 0 ? 0 : 1;
+        },
+        &seen};
+
+    r.intuition.move_window_to(window, 130, 90);
+    CHECK(seen.holds > 0);
+    CHECK(seen.refreshes > 0);
+    CHECK_EQ(seen.bare_refreshes, 0u);
+    CHECK_EQ(seen.depth, 0);
+
+    const u32 held = seen.holds;
+    r.cpu().a[0] = window;
+    r.cpu().d[0] = 20;
+    r.cpu().d[1] = 10;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::SizeWindow), ExitReason::Halt);
+    CHECK(seen.holds > held);
+    CHECK_EQ(seen.depth, 0);
+
+    // A screen that is not shown is composed without a hold.
+    const u32 front = r.display.front_screen;
+    r.display.front_screen = 0;
+    const u32 before = seen.holds;
+    r.intuition.move_window_to(window, 20, 40);
+    CHECK_EQ(seen.holds, before);
+    r.display.front_screen = front;
+}
+
 // Writes every plane of a bitmap full, as a program with the display might.
 void scribble_bitmap(GfxRig& r, u32 bitmap) {
     const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
@@ -13841,6 +13892,7 @@ int main() {
     a_held_zoom_button_shows_pressed_on_a_modern_screen();
     zipwindow_and_changewindowbox_move_and_size_through_the_vectors();
     sizing_by_zoom_leaves_a_pending_newsize_alone_until_it_is_replied_to();
+    a_window_is_composed_with_the_planes_held();
     a_theme_change_recolours_and_repaints_the_chrome();
     a_type_8_palette_reaches_the_derived_chrome();
     load_rgb32_reaches_the_chrome_and_a_taken_palette_stays();
