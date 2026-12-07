@@ -2060,6 +2060,23 @@ u64 hardware_steady_until(void*, u32 address, const u32* keeps) {
     return us == 0 || us == ~0ull ? us : now_us + us;
 }
 
+// A store to INTENA only enables and disables interrupts: the same store
+// again leaves the register as it is.
+bool hardware_store_sets_state(void*, u32 address, u32 bytes) {
+    return address == kCustomBase + CustomChips::INTENA && bytes == 2;
+}
+
+// A store to INTENA has the program take an interrupt the moment it is due:
+// one that comes by time is due no sooner than this.
+u64 hardware_quiet_until(void*) {
+    const u64 now_us = clock_us();
+    VideoNow now{};
+    if (!g_video_timing.try_at(now_us, now)) {
+        return 0;
+    }
+    return amiga_hardware.next_timed_request_us(now);
+}
+
 bool takes_the_copper(u32 address) {
     const u32 reg = address - kCustomBase;
     return (reg >= CustomChips::COP1LCH && reg <= CustomChips::COPJMP2) ||
@@ -2446,6 +2463,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     m68k::HardwareHooks hardware_hooks{&hardware_read, &hardware_write, &amiga_hardware,
                                        kHardwareStart, kHardwareEnd};
     hardware_hooks.steady_until = &hardware_steady_until;
+    hardware_hooks.store_sets_state = &hardware_store_sets_state;
+    hardware_hooks.quiet_until = &hardware_quiet_until;
     if (!jit.set_hardware(hardware_hooks)) {
         fail("translator hardware failed");
         return false;
