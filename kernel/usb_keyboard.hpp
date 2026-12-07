@@ -114,6 +114,13 @@ bool usb_queue_key_report(const u8 report[8]);
 // The same for a mouse report.
 bool usb_queue_mouse_report(const u8 report[4]);
 
+// When the last keyboard or mouse report was queued, in microseconds since
+// boot, 0 before the first.
+u64 usb_input_last_us();
+
+// Whether the last keyboard report queued had a key or a modifier down.
+bool usb_keys_held();
+
 // Returns true while a configured USB boot mouse is Ready, or a PS/2 mouse.
 bool usb_mouse_present();
 

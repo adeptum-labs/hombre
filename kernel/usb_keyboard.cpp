@@ -60,6 +60,24 @@ struct MouseReport {
 // Filled by the interrupt, emptied by the polls.
 constinit IrqRing<KeyReport, 16> key_reports{};
 constinit IrqRing<MouseReport, 32> mouse_reports{};
+// When a report was last queued, and whether the last keyboard one held a
+// key or a modifier down.
+constinit u64 input_last_us = 0;
+constinit bool keys_held = false;
+
+void note_key_report(const u8 report[8]) {
+    bool held = false;
+    for (u32 i = 0; i < 8; ++i) {
+        held = held || report[i] != 0;
+    }
+    __atomic_store_n(&keys_held, held, __ATOMIC_RELAXED);
+    __atomic_store_n(&input_last_us, clock_us(), __ATOMIC_RELAXED);
+}
+
+void note_mouse_report() {
+    __atomic_store_n(&input_last_us, clock_us(), __ATOMIC_RELAXED);
+}
+
 // The controller is the interrupt's from the moment the keyboard is ready.
 volatile bool pumping = false;
 volatile bool keyboard_lost = false;
@@ -247,6 +265,7 @@ UsbResult usb_keyboard_result() {
 void usb_deliver_release() {
     key_reports.push(KeyReport{});
     mouse_reports.push(MouseReport{});
+    __atomic_store_n(&keys_held, false, __ATOMIC_RELAXED);
 }
 
 void usb_attach_ps2(bool keyboard, bool mouse, const char* keyboard_line) {
@@ -264,13 +283,29 @@ bool usb_queue_key_report(const u8 report[8]) {
     boot_log::key_report(report);
     KeyReport item{};
     __builtin_memcpy(item.bytes, report, sizeof item.bytes);
-    return key_reports.push(item);
+    if (!key_reports.push(item)) {
+        return false;
+    }
+    note_key_report(report);
+    return true;
 }
 
 bool usb_queue_mouse_report(const u8 report[4]) {
     MouseReport item{};
     __builtin_memcpy(item.bytes, report, sizeof item.bytes);
-    return mouse_reports.push(item);
+    if (!mouse_reports.push(item)) {
+        return false;
+    }
+    note_mouse_report();
+    return true;
+}
+
+u64 usb_input_last_us() {
+    return __atomic_load_n(&input_last_us, __ATOMIC_RELAXED);
+}
+
+bool usb_keys_held() {
+    return __atomic_load_n(&keys_held, __ATOMIC_RELAXED);
 }
 
 namespace {
@@ -290,7 +325,9 @@ void pump_xhci(const UsbFilter* filter) {
         // own queue drops one.
         if (filter == nullptr || filter->key(report.bytes)) {
             boot_log::key_report(report.bytes);
-            key_reports.push(report);
+            if (key_reports.push(report)) {
+                note_key_report(report.bytes);
+            }
         }
     }
     for (u32 i = 0; i < xhci::ReportQueue::kCapacity; ++i) {
@@ -302,7 +339,9 @@ void pump_xhci(const UsbFilter* filter) {
         if (length >= 3 && (filter == nullptr || filter->mouse(raw, length))) {
             MouseReport report{};
             __builtin_memcpy(report.bytes, raw, length < 4 ? length : 4);
-            mouse_reports.push(report);
+            if (mouse_reports.push(report)) {
+                note_mouse_report();
+            }
         }
     }
 }
