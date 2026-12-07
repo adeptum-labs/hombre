@@ -2098,6 +2098,20 @@ u64 hardware_quiet_until(void*, const u16* values, u32 count) {
     return amiga_hardware.next_timed_request_us(now, values, count);
 }
 
+// The moment the running task's own next interrupt can come due by time
+// alone: ~0 for a task that takes none, 0 when one is due now.
+u64 hardware_interrupt_due(void*) {
+    if (running_task() != interrupt_owner) {
+        return ~0ull;
+    }
+    const u64 now_us = clock_us();
+    VideoNow now{};
+    if (!g_video_timing.try_at(now_us, now)) {
+        return 0;
+    }
+    return amiga_hardware.next_timed_request_us(now);
+}
+
 bool takes_the_copper(u32 address) {
     const u32 reg = address - kCustomBase;
     return (reg >= CustomChips::COP1LCH && reg <= CustomChips::COPJMP2) ||
@@ -2487,6 +2501,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     hardware_hooks.steady_while = &hardware_steady_while;
     hardware_hooks.is_interrupt_enables = &hardware_is_interrupt_enables;
     hardware_hooks.quiet_until = &hardware_quiet_until;
+    hardware_hooks.interrupt_due = &hardware_interrupt_due;
     if (!jit.set_hardware(hardware_hooks)) {
         fail("translator hardware failed");
         return false;
@@ -3567,7 +3582,9 @@ void m68k_beam_wake_late(u64 us) {
     chipset_meter.wake_late(us);
 }
 
-void m68k_timer_wake() {}
+void m68k_timer_wake() {
+    raise_program_interrupt();
+}
 
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     task_cores_tick(frame, slice_end, jit);

@@ -195,6 +195,7 @@ struct IdleRun {
     u32 pc;     // the first instruction's address
     u32 end;    // the address right after the branch back
     u32 count;  // instructions, the branch back last
+    bool reads; // whether any instruction names memory
     Insn insns[kIdleRunInsns];
 };
 
@@ -387,10 +388,13 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
                 return false;
             }
         }
-        out.insns[out.count++] = in;
+        out.insns[out.count] = in;
+        out.reads = out.reads || detail::idle_memory(in.src.mode) ||
+                    detail::idle_memory(in.dst.mode);
+        ++out.count;
         at = next;
     }
-    if (!closed || out.count < 2) {
+    if (!closed || out.count == 0 || (out.count == 1 && out.insns[0].op != Op::BRA)) {
         return false;
     }
     out.end = at;

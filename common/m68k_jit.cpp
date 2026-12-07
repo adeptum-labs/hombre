@@ -2910,6 +2910,9 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
                       (read != nullptr && now - core.idle_since_us < kIdleSpinUs))) {
         return;
     }
+    if (!idle_interrupt_due(wanted, until)) {
+        return;
+    }
     idle_halt(core, slot, code, loop.pc, wanted, until, watch, epoch);
 }
 
@@ -3057,7 +3060,7 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
             &probe};
         u64 until = hardware_.steady_while(hardware_.ctx, hardware_address, hardware_bytes,
                                            keep);
-        if (until == 0) {
+        if (until == 0 || !idle_interrupt_due(wanted, until)) {
             return true;
         }
         idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
@@ -3065,7 +3068,8 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     }
     const IdleTurn turn = idle_run_turn(entry.run, cpu, address_mask_, read_memory,
                                         store_enables);
-    if (turn != IdleTurn::Round || now - core.idle_since_us < kIdleSpinUs) {
+    if (turn != IdleTurn::Round ||
+        (entry.run.reads && now - core.idle_since_us < kIdleSpinUs)) {
         return true;
     }
     u64 until = ~0ull;
@@ -3075,7 +3079,25 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
             return true;
         }
     }
+    if (!idle_interrupt_due(wanted, until)) {
+        return true;
+    }
     idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
+    return true;
+}
+
+bool Jit::idle_interrupt_due(u32 wanted, u64& until) {
+    if ((wanted & kInterrupt) == 0 || hardware_.interrupt_due == nullptr) {
+        return true;
+    }
+    const u64 due = hardware_.interrupt_due(hardware_.ctx);
+    if (due == 0) {
+        post_event(shared() ? host_.core(host_.ctx) : 0, kInterrupt);
+        return false;
+    }
+    if (due < until) {
+        until = due;
+    }
     return true;
 }
 

@@ -176,6 +176,10 @@ struct HardwareHooks {
     // do not, or an interrupt is due now, or that is not known. Optional;
     // needed by every loop that writes the enables.
     u64 (*quiet_until)(void* ctx, const u16* values, u32 count) = nullptr;
+    // For the task the calling processor runs: the moment, in the idle hooks'
+    // clock, at which an interrupt of its own may come due by time alone; ~0
+    // for none, or for a task that takes none; 0 when one is due now.
+    u64 (*interrupt_due)(void* ctx) = nullptr;
 
     // Whether there is any: a range that ends at 0 is none.
     bool present() const { return end != 0; }
@@ -677,6 +681,9 @@ private:
     // The same for a longer loop: true when it is one, halted or not.
     bool idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                           const CpuState& cpu, u32 wanted, u64 now, u32 epoch);
+    // Brings a halt's end forward to the running task's next interrupt;
+    // false when one is due now, which is posted instead of halting.
+    bool idle_interrupt_due(u32 wanted, u64& until);
     // Halts until an event in wanted, or until, unless the loop's first
     // block is gone or code was written, or the hardware changed since epoch.
     void idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u64 until,

@@ -413,6 +413,21 @@ void loops_that_carry_or_change_more_are_not_long_waits() {
     CHECK(!run_recognised_words(nops));
 }
 
+// A branch to itself is a wait with nothing to read: the work is in its
+// interrupts. A conditional branch to itself is not.
+void a_branch_to_itself_is_a_wait() {
+    IdleRun run{};
+    CHECK(recognise_run({0x60FE}, run));
+    CHECK_EQ(run.count, 1u);
+    CHECK(!run.reads);
+    TurnMemory memory;
+    CpuState cpu{};
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    CHECK(recognise_run({0x6000, 0xFFFE}, run));
+    CHECK_EQ(run.count, 1u);
+    CHECK(!run_recognised({0x67FE}));
+}
+
 void a_turn_whose_reads_are_not_plain_has_no_known_outcome() {
     TurnMemory memory;
     CpuState cpu{};
@@ -436,6 +451,7 @@ int main() {
     a_loop_sets_the_flags_its_branches_look_at();
     a_bit_test_leaves_the_other_flags();
     loops_that_carry_or_change_more_are_not_long_waits();
+    a_branch_to_itself_is_a_wait();
     a_turn_whose_reads_are_not_plain_has_no_known_outcome();
     a_compare_with_an_immediate_is_a_wait();
     a_wait_for_a_beam_line_is_a_wait();

@@ -5167,6 +5167,180 @@ void a_change_wakes_a_processor_that_halts_on_hardware() {
     g_jit.set_idle_hooks({});
 }
 
+// A longer loop that reads one hardware register: the hardware says how long
+// every read of it keeps the loop going.
+struct LongBeam {
+    IdleHost* idle = nullptr;
+    u32 asked = 0;
+    u32 bytes = 0;
+    bool keeps_ok = true;
+    bool done = false;
+    u64 last_until = 0;
+
+    static u32 read(void* ctx, u32 address, u32 bytes) {
+        const LongBeam& b = *static_cast<LongBeam*>(ctx);
+        return address == 0xDFF004 && bytes == 4 && !b.done ? 0x00012B00u : 0x00012C00u;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    static u64 steady_while(void* ctx, u32, u32 bytes, const IdleKeep& keep) {
+        LongBeam& b = *static_cast<LongBeam*>(ctx);
+        b.bytes = bytes;
+        b.keeps_ok = b.keeps_ok && !keep(0x00012C00u) && keep(0x00012B00u);
+        if (++b.asked > 1) {
+            return 0;
+        }
+        b.last_until = b.idle->clock + 5000;
+        return b.last_until;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.steady_while = &steady_while;
+        return h;
+    }
+};
+
+void a_longer_loop_that_reads_a_hardware_register_halts() {
+    Rig r;
+    IdleHost idle;
+    LongBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    // MOVE.L $DFF004,D0 ; ANDI.L #$1FF00,D0 ; CMPI.L #$12C00,D0 ; BNE to it
+    r.program(kCode, {0x2039, 0x00DF, 0xF004, 0x0280, 0x0001, 0xFF00,
+                      0x0C80, 0x0001, 0x2C00, 0x66EC});
+    idle.on_halt = [&] { beam.done = true; };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(beam.asked, 1u);
+    CHECK_EQ(beam.bytes, 4u);
+    CHECK(beam.keeps_ok);
+    CHECK_EQ(idle.until, beam.last_until);
+    g_jit.set_idle_hooks({});
+}
+
+// A longer loop whose hardware reads are two different registers cannot halt.
+struct TwoReads {
+    u32 asked = 0;
+    bool done = false;
+
+    static u32 read(void* ctx, u32 address, u32 bytes) {
+        const TwoReads& b = *static_cast<TwoReads*>(ctx);
+        return address == 0xDFF01E && bytes == 2 && b.done ? 1 : 0;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    static u64 steady_while(void* ctx, u32, u32, const IdleKeep&) {
+        ++static_cast<TwoReads*>(ctx)->asked;
+        return ~0ull;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.steady_while = &steady_while;
+        return h;
+    }
+};
+
+void a_longer_loop_with_two_hardware_reads_does_not_halt() {
+    Rig r;
+    IdleHost idle;
+    TwoReads fake;
+    CHECK(g_jit.set_hardware(fake.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    u32 looks = 0;
+    idle.on_look = [&] {
+        if (++looks == 4) {
+            fake.done = true;
+        }
+    };
+    // MOVE.W $DFF006,D0 ; TST.W $DFF01E ; BNE to it
+    r.program(kCode, {0x3039, 0x00DF, 0xF006, 0x4A79, 0x00DF, 0xF01E, 0x66F2});
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 0u);
+    CHECK_EQ(fake.asked, 0u);
+    g_jit.set_idle_hooks({});
+}
+
+// The running task's next interrupt, on the idle host's clock.
+struct InterruptDue {
+    IdleHost* idle = nullptr;
+    u32 asks = 0;
+    bool due_now = false;
+    u64 first_until = 0;
+
+    static u32 read(void*, u32, u32) { return 0; }
+    static void write(void*, u32, u32, u32) {}
+
+    static u64 interrupt_due(void* ctx) {
+        InterruptDue& b = *static_cast<InterruptDue*>(ctx);
+        if (b.due_now) {
+            return 0;
+        }
+        if (++b.asks == 1) {
+            b.first_until = b.idle->clock + 7000;
+            return b.first_until;
+        }
+        return 0;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.interrupt_due = &interrupt_due;
+        return h;
+    }
+};
+
+// A branch to itself halts until its next interrupt comes due; one due now
+// is taken instead of halting.
+void a_branch_to_itself_halts_until_its_next_interrupt() {
+    Rig r;
+    IdleHost idle;
+    InterruptDue interrupts;
+    interrupts.idle = &idle;
+    CHECK(g_jit.set_hardware(interrupts.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    u32 takes = 0;
+    g_jit.set_interrupt_hook([](void* ctx) {
+        ++*static_cast<u32*>(ctx);
+        g_jit.request_stop();
+    }, &takes);
+    r.program(kCode, {0x60FE});  // BRA.S *
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Stopped);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(idle.until, interrupts.first_until);
+    CHECK_EQ(interrupts.asks, 2u);
+    CHECK_EQ(takes, 1u);
+    g_jit.set_interrupt_hook(nullptr, nullptr);
+    g_jit.set_idle_hooks({});
+}
+
+void an_interrupt_due_now_keeps_a_branch_to_itself_from_halting() {
+    Rig r;
+    IdleHost idle;
+    InterruptDue interrupts;
+    interrupts.idle = &idle;
+    interrupts.due_now = true;
+    CHECK(g_jit.set_hardware(interrupts.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    u32 takes = 0;
+    g_jit.set_interrupt_hook([](void* ctx) {
+        ++*static_cast<u32*>(ctx);
+        g_jit.request_stop();
+    }, &takes);
+    r.program(kCode, {0x60FE});  // BRA.S *
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Stopped);
+    CHECK_EQ(idle.halts.load(), 0u);
+    CHECK_EQ(interrupts.asks, 0u);
+    CHECK_EQ(takes, 1u);
+    g_jit.set_interrupt_hook(nullptr, nullptr);
+    g_jit.set_idle_hooks({});
+}
+
 // A store to the loop's code during the halt has the run go on with the new
 // code.
 void a_loop_whose_code_changes_while_it_halts_runs_the_new_code() {
@@ -5696,6 +5870,10 @@ int main() {
     a_loop_that_waits_on_a_hardware_word_halts();
     a_change_while_the_hardware_is_asked_keeps_the_loop_from_halting();
     a_change_wakes_a_processor_that_halts_on_hardware();
+    a_longer_loop_that_reads_a_hardware_register_halts();
+    a_longer_loop_with_two_hardware_reads_does_not_halt();
+    a_branch_to_itself_halts_until_its_next_interrupt();
+    an_interrupt_due_now_keeps_a_branch_to_itself_from_halting();
     a_loop_whose_code_changes_while_it_halts_runs_the_new_code();
     a_change_before_a_halt_keeps_the_processor_from_halting();
     a_change_of_the_hardware_wakes_a_processor_that_halts();
