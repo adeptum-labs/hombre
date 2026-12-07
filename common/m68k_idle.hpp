@@ -184,8 +184,9 @@ inline bool idle_loop_keeps(const IdleLoop& loop, u32 src, u32 dst) {
 // Longer loops that only wait: straight-line code from a first instruction up
 // to a branch back to it, whose other branches all leave the loop. A turn
 // reads memory, may overwrite data registers with what it worked out from
-// that this turn, and may store constants; it reads no register a turn
-// before it wrote. So a turn that goes round again with memory as it was
+// that this turn, and may write constant words to hardware registers the
+// caller allows; it reads no register a turn before it wrote. So a turn
+// that goes round again with memory as it was
 // leaves everything as the turn before it did, and it can be worked out
 // without running it.
 inline constexpr u32 kIdleRunInsns = 32;
@@ -248,11 +249,10 @@ struct RunUse {
     i32 write;
     u32 write_bytes;
     u32 flags;
-    bool stores;
 };
 
 inline bool run_use(const Insn& in, RunUse& use) {
-    use = RunUse{{-1, -1}, {0, 0}, -1, 0, 15, false};
+    use = RunUse{{-1, -1}, {0, 0}, -1, 0, 15};
     const u32 bytes = run_bytes(in.size);
     const bool dst_dn = in.dst.mode == Mode::Dn;
     const auto read_src = [&](u32 n) {
@@ -297,18 +297,13 @@ inline bool run_use(const Insn& in, RunUse& use) {
             write_dst(bytes);
             return run_source(in.src, in.size);
         }
-        use.stores = true;
-        return in.src.mode == Mode::Imm && idle_memory(in.dst.mode);
+        return in.size == Size::Word && in.src.mode == Mode::Imm && idle_memory(in.dst.mode);
     case Op::MOVEQ:
         write_dst(4);
         return dst_dn;
     case Op::CLR:
-        if (dst_dn) {
-            write_dst(bytes);
-            return true;
-        }
-        use.stores = true;
-        return idle_memory(in.dst.mode);
+        write_dst(bytes);
+        return dst_dn;
     case Op::ADD:
     case Op::SUB:
     case Op::AND:
@@ -342,10 +337,6 @@ inline bool run_address(const Ea& ea, const CpuState& cpu, u32 address_mask, u32
     case Mode::AnDisp: out = (cpu.a[ea.reg] + ea.value) & address_mask; return true;
     default: return false;
     }
-}
-
-inline bool overlaps(u32 a, u32 a_bytes, u32 b, u32 b_bytes) {
-    return u64{a} < u64{b} + b_bytes && u64{b} < u64{a} + a_bytes;
 }
 
 inline u32 logic_ccr(u32 r, u32 msb) {
@@ -449,33 +440,11 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
 // Works out one turn of run from cpu's registers. read(address, bytes,
 // value) gives memory, false when it cannot; store(address, bytes) says
 // whether a store of a constant there may be left out while the loop
-// waits. A turn that reads what it stores, or stores into itself, is not
-// worked out.
+// waits. It must refuse memory, which others write too, and any address
+// that read gives.
 template <typename Read, typename Store>
 IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask, Read&& read,
                        Store&& store) {
-    // The stores first: their addresses depend on address registers only,
-    // which no turn changes.
-    u32 store_at[kIdleRunInsns];
-    u32 store_bytes[kIdleRunInsns];
-    u32 stores = 0;
-    for (u32 i = 0; i < run.count; ++i) {
-        const Insn& in = run.insns[i];
-        detail::RunUse use{};
-        if (in.op == Op::Bcc || in.op == Op::BRA || !detail::run_use(in, use) || !use.stores) {
-            continue;
-        }
-        const u32 bytes = detail::run_bytes(in.size);
-        u32 address = 0;
-        if (!detail::run_address(in.dst, cpu, address_mask, address) ||
-            (bytes > 1 && (address & 1) != 0) ||
-            detail::overlaps(address, bytes, run.pc, run.end - run.pc) || !store(address, bytes)) {
-            return IdleTurn::Unknown;
-        }
-        store_at[stores] = address;
-        store_bytes[stores] = bytes;
-        ++stores;
-    }
     u32 d[8];
     for (u32 r = 0; r < 8; ++r) {
         d[r] = cpu.d[r];
@@ -491,11 +460,6 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
         if (!detail::run_address(ea, cpu, address_mask, address) ||
             (bytes > 1 && (address & 1) != 0)) {
             return false;
-        }
-        for (u32 k = 0; k < stores; ++k) {
-            if (detail::overlaps(address, bytes, store_at[k], store_bytes[k])) {
-                return false;
-            }
         }
         return static_cast<bool>(read(address, bytes, out));
     };
@@ -527,7 +491,6 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
         const u32 msb = 1u << (bytes * 8 - 1);
         u32 s = 0;
         u32 t = 0;
-        const bool stores_here = (in.op == Op::MOVE || in.op == Op::CLR) && in.dst.mode != Mode::Dn;
         if (in.src.mode != Mode::None && !value(in.src, in.op == Op::BTST ? 1 : bytes, s)) {
             return IdleTurn::Unknown;
         }
@@ -569,8 +532,14 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
         case Op::EORI: r = t ^ s; ccr = detail::logic_ccr(r, msb); break;
         default: return IdleTurn::Unknown;
         }
-        if (!stores_here) {
+        if (in.op != Op::MOVE || in.dst.mode == Mode::Dn) {
             d[in.dst.reg] = (d[in.dst.reg] & ~mask) | (r & mask);
+            continue;
+        }
+        u32 address = 0;
+        if (!detail::run_address(in.dst, cpu, address_mask, address) || (address & 1) != 0 ||
+            !store(address, bytes)) {
+            return IdleTurn::Unknown;
         }
     }
     return IdleTurn::Leaves;

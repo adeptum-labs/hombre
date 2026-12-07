@@ -393,6 +393,13 @@ void loops_that_carry_or_change_more_are_not_long_waits() {
     CHECK(!run_recognised({0x2079, 0x0004, 0x0000, 0x4A50, 0x67F6}));
     // move.w $40000.l,d0; add.w d0,$40002.l; beq.s back: memory changed
     CHECK(!run_recognised({0x3039, 0x0004, 0x0000, 0xD179, 0x0004, 0x0002, 0x67F2}));
+    // clr.w $40000.l; tst.w $40002.l; beq.s back: only a constant moved
+    CHECK(!run_recognised({0x4279, 0x0004, 0x0000, 0x4A79, 0x0004, 0x0002, 0x67F2}));
+    // move.b #1,$40000.l; tst.w $40002.l; beq.s back: only a word
+    CHECK(!run_recognised({0x13FC, 0x0001, 0x0004, 0x0000, 0x4A79, 0x0004, 0x0002, 0x67F0}));
+    // move.l #1,$40000.l; tst.w $40002.l; beq.s back: only a word
+    CHECK(!run_recognised(
+        {0x23FC, 0x0000, 0x0001, 0x0004, 0x0000, 0x4A79, 0x0004, 0x0002, 0x67EE}));
     // Thirty-one NOPs and a branch back fit, thirty-two do not.
     std::vector<u16> nops(31, 0x4E71);
     nops.push_back(0x60C0);
@@ -406,12 +413,6 @@ void a_turn_whose_reads_are_not_plain_has_no_known_outcome() {
     TurnMemory memory;
     CpuState cpu{};
     IdleRun run{};
-    // move.w #1,$40000.l; tst.w $40000.l; bne.s back: it reads its own store
-    CHECK(recognise_run({0x33FC, 0x0001, 0x0004, 0x0000, 0x4A79, 0x0004, 0x0000, 0x66F0}, run));
-    CHECK(memory.turn(run, cpu) == IdleTurn::Unknown);
-    // move.w #$4e71,$1006.w; tst.w $40000.l; beq.s back: it stores into itself
-    CHECK(recognise_run({0x31FC, 0x4E71, 0x1006, 0x4A79, 0x0004, 0x0000, 0x67F2}, run));
-    CHECK(memory.turn(run, cpu) == IdleTurn::Unknown);
     // move.w 1(a0),d0; tst.w d0; beq.s back: an odd word would fault
     CHECK(recognise_run({0x3028, 0x0001, 0x4A40, 0x67F8}, run));
     cpu.a[0] = 0x40000;

@@ -2898,10 +2898,11 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
 }
 
 // A longer loop reads only memory, which halts as a test of memory does.
-// Its stores are left out while it halts, so each must only set state the
-// next turn sets again; one to the hardware that lets interrupts through
-// would take a timed interrupt as soon as it is due, so the halt ends
-// before the first one can be.
+// Its stores are left out while it halts, so each must go to the hardware
+// and only set state the next turn sets again: one that lets interrupts
+// through would take a timed interrupt as soon as it is due, so the halt
+// ends before the first one can be. A loop that stores to memory does not
+// halt, as others write there too.
 bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                            const CpuState& cpu, u32 wanted, u64 now) {
     if (!entry.longer) {
@@ -2929,16 +2930,13 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
                                 : mem.read32(address, value);
         },
         [&](u32 address, u32 bytes) {
-            if (in_hardware(address, bytes)) {
-                if (address < hardware_.start || hardware_.store_sets_state == nullptr ||
-                    hardware_.quiet_until == nullptr ||
-                    !hardware_.store_sets_state(hardware_.ctx, address, bytes)) {
-                    return false;
-                }
-                lets_interrupts = true;
-                return true;
+            if (!in_hardware(address, bytes) || address < hardware_.start ||
+                hardware_.store_sets_state == nullptr || hardware_.quiet_until == nullptr ||
+                !hardware_.store_sets_state(hardware_.ctx, address, bytes)) {
+                return false;
             }
-            return !in_window(address, bytes) && u64{address} + bytes <= mem.size;
+            lets_interrupts = true;
+            return true;
         });
     if (turn != IdleTurn::Round || now - core.idle_since_us < kIdleSpinUs) {
         return true;

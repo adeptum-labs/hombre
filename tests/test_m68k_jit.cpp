@@ -4886,6 +4886,9 @@ struct IdleHost {
     u64 until = 0;
     const void* watch = nullptr;
     std::function<void()> on_halt;
+    // Each time the translator asks the time, as it does when it looks at
+    // whether to halt.
+    std::function<void()> on_look;
 
     Jit::IdleHooks hooks() { return {&halt, &wake, &now_us, this}; }
 
@@ -4910,7 +4913,13 @@ struct IdleHost {
         }
     }
 
-    static u64 now_us(void* ctx) { return of(ctx).clock += 50; }
+    static u64 now_us(void* ctx) {
+        IdleHost& h = of(ctx);
+        if (h.on_look) {
+            h.on_look();
+        }
+        return h.clock += 50;
+    }
 };
 
 // CMPI.W #2,kData.L ; BMI to it: waits until another task stores 2 or more.
@@ -5173,6 +5182,26 @@ void a_loop_over_two_blocks_that_counts_does_not_halt() {
     g_jit.set_idle_hooks({});
 }
 
+// A loop that stores to memory does not halt: another processor, or DMA, may
+// write there while the loop's own store is left out.
+void a_loop_that_stores_to_memory_does_not_halt() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    // MOVE.W #1,kData+4.L ; TST.W kData.L ; BEQ to the first
+    r.program(kCode, {0x33FC, 0x0001, 0x0000, 0x4004, 0x4A79, 0x0000, 0x4000, 0x67F0});
+    r.put16(kData, 0);
+    u32 looks = 0;
+    idle.on_look = [&] {
+        if (++looks == 100) {
+            r.put16(kData, 1);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 0u);
+    g_jit.set_idle_hooks({});
+}
+
 // Interrupt enables at $DFF09A whose stores only set state, and a timed
 // interrupt 5 ms after each look. After 200000 stores the counter at kData
 // moves on, as an interrupt would have it.
@@ -5413,6 +5442,7 @@ int main() {
     a_loop_spins_again_in_a_new_chain();
     a_loop_over_two_blocks_that_waits_on_memory_halts();
     a_loop_over_two_blocks_that_counts_does_not_halt();
+    a_loop_that_stores_to_memory_does_not_halt();
     a_loop_that_lets_interrupts_through_halts_until_a_timed_one();
     a_processor_that_never_halts_does_not_try();
 
