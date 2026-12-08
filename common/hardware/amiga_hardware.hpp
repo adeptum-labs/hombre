@@ -112,14 +112,15 @@ public:
     // keep(value) holds: the moment, on the clock, until which every read
     // keeps it going by time alone; 0 when not so now, unknown, or the read
     // has side effects; ~0 for no end by time.
+    // keep looks only at bits of the value, all of them unless told.
     template <typename Keep>
-    u64 steady_while(u32 addr, u32 bytes, Keep keep) {
+    u64 steady_while(u32 addr, u32 bytes, Keep keep, u32 bits = ~0u) {
         return steady_while_keep(
             addr, bytes,
             [](const void* ctx, u32 value) {
                 return (*static_cast<const Keep*>(ctx))(value);
             },
-            &keep);
+            &keep, bits);
     }
 
 private:
@@ -132,7 +133,7 @@ private:
     void write_word(u32 addr, u16 value, const VideoNow& video);
     VideoNow sample();
     u64 steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const void*, u32),
-                          const void* ctx);
+                          const void* ctx, u32 bits);
     u64 steady_icr(Cia& cia, const VideoNow& video, bool (*keep)(const void*, u32),
                    const void* ctx);
     void changed() {

@@ -104,7 +104,7 @@ VideoNow AmigaHardware::sample() {
 }
 
 u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const void*, u32),
-                                     const void* ctx) {
+                                     const void* ctx, u32 bits) {
     const VideoNow video = sample();
     // A byte of a word read, as read_byte picks it.
     const auto part = [bytes, addr](u32 value) {
@@ -260,11 +260,11 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
         }
         if (bytes == 4) {
             return at(us_until_beam_not_kept(
-                video, 18, true,
+                video, beam_lines_to_look(video.standard, bits), true,
                 [&](u32 line, u32 hpos) {
                     return vposr_at(line, hpos) << 16 | vhposr_at(line, hpos);
                 },
-                keep_value));
+                keep_value, bits));
         }
         return 0;
     }
@@ -284,14 +284,16 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
             return at(us_until_line_not_kept(video, keeps));
         }
         if (bytes == 2) {
-            return at(us_until_beam_not_kept(video, 18, true, vhposr_at, keep_value));
+            return at(us_until_beam_not_kept(video, beam_lines_to_look(video.standard, bits),
+                                             true, vhposr_at, keep_value, bits));
         }
         return 0;
     }
     if (addr == kCustomStart + CustomChips::VHPOSR + 1 && bytes == 1) {
         return at(us_until_beam_not_kept(
-            video, 18, true,
-            [&](u32 line, u32 hpos) { return vhposr_at(line, hpos) & 0xFF; }, keep_value));
+            video, beam_lines_to_look(video.standard, bits), true,
+            [&](u32 line, u32 hpos) { return vhposr_at(line, hpos) & 0xFF; }, keep_value,
+            bits));
     }
     return 0;
 }

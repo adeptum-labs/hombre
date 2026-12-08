@@ -5075,6 +5075,7 @@ struct WordBeam {
     IdleHost* idle = nullptr;
     u32 asked = 0;
     u32 bytes = 0;
+    u32 bits = 0;
     bool keeps_ok = true;
     bool done = false;
     u64 last_until = 0;
@@ -5089,6 +5090,7 @@ struct WordBeam {
     static u64 steady_while(void* ctx, u32, u32 bytes, const IdleKeep& keep) {
         WordBeam& b = *static_cast<WordBeam*>(ctx);
         b.bytes = bytes;
+        b.bits = keep.bits;
         b.keeps_ok = b.keeps_ok && !keep(0xC800) && keep(0xC7FF);
         if (++b.asked > 1) {
             return 0;
@@ -5118,6 +5120,8 @@ void a_loop_that_waits_on_a_hardware_word_halts() {
     CHECK_EQ(idle.halts.load(), 1u);
     CHECK_EQ(beam.asked, 1u);
     CHECK_EQ(beam.bytes, 2u);
+    // The compare looks at the whole word it reads.
+    CHECK_EQ(beam.bits, 0xFFFFu);
     CHECK(beam.keeps_ok);
     CHECK_EQ(idle.until, beam.last_until);
     g_jit.set_idle_hooks({});

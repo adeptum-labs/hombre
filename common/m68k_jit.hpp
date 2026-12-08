@@ -137,10 +137,12 @@ constexpr bool window_own(u32 offset) {
 }
 
 // What a wait loop does with one value read: true when it goes round
-// again. keeps(ctx, value) may be called many times.
+// again. keeps(ctx, value) may be called many times. bits are those of the
+// value it looks at: it answers the same for two values that agree in them.
 struct IdleKeep {
     bool (*keeps)(const void* ctx, u32 value);
     const void* ctx;
+    u32 bits = ~0u;
     bool operator()(u32 value) const { return keeps(ctx, value); }
 };
 

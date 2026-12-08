@@ -2116,7 +2116,7 @@ constexpr u32 kCustomBase = 0xDFF000;
 
 // What the chips say of a wait loop's read; see AmigaHardware::steady_while.
 u64 hardware_steady_while(void* ctx, u32 address, u32 bytes, const m68k::IdleKeep& keep) {
-    return static_cast<AmigaHardware*>(ctx)->steady_while(address, bytes, keep);
+    return static_cast<AmigaHardware*>(ctx)->steady_while(address, bytes, keep, keep.bits);
 }
 
 bool hardware_is_interrupt_enables(void*, u32 address) {

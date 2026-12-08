@@ -610,9 +610,56 @@ void loops_without_a_call_or_a_way_back_are_not_call_waits() {
     CHECK_EQ(end, kAt + 6);
 }
 
+
+// The bits of a beam read a longer loop looks at.
+u32 run_bits(std::initializer_list<u16> words) {
+    IdleRun run{};
+    CHECK(recognise_run(words, run));
+    return idle_run_bits(run, [](const Ea& ea, u32) {
+        return ea.mode == Mode::AbsL && (ea.value & ~1u) == 0xDFF004;
+    });
+}
+
+void a_longer_loop_looks_at_the_bits_it_keeps_of_its_read() {
+    // Arte: move.l $dff004,d0; andi.l #$fff80,d0; cmp.l #$b000,d0; bne back
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0x0280, 0x000F, 0xFF80, 0xB0BC, 0x0000, 0xB000,
+                       0x66EC}),
+             0xFFF80u);
+    // move.w $dff004,d0; cmp.w #$c800,d0; bne back: the whole word.
+    CHECK_EQ(run_bits({0x3039, 0x00DF, 0xF004, 0xB07C, 0xC800, 0x66F4}), 0xFFFFu);
+    // move.l $dff004,d0; andi.l #$1ff00,d0; ori.l #$ff,d0; cmp.l #$c8ff,d0; bne back
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0x0280, 0x0001, 0xFF00, 0x0080, 0x0000, 0x00FF,
+                       0xB0BC, 0x0000, 0xC8FF, 0x66E6}),
+             0x1FF00u);
+    // move.l $dff004,d0; andi.l #$1ff00,d0; addq.l #1,d0; cmp.l #$c801,d0; bne back: a
+    // sum carries, but only the bits the mask kept go in.
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0x0280, 0x0001, 0xFF00, 0x5280, 0xB0BC, 0x0000,
+                       0xC801, 0x66EA}),
+             0x1FF00u);
+    // move.l $dff004,d0; btst #8,d0; beq back: one bit.
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0x0800, 0x0008, 0x67F4}), 0x100u);
+    // move.l $dff004,d0; moveq #0,d0; tst.l d0; beq back: the value is
+    // dropped, and no bit of it counts.
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0x7000, 0x4A80, 0x67F4}), 0u);
+    // move.l $dff004,d0; add.l d0,d0; cmp.l ...: all of it.
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0xD080, 0xB0BC, 0x0000, 0xB000, 0x66F0}), ~0u);
+}
+
+void a_wait_looks_at_the_bits_its_test_reads() {
+    IdleLoop loop{};
+    CpuState cpu{};
+    // btst #6,(a4); bne back
+    CHECK(recognise({0x0814, 0x0006, 0x66FA}, loop));
+    CHECK_EQ(idle_loop_bits(loop, cpu), 0x40u);
+    // cmpi.w #2,$40000.l; bmi.s back
+    CHECK(recognise({0x0C79, 0x0002, 0x0004, 0x0000, 0x6BF6}, loop));
+    CHECK_EQ(idle_loop_bits(loop, cpu), 0xFFFFu);
+}
 }  // namespace
 
 int main() {
+    a_longer_loop_looks_at_the_bits_it_keeps_of_its_read();
+    a_wait_looks_at_the_bits_its_test_reads();
     a_loop_that_calls_a_routine_is_a_wait();
     a_turn_that_ends_with_other_registers_is_no_wait();
     a_routine_that_stores_is_no_wait();

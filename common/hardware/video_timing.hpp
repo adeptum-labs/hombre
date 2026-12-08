@@ -124,21 +124,35 @@ u64 us_until_line_not_kept(const VideoNow& now, const u32* keeps);
 // otherwise the microseconds until the first later position whose value
 // does, rounded down, looked for over the next lines lines; past them, the
 // start of the first line not looked at. Positions that do not occur only
-// make the answer earlier.
+// make the answer earlier. keep looks only at bits of the value, so it is
+// asked again only when they change; by_hpos values hold hpos in bits 0 to
+// 7, so within a line they change only where a multiple of hpos_step, the
+// lowest of bits 0 to 7 in bits (228 for none), starts.
 template <typename ValueOf, typename Keep>
 u64 us_until_beam_not_kept(const VideoNow& now, u32 lines, bool by_hpos,
-                           ValueOf value_of, Keep keep) {
+                           ValueOf value_of, Keep keep, u32 bits = ~0u) {
     const StandardTiming& t = timing_of(now.standard);
     const auto clocks_to = [&](u32 k, u32 h) {
         const u64 ahead = u64{k} * t.line_pair_clocks / 2 + h;
         return ahead > now.hpos ? ahead - now.hpos : 0;
     };
+    const u32 hpos_bits = bits & 0xFF;
+    const u32 hpos_step = hpos_bits == 0 ? 228 : hpos_bits & (0u - hpos_bits);
+    bool asked = false;
+    u32 last = 0;
+    bool last_kept = true;
     for (u32 k = 0; k < lines; ++k) {
         const u32 line = (now.line + k) % t.lines_per_frame;
         const u32 from = k == 0 ? now.hpos : 0;
         const u32 end = by_hpos ? 228 : from + 1;
-        for (u32 h = from; h < end; ++h) {
-            if (!keep(value_of(line, h))) {
+        for (u32 h = from; h < end; h = (h / hpos_step + 1) * hpos_step) {
+            const u32 value = value_of(line, h);
+            if (!asked || ((value ^ last) & bits) != 0) {
+                asked = true;
+                last = value;
+                last_kept = keep(value);
+            }
+            if (!last_kept) {
                 return k == 0 && h == now.hpos
                            ? 0
                            : clocks_to(k, h) * 1000000 / t.colour_clock_hz;
@@ -146,6 +160,15 @@ u64 us_until_beam_not_kept(const VideoNow& now, u32 lines, bool by_hpos,
         }
     }
     return clocks_to(lines, 0) * 1000000 / t.colour_clock_hz;
+}
+
+// How many lines a look at the beam by hpos covers for a keep that looks at
+// bits: the next two frames' when it asks at no more than four positions of
+// a line, else as few as before.
+inline u32 beam_lines_to_look(VideoStandard standard, u32 bits) {
+    const u32 hpos_bits = bits & 0xFF;
+    const u32 hpos_step = hpos_bits == 0 ? 228 : hpos_bits & (0u - hpos_bits);
+    return hpos_step >= 64 ? 2 * timing_of(standard).lines_per_frame : 18;
 }
 
 // The machine's video timing, shared by the hardware model and the

@@ -2920,7 +2920,7 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
                     return idle_loop_keeps(*p.loop, p.read_is_src ? value : p.src.value,
                                            p.read_is_src ? p.dst.value : value);
                 },
-                &probe};
+                &probe, idle_loop_bits(loop, cpu)};
             until = hardware_.steady_while(hardware_.ctx, address, bytes, keep);
             if (until == 0) {
                 return;
@@ -3094,7 +3094,13 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
                                                p.bytes, value, *p.mem, p.window) ==
                        IdleTurn::Round;
             },
-            &probe};
+            &probe,
+            idle_run_bits(entry.run, [&](const Ea& ea, u32 bytes) {
+                u32 address = 0;
+                return detail::idle_memory(ea.mode) &&
+                       detail::run_address(ea, cpu, address_mask_, address) &&
+                       address == hardware_address && bytes == hardware_bytes;
+            })};
         u64 until = hardware_.steady_while(hardware_.ctx, hardware_address, hardware_bytes,
                                            keep);
         if (until == 0 || !idle_interrupt_due(wanted, until)) {

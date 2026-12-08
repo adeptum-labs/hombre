@@ -397,6 +397,62 @@ void a_beam_word_wait_never_ends_late() {
 
 }  // namespace
 
+// A wait whose keep looks at some bits of the beam's value is asked only
+// where they change, and ends where a keep asked at every position would.
+void a_beam_wait_that_looks_at_some_bits_ends_as_one_that_looks_at_all() {
+    struct Case {
+        u32 bits;
+        u32 want;
+    };
+    // Arte's wait: line $B0 in the first half of the line.
+    const Case cases[] = {{0xFFF80, 0xB000}, {0x1FF00, 0x12C00}, {0x1FFC0, 0x0C840},
+                          {0xFF00, 0x2000}, {0x1FFF0, 0x01020}, {0x1FF80, 0x13880}};
+    for (const Case& c : cases) {
+        for (u32 standard = 0; standard < 2; ++standard) {
+            const VideoStandard s = standard == 0 ? VideoStandard::Pal : VideoStandard::Ntsc;
+            const auto value = [s](u32 line, u32 hpos) { return beam_long(s, line, hpos); };
+            for (u32 line = 0; line < timing_of(s).lines_per_frame; line += 7) {
+                for (u32 hpos = 0; hpos < 228; hpos += 37) {
+                    u32 asked_all = 0;
+                    u32 asked_some = 0;
+                    const auto keep_all = [&](u32 v) {
+                        ++asked_all;
+                        return (v & c.bits) != c.want;
+                    };
+                    const auto keep_some = [&](u32 v) {
+                        ++asked_some;
+                        return (v & c.bits) != c.want;
+                    };
+                    const u32 lines = beam_lines_to_look(s, c.bits);
+                    const VideoNow now = beam_at(s, line, hpos);
+                    CHECK_EQ(us_until_beam_not_kept(now, lines, true, value, keep_some, c.bits),
+                             us_until_beam_not_kept(now, lines, true, value, keep_all));
+                    CHECK(asked_some <= asked_all);
+                }
+            }
+        }
+    }
+    // Two positions a line are looked at for bit 7 of hpos, so the look goes
+    // on over two frames; every position over 18 lines for bit 0.
+    CHECK_EQ(beam_lines_to_look(VideoStandard::Pal, 0xFFF80), 626u);
+    CHECK_EQ(beam_lines_to_look(VideoStandard::Ntsc, 0x1FF00), 526u);
+    CHECK_EQ(beam_lines_to_look(VideoStandard::Pal, 0x1FFFF), 18u);
+    u32 asked = 0;
+    const auto keep = [&](u32 v) {
+        ++asked;
+        return (v & 0xFFF80) != 0xB000;
+    };
+    const auto value = [](u32 line, u32 hpos) {
+        return beam_long(VideoStandard::Pal, line, hpos);
+    };
+    // From line 10 to line $B0, 166 lines on: the wait lasts until it
+    // starts, 166 * 227 colour clocks and a half line for each pair.
+    CHECK_EQ(us_until_beam_not_kept(beam_at(VideoStandard::Pal, 10, 0), 626, true, value, keep,
+                                    0xFFF80),
+             u64{83} * 454 * 1000000 / 3546895);
+    CHECK(asked <= 2 * 167);
+}
+
 int main() {
     facts_are_the_documented_ones();
     pal_beam_follows_the_colour_clock();
@@ -409,6 +465,7 @@ int main() {
     a_line_wait_lasts_until_its_line_starts();
     a_line_wait_never_ends_late();
     a_beam_word_wait_lasts_until_its_line_starts();
+    a_beam_wait_that_looks_at_some_bits_ends_as_one_that_looks_at_all();
     a_beam_word_wait_never_ends_late();
     return check::finish("test_video_timing");
 }

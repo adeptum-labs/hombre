@@ -550,6 +550,172 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
     return IdleTurn::Leaves;
 }
 
+// The bits of the value its test reads from memory that a loop that only
+// waits looks at, with the registers as cpu has them: a bit test one bit,
+// any other test every bit it reads.
+inline u32 idle_loop_bits(const IdleLoop& loop, const CpuState& cpu) {
+    if (loop.test.op == Op::BTST) {
+        const u32 bit = loop.test.src.mode == Mode::Dn ? cpu.d[loop.test.src.reg] : loop.test.src.value;
+        return 1u << (bit % 8);
+    }
+    const u32 bytes = idle_read_bytes(loop);
+    return bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
+}
+
+// The bits of the value a longer loop reads where hardware(ea, bytes) says,
+// the same value at each such read, that a turn's outcome can depend on;
+// every bit of the read when that cannot be worked out. A register that
+// holds the value bit for bit, or with bits cleared or set by a constant,
+// keeps track of which of its bits still come from the value; a sum or a
+// difference depends on all of them. Only the flags a branch looks at, those
+// the last instructions that set them left, count.
+template <typename Hardware>
+u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
+    u32 read_bits = 0;
+    for (u32 i = 0; i < run.count; ++i) {
+        const Insn& in = run.insns[i];
+        const u32 bytes = detail::run_bytes(in.size);
+        if (bytes != 0 && (hardware(in.src, bytes) || hardware(in.dst, bytes))) {
+            read_bits = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
+        }
+    }
+    if (read_bits == 0) {
+        return ~0u;
+    }
+    // The value's bits each data register depends on, and whether bit i of
+    // it depends on bit i of the value alone.
+    u32 dep[8] = {};
+    bool place[8] = {};
+    for (u32 r = 0; r < 8; ++r) {
+        place[r] = true;
+    }
+    // The value's bits the flags now depend on: Z apart, as a bit test sets
+    // it alone.
+    u32 flags = 0;
+    u32 zero_flag = 0;
+    u32 looked = 0;
+    for (u32 i = 0; i < run.count; ++i) {
+        const Insn& in = run.insns[i];
+        if (in.op == Op::Bcc) {
+            const u32 wanted = detail::cond_flags(in.cond);
+            looked |= ((wanted & 4) != 0 ? zero_flag : 0) | ((wanted & ~4u) != 0 ? flags : 0);
+            continue;
+        }
+        if (in.op == Op::BRA || in.op == Op::NOP) {
+            continue;
+        }
+        u32 bytes = detail::run_bytes(in.size);
+        if (in.op == Op::MOVEQ) {
+            bytes = 4;
+        }
+        const u32 size = bytes == 4 ? ~0u : bytes == 0 ? 0u : (1u << (bytes * 8)) - 1;
+        // The value's bits an operand stands for, and whether bit for bit.
+        const auto source = [&](const Ea& ea, u32 width, bool& in_place) -> u32 {
+            in_place = true;
+            if (hardware(ea, width)) {
+                return read_bits;
+            }
+            if (ea.mode == Mode::Dn) {
+                in_place = place[ea.reg];
+                return dep[ea.reg];
+            }
+            return 0;
+        };
+        const bool dst_dn = in.dst.mode == Mode::Dn;
+        const u32 reg = in.dst.reg;
+        bool src_place = true;
+        bool dst_place = true;
+        switch (in.op) {
+        case Op::MOVE:
+        case Op::MOVEQ:
+        case Op::CLR: {
+            const u32 s = in.op == Op::MOVE ? source(in.src, bytes, src_place) : 0;
+            if (!dst_dn) {
+                continue;  // a constant stored to hardware
+            }
+            const u32 kept = dep[reg];
+            if (place[reg] && src_place) {
+                dep[reg] = (kept & ~size) | (s & size);
+            } else {
+                dep[reg] = kept | s;
+                place[reg] = false;
+            }
+            flags = src_place ? s & size : s;
+            zero_flag = flags;
+            continue;
+        }
+        case Op::ANDI:
+        case Op::ORI:
+        case Op::EORI: {
+            const u32 t = dep[reg];
+            if (place[reg]) {
+                const u32 imm = in.src.value & size;
+                if (in.op == Op::ANDI) {
+                    dep[reg] = t & (imm | ~size);
+                } else if (in.op == Op::ORI) {
+                    dep[reg] = t & ~imm;
+                }
+                flags = dep[reg] & size;
+                zero_flag = flags;
+            } else {
+                flags = t;
+                zero_flag = flags;
+            }
+            continue;
+        }
+        case Op::TST:
+        case Op::CMPI: {
+            const u32 t = source(in.dst, bytes, dst_place);
+            flags = dst_place ? t & size : t;
+            zero_flag = flags;
+            continue;
+        }
+        case Op::BTST: {
+            const u32 width = in.dst.mode == Mode::Dn ? 4 : 1;
+            const u32 t = source(in.dst, width, dst_place);
+            u32 bit_deps = 0;
+            if (in.src.mode == Mode::Dn) {
+                bit_deps = dep[in.src.reg];
+            }
+            if (bit_deps != 0 || in.src.mode != Mode::Imm || !dst_place) {
+                zero_flag = t | bit_deps;
+            } else {
+                zero_flag = t & (1u << (in.src.value % (width * 8)));
+            }
+            continue;
+        }
+        case Op::CMP: {
+            const u32 s = source(in.src, bytes, src_place);
+            const u32 t = source(in.dst, bytes, dst_place);
+            flags = (src_place ? s & size : s) | (dst_place ? t & size : t);
+            zero_flag = flags;
+            continue;
+        }
+        case Op::AND:
+        case Op::OR:
+        case Op::EOR:
+        case Op::ADD:
+        case Op::SUB:
+        case Op::ADDI:
+        case Op::SUBI:
+        case Op::ADDQ:
+        case Op::SUBQ: {
+            const u32 s = in.src.mode == Mode::Imm ? 0 : source(in.src, bytes, src_place);
+            const u32 t = dep[reg];
+            const bool bitwise = in.op == Op::AND || in.op == Op::OR || in.op == Op::EOR;
+            dep[reg] = t | s;
+            place[reg] = place[reg] && src_place && bitwise;
+            flags = place[reg] ? dep[reg] & size : dep[reg];
+            zero_flag = flags;
+            continue;
+        }
+        default:
+            return read_bits;
+        }
+    }
+    return looked & read_bits;
+}
+
 // Loops that only wait and call a subroutine on each turn: a demo's wait for
 // a frame counter that an interrupt moves on, say, which on the way calls a
 // routine that looks at a button. The loop's own code is a straight line
