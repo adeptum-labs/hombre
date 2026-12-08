@@ -25,7 +25,9 @@
 
 #include "../common/printable.hpp"
 #include "../common/serial.hpp"
+#include "../common/wake_backoff.hpp"
 #include "clock.hpp"
+#include "nap.hpp"
 #include "pci.hpp"
 
 namespace hombre {
@@ -115,33 +117,54 @@ void cpu_pause() {
     asm volatile("pause");
 }
 
+// A command to an AHCI disk takes longer than to the others, and each is
+// for one sector.
+constexpr u64 kCommandSpinUs = 500;
+
 // A wait bounded in time once the clock is calibrated, and by a pause count
 // that stands in for the time before.
 class Wait {
 public:
-    explicit Wait(u32 ms)
+    // spin_us: how long to pause before the first nap, for what mostly
+    // ends sooner than a halt takes to wake from.
+    explicit Wait(u32 ms, u64 spin_us = kCommandSpinUs)
         : timed_(clock_us() != 0), end_(deadline_in_us(u64{ms} * 1000)),
-          limit_(u64{ms} * kSpinsPerMs) {}
+          spun_(deadline_in_us(spin_us)), limit_(u64{ms} * kSpinsPerMs) {}
 
-    // True once the time is up; pauses once otherwise.
+    // True once the time is up; until then pauses for the first spin_us,
+    // then naps where the processor can halt, and pauses once otherwise.
     bool over() {
-        if (timed_ ? expired(end_) : spins_ >= limit_) {
+        if (!timed_) {
+            if (spins_ >= limit_) {
+                return true;
+            }
+            ++spins_;
+            cpu_pause();
+            return false;
+        }
+        const u64 now = clock_us();
+        if (now >= end_.end_us) {
             return true;
         }
-        ++spins_;
-        cpu_pause();
+        if (now < spun_.end_us) {
+            cpu_pause();
+            return false;
+        }
+        nap_us(backoff_.next(end_.end_us - now));
         return false;
     }
 
 private:
     bool timed_;
     Deadline end_;
+    Deadline spun_;
     u64 limit_;
     u64 spins_ = 0;
+    WakeBackoff backoff_{kIoFirstNapUs, kIoMostNapUs};
 };
 
 void hold_ms(u32 ms) {
-    Wait wait(ms);
+    Wait wait(ms, 0);
     while (!wait.over()) {
     }
 }
