@@ -277,6 +277,29 @@ void a_pending_tick_is_not_taken_for_a_wake() {
     CHECK_EQ(timer.wakes, 0u);
 }
 
+// A timer whose period ends between the look for a pending interrupt and the
+// read of what is left.
+struct WrappingTimer {
+    u32 left() const {
+        wrapped = true;
+        return kPeriod;
+    }
+    bool pending() const { return wrapped; }
+    void periodic(u32) { ++starts; }
+    void once(u32) { ++starts; }
+
+    mutable bool wrapped = false;
+    u32 starts = 0;
+};
+
+void a_tick_that_fires_while_a_wake_is_set_up_stays_a_tick() {
+    WrappingTimer timer;
+    TickPace pace;
+    CHECK(pace.wake_in(timer, 20));
+    CHECK_EQ(timer.starts, 0u);
+    CHECK(pace.tick(timer, kPeriod));
+}
+
 void no_wake_while_slow() {
     FakeTimer timer;
     TickPace pace;
@@ -362,6 +385,7 @@ int main() {
     a_later_wake_leaves_an_earlier_one();
     a_wake_off_puts_the_tick_back();
     a_pending_tick_is_not_taken_for_a_wake();
+    a_tick_that_fires_while_a_wake_is_set_up_stays_a_tick();
     no_wake_while_slow();
     slowing_with_a_wake_armed_keeps_the_tick();
     slowing_as_a_wake_fires_owes_it();

@@ -90,8 +90,10 @@ public:
             return true;
         }
         const u32 left = timer.left();
-        if (left == 0) {
-            return true;  // a single period ran out: its interrupt is on the way
+        // A periodic timer may have wrapped since the look above: left is
+        // then of the next period, and the tick is on the way.
+        if (left == 0 || timer.pending()) {
+            return true;  // an interrupt is on the way
         }
         // A timer counts at least once.
         const u32 wake = count == 0 ? 1 : count;
