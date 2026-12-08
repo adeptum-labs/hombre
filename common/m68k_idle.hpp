@@ -757,10 +757,24 @@ inline bool call_step(const Insn& in) {
     case Op::LEA:
         return target(in.src) && in.dst.mode == Mode::An;
     case Op::MOVE:
+        // A register pushed to -(A7) or popped from (A7)+, as words or longs.
+        if (in.dst.mode == Mode::AnPre && in.dst.reg == 7) {
+            return (in.src.mode == Mode::Dn || in.src.mode == Mode::An) &&
+                   in.size != Size::Byte;
+        }
+        if (in.src.mode == Mode::AnPost && in.src.reg == 7) {
+            return in.dst.mode == Mode::Dn && in.size != Size::Byte;
+        }
         return in.dst.mode == Mode::Dn && plain(in.src) &&
                (in.src.mode != Mode::An || in.size != Size::Byte);
     case Op::MOVEA:
+        if (in.src.mode == Mode::AnPost && in.src.reg == 7) {
+            return in.dst.mode == Mode::An && in.dst.reg != 7;
+        }
         return in.dst.mode == Mode::An && plain(in.src);
+    case Op::ADDA:
+    case Op::SUBA:
+        return in.dst.mode == Mode::An && in.dst.reg != 7 && plain(in.src);
     case Op::TST:
         return idle_data(in.dst.mode);
     case Op::CMP:
@@ -933,6 +947,7 @@ IdleTurn idle_call_turn(const GuestMemory& code, const CpuState& cpu, u32 addres
             case Mode::Dn: out = d[ea.reg]; return true;
             case Mode::An: out = a[ea.reg]; return true;
             case Mode::Imm: out = ea.value; return true;
+            case Mode::AnPost: return ea.reg == 7 && pop(bytes, out);
             default: break;
             }
             u32 address = 0;
@@ -1040,6 +1055,32 @@ IdleTurn idle_call_turn(const GuestMemory& code, const CpuState& cpu, u32 addres
             pc = next;
             continue;
         }
+        case Op::ADDA:
+        case Op::SUBA: {
+            u32 v = 0;
+            if (!value(in.src, bytes, v)) {
+                return IdleTurn::Unknown;
+            }
+            const u32 s = bytes == 2 ? static_cast<u32>(static_cast<i32>(static_cast<i16>(v))) : v;
+            a[in.dst.reg] += in.op == Op::ADDA ? s : 0u - s;
+            pc = next;
+            continue;
+        }
+        case Op::MOVE:
+            if (in.dst.mode == Mode::AnPre) {
+                u32 v = 0;
+                if (!value(in.src, bytes, v)) {
+                    return IdleTurn::Unknown;
+                }
+                const u32 wmask = bytes == 4 ? ~0u : 0xFFFFu;
+                if (!push(v & wmask, bytes)) {
+                    return IdleTurn::Unknown;
+                }
+                ccr = x | detail::logic_ccr(v & wmask, bytes == 4 ? 0x80000000u : 0x8000u);
+                pc = next;
+                continue;
+            }
+            break;
         case Op::ADDQ:
         case Op::SUBQ:
             if (in.dst.mode == Mode::An) {

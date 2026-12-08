@@ -556,6 +556,81 @@ void a_loop_that_calls_a_routine_is_a_wait() {
     CHECK(rig.turn(cpu) == IdleTurn::Round);
 }
 
+// Arte's vector part: between frames the loop asks a routine for a buffer
+// ready to draw, then calls the button test through a routine that saves
+// A5 on the stack and adds nothing else.
+void arte_buffer_wait(CallRig& rig) {
+    arte_frame_wait(rig);
+    rig.put(kAt, {
+        0x6100, 0x0BFE,          // bsr.w $1c00
+        0x206D, 0x0018,          // movea.l 24(a5),a0
+        0x2068, 0x0004,          // movea.l 4(a0),a0
+        0x4E90,                  // jsr (a0)
+        0x206D, 0x0018,          // movea.l 24(a5),a0
+        0x3028, 0x000C,          // move.w 12(a0),d0
+        0xB068, 0x000E,          // cmp.w 14(a0),d0
+        0x65E4,                  // bcs.s back
+    });
+    rig.put(0x1C00, {
+        0x7001,                  // moveq #1,d0
+        0x6100, 0x00FC,          // bsr.w $1d00
+        0x2008,                  // move.l a0,d0
+        0x6706,                  // beq.s out
+        0x33C0, 0x0004, 0x3000,  // move.w d0,$43000 (draws)
+        0x4E75,                  // out: rts
+    });
+    rig.put(0x1D00, {
+        0x41F9, 0x0004, 0x3100,  // lea $43100,a0
+        0xB028, 0xFFFB,          // cmp.b -5(a0),d0
+        0x6702,                  // beq.s found
+        0x91C8,                  // suba.l a0,a0
+        0x4E75,                  // found: rts
+    });
+    rig.put(0x1E00, {
+        0x2F0D,                  // move.l a5,-(sp)
+        0x4BF9, 0x0004, 0x4000,  // lea $44000,a5
+        0x286D, 0x0018,          // movea.l 24(a5),a4
+        0x4EAC, 0xFFF4,          // jsr -12(a4)
+        0x2A5F,                  // movea.l (sp)+,a5
+        0x4E75,                  // rts
+    });
+    rig.put(0x41018, {0x0004, 0x1100});
+    rig.put(0x41104, {0x0000, 0x1E00});
+    rig.put(0x4110C, {0x0005, 0x0008});
+    rig.put(0x44018, {0x0000, 0x1900});
+    rig.bytes[0x430FB] = 2;  // the buffer is not ready
+}
+
+void a_loop_that_looks_for_work_between_frames_is_a_wait() {
+    CallRig rig;
+    arte_buffer_wait(rig);
+    u32 end = 0;
+    CHECK(rig.loop_at(end));
+    CHECK_EQ(end, kAt + 28);
+    CpuState cpu{};
+    cpu.pc = kAt;
+    cpu.a[5] = 0x41000;
+    cpu.a[7] = 0x48000;
+    cpu.a[4] = 0x1900;
+    cpu.d[0] = 5;
+    cpu.a[0] = 0x41100;
+    cpu.sr = 0x2009;
+    CHECK(rig.turn(cpu) == IdleTurn::Round);
+    CHECK_EQ(rig.hardware_reads, 1u);
+    CHECK_EQ(rig.bytes[0x48000 - 4], 0u);
+    // A ready buffer: the routine draws, which a turn cannot.
+    rig.bytes[0x430FB] = 1;
+    CHECK(rig.turn(cpu) == IdleTurn::Unknown);
+    rig.bytes[0x430FB] = 2;
+    // The frame counter reaches the mark.
+    rig.put16(0x4110C, 8);
+    CHECK(rig.turn(cpu) == IdleTurn::Unknown);
+    rig.put16(0x4110C, 5);
+    // A4 as the loop found it differs from what the turn leaves there.
+    cpu.a[4] = 0;
+    CHECK(rig.turn(cpu) == IdleTurn::Unknown);
+}
+
 void a_turn_that_ends_with_other_registers_is_no_wait() {
     CallRig rig;
     arte_frame_wait(rig);
@@ -661,6 +736,7 @@ int main() {
     a_longer_loop_looks_at_the_bits_it_keeps_of_its_read();
     a_wait_looks_at_the_bits_its_test_reads();
     a_loop_that_calls_a_routine_is_a_wait();
+    a_loop_that_looks_for_work_between_frames_is_a_wait();
     a_turn_that_ends_with_other_registers_is_no_wait();
     a_routine_that_stores_is_no_wait();
     loops_without_a_call_or_a_way_back_are_not_call_waits();
