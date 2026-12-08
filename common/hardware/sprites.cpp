@@ -49,6 +49,23 @@ u8 sprite_value(u16 data_a, u16 data_b, u32 pixel) {
     return static_cast<u8>(a | (b << 1));
 }
 
+// The code past which every pair is in front.
+u8 front_pairs(u16 code) {
+    return static_cast<u8>(code > kFrontPairs ? kFrontPairs : code);
+}
+
+// Whether a sprite of pair is in front of a playfield pixel: playfield 1 is
+// 1 to 7, playfield 2 is 8 to 15, and 0 is the background.
+bool sprite_in_front(u8 playfield, u32 pair, const SpriteLine& line) {
+    if (playfield == 0) {
+        return true;
+    }
+    if (!line.dual) {
+        return pair < line.front_pairs2;
+    }
+    return pair < (playfield < 8 ? line.front_pairs1 : line.front_pairs2);
+}
+
 }
 
 void SpriteChannels::start(const CopperMemory& memory, CustomChips& chips,
@@ -185,8 +202,11 @@ void SpriteChannels::compare(u32 line, u32 sprite, u32 from, u32 to) {
     if (out.count == 0) {
         out.window_start = static_cast<u16>(diwstrt & 0xFF);
         out.window_stop = static_cast<u16>((diwstop & 0xFF) | kWindowStopHigh);
-        const u32 code = (chips_->bplcon2() >> kFrontShift) & kFrontBits;
-        out.front_pairs = static_cast<u8>(code > kFrontPairs ? kFrontPairs : code);
+        const u16 con2 = chips_->bplcon2();
+        out.front_pairs1 = front_pairs(static_cast<u16>(con2 & kFrontBits));
+        out.front_pairs2 =
+            front_pairs(static_cast<u16>((con2 >> kFrontShift) & kFrontBits));
+        out.dual = (chips_->bplcon0() & CustomChips::kDualPlayfield) != 0;
         for (u32 i = 0; i < kSpriteColours; ++i) {
             out.palette[i] = chips_->colour(16 + i);
         }
@@ -204,7 +224,8 @@ bool SpriteLine::operator==(const SpriteLine& other) const {
     if (count == 0) {
         return true;
     }
-    if (front_pairs != other.front_pairs || window_start != other.window_start ||
+    if (front_pairs1 != other.front_pairs1 || front_pairs2 != other.front_pairs2 ||
+        dual != other.dual || window_start != other.window_start ||
         window_stop != other.window_stop) {
         return false;
     }
@@ -294,7 +315,7 @@ void add_sprite_pixels(const SpriteLine& line, u32 left, u32 count, u8* pixels) 
         }
         const u32 first = 2 * x - left;
         for (u32 column = first; column < first + 2; ++column) {
-            if (pixels[column] == 0 || pair_of[x - lo] < line.front_pairs) {
+            if (sprite_in_front(pixels[column], pair_of[x - lo], line)) {
                 pixels[column] = static_cast<u8>(kSpritePixelBase + value);
             }
         }

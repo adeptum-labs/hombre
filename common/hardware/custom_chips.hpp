@@ -145,6 +145,7 @@ public:
     static constexpr u16 kCopperDma = 0x0080;     // COPEN
     static constexpr u16 kDiskDma = 0x0010;       // DSKEN
     static constexpr u16 kSpriteDma = 0x0020;     // SPREN
+    static constexpr u16 kDualPlayfield = 0x0400; // BPLCON0 DBLPF
     static constexpr u16 kCopperDanger = 0x0002;  // COPCON CDANG
     static constexpr u16 kWordSync = 0x0400;      // ADKCON WORDSYNC
     static constexpr u16 kTransmitInterrupt = 0x0001;   // INTREQ TBE

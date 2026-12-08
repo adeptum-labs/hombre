@@ -47,10 +47,14 @@
 // Positions count high resolution pixels, half a low resolution one: a
 // low resolution pixel covers two. A line shows one playfield of plain
 // colours: a pixel's planes give its colour register, plane 1 the lowest
-// bit. Lines of more planes than the resolution fetches, and super high
+// bit. With BPLCON0's DBLPF, planes 1, 3 and 5 are playfield 1, whose value
+// picks colour 1 to 7, and planes 2, 4 and 6 playfield 2, whose value picks
+// colour 9 to 15; a value of 0 is transparent, the background shows when
+// both are, and BPLCON2's PF2PRI puts playfield 2 in front when both show.
+// Lines of more planes than the resolution fetches, and super high
 // resolution ones, fetch, so the pointers move as on the chips, but show
 // only the background.
-// TODO: hold-and-modify, extra half bright and dual playfield.
+// TODO: hold-and-modify and extra half bright.
 
 namespace hombre {
 
@@ -87,7 +91,8 @@ bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line);
 // resolution pixels, inside the horizontal window from low resolution
 // position window_start up to window_stop, in the colours of palette, whose
 // entry 0 is not used: the background comes from COLOR00 as the beam meets
-// it.
+// it. With dual the odd planes are playfield 1 and the even ones playfield
+// 2, pf2pri putting playfield 2 in front.
 struct BitplaneLine {
     u8 planes;
     u8 words;
@@ -95,6 +100,8 @@ struct BitplaneLine {
     u16 window_start;
     u16 window_stop;
     bool hires;
+    bool dual;
+    bool pf2pri;
     u8 delay[2];
     u16 palette[kPlaneColours];
     u16 data[CustomChips::kBitplanes][kMaxFetchWords];

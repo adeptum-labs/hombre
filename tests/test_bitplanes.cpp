@@ -62,14 +62,29 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
         const u32 pos = left + i;
         u32 value = 0;
         if (planes != 0 && pos >= window_start && pos < window_stop) {
+            u32 playfield[2] = {0, 0};
             for (u32 plane = 0; plane < planes; ++plane) {
                 const u32 start = first + line.delay[plane % 2];
                 if (pos < start) {
                     continue;
                 }
                 const u32 bit = (pos - start) >> shift;
-                if (bit < bits && (line.data[plane][bit >> 4] & (0x8000u >> (bit & 15))) != 0) {
+                if (bit >= bits ||
+                    (line.data[plane][bit >> 4] & (0x8000u >> (bit & 15))) == 0) {
+                    continue;
+                }
+                if (line.dual) {
+                    playfield[plane % 2] |= 1u << (plane / 2);
+                } else {
                     value |= 1u << plane;
+                }
+            }
+            if (line.dual) {
+                if (playfield[0] != 0) {
+                    value = playfield[0];
+                }
+                if (playfield[1] != 0 && (line.pf2pri || playfield[0] == 0)) {
+                    value = 8 | playfield[1];
                 }
             }
         }
@@ -87,6 +102,8 @@ u32 rgb_of(u16 colour) {
 void noise_planes(Noise& noise, BitplaneLine& line) {
     line.planes = static_cast<u8>(noise.next(CustomChips::kBitplanes + 1));
     line.hires = noise.next(2) != 0;
+    line.dual = noise.next(3) == 0;
+    line.pf2pri = noise.next(2) != 0;
     // Few words often, so that the data ends inside what is asked for.
     line.words =
         static_cast<u8>(noise.next(noise.next(4) == 0 ? 4 : kMaxFetchWords + 1));
@@ -216,6 +233,108 @@ void every_edge_gives_the_same_pixels() {
     }
 }
 
+// Puts the two playfields' values of one low resolution pixel.
+void set_dual_pixel(BitplaneLine& line, u32 pixel, u32 pf1, u32 pf2) {
+    const u16 mask = static_cast<u16>(0x8000u >> pixel);
+    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+        const u32 value = (plane & 1) == 0 ? pf1 >> (plane / 2) : pf2 >> (plane / 2);
+        if ((value & 1) != 0) {
+            line.data[plane][0] |= mask;
+        } else {
+            line.data[plane][0] &= static_cast<u16>(~mask);
+        }
+    }
+}
+
+// Odd planes give playfield 1 colours 1 to 7 and even ones playfield 2
+// colours 9 to 15; 0 is transparent, and PF2PRI settles both showing.
+void dual_playfields_map_colours_and_priority() {
+    BitplaneLine line{};
+    line.dual = true;
+    line.planes = 6;
+    line.words = 1;
+    line.first = 0x81;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.hires = false;
+    set_dual_pixel(line, 0, 3, 5);
+    set_dual_pixel(line, 1, 0, 5);
+    set_dual_pixel(line, 2, 3, 0);
+    set_dual_pixel(line, 3, 0, 0);
+    set_dual_pixel(line, 4, 7, 7);
+    u8 pixels[10]{};
+    plane_pixels(line, 0x81 * 2, 10, pixels);
+    CHECK_EQ(u32{pixels[0]}, 3u);
+    CHECK_EQ(u32{pixels[1]}, 3u);
+    CHECK_EQ(u32{pixels[2]}, 13u);
+    CHECK_EQ(u32{pixels[3]}, 13u);
+    CHECK_EQ(u32{pixels[4]}, 3u);
+    CHECK_EQ(u32{pixels[5]}, 3u);
+    CHECK_EQ(u32{pixels[6]}, 0u);
+    CHECK_EQ(u32{pixels[7]}, 0u);
+    CHECK_EQ(u32{pixels[8]}, 7u);
+    CHECK_EQ(u32{pixels[9]}, 7u);
+    line.pf2pri = true;
+    plane_pixels(line, 0x81 * 2, 10, pixels);
+    CHECK_EQ(u32{pixels[0]}, 13u);
+    CHECK_EQ(u32{pixels[1]}, 13u);
+    CHECK_EQ(u32{pixels[2]}, 13u);
+    CHECK_EQ(u32{pixels[4]}, 3u);
+    CHECK_EQ(u32{pixels[6]}, 0u);
+    CHECK_EQ(u32{pixels[8]}, 15u);
+    CHECK_EQ(u32{pixels[9]}, 15u);
+}
+
+// The playfields take BPLCON1's odd and even delays apart.
+void dual_playfields_scroll_apart() {
+    BitplaneLine line{};
+    line.dual = true;
+    line.planes = 2;
+    line.words = 1;
+    line.first = 0x81;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.hires = false;
+    set_dual_pixel(line, 1, 1, 1);
+    line.delay[0] = 4;
+    line.delay[1] = 0;
+    u8 pixels[12]{};
+    plane_pixels(line, 0x81 * 2, 12, pixels);
+    CHECK_EQ(u32{pixels[0]}, 0u);
+    CHECK_EQ(u32{pixels[1]}, 0u);
+    CHECK_EQ(u32{pixels[2]}, 9u);
+    CHECK_EQ(u32{pixels[3]}, 9u);
+    CHECK_EQ(u32{pixels[4]}, 0u);
+    CHECK_EQ(u32{pixels[5]}, 0u);
+    CHECK_EQ(u32{pixels[6]}, 1u);
+    CHECK_EQ(u32{pixels[7]}, 1u);
+    CHECK_EQ(u32{pixels[8]}, 0u);
+}
+
+// BPLCON0's DBLPF and BPLCON2's PF2PRI are taken when the fetch starts.
+void begin_line_takes_dual_playfield_and_priority() {
+    CustomChips chips{};
+    chips.reset();
+    chips.write_word(CustomChips::DMACON,
+                     CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+    chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+    chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+    chips.write_word(CustomChips::BPLCON0, 0x2600);
+    chips.write_word(CustomChips::BPLCON2, 0x0040);
+    BitplaneLine dual{};
+    begin_line(chips, plane_fetch(chips), dual);
+    CHECK(dual.dual);
+    CHECK(dual.pf2pri);
+    chips.write_word(CustomChips::BPLCON0, 0x2200);
+    chips.write_word(CustomChips::BPLCON2, 0);
+    BitplaneLine single{};
+    begin_line(chips, plane_fetch(chips), single);
+    CHECK(!single.dual);
+    CHECK(!single.pf2pri);
+}
+
 // The window's row a column at a time, the segments walked along with it.
 void reference_row(const CopperLine& line, const BitplaneLine& planes,
                    const DisplayWindow& window, u32 columns, u32* rgb) {
@@ -271,6 +390,9 @@ int main() {
     every_delay_pair_gives_the_same_pixels();
     every_first_position_and_word_count_give_the_same_pixels();
     every_edge_gives_the_same_pixels();
+    dual_playfields_map_colours_and_priority();
+    dual_playfields_scroll_apart();
+    begin_line_takes_dual_playfield_and_priority();
     random_lines_give_the_same_rows();
     return check::finish("test_bitplanes");
 }

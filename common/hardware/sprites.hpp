@@ -63,14 +63,15 @@
 // 16 + 4 * (n / 2) + value, 0 transparent; an odd sprite with ATTACH set
 // joins its even partner, and the pair's four bits choose COLOR17 to
 // COLOR31. A lower numbered sprite is in front of a higher one, the even
-// sprite of an unattached pair in front of its odd one. BPLCON2's PF2P puts
-// pair p in front of the playfield when p is below its code, and a playfield
+// sprite of an unattached pair in front of its odd one. BPLCON2's PF1P and
+// PF2P put pair p in front of playfield 1 and playfield 2 when p is below
+// their codes, PF2P alone counting without dual playfields, and a playfield
 // colour 0 is always behind every sprite. Sprites are low resolution pixels
 // over two high resolution columns, in high resolution displays too.
 //
 // A line keeps its matches with the data each loaded. At its first match it
 // also takes the window's horizontal start and stop, COLOR16 to COLOR31 and
-// BPLCON2's code, and changes of those later in the line count from the
+// BPLCON2's codes, and changes of those later in the line count from the
 // next. At most kMaxSpriteStarts matches are kept a line; later ones are
 // dropped.
 
@@ -117,11 +118,14 @@ struct SpriteStart {
 
 // The sprites a line shows: their starts, each sprite's in the order it
 // matched, and from the first start on the window's horizontal start and
-// stop in lores positions, BPLCON2's code for the playfield, 0 to 4, and
-// COLOR16 to COLOR31. A line with no start shows no sprite.
+// stop in lores positions, BPLCON2's codes for playfields 1 and 2, 0 to 4,
+// whether the line is in dual playfield mode, and COLOR16 to COLOR31. A line
+// with no start shows no sprite.
 struct SpriteLine {
     u8 count;
-    u8 front_pairs;
+    u8 front_pairs1;
+    u8 front_pairs2;
+    bool dual;
     u16 window_start;
     u16 window_stop;
     u16 palette[kSpriteColours];

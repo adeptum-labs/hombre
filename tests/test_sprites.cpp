@@ -341,6 +341,73 @@ void priority_puts_pairs_in_front_of_or_behind_the_playfield() {
     CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 1);
 }
 
+// Each playfield meets the sprite pairs by its own BPLCON2 code.
+void dual_playfields_keep_their_own_sprite_priority() {
+    SpriteLine line{};
+    line.count = 1;
+    line.dual = true;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.palette[1] = 0x0F00;
+    line.starts[0] = SpriteStart{0x80, 0xFFFF, 0x0000, 0, 0};
+
+    u8 pixels[640];
+    const auto draw = [&] {
+        __builtin_memset(pixels, 0, sizeof pixels);
+        pixels[0] = pixels[1] = 3;
+        pixels[2] = pixels[3] = 9;
+        add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    };
+    line.front_pairs1 = 0;
+    line.front_pairs2 = 0;
+    draw();
+    CHECK_EQ(u32{pixels[0]}, 3u);
+    CHECK_EQ(u32{pixels[2]}, 9u);
+    line.front_pairs1 = 1;
+    draw();
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{pixels[1]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{pixels[2]}, 9u);
+    line.front_pairs1 = 0;
+    line.front_pairs2 = 1;
+    draw();
+    CHECK_EQ(u32{pixels[0]}, 3u);
+    CHECK_EQ(u32{pixels[2]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{pixels[3]}, kSpritePixelBase + 1);
+}
+
+std::unique_ptr<CopperFrame> dual_priority_frame(u16 bplcon2) {
+    Rig r;
+    r.chips.write_word(CustomChips::DMACON,
+                       CustomChips::kSetClear | CustomChips::kDmaEnable |
+                           CustomChips::kCopperDma | kBitplaneDma | CustomChips::kSpriteDma);
+    r.put(kList, {0x0100, 0x2600, 0x008E, 0x2C81, 0x0090, 0x2CC1, 0x0180, 0x0000,
+                  0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0x0000, 0x010A, 0x0000,
+                  0x00E0, 0x0000, 0x00E2, 0x4000, 0x00E4, 0x0000, 0x00E6, 0x4200,
+                  0x0182, 0x0F00, 0x0192, 0x000F, 0x01A2, 0x00F0, 0x0104, bplcon2,
+                  0x0120, 0x0000, 0x0122, 0x2000, 0xFFFF, 0xFFFE});
+    r.put(0x2000, {0x2C40, 0x2D00, 0xFFFF, 0x0000, 0x0000, 0x0000});
+    r.put(0x4000, {0x8000});
+    r.put(0x4200, {0x4000});
+    r.run();
+    return std::move(r.frame);
+}
+
+void a_sprite_meets_each_dual_playfield_apart() {
+    const auto both_behind = dual_priority_frame(0x0000);
+    CHECK_EQ(row_of(*both_behind, 0x2C)[0], 0xFF0000u);
+    CHECK_EQ(row_of(*both_behind, 0x2C)[1], 0x0000FFu);
+    const auto over_one = dual_priority_frame(0x0001);
+    CHECK_EQ(row_of(*over_one, 0x2C)[0], 0x00FF00u);
+    CHECK_EQ(row_of(*over_one, 0x2C)[1], 0x0000FFu);
+    const auto over_two = dual_priority_frame(0x0008);
+    CHECK_EQ(row_of(*over_two, 0x2C)[0], 0xFF0000u);
+    CHECK_EQ(row_of(*over_two, 0x2C)[1], 0x00FF00u);
+    const auto over_both = dual_priority_frame(0x0009);
+    CHECK_EQ(row_of(*over_both, 0x2C)[0], 0x00FF00u);
+    CHECK_EQ(row_of(*over_both, 0x2C)[1], 0x00FF00u);
+}
+
 void attached_pairs_take_fifteen_colours() {
     SpriteLine line{};
     line.count = 2;
@@ -487,6 +554,8 @@ int main() {
     a_later_start_cuts_the_one_before();
     sprites_show_only_inside_the_window();
     priority_puts_pairs_in_front_of_or_behind_the_playfield();
+    dual_playfields_keep_their_own_sprite_priority();
+    a_sprite_meets_each_dual_playfield_apart();
     attached_pairs_take_fifteen_colours();
     a_lower_sprite_is_in_front();
     an_early_fetch_takes_the_last_sprites();
