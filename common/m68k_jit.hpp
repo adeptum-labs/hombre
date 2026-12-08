@@ -74,9 +74,11 @@
 // the privileged instructions run: with S clear MOVE to SR, ANDI/ORI/EORI
 // to SR, MOVE USP, RESET, STOP and RTE end the run with Privilege. With S
 // set the SR writes write SR (only the bits a 68000 has) and MOVE USP
-// moves between An and cpu.usp, which A7 never sees. RESET, STOP and RTE
-// mean nothing while exceptions are not delivered and end the run with
-// Unimplemented. MOVE from SR is not privileged on the 68000.
+// moves between An and cpu.usp, which A7 never sees, unless cpu.banked
+// is set: then an SR write or RTE that clears S keeps A7 in cpu.ssp and
+// takes A7 from cpu.usp (m68k_cpu.hpp). RESET and STOP mean nothing while
+// exceptions are not delivered and end the run with Unimplemented. MOVE
+// from SR is not privileged on the 68000.
 //
 // The code region is one set of pages seen through two views: generated
 // code is written through `write` and run from `exec`. When it is full, or

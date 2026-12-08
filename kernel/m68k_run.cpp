@@ -3448,6 +3448,7 @@ static void boot_task_body(void* arg) {
     constexpr u32 kTaskNameBytes = 16;
     constexpr u32 kDeviceNameBytes = 24;
     constexpr u32 kStackBytes = 4096;
+    constexpr u32 kSupervisorStackBytes = 8192;
     constexpr u32 kBlockBytes = 1024;
     static constexpr char kTaskName[] = "boot block";
     static constexpr char kDeviceName[] = "trackdisk.device";
@@ -3461,7 +3462,10 @@ static void boot_task_body(void* arg) {
         exec.alloc_mem(ndk::IOSTD_SIZE, ndk::MEMF_CHIP | ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     const u32 buffer =
         exec.alloc_mem(kBlockBytes, ndk::MEMF_CHIP | ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    if (task == 0 || strings == 0 || stack == 0 || ioreq == 0 || buffer == 0) {
+    const u32 supervisor_stack =
+        exec.alloc_mem(kSupervisorStackBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (task == 0 || strings == 0 || stack == 0 || ioreq == 0 || buffer == 0 ||
+        supervisor_stack == 0) {
         fail("boot block: no memory");
         halt_boot_block(info);
     }
@@ -3528,6 +3532,11 @@ static void boot_task_body(void* arg) {
     machine.cpu.a[7] = stack_top;
     machine.cpu.sr = 0;
     machine.cpu.exit = ExitReason::None;
+    // A program that owns the machine has a supervisor stack of its own, as
+    // on a 68000: its interrupts must not write below its user stack
+    // pointer, which it may point at its data.
+    machine.cpu.ssp = supervisor_stack + kSupervisorStackBytes;
+    machine.cpu.banked = 1;
     // A program written for a machine of its own counts on the blitter's
     // pointers wrapping, as no chip drives more than the 2 MiB they reach.
     amiga_hardware.custom().set_blitter_wrap(2u << 20);

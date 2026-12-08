@@ -1794,6 +1794,64 @@ void exits_and_privilege() {
     }
 }
 
+// With banked stacks, what clears S keeps A7 as the supervisor stack
+// pointer and takes the user's from USP: MOVE to SR, ANDI and EORI to SR
+// and RTE. ORI to SR cannot clear S, nor does an SR write that keeps it
+// set move anything. Without banked stacks A7 stays.
+void banked_stacks_switch_where_s_is_cleared() {
+    Rig r;
+    const std::initializer_list<u16> clearing[] = {
+        {0x46FC, 0x0000}, {0x027C, 0xDFFF}, {0x0A7C, 0x2000}};
+    for (const auto& op : clearing) {
+        const u32 at = r.place(op);
+        for (u32 banked : {0u, 1u}) {
+            r.cpu().banked = banked;
+            r.cpu().sr = 0x2700;
+            r.cpu().a[7] = 0x5000;
+            r.cpu().usp = 0x6000;
+            r.cpu().ssp = 0x7000;
+            CHECK_EQ(r.go(at), ExitReason::Halt);
+            CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+            CHECK_EQ(r.cpu().a[7], banked != 0 ? 0x6000u : 0x5000u);
+            CHECK_EQ(r.cpu().ssp, banked != 0 ? 0x5000u : 0x7000u);
+            CHECK_EQ(r.cpu().usp, 0x6000u);
+        }
+    }
+    const std::initializer_list<u16> keeping[] = {
+        {0x46FC, 0x2000}, {0x027C, 0xF8FF}, {0x0A7C, 0x0700}, {0x007C, 0x0700}};
+    for (const auto& op : keeping) {
+        const u32 at = r.place(op);
+        r.cpu().banked = 1;
+        r.cpu().sr = 0x2700;
+        r.cpu().a[7] = 0x5000;
+        r.cpu().usp = 0x6000;
+        r.cpu().ssp = 0x7000;
+        CHECK_EQ(r.go(at), ExitReason::Halt);
+        CHECK_EQ(r.cpu().sr & 0x2000u, 0x2000u);
+        CHECK_EQ(r.cpu().a[7], 0x5000u);
+        CHECK_EQ(r.cpu().ssp, 0x7000u);
+    }
+    // RTE to user mode: the frame comes off the supervisor stack, which ssp
+    // keeps, and the program goes on on the user stack; to supervisor mode
+    // A7 is the supervisor stack still.
+    const u32 rte = r.place({0x4E73});
+    const u32 back = r.place({0x700A});
+    for (u16 sr : {u16(0x0000), u16(0x2000)}) {
+        r.put16(0x4000, sr);
+        r.put32(0x4002, back);
+        r.cpu().banked = 1;
+        r.cpu().sr = 0x2700;
+        r.cpu().a[7] = 0x4000;
+        r.cpu().usp = 0x6000;
+        r.cpu().ssp = 0x7000;
+        CHECK_EQ(r.go(rte), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 10u);
+        CHECK_EQ(r.cpu().a[7], sr == 0 ? 0x6000u : 0x4006u);
+        CHECK_EQ(r.cpu().ssp, sr == 0 ? 0x4006u : 0x7000u);
+    }
+    r.cpu().banked = 0;
+}
+
 void status_register_moves() {
     Rig r;
     // MOVE SR,D0 ; MOVE SR,(A0): not privileged on the 68000.
@@ -5944,6 +6002,7 @@ void translator_tests() {
     jumps_and_returns();
     exits_and_privilege();
     status_register_moves();
+    banked_stacks_switch_where_s_is_cleared();
     bcd_matches_the_reference();
     rotates_through_x();
     divides_match_the_reference();

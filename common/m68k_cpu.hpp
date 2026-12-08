@@ -69,6 +69,12 @@ constexpr const char* exit_reason_name(ExitReason why) {
 // SR is plain data: S (bit 13) only decides whether the privileged
 // instructions run, and A7 is one register whatever S says. usp is the
 // user stack pointer that MOVE USP reads and writes, kept apart from A7.
+//
+// With banked set, A7 is the stack pointer of the mode S gives, as on a
+// 68000: what clears S keeps A7 in ssp and takes A7 from usp, and an
+// exception taken in user mode keeps A7 in usp and stacks its frame from
+// ssp. A program that owns the machine runs so, as its interrupts must not
+// write below its user stack pointer, which it may point at its data.
 struct CpuState {
     u32 d[8];
     u32 a[8];
@@ -78,7 +84,24 @@ struct CpuState {
     ExitReason exit;
     u32 fault_addr;
     u32 trap_number;  // the 68000 vector of the exception the run ended at
+    u32 ssp;          // the supervisor stack pointer in user mode, if banked
+    u32 banked;
 };
+
+// Where an exception taken now stacks its frame: below A7, or with banked
+// stacks in user mode below the supervisor stack pointer.
+inline u32 exception_stack(const CpuState& cpu) {
+    return cpu.banked != 0 && (cpu.sr & 0x2000) == 0 ? cpu.ssp : cpu.a[7];
+}
+
+// After a write to SR: with banked stacks, a write that cleared S makes A7
+// the user stack pointer. Called only where S was set before.
+inline void leave_supervisor_stack(CpuState& cpu) {
+    if (cpu.banked != 0 && (cpu.sr & 0x2000) == 0) {
+        cpu.ssp = cpu.a[7];
+        cpu.a[7] = cpu.usp;
+    }
+}
 
 // Big-endian, as the 68000 sees it; word and long accesses need an even address.
 // Each is one host access, so another processor never sees part of a word, or

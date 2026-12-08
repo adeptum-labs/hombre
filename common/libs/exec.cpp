@@ -528,14 +528,17 @@ struct ExecOps {
     // function's to use and to give back. A frame that would go below the
     // task's stack ends the run as the privilege violation exec could not
     // deliver; a function at an odd address or outside memory ends it at
-    // the fetch, as on a 68000.
+    // the fetch, as on a 68000. With banked stacks, called in user mode, the
+    // frame lies on the supervisor stack instead, and the call's return
+    // address comes off the caller's.
     static void supervisor(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         CpuState& cpu = m.cpu;
         Bus b(m);
         const u32 sp = cpu.a[7];
-        const u32 frame = sp - 2;
-        if (e.task_ != 0) {
+        const bool banked = cpu.banked != 0 && (cpu.sr & 0x2000) == 0;
+        const u32 frame = banked ? cpu.ssp - 6 : sp - 2;
+        if (e.task_ != 0 && !banked) {
             const u32 lower = b.r32(e.task_ + TC_SPLOWER);
             const u32 upper = b.r32(e.task_ + TC_SPUPPER);
             if (b.ok() && sp >= lower && sp <= upper && frame < lower) {
@@ -554,11 +557,13 @@ struct ExecOps {
         if ((sr & 0x2000) == 0) {
             cpu.usp = sp + 4;
         }
+        const u32 usp = cpu.usp;
         cpu.a[7] = frame;
         cpu.sr = static_cast<u16>((sr | 0x2000) & ~0x8000);
         if (!m.jit->continue_at(cpu.a[5])) {
             // Not from 68000 code: there is no caller to come back to.
             cpu.a[7] = sp;
+            cpu.usp = usp;
             cpu.sr = sr;
             end_run(m, ExitReason::Unimplemented);
         }
@@ -570,7 +575,9 @@ struct ExecOps {
     // after Supervisor. With no system stack apart from it, that stack is
     // also what comes back as the old system stack, for UserState: never 0,
     // which tells a caller that was in supervisor mode already. Called in
-    // supervisor mode, it changes nothing and gives 0.
+    // supervisor mode, it changes nothing and gives 0. With banked stacks
+    // the caller's stack becomes the supervisor stack as well, and the
+    // supervisor stack pointer it had comes back.
     static void super_state(void*, Machine& m) {
         CpuState& cpu = m.cpu;
         if ((cpu.sr & 0x2000) != 0) {
@@ -578,9 +585,10 @@ struct ExecOps {
             return;
         }
         const u32 stack = cpu.a[7] + 4;
+        const u32 system = cpu.banked != 0 && cpu.ssp != 0 ? cpu.ssp : stack;
         cpu.usp = stack;
         cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
-        native::set_result(m, stack);
+        native::set_result(m, system);
     }
 
     // UserState: back to user mode on the stack the caller is on, with the
@@ -599,6 +607,11 @@ struct ExecOps {
         }
         cpu.usp = cpu.a[7] + 4;
         cpu.sr = static_cast<u16>(cpu.sr & ~0x2000);
+        // With banked stacks the caller goes on on the stack it is on, and
+        // the supervisor stack pointer is the one D0 gives back.
+        if (cpu.banked != 0 && cpu.d[0] != 0) {
+            cpu.ssp = cpu.d[0];
+        }
     }
 
     // StackSwap: the task's stack bounds and A7 trade places with the
@@ -1030,12 +1043,13 @@ struct ExecOps {
 
     // An exception whose vector table entry a program took goes through the
     // 68000's vector table with the 6-byte frame RTE expects; the frame lies
-    // on the task's current stack, without A7 banking. A vector that is
-    // missing or odd ends the run as the exception would have.
+    // on the task's current stack, or with banked stacks on the supervisor
+    // stack. A vector that is missing or odd ends the run as the exception
+    // would have.
     static bool machine_exception(Machine& m) {
         CpuState& cpu = m.cpu;
         const u32 vector = cpu.trap_number;
-        const u32 sp = cpu.a[7] - 6;
+        const u32 sp = m68k::exception_stack(cpu) - 6;
         Bus b(m);
         const u32 handler = b.r32(vector * 4);
         if (!b.ok() || handler == 0 || (handler & 1) != 0 || (sp & 1) != 0 ||
@@ -1047,6 +1061,9 @@ struct ExecOps {
         b.w32(sp + 2, cpu.pc);
         if (!b.ok()) {
             return false;
+        }
+        if ((cpu.sr & 0x2000) == 0) {
+            cpu.usp = cpu.a[7];
         }
         cpu.a[7] = sp;
         cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
@@ -1083,12 +1100,13 @@ struct ExecOps {
             }
         }
         const u32 handler = b.r32(e.task_ + TC_TRAPCODE);
-        const u32 sp = cpu.a[7] - 10;
+        const u32 top = m68k::exception_stack(cpu);
+        const u32 sp = top - 10;
         const u32 lower = b.r32(e.task_ + TC_SPLOWER);
         const u32 upper = b.r32(e.task_ + TC_SPUPPER);
         // A handler that faults again would otherwise stack frames below the
         // task's stack until memory ran out.
-        const bool overflows = cpu.a[7] >= lower && cpu.a[7] <= upper && sp < lower;
+        const bool overflows = top >= lower && top <= upper && sp < lower;
         if (!b.ok() || handler == 0 || handler == e.trap_stub_ || overflows || (sp & 1) != 0 ||
             b.bytes_at(sp, 10) == nullptr) {
             return false;
@@ -1620,6 +1638,7 @@ struct ExecOps {
         }
         m.cpu.a[7] = sp + 10;
         m.cpu.sr = sr;
+        m68k::leave_supervisor_stack(m.cpu);
         m.cpu.pc = pc;
         m.cpu.trap_number = vector;
         of(ctx).exception_declined_ = true;
@@ -4692,10 +4711,11 @@ bool Exec::enter_interrupt(u32 level) {
     }
     Bus b(*m_);
     const u32 handler = b.r32(kAutovectors + level * 4);
-    const u32 sp = cpu.a[7] - kFrameBytes;
+    const u32 top = m68k::exception_stack(cpu);
+    const u32 sp = top - kFrameBytes;
     const u32 lower = b.r32(task_ + TC_SPLOWER);
     const u32 upper = b.r32(task_ + TC_SPUPPER);
-    const bool overflows = cpu.a[7] >= lower && cpu.a[7] <= upper && sp < lower;
+    const bool overflows = top >= lower && top <= upper && sp < lower;
     if (!b.ok() || handler == 0 ||
         (handler >= kSystemHandler && handler < kSystemHandlersEnd) || (handler & 1) != 0 ||
         b.bytes_at(handler, kHandlerBytes) == nullptr || overflows || (sp & 1) != 0 ||

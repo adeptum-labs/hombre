@@ -6282,6 +6282,56 @@ void an_interrupt_enters_the_handler_at_its_autovector() {
     CHECK_EQ(r.cpu().sr, 0u);
 }
 
+// With banked stacks, as a program that owns the machine runs, interrupts
+// and exceptions taken in user mode stack their frames on the supervisor
+// stack and write nothing below the user stack pointer, which the program
+// may point at its data. RTE goes back to user mode on the user stack.
+void a_banked_program_takes_exceptions_on_its_supervisor_stack() {
+    Rig r;
+    make_test_task(r);
+    constexpr u32 kSsp = kStack - 0x400;
+    r.code(kCode, {0x7201, 0x4EF8, 0x0400});  // MOVEQ #1,D1 ; JMP $400.w
+    r.code(kSub, {0x40C2, 0x280F, 0x4E73});   // MOVE SR,D2 ; MOVE.L SP,D4 ; RTE
+    r.put32(0x78, kSub);
+    r.put32(0x80, kSub);
+    for (u32 at = kStack - 16; at < kStack; at += 4) {
+        r.put32(at, 0x5A5A5A5A);
+    }
+    r.cpu().banked = 1;
+    r.cpu().ssp = kSsp;
+    r.cpu().sr = 0x0004;
+    r.cpu().pc = kCode;
+    CHECK(g_exec.enter_interrupt(6));
+    CHECK_EQ(r.cpu().pc, kSub);
+    CHECK_EQ(r.cpu().a[7], kSsp - 6);
+    CHECK_EQ(r.cpu().usp, kStack);
+    CHECK_EQ(r.get16(kSsp - 6), 0x0004u);
+    CHECK_EQ(r.get32(kSsp - 4), kCode);
+    CHECK_EQ(r.go(r.cpu().pc), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[2] & 0xFF00u, 0x2600u);
+    CHECK_EQ(r.cpu().d[4], kSsp - 6);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().sr & 0xFF00u, 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().ssp, kSsp);
+
+    // TRAP #0 through the vector table alike.
+    // TRAP #0 ; MOVEQ #1,D1 ; JMP $400.w
+    r.code(kCode + 0x40, {0x4E40, 0x7201, 0x4EF8, 0x0400});
+    r.cpu().d[1] = 0;
+    r.cpu().d[4] = 0;
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode + 0x40), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[4], kSsp - 6);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().ssp, kSsp);
+    for (u32 at = kStack - 16; at < kStack; at += 4) {
+        CHECK_EQ(r.get32(at), 0x5A5A5A5Au);
+    }
+    r.cpu().banked = 0;
+}
+
 // The vertical blank, level 3, enters the handler at $6C; a level 6
 // handler's mask holds it off, and level 6 comes in over a level 3 one.
 void level_three_enters_at_its_vector_below_level_six() {
@@ -10081,6 +10131,7 @@ int main() {
     an_unimplemented_stub_names_its_vector();
     an_exception_goes_to_the_tasks_trap_code();
     an_interrupt_enters_the_handler_at_its_autovector();
+    a_banked_program_takes_exceptions_on_its_supervisor_stack();
     level_three_enters_at_its_vector_below_level_six();
     level_two_enters_at_its_vector();
     an_interrupt_does_not_enter_the_system_handler();

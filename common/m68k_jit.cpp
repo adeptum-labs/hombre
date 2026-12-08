@@ -42,6 +42,8 @@ constexpr i32 kOffExit = __builtin_offsetof(CpuState, exit);
 constexpr i32 kOffFault = __builtin_offsetof(CpuState, fault_addr);
 constexpr i32 kOffTrap = __builtin_offsetof(CpuState, trap_number);
 constexpr i32 kOffUsp = __builtin_offsetof(CpuState, usp);
+constexpr i32 kOffSsp = __builtin_offsetof(CpuState, ssp);
+constexpr i32 kOffBanked = __builtin_offsetof(CpuState, banked);
 
 // Room kept free for the code that ends a block, and the least room a
 // region must have for blocks beyond the shared routines.
@@ -1536,6 +1538,24 @@ private:
         e_.mov_store(RBX, kOffSr, RDX, 16);
     }
 
+    // After a write to SR that S was set for: with banked stacks
+    // (CpuState::banked), one that cleared S keeps A7 in ssp and takes the
+    // user stack pointer from usp. a and b are free to use.
+    void leave_supervisor_stack(Reg a, Reg b) {
+        e_.mov_load(a, RBX, kOffBanked, 32);
+        e_.alu_rr(Alu::Or, a, a, 32);
+        const usize flat = e_.jcc_rel32(Cc::E);
+        e_.mov_load(a, RBX, kOffSr, 16);
+        e_.alu_ri(Alu::And, a, 0x2000, 32);
+        const usize supervisor = e_.jcc_rel32(Cc::NE);
+        e_.mov_load(a, RBX, areg(7), 32);
+        e_.mov_load(b, RBX, kOffUsp, 32);
+        e_.mov_store(RBX, kOffSsp, a, 32);
+        e_.mov_store(RBX, areg(7), b, 32);
+        e_.patch(flat);
+        e_.patch(supervisor);
+    }
+
     Emitter& e_;
     const detail::Prelude& p_;
     u32 pc_ = 0;
@@ -1797,6 +1817,7 @@ bool Translator::insn(const Insn& in, u32 pc) {
         read(in.src, Size::Word, RSI, src_pc_);
         e_.alu_ri(Alu::And, RSI, static_cast<i32>(kSrBits), 32);
         e_.mov_store(RBX, kOffSr, RSI, 16);
+        leave_supervisor_stack(RCX, RDX);
         return false;
     case Op::ORI_CCR:
     case Op::ANDI_CCR:
@@ -1808,6 +1829,9 @@ bool Translator::insn(const Insn& in, u32 pc) {
     case Op::EORI_SR:
         require_supervisor();
         status_immediate(in);
+        if (in.op != Op::ORI_SR) {
+            leave_supervisor_stack(RCX, RDX);
+        }
         return false;
     case Op::MOVE_USP:
         require_supervisor();
@@ -1842,6 +1866,7 @@ bool Translator::insn(const Insn& in, u32 pc) {
         e_.mov_store(RBX, areg(7), R8, 32);
         e_.alu_ri(Alu::And, R10, static_cast<i32>(kSrBits), 32);
         e_.mov_store(RBX, kOffSr, R10, 16);
+        leave_supervisor_stack(R8, R10);
         end_reg(RAX);
         return true;
     case Op::RESET:
