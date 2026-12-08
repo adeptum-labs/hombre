@@ -2048,6 +2048,7 @@ bool catch_up_beam_locked(VideoNow& now) {
     caught_up_line = line;
     caught_up_frame = copper_beam_frame;
     const u64 from = __builtin_ia32_rdtsc();
+    copper_beam.beam_at(now.frames, now.line);
     copper_beam.run_to_line(line);
     chipset_meter.copper_took(__builtin_ia32_rdtsc() - from);
     return true;
@@ -3704,6 +3705,7 @@ void finish_copper_frame() {
 void run_copper(const VideoNow& now) {
     copper_beam.allow_blit_words(kBlitWordsPerTick);
     if (now.frames != copper_beam_frame) {
+        copper_beam.beam_at(now.frames, now.line);
         finish_copper_frame();
         const u32 chip_bytes =
             machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
@@ -3713,6 +3715,7 @@ void run_copper(const VideoNow& now) {
         copper_beam_frame = now.frames;
         copper_beam_standard = now.standard;
     }
+    copper_beam.beam_at(now.frames, now.line);
     copper_beam.run_to_line(now.line);
 }
 

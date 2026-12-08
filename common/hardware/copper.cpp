@@ -155,6 +155,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     busy_ = 0;
     skip_ = false;
     stopped_ = false;
+    late_before_ = 0;
     out.lines = static_cast<u32>(end_ / kLineClocks);
     out.instructions = 0;
     out.line[0] = plain_line();
@@ -165,6 +166,18 @@ void CopperBeam::run_to_line(u32 line) {
     if (out_ != nullptr) {
         run_until(u64{line} * kLineClocks);
     }
+}
+
+void CopperBeam::beam_at(u64 frame, u32 line) {
+    if (out_ == nullptr || frame < frame_) {
+        return;
+    }
+    if (frame - frame_ > 1) {
+        late_before_ = ~0ull;
+        return;
+    }
+    const u64 now = (frame - frame_) * end_ + u64{line} * kLineClocks;
+    late_before_ = now > end_ / 2 ? now - end_ / 2 : 0;
 }
 
 void CopperBeam::finish() {
@@ -262,6 +275,10 @@ bool CopperBeam::move(u32 reg, u16 value) {
     if (reg == CustomChips::BLTSIZE) {
         chips_->start_blit(value);
         (void)chips_->run_blit(blit_words_);
+        return true;
+    }
+    if (reg == CustomChips::INTREQ && (value & CustomChips::kSetClear) != 0 &&
+        pos_ < late_before_) {
         return true;
     }
     chips_->write_word(reg, value, frame_);

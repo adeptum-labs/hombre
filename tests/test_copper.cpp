@@ -843,6 +843,63 @@ void the_beam_reads_the_list_as_it_gets_there() {
     CHECK_EQ(r.frame->lines, 313u);
 }
 
+// A request the copper raises reaches the processor about when the beam
+// passes the MOVE that raises it. A frame run on only once the beam is more
+// than half a frame past such a MOVE, as when the processor that runs the
+// copper was held up, drops the request: taken now, it would come right
+// before the next frame's, whose handler would find the last one's still
+// at work. A request less late, and a MOVE that clears, still count.
+void a_request_the_beam_left_long_ago_is_dropped() {
+    constexpr u32 kCopper = 0x0010;
+    Rig r;
+    r.put(kList, {0x8001, 0xFFFE, 0x009C, 0x8010, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+
+    // On time.
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.beam_at(1, 0x40);
+    beam.run_to_line(0x40);
+    CHECK_EQ(r.chips.intreq() & kCopper, 0u);
+    beam.beam_at(1, 0x90);
+    beam.run_to_line(0x90);
+    CHECK_EQ(r.chips.intreq() & kCopper, kCopper);
+    beam.finish();
+    r.chips.write_word(CustomChips::INTREQ, kCopper);
+
+    // Held up from line 0x40 until the next frame's line 0x80.
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 2);
+    beam.beam_at(2, 0x40);
+    beam.run_to_line(0x40);
+    beam.beam_at(3, 0x80);
+    beam.finish();
+    CHECK_EQ(r.chips.intreq() & kCopper, 0u);
+
+    // Held up until line 0xE4 of the same frame: 100 lines late.
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 4);
+    beam.beam_at(4, 0x40);
+    beam.run_to_line(0x40);
+    beam.beam_at(4, 0xE4);
+    beam.run_to_line(0xE4);
+    CHECK_EQ(r.chips.intreq() & kCopper, kCopper);
+    beam.finish();
+
+    // Two frames late, even at the top of a frame.
+    r.chips.write_word(CustomChips::INTREQ, kCopper);
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 5);
+    beam.beam_at(7, 0);
+    beam.finish();
+    CHECK_EQ(r.chips.intreq() & kCopper, 0u);
+
+    // A late MOVE that clears the request still clears it.
+    r.put(kList, {0x8001, 0xFFFE, 0x009C, 0x0010, 0xFFFF, 0xFFFE});
+    r.chips.write_word(CustomChips::INTREQ, CustomChips::kSetClear | kCopper);
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 8);
+    beam.beam_at(9, 0x80);
+    beam.finish();
+    CHECK_EQ(r.chips.intreq() & kCopper, 0u);
+}
+
 // A MOVE to BLTSIZE starts a blit that runs within the blitter's words of
 // each call; the copper waits for it before a MOVE to a blitter register
 // and at a WAIT with BFD clear, and goes on once a later call ends it.
@@ -1254,6 +1311,7 @@ int main() {
     the_fetch_follows_the_registers();
     a_low_resolution_fetch_counts_a_partial_block();
     a_high_resolution_fetch_counts_a_partial_block();
+    a_request_the_beam_left_long_ago_is_dropped();
     copper_blits_run_within_the_words_allowed();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();

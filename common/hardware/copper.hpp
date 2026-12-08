@@ -116,6 +116,14 @@ public:
     void run_to_line(u32 line);
     // Runs the rest of the frame; out then holds it whole.
     void finish();
+    // Where the beam is now, as the frame number and line the copper's
+    // frames count: a MOVE that sets bits in INTREQ at a place the beam
+    // left more than half a frame before is dropped. Only a copper held up
+    // that long runs so late, along with the processor that runs it, and
+    // the request it would raise now would come right before the next
+    // one, which would then find the program's handler still at work, as
+    // it never does on the chips. start forgets it.
+    void beam_at(u64 frame, u32 line);
     bool started() const { return out_ != nullptr; }
     // The lines of the frame whose picture is final, the beam having left
     // them: neither the copper nor a fetch changes them again; every line
@@ -170,6 +178,8 @@ private:
     bool skip_ = false;
     bool stopped_ = false;
     u32 blit_words_ = ~0u;
+    // The place before which a MOVE no longer sets INTREQ bits.
+    u64 late_before_ = 0;
 };
 
 // The beam time of colour clock hpos of line in frame number frame of
