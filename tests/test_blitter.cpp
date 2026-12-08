@@ -494,6 +494,10 @@ void pointers_wrap_where_told_to() {
     r.set_pointer(Blitter::BLTDPTH, 0x400200);
     r.run(kACopy, 0, 1, 1);
     CHECK_EQ(r.get(0x200), 0xBEEFu);
+    // Where a blit will write is told as wrapped too.
+    r.set_pointer(Blitter::BLTDPTH, 0x400200);
+    r.blitter.write_word(Blitter::BLTCON0, kACopy);
+    CHECK_EQ(r.blitter.writes(0x0041).first, 0x200u);
 }
 
 void a_started_blit_runs_rows_within_its_budget() {

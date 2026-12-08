@@ -271,7 +271,7 @@ BlitWrites Blitter::writes(u16 size) {
         return BlitWrites{};
     }
     const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
-    return BlitWrites{pointer(BLTDPTH),
+    return BlitWrites{pointer(BLTDPTH) & ~ignored_.load(),
                       words,
                       rows_of(size),
                       static_cast<i32>(words * 2) + modulo,
