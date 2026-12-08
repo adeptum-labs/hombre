@@ -714,6 +714,9 @@ private:
     // Drops the blocks that reach a byte of [from, to) and forgets that those
     // words are code. Their host code stays where it is until the next flush.
     void drop_written(u32 from, u32 to);
+    // Forgets that the words of [low, high) are code, but for those a block
+    // still there covers.
+    void unmark_dropped(u32 low, u32 high);
     bool code_page_marked(u32 page) const;
     bool store_touches_code(u32 address, u32 bytes) const;
     static void note_code_store(detail::ChainState* chain, Jit* jit, u32 bytes, u32 address);
@@ -735,6 +738,10 @@ private:
     u32 window_ = 0;  // the window the translated code looks for, if not 0
     CodeMarks* marks_ = nullptr;
     u8 stale_ = 0;  // memory_written() reached code
+    // The bytes translate makes a block from, as they were before it looked
+    // at them.
+    static constexpr u32 kSeenBytes = 1024;
+    u8 seen_[kSeenBytes]{};
     // Counts the hardware changes no time given by its hooks foretold: read
     // before every halt, written by any processor. Own cache line.
     alignas(64) u32 hardware_epoch_ = 0;

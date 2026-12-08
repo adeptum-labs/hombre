@@ -50,6 +50,12 @@ constexpr i32 kOffBanked = __builtin_offsetof(CpuState, banked);
 constexpr usize kTailBytes = 16;
 constexpr usize kMinBlockBytes = 1024;
 
+// The longest 68000 instruction: an opcode and two absolute long operands.
+constexpr u32 kMaxInsnBytes = 10;
+// How often a block is made again because its bytes changed while it was
+// being made, before the change is left to a flush.
+constexpr u32 kMaxRemakes = 8;
+
 // Above this the rel32 jumps inside the region could not reach.
 constexpr usize kMaxRegionBytes = 0x40000000;
 
@@ -2028,7 +2034,14 @@ void Jit::hardware_changed() {
 }
 
 void Jit::memory_written(u32 address, u32 bytes) {
-    if (marks_ != nullptr && bytes != 0 && store_touches_code(address & address_mask_, bytes)) {
+    if (marks_ == nullptr || bytes == 0) {
+        return;
+    }
+    // The bytes were stored before this looks at the marks, and translate
+    // marks a block before it looks at the block's bytes again: either this
+    // finds the marks, or translate finds what was stored.
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (store_touches_code(address & address_mask_, bytes)) {
         // Before the look at who halts: one about to halt in a loop looks at
         // this after it says so, and either sees it or is woken.
         __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
@@ -2097,8 +2110,35 @@ void Jit::drop_written(u32 from, u32 to) {
     // The words of a dropped block stop being code, not only those stored
     // to: a program that patches its code each frame would have every store
     // to the rest end the chain and come here again.
-    for (u64 at = low & ~1u; at < high; at += 2) {
-        const u32 page = static_cast<u32>(at / CodeMarks::kPageBytes);
+    unmark_dropped(low, high);
+}
+
+// Words a block still there covers stay marked all along, not cleared and
+// marked again: the hardware may store to them meanwhile, from another
+// processor, and memory_written must find them marked.
+void Jit::unmark_dropped(u32 low, u32 high) {
+    // The blocks still there that reach [low, high). With more than fit,
+    // every word stays code, which is slower but never stale.
+    constexpr u32 kMostKept = 256;
+    u32 kept_start[kMostKept];
+    u32 kept_end[kMostKept];
+    u32 kept = 0;
+    for (u32 i = 0; i < kSlots; ++i) {
+        const u64 entry = cache_[i];
+        if (entry == 0 || entry == kDeadEntry || block_end_[i] <= block_start_[i] ||
+            block_start_[i] >= high || block_end_[i] <= low) {
+            continue;
+        }
+        if (kept == kMostKept) {
+            return;
+        }
+        kept_start[kept] = block_start_[i];
+        kept_end[kept] = block_end_[i];
+        ++kept;
+    }
+    for (u64 at_page = low / CodeMarks::kPageBytes;
+         at_page <= (high - 1) / CodeMarks::kPageBytes && at_page < CodeMarks::kPages; ++at_page) {
+        const u32 page = static_cast<u32>(at_page);
         if (!code_page_marked(page)) {
             continue;
         }
@@ -2106,23 +2146,32 @@ void Jit::drop_written(u32 from, u32 to) {
         if (slot >= marks_->count) {
             continue;
         }
-        const u32 bit = static_cast<u32>(at % CodeMarks::kPageBytes) / 2;
-        __atomic_fetch_and(&marks_->words[slot][bit >> 3],
-                           static_cast<u8>(~(1u << (bit & 7))), __ATOMIC_RELEASE);
-    }
-    if (low == from && high == to) {
-        return;
-    }
-    // A block still there keeps its words.
-    for (u32 i = 0; i < kSlots; ++i) {
-        const u64 entry = cache_[i];
-        if (entry == 0 || entry == kDeadEntry || block_end_[i] <= block_start_[i] ||
-            block_start_[i] >= high || block_end_[i] <= low) {
-            continue;
+        const u32 base = page * CodeMarks::kPageBytes;
+        const u64 page_end = u64{base} + CodeMarks::kPageBytes;
+        // The words of the page to clear, as mark_code counts them.
+        u8 clear[CodeMarks::kWordMapBytes] = {};
+        const auto words = [&](u32 from, u32 to, bool set) {
+            from = from > base ? from : base;
+            const u32 end = to < page_end ? to : static_cast<u32>(page_end);
+            for (u32 word = from & ~1u; word < end; word += 2) {
+                const u32 bit = (word - base) / 2;
+                const u8 mask = static_cast<u8>(1u << (bit & 7));
+                clear[bit >> 3] = static_cast<u8>(set ? clear[bit >> 3] | mask
+                                                      : clear[bit >> 3] & ~mask);
+            }
+        };
+        words(low, high, true);
+        for (u32 k = 0; k < kept; ++k) {
+            if (kept_start[k] < page_end && kept_end[k] > base) {
+                words(kept_start[k], kept_end[k], false);
+            }
         }
-        const u32 start = block_start_[i] > low ? block_start_[i] : low;
-        const u32 end = block_end_[i] < high ? block_end_[i] : high;
-        mark_code(start, end - start);
+        for (u32 byte = 0; byte < CodeMarks::kWordMapBytes; ++byte) {
+            if (clear[byte] != 0) {
+                __atomic_fetch_and(&marks_->words[slot][byte], static_cast<u8>(~clear[byte]),
+                                   __ATOMIC_RELEASE);
+            }
+        }
     }
 }
 
@@ -2485,7 +2534,8 @@ const u8* Jit::translate(u32 pc, u32& slot) {
     if (blocks_ >= kSlots - kSlots / 4) {
         flush();
     }
-    for (u32 attempt = 0; attempt < 2; ++attempt) {
+    u32 remakes = 0;
+    for (u32 attempt = 0; attempt < 2;) {
         const usize begin = used_;
         Emitter e(region_.write, region_.bytes - kTailBytes, begin);
         Translator t(e, prelude_);
@@ -2501,7 +2551,25 @@ const u8* Jit::translate(u32 pc, u32& slot) {
         u32 second_at = 0;
         // The last, whose branch may end a longer loop.
         Insn last{};
+        // Another processor, or the hardware, may store to the bytes while
+        // they are made into a block and before they are marked as code: the
+        // store then finds no code there. So they are copied before the first
+        // look, the block takes no instruction that might reach past the
+        // copy, and the bytes are checked against it once they are marked.
+        u32 seen = 0;
+        if (marks_ != nullptr && code_start < fetch_mem.size) {
+            const u32 left = fetch_mem.size - code_start;
+            seen = left < kSeenBytes ? left : kSeenBytes;
+            for (u32 k = 0; k < seen; ++k) {
+                seen_[k] = __atomic_load_n(mem.base + code_start + k, __ATOMIC_RELAXED);
+            }
+        }
+        const bool seen_short = seen < fetch_mem.size - code_start;
         while (count < block_limit_) {
+            if (marks_ != nullptr && count != 0 && seen_short &&
+                at - pc + kMaxInsnBytes > seen) {
+                break;  // the next instruction might reach past the copy
+            }
             Insn in;
             if (!decode(fetch_mem, at & address_mask_, in)) {
                 if (count == 0) {
@@ -2540,6 +2608,7 @@ const u8* Jit::translate(u32 pc, u32& slot) {
         if (count == 0) {
             if (attempt == 0 && used_ != prelude_.end) {
                 flush();
+                ++attempt;
                 continue;
             }
             cpu.exit = ExitReason::Unimplemented;  // one instruction is larger than the region
@@ -2571,14 +2640,33 @@ const u8* Jit::translate(u32 pc, u32& slot) {
             waits = true;
         }
         found.pc = pc;
-        // A loop that runs over the end of the address range is left alone.
+        // A loop that runs over the end of the address range is left alone,
+        // and so is one that reaches past the copy.
         const u32 loop_end = found.end & address_mask_;
-        waits = waits && loop_end > code_start && found.end - pc == loop_end - code_start;
+        waits = waits && loop_end > code_start && found.end - pc == loop_end - code_start &&
+                (marks_ == nullptr || !seen_short || loop_end - code_start <= seen);
         if (waits && loop_end > code_end) {
             code_end = loop_end;
         }
         if (marks_ != nullptr && code_end > code_start) {
             mark_code(code_start, code_end - code_start);
+            // Marked before this look, as memory_written looks at the marks
+            // after the store: either the store finds them, or this finds
+            // what was stored, and the block is made again from it.
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            bool same = true;
+            for (u32 k = 0; same && k < code_end - code_start; ++k) {
+                same = __atomic_load_n(mem.base + code_start + k, __ATOMIC_RELAXED) == seen_[k];
+            }
+            if (!same && ++remakes < kMaxRemakes) {
+                used_ = begin;
+                continue;
+            }
+            if (!same) {
+                // Still changing: the block runs once as it is, as if it ran
+                // before the store, and is dropped with the rest after it.
+                __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
+            }
         }
         u32 i = slot_of(pc, kSlotBits);
         while (cache_[i] != 0 && cache_[i] != kDeadEntry) {

@@ -4892,6 +4892,161 @@ void a_dropped_block_leaves_its_other_words_unwatched() {
     CHECK(watched(both + 4));
 }
 
+// Stores a word of guest memory from another thread and reports it, as the
+// chips do from another processor's interrupt: once for each round, after a
+// spin of a delay the round gives, so that over many rounds the stores land
+// all over what the translator does meanwhile.
+class RacingWriter {
+public:
+    explicit RacingWriter(Rig& rig) : rig_(rig), thread_([this] { loop(); }) {}
+
+    RacingWriter(const RacingWriter&) = delete;
+    RacingWriter& operator=(const RacingWriter&) = delete;
+
+    ~RacingWriter() {
+        quit_.store(true, std::memory_order_release);
+        thread_.join();
+    }
+
+    void start(u32 at, u16 value, u32 delay) {
+        at_ = at;
+        value_ = value;
+        delay_ = delay;
+        round_.fetch_add(1, std::memory_order_release);
+    }
+
+    // Until the round's store is reported.
+    void wait() const {
+        while (done_.load(std::memory_order_acquire) != round_.load(std::memory_order_relaxed)) {
+        }
+    }
+
+    // Turns of the delay's spin in about the time f takes.
+    static u32 turns_for(const std::function<void()>& f) {
+        const auto t0 = std::chrono::steady_clock::now();
+        f();
+        const auto t1 = std::chrono::steady_clock::now();
+        constexpr u32 kTurns = 1000000;
+        spin(kTurns);
+        const auto t2 = std::chrono::steady_clock::now();
+        const double per_turn = std::chrono::duration<double>(t2 - t1).count() / kTurns;
+        const double took = std::chrono::duration<double>(t1 - t0).count();
+        return static_cast<u32>(took / per_turn) + 1;
+    }
+
+private:
+    static void spin(u32 turns) {
+        for (u32 i = 0; i < turns; ++i) {
+            __asm__ volatile("" ::: "memory");
+        }
+    }
+
+    void loop() {
+        u32 seen = 0;
+        for (;;) {
+            u32 round = 0;
+            while ((round = round_.load(std::memory_order_acquire)) == seen) {
+                if (quit_.load(std::memory_order_acquire)) {
+                    return;
+                }
+            }
+            seen = round;
+            spin(delay_);
+            rig_.put16(at_, value_);
+            g_jit.memory_written(at_, 2);
+            done_.store(round, std::memory_order_release);
+        }
+    }
+
+    Rig& rig_;
+    u32 at_ = 0;
+    u16 value_ = 0;
+    u32 delay_ = 0;
+    std::atomic<u32> round_{0};
+    std::atomic<u32> done_{0};
+    std::atomic<bool> quit_{false};
+    std::thread thread_;
+};
+
+constexpr u32 kRacingRounds = 600;
+
+// Code the chips store over, from another processor, while the translator
+// makes a block of it: the block made of the old bytes does not stay, and
+// the next run of it runs what was stored.
+void code_written_while_it_is_translated_runs_as_stored() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    // MOVEQ #0,D0, then 63 NOPs: one long block, which takes a while to make.
+    const auto put_block = [&r](u32 at) {
+        r.put16(at, 0x7000);
+        for (u32 k = 1; k < 64; ++k) {
+            r.put16(at + 2 * k, 0x4E71);
+        }
+        r.program(at + 128, {});
+    };
+    const u32 first = 0x100000;
+    put_block(first);
+    const u32 turns = RacingWriter::turns_for([&] { CHECK_EQ(r.go(first), ExitReason::Halt); });
+    RacingWriter writer(r);
+    u32 stale = 0;
+    for (u32 round = 0; round < kRacingRounds; ++round) {
+        const u32 at = first + 0x100 * (round + 1);
+        put_block(at);
+        writer.start(at, 0x7001, turns * (round % 24) / 16);  // MOVEQ #1,D0
+        CHECK_EQ(r.go(at), ExitReason::Halt);
+        writer.wait();
+        CHECK_EQ(r.go(at), ExitReason::Halt);
+        stale += r.cpu().d[0] != 1 ? 1 : 0;
+    }
+    CHECK_EQ(stale, 0u);
+}
+
+// A block over the same words as one that is dropped stays, and its words
+// stay watched all the while: a store the chips make to them from another
+// processor meanwhile drops it too.
+void a_block_kept_beside_a_dropped_one_sees_stores_meanwhile() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    // At a, 32 NOPs, then at b MOVEQ #0,D0 and 30 NOPs: the block from a
+    // holds the one from b. A store to a drops the first and keeps the second.
+    const auto put_blocks = [&r](u32 a) {
+        for (u32 k = 0; k < 32; ++k) {
+            r.put16(a + 2 * k, 0x4E71);
+        }
+        r.put16(a + 64, 0x7000);
+        for (u32 k = 1; k < 31; ++k) {
+            r.put16(a + 64 + 2 * k, 0x4E71);
+        }
+        r.program(a + 124, {});
+        // MOVE.W #$4E71,a.L
+        r.program(a + 0x100, {0x33FC, 0x4E71, static_cast<u16>(a >> 16), static_cast<u16>(a)});
+    };
+    const auto make_blocks = [&r](u32 a) {
+        CHECK_EQ(r.go(a), ExitReason::Halt);
+        CHECK_EQ(r.go(a + 64), ExitReason::Halt);
+        CHECK_EQ(r.go(a + 0x100), ExitReason::Halt);
+        CHECK_EQ(r.go(a), ExitReason::Halt);
+    };
+    const u32 first = 0x200000;
+    put_blocks(first);
+    make_blocks(first);
+    const u32 turns =
+        RacingWriter::turns_for([&] { CHECK_EQ(r.go(first + 0x100), ExitReason::Halt); });
+    RacingWriter writer(r);
+    u32 stale = 0;
+    for (u32 round = 0; round < kRacingRounds; ++round) {
+        const u32 a = first + 0x200 * (round + 1);
+        put_blocks(a);
+        make_blocks(a);
+        writer.start(a + 64, 0x7001, turns * (round % 24) / 16);  // MOVEQ #1,D0
+        CHECK_EQ(r.go(a + 0x100), ExitReason::Halt);
+        writer.wait();
+        CHECK_EQ(r.go(a + 64), ExitReason::Halt);
+        stale += r.cpu().d[0] != 1 ? 1 : 0;
+    }
+    CHECK_EQ(stale, 0u);
+}
+
 // Code below the limit is watched as it is without one.
 void a_store_below_the_code_limit_drops_the_blocks() {
     Rig r;
@@ -6021,6 +6176,8 @@ void translator_tests() {
     a_store_ahead_in_its_block_takes_effect();
     a_reported_host_write_drops_the_blocks();
     a_dropped_block_leaves_its_other_words_unwatched();
+    code_written_while_it_is_translated_runs_as_stored();
+    a_block_kept_beside_a_dropped_one_sees_stores_meanwhile();
     a_store_below_the_code_limit_drops_the_blocks();
     a_store_above_the_code_limit_keeps_the_blocks();
     data_above_the_code_limit_is_memory();
