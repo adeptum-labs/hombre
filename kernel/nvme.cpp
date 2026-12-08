@@ -64,6 +64,10 @@ constexpr u32 kNamespaceListEntries = kNvmePageBytes / 4;
 // timeout gets the specification's minimum of one unit.
 constexpr u32 kTimeoutUnitUs = 500000;
 
+// CAP.TO bounds only how long the controller takes to become ready or to
+// stop; a write or a flush may take far longer.
+constexpr u64 kLeastCommandTimeoutUs = 30000000;
+
 constexpr u64 timeout_us(u32 units) {
     return static_cast<u64>(units != 0 ? units : 1) * kTimeoutUnitUs;
 }
@@ -247,7 +251,8 @@ void init_queue(NvmeQueue& queue, volatile u8* regs, u32 dstrd, u32 qid, u32 dep
     queue.depth = depth;
     queue.dstrd = dstrd;
     queue.phase = 1;
-    queue.timeout_us = timeout_us;
+    queue.timeout_us =
+        timeout_us > kLeastCommandTimeoutUs ? timeout_us : kLeastCommandTimeoutUs;
 }
 
 u32 next_cid(NvmeQueue& queue) {
