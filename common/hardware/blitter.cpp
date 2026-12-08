@@ -47,7 +47,10 @@ constexpr u16 kUseD = 0x0100;
 
 constexpr u16 kDescending = 0x0002;
 constexpr u16 kLineMode = 0x0001;
-// IFE and EFE, the inclusive and exclusive fills; FCI alone fills nothing.
+// FCI, and IFE and EFE, the inclusive and exclusive fills; FCI alone fills
+// nothing.
+constexpr u16 kFillCarry = 0x0004;
+constexpr u16 kInclusiveFill = 0x0008;
 constexpr u16 kFillModes = 0x0018;
 
 // C, B, A and D, in the order their registers come.
@@ -76,6 +79,24 @@ u16 shifted(u16 word, u16& carry, u32 shift, bool descending) {
                         ? static_cast<u16>((word << shift) | (carry >> (16 - shift)))
                         : static_cast<u16>((word >> shift) | (carry << (16 - shift)));
     carry = word;
+    return out;
+}
+
+// The fill carry through a word, bit 0 first: a set input bit turns it
+// over, and the output is the carry, the input bit too when inclusive. The
+// caller carries it on to the next word of the row.
+u16 filled(u16 input, bool inclusive, bool& carry) {
+    u16 out = 0;
+    for (u32 bit = 0; bit < 16; ++bit) {
+        const u16 mask = static_cast<u16>(1u << bit);
+        const bool set = (input & mask) != 0;
+        if (set) {
+            carry = !carry;
+        }
+        if (carry || (inclusive && set)) {
+            out = static_cast<u16>(out | mask);
+        }
+    }
     return out;
 }
 
@@ -222,9 +243,8 @@ bool Blitter::write_word(u32 reg, u16 value) {
 }
 
 bool Blitter::area_mode() {
-    // TODO: area fill and line mode
-    const u16 con1 = con1_.load();
-    return (con1 & kLineMode) == 0 && (con1 & kFillModes) == 0;
+    // TODO: line mode
+    return (con1_.load() & kLineMode) == 0;
 }
 
 u32 Blitter::cycles() {
@@ -303,6 +323,9 @@ void Blitter::run_rows(Progress& progress, u32& budget) {
     const bool use_c = (con0 & kUseC) != 0;
     const bool use_d = (con0 & kUseD) != 0;
     const bool descending = (con1 & kDescending) != 0;
+    const bool fill = descending && (con1 & kFillModes) != 0;
+    const bool inclusive = (con1 & kInclusiveFill) != 0;
+    const bool fill_carry = (con1 & kFillCarry) != 0;
 
     u32 apt = pointer(BLTAPTH);
     u32 bpt = pointer(BLTBPTH);
@@ -320,6 +343,7 @@ void Blitter::run_rows(Progress& progress, u32& budget) {
     u16 carry_b = progress.carry_b;
 
     for (; rows > 0 && budget >= words; --rows, budget -= words) {
+        bool carry = fill_carry;
         for (u32 column = 0; column < words; ++column) {
             // A disabled still takes its masks and its shift, from BLTADAT.
             u16 a = data_[kChannelA].load();
@@ -349,7 +373,10 @@ void Blitter::run_rows(Progress& progress, u32& budget) {
                 read_chip_word(cpt, c);
                 cpt = step(cpt, descending);
             }
-            const u16 d = combine(minterm, a, b, c);
+            u16 d = combine(minterm, a, b, c);
+            if (fill) {
+                d = filled(d, inclusive, carry);
+            }
             zero = zero && (d == 0);
             if (use_d) {
                 write_chip_word(dpt, d);

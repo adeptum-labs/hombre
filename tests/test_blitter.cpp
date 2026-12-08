@@ -251,21 +251,135 @@ void fetches_and_writes_outside_chip_memory_reach_nothing() {
     CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0xFFFFFFFEu);
 }
 
-// Line mode, and either fill, IFE or EFE, writes nothing; FCI alone is no
-// fill and leaves a plain copy.
-void fill_and_line_modes_do_nothing() {
+// Inclusive and exclusive fill from FCI: a set input bit turns the carry
+// over, inclusive keeping the bit too. Without descending the fill is not
+// used.
+void fill_between_the_edges_in_both_modes() {
     Rig r;
-    r.put(0x100, 0x1234);
-    for (const u16 con1 : {0x0001, 0x0008, 0x0010, 0x000C, 0x0014}) {
+    r.put(0x100, 0xAAAA);
+    const auto fill = [&](u16 con1) {
         r.set_pointer(Blitter::BLTAPTH, 0x100);
         r.set_pointer(Blitter::BLTDPTH, 0x200);
         r.run(kACopy, con1, 1, 1);
-        CHECK_EQ(r.get(0x200), 0u);
+        return r.get(0x200);
+    };
+    // DESC with IFE or EFE, FCI clear and set.
+    CHECK_EQ(fill(0x000A), 0xEEEEu);
+    CHECK_EQ(fill(0x0012), 0x6666u);
+    CHECK_EQ(fill(0x000E), 0xBBBBu);
+    CHECK_EQ(fill(0x0016), 0x9999u);
+    CHECK_EQ(fill(0x0008), 0xAAAAu);
+    // A row with no input bit fills whole or empty from FCI, so BZERO
+    // follows the filled result, not the minterm's.
+    r.put(0x100, 0x0000);
+    CHECK_EQ(fill(0x0016), 0xFFFFu);
+    CHECK(!r.blitter.zero());
+    CHECK_EQ(fill(0x0012), 0u);
+    CHECK(r.blitter.zero());
+}
+
+// The carry runs on from a row's right word into the word to its left.
+void fill_carries_across_a_rows_words() {
+    Rig r;
+    r.put(0x100, 0x8000);
+    r.put(0x102, 0x0001);
+    r.set_pointer(Blitter::BLTAPTH, 0x102);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.run(kACopy, 0x0012, 2, 1);
+    CHECK_EQ(r.get(0x202), 0xFFFFu);
+    CHECK_EQ(r.get(0x200), 0x7FFFu);
+    r.set_pointer(Blitter::BLTAPTH, 0x102);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.run(kACopy, 0x000A, 2, 1);
+    CHECK_EQ(r.get(0x202), 0xFFFFu);
+    CHECK_EQ(r.get(0x200), 0xFFFFu);
+}
+
+// Each row starts its fill carry at FCI.
+void fill_starts_each_rows_carry_at_fci() {
+    Rig r;
+    r.put(0x100, 0x0000);
+    r.put(0x102, 0x0001);
+    r.set_pointer(Blitter::BLTAPTH, 0x102);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.run(kACopy, 0x0016, 1, 2);
+    CHECK_EQ(r.get(0x202), 0u);
+    CHECK_EQ(r.get(0x200), 0xFFFFu);
+}
+
+// The fill follows the shifted and masked A output.
+void fill_follows_a_shift_and_a_mask() {
+    Rig r;
+    // ASH 4 in descending mode moves the edge to bit 7 of both words.
+    r.put(0x100, 0x0008);
+    r.put(0x102, 0x0008);
+    r.set_pointer(Blitter::BLTAPTH, 0x102);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.run(static_cast<u16>(kACopy | 0x4000), 0x0012, 2, 1);
+    CHECK_EQ(r.get(0x202), 0xFF80u);
+    CHECK_EQ(r.get(0x200), 0x007Fu);
+    r.set_pointer(Blitter::BLTAPTH, 0x102);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.run(static_cast<u16>(kACopy | 0x4000), 0x000A, 2, 1);
+    CHECK_EQ(r.get(0x202), 0xFF80u);
+    CHECK_EQ(r.get(0x200), 0x00FFu);
+    // The last word mask takes the second edge away.
+    r.blitter.write_word(Blitter::BLTALWM, 0x00F0);
+    r.set_pointer(Blitter::BLTAPTH, 0x102);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.run(static_cast<u16>(kACopy | 0x4000), 0x0012, 2, 1);
+    CHECK_EQ(r.get(0x202), 0xFF80u);
+    CHECK_EQ(r.get(0x200), 0xFFFFu);
+}
+
+// Line mode still writes nothing; FCI alone is no fill and leaves a plain
+// copy.
+void line_mode_writes_nothing() {
+    Rig r;
+    r.put(0x100, 0x1234);
+    for (const u16 con1 : {0x0001, 0x0003, 0x0005, 0x0019}) {
+        r.put(0x200, 0x5555);
+        r.set_pointer(Blitter::BLTAPTH, 0x100);
+        r.set_pointer(Blitter::BLTDPTH, 0x200);
+        r.run(kACopy, con1, 1, 1);
+        CHECK_EQ(r.get(0x200), 0x5555u);
+        CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x200u);
     }
     r.set_pointer(Blitter::BLTAPTH, 0x100);
     r.set_pointer(Blitter::BLTDPTH, 0x200);
     r.run(kACopy, 0x0004, 1, 1);
     CHECK_EQ(r.get(0x200), 0x1234u);
+}
+
+// A fill the copper starts runs whole rows a call, with its writes and time.
+void a_started_fill_runs_rows_like_a_whole_one() {
+    Rig r;
+    r.put(0x100, 0x8000);
+    r.put(0x102, 0x0001);
+    r.set_pointer(Blitter::BLTAPTH, 0x102);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.blitter.write_word(Blitter::BLTCON0, kACopy);
+    r.blitter.write_word(Blitter::BLTCON1, 0x0012);
+    const u16 size = static_cast<u16>((2 << 6) | 1);
+    CHECK(r.blitter.start(size));
+    const BlitWrites writes = r.blitter.writes(size);
+    CHECK_EQ(writes.first, 0x202u);
+    CHECK_EQ(writes.words, 1u);
+    CHECK_EQ(writes.rows, 2u);
+    CHECK_EQ(writes.step, 2);
+    CHECK(writes.descending);
+    CHECK_EQ(writes.cycles, 2u);
+    CHECK_EQ(r.blitter.cycles(), 4u);
+    u32 budget = 1;
+    CHECK(!r.blitter.run(budget));
+    CHECK_EQ(r.get(0x202), 0xFFFFu);
+    CHECK_EQ(r.get(0x200), 0u);
+    CHECK(r.blitter.busy());
+    budget = 1;
+    CHECK(r.blitter.run(budget));
+    CHECK_EQ(r.get(0x200), 0x8000u);
+    CHECK(!r.blitter.busy());
+    CHECK(!r.blitter.zero());
 }
 
 // A disabled A takes BLTADAT through its masks and its shift, as a fetched
@@ -381,7 +495,12 @@ int main() {
     descending_masks_the_word_it_fetches_first();
     bzero_follows_the_last_blit();
     fetches_and_writes_outside_chip_memory_reach_nothing();
-    fill_and_line_modes_do_nothing();
+    fill_between_the_edges_in_both_modes();
+    fill_carries_across_a_rows_words();
+    fill_starts_each_rows_carry_at_fci();
+    fill_follows_a_shift_and_a_mask();
+    line_mode_writes_nothing();
+    a_started_fill_runs_rows_like_a_whole_one();
     disabled_a_masks_and_shifts_its_data_register();
     disabled_b_shifts_its_data_register_as_written();
     a_c_fetch_outside_chip_memory_reads_zero();

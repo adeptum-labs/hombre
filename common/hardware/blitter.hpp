@@ -41,9 +41,11 @@
 // of 1024 lines. A fetch or a write outside the memory reads zero or reaches
 // nothing, and every pointer still moves as the chips leave it.
 //
-// Line drawing and the fill modes of BLTCON1, IFE and EFE, are not done: a
-// blit with either writes nothing.
-// TODO: area fill and line mode.
+// Line drawing is not done: a blit with BLTCON1's line mode set writes
+// nothing. Area fill, IFE and EFE, works on the D output in descending mode:
+// each row starts its carry at FCI, a set input bit turns the carry over, and
+// the carry runs on into the row's next word, at the next lower address.
+// TODO: line mode.
 
 namespace hombre {
 
