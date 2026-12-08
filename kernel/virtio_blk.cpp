@@ -22,6 +22,7 @@
  */
 
 #include "virtio_blk.hpp"
+#include "io_wait.hpp"
 
 namespace hombre {
 
@@ -31,23 +32,17 @@ constexpr u8 kPciBar0Offset = 0x10;
 constexpr u32 kPciCommandInterruptDisable = 1u << 10;
 constexpr u8 kVirtioStatusNeedsReset = 64;
 
-// How long to spin on the device. One pause takes roughly 10 to 150 cycles
-// depending on the CPU, so 2^29 rounds is about 2 to 25 seconds at 3 GHz:
-// far beyond any request a working device needs, short enough that a dead
-// one does not hang the boot for good.
-constexpr u64 kPollLimit = 1ull << 29;
+// Ten seconds is far beyond any request a working device needs, and short
+// enough that a dead one does not hang the boot for good.
+constexpr u64 kRequestTimeoutUs = 10000000;
 // Device status changes, such as the read-back after a reset, are quick.
-constexpr u64 kStatusPollLimit = 1ull << 20;
+constexpr u64 kResetStatusTimeoutUs = 100000;
 // Rereads of the device configuration while it keeps changing under us.
 constexpr u32 kConfigReadAttempts = 8;
 
 constexpr u32 kRequestStatusOffset = sizeof(VirtioBlkRequestHeader);
 
 static_assert(virtq_layout(kVirtqMaxSize).bytes <= 4096);
-
-inline void cpu_pause() {
-    asm volatile("pause");
-}
 
 // Orders the ring writes before the doorbell write to device memory.
 inline void memory_fence() {
@@ -99,13 +94,7 @@ void write_queue_address(volatile u32& lo, volatile u32& hi, u64 phys) {
 // tells that the reset is complete.
 bool reset_device(volatile VirtioPciCommonCfg* common) {
     common->device_status = 0;
-    for (u64 i = 0; i < kStatusPollLimit; ++i) {
-        if (common->device_status == 0) {
-            return true;
-        }
-        cpu_pause();
-    }
-    return false;
+    return io_wait([&] { return common->device_status == 0; }, kResetStatusTimeoutUs);
 }
 
 struct FindState {
@@ -329,12 +318,8 @@ bool VirtioBlk::complete(u16 head) {
     *notify_ = 0;  // the queue index
 
     VirtqUsedElem used{};
-    u64 spins = 0;
-    while (!virtq_poll_used(ring_, used)) {
-        if (++spins == kPollLimit) {
-            return stop();
-        }
-        cpu_pause();
+    if (!io_wait([&] { return virtq_poll_used(ring_, used); }, kRequestTimeoutUs)) {
+        return stop();
     }
     if (used.id != head) {
         return stop();
