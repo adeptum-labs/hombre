@@ -140,9 +140,21 @@ public:
         if (voice < kVoices) {
             Voice& v = voices_[voice];
             v.playing = false;
+            v.held = 0;
             v.has_queued = false;
             v.has_pending = false;
             v.position = 0;
+        }
+    }
+
+    // Stops fetching: the voice stays at the last sample it played, as
+    // Paula's output does with its DMA off, for kHoldFrames, and then stops.
+    void hold(u32 voice) {
+        if (voice < kVoices && voices_[voice].playing) {
+            Voice& v = voices_[voice];
+            v.held = kHoldFrames;
+            v.has_queued = false;
+            v.has_pending = false;
         }
     }
 
@@ -175,6 +187,7 @@ public:
     void resume(u32 mask) { paused_ &= ~mask; }
 
     bool playing(u32 voice) const { return voice < kVoices && voices_[voice].playing; }
+    bool held(u32 voice) const { return voice < kVoices && voices_[voice].held != 0; }
     bool has_queued(u32 voice) const { return voice < kVoices && voices_[voice].has_queued; }
     bool paused(u32 voice) const { return voice < kVoices && (paused_ & (1u << voice)) != 0; }
     u16 period(u32 voice) const { return voices_[voice % kVoices].period; }
@@ -200,10 +213,17 @@ public:
                 if (!v.playing || (paused_ & (1u << voice)) != 0) {
                     continue;
                 }
-                const u32 at = v.current.address + static_cast<u32>(v.position >> 16);
-                const i32 sample = read_(read_ctx_, at) * static_cast<i32>(v.volume);
+                if (v.held == 0) {
+                    v.last = read_(read_ctx_,
+                                   v.current.address + static_cast<u32>(v.position >> 16));
+                }
+                const i32 sample = v.last * static_cast<i32>(v.volume);
                 (voice == 0 || voice == 3 ? left : right) += sample;
-                advance(voice, events);
+                if (v.held == 0) {
+                    advance(voice, events);
+                } else if (--v.held == 0) {
+                    v.playing = false;
+                }
             }
             out[2 * frame] = clamp(left * kVoiceGain);
             out[2 * frame + 1] = clamp(right * kVoiceGain);
@@ -212,6 +232,9 @@ public:
     }
 
 private:
+    // A tenth of a second, far longer than a program that starts a note
+    // leaves DMA off.
+    static constexpr u32 kHoldFrames = kOutputRate / 10;
     static constexpr u32 kAllVoices = (1u << kVoices) - 1;
     // Two voices at full volume and amplitude on one side give 2 * 127 * 64
     // before the gain, which brings that close to full scale.
@@ -229,6 +252,8 @@ private:
         u16 volume = 0;
         u32 step = 0;      // 16.16 source bytes per output frame
         u32 cycles_left = 0;
+        u32 held = 0;      // frames left of a hold, 0 for none
+        i32 last = 0;      // the sample played last
         u64 position = 0;  // 16.16 offset into the current buffer
     };
 

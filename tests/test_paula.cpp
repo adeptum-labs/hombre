@@ -165,16 +165,23 @@ void dma_off_stops_and_writes_tune_the_voice() {
 
     r.chips.write_word(CustomChips::DMACON, 0x0001);
     r.apply();
-    CHECK(!r.mixer.playing(0));
-    CHECK(r.mixer.playing(1));
+    CHECK(r.mixer.held(0));
+    CHECK(r.mixer.playing(1) && !r.mixer.held(1));
     r.chips.write_word(CustomChips::DMACON, 0x0200);
     r.apply();
-    CHECK(!r.mixer.playing(1));
+    CHECK(r.mixer.held(1));
     CHECK(!r.chips.paula().playing(1));
     // The channel bit alone does nothing without DMAEN.
     r.chips.write_word(CustomChips::DMACON, 0x8001);
     r.apply();
+    CHECK(r.mixer.held(0));
+    // A hold ends by itself.
+    static i16 out[2 * (PaulaMixer::kOutputRate / 10)];
+    PaulaMixer::Events events;
+    CHECK_EQ(r.mixer.render(out, PaulaMixer::kOutputRate / 10, events),
+             PaulaMixer::kOutputRate / 10);
     CHECK(!r.mixer.playing(0));
+    CHECK(!r.mixer.playing(1));
     r.chips.write_word(CustomChips::DMACON, 0x8200);
     r.apply();
     CHECK(r.mixer.playing(0));

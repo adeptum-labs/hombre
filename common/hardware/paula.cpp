@@ -132,8 +132,12 @@ void Paula::apply(PaulaMixer& mixer) {
 // The mixer's voices keep the period and volume the registers gave them, so
 // that a block that starts does not take them from the buffer.
 void Paula::play(PaulaMixer& mixer, u32 index, const Channel& c) {
-    if (c.stopped || c.started) {
+    // A program starts a note by turning DMA off and on again a few lines
+    // later, and the two may be seen apart: the level holds between them.
+    if (c.started) {
         mixer.stop(index);
+    } else if (c.stopped && !c.on) {
+        mixer.hold(index);
     }
     if (c.tuned || c.started) {
         mixer.set_period_volume(index, c.period, c.volume);
