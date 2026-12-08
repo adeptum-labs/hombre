@@ -41,15 +41,47 @@ void Paula::reset() {
     busy_.lock();
     for (u32 i = 0; i < kChannels; ++i) {
         channels_[i] = Channel{};
-        channels_[i].stopped = true;
         loops_[i] = Played{};
     }
+    first_change_ = 0;
+    change_count_ = 0;
+    clock_ = nullptr;
+    clock_ctx_ = nullptr;
+    rendered_ = 0;
+    timed_ = false;
+    busy_.unlock();
+}
+
+void Paula::set_clock(ClockFn clock, void* ctx) {
+    busy_.lock();
+    clock_ = clock;
+    clock_ctx_ = ctx;
     busy_.unlock();
 }
 
 // A length of 0 is 65536 words.
 u32 Paula::bytes_of(u16 length) {
     return (length == 0 ? kWordsWhenZero : u32{length}) * 2;
+}
+
+// The time is taken under the lock, so that the changes of all processors
+// keep the order of their times.
+void Paula::record(u32 index, u8 what) {
+    if (change_count_ == kChanges) {
+        first_change_ = (first_change_ + 1) % kChanges;
+        --change_count_;
+    }
+    const Channel& c = channels_[index];
+    changes_[(first_change_ + change_count_) % kChanges] =
+        Change{clock_ == nullptr ? 0 : clock_(clock_ctx_),
+               c.location,
+               c.length,
+               c.period,
+               c.volume,
+               static_cast<u8>(index),
+               what,
+               c.on};
+    ++change_count_;
 }
 
 void Paula::write(u32 reg, u16 value) {
@@ -59,29 +91,33 @@ void Paula::write(u32 reg, u16 value) {
     const u32 index = (reg - AUD0LCH) / kChannelStride;
     busy_.lock();
     Channel& c = channels_[index];
+    u8 what = 0;
     switch ((reg - AUD0LCH) % kChannelStride) {
         case kLocationHigh:
             c.location = (c.location & 0xFFFF) | (u32{value} << 16);
-            c.looped = c.on;
+            what = c.on ? kLooped : 0;
             break;
         case kLocationLow:
             c.location = (c.location & 0xFFFF0000) | (value & 0xFFFE);
-            c.looped = c.on;
+            what = c.on ? kLooped : 0;
             break;
         case kLength:
             c.length = value;
-            c.looped = c.on;
+            what = c.on ? kLooped : 0;
             break;
         case kPeriod:
             c.period = value;
-            c.tuned = true;
+            what = kTuned;
             break;
         case kVolume:
             c.volume = value & kVolumeMask;
-            c.tuned = true;
+            what = kTuned;
             break;
         default:
             break;
+    }
+    if (what != 0) {
+        record(index, what);
     }
     busy_.unlock();
 }
@@ -92,16 +128,10 @@ void Paula::set_dmacon(u16 dmacon) {
     for (u32 i = 0; i < kChannels; ++i) {
         Channel& c = channels_[i];
         const bool on = enabled && (dmacon & (1u << i)) != 0;
-        if (on && !c.on) {
-            c.started = true;
-            c.looped = false;
-            c.start_location = c.location;
-            c.start_length = c.length;
-        } else if (!on && c.on) {
-            c.started = false;
-            c.stopped = true;
+        if (on != c.on) {
+            c.on = on;
+            record(i, on ? kStarted : kStopped);
         }
-        c.on = on;
     }
     busy_.unlock();
 }
@@ -113,33 +143,95 @@ bool Paula::playing(u32 channel) {
     return on;
 }
 
-void Paula::apply(PaulaMixer& mixer) {
-    Channel taken[kChannels];
+bool Paula::sounding() {
     busy_.lock();
+    bool any = change_count_ != 0;
     for (u32 i = 0; i < kChannels; ++i) {
-        taken[i] = channels_[i];
-        channels_[i].started = false;
-        channels_[i].stopped = false;
-        channels_[i].looped = false;
-        channels_[i].tuned = false;
+        any = any || channels_[i].on;
     }
     busy_.unlock();
-    for (u32 i = 0; i < kChannels; ++i) {
-        play(mixer, i, taken[i]);
+    return any;
+}
+
+u32 Paula::take(u64 until_us) {
+    busy_.lock();
+    u32 count = 0;
+    while (count < change_count_ &&
+           changes_[(first_change_ + count) % kChanges].time_us <= until_us) {
+        taken_[count] = changes_[(first_change_ + count) % kChanges];
+        ++count;
+    }
+    first_change_ = (first_change_ + count) % kChanges;
+    change_count_ -= count;
+    busy_.unlock();
+    return count;
+}
+
+void Paula::apply(PaulaMixer& mixer) {
+    const u32 count = take(~u64{0});
+    for (u32 i = 0; i < count; ++i) {
+        play(mixer, taken_[i]);
+    }
+}
+
+void Paula::render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us) {
+    // Time in 1/48 microseconds, in which a frame is a whole number.
+    constexpr u64 kTicksPerUs = PaulaMixer::kOutputRate / 1000;
+    constexpr u64 kTicksPerFrame = 1000;
+    static_assert(kTicksPerUs * 1000 == PaulaMixer::kOutputRate);
+    // Further from the clock than this the frames start over at it, as when
+    // the sound card's stream starts again.
+    constexpr u64 kResyncTicks = 50000 * kTicksPerUs;
+    // The part of the distance to the clock one call makes up.
+    constexpr u64 kFollow = 32;
+    const u64 now = now_us * kTicksPerUs;
+    const u64 target = now > kDelayUs * kTicksPerUs ? now - kDelayUs * kTicksPerUs : 0;
+    const u64 span = u64{frames} * kTicksPerFrame;
+    u64 end = rendered_ + span;
+    if (!timed_ || end + kResyncTicks < target || end > target + kResyncTicks) {
+        end = target;
+    } else if (end < target) {
+        end += (target - end) / kFollow;
+    } else {
+        end -= (end - target) / kFollow;
+    }
+    // A change made after now may still be on its way in.
+    end = end < now ? end : now;
+    const u64 start = end > span ? end - span : 0;
+    rendered_ = end;
+    timed_ = true;
+
+    const u32 count = take(end / kTicksPerUs);
+    PaulaMixer::Events events;
+    u32 done = 0;
+    for (u32 next = 0; next <= count; ++next) {
+        u32 until = frames;
+        if (next < count) {
+            const u64 at = taken_[next].time_us * kTicksPerUs;
+            const u64 from = at > start ? (at - start + kTicksPerFrame - 1) / kTicksPerFrame : 0;
+            until = from < frames ? static_cast<u32>(from) : frames;
+        }
+        while (done < until) {
+            events.clear();
+            done += mixer.render(out + 2 * done, until - done, events);
+        }
+        if (next < count) {
+            play(mixer, taken_[next]);
+        }
     }
 }
 
 // The mixer's voices keep the period and volume the registers gave them, so
 // that a block that starts does not take them from the buffer.
-void Paula::play(PaulaMixer& mixer, u32 index, const Channel& c) {
-    // A program starts a note by turning DMA off and on again a few lines
-    // later, and the two may be seen apart: the level holds between them.
-    if (c.started) {
+void Paula::play(PaulaMixer& mixer, const Change& c) {
+    const u32 index = c.channel;
+    // DMA off holds the level until it goes on again.
+    if ((c.what & kStarted) != 0) {
         mixer.stop(index);
-    } else if (c.stopped && !c.on) {
+    } else if ((c.what & kStopped) != 0) {
         mixer.hold(index);
     }
-    if (c.tuned || c.started) {
+    if ((c.what & (kTuned | kStarted)) != 0) {
         mixer.set_period_volume(index, c.period, c.volume);
     }
     if (!c.on) {
@@ -148,13 +240,13 @@ void Paula::play(PaulaMixer& mixer, u32 index, const Channel& c) {
     const Played loop{c.location, bytes_of(c.length)};
     PaulaMixer::Buffer buffer{};
     buffer.keep_voice_settings = true;
-    if (c.started) {
-        buffer.address = c.start_location;
-        buffer.length = bytes_of(c.start_length);
+    if ((c.what & kStarted) != 0) {
+        buffer.address = loop.location;
+        buffer.length = loop.bytes;
         buffer.cycles = 1;
         (void)mixer.queue(index, buffer);
-    } else if (!c.looped || (loop.location == loops_[index].location &&
-                             loop.bytes == loops_[index].bytes)) {
+    } else if ((c.what & kLooped) == 0 || (loop.location == loops_[index].location &&
+                                           loop.bytes == loops_[index].bytes)) {
         return;
     } else if (mixer.has_queued(index)) {
         mixer.drop_queued(index);

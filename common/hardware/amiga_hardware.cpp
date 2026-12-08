@@ -90,6 +90,7 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     change_ctx_ = nullptr;
     chip_input_.store(0);
     custom_.reset();
+    custom_.paula().set_clock(clock, ctx);
     cia_a_.reset(kCiaAInputMask, kCiaAInputLevels);
     cia_b_.reset(kCiaBInputMask, kCiaBInputLevels);
     // Kickstart leaves port B driven with every line high: no drive selected,

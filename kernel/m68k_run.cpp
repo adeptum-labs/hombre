@@ -1418,17 +1418,19 @@ bool hardware_sound_playing() {
 void mix_hardware_sound(i16* out, u32 frames) {
     constexpr u32 kChunk = 256;
     static i16 chunk[kChunk * 2];
-    PaulaMixer::Events events;
+    const u64 now = clock_us();
     for (u32 done = 0; done < frames;) {
-        events.clear();
         const u32 want = frames - done < kChunk ? frames - done : kChunk;
-        const u32 got = hardware_mixer.render(chunk, want, events);
-        for (u32 i = 0; i < got * 2; ++i) {
+        // The time the chunk's last frame ends at.
+        const u64 behind = u64{frames - done - want} * 1000000 / PaulaMixer::kOutputRate;
+        amiga_hardware.custom().paula().render(hardware_mixer, chunk, want,
+                                               now > behind ? now - behind : 0);
+        for (u32 i = 0; i < want * 2; ++i) {
             const i32 sum = i32{out[done * 2 + i]} + chunk[i];
             const i32 kept = sum > 32767 ? 32767 : (sum < -32768 ? -32768 : sum);
             out[done * 2 + i] = static_cast<i16>(kept);
         }
-        done += got;
+        done += want;
     }
 }
 
@@ -1462,8 +1464,7 @@ void apply_master_volume(i16* out, u32 frames) {
 
 u32 mix_sound(i16* out, u32 frames) {
     const u32 filled = audio_device.pump(out, frames);
-    amiga_hardware.custom().paula().apply(hardware_mixer);
-    if (!hardware_sound_playing()) {
+    if (!amiga_hardware.custom().paula().sounding() && !hardware_sound_playing()) {
         return filled;
     }
     for (u32 i = filled * 2; i < frames * 2; ++i) {
@@ -1485,8 +1486,7 @@ bool sound_to_play() {
     if (audio_device.active()) {
         return true;
     }
-    amiga_hardware.custom().paula().apply(hardware_mixer);
-    return hardware_sound_playing();
+    return amiga_hardware.custom().paula().sounding() || hardware_sound_playing();
 }
 
 // What the machine looks like to the question whether the boot processor's

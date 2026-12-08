@@ -48,6 +48,17 @@ struct Rig {
         mixer.set_reader(read, this);
     }
 
+    static u64 clock(void* ctx) { return static_cast<Rig*>(ctx)->now; }
+
+    // Stamps changes with now from here on.
+    void timed() { chips.paula().set_clock(clock, this); }
+
+    // Renders frames that end kDelayUs before now.
+    void render_timed(u32 frames) {
+        std::vector<i16> out(frames * 2);
+        chips.paula().render(mixer, out.data(), frames, now);
+    }
+
     static i8 read(void* ctx, u32 address) {
         static_cast<Rig*>(ctx)->reads.push_back(address);
         return 1;
@@ -98,7 +109,80 @@ struct Rig {
     CustomChips chips;
     PaulaMixer mixer;
     std::vector<u32> reads;
+    u64 now = 0;
 };
+
+// A channel turned off and on again 300 microseconds later holds its level
+// for the 15 frames between, and plays the new block from the frame of the
+// start: the changes play at their times, not when the mixer looks.
+void a_quick_restart_is_heard_at_its_time() {
+    Rig r;
+    r.timed();
+    r.now = 1000;
+    r.note(0, kSample, 4);
+    r.chips.write_word(CustomChips::DMACON, 0x8201);
+    r.now = 5000;
+    r.chips.write_word(CustomChips::DMACON, 0x0001);
+    r.now = 5300;
+    r.location(0, kOther, 4);
+    r.chips.write_word(CustomChips::DMACON, 0x8001);
+    // The first call renders the 10 milliseconds up to kDelayUs before now.
+    r.now = 10000 + Paula::kDelayUs;
+    r.render_timed(480);
+    // Frames 48 to 239 of the first block, none while held, then the new
+    // one from frame 255.
+    CHECK_EQ(r.reads.front(), kSample);
+    CHECK_EQ(r.first_read_of(kOther), 192u);
+    CHECK_EQ(r.reads.size(), 192u + (480u - 255u));
+    CHECK(r.all_reads_within(192, kOther, 8));
+}
+
+// Calls that follow each other render frames that follow each other: a
+// change waits for the call whose frames hold its time. After a long pause,
+// as when the stream starts again, the frames start over at the clock.
+void the_frames_follow_the_clock() {
+    Rig r;
+    r.timed();
+    r.now = 102000;
+    r.render_timed(48);
+    r.now = 102500;
+    r.note(0, kSample, 4);
+    r.chips.write_word(CustomChips::DMACON, 0x8201);
+    for (const u64 now : {103000, 104000}) {
+        r.now = now;
+        r.render_timed(48);
+        CHECK(!r.mixer.playing(0));
+        CHECK(r.chips.paula().sounding());
+    }
+    // The frames from 102000 to 103000: the note from 500 microseconds in.
+    r.now = 105000;
+    r.render_timed(48);
+    CHECK(r.mixer.playing(0));
+    CHECK_EQ(r.reads.size(), 24u);
+    r.now += 1000000;
+    r.chips.write_word(CustomChips::DMACON, 0x0001);
+    r.now += 3000;
+    r.render_timed(48);
+    CHECK(r.mixer.held(0));
+    CHECK(!r.chips.paula().sounding());
+}
+
+// Changes not taken by a mixer are kept up to a limit, past which the
+// oldest go; the newest are still played.
+void the_newest_changes_are_kept() {
+    Rig r;
+    r.note(0, kSample, 4);
+    r.chips.write_word(CustomChips::DMACON, 0x8201);
+    for (u32 i = 0; i < Paula::kChanges * 2; ++i) {
+        r.chips.write_word(AUD0VOL, static_cast<u16>(i % 60));
+    }
+    r.apply();
+    CHECK_EQ(r.mixer.volume(0), (Paula::kChanges * 2 - 1) % 60);
+    CHECK(r.chips.paula().sounding());
+    r.chips.write_word(CustomChips::DMACON, 0x0001);
+    r.apply();
+    CHECK(!r.chips.paula().sounding());
+}
 
 // DMA on copies the location and length: the block plays once, and then
 // the location and length written after it, over and over.
@@ -213,5 +297,8 @@ int main() {
     a_new_loop_follows_the_block_that_plays();
     dma_off_stops_and_writes_tune_the_voice();
     a_restart_plays_the_new_block_and_length_zero_is_long();
+    a_quick_restart_is_heard_at_its_time();
+    the_frames_follow_the_clock();
+    the_newest_changes_are_kept();
     return check::finish("test_paula");
 }

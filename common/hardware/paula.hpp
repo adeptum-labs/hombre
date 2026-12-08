@@ -31,8 +31,11 @@
 // Paula's four sound channels as a program drives them through AUDxLC,
 // AUDxLEN, AUDxPER, AUDxVOL and the audio bits of DMACON. The processor's
 // writes come from any processor and are kept under a lock of the chip's
-// own; the sound card's pump hands what changed since its last call to a
-// mixer of its own, which plays ahead of the beam by the card's buffer.
+// own, each with the time it was made at; the sound card's pump has a mixer
+// of its own play them at those times, a little behind the clock, and the
+// card's buffer then plays the frames ahead of the beam. A program that
+// turns a channel's DMA off and on again a few lines later to start a note
+// is heard so, and not with the level held until the pump's next call.
 //
 // A channel whose DMA goes on copies its location and length at once and
 // plays that block; at the end of every block it takes the registers again,
@@ -55,17 +58,37 @@ public:
     static constexpr u16 kAudioDma = 0x000F;
     static constexpr u16 kDmaEnable = 0x0200;
     static constexpr u16 kVolumeMask = 0x007F;
+    // How far behind the clock render plays the changes, so that a pump
+    // that comes a little late still finds every change of the frames it
+    // renders made.
+    static constexpr u64 kDelayUs = 2000;
+    // The most changes kept for the mixer; past that the oldest are lost.
+    static constexpr u32 kChanges = 512;
 
+    // Microseconds, from any processor.
+    using ClockFn = u64 (*)(void* ctx);
+
+    // Forgets the clock too.
     void reset();
+    // The clock each change is stamped with. Without one every change is
+    // stamped 0.
+    void set_clock(ClockFn clock, void* ctx);
     // A word written to a register from AUD0LCH up to AUD3's last one.
     void write(u32 reg, u16 value);
     // DMACON as it now is, after a write to it.
     void set_dmacon(u16 dmacon);
     // Whether a channel's DMA is on.
     bool playing(u32 channel);
-    // Brings the mixer up to the registers: channels started, stopped or
-    // given a new period, volume or loop since the last call.
+    // Whether a channel's DMA is on or a change waits for the mixer.
+    bool sounding();
+    // Brings the mixer up to the registers at once, every change made since
+    // the last call in the order it was made.
     void apply(PaulaMixer& mixer);
+    // Renders frames into out that follow the ones the last call rendered,
+    // each change played at the frame of its time: the frames end kDelayUs
+    // before now_us, give or take the pump's jitter, which render follows
+    // slowly. Only one processor renders.
+    void render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us);
 
 private:
     struct Channel {
@@ -74,14 +97,24 @@ private:
         u16 period;
         u16 volume;
         bool on;
-        // Since the last apply: started from the block the DMA copied,
-        // stopped, or given a new location or length while on.
-        bool started;
-        bool stopped;
-        bool looped;
-        bool tuned;
-        u32 start_location;
-        u16 start_length;
+    };
+    // What a change did to its channel.
+    enum : u8 {
+        kStarted = 1,  // DMA went on: the block the DMA copied plays
+        kStopped = 2,  // DMA went off
+        kLooped = 4,   // a new location or length while on
+        kTuned = 8,    // a new period or volume
+    };
+    // One change, with its channel's registers as it left them.
+    struct Change {
+        u64 time_us;
+        u32 location;
+        u16 length;
+        u16 period;
+        u16 volume;
+        u8 channel;
+        u8 what;
+        bool on;
     };
     struct Played {
         u32 location;
@@ -89,12 +122,27 @@ private:
     };
 
     static u32 bytes_of(u16 length);
-    void play(PaulaMixer& mixer, u32 index, const Channel& c);
+    // Holding the lock.
+    void record(u32 index, u8 what);
+    // Moves the changes made up to until_us, oldest first, to taken_.
+    u32 take(u64 until_us);
+    void play(PaulaMixer& mixer, const Change& c);
 
     Channel channels_[kChannels];
-    // The loop each mixer voice has queued or plays, which apply alone uses.
-    Played loops_[kChannels];
+    Change changes_[kChanges];
+    u32 first_change_;
+    u32 change_count_;
+    ClockFn clock_;
+    void* clock_ctx_;
     ChipLock busy_;
+    // The renderer's own.
+    Change taken_[kChanges];
+    // The loop each mixer voice has queued or plays.
+    Played loops_[kChannels];
+    // The end of the frames render rendered last, in 1/48 microseconds,
+    // when timed_.
+    u64 rendered_;
+    bool timed_;
 };
 
 }
