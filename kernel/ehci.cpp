@@ -26,6 +26,7 @@
 #include "../common/format.hpp"
 #include "../common/serial.hpp"
 #include "clock.hpp"
+#include "io_wait.hpp"
 #include "percpu.hpp"
 
 namespace hombre {
@@ -104,10 +105,6 @@ constexpr const char* kErrorReset = "controller does not finish its reset";
 constexpr const char* kErrorMemory = "no memory below 4 GiB for controller structures";
 constexpr const char* kErrorRun = "controller does not run its schedule";
 
-void cpu_pause() {
-    asm volatile("pause");
-}
-
 // Orders the writes to the queue elements before the write that hands them
 // to the controller.
 void memory_fence() {
@@ -126,16 +123,7 @@ void write32(volatile u8* base, u32 offset, u32 value) {
 // `timeout_us` pass.
 bool wait_bits(const volatile u8* base, u32 offset, u32 mask, u32 value,
                u64 timeout_us = kRegisterTimeoutUs) {
-    const Deadline deadline = deadline_in_us(timeout_us);
-    for (;;) {
-        if ((read32(base, offset) & mask) == value) {
-            return true;
-        }
-        if (expired(deadline)) {
-            return false;
-        }
-        cpu_pause();
-    }
+    return io_wait([&] { return (read32(base, offset) & mask) == value; }, timeout_us);
 }
 
 // The queue elements are shared with the controller, which writes them
@@ -184,14 +172,10 @@ void write_port_prefix(u32 number, u32 port) {
 // firmware does not drop in time is cleared here, as Linux does.
 void take_legacy_capability(PciAddress address, u8 offset) {
     pci_write32(address, offset, pci_read32(address, offset) | kLegacyOsOwned);
-    const Deadline deadline = deadline_in_us(kHandoffTimeoutUs);
-    while ((pci_read32(address, offset) & kLegacyBiosOwned) != 0) {
-        if (expired(deadline)) {
-            serial::write("usb: ehci firmware keeps the controller; taken\n");
-            pci_write32(address, offset, pci_read32(address, offset) & ~kLegacyBiosOwned);
-            break;
-        }
-        cpu_pause();
+    if (!io_wait([&] { return (pci_read32(address, offset) & kLegacyBiosOwned) == 0; },
+                 kHandoffTimeoutUs)) {
+        serial::write("usb: ehci firmware keeps the controller; taken\n");
+        pci_write32(address, offset, pci_read32(address, offset) & ~kLegacyBiosOwned);
     }
     pci_write32(address, static_cast<u8>(offset + 4), kLegacyControlClear);
 }
@@ -447,21 +431,16 @@ bool Ehci::async_advance_locked() {
     }
     write32(operational_, kUsbSts, kStsAsyncAdvance);
     write32(operational_, kUsbCmd, read32(operational_, kUsbCmd) | kCmdAsyncDoorbell);
-    const Deadline deadline = deadline_in_us(kAsyncAdvanceTimeoutUs);
-    for (;;) {
-        const u32 now = read32(operational_, kUsbSts);
-        if ((now & kStsAsyncAdvance) != 0) {
-            write32(operational_, kUsbSts, kStsAsyncAdvance);
-            return true;
-        }
-        if ((now & kStsHalted) != 0) {
-            return true;
-        }
-        if (expired(deadline)) {
-            return false;
-        }
-        cpu_pause();
-    }
+    return io_wait(
+        [&] {
+            const u32 now = read32(operational_, kUsbSts);
+            if ((now & kStsAsyncAdvance) != 0) {
+                write32(operational_, kUsbSts, kStsAsyncAdvance);
+                return true;
+            }
+            return (now & kStsHalted) != 0;
+        },
+        kAsyncAdvanceTimeoutUs);
 }
 
 // Waits until the controller has let go of a queue head taken out of the
@@ -528,21 +507,20 @@ void Ehci::start_queue(Queue& queue, u32 first) {
 
 bool Ehci::wait_chain(const Queue& queue, const u32* lengths, u32 count, bool short_ends,
                       u64 timeout_us, ChainStatus& out) {
-    const Deadline deadline = deadline_in_us(timeout_us);
     u32 tokens[kBulkQtds] = {};
-    for (;;) {
-        for (u32 i = 0; i < count; ++i) {
-            tokens[i] = load(queue.qtds[i].qtd.token);
-        }
-        out = chain_status(tokens, lengths, count, short_ends);
-        if (out.state != ChainState::Busy) {
-            return true;
-        }
-        if (expired(deadline) || !controller_alive()) {
-            return false;
-        }
-        cpu_pause();
+    const bool finished = io_wait(
+        [&] {
+            for (u32 i = 0; i < count; ++i) {
+                tokens[i] = load(queue.qtds[i].qtd.token);
+            }
+            out = chain_status(tokens, lengths, count, short_ends);
+            return out.state != ChainState::Busy || !controller_alive();
+        },
+        timeout_us);
+    if (!finished || !controller_alive()) {
+        return false;
     }
+    return out.state != ChainState::Busy;
 }
 
 void Ehci::init_queue(Queue& queue, Device& device, u32 qh_offset, u32 qtd_offset, u32 qtds,
