@@ -94,9 +94,10 @@ public:
     // For a program that each turn of a loop writes writes, count values in
     // their order, to INTENA, and would stay halted instead: also 0 unless a
     // turn leaves INTENA as it is now and on the way enables nothing that it
-    // does not now.
+    // does not now. A request now pending at mask's level or below, which
+    // the processor does not take, does not count as due.
     u64 next_timed_request_us(const VideoNow& video, const u16* writes = nullptr,
-                              u32 count = 0);
+                              u32 count = 0, u32 mask = 0);
     // For a program that ended with interrupts of its own: INTENA goes back
     // to intena, as it was before the program wrote it, and CIA-B's timers
     // stop, its interrupt sources are all disabled and its pending ones

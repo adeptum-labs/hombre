@@ -864,6 +864,19 @@ void timed_requests_come_with_frames_and_cia_timers() {
     CHECK_EQ(r.hardware.next_timed_request_us(now), ~0ull);
 }
 
+// A pending request the program's mask holds off keeps no wait from
+// halting; one above the mask does.
+void a_masked_request_is_not_due() {
+    Rig r;
+    r.clock.now = 2 * kFrameUs + kLineUs;
+    const VideoNow now = r.timing.at(r.clock.now);
+    r.hardware.write(0xDFF09A, 2, 0xC020);  // INTEN and VERTB, level 3
+    const u64 frame = r.timing.next_frame_us(now.now_us);
+    CHECK_EQ(r.hardware.next_timed_request_us(now, nullptr, 0, 2), 0ull);
+    CHECK_EQ(r.hardware.next_timed_request_us(now, nullptr, 0, 3), frame);
+    CHECK_EQ(r.hardware.next_timed_request_us(now, nullptr, 0, 7), frame);
+}
+
 // A loop that writes INTENA each turn may halt only if a turn leaves INTENA
 // as it is and enables nothing on the way that it does not already.
 void a_halt_takes_the_place_of_turns_that_leave_intena_be() {
@@ -1166,6 +1179,7 @@ int main() {
     interrupt_requests_follow_intena_intreq_and_frames();
     interrupt_requests_show_the_cias_lines();
     timed_requests_come_with_frames_and_cia_timers();
+    a_masked_request_is_not_due();
     a_halt_takes_the_place_of_turns_that_leave_intena_be();
     a_wait_for_an_input_halts_until_it_changes();
     a_wait_for_a_request_halts_until_it_comes_due();

@@ -455,7 +455,8 @@ u16 AmigaHardware::requests_with(const VideoNow& video, u16 intena) {
     return pending & intena;
 }
 
-u64 AmigaHardware::next_timed_request_us(const VideoNow& video, const u16* writes, u32 count) {
+u64 AmigaHardware::next_timed_request_us(const VideoNow& video, const u16* writes, u32 count,
+                                         u32 mask) {
     // Read once: the writes are judged and the bound is worked out against
     // the same enables, whatever others write meanwhile.
     const u16 intena = custom_.intena();
@@ -467,7 +468,8 @@ u64 AmigaHardware::next_timed_request_us(const VideoNow& video, const u16* write
                                                                            : state & ~bits);
         ever |= state;
     }
-    if (state != intena || ever != intena || requests_with(video, intena) != 0) {
+    if (state != intena || ever != intena ||
+        CustomChips::highest_interrupt_level(requests_with(video, intena), mask) != 0) {
         return 0;
     }
     if ((intena & CustomChips::kMasterEnable) == 0) {

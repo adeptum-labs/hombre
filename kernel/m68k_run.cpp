@@ -2122,6 +2122,11 @@ bool hardware_is_interrupt_enables(void*, u32 address) {
     return address == kCustomBase + CustomChips::INTENA;
 }
 
+// The level the running program holds interrupts off up to.
+u32 program_interrupt_mask() {
+    return (machine.cpu.sr >> 8) & 7;
+}
+
 // A loop that writes INTENA has the program take an interrupt the moment it
 // is due: one that comes by time is due no sooner than this.
 u64 hardware_quiet_until(void*, const u16* values, u32 count) {
@@ -2130,7 +2135,7 @@ u64 hardware_quiet_until(void*, const u16* values, u32 count) {
     if (!g_video_timing.try_at(now_us, now)) {
         return 0;
     }
-    return amiga_hardware.next_timed_request_us(now, values, count);
+    return amiga_hardware.next_timed_request_us(now, values, count, program_interrupt_mask());
 }
 
 // The moment the running task's own next interrupt can come due by time
@@ -2144,7 +2149,7 @@ u64 hardware_interrupt_due(void*) {
     if (!g_video_timing.try_at(now_us, now)) {
         return 0;
     }
-    return amiga_hardware.next_timed_request_us(now);
+    return amiga_hardware.next_timed_request_us(now, nullptr, 0, program_interrupt_mask());
 }
 
 bool takes_the_copper(u32 address) {
@@ -2269,7 +2274,7 @@ void take_program_interrupt(void*) {
     if (requests == 0) {
         return;
     }
-    const u32 mask = (machine.cpu.sr >> 8) & 7;
+    const u32 mask = program_interrupt_mask();
     for (u32 level = CustomChips::highest_interrupt_level(requests, mask); level >= 1;
          --level) {
         if (level <= mask || (requests & CustomChips::level_requests(level)) == 0) {
