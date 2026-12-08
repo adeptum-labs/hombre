@@ -33,7 +33,8 @@
 //
 // A line inside the vertical window fetches, with bitplane and master DMA
 // on, BPLCON0's 1 to 6 planes from DDFSTRT to DDFSTOP: a word per plane in
-// each block of 8 colour clocks in low resolution, two in high resolution.
+// each block of 8 colour clocks in low resolution, two in high resolution,
+// the block DDFSTOP falls inside counted whole in both.
 // Each plane pointer then moves on by the words fetched and the modulo,
 // BPL1MOD for the odd planes and BPL2MOD for the even ones. The first
 // fetched pixel lands on low resolution position 2 * DDFSTRT + 17, so

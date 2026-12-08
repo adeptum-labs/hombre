@@ -699,6 +699,25 @@ void a_low_resolution_fetch_counts_a_partial_block() {
     CHECK_EQ(plane_fetch(chips).words, 14u);
 }
 
+// A high resolution fetch does too, two words a block: DDFSTOP 0xD0 from
+// 0x3C fetches the 40 words 0xD4 does, and 0xC8 the 38 of 0xCC.
+void a_high_resolution_fetch_counts_a_partial_block() {
+    CustomChips chips{};
+    chips.reset();
+    chips.write_word(CustomChips::DMACON,
+                     CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+    chips.write_word(CustomChips::BPLCON0, 0xA200);
+    chips.write_word(CustomChips::DDFSTRT, 0x003C);
+    chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+    CHECK_EQ(plane_fetch(chips).words, 40u);
+    chips.write_word(CustomChips::DDFSTOP, 0x00D4);
+    CHECK_EQ(plane_fetch(chips).words, 40u);
+    chips.write_word(CustomChips::DDFSTOP, 0x00C8);
+    CHECK_EQ(plane_fetch(chips).words, 38u);
+    chips.write_word(CustomChips::DDFSTOP, 0x00CC);
+    CHECK_EQ(plane_fetch(chips).words, 38u);
+}
+
 // A high resolution line puts a bit of each word in a column of its own,
 // from 2 * DDFSTRT + 9; BPLCON1 delays the odd planes by bits 3 to 0 and the
 // even ones by bits 7 to 4, in low resolution pixels, and in high
@@ -1234,6 +1253,7 @@ int main() {
     the_beam_reads_the_list_as_it_gets_there();
     the_fetch_follows_the_registers();
     a_low_resolution_fetch_counts_a_partial_block();
+    a_high_resolution_fetch_counts_a_partial_block();
     copper_blits_run_within_the_words_allowed();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();
