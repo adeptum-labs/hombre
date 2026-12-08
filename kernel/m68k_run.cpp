@@ -3527,6 +3527,9 @@ static void boot_task_body(void* arg) {
     machine.cpu.a[7] = stack_top;
     machine.cpu.sr = 0;
     machine.cpu.exit = ExitReason::None;
+    // A program written for a machine of its own counts on the blitter's
+    // pointers wrapping, as no chip drives more than the 2 MiB they reach.
+    amiga_hardware.custom().set_blitter_wrap(2u << 20);
     // The program may take the memory it finds in MemList as its own.
     exec.hide_system_memory();
     ExitReason why = jit.call_guest(buffer + 12, block_budget);

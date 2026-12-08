@@ -228,6 +228,7 @@ public:
     u64 run_blit_words() { return run_words_.load(); }
     u64 run_blit_ticks() { return run_ticks_.load(); }
     bool blitter_busy() { return blitter_.busy(); }
+    void set_blitter_wrap(u32 bytes) { blitter_.set_wrap(bytes); }
     // The words a BLTSIZE write of size would have the blit write.
     BlitWrites blit_writes(u16 size) { return blitter_.writes(size); }
 

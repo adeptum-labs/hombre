@@ -89,6 +89,9 @@ public:
     void reset();
     // The chip memory the blits work on, from address 0.
     void set_memory(u8* base, u32 size);
+    // Pointers drive only the address bits below bytes, a power of two, so
+    // that what points past it wraps, as on the chips; 0 for all of them.
+    void set_wrap(u32 bytes) { ignored_.store(bytes == 0 ? 0 : ~(bytes - 1)); }
     // Writes one of the registers; a BLTSIZE write of an area-mode blit
     // runs it whole and true says it did.
     bool write_word(u32 reg, u16 value);
@@ -146,6 +149,8 @@ private:
     Relaxed<u16> data_[3];
     Relaxed<u16> bhold_;
     Relaxed<u8> zero_;
+    // The address bits a pointer does not drive.
+    mutable Relaxed<u32> ignored_;
     // The blit started by start, as Progress has it; 0 rows for none.
     Relaxed<u32> rows_left_;
     Relaxed<u16> carry_a_;

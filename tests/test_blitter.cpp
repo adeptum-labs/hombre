@@ -425,6 +425,21 @@ void a_c_fetch_outside_chip_memory_reads_zero() {
 
 // A blit started runs a number of whole rows at a time, as far as the
 // budget's words reach, and ends as a whole one would.
+// With a wrap set, a pointer past it reaches what lies that much lower.
+void pointers_wrap_where_told_to() {
+    Rig r;
+    r.put(0x100, 0xBEEF);
+    r.set_pointer(Blitter::BLTAPTH, 0x200100);
+    r.set_pointer(Blitter::BLTDPTH, 0x400200);
+    r.run(kACopy, 0, 1, 1);
+    CHECK_EQ(r.get(0x200), 0u);
+    r.blitter.set_wrap(0x200000);
+    r.set_pointer(Blitter::BLTAPTH, 0x200100);
+    r.set_pointer(Blitter::BLTDPTH, 0x400200);
+    r.run(kACopy, 0, 1, 1);
+    CHECK_EQ(r.get(0x200), 0xBEEFu);
+}
+
 void a_started_blit_runs_rows_within_its_budget() {
     Rig r;
     for (u32 i = 0; i < 32; ++i) {
@@ -504,6 +519,7 @@ int main() {
     disabled_a_masks_and_shifts_its_data_register();
     disabled_b_shifts_its_data_register_as_written();
     a_c_fetch_outside_chip_memory_reads_zero();
+    pointers_wrap_where_told_to();
     a_started_blit_runs_rows_within_its_budget();
     a_blit_in_parts_carries_its_shift_across_them();
     return check::finish("test_blitter");

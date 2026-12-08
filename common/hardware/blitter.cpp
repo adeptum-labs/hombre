@@ -139,6 +139,7 @@ void Blitter::reset() {
     }
     bhold_.store(0);
     zero_.store(0);
+    ignored_.store(0);
     rows_left_.store(0);
     carry_a_.store(0);
     carry_b_.store(0);
@@ -165,6 +166,7 @@ void Blitter::set_pointer(u32 reg, u32 addr) {
 }
 
 bool Blitter::read_chip_word(u32 addr, u16& out) const {
+    addr &= ~ignored_.load();
     if (base_ == nullptr || (addr & 1) != 0 || u64{addr} + 2 > size_ ||
         (addr >= kHardwareStart && addr < kHardwareEnd)) {
         return false;
@@ -176,6 +178,7 @@ bool Blitter::read_chip_word(u32 addr, u16& out) const {
 }
 
 void Blitter::write_chip_word(u32 addr, u16 value) const {
+    addr &= ~ignored_.load();
     if (base_ == nullptr || (addr & 1) != 0 || u64{addr} + 2 > size_ ||
         (addr >= kHardwareStart && addr < kHardwareEnd)) {
         return;
