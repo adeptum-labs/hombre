@@ -211,13 +211,17 @@ public:
             for (u32 voice = 0; voice < kVoices; ++voice) {
                 Voice& v = voices_[voice];
                 if (!v.playing || (paused_ & (1u << voice)) != 0) {
+                    v.sounded = false;
                     continue;
                 }
+                const i32 before = v.last;
                 if (v.held == 0) {
                     v.last = read_(read_ctx_,
                                    v.current.address + static_cast<u32>(v.position >> 16));
                 }
-                const i32 sample = v.last * static_cast<i32>(v.volume);
+                const i32 sample = level_of(v, before) * static_cast<i32>(v.volume) /
+                                   static_cast<i32>(kStepOne);
+                v.sounded = true;
                 (voice == 0 || voice == 3 ? left : right) += sample;
                 if (v.held == 0) {
                     advance(voice, events);
@@ -239,6 +243,7 @@ private:
     // Two voices at full volume and amplitude on one side give 2 * 127 * 64
     // before the gain, which brings that close to full scale.
     static constexpr i32 kVoiceGain = 2;
+    static constexpr u32 kStepOne = 1u << 16;
 
     struct Voice {
         Buffer current{};
@@ -254,8 +259,24 @@ private:
         u32 cycles_left = 0;
         u32 held = 0;      // frames left of a hold, 0 for none
         i32 last = 0;      // the sample played last
+        bool sounded = false;  // whether the voice played the frame before
         u64 position = 0;  // 16.16 offset into the current buffer
     };
+
+    // The sample the voice plays over the frame that ends at its position,
+    // in 1/65536ths: where a byte began within the frame the one before it
+    // plays for the part of the frame before that, as Paula's output holds
+    // each byte from the colour clock it starts at and not from a frame.
+    // Moving every step to the start of a frame instead adds a hiss across
+    // the band, the louder the higher the samples' rate.
+    static i32 level_of(const Voice& v, i32 before) {
+        const u32 into = static_cast<u32>(v.position) & (kStepOne - 1);
+        if (v.held != 0 || !v.sounded || before == v.last || into >= v.step) {
+            return v.last * static_cast<i32>(kStepOne);
+        }
+        return static_cast<i32>((i64{before} * (v.step - into) + i64{v.last} * into) *
+                                static_cast<i64>(kStepOne) / v.step);
+    }
 
     static i16 clamp(i32 sample) {
         return static_cast<i16>(sample > 32767 ? 32767 : (sample < -32768 ? -32768 : sample));

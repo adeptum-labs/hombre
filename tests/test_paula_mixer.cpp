@@ -167,6 +167,38 @@ void volume_scales_the_sample() {
     CHECK_EQ(render_one(r.mixer).left, 100 * 64 * 2);
 }
 
+// Each frame plays the bytes for the part of it they are heard in: a byte
+// that begins within a frame shares it with the one before, by time. Worked
+// out here from the bytes' times rather than from the mixer's code.
+void a_frame_shares_the_bytes_heard_in_it() {
+    for (const u32 period : {428u, 124u, 1000u}) {
+        Rig r;
+        constexpr u32 length = 64;
+        for (u32 i = 0; i < length; ++i) {
+            r.memory[i] = static_cast<i8>((i * 37) % 200 - 100);
+        }
+        CHECK(r.mixer.queue(0, wave(0, length, static_cast<u16>(period), 64, 0)));
+        const double step = double(step_of(period)) / 65536.0;
+        for (u32 k = 0; k < 400; ++k) {
+            // The frame ends where the voice is at its start, plus a step.
+            const double end = k * step;
+            double expected = r.memory[static_cast<u32>(end) % length];
+            if (k > 0 && static_cast<u32>(end) != static_cast<u32>(end - step)) {
+                const double into = end - static_cast<u32>(end);
+                const u32 before = (static_cast<u32>(end) + length - 1) % length;
+                expected = (r.memory[before] * (step - into) +
+                            r.memory[static_cast<u32>(end) % length] * into) / step;
+            }
+            Mixer::Events events;
+            i16 out[2];
+            CHECK_EQ(r.mixer.render(out, 1, events), 1u);
+            const i32 got = out[0];
+            const double want = expected * 64 * 2;
+            CHECK(got >= want - 4 && got <= want + 4);
+        }
+    }
+}
+
 void two_full_voices_per_side_reach_full_scale_without_overflow() {
     Rig loud;
     loud.fill(0, 64, 127);
@@ -427,6 +459,7 @@ int main() {
     periods_count_the_colour_clock_of_the_standard();
     periods_below_the_minimum_are_raised();
     volume_scales_the_sample();
+    a_frame_shares_the_bytes_heard_in_it();
     two_full_voices_per_side_reach_full_scale_without_overflow();
     voices_go_to_the_channel_they_have_on_the_amiga();
     two_cycles_play_the_buffer_twice();
