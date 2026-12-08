@@ -24,6 +24,7 @@
 #include "xhci.hpp"
 
 #include "clock.hpp"
+#include "io_wait.hpp"
 #include "percpu.hpp"
 
 namespace hombre {
@@ -204,16 +205,7 @@ void write64(volatile u8* base, u32 offset, u64 value) {
 // Polls a 32-bit register until the bits in `mask` equal `value`, or one
 // second passes.
 bool wait_bits(const volatile u8* base, u32 offset, u32 mask, u32 value) {
-    const Deadline deadline = deadline_in_us(kReadyTimeoutUs);
-    for (;;) {
-        if ((read32(base, offset) & mask) == value) {
-            return true;
-        }
-        if (expired(deadline)) {
-            return false;
-        }
-        cpu_pause();
-    }
+    return io_wait([&] { return (read32(base, offset) & mask) == value; }, kReadyTimeoutUs);
 }
 
 constexpr bool fits_below_4g(u64 phys, u64 bytes) {
@@ -229,13 +221,9 @@ constexpr u32 port_offset(u32 port) {
 // time is cleared here, as Linux does.
 void take_legacy_capability(volatile u8* registers, u32 offset) {
     write32(registers, offset, read32(registers, offset) | kLegacyOsOwned);
-    const Deadline deadline = deadline_in_us(kHandoffTimeoutUs);
-    while ((read32(registers, offset) & kLegacyBiosOwned) != 0) {
-        if (expired(deadline)) {
-            write32(registers, offset, read32(registers, offset) & ~kLegacyBiosOwned);
-            break;
-        }
-        cpu_pause();
+    if (!io_wait([&] { return (read32(registers, offset) & kLegacyBiosOwned) == 0; },
+                 kHandoffTimeoutUs)) {
+        write32(registers, offset, read32(registers, offset) & ~kLegacyBiosOwned);
     }
     const u32 control = read32(registers, offset + 4) & kLegacySmiKeep;
     write32(registers, offset + 4, control | kLegacySmiStatus);
@@ -608,19 +596,12 @@ bool Xhci::command(xhci::Trb trb, xhci::Trb& completion) {
     doorbells_[0] = 0;
     lock_.unlock(saved);
 
-    const Deadline deadline = deadline_in_us(kCommandTimeoutUs);
-    bool done = false;
-    for (;;) {
-        drain_if_free();
-        if (__atomic_load_n(&command_done_, __ATOMIC_ACQUIRE)) {
-            done = true;
-            break;
-        }
-        if (expired(deadline)) {
-            break;
-        }
-        cpu_pause();
-    }
+    bool done = io_wait(
+        [&] {
+            drain_if_free();
+            return __atomic_load_n(&command_done_, __ATOMIC_ACQUIRE);
+        },
+        kCommandTimeoutUs);
     saved = lock_.lock(cpu);
     if (!done) {
         drain_locked();
@@ -779,25 +760,23 @@ bool Xhci::take_port_change(u32 port) {
 }
 
 bool Xhci::wait_transfer(u8 slot, u8 dci, u64 timeout_us, xhci::TransferCompletion& out) {
-    const Deadline deadline = deadline_in_us(timeout_us);
-    for (;;) {
-        drain_if_free();
-        if (completions_.take(slot, dci, out)) {
-            return true;
-        }
-        if (expired(deadline)) {
-            break;
-        }
-        cpu_pause();
+    const bool done = io_wait(
+        [&] {
+            drain_if_free();
+            return completions_.take(slot, dci, out);
+        },
+        timeout_us);
+    if (done) {
+        return true;
     }
     const u64 saved = lock_.lock(cpu_number());
     drain_locked();
-    const bool done = completions_.take(slot, dci, out);
-    if (!done) {
+    const bool finished = completions_.take(slot, dci, out);
+    if (!finished) {
         completions_.disarm(slot, dci);
     }
     lock_.unlock(saved);
-    return done;
+    return finished;
 }
 
 // Clears EP0 after a failed transfer: a halted endpoint is reset, a running
@@ -909,18 +888,16 @@ u8 Xhci::bring_up_port(u32 port, bool debounce) {
             delay_us(kPortDebounceUs);
         }
         write32(operational_, offset, (status & kPortPower) | kPortReset);
-        const Deadline deadline = deadline_in_us(kPortResetTimeoutUs);
-        for (;;) {
-            status = read32(operational_, offset);
-            if ((status & (kPortEnabled | kPortResetChange)) ==
-                (kPortEnabled | kPortResetChange)) {
-                break;
-            }
-            if (expired(deadline)) {
-                write32(operational_, offset, status & (kPortPower | kPortChanges));
-                return 0;
-            }
-            cpu_pause();
+        const bool ended = io_wait(
+            [&] {
+                status = read32(operational_, offset);
+                return (status & (kPortEnabled | kPortResetChange)) ==
+                       (kPortEnabled | kPortResetChange);
+            },
+            kPortResetTimeoutUs);
+        if (!ended) {
+            write32(operational_, offset, status & (kPortPower | kPortChanges));
+            return 0;
         }
         write32(operational_, offset, status & (kPortPower | kPortChanges));
         delay_us(kResetRecoveryUs);
