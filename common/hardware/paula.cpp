@@ -49,6 +49,8 @@ void Paula::reset() {
     clock_ctx_ = nullptr;
     rendered_ = 0;
     timed_ = false;
+    filter_ = PaulaFilter{};
+    led_filter_ = true;
     busy_.unlock();
 }
 
@@ -190,6 +192,7 @@ void Paula::render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us) {
     u64 end = rendered_ + span;
     if (!timed_ || end + kResyncTicks < target || end > target + kResyncTicks) {
         end = target;
+        filter_ = PaulaFilter{};
     } else if (end < target) {
         end += (target - end) / kFollow;
     } else {
@@ -219,6 +222,7 @@ void Paula::render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us) {
             play(mixer, taken_[next]);
         }
     }
+    filter_.run(out, frames, __atomic_load_n(&led_filter_, __ATOMIC_RELAXED));
 }
 
 // The mixer's voices keep the period and volume the registers gave them, so

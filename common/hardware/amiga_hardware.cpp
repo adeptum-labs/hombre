@@ -578,6 +578,9 @@ u32 AmigaHardware::read_word(u32 addr, const VideoNow& video) {
 void AmigaHardware::write_byte(u32 addr, u8 value, const VideoNow& video) {
     if (is_cia(addr)) {
         if (selects_cia_a(addr)) {
+            if (cia_register(addr) == Cia::PRA) {
+                custom_.paula().set_port_a(value);
+            }
             cia_a_.write(cia_register(addr), value, video.frames, video.eclocks);
         } else if (selects_cia_b(addr)) {
             const u32 reg = cia_register(addr);

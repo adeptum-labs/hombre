@@ -26,6 +26,7 @@
 #include "../types.hpp"
 
 #include "chip_lock.hpp"
+#include "paula_filter.hpp"
 #include "paula_mixer.hpp"
 
 // Paula's four sound channels as a program drives them through AUDxLC,
@@ -36,6 +37,7 @@
 // card's buffer then plays the frames ahead of the beam. A program that
 // turns a channel's DMA off and on again a few lines later to start a note
 // is heard so, and not with the level held until the pump's next call.
+// What render gives has been through the machine's output filters.
 //
 // A channel whose DMA goes on copies its location and length at once and
 // plays that block; at the end of every block it takes the registers again,
@@ -64,6 +66,7 @@ public:
     static constexpr u64 kDelayUs = 2000;
     // The most changes kept for the mixer; past that the oldest are lost.
     static constexpr u32 kChanges = 512;
+    static constexpr u8 kLedBit = 0x02;
 
     // Microseconds, from any processor.
     using ClockFn = u64 (*)(void* ctx);
@@ -79,6 +82,11 @@ public:
     void set_dmacon(u16 dmacon);
     // Whether a channel's DMA is on.
     bool playing(u32 channel);
+    // CIA-A port A as a program wrote it: its LED bit, low, switches the
+    // LED filter in, as it is after a reset.
+    void set_port_a(u8 value) {
+        __atomic_store_n(&led_filter_, (value & kLedBit) == 0, __ATOMIC_RELAXED);
+    }
     // Whether a channel's DMA is on or a change waits for the mixer.
     bool sounding();
     // Brings the mixer up to the registers at once, every change made since
@@ -135,6 +143,7 @@ private:
     ClockFn clock_;
     void* clock_ctx_;
     ChipLock busy_;
+    bool led_filter_;
     // The renderer's own.
     Change taken_[kChanges];
     // The loop each mixer voice has queued or plays.
@@ -143,6 +152,7 @@ private:
     // when timed_.
     u64 rendered_;
     bool timed_;
+    PaulaFilter filter_;
 };
 
 }
