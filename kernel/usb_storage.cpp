@@ -28,7 +28,8 @@
 #include "../common/spin_lock.hpp"
 #include "../common/usb_bot.hpp"
 #include "../common/usb_msd_sector.hpp"
-#include "clock.hpp"
+#include "io_wait.hpp"
+#include "nap.hpp"
 #include "percpu.hpp"
 #include "usb_keyboard.hpp"
 
@@ -227,7 +228,7 @@ constinit UsbDisk disks[kMaxUsbDisks];
 constinit u32 disks_opened = 0;
 
 void wait_becoming_ready() {
-    delay_us(kBecomingReadyDelayUs);
+    sleep_us(kBecomingReadyDelayUs);
 }
 
 // Runs one SCSI command, with the sense data asked for when it fails. Each
@@ -657,12 +658,8 @@ const void* usb_storage_detach(const void* pipe_ctx) {
         // past the wait finds the disk gone once it has ended; the slot and
         // its buffers stay as they are until then.
         const u32 cpu = this_cpu().cpu_id;
-        const Deadline end = deadline_in_us(kDetachWaitUs);
-        bool locked = disk.busy.try_lock(cpu);
-        while (!locked && !expired(end)) {
-            asm volatile("pause");
-            locked = disk.busy.try_lock(cpu);
-        }
+        bool locked = false;
+        (void)io_wait([&] { return locked = disk.busy.try_lock(cpu); }, kDetachWaitUs);
         const bool was_gone = __atomic_exchange_n(&disk.gone, true, __ATOMIC_ACQ_REL);
         if (locked) {
             disk.busy.unlock();

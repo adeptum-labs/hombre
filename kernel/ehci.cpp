@@ -25,8 +25,8 @@
 
 #include "../common/format.hpp"
 #include "../common/serial.hpp"
-#include "clock.hpp"
 #include "io_wait.hpp"
+#include "nap.hpp"
 #include "percpu.hpp"
 
 namespace hombre {
@@ -377,7 +377,7 @@ bool Ehci::init(PciAddress address, u32 number, MmioMapper& mmio, PhysAllocator&
             const u32 status = read32(operational_, port_offset(port));
             write32(operational_, port_offset(port), port_write(status, kPortPower, 0));
         }
-        delay_us(kPowerOnUs);
+        sleep_us(kPowerOnUs);
     }
     running_ = true;
     return true;
@@ -656,7 +656,7 @@ bool Ehci::reset_port(u32 port, PortAfterReset& after) {
     // A reset is started with Port Enabled written as zero.
     write32(operational_, offset,
             port_write(read32(operational_, offset), kPortReset, kPortEnabled));
-    delay_us(kPortResetUs);
+    sleep_us(kPortResetUs);
     write32(operational_, offset, port_write(read32(operational_, offset), 0, kPortReset));
     const bool ended = wait_bits(operational_, offset, kPortReset, 0, kPortResetEndUs);
     after = port_after_reset(read32(operational_, offset));
@@ -669,7 +669,7 @@ void Ehci::scan(PhysAllocator& pages) {
     }
     pages_ = &pages;
     // The connections are debounced once for all ports.
-    delay_us(kDebounceUs);
+    sleep_us(kDebounceUs);
     for (u32 port = 0; port < ports_; ++port) {
         const u32 offset = port_offset(port);
         const u32 status = read32(operational_, offset);
@@ -714,7 +714,7 @@ Ehci::Attach Ehci::bring_up_port(u32 port, u32 status, u32& index) {
         write32(operational_, offset, port_write(read32(operational_, offset), kPortOwner, 0));
         return Attach::Other;
     }
-    delay_us(kResetRecoveryUs);
+    sleep_us(kResetRecoveryUs);
     return enumerate_port(port, *pages_, index);
 }
 
@@ -853,7 +853,7 @@ Ehci::Attach Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index) {
     if (control_transfer(device, set_address(address)).result != UsbXfer::Ok) {
         return fail("set address failed");
     }
-    delay_us(kAddressRecoveryUs);
+    sleep_us(kAddressRecoveryUs);
     device.address = address;
     Qh& ep0 = device.ep0.qh->qh;
     store(ep0.characteristics, qh_with_address(load(ep0.characteristics), address));

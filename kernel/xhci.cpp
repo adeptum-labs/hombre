@@ -25,6 +25,7 @@
 
 #include "clock.hpp"
 #include "io_wait.hpp"
+#include "nap.hpp"
 #include "percpu.hpp"
 
 namespace hombre {
@@ -478,7 +479,7 @@ bool Xhci::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages,
         error = kErrorReady;
         return false;
     }
-    delay_us(kResetSettleUs);
+    sleep_us(kResetSettleUs);
     write32(operational_, kConfig, slots_);
 
     const u32 scratchpads = xhci::scratchpad_count(hcsparams2);
@@ -885,7 +886,7 @@ u8 Xhci::bring_up_port(u32 port, bool debounce) {
         }
     } else {
         if (debounce) {
-            delay_us(kPortDebounceUs);
+            sleep_us(kPortDebounceUs);
         }
         write32(operational_, offset, (status & kPortPower) | kPortReset);
         const bool ended = io_wait(
@@ -900,7 +901,7 @@ u8 Xhci::bring_up_port(u32 port, bool debounce) {
             return 0;
         }
         write32(operational_, offset, status & (kPortPower | kPortChanges));
-        delay_us(kResetRecoveryUs);
+        sleep_us(kResetRecoveryUs);
     }
     return static_cast<u8>((status >> kPortSpeedShift) & kPortSpeedMask);
 }
@@ -961,7 +962,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
         xhci::completion_code(completion) != 1) {
         return fail(kErrorAddressDevice);
     }
-    delay_us(kAddressRecoveryUs);
+    sleep_us(kAddressRecoveryUs);
 
     xhci::ProducerRing ep0_ring;
     ep0_ring.init(reinterpret_cast<xhci::Trb*>(pages.to_ptr(ep0_phys)), kRingTrbs, ep0_phys);
