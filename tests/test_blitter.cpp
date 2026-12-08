@@ -399,8 +399,8 @@ void disabled_a_masks_and_shifts_its_data_register() {
     CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), 0x800u);
 }
 
-// A disabled B takes BLTBDAT shifted as it was written, the word written
-// before carried in.
+// A disabled B takes BLTBDAT shifted as it was written, with zeros shifted
+// in rather than the word written before.
 void disabled_b_shifts_its_data_register_as_written() {
     Rig r;
     r.set_pointer(Blitter::BLTDPTH, 0x200);
@@ -408,8 +408,44 @@ void disabled_b_shifts_its_data_register_as_written() {
     r.blitter.write_word(Blitter::BLTBDAT, 0x1234);
     r.blitter.write_word(Blitter::BLTBDAT, 0xABCD);
     r.run(0x01CC, 0x4000, 2, 1);  // D enabled, minterm B
-    CHECK_EQ(r.get(0x200), 0x4ABCu);
-    CHECK_EQ(r.get(0x202), 0x4ABCu);
+    CHECK_EQ(r.get(0x200), 0x0ABCu);
+    CHECK_EQ(r.get(0x202), 0x0ABCu);
+}
+
+// The shift of a write is BLTCON1's then, and descending shifts left.
+void disabled_b_keeps_the_shift_of_its_write() {
+    Rig r;
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.blitter.write_word(Blitter::BLTCON1, 0x4000);  // BSH 4
+    r.blitter.write_word(Blitter::BLTBDAT, 0xF0F0);
+    r.run(0x01CC, 0x8000, 1, 1);  // BSH 8 now, minterm B
+    CHECK_EQ(r.get(0x200), 0x0F0Fu);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.blitter.write_word(Blitter::BLTCON1, 0x4002);  // BSH 4, descending
+    r.blitter.write_word(Blitter::BLTBDAT, 0xABCD);
+    r.run(0x01CC, 0x4002, 1, 1);
+    CHECK_EQ(r.get(0x202), 0xBCD0u);
+}
+
+// A one word column masked by a B of all ones, shifted as A is, written
+// again before each blit: every blit takes only the bits right of the
+// shift from A and keeps C's left of it, as when the first one ran.
+void a_shifted_b_mask_is_the_same_for_every_blit() {
+    Rig r;
+    for (u32 i = 0; i < 3; ++i) {
+        r.put(0x100 + 2 * i, 0xFFFF);
+        r.put(0x200 + 2 * i, 0x0000);
+    }
+    for (u32 i = 0; i < 3; ++i) {
+        r.blitter.write_word(Blitter::BLTCON0, 0x6BE2);  // ASH 6, A C D, B ? A : C
+        r.blitter.write_word(Blitter::BLTCON1, 0x6000);  // BSH 6
+        r.blitter.write_word(Blitter::BLTBDAT, 0xFFFF);
+        r.set_pointer(Blitter::BLTAPTH, 0x100 + 2 * i);
+        r.set_pointer(Blitter::BLTCPTH, 0x200 + 2 * i);
+        r.set_pointer(Blitter::BLTDPTH, 0x200 + 2 * i);
+        r.blitter.write_word(Blitter::BLTSIZE, static_cast<u16>((1 << 6) | 1));
+        CHECK_EQ(r.get(0x200 + 2 * i), 0x03FFu);
+    }
 }
 
 // A C fetch outside chip memory reads zero, not BLTCDAT.
@@ -538,6 +574,8 @@ int main() {
     a_started_fill_runs_rows_like_a_whole_one();
     disabled_a_masks_and_shifts_its_data_register();
     disabled_b_shifts_its_data_register_as_written();
+    disabled_b_keeps_the_shift_of_its_write();
+    a_shifted_b_mask_is_the_same_for_every_blit();
     a_c_fetch_outside_chip_memory_reads_zero();
     the_rows_written_are_told_of();
     pointers_wrap_where_told_to();

@@ -224,10 +224,11 @@ bool Blitter::write_word(u32 reg, u16 value) {
             modulos_[(reg - BLTCMOD) / 2].store(value & kModuloMask);
             return false;
         case BLTBDAT: {
-            // B shifts its data as it is written, with the word written
-            // before carried in.
+            // B shifts its data as it is written, with zeros shifted in:
+            // neither the word written before nor the last one B fetched
+            // is carried in.
             const u16 con1 = con1_.load();
-            u16 carry = data_[kChannelB].load();
+            u16 carry = 0;
             bhold_.store(shifted(value, carry, (con1 >> kShiftShift) & kShiftMask,
                                  (con1 & kDescending) != 0));
             data_[kChannelB].store(value);

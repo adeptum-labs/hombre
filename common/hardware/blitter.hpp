@@ -35,10 +35,10 @@
 // combines them, and channel D writes the result. A and B are shifted with
 // the bits of the previous word carried in, and A's first and last words
 // take their masks, BLTADAT's too when A is disabled. A disabled B takes
-// BLTBDAT as its write shifted it, by BLTCON1's shift then and with the word
-// written before carried in. The modulos step the pointers to the next row,
-// descending runs from the bottom right up, and a size of 0 means 64 words
-// of 1024 lines. A fetch or a write outside the memory reads zero or reaches
+// BLTBDAT as its write shifted it, by BLTCON1's shift then and with zeros
+// shifted in. The modulos step the pointers to the next row, descending
+// runs from the bottom right up, and a size of 0 means 64 words of 1024
+// lines. A fetch or a write outside the memory reads zero or reaches
 // nothing, and every pointer still moves as the chips leave it.
 //
 // Line drawing is not done: a blit with BLTCON1's line mode set writes
