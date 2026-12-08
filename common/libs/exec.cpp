@@ -3870,6 +3870,12 @@ struct ExecOps {
         }
         e.drop_hold(sem, native::guest_address(*e.m_, e.task_));
         pass_semaphore_on(e, b, sem);
+        // A Forbid waits for this list's writer to let go.
+        for (u32 core = 0, waiters = e.gate_waiters_; waiters != 0; ++core, waiters >>= 1) {
+            if ((waiters & 1) != 0) {
+                e.kick_core(core);
+            }
+        }
     }
 
     // The waiter at wid has the semaphore: its hold counts from here on.
@@ -4403,6 +4409,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     idle_cores_ = 0;
     keeping_cores_ = 0;
     waiting_ = 0;
+    gate_waiters_ = 0;
     lock_stats_ = LockStats{};
     forbid_scopes_ = 0;
     for (ForbidGate& gate : forbid_gates_) {
@@ -9531,6 +9538,7 @@ bool Exec::pass_forbid_gates(GateAt at) {
     // processor this one handed it counts from the first time it had it.
     u64 waited = 0;
     u32 handed = 0;
+    const u32 me = this_core();
     tasks_[cur].forbid_gated = writer != 0;
     for (;;) {
         const u64 held = writer != 0 && writer == gate_handoff_ ? now_us() - gate_handoff_us_ : 0;
@@ -9572,17 +9580,17 @@ bool Exec::pass_forbid_gates(GateAt at) {
         if (__atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0) {
             task_host_.lock->give_waiter_turn();
         }
+        // Read under the lock: the release of the list that kicks this
+        // processor comes after it.
+        const u32 seen = kicks_[me];
+        gate_waiters_ |= 1u << me;
         const u64 freed = now_us();
         release_core();
-        task_host_.relax(task_host_.ctx);
-        for (u32 turn = 0; turn < kLetInTurns && !task_host_.lock->held() &&
-                           __atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0;
-             ++turn) {
-            task_host_.relax(task_host_.ctx);
-        }
+        (void)task_host_.halt(task_host_.ctx, &kicks_[me], seen);
         const u64 now = now_us();
         waited += now > freed ? now - freed : 0;
         if (!acquire_core()) {
+            gate_waiters_ &= ~(1u << me);
             tasks_[cur].forbid_gated = false;
             if (at == GateAt::Call) {
                 Bus b(*m_);
@@ -9592,6 +9600,7 @@ bool Exec::pass_forbid_gates(GateAt at) {
             }
             return false;
         }
+        gate_waiters_ &= ~(1u << me);
         writer = gated_writer(&list);
     }
     tasks_[cur].forbid_gated = false;

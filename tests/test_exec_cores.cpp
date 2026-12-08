@@ -261,6 +261,9 @@ public:
     // While not 0, a turn of such a wait moves the clock on by this much and
     // keeps the thread, so that no other processor goes on.
     u64 turn_us = 0;
+    // While not 0, a halt ends at once but moves the clock on by this much,
+    // as an interrupt there would.
+    u64 halt_us = 0;
     // The processors named as not answering, once for each report.
     std::vector<u32> unanswered;
     // The next halt ends at once, as by an interrupt.
@@ -276,6 +279,10 @@ protected:
         slow_halts[me] += slow[me];
         if (before_halt) {
             std::exchange(before_halt, nullptr)();
+        }
+        if (halt_us != 0) {
+            now_us += halt_us;
+            return input;
         }
         if (*kicks == seen && !std::exchange(interrupted, false)) {
             halted[me] = true;
@@ -3193,7 +3200,13 @@ void a_forbid_waits_for_a_task_writing_the_dos_list(bool inline_forbid) {
     m.cores.input = true;
     start_native(r, "w", w_body);
     CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    const u32 halts = m.cores.halts[1];
+    m.cores.kicks.clear();
+    no_wait_turn(m);
     forbid_now(r, inline_forbid);
+    CHECK_EQ(m.cores.halts[1], halts + 1);
+    CHECK_EQ(m.cores.kicks_of(1), 1u);
+    m.cores.on_relax = nullptr;
     CHECK(unlocked);
     CHECK(owner(m, 1));
     CHECK_EQ(read_exec_base(r, TDNestCnt, true), 0u);
@@ -3201,6 +3214,40 @@ void a_forbid_waits_for_a_task_writing_the_dos_list(bool inline_forbid) {
     CHECK(nobody_owns(m));
     CHECK(m.cores.go(0));
     CHECK(done);
+}
+
+// A Forbid that waits for a list's writer halts once per round: a tick ends
+// one halt while the list stays the writer's, and the writer's release kicks
+// the processor out of the next.
+void a_forbid_halts_again_after_a_tick_until_the_writer_lets_go() {
+    CoresRig m;
+    Rig& r = m.r;
+    const std::vector<u8> image = build_adf("Cores", false, {});
+    dos_over(r, image);
+    m.cores.now_us = 1000;
+    bool done = false;
+    Body w_body = [&] {
+        CHECK(dos_list_call(dos_lvo::LockDosList, kListWrite) != 0);
+        CHECK(m.cores.go(1));
+        dos_list_call(dos_lvo::UnLockDosList, kListWrite);
+        done = true;
+        CHECK(m.cores.go(1));
+    };
+    m.cores.input = true;
+    start_native(r, "w", w_body);
+    CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
+    const u32 halts = m.cores.halts[1];
+    m.cores.kicks.clear();
+    no_wait_turn(m);
+    m.cores.interrupted = true;  // the first halt ends at a tick
+    CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK_EQ(m.cores.halts[1], halts + 2);
+    CHECK_EQ(m.cores.kicks_of(1), 1u);
+    CHECK(done);
+    m.cores.on_relax = nullptr;
+    CHECK(owner(m, 1));
+    CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
+    CHECK(m.cores.go(0));
 }
 
 // Readers of the DOS list, a writer that waits, and any other list's lock
@@ -3301,9 +3348,11 @@ void a_forbid_gives_up_on_a_writer_that_holds_on() {
     m.cores.input = true;
     start_native(r, "w", w_body);
     CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
-    // The turns of the wait keep the thread and move the clock on.
-    m.cores.turn_us = 100000;
+    // The halts of the wait end at once and move the clock on.
+    m.cores.halt_us = 100000;
+    const u32 halts = m.cores.halts[1];
     CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
+    CHECK_EQ(m.cores.halts[1], halts + 5);
     CHECK(owner(m, 1));
     CHECK(m.cores.now_us >= 1000 + Exec::kForbidGateUs);
     CHECK(m.cores.now_us < 1000 + Exec::kForbidGateUs + 2 * 100000);
@@ -3315,7 +3364,7 @@ void a_forbid_gives_up_on_a_writer_that_holds_on() {
     CHECK_EQ(m.cores.now_us, before);
     CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
     m.cores.on_relax = nullptr;
-    m.cores.turn_us = 0;
+    m.cores.halt_us = 0;
     CHECK(!done);
     CHECK(m.cores.go(0));
     CHECK(done);
@@ -3376,11 +3425,11 @@ void a_forbid_waits_for_a_writer_given_up_on_only_after_it_let_go() {
     m.cores.input = true;
     const u32 w_task = start_native(r, "w", w_body);
     CHECK(g_exec.yield_in_native());  // w on processor 0, the boot task on 1
-    m.cores.turn_us = 100000;
+    m.cores.halt_us = 100000;
     CHECK_EQ(r.exec(exec_lvo::Forbid), ExitReason::Halt);
     CHECK(logged("exec: Forbid went ahead while w still wrote the DOS list"));
     CHECK_EQ(r.exec(exec_lvo::Permit), ExitReason::Halt);
-    m.cores.turn_us = 0;
+    m.cores.halt_us = 0;
     CHECK(m.cores.go(0));  // w waits, the list still its
     CHECK_EQ(slot(slot_of(w_task)).state, TaskState::Waiting);
     no_wait_turn(m);
@@ -5493,6 +5542,7 @@ int main() {
     }
     a_forbid_waits_for_a_task_writing_the_dos_list(false);
     a_forbid_waits_for_a_task_writing_the_dos_list(true);
+    a_forbid_halts_again_after_a_tick_until_the_writer_lets_go();
     for (const Holds holds :
          {Holds::ListShared, Holds::ListWriteWaiting, Holds::OtherLock, Holds::ListWriteNoGate}) {
         a_forbid_goes_ahead_at_once_past(holds);

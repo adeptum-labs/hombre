@@ -987,8 +987,9 @@ public:
     // which the Forbid takes effect anyway and the log names the writer
     // once; later Forbids wait for that writer again only once it let go
     // of the list. Only the time with the lock free counts. The last look
-    // and the pause that follows are under one hold of the lock, which
-    // every call that takes a semaphore needs. Each list only delays the
+    // is under the hold of the lock that every call taking a semaphore
+    // needs, and the release of the list kicks the halt that follows, as
+    // does the next timer tick at the latest. Each list only delays the
     // Forbid, never another list's locks. A writer that waits, or is
     // suspended, keeps no Forbid back: it changes nothing until it runs
     // again, which the Forbid keeps it from. With tasks on one processor
@@ -1973,6 +1974,9 @@ private:
     // The processors that wait for the lock, a bit for each, and what the
     // waits came to; only its holder adds to the figures.
     u32 waiting_ = 0;
+    // The processors whose Forbid waits for a list's writer, a bit for each;
+    // under the lock.
+    u32 gate_waiters_ = 0;
     LockStats lock_stats_{};
     void (*rescue_source_)(void* ctx) = nullptr;
     void* rescue_source_ctx_ = nullptr;

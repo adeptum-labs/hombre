@@ -97,7 +97,18 @@ void halt_while(Due due) {
     }
 }
 
+void relax(void*) {
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+        halt_cpu();
+    }
+    asm volatile("pause" : : : "memory");
+}
+
 bool halt(void*, const u32* kicks, u32 seen) {
+    if ((irq_save() & kRflagsInterrupt) == 0) {
+        relax(nullptr);
+        return usb_keyboard_status() == UsbStatus::Ready;
+    }
     halt_while([&] { return __atomic_load_n(kicks, __ATOMIC_ACQUIRE) == seen; });
     return usb_keyboard_status() == UsbStatus::Ready;
 }
@@ -125,13 +136,6 @@ void serialize(void*) {
     u32 ecx = 0;
     u32 edx = 0;
     asm volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx) : : "memory");
-}
-
-void relax(void*) {
-    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-        halt_cpu();
-    }
-    asm volatile("pause" : : : "memory");
 }
 
 void no_answer(void*, u32 cores) {
