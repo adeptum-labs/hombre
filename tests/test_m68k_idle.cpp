@@ -443,9 +443,180 @@ void a_turn_whose_reads_are_not_plain_has_no_known_outcome() {
     CHECK(memory.turn(run, cpu) == IdleTurn::Unknown);
 }
 
+
+// Code for a loop that calls a subroutine, at kAt and kSub, with memory from
+// 0x40000 on, a stack below 0x48000 and hardware from 0xA00000 on, whose
+// one byte at 0xBFE001 reads as hardware; reads of other hardware fail.
+struct CallRig {
+    std::vector<u8> bytes = std::vector<u8>(0x50000);
+    u32 hardware = 0xFF;
+    u32 hardware_reads = 0;
+
+    void put(u32 at, std::initializer_list<u16> words) {
+        for (u16 word : words) {
+            bytes[at++] = static_cast<u8>(word >> 8);
+            bytes[at++] = static_cast<u8>(word);
+        }
+    }
+
+    void put16(u32 at, u32 v) {
+        bytes[at] = static_cast<u8>(v >> 8);
+        bytes[at + 1] = static_cast<u8>(v);
+    }
+
+    GuestMemory memory() { return GuestMemory{bytes.data(), static_cast<u32>(bytes.size())}; }
+
+    bool loop_at(u32& end) { return idle_call_loop_at(memory(), kAt, kNoMask, end); }
+
+    IdleTurn turn(const CpuState& cpu) {
+        const GuestMemory mem = memory();
+        return idle_call_turn(mem, cpu, kNoMask, [this](u32 address, u32 size, u32& value) {
+            if (address == 0xBFE001 && size == 1) {
+                ++hardware_reads;
+                value = hardware;
+                return true;
+            }
+            if (address + size > bytes.size()) {
+                return false;
+            }
+            value = 0;
+            for (u32 i = 0; i < size; ++i) {
+                value = value << 8 | bytes[address + i];
+            }
+            return true;
+        });
+    }
+};
+
+constexpr u32 kSub = 0x1800;
+
+// Arte's frame wait: the loop calls, through a table, a routine that saves
+// every register, looks at the joystick's fire button and gives them back,
+// then compares the frame counter an interrupt moves on with the one it
+// waits for.
+void arte_frame_wait(CallRig& rig) {
+    rig.put(kAt, {
+        0x206D, 0x0008,          // movea.l 8(a5),a0
+        0x2068, 0x0004,          // movea.l 4(a0),a0
+        0x4E90,                  // jsr (a0)
+        0x206D, 0x0008,          // movea.l 8(a5),a0
+        0x3028, 0x000C,          // move.w 12(a0),d0
+        0xB068, 0x0010,          // cmp.w 16(a0),d0
+        0x65E8,                  // bcs.s back
+    });
+    rig.put(kSub, {
+        0x48E7, 0xFFFE,          // movem.l d0-a6,-(sp)
+        0x4BF9, 0x0004, 0x2000,  // lea $42000,a5
+        0x286D, 0x000C,          // movea.l 12(a5),a4
+        0x4EAC, 0xFFF4,          // jsr -12(a4)
+        0x4CDF, 0x7FFF,          // movem.l (sp)+,d0-a6
+        0x4E75,                  // rts
+    });
+    // The jump table entry -12(a4): jmp to the button test.
+    rig.put(0x1900 - 12, {0x4EF9, 0x0000, 0x1A00});
+    rig.put(0x1A00, {
+        0x0839, 0x0007, 0x00BF, 0xE001,  // btst #7,$bfe001
+        0x6602,                          // bne.s out
+        0x7001,                          // moveq #1,d0 (the debugger, here)
+        0x4E75,                          // out: rts
+    });
+    // The table at 8(a5): its entry at 4 is the routine; the counters at
+    // 12 and 16 of the same block.
+    rig.put(0x41008, {0x0004, 0x1100});
+    rig.put(0x41104, {0x0000, kSub});
+    rig.put(0x4110C, {0x0005, 0x0000, 0x0008});
+    rig.put(0x4200C, {0x0000, 0x1900});
+}
+
+void a_loop_that_calls_a_routine_is_a_wait() {
+    CallRig rig;
+    arte_frame_wait(rig);
+    u32 end = 0;
+    CHECK(rig.loop_at(end));
+    CHECK_EQ(end, kAt + 24);
+    CpuState cpu{};
+    cpu.pc = kAt;
+    cpu.a[5] = 0x41000;
+    cpu.a[7] = 0x48000;
+    cpu.d[0] = 5;
+    cpu.a[0] = 0x41100;
+    cpu.sr = 0x2009;  // N and C, as cmp.w 8,5 leaves them
+    // The button is up and the counter short of the mark: round again.
+    CHECK(rig.turn(cpu) == IdleTurn::Round);
+    CHECK_EQ(rig.hardware_reads, 1u);
+    // Nothing is stored: the pushes stay in the turn.
+    CHECK_EQ(rig.bytes[0x48000 - 4], 0u);
+    // The counter reaches the mark: the loop leaves.
+    rig.put16(0x4110C, 8);
+    CHECK(rig.turn(cpu) == IdleTurn::Unknown);
+    rig.put16(0x4110C, 5);
+    // The button is held: the routine changes D0, which its pop restores,
+    // but its own path differs; the turn still comes round the same.
+    rig.hardware = 0x7F;
+    CHECK(rig.turn(cpu) == IdleTurn::Round);
+}
+
+void a_turn_that_ends_with_other_registers_is_no_wait() {
+    CallRig rig;
+    arte_frame_wait(rig);
+    CpuState cpu{};
+    cpu.pc = kAt;
+    cpu.a[5] = 0x41000;
+    cpu.a[7] = 0x48000;
+    cpu.a[0] = 0x41100;
+    cpu.sr = 0x2009;
+    // D0 comes back as the counter, not as it was.
+    cpu.d[0] = 7;
+    CHECK(rig.turn(cpu) == IdleTurn::Unknown);
+    // The flags the compare leaves differ from those the turn started with.
+    cpu.d[0] = 5;
+    cpu.sr = 0x2000;
+    CHECK(rig.turn(cpu) == IdleTurn::Unknown);
+}
+
+void a_routine_that_stores_is_no_wait() {
+    CallRig rig;
+    arte_frame_wait(rig);
+    // The routine counts its calls in memory.
+    rig.put(0x1A00, {0x5279, 0x0004, 0x3000, 0x4E75});  // addq.w #1,$43000; rts
+    CpuState cpu{};
+    cpu.pc = kAt;
+    cpu.a[5] = 0x41000;
+    cpu.a[7] = 0x48000;
+    cpu.d[0] = 5;
+    cpu.a[0] = 0x41100;
+    cpu.sr = 0x2009;
+    CHECK(rig.turn(cpu) == IdleTurn::Unknown);
+    // A routine that does not give back the stack it took.
+    rig.put(0x1A00, {0x2F00, 0x4E75});  // move.l d0,-(sp); rts
+    CHECK(rig.turn(cpu) == IdleTurn::Unknown);
+}
+
+void loops_without_a_call_or_a_way_back_are_not_call_waits() {
+    CallRig rig;
+    u32 end = 0;
+    // tst.w $40000; beq.s back: no call, a wait of its own kind.
+    rig.put(kAt, {0x4A79, 0x0004, 0x0000, 0x67F8});
+    CHECK(!rig.loop_at(end));
+    // bsr; rts: no branch back.
+    rig.put(kAt, {0x6100, 0x0100, 0x4E75});
+    CHECK(!rig.loop_at(end));
+    // bsr; addq.l #1,$40000; bra back: a store in the loop's own code.
+    rig.put(kAt, {0x6100, 0x0100, 0x52B9, 0x0004, 0x0000, 0x60F4});
+    CHECK(!rig.loop_at(end));
+    // bsr; bra back.
+    rig.put(kAt, {0x6100, 0x0100, 0x60FA});
+    CHECK(rig.loop_at(end));
+    CHECK_EQ(end, kAt + 6);
+}
+
 }  // namespace
 
 int main() {
+    a_loop_that_calls_a_routine_is_a_wait();
+    a_turn_that_ends_with_other_registers_is_no_wait();
+    a_routine_that_stores_is_no_wait();
+    loops_without_a_call_or_a_way_back_are_not_call_waits();
     a_loop_over_two_tests_is_a_wait();
     a_loop_that_stores_constants_and_reads_counters_is_a_wait();
     a_loop_sets_the_flags_its_branches_look_at();

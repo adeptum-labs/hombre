@@ -665,11 +665,14 @@ private:
     void serialize_for_new_code(Core& core);
     void run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks);
     // A loop that only waits, which its first block names: a test and a
-    // branch back in that block (loop), or a longer one (run).
+    // branch back in that block (loop), a longer one (run), or one that
+    // calls a subroutine on each turn (calls), whose turns run code outside
+    // the loop's own.
     struct IdleEntry {
         u32 pc;
         u32 end;  // the address right after its branch back
         bool longer;
+        bool calls;
         IdleLoop loop;
         IdleRun run;
     };
@@ -681,6 +684,9 @@ private:
     // The same for a longer loop: true when it is one, halted or not.
     bool idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                           const CpuState& cpu, u32 wanted, u64 now, u32 epoch);
+    // The same for a loop that calls a subroutine: true when it is one.
+    bool idle_wait_calls(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
+                         const CpuState& cpu, u32 wanted, u64 now, u32 epoch);
     // Brings a halt's end forward to the running task's next interrupt;
     // false when one is due now, which is posted instead of halting.
     bool idle_interrupt_due(u32 wanted, u64& until);
@@ -775,6 +781,9 @@ private:
     // How long a loop that waits on memory spins before it halts, so that a
     // handshake between processors does not wait for a timer interrupt.
     static constexpr u64 kIdleSpinUs = 100;
+    // The blocks a turn of a loop that calls a subroutine may run before
+    // the chain no longer counts it as in the loop.
+    static constexpr u32 kIdleCallBlocks = 32;
     // A budget at least this large counts as unlimited.
     static constexpr u64 kUnlimitedBlocks = 1ull << 62;
     IdleHooks idle_{};

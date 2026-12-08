@@ -5123,6 +5123,91 @@ void a_loop_that_waits_on_a_hardware_word_halts() {
     g_jit.set_idle_hooks({});
 }
 
+// A frame wait that calls a routine on each turn, which tests a button in
+// a CIA byte and stores only while it is held.
+struct ButtonPort {
+    IdleHost* idle = nullptr;
+    u32 asked = 0;
+    u32 address = 0;
+    u32 bytes = 0;
+    bool keeps_ok = true;
+    u64 last_until = 0;
+
+    static u32 read(void*, u32 address, u32 bytes) {
+        return address == 0xBFE001 && bytes == 1 ? 0xFF : 0;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    static u64 steady_while(void* ctx, u32 address, u32 bytes, const IdleKeep& keep) {
+        ButtonPort& b = *static_cast<ButtonPort*>(ctx);
+        b.address = address;
+        b.bytes = bytes;
+        b.keeps_ok = b.keeps_ok && keep(0xFF) && !keep(0x7F);
+        ++b.asked;
+        b.last_until = b.idle->clock + 5000;
+        return b.last_until;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.steady_while = &steady_while;
+        return h;
+    }
+};
+
+// The loop: BSR.W to the routine; TST.W kData.L; BEQ to the BSR. The
+// routine: BTST #7,$BFE001; BEQ.S held; RTS; held: MOVE.W #1,kData.L; RTS.
+void put_button_wait(Rig& r) {
+    r.program(kCode, {0x6100, 0x00FE, 0x4A79, 0x0000, 0x4000, 0x67F4});
+    r.code(kCode + 0x100, {0x0839, 0x0007, 0x00BF, 0xE001, 0x6702, 0x4E75, 0x33FC, 0x0001,
+                           0x0000, 0x4000, 0x4E75});
+}
+
+// A loop that calls a routine halts once it has spun a while, for as long as
+// the hardware the routine reads keeps it going, and the halt ends when
+// memory changes.
+void a_loop_that_calls_a_routine_halts() {
+    Rig r;
+    IdleHost idle;
+    ButtonPort port;
+    port.idle = &idle;
+    CHECK(g_jit.set_hardware(port.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    put_button_wait(r);
+    r.put16(kData, 0);
+    idle.on_halt = [&] { r.put16(kData, 1); };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(port.address, 0xBFE001u);
+    CHECK_EQ(port.bytes, 1u);
+    CHECK(port.keeps_ok);
+    CHECK_EQ(idle.until, port.last_until);
+    CHECK(idle.watch == nullptr);
+    // The stack below A7 is where the turns pushed, and nothing else moved.
+    CHECK_EQ(r.cpu().a[7], kStack);
+    g_jit.set_idle_hooks({});
+}
+
+// A routine that stores on every turn keeps its loop running.
+void a_loop_whose_routine_stores_does_not_halt() {
+    Rig r;
+    IdleHost idle;
+    ButtonPort port;
+    port.idle = &idle;
+    CHECK(g_jit.set_hardware(port.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    put_button_wait(r);
+    // BTST #7,$BFE001; ADDQ.W #1,kData+2.L; RTS
+    r.code(kCode + 0x100, {0x0839, 0x0007, 0x00BF, 0xE001, 0x5279, 0x0000, 0x4002, 0x4E75});
+    r.put16(kData, 0);
+    r.put16(kData + 2, 0);
+    CHECK_EQ(r.go(kCode, 20000), ExitReason::Budget);
+    CHECK_EQ(idle.halts.load(), 0u);
+    CHECK(r.get16(kData + 2) != 0u);
+    g_jit.set_idle_hooks({});
+}
+
 // The hardware reports a change while the translator is asking how long the
 // loop keeps waiting: that look does not halt, the next one does.
 struct ChangingBeam {
@@ -5901,6 +5986,8 @@ int main() {
     only_waits_with_an_unlimited_budget_halt();
     a_loop_that_waits_on_the_beam_halts_while_the_hardware_says();
     a_loop_that_waits_on_a_hardware_word_halts();
+    a_loop_that_calls_a_routine_halts();
+    a_loop_whose_routine_stores_does_not_halt();
     a_change_while_the_hardware_is_asked_keeps_the_loop_from_halting();
     a_change_wakes_a_processor_that_halts_on_hardware();
     a_longer_loop_that_reads_a_hardware_register_halts();

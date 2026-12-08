@@ -550,4 +550,399 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
     return IdleTurn::Leaves;
 }
 
+// Loops that only wait and call a subroutine on each turn: a demo's wait for
+// a frame counter that an interrupt moves on, say, which on the way calls a
+// routine that looks at a button. The loop's own code is a straight line
+// from a first instruction up to a branch back to it, as above, with a BSR
+// or JSR on the way; what a call runs is not known until a turn runs it, so
+// a turn is worked out by running it here, one instruction at a time, from
+// the registers and memory as they are. It may push to the stack, below the
+// stack pointer the turn starts with, and pop what it pushed, but store
+// nothing else. A turn that comes back to the first instruction with every
+// register as it started goes round in the same way for as long as memory
+// and the hardware it reads stay as they are: what it pushed is below the
+// stack pointer, where nothing reads it, so a halt may leave its turns out.
+inline constexpr u32 kIdleCallScan = 16;     // the loop's own instructions at most
+inline constexpr u32 kIdleCallSteps = 96;    // the instructions a turn runs at most
+inline constexpr u32 kIdleCallStack = 256;   // the bytes a turn may push
+
+namespace detail {
+
+// Whether a turn worked out here may run the instruction.
+inline bool call_step(const Insn& in) {
+    const auto plain = [](const Ea& ea) {
+        return idle_data(ea.mode) || ea.mode == Mode::An || ea.mode == Mode::Imm ||
+               ea.mode == Mode::PcDisp;
+    };
+    const auto target = [](const Ea& ea) {
+        return idle_memory(ea.mode) || ea.mode == Mode::PcDisp;
+    };
+    switch (in.op) {
+    case Op::NOP:
+    case Op::RTS:
+    case Op::Bcc:
+    case Op::BRA:
+    case Op::BSR:
+    case Op::MOVEQ:
+        return true;
+    case Op::JSR:
+    case Op::JMP:
+        return target(in.src);
+    case Op::LEA:
+        return target(in.src) && in.dst.mode == Mode::An;
+    case Op::MOVE:
+        return in.dst.mode == Mode::Dn && plain(in.src) &&
+               (in.src.mode != Mode::An || in.size != Size::Byte);
+    case Op::MOVEA:
+        return in.dst.mode == Mode::An && plain(in.src);
+    case Op::TST:
+        return idle_data(in.dst.mode);
+    case Op::CMP:
+        return in.dst.mode == Mode::Dn && plain(in.src) &&
+               (in.src.mode != Mode::An || in.size != Size::Byte);
+    case Op::CMPA:
+        return in.dst.mode == Mode::An && plain(in.src);
+    case Op::CMPI:
+        return in.src.mode == Mode::Imm && idle_data(in.dst.mode);
+    case Op::BTST:
+        return (in.src.mode == Mode::Imm || in.src.mode == Mode::Dn) && idle_data(in.dst.mode);
+    case Op::CLR:
+        return in.dst.mode == Mode::Dn;
+    case Op::ADD:
+    case Op::SUB:
+    case Op::AND:
+    case Op::OR:
+    case Op::EOR:
+        return in.dst.mode == Mode::Dn && (idle_data(in.src.mode) || in.src.mode == Mode::Imm);
+    case Op::ADDI:
+    case Op::SUBI:
+    case Op::ANDI:
+    case Op::ORI:
+    case Op::EORI:
+        return in.dst.mode == Mode::Dn && in.src.mode == Mode::Imm;
+    case Op::ADDQ:
+    case Op::SUBQ:
+        return in.dst.mode == Mode::Dn || in.dst.mode == Mode::An;
+    case Op::MOVEM: {
+        // Registers to -(A7) or (A7)+ to registers, A7 itself left out.
+        const bool push = in.dst.mode == Mode::AnPre && in.dst.reg == 7 &&
+                          in.src.mode == Mode::Imm && (in.src.value & 1) == 0;
+        const bool pop = in.src.mode == Mode::AnPost && in.src.reg == 7 &&
+                         in.dst.mode == Mode::Imm && (in.dst.value & 0x8000) == 0;
+        return push || pop;
+    }
+    default:
+        return false;
+    }
+}
+
+}
+
+// Whether the code at pc makes a loop of its own straight line that calls a
+// subroutine and branches back to pc; end is then the address right after
+// that branch.
+inline bool idle_call_loop_at(const GuestMemory& code, u32 pc, u32 address_mask, u32& end) {
+    u32 at = pc;
+    bool calls = false;
+    for (u32 i = 0; i < kIdleCallScan; ++i) {
+        Insn in{};
+        if (!decode(code, at & address_mask, in) || !detail::call_step(in) ||
+            in.op == Op::RTS || in.op == Op::JMP) {
+            return false;
+        }
+        const u32 next = at + 2u * in.words;
+        if (in.op == Op::Bcc || in.op == Op::BRA) {
+            const u32 target = at + 2 + in.dst.value;
+            if (target == pc) {
+                end = next;
+                return calls;
+            }
+            // Other branches leave the loop, forward past its end.
+            if (in.op == Op::BRA || target - pc < next - pc) {
+                return false;
+            }
+        }
+        calls = calls || in.op == Op::BSR || in.op == Op::JSR;
+        at = next;
+    }
+    return false;
+}
+
+// Runs one turn of a loop idle_call_loop_at found, from cpu's registers at
+// its first instruction, with the instructions decoded from code. read(address,
+// bytes, value) gives memory and false when it cannot: the turn's own pushes
+// are kept here and not stored. Round only for a turn that comes back to the
+// first instruction with every register and SR as cpu has them; Unknown for
+// anything else, a turn that leaves the loop included.
+template <typename Read>
+IdleTurn idle_call_turn(const GuestMemory& code, const CpuState& cpu, u32 address_mask,
+                        Read&& read) {
+    u32 d[8];
+    u32 a[8];
+    for (u32 r = 0; r < 8; ++r) {
+        d[r] = cpu.d[r];
+        a[r] = cpu.a[r];
+    }
+    u32 ccr = cpu.sr & 0x1F;
+    const u32 stack_top = cpu.a[7];
+    const u32 stack_low = stack_top - kIdleCallStack;
+    u8 pushed[kIdleCallStack];
+    bool held[kIdleCallStack] = {};
+    const auto on_stack = [&](u32 address, u32 bytes) {
+        return stack_top >= kIdleCallStack && address >= stack_low &&
+               u64{address} + bytes <= stack_top;
+    };
+    const auto load = [&](u32 address, u32 bytes, u32& out) {
+        if (bytes > 1 && (address & 1) != 0) {
+            return false;
+        }
+        if (!on_stack(address, bytes)) {
+            if (address < stack_top && u64{address} + bytes > stack_low) {
+                return false;  // partly over what the turn pushes
+            }
+            return static_cast<bool>(read(address & address_mask, bytes, out));
+        }
+        out = 0;
+        for (u32 i = 0; i < bytes; ++i) {
+            u32 byte = 0;
+            const u32 at = address + i - stack_low;
+            if (held[at]) {
+                byte = pushed[at];
+            } else if (!read((address + i) & address_mask, 1, byte)) {
+                return false;
+            }
+            out = out << 8 | (byte & 0xFF);
+        }
+        return true;
+    };
+    const auto push = [&](u32 value, u32 bytes) {
+        const u32 address = a[7] - bytes;
+        if ((address & 1) != 0 || !on_stack(address, bytes)) {
+            return false;
+        }
+        for (u32 i = 0; i < bytes; ++i) {
+            const u32 at = address + i - stack_low;
+            pushed[at] = static_cast<u8>(value >> (8 * (bytes - 1 - i)));
+            held[at] = true;
+        }
+        a[7] = address;
+        return true;
+    };
+    const auto pop = [&](u32 bytes, u32& out) {
+        if (!load(a[7], bytes, out)) {
+            return false;
+        }
+        a[7] += bytes;
+        return true;
+    };
+    u32 pc = cpu.pc;
+    for (u32 step = 0; step < kIdleCallSteps; ++step) {
+        if (step != 0 && pc == cpu.pc) {
+            for (u32 r = 0; r < 8; ++r) {
+                if (d[r] != cpu.d[r] || a[r] != cpu.a[r]) {
+                    return IdleTurn::Unknown;
+                }
+            }
+            return ccr == (cpu.sr & 0x1F) ? IdleTurn::Round : IdleTurn::Unknown;
+        }
+        Insn in{};
+        if (!decode(code, pc & address_mask, in) || !detail::call_step(in)) {
+            return IdleTurn::Unknown;
+        }
+        const u32 next = pc + 2u * in.words;
+        // The address an operand names; a PC-relative one counts from the
+        // extension word right after the opcode, the only place it may be.
+        const auto address_of = [&](const Ea& ea, u32& out) {
+            switch (ea.mode) {
+            case Mode::AbsW:
+            case Mode::AbsL: out = ea.value; return true;
+            case Mode::AnInd: out = a[ea.reg]; return true;
+            case Mode::AnDisp: out = a[ea.reg] + ea.value; return true;
+            case Mode::PcDisp: out = pc + 2 + ea.value; return true;
+            default: return false;
+            }
+        };
+        const auto value = [&](const Ea& ea, u32 bytes, u32& out) {
+            switch (ea.mode) {
+            case Mode::Dn: out = d[ea.reg]; return true;
+            case Mode::An: out = a[ea.reg]; return true;
+            case Mode::Imm: out = ea.value; return true;
+            default: break;
+            }
+            u32 address = 0;
+            return address_of(ea, address) && load(address, bytes, out);
+        };
+        const u32 bytes = detail::run_bytes(in.size);
+        const u32 x = ccr & 0x10;
+        switch (in.op) {
+        case Op::NOP:
+            pc = next;
+            continue;
+        case Op::Bcc:
+            pc = cond_holds(in.cond, ccr) ? pc + 2 + in.dst.value : next;
+            continue;
+        case Op::BRA:
+            pc = pc + 2 + in.dst.value;
+            continue;
+        case Op::BSR:
+            if (!push(next, 4)) {
+                return IdleTurn::Unknown;
+            }
+            pc = pc + 2 + in.dst.value;
+            continue;
+        case Op::JSR:
+        case Op::JMP: {
+            u32 target = 0;
+            if (!address_of(in.src, target) || (in.op == Op::JSR && !push(next, 4))) {
+                return IdleTurn::Unknown;
+            }
+            pc = target;
+            continue;
+        }
+        case Op::RTS:
+            if (!pop(4, pc)) {
+                return IdleTurn::Unknown;
+            }
+            continue;
+        case Op::LEA: {
+            u32 address = 0;
+            if (!address_of(in.src, address)) {
+                return IdleTurn::Unknown;
+            }
+            a[in.dst.reg] = address;
+            pc = next;
+            continue;
+        }
+        case Op::MOVEM: {
+            const bool push_regs = in.dst.mode == Mode::AnPre;
+            const u32 list = push_regs ? in.src.value : in.dst.value;
+            const u32 size = in.size == Size::Long ? 4 : 2;
+            if (push_regs) {
+                // Bit 0 is A7 and bit 15 D0; the lowest address gets D0.
+                u32 count = 0;
+                for (u32 bit = 0; bit < 16; ++bit) {
+                    count += (list >> bit) & 1;
+                }
+                const u32 base = a[7] - count * size;
+                u32 at = base;
+                for (u32 r = 0; r < 16; ++r) {
+                    if (((list >> (15 - r)) & 1) == 0) {
+                        continue;
+                    }
+                    a[7] = at + size;
+                    if (!push(r < 8 ? d[r] : a[r - 8], size)) {
+                        return IdleTurn::Unknown;
+                    }
+                    at += size;
+                }
+                a[7] = base;
+            } else {
+                for (u32 r = 0; r < 16; ++r) {
+                    if (((list >> r) & 1) == 0) {
+                        continue;
+                    }
+                    u32 v = 0;
+                    if (!pop(size, v)) {
+                        return IdleTurn::Unknown;
+                    }
+                    if (size == 2) {
+                        v = static_cast<u32>(static_cast<i32>(static_cast<i16>(v)));
+                    }
+                    (r < 8 ? d[r] : a[r - 8]) = v;
+                }
+            }
+            pc = next;
+            continue;
+        }
+        case Op::MOVEA: {
+            u32 v = 0;
+            if (!value(in.src, bytes, v)) {
+                return IdleTurn::Unknown;
+            }
+            a[in.dst.reg] = bytes == 2 ? static_cast<u32>(static_cast<i32>(static_cast<i16>(v))) : v;
+            pc = next;
+            continue;
+        }
+        case Op::CMPA: {
+            u32 v = 0;
+            if (!value(in.src, bytes, v)) {
+                return IdleTurn::Unknown;
+            }
+            const u32 s = bytes == 2 ? static_cast<u32>(static_cast<i32>(static_cast<i16>(v))) : v;
+            const u32 t = a[in.dst.reg];
+            ccr = x | detail::sub_ccr(t, s, t - s, 0x80000000u);
+            pc = next;
+            continue;
+        }
+        case Op::ADDQ:
+        case Op::SUBQ:
+            if (in.dst.mode == Mode::An) {
+                a[in.dst.reg] += in.op == Op::ADDQ ? in.src.value : 0u - in.src.value;
+                pc = next;
+                continue;
+            }
+            break;
+        default:
+            break;
+        }
+        // The data operations, on a data register or the flags alone.
+        u32 width = bytes;
+        if (in.op == Op::MOVEQ || (in.op == Op::BTST && in.dst.mode == Mode::Dn)) {
+            width = 4;
+        }
+        const u32 wmask = width == 4 ? ~0u : (1u << (width * 8)) - 1;
+        const u32 wmsb = 1u << (width * 8 - 1);
+        u32 s = 0;
+        u32 t = 0;
+        if (in.src.mode != Mode::None && !value(in.src, in.op == Op::BTST ? 1 : width, s)) {
+            return IdleTurn::Unknown;
+        }
+        const bool reads_dst = in.op != Op::MOVE && in.op != Op::MOVEQ && in.op != Op::CLR;
+        if (reads_dst && !value(in.dst, width, t)) {
+            return IdleTurn::Unknown;
+        }
+        s &= in.op == Op::MOVEQ ? ~0u : wmask;
+        t &= wmask;
+        u32 r = 0;
+        switch (in.op) {
+        case Op::TST: ccr = x | detail::logic_ccr(t, wmsb); pc = next; continue;
+        case Op::CMP:
+        case Op::CMPI: ccr = x | detail::sub_ccr(t, s, (t - s) & wmask, wmsb); pc = next; continue;
+        case Op::BTST:
+            ccr = (ccr & ~4u) | (((t >> (s % (width * 8))) & 1) == 0 ? 4u : 0u);
+            pc = next;
+            continue;
+        case Op::MOVE:
+        case Op::MOVEQ: r = s; ccr = x | detail::logic_ccr(r & wmask, wmsb); break;
+        case Op::CLR: r = 0; ccr = x | 4; break;
+        case Op::ADD:
+        case Op::ADDI:
+        case Op::ADDQ: {
+            r = (t + s) & wmask;
+            const u32 f = detail::add_ccr(t, s, r, wmask, wmsb);
+            ccr = f | ((f & 1) != 0 ? 0x10u : 0u);
+            break;
+        }
+        case Op::SUB:
+        case Op::SUBI:
+        case Op::SUBQ: {
+            r = (t - s) & wmask;
+            const u32 f = detail::sub_ccr(t, s, r, wmsb);
+            ccr = f | ((f & 1) != 0 ? 0x10u : 0u);
+            break;
+        }
+        case Op::AND:
+        case Op::ANDI: r = t & s; ccr = x | detail::logic_ccr(r, wmsb); break;
+        case Op::OR:
+        case Op::ORI: r = t | s; ccr = x | detail::logic_ccr(r, wmsb); break;
+        case Op::EOR:
+        case Op::EORI: r = t ^ s; ccr = x | detail::logic_ccr(r, wmsb); break;
+        default: return IdleTurn::Unknown;
+        }
+        d[in.dst.reg] = (d[in.dst.reg] & ~wmask) | (r & wmask);
+        pc = next;
+    }
+    return IdleTurn::Unknown;
+}
+
 }

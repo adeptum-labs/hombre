@@ -2540,6 +2540,10 @@ const u8* Jit::translate(u32 pc, u32& slot) {
             found.end = found.run.end;
             found.longer = true;
             waits = true;
+        } else if (ended && (last.op == Op::BSR || last.op == Op::JSR) &&
+                   idle_call_loop_at(fetch_mem, pc, address_mask_, found.end)) {
+            found.calls = true;
+            waits = true;
         }
         found.pc = pc;
         // A loop that runs over the end of the address range is left alone.
@@ -2752,8 +2756,11 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
     u32 idle_turns = 0;
     // The loop the chain is in, one more than its index, and its first
     // block: the chain stays in it while every block it runs starts inside
-    // it, and goes round each time it comes back to the first.
+    // it, or for a loop that calls a subroutine while it comes back to the
+    // first within kIdleCallBlocks blocks, and goes round each time it comes
+    // back to the first.
     u8 idle_in = 0;
+    u32 idle_blocks = 0;
     u32 idle_slot = 0;
     const u8* idle_code = nullptr;
     // The last chain may have been another task's at the same address.
@@ -2801,7 +2808,11 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
                 if (idle_in != 0) {
                     const IdleEntry& loop = idle_loops_[idle_in - 1];
                     const u32 pc = chain.cpu.pc;
-                    if (pc - loop.pc >= loop.end - loop.pc) {
+                    if (loop.calls) {
+                        idle_blocks = pc == loop.pc ? 0 : idle_blocks + 1;
+                    }
+                    if (loop.calls ? idle_blocks > kIdleCallBlocks
+                                   : pc - loop.pc >= loop.end - loop.pc) {
                         idle_in = 0;
                     } else if (pc == loop.pc && ++idle_turns >= kIdleTurns) {
                         idle_turns = 0;
@@ -2811,6 +2822,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
             }
             if (idle_in == 0) {
                 idle_turns = 0;
+                idle_blocks = 0;
                 core.idle_pc = 0;
             }
         }
@@ -2873,7 +2885,8 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
         core.idle_since_us = now;
         return;
     }
-    if (idle_wait_longer(core, slot, code, entry, cpu, wanted, now, epoch)) {
+    if (idle_wait_longer(core, slot, code, entry, cpu, wanted, now, epoch) ||
+        idle_wait_calls(core, slot, code, entry, cpu, wanted, now, epoch)) {
         return;
     }
     const IdleLoop& loop = entry.loop;
@@ -3102,6 +3115,101 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         if (until == 0) {
             return true;
         }
+    }
+    if (!idle_interrupt_due(wanted, until)) {
+        return true;
+    }
+    idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
+    return true;
+}
+
+// A loop that calls a subroutine is worked out a turn at a time. Its turn
+// may read one hardware register, as a longer loop may, and halts for as
+// long as the hardware says every read of it keeps the loop going; the
+// first turn that reads it says which, as the turn up to that read does not
+// depend on the hardware. A turn that reads memory halts only after
+// spinning kIdleSpinUs, and none halts past the task's next interrupt.
+namespace {
+
+// A turn of a loop that calls a subroutine, worked out on its own: the
+// hardware read, once known, gives value, and memory is read as it is.
+struct CallProbe {
+    const CpuState* cpu;
+    const GuestMemory* mem;
+    const HardwareHooks* hardware;
+    u32 address_mask;
+    u32 window;
+    bool known;
+    u32 address;
+    u32 bytes;
+    u32 value;
+    bool reads_memory;
+};
+
+// One turn; one that has not yet learnt which hardware it reads stops at
+// the first read of it, which then is known.
+IdleTurn call_turn(CallProbe& p) {
+    return idle_call_turn(*p.mem, *p.cpu, p.address_mask, [&p](u32 address, u32 bytes, u32& out) {
+        const HardwareHooks& hw = *p.hardware;
+        if (hw.present() && address < hw.end && u64{address} + bytes > hw.start) {
+            if (!p.known && address >= hw.start && u64{address} + bytes <= hw.end) {
+                p.known = true;
+                p.address = address;
+                p.bytes = bytes;
+                return false;
+            }
+            if (!p.known || address != p.address || bytes != p.bytes) {
+                return false;
+            }
+            out = p.value;
+            return true;
+        }
+        if (p.window != 0 && address < u64{p.window} + kWindowBytes &&
+            u64{address} + bytes > p.window) {
+            return false;
+        }
+        p.reads_memory = true;
+        return bytes == 1   ? p.mem->read8(address, out)
+               : bytes == 2 ? p.mem->read16(address, out)
+                            : p.mem->read32(address, out);
+    });
+}
+
+}
+
+// A loop that calls a subroutine is worked out a turn at a time. Its turn
+// may read one hardware register, as a longer loop may, and halts for as
+// long as the hardware says every read of it keeps the loop going; the
+// first turn that reads it says which, as the turn up to that read does not
+// depend on the hardware. A turn that reads memory halts only after
+// spinning kIdleSpinUs, and none halts past the task's next interrupt.
+bool Jit::idle_wait_calls(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
+                          const CpuState& cpu, u32 wanted, u64 now, u32 epoch) {
+    if (!entry.calls) {
+        return false;
+    }
+    CallProbe probe{&cpu, &machine_->mem, &hardware_, address_mask_, window_,
+                    false, 0, 0, 0, false};
+    u64 until = ~0ull;
+    if (call_turn(probe) != IdleTurn::Round) {
+        if (!probe.known || hardware_.steady_while == nullptr) {
+            return true;
+        }
+        const IdleKeep keep{
+            [](const void* ctx, u32 value) {
+                CallProbe& p = *static_cast<CallProbe*>(const_cast<void*>(ctx));
+                p.value = value;
+                return call_turn(p) == IdleTurn::Round;
+            },
+            &probe};
+        // Not 0 only when the read keeps the loop going now.
+        until = hardware_.steady_while(hardware_.ctx, probe.address, probe.bytes, keep);
+        if (until == 0) {
+            return true;
+        }
+    }
+    if (probe.reads_memory && now - core.idle_since_us < kIdleSpinUs) {
+        return true;
     }
     if (!idle_interrupt_due(wanted, until)) {
         return true;
