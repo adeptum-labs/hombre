@@ -88,7 +88,7 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
                 }
             }
         }
-        out[i] = static_cast<u8>(value & (kPlaneColours - 1));
+        out[i] = static_cast<u8>(value & (line.half ? 2 * kPlaneColours - 1 : kPlaneColours - 1));
     }
 }
 
@@ -104,6 +104,8 @@ void noise_planes(Noise& noise, BitplaneLine& line) {
     line.hires = noise.next(2) != 0;
     line.dual = noise.next(3) == 0;
     line.pf2pri = noise.next(2) != 0;
+    line.half = line.planes == CustomChips::kBitplanes && !line.hires && !line.dual &&
+                noise.next(2) != 0;
     // Few words often, so that the data ends inside what is asked for.
     line.words =
         static_cast<u8>(noise.next(noise.next(4) == 0 ? 4 : kMaxFetchWords + 1));
@@ -335,6 +337,54 @@ void begin_line_takes_dual_playfield_and_priority() {
     CHECK(!single.pf2pri);
 }
 
+// Plane 6 halves the colour the other five pick, the background too, and
+// only where six low resolution planes make one playfield without HAM.
+void extra_half_bright_halves_colours() {
+    BitplaneLine line{};
+    line.planes = 6;
+    line.words = 1;
+    line.first = 0x81;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.half = true;
+    line.data[0][0] = 0x8000;
+    line.data[5][0] = 0xC000;
+    line.palette[1] = 0xF93;
+    u8 pixels[6]{};
+    plane_pixels(line, 0x81 * 2, 6, pixels);
+    CHECK_EQ(u32{pixels[0]}, 33u);
+    CHECK_EQ(u32{pixels[2]}, 32u);
+    CHECK_EQ(u32{pixels[4]}, 0u);
+    CopperLine copper{};
+    copper.count = 1;
+    copper.segments[0] = CopperSegment{0, 0x864};
+    const DisplayWindow window{0, 1, 0x81, 3};
+    u32 rgb[6]{};
+    window_row(copper, line, window, rgb);
+    CHECK_EQ(rgb[0], 0x774411u);
+    CHECK_EQ(rgb[2], 0x443322u);
+    CHECK_EQ(rgb[4], 0x886644u);
+
+    CustomChips chips{};
+    chips.reset();
+    chips.write_word(CustomChips::DMACON,
+                     CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+    chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+    chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+    const auto half = [&chips](u16 con0) {
+        chips.write_word(CustomChips::BPLCON0, con0);
+        BitplaneLine out{};
+        begin_line(chips, plane_fetch(chips), out);
+        return out.planes != 0 && out.half;
+    };
+    CHECK(half(0x6200));
+    CHECK(!half(0x5200));
+    CHECK(!half(0x6600));
+    CHECK(!half(0x6A00));
+}
+
 // The window's row a column at a time, the segments walked along with it.
 void reference_row(const CopperLine& line, const BitplaneLine& planes,
                    const DisplayWindow& window, u32 columns, u32* rgb) {
@@ -347,7 +397,10 @@ void reference_row(const CopperLine& line, const BitplaneLine& planes,
         for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
             value = rgb_of(line.segments[next].rgb);
         }
-        rgb[x] = pixels[x] != 0 ? rgb_of(planes.palette[pixels[x]]) : value;
+        const u32 number = pixels[x] % kPlaneColours;
+        const u32 whole = number != 0 ? rgb_of(planes.palette[number]) : value;
+        // Half of each level of a 4 bit colour, in the 8 bits it spreads to.
+        rgb[x] = pixels[x] < kPlaneColours ? whole : ((whole >> 4 & 0x0E0E0E) >> 1) * 0x11;
     }
 }
 
@@ -393,6 +446,7 @@ int main() {
     dual_playfields_map_colours_and_priority();
     dual_playfields_scroll_apart();
     begin_line_takes_dual_playfield_and_priority();
+    extra_half_bright_halves_colours();
     random_lines_give_the_same_rows();
     return check::finish("test_bitplanes");
 }

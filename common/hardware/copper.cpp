@@ -63,6 +63,11 @@ constexpr u32 kPalOverscanHeight = 0x138 - kPalOverscanFirstLine;
 constexpr u32 kNtscOverscanFirstLine = 0x15;
 constexpr u32 kNtscOverscanHeight = 0x106 - kNtscOverscanFirstLine;
 
+// Each of the colour's three levels halved.
+u16 halved(u16 colour) {
+    return static_cast<u16>((colour >> 1) & 0x777);
+}
+
 u32 rgb_of(u16 colour) {
     const u32 red = ((colour >> 8) & 0xF) * 0x11;
     const u32 green = ((colour >> 4) & 0xF) * 0x11;
@@ -499,8 +504,12 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
     plane_pixels(planes, window.left * 2, columns, pixels);
     // The planes' and sprites' colours hold for the line: each is worked out once.
     u32 colours[kSpritePixelBase + kSpriteColours];
+    const bool half = planes.planes != 0 && planes.half;
     for (u32 i = 0; i < kPlaneColours; ++i) {
         colours[i] = rgb_of(planes.palette[i]);
+        if (half) {
+            colours[kPlaneColours + i] = rgb_of(halved(planes.palette[i]));
+        }
     }
     if (sprites.count != 0) {
         add_sprite_pixels(sprites, window.left * 2, columns, pixels);
@@ -511,6 +520,7 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
     // A segment's columns at a time, its background as the colour of pixel 0.
     const u32 left = window.left * 2;
     colours[0] = rgb_of(line.segments[0].rgb);
+    colours[kPlaneColours] = rgb_of(halved(line.segments[0].rgb));
     u32 x = 0;
     for (u32 next = 1; x < columns; ++next) {
         u32 end = columns;
@@ -526,6 +536,7 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
         }
         if (next < line.count) {
             colours[0] = rgb_of(line.segments[next].rgb);
+            colours[kPlaneColours] = rgb_of(halved(line.segments[next].rgb));
         }
     }
 }

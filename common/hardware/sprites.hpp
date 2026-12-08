@@ -83,7 +83,7 @@ inline constexpr u32 kMaxSpriteStarts = 16;
 inline constexpr u32 kSpriteColours = 16;      // COLOR16 to COLOR31
 // Window row pixels at or above this are sprite colours: kSpritePixelBase
 // + the colour register minus 16.
-inline constexpr u32 kSpritePixelBase = 32;
+inline constexpr u32 kSpritePixelBase = 64;
 inline constexpr u32 kSpritePixelDelay = 1;
 
 constexpr u32 sprite_hstart(u16 pos, u16 ctl) {

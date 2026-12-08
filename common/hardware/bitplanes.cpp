@@ -211,6 +211,8 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
     out.hires = fetch.hires;
     out.dual = (chips.bplcon0() & CustomChips::kDualPlayfield) != 0;
     out.pf2pri = (chips.bplcon2() & kPlayfield2Priority) != 0;
+    out.half = fetch.planes == CustomChips::kBitplanes && !fetch.hires && !out.dual &&
+               (chips.bplcon0() & CustomChips::kHoldAndModify) == 0;
     const u16 con1 = chips.bplcon1();
     const u16 bits = fetch.hires ? kHiresDelayBits : kDelayBits;
     // A low resolution pixel of delay is two high resolution ones.
@@ -230,7 +232,7 @@ bool BitplaneLine::operator==(const BitplaneLine& other) const {
     }
     if (words != other.words || first != other.first || window_start != other.window_start ||
         window_stop != other.window_stop || hires != other.hires || dual != other.dual ||
-        (dual && pf2pri != other.pf2pri) || delay[0] != other.delay[0] ||
+        (dual && pf2pri != other.pf2pri) || half != other.half || delay[0] != other.delay[0] ||
         delay[1] != other.delay[1]) {
         return false;
     }
@@ -269,8 +271,9 @@ void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
         }
         return;
     }
-    // The planes past the last that has a colour register change no pixel.
-    const u32 planes = line.planes < kColourPlanes ? line.planes : kColourPlanes;
+    // The planes past the last that has a colour register change no pixel,
+    // but for the sixth of a half bright line.
+    const u32 planes = line.half || line.planes < kColourPlanes ? line.planes : kColourPlanes;
     // Planes delayed alike go in together.
     const bool alike = line.delay[0] == line.delay[1];
     const u32 groups = alike || planes == 1 ? 1 : 2;

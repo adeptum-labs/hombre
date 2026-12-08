@@ -52,10 +52,13 @@
 // picks colour 1 to 7, and planes 2, 4 and 6 playfield 2, whose value picks
 // colour 9 to 15; a value of 0 is transparent, the background shows when
 // both are, and BPLCON2's PF2PRI puts playfield 2 in front when both show.
+// Six low resolution planes of one playfield without HAM are extra half
+// bright: plane 6 set shows the colour the other five pick at half its
+// level, so such pixels are numbered kPlaneColours and up.
 // Lines of more planes than the resolution fetches, and super high
 // resolution ones, fetch, so the pointers move as on the chips, but show
 // only the background.
-// TODO: hold-and-modify and extra half bright.
+// TODO: hold-and-modify.
 
 namespace hombre {
 
@@ -93,7 +96,8 @@ bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line);
 // position window_start up to window_stop, in the colours of palette, whose
 // entry 0 is not used: the background comes from COLOR00 as the beam meets
 // it. With dual the odd planes are playfield 1 and the even ones playfield
-// 2, pf2pri putting playfield 2 in front.
+// 2, pf2pri putting playfield 2 in front. With half, plane 6 halves the
+// colour.
 struct BitplaneLine {
     u8 planes;
     u8 words;
@@ -103,6 +107,7 @@ struct BitplaneLine {
     bool hires;
     bool dual;
     bool pf2pri;
+    bool half;
     u8 delay[2];
     u16 palette[kPlaneColours];
     u16 data[CustomChips::kBitplanes][kMaxFetchWords];
