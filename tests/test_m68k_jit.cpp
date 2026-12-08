@@ -4802,6 +4802,38 @@ void a_reported_host_write_drops_the_blocks() {
     CHECK_EQ(r.cpu().d[0], 2u);
 }
 
+// A store over one word of a block leaves none of its other words watched,
+// except those another block still holds.
+void a_dropped_block_leaves_its_other_words_unwatched() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const auto watched = [](u32 at) {
+        const u32 page = at / Jit::CodeMarks::kPageBytes;
+        const u32 bit = (at % Jit::CodeMarks::kPageBytes) / 2;
+        return (g_code_marks.words[g_code_marks.page_slot[page]][bit >> 3] &
+                (1u << (bit & 7))) != 0;
+    };
+    // MOVEQ #1,D0; MOVEQ #2,D1; MOVEQ #3,D2
+    const u32 whole = r.place({0x7001, 0x7202, 0x7403});
+    CHECK_EQ(r.go(whole), ExitReason::Halt);
+    CHECK(watched(whole + 4));
+    const auto patch = [&r](u32 at) {
+        const u32 store = r.place(
+            {0x33FC, 0x7009, static_cast<u16>(at >> 16), static_cast<u16>(at)});  // MOVE.W
+        CHECK_EQ(r.go(store), ExitReason::Halt);
+    };
+    patch(whole);
+    CHECK(!watched(whole + 2));
+    CHECK(!watched(whole + 4));
+
+    const u32 both = r.place({0x7001, 0x7202, 0x7403});
+    CHECK_EQ(r.go(both), ExitReason::Halt);
+    CHECK_EQ(r.go(both + 4), ExitReason::Halt);
+    patch(both);
+    CHECK(!watched(both + 2));
+    CHECK(watched(both + 4));
+}
+
 // Code below the limit is watched as it is without one.
 void a_store_below_the_code_limit_drops_the_blocks() {
     Rig r;
@@ -5840,6 +5872,7 @@ void translator_tests() {
     a_store_reaching_code_with_its_last_byte_drops_the_blocks();
     a_store_ahead_in_its_block_takes_effect();
     a_reported_host_write_drops_the_blocks();
+    a_dropped_block_leaves_its_other_words_unwatched();
     a_store_below_the_code_limit_drops_the_blocks();
     a_store_above_the_code_limit_keeps_the_blocks();
     data_above_the_code_limit_is_memory();

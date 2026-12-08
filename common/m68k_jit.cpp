@@ -2042,6 +2042,9 @@ void Jit::drop_blocks() {
 }
 
 void Jit::drop_written(u32 from, u32 to) {
+    // From here to there lie the words of every block dropped.
+    u32 low = from;
+    u32 high = to;
     for (u32 i = 0; i < kSlots; ++i) {
         const u64 entry = cache_[i];
         if (entry == 0 || entry == kDeadEntry) {
@@ -2051,6 +2054,10 @@ void Jit::drop_written(u32 from, u32 to) {
         const bool wraps = block_end_[i] <= block_start_[i];
         if (wraps || (block_start_[i] < to && from < block_end_[i])) {
             __atomic_store_n(&cache_[i], kDeadEntry, __ATOMIC_RELEASE);
+            if (!wraps) {
+                low = block_start_[i] < low ? block_start_[i] : low;
+                high = block_end_[i] > high ? block_end_[i] : high;
+            }
         }
     }
     // A processor about to halt in a loop dropped just now looks at its
@@ -2062,7 +2069,10 @@ void Jit::drop_written(u32 from, u32 to) {
     if (shared() && others_in_translated_code(host_.core(host_.ctx)) != 0) {
         return;
     }
-    for (u64 at = from & ~1u; at < to; at += 2) {
+    // The words of a dropped block stop being code, not only those stored
+    // to: a program that patches its code each frame would have every store
+    // to the rest end the chain and come here again.
+    for (u64 at = low & ~1u; at < high; at += 2) {
         const u32 page = static_cast<u32>(at / CodeMarks::kPageBytes);
         if (!code_page_marked(page)) {
             continue;
@@ -2074,6 +2084,20 @@ void Jit::drop_written(u32 from, u32 to) {
         const u32 bit = static_cast<u32>(at % CodeMarks::kPageBytes) / 2;
         __atomic_fetch_and(&marks_->words[slot][bit >> 3],
                            static_cast<u8>(~(1u << (bit & 7))), __ATOMIC_RELEASE);
+    }
+    if (low == from && high == to) {
+        return;
+    }
+    // A block still there keeps its words.
+    for (u32 i = 0; i < kSlots; ++i) {
+        const u64 entry = cache_[i];
+        if (entry == 0 || entry == kDeadEntry || block_end_[i] <= block_start_[i] ||
+            block_start_[i] >= high || block_end_[i] <= low) {
+            continue;
+        }
+        const u32 start = block_start_[i] > low ? block_start_[i] : low;
+        const u32 end = block_end_[i] < high ? block_end_[i] : high;
+        mark_code(start, end - start);
     }
 }
 
