@@ -112,6 +112,35 @@ void fetch(u32 frame) {
                         frames[frame]);
 }
 
+// A copper list of nothing but its end, and two sprites shown on every line
+// of the window, side by side.
+constexpr u32 kList = 0x3F000;
+
+void set_up_beam() {
+    chip[kList] = 0xFF;
+    chip[kList + 1] = 0xFF;
+    chip[kList + 2] = 0xFF;
+    chip[kList + 3] = 0xFE;
+    write(CustomChips::COP1LCH, kList >> 16);
+    write(CustomChips::COP1LCL, kList & 0xFFFF);
+    write(CustomChips::DMACON, 0x8280);
+    for (u32 sprite : {0u, 2u}) {
+        const u32 regs = CustomChips::SPR0POS + sprite * 8;
+        write(regs, 0x0050 + sprite * 0x10);
+        write(regs + 2, 0);
+        write(regs + 6, 0x0F0F);
+        write(regs + 4, 0xF0F0);
+    }
+}
+
+// The same frames run as the beam passes them, with collisions looked for
+// or not.
+void run_beam(u32 frame) {
+    scroll_to(frame);
+    run_copper_frame(CopperMemory{chip, kChipBytes}, chips, timing_of(VideoStandard::Pal),
+                     frames[frame]);
+}
+
 const CopperLine& line_of(u32 frame, u32 row) {
     return frames[frame].line[kWindow.first_line + row];
 }
@@ -157,6 +186,33 @@ int main() {
     std::printf("chipset: %ux%u, %u planes, scrolling, into %ux%u\n", kWindow.width,
                 kWindow.height, kPlanes, kScreenWidth, kScreenHeight);
     time_stage("copper and bitplane fetches", [](u32 frame) { fetch(frame); });
+    set_up_beam();
+    time_stage("beam: copper, fetches, sprites", [](u32 frame) { run_beam(frame); });
+    // A program that reads CLXDAT once a frame, with CLXCON 0 and with
+    // planes that rarely match.
+    chips.want_collisions();
+    time_stage("beam with collisions, CLXCON 0", [](u32 frame) {
+        run_beam(frame);
+        (void)chips.read_word(CustomChips::CLXDAT, VideoNow{});
+    });
+    write(CustomChips::CLXCON, 0x0FFF);
+    time_stage("beam with collisions, CLXCON 0FFF", [](u32 frame) {
+        run_beam(frame);
+        (void)chips.read_word(CustomChips::CLXDAT, VideoNow{});
+    });
+    chips.stop_collisions();
+    time_stage("line_collisions of every line, none known", [](u32 frame) {
+        u16 found = 0;
+        for (u32 line = 0; line < frames[frame].lines; ++line) {
+            found |= line_collisions(frames[frame].bitplanes[line], frames[frame].sprites[line],
+                                     0x0FFF);
+        }
+        asm volatile("" : : "r"(found) : "memory");
+    });
+    write(CustomChips::DMACON, 0x0080);
+    for (u32 frame = 0; frame < kFrames; ++frame) {
+        fetch(frame);
+    }
     time_stage("comparing the rows with those drawn", [](u32 frame) {
         for (u32 row = 0; row < kHeight; ++row) {
             (void)tracker.changed(row, line_of(frame, row), planes_of(frame, row));

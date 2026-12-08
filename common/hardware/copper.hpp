@@ -28,6 +28,7 @@
 #include "bitplanes.hpp"
 #include "blit_shadow.hpp"
 #include "chipset.hpp"
+#include "collisions.hpp"
 #include "custom_chips.hpp"
 #include "sprites.hpp"
 
@@ -61,7 +62,9 @@
 // the colours set when its fetch starts (bitplanes.hpp). The bitplane DMA
 // moves the plane pointers on line by line as on the chips, so a list
 // that does not load them again goes on where the last frame stopped.
-// Over them the sprites show as sprites.hpp describes.
+// Over them the sprites show as sprites.hpp describes. Once a line is final
+// its collisions go to CLXDAT, as collisions.hpp describes, under CLXCON as
+// the copper has it then: one the copper writes counts from the next line.
 
 namespace hombre {
 
@@ -149,6 +152,7 @@ private:
     void fetch_lines_before(u64 pos);
     void fetch_line(u32 line, bool started);
     void apply_pending_modulo();
+    void collide_lines_to(u32 last);
     void change_colour(u16 colour);
     CopperLine plain_line() const;
 
@@ -156,6 +160,7 @@ private:
     CustomChips* chips_ = nullptr;
     CopperFrame* out_ = nullptr;
     SpriteChannels sprites_{};
+    FrameCollisions collisions_{};
     u64 frame_ = 0;
     u64 end_ = 0;
     u32 pc_ = 0;

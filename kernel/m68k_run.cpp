@@ -249,6 +249,11 @@ constinit u32 caught_up_line = 0;
 // a blit or reads the beam position brings it up to the beam first
 // (catch_up_beam).
 constinit IrqSpinLock<> copper_beam_lock{};
+// The lines whose collisions CLXDAT has had of the frame run_static_copper
+// made, while that frame is the one drawn (static_frame_live). The beam's
+// frames keep their own. Under the copper's lock.
+constinit FrameCollisions static_collisions{};
+constinit bool static_frame_live = false;
 // The processor's blits as the copper's bitplane fetches see them run, in
 // buffers from the heap: kBlitShadowWords words, as many as the largest
 // blit writes, 64 by 1024, and room for kBlitShadowBlits blits, some
@@ -2089,15 +2094,79 @@ void begin_processor_blit(u16 size) {
     copper_beam_lock.unlock(saved);
 }
 
+// The collisions of the lines of a static frame the beam has passed, while
+// it is the frame of now; under the copper's lock. Its lines were fetched
+// as the frame began.
+void collide_static_frame() {
+    VideoNow now{};
+    if (!static_frame_live || !g_video_timing.try_at(clock_us(), now) ||
+        now.frames != copper_frame_number || now.standard != copper_standard) {
+        return;
+    }
+    static_collisions.run_to(copper_frame->bitplanes, copper_frame->sprites, now.line,
+                             amiga_hardware.custom());
+}
+
+// A static frame that stops being drawn has the collisions of its lines
+// the beam has not been brought to yet; under the copper's lock.
+void finish_static_collisions() {
+    if (!static_frame_live) {
+        return;
+    }
+    static_frame_live = false;
+    static_collisions.run_to(copper_frame->bitplanes, copper_frame->sprites, copper_frame->lines,
+                             amiga_hardware.custom());
+}
+
+// Under the copper's lock: CLXDAT gets the collisions of every line the beam
+// has passed, of the copper's frame or a static one.
+void collide_to_beam_locked() {
+    VideoNow now{};
+    if (!catch_up_beam_locked(now)) {
+        collide_static_frame();
+    }
+}
+
+// Before CLXCON changes, the lines the beam has passed collide as it was.
+void collide_to_beam() {
+    if (__atomic_load_n(&copper_beam_frame, __ATOMIC_RELAXED) == ~0ull) {
+        return;
+    }
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    collide_to_beam_locked();
+    copper_beam_lock.unlock(saved);
+}
+
+// A read of CLXDAT: the collisions of the lines the beam has passed, found
+// now if the drawing has not looked at them, and read under the copper's
+// lock, so that no line found meanwhile is lost to the read's clearing.
+// The first read has them looked for from then on (CustomChips).
+u32 read_collisions(AmigaHardware& hardware, u32 address, u32 bytes) {
+    hardware.custom().want_collisions();
+    if (__atomic_load_n(&copper_beam_frame, __ATOMIC_RELAXED) == ~0ull) {
+        return hardware.read(address, bytes);
+    }
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    collide_to_beam_locked();
+    const u32 value = hardware.read(address, bytes);
+    copper_beam_lock.unlock(saved);
+    return value;
+}
+
 // The custom chip registers that report the beam position: VPOSR and
-// VHPOSR, read a byte or a word at a time.
+// VHPOSR, read a byte or a word at a time; and CLXDAT, the collisions.
 constexpr u32 kBeamRegistersStart = 0xDFF004;
 constexpr u32 kBeamRegistersEnd = 0xDFF008;
+constexpr u32 kCollisionsStart = 0xDFF00E;
+constexpr u32 kCollisionsEnd = 0xDFF010;
 
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
     if (address >= kBeamRegistersStart && address < kBeamRegistersEnd) {
         chipset_meter.beam_read();
         catch_up_beam();
+    }
+    if (address < kCollisionsEnd && address + bytes > kCollisionsStart) {
+        return read_collisions(*static_cast<AmigaHardware*>(ctx), address, bytes);
     }
     return static_cast<AmigaHardware*>(ctx)->read(address, bytes);
 }
@@ -2220,6 +2289,10 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     }
     if (reg == CustomChips::INTENA && interrupt_owner == 0) {
         system_intena = amiga_hardware.custom().intena();
+    }
+    if (reg <= CustomChips::CLXCON && reg + bytes > CustomChips::CLXCON &&
+        amiga_hardware.custom().collisions_wanted()) {
+        collide_to_beam();
     }
     if (reg == CustomChips::BLTSIZE) {
         write_blit_size(ctx, address, bytes, value,
@@ -3691,6 +3764,7 @@ void note_frame_change(FrameDraw::Change change) {
 // passed goes on as a whole one from the row the beam stopped at, or from
 // its top in the overscan window it turned out to need.
 void finish_copper_frame() {
+    finish_static_collisions();
     if (!copper_beam.started()) {
         return;
     }
@@ -3749,6 +3823,8 @@ void run_static_copper(const VideoNow& now) {
     copper_frame = done;
     copper_frame_number = now.frames;
     copper_standard = now.standard;
+    static_collisions.restart();
+    static_frame_live = true;
     copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
     note_frame_change(
         copper_draw.finished(display_window(copper_standard, copper_overscan).height, false));
@@ -3950,6 +4026,10 @@ void chipset_tick() {
         if (!chipset_shown) {
             copper_frame_number = ~0ull;
             copper_draw.reset();
+            static_frame_live = false;
+            // A program that reads CLXDAT has the collisions looked for until
+            // its chip set display ends.
+            amiga_hardware.custom().stop_collisions();
             copper_beam = CopperBeam{};
             blit_shadow.clear();
             copper_beam_frame = ~0ull;

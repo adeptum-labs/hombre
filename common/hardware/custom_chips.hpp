@@ -37,7 +37,8 @@
 // ADKCON. Beside them the write-only registers of the copper, the blitter,
 // the display and the sprites: they read zero, as on the chips, and keep what
 // was written, by the processor or by the copper, for the copper, the
-// blitter, the display and the sprite DMA to read. Of the DMA bits the
+// blitter, the display and the sprite DMA to read, and CLXDAT, which a read
+// clears, with the collisions the display finds. Of the DMA bits the
 // copper's, the audio channels' and the sprites' are acted on; of the
 // interrupt bits the vertical blank request follows the frames.
 
@@ -52,6 +53,7 @@ public:
     static constexpr u32 VHPOSR = 0x006;
     static constexpr u32 JOY0DAT = 0x00A;
     static constexpr u32 JOY1DAT = 0x00C;
+    static constexpr u32 CLXDAT = 0x00E;
     static constexpr u32 ADKCONR = 0x010;
     static constexpr u32 POTGOR = 0x016;
     static constexpr u32 SERDATR = 0x018;
@@ -96,6 +98,7 @@ public:
     static constexpr u32 DDFSTOP = 0x094;
 
     static constexpr u32 DMACON = 0x096;
+    static constexpr u32 CLXCON = 0x098;
     static constexpr u32 INTENA = 0x09A;
     static constexpr u32 INTREQ = 0x09C;
     static constexpr u32 ADKCON = 0x09E;
@@ -166,6 +169,7 @@ public:
     static constexpr u16 kBlitterBusy = 0x4000;       // DMACONR BBUSY
     static constexpr u16 kBeamconPal = 0x0020;     // BEAMCON0 PAL
     static constexpr u16 kPotgorIdle = 0xFF00;
+    static constexpr u16 kClxdatUnused = 0x8000;   // CLXDAT bit 15, reads 1
     static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
 
     using ChangeFn = void (*)(void* ctx);
@@ -317,6 +321,16 @@ public:
         return (dmacon() & needed) == needed;
     }
     u16 colour(u32 index) { return colours_[index % kColours].load(); }
+    // Collision detection (collisions.hpp): CLXCON as written, and the
+    // CLXDAT bits found since it was last read, which a read of it takes.
+    // Only once a program has read CLXDAT are collisions looked for, so that
+    // one that never does pays nothing for them; stop_collisions ends that.
+    u16 clxcon() { return clxcon_.load(); }
+    u16 collisions() { return clxdat_.load(); }
+    void add_collisions(u16 bits) { clxdat_.fetch_or(bits); }
+    bool collisions_wanted() { return collisions_wanted_.load() != 0; }
+    void want_collisions() { collisions_wanted_.store(1); }
+    void stop_collisions() { collisions_wanted_.store(0); }
 
 private:
     static constexpr u16 kDiskStart = 0x8000;   // DSKLEN DMAEN
@@ -375,6 +389,9 @@ private:
     Relaxed<u16> sprites_armed_;
     Relaxed<u16> beamcon0_;
     Relaxed<u16> colours_[kColours];
+    Relaxed<u16> clxcon_;
+    Relaxed<u16> clxdat_;
+    Relaxed<u8> collisions_wanted_;
     Relaxed<u16> dskpt_[2];
     Relaxed<u16> dsklen_;
     Relaxed<u16> dsksync_;

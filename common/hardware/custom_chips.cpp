@@ -90,6 +90,9 @@ void CustomChips::reset() {
     for (Relaxed<u16>& colour : colours_) {
         colour.store(0);
     }
+    clxcon_.store(0);
+    clxdat_.store(0);
+    collisions_wanted_.store(0);
     for (Relaxed<u16>& word : dskpt_) {
         word.store(0);
     }
@@ -211,6 +214,10 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
             return joy0dat_.load();
         case JOY1DAT:
             return joy1dat_.load();
+        case CLXDAT:
+            // A program that reads the collisions wants them looked for.
+            collisions_wanted_.store(1);
+            return static_cast<u16>(clxdat_.exchange(0) | kClxdatUnused);
         case ADKCONR:
             return adkcon_.load();
         case POTGOR:
@@ -331,6 +338,9 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             break;
         case DIWSTOP:
             diwstop_.store(value);
+            break;
+        case CLXCON:
+            clxcon_.store(value);
             break;
         case BEAMCON0:
             beamcon0_.store(value & kBeamconMask);

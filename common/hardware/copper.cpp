@@ -165,6 +165,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     out.instructions = 0;
     out.line[0] = plain_line();
     sprites_.start(memory, chips, timing, out.sprites, out.lines);
+    collisions_.restart();
 }
 
 void CopperBeam::run_to_line(u32 line) {
@@ -193,6 +194,7 @@ void CopperBeam::finish() {
     apply_pending_modulo();
     start_lines_to(out_->lines - 1);
     done_lines_ = out_->lines;
+    collide_lines_to(done_lines_);
     out_ = nullptr;
 }
 
@@ -227,6 +229,13 @@ void CopperBeam::run_until(u64 pos) {
     if (left > done_lines_) {
         done_lines_ = left;
     }
+    collide_lines_to(done_lines_);
+}
+
+// The collisions of the lines before last, all of whose sprites and fetches
+// are final.
+void CopperBeam::collide_lines_to(u32 last) {
+    collisions_.run_to(out_->bitplanes, out_->sprites, last, *chips_);
 }
 
 // Whether the copper has to wait for the blitter before the instruction:
@@ -277,6 +286,11 @@ bool CopperBeam::move(u32 reg, u16 value) {
     }
     fetch_lines_before(pos_);
     sprites_.run_to(pos_);
+    if (reg == CustomChips::CLXCON) {
+        // The lines the beam has left collide as CLXCON was.
+        const u32 left = static_cast<u32>(pos_ / kLineClocks);
+        collide_lines_to(left < fetched_ ? left : fetched_);
+    }
     if (reg == CustomChips::BLTSIZE) {
         chips_->start_blit(value);
         (void)chips_->run_blit(blit_words_);

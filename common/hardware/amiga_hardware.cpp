@@ -227,6 +227,11 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
         }
         return ~0ull;
     }
+    // A read of CLXDAT clears it and has the collisions looked for: a loop
+    // that polls it is never steady.
+    if (reg == CustomChips::CLXDAT) {
+        return 0;
+    }
     if (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT ||
         reg == CustomChips::POTGOR) {
         if (bytes != 1 && bytes != 2) {
