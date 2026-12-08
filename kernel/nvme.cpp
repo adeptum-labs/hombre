@@ -25,6 +25,7 @@
 
 #include "../common/printable.hpp"
 #include "../common/serial.hpp"
+#include "io_wait.hpp"
 #include "pci.hpp"
 
 namespace hombre {
@@ -59,16 +60,12 @@ constexpr u32 kMaxNvmeQueues = 8;
 constexpr u32 kMaxNvmeControllers = 8;
 constexpr u32 kNamespaceListEntries = kNvmePageBytes / 4;
 
-// One timeout unit is 500 ms. A pause round takes roughly 10 to 150 cycles,
-// so 2^27 rounds is about half a second to seven seconds at 3 GHz: the
-// specification's timer with the same margin as the AHCI driver's fixed
-// bound, so a controller that never answers is given up on. A controller
-// that names no timeout gets four units, two seconds.
-constexpr u32 kDefaultTimeoutUnits = 4;
-constexpr u64 kSpinsPerTimeoutUnit = 1ull << 27;
+// One timeout unit is 500 ms, as CAP.TO counts. A controller that names no
+// timeout gets the specification's minimum of one unit.
+constexpr u32 kTimeoutUnitUs = 500000;
 
-constexpr u64 timeout_spins(u32 units) {
-    return static_cast<u64>(units != 0 ? units : kDefaultTimeoutUnits) * kSpinsPerTimeoutUnit;
+constexpr u64 timeout_us(u32 units) {
+    return static_cast<u64>(units != 0 ? units : 1) * kTimeoutUnitUs;
 }
 
 enum class NvmeResult : u8 {
@@ -90,7 +87,7 @@ struct NvmeQueue {
     u32 head;
     u32 phase;
     u32 cid;
-    u64 spins;
+    u64 timeout_us;
     bool broken;
 };
 
@@ -114,15 +111,11 @@ constinit u32 disk_context_count = 0;
 // on it: a warm restart disables them all.
 struct NvmeEnabled {
     volatile u8* regs;
-    u64 spins;
+    u64 timeout_us;
 };
 
 constinit NvmeEnabled enabled_controllers[kMaxNvmeControllers]{};
 constinit u32 enabled_controller_count = 0;
-
-void cpu_pause() {
-    asm volatile("pause");
-}
 
 // Orders the queue writes before the doorbell write to the controller.
 void memory_fence() {
@@ -150,14 +143,8 @@ void write_address(volatile u8* base, u32 offset, u64 value) {
     write32(base, offset + 4, static_cast<u32>(value >> 32));
 }
 
-bool wait_bits(const volatile u8* base, u32 offset, u32 mask, u32 value, u64 limit) {
-    for (u64 i = 0; i < limit; ++i) {
-        if ((read32(base, offset) & mask) == value) {
-            return true;
-        }
-        cpu_pause();
-    }
-    return false;
+bool wait_bits(const volatile u8* base, u32 offset, u32 mask, u32 value, u64 timeout_us) {
+    return io_wait([&] { return (read32(base, offset) & mask) == value; }, timeout_us);
 }
 
 void write_controller_prefix(PciAddress address) {
@@ -251,7 +238,7 @@ volatile u8* map_registers(PciAddress address, MmioMapper& mmio, u32 dstrd) {
 }
 
 void init_queue(NvmeQueue& queue, volatile u8* regs, u32 dstrd, u32 qid, u32 depth,
-                NvmeCommand* sq, NvmeCompletion* cq, u64 spins) {
+                NvmeCommand* sq, NvmeCompletion* cq, u64 timeout_us) {
     queue = NvmeQueue{};
     queue.regs = regs;
     queue.sq = sq;
@@ -260,7 +247,7 @@ void init_queue(NvmeQueue& queue, volatile u8* regs, u32 dstrd, u32 qid, u32 dep
     queue.depth = depth;
     queue.dstrd = dstrd;
     queue.phase = 1;
-    queue.spins = spins;
+    queue.timeout_us = timeout_us;
 }
 
 u32 next_cid(NvmeQueue& queue) {
@@ -289,40 +276,36 @@ NvmeResult run_command(NvmeQueue& queue, const NvmeCommand& command, u32& status
     queue.tail = queue.tail + 1 == queue.depth ? 0 : queue.tail + 1;
     ring_sq(queue);
     const u32 cid = command.cdw0 >> 16;
-    for (u64 spins = 0;; ++spins) {
-        const volatile NvmeCompletion* entry = &queue.cq[queue.head];
-        const u32 dw3 = entry->status;
-        if (nvme_completion_phase(dw3) == queue.phase) {
-            memory_fence();
-            status = nvme_completion_status(dw3);
-            const u32 completed = nvme_completion_id(dw3);
-            queue.head = queue.head + 1 == queue.depth ? 0 : queue.head + 1;
-            if (queue.head == 0) {
-                queue.phase ^= 1;
-            }
-            ring_cq(queue);
-            if (completed != cid) {
-                queue.broken = true;
-                return NvmeResult::Failed;
-            }
-            return status == 0 ? NvmeResult::Ok : NvmeResult::Failed;
-        }
-        if (spins == queue.spins) {
-            queue.broken = true;
-            return NvmeResult::Timeout;
-        }
-        cpu_pause();
+    const volatile NvmeCompletion* entry = &queue.cq[queue.head];
+    if (!io_wait([&] { return nvme_completion_phase(entry->status) == queue.phase; },
+                 queue.timeout_us)) {
+        queue.broken = true;
+        return NvmeResult::Timeout;
     }
+    memory_fence();
+    const u32 dw3 = entry->status;
+    status = nvme_completion_status(dw3);
+    const u32 completed = nvme_completion_id(dw3);
+    queue.head = queue.head + 1 == queue.depth ? 0 : queue.head + 1;
+    if (queue.head == 0) {
+        queue.phase ^= 1;
+    }
+    ring_cq(queue);
+    if (completed != cid) {
+        queue.broken = true;
+        return NvmeResult::Failed;
+    }
+    return status == 0 ? NvmeResult::Ok : NvmeResult::Failed;
 }
 
 // Clears CC.EN and waits for CSTS.RDY to follow, also when EN was already
 // clear: a controller still leaving the ready state may yet use its queues.
-bool disable_controller(volatile u8* regs, u64 spins) {
+bool disable_controller(volatile u8* regs, u64 timeout_us) {
     const u32 cc = read32(regs, kCc);
     if ((cc & kCcEnable) != 0) {
         write32(regs, kCc, cc & ~kCcEnable);
     }
-    return wait_bits(regs, kCsts, kCstsReady, 0, spins);
+    return wait_bits(regs, kCsts, kCstsReady, 0, timeout_us);
 }
 
 u32 count_namespaces(const u8* list) {
@@ -437,8 +420,8 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
         log_controller(address, "needs larger than 4 KiB pages, skipped");
         return 0;
     }
-    const u64 spins = timeout_spins(nvme_cap_timeout(cap));
-    if (!disable_controller(regs, spins)) {
+    const u64 command_timeout_us = timeout_us(nvme_cap_timeout(cap));
+    if (!disable_controller(regs, command_timeout_us)) {
         log_controller(address, "disable timed out");
         return 0;
     }
@@ -478,10 +461,10 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
     write_address(regs, kAsq, asq_phys);
     write_address(regs, kAcq, acq_phys);
     memory_fence();
-    enabled_controllers[enabled_controller_count++] = NvmeEnabled{regs, spins};
+    enabled_controllers[enabled_controller_count++] = NvmeEnabled{regs, command_timeout_us};
     write32(regs, kCc, kCcEnable | (kCcIosqes << kCcIosqesShift) |
                            (kCcIocqes << kCcIocqesShift));
-    if (!wait_bits(regs, kCsts, kCstsReady, kCstsReady, spins)) {
+    if (!wait_bits(regs, kCsts, kCstsReady, kCstsReady, command_timeout_us)) {
         log_controller(address, "enable timed out");
         return 0;
     }
@@ -491,7 +474,7 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
     }
 
     NvmeQueue admin{};
-    init_queue(admin, regs, dstrd, 0, kNvmeAdminDepth, asq, acq, spins);
+    init_queue(admin, regs, dstrd, 0, kNvmeAdminDepth, asq, acq, command_timeout_us);
     u32 status = 0;
     NvmeResult result =
         run_command(admin,
@@ -594,7 +577,7 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
     }
 
     NvmeQueue& queue = queue_contexts[queue_context_count];
-    init_queue(queue, regs, dstrd, 1, depth, sq, cq, spins);
+    init_queue(queue, regs, dstrd, 1, depth, sq, cq, command_timeout_us);
     result = run_command(admin,
                          nvme_build_create_cq(next_cid(admin), 1, depth, cq_phys), status);
     if (result != NvmeResult::Ok) {
@@ -675,7 +658,7 @@ bool nvme_quiesce() {
     bool stopped = true;
     for (u32 i = 0; i < enabled_controller_count && i < kMaxNvmeControllers; ++i) {
         const NvmeEnabled& controller = enabled_controllers[i];
-        stopped = disable_controller(controller.regs, controller.spins) && stopped;
+        stopped = disable_controller(controller.regs, controller.timeout_us) && stopped;
     }
     return stopped;
 }
