@@ -74,8 +74,9 @@ inline void nap_us(u64 max_us) {
 
 // Waits at least us microseconds, halted between timer interrupts where
 // nap can halt, and as delay_us does where it cannot. The timer is woken at
-// the deadline, so the wait ends within the wake latency of it. For waits
-// of a millisecond and more; a shorter one stays delay_us.
+// the deadline, so the wait ends within the wake latency of it, except while
+// ticks come slow, when it ends at the next one. For waits of a millisecond
+// and more; a shorter one stays delay_us.
 void sleep_us(u64 us);
 
 }

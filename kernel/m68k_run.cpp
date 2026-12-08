@@ -1499,8 +1499,9 @@ IdleQuiet idle_quiet(bool all_idle) {
     quiet.interrupts_owned = __atomic_load_n(&interrupt_owner, __ATOMIC_RELAXED) != 0;
     quiet.monitor_open = monitor_window_open();
     quiet.keys_held = usb_keys_held();
-    quiet.now_us = clock_us();
+    // In this order, so that input the tick reads meanwhile is not after now.
     quiet.last_input_us = usb_input_last_us();
+    quiet.now_us = clock_us();
     quiet.next_deadline_us = exec.next_deadline_us();
     return quiet;
 }
