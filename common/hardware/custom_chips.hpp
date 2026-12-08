@@ -178,6 +178,7 @@ public:
     void set_written_hook(WrittenFn written, void* ctx) {
         written_ = written;
         written_ctx_ = ctx;
+        blitter_.set_written_hook(written, ctx);
     }
     // Called after a change of what software reads that does not come by
     // time: a request or enable written, a blit ended. Any processor may

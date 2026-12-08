@@ -89,6 +89,11 @@ public:
     void reset();
     // The chip memory the blits work on, from address 0.
     void set_memory(u8* base, u32 size);
+    // Called with each row D stored, which may have been code.
+    void set_written_hook(void (*written)(void* ctx, u32 address, u32 bytes), void* ctx) {
+        written_ = written;
+        written_ctx_ = ctx;
+    }
     // Pointers drive only the address bits below bytes, a power of two, so
     // that what points past it wraps, as on the chips; 0 for all of them.
     void set_wrap(u32 bytes) { ignored_.store(bytes == 0 ? 0 : ~(bytes - 1)); }
@@ -151,6 +156,8 @@ private:
     Relaxed<u8> zero_;
     // The address bits a pointer does not drive.
     mutable Relaxed<u32> ignored_;
+    void (*written_)(void* ctx, u32 address, u32 bytes);
+    void* written_ctx_;
     // The blit started by start, as Progress has it; 0 rows for none.
     Relaxed<u32> rows_left_;
     Relaxed<u16> carry_a_;

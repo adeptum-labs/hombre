@@ -140,6 +140,8 @@ void Blitter::reset() {
     bhold_.store(0);
     zero_.store(0);
     ignored_.store(0);
+    written_ = nullptr;
+    written_ctx_ = nullptr;
     rows_left_.store(0);
     carry_a_.store(0);
     carry_b_.store(0);
@@ -347,6 +349,7 @@ void Blitter::run_rows(Progress& progress, u32& budget) {
 
     for (; rows > 0 && budget >= words; --rows, budget -= words) {
         bool carry = fill_carry;
+        const u32 row_d = dpt;
         for (u32 column = 0; column < words; ++column) {
             // A disabled still takes its masks and its shift, from BLTADAT.
             u16 a = data_[kChannelA].load();
@@ -385,6 +388,10 @@ void Blitter::run_rows(Progress& progress, u32& budget) {
                 write_chip_word(dpt, d);
                 dpt = step(dpt, descending);
             }
+        }
+        if (use_d && written_ != nullptr) {
+            const u32 low = descending ? row_d - 2 * (words - 1) : row_d;
+            written_(written_ctx_, low & ~ignored_.load(), 2 * words);
         }
         if (use_a) {
             apt = next_row(apt, amod, descending);

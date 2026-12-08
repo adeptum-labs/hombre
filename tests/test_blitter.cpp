@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include <utility>
 #include <vector>
 
 #include "hardware/blitter.hpp"
@@ -425,6 +426,25 @@ void a_c_fetch_outside_chip_memory_reads_zero() {
 
 // A blit started runs a number of whole rows at a time, as far as the
 // budget's words reach, and ends as a whole one would.
+// Each row stored is told of, by its lowest address, whichever way it runs.
+void the_rows_written_are_told_of() {
+    Rig r;
+    std::vector<std::pair<u32, u32>> told;
+    r.blitter.set_written_hook(
+        [](void* ctx, u32 address, u32 bytes) {
+            static_cast<std::vector<std::pair<u32, u32>>*>(ctx)->push_back({address, bytes});
+        },
+        &told);
+    r.set_pointer(Blitter::BLTDPTH, 0x300);
+    r.set_modulo(Blitter::BLTDMOD, 4);
+    r.run(kClear, 0, 2, 2);
+    CHECK((told == std::vector<std::pair<u32, u32>>{{0x300, 4}, {0x308, 4}}));
+    told.clear();
+    r.set_pointer(Blitter::BLTDPTH, 0x30A);
+    r.run(kClear, 0x0002, 2, 2);
+    CHECK((told == std::vector<std::pair<u32, u32>>{{0x308, 4}, {0x300, 4}}));
+}
+
 // With a wrap set, a pointer past it reaches what lies that much lower.
 void pointers_wrap_where_told_to() {
     Rig r;
@@ -519,6 +539,7 @@ int main() {
     disabled_a_masks_and_shifts_its_data_register();
     disabled_b_shifts_its_data_register_as_written();
     a_c_fetch_outside_chip_memory_reads_zero();
+    the_rows_written_are_told_of();
     pointers_wrap_where_told_to();
     a_started_blit_runs_rows_within_its_budget();
     a_blit_in_parts_carries_its_shift_across_them();
