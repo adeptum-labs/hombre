@@ -51,6 +51,9 @@ constinit TaskStacks* core_stacks = nullptr;
 // Set once the processors are numbered, and once the machine's work ends.
 constinit bool numbered = false;
 constinit bool stopping = false;
+// Lock waits that found interrupts off: the halt would turn them on, so
+// they look on instead.
+constinit u32 parks_with_irqs_off = 0;
 
 // The turn is odd while the processor writes its sample.
 struct alignas(64) TickRecord {
@@ -148,6 +151,11 @@ void no_answer(void*, u32 cores) {
 // A halt would turn interrupts on, so one that waits with them off looks on.
 void park(void*, u32 core) {
     if ((irq_save() & kRflagsInterrupt) == 0) {
+        if (__atomic_fetch_add(&parks_with_irqs_off, 1, __ATOMIC_RELAXED) == 0) {
+            serial::write("smp: lock wait with interrupts off from 0x");
+            serial::write_hex(reinterpret_cast<u64>(__builtin_return_address(0)));
+            serial::write("\n");
+        }
         relax(nullptr);
         return;
     }
@@ -294,6 +302,10 @@ LibraryLock<>& task_cores_lock() {
 
 u32 task_cores_count() {
     return core_count;
+}
+
+u32 task_cores_parks_with_irqs_off() {
+    return __atomic_load_n(&parks_with_irqs_off, __ATOMIC_RELAXED);
 }
 
 // Until the processors are numbered, and where only one runs tasks, that one is

@@ -44,6 +44,7 @@ struct MonitorLockStats {
     u64 waits = 0;
     u64 waited_us = 0;
     u64 longest_us = 0;
+    u64 irqs_off_waits = 0;
 };
 
 // A task that a processor should be running and does not.

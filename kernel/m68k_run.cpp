@@ -1781,7 +1781,8 @@ bool monitor_lock_stats(MonitorLockStats& out) {
         return false;
     }
     const Exec::LockStats stats = exec.lock_stats();
-    out = {stats.takes, stats.waits, stats.waited_us, stats.longest_us};
+    out = {stats.takes, stats.waits, stats.waited_us, stats.longest_us,
+           task_cores_parks_with_irqs_off()};
     return true;
 }
 

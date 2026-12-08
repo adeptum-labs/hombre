@@ -70,6 +70,10 @@ void task_cores_unlock();
 // How many processors task_cores_prepare found to run tasks.
 u32 task_cores_count();
 
+// How often a wait for the lock found interrupts off and had to look on
+// instead of halting.
+u32 task_cores_parks_with_irqs_off();
+
 // The calling processor's number among them; false for one that runs none.
 bool task_cores_self(u32& core);
 

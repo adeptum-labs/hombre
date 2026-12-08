@@ -195,7 +195,9 @@ void log_lock_stats() {
     line.add_dec(stats.waited_us);
     line.add(" us max ");
     line.add_dec(stats.longest_us);
-    line.add(" us at ");
+    line.add(" us irqs off ");
+    line.add_dec(stats.irqs_off_waits);
+    line.add(" at ");
     line.add_dec(clock_us() / 1000);
     line.add(" ms");
     log_lines.push(line);
