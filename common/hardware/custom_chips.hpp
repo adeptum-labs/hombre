@@ -251,6 +251,15 @@ public:
     }
     // When the processor's last blit stops showing BBUSY, on the clock.
     u64 blit_end_us() { return blit_end_us_.load(); }
+    // Raises BLIT for a processor's blit whose time has passed: the blit
+    // is done in memory as BLTSIZE is written, and its request comes as the
+    // chips would end it, whatever INTREQ was written meanwhile. From any
+    // processor.
+    void poll_blit(u64 now_us);
+    // When the processor's blit under way raises BLIT, ~0 for none.
+    u64 blit_request_us() {
+        return blit_request_.load_acquire() != 0 ? blit_end_us_.load_acquire() : ~0ull;
+    }
     // Whether a frame's vertical blank asks for the interrupt, set by
     // software in INTREQ or raised by a frame that its handler has neither
     // cleared nor been entered for.
@@ -365,6 +374,9 @@ private:
     // When the processor's last blit ends on the chips, in the clock's
     // microseconds.
     Relaxed<u64> blit_end_us_;
+    // A processor's blit has ended in memory and its BLIT request waits for
+    // blit_end_us_.
+    Relaxed<u8> blit_request_;
     Relaxed<u16> potgor_;
     Relaxed<u16> joy0dat_;
     Relaxed<u16> joy1dat_;

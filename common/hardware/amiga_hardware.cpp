@@ -204,10 +204,7 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
             add(CustomChips::kExternalInterrupt, timing_->us_at_eclock(external));
         }
         add(CustomChips::kDiskBlockInterrupt, custom_.disk_dma_end_us());
-        const u64 blit_end = custom_.blit_end_us();
-        if (video.now_us < blit_end) {
-            add(CustomChips::kBlitterInterrupt, blit_end);
-        }
+        add(CustomChips::kBlitterInterrupt, custom_.blit_request_us());
         sort_due(due, count);
         return first_failing(v, due, count);
     }
@@ -460,8 +457,9 @@ u16 AmigaHardware::interrupt_requests(const VideoNow& video) {
 }
 
 u16 AmigaHardware::requests_with(const VideoNow& video, u16 intena) {
-    // A handler waits for DSKBLK without reading any register.
+    // A handler waits for DSKBLK or BLIT without reading any register.
     custom_.poll_disk_dma(video.now_us);
+    custom_.poll_blit(video.now_us);
     if ((intena & CustomChips::kMasterEnable) == 0) {
         return 0;
     }
@@ -516,6 +514,9 @@ u64 AmigaHardware::next_timed_request_us(const VideoNow& video, const u16* write
     cia(cia_b_, CustomChips::kExternalInterrupt);
     if ((intena & CustomChips::kDiskBlockInterrupt) != 0) {
         earlier(custom_.disk_dma_end_us());
+    }
+    if ((intena & CustomChips::kBlitterInterrupt) != 0) {
+        earlier(custom_.blit_request_us());
     }
     return next;
 }

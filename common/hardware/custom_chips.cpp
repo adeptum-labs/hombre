@@ -55,6 +55,7 @@ void CustomChips::reset() {
     vblank_cleared_.store(0);
     vblank_taken_.store(0);
     blit_end_us_.store(0);
+    blit_request_.store(0);
     potgor_.store(kPotgorIdle);
     joy0dat_.store(0);
     joy1dat_.store(0);
@@ -197,6 +198,7 @@ void CustomChips::write_sprite(u32 reg, u16 value) {
 
 u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     poll_disk_dma(video.now_us);
+    poll_blit(video.now_us);
     switch (reg) {
         case DMACONR:
             return static_cast<u16>(dmacon_.load() |
@@ -254,6 +256,10 @@ bool CustomChips::vertical_blank_requested(u64 frame) {
 }
 
 void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
+    if (reg == Blitter::BLTSIZE) {
+        // Busy, and its request not due, until the end is known.
+        blit_end_us_.store_release(~0ull);
+    }
     if (reg == DSKLEN) {
         write_dsklen(value, video);
     } else {
@@ -261,10 +267,12 @@ void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
     }
     if (reg == Blitter::BLTSIZE) {
         // The blit is done in memory already; BBUSY shows it running for
-        // its cycles, rounded up to whole microseconds.
+        // its cycles, rounded up to whole microseconds, and its BLIT
+        // request comes as they end.
         constexpr u64 kMicroPerSec = 1000000;
         const u64 hz = timing_of(video.standard).colour_clock_hz;
-        blit_end_us_.store(video.now_us + (u64{blitter_.cycles()} * kMicroPerSec + hz - 1) / hz);
+        blit_end_us_.store_release(video.now_us +
+                                   (u64{blitter_.cycles()} * kMicroPerSec + hz - 1) / hz);
         changed();
     }
 }
@@ -348,7 +356,7 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
         default:
             if (reg >= BLTCON0 && reg <= BLTADAT) {
                 if (blitter_.write_word(reg, value)) {
-                    intreq_.fetch_or(kBlitterInterrupt);
+                    blit_request_.store_release(1);
                 }
             } else if (reg >= BPL1PTH && reg <= BPL6PTL) {
                 const u32 offset = reg - BPL1PTH;
@@ -425,6 +433,14 @@ void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
     if (written_ != nullptr && stored != 0) {
         written_(written_ctx_, pointer, 2 * stored);
     }
+}
+
+void CustomChips::poll_blit(u64 now_us) {
+    if (blit_request_.load_acquire() == 0 || now_us < blit_end_us_.load_acquire() ||
+        blit_request_.exchange(0) == 0) {
+        return;
+    }
+    intreq_.fetch_or(kBlitterInterrupt);
 }
 
 void CustomChips::poll_disk_dma(u64 now_us) {
