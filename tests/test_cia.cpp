@@ -271,7 +271,25 @@ void serial_bytes_wait_in_sdr() {
 
 }  // namespace
 
+// Accesses come an E clock cycle apart at least; one asked for later
+// happens at once.
+void cia_accesses_wait_for_the_e_clock() {
+    CiaAccessPace pace;
+    CHECK_EQ(pace.access_at(1000, 10), 1000ull);
+    CHECK_EQ(pace.access_at(1003, 10), 1010ull);
+    CHECK_EQ(pace.access_at(1004, 10), 1020ull);
+    CHECK_EQ(pace.access_at(1020, 10), 1030ull);
+    CHECK_EQ(pace.access_at(1100, 10), 1100ull);
+    // A run of a thousand at once takes a thousand cycles.
+    u64 at = 0;
+    for (u32 i = 0; i < 1000; ++i) {
+        at = pace.access_at(2000, 10);
+    }
+    CHECK_EQ(at, 2000ull + 999 * 10);
+}
+
 int main() {
+    cia_accesses_wait_for_the_e_clock();
     tod_counts_frames_on_a_and_lines_on_b();
     reading_the_high_byte_latches_the_value();
     tod_wraps_at_24_bits();

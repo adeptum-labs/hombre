@@ -172,4 +172,25 @@ private:
     ChipLock busy_;
 };
 
+// The processor's accesses to the CIAs, which wait for the E clock: the
+// chips take one a cycle of it at most, so a run of them takes as long as
+// it does on an Amiga, however fast the processor is. A loop that gives up
+// after so many reads of a port then waits as long as it does there.
+// Counts in any clock's ticks, cycle of them an E clock cycle.
+class CiaAccessPace {
+public:
+    // When an access asked for at now happens, at least a cycle after the
+    // one before it.
+    u64 access_at(u64 now, u64 cycle) {
+        const u64 previous = last_.load();
+        const u64 earliest = previous + cycle;
+        const u64 at = previous != 0 && earliest > now ? earliest : now;
+        last_.store(at);
+        return at;
+    }
+
+private:
+    Relaxed<u64> last_{};
+};
+
 }

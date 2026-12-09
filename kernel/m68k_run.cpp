@@ -2160,7 +2160,30 @@ constexpr u32 kBeamRegistersEnd = 0xDFF008;
 constexpr u32 kCollisionsStart = 0xDFF00E;
 constexpr u32 kCollisionsEnd = 0xDFF010;
 
+// The processor's accesses to the CIAs, a cycle of the E clock apart at
+// least (CiaAccessPace). Its wait is for a single cycle at most, should
+// the processors' counters differ.
+constinit CiaAccessPace cia_pace{};
+
+void wait_for_cia(u32 address) {
+    if (address < kHardwareStart || address >= kCiaEnd) {
+        return;
+    }
+    const u64 per_ms = clock_ticks_per_ms();
+    if (per_ms == 0) {
+        return;
+    }
+    const u64 cycle = per_ms * 1000 / eclock_hz(g_video_timing.standard());
+    const u64 now = __builtin_ia32_rdtsc();
+    const u64 at = cia_pace.access_at(now, cycle);
+    const u64 wait = at - now < cycle ? at - now : cycle;
+    while (__builtin_ia32_rdtsc() - now < wait) {
+        asm volatile("pause");
+    }
+}
+
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
+    wait_for_cia(address);
     if (address >= kBeamRegistersStart && address < kBeamRegistersEnd) {
         chipset_meter.beam_read();
         catch_up_beam();
@@ -2276,6 +2299,7 @@ void write_blit_size(void* ctx, u32 address, u32 bytes, u32 value, u16 size) {
 }
 
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
+    wait_for_cia(address);
     const u32 reg = address - kCustomBase;
     if (reg == CustomChips::BLTSIZE) {
         begin_processor_blit(static_cast<u16>(bytes == 4 ? value >> 16 : value));

@@ -33,6 +33,8 @@
 namespace hombre {
 
 inline constexpr u32 kHardwareStart = 0xA00000;
+// Where the CIAs' addresses end.
+inline constexpr u32 kCiaEnd = 0xC00000;
 inline constexpr u32 kHardwareEnd = 0x1000000;
 inline constexpr u32 kRomStart = 0xF80000;
 

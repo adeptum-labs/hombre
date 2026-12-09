@@ -81,6 +81,9 @@ u64 clock_us();
 // So many counter ticks in microseconds, 0 while no rate is known.
 u64 clock_ticks_to_us(u64 ticks);
 
+// The counter's ticks a millisecond, 0 while no rate is known.
+u64 clock_ticks_per_ms();
+
 // From now on no call of clock_us, on any processor, returns less than an
 // earlier one did. For processors whose counters differ.
 void clock_keep_monotonic();

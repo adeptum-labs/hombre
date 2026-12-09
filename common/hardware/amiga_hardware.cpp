@@ -28,7 +28,6 @@ namespace hombre {
 
 namespace {
 
-constexpr u32 kCiaEnd = 0xC00000;
 constexpr u32 kCustomStart = 0xDFF000;
 constexpr u32 kCustomEnd = 0xE00000;
 

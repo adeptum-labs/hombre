@@ -141,6 +141,10 @@ u64 clock_ticks_to_us(u64 ticks) {
     return tsc_khz == 0 ? 0 : ticks * 1000 / tsc_khz;
 }
 
+u64 clock_ticks_per_ms() {
+    return tsc_khz;
+}
+
 void clock_keep_monotonic() {
     latest_us.advance(clock_us());
     __atomic_store_n(&keep_monotonic, true, __ATOMIC_RELEASE);
