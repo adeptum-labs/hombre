@@ -660,6 +660,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::ReplyPkt, 258u);
     CHECK_EQ(dos_lvo::AbortPkt, 264u);
     CHECK_EQ(dos_lvo::Relabel, 720u);
+    CHECK_EQ(dos_lvo::Inhibit, 726u);
     CHECK_EQ(dos_lvo::SelectInput, 294u);
     CHECK_EQ(dos_lvo::SelectOutput, 300u);
     CHECK_EQ(dos_lvo::FGetC, 306u);
@@ -3115,6 +3116,48 @@ void relabel_renames_a_volume_on_a_partition() {
     CHECK_EQ(r.io_err(), ERROR_DISK_WRITE_PROTECTED);
     disk.mount();
     CHECK(std::string(disk.volume.name) == "DATA");
+}
+
+// Inhibit holds a drive's disk out of use: it reads as no disk and what was
+// locked on it is gone. Released, the disk is read in again, as a disk tool
+// may have formatted it meanwhile; the packet does the same.
+void inhibit_holds_a_disk_out_of_use_and_reads_it_again() {
+    Floppy df0(build_adf("HombreTest", false, standard_files()));
+    DiskPartition disk;
+    Rig r(with_partitions(&df0.volume, {&disk}));
+    const u32 lock = r.call(dos_lvo::Lock, name_at(r, kData, "Work:"), SHARED_LOCK);
+    CHECK(lock != 0);
+
+    CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, "DH0:"), DOSTRUE), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Lock, name_at(r, kData, "Work:"), SHARED_LOCK), 0u);
+    CHECK_EQ(r.call(dos_lvo::Lock, name_at(r, kData, "DH0:"), SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NO_DISK);
+    // Twice is no harm.
+    CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, "DH0:"), DOSTRUE), DOSTRUE);
+    // A tool formats the disk meanwhile.
+    CHECK(adf_format(disk.source(), 0, disk.blocks, 2, 1, "Fresh", kFormatDay) == FsError::Ok);
+    CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, "DH0:"), DOSFALSE), DOSTRUE);
+    const u32 fresh = r.call(dos_lvo::Lock, name_at(r, kData, "Fresh:"), SHARED_LOCK);
+    CHECK(fresh != 0);
+    r.call(dos_lvo::UnLock, fresh);
+    CHECK_EQ(r.call(dos_lvo::Lock, name_at(r, kData, "Work:"), SHARED_LOCK), 0u);
+    // Released twice is no harm either.
+    CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, "DH0:"), DOSFALSE), DOSTRUE);
+
+    // The packet: the disk of a floppy is held and comes back as it was.
+    const u32 dp = r.call(dos_lvo::GetDeviceProc, name_at(r, kData, "DF0:"), 0);
+    CHECK(dp != 0);
+    const u32 port = r.get32(dp + dvp_Port);
+    CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_INHIBIT, DOSTRUE), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Lock, name_at(r, kData, "HombreTest:"), SHARED_LOCK), 0u);
+    CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_INHIBIT, DOSFALSE), DOSTRUE);
+    r.call(dos_lvo::FreeDeviceProc, dp);
+    const u32 back = r.call(dos_lvo::Lock, name_at(r, kData, "HombreTest:"), SHARED_LOCK);
+    CHECK(back != 0);
+    r.call(dos_lvo::UnLock, back);
+
+    CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, "NoSuch:"), DOSTRUE), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
 }
 
 void directories_are_made_renamed_and_deleted_on_a_partition() {
@@ -10584,6 +10627,7 @@ int main() {
     a_file_is_overwritten_extended_and_resized_in_place();
     a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros();
     relabel_renames_a_volume_on_a_partition();
+    inhibit_holds_a_disk_out_of_use_and_reads_it_again();
     directories_are_made_renamed_and_deleted_on_a_partition();
     protection_comment_and_date_are_kept_in_the_header();
     a_full_partition_says_so_and_info_follows_the_blocks();

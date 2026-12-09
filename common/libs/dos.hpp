@@ -202,6 +202,7 @@ constexpr u32 AddBuffers = 732;
 constexpr u32 NextDosEntry = 690;
 constexpr u32 IsFileSystem = 708;
 constexpr u32 Relabel = 720;
+constexpr u32 Inhibit = 726;
 constexpr u32 CompareDates = 738;
 constexpr u32 DateToStr = 744;
 constexpr u32 StrToDate = 750;
@@ -627,6 +628,7 @@ constexpr u32 ACTION_EXAMINE_OBJECT = 23;
 constexpr u32 ACTION_EXAMINE_NEXT = 24;
 constexpr u32 ACTION_RENAME_DISK = 9;
 constexpr u32 ACTION_DISK_INFO = 25;
+constexpr u32 ACTION_INHIBIT = 31;
 constexpr u32 ACTION_INFO = 26;
 constexpr u32 ACTION_SET_COMMENT = 28;
 constexpr u32 ACTION_PARENT = 29;
@@ -1563,6 +1565,8 @@ private:
     struct Drive {
         bool has_disk = false;  // a disk with a volume
         bool not_dos = false;   // a disk without one
+        bool inhibited = false;  // Inhibit holds its disk out of use
+        AdfVolume held{};       // the volume that disk had
         AdfVolume volume{};
         DriveInfo info{};
     };
@@ -1575,6 +1579,7 @@ private:
     static constexpr u32 kMaxResidents = 64;
     SlotList<ResidentEntry> residents_{kMaxResidents};
     void write_volume_node(native::Bus& b, u32 drive);
+    bool swap_disk(u32 drive, const AdfVolume* volume, bool not_dos);
     u8 boot_vol_ = kVolDf0;
     RamFs ram_{};
     bool ram_defaults_deferred_ = false;

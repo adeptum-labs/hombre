@@ -6996,6 +6996,74 @@ struct DosOps {
         }
     }
 
+    // Holds the disk of a drive out of use, so that it reads as no disk, or
+    // takes it in again: a disk tool may have made anything of it meanwhile,
+    // so it is read from the start. A disk that is no DOS disk then reads
+    // as one. False when the disk could not be changed.
+    static bool inhibit_drive(Dos& d, u8 drive, bool on) {
+        Dos::Drive& held = d.drives_[drive];
+        if (on == held.inhibited) {
+            return true;
+        }
+        if (on) {
+            if (!held.has_disk) {
+                return true;
+            }
+            const AdfVolume kept = held.volume;
+            if (!d.swap_disk(drive, nullptr, false)) {
+                return false;
+            }
+            held.held = kept;
+            held.inhibited = true;
+            return true;
+        }
+        const AdfVolume was = held.held;
+        AdfVolume fresh{};
+        const FsError result =
+            was.image != nullptr
+                ? adf_mount(was.image, static_cast<usize>(was.block_count) * 512, fresh)
+                : adf_mount_partition(was.source, was.first_block, was.block_count,
+                                      was.reserved, fresh);
+        const bool mounted = result == FsError::Ok;
+        if (!d.swap_disk(drive, mounted ? &fresh : nullptr, !mounted)) {
+            return false;
+        }
+        held.held = AdfVolume{};
+        return true;
+    }
+
+    // Inhibit(name D1, state D2): the drive the device or volume name tells
+    // is held out of use for TRUE and taken in again for FALSE.
+    static void inhibit(void* ctx, Machine& m) {
+        Dos& d = of(ctx);
+        Bus b(m);
+        char name[kMaxName];
+        if (!read_name(d, b, m.cpu.d[1], name)) {
+            if (b.ok()) {
+                native::set_result(m, DOSFALSE);
+            }
+            return;
+        }
+        u32 colon = 0;
+        while (name[colon] != '\0' && name[colon] != ':') {
+            ++colon;
+        }
+        u8 drive = 0;
+        if (name[colon] != ':' || (!drive_of_device(d, name, colon, drive) &&
+                                   !drive_of_volume(d, name, colon, drive))) {
+            fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
+            return;
+        }
+        if (!inhibit_drive(d, drive, m.cpu.d[2] != 0)) {
+            fail(d, b, ERROR_OBJECT_IN_USE, DOSFALSE);
+            return;
+        }
+        set_io_err(d, b, 0);
+        if (b.ok()) {
+            native::set_result(m, DOSTRUE);
+        }
+    }
+
     static void find_dos_entry(void*, Machine& m) {
         Bus b(m);
         u32 cur = m.cpu.d[1];
@@ -9003,6 +9071,14 @@ struct DosOps {
             native::set_result(m, DOSTRUE);
             return;
         }
+        case ACTION_INHIBIT:
+            if (!is_drive(port_vol) || !inhibit_drive(d, port_vol, arg1 != 0)) {
+                fail(d, b, ERROR_OBJECT_IN_USE, DOSFALSE);
+                return;
+            }
+            set_io_err(d, b, 0);
+            native::set_result(m, DOSTRUE);
+            return;
         case ACTION_DISK_INFO:
             if (fill_info_data(d, b, 0, arg1 << 2, port_vol)) {
                 set_io_err(d, b, 0);
@@ -10463,6 +10539,7 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::MakeDosEntry, DosOps::make_dos_entry, "MakeDosEntry"},
     {dos_lvo::FreeDosEntry, DosOps::free_dos_entry, "FreeDosEntry"},
     {dos_lvo::Relabel, DosOps::relabel, "Relabel"},
+    {dos_lvo::Inhibit, DosOps::inhibit, "Inhibit"},
     {dos_lvo::AddBuffers, DosOps::add_buffers, "AddBuffers"},
     {dos_lvo::NextDosEntry, DosOps::next_dos_entry, "NextDosEntry"},
     {dos_lvo::IsFileSystem, DosOps::is_file_system, "IsFileSystem"},
@@ -11360,7 +11437,13 @@ void Dos::write_volume_node(Bus& b, u32 i) {
 }
 
 bool Dos::replace_disk(u32 drive, const AdfVolume* volume, bool not_dos) {
-    if (m_ == nullptr || drive >= kFloppyDrives) {
+    return drive < kFloppyDrives && swap_disk(drive, volume, not_dos);
+}
+
+// The change of a drive's disk, for a floppy or a partition: replace_disk
+// above, and what Inhibit does.
+bool Dos::swap_disk(u32 drive, const AdfVolume* volume, bool not_dos) {
+    if (m_ == nullptr || drive >= kMaxDrives) {
         return false;
     }
     const u8 vol = static_cast<u8>(drive);
@@ -11401,6 +11484,7 @@ bool Dos::replace_disk(u32 drive, const AdfVolume* volume, bool not_dos) {
         volume != nullptr && (volume->image != nullptr || volume->source.read != nullptr);
     d.has_disk = readable;
     d.not_dos = !readable && not_dos;
+    d.inhibited = false;
     d.volume = readable ? *volume : AdfVolume{};
     Bus b(*m_);
     write_volume_node(b, drive);
