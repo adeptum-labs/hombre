@@ -2294,6 +2294,12 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         amiga_hardware.custom().collisions_wanted()) {
         collide_to_beam();
     }
+    // The lines the beam has passed fetch from the pointers as they were:
+    // a frame the beam has left is done before a handler at the vertical
+    // blank loads the next frame's.
+    if (CustomChips::moves_with_the_beam(reg, bytes)) {
+        catch_up_beam();
+    }
     if (reg == CustomChips::BLTSIZE) {
         write_blit_size(ctx, address, bytes, value,
                         static_cast<u16>(bytes == 4 ? value >> 16 : value));

@@ -303,6 +303,16 @@ public:
         }
         return 0;
     }
+    // Whether a write of bytes at offset reg reaches a register the DMA
+    // moves on as the beam goes: a bitplane's or a sprite's pointer, or a
+    // bitplane modulo.
+    static constexpr bool moves_with_the_beam(u32 reg, u32 bytes) {
+        const auto reaches = [reg, bytes](u32 first, u32 end) {
+            return reg < end && reg + bytes > first;
+        };
+        return reaches(BPL1PTH, BPL6PTL + 2) || reaches(BPL1MOD, BPL2MOD + 2) ||
+               reaches(SPR0PTH, SPR7PTL + 2);
+    }
     // The level 3 handler was entered for frame's request.
     void take_vertical_blank(u64 frame) { vblank_taken_.store(frame); }
     bool copper_dma_on() {

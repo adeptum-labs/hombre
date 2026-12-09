@@ -1281,7 +1281,27 @@ void a_static_frame_shows_the_registers() {
     CHECK_EQ(r.at(100, 0x60), kBlue);
 }
 
+// A processor's write to a register the DMA moves on brings the beam up to
+// now first; the others need not.
+void the_dma_pointers_and_modulos_move_with_the_beam() {
+    CHECK(CustomChips::moves_with_the_beam(CustomChips::BPL1PTH, 4));
+    CHECK(CustomChips::moves_with_the_beam(CustomChips::BPL6PTL, 2));
+    CHECK(CustomChips::moves_with_the_beam(CustomChips::BPL1MOD, 2));
+    CHECK(CustomChips::moves_with_the_beam(CustomChips::BPL2MOD, 2));
+    CHECK(CustomChips::moves_with_the_beam(CustomChips::SPR0PTH, 4));
+    CHECK(CustomChips::moves_with_the_beam(CustomChips::SPR7PTL, 2));
+    // A long write that ends in one.
+    CHECK(CustomChips::moves_with_the_beam(CustomChips::BPLCON2 + 2, 4));
+    CHECK(!CustomChips::moves_with_the_beam(CustomChips::BPLCON0, 4));
+    CHECK(!CustomChips::moves_with_the_beam(CustomChips::BPLCON2, 2));
+    CHECK(!CustomChips::moves_with_the_beam(CustomChips::BPL6PTL + 2, 2));
+    CHECK(!CustomChips::moves_with_the_beam(CustomChips::SPR0POS, 4));
+    CHECK(!CustomChips::moves_with_the_beam(CustomChips::COLOR00, 2));
+    CHECK(!CustomChips::moves_with_the_beam(CustomChips::ADKCON, 2));
+}
+
 int main() {
+    the_dma_pointers_and_modulos_move_with_the_beam();
     an_empty_list_keeps_the_colour_the_register_holds();
     wait_and_move_make_a_bar();
     lines_past_255_need_a_wait_for_line_255();
