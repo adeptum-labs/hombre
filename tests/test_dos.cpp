@@ -658,6 +658,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::FreeDosObject, 234u);
     CHECK_EQ(dos_lvo::DoPkt, 240u);
     CHECK_EQ(dos_lvo::ReplyPkt, 258u);
+    CHECK_EQ(dos_lvo::AbortPkt, 264u);
     CHECK_EQ(dos_lvo::SelectInput, 294u);
     CHECK_EQ(dos_lvo::SelectOutput, 300u);
     CHECK_EQ(dos_lvo::FGetC, 306u);
@@ -5434,6 +5435,9 @@ void dopkt_disk_info_and_unknown_action() {
     r.call(dos_lvo::SendPkt, packet, port, reply);
     CHECK_EQ(r.get32(packet + dp_Res1), DOSTRUE);
     CHECK_EQ(r.get32(packet + dp_Port), reply);
+    // AbortPkt has nothing to abort: the reply is still there, unchanged.
+    r.call(dos_lvo::AbortPkt, port, packet);
+    CHECK_EQ(r.get32(packet + dp_Res1), DOSTRUE);
     CHECK_EQ(r.call(dos_lvo::WaitPkt), packet);
 
     // A packet put straight to the file system port with PutMsg is done

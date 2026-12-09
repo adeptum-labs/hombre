@@ -131,6 +131,7 @@ constexpr u32 DoPkt = 240;
 constexpr u32 SendPkt = 246;
 constexpr u32 WaitPkt = 252;
 constexpr u32 ReplyPkt = 258;
+constexpr u32 AbortPkt = 264;
 constexpr u32 SelectInput = 294;
 constexpr u32 SelectOutput = 300;
 constexpr u32 FGetC = 306;

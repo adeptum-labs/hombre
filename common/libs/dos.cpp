@@ -8808,6 +8808,11 @@ struct DosOps {
         }
     }
 
+    // AbortPkt(port D1, packet D2): a packet is done as it is sent, so none
+    // is ever in flight to abort. As on the real system the caller still
+    // waits for the reply, which comes as it was.
+    static void abort_pkt(void*, Machine&) {}
+
     // Does a packet at once and sends its message back to the reply port.
     static void run_packet(Dos& d, Machine& m, u32 packet, u32 port, u32 reply) {
         Bus b(m);
@@ -10344,6 +10349,7 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::SendPkt, DosOps::send_pkt, "SendPkt"},
     {dos_lvo::WaitPkt, DosOps::wait_pkt, "WaitPkt"},
     {dos_lvo::ReplyPkt, DosOps::reply_pkt, "ReplyPkt"},
+    {dos_lvo::AbortPkt, DosOps::abort_pkt, "AbortPkt"},
     {dos_lvo::SetProgramDir, DosOps::set_program_dir, "SetProgramDir"},
     {dos_lvo::GetProgramDir, DosOps::get_program_dir, "GetProgramDir"},
     {dos_lvo::SetPrompt, DosOps::set_prompt, "SetPrompt"},
