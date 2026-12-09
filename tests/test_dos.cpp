@@ -659,6 +659,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::DoPkt, 240u);
     CHECK_EQ(dos_lvo::ReplyPkt, 258u);
     CHECK_EQ(dos_lvo::AbortPkt, 264u);
+    CHECK_EQ(dos_lvo::Relabel, 720u);
     CHECK_EQ(dos_lvo::SelectInput, 294u);
     CHECK_EQ(dos_lvo::SelectOutput, 300u);
     CHECK_EQ(dos_lvo::FGetC, 306u);
@@ -3043,6 +3044,77 @@ void a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros() {
     CHECK(got.substr(10, 90) == std::string(90, '\0'));
     CHECK_EQ(got[100], 'Z');
     CHECK_SOUND(disk.volume);
+}
+
+// Relabel gives the volume of a partition a new name, on the disk and in
+// the list, whichever of its two names tells it; the packet does the same.
+void relabel_renames_a_volume_on_a_partition() {
+    Floppy df0(build_adf("HombreTest", false, standard_files()));
+    DiskPartition disk;
+    Rig r(with_partitions(&df0.volume, {&disk}));
+    const u32 work = r.call(dos_lvo::Lock, name_at(r, kData, "Work:"), SHARED_LOCK);
+    CHECK(work != 0);
+    r.call(dos_lvo::UnLock, work);
+
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "DH0:"), name_at(r, kData + 0x40, "Data")),
+             DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Lock, name_at(r, kData, "Work:"), SHARED_LOCK), 0u);
+    const u32 data = r.call(dos_lvo::Lock, name_at(r, kData, "Data:"), SHARED_LOCK);
+    CHECK(data != 0);
+    r.call(dos_lvo::UnLock, data);
+    // The root block carries it: a new mount reads it.
+    CHECK(std::string(disk.volume.name) == "Work");
+    disk.mount();
+    CHECK(std::string(disk.volume.name) == "Data");
+    CHECK_SOUND(disk.volume);
+
+    // The volume name tells the drive as well; a change of case is allowed.
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "Data:"), name_at(r, kData + 0x40, "DATA")),
+             DOSTRUE);
+    disk.mount();
+    CHECK(std::string(disk.volume.name) == "DATA");
+
+    // The packet takes the name as a BSTR.
+    const u32 dp = r.call(dos_lvo::GetDeviceProc, name_at(r, kData, "DH0:"), 0);
+    CHECK(dp != 0);
+    const u32 port = r.get32(dp + dvp_Port);
+    const u32 bstr = kData + 0x80;
+    r.put8(bstr, 5);
+    for (u32 i = 0; i < 5; ++i) {
+        r.put8(bstr + 1 + i, static_cast<u8>("Third"[i]));
+    }
+    CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_RENAME_DISK, bstr >> 2), DOSTRUE);
+    r.call(dos_lvo::FreeDeviceProc, dp);
+    disk.mount();
+    CHECK(std::string(disk.volume.name) == "Third");
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "Third:"), name_at(r, kData + 0x40, "DATA")),
+             DOSTRUE);
+    disk.mount();
+
+    // Refused: another volume's name, a name with a colon, an empty or too
+    // long one, a drive that is not mounted and a disk that cannot be written.
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "DH0:"),
+                    name_at(r, kData + 0x40, "HombreTest")),
+             DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_EXISTS);
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "DH0:"), name_at(r, kData + 0x40, "A:B")),
+             DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_COMPONENT_NAME);
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "DH0:"), name_at(r, kData + 0x40, "")),
+             DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_COMPONENT_NAME);
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "DH0:"),
+                    name_at(r, kData + 0x40, "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345")),
+             DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_COMPONENT_NAME);
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "NoSuch:"), name_at(r, kData + 0x40, "X")),
+             DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
+    CHECK_EQ(r.call(dos_lvo::Relabel, name_at(r, kData, "DF0:"), name_at(r, kData + 0x40, "X")),
+             DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_DISK_WRITE_PROTECTED);
+    disk.mount();
+    CHECK(std::string(disk.volume.name) == "DATA");
 }
 
 void directories_are_made_renamed_and_deleted_on_a_partition() {
@@ -10511,6 +10583,7 @@ int main() {
     a_new_file_on_a_partition_is_written_and_flushed();
     a_file_is_overwritten_extended_and_resized_in_place();
     a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros();
+    relabel_renames_a_volume_on_a_partition();
     directories_are_made_renamed_and_deleted_on_a_partition();
     protection_comment_and_date_are_kept_in_the_header();
     a_full_partition_says_so_and_info_follows_the_blocks();

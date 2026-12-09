@@ -1037,6 +1037,24 @@ inline FsError adf_rename(const AdfVolume& v, u32 block, u32 new_dir_block, cons
     return error == FsError::Ok ? stamp_volume(v, buf, now) : error;
 }
 
+// Gives the volume the name, written to its root block, and dates the
+// volume. BadName for a name a volume cannot have.
+inline FsError adf_relabel(const AdfVolume& v, const char* name, const AmigaDate& now) {
+    using namespace amiga_fs_write_detail;
+    u8 root[block_bytes];
+    const FsError error = check_writable(v, root);
+    if (error != FsError::Ok) {
+        return error;
+    }
+    const u32 length = object_name_length(name);
+    if (length == 0) {
+        return FsError::BadName;
+    }
+    put_text(root, l_name, name, length, name_field_bytes);
+    const FsError written = put_header(v, v.root_block, root);
+    return written == FsError::Ok ? stamp_volume(v, root, now) : written;
+}
+
 // Sets the protection bits of a file or directory; BadName for the root,
 // whose block holds bitmap pointers there.
 inline FsError adf_set_protection(const AdfVolume& v, u32 block, u32 bits, const AmigaDate& now) {

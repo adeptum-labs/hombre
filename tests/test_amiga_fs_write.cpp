@@ -357,6 +357,7 @@ void expect_read_only(const AdfVolume& v, MemoryDevice& device, u32 file, u32 di
     CHECK_EQ(adf_set_size(v, file, 0, kToday), FsError::ReadOnly);
     CHECK_EQ(adf_delete(v, file, kToday), FsError::ReadOnly);
     CHECK_EQ(adf_rename(v, file, dir, "moved", kToday), FsError::ReadOnly);
+    CHECK_EQ(adf_relabel(v, "Other", kToday), FsError::ReadOnly);
     CHECK_EQ(adf_set_protection(v, file, 0xF, kToday), FsError::ReadOnly);
     CHECK_EQ(adf_set_comment(v, file, "note", kToday), FsError::ReadOnly);
     CHECK_EQ(adf_set_date(v, file, kFormatDay, kToday), FsError::ReadOnly);
@@ -825,6 +826,30 @@ void rename_objects() {
     }
 }
 
+// The root block takes the new name and the volume's date; names a volume
+// cannot have change nothing.
+void relabel_the_volume() {
+    for (u8 type = 0; type <= 3; ++type) {
+        Disk d(type);
+        const AdfVolume& v = d.v;
+        const u32 file = create_file(v, v.root_block, "readme").header_block;
+        write_all(v, file, 0, text("kept"));
+        const AmigaDate later{700, 7, 7};
+        CHECK_EQ(adf_relabel(v, "Data", later), FsError::Ok);
+        CHECK(dated(d.raw(v.root_block), layout::l_volume_date, later));
+        AdfVolume mounted{};
+        CHECK_EQ(adf_mount_partition(d.source(), kFirst, v.block_count, kReserved, mounted),
+                 FsError::Ok);
+        CHECK(std::string(mounted.name) == "Data");
+        CHECK(contents(v, lookup(v, "readme").header_block) == text("kept"));
+        CHECK_EQ(adf_relabel(v, "", later), FsError::BadName);
+        CHECK_EQ(adf_relabel(v, "A:B", later), FsError::BadName);
+        CHECK_EQ(adf_relabel(v, "A/B", later), FsError::BadName);
+        CHECK_EQ(adf_relabel(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345", later), FsError::BadName);
+        CHECK_CONSISTENT(v);
+    }
+}
+
 void protection_comment_and_date() {
     for (const u8 type : {u8{0}, u8{3}}) {
         Disk d(type);
@@ -1127,6 +1152,7 @@ int main() {
     many_files_in_one_bucket();
     delete_files_and_dirs();
     rename_objects();
+    relabel_the_volume();
     protection_comment_and_date();
     disk_full_mid_write();
     error_names_are_distinct();

@@ -6924,6 +6924,78 @@ struct DosOps {
         }
     }
 
+    // Gives the volume of a drive a new name, on the disk and in the list;
+    // the caller holds the list's locks. Returns the IoErr code. Another
+    // volume or device with the name refuses it, the case of its own name
+    // alone may change.
+    static u32 relabel_drive(Dos& d, Bus& b, u8 drive, const char* name) {
+        if (!is_drive(drive) || !writable_disk(d, drive)) {
+            return ERROR_DISK_WRITE_PROTECTED;
+        }
+        const u32 len = length_of(name);
+        for (u32 i = 0; i < len; ++i) {
+            if (name[i] == ':' || name[i] == '/') {
+                return ERROR_INVALID_COMPONENT_NAME;
+            }
+        }
+        if (len == 0 || len > amiga_fs_detail::name_max) {
+            return ERROR_INVALID_COMPONENT_NAME;
+        }
+        if (!same_name(name, len, d.drives_[drive].volume.name) &&
+            is_volume_or_device(d, name, len)) {
+            return ERROR_OBJECT_EXISTS;
+        }
+        const FsError result = adf_relabel(d.drives_[drive].volume, name, amiga_now(d));
+        const u32 code = finish_write(d, drive, result);
+        if (result != FsError::Ok) {
+            return code;
+        }
+        for (u32 i = 0; i <= len; ++i) {
+            d.drives_[drive].volume.name[i] = name[i];
+        }
+        d.write_volume_node(b, drive);
+        ++d.names_changed_;
+        return code;
+    }
+
+    // Relabel(drive D1, new name D2): the volume the drive's device or
+    // volume name tells is renamed, the name given without its colon.
+    static void relabel(void* ctx, Machine& m) {
+        Dos& d = of(ctx);
+        Bus b(m);
+        char drive_name[kMaxName];
+        char new_name[kMaxName];
+        if (!read_name(d, b, m.cpu.d[1], drive_name) || !read_name(d, b, m.cpu.d[2], new_name)) {
+            if (b.ok()) {
+                native::set_result(m, DOSFALSE);
+            }
+            return;
+        }
+        u32 colon = 0;
+        while (drive_name[colon] != '\0' && drive_name[colon] != ':') {
+            ++colon;
+        }
+        LockSet locks(*d.exec_);
+        if (!take_dos_list(d, true, locks)) {
+            return;
+        }
+        u8 drive = 0;
+        if (drive_name[colon] != ':' || (!drive_of_device(d, drive_name, colon, drive) &&
+                                         !drive_of_volume(d, drive_name, colon, drive))) {
+            fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
+            return;
+        }
+        const u32 err = relabel_drive(d, b, drive, new_name);
+        if (err != 0) {
+            fail(d, b, err, DOSFALSE);
+            return;
+        }
+        set_io_err(d, b, 0);
+        if (b.ok()) {
+            native::set_result(m, DOSTRUE);
+        }
+    }
+
     static void find_dos_entry(void*, Machine& m) {
         Bus b(m);
         u32 cur = m.cpu.d[1];
@@ -8912,6 +8984,25 @@ struct DosOps {
             return;
         }
         switch (action) {
+        case ACTION_RENAME_DISK: {
+            char name[kMaxName];
+            if (!read_bstr_arg(d, b, arg1, name, kMaxName - 1, ERROR_INVALID_COMPONENT_NAME,
+                               DOSFALSE, false)) {
+                return;
+            }
+            LockSet locks(*d.exec_);
+            if (!take_dos_list(d, true, locks)) {
+                return;
+            }
+            const u32 err = relabel_drive(d, b, port_vol, name);
+            if (err != 0) {
+                fail(d, b, err, DOSFALSE);
+                return;
+            }
+            set_io_err(d, b, 0);
+            native::set_result(m, DOSTRUE);
+            return;
+        }
         case ACTION_DISK_INFO:
             if (fill_info_data(d, b, 0, arg1 << 2, port_vol)) {
                 set_io_err(d, b, 0);
@@ -10371,6 +10462,7 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::FindDosEntry, DosOps::find_dos_entry, "FindDosEntry"},
     {dos_lvo::MakeDosEntry, DosOps::make_dos_entry, "MakeDosEntry"},
     {dos_lvo::FreeDosEntry, DosOps::free_dos_entry, "FreeDosEntry"},
+    {dos_lvo::Relabel, DosOps::relabel, "Relabel"},
     {dos_lvo::AddBuffers, DosOps::add_buffers, "AddBuffers"},
     {dos_lvo::NextDosEntry, DosOps::next_dos_entry, "NextDosEntry"},
     {dos_lvo::IsFileSystem, DosOps::is_file_system, "IsFileSystem"},
