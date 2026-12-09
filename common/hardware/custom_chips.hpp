@@ -342,8 +342,8 @@ private:
         return static_cast<u32>(words[0].load()) << 16 | words[1].load();
     }
 
-    void write_dsklen(u16 value, u64 now_us);
-    void start_disk_dma(u16 value, u64 now_us);
+    void write_dsklen(u16 value, const VideoNow& video);
+    void start_disk_dma(u16 value, const VideoNow& video);
     void write_sprite(u32 reg, u16 value);
     void changed() {
         if (change_ != nullptr) {

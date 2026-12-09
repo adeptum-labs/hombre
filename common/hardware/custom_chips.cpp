@@ -255,7 +255,7 @@ bool CustomChips::vertical_blank_requested(u64 frame) {
 
 void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
     if (reg == DSKLEN) {
-        write_dsklen(value, video.now_us);
+        write_dsklen(value, video);
     } else {
         write_word(reg, value, video.frames);
     }
@@ -369,7 +369,7 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
     }
 }
 
-void CustomChips::write_dsklen(u16 value, u64 now_us) {
+void CustomChips::write_dsklen(u16 value, const VideoNow& video) {
     dsklen_.store(value);
     if ((value & kDiskStart) == 0) {
         dsk_armed_ = false;
@@ -381,10 +381,11 @@ void CustomChips::write_dsklen(u16 value, u64 now_us) {
         return;
     }
     dsk_armed_ = false;
-    start_disk_dma(value, now_us);
+    start_disk_dma(value, video);
 }
 
-void CustomChips::start_disk_dma(u16 value, u64 now_us) {
+void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
+    const u64 now_us = video.now_us;
     const u32 length = value & kDiskLength;
     const u32 needed = kDmaEnable | kDiskDma;
     if (length == 0 || chip_memory_ == nullptr || (dmacon_.load() & needed) != needed) {
@@ -400,7 +401,10 @@ void CustomChips::start_disk_dma(u16 value, u64 now_us) {
         return;
     }
     const bool word_sync = (adkcon_.load() & kWordSync) != 0;
-    if (!floppy_.begin_read(word_sync, dsksync_.load())) {
+    // The disk turns with the E clock: the index passes at every whole
+    // revolution of it.
+    const u64 revolution = eclock_hz(video.standard) / kFloppyRevolutionsPerSecond;
+    if (!floppy_.begin_read(word_sync, dsksync_.load(), video.eclocks, revolution)) {
         dsk_active_.store(0);
         return;
     }

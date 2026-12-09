@@ -218,6 +218,14 @@ u8 FloppyDrives::status() const {
     return levels;
 }
 
+bool FloppyDrives::spinning() const {
+    lock();
+    const bool turns = selected_ < kDrives && drives_[selected_].image != nullptr &&
+                       drives_[selected_].bytes != 0 && drives_[selected_].motor;
+    unlock();
+    return turns;
+}
+
 bool FloppyDrives::ensure_track(const Drive& drive) {
     const u32 track = drive.cylinder * 2 + side_;
     if (drive.image == nullptr || drive.bytes == 0 || track >= kFloppyTracks) {
@@ -235,13 +243,15 @@ bool FloppyDrives::ensure_track(const Drive& drive) {
     return track_bytes_ != 0;
 }
 
-bool FloppyDrives::begin_read(bool word_sync, u16 sync) {
+bool FloppyDrives::begin_read(bool word_sync, u16 sync, u64 turned, u64 revolution) {
     lock();
     reading_ = kDrives;
     bool ok = selected_ < kDrives && ensure_track(drives_[selected_]);
     if (ok) {
         const u32 words = track_bytes_ / 2;
-        u32 position = drives_[selected_].word_position % words;
+        u32 position = revolution == 0
+                           ? 0
+                           : static_cast<u32>((turned % revolution) * words / revolution);
         if (word_sync) {
             u32 found = 0;
             for (; found < words; ++found) {

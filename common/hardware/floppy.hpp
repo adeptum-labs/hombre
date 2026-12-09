@@ -27,7 +27,8 @@
 
 // The Amiga's floppy drives as the disk hardware sees them: four drives on
 // the CIA-B control lines, each a read-only ADF image, with the tracks
-// synthesized in the AmigaDOS MFM format for Paula's disk DMA.
+// synthesized in the AmigaDOS MFM format for Paula's disk DMA. A disk turns
+// five times a second, and each track starts where the index pulse comes.
 
 namespace hombre {
 
@@ -39,6 +40,7 @@ inline constexpr u32 kFloppyMaxTrackBytes = kFloppyHighTrackBytes;
 inline constexpr u32 kFloppyMaxSectors = 22;
 inline constexpr u32 kFloppyTracks = 160;
 inline constexpr u32 kFloppyCylinders = 80;
+inline constexpr u32 kFloppyRevolutionsPerSecond = 5;
 
 // Fills out with the MFM byte stream of track of an ADF image: the standard
 // AmigaDOS sectors and the gap that follows them. Returns the bytes written,
@@ -61,10 +63,14 @@ public:
     // CIA-A port A's drive inputs, bits 2 to 5, high when inactive: /CHNG,
     // /WPRO, /TK0 and /RDY.
     u8 status() const;
-    // Starts a read of the selected drive's track. With word_sync, the
-    // words that follow the next word equal to sync are read. False when no
+    // Whether the selected drive turns a disk, which then gives its index
+    // pulse once a revolution: one is in and its motor is on.
+    bool spinning() const;
+    // Starts a read of the selected drive's track from turned parts of a
+    // revolution of revolution after its index. With word_sync, the words
+    // that follow the next word equal to sync are read. False when no
     // drive with an image is selected, or no sync word is ahead.
-    bool begin_read(bool word_sync, u16 sync);
+    bool begin_read(bool word_sync, u16 sync, u64 turned, u64 revolution);
     // The next word of the read, moving the drive's rotational position on.
     bool next_word(u16& out);
 

@@ -34,7 +34,9 @@
 // counts the pulses on its time of day input, which the board passes as the
 // total since boot, and the input mask says which port A bits are inputs at
 // the levels given. The timers count E clocks, worked out from the count
-// when they are read rather than ticked.
+// when they are read rather than ticked. The FLAG input takes pulses that
+// come at a steady rate, as CIA-B's does from the disk's index, worked out
+// the same way.
 //
 // Reads and writes come from any processor and hold a lock of the chip's
 // own while they work the timers out. Each leaves behind the E clock count
@@ -72,6 +74,7 @@ public:
     static constexpr u8 kIcrTimerB = 0x02;
     static constexpr u8 kIcrAlarm = 0x04;
     static constexpr u8 kIcrSerial = 0x08;
+    static constexpr u8 kIcrFlag = 0x10;
     static constexpr u8 kCrStart = 0x01;
     static constexpr u8 kCrRunMode = 0x08;
     static constexpr u8 kCrLoad = 0x10;
@@ -102,6 +105,13 @@ public:
     // The E clock count at which a running timer next underflows, whatever
     // the interrupt mask; kNever when it does not run.
     u64 underflow_due(u8 flag);
+    // Pulses on the FLAG input from now on: the first at E clock count
+    // first and one every period after it; first kNever for none. Pulses
+    // due before eclocks count under the pulses as they were.
+    void set_flag_pulses(u64 eclocks, u64 first, u64 period);
+    // The E clock count of the next FLAG pulse, whatever the interrupt
+    // mask; kNever when none comes.
+    u64 flag_due() { return flag_next_.load(); }
     // The sources whose pending bits set ICR's request bit.
     u8 icr_mask() { return interrupt_mask_.load(); }
 
@@ -130,6 +140,7 @@ private:
     void write_icr(u8 value);
     void advance(Timer& timer, u64 eclocks, bool one_shot, u8 flag);
     void advance_timers(u64 eclocks);
+    void advance_flag(u64 eclocks);
     u64 due_of(Timer& timer, u8 flag);
     void publish_request_due();
 
@@ -138,6 +149,8 @@ private:
     Timer timer_a_;
     Timer timer_b_;
     Relaxed<u8> pending_;
+    Relaxed<u64> flag_next_;
+    Relaxed<u64> flag_period_;
     Relaxed<u8> input_mask_;
     Relaxed<u8> input_levels_;
     Relaxed<u8> shadow_[16];

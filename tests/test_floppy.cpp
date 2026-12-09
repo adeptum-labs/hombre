@@ -283,6 +283,94 @@ void disk_dma_reads_a_track_and_raises_dskblk_late() {
     }
 }
 
+// The E clock counts of a revolution at PAL, five a second.
+constexpr u64 kRevolutionClocks = 709379 / 5;
+
+// The first microsecond at which the E clock count reaches eclocks.
+u64 us_at(u64 eclocks) {
+    return (eclocks * 5 * 1000000 + 3546895 - 1) / 3546895;
+}
+
+// The selected drive's index reaches CIA-B's FLAG input once a revolution
+// while it turns a disk, and not while its motor is off.
+void the_index_sets_cia_b_flag_each_revolution() {
+    const std::vector<u8> image = make_image();
+    DmaRig rig(image);
+    const auto icr = [&rig] { return rig.hardware.read(0xBFDD00, 1); };
+
+    rig.prb(0x7F);
+    rig.prb(0x75);  // DF0, motor on, side 0
+    CHECK_EQ(icr() & Cia::kIcrFlag, 0u);
+    rig.clock.now = us_at(kRevolutionClocks) - 1;
+    CHECK_EQ(icr() & Cia::kIcrFlag, 0u);
+    rig.clock.now = us_at(kRevolutionClocks);
+    CHECK_EQ(icr() & Cia::kIcrFlag, Cia::kIcrFlag);
+    CHECK_EQ(icr() & Cia::kIcrFlag, 0u);  // the read cleared it
+    // Three revolutions later it shows once.
+    rig.clock.now = us_at(4 * kRevolutionClocks);
+    CHECK_EQ(icr() & Cia::kIcrFlag, Cia::kIcrFlag);
+
+    // Enabled, it asks for the level 6 interrupt at the next index.
+    rig.hardware.write(0xBFDD00, 1, Cia::kSetClear | Cia::kIcrFlag);
+    rig.word(CustomChips::INTENA,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kMasterEnable |
+                              CustomChips::kExternalInterrupt));
+    rig.clock.now = us_at(5 * kRevolutionClocks) - 1;
+    CHECK_EQ(rig.hardware.interrupt_requests(rig.timing.at(rig.clock.now)) &
+                 CustomChips::kExternalInterrupt,
+             0);
+    rig.clock.now = us_at(5 * kRevolutionClocks);
+    CHECK(rig.hardware.interrupt_requests(rig.timing.at(rig.clock.now)) &
+          CustomChips::kExternalInterrupt);
+    CHECK_EQ(icr() & (Cia::kIcrIr | Cia::kIcrFlag), u32{Cia::kIcrIr | Cia::kIcrFlag});
+
+    // A loop that waits for it halts until it comes.
+    const auto flag_clear = [](u32 v) { return (v & Cia::kIcrFlag) == 0; };
+    CHECK_EQ(rig.hardware.steady_while(0xBFDD00, 1, flag_clear), us_at(6 * kRevolutionClocks));
+
+    // The motor off, or no drive selected, gives none.
+    rig.prb(0xFD);
+    rig.prb(0xF5);  // DF0 selected with the motor off
+    rig.clock.now = us_at(8 * kRevolutionClocks);
+    CHECK_EQ(icr() & Cia::kIcrFlag, 0u);
+    CHECK_EQ(rig.hardware.steady_while(0xBFDD00, 1, flag_clear), ~0ull);
+    rig.prb(0x7D);
+    rig.prb(0x75);  // the motor on again
+    rig.prb(0x7D);  // and the drive deselected
+    rig.clock.now = us_at(10 * kRevolutionClocks);
+    CHECK_EQ(icr() & Cia::kIcrFlag, 0u);
+}
+
+// A read that starts as the index passes finds the first sector of the
+// track first, and one started half a revolution later a sector half way
+// round.
+void a_read_after_the_index_starts_at_the_first_sector() {
+    const std::vector<u8> image = make_image();
+    DmaRig rig(image);
+    rig.prb(0x7F);
+    rig.prb(0x75);  // DF0, motor on, side 0, track 0
+    rig.word(CustomChips::DMACON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kDmaEnable |
+                              CustomChips::kDiskDma));
+    rig.word(CustomChips::ADKCON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kWordSync | 0x1100));
+    rig.word(CustomChips::DSKSYNC, static_cast<u16>(kMfmSync));
+    const auto first_sector = [&rig](u64 at_us) {
+        rig.clock.now = at_us;
+        rig.word(CustomChips::DSKPTH, 0);
+        rig.word(CustomChips::DSKPTL, 0x1000);
+        rig.word(CustomChips::DSKLEN, 0x8000 | 600);
+        rig.word(CustomChips::DSKLEN, 0x8000 | 600);
+        rig.word(CustomChips::DSKLEN, 0);
+        // The word after the sync the read began at is the second one.
+        const std::vector<DecodedSector> sectors =
+            decode_stream(rig.memory.data() + 0x1000, 1200);
+        return sectors.empty() ? ~0u : sectors[0].sector;
+    };
+    CHECK_EQ(first_sector(us_at(3 * kRevolutionClocks) + 1), 0u);
+    CHECK_EQ(first_sector(us_at(3 * kRevolutionClocks + kRevolutionClocks / 2)), 6u);
+}
+
 }
 
 int main() {
@@ -290,5 +378,7 @@ int main() {
     a_drive_steps_and_reports_its_state();
     a_changed_disk_shows_until_a_step();
     disk_dma_reads_a_track_and_raises_dskblk_late();
+    the_index_sets_cia_b_flag_each_revolution();
+    a_read_after_the_index_starts_at_the_first_sector();
     return check::finish("test_floppy");
 }

@@ -136,6 +136,7 @@ private:
                           const void* ctx, u32 bits);
     u64 steady_icr(Cia& cia, const VideoNow& video, bool (*keep)(const void*, u32),
                    const void* ctx);
+    void follow_index(const VideoNow& video);
     void changed() {
         if (change_ != nullptr) {
             change_(change_ctx_);

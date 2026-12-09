@@ -42,6 +42,8 @@ void Cia::reset(u8 input_mask, u8 input_levels) {
         timer->running.store(0);
     }
     pending_.store(0);
+    flag_next_.store(kNever);
+    flag_period_.store(0);
     input_mask_.store(input_mask);
     input_levels_.store(input_levels);
     for (u32 reg = 0; reg < 16; ++reg) {
@@ -114,6 +116,15 @@ u8 Cia::peek_icr(u64 eclocks) {
 u64 Cia::underflow_due(u8 flag) {
     Timer& timer = flag == kIcrTimerA ? timer_a_ : timer_b_;
     return timer.running.load() == 0 ? kNever : timer.since.load() + timer.count.load() + 1;
+}
+
+void Cia::set_flag_pulses(u64 eclocks, u64 first, u64 period) {
+    busy_.lock();
+    advance_timers(eclocks);
+    flag_next_.store(period == 0 ? kNever : first);
+    flag_period_.store(period);
+    publish_request_due();
+    busy_.unlock();
 }
 
 void Cia::serial_input(u8 value) {
@@ -229,7 +240,9 @@ void Cia::publish_request_due() {
     }
     const u64 a = due_of(timer_a_, kIcrTimerA);
     const u64 b = due_of(timer_b_, kIcrTimerB);
-    request_due_.store(a < b ? a : b);
+    const u64 flag = (interrupt_mask_.load() & kIcrFlag) != 0 ? flag_next_.load() : kNever;
+    const u64 timers = a < b ? a : b;
+    request_due_.store(flag < timers ? flag : timers);
 }
 
 u8 Cia::read_tod(u32 reg, u64 pulses) {
@@ -323,6 +336,19 @@ void Cia::write_control(u32 reg, u8 value, u64 eclocks) {
 void Cia::advance_timers(u64 eclocks) {
     advance(timer_a_, eclocks, (shadow_[CRA].load() & kCrRunMode) != 0, kIcrTimerA);
     advance(timer_b_, eclocks, (shadow_[CRB].load() & kCrRunMode) != 0, kIcrTimerB);
+    advance_flag(eclocks);
+}
+
+// However many pulses passed, the source is pending once and the next
+// pulse is the first after eclocks.
+void Cia::advance_flag(u64 eclocks) {
+    const u64 next = flag_next_.load();
+    const u64 period = flag_period_.load();
+    if (next == kNever || eclocks < next || period == 0) {
+        return;
+    }
+    pending_.fetch_or(kIcrFlag);
+    flag_next_.store(next + ((eclocks - next) / period + 1) * period);
 }
 
 // A continuous timer reloads its latch at every underflow, so the clocks

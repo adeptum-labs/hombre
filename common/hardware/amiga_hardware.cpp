@@ -324,26 +324,28 @@ u64 AmigaHardware::steady_icr(Cia& cia, const VideoNow& video, bool (*keep)(cons
         u16 bit;
         u64 at;
     };
-    Due due[2];
+    Due due[3];
     u32 count = 0;
-    const auto add = [&](u8 bit) {
-        if ((v & bit) != 0) {
-            return;
-        }
-        const u64 at = cia.underflow_due(bit);
-        if (at != Cia::kNever) {
+    const auto add = [&](u8 bit, u64 at) {
+        if ((v & bit) == 0 && at != Cia::kNever) {
             due[count++] = Due{bit, timing_->us_at_eclock(at)};
         }
     };
-    add(Cia::kIcrTimerA);
-    add(Cia::kIcrTimerB);
-    if (count == 2 && due[1].at < due[0].at) {
-        const Due swap = due[0];
-        due[0] = due[1];
-        due[1] = swap;
+    add(Cia::kIcrTimerA, cia.underflow_due(Cia::kIcrTimerA));
+    add(Cia::kIcrTimerB, cia.underflow_due(Cia::kIcrTimerB));
+    add(Cia::kIcrFlag, cia.flag_due());
+    for (u32 i = 1; i < count; ++i) {
+        for (u32 j = i; j > 0 && due[j].at < due[j - 1].at; --j) {
+            const Due swap = due[j];
+            due[j] = due[j - 1];
+            due[j - 1] = swap;
+        }
     }
     for (u32 i = 0; i < count; ++i) {
-        const u16 bits = i == 0 ? due[0].bit : static_cast<u16>(due[0].bit | due[1].bit);
+        u16 bits = 0;
+        for (u32 j = 0; j <= i; ++j) {
+            bits = static_cast<u16>(bits | due[j].bit);
+        }
         for (u16 subset = bits;; subset = static_cast<u16>((subset - 1) & bits)) {
             if ((subset & due[i].bit) != 0 && !keep(ctx, with_ir(v | subset))) {
                 return due[i].at;
@@ -393,7 +395,20 @@ void AmigaHardware::set_chip_memory(u8* base, u32 size) {
 
 void AmigaHardware::set_floppy_image(u32 drive, const u8* image, u32 bytes) {
     custom_.floppies().set_image(drive, image, bytes);
+    follow_index(sample());
     changed();
+}
+
+// The selected drive's index pulses reach CIA-B's FLAG input while it
+// turns a disk, one at every whole revolution of the E clock count.
+void AmigaHardware::follow_index(const VideoNow& video) {
+    if (!custom_.floppies().spinning()) {
+        cia_b_.set_flag_pulses(video.eclocks, Cia::kNever, 0);
+        return;
+    }
+    const u64 revolution = eclock_hz(video.standard) / kFloppyRevolutionsPerSecond;
+    cia_b_.set_flag_pulses(video.eclocks, (video.eclocks / revolution + 1) * revolution,
+                           revolution);
 }
 
 void AmigaHardware::set_left_button(bool pressed) {
@@ -593,6 +608,9 @@ void AmigaHardware::write_byte(u32 addr, u8 value, const VideoNow& video) {
                 custom_.floppies().write_prb(value);
             }
             cia_b_.write(reg, value, video.lines, video.eclocks);
+            if (reg == Cia::PRB) {
+                follow_index(video);
+            }
         }
         changed();
         return;
