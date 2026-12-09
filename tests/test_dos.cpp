@@ -657,6 +657,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::AllocDosObject, 228u);
     CHECK_EQ(dos_lvo::FreeDosObject, 234u);
     CHECK_EQ(dos_lvo::DoPkt, 240u);
+    CHECK_EQ(dos_lvo::ReplyPkt, 258u);
     CHECK_EQ(dos_lvo::SelectInput, 294u);
     CHECK_EQ(dos_lvo::SelectOutput, 300u);
     CHECK_EQ(dos_lvo::FGetC, 306u);
@@ -690,6 +691,8 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::Cli, 492u);
     CHECK_EQ(dos_lvo::CreateNewProc, 498u);
     CHECK_EQ(dos_lvo::RunCommand, 504u);
+    CHECK_EQ(dos_lvo::GetConsoleTask, 510u);
+    CHECK_EQ(dos_lvo::SetConsoleTask, 516u);
     CHECK_EQ(dos_lvo::GetFileSysTask, 522u);
     CHECK_EQ(dos_lvo::SetFileSysTask, 528u);
     CHECK_EQ(dos_lvo::GetArgStr, 534u);
@@ -1254,8 +1257,8 @@ void unknown_vector_ends_the_run() {
     g_lines.clear();
     CHECK_EQ(r.dos(936), ExitReason::Unimplemented);  // CliInitRun
     CHECK(logged("dos: unimplemented LVO -936"));
-    CHECK_EQ(r.dos(258), ExitReason::Unimplemented);  // ReplyPkt
-    CHECK(logged("dos: unimplemented LVO -258"));
+    CHECK_EQ(r.dos(270), ExitReason::Unimplemented);  // LockRecord
+    CHECK(logged("dos: unimplemented LVO -270"));
 }
 
 void commands_that_cannot_run() {
@@ -5497,6 +5500,49 @@ void write_chars_and_get_file_sys_task() {
     CHECK_EQ(r.call(dos_lvo::SetFileSysTask, fake_port), port);
     CHECK_EQ(r.call(dos_lvo::GetFileSysTask), fake_port);
     CHECK_EQ(r.call(dos_lvo::SetFileSysTask, port), fake_port);
+}
+
+void console_task_is_the_process_console_port() {
+    Rig r;
+    const u32 port = r.call(dos_lvo::GetConsoleTask);
+    CHECK_EQ(port, r.get32(r.proc() + pr_ConsoleTask));
+    const u32 fake_port = kData + 0x100;
+    CHECK_EQ(r.call(dos_lvo::SetConsoleTask, fake_port), port);
+    CHECK_EQ(r.get32(r.proc() + pr_ConsoleTask), fake_port);
+    CHECK_EQ(r.call(dos_lvo::GetConsoleTask), fake_port);
+    CHECK_EQ(r.call(dos_lvo::SetConsoleTask, 0), fake_port);
+    CHECK_EQ(r.call(dos_lvo::GetConsoleTask), 0u);
+    CHECK_EQ(r.call(dos_lvo::SetConsoleTask, port), 0u);
+}
+
+// ReplyPkt sends a packet back to the port in its dp_Port with the
+// results set, and leaves the process's own port there, so that replying
+// it again sends it here.
+void reply_pkt_returns_a_packet_to_its_sender() {
+    Rig r;
+    const u32 mine = r.proc() + pr_MsgPort;
+    const u32 msg = kData + 0x700;
+    const u32 packet = msg + MN_SIZE;
+    for (u32 i = 0; i < MN_SIZE + dp_SIZEOF; ++i) {
+        r.put8(msg + i, 0);
+    }
+    r.put32(msg + LN_NAME, packet);
+    r.put32(packet + dp_Link, msg);
+    r.put32(packet + dp_Port, mine);
+    r.call(dos_lvo::ReplyPkt, packet, 7, 9);
+    CHECK_EQ(r.get32(packet + dp_Res1), 7u);
+    CHECK_EQ(r.get32(packet + dp_Res2), 9u);
+    CHECK_EQ(r.get32(packet + dp_Port), mine);
+    CHECK_EQ(r.get32(msg + mn_ReplyPort), mine);
+    // It arrived at the port it came from, here the process's own, and
+    // WaitPkt finds it.
+    CHECK_EQ(r.call(dos_lvo::WaitPkt), packet);
+    CHECK_EQ(r.io_err(), 9u);
+    // A packet without a message is left alone.
+    r.put32(packet + dp_Link, 0);
+    r.put32(packet + dp_Res1, 3);
+    r.call(dos_lvo::ReplyPkt, packet, 7, 9);
+    CHECK_EQ(r.get32(packet + dp_Res1), 3u);
 }
 
 void exall_honours_match_string() {
@@ -10539,6 +10585,8 @@ int main() {
     exall_honours_match_string();
     dopkt_disk_info_and_unknown_action();
     write_chars_and_get_file_sys_task();
+    console_task_is_the_process_console_port();
+    reply_pkt_returns_a_packet_to_its_sender();
     date_stamp_uses_the_clock();
     date_to_str_and_str_to_date();
     compare_dates_sign();

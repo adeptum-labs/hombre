@@ -4943,6 +4943,22 @@ struct DosOps {
         select(m, of(ctx), pr_FileSystemTask);
     }
 
+    // GetConsoleTask: the process's console handler port, which Open("*")
+    // opens.
+    static void get_console_task(void* ctx, Machine& m) {
+        Dos& d = of(ctx);
+        Bus b(m);
+        const u32 port = b.r32(d.cur().process + pr_ConsoleTask);
+        if (b.ok()) {
+            native::set_result(m, port);
+        }
+    }
+
+    // SetConsoleTask(port D1): the old console port comes back.
+    static void set_console_task(void* ctx, Machine& m) {
+        select(m, of(ctx), pr_ConsoleTask);
+    }
+
     static void max_cli(void* ctx, Machine& m) {
         Dos& d = of(ctx);
         u32 highest = 0;
@@ -8769,6 +8785,29 @@ struct DosOps {
         run_packet(of(ctx), m, m.cpu.d[1], m.cpu.d[2], m.cpu.d[3]);
     }
 
+    // ReplyPkt(packet D1, result 1 D2, result 2 D3): the packet goes back to
+    // the port it came from with the results set, and the process's own
+    // port takes its place in dp_Port, so that replying it again sends it
+    // here.
+    static void reply_pkt(void* ctx, Machine& m) {
+        Dos& d = of(ctx);
+        Bus b(m);
+        const u32 packet = m.cpu.d[1];
+        const u32 message = b.r32(packet + dp_Link);
+        const u32 to = b.r32(packet + dp_Port);
+        const u32 mine = d.cur().process + pr_MsgPort;
+        if (!b.ok() || message == 0) {
+            return;
+        }
+        b.w32(packet + dp_Res1, m.cpu.d[2]);
+        b.w32(packet + dp_Res2, m.cpu.d[3]);
+        b.w32(packet + dp_Port, mine);
+        b.w32(message + mn_ReplyPort, mine);
+        if (b.ok() && to != 0) {
+            d.exec_->post_message(to, message);
+        }
+    }
+
     // Does a packet at once and sends its message back to the reply port.
     static void run_packet(Dos& d, Machine& m, u32 packet, u32 port, u32 reply) {
         Bus b(m);
@@ -10290,6 +10329,8 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::Cli, DosOps::cli, "Cli"},
     {dos_lvo::CreateNewProc, DosOps::create_new_proc, "CreateNewProc"},
     {dos_lvo::RunCommand, DosOps::run_command_native, "RunCommand"},
+    {dos_lvo::GetConsoleTask, DosOps::get_console_task, "GetConsoleTask"},
+    {dos_lvo::SetConsoleTask, DosOps::set_console_task, "SetConsoleTask"},
     {dos_lvo::GetFileSysTask, DosOps::get_file_sys_task, "GetFileSysTask"},
     {dos_lvo::SetFileSysTask, DosOps::set_file_sys_task, "SetFileSysTask"},
     {dos_lvo::GetArgStr, DosOps::get_arg_str, "GetArgStr"},
@@ -10302,6 +10343,7 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::GetProgramName, DosOps::get_program_name, "GetProgramName"},
     {dos_lvo::SendPkt, DosOps::send_pkt, "SendPkt"},
     {dos_lvo::WaitPkt, DosOps::wait_pkt, "WaitPkt"},
+    {dos_lvo::ReplyPkt, DosOps::reply_pkt, "ReplyPkt"},
     {dos_lvo::SetProgramDir, DosOps::set_program_dir, "SetProgramDir"},
     {dos_lvo::GetProgramDir, DosOps::get_program_dir, "GetProgramDir"},
     {dos_lvo::SetPrompt, DosOps::set_prompt, "SetPrompt"},
