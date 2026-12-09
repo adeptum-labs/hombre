@@ -253,9 +253,20 @@ public:
     u64 blit_end_us() { return blit_end_us_.load(); }
     // Raises BLIT for a processor's blit whose time has passed: the blit
     // is done in memory as BLTSIZE is written, and its request comes as the
-    // chips would end it, whatever INTREQ was written meanwhile. From any
-    // processor.
+    // chips would end it, whatever INTREQ was written meanwhile. A register
+    // read raises it, and so does the interrupt that delivers it: until then
+    // it shows only among the requests, as blit_request_due has it, so that
+    // a handler that starts the next blit and acknowledges the last one
+    // keeps the new request however long the host took in between. From
+    // any processor.
     void poll_blit(u64 now_us);
+    // BLIT while a processor's blit has ended by now_us and its request is
+    // not raised yet, else 0.
+    u16 blit_request_due(u64 now_us) {
+        return blit_request_.load_acquire() != 0 && now_us >= blit_end_us_.load_acquire()
+                   ? kBlitterInterrupt
+                   : 0;
+    }
     // When the processor's blit under way raises BLIT, ~0 for none.
     u64 blit_request_us() {
         return blit_request_.load_acquire() != 0 ? blit_end_us_.load_acquire() : ~0ull;

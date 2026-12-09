@@ -739,6 +739,19 @@ void a_cpu_blit_requests_blit_as_it_ends() {
     now = r.timing.at(r.clock.now);
     CHECK_EQ(r.hardware.interrupt_requests(now), 0);
     CHECK_EQ(r.hardware.next_timed_request_us(now), ~0ull);
+    // Past its end the request shows, but only a read or the interrupt
+    // that delivers it raises it: an acknowledge that the host's own delay
+    // put after the end, with neither between, leaves it.
+    start_cpu_blit(r, 0x0FCA, 18, 2);
+    r.clock.now = 30041;
+    now = r.timing.at(r.clock.now);
+    CHECK_EQ(r.hardware.interrupt_requests(now), CustomChips::kBlitterInterrupt);
+    r.hardware.write(0xDFF09C, 2, CustomChips::kBlitterInterrupt);
+    CHECK_EQ(r.hardware.interrupt_requests(now), CustomChips::kBlitterInterrupt);
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kBlitterInterrupt,
+             static_cast<u32>(CustomChips::kBlitterInterrupt));
+    r.hardware.write(0xDFF09C, 2, CustomChips::kBlitterInterrupt);
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0);
 }
 
 // A program's interrupts given back: INTENA as it was before, CIA-B with

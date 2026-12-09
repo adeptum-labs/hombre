@@ -457,13 +457,12 @@ u16 AmigaHardware::interrupt_requests(const VideoNow& video) {
 }
 
 u16 AmigaHardware::requests_with(const VideoNow& video, u16 intena) {
-    // A handler waits for DSKBLK or BLIT without reading any register.
+    // A handler waits for DSKBLK without reading any register.
     custom_.poll_disk_dma(video.now_us);
-    custom_.poll_blit(video.now_us);
     if ((intena & CustomChips::kMasterEnable) == 0) {
         return 0;
     }
-    u16 pending = custom_.intreq();
+    u16 pending = custom_.intreq() | custom_.blit_request_due(video.now_us);
     if (custom_.vertical_blank_pending(video.frames)) {
         pending |= CustomChips::kVerticalBlank;
     }

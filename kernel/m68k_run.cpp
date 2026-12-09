@@ -2359,6 +2359,10 @@ void take_program_interrupt(void*) {
             if (level == 3 && (requests & CustomChips::kVerticalBlank) != 0) {
                 amiga_hardware.custom().take_vertical_blank(now.frames);
             }
+            if (level == 3) {
+                // The handler sees the blit's request it was entered for.
+                amiga_hardware.custom().poll_blit(now.now_us);
+            }
             return;
         }
     }
