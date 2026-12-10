@@ -34,6 +34,11 @@
 # --smp <n>[,<option>...] gives the machine n processors, as -smp does to
 # QEMU; for example --smp 4,maxcpus=8 lists eight processors but enables four.
 #
+# --net gives the machine a virtio network card on QEMU's user-mode network,
+# in PCI slot 0x9, in place of the card it otherwise has:
+# -nic none -netdev user,id=net0 -device
+# virtio-net-pci,disable-legacy=on,netdev=net0,addr=0x9,mac=52:54:00:12:34:56.
+#
 # build/disk.img (made by make disk-image) is attached as a read-only
 # virtio-blk drive. --disk <file> attaches a copy of that file padded to
 # whole sectors instead, and --no-disk attaches no drive.
@@ -80,6 +85,13 @@
 # --usb-kbd: unless another option asks for the xHCI keyboard, --keys and
 # --no-startup type on the PS/2 keyboard.
 #
+# --boot-usb implies --usb-kbd and boots the boot image, whichever --bios,
+# --no-kernel or --image picks, from a USB stick instead of the snapshot
+# drive: a copy of it, $build_dir/boot-check-boot-stick.img, is attached
+# writable on the xHCI controller, as usb-storage with bootindex 0, and stays
+# after the run. --boot-usb-file <file> copies <file> instead of the boot
+# image.
+#
 # --after <marker> counts the markers only where they show up after the
 # first line that holds <marker>: --after "warm: restart" checks what the
 # kernel logs once more after a restart. Given again, each one is looked
@@ -112,7 +124,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net] [--boot-usb | --boot-usb-file <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -145,6 +157,9 @@ usb_storage=
 usb_storage_block=
 usb_storage_ehci=
 usb_ehci=false
+boot_usb=false
+boot_usb_file=
+net=false
 hmp_markers=()
 hmp_commands=()
 # --keys and --no-startup want a keyboard: the xHCI one unless an EHCI stick
@@ -204,6 +219,18 @@ while [[ ${1:-} == --* ]]; do
             shift
             ;;
         --usb-ehci) usb_ehci=true ;;
+        --net) net=true ;;
+        --boot-usb)
+            usb_kbd=true
+            boot_usb=true
+            ;;
+        --boot-usb-file)
+            [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
+            usb_kbd=true
+            boot_usb=true
+            boot_usb_file=$2
+            shift
+            ;;
         --hmp-after)
             [[ $# -ge 3 && $2 != --* && -n $2 && -n $3 ]] || { echo "$usage" >&2; exit 2; }
             hmp_markers+=("$2")
@@ -337,8 +364,29 @@ if [[ $vram == true ]]; then
                -vga none -nic none -device VGA,vgamem_mb=64,addr=0x1)
 fi
 
+# The network card sits in PCI slot 0x9; -nic none keeps the machine from
+# adding one of its own beside it.
+net_args=()
+if [[ $net == true ]]; then
+    net_args=(-nic none -netdev user,id=net0
+              -device virtio-net-pci,disable-legacy=on,netdev=net0,addr=0x9,mac=52:54:00:12:34:56)
+fi
+
 image=$build_dir/$image_name
-[[ -f $image ]] || { echo "missing $image (run make image, image-nokernel, image-bios or image-fault<n>)" >&2; exit 1; }
+if [[ -n $boot_usb_file ]]; then
+    [[ -f $boot_usb_file ]] || { echo "missing boot image $boot_usb_file" >&2; exit 1; }
+else
+    [[ -f $image ]] || { echo "missing $image (run make image, image-nokernel, image-bios or image-fault<n>)" >&2; exit 1; }
+fi
+# --boot-usb boots from a USB stick instead of the snapshot drive; the copy
+# is writable, so what the boot writes stays in it.
+boot_args=(-drive "format=raw,snapshot=on,file=$image")
+if [[ $boot_usb == true ]]; then
+    boot_stick=$build_dir/boot-check-boot-stick.img
+    cp -- "${boot_usb_file:-$image}" "$boot_stick"
+    boot_args=(-drive "if=none,id=bootstick,format=raw,file=${boot_stick//,/,,}")
+    usb_args+=(-device usb-storage,id=bootstick,bus=xhci.0,drive=bootstick,bootindex=0)
+fi
 
 disk_args=()
 case $disk_mode in
@@ -439,9 +487,9 @@ fi
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
 qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine$machine_options" -m 1G \
-    "${smp_args[@]}" "${vga_args[@]}" -display none -no-reboot -serial "file:$serial_log" \
+    "${smp_args[@]}" "${vga_args[@]}" "${net_args[@]}" -display none -no-reboot -serial "file:$serial_log" \
     "${firmware_args[@]}" \
-    -drive format=raw,snapshot=on,file="$image" "${disk_args[@]}" "${usb_args[@]}" \
+    "${boot_args[@]}" "${disk_args[@]}" "${usb_args[@]}" \
     "${sound_args[@]}" "${monitor_args[@]}" &
 qemu_pid=$!
 trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true; rm -f "$monitor_socket" "$qmp_socket" "$ovmf_vars"' EXIT

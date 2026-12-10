@@ -472,6 +472,8 @@ $(foreach n,$(FAULT_TESTS),$(eval $(call FAULT_VARIANT,$(n))))
 # error while the firmware is still in 32-bit mode.
 # The boot image opens as a snapshot and the firmware variables are run's
 # own, so a boot check can run beside it.
+# The machine gets a virtio network card on QEMU's user-mode network, in
+# place of the card it would otherwise have.
 # AUDIODEV is QEMU's sound backend for the HD Audio controller: pa
 # (PulseAudio and PipeWire), alsa, sdl, or none for silence.
 AUDIODEV ?= pa
@@ -518,6 +520,7 @@ run: image disk-image
 	    -drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS-run.fd \
 	    -drive format=raw,snapshot=on,file=$(IMAGE) \
 	    $$extra "$$@" \
+	    -nic none -netdev user,id=net0 -device virtio-net-pci,disable-legacy=on,netdev=net0 \
 	    -device qemu-xhci -device usb-kbd -device usb-mouse \
 	    -audiodev $(AUDIODEV),id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0
 
