@@ -28,6 +28,7 @@
 #include "net/sockets_internal.hpp"
 
 #include <lwip/mem.h>
+#include <lwip/priv/tcp_priv.h>
 #include <lwip/stats.h>
 #include <lwip/tcp.h>
 
@@ -153,6 +154,47 @@ void a_writable_socket_takes_part_of_a_long_write(SocketsRig& rig) {
     sock::release(client);
     sock::release(listener);
     rig.pump(1);
+    CHECK_EQ(lwip_failures(), 0u);
+}
+
+// The bytes lwIP still holds for connections that no socket owns any more.
+u32 held_for_closed_connections() {
+    const sock::detail::Locked locked;
+    u32 held = 0;
+    for (const tcp_pcb* pcb = tcp_active_pcbs; pcb != nullptr; pcb = pcb->next) {
+        if (pcb->callback_arg == nullptr && (pcb->flags & TF_RXCLOSED) != 0) {
+            held += TCP_SND_BUF - pcb->snd_buf;
+        }
+    }
+    return held;
+}
+
+// A closed socket goes on sending what it had queued. A peer that reads
+// nothing keeps that in the heap for as long as it likes, so what all closed
+// sockets may hold together is bounded, or one program takes the heap.
+void closed_sockets_hold_a_bounded_amount(SocketsRig& rig) {
+    constexpr u32 kRounds = 20;
+    const sock::Handle listener = open_listener(4102, 4);
+    sock::Handle peers[kRounds];
+    static u8 data[4096];
+    for (sock::Handle& peer : peers) {
+        const sock::Handle client = connect_client(4102);
+        rig.pump(1);
+        peer = accept_one(listener);
+        u32 sent = 0;
+        for (u32 i = 0; i < 64 && sock::send(client, data, sizeof data, sent) == 0; ++i) {
+            rig.pump(1);
+        }
+        sock::release(client);
+    }
+    CHECK(held_for_closed_connections() != 0);
+    CHECK(held_for_closed_connections() <= sock::kClosedHoldBytes);
+
+    for (const sock::Handle& peer : peers) {
+        sock::release(peer);
+    }
+    sock::release(listener);
+    rig.pump(10);
     CHECK_EQ(lwip_failures(), 0u);
 }
 
@@ -571,6 +613,7 @@ int main() {
     SocketsRig rig;
     a_stream_connects_over_loopback(rig);
     a_writable_socket_takes_part_of_a_long_write(rig);
+    closed_sockets_hold_a_bounded_amount(rig);
     data_flows_both_ways(rig);
     a_peer_cannot_overrun_the_receive_ring(rig);
     closing_gives_the_peer_end_of_file(rig);

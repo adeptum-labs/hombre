@@ -375,6 +375,29 @@ void close_stream(Record& r, bool abort) {
     }
 }
 
+// A closed connection goes on sending what it had queued, in memory the send
+// budget no longer counts, and a peer that takes nothing keeps it there for
+// good. Past the bound the oldest are reset.
+void bound_closed_connections() {
+    for (;;) {
+        u32 held = 0;
+        tcp_pcb* oldest = nullptr;
+        // lwIP puts a new connection first, so the last one found is oldest.
+        for (tcp_pcb* pcb = tcp_active_pcbs; pcb != nullptr; pcb = pcb->next) {
+            const u32 queued = TCP_SND_BUF - pcb->snd_buf;
+            if (pcb->callback_arg == nullptr && (pcb->flags & TF_RXCLOSED) != 0 &&
+                queued != 0) {
+                held += queued;
+                oldest = pcb;
+            }
+        }
+        if (held <= kClosedHoldBytes) {
+            return;
+        }
+        tcp_abort(oldest);
+    }
+}
+
 void destroy(Record& r) {
     // Connections nobody accepted go with their listener.
     for (u32 i = 0; i < r.accept_count; ++i) {
@@ -385,6 +408,7 @@ void destroy(Record& r) {
     }
     if (r.kind == Kind::Stream) {
         close_stream(r, r.linger_on != 0 && r.linger_secs == 0);
+        bound_closed_connections();
     } else {
         detail::udp_close(r);
     }

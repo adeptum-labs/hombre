@@ -39,6 +39,8 @@ inline constexpr u32 kMaxBacklog = 16;
 inline constexpr u32 kMaxLookups = 8;
 inline constexpr u32 kHeapReserveBytes = 262144;
 inline constexpr u32 kSendBudgetBytes = 1048576;
+// What closed sockets may still hold, waiting for their peers to take it.
+inline constexpr u32 kClosedHoldBytes = 262144;
 inline constexpr u16 kReservedTcpPort = 7464;
 inline constexpr u16 kReservedUdpPorts[] = {67, 68};
 
