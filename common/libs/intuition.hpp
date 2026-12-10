@@ -1458,6 +1458,8 @@ private:
     // The next gadget of the window's tab cycle after from, or with back
     // the one before it, becomes the active one.
     void cycle_tab(native::Bus& b, u32 window, u32 from, bool back);
+    // That gadget, 0 when there is none but from.
+    u32 tab_target(native::Bus& b, u32 window, u32 from, bool back);
     // A method to the active gadget c; while one runs, drop_custom_gadget
     // only lets the gadget go and keeps its GadgetInfo and InputEvent for
     // the calls still using them.
@@ -1594,6 +1596,16 @@ private:
     // GadgetInfos and InputEvents of gadgets let go meanwhile.
     u32 custom_calls_ = 0;
     std::vector<ActiveCustom> custom_stale_;
+    // While cycle_tab runs, the request of a gadget it made active that
+    // passed the input on again.
+    struct TabRequest {
+        u32 window = 0;
+        u32 from = 0;
+        bool back = false;
+        bool pending = false;
+    };
+    bool tab_cycling_ = false;
+    TabRequest tab_next_;
     // The input queue and the task that takes it.
     InputItem input_queue_[kInputQueue]{};
     u32 input_head_ = 0;

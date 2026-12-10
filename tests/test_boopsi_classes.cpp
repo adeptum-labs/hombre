@@ -1152,6 +1152,52 @@ void strgclass_tab_cycles_and_esc_and_clicks_end_it() {
     CHECK(typed(r, window).ups == std::vector<u32>{0x0D});
 }
 
+// A gadget that passes the input on as soon as it gets it, a thousand
+// times at most, counting each GM_GOACTIVE.
+struct Passer {
+    Boopsi* boopsi = nullptr;
+    u32 go_active = 0;
+};
+
+u32 passer_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    Passer& passer = *static_cast<Passer*>(ctx);
+    native::Bus b(*g_machine);
+    if (b.r32(msg) == GM_GOACTIVE) {
+        ++passer.go_active;
+        return passer.go_active < 1000 ? GMR_NOREUSE | GMR_NEXTACTIVE : GMR_MEACTIVE;
+    }
+    return passer.boopsi->call_super(cl, object, msg);
+}
+
+// Gadgets of the tab cycle that each pass the input on at once get it
+// once each, and then none has it.
+void gadgets_passing_the_input_round_each_get_it_once() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    Passer passer;
+    passer.boopsi = &bo;
+    const u32 cl = bo.make_native_class("passgclass", bo.gadget_class(), 0, passer_dispatch,
+                                        &passer);
+    CHECK(cl != 0);
+    const u32 window = open_window(r, 0);
+    const u32 first = bo.new_object(cl, 0, r.tags(kTagList, {{GA_Left, 20}, {GA_Top, 20},
+                                                            {GA_Width, 30}, {GA_Height, 12},
+                                                            {GA_TabCycle, 1}, {TAG_DONE, 0}}));
+    const u32 second = bo.new_object(cl, 0, r.tags(kTagList, {{GA_Left, 20}, {GA_Top, 40},
+                                                             {GA_Width, 30}, {GA_Height, 12},
+                                                             {GA_TabCycle, 1}, {TAG_DONE, 0}}));
+    CHECK((r.get16(second + gg_Flags) & GFLG_TABCYCLE) != 0);
+    add_gadget(r, window, first);
+    add_gadget(r, window, second);
+    r.cpu().a[0] = first;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ActivateGadget), 0u);
+    CHECK_EQ(passer.go_active, 3u);
+    CHECK(!r.intuition.gadget_has_keys());
+}
+
 // The index of the first method of seen equal to method from at on, or
 // the count when there is none.
 usize first_of(const Seen& seen, u32 method, usize from = 0) {
@@ -1859,6 +1905,7 @@ int main() {
     an_integer_strgclass_ends_with_its_number();
     strgclass_counts_the_text_its_buffer_holds();
     strgclass_tab_cycles_and_esc_and_clicks_end_it();
+    gadgets_passing_the_input_round_each_get_it_once();
     a_gadget_is_laid_out_before_it_is_drawn_and_once_per_resize();
     a_68000_model_subclass_sees_the_loop_during_a_broadcast();
     a_native_class_over_a_68000_superclass();

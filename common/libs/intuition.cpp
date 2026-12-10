@@ -10874,13 +10874,42 @@ bool Intuition::activate_custom(Bus& b, u32 window, u32 gadget) {
     return custom_.gadget == gadget;
 }
 
+// A gadget made active here that passes the input on at once asks again
+// while this runs: its request is taken by the same loop, not nested, and
+// no gadget is tried twice, so that gadgets passing the input round
+// among themselves end.
+void Intuition::cycle_tab(Bus& b, u32 window, u32 from, bool back) {
+    if (tab_cycling_) {
+        tab_next_ = TabRequest{window, from, back, true};
+        return;
+    }
+    tab_cycling_ = true;
+    std::vector<u32> tried;
+    for (TabRequest request{window, from, back, true}; request.pending;) {
+        tab_next_ = TabRequest{};
+        const u32 to = tab_target(b, request.window, request.from, request.back);
+        if (to == 0 || std::find(tried.begin(), tried.end(), to) != tried.end()) {
+            break;
+        }
+        tried.push_back(to);
+        if ((b.r16(to + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK) == ndk::GTYP_STRGADGET) {
+            activate_string(to, request.window);
+        } else {
+            activate_custom(b, request.window, to);
+        }
+        request = tab_next_;
+    }
+    tab_next_ = TabRequest{};
+    tab_cycling_ = false;
+}
+
 // The gadgets of the tab cycle are those with GFLG_TABCYCLE that are not
 // disabled, string gadgets and BOOPSI ones, in the order of the window's
 // list, the first following the last.
-void Intuition::cycle_tab(Bus& b, u32 window, u32 from, bool back) {
+u32 Intuition::tab_target(Bus& b, u32 window, u32 from, bool back) {
     const WindowView w = load_window(b, window);
     if (!w.ok || !window_open(window)) {
-        return;
+        return 0;
     }
     std::vector<u32> cycle;
     usize from_at = 0;
@@ -10891,7 +10920,7 @@ void Intuition::cycle_tab(Bus& b, u32 window, u32 from, bool back) {
         const u32 type = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
         const u32 next = b.r32(gadget + ndk::gg_NextGadget);
         if (!b.ok()) {
-            return;
+            return 0;
         }
         if (gadget == from) {
             from_at = cycle.size();
@@ -10909,18 +10938,11 @@ void Intuition::cycle_tab(Bus& b, u32 window, u32 from, bool back) {
         gadget = next;
     }
     if (cycle.empty()) {
-        return;
+        return 0;
     }
     const usize n = cycle.size();
     const usize to = back ? (from_at + n - 1) % n : (from_at + (from_in ? 1 : 0)) % n;
-    if (cycle[to] == from) {
-        return;
-    }
-    if ((b.r16(cycle[to] + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK) == ndk::GTYP_STRGADGET) {
-        activate_string(cycle[to], window);
-    } else {
-        activate_custom(b, window, cycle[to]);
-    }
+    return cycle[to] != from ? cycle[to] : 0;
 }
 
 void Intuition::layout_gadgets(Bus& b, u32 window, u32 first, u32 max_count, bool initial) {
