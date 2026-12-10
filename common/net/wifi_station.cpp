@@ -83,6 +83,7 @@ constexpr u64 kRetryUs[] = {2 * kSecondUs, 5 * kSecondUs, 10 * kSecondUs, 30 * k
 constexpr u32 kRetrySteps = sizeof(kRetryUs) / sizeof(kRetryUs[0]);
 constexpr u64 kRetryLastUs = 60 * kSecondUs;
 constexpr u32 kWrongPasswordHandshakes = 2;
+constexpr u64 kWrongPasswordRetryUs = 60'000'000;
 constexpr u32 kLinkMbps = 54;
 constexpr u32 kHexPskDigits = 64;
 
@@ -408,9 +409,17 @@ void Station::poll() {
     case Phase::Connected:
         connected_step();
         break;
+    case Phase::WrongPassword:
+        // Anyone can send the disconnect that looks like a refused password,
+        // so one more try is made now and then.
+        if (now_us_ >= password_retry_us_) {
+            bad_handshakes_ = kWrongPasswordHandshakes - 1;
+            enter_searching(0, true);
+            break;
+        }
+        [[fallthrough]];
     case Phase::Idle:
     case Phase::Deriving:
-    case Phase::WrongPassword:
     case Phase::Unsupported:
         if (scan_requested_ && !scanning_) {
             start_scan(false);
@@ -1016,6 +1025,7 @@ bool Station::count_failed_handshake() {
         return false;
     }
     phase_ = Phase::WrongPassword;
+    password_retry_us_ = now_us_ + kWrongPasswordRetryUs;
     log(Line().text("wifi: wrong password for ").ssid(wanted_).text("?").finish());
     return true;
 }

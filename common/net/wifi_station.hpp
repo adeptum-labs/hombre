@@ -198,6 +198,7 @@ private:
     bool m3_seen_ = false;
     bool mic_failed_ = false;
     u32 bad_handshakes_ = 0;
+    u64 password_retry_us_ = 0;
 
     // Entropy for the SNonce.
     crypto::Sha1 pool_{};

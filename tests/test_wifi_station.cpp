@@ -527,9 +527,16 @@ void a_wrong_password_stops_the_joining() {
     CHECK(!rig->station.link().up);
     const u32 associations = ap.associations();
     CHECK_EQ(associations, 2u);
-    rig->step(60000);
+    rig->step(30000);
     CHECK_EQ(ap.associations(), associations);
     CHECK_EQ(rig->state(), WifiState::WrongPassword);
+
+    // One more try after a minute, and back to rest when it fails too.
+    CHECK(rig->run_until(45000, [&ap, associations] {
+        return ap.associations() == associations + 1;
+    }));
+    CHECK(rig->run_until(10000, [rig] { return rig->state() == WifiState::WrongPassword; }));
+    CHECK_EQ(ap.associations(), associations + 1);
     delete rig;
 }
 
