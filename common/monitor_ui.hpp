@@ -1284,7 +1284,7 @@ inline void MonitorUi::add_tabs(MonitorView& view) {
 // and the warning.
 inline void MonitorUi::layout_settings(MonitorView& view, const MonitorSnapshot& snapshot) {
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
-        copy_into(part->text, "System Monitor");
+        copy_into(part->text, "System");
     }
     const Rect close = chrome::close_button_box();
     const Rect window = window_box();
@@ -1344,7 +1344,7 @@ inline void MonitorUi::layout_settings(MonitorView& view, const MonitorSnapshot&
 // The Network tab: the wired page, then the tabs.
 inline void MonitorUi::layout_network(MonitorView& view, const MonitorSnapshot& snapshot) {
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
-        copy_into(part->text, "System Monitor");
+        copy_into(part->text, "System");
     }
     const Rect close = chrome::close_button_box();
     const Rect window = window_box();
@@ -1596,7 +1596,7 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
     }
     const Rect window = window_box();
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window)) {
-        copy_into(part->text, "System Monitor");
+        copy_into(part->text, "System");
     }
     const Rect close = chrome::close_button_box();
     if (MonitorPart* part =
