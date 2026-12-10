@@ -30,7 +30,9 @@
 // Loops that only wait: a program that polls the beam, a hardware port or a
 // flag another task sets runs a test and a branch back to it until the test
 // comes out differently. Such a loop is recognised from the two instructions
-// alone, and its outcome can be worked out without running it.
+// alone, and its outcome can be worked out without running it. A word or long
+// operand at an odd address keeps a loop from being recognised; a 68020 reads
+// it, so there the refusal is only conservative.
 
 namespace hombre::m68k {
 
@@ -358,9 +360,11 @@ inline u32 sub_ccr(u32 d, u32 s, u32 r, u32 msb) {
 
 }
 
-// Whether the code at pc, decoded from code with the address mask, makes a
-// longer loop that only waits, which out then describes.
-inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleRun& out) {
+// Whether the code at pc, decoded from code with the address mask for the
+// processor model, makes a longer loop that only waits, which out then
+// describes.
+inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleRun& out,
+                        CpuModel model = CpuModel::M68000) {
     out = IdleRun{};
     out.pc = pc;
     u32 at = pc;
@@ -369,7 +373,7 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
     bool closed = false;
     while (out.count < kIdleRunInsns && !closed) {
         Insn in{};
-        if (!decode(code, at & address_mask, in)) {
+        if (!decode(code, at & address_mask, in, model)) {
             return false;
         }
         const u32 next = at + 2u * in.words;
@@ -819,14 +823,15 @@ inline bool call_step(const Insn& in) {
 }
 
 // Whether the code at pc makes a loop of its own straight line that calls a
-// subroutine and branches back to pc; end is then the address right after
-// that branch.
-inline bool idle_call_loop_at(const GuestMemory& code, u32 pc, u32 address_mask, u32& end) {
+// subroutine and branches back to pc, decoded for the processor model; end is
+// then the address right after that branch.
+inline bool idle_call_loop_at(const GuestMemory& code, u32 pc, u32 address_mask, u32& end,
+                              CpuModel model = CpuModel::M68000) {
     u32 at = pc;
     bool calls = false;
     for (u32 i = 0; i < kIdleCallScan; ++i) {
         Insn in{};
-        if (!decode(code, at & address_mask, in) || !detail::call_step(in) ||
+        if (!decode(code, at & address_mask, in, model) || !detail::call_step(in) ||
             in.op == Op::RTS || in.op == Op::JMP) {
             return false;
         }
@@ -856,7 +861,7 @@ inline bool idle_call_loop_at(const GuestMemory& code, u32 pc, u32 address_mask,
 // anything else, a turn that leaves the loop included.
 template <typename Read>
 IdleTurn idle_call_turn(const GuestMemory& code, const CpuState& cpu, u32 address_mask,
-                        Read&& read) {
+                        Read&& read, CpuModel model = CpuModel::M68000) {
     u32 d[8];
     u32 a[8];
     for (u32 r = 0; r < 8; ++r) {
@@ -926,7 +931,7 @@ IdleTurn idle_call_turn(const GuestMemory& code, const CpuState& cpu, u32 addres
             return ccr == (cpu.sr & 0x1F) ? IdleTurn::Round : IdleTurn::Unknown;
         }
         Insn in{};
-        if (!decode(code, pc & address_mask, in) || !detail::call_step(in)) {
+        if (!decode(code, pc & address_mask, in, model) || !detail::call_step(in)) {
             return IdleTurn::Unknown;
         }
         const u32 next = pc + 2u * in.words;

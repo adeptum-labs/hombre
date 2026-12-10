@@ -428,6 +428,29 @@ void a_branch_to_itself_is_a_wait() {
     CHECK(!run_recognised({0x67FE}));
 }
 
+// The branch back is a long one, which only a 68020 decodes.
+void long_branch_loops_wait_on_a_68020() {
+    std::vector<u8> bytes(0x2000);
+    u32 at = kAt;
+    for (u16 word : {0x4A90u, 0x67FFu, 0xFFFFu, 0xFFFCu}) {
+        bytes[at++] = static_cast<u8>(word >> 8);
+        bytes[at++] = static_cast<u8>(word);
+    }
+    const GuestMemory memory{bytes.data(), static_cast<u32>(bytes.size())};
+    IdleRun run{};
+    CHECK(idle_run_at(memory, kAt, kNoMask, run, CpuModel::M68020));
+    CHECK_EQ(run.count, 2u);
+    CHECK_EQ(run.end, kAt + 8);
+    IdleRun other{};
+    CHECK(!idle_run_at(memory, kAt, kNoMask, other));
+    Insn test{};
+    Insn branch{};
+    CHECK(decode(memory, kAt, test, CpuModel::M68020));
+    CHECK(decode(memory, kAt + 2, branch, CpuModel::M68020));
+    IdleLoop loop{};
+    CHECK(idle_loop_of(kAt, test, branch, kAt + 2, loop));
+}
+
 void a_turn_whose_reads_are_not_plain_has_no_known_outcome() {
     TurnMemory memory;
     CpuState cpu{};
@@ -746,6 +769,7 @@ int main() {
     a_bit_test_leaves_the_other_flags();
     loops_that_carry_or_change_more_are_not_long_waits();
     a_branch_to_itself_is_a_wait();
+    long_branch_loops_wait_on_a_68020();
     a_turn_whose_reads_are_not_plain_has_no_known_outcome();
     a_compare_with_an_immediate_is_a_wait();
     a_wait_for_a_beam_line_is_a_wait();

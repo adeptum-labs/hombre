@@ -3336,12 +3336,12 @@ const u8* Jit::translate(u32 pc, u32& slot) {
             waits = true;
         } else if (ended && count <= kIdleRunInsns &&
                    (last.op == Op::Bcc || last.op == Op::BRA) &&
-                   idle_run_at(fetch_mem, pc, address_mask_, found.run)) {
+                   idle_run_at(fetch_mem, pc, address_mask_, found.run, model_)) {
             found.end = found.run.end;
             found.longer = true;
             waits = true;
         } else if (ended && (last.op == Op::BSR || last.op == Op::JSR) &&
-                   idle_call_loop_at(fetch_mem, pc, address_mask_, found.end)) {
+                   idle_call_loop_at(fetch_mem, pc, address_mask_, found.end, model_)) {
             found.calls = true;
             waits = true;
         }
@@ -4044,6 +4044,7 @@ struct CallProbe {
     u32 bytes;
     u32 value;
     bool reads_memory;
+    CpuModel model;
 };
 
 // One turn; one that has not yet learnt which hardware it reads stops at
@@ -4072,7 +4073,7 @@ IdleTurn call_turn(CallProbe& p) {
         return bytes == 1   ? p.mem->read8(address, out)
                : bytes == 2 ? p.mem->read16(address, out)
                             : p.mem->read32(address, out);
-    });
+    }, p.model);
 }
 
 }
@@ -4089,7 +4090,7 @@ bool Jit::idle_wait_calls(Core& core, u32 slot, const u8* code, const IdleEntry&
         return false;
     }
     CallProbe probe{&cpu, &machine_->mem, &hardware_, address_mask_, window_,
-                    false, 0, 0, 0, false};
+                    false, 0, 0, 0, false, model_};
     u64 until = ~0ull;
     if (call_turn(probe) != IdleTurn::Round) {
         if (!probe.known || hardware_.steady_while == nullptr) {
