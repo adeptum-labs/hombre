@@ -1,0 +1,97 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later AND ISC
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+/*
+ * Ported from OpenBSD sys/dev/pci/if_iwn.c 1.264.
+ *
+ * Copyright (c) 2007-2010 Damien Bergamini <damien.bergamini@free.fr>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#pragma once
+
+#include "../types.hpp"
+#include "iwn4965_regs.hpp"
+#include "wifi_radio.hpp"
+#include "wifi_types.hpp"
+
+namespace hombre::net::iwn {
+
+// One 4 KiB receive buffer as the card filled it: an 8-byte descriptor
+// followed by its payload.
+struct RxEvent {
+    u8 type = 0;
+    u8 qid = 0;
+    u8 idx = 0;
+    bool is_reply = false;      // a command ack: bit 0x80 clear and queue 4
+    const u8* data = nullptr;
+    u32 bytes = 0;
+};
+
+// Every builder fills its caller buffer and returns a length in bytes; the
+// 4965 RXON commands are their 44-byte wire format, not the whole structure.
+u32 build_rxon_config(const u8 (&mac)[6], u8 channel, Rxon& out);
+u32 build_rxon_auth(const Rxon& base, const wifi::JoinParams& join, Rxon& out);
+u32 build_rxon_run(const Rxon& base, const wifi::JoinParams& join, Rxon& out);
+u32 build_timing(const wifi::JoinParams& join, u64 tsf, CmdTiming& out);
+u32 build_node(const u8 (&mac)[6], u8 id, NodeInfo4965& out);
+// The retry table starts at ridx_top and walks down through the legacy
+// rates; the lowest rate fills the remaining entries.
+u32 build_link_quality(u8 id, u8 ridx_top, u8 txant, LinkQuality& out);
+// The scan command: header, embedded TX command, 20 ESSID slots, probe
+// request and one entry per 2.4 GHz channel. 0 when capacity is short.
+u32 build_scan(const wifi::Radio& channels, const wifi::Ssid* ssid, const u8 (&mac)[6],
+               u8* out, u32 capacity);
+// Fills the TX command data for a whole 802.11 frame and returns the header
+// and padding that follow it. 0 when the frame is too short.
+u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 node_id,
+             CmdData& cmd);
+u32 build_sensitivity_initial(SensitivityCmd& out);
+u32 build_critical_temp(CriticalTemp& out);
+u32 build_power_cam(PmgtCmd& out);
+u32 build_btcoex(Bluetooth& out);
+
+// Reads the descriptor at the start of one receive buffer. False when its
+// length runs past the buffer.
+bool parse_rx_buffer(const u8* buffer, u32 capacity, RxEvent& out);
+// Reads a 4965 RX_DONE event: the stat at the event data, the frame after the
+// stat and its configured PHY length, and the flags after the frame. False
+// when a length runs past the event or the flags carry an error.
+bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, const RxStat*& stat);
+// Records a command or frame in the 4965 TX scheduler and its mirror.
+void update_sched(u16* sched, u32 qid, u32 idx, u32 bytes);
+// The RX write pointer after draining up to hw_index.
+u32 rx_write_pointer(u32 hw_index);
+
+}
