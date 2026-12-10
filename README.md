@@ -10,7 +10,7 @@ software, on modern hardware and in virtual machines.
 
 ## Features
 
-- Runs unmodified Amiga 68000 programs through a built-in 68k to x86-64
+- Runs unmodified Amiga 68000 and 68020 programs through a built-in 68k to x86-64
   translator.
 - Native AmigaOS libraries and devices written in C++. No Kickstart ROM
   needed.
