@@ -26,8 +26,9 @@
 #include "m68k_cpu.hpp"
 #include "types.hpp"
 
-// Decoder for the 68000 instruction set and for the 68020's full-format
-// addressing modes and long branches, one instruction at a time.
+// Decoder for the 68000 instruction set and the instructions the 68020
+// adds beyond it, its full-format addressing modes and long branches, one
+// instruction at a time.
 //
 // The opcode word alone fixes the operation, the sizes, every register
 // number and every addressing mode, so the 65536 opcode words are
@@ -49,25 +50,28 @@
 // -----------------------
 // op, size   The operation and the size it works on. Size::None for
 //            instructions without a size. For ADDA, SUBA, CMPA and MOVEA the
-//            size is that of the source (Word or Long). MULU, MULS, DIVU,
-//            DIVS and CHK are Word, LEA and PEA are Long, SWAP is Word, EXT
-//            is Word or Long, Scc, TAS, NBCD, ABCD and SBCD are Byte. MOVEQ
-//            and EXG are Long. Bcc, BRA and BSR are Byte for the 8-bit
-//            displacement, Word for the 16-bit one and Long for the
-//            68020's 32-bit one. BTST, BCHG, BCLR and BSET are Long on a
-//            data register and Byte on memory. Shifts and rotates of
-//            memory are Word. LINK, STOP and the moves to and from SR and
-//            CCR are Word, except ORI/ANDI/EORI to CCR (Byte).
-//            MOVE_USP is Long. UNLK, TRAP, RESET, NOP, RTE, RTR, RTS, TRAPV,
-//            JMP, JSR and the Illegal, ALine and FLine entries are None.
+//            size is that of the source (Word or Long). MULU, MULS, DIVU
+//            and DIVS are Word, CHK is Word or Long, LEA and PEA are Long,
+//            SWAP is Word, EXT is Word or Long, Scc, TAS, NBCD, ABCD and
+//            SBCD are Byte. MOVEQ and EXG are Long. Bcc, BRA and BSR are
+//            Byte for the 8-bit displacement, Word for the 16-bit one and
+//            Long for the 68020's 32-bit one. BTST, BCHG, BCLR and BSET
+//            are Long on a data register and Byte on memory. Shifts and
+//            rotates of memory are Word. MOVE_FROM_CCR, STOP and the moves
+//            to and from SR and CCR are Word, except ORI/ANDI/EORI to CCR
+//            (Byte). LINK is Word or Long. MOVES is Byte, Word or Long;
+//            TRAPcc is None without an immediate and Word or Long with one.
+//            MOVE_USP, EXTB and MOVEC are Long. UNLK, TRAP, RESET, NOP,
+//            RTE, RTR, RTS, TRAPV, RTD, JMP, JSR and the Illegal, ALine and
+//            FLine entries are None.
 // opcode     The first word as fetched.
 // words      The length in 16-bit words, opcode included: 1 to 11. The
 //            68000 set gives at most 5; in the 68020 a full-format operand
 //            brings up to 5 words, so two of them and the opcode make 11.
 //            Illegal, ALine and FLine are always 1.
-// cond       The condition field (bits 11-8) of Bcc, DBcc and Scc, 0 to 15
-//            as in the opcode (0 true, 1 false, 2 HI ... 15 LE). BRA is 0
-//            and BSR is 1 by the same rule. 0 for everything else.
+// cond       The condition field (bits 11-8) of Bcc, DBcc, Scc and TRAPcc,
+//            0 to 15 as in the opcode (0 true, 1 false, 2 HI ... 15 LE).
+//            BRA is 0 and BSR is 1 by the same rule. 0 for everything else.
 // count      The data that sits inside the opcode word: 1 to 8 for ADDQ,
 //            SUBQ and the immediate-count shifts and rotates (a count field
 //            of 0 means 8), the vector 0 to 15 for TRAP, and 1 for a shift
@@ -118,7 +122,8 @@
 //            the selection names none or a null one, a sign-extended word
 //            or a long otherwise.
 // extra      The instruction's own extension words, which come before the
-//            operands' and stay 0 for the 68000 set.
+//            operands' and stay 0 for the 68000 set. MOVEC and MOVES read
+//            one: control_spec() and reg_spec() take it apart.
 //
 // Mode::Imm operands are used for more than immediate data:
 //  - An immediate operand of an arithmetic or move instruction (MOVE, ADDI,
@@ -137,7 +142,8 @@
 //    The mask word comes before the address's own extension words in the
 //    stream. Bit 0 is D0 and bit 15 is A7, except for the -(An) form where
 //    bit 0 is A7 and bit 15 is D0.
-//  - LINK: src is An, dst is Imm with the 16-bit displacement sign-extended.
+//  - LINK: src is An, dst is Imm with the displacement sign-extended, 16
+//    bits on the 68000 and 32 on the 68020.
 //
 // Operand pairs by operation:
 //  - Branches: Bcc, BRA and BSR have only dst, Mode::PcDisp, value the
@@ -160,6 +166,17 @@
 //    AnPre, src the register in bits 2-0 and dst the one in bits 11-9.
 //  - MOVE_FROM_SR has dst only; MOVE_SR and MOVE_CCR have src only.
 //  - SWAP, EXT, UNLK: dst only.
+//  - MOVE_FROM_CCR and MOVES: dst only. MOVES moves between a register and
+//    the effective address; reg_spec() reads the register and the
+//    direction from extra[0].
+//  - EXTB: dst Dn only.
+//  - CHK: src ea and dst Dn. LINK: src An and dst Imm, the displacement
+//    sign-extended to 16 or 32 bits.
+//  - RTD: dst Imm, the 16-bit displacement sign-extended.
+//  - MOVEC: no operands. Bit 0 of the opcode is 1 for general register to
+//    control register; control_spec() reads both registers from extra[0].
+//  - TRAPcc: cond holds the condition; the Word and Long forms have src
+//    Imm, the immediate the condition compares with.
 
 namespace hombre::m68k {
 
@@ -168,7 +185,9 @@ enum class Op : u8 { Illegal, ABCD, ADD, ADDA, ADDI, ADDQ, ADDX, AND, ANDI, ANDI
   DIVU, EOR, EORI, EORI_CCR, EORI_SR, EXG, EXT, JMP, JSR, LEA, LINK, LSL, LSR, MOVE, MOVEA,
   MOVE_CCR, MOVE_FROM_SR, MOVE_SR, MOVE_USP, MOVEM, MOVEP, MOVEQ, MULS, MULU, NBCD, NEG, NEGX,
   NOP, NOT, OR, ORI, ORI_CCR, ORI_SR, PEA, RESET, ROL, ROR, ROXL, ROXR, RTE, RTR, RTS, SBCD,
-  Scc, STOP, SUB, SUBA, SUBI, SUBQ, SUBX, SWAP, TAS, TRAP, TRAPV, TST, UNLK, ALine, FLine };
+  Scc, STOP, SUB, SUBA, SUBI, SUBQ, SUBX, SWAP, TAS, TRAP, TRAPV, TST, UNLK, ALine, FLine,
+  MOVE_FROM_CCR, EXTB, RTD, MOVEC, MOVES, TRAPcc, MULL, DIVL, CAS, CAS2, CHK2, CMP2, BFTST,
+  BFEXTU, BFCHG, BFEXTS, BFCLR, BFFFO, BFSET, BFINS, PACK, UNPK };
 
 enum class Size : u8 { None, Byte, Word, Long };
 
@@ -196,6 +215,33 @@ struct Insn {
     u16 extra[2] = {0, 0};  // the instruction's own extension words, read before the operands'
 };
 
+// The extension word of MOVEC: address tells an address register from a
+// data register, reg is its number, and control is the control register
+// code the instruction names.
+struct ControlSpec {
+    bool address;
+    u8 reg;
+    u16 control;
+};
+
+inline ControlSpec control_spec(u16 w) {
+    return ControlSpec{(w & 0x8000) != 0, static_cast<u8>((w >> 12) & 7),
+                       static_cast<u16>(w & 0x0FFF)};
+}
+
+// The extension word of MOVES, CHK2 and CMP2: address and reg name the
+// general register. flag is set for a MOVES whose register goes to memory,
+// and for CHK2 rather than CMP2.
+struct RegSpec {
+    bool address;
+    u8 reg;
+    bool flag;
+};
+
+inline RegSpec reg_spec(u16 w) {
+    return RegSpec{(w & 0x8000) != 0, static_cast<u8>((w >> 12) & 7), (w & 0x0800) != 0};
+}
+
 // Fills the opcode table. Runs once; later calls return at once.
 inline void decode_init();
 
@@ -205,7 +251,8 @@ inline void decode_init();
 // instruction of the model yields Op::Illegal; the A-line and F-line
 // groups yield Op::ALine and Op::FLine, each with words 1. model names the
 // processor to decode for; both models decode the 68000 set, and the
-// 68020 model adds the full-format addressing modes and long branches.
+// 68020 model adds its instructions, the full-format addressing modes and
+// long branches.
 inline bool decode(const GuestMemory& mem, u32 pc, Insn& out,
                    CpuModel model = CpuModel::M68000);
 
@@ -347,6 +394,17 @@ inline Spec simple(Op op) {
 
 inline Spec classify_bits(u32 w) {
     Spec s;
+    if ((w & 0x0F00) == 0x0E00) {  // MOVES
+        Size size = Size::None;
+        if (!size_field((w >> 6) & 3, size)) {
+            return Spec{};
+        }
+        s.op = Op::MOVES;
+        s.size = size;
+        s.pre = 1;
+        s.m020 = true;
+        return take_dst(s, w & 0x3F, kMemAlt) ? s : Spec{};
+    }
     if ((w & 0x0100) != 0) {
         u32 opmode = (w >> 6) & 7;
         if (((w >> 3) & 7) == 1) {  // MOVEP
@@ -419,9 +477,14 @@ inline Spec classify_bits(u32 w) {
     s.op = op;
     s.size = size;
     set_src(s, Mode::Imm, 0, Ext::Ea);
-    if (!take_dst(s, w & 0x3F, kDataAlt)) {
+    u32 allowed = kDataAlt;
+    if (group == 6 && size != Size::Byte) {  // 68020 word and long CMPI reach PC memory
+        allowed |= kControl;
+    }
+    if (!take_dst(s, w & 0x3F, allowed)) {
         return Spec{};
     }
+    s.m020 = group == 6 && (kDataAlt & mode_bit(s.dst_mode)) == 0;
     return s;
 }
 
@@ -455,6 +518,13 @@ inline Spec classify_misc(u32 w) {
     if ((w & 0x0100) != 0) {
         u32 opmode = (w >> 6) & 7;
         if (opmode == 7) {
+            if ((ea >> 3) == 0 && ((w >> 9) & 7) == 4) {  // EXTB
+                s.op = Op::EXTB;
+                s.size = Size::Long;
+                s.m020 = true;
+                set_dst(s, Mode::Dn, w & 7);
+                return s;
+            }
             s.op = Op::LEA;
             s.size = Size::Long;
             if (!take_src(s, ea, kControl)) {
@@ -466,6 +536,16 @@ inline Spec classify_misc(u32 w) {
         if (opmode == 6) {
             s.op = Op::CHK;
             s.size = Size::Word;
+            if (!take_src(s, ea, kData)) {
+                return Spec{};
+            }
+            set_dst(s, Mode::Dn, (w >> 9) & 7);
+            return s;
+        }
+        if (opmode == 4) {
+            s.op = Op::CHK;
+            s.size = Size::Long;
+            s.m020 = true;
             if (!take_src(s, ea, kData)) {
                 return Spec{};
             }
@@ -485,7 +565,10 @@ inline Spec classify_misc(u32 w) {
         if (size_bits == 3) {
             // MOVE from SR, then (68010+) from CCR, to CCR, to SR.
             if (which == 1) {
-                return Spec{};
+                s.op = Op::MOVE_FROM_CCR;
+                s.size = Size::Word;
+                s.m020 = true;
+                return take_dst(s, ea, kDataAlt) ? s : Spec{};
             }
             s.size = Size::Word;
             if (which == 0) {
@@ -503,6 +586,14 @@ inline Spec classify_misc(u32 w) {
     case 4:
         switch (size_bits) {
         case 0:
+            if ((ea >> 3) == 1) {  // LINK.L
+                s.op = Op::LINK;
+                s.size = Size::Long;
+                s.m020 = true;
+                set_src(s, Mode::An, w & 7);
+                set_dst(s, Mode::Imm, 0, Ext::Ea);
+                return s;
+            }
             s.op = Op::NBCD;
             s.size = Size::Byte;
             return take_dst(s, ea, kDataAlt) ? s : Spec{};
@@ -527,15 +618,24 @@ inline Spec classify_misc(u32 w) {
             set_src(s, Mode::Imm, 0, Ext::Word);
             return take_dst(s, ea, kMovemStore) ? s : Spec{};
         }
-    case 5:
+    case 5: {
         if (size_bits == 3) {
             s.op = Op::TAS;
             s.size = Size::Byte;
-        } else {
-            s.op = Op::TST;
-            size_field(size_bits, s.size);
+            return take_dst(s, ea, kDataAlt) ? s : Spec{};
         }
-        return take_dst(s, ea, kDataAlt) ? s : Spec{};
+        s.op = Op::TST;
+        size_field(size_bits, s.size);
+        u32 allowed = kDataAlt;
+        if (size_bits != 0) {  // the 68020 tests address registers and PC memory
+            allowed |= kAn | kControl | mode_bit(Mode::Imm);
+        }
+        if (!take_dst(s, ea, allowed)) {
+            return Spec{};
+        }
+        s.m020 = (kDataAlt & mode_bit(s.dst_mode)) == 0;
+        return s;
+    }
     case 6:
         if (size_bits < 2) {
             return Spec{};
@@ -587,9 +687,21 @@ inline Spec classify_misc(u32 w) {
         set_src(s, Mode::Imm, 0, Ext::Word);
         return s;
     case 0x4E73: return simple(Op::RTE);
+    case 0x4E74:
+        s.op = Op::RTD;
+        s.m020 = true;
+        set_dst(s, Mode::Imm, 0, Ext::WordS);
+        return s;
     case 0x4E75: return simple(Op::RTS);
     case 0x4E76: return simple(Op::TRAPV);
     case 0x4E77: return simple(Op::RTR);
+    case 0x4E7A:
+    case 0x4E7B:
+        s.op = Op::MOVEC;
+        s.size = Size::Long;
+        s.pre = 1;
+        s.m020 = true;
+        return s;
     default: break;
     }
     if ((w & 0xFF80) == 0x4E80) {
@@ -610,6 +722,15 @@ inline Spec classify_quick(u32 w) {
             s.size = Size::Word;
             set_src(s, Mode::Dn, w & 7);
             set_dst(s, Mode::PcDisp, 0, Ext::WordS);
+            return s;
+        }
+        if (ea == 0x3C || ea == 0x3A || ea == 0x3B) {  // TRAPcc
+            s.op = Op::TRAPcc;
+            s.size = ea == 0x3C ? Size::None : (ea == 0x3A ? Size::Word : Size::Long);
+            s.m020 = true;
+            if (ea != 0x3C) {
+                set_src(s, Mode::Imm, 0, Ext::Ea);
+            }
             return s;
         }
         s.op = Op::Scc;
@@ -1010,6 +1131,13 @@ inline Fetched fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size siz
     }
 }
 
+// The control register codes the 68020 defines; any other code is
+// reserved.
+inline bool known_control_code(u16 control) {
+    return control == 0x000 || control == 0x001 || control == 0x002 ||
+           (control >= 0x800 && control <= 0x804);
+}
+
 inline void clear(Insn& out) {
     out.op = Op::Illegal;
     out.size = Size::None;
@@ -1084,6 +1212,15 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, CpuModel model) {
         }
         out.extra[i] = static_cast<u16>(word);
         next += 2;
+    }
+
+    if ((e.op == static_cast<u8>(Op::MOVEC) &&
+         !detail::known_control_code(control_spec(out.extra[0]).control)) ||
+        (e.op == static_cast<u8>(Op::MOVES) && (out.extra[0] & 0x07FF) != 0)) {
+        detail::clear(out);
+        out.opcode = static_cast<u16>(w);
+        out.words = 1;
+        return true;
     }
 
     detail::Fetched status;
