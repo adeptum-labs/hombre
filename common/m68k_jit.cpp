@@ -104,6 +104,10 @@ u32 size_index(Size s) {
     }
 }
 
+Size size_of_index(u32 index) {
+    return index == 0 ? Size::Byte : (index == 1 ? Size::Word : Size::Long);
+}
+
 // Bit k of entry c is set when condition c holds for the CCR nibble k.
 constexpr u32 cond_table(u32 cond) {
     u32 table = 0;
@@ -861,6 +865,31 @@ u32 helper_chk_long(CpuState* cpu, u32 bound, u32 reg, u32 next_pc) {
     }
     set_ccr(cpu, kept | zero);
     return 0;
+}
+
+// CHK2 and CMP2 of the register reg_spec() names against the two bounds.
+// spec_size carries that extension word and the size's index above it. Sets
+// the CCR, and takes Chk when CHK2 finds the value out of bounds.
+u32 helper_bounds(CpuState* cpu, u32 lower, u32 upper, u32 spec_size, u32 next_pc) {
+    const RegSpec reg = reg_spec(static_cast<u16>(spec_size));
+    const Size size = size_of_index(spec_size >> 16);
+    const u32 value = reg.address ? cpu->a[reg.reg] : cpu->d[reg.reg];
+    const Bounds bounds = check_bounds(value, lower, upper, size, reg.address, cpu->sr & 0x1F);
+    set_ccr(cpu, bounds.ccr);
+    if (reg.flag && bounds.out) {
+        return take_exception(cpu, ExitReason::Chk, 6, next_pc);
+    }
+    return 0;
+}
+
+// PACK: the low byte of dst_value becomes the packed pair; the rest is kept.
+u32 helper_pack(CpuState*, u32 word, u32 dst_value, u32 adjust) {
+    return (dst_value & 0xFFFFFF00u) | pack_bcd(word, adjust);
+}
+
+// UNPK: the low word of dst_value becomes the unpacked pair; the rest is kept.
+u32 helper_unpack(CpuState*, u32 byte, u32 dst_value, u32 adjust) {
+    return (dst_value & 0xFFFF0000u) | unpack_bcd(byte, adjust);
 }
 
 // --- one instruction --------------------------------------------------
@@ -1634,6 +1663,64 @@ private:
         leave_if_stopped();
     }
 
+    // CHK2 and CMP2: the two bounds at the operand, then the register the
+    // instruction word names.
+    void bounds_check(const Insn& in) {
+        address(in.src, in.size, src_pc_);
+        read_mem(in.size);
+        e_.mov_rr(RSI, RAX, 32);
+        add_r8(bytes_of(in.size));
+        read_mem(in.size);
+        e_.mov_rr(RDX, RAX, 32);
+        exception_site();
+        e_.mov_ri(RCX, in.extra[0] | (size_index(in.size) << 16), 32);
+        e_.mov_ri(R8, next_, 32);
+        call_helper(helper_address(helper_bounds));
+        leave_if_stopped();
+    }
+
+    // PACK and UNPK of two data registers or two predecrement operands.
+    void pack_unpk(const Insn& in) {
+        const bool packed = in.op == Op::PACK;
+        if (in.src.mode == Mode::Dn) {
+            e_.mov_load(RSI, RBX, dreg(in.src.reg), 32);
+            e_.mov_load(RDX, RBX, dreg(in.dst.reg), 32);
+            e_.mov_ri(RCX, in.extra[0], 32);
+            call_helper(helper_address(packed ? helper_pack : helper_unpack));
+            e_.mov_store(RBX, dreg(in.dst.reg), RAX, 32);
+            return;
+        }
+        if (packed) {
+            address(in.src, Size::Byte, src_pc_);
+            read_mem(Size::Byte);
+            e_.mov_rr(R10, RAX, 32);
+            address(in.src, Size::Byte, src_pc_);
+            read_mem(Size::Byte);
+            e_.shift_i(Shift::Shl, RAX, 8, 32);
+            e_.alu_rr(Alu::Or, RAX, R10, 32);
+            e_.mov_rr(RSI, RAX, 32);
+            e_.mov_ri(RDX, 0, 32);
+            e_.mov_ri(RCX, in.extra[0], 32);
+            call_helper(helper_address(helper_pack));
+            address(in.dst, Size::Byte, dst_pc_);
+            write_mem(Size::Byte);
+            return;
+        }
+        address(in.src, Size::Byte, src_pc_);
+        read_mem(Size::Byte);
+        e_.mov_rr(RSI, RAX, 32);
+        e_.mov_ri(RDX, 0, 32);
+        e_.mov_ri(RCX, in.extra[0], 32);
+        call_helper(helper_address(helper_unpack));
+        e_.mov_rr(R10, RAX, 32);
+        address(in.dst, Size::Byte, dst_pc_);
+        write_mem(Size::Byte);
+        e_.mov_rr(RAX, R10, 32);
+        e_.shift_i(Shift::Shr, RAX, 8, 32);
+        address(in.dst, Size::Byte, dst_pc_);
+        write_mem(Size::Byte);
+    }
+
     // MOVEP: every other byte from the address on, high byte first.
     void move_peripheral(const Insn& in) {
         const u32 n = bytes_of(in.size);
@@ -1958,6 +2045,14 @@ bool Translator::insn(const Insn& in, u32 pc) {
         return false;
     case Op::CHK:
         check(in);
+        return false;
+    case Op::CMP2:
+    case Op::CHK2:
+        bounds_check(in);
+        return false;
+    case Op::PACK:
+    case Op::UNPK:
+        pack_unpk(in);
         return false;
     case Op::TAS:
         test_and_set(in);

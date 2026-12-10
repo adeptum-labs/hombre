@@ -48,7 +48,7 @@ namespace {
 constexpr const char* kGroups[] = {"harness", "ea_brief", "ea_full", "ea_indirect",
                                    "misaligned", "bcc_long", "extb", "move_ccr",
                                    "tst_cmpi", "link_rtd", "chk_long", "trapcc",
-                                   "mull", "divl"};
+                                   "mull", "divl", "bounds", "pack_unpk"};
 
 // Where the recorded instructions lay.
 constexpr u32 kAt = 0x10000;
@@ -126,6 +126,38 @@ bool quotient_beyond_32_bits(const Case& c) {
     return magnitude / by >= (u64{1} << 32);
 }
 
+// A CHK2 or CMP2 through (An) that the manual and FS-UAE judge differently.
+// FS-UAE compares as signed only, so a value inside an unsigned range, such
+// as $80 between $10 and $F0, is out of bounds to it.
+bool bounds_judged_differently(const Case& c) {
+    if (c.code.size() < 2 || (c.code[0] & 0xF9F8) != 0x00D0 || (c.code[0] & 0x0600) == 0x0600) {
+        return false;
+    }
+    const u32 size = 1u << ((c.code[0] >> 9) & 3);
+    const u32 at = c.init.a[c.code[0] & 7];
+    u64 bounds = 0;
+    for (const Window& w : c.memory) {
+        if (at >= w.address && at + 2 * size <= w.address + w.bytes.size()) {
+            for (u32 i = 0; i < 2 * size; ++i) {
+                bounds = (bounds << 8) | w.bytes[at - w.address + i];
+            }
+        }
+    }
+    const bool address = (c.code[1] & 0x8000) != 0;
+    const u32 reg = (c.code[1] >> 12) & 7;
+    const u32 value = address ? c.init.a[reg] : c.init.d[reg];
+    const u32 shift = 32 - 8 * size;
+    auto extend = [shift](u32 v) { return static_cast<i32>(v << shift) >> shift; };
+    const i32 lower = extend(static_cast<u32>(bounds >> (8 * size)));
+    const i32 upper = extend(static_cast<u32>(bounds));
+    const i32 tested = address ? static_cast<i32>(value) : extend(value);
+    const bool signed_out = tested < lower || tested > upper;
+    const u32 mask = address ? ~0u : ~0u >> shift;
+    const u32 span = (static_cast<u32>(upper) - static_cast<u32>(lower)) & mask;
+    const u32 above = (static_cast<u32>(tested) - static_cast<u32>(lower)) & mask;
+    return signed_out != (above > span);
+}
+
 std::vector<Case> read_group(const std::string& path) {
     std::ifstream file(path);
     std::vector<Case> cases;
@@ -165,7 +197,9 @@ std::vector<Case> read_group(const std::string& path) {
                 c.final.sr = (c.init.sr & ~1u) | 2;  // V set, C clear
                 c.undefined = 0x0C;                  // N and Z
             }
-            cases.push_back(c);
+            if (!bounds_judged_differently(c)) {
+                cases.push_back(c);
+            }
         }
     }
     return cases;
@@ -188,6 +222,14 @@ bool run_case(Rig020& r, const Case& c, const char* group) {
         for (usize i = 0; i < w.bytes.size(); ++i) {
             r.put8(w.address + static_cast<u32>(i), w.bytes[i]);
         }
+    }
+    // The runner entered each case through RTE, whose frame covers the eight
+    // bytes below A7; it overwrites a window there before the instruction runs.
+    if ((c.init.sr & 0x2000) != 0) {
+        const u32 frame = c.init.a[7] - 8;
+        r.put16(frame, c.init.sr);
+        r.put32(frame + 2, kAt);
+        r.put16(frame + 6, 0);
     }
     u32 end = kAt;
     for (u16 word : c.code) {

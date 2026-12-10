@@ -108,10 +108,57 @@ void div_long_matches_the_manual() {
     }
 }
 
+struct BoundsCase {
+    u32 value;
+    u32 lower;
+    u32 upper;
+    Size size;
+    bool address;
+    bool out;
+    bool zero;
+};
+
+void check_bounds_matches_the_manual() {
+    const BoundsCase cases[] = {
+        {0x15, 0x10, 0x20, Size::Byte, false, false, false},
+        {0xAB10, 0x10, 0x20, Size::Byte, false, false, true},
+        {0x21, 0x10, 0x20, Size::Byte, false, true, false},
+        {0x0F, 0x10, 0x20, Size::Byte, false, true, false},
+        {0x00, 0xFB, 0x05, Size::Byte, false, false, false},
+        {0xFB, 0xFB, 0x05, Size::Byte, false, false, true},
+        {0x06, 0xFB, 0x05, Size::Byte, false, true, false},
+        {0xFA, 0xFB, 0x05, Size::Byte, false, true, false},
+        {0x80, 0xFB, 0x05, Size::Byte, false, true, false},
+        {0xFFFFFFF8, 0xFFF0, 0x0010, Size::Word, true, false, false},
+        {0x0000FFF8, 0xFFF0, 0x0010, Size::Word, true, true, false},
+        {0x80000000, 0x1000, 0x2000, Size::Long, false, true, false},
+        // Unsigned ranges.
+        {0x80, 0x10, 0xF0, Size::Byte, false, false, false},
+        {0x08, 0x10, 0xF0, Size::Byte, false, true, false},
+        {0xF8, 0x10, 0xF0, Size::Byte, false, true, false},
+        {0x80000000, 0x70000000, 0x90000000, Size::Long, false, false, false},
+    };
+    for (const BoundsCase& c : cases) {
+        const Bounds r = check_bounds(c.value, c.lower, c.upper, c.size, c.address, 0);
+        CHECK_EQ(r.out, c.out);
+        CHECK_EQ(r.ccr, (c.zero ? kCcrZBit : 0u) | (c.out ? kCcrCBit : 0u));
+    }
+}
+
+void pack_and_unpack() {
+    CHECK_EQ(pack_bcd(0x3132, 0), 0x12u);
+    CHECK_EQ(pack_bcd(0x3132, 0xCFD0), 0x12u);
+    CHECK_EQ(pack_bcd(0x0304, 0), 0x34u);
+    CHECK_EQ(unpack_bcd(0x12, 0x3030), 0x3132u);
+    CHECK_EQ(unpack_bcd(0x9A, 0), 0x090Au);
+}
+
 }
 
 int main() {
     mul_long_matches_the_manual();
     div_long_matches_the_manual();
+    check_bounds_matches_the_manual();
+    pack_and_unpack();
     return check::finish("test_m68k_ops020");
 }

@@ -25,9 +25,10 @@
 
 #include "m68k_decode.hpp"
 
-// The 68020's 32- and 64-bit multiply and divide as pure functions of the
-// operands and the CCR, for the translator and its tests. The ccr arguments
-// and results are the low five bits of SR (X N Z V C).
+// The 68020's 32- and 64-bit multiply and divide, its bounds checks and its
+// packed BCD conversions as pure functions of the operands and the CCR, for
+// the translator and its tests. The ccr arguments and results are the low
+// five bits of SR (X N Z V C).
 
 namespace hombre::m68k {
 
@@ -36,6 +37,7 @@ constexpr u32 kCcrXBit = 0x10;
 constexpr u32 kCcrNBit = 0x08;
 constexpr u32 kCcrZBit = 0x04;
 constexpr u32 kCcrVBit = 0x02;
+constexpr u32 kCcrCBit = 0x01;
 
 // A MULL result: the two halves of the product and the CCR the instruction
 // sets. Only the wide form writes the high half.
@@ -125,6 +127,52 @@ inline DivLong div_long(u32 divisor, u32 low, u32 high, bool is_signed, bool wid
     const u32 ccr_out = x | ((quotient & 0x80000000u) != 0 ? kCcrNBit : 0) |
                         (quotient == 0 ? kCcrZBit : 0);
     return DivLong{false, false, quotient, remainder, ccr_out};
+}
+
+// The value with its low bits sign-extended to 64.
+inline i64 signed_bits(u32 value, u32 bits) {
+    const u32 shift = 64 - bits;
+    return static_cast<i64>(static_cast<u64>(value) << shift) >> shift;
+}
+
+// A CHK2 or CMP2 result: whether the value lies outside the bounds, and the
+// CCR the instruction sets.
+struct Bounds {
+    bool out;
+    u32 ccr;
+};
+
+// CHK2 and CMP2 compare the register with the two bounds. An address register
+// compares all 32 bits against bounds sign-extended to 32; a data register
+// compares the low size bits. The value is in bounds when it lies no further
+// above the lower one than the upper one does, which holds for a signed range
+// and for an unsigned one alike, as the manual allows both. C is set when it
+// is out of bounds, and Z when it equals one of them; N, V and X are kept.
+inline Bounds check_bounds(u32 value, u32 lower, u32 upper, Size size, bool address, u32 ccr) {
+    const u32 bits = size == Size::Byte ? 8 : (size == Size::Word ? 16 : 32);
+    const u32 mask = address || bits == 32 ? ~0u : (1u << bits) - 1;
+    if (address) {
+        lower = static_cast<u32>(signed_bits(lower, bits));
+        upper = static_cast<u32>(signed_bits(upper, bits));
+    }
+    lower &= mask;
+    upper &= mask;
+    value &= mask;
+    const bool out = ((value - lower) & mask) > ((upper - lower) & mask);
+    const bool zero = value == lower || value == upper;
+    return Bounds{out, (ccr & ~(kCcrZBit | kCcrCBit)) | (zero ? kCcrZBit : 0) |
+                           (out ? kCcrCBit : 0)};
+}
+
+// PACK: the two BCD digits of the low word made one byte.
+inline u32 pack_bcd(u32 word, u32 adjust) {
+    const u32 w = (word + adjust) & 0xFFFF;
+    return ((w >> 4) & 0xF0) | (w & 0x0F);
+}
+
+// UNPK: the two BCD digits of the byte made one word.
+inline u32 unpack_bcd(u32 byte, u32 adjust) {
+    return ((((byte & 0xF0) << 4) | (byte & 0x0F)) + adjust) & 0xFFFF;
 }
 
 }

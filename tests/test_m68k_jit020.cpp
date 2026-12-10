@@ -705,8 +705,85 @@ void trapcc() {
     }
 }
 
+void bounds_and_bcd() {
+    {
+        Rig020 r;
+        r.program(kCode, {0x04D0, 0x3800});  // chk2.l (a0),d3
+        r.put32(kData, 0x10);
+        r.put32(kData + 4, 0x20);
+        r.cpu().a[0] = kData;
+        r.cpu().d[3] = 0x15;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().sr & kC, 0);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x04D0, 0x3800});
+        r.put32(kData, 0x10);
+        r.put32(kData + 4, 0x20);
+        r.cpu().a[0] = kData;
+        r.cpu().d[3] = 0x21;
+        CHECK_EQ(r.go(), ExitReason::Chk);
+        CHECK_EQ(r.cpu().trap_number, 6u);
+        CHECK_EQ(r.cpu().pc, kCode + 4);
+        CHECK_EQ(r.cpu().insn_pc, kCode);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x00D1, 0xA000});  // cmp2.b (a1),a2
+        r.put8(kData, 0xF0);
+        r.put8(kData + 1, 0x10);
+        r.cpu().a[1] = kData;
+        r.cpu().a[2] = 0xFFFFFFF0;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().sr & kZ, kZ);
+        CHECK_EQ(r.cpu().sr & kC, 0);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x8340, 0x0000});  // pack d0,d1,#0
+        r.cpu().d[0] = 0x3132;
+        r.cpu().d[1] = 0xAABBCCDD;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[1], 0xAABBCC12u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x8348, 0x3030});  // pack -(a0),-(a1),#$3030
+        r.put8(kData, 0x33);
+        r.put8(kData + 1, 0x34);
+        r.cpu().a[0] = kData + 2;
+        r.cpu().a[1] = 0x5001;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get8(0x5000), 0x34u);
+        CHECK_EQ(r.cpu().a[0], kData);
+        CHECK_EQ(r.cpu().a[1], 0x5000u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x8782, 0x3030});  // unpk d2,d3,#$3030
+        r.cpu().d[2] = 0x12;
+        r.cpu().d[3] = 0xFFFF0000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[3], 0xFFFF3132u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x878A, 0x0000});  // unpk -(a2),-(a3),#0
+        r.put8(kData, 0x9A);
+        r.cpu().a[2] = kData + 1;
+        r.cpu().a[3] = 0x5002;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get8(0x5000), 0x09u);
+        CHECK_EQ(r.get8(0x5001), 0x0Au);
+        CHECK_EQ(r.cpu().a[2], kData);
+        CHECK_EQ(r.cpu().a[3], 0x5000u);
+    }
+}
+
 int main() {
     trapcc();
+    bounds_and_bcd();
     cpu_model_defaults_to_68000_and_switches();
     odd_word_and_long_accesses_work_on_a_68020();
     odd_accesses_still_fault_on_a_68000();
