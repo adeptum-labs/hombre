@@ -119,6 +119,46 @@ constinit settings::Text stored_text{};
 
 constinit u64 random_state = 0;
 
+// The log is to be saved to the boot stick: set by the tick, taken by the
+// disk poll.
+constinit bool log_save_wanted = false;
+
+#ifdef HOMBRE_IWN_TRACE
+// A trace kernel saves the log by itself once WiFi has stayed in a state
+// worth looking at for a while, at most once per kTraceSpacingUs.
+constexpr u64 kTraceSettleUs = 5000000;
+constexpr u64 kTraceSpacingUs = 10000000;
+constinit net::wifi::WifiState trace_state = net::wifi::WifiState::NoCard;
+constinit u64 trace_since_us = 0;
+constinit bool trace_due = false;
+constinit u64 trace_saved_us = 0;
+constinit bool trace_saved = false;
+
+bool trace_worth_saving(net::wifi::WifiState state) {
+    using net::wifi::WifiState;
+    return state == WifiState::Connected || state == WifiState::WrongPassword ||
+           state == WifiState::CardFailed || state == WifiState::NoFirmware ||
+           state == WifiState::SwitchedOff;
+}
+
+void trace_save_log(u64 now_us) {
+    const net::wifi::WifiState state = published.wifi_radio.state;
+    if (state != trace_state) {
+        trace_state = state;
+        trace_since_us = now_us;
+        trace_due = trace_worth_saving(state);
+    }
+    if (!trace_due || now_us - trace_since_us < kTraceSettleUs ||
+        (trace_saved && now_us - trace_saved_us < kTraceSpacingUs)) {
+        return;
+    }
+    trace_due = false;
+    trace_saved = true;
+    trace_saved_us = now_us;
+    __atomic_store_n(&log_save_wanted, true, __ATOMIC_RELEASE);
+}
+#endif
+
 // Hands over the settings in force, and network, when not null, as the one
 // to save.
 void hand_over_for_saving(const net::wifi::SavedNetwork* network) {
@@ -484,10 +524,16 @@ void net_tick() {
     }
     publish();
     note_activity();
+#ifdef HOMBRE_IWN_TRACE
+    trace_save_log(clock_us());
+#endif
     unlock();
 }
 
 void net_poll_save() {
+    if (__atomic_exchange_n(&log_save_wanted, false, __ATOMIC_ACQUIRE)) {
+        boot_store_save_log();
+    }
     const u32 seq = __atomic_load_n(&unsaved_seq, __ATOMIC_ACQUIRE);
     if (seq == __atomic_load_n(&saved_seq, __ATOMIC_RELAXED) || (seq & 1) != 0) {
         return;
@@ -548,6 +594,9 @@ void net_request(const MonitorRequest& request) {
         break;
     case MonitorOp::ScanWifi:
         scan_waiting = true;
+        break;
+    case MonitorOp::SaveLog:
+        __atomic_store_n(&log_save_wanted, true, __ATOMIC_RELEASE);
         break;
     default:
         break;

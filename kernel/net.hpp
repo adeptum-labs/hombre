@@ -61,8 +61,10 @@ void net_stack_leave(void* ctx);
 // When frames or socket events last moved, in clock_us time; 0 for never.
 u64 net_last_activity_us();
 
-// Saves settings the tick has put in force since the last call. Normal context,
-// where nothing else is using the disks, as it waits for the boot stick.
+// Saves settings the tick has put in force since the last call, and the log
+// when the Network tab, or a trace kernel by itself, asked for it. Normal
+// context, where nothing else is using the disks, as it waits for the boot
+// stick.
 void net_poll_save();
 
 // The boot CPU's tick: applies a waiting request, then polls the stack once,

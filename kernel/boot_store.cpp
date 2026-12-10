@@ -29,6 +29,7 @@
 #include "../common/fat_volumes.hpp"
 #include "../common/fat_writer.hpp"
 #include "../common/serial.hpp"
+#include "boot_log.hpp"
 #include "rtc.hpp"
 #include "usb_volumes.hpp"
 
@@ -37,6 +38,9 @@ namespace hombre {
 namespace {
 
 constexpr u64 kPageBytes = 4096;
+constexpr char kLogName[] = "HOMBRE.LOG";
+constexpr u32 kLogBytes = 65536;
+constexpr char kLogEnd[] = "\n-- end --\n";
 
 // What a save works with, in pages of its own: too big for a stack and of no
 // use on a machine without a boot stick.
@@ -45,6 +49,7 @@ struct Buffers {
     u8 slot[settings::kSlotBytes];
     settings::Text stored;
     FatWriter writer;
+    char log[kLogBytes];
 };
 
 constinit UsbBootVolume boot_volume{};
@@ -72,6 +77,11 @@ bool save_failed(const char* reason) {
     serial::write("settings: saving failed: ");
     serial::write(reason);
     serial::write("\n");
+    return false;
+}
+
+bool log_failed() {
+    serial::write("log: saving to the boot stick failed\n");
     return false;
 }
 
@@ -219,6 +229,47 @@ bool boot_store_read_file(const char* path, PhysAllocator& pages, u64 max_bytes,
     }
     phys = at;
     bytes = file.size;
+    return true;
+}
+
+bool boot_store_save_log() {
+    if (state != BootStoreState::Stick || !mount()) {
+        return log_failed();
+    }
+    Fat32File file;
+    const Fat32Error found = reader.find_in_root(kLogName, file);
+    if (found == Fat32Error::NotFound) {
+        u16 date = 0;
+        u16 time = 0;
+        fat_now(date, time);
+        if (buffers->writer.create_file(reader, kLogName, kLogBytes, date, time, file) !=
+            FatWriteError::Ok) {
+            return log_failed();
+        }
+    } else if (found != Fat32Error::Ok) {
+        return log_failed();
+    }
+    if (file.size != kLogBytes) {
+        return log_failed();
+    }
+    constexpr u32 kEndBytes = sizeof kLogEnd - 1;
+    constexpr u32 kTextBytes = kLogBytes - kEndBytes;
+    char* const text = buffers->log;
+    const u32 length = boot_log::copy_newest(text, kTextBytes);
+    for (u32 i = length; i < kTextBytes; ++i) {
+        text[i] = ' ';
+    }
+    for (u32 i = 0; i < kEndBytes; ++i) {
+        text[kTextBytes + i] = kLogEnd[i];
+    }
+    if (buffers->writer.write(reader, file, 0, reinterpret_cast<const u8*>(text), kLogBytes) !=
+            FatWriteError::Ok ||
+        !boot_volume.cache->flush()) {
+        return log_failed();
+    }
+    serial::write("log: saved to the boot stick, ");
+    serial::write_dec(length);
+    serial::write(" bytes\n");
     return true;
 }
 

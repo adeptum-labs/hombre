@@ -136,6 +136,12 @@ namespace boot_log {
 // start of kmain; the ring then records for the rest of the run.
 void start();
 
+// Copies the newest text of the ring, at most capacity characters, oldest
+// first, starting at a whole line where the ring or capacity cut it, and
+// returns how many it copied. Lines are written meanwhile on other CPUs, so
+// the copy may end in the middle of one.
+u32 copy_newest(char* out, u32 capacity);
+
 // The framebuffer a show draws into. Without one the ring still records, and
 // show draws nothing.
 void set_screen(Framebuffer fb);

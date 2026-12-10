@@ -55,6 +55,12 @@ bool boot_store_save(const settings::Text& text);
 bool boot_store_read_file(const char* path, PhysAllocator& pages, u64 max_bytes, u64& phys,
                           u32& bytes);
 
+// Writes the newest serial log, oldest line first, to HOMBRE.LOG on the boot
+// stick: 65536 bytes, made at that size when missing and rewritten in place,
+// the text padded with spaces and ended by a line "-- end --". Logs whether
+// it worked. Normal context only, as it waits for the stick.
+bool boot_store_save_log();
+
 // Both may be called from an interrupt.
 BootStoreState boot_store_state();
 u32 boot_store_failures();

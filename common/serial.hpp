@@ -36,6 +36,10 @@ constexpr u8 line_status_transmit_empty = 0x20;
 // Receives every character written to the port, when set.
 inline void (*mirror)(char) = nullptr;
 
+// Receives the characters of each line an interrupt writes, which the
+// mirror does not get, when set. It only records them and never waits.
+inline void (*record)(char) = nullptr;
+
 // A line has been started and not ended, so an interrupt that writes now
 // would break into it.
 inline volatile bool mid_line = false;
@@ -76,8 +80,8 @@ inline constinit IrqSpinLock<> lock;
 // A CPU may write before it knows its own number, so the lock records none.
 constexpr u32 lock_owner = 0;
 
-// A whole line from an interrupt, which only the port gets: the mirror draws
-// on the screen. False, with nothing written, while a line is unfinished or
+// A whole line from an interrupt, which only the port and the record get:
+// the mirror draws on the screen. False, with nothing written, while a line is unfinished or
 // another CPU writes: an interrupt does not wait.
 inline bool write_line_from_interrupt(const char* line) {
     u64 saved = 0;
@@ -88,8 +92,14 @@ inline bool write_line_from_interrupt(const char* line) {
     if (between_lines) {
         for (; *line; ++line) {
             send(*line);
+            if (record != nullptr) {
+                record(*line);
+            }
         }
         send('\n');
+        if (record != nullptr) {
+            record('\n');
+        }
     }
     lock.unlock(saved);
     return between_lines;

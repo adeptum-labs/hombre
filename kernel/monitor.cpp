@@ -568,6 +568,8 @@ void dispatch_request(const MonitorRequest& request) {
     } else if (is_network_request(request.op) && monitor_host.network != nullptr) {
         log_network_request(request);
         monitor_host.network(request);
+    } else if (request.op == MonitorOp::SaveLog && monitor_host.network != nullptr) {
+        monitor_host.network(request);
     } else if (request.op == MonitorOp::SetVolume && monitor_host.volume != nullptr) {
         monitor_host.volume(request.volume, request.muted);
         // Shown, and stepped from, before the next snapshot is taken.

@@ -63,6 +63,11 @@ void mirror_char(char c) {
     __atomic_store_n(&painting, 0u, __ATOMIC_RELEASE);
 }
 
+// The lines an interrupt writes go into the ring, not onto the screen.
+void record_char(char c) {
+    ring.put(c);
+}
+
 bool key_down(const u8 report[8]) {
     if (report[0] != 0) {
         return true;
@@ -77,7 +82,31 @@ bool key_down(const u8 report[8]) {
 
 }
 
-void start() { serial::mirror = &mirror_char; }
+void start() {
+    serial::mirror = &mirror_char;
+    serial::record = &record_char;
+}
+
+u32 copy_newest(char* out, u32 capacity) {
+    const u32 end = ring.written();
+    const u32 first = ring.begin();
+    u32 start = end - first > capacity ? end - capacity : first;
+    // Text cut at the front starts at the next whole line.
+    if (start != 0) {
+        u32 at = start;
+        while (at < end && ring.at(at - 1) != '\n') {
+            ++at;
+        }
+        if (at < end) {
+            start = at;
+        }
+    }
+    u32 length = 0;
+    for (u32 at = start; at != end; ++at) {
+        out[length++] = ring.at(at);
+    }
+    return length;
+}
 
 void set_screen(Framebuffer fb) {
     screen = fb;

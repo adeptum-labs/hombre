@@ -2107,6 +2107,10 @@ check-net: image image-bios $(TEST_DISK)
 	    --absent "panic:" "settings: read from the boot stick, sequence 1" \
 	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual"
 	rm -f $(BUILD)/net-stick-saved.img $(BUILD)/net-stick-saved-bios.img
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --boot-usb --keys "f12 3 l f12" --absent "panic:" \
+	    --absent "log: saving to the boot stick failed" "log: saved to the boot stick"
+	mtype -i $(BUILD)/boot-check-boot-stick.img@@1048576 ::/HOMBRE.LOG | \
+	    grep -aq "net: wired card"
 
 # WiFi against the simulated access points of the wifisim kernel: the
 # network chosen from the list and its password typed on the Network tab,
