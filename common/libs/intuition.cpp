@@ -8995,17 +8995,19 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
             // what the left one began.
             const u32 held = ((buttons & kMouseLeft) != 0 ? IEQUALIFIER_LEFTBUTTON : 0) |
                              ((buttons & kMouseRight) != 0 ? IEQUALIFIER_RBUTTON : 0);
+            // A gadget that stays active once the button is up, as a string
+            // gadget does, gets the next press too. Ending with GMR_REUSE,
+            // it leaves the press to do what it does without it: the right
+            // one opens the menus.
+            bool reuse = false;
             if (custom_.gadget != 0 && (pressed & kMouseRight) != 0) {
-                custom_input(b, x, y, IECODE_RBUTTON, held, IECLASS_RAWMOUSE);
+                const u32 result = custom_input(b, x, y, IECODE_RBUTTON, held, IECLASS_RAWMOUSE);
+                reuse = (result & ndk::GMR_REUSE) != 0 && custom_.gadget == 0;
             }
             if (custom_.gadget != 0 && (released & kMouseRight) != 0) {
                 custom_input(b, x, y, IECODE_RBUTTON | IECODE_UP_PREFIX, held,
                              IECLASS_RAWMOUSE);
             }
-            // A gadget that stays active once the button is up, as a string
-            // gadget does, gets the next press too. Ending with GMR_REUSE,
-            // it leaves the press to do what it does without it.
-            bool reuse = false;
             if (custom_.gadget != 0 && (pressed & kMouseLeft) != 0) {
                 const u32 result = custom_input(b, x, y, IECODE_LBUTTON,
                                                 held | IEQUALIFIER_LEFTBUTTON, IECLASS_RAWMOUSE);

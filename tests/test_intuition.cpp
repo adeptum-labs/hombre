@@ -9669,6 +9669,55 @@ void menu_checkit_with_menutoggle_toggles_checked() {
     CHECK_EQ(r.get16(kItemA0 + mi_Flags), static_cast<u32>(flags));
 }
 
+// A strgclass gadget in the window, at its left and top, which ActivateGadget
+// makes the one being edited.
+u32 edited_strgclass_gadget(GfxRig& r, u32 window, i32 left, i32 top) {
+    r.str(kBuffer, "strgclass");
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = r.tags(kTagList, {{GA_Left, static_cast<u32>(left)},
+                                    {GA_Top, static_cast<u32>(top)},
+                                    {GA_Width, 60},
+                                    {GA_Height, 12},
+                                    {TAG_DONE, 0}});
+    const u32 gadget = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(gadget != 0);
+    r.cpu().a[0] = window;
+    r.cpu().a[1] = gadget;
+    r.cpu().d[0] = 0xFFFF;
+    r.cpu().d[1] = 1;
+    r.cpu().a[2] = 0;
+    CHECK(r.result(Base::Intuition, intuition_lvo::AddGList) != 0xFFFFFFFF);
+    r.cpu().a[0] = gadget;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    CHECK(r.result(Base::Intuition, intuition_lvo::ActivateGadget) != 0);
+    CHECK(r.intuition.gadget_has_keys());
+    return gadget;
+}
+
+// The right button pressed while a strgclass gadget is edited ends the
+// editing and opens the menus.
+void a_right_press_while_a_gadget_is_edited_opens_the_menus() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_two_title_strip(r);
+    const u32 window = open_menu_window(r, WFLG_ACTIVATE, IDCMP_MENUPICK);
+    set_strip(r, window, kMenuA);
+    edited_strgclass_gadget(r, window, 10, 20);
+
+    menu_press(r, 10, 5);
+    CHECK(!r.intuition.gadget_has_keys());
+    menu_move(r, 10, 21);
+    menu_release(r, 10, 21);
+    const u32 msg = window_message(r, window);
+    CHECK(msg != 0);
+    CHECK_EQ(r.get32(msg + im_Class), IDCMP_MENUPICK);
+    CHECK_EQ(r.get16(msg + im_Code), static_cast<u32>(0xF800));
+    reply_msg(r, msg);
+}
+
 void menu_mutual_exclude_clears_the_other_item() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -13890,6 +13939,7 @@ int main() {
     menu_release_over_nothing_posts_menunull();
     menu_disabled_item_posts_menunull();
     menu_checkit_with_menutoggle_toggles_checked();
+    a_right_press_while_a_gadget_is_edited_opens_the_menus();
     menu_mutual_exclude_clears_the_other_item();
     menu_subitem_pick_carries_the_subitem_number();
     menu_moving_off_the_box_clears_the_item_but_keeps_the_title();
