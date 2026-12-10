@@ -151,10 +151,15 @@ bool write_caller_hostent(Call& c, u32 hp, u32 buf, const char* name, u32 ip) {
     return hostent_words(c, hp, buf + kReentrantHeader, buf, buf + 4);
 }
 
-// Reads the host name A0 names; false after EFAULT. A name that is too long
-// is cut to the buffer and still used.
-bool read_name(Call& c, char (&out)[kStringBytes]) {
-    return c.a(0) != 0 && c.get_string(c.a(0), out, kStringBytes) != bsd::kEFAULT;
+// Reads the host name A0 names: 0, EFAULT or ENAMETOOLONG. A name that is too
+// long is refused, as its beginning may be the name of another host.
+int read_name(Call& c, char (&out)[kStringBytes]) {
+    return c.a(0) != 0 ? c.get_string(c.a(0), out, kStringBytes) : bsd::kEFAULT;
+}
+
+// The h_errno for a name that could not be read.
+i32 unread_name_herror(int error) {
+    return error == bsd::kENAMETOOLONG ? bsd::kHostNotFound : bsd::kNetdbInternal;
 }
 
 // Writes the LONG at A3, the h_errno of a reentrant form; false after EFAULT.
@@ -295,9 +300,9 @@ void BsdNatives::gethostbyname(void* ctx, m68k::Machine& m) {
         return;
     }
     char name[kStringBytes];
-    if (!read_name(c, name)) {
-        c.set_h_errno(bsd::kNetdbInternal);
-        c.fail_null(bsd::kEFAULT);
+    if (const int error = read_name(c, name); error != 0) {
+        c.set_h_errno(unread_name_herror(error));
+        c.fail_null(error);
         return;
     }
     u32 ip = 0;
@@ -324,8 +329,12 @@ void BsdNatives::gethostbyname_r(void* ctx, m68k::Machine& m) {
         return;
     }
     char name[kStringBytes];
-    if (c.a(1) == 0 || c.a(2) == 0 || !read_name(c, name)) {
+    if (c.a(1) == 0 || c.a(2) == 0) {
         fail_host(c, bsd::kNetdbInternal, bsd::kEFAULT);
+        return;
+    }
+    if (const int error = read_name(c, name); error != 0) {
+        fail_host(c, unread_name_herror(error), error);
         return;
     }
     const u32 needed = kReentrantHeader + string_length(name) + 1;
@@ -438,15 +447,17 @@ void BsdNatives::getaddrinfo(void* ctx, m68k::Machine& m) {
     const char* node_text = nullptr;
     const char* service_text = nullptr;
     if (c.a(0) != 0) {
-        if (c.get_string(c.a(0), node, kStringBytes) == bsd::kEFAULT) {
-            fail_gai(c, bsd::kEaiFail, bsd::kEFAULT);
+        if (const int error = c.get_string(c.a(0), node, kStringBytes); error != 0) {
+            const bool fault = error == bsd::kEFAULT;
+            fail_gai(c, fault ? bsd::kEaiFail : bsd::kEaiNoname, fault ? error : 0);
             return;
         }
         node_text = node;
     }
     if (c.a(1) != 0) {
-        if (c.get_string(c.a(1), service, kStringBytes) == bsd::kEFAULT) {
-            fail_gai(c, bsd::kEaiFail, bsd::kEFAULT);
+        if (const int error = c.get_string(c.a(1), service, kStringBytes); error != 0) {
+            const bool fault = error == bsd::kEFAULT;
+            fail_gai(c, fault ? bsd::kEaiFail : bsd::kEaiService, fault ? error : 0);
             return;
         }
         service_text = service;

@@ -733,6 +733,22 @@ void numeric_names_need_no_lookup(FakeDns& server) {
     rig.close(base);
 }
 
+// The first 255 characters of a longer name may be the name of another host,
+// so such a name is not looked up at all.
+void an_over_long_name_is_refused() {
+    BsdRig rig;
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+
+    const std::string name(300, 'a');
+    rig.str(kText, name.c_str());
+    CHECK_EQ(by_name(rig, base, kText), 0u);
+    CHECK_EQ(herror_of(rig, base), static_cast<u32>(bsd::kHostNotFound));
+    CHECK_EQ(rig.err(base), bsd::kENAMETOOLONG);
+
+    rig.close(base);
+}
+
 void localhost_resolves() {
     BsdRig rig;
     const u32 base = rig.open(4);
@@ -1146,6 +1162,7 @@ int main() {
     syslog_lines_cannot_forge_other_lines();
     syslog_drops_beyond_twenty_lines_a_second();
     numeric_names_need_no_lookup(server);
+    an_over_long_name_is_refused();
     localhost_resolves();
     a_name_resolves_through_the_server();
     an_unknown_name_sets_host_not_found();
