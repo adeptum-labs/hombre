@@ -538,6 +538,38 @@ void a_stopped_stack_answers_enetdown(SocketsRig& rig) {
     CHECK_EQ(lwip_failures(), 0u);
 }
 
+// The send budget and the heap are shared, so a socket with nothing queued
+// can be unwritable for want of either. Nothing happens on that socket when
+// room returns, and it must be reported all the same or its writer sleeps on.
+void a_writer_held_back_by_the_heap_is_told_of_room(SocketsRig& rig) {
+    const sock::Handle listener = open_listener(4103, 4);
+    const sock::Handle client = connect_client(4103);
+    rig.pump(1);
+    const sock::Handle accepted = accept_one(listener);
+    rig.pump(1);
+
+    std::vector<void*> blocks;
+    while (ready(client, sock::kCanWrite)) {
+        void* block = mem_malloc(4096);
+        CHECK(block != nullptr);
+        blocks.push_back(block);
+    }
+    sock::take_changes();
+    CHECK(!sock::changes_waiting());
+
+    for (void* block : blocks) {
+        mem_free(block);
+    }
+    CHECK(sock::changes_waiting());
+    CHECK(changed(sock::take_changes(), client.index));
+
+    sock::release(accepted);
+    sock::release(client);
+    sock::release(listener);
+    rig.pump(1);
+    CHECK_EQ(lwip_failures(), 0u);
+}
+
 void changes_name_the_sockets_that_moved(SocketsRig& rig) {
     const sock::Handle listener = open_listener(4109, 4);
     const sock::Handle client = connect_client(4109);
@@ -627,6 +659,7 @@ int main() {
     running_out_of_sockets_is_enfile();
     the_heap_reserve_refuses_new_connections(rig);
     a_stopped_stack_answers_enetdown(rig);
+    a_writer_held_back_by_the_heap_is_told_of_room(rig);
     changes_name_the_sockets_that_moved(rig);
     release_of_the_last_reference_closes();
     options_round_trip();

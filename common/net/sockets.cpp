@@ -62,6 +62,7 @@ static_assert(TCP_WND <= kBufferBytes);
 u8* g_pool = nullptr;
 StackLock g_lock{};
 u32 g_queued = 0;  // unacknowledged send bytes of every socket
+bool g_writer_held = false;  // a socket is unwritable for want of shared room
 
 u64 g_changed[2];
 u32 g_lookups_changed;
@@ -472,17 +473,24 @@ u32 write_what_fits(tcp_pcb* pcb, const u8* data, u32 chunk, u32 left) {
     return chunk;
 }
 
+// Room in the send budget and the heap, which every socket draws on.
+bool shared_room_to_write() {
+    return g_queued + kWritableBytes <= kSendBudgetBytes && heap_has_room(kWritableBytes);
+}
+
 u32 stream_readiness(const Record& r) {
     u32 ready = 0;
     if (r.ring.size() != 0 || r.peer_closed || r.shut_read || r.error != 0 || lost(r)) {
         ready |= kCanRead;
     }
     // Everything send checks, or a program told to write would spin.
-    const bool room = r.connected && !r.shut_write && r.tcp != nullptr &&
-                      tcp_sndbuf(r.tcp) >= kWritableBytes &&
-                      tcp_sndqueuelen(r.tcp) < TCP_SND_QUEUELEN &&
-                      g_queued + kWritableBytes <= kSendBudgetBytes &&
-                      heap_has_room(kWritableBytes);
+    const bool open = r.connected && !r.shut_write && r.tcp != nullptr;
+    const bool shared = !open || shared_room_to_write();
+    if (!shared) {
+        __atomic_store_n(&g_writer_held, true, __ATOMIC_RELEASE);
+    }
+    const bool room = open && shared && tcp_sndbuf(r.tcp) >= kWritableBytes &&
+                      tcp_sndqueuelen(r.tcp) < TCP_SND_QUEUELEN;
     if (room || r.error != 0) {
         ready |= kCanWrite;
     }
@@ -1070,6 +1078,14 @@ void readiness_of(const Handle* hs, u32 count, u32* out) {
 }
 
 bool changes_waiting() {
+    // Shared room comes back through what other sockets do, so a writer held
+    // for it is looked after here: every socket is reported once.
+    if (__atomic_load_n(&g_writer_held, __ATOMIC_ACQUIRE) && shared_room_to_write()) {
+        __atomic_store_n(&g_writer_held, false, __ATOMIC_RELEASE);
+        for (u32 i = 0; i < kMaxSockets; ++i) {
+            detail::mark_changed(i);
+        }
+    }
     return __atomic_load_n(&g_changed[0], __ATOMIC_ACQUIRE) != 0 ||
            __atomic_load_n(&g_changed[1], __ATOMIC_ACQUIRE) != 0 ||
            __atomic_load_n(&g_lookups_changed, __ATOMIC_ACQUIRE) != 0 ||
