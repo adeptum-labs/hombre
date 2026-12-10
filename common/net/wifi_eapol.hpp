@@ -74,10 +74,10 @@ private:
                      u32 reply_capacity, u32& reply_bytes);
     void derive_ptk();
     void offer_group(const u8* gtk, u8 key_id, u64 rsc);
-    bool build_frame(u16 key_info, u64 replay, const u8* nonce, const u8* key_data,
+    bool build_frame(const u8* key, u16 key_info, u64 replay, const u8* nonce, const u8* key_data,
                      u32 key_data_bytes, u8* out, u32 capacity, u32& out_bytes) const;
-    bool mic_matches(const u8* frame, u32 bytes) const;
-    u32 unwrap_key_data(const u8* wrapped, u32 bytes, u8* plain) const;
+    bool mic_matches(const u8* key, const u8* frame, u32 bytes) const;
+    u32 unwrap_key_data(const u8* key, const u8* wrapped, u32 bytes, u8* plain) const;
     bool matches_ap_rsn(const u8* element, u32 bytes) const;
 
     u8 pmk_[32]{};
@@ -86,6 +86,7 @@ private:
     u8 snonce_[32]{};
     u8 anonce_[32]{};
     u8 ptk_[48]{};
+    u8 tptk_[48]{};
     u8 ap_rsn_[kMaxRsnBytes]{};
     u8 ap_rsn2_[kMaxRsnBytes]{};
     u8 ap_rsn_bytes_ = 0;

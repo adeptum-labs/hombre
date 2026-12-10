@@ -291,16 +291,12 @@ Supplicant::Result Supplicant::handle_m1(u64 replay, const u8* frame, u8* reply,
     if (!have_anonce_ || !same_bytes(anonce_, nonce, sizeof anonce_)) {
         copy_bytes(anonce_, nonce, sizeof anonce_);
         have_anonce_ = true;
+        // Kept aside until the third message shows that the sender holds
+        // the password: the key in use stays as it is.
         derive_ptk();
-
-        pairwise_offered_ = false;
-        pairwise_pending_ = false;
-        tk_delivered_ = false;
-        group_pending_ = false;
-        crypto::secure_zero(group_gtk_, sizeof group_gtk_);
     }
 
-    if (!build_frame(kM2KeyInfo, replay, snonce_, kStationRsn, sizeof kStationRsn, reply,
+    if (!build_frame(tptk_, kM2KeyInfo, replay, snonce_, kStationRsn, sizeof kStationRsn, reply,
                      reply_capacity, reply_bytes)) {
         failure_ = EapolFailure::BadLength;
         return Result::Failed;
@@ -327,7 +323,7 @@ Supplicant::Result Supplicant::handle_m3(u64 replay, const u8* frame, u32 frame_
         failure_ = EapolFailure::BadKeyData;
         return Result::Failed;
     }
-    if (!mic_matches(frame, frame_bytes)) {
+    if (!mic_matches(tptk_, frame, frame_bytes)) {
         failure_ = EapolFailure::MicMismatch;
         return Result::Failed;
     }
@@ -337,7 +333,7 @@ Supplicant::Result Supplicant::handle_m3(u64 replay, const u8* frame, u32 frame_
     }
 
     WipedBuffer plain;
-    const u32 plain_bytes = unwrap_key_data(frame + kKeyDataOffset, key_data_bytes,
+    const u32 plain_bytes = unwrap_key_data(tptk_, frame + kKeyDataOffset, key_data_bytes,
                                             plain.bytes());
     if (plain_bytes == 0) {
         failure_ = EapolFailure::BadKeyData;
@@ -358,12 +354,20 @@ Supplicant::Result Supplicant::handle_m3(u64 replay, const u8* frame, u32 frame_
         failure_ = EapolFailure::NoGtk;
         return Result::Failed;
     }
-    if (!build_frame(kM4KeyInfo, replay, nullptr, nullptr, 0, reply, reply_capacity,
+    if (!build_frame(tptk_, kM4KeyInfo, replay, nullptr, nullptr, 0, reply, reply_capacity,
                      reply_bytes)) {
         failure_ = EapolFailure::BadLength;
         return Result::Failed;
     }
 
+    if (!same_bytes(ptk_, tptk_, sizeof ptk_)) {
+        copy_bytes(ptk_, tptk_, sizeof ptk_);
+        pairwise_offered_ = false;
+        pairwise_pending_ = false;
+        tk_delivered_ = false;
+        group_pending_ = false;
+        crypto::secure_zero(group_gtk_, sizeof group_gtk_);
+    }
     // A key that is already in use is never handed out again, however the
     // nonces have changed in between: installing it anew would restart the
     // packet numbers under the same key.
@@ -394,13 +398,13 @@ Supplicant::Result Supplicant::handle_g1(u64 replay, const u8* frame, u32 frame_
         failure_ = EapolFailure::BadKeyData;
         return Result::Failed;
     }
-    if (!mic_matches(frame, frame_bytes)) {
+    if (!mic_matches(ptk_, frame, frame_bytes)) {
         failure_ = EapolFailure::MicMismatch;
         return Result::Failed;
     }
 
     WipedBuffer plain;
-    const u32 plain_bytes = unwrap_key_data(frame + kKeyDataOffset, key_data_bytes,
+    const u32 plain_bytes = unwrap_key_data(ptk_, frame + kKeyDataOffset, key_data_bytes,
                                             plain.bytes());
     if (plain_bytes == 0) {
         failure_ = EapolFailure::BadKeyData;
@@ -416,7 +420,7 @@ Supplicant::Result Supplicant::handle_g1(u64 replay, const u8* frame, u32 frame_
         failure_ = EapolFailure::NoGtk;
         return Result::Failed;
     }
-    if (!build_frame(kG2KeyInfo, replay, nullptr, nullptr, 0, reply, reply_capacity,
+    if (!build_frame(ptk_, kG2KeyInfo, replay, nullptr, nullptr, 0, reply, reply_capacity,
                      reply_bytes)) {
         failure_ = EapolFailure::BadLength;
         return Result::Failed;
@@ -438,8 +442,8 @@ void Supplicant::derive_ptk() {
     copy_bytes(data + 2 * kMacBytes + kNonceBytes, anonce_first ? snonce_ : anonce_,
                kNonceBytes);
 
-    crypto::prf_sha1(pmk_, sizeof pmk_, "Pairwise key expansion", data, sizeof data, ptk_,
-                     sizeof ptk_);
+    crypto::prf_sha1(pmk_, sizeof pmk_, "Pairwise key expansion", data, sizeof data, tptk_,
+                     sizeof tptk_);
     crypto::secure_zero(data, sizeof data);
 }
 
@@ -453,7 +457,7 @@ void Supplicant::offer_group(const u8* gtk, u8 key_id, u64 rsc) {
     group_pending_ = true;
 }
 
-bool Supplicant::build_frame(u16 key_info, u64 replay, const u8* nonce, const u8* key_data,
+bool Supplicant::build_frame(const u8* key, u16 key_info, u64 replay, const u8* nonce, const u8* key_data,
                              u32 key_data_bytes, u8* out, u32 capacity,
                              u32& out_bytes) const {
     const u32 frame_bytes = kKeyDataOffset + key_data_bytes;
@@ -484,14 +488,14 @@ bool Supplicant::build_frame(u16 key_info, u64 replay, const u8* nonce, const u8
     }
 
     u8 digest[crypto::kSha1Bytes];
-    crypto::hmac_sha1(ptk_, kKckBytes, out, frame_bytes, digest);
+    crypto::hmac_sha1(key, kKckBytes, out, frame_bytes, digest);
     copy_bytes(out + kMicOffset, digest, kMicBytes);
     crypto::secure_zero(digest, sizeof digest);
     out_bytes = frame_bytes;
     return true;
 }
 
-bool Supplicant::mic_matches(const u8* frame, u32 bytes) const {
+bool Supplicant::mic_matches(const u8* key, const u8* frame, u32 bytes) const {
     if (bytes < kKeyDataOffset || bytes > kEapolMaxBytes) {
         return false;
     }
@@ -500,7 +504,7 @@ bool Supplicant::mic_matches(const u8* frame, u32 bytes) const {
     zero_bytes(copy.bytes() + kMicOffset, kMicBytes);
 
     u8 digest[crypto::kSha1Bytes];
-    crypto::hmac_sha1(ptk_, kKckBytes, copy.bytes(), bytes, digest);
+    crypto::hmac_sha1(key, kKckBytes, copy.bytes(), bytes, digest);
     u8 difference = 0;
     for (u32 i = 0; i < kMicBytes; ++i) {
         difference = static_cast<u8>(difference | (digest[i] ^ frame[kMicOffset + i]));
@@ -509,12 +513,12 @@ bool Supplicant::mic_matches(const u8* frame, u32 bytes) const {
     return difference == 0;
 }
 
-u32 Supplicant::unwrap_key_data(const u8* wrapped, u32 bytes, u8* plain) const {
+u32 Supplicant::unwrap_key_data(const u8* key, const u8* wrapped, u32 bytes, u8* plain) const {
     if (bytes < kMinWrappedBytes || bytes % kKeyBlockBytes != 0) {
         return 0;
     }
     u8 kek[16];
-    copy_bytes(kek, ptk_ + kKckBytes, sizeof kek);
+    copy_bytes(kek, key + kKckBytes, sizeof kek);
     const u32 blocks = bytes / kKeyBlockBytes;
     const bool intact = crypto::aes_key_unwrap(kek, wrapped, blocks - 1, plain);
     crypto::secure_zero(kek, sizeof kek);

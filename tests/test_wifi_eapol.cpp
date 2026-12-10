@@ -36,7 +36,7 @@ namespace hombre::net::wifi {
 struct SupplicantTest {
     static void pairwise_key(const Supplicant& supplicant, u8 (&ptk)[48]) {
         for (u32 i = 0; i < 48; ++i) {
-            ptk[i] = supplicant.ptk_[i];
+            ptk[i] = supplicant.tptk_[i];
         }
     }
 };
@@ -542,6 +542,42 @@ void never_installs_a_key_twice() {
     CHECK(supplicant.keys_in_place());
 }
 
+void keeps_its_key_through_a_forged_first_message() {
+    const Vector v = four_way_vector();
+    const Derived keys = derive(v);
+    Supplicant supplicant;
+    start(supplicant, v);
+
+    u8 m3[256];
+    const u32 m3_bytes = build_m3_default(v, keys, 2, kStationRsn, kRsnBytes, m3,
+                                          sizeof m3);
+    u8 reply[kEapolMaxBytes];
+    u32 reply_bytes = 0;
+    CHECK_EQ(supplicant.receive(m3, m3_bytes, reply, sizeof reply, reply_bytes),
+             Supplicant::Result::Reply);
+    u8 tk[16];
+    CHECK(supplicant.take_pairwise(tk));
+    u8 gtk[16];
+    u8 key_id = 0;
+    u64 rsc = 0;
+    CHECK(supplicant.take_group(gtk, key_id, rsc));
+
+    u8 other[32];
+    copy(other, v.anonce, sizeof other);
+    other[0] = static_cast<u8>(other[0] ^ 0x01);
+    u8 m1[kM1Bytes];
+    const u32 m1_bytes = build_m1(3, other, m1, sizeof m1);
+    CHECK_EQ(supplicant.receive(m1, m1_bytes, reply, sizeof reply, reply_bytes),
+             Supplicant::Result::Reply);
+    CHECK(supplicant.keys_in_place());
+
+    u8 g1[256];
+    const u32 g1_bytes = build_g1(4, kGtk2, 2, kRsc2, keys.kck, keys.kek, g1, sizeof g1);
+    CHECK_EQ(supplicant.receive(g1, g1_bytes, reply, sizeof reply, reply_bytes),
+             Supplicant::Result::Reply);
+    CHECK(supplicant.take_group(gtk, key_id, rsc));
+}
+
 void updates_the_group_key() {
     const Vector v = four_way_vector();
     const Derived keys = derive(v);
@@ -656,6 +692,7 @@ int main() {
     answers_a_retransmitted_m3();
     survives_a_forged_replay_counter();
     never_installs_a_key_twice();
+    keeps_its_key_through_a_forged_first_message();
     updates_the_group_key();
     refuses_bad_key_data_lengths();
     wipes_every_secret();
