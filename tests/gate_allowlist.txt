@@ -20,7 +20,8 @@ free_bytes	kernel/m68k_run.cpp	2	exec's own count and the monitor's figures
 kJmpAbsL	common/libs/exec.cpp	5	write_vector, MakeFunctions and the readers of jump vectors
 kJmpAbsL	common/libs/native.hpp	2	write_vector, MakeFunctions and the readers of jump vectors
 kJmpAbsL	common/libs/patch_native.cpp	1	write_vector, MakeFunctions and the readers of jump vectors
-put_jump_vector	common/libs/native.hpp	1	builds a new table; no caller
+put_jump_vector	common/libs/bsdsocket.cpp	1	builds a new base's table, jumping to the library's
+put_jump_vector	common/libs/native.hpp	1	builds a new table
 put_native_vector	common/libs/exec.cpp	7	builds a new table
 put_native_vector	common/libs/native.hpp	1	builds a new table
 total_bytes	common/hunk.hpp	3	the monitor's figures, and local names
