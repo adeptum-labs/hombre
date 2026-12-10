@@ -47,7 +47,8 @@ enum class MonitorPartKind : u8 {
     Speaker,
     Tab,
     Preview,
-    Notice
+    Notice,
+    Field
 };
 
 enum class MonitorAction : u8 {
@@ -76,7 +77,11 @@ enum class MonitorAction : u8 {
     DismissNotice,
     Tab,
     // The page buttons of the previews: index 0 is back, 1 is on.
-    PreviewPage
+    PreviewPage,
+    NetToggle,
+    NetMode,
+    NetField,
+    NetApply
 };
 
 // The speaker icon beside the volume slider.

@@ -178,6 +178,13 @@ inline void paint_drive(const chrome::Surface& surface, const MonitorPart& part,
                         metrics);
 }
 
+inline void paint_field(const chrome::Surface& surface, const MonitorPart& part,
+                 const chrome::BoxPens& pens, const chrome::Metrics& metrics) {
+    chrome::paint_box(surface, part.box, pens, true);
+    monitor_theme::field_text(surface, part, monitor_theme::field_text_pen(part), metrics);
+    monitor_theme::field_cursor(surface, part, chrome::kFrameDark, metrics);
+}
+
 inline void paint_slider(const chrome::Surface& surface, const MonitorPart& part,
                          MonitorTheme theme) {
     chrome::PropChrome prop{};
@@ -257,6 +264,9 @@ inline void paint_hombre(const chrome::Surface& surface, const MonitorView& view
             break;
         case MonitorPartKind::Drive:
             monitor_look::paint_drive(surface, part, pens, metrics);
+            break;
+        case MonitorPartKind::Field:
+            monitor_look::paint_field(surface, part, pens, metrics);
             break;
         case MonitorPartKind::Dialog:
             monitor_look::paint_dialog(surface, part, pens, metrics);

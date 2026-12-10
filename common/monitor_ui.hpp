@@ -27,46 +27,12 @@
 #include "format.hpp"
 #include "hid_keyboard.hpp"
 #include "libs/chrome.hpp"
+#include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_view.hpp"
 #include "types.hpp"
 
 namespace hombre {
-
-enum class MonitorOp : u8 {
-    None,
-    Close,
-    Suspend,
-    Resume,
-    End,
-    Inspect,
-    Reboot,
-    ListDirectory,
-    Insert,
-    Eject,
-    OneCore,
-    AllCores,
-    SetVolume,
-    SetTheme,
-    // The previews show another page; the theme is the same.
-    PreviewPage,
-    // Reboot restarts Hombre without a machine reset where it can (see
-    // kernel/warm_boot.hpp); Reset always resets the machine.
-    Reset,
-};
-
-struct MonitorRequest {
-    MonitorOp op = MonitorOp::None;
-    u32 slot = 0;
-    u32 task_addr = 0;
-    u32 drive = 0;
-    // The master volume SetVolume asks for.
-    u32 volume = 0;
-    bool muted = false;
-    // The theme SetTheme asks for.
-    u8 theme = 0;
-    char path[256]{};
-};
 
 // The full-screen monitor model: it keeps the selection and view state, turns
 // keyboard reports into requests and lays the snapshot out into window parts.

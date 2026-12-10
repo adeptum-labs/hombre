@@ -95,6 +95,32 @@ inline void label(const chrome::Surface& surface, const Rect& box, const char* t
                         static_cast<u32>(text_length(text)), pen, metrics);
 }
 
+inline constexpr i32 kFieldInset = 4;
+inline constexpr i32 kFieldCursorWidth = 8;
+
+inline u8 field_text_pen(const MonitorPart& part) {
+    return part.warning ? chrome::kCloseRing
+           : part.disabled ? chrome::kTitleInactive
+                           : chrome::kFrameDark;
+}
+
+inline void field_text(const chrome::Surface& surface, const MonitorPart& part, u8 pen,
+                       const chrome::Metrics& metrics) {
+    left_text(surface,
+              Rect{part.box.x0 + kFieldInset, part.box.y0, part.box.x1 - kFieldInset,
+                   part.box.y1},
+              part.text, pen, metrics, 0);
+}
+
+inline void field_cursor(const chrome::Surface& surface, const MonitorPart& part, u8 pen,
+                         const chrome::Metrics& metrics) {
+    if (!part.selected) {
+        return;
+    }
+    const i32 x0 = part.box.x0 + kFieldInset + text_length(part.text) * metrics.font_width;
+    fill(surface, x0, part.box.y0 + 3, x0 + kFieldCursorWidth - 1, part.box.y1 - 3, pen);
+}
+
 using SpeakerRows = const char[kSpeakerHeight][kSpeakerWidth + 1];
 
 inline constexpr SpeakerRows kSpeakerCone = {
@@ -240,6 +266,12 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
             left_text(surface, b, part.text,
                       part.warning ? chrome::kCloseRing : chrome::kTitleInactive,
                       workbench::kMetrics, part.align);
+            break;
+        case MonitorPartKind::Field:
+            fill(surface, b.x0, b.y0, b.x1, b.y1, 3);
+            bevel(surface, b, 1, 2);
+            field_text(surface, part, field_text_pen(part), workbench::kMetrics);
+            field_cursor(surface, part, chrome::kFrameDark, workbench::kMetrics);
             break;
         case MonitorPartKind::Row:
             if (part.selected) {
@@ -395,6 +427,11 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
             left_text(surface, b, part.text,
                       look(part.warning ? chrome::kCloseRing : chrome::kFrameDark),
                       os4::kMetrics, part.align);
+            break;
+        case MonitorPartKind::Field:
+            chrome::os4_face(surface, look, b, chrome::Os4State::Pressed);
+            field_text(surface, part, look(field_text_pen(part)), os4::kMetrics);
+            field_cursor(surface, part, look(chrome::kFrameDark), os4::kMetrics);
             break;
         case MonitorPartKind::Row:
             if (part.selected) {
@@ -581,6 +618,12 @@ inline void paint_elementary(const chrome::Surface& surface, const MonitorView& 
             left_text(surface, b, part.text,
                       look(part.warning ? chrome::kCloseRing : chrome::kFrameDark),
                       elementary::kMetrics, part.align);
+            break;
+        case MonitorPartKind::Field:
+            chrome::el_face(surface, look, b, chrome::ElState::Pressed,
+                            chrome::ElAa{true, elementary::kAa});
+            field_text(surface, part, look(field_text_pen(part)), elementary::kMetrics);
+            field_cursor(surface, part, look(chrome::kFrameDark), elementary::kMetrics);
             break;
         case MonitorPartKind::Row:
             if (part.selected) {

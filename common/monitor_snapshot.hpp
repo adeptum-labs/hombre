@@ -25,6 +25,7 @@
 
 #include "chipset_stats.hpp"
 #include "format.hpp"
+#include "net/net_types.hpp"
 #include "sched.hpp"
 #include "types.hpp"
 
@@ -112,6 +113,13 @@ struct MonitorListing {
     char error[64]{};
 };
 
+struct MonitorNetwork {
+    net::IfaceStatus wired{};
+    net::IfaceSettings wired_settings{};  // in force; what the Network tab edits
+    bool saved_on_stick = false;          // false: they last until power off
+    u32 save_failures = 0;
+};
+
 struct MonitorSnapshot {
     static constexpr u32 kMaxCpus = 64;
     // The tasks the view can list; tasks_total counts them all.
@@ -145,6 +153,8 @@ struct MonitorSnapshot {
     MonitorDrive drives[kDriveCount]{};
 
     MonitorListing listing{};
+
+    MonitorNetwork network{};
 
     // The master volume, 0 to 100, and whether it is muted; without a sound
     // card there is nothing to turn.

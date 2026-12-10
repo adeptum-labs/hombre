@@ -709,13 +709,17 @@ void volume_controls_are_targets_of_their_own() {
     CHECK(turn(rig, x - 40, y, 1, 0).op == MonitorOp::None);
 }
 
-std::vector<u8> painted(Rig& rig) {
-    rig.layout();
+std::vector<u8> painted(const MonitorView& view) {
     std::vector<u8> pens(kMonitorWidth * kMonitorHeight, 0xAB);
     BitmapSurface bitmap;
     bitmap.init(pens.data());
-    paint_monitor(bitmap.surface(), rig.view);
+    paint_monitor(bitmap.surface(), view);
     return pens;
+}
+
+std::vector<u8> painted(Rig& rig) {
+    rig.layout();
+    return painted(rig.view);
 }
 
 void volume_paints_its_level_and_speaker() {
@@ -747,6 +751,43 @@ void volume_paints_its_level_and_speaker() {
     pens = painted(rig);
     CHECK_EQ(at(pens, 320, 377), chrome::kTrack);
     CHECK(at(pens, 326, 375) != chrome::kFrameDark);
+}
+
+void a_field_shows_its_cursor_when_selected() {
+    MonitorView view;
+    view.theme = MonitorTheme::Hombre;
+    view.count = 1;
+    view.parts[0] = MonitorPart{};
+    view.parts[0].kind = MonitorPartKind::Field;
+    view.parts[0].box = Rect{100, 100, 235, 114};
+    set_text(view.parts[0].text, "10.0");
+    const usize cursor = 107 * kMonitorWidth + (100 + 4 + 4 * 8 + 3);
+
+    view.parts[0].selected = true;
+    CHECK_EQ(painted(view)[cursor], chrome::kFrameDark);
+    view.parts[0].selected = false;
+    CHECK(painted(view)[cursor] != chrome::kFrameDark);
+}
+
+void a_field_is_recessed() {
+    MonitorView field;
+    field.theme = MonitorTheme::Hombre;
+    field.count = 1;
+    field.parts[0] = MonitorPart{};
+    field.parts[0].kind = MonitorPartKind::Field;
+    field.parts[0].box = Rect{100, 100, 235, 114};
+    set_text(field.parts[0].text, "10.0");
+
+    MonitorView drive;
+    drive.theme = MonitorTheme::Hombre;
+    drive.count = 1;
+    drive.parts[0] = MonitorPart{};
+    drive.parts[0].kind = MonitorPartKind::Drive;
+    drive.parts[0].box = Rect{100, 100, 235, 114};
+    drive.parts[0].pressed = true;
+
+    const usize top_left = 100 * kMonitorWidth + 100;
+    CHECK_EQ(painted(field)[top_left], painted(drive)[top_left]);
 }
 
 void close_gadget_requests_close() {
@@ -989,6 +1030,8 @@ int main() {
     mute_button_and_speaker_toggle_on_release();
     volume_controls_are_targets_of_their_own();
     volume_paints_its_level_and_speaker();
+    a_field_shows_its_cursor_when_selected();
+    a_field_is_recessed();
     buttons_held_at_start_cause_no_click();
     row_gone_before_release_acts_on_nothing();
     listing_arriving_between_press_and_release_inserts_nothing();
