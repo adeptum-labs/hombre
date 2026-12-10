@@ -165,5 +165,11 @@ LookupState lookup_start(const char* name, Lookup& out, u32& ip);
 // Frees the slot unless the answer is Pending.
 LookupState lookup_poll(Lookup l, u32& ip);
 void lookup_abandon(Lookup l);
+// localhost and this machine's own name, without asking anyone.
+bool local_name_address(const char* name, u32& ip);
+const char* host_name();
+bool on_local_network(u32 ip);
+// The default interface and what has passed through the sockets.
+Summary summary();
 
 }

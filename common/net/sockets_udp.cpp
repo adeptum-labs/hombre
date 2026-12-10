@@ -40,10 +40,6 @@
 
 namespace hombre::net::sock::detail {
 
-// Totals for the network summary, beside the stream sockets' own.
-u64 g_bytes_in = 0;
-u64 g_bytes_out = 0;
-
 namespace {
 
 constexpr u32 kMaxDatagramBytes = 65507;

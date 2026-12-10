@@ -68,6 +68,9 @@ struct Record {
 };
 
 extern Record g_records[kMaxSockets];
+// What programs have received and sent, for the network summary.
+extern u64 g_bytes_in;
+extern u64 g_bytes_out;
 
 // Holds the stack lock. Leaving delivers what the loopback interface queued.
 class Locked {
@@ -85,6 +88,7 @@ private:
 Record* find(Handle h);  // null when stale
 Handle handle_of(u32 index);
 void mark_changed(u32 index);
+void mark_lookup_changed(u32 slot);
 int errno_of(err_t e);
 bool heap_has_room(u32 bytes);  // free heap stays above kHeapReserveBytes
 bool bsd_bound(Kind kind, Endpoint to);  // a socket of the kind answers there

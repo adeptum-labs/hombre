@@ -82,6 +82,8 @@ u32 from_lwip(const ip4_addr_t& a) {
 namespace detail {
 
 Record g_records[kMaxSockets];
+u64 g_bytes_in = 0;
+u64 g_bytes_out = 0;
 
 Locked::Locked() : ok_(g_lock.enter != nullptr && g_lock.enter(g_lock.ctx)) {}
 
@@ -117,6 +119,10 @@ Handle handle_of(u32 index) {
 
 void mark_changed(u32 index) {
     __atomic_fetch_or(&g_changed[index / 64], u64{1} << (index % 64), __ATOMIC_RELEASE);
+}
+
+void mark_lookup_changed(u32 slot) {
+    __atomic_fetch_or(&g_lookups_changed, 1u << slot, __ATOMIC_RELEASE);
 }
 
 int errno_of(err_t e) {
@@ -704,6 +710,7 @@ int send(Handle h, const u8* data, u32 len, u32& sent) {
         g_queued += chunk;
     }
     if (sent != 0) {
+        detail::g_bytes_out += sent;
         tcp_output(r->tcp);
         return 0;
     }
@@ -748,6 +755,7 @@ int receive(Handle h, u8* out, u32 len, bool peek, u32& got) {
     }
     if (r->ring.size() != 0) {
         got = peek ? r->ring.peek(out, len) : r->ring.read(out, len);
+        detail::g_bytes_in += peek ? 0 : got;
         // The peer may send more only as the program reads.
         if (!peek && got != 0 && r->tcp != nullptr && !r->listening) {
             tcp_recved(r->tcp, static_cast<u16>(got));
