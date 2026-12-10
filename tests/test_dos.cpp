@@ -9271,6 +9271,85 @@ void background_process_uses_and_leaves_its_shell_output() {
     CHECK(one.written == "still");
 }
 
+// A command started in the background gets the directory it was loaded from
+// as its program directory, which PROGDIR: names; the lock goes when the
+// process ends.
+void background_commands_have_their_program_directory() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/ProgDir", progdir_command()});
+    Rig r(files);
+    use_noop_task_host();
+    const auto before = r.chunks();
+
+    auto check_progdir = [&](u32 process) {
+        const u32 home = r.get32(process + pr_HomeDir);
+        CHECK(home != 0);
+        g_exec.set_this_task(process);
+        r.str(kData, "PROGDIR:");
+        const u32 prog = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+        CHECK(prog != 0);
+        r.str(kData + 0x40, "SYS:C");
+        const u32 c = r.call(dos_lvo::Lock, kData + 0x40, SHARED_LOCK);
+        CHECK(c != 0);
+        CHECK_EQ(r.call(dos_lvo::SameLock, prog, c), LOCK_SAME);
+        r.call(dos_lvo::UnLock, prog);
+        r.call(dos_lvo::UnLock, c);
+        r.str(kData + 0x20, "PROGDIR:");
+        CHECK_EQ(r.call(dos_lvo::IsFileSystem, kData + 0x20), DOSTRUE);
+        g_exec.set_this_task(r.proc());
+        return home;
+    };
+
+    // Run starts a command through start_background.
+    const u32 run_cli = g_dos.start_background("C:ProgDir", "");
+    CHECK(run_cli != 0);
+    const u32 run = r.call(dos_lvo::FindCliProc, run_cli);
+    CHECK(run != 0);
+    const u32 run_home = check_progdir(run);
+    end_process(r, run);
+    CHECK_EQ(r.call(dos_lvo::DupLock, run_home), 0u);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
+    CHECK(r.chunks() == before);
+
+    // An asynchronous SystemTagList starts one through run_command_line.
+    const u32 tags = kData + 0x400;
+    r.put32(tags, SYS_Asynch);
+    r.put32(tags + 4, DOSTRUE);
+    r.put32(tags + 8, TAG_DONE);
+    r.put32(tags + 12, 0);
+    r.str(kData, "C:ProgDir");
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, kData, tags), 0u);
+    const u32 async = r.call(dos_lvo::FindCliProc, 2);
+    CHECK(async != 0);
+    const u32 async_home = check_progdir(async);
+    end_process(r, async);
+    CHECK_EQ(r.call(dos_lvo::DupLock, async_home), 0u);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
+    CHECK(r.chunks() == before);
+}
+
+// IsFileSystem answers for PROGDIR: as it does for a device, as long as the
+// process has a program directory.
+void progdir_is_a_file_system_with_a_home_directory() {
+    Rig r;
+    r.str(kData, "PROGDIR:");
+    CHECK_EQ(r.call(dos_lvo::IsFileSystem, kData), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
+
+    r.str(kData + 0x40, "SYS:C");
+    const u32 c = r.call(dos_lvo::Lock, kData + 0x40, SHARED_LOCK);
+    CHECK(c != 0);
+    CHECK_EQ(r.call(dos_lvo::SetProgramDir, c), 0u);
+    CHECK_EQ(r.call(dos_lvo::IsFileSystem, kData), DOSTRUE);
+    r.str(kData, "progdir:");
+    CHECK_EQ(r.call(dos_lvo::IsFileSystem, kData), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::SetProgramDir, 0), c);
+    r.str(kData, "PROGDIR:");
+    CHECK_EQ(r.call(dos_lvo::IsFileSystem, kData), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
+    r.call(dos_lvo::UnLock, c);
+}
+
 void create_shell_process_builds_a_cli() {
     Rig r;
     TestConsole one;
@@ -10905,6 +10984,8 @@ int main() {
     contexts_keep_their_state_apart();
     cli_of_alloc_dos_object_keeps_its_names();
     background_process_uses_and_leaves_its_shell_output();
+    background_commands_have_their_program_directory();
+    progdir_is_a_file_system_with_a_home_directory();
     nil_reads_end_of_file_and_swallows_writes();
     create_new_proc_builds_a_process();
     console_handles_write_to_their_console();

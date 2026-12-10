@@ -1450,6 +1450,7 @@ private:
         bool close_input;
         bool close_output;
         u32 current_dir;  // 0 = the parent's
+        u32 home_dir = 0;  // 0 = a copy of the parent's
         const char* args;
         const char* command_name;
         bool cli;

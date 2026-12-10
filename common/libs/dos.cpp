@@ -2676,6 +2676,14 @@ struct DosOps {
             native::set_result(m, DOSTRUE);
             return;
         }
+        // PROGDIR: is a device for a process whose program has a home
+        // directory, unless an assign of that name is what it means.
+        const u32 home = b.r32(d.cur().process + pr_HomeDir);
+        if (b.ok() && home != 0 && find_assign(d, name, colon) == nullptr &&
+            same_name(name, colon, "PROGDIR")) {
+            native::set_result(m, DOSTRUE);
+            return;
+        }
         fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
     }
 
@@ -9960,6 +9968,7 @@ struct DosOps {
         bool close_input = true;
         bool close_output = true;
         u32 current_dir = 0;
+        u32 home_dir = 0;
         u32 stack = 0;
         u32 name = 0;
         u32 priority = 0;
@@ -9996,6 +10005,7 @@ struct DosOps {
             case NP_CloseInput: t.close_input = data != 0; break;
             case NP_CloseOutput: t.close_output = data != 0; break;
             case NP_CurrentDir: t.current_dir = data; break;
+            case NP_HomeDir: t.home_dir = data; break;
             case NP_StackSize: t.stack = data; break;
             case NP_Name: t.name = data; break;
             case NP_Priority: t.priority = data; break;
@@ -10227,6 +10237,7 @@ struct DosOps {
         spec.close_input = t.close_input;
         spec.close_output = t.close_output;
         spec.current_dir = t.current_dir;
+        spec.home_dir = t.home_dir;
         spec.args = args;
         spec.command_name = command_name;
         spec.cli = t.cli != 0;
@@ -10408,9 +10419,11 @@ struct DosOps {
             spec.args = s;
             spec.command_name = path;
             spec.cli = true;
+            spec.home_dir = DosOps::program_dir_lock(d, b, path, d.cur().process);
             u32 process = 0;
             u32 cli = 0;
             if (!d.spawn_process(spec, process, cli)) {
+                DosOps::free_user_lock(d, spec.home_dir);
                 d.unload_seg(seglist);
                 return false;
             }
@@ -10446,8 +10459,8 @@ struct DosOps {
         native::set_result(m, ran ? DOSTRUE : 0);
     }
 
-    static void cleanup_command(Dos& d, u32 process, u32 saved_current_dir, u32 saved_cis,
-                                u32 saved_cos, u32 owner) {
+    static void cleanup_command(Dos& d, u32 process, u32 saved_current_dir, u32 saved_home_dir,
+                                u32 saved_cis, u32 saved_cos, u32 owner) {
         d.m_->mem.write32(process + pr_CurrentDir, saved_current_dir);
         u32 cur_cis = 0;
         if (d.m_->mem.read32(process + pr_CIS, cur_cis)) {
@@ -10478,7 +10491,8 @@ struct DosOps {
         }
         for (u32 i = 0; i < d.lock_slots_.size(); ++i) {
             if (d.lock_slots_[i].used && d.lock_slots_[i].owner == owner &&
-                DosOps::lock_bptr(d, i) != saved_current_dir) {
+                DosOps::lock_bptr(d, i) != saved_current_dir &&
+                DosOps::lock_bptr(d, i) != saved_home_dir) {
                 release_entry(d, d.lock_slots_[i].entry);
                 d.lock_slots_[i].used = false;
                 d.lock_slots_[i].owner = 0;
@@ -10999,6 +11013,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     ProcContext& parent = spec.parent != 0 ? context_for(spec.parent) : cur();
     const u32 parent_cli = b.r32(parent.process + pr_CLI);
     const u32 parent_dir = b.r32(parent.process + pr_CurrentDir);
+    const u32 parent_home = b.r32(parent.process + pr_HomeDir);
     const u32 parent_cos = b.r32(parent.process + pr_COS);
     p.console = spec.console != kNoConsole ? spec.console : parent.console;
     u32 process = exec_->alloc_mem(process_bytes, MEMF_PUBLIC | MEMF_CLEAR);
@@ -11007,6 +11022,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     u32 input = spec.input;
     u32 output = spec.output;
     u32 current_dir = spec.current_dir;
+    u32 home_dir = spec.home_dir;
     bool close_input = spec.close_input;
     bool close_output = spec.close_output;
     u32 created_input = 0;
@@ -11027,6 +11043,9 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
         DosOps::free_paths(*this, p);
         if (spec.current_dir == 0 && current_dir != 0) {
             DosOps::free_user_lock(*this, current_dir);
+        }
+        if (spec.home_dir == 0 && home_dir != 0) {
+            DosOps::free_user_lock(*this, home_dir);
         }
         if (stack != 0) {
             exec_->free_mem(stack, stack_bytes);
@@ -11127,6 +11146,14 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
             current_dir = 0;
         }
     }
+    if (home_dir == 0 && parent_home != 0) {
+        const Dos::LockSlot* slot = DosOps::find_lock_slot(*this, parent_home);
+        if (slot == nullptr ||
+            !DosOps::alloc_user_lock(*this, b, slot->path, slot->entry, SHARED_LOCK, home_dir,
+                                     0)) {
+            home_dir = 0;
+        }
+    }
 
     b.w8(process + LN_TYPE, NT_PROCESS);
     b.w8(process + LN_PRI, static_cast<u8>(spec.priority));
@@ -11144,6 +11171,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     b.w32(process + TC_SPUPPER, stack + stack_bytes);
     b.w32(process + pr_Result2, 0);
     b.w32(process + pr_CurrentDir, current_dir);
+    b.w32(process + pr_HomeDir, home_dir);
     b.w32(process + pr_CIS, input);
     b.w32(process + pr_COS, output);
     b.w32(process + pr_FileSystemTask, port_[boot_vol_]);
@@ -11274,6 +11302,12 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
             lock_slots_[lock].owner = index + 1;
         }
     }
+    if (home_dir != 0) {
+        const i64 lock = DosOps::lock_slot(*this, home_dir);
+        if (lock >= 0) {
+            lock_slots_[lock].owner = index + 1;
+        }
+    }
     if (cli != 0) {
         b.w32(task_array_at(cli), port);
     }
@@ -11337,20 +11371,27 @@ void Dos::process_ended(u32 task, bool self) {
         LogLine().text("dos: process ").text(name).text(" ended, returned ").dec(rc).send();
     }
     u32 current_dir = 0;
+    u32 home_dir = 0;
     u32 cis = 0;
     u32 cos = 0;
     m_->mem.read32(p.process + pr_CurrentDir, current_dir);
+    m_->mem.read32(p.process + pr_HomeDir, home_dir);
     m_->mem.read32(p.process + pr_CIS, cis);
     m_->mem.read32(p.process + pr_COS, cos);
-    DosOps::cleanup_command(*this, p.process, current_dir, cis, cos,
+    DosOps::cleanup_command(*this, p.process, current_dir, home_dir, cis, cos,
                             index + 1);
     // The owner goes to the next process in this slot.
     DosOps::end_args_of(*this, index + 1, !self);
-    // cleanup_command keeps the process's current directory lock for this:
-    // it goes only if the process owns it.
+    // cleanup_command keeps the process's current directory and home
+    // directory locks for this: they go only if the process owns them.
     const i64 dir_slot = DosOps::lock_slot(*this, current_dir);
     if (dir_slot >= 0 && lock_slots_[dir_slot].owner == index + 1) {
         DosOps::free_user_lock(*this, current_dir);
+    }
+    // The home directory lock belongs to the process and goes with it.
+    const i64 home_slot = DosOps::lock_slot(*this, home_dir);
+    if (home_slot >= 0 && lock_slots_[home_slot].owner == index + 1) {
+        DosOps::free_user_lock(*this, home_dir);
     }
     // A shell's console handles live as long as a process still uses them as
     // its pr_CIS or pr_COS; the close passes to that process.
@@ -11469,9 +11510,12 @@ u32 Dos::start_background(const char* path, const char* args) {
     spec.args = args;
     spec.command_name = path;
     spec.cli = true;
+    Bus b(*m_);
+    spec.home_dir = DosOps::program_dir_lock(*this, b, path, cur().process);
     u32 process = 0;
     u32 cli = 0;
     if (!spawn_process(spec, process, cli)) {
+        DosOps::free_user_lock(*this, spec.home_dir);
         close_redirection(input);
         unload_seg(seglist);
         return 0;
@@ -13278,8 +13322,8 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     }
     exec_->end_tasks_of(p.process);
     exec_->reset_task_state(p.process);
-    DosOps::cleanup_command(*this, p.process, saved_current_dir, saved_cis, saved_cos,
-                            index + 1);
+    DosOps::cleanup_command(*this, p.process, saved_current_dir, saved_home_dir, saved_cis,
+                            saved_cos, index + 1);
     // A command that did not end by itself, as one the system monitor ended,
     // never reaches its FreeArgs. One whose processes outlive it may have
     // handed them its arguments.
