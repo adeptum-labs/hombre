@@ -31,6 +31,25 @@
 
 using namespace hombre;
 
+namespace hombre {
+
+struct NetworkPageTest {
+    static bool password_clear(const NetworkPage& page) {
+        for (usize i = 0; i < sizeof page.password_; ++i) {
+            if (page.password_[i] != '\0') {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+struct MonitorUiTest {
+    static NetworkPage& page(MonitorUi& ui) { return ui.network_; }
+};
+
+}
+
 namespace {
 
 constexpr u8 kUsageOne = 0x1E;
@@ -39,13 +58,18 @@ constexpr u8 kUsageThree = 0x20;
 constexpr u8 kUsageA = 0x04;
 constexpr u8 kUsageI = 0x0C;
 constexpr u8 kUsageL = 0x0F;
+constexpr u8 kUsageN = 0x11;
 constexpr u8 kUsageO = 0x12;
+constexpr u8 kUsageR = 0x15;
 constexpr u8 kUsageW = 0x1A;
 constexpr u8 kUsageEnter = 0x28;
 constexpr u8 kUsageEscape = 0x29;
 constexpr u8 kUsageBackspace = 0x2A;
 constexpr u8 kUsageTab = 0x2B;
+constexpr u8 kUsageSpace = 0x2C;
 constexpr u8 kUsageDot = 0x37;
+constexpr u8 kUsageDown = 0x51;
+constexpr u8 kUsageUp = 0x52;
 
 std::array<u8, 8> report(u8 usage) {
     std::array<u8, 8> bytes{};
@@ -65,10 +89,16 @@ u8 usage_of(char c) {
     if (c == '.') {
         return kUsageDot;
     }
+    if (c == ' ') {
+        return kUsageSpace;
+    }
     if (c == '0') {
         return 0x27;
     }
-    return static_cast<u8>(kUsageOne + (c - '1'));
+    if (c >= '1' && c <= '9') {
+        return static_cast<u8>(kUsageOne + (c - '1'));
+    }
+    return static_cast<u8>(kUsageA + (c - 'a'));
 }
 
 void type(MonitorUi& ui, const MonitorSnapshot& snapshot, const char* text) {
@@ -111,6 +141,23 @@ net::wifi::Ssid ssid_of(const char* text) {
     }
     ssid.length = static_cast<u8>(length);
     return ssid;
+}
+
+std::string ssid_text(const net::wifi::Ssid& ssid) {
+    char text[net::wifi::kSsidBytes + 1];
+    net::wifi::format_ssid(ssid, text);
+    return std::string(text);
+}
+
+void add_network(MonitorSnapshot& snapshot, const char* name, i8 signal, u8 channel,
+                 net::wifi::Security security) {
+    const u32 index = snapshot.network.network_count;
+    net::wifi::ScanEntry& entry = snapshot.network.networks[index];
+    entry.ssid = ssid_of(name);
+    entry.signal_dbm = signal;
+    entry.channel = channel;
+    entry.security = security;
+    ++snapshot.network.network_count;
 }
 
 MonitorSnapshot sample_snapshot() {
@@ -165,6 +212,11 @@ struct Rig {
 
     void open_network() {
         press(ui, snapshot, kUsageThree);
+        layout();
+    }
+
+    void open_panel() {
+        press(ui, snapshot, kUsageN);
         layout();
     }
 };
@@ -581,22 +633,35 @@ bool overlapping(const Rect& a, const Rect& b) {
     return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
 }
 
-void network_parts_do_not_overlap() {
-    Rig rig;
-    rig.open_network();
-    for (u32 i = 0; i < rig.view.count; ++i) {
-        const MonitorPart& a = rig.view.parts[i];
+void no_overlapping_parts(const MonitorView& view) {
+    for (u32 i = 0; i < view.count; ++i) {
+        const MonitorPart& a = view.parts[i];
         if (a.kind == MonitorPartKind::Window || a.kind == MonitorPartKind::Group) {
             continue;
         }
-        for (u32 j = i + 1; j < rig.view.count; ++j) {
-            const MonitorPart& b = rig.view.parts[j];
+        for (u32 j = i + 1; j < view.count; ++j) {
+            const MonitorPart& b = view.parts[j];
             if (b.kind == MonitorPartKind::Window || b.kind == MonitorPartKind::Group) {
                 continue;
             }
             CHECK(!overlapping(a.box, b.box));
         }
     }
+}
+
+void text_fits_its_box(const MonitorView& view) {
+    for (u32 i = 0; i < view.count; ++i) {
+        const MonitorPart& part = view.parts[i];
+        const i32 width =
+            static_cast<i32>(std::string(part.text).size()) * chrome::Metrics{}.font_width;
+        CHECK(width <= part.box.x1 - part.box.x0 + 1);
+    }
+}
+
+void network_parts_do_not_overlap() {
+    Rig rig;
+    rig.open_network();
+    no_overlapping_parts(rig.view);
 }
 
 void network_text_fits_its_box() {
@@ -620,6 +685,353 @@ void network_text_fits_its_box() {
             static_cast<i32>(std::string(help->text).size()) * chrome::Metrics{}.font_width;
         CHECK(width <= help->box.x1 - help->box.x0 + 1);
     }
+}
+
+void opening_the_panel_scans() {
+    Rig not_connected;
+    not_connected.snapshot.network.wifi_radio.state = net::wifi::WifiState::Searching;
+    not_connected.open_network();
+    MonitorRequest request = press(not_connected.ui, not_connected.snapshot, kUsageN);
+    CHECK(request.op == MonitorOp::ScanWifi);
+    not_connected.layout();
+    CHECK_EQ(parts_with_text(not_connected.view, "WIFI NETWORKS"), 1u);
+    CHECK(not_connected.view.find(MonitorAction::WifiOther) != nullptr);
+
+    Rig connected;
+    connected.open_network();
+    CHECK(press(connected.ui, connected.snapshot, kUsageN).op == MonitorOp::None);
+    connected.layout();
+    CHECK(connected.view.find(MonitorAction::WifiOther) != nullptr);
+
+    Rig clicked;
+    clicked.snapshot.network.wifi_radio.state = net::wifi::WifiState::NoNetwork;
+    clicked.open_network();
+    CHECK(click(clicked, MonitorAction::WifiChoose).op == MonitorOp::ScanWifi);
+    clicked.layout();
+    CHECK(clicked.view.find(MonitorAction::WifiOther) != nullptr);
+}
+
+void the_panel_lists_the_found_networks() {
+    Rig rig;
+    add_network(rig.snapshot, "Cafe", -54, 1, net::wifi::Security::Open);
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    add_network(rig.snapshot, "Lab", -80, 11, net::wifi::Security::Unsupported);
+    rig.open_network();
+    rig.open_panel();
+
+    std::string header = "Network";
+    header.resize(38, ' ');
+    header += "Signal";
+    header.resize(48, ' ');
+    header += "Channel";
+    header.resize(58, ' ');
+    header += "Security";
+    CHECK_EQ(parts_with_text(rig.view, header.c_str()), 1u);
+
+    const char* const names[3] = {"Cafe", "Home", "Lab"};
+    const char* const signals[3] = {"-54 dBm", "-67 dBm", "-80 dBm"};
+    const char* const security[3] = {"Open", "WPA2", "Unsupported"};
+    for (u32 i = 0; i < 3; ++i) {
+        const MonitorPart* row = rig.view.find(MonitorAction::WifiRow, i);
+        CHECK(row != nullptr);
+        if (row == nullptr) {
+            continue;
+        }
+        CHECK(row->kind == MonitorPartKind::Button);
+        CHECK_EQ(row->box.x0, 26);
+        CHECK_EQ(row->box.y0, 58 + 12 * static_cast<i32>(i));
+        CHECK_EQ(row->box.x1, 613);
+        CHECK_EQ(row->box.y1, 68 + 12 * static_cast<i32>(i));
+        CHECK_EQ(row->selected, i == 0);
+        const std::string text(row->text);
+        CHECK(text.substr(0, std::string(names[i]).size()) == names[i]);
+        CHECK_EQ(text.find(signals[i]), 38u);
+        CHECK_EQ(text.find(security[i]), 58u);
+    }
+
+    const MonitorPart* other = rig.view.find(MonitorAction::WifiOther);
+    CHECK(other != nullptr);
+    if (other != nullptr) {
+        CHECK_EQ(other->box.y0, 94);
+        CHECK_EQ(other->box.y1, 104);
+        CHECK(!other->selected);
+        CHECK(std::string(other->text) == "Other network...");
+    }
+
+    CHECK_EQ(parts_with_text(
+                 rig.view,
+                 "Found 3 networks. Searching again drops the connection for a moment."),
+             1u);
+
+    press(rig.ui, rig.snapshot, kUsageDown);
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiRow, 1)->selected);
+    CHECK(!rig.view.find(MonitorAction::WifiRow, 0)->selected);
+
+    for (u32 i = 0; i < 3; ++i) {
+        press(rig.ui, rig.snapshot, kUsageDown);
+    }
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiOther)->selected);
+    press(rig.ui, rig.snapshot, kUsageDown);
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiOther)->selected);
+    press(rig.ui, rig.snapshot, kUsageUp);
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiRow, 2)->selected);
+}
+
+void r_scans_again() {
+    Rig rig;
+    rig.open_network();
+    rig.open_panel();
+    CHECK(press(rig.ui, rig.snapshot, kUsageR).op == MonitorOp::ScanWifi);
+}
+
+void an_open_network_joins_at_once() {
+    Rig rig;
+    add_network(rig.snapshot, "Cafe", -54, 1, net::wifi::Security::Open);
+    rig.open_network();
+    rig.open_panel();
+
+    const MonitorRequest request = press(rig.ui, rig.snapshot, kUsageEnter);
+    CHECK(request.op == MonitorOp::JoinWifi);
+    CHECK(ssid_text(request.ssid) == "Cafe");
+    CHECK_EQ(request.passphrase[0], 0);
+
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiOther) == nullptr);
+    CHECK_EQ(parts_with_text(rig.view, "WIRED"), 1u);
+}
+
+void a_wpa2_network_takes_a_password() {
+    Rig rig;
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    rig.open_network();
+    rig.open_panel();
+    CHECK(press(rig.ui, rig.snapshot, kUsageEnter).op == MonitorOp::None);
+    type(rig.ui, rig.snapshot, "correct horse");
+    rig.layout();
+
+    const MonitorPart* field = rig.view.find(MonitorAction::WifiPassword);
+    CHECK(field != nullptr);
+    if (field != nullptr) {
+        CHECK(field->kind == MonitorPartKind::Field);
+        CHECK(std::string(field->text) == "*************");
+        CHECK(field->selected);
+    }
+
+    click(rig, MonitorAction::WifiShow);
+    rig.layout();
+    CHECK(std::string(rig.view.find(MonitorAction::WifiPassword)->text) == "correct horse");
+    CHECK(std::string(rig.view.find(MonitorAction::WifiShow)->text) == "Hide");
+
+    const MonitorRequest request = click(rig, MonitorAction::WifiJoin);
+    CHECK(request.op == MonitorOp::JoinWifi);
+    CHECK(ssid_text(request.ssid) == "Home");
+    CHECK(std::string(request.passphrase) == "correct horse");
+    CHECK(NetworkPageTest::password_clear(MonitorUiTest::page(rig.ui)));
+
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiPassword) == nullptr);
+    CHECK_EQ(parts_with_text(rig.view, "WIRED"), 1u);
+}
+
+void escape_wipes_the_password() {
+    Rig rig;
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    rig.open_network();
+    rig.open_panel();
+    press(rig.ui, rig.snapshot, kUsageEnter);
+    type(rig.ui, rig.snapshot, "correct horse");
+    rig.layout();
+    CHECK(std::string(rig.view.find(MonitorAction::WifiPassword)->text) == "*************");
+
+    CHECK(press(rig.ui, rig.snapshot, kUsageEscape).op == MonitorOp::None);
+    CHECK(NetworkPageTest::password_clear(MonitorUiTest::page(rig.ui)));
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiPassword) == nullptr);
+    CHECK(rig.view.find(MonitorAction::WifiRow, 0) != nullptr);
+
+    press(rig.ui, rig.snapshot, kUsageEnter);
+    type(rig.ui, rig.snapshot, "correct horse");
+    CHECK(click(rig, MonitorAction::WifiCancel).op == MonitorOp::None);
+    CHECK(NetworkPageTest::password_clear(MonitorUiTest::page(rig.ui)));
+}
+
+void a_short_password_warns() {
+    Rig rig;
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    rig.open_network();
+    rig.open_panel();
+    press(rig.ui, rig.snapshot, kUsageEnter);
+    type(rig.ui, rig.snapshot, "short");
+
+    CHECK(click(rig, MonitorAction::WifiJoin).op == MonitorOp::None);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "The password must be 8 to 63 characters."), 1u);
+    CHECK(rig.view.find(MonitorAction::WifiPassword) != nullptr);
+}
+
+void a_long_password_warns() {
+    Rig rig;
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    rig.open_network();
+    rig.open_panel();
+    press(rig.ui, rig.snapshot, kUsageEnter);
+    const std::string long_text(64, 'z');
+    type(rig.ui, rig.snapshot, long_text.c_str());
+    rig.layout();
+    CHECK(std::string(rig.view.find(MonitorAction::WifiPassword)->text) ==
+          std::string(34, '*'));
+
+    CHECK(click(rig, MonitorAction::WifiJoin).op == MonitorOp::None);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "The password must be 8 to 63 characters."), 1u);
+}
+
+void a_bad_byte_is_refused() {
+    Rig rig;
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    rig.open_network();
+    rig.open_panel();
+    press(rig.ui, rig.snapshot, kUsageEnter);
+
+    MonitorRequest request{};
+    MonitorUiTest::page(rig.ui).key(NetworkPage::Key::Character, static_cast<char>(0xE5),
+                                    rig.snapshot, request);
+    CHECK(request.op == MonitorOp::None);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "Only letters, digits and ASCII symbols."), 1u);
+    CHECK(std::string(rig.view.find(MonitorAction::WifiPassword)->text).empty());
+}
+
+void a_hex_key_is_accepted() {
+    Rig rig;
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    rig.open_network();
+    rig.open_panel();
+    press(rig.ui, rig.snapshot, kUsageEnter);
+
+    std::string key;
+    for (u32 i = 0; i < 64; ++i) {
+        key += "0123456789abcdef"[i % 16];
+    }
+    type(rig.ui, rig.snapshot, key.c_str());
+
+    const MonitorRequest request = click(rig, MonitorAction::WifiJoin);
+    CHECK(request.op == MonitorOp::JoinWifi);
+    CHECK(std::string(request.passphrase) == key);
+    CHECK(NetworkPageTest::password_clear(MonitorUiTest::page(rig.ui)));
+}
+
+void another_network_takes_a_name() {
+    Rig rig;
+    add_network(rig.snapshot, "Cafe", -54, 1, net::wifi::Security::Open);
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    add_network(rig.snapshot, "Lab", -80, 11, net::wifi::Security::Unsupported);
+    rig.open_network();
+    rig.open_panel();
+    for (u32 i = 0; i < 3; ++i) {
+        press(rig.ui, rig.snapshot, kUsageDown);
+    }
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiOther)->selected);
+
+    CHECK(press(rig.ui, rig.snapshot, kUsageEnter).op == MonitorOp::None);
+    rig.layout();
+    const MonitorPart* name = rig.view.find(MonitorAction::WifiName);
+    CHECK(name != nullptr);
+    if (name != nullptr) {
+        CHECK(name->selected);
+        CHECK_EQ(parts_with_text(rig.view, "Name"), 1u);
+    }
+
+    type(rig.ui, rig.snapshot, "cafenet");
+    rig.layout();
+    CHECK(std::string(rig.view.find(MonitorAction::WifiName)->text) == "cafenet");
+    CHECK(rig.view.find(MonitorAction::WifiPassword) != nullptr);
+
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiPassword)->selected);
+    CHECK(std::string(rig.view.find(MonitorAction::WifiName)->text) == "cafenet");
+
+    const MonitorRequest request = click(rig, MonitorAction::WifiJoin);
+    CHECK(request.op == MonitorOp::JoinWifi);
+    CHECK(ssid_text(request.ssid) == "cafenet");
+    CHECK_EQ(request.passphrase[0], 0);
+
+    rig.open_panel();
+    for (u32 i = 0; i < 3; ++i) {
+        press(rig.ui, rig.snapshot, kUsageDown);
+    }
+    press(rig.ui, rig.snapshot, kUsageEnter);
+    type(rig.ui, rig.snapshot, "cafenet");
+    const MonitorRequest again = click(rig, MonitorAction::WifiJoin);
+    CHECK(again.op == MonitorOp::JoinWifi);
+    CHECK(ssid_text(again.ssid) == "cafenet");
+}
+
+void password_keys_are_characters() {
+    Rig rig;
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    rig.open_network();
+    rig.open_panel();
+    press(rig.ui, rig.snapshot, kUsageEnter);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Network);
+    const MonitorTheme theme = rig.ui.theme();
+
+    type(rig.ui, rig.snapshot, "1t3");
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Network);
+    CHECK(rig.ui.theme() == theme);
+    rig.layout();
+    CHECK(std::string(rig.view.find(MonitorAction::WifiPassword)->text) == "***");
+
+    click(rig, MonitorAction::WifiShow);
+    rig.layout();
+    CHECK(std::string(rig.view.find(MonitorAction::WifiPassword)->text) == "1t3");
+}
+
+void forget_forgets_a_network() {
+    Rig rig;
+    rig.open_network();
+    rig.open_panel();
+    CHECK(click(rig, MonitorAction::WifiForget).op == MonitorOp::ForgetWifi);
+}
+
+void network_panel_parts_do_not_overlap() {
+    Rig list;
+    add_network(list.snapshot, "Cafe", -54, 1, net::wifi::Security::Open);
+    add_network(list.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    add_network(list.snapshot, "Lab", -80, 11, net::wifi::Security::Unsupported);
+    list.open_network();
+    list.open_panel();
+    press(list.ui, list.snapshot, kUsageDown);
+    press(list.ui, list.snapshot, kUsageDown);
+    press(list.ui, list.snapshot, kUsageEnter);
+    list.layout();
+    CHECK_EQ(parts_with_text(list.view, "Hombre cannot join this kind of network."), 1u);
+    no_overlapping_parts(list.view);
+    text_fits_its_box(list.view);
+
+    Rig password;
+    add_network(password.snapshot, "Cafe", -54, 1, net::wifi::Security::Open);
+    add_network(password.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    add_network(password.snapshot, "Lab", -80, 11, net::wifi::Security::Unsupported);
+    password.open_network();
+    password.open_panel();
+    for (u32 i = 0; i < 3; ++i) {
+        press(password.ui, password.snapshot, kUsageDown);
+    }
+    press(password.ui, password.snapshot, kUsageEnter);
+    type(password.ui, password.snapshot, "cafe");
+    CHECK(press(password.ui, password.snapshot, kUsageTab).op == MonitorOp::None);
+    password.layout();
+    CHECK(password.view.find(MonitorAction::WifiName) != nullptr);
+    CHECK(password.view.find(MonitorAction::WifiPassword) != nullptr);
+    no_overlapping_parts(password.view);
+    text_fits_its_box(password.view);
 }
 
 // The request without the WiFi fields, to keep their cost in sight.
@@ -678,8 +1090,22 @@ int main() {
     wifi_without_a_card_is_disabled();
     wifi_choice_needs_a_ready_radio();
     wifi_clicks_work_like_keys();
+    opening_the_panel_scans();
+    the_panel_lists_the_found_networks();
+    r_scans_again();
+    an_open_network_joins_at_once();
+    a_wpa2_network_takes_a_password();
+    escape_wipes_the_password();
+    a_short_password_warns();
+    a_long_password_warns();
+    a_bad_byte_is_refused();
+    a_hex_key_is_accepted();
+    another_network_takes_a_name();
+    password_keys_are_characters();
+    forget_forgets_a_network();
     network_parts_do_not_overlap();
     network_text_fits_its_box();
+    network_panel_parts_do_not_overlap();
     wifi_adds_little_to_the_request();
     wiping_the_request_clears_the_passphrase();
     return check::finish("test_monitor_network");

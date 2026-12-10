@@ -450,6 +450,8 @@ private:
     // Whether a snapshot has been seen since the window opened: the
     // failures it already holds came while it was closed and are not shown.
     bool theme_failures_known_ = false;
+
+    friend struct MonitorUiTest;
 };
 
 inline void MonitorUi::reset() {
@@ -2274,7 +2276,17 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     case MonitorAction::NetField:
     case MonitorAction::NetApply:
     case MonitorAction::WifiToggle:
-    case MonitorAction::WifiMode: {
+    case MonitorAction::WifiMode:
+    case MonitorAction::WifiChoose:
+    case MonitorAction::WifiRow:
+    case MonitorAction::WifiOther:
+    case MonitorAction::WifiName:
+    case MonitorAction::WifiPassword:
+    case MonitorAction::WifiShow:
+    case MonitorAction::WifiJoin:
+    case MonitorAction::WifiCancel:
+    case MonitorAction::WifiForget:
+    case MonitorAction::WifiRescan: {
         MonitorRequest request{};
         network_.click(action, index, snapshot, request);
         return request;

@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include "crypto/pbkdf2.hpp"
+#include "crypto/wipe.hpp"
 #include "format.hpp"
 #include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
@@ -71,6 +73,21 @@ struct Text {
         }
         add_number(static_cast<u32>(value));
     }
+
+    void add_field(const char* s, u32 width) {
+        bool ended = false;
+        for (u32 i = 0; i < width; ++i) {
+            char c = ' ';
+            if (!ended) {
+                c = s[i];
+                if (c == '\0') {
+                    ended = true;
+                    c = ' ';
+                }
+            }
+            add(c);
+        }
+    }
 };
 
 inline MonitorPart* add_part(MonitorView& view, MonitorPartKind kind, const Rect& box) {
@@ -99,25 +116,33 @@ inline void add_text(MonitorView& view, const Rect& box, const char* text, bool 
 
 }
 
-// The Network tab: the wired and wireless cards' state and address, and the
-// four fields of a manual address while they are edited. Every request asks
-// for one interface with the settings to put in force.
+// The Network tab: the wired and wireless cards' state and address, the four
+// fields of a manual address while they are edited, and the panel that picks
+// a wireless network and takes its password.
 class NetworkPage {
 public:
     enum class Key : u8 { Up, Down, Tab, Enter, Escape, Backspace, Character };
     enum class Result : u8 { None, Leave };
+    enum class Panel : u8 { Main, Networks, Address };
+    enum class Step : u8 { List, Name, Password };
 
     void reset();
     void layout(MonitorView& view, const MonitorSnapshot& snapshot) const;
     Result key(Key key, char ch, const MonitorSnapshot& snapshot, MonitorRequest& request);
     void click(MonitorAction action, u32 index, const MonitorSnapshot& snapshot,
                MonitorRequest& request);
-    bool editing() const { return editing_; }
+    // True while a field takes every key, so that digits are typed rather
+    // than pick tabs.
+    bool editing() const {
+        return panel_ == Panel::Address || step_ == Step::Name || step_ == Step::Password;
+    }
 
 private:
     static constexpr u32 kFieldCount = 4;
     static constexpr u32 kFieldBytes = 16;
     static constexpr u32 kApplyFocus = kFieldCount;
+    static constexpr u32 kPasswordFocusCount = 4;
+    static constexpr u32 kPasswordShownBytes = 34;
     static constexpr i32 kFieldTop = 93;
     static constexpr i32 kFieldPitch = 18;
 
@@ -143,8 +168,24 @@ private:
     static constexpr Rect kHelpBox{26, 352, 613, 361};
     static constexpr Rect kKeysBox{26, 363, 613, 372};
     static constexpr Rect kLogBox{26, 374, 613, 383};
+    static constexpr Rect kNetworksGroupBox{18, 31, 621, 348};
+    static constexpr Rect kNetworksHeaderBox{26, 45, 613, 54};
+    static constexpr Rect kNetworksStatusBox{26, 262, 613, 271};
+    static constexpr Rect kNameLabelBox{26, 280, 113, 289};
+    static constexpr Rect kNameBox{122, 276, 400, 293};
+    static constexpr Rect kPasswordLabelBox{26, 298, 113, 307};
+    static constexpr Rect kPasswordBox{122, 294, 400, 311};
+    static constexpr Rect kShowBox{410, 294, 470, 311};
+    static constexpr Rect kJoinBox{480, 294, 540, 311};
+    static constexpr Rect kCancelBox{548, 294, 613, 311};
+    static constexpr Rect kForgetBox{26, 318, 160, 335};
+    static constexpr Rect kNetworksWarningBox{170, 322, 613, 331};
     static constexpr const char* kFieldLabels[kFieldCount] = {"IP address", "Netmask", "Gateway",
                                                               "DNS"};
+    static constexpr const char* kUnsupportedWarning =
+        "Hombre cannot join this kind of network.";
+    static constexpr const char* kByteWarning = "Only letters, digits and ASCII symbols.";
+    static constexpr const char* kLengthWarning = "The password must be 8 to 63 characters.";
 
     static constexpr Rect label_box(u32 field) {
         const i32 y = kFieldTop + static_cast<i32>(field) * kFieldPitch + 3;
@@ -161,18 +202,32 @@ private:
         return Rect{26, y, 613, y + 9};
     }
 
+    static constexpr Rect network_row_box(u32 row) {
+        const i32 y = 58 + static_cast<i32>(row) * 12;
+        return Rect{26, y, 613, y + 10};
+    }
+
     static char lower(char c) {
         return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
     }
     static void format_value(u32 value, char (&out)[kFieldBytes]);
     static u32 status_value(const MonitorSnapshot& snapshot, u32 field);
     static const char* state_text(const MonitorSnapshot& snapshot);
+    static const char* security_text(net::wifi::Security security);
+    static u32 network_count(const MonitorSnapshot& snapshot);
     static void send_automatic(const MonitorSnapshot& snapshot, MonitorRequest& request);
     static void send_wifi_automatic(const MonitorSnapshot& snapshot, MonitorRequest& request);
     static bool wifi_unavailable(const MonitorSnapshot& snapshot);
+    static bool wifi_can_choose(const MonitorSnapshot& snapshot);
     static u32 first_bad_field(const net::IfaceSettings& settings);
+    static void add_network_text(network_page_detail::Text& text,
+                                 const net::wifi::ScanEntry& entry);
 
+    bool other_chosen(const MonitorSnapshot& snapshot) const;
+    bool password_valid() const;
     void start_editing(u32 address, u32 netmask, u32 gateway, u32 dns, u32 focus);
+    void add_main(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_networks(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_toggle(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_status(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_field(MonitorView& view, u32 field, const MonitorSnapshot& snapshot) const;
@@ -194,23 +249,56 @@ private:
     void toggle_wifi(const MonitorSnapshot& snapshot, MonitorRequest& request);
     void pick_wifi_mode(const MonitorSnapshot& snapshot, MonitorRequest& request);
     Result key_off(Key key, char ch, const MonitorSnapshot& snapshot, MonitorRequest& request);
+    Result key_address(Key key, char ch, MonitorRequest& request);
+    Result key_networks(Key key, char ch, const MonitorSnapshot& snapshot,
+                        MonitorRequest& request);
+    Result key_list(Key key, char ch, const MonitorSnapshot& snapshot, MonitorRequest& request);
+    Result key_name(Key key, char ch, const MonitorSnapshot& snapshot, MonitorRequest& request);
+    Result key_password(Key key, char ch, const MonitorSnapshot& snapshot,
+                        MonitorRequest& request);
+    void open_networks(const MonitorSnapshot& snapshot, MonitorRequest& request);
+    void rescan(MonitorRequest& request);
+    void move_row(i32 delta, const MonitorSnapshot& snapshot);
+    void pick(u32 index, const MonitorSnapshot& snapshot, MonitorRequest& request);
+    void to_name();
+    void to_password();
+    void join(MonitorRequest& request);
+    void cancel();
+    void wipe_password();
 
     char fields_[kFieldCount][kFieldBytes]{};
-    bool editing_ = false;
+    Panel panel_ = Panel::Main;
+    Step step_ = Step::List;
+    u32 row_ = 0;
+    net::wifi::Ssid other_ssid_{};
+    char name_[net::wifi::kSsidBytes + 1]{};
+    char password_[net::wifi::kPassphraseMax + 1]{};
+    u32 password_length_ = 0;
+    bool show_ = false;
     // The focused field takes the next character in place of what it holds.
     bool replace_ = false;
     bool refused_ = false;
     u32 focus_ = 0;
+    const char* warning_ = nullptr;
+
+    friend struct NetworkPageTest;
 };
 
 inline void NetworkPage::reset() {
     for (u32 i = 0; i < kFieldCount; ++i) {
         fields_[i][0] = '\0';
     }
-    editing_ = false;
+    panel_ = Panel::Main;
+    step_ = Step::List;
+    row_ = 0;
+    other_ssid_ = net::wifi::Ssid{};
+    name_[0] = '\0';
+    wipe_password();
+    show_ = false;
     replace_ = false;
     refused_ = false;
     focus_ = 0;
+    warning_ = nullptr;
 }
 
 inline void NetworkPage::format_value(u32 value, char (&out)[kFieldBytes]) {
@@ -258,7 +346,7 @@ inline void NetworkPage::start_editing(u32 address, u32 netmask, u32 gateway, u3
     for (u32 i = 0; i < kFieldCount; ++i) {
         format_value(values[i], fields_[i]);
     }
-    editing_ = true;
+    panel_ = Panel::Address;
     replace_ = true;
     refused_ = false;
     focus_ = focus;
@@ -296,9 +384,9 @@ inline void NetworkPage::add_field(MonitorView& view, u32 field,
             network_page_detail::add_part(view, MonitorPartKind::Field, field_box(field))) {
         part->action = MonitorAction::NetField;
         part->index = static_cast<u16>(field);
-        part->disabled = !editing_;
-        part->selected = editing_ && focus_ == field;
-        if (editing_) {
+        part->disabled = panel_ != Panel::Address;
+        part->selected = panel_ == Panel::Address && focus_ == field;
+        if (panel_ == Panel::Address) {
             network_page_detail::copy_into(part->text, fields_[field]);
         } else {
             char text[kFieldBytes];
@@ -333,6 +421,46 @@ inline void NetworkPage::add_card(MonitorView& view, const MonitorSnapshot& snap
 inline bool NetworkPage::wifi_unavailable(const MonitorSnapshot& snapshot) {
     const net::wifi::WifiState state = snapshot.network.wifi_radio.state;
     return state == net::wifi::WifiState::NoCard || state == net::wifi::WifiState::NoFirmware;
+}
+
+inline bool NetworkPage::wifi_can_choose(const MonitorSnapshot& snapshot) {
+    const net::wifi::WifiState state = snapshot.network.wifi_radio.state;
+    return !wifi_unavailable(snapshot) && state != net::wifi::WifiState::SwitchedOff &&
+           state != net::wifi::WifiState::Off;
+}
+
+inline const char* NetworkPage::security_text(net::wifi::Security security) {
+    switch (security) {
+    case net::wifi::Security::Open:
+        return "Open";
+    case net::wifi::Security::Wpa2Psk:
+        return "WPA2";
+    case net::wifi::Security::Unsupported:
+        break;
+    }
+    return "Unsupported";
+}
+
+inline u32 NetworkPage::network_count(const MonitorSnapshot& snapshot) {
+    const u32 count = snapshot.network.network_count;
+    return count < net::wifi::kMaxScanEntries ? count : net::wifi::kMaxScanEntries;
+}
+
+inline bool NetworkPage::other_chosen(const MonitorSnapshot& snapshot) const {
+    return row_ >= network_count(snapshot);
+}
+
+inline bool NetworkPage::password_valid() const {
+    u8 psk[32];
+    const bool valid =
+        crypto::wpa_passphrase_valid(password_) || crypto::wpa_parse_hex_psk(password_, psk);
+    crypto::secure_zero(psk, sizeof psk);
+    return valid;
+}
+
+inline void NetworkPage::wipe_password() {
+    crypto::secure_zero(password_, sizeof password_);
+    password_length_ = 0;
 }
 
 inline void NetworkPage::add_wifi_toggle(MonitorView& view,
@@ -431,13 +559,10 @@ inline void NetworkPage::add_wifi_network(MonitorView& view,
 
 inline void NetworkPage::add_wifi_choose(MonitorView& view,
                                          const MonitorSnapshot& snapshot) const {
-    const net::wifi::WifiState state = snapshot.network.wifi_radio.state;
     if (MonitorPart* part =
             network_page_detail::add_part(view, MonitorPartKind::Button, kWifiChooseBox)) {
         part->action = MonitorAction::WifiChoose;
-        part->disabled = wifi_unavailable(snapshot) ||
-                         state == net::wifi::WifiState::SwitchedOff ||
-                         state == net::wifi::WifiState::Off;
+        part->disabled = !wifi_can_choose(snapshot);
         network_page_detail::copy_into(part->text, "Choose");
     }
 }
@@ -517,13 +642,13 @@ inline void NetworkPage::add_wifi(MonitorView& view, const MonitorSnapshot& snap
     add_wifi_lines(view, snapshot);
 }
 
-inline void NetworkPage::layout(MonitorView& view, const MonitorSnapshot& snapshot) const {
+inline void NetworkPage::add_main(MonitorView& view, const MonitorSnapshot& snapshot) const {
     network_page_detail::add_group(view, kGroupBox, "WIRED");
     add_toggle(view, snapshot);
     add_status(view, snapshot);
     network_page_detail::add_text(view, kAddressBox, "Address", false);
-    const bool manual =
-        editing_ || snapshot.network.wired_settings.mode == net::AddressMode::Manual;
+    const bool manual = panel_ == Panel::Address ||
+                        snapshot.network.wired_settings.mode == net::AddressMode::Manual;
     if (MonitorPart* part =
             network_page_detail::add_part(view, MonitorPartKind::Button, kModeBox)) {
         part->action = MonitorAction::NetMode;
@@ -536,8 +661,8 @@ inline void NetworkPage::layout(MonitorView& view, const MonitorSnapshot& snapsh
     if (MonitorPart* part =
             network_page_detail::add_part(view, MonitorPartKind::Button, kApplyBox)) {
         part->action = MonitorAction::NetApply;
-        part->disabled = !editing_;
-        part->selected = editing_ && focus_ == kApplyFocus;
+        part->disabled = panel_ != Panel::Address;
+        part->selected = panel_ == Panel::Address && focus_ == kApplyFocus;
         network_page_detail::copy_into(part->text, "Apply");
     }
     add_card(view, snapshot);
@@ -562,6 +687,139 @@ inline void NetworkPage::layout(MonitorView& view, const MonitorSnapshot& snapsh
     network_page_detail::add_text(
         view, kKeysBox, "Tab steps through the fields, Enter applies, Esc goes back.", false);
     network_page_detail::add_text(view, kLogBox, "l saves the log to the boot stick.", false);
+}
+
+inline void NetworkPage::add_network_text(network_page_detail::Text& text,
+                                          const net::wifi::ScanEntry& entry) {
+    char ssid[net::wifi::kSsidBytes + 1];
+    net::wifi::format_ssid(entry.ssid, ssid);
+    text.add_field(ssid, 36);
+    text.add("  ");
+    text.add_signed(entry.signal_dbm);
+    text.add(" dBm");
+    while (text.length < 48) {
+        text.add(' ');
+    }
+    text.add_number(entry.channel);
+    while (text.length < 58) {
+        text.add(' ');
+    }
+    text.add(security_text(entry.security));
+}
+
+inline void NetworkPage::add_networks(MonitorView& view,
+                                      const MonitorSnapshot& snapshot) const {
+    network_page_detail::add_group(view, kNetworksGroupBox, "WIFI NETWORKS");
+    network_page_detail::Text header;
+    header.add_field("Network", 38);
+    header.add_field("Signal", 10);
+    header.add_field("Channel", 10);
+    header.add("Security");
+    network_page_detail::add_text(view, kNetworksHeaderBox, header.text, false);
+
+    const u32 count = network_count(snapshot);
+    for (u32 i = 0; i < count; ++i) {
+        if (MonitorPart* part = network_page_detail::add_part(view, MonitorPartKind::Button,
+                                                              network_row_box(i))) {
+            part->action = MonitorAction::WifiRow;
+            part->index = static_cast<u16>(i);
+            part->selected = row_ == i;
+            network_page_detail::Text text;
+            add_network_text(text, snapshot.network.networks[i]);
+            network_page_detail::copy_into(part->text, text.text);
+        }
+    }
+    if (MonitorPart* part = network_page_detail::add_part(view, MonitorPartKind::Button,
+                                                          network_row_box(count))) {
+        part->action = MonitorAction::WifiOther;
+        part->selected = row_ == count;
+        network_page_detail::copy_into(part->text, "Other network...");
+    }
+
+    network_page_detail::Text status;
+    if (snapshot.network.wifi_radio.scanning) {
+        status.add("Searching...");
+    } else if (count == 0) {
+        status.add("No networks found.");
+    } else {
+        status.add("Found ");
+        status.add_number(count);
+        status.add(" networks.");
+    }
+    if (snapshot.network.wifi_radio.state == net::wifi::WifiState::Connected) {
+        status.add(" Searching again drops the connection for a moment.");
+    }
+    network_page_detail::add_text(view, kNetworksStatusBox, status.text, false);
+
+    if (step_ != Step::List && other_chosen(snapshot)) {
+        network_page_detail::add_text(view, kNameLabelBox, "Name", false);
+        if (MonitorPart* part =
+                network_page_detail::add_part(view, MonitorPartKind::Field, kNameBox)) {
+            part->action = MonitorAction::WifiName;
+            part->selected = step_ == Step::Name;
+            part->disabled = step_ != Step::Name;
+            network_page_detail::copy_into(part->text, name_);
+        }
+    }
+
+    if (step_ != Step::List) {
+        network_page_detail::add_text(view, kPasswordLabelBox, "Password", false);
+        if (MonitorPart* part =
+                network_page_detail::add_part(view, MonitorPartKind::Field, kPasswordBox)) {
+            part->action = MonitorAction::WifiPassword;
+            part->selected = step_ == Step::Password && focus_ == 0;
+            network_page_detail::Text text;
+            const u32 first = password_length_ > kPasswordShownBytes
+                                  ? password_length_ - kPasswordShownBytes
+                                  : 0;
+            for (u32 i = first; i < password_length_; ++i) {
+                text.add(show_ ? password_[i] : '*');
+            }
+            network_page_detail::copy_into(part->text, text.text);
+        }
+        if (MonitorPart* part =
+                network_page_detail::add_part(view, MonitorPartKind::Button, kShowBox)) {
+            part->action = MonitorAction::WifiShow;
+            part->selected = step_ == Step::Password && focus_ == 1;
+            network_page_detail::copy_into(part->text, show_ ? "Hide" : "Show");
+        }
+        if (MonitorPart* part =
+                network_page_detail::add_part(view, MonitorPartKind::Button, kJoinBox)) {
+            part->action = MonitorAction::WifiJoin;
+            part->selected = step_ == Step::Password && focus_ == 2;
+            network_page_detail::copy_into(part->text, "Join");
+        }
+        if (MonitorPart* part =
+                network_page_detail::add_part(view, MonitorPartKind::Button, kCancelBox)) {
+            part->action = MonitorAction::WifiCancel;
+            part->selected = step_ == Step::Password && focus_ == 3;
+            network_page_detail::copy_into(part->text, "Cancel");
+        }
+    }
+
+    if (snapshot.network.wifi_radio.network.length != 0) {
+        if (MonitorPart* part =
+                network_page_detail::add_part(view, MonitorPartKind::Button, kForgetBox)) {
+            part->action = MonitorAction::WifiForget;
+            network_page_detail::copy_into(part->text, "Forget network");
+        }
+    }
+    if (warning_ != nullptr) {
+        network_page_detail::add_text(view, kNetworksWarningBox, warning_, true);
+    }
+    network_page_detail::add_text(
+        view, kHelpBox, "Up, Down and Enter pick a network. r searches again. Esc goes back.",
+        false);
+    network_page_detail::add_text(
+        view, kKeysBox, "Tab steps through the fields, Enter joins, Esc goes back.", false);
+}
+
+inline void NetworkPage::layout(MonitorView& view, const MonitorSnapshot& snapshot) const {
+    if (panel_ == Panel::Networks) {
+        add_networks(view, snapshot);
+    } else {
+        add_main(view, snapshot);
+    }
 }
 
 inline void NetworkPage::add_char(char ch) {
@@ -644,7 +902,7 @@ inline void NetworkPage::apply(MonitorRequest& request) {
         bad = first_bad_field(settings);
     }
     if (bad != kFieldCount) {
-        editing_ = true;
+        panel_ = Panel::Address;
         refused_ = true;
         replace_ = true;
         focus_ = bad;
@@ -653,7 +911,7 @@ inline void NetworkPage::apply(MonitorRequest& request) {
     request.op = MonitorOp::SetNetwork;
     request.iface = 0;
     request.net = settings;
-    editing_ = false;
+    panel_ = Panel::Main;
     refused_ = false;
 }
 
@@ -734,6 +992,8 @@ inline NetworkPage::Result NetworkPage::key_off(Key key, char ch,
         toggle_wifi(snapshot, request);
     } else if (lower(ch) == 'i') {
         pick_wifi_mode(snapshot, request);
+    } else if (lower(ch) == 'n') {
+        open_networks(snapshot, request);
     } else if (lower(ch) == 'l') {
         request.op = MonitorOp::SaveLog;
     }
@@ -742,9 +1002,16 @@ inline NetworkPage::Result NetworkPage::key_off(Key key, char ch,
 
 inline NetworkPage::Result NetworkPage::key(Key key, char ch, const MonitorSnapshot& snapshot,
                                             MonitorRequest& request) {
-    if (!editing_) {
-        return key_off(key, ch, snapshot, request);
+    if (panel_ == Panel::Networks) {
+        return key_networks(key, ch, snapshot, request);
     }
+    if (panel_ == Panel::Address) {
+        return key_address(key, ch, request);
+    }
+    return key_off(key, ch, snapshot, request);
+}
+
+inline NetworkPage::Result NetworkPage::key_address(Key key, char ch, MonitorRequest& request) {
     switch (key) {
     case Key::Character:
         if ((ch >= '0' && ch <= '9') || ch == '.') {
@@ -776,11 +1043,251 @@ inline NetworkPage::Result NetworkPage::key(Key key, char ch, const MonitorSnaps
         }
         return Result::None;
     case Key::Escape:
-        editing_ = false;
+        panel_ = Panel::Main;
         refused_ = false;
         return Result::None;
     }
     return Result::None;
+}
+
+inline NetworkPage::Result NetworkPage::key_networks(Key key, char ch,
+                                                     const MonitorSnapshot& snapshot,
+                                                     MonitorRequest& request) {
+    switch (step_) {
+    case Step::List:
+        return key_list(key, ch, snapshot, request);
+    case Step::Name:
+        return key_name(key, ch, snapshot, request);
+    case Step::Password:
+        break;
+    }
+    return key_password(key, ch, snapshot, request);
+}
+
+inline NetworkPage::Result NetworkPage::key_list(Key key, char ch,
+                                                 const MonitorSnapshot& snapshot,
+                                                 MonitorRequest& request) {
+    switch (key) {
+    case Key::Up:
+        move_row(-1, snapshot);
+        return Result::None;
+    case Key::Down:
+        move_row(1, snapshot);
+        return Result::None;
+    case Key::Enter:
+        pick(row_, snapshot, request);
+        return Result::None;
+    case Key::Escape:
+        panel_ = Panel::Main;
+        warning_ = nullptr;
+        return Result::None;
+    case Key::Character:
+        if (lower(ch) == 'r') {
+            rescan(request);
+        }
+        return Result::None;
+    default:
+        return Result::None;
+    }
+}
+
+inline NetworkPage::Result NetworkPage::key_name(Key key, char ch,
+                                                 const MonitorSnapshot&,
+                                                 MonitorRequest&) {
+    switch (key) {
+    case Key::Character:
+        if (ch >= 0x20 && ch <= 0x7E) {
+            u32 length = 0;
+            while (name_[length] != '\0') {
+                ++length;
+            }
+            if (length < net::wifi::kSsidBytes) {
+                name_[length] = ch;
+                name_[length + 1] = '\0';
+            }
+        }
+        return Result::None;
+    case Key::Backspace: {
+        u32 length = 0;
+        while (name_[length] != '\0') {
+            ++length;
+        }
+        if (length != 0) {
+            name_[length - 1] = '\0';
+        }
+        return Result::None;
+    }
+    case Key::Enter:
+    case Key::Tab:
+        to_password();
+        return Result::None;
+    case Key::Escape:
+        step_ = Step::List;
+        warning_ = nullptr;
+        return Result::None;
+    default:
+        return Result::None;
+    }
+}
+
+inline NetworkPage::Result NetworkPage::key_password(Key key, char ch,
+                                                     const MonitorSnapshot&,
+                                                     MonitorRequest& request) {
+    switch (key) {
+    case Key::Character:
+        if (ch == 0) {
+            return Result::None;
+        }
+        if (ch < 0x20 || ch > 0x7E) {
+            warning_ = kByteWarning;
+            return Result::None;
+        }
+        if (password_length_ < net::wifi::kPassphraseMax) {
+            password_[password_length_++] = ch;
+            password_[password_length_] = '\0';
+            warning_ = nullptr;
+        }
+        return Result::None;
+    case Key::Backspace:
+        if (password_length_ != 0) {
+            --password_length_;
+            password_[password_length_] = '\0';
+        }
+        return Result::None;
+    case Key::Tab:
+        focus_ = (focus_ + 1) % kPasswordFocusCount;
+        return Result::None;
+    case Key::Enter:
+        switch (focus_) {
+        case 0:
+        case 2:
+            join(request);
+            break;
+        case 1:
+            show_ = !show_;
+            break;
+        default:
+            cancel();
+            break;
+        }
+        return Result::None;
+    case Key::Escape:
+        cancel();
+        return Result::None;
+    default:
+        return Result::None;
+    }
+}
+
+inline void NetworkPage::open_networks(const MonitorSnapshot& snapshot,
+                                       MonitorRequest& request) {
+    if (!wifi_can_choose(snapshot)) {
+        return;
+    }
+    panel_ = Panel::Networks;
+    step_ = Step::List;
+    row_ = 0;
+    wipe_password();
+    warning_ = nullptr;
+    if (snapshot.network.wifi_radio.state != net::wifi::WifiState::Connected) {
+        request.op = MonitorOp::ScanWifi;
+    }
+}
+
+inline void NetworkPage::rescan(MonitorRequest& request) {
+    request.op = MonitorOp::ScanWifi;
+    row_ = 0;
+    warning_ = nullptr;
+}
+
+inline void NetworkPage::move_row(i32 delta, const MonitorSnapshot& snapshot) {
+    const u32 count = network_count(snapshot);
+    if (delta < 0) {
+        if (row_ > 0) {
+            --row_;
+        }
+    } else if (row_ < count) {
+        ++row_;
+    }
+    warning_ = nullptr;
+}
+
+inline void NetworkPage::pick(u32 index, const MonitorSnapshot& snapshot,
+                              MonitorRequest& request) {
+    const u32 count = network_count(snapshot);
+    if (index >= count) {
+        row_ = count;
+        to_name();
+        return;
+    }
+    row_ = index;
+    other_ssid_ = snapshot.network.networks[index].ssid;
+    warning_ = nullptr;
+    switch (snapshot.network.networks[index].security) {
+    case net::wifi::Security::Open:
+        request.op = MonitorOp::JoinWifi;
+        request.ssid = other_ssid_;
+        panel_ = Panel::Main;
+        step_ = Step::List;
+        break;
+    case net::wifi::Security::Wpa2Psk:
+        step_ = Step::Password;
+        focus_ = 0;
+        show_ = false;
+        break;
+    case net::wifi::Security::Unsupported:
+        warning_ = kUnsupportedWarning;
+        break;
+    }
+}
+
+inline void NetworkPage::to_name() {
+    step_ = Step::Name;
+    focus_ = 0;
+    name_[0] = '\0';
+    warning_ = nullptr;
+}
+
+inline void NetworkPage::to_password() {
+    u32 length = 0;
+    while (name_[length] != '\0') {
+        ++length;
+    }
+    other_ssid_ = net::wifi::Ssid{};
+    other_ssid_.length = static_cast<u8>(length);
+    for (u32 i = 0; i < length; ++i) {
+        other_ssid_.bytes[i] = static_cast<u8>(name_[i]);
+    }
+    step_ = Step::Password;
+    focus_ = 0;
+    show_ = false;
+    warning_ = nullptr;
+}
+
+inline void NetworkPage::join(MonitorRequest& request) {
+    if (step_ == Step::Name) {
+        to_password();
+    }
+    if (password_length_ != 0 && !password_valid()) {
+        warning_ = kLengthWarning;
+        return;
+    }
+    request.ssid = other_ssid_;
+    for (u32 i = 0; i < password_length_; ++i) {
+        request.passphrase[i] = password_[i];
+    }
+    request.op = MonitorOp::JoinWifi;
+    wipe_password();
+    panel_ = Panel::Main;
+    step_ = Step::List;
+    warning_ = nullptr;
+}
+
+inline void NetworkPage::cancel() {
+    wipe_password();
+    step_ = Step::List;
+    focus_ = 0;
+    warning_ = nullptr;
 }
 
 inline void NetworkPage::click(MonitorAction action, u32 index,
@@ -788,15 +1295,15 @@ inline void NetworkPage::click(MonitorAction action, u32 index,
     if (action == MonitorAction::NetToggle) {
         toggle(snapshot, request);
     } else if (action == MonitorAction::NetMode) {
-        if (editing_) {
-            editing_ = false;
+        if (panel_ == Panel::Address) {
+            panel_ = Panel::Main;
             refused_ = false;
             send_automatic(snapshot, request);
         } else {
             pick_mode(snapshot, request);
         }
     } else if (action == MonitorAction::NetField && index < kFieldCount) {
-        if (editing_) {
+        if (panel_ == Panel::Address) {
             focus_ = index;
             replace_ = true;
         } else if (snapshot.network.wired_settings.mode == net::AddressMode::Manual) {
@@ -804,12 +1311,49 @@ inline void NetworkPage::click(MonitorAction action, u32 index,
             start_editing(settings.address, settings.netmask, settings.gateway, settings.dns,
                           index);
         }
-    } else if (action == MonitorAction::NetApply && editing_) {
+    } else if (action == MonitorAction::NetApply && panel_ == Panel::Address) {
         apply(request);
     } else if (action == MonitorAction::WifiToggle) {
         toggle_wifi(snapshot, request);
     } else if (action == MonitorAction::WifiMode) {
         pick_wifi_mode(snapshot, request);
+    } else if (action == MonitorAction::WifiChoose) {
+        open_networks(snapshot, request);
+    } else if (action == MonitorAction::WifiRow) {
+        if (panel_ == Panel::Networks && step_ == Step::List &&
+            index < network_count(snapshot)) {
+            pick(index, snapshot, request);
+        }
+    } else if (action == MonitorAction::WifiOther) {
+        if (panel_ == Panel::Networks && step_ == Step::List) {
+            row_ = network_count(snapshot);
+            to_name();
+        }
+    } else if (action == MonitorAction::WifiPassword) {
+        if (step_ == Step::Name) {
+            to_password();
+        } else if (step_ == Step::Password) {
+            focus_ = 0;
+        }
+    } else if (action == MonitorAction::WifiShow) {
+        if (step_ != Step::List) {
+            show_ = !show_;
+        }
+    } else if (action == MonitorAction::WifiJoin) {
+        if (step_ != Step::List) {
+            join(request);
+        }
+    } else if (action == MonitorAction::WifiCancel) {
+        if (step_ != Step::List) {
+            cancel();
+        }
+    } else if (action == MonitorAction::WifiForget) {
+        request.op = MonitorOp::ForgetWifi;
+        wipe_password();
+        panel_ = Panel::Main;
+        step_ = Step::List;
+    } else if (action == MonitorAction::WifiRescan) {
+        rescan(request);
     }
 }
 
