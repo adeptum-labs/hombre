@@ -23,6 +23,7 @@
 
 #include "check.hpp"
 #include "crypto/hmac_sha1.hpp"
+#include "crypto/pbkdf2.hpp"
 #include "crypto/sha1.hpp"
 #include "crypto/wipe.hpp"
 
@@ -159,6 +160,131 @@ void zeroes_the_whole_buffer() {
     }
 }
 
+std::string pbkdf2_hex(const std::string& password, const std::string& salt, u32 iterations,
+                       usize out_bytes) {
+    std::vector<u8> out(out_bytes);
+    crypto::pbkdf2_sha1(reinterpret_cast<const u8*>(password.data()), password.size(),
+                        reinterpret_cast<const u8*>(salt.data()), salt.size(), iterations,
+                        out.data(), out.size());
+    return hex(out.data(), out.size());
+}
+
+void derives_the_pbkdf2_vectors() {
+    CHECK(pbkdf2_hex("password", "salt", 1, 20) ==
+          std::string("0c60c80f961f0e71f3a9b524af6012062fe037a6"));
+    CHECK(pbkdf2_hex("password", "salt", 4096, 20) ==
+          std::string("4b007901b765489abead49d926f721d065a429c1"));
+}
+
+void derives_the_wpa_psk_vectors() {
+    CHECK(pbkdf2_hex("password", "IEEE", crypto::kWpaPskIterations, 32) ==
+          std::string("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"));
+    CHECK(pbkdf2_hex("ThisIsAPassword", "ThisIsASSID", crypto::kWpaPskIterations, 32) ==
+          std::string("0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af"));
+    CHECK(pbkdf2_hex(std::string(32, 'a'), std::string(32, 'Z'), crypto::kWpaPskIterations, 32) ==
+          std::string("becb93866bb8c3832cb777c2f559807c8c59afcb6eae734885001300a981cc62"));
+}
+
+void derives_a_psk_in_slices() {
+    const std::string password = "password";
+    const std::string ssid = "IEEE";
+
+    crypto::Pbkdf2Sha1 job;
+    CHECK(job.start(reinterpret_cast<const u8*>(password.data()), password.size(),
+                    reinterpret_cast<const u8*>(ssid.data()), ssid.size(),
+                    crypto::kWpaPskIterations, 32));
+    u32 steps = 0;
+    while (!job.done()) {
+        job.step(crypto::kPbkdf2SliceIterations);
+        ++steps;
+    }
+    CHECK_EQ(steps, 16u);
+
+    u8 psk[32];
+    job.finish(psk);
+    CHECK(hex(psk, sizeof psk) ==
+          std::string("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"));
+}
+
+void steps_one_round_at_a_time() {
+    const std::string password = "password";
+    const std::string ssid = "IEEE";
+
+    crypto::Pbkdf2Sha1 job;
+    CHECK(job.start(reinterpret_cast<const u8*>(password.data()), password.size(),
+                    reinterpret_cast<const u8*>(ssid.data()), ssid.size(),
+                    crypto::kWpaPskIterations, 32));
+    while (!job.done()) {
+        job.step(1);
+    }
+
+    u8 psk[32];
+    job.finish(psk);
+    CHECK(hex(psk, sizeof psk) ==
+          std::string("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"));
+}
+
+void wipes_the_job_when_finished() {
+    const std::string password = "password";
+    const std::string ssid = "IEEE";
+
+    crypto::Pbkdf2Sha1 job;
+    CHECK(job.start(reinterpret_cast<const u8*>(password.data()), password.size(),
+                    reinterpret_cast<const u8*>(ssid.data()), ssid.size(),
+                    crypto::kWpaPskIterations, 32));
+    while (!job.done()) {
+        job.step(crypto::kPbkdf2SliceIterations);
+    }
+    u8 psk[32];
+    job.finish(psk);
+
+    const auto* raw = reinterpret_cast<const u8*>(&job);
+    for (usize i = 0; i < sizeof job; ++i) {
+        CHECK_EQ(raw[i], static_cast<u8>(0));
+    }
+}
+
+void recognises_a_passphrase() {
+    CHECK(!crypto::wpa_passphrase_valid(std::string(7, 'a').c_str()));
+    CHECK(!crypto::wpa_passphrase_valid(std::string(64, 'a').c_str()));
+    CHECK(crypto::wpa_passphrase_valid(std::string(8, 'a').c_str()));
+    CHECK(crypto::wpa_passphrase_valid(std::string(63, 'a').c_str()));
+
+    std::string too_high(8, 'a');
+    too_high[6] = static_cast<char>(0x7f);
+    CHECK(!crypto::wpa_passphrase_valid(too_high.c_str()));
+
+    std::string too_low(8, 'a');
+    too_low[3] = static_cast<char>(0x1f);
+    CHECK(!crypto::wpa_passphrase_valid(too_low.c_str()));
+
+    std::string high_byte(8, 'a');
+    high_byte[5] = static_cast<char>(0x80);
+    CHECK(!crypto::wpa_passphrase_valid(high_byte.c_str()));
+}
+
+void parses_a_hex_psk() {
+    const std::string good =
+        "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e";
+    CHECK_EQ(good.size(), static_cast<usize>(64));
+
+    u8 psk[32];
+    CHECK(crypto::wpa_parse_hex_psk(good.c_str(), psk));
+    CHECK(hex(psk, sizeof psk) == good);
+
+    std::string mixed = good;
+    mixed[0] = 'F';
+    CHECK(crypto::wpa_parse_hex_psk(mixed.c_str(), psk));
+    CHECK(hex(psk, sizeof psk) == good);
+
+    CHECK(!crypto::wpa_parse_hex_psk(good.substr(0, 63).c_str(), psk));
+    CHECK(!crypto::wpa_parse_hex_psk((good + "e").c_str(), psk));
+
+    std::string bad = good;
+    bad[63] = 'g';
+    CHECK(!crypto::wpa_parse_hex_psk(bad.c_str(), psk));
+}
+
 }
 
 int main() {
@@ -168,5 +294,12 @@ int main() {
     signs_a_two_part_message_like_a_joined_one();
     derives_the_prf_vectors();
     zeroes_the_whole_buffer();
+    derives_the_pbkdf2_vectors();
+    derives_the_wpa_psk_vectors();
+    derives_a_psk_in_slices();
+    steps_one_round_at_a_time();
+    wipes_the_job_when_finished();
+    recognises_a_passphrase();
+    parses_a_hex_psk();
     return check::finish("test_wifi_crypto");
 }
