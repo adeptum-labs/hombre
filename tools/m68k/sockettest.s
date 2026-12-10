@@ -59,6 +59,7 @@
         .set    LVO_SetErrnoPtr, -168
         .set    LVO_Inet_NtoA, -174
         .set    LVO_inet_addr, -180
+        .set    LVO_gethostbyname, -210
         .set    LVO_getservbyname, -234
         .set    LVO_getprotobyname, -246
         .set    LVO_gethostname, -282
@@ -67,6 +68,8 @@
         .set    LVO_bpf_open, -366
         .set    LVO_inet_aton, -594
         .set    LVO_inet_pton, -606
+        .set    LVO_freeaddrinfo, -804
+        .set    LVO_getaddrinfo, -810
 
         .set    MEMF_PUBLIC_CLEAR, 0x10001
         .set    SCRATCH, 65536
@@ -801,6 +804,49 @@ _start:
         tst.l   %d0
         beq     failed
 
+| Checks 110 to 113 resolve local names and free an address list.
+
+        check   110                     | localhost resolves to 127.0.0.1
+        lea     localhost_text(%pc),%a0
+        jsr     LVO_gethostbyname(%a6)
+        tst.l   %d0
+        beq     failed
+        move.l  %d0,%a0
+        move.l  16(%a0),%a0             | h_addr_list
+        move.l  (%a0),%a1               | h_addr_list[0]
+        cmp.l   #LOOPBACK,(%a1)
+        bne     failed
+
+        check   111                     | a dotted address needs no lookup
+        lea     addr_text(%pc),%a0
+        jsr     LVO_gethostbyname(%a6)
+        tst.l   %d0
+        beq     failed
+        move.l  %d0,%a0
+        move.l  16(%a0),%a0
+        move.l  (%a0),%a1
+        cmp.l   #0x0A00020F,(%a1)
+        bne     failed
+
+        check   112                     | getaddrinfo names port 80
+        lea     loopback_text(%pc),%a0
+        lea     port_text(%pc),%a1
+        suba.l  %a2,%a2
+        lea     440(%a4),%a3
+        jsr     LVO_getaddrinfo(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  440(%a4),%a0            | the first addrinfo
+        tst.l   %a0
+        beq     failed
+        move.l  20(%a0),%a0             | ai_addr
+        cmp.w   #80,2(%a0)              | sin_port
+        bne     failed
+
+        check   113                     | and frees the list
+        move.l  440(%a4),%a0
+        jsr     LVO_freeaddrinfo(%a6)
+
         tst.l   %d6
         beq     passed
 
@@ -1004,10 +1050,16 @@ dos_name:
         .asciz  "dos.library"
 addr_text:
         .asciz  "10.0.2.15"
+loopback_text:
+        .asciz  "127.0.0.1"
 short_text:
         .asciz  "127.1"
 quad_text:
         .asciz  "1.2.3.4"
+port_text:
+        .asciz  "80"
+localhost_text:
+        .asciz  "localhost"
 http_text:
         .asciz  "http"
 tcp_text:
