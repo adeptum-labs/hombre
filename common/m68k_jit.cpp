@@ -810,6 +810,24 @@ u32 helper_chk(CpuState* cpu, u32 bound, u32 reg, u32 next_pc) {
     return 0;
 }
 
+// CHK.L: CHK of a signed 32-bit value against a signed 32-bit bound.
+u32 helper_chk_long(CpuState* cpu, u32 bound, u32 reg, u32 next_pc) {
+    const i64 value = static_cast<__INT32_TYPE__>(cpu->d[reg & 7]);
+    const i64 limit = static_cast<__INT32_TYPE__>(bound);
+    const u32 kept = cpu->sr & (kCcrX | kCcrN);
+    const u32 zero = value == 0 ? kCcrZ : 0;
+    if (value < 0) {
+        set_ccr(cpu, (kept & kCcrX) | kCcrN | zero);
+        return take_exception(cpu, ExitReason::Chk, 6, next_pc);
+    }
+    if (value > limit) {
+        set_ccr(cpu, (kept & kCcrX) | zero);
+        return take_exception(cpu, ExitReason::Chk, 6, next_pc);
+    }
+    set_ccr(cpu, kept | zero);
+    return 0;
+}
+
 // --- one instruction --------------------------------------------------
 
 // Emits the code of one instruction at a time into a block.
@@ -1559,10 +1577,10 @@ private:
 
     void check(const Insn& in) {
         exception_site();
-        read(in.src, Size::Word, RSI, src_pc_);
+        read(in.src, in.size, RSI, src_pc_);
         e_.mov_ri(RDX, in.dst.reg, 32);
         e_.mov_ri(RCX, next_, 32);
-        call_helper(helper_address(helper_chk));
+        call_helper(helper_address(in.size == Size::Long ? helper_chk_long : helper_chk));
         leave_if_stopped();
     }
 
@@ -1694,6 +1712,12 @@ bool Translator::insn(const Insn& in, u32 pc) {
         }
         e_.mov_store(RBX, dreg(in.dst.reg), RSI, bits_of(in.size));
         logic_flags(RSI, in.size);
+        return false;
+    case Op::EXTB:
+        e_.mov_load(RSI, RBX, dreg(in.dst.reg), 32);
+        e_.movsx(RSI, RSI, 8);
+        e_.mov_store(RBX, dreg(in.dst.reg), RSI, 32);
+        logic_flags(RSI, Size::Long);
         return false;
     case Op::SWAP:
         e_.mov_load(RSI, RBX, dreg(in.dst.reg), 32);
@@ -1846,6 +1870,14 @@ bool Translator::insn(const Insn& in, u32 pc) {
         e_.mov_store(RBX, areg(7), R8, 32);
         end_reg(RAX);
         return true;
+    case Op::RTD:
+        e_.mov_load(R8, RBX, areg(7), 32);
+        read_mem(Size::Long);
+        e_.alu_ri(Alu::Add, R8, 4, 32);
+        add_r8(in.dst.value);
+        e_.mov_store(RBX, areg(7), R8, 32);
+        end_reg(RAX);
+        return true;
     case Op::ALine:
         // Back to run(), which calls the native and goes on after the
         // opcode.
@@ -1881,6 +1913,11 @@ bool Translator::insn(const Insn& in, u32 pc) {
         // Not privileged on the 68000.
         e_.mov_load(RSI, RBX, kOffSr, 16);
         e_.movzx(RSI, RSI, 16);
+        write(in.dst, Size::Word, RSI, dst_pc_, false);
+        return false;
+    case Op::MOVE_FROM_CCR:
+        e_.mov_load(RSI, RBX, kOffSr, 16);
+        e_.alu_ri(Alu::And, RSI, 0x1F, 32);
         write(in.dst, Size::Word, RSI, dst_pc_, false);
         return false;
     case Op::MOVE_CCR:
@@ -1924,6 +1961,14 @@ bool Translator::insn(const Insn& in, u32 pc) {
         return false;
     case Op::TRAP:
         return stop(ExitReason::Trap, next_, 32 + in.count);
+    case Op::TRAPcc: {
+        // The immediate is for the handler to read; nothing is compared.
+        condition(in.cond);
+        const usize fails = e_.jcc_rel32(Cc::E);
+        stop(ExitReason::Trap, next_, 7);
+        e_.patch(fails);
+        return false;
+    }
     case Op::TRAPV: {
         // stop() notes the instruction on the path that traps.
         e_.mov_load(RCX, RBX, kOffSr, 16);

@@ -26,7 +26,10 @@
 // the groups in kGroups run; otherwise those named.
 //
 // An exception ends a run with its vector and the pc to stack, which is
-// what is compared of it.
+// what is compared of it. The recordings stack the address of a trapping
+// TRAPcc or CHK2 itself; the 68020's manual stacks the next instruction's,
+// as the recordings do for CHK and TRAPV, and a handler that returned to the
+// former would trap for ever. The manual's is expected here.
 
 #include "jit020_rig.hpp"
 
@@ -43,7 +46,8 @@ namespace {
 
 // The groups the translator handles.
 constexpr const char* kGroups[] = {"harness", "ea_brief", "ea_full", "ea_indirect",
-                                   "misaligned"};
+                                   "misaligned", "bcc_long", "extb", "move_ccr",
+                                   "tst_cmpi", "link_rtd", "chk_long", "trapcc"};
 
 // Where the recorded instructions lay.
 constexpr u32 kAt = 0x10000;
@@ -143,6 +147,16 @@ std::vector<Case> read_group(const std::string& path) {
     return cases;
 }
 
+// TRAPcc, or CHK2, whose extension word has bit 11 set.
+bool stacks_the_next_instruction(const std::vector<u16>& code) {
+    const u16 op = code[0];
+    if ((op & 0xF0F8) == 0x50F8 && (op & 7) >= 2 && (op & 7) <= 4) {
+        return true;
+    }
+    return (op & 0xF9C0) == 0x00C0 && (op & 0x0600) != 0x0600 && code.size() > 1 &&
+           (code[1] & 0x0800) != 0;
+}
+
 // True when the translator leaves what the 68020 left; says what differs.
 bool run_case(Rig020& r, const Case& c, const char* group) {
     g_jit020.flush();
@@ -181,7 +195,8 @@ bool run_case(Rig020& r, const Case& c, const char* group) {
     };
     if (c.traps) {
         differ("vector", cpu.trap_number, c.vector);
-        differ("stacked pc", cpu.pc, c.final_pc);
+        differ("stacked pc", cpu.pc,
+               stacks_the_next_instruction(c.code) ? end : c.final_pc);
         return same;
     }
     differ("exit", static_cast<u32>(why), static_cast<u32>(ExitReason::Budget));
