@@ -21,8 +21,10 @@ software, on modern hardware and in virtual machines.
 - PAL, NTSC and widescreen modes up to 3840x2160, in 8, 16 and 24-bit.
 - A first part of an ECS chipset, for programs that drive the copper,
   bitplanes, blitter, CIAs and Paula themselves.
-- A system monitor on F12 to stop a hung program, swap floppies or set the
-  sound volume.
+- A System screen on F12 to stop a hung program, swap floppies, set the
+  sound volume or set up the network.
+- Wired networking with DHCP. A built-in `bsdsocket.library` for Amiga
+  programs is on the way.
 - Resource tracking: a program that is killed gives back its windows, files
   and memory.
 - Boots from a USB stick or CD on UEFI or legacy BIOS PCs, offers the
@@ -96,8 +98,10 @@ The wiki has the full story:
   hard disk, with screenshots.
 - **[HombreShell](https://github.com/adeptum-labs/hombre/wiki/HombreShell)**:
   builtins, commands and keys.
-- **[System monitor](https://github.com/adeptum-labs/hombre/wiki/System-Monitor)**:
+- **[System screen](https://github.com/adeptum-labs/hombre/wiki/System-Monitor)**:
   what F12 shows and does, with screenshots.
+- **[Networking](https://github.com/adeptum-labs/hombre/wiki/Networking)**:
+  getting online, and what Amiga programs can use.
 - **[Compatibility and status](https://github.com/adeptum-labs/hombre/wiki/Compatibility-and-Status)**:
   what runs today and what comes next.
 - **[Library coverage](https://github.com/adeptum-labs/hombre/wiki/Library-Coverage)**:
