@@ -2801,6 +2801,24 @@ struct DosOps {
                 vol = Dos::kVolRomFonts;
                 return apply_relative_path("", rest, out, error);
             }
+            // PROGDIR: is the directory of the program pr_HomeDir holds.
+            if (assign == nullptr && same_name(name, colon, "PROGDIR")) {
+                const u32 home = b.r32(p.process + pr_HomeDir);
+                if (!b.ok()) {
+                    return false;
+                }
+                if (home == 0) {
+                    error = ERROR_DEVICE_NOT_MOUNTED;
+                    return false;
+                }
+                const Dos::LockSlot* slot = find_lock_slot(d, home);
+                if (slot == nullptr) {
+                    error = ERROR_INVALID_LOCK;
+                    return false;
+                }
+                vol = slot->entry.volume;
+                return apply_relative_path(slot->path, rest, out, error);
+            }
             if (assign == nullptr) {
                 error = ERROR_DEVICE_NOT_MOUNTED;
                 return false;

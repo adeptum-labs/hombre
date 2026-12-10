@@ -406,6 +406,24 @@ std::vector<u8> spawn_child_command(bool keep) {
     return hunk_file(a.build());
 }
 
+// Locks PROGDIR: and SYS:C, storing whether they are the same at kOut and
+// the two locks after it.
+std::vector<u8> progdir_command() {
+    Asm a;
+    a.open_dos();
+    a.address(1, "prog").move_l(SHARED_LOCK, 2).dos(dos_lvo::Lock);
+    a.from_d0(3);  // D3 keeps the PROGDIR: lock across the next call
+    a.address(1, "c").move_l(SHARED_LOCK, 2).dos(dos_lvo::Lock);
+    a.from_d0(2);
+    a.op({0x2203});  // MOVE.L D3,D1
+    a.dos(dos_lvo::SameLock);
+    a.store_d0(kOut);
+    a.op({0x23C3, static_cast<u16>((kOut + 4) >> 16), static_cast<u16>(kOut + 4)});  // MOVE.L D3,kOut+4
+    a.op({0x23C2, static_cast<u16>((kOut + 8) >> 16), static_cast<u16>(kOut + 8)});  // MOVE.L D2,kOut+8
+    a.moveq(0, 0).rts().string("prog", "PROGDIR:").string("c", "SYS:C");
+    return hunk_file(a.build());
+}
+
 std::vector<AdfFile> standard_files() {
     return {
         {"C/Echo", echo_bytes()},
@@ -4994,6 +5012,7 @@ void cli_queries() {
     a.moveq(0, 0).rts();
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/CliInfo", hunk_file(a.build())});
+    files.push_back({"C/ProgDir", progdir_command()});
     Rig r(files);
 
     CHECK_EQ(r.call(dos_lvo::MaxCli), 1u);
@@ -5034,6 +5053,37 @@ void cli_queries() {
     CHECK_EQ(r.call(dos_lvo::GetProgramDir), 0x1234u);
     CHECK_EQ(r.call(dos_lvo::SetProgramDir, home), 0x1234u);
 
+    // PROGDIR: names the directory the program's lock is on.
+    r.str(kData, "SYS:C");
+    const u32 c = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(c != 0);
+    CHECK_EQ(r.call(dos_lvo::SetProgramDir, c), home);
+    r.str(kData + 0x100, "PROGDIR:");
+    const u32 prog = r.call(dos_lvo::Lock, kData + 0x100, SHARED_LOCK);
+    CHECK(prog != 0);
+    CHECK_EQ(r.call(dos_lvo::SameLock, prog, c), LOCK_SAME);
+    r.call(dos_lvo::UnLock, prog);
+
+    // The name works without regard to case and for Open as well.
+    r.str(kData + 0x100, "PROGDIR:Echo");
+    const u32 fh = r.call(dos_lvo::Open, kData + 0x100, MODE_OLDFILE);
+    CHECK(fh != 0);
+    CHECK_EQ(r.call(dos_lvo::Read, fh, kData + 0x200, 1000), 1000u);
+    CHECK(r.bytes(kData + 0x200, 1000) == echo_bytes());
+    r.call(dos_lvo::Close, fh);
+    r.str(kData + 0x100, "progdir:");
+    const u32 lower = r.call(dos_lvo::Lock, kData + 0x100, SHARED_LOCK);
+    CHECK(lower != 0);
+    r.call(dos_lvo::UnLock, lower);
+
+    // Without a program directory PROGDIR: names no device.
+    CHECK_EQ(r.call(dos_lvo::SetProgramDir, 0), c);
+    r.str(kData + 0x100, "PROGDIR:");
+    CHECK_EQ(r.call(dos_lvo::Lock, kData + 0x100, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
+    CHECK_EQ(r.call(dos_lvo::SetProgramDir, home), 0u);
+    r.call(dos_lvo::UnLock, c);
+
     // GetProgramName, GetArgStr and GetProgramDir inside a command; the
     // program's directory lock goes when it ends.
     u32 result = 1;
@@ -5045,6 +5095,13 @@ void cli_queries() {
     CHECK_EQ(r.get32(kOut + 64), DOSTRUE);
     CHECK(r.read_str(kOut) == "C:CliInfo");
     CHECK(r.read_str(r.get32(kOut + 68)) == "alpha beta\n");
+
+    // A command's PROGDIR: is the directory it was loaded from.
+    CHECK(g_dos.run_command("C:ProgDir", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK(r.get32(kOut + 4) != 0);
+    CHECK(r.get32(kOut + 8) != 0);
+    CHECK_EQ(r.get32(kOut), LOCK_SAME);
 
     // CheckSignal uses exec's task signal state.
     exec_call(r, exec_lvo::Signal, SIGBREAKF_CTRL_C | (1u << 13), 0, r.proc());
