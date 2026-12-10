@@ -209,13 +209,16 @@ void wifi_log(const char* line) {
 }
 
 // The first wired card that a driver takes: QEMU's virtio-net, then the
-// Broadcom controller of real machines.
+// Broadcom controller of real machines. The WiFi simulation keeps the
+// virtio-net card for itself.
 bool start_wired_card(PhysAllocator& pages, MmioMapper& mmio, net::NetDevice& out) {
     PciAddress address{};
+#ifndef HOMBRE_WIFI_SIM
     if (virtio_net_find(address) && virtio_card.init(address, mmio, pages)) {
         out = virtio_card.device();
         return true;
     }
+#endif
     if (bcm57xx_find(address) && bcm_card.init(address, mmio, pages)) {
         out = bcm_card.device();
         return true;

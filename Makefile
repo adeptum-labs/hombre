@@ -486,6 +486,39 @@ endef
 
 $(foreach n,$(FAULT_TESTS),$(eval $(call FAULT_VARIANT,$(n))))
 
+# A kernel built with one more define into build/<name>/, and its image
+# build/hombre-<name>.img. Called with the name and the define.
+define KERNEL_VARIANT
+$(1)_DIR := $(BUILD)/$(1)
+$(1)_OBJ := $(KERNEL_SRC:%.cpp=$$($(1)_DIR)/%.o) $$($(1)_DIR)/kernel/mem.o $$(COMMON_KOBJ)
+
+.PHONY: image-$(1)
+image-$(1): $(BUILD)/hombre-$(1).img
+
+$$(filter-out %/mem.o $$(COMMON_KOBJ),$$($(1)_OBJ)): $$($(1)_DIR)/%.o: %.cpp | $$(THEME_STAMP)
+	@mkdir -p $$(@D)
+	$$(KCXX) $$(KCXXFLAGS) -D$(2) -c $$< -o $$@
+
+$$($(1)_DIR)/kernel/splash.o: assets/splash.rle
+
+$$($(1)_DIR)/kernel/mem.o: common/mem.cpp
+	@mkdir -p $$(@D)
+	$$(KCXX) $$(KCXXFLAGS) $$(KMEMFLAGS) -c $$< -o $$@
+
+$$($(1)_DIR)/KERNEL.ELF: $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) kernel/linker.ld
+	$$(KLD) $$(KLDFLAGS) $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) -o $$@
+
+$(BUILD)/hombre-$(1).img: $$(LOADER) $$($(1)_DIR)/KERNEL.ELF tools/make_image.sh $$(FIRMWARE_OK)
+	tools/make_image.sh --firmware $$(FIRMWARE_DIR) $$@ $$(LOADER) $$($(1)_DIR)/KERNEL.ELF
+
+-include $$($(1)_OBJ:.o=.d)
+endef
+
+# wifisim: the WiFi station against simulated access points, carried over
+# QEMU's virtio network card. iwntrace: the Intel 4965 driver logs each step.
+$(eval $(call KERNEL_VARIANT,wifisim,HOMBRE_WIFI_SIM))
+$(eval $(call KERNEL_VARIANT,iwntrace,HOMBRE_IWN_TRACE))
+
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
 # The boot image opens as a snapshot and the firmware variables are run's
@@ -2074,3 +2107,35 @@ check-net: image image-bios $(TEST_DISK)
 	    --absent "panic:" "settings: read from the boot stick, sequence 1" \
 	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual"
 	rm -f $(BUILD)/net-stick-saved.img $(BUILD)/net-stick-saved-bios.img
+
+# WiFi against the simulated access points of the wifisim kernel: the
+# network chosen from the list and its password typed on the Network tab,
+# an address by DHCP through QEMU's user-mode network, the network saved,
+# and the saved stick joining again with no keys typed. Neither the
+# password nor the key derived from it may show on the console, and
+# HOMBRE.CFG holds the key and never the password.
+WIFI_SIM_PASSWORD_KEYS := sendkey ret;sendkey h;sendkey o;sendkey m;sendkey b;sendkey r;sendkey e; \
+                          sendkey spc;sendkey s;sendkey i;sendkey m;sendkey spc;sendkey 2; \
+                          sendkey 0;sendkey 2;sendkey 6;sendkey ret;sendkey f12
+WIFI_SIM_PSK := ad83087e656a009647541271be8a6680980cf04b92be21a2805da48ce22127f6
+
+.PHONY: check-wifi-sim
+check-wifi-sim: $(BUILD)/hombre-wifisim.img $(TEST_DISK)
+	$(BOOT_CHECK) --image hombre-wifisim.img --disk $(TEST_DISK) --net --boot-usb \
+	    --keys "f12 3 n" \
+	    --hmp-after "wifi: scan found 3 networks" "$(subst ; ,;,$(WIFI_SIM_PASSWORD_KEYS))" \
+	    --absent "panic:" --absent "hombre sim 2026" --absent "$(WIFI_SIM_PSK)" \
+	    'wifi: joining "HombreSim" 02:00:00:00:00:01 channel 6' "wifi: keys in place" \
+	    "net: wifi address 10.0.2.15/24 gateway 10.0.2.2 by DHCP" \
+	    "net: default route via wifi" "settings: saved to the boot stick, sequence 1"
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/wifi-stick-saved.img
+	$(BOOT_CHECK) --image hombre-wifisim.img --disk $(TEST_DISK) --net \
+	    --boot-usb-file $(BUILD)/wifi-stick-saved.img \
+	    --absent "panic:" --absent "hombre sim 2026" --absent "$(WIFI_SIM_PSK)" \
+	    "settings: read from the boot stick, sequence 1" "wifi: keys in place"
+	mtype -i $(BUILD)/wifi-stick-saved.img@@1048576 ::/HOMBRE.CFG | \
+	    grep -aq "wifi.psk=$(WIFI_SIM_PSK)"
+	! mtype -i $(BUILD)/wifi-stick-saved.img@@1048576 ::/HOMBRE.CFG | grep -aq "hombre sim"
+	mtype -i $(BUILD)/wifi-stick-saved.img@@1048576 ::/HOMBRE.CFG | \
+	    grep -aq "wifi.ssid=486f6d62726553696d"
+	rm -f $(BUILD)/wifi-stick-saved.img
