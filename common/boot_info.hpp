@@ -82,7 +82,7 @@ inline constexpr u32 kFramebufferBgrx8 = 0;
 inline constexpr u32 kFramebufferRgbx8 = 1;
 
 inline constexpr u64 boot_info_magic = 0x484F4D4252450001ull;
-inline constexpr u32 boot_info_version = 5;
+inline constexpr u32 boot_info_version = 6;
 
 // The floppy images a loader copies from the boot partition before it starts
 // the kernel.
@@ -150,7 +150,8 @@ inline constexpr u32 kBootInfoDrives = 4;
 // loader did not keep it. df_file[n] names the boot file the kernel puts in
 // DFn: before it decides what to boot, kNoBootFile for none; a loader sets
 // all four to kNoBootFile. The kernel checks every one of these fields
-// before it relies on it.
+// before it relies on it. boot_volume_serial is the FAT serial of the boot
+// volume, meaningful only with kBootVolumeSerialKnown in boot_volume_flags.
 struct BootInfo {
     u64 magic;
     u32 version;
@@ -177,12 +178,30 @@ struct BootInfo {
     u64 kernel_elf_bytes;
     u32 warm_flags;  // kWarmFlagRestarted and the volume
     u8 df_file[kBootInfoDrives];
+    u32 boot_volume_serial;
+    u32 boot_volume_flags;
 };
+
+// Fields are only ever appended, so a loader may be newer than the kernel.
+inline constexpr u32 kBootVolumeSerialKnown = 1u << 0;
+
+// The serial as a volume label shows it, e.g. "1A2B-3C4D".
+inline void boot_volume_serial_text(char (&out)[10], u32 serial) {
+    constexpr char kDigits[] = "0123456789ABCDEF";
+    const u32 halves[] = {serial >> 16, serial};
+    for (u32 half = 0; half < 2; ++half) {
+        for (u32 digit = 0; digit < 4; ++digit) {
+            out[half * 5 + digit] = kDigits[(halves[half] >> (12 - digit * 4)) & 0xF];
+        }
+    }
+    out[4] = '-';
+    out[9] = '\0';
+}
 
 static_assert(sizeof(MemoryRegion) == 24);
 static_assert(__builtin_offsetof(MemoryRegion, type) == 16);
 static_assert(sizeof(FramebufferInfo) == 24);
-static_assert(sizeof(BootInfo) == 264);
+static_assert(sizeof(BootInfo) == 272);
 static_assert(__builtin_offsetof(BootInfo, regions) == 16);
 static_assert(__builtin_offsetof(BootInfo, fb) == 24);
 static_assert(__builtin_offsetof(BootInfo, rsdp_phys) == 48);
@@ -197,6 +216,14 @@ static_assert(__builtin_offsetof(BootInfo, kernel_elf_phys) == 240);
 static_assert(__builtin_offsetof(BootInfo, kernel_elf_bytes) == 248);
 static_assert(__builtin_offsetof(BootInfo, warm_flags) == 256);
 static_assert(__builtin_offsetof(BootInfo, df_file) == 260);
+static_assert(__builtin_offsetof(BootInfo, boot_volume_serial) == 264);
+static_assert(__builtin_offsetof(BootInfo, boot_volume_flags) == 268);
+
+// A loader may be newer than the kernel: fields are only ever appended, so a
+// kernel takes any version from its own on.
+constexpr bool boot_info_accepted(const BootInfo& info) {
+    return info.magic == boot_info_magic && info.version >= boot_info_version;
+}
 
 // Fills the fields a loader has nothing to say in: no kept kernel file, no
 // restart, no drive to fill.

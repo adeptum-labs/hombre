@@ -27,6 +27,7 @@
 #include "../common/boot_files.hpp"
 #include "../common/boot_info.hpp"
 #include "../common/boot_paging.hpp"
+#include "../common/fat32_reader.hpp"
 #include "../common/memmap.hpp"
 #include "../common/serial.hpp"
 #include "error_line.hpp"
@@ -322,6 +323,37 @@ BootFileSet read_boot_files(EfiHandle image, EfiSystemTable* st) {
     return files;
 }
 
+constexpr u32 kBootSectorMax = Fat32Reader::kMaxSectorBytes;
+
+// The serial of the boot volume's FAT boot sector, which is its first block.
+// Any failure leaves the flags 0.
+void read_boot_volume_serial(EfiHandle image, EfiSystemTable* st, u32& serial, u32& flags) {
+    EfiBootServices* bs = st->boot_services;
+    EfiLoadedImage* loaded_image = nullptr;
+    EfiBlockIo* block_io = nullptr;
+    if (bs->handle_protocol(image, &efi_loaded_image_guid,
+                            reinterpret_cast<void**>(&loaded_image)) != efi_success ||
+        bs->handle_protocol(loaded_image->device_handle, &efi_block_io_guid,
+                            reinterpret_cast<void**>(&block_io)) != efi_success ||
+        block_io->media == nullptr) {
+        return;
+    }
+    const EfiBlockIoMedia* media = block_io->media;
+    if (media->block_size < 512 || media->block_size > kBootSectorMax) {
+        return;
+    }
+    alignas(4096) static u8 block[kBootSectorMax];
+    if (block_io->read_blocks(block_io, media->media_id, 0, media->block_size, block) !=
+        efi_success) {
+        return;
+    }
+    u32 found = 0;
+    if (fat_boot_sector_serial(block, found)) {
+        serial = found;
+        flags = kBootVolumeSerialKnown;
+    }
+}
+
 // Interrupts must already be off. The kernel entry is entered as if called,
 // with a zero return address on its stack, so the stack is aligned the way
 // the SysV ABI expects at function entry.
@@ -346,6 +378,9 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     // Read before the memory map is sized, so the images are described in it
     // and nothing allocates once boot services are about to be exited.
     const BootFileSet boot_file_set = read_boot_files(image, st);
+    u32 boot_volume_serial = 0;
+    u32 boot_volume_flags = 0;
+    read_boot_volume_serial(image, st, boot_volume_serial, boot_volume_flags);
     install_offer(image, st);
 
     u64 fb_bytes = 0;
@@ -478,6 +513,8 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     boot_info_no_restart(*info);
     info->kernel_elf_phys = kernel.file_phys;
     info->kernel_elf_bytes = kernel.file_bytes;
+    info->boot_volume_serial = boot_volume_serial;
+    info->boot_volume_flags = boot_volume_flags;
 
     enter_kernel(root, kDirectMapBase + stack_phys + stack_pages * efi_page_size,
                  kDirectMapBase + boot_info_phys, kernel.entry_virt);

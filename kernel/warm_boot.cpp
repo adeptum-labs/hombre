@@ -284,6 +284,9 @@ bool warm_boot_restart(void (*reset)()) {
         give_up(reset, "the memory map does not fit");
     }
     next = entry_info;
+    // This kernel writes the struct, so it carries this kernel's version even
+    // when a newer loader started it.
+    next.version = boot_info_version;
     next.region_count = region_count;
     next.regions = reinterpret_cast<MemoryRegion*>(direct_map() + block + layout.regions_offset);
     next.file_count = next_files.count;

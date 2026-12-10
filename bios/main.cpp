@@ -373,6 +373,10 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     boot_info_no_restart(*info);
     info->kernel_elf_phys = file_phys;
     info->kernel_elf_bytes = file.size;
+    u32 volume_serial = 0;
+    const bool serial_known = volume.volume_serial(volume_serial);
+    info->boot_volume_serial = serial_known ? volume_serial : 0;
+    info->boot_volume_flags = serial_known ? kBootVolumeSerialKnown : 0;
 
     static LongModeJump jump;
     jump.entry = elf.entry;

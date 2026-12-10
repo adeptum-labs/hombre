@@ -170,8 +170,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
 
     serial::init();
     boot_log::start();
-    if (info == nullptr || info->magic != boot_info_magic ||
-        info->version != boot_info_version) {
+    if (info == nullptr || !boot_info_accepted(*info)) {
         serial::write("kernel: unexpected boot info\n");
         panic();
     }
@@ -227,6 +226,15 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
     serial::write("usable memory: ");
     serial::write_dec(usable_mib(*info));
     serial::write(" MiB\n");
+    if ((info->boot_volume_flags & kBootVolumeSerialKnown) != 0) {
+        char serial_text[10];
+        boot_volume_serial_text(serial_text, info->boot_volume_serial);
+        serial::write("boot volume: serial ");
+        serial::write(serial_text);
+        serial::write("\n");
+    } else {
+        serial::write("boot volume: serial unknown\n");
+    }
     if (info->rsdp_phys == 0) {
         serial::write("rsdp: none\n");
     } else {
