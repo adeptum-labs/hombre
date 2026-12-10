@@ -2692,6 +2692,89 @@ void a_quiet_wait_ends_with_its_signals_or_its_time() {
     ExecTest::hold_switches(g_exec, 0);
 }
 
+// A wait inside a library call: wake_native ends it, as do a signal of its
+// mask and its time. The signals stay pending.
+void a_native_wait_ends_when_woken_or_signalled() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    m.cores.now_us = 1;
+    constexpr u32 kBit = 1u << 20;
+    const auto received = [&](u32 task) { return r.get32(task + TC_SIGRECVD); };
+
+    u32 q_task = 0;
+    u32 waits = 0;
+    NativeWait first;
+    NativeWait second;
+    Body q_body = [&] {
+        CHECK(g_exec.wait_native(kBit, ~u64(0), first));
+        ++waits;
+        CHECK(g_exec.wait_native(kBit, ~u64(0), second));
+        ++waits;
+    };
+    q_task = start_native(r, "q", q_body);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(slot(slot_of(q_task)).state, TaskState::Waiting);
+    CHECK_EQ(waits, 0u);
+
+    // Ctrl+C is not in the mask: it neither ends the wait nor the run.
+    g_exec.signal_task(q_task, SIGBREAKF_CTRL_C);
+    CHECK_EQ(slot(slot_of(q_task)).state, TaskState::Waiting);
+
+    g_exec.wake_native(q_task);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(waits, 1u);
+    CHECK(first.woken);
+    CHECK(!first.timed_out);
+    CHECK_EQ(first.signals, 0u);
+    CHECK_EQ(r.cpu().exit, ExitReason::None);
+    CHECK((received(q_task) & SIGBREAKF_CTRL_C) != 0);
+    CHECK_EQ(slot(slot_of(q_task)).state, TaskState::Waiting);
+
+    g_exec.signal_task(q_task, kBit);
+    CHECK(g_exec.yield_in_native());
+    CHECK_EQ(waits, 2u);
+    CHECK(!second.woken);
+    CHECK(!second.timed_out);
+    CHECK_EQ(second.signals, kBit);
+}
+
+// A wake that comes before the wait is kept for it, once. Pending signals of
+// the mask, Ctrl+C among them when asked for, end a wait at once.
+void a_wake_before_a_native_wait_is_kept() {
+    CoresRig m;
+    Rig& r = m.r;
+    m.cores.input = true;
+    m.cores.now_us = 1;
+    NativeWait got;
+
+    g_exec.wake_native(0x00FFFFF0);  // no task there
+    g_exec.wake_native(m.boot);
+    CHECK(g_exec.wait_native(0, ~u64(0), got));
+    CHECK(got.woken);
+
+    m.cores.before_halt = [&] {
+        m.cores.now_us += 10000;
+        m.cores.interrupted = true;
+    };
+    CHECK(g_exec.wait_native(0, 5000, got));
+    CHECK(got.timed_out);
+    CHECK(!got.woken);
+    CHECK_EQ(slot(0).state, TaskState::Running);
+
+    r.put32(m.boot + TC_SIGRECVD, SIGBREAKF_CTRL_C);
+    CHECK(g_exec.wait_native(SIGBREAKF_CTRL_C, ~u64(0), got));
+    CHECK_EQ(got.signals, SIGBREAKF_CTRL_C);
+    CHECK_EQ(r.get32(m.boot + TC_SIGRECVD), SIGBREAKF_CTRL_C);
+    CHECK_EQ(r.cpu().exit, ExitReason::None);
+
+    // Nothing waits where the running task cannot block.
+    ExecTest::hold_switches(g_exec, 1);
+    CHECK(!g_exec.wait_native(0, 1000, got));
+    CHECK(!got.timed_out);
+    ExecTest::hold_switches(g_exec, 0);
+}
+
 // The monitor's End reaches a boot task that waits quietly while another task
 // has its processor: it wakes, to find its code stopped.
 void an_end_wakes_a_boot_task_that_waits_quietly() {
@@ -5525,6 +5608,8 @@ int main() {
     a_held_processor_is_not_kicked_for_a_task_it_cannot_take();
     a_task_suspended_by_a_yields_poll_waits_to_be_resumed();
     a_quiet_wait_ends_with_its_signals_or_its_time();
+    a_native_wait_ends_when_woken_or_signalled();
+    a_wake_before_a_native_wait_is_kept();
     an_end_wakes_a_boot_task_that_waits_quietly();
     a_sleep_ends_when_any_processor_finds_it_over();
     a_semaphore_passes_between_processors();

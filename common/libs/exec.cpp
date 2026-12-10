@@ -1294,20 +1294,25 @@ struct ExecOps {
                                      (recvd & e.tasks_[id].sleep_signals) != 0)
                                   : ((recvd & wanted) != 0 || (id == 0 && ctrl_c));
             if (wake) {
-                const bool linked = e.unlink_task(addr);
-                b.w8(addr + TC_STATE, TS_READY);
-                e.sched_.wake(id);
-                if (linked) {
-                    enqueue(b, e.base_ + TaskReady, addr);
-                } else {
-                    e.rebuild_task_lists();
-                }
-                if (e.sched_.should_switch_now()) {
-                    e.pending_switch() = true;
-                }
-                e.kick_cores();
+                wake_sleeper(e, b, addr, id);
             }
         }
+    }
+
+    // Makes the waiting task at addr, in slot id, ready to run.
+    static void wake_sleeper(Exec& e, Bus& b, u32 addr, i32 id) {
+        const bool linked = e.unlink_task(addr);
+        b.w8(addr + TC_STATE, TS_READY);
+        e.sched_.wake(id);
+        if (linked) {
+            enqueue(b, e.base_ + TaskReady, addr);
+        } else {
+            e.rebuild_task_lists();
+        }
+        if (e.sched_.should_switch_now()) {
+            e.pending_switch() = true;
+        }
+        e.kick_cores();
     }
 
     static void forbid(void* ctx, Machine& m) {
@@ -7284,8 +7289,12 @@ void Exec::sleep_task(u64 us, bool quiet) {
         return true;
     };
 
-    // A signal wait_for waits on ends the sleep before its time.
+    // A signal wait_for waits on ends the sleep before its time, as does
+    // wake_native for a wait_native.
     auto signalled = [&]() -> bool {
+        if (tasks_[cur].native_sleep && tasks_[cur].native_wake) {
+            return true;
+        }
         const u32 wanted = tasks_[cur].sleep_signals;
         return wanted != 0 && (ExecOps::signals(*this, b) & wanted) != 0 && b.ok();
     };
@@ -7464,6 +7473,55 @@ bool Exec::await_signals(u32 mask, u64 us) {
         ExecOps::store_signals(*this, b, pending & ~mask);
     }
     return b.ok();
+}
+
+bool Exec::wait_native(u32 mask, u64 us, NativeWait& out) {
+    out = NativeWait{};
+    if (m_ == nullptr || leave_if_removed() || now_us() == 0 || !may_wait()) {
+        return false;
+    }
+    const i32 cur = sched_.current();
+    Bus b(*m_);
+    const u32 before = ExecOps::signals(*this, b);
+    if (!b.ok()) {
+        return false;
+    }
+    if (!tasks_[cur].native_wake && (before & mask) == 0 && us != 0) {
+        tasks_[cur].sleep_signals = mask;
+        tasks_[cur].native_sleep = true;
+        const bool slept = sleep_keeping_exit(us, true);
+        tasks_[cur].sleep_signals = 0;
+        tasks_[cur].native_sleep = false;
+        if (!slept || sched_.current() != cur) {
+            return false;
+        }
+    }
+    const u32 pending = ExecOps::signals(*this, b);
+    if (!b.ok()) {
+        return false;
+    }
+    out.woken = tasks_[cur].native_wake;
+    tasks_[cur].native_wake = false;
+    out.signals = pending & mask;
+    out.timed_out = !out.woken && out.signals == 0;
+    return true;
+}
+
+void Exec::wake_native(u32 task_addr) {
+    if (m_ == nullptr || base_ == 0) {
+        return;
+    }
+    const u32 addr = native::guest_address(*m_, task_addr);
+    const i32 id = addr != 0 ? sched_.find(addr) : -1;
+    if (id < 0) {
+        return;
+    }
+    tasks_[id].native_wake = true;
+    if (tasks_[id].native_sleep && tasks_[id].sleeping &&
+        sched_.slot(static_cast<u32>(id)).state == TaskState::Waiting) {
+        Bus b(*m_);
+        ExecOps::wake_sleeper(*this, b, addr, id);
+    }
 }
 
 void Exec::signal_current_task(u32 mask) {

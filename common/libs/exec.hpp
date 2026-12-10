@@ -590,6 +590,13 @@ struct TaskInfo {
     i8 last_core = -1;
 };
 
+// What ended a wait_native.
+struct NativeWait {
+    u32 signals = 0;  // those of the mask that are pending
+    bool woken = false;
+    bool timed_out = false;
+};
+
 class Exec {
 public:
     // Builds ExecBase and exec's memory list in guest memory, stores the
@@ -1142,6 +1149,18 @@ public:
     // false where the running task cannot block, or the wait ended its run.
     bool await_signals(u32 mask, u64 us);  // helper: scheduler internals
 
+    // Sleeps the running task from inside a library call until a signal of
+    // mask arrives, wake_native names the task, or us passes (~0 for no
+    // limit). The signals stay pending. Ctrl+C is a signal like any other
+    // here: it ends the wait only when mask has it, and it never ends the run.
+    // False when the task may not wait or must leave (removed, the run
+    // ended); out is then clear.
+    bool wait_native(u32 mask, u64 us, NativeWait& out);  // helper: scheduler internals
+
+    // Ends a wait_native of the task at task_addr. A task not in one finds its
+    // next wait_native over at once. An address exec does not know is ignored.
+    void wake_native(u32 task_addr);  // helper: scheduler internals
+
     // Current monotonic microseconds from TaskHost::now_us, or 0 if unset.
     u64 now_us() const;  // helper: reads exec's state
 
@@ -1405,6 +1424,9 @@ private:
         u32 sleep_signals = 0;
         // Ctrl+C neither ends the sleep nor is taken, as await_signals asks.
         bool sleep_quiet = false;
+        // Asleep in wait_native, and woken by wake_native since the last one.
+        bool native_sleep = false;
+        bool native_wake = false;
         bool detached = false;
         u64 sleep_deadline_us = 0;
         // The next sleeper while sleeping, -1 for none.
