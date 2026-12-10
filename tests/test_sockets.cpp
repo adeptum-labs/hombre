@@ -138,8 +138,8 @@ void a_stream_connects_over_loopback(SocketsRig& rig) {
 // space in bytes. A long write must still take what fits: a socket that says
 // it can be written and takes nothing keeps its writer busy for good.
 void a_writable_socket_takes_part_of_a_long_write(SocketsRig& rig) {
-    const sock::Handle listener = open_listener(4101, 4);
-    const sock::Handle client = connect_client(4101);
+    const sock::Handle listener = open_listener(4121, 4);
+    const sock::Handle client = connect_client(4121);
     rig.pump(1);
     const sock::Handle accepted = accept_one(listener);
     sock::detail::g_records[client.index].tcp->mss = 100;
@@ -162,7 +162,7 @@ u32 held_for_closed_connections() {
     const sock::detail::Locked locked;
     u32 held = 0;
     for (const tcp_pcb* pcb = tcp_active_pcbs; pcb != nullptr; pcb = pcb->next) {
-        if (pcb->callback_arg == nullptr && (pcb->flags & TF_RXCLOSED) != 0) {
+        if (pcb->callback_arg == nullptr) {
             held += TCP_SND_BUF - pcb->snd_buf;
         }
     }
@@ -174,11 +174,11 @@ u32 held_for_closed_connections() {
 // sockets may hold together is bounded, or one program takes the heap.
 void closed_sockets_hold_a_bounded_amount(SocketsRig& rig) {
     constexpr u32 kRounds = 20;
-    const sock::Handle listener = open_listener(4102, 4);
+    const sock::Handle listener = open_listener(4122, 4);
     sock::Handle peers[kRounds];
     static u8 data[4096];
     for (sock::Handle& peer : peers) {
-        const sock::Handle client = connect_client(4102);
+        const sock::Handle client = connect_client(4122);
         rig.pump(1);
         peer = accept_one(listener);
         u32 sent = 0;
@@ -192,6 +192,41 @@ void closed_sockets_hold_a_bounded_amount(SocketsRig& rig) {
 
     for (const sock::Handle& peer : peers) {
         sock::release(peer);
+    }
+    sock::release(listener);
+    rig.pump(10);
+    CHECK_EQ(lwip_failures(), 0u);
+}
+
+// Both ends shutting down leaves the data with lwIP just as a close does,
+// while the sockets stay open.
+void sockets_shut_both_ways_hold_a_bounded_amount(SocketsRig& rig) {
+    constexpr u32 kRounds = 16;
+    const sock::Handle listener = open_listener(4124, 4);
+    sock::Handle clients[kRounds];
+    sock::Handle peers[kRounds];
+    static u8 data[4096];
+    for (u32 round = 0; round < kRounds; ++round) {
+        clients[round] = connect_client(4124);
+        rig.pump(1);
+        peers[round] = accept_one(listener);
+        u32 sent = 0;
+        for (u32 i = 0; i < 64 && sock::send(clients[round], data, sizeof data, sent) == 0;
+             ++i) {
+            rig.pump(1);
+        }
+        CHECK_EQ(sock::shutdown(clients[round], 1), 0);
+        CHECK_EQ(sock::shutdown(peers[round], 1), 0);
+        rig.pump(1);
+    }
+    const sock::Handle another = open_stream();
+    CHECK(held_for_closed_connections() != 0);
+    CHECK(held_for_closed_connections() <= sock::kClosedHoldBytes);
+
+    sock::release(another);
+    for (u32 round = 0; round < kRounds; ++round) {
+        sock::release(clients[round]);
+        sock::release(peers[round]);
     }
     sock::release(listener);
     rig.pump(10);
@@ -542,8 +577,8 @@ void a_stopped_stack_answers_enetdown(SocketsRig& rig) {
 // can be unwritable for want of either. Nothing happens on that socket when
 // room returns, and it must be reported all the same or its writer sleeps on.
 void a_writer_held_back_by_the_heap_is_told_of_room(SocketsRig& rig) {
-    const sock::Handle listener = open_listener(4103, 4);
-    const sock::Handle client = connect_client(4103);
+    const sock::Handle listener = open_listener(4123, 4);
+    const sock::Handle client = connect_client(4123);
     rig.pump(1);
     const sock::Handle accepted = accept_one(listener);
     rig.pump(1);
@@ -646,6 +681,7 @@ int main() {
     a_stream_connects_over_loopback(rig);
     a_writable_socket_takes_part_of_a_long_write(rig);
     closed_sockets_hold_a_bounded_amount(rig);
+    sockets_shut_both_ways_hold_a_bounded_amount(rig);
     data_flows_both_ways(rig);
     a_peer_cannot_overrun_the_receive_ring(rig);
     closing_gives_the_peer_end_of_file(rig);

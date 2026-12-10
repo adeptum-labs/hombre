@@ -376,26 +376,35 @@ void close_stream(Record& r, bool abort) {
     }
 }
 
-// A closed connection goes on sending what it had queued, in memory the send
-// budget no longer counts, and a peer that takes nothing keeps it there for
-// good. Past the bound the oldest are reset.
+// A connection that no socket owns goes on sending what it had queued, in
+// memory the send budget no longer counts, and a peer that takes nothing
+// keeps it there for good. Past the bound some are reset: those whose peer
+// has stopped taking data before those still moving, and of each the one
+// holding most, so that a program closing politely is the last to lose any.
 void bound_closed_connections() {
     for (;;) {
         u32 held = 0;
-        tcp_pcb* oldest = nullptr;
-        // lwIP puts a new connection first, so the last one found is oldest.
+        tcp_pcb* victim = nullptr;
+        bool victim_stalled = false;
+        u32 victim_queued = 0;
         for (tcp_pcb* pcb = tcp_active_pcbs; pcb != nullptr; pcb = pcb->next) {
             const u32 queued = TCP_SND_BUF - pcb->snd_buf;
-            if (pcb->callback_arg == nullptr && (pcb->flags & TF_RXCLOSED) != 0 &&
-                queued != 0) {
-                held += queued;
-                oldest = pcb;
+            if (pcb->callback_arg != nullptr || queued == 0) {
+                continue;
+            }
+            held += queued;
+            const bool stalled = pcb->nrtx != 0 || pcb->persist_backoff != 0;
+            if (victim == nullptr || (stalled && !victim_stalled) ||
+                (stalled == victim_stalled && queued > victim_queued)) {
+                victim = pcb;
+                victim_stalled = stalled;
+                victim_queued = queued;
             }
         }
         if (held <= kClosedHoldBytes) {
             return;
         }
-        tcp_abort(oldest);
+        tcp_abort(victim);
     }
 }
 
@@ -534,6 +543,9 @@ int open(Kind kind, Handle& out) {
     if (!locked.ok()) {
         return bsd::kENETDOWN;
     }
+    // A connection shut down at both ends is left to lwIP from within one of
+    // its callbacks, where nothing can be reset. It is seen to here.
+    bound_closed_connections();
     if (!heap_has_room(0)) {
         return bsd::kENOBUFS;
     }
