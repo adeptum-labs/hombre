@@ -813,6 +813,7 @@ inline void NetworkPage::add_networks(MonitorView& view,
                 text.add(show_ ? password_[i] : '*');
             }
             network_page_detail::copy_into(part->text, text.text);
+            crypto::secure_zero(&text, sizeof text);
         }
         if (MonitorPart* part =
                 network_page_detail::add_part(view, MonitorPartKind::Button, kShowBox)) {

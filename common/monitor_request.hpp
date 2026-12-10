@@ -79,6 +79,25 @@ struct MonitorRequest {
     char passphrase[net::wifi::kPassphraseMax + 1]{};
 };
 
+// The passphrase is held, from the key to the key derivation, by:
+// - the keys MonitorUi::key_report decodes from each keyboard report,
+//   wiped before it returns;
+// - the Network tab's password field, NetworkPage::password_, wiped on Join
+//   and on Esc, and the field's text in the view while Show is on, which
+//   the next layout replaces or clears;
+// - the MonitorRequest that Join fills: it is built in place through
+//   NetworkPage::join, MonitorUi::handle_network and key_report, or
+//   NetworkPage::click, MonitorUi::click_network and mouse, which wipes its
+//   copy of a button's request, and kernel/monitor.cpp wipes it with this
+//   once net_request has it;
+// - pending_passphrase in kernel/net.cpp, wiped by the tick that hands it
+//   to the station;
+// - Station::choose, which keeps no text: a 64 digit key is parsed into a
+//   buffer it wipes, and a passphrase keys the HMAC states of the key
+//   derivation, which hmac_sha1_key builds in buffers it wipes.
+// Copies the compiler makes on the interrupt stack cannot be named here.
+// Later calls overwrite them, and 68k code never reads them: every access
+// it makes is checked (common/m68k_jit.hpp).
 inline void wipe_request(MonitorRequest& request) {
     crypto::secure_zero(request.passphrase, sizeof request.passphrase);
 }

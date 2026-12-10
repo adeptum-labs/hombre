@@ -1549,6 +1549,12 @@ void start_insert(const MonitorRequest& request) {
     char partition[kDiskPartitionBytes];
     char rest[kDiskPathBytes];
     const bool split = disk_browser_split(request.path, partition, rest);
+    char leaf_dir[kDiskPathBytes];
+    char leaf[kDiskPathBytes];
+    if (split && disk_browser_split_leaf(rest, leaf_dir, leaf) && disk_browser_refuses(leaf)) {
+        publish_status("This file cannot be inserted.", false);
+        return;
+    }
     const bool from_boot = split && same_device(partition, "BOOT");
     const bool from_usb = split && !from_boot && partition_volume(partition) == nullptr &&
                           usb_volume_exists(partition);

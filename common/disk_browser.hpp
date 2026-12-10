@@ -364,6 +364,12 @@ inline bool disk_browser_split_leaf(const char* path, char (&dir)[kDiskPathBytes
     return true;
 }
 
+// A file no floppy drive takes, whatever its name's case: HOMBRE.CFG holds
+// the WiFi key, which no Amiga program may read through a disk image.
+inline bool disk_browser_refuses(const char* name) {
+    return disk_browser_detail::same_name(name, "HOMBRE.CFG");
+}
+
 // The partition's device names, without their colons, as directories
 // "DH0:" and on. With has_boot, "BOOT:" comes first.
 inline void disk_browser_list_partitions(const char* const* devices, u32 count,
@@ -497,6 +503,9 @@ inline FatDirStatus disk_browser_list_fat_directory(Fat32Reader& reader, const c
 inline bool disk_browser_find_fat_file(Fat32Reader& reader, const char* dir_path,
                                        const char* display_name, Fat32File& out) {
     using namespace disk_browser_detail;
+    if (disk_browser_refuses(display_name)) {
+        return false;
+    }
     Fat32File dir;
     FatListContext context;
     if (fat_directory(reader, dir_path, dir, context) != FatDirStatus::Ok) {

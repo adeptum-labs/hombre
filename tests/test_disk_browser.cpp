@@ -599,6 +599,29 @@ void splits_a_path_into_directory_and_name() {
     CHECK(std::strcmp(name, "") == 0);
 }
 
+void refuses_the_settings_file() {
+    CHECK(disk_browser_refuses("HOMBRE.CFG"));
+    CHECK(disk_browser_refuses("hombre.cfg"));
+    CHECK(disk_browser_refuses("Hombre.Cfg"));
+    CHECK(!disk_browser_refuses("HOMBRE.CF"));
+    CHECK(!disk_browser_refuses("HOMBRE.CFG.adf"));
+    CHECK(!disk_browser_refuses("game.adf"));
+
+    const std::string volume = make_fat_volume("fatsettings.img", 40, 1);
+    put_file(volume, "HOMBRE.CFG", pattern(16384, 31));
+    put_file(volume, "Game.adf", pattern(100, 32));
+    FatDisk disk{volume};
+    Fat32Reader reader;
+    mount_fat(disk, reader);
+    MonitorListing listing;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing), FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"Game.adf"}));
+    Fat32File file;
+    CHECK(disk_browser_find_fat_file(reader, "", "Game.adf", file));
+    CHECK(!disk_browser_find_fat_file(reader, "", "HOMBRE.CFG", file));
+    CHECK(!disk_browser_find_fat_file(reader, "", "hombre.cfg", file));
+}
+
 }
 
 int main() {
@@ -618,6 +641,7 @@ int main() {
     finds_boot_files_without_case();
     splits_paths();
     splits_a_path_into_directory_and_name();
+    refuses_the_settings_file();
     lists_fat_directories_first_then_names();
     lists_fat16_directories_and_files();
     makes_fat_names_unique_after_the_browser_cut();

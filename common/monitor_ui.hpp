@@ -342,6 +342,8 @@ private:
     void sync(const MonitorSnapshot& snapshot);
     MonitorRequest handle_key(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest handle_network(const Key& key, const MonitorSnapshot& snapshot);
+    void build_layout(const MonitorSnapshot& snapshot, MonitorView& view);
+    MonitorRequest click_network(MonitorAction action, u32 index, const MonitorSnapshot& snapshot);
     MonitorRequest handle_main(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest handle_browser(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest finish_confirm(const Key& key);
@@ -799,22 +801,29 @@ inline MonitorRequest MonitorUi::key_report(const u8 report[8],
         theme_notice_ = false;
         theme_notice_us_ = 0;
     }
+    // One request, returned from one place, so that it is built where the
+    // caller keeps it, and the caller's wipe reaches the passphrase a join
+    // carries.
+    MonitorRequest request{};
     if (confirm_ != Confirm::None) {
-        if (index >= count) {
-            return MonitorRequest{};
+        if (index < count) {
+            request = finish_confirm(decode_key(decoded, count, index));
         }
-        return finish_confirm(decode_key(decoded, count, index));
+    } else {
+        while (index < count) {
+            request = handle_key(decode_key(decoded, count, index), snapshot);
+            if (request.op != MonitorOp::None) {
+                break;
+            }
+            if (confirm_ != Confirm::None && index < count) {
+                request = finish_confirm(decode_key(decoded, count, index));
+                break;
+            }
+        }
     }
-    while (index < count) {
-        MonitorRequest request = handle_key(decode_key(decoded, count, index), snapshot);
-        if (request.op != MonitorOp::None) {
-            return request;
-        }
-        if (confirm_ != Confirm::None && index < count) {
-            return finish_confirm(decode_key(decoded, count, index));
-        }
-    }
-    return MonitorRequest{};
+    // The characters typed into the password field.
+    crypto::secure_zero(decoded, sizeof decoded);
+    return request;
 }
 
 inline NetworkPage::Key MonitorUi::page_key(KeyCode code) {
@@ -1555,6 +1564,16 @@ inline void MonitorUi::add_cpu_group(MonitorView& view, const Rect& box,
 }
 
 inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view) {
+    const u32 previous = view.count;
+    build_layout(snapshot, view);
+    // The parts the window no longer has are cleared, so that no text of
+    // theirs stays behind, as a password shown in its field would.
+    for (u32 i = view.count; i < previous && i < MonitorView::kMaxParts; ++i) {
+        view.parts[i] = MonitorPart{};
+    }
+}
+
+inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView& view) {
     sync(snapshot);
     const u32 visible = list_rows();
     const u32 tasks = task_count(snapshot);
@@ -2023,11 +2042,12 @@ inline MonitorRequest MonitorUi::mouse(const MonitorMouse& mouse_state,
         request = page_request(mouse_state.wheel < 0);
     }
     if (left != was_left) {
-        const MonitorRequest button = left ? mouse_press(mouse_state, snapshot, view)
-                                           : mouse_release(mouse_state, snapshot, view);
+        MonitorRequest button = left ? mouse_press(mouse_state, snapshot, view)
+                                     : mouse_release(mouse_state, snapshot, view);
         if (button.op != MonitorOp::None) {
             request = button;
         }
+        wipe_request(button);
     }
     mouse_buttons_ = mouse_state.buttons;
     return request;
@@ -2286,14 +2306,20 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     case MonitorAction::WifiJoin:
     case MonitorAction::WifiCancel:
     case MonitorAction::WifiForget:
-    case MonitorAction::WifiRescan: {
-        MonitorRequest request{};
-        network_.click(action, index, snapshot, request);
-        return request;
-    }
+    case MonitorAction::WifiRescan:
+        return click_network(action, index, snapshot);
     default:
         return MonitorRequest{};
     }
+}
+
+// The request of a click on the Network tab, built where the caller keeps
+// it: a join carries the passphrase, which the caller wipes.
+inline MonitorRequest MonitorUi::click_network(MonitorAction action, u32 index,
+                                               const MonitorSnapshot& snapshot) {
+    MonitorRequest request{};
+    network_.click(action, index, snapshot, request);
+    return request;
 }
 
 }
