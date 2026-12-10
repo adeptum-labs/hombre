@@ -65,7 +65,8 @@
 // counts translated code reaches through a pointer of its processor.
 //
 // Exceptions are not delivered to the guest: where the processor would take
-// one, the run ends with trap_number set to its vector.
+// one, the run ends with trap_number set to its vector and, for those below
+// but A-line, insn_pc at the instruction.
 //  - TRAP #n (Trap, vector 32 + n), TRAPV with V set (Trap, 7), CHK out
 //    of bounds (Chk, 6) and division by zero (DivideByZero, 5) leave pc at
 //    the next instruction, as the 68000 stacks it.

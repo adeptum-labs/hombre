@@ -68,6 +68,7 @@ constexpr u32 kCcrZ = 0x04;
 // has a second trace bit and the M bit as well.
 constexpr u32 kSrBits = 0xA71F;
 constexpr u32 kSrBits020 = 0xF71F;
+constexpr i32 kOffInsnPc = __builtin_offsetof(CpuState, insn_pc);
 
 i32 dreg(u32 n) {
     return kOffD + static_cast<i32>(4 * n);
@@ -858,6 +859,7 @@ private:
     // Ends the run with pc at the given address and the vector of the
     // exception the 68000 would take (0 for none) in trap_number.
     bool stop(ExitReason why, u32 at, u32 vector) {
+        exception_site();
         e_.mov_ri(RAX, at, 32);
         e_.mov_store(RBX, kOffPc, RAX, 32);
         e_.mov_ri(RAX, vector, 32);
@@ -867,6 +869,13 @@ private:
         e_.alu_rr(Alu::Xor, RAX, RAX, 32);
         e_.ret();
         return true;
+    }
+
+    // Keeps the address of the instruction for the exception it may end the
+    // run with. Clobbers RAX.
+    void exception_site() {
+        e_.mov_ri(RAX, pc_, 32);
+        e_.mov_store(RBX, kOffInsnPc, RAX, 32);
     }
 
     // The faulting-instruction address the fault routines report.
@@ -1491,6 +1500,7 @@ private:
     }
 
     void divide(const Insn& in) {
+        exception_site();
         read(in.src, Size::Word, RSI, src_pc_);
         e_.mov_ri(RDX, in.dst.reg | (in.op == Op::DIVS ? 0x100u : 0u), 32);
         e_.mov_ri(RCX, next_, 32);
@@ -1499,6 +1509,7 @@ private:
     }
 
     void check(const Insn& in) {
+        exception_site();
         read(in.src, Size::Word, RSI, src_pc_);
         e_.mov_ri(RDX, in.dst.reg, 32);
         e_.mov_ri(RCX, next_, 32);
@@ -1874,6 +1885,7 @@ bool Translator::insn(const Insn& in, u32 pc) {
     case Op::TRAP:
         return stop(ExitReason::Trap, next_, 32 + in.count);
     case Op::TRAPV: {
+        // stop() notes the instruction on the path that traps.
         e_.mov_load(RCX, RBX, kOffSr, 16);
         e_.alu_ri(Alu::And, RCX, 2, 32);
         const usize clear = e_.jcc_rel32(Cc::E);

@@ -89,6 +89,10 @@ struct CpuState {
     u32 trap_number;  // the 68000 vector of the exception the run ended at
     u32 ssp;          // the supervisor stack pointer in user mode, if banked
     u32 banked;
+    // The instruction whose exception ended the run. pc is what the exception
+    // stacks, which for some is the instruction after it; a 68020's frames
+    // name both.
+    u32 insn_pc;
 };
 
 // Where an exception taken now stacks its frame: below A7, or with banked

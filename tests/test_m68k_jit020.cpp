@@ -202,6 +202,36 @@ void an_odd_store_over_translated_code_drops_its_block() {
     CHECK_EQ(r.cpu().d[0], 2u);
 }
 
+void exits_report_the_instruction_address() {
+    for (CpuModel model : {CpuModel::M68000, CpuModel::M68020}) {
+        {
+            Rig020 r(model);
+            r.program(kCode, {0x41BC, 0x0005});  // chk.w #5,d0
+            r.cpu().d[0] = 0xFFFF;
+            CHECK_EQ(r.go(), ExitReason::Chk);
+            CHECK_EQ(r.cpu().trap_number, 6u);
+            CHECK_EQ(r.cpu().pc, kCode + 4);
+            CHECK_EQ(r.cpu().insn_pc, kCode);
+        }
+        {
+            Rig020 r(model);
+            r.program(kCode, {0x44FC, 0x0002, 0x4E76});  // move #2,ccr; trapv
+            CHECK_EQ(r.go(), ExitReason::Trap);
+            CHECK_EQ(r.cpu().trap_number, 7u);
+            CHECK_EQ(r.cpu().pc, kCode + 6);
+            CHECK_EQ(r.cpu().insn_pc, kCode + 4);
+        }
+        {
+            Rig020 r(model);
+            r.program(kCode, {0x82FC, 0x0000});  // divu.w #0,d1
+            CHECK_EQ(r.go(), ExitReason::DivideByZero);
+            CHECK_EQ(r.cpu().trap_number, 5u);
+            CHECK_EQ(r.cpu().pc, kCode + 4);
+            CHECK_EQ(r.cpu().insn_pc, kCode);
+        }
+    }
+}
+
 void sr_writes_keep_the_68020_bits() {
     const struct {
         CpuModel model;
@@ -252,6 +282,7 @@ int main() {
     a_long_past_the_end_of_memory_is_a_bus_error();
     odd_hardware_accesses_split_into_bytes_and_words();
     an_odd_store_over_translated_code_drops_its_block();
+    exits_report_the_instruction_address();
     sr_writes_keep_the_68020_bits();
     move_from_sr_stays_unprivileged();
     full_format_operands_wait_for_their_translation();
