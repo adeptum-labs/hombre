@@ -22,7 +22,8 @@
  */
 
 // The socket calls of bsdsocket.library: making, naming, connecting,
-// shutting down and closing sockets, and their options.
+// shutting down and closing sockets, their options, and passing a socket to
+// another base.
 
 #include "bsdsocket_rig.hpp"
 
@@ -124,6 +125,29 @@ i32 dup2_fd(BsdRig& rig, u32 base, i32 old_fd, i32 new_fd) {
     args.d0 = static_cast<u32>(old_fd);
     args.d1 = static_cast<u32>(new_fd);
     return static_cast<i32>(rig.call(base, lvo::Dup2Socket, args));
+}
+
+i32 release_fd(BsdRig& rig, u32 base, i32 fd, i32 id) {
+    Args args;
+    args.d0 = static_cast<u32>(fd);
+    args.d1 = static_cast<u32>(id);
+    return static_cast<i32>(rig.call(base, lvo::ReleaseSocket, args));
+}
+
+i32 release_copy_fd(BsdRig& rig, u32 base, i32 fd, i32 id) {
+    Args args;
+    args.d0 = static_cast<u32>(fd);
+    args.d1 = static_cast<u32>(id);
+    return static_cast<i32>(rig.call(base, lvo::ReleaseCopyOfSocket, args));
+}
+
+i32 obtain_fd(BsdRig& rig, u32 base, i32 id, u32 type) {
+    Args args;
+    args.d0 = static_cast<u32>(id);
+    args.d1 = bsd::kAfInet;
+    args.d2 = type;
+    args.d3 = 0;
+    return static_cast<i32>(rig.call(base, lvo::ObtainSocket, args));
 }
 
 i32 ioctl_fd(BsdRig& rig, u32 base, i32 fd, u32 request, u32 arg) {
@@ -526,6 +550,170 @@ void fionread_counts_waiting_bytes() {
     rig.close(base);
 }
 
+void a_released_socket_is_obtained_by_another_base() {
+    BsdRig rig;
+    const u32 first = rig.open(4);
+    const u32 second = rig.open(4);
+    CHECK(first != 0 && second != 0);
+    CHECK(first != second);
+
+    const i32 fd = open_socket(rig, first, bsd::kSockStream, 0);
+    CHECK(fd >= 0);
+    const i32 id = release_fd(rig, first, fd, -1);
+    CHECK(id > 65535);
+
+    // The releasing descriptor has gone, and the other base has the socket.
+    CHECK_EQ(close_fd(rig, first, fd), -1);
+    CHECK_EQ(rig.err(first), bsd::kEBADF);
+    const i32 taken = obtain_fd(rig, second, id, bsd::kSockStream);
+    CHECK(taken >= 0);
+    u32 type = 0;
+    CHECK_EQ(get_option_long(rig, second, taken, bsd::kSolSocket, bsd::kSoType, type), 0);
+    CHECK_EQ(type, bsd::kSockStream);
+
+    // An entry is taken once and no more.
+    CHECK_EQ(obtain_fd(rig, first, id, bsd::kSockStream), -1);
+    CHECK_EQ(rig.err(first), bsd::kEBADF);
+
+    CHECK_EQ(close_fd(rig, second, taken), 0);
+    rig.close(first);
+    rig.close(second);
+}
+
+void release_copy_keeps_the_descriptor() {
+    BsdRig rig;
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+
+    const i32 fd = open_socket(rig, base, bsd::kSockStream, 0);
+    CHECK(fd >= 0);
+    const i32 id = release_copy_fd(rig, base, fd, -1);
+    CHECK(id > 65535);
+    u32 type = 0;
+    CHECK_EQ(get_option_long(rig, base, fd, bsd::kSolSocket, bsd::kSoType, type), 0);
+    CHECK_EQ(type, bsd::kSockStream);
+
+    const i32 taken = obtain_fd(rig, base, id, bsd::kSockStream);
+    CHECK(taken >= 0);
+    CHECK(taken != fd);
+    CHECK_EQ(close_fd(rig, base, taken), 0);
+    CHECK_EQ(close_fd(rig, base, fd), 0);
+    rig.close(base);
+}
+
+void unique_ids_start_above_65535_and_never_repeat() {
+    BsdRig rig;
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+
+    i32 ids[3] = {};
+    for (i32& id : ids) {
+        const i32 fd = open_socket(rig, base, bsd::kSockStream, 0);
+        CHECK(fd >= 0);
+        id = release_fd(rig, base, fd, -1);
+        CHECK(id > 65535);
+    }
+    CHECK_EQ(ids[0], 65536);
+    CHECK_EQ(ids[1], ids[0] + 1);
+    CHECK_EQ(ids[2], ids[1] + 1);
+
+    for (const i32 id : ids) {
+        const i32 fd = obtain_fd(rig, base, id, bsd::kSockStream);
+        CHECK(fd >= 0);
+        CHECK_EQ(close_fd(rig, base, fd), 0);
+    }
+    rig.close(base);
+}
+
+void an_id_above_65535_is_einval() {
+    BsdRig rig;
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+
+    const i32 fd = open_socket(rig, base, bsd::kSockStream, 0);
+    CHECK(fd >= 0);
+    CHECK_EQ(release_fd(rig, base, fd, 65536), -1);
+    CHECK_EQ(rig.err(base), bsd::kEINVAL);
+    CHECK_EQ(release_fd(rig, base, fd, -2), -1);
+    CHECK_EQ(rig.err(base), bsd::kEINVAL);
+
+    // The refused descriptors still hold the socket.
+    u32 type = 0;
+    CHECK_EQ(get_option_long(rig, base, fd, bsd::kSolSocket, bsd::kSoType, type), 0);
+    CHECK_EQ(type, bsd::kSockStream);
+    CHECK_EQ(close_fd(rig, base, fd), 0);
+    rig.close(base);
+}
+
+void obtaining_an_unknown_id_is_ebadf() {
+    BsdRig rig;
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+
+    CHECK_EQ(obtain_fd(rig, base, 1234, bsd::kSockStream), -1);
+    CHECK_EQ(rig.err(base), bsd::kEBADF);
+    CHECK_EQ(obtain_fd(rig, base, 0, bsd::kSockStream), -1);
+    CHECK_EQ(rig.err(base), bsd::kEBADF);
+    rig.close(base);
+}
+
+void type_must_match() {
+    BsdRig rig;
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+
+    const i32 fd = open_socket(rig, base, bsd::kSockStream, 0);
+    CHECK(fd >= 0);
+    const i32 id = release_fd(rig, base, fd, 7);
+    CHECK_EQ(id, 7);
+
+    // Only IPv4 is taken, and the entry is left as it was.
+    Args wrong_domain;
+    wrong_domain.d0 = static_cast<u32>(id);
+    wrong_domain.d1 = 1;
+    wrong_domain.d2 = bsd::kSockStream;
+    CHECK_EQ(rig.call(base, lvo::ObtainSocket, wrong_domain), 0xFFFFFFFFu);
+    CHECK_EQ(rig.err(base), bsd::kEPROTONOSUPPORT);
+
+    CHECK_EQ(obtain_fd(rig, base, id, bsd::kSockDgram), -1);
+    CHECK_EQ(rig.err(base), bsd::kEBADF);
+    // A refused type leaves the entry for the type it was released as.
+    const i32 taken = obtain_fd(rig, base, id, bsd::kSockStream);
+    CHECK(taken >= 0);
+    CHECK_EQ(close_fd(rig, base, taken), 0);
+    rig.close(base);
+}
+
+void a_full_list_is_enobufs_and_keeps_the_descriptor() {
+    BsdRig rig;
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+
+    const i32 most = static_cast<i32>(bsdsock::kMaxReleased);
+    for (i32 id = 0; id < most; ++id) {
+        const i32 fd = open_socket(rig, base, bsd::kSockStream, 0);
+        CHECK(fd >= 0);
+        CHECK_EQ(release_copy_fd(rig, base, fd, id), id);
+        CHECK_EQ(close_fd(rig, base, fd), 0);
+    }
+
+    const i32 extra = open_socket(rig, base, bsd::kSockStream, 0);
+    CHECK(extra >= 0);
+    CHECK_EQ(release_fd(rig, base, extra, -1), -1);
+    CHECK_EQ(rig.err(base), bsd::kENOBUFS);
+    u32 type = 0;
+    CHECK_EQ(get_option_long(rig, base, extra, bsd::kSolSocket, bsd::kSoType, type), 0);
+    CHECK_EQ(type, bsd::kSockStream);
+
+    for (i32 id = 0; id < most; ++id) {
+        const i32 fd = obtain_fd(rig, base, id, bsd::kSockStream);
+        CHECK(fd >= 0);
+        CHECK_EQ(close_fd(rig, base, fd), 0);
+    }
+    CHECK_EQ(close_fd(rig, base, extra), 0);
+    rig.close(base);
+}
+
 void bad_pointers_are_efault() {
     BsdRig rig;
     const u32 base = rig.open(4);
@@ -563,6 +751,13 @@ int main() {
     options_read_back();
     nonblocking_connect_is_einprogress_then_writable();
     fionread_counts_waiting_bytes();
+    a_released_socket_is_obtained_by_another_base();
+    release_copy_keeps_the_descriptor();
+    unique_ids_start_above_65535_and_never_repeat();
+    an_id_above_65535_is_einval();
+    obtaining_an_unknown_id_is_ebadf();
+    type_must_match();
+    a_full_list_is_enobufs_and_keeps_the_descriptor();
     bad_pointers_are_efault();
     return check::finish("test_bsdsocket_calls");
 }

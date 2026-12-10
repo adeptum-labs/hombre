@@ -53,6 +53,8 @@
         .set    LVO_CloseSocket, -120
         .set    LVO_WaitSelect, -126
         .set    LVO_getdtablesize, -138
+        .set    LVO_ObtainSocket, -144
+        .set    LVO_ReleaseCopyOfSocket, -156
         .set    LVO_Errno, -162
         .set    LVO_SetErrnoPtr, -168
         .set    LVO_gethostid, -288
@@ -646,6 +648,71 @@ _start:
         moveq   #0,%d0
         move.l  #SIGBREAKF_CTRL_C,%d1
         jsr     LVO_SetSignal(%a6)
+        move.l  %a5,%a6
+
+| Checks 80 to 83 release a copy of a socket through one base and obtain it
+| through another. The id lies at 300, the descriptors at 304 and 312, and
+| the second base at 308.
+
+        check   80                      | a copy is released under a fresh id
+        move.l  %a5,%a6
+        bsr     open_bsdsocket
+        tst.l   %d0
+        beq     failed
+        move.l  %d0,308(%a4)
+
+        move.l  %a5,%a6
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,304(%a4)
+        moveq   #-1,%d1
+        jsr     LVO_ReleaseCopyOfSocket(%a6)
+        cmp.l   #65535,%d0
+        ble     failed
+        move.l  %d0,300(%a4)
+
+        check   81                      | which the other base obtains
+        move.l  308(%a4),%a6
+        move.l  300(%a4),%d0
+        moveq   #AF_INET,%d1
+        moveq   #SOCK_STREAM,%d2
+        moveq   #0,%d3
+        jsr     LVO_ObtainSocket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,312(%a4)
+
+        check   82                      | both descriptors close
+        move.l  312(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  %a5,%a6
+        move.l  304(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   83                      | the id is spent
+        move.l  308(%a4),%a6
+        move.l  300(%a4),%d0
+        moveq   #AF_INET,%d1
+        moveq   #SOCK_STREAM,%d2
+        moveq   #0,%d3
+        jsr     LVO_ObtainSocket(%a6)
+        cmp.l   #-1,%d0
+        bne     failed
+        jsr     LVO_Errno(%a6)
+        cmp.l   #EBADF,%d0
+        bne     failed
+
+        move.l  308(%a4),%a1            | the second base goes
+        move.l  EXECBASE.w,%a6
+        jsr     LVO_CloseLibrary(%a6)
         move.l  %a5,%a6
 
         tst.l   %d6
