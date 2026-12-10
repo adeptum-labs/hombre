@@ -36,6 +36,7 @@
 #include "bcm57xx.hpp"
 #include "boot_store.hpp"
 #include "clock.hpp"
+#include "iwn4965.hpp"
 #include "monitor.hpp"
 #include "nx.hpp"
 #include "panic.hpp"
@@ -391,12 +392,44 @@ void apply_requests() {
 }
 
 #ifndef HOMBRE_WIFI_SIM
-bool wifi_radio_start(PhysAllocator&, MmioMapper&, net::wifi::Radio&) {
-    return false;
+namespace {
+
+constexpr char kFirmwarePath[] = "firmware/iwlwifi-4965-2.ucode";
+constexpr u64 kFirmwareMostBytes = 262144;
+
+constinit Iwn4965 iwn_card;
+
+// The 4965's firmware from the boot stick, once the stick is open. Without
+// it the radio stays NoFirmware.
+void load_wifi_firmware(PhysAllocator& pages) {
+    if (!iwn_card.attached()) {
+        return;
+    }
+    u64 phys = 0;
+    u32 bytes = 0;
+    if (!boot_store_read_file(kFirmwarePath, pages, kFirmwareMostBytes, phys, bytes)) {
+        serial::write("iwn: no firmware/iwlwifi-4965-2.ucode on the boot stick\n");
+        return;
+    }
+    iwn_card.take_firmware(pages, phys, bytes);
+}
+
+}
+
+// A 4965 whose attach fails is still the machine's radio, a failed one, so
+// that the Network tab says so and the log can be saved to the stick.
+bool wifi_radio_start(PhysAllocator&, MmioMapper& mmio, net::wifi::Radio& out) {
+    PciAddress address{};
+    if (!iwn4965_find(address)) {
+        return false;
+    }
+    iwn_card.attach(address, mmio);
+    out = iwn_card.radio();
+    return true;
 }
 
 bool wifi_radio_quiesce() {
-    return true;
+    return iwn_card.quiesce();
 }
 #endif
 
@@ -455,6 +488,11 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
         net::load_settings(stored_text, settings);
         net::load_wifi_network(stored_text, saved);
     }
+#ifndef HOMBRE_WIFI_SIM
+    if (has_radio) {
+        load_wifi_firmware(pages);
+    }
+#endif
     loaded = settings;
 
     // The stack logs through the interrupt's queue, so the tick stays out
