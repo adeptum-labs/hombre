@@ -57,9 +57,16 @@
         .set    LVO_ReleaseCopyOfSocket, -156
         .set    LVO_Errno, -162
         .set    LVO_SetErrnoPtr, -168
+        .set    LVO_Inet_NtoA, -174
+        .set    LVO_inet_addr, -180
+        .set    LVO_getservbyname, -234
+        .set    LVO_getprotobyname, -246
+        .set    LVO_gethostname, -282
         .set    LVO_gethostid, -288
         .set    LVO_SocketBaseTagList, -294
         .set    LVO_bpf_open, -366
+        .set    LVO_inet_aton, -594
+        .set    LVO_inet_pton, -606
 
         .set    MEMF_PUBLIC_CLEAR, 0x10001
         .set    SCRATCH, 65536
@@ -715,6 +722,85 @@ _start:
         jsr     LVO_CloseLibrary(%a6)
         move.l  %a5,%a6
 
+| Checks 90 to 97 convert addresses, read the service and protocol
+| databases and give the machine's own name and address. An address is
+| stored at 400 and the host name at 420.
+
+        check   90                      | inet_addr reads a dotted address
+        lea     addr_text(%pc),%a0
+        jsr     LVO_inet_addr(%a6)
+        cmp.l   #0x0A00020F,%d0
+        bne     failed
+
+        check   91                      | which Inet_NtoA gives back as text
+        move.l  #0xC0A80101,%d0
+        jsr     LVO_Inet_NtoA(%a6)
+        tst.l   %d0
+        beq     failed
+        move.l  %d0,%a0
+        cmp.l   #0x3139322E,(%a0)       | "192."
+        bne     failed
+        cmp.l   #0x3136382E,4(%a0)      | "168."
+        bne     failed
+        cmp.l   #0x312E3100,8(%a0)      | "1.1"
+        bne     failed
+
+        check   92                      | inet_aton takes a short form
+        lea     short_text(%pc),%a0
+        lea     400(%a4),%a1
+        jsr     LVO_inet_aton(%a6)
+        cmp.l   #1,%d0
+        bne     failed
+        cmp.l   #0x7F000001,400(%a4)
+        bne     failed
+
+        check   93                      | inet_pton takes four octets
+        moveq   #AF_INET,%d0
+        lea     quad_text(%pc),%a0
+        lea     400(%a4),%a1
+        jsr     LVO_inet_pton(%a6)
+        cmp.l   #1,%d0
+        bne     failed
+        cmp.l   #0x01020304,400(%a4)
+        bne     failed
+
+        check   94                      | http is port 80 over tcp
+        lea     http_text(%pc),%a0
+        lea     tcp_text(%pc),%a1
+        jsr     LVO_getservbyname(%a6)
+        tst.l   %d0
+        beq     failed
+        move.l  %d0,%a0
+        cmp.l   #80,8(%a0)
+        bne     failed
+
+        check   95                      | udp is protocol 17
+        lea     udp_text(%pc),%a0
+        jsr     LVO_getprotobyname(%a6)
+        tst.l   %d0
+        beq     failed
+        move.l  %d0,%a0
+        cmp.l   #17,8(%a0)
+        bne     failed
+
+        check   96                      | the machine is called hombre
+        lea     420(%a4),%a0
+        moveq   #64,%d0
+        jsr     LVO_gethostname(%a6)
+        tst.l   %d0
+        bne     failed
+        cmp.l   #0x686F6D62,420(%a4)    | "hombr"
+        bne     failed
+        cmp.w   #0x7265,424(%a4)        | "re"
+        bne     failed
+        tst.b   426(%a4)
+        bne     failed
+
+        check   97                      | which has an address of its own
+        jsr     LVO_gethostid(%a6)
+        tst.l   %d0
+        beq     failed
+
         tst.l   %d6
         beq     passed
 
@@ -916,4 +1002,16 @@ socket_name:
         .asciz  "bsdsocket.library"
 dos_name:
         .asciz  "dos.library"
+addr_text:
+        .asciz  "10.0.2.15"
+short_text:
+        .asciz  "127.1"
+quad_text:
+        .asciz  "1.2.3.4"
+http_text:
+        .asciz  "http"
+tcp_text:
+        .asciz  "tcp"
+udp_text:
+        .asciz  "udp"
         .even
