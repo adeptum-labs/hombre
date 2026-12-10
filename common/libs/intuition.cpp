@@ -5763,6 +5763,14 @@ void Intuition::set_active_window(u32 window) {
     if (machine_ == nullptr) {
         return;
     }
+    // The keys go to the window made active: a gadget of another that had
+    // them ends.
+    if (prev != window && custom_.gadget != 0 && custom_.window != window) {
+        abort_custom_gadget();
+    }
+    if (prev != window && string_.gadget != 0 && string_.window != window) {
+        end_string(false, 0);
+    }
     Bus b(*machine_);
     if (prev != 0 && prev != window && window_open(prev)) {
         b.w32(prev + ndk::wd_Flags, b.r32(prev + ndk::wd_Flags) & ~ndk::WFLG_WINDOWACTIVE);

@@ -9767,6 +9767,30 @@ void a_gadget_taken_away_while_edited_is_no_longer_edited() {
     CHECK_EQ(window_pixel(r, next, 60, 26), 0u);
 }
 
+// Another window made active, by ActivateWindow or as it opens, ends the
+// editing of a gadget in the window active before: the keys go to the
+// new one.
+void another_active_window_ends_the_edited_gadget() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 20, 30, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 first = open_win(r, kNewWindow);
+    put_new_window(r, kNewWindow, 300, 30, 200, 100, 0, 0, 0, 0);
+    const u32 second = open_win(r, kNewWindow);
+    CHECK(first != 0 && second != 0);
+    const u32 gadget = edited_strgclass_gadget(r, first, 10, 20);
+    r.cpu().a[0] = second;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ActivateWindow), ExitReason::Halt);
+    CHECK(!r.intuition.gadget_has_keys());
+    CHECK_EQ(window_pixel(r, first, 60, 26), 0u);
+
+    activate(r, first, gadget);
+    put_new_window(r, kNewWindow, 300, 200, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    CHECK(open_win(r, kNewWindow) != 0);
+    CHECK(!r.intuition.gadget_has_keys());
+}
+
 void menu_mutual_exclude_clears_the_other_item() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -13990,6 +14014,7 @@ int main() {
     menu_checkit_with_menutoggle_toggles_checked();
     a_right_press_while_a_gadget_is_edited_opens_the_menus();
     a_gadget_taken_away_while_edited_is_no_longer_edited();
+    another_active_window_ends_the_edited_gadget();
     menu_mutual_exclude_clears_the_other_item();
     menu_subitem_pick_carries_the_subitem_number();
     menu_moving_off_the_box_clears_the_item_but_keeps_the_title();
