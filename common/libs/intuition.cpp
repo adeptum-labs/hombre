@@ -11831,9 +11831,11 @@ void Intuition::assign_strg_buffer(Bus& b, u32 data, u32 field, u32 bytes_at, u3
     const u32 owned = b.r32(data + strg_Owned);
     const u32 old = b.r32(field);
     if ((owned & owns) != 0) {
-        if (old != value) {
-            exec_->free_mem(old, b.r32(data + bytes_at));
+        // The block it made, given back to it, stays its own.
+        if (old == value) {
+            return;
         }
+        exec_->free_mem(old, b.r32(data + bytes_at));
         b.w32(data + strg_Owned, owned & ~owns);
     }
     if (value == 0 && allocate) {

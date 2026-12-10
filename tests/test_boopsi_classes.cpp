@@ -790,6 +790,7 @@ void strgclass_owns_only_the_buffers_it_makes() {
     r.str(kBuffer, "strgclass");
 
     // Without a size the text holds 128 characters, with a long value 15.
+    const u32 free_before = r.exec.free_bytes();
     r.cpu().a[0] = 0;
     r.cpu().a[1] = kBuffer;
     r.cpu().a[2] = r.tags(kTagList, {{TAG_DONE, 0}});
@@ -797,7 +798,14 @@ void strgclass_owns_only_the_buffers_it_makes() {
     CHECK(plain != 0);
     const u32 plain_info = r.get32(plain + gg_SpecialInfo);
     CHECK_EQ(r.get16(plain_info + si_MaxChars), 128u);
+    // Its own buffers given back to it stay its own, and go with it.
+    bo.set_attrs(plain, r.tags(kTagList, {{STRINGA_Buffer, r.get32(plain_info + si_Buffer)},
+                                          {STRINGA_UndoBuffer,
+                                           r.get32(plain_info + si_UndoBuffer)},
+                                          {TAG_DONE, 0}}),
+                 0);
     bo.dispose_object(plain);
+    CHECK_EQ(r.exec.free_bytes(), free_before);
 
     r.cpu().a[0] = 0;
     r.cpu().a[1] = kBuffer;
