@@ -31,6 +31,16 @@
         .set    LVO_OpenLibrary, -552
         .set    LVO_Delay, -198
 
+        .set    LVO_socket, -30
+        .set    LVO_bind, -36
+        .set    LVO_listen, -42
+        .set    LVO_accept, -48
+        .set    LVO_connect, -54
+        .set    LVO_setsockopt, -90
+        .set    LVO_getsockopt, -96
+        .set    LVO_getsockname, -102
+        .set    LVO_getpeername, -108
+        .set    LVO_CloseSocket, -120
         .set    LVO_getdtablesize, -138
         .set    LVO_Errno, -162
         .set    LVO_SetErrnoPtr, -168
@@ -41,6 +51,13 @@
         .set    MEMF_PUBLIC_CLEAR, 0x10001
         .set    SCRATCH, 65536
         .set    ENOSYS, 78
+        .set    EBADF, 9
+        .set    AF_INET, 2
+        .set    SOCK_STREAM, 1
+        .set    SOL_SOCKET, 0xFFFF
+        .set    SO_TYPE, 0x1008
+        .set    IPPROTO_TCP, 6
+        .set    TCP_NODELAY, 1
         .set    SBTM_GETVAL_BREAKMASK, 0x80000002
         .set    LOOPBACK, 0x7F000001
         .set    ADDRESS_TRIES, 20       | of half a second each
@@ -118,6 +135,139 @@ _start:
         tst.l   %d0
         bne     failed
         cmp.l   #0x1000,20(%a4)
+        bne     failed
+
+| The listener, the client and the accepted socket live at 112, 116 and
+| 120 of the scratch area; 64 holds a sockaddr_in and 84 its peer.
+
+        check   20                      | a stream socket for the listener
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,112(%a4)
+
+        check   21                      | bound to 127.0.0.1, any port
+        move.b  #16,64(%a4)
+        move.b  #AF_INET,65(%a4)
+        clr.b   66(%a4)
+        clr.b   67(%a4)
+        move.l  #LOOPBACK,68(%a4)
+        move.l  112(%a4),%d0
+        lea     64(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_bind(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   22                      | listening with a backlog of five
+        move.l  112(%a4),%d0
+        moveq   #5,%d1
+        jsr     LVO_listen(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   23                      | which has a port of its own now
+        move.l  #16,80(%a4)
+        move.l  112(%a4),%d0
+        lea     64(%a4),%a0
+        lea     80(%a4),%a1
+        jsr     LVO_getsockname(%a6)
+        tst.l   %d0
+        bne     failed
+        move.w  66(%a4),%d0
+        tst.l   %d0
+        beq     failed
+
+        check   24                      | a client socket
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,116(%a4)
+
+        check   25                      | connecting to the listener
+        move.l  116(%a4),%d0
+        lea     64(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_connect(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   26                      | the connection is accepted
+        move.l  112(%a4),%d0
+        lea     84(%a4),%a0
+        lea     100(%a4),%a1
+        move.l  #16,100(%a4)
+        jsr     LVO_accept(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,120(%a4)
+        cmp.l   112(%a4),%d0
+        beq     failed
+        cmp.l   116(%a4),%d0
+        beq     failed
+
+        check   27                      | the peer is the client on 127.0.0.1
+        move.l  120(%a4),%d0
+        lea     84(%a4),%a0
+        lea     100(%a4),%a1
+        move.l  #16,100(%a4)
+        jsr     LVO_getpeername(%a6)
+        tst.l   %d0
+        bne     failed
+        cmp.l   #LOOPBACK,88(%a4)
+        bne     failed
+
+        check   28                      | TCP_NODELAY on the accepted socket
+        move.l  #1,104(%a4)
+        move.l  120(%a4),%d0
+        moveq   #IPPROTO_TCP,%d1
+        moveq   #TCP_NODELAY,%d2
+        lea     104(%a4),%a0
+        moveq   #4,%d3
+        jsr     LVO_setsockopt(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   29                      | which is a stream socket
+        move.l  #4,108(%a4)
+        move.l  120(%a4),%d0
+        move.l  #SOL_SOCKET,%d1
+        move.l  #SO_TYPE,%d2
+        lea     104(%a4),%a0
+        lea     108(%a4),%a1
+        jsr     LVO_getsockopt(%a6)
+        tst.l   %d0
+        bne     failed
+        cmp.l   #SOCK_STREAM,104(%a4)
+        bne     failed
+
+        check   30                      | all three close
+        move.l  120(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  116(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  112(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   31                      | and closing a closed socket is EBADF
+        move.l  120(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        cmp.l   #-1,%d0
+        bne     failed
+        jsr     LVO_Errno(%a6)
+        cmp.l   #EBADF,%d0
         bne     failed
 
         tst.l   %d6
