@@ -23,12 +23,17 @@
 
 #include "check.hpp"
 #include "m68k_decode.hpp"
+#include "m68k_objdump.hpp"
 
+#include <cstdio>
 #include <initializer_list>
+#include <string>
+#include <unistd.h>
 #include <vector>
 
 using namespace hombre;
 using namespace hombre::m68k;
+using namespace m68k_objdump;
 
 namespace {
 
@@ -91,6 +96,253 @@ void check_illegal_68000(std::initializer_list<u16> words) {
     Insn insn = decode_words(words);
     CHECK(insn.op == Op::Illegal);
     CHECK_EQ(insn.words, 1u);
+}
+
+void check_muldiv(const Insn& insn, MulDivSpec want) {
+    MulDivSpec spec = muldiv_spec(insn.extra[0]);
+    CHECK_EQ(spec.low, want.low);
+    CHECK_EQ(spec.high, want.high);
+    CHECK(spec.is_signed == want.is_signed);
+    CHECK(spec.wide == want.wide);
+}
+
+void check_field(const Insn& insn, FieldSpec want) {
+    FieldSpec spec = field_spec(insn.extra[0]);
+    CHECK_EQ(spec.reg, want.reg);
+    CHECK(spec.offset_in_reg == want.offset_in_reg);
+    CHECK_EQ(spec.offset, want.offset);
+    CHECK(spec.width_in_reg == want.width_in_reg);
+    CHECK_EQ(spec.width, want.width);
+}
+
+void check_cas(u16 word, CasSpec want) {
+    CasSpec spec = cas_spec(word);
+    CHECK_EQ(spec.compare, want.compare);
+    CHECK_EQ(spec.update, want.update);
+    CHECK(spec.address == want.address);
+    CHECK_EQ(spec.reg, want.reg);
+}
+
+void check_reg(const Insn& insn, RegSpec want) {
+    RegSpec spec = reg_spec(insn.extra[0]);
+    CHECK(spec.address == want.address);
+    CHECK_EQ(spec.reg, want.reg);
+    CHECK(spec.flag == want.flag);
+}
+
+void arithmetic_and_field_instructions() {
+    Insn mull_dn = decode020({0x4C01, 0x2800});
+    CHECK(mull_dn.op == Op::MULL);
+    CHECK(mull_dn.size == Size::Long);
+    CHECK_EQ(mull_dn.words, 2u);
+    check_operand(mull_dn.src, {Mode::Dn, 1, 0, 0, 0, 0});
+    check_none(mull_dn.dst);
+    check_muldiv(mull_dn, {2, 0, true, false});
+
+    Insn mull_wide = decode020({0x4C01, 0x2403});
+    CHECK(mull_wide.op == Op::MULL);
+    CHECK_EQ(mull_wide.words, 2u);
+    check_muldiv(mull_wide, {2, 3, false, true});
+
+    Insn mull_ind = decode020({0x4C10, 0x5C04});
+    CHECK(mull_ind.op == Op::MULL);
+    CHECK_EQ(mull_ind.words, 2u);
+    check_operand(mull_ind.src, {Mode::AnInd, 0, 0, 0, 0, 0});
+    check_muldiv(mull_ind, {5, 4, true, true});
+
+    Insn mull_imm = decode020({0x4C3C, 0x1402, 0x0000, 0x0003});
+    CHECK(mull_imm.op == Op::MULL);
+    CHECK_EQ(mull_imm.words, 4u);
+    CHECK_EQ(mull_imm.extra[0], 0x1402u);
+    check_operand(mull_imm.src, {Mode::Imm, 0, 0, 3, 0, 4});
+
+    Insn divl_32 = decode020({0x4C41, 0x2002});
+    CHECK(divl_32.op == Op::DIVL);
+    CHECK_EQ(divl_32.words, 2u);
+    check_muldiv(divl_32, {2, 2, false, false});
+
+    Insn divl_signed = decode020({0x4C41, 0x2C03});
+    CHECK(divl_signed.op == Op::DIVL);
+    check_muldiv(divl_signed, {2, 3, true, true});
+
+    Insn divl_unsigned = decode020({0x4C41, 0x2003});
+    CHECK(divl_unsigned.op == Op::DIVL);
+    check_muldiv(divl_unsigned, {2, 3, false, false});
+
+    Insn divl_imm = decode020({0x4C7C, 0x5804, 0x0000, 0x0007});
+    CHECK(divl_imm.op == Op::DIVL);
+    CHECK_EQ(divl_imm.words, 4u);
+    check_operand(divl_imm.src, {Mode::Imm, 0, 0, 7, 0, 4});
+    check_muldiv(divl_imm, {5, 4, true, false});
+
+    Insn mull_reserved = decode020({0x4C01, 0x2BF8});
+    CHECK(mull_reserved.op == Op::Illegal);
+    CHECK_EQ(mull_reserved.words, 1u);
+
+    Insn divl_reserved = decode020({0x4C41, 0x23F8});
+    CHECK(divl_reserved.op == Op::Illegal);
+    CHECK_EQ(divl_reserved.words, 1u);
+
+    Insn cas_byte = decode020({0x0AD0, 0x0081});
+    CHECK(cas_byte.op == Op::CAS);
+    CHECK(cas_byte.size == Size::Byte);
+    CHECK_EQ(cas_byte.words, 2u);
+    check_none(cas_byte.src);
+    check_operand(cas_byte.dst, {Mode::AnInd, 0, 0, 0, 0, 0});
+    check_cas(cas_byte.extra[0], {1, 2, false, 0});
+
+    Insn cas_word = decode020({0x0CD8, 0x0081});
+    CHECK(cas_word.op == Op::CAS);
+    CHECK(cas_word.size == Size::Word);
+    check_operand(cas_word.dst, {Mode::AnPost, 0, 0, 0, 0, 0});
+
+    Insn cas_long = decode020({0x0EE7, 0x0081});
+    CHECK(cas_long.op == Op::CAS);
+    CHECK(cas_long.size == Size::Long);
+    check_operand(cas_long.dst, {Mode::AnPre, 7, 0, 0, 0, 0});
+
+    Insn cas_reserved = decode020({0x0AD0, 0xFE3F});
+    CHECK(cas_reserved.op == Op::Illegal);
+    CHECK_EQ(cas_reserved.words, 1u);
+
+    Insn cas2_word = decode020({0x0CFC, 0x80C1, 0x9102});
+    CHECK(cas2_word.op == Op::CAS2);
+    CHECK(cas2_word.size == Size::Word);
+    CHECK_EQ(cas2_word.words, 3u);
+    check_none(cas2_word.src);
+    check_none(cas2_word.dst);
+    check_cas(cas2_word.extra[0], {1, 3, true, 0});
+    check_cas(cas2_word.extra[1], {2, 4, true, 1});
+
+    Insn cas2_long = decode020({0x0EFC, 0x4080, 0xD0C1});
+    CHECK(cas2_long.op == Op::CAS2);
+    CHECK(cas2_long.size == Size::Long);
+    CHECK_EQ(cas2_long.words, 3u);
+    check_cas(cas2_long.extra[0], {0, 2, false, 4});
+    check_cas(cas2_long.extra[1], {1, 3, true, 5});
+
+    Insn cas2_reserved = decode020({0x0CFC, 0x7FFF, 0x7FFF});
+    CHECK(cas2_reserved.op == Op::Illegal);
+    CHECK_EQ(cas2_reserved.words, 1u);
+
+    Insn chk2 = decode020({0x04D0, 0x3800});
+    CHECK(chk2.op == Op::CHK2);
+    CHECK(chk2.size == Size::Long);
+    CHECK_EQ(chk2.words, 2u);
+    check_operand(chk2.src, {Mode::AnInd, 0, 0, 0, 0, 0});
+    check_none(chk2.dst);
+    check_reg(chk2, {false, 3, true});
+
+    Insn cmp2 = decode020({0x00D1, 0xA000});
+    CHECK(cmp2.op == Op::CMP2);
+    CHECK(cmp2.size == Size::Byte);
+    CHECK_EQ(cmp2.words, 2u);
+    check_operand(cmp2.src, {Mode::AnInd, 1, 0, 0, 0, 0});
+    check_reg(cmp2, {true, 2, false});
+
+    Insn cmp2_pc = decode020({0x02FA, 0x0000, 0x0004});
+    CHECK(cmp2_pc.op == Op::CMP2);
+    CHECK(cmp2_pc.size == Size::Word);
+    CHECK_EQ(cmp2_pc.words, 3u);
+    check_operand(cmp2_pc.src, {Mode::PcDisp, 0, 0, 4, 0, 4});
+
+    Insn chk2_reserved = decode020({0x04D0, 0x3FFF});
+    CHECK(chk2_reserved.op == Op::Illegal);
+    CHECK_EQ(chk2_reserved.words, 1u);
+
+    Insn cmp2_reserved = decode020({0x00D1, 0xA001});
+    CHECK(cmp2_reserved.op == Op::Illegal);
+    CHECK_EQ(cmp2_reserved.words, 1u);
+
+    Insn bftst = decode020({0xE8C0, 0x0108});
+    CHECK(bftst.op == Op::BFTST);
+    CHECK(bftst.size == Size::None);
+    CHECK_EQ(bftst.words, 2u);
+    check_operand(bftst.dst, {Mode::Dn, 0, 0, 0, 0, 0});
+    check_field(bftst, {0, false, 4, false, 8});
+
+    Insn bfextu = decode020({0xE9D0, 0x3862});
+    CHECK(bfextu.op == Op::BFEXTU);
+    CHECK_EQ(bfextu.words, 2u);
+    check_operand(bfextu.dst, {Mode::AnInd, 0, 0, 0, 0, 0});
+    check_field(bfextu, {3, true, 1, true, 2});
+
+    Insn bfexts = decode020({0xEBE9, 0x4780, 0x0002});
+    CHECK(bfexts.op == Op::BFEXTS);
+    CHECK_EQ(bfexts.words, 3u);
+    check_operand(bfexts.dst, {Mode::AnDisp, 1, 0, 2, 0, 4});
+    check_field(bfexts, {4, false, 30, false, 0});
+
+    Insn bfffo = decode020({0xEDC5, 0x6000});
+    CHECK(bfffo.op == Op::BFFFO);
+    check_operand(bfffo.dst, {Mode::Dn, 5, 0, 0, 0, 0});
+    check_field(bfffo, {6, false, 0, false, 0});
+
+    Insn bfins = decode020({0xEFD2, 0x7003});
+    CHECK(bfins.op == Op::BFINS);
+    CHECK_EQ(bfins.words, 2u);
+    check_operand(bfins.dst, {Mode::AnInd, 2, 0, 0, 0, 0});
+    check_field(bfins, {7, false, 0, false, 3});
+
+    Insn bfchg = decode020({0xEAD0, 0x01C2});
+    CHECK(bfchg.op == Op::BFCHG);
+    CHECK_EQ(bfchg.words, 2u);
+    check_operand(bfchg.dst, {Mode::AnInd, 0, 0, 0, 0, 0});
+
+    Insn bfclr = decode020({0xECC1, 0x0885});
+    CHECK(bfclr.op == Op::BFCLR);
+    CHECK_EQ(bfclr.words, 2u);
+    check_operand(bfclr.dst, {Mode::Dn, 1, 0, 0, 0, 0});
+    check_field(bfclr, {0, true, 2, false, 5});
+
+    Insn bfset = decode020({0xEEF8, 0x0001, 0x1000});
+    CHECK(bfset.op == Op::BFSET);
+    CHECK_EQ(bfset.words, 3u);
+    check_operand(bfset.dst, {Mode::AbsW, 0, 0, 0x1000, 0, 4});
+
+    Insn field_reserved = decode020({0xE9C0, 0x97C0});
+    CHECK(field_reserved.op == Op::Illegal);
+    CHECK_EQ(field_reserved.words, 1u);
+
+    Insn field_pc = decode020({0xEAFA, 0x0000, 0x0004});
+    CHECK(field_pc.op == Op::Illegal);
+    CHECK_EQ(field_pc.words, 1u);
+
+    Insn pack_pre = decode020({0x8348, 0x3030});
+    CHECK(pack_pre.op == Op::PACK);
+    CHECK(pack_pre.size == Size::Byte);
+    CHECK_EQ(pack_pre.words, 2u);
+    check_operand(pack_pre.src, {Mode::AnPre, 0, 0, 0, 0, 0});
+    check_operand(pack_pre.dst, {Mode::AnPre, 1, 0, 0, 0, 0});
+    CHECK_EQ(pack_pre.extra[0], 0x3030u);
+
+    Insn pack_dn = decode020({0x8340, 0x0000});
+    CHECK(pack_dn.op == Op::PACK);
+    CHECK_EQ(pack_dn.words, 2u);
+    check_operand(pack_dn.src, {Mode::Dn, 0, 0, 0, 0, 0});
+    check_operand(pack_dn.dst, {Mode::Dn, 1, 0, 0, 0, 0});
+
+    Insn unpk_dn = decode020({0x8782, 0x3030});
+    CHECK(unpk_dn.op == Op::UNPK);
+    CHECK_EQ(unpk_dn.words, 2u);
+    check_operand(unpk_dn.src, {Mode::Dn, 2, 0, 0, 0, 0});
+    check_operand(unpk_dn.dst, {Mode::Dn, 3, 0, 0, 0, 0});
+    CHECK_EQ(unpk_dn.extra[0], 0x3030u);
+
+    Insn unpk_pre = decode020({0x878A, 0x0000});
+    CHECK(unpk_pre.op == Op::UNPK);
+    CHECK_EQ(unpk_pre.words, 2u);
+    check_operand(unpk_pre.src, {Mode::AnPre, 2, 0, 0, 0, 0});
+    check_operand(unpk_pre.dst, {Mode::AnPre, 3, 0, 0, 0, 0});
+
+    check_illegal_68000({0x4C01, 0x2800});
+    check_illegal_68000({0x4C41, 0x2002});
+    check_illegal_68000({0x0AD0, 0x0081});
+    check_illegal_68000({0x0CFC, 0x80C1, 0x9102});
+    check_illegal_68000({0x04D0, 0x3800});
+    check_illegal_68000({0xE8C0, 0x0108});
+    check_illegal_68000({0x8348, 0x3030});
+    check_illegal_68000({0x8782, 0x3030});
 }
 
 void brief_index_words() {
@@ -484,6 +736,76 @@ void every_opcode_is_consistent_020() {
     }
 }
 
+u32 next_random(u32& state) {
+    state = state * 1664525u + 1013904223u;
+    return state >> 8;
+}
+
+// Walks a seeded stream holding every opcode once and compares instruction
+// boundaries with objdump, as the 68000 walk does. The filler may set bit 8
+// of an index word, which makes it a 68020 full-format word. A disagreement
+// ends the pass and the next one starts after the opcode involved, so one
+// fault cannot hide another.
+void lengths_agree_with_objdump_020() {
+    if (access(kObjdump, X_OK) != 0) {
+        std::fprintf(stderr, "test_m68k_decode020: %s missing, objdump check skipped\n",
+                     kObjdump);
+        return;
+    }
+    decode_init();
+    u32 state = 0x68020u;
+    std::vector<u32> order(0x10000);
+    for (u32 i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    for (u32 i = order.size() - 1; i > 0; --i) {
+        u32 j = next_random(state) % (i + 1);
+        u32 tmp = order[i];
+        order[i] = order[j];
+        order[j] = tmp;
+    }
+
+    std::vector<Item> items;
+    for (u32 opcode : order) {
+        u16 filler[11] = {static_cast<u16>(opcode)};
+        for (int k = 1; k < 11; ++k) {
+            filler[k] = static_cast<u16>(next_random(state));
+        }
+        u8 raw[22];
+        for (int k = 0; k < 11; ++k) {
+            raw[2 * k] = static_cast<u8>(filler[k] >> 8);
+            raw[2 * k + 1] = static_cast<u8>(filler[k]);
+        }
+        Insn insn{};
+        CHECK(decode(GuestMemory{raw, 22}, 0, insn, CpuModel::M68020));
+        if (insn.op == Op::Illegal || insn.op == Op::ALine || insn.op == Op::FLine) {
+            continue;
+        }
+        Item item;
+        item.words.assign(filler, filler + insn.words);
+        items.push_back(item);
+    }
+    CHECK(items.size() > 20000);
+
+    constexpr size_t kChunk = 4096;
+    size_t start = 0;
+    size_t disagreements = 0;
+    while (start < items.size()) {
+        size_t count = items.size() - start < kChunk ? items.size() - start : kChunk;
+        std::string bad;
+        size_t agreed = run_objdump(items, start, count, "m68k:68020", bad);
+        if (agreed == count) {
+            start += count;
+            continue;
+        }
+        if (disagreements++ < 20) {
+            std::fprintf(stderr, "%s\n", bad.c_str());
+        }
+        start += agreed + 1;
+    }
+    CHECK_EQ(disagreements, 0u);
+}
+
 }
 
 int main() {
@@ -498,6 +820,8 @@ int main() {
     truncated_instructions_fail();
     control_and_simple_instructions();
     the_68000_model_keeps_them_illegal();
+    arithmetic_and_field_instructions();
     every_opcode_is_consistent_020();
+    lengths_agree_with_objdump_020();
     return check::finish("test_m68k_decode020");
 }

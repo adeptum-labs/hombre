@@ -51,19 +51,21 @@
 // op, size   The operation and the size it works on. Size::None for
 //            instructions without a size. For ADDA, SUBA, CMPA and MOVEA the
 //            size is that of the source (Word or Long). MULU, MULS, DIVU
-//            and DIVS are Word, CHK is Word or Long, LEA and PEA are Long,
-//            SWAP is Word, EXT is Word or Long, Scc, TAS, NBCD, ABCD and
-//            SBCD are Byte. MOVEQ and EXG are Long. Bcc, BRA and BSR are
-//            Byte for the 8-bit displacement, Word for the 16-bit one and
-//            Long for the 68020's 32-bit one. BTST, BCHG, BCLR and BSET
-//            are Long on a data register and Byte on memory. Shifts and
-//            rotates of memory are Word. MOVE_FROM_CCR, STOP and the moves
-//            to and from SR and CCR are Word, except ORI/ANDI/EORI to CCR
-//            (Byte). LINK is Word or Long. MOVES is Byte, Word or Long;
-//            TRAPcc is None without an immediate and Word or Long with one.
-//            MOVE_USP, EXTB and MOVEC are Long. UNLK, TRAP, RESET, NOP,
-//            RTE, RTR, RTS, TRAPV, RTD, JMP, JSR and the Illegal, ALine and
-//            FLine entries are None.
+//            and DIVS are Word, CHK is Word or Long, MULL and DIVL are
+//            Long, CAS, CMP2 and CHK2 are Byte, Word or Long, LEA and PEA
+//            are Long, SWAP is Word, EXT is Word or Long, Scc, TAS, NBCD,
+//            ABCD, SBCD, PACK and UNPK are Byte. MOVEQ and EXG are Long.
+//            Bcc, BRA and BSR are Byte for the 8-bit displacement, Word
+//            for the 16-bit one and Long for the 68020's 32-bit one. BTST,
+//            BCHG, BCLR and BSET are Long on a data register and Byte on
+//            memory. Shifts and rotates of memory are Word. MOVE_FROM_CCR,
+//            STOP and the moves to and from SR and CCR are Word, except
+//            ORI/ANDI/EORI to CCR (Byte). LINK is Word or Long. MOVES is
+//            Byte, Word or Long; TRAPcc is None without an immediate and
+//            Word or Long with one. MOVE_USP, EXTB and MOVEC are Long.
+//            UNLK, TRAP, RESET, NOP, RTE, RTR, RTS, TRAPV, RTD, JMP, JSR,
+//            the bit field group and the Illegal, ALine and FLine entries
+//            are None.
 // opcode     The first word as fetched.
 // words      The length in 16-bit words, opcode included: 1 to 11. The
 //            68000 set gives at most 5; in the 68020 a full-format operand
@@ -122,8 +124,10 @@
 //            the selection names none or a null one, a sign-extended word
 //            or a long otherwise.
 // extra      The instruction's own extension words, which come before the
-//            operands' and stay 0 for the 68000 set. MOVEC and MOVES read
-//            one: control_spec() and reg_spec() take it apart.
+//            operands' and stay 0 for the 68000 set. MOVEC, MOVES, MULL,
+//            DIVL, CAS, CMP2, CHK2, the bit field group and PACK/UNPK read
+//            one; CAS2 reads two. control_spec(), reg_spec(), muldiv_spec(),
+//            field_spec() and cas_spec() take them apart.
 //
 // Mode::Imm operands are used for more than immediate data:
 //  - An immediate operand of an arithmetic or move instruction (MOVE, ADDI,
@@ -177,6 +181,18 @@
 //    control register; control_spec() reads both registers from extra[0].
 //  - TRAPcc: cond holds the condition; the Word and Long forms have src
 //    Imm, the immediate the condition compares with.
+//  - MULL and DIVL: src ea only; muldiv_spec() reads the two register
+//    numbers and the signed and wide flags from extra[0].
+//  - CAS: dst ea only; cas_spec() reads the two data registers from
+//    extra[0]. CAS2 has no operands: cas_spec() reads a register pair and
+//    an address flag and register from each of extra[0] and extra[1].
+//  - CMP2 and CHK2: src ea only; reg_spec() reads the register from
+//    extra[0], whose bit 11 makes the instruction CHK2.
+//  - BFTST, BFEXTU, BFEXTS, BFFFO, BFCHG, BFCLR, BFSET and BFINS: dst ea
+//    only; field_spec() reads the result or source register and the offset
+//    and width from extra[0].
+//  - PACK and UNPK: src and dst are Dn or AnPre, src the register in bits
+//    2-0 and dst the one in bits 11-9; the adjustment is extra[0].
 
 namespace hombre::m68k {
 
@@ -240,6 +256,58 @@ struct RegSpec {
 
 inline RegSpec reg_spec(u16 w) {
     return RegSpec{(w & 0x8000) != 0, static_cast<u8>((w >> 12) & 7), (w & 0x0800) != 0};
+}
+
+// The extension word of MULL and DIVL: low and high are the register
+// numbers in bits 14-12 and 2-0, which MULL names Dl and Dh and DIVL Dq
+// and Dr. is_signed selects the signed form, wide the 64-bit result of a
+// MULL or the 64-bit dividend of a DIVL.
+struct MulDivSpec {
+    u8 low;
+    u8 high;
+    bool is_signed;
+    bool wide;
+};
+
+inline MulDivSpec muldiv_spec(u16 w) {
+    return MulDivSpec{static_cast<u8>((w >> 12) & 7), static_cast<u8>(w & 7),
+                      (w & 0x0800) != 0, (w & 0x0400) != 0};
+}
+
+// The extension word of the bit field group: reg names the result or
+// source register. A set offset_in_reg or width_in_reg takes that number
+// from bits 8-6 or 2-0 instead; an immediate width of 0 stays 0 and is 32
+// to the instruction.
+struct FieldSpec {
+    u8 reg;
+    bool offset_in_reg;
+    u8 offset;
+    bool width_in_reg;
+    u8 width;
+};
+
+inline FieldSpec field_spec(u16 w) {
+    bool offset_in_reg = (w & 0x0800) != 0;
+    bool width_in_reg = (w & 0x0020) != 0;
+    return FieldSpec{static_cast<u8>((w >> 12) & 7), offset_in_reg,
+                     static_cast<u8>(offset_in_reg ? ((w >> 6) & 7) : ((w >> 6) & 0x1F)),
+                     width_in_reg,
+                     static_cast<u8>(width_in_reg ? (w & 7) : (w & 0x1F))};
+}
+
+// The extension word of CAS, and either of the two of CAS2: compare and
+// update are the Dc and Du registers, address tells an address register
+// from a data one, and reg is the address register of CAS2.
+struct CasSpec {
+    u8 compare;
+    u8 update;
+    bool address;
+    u8 reg;
+};
+
+inline CasSpec cas_spec(u16 w) {
+    return CasSpec{static_cast<u8>(w & 7), static_cast<u8>((w >> 6) & 7),
+                   (w & 0x8000) != 0, static_cast<u8>((w >> 12) & 7)};
 }
 
 // Fills the opcode table. Runs once; later calls return at once.
@@ -311,6 +379,7 @@ constexpr u32 kMemAlt = kDataAlt & ~kDn;
 constexpr u32 kControl = mode_bit(Mode::AnInd) | mode_bit(Mode::AnDisp) |
                          mode_bit(Mode::AnIndex) | mode_bit(Mode::AbsW) | mode_bit(Mode::AbsL) |
                          mode_bit(Mode::PcDisp) | mode_bit(Mode::PcIndex);
+constexpr u32 kControlAlt = kControl & ~(mode_bit(Mode::PcDisp) | mode_bit(Mode::PcIndex));
 constexpr u32 kMovemStore = (kControl & kDataAlt) | mode_bit(Mode::AnPre);
 constexpr u32 kMovemLoad = kControl | mode_bit(Mode::AnPost);
 
@@ -394,6 +463,37 @@ inline Spec simple(Op op) {
 
 inline Spec classify_bits(u32 w) {
     Spec s;
+    if (w == 0x0CFC || w == 0x0EFC) {  // CAS2
+        s.op = Op::CAS2;
+        s.size = w == 0x0CFC ? Size::Word : Size::Long;
+        s.pre = 2;
+        s.m020 = true;
+        return s;
+    }
+    switch (w & 0xFFC0) {
+    case 0x0AC0:
+    case 0x0CC0:
+    case 0x0EC0: {  // CAS; the operand size is in bits 10-9
+        u32 bits = (w >> 9) & 3;
+        s.op = Op::CAS;
+        s.size = bits == 1 ? Size::Byte : (bits == 2 ? Size::Word : Size::Long);
+        s.pre = 1;
+        s.m020 = true;
+        return take_dst(s, w & 0x3F, kMemAlt) ? s : Spec{};
+    }
+    case 0x00C0:
+    case 0x02C0:
+    case 0x04C0: {  // CMP2, or CHK2 by bit 11 of the extension word
+        u32 bits = (w >> 9) & 3;
+        s.op = Op::CMP2;
+        s.size = bits == 0 ? Size::Byte : (bits == 1 ? Size::Word : Size::Long);
+        s.pre = 1;
+        s.m020 = true;
+        return take_src(s, w & 0x3F, kControl) ? s : Spec{};
+    }
+    default:
+        break;
+    }
     if ((w & 0x0F00) == 0x0E00) {  // MOVES
         Size size = Size::None;
         if (!size_field((w >> 6) & 3, size)) {
@@ -637,6 +737,13 @@ inline Spec classify_misc(u32 w) {
         return s;
     }
     case 6:
+        if ((w & 0xFF80) == 0x4C00) {  // MULL and DIVL
+            s.op = (w & 0x0040) != 0 ? Op::DIVL : Op::MULL;
+            s.size = Size::Long;
+            s.pre = 1;
+            s.m020 = true;
+            return take_src(s, ea, kData) ? s : Spec{};
+        }
         if (size_bits < 2) {
             return Spec{};
         }
@@ -776,6 +883,16 @@ inline Spec classify_arith(u32 w) {
 
     if (line == 8 || line == 12) {  // OR / AND, with their relatives
         bool is_or = line == 8;
+        if (is_or && ((w & 0x01F0) == 0x0140 || (w & 0x01F0) == 0x0180)) {  // PACK/UNPK
+            s.op = (w & 0x01F0) == 0x0140 ? Op::PACK : Op::UNPK;
+            s.size = Size::Byte;
+            s.pre = 1;
+            s.m020 = true;
+            Mode m = (w & 0x0008) != 0 ? Mode::AnPre : Mode::Dn;
+            set_src(s, m, w & 7);
+            set_dst(s, m, (w >> 9) & 7);
+            return s;
+        }
         if (opmode == 3 || opmode == 7) {
             s.op = is_or ? (opmode == 3 ? Op::DIVU : Op::DIVS)
                          : (opmode == 3 ? Op::MULU : Op::MULS);
@@ -897,12 +1014,29 @@ inline Spec classify_compare(u32 w) {
     return take_dst(s, ea, kDataAlt) ? s : Spec{};
 }
 
+// Line E with bits 7-6 and 11 set: the 68020 bit field group.
+inline Spec classify_field(u32 w) {
+    static const Op kOps[8] = {Op::BFTST, Op::BFEXTU, Op::BFCHG, Op::BFEXTS,
+                               Op::BFCLR, Op::BFFFO, Op::BFSET, Op::BFINS};
+    u32 type = (w >> 8) & 7;
+    Spec s;
+    s.op = kOps[type];
+    s.size = Size::None;
+    s.pre = 1;
+    s.m020 = true;
+    bool alterable = type == 2 || type == 4 || type >= 6;
+    if (!take_dst(s, w & 0x3F, kDn | (alterable ? kControlAlt : kControl))) {
+        return Spec{};
+    }
+    return s;
+}
+
 inline Spec classify_shift(u32 w) {
     Spec s;
     u32 type;
     if (((w >> 6) & 3) == 3) {  // memory, one bit
         if ((w & 0x0800) != 0) {
-            return Spec{};  // bit-field instructions
+            return classify_field(w);
         }
         type = (w >> 9) & 3;
         s.size = Size::Word;
@@ -1138,6 +1272,32 @@ inline bool known_control_code(u16 control) {
            (control >= 0x800 && control <= 0x804);
 }
 
+// Whether the instruction's own extension words set a bit the manual leaves
+// zero, or name a control register the 68020 does not have. Such an
+// instruction is Illegal.
+inline bool reserved_extra(Op op, const u16* extra) {
+    switch (op) {
+    case Op::MOVEC:
+        return !known_control_code(control_spec(extra[0]).control);
+    case Op::MOVES: return (extra[0] & 0x07FF) != 0;
+    case Op::MULL:
+    case Op::DIVL: return (extra[0] & 0x03F8) != 0;
+    case Op::CAS: return (extra[0] & 0xFE38) != 0;
+    case Op::CAS2: return ((extra[0] | extra[1]) & 0x0E38) != 0;
+    case Op::CMP2:
+    case Op::CHK2: return (extra[0] & 0x07FF) != 0;
+    case Op::BFEXTU:
+    case Op::BFEXTS:
+    case Op::BFFFO:
+    case Op::BFINS: return (extra[0] & 0x8000) != 0;
+    case Op::BFTST:
+    case Op::BFCHG:
+    case Op::BFCLR:
+    case Op::BFSET: return (extra[0] & 0xF000) != 0;  // these name no register
+    default: return false;
+    }
+}
+
 inline void clear(Insn& out) {
     out.op = Op::Illegal;
     out.size = Size::None;
@@ -1214,9 +1374,11 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, CpuModel model) {
         next += 2;
     }
 
-    if ((e.op == static_cast<u8>(Op::MOVEC) &&
-         !detail::known_control_code(control_spec(out.extra[0]).control)) ||
-        (e.op == static_cast<u8>(Op::MOVES) && (out.extra[0] & 0x07FF) != 0)) {
+    Op op = static_cast<Op>(e.op);
+    if (op == Op::CMP2 && (out.extra[0] & 0x0800) != 0) {
+        op = Op::CHK2;
+    }
+    if (detail::reserved_extra(op, out.extra)) {
         detail::clear(out);
         out.opcode = static_cast<u16>(w);
         out.words = 1;
@@ -1247,7 +1409,7 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, CpuModel model) {
         return true;
     }
 
-    out.op = static_cast<Op>(e.op);
+    out.op = op;
     out.size = size;
     out.src = src;
     out.dst = dst;
