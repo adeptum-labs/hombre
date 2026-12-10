@@ -106,7 +106,8 @@ inline void leave_supervisor_stack(CpuState& cpu) {
     }
 }
 
-// Big-endian, as the 68000 sees it; word and long accesses need an even address.
+// Big-endian, as the 68000 sees it; word and long accesses need an even address,
+// as a 68000's do. Translated code for a 68020 does not come through here.
 // Each is one host access, so another processor never sees part of a word, or
 // of a long that stays within eight aligned bytes.
 struct GuestMemory {

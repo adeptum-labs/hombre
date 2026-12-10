@@ -28,7 +28,8 @@
 #include "sched.hpp"
 #include "types.hpp"
 
-// Translates 68000 code to x86-64, one block at a time, and runs it.
+// Translates 68000 or 68020 code (set_cpu_model) to x86-64, one block at a
+// time, and runs it.
 //
 // A block is straight-line guest code up to a branch, jump, return, A-line
 // opcode or an instruction that ends the run, or up to the block limit (64
@@ -40,9 +41,12 @@
 // to the C++ helpers (BCD, ROXL/ROXR, DIVU/DIVS, CHK), which generated
 // code makes from block level with the stack 16-byte aligned.
 //
-// Every guest access is checked for 68000 alignment (AddressError) and,
-// after the address mask, for addr + size <= mem.size (BusError); either
-// ends the run with fault_addr set and pc at the instruction. An
+// On a 68000 every word and long access is checked for alignment
+// (AddressError); a 68020 reaches data at odd addresses, and the hardware
+// gets such an access as the bytes and words it is made of. On both, every
+// access is checked, after the address mask, for addr + size <= mem.size
+// (BusError). Either fault ends the run with fault_addr set and pc at the
+// instruction, and an odd pc is an address error on both. An
 // instruction fetched at or above the code limit (set_code_limit) is a bus
 // error as well, though data accesses may go on past it. The condition
 // codes are computed after every instruction that sets them; X is bit 4 of
@@ -60,7 +64,7 @@
 // all of them, so the host may name a window in it whose ThisTask and nest
 // counts translated code reaches through a pointer of its processor.
 //
-// Exceptions are not delivered to the guest: where the 68000 would take
+// Exceptions are not delivered to the guest: where the processor would take
 // one, the run ends with trap_number set to its vector.
 //  - TRAP #n (Trap, vector 32 + n), TRAPV with V set (Trap, 7), CHK out
 //    of bounds (Chk, 6) and division by zero (DivideByZero, 5) leave pc at
@@ -73,12 +77,13 @@
 // SR is plain data and there is one A7. The S bit only decides whether
 // the privileged instructions run: with S clear MOVE to SR, ANDI/ORI/EORI
 // to SR, MOVE USP, RESET, STOP and RTE end the run with Privilege. With S
-// set the SR writes write SR (only the bits a 68000 has) and MOVE USP
+// set the SR writes write SR (only the bits the processor has) and MOVE USP
 // moves between An and cpu.usp, which A7 never sees, unless cpu.banked
 // is set: then an SR write or RTE that clears S keeps A7 in cpu.ssp and
 // takes A7 from cpu.usp (m68k_cpu.hpp). RESET and STOP mean nothing while
 // exceptions are not delivered and end the run with Unimplemented. MOVE
-// from SR is not privileged on the 68000.
+// from SR is not privileged on the 68000, and stays so for the 68020, as
+// programs written for the former use it in user mode.
 //
 // The code region is one set of pages seen through two views: generated
 // code is written through `write` and run from `exec`. When it is full, or
@@ -340,6 +345,11 @@ public:
     // stubs into guest memory and drops all natives and translations. False
     // if the region is too small or guest memory cannot hold the stubs.
     bool init(const CodeRegion& region, Machine& machine);
+
+    // The processor to translate for. Call it after init, which goes back to
+    // the 68000, and before set_core_host. Drops every block.
+    void set_cpu_model(CpuModel model);
+    CpuModel cpu_model() const { return model_; }
 
     // Lets processors halt in loops that only wait: all three functions, or
     // none, which turns halting off. Call it after init and before any
@@ -733,6 +743,7 @@ private:
     detail::Prelude prelude_{};
     usize used_ = 0;
     u32 block_limit_ = 64;
+    CpuModel model_ = CpuModel::M68000;
     u32 address_mask_ = 0xFFFFFFFF;
     u32 code_limit_ = 0xFFFFFFFF;
     u32 window_ = 0;  // the window the translated code looks for, if not 0

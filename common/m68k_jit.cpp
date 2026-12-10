@@ -50,8 +50,9 @@ constexpr i32 kOffBanked = __builtin_offsetof(CpuState, banked);
 constexpr usize kTailBytes = 16;
 constexpr usize kMinBlockBytes = 1024;
 
-// The longest 68000 instruction: an opcode and two absolute long operands.
-constexpr u32 kMaxInsnBytes = 10;
+// The longest instruction: a 68020's opcode and two operands with a full
+// extension word and two long displacements each.
+constexpr u32 kMaxInsnBytes = 22;
 // How often a block is made again because its bytes changed while it was
 // being made, before the change is left to a flush.
 constexpr u32 kMaxRemakes = 8;
@@ -63,8 +64,10 @@ constexpr u32 kNoAddressMask = 0xFFFFFFFF;
 
 constexpr u32 kCcrX = 0x10;
 constexpr u32 kCcrZ = 0x04;
-// T, S, the interrupt mask and the CCR: the bits of SR a 68000 has.
+// T, S, the interrupt mask and the CCR: the bits of SR a 68000 has. A 68020
+// has a second trace bit and the M bit as well.
 constexpr u32 kSrBits = 0xA71F;
+constexpr u32 kSrBits020 = 0xF71F;
 
 i32 dreg(u32 n) {
     return kOffD + static_cast<i32>(4 * n);
@@ -256,9 +259,44 @@ u32 helper_hardware_update(const HardwareHooks* hardware, u32 address, u32 keep,
     return old;
 }
 
-usize emit_hardware_read(Emitter& e, const HardwareHooks& hardware, u32 n) {
+// A 68020's word or long at an odd address reaches the hardware as it does
+// the bus: a byte, then for a long the word in the middle, then the last byte.
+u32 helper_hardware_read_split(const HardwareHooks* hardware, u32 address, u32 bytes) {
+    u32 value = hardware->read(hardware->ctx, address, 1) & 0xFF;
+    if (bytes == 4) {
+        value = (value << 16) | (hardware->read(hardware->ctx, address + 1, 2) & 0xFFFF);
+    }
+    return (value << 8) | (hardware->read(hardware->ctx, address + bytes - 1, 1) & 0xFF);
+}
+
+void helper_hardware_write_split(const HardwareHooks* hardware, u32 address, u32 bytes,
+                                 u32 value) {
+    hardware->write(hardware->ctx, address, 1, (value >> (8 * (bytes - 1))) & 0xFF);
+    if (bytes == 4) {
+        hardware->write(hardware->ctx, address + 1, 2, (value >> 8) & 0xFFFF);
+    }
+    hardware->write(hardware->ctx, address + bytes - 1, 1, value & 0xFF);
+}
+
+// Inside a hardware routine, with the address in RCX: jumps to the returned
+// patch offset when it is even.
+usize emit_even_test(Emitter& e) {
+    e.mov_rr(RDX, RCX, 32);
+    e.alu_ri(Alu::And, RDX, 1, 32);
+    return e.jcc_rel32(Cc::E);
+}
+
+usize emit_hardware_read(Emitter& e, const HardwareHooks& hardware, u32 n, bool unaligned) {
     const usize at = e.size();
     emit_helper_enter(e);
+    if (unaligned && n > 1) {
+        const usize even = emit_even_test(e);
+        e.mov_rr(RSI, RCX, 32);
+        e.mov_ri(RDI, reinterpret_cast<u64>(&hardware), 64);
+        e.mov_ri(RDX, n, 32);
+        emit_helper_call(e, helper_address(helper_hardware_read_split));
+        e.patch(even);
+    }
     e.mov_rr(RSI, RCX, 32);
     e.mov_ri(RDI, reinterpret_cast<u64>(hardware.ctx), 64);
     e.mov_ri(RDX, n, 32);
@@ -266,9 +304,18 @@ usize emit_hardware_read(Emitter& e, const HardwareHooks& hardware, u32 n) {
     return at;
 }
 
-usize emit_hardware_write(Emitter& e, const HardwareHooks& hardware, u32 n) {
+usize emit_hardware_write(Emitter& e, const HardwareHooks& hardware, u32 n, bool unaligned) {
     const usize at = e.size();
     emit_helper_enter(e);
+    if (unaligned && n > 1) {
+        const usize even = emit_even_test(e);
+        e.mov_rr(RSI, RCX, 32);
+        e.mov_rr(RCX, RAX, 32);
+        e.mov_ri(RDI, reinterpret_cast<u64>(&hardware), 64);
+        e.mov_ri(RDX, n, 32);
+        emit_helper_call(e, helper_address(helper_hardware_write_split));
+        e.patch(even);
+    }
     e.mov_rr(RSI, RCX, 32);
     e.mov_rr(RCX, RAX, 32);
     if (n < 4) {
@@ -460,10 +507,11 @@ usize emit_fault(Emitter& e, const detail::Prelude& p, ExitReason why, u32 vecto
 
 // Alignment, hardware, then bounds, of an access of n bytes at R8D. Leaves
 // the masked address, the offset into guest memory, in RCX. An access of the
-// hardware goes to its routine.
+// hardware goes to its routine. unaligned, a 68020's, skips the alignment.
 void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask,
-                       const HardwareHooks& hardware, usize hardware_routine) {
-    if (n > 1) {
+                       const HardwareHooks& hardware, usize hardware_routine,
+                       bool unaligned = false) {
+    if (n > 1 && !unaligned) {
         e.mov_rr(RCX, R8, 32);
         e.alu_ri(Alu::And, RCX, 1, 32);
         e.jcc_to(Cc::NE, p.address_error);
@@ -515,9 +563,10 @@ usize emit_update_byte(Emitter& e, const detail::Prelude& p, u32 mask, u32 windo
 // given as its offset in guest memory, the access routines look for it, and
 // cpu is the first part of a ChainState. With hardware, they send its range to
 // the hooks. They keep its functions and ctx, and its address for a change of
-// a byte, so it must stay where it is.
+// a byte, so it must stay where it is. unaligned lets words and longs lie at
+// odd addresses.
 void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
-                  const HardwareHooks& hardware, const CodeWatch& watch) {
+                  const HardwareHooks& hardware, const CodeWatch& watch, bool unaligned) {
     p.enter = e.size();
     e.push(RBX);
     e.push(RBP);
@@ -564,8 +613,8 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     usize hardware_update = 0;
     if (hardware.present()) {
         for (u32 i = 0; i < 3; ++i) {
-            hardware_read[i] = emit_hardware_read(e, hardware, 1u << i);
-            hardware_write[i] = emit_hardware_write(e, hardware, 1u << i);
+            hardware_read[i] = emit_hardware_read(e, hardware, 1u << i, unaligned);
+            hardware_write[i] = emit_hardware_write(e, hardware, 1u << i, unaligned);
         }
         hardware_update = emit_hardware_update(e, hardware);
     }
@@ -575,7 +624,7 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     for (u32 i = 0; i < 3; ++i) {
         const u32 n = 1u << i;
         p.read[i] = e.size();
-        emit_access_check(e, p, n, mask, hardware, hardware_read[i]);
+        emit_access_check(e, p, n, mask, hardware, hardware_read[i], unaligned);
         if (window != 0) {
             emit_window_check(e, n, window, window_read[i]);
         }
@@ -593,7 +642,7 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     for (u32 i = 0; i < 3; ++i) {
         const u32 n = 1u << i;
         p.write[i] = e.size();
-        emit_access_check(e, p, n, mask, hardware, hardware_write[i]);
+        emit_access_check(e, p, n, mask, hardware, hardware_write[i], unaligned);
         if (watch.pages != nullptr) {
             emit_code_store_check(e, n, watch);
         }
@@ -769,7 +818,9 @@ u32 helper_chk(CpuState* cpu, u32 bound, u32 reg, u32 next_pc) {
 // and R11D temporaries, RAX, RCX and RDX scratch for the shared routines.
 class Translator {
 public:
-    Translator(Emitter& e, const detail::Prelude& p) : e_(e), p_(p) {}
+    Translator(Emitter& e, const detail::Prelude& p, CpuModel model, Jit* jit)
+        : e_(e), p_(p), model_(model), jit_(jit),
+          sr_bits_(model == CpuModel::M68020 ? kSrBits020 : kSrBits) {}
 
     // Returns true if the instruction ends the block.
     bool insn(const Insn& in, u32 pc);
@@ -1485,8 +1536,8 @@ private:
         }
     }
 
-    // ORI, ANDI and EORI to CCR and to SR. Only the bits a 68000 has in SR
-    // can be set.
+    // ORI, ANDI and EORI to CCR and to SR. Only the bits the processor has
+    // in SR can be set.
     void status_immediate(const Insn& in) {
         u32 value = in.src.value;
         Alu op = Alu::Or;
@@ -1494,9 +1545,9 @@ private:
         case Op::ANDI_CCR: op = Alu::And; value = (value & 0x1F) | 0xFF00; break;
         case Op::EORI_CCR: op = Alu::Xor; value &= 0x1F; break;
         case Op::ORI_CCR: value &= 0x1F; break;
-        case Op::ANDI_SR: op = Alu::And; value &= kSrBits; break;
-        case Op::EORI_SR: op = Alu::Xor; value &= kSrBits; break;
-        default: value &= kSrBits; break;
+        case Op::ANDI_SR: op = Alu::And; value &= sr_bits_; break;
+        case Op::EORI_SR: op = Alu::Xor; value &= sr_bits_; break;
+        default: value &= sr_bits_; break;
         }
         e_.mov_load(RDX, RBX, kOffSr, 16);
         e_.alu_ri(op, RDX, static_cast<i32>(value), 32);
@@ -1523,6 +1574,9 @@ private:
 
     Emitter& e_;
     const detail::Prelude& p_;
+    const CpuModel model_;
+    [[maybe_unused]] Jit* const jit_;  // for the instructions that call into it
+    const u32 sr_bits_;                // the bits of SR the processor has
     u32 pc_ = 0;
     u32 next_ = 0;
     u32 src_pc_ = 0;
@@ -1530,6 +1584,10 @@ private:
     bool pc_loaded_ = false;
     bool stored_ = false;
 };
+
+bool full_format(const Ea& ea) {
+    return (ea.mode == Mode::AnIndex || ea.mode == Mode::PcIndex) && (ea.ext & 0x0100) != 0;
+}
 
 bool Translator::insn(const Insn& in, u32 pc) {
     pc_ = pc;
@@ -1540,6 +1598,11 @@ bool Translator::insn(const Insn& in, u32 pc) {
     // records for it.
     src_pc_ = pc + in.src.ext_at;
     dst_pc_ = pc + in.dst.ext_at;
+
+    // TODO: translate the 68020's full extension words.
+    if (model_ == CpuModel::M68020 && (full_format(in.src) || full_format(in.dst))) {
+        return stop(ExitReason::Illegal, pc_, 4);
+    }
 
     switch (in.op) {
     case Op::MOVE:
@@ -1780,7 +1843,7 @@ bool Translator::insn(const Insn& in, u32 pc) {
     case Op::MOVE_SR:
         require_supervisor();
         read(in.src, Size::Word, RSI, src_pc_);
-        e_.alu_ri(Alu::And, RSI, static_cast<i32>(kSrBits), 32);
+        e_.alu_ri(Alu::And, RSI, static_cast<i32>(sr_bits_), 32);
         e_.mov_store(RBX, kOffSr, RSI, 16);
         leave_supervisor_stack(RCX, RDX);
         return false;
@@ -1829,7 +1892,7 @@ bool Translator::insn(const Insn& in, u32 pc) {
         read_mem(Size::Long);
         e_.alu_ri(Alu::Add, R8, 4, 32);
         e_.mov_store(RBX, areg(7), R8, 32);
-        e_.alu_ri(Alu::And, R10, static_cast<i32>(kSrBits), 32);
+        e_.alu_ri(Alu::And, R10, static_cast<i32>(sr_bits_), 32);
         e_.mov_store(RBX, kOffSr, R10, 16);
         leave_supervisor_stack(R8, R10);
         end_reg(RAX);
@@ -1875,7 +1938,7 @@ void fetch_fault(CpuState& cpu, const GuestMemory& mem, u32 pc, u32 mask) {
         return;
     }
     u32 at = pc;
-    for (u32 n = 0; n < 5 && mem.range_ok(at & mask, 2); ++n) {
+    for (u32 n = 0; n < kMaxInsnBytes / 2 && mem.range_ok(at & mask, 2); ++n) {
         at += 2;
     }
     cpu.exit = ExitReason::BusError;
@@ -1919,7 +1982,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     }
     Emitter e(region.write, region.bytes);
     detail::Prelude prelude{};
-    emit_prelude(e, prelude, kNoAddressMask, 0, HardwareHooks{}, CodeWatch{});
+    emit_prelude(e, prelude, kNoAddressMask, 0, HardwareHooks{}, CodeWatch{}, false);
     if (!e.ok() || region.bytes < prelude.end + kMinBlockBytes) {
         return false;
     }
@@ -1937,6 +2000,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     }
     next_native_ = 2;
     block_limit_ = 64;
+    model_ = CpuModel::M68000;
     address_mask_ = kNoAddressMask;
     code_limit_ = mem.size;
     window_ = 0;
@@ -2253,6 +2317,15 @@ void Jit::set_code_limit(u32 bytes) {
     write_prelude(address_mask_, window_);
 }
 
+void Jit::set_cpu_model(CpuModel model) {
+    if (machine_ == nullptr) {
+        return;
+    }
+    pause_world();
+    model_ = model;
+    write_prelude(address_mask_, window_);
+}
+
 // The mask costs at most one instruction in each of the seven routines that
 // reach guest memory, far less than the room kept beyond the prelude for
 // blocks, so the prelude written again always fits.
@@ -2280,7 +2353,7 @@ void Jit::write_prelude(u32 mask, u32 window) {
         watch.limit = code_limit_;
     }
     Emitter e(region_.write, region_.bytes);
-    emit_prelude(e, prelude_, mask, window, hardware_, watch);
+    emit_prelude(e, prelude_, mask, window, hardware_, watch, model_ == CpuModel::M68020);
     address_mask_ = mask;
     window_ = window;
     drop_blocks();
@@ -2497,7 +2570,7 @@ const u8* Jit::translate(u32 pc, u32& slot) {
     for (u32 attempt = 0; attempt < 2;) {
         const usize begin = used_;
         Emitter e(region_.write, region_.bytes - kTailBytes, begin);
-        Translator t(e, prelude_);
+        Translator t(e, prelude_, model_, this);
         u32 at = pc;
         u32 count = 0;
         usize good = begin;
@@ -2530,7 +2603,7 @@ const u8* Jit::translate(u32 pc, u32& slot) {
                 break;  // the next instruction might reach past the copy
             }
             Insn in;
-            if (!decode(fetch_mem, at & address_mask_, in)) {
+            if (!decode(fetch_mem, at & address_mask_, in, model_)) {
                 if (count == 0) {
                     fetch_fault(cpu, fetch_mem, at, address_mask_);
                     return nullptr;
@@ -2576,7 +2649,7 @@ const u8* Jit::translate(u32 pc, u32& slot) {
         usize end = good;
         if (!ended) {
             Emitter tail(region_.write, region_.bytes, good);
-            Translator(tail, prelude_).end_at(at);
+            Translator(tail, prelude_, model_, this).end_at(at);
             end = tail.size();
         }
         used_ = end;
