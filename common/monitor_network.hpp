@@ -215,8 +215,6 @@ private:
     static const char* state_text(const MonitorSnapshot& snapshot);
     static const char* security_text(net::wifi::Security security);
     static u32 network_count(const MonitorSnapshot& snapshot);
-    static void send_automatic(const MonitorSnapshot& snapshot, MonitorRequest& request);
-    static void send_wifi_automatic(const MonitorSnapshot& snapshot, MonitorRequest& request);
     static bool wifi_unavailable(const MonitorSnapshot& snapshot);
     static bool wifi_can_choose(const MonitorSnapshot& snapshot);
     static u32 first_bad_field(const net::IfaceSettings& settings);
@@ -225,8 +223,9 @@ private:
 
     bool other_chosen(const MonitorSnapshot& snapshot) const;
     bool password_valid() const;
-    void start_editing(u32 address, u32 netmask, u32 gateway, u32 dns, u32 focus);
+    void start_editing(const MonitorSnapshot& snapshot, u32 focus);
     void add_main(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_address(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_networks(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_toggle(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_status(MonitorView& view, const MonitorSnapshot& snapshot) const;
@@ -245,6 +244,7 @@ private:
     void erase_char();
     void apply(MonitorRequest& request);
     void toggle(const MonitorSnapshot& snapshot, MonitorRequest& request);
+    void send_automatic(const MonitorSnapshot& snapshot, MonitorRequest& request);
     void pick_mode(const MonitorSnapshot& snapshot, MonitorRequest& request);
     void toggle_wifi(const MonitorSnapshot& snapshot, MonitorRequest& request);
     void pick_wifi_mode(const MonitorSnapshot& snapshot, MonitorRequest& request);
@@ -268,6 +268,8 @@ private:
 
     char fields_[kFieldCount][kFieldBytes]{};
     Panel panel_ = Panel::Main;
+    // The interface the address editor works on: 0 wired, 1 WiFi.
+    u8 iface_ = 0;
     Step step_ = Step::List;
     u32 row_ = 0;
     net::wifi::Ssid other_ssid_{};
@@ -289,6 +291,7 @@ inline void NetworkPage::reset() {
         fields_[i][0] = '\0';
     }
     panel_ = Panel::Main;
+    iface_ = 0;
     step_ = Step::List;
     row_ = 0;
     other_ssid_ = net::wifi::Ssid{};
@@ -340,9 +343,17 @@ inline const char* NetworkPage::state_text(const MonitorSnapshot& snapshot) {
     return "";
 }
 
-inline void NetworkPage::start_editing(u32 address, u32 netmask, u32 gateway, u32 dns,
-                                       u32 focus) {
-    const u32 values[kFieldCount] = {address, netmask, gateway, dns};
+inline void NetworkPage::start_editing(const MonitorSnapshot& snapshot, u32 focus) {
+    const bool wireless = iface_ == 1;
+    const net::IfaceSettings& settings =
+        wireless ? snapshot.network.wifi_settings : snapshot.network.wired_settings;
+    const net::IfaceStatus& status =
+        wireless ? snapshot.network.wifi : snapshot.network.wired;
+    const u32 values[kFieldCount] = {
+        settings.address != 0 ? settings.address : status.address,
+        settings.address != 0 ? settings.netmask : status.netmask,
+        settings.address != 0 ? settings.gateway : status.gateway,
+        settings.address != 0 ? settings.dns : status.dns};
     for (u32 i = 0; i < kFieldCount; ++i) {
         format_value(values[i], fields_[i]);
     }
@@ -642,17 +653,15 @@ inline void NetworkPage::add_wifi(MonitorView& view, const MonitorSnapshot& snap
     add_wifi_lines(view, snapshot);
 }
 
-inline void NetworkPage::add_main(MonitorView& view, const MonitorSnapshot& snapshot) const {
-    network_page_detail::add_group(view, kGroupBox, "WIRED");
-    add_toggle(view, snapshot);
-    add_status(view, snapshot);
+inline void NetworkPage::add_address(MonitorView& view,
+                                     const MonitorSnapshot& snapshot) const {
+    network_page_detail::add_group(view, kGroupBox,
+                                   iface_ == 1 ? "WIFI ADDRESS" : "WIRED");
     network_page_detail::add_text(view, kAddressBox, "Address", false);
-    const bool manual = panel_ == Panel::Address ||
-                        snapshot.network.wired_settings.mode == net::AddressMode::Manual;
     if (MonitorPart* part =
             network_page_detail::add_part(view, MonitorPartKind::Button, kModeBox)) {
-        part->action = MonitorAction::NetMode;
-        network_page_detail::copy_into(part->text, manual ? "Manual" : "Automatic");
+        part->action = iface_ == 1 ? MonitorAction::WifiMode : MonitorAction::NetMode;
+        network_page_detail::copy_into(part->text, "Manual");
     }
     for (u32 i = 0; i < kFieldCount; ++i) {
         network_page_detail::add_text(view, label_box(i), kFieldLabels[i], false);
@@ -661,8 +670,36 @@ inline void NetworkPage::add_main(MonitorView& view, const MonitorSnapshot& snap
     if (MonitorPart* part =
             network_page_detail::add_part(view, MonitorPartKind::Button, kApplyBox)) {
         part->action = MonitorAction::NetApply;
-        part->disabled = panel_ != Panel::Address;
-        part->selected = panel_ == Panel::Address && focus_ == kApplyFocus;
+        part->selected = focus_ == kApplyFocus;
+        network_page_detail::copy_into(part->text, "Apply");
+    }
+    if (refused_) {
+        network_page_detail::add_text(
+            view, kWarningBox, "The address, netmask or gateway is not valid.", true);
+    }
+}
+
+inline void NetworkPage::add_main(MonitorView& view, const MonitorSnapshot& snapshot) const {
+    network_page_detail::add_group(view, kGroupBox, "WIRED");
+    add_toggle(view, snapshot);
+    add_status(view, snapshot);
+    network_page_detail::add_text(view, kAddressBox, "Address", false);
+    if (MonitorPart* part =
+            network_page_detail::add_part(view, MonitorPartKind::Button, kModeBox)) {
+        part->action = MonitorAction::NetMode;
+        network_page_detail::copy_into(
+            part->text, snapshot.network.wired_settings.mode == net::AddressMode::Manual
+                            ? "Manual"
+                            : "Automatic");
+    }
+    for (u32 i = 0; i < kFieldCount; ++i) {
+        network_page_detail::add_text(view, label_box(i), kFieldLabels[i], false);
+        add_field(view, i, snapshot);
+    }
+    if (MonitorPart* part =
+            network_page_detail::add_part(view, MonitorPartKind::Button, kApplyBox)) {
+        part->action = MonitorAction::NetApply;
+        part->disabled = true;
         network_page_detail::copy_into(part->text, "Apply");
     }
     add_card(view, snapshot);
@@ -817,6 +854,8 @@ inline void NetworkPage::add_networks(MonitorView& view,
 inline void NetworkPage::layout(MonitorView& view, const MonitorSnapshot& snapshot) const {
     if (panel_ == Panel::Networks) {
         add_networks(view, snapshot);
+    } else if (panel_ == Panel::Address) {
+        add_address(view, snapshot);
     } else {
         add_main(view, snapshot);
     }
@@ -909,7 +948,7 @@ inline void NetworkPage::apply(MonitorRequest& request) {
         return;
     }
     request.op = MonitorOp::SetNetwork;
-    request.iface = 0;
+    request.iface = iface_;
     request.net = settings;
     panel_ = Panel::Main;
     refused_ = false;
@@ -928,26 +967,19 @@ inline void NetworkPage::toggle(const MonitorSnapshot& snapshot, MonitorRequest&
 inline void NetworkPage::send_automatic(const MonitorSnapshot& snapshot,
                                         MonitorRequest& request) {
     request.op = MonitorOp::SetNetwork;
-    request.iface = 0;
-    request.net = snapshot.network.wired_settings;
+    request.iface = iface_;
+    request.net = iface_ == 1 ? snapshot.network.wifi_settings
+                              : snapshot.network.wired_settings;
     request.net.mode = net::AddressMode::Automatic;
 }
 
 inline void NetworkPage::pick_mode(const MonitorSnapshot& snapshot, MonitorRequest& request) {
+    iface_ = 0;
     if (snapshot.network.wired_settings.mode == net::AddressMode::Manual) {
         send_automatic(snapshot, request);
         return;
     }
-    const net::IfaceStatus& status = snapshot.network.wired;
-    start_editing(status.address, status.netmask, status.gateway, status.dns, 0);
-}
-
-inline void NetworkPage::send_wifi_automatic(const MonitorSnapshot& snapshot,
-                                             MonitorRequest& request) {
-    request.op = MonitorOp::SetNetwork;
-    request.iface = 1;
-    request.net = snapshot.network.wifi_settings;
-    request.net.mode = net::AddressMode::Automatic;
+    start_editing(snapshot, 0);
 }
 
 inline void NetworkPage::toggle_wifi(const MonitorSnapshot& snapshot,
@@ -963,9 +995,12 @@ inline void NetworkPage::toggle_wifi(const MonitorSnapshot& snapshot,
 
 inline void NetworkPage::pick_wifi_mode(const MonitorSnapshot& snapshot,
                                         MonitorRequest& request) {
+    iface_ = 1;
     if (snapshot.network.wifi_settings.mode == net::AddressMode::Manual) {
-        send_wifi_automatic(snapshot, request);
+        send_automatic(snapshot, request);
+        return;
     }
+    start_editing(snapshot, 0);
 }
 
 inline NetworkPage::Result NetworkPage::key_off(Key key, char ch,
@@ -977,7 +1012,8 @@ inline NetworkPage::Result NetworkPage::key_off(Key key, char ch,
     if (key == Key::Tab) {
         const net::IfaceSettings& settings = snapshot.network.wired_settings;
         if (settings.mode == net::AddressMode::Manual) {
-            start_editing(settings.address, settings.netmask, settings.gateway, settings.dns, 0);
+            iface_ = 0;
+            start_editing(snapshot, 0);
         }
         return Result::None;
     }
@@ -1307,16 +1343,22 @@ inline void NetworkPage::click(MonitorAction action, u32 index,
             focus_ = index;
             replace_ = true;
         } else if (snapshot.network.wired_settings.mode == net::AddressMode::Manual) {
-            const net::IfaceSettings& settings = snapshot.network.wired_settings;
-            start_editing(settings.address, settings.netmask, settings.gateway, settings.dns,
-                          index);
+            iface_ = 0;
+            start_editing(snapshot, index);
         }
     } else if (action == MonitorAction::NetApply && panel_ == Panel::Address) {
         apply(request);
     } else if (action == MonitorAction::WifiToggle) {
         toggle_wifi(snapshot, request);
     } else if (action == MonitorAction::WifiMode) {
-        pick_wifi_mode(snapshot, request);
+        if (panel_ == Panel::Address) {
+            iface_ = 1;
+            panel_ = Panel::Main;
+            refused_ = false;
+            send_automatic(snapshot, request);
+        } else {
+            pick_wifi_mode(snapshot, request);
+        }
     } else if (action == MonitorAction::WifiChoose) {
         open_networks(snapshot, request);
     } else if (action == MonitorAction::WifiRow) {

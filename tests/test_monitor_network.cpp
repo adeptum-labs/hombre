@@ -576,6 +576,106 @@ void i_switches_the_wifi_address_mode() {
     CHECK(press(rig.ui, rig.snapshot, kUsageI).op == MonitorOp::None);
 }
 
+void i_opens_the_wifi_address_panel() {
+    Rig rig;
+    rig.open_network();
+    CHECK(press(rig.ui, rig.snapshot, kUsageI).op == MonitorOp::None);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "WIFI ADDRESS"), 1u);
+
+    const MonitorPart* field = rig.view.find(MonitorAction::NetField, 0);
+    CHECK(field != nullptr);
+    if (field != nullptr) {
+        CHECK(field->selected);
+        CHECK(std::string(field->text) == "10.0.2.16");
+    }
+
+    type(rig.ui, rig.snapshot, "10.0.2.50");
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+    type(rig.ui, rig.snapshot, "255.255.255.0");
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+    type(rig.ui, rig.snapshot, "10.0.2.2");
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+    type(rig.ui, rig.snapshot, "10.0.2.3");
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+
+    const MonitorRequest request = press(rig.ui, rig.snapshot, kUsageEnter);
+    CHECK(request.op == MonitorOp::SetNetwork);
+    CHECK_EQ(request.iface, 1u);
+    CHECK(request.net.enabled);
+    CHECK(request.net.mode == net::AddressMode::Manual);
+    CHECK_EQ(request.net.address, 0x0A000232u);
+    CHECK_EQ(request.net.netmask, 0xFFFFFF00u);
+    CHECK_EQ(request.net.gateway, 0x0A000202u);
+    CHECK_EQ(request.net.dns, 0x0A000203u);
+
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "WIFI ADDRESS"), 0u);
+    CHECK_EQ(parts_with_text(rig.view, "WIRED"), 1u);
+}
+
+void the_wifi_address_starts_from_its_settings() {
+    Rig rig;
+    rig.snapshot.network.wifi_settings.mode = net::AddressMode::Automatic;
+    rig.snapshot.network.wifi_settings.address = 0x0A0002C8u;
+    rig.snapshot.network.wifi_settings.netmask = 0xFFFFFF00u;
+    rig.snapshot.network.wifi_settings.gateway = 0x0A0002FEu;
+    rig.snapshot.network.wifi_settings.dns = 0x0A0002FDu;
+    rig.open_network();
+    CHECK(press(rig.ui, rig.snapshot, kUsageI).op == MonitorOp::None);
+    rig.layout();
+    CHECK(std::string(rig.view.find(MonitorAction::NetField, 0)->text) == "10.0.2.200");
+    CHECK(std::string(rig.view.find(MonitorAction::NetField, 2)->text) == "10.0.2.254");
+    CHECK(std::string(rig.view.find(MonitorAction::NetField, 3)->text) == "10.0.2.253");
+}
+
+void a_bad_wifi_netmask_is_refused() {
+    Rig rig;
+    rig.open_network();
+    CHECK(press(rig.ui, rig.snapshot, kUsageI).op == MonitorOp::None);
+    type(rig.ui, rig.snapshot, "10.0.2.50");
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+    type(rig.ui, rig.snapshot, "255.0.255.0");
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+    type(rig.ui, rig.snapshot, "10.0.2.2");
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+    type(rig.ui, rig.snapshot, "10.0.2.3");
+    CHECK(press(rig.ui, rig.snapshot, kUsageTab).op == MonitorOp::None);
+
+    CHECK(press(rig.ui, rig.snapshot, kUsageEnter).op == MonitorOp::None);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "The address, netmask or gateway is not valid."), 1u);
+    CHECK(rig.view.find(MonitorAction::NetField, 1)->selected);
+    CHECK(!rig.view.find(MonitorAction::NetField, 0)->selected);
+}
+
+void escape_leaves_the_wifi_address_panel() {
+    Rig rig;
+    rig.open_network();
+    CHECK(press(rig.ui, rig.snapshot, kUsageI).op == MonitorOp::None);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "WIFI ADDRESS"), 1u);
+
+    CHECK(press(rig.ui, rig.snapshot, kUsageEscape).op == MonitorOp::None);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Network);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "WIFI ADDRESS"), 0u);
+    CHECK_EQ(parts_with_text(rig.view, "WIRED"), 1u);
+}
+
+void the_wifi_mode_button_leaves_the_edit() {
+    Rig rig;
+    rig.open_network();
+    CHECK(press(rig.ui, rig.snapshot, kUsageI).op == MonitorOp::None);
+    const MonitorRequest request = click(rig, MonitorAction::WifiMode);
+    CHECK(request.op == MonitorOp::SetNetwork);
+    CHECK_EQ(request.iface, 1u);
+    CHECK(request.net.mode == net::AddressMode::Automatic);
+
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "WIFI ADDRESS"), 0u);
+}
+
 void l_saves_the_log() {
     Rig rig;
     rig.open_network();
@@ -1086,6 +1186,11 @@ int main() {
     the_wifi_lines_are_shown();
     w_switches_wifi_off_and_on();
     i_switches_the_wifi_address_mode();
+    i_opens_the_wifi_address_panel();
+    the_wifi_address_starts_from_its_settings();
+    a_bad_wifi_netmask_is_refused();
+    escape_leaves_the_wifi_address_panel();
+    the_wifi_mode_button_leaves_the_edit();
     l_saves_the_log();
     wifi_without_a_card_is_disabled();
     wifi_choice_needs_a_ready_radio();
