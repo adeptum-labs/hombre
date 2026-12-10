@@ -2010,3 +2010,21 @@ check-net: image image-bios $(TEST_DISK)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --net --keys "$(NET_MANUAL_KEYS)" --absent "panic:" \
 	    "monitor: tab network" "monitor: network wired on manual" \
 	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --absent "panic:" "settings: kept in memory only"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --boot-usb --keys "$(NET_MANUAL_KEYS)" \
+	    --absent "panic:" "settings: none on the boot stick yet" \
+	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual" \
+	    "settings: saved to the boot stick, sequence 1"
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/net-stick-saved.img
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --boot-usb-file $(BUILD)/net-stick-saved.img \
+	    --absent "panic:" "settings: read from the boot stick, sequence 1" \
+	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual" \
+	    "net: wired gateway 10.0.2.2 answers"
+	mdir -i $(BUILD)/net-stick-saved.img@@1048576 ::/HOMBRE.CFG | grep -q 16384
+	$(BIOS_CHECK) --disk $(TEST_DISK) --net --boot-usb --keys "$(NET_MANUAL_KEYS)" \
+	    --absent "panic:" "settings: saved to the boot stick, sequence 1"
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/net-stick-saved-bios.img
+	$(BIOS_CHECK) --disk $(TEST_DISK) --net --boot-usb-file $(BUILD)/net-stick-saved-bios.img \
+	    --absent "panic:" "settings: read from the boot stick, sequence 1" \
+	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual"
+	rm -f $(BUILD)/net-stick-saved.img $(BUILD)/net-stick-saved-bios.img

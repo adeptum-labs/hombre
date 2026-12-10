@@ -23,7 +23,9 @@
 
 #pragma once
 
+#include "../common/block_cache.hpp"
 #include "../common/fat32_reader.hpp"
+#include "../common/fat_volumes.hpp"
 #include "../common/types.hpp"
 #include "../common/usb_volume_table.hpp"
 #include "disk.hpp"
@@ -91,5 +93,19 @@ bool usb_volume_exists(const char* name);
 // the reader's use of it. Its reads go to the USB stick, so this is never
 // called from an interrupt.
 Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMount& mount);
+
+// One volume of a stick found at boot, with what it takes to write to it.
+// The window writes through the stick's cache, and has no write function when
+// the stick cannot be written.
+struct UsbBootVolume {
+    BlockCache* cache = nullptr;
+    FatDiskWindow window{};
+    FatVolume volume{};
+};
+
+// Counts the volumes whose boot sector carries `serial`, among those of the
+// sticks that usb_volumes_find saw, and fills out with the first. Reads the
+// sticks.
+u32 usb_volumes_with_serial(u32 serial, UsbBootVolume& out);
 
 }

@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../common/boot_info.hpp"
 #include "../common/monitor_request.hpp"
 #include "../common/monitor_snapshot.hpp"
 #include "mmio.hpp"
@@ -36,8 +37,13 @@
 namespace hombre {
 
 // Finds the wired card, starts the stack in pages of its own and attaches the
-// card. Normal context on the boot CPU, once.
-void net_start(PhysAllocator& pages, MmioMapper& mmio);
+// card with the settings the boot stick holds. Normal context on the boot CPU,
+// once, after usb_volumes_find.
+void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio);
+
+// Saves settings the tick has put in force since the last call. Normal context,
+// where nothing else is using the disks, as it waits for the boot stick.
+void net_poll_save();
 
 // The boot CPU's tick: applies a waiting request, then polls the stack once,
 // when the stack runs and its lock is free; otherwise nothing.

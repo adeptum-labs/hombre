@@ -50,6 +50,7 @@ struct Stick {
     BlockCache* cache = nullptr;
     FatDiskWindow window{};
     UsbStickState state{};
+    bool writable = false;
 };
 
 constinit Stick sticks[kMaxUsbSticks]{};
@@ -67,6 +68,10 @@ constinit Fat32Reader scan_reader{};
 
 bool read_cached(void* ctx, u64 sector, u8* out) {
     return static_cast<BlockCache*>(ctx)->read(sector, out);
+}
+
+bool write_cached(void* ctx, u64 sector, const u8* data) {
+    return static_cast<BlockCache*>(ctx)->write(sector, data);
 }
 
 bool is_usb(const Disk& disk) {
@@ -103,6 +108,7 @@ Stick* take_slot(u32& index, const void* key, BlockCache* cache, const Disk& dis
         stick.key = key;
         stick.cache = cache;
         stick.window = FatDiskWindow{&read_cached, cache, disk.sectors, disk.lba_bytes};
+        stick.writable = !disk.read_only && cache->writable();
         stick.state.present = true;
         ++stick.state.generation;
         return &stick;
@@ -278,6 +284,29 @@ Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMoun
     }
     const Stick& stick = sticks[volume->stick];
     return usb_volume_mount_on(mount, stick.window, stick.state, volume->volume, reader);
+}
+
+u32 usb_volumes_with_serial(u32 serial, UsbBootVolume& out) {
+    u32 matches = 0;
+    for (u32 i = 0; i < table.count(); ++i) {
+        const UsbVolumeTable::Entry* entry = table.nth(i);
+        if (entry == nullptr) {
+            continue;
+        }
+        Stick& stick = sticks[entry->stick];
+        u32 found = 0;
+        if (fat_volume_mount(scan_reader, stick.window, entry->volume) != Fat32Error::Ok ||
+            !scan_reader.volume_serial(found) || found != serial) {
+            continue;
+        }
+        if (matches++ == 0) {
+            out = UsbBootVolume{stick.cache, stick.window, entry->volume};
+            if (stick.writable) {
+                out.window.write = &write_cached;
+            }
+        }
+    }
+    return matches;
 }
 
 }

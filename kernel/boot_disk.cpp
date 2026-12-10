@@ -1009,7 +1009,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     hard_volume_count = hard_count;
     // The sticks' FAT volumes, for the monitor to insert floppy images from.
     usb_volumes_find(hard_disks, kMaxHardDisks);
-    net_start(phys_pages, mmio);
+    net_start(info, phys_pages, mmio);
     bool hard_boot = false;
     i32 hard_boot_priority = 0;
     for (u32 i = 0; i < hard_count; ++i) {
@@ -1836,6 +1836,7 @@ void boot_disk_poll(Dos* dos) {
         return;
     }
     waiting_published = false;
+    net_poll_save();
     MonitorRequest request;
     if (take_request(request)) {
         // Browsing goes on beside an insert; another change replaces it.

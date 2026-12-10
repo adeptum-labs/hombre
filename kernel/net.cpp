@@ -23,9 +23,11 @@
 
 #include "net.hpp"
 
+#include "../common/net/net_settings.hpp"
 #include "../common/net/net_stack.hpp"
 #include "../common/net/port.hpp"
 #include "../common/serial.hpp"
+#include "boot_store.hpp"
 #include "clock.hpp"
 #include "monitor.hpp"
 #include "panic.hpp"
@@ -52,7 +54,23 @@ constinit bool request_waiting = false;
 constinit net::IfaceSettings requested{};
 constinit MonitorNetwork published{};
 
+// Settings in force that the boot stick does not hold yet, handed from the
+// tick to the disk poll, which may run on another CPU. The count is odd while
+// the tick writes, so a reader that sees it odd or changed tries again later.
+constinit u32 unsaved_seq = 0;
+constinit net::IfaceSettings unsaved{};
+constinit u32 saved_seq = 0;
+// The file's text as read, so that lines this kernel does not know are kept.
+constinit settings::Text stored_text{};
+
 constinit u64 random_state = 0;
+
+void hand_over_for_saving(const net::IfaceSettings& settings) {
+    __atomic_store_n(&unsaved_seq, unsaved_seq + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    unsaved = settings;
+    __atomic_store_n(&unsaved_seq, unsaved_seq + 1, __ATOMIC_RELEASE);
+}
 
 bool try_lock() {
     u32 free = 0;
@@ -107,7 +125,7 @@ void interrupts_back(u64 flags) {
 
 }
 
-void net_start(PhysAllocator& pages, MmioMapper& mmio) {
+void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
     PciAddress address{};
     if (!virtio_net_find(address) || !virtio_card.init(address, mmio, pages)) {
         serial::write("net: no wired card\n");
@@ -131,12 +149,16 @@ void net_start(PhysAllocator& pages, MmioMapper& mmio) {
     net::set_port_hooks(net::PortHooks{&clock_us, &random32, &stack_failed, &core_locked,
                                        &monitor_log});
 
+    boot_store_open(info, pages, stored_text);
+    net::NetSettings settings{};
+    net::load_settings(stored_text, settings);
+
     // The stack logs through the interrupt's queue, so the tick stays out
     // while the first lines go into it.
     const u64 flags = interrupts_off();
     if (try_lock()) {
         if (net::stack_init(pages.to_ptr(heap_phys), net::kLwipHeapBytes) &&
-            net::stack_attach(net::Iface::Wired, device, net::IfaceSettings{})) {
+            net::stack_attach(net::Iface::Wired, device, settings.wired)) {
             publish();
             __atomic_store_n(&running, true, __ATOMIC_RELEASE);
         }
@@ -152,10 +174,28 @@ void net_tick() {
     if (request_waiting) {
         request_waiting = false;
         net::stack_configure(net::Iface::Wired, requested);
+        hand_over_for_saving(net::stack_settings(net::Iface::Wired));
     }
     net::stack_poll();
     publish();
     unlock();
+}
+
+void net_poll_save() {
+    const u32 seq = __atomic_load_n(&unsaved_seq, __ATOMIC_ACQUIRE);
+    if (seq == saved_seq || (seq & 1) != 0) {
+        return;
+    }
+    const net::NetSettings settings{unsaved};
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&unsaved_seq, __ATOMIC_RELAXED) != seq) {
+        return;
+    }
+    saved_seq = seq;
+    if (boot_store_state() == BootStoreState::Stick &&
+        net::store_settings(settings, stored_text)) {
+        boot_store_save(stored_text);
+    }
 }
 
 bool net_quiesce() {
@@ -167,6 +207,8 @@ bool net_quiesce() {
 
 void net_snapshot(MonitorNetwork& out) {
     out = published;
+    out.saved_on_stick = boot_store_state() == BootStoreState::Stick;
+    out.save_failures = boot_store_failures();
 }
 
 void net_request(const MonitorRequest& request) {

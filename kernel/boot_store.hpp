@@ -1,0 +1,52 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "../common/boot_info.hpp"
+#include "../common/settings_store.hpp"
+#include "page_alloc.hpp"
+
+// HOMBRE.CFG on the stick the machine booted from. Where that stick is not
+// found, or cannot be written, settings last until the machine is switched
+// off.
+
+namespace hombre {
+
+enum class BootStoreState : u8 { Memory, Stick };
+
+// Finds the boot volume by info's serial and reads HOMBRE.CFG into text when
+// it holds a valid slot; text is left alone otherwise. Logs one "settings:"
+// line. Normal context, once, after usb_volumes_find.
+BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, settings::Text& text);
+
+// Writes text as the file's next slot, making HOMBRE.CFG first when it is
+// missing, and flushes. Normal context only, as it waits for the stick.
+// False, logged and counted, when it fails.
+bool boot_store_save(const settings::Text& text);
+
+// Both may be called from an interrupt.
+BootStoreState boot_store_state();
+u32 boot_store_failures();
+
+}
