@@ -26,6 +26,7 @@
 #include "log.hpp"
 #include "m68k_decode.hpp"
 #include "m68k_idle.hpp"
+#include "m68k_ops020.hpp"
 #include "x86_emit.hpp"
 
 namespace hombre::m68k {
@@ -791,6 +792,40 @@ u32 helper_divide(CpuState* cpu, u32 divisor, u32 kind, u32 next_pc) {
     return 0;
 }
 
+// MULL: the 32-bit product into Dl, or the 64-bit one into Dh:Dl, with the
+// CCR the operation sets.
+u32 helper_mul_long(CpuState* cpu, u32 source, u32 spec) {
+    const MulDivSpec s = muldiv_spec(static_cast<u16>(spec));
+    const MulLong result = mul_long(source, cpu->d[s.low], s.is_signed, s.wide, cpu->sr & 0x1F);
+    cpu->d[s.low] = result.low;
+    if (s.wide) {
+        cpu->d[s.high] = result.high;
+    }
+    set_ccr(cpu, result.ccr);
+    return 0;
+}
+
+// DIVL: the quotient into Dq and, in the wide form or when Dr names another
+// register, the remainder into Dr. Division by zero ends the run.
+u32 helper_div_long(CpuState* cpu, u32 divisor, u32 spec, u32 next_pc) {
+    const MulDivSpec s = muldiv_spec(static_cast<u16>(spec));
+    const DivLong result =
+        div_long(divisor, cpu->d[s.low], cpu->d[s.high], s.is_signed, s.wide, cpu->sr & 0x1F);
+    if (result.zero) {
+        set_ccr(cpu, result.ccr);
+        return take_exception(cpu, ExitReason::DivideByZero, 5, next_pc);
+    }
+    set_ccr(cpu, result.ccr);
+    if (result.overflow) {
+        return 0;
+    }
+    cpu->d[s.low] = result.quotient;
+    if (s.wide || s.low != s.high) {
+        cpu->d[s.high] = result.remainder;
+    }
+    return 0;
+}
+
 // CHK: the run ends when the word in D[reg] is below 0 (N set) or above
 // the bound (N cleared).
 u32 helper_chk(CpuState* cpu, u32 bound, u32 reg, u32 next_pc) {
@@ -1194,6 +1229,12 @@ private:
         logic_flags(RDI, Size::Long);
     }
 
+    void multiply_long(const Insn& in) {
+        read(in.src, Size::Long, RSI, src_pc_);
+        e_.mov_ri(RDX, in.extra[0], 32);
+        call_helper(helper_address(helper_mul_long));
+    }
+
     // ASL, ASR, LSL, LSR, ROL and ROR of a register (count 1-8 or Dn modulo
     // 64) or of a memory word (count 1). The shifts run on 64-bit registers
     // so every count up to 63 gives the 68000 result: left shifts with the
@@ -1575,6 +1616,15 @@ private:
         leave_if_stopped();
     }
 
+    void divide_long(const Insn& in) {
+        exception_site();
+        read(in.src, Size::Long, RSI, src_pc_);
+        e_.mov_ri(RDX, in.extra[0], 32);
+        e_.mov_ri(RCX, next_, 32);
+        call_helper(helper_address(helper_div_long));
+        leave_if_stopped();
+    }
+
     void check(const Insn& in) {
         exception_site();
         read(in.src, in.size, RSI, src_pc_);
@@ -1803,6 +1853,9 @@ bool Translator::insn(const Insn& in, u32 pc) {
     case Op::MULS:
         multiply(in, true);
         return false;
+    case Op::MULL:
+        multiply_long(in);
+        return false;
 
     case Op::ASL:
     case Op::ASR:
@@ -1899,6 +1952,9 @@ bool Translator::insn(const Insn& in, u32 pc) {
     case Op::DIVU:
     case Op::DIVS:
         divide(in);
+        return false;
+    case Op::DIVL:
+        divide_long(in);
         return false;
     case Op::CHK:
         check(in);

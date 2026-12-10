@@ -605,6 +605,73 @@ void chk_long() {
     }
 }
 
+void multiply_and_divide_long() {
+    {
+        Rig020 r;
+        r.program(kCode, {0x4C3C, 0x1402, 0x0000, 0x0003});  // mulu.l #3,d2:d1
+        r.cpu().d[1] = 0x80000000;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[1], 0x80000000u);
+        CHECK_EQ(r.cpu().d[2], 1u);
+        CHECK_EQ(r.cpu().sr, 0x2000u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4C01, 0x2800});  // muls.l d1,d2
+        r.cpu().d[1] = 0xFFFFFFFE;
+        r.cpu().d[2] = 3;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[2], 0xFFFFFFFAu);
+        CHECK_EQ(r.cpu().sr, 0x2008u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4C7C, 0x1801, 0xFFFF, 0xFFFF});  // divs.l #-1,d1
+        r.cpu().d[1] = 0x80000000;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[1], 0x80000000u);
+        CHECK_EQ(r.cpu().sr, 0x2002u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4C7C, 0x1001, 0x0000, 0x0000});  // divu.l #0,d1
+        CHECK_EQ(r.go(), ExitReason::DivideByZero);
+        CHECK_EQ(r.cpu().trap_number, 5u);
+        CHECK_EQ(r.cpu().pc, kCode + 8);
+        CHECK_EQ(r.cpu().insn_pc, kCode);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4C41, 0x2003});  // divul.l d1,d3:d2
+        r.cpu().d[2] = 100;
+        r.cpu().d[1] = 7;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[2], 14u);
+        CHECK_EQ(r.cpu().d[3], 2u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4C41, 0x2C03});  // divs.l d1,d3:d2
+        r.cpu().d[3] = 0xFFFFFFFF;
+        r.cpu().d[2] = 0xFFFFFFF0;
+        r.cpu().d[1] = 4;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[2], 0xFFFFFFFCu);
+        CHECK_EQ(r.cpu().d[3], 0u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4C41, 0x2002});  // divu.l d1,d2
+        r.cpu().d[2] = 100;
+        r.cpu().d[1] = 7;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[2], 14u);
+    }
+}
+
 }
 
 void trapcc() {
@@ -672,5 +739,6 @@ int main() {
     link_long();
     rtd_pops_its_arguments();
     chk_long();
+    multiply_and_divide_long();
     return check::finish("test_m68k_jit020");
 }

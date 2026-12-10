@@ -47,7 +47,8 @@ namespace {
 // The groups the translator handles.
 constexpr const char* kGroups[] = {"harness", "ea_brief", "ea_full", "ea_indirect",
                                    "misaligned", "bcc_long", "extb", "move_ccr",
-                                   "tst_cmpi", "link_rtd", "chk_long", "trapcc"};
+                                   "tst_cmpi", "link_rtd", "chk_long", "trapcc",
+                                   "mull", "divl"};
 
 // Where the recorded instructions lay.
 constexpr u32 kAt = 0x10000;
@@ -107,6 +108,24 @@ Window read_window(std::istringstream& in) {
     return w;
 }
 
+// A signed DIVS.L of a 64-bit dividend by a data register whose quotient
+// takes more than 32 bits. FS-UAE misses that overflow, writing 0 to Dq with
+// V clear, where the manual sets V and leaves both registers alone.
+bool quotient_beyond_32_bits(const Case& c) {
+    if (c.code.size() < 2 || (c.code[0] & 0xFFF8) != 0x4C40 || (c.code[1] & 0x0C00) != 0x0C00) {
+        return false;
+    }
+    const u32 divisor = c.init.d[c.code[0] & 7];
+    const u64 dividend = (static_cast<u64>(c.init.d[c.code[1] & 7]) << 32) |
+                         c.init.d[(c.code[1] >> 12) & 7];
+    if (divisor == 0) {
+        return false;
+    }
+    const u64 magnitude = (dividend >> 63) != 0 ? 0 - dividend : dividend;
+    const u32 by = (divisor >> 31) != 0 ? 0 - divisor : divisor;
+    return magnitude / by >= (u64{1} << 32);
+}
+
 std::vector<Case> read_group(const std::string& path) {
     std::ifstream file(path);
     std::vector<Case> cases;
@@ -141,6 +160,11 @@ std::vector<Case> read_group(const std::string& path) {
         } else if (key == "undef") {
             c.undefined = hex(in);
         } else if (key == "end") {
+            if (quotient_beyond_32_bits(c)) {
+                c.final = c.init;
+                c.final.sr = (c.init.sr & ~1u) | 2;  // V set, C clear
+                c.undefined = 0x0C;                  // N and Z
+            }
             cases.push_back(c);
         }
     }
