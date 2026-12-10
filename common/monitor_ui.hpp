@@ -27,6 +27,7 @@
 #include "format.hpp"
 #include "hid_keyboard.hpp"
 #include "libs/chrome.hpp"
+#include "monitor_network.hpp"
 #include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_view.hpp"
@@ -41,7 +42,7 @@ class MonitorUi {
 public:
     static constexpr u32 kPathBytes = 256;
 
-    enum class Tab : u8 { Monitor, Settings };
+    enum class Tab : u8 { Monitor, Settings, Network };
 
     void reset();
     MonitorRequest key_report(const u8 report[8], const MonitorSnapshot& snapshot);
@@ -114,8 +115,9 @@ private:
     static constexpr u64 kDoubleClickUs = 500000;
     // The tabs at the right of the title bar and the warning laid over the
     // last rows of the list.
-    static constexpr Rect kTabBox[2] = {{419, 12, 542, 24}, {543, 12, 626, 24}};
-    static constexpr const char* kTabText[2] = {"System Monitor", "Settings"};
+    static constexpr Rect kTabBox[3] = {{343, 12, 466, 24}, {467, 12, 550, 24},
+                                        {551, 12, 626, 24}};
+    static constexpr const char* kTabText[3] = {"System Monitor", "Settings", "Network"};
     static constexpr Rect kNoticeBox{110, 299, 529, 319};
     static constexpr u64 kNoticeUs = 10000000;
     // The Settings tab: four previews of 132 x 84 with a button each.
@@ -335,9 +337,11 @@ private:
     static MonitorRequest task_request(MonitorOp op, u32 slot, u32 task_addr);
     static MonitorRequest drive_request(MonitorOp op, u32 drive);
     static MonitorRequest path_request(MonitorOp op, u32 drive, const char* path);
+    static NetworkPage::Key page_key(KeyCode code);
 
     void sync(const MonitorSnapshot& snapshot);
     MonitorRequest handle_key(const Key& key, const MonitorSnapshot& snapshot);
+    MonitorRequest handle_network(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest handle_main(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest handle_browser(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest finish_confirm(const Key& key);
@@ -371,6 +375,7 @@ private:
                               bool right = false);
     void add_tabs(MonitorView& view);
     void layout_settings(MonitorView& view, const MonitorSnapshot& snapshot);
+    void layout_network(MonitorView& view, const MonitorSnapshot& snapshot);
     void mark_pressed(MonitorView& view) const;
     bool notice_showing(const MonitorSnapshot& snapshot) const;
     void dismiss_notice(const MonitorSnapshot& snapshot);
@@ -432,6 +437,7 @@ private:
     u32 click_key_ = 0;
     u64 click_us_ = 0;
     Tab tab_ = Tab::Monitor;
+    NetworkPage network_;
     MonitorTheme theme_ = chrome::kDefaultTheme;
     PreviewPages pages_{chrome::kThemeCount};
     u32 preview_first_ = 0;
@@ -449,6 +455,7 @@ private:
 inline void MonitorUi::reset() {
     decoder_.reset();
     tab_ = Tab::Monitor;
+    network_.reset();
     mode_ = Mode::Main;
     focus_ = Focus::Tasks;
     confirm_ = Confirm::None;
@@ -808,7 +815,43 @@ inline MonitorRequest MonitorUi::key_report(const u8 report[8],
     return MonitorRequest{};
 }
 
+inline NetworkPage::Key MonitorUi::page_key(KeyCode code) {
+    switch (code) {
+    case KeyCode::Up:
+        return NetworkPage::Key::Up;
+    case KeyCode::Down:
+        return NetworkPage::Key::Down;
+    case KeyCode::Tab:
+        return NetworkPage::Key::Tab;
+    case KeyCode::Enter:
+        return NetworkPage::Key::Enter;
+    case KeyCode::Escape:
+        return NetworkPage::Key::Escape;
+    case KeyCode::Backspace:
+        return NetworkPage::Key::Backspace;
+    case KeyCode::Left:
+    case KeyCode::Right:
+    case KeyCode::Character:
+        return NetworkPage::Key::Character;
+    }
+    return NetworkPage::Key::Character;
+}
+
+inline MonitorRequest MonitorUi::handle_network(const Key& key,
+                                                const MonitorSnapshot& snapshot) {
+    MonitorRequest request{};
+    if (network_.key(page_key(key.code), key.ch, snapshot, request) ==
+        NetworkPage::Result::Leave) {
+        tab_ = Tab::Monitor;
+    }
+    return request;
+}
+
 inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapshot& snapshot) {
+    // A field takes every key, so that digits are typed rather than pick tabs.
+    if (tab_ == Tab::Network && network_.editing()) {
+        return handle_network(key, snapshot);
+    }
     if (key.code == KeyCode::Character) {
         if (key.ch == '1') {
             tab_ = Tab::Monitor;
@@ -818,12 +861,19 @@ inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapsho
             tab_ = Tab::Settings;
             return MonitorRequest{};
         }
+        if (key.ch == '3') {
+            tab_ = Tab::Network;
+            return MonitorRequest{};
+        }
         if (key.ch == 't') {
             return theme_request(snapshot, pages_.step(static_cast<u32>(theme_), true));
         }
         if (key.ch == 'T') {
             return theme_request(snapshot, pages_.step(static_cast<u32>(theme_), false));
         }
+    }
+    if (tab_ == Tab::Network) {
+        return handle_network(key, snapshot);
     }
     if (tab_ == Tab::Settings) {
         switch (key.code) {
@@ -1218,9 +1268,9 @@ inline void MonitorUi::add_text_part(MonitorView& view, const Rect& box, const c
     }
 }
 
-// The two tabs at the right of the title bar.
+// The tabs at the right of the title bar.
 inline void MonitorUi::add_tabs(MonitorView& view) {
-    for (u32 i = 0; i < 2; ++i) {
+    for (u32 i = 0; i < 3; ++i) {
         if (MonitorPart* part = add_part(view, MonitorPartKind::Tab, kTabBox[i])) {
             part->action = MonitorAction::Tab;
             part->index = static_cast<u16>(i);
@@ -1289,6 +1339,23 @@ inline void MonitorUi::layout_settings(MonitorView& view, const MonitorSnapshot&
             copy_into(part->text, "Theme cannot be saved: ENVARC: is not available");
         }
     }
+}
+
+// The Network tab: the wired page, then the tabs.
+inline void MonitorUi::layout_network(MonitorView& view, const MonitorSnapshot& snapshot) {
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
+        copy_into(part->text, "System Monitor");
+    }
+    const Rect close = chrome::close_button_box();
+    const Rect window = window_box();
+    if (MonitorPart* part =
+            add_part(view, MonitorPartKind::Button,
+                     Rect{window.x0 + close.x0, window.y0 + close.y0, window.x0 + close.x1,
+                          window.y0 + close.y1})) {
+        part->action = MonitorAction::Close;
+    }
+    network_.layout(view, snapshot);
+    add_tabs(view);
 }
 
 inline bool MonitorUi::notice_showing(const MonitorSnapshot& snapshot) const {
@@ -1519,6 +1586,11 @@ inline void MonitorUi::layout(const MonitorSnapshot& snapshot, MonitorView& view
     }
     if (tab_ == Tab::Settings) {
         layout_settings(view, snapshot);
+        mark_pressed(view);
+        return;
+    }
+    if (tab_ == Tab::Network) {
+        layout_network(view, snapshot);
         mark_pressed(view);
         return;
     }
@@ -1966,7 +2038,10 @@ inline MonitorRequest MonitorUi::mouse_press(const MonitorMouse& mouse_state,
     scroll_drag_ = false;
     volume_drag_ = false;
     const MonitorPart* part = view.at(mouse_state.x, mouse_state.y);
-    if (part == nullptr || part->disabled) {
+    // A field is drawn disabled until it is edited, and a click on it starts
+    // the editing.
+    if (part == nullptr ||
+        (part->disabled && part->action != MonitorAction::NetField)) {
         click_valid_ = false;
         return MonitorRequest{};
     }
@@ -2137,8 +2212,9 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     press_action_ = MonitorAction::None;
     press_index_ = 0;
     const MonitorPart* part = view.at(mouse_state.x, mouse_state.y);
-    if (part == nullptr || part->disabled || part->action != action || part->index != index ||
-        part->kind != kind) {
+    if (part == nullptr ||
+        (part->disabled && action != MonitorAction::NetField) ||
+        part->action != action || part->index != index || part->kind != kind) {
         return MonitorRequest{};
     }
     switch (action) {
@@ -2189,10 +2265,18 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         dismiss_notice(snapshot);
         return MonitorRequest{};
     case MonitorAction::Tab:
-        if (index < 2) {
+        if (index < 3) {
             tab_ = static_cast<Tab>(index);
         }
         return MonitorRequest{};
+    case MonitorAction::NetToggle:
+    case MonitorAction::NetMode:
+    case MonitorAction::NetField:
+    case MonitorAction::NetApply: {
+        MonitorRequest request{};
+        network_.click(action, index, snapshot, request);
+        return request;
+    }
     default:
         return MonitorRequest{};
     }

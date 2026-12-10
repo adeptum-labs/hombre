@@ -551,7 +551,8 @@ void relayout() {
     ui.layout(snapshot, view);
     if (ui.tab() != last_tab) {
         last_tab = ui.tab();
-        log_text(last_tab == MonitorUi::Tab::Settings ? "monitor: tab settings"
+        log_text(last_tab == MonitorUi::Tab::Settings  ? "monitor: tab settings"
+                 : last_tab == MonitorUi::Tab::Network ? "monitor: tab network"
                                                        : "monitor: tab monitor");
     }
     repaint = true;

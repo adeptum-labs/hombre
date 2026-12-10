@@ -161,25 +161,32 @@ const MonitorPart* find_kind(const MonitorView& view, MonitorPartKind kind) {
     return nullptr;
 }
 
-void the_monitor_opens_on_the_first_tab_with_two_tabs() {
+void the_monitor_opens_on_the_first_tab_with_three_tabs() {
     Rig rig;
     rig.layout();
     CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
     CHECK(rig.view.theme == theme_id(0));
     const MonitorPart* first = rig.tab_part(0);
     const MonitorPart* second = rig.tab_part(1);
-    CHECK(first != nullptr && second != nullptr);
+    const MonitorPart* third = rig.tab_part(2);
+    CHECK(first != nullptr && second != nullptr && third != nullptr);
     CHECK(first->kind == MonitorPartKind::Tab);
     CHECK(second->kind == MonitorPartKind::Tab);
-    CHECK_EQ(first->box.x0, 419);
+    CHECK(third->kind == MonitorPartKind::Tab);
+    CHECK_EQ(first->box.x0, 343);
     CHECK_EQ(first->box.y0, 12);
-    CHECK_EQ(first->box.x1, 542);
+    CHECK_EQ(first->box.x1, 466);
     CHECK_EQ(first->box.y1, 24);
-    CHECK_EQ(second->box.x0, 543);
-    CHECK_EQ(second->box.x1, 626);
+    CHECK_EQ(second->box.x0, 467);
+    CHECK_EQ(second->box.x1, 550);
+    CHECK_EQ(second->box.y1, 24);
+    CHECK_EQ(third->box.x0, 551);
+    CHECK_EQ(third->box.x1, 626);
+    CHECK_EQ(third->box.y1, 24);
     CHECK(std::string(first->text) == "System Monitor");
     CHECK(std::string(second->text) == "Settings");
-    CHECK(first->selected && !second->selected);
+    CHECK(std::string(third->text) == "Network");
+    CHECK(first->selected && !second->selected && !third->selected);
 
     rig.open_settings();
     CHECK(rig.ui.tab() == MonitorUi::Tab::Settings);
@@ -584,7 +591,11 @@ void the_shipped_themes_paint_their_backdrops_bars_and_tabs() {
                        : theme == MonitorTheme::Workbench31 ? 0
                        : theme == MonitorTheme::OS4    ? chrome::kActiveBar0
                                                             : chrome::kInactiveBar5;
-        CHECK_EQ(pen_at(pens, 422, 17), tab);
+        const MonitorPart* tab_part = rig.view.find(MonitorAction::Tab, 0);
+        CHECK(tab_part != nullptr);
+        if (tab_part != nullptr) {
+            CHECK_EQ(pen_at(pens, tab_part->box.x0 + 3, tab_part->box.y0 + 5), tab);
+        }
 
         const u8 gauge = theme == MonitorTheme::Hombre       ? chrome::kInactiveBar0
                          : theme == MonitorTheme::Workbench31 ? 0
@@ -887,22 +898,22 @@ struct FrameGolden {
 };
 
 const FrameGolden kFrameGoldens[] = {
-    {"hombre", "monitor", false, 0x4f6b747e, 0x4c368531},
-    {"hombre", "monitor", true, 0x4f6b747e, 0x8e2e4287},
-    {"hombre", "settings", false, 0x12b62c01, 0x4c368531},
-    {"hombre", "settings", true, 0xc0780de5, 0x8e2e4287},
-    {"workbench31", "monitor", false, 0x16105e21, 0x90b1a545},
-    {"workbench31", "monitor", true, 0x16105e21, 0xc6758e5d},
-    {"workbench31", "settings", false, 0xcf375cbc, 0x90b1a545},
-    {"workbench31", "settings", true, 0x726c0f6a, 0xc6758e5d},
-    {"os4", "monitor", false, 0xcd9ce96b, 0xec87ba04},
-    {"os4", "monitor", true, 0xa47d3e53, 0xc20b1940},
-    {"os4", "settings", false, 0x47b8ef2f, 0xec87ba04},
-    {"os4", "settings", true, 0x0b6bfaa2, 0xc20b1940},
-    {"elementary", "monitor", false, 0xee779a52, 0xaa7e9c3c},
-    {"elementary", "monitor", true, 0x2a24daed, 0x64784d7e},
-    {"elementary", "settings", false, 0x29db131c, 0xaa7e9c3c},
-    {"elementary", "settings", true, 0x96d53137, 0x64784d7e},
+    {"hombre", "monitor", false, 0x8ee5743e, 0x4c368531},
+    {"hombre", "monitor", true, 0x8ee5743e, 0x8e2e4287},
+    {"hombre", "settings", false, 0x2b1b46e9, 0x4c368531},
+    {"hombre", "settings", true, 0x14cfdb0d, 0x8e2e4287},
+    {"workbench31", "monitor", false, 0xd787d65b, 0x90b1a545},
+    {"workbench31", "monitor", true, 0xd787d65b, 0xc6758e5d},
+    {"workbench31", "settings", false, 0x71c8e232, 0x90b1a545},
+    {"workbench31", "settings", true, 0x1857915c, 0xc6758e5d},
+    {"os4", "monitor", false, 0x694ce17d, 0xec87ba04},
+    {"os4", "monitor", true, 0x77c7f59b, 0xc20b1940},
+    {"os4", "settings", false, 0x21c23485, 0xec87ba04},
+    {"os4", "settings", true, 0x70af4656, 0xc20b1940},
+    {"elementary", "monitor", false, 0x1f58fedb, 0xaa7e9c3c},
+    {"elementary", "monitor", true, 0xb622b91b, 0x64784d7e},
+    {"elementary", "settings", false, 0x192a4b44, 0xaa7e9c3c},
+    {"elementary", "settings", true, 0x23df32d4, 0x64784d7e},
 };
 
 // The page buttons and their number are all that more themes add to a
@@ -966,7 +977,7 @@ void the_monitor_frames_of_every_shipped_theme_keep_their_pixels_and_palettes() 
 }
 
 int main() {
-    the_monitor_opens_on_the_first_tab_with_two_tabs();
+    the_monitor_opens_on_the_first_tab_with_three_tabs();
     t_and_T_pick_the_next_and_previous_theme();
     a_click_on_a_tab_opens_it();
     a_preview_picks_a_theme_and_a_drag_off_does_nothing();

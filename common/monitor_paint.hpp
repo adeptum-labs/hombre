@@ -524,8 +524,8 @@ inline void paint_tab(const chrome::Surface& surface, const MonitorPart& part,
     const chrome::TabState state = part.selected ? chrome::TabState::Current
                                   : part.pressed ? chrome::TabState::Pressed
                                                  : chrome::TabState::Other;
-    const chrome::Tab tab{box, part.index == 0 ? b.x1 + 1 : b.x1, state, part.index == 0,
-                          part.index == 1};
+    const chrome::Tab tab{box, part.index < 2 ? b.x1 + 1 : b.x1, state, part.index == 0,
+                          part.index == 2};
     const chrome::TabPens pens{2, 1, 0, 3, 0, false};
     chrome::paint_tab(surface, look, skin, pens, tab, chrome::ElAa{true, 9});
     const chrome::Metrics metrics = skin == chrome::Skin::Hombre || skin == chrome::Skin::Classic
