@@ -11824,6 +11824,29 @@ void strg_store_text(Bus& b, u32 data, CharAt reads) {
     b.w16(info + ndk::si_DispPos, 0);
 }
 
+// NumChars from the text the buffer holds, up to its zero and at most
+// MaxChars - 1 bytes, as a program may write the text there itself; the
+// cursor and the display position stay within it.
+void strg_count_text(Bus& b, u32 info) {
+    const u32 buffer = b.r32(info + ndk::si_Buffer);
+    const u32 max = b.r16(info + ndk::si_MaxChars);
+    const u32 room = max > 0 ? max - 1 : 0;
+    u32 length = 0;
+    while (buffer != 0 && length < room && b.r8(buffer + length) != 0 && b.ok()) {
+        ++length;
+    }
+    if (!b.ok()) {
+        return;
+    }
+    b.w16(info + ndk::si_NumChars, length);
+    if (b.r16(info + ndk::si_BufferPos) > length) {
+        b.w16(info + ndk::si_BufferPos, length);
+    }
+    if (b.r16(info + ndk::si_DispPos) > length) {
+        b.w16(info + ndk::si_DispPos, length);
+    }
+}
+
 }
 
 void Intuition::assign_strg_buffer(Bus& b, u32 data, u32 field, u32 bytes_at, u32 owns,
@@ -11931,6 +11954,7 @@ u32 Intuition::set_strg_attrs(Bus& b, u32 gadget, u32 data, u32 tags, bool initi
                                    kStrgOwnsBuffer, value, true);
                 changed |= b.r32(info + ndk::si_Buffer) != old;
             }
+            strg_count_text(b, info);
             break;
         case ndk::STRINGA_UndoBuffer:
             if (!initial) {
@@ -12128,6 +12152,7 @@ u32 Intuition::strg_dispatch(u32 cl, u32 object, u32 msg) {
         free_strg_buffers(b, data);
         return boopsi_.call_super(cl, object, msg);
     case ndk::GM_RENDER:
+        strg_count_text(b, info);
         strg_render(b, object, data, b.r32(msg + 4), b.r32(msg + 8));
         return 0;
     case ndk::GM_HITTEST: {
@@ -12653,6 +12678,7 @@ u32 Intuition::strg_go_active(Bus& b, u32 object, u32 data, u32 msg) {
         !window_open(window)) {
         return ndk::GMR_NOREUSE;
     }
+    strg_count_text(b, si);
     const u32 buffer = b.r32(si + ndk::si_Buffer);
     const u32 undo = b.r32(si + ndk::si_UndoBuffer);
     const u32 count = b.r16(si + ndk::si_NumChars);

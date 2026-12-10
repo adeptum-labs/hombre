@@ -1041,6 +1041,52 @@ void an_integer_strgclass_ends_with_its_number() {
     }
 }
 
+// A buffer given with text in it holds that text: NumChars counts it, at
+// most MaxChars - 1 bytes, and the keys add to it.
+void strgclass_counts_the_text_its_buffer_holds() {
+    GfxRig r;
+    KeymapLibrary keymaps;
+    CHECK(keymaps.init(r.machine, r.exec));
+    r.intuition.set_keymap_library(&keymaps);
+    const u32 window = open_window(r, IDCMP_GADGETUP);
+    const u32 text = kData + 0x2000;
+    r.str(text, "hey");
+    const u32 gadget = make_string(r, 20, 1, {{STRINGA_MaxChars, 10}, {STRINGA_Buffer, text}});
+    const u32 si = r.get32(gadget + gg_SpecialInfo);
+    CHECK_EQ(r.get16(si + si_NumChars), 3u);
+    add_gadget(r, window, gadget);
+    r.cpu().a[0] = gadget;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    CHECK(r.result(Base::Intuition, intuition_lvo::ActivateGadget) != 0);
+    tap(r, kKeyA);
+    CHECK(text_of(r, gadget) == "heya");
+    tap(r, kKeyReturn);
+
+    // Another buffer: its text, the cursor and display position within it.
+    const u32 other = kData + 0x2100;
+    r.str(other, "abcdefghijklmn");
+    r.put16(si + si_BufferPos, 4);
+    r.put16(si + si_DispPos, 2);
+    Boopsi& bo = r.intuition.boopsi();
+    bo.set_attrs(gadget, r.tags(kTagList, {{STRINGA_Buffer, other}, {TAG_DONE, 0}}), 0);
+    CHECK_EQ(r.get16(si + si_NumChars), 9u);
+    r.str(other, "ab");
+    bo.set_attrs(gadget, r.tags(kTagList, {{STRINGA_Buffer, other}, {TAG_DONE, 0}}), 0);
+    CHECK_EQ(r.get16(si + si_NumChars), 2u);
+    CHECK_EQ(r.get16(si + si_BufferPos), 2u);
+    CHECK_EQ(r.get16(si + si_DispPos), 2u);
+
+    // Text the program writes there itself counts once the gadget is drawn.
+    r.str(other, "abcd");
+    r.cpu().a[0] = gadget;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
+    CHECK_EQ(r.get16(si + si_NumChars), 4u);
+}
+
 // Tab ends the editing and goes on to the next gadget of the tab cycle,
 // Shift-Tab back to the one before; Esc puts back the text it had, and a
 // click outside ends the editing for the click to go on, both without a
@@ -1811,6 +1857,7 @@ int main() {
     a_strgclass_subclass_reaches_the_same_string_info();
     strgclass_edits_its_text_with_keys();
     an_integer_strgclass_ends_with_its_number();
+    strgclass_counts_the_text_its_buffer_holds();
     strgclass_tab_cycles_and_esc_and_clicks_end_it();
     a_gadget_is_laid_out_before_it_is_drawn_and_once_per_resize();
     a_68000_model_subclass_sees_the_loop_during_a_broadcast();
