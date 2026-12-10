@@ -39,7 +39,8 @@ bool stack_attach(Iface iface, const NetDevice& device, const IfaceSettings& set
 // On or off, automatic or manual; takes effect at once and logs.
 void stack_configure(Iface iface, const IfaceSettings& settings);
 // Per interface with a card: service, at most kFramesPerPoll frames in, then lwIP's
-// timers and the gateway check. Never waits.
+// timers and the gateway check. Never waits. The default route is wired while it
+// is up with an address, then WiFi.
 void stack_poll();
 void stack_status(IfaceStatus (&out)[kIfaceCount]);
 IfaceSettings stack_settings(Iface iface);

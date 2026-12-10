@@ -186,6 +186,11 @@ void log_gateway_answer(Iface iface, u32 gateway, const u8 (&mac)[kMacBytes]) {
     line.add(" answers from ").mac(mac).send();
 }
 
+void log_default(Iface iface) {
+    Line line;
+    line.add("net: default route via ").add(iface_name(iface)).send();
+}
+
 err_t transmit_frame(struct netif* netif, struct pbuf* p) {
     auto& slot = *static_cast<Slot*>(netif->state);
     const u32 bytes = p->tot_len;
@@ -210,6 +215,13 @@ err_t prepare_netif(struct netif* netif) {
     netif->linkoutput = &transmit_frame;
     netif_set_hostname(netif, "hombre");
     return ERR_OK;
+}
+
+// DHCP names the server itself when a lease arrives.
+void use_slot_dns(const Slot& slot) {
+    if (slot.settings.mode != AddressMode::Manual) return;
+    const ip_addr_t dns = to_lwip(slot.settings.dns);
+    dns_setserver(0, &dns);
 }
 
 void apply_settings(Slot& slot, Iface iface) {
@@ -239,9 +251,8 @@ void apply_settings(Slot& slot, Iface iface) {
     const ip4_addr_t netmask = to_lwip(settings.netmask);
     const ip4_addr_t gateway = to_lwip(settings.gateway);
     netif_set_addr(&slot.netif, &address, &netmask, &gateway);
-    const ip_addr_t dns = to_lwip(settings.dns);
-    dns_setserver(0, &dns);
     netif_set_up(&slot.netif);
+    if (netif_default == &slot.netif) use_slot_dns(slot);
 }
 
 IfaceState state_of(Slot& slot) {
@@ -250,6 +261,20 @@ IfaceState state_of(Slot& slot) {
     if (!slot.link.up) return IfaceState::NoLink;
     if (netif_ip4_addr(&slot.netif)->addr == 0) return IfaceState::Configuring;
     return IfaceState::Up;
+}
+
+// Wired has the first claim on the default route, then WiFi. When neither
+// can carry traffic the default stays where it is.
+void update_default() {
+    for (u32 i = 0; i < kIfaceCount; ++i) {
+        auto& slot = slots[i];
+        if (state_of(slot) != IfaceState::Up) continue;
+        if (netif_default == &slot.netif) return;
+        netif_set_default(&slot.netif);
+        use_slot_dns(slot);
+        log_default(static_cast<Iface>(i));
+        return;
+    }
 }
 
 void service_slot(Slot& slot, Iface iface) {
@@ -364,7 +389,7 @@ bool stack_attach(Iface iface, const NetDevice& device, const IfaceSettings& set
     if (netif_add(&slot.netif, &any, &any, &any, &slot, &prepare_netif, &netif_input) == nullptr)
         return false;
     slot.attached = true;
-    if (iface == Iface::Wired) netif_set_default(&slot.netif);
+    update_default();
     Line line;
     line.add("net: ").add(iface_name(iface)).add(" card ").add(slot.card).add(" ");
     line.mac(device.mac).send();
@@ -394,7 +419,9 @@ void stack_poll() {
     netif_poll_all();
     const u64 now = now_ms();
     for (u32 i = 0; i < kIfaceCount; ++i) {
-        if (slots[i].attached) update_slot(slots[i], static_cast<Iface>(i), now);
+        if (!slots[i].attached) continue;
+        update_slot(slots[i], static_cast<Iface>(i), now);
+        update_default();
     }
 }
 

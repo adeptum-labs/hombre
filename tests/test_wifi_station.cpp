@@ -27,6 +27,7 @@
 #include "crypto/pbkdf2.hpp"
 #include "crypto/wipe.hpp"
 #include "net/net_types.hpp"
+#include "net/wifi_device.hpp"
 #include "net/wifi_frames.hpp"
 #include "net/wifi_radio.hpp"
 #include "net/wifi_sim.hpp"
@@ -797,6 +798,39 @@ void switching_off_sends_nothing_more() {
     delete rig;
 }
 
+void a_wifi_device_carries_ethernet() {
+    Rig* rig = connected_wpa2_rig();
+    ApSim& ap = rig->aps[0];
+    WifiDevice wifi;
+    wifi.bind(rig->station, g_inner);
+    NetDevice device = wifi.device();
+    CHECK(device.ctx != nullptr);
+    CHECK(device.kind == LinkKind::Wireless);
+    CHECK(std::string(device.name) == "sim-radio");
+    CHECK(same(device.mac, kOwn, kMacBytes));
+
+    u8 eth[64];
+    const u32 bytes = make_ethernet(eth, kPeer, kOwn, 0x30, 40);
+    CHECK(device.transmit(device.ctx, eth, bytes));
+    u8 relayed[kMaxFrameBytes];
+    CHECK_EQ(ap.to_ds(relayed, sizeof relayed), bytes);
+    CHECK(same(relayed, eth, bytes));
+
+    u8 down[64];
+    const u32 down_bytes = make_ethernet(down, kOwn, kPeer, 0x50, 30);
+    CHECK(ap.from_ds(down, down_bytes));
+    u8 out[kMaxFrameBytes];
+    u32 got = 0;
+    for (u32 poll = 0; poll < 50 && got == 0; ++poll) {
+        g_now_us += 1000;
+        CHECK(device.service(device.ctx).up);
+        got = device.receive(device.ctx, out, sizeof out);
+    }
+    CHECK_EQ(got, down_bytes);
+    CHECK(same(out, down, down_bytes));
+    delete rig;
+}
+
 void no_secret_reaches_the_log() {
     std::vector<std::string> secrets = g_secrets;
     CHECK(secrets.size() >= 10);
@@ -878,6 +912,7 @@ int main() {
     the_strongest_access_point_is_joined();
     forget_wipes_the_key();
     switching_off_sends_nothing_more();
+    a_wifi_device_carries_ethernet();
     no_secret_reaches_the_log();
     a_failed_card_is_left_and_searched_again();
     a_switched_off_radio_holds_until_it_returns();

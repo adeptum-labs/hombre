@@ -24,7 +24,12 @@
 #include "check.hpp"
 #include "net/net_stack.hpp"
 #include "net/port.hpp"
+#include "net/wifi_device.hpp"
+#include "net/wifi_sim.hpp"
+#include "net/wifi_station.hpp"
 
+#include <lwip/def.h>
+#include <lwip/dns.h>
 #include <lwip/ip_addr.h>
 #include <lwip/pbuf.h>
 #include <lwip/stats.h>
@@ -48,10 +53,12 @@ using hombre::net::IfaceStatus;
 using hombre::net::kIfaceCount;
 using hombre::net::kLwipHeapBytes;
 using hombre::net::kMacBytes;
+using hombre::net::kMaxFrameBytes;
 using hombre::net::LinkKind;
 using hombre::net::LinkStatus;
 using hombre::net::NetDevice;
 using hombre::net::PortHooks;
+using namespace hombre::net::wifi;
 
 namespace {
 
@@ -131,6 +138,15 @@ constexpr u32 kNetmask = 0xFFFFFF00u;
 constexpr u8 kPingData[32]{
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
     0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F};
+constexpr u8 kWifiMac[kMacBytes]{0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
+constexpr u8 kWifiApMac[kMacBytes]{0x02, 0x00, 0x00, 0x00, 0x00, 0x33};
+constexpr u32 kWifiIp = 0xC0A80702u;
+constexpr u32 kWifiNetmask = 0xFFFFFF00u;
+constexpr u32 kWifiGateway = 0xC0A80701u;
+constexpr u32 kWifiDns = 0xC0A80735u;
+constexpr u32 kWifiPeerIp = 0xC0A80709u;
+constexpr u32 kWiredDns = 0x0A000035u;
+constexpr u16 kWifiPort = 4242;
 
 bool has_log(const char* wanted) {
     for (const auto& line : log_lines) {
@@ -154,6 +170,62 @@ IfaceStatus wired_status() {
     IfaceStatus status[kIfaceCount];
     hombre::net::stack_status(status);
     return status[static_cast<u32>(Iface::Wired)];
+}
+
+ApSim wifi_ap;
+SimRadio wifi_sim;
+Radio wifi_radio;
+Station wifi_station;
+WifiDevice wifi_device;
+bool wifi_started = false;
+
+IfaceStatus wifi_status() {
+    IfaceStatus status[kIfaceCount];
+    hombre::net::stack_status(status);
+    return status[static_cast<u32>(Iface::Wireless)];
+}
+
+u32 count_log(const char* wanted) {
+    u32 count = 0;
+    for (const auto& line : log_lines) {
+        if (line == wanted) ++count;
+    }
+    return count;
+}
+
+u32 dns_in_force() {
+    const ip_addr_t* server = dns_getserver(0);
+    return server != nullptr ? lwip_ntohl(server->addr) : 0;
+}
+
+Ssid ssid_of(const char* text) {
+    Ssid ssid;
+    u32 length = 0;
+    while (length < kSsidBytes && text[length] != '\0') {
+        ssid.bytes[length] = static_cast<u8>(text[length]);
+        ++length;
+    }
+    ssid.length = static_cast<u8>(length);
+    return ssid;
+}
+
+void start_wifi() {
+    if (wifi_started) return;
+    ApSimConfig config;
+    config.ssid = ssid_of("stack-wifi");
+    for (u32 i = 0; i < kMacBytes; ++i) config.bssid[i] = kWifiApMac[i];
+    config.channel = 6;
+    config.kind = ApKind::Open;
+    config.seed = 7;
+    wifi_ap.configure(config);
+    wifi_sim.set_clock(now_us);
+    wifi_sim.set_mac(kWifiMac);
+    wifi_sim.add(wifi_ap);
+    wifi_radio = wifi_sim.radio();
+    wifi_station.attach(wifi_radio, StationHooks{now_us, random_value, log_line});
+    wifi_station.choose(config.ssid, "");
+    wifi_device.bind(wifi_station, wifi_radio);
+    wifi_started = true;
 }
 
 void put_u16(std::vector<u8>& bytes, u16 value) {
@@ -456,6 +528,105 @@ void no_dhcp_answer_keeps_asking_without_blocking() {
     CHECK(wired_status().state == IfaceState::Configuring);
 }
 
+void wifi_only_uses_wifi_as_default() {
+    const IfaceSettings off{false, AddressMode::Manual, 0, 0, 0, 0};
+    hombre::net::stack_configure(Iface::Wired, off);
+    hombre::net::stack_poll();
+    CHECK(wired_status().state == IfaceState::Off);
+
+    start_wifi();
+    const IfaceSettings settings{true, AddressMode::Manual, kWifiIp, kWifiNetmask,
+                                 kWifiGateway, kWifiDns};
+    const u32 switches = count_log("net: default route via wifi");
+    CHECK(hombre::net::stack_attach(Iface::Wireless, wifi_device.device(), settings));
+    CHECK(has_log("net: wifi card sim-radio 52:54:00:12:34:56"));
+
+    bool up = false;
+    for (u32 poll = 0; poll < 500 && !up; ++poll) {
+        advance_ms(10);
+        hombre::net::stack_poll();
+        up = wifi_status().state == IfaceState::Up;
+    }
+    CHECK(up);
+    CHECK_EQ(wifi_status().address, kWifiIp);
+    CHECK_EQ(count_log("net: default route via wifi"), switches + 1);
+    CHECK_EQ(dns_in_force(), kWifiDns);
+}
+
+void wifi_device_carries_a_datagram() {
+    const std::vector<u8> answer =
+        arp_frame(kWifiMac, kPeerMac, 2, kPeerMac, kWifiPeerIp, kWifiMac, kWifiIp);
+    CHECK(wifi_ap.from_ds(answer.data(), static_cast<u32>(answer.size())));
+    for (u32 poll = 0; poll < 10; ++poll) {
+        advance_ms(10);
+        hombre::net::stack_poll();
+    }
+
+    udp_pcb* sender = udp_new();
+    CHECK(sender != nullptr);
+    pbuf* p = pbuf_alloc(PBUF_TRANSPORT, 4, PBUF_RAM);
+    CHECK(p != nullptr);
+    std::memcpy(p->payload, "wifi", 4);
+    ip4_addr_t dest{};
+    IP4_ADDR(&dest, 192, 168, 7, 9);
+    CHECK_EQ(udp_sendto(sender, p, &dest, kWifiPort), ERR_OK);
+    pbuf_free(p);
+    udp_remove(sender);
+
+    std::vector<u8> relayed;
+    for (u32 poll = 0; poll < 100 && relayed.empty(); ++poll) {
+        advance_ms(10);
+        hombre::net::stack_poll();
+        u8 frame[kMaxFrameBytes];
+        for (u32 tries = 0; tries < 8; ++tries) {
+            const u32 bytes = wifi_ap.to_ds(frame, sizeof frame);
+            if (bytes == 0) break;
+            const std::vector<u8> candidate(frame, frame + bytes);
+            if (candidate.size() < 42 || read_u16(candidate, 12) != 0x0800) continue;
+            if (read_u32(candidate, 14 + 16) != kWifiPeerIp) continue;
+            relayed = candidate;
+            break;
+        }
+    }
+    CHECK(!relayed.empty());
+    CHECK(std::memcmp(relayed.data(), kPeerMac, kMacBytes) == 0);
+    CHECK_EQ(read_u32(relayed, 14 + 12), kWifiIp);
+    CHECK_EQ(read_u32(relayed, 14 + 16), kWifiPeerIp);
+    const u32 udp_at = 14 + ip_header_bytes(relayed);
+    CHECK_EQ(static_cast<u32>(relayed[14 + 9]), 17u);
+    CHECK_EQ(read_u16(relayed, udp_at + 2), kWifiPort);
+    CHECK_EQ(relayed.size(), static_cast<size_t>(udp_at) + 8 + 4);
+    CHECK(std::memcmp(relayed.data() + udp_at + 8, "wifi", 4) == 0);
+}
+
+void both_up_prefer_wired() {
+    const IfaceSettings settings{true, AddressMode::Manual, kOurIp, kNetmask, kGatewayIp,
+                                 kWiredDns};
+    const u32 before_wired = count_log("net: default route via wired");
+    const u32 before_wifi = count_log("net: default route via wifi");
+    CHECK(wifi_status().state == IfaceState::Up);
+
+    hombre::net::stack_configure(Iface::Wired, settings);
+    advance_ms(10);
+    hombre::net::stack_poll();
+    CHECK(wired_status().state == IfaceState::Up);
+    CHECK_EQ(count_log("net: default route via wired"), before_wired + 1);
+    CHECK_EQ(dns_in_force(), kWiredDns);
+
+    card.link = false;
+    advance_ms(10);
+    hombre::net::stack_poll();
+    CHECK_EQ(count_log("net: default route via wifi"), before_wifi + 1);
+    CHECK_EQ(dns_in_force(), kWifiDns);
+
+    card.link = true;
+    advance_ms(10);
+    hombre::net::stack_poll();
+    CHECK_EQ(count_log("net: default route via wired"), before_wired + 2);
+    CHECK_EQ(dns_in_force(), kWiredDns);
+    CHECK_EQ(count_log("net: default route via wifi"), before_wifi + 1);
+}
+
 u8 received_payload[16];
 u32 received_bytes = 0;
 u32 received_from = 0;
@@ -527,6 +698,9 @@ int main() {
     off_sends_nothing();
     automatic_sends_dhcp_discover();
     no_dhcp_answer_keeps_asking_without_blocking();
+    wifi_only_uses_wifi_as_default();
+    wifi_device_carries_a_datagram();
+    both_up_prefer_wired();
     loopback_carries_a_datagram();
     the_heap_counts_what_it_lends();
     return check::finish("test_net_stack");
