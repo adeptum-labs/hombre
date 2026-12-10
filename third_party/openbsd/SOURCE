@@ -1,0 +1,20 @@
+Reference copies for the ported 4965 and AES code; nothing here is built.
+
+From https://github.com/openbsd/src at commit
+7a3071962a2b2195125a7e16345d33d2d019fc49.
+
+The if_iwn files are under the ISC licence and the aes files under the MIT
+licence, as each file says at its top.
+
+File, CVS revision and SHA-256:
+
+sys/dev/pci/if_iwn.c 1.264
+  f6d7a9083545680adb1b3228333764d9543c93b50c2320f83c101a4f2dbe402d
+sys/dev/pci/if_iwnreg.h 1.60
+  e680ab98b510d3708598de05dfbb6f0e5cafc0415bd7d01934062c4c29d493f2
+sys/dev/pci/if_iwnvar.h 1.42
+  e1aabc89e76456c9d61dae1ba90d9a4d1f73f8b623883c22146175650377d52a
+sys/crypto/aes.c 1.2
+  9ca2a8893a10f2cafaaf7992ba2d352021fe89d7a64a047cf0dbfc6cee7e252a
+sys/crypto/aes.h 1.4
+  307782654e0b8456400482c1cb8e16814dee77a9757fac723d43f3cdf1c3cdc9
