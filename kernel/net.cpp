@@ -27,6 +27,7 @@
 #include "../common/net/net_stack.hpp"
 #include "../common/net/port.hpp"
 #include "../common/serial.hpp"
+#include "bcm57xx.hpp"
 #include "boot_store.hpp"
 #include "clock.hpp"
 #include "monitor.hpp"
@@ -41,6 +42,7 @@ namespace {
 constexpr u64 kPageBytes = 4096;
 
 constinit VirtioNet virtio_card;
+constinit Bcm57xx bcm_card;
 
 // The stack's lock: 0 when free, else the holder's CPU number plus one.
 // Nothing ever waits for it; a tick that finds it held skips its round.
@@ -106,6 +108,21 @@ void stack_failed(const char* message, const char* file, int line) {
     panic();
 }
 
+// The first wired card that a driver takes: QEMU's virtio-net, then the
+// Broadcom controller of real machines.
+bool start_wired_card(PhysAllocator& pages, MmioMapper& mmio, net::NetDevice& out) {
+    PciAddress address{};
+    if (virtio_net_find(address) && virtio_card.init(address, mmio, pages)) {
+        out = virtio_card.device();
+        return true;
+    }
+    if (bcm57xx_find(address) && bcm_card.init(address, mmio, pages)) {
+        out = bcm_card.device();
+        return true;
+    }
+    return false;
+}
+
 void publish() {
     net::IfaceStatus status[net::kIfaceCount];
     net::stack_status(status);
@@ -126,18 +143,18 @@ void interrupts_back(u64 flags) {
 }
 
 void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
-    PciAddress address{};
-    if (!virtio_net_find(address) || !virtio_card.init(address, mmio, pages)) {
+    net::NetDevice device;
+    if (!start_wired_card(pages, mmio, device)) {
         serial::write("net: no wired card\n");
         return;
     }
-    const net::NetDevice device = virtio_card.device();
 
     const u64 heap_pages = (net::kLwipHeapBytes + kPageBytes - 1) / kPageBytes;
     const u64 heap_phys = pages.alloc_pages(heap_pages);
     if (heap_phys == 0) {
         serial::write("net: no memory for the stack\n");
         virtio_card.quiesce();
+        bcm_card.quiesce();
         return;
     }
 
@@ -202,7 +219,8 @@ bool net_quiesce() {
     __atomic_store_n(&running, false, __ATOMIC_RELEASE);
     // A holder on a stopped CPU never lets go, so the lock is simply taken.
     __atomic_store_n(&lock_owner, this_cpu().cpu_id + 1, __ATOMIC_RELEASE);
-    return virtio_card.quiesce();
+    const bool virtio_stopped = virtio_card.quiesce();
+    return bcm_card.quiesce() && virtio_stopped;
 }
 
 void net_snapshot(MonitorNetwork& out) {
