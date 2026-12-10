@@ -23,9 +23,9 @@
 
 #include "check.hpp"
 #include "m68k_decode.hpp"
+#include "m68k_objdump.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <initializer_list>
 #include <string>
 #include <unistd.h>
@@ -33,10 +33,9 @@
 
 using namespace hombre;
 using namespace hombre::m68k;
+using namespace m68k_objdump;
 
 namespace {
-
-constexpr const char* kObjdump = "/usr/bin/m68k-linux-gnu-objdump";
 
 struct Image {
     std::vector<u8> bytes;
@@ -661,75 +660,6 @@ u32 next_random(u32& state) {
     return state >> 8;
 }
 
-struct Item {
-    std::vector<u16> words;
-};
-
-// Runs objdump over the items and returns how many of them it agreed with
-// before the first disagreement; sets bad to the disagreement, if any.
-size_t run_objdump(const std::vector<Item>& items, size_t first, size_t count, std::string& bad) {
-    char name[] = "/tmp/m68k_decode_XXXXXX";
-    int fd = mkstemp(name);
-    CHECK(fd >= 0);
-    std::vector<u32> offsets;
-    u32 offset = 0;
-    std::vector<u8> bytes;
-    for (size_t i = first; i < first + count; ++i) {
-        offsets.push_back(offset);
-        for (u16 w : items[i].words) {
-            bytes.push_back(static_cast<u8>(w >> 8));
-            bytes.push_back(static_cast<u8>(w));
-            offset += 2;
-        }
-    }
-    CHECK(write(fd, bytes.data(), bytes.size()) == static_cast<long>(bytes.size()));
-    close(fd);
-
-    std::string command = std::string("LC_ALL=C ") + kObjdump +
-                          " -D -z -b binary -m m68k:68000 --no-show-raw-insn " + name;
-    FILE* pipe = popen(command.c_str(), "r");
-    CHECK(pipe != nullptr);
-    std::vector<std::pair<u32, std::string>> printed;
-    char line[512];
-    while (fgets(line, sizeof line, pipe) != nullptr) {
-        char* colon = nullptr;
-        unsigned long address = std::strtoul(line, &colon, 16);
-        if (colon == line || *colon != ':' || colon[1] != '\t') {
-            continue;
-        }
-        printed.emplace_back(static_cast<u32>(address), std::string(colon + 2));
-    }
-    CHECK(pclose(pipe) == 0);
-    unlink(name);
-
-    for (size_t i = 0; i < count; ++i) {
-        const Item& item = items[first + i];
-        char note[160];
-        if (i >= printed.size()) {
-            std::snprintf(note, sizeof note, "opcode %04x: objdump stopped early", item.words[0]);
-            bad = note;
-            return i;
-        }
-        const std::string& text = printed[i].second;
-        if (printed[i].first != offsets[i]) {
-            std::snprintf(note, sizeof note, "after opcode %04x (%u words): objdump has the next "
-                          "instruction at %x, we expect %x", items[first + i - (i > 0)].words[0],
-                          static_cast<unsigned>(items[first + i - (i > 0)].words.size()),
-                          printed[i].first, offsets[i]);
-            bad = note;
-            return i;
-        }
-        if (text.compare(0, 6, ".short") == 0 || text.compare(0, 5, ".word") == 0 ||
-            text.compare(0, 5, "(bad)") == 0) {
-            std::snprintf(note, sizeof note, "opcode %04x: objdump prints %s", item.words[0],
-                          text.c_str());
-            bad = note;
-            return i;
-        }
-    }
-    return count;
-}
-
 // Walks a seeded stream holding every opcode once and compares instruction
 // boundaries with objdump. A disagreement ends the pass and the next one
 // starts after the opcode involved, so one fault cannot hide another.
@@ -781,7 +711,7 @@ void lengths_agree_with_objdump() {
     while (start < items.size()) {
         size_t count = items.size() - start < kChunk ? items.size() - start : kChunk;
         std::string bad;
-        size_t agreed = run_objdump(items, start, count, bad);
+        size_t agreed = run_objdump(items, start, count, "m68k:68000", bad);
         if (agreed == count) {
             start += count;
             continue;

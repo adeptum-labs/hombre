@@ -26,14 +26,16 @@
 #include "m68k_cpu.hpp"
 #include "types.hpp"
 
-// Decoder for the 68000 instruction set, one instruction at a time.
+// Decoder for the 68000 instruction set and for the 68020's full-format
+// addressing modes and long branches, one instruction at a time.
 //
 // The opcode word alone fixes the operation, the sizes, every register
-// number, every addressing mode and the number of extension words, so the
-// 65536 opcode words are classified once into a table and decode() only
-// reads the extension words that follow. 68010 and later opcodes, FPU and
-// MMU opcodes decode as Op::Illegal; the A-line and F-line opcode groups
-// decode as Op::ALine and Op::FLine.
+// number and every addressing mode, so the 65536 opcode words are
+// classified once into a table and decode() only reads the extension words
+// that follow. How many words those are depends on the model and, for a
+// 68020 full-format operand, on the first extension word. Opcodes that the
+// model does not have decode as Op::Illegal; the A-line and F-line opcode
+// groups decode as Op::ALine and Op::FLine.
 //
 // The table is a plain array in static storage, filled by decode_init().
 // There is no function-local static and so no initialisation guard. Call
@@ -41,7 +43,7 @@
 // nobody has, which is fine from one thread but not safe to race.
 //
 // decode() is total: it reads only inside the memory it is given, reads at
-// most five words, and has no unbounded loops.
+// most eleven words (22 bytes), and has no unbounded loops.
 //
 // How an Insn is laid out
 // -----------------------
@@ -51,15 +53,18 @@
 //            DIVS and CHK are Word, LEA and PEA are Long, SWAP is Word, EXT
 //            is Word or Long, Scc, TAS, NBCD, ABCD and SBCD are Byte. MOVEQ
 //            and EXG are Long. Bcc, BRA and BSR are Byte for the 8-bit
-//            displacement and Word for the 16-bit one. BTST, BCHG, BCLR and
-//            BSET are Long on a data register and Byte on memory. Shifts
-//            and rotates of memory are Word. LINK, STOP and the moves to and
-//            from SR and CCR are Word, except ORI/ANDI/EORI to CCR (Byte).
+//            displacement, Word for the 16-bit one and Long for the
+//            68020's 32-bit one. BTST, BCHG, BCLR and BSET are Long on a
+//            data register and Byte on memory. Shifts and rotates of
+//            memory are Word. LINK, STOP and the moves to and from SR and
+//            CCR are Word, except ORI/ANDI/EORI to CCR (Byte).
 //            MOVE_USP is Long. UNLK, TRAP, RESET, NOP, RTE, RTR, RTS, TRAPV,
 //            JMP, JSR and the Illegal, ALine and FLine entries are None.
 // opcode     The first word as fetched.
-// words      The length in 16-bit words, opcode included: 1 to 5. Illegal,
-//            ALine and FLine are always 1.
+// words      The length in 16-bit words, opcode included: 1 to 11. The
+//            68000 set gives at most 5; in the 68020 a full-format operand
+//            brings up to 5 words, so two of them and the opcode make 11.
+//            Illegal, ALine and FLine are always 1.
 // cond       The condition field (bits 11-8) of Bcc, DBcc and Scc, 0 to 15
 //            as in the opcode (0 true, 1 false, 2 HI ... 15 LE). BRA is 0
 //            and BSR is 1 by the same rule. 0 for everything else.
@@ -80,8 +85,10 @@
 // Ea::value  By mode:
 //            Dn, An, AnInd, AnPost, AnPre  not used (0)
 //            AnDisp, PcDisp   the 16-bit displacement, sign-extended
-//            AnIndex, PcIndex the 8-bit displacement of the index word,
-//                             sign-extended
+//            AnIndex, PcIndex the 8-bit displacement of a brief index
+//                             word, sign-extended; for a 68020
+//                             full-format word the base displacement, 0
+//                             when null, a sign-extended word or a long
 //            AbsW             the 16-bit address, sign-extended
 //            AbsL             the 32-bit address
 //            Imm              the immediate or the field the operand stands
@@ -93,17 +100,23 @@
 //            after another extension word (MOVEM's mask) it is that much
 //            further on. The 8-bit displacement inside a short branch
 //            counts from instruction address + 2 as well.
-// Ea::ext    For AnIndex and PcIndex the index word as fetched: bit 15
-//            selects An (1) or Dn (0), bits 14-12 the index register, bit
-//            11 a long (1) or sign-extended word (0) index, bits 7-0 the
-//            displacement already in value. Bits 10-9 (scale) and 8 (full
-//            format) are 68020 fields and are left as fetched; the 68000
-//            ignores them. 0 for every other mode.
+// Ea::ext    For AnIndex and PcIndex the index word as fetched. A brief
+//            word carries bit 15 An (1) or Dn (0), bits 14-12 the index
+//            register, bit 11 a long (1) or sign-extended word (0) index
+//            and bits 7-0 the displacement already in value; the 68000
+//            ignores the 68020 scale in bits 10-9 and full-format bit 8.
+//            A full-format word carries bit 15 An or Dn, bits 14-12 the
+//            index register, bit 11 a long or word index, bits 10-9 the
+//            scale as 1, 2, 4 or 8, bit 7 the base suppress, bit 6 the
+//            index suppress, bits 5-4 the base displacement size, bit 3
+//            ignored and bits 2-0 the index/indirect selection. 0 for
+//            every other mode.
 // Ea::ext_at The byte offset from the opcode word of the first extension
 //            word the operand reads, 0 when it reads none. A PC-relative
 //            displacement counts from the address of this word.
-// Ea::outer  The outer displacement of a full-format index word; it stays 0
-//            while only the 68000 set is decoded.
+// Ea::outer  The outer displacement of a full-format index word: 0 when
+//            the selection names none or a null one, a sign-extended word
+//            or a long otherwise.
 // extra      The instruction's own extension words, which come before the
 //            operands' and stay 0 for the 68000 set.
 //
@@ -130,9 +143,10 @@
 //  - Branches: Bcc, BRA and BSR have only dst, Mode::PcDisp, value the
 //    sign-extended displacement; the target is instruction address + 2 +
 //    value. A displacement byte of 0 in the opcode means a 16-bit
-//    displacement follows (words 2, size Word); 0xFF is simply -1 on a
-//    68000. DBcc has src Dn (the counter) and dst PcDisp (16-bit
-//    displacement, same target rule).
+//    displacement follows (words 2, size Word); 0xFF is -1 on a 68000 and
+//    a 32-bit displacement follows on a 68020 (words 3, size Long). DBcc
+//    has src Dn (the counter) and dst PcDisp (16-bit displacement, same
+//    target rule).
 //  - Shifts and rotates: dst is Dn, src is Imm 1 to 8 (count the same) or
 //    Dn holding the count (count 0). Shifts of memory have only dst and
 //    count 1.
@@ -187,16 +201,22 @@ inline void decode_init();
 
 // Decodes the instruction at pc. Returns false, with out set to an Illegal
 // instruction of 0 words, if pc is odd or any word of the instruction lies
-// outside memory. Otherwise returns true, and an opcode that is no 68000
-// instruction yields Op::Illegal, Op::ALine or Op::FLine with words 1.
-// model names the processor to decode for; both models decode the 68000 set.
+// outside memory. Otherwise returns true, and an opcode that is no
+// instruction of the model yields Op::Illegal; the A-line and F-line
+// groups yield Op::ALine and Op::FLine, each with words 1. model names the
+// processor to decode for; both models decode the 68000 set, and the
+// 68020 model adds the full-format addressing modes and long branches.
 inline bool decode(const GuestMemory& mem, u32 pc, Insn& out,
-                   [[maybe_unused]] CpuModel model = CpuModel::M68000);
+                   CpuModel model = CpuModel::M68000);
 
 namespace detail {
 
 // How one operand's value is found. Ea reads whatever its mode needs.
 enum class Ext : u8 { None, Opc, Ea, Word, WordS, Byte };
+
+// What reading an operand's extension words came to. Reserved is a full
+// extension word whose size or index/indirect selection is not valid.
+enum class Fetched : u8 { Ok, Fault, Reserved };
 
 // What the opcode word says about the instruction, before the extension
 // words are read.
@@ -213,18 +233,20 @@ struct Spec {
     u8 imm = 0;             // data held in the opcode word, used by Ext::Opc
     bool dst_first = false;  // the destination's words precede the source's
     bool imm_count = false;  // imm is also reported as Insn::count
+    u8 pre = 0;              // own extension words read before the operands'
+    bool m020 = false;       // only the 68020 has this instruction
 };
 
-// A Spec in eight bytes.
+// A Spec in seven bytes.
 struct Entry {
     u8 op;
-    u8 size_flags;  // Size in bits 0-1, dst_first in bit 2, imm_count in bit 3
+    u8 size_flags;  // Size in bits 0-1, dst_first in bit 2, imm_count in bit 3,
+                    // pre in bits 4-5, m020 in bit 6
     u8 src;         // mode << 3 | reg
     u8 dst;
     u8 ext;         // source Ext in the low nibble, destination Ext in the high
     u8 cond;
     u8 imm;
-    u8 words;
 };
 
 constexpr u32 mode_bit(Mode m) {
@@ -852,14 +874,13 @@ inline Entry pack(const Spec& s) {
     Entry e;
     e.op = static_cast<u8>(s.op);
     e.size_flags = static_cast<u8>(static_cast<u32>(s.size) | (s.dst_first ? 4u : 0u) |
-                                   (s.imm_count ? 8u : 0u));
+                                   (s.imm_count ? 8u : 0u) |
+                                   (static_cast<u32>(s.pre) << 4) | (s.m020 ? 0x40u : 0u));
     e.src = static_cast<u8>((static_cast<u32>(s.src_mode) << 3) | s.src_reg);
     e.dst = static_cast<u8>((static_cast<u32>(s.dst_mode) << 3) | s.dst_reg);
     e.ext = static_cast<u8>(static_cast<u32>(s.src_ext) | (static_cast<u32>(s.dst_ext) << 4));
     e.cond = s.cond;
     e.imm = s.imm;
-    e.words = static_cast<u8>(1 + ext_words(s.src_mode, s.src_ext, s.size) +
-                              ext_words(s.dst_mode, s.dst_ext, s.size));
     return e;
 }
 
@@ -871,29 +892,69 @@ inline u32 sign16(u32 w) {
     return (w & 0x8000) != 0 ? w | 0xFFFF0000u : w;
 }
 
+// Reads a null, word or long displacement at pc into out. Size is the
+// matching size field: 1 reads nothing, 2 a word, 3 a long.
+inline Fetched fetch_disp(const GuestMemory& mem, u32& pc, u32 size, u32& out) {
+    if (size == 2) {
+        u32 w = 0;
+        if (!mem.read16(pc, w)) {
+            return Fetched::Fault;
+        }
+        pc += 2;
+        out = sign16(w);
+    } else if (size == 3) {
+        u32 hi = 0;
+        u32 lo = 0;
+        if (!mem.read16(pc, hi) || !mem.read16(pc + 2, lo)) {
+            return Fetched::Fault;
+        }
+        pc += 4;
+        out = (hi << 16) | lo;
+    }
+    return Fetched::Ok;
+}
+
+// Reads the base and outer displacements of a 68020 full-format index
+// word at pc and advances pc past them. The base displacement size and
+// the index/indirect selection decide how many words follow; some
+// combinations are reserved.
+inline Fetched fetch_full(const GuestMemory& mem, u32& pc, Ea& ea, u32 w) {
+    u32 bd_size = (w >> 4) & 3;
+    u32 iis = w & 7;
+    bool index_suppress = (w & 0x40) != 0;
+    if (bd_size == 0 || (index_suppress ? (iis & 4) != 0 : iis == 4)) {
+        return Fetched::Reserved;
+    }
+    Fetched status = fetch_disp(mem, pc, bd_size, ea.value);
+    if (status == Fetched::Ok && iis != 0) {
+        status = fetch_disp(mem, pc, iis & 3, ea.outer);
+    }
+    return status;
+}
+
 // Reads one operand's extension words at pc and advances pc past them.
 // start is the opcode's address, from which the first word's offset is
 // recorded in ea.ext_at.
-inline bool fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size size, u8 imm,
-                  u32 start) {
+inline Fetched fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size size, u8 imm,
+                     u32 start, CpuModel model) {
     u32 w = 0;
     u32 w2 = 0;
     switch (kind) {
     case Ext::None:
-        return true;
+        return Fetched::Ok;
     case Ext::Opc:
         ea.value = (imm & 0x80u) != 0 ? imm | 0xFFFFFF00u : imm;
-        return true;
+        return Fetched::Ok;
     case Ext::Word:
     case Ext::WordS:
     case Ext::Byte:
         ea.ext_at = static_cast<u8>(pc - start);
         if (!mem.read16(pc, w)) {
-            return false;
+            return Fetched::Fault;
         }
         pc += 2;
         ea.value = kind == Ext::Word ? w : (kind == Ext::WordS ? sign16(w) : (w & 0xFF));
-        return true;
+        return Fetched::Ok;
     case Ext::Ea:
         if (ext_words(ea.mode, Ext::Ea, size) != 0) {
             ea.ext_at = static_cast<u8>(pc - start);
@@ -905,44 +966,47 @@ inline bool fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size size, 
     case Mode::PcDisp:
     case Mode::AbsW:
         if (!mem.read16(pc, w)) {
-            return false;
+            return Fetched::Fault;
         }
         pc += 2;
         ea.value = sign16(w);
-        return true;
+        return Fetched::Ok;
     case Mode::AnIndex:
     case Mode::PcIndex:
         if (!mem.read16(pc, w)) {
-            return false;
+            return Fetched::Fault;
         }
         pc += 2;
         ea.ext = static_cast<u16>(w);
+        if (model == CpuModel::M68020 && (w & 0x0100) != 0) {
+            return fetch_full(mem, pc, ea, w);
+        }
         ea.value = (w & 0x80) != 0 ? (w & 0xFF) | 0xFFFFFF00u : (w & 0xFF);
-        return true;
+        return Fetched::Ok;
     case Mode::AbsL:
         if (!mem.read16(pc, w) || !mem.read16(pc + 2, w2)) {
-            return false;
+            return Fetched::Fault;
         }
         pc += 4;
         ea.value = (w << 16) | w2;
-        return true;
+        return Fetched::Ok;
     case Mode::Imm:
         if (!mem.read16(pc, w)) {
-            return false;
+            return Fetched::Fault;
         }
         pc += 2;
         if (size == Size::Long) {
             if (!mem.read16(pc, w2)) {
-                return false;
+                return Fetched::Fault;
             }
             pc += 2;
             ea.value = (w << 16) | w2;
         } else {
             ea.value = size == Size::Byte ? (w & 0xFF) : w;
         }
-        return true;
+        return Fetched::Ok;
     default:
-        return true;
+        return Fetched::Ok;
     }
 }
 
@@ -971,7 +1035,7 @@ inline void decode_init() {
     detail::g_ready = true;
 }
 
-inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, [[maybe_unused]] CpuModel model) {
+inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, CpuModel model) {
     detail::clear(out);
     u32 w = 0;
     if (!mem.read16(pc, w)) {
@@ -981,7 +1045,26 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, [[maybe_unused]] C
     const detail::Entry& e = detail::g_table[w];
     out.opcode = static_cast<u16>(w);
     out.words = 1;
-    if (e.op == static_cast<u8>(Op::Illegal)) {
+    if (e.op == static_cast<u8>(Op::Illegal) ||
+        (model == CpuModel::M68000 && (e.size_flags & 0x40) != 0)) {
+        return true;
+    }
+
+    if (model == CpuModel::M68020 && (w & 0xFF) == 0xFF &&
+        (e.op == static_cast<u8>(Op::BRA) || e.op == static_cast<u8>(Op::BSR) ||
+         e.op == static_cast<u8>(Op::Bcc))) {
+        u32 hi = 0;
+        u32 lo = 0;
+        if (!mem.read16(pc + 2, hi) || !mem.read16(pc + 4, lo)) {
+            out.opcode = 0;
+            out.words = 0;
+            return false;
+        }
+        out.op = static_cast<Op>(e.op);
+        out.size = Size::Long;
+        out.cond = e.cond;
+        out.dst = Ea{Mode::PcDisp, 0, (hi << 16) | lo, 0, 2, 0};
+        out.words = 3;
         return true;
     }
 
@@ -992,18 +1075,39 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, [[maybe_unused]] C
     detail::Ext dst_kind = static_cast<detail::Ext>(e.ext >> 4);
 
     u32 next = pc + 2;
-    bool ok;
-    if ((e.size_flags & 4) != 0) {
-        ok = detail::fetch(mem, next, dst, dst_kind, size, e.imm, pc) &&
-             detail::fetch(mem, next, src, src_kind, size, e.imm, pc);
-    } else {
-        ok = detail::fetch(mem, next, src, src_kind, size, e.imm, pc) &&
-             detail::fetch(mem, next, dst, dst_kind, size, e.imm, pc);
+    for (u32 i = 0; i < ((e.size_flags >> 4) & 3); ++i) {
+        u32 word = 0;
+        if (!mem.read16(next, word)) {
+            out.opcode = 0;
+            out.words = 0;
+            return false;
+        }
+        out.extra[i] = static_cast<u16>(word);
+        next += 2;
     }
-    if (!ok) {
+
+    detail::Fetched status;
+    if ((e.size_flags & 4) != 0) {
+        status = detail::fetch(mem, next, dst, dst_kind, size, e.imm, pc, model);
+        if (status == detail::Fetched::Ok) {
+            status = detail::fetch(mem, next, src, src_kind, size, e.imm, pc, model);
+        }
+    } else {
+        status = detail::fetch(mem, next, src, src_kind, size, e.imm, pc, model);
+        if (status == detail::Fetched::Ok) {
+            status = detail::fetch(mem, next, dst, dst_kind, size, e.imm, pc, model);
+        }
+    }
+    if (status == detail::Fetched::Fault) {
         out.opcode = 0;
         out.words = 0;
         return false;
+    }
+    if (status == detail::Fetched::Reserved) {
+        detail::clear(out);
+        out.opcode = static_cast<u16>(w);
+        out.words = 1;
+        return true;
     }
 
     out.op = static_cast<Op>(e.op);
@@ -1012,7 +1116,7 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, [[maybe_unused]] C
     out.dst = dst;
     out.cond = e.cond;
     out.count = (e.size_flags & 8) != 0 ? e.imm : 0;
-    out.words = e.words;
+    out.words = static_cast<u8>((next - pc) / 2);
     return true;
 }
 
