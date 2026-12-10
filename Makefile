@@ -253,7 +253,7 @@ FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
         check-warm \
-        check-mp check-idle check-copper check-sprites check-smc check-vram check-workbench \
+        check-mp check-idle check-copper check-sprites check-smc check-cpu020 check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
@@ -1231,6 +1231,16 @@ check-smc: image $(TEST_DISK)
 	        "m68k: C:smctest returned 0" || exit 1; \
 	done
 
+# Runs cpu020test from the shell on one and four processors: the machine
+# says it is a 68020, and the program checks that it behaves as one.
+check-cpu020: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "c p u 0 2 0 t e s t ret" \
+	        --absent "panic:" \
+	        "m68k: processor 68020" "m68k: C:cpu020test returned 0" || exit 1; \
+	done
+
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not
 # count. The markers are those of the Workbench disk and are pinned to it.
@@ -1879,7 +1889,7 @@ M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
-                 spritetest
+                 spritetest cpu020test
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
@@ -1890,7 +1900,9 @@ endef
 $(BUILD)/m68k/%.o: tools/m68k/%.s
 	$(call require_tool,$(M68K_AS))
 	@mkdir -p $(@D)
-	$(M68K_AS) -m68000 $< -o $@
+	$(M68K_AS) $(or $(M68K_CPU),-m68000) $< -o $@
+
+$(BUILD)/m68k/cpu020test.o: M68K_CPU := -m68020
 
 $(BUILD)/m68k/%.elf: $(BUILD)/m68k/%.o tools/m68k/hunk.ld
 	$(call require_tool,$(M68K_LD))
