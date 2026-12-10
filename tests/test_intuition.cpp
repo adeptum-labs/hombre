@@ -2212,6 +2212,61 @@ void set_window_titles_redraws_title() {
     CHECK(r.read_str(kWinTitle) == "S");
 }
 
+// A program may change its window's title while a clip region of its own is
+// installed in the window's layer, as AWeb does while it draws a page: the
+// region bounds what the program draws, not the title bar, which shows each
+// new title. The region stays installed and still clips the program.
+void set_window_titles_draws_past_a_program_clip_region() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.str(kWinTitle, "A");
+    put_new_window(r, kNewWindow, 50, 60, 200, 100, WFLG_CLOSEGADGET | WFLG_SIMPLE_REFRESH,
+                   kWinTitle, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    CHECK_EQ(screen_pixel(r, screen, 69, 63), 0u);
+
+    const u32 layer = r.get32(window + wd_WLayer);
+    const u32 region = r.result(Base::Graphics, graphics_lvo::NewRegion);
+    CHECK(region != 0);
+    r.put16(kBuffer, r.get8(window + wd_BorderLeft));
+    r.put16(kBuffer + 2, r.get8(window + wd_BorderTop));
+    r.put16(kBuffer + 4, 199 - r.get8(window + wd_BorderRight));
+    r.put16(kBuffer + 6, 99 - r.get8(window + wd_BorderBottom));
+    r.cpu().a[0] = region;
+    r.cpu().a[1] = kBuffer;
+    CHECK(r.result(Base::Graphics, graphics_lvo::OrRectRegion) != 0);
+    r.put32(layer + ly_ClipRegion, region);
+
+    const auto set_title = [&](const char* title) {
+        r.str(kWinTitle, title);
+        r.cpu().a[0] = window;
+        r.cpu().a[1] = kWinTitle;
+        r.cpu().a[2] = 0xFFFFFFFF;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::SetWindowTitles), ExitReason::Halt);
+    };
+    set_title("B");
+    CHECK_EQ(screen_pixel(r, screen, 69, 63), 1u);
+    set_title("A");
+    CHECK_EQ(screen_pixel(r, screen, 69, 63), 0u);
+    CHECK_EQ(r.get32(layer + ly_ClipRegion), region);
+
+    const u32 rp = r.get32(window + wd_RPort);
+    const u32 bar = window_pixel(r, window, 100, 5);
+    r.graphics.set_pens(rp, 3, 0, JAM1);
+    r.graphics.rect_fill(rp, 0, 0, 199, 99);
+    CHECK_EQ(window_pixel(r, window, 100, 5), bar);
+    CHECK_EQ(window_pixel(r, window, 100, 50), 3u);
+
+    r.put32(layer + ly_ClipRegion, 0);
+    r.cpu().a[0] = region;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::DisposeRegion), ExitReason::Halt);
+    r.cpu().a[0] = window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+}
+
 // A program may keep the title it read from wd_Title, show another and put
 // the first back, as HDToolBox does around its partitioning page: the first
 // string must still be there.
@@ -13634,6 +13689,7 @@ int main() {
     close_window_repaints_and_unlinks();
     close_window_twice_and_null_ignored();
     set_window_titles_redraws_title();
+    set_window_titles_draws_past_a_program_clip_region();
     a_saved_window_title_can_be_put_back();
     refresh_window_frame_redraws_the_border_only();
     window_refresh_reaches_the_sink();

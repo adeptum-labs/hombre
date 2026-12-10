@@ -1188,6 +1188,42 @@ chrome::WindowChrome to_chrome(const WindowView& w, bool active, chrome::BarButt
     };
 }
 
+// A clip region a program installed in its window's layer bounds what the
+// program draws there, not the frame Intuition draws round it: a program
+// may keep its drawing inside the borders with one, or install one only
+// while it draws and call Intuition meanwhile. While the frame is drawn
+// through the window's RastPort, under the layer's lock, the region is put
+// aside; it comes back after, unless the window went or another region
+// took its place meanwhile. open says whether the window is still open.
+template <typename Open>
+class FrameClip {
+public:
+    FrameClip(Bus& b, u32 rp, Open open) : b_(b), open_(open) {
+        layer_ = rp != 0 ? b_.r32(rp + ndk::rp_Layer) : 0;
+        region_ = layer_ != 0 ? b_.r32(layer_ + ndk::ly_ClipRegion) : 0;
+        if (b_.ok() && region_ != 0) {
+            b_.w32(layer_ + ndk::ly_ClipRegion, 0);
+        } else {
+            region_ = 0;
+        }
+    }
+
+    ~FrameClip() {
+        if (region_ != 0 && open_() && b_.r32(layer_ + ndk::ly_ClipRegion) == 0) {
+            b_.w32(layer_ + ndk::ly_ClipRegion, region_);
+        }
+    }
+
+    FrameClip(const FrameClip&) = delete;
+    FrameClip& operator=(const FrameClip&) = delete;
+
+private:
+    Bus& b_;
+    Open open_;
+    u32 layer_ = 0;
+    u32 region_ = 0;
+};
+
 void draw_prop_gadget(Graphics& graphics, Bus& b, const WindowView& w, u32 gadget,
                       const chrome::DrawInfoPens& pens) {
     const u32 rp = w.rp;
@@ -3419,10 +3455,13 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
         const u32 window = wrec.addr;
         WindowView w = load_window(b, window);
         w.rp = wrec.rp;
-        chrome::draw_window_chrome(*graphics_, b, wrec.rp,
-                                   to_chrome(w, active_window_ == window,
-                                             held_bar_button(window), window_metrics(window),
-                                             pens));
+        {
+            const FrameClip frame(b, wrec.rp, [&] { return window_open(window); });
+            chrome::draw_window_chrome(*graphics_, b, wrec.rp,
+                                       to_chrome(w, active_window_ == window,
+                                                 held_bar_button(window), window_metrics(window),
+                                                 pens));
+        }
         if (w.first_gadget != 0) {
             draw_gadget_list(b, window, w.first_gadget, kMaxGadgets);
         }
@@ -5638,10 +5677,13 @@ void Intuition::redraw_window_bar(u32 window) {
         return;
     }
     w.rp = rec->rp;
-    chrome::draw_window_bar(
-        *graphics_, b, rec->rp,
-        to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
-                  screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
+    {
+        const FrameClip frame(b, rec->rp, [&] { return window_open(window); });
+        chrome::draw_window_bar(
+            *graphics_, b, rec->rp,
+            to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
+                      screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
+    }
     if (chrome::skin_for_depth(srec->depth) == chrome::Skin::Classic ||
         chrome::skin_for_depth(srec->depth) == chrome::Skin::OS4) {
         // These skins paint the whole frame in the pens of the window's
@@ -7605,11 +7647,14 @@ void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, 
             ask_later(Change{Change::Kind::RefreshFrame, window});
         } else if (srec != nullptr && (w.flags & ndk::WFLG_BORDERLESS) == 0) {
             begin_batch();
-            chrome::draw_window_bar(
-                *graphics_, b, rec->rp,
-                to_chrome(w, active_window_ == window, held_bar_button(window),
-                          window_metrics(window),
-                          screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
+            {
+                const FrameClip frame(b, rec->rp, [&] { return window_open(window); });
+                chrome::draw_window_bar(
+                    *graphics_, b, rec->rp,
+                    to_chrome(w, active_window_ == window, held_bar_button(window),
+                              window_metrics(window),
+                              screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
+            }
             end_batch();
         }
     }
@@ -7655,11 +7700,14 @@ void Intuition::refresh_window_frame_now(u32 window) {
                       rec->width - static_cast<i32>(w.border_right) - 1,
                       rec->height - static_cast<i32>(w.border_bottom) - 1};
     begin_batch();
-    chrome::draw_window_chrome(
-        *graphics_, b, rec->rp,
-        to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
-                  screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))),
-        &inside);
+    {
+        const FrameClip frame(b, rec->rp, [&] { return window_open(window); });
+        chrome::draw_window_chrome(
+            *graphics_, b, rec->rp,
+            to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
+                      screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))),
+            &inside);
+    }
     // A patch run by the drawing may have closed the window and its screen.
     if (find_screen_record(screen) != nullptr) {
         compose(screen, damage);
@@ -9381,11 +9429,14 @@ void Intuition::resize_window(u32 window, i32 width, i32 height, bool layout) {
     w.width = width;
     w.height = height;
     w.rp = rec->rp;
-    chrome::draw_window_chrome(
-        *graphics_, b, rec->rp,
-        to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
-                  screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))),
-        &keep);
+    {
+        const FrameClip frame(b, rec->rp, [&] { return window_open(window); });
+        chrome::draw_window_chrome(
+            *graphics_, b, rec->rp,
+            to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
+                      screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))),
+            &keep);
+    }
     if (inner_layer != 0) {
         graphics_->copy_super_bitmap(program_layer);
     }
