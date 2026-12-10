@@ -132,6 +132,30 @@ void a_stream_connects_over_loopback(SocketsRig& rig) {
     CHECK_EQ(lwip_failures(), 0u);
 }
 
+// lwIP queues a limited number of segments and takes a write whole or not at
+// all, so a peer that asks for tiny segments cuts what fits far below the
+// space in bytes. A long write must still take what fits: a socket that says
+// it can be written and takes nothing keeps its writer busy for good.
+void a_writable_socket_takes_part_of_a_long_write(SocketsRig& rig) {
+    const sock::Handle listener = open_listener(4101, 4);
+    const sock::Handle client = connect_client(4101);
+    rig.pump(1);
+    const sock::Handle accepted = accept_one(listener);
+    sock::detail::g_records[client.index].tcp->mss = 100;
+
+    static u8 data[20000];
+    u32 sent = 0;
+    CHECK(ready(client, sock::kCanWrite));
+    CHECK_EQ(sock::send(client, data, static_cast<u32>(sizeof data), sent), 0);
+    CHECK(sent != 0);
+
+    sock::release(accepted);
+    sock::release(client);
+    sock::release(listener);
+    rig.pump(1);
+    CHECK_EQ(lwip_failures(), 0u);
+}
+
 void data_flows_both_ways(SocketsRig& rig) {
     const sock::Handle listener = open_listener(4101, 4);
     const sock::Handle client = connect_client(4101);
@@ -546,6 +570,7 @@ void options_round_trip() {
 int main() {
     SocketsRig rig;
     a_stream_connects_over_loopback(rig);
+    a_writable_socket_takes_part_of_a_long_write(rig);
     data_flows_both_ways(rig);
     a_peer_cannot_overrun_the_receive_ring(rig);
     closing_gives_the_peer_end_of_file(rig);

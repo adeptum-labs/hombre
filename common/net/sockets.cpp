@@ -431,6 +431,23 @@ bool lost(const Record& r) {
     return r.connected && r.tcp == nullptr;
 }
 
+// Queues the first of chunk bytes, of the left still to go, and returns how
+// many. lwIP takes a write whole or not at all, and how much fits depends on
+// the segments it has to cut, which a peer can make very small, and on the
+// heap. So a refused write is halved until it fits: a socket that reads as
+// writable must take something, or its writer never rests.
+u32 write_what_fits(tcp_pcb* pcb, const u8* data, u32 chunk, u32 left) {
+    for (; chunk != 0; chunk /= 2) {
+        const u8 flags = static_cast<u8>(TCP_WRITE_FLAG_COPY |
+                                         (chunk < left ? TCP_WRITE_FLAG_MORE : 0));
+        if (heap_has_room(chunk) &&
+            tcp_write(pcb, data, static_cast<u16>(chunk), flags) == ERR_OK) {
+            break;
+        }
+    }
+    return chunk;
+}
+
 u32 stream_readiness(const Record& r) {
     u32 ready = 0;
     if (r.ring.size() != 0 || r.peer_closed || r.shut_read || r.error != 0 || lost(r)) {
@@ -731,12 +748,8 @@ int send(Handle h, const u8* data, u32 len, u32& sent) {
         chunk = chunk < space ? chunk : space;
         const u32 budget = kSendBudgetBytes - g_queued;
         chunk = chunk < budget ? chunk : budget;
-        if (chunk == 0 || !heap_has_room(chunk)) {
-            break;
-        }
-        const u8 flags = static_cast<u8>(TCP_WRITE_FLAG_COPY |
-                                         (sent + chunk < len ? TCP_WRITE_FLAG_MORE : 0));
-        if (tcp_write(r->tcp, data + sent, static_cast<u16>(chunk), flags) != ERR_OK) {
+        chunk = write_what_fits(r->tcp, data + sent, chunk, len - sent);
+        if (chunk == 0) {
             break;
         }
         sent += chunk;
@@ -751,8 +764,12 @@ int send(Handle h, const u8* data, u32 len, u32& sent) {
     if (len == 0) {
         return 0;
     }
-    // With data on its way, room comes back by itself.
-    return heap_has_room(0) || g_queued != 0 ? bsd::kEWOULDBLOCK : bsd::kENOBUFS;
+    // With data on its way, room comes back by itself. A writer told to wait
+    // sleeps until the socket reads as writable, so where it already does,
+    // memory ran out and the writer has to be told so.
+    const bool comes_back = (heap_has_room(0) || g_queued != 0) &&
+                            (stream_readiness(*r) & kCanWrite) == 0;
+    return comes_back ? bsd::kEWOULDBLOCK : bsd::kENOBUFS;
 }
 
 int send_to(Handle h, const u8* data, u32 len, const Endpoint* to, u32& sent) {
