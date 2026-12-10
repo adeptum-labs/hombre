@@ -1,0 +1,237 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+// Replays instructions a 68020 ran, as tools/m68k020_vectors.py recorded
+// them, and compares what the translator leaves behind. Without arguments
+// the groups in kGroups run; otherwise those named.
+//
+// An exception ends a run with its vector and the pc to stack, which is
+// what is compared of it.
+
+#include "jit020_rig.hpp"
+
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace hombre;
+using namespace hombre::m68k;
+
+namespace {
+
+// The groups the translator handles.
+constexpr const char* kGroups[] = {"harness", "ea_brief", "ea_full", "ea_indirect",
+                                   "misaligned"};
+
+// Where the recorded instructions lay.
+constexpr u32 kAt = 0x10000;
+
+struct Window {
+    u32 address = 0;
+    std::vector<u8> bytes;
+};
+
+struct State {
+    u32 d[8]{};
+    u32 a[8]{};
+    u32 sr = 0;
+};
+
+struct Case {
+    u32 number = 0;
+    std::vector<u16> code;
+    State init;
+    State final;
+    u32 final_pc = 0;
+    std::vector<Window> memory;
+    std::vector<Window> final_memory;
+    bool traps = false;
+    u32 vector = 0;
+    u32 undefined = 0;
+};
+
+u32 hex(std::istringstream& in) {
+    std::string word;
+    in >> word;
+    return static_cast<u32>(std::stoul(word, nullptr, 16));
+}
+
+void read_state(std::istringstream& in, State& s) {
+    std::string label;
+    in >> label;  // d
+    for (u32& r : s.d) {
+        r = hex(in);
+    }
+    in >> label;  // a
+    for (u32& r : s.a) {
+        r = hex(in);
+    }
+    in >> label;  // sr
+    s.sr = hex(in);
+}
+
+Window read_window(std::istringstream& in) {
+    Window w;
+    w.address = hex(in);
+    std::string bytes;
+    in >> bytes;
+    for (usize i = 0; i + 1 < bytes.size(); i += 2) {
+        w.bytes.push_back(static_cast<u8>(std::stoul(bytes.substr(i, 2), nullptr, 16)));
+    }
+    return w;
+}
+
+std::vector<Case> read_group(const std::string& path) {
+    std::ifstream file(path);
+    std::vector<Case> cases;
+    Case c;
+    std::string line;
+    while (std::getline(file, line)) {
+        std::istringstream in(line);
+        std::string key;
+        in >> key;
+        if (key == "case") {
+            c = Case{};
+            in >> c.number;
+        } else if (key == "code") {
+            std::string word;
+            while (in >> word) {
+                c.code.push_back(static_cast<u16>(std::stoul(word, nullptr, 16)));
+            }
+        } else if (key == "init") {
+            read_state(in, c.init);
+        } else if (key == "mem") {
+            c.memory.push_back(read_window(in));
+        } else if (key == "final") {
+            read_state(in, c.final);
+            std::string label;
+            in >> label;  // pc
+            c.final_pc = hex(in);
+        } else if (key == "fmem") {
+            c.final_memory.push_back(read_window(in));
+        } else if (key == "trap") {
+            c.traps = true;
+            in >> c.vector;
+        } else if (key == "undef") {
+            c.undefined = hex(in);
+        } else if (key == "end") {
+            cases.push_back(c);
+        }
+    }
+    return cases;
+}
+
+// True when the translator leaves what the 68020 left; says what differs.
+bool run_case(Rig020& r, const Case& c, const char* group) {
+    g_jit020.flush();
+    for (const Window& w : c.memory) {
+        for (usize i = 0; i < w.bytes.size(); ++i) {
+            r.put8(w.address + static_cast<u32>(i), w.bytes[i]);
+        }
+    }
+    u32 end = kAt;
+    for (u16 word : c.code) {
+        r.put16(end, word);
+        end += 2;
+    }
+    CpuState& cpu = r.cpu();
+    cpu = CpuState{};
+    for (u32 i = 0; i < 8; ++i) {
+        cpu.d[i] = c.init.d[i];
+        cpu.a[i] = c.init.a[i];
+    }
+    cpu.sr = static_cast<u16>(c.init.sr);
+
+    // One instruction to a block, until the code is left.
+    ExitReason why = r.go(kAt, 1);
+    while (why == ExitReason::Budget && cpu.pc >= kAt && cpu.pc < end) {
+        why = r.go(cpu.pc, 1);
+    }
+
+    bool same = true;
+    auto differ = [&](const char* what, u32 got, u32 want) {
+        if (got != want) {
+            std::fprintf(stderr, "%s case %u (%04X %04X): %s is %08X, a 68020 has %08X\n",
+                         group, c.number, c.code[0], c.code.size() > 1 ? c.code[1] : 0, what,
+                         got, want);
+            same = false;
+        }
+    };
+    if (c.traps) {
+        differ("vector", cpu.trap_number, c.vector);
+        differ("stacked pc", cpu.pc, c.final_pc);
+        return same;
+    }
+    differ("exit", static_cast<u32>(why), static_cast<u32>(ExitReason::Budget));
+    differ("pc", cpu.pc, c.final_pc);
+    static const char* const kD[8] = {"d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"};
+    static const char* const kA[8] = {"a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"};
+    for (u32 i = 0; i < 8; ++i) {
+        differ(kD[i], cpu.d[i], c.final.d[i]);
+        differ(kA[i], cpu.a[i], c.final.a[i]);
+    }
+    differ("sr", cpu.sr & ~c.undefined, c.final.sr & ~c.undefined);
+    for (const Window& w : c.final_memory) {
+        for (usize i = 0; i < w.bytes.size(); ++i) {
+            const u32 at = w.address + static_cast<u32>(i);
+            if (r.get8(at) != w.bytes[i]) {
+                differ("memory at", at, 0);
+                differ("the byte there", r.get8(at), w.bytes[i]);
+                break;
+            }
+        }
+    }
+    return same;
+}
+
+void run_group(const char* group) {
+    const std::vector<Case> cases =
+        read_group(std::string("tests/fixtures/m68k020/") + group + ".txt");
+    CHECK(!cases.empty());
+    Rig020 r;
+    g_jit020.set_block_limit(1);
+    u32 failed = 0;
+    for (const Case& c : cases) {
+        if (!run_case(r, c, group) && ++failed >= 8) {
+            break;  // enough to see what is wrong
+        }
+    }
+    CHECK_EQ(failed, 0u);
+}
+
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        for (int i = 1; i < argc; ++i) {
+            run_group(argv[i]);
+        }
+    } else {
+        for (const char* group : kGroups) {
+            run_group(group);
+        }
+    }
+    return check::finish("test_m68k_020_vectors");
+}
