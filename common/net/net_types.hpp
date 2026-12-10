@@ -44,6 +44,7 @@ struct IfaceSettings {
 
 struct NetSettings {
     IfaceSettings wired{};
+    IfaceSettings wifi{};
 };
 
 struct LinkStatus {

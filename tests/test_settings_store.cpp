@@ -191,6 +191,28 @@ void store_keeps_other_lines() {
     CHECK(body(text) == "link.peer=abc\nwired.mode=automatic\n");
 }
 
+void remove_drops_every_line() {
+    Text duplicate;
+    fill(duplicate, "a=1\nkeep=2\na=3\n");
+    CHECK(remove(duplicate, "a"));
+    CHECK(body(duplicate) == "keep=2\n");
+
+    Text absent;
+    fill(absent, "x=1\ny=2\n");
+    const std::string before = body(absent);
+    CHECK(remove(absent, "missing"));
+    CHECK(body(absent) == before);
+
+    Text bad;
+    fill(bad, "x=1\n");
+    CHECK(!remove(bad, "Bad"));
+    CHECK(body(bad) == "x=1\n");
+
+    Text empty;
+    CHECK(remove(empty, "x"));
+    CHECK(body(empty).empty());
+}
+
 void crlf_lines_read() {
     Text text;
     fill(text, "wired.mode=manual\r\n");
@@ -226,6 +248,7 @@ int main() {
     only_the_exact_size_is_used();
     set_and_get();
     store_keeps_other_lines();
+    remove_drops_every_line();
     crlf_lines_read();
     bad_input_is_refused();
     return check::finish("test_settings_store");

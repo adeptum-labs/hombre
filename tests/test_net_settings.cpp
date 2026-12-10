@@ -22,7 +22,9 @@
  */
 
 #include "check.hpp"
+#include "crypto/pbkdf2.hpp"
 #include "net/net_settings.hpp"
+#include "net/wifi_station.hpp"
 
 #include <initializer_list>
 #include <string>
@@ -32,18 +34,48 @@ using hombre::settings::get;
 using hombre::settings::set;
 using hombre::settings::Text;
 using hombre::u32;
+using hombre::u8;
 
 namespace {
 
 std::string body(const Text& text) { return std::string(text.data, text.length); }
 
+std::string hex(const u8* bytes, u32 count) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    for (u32 i = 0; i < count; ++i) {
+        out.push_back(digits[bytes[i] >> 4]);
+        out.push_back(digits[bytes[i] & 0x0F]);
+    }
+    return out;
+}
+
+wifi::Ssid make_ssid(const u8* bytes, u32 length) {
+    wifi::Ssid ssid;
+    for (u32 i = 0; i < length && i < wifi::kSsidBytes; ++i) ssid.bytes[i] = bytes[i];
+    ssid.length = static_cast<u8>(length);
+    return ssid;
+}
+
+void derive_psk(const char* passphrase, const wifi::Ssid& ssid, u8 (&psk)[32]) {
+    u32 length = 0;
+    while (passphrase[length] != '\0') ++length;
+    hombre::crypto::pbkdf2_sha1(reinterpret_cast<const u8*>(passphrase), length, ssid.bytes,
+                               ssid.length, hombre::crypto::kWpaPskIterations, psk, sizeof psk);
+}
+
+void check_iface_equal(const IfaceSettings& a, const IfaceSettings& b) {
+    CHECK_EQ(a.enabled, b.enabled);
+    CHECK(a.mode == b.mode);
+    CHECK_EQ(a.address, b.address);
+    CHECK_EQ(a.netmask, b.netmask);
+    CHECK_EQ(a.gateway, b.gateway);
+    CHECK_EQ(a.dns, b.dns);
+}
+
 void check_equal(const NetSettings& a, const NetSettings& b) {
-    CHECK_EQ(a.wired.enabled, b.wired.enabled);
-    CHECK(a.wired.mode == b.wired.mode);
-    CHECK_EQ(a.wired.address, b.wired.address);
-    CHECK_EQ(a.wired.netmask, b.wired.netmask);
-    CHECK_EQ(a.wired.gateway, b.wired.gateway);
-    CHECK_EQ(a.wired.dns, b.wired.dns);
+    check_iface_equal(a.wired, b.wired);
+    check_iface_equal(a.wifi, b.wifi);
 }
 
 void empty_text_gives_defaults() {
@@ -84,6 +116,33 @@ void off_loads() {
     CHECK(!settings.wired.enabled);
 }
 
+void wired_only_file_has_wifi_on_automatic() {
+    Text text;
+    CHECK(set(text, "wired.mode", "manual"));
+    NetSettings settings;
+    load_settings(text, settings);
+    CHECK(settings.wifi.enabled);
+    CHECK(settings.wifi.mode == AddressMode::Automatic);
+}
+
+void wifi_interface_values_load() {
+    Text text;
+    CHECK(set(text, "wifi.enabled", "off"));
+    CHECK(set(text, "wifi.mode", "manual"));
+    CHECK(set(text, "wifi.address", "192.168.1.50"));
+    CHECK(set(text, "wifi.netmask", "255.255.255.0"));
+    CHECK(set(text, "wifi.gateway", "192.168.1.1"));
+    CHECK(set(text, "wifi.dns", "192.168.1.53"));
+    NetSettings settings;
+    load_settings(text, settings);
+    CHECK(!settings.wifi.enabled);
+    CHECK(settings.wifi.mode == AddressMode::Manual);
+    CHECK_EQ(settings.wifi.address, 0xC0A80132u);
+    CHECK_EQ(settings.wifi.netmask, 0xFFFFFF00u);
+    CHECK_EQ(settings.wifi.gateway, 0xC0A80101u);
+    CHECK_EQ(settings.wifi.dns, 0xC0A80135u);
+}
+
 void bad_values_fall_back() {
     Text manual;
     CHECK(set(manual, "wired.mode", "manual"));
@@ -116,12 +175,25 @@ NetSettings manual_example() {
     return settings;
 }
 
-void store_writes_six_keys() {
+NetSettings wifi_example() {
+    NetSettings settings;
+    settings.wifi.enabled = false;
+    settings.wifi.mode = AddressMode::Manual;
+    settings.wifi.address = 0x0A000A05u;
+    settings.wifi.netmask = 0xFFFFFF00u;
+    settings.wifi.gateway = 0x0A000A01u;
+    settings.wifi.dns = 0x0A000A02u;
+    return settings;
+}
+
+void store_writes_every_key() {
     Text text;
     CHECK(store_settings(manual_example(), text));
     CHECK(body(text) == "wired.enabled=on\nwired.mode=manual\nwired.address=10.0.2.50\n"
                         "wired.netmask=255.255.255.0\nwired.gateway=10.0.2.2\n"
-                        "wired.dns=10.0.2.3\n");
+                        "wired.dns=10.0.2.3\n"
+                        "wifi.enabled=on\nwifi.mode=automatic\nwifi.address=0.0.0.0\n"
+                        "wifi.netmask=0.0.0.0\nwifi.gateway=0.0.0.0\nwifi.dns=0.0.0.0\n");
 }
 
 void store_keeps_other_lines() {
@@ -134,7 +206,7 @@ void store_keeps_other_lines() {
 }
 
 void round_trips() {
-    for (const NetSettings& original : {NetSettings{}, manual_example()}) {
+    for (const NetSettings& original : {NetSettings{}, manual_example(), wifi_example()}) {
         Text text;
         CHECK(store_settings(original, text));
         NetSettings loaded;
@@ -143,15 +215,120 @@ void round_trips() {
     }
 }
 
+void network_round_trips() {
+    const u8 ssid_bytes[] = {0x00, 0xFF, 0x41};
+    wifi::SavedNetwork network;
+    network.ssid = make_ssid(ssid_bytes, sizeof(ssid_bytes));
+    network.security = wifi::Security::Wpa2Psk;
+    network.has_psk = true;
+    for (u32 i = 0; i < 32; ++i) network.psk[i] = static_cast<u8>(0xA0 + i);
+
+    Text text;
+    CHECK(store_wifi_network(network, text));
+    char value[80];
+    CHECK(get(text, "wifi.ssid", value, sizeof(value)));
+    CHECK(std::string(value) == "00ff41");
+    CHECK(get(text, "wifi.security", value, sizeof(value)));
+    CHECK(std::string(value) == "wpa2");
+
+    wifi::SavedNetwork loaded;
+    load_wifi_network(text, loaded);
+    CHECK_EQ(loaded.ssid.length, network.ssid.length);
+    const u32 ssid_length = network.ssid.length;
+    for (u32 i = 0; i < ssid_length; ++i)
+        CHECK_EQ(loaded.ssid.bytes[i], network.ssid.bytes[i]);
+    CHECK(loaded.security == wifi::Security::Wpa2Psk);
+    CHECK(loaded.has_psk);
+    for (u32 i = 0; i < 32; ++i) CHECK_EQ(loaded.psk[i], network.psk[i]);
+}
+
+void bad_ssid_hex_means_no_network() {
+    wifi::SavedNetwork loaded;
+    const std::string too_long(66, 'a');  // 33 bytes
+    Text long_text;
+    CHECK(set(long_text, "wifi.ssid", too_long.c_str()));
+    load_wifi_network(long_text, loaded);
+    CHECK_EQ(loaded.ssid.length, u8{0});
+
+    Text odd_text;
+    CHECK(set(odd_text, "wifi.ssid", "00f"));
+    load_wifi_network(odd_text, loaded);
+    CHECK_EQ(loaded.ssid.length, u8{0});
+}
+
+void wpa2_with_a_bad_psk_has_no_key() {
+    Text text;
+    CHECK(set(text, "wifi.ssid", "00ff41"));
+    CHECK(set(text, "wifi.security", "wpa2"));
+    const std::string short_psk(63, 'a');
+    CHECK(set(text, "wifi.psk", short_psk.c_str()));
+    wifi::SavedNetwork loaded;
+    load_wifi_network(text, loaded);
+    CHECK(loaded.security == wifi::Security::Wpa2Psk);
+    CHECK(!loaded.has_psk);
+}
+
+void open_network_ignores_a_psk() {
+    Text text;
+    CHECK(set(text, "wifi.ssid", "00ff41"));
+    CHECK(set(text, "wifi.security", "open"));
+    const std::string psk_hex(64, 'a');
+    CHECK(set(text, "wifi.psk", psk_hex.c_str()));
+    wifi::SavedNetwork loaded;
+    load_wifi_network(text, loaded);
+    CHECK(loaded.security == wifi::Security::Open);
+    CHECK(!loaded.has_psk);
+}
+
+void empty_ssid_removes_the_network_keys() {
+    Text text;
+    CHECK(set(text, "wifi.ssid", "00ff41"));
+    CHECK(set(text, "wifi.security", "wpa2"));
+    const std::string psk_hex(64, 'a');
+    CHECK(set(text, "wifi.psk", psk_hex.c_str()));
+    CHECK(set(text, "wired.mode", "manual"));
+    CHECK(store_wifi_network(wifi::SavedNetwork{}, text));
+    char value[80];
+    CHECK(!get(text, "wifi.ssid", value, sizeof(value)));
+    CHECK(!get(text, "wifi.security", value, sizeof(value)));
+    CHECK(!get(text, "wifi.psk", value, sizeof(value)));
+    CHECK(get(text, "wired.mode", value, sizeof(value)));
+    CHECK(std::string(value) == "manual");
+}
+
+void only_the_derived_key_reaches_the_file() {
+    const char* passphrase = "correct horse battery";
+    const u8 ssid_bytes[] = {'H', 'o', 'm', 'b', 'r', 'e'};
+    wifi::SavedNetwork network;
+    network.ssid = make_ssid(ssid_bytes, sizeof(ssid_bytes));
+    network.security = wifi::Security::Wpa2Psk;
+    network.has_psk = true;
+    derive_psk(passphrase, network.ssid, network.psk);
+
+    Text text;
+    CHECK(store_wifi_network(network, text));
+    const std::string stored = body(text);
+    CHECK(stored.find(passphrase) == std::string::npos);
+    CHECK(stored.find(hex(network.psk, 32)) != std::string::npos);
+}
+
 }
 
 int main() {
     empty_text_gives_defaults();
     manual_values_load();
     off_loads();
+    wired_only_file_has_wifi_on_automatic();
+    wifi_interface_values_load();
     bad_values_fall_back();
-    store_writes_six_keys();
+    store_writes_every_key();
     store_keeps_other_lines();
     round_trips();
+    network_round_trips();
+    bad_ssid_hex_means_no_network();
+    wpa2_with_a_bad_psk_has_no_key();
+    open_network_ignores_a_psk();
+    empty_ssid_removes_the_network_keys();
+    only_the_derived_key_reaches_the_file();
     return check::finish("test_net_settings");
 }

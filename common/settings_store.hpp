@@ -238,4 +238,33 @@ inline bool set(Text& text, const char* key, const char* value) {
     return true;
 }
 
+// Rewrites the text in place without any line that has the key. Text without
+// the key is left as it is; only an invalid key is refused.
+inline bool remove(Text& text, const char* key) {
+    if (!settings_detail::key_valid(key)) return false;
+    const u32 key_length = settings_detail::length_of(key);
+    const auto line_end = [&text](u32 at) {
+        while (at < text.length && text.data[at] != '\n') ++at;
+        return at < text.length ? at + 1 : at;
+    };
+    const auto matches = [&](u32 at, u32 end) {
+        u32 equals = at;
+        while (equals < end && text.data[equals] != '=' && text.data[equals] != '\n') ++equals;
+        return equals < end && text.data[equals] == '=' &&
+               settings_detail::line_key_matches(text.data, at, equals, key, key_length);
+    };
+
+    u32 kept = 0;
+    for (u32 at = 0; at < text.length;) {
+        const u32 end = line_end(at);
+        if (matches(at, end)) {
+            at = end;
+            continue;
+        }
+        while (at < end) text.data[kept++] = text.data[at++];
+    }
+    text.length = kept;
+    return true;
+}
+
 }
