@@ -81,7 +81,19 @@ enum class MonitorAction : u8 {
     NetToggle,
     NetMode,
     NetField,
-    NetApply
+    NetApply,
+    WifiToggle,
+    WifiMode,
+    WifiChoose,
+    WifiRow,
+    WifiOther,
+    WifiName,
+    WifiPassword,
+    WifiShow,
+    WifiJoin,
+    WifiCancel,
+    WifiForget,
+    WifiRescan
 };
 
 // The speaker icon beside the volume slider.

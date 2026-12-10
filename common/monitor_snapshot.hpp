@@ -26,6 +26,7 @@
 #include "chipset_stats.hpp"
 #include "format.hpp"
 #include "net/net_types.hpp"
+#include "net/wifi_types.hpp"
 #include "sched.hpp"
 #include "types.hpp"
 
@@ -118,6 +119,15 @@ struct MonitorNetwork {
     net::IfaceSettings wired_settings{};  // in force; what the Network tab edits
     bool saved_on_stick = false;          // false: they last until power off
     u32 save_failures = 0;
+
+    // The wireless side: what the card reports, what the Network tab edits,
+    // and the networks the last scan found.
+    net::IfaceStatus wifi{};
+    net::IfaceSettings wifi_settings{};
+    net::wifi::WifiStatus wifi_radio{};
+    net::wifi::ScanEntry networks[net::wifi::kMaxScanEntries]{};
+    u32 network_count = 0;
+    char wifi_lines[3][80]{};  // the last WiFi log lines, oldest first
 };
 
 struct MonitorSnapshot {

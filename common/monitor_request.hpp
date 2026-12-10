@@ -23,7 +23,9 @@
 
 #pragma once
 
+#include "crypto/wipe.hpp"
 #include "net/net_types.hpp"
+#include "net/wifi_types.hpp"
 #include "types.hpp"
 
 namespace hombre {
@@ -49,6 +51,10 @@ enum class MonitorOp : u8 {
     // kernel/warm_boot.hpp); Reset always resets the machine.
     Reset,
     SetNetwork,
+    JoinWifi,
+    ForgetWifi,
+    ScanWifi,
+    SaveLog,
 };
 
 struct MonitorRequest {
@@ -62,9 +68,19 @@ struct MonitorRequest {
     // The theme SetTheme asks for.
     u8 theme = 0;
     char path[256]{};
-    // The interface SetNetwork asks for, and the settings to put in force.
+    // The interface SetNetwork asks for, and the settings to put in force;
+    // interface 1 is WiFi, whose on/off and address it carries.
     u8 iface = 0;
     net::IfaceSettings net{};
+    // The network JoinWifi asks for.
+    net::wifi::Ssid ssid{};
+    // Its passphrase: 8 to 63 printable characters, 64 hex digits, or empty
+    // for an open network. Wiped once the request is handed on.
+    char passphrase[net::wifi::kPassphraseMax + 1]{};
 };
+
+inline void wipe_request(MonitorRequest& request) {
+    crypto::secure_zero(request.passphrase, sizeof request.passphrase);
+}
 
 }

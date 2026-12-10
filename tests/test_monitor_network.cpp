@@ -26,6 +26,7 @@
 #include "monitor_ui.hpp"
 
 #include <array>
+#include <cstdio>
 #include <string>
 
 using namespace hombre;
@@ -399,6 +400,39 @@ void save_texts() {
     CHECK(warning);
 }
 
+// The request without the WiFi fields, to keep their cost in sight.
+struct WiredRequest {
+    MonitorOp op = MonitorOp::None;
+    u32 slot = 0;
+    u32 task_addr = 0;
+    u32 drive = 0;
+    u32 volume = 0;
+    bool muted = false;
+    u8 theme = 0;
+    char path[256]{};
+    u8 iface = 0;
+    net::IfaceSettings net{};
+};
+
+void wifi_adds_little_to_the_request() {
+    std::printf("MonitorRequest is %zu bytes, %zu of them WiFi\n", sizeof(MonitorRequest),
+                sizeof(MonitorRequest) - sizeof(WiredRequest));
+    CHECK(sizeof(MonitorRequest) < sizeof(WiredRequest) + 128u);
+}
+
+void wiping_the_request_clears_the_passphrase() {
+    MonitorRequest request{};
+    request.iface = 1;
+    for (char& byte : request.passphrase) {
+        byte = 'x';
+    }
+    wipe_request(request);
+    CHECK_EQ(request.iface, 1u);
+    for (const char byte : request.passphrase) {
+        CHECK_EQ(byte, 0);
+    }
+}
+
 }
 
 int main() {
@@ -413,5 +447,7 @@ int main() {
     a_from_manual_goes_automatic();
     clicks_work_like_keys();
     save_texts();
+    wifi_adds_little_to_the_request();
+    wiping_the_request_clears_the_passphrase();
     return check::finish("test_monitor_network");
 }
