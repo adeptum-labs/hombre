@@ -4931,6 +4931,132 @@ void semaphores_exclusive_shared_nesting_and_attempt() {
     CHECK_EQ(r.cpu().d[0], 0u);
 }
 
+// A reply port that signals nobody and a semaphore message for it.
+void make_bid(Rig& r, u32 message, u32 port, bool shared) {
+    r.put8(port + mp_Flags, PA_IGNORE);
+    r.put32(port + mp_MsgList, port + mp_MsgList + 4);
+    r.put32(port + mp_MsgList + 4, 0);
+    r.put32(port + mp_MsgList + 8, port + mp_MsgList);
+    r.put32(message + LN_NAME, shared ? SM_SHARED : 0);
+    r.put32(message + mn_ReplyPort, port);
+    r.put32(message + ssm_Semaphore, 0xDEADBEEF);
+}
+
+bool answered(Rig& r, u32 message, u32 port) {
+    return r.get32(port + mp_MsgList) == message && r.get8(message + LN_TYPE) == NT_REPLYMSG;
+}
+
+void semaphore_call(Rig& r, u32 lvo, u32 sem, u32 message) {
+    r.cpu().a[0] = sem;
+    r.cpu().a[1] = message;
+    CHECK_EQ(r.exec(lvo), ExitReason::Halt);
+}
+
+void procure_answers_by_message_and_vacate_takes_it_back() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r, kData);
+    const u32 sem = kData + 0x300;
+    const u32 message = kData + 0x400;
+    const u32 port = kData + 0x480;
+    r.cpu().a[0] = sem;
+    CHECK_EQ(r.exec(exec_lvo::InitSemaphore), ExitReason::Halt);
+
+    // A free semaphore is the bidder's at once.
+    make_bid(r, message, port, false);
+    semaphore_call(r, exec_lvo::Procure, sem, message);
+    CHECK(answered(r, message, port));
+    CHECK_EQ(r.get32(message + ssm_Semaphore), sem);
+    CHECK_EQ(r.get32(sem + SS_OWNER), boot);
+    CHECK_EQ(r.get16(sem + SS_NESTCOUNT), 1u);
+    semaphore_call(r, exec_lvo::ReleaseSemaphore, sem, 0);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0xFFFFu);
+
+    // Held for shared use, an exclusive bid waits and the caller goes on.
+    CHECK_EQ(r.exec(exec_lvo::ObtainSemaphoreShared), ExitReason::Halt);
+    make_bid(r, message, port, false);
+    semaphore_call(r, exec_lvo::Procure, sem, message);
+    CHECK(!answered(r, message, port));
+    CHECK_EQ(r.get32(message + ssm_Semaphore), 0u);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 1u);
+    semaphore_call(r, exec_lvo::ReleaseSemaphore, sem, 0);
+    CHECK(answered(r, message, port));
+    CHECK_EQ(r.get32(message + ssm_Semaphore), sem);
+    CHECK_EQ(r.get32(sem + SS_OWNER), boot);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0u);
+
+    // Vacate gives up a bid that got the semaphore.
+    semaphore_call(r, exec_lvo::Vacate, sem, message);
+    CHECK_EQ(r.get32(message + ssm_Semaphore), 0u);
+    CHECK_EQ(r.get16(sem + SS_NESTCOUNT), 0u);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0xFFFFu);
+    // A second time there is nothing to give up.
+    semaphore_call(r, exec_lvo::Vacate, sem, message);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0xFFFFu);
+
+    // A bid taken back while it waits is answered without the semaphore,
+    // and a later release passes it by.
+    semaphore_call(r, exec_lvo::ObtainSemaphoreShared, sem, 0);
+    make_bid(r, message, port, false);
+    semaphore_call(r, exec_lvo::Procure, sem, message);
+    semaphore_call(r, exec_lvo::Vacate, sem, message);
+    CHECK(answered(r, message, port));
+    CHECK_EQ(r.get32(message + ssm_Semaphore), 0u);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0u);
+    semaphore_call(r, exec_lvo::ReleaseSemaphore, sem, 0);
+    CHECK_EQ(r.get16(sem + SS_NESTCOUNT), 0u);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0xFFFFu);
+
+    // A shared bid joins shared holders at once.
+    semaphore_call(r, exec_lvo::ObtainSemaphoreShared, sem, 0);
+    make_bid(r, message, port, true);
+    semaphore_call(r, exec_lvo::Procure, sem, message);
+    CHECK(answered(r, message, port));
+    CHECK_EQ(r.get16(sem + SS_NESTCOUNT), 2u);
+    semaphore_call(r, exec_lvo::Vacate, sem, message);
+    semaphore_call(r, exec_lvo::ReleaseSemaphore, sem, 0);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0xFFFFu);
+}
+
+// A task that goes takes its bids with it: its reply port goes too, so a
+// later release must neither answer there nor count it as a holder.
+void a_removed_task_leaves_no_bid_behind() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r, kData);
+    const u32 other = setup_child_task(r, kData + 0x100, kData + 0x2000, 0, "other", kNames);
+    r.cpu().a[1] = other;
+    r.cpu().a[2] = 0x2000;
+    r.cpu().a[3] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
+    const u32 sem = kData + 0x300;
+    const u32 message = kData + 0x400;
+    const u32 port = kData + 0x480;
+    semaphore_call(r, exec_lvo::InitSemaphore, sem, 0);
+    semaphore_call(r, exec_lvo::ObtainSemaphore, sem, 0);
+
+    r.cpu().d[0] = 0x0010;
+    CHECK_EQ(r.exec(exec_lvo::Wait), ExitReason::Halt);
+    make_bid(r, message, port, false);
+    semaphore_call(r, exec_lvo::Procure, sem, message);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 1u);
+    r.cpu().a[1] = boot;
+    r.cpu().d[0] = 0x0010;
+    CHECK_EQ(r.exec(exec_lvo::Signal), ExitReason::Halt);
+    r.cpu().d[0] = 0x0020;
+    CHECK_EQ(r.exec(exec_lvo::Wait), ExitReason::Halt);
+
+    r.cpu().a[1] = other;
+    CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0u);
+    semaphore_call(r, exec_lvo::ReleaseSemaphore, sem, 0);
+    CHECK(!answered(r, message, port));
+    CHECK_EQ(r.get16(sem + SS_NESTCOUNT), 0u);
+    CHECK_EQ(r.get16(sem + SS_QUEUECOUNT), 0xFFFFu);
+}
+
 struct WakeBootOnSecondIdle {
     u32 calls = 0;
     u32 boot = 0;
@@ -10046,6 +10172,8 @@ int main() {
     set_task_pri_and_find_task_across_lists();
     forbid_holds_off_switch_until_permit();
     semaphores_exclusive_shared_nesting_and_attempt();
+    procure_answers_by_message_and_vacate_takes_it_back();
+    a_removed_task_leaves_no_bid_behind();
     task_main_clears_exit_logs_name_and_switches_away();
     spawn_native_runs_the_body_and_ends_the_task();
     wait_for_takes_signals_already_set_without_blocking();

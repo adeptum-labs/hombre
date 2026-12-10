@@ -1612,6 +1612,8 @@ struct ExecOps {
         if (other >= 0) {
             m.jit->pause_world();
         }
+        // The reply ports of its bids go with the task.
+        e.remove_sem_waiter(static_cast<u32>(target_id), true);
         // Another task's locks go before the ends of its libraries, which
         // may need them; a task's own, nested in them, once those are done.
         if (target_id != cur) {
@@ -3870,15 +3872,22 @@ struct ExecOps {
             return;
         }
         Bus b(*e.m_);
+        std::vector<u32> bids;
         while (!q->waiters.empty()) {
-            const u32 wid = q->waiters[0].id;
+            const Exec::SemWaitQueue::Waiter w = q->waiters[0];
             q->waiters.erase(0);
-            if (e.sched_.valid(static_cast<i32>(wid))) {
-                e.tasks_[wid].abandoned = sem;
-                wake_sem_waiter(e, b, wid);
+            if (w.bid != 0) {
+                bids.push_back(w.bid);
+            } else if (e.sched_.valid(static_cast<i32>(w.id))) {
+                e.tasks_[w.id].abandoned = sem;
+                wake_sem_waiter(e, b, w.id);
             }
         }
         e.sem_queues_.remove(q);
+        // A bid is answered without the semaphore, which it still names as 0.
+        for (const u32 bid : bids) {
+            (void)reply_msg(e, b, bid);
+        }
         if (e.sched_.should_switch_now()) {
             e.pending_switch() = true;
         }
@@ -3910,6 +3919,87 @@ struct ExecOps {
             return b.ok() && taken(e, sem) ? 1 : 0;
         }
         return 0;
+    }
+
+    // Bids for the semaphore without waiting: the message comes back to its
+    // reply port once the semaphore is the caller's.
+    static void procure(Exec& e, Bus& b, u32 sem_raw, u32 message_raw) {
+        const u32 sem = native::guest_address(*e.m_, sem_raw);
+        const u32 message = native::guest_address(*e.m_, message_raw);
+        if (sem == 0 || message == 0) {
+            fault_null(b);
+            return;
+        }
+        const bool shared = b.r32(message + LN_NAME) == SM_SHARED;
+        b.w32(message + ssm_Semaphore, 0);
+        if (!b.ok()) {
+            return;
+        }
+        if (attempt_semaphore(e, b, sem, shared) != 0) {
+            b.w32(message + ssm_Semaphore, sem);
+            (void)reply_msg(e, b, message);
+            return;
+        }
+        if (!b.ok()) {
+            return;
+        }
+        const i32 cur = e.sched_.current();
+        Exec::SemWaitQueue* q = cur >= 0 ? e.sem_queue(sem, true) : nullptr;
+        if (q == nullptr || !q->waiters.reserve(q->waiters.size() + 1)) {
+            if (q != nullptr && q->waiters.empty()) {
+                e.sem_queues_.remove(q);
+            }
+            LogLine().text("exec: no memory to wait for a semaphore").send();
+            (void)reply_msg(e, b, message);
+            return;
+        }
+        const u16 qcount = static_cast<u16>(b.r16(sem + SS_QUEUECOUNT));
+        b.w8(message + LN_TYPE, NT_MESSAGE);
+        b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(qcount + 1));
+        if (b.ok()) {
+            (void)q->waiters.push_back({static_cast<u32>(cur), shared, message});
+        } else if (q->waiters.empty()) {
+            e.sem_queues_.remove(q);
+        }
+    }
+
+    // Takes a bid back: one still waiting is answered without the semaphore,
+    // and one that got it gives it up.
+    static void vacate(Exec& e, Bus& b, u32 sem_raw, u32 message_raw) {
+        const u32 sem = native::guest_address(*e.m_, sem_raw);
+        const u32 message = native::guest_address(*e.m_, message_raw);
+        if (sem == 0 || message == 0) {
+            fault_null(b);
+            return;
+        }
+        Exec::SemWaitQueue* q = e.sem_queue(sem, false);
+        for (u32 i = 0; q != nullptr && i < q->waiters.size(); ++i) {
+            if (q->waiters[i].bid != message) {
+                continue;
+            }
+            q->waiters.erase(i);
+            if (q->waiters.empty()) {
+                e.sem_queues_.remove(q);
+            }
+            b.w16(sem + SS_QUEUECOUNT, static_cast<u16>(b.r16(sem + SS_QUEUECOUNT) - 1));
+            b.w32(message + ssm_Semaphore, 0);
+            (void)reply_msg(e, b, message);
+            return;
+        }
+        if (b.r32(message + ssm_Semaphore) == sem && b.ok()) {
+            b.w32(message + ssm_Semaphore, 0);
+            release_semaphore(e, b, sem);
+        }
+    }
+
+    static void procure_lvo(void* ctx, Machine& m) {
+        Bus b(m);
+        procure(of(ctx), b, m.cpu.a[0], m.cpu.a[1]);
+    }
+
+    static void vacate_lvo(void* ctx, Machine& m) {
+        Bus b(m);
+        vacate(of(ctx), b, m.cpu.a[0], m.cpu.a[1]);
     }
 
     static void wake_sem_waiter(Exec& e, Bus& b, u32 wid) {
@@ -3952,6 +4042,27 @@ struct ExecOps {
                     e.tasks_[wid].program);
     }
 
+    // Gives the waiter the semaphore, whose owner and count say so already:
+    // a sleeper is woken, and a bid is sent back.
+    static void hand_over(Exec& e, Bus& b, const Exec::SemWaitQueue::Waiter& w, u32 sem) {
+        if (w.bid == 0) {
+            grant(e, w.id, sem);
+            wake_sem_waiter(e, b, w.id);
+            return;
+        }
+        e.note_hold(sem, native::guest_address(*e.m_, e.tasks_[w.id].task_addr),
+                    e.tasks_[w.id].program);
+        b.w32(w.bid + ssm_Semaphore, sem);
+        (void)reply_msg(e, b, w.bid);
+    }
+
+    // A waiter no longer asleep has given up; a bid stands while its task is
+    // there.
+    static bool still_wants(Exec& e, const Exec::SemWaitQueue::Waiter& w) {
+        return w.bid != 0 ? e.sched_.valid(static_cast<i32>(w.id))
+                          : e.sched_.slot(w.id).state == TaskState::Waiting;
+    }
+
     // Tells the task that asked that a watched semaphore is free.
     static void came_free(Exec& e, Bus& b, u32 sem) {
         if (e.release_wake_task_ != 0 && e.semaphore_watched(sem) &&
@@ -3976,45 +4087,47 @@ struct ExecOps {
 
         Exec::SemWaitQueue* q = e.sem_queue(sem, false);
         while (q != nullptr && !q->waiters.empty()) {
-            if (e.sched_.slot(q->waiters[0].id).state != TaskState::Waiting) {
+            if (!still_wants(e, q->waiters[0])) {
                 q->waiters.erase(0);
                 const u16 qc = static_cast<u16>(b.r16(sem + SS_QUEUECOUNT) - 1);
                 b.w16(sem + SS_QUEUECOUNT, qc);
                 continue;
             }
             if (!q->waiters[0].shared) {
-                const u32 wid = q->waiters[0].id;
+                const Exec::SemWaitQueue::Waiter w = q->waiters[0];
                 q->waiters.erase(0);
                 if (q->waiters.empty()) {
                     e.sem_queues_.remove(q);
                 }
-                b.w32(sem + SS_OWNER, e.tasks_[wid].task_addr);
+                b.w32(sem + SS_OWNER, e.tasks_[w.id].task_addr);
                 b.w16(sem + SS_NESTCOUNT, 1);
-                grant(e, wid, sem);
-                wake_sem_waiter(e, b, wid);
+                hand_over(e, b, w, sem);
                 if (e.sched_.should_switch_now()) {
                     e.pending_switch() = true;
                 }
                 return;
             }
-            u32 woken = 0;
-            b.w32(sem + SS_OWNER, 0);
+            // Every shared waiter up to the next exclusive one gets it. The
+            // count is whole before any is told, as a reply can run code.
+            std::vector<Exec::SemWaitQueue::Waiter> takers;
             while (!q->waiters.empty() && q->waiters[0].shared) {
-                const u32 wid = q->waiters[0].id;
+                const Exec::SemWaitQueue::Waiter w = q->waiters[0];
                 q->waiters.erase(0);
-                if (e.sched_.slot(wid).state != TaskState::Waiting) {
+                if (!still_wants(e, w)) {
                     const u16 qc = static_cast<u16>(b.r16(sem + SS_QUEUECOUNT) - 1);
                     b.w16(sem + SS_QUEUECOUNT, qc);
                     continue;
                 }
-                ++woken;
-                grant(e, wid, sem);
-                wake_sem_waiter(e, b, wid);
+                takers.push_back(w);
             }
-            if (woken > 0) {
-                b.w16(sem + SS_NESTCOUNT, static_cast<u16>(woken));
+            if (!takers.empty()) {
                 if (q->waiters.empty()) {
                     e.sem_queues_.remove(q);
+                }
+                b.w32(sem + SS_OWNER, 0);
+                b.w16(sem + SS_NESTCOUNT, static_cast<u16>(takers.size()));
+                for (const Exec::SemWaitQueue::Waiter& w : takers) {
+                    hand_over(e, b, w, sem);
                 }
                 if (e.sched_.should_switch_now()) {
                     e.pending_switch() = true;
@@ -4374,6 +4487,8 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::OpenResource, ExecOps::open_resource_lvo, "OpenResource"},
     {exec_lvo::RawDoFmt, ExecOps::raw_do_fmt, "RawDoFmt"},
     {exec_lvo::GetCC, ExecOps::get_cc, "GetCC"},
+    {exec_lvo::Procure, ExecOps::procure_lvo, "Procure"},
+    {exec_lvo::Vacate, ExecOps::vacate_lvo, "Vacate"},
     {exec_lvo::OpenLibrary, ExecOps::open_library_lvo, "OpenLibrary"},
     {exec_lvo::InitSemaphore, ExecOps::init_semaphore_lvo, "InitSemaphore"},
     {exec_lvo::ObtainSemaphore, ExecOps::obtain_semaphore_lvo, "ObtainSemaphore"},
@@ -8916,14 +9031,14 @@ void Exec::reap_removed() {
     }
 }
 
-void Exec::remove_sem_waiter(u32 task_id) {
-    if (sched_.valid(static_cast<i32>(task_id))) {
+void Exec::remove_sem_waiter(u32 task_id, bool bids) {
+    if (!bids && sched_.valid(static_cast<i32>(task_id))) {
         tasks_[task_id].kept.clear();
     }
     for (usize i = 0; i < sem_queues_.size();) {
         SemWaitQueue& q = sem_queues_[i];
         for (u32 j = 0; j < q.waiters.size();) {
-            if (q.waiters[j].id == task_id) {
+            if (q.waiters[j].id == task_id && (q.waiters[j].bid != 0) == bids) {
                 q.waiters.erase(j);
                 if (m_ != nullptr) {
                     u32 qc = 0;
@@ -8949,7 +9064,7 @@ bool Exec::has_sem_waiter(u32 sem_addr, u32 task_id) const {
             continue;
         }
         for (const SemWaitQueue::Waiter& waiter : q.waiters) {
-            if (waiter.id == task_id) {
+            if (waiter.id == task_id && waiter.bid == 0) {
                 return true;
             }
         }
@@ -9141,6 +9256,7 @@ void Exec::release_program_locks(u32 task) {
     }
     const i32 id = slot_of(native::guest_address(*m_, task));
     if (id >= 0 && tasks_[id].program_root) {
+        remove_sem_waiter(static_cast<u32>(id), true);
         release_holds(native::guest_address(*m_, tasks_[id].task_addr), tasks_[id].program);
     }
 }
@@ -10442,6 +10558,7 @@ void Exec::end_tasks_of(u32 parent) {
                 b.w8(s.task_addr + TC_STATE, TS_REMOVED);
             }
             remove_sem_waiter(i);
+            remove_sem_waiter(i, true);
             release_holds(native::guest_address(*m_, s.task_addr), 0);
             if (s.task_addr != 0) {
                 drop_timer_requests_of(s.task_addr);

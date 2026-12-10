@@ -133,6 +133,8 @@ constexpr u32 OpenResource = 498;
 constexpr u32 RawDoFmt = 522;
 constexpr u32 GetCC = 528;
 constexpr u32 TypeOfMem = 534;
+constexpr u32 Procure = 540;
+constexpr u32 Vacate = 546;
 constexpr u32 OpenLibrary = 552;
 constexpr u32 InitSemaphore = 558;
 constexpr u32 ObtainSemaphore = 564;
@@ -362,6 +364,11 @@ constexpr u8 PA_IGNORE = 2;
 constexpr u32 mn_ReplyPort = 14;
 constexpr u32 mn_Length = 18;
 constexpr u32 MN_SIZE = 20;
+
+// struct SemaphoreMessage, a Message with the semaphore after it; its ln_Name
+// says whether the bid is for shared use
+constexpr u32 ssm_Semaphore = 20;
+constexpr u32 SM_SHARED = 1;
 
 // struct IORequest and struct IOStdReq
 constexpr u32 io_Device = 20;
@@ -1487,6 +1494,7 @@ private:
         struct Waiter {
             u32 id = 0;
             bool shared = false;
+            u32 bid = 0;  // the message of a Procure, which nobody sleeps on
         };
         u32 addr = 0;
         NothrowArray<Waiter> waiters;  // in the order they came
@@ -1707,7 +1715,9 @@ private:
     // it is on the list.
     void begin_sleep(u32 slot, u64 deadline_us);
     void end_sleep(u32 slot);
-    void remove_sem_waiter(u32 task_id);
+    // Takes the task's wait out of the semaphore queues, or with bids the
+    // messages it left there with Procure.
+    void remove_sem_waiter(u32 task_id, bool bids = false);
     bool has_sem_waiter(u32 sem_addr, u32 task_id) const;
     SemWaitQueue* sem_queue(u32 sem_addr, bool create);
 
