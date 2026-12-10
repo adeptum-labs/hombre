@@ -28,74 +28,15 @@ namespace hombre {
 
 namespace {
 
-constexpr u8 kPciBar0Offset = 0x10;
-constexpr u32 kPciCommandInterruptDisable = 1u << 10;
-constexpr u8 kVirtioStatusNeedsReset = 64;
-
 // Ten seconds is far beyond any request a working device needs, and short
 // enough that a dead one does not hang the boot for good.
 constexpr u64 kRequestTimeoutUs = 10000000;
-// Device status changes, such as the read-back after a reset, are quick.
-constexpr u64 kResetStatusTimeoutUs = 100000;
 // Rereads of the device configuration while it keeps changing under us.
 constexpr u32 kConfigReadAttempts = 8;
 
 constexpr u32 kRequestStatusOffset = sizeof(VirtioBlkRequestHeader);
 
 static_assert(virtq_layout(kVirtqMaxSize).bytes <= 4096);
-
-// Orders the ring writes before the doorbell write to device memory.
-inline void memory_fence() {
-    asm volatile("mfence" : : : "memory");
-}
-
-u32 config_read32(void* ctx, u8 offset) {
-    return pci_read32(*static_cast<const PciAddress*>(ctx), offset);
-}
-
-// Maps the structure a capability describes. The BAR must be a memory BAR
-// that firmware has placed; a 64-bit BAR takes the next slot as its high
-// half. Returns nullptr when the region cannot be used.
-volatile u8* map_region(PciAddress address, const VirtioCapRegion& region, u32 min_length,
-                        MmioMapper& mmio) {
-    if (!region.present || region.length < min_length) {
-        return nullptr;
-    }
-    const u8 bar_offset = static_cast<u8>(kPciBar0Offset + 4 * region.bar);
-    const u32 low = pci_read32(address, bar_offset);
-    u32 high = 0;
-    if ((low & 1u) == 0 && ((low >> 1) & 3u) == 2) {
-        if (region.bar > 4) {
-            return nullptr;
-        }
-        high = pci_read32(address, static_cast<u8>(bar_offset + 4));
-    }
-    const PciBar bar = pci_decode_bar(low, high);
-    if (bar.is_io || bar.phys == 0 || region.offset > ~bar.phys) {
-        return nullptr;
-    }
-    return static_cast<volatile u8*>(mmio.map(bar.phys + region.offset, region.length));
-}
-
-// Sets and clears bits in the PCI command register. The status register
-// shares the dword and its bits clear when written as 1, so the upper half
-// is written as 0.
-void set_command(PciAddress address, u32 set, u32 clear) {
-    const u32 command = pci_read32(address, kPciCommandOffset) & 0xFFFFu;
-    pci_write32(address, kPciCommandOffset, (command & ~clear) | set);
-}
-
-void write_queue_address(volatile u32& lo, volatile u32& hi, u64 phys) {
-    lo = static_cast<u32>(phys);
-    hi = static_cast<u32>(phys >> 32);
-}
-
-// Writes 0 to the status and waits for the device to read back 0, which
-// tells that the reset is complete.
-bool reset_device(volatile VirtioPciCommonCfg* common) {
-    common->device_status = 0;
-    return io_wait([&] { return common->device_status == 0; }, kResetStatusTimeoutUs);
-}
 
 struct FindState {
     PciAddress address;
@@ -118,25 +59,25 @@ bool match_block_device(void* ctx, PciAddress address, u16 vendor, u16 device) {
 bool VirtioBlk::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages) {
     *this = VirtioBlk{};
 
-    const VirtioPciCaps caps = virtio_find_caps(&config_read32, &address);
+    const VirtioPciCaps caps = virtio_find_caps(&virtio_config_read32, &address);
 
     // Memory decoding on, so the registers can be reached, but bus mastering
     // off: the device must not DMA before it has been reset and given rings.
     // The driver polls, so the legacy interrupt line stays quiet too.
     address_ = address;
-    set_command(address, kPciCommandMemorySpace | kPciCommandInterruptDisable,
-                kPciCommandBusMaster);
+    pci_set_command(address, kPciCommandMemorySpace | kPciCommandInterruptDisable,
+                    kPciCommandBusMaster);
 
     common_ = reinterpret_cast<volatile VirtioPciCommonCfg*>(
-        map_region(address, caps.common, sizeof(VirtioPciCommonCfg), mmio));
-    volatile u8* notify_base = map_region(address, caps.notify, 2, mmio);
-    volatile u8* device = map_region(address, caps.device, sizeof(u64), mmio);
+        virtio_map_region(address, caps.common, sizeof(VirtioPciCommonCfg), mmio));
+    volatile u8* notify_base = virtio_map_region(address, caps.notify, 2, mmio);
+    volatile u8* device = virtio_map_region(address, caps.device, sizeof(u64), mmio);
     if (common_ == nullptr || notify_base == nullptr || device == nullptr) {
         common_ = nullptr;
         return false;
     }
 
-    if (!reset_device(common_)) {
+    if (!virtio_reset_device(common_)) {
         return fail(pages);
     }
     common_->device_status = kVirtioStatusAcknowledge;
@@ -179,12 +120,12 @@ bool VirtioBlk::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages)
     }
     virtq_ring_init(ring_, ring_memory, size);
     const VirtqLayout layout = virtq_layout(size);
-    write_queue_address(common_->queue_desc_lo, common_->queue_desc_hi,
-                        ring_phys_ + layout.desc_offset);
-    write_queue_address(common_->queue_driver_lo, common_->queue_driver_hi,
-                        ring_phys_ + layout.avail_offset);
-    write_queue_address(common_->queue_device_lo, common_->queue_device_hi,
-                        ring_phys_ + layout.used_offset);
+    virtio_write_queue_address(common_->queue_desc_lo, common_->queue_desc_hi,
+                               ring_phys_ + layout.desc_offset);
+    virtio_write_queue_address(common_->queue_driver_lo, common_->queue_driver_hi,
+                               ring_phys_ + layout.avail_offset);
+    virtio_write_queue_address(common_->queue_device_lo, common_->queue_device_hi,
+                               ring_phys_ + layout.used_offset);
 
     const u64 notify_offset =
         static_cast<u64>(common_->queue_notify_off) * caps.notify_off_multiplier;
@@ -195,9 +136,9 @@ bool VirtioBlk::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages)
 
     // Everything the driver can check up front has passed: let the device
     // reach the rings.
-    set_command(address, kPciCommandBusMaster, 0);
+    pci_set_command(address, kPciCommandBusMaster, 0);
     common_->queue_enable = 1;
-    memory_fence();
+    virtio_mmio_fence();
     status |= kVirtioStatusDriverOk;
     common_->device_status = status;
     if ((common_->device_status & (kVirtioStatusFailed | kVirtioStatusNeedsReset)) != 0) {
@@ -239,8 +180,8 @@ bool VirtioBlk::refresh_capacity() {
 // to pass on.
 bool VirtioBlk::fail(PhysAllocator& pages) {
     common_->device_status = common_->device_status | kVirtioStatusFailed;
-    const bool quiet = reset_device(common_);
-    set_command(address_, 0, kPciCommandBusMaster);
+    const bool quiet = virtio_reset_device(common_);
+    pci_set_command(address_, 0, kPciCommandBusMaster);
     // A device that does not finish its reset may still write to the
     // rings, so their pages are then never handed out again.
     if (quiet) {
@@ -314,7 +255,7 @@ bool VirtioBlk::transfer_chunk(u32 type, u64 sector, u32 sectors, u64 phys) {
 bool VirtioBlk::complete(u16 head) {
     volatile u8* status = request_ + kRequestStatusOffset;
     virtq_publish(ring_, head);
-    memory_fence();
+    virtio_mmio_fence();
     *notify_ = 0;  // the queue index
 
     VirtqUsedElem used{};
@@ -334,8 +275,8 @@ bool VirtioBlk::complete(u16 head) {
 // The ring pages stay allocated, as the device may still use them.
 bool VirtioBlk::stop() {
     ready_ = false;
-    wedged_ = !reset_device(common_);
-    set_command(address_, 0, kPciCommandBusMaster);
+    wedged_ = !virtio_reset_device(common_);
+    pci_set_command(address_, 0, kPciCommandBusMaster);
     return false;
 }
 
