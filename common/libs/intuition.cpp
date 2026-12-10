@@ -118,6 +118,9 @@ constexpr u8 lower_case(u8 c) {
 // The instance data of propgclass, laid out with the class.
 constexpr u32 kPropClassBytes = 44;
 
+// The instance data of strgclass, laid out with the class.
+constexpr u32 kStrgClassBytes = 88;
+
 // The instance data of frameiclass: its IA_FrameType and its flags.
 constexpr u32 frame_Type = 0;
 constexpr u32 frame_Flags = 2;
@@ -2881,6 +2884,8 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
                                   this) == 0 ||
         boopsi_.make_native_class("propgclass", boopsi_.gadget_class(), kPropClassBytes,
                                   prop_class, this) == 0 ||
+        boopsi_.make_native_class("strgclass", boopsi_.gadget_class(), kStrgClassBytes,
+                                  strg_class, this) == 0 ||
         boopsi_.make_native_class("frameiclass", boopsi_.find_class_named("imageclass"),
                                   kFrameClassBytes, frame_class, this) == 0) {
         return false;
@@ -10875,6 +10880,10 @@ u32 Intuition::prop_class(void* ctx, u32 cl, u32 object, u32 msg) {
     return static_cast<Intuition*>(ctx)->prop_dispatch(cl, object, msg);
 }
 
+u32 Intuition::strg_class(void* ctx, u32 cl, u32 object, u32 msg) {
+    return static_cast<Intuition*>(ctx)->strg_dispatch(cl, object, msg);
+}
+
 // buttongclass: a button drawn as its GA_Image, selected while the left
 // button holds it with the pointer over it. It tells its targets its GA_ID
 // when pressed and again with every timer event while held, each time as
@@ -11595,6 +11604,371 @@ u32 Intuition::prop_dispatch(u32 cl, u32 object, u32 msg) {
     case ndk::GM_GOINACTIVE:
         finish(b.r32(msg + 4));
         return 0;
+    default:
+        return boopsi_.call_super(cl, object, msg);
+    }
+}
+
+namespace {
+
+// strgclass's instance data: the StringInfo its SpecialInfo points at,
+// then its StringExtend, the buffers the class allocated and their sizes.
+constexpr u32 strg_Info = 0;
+constexpr u32 strg_Extend = ndk::StringInfo_SIZEOF;
+constexpr u32 strg_Owned = strg_Extend + ndk::StringExtend_SIZEOF;
+constexpr u32 strg_BufferBytes = strg_Owned + 4;
+constexpr u32 strg_UndoBytes = strg_BufferBytes + 4;
+constexpr u32 strg_WorkBytes = strg_UndoBytes + 4;
+static_assert(kStrgClassBytes == strg_WorkBytes + 4);
+constexpr u32 kStrgOwnsBuffer = 1;
+constexpr u32 kStrgOwnsUndo = 2;
+constexpr u32 kStrgOwnsWork = 4;
+constexpr u32 kStrgDefaultMaxChars = 128;
+constexpr u32 kStrgLongMaxChars = 15;
+
+// Whether the string info already holds the text at reads, cut to
+// MaxChars - 1 bytes with a terminating zero; the cursor's place counts.
+template <typename CharAt>
+bool strg_text_differs(Bus& b, u32 data, CharAt reads) {
+    const u32 info = data + strg_Info;
+    const u32 buffer = b.r32(info + ndk::si_Buffer);
+    if (buffer == 0) {
+        return true;
+    }
+    const u32 max = b.r16(info + ndk::si_MaxChars);
+    const u32 room = max > 0 ? max - 1 : 0;
+    u32 length = 0;
+    while (length < room && reads(length) != 0) {
+        if (b.r8(buffer + length) != reads(length)) {
+            return true;
+        }
+        ++length;
+    }
+    return b.r8(buffer + length) != 0 || b.r16(info + ndk::si_NumChars) != length ||
+           b.r16(info + ndk::si_BufferPos) != 0 || b.r16(info + ndk::si_DispPos) != 0;
+}
+
+// Writes the text at reads into the buffer, at most MaxChars - 1 bytes,
+// and puts the cursor back at its start.
+template <typename CharAt>
+void strg_store_text(Bus& b, u32 data, CharAt reads) {
+    const u32 info = data + strg_Info;
+    const u32 buffer = b.r32(info + ndk::si_Buffer);
+    if (buffer == 0) {
+        return;
+    }
+    const u32 max = b.r16(info + ndk::si_MaxChars);
+    const u32 room = max > 0 ? max - 1 : 0;
+    u32 length = 0;
+    while (length < room && reads(length) != 0) {
+        b.w8(buffer + length, reads(length));
+        ++length;
+    }
+    b.w8(buffer + length, 0);
+    b.w16(info + ndk::si_NumChars, length);
+    b.w16(info + ndk::si_BufferPos, 0);
+    b.w16(info + ndk::si_DispPos, 0);
+}
+
+}
+
+void Intuition::assign_strg_buffer(Bus& b, u32 data, u32 field, u32 bytes_at, u32 owns,
+                                   u32 value, bool allocate) {
+    const u32 owned = b.r32(data + strg_Owned);
+    const u32 old = b.r32(field);
+    if ((owned & owns) != 0) {
+        if (old != value) {
+            exec_->free_mem(old, b.r32(data + bytes_at));
+        }
+        b.w32(data + strg_Owned, owned & ~owns);
+    }
+    if (value == 0 && allocate) {
+        const u32 bytes = b.r16(data + strg_Info + ndk::si_MaxChars);
+        const u32 memory = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        if (memory != 0) {
+            b.w32(data + strg_Owned, b.r32(data + strg_Owned) | owns);
+            b.w32(data + bytes_at, bytes);
+        }
+        value = memory;
+    }
+    b.w32(field, value);
+}
+
+void Intuition::free_strg_buffers(Bus& b, u32 data) {
+    const u32 owned = b.r32(data + strg_Owned);
+    if ((owned & kStrgOwnsBuffer) != 0) {
+        exec_->free_mem(b.r32(data + strg_Info + ndk::si_Buffer), b.r32(data + strg_BufferBytes));
+    }
+    if ((owned & kStrgOwnsUndo) != 0) {
+        exec_->free_mem(b.r32(data + strg_Info + ndk::si_UndoBuffer),
+                        b.r32(data + strg_UndoBytes));
+    }
+    if ((owned & kStrgOwnsWork) != 0) {
+        exec_->free_mem(b.r32(data + strg_Extend + ndk::sex_WorkBuffer),
+                        b.r32(data + strg_WorkBytes));
+    }
+    b.w32(data + strg_Owned, 0);
+}
+
+// The string info and StringExtend from the STRINGA_ tags. MaxChars,
+// Buffer, UndoBuffer and WorkBuffer are the initial sizes and blocks the
+// class keeps, and only a new object has them; a change of text, value,
+// position or look answers 1.
+u32 Intuition::set_strg_attrs(Bus& b, u32 gadget, u32 data, u32 tags, bool initial) {
+    const u32 info = data + strg_Info;
+    const u32 extend = data + strg_Extend;
+    bool changed = false;
+    if (initial) {
+        u32 budget = tags::kMaxTagItems;
+        u32 at = tags;
+        for (;;) {
+            const u32 item = tags::next(b, at, budget);
+            if (item == 0) {
+                break;
+            }
+            const u32 tag = b.r32(item);
+            const u32 value = b.r32(item + 4);
+            if (tag == ndk::STRINGA_MaxChars) {
+                const u32 max = value & 0xFFFF;
+                b.w16(info + ndk::si_MaxChars, max != 0 ? max : 1);
+            } else if (tag == ndk::STRINGA_Buffer) {
+                assign_strg_buffer(b, data, info + ndk::si_Buffer, strg_BufferBytes,
+                                   kStrgOwnsBuffer, value, false);
+            } else if (tag == ndk::STRINGA_UndoBuffer) {
+                assign_strg_buffer(b, data, info + ndk::si_UndoBuffer, strg_UndoBytes,
+                                   kStrgOwnsUndo, value, false);
+            } else if (tag == ndk::STRINGA_WorkBuffer) {
+                assign_strg_buffer(b, data, extend + ndk::sex_WorkBuffer, strg_WorkBytes,
+                                   kStrgOwnsWork, value, false);
+            }
+        }
+        if (b.r32(info + ndk::si_Buffer) == 0) {
+            assign_strg_buffer(b, data, info + ndk::si_Buffer, strg_BufferBytes,
+                               kStrgOwnsBuffer, 0, true);
+        }
+        if (b.r32(info + ndk::si_UndoBuffer) == 0) {
+            assign_strg_buffer(b, data, info + ndk::si_UndoBuffer, strg_UndoBytes,
+                               kStrgOwnsUndo, 0, true);
+        }
+        if (b.r32(extend + ndk::sex_WorkBuffer) == 0) {
+            assign_strg_buffer(b, data, extend + ndk::sex_WorkBuffer, strg_WorkBytes,
+                               kStrgOwnsWork, 0, true);
+        }
+    }
+    u32 budget = tags::kMaxTagItems;
+    u32 at = tags;
+    for (;;) {
+        const u32 item = tags::next(b, at, budget);
+        if (item == 0) {
+            break;
+        }
+        const u32 tag = b.r32(item);
+        const u32 value = b.r32(item + 4);
+        switch (tag) {
+        case ndk::STRINGA_MaxChars:
+        case ndk::STRINGA_WorkBuffer:
+            break;
+        case ndk::STRINGA_Buffer:
+            if (!initial) {
+                const u32 old = b.r32(info + ndk::si_Buffer);
+                assign_strg_buffer(b, data, info + ndk::si_Buffer, strg_BufferBytes,
+                                   kStrgOwnsBuffer, value, true);
+                changed |= b.r32(info + ndk::si_Buffer) != old;
+            }
+            break;
+        case ndk::STRINGA_UndoBuffer:
+            if (!initial) {
+                const u32 old = b.r32(info + ndk::si_UndoBuffer);
+                assign_strg_buffer(b, data, info + ndk::si_UndoBuffer, strg_UndoBytes,
+                                   kStrgOwnsUndo, value, true);
+                changed |= b.r32(info + ndk::si_UndoBuffer) != old;
+            }
+            break;
+        case ndk::STRINGA_BufferPos: {
+            const u32 pos = std::min(value, static_cast<u32>(b.r16(info + ndk::si_NumChars)));
+            changed |= b.r16(info + ndk::si_BufferPos) != pos;
+            b.w16(info + ndk::si_BufferPos, pos);
+            break;
+        }
+        case ndk::STRINGA_DispPos: {
+            const u32 pos = std::min(value, static_cast<u32>(b.r16(info + ndk::si_NumChars)));
+            changed |= b.r16(info + ndk::si_DispPos) != pos;
+            b.w16(info + ndk::si_DispPos, pos);
+            break;
+        }
+        case ndk::STRINGA_AltKeyMap: {
+            changed |= b.r32(info + ndk::si_AltKeyMap) != value;
+            b.w32(info + ndk::si_AltKeyMap, value);
+            const u32 activation = b.r16(gadget + ndk::gg_Activation);
+            changed |= ((activation & ndk::GACT_ALTKEYMAP) != 0) != (value != 0);
+            b.w16(gadget + ndk::gg_Activation,
+                  value != 0 ? activation | ndk::GACT_ALTKEYMAP
+                             : activation & ~ndk::GACT_ALTKEYMAP);
+            break;
+        }
+        case ndk::STRINGA_Font:
+            changed |= b.r32(extend + ndk::sex_Font) != value;
+            b.w32(extend + ndk::sex_Font, value);
+            break;
+        case ndk::STRINGA_Pens: {
+            const u32 pens = value & 0xFFFF;
+            changed |= b.r16(extend + ndk::sex_Pens) != pens;
+            b.w16(extend + ndk::sex_Pens, pens);
+            break;
+        }
+        case ndk::STRINGA_ActivePens: {
+            const u32 pens = value & 0xFFFF;
+            changed |= b.r16(extend + ndk::sex_ActivePens) != pens;
+            b.w16(extend + ndk::sex_ActivePens, pens);
+            break;
+        }
+        case ndk::STRINGA_EditHook:
+            changed |= b.r32(extend + ndk::sex_EditHook) != value;
+            b.w32(extend + ndk::sex_EditHook, value);
+            break;
+        case ndk::STRINGA_EditModes: {
+            const u32 modes = value & 0xFFFF;
+            changed |= b.r16(extend + ndk::sex_InitialModes) != modes;
+            b.w16(extend + ndk::sex_InitialModes, modes);
+            break;
+        }
+        case ndk::STRINGA_ReplaceMode:
+        case ndk::STRINGA_FixedFieldMode:
+        case ndk::STRINGA_NoFilterMode: {
+            const u32 bit = tag == ndk::STRINGA_ReplaceMode     ? ndk::SGM_REPLACE
+                            : tag == ndk::STRINGA_FixedFieldMode ? ndk::SGM_FIXEDFIELD
+                                                                 : ndk::SGM_NOFILTER;
+            const u32 modes = b.r16(extend + ndk::sex_InitialModes);
+            const u32 next = value != 0 ? modes | bit : modes & ~bit;
+            changed |= modes != next;
+            b.w16(extend + ndk::sex_InitialModes, next);
+            break;
+        }
+        case ndk::STRINGA_Justification: {
+            constexpr u32 kSide = ndk::GACT_STRINGCENTER | ndk::GACT_STRINGRIGHT;
+            const u32 activation = b.r16(gadget + ndk::gg_Activation);
+            const u32 next = (activation & ~kSide) | (value & kSide);
+            changed |= activation != next;
+            b.w16(gadget + ndk::gg_Activation, next);
+            break;
+        }
+        case ndk::STRINGA_ExitHelp: {
+            const u32 modes = b.r16(extend + ndk::sex_InitialModes);
+            const u32 next = value != 0 ? modes | ndk::SGM_EXITHELP
+                                        : modes & ~ndk::SGM_EXITHELP;
+            changed |= modes != next;
+            b.w16(extend + ndk::sex_InitialModes, next);
+            break;
+        }
+        case ndk::STRINGA_TextVal: {
+            const auto reads = [&](u32 i) { return value != 0 ? b.r8(value + i) : 0u; };
+            if (strg_text_differs(b, data, reads)) {
+                changed = true;
+                strg_store_text(b, data, reads);
+            }
+            break;
+        }
+        case ndk::STRINGA_LongVal: {
+            const i32 number = static_cast<i32>(value);
+            u8 digits[12] = {};
+            u32 length = 0;
+            u64 magnitude = number < 0 ? static_cast<u64>(-static_cast<i64>(number))
+                                       : static_cast<u64>(number);
+            do {
+                digits[length++] = static_cast<u8>('0' + magnitude % 10);
+                magnitude /= 10;
+            } while (magnitude != 0);
+            if (number < 0) {
+                digits[length++] = '-';
+            }
+            u8 text[12] = {};
+            for (u32 i = 0; i < length; ++i) {
+                text[i] = digits[length - 1 - i];
+            }
+            const auto reads = [&](u32 i) { return i < length ? text[i] : u8{0}; };
+            changed |= b.r32(info + ndk::si_LongInt) != value;
+            changed |= (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_LONGINT) == 0;
+            b.w32(info + ndk::si_LongInt, value);
+            b.w16(gadget + ndk::gg_Activation,
+                  b.r16(gadget + ndk::gg_Activation) | ndk::GACT_LONGINT);
+            if (strg_text_differs(b, data, reads)) {
+                changed = true;
+                strg_store_text(b, data, reads);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return b.ok() && changed ? 1 : 0;
+}
+
+// strgclass: Intuition's string gadget class. Its StringInfo and
+// StringExtend are the object's instance data, and the STRINGA_
+// attributes set its text, position and look; drawing and editing come
+// with the methods that use them.
+u32 Intuition::strg_dispatch(u32 cl, u32 object, u32 msg) {
+    Bus b(*machine_);
+    const u32 method = b.r32(msg);
+    if (!b.ok()) {
+        return 0;
+    }
+    const u32 data = object + b.r16(cl + ndk::cl_InstOffset);
+    const u32 info = data + strg_Info;
+    switch (method) {
+    case ndk::OM_NEW: {
+        const u32 made = boopsi_.call_super(cl, object, msg);
+        if (made == 0) {
+            return 0;
+        }
+        const u32 tags = b.r32(msg + 4);
+        const u32 made_data = made + b.r16(cl + ndk::cl_InstOffset);
+        const u32 made_info = made_data + strg_Info;
+        b.w32(made + ndk::gg_SpecialInfo, made_info);
+        b.w32(made_info + ndk::si_Extension, made_data + strg_Extend);
+        b.w16(made + ndk::gg_Activation,
+              b.r16(made + ndk::gg_Activation) | ndk::GACT_STRINGEXTEND);
+        b.w16(made_info + ndk::si_MaxChars,
+              tags::find(b, ndk::STRINGA_LongVal, tags) != 0 ? kStrgLongMaxChars
+                                                            : kStrgDefaultMaxChars);
+        set_strg_attrs(b, made, made_data, tags, true);
+        if (!b.ok() || b.r32(made_info + ndk::si_Buffer) == 0 ||
+            b.r32(made_info + ndk::si_UndoBuffer) == 0 ||
+            b.r32(made_data + strg_Extend + ndk::sex_WorkBuffer) == 0) {
+            free_strg_buffers(b, made_data);
+            const u32 dispose[] = {ndk::OM_DISPOSE};
+            boopsi_.send(cl, made, dispose, 1);
+            return 0;
+        }
+        return made;
+    }
+    case ndk::OM_SET:
+    case ndk::OM_UPDATE: {
+        const u32 result = boopsi_.call_super(cl, object, msg);
+        const u32 changed = set_strg_attrs(b, object, data, b.r32(msg + 4), false);
+        const u32 render_info = b.r32(msg + 8);
+        if (changed != 0 && render_info != 0) {
+            render_gadget(b, object, render_info, ndk::GREDRAW_UPDATE);
+        }
+        return result + changed;
+    }
+    case ndk::OM_GET: {
+        const u32 attr = b.r32(msg + 4);
+        const u32 storage = b.r32(msg + 8);
+        if (attr == ndk::STRINGA_TextVal) {
+            b.w32(storage, b.r32(info + ndk::si_Buffer));
+            return b.ok() ? 1 : 0;
+        }
+        if (attr == ndk::STRINGA_LongVal) {
+            b.w32(storage, b.r32(info + ndk::si_LongInt));
+            return b.ok() ? 1 : 0;
+        }
+        return boopsi_.call_super(cl, object, msg);
+    }
+    case ndk::OM_DISPOSE:
+        free_strg_buffers(b, data);
+        return boopsi_.call_super(cl, object, msg);
     default:
         return boopsi_.call_super(cl, object, msg);
     }

@@ -434,7 +434,12 @@ constexpr u32 GACT_RIGHTBORDER = 0x10;
 constexpr u32 GACT_LEFTBORDER = 0x20;
 constexpr u32 GACT_TOPBORDER = 0x40;
 constexpr u32 GACT_BOTTOMBORDER = 0x80;
+constexpr u32 GACT_STRINGLEFT = 0x0;
+constexpr u32 GACT_STRINGCENTER = 0x200;
+constexpr u32 GACT_STRINGRIGHT = 0x400;
 constexpr u32 GACT_LONGINT = 0x800;
+constexpr u32 GACT_ALTKEYMAP = 0x1000;
+constexpr u32 GACT_STRINGEXTEND = 0x4000;
 
 constexpr u32 GTYP_PROPGADGET = 3;
 constexpr u32 GTYP_GTYPEMASK = 7;
@@ -450,17 +455,53 @@ constexpr u32 si_DispPos = 12;
 constexpr u32 si_UndoPos = 14;
 constexpr u32 si_NumChars = 16;
 constexpr u32 si_DispCount = 18;
+constexpr u32 si_CLeft = 20;
+constexpr u32 si_CTop = 22;
 constexpr u32 si_Extension = 24;
 // struct StringExtend, which a gadget with GFLG_STRINGEXTEND has at
 // si_Extension: the open font of its text comes first.
 constexpr u32 sex_Font = 0;
 constexpr u32 sex_Pens = 4;
 constexpr u32 sex_ActivePens = 6;
+constexpr u32 sex_InitialModes = 8;
+constexpr u32 sex_EditHook = 12;
+constexpr u32 sex_WorkBuffer = 16;
 constexpr u32 StringExtend_SIZEOF = 36;
 constexpr u32 GFLG_STRINGEXTEND = 0x0400;
 constexpr u32 si_LongInt = 28;
+constexpr u32 si_AltKeyMap = 32;
 constexpr u32 StringInfo_SIZEOF = 36;
 constexpr u32 GTYP_GADTOOLS = 0x100;  // a gadget gadtools.library made and draws
+
+// The editing modes of struct StringExtend.
+constexpr u32 SGM_REPLACE = 0x0001;
+constexpr u32 SGM_FIXEDFIELD = 0x0002;
+constexpr u32 SGM_NOFILTER = 0x0004;
+constexpr u32 SGM_EXITHELP = 0x0100;
+
+// strgclass attributes (intuition/gadgetclass.h).
+constexpr u32 STRINGA_Dummy = 0x80032000;
+constexpr u32 STRINGA_MaxChars = STRINGA_Dummy + 1;
+constexpr u32 STRINGA_Buffer = STRINGA_Dummy + 2;
+constexpr u32 STRINGA_UndoBuffer = STRINGA_Dummy + 3;
+constexpr u32 STRINGA_WorkBuffer = STRINGA_Dummy + 4;
+constexpr u32 STRINGA_BufferPos = STRINGA_Dummy + 5;
+constexpr u32 STRINGA_DispPos = STRINGA_Dummy + 6;
+constexpr u32 STRINGA_AltKeyMap = STRINGA_Dummy + 7;
+constexpr u32 STRINGA_Font = STRINGA_Dummy + 8;
+constexpr u32 STRINGA_Pens = STRINGA_Dummy + 9;
+constexpr u32 STRINGA_ActivePens = STRINGA_Dummy + 10;
+constexpr u32 STRINGA_EditHook = STRINGA_Dummy + 11;
+constexpr u32 STRINGA_EditModes = STRINGA_Dummy + 12;
+constexpr u32 STRINGA_ReplaceMode = STRINGA_Dummy + 13;
+constexpr u32 STRINGA_FixedFieldMode = STRINGA_Dummy + 14;
+constexpr u32 STRINGA_NoFilterMode = STRINGA_Dummy + 15;
+constexpr u32 STRINGA_Justification = STRINGA_Dummy + 16;
+constexpr u32 STRINGA_ExitHelp = STRINGA_Dummy + 17;
+constexpr u32 STRINGA_TextVal = STRINGA_Dummy + 18;
+constexpr u32 STRINGA_LongVal = STRINGA_Dummy + 19;
+constexpr u32 STRINGA_WriteHook = STRINGA_Dummy + 20;
+constexpr u32 STRINGA_Content = STRINGA_Dummy + 21;
 
 constexpr u32 GFLG_GADGHIGHBITS = 0x3;
 constexpr u32 GFLG_GADGHCOMP = 0x0;

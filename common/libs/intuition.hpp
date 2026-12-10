@@ -1447,11 +1447,14 @@ private:
     // size_window_to, with GM_LAYOUT to the gadgets only when layout says.
     void resize_window(u32 window, i32 width, i32 height, bool layout);
 
-    // buttongclass and propgclass, the gadget classes intuition draws.
+    // buttongclass, propgclass and strgclass, the gadget classes intuition
+    // makes.
     static u32 button_class(void* ctx, u32 cl, u32 object, u32 msg);
     static u32 prop_class(void* ctx, u32 cl, u32 object, u32 msg);
+    static u32 strg_class(void* ctx, u32 cl, u32 object, u32 msg);
     u32 button_dispatch(u32 cl, u32 object, u32 msg);
     u32 prop_dispatch(u32 cl, u32 object, u32 msg);
+    u32 strg_dispatch(u32 cl, u32 object, u32 msg);
     // frameiclass, the image class of bevelled frames.
     static u32 frame_class(void* ctx, u32 cl, u32 object, u32 msg);
     u32 frame_dispatch(u32 cl, u32 object, u32 msg);
@@ -1463,6 +1466,16 @@ private:
     // The prop gadget's pots and bodies from its PGA_ attributes, and how
     // many of them changed.
     u32 set_prop_attrs(native::Bus& b, u32 data, u32 tags);
+    // The string gadget's buffers and attributes from its STRINGA_ tags,
+    // and whether they changed its text, value, position or look.
+    u32 set_strg_attrs(native::Bus& b, u32 gadget, u32 data, u32 tags, bool initial);
+    // Points a string buffer at value, or at a block of MaxChars bytes
+    // when value is 0 and allocate says so, giving back the one the class
+    // made before.
+    void assign_strg_buffer(native::Bus& b, u32 data, u32 field, u32 bytes_at, u32 owns,
+                            u32 value, bool allocate);
+    // Gives back the string buffers the class made.
+    void free_strg_buffers(native::Bus& b, u32 data);
     // The PGA_Top a moved knob gives, kept with the pots.
     void prop_top_from_pots(native::Bus& b, u32 data);
     // Tells the prop gadget's targets where its knob is.

@@ -24,7 +24,7 @@
 // The BOOPSI classes written in C++: the registry they dispatch through,
 // icclass with its loop counter, modelclass and pointerclass; how Intuition
 // lays out, feeds and guards the BOOPSI gadgets of its windows; and
-// buttongclass and propgclass.
+// buttongclass, propgclass and strgclass.
 
 #include "gfx_rig.hpp"
 #include "libs/utility.hpp"
@@ -733,6 +733,141 @@ void propgclass_counts_lines_and_follows_the_knob() {
     CHECK_EQ(heard.updates.back(), 0u);
 }
 
+// strgclass carries its StringInfo and StringExtend as instance data and
+// fills them from the STRINGA_ attributes.
+void strgclass_keeps_its_string_info_and_attributes() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 before = r.exec.free_bytes();
+    r.str(kBuffer, "strgclass");
+    r.str(kBuffer + 0x80, "hello");
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = r.tags(kTagList, {{STRINGA_MaxChars, 20},
+                                    {STRINGA_TextVal, kBuffer + 0x80}, {TAG_DONE, 0}});
+    const u32 gadget = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(gadget != 0);
+    CHECK_EQ(bo.class_of(gadget), bo.find_class_named("strgclass"));
+    const u32 si = r.get32(gadget + gg_SpecialInfo);
+    CHECK(si >= gadget + ExtGadget_SIZEOF);
+    CHECK(si < gadget + ExtGadget_SIZEOF + StringInfo_SIZEOF);
+    const u32 buffer = r.get32(si + si_Buffer);
+    CHECK(buffer != 0);
+    CHECK(r.read_str(buffer) == "hello");
+    CHECK_EQ(r.get16(si + si_NumChars), 5u);
+    CHECK_EQ(r.get16(si + si_MaxChars), 20u);
+    CHECK(r.get32(si + si_Extension) != 0);
+    CHECK((r.get16(gadget + gg_Activation) & GACT_STRINGEXTEND) != 0);
+    CHECK_EQ(get(r, STRINGA_TextVal, gadget), buffer);
+
+    // Thirty characters do not fit a field of twenty: nineteen stay.
+    r.str(kBuffer + 0x100, "abcdefghijklmnopqrstuvwxyz0123");
+    CHECK(bo.set_attrs(gadget, r.tags(kTagList, {{STRINGA_TextVal, kBuffer + 0x100},
+                                                  {TAG_DONE, 0}}), 0) != 0);
+    CHECK(r.read_str(buffer) == "abcdefghijklmnopqrs");
+    CHECK_EQ(r.get16(si + si_NumChars), 19u);
+    CHECK_EQ(r.get8(buffer + 19), 0u);
+
+    // A long value is the number and its decimal text.
+    CHECK(bo.set_attrs(gadget, r.tags(kTagList, {{STRINGA_LongVal, static_cast<u32>(-1234)},
+                                                  {TAG_DONE, 0}}), 0) != 0);
+    CHECK((r.get16(gadget + gg_Activation) & GACT_LONGINT) != 0);
+    CHECK_EQ(r.get32(si + si_LongInt), static_cast<u32>(-1234));
+    CHECK(r.read_str(buffer) == "-1234");
+    CHECK_EQ(get(r, STRINGA_LongVal, gadget), static_cast<u32>(-1234));
+    // Setting what it has already changes nothing.
+    CHECK_EQ(bo.set_attrs(gadget, r.tags(kTagList, {{STRINGA_LongVal, static_cast<u32>(-1234)},
+                                                    {TAG_DONE, 0}}), 0), 0u);
+
+    bo.dispose_object(gadget);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+void strgclass_owns_only_the_buffers_it_makes() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    r.str(kBuffer, "strgclass");
+
+    // Without a size the text holds 128 characters, with a long value 15.
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = r.tags(kTagList, {{TAG_DONE, 0}});
+    const u32 plain = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(plain != 0);
+    const u32 plain_info = r.get32(plain + gg_SpecialInfo);
+    CHECK_EQ(r.get16(plain_info + si_MaxChars), 128u);
+    bo.dispose_object(plain);
+
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = r.tags(kTagList, {{STRINGA_LongVal, static_cast<u32>(-1)}, {TAG_DONE, 0}});
+    const u32 long_int = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(long_int != 0);
+    const u32 long_info = r.get32(long_int + gg_SpecialInfo);
+    CHECK_EQ(r.get16(long_info + si_MaxChars), 15u);
+    CHECK(r.read_str(r.get32(long_info + si_Buffer)) == "-1");
+    bo.dispose_object(long_int);
+
+    // A buffer the caller gives stays the caller's, as it was: it is still
+    // allocated once the object is gone.
+    const u32 pattern = r.exec.raw_alloc(8, MEMF_PUBLIC);
+    CHECK(pattern != 0);
+    r.put32(pattern, 0xA5A5A5A5);
+    r.put32(pattern + 4, 0x5A5A5A5A);
+    const u32 before = r.exec.free_bytes();
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = r.tags(kTagList, {{STRINGA_MaxChars, 8}, {STRINGA_Buffer, pattern},
+                                    {TAG_DONE, 0}});
+    const u32 made = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(made != 0);
+    const u32 info = r.get32(made + gg_SpecialInfo);
+    CHECK_EQ(r.get32(info + si_Buffer), pattern);
+    bo.dispose_object(made);
+    CHECK_EQ(r.exec.free_bytes(), before);
+    CHECK_EQ(r.get32(pattern), 0xA5A5A5A5u);
+    CHECK_EQ(r.get32(pattern + 4), 0x5A5A5A5Au);
+}
+
+// A dispatcher in 68000 code, at kCode + 0x180, that passes every method
+// on to its superclass.
+constexpr u32 kStrgDispatcher = kCode + 0x180;
+
+void put_strg_dispatcher(GfxRig& r) {
+    const u16 code[] = {
+        0x2F0B,          // move.l a3,-(sp)
+        0x2068, 0x0018,  // movea.l cl_Super(a0),a0
+        0x2668, 0x0008,  // movea.l h_Entry(a0),a3
+        0x4E93,          // jsr (a3)
+        0x265F,          // movea.l (sp)+,a3
+        0x4E75,          // rts
+    };
+    for (u32 i = 0; i < sizeof code / sizeof code[0]; ++i) {
+        r.put16(kStrgDispatcher + i * 2, code[i]);
+    }
+    r.jit.flush();
+}
+
+void a_strgclass_subclass_reaches_the_same_string_info() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    put_strg_dispatcher(r);
+    r.str(kBuffer, "strgclass");
+    const u32 cl = bo.make_class(0, kBuffer, 0, 0, 0);
+    CHECK(cl != 0);
+    r.put32(cl + h_Entry, kStrgDispatcher);
+    r.str(kBuffer + 0x80, "sub");
+    const u32 object = bo.new_object(cl, 0, r.tags(kTagList, {{STRINGA_MaxChars, 10},
+                                                              {STRINGA_TextVal, kBuffer + 0x80},
+                                                              {TAG_DONE, 0}}));
+    CHECK(object != 0);
+    const u32 si = r.get32(object + gg_SpecialInfo);
+    CHECK(si != 0);
+    CHECK_EQ(r.get16(si + si_MaxChars), 10u);
+    CHECK(r.read_str(r.get32(si + si_Buffer)) == "sub");
+    bo.dispose_object(object);
+}
+
 // The index of the first method of seen equal to method from at on, or
 // the count when there is none.
 usize first_of(const Seen& seen, u32 method, usize from = 0) {
@@ -1433,6 +1568,9 @@ int main() {
     the_active_custom_gadget_gets_timer_events();
     buttongclass_repeats_while_held();
     propgclass_counts_lines_and_follows_the_knob();
+    strgclass_keeps_its_string_info_and_attributes();
+    strgclass_owns_only_the_buffers_it_makes();
+    a_strgclass_subclass_reaches_the_same_string_info();
     a_gadget_is_laid_out_before_it_is_drawn_and_once_per_resize();
     a_68000_model_subclass_sees_the_loop_during_a_broadcast();
     a_native_class_over_a_68000_superclass();
