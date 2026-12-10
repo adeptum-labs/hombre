@@ -898,22 +898,22 @@ struct FrameGolden {
 };
 
 const FrameGolden kFrameGoldens[] = {
-    {"hombre", "monitor", false, 0x8ee5743e, 0x4c368531},
-    {"hombre", "monitor", true, 0x8ee5743e, 0x8e2e4287},
-    {"hombre", "settings", false, 0x2b1b46e9, 0x4c368531},
-    {"hombre", "settings", true, 0x14cfdb0d, 0x8e2e4287},
-    {"workbench31", "monitor", false, 0xd787d65b, 0x90b1a545},
-    {"workbench31", "monitor", true, 0xd787d65b, 0xc6758e5d},
-    {"workbench31", "settings", false, 0x71c8e232, 0x90b1a545},
-    {"workbench31", "settings", true, 0x1857915c, 0xc6758e5d},
-    {"os4", "monitor", false, 0x694ce17d, 0xec87ba04},
-    {"os4", "monitor", true, 0x77c7f59b, 0xc20b1940},
-    {"os4", "settings", false, 0x21c23485, 0xec87ba04},
-    {"os4", "settings", true, 0x70af4656, 0xc20b1940},
-    {"elementary", "monitor", false, 0x1f58fedb, 0xaa7e9c3c},
-    {"elementary", "monitor", true, 0xb622b91b, 0x64784d7e},
-    {"elementary", "settings", false, 0x192a4b44, 0xaa7e9c3c},
-    {"elementary", "settings", true, 0x23df32d4, 0x64784d7e},
+    {"hombre", "monitor", false, 0x44fa9569, 0x4c368531},
+    {"hombre", "monitor", true, 0x44fa9569, 0x8e2e4287},
+    {"hombre", "settings", false, 0xcc335ce6, 0x4c368531},
+    {"hombre", "settings", true, 0xcd7a80ba, 0x8e2e4287},
+    {"workbench31", "monitor", false, 0x3ad879ff, 0x90b1a545},
+    {"workbench31", "monitor", true, 0x3ad879ff, 0xc6758e5d},
+    {"workbench31", "settings", false, 0x004eaeba, 0x90b1a545},
+    {"workbench31", "settings", true, 0x13a4af54, 0xc6758e5d},
+    {"os4", "monitor", false, 0x89b25814, 0xec87ba04},
+    {"os4", "monitor", true, 0x8c89bed6, 0xc20b1940},
+    {"os4", "settings", false, 0x101d50f8, 0xec87ba04},
+    {"os4", "settings", true, 0xe2ba6503, 0xc20b1940},
+    {"elementary", "monitor", false, 0xf24f48bc, 0xaa7e9c3c},
+    {"elementary", "monitor", true, 0xa5dee531, 0x64784d7e},
+    {"elementary", "settings", false, 0x9c0733df, 0xaa7e9c3c},
+    {"elementary", "settings", true, 0xa7b4611e, 0x64784d7e},
 };
 
 // The page buttons and their number are all that more themes add to a
