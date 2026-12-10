@@ -45,6 +45,7 @@
 #include <lwip/priv/tcp_priv.h>
 #include <lwip/stats.h>
 #include <lwip/tcp.h>
+#include <lwip/udp.h>
 
 namespace hombre::net::sock {
 
@@ -875,6 +876,9 @@ int set_option(Handle h, Option o, u32 value) {
         if (r->tcp != nullptr) {
             r->tcp->tos = r->type_of_service;
         }
+        if (r->udp != nullptr) {
+            r->udp->tos = r->type_of_service;
+        }
         return 0;
     case Option::TimeToLive:
         if (value == 0 || value > 255) {
@@ -883,6 +887,9 @@ int set_option(Handle h, Option o, u32 value) {
         r->time_to_live = static_cast<u8>(value);
         if (r->tcp != nullptr) {
             r->tcp->ttl = r->time_to_live;
+        }
+        if (r->udp != nullptr) {
+            r->udp->ttl = r->time_to_live;
         }
         return 0;
     case Option::ReceiveBuffer:
