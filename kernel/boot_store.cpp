@@ -50,6 +50,8 @@ struct Buffers {
 constinit UsbBootVolume boot_volume{};
 constinit Fat32Reader reader{};
 constinit Buffers* buffers = nullptr;
+// The boot volume was found, whether or not it can be written.
+constinit bool volume_found = false;
 constinit BootStoreState state = BootStoreState::Memory;
 constinit u32 failures = 0;
 
@@ -105,6 +107,7 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
         memory_only("two USB volumes carry the boot volume's serial");
         return state;
     }
+    volume_found = true;
     if (boot_volume.window.write == nullptr) {
         memory_only("the boot stick cannot be written");
         return state;
@@ -189,6 +192,33 @@ bool boot_store_save(const settings::Text& text) {
         return save_failed("disk flush failed");
     }
     log_sequence("settings: saved to the boot stick, sequence ", sequence);
+    return true;
+}
+
+bool boot_store_read_file(const char* path, PhysAllocator& pages, u64 max_bytes, u64& phys,
+                          u32& bytes) {
+    constexpr u64 kFourGiB = 1ull << 32;
+    if (!volume_found || !mount()) {
+        return false;
+    }
+    Fat32File file;
+    if (reader.find_path(path, file) != Fat32Error::Ok || (file.attributes & 0x10) != 0 ||
+        file.size == 0 || file.size > max_bytes) {
+        return false;
+    }
+    const u64 count = (static_cast<u64>(file.size) + kPageBytes - 1) / kPageBytes;
+    const u64 at = pages.alloc_pages(count);
+    if (at == 0) {
+        return false;
+    }
+    if (at + count * kPageBytes > kFourGiB ||
+        reader.read_file(file, pages.to_ptr(at), static_cast<u32>(count * kPageBytes)) !=
+            Fat32Error::Ok) {
+        pages.free_pages(at, count);
+        return false;
+    }
+    phys = at;
+    bytes = file.size;
     return true;
 }
 

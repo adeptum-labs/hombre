@@ -504,7 +504,34 @@ void set_theme_now(MonitorTheme theme, bool tell_host) {
     }
 }
 
-void handle_request(const MonitorRequest& request) {
+bool is_network_request(MonitorOp op) {
+    return op == MonitorOp::SetNetwork || op == MonitorOp::JoinWifi ||
+           op == MonitorOp::ForgetWifi || op == MonitorOp::ScanWifi;
+}
+
+// Logs what the Network tab asked for, never the passphrase.
+void log_network_request(const MonitorRequest& request) {
+    LogLine line;
+    if (request.op == MonitorOp::SetNetwork) {
+        line.add("monitor: network ");
+        line.add(net::iface_name(static_cast<net::Iface>(request.iface)));
+        line.add(request.net.enabled ? " on " : " off ");
+        line.add(request.net.mode == net::AddressMode::Automatic ? "automatic" : "manual");
+    } else if (request.op == MonitorOp::JoinWifi) {
+        char name[net::wifi::kSsidBytes + 1];
+        net::wifi::format_ssid(request.ssid, name);
+        line.add("monitor: wifi join \"");
+        line.add(name);
+        line.add('"');
+    } else if (request.op == MonitorOp::ForgetWifi) {
+        line.add("monitor: wifi forget");
+    } else {
+        line.add("monitor: wifi search");
+    }
+    log_lines.push(line);
+}
+
+void dispatch_request(const MonitorRequest& request) {
     if (request.op == MonitorOp::Reboot) {
         reboot();
     }
@@ -538,12 +565,8 @@ void handle_request(const MonitorRequest& request) {
             log_disk_request(request);
         }
         monitor_host.disk(request);
-    } else if (request.op == MonitorOp::SetNetwork && monitor_host.network != nullptr) {
-        LogLine line;
-        line.add("monitor: network wired ");
-        line.add(request.net.enabled ? "on " : "off ");
-        line.add(request.net.mode == net::AddressMode::Automatic ? "automatic" : "manual");
-        log_lines.push(line);
+    } else if (is_network_request(request.op) && monitor_host.network != nullptr) {
+        log_network_request(request);
         monitor_host.network(request);
     } else if (request.op == MonitorOp::SetVolume && monitor_host.volume != nullptr) {
         monitor_host.volume(request.volume, request.muted);
@@ -551,6 +574,13 @@ void handle_request(const MonitorRequest& request) {
         snapshot.volume = request.volume;
         snapshot.muted = request.muted;
     }
+}
+
+// Carries the request out, then wipes the passphrase a join carries: the
+// host has taken its own copy.
+void handle_request(MonitorRequest& request) {
+    dispatch_request(request);
+    wipe_request(request);
 }
 
 // Gives the window its parts again, to be painted from the top.
@@ -582,7 +612,8 @@ bool take_key_report(u8 (&report)[8]) {
     if (!open) {
         return true;
     }
-    handle_request(ui.key_report(report, snapshot));
+    MonitorRequest request = ui.key_report(report, snapshot);
+    handle_request(request);
     if (open) {
         relayout();
     }
@@ -598,7 +629,7 @@ void take_mouse_report(const u8* report, u32 length) {
     pointer.apply(sample);
     const MonitorMouse state{pointer.screen_x(kMonitorWidth), pointer.screen_y(kMonitorHeight),
                              sample.buttons, sample.wheel, clock_us()};
-    const MonitorRequest request = ui.mouse(state, snapshot, view);
+    MonitorRequest request = ui.mouse(state, snapshot, view);
     handle_request(request);
     // A move with no button held changes nothing but the pointer.
     if (open && (request.op != MonitorOp::None || held != 0 || sample.buttons != 0 ||

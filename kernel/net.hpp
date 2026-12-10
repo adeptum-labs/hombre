@@ -26,6 +26,7 @@
 #include "../common/boot_info.hpp"
 #include "../common/monitor_request.hpp"
 #include "../common/monitor_snapshot.hpp"
+#include "../common/net/wifi_radio.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 
@@ -37,11 +38,20 @@
 
 namespace hombre {
 
-// Starts the stack and the sockets in pages of their own. With a wired card it
-// attaches it with the settings the boot stick holds; without one the stack
-// has only its loopback interface. Normal context on the boot CPU, once, after
+// Starts the stack and the sockets in pages of their own. A wired card and a
+// WiFi radio are attached with the settings the boot stick holds, and the
+// radio looks for the network saved there; without either the stack has
+// only its loopback interface. Normal context on the boot CPU, once, after
 // usb_volumes_find.
 void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio);
+
+// The machine's WiFi radio: fills out and returns true when there is one.
+// Normal context, once, from net_start.
+bool wifi_radio_start(PhysAllocator& pages, MmioMapper& mmio, net::wifi::Radio& out);
+
+// For a warm restart, as net_quiesce: stops the radio's DMA. False when it
+// did not stop.
+bool wifi_radio_quiesce();
 
 // The sockets' side of the stack's lock. enter turns interrupts off and waits
 // for the lock; false, with nothing taken, once the stack has stopped.

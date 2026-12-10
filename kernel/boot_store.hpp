@@ -45,6 +45,16 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
 // False, logged and counted, when it fails.
 bool boot_store_save(const settings::Text& text);
 
+// Reads the file at path, '/'-separated from the root of the boot volume,
+// into pages of its own below 4 GiB and gives their address and the file's
+// size. False, with nothing allocated, when the boot volume was not found,
+// the file is missing, empty or cannot be read, or it holds more than
+// max_bytes.
+// The caller frees (bytes + 4095) / 4096 pages at phys. Normal context
+// only, after boot_store_open, as it waits for the stick.
+bool boot_store_read_file(const char* path, PhysAllocator& pages, u64 max_bytes, u64& phys,
+                          u32& bytes);
+
 // Both may be called from an interrupt.
 BootStoreState boot_store_state();
 u32 boot_store_failures();

@@ -23,10 +23,15 @@
 
 #include "net.hpp"
 
+#include <new>
+
+#include "../common/crypto/wipe.hpp"
 #include "../common/net/net_settings.hpp"
 #include "../common/net/net_stack.hpp"
 #include "../common/net/port.hpp"
 #include "../common/net/sockets.hpp"
+#include "../common/net/wifi_device.hpp"
+#include "../common/net/wifi_station.hpp"
 #include "../common/serial.hpp"
 #include "bcm57xx.hpp"
 #include "boot_store.hpp"
@@ -42,46 +47,101 @@ namespace hombre {
 namespace {
 
 constexpr u64 kPageBytes = 4096;
+constexpr u32 kWifiLines = 3;
+constexpr u32 kWifiLineBytes = sizeof MonitorNetwork::wifi_lines[0];
 
 constinit VirtioNet virtio_card;
 constinit Bcm57xx bcm_card;
+
+// The WiFi side: the radio, the station over it, in pages of its own when
+// there is a radio, and the station as a card of the stack. They are used
+// only with the stack's lock held.
+constinit net::wifi::Radio wifi_radio{};
+constinit net::wifi::Station* station = nullptr;
+constinit net::wifi::WifiDevice wifi_device{};
 
 // The stack's lock: 0 when free, else the holder's CPU number plus one. A
 // tick that finds it held skips its round; a task waits for it.
 constinit u32 lock_owner = 0;
 constinit bool running = false;
 constinit bool has_card = false;
+constinit bool has_radio = false;
 // The interrupt flag of the task that holds the lock.
 constinit u64 held_flags = 0;
 constinit u64 last_activity_us = 0;
 constinit u64 seen_rx_frames = 0;
 constinit u64 seen_tx_frames = 0;
-constinit u32 seen_address = 0;
+constinit u32 seen_wired_address = 0;
+constinit u32 seen_wifi_address = 0;
 constinit bool has_rdrand = false;
 
 // The mailbox and the published state are written and read only on the boot
 // CPU with interrupts off: by the tick, where the network and the monitor run
 // one after the other, so they need no lock.
-constinit bool request_waiting = false;
-constinit net::IfaceSettings requested{};
+enum class NetworkChange : u8 { None, Join, Forget };
+
+constinit bool wired_waiting = false;
+constinit net::IfaceSettings wired_requested{};
+constinit bool wifi_waiting = false;
+constinit net::IfaceSettings wifi_requested{};
+constinit NetworkChange network_waiting = NetworkChange::None;
+constinit net::wifi::Ssid pending_ssid{};
+// The passphrase of a join, from net_request until the next tick hands it to
+// the station; wiped there.
+constinit char pending_passphrase[net::wifi::kPassphraseMax + 1]{};
+constinit bool scan_waiting = false;
 constinit MonitorNetwork published{};
+
+// The last lines the station logged, for the Network tab: next is the slot
+// the next line takes.
+constinit char wifi_lines[kWifiLines][kWifiLineBytes]{};
+constinit u32 wifi_line_next = 0;
+constinit u32 wifi_line_count = 0;
 
 // Settings in force that the boot stick does not hold yet, handed from the
 // tick to the disk poll, which may run on another CPU. The count is odd while
 // the tick writes, so a reader that sees it odd or changed tries again later.
+// A network handed over stays until a save of it ends, and the tick then
+// wipes it.
+struct Unsaved {
+    net::NetSettings settings{};
+    bool has_network = false;
+    net::wifi::SavedNetwork network{};
+};
+
 constinit u32 unsaved_seq = 0;
-constinit net::IfaceSettings unsaved{};
+constinit Unsaved unsaved{};
 constinit u32 saved_seq = 0;
+// The settings the boot stick held, kept for an interface without a card.
+constinit net::NetSettings loaded{};
 // The file's text as read, so that lines this kernel does not know are kept.
 constinit settings::Text stored_text{};
 
 constinit u64 random_state = 0;
 
-void hand_over_for_saving(const net::IfaceSettings& settings) {
+// Hands over the settings in force, and network, when not null, as the one
+// to save.
+void hand_over_for_saving(const net::wifi::SavedNetwork* network) {
     __atomic_store_n(&unsaved_seq, unsaved_seq + 1, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    unsaved = settings;
+    unsaved.settings.wired = has_card ? net::stack_settings(net::Iface::Wired) : loaded.wired;
+    unsaved.settings.wifi = has_radio ? net::stack_settings(net::Iface::Wireless) : loaded.wifi;
+    if (network != nullptr) {
+        unsaved.network = *network;
+        unsaved.has_network = true;
+    }
     __atomic_store_n(&unsaved_seq, unsaved_seq + 1, __ATOMIC_RELEASE);
+}
+
+// Wipes the network handed over once the disk poll has saved it: with the
+// counts equal the poll reads nothing more until the next hand-over.
+void forget_saved_network() {
+    if (!unsaved.has_network ||
+        __atomic_load_n(&saved_seq, __ATOMIC_ACQUIRE) != unsaved_seq) {
+        return;
+    }
+    crypto::secure_zero(&unsaved.network, sizeof unsaved.network);
+    unsaved.has_network = false;
 }
 
 bool try_lock() {
@@ -132,6 +192,22 @@ void stack_failed(const char* message, const char* file, int line) {
     panic();
 }
 
+// The station's log: the serial line, and the last few lines for the
+// Network tab.
+void wifi_log(const char* line) {
+    monitor_log(line);
+    char* const slot = wifi_lines[wifi_line_next];
+    u32 i = 0;
+    for (; i + 1 < kWifiLineBytes && line[i] != '\0'; ++i) {
+        slot[i] = line[i];
+    }
+    slot[i] = '\0';
+    wifi_line_next = (wifi_line_next + 1) % kWifiLines;
+    if (wifi_line_count < kWifiLines) {
+        ++wifi_line_count;
+    }
+}
+
 // The first wired card that a driver takes: QEMU's virtio-net, then the
 // Broadcom controller of real machines.
 bool start_wired_card(PhysAllocator& pages, MmioMapper& mmio, net::NetDevice& out) {
@@ -150,8 +226,31 @@ bool start_wired_card(PhysAllocator& pages, MmioMapper& mmio, net::NetDevice& ou
 void publish() {
     net::IfaceStatus status[net::kIfaceCount];
     net::stack_status(status);
-    published.wired = status[static_cast<u32>(net::Iface::Wired)];
-    published.wired_settings = net::stack_settings(net::Iface::Wired);
+    if (has_card) {
+        published.wired = status[static_cast<u32>(net::Iface::Wired)];
+        published.wired_settings = net::stack_settings(net::Iface::Wired);
+    }
+    if (!has_radio) {
+        return;
+    }
+    published.wifi = status[static_cast<u32>(net::Iface::Wireless)];
+    published.wifi_settings = net::stack_settings(net::Iface::Wireless);
+    station->status(published.wifi_radio);
+    published.network_count =
+        station->scan_results(published.networks, net::wifi::kMaxScanEntries);
+    for (u32 row = 0; row < kWifiLines; ++row) {
+        published.wifi_lines[row][0] = '\0';
+    }
+    const u32 oldest = (wifi_line_next + kWifiLines - wifi_line_count) % kWifiLines;
+    for (u32 row = 0; row < wifi_line_count; ++row) {
+        const char* const line = wifi_lines[(oldest + row) % kWifiLines];
+        char* const out = published.wifi_lines[row];
+        u32 i = 0;
+        for (; i + 1 < kWifiLineBytes && line[i] != '\0'; ++i) {
+            out[i] = line[i];
+        }
+        out[i] = '\0';
+    }
 }
 
 u64 interrupts_off() {
@@ -169,17 +268,21 @@ void interrupts_back(u64 flags) {
 namespace {
 
 // Notes when frames or socket events last moved, and tells the sockets when
-// the wired address changes. On the boot CPU with the lock held.
+// an interface's address changes. On the boot CPU with the lock held.
 void note_activity() {
     const net::IfaceStatus& wired = published.wired;
-    if (wired.rx_frames != seen_rx_frames || wired.tx_frames != seen_tx_frames ||
+    const net::IfaceStatus& wifi = published.wifi;
+    const u64 rx_frames = wired.rx_frames + wifi.rx_frames;
+    const u64 tx_frames = wired.tx_frames + wifi.tx_frames;
+    if (rx_frames != seen_rx_frames || tx_frames != seen_tx_frames ||
         net::sock::changes_waiting()) {
-        seen_rx_frames = wired.rx_frames;
-        seen_tx_frames = wired.tx_frames;
+        seen_rx_frames = rx_frames;
+        seen_tx_frames = tx_frames;
         __atomic_store_n(&last_activity_us, clock_us(), __ATOMIC_RELAXED);
     }
-    if (wired.address != seen_address) {
-        seen_address = wired.address;
+    if (wired.address != seen_wired_address || wifi.address != seen_wifi_address) {
+        seen_wired_address = wired.address;
+        seen_wifi_address = wifi.address;
         net::sock::note_address_change();
     }
 }
@@ -194,7 +297,65 @@ void start_sockets(PhysAllocator& pages) {
     }
 }
 
+// Binds the station to the radio and gives it to the stack, on or off as
+// settings say, looking for the saved network. With the lock held.
+bool attach_radio(const net::IfaceSettings& settings, const net::wifi::SavedNetwork& saved) {
+    station->attach(wifi_radio, net::wifi::StationHooks{&clock_us, &random32, &wifi_log});
+    station->set_enabled(settings.enabled);
+    if (saved.ssid.length != 0) {
+        station->restore(saved);
+    }
+    wifi_device.bind(*station, wifi_radio);
+    return net::stack_attach(net::Iface::Wireless, wifi_device.device(), settings);
 }
+
+// Puts the waiting requests in force. On the boot CPU with the lock held.
+void apply_requests() {
+    bool changed = false;
+    if (wired_waiting) {
+        wired_waiting = false;
+        if (has_card) {
+            net::stack_configure(net::Iface::Wired, wired_requested);
+            changed = true;
+        }
+    }
+    if (wifi_waiting) {
+        wifi_waiting = false;
+        if (has_radio) {
+            net::stack_configure(net::Iface::Wireless, wifi_requested);
+            station->set_enabled(wifi_requested.enabled);
+            changed = true;
+        }
+    }
+    if (changed) {
+        hand_over_for_saving(nullptr);
+    }
+    if (network_waiting == NetworkChange::Join && has_radio) {
+        station->choose(pending_ssid, pending_passphrase);
+    } else if (network_waiting == NetworkChange::Forget && has_radio) {
+        station->forget();
+    }
+    network_waiting = NetworkChange::None;
+    crypto::secure_zero(pending_passphrase, sizeof pending_passphrase);
+    if (scan_waiting) {
+        scan_waiting = false;
+        if (has_radio) {
+            station->request_scan();
+        }
+    }
+}
+
+}
+
+#ifndef HOMBRE_WIFI_SIM
+bool wifi_radio_start(PhysAllocator&, MmioMapper&, net::wifi::Radio&) {
+    return false;
+}
+
+bool wifi_radio_quiesce() {
+    return true;
+}
+#endif
 
 void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
     net::NetDevice device{};
@@ -202,13 +363,28 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
     if (!has_card) {
         serial::write("net: no wired card\n");
     }
+    has_radio = wifi_radio_start(pages, mmio, wifi_radio);
+    if (!has_radio) {
+        serial::write("net: no wifi card\n");
+    }
 
     const u64 heap_pages = (net::kLwipHeapBytes + kPageBytes - 1) / kPageBytes;
     const u64 heap_phys = pages.alloc_pages(heap_pages);
+    const u64 station_pages = (sizeof(net::wifi::Station) + kPageBytes - 1) / kPageBytes;
+    const u64 station_phys = has_radio ? pages.alloc_pages(station_pages) : 0;
+    if (has_radio && station_phys == 0) {
+        serial::write("net: no memory for wifi\n");
+        wifi_radio_quiesce();
+        has_radio = false;
+    }
+    if (has_radio) {
+        station = new (pages.to_ptr(station_phys)) net::wifi::Station{};
+    }
     if (heap_phys == 0) {
         serial::write("net: no memory for the stack\n");
         virtio_card.quiesce();
         bcm_card.quiesce();
+        wifi_radio_quiesce();
         return;
     }
 
@@ -222,15 +398,21 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
     for (u32 i = 0; has_card && i < net::kMacBytes; ++i) {
         random_state = random_state * 31 + device.mac[i];
     }
+    for (u32 i = 0; has_radio && i < net::kMacBytes; ++i) {
+        random_state = random_state * 31 + wifi_radio.mac[i];
+    }
     random_state |= 1;
     net::set_port_hooks(net::PortHooks{&clock_us, &random32, &stack_failed, &core_locked,
                                        &monitor_log});
 
     net::NetSettings settings{};
-    if (has_card) {
+    net::wifi::SavedNetwork saved{};
+    if (has_card || has_radio) {
         boot_store_open(info, pages, stored_text);
         net::load_settings(stored_text, settings);
+        net::load_wifi_network(stored_text, saved);
     }
+    loaded = settings;
 
     // The stack logs through the interrupt's queue, so the tick stays out
     // while the first lines go into it.
@@ -238,20 +420,20 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
     const u64 flags = interrupts_off();
     if (try_lock()) {
         if (net::stack_init(pages.to_ptr(heap_phys), net::kLwipHeapBytes) &&
-            (!has_card || net::stack_attach(net::Iface::Wired, device, settings.wired))) {
-            if (has_card) {
-                publish();
-            }
+            (!has_card || net::stack_attach(net::Iface::Wired, device, settings.wired)) &&
+            (!has_radio || attach_radio(settings.wifi, saved))) {
+            publish();
             started = true;
             __atomic_store_n(&running, true, __ATOMIC_RELEASE);
         }
         unlock();
     }
     interrupts_back(flags);
+    crypto::secure_zero(&saved, sizeof saved);
     if (!started) {
         return;
     }
-    if (!has_card) {
+    if (!has_card && !has_radio) {
         serial::write("net: loopback only\n");
     }
     start_sockets(pages);
@@ -287,36 +469,39 @@ void net_tick() {
     if (!__atomic_load_n(&running, __ATOMIC_ACQUIRE) || !try_lock()) {
         return;
     }
-    if (request_waiting) {
-        request_waiting = false;
-        if (has_card) {
-            net::stack_configure(net::Iface::Wired, requested);
-            hand_over_for_saving(net::stack_settings(net::Iface::Wired));
-        }
-    }
+    apply_requests();
     net::stack_poll();
-    if (has_card) {
-        publish();
+    if (has_radio) {
+        forget_saved_network();
+        net::wifi::SavedNetwork network{};
+        if (station->take_saved_network(network)) {
+            hand_over_for_saving(&network);
+        }
+        crypto::secure_zero(&network, sizeof network);
     }
+    publish();
     note_activity();
     unlock();
 }
 
 void net_poll_save() {
     const u32 seq = __atomic_load_n(&unsaved_seq, __ATOMIC_ACQUIRE);
-    if (seq == saved_seq || (seq & 1) != 0) {
+    if (seq == __atomic_load_n(&saved_seq, __ATOMIC_RELAXED) || (seq & 1) != 0) {
         return;
     }
-    const net::NetSettings settings{unsaved};
+    Unsaved copy = unsaved;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (__atomic_load_n(&unsaved_seq, __ATOMIC_RELAXED) != seq) {
+        crypto::secure_zero(&copy, sizeof copy);
         return;
     }
-    saved_seq = seq;
     if (boot_store_state() == BootStoreState::Stick &&
-        net::store_settings(settings, stored_text)) {
+        net::store_settings(copy.settings, stored_text) &&
+        (!copy.has_network || net::store_wifi_network(copy.network, stored_text))) {
         boot_store_save(stored_text);
     }
+    crypto::secure_zero(&copy, sizeof copy);
+    __atomic_store_n(&saved_seq, seq, __ATOMIC_RELEASE);
 }
 
 bool net_quiesce() {
@@ -324,7 +509,8 @@ bool net_quiesce() {
     // A holder on a stopped CPU never lets go, so the lock is simply taken.
     __atomic_store_n(&lock_owner, this_cpu().cpu_id + 1, __ATOMIC_RELEASE);
     const bool virtio_stopped = virtio_card.quiesce();
-    return bcm_card.quiesce() && virtio_stopped;
+    const bool radio_stopped = wifi_radio_quiesce();
+    return bcm_card.quiesce() && virtio_stopped && radio_stopped;
 }
 
 void net_snapshot(MonitorNetwork& out) {
@@ -334,11 +520,35 @@ void net_snapshot(MonitorNetwork& out) {
 }
 
 void net_request(const MonitorRequest& request) {
-    if (request.iface != static_cast<u8>(net::Iface::Wired)) {
-        return;
+    switch (request.op) {
+    case MonitorOp::SetNetwork:
+        if (request.iface == static_cast<u8>(net::Iface::Wired)) {
+            wired_requested = request.net;
+            wired_waiting = true;
+        } else if (request.iface == static_cast<u8>(net::Iface::Wireless)) {
+            wifi_requested = request.net;
+            wifi_waiting = true;
+        }
+        break;
+    case MonitorOp::JoinWifi: {
+        crypto::secure_zero(pending_passphrase, sizeof pending_passphrase);
+        pending_ssid = request.ssid;
+        for (u32 i = 0; i < net::wifi::kPassphraseMax && request.passphrase[i] != '\0'; ++i) {
+            pending_passphrase[i] = request.passphrase[i];
+        }
+        network_waiting = NetworkChange::Join;
+        break;
     }
-    requested = request.net;
-    request_waiting = true;
+    case MonitorOp::ForgetWifi:
+        crypto::secure_zero(pending_passphrase, sizeof pending_passphrase);
+        network_waiting = NetworkChange::Forget;
+        break;
+    case MonitorOp::ScanWifi:
+        scan_waiting = true;
+        break;
+    default:
+        break;
+    }
 }
 
 }
