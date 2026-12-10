@@ -5171,7 +5171,9 @@ struct DosOps {
 
     // A lock on the directory of the program at path, which the caller
     // frees: the path up to its last '/' or ':', or the current directory
-    // for a bare name. 0 if it cannot be had.
+    // for a bare name. A '/' at the start or after another one names a
+    // parent and stays, so "/prog" is in the parent of the current
+    // directory. 0 if it cannot be had.
     static u32 program_dir_lock(Dos& d, Bus& b, const char* path, u32 process) {
         char dir[Dos::kMaxPath];
         u32 cut = 0;
@@ -5181,7 +5183,7 @@ struct DosOps {
             if (path[length] == ':') {
                 cut = length + 1;
             } else if (path[length] == '/') {
-                cut = length;
+                cut = length == 0 || path[length - 1] == '/' ? length + 1 : length;
             }
         }
         dir[cut] = '\0';

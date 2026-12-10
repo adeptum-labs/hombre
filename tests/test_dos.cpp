@@ -5013,6 +5013,7 @@ void cli_queries() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/CliInfo", hunk_file(a.build())});
     files.push_back({"C/ProgDir", progdir_command()});
+    files.push_back({"C/Sub/Note", text("note")});
     Rig r(files);
 
     CHECK_EQ(r.call(dos_lvo::MaxCli), 1u);
@@ -5102,6 +5103,19 @@ void cli_queries() {
     CHECK(r.get32(kOut + 4) != 0);
     CHECK(r.get32(kOut + 8) != 0);
     CHECK_EQ(r.get32(kOut), LOCK_SAME);
+
+    // One named from the parent of the current directory has that parent
+    // for its PROGDIR:, not the current directory.
+    r.str(kData, "SYS:C/Sub");
+    const u32 sub = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(sub != 0);
+    const u32 old_dir = r.call(dos_lvo::CurrentDir, sub);
+    r.put32(kOut, 0);
+    CHECK(g_dos.run_command("/ProgDir", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), LOCK_SAME);
+    r.call(dos_lvo::CurrentDir, old_dir);
+    r.call(dos_lvo::UnLock, sub);
 
     // CheckSignal uses exec's task signal state.
     exec_call(r, exec_lvo::Signal, SIGBREAKF_CTRL_C | (1u << 13), 0, r.proc());
