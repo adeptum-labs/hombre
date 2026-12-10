@@ -10787,6 +10787,13 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
             free_gadget_info(info);
             return false;
         }
+        // The hit test, or a patch of the allocation, may have made another
+        // gadget the active one meanwhile: it keeps the input.
+        if (custom_.gadget != 0) {
+            free_gadget_info(info);
+            exec_->free_mem(event, kEventBytes + 4);
+            return true;
+        }
         custom_ = ActiveCustom{window, gadget, info, event};
         b.w8(event + ie_Class, IECLASS_RAWMOUSE);
         b.w16(event + ie_Code, IECODE_LBUTTON);
@@ -10866,6 +10873,12 @@ bool Intuition::activate_custom(Bus& b, u32 window, u32 gadget) {
     if (event == 0) {
         free_gadget_info(info);
         return false;
+    }
+    // A patch of the allocation may have made a gadget the active one.
+    if (custom_.gadget != 0) {
+        free_gadget_info(info);
+        exec_->free_mem(event, kEventBytes + 4);
+        return custom_.gadget == gadget;
     }
     custom_ = ActiveCustom{window, gadget, info, event};
     const u32 go[] = {ndk::GM_GOACTIVE, info, 0, event + kTermination, 0};

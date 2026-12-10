@@ -1198,6 +1198,69 @@ void gadgets_passing_the_input_round_each_get_it_once() {
     CHECK(!r.intuition.gadget_has_keys());
 }
 
+// A gadget whose hit test makes another gadget the active one, as a
+// program's dispatcher may, and which notes who gets the input events.
+struct Grabber {
+    Boopsi* boopsi = nullptr;
+    Intuition* intuition = nullptr;
+    u32 window = 0;
+    u32 activate = 0;  // made active by the hit test
+    std::vector<u32> inputs;
+};
+
+u32 grabber_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    Grabber& grabber = *static_cast<Grabber*>(ctx);
+    native::Bus b(*g_machine);
+    switch (b.r32(msg)) {
+    case GM_HITTEST:
+        if (grabber.activate != 0 && grabber.activate != object) {
+            grabber.intuition->activate_string(grabber.activate, grabber.window);
+        }
+        return GMR_GADGETHIT;
+    case GM_GOACTIVE:
+        return GMR_MEACTIVE;
+    case GM_HANDLEINPUT:
+        grabber.inputs.push_back(object);
+        return b.r16(b.r32(msg + 8) + 6) == 0xE8 ? GMR_NOREUSE : GMR_MEACTIVE;
+    default:
+        return grabber.boopsi->call_super(cl, object, msg);
+    }
+}
+
+// A gadget made active while another is hit keeps the input; the hit one
+// leaves nothing of its own behind.
+void a_gadget_made_active_during_a_hit_test_keeps_the_input() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    Grabber grabber;
+    grabber.boopsi = &bo;
+    grabber.intuition = &r.intuition;
+    const u32 cl = bo.make_native_class("grabgclass", bo.gadget_class(), 0, grabber_dispatch,
+                                        &grabber);
+    CHECK(cl != 0);
+    const u32 window = open_window(r, 0);
+    grabber.window = window;
+    const u32 hit = bo.new_object(cl, 0, r.tags(kTagList, {{GA_Left, 20}, {GA_Top, 20},
+                                                          {GA_Width, 30}, {GA_Height, 12},
+                                                          {TAG_DONE, 0}}));
+    const u32 other = bo.new_object(cl, 0, r.tags(kTagList, {{GA_Left, 20}, {GA_Top, 40},
+                                                            {GA_Width, 30}, {GA_Height, 12},
+                                                            {TAG_DONE, 0}}));
+    add_gadget(r, window, hit);
+    add_gadget(r, window, other);
+    grabber.activate = other;
+    const u32 before = r.exec.free_bytes();
+    r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+    CHECK(r.intuition.gadget_has_keys());
+    r.intuition.raw_key(0x20, 0);
+    CHECK(grabber.inputs == std::vector<u32>{other});
+    r.intuition.raw_key(0xE8, 0);
+    CHECK(!r.intuition.gadget_has_keys());
+    CHECK_EQ(r.exec.free_bytes(), before);
+    r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+}
+
 // The index of the first method of seen equal to method from at on, or
 // the count when there is none.
 usize first_of(const Seen& seen, u32 method, usize from = 0) {
@@ -1906,6 +1969,7 @@ int main() {
     strgclass_counts_the_text_its_buffer_holds();
     strgclass_tab_cycles_and_esc_and_clicks_end_it();
     gadgets_passing_the_input_round_each_get_it_once();
+    a_gadget_made_active_during_a_hit_test_keeps_the_input();
     a_gadget_is_laid_out_before_it_is_drawn_and_once_per_resize();
     a_68000_model_subclass_sees_the_loop_during_a_broadcast();
     a_native_class_over_a_68000_superclass();
