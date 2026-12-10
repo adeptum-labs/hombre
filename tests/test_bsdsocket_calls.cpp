@@ -580,6 +580,39 @@ void a_released_socket_is_obtained_by_another_base() {
     rig.close(second);
 }
 
+// A released socket waits for whoever obtains it, also after the program that
+// released it has gone. Those nobody obtains must not fill the list for good.
+void sockets_left_released_give_way_to_new_ones() {
+    BsdRig rig;
+    const u32 gone = rig.open(4);
+    CHECK(gone != 0);
+    i32 ids[hombre::bsdsock::kMaxReleased];
+    for (i32& id : ids) {
+        const i32 fd = open_socket(rig, gone, bsd::kSockStream, 0);
+        id = release_fd(rig, gone, fd, -1);
+        CHECK(id > 65535);
+    }
+    rig.close(gone);
+
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+    const i32 fd = open_socket(rig, base, bsd::kSockStream, 0);
+    const i32 id = release_fd(rig, base, fd, -1);
+    CHECK(id > 65535);
+
+    // The oldest made room; the next oldest is still there.
+    CHECK_EQ(obtain_fd(rig, base, ids[0], bsd::kSockStream), -1);
+    for (u32 i = 1; i < hombre::bsdsock::kMaxReleased; ++i) {
+        const i32 taken = obtain_fd(rig, base, ids[i], bsd::kSockStream);
+        CHECK(taken >= 0);
+        CHECK_EQ(close_fd(rig, base, taken), 0);
+    }
+    const i32 taken = obtain_fd(rig, base, id, bsd::kSockStream);
+    CHECK(taken >= 0);
+    CHECK_EQ(close_fd(rig, base, taken), 0);
+    rig.close(base);
+}
+
 void release_copy_keeps_the_descriptor() {
     BsdRig rig;
     const u32 base = rig.open(4);
@@ -752,6 +785,7 @@ int main() {
     nonblocking_connect_is_einprogress_then_writable();
     fionread_counts_waiting_bytes();
     a_released_socket_is_obtained_by_another_base();
+    sockets_left_released_give_way_to_new_ones();
     release_copy_keeps_the_descriptor();
     unique_ids_start_above_65535_and_never_repeat();
     an_id_above_65535_is_einval();

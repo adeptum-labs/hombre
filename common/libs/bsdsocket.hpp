@@ -148,6 +148,8 @@ struct Released {
     i32 id = 0;
     i32 type = 0;
     bool used = false;
+    u8 owner = kNoOpener;  // the releasing opener, while it is open
+    u32 order = 0;         // a later release has a higher one
 };
 
 }
@@ -210,6 +212,7 @@ private:
     u32 retired_next_ = 0;
     bsdsock::Released released_[bsdsock::kMaxReleased]{};
     i32 next_unique_ = 65536;
+    u32 releases_ = 0;
     u64 called_[3]{};  // a bit for each vector called since boot
 
     // Guest addresses of the texts the library hands out. The h_errno and

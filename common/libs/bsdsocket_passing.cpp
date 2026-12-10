@@ -37,9 +37,30 @@ constexpr i32 kHighestProgramId = 0xFFFF;
 constexpr i32 kFirstLibraryId = 0x10000;
 constexpr i32 kLastLibraryId = 0x7FFFFFFF;
 
+// A place on the list: a free one, or else that of the oldest socket whose
+// releasing program has gone, which is closed. Null when every entry still
+// has its program.
+Released* make_room(Released* entries) {
+    Released* abandoned = nullptr;
+    for (u32 i = 0; i < kMaxReleased; ++i) {
+        Released& r = entries[i];
+        if (!r.used) {
+            return &r;
+        }
+        if (r.owner == kNoOpener && (abandoned == nullptr || r.order < abandoned->order)) {
+            abandoned = &r;
+        }
+    }
+    if (abandoned != nullptr) {
+        net::sock::release(abandoned->h);
+        *abandoned = Released{};
+    }
+    return abandoned;
+}
+
 // Puts the descriptor in d0 on the list under the id in d1 and answers that
 // id; a copy leaves the descriptor in place and keeps one more reference.
-i32 release_socket(Call& c, Released* entries, i32& next, bool copy) {
+i32 release_socket(Call& c, Released* entries, i32& next, u8 owner, u32 order, bool copy) {
     const i32 fd = c.sd(0);
     const Handle h = c.socket(fd);
     if (h.generation == 0) {
@@ -53,13 +74,7 @@ i32 release_socket(Call& c, Released* entries, i32& next, bool copy) {
         c.fail(bsd::kEINVAL);
         return -1;
     }
-    Released* entry = nullptr;
-    for (u32 i = 0; i < kMaxReleased; ++i) {
-        if (!entries[i].used) {
-            entry = &entries[i];
-            break;
-        }
-    }
+    Released* const entry = make_room(entries);
     if (entry == nullptr) {
         c.fail(bsd::kENOBUFS);
         return -1;
@@ -70,7 +85,7 @@ i32 release_socket(Call& c, Released* entries, i32& next, bool copy) {
         // The entry holds the reference now, so the descriptor goes without one.
         c.opener().table[static_cast<u32>(fd)] = Handle{};
     }
-    *entry = Released{h, id, c.state(h).type, true};
+    *entry = Released{h, id, c.state(h).type, true, owner, order};
     return id;
 }
 
@@ -81,7 +96,9 @@ void BsdNatives::ReleaseSocket(void* ctx, m68k::Machine& m) {
     if (!c.ok()) {
         return;
     }
-    const i32 id = release_socket(c, c.lib().released_, c.lib().next_unique_, false);
+    const i32 id = release_socket(c, c.lib().released_, c.lib().next_unique_,
+                                  static_cast<u8>(&c.opener() - c.lib().openers_),
+                                  ++c.lib().releases_, false);
     if (id >= 0) {
         c.result(static_cast<u32>(id));
     }
@@ -92,7 +109,9 @@ void BsdNatives::ReleaseCopyOfSocket(void* ctx, m68k::Machine& m) {
     if (!c.ok()) {
         return;
     }
-    const i32 id = release_socket(c, c.lib().released_, c.lib().next_unique_, true);
+    const i32 id = release_socket(c, c.lib().released_, c.lib().next_unique_,
+                                  static_cast<u8>(&c.opener() - c.lib().openers_),
+                                  ++c.lib().releases_, true);
     if (id >= 0) {
         c.result(static_cast<u32>(id));
     }

@@ -779,6 +779,7 @@ bool BsdSocket::init(Machine& m, Exec& exec) {
     waiters_full_logged_ = false;
     retired_next_ = 0;
     next_unique_ = 65536;
+    releases_ = 0;
     base_ = 0;
     m_ = &m;
     exec_ = &exec;
@@ -930,6 +931,9 @@ void BsdSocket::close_base(Opener& o, bool retire) {
     for (SocketState& s : states_) {
         s.async_opener = s.async_opener == index ? bsdsock::kNoOpener : s.async_opener;
         s.event_opener = s.event_opener == index ? bsdsock::kNoOpener : s.event_opener;
+    }
+    for (bsdsock::Released& r : released_) {
+        r.owner = r.owner == index ? bsdsock::kNoOpener : r.owner;
     }
     const u32 memory = o.memory;
     u32 addrinfo[bsdsock::kMaxAddrinfoBlocks];
