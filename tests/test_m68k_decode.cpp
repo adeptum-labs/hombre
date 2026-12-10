@@ -63,6 +63,28 @@ void check_none(const Ea& ea) {
     CHECK_EQ(ea.reg, 0u);
     CHECK_EQ(ea.value, 0u);
     CHECK_EQ(ea.ext, 0u);
+    CHECK_EQ(ea.ext_at, 0u);
+    CHECK_EQ(ea.outer, 0u);
+}
+
+void operands_know_where_their_words_are() {
+    Insn mv = decode_words({0x31FC, 0x1234, 0x5678});  // move.w #$1234,$5678.w
+    CHECK_EQ(mv.src.ext_at, 2u);
+    CHECK_EQ(mv.dst.ext_at, 4u);
+
+    Insn movem = decode_words({0x4CFA, 0x0003, 0x0002});  // movem.l (2,pc),d0-d1
+    CHECK_EQ(movem.dst.ext_at, 2u);                       // the mask
+    CHECK_EQ(movem.src.ext_at, 4u);
+
+    Insn cmp = decode_words({0xB0BA, 0x0004});  // cmp.l (4,pc),d0
+    CHECK_EQ(cmp.src.ext_at, 2u);
+    CHECK_EQ(cmp.dst.ext_at, 0u);
+
+    Insn moveq = decode_words({0x7005});
+    CHECK_EQ(moveq.src.ext_at, 0u);
+    CHECK_EQ(moveq.dst.ext_at, 0u);
+    CHECK_EQ(moveq.extra[0], 0u);
+    CHECK_EQ(moveq.src.outer, 0u);
 }
 
 void moveq_loads_a_sign_extended_byte() {
@@ -777,6 +799,7 @@ void lengths_agree_with_objdump() {
 int main() {
     moveq_loads_a_sign_extended_byte();
     operand_free_instructions();
+    operands_know_where_their_words_are();
     move_with_immediate_source();
     movea_from_absolute_long();
     move_with_two_extension_sets();

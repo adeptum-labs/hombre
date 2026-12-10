@@ -99,6 +99,13 @@
 //            displacement already in value. Bits 10-9 (scale) and 8 (full
 //            format) are 68020 fields and are left as fetched; the 68000
 //            ignores them. 0 for every other mode.
+// Ea::ext_at The byte offset from the opcode word of the first extension
+//            word the operand reads, 0 when it reads none. A PC-relative
+//            displacement counts from the address of this word.
+// Ea::outer  The outer displacement of a full-format index word; it stays 0
+//            while only the 68000 set is decoded.
+// extra      The instruction's own extension words, which come before the
+//            operands' and stay 0 for the 68000 set.
 //
 // Mode::Imm operands are used for more than immediate data:
 //  - An immediate operand of an arithmetic or move instruction (MOVE, ADDI,
@@ -157,8 +164,10 @@ enum class Mode : u8 { Dn, An, AnInd, AnPost, AnPre, AnDisp, AnIndex, AbsW, AbsL
 struct Ea {
     Mode mode;
     u8 reg;
-    u32 value;  // displacement, address or immediate, see above
-    u16 ext;    // index word of AnIndex and PcIndex
+    u32 value;      // displacement, address or immediate, see above
+    u16 ext;        // index word of AnIndex and PcIndex
+    u8 ext_at = 0;  // byte offset from the opcode of the first extension word it reads
+    u32 outer = 0;  // outer displacement of a full-format index word
 };
 
 struct Insn {
@@ -170,6 +179,7 @@ struct Insn {
     u8 count;
     u16 opcode;
     u8 words;
+    u16 extra[2] = {0, 0};  // the instruction's own extension words, read before the operands'
 };
 
 // Fills the opcode table. Runs once; later calls return at once.
@@ -179,7 +189,9 @@ inline void decode_init();
 // instruction of 0 words, if pc is odd or any word of the instruction lies
 // outside memory. Otherwise returns true, and an opcode that is no 68000
 // instruction yields Op::Illegal, Op::ALine or Op::FLine with words 1.
-inline bool decode(const GuestMemory& mem, u32 pc, Insn& out);
+// model names the processor to decode for; both models decode the 68000 set.
+inline bool decode(const GuestMemory& mem, u32 pc, Insn& out,
+                   [[maybe_unused]] CpuModel model = CpuModel::M68000);
 
 namespace detail {
 
@@ -860,7 +872,10 @@ inline u32 sign16(u32 w) {
 }
 
 // Reads one operand's extension words at pc and advances pc past them.
-inline bool fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size size, u8 imm) {
+// start is the opcode's address, from which the first word's offset is
+// recorded in ea.ext_at.
+inline bool fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size size, u8 imm,
+                  u32 start) {
     u32 w = 0;
     u32 w2 = 0;
     switch (kind) {
@@ -872,6 +887,7 @@ inline bool fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size size, 
     case Ext::Word:
     case Ext::WordS:
     case Ext::Byte:
+        ea.ext_at = static_cast<u8>(pc - start);
         if (!mem.read16(pc, w)) {
             return false;
         }
@@ -879,6 +895,9 @@ inline bool fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size size, 
         ea.value = kind == Ext::Word ? w : (kind == Ext::WordS ? sign16(w) : (w & 0xFF));
         return true;
     case Ext::Ea:
+        if (ext_words(ea.mode, Ext::Ea, size) != 0) {
+            ea.ext_at = static_cast<u8>(pc - start);
+        }
         break;
     }
     switch (ea.mode) {
@@ -930,12 +949,14 @@ inline bool fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size size, 
 inline void clear(Insn& out) {
     out.op = Op::Illegal;
     out.size = Size::None;
-    out.src = Ea{Mode::None, 0, 0, 0};
-    out.dst = Ea{Mode::None, 0, 0, 0};
+    out.src = Ea{Mode::None, 0, 0, 0, 0, 0};
+    out.dst = Ea{Mode::None, 0, 0, 0, 0, 0};
     out.cond = 0;
     out.count = 0;
     out.opcode = 0;
     out.words = 0;
+    out.extra[0] = 0;
+    out.extra[1] = 0;
 }
 
 }
@@ -950,7 +971,7 @@ inline void decode_init() {
     detail::g_ready = true;
 }
 
-inline bool decode(const GuestMemory& mem, u32 pc, Insn& out) {
+inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, [[maybe_unused]] CpuModel model) {
     detail::clear(out);
     u32 w = 0;
     if (!mem.read16(pc, w)) {
@@ -973,11 +994,11 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out) {
     u32 next = pc + 2;
     bool ok;
     if ((e.size_flags & 4) != 0) {
-        ok = detail::fetch(mem, next, dst, dst_kind, size, e.imm) &&
-             detail::fetch(mem, next, src, src_kind, size, e.imm);
+        ok = detail::fetch(mem, next, dst, dst_kind, size, e.imm, pc) &&
+             detail::fetch(mem, next, src, src_kind, size, e.imm, pc);
     } else {
-        ok = detail::fetch(mem, next, src, src_kind, size, e.imm) &&
-             detail::fetch(mem, next, dst, dst_kind, size, e.imm);
+        ok = detail::fetch(mem, next, src, src_kind, size, e.imm, pc) &&
+             detail::fetch(mem, next, dst, dst_kind, size, e.imm, pc);
     }
     if (!ok) {
         out.opcode = 0;

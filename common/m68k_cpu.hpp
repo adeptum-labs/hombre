@@ -28,6 +28,9 @@
 
 namespace hombre::m68k {
 
+// The processor a Jit translates for.
+enum class CpuModel : u8 { M68000, M68020 };
+
 enum class ExitReason : u32 {
     None,
     Halt,

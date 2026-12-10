@@ -762,47 +762,6 @@ u32 helper_chk(CpuState* cpu, u32 bound, u32 reg, u32 next_pc) {
 
 // --- one instruction --------------------------------------------------
 
-bool is_shift(Op op) {
-    switch (op) {
-    case Op::ASL:
-    case Op::ASR:
-    case Op::LSL:
-    case Op::LSR:
-    case Op::ROL:
-    case Op::ROR:
-    case Op::ROXL:
-    case Op::ROXR:
-        return true;
-    default:
-        return false;
-    }
-}
-
-// The extension words an operand of this instruction takes.
-u32 operand_words(const Insn& in, const Ea& ea) {
-    switch (ea.mode) {
-    case Mode::AnDisp:
-    case Mode::AnIndex:
-    case Mode::AbsW:
-    case Mode::PcDisp:
-    case Mode::PcIndex:
-        return 1;
-    case Mode::AbsL:
-        return 2;
-    case Mode::Imm:
-        if (in.op == Op::ADDQ || in.op == Op::SUBQ || in.op == Op::MOVEQ || is_shift(in.op)) {
-            return 0;
-        }
-        if (in.op == Op::BTST || in.op == Op::BCHG || in.op == Op::BCLR || in.op == Op::BSET ||
-            in.op == Op::MOVEM) {
-            return 1;
-        }
-        return in.size == Size::Long ? 2 : 1;
-    default:
-        return 0;
-    }
-}
-
 // Emits the code of one instruction at a time into a block.
 //
 // Register use inside an instruction: ESI the source value, EDI the
@@ -1577,10 +1536,10 @@ bool Translator::insn(const Insn& in, u32 pc) {
     next_ = pc + 2u * in.words;
     pc_loaded_ = false;
     stored_ = false;
-    // A PC-relative operand counts from its own extension word. Only the
-    // MOVEM load puts another word (its mask) before the source's.
-    src_pc_ = pc + 2 + (in.op == Op::MOVEM && in.dst.mode == Mode::Imm ? 2 : 0);
-    dst_pc_ = pc + 2 + 2 * operand_words(in, in.src);
+    // A PC-relative operand counts from the extension word the decoder
+    // records for it.
+    src_pc_ = pc + in.src.ext_at;
+    dst_pc_ = pc + in.dst.ext_at;
 
     switch (in.op) {
     case Op::MOVE:
