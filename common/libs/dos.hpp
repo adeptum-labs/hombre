@@ -634,6 +634,8 @@ constexpr u32 ACTION_SET_COMMENT = 28;
 constexpr u32 ACTION_PARENT = 29;
 constexpr u32 ACTION_SET_DATE = 34;
 constexpr u32 ACTION_SAME_LOCK = 40;
+constexpr u32 ACTION_READ = 82;
+constexpr u32 ACTION_WRITE = 87;
 constexpr u32 ACTION_IS_FILESYSTEM = 1027;
 
 // struct AnchorPath, struct AChain and their flag bits (dos/dosasl.h)

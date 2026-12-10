@@ -9029,6 +9029,23 @@ struct DosOps {
         }
     }
 
+    // The slot a Read or Write packet names, dp_Arg1, with its length in
+    // dp_Arg3: a file open on the packet's volume that the length does not
+    // make negative. Anything else fails, with Res1 -1.
+    static bool packet_file_slot(Dos& d, Bus& b, u32 slot, u32 length, u8 vol, u32& found) {
+        if (slot >= d.files_.size() || d.files_[slot].stream != Dos::Stream::File ||
+            d.files_[slot].entry.volume != vol) {
+            fail(d, b, ERROR_INVALID_LOCK, 0xFFFFFFFF);
+            return false;
+        }
+        if ((length & 0x80000000) != 0) {
+            fail(d, b, ERROR_BAD_NUMBER, 0xFFFFFFFF);
+            return false;
+        }
+        found = slot;
+        return true;
+    }
+
     static void do_pkt(void* ctx, Machine& m) {
         Dos& d = of(ctx);
         Bus b(m);
@@ -9209,6 +9226,47 @@ struct DosOps {
                 set_io_err(d, b, 0);
             }
             return;
+        case ACTION_READ: {
+            u32 slot = 0;
+            if (!packet_file_slot(d, b, arg1, arg3, port_vol, slot)) {
+                return;
+            }
+            const u32 avail = available_bytes(d, d.files_[slot]);
+            const u32 n = arg3 < avail ? arg3 : avail;
+            if (n == 0) {
+                set_io_err(d, b, 0);
+                native::set_result(m, 0);
+                return;
+            }
+            u8* to = b.bytes_at(arg2, n);
+            if (to == nullptr) {
+                return;
+            }
+            u32 got = 0;
+            const bool ok = read_from_slot(d, b, slot, to, n, got);
+            wrote_guest(m, arg2, ok ? got : n);
+            if (ok) {
+                set_io_err(d, b, 0);
+            }
+            native::set_result(m, ok ? got : 0xFFFFFFFF);
+            return;
+        }
+        case ACTION_WRITE: {
+            u32 slot = 0;
+            if (!packet_file_slot(d, b, arg1, arg3, port_vol, slot)) {
+                return;
+            }
+            const u8* from = arg3 != 0 ? b.bytes_at(arg2, arg3) : nullptr;
+            if (arg3 != 0 && from == nullptr) {
+                return;
+            }
+            const bool ok = write_slot(d, b, slot, from, arg3);
+            if (ok) {
+                set_io_err(d, b, 0);
+            }
+            native::set_result(m, ok ? arg3 : 0xFFFFFFFF);
+            return;
+        }
         default:
             log_unknown_pkt(d, action);
             fail(d, b, ERROR_ACTION_NOT_KNOWN, DOSFALSE);

@@ -50,8 +50,6 @@ class KeymapLibrary;
 
 namespace con_handler_ndk {
 
-constexpr u32 ACTION_READ = 82;
-constexpr u32 ACTION_WRITE = 87;
 constexpr u32 ACTION_WAIT_CHAR = 20;
 constexpr u32 ACTION_SCREEN_MODE = 994;
 constexpr u32 ACTION_CHANGE_SIGNAL = 995;

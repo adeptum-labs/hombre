@@ -5600,6 +5600,93 @@ void dopkt_disk_info_and_unknown_action() {
     CHECK_EQ(r.io_err(), ERROR_ACTION_NOT_KNOWN);
 }
 
+void dopkt_reads_and_writes_on_a_file_handle() {
+    DiskPartition disk;
+    Rig r(with_partitions(nullptr, {&disk}));
+    const u32 buf = kData + 0x200;
+    const u32 out = kData + 0x300;
+
+    // A Read or Write packet carries the handle's slot in dp_Arg1, its
+    // buffer in dp_Arg2 and the length in dp_Arg3. The handle's fh_Type is
+    // the port of the file's volume, RAM: and the partition alike.
+    struct File {
+        const char* path;
+        const char* data;
+    };
+    const File files[] = {{"RAM:PktFile", "0123456789"}, {"DH0:PktFile", "abcdefghij"}};
+    u32 handles[2] = {};
+    for (u32 i = 0; i < 2; ++i) {
+        r.str(kData, files[i].path);
+        handles[i] = r.call(dos_lvo::Open, kData, MODE_NEWFILE);
+        CHECK(handles[i] != 0);
+        const u32 at = handle_at(handles[i]);
+        const u32 port = r.get32(at + fh_Type);
+        const u32 slot = r.get32(at + fh_Args);
+        r.str(buf, files[i].data);
+        CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_WRITE, slot, buf, 10), 10u);
+        CHECK_EQ(r.call(dos_lvo::Seek, handles[i], 0, OFFSET_BEGINNING), 10u);
+        CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_READ, slot, out, 100), 10u);
+        CHECK(r.bytes(out, 10) == text(files[i].data));
+        // At the end of the file a Read packet reads nothing.
+        CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_READ, slot, out, 100), 0u);
+    }
+
+    // A slot that is no open file on the packet's volume is a bad handle.
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 port = r.get32(handle_at(handles[i]) + fh_Type);
+        const u32 other = r.get32(handle_at(handles[(i + 1) % 2]) + fh_Args);
+        CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_READ, 0xFFFF, out, 10), 0xFFFFFFFF);
+        CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
+        CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_WRITE, other, buf, 10), 0xFFFFFFFF);
+        CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
+    }
+    for (u32 fh : handles) {
+        CHECK_EQ(r.call(dos_lvo::Close, fh), DOSTRUE);
+    }
+
+    // Write and a Write packet go on from the same position; Read from the
+    // start sees both.
+    r.str(kData, "RAM:PktSeq");
+    const u32 seq = r.call(dos_lvo::Open, kData, MODE_NEWFILE);
+    CHECK(seq != 0);
+    const u32 seq_at = handle_at(seq);
+    const u32 seq_port = r.get32(seq_at + fh_Type);
+    const u32 seq_slot = r.get32(seq_at + fh_Args);
+    r.str(buf, "abcd");
+    CHECK_EQ(r.call(dos_lvo::Write, seq, buf, 4), 4u);
+    r.str(buf + 4, "efgh");
+    CHECK_EQ(r.call(dos_lvo::DoPkt, seq_port, ACTION_WRITE, seq_slot, buf + 4, 4), 4u);
+    CHECK_EQ(r.call(dos_lvo::Seek, seq, 0, OFFSET_BEGINNING), 8u);
+    CHECK_EQ(r.call(dos_lvo::Read, seq, out, 8), 8u);
+    CHECK(r.bytes(out, 8) == text("abcdefgh"));
+
+    // SendPkt does the Write at once and its message comes back with the
+    // count in Res1.
+    const u32 sp = kData + 0x700;
+    const u32 packet = sp + MN_SIZE;
+    for (u32 i = 0; i < sp_SIZEOF; ++i) {
+        r.put8(sp + i, 0);
+    }
+    r.put32(sp + LN_NAME, packet);
+    r.put32(packet + dp_Link, sp);
+    r.put32(packet + dp_Type, ACTION_WRITE);
+    r.put32(packet + dp_Arg1, seq_slot);
+    r.put32(packet + dp_Arg1 + 4, buf + 8);
+    r.put32(packet + dp_Arg1 + 8, 4);
+    r.str(buf + 8, "ijkl");
+    const u32 reply = r.proc() + pr_MsgPort;
+    r.call(dos_lvo::SendPkt, packet, seq_port, reply);
+    CHECK_EQ(r.get32(packet + dp_Res1), 4u);
+    CHECK_EQ(r.get32(packet + dp_Port), reply);
+    CHECK_EQ(r.call(dos_lvo::WaitPkt), packet);
+    CHECK_EQ(r.call(dos_lvo::Seek, seq, 0, OFFSET_END), 12u);
+    CHECK_EQ(r.call(dos_lvo::Seek, seq, 0, OFFSET_BEGINNING), 12u);
+    CHECK_EQ(r.call(dos_lvo::Read, seq, out, 16), 12u);
+    CHECK(r.bytes(out, 12) == text("abcdefghijkl"));
+    CHECK_EQ(r.call(dos_lvo::Close, seq), DOSTRUE);
+    CHECK(!logged("dos: DoPkt action 87 not handled"));
+}
+
 void write_chars_and_get_file_sys_task() {
     Rig r;
     g_console.clear();
@@ -10705,6 +10792,7 @@ int main() {
     match_end_frees_everything();
     exall_honours_match_string();
     dopkt_disk_info_and_unknown_action();
+    dopkt_reads_and_writes_on_a_file_handle();
     write_chars_and_get_file_sys_task();
     console_task_is_the_process_console_port();
     reply_pkt_returns_a_packet_to_its_sender();
