@@ -54,6 +54,7 @@
 #include "../common/libs/keymap_library.hpp"
 #include "../common/libs/layers.hpp"
 #include "../common/libs/expansion_library.hpp"
+#include "../common/libs/mathieeesingbas_library.hpp"
 #include "../common/libs/version_library.hpp"
 #include "../common/libs/bsdsocket.hpp"
 #include "../common/libs/intuition.hpp"
@@ -175,6 +176,7 @@ constinit PictureDataType picture_datatype{};
 constinit ImageDataType image_datatype{};
 constinit Layers layers{};
 constinit VersionLibrary version_library{};
+constinit MathIeeeSingBasLibrary mathieeesingbas_library{};
 constinit BsdSocket bsdsocket{};
 constinit ExpansionLibrary expansion_library{};
 constinit BattClockResource battclock{};
@@ -2748,6 +2750,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     if (!version_library.init(machine, exec)) {
         fail("version init failed");
+        return false;
+    }
+    if (!mathieeesingbas_library.init(machine, exec)) {
+        fail("mathieeesingbas init failed");
         return false;
     }
     if (!bsdsocket.init(machine, exec)) {

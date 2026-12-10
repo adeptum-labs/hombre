@@ -39,6 +39,7 @@
 #include "libs/intuition.hpp"
 #include "libs/keymap_library.hpp"
 #include "libs/layers.hpp"
+#include "libs/mathieeesingbas_library.hpp"
 #include "libs/picture_dt.hpp"
 #include "libs/scsi_device.hpp"
 #include "libs/timer_device.hpp"
@@ -62,6 +63,7 @@ Utility g_utility;
 Layers g_layers;
 VersionLibrary g_version;
 ExpansionLibrary g_expansion;
+MathIeeeSingBasLibrary g_math;
 KeymapLibrary g_keymap;
 ConsoleDevice g_console;
 ConHandler g_con;
@@ -129,6 +131,7 @@ void make_every_library(Rig& r) {
     CHECK(g_layers.init(r.m, g_exec));
     CHECK(g_version.init(r.m, g_exec));
     CHECK(g_expansion.init(r.m, g_exec));
+    CHECK(g_math.init(r.m, g_exec));
     CHECK(g_keymap.init(r.m, g_exec));
     CHECK(g_console.init(r.m, g_exec, g_keymap));
     CHECK(g_input.init(r.m, g_exec));
