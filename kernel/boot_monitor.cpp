@@ -23,6 +23,7 @@
 
 #include "boot_monitor.hpp"
 #include "boot_disk.hpp"
+#include "net.hpp"
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
 #include "monitor.hpp"
@@ -96,6 +97,7 @@ void snapshot(MonitorSnapshot& out) {
         }
     }
     boot_disk_snapshot(out);
+    net_snapshot(out.network);
 }
 
 void tasks(MonitorSnapshot& out) {
@@ -127,6 +129,7 @@ MonitorHost host() {
     host.tasks = &tasks;
     host.disk = &disk;
     host.theme = &theme;
+    host.network = &net_request;
     return host;
 }
 

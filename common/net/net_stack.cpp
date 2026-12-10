@@ -411,7 +411,8 @@ void stack_status(IfaceStatus (&out)[kIfaceCount]) {
         status.address = from_lwip(netif_ip4_addr(&slot.netif));
         status.netmask = from_lwip(netif_ip4_netmask(&slot.netif));
         status.gateway = from_lwip(netif_ip4_gw(&slot.netif));
-        status.dns = slot.settings.dns;
+        // The server in force: the one typed in, or the one DHCP named.
+        if (status.state == IfaceState::Up) status.dns = from_lwip(dns_getserver(0));
         status.gateway_answers = slot.gateway_answers;
         status.rx_frames = slot.rx_frames;
         status.tx_frames = slot.tx_frames;

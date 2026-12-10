@@ -64,6 +64,7 @@
 #include "../common/m68k_decode.hpp"
 #include "../common/m68k_jit.hpp"
 #include "../common/monitor_prefs.hpp"
+#include "net.hpp"
 #include "../common/pointer_trace.hpp"
 #include "../common/printable.hpp"
 #include "../common/sched_watchdog.hpp"
@@ -1874,6 +1875,7 @@ void monitor_tasks(MonitorSnapshot& out) {
 
 void monitor_snapshot(MonitorSnapshot& out) {
     monitor_tasks(out);
+    net_snapshot(out.network);
     out.chip_free = exec.free_bytes(ndk::MEMF_CHIP);
     out.chip_total = exec.total_bytes(ndk::MEMF_CHIP);
     out.fast_free = exec.free_bytes(ndk::MEMF_FAST);
@@ -2708,7 +2710,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                  &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
                                  &monitor_pointer, &monitor_snapshot, &monitor_tasks,
                                  &monitor_inspect, &monitor_rescue, &monitor_disk,
-                                 &monitor_volume, &monitor_theme});
+                                 &monitor_volume, &monitor_theme, &net_request});
     if (!timer_device.init(machine, exec)) {
         fail("timer init failed");
         return false;

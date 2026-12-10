@@ -538,6 +538,13 @@ void handle_request(const MonitorRequest& request) {
             log_disk_request(request);
         }
         monitor_host.disk(request);
+    } else if (request.op == MonitorOp::SetNetwork && monitor_host.network != nullptr) {
+        LogLine line;
+        line.add("monitor: network wired ");
+        line.add(request.net.enabled ? "on " : "off ");
+        line.add(request.net.mode == net::AddressMode::Automatic ? "automatic" : "manual");
+        log_lines.push(line);
+        monitor_host.network(request);
     } else if (request.op == MonitorOp::SetVolume && monitor_host.volume != nullptr) {
         monitor_host.volume(request.volume, request.muted);
         // Shown, and stepped from, before the next snapshot is taken.

@@ -33,6 +33,7 @@
 #include "gfx_select.hpp"
 #include "hda.hpp"
 #include "m68k_run.hpp"
+#include "net.hpp"
 #include "nvme.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
@@ -242,6 +243,7 @@ bool warm_boot_restart(void (*reset)()) {
     stopped = stopped_or_logged(ahci_quiesce(), "ahci") && stopped;
     stopped = stopped_or_logged(nvme_quiesce(), "nvme") && stopped;
     stopped = stopped_or_logged(hda_quiesce(), "hda") && stopped;
+    stopped = stopped_or_logged(net_quiesce(), "net") && stopped;
     if (!stopped) {
         give_up(reset, "a device did not stop");
     }

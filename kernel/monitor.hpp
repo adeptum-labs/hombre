@@ -106,6 +106,8 @@ struct MonitorHost {
     // The theme the monitor picked: the host saves it and has Intuition
     // repaint the system. Called from the interrupt.
     void (*theme)(chrome::Theme theme) = nullptr;
+    // New network settings, to be put in force. Called from the interrupt.
+    void (*network)(const MonitorRequest& request) = nullptr;
 };
 
 void monitor_set_host(const MonitorHost& host);

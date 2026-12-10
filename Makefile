@@ -1990,3 +1990,23 @@ clean:
 -include $(COMMON_HOBJ:.o=.d)
 -include $(IMAGE_KOBJ:.o=.d) $(IMAGE_HOBJ:.o=.d)
 -include $(LWIP_KOBJ:.o=.d) $(LWIP_HOBJ:.o=.d)
+
+# The wired network on QEMU's user-mode network: an address by DHCP, a
+# machine without a card, a warm restart, and a manual address typed into the
+# monitor.
+NET_MANUAL_KEYS := f12 3 a 1 0 dot 0 dot 2 dot 5 0 tab 2 5 5 dot 2 5 5 dot 2 5 5 dot 0 tab \
+                   1 0 dot 0 dot 2 dot 2 tab 1 0 dot 0 dot 2 dot 3 tab ret f12
+
+.PHONY: check-net
+check-net: image image-bios $(TEST_DISK)
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --absent "panic:" \
+	    "net: wired card virtio-net 52:54:00:12:34:56" "net: wired link up" \
+	    "net: wired address 10.0.2.15/24 gateway 10.0.2.2 by DHCP" \
+	    "net: wired gateway 10.0.2.2 answers"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --absent "panic:" "net: no wired card" \
+	    "m68k: C:Version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --keys "f12 r y" --after "warm: restart" \
+	    --absent "panic:" "net: wired address 10.0.2.15/24 gateway 10.0.2.2 by DHCP"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --keys "$(NET_MANUAL_KEYS)" --absent "panic:" \
+	    "monitor: tab network" "monitor: network wired on manual" \
+	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual"

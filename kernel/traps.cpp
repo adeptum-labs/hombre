@@ -29,6 +29,7 @@
 #include "gdt.hpp"
 #include "m68k_run.hpp"
 #include "monitor.hpp"
+#include "net.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "tlb.hpp"
@@ -262,8 +263,10 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
         }
         m68k_timer_tick(*frame, irq.slice_end);
         monitor_core_tick();
-        // The USB devices, the log lines and the monitor are the boot CPU's.
+        // The USB devices, the network, the log lines and the monitor are
+        // the boot CPU's.
         if (this_cpu().cpu_id == 0) {
+            net_tick();
             monitor_timer_tick(*frame);
             m68k_pointer_tick();
             m68k_interrupt_took(__builtin_ia32_rdtsc() - from);

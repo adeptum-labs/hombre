@@ -49,6 +49,7 @@
 #include "../common/libs/dos.hpp"
 #include "../common/libs/exec.hpp"
 #include "../common/monitor_prefs.hpp"
+#include "net.hpp"
 #include "../common/monitor_ui.hpp"
 #include "../common/printable.hpp"
 #include "../common/serial.hpp"
@@ -1008,6 +1009,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     hard_volume_count = hard_count;
     // The sticks' FAT volumes, for the monitor to insert floppy images from.
     usb_volumes_find(hard_disks, kMaxHardDisks);
+    net_start(phys_pages, mmio);
     bool hard_boot = false;
     i32 hard_boot_priority = 0;
     for (u32 i = 0; i < hard_count; ++i) {
