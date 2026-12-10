@@ -57,13 +57,6 @@ inline u32 length_of(const char* text) {
     return length;
 }
 
-inline bool add(char* out, u32& length, const char* data, u32 bytes) {
-    if (bytes > kBodyBytes - length) return false;
-    for (u32 i = 0; i < bytes; ++i) out[length + i] = data[i];
-    length += bytes;
-    return true;
-}
-
 inline bool key_valid(const char* key) {
     if (key == nullptr || *key == '\0') return false;
     for (; *key != '\0'; ++key) {
@@ -108,21 +101,29 @@ inline bool encode_slot(const Text& text, u32 sequence, u8* slot) {
     return true;
 }
 
-inline bool decode_slot(const u8* slot, Text& text, u32& sequence) {
+// Whether the slot holds settings, without copying them out.
+inline bool check_slot(const u8* slot, u32& sequence, u32& body_bytes) {
     if (slot == nullptr) return false;
     static constexpr char magic[8] = {'H', 'O', 'M', 'B', 'R', 'C', 'F', 'G'};
     for (u32 i = 0; i < 8; ++i)
         if (slot[i] != static_cast<u8>(magic[i])) return false;
     if (pc_partitions_detail::le32(slot + 8) != kVersion) return false;
-    const u32 body_bytes = pc_partitions_detail::le32(slot + 16);
-    if (body_bytes > kBodyBytes) return false;
-    if (pc_partitions_detail::crc32(slot + kHeaderBytes, body_bytes) !=
+    const u32 bytes = pc_partitions_detail::le32(slot + 16);
+    if (bytes > kBodyBytes) return false;
+    if (pc_partitions_detail::crc32(slot + kHeaderBytes, bytes) !=
         pc_partitions_detail::le32(slot + 20))
         return false;
-    text = Text{};
-    for (u32 i = 0; i < body_bytes; ++i) text.data[i] = static_cast<char>(slot[kHeaderBytes + i]);
-    text.length = body_bytes;
     sequence = pc_partitions_detail::le32(slot + 12);
+    body_bytes = bytes;
+    return true;
+}
+
+inline bool decode_slot(const u8* slot, Text& text, u32& sequence) {
+    u32 body_bytes = 0;
+    if (!check_slot(slot, sequence, body_bytes)) return false;
+    for (u32 i = 0; i < kBodyBytes; ++i)
+        text.data[i] = i < body_bytes ? static_cast<char>(slot[kHeaderBytes + i]) : '\0';
+    text.length = body_bytes;
     return true;
 }
 
@@ -133,21 +134,15 @@ struct Choice {
 };
 
 inline Choice choose(const u8* file, Text& text) {
-    Text first, second;
-    u32 first_sequence = 0, second_sequence = 0;
-    const bool first_valid = decode_slot(file, first, first_sequence);
-    const bool second_valid = decode_slot(file + kSlotBytes, second, second_sequence);
+    u32 first = 0, second = 0, bytes = 0;
+    const bool first_valid = check_slot(file, first, bytes);
+    const bool second_valid = check_slot(file + kSlotBytes, second, bytes);
+    if (!first_valid && !second_valid) return Choice{};
     // Sequences wrap, so their difference decides which slot is newer.
-    if (first_valid && (!second_valid ||
-                        static_cast<i32>(second_sequence - first_sequence) <= 0)) {
-        text = first;
-        return Choice{true, 0, first_sequence};
-    }
-    if (second_valid) {
-        text = second;
-        return Choice{true, 1, second_sequence};
-    }
-    return Choice{};
+    const u32 slot =
+        first_valid && (!second_valid || static_cast<i32>(second - first) <= 0) ? 0 : 1;
+    decode_slot(file + slot * kSlotBytes, text, slot == 0 ? first : second);
+    return Choice{true, slot, slot == 0 ? first : second};
 }
 
 inline u32 next_slot(const Choice& choice) {
@@ -188,49 +183,58 @@ inline bool get(const Text& text, const char* key, char* out, u32 capacity) {
     return false;
 }
 
+// Rewrites the text in place: the key's first line takes the new value, any
+// further line with the key goes, and a new key is added at the end. The text
+// is unchanged when the result would not fit.
 inline bool set(Text& text, const char* key, const char* value) {
     if (!settings_detail::key_valid(key) || !settings_detail::value_valid(value)) return false;
     const u32 key_length = settings_detail::length_of(key);
     const u32 value_length = settings_detail::length_of(value);
-    char out[kBodyBytes];
-    u32 length = 0;
-    bool replaced = false;
-    u32 at = 0;
-    while (at < text.length) {
-        const u32 line_start = at;
+    // The end of the line at `at`, its newline included.
+    const auto line_end = [&text](u32 at) {
         while (at < text.length && text.data[at] != '\n') ++at;
-        const bool terminated = at < text.length;
-        const u32 line_end = at;
-        if (terminated) ++at;
-        u32 equals = line_start;
-        while (equals < line_end && text.data[equals] != '=') ++equals;
-        const bool matches = equals < line_end &&
-            settings_detail::line_key_matches(text.data, line_start, equals, key, key_length);
-        if (matches) {
-            if (replaced) continue;
-            replaced = true;
-            if (!settings_detail::add(out, length, key, key_length) ||
-                !settings_detail::add(out, length, "=", 1) ||
-                !settings_detail::add(out, length, value, value_length) ||
-                !settings_detail::add(out, length, "\n", 1))
-                return false;
-        } else {
-            const u32 bytes = (terminated ? line_end + 1 : line_end) - line_start;
-            if (!settings_detail::add(out, length, text.data + line_start, bytes)) return false;
+        return at < text.length ? at + 1 : at;
+    };
+    const auto matches = [&](u32 at, u32 end) {
+        u32 equals = at;
+        while (equals < end && text.data[equals] != '=' && text.data[equals] != '\n') ++equals;
+        return equals < end && text.data[equals] == '=' &&
+               settings_detail::line_key_matches(text.data, at, equals, key, key_length);
+    };
+
+    u32 removed = 0;
+    u32 place = 0;
+    bool found = false;
+    for (u32 at = 0; at < text.length; at = line_end(at)) {
+        const u32 end = line_end(at);
+        if (!matches(at, end)) continue;
+        if (!found) place = at;
+        found = true;
+        removed += end - at;
+    }
+    const bool newline_first =
+        !found && text.length > 0 && text.data[text.length - 1] != '\n';
+    const u32 added = (newline_first ? 1 : 0) + key_length + 1 + value_length + 1;
+    if (value_length > kBodyBytes || added > kBodyBytes - (text.length - removed)) return false;
+
+    u32 kept = 0;
+    for (u32 at = 0; at < text.length;) {
+        const u32 end = line_end(at);
+        if (matches(at, end)) {
+            at = end;
+            continue;
         }
+        while (at < end) text.data[kept++] = text.data[at++];
     }
-    if (!replaced) {
-        if (length > 0 && out[length - 1] != '\n' &&
-            !settings_detail::add(out, length, "\n", 1))
-            return false;
-        if (!settings_detail::add(out, length, key, key_length) ||
-            !settings_detail::add(out, length, "=", 1) ||
-            !settings_detail::add(out, length, value, value_length) ||
-            !settings_detail::add(out, length, "\n", 1))
-            return false;
-    }
-    for (u32 i = 0; i < length; ++i) text.data[i] = out[i];
-    text.length = length;
+    if (!found) place = kept;
+    for (u32 i = kept; i > place; --i) text.data[i - 1 + added] = text.data[i - 1];
+    u32 out = place;
+    if (newline_first) text.data[out++] = '\n';
+    for (u32 i = 0; i < key_length; ++i) text.data[out++] = key[i];
+    text.data[out++] = '=';
+    for (u32 i = 0; i < value_length; ++i) text.data[out++] = value[i];
+    text.data[out] = '\n';
+    text.length = kept + added;
     return true;
 }
 
