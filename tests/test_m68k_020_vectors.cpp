@@ -48,7 +48,8 @@ namespace {
 constexpr const char* kGroups[] = {"harness", "ea_brief", "ea_full", "ea_indirect",
                                    "misaligned", "bcc_long", "extb", "move_ccr",
                                    "tst_cmpi", "link_rtd", "chk_long", "trapcc",
-                                   "mull", "divl", "bounds", "pack_unpk", "bf_reg", "bf_mem"};
+                                   "mull", "divl", "bounds", "pack_unpk", "bf_reg", "bf_mem",
+                                   "cas", "cas2"};
 
 // Where the recorded instructions lay.
 constexpr u32 kAt = 0x10000;
@@ -196,6 +197,15 @@ std::vector<Case> read_group(const std::string& path) {
                 c.final = c.init;
                 c.final.sr = (c.init.sr & ~1u) | 2;  // V set, C clear
                 c.undefined = 0x0C;                  // N and Z
+            }
+            // A CAS2.W that misses loads only the low words of its compare
+            // registers. The recordings give them the upper words of the
+            // update registers.
+            if (c.code[0] == 0x0CFC && (c.final.sr & 4) == 0) {
+                for (const u16 word : {c.code[1], c.code[2]}) {
+                    u32& d = c.final.d[word & 7];
+                    d = (c.init.d[word & 7] & 0xFFFF0000) | (d & 0xFFFF);
+                }
             }
             if (!bounds_judged_differently(c)) {
                 cases.push_back(c);

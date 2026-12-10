@@ -55,8 +55,10 @@
 // Several processors may share guest memory. Each byte, word or long is one
 // host access (MOVEM makes one for each register, MOVEP one for each byte),
 // and TAS, BCHG, BCLR and BSET on memory each change their byte with a locked
-// exchange. Other instructions that read and then write memory can have
-// another processor's store come between.
+// exchange, as CAS does its operand. CAS2, a CAS of a word or long at an odd
+// address and a CAS.L across a cache line instead pause the other processors
+// that share the Jit. Other instructions that read and then write memory can
+// have another processor's store come between.
 //
 // Several processors may also share one Jit, and its translations, through a
 // Jit::CoreHost. A lock of the host's covers the Jit and the machine; run()
@@ -220,6 +222,7 @@ struct Prelude {
     usize read[3];   // byte, word, long
     usize write[3];
     usize update_byte;
+    usize cas[3];  // byte, word, long
     usize ccr_nzvc;
     usize ccr_nzvcx;
     usize ccr_extend;
@@ -737,6 +740,7 @@ private:
     const u8* lookup(u32 pc, u32& slot) const;
     const u8* translate(u32 pc, u32& slot);
     void dispatch(u32 opcode);
+    void swap_paused(u32 opcode);
     void run_native(const NativeSlot& slot);
 
     Machine* machine_ = nullptr;

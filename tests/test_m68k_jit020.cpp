@@ -914,7 +914,130 @@ void memory_bit_fields() {
     }
 }
 
+void cas_swaps_on_a_match_and_loads_on_a_miss() {
+    for (const u32 at : {kData, kData + 1}) {  // the odd one takes the paused path
+        {
+            Rig020 r;
+            r.program(kCode, {0x0ED0, 0x0081});  // cas.l d1,d2,(a0)
+            r.put32(at, 7);
+            r.cpu().a[0] = at;
+            r.cpu().d[1] = 7;
+            r.cpu().d[2] = 9;
+            r.cpu().sr = 0x2000 | kX;
+            CHECK_EQ(r.go(), ExitReason::Halt);
+            CHECK_EQ(r.get32(at), 9u);
+            CHECK_EQ(r.cpu().d[1], 7u);
+            CHECK_EQ(r.cpu().sr & 0x1F, kX | kZ);
+        }
+        {
+            Rig020 r;
+            r.program(kCode, {0x0ED0, 0x0081});
+            r.put32(at, 6);
+            r.cpu().a[0] = at;
+            r.cpu().d[1] = 7;
+            r.cpu().d[2] = 9;
+            r.cpu().sr = 0x2000;
+            CHECK_EQ(r.go(), ExitReason::Halt);
+            CHECK_EQ(r.get32(at), 6u);
+            CHECK_EQ(r.cpu().d[1], 6u);
+            CHECK_EQ(r.cpu().sr & 0x1F, kN | kC);
+        }
+        {
+            Rig020 r;
+            r.program(kCode, {0x0CD8, 0x0081});  // cas.w d1,d2,(a0)+
+            r.put16(at, 0x1234);
+            r.cpu().a[0] = at;
+            r.cpu().d[1] = 0xAAAA1234;
+            r.cpu().d[2] = 0xBBBB5678;
+            CHECK_EQ(r.go(), ExitReason::Halt);
+            CHECK_EQ(r.get16(at), 0x5678u);
+            CHECK_EQ(r.cpu().d[1], 0xAAAA1234u);
+            CHECK_EQ(r.cpu().a[0], at + 2);
+        }
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x0AD0, 0x0081});  // cas.b d1,d2,(a0)
+        r.put8(kData, 0x55);
+        r.put8(kData + 1, 0x66);
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = 0xAAAAAA11;
+        r.cpu().d[2] = 0x22;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get8(kData), 0x55u);
+        CHECK_EQ(r.get8(kData + 1), 0x66u);
+        CHECK_EQ(r.cpu().d[1], 0xAAAAAA55u);
+    }
+    for (const u32 at : {kTestGuestBytes - 2, kTestGuestBytes - 3}) {
+        Rig020 r;
+        r.program(kCode, {0x0ED0, 0x0081});
+        r.cpu().a[0] = at;
+        CHECK_EQ(r.go(), ExitReason::BusError);
+        CHECK_EQ(r.cpu().fault_addr, at);
+        CHECK_EQ(r.cpu().pc, kCode);
+    }
+}
+
+// Wherever the long lies in a cache line, the ones that cross to the next
+// included.
+void cas_long_at_every_place_in_a_line() {
+    for (u32 offset = 0; offset < 64; offset += 2) {
+        Rig020 r;
+        r.program(kCode, {0x0ED0, 0x0081});  // cas.l d1,d2,(a0)
+        r.put32(kData + offset, 7);
+        r.cpu().a[0] = kData + offset;
+        r.cpu().d[1] = 7;
+        r.cpu().d[2] = 0x01020304;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get32(kData + offset), 0x01020304u);
+        CHECK_EQ(r.cpu().sr & kZ, kZ);
+    }
+}
+
+void cas2_swaps_both_or_loads_both() {
+    constexpr u32 kOther = kData + 0x100;
+    struct Case {
+        u32 first;
+        u32 second;
+        bool swaps;
+    };
+    for (const Case c : {Case{1, 2, true}, Case{5, 2, false}, Case{1, 5, false}}) {
+        Rig020 r;
+        // cas2.w d1:d2,d3:d4,(a0):(a1)
+        r.program(kCode, {0x0CFC, 0x80C1, 0x9102});
+        r.put16(kData, c.first);
+        r.put16(kOther, c.second);
+        r.cpu().a[0] = kData;
+        r.cpu().a[1] = kOther;
+        r.cpu().d[1] = 1;
+        r.cpu().d[2] = 2;
+        r.cpu().d[3] = 3;
+        r.cpu().d[4] = 4;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get16(kData), c.swaps ? 3u : c.first);
+        CHECK_EQ(r.get16(kOther), c.swaps ? 4u : c.second);
+        CHECK_EQ(r.cpu().d[1], c.swaps ? 1u : c.first);
+        CHECK_EQ(r.cpu().d[2], c.swaps ? 2u : c.second);
+        CHECK_EQ((r.cpu().sr & kZ) != 0, c.swaps);
+    }
+    {
+        Rig020 r;
+        // cas2.l d1:d1,d3:d4,(a0):(a1): the first operand wins the register
+        r.program(kCode, {0x0EFC, 0x80C1, 0x9101});
+        r.put32(kData, 8);
+        r.put32(kOther, 9);
+        r.cpu().a[0] = kData;
+        r.cpu().a[1] = kOther;
+        r.cpu().d[1] = 1;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[1], 8u);
+    }
+}
+
 int main() {
+    cas_swaps_on_a_match_and_loads_on_a_miss();
+    cas_long_at_every_place_in_a_line();
+    cas2_swaps_both_or_loads_both();
     memory_bit_fields();
     trapcc();
     bounds_and_bcd();

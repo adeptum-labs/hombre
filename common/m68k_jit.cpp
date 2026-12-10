@@ -165,6 +165,21 @@ u32 helper_window_update(detail::ChainState* chain, u8* base, u32 at, u32 keep, 
     return old;
 }
 
+// The low bytes of a value.
+u32 low_bytes(u32 value, u32 bytes) {
+    return bytes == 4 ? value : value & ((1u << (8 * bytes)) - 1);
+}
+
+// CAS of a processor's own bytes: they take update if they equal compare.
+u32 helper_window_cas(detail::ChainState* chain, u8* base, u32 at, u32 compare, u32 update,
+                      u32 bytes) {
+    const u32 old = helper_window_read(chain, base, at, bytes);
+    if (old == low_bytes(compare, bytes)) {
+        helper_window_write(chain, base, at, update, bytes);
+    }
+    return old;
+}
+
 template <typename F>
 u64 helper_address(F* fn) {
     return reinterpret_cast<u64>(fn);
@@ -233,6 +248,16 @@ usize emit_window_update(Emitter& e) {
     return at;
 }
 
+usize emit_window_cas(Emitter& e, u32 n) {
+    const usize at = e.size();
+    emit_window_enter(e);
+    e.mov_rr(RCX, R10, 32);
+    e.mov_rr(R8, R11, 32);
+    e.mov_ri(R9, n, 32);
+    emit_helper_call(e, helper_address(helper_window_cas));
+    return at;
+}
+
 // Sends an access of n bytes at the offset in RCX to the routine if it reaches
 // one of the processor's own bytes: if it starts less than n below ThisTask or
 // below the nest counts, and not past them.
@@ -262,6 +287,16 @@ void emit_window_check(Emitter& e, u32 n, u32 window, usize routine) {
 u32 helper_hardware_update(const HardwareHooks* hardware, u32 address, u32 keep, u32 flip) {
     const u32 old = hardware->read(hardware->ctx, address, 1);
     hardware->write(hardware->ctx, address, 1, ((old & keep) ^ flip) & 0xFF);
+    return old;
+}
+
+// CAS of a register: hardware has no locked exchange.
+u32 helper_hardware_cas(const HardwareHooks* hardware, u32 address, u32 compare, u32 update,
+                        u32 bytes) {
+    const u32 old = low_bytes(hardware->read(hardware->ctx, address, bytes), bytes);
+    if (old == low_bytes(compare, bytes)) {
+        hardware->write(hardware->ctx, address, bytes, low_bytes(update, bytes));
+    }
     return old;
 }
 
@@ -342,6 +377,18 @@ usize emit_hardware_update(Emitter& e, const HardwareHooks& hardware) {
     e.mov_rr(RDX, R10, 32);
     e.mov_rr(RCX, R11, 32);
     emit_helper_call(e, helper_address(helper_hardware_update));
+    return at;
+}
+
+usize emit_hardware_cas(Emitter& e, const HardwareHooks& hardware, u32 n) {
+    const usize at = e.size();
+    emit_helper_enter(e);
+    e.mov_rr(RSI, RCX, 32);
+    e.mov_ri(RDI, reinterpret_cast<u64>(&hardware), 64);
+    e.mov_rr(RDX, R10, 32);
+    e.mov_rr(RCX, R11, 32);
+    e.mov_ri(R8, n, 32);
+    emit_helper_call(e, helper_address(helper_hardware_cas));
     return at;
 }
 
@@ -562,9 +609,42 @@ usize emit_update_byte(Emitter& e, const detail::Prelude& p, u32 mask, u32 windo
     return at;
 }
 
+// For CAS: the n bytes at the address in R8D, which is even for a word or a
+// long, take R11D if they equal R10D, and EAX gets them as they were. One
+// locked exchange does both. Clobbers RCX and RDX.
+usize emit_cas(Emitter& e, const detail::Prelude& p, u32 n, u32 mask, u32 window,
+               usize own_routine, const HardwareHooks& hardware, usize hardware_routine,
+               const CodeWatch& watch) {
+    const usize at = e.size();
+    emit_access_check(e, p, n, mask, hardware, hardware_routine, true);
+    if (watch.pages != nullptr) {
+        emit_code_store_check(e, n, watch);
+    }
+    if (window != 0) {
+        emit_window_check(e, n, window, own_routine);
+    }
+    e.mov_rr(RDX, R11, 32);
+    e.mov_rr(RAX, R10, 32);
+    if (n > 1) {
+        e.bswap(RDX, 8 * n);
+        e.bswap(RAX, 8 * n);
+    }
+    // Equal or not, the accumulator ends up with what was there.
+    e.lock_cmpxchg_idx(R12, RCX, RDX, 8 * n);
+    if (n > 1) {
+        e.bswap(RAX, 8 * n);
+    }
+    if (n < 4) {
+        e.movzx(RAX, RAX, 8 * n);
+    }
+    e.ret();
+    return at;
+}
+
 // The entry used from C++:
 //   u32 enter(CpuState* cpu, u8* base, u64 size, const u8* block)
-// returns 0, or the A-line opcode the block stopped at. Six pushes keep the
+// returns 0, or the opcode the block stopped at for run() to carry out: an
+// A-line one, or a CAS or CAS2 that needs the other processors paused. Six pushes keep the
 // stack 16-byte aligned at every call made from block level. With a window,
 // given as its offset in guest memory, the access routines look for it, and
 // cpu is the first part of a ChainState. With hardware, they send its range to
@@ -606,10 +686,12 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     usize window_read[3]{};
     usize window_write[3]{};
     usize window_update = 0;
+    usize window_cas[3]{};
     if (window != 0) {
         for (u32 i = 0; i < 3; ++i) {
             window_read[i] = emit_window_read(e, 1u << i);
             window_write[i] = emit_window_write(e, 1u << i);
+            window_cas[i] = emit_window_cas(e, 1u << i);
         }
         window_update = emit_window_update(e);
     }
@@ -617,10 +699,12 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     usize hardware_read[3]{};
     usize hardware_write[3]{};
     usize hardware_update = 0;
+    usize hardware_cas[3]{};
     if (hardware.present()) {
         for (u32 i = 0; i < 3; ++i) {
             hardware_read[i] = emit_hardware_read(e, hardware, 1u << i, unaligned);
             hardware_write[i] = emit_hardware_write(e, hardware, 1u << i, unaligned);
+            hardware_cas[i] = emit_hardware_cas(e, hardware, 1u << i);
         }
         hardware_update = emit_hardware_update(e, hardware);
     }
@@ -663,6 +747,10 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     }
     p.update_byte = emit_update_byte(e, p, mask, window, window_update, hardware,
                                      hardware_update, watch);
+    for (u32 i = 0; i < 3; ++i) {
+        p.cas[i] = emit_cas(e, p, 1u << i, mask, window, window_cas[i], hardware,
+                            hardware_cas[i], watch);
+    }
 
     p.ccr_nzvc = emit_ccr_from_flags(e, false, false);
     p.ccr_nzvcx = emit_ccr_from_flags(e, true, false);
@@ -1423,6 +1511,54 @@ private:
         update_byte();
         e_.mov_rr(RDI, RAX, 32);
         logic_flags(RDI, Size::Byte);
+    }
+
+    // CAS: the operand takes Du if it equals Dc, else Dc takes the operand;
+    // the flags are those of comparing the two. A word or long at an odd
+    // address, or a long that crosses a cache line, where a locked exchange
+    // would lock the whole bus, ends the block, for run() to do with the
+    // other processors paused, with the address in fault_addr.
+    void compare_and_swap(const Insn& in) {
+        const CasSpec s = cas_spec(in.extra[0]);
+        address(in.dst, in.size, dst_pc_);
+        fault_pc();
+        if (in.size != Size::Byte) {
+            e_.mov_rr(RCX, R8, 32);
+            e_.alu_ri(Alu::And, RCX, 1, 32);
+            const usize odd = e_.jcc_rel32(Cc::NE);
+            usize locked = 0;
+            if (in.size == Size::Long) {
+                // An even long crosses when it starts 62 bytes into a line.
+                e_.mov_rr(RCX, R8, 32);
+                e_.alu_rr(Alu::Add, RCX, R12, 64);
+                e_.alu_ri(Alu::And, RCX, 63, 32);
+                e_.alu_ri(Alu::Cmp, RCX, 62, 32);
+                locked = e_.jcc_rel32(Cc::NE);
+            } else {
+                locked = e_.jmp_rel32();
+            }
+            e_.patch(odd);
+            e_.mov_store(RBX, kOffFault, R8, 32);
+            leave_for_run(in.opcode);
+            e_.patch(locked);
+        }
+        e_.mov_load(R10, RBX, dreg(s.compare), 32);
+        e_.mov_load(R11, RBX, dreg(s.update), 32);
+        stored_ = true;
+        e_.call_to(p_.cas[size_index(in.size)]);
+        e_.mov_rr(RDI, RAX, 32);
+        e_.alu_rr(Alu::Cmp, RDI, R10, bits_of(in.size));
+        e_.call_to(p_.ccr_nzvc);
+        // After a match this is what Dc holds already.
+        e_.mov_store(RBX, dreg(s.compare), RDI, bits_of(in.size));
+    }
+
+    // Ends the block at this instruction and hands its opcode to run().
+    void leave_for_run(u16 opcode) {
+        e_.mov_ri(RAX, pc_, 32);
+        e_.mov_store(RBX, kOffPc, RAX, 32);
+        e_.mov_ri(RAX, opcode, 32);
+        e_.ret();
     }
 
     // ECX = the bit number of BTST, BCHG, BCLR or BSET, modulo the width.
@@ -2221,6 +2357,13 @@ bool Translator::insn(const Insn& in, u32 pc) {
     case Op::TAS:
         test_and_set(in);
         return false;
+    case Op::CAS:
+        compare_and_swap(in);
+        return false;
+    case Op::CAS2:
+        // Two operands, which no one exchange covers.
+        leave_for_run(in.opcode);
+        return true;
     case Op::MOVEP:
         move_peripheral(in);
         return false;
@@ -3215,8 +3358,83 @@ bool Jit::continue_at(u32 pc) {
     return true;
 }
 
+// CAS2, and a CAS that no locked exchange fits, with the other
+// processors out of translated code so that nothing comes between the reads
+// and the writes. pc is at the instruction.
+void Jit::swap_paused(u32 opcode) {
+    CpuState& cpu = machine_->cpu;
+    const GuestMemory& mem = machine_->mem;
+    pause_world();
+    Insn in;
+    if (!decode(mem, cpu.pc & address_mask_, in, model_) || in.opcode != opcode) {
+        // Written over since: drop the old block, whose writer may still be
+        // waiting for the lock to do it, and run what is there now.
+        __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
+        return;
+    }
+    const bool pair = in.op == Op::CAS2;
+    const u32 operands = pair ? 2 : 1;
+    const u32 bytes = bytes_of(in.size);
+    CasSpec spec[2]{};
+    u32 at[2]{};
+    u32 old[2]{};
+    for (u32 i = 0; i < operands; ++i) {
+        spec[i] = cas_spec(in.extra[i]);
+        const u32 address = !pair ? cpu.fault_addr
+                            : spec[i].address ? cpu.a[spec[i].reg]
+                                              : cpu.d[spec[i].reg];
+        at[i] = address & address_mask_;
+        const u64 end = u64{at[i]} + bytes;
+        if (end > mem.size ||
+            (hardware_.present() && at[i] < hardware_.end && end > hardware_.start)) {
+            cpu.exit = ExitReason::BusError;
+            cpu.trap_number = 2;
+            cpu.fault_addr = address;
+            cpu.insn_pc = cpu.pc;
+            return;
+        }
+        for (u32 k = 0; k < bytes; ++k) {
+            old[i] = old[i] << 8 | __atomic_load_n(mem.base + at[i] + k, __ATOMIC_RELAXED);
+        }
+    }
+    u32 ccr = 0;
+    bool equal = true;
+    for (u32 i = 0; i < operands && equal; ++i) {
+        ccr = compare_ccr(old[i], cpu.d[spec[i].compare], 8 * bytes, cpu.sr & 0x1F);
+        equal = (ccr & kCcrZBit) != 0;
+    }
+    set_ccr(&cpu, ccr);
+    if (equal) {
+        bool own = false;
+        for (u32 i = 0; i < operands; ++i) {
+            const u32 value = cpu.d[spec[i].update];
+            for (u32 k = 0; k < bytes; ++k) {
+                __atomic_store_n(mem.base + at[i] + k,
+                                 static_cast<u8>(value >> (8 * (bytes - 1 - k))),
+                                 __ATOMIC_RELAXED);
+                own = own || (window_ != 0 && window_own(at[i] + k - window_));
+            }
+            memory_written(at[i], bytes);
+        }
+        if (own && shared()) {
+            host_.window_written(host_.ctx);
+        }
+    } else {
+        // The first operand last: it wins when both name one register.
+        for (u32 i = operands; i > 0; --i) {
+            u32& d = cpu.d[spec[i - 1].compare];
+            d = (d - low_bytes(d, bytes)) | old[i - 1];
+        }
+    }
+    cpu.pc += 2u * in.words;
+}
+
 void Jit::dispatch(u32 opcode) {
     CpuState& cpu = machine_->cpu;
+    if ((opcode & 0xF000) != 0xA000) {
+        swap_paused(opcode);
+        return;
+    }
     const u32 id = opcode & 0x0FFF;
     const u32 resume = cpu.pc;
     if (id == 0 || id == 1) {

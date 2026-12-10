@@ -175,6 +175,18 @@ inline u32 unpack_bcd(u32 byte, u32 adjust) {
     return ((((byte & 0xF0) << 4) | (byte & 0x0F)) + adjust) & 0xFFFF;
 }
 
+// The CCR of comparing destination with source, as CMP does: N Z V C of
+// destination - source at the width, X kept.
+inline u32 compare_ccr(u32 destination, u32 source, u32 bits, u32 ccr) {
+    const u32 mask = bits == 32 ? 0xFFFFFFFFu : (1u << bits) - 1;
+    const u32 sign = 1u << (bits - 1);
+    const u32 d = destination & mask;
+    const u32 s = source & mask;
+    const u32 r = (d - s) & mask;
+    return (ccr & kCcrXBit) | ((r & sign) != 0 ? kCcrNBit : 0) | (r == 0 ? kCcrZBit : 0) |
+           (((d ^ s) & (d ^ r) & sign) != 0 ? kCcrVBit : 0) | (s > d ? kCcrCBit : 0);
+}
+
 // The bit field operation the opcode's bits 10-8 name.
 enum class FieldOp : u8 { Tst, Extu, Chg, Exts, Clr, Ffo, Set, Ins };
 

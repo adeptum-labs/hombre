@@ -6186,10 +6186,81 @@ void translator_tests() {
     run_state_save_and_restore();
 }
 
+// Each processor adds one to a counter over and over with CAS.L, going round
+// again when another got there first. No count is lost.
+void cas_counts_between_processors() {
+    constexpr u32 kRounds = 20000;
+    constexpr u32 kCounter = 0x4100;
+    Rig r;
+    // MOVE.L (A0),D1 ; loop: MOVE.L D1,D2 ; ADDQ.L #1,D2 ; CAS.L D1,D2,(A0) ;
+    // BNE.S loop ; DBF D0,loop
+    r.program(kCode, {0x2210, 0x2401, 0x5282, 0x0ED0, 0x0081, 0x66F6, 0x51C8, 0xFFF4});
+    std::vector<std::unique_ptr<Processor>> processors;
+    for (u32 i = 0; i < kProcessors; ++i) {
+        processors.push_back(std::make_unique<Processor>(r.m.mem));
+        processors.back()->jit->set_cpu_model(CpuModel::M68020);
+        processors.back()->m.cpu.a[0] = kCounter;
+        processors.back()->m.cpu.d[0] = kRounds - 1;
+    }
+    run_together(processors);
+    for (auto& p : processors) {
+        CHECK_EQ(p->m.cpu.exit, ExitReason::Halt);
+    }
+    CHECK_EQ(r.get32(kCounter), kProcessors * kRounds);
+}
+
+// The forms that pause the others, on processors that share one translator: a
+// CAS.L at an odd address, and CAS2.L adding to two counters at once.
+void paused_cas_counts_between_processors() {
+    constexpr u32 kRounds = 2000;
+    constexpr u32 kFirst = 0x4100;
+    constexpr u32 kSecond = 0x4200;
+    for (const bool pair : {false, true}) {
+        Rig r;
+        g_jit.set_cpu_model(CpuModel::M68020);
+        SharedHost h(r.m);
+        const u32 first = pair ? kFirst : kFirst + 1;
+        if (pair) {
+            // MOVE.L (A0),D1 ; MOVE.L (A1),D2 ; loop: MOVE.L D1,D3 ;
+            // ADDQ.L #1,D3 ; MOVE.L D2,D4 ; ADDQ.L #1,D4 ;
+            // CAS2.L D1:D2,D3:D4,(A0):(A1) ; BNE.S loop ; DBF D0,loop
+            r.program(kCode, {0x2210, 0x2411, 0x2601, 0x5283, 0x2802, 0x5284, 0x0EFC, 0x80C1,
+                              0x9102, 0x66F0, 0x51C8, 0xFFEE});
+        } else {
+            r.program(kCode, {0x2210, 0x2401, 0x5282, 0x0ED0, 0x0081, 0x66F6, 0x51C8, 0xFFF4});
+        }
+        std::vector<std::unique_ptr<SharedTask>> tasks;
+        for (u32 i = 0; i < 3; ++i) {
+            tasks.push_back(std::make_unique<SharedTask>(i));
+            tasks.back()->cpu = r.m.cpu;
+            tasks.back()->cpu.a[0] = first;
+            tasks.back()->cpu.a[1] = kSecond;
+            tasks.back()->cpu.d[0] = kRounds - 1;
+        }
+        std::vector<std::thread> threads;
+        for (auto& task : tasks) {
+            threads.emplace_back([&h, &task] { h.run(*task, kCode); });
+        }
+        for (std::thread& t : threads) {
+            t.join();
+        }
+        for (auto& task : tasks) {
+            CHECK_EQ(task->cpu.exit, ExitReason::Halt);
+        }
+        CHECK_EQ(r.get32(first), 3 * kRounds);
+        if (pair) {
+            CHECK_EQ(r.get32(kSecond), 3 * kRounds);
+        }
+        CHECK_EQ(h.wrong.load(), 0u);
+    }
+}
+
 }
 
 int main() {
     translator_tests();
+    cas_counts_between_processors();
+    paused_cas_counts_between_processors();
     test_and_set_locks_between_processors();
     bit_changes_lock_between_processors();
     bit_changes_of_one_byte_between_processors();
