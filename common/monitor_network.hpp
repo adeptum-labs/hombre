@@ -63,6 +63,14 @@ struct Text {
         format_u64(digits, sizeof digits, value, 10);
         add(digits);
     }
+
+    void add_signed(i32 value) {
+        if (value < 0) {
+            add('-');
+            value = -value;
+        }
+        add_number(static_cast<u32>(value));
+    }
 };
 
 inline MonitorPart* add_part(MonitorView& view, MonitorPartKind kind, const Rect& box) {
@@ -91,9 +99,9 @@ inline void add_text(MonitorView& view, const Rect& box, const char* text, bool 
 
 }
 
-// The Network tab: the wired card's state and address, and the four fields
-// of a manual address while they are edited. Every request asks for the wired
-// interface with the settings to put in force.
+// The Network tab: the wired and wireless cards' state and address, and the
+// four fields of a manual address while they are edited. Every request asks
+// for one interface with the settings to put in force.
 class NetworkPage {
 public:
     enum class Key : u8 { Up, Down, Tab, Enter, Escape, Backspace, Character };
@@ -122,8 +130,19 @@ private:
     static constexpr Rect kCardBox{26, 172, 613, 181};
     static constexpr Rect kSaveBox{26, 184, 613, 193};
     static constexpr Rect kWarningBox{26, 196, 613, 205};
-    static constexpr Rect kHelpBox{26, 222, 613, 231};
-    static constexpr Rect kKeysBox{26, 233, 613, 242};
+    static constexpr Rect kWifiGroupBox{18, 222, 621, 348};
+    static constexpr Rect kWifiToggleBox{26, 236, 89, 253};
+    static constexpr Rect kWifiStatusBox{98, 240, 613, 249};
+    static constexpr Rect kWifiNetworkLabelBox{26, 262, 113, 271};
+    static constexpr Rect kWifiNetworkBox{122, 262, 400, 271};
+    static constexpr Rect kWifiChooseBox{410, 258, 503, 275};
+    static constexpr Rect kWifiAddressLabelBox{26, 284, 113, 293};
+    static constexpr Rect kWifiModeBox{122, 280, 233, 297};
+    static constexpr Rect kWifiAddressBox{242, 284, 613, 293};
+    static constexpr Rect kWifiCardBox{26, 304, 613, 313};
+    static constexpr Rect kHelpBox{26, 352, 613, 361};
+    static constexpr Rect kKeysBox{26, 363, 613, 372};
+    static constexpr Rect kLogBox{26, 374, 613, 383};
     static constexpr const char* kFieldLabels[kFieldCount] = {"IP address", "Netmask", "Gateway",
                                                               "DNS"};
 
@@ -137,6 +156,11 @@ private:
         return Rect{122, y, 257, y + 14};
     }
 
+    static constexpr Rect wifi_line_box(u32 line) {
+        const i32 y = 316 + static_cast<i32>(line) * 11;
+        return Rect{26, y, 613, y + 9};
+    }
+
     static char lower(char c) {
         return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
     }
@@ -144,6 +168,8 @@ private:
     static u32 status_value(const MonitorSnapshot& snapshot, u32 field);
     static const char* state_text(const MonitorSnapshot& snapshot);
     static void send_automatic(const MonitorSnapshot& snapshot, MonitorRequest& request);
+    static void send_wifi_automatic(const MonitorSnapshot& snapshot, MonitorRequest& request);
+    static bool wifi_unavailable(const MonitorSnapshot& snapshot);
     static u32 first_bad_field(const net::IfaceSettings& settings);
 
     void start_editing(u32 address, u32 netmask, u32 gateway, u32 dns, u32 focus);
@@ -151,11 +177,22 @@ private:
     void add_status(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_field(MonitorView& view, u32 field, const MonitorSnapshot& snapshot) const;
     void add_card(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi_toggle(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi_status(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi_network(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi_choose(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi_mode(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi_address(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi_card(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_wifi_lines(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_char(char ch);
     void erase_char();
     void apply(MonitorRequest& request);
     void toggle(const MonitorSnapshot& snapshot, MonitorRequest& request);
     void pick_mode(const MonitorSnapshot& snapshot, MonitorRequest& request);
+    void toggle_wifi(const MonitorSnapshot& snapshot, MonitorRequest& request);
+    void pick_wifi_mode(const MonitorSnapshot& snapshot, MonitorRequest& request);
     Result key_off(Key key, char ch, const MonitorSnapshot& snapshot, MonitorRequest& request);
 
     char fields_[kFieldCount][kFieldBytes]{};
@@ -293,6 +330,193 @@ inline void NetworkPage::add_card(MonitorView& view, const MonitorSnapshot& snap
     network_page_detail::add_text(view, kCardBox, text.text, false);
 }
 
+inline bool NetworkPage::wifi_unavailable(const MonitorSnapshot& snapshot) {
+    const net::wifi::WifiState state = snapshot.network.wifi_radio.state;
+    return state == net::wifi::WifiState::NoCard || state == net::wifi::WifiState::NoFirmware;
+}
+
+inline void NetworkPage::add_wifi_toggle(MonitorView& view,
+                                         const MonitorSnapshot& snapshot) const {
+    if (MonitorPart* part =
+            network_page_detail::add_part(view, MonitorPartKind::Button, kWifiToggleBox)) {
+        part->action = MonitorAction::WifiToggle;
+        part->disabled = wifi_unavailable(snapshot);
+        network_page_detail::copy_into(part->text,
+                                       snapshot.network.wifi_settings.enabled ? "On" : "Off");
+    }
+}
+
+inline void NetworkPage::add_wifi_status(MonitorView& view,
+                                         const MonitorSnapshot& snapshot) const {
+    const net::wifi::WifiStatus& radio = snapshot.network.wifi_radio;
+    network_page_detail::Text text;
+    char ssid[net::wifi::kSsidBytes + 1];
+    net::wifi::format_ssid(radio.network, ssid);
+    switch (radio.state) {
+    case net::wifi::WifiState::NoCard:
+        text.add("No WiFi card found.");
+        break;
+    case net::wifi::WifiState::NoFirmware:
+        text.add("No WiFi firmware on the boot stick.");
+        break;
+    case net::wifi::WifiState::SwitchedOff:
+        text.add("The radio is off: turn on the WiFi switch.");
+        break;
+    case net::wifi::WifiState::Off:
+        text.add("Switched off.");
+        break;
+    case net::wifi::WifiState::Starting:
+        text.add("Starting the radio...");
+        break;
+    case net::wifi::WifiState::CardFailed:
+        text.add("The WiFi card stopped. Press l and see HOMBRE.LOG.");
+        break;
+    case net::wifi::WifiState::NoNetwork:
+        text.add("Choose a network.");
+        break;
+    case net::wifi::WifiState::Deriving:
+        text.add("Preparing the key...");
+        break;
+    case net::wifi::WifiState::Searching:
+        text.add("Looking for ");
+        text.add(ssid);
+        text.add("...");
+        break;
+    case net::wifi::WifiState::Joining:
+        text.add("Joining ");
+        text.add(ssid);
+        text.add("...");
+        break;
+    case net::wifi::WifiState::Handshaking:
+        text.add("Checking the password...");
+        break;
+    case net::wifi::WifiState::WrongPassword:
+        text.add(ssid);
+        text.add(" did not take the password.");
+        break;
+    case net::wifi::WifiState::Unsupported:
+        text.add(ssid);
+        text.add(" uses security Hombre lacks.");
+        break;
+    case net::wifi::WifiState::Connected:
+        if (snapshot.network.wifi.state == net::IfaceState::Up) {
+            text.add("Connected   ");
+            char address[kFieldBytes];
+            format_value(snapshot.network.wifi.address, address);
+            text.add(address);
+            if (snapshot.network.wifi.gateway_answers) {
+                text.add("   gateway answers");
+            }
+        } else {
+            text.add("Asking for an address...");
+        }
+        break;
+    }
+    network_page_detail::add_text(view, kWifiStatusBox, text.text, false);
+}
+
+inline void NetworkPage::add_wifi_network(MonitorView& view,
+                                          const MonitorSnapshot& snapshot) const {
+    network_page_detail::add_text(view, kWifiNetworkLabelBox, "Network", false);
+    network_page_detail::Text text;
+    if (snapshot.network.wifi_radio.network.length == 0) {
+        text.add("None chosen.");
+    } else {
+        char ssid[net::wifi::kSsidBytes + 1];
+        net::wifi::format_ssid(snapshot.network.wifi_radio.network, ssid);
+        text.add(ssid);
+    }
+    network_page_detail::add_text(view, kWifiNetworkBox, text.text, false);
+}
+
+inline void NetworkPage::add_wifi_choose(MonitorView& view,
+                                         const MonitorSnapshot& snapshot) const {
+    const net::wifi::WifiState state = snapshot.network.wifi_radio.state;
+    if (MonitorPart* part =
+            network_page_detail::add_part(view, MonitorPartKind::Button, kWifiChooseBox)) {
+        part->action = MonitorAction::WifiChoose;
+        part->disabled = wifi_unavailable(snapshot) ||
+                         state == net::wifi::WifiState::SwitchedOff ||
+                         state == net::wifi::WifiState::Off;
+        network_page_detail::copy_into(part->text, "Choose");
+    }
+}
+
+inline void NetworkPage::add_wifi_mode(MonitorView& view,
+                                       const MonitorSnapshot& snapshot) const {
+    if (MonitorPart* part =
+            network_page_detail::add_part(view, MonitorPartKind::Button, kWifiModeBox)) {
+        part->action = MonitorAction::WifiMode;
+        network_page_detail::copy_into(
+            part->text, snapshot.network.wifi_settings.mode == net::AddressMode::Manual
+                            ? "Manual"
+                            : "Automatic");
+    }
+}
+
+inline void NetworkPage::add_wifi_address(MonitorView& view,
+                                          const MonitorSnapshot& snapshot) const {
+    network_page_detail::add_text(view, kWifiAddressLabelBox, "Address", false);
+    const net::IfaceStatus& wifi = snapshot.network.wifi;
+    if (wifi.state != net::IfaceState::Up) {
+        return;
+    }
+    network_page_detail::Text text;
+    char address[kFieldBytes];
+    format_value(wifi.address, address);
+    text.add(address);
+    u32 prefix = 0;
+    net::netmask_prefix(wifi.netmask, prefix);
+    text.add('/');
+    text.add_number(prefix);
+    text.add(" gateway ");
+    char gateway[kFieldBytes];
+    format_value(wifi.gateway, gateway);
+    text.add(gateway);
+    network_page_detail::add_text(view, kWifiAddressBox, text.text, false);
+}
+
+inline void NetworkPage::add_wifi_card(MonitorView& view,
+                                       const MonitorSnapshot& snapshot) const {
+    const net::wifi::WifiStatus& radio = snapshot.network.wifi_radio;
+    if (radio.card[0] == '\0') {
+        return;
+    }
+    network_page_detail::Text text;
+    text.add(radio.card);
+    text.add("   ");
+    char mac[18];
+    net::format_mac(radio.mac, mac);
+    text.add(mac);
+    if (radio.state == net::wifi::WifiState::Connected) {
+        text.add("   ");
+        text.add_signed(radio.signal_dbm);
+        text.add(" dBm   channel ");
+        text.add_number(radio.channel);
+    }
+    network_page_detail::add_text(view, kWifiCardBox, text.text, false);
+}
+
+inline void NetworkPage::add_wifi_lines(MonitorView& view,
+                                        const MonitorSnapshot& snapshot) const {
+    for (u32 i = 0; i < 2; ++i) {
+        network_page_detail::add_text(view, wifi_line_box(i),
+                                      snapshot.network.wifi_lines[i + 1], false);
+    }
+}
+
+inline void NetworkPage::add_wifi(MonitorView& view, const MonitorSnapshot& snapshot) const {
+    network_page_detail::add_group(view, kWifiGroupBox, "WIFI");
+    add_wifi_toggle(view, snapshot);
+    add_wifi_status(view, snapshot);
+    add_wifi_network(view, snapshot);
+    add_wifi_choose(view, snapshot);
+    add_wifi_address(view, snapshot);
+    add_wifi_mode(view, snapshot);
+    add_wifi_card(view, snapshot);
+    add_wifi_lines(view, snapshot);
+}
+
 inline void NetworkPage::layout(MonitorView& view, const MonitorSnapshot& snapshot) const {
     network_page_detail::add_group(view, kGroupBox, "WIRED");
     add_toggle(view, snapshot);
@@ -331,11 +555,13 @@ inline void NetworkPage::layout(MonitorView& view, const MonitorSnapshot& snapsh
         network_page_detail::add_text(
             view, kWarningBox, "The address, netmask or gateway is not valid.", true);
     }
+    add_wifi(view, snapshot);
     network_page_detail::add_text(
-        view, kHelpBox, "o switches the wired network on and off, a picks automatic or manual.",
-        false);
+        view, kHelpBox,
+        "o, a: wired on/off, address. w, i: WiFi on/off, address. n: networks.", false);
     network_page_detail::add_text(
         view, kKeysBox, "Tab steps through the fields, Enter applies, Esc goes back.", false);
+    network_page_detail::add_text(view, kLogBox, "l saves the log to the boot stick.", false);
 }
 
 inline void NetworkPage::add_char(char ch) {
@@ -458,6 +684,32 @@ inline void NetworkPage::pick_mode(const MonitorSnapshot& snapshot, MonitorReque
     start_editing(status.address, status.netmask, status.gateway, status.dns, 0);
 }
 
+inline void NetworkPage::send_wifi_automatic(const MonitorSnapshot& snapshot,
+                                             MonitorRequest& request) {
+    request.op = MonitorOp::SetNetwork;
+    request.iface = 1;
+    request.net = snapshot.network.wifi_settings;
+    request.net.mode = net::AddressMode::Automatic;
+}
+
+inline void NetworkPage::toggle_wifi(const MonitorSnapshot& snapshot,
+                                     MonitorRequest& request) {
+    if (wifi_unavailable(snapshot)) {
+        return;
+    }
+    request.op = MonitorOp::SetNetwork;
+    request.iface = 1;
+    request.net = snapshot.network.wifi_settings;
+    request.net.enabled = !request.net.enabled;
+}
+
+inline void NetworkPage::pick_wifi_mode(const MonitorSnapshot& snapshot,
+                                        MonitorRequest& request) {
+    if (snapshot.network.wifi_settings.mode == net::AddressMode::Manual) {
+        send_wifi_automatic(snapshot, request);
+    }
+}
+
 inline NetworkPage::Result NetworkPage::key_off(Key key, char ch,
                                                 const MonitorSnapshot& snapshot,
                                                 MonitorRequest& request) {
@@ -478,6 +730,12 @@ inline NetworkPage::Result NetworkPage::key_off(Key key, char ch,
         toggle(snapshot, request);
     } else if (lower(ch) == 'a') {
         pick_mode(snapshot, request);
+    } else if (lower(ch) == 'w') {
+        toggle_wifi(snapshot, request);
+    } else if (lower(ch) == 'i') {
+        pick_wifi_mode(snapshot, request);
+    } else if (lower(ch) == 'l') {
+        request.op = MonitorOp::SaveLog;
     }
     return Result::None;
 }
@@ -548,6 +806,10 @@ inline void NetworkPage::click(MonitorAction action, u32 index,
         }
     } else if (action == MonitorAction::NetApply && editing_) {
         apply(request);
+    } else if (action == MonitorAction::WifiToggle) {
+        toggle_wifi(snapshot, request);
+    } else if (action == MonitorAction::WifiMode) {
+        pick_wifi_mode(snapshot, request);
     }
 }
 

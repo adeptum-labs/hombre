@@ -37,7 +37,10 @@ constexpr u8 kUsageOne = 0x1E;
 constexpr u8 kUsageTwo = 0x1F;
 constexpr u8 kUsageThree = 0x20;
 constexpr u8 kUsageA = 0x04;
+constexpr u8 kUsageI = 0x0C;
+constexpr u8 kUsageL = 0x0F;
 constexpr u8 kUsageO = 0x12;
+constexpr u8 kUsageW = 0x1A;
 constexpr u8 kUsageEnter = 0x28;
 constexpr u8 kUsageEscape = 0x29;
 constexpr u8 kUsageBackspace = 0x2A;
@@ -100,6 +103,16 @@ u32 parts_with_text(const MonitorView& view, const char* text) {
     return found;
 }
 
+net::wifi::Ssid ssid_of(const char* text) {
+    net::wifi::Ssid ssid;
+    u32 length = 0;
+    for (; text[length] != '\0' && length < net::wifi::kSsidBytes; ++length) {
+        ssid.bytes[length] = static_cast<u8>(text[length]);
+    }
+    ssid.length = static_cast<u8>(length);
+    return ssid;
+}
+
 MonitorSnapshot sample_snapshot() {
     MonitorSnapshot snapshot;
     snapshot.network.wired.state = net::IfaceState::Up;
@@ -114,6 +127,30 @@ MonitorSnapshot sample_snapshot() {
     snapshot.network.wired.gateway = 0x0A000202u;
     snapshot.network.wired.dns = 0x0A000203u;
     snapshot.network.wired.gateway_answers = true;
+
+    snapshot.network.wifi.state = net::IfaceState::Up;
+    set_text(snapshot.network.wifi.card, "Intel 4965AGN");
+    const u8 wifi_mac[net::kMacBytes] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x57};
+    for (u32 i = 0; i < net::kMacBytes; ++i) {
+        snapshot.network.wifi.mac[i] = wifi_mac[i];
+    }
+    snapshot.network.wifi.address = 0x0A000210u;
+    snapshot.network.wifi.netmask = 0xFFFFFF00u;
+    snapshot.network.wifi.gateway = 0x0A000202u;
+    snapshot.network.wifi.gateway_answers = true;
+
+    net::wifi::WifiStatus& radio = snapshot.network.wifi_radio;
+    radio.state = net::wifi::WifiState::Connected;
+    set_text(radio.card, "Intel 4965AGN");
+    for (u32 i = 0; i < net::kMacBytes; ++i) {
+        radio.mac[i] = wifi_mac[i];
+    }
+    radio.network = ssid_of("TestNet");
+    radio.channel = 6;
+    radio.signal_dbm = -42;
+    set_text(snapshot.network.wifi_lines[0], "wifi: line one");
+    set_text(snapshot.network.wifi_lines[1], "wifi: line two");
+    set_text(snapshot.network.wifi_lines[2], "wifi: line three");
     return snapshot;
 }
 
@@ -400,6 +437,191 @@ void save_texts() {
     CHECK(warning);
 }
 
+void each_wifi_state_has_its_text() {
+    struct Case {
+        net::wifi::WifiState state;
+        const char* text;
+    };
+    const Case cases[] = {
+        {net::wifi::WifiState::NoCard, "No WiFi card found."},
+        {net::wifi::WifiState::NoFirmware, "No WiFi firmware on the boot stick."},
+        {net::wifi::WifiState::SwitchedOff, "The radio is off: turn on the WiFi switch."},
+        {net::wifi::WifiState::Off, "Switched off."},
+        {net::wifi::WifiState::Starting, "Starting the radio..."},
+        {net::wifi::WifiState::CardFailed,
+         "The WiFi card stopped. Press l and see HOMBRE.LOG."},
+        {net::wifi::WifiState::NoNetwork, "Choose a network."},
+        {net::wifi::WifiState::Deriving, "Preparing the key..."},
+        {net::wifi::WifiState::Searching, "Looking for TestNet..."},
+        {net::wifi::WifiState::Joining, "Joining TestNet..."},
+        {net::wifi::WifiState::Handshaking, "Checking the password..."},
+        {net::wifi::WifiState::WrongPassword, "TestNet did not take the password."},
+        {net::wifi::WifiState::Unsupported, "TestNet uses security Hombre lacks."},
+    };
+    for (const Case& item : cases) {
+        Rig rig;
+        rig.snapshot.network.wifi_radio.state = item.state;
+        rig.open_network();
+        CHECK_EQ(parts_with_text(rig.view, item.text), 1u);
+    }
+}
+
+void connected_wifi_shows_its_address() {
+    Rig rig;
+    rig.open_network();
+    CHECK_EQ(parts_with_text(rig.view, "Connected   10.0.2.16   gateway answers"), 1u);
+    CHECK_EQ(parts_with_text(rig.view, "10.0.2.16/24 gateway 10.0.2.2"), 1u);
+    CHECK_EQ(parts_with_text(rig.view,
+                             "Intel 4965AGN   52:54:00:12:34:57   -42 dBm   channel 6"),
+             1u);
+
+    rig.snapshot.network.wifi.state = net::IfaceState::Configuring;
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "Asking for an address..."), 1u);
+}
+
+void the_wifi_lines_are_shown() {
+    Rig rig;
+    rig.open_network();
+    CHECK_EQ(parts_with_text(rig.view, "wifi: line one"), 0u);
+    CHECK_EQ(parts_with_text(rig.view, "wifi: line two"), 1u);
+    CHECK_EQ(parts_with_text(rig.view, "wifi: line three"), 1u);
+}
+
+void w_switches_wifi_off_and_on() {
+    Rig rig;
+    rig.snapshot.network.wifi_settings.mode = net::AddressMode::Manual;
+    rig.snapshot.network.wifi_settings.address = 0x0A000210u;
+    rig.snapshot.network.wifi_settings.netmask = 0xFFFFFF00u;
+    rig.open_network();
+
+    MonitorRequest request = press(rig.ui, rig.snapshot, kUsageW);
+    CHECK(request.op == MonitorOp::SetNetwork);
+    CHECK_EQ(request.iface, 1u);
+    CHECK(!request.net.enabled);
+    CHECK(request.net.mode == net::AddressMode::Manual);
+
+    rig.snapshot.network.wifi_settings.enabled = false;
+    request = press(rig.ui, rig.snapshot, kUsageW);
+    CHECK(request.op == MonitorOp::SetNetwork);
+    CHECK(request.net.enabled);
+    CHECK_EQ(request.net.address, 0x0A000210u);
+}
+
+void i_switches_the_wifi_address_mode() {
+    Rig rig;
+    rig.snapshot.network.wifi_settings.mode = net::AddressMode::Manual;
+    rig.snapshot.network.wifi_settings.address = 0x0A000210u;
+    rig.snapshot.network.wifi_settings.netmask = 0xFFFFFF00u;
+    rig.open_network();
+
+    const MonitorRequest request = press(rig.ui, rig.snapshot, kUsageI);
+    CHECK(request.op == MonitorOp::SetNetwork);
+    CHECK_EQ(request.iface, 1u);
+    CHECK(request.net.mode == net::AddressMode::Automatic);
+
+    rig.snapshot.network.wifi_settings.mode = net::AddressMode::Automatic;
+    CHECK(press(rig.ui, rig.snapshot, kUsageI).op == MonitorOp::None);
+}
+
+void l_saves_the_log() {
+    Rig rig;
+    rig.open_network();
+    CHECK(press(rig.ui, rig.snapshot, kUsageL).op == MonitorOp::SaveLog);
+}
+
+void wifi_without_a_card_is_disabled() {
+    Rig rig;
+    rig.snapshot.network.wifi_radio.state = net::wifi::WifiState::NoCard;
+    rig.open_network();
+    const MonitorPart* toggle = rig.view.find(MonitorAction::WifiToggle);
+    CHECK(toggle != nullptr);
+    CHECK(toggle->disabled);
+    CHECK(std::string(toggle->text) == "On");
+    CHECK(press(rig.ui, rig.snapshot, kUsageW).op == MonitorOp::None);
+
+    rig.snapshot.network.wifi_radio.state = net::wifi::WifiState::NoFirmware;
+    rig.layout();
+    CHECK(rig.view.find(MonitorAction::WifiToggle)->disabled);
+}
+
+void wifi_choice_needs_a_ready_radio() {
+    const net::wifi::WifiState states[] = {
+        net::wifi::WifiState::NoCard,   net::wifi::WifiState::NoFirmware,
+        net::wifi::WifiState::SwitchedOff, net::wifi::WifiState::Off,
+        net::wifi::WifiState::Starting, net::wifi::WifiState::Connected};
+    for (const net::wifi::WifiState state : states) {
+        Rig rig;
+        rig.snapshot.network.wifi_radio.state = state;
+        rig.open_network();
+        const MonitorPart* choose = rig.view.find(MonitorAction::WifiChoose);
+        CHECK(choose != nullptr);
+        const bool blocked =
+            state == net::wifi::WifiState::NoCard || state == net::wifi::WifiState::NoFirmware ||
+            state == net::wifi::WifiState::SwitchedOff || state == net::wifi::WifiState::Off;
+        CHECK_EQ(choose->disabled, blocked);
+    }
+}
+
+void wifi_clicks_work_like_keys() {
+    Rig rig;
+    rig.snapshot.network.wifi_settings.mode = net::AddressMode::Manual;
+    rig.open_network();
+    MonitorRequest request = click(rig, MonitorAction::WifiToggle);
+    CHECK(request.op == MonitorOp::SetNetwork);
+    CHECK_EQ(request.iface, 1u);
+    CHECK(!request.net.enabled);
+    request = click(rig, MonitorAction::WifiMode);
+    CHECK(request.op == MonitorOp::SetNetwork);
+    CHECK(request.net.mode == net::AddressMode::Automatic);
+    CHECK(click(rig, MonitorAction::WifiChoose).op == MonitorOp::None);
+}
+
+bool overlapping(const Rect& a, const Rect& b) {
+    return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+}
+
+void network_parts_do_not_overlap() {
+    Rig rig;
+    rig.open_network();
+    for (u32 i = 0; i < rig.view.count; ++i) {
+        const MonitorPart& a = rig.view.parts[i];
+        if (a.kind == MonitorPartKind::Window || a.kind == MonitorPartKind::Group) {
+            continue;
+        }
+        for (u32 j = i + 1; j < rig.view.count; ++j) {
+            const MonitorPart& b = rig.view.parts[j];
+            if (b.kind == MonitorPartKind::Window || b.kind == MonitorPartKind::Group) {
+                continue;
+            }
+            CHECK(!overlapping(a.box, b.box));
+        }
+    }
+}
+
+void network_text_fits_its_box() {
+    const char* const help_text =
+        "o, a: wired on/off, address. w, i: WiFi on/off, address. n: networks.";
+    Rig rig;
+    rig.open_network();
+    const MonitorPart* help = nullptr;
+    for (u32 i = 0; i < rig.view.count; ++i) {
+        const MonitorPart& part = rig.view.parts[i];
+        const i32 width =
+            static_cast<i32>(std::string(part.text).size()) * chrome::Metrics{}.font_width;
+        CHECK(width <= part.box.x1 - part.box.x0 + 1);
+        if (std::string(part.text) == help_text) {
+            help = &part;
+        }
+    }
+    CHECK(help != nullptr);
+    if (help != nullptr) {
+        const i32 width =
+            static_cast<i32>(std::string(help->text).size()) * chrome::Metrics{}.font_width;
+        CHECK(width <= help->box.x1 - help->box.x0 + 1);
+    }
+}
+
 // The request without the WiFi fields, to keep their cost in sight.
 struct WiredRequest {
     MonitorOp op = MonitorOp::None;
@@ -447,6 +669,17 @@ int main() {
     a_from_manual_goes_automatic();
     clicks_work_like_keys();
     save_texts();
+    each_wifi_state_has_its_text();
+    connected_wifi_shows_its_address();
+    the_wifi_lines_are_shown();
+    w_switches_wifi_off_and_on();
+    i_switches_the_wifi_address_mode();
+    l_saves_the_log();
+    wifi_without_a_card_is_disabled();
+    wifi_choice_needs_a_ready_radio();
+    wifi_clicks_work_like_keys();
+    network_parts_do_not_overlap();
+    network_text_fits_its_box();
     wifi_adds_little_to_the_request();
     wiping_the_request_clears_the_passphrase();
     return check::finish("test_monitor_network");

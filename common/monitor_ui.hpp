@@ -2272,7 +2272,9 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     case MonitorAction::NetToggle:
     case MonitorAction::NetMode:
     case MonitorAction::NetField:
-    case MonitorAction::NetApply: {
+    case MonitorAction::NetApply:
+    case MonitorAction::WifiToggle:
+    case MonitorAction::WifiMode: {
         MonitorRequest request{};
         network_.click(action, index, snapshot, request);
         return request;
