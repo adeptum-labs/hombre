@@ -541,6 +541,48 @@ void event_mask_queues_events_and_signals() {
     rig.close(base);
 }
 
+// A sender driven by events writes until a send comes up short and then
+// waits to be told. It is told again once there is room, also when the
+// library never saw the socket full in between.
+void write_events_come_again_after_a_send_that_fell_short() {
+    BsdCoresRig rig;
+    const u32 base = rig.open(4);
+    CHECK(base != 0);
+    const Loopback pair = make_loopback_pair(rig, base);
+    const sock::Handle server = handle_for(rig, base, pair.server);
+    CHECK_EQ(set_option_long(rig, base, pair.client, bsd::kSolSocket, bsd::kSoEventmask,
+                             bsd::kFdWrite),
+             0);
+    rig.pump(1);
+    while (get_socket_events(rig, base, kEvents) >= 0) {
+    }
+
+    Args send;
+    send.d0 = static_cast<u32>(pair.client);
+    send.a0 = bsdsocket_rig::BsdRig::kBuf;
+    send.d1 = 4096;
+    send.d2 = bsd::kMsgDontwait;
+    u32 turns = 0;
+    while (static_cast<i32>(rig.call(base, lvo::send, send)) == 4096 && turns < 1000) {
+        ++turns;
+    }
+    CHECK(turns < 1000);
+
+    for (u32 turn = 0; turn < 200; ++turn) {
+        u8 out[4096];
+        u32 got = 0;
+        while (sock::receive(server, out, sizeof out, false, got) == 0 && got != 0) {
+        }
+        rig.pump(1);
+    }
+    rig.put32(kEvents, 0);
+    CHECK_EQ(get_socket_events(rig, base, kEvents), pair.client);
+    CHECK_EQ(rig.get32(kEvents), bsd::kFdWrite);
+
+    close_pair(rig, base, pair);
+    rig.close(base);
+}
+
 void get_socket_events_hands_out_each_socket_once() {
     BsdCoresRig rig;
     const u32 base = rig.open(4);
@@ -621,6 +663,7 @@ int main() {
     a_select_waits_until_data_arrives();
     fioasync_sends_sigio_on_arrival();
     event_mask_queues_events_and_signals();
+    write_events_come_again_after_a_send_that_fell_short();
     get_socket_events_hands_out_each_socket_once();
     an_address_change_signals_the_mask();
     return check::finish("test_bsdsocket_select");

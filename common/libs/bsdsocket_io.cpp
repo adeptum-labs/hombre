@@ -107,6 +107,9 @@ bool stream_send(Call& c, i32 fd, u32 addr, u32 len, u32& total, bool dontwait) 
         if (done == len) {
             return true;
         }
+        // The socket was full, so room in it is news again to a program that
+        // asked for write events.
+        c.state(h).last_ready &= ~sock::kCanWrite;
         if (error != 0 && error != bsd::kEWOULDBLOCK) {
             if (total != 0) { c.result(total); } else { c.fail(error); }
             return false;
