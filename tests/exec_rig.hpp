@@ -87,7 +87,8 @@ u16 disp(u32 offset) {
 // Jit and exec initialised over them, the log captured.
 class Rig {
 public:
-    explicit Rig(u32 first_free = kFreeStart) : memory_(kTestGuestBytes) {
+    explicit Rig(u32 first_free = kFreeStart, CpuModel model = CpuModel::M68000)
+        : memory_(kTestGuestBytes) {
         fd_ = memfd_create("exec", 0);
         CHECK(fd_ >= 0);
         CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
@@ -101,6 +102,7 @@ public:
         m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
         m.jit = nullptr;
         CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
+        g_jit.set_cpu_model(model);
         g_lines.clear();
         g_log = capture;
         CHECK(g_exec.init(m, first_free, kTestChipEnd, kTestGuestBytes));

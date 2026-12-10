@@ -572,6 +572,61 @@ void rtd_pops_its_arguments() {
     CHECK_EQ(r.cpu().a[7], kStack);
 }
 
+void rte_takes_format_0_and_2_frames() {
+    {
+        Rig020 r;
+        r.program(kCode, {0x4E73});  // rte
+        r.put16(kStack - 8, 0x0004);
+        r.put32(kStack - 6, 0x20000);
+        r.put16(kStack - 2, 0x0080);  // format 0, vector 32
+        r.cpu().a[7] = kStack - 8;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(kCode, 1), ExitReason::Budget);
+        CHECK_EQ(r.cpu().pc, 0x20000u);
+        CHECK_EQ(r.cpu().a[7], kStack);
+        CHECK_EQ(r.cpu().sr, 0x0004u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4E73});
+        r.put16(kStack - 12, 0x0004);
+        r.put32(kStack - 10, 0x20000);
+        r.put16(kStack - 6, 0x2018);  // format 2, vector 6
+        r.put32(kStack - 4, 0x1234);  // the instruction
+        r.cpu().a[7] = kStack - 12;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(kCode, 1), ExitReason::Budget);
+        CHECK_EQ(r.cpu().pc, 0x20000u);
+        CHECK_EQ(r.cpu().a[7], kStack);
+        CHECK_EQ(r.cpu().sr, 0x0004u);
+    }
+}
+
+void rte_with_another_format_is_a_format_error() {
+    // MOVE.L #$20000,-(A7) ; MOVE.W #$2000,-(A7) ; RTE
+    const std::initializer_list<u16> code = {0x2F3C, 0x0002, 0x0000, 0x3F3C, 0x2000, 0x4E73};
+    {
+        Rig020 r;
+        r.program(kCode, code);
+        r.code(0x20000, {0x4EF8, 0x0400});  // JMP $400.w
+        r.put16(kStack, 0x1234);
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Illegal);
+        CHECK_EQ(r.cpu().trap_number, 14u);
+        CHECK_EQ(r.cpu().pc, kCode + 10);
+        CHECK_EQ(r.cpu().a[7], kStack - 6);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        r.program(kCode, code);
+        r.code(0x20000, {0x4EF8, 0x0400});
+        r.put16(kStack, 0x1234);
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().a[7], kStack);
+    }
+}
+
 void chk_long() {
     {
         Rig020 r;
@@ -1072,6 +1127,8 @@ int main() {
     tst_and_cmpi_reach_new_modes();
     link_long();
     rtd_pops_its_arguments();
+    rte_takes_format_0_and_2_frames();
+    rte_with_another_format_is_a_format_error();
     chk_long();
     multiply_and_divide_long();
     register_bit_fields();

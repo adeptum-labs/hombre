@@ -25,13 +25,15 @@
 // them, and compares what the translator leaves behind. Without arguments
 // the groups in kGroups run; otherwise those named.
 //
-// An exception ends a run with its vector and the pc to stack, which is
-// what is compared of it. The recordings stack the address of a trapping
-// TRAPcc or CHK2 itself; the 68020's manual stacks the next instruction's,
-// as the recordings do for CHK and TRAPV, and a handler that returned to the
-// former would trap for ever. The manual's is expected here.
+// An exception ends a run with its vector, the pc to stack and the frame
+// those make, which is what is compared of it. The recordings stack the
+// address of a trapping TRAPcc or CHK2 itself; the 68020's manual stacks the
+// next instruction's, as the recordings do for CHK and TRAPV, and a handler
+// that returned to the former would trap for ever. The manual's is expected
+// here, in the frame too.
 
 #include "jit020_rig.hpp"
+#include "m68k_frame.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -49,7 +51,7 @@ constexpr const char* kGroups[] = {"harness", "ea_brief", "ea_full", "ea_indirec
                                    "misaligned", "bcc_long", "extb", "move_ccr",
                                    "tst_cmpi", "link_rtd", "chk_long", "trapcc",
                                    "mull", "divl", "bounds", "pack_unpk", "bf_reg", "bf_mem",
-                                   "cas", "cas2"};
+                                   "cas", "cas2", "frames"};
 
 // Where the recorded instructions lay.
 constexpr u32 kAt = 0x10000;
@@ -75,6 +77,7 @@ struct Case {
     std::vector<Window> final_memory;
     bool traps = false;
     u32 vector = 0;
+    std::vector<u8> frame;
     u32 undefined = 0;
 };
 
@@ -190,6 +193,11 @@ std::vector<Case> read_group(const std::string& path) {
         } else if (key == "trap") {
             c.traps = true;
             in >> c.vector;
+            std::string bytes;
+            in >> bytes;
+            for (usize i = 0; i + 1 < bytes.size(); i += 2) {
+                c.frame.push_back(static_cast<u8>(std::stoul(bytes.substr(i, 2), nullptr, 16)));
+            }
         } else if (key == "undef") {
             c.undefined = hex(in);
         } else if (key == "end") {
@@ -197,6 +205,11 @@ std::vector<Case> read_group(const std::string& path) {
                 c.final = c.init;
                 c.final.sr = (c.init.sr & ~1u) | 2;  // V set, C clear
                 c.undefined = 0x0C;                  // N and Z
+            }
+            // The manual has a divide clear C, by zero too. The recordings
+            // keep it.
+            if (c.traps && c.vector == 5) {
+                c.undefined |= 1;
             }
             // A CAS2.W that misses loads only the low words of its compare
             // registers. The recordings give them the upper words of the
@@ -271,8 +284,35 @@ bool run_case(Rig020& r, const Case& c, const char* group) {
     };
     if (c.traps) {
         differ("vector", cpu.trap_number, c.vector);
-        differ("stacked pc", cpu.pc,
-               stacks_the_next_instruction(c.code) ? end : c.final_pc);
+        const bool next_instruction = stacks_the_next_instruction(c.code);
+        const u32 stacked = next_instruction ? end : c.final_pc;
+        differ("stacked pc", cpu.pc, stacked);
+        // The frame the recorded pc and instruction make, as the manual
+        // stacks them rather than as the recorder did, with the flags it
+        // leaves undefined out of both.
+        const u32 defined = ~c.undefined & 0xFFFF;
+        const ExceptionFrame frame =
+            exception_frame(CpuModel::M68020, static_cast<u16>(cpu.sr & defined), cpu.pc,
+                            c.vector, cpu.insn_pc);
+        std::vector<u8> want = c.frame;
+        if (want.size() >= 2) {
+            const u16 sr = static_cast<u16>(((want[0] << 8) | want[1]) & defined);
+            want[0] = static_cast<u8>(sr >> 8);
+            want[1] = static_cast<u8>(sr);
+        }
+        if (next_instruction && want.size() >= 6) {
+            for (u32 i = 0; i < 4; ++i) {
+                want[2 + i] = static_cast<u8>(stacked >> (24 - 8 * i));
+            }
+        }
+        differ("frame bytes", frame.bytes, static_cast<u32>(want.size()));
+        for (usize i = 0; i < want.size() && i < frame.bytes; ++i) {
+            if (frame.data[i] != want[i]) {
+                differ("frame byte at", static_cast<u32>(i), 0);
+                differ("the byte there", frame.data[i], want[i]);
+                break;
+            }
+        }
         return same;
     }
     differ("exit", static_cast<u32>(why), static_cast<u32>(ExitReason::Budget));

@@ -88,6 +88,11 @@
 // from SR is not privileged on the 68000, and stays so for the 68020, as
 // programs written for the former use it in user mode.
 //
+// RTE takes the 6-byte frame of a 68000. Under a 68020 it reads the format
+// and vector word at A7 + 6 first and takes the format 0 frame of 8 bytes
+// or the format 2 frame of 12 bytes; any other format ends the run with
+// Illegal, vector 14, at the RTE, and nothing popped.
+//
 // The code region is one set of pages seen through two views: generated
 // code is written through `write` and run from `exec`. When it is full, or
 // the block table is, everything is dropped and translation starts over.
@@ -354,6 +359,11 @@ public:
     // the 68000, and before set_core_host. Drops every block.
     void set_cpu_model(CpuModel model);
     CpuModel cpu_model() const { return model_; }
+
+    // The machine's control registers. The vector table lies at vbr under a
+    // 68020; cacr keeps the cache enables and freeze bits CacheControl sets.
+    ControlRegs& control() { return control_; }
+    const ControlRegs& control() const { return control_; }
 
     // Lets processors halt in loops that only wait: all three functions, or
     // none, which turns halting off. Call it after init and before any
@@ -749,6 +759,7 @@ private:
     usize used_ = 0;
     u32 block_limit_ = 64;
     CpuModel model_ = CpuModel::M68000;
+    ControlRegs control_{};
     u32 address_mask_ = 0xFFFFFFFF;
     u32 code_limit_ = 0xFFFFFFFF;
     u32 window_ = 0;  // the window the translated code looks for, if not 0

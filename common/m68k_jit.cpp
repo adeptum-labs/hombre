@@ -2437,9 +2437,41 @@ bool Translator::insn(const Insn& in, u32 pc) {
         return false;
     }
     case Op::RTE:
+        require_supervisor();
+        if (model_ == CpuModel::M68020) {
+            // The format and vector word comes first: it says how much the
+            // frame takes, and any format but 0 and 2 is a format error.
+            e_.mov_load(R8, RBX, areg(7), 32);
+            e_.alu_ri(Alu::Add, R8, 6, 32);
+            read_mem(Size::Word);
+            e_.alu_ri(Alu::And, RAX, 0xF000, 32);
+            const usize format0 = e_.jcc_rel32(Cc::E);
+            e_.alu_ri(Alu::Cmp, RAX, 0x2000, 32);
+            const usize format2 = e_.jcc_rel32(Cc::E);
+            stop(ExitReason::Illegal, pc_, 14);
+            e_.patch(format0);
+            e_.mov_ri(R11, 8, 32);
+            const usize pop = e_.jmp_rel32();
+            e_.patch(format2);
+            e_.mov_ri(R11, 12, 32);
+            e_.patch(pop);
+            e_.mov_load(R8, RBX, areg(7), 32);
+            read_mem(Size::Word);
+            e_.mov_rr(R10, RAX, 32);
+            e_.mov_load(R8, RBX, areg(7), 32);
+            e_.alu_ri(Alu::Add, R8, 2, 32);
+            read_mem(Size::Long);
+            e_.mov_load(R8, RBX, areg(7), 32);
+            e_.alu_rr(Alu::Add, R8, R11, 32);
+            e_.mov_store(RBX, areg(7), R8, 32);
+            e_.alu_ri(Alu::And, R10, static_cast<i32>(sr_bits_), 32);
+            e_.mov_store(RBX, kOffSr, R10, 16);
+            leave_supervisor_stack(R8, R10);
+            end_reg(RAX);
+            return true;
+        }
         // The 68000 frame an exception handler returns through: SR, then
         // the pc.
-        require_supervisor();
         e_.mov_load(R8, RBX, areg(7), 32);
         read_mem(Size::Word);
         e_.mov_rr(R10, RAX, 32);
@@ -2556,6 +2588,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     next_native_ = 2;
     block_limit_ = 64;
     model_ = CpuModel::M68000;
+    control_ = ControlRegs{};
     address_mask_ = kNoAddressMask;
     code_limit_ = mem.size;
     window_ = 0;

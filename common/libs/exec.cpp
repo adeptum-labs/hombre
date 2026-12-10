@@ -27,12 +27,14 @@
 #include "../hardware/address_map.hpp"
 #include "../hardware/rom_image.hpp"
 #include "../hardware/video_timing.hpp"
+#include "../m68k_frame.hpp"
 
 #include <algorithm>
 #include <utility>
 
 namespace hombre {
 
+using m68k::CpuModel;
 using m68k::CpuState;
 using m68k::ExitReason;
 using m68k::GuestMemory;
@@ -115,6 +117,8 @@ constexpr char kFastName[] = "expansion memory";
 constexpr u32 kMemoryTypes = MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST;
 constexpr u8 kChipPriority = static_cast<u8>(-10);
 constexpr u8 kFastPriority = 0;
+// CacheControl's instruction-cache clear bit.
+constexpr u32 CACRF_ClearI = 1u << 3;
 
 constexpr u32 round8(u32 v) {
     return (v + 7) & ~7u;
@@ -518,12 +522,13 @@ struct ExecOps {
         LogLine().text("exec: Debug ").hex(m.cpu.d[0]).send();
     }
 
-    // Supervisor: the function at A5 runs as the handler of an exception a
-    // 68000 takes: in supervisor mode with T clear, and on A7 a 68000 frame
-    // of the caller's SR and its return address, so that its RTE goes back
-    // to the caller with that SR. Called in supervisor mode, it is the same.
-    // A7 is not banked: the frame takes the return address's place on the
-    // caller's stack and reaches two bytes further down, and USP holds A7
+    // Supervisor: the function at A5 runs as the handler of an exception the
+    // model takes: in supervisor mode with T clear, and on A7 the frame of
+    // the caller's SR and its return address, so that its RTE goes back to
+    // the caller with that SR. That is a 68000's 6-byte frame; a 68020's
+    // answer is format 0 with vector 8, 8 bytes. Called in supervisor mode,
+    // it is the same. A7 is not banked: the frame takes the return address's
+    // place on the caller's stack and reaches below it, and USP holds A7
     // as the caller has it once the call is over. The registers are the
     // function's to use and to give back. A frame that would go below the
     // task's stack ends the run as the privilege violation exec could not
@@ -537,19 +542,23 @@ struct ExecOps {
         Bus b(m);
         const u32 sp = cpu.a[7];
         const bool banked = cpu.banked != 0 && (cpu.sr & 0x2000) == 0;
-        const u32 frame = banked ? cpu.ssp - 6 : sp - 2;
+        const CpuModel model = exception_model(m);
+        // The size of a format 0 frame, which the pc it stacks does not change.
+        const u32 frame_bytes = m68k::exception_frame(model, 0, 0, 8, 0).bytes;
+        // The frame replaces the return address and reaches below it.
+        const u32 frame_at = banked ? cpu.ssp - frame_bytes : sp + 4 - frame_bytes;
         if (e.task_ != 0 && !banked) {
             const u32 lower = b.r32(e.task_ + TC_SPLOWER);
             const u32 upper = b.r32(e.task_ + TC_SPUPPER);
-            if (b.ok() && sp >= lower && sp <= upper && frame < lower) {
+            if (b.ok() && sp >= lower && sp <= upper && frame_at < lower) {
                 cpu.trap_number = 8;
                 end_run(m, ExitReason::Privilege);
                 return;
             }
         }
         const u32 caller = b.r32(sp);
-        b.w16(frame, cpu.sr);
-        b.w32(frame + 2, caller);
+        const m68k::ExceptionFrame frame = m68k::exception_frame(model, cpu.sr, caller, 8, 0);
+        stack_frame(b, frame_at, frame);
         if (!b.ok() || m.jit == nullptr) {
             return;
         }
@@ -558,7 +567,7 @@ struct ExecOps {
             cpu.usp = sp + 4;
         }
         const u32 usp = cpu.usp;
-        cpu.a[7] = frame;
+        cpu.a[7] = frame_at;
         cpu.sr = static_cast<u16>((sr | 0x2000) & ~0x8000);
         if (!m.jit->continue_at(cpu.a[5])) {
             // Not from 68000 code: there is no caller to come back to.
@@ -774,12 +783,19 @@ struct ExecOps {
     static void cache_post_dma(void*, Machine&) {}
 
     // CacheControl(bits D0, mask D1): the translations are the only cache,
-    // so the bits are only kept: the ones in mask become bits, and the old
-    // ones come back.
+    // so the bits are kept and the old ones come back. A 68020's CACR keeps
+    // the enable and freeze bits, and ClearI drops the translations.
     static void cache_control(void* ctx, Machine& m) {
         Exec& e = of(ctx);
         const u32 old = e.cache_bits_;
-        e.cache_bits_ = (old & ~m.cpu.d[1]) | (m.cpu.d[0] & m.cpu.d[1]);
+        const u32 bits = m.cpu.d[0] & m.cpu.d[1];
+        e.cache_bits_ = (old & ~m.cpu.d[1]) | bits;
+        if (m.jit != nullptr && m.jit->cpu_model() == CpuModel::M68020) {
+            m.jit->control().cacr = e.cache_bits_ & 0x3;
+        }
+        if ((bits & CACRF_ClearI) != 0) {
+            m.jit->flush();
+        }
         native::set_result(m, old);
     }
 
@@ -1041,24 +1057,43 @@ struct ExecOps {
         }
     }
 
+    // The model exec takes its exceptions as.
+    static CpuModel exception_model(const Machine& m) {
+        return m.jit != nullptr ? m.jit->cpu_model() : CpuModel::M68000;
+    }
+
+    // Where the vector table lies: at vbr under a 68020, at 0 on a 68000.
+    static u32 vector_table(const Machine& m) {
+        return exception_model(m) == CpuModel::M68020 ? m.jit->control().vbr : 0;
+    }
+
+    // Writes the frame at the address.
+    static void stack_frame(Bus& b, u32 at, const m68k::ExceptionFrame& frame) {
+        for (u32 i = 0; i < frame.bytes; ++i) {
+            b.w8(at + i, frame.data[i]);
+        }
+    }
+
     // An exception whose vector table entry a program took goes through the
-    // 68000's vector table with the 6-byte frame RTE expects; the frame lies
-    // on the task's current stack, or with banked stacks on the supervisor
+    // vector table with the frame RTE expects of the model: 6 bytes on a
+    // 68000, and on a 68020 the 8 or 12 of its format. The frame lies on
+    // the task's current stack, or with banked stacks on the supervisor
     // stack. A vector that is missing or odd ends the run as the exception
     // would have.
     static bool machine_exception(Machine& m) {
         CpuState& cpu = m.cpu;
         const u32 vector = cpu.trap_number;
-        const u32 sp = m68k::exception_stack(cpu) - 6;
+        const m68k::ExceptionFrame frame = m68k::exception_frame(
+            exception_model(m), cpu.sr, cpu.pc, vector, cpu.insn_pc);
+        const u32 sp = m68k::exception_stack(cpu) - frame.bytes;
         Bus b(m);
-        const u32 handler = b.r32(vector * 4);
+        const u32 handler = b.r32(vector_table(m) + vector * 4);
         if (!b.ok() || handler == 0 || (handler & 1) != 0 || (sp & 1) != 0 ||
-            b.bytes_at(sp, 6) == nullptr) {
+            b.bytes_at(sp, frame.bytes) == nullptr) {
             LogLine().text("exec: exception ").dec(vector).text(" has no vector").send();
             return false;
         }
-        b.w16(sp, cpu.sr);
-        b.w32(sp + 2, cpu.pc);
+        stack_frame(b, sp, frame);
         if (!b.ok()) {
             return false;
         }
@@ -1071,16 +1106,17 @@ struct ExecOps {
         return true;
     }
 
-    // A processor exception either goes through the 68000's vector table, if
-    // the vector holds a handler a program put there, or to the running
-    // task's tc_TrapCode, which finds what exec gives it on a 68000:
-    // supervisor mode, and on A7 the vector number, then SR, then the pc.
-    // The handler takes the number off and returns with RTE. A7 is not
-    // banked, so the frame lies on the task's own stack; USP holds A7 as it
-    // was in user mode. A task with no handler of its own ends, and so does
-    // one whose stack has no room for the frame. On a boot-block machine
-    // only the program that owns the machine takes the table: the tasks it
-    // starts keep their tc_TrapCode, as before.
+    // A processor exception either goes through the vector table, if the
+    // vector holds a handler a program put there, or to the running task's
+    // tc_TrapCode, which finds what exec gives it: supervisor mode, and on
+    // A7 the vector number, then the frame of the model (6 bytes on a
+    // 68000, 8 or 12 on a 68020). The handler takes the number off and
+    // returns with RTE. A7 is not banked, so the frame lies on the task's
+    // own stack; USP holds A7 as it was in user mode. A task with no handler
+    // of its own ends, and so does one whose stack has no room for the
+    // frame. On a boot-block machine only the program that owns the machine
+    // takes the table: the tasks it starts keep their tc_TrapCode, as
+    // before.
     static bool exception_hook(void* ctx) {
         Exec& e = of(ctx);
         if (e.exception_declined_) {
@@ -1094,29 +1130,30 @@ struct ExecOps {
         CpuState& cpu = m.cpu;
         Bus b(m);
         if (e.machine_owner_ == 0 || e.task_ == e.machine_owner_) {
-            const u32 vector_handler = b.r32(cpu.trap_number * 4);
+            const u32 vector_handler = b.r32(vector_table(m) + cpu.trap_number * 4);
             if (!b.ok() || vector_handler != kSystemHandler) {
                 return machine_exception(m);
             }
         }
         const u32 handler = b.r32(e.task_ + TC_TRAPCODE);
+        const m68k::ExceptionFrame frame = m68k::exception_frame(
+            exception_model(m), cpu.sr, cpu.pc, cpu.trap_number, cpu.insn_pc);
         const u32 top = m68k::exception_stack(cpu);
-        const u32 sp = top - 10;
+        const u32 sp = top - 4 - frame.bytes;
         const u32 lower = b.r32(e.task_ + TC_SPLOWER);
         const u32 upper = b.r32(e.task_ + TC_SPUPPER);
         // A handler that faults again would otherwise stack frames below the
         // task's stack until memory ran out.
         const bool overflows = top >= lower && top <= upper && sp < lower;
         if (!b.ok() || handler == 0 || handler == e.trap_stub_ || overflows || (sp & 1) != 0 ||
-            b.bytes_at(sp, 10) == nullptr) {
+            b.bytes_at(sp, 4 + frame.bytes) == nullptr) {
             return false;
         }
         if ((cpu.sr & 0x2000) == 0) {
             cpu.usp = cpu.a[7];
         }
         b.w32(sp, cpu.trap_number);
-        b.w16(sp + 4, cpu.sr);
-        b.w32(sp + 6, cpu.pc);
+        stack_frame(b, sp + 4, frame);
         cpu.a[7] = sp;
         cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
         cpu.pc = handler;
@@ -1626,17 +1663,23 @@ struct ExecOps {
 
     // The trap handler exec gives a task: a program's handler passes it the
     // exceptions it does not want. The run ends as the exception would have
-    // ended it.
+    // ended it. The frame after the vector number is 6 bytes on a 68000;
+    // on a 68020 the word at sp + 10 says how much the format takes.
     static void default_trap(void* ctx, Machine& m) {
         Bus b(m);
         const u32 sp = m.cpu.a[7];
         const u32 vector = b.r32(sp);
         const u16 sr = b.r16(sp + 4);
         const u32 pc = b.r32(sp + 6);
+        u32 frame = 6;
+        if (exception_model(m) == CpuModel::M68020) {
+            const u32 bytes = m68k::frame_bytes_for_format(static_cast<u16>(b.r16(sp + 10)));
+            frame = bytes != 0 ? bytes : 8;
+        }
         if (!b.ok()) {
             return;
         }
-        m.cpu.a[7] = sp + 10;
+        m.cpu.a[7] = sp + 4 + frame;
         m.cpu.sr = sr;
         m68k::leave_supervisor_stack(m.cpu);
         m.cpu.pc = pc;
@@ -4605,7 +4648,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     b.w16(base_ + SoftVer, kHombreLibRevision);  // SoftVer is the revision
     b.w8(base_ + IDNestCnt, 0xFF);
     b.w8(base_ + TDNestCnt, 0xFF);
-    b.w16(base_ + AttnFlags, 0);  // a plain 68000
+    b.w16(base_ + AttnFlags,
+          jit.cpu_model() == CpuModel::M68020 ? AFF_68010 | AFF_68020 : 0);
     b.w32(base_ + TaskTrapCode, trap_stub_);
     publish_video_standard();
     new_list(b, base_ + MemList, NT_MEMORY);
@@ -4694,7 +4738,6 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
 
 bool Exec::enter_interrupt(u32 level) {
     constexpr u32 kAutovectors = 0x60;
-    constexpr u32 kFrameBytes = 6;
     constexpr u32 kHandlerBytes = 2;
     if (m_ == nullptr || task_ == 0 || level < 1 || level > 7) {
         return false;
@@ -4710,23 +4753,25 @@ bool Exec::enter_interrupt(u32 level) {
         return false;
     }
     Bus b(*m_);
-    const u32 handler = b.r32(kAutovectors + level * 4);
+    const u32 vector = 24 + level;
+    const u32 handler = b.r32(ExecOps::vector_table(*m_) + kAutovectors + level * 4);
+    const m68k::ExceptionFrame frame = m68k::exception_frame(
+        ExecOps::exception_model(*m_), cpu.sr, cpu.pc, vector, cpu.insn_pc);
     const u32 top = m68k::exception_stack(cpu);
-    const u32 sp = top - kFrameBytes;
+    const u32 sp = top - frame.bytes;
     const u32 lower = b.r32(task_ + TC_SPLOWER);
     const u32 upper = b.r32(task_ + TC_SPUPPER);
     const bool overflows = top >= lower && top <= upper && sp < lower;
     if (!b.ok() || handler == 0 ||
         (handler >= kSystemHandler && handler < kSystemHandlersEnd) || (handler & 1) != 0 ||
         b.bytes_at(handler, kHandlerBytes) == nullptr || overflows || (sp & 1) != 0 ||
-        b.bytes_at(sp, kFrameBytes) == nullptr) {
+        b.bytes_at(sp, frame.bytes) == nullptr) {
         return false;
     }
     if ((cpu.sr & 0x2000) == 0) {
         cpu.usp = cpu.a[7];
     }
-    b.w16(sp, cpu.sr);
-    b.w32(sp + 2, cpu.pc);
+    ExecOps::stack_frame(b, sp, frame);
     cpu.a[7] = sp;
     cpu.sr = static_cast<u16>(((cpu.sr | 0x2000) & ~0x8700) | (level << 8));
     cpu.pc = handler;

@@ -31,6 +31,12 @@ namespace hombre::m68k {
 // The processor a Jit translates for.
 enum class CpuModel : u8 { M68000, M68020 };
 
+// The control registers a 68020 has, which MOVEC reaches. Their values are
+// data: the caches they ask for are the host's, which stay coherent.
+struct ControlRegs {
+    u32 sfc, dfc, cacr, vbr, caar, msp, isp;
+};
+
 enum class ExitReason : u32 {
     None,
     Halt,
