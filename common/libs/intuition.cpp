@@ -2927,6 +2927,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
                                   kFrameClassBytes, frame_class, this) == 0) {
         return false;
     }
+    strg_class_ = boopsi_.find_class_named("strgclass");
     base_ = base;
     return true;
 }
@@ -13318,7 +13319,29 @@ void Intuition::abort_custom_gadget() {
     }
 }
 
+// A strgclass gadget let go without GM_GOINACTIVE is no longer edited, so
+// that it draws no cursor when it is shown again.
+void Intuition::forget_strg_editing(u32 gadget) {
+    if (gadget == 0 || strg_class_ == 0 || machine_ == nullptr || !boopsi_.is_object(gadget)) {
+        return;
+    }
+    Bus b(*machine_);
+    u32 cl = boopsi_.class_of(gadget);
+    for (u32 step = 0; step < 16 && cl != 0 && b.ok(); ++step) {
+        if (cl == strg_class_) {
+            const u32 data = gadget + b.r16(cl + ndk::cl_InstOffset);
+            const u32 state = b.r32(data + strg_State);
+            if (b.ok()) {
+                b.w32(data + strg_State, state & ~(kStrgEditing | kStrgKept));
+            }
+            return;
+        }
+        cl = b.r32(cl + ndk::cl_Super);
+    }
+}
+
 void Intuition::drop_custom_gadget() {
+    forget_strg_editing(custom_.gadget);
     if (custom_calls_ != 0) {
         if (custom_.gadget != 0) {
             custom_stale_.push_back(custom_);
@@ -13688,6 +13711,29 @@ u32 Intuition::remove_glist_body(u32 window, u32 gadget, i32 count) {
     const u32 target = native::guest_address(*machine_, gadget);
     const u32 max_rem = count < 0 ? kMaxGadgets : static_cast<u32>(count);
     const u32 rem_limit = max_rem < kMaxGadgets ? max_rem : kMaxGadgets;
+    // The active gadget, when it is one of those to go, is ended first,
+    // while it is still in the window.
+    if (custom_.gadget != 0 && custom_.window == window && custom_calls_ == 0) {
+        const u32 active = native::guest_address(*machine_, custom_.gadget);
+        bool going = false;
+        bool from_target = false;
+        u32 taken = 0;
+        u32 at = b.r32(window + ndk::wd_FirstGadget);
+        for (u32 pos = 0; pos < kMaxGadgets && at != 0 && b.ok() && taken < rem_limit; ++pos) {
+            from_target = from_target || native::guest_address(*machine_, at) == target;
+            if (from_target) {
+                going = going || native::guest_address(*machine_, at) == active;
+                ++taken;
+            }
+            at = b.r32(at + ndk::gg_NextGadget);
+        }
+        if (going && b.ok()) {
+            abort_custom_gadget();
+            if (!window_open(window)) {
+                return 0xFFFFFFFF;
+            }
+        }
+    }
     u32 prev = 0;
     u32 cur = b.r32(window + ndk::wd_FirstGadget);
     if (!b.ok()) {

@@ -9669,19 +9669,8 @@ void menu_checkit_with_menutoggle_toggles_checked() {
     CHECK_EQ(r.get16(kItemA0 + mi_Flags), static_cast<u32>(flags));
 }
 
-// A strgclass gadget in the window, at its left and top, which ActivateGadget
-// makes the one being edited.
-u32 edited_strgclass_gadget(GfxRig& r, u32 window, i32 left, i32 top) {
-    r.str(kBuffer, "strgclass");
-    r.cpu().a[0] = 0;
-    r.cpu().a[1] = kBuffer;
-    r.cpu().a[2] = r.tags(kTagList, {{GA_Left, static_cast<u32>(left)},
-                                    {GA_Top, static_cast<u32>(top)},
-                                    {GA_Width, 60},
-                                    {GA_Height, 12},
-                                    {TAG_DONE, 0}});
-    const u32 gadget = r.result(Base::Intuition, intuition_lvo::NewObjectA);
-    CHECK(gadget != 0);
+// Adds the gadget at the end of the window's list and draws it.
+void add_and_refresh(GfxRig& r, u32 window, u32 gadget) {
     r.cpu().a[0] = window;
     r.cpu().a[1] = gadget;
     r.cpu().d[0] = 0xFFFF;
@@ -9691,8 +9680,36 @@ u32 edited_strgclass_gadget(GfxRig& r, u32 window, i32 left, i32 top) {
     r.cpu().a[0] = gadget;
     r.cpu().a[1] = window;
     r.cpu().a[2] = 0;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
+}
+
+void activate(GfxRig& r, u32 window, u32 gadget) {
+    r.cpu().a[0] = gadget;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
     CHECK(r.result(Base::Intuition, intuition_lvo::ActivateGadget) != 0);
     CHECK(r.intuition.gadget_has_keys());
+}
+
+// A strgclass gadget in the window, at its left and top, which ActivateGadget
+// makes the one being edited. Its text box is pen 0 while it is not edited,
+// pen 3 while it is.
+u32 edited_strgclass_gadget(GfxRig& r, u32 window, i32 left, i32 top) {
+    r.str(kBuffer, "strgclass");
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = r.tags(kTagList, {{GA_Left, static_cast<u32>(left)},
+                                    {GA_Top, static_cast<u32>(top)},
+                                    {GA_Width, 60},
+                                    {GA_Height, 12},
+                                    {STRINGA_Pens, 0x0001},
+                                    {STRINGA_ActivePens, 0x0302},
+                                    {TAG_DONE, 0}});
+    const u32 gadget = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(gadget != 0);
+    add_and_refresh(r, window, gadget);
+    activate(r, window, gadget);
     return gadget;
 }
 
@@ -9716,6 +9733,38 @@ void a_right_press_while_a_gadget_is_edited_opens_the_menus() {
     CHECK_EQ(r.get32(msg + im_Class), IDCMP_MENUPICK);
     CHECK_EQ(r.get16(msg + im_Code), static_cast<u32>(0xF800));
     reply_msg(r, msg);
+}
+
+// A strgclass gadget that RemoveGList takes, or whose window closes, while
+// it is edited is no longer edited: shown again, it is in its other pens.
+void a_gadget_taken_away_while_edited_is_no_longer_edited() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 20, 30, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 gadget = edited_strgclass_gadget(r, window, 10, 20);
+    CHECK_EQ(window_pixel(r, window, 60, 26), 3u);
+
+    r.cpu().a[0] = window;
+    r.cpu().a[1] = gadget;
+    r.cpu().d[0] = 1;
+    CHECK(r.result(Base::Intuition, intuition_lvo::RemoveGList) != 0xFFFFFFFF);
+    CHECK(!r.intuition.gadget_has_keys());
+    add_and_refresh(r, window, gadget);
+    CHECK_EQ(window_pixel(r, window, 60, 26), 0u);
+
+    activate(r, window, gadget);
+    CHECK_EQ(window_pixel(r, window, 60, 26), 3u);
+    r.cpu().a[0] = window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    CHECK(!r.intuition.gadget_has_keys());
+    const u32 next = open_win(r, kNewWindow);
+    CHECK(next != 0);
+    r.put32(gadget + gg_NextGadget, 0);
+    add_and_refresh(r, next, gadget);
+    CHECK_EQ(window_pixel(r, next, 60, 26), 0u);
 }
 
 void menu_mutual_exclude_clears_the_other_item() {
@@ -13940,6 +13989,7 @@ int main() {
     menu_disabled_item_posts_menunull();
     menu_checkit_with_menutoggle_toggles_checked();
     a_right_press_while_a_gadget_is_edited_opens_the_menus();
+    a_gadget_taken_away_while_edited_is_no_longer_edited();
     menu_mutual_exclude_clears_the_other_item();
     menu_subitem_pick_carries_the_subitem_number();
     menu_moving_off_the_box_clears_the_item_but_keeps_the_title();

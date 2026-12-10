@@ -1468,6 +1468,7 @@ private:
     // abort flag when that is safe, and then lets it go.
     void abort_custom_gadget();
     void drop_custom_gadget();
+    void forget_strg_editing(u32 gadget);
     // GM_LAYOUT to the custom gadgets of the list, up to max_count of them,
     // that have a relative box or GFLG_RELSPECIAL: initial as they join
     // the window, else after it changed size.
@@ -1609,6 +1610,7 @@ private:
     };
     bool tab_cycling_ = false;
     TabRequest tab_next_;
+    u32 strg_class_ = 0;
     // The input queue and the task that takes it.
     InputItem input_queue_[kInputQueue]{};
     u32 input_head_ = 0;
