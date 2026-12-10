@@ -838,7 +838,84 @@ void register_bit_fields() {
 
 }
 
+void memory_bit_fields() {
+    {
+        Rig020 r;
+        r.program(kCode, {0xE9D0, 0x3862});  // bfextu (a0){d1:d2},d3
+        r.put32(kData, 0x12345678);
+        r.put8(kData + 4, 0x9A);
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = 4;
+        r.cpu().d[2] = 8;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[3], 0x23u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xE9D0, 0x3862});  // the same, four bits before the address
+        r.put8(kData - 1, 0x0F);
+        r.put8(kData, 0xF0);
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = static_cast<u32>(-4);
+        r.cpu().d[2] = 8;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[3], 0xFFu);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xEAD0, 0x01C2});  // bfchg (a0){7:2}
+        r.cpu().a[0] = kData;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get8(kData), 0x01u);
+        CHECK_EQ(r.get8(kData + 1), 0x80u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xEEF8, 0x0001, 0x4000});  // bfset $4000.w{0:1}
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get8(kData), 0x80u);
+        CHECK_EQ(r.get8(kData + 1), 0u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xEFD0, 0x18A3});  // bfins d1,(a0){d2:d3}
+        r.put8(kData + 4, 0xC3);
+        r.put8(kData + 5, 0x77);
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = 5;
+        r.cpu().d[2] = 36;
+        r.cpu().d[3] = 4;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get8(kData + 4), 0xC5u);
+        CHECK_EQ(r.get8(kData + 5), 0x77u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xEDD0, 0x00C9});  // bfffo (a0){3:9},d0
+        r.put8(kData + 1, 0x10);
+        r.cpu().a[0] = kData;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 11u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xE9D0, 0x0008});  // bfextu (a0){0:8},d0
+        r.put8(kTestGuestBytes - 1, 0x5A);
+        r.cpu().a[0] = kTestGuestBytes - 1;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 0x5Au);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xE9D0, 0x0010});  // bfextu (a0){0:16},d0
+        r.cpu().a[0] = kTestGuestBytes - 1;
+        CHECK_EQ(r.go(), ExitReason::BusError);
+        CHECK_EQ(r.cpu().pc, kCode);
+    }
+}
+
 int main() {
+    memory_bit_fields();
     trapcc();
     bounds_and_bcd();
     cpu_model_defaults_to_68000_and_switches();

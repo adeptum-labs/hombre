@@ -892,16 +892,42 @@ u32 helper_unpack(CpuState*, u32 byte, u32 dst_value, u32 adjust) {
     return (dst_value & 0xFFFF0000u) | unpack_bcd(byte, adjust);
 }
 
+// Where a bit field starts and how wide it is, from the extension word or
+// the registers it names. A width of 0 is 32.
+void field_extent(const CpuState& cpu, const FieldSpec& s, u32& offset, u32& width) {
+    offset = s.offset_in_reg ? cpu.d[s.offset] : s.offset;
+    width = s.width_in_reg ? cpu.d[s.width] & 31 : s.width;
+    if (width == 0) {
+        width = 32;
+    }
+}
+
+// The bit field group on memory: window holds the bytes the field reaches,
+// the first in bits 39-32, and what is returned is what they become. The
+// translated code reads and writes them.
+u64 helper_bitfield_mem(CpuState* cpu, u64 window, u32 opcode, u32 spec) {
+    const FieldSpec s = field_spec(static_cast<u16>(spec));
+    u32 offset = 0;
+    u32 width = 0;
+    field_extent(*cpu, s, offset, width);
+    const FieldOp op = field_op_of(static_cast<u16>(opcode));
+    const FieldWindow result =
+        field_in_memory(op, window, offset & 7, width, offset, cpu->d[s.reg], cpu->sr & 0x1F);
+    set_ccr(cpu, result.ccr);
+    if (op == FieldOp::Extu || op == FieldOp::Exts || op == FieldOp::Ffo) {
+        cpu->d[s.reg] = result.result;
+    }
+    return result.window;
+}
+
 // The bit field group on a data register. The opcode names the operation and
 // the register that holds the field; the extension word names the result or
 // inserted register and where the offset and width come from.
 u32 helper_bitfield_reg(CpuState* cpu, u32 opcode, u32 spec) {
     const FieldSpec s = field_spec(static_cast<u16>(spec));
-    const u32 offset = s.offset_in_reg ? cpu->d[s.offset] : s.offset;
-    u32 width = s.width_in_reg ? cpu->d[s.width] & 31 : s.width;
-    if (width == 0) {
-        width = 32;
-    }
+    u32 offset = 0;
+    u32 width = 0;
+    field_extent(*cpu, s, offset, width);
     const FieldOp op = field_op_of(static_cast<u16>(opcode));
     const u32 reg = opcode & 7;
     const FieldResult result =
@@ -1744,16 +1770,109 @@ private:
         write_mem(Size::Byte);
     }
 
-    // The bit field group: a data register field here, a memory field still
-    // ending the run as an illegal instruction.
-    bool bit_field(const Insn& in) {
-        if (in.dst.mode != Mode::Dn) {
-            return stop(ExitReason::Illegal, pc_, 4);
+    void bit_field(const Insn& in) {
+        if (in.dst.mode == Mode::Dn) {
+            e_.mov_ri(RSI, in.opcode, 32);
+            e_.mov_ri(RDX, in.extra[0], 32);
+            call_helper(helper_address(helper_bitfield_reg));
+            return;
         }
-        e_.mov_ri(RSI, in.opcode, 32);
-        e_.mov_ri(RDX, in.extra[0], 32);
-        call_helper(helper_address(helper_bitfield_reg));
-        return false;
+        memory_bit_field(in);
+    }
+
+    // R11D = the bytes a field reaches, 1 to 5, when a register has a say in
+    // it. Clobbers RCX.
+    void field_bytes(const FieldSpec& s) {
+        if (s.offset_in_reg) {
+            e_.mov_load(R11, RBX, dreg(s.offset), 32);
+            e_.alu_ri(Alu::And, R11, 7, 32);
+        } else {
+            e_.mov_ri(R11, s.offset & 7, 32);
+        }
+        if (s.width_in_reg) {
+            // The low five bits, with 0 for 32.
+            e_.mov_load(RCX, RBX, dreg(s.width), 32);
+            e_.alu_ri(Alu::Sub, RCX, 1, 32);
+            e_.alu_ri(Alu::And, RCX, 31, 32);
+            e_.alu_ri(Alu::Add, RCX, 1, 32);
+            e_.alu_rr(Alu::Add, R11, RCX, 32);
+        } else {
+            e_.alu_ri(Alu::Add, R11, s.width == 0 ? 32 : s.width, 32);
+        }
+        e_.alu_ri(Alu::Add, R11, 7, 32);
+        e_.shift_i(Shift::Shr, R11, 3, 32);
+    }
+
+    // A field in memory. Its bytes are gathered into R10, the helper changes
+    // them there, and an instruction that writes puts them back; R14 keeps
+    // the first one's address. The read and the write are separate accesses,
+    // as on a 68020.
+    void memory_bit_field(const Insn& in) {
+        const FieldSpec s = field_spec(in.extra[0]);
+        const bool fixed = !s.offset_in_reg && !s.width_in_reg;
+        const u32 count = ((s.offset & 7) + (s.width == 0 ? 32 : s.width) + 7) >> 3;
+
+        address(in.dst, Size::Byte, dst_pc_);
+        if (s.offset_in_reg) {
+            // The offset is signed and may reach either way.
+            e_.mov_load(RCX, RBX, dreg(s.offset), 32);
+            e_.shift_i(Shift::Sar, RCX, 3, 32);
+            e_.alu_rr(Alu::Add, R8, RCX, 32);
+        } else {
+            add_r8(s.offset >> 3);
+        }
+        e_.mov_rr(R14, R8, 32);
+        fault_pc();  // ahead of the accesses, some of which may be skipped
+        if (!fixed) {
+            field_bytes(s);
+        }
+
+        // Runs access for each byte of the field, with its address in R8D.
+        auto each_byte = [&](auto access) {
+            for (u32 i = 0; i < (fixed ? count : 5u); ++i) {
+                usize past = 0;
+                if (!fixed && i != 0) {
+                    e_.alu_ri(Alu::Cmp, R11, i, 32);
+                    past = e_.jcc_rel32(Cc::BE);
+                }
+                access(32 - 8 * i);
+                if (past != 0) {
+                    e_.patch(past);
+                }
+                add_r8(1);
+            }
+        };
+
+        e_.alu_rr(Alu::Xor, R10, R10, 32);
+        each_byte([&](u32 shift) {
+            read_mem(Size::Byte);
+            if (shift != 0) {
+                e_.shift_i(Shift::Shl, RAX, static_cast<u8>(shift), 64);
+            }
+            e_.alu_rr(Alu::Or, R10, RAX, 64);
+        });
+        e_.mov_rr(RSI, R10, 64);
+        e_.mov_ri(RDX, in.opcode, 32);
+        e_.mov_ri(RCX, in.extra[0], 32);
+        call_helper(helper_address(helper_bitfield_mem));
+
+        const FieldOp op = field_op_of(in.opcode);
+        if (op == FieldOp::Tst || op == FieldOp::Extu || op == FieldOp::Exts ||
+            op == FieldOp::Ffo) {
+            return;
+        }
+        e_.mov_rr(R10, RAX, 64);
+        e_.mov_rr(R8, R14, 32);
+        if (!fixed) {
+            field_bytes(s);  // the registers are as they were
+        }
+        each_byte([&](u32 shift) {
+            e_.mov_rr(RAX, R10, 64);
+            if (shift != 0) {
+                e_.shift_i(Shift::Shr, RAX, static_cast<u8>(shift), 64);
+            }
+            write_mem(Size::Byte);
+        });
     }
 
     // MOVEP: every other byte from the address on, high byte first.
@@ -2097,7 +2216,8 @@ bool Translator::insn(const Insn& in, u32 pc) {
     case Op::BFFFO:
     case Op::BFSET:
     case Op::BFINS:
-        return bit_field(in);
+        bit_field(in);
+        return false;
     case Op::TAS:
         test_and_set(in);
         return false;
