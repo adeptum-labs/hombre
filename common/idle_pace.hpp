@@ -30,9 +30,11 @@ namespace hombre {
 // When the boot processor may let its tick come kIdleTickUs apart: every
 // task waits on every processor, no program has the display, the sound or
 // its interrupts, the system monitor is closed, no input came for a while
-// and no key is held, and no timer comes due before the slow tick.
+// and no key is held, the network has been still for a while, and no timer
+// comes due before the slow tick.
 inline constexpr u64 kIdleTickUs = 10000;
 inline constexpr u64 kInputQuietUs = 500000;
+inline constexpr u64 kNetworkQuietUs = 500000;
 
 struct IdleQuiet {
     bool all_cores_idle;
@@ -44,11 +46,13 @@ struct IdleQuiet {
     u64 now_us;
     u64 last_input_us;
     u64 next_deadline_us;   // ~0 for none
+    u64 last_network_us;    // 0 for none yet
 };
 
 constexpr bool boot_tick_may_slow(const IdleQuiet& q) {
     return q.all_cores_idle && !q.display_taken && !q.sound && !q.interrupts_owned &&
            !q.monitor_open && !q.keys_held && q.now_us - q.last_input_us >= kInputQuietUs &&
+           q.now_us - q.last_network_us >= kNetworkQuietUs &&
            (q.next_deadline_us == ~u64{0} || q.next_deadline_us > q.now_us + kIdleTickUs + 1000);
 }
 

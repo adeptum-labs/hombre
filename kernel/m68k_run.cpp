@@ -1507,6 +1507,7 @@ IdleQuiet idle_quiet(bool all_idle) {
     quiet.keys_held = usb_keys_held();
     // In this order, so that input the tick reads meanwhile is not after now.
     quiet.last_input_us = usb_input_last_us();
+    quiet.last_network_us = net_last_activity_us();
     quiet.now_us = clock_us();
     quiet.next_deadline_us = exec.next_deadline_us();
     return quiet;

@@ -30,16 +30,26 @@
 #include "page_alloc.hpp"
 
 // The kernel's side of the network: the card, the stack over it and what the
-// monitor asks of them. The boot CPU's timer tick drives everything, so the
+// monitor asks of them. The boot CPU's timer tick drives the stack, so the
 // network keeps going while the monitor holds the tasks and when a program
-// hangs.
+// hangs. Tasks on any processor reach it through the sockets, which take the
+// stack's lock.
 
 namespace hombre {
 
-// Finds the wired card, starts the stack in pages of its own and attaches the
-// card with the settings the boot stick holds. Normal context on the boot CPU,
-// once, after usb_volumes_find.
+// Starts the stack and the sockets in pages of their own. With a wired card it
+// attaches it with the settings the boot stick holds; without one the stack
+// has only its loopback interface. Normal context on the boot CPU, once, after
+// usb_volumes_find.
 void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio);
+
+// The sockets' side of the stack's lock. enter turns interrupts off and waits
+// for the lock; false, with nothing taken, once the stack has stopped.
+bool net_stack_enter(void* ctx);
+void net_stack_leave(void* ctx);
+
+// When frames or socket events last moved, in clock_us time; 0 for never.
+u64 net_last_activity_us();
 
 // Saves settings the tick has put in force since the last call. Normal context,
 // where nothing else is using the disks, as it waits for the boot stick.

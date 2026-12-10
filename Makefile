@@ -2016,7 +2016,7 @@ check-net: image image-bios $(TEST_DISK)
 	    "net: wired address 10.0.2.15/24 gateway 10.0.2.2 by DHCP" \
 	    "net: wired gateway 10.0.2.2 answers"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --absent "panic:" "net: no wired card" \
-	    "m68k: C:Version returned 0"
+	    "net: loopback only" "m68k: C:Version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --net --keys "f12 r y" --after "warm: restart" \
 	    --absent "panic:" "net: wired address 10.0.2.15/24 gateway 10.0.2.2 by DHCP"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --net --keys "$(NET_MANUAL_KEYS)" --absent "panic:" \

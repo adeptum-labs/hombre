@@ -29,7 +29,7 @@ using namespace hombre;
 namespace {
 
 IdleQuiet quiet() {
-    return IdleQuiet{true, false, false, false, false, false, 10000000, 0, ~u64{0}};
+    return IdleQuiet{true, false, false, false, false, false, 10000000, 0, ~u64{0}, 0};
 }
 
 void a_quiet_machine_may_slow_its_boot_tick() {
@@ -71,6 +71,14 @@ void input_keeps_the_tick_normal_for_half_a_second() {
     CHECK(boot_tick_may_slow(q));
 }
 
+void network_traffic_keeps_the_tick_normal_for_half_a_second() {
+    IdleQuiet q = quiet();
+    q.last_network_us = q.now_us - 499999;
+    CHECK(!boot_tick_may_slow(q));
+    q.last_network_us = q.now_us - 500000;
+    CHECK(boot_tick_may_slow(q));
+}
+
 void a_deadline_within_the_slow_tick_keeps_the_tick_normal() {
     IdleQuiet q = quiet();
     q.now_us = 10000000;
@@ -86,6 +94,7 @@ int main() {
     a_quiet_machine_may_slow_its_boot_tick();
     each_condition_alone_stops_the_slowing();
     input_keeps_the_tick_normal_for_half_a_second();
+    network_traffic_keeps_the_tick_normal_for_half_a_second();
     a_deadline_within_the_slow_tick_keeps_the_tick_normal();
     return check::finish("test_idle_pace");
 }
