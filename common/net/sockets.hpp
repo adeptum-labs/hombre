@@ -36,7 +36,10 @@ inline constexpr u32 kMaxSockets = 128;
 inline constexpr u32 kBufferBytes = 32768;
 inline constexpr u64 kPoolBytes = u64{kMaxSockets} * kBufferBytes;
 inline constexpr u32 kMaxBacklog = 16;
-inline constexpr u32 kMaxLookups = 8;
+// Lookups waiting for a server at once; a browser starts one for each of its
+// fetches. Each has a bit in Changes::lookups.
+inline constexpr u32 kMaxLookups = 32;
+static_assert(kMaxLookups <= 32);
 inline constexpr u32 kHeapReserveBytes = 262144;
 inline constexpr u32 kSendBudgetBytes = 1048576;
 // What closed sockets may still hold, waiting for their peers to take it.
