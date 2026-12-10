@@ -183,8 +183,11 @@ bool Bcm57xx::reset() {
     const u32 command = pci_read32(address_, kPciCommandOffset) & 0xFFFFu;
     const u32 low = pci_read32(address_, kBar0);
     const u32 high = pci_read32(address_, kBar1);
-    write(bcm::kMiscConfig, bcm::kMiscCoreReset | bcm::kMiscPrescaler |
-                                bcm::kMiscKeepPhyPowered | bcm::kMiscKeepPciExpress);
+    // A PCI Express part is told to keep its bus interface before the reset,
+    // not only along with it.
+    write(bcm::kMiscConfig, bcm::kMiscKeepPciExpress);
+    write(bcm::kMiscConfig,
+          bcm::kMiscCoreReset | bcm::kMiscKeepPhyPowered | bcm::kMiscKeepPciExpress);
     // The registers must not be read while the core resets.
     pause_for(kResetSettleUs);
     pci_write32(address_, kBar0, low);
@@ -197,6 +200,10 @@ bool Bcm57xx::reset() {
     }
     set_bits(bcm::kMemoryArbiter, bcm::kBlockEnable);
     write(bcm::kModeControl, bcm::kModeValue);
+    // The reset puts the timer prescaler back to its largest value.
+    write(bcm::kMiscConfig,
+          (read(bcm::kMiscConfig) & ~(bcm::kMiscPrescalerMask | bcm::kMiscCoreReset)) |
+              bcm::kMiscPrescaler);
 
     const u64 from = clock_us();
     const bool answered = io_wait(
@@ -339,7 +346,7 @@ bool Bcm57xx::start_engines() {
     if (!stop_block(bcm::kCoalescingMode)) {
         return false;
     }
-    // A status block after every frame, as the driver reads nothing else.
+    // The status block is written after every frame.
     write(bcm::kReceiveCoalescingTicks, 20);
     write(bcm::kSendCoalescingTicks, 20);
     write(bcm::kReceiveCoalescingFrames, 1);
@@ -521,8 +528,7 @@ bool Bcm57xx::transmit(const u8* frame, u32 bytes) {
     }
     // The controller is done with a buffer once its consumer index has
     // passed the descriptor.
-    const u32 consumer = __atomic_load_n(&status_->send_consumer_return_producer,
-                                         __ATOMIC_ACQUIRE) >> 16;
+    const u32 consumer = read(bcm::kSendConsumer) & (kSendEntries - 1);
     if (((send_producer_ - consumer) & (kSendEntries - 1)) >= kSendBuffers) {
         return false;
     }
@@ -547,8 +553,8 @@ u32 Bcm57xx::receive(u8* out, u32 capacity) {
     if (!ready_) {
         return 0;
     }
-    const u32 producer = __atomic_load_n(&status_->send_consumer_return_producer,
-                                         __ATOMIC_ACQUIRE) & (kReturnEntries - 1);
+    const u32 producer = read(bcm::kReturnProducer) & (kReturnEntries - 1);
+    barrier();
     while (return_consumer_ != producer) {
         const bcm::RxBd bd = return_ring_[return_consumer_];
         u32 buffer = 0;

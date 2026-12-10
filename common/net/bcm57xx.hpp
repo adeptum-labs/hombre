@@ -150,6 +150,10 @@ inline constexpr u32 kReceiveCoalescingFrames = 0x3C10;
 inline constexpr u32 kSendCoalescingFrames = 0x3C14;
 inline constexpr u32 kStatusAddressHigh = 0x3C38;
 inline constexpr u32 kStatusAddressLow = 0x3C3C;
+// The indices as the chip holds them now (PG tables 276 and 280). The status
+// block follows them only when coalescing writes it.
+inline constexpr u32 kReturnProducer = 0x3C80;
+inline constexpr u32 kSendConsumer = 0x3CC0;
 
 // Memory arbiter, buffer manager, DMA engines (PG tables 281 to 297).
 inline constexpr u32 kMemoryArbiter = 0x4000;
@@ -168,15 +172,12 @@ inline constexpr u32 kModeControl = 0x6800;
 inline constexpr u32 kModeSwapDescriptorWords = 1u << 2;
 inline constexpr u32 kModeSwapDataBytes = 1u << 4;
 inline constexpr u32 kModeSwapDataWords = 1u << 5;
-inline constexpr u32 kModeNoSendInterrupt = 1u << 13;
-inline constexpr u32 kModeNoReceiveInterrupt = 1u << 14;
 inline constexpr u32 kModeHostStackUp = 1u << 16;
 inline constexpr u32 kModeHostSendRings = 1u << 17;
 inline constexpr u32 kModeNoSendPseudoHeader = 1u << 20;
 inline constexpr u32 kModeNoReceivePseudoHeader = 1u << 23;
 inline constexpr u32 kModeValue = kModeSwapDescriptorWords | kModeSwapDataBytes |
-                                  kModeSwapDataWords | kModeNoSendInterrupt |
-                                  kModeNoReceiveInterrupt | kModeHostStackUp |
+                                  kModeSwapDataWords | kModeHostStackUp |
                                   kModeHostSendRings | kModeNoSendPseudoHeader |
                                   kModeNoReceivePseudoHeader;
 inline constexpr u32 kMiscConfig = 0x6804;
