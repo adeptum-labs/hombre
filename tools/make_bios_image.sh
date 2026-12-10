@@ -27,10 +27,17 @@
 # sectors from sector 32 (bios/layout.h), past the boot sector, the FSInfo
 # sector and their backups, and the kernel, when given, is KERNEL.ELF in its
 # root directory. Extra paths after it are copied into the root under their
-# base names.
+# base names. With --firmware, the WiFi firmware and its licence go from
+# that directory into /firmware.
 set -euo pipefail
 
-usage="usage: $0 <image> <stage1.bin> <stage2.bin> [KERNEL.ELF] [DISK...]"
+firmware=''
+if [[ ${1:-} == --firmware ]]; then
+    firmware=${2:?--firmware needs a directory}
+    shift 2
+fi
+
+usage="usage: $0 [--firmware <dir>] <image> <stage1.bin> <stage2.bin> [KERNEL.ELF] [DISK...]"
 [[ $# -ge 3 ]] || { echo "$usage" >&2; exit 2; }
 image=$1
 stage1=$2
@@ -69,6 +76,11 @@ fat="$image@@$partition_offset"
 mformat -i "$fat" -F -R "$reserved_sectors" -T "$partition_sectors" ::
 if [[ -n $kernel ]]; then
     mcopy -i "$fat" "$kernel" ::/KERNEL.ELF
+fi
+if [[ -n $firmware ]]; then
+    mmd -i "$fat" ::/firmware
+    mcopy -i "$fat" "$firmware/iwlwifi-4965-2.ucode" \
+        "$firmware/LICENCE.iwlwifi_firmware" ::/firmware/
 fi
 for disk in "$@"; do
     mcopy -i "$fat" "$disk" "::/${disk##*/}"

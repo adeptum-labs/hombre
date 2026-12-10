@@ -390,8 +390,18 @@ $(LOADER): $(LOADER_OBJ)
 $(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) kernel/linker.ld
 	$(KLD) $(KLDFLAGS) $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) -o $@
 
-$(IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(DISKS_STAMP)
-	tools/make_image.sh $@ $(LOADER) $(KERNEL) $(DISKS)
+# The WiFi firmware is Intel's, shipped unmodified beside its licence.
+FIRMWARE_DIR := firmware/intel
+FIRMWARE_OK  := $(BUILD)/firmware.ok
+
+$(FIRMWARE_OK): $(FIRMWARE_DIR)/iwlwifi-4965-2.ucode \
+                $(FIRMWARE_DIR)/LICENCE.iwlwifi_firmware $(FIRMWARE_DIR)/SHA256SUMS
+	cd $(FIRMWARE_DIR) && sha256sum -c --quiet SHA256SUMS
+	@mkdir -p $(@D)
+	@touch $@
+
+$(IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(DISKS_STAMP) $(FIRMWARE_OK)
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) $@ $(LOADER) $(KERNEL) $(DISKS)
 
 $(STAGE1): $(BUILD)/bios/stage1.o
 	$(KLD) -m elf_i386 -Ttext=0x7C00 -e start --oformat binary $< -o $@
@@ -416,19 +426,24 @@ iso: $(IMAGE_ISO)
 $(IMAGE_ISO): $(IMAGE_BIOS) $(STAGE1_CD) $(IMAGE) tools/make_iso.sh
 	tools/make_iso.sh $@ $(IMAGE_BIOS) $(STAGE1_CD) $(IMAGE)
 
-$(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh $(DISKS_STAMP)
-	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL) $(DISKS)
+$(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh $(DISKS_STAMP) \
+               $(FIRMWARE_OK)
+	tools/make_bios_image.sh --firmware $(FIRMWARE_DIR) $@ $(STAGE1) $(STAGE2) \
+		$(KERNEL) $(DISKS)
 
 # Both test disks as boot files, for the restart checks.
 WARM_IMAGE      := $(BUILD)/hombre-warm.img
 WARM_IMAGE_BIOS := $(BUILD)/hombre-warm-bios.img
 
-$(WARM_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(TEST_DISK) $(TEST_DISK2)
-	tools/make_image.sh $@ $(LOADER) $(KERNEL) $(TEST_DISK) $(TEST_DISK2)
+$(WARM_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(TEST_DISK) $(TEST_DISK2) \
+               $(FIRMWARE_OK)
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) $@ $(LOADER) $(KERNEL) \
+		$(TEST_DISK) $(TEST_DISK2)
 
 $(WARM_IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh $(TEST_DISK) \
-                    $(TEST_DISK2)
-	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2) $(KERNEL) $(TEST_DISK) $(TEST_DISK2)
+                    $(TEST_DISK2) $(FIRMWARE_OK)
+	tools/make_bios_image.sh --firmware $(FIRMWARE_DIR) $@ $(STAGE1) $(STAGE2) \
+		$(KERNEL) $(TEST_DISK) $(TEST_DISK2)
 
 $(IMAGE_BIOS_NOKERN): $(STAGE1) $(STAGE2) tools/make_bios_image.sh
 	tools/make_bios_image.sh $@ $(STAGE1) $(STAGE2)
@@ -461,8 +476,10 @@ $$(FAULT$(1)_DIR)/kernel/mem.o: common/mem.cpp
 $$(FAULT$(1)_DIR)/KERNEL.ELF: $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) kernel/linker.ld
 	$$(KLD) $$(KLDFLAGS) $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) -o $$@
 
-$(BUILD)/hombre-fault$(1).img: $$(LOADER) $$(FAULT$(1)_DIR)/KERNEL.ELF tools/make_image.sh
-	tools/make_image.sh $$@ $$(LOADER) $$(FAULT$(1)_DIR)/KERNEL.ELF
+$(BUILD)/hombre-fault$(1).img: $$(LOADER) $$(FAULT$(1)_DIR)/KERNEL.ELF tools/make_image.sh \
+        $$(FIRMWARE_OK)
+	tools/make_image.sh --firmware $$(FIRMWARE_DIR) $$@ $$(LOADER) \
+		$$(FAULT$(1)_DIR)/KERNEL.ELF
 
 -include $$(FAULT$(1)_OBJ:.o=.d)
 endef

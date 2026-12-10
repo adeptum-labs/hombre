@@ -23,11 +23,18 @@
 # Builds a 64 MiB GPT disk image with one FAT32 EFI system partition that
 # holds the loader as the removable-media boot file and, when given, the
 # kernel as KERNEL.ELF in the root directory. Extra paths after it are
-# copied into the root under their base names.
+# copied into the root under their base names. With --firmware, the WiFi
+# firmware and its licence go from that directory into /firmware.
 set -euo pipefail
 
+firmware=''
+if [[ ${1:-} == --firmware ]]; then
+    firmware=${2:?--firmware needs a directory}
+    shift 2
+fi
+
 [[ $# -ge 2 ]] || {
-    echo "usage: $0 <image> <BOOTX64.EFI> [KERNEL.ELF] [DISK...]" >&2
+    echo "usage: $0 [--firmware <dir>] <image> <BOOTX64.EFI> [KERNEL.ELF] [DISK...]" >&2
     exit 2
 }
 image=$1
@@ -57,6 +64,11 @@ mmd -i "$fat" ::/EFI ::/EFI/BOOT
 mcopy -i "$fat" "$loader" ::/EFI/BOOT/BOOTX64.EFI
 if [[ -n $kernel ]]; then
     mcopy -i "$fat" "$kernel" ::/KERNEL.ELF
+fi
+if [[ -n $firmware ]]; then
+    mmd -i "$fat" ::/firmware
+    mcopy -i "$fat" "$firmware/iwlwifi-4965-2.ucode" \
+        "$firmware/LICENCE.iwlwifi_firmware" ::/firmware/
 fi
 for disk in "$@"; do
     mcopy -i "$fat" "$disk" "::/${disk##*/}"
