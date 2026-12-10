@@ -301,6 +301,12 @@ u32 usb_volumes_with_serial(u32 serial, UsbBootVolume& out) {
         }
         if (matches++ == 0) {
             out = UsbBootVolume{stick.cache, stick.window, entry->volume};
+            // A boot sector may claim more than its partition has; nothing
+            // past the partition is the volume's to write.
+            const u64 end = entry->volume.start_lba + entry->volume.sectors;
+            if (end < out.window.sectors) {
+                out.window.sectors = end;
+            }
             if (stick.writable) {
                 out.window.write = &write_cached;
             }

@@ -92,6 +92,7 @@ struct FatGeometry {
     u32 sector_bytes, sectors_per_cluster, fats, fat_start, fat_size;
     u32 root_start, root_sectors, root_entries, root_cluster, data_start, cluster_count;
     u32 fsinfo_sector;  // FAT32 BPB offset 48; 0 on FAT16 or when 0 or 0xFFFF
+    bool one_fat_active;  // FAT32 with mirroring off: the first FAT may be stale
     u64 partition_lba;
 };
 
@@ -256,6 +257,7 @@ public:
         data_start_ = static_cast<u32>(data_start);
         cluster_count_ = cluster_count;
         fsinfo_sector_ = fat16_ || fsinfo == 0 || fsinfo == 0xFFFF ? 0 : fsinfo;
+        one_fat_active_ = !fat16_ && (sector_[40] & 0x80) != 0;
         // Every cluster needs its entry in the FAT, past the two reserved
         // ones: two bytes on FAT16, four on FAT32.
         const u32 entry_bytes = fat16_ ? 2 : 4;
@@ -282,6 +284,7 @@ public:
         out.data_start = data_start_;
         out.cluster_count = cluster_count_;
         out.fsinfo_sector = fsinfo_sector_;
+        out.one_fat_active = one_fat_active_;
         out.partition_lba = start_;
         return out;
     }
@@ -974,6 +977,7 @@ private:
     u32 root_sectors_ = 0;
     u32 fat_sector_ = ~0u;
     u32 fsinfo_sector_ = 0;
+    bool one_fat_active_ = false;
     u32 serial_ = 0;
     u32 cached_first_cluster_ = 0;
     u32 cached_size_ = 0;

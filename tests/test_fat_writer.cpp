@@ -439,6 +439,46 @@ void refuses_what_it_cannot_do() {
     fsck_clean(full);
 }
 
+// With FAT mirroring off the first FAT need not be the one in use, so no
+// cluster it shows as free can be trusted.
+void refuses_a_volume_that_does_not_mirror_its_fats() {
+    make_volume("unmirrored.img", 64, 0, 1);
+    Disk disk{scratch + "/unmirrored.img"};
+    disk.poke(40, {0x81, 0x00});
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::Ok);
+    FatWriter writer;
+    Fat32File file;
+    CHECK_EQ(writer.create_file(reader, "HOMBRE.CFG", 16384, kDosDate, kDosTime, file),
+             FatWriteError::ReadOnly);
+    CHECK_EQ(disk.writes, 0u);
+}
+
+// Empty files in every slot of a FAT16 root: nothing new fits, and the
+// clusters taken for the attempt are given back.
+void a_full_root_loses_no_clusters() {
+    const std::string volume = make_fat16_volume("fullroot.img", 16, 4);
+    Disk disk{volume};
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::Ok);
+    const FatGeometry geometry = reader.geometry();
+    for (u32 i = 0; i < geometry.root_entries; ++i) {
+        char name[12];
+        std::snprintf(name, sizeof(name), "F%07u", i % 10000000);
+        std::vector<u8> entry(32, 0);
+        std::copy(name, name + 8, entry.begin());
+        std::copy_n("BIN", 3, entry.begin() + 8);
+        entry[11] = 0x20;
+        disk.poke(u64{geometry.partition_lba + geometry.root_start} * 512 + i * 32, entry);
+    }
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::Ok);
+    FatWriter writer;
+    Fat32File file;
+    CHECK_EQ(writer.create_file(reader, "HOMBRE.CFG", 16384, kDosDate, kDosTime, file),
+             FatWriteError::RootFull);
+    fsck_clean(volume);
+}
+
 void interrupted_create_never_leaves_a_broken_entry() {
     const std::string image = scratch + "/interrupted.img";
     make_volume("interrupted.img", 64, 0, 1);
@@ -504,6 +544,8 @@ int main() {
     finds_a_run_past_a_small_hole();
     sets_fsinfo_free_count_unknown();
     refuses_what_it_cannot_do();
+    refuses_a_volume_that_does_not_mirror_its_fats();
+    a_full_root_loses_no_clusters();
     interrupted_create_never_leaves_a_broken_entry();
     run("rm -f " + scratch + "/*.img " + scratch + "/payload " + scratch + "/mdir.txt " +
         scratch + "/mtype.bin " + scratch + "/type16.bin " + scratch + "/type4k.bin " +

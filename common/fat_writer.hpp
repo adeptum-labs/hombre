@@ -87,7 +87,7 @@ public:
         if (device.read == nullptr || geometry.cluster_count == 0) {
             return FatWriteError::NotMounted;
         }
-        if (device.write == nullptr) {
+        if (device.write == nullptr || geometry.one_fat_active) {
             return FatWriteError::ReadOnly;
         }
         char short_name[11];
@@ -123,6 +123,12 @@ public:
         }
         if (error == FatWriteError::Ok) {
             error = write_entry(device, geometry, short_name, first, bytes, dos_date, dos_time);
+            // A full root stays full: the clusters go back rather than being
+            // lost at every attempt.
+            if (error == FatWriteError::RootFull && clusters != 0 &&
+                write_chain(device, geometry, first, clusters, true) != FatWriteError::Ok) {
+                error = FatWriteError::WriteFailed;
+            }
         }
         reader.forget_cache();
         if (error == FatWriteError::Ok) {
@@ -140,7 +146,7 @@ public:
         if (device.read == nullptr || geometry.cluster_count == 0) {
             return FatWriteError::NotMounted;
         }
-        if (device.write == nullptr) {
+        if (device.write == nullptr || geometry.one_fat_active) {
             return FatWriteError::ReadOnly;
         }
         if (offset % geometry.sector_bytes != 0 || bytes % geometry.sector_bytes != 0 ||
@@ -256,10 +262,10 @@ private:
         return FatWriteError::Ok;
     }
 
-    // Writes the run's chain into every FAT copy, keeping the top four bits
-    // of each FAT32 entry.
+    // Writes the run's chain into every FAT copy, or with `release` marks its
+    // clusters free again, keeping the top four bits of each FAT32 entry.
     FatWriteError write_chain(const Fat32Device& device, const FatGeometry& geometry, u32 first,
-                              u32 clusters) {
+                              u32 clusters, bool release = false) {
         const u32 entry_bytes = geometry.fat16 ? 2 : 4;
         const u32 entries = geometry.sector_bytes / entry_bytes;
         const u32 last = first + clusters - 1;
@@ -276,11 +282,14 @@ private:
                 for (u32 cluster = begin; cluster < end; ++cluster) {
                     u8* entry = sector_ + (cluster % entries) * entry_bytes;
                     if (geometry.fat16) {
-                        const u16 next = cluster == last ? kFat16End
-                                                         : static_cast<u16>(cluster + 1);
+                        const u16 next = release           ? 0
+                                         : cluster == last ? kFat16End
+                                                           : static_cast<u16>(cluster + 1);
                         put16(entry, next);
                     } else {
-                        const u32 next = cluster == last ? kFat32End : cluster + 1;
+                        const u32 next = release           ? 0
+                                         : cluster == last ? kFat32End
+                                                           : cluster + 1;
                         put32(entry, (u32_at(entry) & 0xF0000000u) | next);
                     }
                 }
