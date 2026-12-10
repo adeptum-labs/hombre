@@ -51,7 +51,7 @@ constexpr const char* kGroups[] = {"harness", "ea_brief", "ea_full", "ea_indirec
                                    "misaligned", "bcc_long", "extb", "move_ccr",
                                    "tst_cmpi", "link_rtd", "chk_long", "trapcc",
                                    "mull", "divl", "bounds", "pack_unpk", "bf_reg", "bf_mem",
-                                   "cas", "cas2", "frames"};
+                                   "cas", "cas2", "movec_moves", "frames"};
 
 // Where the recorded instructions lay.
 constexpr u32 kAt = 0x10000;

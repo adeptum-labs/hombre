@@ -79,19 +79,25 @@
 //
 // SR is plain data and there is one A7. The S bit only decides whether
 // the privileged instructions run: with S clear MOVE to SR, ANDI/ORI/EORI
-// to SR, MOVE USP, RESET, STOP and RTE end the run with Privilege. With S
-// set the SR writes write SR (only the bits the processor has) and MOVE USP
-// moves between An and cpu.usp, which A7 never sees, unless cpu.banked
-// is set: then an SR write or RTE that clears S keeps A7 in cpu.ssp and
-// takes A7 from cpu.usp (m68k_cpu.hpp). RESET and STOP mean nothing while
-// exceptions are not delivered and end the run with Unimplemented. MOVE
-// from SR is not privileged on the 68000, and stays so for the 68020, as
-// programs written for the former use it in user mode.
+// to SR, MOVE USP, MOVEC, MOVES, RESET, STOP and RTE end the run with
+// Privilege. With S set the SR writes write SR (only the bits the processor
+// has) and MOVE USP moves between An and cpu.usp, which A7 never sees,
+// unless cpu.banked is set: then an SR write or RTE that clears S keeps A7
+// in cpu.ssp and takes A7 from cpu.usp (m68k_cpu.hpp). RESET and STOP mean
+// nothing while exceptions are not delivered and end the run with
+// Unimplemented. MOVE from SR is not privileged on the 68000, and stays so
+// for the 68020, as programs written for the former use it in user mode.
 //
 // RTE takes the 6-byte frame of a 68000. Under a 68020 it reads the format
 // and vector word at A7 + 6 first and takes the format 0 frame of 8 bytes
 // or the format 2 frame of 12 bytes; any other format ends the run with
 // Illegal, vector 14, at the RTE, and nothing popped.
+//
+// MOVEC moves between a general register and one of the machine's control
+// registers (control()); a MOVEC to CACR that sets C or CE drops every
+// translated block before the next one runs, since the program may have
+// changed code the code watch did not see. MOVES moves between a register
+// and memory with the function codes ignored and the flags unchanged.
 //
 // The code region is one set of pages seen through two views: generated
 // code is written through `write` and run from `exec`. When it is full, or
@@ -412,6 +418,11 @@ public:
     // memory: if they reach translated code, every block is dropped before
     // the next one runs. May be called from a native or a hardware hook.
     void memory_written(u32 address, u32 bytes);
+
+    // Drops every translation before the next block runs, as a cache clear
+    // asks: a program may have changed code behind the code watch's back.
+    // MOVEC to CACR calls it with C or CE set.
+    void cache_cleared();
 
     // The hardware changed in a way no time given by the hardware hooks
     // foretold: an input, a request or enable another processor or the copper

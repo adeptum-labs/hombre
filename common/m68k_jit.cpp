@@ -1029,6 +1029,60 @@ u32 helper_bitfield_reg(CpuState* cpu, u32 opcode, u32 spec) {
     return 0;
 }
 
+// MOVEC: moves between the general register spec_dir names and a control
+// register. Bit 16 of spec_dir, the low bit of the opcode, is set when the
+// general register goes to the control register. SFC and DFC keep three
+// bits, CACR its E and F bits, and a CACR write that asks for a clear drops
+// the translations.
+u32 helper_movec(CpuState* cpu, Jit* jit, u32 spec_dir) {
+    const ControlSpec spec = control_spec(static_cast<u16>(spec_dir));
+    u32& general = spec.address ? cpu->a[spec.reg] : cpu->d[spec.reg];
+    const bool to_control = (spec_dir & 0x10000) != 0;
+    ControlRegs& control = jit->control();
+    auto move = [&](u32& reg) {
+        if (to_control) {
+            __atomic_store_n(&reg, general, __ATOMIC_RELAXED);
+        } else {
+            general = reg;
+        }
+    };
+    switch (spec.control) {
+    case 0x000:
+    case 0x001: {
+        u32& reg = spec.control == 0x000 ? control.sfc : control.dfc;
+        if (to_control) {
+            __atomic_store_n(&reg, general & 7, __ATOMIC_RELAXED);
+        } else {
+            general = reg;
+        }
+        break;
+    }
+    case 0x002:
+        if (to_control) {
+            __atomic_store_n(&control.cacr, general & 3, __ATOMIC_RELAXED);
+            if ((general & 0x0C) != 0) {
+                jit->cache_cleared();
+            }
+        } else {
+            general = control.cacr & 3;
+        }
+        break;
+    case 0x800:
+        if (to_control) {
+            cpu->usp = general;
+        } else {
+            general = cpu->usp;
+        }
+        break;
+    case 0x801: move(control.vbr); break;
+    case 0x802: move(control.caar); break;
+    case 0x803: move(control.msp); break;
+    case 0x804: move(control.isp); break;
+    default: break;
+    }
+    return 0;
+}
+
 // --- one instruction --------------------------------------------------
 
 // Emits the code of one instruction at a time into a block.
@@ -2417,6 +2471,33 @@ bool Translator::insn(const Insn& in, u32 pc) {
             e_.mov_store(RBX, areg(in.dst.reg), RAX, 32);
         }
         return false;
+    case Op::MOVEC:
+        require_supervisor();
+        e_.mov_ri(RSI, reinterpret_cast<u64>(jit_), 64);
+        e_.mov_ri(RDX, in.extra[0] | ((in.opcode & 1u) << 16), 32);
+        call_helper(helper_address(helper_movec));
+        end_at(next_);
+        return true;
+    case Op::MOVES: {
+        require_supervisor();
+        const RegSpec spec = reg_spec(in.extra[0]);
+        const i32 reg = spec.address ? areg(spec.reg) : dreg(spec.reg);
+        if (spec.flag) {
+            e_.mov_load(RSI, RBX, reg, 32);
+            write(in.dst, in.size, RSI, dst_pc_, false);
+        } else {
+            read(in.dst, in.size, RSI, dst_pc_);
+            if (spec.address) {
+                if (in.size != Size::Long) {
+                    e_.movsx(RSI, RSI, bits_of(in.size));
+                }
+                e_.mov_store(RBX, reg, RSI, 32);
+            } else {
+                e_.mov_store(RBX, reg, RSI, bits_of(in.size));
+            }
+        }
+        return false;
+    }
     case Op::TRAP:
         return stop(ExitReason::Trap, next_, 32 + in.count);
     case Op::TRAPcc: {
@@ -2658,6 +2739,11 @@ void Jit::memory_written(u32 address, u32 bytes) {
         __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
         wake_idlers();
     }
+}
+
+void Jit::cache_cleared() {
+    __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
+    wake_idlers();
 }
 
 void Jit::wake_idlers() {

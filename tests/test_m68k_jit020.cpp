@@ -891,6 +891,114 @@ void register_bit_fields() {
     }
 }
 
+void movec_vbr_round_trip() {
+    Rig020 r;
+    r.program(kCode, {0x4E7B, 0x9801, 0x4E7A, 0x0801});  // movec a1,vbr; movec vbr,d0
+    r.cpu().a[1] = 0x9000;
+    r.cpu().sr = 0x2000;
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(g_jit020.control().vbr, 0x9000u);
+    CHECK_EQ(r.cpu().d[0], 0x9000u);
+}
+
+void movec_masks_sfc_and_cacr() {
+    {
+        Rig020 r;
+        r.program(kCode, {0x4E7B, 0x1000, 0x4E7A, 0x2000});  // movec d1,sfc; movec sfc,d2
+        r.cpu().d[1] = 0xFF;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[2], 7u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4E7B, 0x1002, 0x4E7A, 0x7002});  // movec d1,cacr; movec cacr,d7
+        r.cpu().d[1] = 0x0F;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(g_jit020.control().cacr, 3u);
+        CHECK_EQ(r.cpu().d[7], 3u);
+    }
+}
+
+void movec_usp() {
+    Rig020 r;
+    r.program(kCode, {0x4E7B, 0x8800});  // movec a0,usp
+    r.cpu().a[0] = 0x12345678;
+    r.cpu().sr = 0x2000;
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().usp, 0x12345678u);
+}
+
+void a_cacr_clear_runs_rewritten_code() {
+    Rig020 r;
+    r.program(0x20000, {0x7001});  // moveq #1,d0
+    CHECK_EQ(r.go(0x20000), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 1u);
+
+    r.put16(0x20000, 0x7002);  // moveq #2,d0
+
+    // The old translation still runs.
+    r.code(kCode, {0x7208, 0x4EF9, 0x0002, 0x0000});  // moveq #8,d1; jmp $20000
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 1u);
+
+    // CACR's clear drops it, so the new translation runs.
+    r.code(kCode + 0x100, {0x7208, 0x4E7B, 0x1002, 0x4EF9, 0x0002, 0x0000});
+    r.cpu().sr = 0x2000;
+    CHECK_EQ(r.go(kCode + 0x100), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 2u);
+}
+
+void movec_and_moves_need_supervisor() {
+    {
+        Rig020 r;
+        r.program(kCode, {0x4E7A, 0x0801});  // movec vbr,d0
+        CHECK_EQ(r.go(), ExitReason::Privilege);
+        CHECK_EQ(r.cpu().trap_number, 8u);
+        CHECK_EQ(r.cpu().pc, kCode);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x0E90, 0x1000});  // moves.l (a0),d1
+        CHECK_EQ(r.go(), ExitReason::Privilege);
+        CHECK_EQ(r.cpu().trap_number, 8u);
+        CHECK_EQ(r.cpu().pc, kCode);
+    }
+}
+
+void moves_moves_without_flags() {
+    {
+        Rig020 r;
+        r.program(kCode, {0x0E90, 0x1000});  // moves.l (a0),d1
+        r.put32(kData, 0x11223344);
+        r.cpu().a[0] = kData;
+        r.cpu().sr = 0x2004;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[1], 0x11223344u);
+        CHECK_EQ(r.cpu().sr, 0x2004u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x0E59, 0x2800});  // moves.w d2,(a1)+
+        r.cpu().d[2] = 0xBEEF;
+        r.cpu().a[1] = 0x4100;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get16(0x4100), 0xBEEFu);
+        CHECK_EQ(r.cpu().a[1], 0x4102u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x0E10, 0xA000});  // moves.b (a0),a2
+        r.put8(kData, 0x80);
+        r.cpu().a[0] = kData;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().a[2], 0xFFFFFF80u);
+    }
+}
+
 }
 
 void memory_bit_fields() {
@@ -1132,5 +1240,11 @@ int main() {
     chk_long();
     multiply_and_divide_long();
     register_bit_fields();
+    movec_vbr_round_trip();
+    movec_masks_sfc_and_cacr();
+    movec_usp();
+    a_cacr_clear_runs_rewritten_code();
+    movec_and_moves_need_supervisor();
+    moves_moves_without_flags();
     return check::finish("test_m68k_jit020");
 }

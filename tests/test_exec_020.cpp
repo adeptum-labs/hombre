@@ -63,6 +63,17 @@ void supervisor_stacks_a_format_0_frame() {
     CHECK_EQ(r.cpu().a[7], kStack);
 }
 
+void supervisor_function_reads_the_vbr() {
+    Rig r(kFreeStart, CpuModel::M68020);
+    // MOVEC VBR,D0 ; RTE
+    r.code(kSub, {0x4E7A, 0x0801, 0x4E73});
+    r.cpu().a[5] = kSub;
+    r.cpu().d[0] = 0x55;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
 void a_trap_takes_a_format_0_frame_through_its_vector() {
     Rig r(kFreeStart, CpuModel::M68020);
     make_test_task(r);
@@ -178,6 +189,7 @@ void cache_control_clears_and_keeps_cacr() {
 int main() {
     attn_flags_report_a_68020();
     supervisor_stacks_a_format_0_frame();
+    supervisor_function_reads_the_vbr();
     a_trap_takes_a_format_0_frame_through_its_vector();
     a_chk_takes_a_format_2_frame();
     the_vbr_moves_the_vector_table();
