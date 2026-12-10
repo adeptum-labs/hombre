@@ -27,6 +27,7 @@
 // buttongclass, propgclass and strgclass.
 
 #include "gfx_rig.hpp"
+#include "libs/keymap_library.hpp"
 #include "libs/utility.hpp"
 
 #include <algorithm>
@@ -868,6 +869,235 @@ void a_strgclass_subclass_reaches_the_same_string_info() {
     bo.dispose_object(object);
 }
 
+// Raw key codes and the Shift qualifier.
+constexpr u16 kKeyA = 0x20;
+constexpr u16 kKeyB = 0x35;
+constexpr u16 kKeyC = 0x33;
+constexpr u16 kKeyX = 0x32;
+constexpr u16 kKey0 = 0x0A;
+constexpr u16 kKey2 = 0x02;
+constexpr u16 kKey4 = 0x04;
+constexpr u16 kKeyBackspace = 0x41;
+constexpr u16 kKeyReturn = 0x44;
+constexpr u16 kKeyTab = 0x42;
+constexpr u16 kKeyEsc = 0x45;
+constexpr u16 kKeyUp = 0x80;
+constexpr u16 kShift = 0x0001;
+
+// A key pressed and let go.
+void tap(GfxRig& r, u16 code, u16 qualifier = 0) {
+    r.intuition.raw_key(code, qualifier);
+    r.intuition.raw_key(code | kKeyUp, qualifier);
+}
+
+// What the window heard of a string gadget: its GADGETUPs with their
+// codes, its RAWKEYs, and the IDCMPUPDATE lists as tag and data pairs.
+struct Typed {
+    std::vector<u32> ups;
+    u32 raw_keys = 0;
+    std::vector<std::vector<std::pair<u32, u32>>> updates;
+};
+
+Typed typed(GfxRig& r, u32 window) {
+    const u32 port = r.get32(window + wd_UserPort);
+    Typed heard;
+    for (u32 msg = get_msg(r, port); msg != 0; msg = get_msg(r, port)) {
+        const u32 cls = r.get32(msg + im_Class);
+        if (cls == IDCMP_GADGETUP) {
+            heard.ups.push_back(r.get16(msg + im_Code));
+        } else if (cls == IDCMP_RAWKEY) {
+            ++heard.raw_keys;
+        } else if (cls == IDCMP_IDCMPUPDATE) {
+            std::vector<std::pair<u32, u32>> pairs;
+            u32 list = r.get32(msg + im_IAddress);
+            for (u32 i = 0; i < 8 && r.get32(list) != TAG_DONE; ++i, list += 8) {
+                pairs.emplace_back(r.get32(list), r.get32(list + 4));
+            }
+            heard.updates.push_back(pairs);
+        }
+        reply_msg(r, msg);
+    }
+    return heard;
+}
+
+u32 make_string(GfxRig& r, i32 top, u32 id, std::initializer_list<std::pair<u32, u32>> more) {
+    std::vector<std::pair<u32, u32>> tags = {
+        {GA_Left, 20},  {GA_Top, static_cast<u32>(top)}, {GA_Width, 100},
+        {GA_Height, 12}, {GA_ID, id},                    {GA_RelVerify, 1},
+        {ICA_TARGET, ICTARGET_IDCMP}};
+    tags.insert(tags.end(), more.begin(), more.end());
+    tags.emplace_back(TAG_DONE, 0);
+    r.str(kBuffer, "strgclass");
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = kTagList;
+    for (usize i = 0; i < tags.size(); ++i) {
+        r.put32(kTagList + i * 8, tags[i].first);
+        r.put32(kTagList + i * 8 + 4, tags[i].second);
+    }
+    const u32 gadget = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(gadget != 0);
+    return gadget;
+}
+
+std::string text_of(GfxRig& r, u32 gadget) {
+    return r.read_str(r.get32(r.get32(gadget + gg_SpecialInfo) + si_Buffer));
+}
+
+// A click puts the strgclass gadget in charge of the keys: they edit its
+// text and go to no window as RAWKEY. Return ends the editing with a
+// GADGETUP and tells the targets the text.
+void strgclass_edits_its_text_with_keys() {
+    GfxRig r;
+    KeymapLibrary keymaps;
+    CHECK(keymaps.init(r.machine, r.exec));
+    r.intuition.set_keymap_library(&keymaps);
+    const u32 window = open_window(r, IDCMP_IDCMPUPDATE | IDCMP_GADGETUP | IDCMP_RAWKEY);
+    const u32 gadget = make_string(r, 20, 7, {{STRINGA_MaxChars, 20},
+                                              {STRINGA_Pens, 0x0302}});
+    const u32 extend = r.get32(r.get32(gadget + gg_SpecialInfo) + si_Extension);
+    // The text pen, then the background's.
+    CHECK_EQ(r.get8(extend + sex_Pens), 2u);
+    CHECK_EQ(r.get8(extend + sex_Pens + 1), 3u);
+    add_gadget(r, window, gadget);
+
+    r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+    r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+    CHECK(r.intuition.gadget_has_keys());
+    tap(r, kKeyA);
+    tap(r, kKeyB);
+    tap(r, kKeyBackspace);
+    tap(r, kKeyC);
+    CHECK(text_of(r, gadget) == "ac");
+    Typed heard = typed(r, window);
+    CHECK_EQ(heard.raw_keys, 0u);
+    CHECK(heard.ups.empty());
+    CHECK(heard.updates.empty());
+
+    r.intuition.raw_key(kKeyReturn, 0);
+    CHECK(!r.intuition.gadget_has_keys());
+    CHECK(text_of(r, gadget) == "ac");
+    heard = typed(r, window);
+    CHECK_EQ(heard.raw_keys, 0u);
+    CHECK(heard.ups == std::vector<u32>{0x0D});
+    CHECK_EQ(heard.updates.size(), 1u);
+    if (heard.updates.size() == 1) {
+        const auto& pairs = heard.updates[0];
+        CHECK(std::find(pairs.begin(), pairs.end(), std::make_pair(GA_ID, 7u)) != pairs.end());
+        CHECK(std::find(pairs.begin(), pairs.end(),
+                        std::make_pair(STRINGA_TextVal, r.get32(r.get32(gadget + gg_SpecialInfo) +
+                                                                si_Buffer))) != pairs.end());
+    }
+
+    // The keys go to the window again, the release of Return first.
+    r.intuition.raw_key(kKeyReturn | kKeyUp, 0);
+    tap(r, kKeyA);
+    CHECK_EQ(typed(r, window).raw_keys, 3u);
+    CHECK(text_of(r, gadget) == "ac");
+}
+
+// ActivateGadget puts the cursor at the end of the text. An integer
+// gadget ends with its number as the text shows it, without the zeros
+// in front.
+void an_integer_strgclass_ends_with_its_number() {
+    GfxRig r;
+    KeymapLibrary keymaps;
+    CHECK(keymaps.init(r.machine, r.exec));
+    r.intuition.set_keymap_library(&keymaps);
+    const u32 window = open_window(r, IDCMP_IDCMPUPDATE | IDCMP_GADGETUP);
+    const u32 gadget = make_string(r, 20, 4, {{STRINGA_LongVal, 0}});
+    add_gadget(r, window, gadget);
+    r.cpu().a[0] = gadget;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    CHECK(r.result(Base::Intuition, intuition_lvo::ActivateGadget) != 0);
+    CHECK(r.intuition.gadget_has_keys());
+    tap(r, kKeyBackspace);
+    tap(r, kKey0);
+    tap(r, kKey0);
+    tap(r, kKey4);
+    tap(r, kKey2);
+    tap(r, kKeyA);  // no digit: left out
+    CHECK(text_of(r, gadget) == "0042");
+    tap(r, kKeyReturn);
+    CHECK(text_of(r, gadget) == "42");
+    const u32 si = r.get32(gadget + gg_SpecialInfo);
+    CHECK_EQ(r.get32(si + si_LongInt), 42u);
+    const Typed heard = typed(r, window);
+    CHECK(heard.ups == std::vector<u32>{0x0D});
+    CHECK_EQ(heard.updates.size(), 1u);
+    if (heard.updates.size() == 1) {
+        const auto& pairs = heard.updates[0];
+        CHECK(std::find(pairs.begin(), pairs.end(), std::make_pair(STRINGA_LongVal, 42u)) !=
+              pairs.end());
+    }
+}
+
+// Tab ends the editing and goes on to the next gadget of the tab cycle,
+// Shift-Tab back to the one before; Esc puts back the text it had, and a
+// click outside ends the editing for the click to go on, both without a
+// GADGETUP.
+void strgclass_tab_cycles_and_esc_and_clicks_end_it() {
+    GfxRig r;
+    KeymapLibrary keymaps;
+    CHECK(keymaps.init(r.machine, r.exec));
+    r.intuition.set_keymap_library(&keymaps);
+    const u32 window = open_window(r, IDCMP_IDCMPUPDATE | IDCMP_GADGETUP);
+    const u32 first = make_string(r, 20, 1, {{GA_TabCycle, 1}});
+    const u32 skipped = make_string(r, 40, 2, {});
+    const u32 second = make_string(r, 60, 3, {{GA_TabCycle, 1}});
+    CHECK((r.get16(first + gg_Flags) & GFLG_TABCYCLE) != 0);
+    add_gadget(r, window, first);
+    add_gadget(r, window, skipped);
+    add_gadget(r, window, second);
+
+    r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+    r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+    tap(r, kKeyA);
+    tap(r, kKeyTab);
+    Typed heard = typed(r, window);
+    CHECK(heard.ups == std::vector<u32>{0x09});
+    CHECK(r.intuition.gadget_has_keys());
+    tap(r, kKeyB);
+    CHECK(text_of(r, first) == "a");
+    CHECK(text_of(r, skipped).empty());
+    CHECK(text_of(r, second) == "b");
+
+    // Back to the first, the cursor at the end of its text.
+    tap(r, kKeyTab, kShift);
+    tap(r, kKeyC);
+    CHECK(text_of(r, first) == "ac");
+    CHECK(text_of(r, second) == "b");
+
+    // Esc: the text it had when the editing began.
+    tap(r, kKeyX);
+    CHECK(text_of(r, first) == "acx");
+    tap(r, kKeyEsc);
+    CHECK(!r.intuition.gadget_has_keys());
+    CHECK(text_of(r, first) == "a");
+    // Only Shift-Tab was heard.
+    heard = typed(r, window);
+    CHECK(heard.ups == std::vector<u32>{0x09});
+    CHECK_EQ(heard.updates.size(), 1u);
+
+    // A click on the second while the first is edited: the first ends as
+    // it is, unheard, and the second is edited.
+    r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+    r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+    tap(r, kKeyB);
+    r.intuition.pointer_event(75, 115, 1, 1, 0, true);
+    r.intuition.pointer_event(75, 115, 0, 0, 1, false);
+    CHECK(r.intuition.gadget_has_keys());
+    heard = typed(r, window);
+    CHECK(heard.ups.empty());
+    CHECK(heard.updates.empty());
+    tap(r, kKeyC);
+    CHECK(text_of(r, first).size() == 2u);
+    CHECK(text_of(r, second).find('c') != std::string::npos);
+    tap(r, kKeyReturn);
+    CHECK(typed(r, window).ups == std::vector<u32>{0x0D});
+}
+
 // The index of the first method of seen equal to method from at on, or
 // the count when there is none.
 usize first_of(const Seen& seen, u32 method, usize from = 0) {
@@ -1571,6 +1801,9 @@ int main() {
     strgclass_keeps_its_string_info_and_attributes();
     strgclass_owns_only_the_buffers_it_makes();
     a_strgclass_subclass_reaches_the_same_string_info();
+    strgclass_edits_its_text_with_keys();
+    an_integer_strgclass_ends_with_its_number();
+    strgclass_tab_cycles_and_esc_and_clicks_end_it();
     a_gadget_is_laid_out_before_it_is_drawn_and_once_per_resize();
     a_68000_model_subclass_sees_the_loop_during_a_broadcast();
     a_native_class_over_a_68000_superclass();

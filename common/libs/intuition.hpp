@@ -380,6 +380,9 @@ public:
     // and a decoded key byte for it (CSI sequences for the cursor keys).
     // helper: reads state
     bool string_active() const { return string_.gadget != 0; }
+    // An active BOOPSI gadget takes the keyboard too, as raw key events.
+    // helper: reads state
+    bool gadget_has_keys() const { return custom_.gadget != 0; }
     // helper: feeds input
     void string_key(u8 byte);
     // Makes the string gadget of the window the one being edited.
@@ -1425,15 +1428,36 @@ private:
     bool hit_bool_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     void draw_custom_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);
     void draw_string_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);
+    // How a string gadget's text is drawn: the box it shows in, its font
+    // and pens, whether its background is filled and whether it shows the
+    // cursor.
+    struct StringLook {
+        Rect box;
+        u32 font;
+        u8 text_pen;
+        u8 back_pen;
+        bool fill;
+        bool editing;
+    };
+    void draw_string_text(native::Bus& b, u32 rp, u32 gadget, const StringLook& look);
     bool hit_string_gadget(native::Bus& b, u32 window, i32 x, i32 y);
+    void string_cursor_to(native::Bus& b, u32 gadget, u32 window, i32 x);
     void end_string(bool verify, u16 code);
     Rect string_text_box(native::Bus& b, u32 window, u32 gadget);
     // The font of a string gadget's text: its StringExtend's, else the one
     // its window's titles are in.
     u32 string_font(native::Bus& b, u32 window, u32 gadget) const;
+    static u32 string_extend(native::Bus& b, u32 gadget);
     bool hit_custom_gadget(native::Bus& b, u32 window, i32 x, i32 y);
-    void custom_input(native::Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 event_class);
+    // Makes the BOOPSI gadget the active one, as ActivateGadget does: its
+    // GM_GOACTIVE has no input event.
+    bool activate_custom(native::Bus& b, u32 window, u32 gadget);
+    // The input event to the active gadget, and what it answered.
+    u32 custom_input(native::Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 event_class);
     void custom_result(native::Bus& b, const ActiveCustom& c, u32 result);
+    // The next gadget of the window's tab cycle after from, or with back
+    // the one before it, becomes the active one.
+    void cycle_tab(native::Bus& b, u32 window, u32 from, bool back);
     // A method to the active gadget c; while one runs, drop_custom_gadget
     // only lets the gadget go and keeps its GadgetInfo and InputEvent for
     // the calls still using them.
@@ -1476,6 +1500,12 @@ private:
                             u32 value, bool allocate);
     // Gives back the string buffers the class made.
     void free_strg_buffers(native::Bus& b, u32 data);
+    // strgclass's box, drawing and editing.
+    Rect strg_box(native::Bus& b, u32 object, u32 info);
+    void strg_render(native::Bus& b, u32 object, u32 data, u32 info, u32 rp);
+    u32 strg_go_active(native::Bus& b, u32 object, u32 data, u32 msg);
+    u32 strg_handle_input(native::Bus& b, u32 object, u32 data, u32 msg);
+    void strg_go_inactive(native::Bus& b, u32 object, u32 data, u32 info);
     // The PGA_Top a moved knob gives, kept with the pots.
     void prop_top_from_pots(native::Bus& b, u32 data);
     // Tells the prop gadget's targets where its knob is.

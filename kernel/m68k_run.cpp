@@ -1183,8 +1183,12 @@ bool active_window_reads_keys() {
 
 // A typed byte of a key that is no Ctrl combination: a string gadget being
 // edited takes it, else the active console unless its window reads keys as
-// IDCMP messages.
+// IDCMP messages. An active BOOPSI gadget takes the raw key instead, so the
+// byte goes nowhere.
 void deliver_typed(Console& c, const u8* chars, usize count, bool window_reads_keys) {
+    if (intuition.gadget_has_keys()) {
+        return;
+    }
     if (intuition.string_active()) {
         for (usize k = 0; k < count; ++k) {
             intuition.string_key(chars[k]);
@@ -1284,7 +1288,8 @@ void input_event(void*, const InputEventData& e) {
             const usize count = raw_key_bytes(code, qualifier, seq);
             deliver_typed(c, seq, count, window_reads_keys);
         }
-        if (command || (window_reads_keys && !intuition.string_active())) {
+        if (command || intuition.gadget_has_keys() ||
+            (window_reads_keys && !intuition.string_active())) {
             intuition.raw_key(code, qualifier);
         }
         return;
@@ -1397,7 +1402,8 @@ void poll_keys() {
         } else if (!command) {
             deliver_typed(c, chars, count, window_reads_keys);
         }
-        const bool to_window = window_reads_keys && !intuition.string_active();
+        const bool to_window = intuition.gadget_has_keys() ||
+                               (window_reads_keys && !intuition.string_active());
         for (usize k = 0; k < event_count; ++k) {
             if (to_window || commands[k]) {
                 intuition.raw_key(events[k].code, events[k].qualifier);

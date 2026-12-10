@@ -95,6 +95,7 @@ constexpr u32 ie_Code = 6;
 constexpr u32 ie_Qualifier = 8;
 constexpr u32 kEventBytes = 24;  // the InputEvent, then the termination long
 constexpr u32 kTermination = 24;
+constexpr u32 IECLASS_RAWKEY = 1;
 constexpr u32 IECLASS_RAWMOUSE = 2;
 constexpr u32 IECLASS_TIMER = 6;
 constexpr u32 IECODE_LBUTTON = 0x68;
@@ -119,7 +120,7 @@ constexpr u8 lower_case(u8 c) {
 constexpr u32 kPropClassBytes = 44;
 
 // The instance data of strgclass, laid out with the class.
-constexpr u32 kStrgClassBytes = 88;
+constexpr u32 kStrgClassBytes = 92;
 
 // The instance data of frameiclass: its IA_FrameType and its flags.
 constexpr u32 frame_Type = 0;
@@ -8215,7 +8216,7 @@ void Intuition::pick_item(Bus& b, u32 window, const MenuPick& pick, u16 qualifie
 // The strip is read into the room of the open menus, which none are.
 bool Intuition::find_command(u16 code, u16 qualifier, MenuPick& pick) {
     if ((qualifier & IEQUALIFIER_RCOMMAND) == 0 || menu_.active || string_.gadget != 0 ||
-        keymaps_ == nullptr || !window_open(active_window_)) {
+        custom_.gadget != 0 || keymaps_ == nullptr || !window_open(active_window_)) {
         return false;
     }
     Bus b(*machine_);
@@ -9001,10 +9002,22 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
                 custom_input(b, x, y, IECODE_RBUTTON | IECODE_UP_PREFIX, held,
                              IECLASS_RAWMOUSE);
             }
-            if (custom_.gadget != 0 && (released & kMouseLeft) != 0) {
-                custom_input(b, x, y, IECODE_LBUTTON | IECODE_UP_PREFIX, 0, IECLASS_RAWMOUSE);
+            // A gadget that stays active once the button is up, as a string
+            // gadget does, gets the next press too. Ending with GMR_REUSE,
+            // it leaves the press to do what it does without it.
+            bool reuse = false;
+            if (custom_.gadget != 0 && (pressed & kMouseLeft) != 0) {
+                const u32 result = custom_input(b, x, y, IECODE_LBUTTON,
+                                                held | IEQUALIFIER_LEFTBUTTON, IECLASS_RAWMOUSE);
+                reuse = (result & ndk::GMR_REUSE) != 0 && custom_.gadget == 0;
             }
-            return;
+            if (!reuse) {
+                if (custom_.gadget != 0 && (released & kMouseLeft) != 0) {
+                    custom_input(b, x, y, IECODE_LBUTTON | IECODE_UP_PREFIX, 0,
+                                 IECLASS_RAWMOUSE);
+                }
+                return;
+            }
         }
     }
     // A drag owns the pointer: the window follows it and gets no mouse
@@ -10791,12 +10804,12 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
 
 // GM_HANDLEINPUT for the active BOOPSI gadget, with the pointer relative
 // to its box.
-void Intuition::custom_input(Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 event_class) {
+u32 Intuition::custom_input(Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 event_class) {
     const ActiveCustom c = custom_;
     const WindowView w = load_window(b, c.window);
     if (!w.ok) {
         drop_custom_gadget();
-        return;
+        return ndk::GMR_NOREUSE;
     }
     const Rect box = resolve_gadget_box(b, w, c.gadget);
     b.w8(c.event + ie_Class, event_class);
@@ -10804,7 +10817,9 @@ void Intuition::custom_input(Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 
     b.w16(c.event + ie_Qualifier, qualifier);
     const u32 msg[] = {ndk::GM_HANDLEINPUT, c.info, c.event, c.event + kTermination,
                        pack_point(x - w.left - box.x0, y - w.top - box.y0)};
-    custom_result(b, c, send_custom(c, msg, 5));
+    const u32 result = send_custom(c, msg, 5);
+    custom_result(b, c, result);
+    return result;
 }
 
 // What the active gadget c answered: GMR_MEACTIVE keeps the input; any
@@ -10826,6 +10841,85 @@ void Intuition::custom_result(Bus& b, const ActiveCustom& c, u32 result) {
     send_custom(c, msg, 3);
     if (custom_.gadget == c.gadget && custom_.info == c.info) {
         drop_custom_gadget();
+    }
+    if ((result & (ndk::GMR_NEXTACTIVE | ndk::GMR_PREVACTIVE)) != 0 && custom_.gadget == 0) {
+        cycle_tab(b, c.window, c.gadget, (result & ndk::GMR_PREVACTIVE) != 0);
+    }
+}
+
+bool Intuition::activate_custom(Bus& b, u32 window, u32 gadget) {
+    if (exec_ == nullptr || !window_open(window) || boopsi_.custom_dispatcher(gadget) == 0 ||
+        (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_DISABLED) != 0) {
+        return false;
+    }
+    if (custom_.gadget != 0) {
+        return custom_.gadget == gadget;
+    }
+    if (string_.gadget != 0) {
+        end_string(false, 0);
+    }
+    const u32 info = make_gadget_info(window);
+    if (info == 0) {
+        return false;
+    }
+    const u32 event = exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (event == 0) {
+        free_gadget_info(info);
+        return false;
+    }
+    custom_ = ActiveCustom{window, gadget, info, event};
+    const u32 go[] = {ndk::GM_GOACTIVE, info, 0, event + kTermination, 0};
+    const ActiveCustom active = custom_;
+    custom_result(b, active, send_custom(active, go, 5));
+    return custom_.gadget == gadget;
+}
+
+// The gadgets of the tab cycle are those with GFLG_TABCYCLE that are not
+// disabled, string gadgets and BOOPSI ones, in the order of the window's
+// list, the first following the last.
+void Intuition::cycle_tab(Bus& b, u32 window, u32 from, bool back) {
+    const WindowView w = load_window(b, window);
+    if (!w.ok || !window_open(window)) {
+        return;
+    }
+    std::vector<u32> cycle;
+    usize from_at = 0;
+    bool from_in = false;
+    u32 gadget = w.first_gadget;
+    for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+        const u32 flags = b.r16(gadget + ndk::gg_Flags);
+        const u32 type = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
+        const u32 next = b.r32(gadget + ndk::gg_NextGadget);
+        if (!b.ok()) {
+            return;
+        }
+        if (gadget == from) {
+            from_at = cycle.size();
+        }
+        const bool takes = (flags & ndk::GFLG_TABCYCLE) != 0 &&
+                           (flags & ndk::GFLG_DISABLED) == 0 &&
+                           ((type == ndk::GTYP_STRGADGET &&
+                             b.r32(gadget + ndk::gg_SpecialInfo) != 0) ||
+                            (type == ndk::GTYP_CUSTOMGADGET &&
+                             boopsi_.custom_dispatcher(gadget) != 0));
+        if (takes) {
+            from_in = from_in || gadget == from;
+            cycle.push_back(gadget);
+        }
+        gadget = next;
+    }
+    if (cycle.empty()) {
+        return;
+    }
+    const usize n = cycle.size();
+    const usize to = back ? (from_at + n - 1) % n : (from_at + (from_in ? 1 : 0)) % n;
+    if (cycle[to] == from) {
+        return;
+    }
+    if ((b.r16(cycle[to] + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK) == ndk::GTYP_STRGADGET) {
+        activate_string(cycle[to], window);
+    } else {
+        activate_custom(b, window, cycle[to]);
     }
 }
 
@@ -11663,17 +11757,26 @@ u32 Intuition::prop_dispatch(u32 cl, u32 object, u32 msg) {
 namespace {
 
 // strgclass's instance data: the StringInfo its SpecialInfo points at,
-// then its StringExtend, the buffers the class allocated and their sizes.
+// then its StringExtend, the buffers the class allocated and their sizes,
+// and what the gadget is doing.
 constexpr u32 strg_Info = 0;
 constexpr u32 strg_Extend = ndk::StringInfo_SIZEOF;
 constexpr u32 strg_Owned = strg_Extend + ndk::StringExtend_SIZEOF;
 constexpr u32 strg_BufferBytes = strg_Owned + 4;
 constexpr u32 strg_UndoBytes = strg_BufferBytes + 4;
 constexpr u32 strg_WorkBytes = strg_UndoBytes + 4;
-static_assert(kStrgClassBytes == strg_WorkBytes + 4);
+constexpr u32 strg_State = strg_WorkBytes + 4;
+static_assert(kStrgClassBytes == strg_State + 4);
 constexpr u32 kStrgOwnsBuffer = 1;
 constexpr u32 kStrgOwnsUndo = 2;
 constexpr u32 kStrgOwnsWork = 4;
+// strg_State: the gadget is being edited; the user ended the editing with
+// a key that keeps the text; STRINGA_Pens and STRINGA_ActivePens were
+// given, else the text is drawn in pen 1 on pen 0.
+constexpr u32 kStrgEditing = 1;
+constexpr u32 kStrgKept = 2;
+constexpr u32 kStrgPens = 4;
+constexpr u32 kStrgActivePens = 8;
 constexpr u32 kStrgDefaultMaxChars = 128;
 constexpr u32 kStrgLongMaxChars = 15;
 
@@ -11861,38 +11964,40 @@ u32 Intuition::set_strg_attrs(Bus& b, u32 gadget, u32 data, u32 tags, bool initi
             changed |= b.r32(extend + ndk::sex_Font) != value;
             b.w32(extend + ndk::sex_Font, value);
             break;
-        case ndk::STRINGA_Pens: {
-            const u32 pens = value & 0xFFFF;
-            changed |= b.r16(extend + ndk::sex_Pens) != pens;
-            b.w16(extend + ndk::sex_Pens, pens);
-            break;
-        }
+        case ndk::STRINGA_Pens:
         case ndk::STRINGA_ActivePens: {
-            const u32 pens = value & 0xFFFF;
-            changed |= b.r16(extend + ndk::sex_ActivePens) != pens;
-            b.w16(extend + ndk::sex_ActivePens, pens);
+            // The text pen is the low byte. The background pen is the next
+            // byte, as the StringExtend keeps them, or the upper word, as
+            // ReAction's string gadget packs them.
+            const u32 at = tag == ndk::STRINGA_Pens ? ndk::sex_Pens : ndk::sex_ActivePens;
+            const u32 text = value & 0xFF;
+            const u32 back = (value & 0xFF00) != 0 ? (value >> 8) & 0xFF : (value >> 16) & 0xFF;
+            changed |= b.r8(extend + at) != text || b.r8(extend + at + 1) != back;
+            b.w8(extend + at, text);
+            b.w8(extend + at + 1, back);
+            b.w32(data + strg_State,
+                  b.r32(data + strg_State) |
+                      (tag == ndk::STRINGA_Pens ? kStrgPens : kStrgActivePens));
             break;
         }
         case ndk::STRINGA_EditHook:
             changed |= b.r32(extend + ndk::sex_EditHook) != value;
             b.w32(extend + ndk::sex_EditHook, value);
             break;
-        case ndk::STRINGA_EditModes: {
-            const u32 modes = value & 0xFFFF;
-            changed |= b.r16(extend + ndk::sex_InitialModes) != modes;
-            b.w16(extend + ndk::sex_InitialModes, modes);
+        case ndk::STRINGA_EditModes:
+            changed |= b.r32(extend + ndk::sex_InitialModes) != value;
+            b.w32(extend + ndk::sex_InitialModes, value);
             break;
-        }
         case ndk::STRINGA_ReplaceMode:
         case ndk::STRINGA_FixedFieldMode:
         case ndk::STRINGA_NoFilterMode: {
             const u32 bit = tag == ndk::STRINGA_ReplaceMode     ? ndk::SGM_REPLACE
                             : tag == ndk::STRINGA_FixedFieldMode ? ndk::SGM_FIXEDFIELD
                                                                  : ndk::SGM_NOFILTER;
-            const u32 modes = b.r16(extend + ndk::sex_InitialModes);
+            const u32 modes = b.r32(extend + ndk::sex_InitialModes);
             const u32 next = value != 0 ? modes | bit : modes & ~bit;
             changed |= modes != next;
-            b.w16(extend + ndk::sex_InitialModes, next);
+            b.w32(extend + ndk::sex_InitialModes, next);
             break;
         }
         case ndk::STRINGA_Justification: {
@@ -11904,11 +12009,11 @@ u32 Intuition::set_strg_attrs(Bus& b, u32 gadget, u32 data, u32 tags, bool initi
             break;
         }
         case ndk::STRINGA_ExitHelp: {
-            const u32 modes = b.r16(extend + ndk::sex_InitialModes);
+            const u32 modes = b.r32(extend + ndk::sex_InitialModes);
             const u32 next = value != 0 ? modes | ndk::SGM_EXITHELP
                                         : modes & ~ndk::SGM_EXITHELP;
             changed |= modes != next;
-            b.w16(extend + ndk::sex_InitialModes, next);
+            b.w32(extend + ndk::sex_InitialModes, next);
             break;
         }
         case ndk::STRINGA_TextVal: {
@@ -11957,8 +12062,8 @@ u32 Intuition::set_strg_attrs(Bus& b, u32 gadget, u32 data, u32 tags, bool initi
 
 // strgclass: Intuition's string gadget class. Its StringInfo and
 // StringExtend are the object's instance data, and the STRINGA_
-// attributes set its text, position and look; drawing and editing come
-// with the methods that use them.
+// attributes set its text, position and look. It draws and edits its text
+// as a string gadget of the old kind does.
 u32 Intuition::strg_dispatch(u32 cl, u32 object, u32 msg) {
     Bus b(*machine_);
     const u32 method = b.r32(msg);
@@ -12020,6 +12125,24 @@ u32 Intuition::strg_dispatch(u32 cl, u32 object, u32 msg) {
     case ndk::OM_DISPOSE:
         free_strg_buffers(b, data);
         return boopsi_.call_super(cl, object, msg);
+    case ndk::GM_RENDER:
+        strg_render(b, object, data, b.r32(msg + 4), b.r32(msg + 8));
+        return 0;
+    case ndk::GM_HITTEST: {
+        const i32 x = static_cast<i16>(b.r16(msg + 8));
+        const i32 y = static_cast<i16>(b.r16(msg + 10));
+        const Rect box = strg_box(b, object, b.r32(msg + 4));
+        return x >= 0 && y >= 0 && x <= box.x1 - box.x0 && y <= box.y1 - box.y0
+                   ? ndk::GMR_GADGETHIT
+                   : 0;
+    }
+    case ndk::GM_GOACTIVE:
+        return strg_go_active(b, object, data, msg);
+    case ndk::GM_HANDLEINPUT:
+        return strg_handle_input(b, object, data, msg);
+    case ndk::GM_GOINACTIVE:
+        strg_go_inactive(b, object, data, b.r32(msg + 4));
+        return 0;
     default:
         return boopsi_.call_super(cl, object, msg);
     }
@@ -12040,12 +12163,19 @@ Rect Intuition::string_text_box(Bus& b, u32 window, u32 gadget) {
 }
 
 u32 Intuition::string_font(Bus& b, u32 window, u32 gadget) const {
-    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
-    const u32 extend = (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_STRINGEXTEND) != 0 && si != 0
-                           ? b.r32(si + ndk::si_Extension)
-                           : 0;
+    const u32 extend = string_extend(b, gadget);
     const u32 own = extend != 0 ? b.r32(extend + ndk::sex_Font) : 0;
     return own != 0 && b.ok() ? own : window_metrics(window).font;
+}
+
+// A string gadget has a StringExtend when its Flags say GFLG_STRINGEXTEND
+// or its Activation GACT_STRINGEXTEND, which mean the same.
+u32 Intuition::string_extend(Bus& b, u32 gadget) {
+    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
+    const bool has = (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_STRINGEXTEND) != 0 ||
+                     (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_STRINGEXTEND) != 0;
+    const u32 extend = has && si != 0 ? b.r32(si + ndk::si_Extension) : 0;
+    return b.ok() ? extend : 0;
 }
 
 // The text from the display position on, and while it is being edited the
@@ -12065,11 +12195,18 @@ void Intuition::draw_string_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
         return;
     }
     const bool framed = gadtools_draws(b, window, rp, gadget);
-    const Rect box = string_text_box(b, window, gadget);
-    if (box.x1 < box.x0 || box.y1 < box.y0) {
+    draw_string_text(b, rp, gadget,
+                     StringLook{string_text_box(b, window, gadget), string_font(b, window, gadget),
+                                1, 0, !framed, string_.gadget == gadget});
+}
+
+void Intuition::draw_string_text(Bus& b, u32 rp, u32 gadget, const StringLook& look) {
+    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
+    const Rect box = look.box;
+    if (!b.ok() || rp == 0 || si == 0 || box.x1 < box.x0 || box.y1 < box.y0) {
         return;
     }
-    const u32 font = string_font(b, window, gadget);
+    const u32 font = look.font;
     const Graphics::FontMetrics cell = graphics_->font_metrics(font);
     const i32 width = box.x1 - box.x0 + 1;
     const u32 buffer = b.r32(si + ndk::si_Buffer);
@@ -12093,7 +12230,7 @@ void Intuition::draw_string_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
         return at < length ? span(at + 1) - span(at) : cell.x_size;
     };
     u32 length = load();
-    const bool editing = string_.gadget == gadget;
+    const bool editing = look.editing;
     if (editing && width >= cell.x_size) {
         // The display position moves until the cursor's cell is in view.
         if (pos < disp) {
@@ -12116,13 +12253,13 @@ void Intuition::draw_string_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
     const u32 cx = b.r16(rp + ndk::rp_cp_x);
     const u32 cy = b.r16(rp + ndk::rp_cp_y);
     const i32 top = box.y0 + (box.y1 - box.y0 + 1 - cell.y_size) / 2;
-    if (!framed) {
-        graphics_->set_pens(rp, 0, 0, ndk::JAM1);
+    if (look.fill) {
+        graphics_->set_pens(rp, look.back_pen, 0, ndk::JAM1);
         graphics_->rect_fill(rp, box.x0, box.y0, box.x1, box.y1);
     }
     const u32 shown = graphics_->text_fit(font, text, length, width);
     if (shown != 0 && b.ok()) {
-        graphics_->set_pens(rp, 1, 0, ndk::JAM1);
+        graphics_->set_pens(rp, look.text_pen, 0, ndk::JAM1);
         graphics_->move(rp, box.x0, top + cell.baseline);
         graphics_->plain_text_in(rp, font, text, shown);
     }
@@ -12159,6 +12296,9 @@ bool Intuition::activate_string_body(u32 gadget, u32 window) {
     Bus b(*machine_);
     const u32 type = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
     const u32 flags = b.r16(gadget + ndk::gg_Flags);
+    if (b.ok() && type == ndk::GTYP_CUSTOMGADGET) {
+        return activate_custom(b, window, gadget);
+    }
     if (!b.ok() || type != ndk::GTYP_STRGADGET || (flags & ndk::GFLG_DISABLED) != 0 ||
         b.r32(gadget + ndk::gg_SpecialInfo) == 0) {
         return false;
@@ -12198,21 +12338,8 @@ bool Intuition::hit_string_gadget(Bus& b, u32 window, i32 x, i32 y) {
                 // The window and its gadgets may have changed meanwhile.
                 return hit_string_gadget(b, window, x, y);
             }
-            const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
             const Rect text = string_text_box(b, window, gadget);
-            const u32 count = b.r16(si + ndk::si_NumChars);
-            const u32 disp = b.r16(si + ndk::si_DispPos);
-            const u32 buffer = b.r32(si + ndk::si_Buffer);
-            // The character under the pointer: as many whole ones as lie
-            // to its left.
-            u8 chars[256];
-            u32 length = 0;
-            for (u32 i = disp; i < count && length < sizeof chars && buffer != 0; ++i) {
-                chars[length++] = static_cast<u8>(b.r8(buffer + i));
-            }
-            const u32 at = disp + graphics_->text_fit(string_font(b, window, gadget), chars,
-                                                      length, x - w.left - text.x0);
-            b.w16(si + ndk::si_BufferPos, at < count ? at : count);
+            string_cursor_to(b, gadget, window, x - w.left - text.x0);
             if (!activate_string(gadget, window)) {
                 return false;
             }
@@ -12287,6 +12414,72 @@ void normalize_long_int(Bus& b, u32 gadget) {
     b.w32(si + ndk::si_LongInt, static_cast<u32>(value));
 }
 
+// What a byte typed into a string gadget asks for.
+enum class StringKey : u8 { Edited, Pending, Enter, Tab, Escape };
+
+// Edits a string gadget's text with a typed byte: characters go in at the
+// cursor, Backspace and Del take one out, and the CSI sequences of the
+// cursor keys move it. csi keeps how far such a sequence has come. Return,
+// Tab and Esc leave the text as it is for the caller to end the editing;
+// Pending is a byte of a sequence that does nothing yet.
+StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
+    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
+    const u32 buffer = si != 0 ? b.r32(si + ndk::si_Buffer) : 0;
+    const u32 max = b.r16(si + ndk::si_MaxChars);
+    const bool long_int = (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_LONGINT) != 0;
+    u32 count = b.r16(si + ndk::si_NumChars);
+    u32 pos = b.r16(si + ndk::si_BufferPos);
+    if (!b.ok() || buffer == 0) {
+        return StringKey::Pending;
+    }
+    pos = pos > count ? count : pos;
+    if (csi == 1) {
+        csi = 0;
+        if (byte == 'C' && pos < count) {
+            ++pos;
+        } else if (byte == 'D' && pos > 0) {
+            --pos;
+        } else if (byte < 0x40 || byte > 0x7E) {
+            csi = 2;  // a longer sequence, passed over to its end
+        }
+    } else if (csi == 2) {
+        if (byte >= 0x40 && byte <= 0x7E) {
+            csi = 0;
+        }
+        return StringKey::Pending;
+    } else if (byte == 0x9B) {
+        csi = 1;
+        return StringKey::Pending;
+    } else if (byte == '\n' || byte == '\r') {
+        return StringKey::Enter;
+    } else if (byte == '\t') {
+        return StringKey::Tab;
+    } else if (byte == 0x1B) {
+        return StringKey::Escape;
+    } else if (byte == 0x08 || byte == 0x7F) {
+        const u32 at = byte == 0x08 ? (pos > 0 ? pos - 1 : count) : pos;
+        if (at < count) {
+            for (u32 i = at; i + 1 < count; ++i) {
+                b.w8(buffer + i, b.r8(buffer + i + 1));
+            }
+            --count;
+            pos = at;
+        }
+    } else if (byte >= 0x20 && (byte < 0x7F || byte >= 0xA0) && count + 1 < max &&
+               (!long_int || byte == '-' || (byte >= '0' && byte <= '9'))) {
+        for (u32 i = count; i > pos; --i) {
+            b.w8(buffer + i, b.r8(buffer + i - 1));
+        }
+        b.w8(buffer + pos, byte);
+        ++count;
+        ++pos;
+    }
+    b.w8(buffer + count, 0);
+    b.w16(si + ndk::si_NumChars, count);
+    b.w16(si + ndk::si_BufferPos, pos);
+    return StringKey::Edited;
+}
+
 }
 
 // Ends the editing; Return or Tab on a GACT_RELVERIFY gadget reports
@@ -12328,63 +12521,281 @@ void Intuition::string_key_now(u8 byte) {
         return;
     }
     Bus b(*machine_);
-    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
-    const u32 buffer = b.r32(si + ndk::si_Buffer);
-    const u32 max = b.r16(si + ndk::si_MaxChars);
-    const bool long_int = (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_LONGINT) != 0;
-    u32 count = b.r16(si + ndk::si_NumChars);
-    u32 pos = b.r16(si + ndk::si_BufferPos);
-    if (!b.ok() || buffer == 0) {
+    switch (edit_string(b, gadget, string_.csi, byte)) {
+    case StringKey::Pending:
         return;
-    }
-    pos = pos > count ? count : pos;
-    if (string_.csi == 1) {
-        string_.csi = 0;
-        if (byte == 'C' && pos < count) {
-            ++pos;
-        } else if (byte == 'D' && pos > 0) {
-            --pos;
-        } else if (byte < 0x40 || byte > 0x7E) {
-            string_.csi = 2;  // a longer sequence, passed over to its end
-        }
-    } else if (string_.csi == 2) {
-        if (byte >= 0x40 && byte <= 0x7E) {
-            string_.csi = 0;
-        }
+    case StringKey::Enter:
+        end_string(true, 0x0D);
         return;
-    } else if (byte == 0x9B) {
-        string_.csi = 1;
+    case StringKey::Tab:
+        end_string(true, 0x09);
         return;
-    } else if (byte == '\n' || byte == '\r' || byte == '\t') {
-        end_string(true, byte == '\t' ? 0x09 : 0x0D);
-        return;
-    } else if (byte == 0x1B) {
+    case StringKey::Escape:
         end_string(false, 0);
         return;
-    } else if (byte == 0x08 || byte == 0x7F) {
-        const u32 at = byte == 0x08 ? (pos > 0 ? pos - 1 : count) : pos;
-        if (at < count) {
-            for (u32 i = at; i + 1 < count; ++i) {
-                b.w8(buffer + i, b.r8(buffer + i + 1));
-            }
-            --count;
-            pos = at;
-        }
-    } else if (byte >= 0x20 && (byte < 0x7F || byte >= 0xA0) && count + 1 < max &&
-               (!long_int || byte == '-' || (byte >= '0' && byte <= '9'))) {
-        for (u32 i = count; i > pos; --i) {
-            b.w8(buffer + i, b.r8(buffer + i - 1));
-        }
-        b.w8(buffer + pos, byte);
-        ++count;
-        ++pos;
+    case StringKey::Edited:
+        break;
     }
-    b.w8(buffer + count, 0);
-    b.w16(si + ndk::si_NumChars, count);
-    b.w16(si + ndk::si_BufferPos, pos);
     const WindowRecord* rec = find_window_record(string_.window);
     if (rec != nullptr && b.ok()) {
         draw_string_gadget(b, string_.window, rec->rp, gadget);
+    }
+}
+
+// --- strgclass input -----------------------------------------------------
+
+namespace {
+
+// The raw keys a strgclass gadget looks at before the keymap does, and the
+// qualifiers it reads.
+constexpr u32 kRawTab = 0x42;
+constexpr u32 kRawHelp = 0x5F;
+constexpr u32 kRawQ = 0x10;
+constexpr u32 kRawX = 0x32;
+constexpr u32 kQualShift = 0x0003;
+constexpr u32 kQualAmiga = 0x00C0;
+
+// The text the undo buffer keeps goes back in the buffer, the cursor
+// where it was when the editing began.
+void restore_undo(Bus& b, u32 si) {
+    const u32 buffer = b.r32(si + ndk::si_Buffer);
+    const u32 undo = b.r32(si + ndk::si_UndoBuffer);
+    const u32 max = b.r16(si + ndk::si_MaxChars);
+    if (!b.ok() || buffer == 0 || undo == 0 || max == 0) {
+        return;
+    }
+    u32 count = 0;
+    while (count + 1 < max) {
+        const u8 c = static_cast<u8>(b.r8(undo + count));
+        if (c == 0 || !b.ok()) {
+            break;
+        }
+        b.w8(buffer + count, c);
+        ++count;
+    }
+    b.w8(buffer + count, 0);
+    const u32 pos = b.r16(si + ndk::si_UndoPos);
+    b.w16(si + ndk::si_NumChars, count);
+    b.w16(si + ndk::si_BufferPos, pos < count ? pos : count);
+}
+
+}
+
+// The box of a strgclass gadget in the window its GadgetInfo names; without
+// one, its own size from its corner.
+Rect Intuition::strg_box(Bus& b, u32 object, u32 info) {
+    const WindowView w = load_window(b, info != 0 ? b.r32(info + ndk::gi_Window) : 0);
+    if (w.ok) {
+        return resolve_gadget_box(b, w, object);
+    }
+    const i32 width = static_cast<i16>(b.r16(object + ndk::gg_Width));
+    const i32 height = static_cast<i16>(b.r16(object + ndk::gg_Height));
+    return Rect{0, 0, width - 1, height - 1};
+}
+
+// The cursor goes to the character under x, counted from the left of the
+// string gadget's text: as many whole characters as lie to its left.
+void Intuition::string_cursor_to(Bus& b, u32 gadget, u32 window, i32 x) {
+    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
+    const u32 count = b.r16(si + ndk::si_NumChars);
+    const u32 disp = b.r16(si + ndk::si_DispPos);
+    const u32 buffer = b.r32(si + ndk::si_Buffer);
+    u8 chars[256];
+    u32 length = 0;
+    for (u32 i = disp; i < count && length < sizeof chars && buffer != 0; ++i) {
+        chars[length++] = static_cast<u8>(b.r8(buffer + i));
+    }
+    const u32 at = x <= 0 ? disp
+                          : disp + graphics_->text_fit(string_font(b, window, gadget), chars,
+                                                       length, x);
+    b.w16(si + ndk::si_BufferPos, at < count ? at : count);
+}
+
+// The text in the gadget's box, in its pens: the active ones while it is
+// edited, the others else, and pen 1 on pen 0 where none were given.
+void Intuition::strg_render(Bus& b, u32 object, u32 data, u32 info, u32 rp) {
+    const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : 0;
+    if (rp == 0 || !b.ok() || !window_open(window)) {
+        return;
+    }
+    LockSet locks(*exec_);
+    if (!take_window(locks, window)) {
+        ask_later(Change{Change::Kind::RefreshGadgets, window});
+        return;
+    }
+    if (!window_open(window)) {
+        return;
+    }
+    const u32 state = b.r32(data + strg_State);
+    const bool editing = (state & kStrgEditing) != 0;
+    const u32 pens = editing && (state & kStrgActivePens) != 0 ? ndk::sex_ActivePens
+                     : (state & kStrgPens) != 0                ? ndk::sex_Pens
+                                                               : 0;
+    const u32 extend = data + strg_Extend;
+    const u8 text = pens != 0 ? static_cast<u8>(b.r8(extend + pens)) : 1;
+    const u8 back = pens != 0 ? static_cast<u8>(b.r8(extend + pens + 1)) : 0;
+    draw_string_text(b, rp, object,
+                     StringLook{strg_box(b, object, info), string_font(b, window, object), text,
+                                back, true, editing});
+}
+
+// GM_GOACTIVE: the text is kept for Esc to put back, and the cursor goes
+// under the pointer, or to the end when ActivateGadget, with no input
+// event, made the gadget active.
+u32 Intuition::strg_go_active(Bus& b, u32 object, u32 data, u32 msg) {
+    const u32 info = b.r32(msg + 4);
+    const u32 event = b.r32(msg + gpi_IEvent);
+    const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : 0;
+    const u32 si = data + strg_Info;
+    if (!b.ok() || (b.r16(object + ndk::gg_Flags) & ndk::GFLG_DISABLED) != 0 ||
+        !window_open(window)) {
+        return ndk::GMR_NOREUSE;
+    }
+    const u32 buffer = b.r32(si + ndk::si_Buffer);
+    const u32 undo = b.r32(si + ndk::si_UndoBuffer);
+    const u32 count = b.r16(si + ndk::si_NumChars);
+    if (buffer != 0 && undo != 0) {
+        for (u32 i = 0; i <= count; ++i) {
+            b.w8(undo + i, i < count ? b.r8(buffer + i) : 0);
+        }
+    }
+    b.w16(si + ndk::si_UndoPos, b.r16(si + ndk::si_BufferPos));
+    if (event == 0) {
+        b.w16(si + ndk::si_BufferPos, count);
+    } else {
+        i32 x = 0;
+        i32 y = 0;
+        input_point(b, msg, x, y);
+        string_cursor_to(b, object, window, x);
+    }
+    b.w32(data + strg_State, (b.r32(data + strg_State) | kStrgEditing) & ~kStrgKept);
+    render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+    return b.ok() ? ndk::GMR_MEACTIVE : ndk::GMR_NOREUSE;
+}
+
+// GM_HANDLEINPUT: keys edit the text through the keymap as a string gadget
+// of the old kind does. Return ends the editing and Tab too, on to the
+// next or, with Shift, the previous gadget of the window's tab cycle when
+// this one is in it; Help ends it when STRINGA_ExitHelp asked for that.
+// Each gives the key in the termination code. Esc puts the text back and
+// ends it, a click in the box moves the cursor, and one outside ends it
+// for the click to go on.
+u32 Intuition::strg_handle_input(Bus& b, u32 object, u32 data, u32 msg) {
+    const u32 info = b.r32(msg + 4);
+    const u32 event = b.r32(msg + gpi_IEvent);
+    const u32 termination = b.r32(msg + gpi_Termination);
+    const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : 0;
+    const u32 si = data + strg_Info;
+    if (!b.ok() || event == 0 || !window_open(window)) {
+        return ndk::GMR_NOREUSE;
+    }
+    const u32 kind = b.r8(event + ie_Class);
+    const u32 code = b.r16(event + ie_Code);
+    const u32 qualifier = b.r16(event + ie_Qualifier);
+    const auto kept = [&](u32 key, u32 more) {
+        if (termination != 0) {
+            b.w32(termination, key);
+        }
+        b.w32(data + strg_State, b.r32(data + strg_State) | kStrgKept);
+        return more | ndk::GMR_NOREUSE | ndk::GMR_VERIFY;
+    };
+    const auto tab = [&] {
+        const bool cycles = (b.r16(object + ndk::gg_Flags) & ndk::GFLG_TABCYCLE) != 0;
+        const u32 next = (qualifier & kQualShift) != 0 ? ndk::GMR_PREVACTIVE : ndk::GMR_NEXTACTIVE;
+        return kept(0x09, cycles ? next : 0);
+    };
+    if (kind == IECLASS_RAWMOUSE) {
+        if (code == IECODE_LBUTTON) {
+            i32 x = 0;
+            i32 y = 0;
+            input_point(b, msg, x, y);
+            const Rect box = strg_box(b, object, info);
+            if (x < 0 || y < 0 || x > box.x1 - box.x0 || y > box.y1 - box.y0) {
+                return ndk::GMR_REUSE;
+            }
+            string_cursor_to(b, object, window, x);
+            render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+        } else if (code == IECODE_RBUTTON) {
+            return ndk::GMR_REUSE;
+        }
+        return ndk::GMR_MEACTIVE;
+    }
+    if (kind != IECLASS_RAWKEY || (code & IECODE_UP_PREFIX) != 0) {
+        return ndk::GMR_MEACTIVE;
+    }
+    if (code == kRawHelp &&
+        (b.r32(data + strg_Extend + ndk::sex_InitialModes) & ndk::SGM_EXITHELP) != 0) {
+        return kept(kRawHelp, 0);
+    }
+    if (code == kRawTab) {
+        return tab();
+    }
+    if ((qualifier & kQualAmiga) != 0) {
+        // Right Amiga with X clears the text, with Q puts back what it was.
+        if ((qualifier & IEQUALIFIER_RCOMMAND) != 0 && (code == kRawX || code == kRawQ)) {
+            if (code == kRawX) {
+                const u32 buffer = b.r32(si + ndk::si_Buffer);
+                if (buffer != 0) {
+                    b.w8(buffer, 0);
+                }
+                b.w16(si + ndk::si_NumChars, 0);
+                b.w16(si + ndk::si_BufferPos, 0);
+                b.w16(si + ndk::si_DispPos, 0);
+            } else {
+                restore_undo(b, si);
+            }
+            render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+        }
+        return ndk::GMR_MEACTIVE;
+    }
+    u8 typed[8];
+    const u32 count =
+        keymaps_ != nullptr ? keymaps_->map_vanilla(static_cast<u16>(code),
+                                                    static_cast<u16>(qualifier), typed,
+                                                    sizeof typed)
+                            : 0;
+    u8 csi = 0;
+    bool edited = false;
+    for (u32 i = 0; i < count; ++i) {
+        switch (edit_string(b, object, csi, typed[i])) {
+        case StringKey::Enter:
+            return kept(0x0D, 0);
+        case StringKey::Tab:
+            return tab();
+        case StringKey::Escape:
+            restore_undo(b, si);
+            return ndk::GMR_NOREUSE;
+        case StringKey::Edited:
+            edited = true;
+            break;
+        case StringKey::Pending:
+            break;
+        }
+    }
+    if (edited) {
+        render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+    }
+    return ndk::GMR_MEACTIVE;
+}
+
+// GM_GOINACTIVE: an integer gadget's text becomes its number, the cursor
+// goes, and when a key that keeps the text ended the editing, the targets
+// hear GA_ID and the text or the number.
+void Intuition::strg_go_inactive(Bus& b, u32 object, u32 data, u32 info) {
+    const u32 state = b.r32(data + strg_State);
+    b.w32(data + strg_State, state & ~(kStrgEditing | kStrgKept));
+    const bool long_int = (b.r16(object + ndk::gg_Activation) & ndk::GACT_LONGINT) != 0;
+    if (long_int) {
+        normalize_long_int(b, object);
+    }
+    render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+    if ((state & kStrgKept) != 0 && b.ok()) {
+        const u32 si = data + strg_Info;
+        const u32 pairs[] = {
+            ndk::GA_ID, b.r16(object + ndk::gg_GadgetID),
+            long_int ? ndk::STRINGA_LongVal : ndk::STRINGA_TextVal,
+            long_int ? b.r32(si + ndk::si_LongInt) : b.r32(si + ndk::si_Buffer)};
+        boopsi_.notify_attrs(object, pairs, 2, info, 0);
     }
 }
 
@@ -13476,6 +13887,13 @@ bool Intuition::wants_keys(u32 window) const {
 }
 
 void Intuition::raw_key_now(u16 code, u16 qualifier) {
+    // An active BOOPSI gadget takes every key but those that change the
+    // screen in front, as a string gadget edits with them.
+    if (custom_.gadget != 0 && window_open(custom_.window) && !is_screen_key(code, qualifier)) {
+        Bus b(*machine_);
+        custom_input(b, mouse_x_, mouse_y_, code, qualifier, IECLASS_RAWKEY);
+        return;
+    }
     if (take_command_key(code, qualifier)) {
         return;
     }
