@@ -79,7 +79,8 @@ u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 
              CmdData& cmd);
 u32 build_sensitivity_initial(SensitivityCmd& out);
 u32 build_critical_temp(CriticalTemp& out);
-u32 build_power_cam(PmgtCmd& out);
+// pcie_l0s_enabled: the L0s entry bit of the card's PCIe link control.
+u32 build_power_cam(bool pcie_l0s_enabled, PmgtCmd& out);
 u32 build_btcoex(Bluetooth& out);
 
 // Reads the descriptor at the start of one receive buffer. False when its

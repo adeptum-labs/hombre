@@ -75,7 +75,11 @@ constexpr u8 kLinkqAmpduThreshold = 3;
 constexpr u8 kHighestLegacyRidx = 11;
 
 constexpr u8 kNonQosTid = 8;
-constexpr u8 kAssocRequestFc0 = 0x00;
+constexpr u8 kQosAckPolicyMask = 0x60;
+constexpr u8 kQosAckPolicyNoack = 0x20;
+constexpr u8 kSubtypeMask = 0xF0;
+constexpr u8 kSubtypeAssocRequest = 0x00;
+constexpr u8 kSubtypeReassocRequest = 0x20;
 constexpr u8 kAntennaMask = 0x03;
 constexpr u8 kRtsNtries = 60;
 constexpr u8 kDataNtries = 15;
@@ -298,10 +302,12 @@ u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 
         return 0;
     }
     u8 tid = kNonQosTid;
+    bool no_ack = false;
     if (is_qos_data(frame[0])) {
         const u32 qos_at = kFrameHeaderBytes + ((frame[1] & 0x03) == 0x03 ? 6 : 0);
         if (qos_at + 2 <= header_bytes) {
             tid = frame[qos_at] & 0x0F;
+            no_ack = (frame[qos_at] & kQosAckPolicyMask) == kQosAckPolicyNoack;
         }
     }
     const u32 pad = (header_bytes & 3) == 0 ? 0 : 4 - (header_bytes & 3);
@@ -312,7 +318,7 @@ u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 
         rate_index = kRidxCck1;
     }
     u32 flags = 0;
-    if (!multicast) {
+    if (!multicast && !no_ack) {
         flags |= kTxNeedAck;
     }
     if (pad != 0) {
@@ -325,8 +331,11 @@ u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 
     cmd.len = static_cast<u16>(bytes);
     cmd.flags = flags;
     cmd.plcp = iwn_rates[rate_index].plcp;
-    cmd.rflags = static_cast<u8>(iwn_rates[rate_index].flags |
-                                 rflag_ant(static_cast<u8>(kAntA)));
+    cmd.rflags = iwn_rates[rate_index].flags;
+    if (broadcast) {
+        // Frames that use the link quality table take the antenna from it.
+        cmd.rflags = static_cast<u8>(cmd.rflags | rflag_ant(static_cast<u8>(kAntA)));
+    }
     cmd.id = broadcast ? k4965IdBroadcast : node_id;
     cmd.security = 0;
     cmd.linkq = 0;
@@ -336,7 +345,10 @@ u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 
     cmd.lifetime = kLifetimeInfinite;
     cmd.timeout = 0;
     if (mgmt) {
-        cmd.timeout = frame[0] == kAssocRequestFc0 ? 3 : 2;
+        const u8 subtype = frame[0] & kSubtypeMask;
+        const bool assoc =
+            subtype == kSubtypeAssocRequest || subtype == kSubtypeReassocRequest;
+        cmd.timeout = assoc ? 3 : 2;
     }
     return header_bytes + pad;
 }
@@ -365,8 +377,11 @@ u32 build_critical_temp(CriticalTemp& out) {
     return static_cast<u32>(sizeof out);
 }
 
-u32 build_power_cam(PmgtCmd& out) {
+u32 build_power_cam(bool pcie_l0s_enabled, PmgtCmd& out) {
     out = PmgtCmd{};
+    if (!pcie_l0s_enabled) {
+        out.flags = kPsPciPmgt;
+    }
     return static_cast<u32>(sizeof out);
 }
 

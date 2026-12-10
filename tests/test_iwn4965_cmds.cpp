@@ -257,8 +257,7 @@ void tx_layout() {
     CHECK_EQ(cmd.len, static_cast<u16>(40));
     CHECK_EQ(cmd.flags, static_cast<u32>(kTxNeedAck | kTxNeedPadding | kTxLinkq));
     CHECK_EQ(cmd.plcp, iwn_rates[11].plcp);
-    CHECK_EQ(cmd.rflags,
-             static_cast<u8>(iwn_rates[11].flags | rflag_ant(static_cast<u8>(kAntA))));
+    CHECK_EQ(cmd.rflags, iwn_rates[11].flags);
     CHECK_EQ(cmd.id, static_cast<u8>(0));
     CHECK_EQ(cmd.security, static_cast<u8>(0));
     CHECK_EQ(cmd.linkq, static_cast<u8>(0));
@@ -277,6 +276,18 @@ void tx_layout() {
     CHECK_EQ(cmd.plcp, iwn_rates[0].plcp);
     CHECK_EQ(cmd.timeout, static_cast<u16>(3));
     CHECK_EQ(cmd.tid, static_cast<u8>(8));
+    CHECK_EQ(cmd.rflags,
+             static_cast<u8>(iwn_rates[0].flags | rflag_ant(static_cast<u8>(kAntA))));
+
+    u8 reassoc[28]{};
+    reassoc[0] = 0x20;
+    build_tx(reassoc, sizeof reassoc, true, false, static_cast<u8>(11), 0, cmd);
+    CHECK_EQ(cmd.timeout, static_cast<u16>(3));
+
+    frame[24] = 0x25;
+    build_tx(frame, sizeof frame, false, false, static_cast<u8>(11), 0, cmd);
+    CHECK_EQ(cmd.flags, static_cast<u32>(kTxNeedPadding | kTxLinkq));
+    CHECK_EQ(cmd.tid, static_cast<u8>(5));
 
     u8 auth[28]{};
     auth[0] = 0xB0;
@@ -323,12 +334,15 @@ void temperature_and_power_layout() {
     CHECK_EQ(temp.tempR, static_cast<u32>(383));
 
     PmgtCmd pmgt{};
-    CHECK_EQ(build_power_cam(pmgt), static_cast<u32>(sizeof(PmgtCmd)));
+    CHECK_EQ(build_power_cam(true, pmgt), static_cast<u32>(sizeof(PmgtCmd)));
     CHECK_EQ(pmgt.flags, static_cast<u16>(0));
     CHECK_EQ(pmgt.keepalive, static_cast<u8>(0));
     CHECK_EQ(pmgt.rxtimeout, static_cast<u32>(0));
     CHECK_EQ(pmgt.txtimeout, static_cast<u32>(0));
     CHECK_EQ(pmgt.intval[4], static_cast<u32>(0));
+    build_power_cam(false, pmgt);
+    CHECK_EQ(pmgt.flags, kPsPciPmgt);
+    CHECK_EQ(pmgt.intval[0], static_cast<u32>(0));
 
     Bluetooth bt{};
     CHECK_EQ(build_btcoex(bt), static_cast<u32>(sizeof(Bluetooth)));
