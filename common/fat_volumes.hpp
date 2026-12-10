@@ -34,14 +34,17 @@
 
 namespace hombre {
 
+using DiskWrite = bool (*)(void* ctx, u64 sector, const u8* data);
+
 // A whole disk of `sectors` 512 byte sectors whose own logical sectors,
 // which its partition table and its FAT volumes count in, are lba_bytes
-// long.
+// long. A null write makes it read-only.
 struct FatDiskWindow {
     DiskRead read = nullptr;
     void* ctx = nullptr;
     u64 sectors = 0;
     u32 lba_bytes = 512;
+    DiskWrite write = nullptr;
 };
 
 // A FAT volume of a disk: start_lba and sectors count 512 byte sectors, as
@@ -76,6 +79,29 @@ inline bool fat_disk_read(void* ctx, u64 lba, u32 count, void* dest) {
     return true;
 }
 
+// The Fat32Device write of a FatDiskWindow: `count` of the disk's logical
+// sectors from `lba`, written as the 512 byte sectors they are made of. A
+// write past the end of the disk fails without writing anything.
+inline bool fat_disk_write(void* ctx, u64 lba, u32 count, const void* src) {
+    const FatDiskWindow& disk = *static_cast<const FatDiskWindow*>(ctx);
+    if (disk.write == nullptr || disk.lba_bytes < 512 || disk.lba_bytes % 512 != 0) {
+        return false;
+    }
+    const u64 scale = disk.lba_bytes / 512;
+    const u64 first = lba * scale;
+    const u64 total = u64{count} * scale;
+    if (lba > disk.sectors / scale || first + total > disk.sectors) {
+        return false;
+    }
+    const u8* in = static_cast<const u8*>(src);
+    for (u64 i = 0; i < total; ++i) {
+        if (!disk.write(disk.ctx, first + i, in + i * 512)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Mounts the volume with reader; the window must outlive the reader's use.
 inline Fat32Error fat_volume_mount(Fat32Reader& reader, FatDiskWindow& disk,
                                    const FatVolume& volume) {
@@ -83,8 +109,11 @@ inline Fat32Error fat_volume_mount(Fat32Reader& reader, FatDiskWindow& disk,
         return Fat32Error::BadGeometry;
     }
     const u32 scale = disk.lba_bytes / 512;
-    return reader.mount(Fat32Device{&fat_disk_read, &disk}, volume.start_lba / scale,
-                        disk.lba_bytes);
+    Fat32Device device{&fat_disk_read, &disk};
+    if (disk.write != nullptr) {
+        device.write = &fat_disk_write;
+    }
+    return reader.mount(device, volume.start_lba / scale, disk.lba_bytes);
 }
 
 // Stores in out, at most max of them, the FAT partitions of the disk that
@@ -151,6 +180,23 @@ inline bool fat_volume_index(const char* name, u32& index) {
     }
     index = value;
     return true;
+}
+
+// How many of count serials equal wanted, and in first the index of the
+// first of them.
+inline u32 fat_serial_matches(const u32* serials, u32 count, u32 wanted, u32& first) {
+    u32 matches = 0;
+    first = 0;
+    for (u32 i = 0; i < count; ++i) {
+        if (serials[i] != wanted) {
+            continue;
+        }
+        if (matches == 0) {
+            first = i;
+        }
+        ++matches;
+    }
+    return matches;
 }
 
 }

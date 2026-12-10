@@ -35,11 +35,12 @@ namespace hombre {
 // falls back to the short one. It allocates nothing and keeps its two sector
 // buffers and the long name it assembles of its own.
 
-// Reads `count` sectors of the disk from `lba` into dest; false on an I/O
-// error.
+// Reads `count` sectors of the disk from `lba` into dest, or writes them
+// from src through write; false on an I/O error.
 struct Fat32Device {
     bool (*read)(void* ctx, u64 lba, u32 count, void* dest);
     void* ctx;
+    bool (*write)(void* ctx, u64 lba, u32 count, const void* src) = nullptr;  // null: read-only
 };
 
 enum class Fat32Error : u8 {
@@ -84,12 +85,84 @@ struct Fat32File {
     u8 attributes = 0;
 };
 
+// Where the parts of a mounted volume lie, in sectors counted from the
+// start of the partition.
+struct FatGeometry {
+    bool fat16;
+    u32 sector_bytes, sectors_per_cluster, fats, fat_start, fat_size;
+    u32 root_start, root_sectors, root_entries, root_cluster, data_start, cluster_count;
+    u32 fsinfo_sector;  // FAT32 BPB offset 48; 0 on FAT16 or when 0 or 0xFFFF
+    u64 partition_lba;
+};
+
 // Gets each file of a directory, by its long name when it has a valid one
 // and by its 8.3 name otherwise.
 using Fat32NameVisitor = void (*)(void* ctx, const char16_t* name, const Fat32File& file);
 
 // Gets each file and directory of a directory, named the same way.
 using Fat32DirVisitor = Fat32NameVisitor;
+
+// "hombre.cfg" becomes "HOMBRE  CFG"; false for no name, a base name over
+// 8 or an extension over 3 characters, or a character outside
+// A-Z 0-9 _ - ! # $ % & ' ( ) @ ^ ` { } ~.
+inline bool fat_short_name(const char* name, char (&out)[11]) {
+    const auto fold = [](char c) {
+        const char up = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+        const bool allowed = (up >= 'A' && up <= 'Z') || (up >= '0' && up <= '9') ||
+                             up == '_' || up == '-' || up == '!' || up == '#' || up == '$' ||
+                             up == '%' || up == '&' || up == '\'' || up == '(' || up == ')' ||
+                             up == '@' || up == '^' || up == '`' || up == '{' || up == '}' ||
+                             up == '~';
+        return allowed ? up : '\0';
+    };
+    for (u32 i = 0; i < 11; ++i) {
+        out[i] = ' ';
+    }
+    u32 i = 0;
+    u32 at = 0;
+    for (; name[i] != '\0' && name[i] != '.'; ++i) {
+        const char c = fold(name[i]);
+        if (at == 8 || c == '\0') {
+            return false;
+        }
+        out[at++] = c;
+    }
+    if (at == 0) {
+        return false;
+    }
+    if (name[i] == '.') {
+        ++i;
+        at = 8;
+        for (; name[i] != '\0'; ++i) {
+            const char c = fold(name[i]);
+            if (at == 11 || c == '\0') {
+                return false;
+            }
+            out[at++] = c;
+        }
+    }
+    return true;
+}
+
+// The volume serial of a boot sector: the FAT32 one (16-bit FAT size 0 and
+// 0x29 at 66) at 67, else the FAT16 one (0x29 at 38) at 39. False without
+// the 0x55AA signature at 510.
+inline bool fat_boot_sector_serial(const u8* sector, u32& serial) {
+    if (sector[510] != 0x55 || sector[511] != 0xAA) {
+        return false;
+    }
+    if (sector[22] == 0 && sector[23] == 0 && sector[66] == 0x29) {
+        serial = static_cast<u32>(sector[67]) | static_cast<u32>(sector[68]) << 8 |
+                 static_cast<u32>(sector[69]) << 16 | static_cast<u32>(sector[70]) << 24;
+        return true;
+    }
+    if (sector[38] != 0x29) {
+        return false;
+    }
+    serial = static_cast<u32>(sector[39]) | static_cast<u32>(sector[40]) << 8 |
+             static_cast<u32>(sector[41]) << 16 | static_cast<u32>(sector[42]) << 24;
+    return true;
+}
 
 class Fat32Reader {
 public:
@@ -107,6 +180,10 @@ public:
         start_ = partition_lba;
         mounted_ = false;
         fat16_ = false;
+        fats_ = 0;
+        fsinfo_sector_ = 0;
+        serial_ = 0;
+        serial_known_ = false;
         fat_sector_ = ~0u;
         cached_first_cluster_ = 0;
         cached_size_ = 0;
@@ -121,6 +198,7 @@ public:
         if (sector_[510] != 0x55 || sector_[511] != 0xAA) {
             return Fat32Error::NoSignature;
         }
+        serial_known_ = fat_boot_sector_serial(sector_, serial_);
         const u32 bytes_per_sector = u16_at(sector_ + 11);
         sectors_per_cluster_ = sector_[13];
         const u32 reserved = u16_at(sector_ + 14);
@@ -131,6 +209,7 @@ public:
         const u32 total32 = u32_at(sector_ + 32);
         const u32 fat_size32 = u32_at(sector_ + 36);
         const u32 root_cluster = u32_at(sector_ + 44);
+        const u32 fsinfo = u16_at(sector_ + 48);
 
         if (bytes_per_sector != sector_bytes || sectors_per_cluster_ == 0 ||
             (sectors_per_cluster_ & (sectors_per_cluster_ - 1)) != 0 || reserved == 0 ||
@@ -168,6 +247,7 @@ public:
             return Fat32Error::NotFat32;
         }
         fat_start_ = reserved;
+        fats_ = fats;
         fat_size_ = fat_size;
         root_start_ = reserved + fats * fat_size;
         root_entries_ = fat16_ ? root_entries : 0;
@@ -175,6 +255,7 @@ public:
         root_cluster_ = fat16_ ? 0 : root_cluster;
         data_start_ = static_cast<u32>(data_start);
         cluster_count_ = cluster_count;
+        fsinfo_sector_ = fat16_ || fsinfo == 0 || fsinfo == 0xFFFF ? 0 : fsinfo;
         // Every cluster needs its entry in the FAT, past the two reserved
         // ones: two bytes on FAT16, four on FAT32.
         const u32 entry_bytes = fat16_ ? 2 : 4;
@@ -186,6 +267,36 @@ public:
         return Fat32Error::Ok;
     }
 
+    FatGeometry geometry() const {
+        FatGeometry out{};
+        out.fat16 = fat16_;
+        out.sector_bytes = sector_bytes_;
+        out.sectors_per_cluster = sectors_per_cluster_;
+        out.fats = fats_;
+        out.fat_start = fat_start_;
+        out.fat_size = fat_size_;
+        out.root_start = root_start_;
+        out.root_sectors = root_sectors_;
+        out.root_entries = root_entries_;
+        out.root_cluster = root_cluster_;
+        out.data_start = data_start_;
+        out.cluster_count = cluster_count_;
+        out.fsinfo_sector = fsinfo_sector_;
+        out.partition_lba = start_;
+        return out;
+    }
+
+    // The serial of the boot sector read at mount; false when it has none.
+    bool volume_serial(u32& out) const {
+        if (!mounted_ || !serial_known_) {
+            return false;
+        }
+        out = serial_;
+        return true;
+    }
+
+    const Fat32Device& device() const { return device_; }
+
     u32 cluster_bytes() const { return sectors_per_cluster_ * sector_bytes_; }
 
     // Looks a name such as "KERNEL.ELF" up in the root directory.
@@ -194,7 +305,7 @@ public:
             return Fat32Error::BadGeometry;
         }
         char wanted[11];
-        if (!short_name(name, wanted)) {
+        if (!fat_short_name(name, wanted)) {
             return Fat32Error::NotFound;
         }
         RootFind find{wanted, false, Fat32File{}};
@@ -427,6 +538,45 @@ public:
         return Fat32Error::Ok;
     }
 
+    // The device LBA of the sector holding byte offset of the file, out to
+    // the end of its last cluster. NotFound past that, BadChain for a
+    // broken chain.
+    Fat32Error file_sector(const Fat32File& file, u32 offset, u64& lba) {
+        if (!mounted_) {
+            return Fat32Error::BadGeometry;
+        }
+        const u32 cluster_size = cluster_bytes();
+        const u32 clusters = file.size == 0 ? 0 : (file.size - 1) / cluster_size + 1;
+        const u32 index = offset / cluster_size;
+        if (index >= clusters) {
+            return Fat32Error::NotFound;
+        }
+        if (!valid_cluster(file.first_cluster)) {
+            return Fat32Error::BadChain;
+        }
+        u32 cluster = file.first_cluster;
+        for (u32 i = 0; i < index; ++i) {
+            u32 next = 0;
+            const Fat32Error error = next_cluster(cluster, next);
+            if (error != Fat32Error::Ok) {
+                return error;
+            }
+            if (next == 0) {
+                return Fat32Error::BadChain;
+            }
+            cluster = next;
+        }
+        lba = cluster_lba(cluster) + (offset % cluster_size) / sector_bytes_;
+        return Fat32Error::Ok;
+    }
+
+    // A writer changed the FAT: drop the cached sector and cluster chain.
+    void forget_cache() {
+        fat_sector_ = ~0u;
+        cached_first_cluster_ = 0;
+        cached_size_ = 0;
+    }
+
 private:
     static u16 u16_at(const u8* p) { return static_cast<u16>(p[0] | p[1] << 8); }
 
@@ -625,36 +775,6 @@ private:
 
     static char upper(char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c; }
 
-    // "kernel.elf" becomes "KERNEL  ELF"; false for a name that is no 8.3
-    // name.
-    static bool short_name(const char* name, char out[11]) {
-        for (u32 i = 0; i < 11; ++i) {
-            out[i] = ' ';
-        }
-        u32 i = 0;
-        u32 at = 0;
-        for (; name[i] != '\0' && name[i] != '.'; ++i) {
-            if (at == 8) {
-                return false;
-            }
-            out[at++] = upper(name[i]);
-        }
-        if (at == 0) {
-            return false;
-        }
-        if (name[i] == '.') {
-            ++i;
-            at = 8;
-            for (; name[i] != '\0'; ++i) {
-                if (at == 11 || name[i] == '.') {
-                    return false;
-                }
-                out[at++] = upper(name[i]);
-            }
-        }
-        return true;
-    }
-
     static bool same_name(const u8* entry, const char wanted[11]) {
         for (u32 i = 0; i < 11; ++i) {
             // 0x05 stands for a first byte of 0xE5.
@@ -843,6 +963,7 @@ private:
     u64 start_ = 0;
     u32 sector_bytes_ = 512;
     u32 sectors_per_cluster_ = 0;
+    u32 fats_ = 0;
     u32 fat_start_ = 0;
     u32 fat_size_ = 0;
     u32 data_start_ = 0;
@@ -852,12 +973,15 @@ private:
     u32 root_entries_ = 0;
     u32 root_sectors_ = 0;
     u32 fat_sector_ = ~0u;
+    u32 fsinfo_sector_ = 0;
+    u32 serial_ = 0;
     u32 cached_first_cluster_ = 0;
     u32 cached_size_ = 0;
     u32 cached_index_ = 0;
     u32 cached_cluster_ = 0;
     bool mounted_ = false;
     bool fat16_ = false;
+    bool serial_known_ = false;
     bool long_name_active_ = false;
     u8 long_name_checksum_ = 0;
     u8 long_name_next_ = 0;

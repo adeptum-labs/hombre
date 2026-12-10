@@ -60,6 +60,7 @@ struct Image {
     std::vector<u8> bytes;
     std::vector<u64> reads;
     bool fail = false;
+    std::vector<u64> writes;
 };
 
 bool read_sector(void* ctx, u64 sector, u8* out) {
@@ -69,6 +70,16 @@ bool read_sector(void* ctx, u64 sector, u8* out) {
         return false;
     }
     std::memcpy(out, image.bytes.data() + sector * 512, 512);
+    return true;
+}
+
+bool write_sector(void* ctx, u64 sector, const u8* data) {
+    Image& image = *static_cast<Image*>(ctx);
+    image.writes.push_back(sector);
+    if (image.fail || (sector + 1) * 512 > image.bytes.size()) {
+        return false;
+    }
+    std::memcpy(image.bytes.data() + sector * 512, data, 512);
     return true;
 }
 
@@ -95,7 +106,7 @@ std::string make_stick() {
 }
 
 void finds_the_fat_partitions_of_a_stick() {
-    Image image{load(make_stick()), {}, false};
+    Image image{load(make_stick()), {}, false, {}};
     FatDiskWindow disk = window(image);
     Fat32Reader reader;
     FatVolume volumes[4];
@@ -132,7 +143,7 @@ void finds_the_fat_partitions_of_a_stick() {
 }
 
 void finds_no_volume_on_a_disk_without_fat() {
-    Image image{std::vector<u8>(4u << 20), {}, false};
+    Image image{std::vector<u8>(4u << 20), {}, false, {}};
     FatDiskWindow disk = window(image);
     Fat32Reader reader;
     FatVolume volumes[4];
@@ -145,7 +156,7 @@ void finds_a_superfloppy() {
     const std::string path = scratch + "/floppy.img";
     run("rm -f " + path + " && truncate -s 40M " + path);
     run("mformat -i " + path + " -F -c 1 -T 81920 ::");
-    Image image{load(path), {}, false};
+    Image image{load(path), {}, false, {}};
     FatDiskWindow disk = window(image);
     Fat32Reader reader;
     FatVolume volumes[4];
@@ -156,7 +167,7 @@ void finds_a_superfloppy() {
 // A disk of 4096 byte logical sectors is read as eight of its 512 byte
 // sectors for each, and no read reaches past its end.
 void reads_logical_sectors_as_512_byte_ones() {
-    Image image{std::vector<u8>(64 * 512), {}, false};
+    Image image{std::vector<u8>(64 * 512), {}, false, {}};
     for (usize i = 0; i < image.bytes.size(); ++i) {
         image.bytes[i] = static_cast<u8>(i / 512);
     }
@@ -202,6 +213,57 @@ void names_volumes() {
     CHECK(!fat_volume_index("USB99999999999", index));
 }
 
+void writes_logical_sectors_as_512_byte_ones() {
+    Image image{std::vector<u8>(64 * 512), {}, false, {}};
+    FatDiskWindow disk{&read_sector, &image, image.bytes.size() / 512, 4096, &write_sector};
+    u8 data[4096];
+    for (u32 i = 0; i < sizeof data; ++i) {
+        data[i] = static_cast<u8>(i);
+    }
+    CHECK(fat_disk_write(&disk, 3, 1, data));
+    CHECK_EQ(image.writes.size(), 8u);
+    CHECK_EQ(image.writes.front(), 24u);
+    CHECK_EQ(image.writes.back(), 31u);
+    CHECK(std::memcmp(image.bytes.data() + 24 * 512, data, 512) == 0);
+    CHECK(std::memcmp(image.bytes.data() + 31 * 512, data + 7 * 512, 512) == 0);
+
+    image.writes.clear();
+    CHECK(!fat_disk_write(&disk, 7, 2, data));
+    CHECK(!fat_disk_write(&disk, 8, 1, data));
+    CHECK(!fat_disk_write(&disk, ~0ull, 1, data));
+    CHECK_EQ(image.writes.size(), 0u);
+    CHECK(fat_disk_write(&disk, 7, 1, data));
+    CHECK_EQ(image.writes.size(), 8u);
+
+    FatDiskWindow read_only = window(image, 4096);
+    CHECK(!fat_disk_write(&read_only, 0, 1, data));
+    FatDiskWindow odd{&read_sector, &image, image.bytes.size() / 512, 520, &write_sector};
+    CHECK(!fat_disk_write(&odd, 0, 1, data));
+}
+
+void a_window_without_write_mounts_read_only() {
+    const std::string path = scratch + "/readonly.img";
+    run("rm -f " + path + " && truncate -s 40M " + path);
+    run("mformat -i " + path + " -F -c 1 -T 81920 ::");
+    Image image{load(path), {}, false, {}};
+    FatDiskWindow disk = window(image);
+    Fat32Reader reader;
+    CHECK(fat_volume_mount(reader, disk, FatVolume{}) == Fat32Error::Ok);
+    CHECK(reader.device().write == nullptr);
+
+    FatDiskWindow writable{&read_sector, &image, image.bytes.size() / 512, 512, &write_sector};
+    CHECK(fat_volume_mount(reader, writable, FatVolume{}) == Fat32Error::Ok);
+    CHECK(reader.device().write == &fat_disk_write);
+}
+
+void counts_volumes_with_a_serial() {
+    const u32 serials[] = {7, 9, 7};
+    u32 first = 99;
+    CHECK_EQ(fat_serial_matches(serials, 3, 7, first), 2u);
+    CHECK_EQ(first, 0u);
+    CHECK_EQ(fat_serial_matches(serials, 3, 5, first), 0u);
+}
+
 }
 
 int main() {
@@ -215,6 +277,9 @@ int main() {
     finds_a_superfloppy();
     reads_logical_sectors_as_512_byte_ones();
     names_volumes();
+    writes_logical_sectors_as_512_byte_ones();
+    a_window_without_write_mounts_read_only();
+    counts_volumes_with_a_serial();
     run("rm -f " + scratch + "/*.img " + scratch + "/one.adf " + scratch + "/two.dms && rmdir " +
         scratch);
     return check::finish("test_fat_volumes");

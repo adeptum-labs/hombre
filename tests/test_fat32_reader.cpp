@@ -113,9 +113,9 @@ struct Disk {
 };
 
 // A FAT32 volume of `mib` MiB at sector `offset` of its disk image, with
-// `cluster` sectors per cluster and an optional volume label.
+// `cluster` sectors per cluster and an optional volume label and serial.
 std::string make_volume(const char* name, u32 mib, u32 offset, u32 cluster,
-                        const char* label = "") {
+                        const char* label = "", const char* serial = "") {
     const std::string image = scratch + "/" + name;
     run("rm -f " + image + " && truncate -s " + std::to_string(mib + 1) + "M " + image);
     const std::string at = image + "@@" + std::to_string(offset * 512);
@@ -125,14 +125,18 @@ std::string make_volume(const char* name, u32 mib, u32 offset, u32 cluster,
         command += " -v ";
         command += label;
     }
+    if (serial[0] != '\0') {
+        command += " -N ";
+        command += serial;
+    }
     run(command + " ::");
     return at;
 }
 
 // A FAT16 volume of `mib` MiB at the start of its disk image; the cluster
 // count keeps it FAT16 whatever mtools' size defaults would choose.
-std::string make_fat16_volume(const char* name, u32 mib, u32 cluster,
-                              const char* label = "") {
+std::string make_fat16_volume(const char* name, u32 mib, u32 cluster, const char* label = "",
+                              const char* serial = "") {
     const std::string image = scratch + "/" + name;
     run("rm -f " + image + " && truncate -s " + std::to_string(mib) + "M " + image);
     std::string command = "mformat -i " + image + " -c " + std::to_string(cluster) + " -T " +
@@ -140,6 +144,10 @@ std::string make_fat16_volume(const char* name, u32 mib, u32 cluster,
     if (label[0] != '\0') {
         command += " -v ";
         command += label;
+    }
+    if (serial[0] != '\0') {
+        command += " -N ";
+        command += serial;
     }
     run(command + " ::");
     return image;
@@ -883,6 +891,97 @@ void falls_back_to_the_short_name_when_the_long_names_checksum_is_bad() {
     CHECK(names[0].substr(names[0].size() - 4) == std::string(".ADF"));
 }
 
+void reads_the_volume_serial() {
+    make_volume("serial32.img", 300, 0, 8, "", "1A2B3C4D");
+    Disk disk32{scratch + "/serial32.img"};
+    const std::vector<u8> boot32 = disk32.peek(0, 512);
+    u32 serial = 0;
+    CHECK(fat_boot_sector_serial(boot32.data(), serial));
+    CHECK_EQ(serial, 0x1A2B3C4Du);
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk32.device(), 0, 512), Fat32Error::Ok);
+    CHECK(reader.volume_serial(serial));
+    CHECK_EQ(serial, 0x1A2B3C4Du);
+
+    const std::string fat16 = make_fat16_volume("serial16.img", 32, 4, "", "1A2B3C4D");
+    Disk disk16{scratch + "/serial16.img"};
+    const std::vector<u8> boot16 = disk16.peek(0, 512);
+    CHECK(fat_boot_sector_serial(boot16.data(), serial));
+    CHECK_EQ(serial, 0x1A2B3C4Du);
+    CHECK_EQ(reader.mount(disk16.device(), 0, 512), Fat32Error::Ok);
+    CHECK(reader.volume_serial(serial));
+    CHECK_EQ(serial, 0x1A2B3C4Du);
+
+    std::vector<u8> no_signature = boot32;
+    no_signature[510] = 0;
+    CHECK(!fat_boot_sector_serial(no_signature.data(), serial));
+}
+
+void geometry_matches_the_layout() {
+    make_volume("geometry32.img", 300, 0, 8);
+    Disk disk32{scratch + "/geometry32.img"};
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk32.device(), 0, 512), Fat32Error::Ok);
+    const FatGeometry g32 = reader.geometry();
+    CHECK(!g32.fat16);
+    CHECK_EQ(g32.sector_bytes, 512u);
+    CHECK_EQ(g32.sectors_per_cluster, 8u);
+    CHECK_EQ(g32.fats, 2u);
+    CHECK_EQ(g32.root_cluster, 2u);
+    CHECK_EQ(g32.data_start, g32.fat_start + g32.fats * g32.fat_size);
+    CHECK_EQ(g32.fsinfo_sector, 1u);
+    CHECK_EQ(g32.partition_lba, 0u);
+
+    const std::string fat16 = make_fat16_volume("geometry16.img", 32, 4);
+    Disk disk16{fat16};
+    CHECK_EQ(reader.mount(disk16.device(), 0, 512), Fat32Error::Ok);
+    const FatGeometry g16 = reader.geometry();
+    CHECK(g16.fat16);
+    CHECK(g16.root_entries != 0);
+    CHECK_EQ(g16.root_start, g16.fat_start + g16.fats * g16.fat_size);
+    CHECK_EQ(g16.data_start, g16.root_start + g16.root_sectors);
+    CHECK_EQ(g16.fsinfo_sector, 0u);
+}
+
+void maps_file_offsets_to_sectors() {
+    const std::string volume = make_volume("filesectors.img", 300, 0, 8);
+    const std::vector<u8> data = pattern(3 * 4096, 46);
+    put_file(volume, "RANGE.BIN", data);
+    Disk disk{scratch + "/filesectors.img"};
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk.device(), 0, 512), Fat32Error::Ok);
+    Fat32File file;
+    CHECK_EQ(reader.find_in_root("RANGE.BIN", file), Fat32Error::Ok);
+    const u32 cluster_bytes = reader.cluster_bytes();
+    CHECK_EQ(cluster_bytes, 4096u);
+    CHECK_EQ(file.size, 3 * cluster_bytes);
+
+    u64 lba = 0;
+    const u32 offsets[] = {0, cluster_bytes, 2 * cluster_bytes + 512};
+    for (const u32 offset : offsets) {
+        CHECK_EQ(reader.file_sector(file, offset, lba), Fat32Error::Ok);
+        CHECK(disk.peek(lba * 512, 512) == slice(data, offset - offset % 512, 512));
+    }
+
+    const FatGeometry geometry = reader.geometry();
+    CHECK_EQ(reader.file_sector(file, 0, lba), Fat32Error::Ok);
+    CHECK_EQ(lba, geometry.data_start +
+                      u64{file.first_cluster - 2} * geometry.sectors_per_cluster);
+    CHECK_EQ(reader.file_sector(file, 3 * cluster_bytes, lba), Fat32Error::NotFound);
+}
+
+void short_names() {
+    char name[11];
+    CHECK(fat_short_name("HOMBRE.CFG", name));
+    CHECK(std::memcmp(name, "HOMBRE  CFG", 11) == 0);
+    CHECK(fat_short_name("hombre.cfg", name));
+    CHECK(std::memcmp(name, "HOMBRE  CFG", 11) == 0);
+    CHECK(!fat_short_name("TOOLONGNAME.CFG", name));
+    CHECK(!fat_short_name("A.TOOL", name));
+    CHECK(!fat_short_name("", name));
+    CHECK(!fat_short_name("A B.C", name));
+}
+
 }
 
 int main() {
@@ -910,6 +1009,10 @@ int main() {
     stops_at_a_broken_fat16_chain();
     ends_a_directory_loop_through_cluster_pointers();
     mounts_a_device_with_4096_byte_sectors();
+    reads_the_volume_serial();
+    geometry_matches_the_layout();
+    maps_file_offsets_to_sectors();
+    short_names();
     run("rm -f " + scratch + "/*.img " + scratch + "/payload && rmdir " + scratch);
     return check::finish("test_fat32_reader");
 }
