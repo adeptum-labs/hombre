@@ -892,6 +892,29 @@ u32 helper_unpack(CpuState*, u32 byte, u32 dst_value, u32 adjust) {
     return (dst_value & 0xFFFF0000u) | unpack_bcd(byte, adjust);
 }
 
+// The bit field group on a data register. The opcode names the operation and
+// the register that holds the field; the extension word names the result or
+// inserted register and where the offset and width come from.
+u32 helper_bitfield_reg(CpuState* cpu, u32 opcode, u32 spec) {
+    const FieldSpec s = field_spec(static_cast<u16>(spec));
+    const u32 offset = s.offset_in_reg ? cpu->d[s.offset] : s.offset;
+    u32 width = s.width_in_reg ? cpu->d[s.width] & 31 : s.width;
+    if (width == 0) {
+        width = 32;
+    }
+    const FieldOp op = field_op_of(static_cast<u16>(opcode));
+    const u32 reg = opcode & 7;
+    const FieldResult result =
+        field_in_register(op, cpu->d[reg], offset, width, cpu->d[s.reg], cpu->sr & 0x1F);
+    set_ccr(cpu, result.ccr);
+    if (op == FieldOp::Extu || op == FieldOp::Exts || op == FieldOp::Ffo) {
+        cpu->d[s.reg] = result.result;
+    } else if (op != FieldOp::Tst) {
+        cpu->d[reg] = result.value;
+    }
+    return 0;
+}
+
 // --- one instruction --------------------------------------------------
 
 // Emits the code of one instruction at a time into a block.
@@ -1721,6 +1744,18 @@ private:
         write_mem(Size::Byte);
     }
 
+    // The bit field group: a data register field here, a memory field still
+    // ending the run as an illegal instruction.
+    bool bit_field(const Insn& in) {
+        if (in.dst.mode != Mode::Dn) {
+            return stop(ExitReason::Illegal, pc_, 4);
+        }
+        e_.mov_ri(RSI, in.opcode, 32);
+        e_.mov_ri(RDX, in.extra[0], 32);
+        call_helper(helper_address(helper_bitfield_reg));
+        return false;
+    }
+
     // MOVEP: every other byte from the address on, high byte first.
     void move_peripheral(const Insn& in) {
         const u32 n = bytes_of(in.size);
@@ -2054,6 +2089,15 @@ bool Translator::insn(const Insn& in, u32 pc) {
     case Op::UNPK:
         pack_unpk(in);
         return false;
+    case Op::BFTST:
+    case Op::BFEXTU:
+    case Op::BFCHG:
+    case Op::BFEXTS:
+    case Op::BFCLR:
+    case Op::BFFFO:
+    case Op::BFSET:
+    case Op::BFINS:
+        return bit_field(in);
     case Op::TAS:
         test_and_set(in);
         return false;

@@ -672,8 +672,6 @@ void multiply_and_divide_long() {
     }
 }
 
-}
-
 void trapcc() {
     {
         Rig020 r;
@@ -781,6 +779,65 @@ void bounds_and_bcd() {
     }
 }
 
+void register_bit_fields() {
+    {
+        Rig020 r;
+        r.program(kCode, {0xE9C0, 0x17C0});  // bfextu d0{31:0},d1
+        r.cpu().d[0] = 1;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[1], 0x80000000u);
+        CHECK_EQ(r.cpu().sr & kN, kN);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xE8C0, 0x0108});  // bftst d0{4:8}
+        r.cpu().d[0] = 0x12345678;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().sr & (kN | kZ), 0);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xE8C0, 0x0108});  // bftst d0{4:8}
+        r.cpu().d[0] = 0x10045678;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().sr & kZ, kZ);
+        CHECK_EQ(r.cpu().sr & kN, 0);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xECC1, 0x0885});  // bfclr d1{d2:5}
+        r.cpu().d[1] = 0xFFFFFFFF;
+        r.cpu().d[2] = 0;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[1], 0x07FFFFFFu);
+        CHECK_EQ(r.cpu().sr & kN, kN);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xEDC5, 0x6000});  // bfffo d5{0:32},d6
+        r.cpu().d[5] = 0x00010000;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[6], 15u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0xEFC0, 0x7704});  // bfins d7,d0{28:4}
+        r.cpu().d[0] = 0x12345670;
+        r.cpu().d[7] = 0x0000000A;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 0x1234567Au);
+        CHECK_EQ(r.cpu().sr & kN, kN);
+    }
+}
+
+}
+
 int main() {
     trapcc();
     bounds_and_bcd();
@@ -817,5 +874,6 @@ int main() {
     rtd_pops_its_arguments();
     chk_long();
     multiply_and_divide_long();
+    register_bit_fields();
     return check::finish("test_m68k_jit020");
 }

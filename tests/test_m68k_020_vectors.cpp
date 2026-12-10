@@ -48,7 +48,7 @@ namespace {
 constexpr const char* kGroups[] = {"harness", "ea_brief", "ea_full", "ea_indirect",
                                    "misaligned", "bcc_long", "extb", "move_ccr",
                                    "tst_cmpi", "link_rtd", "chk_long", "trapcc",
-                                   "mull", "divl", "bounds", "pack_unpk"};
+                                   "mull", "divl", "bounds", "pack_unpk", "bf_reg"};
 
 // Where the recorded instructions lay.
 constexpr u32 kAt = 0x10000;

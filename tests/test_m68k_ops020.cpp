@@ -145,6 +145,79 @@ void check_bounds_matches_the_manual() {
     }
 }
 
+struct RegisterFieldCase {
+    FieldOp op;
+    u32 value;
+    u32 offset;
+    u32 width;
+    u32 insert;
+    u32 value_after;
+    bool writes_value;
+    u32 result;
+    bool has_result;
+    u32 ccr;
+};
+
+void field_in_register_matches_the_manual() {
+    const RegisterFieldCase cases[] = {
+        {FieldOp::Extu, 0x12345678, 4, 8, 0, 0x12345678, false, 0x23, true, kX},
+        {FieldOp::Exts, 0x80000000, 0, 1, 0, 0x80000000, false, 0xFFFFFFFF, true, kXN},
+        {FieldOp::Extu, 0xA000000B, 28, 8, 0, 0xA000000B, false, 0xBA, true, kXN},
+        {FieldOp::Extu, 0x87654321, 0, 32, 0, 0x87654321, false, 0x87654321, true, kXN},
+        {FieldOp::Extu, 0x12345678, 36, 8, 0, 0x12345678, false, 0x23, true, kX},
+        {FieldOp::Chg, 0x12345678, 4, 8, 0, 0x1DC45678, true, 0, false, kX},
+        {FieldOp::Clr, 0xFFFF1234, 0, 16, 0, 0x00001234, true, 0, false, kXN},
+        {FieldOp::Set, 0x12340000, 16, 16, 0, 0x1234FFFF, true, 0, false, kXZ},
+        {FieldOp::Ins, 0, 28, 4, 5, 0x00000005, true, 0, false, kX},
+        {FieldOp::Ins, 0, 0, 4, 0xF, 0xF0000000, true, 0, false, kXN},
+        {FieldOp::Ffo, 0x00800000, 4, 8, 0, 0x00800000, false, 8, true, kX},
+        {FieldOp::Ffo, 0, 4, 8, 0, 0, false, 12, true, kXZ},
+        {FieldOp::Ffo, 0x40000000, 0xFFFFFFFE, 4, 0, 0x40000000, false, 1, true, kX},
+    };
+    for (const RegisterFieldCase& c : cases) {
+        const FieldResult r = field_in_register(c.op, c.value, c.offset, c.width, c.insert, kX);
+        if (c.writes_value) {
+            CHECK_EQ(r.value, c.value_after);
+        }
+        if (c.has_result) {
+            CHECK_EQ(r.result, c.result);
+        }
+        CHECK_EQ(r.ccr, c.ccr);
+    }
+}
+
+struct WindowFieldCase {
+    FieldOp op;
+    u64 window;
+    u32 bit;
+    u32 width;
+    u32 offset;
+    u32 insert;
+    u64 window_after;
+    u32 result;
+    bool has_result;
+    u32 ccr;
+};
+
+void field_in_memory_matches_the_manual() {
+    const WindowFieldCase cases[] = {
+        {FieldOp::Extu, 0x123456789A, 4, 8, 4, 0, 0x123456789A, 0x23, true, kX},
+        {FieldOp::Extu, 0x01FFFFFFFE, 7, 32, 7, 0, 0x01FFFFFFFE, 0xFFFFFFFF, true, kXN},
+        {FieldOp::Set, 0, 3, 2, 3, 0, 0x1800000000, 0, false, kXZ},
+        {FieldOp::Ins, 0, 7, 2, 7, 3, 0x0180000000, 0, false, kXN},
+        {FieldOp::Ffo, 0x0010000000, 0, 16, 100, 0, 0x0010000000, 111, true, kX},
+    };
+    for (const WindowFieldCase& c : cases) {
+        const FieldWindow r =
+            field_in_memory(c.op, c.window, c.bit, c.width, c.offset, c.insert, kX);
+        CHECK_EQ(r.window, c.window_after);
+        if (c.has_result) {
+            CHECK_EQ(r.result, c.result);
+        }
+        CHECK_EQ(r.ccr, c.ccr);
+    }
+}
+
 void pack_and_unpack() {
     CHECK_EQ(pack_bcd(0x3132, 0), 0x12u);
     CHECK_EQ(pack_bcd(0x3132, 0xCFD0), 0x12u);
@@ -159,6 +232,8 @@ int main() {
     mul_long_matches_the_manual();
     div_long_matches_the_manual();
     check_bounds_matches_the_manual();
+    field_in_register_matches_the_manual();
+    field_in_memory_matches_the_manual();
     pack_and_unpack();
     return check::finish("test_m68k_ops020");
 }

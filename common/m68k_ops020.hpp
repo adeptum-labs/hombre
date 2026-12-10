@@ -25,10 +25,10 @@
 
 #include "m68k_decode.hpp"
 
-// The 68020's 32- and 64-bit multiply and divide, its bounds checks and its
-// packed BCD conversions as pure functions of the operands and the CCR, for
-// the translator and its tests. The ccr arguments and results are the low
-// five bits of SR (X N Z V C).
+// The 68020's 32- and 64-bit multiply and divide, its bounds checks, its
+// packed BCD conversions and its bit fields as pure functions of the operands
+// and the CCR, for the translator and its tests. The ccr arguments and results
+// are the low five bits of SR (X N Z V C).
 
 namespace hombre::m68k {
 
@@ -173,6 +173,167 @@ inline u32 pack_bcd(u32 word, u32 adjust) {
 // UNPK: the two BCD digits of the byte made one word.
 inline u32 unpack_bcd(u32 byte, u32 adjust) {
     return ((((byte & 0xF0) << 4) | (byte & 0x0F)) + adjust) & 0xFFFF;
+}
+
+// The bit field operation the opcode's bits 10-8 name.
+enum class FieldOp : u8 { Tst, Extu, Chg, Exts, Clr, Ffo, Set, Ins };
+
+inline FieldOp field_op_of(u16 opcode) {
+    return static_cast<FieldOp>((opcode >> 8) & 7);
+}
+
+// A bit field operation on a data register: the register after the operation,
+// what the extract and find-first operations put into their register, and the
+// CCR.
+struct FieldResult {
+    u32 value;
+    u32 result;
+    u32 ccr;
+};
+
+// The mask of the width low bits; width is 1-32.
+inline u32 bit_field_mask(u32 width) {
+    return width == 32 ? 0xFFFFFFFFu : (1u << width) - 1;
+}
+
+// The position in the value of the field bit at index, counting the field's
+// bits from its top and the value's from bit 31 to bit 0.
+inline u32 register_field_bit(u32 offset, u32 index) {
+    return 31 - ((offset + index) & 31);
+}
+
+// The width bits at the offset from the value's top, wrapping from bit 0 to
+// bit 31.
+inline u32 register_field(u32 value, u32 offset, u32 width) {
+    u32 field = 0;
+    for (u32 i = 0; i < width; ++i) {
+        field = (field << 1) | ((value >> register_field_bit(offset, i)) & 1);
+    }
+    return field;
+}
+
+// The value with the width bits at the offset replaced by field's low bits.
+inline u32 insert_register_field(u32 value, u32 offset, u32 width, u32 field) {
+    for (u32 i = 0; i < width; ++i) {
+        const u32 bit = 1u << register_field_bit(offset, i);
+        if (((field >> (width - 1 - i)) & 1) != 0) {
+            value |= bit;
+        } else {
+            value &= ~bit;
+        }
+    }
+    return value;
+}
+
+// How many of the field's bits are zero from its top, or width when all are.
+inline u32 field_leading_zeros(u32 field, u32 width) {
+    u32 index = 0;
+    while (index < width && ((field >> (width - 1 - index)) & 1) == 0) {
+        ++index;
+    }
+    return index;
+}
+
+// The CCR a bit field operation leaves: X kept, V and C cleared, N the
+// field's top bit and Z set when the field is zero.
+inline u32 bit_field_ccr(u32 ccr, u32 field, u32 width) {
+    return (ccr & kCcrXBit) | (((field >> (width - 1)) & 1) != 0 ? kCcrNBit : 0) |
+           (field == 0 ? kCcrZBit : 0);
+}
+
+// A bit field operation on the register value. The offset counts from the
+// top and is taken modulo 32; the field wraps from bit 0 to bit 31 and the
+// width is 1-32. The changed operations use the field as it was before the
+// operation for N and Z, BFINS the inserted value.
+inline FieldResult field_in_register(FieldOp op, u32 value, u32 offset, u32 width, u32 insert,
+                                     u32 ccr) {
+    const u32 field = register_field(value, offset, width);
+    FieldResult result{value, 0, bit_field_ccr(ccr, field, width)};
+    switch (op) {
+    case FieldOp::Extu:
+    case FieldOp::Exts:
+        result.result = op == FieldOp::Exts ? static_cast<u32>(signed_bits(field, width)) : field;
+        break;
+    case FieldOp::Ffo: result.result = offset + field_leading_zeros(field, width); break;
+    case FieldOp::Chg: result.value = insert_register_field(value, offset, width, ~field); break;
+    case FieldOp::Clr: result.value = insert_register_field(value, offset, width, 0); break;
+    case FieldOp::Set: {
+        result.value = insert_register_field(value, offset, width, bit_field_mask(width));
+        break;
+    }
+    case FieldOp::Ins: {
+        const u32 inserted = insert & bit_field_mask(width);
+        result.value = insert_register_field(value, offset, width, inserted);
+        result.ccr = bit_field_ccr(ccr, inserted, width);
+        break;
+    }
+    case FieldOp::Tst: break;
+    }
+    return result;
+}
+
+// A bit field operation on memory: the window holds up to five bytes, the
+// field's first byte in bits 39-32, and the field starts at bit (39 - bit)
+// and runs towards the low bits without wrapping. offset is the full bit
+// offset, for BFFFO's result.
+struct FieldWindow {
+    u64 window;
+    u32 result;
+    u32 ccr;
+};
+
+// The window bit of the field bit at index.
+inline u32 window_field_bit(u32 bit, u32 index) {
+    return 39 - bit - index;
+}
+
+// The width bits of the window that start at bit.
+inline u32 window_field(u64 window, u32 bit, u32 width) {
+    u32 field = 0;
+    for (u32 i = 0; i < width; ++i) {
+        field = (field << 1) | static_cast<u32>((window >> window_field_bit(bit, i)) & 1);
+    }
+    return field;
+}
+
+// The window with the width bits at bit replaced by field's low bits.
+inline u64 insert_window_field(u64 window, u32 bit, u32 width, u32 field) {
+    for (u32 i = 0; i < width; ++i) {
+        const u64 at = u64{1} << window_field_bit(bit, i);
+        if (((field >> (width - 1 - i)) & 1) != 0) {
+            window |= at;
+        } else {
+            window &= ~at;
+        }
+    }
+    return window;
+}
+
+inline FieldWindow field_in_memory(FieldOp op, u64 window, u32 bit, u32 width, u32 offset,
+                                   u32 insert, u32 ccr) {
+    const u32 field = window_field(window, bit, width);
+    FieldWindow result{window, 0, bit_field_ccr(ccr, field, width)};
+    switch (op) {
+    case FieldOp::Extu:
+    case FieldOp::Exts:
+        result.result = op == FieldOp::Exts ? static_cast<u32>(signed_bits(field, width)) : field;
+        break;
+    case FieldOp::Ffo: result.result = offset + field_leading_zeros(field, width); break;
+    case FieldOp::Chg: result.window = insert_window_field(window, bit, width, ~field); break;
+    case FieldOp::Clr: result.window = insert_window_field(window, bit, width, 0); break;
+    case FieldOp::Set: {
+        result.window = insert_window_field(window, bit, width, bit_field_mask(width));
+        break;
+    }
+    case FieldOp::Ins: {
+        const u32 inserted = insert & bit_field_mask(width);
+        result.window = insert_window_field(window, bit, width, inserted);
+        result.ccr = bit_field_ccr(ccr, inserted, width);
+        break;
+    }
+    case FieldOp::Tst: break;
+    }
+    return result;
 }
 
 }
