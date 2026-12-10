@@ -166,6 +166,12 @@ void civil_from_days(i64 days, u32& y, u32& m, u32& d) {
     y = static_cast<u32>(yoe + era * 400 + (m <= 2 ? 1 : 0));
 }
 
+// The days in a month of the proleptic Gregorian calendar, for 1 <= m <= 12.
+u32 days_in_month(i64 y, i64 m) {
+    constexpr u32 kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    return m == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) ? 29 : kDays[m - 1];
+}
+
 // --- case ----------------------------------------------------------------------
 
 // ISO 8859-1: a-z and the accented letters but the division sign; the
@@ -250,8 +256,8 @@ void amiga2date(void*, Machine& m) {
     b.w16(at + cd_wday, days % 7);  // 1978-01-01 was a Sunday, day 0
 }
 
-// The ClockData at A0 as seconds since 1978-01-01. Like the library, it
-// does not check the date; CheckDate is there for that.
+// The ClockData at A0 as seconds since 1978-01-01, whatever it holds;
+// CheckDate is the vector that tells a date from a set of numbers.
 void date2amiga(void*, Machine& m) {
     Bus b(m);
     const u32 at = m.cpu.a[0];
@@ -267,6 +273,32 @@ void date2amiga(void*, Machine& m) {
     const i64 days = days_from_civil(y, mo, d) - kAmigaEpochDays;
     const i64 seconds = days * kSecondsPerDay + h * 3600 + mi * 60 + s;
     native::set_result(m, static_cast<u32>(static_cast<u64>(seconds)));
+}
+
+// The ClockData at A0 as seconds since 1978-01-01 if it is a date, 0 if it
+// is not. Seconds that need more than 32 bits, past 2114-02-07 06:28:15,
+// are no date here either, as the library cannot give them back. wday says
+// nothing about the date and is not looked at.
+void check_date(void*, Machine& m) {
+    Bus b(m);
+    const u32 at = m.cpu.a[0];
+    const i64 s = b.r16(at + cd_sec);
+    const i64 mi = b.r16(at + cd_min);
+    const i64 h = b.r16(at + cd_hour);
+    const i64 d = b.r16(at + cd_mday);
+    const i64 mo = b.r16(at + cd_month);
+    const i64 y = b.r16(at + cd_year);
+    if (!b.ok()) {
+        return;
+    }
+    if (s > 59 || mi > 59 || h > 23 || mo < 1 || mo > 12 || y < 1978 || d < 1 ||
+        d > days_in_month(y, mo)) {
+        native::set_result(m, 0);
+        return;
+    }
+    const i64 seconds = (days_from_civil(y, mo, d) - kAmigaEpochDays) * kSecondsPerDay +
+                        h * 3600 + mi * 60 + s;
+    native::set_result(m, seconds <= 0xFFFFFFFF ? static_cast<u32>(seconds) : 0);
 }
 
 void stricmp(void*, Machine& m) {
@@ -604,6 +636,7 @@ constexpr UtilityFunction kUtilityFunctions[] = {
     {utility_lvo::CallHookPkt, call_hook_pkt, "CallHookPkt"},
     {utility_lvo::Amiga2Date, amiga2date, "Amiga2Date"},
     {utility_lvo::Date2Amiga, date2amiga, "Date2Amiga"},
+    {utility_lvo::CheckDate, check_date, "CheckDate"},
     {utility_lvo::SMult32, smult32, "SMult32"},
     {utility_lvo::UMult32, umult32, "UMult32"},
     {utility_lvo::SDivMod32, sdivmod32, "SDivMod32"},

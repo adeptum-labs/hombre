@@ -34,8 +34,8 @@
 // It has the tag list walkers and editors (FindTagItem, GetTagData,
 // NextTagItem, PackBoolTags, MapTags, FilterTagItems, TagInArray) and the
 // tag list allocators (AllocateTagItems, CloneTagItems,
-// RefreshTagItemClones, FreeTagItems), the
-// date conversions (Amiga2Date, Date2Amiga), the case-blind string
+// RefreshTagItemClones, FreeTagItems), the date conversions (Amiga2Date,
+// Date2Amiga, CheckDate), the case-blind string
 // functions (Stricmp, Strnicmp, ToUpper, ToLower), the named objects and
 // their name spaces, and GetUniqueID. Case follows ISO 8859-1, as the
 // library does without a locale. Every other vector logs "utility:
@@ -69,6 +69,7 @@ constexpr u32 FilterTagItems = 96;
 constexpr u32 CallHookPkt = 102;
 constexpr u32 Amiga2Date = 120;
 constexpr u32 Date2Amiga = 126;
+constexpr u32 CheckDate = 132;
 constexpr u32 SMult32 = 138;
 constexpr u32 UMult32 = 144;
 constexpr u32 SDivMod32 = 150;

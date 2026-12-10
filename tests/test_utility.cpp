@@ -208,6 +208,13 @@ public:
         return result(utility_lvo::Date2Amiga);
     }
 
+    u32 check_date(u32 y, u32 mo, u32 d, u32 h, u32 mi, u32 s, u32 wday = 0) {
+        clock(kData, y, mo, d, h, mi, s);
+        put16(kData + cd_wday, wday);
+        m.cpu.a[0] = kData;
+        return result(utility_lvo::CheckDate);
+    }
+
     u32 compare(const char* a, const char* b, u32 lvo = utility_lvo::Stricmp, u32 count = 0) {
         m.cpu.a[0] = str(kData, a);
         m.cpu.a[1] = str(kData + 0x100, b);
@@ -409,6 +416,29 @@ void dates() {
     }
     r.cpu().a[0] = kTestGuestBytes;
     CHECK_EQ(r.call(utility_lvo::Date2Amiga), ExitReason::BusError);
+}
+
+void check_dates() {
+    Rig r;
+    CHECK_EQ(r.check_date(2000, 2, 29, 12, 34, 56), 694224000u + 59 * 86400 + 45296);
+    CHECK_EQ(r.check_date(1978, 1, 1, 0, 0, 1), 1u);
+    CHECK_EQ(r.check_date(2114, 2, 7, 6, 28, 15), 0xFFFFFFFFu);
+    CHECK_EQ(r.check_date(2114, 2, 7, 6, 28, 16), 0u);
+
+    const struct {
+        u32 y, mo, d, h, mi, s;
+    } no_dates[] = {
+        {1900, 2, 29, 0, 0, 0}, {2001, 2, 29, 0, 0, 0}, {2023, 4, 31, 0, 0, 0},
+        {2000, 0, 1, 0, 0, 0},  {2000, 13, 1, 0, 0, 0}, {2000, 1, 0, 0, 0, 0},
+        {2000, 1, 1, 24, 0, 0}, {2000, 1, 1, 0, 60, 0}, {2000, 1, 1, 0, 0, 60},
+        {1977, 1, 1, 0, 0, 0},
+    };
+    for (const auto& c : no_dates) {
+        CHECK_EQ(r.check_date(c.y, c.mo, c.d, c.h, c.mi, c.s), 0u);
+    }
+    CHECK_EQ(r.check_date(2000, 1, 1, 0, 0, 0, 9), 694224000u);
+    r.cpu().a[0] = kTestGuestBytes;
+    CHECK_EQ(r.call(utility_lvo::CheckDate), ExitReason::BusError);
 }
 
 void strings_without_regard_to_case() {
@@ -799,6 +829,7 @@ int main() {
     next_tag_item_moves_the_walk_on();
     tag_walks_are_bounded();
     dates();
+    check_dates();
     strings_without_regard_to_case();
     call_hook_pkt_runs_the_entry_with_hook_object_and_message();
     call_hook_pkt_without_a_hook_or_an_entry_returns_zero();
