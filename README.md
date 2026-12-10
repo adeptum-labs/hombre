@@ -23,8 +23,10 @@ software, on modern hardware and in virtual machines.
   bitplanes, blitter, CIAs and Paula themselves.
 - A System screen on F12 to stop a hung program, swap floppies, set the
   sound volume or set up the network.
-- Wired networking with DHCP. A built-in `bsdsocket.library` for Amiga
-  programs is on the way.
+- Wired networking with DHCP, and a built-in `bsdsocket.library`, so Amiga
+  programs use TCP, UDP and host names with no stack to install. Raw
+  sockets, IPv6 and reverse lookups are not there, and web browsers and IRC
+  clients have not been tried yet.
 - Resource tracking: a program that is killed gives back its windows, files
   and memory.
 - Boots from a USB stick or CD on UEFI or legacy BIOS PCs, offers the
