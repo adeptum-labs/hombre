@@ -3992,7 +3992,17 @@ void a_removed_shell_leaves_dos_after_its_command(RunBy by) {
     CHECK(g_exec.yield_in_native());
     CHECK(m.cores.go(0));  // its command runs on processor 0
     CHECK(g_jit.in_translated_code(0));
+    const u32 home = r.get32(shell + pr_HomeDir);
     from_cpp(exec_lvo::RemTask, 0, shell);
+    // The command's PROGDIR: lock went with the process.
+    if (by == RunBy::RunCommandIn) {
+        CHECK(home != 0);
+        LibraryCall dup;
+        dup.d[1] = home;
+        u32 copy = 1;
+        CHECK(g_exec.call_library(g_dos.dos_base(), dos_lvo::DupLock, dup, copy));
+        CHECK_EQ(copy, 0u);
+    }
     u32 next = 0;
     CHECK(g_dos.create_shell_process(2, next, number));
     const u32 cli = r.get32(next + pr_CLI) << 2;

@@ -13271,8 +13271,13 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     if (output != 0) {
         b.w32(p.process + pr_COS, output);
     }
-    // PROGDIR: is the directory the program was loaded from.
+    // PROGDIR: is the directory the program was loaded from. Its lock is
+    // the command's, so that the cleanup of the command, or of a process
+    // removed while it runs, frees it.
     const u32 home_dir = DosOps::program_dir_lock(*this, b, path, p.process);
+    if (const i64 slot = DosOps::lock_slot(*this, home_dir); home_dir != 0 && slot >= 0) {
+        lock_slots_[slot].owner = index + 1;
+    }
     b.w32(p.process + pr_HomeDir, home_dir);
     CpuState& cpu = m_->cpu;
     for (u32 i = 0; i < 8; ++i) {
@@ -13338,10 +13343,8 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     if (output != 0) {
         m_->mem.write32(p.process + pr_COS, saved_cos);
     }
+    // cleanup_command freed the command's PROGDIR: lock with its others.
     m_->mem.write32(p.process + pr_HomeDir, saved_home_dir);
-    if (home_dir != 0) {
-        DosOps::free_user_lock(*this, home_dir);
-    }
     drain_deferred();
     bool ok = false;
     if (why == ExitReason::Returned) {
