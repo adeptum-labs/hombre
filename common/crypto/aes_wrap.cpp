@@ -42,6 +42,9 @@ void copy_bytes(u8* dst, const u8* src, usize bytes) {
 namespace hombre::crypto {
 
 void aes_key_wrap(const u8 (&kek)[16], const u8* plain, u32 n, u8* out) {
+    if (n < 2) {
+        return;
+    }
     Aes128 aes;
     aes.set_key(kek);
 
@@ -73,6 +76,11 @@ void aes_key_wrap(const u8 (&kek)[16], const u8* plain, u32 n, u8* out) {
 }
 
 bool aes_key_unwrap(const u8 (&kek)[16], const u8* wrapped, u32 n, u8* out) {
+    // Fewer than two blocks is no wrapped key: with none, nothing would be
+    // decrypted and the check value alone would pass without the key.
+    if (n < 2) {
+        return false;
+    }
     Aes128 aes;
     aes.set_key(kek);
 
@@ -100,12 +108,13 @@ bool aes_key_unwrap(const u8 (&kek)[16], const u8* wrapped, u32 n, u8* out) {
         }
     }
 
-    bool intact = true;
+    // Every byte is compared, so the time taken says nothing about which
+    // one differs.
+    u8 difference = 0;
     for (u32 i = 0; i < 8; ++i) {
-        if (a[i] != kKeyWrapIv[i]) {
-            intact = false;
-        }
+        difference = static_cast<u8>(difference | (a[i] ^ kKeyWrapIv[i]));
     }
+    const bool intact = difference == 0;
     crypto::secure_zero(a, sizeof a);
     crypto::secure_zero(block, sizeof block);
     if (!intact) {

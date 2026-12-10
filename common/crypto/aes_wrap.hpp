@@ -30,7 +30,8 @@ namespace hombre::crypto {
 // RFC 3394 with the default IV. n = number of 64-bit blocks of plaintext (>= 2).
 void aes_key_wrap(const u8 (&kek)[16], const u8* plain, u32 n, u8* out /* 8*(n+1) */);
 
-// False (out wiped) when the IV does not come out as A6A6A6A6A6A6A6A6.
+// False (out wiped) when the IV does not come out as A6A6A6A6A6A6A6A6, and
+// false with out untouched when n is under 2.
 bool aes_key_unwrap(const u8 (&kek)[16], const u8* wrapped, u32 n, u8* out /* 8*n */);
 
 }

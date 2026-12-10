@@ -135,6 +135,15 @@ void wraps_and_unwraps_the_rfc_vector() {
     CHECK(hex(back, sizeof back) == hex(plain, sizeof plain));
 }
 
+// The check value on its own is what no blocks would unwrap to.
+void rejects_fewer_than_two_blocks() {
+    const u8 kek[16] = {};
+    const u8 forged[16] = {0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6};
+    u8 out[8] = {};
+    CHECK(!crypto::aes_key_unwrap(kek, forged, 0, out));
+    CHECK(!crypto::aes_key_unwrap(kek, forged, 1, out));
+}
+
 void rejects_a_damaged_wrap() {
     u8 kek[16];
     u8 wrapped[24];
@@ -179,6 +188,7 @@ int main() {
     encrypts_the_fips_vector();
     pairs_two_blocks_in_one_pass();
     wraps_and_unwraps_the_rfc_vector();
+    rejects_fewer_than_two_blocks();
     rejects_a_damaged_wrap();
     wraps_the_group_key_data();
     return check::finish("test_wifi_aes");
