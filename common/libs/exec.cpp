@@ -4266,6 +4266,8 @@ constexpr FunctionDef kAllocSignal{exec_lvo::AllocSignal, "AllocSignal", ExecOps
     {Reg::D0}, false, 0xFFFFFFFFu, true};
 constexpr FunctionDef kFreeSignal{exec_lvo::FreeSignal, "FreeSignal", ExecOps::free_signal_lvo, 1,
     {Reg::D0}, false, 0, true};
+constexpr FunctionDef kSetSignal{exec_lvo::SetSignal, "SetSignal", ExecOps::set_signal, 2,
+    {Reg::D0, Reg::D1}, false, 0, true};
 constexpr FunctionDef kAddTask{exec_lvo::AddTask, "AddTask", ExecOps::add_task_lvo, 3,
     {Reg::A1, Reg::A2, Reg::A3}, false, 0, true};
 
@@ -4293,6 +4295,7 @@ constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, 
     &kSignal,
     &kAllocSignal,
     &kFreeSignal,
+    &kSetSignal,
     &kAddTask};
 
 }  // namespace
@@ -5428,6 +5431,20 @@ void Exec::free_signal(u32 signal_num) {
     free_signal_body(signal_num);
 }
 
+u32 Exec::set_signal(u32 value, u32 mask) {
+    if (leave_if_removed()) {
+        return 0;
+    }
+    const FunctionSlot& s = slots_[kGateSetSignal];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kSetSignal, base_, args_of<kSetSignal>(value, mask));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return set_signal_body(value, mask);
+}
+
 u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {
     if (leave_if_removed()) {
         return 0;
@@ -5463,6 +5480,17 @@ u32 Exec::alloc_signal_body(u32 signal_num) {
     }
     Bus b(*m_);
     return ExecOps::alloc_signal(*this, b, signal_num);
+}
+
+// body of: SetSignal
+u32 Exec::set_signal_body(u32 value, u32 mask) {
+    if (m_ == nullptr) {
+        return 0;
+    }
+    Bus b(*m_);
+    const u32 old = ExecOps::signals(*this, b);
+    ExecOps::store_signals(*this, b, (old & ~mask) | (value & mask));
+    return old;
 }
 
 // body of: FreeSignal

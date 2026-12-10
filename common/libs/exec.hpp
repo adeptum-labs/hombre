@@ -1082,6 +1082,9 @@ public:
     // All ones when the bit cannot be had.
     u32 alloc_signal(u32 signal_num);  // gate: AllocSignal
     void free_signal(u32 signal_num);  // gate: FreeSignal
+    // Sets the bits of mask in the running task's signals to those of value
+    // and returns the signals as they were.
+    u32 set_signal(u32 value, u32 mask);  // gate: SetSignal
 
     // Called for every task exec removes, before the task's slot is
     // released. self is true when the task removed itself, in which case D0
@@ -1822,6 +1825,7 @@ private:
         kGateSignal,
         kGateAllocSignal,
         kGateFreeSignal,
+        kGateSetSignal,
         kGateAddTask,
         kGates
     };
@@ -1862,6 +1866,7 @@ private:
     void signal_task_body(u32 task, u32 mask);
     u32 alloc_signal_body(u32 signal_num);
     void free_signal_body(u32 signal_num);
+    u32 set_signal_body(u32 value, u32 mask);
     // Gives the task a patched AddTask started what a detached spawn gives:
     // AddTask itself has no word for it.
     void detach_spawned(u32 task);
