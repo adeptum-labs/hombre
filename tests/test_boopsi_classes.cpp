@@ -1206,6 +1206,7 @@ struct Grabber {
     u32 window = 0;
     u32 activate = 0;  // made active by the hit test
     std::vector<u32> inputs;
+    std::vector<u32> ended;  // each GM_GOINACTIVE's object
 };
 
 u32 grabber_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
@@ -1222,6 +1223,9 @@ u32 grabber_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case GM_HANDLEINPUT:
         grabber.inputs.push_back(object);
         return b.r16(b.r32(msg + 8) + 6) == 0xE8 ? GMR_NOREUSE : GMR_MEACTIVE;
+    case GM_GOINACTIVE:
+        grabber.ended.push_back(object);
+        return 0;
     default:
         return grabber.boopsi->call_super(cl, object, msg);
     }
@@ -1259,6 +1263,64 @@ void a_gadget_made_active_during_a_hit_test_keeps_the_input() {
     CHECK(!r.intuition.gadget_has_keys());
     CHECK_EQ(r.exec.free_bytes(), before);
     r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+}
+
+u32 activate_gadget(GfxRig& r, u32 gadget, u32 window) {
+    r.cpu().a[0] = gadget;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    return r.result(Base::Intuition, intuition_lvo::ActivateGadget);
+}
+
+// ActivateGadget moves the input from the gadget that has it, a BOOPSI
+// one or a string gadget of the old kind, which ends first: only one
+// gadget has the keys.
+void activate_gadget_moves_the_input_from_the_active_gadget() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    Grabber grabber;
+    grabber.boopsi = &bo;
+    grabber.intuition = &r.intuition;
+    const u32 cl = bo.make_native_class("grabgclass", bo.gadget_class(), 0, grabber_dispatch,
+                                        &grabber);
+    CHECK(cl != 0);
+    const u32 window = open_window(r, 0);
+    const u32 one = bo.new_object(cl, 0, r.tags(kTagList, {{GA_Left, 20}, {GA_Top, 20},
+                                                          {GA_Width, 30}, {GA_Height, 12},
+                                                          {TAG_DONE, 0}}));
+    const u32 two = bo.new_object(cl, 0, r.tags(kTagList, {{GA_Left, 20}, {GA_Top, 40},
+                                                          {GA_Width, 30}, {GA_Height, 12},
+                                                          {TAG_DONE, 0}}));
+    add_gadget(r, window, one);
+    add_gadget(r, window, two);
+    CHECK(activate_gadget(r, one, window) != 0);
+    r.intuition.raw_key(0x20, 0);
+    CHECK(activate_gadget(r, two, window) != 0);
+    CHECK(grabber.ended == std::vector<u32>{one});
+    r.intuition.raw_key(0x20, 0);
+    CHECK((grabber.inputs == std::vector<u32>{one, two}));
+
+    // A string gadget of the old kind.
+    const u32 gadget = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 si = r.exec.raw_alloc(StringInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 buffer = r.exec.raw_alloc(20, MEMF_PUBLIC | MEMF_CLEAR);
+    r.put32(si + si_Buffer, buffer);
+    r.put16(si + si_MaxChars, 20);
+    r.put16(gadget + gg_LeftEdge, 20);
+    r.put16(gadget + gg_TopEdge, 60);
+    r.put16(gadget + gg_Width, 100);
+    r.put16(gadget + gg_Height, 10);
+    r.put16(gadget + gg_GadgetType, GTYP_STRGADGET);
+    r.put32(gadget + gg_SpecialInfo, si);
+    add_gadget(r, window, gadget);
+    CHECK(activate_gadget(r, gadget, window) != 0);
+    CHECK((grabber.ended == std::vector<u32>{one, two}));
+    CHECK(!r.intuition.gadget_has_keys());
+    CHECK(r.intuition.string_active());
+    CHECK(activate_gadget(r, one, window) != 0);
+    CHECK(!r.intuition.string_active());
+    CHECK(r.intuition.gadget_has_keys());
 }
 
 // The index of the first method of seen equal to method from at on, or
@@ -1970,6 +2032,7 @@ int main() {
     strgclass_tab_cycles_and_esc_and_clicks_end_it();
     gadgets_passing_the_input_round_each_get_it_once();
     a_gadget_made_active_during_a_hit_test_keeps_the_input();
+    activate_gadget_moves_the_input_from_the_active_gadget();
     a_gadget_is_laid_out_before_it_is_drawn_and_once_per_resize();
     a_68000_model_subclass_sees_the_loop_during_a_broadcast();
     a_native_class_over_a_68000_superclass();

@@ -10859,6 +10859,15 @@ bool Intuition::activate_custom(Bus& b, u32 window, u32 gadget) {
         (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_DISABLED) != 0) {
         return false;
     }
+    // Another active gadget ends first, unless a method to it runs or the
+    // user holds it with the button.
+    if (custom_.gadget != 0 && custom_.gadget != gadget && custom_calls_ == 0 &&
+        (buttons_ & kMouseLeft) == 0) {
+        abort_custom_gadget();
+        if (!window_open(window)) {
+            return false;
+        }
+    }
     if (custom_.gadget != 0) {
         return custom_.gadget == gadget;
     }
@@ -12365,6 +12374,17 @@ bool Intuition::activate_string_body(u32 gadget, u32 window) {
         b.r32(gadget + ndk::gg_SpecialInfo) == 0) {
         return false;
     }
+    // An active BOOPSI gadget ends first, as for one of those, so that one
+    // gadget only has the keys.
+    if (custom_.gadget != 0) {
+        if (custom_calls_ != 0 || (buttons_ & kMouseLeft) != 0) {
+            return false;
+        }
+        abort_custom_gadget();
+        if (custom_.gadget != 0 || !window_open(window)) {
+            return false;
+        }
+    }
     if (string_.gadget != 0 && string_.gadget != gadget) {
         end_string(false, 0);
     }
@@ -13276,6 +13296,23 @@ void Intuition::drop_requests(u32 window) {
         pressed_gadget_ = GadgetKind::None;
         pressed_gadget_window_ = 0;
         pressed_bool_gadget_ = 0;
+    }
+}
+
+// Ends the active gadget without the user: GM_GOINACTIVE with the abort
+// flag while its window is open and no method to it runs, else it is only
+// let go.
+void Intuition::abort_custom_gadget() {
+    const ActiveCustom c = custom_;
+    if (c.gadget == 0) {
+        return;
+    }
+    if (custom_calls_ == 0 && window_open(c.window)) {
+        const u32 msg[] = {ndk::GM_GOINACTIVE, c.info, 1};
+        send_custom(c, msg, 3);
+    }
+    if (custom_.gadget == c.gadget && custom_.info == c.info) {
+        drop_custom_gadget();
     }
 }
 

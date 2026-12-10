@@ -1464,6 +1464,9 @@ private:
     // only lets the gadget go and keeps its GadgetInfo and InputEvent for
     // the calls still using them.
     u32 send_custom(const ActiveCustom& c, const u32* msg, u32 count);
+    // Ends the active gadget as the user did not: GM_GOINACTIVE with the
+    // abort flag when that is safe, and then lets it go.
+    void abort_custom_gadget();
     void drop_custom_gadget();
     // GM_LAYOUT to the custom gadgets of the list, up to max_count of them,
     // that have a relative box or GFLG_RELSPECIAL: initial as they join
