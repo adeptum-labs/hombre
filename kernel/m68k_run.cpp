@@ -2635,6 +2635,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         return false;
     }
     jit.set_address_mask(address_mask);
+    // A boot block is a program for the A500 it was written on.
+    jit.set_cpu_model(boot_block ? m68k::CpuModel::M68000 : m68k::CpuModel::M68020);
+    serial::write(boot_block ? "m68k: processor 68000\n" : "m68k: processor 68020\n");
     vram_window_open(machine, jit, pages, guest_bytes, guest_base != nullptr);
     // The machine starts as an NTSC one, the standard of the default
     // monitor's modes, until a PAL screen comes to the front. A boot block
