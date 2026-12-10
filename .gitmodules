@@ -2,3 +2,7 @@
 	path = third_party/wuffs
 	url = https://github.com/google/wuffs-mirror-release-c.git
 	shallow = true
+[submodule "third_party/lwip"]
+	path = third_party/lwip
+	url = https://github.com/lwip-tcpip/lwip.git
+	shallow = true

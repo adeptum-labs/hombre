@@ -165,7 +165,7 @@ KMEMFLAGS := -fno-builtin -fno-tree-loop-distribute-patterns
 # host, into $(BUILD)/host/common/, where every test program and host tool
 # links them.
 COMMON_SRC  := $(filter-out common/mem.cpp,$(wildcard common/*.cpp common/libs/*.cpp \
-                    common/hardware/*.cpp common/gfx/g80/*.cpp))
+                    common/hardware/*.cpp common/gfx/g80/*.cpp common/net/*.cpp))
 COMMON_KOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/%.o)
 COMMON_HOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/host/%.o)
 
@@ -229,6 +229,19 @@ IMAGE_KOBJ  := $(BUILD)/common/image/decode.o $(BUILD)/common/image/wuffs.o \
                $(BUILD)/common/image/kernel/stubs.o
 IMAGE_HOBJ  := $(BUILD)/host/common/image/decode.o $(BUILD)/host/common/image/wuffs.o \
                $(BUILD)/host/common/image/wuffs_impl.o
+
+# lwIP is a git submodule, built once per target. Its heap is the caller's:
+# the stack gives it pages at start, so none of it lands in .bss.
+LWIP_DIR      := third_party/lwip
+LWIP_INCLUDES := -isystem $(LWIP_DIR)/src/include -isystem common/net/lwip
+LWIP_SRC      := $(wildcard $(LWIP_DIR)/src/core/*.c $(LWIP_DIR)/src/core/ipv4/*.c) \
+                 $(LWIP_DIR)/src/netif/ethernet.c
+LWIP_KOBJ     := $(LWIP_SRC:%.c=$(BUILD)/%.o) $(BUILD)/common/net/lwip/kernel/libc.o
+LWIP_HOBJ     := $(LWIP_SRC:%.c=$(BUILD)/host/%.o)
+LWIP_KCFLAGS  := -std=c11 -Os -ffreestanding -fno-pic -fno-pie -mno-red-zone -mcmodel=kernel \
+                 -mno-sse -mno-mmx -fno-stack-protector -Wall -Wextra -nostdinc \
+                 -isystem $(shell $(KCC) -print-file-name=include) \
+                 -isystem common/net/lwip/kernel $(LWIP_INCLUDES) -MMD -MP
 
 KERNEL_SRC := $(wildcard kernel/*.cpp kernel/g80/*.cpp)
 KERNEL_OBJ := $(KERNEL_SRC:%.cpp=$(BUILD)/%.o) $(BUILD)/kernel/mem.o $(COMMON_KOBJ)
@@ -347,11 +360,34 @@ $(WUFFS_C):
 	@echo "missing $@: run git submodule update --init" >&2
 	@exit 1
 
+# lwIP's own C is third-party and builds without -Werror; the libc stubs are
+# ours and keep it. -fno-builtin keeps their loops from calling themselves.
+$(BUILD)/third_party/lwip/%.o: third_party/lwip/%.c common/net/lwip/lwipopts.h \
+                               common/net/lwip/arch/cc.h $(LWIP_DIR)/src/include/lwip/init.h
+	@mkdir -p $(@D)
+	$(KCC) $(LWIP_KCFLAGS) -c $< -o $@
+
+$(BUILD)/host/third_party/lwip/%.o: third_party/lwip/%.c common/net/lwip/lwipopts.h \
+                                    common/net/lwip/arch/cc.h $(LWIP_DIR)/src/include/lwip/init.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(filter-out -Werror,$(HOSTCFLAGS)) $(LWIP_INCLUDES) -c $< -o $@
+
+$(BUILD)/common/net/lwip/kernel/libc.o: common/net/lwip/kernel/libc.c \
+        common/net/lwip/kernel/string.h common/net/lwip/kernel/stdlib.h \
+        $(LWIP_DIR)/src/include/lwip/init.h
+	@mkdir -p $(@D)
+	$(KCC) $(LWIP_KCFLAGS) $(KMEMFLAGS) -Werror -c $< -o $@
+
+# lwIP comes in as a git submodule; a clone made without it has none.
+$(LWIP_DIR)/src/include/lwip/init.h:
+	@echo "missing $@: run git submodule update --init" >&2
+	@exit 1
+
 $(LOADER): $(LOADER_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@
 
-$(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) kernel/linker.ld
-	$(KLD) $(KLDFLAGS) $(KERNEL_OBJ) $(IMAGE_KOBJ) -o $@
+$(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) kernel/linker.ld
+	$(KLD) $(KLDFLAGS) $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) -o $@
 
 $(IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(DISKS_STAMP)
 	tools/make_image.sh $@ $(LOADER) $(KERNEL) $(DISKS)
@@ -421,8 +457,8 @@ $$(FAULT$(1)_DIR)/kernel/mem.o: common/mem.cpp
 	@mkdir -p $$(@D)
 	$$(KCXX) $$(KCXXFLAGS) $$(KMEMFLAGS) -c $$< -o $$@
 
-$$(FAULT$(1)_DIR)/KERNEL.ELF: $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) kernel/linker.ld
-	$$(KLD) $$(KLDFLAGS) $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) -o $$@
+$$(FAULT$(1)_DIR)/KERNEL.ELF: $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) kernel/linker.ld
+	$$(KLD) $$(KLDFLAGS) $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) -o $$@
 
 $(BUILD)/hombre-fault$(1).img: $$(LOADER) $$(FAULT$(1)_DIR)/KERNEL.ELF tools/make_image.sh
 	tools/make_image.sh $$@ $$(LOADER) $$(FAULT$(1)_DIR)/KERNEL.ELF
@@ -1668,10 +1704,17 @@ endif
 # host compiler under the sanitizers and run in turn.
 HOSTCXX      := g++
 HOSTCXXFLAGS := -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
-                -fno-sanitize-recover=undefined -Icommon -Ikernel -I. -Itools -I$(BUILD) -MMD -MP
+                -fno-sanitize-recover=undefined -Icommon -Ikernel -I. -Itools -I$(BUILD) \
+                $(LWIP_INCLUDES) -MMD -MP
 HOSTCC       := gcc
 HOSTCFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
                 -fno-sanitize-recover=undefined -MMD -MP
+
+# The port's C++ includes lwIP's headers, which the shared common/ rules know
+# nothing of; its objects alone add the include path.
+$(BUILD)/common/net/%.o: KCXXFLAGS += $(LWIP_INCLUDES)
+$(BUILD)/host/common/net/%.o: HOSTCXXFLAGS += $(LWIP_INCLUDES)
+
 TEST_SRC     := $(wildcard tests/test_*.cpp)
 TEST_BIN     := $(TEST_SRC:tests/%.cpp=$(BUILD)/tests/%)
 
@@ -1679,9 +1722,9 @@ $(BUILD)/host/common/%.o: common/%.cpp | $(THEME_STAMP)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) -c $< -o $@
 
-$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) | $(THEME_STAMP)
+$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) | $(THEME_STAMP)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
 
 # The patch interface header is C: its check is compiled as C and linked in.
 $(BUILD)/host/tests/abi_c_check.o: tests/abi_c_check.c common/abi/hombre_patch.h
@@ -1689,10 +1732,10 @@ $(BUILD)/host/tests/abi_c_check.o: tests/abi_c_check.c common/abi/hombre_patch.h
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Icommon -c $< -o $@
 
 $(BUILD)/tests/test_patch_abi: tests/test_patch_abi.cpp $(BUILD)/host/tests/abi_c_check.o \
-        $(COMMON_HOBJ) $(IMAGE_HOBJ)
+        $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(BUILD)/host/tests/abi_c_check.o $(COMMON_HOBJ) \
-	    $(IMAGE_HOBJ) -o $@
+	    $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
 
 # The proof that a theme is a folder and nothing else: the fixture themes of
 # tests/fixtures/themes (three themes, two pages) join the shipped four in a
@@ -1707,9 +1750,9 @@ THEME_EXTRA_BIN   := $(THEME_EXTRA_TESTS:%=$(BUILD)/tests/%) $(BUILD)/tests/test
 # The fixture test lies outside the tests/test_*.cpp glob: it names the
 # fixture themes, which only the build above has.
 $(BUILD)/tests/test_extra_themes: tests/fixtures/test_extra_themes.cpp $(COMMON_HOBJ) \
-        $(IMAGE_HOBJ) | $(THEME_STAMP)
+        $(IMAGE_HOBJ) $(LWIP_HOBJ) | $(THEME_STAMP)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
 
 .PHONY: check-theme-extra theme-extra-run
 check-theme-extra:
@@ -1746,15 +1789,15 @@ check-patching:
 
 # Host tools, built like the tests.
 
-$(ADFTOOL): tools/adftool.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ)
+$(ADFTOOL): tools/adftool.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
 
 MKHDF := $(BUILD)/tools/mkhdf
 
-$(MKHDF): tools/mkhdf.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ)
+$(MKHDF): tools/mkhdf.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
 
 $(TEST_HDF): $(MKHDF) $(TEST_DISK)
 	$(MKHDF) $@ $(TEST_DISK)
@@ -1782,15 +1825,16 @@ $(USB_STICK16): tools/make_usb_stick.sh $(TEST_DISK) $(TEST_DISK2) $(USB_NOTE)
 
 MKDISK    := $(BUILD)/tools/mkdisk
 
-$(MKDISK): tools/mkdisk.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ)
+$(MKDISK): tools/mkdisk.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
 
 MKPICDISK := $(BUILD)/tools/mkpicdisk
 
-$(MKPICDISK): tools/mkpicdisk.cpp tests/image_fixtures.hpp $(COMMON_HOBJ) $(IMAGE_HOBJ)
+$(MKPICDISK): tools/mkpicdisk.cpp tests/image_fixtures.hpp $(COMMON_HOBJ) $(IMAGE_HOBJ) \
+        $(LWIP_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
 
 $(PIC_DISK): $(MKPICDISK)
 	$(MKPICDISK) $@
@@ -1942,3 +1986,4 @@ clean:
 -include $(ELF2HUNK).d
 -include $(COMMON_HOBJ:.o=.d)
 -include $(IMAGE_KOBJ:.o=.d) $(IMAGE_HOBJ:.o=.d)
+-include $(LWIP_KOBJ:.o=.d) $(LWIP_HOBJ:.o=.d)
