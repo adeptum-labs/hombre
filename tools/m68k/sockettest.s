@@ -27,6 +27,11 @@
         .set    EXECBASE, 4
         .set    LVO_AllocMem, -198
         .set    LVO_FreeMem, -210
+        .set    LVO_FindTask, -294
+        .set    LVO_SetSignal, -306
+        .set    LVO_Signal, -324
+        .set    LVO_AllocSignal, -330
+        .set    LVO_FreeSignal, -336
         .set    LVO_CloseLibrary, -414
         .set    LVO_OpenLibrary, -552
         .set    LVO_Delay, -198
@@ -46,6 +51,7 @@
         .set    LVO_getpeername, -108
         .set    LVO_IoctlSocket, -114
         .set    LVO_CloseSocket, -120
+        .set    LVO_WaitSelect, -126
         .set    LVO_getdtablesize, -138
         .set    LVO_Errno, -162
         .set    LVO_SetErrnoPtr, -168
@@ -57,6 +63,7 @@
         .set    SCRATCH, 65536
         .set    ENOSYS, 78
         .set    EBADF, 9
+        .set    EINTR, 4
         .set    EWOULDBLOCK, 35
         .set    AF_INET, 2
         .set    SOCK_STREAM, 1
@@ -68,6 +75,7 @@
         .set    FIONBIO, 0x8004667E
         .set    MSG_WAITALL, 64
         .set    SBTM_GETVAL_BREAKMASK, 0x80000002
+        .set    SIGBREAKF_CTRL_C, 0x1000
         .set    LOOPBACK, 0x7F000001
         .set    ECHO_PEER, 0x0A000264   | 10.0.2.100
         .set    ADDRESS_TRIES, 20       | of half a second each
@@ -462,6 +470,184 @@ _start:
         tst.l   %d0
         bne     failed
 
+| WaitSelect's timevals lie at 240 and 280, its sets at 248 and 252, and its
+| signal mask at 260, with a copy at 264 and the allocated bit at 268.
+| Checks 60 to 63 watch a loopback pair again at 112, 116 and 120.
+
+        check   60                      | a zero timeval and nothing ready
+        bsr     make_pair
+        tst.l   %d0
+        bne     failed
+        clr.l   240(%a4)                | secs
+        clr.l   244(%a4)                | micro
+        clr.l   248(%a4)                | read set
+        moveq   #4,%d0                  | fd 2, the accepted socket
+        move.l  %d0,248(%a4)
+        moveq   #32,%d0
+        lea     248(%a4),%a0
+        suba.l  %a1,%a1
+        suba.l  %a2,%a2
+        lea     240(%a4),%a3
+        moveq   #0,%d1
+        jsr     LVO_WaitSelect(%a6)
+        tst.l   %d0
+        bne     failed
+        tst.l   248(%a4)
+        bne     failed
+
+        check   61                      | data ready ends a select with no timeout
+        move.l  #0x68656C6C,200(%a4)    | "hell"
+        move.b  #0x6F,204(%a4)          | "o"
+        move.l  116(%a4),%d0
+        lea     200(%a4),%a0
+        moveq   #5,%d1
+        moveq   #0,%d2
+        jsr     LVO_send(%a6)
+        cmp.l   #5,%d0
+        bne     failed
+        clr.l   248(%a4)
+        moveq   #4,%d0                  | fd 2, the accepted socket
+        move.l  %d0,248(%a4)
+        moveq   #32,%d0
+        lea     248(%a4),%a0
+        suba.l  %a1,%a1
+        suba.l  %a2,%a2
+        suba.l  %a3,%a3
+        moveq   #0,%d1
+        jsr     LVO_WaitSelect(%a6)
+        cmp.l   #1,%d0
+        bne     failed
+        cmp.l   #4,248(%a4)
+        bne     failed
+        move.l  120(%a4),%d0            | the five bytes are read out
+        lea     208(%a4),%a0
+        moveq   #8,%d1
+        moveq   #0,%d2
+        jsr     LVO_recv(%a6)
+        cmp.l   #5,%d0
+        bne     failed
+
+        check   62                      | the client is ready to write
+        clr.l   252(%a4)
+        moveq   #2,%d0                  | fd 1, the client
+        move.l  %d0,252(%a4)
+        clr.l   240(%a4)
+        clr.l   244(%a4)
+        moveq   #32,%d0
+        suba.l  %a0,%a0
+        lea     252(%a4),%a1
+        suba.l  %a2,%a2
+        lea     240(%a4),%a3
+        moveq   #0,%d1
+        jsr     LVO_WaitSelect(%a6)
+        cmp.l   #1,%d0
+        bne     failed
+        cmp.l   #2,252(%a4)
+        bne     failed
+
+        check   63                      | a tenth of a second with nothing ready
+        clr.l   248(%a4)
+        moveq   #4,%d0                  | fd 2, the accepted socket
+        move.l  %d0,248(%a4)
+        clr.l   280(%a4)                | secs
+        move.l  #100000,284(%a4)        | micro
+        moveq   #32,%d0
+        lea     248(%a4),%a0
+        suba.l  %a1,%a1
+        suba.l  %a2,%a2
+        lea     280(%a4),%a3
+        moveq   #0,%d1
+        jsr     LVO_WaitSelect(%a6)
+        tst.l   %d0
+        bne     failed
+        tst.l   248(%a4)
+        bne     failed
+        move.l  120(%a4),%d0            | the pair goes
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  116(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  112(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   64                      | a signal of the caller's ends the select
+        move.l  EXECBASE.w,%a6
+        moveq   #-1,%d0
+        jsr     LVO_AllocSignal(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,268(%a4)            | the bit
+        moveq   #1,%d1
+        lsl.l   %d0,%d1
+        move.l  %d1,264(%a4)            | the mask
+        move.l  %d1,260(%a4)            | and what the select waits on
+        suba.l  %a1,%a1
+        jsr     LVO_FindTask(%a6)
+        move.l  %d0,%a1
+        move.l  264(%a4),%d0
+        jsr     LVO_Signal(%a6)
+        move.l  %a5,%a6
+        moveq   #0,%d0
+        suba.l  %a0,%a0
+        suba.l  %a1,%a1
+        suba.l  %a2,%a2
+        suba.l  %a3,%a3
+        move.l  %a4,%d1
+        add.l   #260,%d1
+        jsr     LVO_WaitSelect(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  260(%a4),%d0
+        cmp.l   264(%a4),%d0
+        bne     failed
+        move.l  EXECBASE.w,%a6
+        moveq   #0,%d0
+        moveq   #0,%d1
+        jsr     LVO_SetSignal(%a6)
+        and.l   264(%a4),%d0
+        bne     failed
+        move.l  268(%a4),%d0
+        jsr     LVO_FreeSignal(%a6)
+        move.l  %a5,%a6
+
+        check   70                      | the break ends the select with EINTR
+        move.l  EXECBASE.w,%a6
+        suba.l  %a1,%a1
+        jsr     LVO_FindTask(%a6)
+        move.l  %d0,%a1
+        move.l  #SIGBREAKF_CTRL_C,%d0
+        jsr     LVO_Signal(%a6)
+        move.l  %a5,%a6
+        moveq   #0,%d0
+        suba.l  %a0,%a0
+        suba.l  %a1,%a1
+        suba.l  %a2,%a2
+        suba.l  %a3,%a3
+        moveq   #0,%d1
+        jsr     LVO_WaitSelect(%a6)
+        cmp.l   #-1,%d0
+        bne     failed
+        jsr     LVO_Errno(%a6)
+        cmp.l   #EINTR,%d0
+        bne     failed
+
+        check   71                      | which the break mask still holds
+        move.l  EXECBASE.w,%a6
+        moveq   #0,%d0
+        moveq   #0,%d1
+        jsr     LVO_SetSignal(%a6)
+        andi.l  #SIGBREAKF_CTRL_C,%d0
+        beq     failed
+        moveq   #0,%d0
+        move.l  #SIGBREAKF_CTRL_C,%d1
+        jsr     LVO_SetSignal(%a6)
+        move.l  %a5,%a6
+
         tst.l   %d6
         beq     passed
 
@@ -565,6 +751,72 @@ open_bsdsocket:
         lea     socket_name(%pc),%a1
         moveq   #4,%d0
         jsr     LVO_OpenLibrary(%a6)
+        rts
+
+| Opens a loopback listener, a client and the accepted socket into 112, 116
+| and 120; D0 is 0, or 1 if any of them failed.
+make_pair:
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     make_pair_failed
+        move.l  %d0,112(%a4)
+
+        move.b  #16,64(%a4)
+        move.b  #AF_INET,65(%a4)
+        clr.b   66(%a4)
+        clr.b   67(%a4)
+        move.l  #LOOPBACK,68(%a4)
+        move.l  112(%a4),%d0
+        lea     64(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_bind(%a6)
+        tst.l   %d0
+        bne     make_pair_failed
+
+        move.l  112(%a4),%d0
+        moveq   #5,%d1
+        jsr     LVO_listen(%a6)
+        tst.l   %d0
+        bne     make_pair_failed
+
+        move.l  #16,80(%a4)
+        move.l  112(%a4),%d0
+        lea     64(%a4),%a0
+        lea     80(%a4),%a1
+        jsr     LVO_getsockname(%a6)
+        tst.l   %d0
+        bne     make_pair_failed
+
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     make_pair_failed
+        move.l  %d0,116(%a4)
+
+        move.l  116(%a4),%d0
+        lea     64(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_connect(%a6)
+        tst.l   %d0
+        bne     make_pair_failed
+
+        move.l  112(%a4),%d0
+        lea     84(%a4),%a0
+        lea     100(%a4),%a1
+        move.l  #16,100(%a4)
+        jsr     LVO_accept(%a6)
+        tst.l   %d0
+        bmi     make_pair_failed
+        move.l  %d0,120(%a4)
+        moveq   #0,%d0
+        rts
+make_pair_failed:
+        moveq   #1,%d0
         rts
 
 | Waits until the network has given the machine an address, 10 s at most.

@@ -587,7 +587,9 @@ Wait Call::wait_on(const WaitOn& on, u64 deadline_us, u32 extra_signals, u32& go
         return Wait::WouldBlock;
     }
     *waiter = Waiter{task, on};
-    const u32 break_mask = opener_->break_mask;
+    // A signal the caller waits for is its own, also when it is a break
+    // signal.
+    const u32 break_mask = opener_->break_mask & ~extra_signals;
     NativeWait slept;
     const bool waited = e.wait_native(break_mask | extra_signals, left, slept);
     // A task removed in its sleep has had its slot taken back already.
@@ -995,8 +997,83 @@ void BsdSocket::poll() {
     signal_socket_events(changes);
 }
 
-// TODO: send SIGIO, socket events and address changes.
-void BsdSocket::signal_socket_events(const sock::Changes&) {}
+namespace {
+
+// The signals one poll sends, gathered so that each task gets one.
+struct Signals {
+    static constexpr u32 kMost = 64;
+    u32 tasks[kMost];
+    u32 masks[kMost];
+    u32 count = 0;
+
+    void add(u32 task, u32 mask) {
+        if (task == 0 || mask == 0) {
+            return;
+        }
+        for (u32 i = 0; i < count; ++i) {
+            if (tasks[i] == task) {
+                masks[i] |= mask;
+                return;
+            }
+        }
+        if (count < kMost) {
+            tasks[count] = task;
+            masks[count++] = mask;
+        }
+    }
+};
+
+// The events of a socket whose readiness went from was to now. What can be
+// read or accepted is told at every arrival, the rest when it begins.
+u32 events_of(u32 was, u32 now) {
+    const u32 begun = now & ~was;
+    u32 events = 0;
+    events |= (now & sock::kCanRead) != 0 ? bsd::kFdRead : 0;
+    events |= (now & sock::kCanAccept) != 0 ? bsd::kFdAccept : 0;
+    events |= (begun & sock::kCanWrite) != 0 ? bsd::kFdWrite : 0;
+    events |= (begun & sock::kConnected) != 0 ? bsd::kFdConnect : 0;
+    events |= (begun & sock::kPeerClosed) != 0 ? bsd::kFdClose : 0;
+    events |= (begun & sock::kHasError) != 0 ? bsd::kFdError : 0;
+    return events;
+}
+
+}
+
+void BsdSocket::signal_socket_events(const sock::Changes& changes) {
+    Signals signals;
+    for (u32 i = 0; i < sock::kMaxSockets; ++i) {
+        if ((changes.sockets[i / 64] & (u64{1} << (i % 64))) == 0) {
+            continue;
+        }
+        SocketState& s = states_[i];
+        const sock::Handle h{static_cast<u16>(i), s.generation};
+        if ((!s.async && s.event_mask == 0) || !sock::valid(h)) {
+            continue;
+        }
+        const u32 ready = sock::readiness(h);
+        const u32 events = events_of(s.last_ready, ready);
+        s.last_ready = ready;
+        if ((events & s.event_mask) != 0 && s.event_opener < bsdsock::kMaxOpeners) {
+            s.events |= events & s.event_mask;
+            const Opener& o = openers_[s.event_opener];
+            signals.add(o.base != 0 ? o.task : 0, o.sigevent_mask);
+        }
+        if (events != 0 && s.async && s.async_opener < bsdsock::kMaxOpeners) {
+            const Opener& o = openers_[s.async_opener];
+            if (o.base != 0) {
+                signals.add(s.owner_task != 0 ? s.owner_task : o.task, o.sigio_mask);
+            }
+        }
+    }
+    if (changes.addresses) {
+        for (const Opener& o : openers_) {
+            signals.add(o.base != 0 ? o.task : 0, o.address_mask);
+        }
+    }
+    for (u32 i = 0; i < signals.count; ++i) {
+        exec_->signal_task(signals.tasks[i], signals.masks[i]);
+    }
+}
 
 void BsdSocket::close_left_open(u32 task) {
     if (task == 0) {

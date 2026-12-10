@@ -108,6 +108,7 @@ struct Opener {
     bool can_share = false;
     u32 addrinfo[kMaxAddrinfoBlocks]{};
     u32 addrinfo_bytes[kMaxAddrinfoBlocks]{};
+    u32 next_event_fd = 0;  // where GetSocketEvents looks next
     u32 next_service = 0;
     u32 next_protocol = 0;
     u32 next_network = 0;
