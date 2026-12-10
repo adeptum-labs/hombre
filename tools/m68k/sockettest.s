@@ -36,10 +36,15 @@
         .set    LVO_listen, -42
         .set    LVO_accept, -48
         .set    LVO_connect, -54
+        .set    LVO_sendto, -60
+        .set    LVO_send, -66
+        .set    LVO_recvfrom, -72
+        .set    LVO_recv, -78
         .set    LVO_setsockopt, -90
         .set    LVO_getsockopt, -96
         .set    LVO_getsockname, -102
         .set    LVO_getpeername, -108
+        .set    LVO_IoctlSocket, -114
         .set    LVO_CloseSocket, -120
         .set    LVO_getdtablesize, -138
         .set    LVO_Errno, -162
@@ -52,14 +57,19 @@
         .set    SCRATCH, 65536
         .set    ENOSYS, 78
         .set    EBADF, 9
+        .set    EWOULDBLOCK, 35
         .set    AF_INET, 2
         .set    SOCK_STREAM, 1
+        .set    SOCK_DGRAM, 2
         .set    SOL_SOCKET, 0xFFFF
         .set    SO_TYPE, 0x1008
         .set    IPPROTO_TCP, 6
         .set    TCP_NODELAY, 1
+        .set    FIONBIO, 0x8004667E
+        .set    MSG_WAITALL, 64
         .set    SBTM_GETVAL_BREAKMASK, 0x80000002
         .set    LOOPBACK, 0x7F000001
+        .set    ECHO_PEER, 0x0A000264   | 10.0.2.100
         .set    ADDRESS_TRIES, 20       | of half a second each
 
         .macro  check n
@@ -270,9 +280,265 @@ _start:
         cmp.l   #EBADF,%d0
         bne     failed
 
+| A fresh loopback pair and a datagram socket for the I/O checks. The
+| listener, the client and the accepted socket are at 112, 116 and 120
+| again, the datagram socket at 124, a socklen at 128 and a sockaddr_in
+| at 132. The bytes sent and received lie at 200 and beyond.
+
+        check   40                      | sending five bytes gives five
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,112(%a4)
+
+        move.b  #16,64(%a4)
+        move.b  #AF_INET,65(%a4)
+        clr.b   66(%a4)
+        clr.b   67(%a4)
+        move.l  #LOOPBACK,68(%a4)
+        move.l  112(%a4),%d0
+        lea     64(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_bind(%a6)
+        tst.l   %d0
+        bne     failed
+
+        move.l  112(%a4),%d0
+        moveq   #5,%d1
+        jsr     LVO_listen(%a6)
+        tst.l   %d0
+        bne     failed
+
+        move.l  #16,80(%a4)
+        move.l  112(%a4),%d0
+        lea     64(%a4),%a0
+        lea     80(%a4),%a1
+        jsr     LVO_getsockname(%a6)
+        tst.l   %d0
+        bne     failed
+
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,116(%a4)
+
+        move.l  116(%a4),%d0
+        lea     64(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_connect(%a6)
+        tst.l   %d0
+        bne     failed
+
+        move.l  112(%a4),%d0
+        lea     84(%a4),%a0
+        lea     100(%a4),%a1
+        move.l  #16,100(%a4)
+        jsr     LVO_accept(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,120(%a4)
+
+        move.l  #0x68656C6C,200(%a4)    | "hell"
+        move.b  #0x6F,204(%a4)          | "o"
+        move.l  116(%a4),%d0
+        lea     200(%a4),%a0
+        moveq   #5,%d1
+        moveq   #0,%d2
+        jsr     LVO_send(%a6)
+        cmp.l   #5,%d0
+        bne     failed
+
+        check   41                      | the five bytes come back and match
+        move.l  120(%a4),%d0
+        lea     208(%a4),%a0
+        moveq   #8,%d1
+        moveq   #0,%d2
+        jsr     LVO_recv(%a6)
+        cmp.l   #5,%d0
+        bne     failed
+        cmp.l   #0x68656C6C,208(%a4)
+        bne     failed
+        cmp.b   #0x6F,212(%a4)
+        bne     failed
+
+        check   42                      | the receiver turns non-blocking
+        move.l  #1,216(%a4)
+        move.l  120(%a4),%d0
+        move.l  #FIONBIO,%d1
+        lea     216(%a4),%a0
+        jsr     LVO_IoctlSocket(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   43                      | which makes an empty recv would-block
+        move.l  120(%a4),%d0
+        lea     208(%a4),%a0
+        moveq   #8,%d1
+        moveq   #0,%d2
+        jsr     LVO_recv(%a6)
+        cmp.l   #-1,%d0
+        bne     failed
+        cmp.l   #EWOULDBLOCK,(%a4)
+        bne     failed
+
+        check   44                      | a datagram socket on 127.0.0.1
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_DGRAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,124(%a4)
+
+        move.b  #16,64(%a4)
+        move.b  #AF_INET,65(%a4)
+        clr.b   66(%a4)
+        clr.b   67(%a4)
+        move.l  #LOOPBACK,68(%a4)
+        move.l  124(%a4),%d0
+        lea     64(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_bind(%a6)
+        tst.l   %d0
+        bne     failed
+
+        move.l  #16,80(%a4)
+        move.l  124(%a4),%d0
+        lea     64(%a4),%a0
+        lea     80(%a4),%a1
+        jsr     LVO_getsockname(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   45                      | a datagram sent to itself goes
+        move.l  #0x73656C66,220(%a4)    | "self"
+        move.l  124(%a4),%d0
+        lea     220(%a4),%a0
+        moveq   #4,%d1
+        moveq   #0,%d2
+        lea     64(%a4),%a1
+        moveq   #16,%d3
+        jsr     LVO_sendto(%a6)
+        cmp.l   #4,%d0
+        bne     failed
+
+        check   46                      | and comes back from its own port
+        move.l  #16,128(%a4)
+        move.l  124(%a4),%d0
+        lea     228(%a4),%a0
+        moveq   #8,%d1
+        moveq   #0,%d2
+        lea     132(%a4),%a1
+        lea     128(%a4),%a2
+        jsr     LVO_recvfrom(%a6)
+        cmp.l   #4,%d0
+        bne     failed
+        cmp.l   #0x73656C66,228(%a4)
+        bne     failed
+        move.w  134(%a4),%d0
+        cmp.w   66(%a4),%d0
+        bne     failed
+
+        move.l  120(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  116(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  112(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  124(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+
         tst.l   %d6
         beq     passed
+
+| Echo mode: 64 KiB out to the peer at 10.0.2.100 port 7 and back. The
+| socket stays in A2, as the send buffer at A4 overwrites the scratch.
+
+        check   130                     | echo mode waits for an address
         bsr     wait_for_address
+
+        check   131                     | and connects to the echo peer
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,%a2
+        move.l  %d0,112(%a4)
+
+        move.b  #16,64(%a4)
+        move.b  #AF_INET,65(%a4)
+        move.w  #7,66(%a4)
+        move.l  #ECHO_PEER,68(%a4)
+        move.l  %a2,%d0
+        lea     64(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_connect(%a6)
+        tst.l   %d0
+        bne     failed
+
+        check   132                     | 64 KiB go out in a loop
+        move.l  %a4,%a0
+        move.l  #0,%d0
+1:      move.b  %d0,(%a0)+
+        addq.l  #1,%d0
+        cmp.l   #65536,%d0
+        bne     1b
+
+        moveq   #0,%d3                  | the bytes sent so far
+2:      move.l  %a2,%d0
+        move.l  %a4,%a0
+        add.l   %d3,%a0
+        move.l  #65536,%d1
+        sub.l   %d3,%d1
+        moveq   #0,%d2
+        jsr     LVO_send(%a6)
+        cmp.l   #0,%d0
+        ble     failed
+        add.l   %d0,%d3
+        cmp.l   #65536,%d3
+        bne     2b
+
+        check   133                     | and come back with MSG_WAITALL
+        move.l  %a2,%d0
+        move.l  %a4,%a0
+        move.l  #65536,%d1
+        move.l  #MSG_WAITALL,%d2
+        jsr     LVO_recv(%a6)
+        cmp.l   #65536,%d0
+        bne     failed
+
+        check   134                     | and match the counter
+        move.l  #0,%d0
+        move.l  %a4,%a1
+1:      move.b  (%a1)+,%d1
+        move.b  %d0,%d2
+        cmp.b   %d2,%d1
+        bne     failed
+        addq.l  #1,%d0
+        cmp.l   #65536,%d0
+        bne     1b
+
+        check   135                     | which closes the socket
+        move.l  %a2,%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
 
 passed:
         moveq   #0,%d7
