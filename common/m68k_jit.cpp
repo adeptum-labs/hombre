@@ -909,7 +909,47 @@ private:
         if ((ea.ext & 0x0800) == 0) {
             e_.movsx(RCX, RCX, 16);
         }
+        if (model_ == CpuModel::M68020) {
+            const u32 scale = (ea.ext >> 9) & 3;
+            if (scale != 0) {
+                e_.shift_i(Shift::Shl, RCX, static_cast<u8>(scale), 32);
+            }
+        }
         e_.alu_rr(Alu::Add, R8, RCX, 32);
+    }
+
+    // The long at the address in R8D, into R8D.
+    void read_long() {
+        read_mem(Size::Long);
+        e_.mov_rr(R8, RAX, 32);
+    }
+
+    // The address of a 68020 full index word, from the base in R8D: the
+    // base displacement, the index, any memory indirection and the outer
+    // displacement.
+    void full_index(const Ea& ea) {
+        if ((ea.ext & 0x80) != 0) {
+            e_.alu_rr(Alu::Xor, R8, R8, 32);
+        }
+        add_r8(ea.value);
+        const bool index_suppressed = (ea.ext & 0x40) != 0;
+        const u32 iis = ea.ext & 7;
+        if (iis == 0) {
+            if (!index_suppressed) {
+                index(ea);
+            }
+            return;
+        }
+        if (iis < 4) {
+            if (!index_suppressed) {
+                index(ea);
+            }
+            read_long();
+        } else {
+            read_long();
+            index(ea);
+        }
+        add_r8(ea.outer);
     }
 
     // (An)+ and -(An) of a byte move A7 by two to keep it even.
@@ -941,8 +981,12 @@ private:
             break;
         case Mode::AnIndex:
             e_.mov_load(R8, RBX, areg(ea.reg), 32);
-            index(ea);
-            add_r8(ea.value);
+            if (model_ == CpuModel::M68020 && (ea.ext & 0x0100) != 0) {
+                full_index(ea);
+            } else {
+                index(ea);
+                add_r8(ea.value);
+            }
             break;
         case Mode::AbsW:
         case Mode::AbsL:
@@ -952,8 +996,13 @@ private:
             e_.mov_ri(R8, ext_pc + ea.value, 32);
             break;
         case Mode::PcIndex:
-            e_.mov_ri(R8, ext_pc + ea.value, 32);
-            index(ea);
+            if (model_ == CpuModel::M68020 && (ea.ext & 0x0100) != 0) {
+                e_.mov_ri(R8, ext_pc, 32);
+                full_index(ea);
+            } else {
+                e_.mov_ri(R8, ext_pc + ea.value, 32);
+                index(ea);
+            }
             break;
         default:
             break;
@@ -1596,10 +1645,6 @@ private:
     bool stored_ = false;
 };
 
-bool full_format(const Ea& ea) {
-    return (ea.mode == Mode::AnIndex || ea.mode == Mode::PcIndex) && (ea.ext & 0x0100) != 0;
-}
-
 bool Translator::insn(const Insn& in, u32 pc) {
     pc_ = pc;
     next_ = pc + 2u * in.words;
@@ -1609,11 +1654,6 @@ bool Translator::insn(const Insn& in, u32 pc) {
     // records for it.
     src_pc_ = pc + in.src.ext_at;
     dst_pc_ = pc + in.dst.ext_at;
-
-    // TODO: translate the 68020's full extension words.
-    if (model_ == CpuModel::M68020 && (full_format(in.src) || full_format(in.dst))) {
-        return stop(ExitReason::Illegal, pc_, 4);
-    }
 
     switch (in.op) {
     case Op::MOVE:

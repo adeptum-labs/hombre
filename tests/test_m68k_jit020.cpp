@@ -264,12 +264,193 @@ void move_from_sr_stays_unprivileged() {
     CHECK_EQ(r.cpu().d[0] & 0xFFFF, 0x0004u);
 }
 
-void full_format_operands_wait_for_their_translation() {
+void scaled_brief_index() {
+    {
+        Rig020 r;
+        r.program(kCode, {0x2030, 0x1C08});  // move.l (8,a0,d1.l*4),d0
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = 3;
+        r.put32(kData + 0x14, 0xCAFEBABE);
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 0xCAFEBABEu);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        r.program(kCode, {0x2030, 0x1C08});
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = 3;
+        CHECK_EQ(r.go(), ExitReason::AddressError);
+        CHECK_EQ(r.cpu().fault_addr, kData + 0x0B);
+    }
+}
+
+void word_index_scales_its_sign() {
     Rig020 r;
-    r.program(kCode, {0x2030, 0x0151});  // move.l with a full extension word
-    CHECK_EQ(r.go(), ExitReason::Illegal);
-    CHECK_EQ(r.cpu().trap_number, 4u);
+    r.program(kCode, {0x2030, 0x1200});  // move.l (a0,d1.w*2),d0
+    r.cpu().a[0] = kData;
+    r.cpu().d[1] = 0x0000FFFE;
+    r.put32(kData - 4, 0x01020304);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x01020304u);
+}
+
+void full_format_base_displacement() {
+    Rig020 r;
+    // move.l (0x12345678,a0,d1.l*8),d0
+    r.program(kCode, {0x2030, 0x1F30, 0x1234, 0x5678});
+    r.cpu().a[0] = 0xEDCBE988;
+    r.cpu().d[1] = 2;
+    r.put32(kData + 0x10, 0x0A0B0C0D);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x0A0B0C0Du);
+}
+
+void memory_indirect_postindexed() {
+    Rig020 r;
+    // move.l ([0x10,a0],d1.l*4,0x20),d0
+    r.program(kCode, {0x2030, 0x1D26, 0x0010, 0x0020});
+    r.cpu().a[0] = kData;
+    r.cpu().d[1] = 3;
+    r.put32(kData + 0x10, 0x5000);
+    r.put32(0x502C, 0x11223344);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x11223344u);
+}
+
+void memory_indirect_preindexed() {
+    Rig020 r;
+    // move.l ([0x10,a0,d1.l*4],0x20),d0
+    r.program(kCode, {0x2030, 0x1D22, 0x0010, 0x0020});
+    r.cpu().a[0] = kData;
+    r.cpu().d[1] = 3;
+    r.put32(kData + 0x1C, 0x6000);
+    r.put32(0x6020, 0x55667788);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x55667788u);
+}
+
+void memory_indirect_without_index() {
+    Rig020 r;
+    r.program(kCode, {0x2030, 0x0151});  // move.l ([a0]),d0
+    r.cpu().a[0] = kData;
+    r.put32(kData, 0x7000);
+    r.put32(0x7000, 0x99AABBCC);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x99AABBCCu);
+}
+
+void long_base_and_outer_displacements() {
+    Rig020 r;
+    // move.l ([0x12345678,a0],0x7654321),d0
+    r.program(kCode, {0x2030, 0x0173, 0x1234, 0x5678, 0x0765, 0x4321});
+    r.cpu().a[0] = 0xEDCBE988;
+    r.put32(kData, 0xF89B3CDF);
+    r.put32(0x8000, 0x01020304);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x01020304u);
+}
+
+void negative_outer_displacement() {
+    Rig020 r;
+    r.program(kCode, {0x2030, 0x1912, 0xFFFC});  // move.l ([a0,d1.l],-4),d0
+    r.cpu().a[0] = kData;
+    r.cpu().d[1] = 0x10;
+    r.put32(kData + 0x10, 0x6004);
+    r.put32(0x6000, 0x0BADF00D);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x0BADF00Du);
+}
+
+void suppressed_base_register() {
+    Rig020 r;
+    r.program(kCode, {0x2030, 0x1D90});  // move.l (d1.l*4),d0
+    r.cpu().d[1] = 0x1000;
+    r.put32(kData, 0x31415926);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x31415926u);
+}
+
+void zpc_memory_indirect() {
+    Rig020 r;
+    // move.l ([0x100.w,zpc,d2.w*2],8),d0
+    r.program(kCode, {0x203B, 0x23A2, 0x0100, 0x0008});
+    r.cpu().d[2] = 0x40;
+    r.put32(0x180, 0x5000);
+    r.put32(0x5008, 0x13579BDF);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0x13579BDFu);
+}
+
+void pc_relative_memory_indirect() {
+    Rig020 r;
+    r.program(kCode, {0x303B, 0x0161, 0x0010});  // move.w ([0x10,pc]),d0
+    r.put32(kCode + 0x12, 0x5000);
+    r.put16(0x5000, 0xBEEF);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0] & 0xFFFF, 0xBEEFu);
+}
+
+void full_format_destination() {
+    Rig020 r;
+    r.program(kCode, {0x2380, 0x2312, 0x0002});  // move.l d0,([a1,d2.w*2],2)
+    r.cpu().a[1] = kData;
+    r.cpu().d[2] = 4;
+    r.cpu().d[0] = 0xFEEDFACEu;
+    r.put32(kData + 8, 0x6000);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.get32(0x6002), 0xFEEDFACEu);
+}
+
+void lea_pea_jmp_take_full_formats() {
+    {
+        Rig020 r;
+        // lea ([0x10,a0],d1.l*4,0x20),a2
+        r.program(kCode, {0x45F0, 0x1D26, 0x0010, 0x0020});
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = 3;
+        r.put32(kData + 0x10, 0x5000);
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().a[2], 0x502Cu);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4870, 0x1610});  // pea (0x10,a0,d1.w*8)
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = 2;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get32(kStack - 4), 0x4020u);
+    }
+    {
+        Rig020 r;
+        r.program(kCode, {0x4EF0, 0x0151});  // jmp ([a0])
+        r.cpu().a[0] = kData;
+        r.put32(kData, 0x20000);
+        r.code(0x20000, {0x4EF8, 0x0400});  // jmp $400.w
+        CHECK_EQ(r.go(), ExitReason::Halt);
+    }
+}
+
+void longest_instruction_translates() {
+    Rig020 r;
+    // move.l ([0x12345678,a0],0x7654321),([0x12345678,a1],0x7654321)
+    r.program(kCode, {0x23B0, 0x0173, 0x1234, 0x5678, 0x0765, 0x4321,
+                      0x0173, 0x1234, 0x5678, 0x0765, 0x4321});
+    r.cpu().a[0] = 0xEDCBE988;
+    r.cpu().a[1] = 0xEDCBEA88;
+    r.put32(kData, 0xF89B3CDF);
+    r.put32(kData + 0x100, 0xF89B4CDF);
+    r.put32(0x8000, 0x44556677);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.get32(0x9000), 0x44556677u);
+}
+
+void a_bad_pointer_read_is_a_bus_error() {
+    Rig020 r;
+    r.program(kCode, {0x2030, 0x0151});  // move.l ([a0]),d0
+    r.cpu().a[0] = 0xFFFFFFF0;
+    CHECK_EQ(r.go(), ExitReason::BusError);
     CHECK_EQ(r.cpu().pc, kCode);
+    CHECK_EQ(r.cpu().fault_addr, 0xFFFFFFF0u);
 }
 
 }
@@ -285,6 +466,20 @@ int main() {
     exits_report_the_instruction_address();
     sr_writes_keep_the_68020_bits();
     move_from_sr_stays_unprivileged();
-    full_format_operands_wait_for_their_translation();
+    scaled_brief_index();
+    word_index_scales_its_sign();
+    full_format_base_displacement();
+    memory_indirect_postindexed();
+    memory_indirect_preindexed();
+    memory_indirect_without_index();
+    long_base_and_outer_displacements();
+    negative_outer_displacement();
+    suppressed_base_register();
+    zpc_memory_indirect();
+    pc_relative_memory_indirect();
+    full_format_destination();
+    lea_pea_jmp_take_full_formats();
+    longest_instruction_translates();
+    a_bad_pointer_read_is_a_bus_error();
     return check::finish("test_m68k_jit020");
 }
