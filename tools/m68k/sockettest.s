@@ -90,6 +90,12 @@
         .set    SIGBREAKF_CTRL_C, 0x1000
         .set    LOOPBACK, 0x7F000001
         .set    ECHO_PEER, 0x0A000264   | 10.0.2.100
+        .set    EFAULT, 14
+        .set    EACCES, 13
+        .set    ECONNREFUSED, 61
+        .set    HARDWARE, 0xA00000
+        .set    NOWHERE, 0xFFFFFFF0
+        .set    DEV_PORT, 7464          | kept for the machine's own use
         .set    ADDRESS_TRIES, 20       | of half a second each
 
         .macro  check n
@@ -846,6 +852,109 @@ _start:
         check   113                     | and frees the list
         move.l  440(%a4),%a0
         jsr     LVO_freeaddrinfo(%a6)
+
+| Arguments no sound program passes. A datagram socket is at 600 of the
+| scratch area, a stream socket at 604, a sockaddr_in at 608, a zero timeval
+| at 624, and getsockopt's length and value at 632 and 636.
+
+        check   140                     | a buffer in the hardware is EFAULT
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_DGRAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,600(%a4)
+        move.l  #HARDWARE,%a0
+        moveq   #4,%d1
+        moveq   #0,%d2
+        jsr     LVO_recv(%a6)
+        cmp.l   #-1,%d0
+        bne     failed
+        jsr     LVO_Errno(%a6)
+        cmp.l   #EFAULT,%d0
+        bne     failed
+
+        check   141                     | the reserved port is nobody's
+        moveq   #AF_INET,%d0
+        moveq   #SOCK_STREAM,%d1
+        moveq   #0,%d2
+        jsr     LVO_socket(%a6)
+        tst.l   %d0
+        bmi     failed
+        move.l  %d0,604(%a4)
+        move.w  #0x1002,608(%a4)        | length 16, AF_INET
+        move.w  #DEV_PORT,610(%a4)
+        move.l  #LOOPBACK,612(%a4)
+        clr.l   616(%a4)
+        clr.l   620(%a4)
+        lea     608(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_bind(%a6)
+        cmp.l   #-1,%d0
+        bne     failed
+        jsr     LVO_Errno(%a6)
+        cmp.l   #EACCES,%d0
+        bne     failed
+        move.l  604(%a4),%d0
+        lea     608(%a4),%a0
+        moveq   #16,%d1
+        jsr     LVO_connect(%a6)
+        cmp.l   #-1,%d0
+        bne     failed
+        jsr     LVO_Errno(%a6)
+        cmp.l   #ECONNREFUSED,%d0
+        bne     failed
+
+        check   142                     | a huge descriptor count is cut
+        clr.l   (%a4)
+        clr.l   4(%a4)
+        clr.l   624(%a4)
+        clr.l   628(%a4)
+        move.l  #0x7FFFFFFF,%d0
+        move.l  %a4,%a0
+        suba.l  %a1,%a1
+        suba.l  %a2,%a2
+        lea     624(%a4),%a3
+        moveq   #0,%d1
+        jsr     LVO_WaitSelect(%a6)
+        tst.l   %d0
+        bmi     failed
+
+        check   143                     | a tag list outside memory
+        move.l  #NOWHERE,%a0
+        jsr     LVO_SocketBaseTagList(%a6)
+        cmp.l   #1,%d0
+        bne     failed
+
+        check   144                     | an address text outside memory
+        move.l  #NOWHERE,%a0
+        jsr     LVO_inet_addr(%a6)
+        cmp.l   #-1,%d0
+        bne     failed
+
+        check   145                     | getsockopt keeps to the length given
+        moveq   #2,%d0
+        move.l  %d0,632(%a4)
+        move.w  #0xA55A,638(%a4)
+        move.l  600(%a4),%d0
+        move.l  #SOL_SOCKET,%d1
+        move.l  #SO_TYPE,%d2
+        lea     636(%a4),%a0
+        lea     632(%a4),%a1
+        jsr     LVO_getsockopt(%a6)
+        tst.l   %d0
+        bne     failed
+        cmp.w   #0xA55A,638(%a4)
+        bne     failed
+        move.l  600(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
+        move.l  604(%a4),%d0
+        jsr     LVO_CloseSocket(%a6)
+        tst.l   %d0
+        bne     failed
 
         tst.l   %d6
         beq     passed

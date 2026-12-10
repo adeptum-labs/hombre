@@ -146,6 +146,40 @@ int errno_of(err_t e) {
     }
 }
 
+bool check_invariants() {
+    const Locked locked;
+    u64 queued = 0;
+    for (const Record& r : g_records) {
+        queued += r.queued;
+        if (r.refs == 0) {
+            continue;
+        }
+        if (r.kind == Kind::Stream && r.ring.size() > r.ring.capacity()) {
+            return false;
+        }
+        if (r.accept_count > kMaxBacklog ||
+            (r.listener != 0xFF &&
+             (r.listener >= kMaxSockets || g_records[r.listener].refs == 0))) {
+            return false;
+        }
+        for (u32 i = 0; i < r.accept_count; ++i) {
+            if (r.accept_queue[i] >= kMaxSockets || g_records[r.accept_queue[i]].refs == 0) {
+                return false;
+            }
+        }
+    }
+    return queued == g_queued;
+}
+
+u32 sockets_in_use() {
+    const Locked locked;
+    u32 used = 0;
+    for (const Record& r : g_records) {
+        used += r.refs != 0 ? 1 : 0;
+    }
+    return used;
+}
+
 bool heap_has_room(u32 bytes) {
     const u64 free = lwip_stats.mem.avail - lwip_stats.mem.used;
     return free >= u64{kHeapReserveBytes} + bytes;

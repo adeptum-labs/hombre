@@ -94,6 +94,12 @@ bool heap_has_room(u32 bytes);  // free heap stays above kHeapReserveBytes
 bool bsd_bound(Kind kind, Endpoint to);  // a socket of the kind answers there
 bool local_destination(u32 ip);       // 0.0.0.0, 127/8, an interface address
 
+// Whether the table is consistent: no buffer over its size, every connection
+// waiting to be accepted has its listener, and the send budget adds up. For
+// the tests.
+bool check_invariants();
+u32 sockets_in_use();
+
 int udp_open(Record& r);
 void udp_close(Record& r);
 int udp_bind(Record& r, Endpoint at);
