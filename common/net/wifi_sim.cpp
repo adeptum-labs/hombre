@@ -1018,7 +1018,12 @@ u32 ApSim::build_data_frame(const u8* eth, u32 bytes, u8* out, u32 capacity) {
 }
 
 u32 ApSim::build_deauth_frame(u16 reason, u8* out, u32 capacity) {
-    return build_deauth(config_.bssid, station_, reason, next_sequence(), out, capacity);
+    const u32 length =
+        build_deauth(config_.bssid, station_, reason, next_sequence(), out, capacity);
+    if (length != 0) {
+        copy_bytes(out + 16, config_.bssid, kMacBytes);   // A3 is the BSSID
+    }
+    return length;
 }
 
 void ApSim::queue_eapol(const u8* eapol, u32 bytes, u64 due_us) {
