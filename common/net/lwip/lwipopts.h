@@ -21,8 +21,9 @@
  * Contact: info@adeptum.se
  */
 
-// IPv4 only, no sockets: the stack is called from the kernel's own network
-// code, one context at a time, and its heap is a buffer the caller gives it.
+// IPv4 only, without lwIP's own sockets. The kernel's network code and the
+// socket layer call the stack one at a time, under the stack lock. Its heap is
+// a buffer the caller gives it, and the loopback interface carries 127.0.0.1.
 
 #define NO_SYS 1
 #define SYS_LIGHTWEIGHT_PROT 0
@@ -47,14 +48,32 @@
 #define LWIP_NETIF_STATUS_CALLBACK 0
 #define LWIP_NETIF_LINK_CALLBACK 0
 #define LWIP_SINGLE_NETIF 0
-#define LWIP_HAVE_LOOPIF 0
-#define LWIP_NETIF_LOOPBACK 0
-#define LWIP_STATS 0
+#define LWIP_HAVE_LOOPIF 1
+#define LWIP_NETIF_LOOPBACK 1
+#define LWIP_LOOPBACK_MAX_PBUFS 64
+#define LWIP_STATS 1
+#define MEM_STATS 1
+#define LINK_STATS 0
+#define ETHARP_STATS 0
+#define IP_STATS 0
+#define IPFRAG_STATS 0
+#define ICMP_STATS 0
+#define UDP_STATS 0
+#define TCP_STATS 0
+#define MEMP_STATS 0
+#define SYS_STATS 0
+#define MIB2_STATS 0
+#define LWIP_STATS_DISPLAY 0
 #define LWIP_PROVIDE_ERRNO 1
 #define LWIP_TCP_KEEPALIVE 1
+#define SO_REUSE 1
+#define TCP_LISTEN_BACKLOG 1
+#define TCP_DEFAULT_LISTEN_BACKLOG 16
+#define TCP_OOSEQ_MAX_PBUFS 4
+#define DNS_TABLE_SIZE 8
 #define LWIP_RANDOMIZE_INITIAL_LOCAL_PORTS 1
 #define MEM_ALIGNMENT 8
-#define MEM_SIZE (512 * 1024)
+#define MEM_SIZE (2048 * 1024)
 #define MEM_LIBC_MALLOC 0
 #define MEMP_MEM_MALLOC 1
 #define LWIP_RAM_HEAP_POINTER hombre_lwip_heap
@@ -64,6 +83,11 @@
 #define TCP_WND (16 * TCP_MSS)
 #define TCP_SND_BUF (16 * TCP_MSS)
 #define TCP_SND_QUEUELEN (4 * TCP_SND_BUF / TCP_MSS)
+#define TCP_OOSEQ_MAX_BYTES (4 * TCP_MSS)
+#define TCP_MSL 15000UL
+
+// With MEMP_MEM_MALLOC every pool comes from the heap, so these counts limit
+// nothing; the socket layer keeps its own limits.
 #define MEMP_NUM_TCP_SEG TCP_SND_QUEUELEN
 #define MEMP_NUM_TCP_PCB 16
 #define MEMP_NUM_TCP_PCB_LISTEN 8

@@ -27,8 +27,8 @@
 
 namespace hombre::net {
 
-// The heap lwIP runs in: MEM_SIZE plus room for its alignment and end marker.
-inline constexpr u64 kLwipHeapBytes = 520u * 1024;
+// The heap lwIP runs in: its 2 MiB and room for its alignment and end marker.
+inline constexpr u64 kLwipHeapBytes = 2056u * 1024;
 
 struct PortHooks {
     u64 (*now_us)() = nullptr;      // monotonic; sys_now() is now_us() / 1000, cut to 32 bits

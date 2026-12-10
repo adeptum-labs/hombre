@@ -25,6 +25,11 @@
 #include "net/net_stack.hpp"
 #include "net/port.hpp"
 
+#include <lwip/ip_addr.h>
+#include <lwip/pbuf.h>
+#include <lwip/stats.h>
+#include <lwip/udp.h>
+
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -451,6 +456,57 @@ void no_dhcp_answer_keeps_asking_without_blocking() {
     CHECK(wired_status().state == IfaceState::Configuring);
 }
 
+u8 received_payload[16];
+u32 received_bytes = 0;
+u32 received_from = 0;
+
+void receive_datagram(void*, udp_pcb*, pbuf* p, const ip_addr_t* from, u16) {
+    const u32 bytes = p->tot_len;
+    received_bytes =
+        bytes < sizeof(received_payload) ? bytes : static_cast<u32>(sizeof(received_payload));
+    pbuf_copy_partial(p, received_payload, static_cast<u16>(received_bytes), 0);
+    if (from != nullptr) received_from = from->addr;
+    pbuf_free(p);
+}
+
+void loopback_carries_a_datagram() {
+    udp_pcb* receiver = udp_new();
+    CHECK(receiver != nullptr);
+    CHECK_EQ(udp_bind(receiver, IP4_ADDR_ANY, 5000), ERR_OK);
+    udp_recv(receiver, receive_datagram, nullptr);
+
+    udp_pcb* sender = udp_new();
+    CHECK(sender != nullptr);
+    pbuf* p = pbuf_alloc(PBUF_TRANSPORT, 4, PBUF_RAM);
+    CHECK(p != nullptr);
+    std::memcpy(p->payload, "ping", 4);
+    ip4_addr_t dest{};
+    IP4_ADDR(&dest, 127, 0, 0, 1);
+
+    received_bytes = 0;
+    received_from = 0;
+    CHECK_EQ(udp_sendto(sender, p, &dest, 5000), ERR_OK);
+    pbuf_free(p);
+    hombre::net::stack_poll();
+
+    CHECK_EQ(received_bytes, 4u);
+    CHECK(std::memcmp(received_payload, "ping", 4) == 0);
+    CHECK_EQ(received_from, dest.addr);
+
+    udp_remove(sender);
+    udp_remove(receiver);
+}
+
+void the_heap_counts_what_it_lends() {
+    const u32 before = lwip_stats.mem.used;
+    pbuf* p = pbuf_alloc(PBUF_TRANSPORT, 1000, PBUF_RAM);
+    CHECK(p != nullptr);
+    CHECK(static_cast<u32>(lwip_stats.mem.used) > before);
+    pbuf_free(p);
+    CHECK_EQ(static_cast<u32>(lwip_stats.mem.used), before);
+    CHECK(lwip_stats.mem.avail >= 2048u * 1024);
+}
+
 }
 
 int main() {
@@ -471,5 +527,7 @@ int main() {
     off_sends_nothing();
     automatic_sends_dhcp_discover();
     no_dhcp_answer_keeps_asking_without_blocking();
+    loopback_carries_a_datagram();
+    the_heap_counts_what_it_lends();
     return check::finish("test_net_stack");
 }

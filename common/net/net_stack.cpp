@@ -390,6 +390,8 @@ void stack_poll() {
         if (slots[i].attached) receive_frames(slots[i]);
     }
     sys_check_timeouts();
+    // Delivers what the loopback interface queued.
+    netif_poll_all();
     const u64 now = now_ms();
     for (u32 i = 0; i < kIfaceCount; ++i) {
         if (slots[i].attached) update_slot(slots[i], static_cast<Iface>(i), now);
