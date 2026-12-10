@@ -39,6 +39,9 @@
 # -nic none -netdev user,id=net0 -device
 # virtio-net-pci,disable-legacy=on,netdev=net0,addr=0x9,mac=52:54:00:12:34:56.
 #
+# --net-echo is --net with an echo peer at 10.0.2.100 port 7, which takes one
+# connection a boot.
+#
 # build/disk.img (made by make disk-image) is attached as a read-only
 # virtio-blk drive. --disk <file> attaches a copy of that file padded to
 # whole sectors instead, and --no-disk attaches no drive.
@@ -124,7 +127,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net] [--boot-usb | --boot-usb-file <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--boot-usb | --boot-usb-file <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -160,6 +163,7 @@ usb_ehci=false
 boot_usb=false
 boot_usb_file=
 net=false
+net_echo=false
 hmp_markers=()
 hmp_commands=()
 # --keys and --no-startup want a keyboard: the xHCI one unless an EHCI stick
@@ -220,6 +224,7 @@ while [[ ${1:-} == --* ]]; do
             ;;
         --usb-ehci) usb_ehci=true ;;
         --net) net=true ;;
+        --net-echo) net=true; net_echo=true ;;
         --boot-usb)
             usb_kbd=true
             boot_usb=true
@@ -368,7 +373,11 @@ fi
 # adding one of its own beside it.
 net_args=()
 if [[ $net == true ]]; then
-    net_args=(-nic none -netdev user,id=net0
+    netdev=user,id=net0
+    if [[ $net_echo == true ]]; then
+        netdev+=,guestfwd=tcp:10.0.2.100:7-cmd:cat
+    fi
+    net_args=(-nic none -netdev "$netdev"
               -device virtio-net-pci,disable-legacy=on,netdev=net0,addr=0x9,mac=52:54:00:12:34:56)
 fi
 

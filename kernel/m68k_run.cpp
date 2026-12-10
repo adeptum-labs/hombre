@@ -55,6 +55,7 @@
 #include "../common/libs/layers.hpp"
 #include "../common/libs/expansion_library.hpp"
 #include "../common/libs/version_library.hpp"
+#include "../common/libs/bsdsocket.hpp"
 #include "../common/libs/intuition.hpp"
 #include "../common/libs/native.hpp"
 #include "../common/libs/picture_dt.hpp"
@@ -174,6 +175,7 @@ constinit PictureDataType picture_datatype{};
 constinit ImageDataType image_datatype{};
 constinit Layers layers{};
 constinit VersionLibrary version_library{};
+constinit BsdSocket bsdsocket{};
 constinit ExpansionLibrary expansion_library{};
 constinit BattClockResource battclock{};
 constinit KeymapLibrary keymap_library{};
@@ -1694,6 +1696,7 @@ void task_host_poll(void*) {
         c.shell.refresh();
     }
     wake_console_waiters();
+    bsdsocket.poll();
     pump_audio();
     boot_disk_poll_media(&dos);
     boot_disk_poll(&dos, exec);
@@ -2747,6 +2750,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         fail("version init failed");
         return false;
     }
+    if (!bsdsocket.init(machine, exec)) {
+        serial::write("bsdsocket: not made\n");
+    }
     if (!expansion_library.init(machine, exec)) {
         fail("expansion init failed");
         return false;
@@ -2885,6 +2891,7 @@ void reclaim_after_program(u32 task) {
     give_back_copper_of(task);
     give_back_interrupts_of(task);
     give_back_audio_of(task);
+    bsdsocket.close_left_open(task);
     intuition.reopen_workbench_closed_by(task);
 }
 

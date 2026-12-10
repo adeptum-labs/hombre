@@ -253,7 +253,7 @@ FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
         check-warm \
-        check-mp check-idle check-copper check-sprites check-smc check-cpu020 check-vram check-workbench \
+        check-mp check-idle check-copper check-sprites check-smc check-cpu020 check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
@@ -1241,6 +1241,22 @@ check-cpu020: image $(TEST_DISK)
 	        "m68k: processor 68020" "m68k: C:cpu020test returned 0" || exit 1; \
 	done
 
+# Runs sockettest on one and four processors: without a card, over the
+# loopback interface, and with a card, with an echo peer on QEMU's user
+# network.
+.PHONY: check-bsdsocket
+check-bsdsocket: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "s o c k e t t e s t ret" --absent "panic:" \
+	        "net: loopback only" "bsdsocket: ready" \
+	        "m68k: C:sockettest returned 0" || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --net-echo --keys "s o c k e t t e s t spc e c h o ret" --absent "panic:" \
+	        "net: wired address 10.0.2.15/24 gateway 10.0.2.2 by DHCP" \
+	        "m68k: C:sockettest returned 0" || exit 1; \
+	done
+
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not
 # count. The markers are those of the Workbench disk and are pinned to it.
@@ -1889,7 +1905,7 @@ M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
-                 spritetest cpu020test
+                 spritetest cpu020test sockettest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
@@ -1902,7 +1918,7 @@ $(BUILD)/m68k/%.o: tools/m68k/%.s
 	@mkdir -p $(@D)
 	$(M68K_AS) $(or $(M68K_CPU),-m68000) $< -o $@
 
-$(BUILD)/m68k/cpu020test.o: M68K_CPU := -m68020
+$(BUILD)/m68k/cpu020test.o $(BUILD)/m68k/sockettest.o: M68K_CPU := -m68020
 
 $(BUILD)/m68k/%.elf: $(BUILD)/m68k/%.o tools/m68k/hunk.ld
 	$(call require_tool,$(M68K_LD))
