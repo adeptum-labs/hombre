@@ -511,6 +511,14 @@ $$($(1)_DIR)/KERNEL.ELF: $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) kernel/linker
 $(BUILD)/hombre-$(1).img: $$(LOADER) $$($(1)_DIR)/KERNEL.ELF tools/make_image.sh $$(FIRMWARE_OK)
 	tools/make_image.sh --firmware $$(FIRMWARE_DIR) $$@ $$(LOADER) $$($(1)_DIR)/KERNEL.ELF
 
+.PHONY: image-$(1)-bios
+image-$(1)-bios: $(BUILD)/hombre-$(1)-bios.img
+
+$(BUILD)/hombre-$(1)-bios.img: $$(STAGE1) $$(STAGE2) $$($(1)_DIR)/KERNEL.ELF \
+        tools/make_bios_image.sh $$(DISKS_STAMP) $$(FIRMWARE_OK)
+	tools/make_bios_image.sh --firmware $$(FIRMWARE_DIR) $$@ $$(STAGE1) $$(STAGE2) \
+		$$($(1)_DIR)/KERNEL.ELF $$(DISKS)
+
 -include $$($(1)_OBJ:.o=.d)
 endef
 
