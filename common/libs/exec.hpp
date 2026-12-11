@@ -781,7 +781,7 @@ public:
     // Supplies the host context-switch and timer callbacks. Kept across init.
     void set_task_host(const TaskHost& host) { task_host_ = host; }  // helper: sets Hombre up
 
-    static constexpr u32 kMaxTimerHooks = 4;
+    static constexpr u32 kMaxTimerHooks = 8;
 
     // Registers a timer hook, called at slice end, yield points, and before
     // idling. Up to kMaxTimerHooks devices can have one; a hook with the same
