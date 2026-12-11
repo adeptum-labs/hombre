@@ -160,6 +160,18 @@ constexpr u32 kLargeCommandBytes = 2048 - kCommandHeaderBytes;
 // for 120 of those.
 constexpr u64 kCalibUs = 500000;
 constexpr u32 kCalibStatsTicks = 120;
+// A scan of the 2.4 GHz channels takes under 2 s; one that has not ended
+// after this is aborted.
+constexpr u64 kScanMostUs = 10 * kSecondUs;
+// The scans a trace kernel logs in full; after them, every 16th is
+// summed up.
+constexpr u32 kScansLogged = 4;
+constexpr u32 kScanSummaryEvery = 16;
+// IWN_LAST_RX_VALID and IWN_LAST_RX_AMPDU.
+constexpr u8 kLastRxValid = 1u << 0;
+constexpr u8 kLastRxAmpdu = 1u << 1;
+// The shortest frame kept, a struct ieee80211_frame.
+constexpr u32 kShortestFrame = 24;
 
 // iwn_hw_stop's results, as a mask: a DMA channel that did not go idle
 // sets its own bit.
@@ -192,7 +204,8 @@ constexpr u64 kTxDescPages = pages_for(u64{iwn::kTxRingCount} * sizeof(iwn::TxDe
 constexpr u64 kTxCmdPages = pages_for(u64{iwn::kTxRingCount} * sizeof(iwn::TxCmd));
 constexpr u64 kTxRingPages = kTxDescPages + kTxCmdPages;
 constexpr u64 kTxPayloadPages = pages_for(u64{iwn::kTxRingCount} * kTxPayloadBytes);
-constexpr u64 kFramePages = pages_for(u64{32} * kFrameSlotBytes);
+constexpr u32 kFrameCount = 32;
+constexpr u64 kFramePages = pages_for(u64{kFrameCount} * kFrameSlotBytes);
 constexpr u64 kDmaPages = kFwPages + kSchedPages + kKwPages + kRxRingPages + kRxBufferPages +
                           kLargeCmdPages + iwn::k4965Ntxqueues * kTxRingPages +
                           kTxPayloadPages + kFramePages;
@@ -1073,6 +1086,13 @@ void Iwn4965::reset_software() {
     cmd_outstanding_ = false;
     replies_logged_ = 0;
     calib_cnt_ = 0;
+    scan_active_ = false;
+    associated_ = false;
+    last_rx_valid_ = 0;
+    frame_head_ = 0;
+    frame_count_ = 0;
+    missed_beacons_ = 0;
+    first_frame_logged_ = false;
 }
 
 void Iwn4965::begin_bringup(u64 now) {
@@ -1562,6 +1582,7 @@ void Iwn4965::run_step(u64 now) {
             tries_ = 1;
         }
         calibrate(now);
+        check_scan(now);
         break;
     default:
         break;
@@ -1741,6 +1762,36 @@ void Iwn4965::handle_event(const iwn::RxEvent& event, u64 now) {
     case iwn::kRxStatistics:
     case iwn::kBeaconStatistics:
         rx_statistics(event);
+        return;
+    case iwn::kRxPhy:
+        rx_phy(event);
+        return;
+    case iwn::kRxDone:
+    case iwn::kMpduRxDone:
+        rx_done(event);
+        return;
+    case iwn::kBeaconMissed:
+        if (event.bytes >= sizeof(iwn::BeaconMissed)) {
+            // BeaconMissed's first word, consecutive.
+            missed_beacons_ = load_le32(event.data);
+        }
+        return;
+    case iwn::kStartScan:
+        ++scan_starts_;
+        if (kTrace && scan_starts_ == 1 && scans_ <= kScansLogged &&
+            event.bytes >= sizeof(iwn::StartScan)) {
+            iwn::StartScan start{};
+            std::memcpy(&start, event.data, sizeof start);
+            Line()
+                .add("iwn: scan started on channel ")
+                .dec(start.chan)
+                .add(", status ")
+                .hex(start.status)
+                .queue();
+        }
+        return;
+    case iwn::kStopScan:
+        stop_scan(event, now);
         return;
     default:
         break;
@@ -1962,7 +2013,8 @@ void Iwn4965::calibrate(u64 now) {
         return;
     }
     next_calib_us_ = now + kCalibUs;
-    if (++calib_cnt_ < kCalibStatsTicks) {
+    // A request due during a scan waits for its end.
+    if (++calib_cnt_ < kCalibStatsTicks || scan_active_) {
         return;
     }
     calib_cnt_ = 0;
@@ -1972,9 +2024,10 @@ void Iwn4965::calibrate(u64 now) {
 
 // iwn_rx_statistics up to the TX power: a new raw temperature is turned
 // into degrees, and TX power set again when it moved 3 degrees from the
-// last setting. Only once the card is configured.
+// last setting. Only once the card is configured, and not during a scan,
+// whose statistics upstream ignores.
 void Iwn4965::rx_statistics(const iwn::RxEvent& event) {
-    if (step_ != Step::Ready) {
+    if (step_ != Step::Ready || scan_active_) {
         return;
     }
     u32 flags = 0;
@@ -1997,6 +2050,185 @@ void Iwn4965::rx_statistics(const iwn::RxEvent& event) {
         txpower_temp_c_ = temperature_c_;
         queue_txpower();
     }
+}
+
+// iwn_scan for the 2.4 GHz channels the EEPROM allows, from the large
+// buffer, ended by STOP_SCAN.
+bool Iwn4965::scan(const net::wifi::Ssid* ssid, u64 now) {
+    if (step_ != Step::Ready || scan_active_ || associated_ || script_.has_large()) {
+        return false;
+    }
+    net::wifi::Radio channels{};
+    const u32 count = eeprom_.channel_count < net::wifi::kMaxChannels ? eeprom_.channel_count
+                                                                      : net::wifi::kMaxChannels;
+    for (u32 i = 0; i < count; ++i) {
+        channels.channels[i] = eeprom_.channels[i];
+    }
+    channels.channel_count = count;
+    const u32 bytes = iwn::build_scan(channels, ssid, eeprom_.mac,
+                                      large_cmd_ + kCommandHeaderBytes, kLargeCommandBytes);
+    if (bytes == 0) {
+        Line().add("iwn: scan command does not fit").queue();
+        return false;
+    }
+    if (!script_.push_large(iwn::kCmdScan, bytes)) {
+        return false;
+    }
+    scan_active_ = true;
+    scan_posted_us_ = now;
+    scan_starts_ = 0;
+    scan_frames_ = 0;
+    scan_dropped_ = 0;
+    ++scans_;
+    if (kTrace && scans_ <= kScansLogged) {
+        const iwn::ScanHdr* const header =
+            reinterpret_cast<const iwn::ScanHdr*>(large_cmd_ + kCommandHeaderBytes);
+        Line()
+            .add("iwn: scan ")
+            .dec(scans_)
+            .add(" of ")
+            .dec(header->nchan)
+            .add(" channels, ")
+            .dec(bytes)
+            .add(" bytes, ")
+            .add(ssid != nullptr && ssid->length != 0 ? "for one network" : "for all")
+            .queue();
+    }
+    return true;
+}
+
+// iwn_scan_abort for a scan the card did not end.
+void Iwn4965::check_scan(u64 now) {
+    if (!scan_active_ || now - scan_posted_us_ < kScanMostUs) {
+        return;
+    }
+    Line()
+        .add("iwn: scan did not end in ")
+        .dec(kScanMostUs / kSecondUs)
+        .add(" s, ")
+        .dec(scan_starts_)
+        .add(" starts")
+        .queue();
+    scan_active_ = false;
+    queue_command(iwn::kCmdScanAbort, nullptr, 0);
+}
+
+void Iwn4965::stop_scan(const iwn::RxEvent& event, u64 now) {
+    iwn::StopScan stop{};
+    if (event.bytes >= sizeof stop) {
+        std::memcpy(&stop, event.data, sizeof stop);
+    }
+    const bool was_active = scan_active_;
+    scan_active_ = false;
+    if (kTrace && (scans_ <= kScansLogged || scans_ % kScanSummaryEvery == 0)) {
+        Line line;
+        line.add("iwn: scan ").dec(scans_);
+        if (!was_active) {
+            line.add(" (none running)");
+        }
+        line.add(" done in ")
+            .dec((now - scan_posted_us_) / 1000)
+            .add(" ms: status ")
+            .dec(stop.status)
+            .add(", ")
+            .dec(stop.nchan)
+            .add(" channels, last ")
+            .dec(stop.chan)
+            .add(", ")
+            .dec(scan_frames_)
+            .add(" frames, ")
+            .dec(scan_dropped_)
+            .add(" dropped")
+            .queue();
+    }
+}
+
+// iwn_rx_phy: the statistics the next MPDU_RX_DONE uses.
+void Iwn4965::rx_phy(const iwn::RxEvent& event) {
+    if (event.bytes < sizeof(iwn::RxStat)) {
+        ++rx_errors_;
+        return;
+    }
+    std::memcpy(&last_rx_stat_, event.data, sizeof last_rx_stat_);
+    last_rx_valid_ = kLastRxValid;
+    if ((last_rx_stat_.flags & iwn::kStatFlagAgg) != 0) {
+        last_rx_valid_ |= kLastRxAmpdu;
+    }
+}
+
+// iwn_rx_done: an RX_DONE carries its own statistics, an MPDU_RX_DONE those
+// of the RX_PHY before it. A frame with a bad FCS or too short is dropped;
+// one that passes is copied for the station with its signal and channel.
+void Iwn4965::rx_done(const iwn::RxEvent& event) {
+    iwn::RxStat stat{};
+    const u8* frame = nullptr;
+    u32 bytes = 0;
+    if (event.type == iwn::kMpduRxDone) {
+        if (last_rx_valid_ == 0) {
+            ++rx_errors_;
+            return;
+        }
+        last_rx_valid_ &= static_cast<u8>(~kLastRxValid);
+        stat = last_rx_stat_;
+        const bool agg = (stat.flags & iwn::kStatFlagAgg) != 0;
+        if (((last_rx_valid_ & kLastRxAmpdu) != 0) != agg || stat.cfg_phy_len > iwn::kStatMaxlen ||
+            !iwn::parse_rx_mpdu(event, frame, bytes)) {
+            ++rx_errors_;
+            return;
+        }
+    } else {
+        const iwn::RxStat* at = nullptr;
+        if (!iwn::parse_rx_done(event, frame, bytes, at)) {
+            ++rx_errors_;
+            return;
+        }
+        std::memcpy(&stat, at, sizeof stat);
+    }
+    if (bytes < kShortestFrame) {
+        ++rx_errors_;
+        return;
+    }
+    ++rx_frames_;
+    if (scan_active_) {
+        ++scan_frames_;
+    }
+    i32 signal = iwn::get_rssi_4965(stat);
+    signal = signal < -128 ? -128 : signal > 127 ? 127 : signal;
+    const u8 channel = stat.chan <= 0xFF ? static_cast<u8>(stat.chan) : 0;
+    if (kTrace && !first_frame_logged_) {
+        first_frame_logged_ = true;
+        Line()
+            .add("iwn: first frame by ")
+            .dec(event.type)
+            .add(", event ")
+            .dec(event.bytes)
+            .add(" bytes, frame ")
+            .dec(bytes)
+            .add(", phy ")
+            .dec(stat.cfg_phy_len)
+            .add(", channel ")
+            .dec(stat.chan)
+            .add(", signal ")
+            .sdec(signal)
+            .add(" dBm, kind ")
+            .hex(frame[0])
+            .queue();
+    }
+    if (bytes > kFrameSlotBytes || frame_count_ == kFrameSlots) {
+        ++rx_dropped_;
+        if (scan_active_) {
+            ++scan_dropped_;
+        }
+        return;
+    }
+    static_assert(kFrameSlots == kFrameCount);
+    const u32 slot = (frame_head_ + frame_count_) % kFrameSlots;
+    std::memcpy(frames_ + u64{slot} * kFrameSlotBytes, frame, bytes);
+    RxFrame& meta = frame_meta_[slot];
+    meta.bytes = static_cast<u16>(bytes);
+    meta.signal_dbm = static_cast<i8>(signal);
+    meta.channel = channel;
+    ++frame_count_;
 }
 
 // iwn_notif_intr: the buffers the card closed since the last look, as the
@@ -2121,7 +2353,13 @@ RadioState Iwn4965::service_entry(void* ctx) {
                 .dec(self.rx_events_)
                 .add(" events, ")
                 .dec(self.rx_bad_)
-                .add(" bad")
+                .add(" bad, ")
+                .dec(self.rx_frames_)
+                .add(" frames, ")
+                .dec(self.rx_dropped_)
+                .add(" dropped, ")
+                .dec(self.rx_errors_)
+                .add(" in error")
                 .queue();
             self.longest_service_us_ = 0;
         }
@@ -2129,12 +2367,13 @@ RadioState Iwn4965::service_entry(void* ctx) {
     return state;
 }
 
-bool Iwn4965::busy_entry(void*) {
-    return false;
+bool Iwn4965::busy_entry(void* ctx) {
+    const Iwn4965& self = *static_cast<const Iwn4965*>(ctx);
+    return self.step_ == Step::Ready && self.scan_active_;
 }
 
-bool Iwn4965::scan_entry(void*, const net::wifi::Ssid*) {
-    return false;
+bool Iwn4965::scan_entry(void* ctx, const net::wifi::Ssid* ssid) {
+    return static_cast<Iwn4965*>(ctx)->scan(ssid, clock_us());
 }
 
 bool Iwn4965::join_entry(void*, const net::wifi::JoinParams&) {
@@ -2153,12 +2392,28 @@ bool Iwn4965::send_entry(void*, const u8*, u32) {
     return false;
 }
 
-u32 Iwn4965::receive_entry(void*, u8*, u32, net::wifi::RxInfo&) {
-    return 0;
+// A frame larger than capacity is not copied; its length tells the
+// station so.
+u32 Iwn4965::receive_entry(void* ctx, u8* out, u32 capacity, net::wifi::RxInfo& info) {
+    Iwn4965& self = *static_cast<Iwn4965*>(ctx);
+    if (self.frame_count_ == 0) {
+        return 0;
+    }
+    const u32 slot = self.frame_head_;
+    const RxFrame& meta = self.frame_meta_[slot];
+    const u32 bytes = meta.bytes;
+    if (out != nullptr && bytes <= capacity) {
+        std::memcpy(out, self.frames_ + u64{slot} * kFrameSlotBytes, bytes);
+    }
+    info.signal_dbm = meta.signal_dbm;
+    info.channel = meta.channel;
+    self.frame_head_ = (slot + 1) % kFrameSlots;
+    --self.frame_count_;
+    return bytes;
 }
 
-u32 Iwn4965::missed_beacons_entry(void*) {
-    return 0;
+u32 Iwn4965::missed_beacons_entry(void* ctx) {
+    return static_cast<const Iwn4965*>(ctx)->missed_beacons_;
 }
 
 }

@@ -442,6 +442,40 @@ void rx_done_layout() {
     CHECK(frame == nullptr);
 }
 
+void rx_mpdu_layout() {
+    alignas(8) u8 data[32]{};
+    const u8 payload[6] = {0x80, 0x00, 0x11, 0x22, 0x33, 0x44};
+    put16(data, 6);
+    std::memcpy(data + 4, payload, sizeof payload);
+    put32(data + 10, kRxNoerror);
+
+    RxEvent event{};
+    event.data = data;
+    event.bytes = 14;
+    const u8* frame = nullptr;
+    u32 frame_bytes = 0;
+    CHECK(parse_rx_mpdu(event, frame, frame_bytes));
+    CHECK(frame == data + 4);
+    CHECK_EQ(frame_bytes, static_cast<u32>(6));
+
+    for (u32 capacity = 0; capacity < 14; ++capacity) {
+        event.bytes = capacity;
+        CHECK(!parse_rx_mpdu(event, frame, frame_bytes));
+        CHECK(frame == nullptr);
+        CHECK_EQ(frame_bytes, static_cast<u32>(0));
+    }
+
+    event.bytes = 14;
+    put32(data + 10, kRxNoCrcErr);
+    CHECK(!parse_rx_mpdu(event, frame, frame_bytes));
+    put32(data + 10, kRxNoerror);
+    put16(data, 0xFFFF);
+    CHECK(!parse_rx_mpdu(event, frame, frame_bytes));
+    put16(data, 6);
+    event.data = nullptr;
+    CHECK(!parse_rx_mpdu(event, frame, frame_bytes));
+}
+
 void alive_layout() {
     alignas(8) u8 data[sizeof(UcodeInfo) + 8]{};
     data[1] = 2;
@@ -611,6 +645,7 @@ int main() {
     temperature_and_power_layout();
     rx_buffer_layout();
     rx_done_layout();
+    rx_mpdu_layout();
     alive_layout();
     statistics_layout();
     error_log_bounds();

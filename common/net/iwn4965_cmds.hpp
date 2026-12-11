@@ -91,6 +91,10 @@ bool parse_rx_buffer(const u8* buffer, u32 capacity, RxEvent& out);
 // stat and its configured PHY length, and the flags after the frame. False
 // when a length runs past the event or the flags carry an error.
 bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, const RxStat*& stat);
+// Reads an MPDU_RX_DONE event: a length word, the frame and the flags after
+// it. Its PHY statistics come in the RX_PHY event before it. False when the
+// length runs past the event or the flags carry an error.
+bool parse_rx_mpdu(const RxEvent& event, const u8*& frame, u32& frame_bytes);
 // Reads a UC_READY event into out, zero where the event is short. False
 // when it does not reach the valid word.
 bool parse_alive(const RxEvent& event, UcodeInfo& out);

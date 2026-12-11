@@ -199,6 +199,13 @@ private:
     void calibrate(u64 now);
     void rx_statistics(const net::iwn::RxEvent& event);
 
+    // Scanning and received frames.
+    bool scan(const net::wifi::Ssid* ssid, u64 now);
+    void check_scan(u64 now);
+    void stop_scan(const net::iwn::RxEvent& event, u64 now);
+    void rx_phy(const net::iwn::RxEvent& event);
+    void rx_done(const net::iwn::RxEvent& event);
+
     PciAddress address_{};
     u16 device_id_ = 0;
     volatile u8* regs_ = nullptr;
@@ -286,6 +293,31 @@ private:
     i32 txpower_temp_c_ = 0;
     u32 calib_cnt_ = 0;
     u64 next_calib_us_ = 0;
+
+    // A scan runs from its command until STOP_SCAN. None runs while
+    // associated.
+    bool scan_active_ = false;
+    bool associated_ = false;
+    u64 scan_posted_us_ = 0;
+    u32 scans_ = 0;
+    u32 scan_starts_ = 0;
+    u32 scan_frames_ = 0;
+    u32 scan_dropped_ = 0;
+
+    // The PHY statistics of the last RX_PHY, for the MPDU_RX_DONE after it:
+    // last_rx_valid_ as IWN_LAST_RX_VALID and IWN_LAST_RX_AMPDU.
+    net::iwn::RxStat last_rx_stat_{};
+    u8 last_rx_valid_ = 0;
+
+    // Received frames waiting for the station, oldest at frame_head_.
+    RxFrame frame_meta_[kFrameSlots]{};
+    u32 frame_head_ = 0;
+    u32 frame_count_ = 0;
+    u32 missed_beacons_ = 0;
+    bool first_frame_logged_ = false;
+    u64 rx_frames_ = 0;
+    u64 rx_dropped_ = 0;
+    u64 rx_errors_ = 0;
 
     // What the trace kernel reports once a minute.
     u64 longest_service_us_ = 0;

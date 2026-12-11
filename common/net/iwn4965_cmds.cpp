@@ -443,6 +443,27 @@ bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, con
     return true;
 }
 
+bool parse_rx_mpdu(const RxEvent& event, const u8*& frame, u32& frame_bytes) {
+    frame = nullptr;
+    frame_bytes = 0;
+    constexpr u32 kMpduHeaderBytes = 4;
+    if (event.data == nullptr || event.bytes < kMpduHeaderBytes) {
+        return false;
+    }
+    const u16 length = le16(event.data);
+    const u64 needed = u64{kMpduHeaderBytes} + length + sizeof(u32);
+    if (needed > event.bytes) {
+        return false;
+    }
+    const u8* const at = event.data + kMpduHeaderBytes;
+    if ((le32(at + length) & kRxNoerror) != kRxNoerror) {
+        return false;
+    }
+    frame = at;
+    frame_bytes = length;
+    return true;
+}
+
 bool parse_alive(const RxEvent& event, UcodeInfo& out) {
     out = UcodeInfo{};
     constexpr u32 kNeeded = offsetof(UcodeInfo, valid) + sizeof(u32);
