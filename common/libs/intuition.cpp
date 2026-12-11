@@ -2460,8 +2460,11 @@ struct IntuitionNatives {
             return;
         }
         const Rect box = resolve_gadget_box(b, w, gadget);
-        b.w16(m.cpu.a[2], static_cast<u32>(in.mouse_x_ - w.left - box.x0));
-        b.w16(m.cpu.a[2] + 2, static_cast<u32>(in.mouse_y_ - w.top - box.y0));
+        const Intuition::WindowRecord* wrec = in.find_window_record(window);
+        const Intuition::ScreenPoint at =
+            in.pointer_on(wrec != nullptr ? wrec->screen : in.input_screen_);
+        b.w16(m.cpu.a[2], static_cast<u32>(at.x - w.left - box.x0));
+        b.w16(m.cpu.a[2] + 2, static_cast<u32>(at.y - w.top - box.y0));
     }
 
     static void refresh_gadgets(void* ctx, Machine& m) {
@@ -2870,6 +2873,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     bar_button_lit_ = false;
     drag_ = Drag::None;
     drag_window_ = 0;
+    drag_screen_ = 0;
     drag_gadget_ = 0;
     icon_drag_ = IconDrag{};
     drag_box_ = DragBox{};
@@ -2887,6 +2891,9 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     menu_.overlay = Rect{0, 0, -1, -1};
     mouse_x_ = 0;
     mouse_y_ = 0;
+    view_x_ = 0;
+    view_y_ = 0;
+    input_screen_ = 0;
     dropped_messages_ = 0;
     input_head_ = 0;
     input_count_ = 0;
@@ -3024,8 +3031,8 @@ void Intuition::sync_base() {
                                        : 0);
     b.w32(base_ + kActiveScreenAt, active_screen);
     b.w32(base_ + kFirstScreenAt, front_);
-    b.w16(base_ + kMouseYAt, static_cast<u32>(mouse_y_));
-    b.w16(base_ + kMouseXAt, static_cast<u32>(mouse_x_));
+    b.w16(base_ + kMouseYAt, static_cast<u32>(view_y_));
+    b.w16(base_ + kMouseXAt, static_cast<u32>(view_x_));
 }
 
 void Intuition::begin_batch() {
@@ -5496,6 +5503,9 @@ bool Intuition::close_screen_body(u32 screen) {
             bar_button_lit_ = false;
         }
     }
+    if (input_screen_ == screen) {
+        input_screen_ = 0;
+    }
     screens_.erase(at);
     write_links();
     graphics_->detach_deep(screen + ndk::sc_BitMap);
@@ -5805,7 +5815,7 @@ bool Intuition::post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iad
         return false;
     }
     const WindowRecord* rec = find_window_record(window);
-    if (rec == nullptr || rec->screen != front_ || rec->user_port == 0) {
+    if (rec == nullptr || !display_shows(*display_, rec->screen) || rec->user_port == 0) {
         return false;
     }
     Bus b(*machine_);
@@ -5830,8 +5840,9 @@ bool Intuition::post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iad
     const u64 us = clock_ != nullptr ? clock_() : 0;
     const u32 seconds = static_cast<u32>(us / 1000000);
     const u32 micros = static_cast<u32>(us % 1000000);
-    const i16 rel_x = static_cast<i16>(mouse_x_ - rec->left);
-    const i16 rel_y = static_cast<i16>(mouse_y_ - rec->top);
+    const ScreenPoint at = pointer_on(rec->screen);
+    const i16 rel_x = static_cast<i16>(at.x - rec->left);
+    const i16 rel_y = static_cast<i16>(at.y - rec->top);
     b.w32(msg + ndk::mn_ReplyPort, reply_port_);
     b.w16(msg + ndk::mn_Length, ndk::IntuiMessage_SIZEOF);
     b.w32(msg + ndk::im_Class, idcmp_class);
@@ -6178,10 +6189,11 @@ void Intuition::activate_window_now(u32 window) {
 }
 
 u32 Intuition::window_at(i32 x, i32 y) const {
-    if (front_ == 0) {
+    const u32 screen = input_screen_ != 0 ? input_screen_ : front_;
+    if (screen == 0) {
         return 0;
     }
-    const ScreenRecord* srec = find_screen_record(front_);
+    const ScreenRecord* srec = find_screen_record(screen);
     if (srec == nullptr) {
         return 0;
     }
@@ -8179,7 +8191,7 @@ bool Intuition::menu_strip_ready(Bus& b) const {
         return false;
     }
     const WindowRecord* rec = find_window_record(active_window_);
-    if (rec == nullptr || rec->screen != front_) {
+    if (rec == nullptr || rec->screen != input_screen_) {
         return false;
     }
     if ((b.r32(active_window_ + ndk::wd_Flags) & ndk::WFLG_RMBTRAP) != 0) {
@@ -8686,7 +8698,7 @@ bool Intuition::ready_for_input() {
         locks.add(ibase_lock_);
         return locks.acquire();
     }
-    screen_locks(locks, front_);
+    screen_locks(locks, has_screen(input_screen_) ? input_screen_ : front_);
     return locks.all_free();
 }
 
@@ -9184,11 +9196,65 @@ bool Intuition::start_input_task() {
     return false;
 }
 
-void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released, bool moved) {
+Intuition::ScreenPoint Intuition::pointer_on(u32 screen) const {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || display_ == nullptr || display_->mode_width == 0 ||
+        display_->mode_height == 0) {
+        return ScreenPoint{view_x_, view_y_};
+    }
+    const ViewSize view = view_of(*rec);
+    const i32 x = static_cast<i32>(static_cast<i64>(view_x_) * view.width / display_->mode_width);
+    const i32 y =
+        static_cast<i32>(static_cast<i64>(view_y_) * view.height / display_->mode_height);
+    return ScreenPoint{x - rec->left, y - rec->top};
+}
+
+u32 Intuition::screen_under_pointer() const {
+    if (display_ == nullptr || view_y_ < 0) {
+        return front_;
+    }
+    const u32 count = std::min<u32>(display_->shown_count, DisplayState::kMaxShownScreens);
+    screen_stack::Stacked stacked[DisplayState::kMaxShownScreens]{};
+    for (u32 i = 0; i < count; ++i) {
+        stacked[i] = screen_stack::Stacked{display_->shown[i].top,
+                                           std::max<u32>(display_->shown[i].view_height, 1)};
+    }
+    const u32 at = screen_stack::screen_at(stacked, count, static_cast<u32>(view_y_),
+                                           std::max<u32>(display_->mode_height, 1));
+    return at < count ? display_->shown[at].screen : front_;
+}
+
+bool Intuition::screen_in_use(u32 screen) const {
+    const auto on = [&](u32 window) {
+        const WindowRecord* rec = window != 0 ? find_window_record(window) : nullptr;
+        return rec != nullptr && rec->screen == screen;
+    };
+    return (menu_.active && menu_.screen == screen) ||
+           (drag_ != Drag::None && (drag_screen_ == screen || on(drag_window_))) ||
+           (pressed_gadget_ != GadgetKind::None &&
+            (pressed_gadget_screen_ == screen || on(pressed_gadget_window_))) ||
+           (custom_.gadget != 0 && on(custom_.window)) || icon_drag_.screen == screen ||
+           drag_box_.screen == screen;
+}
+
+void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8 released,
+                              bool moved) {
+    view_x_ = view_x;
+    view_y_ = view_y;
+    // The screen under the pointer takes it, except while something begun
+    // on a screen goes on: a button held, a menu, a drag or a gadget.
+    const bool busy = buttons_ != 0 || menu_.active || drag_ != Drag::None ||
+                      custom_.gadget != 0 || pressed_gadget_ != GadgetKind::None;
+    if (!busy || !has_screen(input_screen_)) {
+        input_screen_ = screen_under_pointer();
+    }
+    const ScreenPoint at = pointer_on(input_screen_);
+    const i32 x = at.x;
+    const i32 y = at.y;
     mouse_x_ = x;
     mouse_y_ = y;
     buttons_ = buttons;
-    if (front_ == 0) {
+    if (input_screen_ == 0) {
         return;
     }
     write_mouse_position();
@@ -9303,12 +9369,12 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
                 }
             }
         } else {
-            const ScreenRecord* srec = find_screen_record(front_);
+            const ScreenRecord* srec = find_screen_record(input_screen_);
             if (srec != nullptr && !srec->quiet &&
                 in_rect(screen_depth_box_rect(static_cast<i32>(srec->width), srec->metrics), x,
                         y)) {
                 pressed_gadget_window_ = 0;
-                pressed_gadget_screen_ = front_;
+                pressed_gadget_screen_ = input_screen_;
                 pressed_gadget_ = GadgetKind::ScreenDepth;
                 light_bar_button(true);
                 left_press_consumed = true;
@@ -9324,7 +9390,7 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
     if (pressed_gadget_ == GadgetKind::ScreenDepth) {
         const ScreenRecord* srec = find_screen_record(pressed_gadget_screen_);
         const bool over =
-            srec != nullptr && pressed_gadget_screen_ == front_ && hit == 0 &&
+            srec != nullptr && pressed_gadget_screen_ == input_screen_ && hit == 0 &&
             in_rect(screen_depth_box_rect(static_cast<i32>(srec->width), srec->metrics), x, y);
         light_bar_button(over && (released & kMouseLeft) == 0);
     } else if (pressed_gadget_ == GadgetKind::Close || pressed_gadget_ == GadgetKind::Depth ||
@@ -9353,10 +9419,14 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
         left_release_consumed = true;
         if (gad_kind == GadgetKind::ScreenDepth) {
             const ScreenRecord* srec = find_screen_record(gad_screen);
-            if (srec != nullptr && gad_screen == front_ && hit == 0 &&
+            if (srec != nullptr && gad_screen == input_screen_ && hit == 0 &&
                 in_rect(screen_depth_box_rect(static_cast<i32>(srec->width), srec->metrics), x,
                         y)) {
-                screen_to_back_now(gad_screen);
+                if (gad_screen == front_) {
+                    screen_to_back_now(gad_screen);
+                } else {
+                    screen_to_front_now(gad_screen);
+                }
             }
         } else if (gad_kind == GadgetKind::Bool) {
             release_bool_gadget(b, gad_window, x, y);
@@ -9376,7 +9446,9 @@ void Intuition::route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released,
                 } else if (gad_kind == GadgetKind::Depth &&
                            (w.flags & ndk::WFLG_DEPTHGADGET) != 0 &&
                            in_rect(depth_box_rect(w.left, w.top, w.width, bar), x, y)) {
-                    const ScreenRecord* srec = find_screen_record(front_);
+                    const WindowRecord* wrec = find_window_record(gad_window);
+                    const ScreenRecord* srec =
+                        wrec != nullptr ? find_screen_record(wrec->screen) : nullptr;
                     if (srec != nullptr && srec->first_window == gad_window) {
                         window_to_back(gad_window);
                     } else {
@@ -9460,33 +9532,32 @@ void Intuition::write_mouse_position() {
     }
     Bus b(*machine_);
     if (base_ != 0) {
-        b.w16(base_ + kMouseYAt, static_cast<u32>(mouse_y_));
-        b.w16(base_ + kMouseXAt, static_cast<u32>(mouse_x_));
+        b.w16(base_ + kMouseYAt, static_cast<u32>(view_y_));
+        b.w16(base_ + kMouseXAt, static_cast<u32>(view_x_));
     }
-    const ScreenRecord* srec = front_ != 0 ? find_screen_record(front_) : nullptr;
-    if (srec == nullptr) {
-        return;
-    }
-    b.w16(front_ + ndk::sc_MouseY, static_cast<u32>(mouse_y_));
-    b.w16(front_ + ndk::sc_MouseX, static_cast<u32>(mouse_x_));
-    // Every window of the screen follows the pointer, active or not, as
-    // programs that watch it from a window in the back expect.
-    u32 window = srec->first_window;
-    for (u32 step = 0; step <= window_records_.size() && window != 0; ++step) {
-        const WindowRecord* rec = find_window_record(window);
-        if (rec == nullptr) {
-            return;
+    for (const ScreenRecord& srec : screen_records_) {
+        const ScreenPoint at = pointer_on(srec.addr);
+        b.w16(srec.addr + ndk::sc_MouseY, static_cast<u32>(at.y));
+        b.w16(srec.addr + ndk::sc_MouseX, static_cast<u32>(at.x));
+        // Every window follows the pointer, active or not, as programs
+        // that watch it from a window in the back expect.
+        u32 window = srec.first_window;
+        for (u32 step = 0; step <= window_records_.size() && window != 0; ++step) {
+            const WindowRecord* rec = find_window_record(window);
+            if (rec == nullptr) {
+                break;
+            }
+            const i32 x = at.x - rec->left;
+            const i32 y = at.y - rec->top;
+            const bool gzz = rec->inner_layer != 0;
+            b.w16(window + ndk::wd_MouseY, static_cast<u32>(y));
+            b.w16(window + ndk::wd_MouseX, static_cast<u32>(x));
+            b.w16(window + ndk::wd_GZZMouseX,
+                  static_cast<u32>(gzz ? x - b.r8(window + ndk::wd_BorderLeft) : x));
+            b.w16(window + ndk::wd_GZZMouseY,
+                  static_cast<u32>(gzz ? y - b.r8(window + ndk::wd_BorderTop) : y));
+            window = rec->next_window;
         }
-        const i32 x = mouse_x_ - rec->left;
-        const i32 y = mouse_y_ - rec->top;
-        const bool gzz = rec->inner_layer != 0;
-        b.w16(window + ndk::wd_MouseY, static_cast<u32>(y));
-        b.w16(window + ndk::wd_MouseX, static_cast<u32>(x));
-        b.w16(window + ndk::wd_GZZMouseX,
-              static_cast<u32>(gzz ? x - b.r8(window + ndk::wd_BorderLeft) : x));
-        b.w16(window + ndk::wd_GZZMouseY,
-              static_cast<u32>(gzz ? y - b.r8(window + ndk::wd_BorderTop) : y));
-        window = rec->next_window;
     }
 }
 

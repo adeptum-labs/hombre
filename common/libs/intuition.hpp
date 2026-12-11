@@ -1433,7 +1433,18 @@ private:
     void post_idcmp_update(u32 window, const u32* tags, u32 count, u16 code);
     void free_message_update(const TrackedMessage& tracked);
     void post_newsize(WindowRecord& rec);
-    void route_pointer(i32 x, i32 y, u8 buttons, u8 pressed, u8 released, bool moved);
+    struct ScreenPoint {
+        i32 x;
+        i32 y;
+    };
+    // The pointer in pixels of screen, from its view's top left corner.
+    ScreenPoint pointer_on(u32 screen) const;
+    // The shown screen under the pointer, the front one when none is.
+    u32 screen_under_pointer() const;
+    // Whether the user works with the screen's menus or gadgets, or drags
+    // something on it.
+    bool screen_in_use(u32 screen) const;
+    void route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8 released, bool moved);
     bool menu_strip_ready(native::Bus& b) const;
     bool enter_menu_mode(native::Bus& b, i32 x, i32 y);
     void leave_menu_mode();
@@ -1745,6 +1756,7 @@ private:
     // the knob's top-left corner (Prop).
     Drag drag_ = Drag::None;
     u32 drag_window_ = 0;
+    u32 drag_screen_ = 0;
     u32 drag_gadget_ = 0;
     MenuMode menu_;
     // The images an application drags over its screen, drawn above every
@@ -1767,6 +1779,11 @@ private:
     i32 grab_y_ = 0;
     i32 mouse_x_ = 0;
     i32 mouse_y_ = 0;
+    // The pointer in pixels of the front screen's view, and the screen
+    // whose windows and gadgets take it.
+    i32 view_x_ = 0;
+    i32 view_y_ = 0;
+    u32 input_screen_ = 0;
     u8 buttons_ = 0;  // the mouse buttons held at the last pointer event
     u32 dropped_messages_ = 0;
     std::vector<Batch> batches_;

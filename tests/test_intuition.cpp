@@ -720,6 +720,43 @@ void screen_depth_and_wbench_calls_order_the_screens() {
     CHECK_EQ(r.intuition.front_screen(), second);
 }
 
+// With the front screen moved down, a click above it reaches the window
+// of the screen behind, in that screen's pixels, and every screen knows
+// where the pointer is on it.
+void a_click_above_a_moved_screen_reaches_the_screen_behind() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    put_new_window(r, kNewWindow, 50, 60, 200, 100, 0, 0, first, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    r.cpu().a[0] = window;
+    r.cpu().d[0] = IDCMP_MOUSEBUTTONS;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ModifyIDCMP), 1u);
+    const u32 port = r.get32(window + wd_UserPort);
+    const u32 second = open_new(r, kNewScreen);
+    move(r, second, 200);
+    r.intuition.pointer_event(80, 90, kMouseLeft, kMouseLeft, 0, false);
+    r.intuition.pointer_event(80, 90, 0, 0, kMouseLeft, false);
+    const u32 head = r.get32(port + mp_MsgList + LH_HEAD);
+    CHECK(r.get32(head + LN_SUCC) != 0);
+    CHECK_EQ(r.get16(first + sc_MouseY), 90u);
+    CHECK_EQ(static_cast<i16>(r.get16(second + sc_MouseY)), -110);
+}
+
+// The depth gadget of a screen showing behind brings it to the front.
+void the_depth_gadget_of_a_screen_behind_brings_it_forward() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    move(r, second, 200);
+    const Rect cell = Intuition::screen_depth_box_rect(640);
+    r.intuition.pointer_event(cell.x0 + 2, 3, kMouseLeft, kMouseLeft, 0, false);
+    r.intuition.pointer_event(cell.x0 + 2, 3, 0, 0, kMouseLeft, false);
+    CHECK_EQ(r.intuition.front_screen(), first);
+}
+
 void open_screen_taglist_reads_sa_tags() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -13884,6 +13921,8 @@ int main() {
     move_screen_moves_as_far_as_it_may();
     screen_position_moves_a_fixed_screen_only_when_forced();
     screen_depth_and_wbench_calls_order_the_screens();
+    a_click_above_a_moved_screen_reaches_the_screen_behind();
+    the_depth_gadget_of_a_screen_behind_brings_it_forward();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();
     open_screen_ignores_the_rest_of_a_truncated_mode_id();
