@@ -155,6 +155,18 @@ void screen_to_front_runs_the_patch() {
     CHECK_EQ(seen.regs.a[0], screen);
 }
 
+void move_screen_runs_the_patch() {
+    Libraries l;
+    const u32 screen = make_screen(l);
+    Seen seen;
+    install(l.intuition, intuition_lvo::MoveScreen, seen);
+    g_intuition.move_screen(screen, 3, -4);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[0], screen);
+    CHECK_EQ(seen.regs.d[0], 3u);
+    CHECK_EQ(seen.regs.d[1], static_cast<u32>(-4));
+}
+
 void open_window_runs_the_patch() {
     Libraries l;
     const u32 screen = make_screen(l);
@@ -760,6 +772,7 @@ int main() {
     open_screen_runs_the_patch();
     close_screen_runs_the_patch();
     screen_to_front_runs_the_patch();
+    move_screen_runs_the_patch();
     open_window_runs_the_patch();
     close_window_runs_the_patch();
     build_easy_request_runs_the_patch();

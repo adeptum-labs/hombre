@@ -641,6 +641,85 @@ void top_edge_places_a_new_screen() {
     CHECK_EQ(r.display.shown[0].screen, first);
 }
 
+void move(GfxRig& r, u32 screen, i32 dy) {
+    r.cpu().a[0] = screen;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = static_cast<u32>(dy);
+    r.call(Base::Intuition, intuition_lvo::MoveScreen);
+}
+
+// MoveScreen moves as far as it may: the title bar stays on the view, the
+// top no higher than row 0. The screen behind shows above a moved one.
+void move_screen_moves_as_far_as_it_may() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    move(r, second, 100);
+    CHECK_EQ(r.get16(second + sc_TopEdge), 100u);
+    CHECK_EQ(r.display.shown_count, 2u);
+    CHECK_EQ(r.display.shown[0].screen, second);
+    CHECK_EQ(r.display.shown[1].screen, first);
+    CHECK_EQ(r.refreshed_screens.back(), second);
+    move(r, second, 1000);
+    CHECK_EQ(r.get16(second + sc_TopEdge),
+             static_cast<u32>(400 - chrome::Metrics{}.bar_height() - 1));
+    move(r, second, -2000);
+    CHECK_EQ(r.get16(second + sc_TopEdge), 0u);
+    CHECK_EQ(r.get16(second + sc_LeftEdge), 0u);
+    CHECK_EQ(r.display.shown_count, 1u);
+}
+
+// A screen opened with SA_Draggable FALSE moves only with SPOS_FORCEDRAG.
+void screen_position_moves_a_fixed_screen_only_when_forced() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 tags = r.tags(kTagList, {{SA_Draggable, 0}, {TAG_DONE, 0}});
+    const u32 screen = open_tags(r, kNewScreen, tags);
+    const auto position = [&](u32 flags, i32 y) {
+        r.cpu().a[0] = screen;
+        r.cpu().d[0] = flags;
+        r.cpu().d[1] = 0;
+        r.cpu().d[2] = static_cast<u32>(y);
+        r.cpu().d[3] = 0;
+        r.cpu().d[4] = 0;
+        r.call(Base::Intuition, intuition_lvo::ScreenPosition);
+    };
+    position(SPOS_ABSOLUTE, 50);
+    CHECK_EQ(r.get16(screen + sc_TopEdge), 0u);
+    position(SPOS_ABSOLUTE | SPOS_FORCEDRAG, 50);
+    CHECK_EQ(r.get16(screen + sc_TopEdge), 50u);
+    move(r, screen, 10);
+    CHECK_EQ(r.get16(screen + sc_TopEdge), 50u);
+    position(SPOS_RELATIVE | SPOS_FORCEDRAG, -20);
+    CHECK_EQ(r.get16(screen + sc_TopEdge), 30u);
+}
+
+// ScreenDepth orders a screen; WBenchToFront and WBenchToBack order the
+// default screen and say 0 without one.
+void screen_depth_and_wbench_calls_order_the_screens() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    const auto depth = [&](u32 screen, u32 flags) {
+        r.cpu().a[0] = screen;
+        r.cpu().d[0] = flags;
+        r.cpu().a[1] = 0;
+        r.call(Base::Intuition, intuition_lvo::ScreenDepth);
+    };
+    depth(second, SDEPTH_TOBACK);
+    CHECK_EQ(r.intuition.front_screen(), first);
+    depth(second, SDEPTH_TOFRONT);
+    CHECK_EQ(r.intuition.front_screen(), second);
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::WBenchToFront), 0u);
+    r.intuition.set_default_screen(first);
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::WBenchToFront), 1u);
+    CHECK_EQ(r.intuition.front_screen(), first);
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::WBenchToBack), 1u);
+    CHECK_EQ(r.intuition.front_screen(), second);
+}
+
 void open_screen_taglist_reads_sa_tags() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -13802,6 +13881,9 @@ int main() {
     open_screen_makes_it_front_and_refreshes_the_whole_screen();
     screens_publish_their_view();
     top_edge_places_a_new_screen();
+    move_screen_moves_as_far_as_it_may();
+    screen_position_moves_a_fixed_screen_only_when_forced();
+    screen_depth_and_wbench_calls_order_the_screens();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();
     open_screen_ignores_the_rest_of_a_truncated_mode_id();

@@ -97,6 +97,14 @@ constexpr u32 RefreshGadgets = 222;
 constexpr u32 RemoveGadget = 228;
 constexpr u32 ScreenToBack = 246;
 constexpr u32 ScreenToFront = 252;
+constexpr u32 MoveScreen = 162;
+constexpr u32 WBenchToBack = 336;
+constexpr u32 WBenchToFront = 342;
+constexpr u32 AllocScreenBuffer = 768;
+constexpr u32 FreeScreenBuffer = 774;
+constexpr u32 ChangeScreenBuffer = 780;
+constexpr u32 ScreenDepth = 786;
+constexpr u32 ScreenPosition = 792;
 constexpr u32 SetMenuStrip = 264;
 constexpr u32 SetWindowTitles = 276;
 constexpr u32 WindowToBack = 306;
@@ -287,6 +295,10 @@ public:
     // Closes the screen unless it is unknown or still has open windows.
     bool close_screen(u32 screen);  // gate: CloseScreen
     void screen_to_front(u32 screen);  // gate: ScreenToFront
+    // Moves the screen down by dy rows of its own view, as far as it may
+    // go: no higher than the top and with its title bar on the view. It
+    // stays at the left edge. A screen opened with SA_Draggable FALSE stays.
+    void move_screen(u32 screen, i32 dx, i32 dy);  // gate: MoveScreen
     // helper: reads state
     u32 front_screen() const { return front_; }
 
@@ -1105,6 +1117,7 @@ private:
             WindowToBack,
             ScreenToFront,
             ScreenToBack,
+            ScreenMove,
             Activate,
             CloseWindow,
             CloseScreen,
@@ -1222,6 +1235,8 @@ private:
     void window_to_back_now(u32 window);
     void screen_to_front_now(u32 screen);
     void screen_to_back_now(u32 screen);
+    void move_screen_body(u32 screen, i32 dx, i32 dy);
+    void move_screen_now(u32 screen, i32 top);
 
     struct ViewSize {
         u32 width;

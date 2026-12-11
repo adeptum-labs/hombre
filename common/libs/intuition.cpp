@@ -1850,6 +1850,63 @@ struct IntuitionNatives {
         return static_cast<i16>(m.cpu.d[reg] & 0xFFFF);
     }
 
+    // MoveScreen(screen A0, dx D0, dy D1)
+    static void move_screen(void* ctx, Machine& m) {
+        of(ctx).move_screen_body(m.cpu.a[0], signed_word(m, 0), signed_word(m, 1));
+    }
+
+    // ScreenPosition(screen A0, flags D0, x1 D1, y1 D2, x2 D3, y2 D4): by
+    // y1 rows, to row y1, or as little as keeps rows y1 to y2 of the screen
+    // on the view. A screen opened with SA_Draggable FALSE moves only with
+    // SPOS_FORCEDRAG.
+    static void screen_position(void* ctx, Machine& m) {
+        Intuition& in = of(ctx);
+        const Intuition::ScreenRecord* rec = in.find_screen_record(m.cpu.a[0]);
+        const u32 flags = m.cpu.d[0];
+        if (rec == nullptr || (!rec->draggable && (flags & ndk::SPOS_FORCEDRAG) == 0)) {
+            return;
+        }
+        const i32 y1 = static_cast<i32>(m.cpu.d[2]);
+        const i32 y2 = static_cast<i32>(m.cpu.d[4]);
+        i32 top = rec->top + y1;
+        if ((flags & ndk::SPOS_ABSOLUTE) != 0) {
+            top = y1;
+        } else if ((flags & ndk::SPOS_MAKEVISIBLE) != 0) {
+            const i32 view_height = static_cast<i32>(in.view_of(*rec).height);
+            top = std::max(std::min(rec->top, view_height - 1 - y2), -y1);
+        }
+        in.ask_change(Intuition::Change{Intuition::Change::Kind::ScreenMove, m.cpu.a[0], 0, top});
+    }
+
+    // ScreenDepth(screen A0, flags D0, reserved A1): to the back with
+    // SDEPTH_TOBACK, else to the front. Screens have no families here, so
+    // SDEPTH_INFAMILY changes nothing more.
+    static void screen_depth(void* ctx, Machine& m) {
+        const bool back = (m.cpu.d[0] & ndk::SDEPTH_TOBACK) != 0;
+        of(ctx).ask_change(Intuition::Change{back ? Intuition::Change::Kind::ScreenToBack
+                                                  : Intuition::Change::Kind::ScreenToFront,
+                                             m.cpu.a[0]});
+    }
+
+    // WBenchToFront() and WBenchToBack(): the Workbench screen to the front
+    // or the back; 0 when it is not open.
+    static void wbench_to(Intuition& in, Machine& m, Intuition::Change::Kind kind) {
+        const u32 screen = in.default_screen_;
+        const bool open = screen != 0 && in.has_screen(screen);
+        if (open) {
+            in.ask_change(Intuition::Change{kind, screen});
+        }
+        native::set_result(m, open ? 1 : 0);
+    }
+
+    static void wbench_to_front(void* ctx, Machine& m) {
+        wbench_to(of(ctx), m, Intuition::Change::Kind::ScreenToFront);
+    }
+
+    static void wbench_to_back(void* ctx, Machine& m) {
+        wbench_to(of(ctx), m, Intuition::Change::Kind::ScreenToBack);
+    }
+
     static void move_window(void* ctx, Machine& m) {
         of(ctx).move_window_body(m.cpu.a[0], signed_word(m, 0), signed_word(m, 1));
     }
@@ -2487,6 +2544,9 @@ constexpr FunctionDef kOpenScreenTagList{intuition_lvo::OpenScreenTagList, "Open
 constexpr FunctionDef kScreenToFront{intuition_lvo::ScreenToFront, "ScreenToFront",
                                      IntuitionNatives::screen_to_front, 1, {Reg::A0}, false, 0,
                                      false};
+constexpr FunctionDef kMoveScreen{intuition_lvo::MoveScreen, "MoveScreen",
+                                  IntuitionNatives::move_screen, 3,
+                                  {Reg::A0, Reg::D0, Reg::D1}, false, 0, false};
 constexpr FunctionDef kOpenWindowTagList{intuition_lvo::OpenWindowTagList, "OpenWindowTagList",
                                          IntuitionNatives::open_window_tag_list, 2,
                                          {Reg::A0, Reg::A1}, false, 0, false};
@@ -2688,6 +2748,11 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::RemakeDisplay, IntuitionNatives::rethink_display, "RemakeDisplay"},
     {intuition_lvo::RethinkDisplay, IntuitionNatives::rethink_display, "RethinkDisplay"},
     {intuition_lvo::ScreenToFront, IntuitionNatives::screen_to_front, "ScreenToFront"},
+    {intuition_lvo::MoveScreen, IntuitionNatives::move_screen, "MoveScreen"},
+    {intuition_lvo::ScreenPosition, IntuitionNatives::screen_position, "ScreenPosition"},
+    {intuition_lvo::ScreenDepth, IntuitionNatives::screen_depth, "ScreenDepth"},
+    {intuition_lvo::WBenchToFront, IntuitionNatives::wbench_to_front, "WBenchToFront"},
+    {intuition_lvo::WBenchToBack, IntuitionNatives::wbench_to_back, "WBenchToBack"},
     {intuition_lvo::SetWindowTitles, IntuitionNatives::set_window_titles, "SetWindowTitles"},
     {intuition_lvo::RefreshWindowFrame, IntuitionNatives::refresh_window_frame,
      "RefreshWindowFrame"},
@@ -5502,6 +5567,16 @@ bool Intuition::close_screen_body(u32 screen) {
     return true;
 }
 
+void Intuition::move_screen(u32 screen, i32 dx, i32 dy) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::MoveScreen)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kMoveScreen, base_, args_of<kMoveScreen>(screen, dx, dy)).state !=
+            CallState::Refused) {
+        return;
+    }
+    move_screen_body(screen, dx, dy);
+}
+
 void Intuition::screen_to_front(u32 screen) {
     const FunctionSlot& s = slots_[slot_of(intuition_lvo::ScreenToFront)];
     if (exec_ != nullptr && exec_->patched(s) &&
@@ -5515,6 +5590,14 @@ void Intuition::screen_to_front(u32 screen) {
 // body of: ScreenToFront screen_to_front
 void Intuition::screen_to_front_body(u32 screen) {
     ask_change(Change{Change::Kind::ScreenToFront, screen});
+}
+
+// body of: MoveScreen move_screen
+void Intuition::move_screen_body(u32 screen, i32, i32 dy) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec != nullptr && rec->draggable) {
+        ask_change(Change{Change::Kind::ScreenMove, screen, 0, rec->top + dy});
+    }
 }
 
 void Intuition::screen_to_front_now(u32 screen) {
@@ -5544,6 +5627,21 @@ void Intuition::screen_to_back_now(u32 screen) {
     display_->palette_dirty = false;
     write_links();
     publish_view();
+    refresh_screen(front_);
+}
+
+void Intuition::move_screen_now(u32 screen, i32 top) {
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        return;
+    }
+    const i32 before = rec->top;
+    place_screen(*rec, top);
+    if (rec->top == before) {
+        return;
+    }
+    publish_view();
+    write_mouse_position();
     refresh_screen(front_);
 }
 
@@ -8653,7 +8751,8 @@ bool Intuition::must_follow(const Change& later, const Change& earlier) const {
         return true;
     }
     const auto screen_depth = [](const Change& c) {
-        return c.kind == Change::Kind::ScreenToFront || c.kind == Change::Kind::ScreenToBack;
+        return c.kind == Change::Kind::ScreenToFront || c.kind == Change::Kind::ScreenToBack ||
+               c.kind == Change::Kind::ScreenMove;
     };
     if (screen_depth(later)) {
         return screen_depth(earlier);
@@ -8804,6 +8903,7 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
     }
     case Change::Kind::ScreenToFront:
     case Change::Kind::ScreenToBack:
+    case Change::Kind::ScreenMove:
         if (!take_locks(*exec_, locks, wait,
                         [&](LockSet& set) { set.add(ibase_lock_); })) {
             return false;
@@ -8939,6 +9039,9 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
         break;
     case Change::Kind::ScreenToBack:
         screen_to_back_now(target);
+        break;
+    case Change::Kind::ScreenMove:
+        move_screen_now(target, change.top);
         break;
     case Change::Kind::Activate:
         activate_window_now(target);
