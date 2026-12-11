@@ -54,6 +54,7 @@ struct RxEvent {
     u8 type = 0;
     u8 qid = 0;
     u8 idx = 0;
+    u8 flags = 0;
     bool is_reply = false;      // a command ack: bit 0x80 clear and queue 4
     const u8* data = nullptr;
     u32 bytes = 0;
@@ -93,6 +94,9 @@ bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, con
 // Reads a UC_READY event into out, zero where the event is short. False
 // when it does not reach the valid word.
 bool parse_alive(const RxEvent& event, UcodeInfo& out);
+// Reads the flags and the raw temperature of an RX_STATISTICS or
+// BEACON_STATISTICS event. False when it does not reach the temperature.
+bool parse_statistics(const RxEvent& event, u32& flags, u32& rawtemp);
 // Whether the firmware's error log, a FwDump at errptr, lies in its data
 // memory, as iwn_fatal_intr() checks.
 bool error_log_in_range(u32 errptr);
@@ -102,5 +106,36 @@ const char* fw_error_name(u32 id);
 void update_sched(u16* sched, u32 qid, u32 idx, u32 bytes);
 // The RX write pointer after draining up to hw_index.
 u32 rx_write_pointer(u32 hw_index);
+
+// Host commands waiting to go to the card, oldest first. A command whose
+// data is too large for a slot is marked large and carries no data: its
+// caller keeps it in the one large buffer.
+class CommandScript {
+public:
+    static constexpr u32 kCapacity = 16;
+    static constexpr u32 kSlotBytes = sizeof(TxCmd::data);
+
+    struct Command {
+        u8 code = 0;
+        bool large = false;
+        u16 bytes = 0;
+        u8 data[kSlotBytes]{};
+    };
+
+    // False when the script is full or the data does not fit a slot.
+    bool push(u8 code, const void* data, u32 bytes);
+    // False when the script is full, or a large command already waits.
+    bool push_large(u8 code, u32 bytes);
+    const Command* front() const { return count_ == 0 ? nullptr : &commands_[head_]; }
+    void pop();
+    void clear();
+    u32 count() const { return count_; }
+    bool has_large() const;
+
+private:
+    Command commands_[kCapacity]{};
+    u32 head_ = 0;
+    u32 count_ = 0;
+};
 
 }

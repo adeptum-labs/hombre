@@ -355,6 +355,7 @@ void rx_buffer_layout() {
     alignas(8) u8 buffer[64]{};
     put32(buffer, 12);
     buffer[4] = kRxDone;
+    buffer[5] = 0x40;
     buffer[6] = 3;
     buffer[7] = 4;
 
@@ -362,6 +363,7 @@ void rx_buffer_layout() {
     CHECK(parse_rx_buffer(buffer, 20, event));
     CHECK_EQ(event.type, kRxDone);
     CHECK_EQ(event.idx, static_cast<u8>(3));
+    CHECK_EQ(event.flags, static_cast<u8>(0x40));
     CHECK_EQ(event.qid, static_cast<u8>(4));
     CHECK(event.is_reply);
     CHECK_EQ(event.bytes, static_cast<u32>(12));
@@ -476,6 +478,27 @@ void alive_layout() {
     CHECK(!parse_alive(event, info));
 }
 
+void statistics_layout() {
+    alignas(8) u8 data[sizeof(Stats)]{};
+    put32(data, kStatsFlagsBandHt40);
+    put32(data + 392, 0x00ABCDEF);
+
+    RxEvent event{};
+    event.data = data;
+    event.bytes = sizeof data;
+    u32 flags = 0;
+    u32 rawtemp = 0;
+    CHECK(parse_statistics(event, flags, rawtemp));
+    CHECK_EQ(flags, kStatsFlagsBandHt40);
+    CHECK_EQ(rawtemp, static_cast<u32>(0x00ABCDEF));
+
+    event.bytes = 396;
+    CHECK(parse_statistics(event, flags, rawtemp));
+    event.bytes = 395;
+    CHECK(!parse_statistics(event, flags, rawtemp));
+    CHECK_EQ(rawtemp, static_cast<u32>(0));
+}
+
 void error_log_bounds() {
     CHECK(!error_log_in_range(0));
     CHECK(!error_log_in_range(kFwDataBase - 4));
@@ -489,6 +512,62 @@ void error_log_bounds() {
     CHECK(std::strcmp(fw_error_name(28), "ADVANCED_SYSASSERT") == 0);
     CHECK(std::strcmp(fw_error_name(29), "UNKNOWN") == 0);
     CHECK(std::strcmp(fw_error_name(0xFFFFFFFFu), "UNKNOWN") == 0);
+}
+
+void command_script_order() {
+    CommandScript script;
+    CHECK(script.front() == nullptr);
+    const u8 one[3] = {1, 2, 3};
+    CHECK(script.push(kCmdRxon, one, sizeof one));
+    CHECK(script.push(kCmdScanAbort, nullptr, 0));
+    CHECK(script.push_large(kCmdScan, 1200));
+    CHECK(!script.push_large(kCmdScan, 1200));
+    CHECK(script.has_large());
+    CHECK_EQ(script.count(), static_cast<u32>(3));
+
+    CHECK_EQ(script.front()->code, kCmdRxon);
+    CHECK_EQ(script.front()->bytes, static_cast<u16>(3));
+    CHECK(std::memcmp(script.front()->data, one, sizeof one) == 0);
+    script.pop();
+    CHECK_EQ(script.front()->code, kCmdScanAbort);
+    CHECK_EQ(script.front()->bytes, static_cast<u16>(0));
+    script.pop();
+    CHECK(script.front()->large);
+    CHECK_EQ(script.front()->bytes, static_cast<u16>(1200));
+    script.pop();
+    CHECK(script.front() == nullptr);
+    CHECK(!script.has_large());
+    script.pop();
+    CHECK_EQ(script.count(), static_cast<u32>(0));
+}
+
+void command_script_limits() {
+    CommandScript script;
+    u8 big[CommandScript::kSlotBytes + 1]{};
+    CHECK(!script.push(kCmdTxpower, big, sizeof big));
+    CHECK(script.push(kCmdTxpower, big, CommandScript::kSlotBytes));
+    CHECK(!script.push(kCmdTxpower, nullptr, 4));
+    script.clear();
+    for (u32 i = 0; i < CommandScript::kCapacity; ++i) {
+        CHECK(script.push(static_cast<u8>(i), nullptr, 0));
+    }
+    CHECK(!script.push(kCmdRxon, nullptr, 0));
+    CHECK(!script.push_large(kCmdScan, 100));
+    // The ring wraps: pop two, push two, and the order holds.
+    script.pop();
+    script.pop();
+    CHECK(script.push(100, nullptr, 0));
+    CHECK(script.push_large(101, 10));
+    for (u32 i = 2; i < CommandScript::kCapacity; ++i) {
+        CHECK_EQ(script.front()->code, static_cast<u8>(i));
+        script.pop();
+    }
+    CHECK_EQ(script.front()->code, static_cast<u8>(100));
+    script.pop();
+    CHECK_EQ(script.front()->code, static_cast<u8>(101));
+    script.clear();
+    CHECK_EQ(script.count(), static_cast<u32>(0));
+    CHECK(script.front() == nullptr);
 }
 
 void sched_and_pointer() {
@@ -533,7 +612,10 @@ int main() {
     rx_buffer_layout();
     rx_done_layout();
     alive_layout();
+    statistics_layout();
     error_log_bounds();
+    command_script_order();
+    command_script_limits();
     sched_and_pointer();
     return check::finish("test_iwn4965_cmds");
 }

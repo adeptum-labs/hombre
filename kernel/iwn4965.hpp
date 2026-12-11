@@ -189,6 +189,16 @@ private:
     void uc_ready(const net::iwn::RxEvent& event);
     void log_registers_from_tick();
 
+    // Host commands on queue 4, one at a time, as iwn_cmd posts them.
+    bool queue_command(u8 code, const void* data, u32 bytes);
+    void post_command(const net::iwn::CommandScript::Command& command, u64 now);
+    void run_commands(u64 now);
+    void cmd_done(const net::iwn::RxEvent& event, u64 now);
+    bool queue_txpower();
+    void step_configure(u64 now);
+    void calibrate(u64 now);
+    void rx_statistics(const net::iwn::RxEvent& event);
+
     PciAddress address_{};
     u16 device_id_ = 0;
     volatile u8* regs_ = nullptr;
@@ -258,6 +268,24 @@ private:
     u32 notes_logged_ = 0;
     u32 interrupts_logged_ = 0;
     u8 types_seen_[32]{};
+
+    // The commands waiting and the one the card has.
+    net::iwn::CommandScript script_{};
+    bool cmd_outstanding_ = false;
+    u8 cmd_code_ = 0;
+    u8 cmd_idx_ = 0;
+    u16 cmd_bytes_ = 0;
+    u64 cmd_posted_us_ = 0;
+    u32 replies_logged_ = 0;
+
+    // The configuration in force, and the temperature as iwn_rx_statistics
+    // and iwn4965_power_calibration follow it: rawtemp_ as the card last
+    // gave it, txpower_temp_c_ when TX power was last set.
+    net::iwn::Rxon rxon_{};
+    u32 rawtemp_ = 0;
+    i32 txpower_temp_c_ = 0;
+    u32 calib_cnt_ = 0;
+    u64 next_calib_us_ = 0;
 
     // What the trace kernel reports once a minute.
     u64 longest_service_us_ = 0;

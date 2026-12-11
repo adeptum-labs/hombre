@@ -404,6 +404,7 @@ bool parse_rx_buffer(const u8* buffer, u32 capacity, RxEvent& out) {
         return false;
     }
     out.type = buffer[4];
+    out.flags = buffer[5];
     out.idx = buffer[6];
     out.qid = buffer[7];
     out.is_reply = (out.qid & kReplyBit) == 0 && (out.qid & kQueueMask) == kCommandQueue;
@@ -453,6 +454,18 @@ bool parse_alive(const RxEvent& event, UcodeInfo& out) {
     return true;
 }
 
+bool parse_statistics(const RxEvent& event, u32& flags, u32& rawtemp) {
+    flags = 0;
+    rawtemp = 0;
+    constexpr u32 kTempAt = offsetof(Stats, general) + offsetof(GeneralStats, temp);
+    if (event.data == nullptr || event.bytes < kTempAt + sizeof(u32)) {
+        return false;
+    }
+    flags = le32(event.data + offsetof(Stats, flags));
+    rawtemp = le32(event.data + kTempAt);
+    return true;
+}
+
 bool error_log_in_range(u32 errptr) {
     return errptr >= kFwDataBase &&
            u64{errptr} + sizeof(FwDump) <= u64{kFwDataBase} + k4965FwDataMaxsz;
@@ -477,6 +490,59 @@ void update_sched(u16* sched, u32 qid, u32 idx, u32 bytes) {
 u32 rx_write_pointer(u32 hw_index) {
     const u32 previous = hw_index == 0 ? kRxRingCount - 1 : hw_index - 1;
     return previous & ~7u;
+}
+
+bool CommandScript::push(u8 code, const void* data, u32 bytes) {
+    if (count_ == kCapacity || bytes > kSlotBytes || (bytes != 0 && data == nullptr)) {
+        return false;
+    }
+    Command& command = commands_[(head_ + count_) % kCapacity];
+    command = Command{};
+    command.code = code;
+    command.bytes = static_cast<u16>(bytes);
+    if (bytes != 0) {
+        std::memcpy(command.data, data, bytes);
+    }
+    ++count_;
+    return true;
+}
+
+bool CommandScript::push_large(u8 code, u32 bytes) {
+    if (count_ == kCapacity || bytes > 0xFFFFu || has_large()) {
+        return false;
+    }
+    Command& command = commands_[(head_ + count_) % kCapacity];
+    command = Command{};
+    command.code = code;
+    command.large = true;
+    command.bytes = static_cast<u16>(bytes);
+    ++count_;
+    return true;
+}
+
+void CommandScript::pop() {
+    if (count_ == 0) {
+        return;
+    }
+    commands_[head_] = Command{};
+    head_ = (head_ + 1) % kCapacity;
+    --count_;
+}
+
+void CommandScript::clear() {
+    while (count_ != 0) {
+        pop();
+    }
+    head_ = 0;
+}
+
+bool CommandScript::has_large() const {
+    for (u32 i = 0; i < count_; ++i) {
+        if (commands_[(head_ + i) % kCapacity].large) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }

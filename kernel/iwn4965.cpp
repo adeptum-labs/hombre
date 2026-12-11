@@ -97,6 +97,7 @@ constexpr u8 kPmControl = 0x04;
 constexpr u32 kPmStateMask = 3;
 // PCI_PCIE_LCSR, PCI_PCIE_LCSR_ASPM_L0S and PCI_PCIE_LCSR_ASPM_L1.
 constexpr u8 kPcieLinkControl = 0x10;
+constexpr u32 kPcieLinkAspmL0s = 1u << 0;
 constexpr u32 kPcieLinkAspmL1 = 1u << 1;
 // The dword holding the device's PCI retry timeout, register 0x41.
 constexpr u8 kPciRetryTimeout = 0x40;
@@ -148,6 +149,17 @@ constexpr u32 kEventsPerPoll = 32;
 // The most register and notification lines a trace kernel logs for one
 // bring-up, so that a card that misbehaves does not flood the log.
 constexpr u32 kMostNotes = 24;
+// The commands posted to the card, as iwn_cmd does: queue 4, an answer
+// within a second. A command larger than a slot goes from the large buffer,
+// at most MCLBYTES with its header.
+constexpr u32 kCommandQueue = 4;
+constexpr u64 kCommandUs = kSecondUs;
+constexpr u32 kCommandHeaderBytes = 4;
+constexpr u32 kLargeCommandBytes = 2048 - kCommandHeaderBytes;
+// iwn_calib_timeout: every 500 ms; statistics are asked for when none came
+// for 120 of those.
+constexpr u64 kCalibUs = 500000;
+constexpr u32 kCalibStatsTicks = 120;
 
 // iwn_hw_stop's results, as a mask: a DMA channel that did not go idle
 // sets its own bit.
@@ -1057,6 +1069,10 @@ void Iwn4965::reset_software() {
     notes_logged_ = 0;
     interrupts_logged_ = 0;
     std::memset(types_seen_, 0, sizeof types_seen_);
+    script_.clear();
+    cmd_outstanding_ = false;
+    replies_logged_ = 0;
+    calib_cnt_ = 0;
 }
 
 void Iwn4965::begin_bringup(u64 now) {
@@ -1412,8 +1428,9 @@ void Iwn4965::step_wait_alive(u64 now, bool init) {
         return;
     }
     if (init && init_alive_) {
-        temperature_c_ = iwn::get_temperature_4965(
-            ucode_info_, static_cast<u32>(ucode_info_.temp[3].chan20MHz), false);
+        rawtemp_ = static_cast<u32>(ucode_info_.temp[3].chan20MHz);
+        temperature_c_ = iwn::get_temperature_4965(ucode_info_, rawtemp_, false);
+        txpower_temp_c_ = temperature_c_;
         Line()
             .add("iwn: init firmware alive, temperature ")
             .sdec(temperature_c_)
@@ -1538,10 +1555,13 @@ void Iwn4965::run_step(u64 now) {
         step_post_alive(now);
         break;
     case Step::Configure:
+        step_configure(now);
+        break;
     case Step::Ready:
-        if (step_ == Step::Ready && tries_ > 1 && timed_out(now, kSettledUs)) {
+        if (tries_ > 1 && timed_out(now, kSettledUs)) {
             tries_ = 1;
         }
+        calibrate(now);
         break;
     default:
         break;
@@ -1704,8 +1724,11 @@ void Iwn4965::uc_ready(const iwn::RxEvent& event) {
 
 // One notification or reply, as iwn_notif_intr hands it on. Its length was
 // checked against the buffer; each handler checks it against what it reads.
-void Iwn4965::handle_event(const iwn::RxEvent& event, u64) {
+void Iwn4965::handle_event(const iwn::RxEvent& event, u64 now) {
     ++rx_events_;
+    if (event.is_reply) {
+        cmd_done(event, now);
+    }
     switch (event.type) {
     case iwn::kUcReady:
         uc_ready(event);
@@ -1715,8 +1738,15 @@ void Iwn4965::handle_event(const iwn::RxEvent& event, u64) {
             radio_disabled_ = true;
         }
         return;
+    case iwn::kRxStatistics:
+    case iwn::kBeaconStatistics:
+        rx_statistics(event);
+        return;
     default:
         break;
+    }
+    if (event.is_reply) {
+        return;
     }
     // Anything else is named once a bring-up in a trace kernel.
     const u32 bit = 1u << (event.type & 7);
@@ -1736,6 +1766,236 @@ void Iwn4965::handle_event(const iwn::RxEvent& event, u64) {
             .add(" bytes in ")
             .add(step_name(static_cast<u32>(step_)))
             .queue();
+    }
+}
+
+bool Iwn4965::queue_command(u8 code, const void* data, u32 bytes) {
+    if (script_.push(code, data, bytes)) {
+        return true;
+    }
+    Line().add("iwn: no room for command ").dec(code).queue();
+    return false;
+}
+
+// iwn_cmd: the command goes into the ring's slot, or from the large buffer,
+// with one segment that says where; the scheduler learns of it and the
+// write pointer moves past it. iwn_set_critical_temp clears
+// CTEMP_STOP_RF before its command.
+void Iwn4965::post_command(const iwn::CommandScript::Command& command, u64 now) {
+    TxRing& ring = tx_[kCommandQueue];
+    const u32 idx = ring.cur;
+    u64 paddr = 0;
+    if (command.large) {
+        large_cmd_[0] = command.code;
+        large_cmd_[1] = 0;
+        large_cmd_[2] = static_cast<u8>(idx);
+        large_cmd_[3] = static_cast<u8>(kCommandQueue);
+        paddr = large_cmd_phys_;
+    } else {
+        iwn::TxCmd& cmd = ring.cmd[idx];
+        cmd.code = command.code;
+        cmd.flags = 0;
+        cmd.idx = static_cast<u8>(idx);
+        cmd.qid = static_cast<u8>(kCommandQueue);
+        std::memcpy(cmd.data, command.data, command.bytes);
+        paddr = ring.cmd_phys + u64{idx} * sizeof(iwn::TxCmd);
+    }
+    const u32 total = kCommandHeaderBytes + command.bytes;
+    iwn::TxDesc& desc = ring.desc[idx];
+    desc.nsegs = 1;
+    desc.segs[0].addr = iwn::loaddr(paddr);
+    desc.segs[0].len = static_cast<u16>(iwn::hiaddr(paddr) | total << 4);
+    iwn::update_sched(sched_, kCommandQueue, idx, 0);
+    ring.cur = (idx + 1) % iwn::kTxRingCount;
+    if (command.code == iwn::kCmdSetCriticalTemp) {
+        write(iwn::kUcodeGp1Clr, iwn::kUcodeGp1CtempStopRf);
+    }
+    dma_barrier();
+    write(iwn::kHbusTargWrptr, kCommandQueue << 8 | ring.cur);
+
+    cmd_outstanding_ = true;
+    cmd_code_ = command.code;
+    cmd_idx_ = static_cast<u8>(idx);
+    cmd_bytes_ = command.bytes;
+    cmd_posted_us_ = now;
+}
+
+// The next command goes once the card has answered the last. One without an
+// answer in kCommandUs stops the card.
+void Iwn4965::run_commands(u64 now) {
+    if (cmd_outstanding_) {
+        if (now - cmd_posted_us_ >= kCommandUs) {
+            Line().add("iwn: command ").dec(cmd_code_).add(" got no reply").queue();
+            fail_card(now);
+        }
+        return;
+    }
+    const iwn::CommandScript::Command* const next = script_.front();
+    if (next == nullptr) {
+        return;
+    }
+    post_command(*next, now);
+    script_.pop();
+}
+
+// iwn_cmd_done: an answer on queue 4 completes the command at its index.
+// The trace kernel logs each but the statistics it asks for now and then.
+void Iwn4965::cmd_done(const iwn::RxEvent& event, u64 now) {
+    if (!cmd_outstanding_ || event.idx != cmd_idx_) {
+        if (kTrace && replies_logged_ < kMostNotes) {
+            ++replies_logged_;
+            Line()
+                .add("iwn: reply ")
+                .dec(event.type)
+                .add(" at ")
+                .dec(event.idx)
+                .add(" to no command")
+                .queue();
+        }
+        return;
+    }
+    cmd_outstanding_ = false;
+    if (kTrace && cmd_code_ != iwn::kCmdGetStatistics && replies_logged_ < kMostNotes * 4) {
+        ++replies_logged_;
+        Line line;
+        line.add("iwn: command ")
+            .dec(cmd_code_)
+            .add(", ")
+            .dec(cmd_bytes_)
+            .add(" bytes: reply ")
+            .dec(event.type)
+            .add(" flags ")
+            .hex(event.flags)
+            .add(" after ")
+            .dec(now - cmd_posted_us_)
+            .add(" us");
+        if (event.bytes >= sizeof(u32)) {
+            line.add(", status ").hex(load_le32(event.data));
+        }
+        line.queue();
+    }
+}
+
+// iwn4965_set_txpower for the RXON channel at the temperature of the last
+// calibration.
+bool Iwn4965::queue_txpower() {
+    iwn::TxPowerInputs in{};
+    in.channel = rxon_.chan;
+    in.five_ghz = false;
+    in.temperature_c = txpower_temp_c_;
+    in.eeprom = &eeprom_;
+    in.init_info = &ucode_info_;
+    iwn::TxPower4965 cmd{};
+    if (!iwn::set_txpower_4965(in, cmd)) {
+        Line().add("iwn: no TX power for channel ").dec(rxon_.chan).queue();
+        return false;
+    }
+    if (!queue_command(iwn::kCmdTxpower, &cmd, sizeof cmd)) {
+        return false;
+    }
+    if constexpr (kTrace) {
+        Line()
+            .add("iwn: TX power for channel ")
+            .dec(rxon_.chan)
+            .add(" at ")
+            .sdec(txpower_temp_c_)
+            .add(" C")
+            .queue();
+    }
+    return true;
+}
+
+// iwn_config for the 4965: Bluetooth coexistence, RXON on the first
+// channel, the broadcast node and its rates, TX power, the critical
+// temperature and continuous power, each answered before the next goes.
+void Iwn4965::step_configure(u64 now) {
+    if (phase_ == 0) {
+        u8 channel = 1;
+        for (u32 i = 0; i < eeprom_.channel_count && i < net::wifi::kMaxChannels; ++i) {
+            if (!eeprom_.channels[i].five_ghz && eeprom_.channels[i].number != 0) {
+                channel = eeprom_.channels[i].number;
+                break;
+            }
+        }
+        iwn::Bluetooth bluetooth{};
+        const u32 bluetooth_bytes = iwn::build_btcoex(bluetooth);
+        const u32 rxon_bytes = iwn::build_rxon_config(eeprom_.mac, channel, rxon_);
+        static constexpr u8 kBroadcast[net::kMacBytes] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        iwn::NodeInfo4965 node{};
+        const u32 node_bytes = iwn::build_node(kBroadcast, iwn::k4965IdBroadcast, node);
+        // The first valid TX antenna of IWN_ANT_AB, as iwn4965_attach sets
+        // the chains.
+        iwn::LinkQuality linkq{};
+        const u32 linkq_bytes = iwn::build_link_quality(
+            iwn::k4965IdBroadcast, iwn::kRidxCck1, static_cast<u8>(iwn::kAntA), linkq);
+        iwn::CriticalTemp critical{};
+        const u32 critical_bytes = iwn::build_critical_temp(critical);
+        iwn::PmgtCmd power{};
+        const u32 power_bytes =
+            iwn::build_power_cam((link_control_ & kPcieLinkAspmL0s) != 0, power);
+        if (!queue_command(iwn::kCmdBtCoex, &bluetooth, bluetooth_bytes) ||
+            !queue_command(iwn::kCmdRxon, &rxon_, rxon_bytes) ||
+            !queue_command(iwn::kCmdAddNode, &node, node_bytes) ||
+            !queue_command(iwn::kCmdLinkQuality, &linkq, linkq_bytes) || !queue_txpower() ||
+            !queue_command(iwn::kCmdSetCriticalTemp, &critical, critical_bytes) ||
+            !queue_command(iwn::kCmdSetPowerMode, &power, power_bytes)) {
+            fail_card(now);
+            return;
+        }
+        phase_ = 1;
+        return;
+    }
+    if (cmd_outstanding_ || script_.count() != 0) {
+        return;
+    }
+    Line().add("iwn: radio ready").queue();
+    next_calib_us_ = now + kCalibUs;
+    calib_cnt_ = 0;
+    enter(Step::Ready, now);
+    state_ = RadioState::Ready;
+}
+
+// iwn_calib_timeout's statistics: asked for when none came for a minute,
+// so that the temperature, and with it TX power, is followed.
+void Iwn4965::calibrate(u64 now) {
+    if (now < next_calib_us_) {
+        return;
+    }
+    next_calib_us_ = now + kCalibUs;
+    if (++calib_cnt_ < kCalibStatsTicks) {
+        return;
+    }
+    calib_cnt_ = 0;
+    const u32 flags = 0;
+    queue_command(iwn::kCmdGetStatistics, &flags, sizeof flags);
+}
+
+// iwn_rx_statistics up to the TX power: a new raw temperature is turned
+// into degrees, and TX power set again when it moved 3 degrees from the
+// last setting. Only once the card is configured.
+void Iwn4965::rx_statistics(const iwn::RxEvent& event) {
+    if (step_ != Step::Ready) {
+        return;
+    }
+    u32 flags = 0;
+    u32 rawtemp = 0;
+    if (!iwn::parse_statistics(event, flags, rawtemp)) {
+        if (kTrace && notes_logged_ < kMostNotes) {
+            ++notes_logged_;
+            Line().add("iwn: statistics too short, ").dec(event.bytes).add(" bytes").queue();
+        }
+        return;
+    }
+    calib_cnt_ = 0;
+    if (rawtemp == rawtemp_) {
+        return;
+    }
+    rawtemp_ = rawtemp;
+    temperature_c_ =
+        iwn::get_temperature_4965(ucode_info_, rawtemp, (flags & iwn::kStatsFlagsBandHt40) != 0);
+    if (iwn::power_calibration_due(txpower_temp_c_, temperature_c_)) {
+        txpower_temp_c_ = temperature_c_;
+        queue_txpower();
     }
 }
 
@@ -1827,6 +2087,9 @@ RadioState Iwn4965::service(u64 now) {
         return state_;
     }
     run_step(now);
+    if (step_ == Step::Configure || step_ == Step::Ready) {
+        run_commands(now);
+    }
     return state_;
 }
 
