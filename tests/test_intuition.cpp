@@ -757,6 +757,24 @@ void the_depth_gadget_of_a_screen_behind_brings_it_forward() {
     CHECK_EQ(r.intuition.front_screen(), first);
 }
 
+// A title bar dragged down moves its screen with the pointer; dragged
+// above the top, the screen stops at row 0.
+void dragging_a_title_bar_moves_its_screen() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    r.intuition.pointer_event(100, 3, kMouseLeft, kMouseLeft, 0, false);
+    r.intuition.pointer_event(100, 103, kMouseLeft, 0, 0, true);
+    r.intuition.pointer_event(100, 103, 0, 0, kMouseLeft, false);
+    CHECK_EQ(r.get16(second + sc_TopEdge), 100u);
+    CHECK_EQ(r.display.shown[1].screen, first);
+    r.intuition.pointer_event(100, 103, kMouseLeft, kMouseLeft, 0, false);
+    r.intuition.pointer_event(100, 0, kMouseLeft, 0, 0, true);
+    r.intuition.pointer_event(100, 0, 0, 0, kMouseLeft, false);
+    CHECK_EQ(r.get16(second + sc_TopEdge), 0u);
+}
+
 void open_screen_taglist_reads_sa_tags() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -13923,6 +13941,7 @@ int main() {
     screen_depth_and_wbench_calls_order_the_screens();
     a_click_above_a_moved_screen_reaches_the_screen_behind();
     the_depth_gadget_of_a_screen_behind_brings_it_forward();
+    dragging_a_title_bar_moves_its_screen();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();
     open_screen_ignores_the_rest_of_a_truncated_mode_id();

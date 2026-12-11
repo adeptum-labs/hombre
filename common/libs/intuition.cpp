@@ -5496,6 +5496,10 @@ bool Intuition::close_screen_body(u32 screen) {
     if (drag_box_.screen == screen) {
         drag_box_ = DragBox{};
     }
+    if (drag_screen_ == screen) {
+        drag_ = Drag::None;
+        drag_screen_ = 0;
+    }
     if (pressed_gadget_screen_ == screen) {
         pressed_gadget_screen_ = 0;
         if (pressed_gadget_ == GadgetKind::ScreenDepth) {
@@ -9378,6 +9382,12 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
                 pressed_gadget_ = GadgetKind::ScreenDepth;
                 light_bar_button(true);
                 left_press_consumed = true;
+            } else if (srec != nullptr && srec->draggable && !srec->quiet && !dragging && y >= 0 &&
+                       y <= srec->metrics.bar_height()) {
+                drag_ = Drag::Screen;
+                drag_screen_ = input_screen_;
+                grab_y_ = y;
+                left_press_consumed = true;
             }
         }
         if (!left_press_consumed) {
@@ -9912,6 +9922,18 @@ bool Intuition::start_drag(u32 window, i32 x, i32 y) {
 }
 
 void Intuition::drag_to(i32 x, i32 y) {
+    if (drag_ == Drag::Screen) {
+        const ScreenRecord* srec = find_screen_record(drag_screen_);
+        if (srec == nullptr || display_ == nullptr) {
+            drag_ = Drag::None;
+            drag_screen_ = 0;
+            return;
+        }
+        const i32 row = static_cast<i32>(static_cast<i64>(view_y_) * view_of(*srec).height /
+                                         std::max<u32>(display_->mode_height, 1));
+        move_screen(drag_screen_, 0, row - grab_y_ - srec->top);
+        return;
+    }
     if (drag_ == Drag::Prop) {
         drag_prop(x, y);
         return;
@@ -9946,6 +9968,11 @@ void Intuition::drag_to(i32 x, i32 y) {
 }
 
 void Intuition::end_drag() {
+    if (drag_ == Drag::Screen) {
+        drag_ = Drag::None;
+        drag_screen_ = 0;
+        return;
+    }
     if (drag_ == Drag::Prop) {
         end_prop_drag();
         return;

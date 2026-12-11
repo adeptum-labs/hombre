@@ -1089,7 +1089,7 @@ private:
         Requester = 6,  // a boolean gadget of a requester
         ScreenDepth = 7,
     };
-    enum class Drag : u8 { None = 0, Move = 1, Size = 2, Prop = 3 };
+    enum class Drag : u8 { None = 0, Move = 1, Size = 2, Prop = 3, Screen = 4 };
 
     static void reply_message(void* ctx, u32 message);
     static void on_damage(void* ctx, m68k::Machine& m, u32 bitmap, const Rect& rect);
@@ -1756,6 +1756,7 @@ private:
     // the knob's top-left corner (Prop).
     Drag drag_ = Drag::None;
     u32 drag_window_ = 0;
+    // The screen a Drag::Screen moves; grab_y_ is the row of it held.
     u32 drag_screen_ = 0;
     u32 drag_gadget_ = 0;
     MenuMode menu_;
