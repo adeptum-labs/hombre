@@ -84,18 +84,53 @@ constexpr u64 kHandoffTimeoutUs = 1000000;
 // 100 ms before the first reset; root port power takes up to 20 ms on top.
 constexpr u64 kPowerOnUs = 20000;
 constexpr u64 kDebounceUs = 100000;
-// 7.1.7.5: a root port drives reset for at least 50 ms.
-constexpr u64 kPortResetUs = 50000;
-// EHCI 2.3.9: the controller ends a reset within 2 ms of the write.
+// EHCI 2.3.9: the controller ends a reset within 2 ms of the write, and
+// has the port enabled by then.
 constexpr u64 kPortResetEndUs = 2000;
-// 7.1.7.5 and 9.2.6.3: recovery after the reset and after SET_ADDRESS.
-constexpr u64 kResetRecoveryUs = 10000;
-constexpr u64 kAddressRecoveryUs = 2000;
+// 9.2.6.3: a device takes an address within 2 ms; Linux gives it 10.
+constexpr u64 kAddressRecoveryUs = 10000;
 // One micro-frame is 125 us; the doorbell is answered within two frames,
 // so this is far beyond what a working controller needs.
 constexpr u64 kAsyncAdvanceTimeoutUs = 100000;
-constexpr u64 kControlTimeoutUs = 500000;
+// 9.2.6.4 gives a device 5 s for a whole request, as Linux waits.
+constexpr u64 kControlTimeoutUs = 5000000;
 constexpr u8 kMaxAddress = 127;
+
+// A device that fails while it is brought up is reset and tried again, with
+// more time each try, as Linux does. 7.1.7.5: a root port drives reset for
+// at least 50 ms; 7.1.7.5 asks 10 ms of recovery after it, to which Linux
+// adds 40. A try waits that long for each control transfer, at most, and
+// before all but the first the connection is debounced again.
+constexpr u32 kEnumerateTries = 3;
+constexpr u64 kTryResetUs[kEnumerateTries] = {50000, 100000, 200000};
+constexpr u64 kTryRecoveryUs[kEnumerateTries] = {50000, 100000, 200000};
+constexpr u64 kTryControlTimeoutUs[kEnumerateTries] = {1000000, 2000000, 5000000};
+// The first look at the device descriptor: 64 bytes as Windows and Linux
+// ask, which some devices count on, and 8 on the last try, as Linux's old
+// scheme does.
+constexpr u16 kTryFirstRead[kEnumerateTries] = {64, 64, 8};
+// A transfer that failed in a try is run up to this many times, this far
+// apart.
+constexpr u32 kStepTries = 3;
+constexpr u64 kStepRetryUs = 10000;
+
+// UHCI companions, stopped when the firmware keeps the EHCI controller: the
+// legacy support register in PCI configuration space, whose write-one-to-
+// clear bits 15 and 11:8 are cleared and every trap, SMI and interrupt
+// enable turned off, as Linux does, and the I/O registers at BAR4.
+constexpr u32 kUhciClassCode = 0x0C0300;
+constexpr u8 kUhciLegacySupport = 0xC0;
+constexpr u32 kUhciLegacyClear = 0x8F00;
+constexpr u8 kUhciIoBar = 0x20;
+constexpr u16 kUhciCommand = 0x00;
+constexpr u16 kUhciInterrupts = 0x04;
+constexpr u16 kUhciReset = 1u << 1;
+constexpr u32 kPciCommandIoSpace = 1u << 0;
+constexpr u64 kUhciResetUs = 10000;
+// Intel's own USB 2.0 SMI enables, beside the standard ones: written as
+// zero, which turns off every enable and clears no status.
+constexpr u16 kIntelVendor = 0x8086;
+constexpr u8 kIntelUsb2Smi = 0x70;
 
 constexpr const char* kErrorNoBar = "controller has no memory BAR";
 constexpr const char* kErrorBar64 = "controller registers lie above 4 GiB";
@@ -159,6 +194,11 @@ void write_decimal(u32 value) {
     serial::write(text);
 }
 
+void write_hex8(u32 value) {
+    write_hex4(value >> 16);
+    write_hex4(value & 0xFFFFu);
+}
+
 void write_port_prefix(u32 number, u32 port) {
     serial::write("usb: ehci ");
     write_decimal(number);
@@ -167,28 +207,81 @@ void write_port_prefix(u32 number, u32 port) {
     serial::write(": ");
 }
 
+// What the firmware left in the legacy support capability.
+struct Handoff {
+    bool kept = false;
+    u32 support = 0;
+    u32 control = 0;
+};
+
 // Hands the legacy support capability over: OS ownership on, then a wait for
 // the firmware to drop its own, then every SMI enable off. A BIOS bit the
 // firmware does not drop in time is cleared here, as Linux does.
-void take_legacy_capability(PciAddress address, u8 offset) {
-    pci_write32(address, offset, pci_read32(address, offset) | kLegacyOsOwned);
+void take_legacy_capability(PciAddress address, u8 offset, Handoff& out) {
+    const u8 control = static_cast<u8>(offset + 4);
+    const u32 support = pci_read32(address, offset);
+    const u32 smi = pci_read32(address, control);
+    pci_write32(address, offset, support | kLegacyOsOwned);
     if (!io_wait([&] { return (pci_read32(address, offset) & kLegacyBiosOwned) == 0; },
                  kHandoffTimeoutUs)) {
-        serial::write("usb: ehci firmware keeps the controller; taken\n");
+        out.kept = true;
+        out.support = support;
+        out.control = smi;
         pci_write32(address, offset, pci_read32(address, offset) & ~kLegacyBiosOwned);
     }
-    pci_write32(address, static_cast<u8>(offset + 4), kLegacyControlClear);
+    pci_write32(address, control, kLegacyControlClear);
 }
 
-void take_from_firmware(PciAddress address, u32 hccparams) {
+Handoff take_from_firmware(PciAddress address, u32 hccparams) {
+    Handoff handoff;
     u32 offset = eecp_offset(hccparams);
     for (u32 n = 0; n < kMaxCapabilities && offset != 0 && offset < 0x100; ++n) {
         const u32 header = pci_read32(address, static_cast<u8>(offset));
         if ((header & 0xFFu) == kLegacyCapabilityId) {
-            take_legacy_capability(address, static_cast<u8>(offset));
+            take_legacy_capability(address, static_cast<u8>(offset), handoff);
         }
         offset = next_capability(header);
     }
+    return handoff;
+}
+
+// Stops a UHCI controller the firmware may still be running: its legacy
+// keyboard emulation and SMIs off, then a reset, interrupts off and the
+// schedule stopped, as Linux does to every UHCI controller before its own
+// driver starts.
+void stop_uhci(PciAddress address) {
+    const u32 legacy = pci_read32(address, kUhciLegacySupport);
+    pci_write32(address, kUhciLegacySupport, (legacy & 0xFFFF0000u) | kUhciLegacyClear);
+    const u32 bar = pci_read32(address, kUhciIoBar);
+    if ((pci_read32(address, kPciCommandOffset) & kPciCommandIoSpace) == 0 || (bar & 1u) == 0) {
+        return;
+    }
+    const u16 base = static_cast<u16>(bar & 0xFFE0u);
+    if (base == 0) {
+        return;
+    }
+    outw(static_cast<u16>(base + kUhciCommand), kUhciReset);
+    io_wait([&] { return (inw(static_cast<u16>(base + kUhciCommand)) & kUhciReset) == 0; },
+            kUhciResetUs);
+    outw(static_cast<u16>(base + kUhciInterrupts), 0);
+    outw(static_cast<u16>(base + kUhciCommand), 0);
+}
+
+// Stops the UHCI functions of the EHCI controller's PCI device, which on
+// Intel chipsets are its companions. Returns how many there were.
+u32 stop_companions(PciAddress ehci) {
+    u32 stopped = 0;
+    for (u32 function = 0; function < 8; ++function) {
+        const PciAddress address{ehci.bus, ehci.device, static_cast<u8>(function)};
+        if (function == ehci.function ||
+            (pci_read32(address, kPciVendorOffset) & 0xFFFFu) == 0xFFFFu ||
+            (pci_read32(address, kPciClassOffset) >> kClassCodeShift) != kUhciClassCode) {
+            continue;
+        }
+        stop_uhci(address);
+        ++stopped;
+    }
+    return stopped;
 }
 
 UsbXfer pipe_control(void* ctx, const SetupPacket& setup, u8* data, u32& transferred) {
@@ -312,8 +405,21 @@ bool Ehci::init(PciAddress address, u32 number, MmioMapper& mmio, PhysAllocator&
     }
 
     // The firmware's legacy support lives in PCI configuration space; it
-    // lets go before the controller is touched.
-    take_from_firmware(address, hccparams);
+    // lets go before the controller is touched. Firmware that does not may
+    // still run USB code from SMIs, which could reset the ports or take the
+    // device behind this driver's back, so its other ways in are shut too:
+    // Intel's own SMI enables and the companions' legacy emulation.
+    const Handoff handoff = take_from_firmware(address, hccparams);
+    if (handoff.kept) {
+        firmware_kept_ = true;
+        legacy_support_ = handoff.support;
+        legacy_control_ = handoff.control;
+        if ((pci_read32(address, kPciVendorOffset) & 0xFFFFu) == kIntelVendor) {
+            intel_smi_ = pci_read32(address, kIntelUsb2Smi);
+            pci_write32(address, kIntelUsb2Smi, 0);
+        }
+        companions_stopped_ = stop_companions(address);
+    }
     operational_ = registers + caplength;
 
     write32(operational_, kUsbIntr, 0);
@@ -330,6 +436,8 @@ bool Ehci::init(PciAddress address, u32 number, MmioMapper& mmio, PhysAllocator&
         error = kErrorReset;
         return false;
     }
+    write32(operational_, kUsbIntr, 0);
+    write32(operational_, kUsbSts, kStsChanges);
 
     // One page for the schedule head, one for the periodic frame list that
     // stays disabled but holds a valid, empty list all the same.
@@ -345,6 +453,7 @@ bool Ehci::init(PciAddress address, u32 number, MmioMapper& mmio, PhysAllocator&
         frames[i] = kLinkTerminate;
     }
     head_phys_ = static_cast<u32>(head_page);
+    frame_list_phys_ = static_cast<u32>(frame_list);
     head_ = reinterpret_cast<QhSlot*>(pages.to_ptr(head_page));
     // The head of reclamation: linked to itself, halted so the controller
     // never runs a transfer from it.
@@ -572,12 +681,24 @@ Ehci::ControlResult Ehci::control_transfer(Device& device, const SetupPacket& se
 
     const u32 lengths[] = {8, length == 0 ? 0u : length, 0};
     ChainStatus status;
-    if (!wait_chain(queue, lengths, status_index + 1, false, kControlTimeoutUs, status)) {
+    const u64 timeout_us =
+        device.control_timeout_us != 0 ? device.control_timeout_us : kControlTimeoutUs;
+    const bool ended =
+        wait_chain(queue, lengths, status_index + 1, false, timeout_us, status);
+    ControlResult result;
+    const u32 received = length == 0 || status.bytes < 8 ? 0 : status.bytes - 8;
+    result.received = received > length ? length : received;
+    result.token = ended && status.state == ChainState::Halted
+                       ? status.token
+                       : load(queue.qtds[status.stop].qtd.token);
+    result.stage = status.stop == 0 ? 0 : status.stop == status_index ? 2 : 1;
+    if (!ended) {
         if (!reset_queue(queue, false, true)) {
             device.present = false;
             device.stuck = true;
         }
-        return ControlResult{UsbXfer::Timeout, 0};
+        result.result = UsbXfer::Timeout;
+        return result;
     }
     if (status.state == ChainState::Halted) {
         // The default endpoint takes the next SETUP whatever it answered
@@ -586,10 +707,137 @@ Ehci::ControlResult Ehci::control_transfer(Device& device, const SetupPacket& se
             device.present = false;
             device.stuck = true;
         }
-        return ControlResult{halt_is_stall(status.token) ? UsbXfer::Stall : UsbXfer::Error, 0};
+        result.result = halt_is_stall(status.token) ? UsbXfer::Stall : UsbXfer::Error;
+        return result;
     }
-    const u32 received = length == 0 || status.bytes < 8 ? 0 : status.bytes - 8;
-    return ControlResult{UsbXfer::Ok, received > length ? length : received};
+    result.result = UsbXfer::Ok;
+    return result;
+}
+
+bool Ehci::control_step(Device& device, const char* name, const SetupPacket& setup, u32 least,
+                        ControlResult& out) {
+    for (u32 n = 0; n < kStepTries; ++n) {
+        if (n > 0) {
+            sleep_us(kStepRetryUs);
+        }
+        out = control_transfer(device, setup);
+        if (out.result == UsbXfer::Ok && out.received >= least) {
+            return true;
+        }
+        if (out.result == UsbXfer::Timeout || !device.present || !controller_alive()) {
+            break;
+        }
+    }
+    fail_step(name, nullptr, out, setup.length);
+    return false;
+}
+
+void Ehci::fail_step(const char* name, const char* why, const ControlResult& result,
+                     u16 wanted) {
+    failure_ = StepFailure{name, why, result, wanted};
+}
+
+// For example
+//   usb: ehci 0 port 1: try 1/3 config descriptor: error in data, 0 of 9 bytes,
+//   token 80090d48, portsc 00001005, usbsts 0000a000
+// on one line.
+void Ehci::log_failure(u32 port, u32 attempt) {
+    static constexpr const char* kStages[] = {"setup", "data", "status"};
+    const StepFailure& f = failure_;
+    write_port_prefix(number_, port);
+    serial::write("try ");
+    write_decimal(attempt + 1);
+    serial::write_char('/');
+    write_decimal(kEnumerateTries);
+    serial::write_char(' ');
+    serial::write(f.step != nullptr ? f.step : "setup");
+    serial::write(": ");
+    if (f.why != nullptr) {
+        serial::write(f.why);
+    } else {
+        switch (f.result.result) {
+        case UsbXfer::Ok:
+            serial::write("short");
+            break;
+        case UsbXfer::Stall:
+            serial::write("stall");
+            break;
+        case UsbXfer::Error:
+            serial::write("error");
+            break;
+        case UsbXfer::Timeout:
+            serial::write("timeout");
+            break;
+        }
+        if (f.result.result != UsbXfer::Ok) {
+            serial::write(" in ");
+            serial::write(kStages[f.result.stage < 3 ? f.result.stage : 0]);
+        }
+    }
+    serial::write(", ");
+    write_decimal(f.result.received);
+    serial::write(" of ");
+    write_decimal(f.wanted);
+    serial::write(" bytes, token ");
+    write_hex8(f.result.token);
+    serial::write(", portsc ");
+    write_hex8(read32(operational_, port_offset(port)));
+    serial::write(", usbsts ");
+    write_hex8(read32(operational_, kUsbSts));
+    serial::write_char('\n');
+    log_interference();
+}
+
+void Ehci::log_interference() {
+    const u32 command = read32(operational_, kUsbCmd);
+    const u32 interrupts = read32(operational_, kUsbIntr);
+    const u32 config = read32(operational_, kConfigFlag);
+    const u32 periodic = read32(operational_, kPeriodicListBase);
+    // ASYNCLISTADDR follows the controller round the ring, so it only has
+    // to name a queue head of this driver's: the head or one in a device's
+    // page.
+    const u32 async = read32(operational_, kAsyncListAddr);
+    bool ours = (async & ~0xFFFu) == head_phys_;
+    schedule_lock_.lock(cpu_number());
+    for (u32 i = 0; i < linked_count_ && !ours; ++i) {
+        ours = (async & ~0xFFFu) == (linked_[i]->qh_phys & ~0xFFFu);
+    }
+    schedule_lock_.unlock();
+    const bool runs = (command & (kCmdRun | kCmdAsyncEnable)) == (kCmdRun | kCmdAsyncEnable);
+    if (runs && ours && interrupts == 0 && (config & 1u) != 0 &&
+        (periodic & ~0xFFFu) == frame_list_phys_) {
+        return;
+    }
+    serial::write("usb: ehci ");
+    write_decimal(number_);
+    serial::write(": changed by someone else: usbcmd ");
+    write_hex8(command);
+    serial::write(", usbintr ");
+    write_hex8(interrupts);
+    serial::write(", configflag ");
+    write_hex8(config);
+    serial::write(", async ");
+    write_hex8(async);
+    serial::write(", periodic ");
+    write_hex8(periodic);
+    serial::write_char('\n');
+}
+
+void Ehci::log_firmware() const {
+    if (!firmware_kept_) {
+        return;
+    }
+    serial::write("usb: ehci ");
+    write_decimal(number_);
+    serial::write(": firmware kept it (usblegsup ");
+    write_hex8(legacy_support_);
+    serial::write(", usblegctlsts ");
+    write_hex8(legacy_control_);
+    serial::write(", smi ");
+    write_hex8(intel_smi_);
+    serial::write("); taken, ");
+    write_decimal(companions_stopped_);
+    serial::write(" companions stopped\n");
 }
 
 bool Ehci::prepare_device(Device& device, u32 port, PhysAllocator& pages) {
@@ -651,14 +899,20 @@ void Ehci::release_device(Device& device, PhysAllocator& pages) {
 
 // Resets a port. True when the reset ended; `after` then says what the
 // port is.
-bool Ehci::reset_port(u32 port, PortAfterReset& after) {
+bool Ehci::reset_port(u32 port, u64 reset_us, PortAfterReset& after) {
     const u32 offset = port_offset(port);
     // A reset is started with Port Enabled written as zero.
     write32(operational_, offset,
             port_write(read32(operational_, offset), kPortReset, kPortEnabled));
-    sleep_us(kPortResetUs);
+    sleep_us(reset_us);
     write32(operational_, offset, port_write(read32(operational_, offset), 0, kPortReset));
     const bool ended = wait_bits(operational_, offset, kPortReset, 0, kPortResetEndUs);
+    // The controller has 2 ms from the write to settle the port, which may
+    // be enabled a little after Port Reset reads zero.
+    if (ended) {
+        wait_bits(operational_, offset, kPortEnabled | kPortConnected,
+                  kPortEnabled | kPortConnected, kPortResetEndUs);
+    }
     after = port_after_reset(read32(operational_, offset));
     return ended;
 }
@@ -697,25 +951,69 @@ Ehci::Attach Ehci::bring_up_port(u32 port, u32 status, u32& index) {
         write32(operational_, offset, port_write(status, kPortOwner, 0));
         return Attach::Other;
     }
-    PortAfterReset after = PortAfterReset::Gone;
-    if (!reset_port(port, after) || after == PortAfterReset::Stuck) {
-        write_port_prefix(number_, port);
-        serial::write("reset does not end\n");
-        return Attach::Failed;
+    for (u32 attempt = 0; attempt < kEnumerateTries; ++attempt) {
+        if (attempt > 0) {
+            // Debounced again before the next reset, as a device that just
+            // failed may be dropping off the bus.
+            sleep_us(kDebounceUs);
+            const u32 now = read32(operational_, offset);
+            write32(operational_, offset, port_write(now, now & kPortChanges, 0));
+            if ((now & kPortConnected) == 0) {
+                write_port_prefix(number_, port);
+                serial::write("device gone, portsc ");
+                write_hex8(now);
+                serial::write_char('\n');
+                return Attach::Failed;
+            }
+        }
+        PortAfterReset after = PortAfterReset::Gone;
+        if (!reset_port(port, kTryResetUs[attempt], after) || after == PortAfterReset::Stuck) {
+            write_port_prefix(number_, port);
+            serial::write("reset does not end, portsc ");
+            write_hex8(read32(operational_, offset));
+            serial::write_char('\n');
+            return Attach::Failed;
+        }
+        if (after == PortAfterReset::Gone) {
+            write_port_prefix(number_, port);
+            serial::write("device gone during reset, portsc ");
+            write_hex8(read32(operational_, offset));
+            serial::write_char('\n');
+            continue;
+        }
+        if (after == PortAfterReset::Companion && attempt > 0) {
+            // It was high speed on the first try: a chirp that went wrong.
+            write_port_prefix(number_, port);
+            serial::write("not enabled after reset, portsc ");
+            write_hex8(read32(operational_, offset));
+            serial::write_char('\n');
+            continue;
+        }
+        if (after == PortAfterReset::Companion) {
+            write_port_prefix(number_, port);
+            serial::write("full speed device, left to the companion\n");
+            write32(operational_, offset,
+                    port_write(read32(operational_, offset), kPortOwner, 0));
+            return Attach::Other;
+        }
+        sleep_us(kTryRecoveryUs[attempt]);
+        switch (enumerate_port(port, *pages_, index, attempt)) {
+        case Try::Storage:
+            return Attach::Storage;
+        case Try::Other:
+            return Attach::Other;
+        case Try::Failed:
+            log_failure(port, attempt);
+            return Attach::Failed;
+        case Try::Again:
+            log_failure(port, attempt);
+            break;
+        }
+        if (!controller_alive()) {
+            return Attach::Failed;
+        }
     }
-    if (after == PortAfterReset::Gone) {
-        write_port_prefix(number_, port);
-        serial::write("device gone during reset\n");
-        return Attach::Failed;
-    }
-    if (after == PortAfterReset::Companion) {
-        write_port_prefix(number_, port);
-        serial::write("full speed device, left to the companion\n");
-        write32(operational_, offset, port_write(read32(operational_, offset), kPortOwner, 0));
-        return Attach::Other;
-    }
-    sleep_us(kResetRecoveryUs);
-    return enumerate_port(port, *pages_, index);
+    return Attach::Failed;
 }
 
 // The lowest free USB address, or 0 when every one is taken.
@@ -800,8 +1098,10 @@ bool Ehci::detach_port(u32 port) {
 // Addresses the high speed device on `port` and reads its descriptors. A
 // Bulk-Only mass storage device is configured and kept; any other device
 // is left unconfigured at its address, with nothing of it in the schedule,
-// and its address is not used again until it is unplugged.
-Ehci::Attach Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index) {
+// and its address is not used again until it is unplugged. A step that
+// fails is recorded in failure_; Again asks for another port reset.
+Ehci::Try Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index, u32 attempt) {
+    failure_ = StepFailure{};
     u32 entry = kMaxStorage;
     for (u32 i = 0; i < kMaxStorage && entry == kMaxStorage; ++i) {
         if (storage_[i].page == nullptr) {
@@ -809,33 +1109,38 @@ Ehci::Attach Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index) {
         }
     }
     if (entry == kMaxStorage || port >= kMaxPorts) {
-        write_port_prefix(number_, port);
-        serial::write("no room for another device\n");
-        return Attach::Failed;
+        fail_step("setup", "no room for another device", ControlResult{}, 0);
+        return Try::Failed;
     }
     Device& device = storage_[entry];
-    auto fail = [&](const char* reason) {
-        write_port_prefix(number_, port);
-        serial::write(reason);
-        serial::write_char('\n');
+    // The device's page goes back on every failure; a device whose queue
+    // head the controller kept is not tried again.
+    auto fail = [&]() {
+        const bool stuck = device.stuck;
         release_device(device, pages);
-        return Attach::Failed;
+        return stuck ? Try::Failed : Try::Again;
     };
     if (!prepare_device(device, port, pages)) {
-        return fail("no memory below 4 GiB for the device");
+        fail_step("setup", "no memory below 4 GiB for the device", ControlResult{}, 0);
+        release_device(device, pages);
+        return Try::Failed;
     }
+    device.control_timeout_us = kTryControlTimeoutUs[attempt];
     if (entry >= storage_count_) {
         storage_count_ = entry + 1;
     }
 
-    ControlResult first = control_transfer(device, get_descriptor(kDescriptorDevice, 0, 8));
-    if (first.result != UsbXfer::Ok || first.received < 8) {
-        return fail("device descriptor read failed");
+    ControlResult first;
+    const u16 first_read = kTryFirstRead[attempt];
+    if (!control_step(device, "device descriptor", get_descriptor(kDescriptorDevice, 0, first_read),
+                      8, first)) {
+        return fail();
     }
     const u8 max_packet0 = device.buffer[7];
     if (max_packet0 != 64) {
         if (max_packet0 != 8 && max_packet0 != 16 && max_packet0 != 32) {
-            return fail("device descriptor is invalid");
+            fail_step("device descriptor", "invalid", first, first_read);
+            return fail();
         }
         // The queue head is idle, so its static fields may change.
         Qh& qh = device.ep0.qh->qh;
@@ -848,43 +1153,48 @@ Ehci::Attach Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index) {
     }
     const u8 address = port_address_[port];
     if (address == 0) {
-        return fail("no USB address left");
+        fail_step("set address", "no USB address left", ControlResult{}, 0);
+        release_device(device, pages);
+        return Try::Failed;
     }
-    if (control_transfer(device, set_address(address)).result != UsbXfer::Ok) {
-        return fail("set address failed");
+    ControlResult result;
+    if (!control_step(device, "set address", set_address(address), 0, result)) {
+        return fail();
     }
     sleep_us(kAddressRecoveryUs);
     device.address = address;
     Qh& ep0 = device.ep0.qh->qh;
     store(ep0.characteristics, qh_with_address(load(ep0.characteristics), address));
 
-    const ControlResult full =
-        control_transfer(device, get_descriptor(kDescriptorDevice, 0, 18));
+    if (!control_step(device, "full device descriptor", get_descriptor(kDescriptorDevice, 0, 18),
+                      18, result)) {
+        return fail();
+    }
     DeviceDescriptor descriptor;
-    if (full.result != UsbXfer::Ok ||
-        !parse_device_descriptor(device.buffer, full.received, descriptor)) {
-        return fail("device descriptor read failed");
+    if (!parse_device_descriptor(device.buffer, result.received, descriptor)) {
+        fail_step("full device descriptor", "invalid", result, 18);
+        return fail();
     }
     device.vendor = descriptor.vendor;
     device.product = descriptor.product;
 
-    const ControlResult header =
-        control_transfer(device, get_descriptor(kDescriptorConfiguration, 0, 9));
-    if (header.result != UsbXfer::Ok || header.received < 9) {
-        return fail("configuration descriptor read failed");
+    if (!control_step(device, "config descriptor", get_descriptor(kDescriptorConfiguration, 0, 9),
+                      9, result)) {
+        return fail();
     }
     const u32 total = static_cast<u32>(device.buffer[2]) |
                       (static_cast<u32>(device.buffer[3]) << 8);
     if (total < 9 || total > kControlBufferBytes) {
-        return fail("configuration descriptor is invalid");
+        fail_step("config descriptor", "invalid total length", result, 9);
+        return fail();
     }
-    const ControlResult config = control_transfer(
-        device, get_descriptor(kDescriptorConfiguration, 0, static_cast<u16>(total)));
-    if (config.result != UsbXfer::Ok || config.received < total) {
-        return fail("configuration descriptor read failed");
+    if (!control_step(device, "full config descriptor",
+                      get_descriptor(kDescriptorConfiguration, 0, static_cast<u16>(total)), total,
+                      result)) {
+        return fail();
     }
 
-    const MassStorageInterface storage = find_mass_storage(device.buffer, config.received);
+    const MassStorageInterface storage = find_mass_storage(device.buffer, result.received);
     if (!storage.found) {
         write_port_prefix(number_, port);
         write_hex4(device.vendor);
@@ -894,31 +1204,39 @@ Ehci::Attach Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index) {
                           ? " is a hub; devices behind hubs are not supported\n"
                           : " is not a mass storage device\n");
         release_device(device, pages);
-        return Attach::Other;
+        return Try::Other;
     }
     if (!configure_storage(device, storage)) {
-        return fail("mass storage setup failed");
+        return fail();
     }
+    device.control_timeout_us = 0;
     write_port_prefix(number_, port);
     serial::write("mass storage ");
     write_hex4(device.vendor);
     serial::write_char(':');
     write_hex4(device.product);
+    if (attempt > 0) {
+        serial::write(" on try ");
+        write_decimal(attempt + 1);
+    }
     serial::write_char('\n');
     index = entry;
-    return Attach::Storage;
+    return Try::Storage;
 }
 
 // Selects the configuration and the interface setting, asks for the number
 // of logical units and puts a queue head for each bulk endpoint in the
 // schedule.
 bool Ehci::configure_storage(Device& device, const MassStorageInterface& info) {
-    if (control_transfer(device, set_configuration(info.config_value)).result != UsbXfer::Ok) {
+    ControlResult result;
+    if (!control_step(device, "set configuration", set_configuration(info.config_value), 0,
+                      result)) {
         return false;
     }
     if (info.alt_setting != 0 &&
-        control_transfer(device, SetupPacket{0x01, 11, info.alt_setting, info.interface_number, 0})
-                .result != UsbXfer::Ok) {
+        !control_step(device, "set interface",
+                      SetupPacket{0x01, 11, info.alt_setting, info.interface_number, 0}, 0,
+                      result)) {
         return false;
     }
     // A device with one logical unit may stall GET_MAX_LUN.
@@ -928,6 +1246,7 @@ bool Ehci::configure_storage(Device& device, const MassStorageInterface& info) {
         device.max_lun = device.buffer[0] & 0x0Fu;
     }
     if (!device.present) {
+        fail_step("get max lun", "controller kept the queue head", lun, 1);
         return false;
     }
     device.interface_number = info.interface_number;
@@ -936,6 +1255,7 @@ bool Ehci::configure_storage(Device& device, const MassStorageInterface& info) {
     const u16 in_packet = info.bulk_in_max_packet & 0x7FFu;
     const u16 out_packet = info.bulk_out_max_packet & 0x7FFu;
     if (in_packet == 0 || out_packet == 0) {
+        fail_step("config descriptor", "bulk endpoint of no packet size", ControlResult{}, 0);
         return false;
     }
     // The toggles of bulk endpoints live in the overlay, which keeps them
@@ -950,7 +1270,11 @@ bool Ehci::configure_storage(Device& device, const MassStorageInterface& info) {
                out_packet);
     link_queue(device.in);
     link_queue(device.out);
-    return device.in.linked && device.out.linked;
+    if (!device.in.linked || !device.out.linked) {
+        fail_step("bulk queues", "no room in the schedule", ControlResult{}, 0);
+        return false;
+    }
+    return true;
 }
 
 bool Ehci::storage_pipe(u32 index, UsbPipe& out) {
@@ -1100,6 +1424,9 @@ void ehci_start(MmioMapper& mmio, PhysAllocator& pages) {
         serial::write("usb: ehci needs a usable clock\n");
         return;
     }
+    // Every controller is taken from the firmware and reset before any port
+    // is looked at, so none goes on running the firmware's schedule while
+    // another one brings its devices up.
     const u32 count = found < kMaxControllers ? found : kMaxControllers;
     for (u32 i = 0; i < count; ++i) {
         const u32 ids = pci_read32(addresses[i], kPciVendorOffset);
@@ -1114,6 +1441,7 @@ void ehci_start(MmioMapper& mmio, PhysAllocator& pages) {
             serial::write(": ");
             serial::write(error != nullptr ? error : "controller init failed");
             serial::write_char('\n');
+            controllers[i].log_firmware();
             // A controller that got as far as running is stopped again, so
             // nothing of it touches memory.
             controllers[i].quiesce();
@@ -1122,6 +1450,9 @@ void ehci_start(MmioMapper& mmio, PhysAllocator& pages) {
         serial::write(", ");
         write_decimal(controllers[i].port_count());
         serial::write(" ports\n");
+        controllers[i].log_firmware();
+    }
+    for (u32 i = 0; i < count; ++i) {
         controllers[i].scan(pages);
     }
     __atomic_store_n(&controllers_started, count, __ATOMIC_RELEASE);

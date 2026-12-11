@@ -57,6 +57,15 @@ u32 ehci_find(PciAddress* out, u32 capacity);
 // boot HID devices stay with the xHCI driver. Hubs are not supported
 // either: a device behind one is never seen.
 //
+// Firmware that does not let go of a controller when asked is made to: its
+// ownership bit is cleared and its SMIs turned off, the standard ones and
+// Intel's own, and the UHCI companions on the same PCI device are stopped,
+// legacy emulation and all, as Linux does before its drivers start.
+//
+// A device that fails while it is brought up is reset and tried again, up
+// to three times with longer delays, and each failed try logs one line with
+// the step, the transfer's result and the registers that say why.
+//
 // Every queue head and qTD lies below 4 GiB, and in a slot large enough for
 // the 64-bit layout, whose upper halves stay zero (CTRLDSSEGMENT is 0).
 //
@@ -119,6 +128,9 @@ public:
         // never confirmed it let go: the page must be left alone.
         bool stuck = false;
         u64 bulk_timeout_us = kUsbBulkTimeoutUs;
+        // How long a control transfer may take; shorter while the device
+        // is brought up, so a silent one is soon reset again.
+        u64 control_timeout_us = 0;
     };
 
     // What attach_port found on a port.
@@ -134,9 +146,14 @@ public:
     // running an empty asynchronous schedule with the root ports routed to
     // it. On failure returns false and points `error` at a static
     // description; on success `error` is null. `number` names the
-    // controller in the log.
+    // controller in the log. Logs nothing itself; see log_firmware.
     bool init(PciAddress address, u32 number, MmioMapper& mmio, PhysAllocator& pages,
               const char*& error);
+
+    // Logs a line when the firmware did not let go of the controller when
+    // init asked it to: the legacy support registers as the firmware left
+    // them, and what init did about it.
+    void log_firmware() const;
 
     // True once init() succeeded.
     bool running() const { return running_; }
@@ -171,8 +188,9 @@ public:
     PortSample sample_port(u32 port);
     // Resets the port and brings its device up as scan() does, with the
     // same log lines. A full or low speed device is handed to the
-    // companion. Takes about 60 ms, and up to about a second on a device
-    // that does not answer.
+    // companion. Takes about 110 ms; a device that fails is reset and
+    // tried again, up to three times, which can take up to about 9 s on
+    // one that never answers.
     Attach attach_port(u32 port, u32& index);
     // The context of the pipe of the storage device on the port, or null.
     const void* port_storage(u32 port) const;
@@ -191,13 +209,40 @@ public:
 
 private:
     struct ControlResult {
-        UsbXfer result;
-        u32 received;
+        UsbXfer result = UsbXfer::Error;
+        u32 received = 0;
+        // The token of the qTD the transfer ended on, or was still on at a
+        // timeout, and which stage that was: 0 setup, 1 data, 2 status.
+        u32 token = 0;
+        u32 stage = 0;
     };
 
-    bool reset_port(u32 port, ehci::PortAfterReset& after);
+    // The step that failed while a device was brought up, for the log.
+    struct StepFailure {
+        const char* step = nullptr;
+        // Set when the transfer went through but what came back is unusable.
+        const char* why = nullptr;
+        ControlResult result{};
+        u16 wanted = 0;
+    };
+
+    // How one try at bringing a device up ended.
+    enum class Try : u8 { Storage, Other, Again, Failed };
+
+    bool reset_port(u32 port, u64 reset_us, ehci::PortAfterReset& after);
     Attach bring_up_port(u32 port, u32 status, u32& index);
-    Attach enumerate_port(u32 port, PhysAllocator& pages, u32& index);
+    Try enumerate_port(u32 port, PhysAllocator& pages, u32& index, u32 attempt);
+    // Runs the control transfer, again on an error, a STALL or fewer than
+    // `least` bytes, up to three times; a timeout is not tried again. On
+    // failure records it under `name` in failure_ and returns false.
+    bool control_step(Device& device, const char* name, const SetupPacket& setup, u32 least,
+                      ControlResult& out);
+    void fail_step(const char* name, const char* why, const ControlResult& result, u16 wanted);
+    // One line on why try `attempt` on the port failed, from failure_.
+    void log_failure(u32 port, u32 attempt);
+    // Logs a line when the registers this driver alone sets hold something
+    // else, which means the firmware still drives the controller.
+    void log_interference();
     u8 take_address();
     bool configure_storage(Device& device, const MassStorageInterface& info);
     bool prepare_device(Device& device, u32 port, PhysAllocator& pages);
@@ -231,6 +276,16 @@ private:
     bool running_ = false;
     ehci::QhSlot* head_ = nullptr;
     u32 head_phys_ = 0;
+    u32 frame_list_phys_ = 0;
+    // The firmware kept the controller past the handoff: USBLEGSUP,
+    // USBLEGCTLSTS and, on Intel, the vendor SMI register as it left them,
+    // and how many UHCI companions were stopped for it.
+    bool firmware_kept_ = false;
+    u32 legacy_support_ = 0;
+    u32 legacy_control_ = 0;
+    u32 intel_smi_ = 0;
+    u32 companions_stopped_ = 0;
+    StepFailure failure_{};
     // The queue heads after head_ in the schedule, in their order.
     static constexpr u32 kMaxLinked = 3 * kMaxStorage + 1;
     Queue* linked_[kMaxLinked] = {};
