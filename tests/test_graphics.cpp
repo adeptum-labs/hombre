@@ -217,6 +217,23 @@ void init_bitmap_fills_the_fields() {
     CHECK_EQ(r.get8(kBitmap + bm_Depth), 1u);
 }
 
+// alloc_bitmap makes planar bitmaps in chip memory and deep ones past
+// depth 8; free_bitmap gives back all of either.
+void alloc_bitmap_makes_planar_and_deep_bitmaps() {
+    GfxRig r;
+    const u32 before = r.exec.free_bytes();
+    const u32 planar = r.graphics.alloc_bitmap(100, 20, 3, BMF_CLEAR, 0);
+    CHECK(planar != 0);
+    CHECK_EQ(r.get16(planar + bm_BytesPerRow), 14u);
+    CHECK_EQ(r.get8(planar + bm_Depth), 3u);
+    CHECK(r.graphics.deep(planar) == nullptr);
+    const u32 deep = r.graphics.alloc_bitmap(100, 20, 24, 0, 0);
+    CHECK(r.graphics.deep(deep) != nullptr);
+    r.graphics.free_bitmap(planar);
+    r.graphics.free_bitmap(deep);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
 void init_rastport_sets_default_pens() {
     GfxRig r;
     r.cpu().a[1] = kRastPort;
@@ -3815,6 +3832,7 @@ int main() {
     blt_bitmap_rastport_draws_inside_the_rastport();
     blt_mask_bitmap_rastport_stencils_the_source();
     init_bitmap_fills_the_fields();
+    alloc_bitmap_makes_planar_and_deep_bitmaps();
     init_rastport_sets_default_pens();
     set_apen_bpen_drmd_store_fields();
     move_sets_cp();

@@ -2243,107 +2243,14 @@ struct GraphicsNatives {
         }
     }
 
-    // AllocBitMap(width D0, height D1, depth D2, flags D3, friend A0): a
-    // BitMap and its planes, all of them cleared.
+    // AllocBitMap(width D0, height D1, depth D2, flags D3, friend A0)
     static void alloc_bitmap(void* ctx, Machine& m) {
-        Graphics& g = of(ctx);
-        const u32 width = m.cpu.d[0];
-        const u32 height = m.cpu.d[1];
-        const u32 depth = m.cpu.d[2];
-        const u32 flags = m.cpu.d[3];
-        const u32 row_bytes = ((width + 15) / 16) * 2;
-        native::set_result(m, 0);
-        // A deep friend, a CyberGraphX pixel format or a depth past 8 asks
-        // for a deep bitmap, as on a graphics card.
-        PixFmt fmt = PixFmt::Lut8;
-        bool deep = true;
-        if (const DeepBitmap* friend_bm = g.deep(m.cpu.a[0])) {
-            fmt = friend_bm->fmt;
-        } else if ((flags & kBmfSpecialFmt) != 0) {
-            const u32 pixfmt = flags >> 24;
-            if (pixfmt != kPixFmtLut8 && pixfmt != kPixFmtRgb16 && pixfmt != kPixFmtArgb32) {
-                return;
-            }
-            fmt = pixfmt == kPixFmtLut8    ? PixFmt::Lut8
-                  : pixfmt == kPixFmtRgb16 ? PixFmt::Rgb16
-                                           : PixFmt::Argb32;
-        } else if (depth > 8 && depth <= 16) {
-            fmt = PixFmt::Rgb16;
-        } else if (depth > 16 && depth <= 32) {
-            fmt = PixFmt::Argb32;
-        } else {
-            deep = false;
-        }
-        if (deep) {
-            const DeepBitmap* friend_bm = g.deep(m.cpu.a[0]);
-            const bool video = width >= 64 && height >= 64 &&
-                               ((flags & kBmfDisplayable) != 0 ||
-                                (friend_bm != nullptr && friend_bm->vram));
-            const u32 bitmap = g.alloc_deep_bitmap_body(width, height, fmt, video);
-            // A friend's bitmap draws in the friend's colours, as a double
-            // buffer of a screen must.
-            friend_bm = g.deep(m.cpu.a[0]);
-            if (bitmap != 0 && friend_bm != nullptr) {
-                g.deep(bitmap)->palette = friend_bm->palette;
-                g.deep(bitmap)->colormap = friend_bm->colormap;
-            }
-            native::set_result(m, bitmap);
-            return;
-        }
-        if (g.exec_ == nullptr || depth == 0 || depth > 8 || row_bytes == 0 || height == 0 ||
-            row_bytes > 0xFFFF || height > 0xFFFF) {
-            return;
-        }
-        const u32 bitmap = g.exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-        if (bitmap == 0) {
-            return;
-        }
-        Bus b(m);
-        b.w16(bitmap + ndk::bm_BytesPerRow, row_bytes);
-        b.w16(bitmap + ndk::bm_Rows, height);
-        b.w8(bitmap + ndk::bm_Flags, m.cpu.d[3] & 0xFF);
-        b.w8(bitmap + ndk::bm_Depth, depth);
-        for (u32 plane = 0; plane < depth; ++plane) {
-            const u32 at = g.exec_->alloc_mem(row_bytes * height, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
-            if (at == 0) {
-                free_bitmap_planes(g, b, bitmap, plane);
-                return;
-            }
-            b.w32(bitmap + ndk::bm_Planes + plane * 4, at);
-        }
-        if (b.ok()) {
-            native::set_result(m, bitmap);
-        }
-    }
-
-    static void free_bitmap_planes(Graphics& g, Bus& b, u32 bitmap, u32 planes) {
-        const u32 bytes = b.r16(bitmap + ndk::bm_BytesPerRow) * b.r16(bitmap + ndk::bm_Rows);
-        for (u32 plane = 0; plane < planes; ++plane) {
-            const u32 at = b.r32(bitmap + ndk::bm_Planes + plane * 4);
-            if (at != 0 && b.ok()) {
-                g.exec_->free_mem(at, bytes);
-            }
-        }
-        g.exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
+        native::set_result(m, of(ctx).alloc_bitmap_body(m.cpu.d[0], m.cpu.d[1], m.cpu.d[2],
+                                                        m.cpu.d[3], m.cpu.a[0]));
     }
 
     // FreeBitMap(bitmap A0): one AllocBitMap made.
-    static void free_bitmap(void* ctx, Machine& m) {
-        Graphics& g = of(ctx);
-        const u32 bitmap = m.cpu.a[0];
-        if (bitmap == 0 || g.exec_ == nullptr) {
-            return;
-        }
-        if (g.deep(bitmap) != nullptr) {
-            g.free_deep_bitmap_body(bitmap);
-            return;
-        }
-        Bus b(m);
-        const u32 depth = b.r8(bitmap + ndk::bm_Depth);
-        if (b.ok() && depth <= 8) {
-            free_bitmap_planes(g, b, bitmap, depth);
-        }
-    }
+    static void free_bitmap(void* ctx, Machine& m) { of(ctx).free_bitmap_body(m.cpu.a[0]); }
 
     static void free_raster(void* ctx, Machine& m) {
         Graphics& g = of(ctx);
@@ -3496,7 +3403,120 @@ u32 Graphics::alloc_deep_bitmap(u32 width, u32 height, PixFmt fmt) {
     return alloc_deep_bitmap_body(width, height, fmt, false);
 }
 
-// body of: AllocBitMap alloc_deep_bitmap alloc_bitmap
+u32 Graphics::alloc_bitmap(u32 width, u32 height, u32 depth, u32 flags, u32 friend_bitmap) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::AllocBitMap)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c = exec_->call_patched(
+            s, kAllocBitMap, base_,
+            args_of<kAllocBitMap>(width, height, depth, flags, friend_bitmap));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_bitmap_body(width, height, depth, flags, friend_bitmap);
+}
+
+void Graphics::free_bitmap(u32 bitmap) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::FreeBitMap)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kFreeBitMap, base_, args_of<kFreeBitMap>(bitmap)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_bitmap_body(bitmap);
+}
+
+// body of: AllocBitMap alloc_bitmap
+u32 Graphics::alloc_bitmap_body(u32 width, u32 height, u32 depth, u32 flags, u32 friend_bitmap) {
+    const u32 row_bytes = ((width + 15) / 16) * 2;
+    // A deep friend, a CyberGraphX pixel format or a depth past 8 asks for a
+    // deep bitmap, as on a graphics card.
+    PixFmt fmt = PixFmt::Lut8;
+    bool wants_deep = true;
+    if (const DeepBitmap* friend_bm = deep(friend_bitmap)) {
+        fmt = friend_bm->fmt;
+    } else if ((flags & kBmfSpecialFmt) != 0) {
+        const u32 pixfmt = flags >> 24;
+        if (pixfmt != kPixFmtLut8 && pixfmt != kPixFmtRgb16 && pixfmt != kPixFmtArgb32) {
+            return 0;
+        }
+        fmt = pixfmt == kPixFmtLut8    ? PixFmt::Lut8
+              : pixfmt == kPixFmtRgb16 ? PixFmt::Rgb16
+                                       : PixFmt::Argb32;
+    } else if (depth > 8 && depth <= 16) {
+        fmt = PixFmt::Rgb16;
+    } else if (depth > 16 && depth <= 32) {
+        fmt = PixFmt::Argb32;
+    } else {
+        wants_deep = false;
+    }
+    if (wants_deep) {
+        const DeepBitmap* friend_bm = deep(friend_bitmap);
+        const bool video = width >= 64 && height >= 64 &&
+                           ((flags & kBmfDisplayable) != 0 ||
+                            (friend_bm != nullptr && friend_bm->vram));
+        const u32 bitmap = alloc_deep_bitmap_body(width, height, fmt, video);
+        // A friend's bitmap draws in the friend's colours, as a double buffer
+        // of a screen must.
+        friend_bm = deep(friend_bitmap);
+        if (bitmap != 0 && friend_bm != nullptr) {
+            deep(bitmap)->palette = friend_bm->palette;
+            deep(bitmap)->colormap = friend_bm->colormap;
+        }
+        return bitmap;
+    }
+    if (exec_ == nullptr || machine_ == nullptr || depth == 0 || depth > 8 || row_bytes == 0 ||
+        height == 0 || row_bytes > 0xFFFF || height > 0xFFFF) {
+        return 0;
+    }
+    const u32 bitmap = exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (bitmap == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    b.w16(bitmap + ndk::bm_BytesPerRow, row_bytes);
+    b.w16(bitmap + ndk::bm_Rows, height);
+    b.w8(bitmap + ndk::bm_Flags, flags & 0xFF);
+    b.w8(bitmap + ndk::bm_Depth, depth);
+    for (u32 plane = 0; plane < depth; ++plane) {
+        const u32 at = exec_->alloc_mem(row_bytes * height, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+        if (at == 0) {
+            free_planes(b, bitmap, plane);
+            return 0;
+        }
+        b.w32(bitmap + ndk::bm_Planes + plane * 4, at);
+    }
+    return b.ok() ? bitmap : 0;
+}
+
+// body of: FreeBitMap free_bitmap
+void Graphics::free_bitmap_body(u32 bitmap) {
+    if (bitmap == 0 || exec_ == nullptr || machine_ == nullptr) {
+        return;
+    }
+    if (deep(bitmap) != nullptr) {
+        free_deep_bitmap_body(bitmap);
+        return;
+    }
+    Bus b(*machine_);
+    const u32 depth = b.r8(bitmap + ndk::bm_Depth);
+    if (b.ok() && depth <= 8) {
+        free_planes(b, bitmap, depth);
+    }
+}
+
+void Graphics::free_planes(Bus& b, u32 bitmap, u32 planes) {
+    const u32 bytes = b.r16(bitmap + ndk::bm_BytesPerRow) * b.r16(bitmap + ndk::bm_Rows);
+    for (u32 plane = 0; plane < planes; ++plane) {
+        const u32 at = b.r32(bitmap + ndk::bm_Planes + plane * 4);
+        if (at != 0 && b.ok()) {
+            exec_->free_mem(at, bytes);
+        }
+    }
+    exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
+}
+
+// body of: AllocBitMap alloc_deep_bitmap alloc_bitmap alloc_bitmap_body
 u32 Graphics::alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt, bool video) {
     u32 row_bytes = 0;
     u32 pixel_bytes = 0;
@@ -3600,7 +3620,7 @@ void Graphics::drop_bitmap_lock(u32 bitmap) {
     exec_->free_mem(sem, ndk::SS_SIZE);
 }
 
-// body of: FreeBitMap free_deep_bitmap free_bitmap
+// body of: FreeBitMap free_deep_bitmap free_bitmap free_bitmap_body
 void Graphics::free_deep_bitmap_body(u32 bitmap) {
     const DeepBitmap* deep = deep_bitmaps_.find(bitmap);
     if (deep == nullptr || exec_ == nullptr) {

@@ -200,6 +200,13 @@ public:
     u32 alloc_deep_bitmap(u32 width, u32 height, PixFmt fmt);  // gate: AllocBitMap
     // Frees a bitmap alloc_deep_bitmap made; any other is left alone.
     void free_deep_bitmap(u32 bitmap);  // gate: FreeBitMap
+    // AllocBitMap: a bitmap of width by height in depth planes, or deep as
+    // friend_bitmap is or as flags or a depth past 8 ask; 0 when it does
+    // not fit.
+    u32 alloc_bitmap(u32 width, u32 height, u32 depth, u32 flags,
+                     u32 friend_bitmap);  // gate: AllocBitMap
+    // FreeBitMap: frees a bitmap alloc_bitmap or AllocBitMap made.
+    void free_bitmap(u32 bitmap);  // gate: FreeBitMap
     // Makes the BitMap at bitmap, which the caller owns, a deep one over
     // pixels it allocated, of width by height in fmt with rows of
     // bytes_per_row; an earlier entry for it is replaced. Its pens take the
@@ -469,6 +476,10 @@ private:
 
     u32 alloc_deep_bitmap_body(u32 width, u32 height, PixFmt fmt, bool video);
     void free_deep_bitmap_body(u32 bitmap);
+    u32 alloc_bitmap_body(u32 width, u32 height, u32 depth, u32 flags, u32 friend_bitmap);
+    void free_bitmap_body(u32 bitmap);
+    // Frees the first planes planes of a planar bitmap, then the bitmap.
+    void free_planes(native::Bus& b, u32 bitmap, u32 planes);
     u32 open_font_body(u32 text_attr);
     void close_font_body(u32 font);
     void init_rastport_body(u32 rp);

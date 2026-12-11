@@ -101,6 +101,28 @@ void free_deep_bitmap_runs_the_patch() {
     CHECK_EQ(seen.regs.a[0], 0x1234u);
 }
 
+void alloc_bitmap_runs_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(l.graphics, graphics_lvo::AllocBitMap, seen);
+    CHECK_EQ(g_graphics.alloc_bitmap(0x111, 0x222, 3, 1, 0x4444), kMarker);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.d[0], 0x111u);
+    CHECK_EQ(seen.regs.d[1], 0x222u);
+    CHECK_EQ(seen.regs.d[2], 3u);
+    CHECK_EQ(seen.regs.d[3], 1u);
+    CHECK_EQ(seen.regs.a[0], 0x4444u);
+}
+
+void free_bitmap_runs_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(l.graphics, graphics_lvo::FreeBitMap, seen);
+    g_graphics.free_bitmap(0x1234);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[0], 0x1234u);
+}
+
 void open_font_runs_the_patch() {
     Libraries l;
     Seen seen;
@@ -442,6 +464,8 @@ void an_unpatched_method_runs_its_body() {
 int main() {
     alloc_deep_bitmap_runs_the_patch();
     free_deep_bitmap_runs_the_patch();
+    alloc_bitmap_runs_the_patch();
+    free_bitmap_runs_the_patch();
     open_font_runs_the_patch();
     close_font_runs_the_patch();
     init_rastport_runs_the_patch();
