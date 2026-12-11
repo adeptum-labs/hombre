@@ -2252,6 +2252,19 @@ struct GraphicsNatives {
     // FreeBitMap(bitmap A0): one AllocBitMap made.
     static void free_bitmap(void* ctx, Machine& m) { of(ctx).free_bitmap_body(m.cpu.a[0]); }
 
+    // AllocDBufInfo(vp A0)
+    static void alloc_dbuf_info(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).alloc_dbuf_info_body(m.cpu.a[0]));
+    }
+
+    // FreeDBufInfo(dbi A1)
+    static void free_dbuf_info(void* ctx, Machine& m) { of(ctx).free_dbuf_info_body(m.cpu.a[1]); }
+
+    // ChangeVPBitMap(vp A0, bitmap A1, dbi A2)
+    static void change_vp_bitmap(void* ctx, Machine& m) {
+        of(ctx).change_vp_bitmap_body(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2]);
+    }
+
     static void free_raster(void* ctx, Machine& m) {
         Graphics& g = of(ctx);
         const u32 p = m.cpu.a[0];
@@ -3105,6 +3118,15 @@ constexpr FunctionDef kAllocBitMap{graphics_lvo::AllocBitMap, "AllocBitMap",
                                    false};
 constexpr FunctionDef kFreeBitMap{graphics_lvo::FreeBitMap, "FreeBitMap",
                                   GraphicsNatives::free_bitmap, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kChangeVPBitMap{graphics_lvo::ChangeVPBitMap, "ChangeVPBitMap",
+                                      GraphicsNatives::change_vp_bitmap, 3,
+                                      {Reg::A0, Reg::A1, Reg::A2}, false, 0, false};
+constexpr FunctionDef kAllocDBufInfo{graphics_lvo::AllocDBufInfo, "AllocDBufInfo",
+                                     GraphicsNatives::alloc_dbuf_info, 1, {Reg::A0}, false, 0,
+                                     false};
+constexpr FunctionDef kFreeDBufInfo{graphics_lvo::FreeDBufInfo, "FreeDBufInfo",
+                                    GraphicsNatives::free_dbuf_info, 1, {Reg::A1}, false, 0,
+                                    true};
 constexpr FunctionDef kOpenFont{graphics_lvo::OpenFont, "OpenFont", GraphicsNatives::open_font, 1,
                                 {Reg::A0}, false, 0, true};
 constexpr FunctionDef kCloseFont{graphics_lvo::CloseFont, "CloseFont",
@@ -3210,6 +3232,9 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::SetABPenDrMd, GraphicsNatives::set_ab_pen_dr_md, "SetABPenDrMd"},
     {graphics_lvo::AllocBitMap, GraphicsNatives::alloc_bitmap, "AllocBitMap"},
     {graphics_lvo::FreeBitMap, GraphicsNatives::free_bitmap, "FreeBitMap"},
+    {graphics_lvo::ChangeVPBitMap, GraphicsNatives::change_vp_bitmap, "ChangeVPBitMap"},
+    {graphics_lvo::AllocDBufInfo, GraphicsNatives::alloc_dbuf_info, "AllocDBufInfo"},
+    {graphics_lvo::FreeDBufInfo, GraphicsNatives::free_dbuf_info, "FreeDBufInfo"},
     {graphics_lvo::GetBitMapAttr, GraphicsNatives::get_bitmap_attr, "GetBitMapAttr"},
     {graphics_lvo::SetOutlinePen, GraphicsNatives::set_outline_pen, "SetOutlinePen"},
     {graphics_lvo::SetWriteMask, GraphicsNatives::set_write_mask, "SetWriteMask"},
@@ -3424,6 +3449,146 @@ void Graphics::free_bitmap(u32 bitmap) {
         return;
     }
     free_bitmap_body(bitmap);
+}
+
+u32 Graphics::alloc_dbuf_info(u32 vp) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::AllocDBufInfo)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        const CallResult c =
+            exec_->call_patched(s, kAllocDBufInfo, base_, args_of<kAllocDBufInfo>(vp));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_dbuf_info_body(vp);
+}
+
+void Graphics::free_dbuf_info(u32 dbi) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::FreeDBufInfo)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kFreeDBufInfo, base_, args_of<kFreeDBufInfo>(dbi)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_dbuf_info_body(dbi);
+}
+
+void Graphics::change_vp_bitmap(u32 vp, u32 bitmap, u32 dbi) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::ChangeVPBitMap)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kChangeVPBitMap, base_,
+                            args_of<kChangeVPBitMap>(vp, bitmap, dbi)).state !=
+            CallState::Refused) {
+        return;
+    }
+    change_vp_bitmap_body(vp, bitmap, dbi);
+}
+
+// body of: AllocDBufInfo alloc_dbuf_info
+u32 Graphics::alloc_dbuf_info_body(u32) {
+    return exec_ != nullptr
+               ? exec_->alloc_mem(ndk::DBufInfo_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR)
+               : 0;
+}
+
+// body of: FreeDBufInfo free_dbuf_info
+void Graphics::free_dbuf_info_body(u32 dbi) {
+    if (dbi == 0 || exec_ == nullptr) {
+        return;
+    }
+    u32 kept = 0;
+    for (u32 i = 0; i < frame_reply_count_; ++i) {
+        const u32 message = frame_replies_[i].message;
+        if (message < dbi || message >= dbi + ndk::DBufInfo_SIZEOF) {
+            frame_replies_[kept++] = frame_replies_[i];
+        }
+    }
+    frame_reply_count_ = kept;
+    exec_->free_mem(dbi, ndk::DBufInfo_SIZEOF);
+}
+
+// body of: ChangeVPBitMap change_vp_bitmap
+void Graphics::change_vp_bitmap_body(u32 vp, u32 bitmap, u32 dbi) {
+    if (vp == 0 || bitmap == 0 || machine_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    const u32 ras_info = b.r32(vp + ndk::vp_RasInfo);
+    if (ras_info != 0 && b.ok()) {
+        b.w32(ras_info + ndk::ri_BitMap, bitmap);
+    }
+    if (vp_bitmap_shown_ != nullptr) {
+        vp_bitmap_shown_(vp_bitmap_shown_ctx_, vp, bitmap);
+    }
+    if (dbi != 0) {
+        reply_at_next_frame(b, dbi + ndk::dbi_SafeMessage);
+        reply_at_next_frame(b, dbi + ndk::dbi_DispMessage);
+    }
+}
+
+// A message already waiting is not queued twice. With the queue full the
+// reply goes at once, which is late enough for a bitmap shown already.
+void Graphics::reply_at_next_frame(Bus& b, u32 message) {
+    if (b.r32(message + ndk::mn_ReplyPort) == 0 || !b.ok()) {
+        return;
+    }
+    for (u32 i = 0; i < frame_reply_count_; ++i) {
+        if (frame_replies_[i].message == message) {
+            return;
+        }
+    }
+    if (frame_reply_count_ == kMaxFrameReplies) {
+        exec_->reply_message(message);
+        return;
+    }
+    const u64 now = exec_->now_us();
+    frame_replies_[frame_reply_count_++] =
+        FrameReply{message, exec_->this_task(), g_video_timing.next_frame_us(now)};
+}
+
+// Takes the due replies out of the queue first: a reply wakes a task,
+// which may queue more.
+void Graphics::expire_replies(void* ctx, u64 now_us) {
+    Graphics& g = *static_cast<Graphics*>(ctx);
+    u32 due[kMaxFrameReplies];
+    u32 due_count = 0;
+    u32 kept = 0;
+    for (u32 i = 0; i < g.frame_reply_count_; ++i) {
+        if (g.frame_replies_[i].due_us <= now_us) {
+            due[due_count++] = g.frame_replies_[i].message;
+        } else {
+            g.frame_replies_[kept++] = g.frame_replies_[i];
+        }
+    }
+    g.frame_reply_count_ = kept;
+    for (u32 i = 0; i < due_count; ++i) {
+        g.exec_->reply_timer_message(due[i]);
+    }
+}
+
+bool Graphics::has_replies(void* ctx) {
+    return static_cast<const Graphics*>(ctx)->frame_reply_count_ != 0;
+}
+
+u64 Graphics::next_reply_us(void* ctx) {
+    const Graphics& g = *static_cast<const Graphics*>(ctx);
+    u64 next = ~u64{0};
+    for (u32 i = 0; i < g.frame_reply_count_; ++i) {
+        next = std::min(next, g.frame_replies_[i].due_us);
+    }
+    return next;
+}
+
+// A task that ends takes the messages it asked replies for with it.
+void Graphics::drop_replies(void* ctx, u32 task) {
+    Graphics& g = *static_cast<Graphics*>(ctx);
+    u32 kept = 0;
+    for (u32 i = 0; i < g.frame_reply_count_; ++i) {
+        if (g.frame_replies_[i].task != task) {
+            g.frame_replies_[kept++] = g.frame_replies_[i];
+        }
+    }
+    g.frame_reply_count_ = kept;
 }
 
 // body of: AllocBitMap alloc_bitmap
@@ -3669,6 +3834,9 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     topaz_attr_ = 0;
     vp_mode_ids_.clear();
     bitmap_locks_.clear();
+    frame_reply_count_ = 0;
+    vp_bitmap_shown_ = nullptr;
+    vp_bitmap_shown_ctx_ = nullptr;
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }
@@ -3688,6 +3856,11 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     }
     base_ = base;
     copinit_ = copinit;
+    if (!exec.add_timer_hook(TimerHook{&Graphics::expire_replies, &Graphics::has_replies, this,
+                                       &Graphics::next_reply_us}) ||
+        !exec.add_timer_drop_hook(&Graphics::drop_replies, this)) {
+        return false;
+    }
     Bus b(m);
     const u32 blank = copinit + kBlankSpriteOffset;
     for (u32 i = 0; i < kSpritePointerWords; ++i) {

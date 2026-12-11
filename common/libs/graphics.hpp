@@ -149,6 +149,7 @@ constexpr u32 ExtendFont = 816;
 constexpr u32 StripFont = 822;
 constexpr u32 ObtainBestPenA = 840;
 constexpr u32 SetRGB32 = 852;
+constexpr u32 ChangeVPBitMap = 942;
 constexpr u32 ReleasePen = 948;
 constexpr u32 ObtainPen = 954;
 constexpr u32 FindColor = 1008;
@@ -160,6 +161,8 @@ constexpr u32 SetABPenDrMd = 894;
 constexpr u32 AllocBitMap = 918;
 constexpr u32 FreeBitMap = 924;
 constexpr u32 GetBitMapAttr = 960;
+constexpr u32 AllocDBufInfo = 966;
+constexpr u32 FreeDBufInfo = 972;
 constexpr u32 SetOutlinePen = 978;
 constexpr u32 SetWriteMask = 984;
 constexpr u32 SetMaxPen = 990;
@@ -207,6 +210,24 @@ public:
                      u32 friend_bitmap);  // gate: AllocBitMap
     // FreeBitMap: frees a bitmap alloc_bitmap or AllocBitMap made.
     void free_bitmap(u32 bitmap);  // gate: FreeBitMap
+    // AllocDBufInfo: a cleared DBufInfo for the ViewPort, 0 without memory.
+    u32 alloc_dbuf_info(u32 vp);  // gate: AllocDBufInfo
+    // FreeDBufInfo: frees one; replies still to come for it are dropped.
+    void free_dbuf_info(u32 dbi);  // gate: FreeDBufInfo
+    // ChangeVPBitMap: the ViewPort shows bitmap. Its RasInfo takes it, the
+    // hook below is told, and those of the DBufInfo's safe and display
+    // messages that have a reply port are replied at the start of the next
+    // frame, by when the display shows the new bitmap and reads the old one
+    // no more.
+    void change_vp_bitmap(u32 vp, u32 bitmap, u32 dbi);  // gate: ChangeVPBitMap
+
+    // Told when ChangeVPBitMap has a ViewPort show another bitmap.
+    using VpBitmapShown = void (*)(void* ctx, u32 vp, u32 bitmap);
+    // helper: sets Hombre up
+    void set_vp_bitmap_shown(VpBitmapShown shown, void* ctx) {
+        vp_bitmap_shown_ = shown;
+        vp_bitmap_shown_ctx_ = ctx;
+    }
     // Makes the BitMap at bitmap, which the caller owns, a deep one over
     // pixels it allocated, of width by height in fmt with rows of
     // bytes_per_row; an earlier entry for it is replaced. Its pens take the
@@ -480,6 +501,27 @@ private:
     void free_bitmap_body(u32 bitmap);
     // Frees the first planes planes of a planar bitmap, then the bitmap.
     void free_planes(native::Bus& b, u32 bitmap, u32 planes);
+    u32 alloc_dbuf_info_body(u32 vp);
+    void free_dbuf_info_body(u32 dbi);
+    void change_vp_bitmap_body(u32 vp, u32 bitmap, u32 dbi);
+    // Replies message, when it has a reply port, at the next frame.
+    void reply_at_next_frame(native::Bus& b, u32 message);
+    static void expire_replies(void* ctx, u64 now_us);
+    static bool has_replies(void* ctx);
+    static u64 next_reply_us(void* ctx);
+    static void drop_replies(void* ctx, u32 task);
+
+    // A DBufInfo message to reply, the task that asked and when.
+    struct FrameReply {
+        u32 message = 0;
+        u32 task = 0;
+        u64 due_us = 0;
+    };
+    static constexpr u32 kMaxFrameReplies = 16;
+    FrameReply frame_replies_[kMaxFrameReplies]{};
+    u32 frame_reply_count_ = 0;
+    VpBitmapShown vp_bitmap_shown_ = nullptr;
+    void* vp_bitmap_shown_ctx_ = nullptr;
     u32 open_font_body(u32 text_attr);
     void close_font_body(u32 font);
     void init_rastport_body(u32 rp);

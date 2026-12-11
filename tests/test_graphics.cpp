@@ -3619,6 +3619,54 @@ void wait_tof_waits_for_the_next_frame() {
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 
+struct FakeTimerHost {
+    u64 now_us = 0;
+    u64 idle_step_us = 0;
+    u32 idle_calls = 0;
+    bool idle_ok = false;
+};
+
+bool fake_create(void*, u32) { return true; }
+void fake_switch(void*, u32, u32) {}
+void fake_destroy(void*, u32) {}
+bool fake_slice_over(void*) { return false; }
+void fake_poll(void*) {}
+bool fake_idle(void* ctx) {
+    FakeTimerHost& h = *static_cast<FakeTimerHost*>(ctx);
+    ++h.idle_calls;
+    h.now_us += h.idle_step_us;
+    return h.idle_ok;
+}
+u64 fake_now_us(void* ctx) { return static_cast<FakeTimerHost*>(ctx)->now_us; }
+
+// ChangeVPBitMap puts the bitmap in the ViewPort's RasInfo and replies the
+// DBufInfo's messages that have a reply port once the next frame starts.
+void change_vp_bitmap_replies_at_the_next_frame() {
+    GfxRig r;
+    FakeTimerHost host;
+    r.exec.set_task_host(TaskHost{fake_create, fake_switch, fake_destroy, fake_slice_over,
+                                  fake_poll, fake_idle, fake_now_us, &host});
+    const u32 vp = kData;
+    const u32 ras_info = kData + 0x40;
+    r.put32(vp + vp_RasInfo, ras_info);
+    const u32 dbi = r.graphics.alloc_dbuf_info(vp);
+    CHECK(dbi != 0);
+    // The port belongs to a task exec knows, as a reply needs.
+    r.exec.set_this_task(kData + 0x200);
+    const u32 port = r.exec.create_port();
+    CHECK(port != 0);
+    r.put32(dbi + dbi_SafeMessage + mn_ReplyPort, port);
+    r.graphics.change_vp_bitmap(vp, 0x4000, dbi);
+    CHECK_EQ(r.get32(ras_info + ri_BitMap), 0x4000u);
+    r.exec.expire_timers();
+    CHECK_EQ(r.get32(r.get32(port + mp_MsgList + LH_HEAD) + LN_SUCC), 0u);
+    host.now_us = g_video_timing.next_frame_us(0);
+    r.exec.expire_timers();
+    CHECK_EQ(r.get32(port + mp_MsgList + LH_HEAD), dbi + dbi_SafeMessage);
+    r.graphics.free_dbuf_info(dbi);
+    r.exec.set_task_host(TaskHost{});
+}
+
 // gb_copinit points at the system's copper list, in chip memory, which
 // blanks the sprites, jumps through COP2LC to the end that follows it and that gb_LOFlist
 // names; LoadView makes its view GfxBase's ActiView and tells Hombre,
@@ -3806,6 +3854,7 @@ int main() {
     display_info_presents_ntsc();
     display_info_handle_wins_over_id();
     wait_tof_waits_for_the_next_frame();
+    change_vp_bitmap_replies_at_the_next_frame();
     load_view_and_the_system_copper_list();
     monitor_info_gives_standard_rows_and_clocks();
     display_info_presents_hombre_modes();

@@ -123,6 +123,35 @@ void free_bitmap_runs_the_patch() {
     CHECK_EQ(seen.regs.a[0], 0x1234u);
 }
 
+void change_vp_bitmap_runs_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(l.graphics, graphics_lvo::ChangeVPBitMap, seen);
+    g_graphics.change_vp_bitmap(0x111, 0x222, 0x333);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[0], 0x111u);
+    CHECK_EQ(seen.regs.a[1], 0x222u);
+    CHECK_EQ(seen.regs.a[2], 0x333u);
+}
+
+void alloc_dbuf_info_runs_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(l.graphics, graphics_lvo::AllocDBufInfo, seen);
+    CHECK_EQ(g_graphics.alloc_dbuf_info(0x444), kMarker);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[0], 0x444u);
+}
+
+void free_dbuf_info_runs_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(l.graphics, graphics_lvo::FreeDBufInfo, seen);
+    g_graphics.free_dbuf_info(0x555);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[1], 0x555u);
+}
+
 void open_font_runs_the_patch() {
     Libraries l;
     Seen seen;
@@ -466,6 +495,9 @@ int main() {
     free_deep_bitmap_runs_the_patch();
     alloc_bitmap_runs_the_patch();
     free_bitmap_runs_the_patch();
+    change_vp_bitmap_runs_the_patch();
+    alloc_dbuf_info_runs_the_patch();
+    free_dbuf_info_runs_the_patch();
     open_font_runs_the_patch();
     close_font_runs_the_patch();
     init_rastport_runs_the_patch();
