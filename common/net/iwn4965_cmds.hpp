@@ -60,16 +60,48 @@ struct RxEvent {
     u32 bytes = 0;
 };
 
+// What iwn_tx takes from the BSS rather than from the frame.
+struct TxRates {
+    u8 data_ridx = kRidxCck1;    // the first rate of the BSS node's retry table
+    u8 basic_ridx = kRidxCck1;   // the lowest basic rate: management and group frames
+    bool protection = false;     // ERP protection in force: CTS-to-self before OFDM
+};
+
+// A TX_DONE notification for a queue without aggregation.
+struct TxDone {
+    u8 nframes = 0;
+    u8 btkillcnt = 0;
+    u8 rtsfailcnt = 0;
+    u8 ackfailcnt = 0;
+    u8 rate = 0;
+    u8 rflags = 0;
+    u8 status = 0;   // the low byte of the status word, IWN_TX_STATUS_*
+};
+
 // Every builder fills its caller buffer and returns a length in bytes; the
 // 4965 RXON commands are their 44-byte wire format, not the whole structure.
 u32 build_rxon_config(const u8 (&mac)[6], u8 channel, Rxon& out);
 u32 build_rxon_auth(const Rxon& base, const wifi::JoinParams& join, Rxon& out);
 u32 build_rxon_run(const Rxon& base, const wifi::JoinParams& join, Rxon& out);
+// The configuration iwn_newstate sends when an association ends: no
+// association id, no BSS filter, the channel and BSSID kept.
+u32 build_rxon_leave(const Rxon& base, Rxon& out);
 u32 build_timing(const wifi::JoinParams& join, u64 tsf, CmdTiming& out);
 u32 build_node(const u8 (&mac)[6], u8 id, NodeInfo4965& out);
 // The retry table starts at ridx_top and walks down through the legacy
 // rates; the lowest rate fills the remaining entries.
 u32 build_link_quality(u8 id, u8 ridx_top, u8 txant, LinkQuality& out);
+// iwn_newassoc and iwn_set_link_quality for a BSS whose rates, as on the
+// air, are given: the retry table walks the rates the card knows from the
+// txrate'th lowest down, and the lowest basic rate fills the rest. A txrate
+// past the highest rate is the highest.
+u32 build_link_quality_bss(u8 id, const u8* rates, u32 count, u32 txrate, u8 txant,
+                           LinkQuality& out);
+// The rate index of a BSS's highest rate the card knows, CCK1 when none.
+u8 highest_ridx(const u8* rates, u32 count);
+// iwn_rval2ridx(ieee80211_min_basic_rate()): the lowest basic rate of a BSS
+// on 2.4 GHz, CCK1 when it names none the card knows.
+u8 min_basic_ridx(const u8* rates, u32 count);
 // The scan command: header, embedded TX command, 20 ESSID slots, probe
 // request and one entry per 2.4 GHz channel. 0 when capacity is short.
 u32 build_scan(const wifi::Radio& channels, const wifi::Ssid* ssid, const u8 (&mac)[6],
@@ -78,6 +110,33 @@ u32 build_scan(const wifi::Radio& channels, const wifi::Ssid* ssid, const u8 (&m
 // and padding that follow it. 0 when the frame is too short.
 u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 node_id,
              CmdData& cmd);
+// The same, with management and group frames at rates.basic_ridx and, for
+// unicast frames sent at an OFDM rate under protection, CTS-to-self.
+u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, const TxRates& rates,
+             u8 node_id, CmdData& cmd);
+// iwn_tx for one whole 802.11 frame, already encrypted where it needs to
+// be: the TX_DATA command for queue qid at idx goes into slot, with the
+// frame's 802.11 header and its padding after the command data and the
+// scratch address at slot_paddr + 12. Unicast data goes to the BSS node,
+// the rest to the broadcast node. Returns the length of the command's DMA
+// segment; the frame's body, from body_offset on, is the second. 0 for a
+// control frame, a frame too short for its header, or a header too long
+// for the slot.
+u32 build_tx_frame(const u8* frame, u32 bytes, const TxRates& rates, u8 qid, u8 idx,
+                   u64 slot_paddr, TxCmd& slot, u32& body_offset);
+// Reads a 4965 TX_DONE. False when it is too short or reports other than
+// one frame.
+bool parse_tx_done(const RxEvent& event, TxDone& out);
+// IWN_TX_STATUS_SUCCESS and IWN_TX_STATUS_DIRECT_DONE.
+bool tx_status_ok(u8 status);
+// A short name for an IWN_TX_STATUS_* value, "unknown" for others.
+const char* tx_status_name(u8 status);
+// The timestamp of a beacon or probe response from bssid. False for any
+// other frame or one too short to hold it.
+bool frame_tsf(const u8* frame, u32 bytes, const u8 (&bssid)[6], u64& tsf);
+// The key information of an EAPOL-Key frame carried in the clear in an
+// 802.11 data frame. False for any other frame.
+bool eapol_key_info(const u8* frame, u32 bytes, u16& info);
 u32 build_sensitivity_initial(SensitivityCmd& out);
 u32 build_critical_temp(CriticalTemp& out);
 // pcie_l0s_enabled: the L0s entry bit of the card's PCIe link control.

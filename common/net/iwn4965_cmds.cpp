@@ -83,6 +83,35 @@ constexpr u8 kSubtypeReassocRequest = 0x20;
 constexpr u8 kAntennaMask = 0x03;
 constexpr u8 kRtsNtries = 60;
 constexpr u8 kDataNtries = 15;
+// IEEE80211_CRC_LEN, and net80211's default RTS threshold,
+// IEEE80211_RTS_MAX: no frame Hombre sends reaches it.
+constexpr u32 kCrcBytes = 4;
+constexpr u32 kRtsThreshold = 2347;
+// IWN_TX_STATUS_SUCCESS and IWN_TX_STATUS_DIRECT_DONE.
+constexpr u8 kTxStatusSuccess = 0x01;
+constexpr u8 kTxStatusDirectDone = 0x02;
+// Frame control: the type bits and types, the beacon and probe response,
+// the null data subtypes and the Protected bit; the address offsets.
+constexpr u8 kTypeMask = 0x0C;
+constexpr u8 kTypeManagement = 0x00;
+constexpr u8 kTypeData = 0x08;
+constexpr u8 kFcBeacon = 0x80;
+constexpr u8 kFcProbeResponse = 0x50;
+constexpr u8 kNoDataSubtype = 0x40;
+constexpr u8 kProtectedBit = 0x40;
+constexpr u32 kA2Offset = 10;
+constexpr u32 kA3Offset = 16;
+// LLC/SNAP for EAPOL, then the EAPOL header: version, type, body length,
+// and for a key frame its descriptor type and key information.
+constexpr u8 kEapolSnap[] = {0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E};
+constexpr u32 kSnapBytes = sizeof kEapolSnap;
+constexpr u32 kEapolTypeAt = 1;
+constexpr u8 kEapolTypeKey = 3;
+constexpr u32 kEapolKeyInfoAt = 5;
+constexpr u32 kEapolKeyInfoEnd = kEapolKeyInfoAt + 2;
+// The command header and the offset of the scratch word in it.
+constexpr u32 kTxCmdHeaderBytes = 4;
+constexpr u32 kScratchOffset = kTxCmdHeaderBytes + offsetof(CmdData, scratch);
 
 constexpr u8 kRfGain2ghz = 0x28;
 constexpr u8 kDspGain = 0x6E;
@@ -111,6 +140,58 @@ bool is_qos_data(u8 fc0) {
 u16 rxchain_scan(u16 mask) {
     return static_cast<u16>(rxchain_valid(mask) | rxchain_force_mimo_sel(mask) |
                             kRxchainDriverForce | rxchain_force_sel(mask));
+}
+
+// IEEE80211_AID, IEEE80211_RATE_VAL and IEEE80211_RATE_BASIC.
+constexpr u16 kAidMask = 0x3FFF;
+constexpr u8 kRateValue = 0x7F;
+constexpr u8 kRateBasic = 0x80;
+// An 11b BSS has the four CCK rates and no other.
+constexpr u32 kRatesOf11b = 4;
+constexpr u32 kLegacyRates = kHighestLegacyRidx + 1;
+constexpr u8 kNoRidx = 0xFF;
+
+// The legacy rate index of a rate in 500 kbit/s units, kNoRidx when the
+// card has none.
+u8 legacy_ridx(u8 value) {
+    for (u32 ridx = 0; ridx < kLegacyRates; ++ridx) {
+        if (iwn_rates[ridx].rate == value) {
+            return static_cast<u8>(ridx);
+        }
+    }
+    return kNoRidx;
+}
+
+// The rates of a BSS that the card knows, each once and lowest first, as
+// net80211 keeps them after ieee80211_fix_rate: their rate indices go into
+// sorted when it is not null. Returns how many there are.
+u32 known_rates(const u8* rates, u32 count, u8 (*sorted)[kLegacyRates]) {
+    bool seen[kLegacyRates]{};
+    for (u32 i = 0; rates != nullptr && i < count; ++i) {
+        const u8 ridx = legacy_ridx(rates[i] & kRateValue);
+        if (ridx != kNoRidx) {
+            seen[ridx] = true;
+        }
+    }
+    u8 order[kLegacyRates]{};
+    u32 found = 0;
+    for (u32 ridx = 0; ridx < kLegacyRates; ++ridx) {
+        if (!seen[ridx]) {
+            continue;
+        }
+        u32 at = found++;
+        while (at > 0 && iwn_rates[order[at - 1]].rate > iwn_rates[ridx].rate) {
+            order[at] = order[at - 1];
+            --at;
+        }
+        order[at] = static_cast<u8>(ridx);
+    }
+    if (sorted != nullptr) {
+        for (u32 i = 0; i < kLegacyRates; ++i) {
+            (*sorted)[i] = order[i];
+        }
+    }
+    return found;
 }
 
 }
@@ -159,10 +240,43 @@ u32 build_rxon_auth(const Rxon& base, const wifi::JoinParams& join, Rxon& out) {
     return kRxonSize4965;
 }
 
+// iwn_run without HT: short slot and preamble as negotiated, the BSS
+// filter, and the basic rate masks of an 11b BSS, which has four rates.
 u32 build_rxon_run(const Rxon& base, const wifi::JoinParams& join, Rxon& out) {
     out = base;
-    out.associd = join.aid;
+    out.associd = static_cast<u16>(join.aid & kAidMask);
+    u32 flags = base.flags & ~(kRxonShpreamble | kRxonShslot);
+    if (join.short_slot) {
+        flags |= kRxonShslot;
+    }
+    if (join.short_preamble) {
+        flags |= kRxonShpreamble;
+    }
+    flags &= ~(rxon_ht_protmode(3) | kRxonHtChanmodeMixed2040 | kRxonHtChanmodePure40 |
+               kRxonHtHt40minus);
+    out.flags = flags;
     out.filter |= kFilterBss;
+    if (join.five_ghz) {
+        out.cck_mask = 0;
+        out.ofdm_mask = 0x15;
+    } else if (known_rates(join.rates,
+                           join.rate_count < sizeof join.rates ? join.rate_count
+                                                               : sizeof join.rates,
+                           nullptr) == kRatesOf11b) {
+        out.cck_mask = 0x03;
+        out.ofdm_mask = 0;
+    } else {
+        out.cck_mask = 0x0F;
+        out.ofdm_mask = 0x15;
+    }
+    return kRxonSize4965;
+}
+
+u32 build_rxon_leave(const Rxon& base, Rxon& out) {
+    out = base;
+    out.associd = 0;
+    out.filter &= ~kFilterBss;
+    out.flags &= ~(kRxonHtChanmodeMixed2040 | kRxonHtChanmodePure40 | kRxonHtHt40minus);
     return kRxonSize4965;
 }
 
@@ -202,6 +316,60 @@ u32 build_link_quality(u8 id, u8 ridx_top, u8 txant, LinkQuality& out) {
         }
     }
     return static_cast<u32>(sizeof out);
+}
+
+u32 build_link_quality_bss(u8 id, const u8* rates, u32 count, u32 txrate, u8 txant,
+                           LinkQuality& out) {
+    out = LinkQuality{};
+    out.id = id;
+    out.antmsk_1stream = txant;
+    out.antmsk_2stream = static_cast<u8>(kAntAb);
+    out.ampdu_max = kAmpduMax;
+    out.ampdu_threshold = kLinkqAmpduThreshold;
+    out.ampdu_limit = kLinkqAmpduLimit;
+
+    u8 sorted[kLegacyRates]{};
+    const u32 known = known_rates(rates, count, &sorted);
+    u32 i = 0;
+    if (known != 0) {
+        u32 at = txrate < known ? txrate : known - 1;
+        while (i < kMaxTxRetries) {
+            const Rate& rate = iwn_rates[sorted[at]];
+            out.retry[i].plcp = rate.plcp;
+            out.retry[i].rflags = static_cast<u8>(rate.flags | rflag_ant(txant));
+            ++i;
+            if (at == 0) {
+                break;
+            }
+            --at;
+        }
+    }
+    const Rate& lowest = iwn_rates[min_basic_ridx(rates, count)];
+    for (; i < kMaxTxRetries; ++i) {
+        out.retry[i].plcp = lowest.plcp;
+        out.retry[i].rflags = static_cast<u8>(lowest.flags | rflag_ant(txant));
+    }
+    return static_cast<u32>(sizeof out);
+}
+
+u8 highest_ridx(const u8* rates, u32 count) {
+    u8 sorted[kLegacyRates]{};
+    const u32 known = known_rates(rates, count, &sorted);
+    return known == 0 ? static_cast<u8>(kRidxCck1) : sorted[known - 1];
+}
+
+u8 min_basic_ridx(const u8* rates, u32 count) {
+    u8 lowest = 0;
+    for (u32 i = 0; rates != nullptr && i < count; ++i) {
+        const u8 value = rates[i] & kRateValue;
+        if ((rates[i] & kRateBasic) == 0 || legacy_ridx(value) == kNoRidx) {
+            continue;
+        }
+        if (lowest == 0 || value < lowest) {
+            lowest = value;
+        }
+    }
+    return lowest == 0 ? static_cast<u8>(kRidxCck1) : legacy_ridx(lowest);
 }
 
 u32 build_scan(const wifi::Radio& channels, const wifi::Ssid* ssid, const u8 (&mac)[6],
@@ -293,6 +461,13 @@ u32 build_scan(const wifi::Radio& channels, const wifi::Ssid* ssid, const u8 (&m
 
 u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 node_id,
              CmdData& cmd) {
+    TxRates rates{};
+    rates.data_ridx = ridx;
+    return build_tx(frame, bytes, mgmt, multicast, rates, node_id, cmd);
+}
+
+u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, const TxRates& rates,
+             u8 node_id, CmdData& cmd) {
     cmd = CmdData{};
     if (frame == nullptr || bytes < kFrameHeaderBytes || bytes > 0xFFFFu) {
         return 0;
@@ -313,13 +488,22 @@ u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 
     const u32 pad = (header_bytes & 3) == 0 ? 0 : 4 - (header_bytes & 3);
 
     const bool broadcast = mgmt || multicast;
-    u32 rate_index = broadcast ? kRidxCck1 : ridx;
+    u32 rate_index = broadcast ? rates.basic_ridx : rates.data_ridx;
     if (rate_index > kRidxMax) {
         rate_index = kRidxCck1;
     }
     u32 flags = 0;
     if (!multicast && !no_ack) {
         flags |= kTxNeedAck;
+    }
+    // Group frames go at a CCK rate, which needs no protection; the 4965
+    // sends RTS or CTS itself only when told, and then for the whole TXOP.
+    if (!multicast) {
+        if (bytes + kCrcBytes > kRtsThreshold) {
+            flags |= kTxNeedRts | kTxFullTxop;
+        } else if (rates.protection && rate_index >= kRidxOfdm6) {
+            flags |= kTxNeedCts | kTxFullTxop;
+        }
     }
     if (pad != 0) {
         flags |= kTxNeedPadding;
@@ -351,6 +535,130 @@ u32 build_tx(const u8* frame, u32 bytes, bool mgmt, bool multicast, u8 ridx, u8 
         cmd.timeout = assoc ? 3 : 2;
     }
     return header_bytes + pad;
+}
+
+u32 build_tx_frame(const u8* frame, u32 bytes, const TxRates& rates, u8 qid, u8 idx,
+                   u64 slot_paddr, TxCmd& slot, u32& body_offset) {
+    body_offset = 0;
+    if (frame == nullptr || bytes < kFrameHeaderBytes) {
+        return 0;
+    }
+    const u8 type = frame[0] & kTypeMask;
+    if (type != kTypeManagement && type != kTypeData) {
+        return 0;
+    }
+    const bool mgmt = type == kTypeManagement;
+    const bool multicast = (frame[4] & 0x01) != 0;
+    CmdData cmd{};
+    const u32 header_and_pad = build_tx(frame, bytes, mgmt, multicast, rates, kIdBss, cmd);
+    if (header_and_pad == 0 || sizeof cmd + header_and_pad > sizeof slot.data) {
+        return 0;
+    }
+    const u32 header_bytes = wifi::header_length(frame, bytes);
+    const u64 scratch = slot_paddr + kScratchOffset;
+    cmd.loaddr = loaddr(scratch);
+    cmd.hiaddr = static_cast<u8>(hiaddr(scratch));
+
+    slot.code = kCmdTxData;
+    slot.flags = 0;
+    slot.idx = idx;
+    slot.qid = qid;
+    std::memset(slot.data, 0, sizeof slot.data);
+    std::memcpy(slot.data, &cmd, sizeof cmd);
+    std::memcpy(slot.data + sizeof cmd, frame, header_bytes);
+    body_offset = header_bytes;
+    return kTxCmdHeaderBytes + static_cast<u32>(sizeof cmd) + header_and_pad;
+}
+
+bool parse_tx_done(const RxEvent& event, TxDone& out) {
+    out = TxDone{};
+    constexpr u32 kStatusAt = sizeof(TxStat4965);
+    if (event.data == nullptr || event.bytes < kStatusAt + sizeof(u32)) {
+        return false;
+    }
+    const u8* const at = event.data;
+    out.nframes = at[offsetof(TxStat4965, nframes)];
+    out.btkillcnt = at[offsetof(TxStat4965, btkillcnt)];
+    out.rtsfailcnt = at[offsetof(TxStat4965, rtsfailcnt)];
+    out.ackfailcnt = at[offsetof(TxStat4965, ackfailcnt)];
+    out.rate = at[offsetof(TxStat4965, rate)];
+    out.rflags = at[offsetof(TxStat4965, rflags)];
+    out.status = static_cast<u8>(le32(at + kStatusAt) & 0xFF);
+    return out.nframes == 1;
+}
+
+bool tx_status_ok(u8 status) {
+    return status == kTxStatusSuccess || status == kTxStatusDirectDone;
+}
+
+const char* tx_status_name(u8 status) {
+    switch (status) {
+    case 0x01: return "success";
+    case 0x02: return "direct done";
+    case 0x40: return "postponed, delay";
+    case 0x41: return "postponed, few bytes";
+    case 0x42: return "postponed, bluetooth";
+    case 0x43: return "postponed, quiet period";
+    case 0x44: return "postponed, TTAK";
+    case 0x81: return "crossed retry";
+    case 0x82: return "no ack, short limit";
+    case 0x83: return "no ack, long limit";
+    case 0x84: return "FIFO underrun";
+    case 0x85: return "drain flow";
+    case 0x86: return "radio switch flush";
+    case 0x87: return "lifetime expired";
+    case 0x88: return "receiver asleep";
+    case 0x89: return "host aborted";
+    case 0x8A: return "bluetooth retry";
+    case 0x8B: return "no such node";
+    case 0x8C: return "fragment dropped";
+    case 0x8D: return "TID disabled";
+    case 0x8E: return "FIFO flushed";
+    case 0x8F: return "insufficient CF poll";
+    case 0x90: return "passive channel, nothing heard";
+    case 0x91: return "radar channel, no beacon";
+    default: return "unknown";
+    }
+}
+
+bool frame_tsf(const u8* frame, u32 bytes, const u8 (&bssid)[6], u64& tsf) {
+    tsf = 0;
+    if (frame == nullptr || bytes < kFrameHeaderBytes + sizeof tsf) {
+        return false;
+    }
+    if (frame[0] != kFcBeacon && frame[0] != kFcProbeResponse) {
+        return false;
+    }
+    if (std::memcmp(frame + kA2Offset, bssid, sizeof bssid) != 0 ||
+        std::memcmp(frame + kA3Offset, bssid, sizeof bssid) != 0) {
+        return false;
+    }
+    for (u32 i = 0; i < sizeof tsf; ++i) {
+        tsf |= static_cast<u64>(frame[kFrameHeaderBytes + i]) << (8 * i);
+    }
+    return true;
+}
+
+bool eapol_key_info(const u8* frame, u32 bytes, u16& info) {
+    info = 0;
+    if (frame == nullptr || bytes < kFrameHeaderBytes ||
+        (frame[0] & (kTypeMask | kNoDataSubtype)) != kTypeData || (frame[1] & kProtectedBit) != 0) {
+        return false;
+    }
+    const u32 header_bytes = wifi::header_length(frame, bytes);
+    if (header_bytes == 0 || bytes < header_bytes + kSnapBytes + kEapolKeyInfoEnd) {
+        return false;
+    }
+    const u8* const snap = frame + header_bytes;
+    if (std::memcmp(snap, kEapolSnap, sizeof kEapolSnap) != 0) {
+        return false;
+    }
+    const u8* const eapol = snap + kSnapBytes;
+    if (eapol[kEapolTypeAt] != kEapolTypeKey) {
+        return false;
+    }
+    info = static_cast<u16>(eapol[kEapolKeyInfoAt] << 8 | eapol[kEapolKeyInfoAt + 1]);
+    return true;
 }
 
 u32 build_sensitivity_initial(SensitivityCmd& out) {

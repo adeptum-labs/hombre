@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "net/iwn4965_calib.hpp"
 #include "net/iwn4965_cmds.hpp"
 #include "net/iwn4965_regs.hpp"
 #include "net/wifi_radio.hpp"
@@ -604,6 +605,591 @@ void command_script_limits() {
     CHECK(script.front() == nullptr);
 }
 
+// Golden values: the commands OpenBSD's if_iwn.c 1.264 sends for three
+// BSSes, an 11g one with protection on channel 6, an 11b one on channel 1
+// and one with OFDM basic rates only on channel 11. They were made by
+// compiling iwn_auth(), iwn_run(), iwn_set_link_quality(), iwn_tx() and
+// the RXON of iwn_newstate() for the host against a minimal softc and
+// net80211, with the BSS rates sorted as ieee80211_fix_rate() keeps them,
+// the lowest basic rate as ieee80211_min_basic_rate() finds it, frames
+// handed to iwn_tx() already encrypted as a software cipher leaves them,
+// and iwn_cmd() capturing each buffer. "top linkq" is iwn_set_link_quality()
+// with ni_txrate at the BSS's highest rate, where the driver starts; iwn_tx()
+// ran with that rate too. The station's address is 00:11:22:33:44:55, the
+// access point's 02:aa:bb:cc:dd:ee, the beacon's timestamp 0x1234567890 and
+// the association id 0xc005; each frame went into the next slot of queue 0,
+// whose commands lie 140 bytes apart from 0x10000000.
+constexpr u8 kGoldenOwn[6] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55};
+constexpr u8 kGoldenAp[6] = {0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
+constexpr u64 kGoldenTsf = 0x1234567890ull;
+constexpr u64 kGoldenSlots = 0x10000000;
+
+struct GoldenFrame {
+    const char* kind;
+    u32 command_bytes;   // the first DMA segment
+    u32 body_bytes;      // the second
+    u16 sched;           // the scheduler's entry
+    const char* command;
+};
+
+struct GoldenBss {
+    const char* name;
+    u8 channel;
+    u8 rates[12];
+    u8 rate_count;
+    bool protection;
+    bool short_slot;
+    bool short_preamble;
+    const char* auth_rxon;
+    const char* broadcast_node;
+    const char* broadcast_linkq;
+    const char* timing;
+    const char* run_rxon;
+    const char* bss_node;
+    const char* run_linkq;
+    const char* sensitivity;
+    const char* gains;
+    const char* top_linkq;
+    const char* leave_rxon;
+    GoldenFrame frames[7];
+};
+
+constexpr GoldenBss kGoldenBss[] = {
+    {"g", 6, {0x8B, 0x96, 0x82, 0x84, 0x0C, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6C}, 12,
+     true, true, true,
+     // auth rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c150f00003d800040"
+     "040000000600ffff",
+     // broadcast node
+     "00000000ffffffffffff00001f0000000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     // broadcast linkq
+     "1f0000000000010300000000a00f0301000000000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a4200000a4200000a4200000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a42000000000000",
+     // timing
+     "907856341200000064000000706700000a000000",
+     // run rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c150f05003d800040"
+     "240000000600ffff",
+     // bss node
+     "0000000002aabbccddee0000000000000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     // run linkq
+     "000000000000010300000000a00f033f000000000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a4200000a4200000a4200000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a42000000000000",
+     // sensitivity
+     "0100640064006900dc00c8005500aa00be0086017d003e00",
+     // gains
+     "0700000000000000",
+     // top linkq
+     "000000000000010300000000a00f033f0000000003400000014000000b40000009400000"
+     "07400000054000006e4200000f4000000d40000037420000144200000a4200000a420000"
+     "0a4200000a4200000a42000000000000",
+     // leave rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c150f00003d800040"
+     "040000000600ffff",
+     {
+         {"auth", 84, 6, 38,
+          "1c0000001e00000008000000000000000a4200001f000000000000000000000000000000"
+          "0000000000000000ffffffff0c000010003c0f0802000000b000000002aabbccddee0011"
+          "2233445502aabbccddee1000"},
+         {"assoc", 84, 36, 68,
+          "1c0001003c00000008000000000000000a4200001f000000000000000000000000000000"
+          "0000000000000000ffffffff98000010003c0f08030000000000000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"data", 84, 116, 148,
+          "1c0002008c0000009c000000000000000300000000000000000000000000000000000000"
+          "0000000000000000ffffffff24010010003c0f08000000000841000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"eapol", 84, 107, 139,
+          "1c000300830000009c000000000000000300000000000000000000000000000000000000"
+          "0000000000000000ffffffffb0010010003c0f08000000000801000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"group", 84, 40, 72,
+          "1c0004004000000000000000000000000a4200001f000000000000000000000000000000"
+          "0000000000000000ffffffff3c020010003c0f080000000008410000ffffffffffff0011"
+          "2233445502aabbccddee0000"},
+         {"qos", 88, 50, 84,
+          "1c0005004c0000009c001000000000000300000000000000000000000000000000000000"
+          "0000000000000000ffffffffc8020010003c0f06000000008801000002aabbccddee0011"
+          "2233445502aabbccddee000006000000"},
+         {"deauth", 84, 2, 34,
+          "1c0006001a00000008000000000000000a4200001f000000000000000000000000000000"
+          "0000000000000000ffffffff54030010003c0f0802000000c000000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+     }},
+    {"b", 1, {0x82, 0x84, 0x0B, 0x16}, 4, false, false, false,
+     // auth rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c150f000005800040"
+     "040000000100ffff",
+     // broadcast node
+     "00000000ffffffffffff00001f0000000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     // broadcast linkq
+     "1f0000000000010300000000a00f0301000000000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a4200000a4200000a4200000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a42000000000000",
+     // timing
+     "907856341200000064000000706700000a000000",
+     // run rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c0003050005800040"
+     "240000000100ffff",
+     // bss node
+     "0000000002aabbccddee0000000000000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     // run linkq
+     "000000000000010300000000a00f033f000000000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a4200000a4200000a4200000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a42000000000000",
+     // sensitivity
+     "0100640064006900dc00c8005500aa00be0086017d003e00",
+     // gains
+     "0700000000000000",
+     // top linkq
+     "000000000000010300000000a00f033f000000006e42000037420000144200000a420000"
+     "0a4200000a4200000a4200000a4200000a4200000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a42000000000000",
+     // leave rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c0003000005800040"
+     "040000000100ffff",
+     {
+         {"auth", 84, 6, 38,
+          "1c0000001e00000008000000000000000a4200001f000000000000000000000000000000"
+          "0000000000000000ffffffff0c000010003c0f0802000000b000000002aabbccddee0011"
+          "2233445502aabbccddee1000"},
+         {"assoc", 84, 36, 68,
+          "1c0001003c00000008000000000000000a4200001f000000000000000000000000000000"
+          "0000000000000000ffffffff98000010003c0f08030000000000000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"data", 84, 116, 148,
+          "1c0002008c00000018000000000000006e02000000000000000000000000000000000000"
+          "0000000000000000ffffffff24010010003c0f08000000000841000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"eapol", 84, 107, 139,
+          "1c0003008300000018000000000000006e02000000000000000000000000000000000000"
+          "0000000000000000ffffffffb0010010003c0f08000000000801000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"group", 84, 40, 72,
+          "1c0004004000000000000000000000000a4200001f000000000000000000000000000000"
+          "0000000000000000ffffffff3c020010003c0f080000000008410000ffffffffffff0011"
+          "2233445502aabbccddee0000"},
+         {"qos", 88, 50, 84,
+          "1c0005004c00000018001000000000006e02000000000000000000000000000000000000"
+          "0000000000000000ffffffffc8020010003c0f06000000008801000002aabbccddee0011"
+          "2233445502aabbccddee000006000000"},
+         {"deauth", 84, 2, 34,
+          "1c0006001a00000008000000000000000a4200001f000000000000000000000000000000"
+          "0000000000000000ffffffff54030010003c0f0802000000c000000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+     }},
+    {"gonly", 11, {0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C}, 8, false, true, false,
+     // auth rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c150f000015800040"
+     "040000000b00ffff",
+     // broadcast node
+     "00000000ffffffffffff00001f0000000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     // broadcast linkq
+     "1f0000000000010300000000a00f0301000000000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a4200000a4200000a4200000a4200000a4200000a4200000a420000"
+     "0a4200000a4200000a42000000000000",
+     // timing
+     "907856341200000064000000706700000a000000",
+     // run rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c150f050015800040"
+     "240000000b00ffff",
+     // bss node
+     "0000000002aabbccddee0000000000000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     // run linkq
+     "000000000000010300000000a00f033f000000000d4000000d4000000d4000000d400000"
+     "0d4000000d4000000d4000000d4000000d4000000d4000000d4000000d4000000d400000"
+     "0d4000000d4000000d40000000000000",
+     // sensitivity
+     "0100640064006900dc00c8005500aa00be0086017d003e00",
+     // gains
+     "0700000000000000",
+     // top linkq
+     "000000000000010300000000a00f033f0000000003400000014000000b40000009400000"
+     "07400000054000000f4000000d4000000d4000000d4000000d4000000d4000000d400000"
+     "0d4000000d4000000d40000000000000",
+     // leave rxon
+     "001122334455000002aabbccddee0000001122334455000003000e3c150f000015800040"
+     "040000000b00ffff",
+     {
+         {"auth", 84, 6, 38,
+          "1c0000001e00000008000000000000000d4000001f000000000000000000000000000000"
+          "0000000000000000ffffffff0c000010003c0f0802000000b000000002aabbccddee0011"
+          "2233445502aabbccddee1000"},
+         {"assoc", 84, 36, 68,
+          "1c0001003c00000008000000000000000d4000001f000000000000000000000000000000"
+          "0000000000000000ffffffff98000010003c0f08030000000000000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"data", 84, 116, 148,
+          "1c0002008c00000018000000000000000300000000000000000000000000000000000000"
+          "0000000000000000ffffffff24010010003c0f08000000000841000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"eapol", 84, 107, 139,
+          "1c0003008300000018000000000000000300000000000000000000000000000000000000"
+          "0000000000000000ffffffffb0010010003c0f08000000000801000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+         {"group", 84, 40, 72,
+          "1c0004004000000000000000000000000d4000001f000000000000000000000000000000"
+          "0000000000000000ffffffff3c020010003c0f080000000008410000ffffffffffff0011"
+          "2233445502aabbccddee0000"},
+         {"qos", 88, 50, 84,
+          "1c0005004c00000018001000000000000300000000000000000000000000000000000000"
+          "0000000000000000ffffffffc8020010003c0f06000000008801000002aabbccddee0011"
+          "2233445502aabbccddee000006000000"},
+         {"deauth", 84, 2, 34,
+          "1c0006001a00000008000000000000000d4000001f000000000000000000000000000000"
+          "0000000000000000ffffffff54030010003c0f0802000000c000000002aabbccddee0011"
+          "2233445502aabbccddee0000"},
+     }},
+};
+
+// Whether bytes, as lowercase hex, are text.
+bool same_hex(const void* data, u32 bytes, const char* text) {
+    const u8* const at = static_cast<const u8*>(data);
+    for (u32 i = 0; i < bytes; ++i) {
+        if (text[2 * i] == '\0' || text[2 * i + 1] == '\0') {
+            return false;
+        }
+        const char digits[] = "0123456789abcdef";
+        if (text[2 * i] != digits[at[i] >> 4] || text[2 * i + 1] != digits[at[i] & 0xF]) {
+            return false;
+        }
+    }
+    return text[2 * bytes] == '\0';
+}
+
+// The frames iwn_tx() was given, by kind; length 0 for an unknown kind.
+u32 golden_frame(const char* kind, u8 (&out)[160]) {
+    std::memset(out, 0, sizeof out);
+    const auto addresses = [&out](const u8 (&a1)[6]) {
+        std::memcpy(out + 4, a1, 6);
+        std::memcpy(out + 10, kGoldenOwn, 6);
+        std::memcpy(out + 16, kGoldenAp, 6);
+    };
+    if (std::strcmp(kind, "auth") == 0) {
+        out[0] = 0xB0;
+        addresses(kGoldenAp);
+        out[22] = 0x10;
+        out[26] = 1;
+        return 30;
+    }
+    if (std::strcmp(kind, "assoc") == 0) {
+        addresses(kGoldenAp);
+        return 60;
+    }
+    if (std::strcmp(kind, "data") == 0) {
+        out[0] = 0x08;
+        out[1] = 0x41;
+        addresses(kGoldenAp);
+        for (u32 i = 24; i < 140; ++i) {
+            out[i] = static_cast<u8>(i);
+        }
+        return 140;
+    }
+    if (std::strcmp(kind, "eapol") == 0) {
+        out[0] = 0x08;
+        out[1] = 0x01;
+        addresses(kGoldenAp);
+        const u8 snap[] = {0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E};
+        std::memcpy(out + 24, snap, sizeof snap);
+        return 131;
+    }
+    if (std::strcmp(kind, "group") == 0) {
+        out[0] = 0x08;
+        out[1] = 0x41;
+        const u8 everyone[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        addresses(everyone);
+        return 64;
+    }
+    if (std::strcmp(kind, "qos") == 0) {
+        out[0] = 0x88;
+        out[1] = 0x01;
+        addresses(kGoldenAp);
+        out[24] = 0x06;
+        return 76;
+    }
+    if (std::strcmp(kind, "deauth") == 0) {
+        out[0] = 0xC0;
+        addresses(kGoldenAp);
+        out[24] = 3;
+        return 26;
+    }
+    return 0;
+}
+
+wifi::JoinParams golden_join(const GoldenBss& bss) {
+    wifi::JoinParams join{};
+    std::memcpy(join.bssid, kGoldenAp, sizeof kGoldenAp);
+    join.channel = bss.channel;
+    std::memcpy(join.rates, bss.rates, bss.rate_count);
+    join.rate_count = bss.rate_count;
+    join.protection = bss.protection;
+    join.short_slot = bss.short_slot;
+    join.short_preamble = bss.short_preamble;
+    join.beacon_interval = 100;
+    join.aid = 0xC005;
+    return join;
+}
+
+// iwn_auth: RXON, TX power, the broadcast node and its rates.
+void golden_join_commands() {
+    for (const GoldenBss& bss : kGoldenBss) {
+        const wifi::JoinParams join = golden_join(bss);
+        Rxon config{};
+        build_rxon_config(kGoldenOwn, 1, config);
+        Rxon auth{};
+        CHECK(same_hex(&auth, build_rxon_auth(config, join, auth), bss.auth_rxon));
+        NodeInfo4965 node{};
+        const u8 everyone[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        CHECK(same_hex(&node, build_node(everyone, k4965IdBroadcast, node), bss.broadcast_node));
+        LinkQuality linkq{};
+        CHECK(same_hex(&linkq,
+                       build_link_quality(k4965IdBroadcast, static_cast<u8>(kRidxCck1),
+                                          static_cast<u8>(kAntA), linkq),
+                       bss.broadcast_linkq));
+    }
+}
+
+// iwn_run: timing, RXON, TX power, the BSS node and its rates, and the
+// initial sensitivity and gains; then the RXON that ends the association.
+void golden_associate_commands() {
+    for (const GoldenBss& bss : kGoldenBss) {
+        const wifi::JoinParams join = golden_join(bss);
+        Rxon config{};
+        build_rxon_config(kGoldenOwn, 1, config);
+        Rxon auth{};
+        build_rxon_auth(config, join, auth);
+
+        CmdTiming timing{};
+        CHECK(same_hex(&timing, build_timing(join, kGoldenTsf, timing), bss.timing));
+        Rxon run{};
+        CHECK(same_hex(&run, build_rxon_run(auth, join, run), bss.run_rxon));
+        NodeInfo4965 node{};
+        CHECK(same_hex(&node, build_node(kGoldenAp, kIdBss, node), bss.bss_node));
+        LinkQuality linkq{};
+        CHECK(same_hex(&linkq,
+                       build_link_quality_bss(kIdBss, bss.rates, bss.rate_count, 0,
+                                              static_cast<u8>(kAntA), linkq),
+                       bss.run_linkq));
+        CHECK(same_hex(&linkq,
+                       build_link_quality_bss(kIdBss, bss.rates, bss.rate_count, 99,
+                                              static_cast<u8>(kAntA), linkq),
+                       bss.top_linkq));
+        SensitivityCmd table{};
+        CHECK(same_hex(&table, build_sensitivity_initial(table), bss.sensitivity));
+        Sensitivity sensitivity(static_cast<u8>(kAntAbc), static_cast<u8>(kAntAb));
+        const PhyCalibGain gains = sensitivity.init(table);
+        CHECK(same_hex(&table, sizeof table, bss.sensitivity));
+        CHECK(same_hex(&gains, sizeof gains, bss.gains));
+
+        Rxon leave{};
+        CHECK(same_hex(&leave, build_rxon_leave(run, leave), bss.leave_rxon));
+    }
+}
+
+// iwn_tx for management, EAPOL, data, group and QoS frames.
+void golden_tx_commands() {
+    for (const GoldenBss& bss : kGoldenBss) {
+        TxRates rates{};
+        rates.data_ridx = highest_ridx(bss.rates, bss.rate_count);
+        rates.basic_ridx = min_basic_ridx(bss.rates, bss.rate_count);
+        rates.protection = bss.protection;
+        u16 sched[k4965Ntxqueues * k4965SchedCount]{};
+        for (u32 idx = 0; idx < 7; ++idx) {
+            const GoldenFrame& golden = bss.frames[idx];
+            u8 frame[160];
+            const u32 bytes = golden_frame(golden.kind, frame);
+            CHECK(bytes != 0);
+            TxCmd slot{};
+            u32 body = 0;
+            const u32 command = build_tx_frame(frame, bytes, rates, 0, static_cast<u8>(idx),
+                                               kGoldenSlots + idx * sizeof(TxCmd), slot, body);
+            CHECK_EQ(command, golden.command_bytes);
+            CHECK_EQ(bytes - body, golden.body_bytes);
+            CHECK(same_hex(&slot, command, golden.command));
+            update_sched(sched, 0, idx, bytes);
+            CHECK_EQ(sched[idx], golden.sched);
+        }
+    }
+}
+
+void bss_rates() {
+    const u8 g[] = {0x8B, 0x96, 0x82, 0x84, 0x0C, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6C};
+    CHECK_EQ(highest_ridx(g, sizeof g), static_cast<u8>(11));
+    CHECK_EQ(min_basic_ridx(g, sizeof g), static_cast<u8>(kRidxCck1));
+    const u8 ofdm_basic[] = {0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C};
+    CHECK_EQ(min_basic_ridx(ofdm_basic, sizeof ofdm_basic), static_cast<u8>(kRidxOfdm6));
+    // A BSS membership selector and rates the card lacks count for nothing.
+    const u8 odd[] = {0xFF, 0x80 | 3, 0x96, 0x16};
+    CHECK_EQ(min_basic_ridx(odd, sizeof odd), static_cast<u8>(3));
+    CHECK_EQ(highest_ridx(odd, sizeof odd), static_cast<u8>(3));
+    CHECK_EQ(highest_ridx(nullptr, 4), static_cast<u8>(kRidxCck1));
+    CHECK_EQ(min_basic_ridx(nullptr, 4), static_cast<u8>(kRidxCck1));
+
+    // Each rate once, however often the BSS names it; the rest is CCK1.
+    LinkQuality linkq{};
+    build_link_quality_bss(kIdBss, odd, sizeof odd, 99, static_cast<u8>(kAntA), linkq);
+    CHECK_EQ(linkq.retry[0].plcp, iwn_rates[3].plcp);
+    CHECK_EQ(linkq.retry[1].plcp, iwn_rates[3].plcp);
+    CHECK_EQ(linkq.retry[1].rflags, linkq.retry[0].rflags);
+    CHECK_EQ(linkq.retry[15].plcp, iwn_rates[3].plcp);
+    build_link_quality_bss(kIdBss, nullptr, 0, 0, static_cast<u8>(kAntA), linkq);
+    CHECK_EQ(linkq.retry[0].plcp, iwn_rates[0].plcp);
+}
+
+void tx_frame_refusals() {
+    TxRates rates{};
+    TxCmd slot{};
+    u32 body = 7;
+    u8 frame[64]{};
+    frame[0] = 0xD4;   // an ACK, a control frame
+    CHECK_EQ(build_tx_frame(frame, sizeof frame, rates, 0, 0, 0, slot, body), 0u);
+    CHECK_EQ(body, 0u);
+    frame[0] = 0x08;
+    CHECK_EQ(build_tx_frame(frame, 23, rates, 0, 0, 0, slot, body), 0u);
+    CHECK_EQ(build_tx_frame(nullptr, 30, rates, 0, 0, 0, slot, body), 0u);
+    // Both DS bits and QoS: a 32-byte header with padding still fits.
+    frame[0] = 0x88;
+    frame[1] = 0x03;
+    CHECK_EQ(build_tx_frame(frame, sizeof frame, rates, 0, 5, 0x1234, slot, body), 4u + 56u + 32u);
+    CHECK_EQ(body, 32u);
+    CHECK_EQ(slot.idx, static_cast<u8>(5));
+    CHECK_EQ(le32(slot.data + 44), static_cast<u32>(0x1234 + 12));
+}
+
+void tx_done_layout() {
+    u8 buffer[64]{};
+    buffer[0] = 1;      // nframes
+    buffer[2] = 4;      // rtsfailcnt
+    buffer[3] = 9;      // ackfailcnt
+    buffer[4] = 0x0D;   // rate
+    put32(buffer + 20, 0x00000082);
+    RxEvent event{};
+    event.type = kTxDone;
+    event.data = buffer;
+    event.bytes = 24;
+    TxDone done{};
+    CHECK(parse_tx_done(event, done));
+    CHECK_EQ(done.ackfailcnt, static_cast<u8>(9));
+    CHECK_EQ(done.rtsfailcnt, static_cast<u8>(4));
+    CHECK_EQ(done.rate, static_cast<u8>(0x0D));
+    CHECK_EQ(done.status, static_cast<u8>(0x82));
+    CHECK(!tx_status_ok(done.status));
+    CHECK(std::strcmp(tx_status_name(done.status), "no ack, short limit") == 0);
+    CHECK(tx_status_ok(1));
+    CHECK(tx_status_ok(2));
+    CHECK(std::strcmp(tx_status_name(0x7F), "unknown") == 0);
+
+    for (u32 bytes = 0; bytes < 24; ++bytes) {
+        event.bytes = bytes;
+        CHECK(!parse_tx_done(event, done));
+    }
+    event.bytes = 24;
+    buffer[0] = 2;
+    CHECK(!parse_tx_done(event, done));
+    buffer[0] = 0;
+    CHECK(!parse_tx_done(event, done));
+    event.data = nullptr;
+    CHECK(!parse_tx_done(event, done));
+}
+
+void beacon_timestamp() {
+    u8 beacon[40]{};
+    beacon[0] = 0x80;
+    std::memcpy(beacon + 10, kBssid, 6);
+    std::memcpy(beacon + 16, kBssid, 6);
+    for (u32 i = 0; i < 8; ++i) {
+        beacon[24 + i] = static_cast<u8>(0x10 + i);
+    }
+    u64 tsf = 0;
+    CHECK(frame_tsf(beacon, sizeof beacon, kBssid, tsf));
+    CHECK_EQ(tsf, static_cast<u64>(0x1716151413121110ull));
+    beacon[0] = 0x50;
+    CHECK(frame_tsf(beacon, 32, kBssid, tsf));
+    CHECK(!frame_tsf(beacon, 31, kBssid, tsf));
+    CHECK_EQ(tsf, static_cast<u64>(0));
+    CHECK(!frame_tsf(beacon, sizeof beacon, kMac, tsf));
+    beacon[16] = 0x77;
+    CHECK(!frame_tsf(beacon, sizeof beacon, kBssid, tsf));
+    beacon[16] = kBssid[0];
+    beacon[0] = 0x40;   // a probe request
+    CHECK(!frame_tsf(beacon, sizeof beacon, kBssid, tsf));
+    CHECK(!frame_tsf(nullptr, sizeof beacon, kBssid, tsf));
+}
+
+void eapol_detection() {
+    u8 frame[24 + 8 + 99]{};
+    frame[0] = 0x08;
+    frame[1] = 0x02;
+    const u8 snap[] = {0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E};
+    std::memcpy(frame + 24, snap, sizeof snap);
+    frame[32] = 2;      // version
+    frame[33] = 3;      // EAPOL-Key
+    frame[37] = 0x00;
+    frame[38] = 0x8A;   // key information: pairwise, ACK, version 2
+    u16 info = 0;
+    CHECK(eapol_key_info(frame, sizeof frame, info));
+    CHECK_EQ(info, static_cast<u16>(0x008A));
+    CHECK(eapol_key_info(frame, 24 + 8 + 7, info));
+    CHECK(!eapol_key_info(frame, 24 + 8 + 6, info));
+    CHECK_EQ(info, static_cast<u16>(0));
+    frame[33] = 0;      // EAP itself
+    CHECK(!eapol_key_info(frame, sizeof frame, info));
+    frame[33] = 3;
+    frame[1] = 0x42;    // protected
+    CHECK(!eapol_key_info(frame, sizeof frame, info));
+    frame[1] = 0x02;
+    frame[31] = 0x00;   // IPv4
+    frame[30] = 0x08;
+    CHECK(!eapol_key_info(frame, sizeof frame, info));
+    frame[30] = 0x88;
+    frame[31] = 0x8E;
+    frame[0] = 0x48;    // null data
+    CHECK(!eapol_key_info(frame, sizeof frame, info));
+    frame[0] = 0xB0;    // authentication
+    CHECK(!eapol_key_info(frame, sizeof frame, info));
+    CHECK(!eapol_key_info(nullptr, sizeof frame, info));
+}
+
+void rxon_run_rates() {
+    Rxon base{};
+    build_rxon_config(kMac, 1, base);
+    wifi::JoinParams join = join_params();
+    const u8 b[] = {0x82, 0x84, 0x8B, 0x96};
+    std::memcpy(join.rates, b, sizeof b);
+    join.rate_count = sizeof b;
+    join.short_slot = false;
+    Rxon auth{};
+    build_rxon_auth(base, join, auth);
+    Rxon run{};
+    build_rxon_run(auth, join, run);
+    CHECK_EQ(run.cck_mask, static_cast<u8>(0x03));
+    CHECK_EQ(run.ofdm_mask, static_cast<u8>(0));
+    CHECK_EQ(run.flags & kRxonShslot, 0u);
+    CHECK((run.flags & kRxonShpreamble) != 0);
+    join.rate_count = 0xFF;   // more than the array holds
+    build_rxon_run(auth, join, run);
+    CHECK_EQ(run.cck_mask, static_cast<u8>(0x03));
+    join.five_ghz = true;
+    build_rxon_run(auth, join, run);
+    CHECK_EQ(run.cck_mask, static_cast<u8>(0));
+    CHECK_EQ(run.ofdm_mask, static_cast<u8>(0x15));
+
+    Rxon leave{};
+    build_rxon_leave(run, leave);
+    CHECK_EQ(leave.associd, static_cast<u16>(0));
+    CHECK_EQ(leave.filter, static_cast<u32>(kFilterMulticast));
+    CHECK(std::memcmp(leave.bssid, kBssid, sizeof kBssid) == 0);
+    CHECK_EQ(leave.chan, run.chan);
+}
+
 void sched_and_pointer() {
     u16 sched[k4965Ntxqueues * k4965SchedCount]{};
     update_sched(sched, 2, 10, 100);
@@ -652,5 +1238,14 @@ int main() {
     command_script_order();
     command_script_limits();
     sched_and_pointer();
+    golden_join_commands();
+    golden_associate_commands();
+    golden_tx_commands();
+    bss_rates();
+    tx_frame_refusals();
+    tx_done_layout();
+    beacon_timestamp();
+    eapol_detection();
+    rxon_run_rates();
     return check::finish("test_iwn4965_cmds");
 }
