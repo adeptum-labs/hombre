@@ -1367,6 +1367,22 @@ struct IntuitionNatives {
         native::set_result(m, of(ctx).close_screen_body(m.cpu.a[0]) ? 1 : 0);
     }
 
+    // AllocScreenBuffer(screen A0, bitmap A1, flags D0)
+    static void alloc_screen_buffer(void* ctx, Machine& m) {
+        native::set_result(m,
+                           of(ctx).alloc_screen_buffer(m.cpu.a[0], m.cpu.a[1], m.cpu.d[0]));
+    }
+
+    // FreeScreenBuffer(screen A0, buffer A1)
+    static void free_screen_buffer(void* ctx, Machine& m) {
+        of(ctx).free_screen_buffer(m.cpu.a[0], m.cpu.a[1]);
+    }
+
+    // ChangeScreenBuffer(screen A0, buffer A1)
+    static void change_screen_buffer(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).change_screen_buffer(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);
+    }
+
     static void open_screen(void* ctx, Machine& m) {
         native::set_result(m, of(ctx).open_screen_body(m.cpu.a[0], 0));
     }
@@ -2740,6 +2756,12 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::OffGadget, IntuitionNatives::off_gadget, "OffGadget"},
     {intuition_lvo::OnGadget, IntuitionNatives::on_gadget, "OnGadget"},
     {intuition_lvo::OpenScreen, IntuitionNatives::open_screen, "OpenScreen"},
+    {intuition_lvo::AllocScreenBuffer, IntuitionNatives::alloc_screen_buffer,
+     "AllocScreenBuffer"},
+    {intuition_lvo::FreeScreenBuffer, IntuitionNatives::free_screen_buffer,
+     "FreeScreenBuffer"},
+    {intuition_lvo::ChangeScreenBuffer, IntuitionNatives::change_screen_buffer,
+     "ChangeScreenBuffer"},
     {intuition_lvo::OpenWindow, IntuitionNatives::open_window, "OpenWindow"},
     {intuition_lvo::OpenWorkBench, IntuitionNatives::open_workbench, "OpenWorkBench"},
     {intuition_lvo::RefreshGadgets, IntuitionNatives::refresh_gadgets, "RefreshGadgets"},
@@ -2844,6 +2866,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     graphics_ = &graphics;
     display_ = &display;
     graphics.set_text_backdrop(&Intuition::bar_behind_text, this);
+    graphics.set_vp_bitmap_shown(&Intuition::on_vp_bitmap, this);
     display.palette.ctx = this;
     display.palette.colormap_of = [](void* ctx, u32 bitmap) {
         return static_cast<const Intuition*>(ctx)->colormap_of_bitmap(bitmap);
@@ -4009,7 +4032,8 @@ bool Intuition::gadget_chrome_owned(u32 rp) {
         srec = find_screen_record(screen);
     } else {
         for (const ScreenRecord& rec : screen_records_) {
-            if (rec.addr + ndk::sc_BitMap == bitmap || rec.backdrop_bitmap == bitmap) {
+            if (rec.addr + ndk::sc_BitMap == bitmap || rec.shown == bitmap ||
+                rec.backdrop_bitmap == bitmap) {
                 srec = &rec;
                 break;
             }
@@ -4360,7 +4384,7 @@ void Intuition::compose(u32 screen, Rect r) {
     }
     // A task that holds the screen's bitmap locked keeps it as it is; what
     // changed is composed once it lets go.
-    if (graphics_->bitmap_held_elsewhere(screen + ndk::sc_BitMap)) {
+    if (graphics_->bitmap_held_elsewhere(srec->shown)) {
         srec->held = unite_rect(srec->held, r);
         arm_release_wake();
         return;
@@ -4379,9 +4403,16 @@ void Intuition::compose(u32 screen, Rect r) {
     Bus b(*machine_);
     raster::Bitmap dst{};
     raster::Bitmap backdrop{};
-    if (!raster::load_bitmap(b, screen + ndk::sc_BitMap, dst) ||
+    if (!raster::load_bitmap(b, srec->shown, dst) ||
         !raster::load_bitmap(b, srec->backdrop_bitmap, backdrop)) {
         return;
+    }
+    // A bitmap a buffer swap installed holds what the program drew: that
+    // is the backdrop now, and the copy of what compose left is stale.
+    if (srec->retake) {
+        srec->retake = false;
+        raster::copy_rect(b, dst, 0, 0, backdrop, 0, 0, sw, sh);
+        srec->composed.clear();
     }
     // The front screen's planes are built up in place, erased first: the
     // display must not show them until the rectangle is whole and reported.
@@ -4717,7 +4748,7 @@ void Intuition::adopt_screen_writes(u32 screen, const Rect& r) {
     }
     Bus b(*machine_);
     raster::Bitmap dst{};
-    if (!raster::load_bitmap(b, screen + ndk::sc_BitMap, dst)) {
+    if (!raster::load_bitmap(b, srec->shown, dst)) {
         return;
     }
     adopt_screen_writes(b, *srec, dst, r);
@@ -4847,7 +4878,7 @@ void Intuition::on_damage(void* ctx, Machine&, u32 bitmap, const Rect& rect) {
         }
         // A write into the screen's own bitmap goes to the window it shows
         // in at once, so that what the window draws later covers it.
-        if (srec.addr + ndk::sc_BitMap == bitmap) {
+        if (srec.shown == bitmap) {
             self.adopt_screen_writes(srec.addr, rect);
             return;
         }
@@ -4871,7 +4902,7 @@ u32 Intuition::colormap_of_bitmap(u32 bitmap) const {
     }
     for (const ScreenRecord& rec : screen_records_) {
         if (rec.addr == screen || rec.addr + ndk::sc_BitMap == bitmap ||
-            rec.backdrop_bitmap == bitmap) {
+            rec.shown == bitmap || rec.backdrop_bitmap == bitmap) {
             return rec.colormap;
         }
     }
@@ -5413,6 +5444,8 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->ras_info = ras_info;
     rec->shown = bitmap;
     rec->retake = false;
+    rec->buffer_count = 0;
+    rec->orphan = 0;
     rec->surface = surface;
     rec->palette = palette;
     record_chrome_pens(*rec);
@@ -5549,6 +5582,19 @@ bool Intuition::close_screen_body(u32 screen) {
     }
     if (rec->ras_info != 0) {
         exec_->free_mem(rec->ras_info, ndk::RasInfo_SIZEOF);
+    }
+    for (u32 i = 0; i < rec->buffer_count; ++i) {
+        const ScreenRecord::Buffer& buffer = rec->buffers[i];
+        graphics_->free_dbuf_info(buffer.dbi);
+        exec_->free_mem(buffer.sb, ndk::ScreenBuffer_SIZEOF);
+        if (buffer.owned) {
+            graphics_->free_bitmap(buffer.bitmap);
+        }
+    }
+    rec->buffer_count = 0;
+    if (rec->orphan != 0) {
+        graphics_->free_bitmap(rec->orphan);
+        rec->orphan = 0;
     }
     graphics_->clear_vp_mode_id(screen + ndk::sc_ViewPort);
     // Those waiting for the Layer_Info go on without it.
@@ -8579,7 +8625,7 @@ void Intuition::draw_menu_overlay(Bus& b, raster::Bitmap& bitmap, const Rect& cl
     }
     m.bar_height = srec->metrics.bar_height();
     m.metrics = window_metrics(menu_.window);
-    m.bitmap_addr = srec->addr + ndk::sc_BitMap;
+    m.bitmap_addr = srec->shown;
     m.pens = screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth));
     chrome::draw_menu(*graphics_, b, bitmap, clip, m);
 }
@@ -9239,6 +9285,123 @@ bool Intuition::screen_in_use(u32 screen) const {
             (pressed_gadget_screen_ == screen || on(pressed_gadget_window_))) ||
            (custom_.gadget != 0 && on(custom_.window)) || icon_drag_.screen == screen ||
            drag_box_.screen == screen;
+}
+
+// A buffer of the screen's own bitmap with SB_SCREEN_BITMAP; of the bitmap
+// given, for a screen whose bitmap the program made; otherwise of a new
+// bitmap like the shown one, a copy of it with SB_COPY_BITMAP.
+u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || machine_ == nullptr ||
+        rec->buffer_count == ScreenRecord::kMaxBuffers) {
+        return 0;
+    }
+    const raster::AccelGuard accel;
+    ScreenRecord::Buffer buffer{};
+    if ((flags & ndk::SB_SCREEN_BITMAP) != 0) {
+        buffer.bitmap = rec->shown;
+    } else if (bitmap != 0) {
+        buffer.bitmap = bitmap;
+    } else {
+        buffer.bitmap = graphics_->alloc_bitmap(rec->width, rec->height, rec->depth,
+                                                ndk::BMF_CLEAR | ndk::BMF_DISPLAYABLE,
+                                                rec->shown);
+        buffer.owned = true;
+    }
+    if (buffer.bitmap == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    if (buffer.owned && (flags & ndk::SB_COPY_BITMAP) != 0) {
+        raster::Bitmap from{};
+        raster::Bitmap to{};
+        if (raster::load_bitmap(b, rec->shown, from) &&
+            raster::load_bitmap(b, buffer.bitmap, to)) {
+            raster::copy_rect(b, from, 0, 0, to, 0, 0, static_cast<i32>(rec->width),
+                              static_cast<i32>(rec->height));
+            raster::cpu_access(to);
+        }
+    }
+    buffer.dbi = graphics_->alloc_dbuf_info(screen + ndk::sc_ViewPort);
+    buffer.sb = buffer.dbi != 0 ? exec_->alloc_mem(ndk::ScreenBuffer_SIZEOF,
+                                                   ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR)
+                                : 0;
+    if (buffer.sb == 0) {
+        graphics_->free_dbuf_info(buffer.dbi);
+        if (buffer.owned) {
+            graphics_->free_bitmap(buffer.bitmap);
+        }
+        return 0;
+    }
+    b.w32(buffer.sb + ndk::sb_BitMap, buffer.bitmap);
+    b.w32(buffer.sb + ndk::sb_DBufInfo, buffer.dbi);
+    rec->buffers[rec->buffer_count++] = buffer;
+    return buffer.sb;
+}
+
+void Intuition::release_buffer(ScreenRecord& rec, const ScreenRecord::Buffer& buffer) {
+    graphics_->free_dbuf_info(buffer.dbi);
+    exec_->free_mem(buffer.sb, ndk::ScreenBuffer_SIZEOF);
+    if (!buffer.owned) {
+        return;
+    }
+    if (buffer.bitmap == rec.shown) {
+        rec.orphan = buffer.bitmap;
+    } else {
+        graphics_->free_bitmap(buffer.bitmap);
+    }
+}
+
+void Intuition::free_screen_buffer(u32 screen, u32 sb) {
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || sb == 0) {
+        return;
+    }
+    for (u32 i = 0; i < rec->buffer_count; ++i) {
+        if (rec->buffers[i].sb == sb) {
+            const ScreenRecord::Buffer buffer = rec->buffers[i];
+            rec->buffers[i] = rec->buffers[--rec->buffer_count];
+            release_buffer(*rec, buffer);
+            return;
+        }
+    }
+}
+
+// Fails while the user works with the screen's menus or gadgets: they are
+// drawn into the bitmap shown.
+bool Intuition::change_screen_buffer(u32 screen, u32 sb) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || sb == 0 || screen_in_use(screen)) {
+        return false;
+    }
+    for (u32 i = 0; i < rec->buffer_count; ++i) {
+        if (rec->buffers[i].sb == sb) {
+            const u32 bitmap = rec->buffers[i].bitmap;
+            const u32 dbi = rec->buffers[i].dbi;
+            graphics_->change_vp_bitmap(screen + ndk::sc_ViewPort, bitmap, dbi);
+            return true;
+        }
+    }
+    return false;
+}
+
+// A screen's ViewPort shows another bitmap: the display shows it at once,
+// and compose takes it as it finds it.
+void Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
+    Intuition& self = *static_cast<Intuition*>(ctx);
+    ScreenRecord* rec = self.screen_records_.find_if(
+        [vp](const ScreenRecord& r) { return r.addr + ndk::sc_ViewPort == vp; });
+    if (rec == nullptr || bitmap == rec->shown) {
+        return;
+    }
+    rec->shown = bitmap;
+    rec->retake = true;
+    self.publish_view();
+    self.refresh_screen(rec->addr);
+    if (rec->orphan != 0 && rec->orphan != bitmap) {
+        self.graphics_->free_bitmap(rec->orphan);
+        rec->orphan = 0;
+    }
 }
 
 void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8 released,

@@ -775,6 +775,62 @@ void dragging_a_title_bar_moves_its_screen() {
     CHECK_EQ(r.get16(second + sc_TopEdge), 0u);
 }
 
+u32 alloc_buffer(GfxRig& r, u32 screen, u32 flags) {
+    r.cpu().a[0] = screen;
+    r.cpu().a[1] = 0;
+    r.cpu().d[0] = flags;
+    return r.result(Base::Intuition, intuition_lvo::AllocScreenBuffer);
+}
+
+// A copy buffer holds the screen as it was; the one ChangeScreenBuffer
+// installs is in the RasInfo and on the display; freeing the buffers and
+// closing the screen gives every byte back.
+void screen_buffers_swap_the_shown_bitmap() {
+    GfxRig r;
+    const u32 before = heap_capacity(r);
+    put_new_screen(r, kNewScreen, 320, 200, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    const u32 own = alloc_buffer(r, screen, SB_SCREEN_BITMAP);
+    const u32 copy = alloc_buffer(r, screen, SB_COPY_BITMAP);
+    CHECK(own != 0 && copy != 0);
+    CHECK_EQ(r.get32(own + sb_BitMap), screen + sc_BitMap);
+    const u32 bitmap = r.get32(copy + sb_BitMap);
+    CHECK(bitmap != screen + sc_BitMap);
+    CHECK_EQ(r.get8(bitmap + bm_Depth), 2u);
+    CHECK(r.get32(copy + sb_DBufInfo) != 0);
+    CHECK_EQ(r.get8(r.get32(bitmap + bm_Planes) + 3 * 40),
+             r.get8(r.get32(screen + sc_BitMap + bm_Planes) + 3 * 40));
+    r.cpu().a[0] = screen;
+    r.cpu().a[1] = copy;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ChangeScreenBuffer), 1u);
+    CHECK_EQ(r.get32(r.get32(screen + sc_ViewPort + vp_RasInfo) + ri_BitMap), bitmap);
+    CHECK_EQ(r.display.shown[0].bitmap, bitmap);
+    for (const u32 sb : {own, copy}) {
+        r.cpu().a[0] = screen;
+        r.cpu().a[1] = sb;
+        r.call(Base::Intuition, intuition_lvo::FreeScreenBuffer);
+    }
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+    CHECK_EQ(heap_capacity(r), before);
+}
+
+// No swap while the user drags the screen: ChangeScreenBuffer says 0.
+void change_screen_buffer_waits_for_a_drag_to_end() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    const u32 copy = alloc_buffer(r, screen, SB_COPY_BITMAP);
+    r.intuition.pointer_event(100, 3, kMouseLeft, kMouseLeft, 0, false);
+    r.cpu().a[0] = screen;
+    r.cpu().a[1] = copy;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ChangeScreenBuffer), 0u);
+    r.intuition.pointer_event(100, 3, 0, 0, kMouseLeft, false);
+    r.cpu().a[0] = screen;
+    r.cpu().a[1] = copy;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ChangeScreenBuffer), 1u);
+}
+
 void open_screen_taglist_reads_sa_tags() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -13942,6 +13998,8 @@ int main() {
     a_click_above_a_moved_screen_reaches_the_screen_behind();
     the_depth_gadget_of_a_screen_behind_brings_it_forward();
     dragging_a_title_bar_moves_its_screen();
+    screen_buffers_swap_the_shown_bitmap();
+    change_screen_buffer_waits_for_a_drag_to_end();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();
     open_screen_ignores_the_rest_of_a_truncated_mode_id();

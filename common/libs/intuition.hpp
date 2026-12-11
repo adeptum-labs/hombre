@@ -930,6 +930,20 @@ private:
         bool pub_private = false;
         // The task that opened it went while visitors held it open.
         bool orphaned = false;
+        // The ScreenBuffers of the screen: the bitmap each installs, its
+        // DBufInfo, and whether AllocScreenBuffer made the bitmap. A bitmap
+        // FreeScreenBuffer left while it was shown waits in orphan until
+        // the screen shows another or closes.
+        struct Buffer {
+            u32 sb = 0;
+            u32 bitmap = 0;
+            u32 dbi = 0;
+            bool owned = false;
+        };
+        static constexpr u32 kMaxBuffers = 8;
+        Buffer buffers[kMaxBuffers]{};
+        u32 buffer_count = 0;
+        u32 orphan = 0;
     };
 
     // What a window owns, with its place in the screen's window list.
@@ -1444,6 +1458,11 @@ private:
     // Whether the user works with the screen's menus or gadgets, or drags
     // something on it.
     bool screen_in_use(u32 screen) const;
+    u32 alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags);
+    void free_screen_buffer(u32 screen, u32 sb);
+    bool change_screen_buffer(u32 screen, u32 sb);
+    void release_buffer(ScreenRecord& rec, const ScreenRecord::Buffer& buffer);
+    static void on_vp_bitmap(void* ctx, u32 vp, u32 bitmap);
     void route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8 released, bool moved);
     bool menu_strip_ready(native::Bus& b) const;
     bool enter_menu_mode(native::Bus& b, i32 x, i32 y);
