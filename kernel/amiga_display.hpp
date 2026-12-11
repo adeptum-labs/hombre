@@ -459,6 +459,9 @@ private:
         }
         const Rect dirty = pointer_dirty(old_x, old_y, pointer_x_, pointer_y_);
         if (screen == applied_screen_ && !simple(applied_layout_)) {
+            if (covered_ || chipset_) {
+                return;
+            }
             native::Bus b(m);
             // Moves the pointer's place before its old and new rows are drawn.
             cover_to(u64{box_x_} + box_width_, u64{box_y_} + box_height_);
@@ -619,6 +622,10 @@ private:
                       background);
             fill_host(left, screen_bottom > rows_top ? screen_bottom : rows_top, right,
                       rows_bottom, background);
+        }
+        if (covered_) {
+            // Covered on the way, as by an interrupt: nothing more is drawn.
+            return;
         }
         fill_host(left, top, right, uncovered < bottom ? uncovered : bottom, background);
     }

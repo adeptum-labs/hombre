@@ -842,6 +842,34 @@ void a_screen_moved_down_shows_the_screen_behind_above_it() {
     CHECK(fb.guards_intact());
 }
 
+// While covered, moving or showing the pointer over a moved screen draws
+// nothing, not even the background above the screens.
+void the_pointer_over_moved_screens_draws_nothing_while_covered() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    guest.set_all_pixels(2);
+    guest.add_screen(kScreen2, kPlanes2, 3, 100);
+    Machine& m = guest.machine();
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    DisplayState state = two_screens(200);
+    display.follow_pointer_shape(state);
+    refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(10, 10), 0x006688BBu);
+
+    display.set_covered(true);
+    const std::vector<u8> covered = fb.snapshot();
+    display.set_pointer_visible(m, kScreen, true);
+    display.move_pointer(m, kScreen, 5, 5);
+    display.move_pointer(m, kScreen, 300, 150);
+    CHECK(fb.snapshot() == covered);
+    CHECK(!display.drawing());
+    display.set_covered(false);
+    refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(10, 300), 0x00AAAAAAu);
+    CHECK(fb.guards_intact());
+}
+
 // A write into a moved front screen's planes is drawn by the watch on the
 // host rows of its band, not at the top.
 void the_watch_follows_a_moved_front_screen() {
@@ -2048,6 +2076,7 @@ int main() {
     the_chip_set_display_matches_a_pixel_by_pixel_drawing();
     the_watch_needs_a_copy_and_the_screen_drawn();
     a_screen_moved_down_shows_the_screen_behind_above_it();
+    the_pointer_over_moved_screens_draws_nothing_while_covered();
     the_watch_follows_a_moved_front_screen();
     a_deep_screen_moved_down_leaves_black_above_it();
     adapter_switches_to_the_deep_screen_size_and_back();
