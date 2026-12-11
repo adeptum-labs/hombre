@@ -1882,16 +1882,23 @@ struct IntuitionNatives {
         if (rec == nullptr || (!rec->draggable && (flags & ndk::SPOS_FORCEDRAG) == 0)) {
             return;
         }
-        const i32 y1 = static_cast<i32>(m.cpu.d[2]);
-        const i32 y2 = static_cast<i32>(m.cpu.d[4]);
-        i32 top = rec->top + y1;
+        // The guest's LONGs may be anything: the sums are made wide and
+        // the top clamped before it is used.
+        const i64 y1 = static_cast<i32>(m.cpu.d[2]);
+        const i64 y2 = static_cast<i32>(m.cpu.d[4]);
+        using Kind = Intuition::Change::Kind;
+        Kind kind = Kind::ScreenMove;
+        i64 top = y1;
         if ((flags & ndk::SPOS_ABSOLUTE) != 0) {
             top = y1;
         } else if ((flags & ndk::SPOS_MAKEVISIBLE) != 0) {
-            const i32 view_height = static_cast<i32>(in.view_of(*rec).height);
-            top = std::max(std::min(rec->top, view_height - 1 - y2), -y1);
+            const i64 view_height = in.view_of(*rec).height;
+            top = std::max(std::min<i64>(rec->top, view_height - 1 - y2), -y1);
+        } else {
+            kind = Kind::ScreenMoveBy;
         }
-        in.ask_change(Intuition::Change{Intuition::Change::Kind::ScreenMove, m.cpu.a[0], 0, top});
+        top = std::clamp<i64>(top, -0x8000'0000LL, 0x7FFF'FFFF);
+        in.ask_change(Intuition::Change{kind, m.cpu.a[0], 0, static_cast<i32>(top)});
     }
 
     // ScreenDepth(screen A0, flags D0, reserved A1): to the back with
@@ -5834,10 +5841,12 @@ void Intuition::screen_to_front_body(u32 screen) {
 }
 
 // body of: MoveScreen move_screen
+// The rows to move by go with the change, which adds them to the top the
+// screen has when it is made.
 void Intuition::move_screen_body(u32 screen, i32, i32 dy) {
     const ScreenRecord* rec = find_screen_record(screen);
     if (rec != nullptr && rec->draggable) {
-        ask_change(Change{Change::Kind::ScreenMove, screen, 0, rec->top + dy});
+        ask_change(Change{Change::Kind::ScreenMoveBy, screen, 0, dy});
     }
 }
 
@@ -5871,13 +5880,14 @@ void Intuition::screen_to_back_now(u32 screen) {
     refresh_screen(front_);
 }
 
-void Intuition::move_screen_now(u32 screen, i32 top) {
+void Intuition::move_screen_now(u32 screen, i32 top, bool by) {
     ScreenRecord* rec = find_screen_record(screen);
     if (rec == nullptr) {
         return;
     }
     const i32 before = rec->top;
-    place_screen(*rec, top);
+    const i64 wanted = by ? i64{before} + top : i64{top};
+    place_screen(*rec, static_cast<i32>(std::clamp<i64>(wanted, -0x8000'0000LL, 0x7FFF'FFFF)));
     if (rec->top == before) {
         return;
     }
@@ -8995,7 +9005,7 @@ bool Intuition::must_follow(const Change& later, const Change& earlier) const {
     }
     const auto screen_depth = [](const Change& c) {
         return c.kind == Change::Kind::ScreenToFront || c.kind == Change::Kind::ScreenToBack ||
-               c.kind == Change::Kind::ScreenMove;
+               c.kind == Change::Kind::ScreenMove || c.kind == Change::Kind::ScreenMoveBy;
     };
     if (screen_depth(later)) {
         return screen_depth(earlier);
@@ -9147,6 +9157,7 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
     case Change::Kind::ScreenToFront:
     case Change::Kind::ScreenToBack:
     case Change::Kind::ScreenMove:
+    case Change::Kind::ScreenMoveBy:
         if (!take_locks(*exec_, locks, wait,
                         [&](LockSet& set) { set.add(ibase_lock_); })) {
             return false;
@@ -9284,7 +9295,8 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
         screen_to_back_now(target);
         break;
     case Change::Kind::ScreenMove:
-        move_screen_now(target, change.top);
+    case Change::Kind::ScreenMoveBy:
+        move_screen_now(target, change.top, change.kind == Change::Kind::ScreenMoveBy);
         break;
     case Change::Kind::Activate:
         activate_window_now(target);

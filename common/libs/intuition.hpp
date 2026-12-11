@@ -1137,7 +1137,9 @@ private:
             WindowToBack,
             ScreenToFront,
             ScreenToBack,
+            // A screen to row top, or by top rows.
             ScreenMove,
+            ScreenMoveBy,
             Activate,
             CloseWindow,
             CloseScreen,
@@ -1256,7 +1258,7 @@ private:
     void screen_to_front_now(u32 screen);
     void screen_to_back_now(u32 screen);
     void move_screen_body(u32 screen, i32 dx, i32 dy);
-    void move_screen_now(u32 screen, i32 top);
+    void move_screen_now(u32 screen, i32 top, bool by);
 
     struct ViewSize {
         u32 width;

@@ -695,6 +695,56 @@ void screen_position_moves_a_fixed_screen_only_when_forced() {
     CHECK_EQ(r.get16(screen + sc_TopEdge), 30u);
 }
 
+// Relative moves left for later while another task holds IntuitionBase
+// add up when they are made.
+void relative_screen_moves_left_for_later_add_up() {
+    GfxRig r;
+    constexpr u32 holder = kData + 0x900;
+    constexpr u32 mover = kData + 0x980;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    r.exec.set_this_task(holder);
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::LockIBase), 0u);
+    r.exec.set_this_task(mover);
+    for (u32 i = 0; i < 100; ++i) {
+        move(r, screen, 1);
+    }
+    CHECK_EQ(r.get16(screen + sc_TopEdge), 0u);
+    r.exec.set_this_task(holder);
+    r.cpu().a[0] = 0;
+    r.call(Base::Intuition, intuition_lvo::UnlockIBase);
+    r.intuition.run_input();
+    CHECK_EQ(r.get16(screen + sc_TopEdge), 100u);
+}
+
+// ScreenPosition takes any LONG: the extremes move the screen as far as
+// it may, without overflowing.
+void screen_position_takes_the_extreme_longs() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    const u32 lowest = static_cast<u32>(400 - chrome::Metrics{}.bar_height() - 1);
+    const auto position = [&](u32 flags, u32 y1, u32 y2) {
+        r.cpu().a[0] = screen;
+        r.cpu().d[0] = flags;
+        r.cpu().d[1] = 0;
+        r.cpu().d[2] = y1;
+        r.cpu().d[3] = 0;
+        r.cpu().d[4] = y2;
+        r.call(Base::Intuition, intuition_lvo::ScreenPosition);
+        return r.get16(screen + sc_TopEdge);
+    };
+    position(SPOS_ABSOLUTE, 50, 0);
+    CHECK_EQ(position(SPOS_RELATIVE, 0x7FFFFFFFu, 0), lowest);
+    CHECK_EQ(position(SPOS_RELATIVE, 0x7FFFFFFFu, 0), lowest);
+    CHECK_EQ(position(SPOS_RELATIVE, 0x80000000u, 0), 0u);
+    CHECK_EQ(position(SPOS_RELATIVE, 0x80000000u, 0), 0u);
+    CHECK_EQ(position(SPOS_ABSOLUTE, 0x7FFFFFFFu, 0), lowest);
+    CHECK_EQ(position(SPOS_ABSOLUTE, 0x80000000u, 0), 0u);
+    CHECK_EQ(position(SPOS_MAKEVISIBLE, 0x80000000u, 0x80000000u), lowest);
+    CHECK_EQ(position(SPOS_MAKEVISIBLE, 0x7FFFFFFFu, 0x7FFFFFFFu), 0u);
+}
+
 // ScreenDepth orders a screen; WBenchToFront and WBenchToBack order the
 // default screen and say 0 without one.
 void screen_depth_and_wbench_calls_order_the_screens() {
@@ -14066,6 +14116,8 @@ int main() {
     top_edge_places_a_new_screen();
     move_screen_moves_as_far_as_it_may();
     screen_position_moves_a_fixed_screen_only_when_forced();
+    relative_screen_moves_left_for_later_add_up();
+    screen_position_takes_the_extreme_longs();
     screen_depth_and_wbench_calls_order_the_screens();
     a_click_above_a_moved_screen_reaches_the_screen_behind();
     the_depth_gadget_of_a_screen_behind_brings_it_forward();
