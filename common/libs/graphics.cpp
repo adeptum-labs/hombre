@@ -198,14 +198,14 @@ Rect unite(Rect a, const Rect& b) {
     return a;
 }
 
-// Tells the display about a change in the front screen's bitmap, and the
+// Tells the display about a change in a shown screen's bitmap, and the
 // damage sink about a change in any bitmap.
 void report(const DisplayState* display, Machine& m, const View& v, const Rect& changed) {
     if (display == nullptr || changed.x1 < changed.x0) {
         return;
     }
-    if (display->front_screen != 0 && v.bitmap_addr == display->front_screen + ndk::sc_BitMap &&
-        display->sink.refresh != nullptr) {
+    const u32 shown = screen_showing(*display, v.bitmap_addr);
+    if (shown != 0 && display->sink.refresh != nullptr) {
         // The display reads the screen's pixels, so the accelerator must be
         // done with them first. A report of only a bitmap address has no
         // loaded View to say whether they are in video memory.
@@ -214,7 +214,7 @@ void report(const DisplayState* display, Machine& m, const View& v, const Rect& 
         } else {
             raster::wait_accel();
         }
-        display->sink.refresh(display->sink.ctx, m, display->front_screen, changed);
+        display->sink.refresh(display->sink.ctx, m, shown, changed);
     }
     if (display->damage.damaged != nullptr) {
         display->damage.damaged(display->damage.ctx, m, v.bitmap_addr, changed);

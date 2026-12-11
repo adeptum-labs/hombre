@@ -604,6 +604,43 @@ void open_screen_makes_it_front_and_refreshes_the_whole_screen() {
     CHECK(refreshed(r, screen, 0, 0, 639, 399));
 }
 
+// Every screen has a RasInfo with its bitmap, and the display is told which
+// screens it shows: the front one alone while it is at the top.
+void screens_publish_their_view() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(first != 0 && second != 0);
+    const u32 ras_info = r.get32(second + sc_ViewPort + vp_RasInfo);
+    CHECK(ras_info != 0);
+    CHECK_EQ(r.get32(ras_info + ri_BitMap), second + sc_BitMap);
+    CHECK_EQ(r.display.shown_count, 1u);
+    CHECK_EQ(r.display.shown[0].screen, second);
+    CHECK_EQ(r.display.shown[0].bitmap, second + sc_BitMap);
+    CHECK_EQ(u32{r.display.shown[0].view_width}, 640u);
+    CHECK_EQ(u32{r.display.shown[0].view_height}, 400u);
+}
+
+// A NewScreen's TopEdge places the screen, and the one behind shows above
+// it; closing the front one leaves the other alone at the top.
+void top_edge_places_a_new_screen() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    r.put16(kNewScreen + ns_TopEdge, 100);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK_EQ(r.get16(second + sc_TopEdge), 100u);
+    CHECK_EQ(r.get16(second + sc_ViewPort + vp_DyOffset), 100u);
+    CHECK_EQ(r.display.shown_count, 2u);
+    CHECK_EQ(u32{r.display.shown[0].top}, 100u);
+    CHECK_EQ(r.display.shown[1].screen, first);
+    r.cpu().a[0] = second;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+    CHECK_EQ(r.display.shown_count, 1u);
+    CHECK_EQ(r.display.shown[0].screen, first);
+}
+
 void open_screen_taglist_reads_sa_tags() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -13763,6 +13800,8 @@ int main() {
     screen_depth_gadget_release_outside_does_nothing();
     quiet_screen_has_no_depth_gadget();
     open_screen_makes_it_front_and_refreshes_the_whole_screen();
+    screens_publish_their_view();
+    top_edge_places_a_new_screen();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();
     open_screen_ignores_the_rest_of_a_truncated_mode_id();

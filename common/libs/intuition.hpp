@@ -876,6 +876,18 @@ private:
         u32 depth = 0;
         u32 mode_id = kInvalidModeId;
         bool quiet = false;  // the screen shows no title bar of Intuition's
+        // Where the screen shows: LeftEdge, always 0, and TopEdge in rows of
+        // its view; whether the user may drag it.
+        i32 left = 0;
+        i32 top = 0;
+        bool draggable = true;
+        // The RasInfo its ViewPort points to.
+        u32 ras_info = 0;
+        // The bitmap shown: the screen's own until ChangeScreenBuffer
+        // installs another. With retake, compose first takes what it holds
+        // as the backdrop.
+        u32 shown = 0;
+        bool retake = false;
         Surface surface{};
         // The 256 colours of a deep screen's pens, kept by graphics.
         const u32* palette = nullptr;
@@ -1210,6 +1222,23 @@ private:
     void window_to_back_now(u32 window);
     void screen_to_front_now(u32 screen);
     void screen_to_back_now(u32 screen);
+
+    struct ViewSize {
+        u32 width;
+        u32 height;
+    };
+    // The view a screen shows in: its mode's nominal size grown to the
+    // screen's, the front screen's for the front screen and a deep one.
+    ViewSize view_of(const ScreenRecord& rec) const;
+    // TopEdge within what the view allows: at the top at the highest, and
+    // at the lowest with the title bar still on the view, or one row of a
+    // screen without one.
+    i32 clamp_top(const ScreenRecord& rec, i32 top) const;
+    // Puts the screen at row top of its view, as far as it may go.
+    void place_screen(ScreenRecord& rec, i32 top);
+    // Tells the display which screens it shows and where.
+    void publish_view();
+
     void activate_window_now(u32 window);
     void refresh_window_frame_now(u32 window);
     // The colours the screen's DrawInfo pens have, in DrawInfo's order.

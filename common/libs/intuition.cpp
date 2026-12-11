@@ -36,6 +36,7 @@
 #include "keymap_library.hpp"
 #include "lock_set.hpp"
 #include "raster.hpp"
+#include "screen_stack.hpp"
 #include "sysimage.hpp"
 #include "tags.hpp"
 #include "utility.hpp"
@@ -304,6 +305,7 @@ struct OpenArgs {
     bool sys_font_given = false;
     u32 sys_font = 0;
     bool quiet = false;  // SCREENQUIET or SA_Quiet
+    bool draggable = true;  // SA_Draggable
 };
 
 // A NewScreen's view mode with the extended bit is half of a 32 bit mode ID,
@@ -381,6 +383,9 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
         break;
     case ndk::SA_Quiet:
         a.quiet = data != 0;
+        break;
+    case ndk::SA_Draggable:
+        a.draggable = data != 0;
         break;
     default:
         break;
@@ -2842,6 +2847,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     menu_locked_ = false;
     command_down_ = kNoCommandKey;
     display.front_screen = 0;
+    display.shown_count = 0;
     set_front_mode(display, kInvalidModeId);
     display.palette_dirty = false;
     screens_.clear();
@@ -3393,6 +3399,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     if (display_->front_screen == screen) {
         show_front_mode(mode->id);
     }
+    publish_view();
     if (rec.draw_info != 0) {
         // The pens that fit the new depth, as a DrawInfo made now would have.
         const u16* pens = pen_prefs_for(depth);
@@ -4393,7 +4400,7 @@ void Intuition::compose(u32 screen, Rect r) {
     if (b.ok()) {
         keep_composed(b, *srec, dst, r);
     }
-    if (b.ok() && display_ != nullptr && display_->front_screen == screen &&
+    if (b.ok() && display_ != nullptr && display_shows(*display_, screen) &&
         display_->sink.refresh != nullptr) {
         display_->sink.refresh(display_->sink.ctx, *machine_, screen, r);
     }
@@ -5030,6 +5037,75 @@ void Intuition::lock_for_patch(LockSet& locks, Collect collect) {
     }
 }
 
+Intuition::ViewSize Intuition::view_of(const ScreenRecord& rec) const {
+    if (display_ != nullptr && (rec.addr == front_ || rec.surface.deep)) {
+        return ViewSize{display_->mode_width, display_->mode_height};
+    }
+    const display_modes::Mode* mode = display_modes::find(rec.mode_id);
+    const u32 width = mode != nullptr ? mode->width : 640;
+    const u32 height = mode != nullptr ? mode->height : 400;
+    return ViewSize{std::max(width, rec.width), std::max(height, rec.height)};
+}
+
+i32 Intuition::clamp_top(const ScreenRecord& rec, i32 top) const {
+    const i32 keep = rec.quiet ? 1 : rec.metrics.bar_height() + 1;
+    const i32 lowest = std::max(0, static_cast<i32>(view_of(rec).height) - keep);
+    return std::clamp(top, 0, lowest);
+}
+
+void Intuition::place_screen(ScreenRecord& rec, i32 top) {
+    rec.left = 0;
+    rec.top = clamp_top(rec, top);
+    Bus b(*machine_);
+    const u32 vp = rec.addr + ndk::sc_ViewPort;
+    b.w16(rec.addr + ndk::sc_LeftEdge, 0);
+    b.w16(rec.addr + ndk::sc_TopEdge, static_cast<u32>(rec.top));
+    b.w16(vp + ndk::vp_DxOffset, 0);
+    b.w16(vp + ndk::vp_DyOffset, static_cast<u32>(rec.top));
+}
+
+// A screen of the other kind than the front one, planar or deep, is not
+// shown, nor one wholly behind those in front of it.
+void Intuition::publish_view() {
+    if (display_ == nullptr) {
+        return;
+    }
+    ShownScreen list[DisplayState::kMaxShownScreens]{};
+    u32 count = 0;
+    const ScreenRecord* front = front_ != 0 ? find_screen_record(front_) : nullptr;
+    if (front != nullptr) {
+        screen_stack::Stacked stacked[DisplayState::kMaxShownScreens]{};
+        const u32 rows = std::max<u32>(display_->mode_height, 1);
+        for (const u32 screen : screens_) {
+            if (count == DisplayState::kMaxShownScreens) {
+                break;
+            }
+            const ScreenRecord* rec = find_screen_record(screen);
+            if (rec == nullptr || rec->surface.deep != front->surface.deep) {
+                continue;
+            }
+            const ViewSize view = view_of(*rec);
+            stacked[count] = screen_stack::Stacked{static_cast<u32>(rec->top),
+                                                   std::max<u32>(view.height, 1)};
+            if (screen != front_ && screen_stack::band_of(stacked, count, rows).empty()) {
+                continue;
+            }
+            list[count] = ShownScreen{screen,
+                                      rec->shown,
+                                      static_cast<u16>(rec->top),
+                                      static_cast<u16>(view.width),
+                                      static_cast<u16>(view.height),
+                                      rec->surface.deep,
+                                      rec->surface.fmt};
+            ++count;
+        }
+    }
+    __atomic_fetch_add(&display_->shown_serial, 1, __ATOMIC_ACQ_REL);
+    std::copy(std::begin(list), std::end(list), display_->shown);
+    display_->shown_count = count;
+    __atomic_fetch_add(&display_->shown_serial, 1, __ATOMIC_ACQ_REL);
+}
+
 u32 Intuition::open_screen(u32 new_screen, u32 tags) {
     const FunctionSlot& s = slots_[slot_of(intuition_lvo::OpenScreenTagList)];
     if (exec_ != nullptr && exec_->patched(s)) {
@@ -5123,9 +5199,13 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     u32 title = 0;
     u32 title_bytes = 0;
     u32 font_attr = 0;
+    u32 ras_info = 0;
     auto fail = [&](const char* problem = "intuition: no memory for a screen") -> u32 {
         if (font_attr != 0) {
             exec_->free_mem(font_attr, kScreenFontAttrBytes);
+        }
+        if (ras_info != 0) {
+            exec_->free_mem(ras_info, ndk::RasInfo_SIZEOF);
         }
         if (title != 0) {
             exec_->free_mem(title, title_bytes);
@@ -5177,12 +5257,14 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (font_attr == 0) {
         return fail();
     }
+    ras_info = exec_->alloc_mem(ndk::RasInfo_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (ras_info == 0) {
+        return fail();
+    }
 
     const u32 bitmap = screen + ndk::sc_BitMap;
     const u32 rp = screen + ndk::sc_RastPort;
     const u32 vp = screen + ndk::sc_ViewPort;
-    b.w16(screen + ndk::sc_LeftEdge, a.left);
-    b.w16(screen + ndk::sc_TopEdge, a.top);
     b.w8(screen + ndk::sc_WBorTop, chrome::kWBorTop);
     b.w8(screen + ndk::sc_WBorLeft, chrome::kBorderLeft);
     b.w8(screen + ndk::sc_WBorRight, chrome::kBorderRight);
@@ -5207,6 +5289,8 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     b.w32(backdrop_rp + ndk::rp_BitMap, backdrop_bitmap);
 
     b.w32(vp + ndk::vp_ColorMap, map);
+    b.w32(ras_info + ndk::ri_BitMap, bitmap);
+    b.w32(vp + ndk::vp_RasInfo, ras_info);
     b.w8(map + ndk::cm_Flags, 0);
     b.w8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
     b.w32(map + ndk::cm_vp, vp);
@@ -5253,6 +5337,10 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->depth = a.depth;
     rec->mode_id = mode->id;
     rec->quiet = a.quiet;
+    rec->draggable = a.draggable;
+    rec->ras_info = ras_info;
+    rec->shown = bitmap;
+    rec->retake = false;
     rec->surface = surface;
     rec->palette = palette;
     record_chrome_pens(*rec);
@@ -5269,6 +5357,8 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     const bool preferred = a.sys_font_given && a.sys_font == 1;
     set_screen_font(*rec, preferred ? screen_font_attr() : a.sys_font_given ? 0 : a.font,
                     !preferred);
+    place_screen(*rec, static_cast<i16>(a.top));
+    publish_view();
 
     const i32 right = static_cast<i32>(a.width) - 1;
     const i32 bottom = static_cast<i32>(a.height) - 1;
@@ -5323,6 +5413,7 @@ bool Intuition::close_screen_body(u32 screen) {
         return false;
     }
     const bool was_front = at == screens_.begin();
+    const bool was_shown = display_shows(*display_, screen);
     const u32 width = rec->width;
     const u32 height = rec->height;
 
@@ -5377,6 +5468,9 @@ bool Intuition::close_screen_body(u32 screen) {
     if (rec->draw_info != 0) {
         exec_->free_mem(rec->draw_info, kDrawInfoBytes);
     }
+    if (rec->ras_info != 0) {
+        exec_->free_mem(rec->ras_info, ndk::RasInfo_SIZEOF);
+    }
     graphics_->clear_vp_mode_id(screen + ndk::sc_ViewPort);
     // Those waiting for the Layer_Info go on without it.
     exec_->unwatch_semaphore(screen + ndk::sc_LayerInfo + ndk::li_Lock);
@@ -5391,12 +5485,18 @@ bool Intuition::close_screen_body(u32 screen) {
         front_ = screens_.empty() ? 0 : screens_.front();
         display_->front_screen = front_;
         show_front_mode(screen_mode_id(front_));
+        publish_view();
         display_->palette_dirty = false;
         sync_base();
         if (front_ != 0) {
             refresh_screen(front_);
         } else {
             refresh_full(*display_, *machine_, 0, width, height);
+        }
+    } else {
+        publish_view();
+        if (was_shown && front_ != 0) {
+            refresh_screen(front_);
         }
     }
     return true;
@@ -5428,6 +5528,7 @@ void Intuition::screen_to_front_now(u32 screen) {
     show_front_mode(screen_mode_id(screen));
     display_->palette_dirty = false;
     write_links();
+    publish_view();
     refresh_screen(screen);
 }
 
@@ -5442,6 +5543,7 @@ void Intuition::screen_to_back_now(u32 screen) {
     show_front_mode(screen_mode_id(front_));
     display_->palette_dirty = false;
     write_links();
+    publish_view();
     refresh_screen(front_);
 }
 
@@ -10080,11 +10182,11 @@ void Intuition::report_image_damage(const raster::RastPortView& view, const Rect
     if (display_ == nullptr || rect.x1 < rect.x0 || rect.y1 < rect.y0) {
         return;
     }
-    if (display_->front_screen != 0 &&
-        view.bitmap_addr == display_->front_screen + ndk::sc_BitMap) {
+    const u32 shown = screen_showing(*display_, view.bitmap_addr);
+    if (shown != 0) {
         raster::cpu_access(view.bitmap);
         if (display_->sink.refresh != nullptr) {
-            display_->sink.refresh(display_->sink.ctx, *machine_, display_->front_screen, rect);
+            display_->sink.refresh(display_->sink.ctx, *machine_, shown, rect);
         }
         return;
     }
