@@ -95,6 +95,11 @@
 # after the run. --boot-usb-file <file> copies <file> instead of the boot
 # image.
 #
+# --boot-usb-ehci boots the boot image the same way from a stick on an
+# Intel ICH9 USB 2.0 controller with its three UHCI companions, as a PC of
+# that age has them, and implies no USB keyboard: the firmware drives the
+# stick through that controller before the kernel takes it over.
+#
 # --after <marker> counts the markers only where they show up after the
 # first line that holds <marker>: --after "warm: restart" checks what the
 # kernel logs once more after a restart. Given again, each one is looked
@@ -127,7 +132,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--boot-usb | --boot-usb-file <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -162,6 +167,7 @@ usb_storage_ehci=
 usb_ehci=false
 boot_usb=false
 boot_usb_file=
+boot_usb_ehci=false
 net=false
 net_echo=false
 hmp_markers=()
@@ -228,6 +234,10 @@ while [[ ${1:-} == --* ]]; do
         --boot-usb)
             usb_kbd=true
             boot_usb=true
+            ;;
+        --boot-usb-ehci)
+            boot_usb=true
+            boot_usb_ehci=true
             ;;
         --boot-usb-file)
             [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
@@ -326,7 +336,7 @@ if [[ -n $image_override ]]; then
     image_name=$image_override
 fi
 
-if [[ $keys_want_usb == true && -z $usb_storage_ehci ]]; then
+if [[ $keys_want_usb == true && -z $usb_storage_ehci && $boot_usb_ehci == false ]]; then
     usb_kbd=true
 fi
 keyboard_marker="ps2: keyboard ok"
@@ -394,7 +404,15 @@ if [[ $boot_usb == true ]]; then
     boot_stick=$build_dir/boot-check-boot-stick.img
     cp -- "${boot_usb_file:-$image}" "$boot_stick"
     boot_args=(-drive "if=none,id=bootstick,format=raw,file=${boot_stick//,/,,}")
-    usb_args+=(-device usb-storage,id=bootstick,bus=xhci.0,drive=bootstick,bootindex=0)
+    if [[ $boot_usb_ehci == true ]]; then
+        usb_args+=(-device ich9-usb-ehci1,id=bootehci,addr=1d.7,multifunction=on
+                   -device ich9-usb-uhci1,masterbus=bootehci.0,firstport=0,addr=1d.0,multifunction=on
+                   -device ich9-usb-uhci2,masterbus=bootehci.0,firstport=2,addr=1d.1
+                   -device ich9-usb-uhci3,masterbus=bootehci.0,firstport=4,addr=1d.2
+                   -device usb-storage,id=bootstick,bus=bootehci.0,drive=bootstick,bootindex=0)
+    else
+        usb_args+=(-device usb-storage,id=bootstick,bus=xhci.0,drive=bootstick,bootindex=0)
+    fi
 fi
 
 disk_args=()

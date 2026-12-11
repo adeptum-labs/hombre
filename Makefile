@@ -923,7 +923,9 @@ check-usb-storage: image image-bios $(TEST_HDF) $(TEST_HDF4K) $(ADFTOOL)
 # The same stick on a USB 2.0 (EHCI) controller, typed at on the PS/2
 # keyboard, under UEFI and the BIOS; then one stick on each controller,
 # which both come up as disks; then a warm restart, after which the
-# controller is taken up again and finds the stick once more.
+# controller is taken up again and finds the stick once more. Last, the
+# BIOS boots from a stick on an ICH9 controller with UHCI companions, which
+# the kernel takes over from it and opens the settings on.
 check-usb-ehci: image image-bios $(WARM_IMAGE) $(TEST_DISK) $(TEST_HDF) $(ADFTOOL)
 	$(BOOT_CHECK) --no-disk --usb-storage-ehci $(TEST_HDF) --keys "$(USB_WRITE_KEYS)" \
 	    --absent "panic:" "usb: ehci 0 port 1: mass storage" \
@@ -946,6 +948,9 @@ check-usb-ehci: image image-bios $(WARM_IMAGE) $(TEST_DISK) $(TEST_HDF) $(ADFTOO
 	    --disk $(TEST_DISK) --usb-storage-ehci $(TEST_HDF) --keys "f12 r y" \
 	    --absent "panic:" --after "warm: restart" "warm: started by a restart" \
 	    "usb: ehci 0 port 1: mass storage" "usb: storage 0 ready 16448 sectors" \
+	    "startup: ended, returned 0"
+	$(BIOS_CHECK) --disk $(TEST_DISK) --net --boot-usb-ehci --absent "panic:" \
+	    "usb: ehci 0 port 1: mass storage 46f4:0001" "settings: none on the boot stick yet" \
 	    "startup: ended, returned 0"
 
 # The monitor's browser lists the FAT volume of a USB stick as USB0: beside
