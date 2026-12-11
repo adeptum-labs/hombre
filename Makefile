@@ -254,7 +254,7 @@ FAULT_TESTS := 1 2 3 4 5
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
         check-warm \
-        check-mp check-idle check-copper check-sprites check-smc check-cpu020 check-bsdsocket check-vram check-workbench \
+        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
@@ -1284,6 +1284,28 @@ check-sprites: image $(TEST_DISK)
 	    ! cmp -s $(SPRITE_SHOTS)-1.ppm $(SPRITE_SHOTS)-2.ppm || exit 1; \
 	done
 
+# Runs screentest on one and four processors, in an Amiga mode and in an
+# RTG mode: the front screen moved 200 rows down shows the red screen
+# behind above its blue, and after 20 swaps of its two buffers it shows
+# the green it was filled with last.
+SCREENS_SHOTS := $(BUILD)/screentest
+
+check-screens: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    for keys in "s c r e e n t e s t ret" "s c r e e n t e s t spc r t g ret"; do \
+	        rm -f $(SCREENS_SHOTS)-1.ppm $(SCREENS_SHOTS)-2.ppm && \
+	        HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	            --keys "$$keys" \
+	            --hmp-after "screentest: moved to 200" "screendump $(SCREENS_SHOTS)-1.ppm" \
+	            --hmp-after "screentest: swapped 20" "screendump $(SCREENS_SHOTS)-2.ppm" \
+	            --absent "panic:" \
+	            "screentest: moved to 200" "screentest: swapped 20" \
+	            "screentest: back to 0" "m68k: C:screentest returned 0" && \
+	        python3 -I tools/ppm_colours.py $(SCREENS_SHOTS)-1.ppm FF0000 0000FF && \
+	        python3 -I tools/ppm_colours.py $(SCREENS_SHOTS)-2.ppm FF0000 00FF00 || exit 1; \
+	    done; \
+	done
+
 # Runs smctest from the shell on one and four processors: the program stores
 # a branch into its own code and runs it in the same basic block, so it counts
 # right only when the translator follows the stores its programs make.
@@ -1969,7 +1991,7 @@ M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
-                 spritetest cpu020test sockettest
+                 spritetest cpu020test sockettest screentest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
