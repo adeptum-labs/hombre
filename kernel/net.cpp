@@ -34,10 +34,13 @@
 #include "../common/net/wifi_station.hpp"
 #include "../common/serial.hpp"
 #include "bcm57xx.hpp"
+#include "boot_framebuffer.hpp"
+#include "boot_log.hpp"
 #include "boot_store.hpp"
 #include "clock.hpp"
 #include "iwn4965.hpp"
 #include "monitor.hpp"
+#include "nap.hpp"
 #include "nx.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
@@ -399,9 +402,49 @@ constexpr u64 kFirmwareMostBytes = 262144;
 
 constinit Iwn4965 iwn_card;
 
+#ifdef HOMBRE_IWN_TRACE
+constexpr u64 kShowStickProblemUs = 60'000'000;
+char trace_log[BootLogRing::kBytes];
+
+bool starts_with(const char* line, u32 length, const char* prefix) {
+    for (u32 i = 0; prefix[i] != '\0'; ++i) {
+        if (i >= length || line[i] != prefix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Without the boot stick no log can be saved, so the lines that say why are
+// printed again, last, and left on the screen to be photographed.
+void show_stick_problem(const BootInfo& info) {
+    const u32 bytes = boot_log::copy_newest(trace_log, sizeof trace_log);
+    serial::write("\n---- no WiFi firmware: the USB and stick lines ----\n");
+    u32 start = 0;
+    for (u32 i = 0; i < bytes; ++i) {
+        if (trace_log[i] != '\n') {
+            continue;
+        }
+        const char* line = trace_log + start;
+        const u32 length = i - start;
+        if (starts_with(line, length, "usb:") || starts_with(line, length, "settings:")) {
+            for (u32 n = 0; n <= length; ++n) {
+                serial::write_char(line[n]);
+            }
+        }
+        start = i + 1;
+    }
+    serial::write("---- take a photo; the boot goes on in a minute ----\n");
+    boot_log::set_screen(make_framebuffer(info));
+    boot_log::show();
+    sleep_us(kShowStickProblemUs);
+    boot_log::stop_drawing();
+}
+#endif
+
 // The 4965's firmware from the boot stick, once the stick is open. Without
 // it the radio stays NoFirmware.
-void load_wifi_firmware(PhysAllocator& pages) {
+void load_wifi_firmware([[maybe_unused]] const BootInfo& info, PhysAllocator& pages) {
     if (!iwn_card.attached()) {
         return;
     }
@@ -409,6 +452,9 @@ void load_wifi_firmware(PhysAllocator& pages) {
     u32 bytes = 0;
     if (!boot_store_read_file(kFirmwarePath, pages, kFirmwareMostBytes, phys, bytes)) {
         serial::write("iwn: no firmware/iwlwifi-4965-2.ucode on the boot stick\n");
+#ifdef HOMBRE_IWN_TRACE
+        show_stick_problem(info);
+#endif
         return;
     }
     iwn_card.take_firmware(pages, phys, bytes);
@@ -490,7 +536,7 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
     }
 #ifndef HOMBRE_WIFI_SIM
     if (has_radio) {
-        load_wifi_firmware(pages);
+        load_wifi_firmware(info, pages);
     }
 #endif
     loaded = settings;
