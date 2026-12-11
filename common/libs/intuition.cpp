@@ -9529,6 +9529,15 @@ u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
         }
         return 0;
     }
+    if ((flags & ndk::SB_SCREEN_BITMAP) != 0) {
+        // The bitmap shown now. One a freed buffer left shown becomes this
+        // buffer's, so that showing another does not free it.
+        buffer.bitmap = rec->shown;
+        if (rec->orphan == buffer.bitmap) {
+            buffer.owned = true;
+            rec->orphan = 0;
+        }
+    }
     b.w32(buffer.sb + ndk::sb_BitMap, buffer.bitmap);
     b.w32(buffer.sb + ndk::sb_DBufInfo, buffer.dbi);
     rec->buffers[rec->buffer_count++] = buffer;
@@ -9536,11 +9545,20 @@ u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
 }
 
 // What becomes of the bitmap is decided before the calls that free: they
-// may run patched guest code, after which rec is not to be trusted.
+// may run patched guest code, after which rec is not to be trusted. A
+// bitmap another buffer of the screen still names becomes that buffer's.
 void Intuition::release_buffer(ScreenRecord& rec, const ScreenRecord::Buffer& buffer) {
     u32 to_free = 0;
     if (buffer.owned) {
-        if (buffer.bitmap == rec.shown) {
+        ScreenRecord::Buffer* heir = nullptr;
+        for (u32 i = 0; i < rec.buffer_count && heir == nullptr; ++i) {
+            if (rec.buffers[i].bitmap == buffer.bitmap) {
+                heir = &rec.buffers[i];
+            }
+        }
+        if (heir != nullptr) {
+            heir->owned = true;
+        } else if (buffer.bitmap == rec.shown) {
             rec.orphan = buffer.bitmap;
         } else {
             to_free = buffer.bitmap;

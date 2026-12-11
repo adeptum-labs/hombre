@@ -935,9 +935,11 @@ private:
         // The task that opened it went while visitors held it open.
         bool orphaned = false;
         // The ScreenBuffers of the screen: the bitmap each installs, its
-        // DBufInfo, and whether AllocScreenBuffer made the bitmap. A bitmap
-        // FreeScreenBuffer left while it was shown waits in orphan until
-        // the screen shows another or closes.
+        // DBufInfo, and whether the buffer frees the bitmap: one
+        // AllocScreenBuffer made, or one it took over from a freed buffer.
+        // A bitmap FreeScreenBuffer left while it was shown, and that no
+        // other buffer names, waits in orphan until the screen shows
+        // another or closes.
         struct Buffer {
             u32 sb = 0;
             u32 bitmap = 0;

@@ -815,6 +815,56 @@ void screen_buffers_swap_the_shown_bitmap() {
     CHECK_EQ(heap_capacity(r), before);
 }
 
+// A buffer of the screen's bitmap keeps one that freed buffers left shown,
+// and one it shares with a buffer freed later: showing another buffer frees
+// neither, and closing the screen gives every byte back.
+void a_buffer_of_the_shown_bitmap_keeps_it_from_being_freed() {
+    GfxRig r;
+    const u32 before = heap_capacity(r);
+    put_new_screen(r, kNewScreen, 320, 200, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    const auto change = [&](u32 sb) {
+        r.cpu().a[0] = screen;
+        r.cpu().a[1] = sb;
+        return r.result(Base::Intuition, intuition_lvo::ChangeScreenBuffer);
+    };
+    const auto release = [&](u32 sb) {
+        r.cpu().a[0] = screen;
+        r.cpu().a[1] = sb;
+        r.call(Base::Intuition, intuition_lvo::FreeScreenBuffer);
+    };
+    const u32 own = alloc_buffer(r, screen, SB_SCREEN_BITMAP);
+    const u32 other = alloc_buffer(r, screen, 0);
+    CHECK_EQ(change(other), 1u);
+    const u32 left_shown = r.get32(other + sb_BitMap);
+    release(own);
+    release(other);
+
+    const u32 first = alloc_buffer(r, screen, SB_SCREEN_BITMAP);
+    const u32 second = alloc_buffer(r, screen, 0);
+    CHECK(first != 0 && second != 0);
+    CHECK_EQ(r.get32(first + sb_BitMap), left_shown);
+    u32 held = heap_capacity(r);
+    CHECK_EQ(change(second), 1u);
+    CHECK_EQ(heap_capacity(r), held);
+    CHECK_EQ(change(first), 1u);
+    CHECK_EQ(r.display.shown[0].bitmap, left_shown);
+
+    const u32 third = alloc_buffer(r, screen, SB_SCREEN_BITMAP);
+    CHECK_EQ(r.get32(third + sb_BitMap), left_shown);
+    release(first);
+    held = heap_capacity(r);
+    CHECK_EQ(change(second), 1u);
+    CHECK_EQ(heap_capacity(r), held);
+    CHECK_EQ(change(third), 1u);
+    CHECK_EQ(r.display.shown[0].bitmap, left_shown);
+    release(second);
+    release(third);
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+    CHECK_EQ(heap_capacity(r), before);
+}
+
 // No swap while the user drags the screen: ChangeScreenBuffer says 0.
 void change_screen_buffer_waits_for_a_drag_to_end() {
     GfxRig r;
@@ -13999,6 +14049,7 @@ int main() {
     the_depth_gadget_of_a_screen_behind_brings_it_forward();
     dragging_a_title_bar_moves_its_screen();
     screen_buffers_swap_the_shown_bitmap();
+    a_buffer_of_the_shown_bitmap_keeps_it_from_being_freed();
     change_screen_buffer_waits_for_a_drag_to_end();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();
