@@ -28,6 +28,7 @@
 #include "../common/libs/gfx.hpp"
 #include "../common/pixel_format.hpp"
 #include "../common/libs/native.hpp"
+#include "../common/libs/screen_stack.hpp"
 #include "../common/pointer_paint.hpp"
 #include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
@@ -159,6 +160,7 @@ public:
     // the display, which then stops at the row it is on.
     void set_covered(bool covered) {
         covered_ = covered;
+        layout_stale_ = layout_stale_ || !covered;
         // What covered the chip set's display is drawn over in full.
         chipset_stale_ = chipset_stale_ || (!covered && chipset_);
     }
@@ -178,8 +180,10 @@ public:
     void follow_pointer_shape(const DisplayState& state) { state_ = &state; }
 
     // Draws the pixels of dirty, clipped to the part of the screen inside its
-    // mode's nominal area. A change of screen or mode first clears the box to
-    // the border colour, so the caller redraws the whole screen then. Screen 0
+    // band. The display draws the screens Intuition lays out, each on its band;
+    // a refresh of a screen not shown draws nothing. A change of layout draws
+    // every band; a change of the screen or mode first clears the box to the
+    // border colour, so the caller redraws the whole screen then. Screen 0
     // clears the framebuffer to the border colour, and a screen larger than
     // 4096 pixels on a side is ignored.
     static void refresh(void* ctx, m68k::Machine& m, u32 screen, const Rect& dirty) {
@@ -375,6 +379,31 @@ private:
     // Above the lines of any video standard.
     static constexpr u32 kMaxChipsetRows = 512;
 
+    // The screens shown, front first, as the display drew them last.
+    struct Layout {
+        ShownScreen shown[DisplayState::kMaxShownScreens]{};
+        u32 count = 0;
+        bool operator==(const Layout&) const = default;
+    };
+
+    // How the screen drawn now lies on the box: the size of its view, the
+    // view row its first row is on, the host rows it may draw on (end
+    // excluded), and the screen column under each host column.
+    struct BandMap {
+        u32 view_width;
+        u32 view_height;
+        u32 top;
+        u32 first_row;
+        u32 end_row;
+        const u16* columns;
+    };
+
+    // The host column and host row after a band's screen.
+    struct Reach {
+        u32 right;
+        u32 bottom;
+    };
+
     // Holds the display for the code that changes it, which waits for an
     // interrupt's move of the pointer to end. drawing() is true from before
     // the display is held until after it is let go, so that an interrupt
@@ -428,7 +457,170 @@ private:
             sync_pointer();
             return;
         }
-        draw_screen(m, screen, pointer_dirty(old_x, old_y, pointer_x_, pointer_y_));
+        const Rect dirty = pointer_dirty(old_x, old_y, pointer_x_, pointer_y_);
+        if (screen == applied_screen_ && !simple(applied_layout_)) {
+            native::Bus b(m);
+            // Moves the pointer's place before its old and new rows are drawn.
+            cover_to(u64{box_x_} + box_width_, u64{box_y_} + box_height_);
+            draw_layout(b, applied_layout_, dirty, false);
+            sync_pointer();
+            return;
+        }
+        draw_screen(m, screen, dirty);
+    }
+
+    // The layout state_ publishes, or screen alone at the top when it
+    // publishes none. False while Intuition writes it: the caller keeps
+    // the one it drew last and the refresh Intuition makes next shows the
+    // new one.
+    bool take_layout(u32 screen, Layout& out) const {
+        if (state_ == nullptr || __atomic_load_n(&state_->shown_count, __ATOMIC_ACQUIRE) == 0) {
+            // Cleared entry by entry: gcc 12 fails on "out = Layout{}".
+            for (u32 i = 1; i < DisplayState::kMaxShownScreens; ++i) {
+                out.shown[i] = ShownScreen();
+            }
+            out.shown[0] = ShownScreen{screen,
+                                      screen + ndk::sc_BitMap,
+                                      0,
+                                      static_cast<u16>(mode_width()),
+                                      static_cast<u16>(mode_height()),
+                                      state_ != nullptr && state_->mode_deep,
+                                      state_ != nullptr ? state_->mode_fmt : PixFmt::Lut8};
+            out.count = 1;
+            return true;
+        }
+        const u32 serial = __atomic_load_n(&state_->shown_serial, __ATOMIC_ACQUIRE);
+        if ((serial & 1) != 0) {
+            return false;
+        }
+        __builtin_memcpy(out.shown, state_->shown, sizeof out.shown);
+        const u32 count = state_->shown_count;
+        out.count = count < DisplayState::kMaxShownScreens ? count : DisplayState::kMaxShownScreens;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        return __atomic_load_n(&state_->shown_serial, __ATOMIC_RELAXED) == serial;
+    }
+
+    // One screen at the top: the display behaves as it did before layouts.
+    static bool simple(const Layout& layout) {
+        return layout.count <= 1 && layout.shown[0].top == 0;
+    }
+
+    static u32 index_of(const Layout& layout, u32 screen) {
+        for (u32 i = 0; i < layout.count; ++i) {
+            if (layout.shown[i].screen == screen) {
+                return i;
+            }
+        }
+        return layout.count;
+    }
+
+    // The host rows of the box screen i of layout shows on.
+    screen_stack::Band band_in_box(const Layout& layout, u32 i) const {
+        screen_stack::Stacked stacked[DisplayState::kMaxShownScreens]{};
+        for (u32 j = 0; j <= i; ++j) {
+            stacked[j] = screen_stack::Stacked{layout.shown[j].top,
+                                               at_least_one(layout.shown[j].view_height)};
+        }
+        return screen_stack::band_of(stacked, i, box_height_);
+    }
+
+    // The screen column under each host column for a view view_width wide.
+    const u16* columns_for(u32 view_width) {
+        if (view_width == applied_width_) {
+            return column_x_;
+        }
+        for (u32 column = 0; column < box_width_; ++column) {
+            band_columns_[column] = static_cast<u16>(u64{column} * view_width / box_width_);
+        }
+        return band_columns_;
+    }
+
+    BandMap band_map(const Layout& layout, u32 i) {
+        const ShownScreen& s = layout.shown[i];
+        const screen_stack::Band band = band_in_box(layout, i);
+        const u32 width = s.view_width < kMaxModeWidth ? s.view_width : kMaxModeWidth;
+        const u32 view_width = at_least_one(width);
+        return BandMap{view_width, at_least_one(s.view_height), s.top, band.top, band.bottom,
+                       columns_for(view_width)};
+    }
+
+    // Draws the part dirty, in the screen's own pixels, of shown screen i
+    // of layout on its band. With cover, the pointer covers what the
+    // screen reaches, as for one screen at the top. Returns how far the
+    // screen reaches on the box.
+    Reach draw_band(native::Bus& b, const Layout& layout, u32 i, const Rect& dirty, bool cover) {
+        map_ = i == 0 ? front_map_ : band_map(layout, i);
+        const ShownScreen& s = layout.shown[i];
+        Reach reach{0, map_.first_row};
+        FrontScreen screen{};
+        u32 palette[kMaxColours]{};
+        if (map_.first_row < map_.end_row && read_screen(b, s.screen, s.bitmap, screen) &&
+            read_palette(b, s.screen, palette)) {
+            const u32 shown_width = screen.width < map_.view_width ? screen.width : map_.view_width;
+            const u32 rows_left = map_.view_height > s.top ? map_.view_height - s.top : 0;
+            const u32 shown_height = screen.height < rows_left ? screen.height : rows_left;
+            reach = Reach{host_column(static_cast<i32>(shown_width)),
+                          host_row(static_cast<i32>(shown_height))};
+            if (cover) {
+                cover_area(shown_width, shown_height);
+            }
+            if (s.deep) {
+                refresh_deep(b, screen.bitmap, screen.bytes_per_row, palette, s.fmt, shown_width,
+                             shown_height, dirty);
+            } else {
+                const bool copied = i == 0 && prepare_copy(b, screen, shown_width, shown_height);
+                refresh_planes(b, screen.planes, screen.used, screen.bytes_per_row, palette,
+                               shown_width, shown_height, dirty, copied);
+            }
+        }
+        map_ = front_map_;
+        return reach;
+    }
+
+    // Draws the part rect of the view, in pixels of the front screen's
+    // view: every screen of layout on its band, and the background beside
+    // and below each and above them all.
+    void draw_layout(native::Bus& b, const Layout& layout, const Rect& rect, bool cover) {
+        const i32 x0 = rect.x0 > 0 ? rect.x0 : 0;
+        const i32 y0 = rect.y0 > 0 ? rect.y0 : 0;
+        const i32 x1 = at_most(rect.x1, applied_width_);
+        const i32 y1 = at_most(rect.y1, applied_height_);
+        if (x0 > x1 || y0 > y1) {
+            return;
+        }
+        const u32 left = view_column(x0);
+        const u32 right = view_column(x1 + 1);
+        const u32 top = view_row(y0);
+        const u32 bottom = view_row(y1 + 1);
+        const u32 background = applied_deep_ ? kBars : kBorder;
+        u32 uncovered = box_height_;
+        for (u32 i = 0; i < layout.count && !covered_; ++i) {
+            const ShownScreen& s = layout.shown[i];
+            const screen_stack::Band band = band_in_box(layout, i);
+            uncovered = band.top < uncovered ? band.top : uncovered;
+            if (band.empty() || band.bottom <= top || band.top >= bottom) {
+                continue;
+            }
+            const u64 vw = at_least_one(s.view_width);
+            const u64 vh = at_least_one(s.view_height);
+            const i32 sx0 = static_cast<i32>(u64{static_cast<u32>(x0)} * vw / applied_width_);
+            const i32 sy0 = static_cast<i32>(u64{static_cast<u32>(y0)} * vh / applied_height_);
+            const i32 sx1 = static_cast<i32>(
+                (u64{static_cast<u32>(x1) + 1} * vw + applied_width_ - 1) / applied_width_);
+            const i32 sy1 = static_cast<i32>(
+                (u64{static_cast<u32>(y1) + 1} * vh + applied_height_ - 1) / applied_height_);
+            const i32 above = static_cast<i32>(s.top);
+            const Reach reach = draw_band(
+                b, layout, i, Rect{sx0, sy0 - above, sx1 - 1, sy1 - 1 - above}, cover && i == 0);
+            const u32 rows_top = band.top > top ? band.top : top;
+            const u32 rows_bottom = band.bottom < bottom ? band.bottom : bottom;
+            const u32 screen_bottom = reach.bottom < rows_bottom ? reach.bottom : rows_bottom;
+            fill_host(reach.right > left ? reach.right : left, rows_top, right, screen_bottom,
+                      background);
+            fill_host(left, screen_bottom > rows_top ? screen_bottom : rows_top, right,
+                      rows_bottom, background);
+        }
+        fill_host(left, top, right, uncovered < bottom ? uncovered : bottom, background);
     }
 
     void draw_screen(m68k::Machine& m, u32 screen, const Rect& dirty) {
@@ -438,28 +630,43 @@ private:
         if (screen == 0) {
             clear(kBorder, true);
             applied_screen_ = 0;
+            applied_layout_ = Layout{};
             area_right_ = box_x_;
             area_bottom_ = box_y_;
             return;
         }
-        native::Bus b(m);
-        FrontScreen front{};
-        u32 palette[kMaxColours]{};
-        if (!read_screen(b, screen, front) || !read_palette(b, screen, palette)) {
+        Layout layout{};
+        if (!take_layout(screen, layout)) {
+            layout = applied_layout_;
+        }
+        if (layout.count == 0) {
             return;
         }
-        adopt_front(screen);
-        // TODO: scroll a screen larger than its mode's nominal area (autoscroll).
-        const u32 shown_width = front.width < applied_width_ ? front.width : applied_width_;
-        const u32 shown_height = front.height < applied_height_ ? front.height : applied_height_;
-        cover_area(shown_width, shown_height);
-        if (applied_deep_) {
-            refresh_deep(b, front.bitmap, front.bytes_per_row, palette, shown_width,
-                         shown_height, dirty);
+        native::Bus b(m);
+        const bool cleared = adopt_front(layout.shown[0].screen);
+        const Layout before = applied_layout_;
+        const bool changed = cleared || layout_stale_ || !(layout == before);
+        layout_stale_ = false;
+        applied_layout_ = layout;
+        front_map_ = band_map(layout, 0);
+        map_ = front_map_;
+        const bool one = simple(layout);
+        if (!one) {
+            cover_to(u64{box_x_} + box_width_, u64{box_y_} + box_height_);
+        }
+        // A single screen at the top is drawn as asked, the caller drawing
+        // all of it after a change; any other change draws every band.
+        if (changed && !(one && simple(before))) {
+            draw_layout(b, layout,
+                        Rect{0, 0, static_cast<i32>(applied_width_) - 1,
+                             static_cast<i32>(applied_height_) - 1},
+                        one);
         } else {
-            const bool copied = prepare_copy(b, front, shown_width, shown_height);
-            refresh_planes(b, front.planes, front.used, front.bytes_per_row, palette, shown_width,
-                           shown_height, dirty, copied);
+            const u32 i = index_of(layout, screen);
+            if (i == layout.count) {
+                return;
+            }
+            draw_band(b, layout, i, dirty, one && i == 0);
         }
         sync_pointer();
     }
@@ -478,14 +685,14 @@ private:
     // False when the screen cannot be read or is larger than the display
     // takes.
     template <typename Reader>
-    static bool read_screen(Reader& b, u32 screen, FrontScreen& out) {
+    static bool read_screen(Reader& b, u32 screen, u32 bitmap, FrontScreen& out) {
         out.screen = screen;
         out.width = b.r16(screen + ndk::sc_Width);
         out.height = b.r16(screen + ndk::sc_Height);
         if (!b.ok() || out.width > kMaxSide || out.height > kMaxSide) {
             return false;
         }
-        out.bitmap = screen + ndk::sc_BitMap;
+        out.bitmap = bitmap;
         out.bytes_per_row = b.r16(out.bitmap + ndk::bm_BytesPerRow);
         const u32 depth = b.r8(out.bitmap + ndk::bm_Depth);
         out.used = depth < kMaxPlanes ? depth : kMaxPlanes;
@@ -583,12 +790,16 @@ private:
     // max_pixels host pixels are stored.
     void watch_planes(m68k::Machine& m, u32 screen, u32 budget, u64 max_pixels) {
         QuietBus b(m);
+        const bool laid = applied_layout_.count != 0;
+        const u32 bitmap = laid ? applied_layout_.shown[0].bitmap : screen + ndk::sc_BitMap;
+        const u32 above = laid ? applied_layout_.shown[0].top : 0;
         FrontScreen front{};
-        if (!read_screen(b, screen, front)) {
+        if (!read_screen(b, screen, bitmap, front)) {
             return;
         }
+        const u32 rows_left = applied_height_ > above ? applied_height_ - above : 0;
         const u32 shown_width = front.width < applied_width_ ? front.width : applied_width_;
-        const u32 shown_height = front.height < applied_height_ ? front.height : applied_height_;
+        const u32 shown_height = front.height < rows_left ? front.height : rows_left;
         if (!prepare_copy(b, front, shown_width, shown_height)) {
             return;
         }
@@ -715,10 +926,14 @@ private:
     }
 
     // The pointer shows over the screen's pixels only: those of a screen
-    // shown_width by shown_height from the box's top left corner.
+    // shown_width by shown_height from the top left corner of its band.
     void cover_area(u32 shown_width, u32 shown_height) {
-        const u64 right = u64{box_x_} + host_column(static_cast<i32>(shown_width));
-        const u64 bottom = u64{box_y_} + host_row(static_cast<i32>(shown_height));
+        cover_to(u64{box_x_} + host_column(static_cast<i32>(shown_width)),
+                 u64{box_y_} + host_row(static_cast<i32>(shown_height)));
+    }
+
+    // The pointer shows over the box up to right and bottom, excluded.
+    void cover_to(u64 right, u64 bottom) {
         area_right_ = static_cast<u32>(right < fb_.width() ? right : fb_.width());
         area_bottom_ = static_cast<u32>(bottom < fb_.height() ? bottom : fb_.height());
         if (!shadowed()) {
@@ -845,14 +1060,14 @@ private:
 
     // Makes the box show screen in the mode of the state. A change of either
     // clears the box to the border colour, and the pointer keeps its place on
-    // the monitor, not its screen pixel.
-    void adopt_front(u32 screen) {
+    // the monitor, not its screen pixel. True when it changed.
+    bool adopt_front(u32 screen) {
         const u32 width = mode_width();
         const u32 height = mode_height();
         const bool deep = state_ != nullptr && state_->mode_deep;
         if (screen == applied_screen_ && width == applied_width_ && height == applied_height_ &&
             deep == applied_deep_) {
-            return;
+            return false;
         }
         pointer_x_ = static_cast<i32>(static_cast<i64>(pointer_x_) * width / applied_width_);
         pointer_y_ = static_cast<i32>(static_cast<i64>(pointer_y_) * height / applied_height_);
@@ -908,6 +1123,7 @@ private:
         // The chip set's display may have drawn outside the box.
         clear(deep ? kBars : kBorder, deep || kind_changed || chipset_left_);
         chipset_left_ = false;
+        return true;
     }
 
     // Clears the framebuffer for the chip set's display, fits its window and
@@ -960,8 +1176,7 @@ private:
     // The dirty part of a deep screen, a row at a time: its pixels from the
     // bitmap's pixel memory, through the palette on LUT8.
     void refresh_deep(native::Bus& b, u32 bitmap, u32 bytes_per_row, const u32* palette,
-                      u32 shown_width, u32 shown_height, const Rect& dirty) {
-        const PixFmt fmt = state_->mode_fmt;
+                      PixFmt fmt, u32 shown_width, u32 shown_height, const Rect& dirty) {
         const u32 step = bytes_per_pixel(fmt);
         const u32 pixels = b.r32(bitmap + ndk::bm_Planes);
         const i32 last_x = at_most(dirty.x1, shown_width);
@@ -1006,16 +1221,33 @@ private:
         for (u32 row = 0; row < box_height_; ++row) {
             row_y_[row] = static_cast<u16>(row * applied_height_ / box_height_);
         }
+        front_map_ = BandMap{applied_width_, applied_height_, 0, 0, box_height_, column_x_};
+        map_ = front_map_;
     }
 
-    // The first host column of the box that shows screen column x, or the
-    // column after the last when x is the screen width. A column no host
-    // column shows has the same value as the next, so that its range is empty.
+    // The first host column of the box that shows screen column x of the
+    // band's view, or the column after the last when x is the view width. A
+    // column no host column shows has the same value as the next, so that
+    // its range is empty.
     u32 host_column(i32 x) const {
+        return static_cast<u32>((u64{static_cast<u32>(x)} * box_width_ + map_.view_width - 1) /
+                                map_.view_width);
+    }
+
+    // The first host row of the box that shows view row y of the band,
+    // kept inside the band it may draw on.
+    u32 host_row(i32 y) const {
+        const u32 row = screen_stack::first_row(map_.top + static_cast<u32>(y), map_.view_height,
+                                                box_height_);
+        return row < map_.first_row ? map_.first_row : row > map_.end_row ? map_.end_row : row;
+    }
+
+    // The first host column and row of a pixel of the front screen's view.
+    u32 view_column(i32 x) const {
         return (static_cast<u32>(x) * box_width_ + applied_width_ - 1) / applied_width_;
     }
 
-    u32 host_row(i32 y) const {
+    u32 view_row(i32 y) const {
         return (static_cast<u32>(y) * box_height_ + applied_height_ - 1) / applied_height_;
     }
 
@@ -1123,8 +1355,33 @@ private:
         const u64 room = fb_.width() - left;
         const u64 span = host_right - host_left < room ? host_right - host_left : room;
         for (u64 i = 0; i < span; ++i) {
-            plain_[i] = fb_.pixel_value(row_[column_x_[host_left + i]]);
+            plain_[i] = fb_.pixel_value(row_[map_.columns[host_left + i]]);
         }
+        store_plain_rows(rows_top, rows_bottom, left, span);
+    }
+
+    // Fills host columns host_left to host_right and rows rows_top to
+    // rows_bottom of the box, ends excluded, with rgb, the pointer over it.
+    void fill_host(u32 host_left, u32 rows_top, u32 host_right, u32 rows_bottom, u32 rgb) {
+        if (host_left >= host_right || rows_top >= rows_bottom) {
+            return;
+        }
+        const u64 left = u64{box_x_} + host_left;
+        if (left >= fb_.width()) {
+            return;
+        }
+        const u64 room = fb_.width() - left;
+        const u64 span = host_right - host_left < room ? host_right - host_left : room;
+        const u32 value = fb_.pixel_value(rgb);
+        for (u64 i = 0; i < span; ++i) {
+            plain_[i] = value;
+        }
+        store_plain_rows(rows_top, rows_bottom, left, span);
+    }
+
+    // Stores plain_, span pixels from framebuffer column left, on the host
+    // rows given, with the pointer over it, and keeps it in the shadow.
+    void store_plain_rows(u32 rows_top, u32 rows_bottom, u64 left, u64 span) {
         const bool shadowed = this->shadowed();
         for (u32 host_row = rows_top; host_row < rows_bottom; ++host_row) {
             const u64 y = u64{box_y_} + host_row;
@@ -1198,6 +1455,16 @@ private:
     u32 applied_height_ = kDefaultModeHeight;
     u16 column_x_[kMaxBoxWidth]{};
     u16 row_y_[kMaxBoxHeight]{};
+    Layout applied_layout_{};
+    // The front screen's band, and the band drawn now, which is the
+    // front's between draws: the watch and the pointer use it.
+    BandMap front_map_{kDefaultModeWidth, kDefaultModeHeight, 0, 0, 0, column_x_};
+    BandMap map_{kDefaultModeWidth, kDefaultModeHeight, 0, 0, 0, column_x_};
+    // The screen column under each host column for a view of another width.
+    u16 band_columns_[kMaxBoxWidth]{};
+    // Set when something covered the display: the next refresh draws the
+    // whole layout again.
+    volatile bool layout_stale_ = false;
     // The pointer position in pixels of the applied mode.
     i32 pointer_x_ = 0;
     i32 pointer_y_ = 0;

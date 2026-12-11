@@ -58,6 +58,8 @@ constexpr u32 kPlanes = 2;
 constexpr u32 kPlaneBytes = kBytesPerRow * kScreenHeight;
 constexpr u32 kPlanesBytes = kPlanes * kPlaneBytes;
 constexpr u32 kMemoryBytes = 1 << 19;
+constexpr u32 kScreen2 = 0x0C00;
+constexpr u32 kPlanes2 = 0x20000;
 
 // Pixel memory on the heap with guard bytes before and after it, so that a
 // write outside the buffer shows up in the guards (and in ASan).
@@ -170,6 +172,18 @@ public:
         put16(kLowColourTable + pen * 2, lo);
     }
 
+    // Another screen of the same colours at at, height rows high, its
+    // planes from planes on, every pixel pen.
+    void add_screen(u32 at, u32 planes, u32 pen, u32 height) {
+        std::memcpy(memory_.data() + at, memory_.data() + kScreen, ndk::Screen_SIZEOF);
+        put16(at + ndk::sc_Height, height);
+        for (u32 plane = 0; plane < depth_; ++plane) {
+            put32(at + ndk::sc_BitMap + ndk::bm_Planes + plane * 4, planes + plane * plane_bytes_);
+            std::memset(memory_.data() + planes + plane * plane_bytes_,
+                        ((pen >> plane) & 1) != 0 ? 0xFF : 0x00, plane_bytes_);
+        }
+    }
+
 private:
     void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
 
@@ -260,6 +274,16 @@ private:
 void refresh(AmigaDisplay& display, Machine& m, u32 screen, Rect dirty) {
     const DisplaySink sink = display.sink();
     sink.refresh(sink.ctx, m, screen, dirty);
+}
+
+DisplayState two_screens(u32 front_top) {
+    DisplayState state;
+    state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, static_cast<u16>(front_top),
+                                 640, 400, false, PixFmt::Lut8};
+    state.shown[1] = ShownScreen{kScreen2, kScreen2 + ndk::sc_BitMap, 0, 640, 400, false,
+                                 PixFmt::Lut8};
+    state.shown_count = 2;
+    return state;
 }
 
 // A deep screen of a 4:3 HOMBRE mode on a 16:10 framebuffer keeps its
@@ -787,6 +811,78 @@ void the_watch_needs_a_copy_and_the_screen_drawn() {
     guest.set_pixel(10, 10, 0);
     CHECK(small.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1u << 20));
     CHECK_EQ(fb.pixel(20, 20), 0x6688BBu);
+    CHECK(fb.guards_intact());
+}
+
+// The front screen moved 200 rows down shows the screen behind above it;
+// below that screen's 100 rows the border colour shows. Back at the top
+// the front screen covers the box again.
+void a_screen_moved_down_shows_the_screen_behind_above_it() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    guest.set_all_pixels(2);
+    guest.add_screen(kScreen2, kPlanes2, 3, 100);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    DisplayState state = two_screens(200);
+    display.follow_pointer_shape(state);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(10, 10), 0x006688BBu);
+    CHECK_EQ(fb.pixel(10, 199), 0x006688BBu);
+    CHECK_EQ(fb.pixel(10, 300), 0x00AAAAAAu);
+    CHECK_EQ(fb.pixel(10, 400), 0x00FFFFFFu);
+    CHECK_EQ(fb.pixel(1279, 799), 0x00FFFFFFu);
+
+    state.shown[0].top = 0;
+    state.shown[1] = ShownScreen{};
+    state.shown_count = 1;
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(10, 10), 0x00FFFFFFu);
+    CHECK_EQ(fb.pixel(10, 300), 0x00FFFFFFu);
+    CHECK(fb.guards_intact());
+}
+
+// A write into a moved front screen's planes is drawn by the watch on the
+// host rows of its band, not at the top.
+void the_watch_follows_a_moved_front_screen() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    guest.set_all_pixels(2);
+    guest.add_screen(kScreen2, kPlanes2, 3, 400);
+    std::vector<u8> copy(256 * 1024);
+    AmigaDisplay display;
+    display.set_plane_copy(copy.data(), copy.size());
+    display.init(fb.framebuffer());
+    DisplayState state = two_screens(200);
+    display.follow_pointer_shape(state);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    guest.set_pixel(0, 10, 1);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1ull << 30));
+    CHECK_EQ(fb.pixel(0, 420), 0u);
+    CHECK_EQ(fb.pixel(2, 420), 0x00FFFFFFu);
+    CHECK_EQ(fb.pixel(0, 20), 0x006688BBu);
+}
+
+// A deep screen moved down leaves the bars' black above it.
+void a_deep_screen_moved_down_leaves_black_above_it() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    DeepGuest guest(80, 60);
+    guest.set_pixel(0, 0, 0xFFFF0000u);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    DisplayState state;
+    state.mode_width = 80;
+    state.mode_height = 60;
+    state.mode_deep = true;
+    state.mode_fmt = PixFmt::Argb32;
+    state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, 20, 80, 60, true,
+                                 PixFmt::Argb32};
+    state.shown_count = 1;
+    display.follow_pointer_shape(state);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 79, 59});
+    // Row 20 of 60 is host row 267 of 800; the box starts at x 107.
+    CHECK_EQ(fb.pixel(107, 0), 0u);
+    CHECK_EQ(fb.pixel(107, 267), 0x00FF0000u);
     CHECK(fb.guards_intact());
 }
 
@@ -1951,6 +2047,9 @@ int main() {
     the_chip_set_display_fits_by_its_aspect();
     the_chip_set_display_matches_a_pixel_by_pixel_drawing();
     the_watch_needs_a_copy_and_the_screen_drawn();
+    a_screen_moved_down_shows_the_screen_behind_above_it();
+    the_watch_follows_a_moved_front_screen();
+    a_deep_screen_moved_down_leaves_black_above_it();
     adapter_switches_to_the_deep_screen_size_and_back();
     a_covered_display_draws_nothing();
     scale_two_at_1280x800_and_no_border();

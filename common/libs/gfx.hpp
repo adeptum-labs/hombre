@@ -62,6 +62,21 @@ struct DamageSink {
     void* ctx;
 };
 
+// A screen as the display shows it: the bitmap shown, which a buffer swap
+// may have changed, the row of its view its top row is on, and the size of
+// that view, which the display fits to its box.
+struct ShownScreen {
+    u32 screen = 0;
+    u32 bitmap = 0;
+    u16 top = 0;
+    u16 view_width = 0;
+    u16 view_height = 0;
+    bool deep = false;
+    PixFmt fmt = PixFmt::Lut8;
+
+    bool operator==(const ShownScreen&) const = default;
+};
+
 struct DisplayState {
     // The ColorMap a bitmap draws in, for the bitmaps whose palette only
     // Intuition knows: a screen's, a window's or a backdrop's. 0 when it
@@ -90,6 +105,15 @@ struct DisplayState {
     // Incremented whenever a ColorMap is modified through graphics.library.
     u32 palette_gen = 0;
     bool palette_dirty = false;
+    // The screens the display shows, front first, as Intuition laid them
+    // out last: each covers the rows of the view from its top down to the
+    // top of the nearest screen in front of it. shown_serial is odd while
+    // Intuition writes them. With shown_count 0 the display shows the
+    // screen it is asked to refresh, at the top.
+    static constexpr u32 kMaxShownScreens = 8;
+    ShownScreen shown[kMaxShownScreens]{};
+    u32 shown_count = 0;
+    u32 shown_serial = 0;
 };
 
 // Offsets and values of the graphics and Intuition structures, named as the
@@ -643,6 +667,37 @@ constexpr u32 ra_MinY = 2;
 constexpr u32 ra_MaxX = 4;
 constexpr u32 ra_MaxY = 6;
 
+}
+
+// The screen the display shows bitmap for, 0 for none.
+inline u32 screen_showing(const DisplayState& d, u32 bitmap) {
+    if (d.shown_count == 0) {
+        return d.front_screen != 0 && bitmap == d.front_screen + ndk::sc_BitMap
+                   ? d.front_screen
+                   : 0;
+    }
+    for (u32 i = 0; i < d.shown_count && i < DisplayState::kMaxShownScreens; ++i) {
+        if (d.shown[i].bitmap == bitmap) {
+            return d.shown[i].screen;
+        }
+    }
+    return 0;
+}
+
+// Whether the display shows any row of screen.
+inline bool display_shows(const DisplayState& d, u32 screen) {
+    if (screen == 0) {
+        return false;
+    }
+    if (d.shown_count == 0) {
+        return screen == d.front_screen;
+    }
+    for (u32 i = 0; i < d.shown_count && i < DisplayState::kMaxShownScreens; ++i) {
+        if (d.shown[i].screen == screen) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }
