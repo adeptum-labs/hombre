@@ -865,6 +865,28 @@ void a_buffer_of_the_shown_bitmap_keeps_it_from_being_freed() {
     CHECK_EQ(heap_capacity(r), before);
 }
 
+// SB_COPY_BITMAP copies the screen into a bitmap the program gives too.
+void a_copy_buffer_fills_the_bitmap_the_program_gives() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 320, 200, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    r.cpu().d[0] = 320;
+    r.cpu().d[1] = 200;
+    r.cpu().d[2] = 2;
+    r.cpu().d[3] = BMF_CLEAR;
+    r.cpu().a[0] = 0;
+    const u32 bitmap = r.result(Base::Graphics, graphics_lvo::AllocBitMap);
+    CHECK(bitmap != 0);
+    r.put8(r.get32(screen + sc_BitMap + bm_Planes + 4) + 150 * 40 + 7, 0xA5);
+    r.cpu().a[0] = screen;
+    r.cpu().a[1] = bitmap;
+    r.cpu().d[0] = SB_COPY_BITMAP;
+    const u32 sb = r.result(Base::Intuition, intuition_lvo::AllocScreenBuffer);
+    CHECK(sb != 0);
+    CHECK_EQ(r.get32(sb + sb_BitMap), bitmap);
+    CHECK_EQ(r.get8(r.get32(bitmap + bm_Planes + 4) + 150 * 40 + 7), 0xA5u);
+}
+
 // No swap while the user drags the screen: ChangeScreenBuffer says 0.
 void change_screen_buffer_waits_for_a_drag_to_end() {
     GfxRig r;
@@ -14050,6 +14072,7 @@ int main() {
     dragging_a_title_bar_moves_its_screen();
     screen_buffers_swap_the_shown_bitmap();
     a_buffer_of_the_shown_bitmap_keeps_it_from_being_freed();
+    a_copy_buffer_fills_the_bitmap_the_program_gives();
     change_screen_buffer_waits_for_a_drag_to_end();
     open_screen_taglist_reads_sa_tags();
     open_screen_view_modes_choose_the_default_monitor_mode();

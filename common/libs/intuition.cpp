@@ -9501,7 +9501,10 @@ u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
         return 0;
     }
     Bus b(*machine_);
-    if (buffer.owned && (flags & ndk::SB_COPY_BITMAP) != 0) {
+    // The copy goes into a bitmap the program gave too, never into the
+    // shown one itself.
+    if ((flags & (ndk::SB_SCREEN_BITMAP | ndk::SB_COPY_BITMAP)) == ndk::SB_COPY_BITMAP &&
+        buffer.bitmap != rec->shown) {
         raster::Bitmap from{};
         raster::Bitmap to{};
         if (raster::load_bitmap(b, rec->shown, from) &&
