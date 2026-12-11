@@ -105,6 +105,10 @@ constexpr u32 bm_Planes = 8;
 constexpr u32 BitMap_SIZEOF = 40;
 static_assert(BitMap_SIZEOF == 40);
 
+// AllocBitMap's flags.
+constexpr u32 BMF_CLEAR = 1;
+constexpr u32 BMF_DISPLAYABLE = 2;
+
 // struct RastPort
 constexpr u32 rp_Layer = 0;
 constexpr u32 rp_BitMap = 4;
@@ -177,8 +181,19 @@ constexpr u32 vp_ColorMap = 4;
 constexpr u32 vp_DWidth = 24;
 constexpr u32 vp_DHeight = 26;
 constexpr u32 vp_Modes = 32;
+constexpr u32 vp_DxOffset = 28;
+constexpr u32 vp_DyOffset = 30;
+constexpr u32 vp_RasInfo = 36;
 constexpr u32 ViewPort_SIZEOF = 40;
 static_assert(ViewPort_SIZEOF == 40);
+
+// struct RasInfo: a bitmap and where it shows within its view.
+constexpr u32 ri_Next = 0;
+constexpr u32 ri_BitMap = 4;
+constexpr u32 ri_RxOffset = 8;
+constexpr u32 ri_RyOffset = 10;
+constexpr u32 RasInfo_SIZEOF = 12;
+static_assert(RasInfo_SIZEOF == 12);
 
 // struct ColorMap
 constexpr u32 cm_Flags = 0;
@@ -220,6 +235,20 @@ constexpr u32 sc_DetailPen = 330;
 constexpr u32 sc_BlockPen = 331;
 constexpr u32 Screen_SIZEOF = 346;
 static_assert(Screen_SIZEOF == 346);
+
+// struct ScreenBuffer and AllocScreenBuffer's flags.
+constexpr u32 sb_BitMap = 0;
+constexpr u32 sb_DBufInfo = 4;
+constexpr u32 ScreenBuffer_SIZEOF = 8;
+static_assert(ScreenBuffer_SIZEOF == 8);
+constexpr u32 SB_SCREEN_BITMAP = 1;
+constexpr u32 SB_COPY_BITMAP = 2;
+
+// struct DBufInfo: the two Messages graphics replies through.
+constexpr u32 dbi_SafeMessage = 8;
+constexpr u32 dbi_DispMessage = 40;
+constexpr u32 DBufInfo_SIZEOF = 84;
+static_assert(DBufInfo_SIZEOF == 84);
 
 // struct NewScreen
 constexpr u32 ns_LeftEdge = 0;
@@ -591,6 +620,16 @@ constexpr u32 SA_DisplayID = 0x80000032;
 constexpr u32 SA_DClip = 0x80000033;
 constexpr u32 SA_Overscan = 0x80000034;
 constexpr u32 SA_Quiet = 0x80000038;
+constexpr u32 SA_Draggable = 0x8000003E;
+
+// ScreenPosition's and ScreenDepth's flags.
+constexpr u32 SPOS_RELATIVE = 0;
+constexpr u32 SPOS_ABSOLUTE = 1;
+constexpr u32 SPOS_MAKEVISIBLE = 2;
+constexpr u32 SPOS_FORCEDRAG = 4;
+constexpr u32 SDEPTH_TOFRONT = 0;
+constexpr u32 SDEPTH_TOBACK = 1;
+
 // NewScreen.Type: Intuition is to draw nothing of its own on the screen.
 constexpr u32 SCREENQUIET = 0x0100;
 

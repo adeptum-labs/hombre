@@ -181,12 +181,10 @@ constexpr u32 kHamMode = 0x800;
 constexpr u32 kHalfBriteMode = 0x80;
 constexpr u32 kInvalidId = 0xFFFFFFFF;
 
-// GetBitMapAttr's attributes, AllocBitMap's BMF_CLEAR, the draw modes and
-// the blit's copy minterm.
+// GetBitMapAttr's attributes, the draw modes and the blit's copy minterm.
 constexpr u32 BMA_HEIGHT = 0;
 constexpr u32 BMA_DEPTH = 4;
 constexpr u32 BMA_WIDTH = 8;
-constexpr u32 BMF_CLEAR = 1;
 // A LUT8 bitmap of a graphics card, as AllocBitMap's BMF_SPECIALFMT asks
 // for one with PIXFMT_LUT8 in the flags' top byte.
 constexpr u32 BMF_SPECIALFMT = 0x80;
