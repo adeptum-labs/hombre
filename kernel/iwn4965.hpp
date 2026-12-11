@@ -102,12 +102,35 @@ private:
         Failed,
     };
 
+    // The association as the station moves it on. Tuning and Associating
+    // wait for their commands, Settling for the access point's beacon,
+    // Draining for the frames the card has before the association ends,
+    // and Leaving for the commands that end it.
+    enum class Link : u8 {
+        Idle,
+        Tuning,
+        Settling,
+        Tuned,
+        Associating,
+        Associated,
+        Draining,
+        Leaving,
+    };
+
     struct TxRing {
         u64 desc_phys = 0;
         net::iwn::TxDesc* desc = nullptr;
         u64 cmd_phys = 0;
         net::iwn::TxCmd* cmd = nullptr;
         u32 cur = 0;
+    };
+
+    // A frame in the data queue: its frame control byte, and whether it is
+    // in the card's hands and was logged when it went.
+    struct TxSlot {
+        u8 fc = 0;
+        bool used = false;
+        bool logged = false;
     };
 
     // A received frame waiting for the station.
@@ -118,6 +141,7 @@ private:
     };
 
     static constexpr u32 kFrameSlots = 32;
+    static constexpr u32 kDataQueue = 0;
 
     static net::wifi::RadioState service_entry(void* ctx);
     static bool busy_entry(void* ctx);
@@ -204,7 +228,28 @@ private:
     void check_scan(u64 now);
     void stop_scan(const net::iwn::RxEvent& event, u64 now);
     void rx_phy(const net::iwn::RxEvent& event);
-    void rx_done(const net::iwn::RxEvent& event);
+    void rx_done(const net::iwn::RxEvent& event, u64 now);
+    void note_frame(const u8* frame, u32 bytes, u64 now);
+
+    // Joining, as iwn_auth, iwn_run and iwn_newstate do it, and frames on
+    // the data queue, as iwn_tx and iwn4965_tx_done handle them.
+    bool txpower_for(u8 channel, net::iwn::TxPower4965& cmd);
+    bool queue_broadcast_node();
+    bool join(const net::wifi::JoinParams& params, u64 now);
+    bool associate(const net::wifi::JoinParams& params, u64 now);
+    bool leave(u64 now);
+    void post_leave(u64 now);
+    void link_step(u64 now);
+    void enter_link(Link next, u64 now);
+    bool commands_idle() const;
+    bool link_busy() const;
+    bool holding_tx() const;
+    bool send(const u8* frame, u32 bytes, u64 now);
+    void kick_tx(u64 now);
+    void drop_held_tx();
+    void tx_done(const net::iwn::RxEvent& event, u64 now);
+    void check_tx(u64 now);
+    void log_link_summary();
 
     PciAddress address_{};
     u16 device_id_ = 0;
@@ -294,10 +339,9 @@ private:
     u32 calib_cnt_ = 0;
     u64 next_calib_us_ = 0;
 
-    // A scan runs from its command until STOP_SCAN. None runs while
-    // associated.
+    // A scan runs from its command until STOP_SCAN. None runs while tuned
+    // to a BSS.
     bool scan_active_ = false;
-    bool associated_ = false;
     u64 scan_posted_us_ = 0;
     u32 scans_ = 0;
     u32 scan_starts_ = 0;
@@ -319,7 +363,40 @@ private:
     u64 rx_dropped_ = 0;
     u64 rx_errors_ = 0;
 
+    // The BSS joined, the rates its frames go at, and its timestamp as its
+    // last beacon or probe response gave it, at tsf_at_us_.
+    Link link_ = Link::Idle;
+    u64 link_since_us_ = 0;
+    u64 settle_us_ = 0;
+    net::wifi::JoinParams bss_{};
+    net::iwn::TxRates tx_rates_{};
+    bool beacon_seen_ = false;
+    bool tsf_known_ = false;
+    u64 tsf_ = 0;
+    u64 tsf_at_us_ = 0;
+
+    // The data queue: frames the card has or that wait for the
+    // configuration to settle (held), and the ring position it was told.
+    TxSlot tx_slots_[net::iwn::kTxRingCount]{};
+    u32 tx_queued_ = 0;
+    u32 tx_held_ = 0;
+    u32 tx_kicked_ = 0;
+    u64 tx_progress_us_ = 0;
+
+    // Counts for the association in force, for its summary line.
+    u32 link_tx_ = 0;
+    u32 link_tx_failed_ = 0;
+    u32 link_retries_ = 0;
+    u32 link_rx_ = 0;
+    u8 link_last_failure_ = 0;
+    u32 failures_logged_ = 0;
+    u32 frames_logged_ = 0;
+
     // What the trace kernel reports once a minute.
+    u64 tx_frames_ = 0;
+    u64 tx_failed_ = 0;
+    u64 tx_refused_ = 0;
+    u64 tx_stray_ = 0;
     u64 longest_service_us_ = 0;
     u64 next_report_us_ = 0;
     u64 rx_events_ = 0;

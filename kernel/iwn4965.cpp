@@ -172,6 +172,35 @@ constexpr u8 kLastRxValid = 1u << 0;
 constexpr u8 kLastRxAmpdu = 1u << 1;
 // The shortest frame kept, a struct ieee80211_frame.
 constexpr u32 kShortestFrame = 24;
+// IWN_TX_RING_HIMARK: send refuses frames beyond it.
+constexpr u32 kTxHighMark = 224;
+// iwn_watchdog: frames the card has not reported on for 5 s mean it hangs.
+constexpr u64 kTxStuckUs = 5 * kSecondUs;
+// iwn_auth waits three beacon intervals after RXON so that the firmware
+// hears the access point before the first frame goes; the wait ends at
+// the first beacon or probe response from it, and after a second at most.
+constexpr u64 kTuUs = 1024;
+constexpr u64 kSettleBeacons = 3;
+constexpr u64 kSettleMostUs = kSecondUs;
+// The frames the card has when an association ends go out for this long
+// before the RXON that ends it.
+constexpr u64 kDrainUs = 300000;
+// The commands of joining, associating and leaving, so that each finds
+// room for all of its commands before it posts the first.
+constexpr u32 kJoinCommands = 4;
+constexpr u32 kAssociateCommands = 8;
+constexpr u32 kLeaveCommands = 4;
+// The failed frames each association logs, and the management and EAPOL
+// frames a trace kernel logs; the rest are counted.
+constexpr u32 kFailuresLogged = 8;
+constexpr u32 kFramesLogged = 24;
+// IWN_ID_BSS's retry table starts at the BSS's highest rate.
+constexpr u32 kHighestRate = 0xFFFFFFFFu;
+constexpr u8 kFcTypeMask = 0x0C;
+constexpr u8 kFcTypeData = 0x08;
+constexpr u8 kFcBeacon = 0x80;
+constexpr u32 kA2Offset = 10;
+constexpr u8 kTxQueueMask = 0x0F;
 
 // iwn_hw_stop's results, as a mask: a DMA channel that did not go idle
 // sets its own bit.
@@ -1043,6 +1072,19 @@ const char* step_name(u32 step) {
     return step < sizeof kNames / sizeof kNames[0] ? kNames[step] : "?";
 }
 
+const char* link_name(u32 link) {
+    static constexpr const char* kNames[] = {"Idle",        "Tuning",     "Settling",
+                                             "Tuned",       "Associating", "Associated",
+                                             "Draining",    "Leaving"};
+    return link < sizeof kNames / sizeof kNames[0] ? kNames[link] : "?";
+}
+
+Line& add_mac(Line& line, const u8 (&mac)[net::kMacBytes]) {
+    char text[18];
+    net::format_mac(mac, text);
+    return line.add(text);
+}
+
 }
 
 void Iwn4965::enter(Step next, u64 now) {
@@ -1087,12 +1129,21 @@ void Iwn4965::reset_software() {
     replies_logged_ = 0;
     calib_cnt_ = 0;
     scan_active_ = false;
-    associated_ = false;
     last_rx_valid_ = 0;
     frame_head_ = 0;
     frame_count_ = 0;
     missed_beacons_ = 0;
     first_frame_logged_ = false;
+    link_ = Link::Idle;
+    beacon_seen_ = false;
+    tsf_known_ = false;
+    for (TxSlot& slot : tx_slots_) {
+        slot.used = false;
+        slot.logged = false;
+    }
+    tx_queued_ = 0;
+    tx_held_ = 0;
+    tx_kicked_ = 0;
 }
 
 void Iwn4965::begin_bringup(u64 now) {
@@ -1138,6 +1189,9 @@ void Iwn4965::log_registers_from_tick() {
 // kMostTries. Callers log what went wrong first.
 void Iwn4965::fail_card(u64 now) {
     log_registers_from_tick();
+    if (link_ != Link::Idle) {
+        log_link_summary();
+    }
     if (nic_locked_) {
         nic_unlock();
     }
@@ -1180,6 +1234,9 @@ void Iwn4965::lock_or_time_out(u64 now) {
 // stop. The card is checked again once a second.
 void Iwn4965::switch_off(u64 now) {
     Line().add("iwn: radio switched off by its switch").queue();
+    if (link_ != Link::Idle) {
+        log_link_summary();
+    }
     switch_on_ = false;
     if (step_ != Step::Prepare) {
         if (nic_locked_) {
@@ -1583,6 +1640,8 @@ void Iwn4965::run_step(u64 now) {
         }
         calibrate(now);
         check_scan(now);
+        link_step(now);
+        check_tx(now);
         break;
     default:
         break;
@@ -1649,7 +1708,9 @@ void Iwn4965::fatal_intr() {
 void Iwn4965::wakeup_intr() {
     write(iwn::kFhRxWptr, rx_cur_ & ~7u);
     for (u32 qid = 0; qid < iwn::k4965Ntxqueues; ++qid) {
-        write(iwn::kHbusTargWrptr, qid << 8 | tx_[qid].cur);
+        // Held frames stay unknown to the card.
+        const u32 cur = qid == kDataQueue ? tx_kicked_ : tx_[qid].cur;
+        write(iwn::kHbusTargWrptr, qid << 8 | cur);
     }
 }
 
@@ -1768,10 +1829,14 @@ void Iwn4965::handle_event(const iwn::RxEvent& event, u64 now) {
         return;
     case iwn::kRxDone:
     case iwn::kMpduRxDone:
-        rx_done(event);
+        rx_done(event, now);
+        return;
+    case iwn::kTxDone:
+        tx_done(event, now);
         return;
     case iwn::kBeaconMissed:
-        if (event.bytes >= sizeof(iwn::BeaconMissed)) {
+        // Counted only while associated, as iwn_notif_intr does in RUN.
+        if (event.bytes >= sizeof(iwn::BeaconMissed) && link_ == Link::Associated) {
             // BeaconMissed's first word, consecutive.
             missed_beacons_ = load_le32(event.data);
         }
@@ -1929,16 +1994,23 @@ void Iwn4965::cmd_done(const iwn::RxEvent& event, u64 now) {
 
 // iwn4965_set_txpower for the RXON channel at the temperature of the last
 // calibration.
-bool Iwn4965::queue_txpower() {
+bool Iwn4965::txpower_for(u8 channel, iwn::TxPower4965& cmd) {
     iwn::TxPowerInputs in{};
-    in.channel = rxon_.chan;
+    in.channel = channel;
     in.five_ghz = false;
     in.temperature_c = txpower_temp_c_;
     in.eeprom = &eeprom_;
     in.init_info = &ucode_info_;
-    iwn::TxPower4965 cmd{};
     if (!iwn::set_txpower_4965(in, cmd)) {
-        Line().add("iwn: no TX power for channel ").dec(rxon_.chan).queue();
+        Line().add("iwn: no TX power for channel ").dec(channel).queue();
+        return false;
+    }
+    return true;
+}
+
+bool Iwn4965::queue_txpower() {
+    iwn::TxPower4965 cmd{};
+    if (!txpower_for(rxon_.chan, cmd)) {
         return false;
     }
     if (!queue_command(iwn::kCmdTxpower, &cmd, sizeof cmd)) {
@@ -2055,7 +2127,7 @@ void Iwn4965::rx_statistics(const iwn::RxEvent& event) {
 // iwn_scan for the 2.4 GHz channels the EEPROM allows, from the large
 // buffer, ended by STOP_SCAN.
 bool Iwn4965::scan(const net::wifi::Ssid* ssid, u64 now) {
-    if (step_ != Step::Ready || scan_active_ || associated_ || script_.has_large()) {
+    if (step_ != Step::Ready || scan_active_ || link_ != Link::Idle || script_.has_large()) {
         return false;
     }
     net::wifi::Radio channels{};
@@ -2159,7 +2231,7 @@ void Iwn4965::rx_phy(const iwn::RxEvent& event) {
 // iwn_rx_done: an RX_DONE carries its own statistics, an MPDU_RX_DONE those
 // of the RX_PHY before it. A frame with a bad FCS or too short is dropped;
 // one that passes is copied for the station with its signal and channel.
-void Iwn4965::rx_done(const iwn::RxEvent& event) {
+void Iwn4965::rx_done(const iwn::RxEvent& event, u64 now) {
     iwn::RxStat stat{};
     const u8* frame = nullptr;
     u32 bytes = 0;
@@ -2214,6 +2286,9 @@ void Iwn4965::rx_done(const iwn::RxEvent& event) {
             .hex(frame[0])
             .queue();
     }
+    if (link_ != Link::Idle) {
+        note_frame(frame, bytes, now);
+    }
     if (bytes > kFrameSlotBytes || frame_count_ == kFrameSlots) {
         ++rx_dropped_;
         if (scan_active_) {
@@ -2229,6 +2304,540 @@ void Iwn4965::rx_done(const iwn::RxEvent& event) {
     meta.signal_dbm = static_cast<i8>(signal);
     meta.channel = channel;
     ++frame_count_;
+}
+
+// What the radio itself takes from the frames of the BSS it is tuned to:
+// the timestamp for TIMING, that the access point is heard, and in a trace
+// kernel the EAPOL-Key frames it sends.
+void Iwn4965::note_frame(const u8* frame, u32 bytes, u64 now) {
+    if (std::memcmp(frame + kA2Offset, bss_.bssid, sizeof bss_.bssid) != 0) {
+        return;
+    }
+    ++link_rx_;
+    u64 tsf = 0;
+    if (iwn::frame_tsf(frame, bytes, bss_.bssid, tsf)) {
+        tsf_ = tsf;
+        tsf_at_us_ = now;
+        tsf_known_ = true;
+        beacon_seen_ = true;
+        if (frame[0] == kFcBeacon) {
+            missed_beacons_ = 0;
+        }
+        return;
+    }
+    u16 info = 0;
+    if (kTrace && frames_logged_ < kFramesLogged && iwn::eapol_key_info(frame, bytes, info)) {
+        ++frames_logged_;
+        Line()
+            .add("iwn: EAPOL-Key in, ")
+            .dec(bytes)
+            .add(" bytes, key info ")
+            .hex(info)
+            .add(", link ")
+            .add(link_name(static_cast<u32>(link_)))
+            .queue();
+    }
+}
+
+bool Iwn4965::commands_idle() const {
+    return !cmd_outstanding_ && script_.count() == 0;
+}
+
+bool Iwn4965::link_busy() const {
+    return link_ == Link::Tuning || link_ == Link::Settling || link_ == Link::Associating ||
+           link_ == Link::Draining || link_ == Link::Leaving;
+}
+
+// Frames wait in the ring, unknown to the card, while its configuration
+// changes under them: a frame for the BSS node before the node exists
+// would be refused.
+bool Iwn4965::holding_tx() const {
+    return link_ == Link::Tuning || link_ == Link::Settling || link_ == Link::Associating ||
+           link_ == Link::Draining;
+}
+
+void Iwn4965::enter_link(Link next, u64 now) {
+    if constexpr (kTrace) {
+        Line()
+            .add("iwn: link ")
+            .add(link_name(static_cast<u32>(next)))
+            .add(" after ")
+            .add(link_name(static_cast<u32>(link_)))
+            .add(", ")
+            .dec((now - link_since_us_) / 1000)
+            .add(" ms")
+            .queue();
+    }
+    link_ = next;
+    link_since_us_ = now;
+}
+
+// The broadcast node and its rates, as iwn_add_broadcast_node adds them
+// after each RXON, which clears the firmware's node table.
+bool Iwn4965::queue_broadcast_node() {
+    static constexpr u8 kBroadcast[net::kMacBytes] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    iwn::NodeInfo4965 node{};
+    const u32 node_bytes = iwn::build_node(kBroadcast, iwn::k4965IdBroadcast, node);
+    iwn::LinkQuality linkq{};
+    const u32 linkq_bytes = iwn::build_link_quality(
+        iwn::k4965IdBroadcast, iwn::kRidxCck1, static_cast<u8>(iwn::kAntA), linkq);
+    return queue_command(iwn::kCmdAddNode, &node, node_bytes) &&
+           queue_command(iwn::kCmdLinkQuality, &linkq, linkq_bytes);
+}
+
+// iwn_auth: RXON with the BSS's channel and BSSID, TX power for that
+// channel and the broadcast node again. Nothing is posted when the card
+// is not ready, a scan runs, the radio is tuned already or the channel is
+// not one the EEPROM allows on 2.4 GHz.
+bool Iwn4965::join(const net::wifi::JoinParams& params, u64 now) {
+    if (step_ != Step::Ready || scan_active_ || link_ != Link::Idle || params.five_ghz) {
+        return false;
+    }
+    bool allowed = false;
+    for (u32 i = 0; i < eeprom_.channel_count && i < net::wifi::kMaxChannels; ++i) {
+        const net::wifi::RadioChannel& channel = eeprom_.channels[i];
+        allowed = allowed || (!channel.five_ghz && channel.number == params.channel &&
+                              params.channel != 0);
+    }
+    if (!allowed) {
+        Line().add("iwn: channel ").dec(params.channel).add(" is not one the card allows").queue();
+        return false;
+    }
+    iwn::TxPower4965 power{};
+    if (script_.count() + kJoinCommands > iwn::CommandScript::kCapacity ||
+        !txpower_for(params.channel, power)) {
+        return false;
+    }
+
+    bss_ = params;
+    if (bss_.rate_count > sizeof bss_.rates) {
+        bss_.rate_count = sizeof bss_.rates;
+    }
+    tx_rates_.data_ridx = iwn::highest_ridx(bss_.rates, bss_.rate_count);
+    tx_rates_.basic_ridx = iwn::min_basic_ridx(bss_.rates, bss_.rate_count);
+    tx_rates_.protection = bss_.protection;
+    iwn::Rxon rxon{};
+    const u32 rxon_bytes = iwn::build_rxon_auth(rxon_, bss_, rxon);
+    rxon_ = rxon;
+    if (!queue_command(iwn::kCmdRxon, &rxon_, rxon_bytes) ||
+        !queue_command(iwn::kCmdTxpower, &power, sizeof power) || !queue_broadcast_node()) {
+        fail_card(now);
+        return false;
+    }
+
+    beacon_seen_ = false;
+    tsf_known_ = false;
+    missed_beacons_ = 0;
+    link_tx_ = 0;
+    link_tx_failed_ = 0;
+    link_retries_ = 0;
+    link_rx_ = 0;
+    link_last_failure_ = 0;
+    failures_logged_ = 0;
+    frames_logged_ = 0;
+    replies_logged_ = 0;
+    {
+        Line line;
+        line.add("iwn: join ");
+        add_mac(line, bss_.bssid)
+            .add(" channel ")
+            .dec(rxon_.chan)
+            .add(", flags ")
+            .hex(rxon_.flags)
+            .add(" filter ")
+            .hex(rxon_.filter)
+            .add(" cck ")
+            .hex(rxon_.cck_mask)
+            .add(" ofdm ")
+            .hex(rxon_.ofdm_mask)
+            .add(", rates ")
+            .dec(bss_.rate_count)
+            .add(" top ")
+            .dec(tx_rates_.data_ridx)
+            .add(" basic ")
+            .dec(tx_rates_.basic_ridx)
+            .queue();
+    }
+    enter_link(Link::Tuning, now);
+    return true;
+}
+
+// iwn_run: TIMING from the beacon's timestamp, RXON with the association
+// id and the BSS filter, TX power, the BSS node and its rates, and the
+// initial sensitivity and gains with a request for statistics, as
+// iwn_init_sensitivity sends them. The station may hand over frames at
+// once; they wait until the card has all of this.
+bool Iwn4965::associate(const net::wifi::JoinParams& params, u64 now) {
+    if (step_ != Step::Ready || link_ != Link::Tuned ||
+        std::memcmp(params.bssid, bss_.bssid, sizeof bss_.bssid) != 0) {
+        return false;
+    }
+    iwn::TxPower4965 power{};
+    if (script_.count() + kAssociateCommands > iwn::CommandScript::kCapacity ||
+        !txpower_for(rxon_.chan, power)) {
+        return false;
+    }
+    bss_.aid = params.aid;
+    bss_.short_slot = params.short_slot;
+    bss_.short_preamble = params.short_preamble;
+
+    // The timestamp moves on by a microsecond each microsecond.
+    const u64 tsf = tsf_known_ ? tsf_ + (now - tsf_at_us_) : 0;
+    iwn::CmdTiming timing{};
+    const u32 timing_bytes = iwn::build_timing(bss_, tsf, timing);
+    iwn::Rxon rxon{};
+    const u32 rxon_bytes = iwn::build_rxon_run(rxon_, bss_, rxon);
+    rxon_ = rxon;
+    iwn::NodeInfo4965 node{};
+    const u32 node_bytes = iwn::build_node(bss_.bssid, iwn::kIdBss, node);
+    iwn::LinkQuality linkq{};
+    const u32 linkq_bytes = iwn::build_link_quality_bss(
+        iwn::kIdBss, bss_.rates, bss_.rate_count, kHighestRate, static_cast<u8>(iwn::kAntA), linkq);
+    iwn::Sensitivity sensitivity(static_cast<u8>(iwn::kAntAbc), static_cast<u8>(iwn::kAntAb));
+    iwn::SensitivityCmd table{};
+    const iwn::PhyCalibGain gains = sensitivity.init(table);
+    const u32 statistics_flags = 0;
+    if (!queue_command(iwn::kCmdTiming, &timing, timing_bytes) ||
+        !queue_command(iwn::kCmdRxon, &rxon_, rxon_bytes) ||
+        !queue_command(iwn::kCmdTxpower, &power, sizeof power) ||
+        !queue_command(iwn::kCmdAddNode, &node, node_bytes) ||
+        !queue_command(iwn::kCmdLinkQuality, &linkq, linkq_bytes) ||
+        !queue_command(iwn::kCmdSetSensitivity, &table, sizeof table) ||
+        !queue_command(iwn::kCmdPhyCalib, &gains, sizeof gains) ||
+        !queue_command(iwn::kCmdGetStatistics, &statistics_flags, sizeof statistics_flags)) {
+        fail_card(now);
+        return false;
+    }
+    missed_beacons_ = 0;
+    {
+        Line line;
+        line.add("iwn: associate id ")
+            .dec(rxon_.associd)
+            .add(", flags ")
+            .hex(rxon_.flags)
+            .add(" filter ")
+            .hex(rxon_.filter)
+            .add(" cck ")
+            .hex(rxon_.cck_mask)
+            .add(" ofdm ")
+            .hex(rxon_.ofdm_mask)
+            .add(", timestamp ")
+            .add(tsf_known_ ? "heard " : "not heard ")
+            .hex(tsf)
+            .add(", next beacon in ")
+            .dec(timing.binitval)
+            .add(" us, rates");
+        for (u32 i = 0; i < 4; ++i) {
+            line.add(' ').hex(linkq.retry[i].plcp);
+        }
+        line.queue();
+    }
+    enter_link(Link::Associating, now);
+    return true;
+}
+
+// iwn_newstate leaving RUN or ASSOC. The frames given before go out
+// first, the deauthentication among them.
+bool Iwn4965::leave(u64 now) {
+    if (step_ != Step::Ready) {
+        link_ = Link::Idle;
+        return true;
+    }
+    if (link_ == Link::Idle || link_ == Link::Draining || link_ == Link::Leaving) {
+        return true;
+    }
+    log_link_summary();
+    enter_link(Link::Draining, now);
+    return true;
+}
+
+// The RXON of iwn_newstate: no association id and no BSS filter; then TX
+// power and the broadcast node again, as after any RXON, so that a scan's
+// probe requests have their node. Frames still held then never reach the
+// card.
+void Iwn4965::post_leave(u64 now) {
+    if (script_.count() + kLeaveCommands > iwn::CommandScript::kCapacity) {
+        return;
+    }
+    drop_held_tx();
+    iwn::Rxon rxon{};
+    const u32 rxon_bytes = iwn::build_rxon_leave(rxon_, rxon);
+    rxon_ = rxon;
+    iwn::TxPower4965 power{};
+    const bool has_power = txpower_for(rxon_.chan, power);
+    if (!queue_command(iwn::kCmdRxon, &rxon_, rxon_bytes) ||
+        (has_power && !queue_command(iwn::kCmdTxpower, &power, sizeof power)) ||
+        !queue_broadcast_node()) {
+        fail_card(now);
+        return;
+    }
+    enter_link(Link::Leaving, now);
+}
+
+void Iwn4965::link_step(u64 now) {
+    switch (link_) {
+    case Link::Tuning:
+        if (commands_idle()) {
+            const u64 interval = u64{bss_.beacon_interval} * kTuUs * kSettleBeacons;
+            settle_us_ = interval < kSettleMostUs ? interval : kSettleMostUs;
+            enter_link(Link::Settling, now);
+            beacon_seen_ = false;
+        }
+        return;
+    case Link::Settling:
+        if (beacon_seen_ || now - link_since_us_ >= settle_us_) {
+            if constexpr (kTrace) {
+                Line()
+                    .add("iwn: tuned, ")
+                    .add(beacon_seen_ ? "access point heard" : "access point not heard")
+                    .add(" after ")
+                    .dec((now - link_since_us_) / 1000)
+                    .add(" ms")
+                    .queue();
+            }
+            enter_link(Link::Tuned, now);
+            kick_tx(now);
+        }
+        return;
+    case Link::Associating:
+        if (commands_idle()) {
+            enter_link(Link::Associated, now);
+            kick_tx(now);
+        }
+        return;
+    case Link::Draining:
+        // Frames held for commands still running go once those finish.
+        if (tx_held_ != 0 && commands_idle()) {
+            kick_tx(now);
+        }
+        if (tx_queued_ == 0 || now - link_since_us_ >= kDrainUs) {
+            post_leave(now);
+        }
+        return;
+    case Link::Leaving:
+        if (commands_idle()) {
+            drop_held_tx();
+            enter_link(Link::Idle, now);
+        }
+        return;
+    default:
+        return;
+    }
+}
+
+// One line for each association that ends: what went, what failed and
+// how, and what was heard from the access point.
+void Iwn4965::log_link_summary() {
+    Line line;
+    line.add("iwn: left ");
+    add_mac(line, bss_.bssid)
+        .add(" in ")
+        .add(link_name(static_cast<u32>(link_)))
+        .add(": ")
+        .dec(link_tx_)
+        .add(" frames sent, ")
+        .dec(link_tx_failed_)
+        .add(" failed, ")
+        .dec(link_retries_)
+        .add(" retries, ")
+        .dec(link_rx_)
+        .add(" frames heard");
+    if (link_tx_failed_ != 0) {
+        line.add(", last failure ").add(iwn::tx_status_name(link_last_failure_));
+    }
+    line.queue();
+}
+
+// iwn_tx: the command and the frame's header in the ring's slot, its body
+// in the slot's payload buffer as the second segment. False when the
+// ring is full, the radio is not tuned to a BSS, or the frame is one the
+// card cannot take; data needs the association.
+bool Iwn4965::send(const u8* frame, u32 bytes, u64 now) {
+    const bool tuned = link_ == Link::Tuning || link_ == Link::Settling ||
+                       link_ == Link::Tuned || link_ == Link::Associating ||
+                       link_ == Link::Associated;
+    if (step_ != Step::Ready || !tuned || frame == nullptr || bytes < kShortestFrame) {
+        ++tx_refused_;
+        return false;
+    }
+    const bool data = (frame[0] & kFcTypeMask) == kFcTypeData;
+    if (data && link_ != Link::Associating && link_ != Link::Associated) {
+        ++tx_refused_;
+        return false;
+    }
+    TxRing& ring = tx_[kDataQueue];
+    const u32 idx = ring.cur;
+    if (tx_queued_ >= kTxHighMark || tx_slots_[idx].used) {
+        ++tx_refused_;
+        return false;
+    }
+    const u64 slot_phys = ring.cmd_phys + u64{idx} * sizeof(iwn::TxCmd);
+    u32 body = 0;
+    const u32 command_bytes = iwn::build_tx_frame(frame, bytes, tx_rates_, kDataQueue,
+                                                  static_cast<u8>(idx), slot_phys, ring.cmd[idx],
+                                                  body);
+    if (command_bytes == 0 || bytes - body > kTxPayloadBytes) {
+        ++tx_refused_;
+        return false;
+    }
+    const u32 body_bytes = bytes - body;
+    const u64 payload_phys = tx_payload_phys_ + u64{idx} * kTxPayloadBytes;
+    std::memcpy(tx_payload_ + u64{idx} * kTxPayloadBytes, frame + body, body_bytes);
+
+    iwn::TxDesc& desc = ring.desc[idx];
+    std::memset(&desc, 0, sizeof desc);
+    desc.nsegs = body_bytes != 0 ? 2 : 1;
+    desc.segs[0].addr = iwn::loaddr(slot_phys);
+    desc.segs[0].len = static_cast<u16>(iwn::hiaddr(slot_phys) | command_bytes << 4);
+    if (body_bytes != 0) {
+        desc.segs[1].addr = iwn::loaddr(payload_phys);
+        desc.segs[1].len = static_cast<u16>(iwn::hiaddr(payload_phys) | body_bytes << 4);
+    }
+    iwn::update_sched(sched_, kDataQueue, idx, bytes);
+    ring.cur = (idx + 1) % iwn::kTxRingCount;
+
+    TxSlot& slot = tx_slots_[idx];
+    slot.used = true;
+    slot.fc = frame[0];
+    slot.logged = false;
+    ++tx_queued_;
+    ++tx_frames_;
+    ++link_tx_;
+    u16 info = 0;
+    const bool eapol = data && iwn::eapol_key_info(frame, bytes, info);
+    if (kTrace && (!data || eapol) && frames_logged_ < kFramesLogged) {
+        ++frames_logged_;
+        slot.logged = true;
+        Line line;
+        line.add("iwn: ");
+        if (eapol) {
+            line.add("EAPOL-Key out, key info ").hex(info);
+        } else {
+            line.add("frame ").hex(frame[0]).add(" out");
+        }
+        line.add(", ")
+            .dec(bytes)
+            .add(" bytes at ")
+            .dec(idx)
+            .add(", link ")
+            .add(link_name(static_cast<u32>(link_)))
+            .queue();
+    }
+    if (holding_tx()) {
+        ++tx_held_;
+    } else {
+        kick_tx(now);
+    }
+    return true;
+}
+
+// The card learns of every frame up to the ring's position.
+void Iwn4965::kick_tx(u64 now) {
+    const TxRing& ring = tx_[kDataQueue];
+    if (tx_kicked_ == ring.cur) {
+        return;
+    }
+    const u32 unkicked = (ring.cur + iwn::kTxRingCount - tx_kicked_) % iwn::kTxRingCount;
+    if (tx_queued_ == unkicked) {
+        // The card had nothing, so the watchdog starts from now.
+        tx_progress_us_ = now;
+    }
+    tx_held_ = 0;
+    dma_barrier();
+    write(iwn::kHbusTargWrptr, kDataQueue << 8 | ring.cur);
+    tx_kicked_ = ring.cur;
+}
+
+// The held frames lie between the position the card knows and the ring's;
+// the card never saw them, so the ring simply moves back.
+void Iwn4965::drop_held_tx() {
+    TxRing& ring = tx_[kDataQueue];
+    while (tx_held_ != 0 && ring.cur != tx_kicked_) {
+        ring.cur = (ring.cur + iwn::kTxRingCount - 1) % iwn::kTxRingCount;
+        tx_slots_[ring.cur].used = false;
+        --tx_held_;
+        --tx_queued_;
+    }
+    tx_held_ = 0;
+}
+
+// iwn4965_tx_done and iwn_tx_done: the slot is free again; a frame that
+// did not go is counted, and the first few of each association logged
+// with why.
+void Iwn4965::tx_done(const iwn::RxEvent& event, u64 now) {
+    iwn::TxDone done{};
+    // The queue's low four bits, as iwn4965_tx_done takes them.
+    if ((event.qid & kTxQueueMask) != kDataQueue || !iwn::parse_tx_done(event, done)) {
+        ++tx_stray_;
+        if (kTrace && notes_logged_ < kMostNotes) {
+            ++notes_logged_;
+            Line()
+                .add("iwn: TX_DONE for queue ")
+                .hex(event.qid)
+                .add(" index ")
+                .dec(event.idx)
+                .add(", ")
+                .dec(event.bytes)
+                .add(" bytes, ")
+                .dec(done.nframes)
+                .add(" frames")
+                .queue();
+        }
+        return;
+    }
+    TxSlot& slot = tx_slots_[event.idx];
+    if (!slot.used) {
+        ++tx_stray_;
+        return;
+    }
+    slot.used = false;
+    --tx_queued_;
+    tx_progress_us_ = now;
+    link_retries_ += done.ackfailcnt;
+    const bool ok = iwn::tx_status_ok(done.status);
+    if (!ok) {
+        ++tx_failed_;
+        ++link_tx_failed_;
+        link_last_failure_ = done.status;
+    }
+    if ((!ok && failures_logged_ < kFailuresLogged) || (kTrace && slot.logged)) {
+        if (!ok) {
+            ++failures_logged_;
+        }
+        Line()
+            .add("iwn: frame ")
+            .hex(slot.fc)
+            .add(" at ")
+            .dec(event.idx)
+            .add(ok ? " sent: " : " not sent: ")
+            .add(iwn::tx_status_name(done.status))
+            .add(" (")
+            .hex(done.status)
+            .add("), ")
+            .dec(done.ackfailcnt)
+            .add(" acks missed, ")
+            .dec(done.rtsfailcnt)
+            .add(" RTS failed, rate ")
+            .hex(done.rate)
+            .add(", link ")
+            .add(link_name(static_cast<u32>(link_)))
+            .queue();
+    }
+}
+
+// iwn_watchdog: frames the card has had for kTxStuckUs without a word.
+void Iwn4965::check_tx(u64 now) {
+    if (tx_queued_ == tx_held_ || now - tx_progress_us_ < kTxStuckUs) {
+        return;
+    }
+    Line()
+        .add("iwn: transmit stuck, ")
+        .dec(tx_queued_ - tx_held_)
+        .add(" frames waiting since ")
+        .dec((now - tx_progress_us_) / 1000)
+        .add(" ms")
+        .queue();
+    fail_card(now);
 }
 
 // iwn_notif_intr: the buffers the card closed since the last look, as the
@@ -2361,6 +2970,21 @@ RadioState Iwn4965::service_entry(void* ctx) {
                 .dec(self.rx_errors_)
                 .add(" in error")
                 .queue();
+            Line()
+                .add("iwn: link ")
+                .add(link_name(static_cast<u32>(self.link_)))
+                .add(", ")
+                .dec(self.tx_frames_)
+                .add(" frames sent, ")
+                .dec(self.tx_failed_)
+                .add(" failed, ")
+                .dec(self.tx_refused_)
+                .add(" refused, ")
+                .dec(self.tx_stray_)
+                .add(" stray reports, ")
+                .dec(self.tx_queued_)
+                .add(" waiting")
+                .queue();
             self.longest_service_us_ = 0;
         }
     }
@@ -2369,27 +2993,27 @@ RadioState Iwn4965::service_entry(void* ctx) {
 
 bool Iwn4965::busy_entry(void* ctx) {
     const Iwn4965& self = *static_cast<const Iwn4965*>(ctx);
-    return self.step_ == Step::Ready && self.scan_active_;
+    return self.step_ == Step::Ready && (self.scan_active_ || self.link_busy());
 }
 
 bool Iwn4965::scan_entry(void* ctx, const net::wifi::Ssid* ssid) {
     return static_cast<Iwn4965*>(ctx)->scan(ssid, clock_us());
 }
 
-bool Iwn4965::join_entry(void*, const net::wifi::JoinParams&) {
-    return false;
+bool Iwn4965::join_entry(void* ctx, const net::wifi::JoinParams& params) {
+    return static_cast<Iwn4965*>(ctx)->join(params, clock_us());
 }
 
-bool Iwn4965::associate_entry(void*, const net::wifi::JoinParams&) {
-    return false;
+bool Iwn4965::associate_entry(void* ctx, const net::wifi::JoinParams& params) {
+    return static_cast<Iwn4965*>(ctx)->associate(params, clock_us());
 }
 
-bool Iwn4965::leave_entry(void*) {
-    return false;
+bool Iwn4965::leave_entry(void* ctx) {
+    return static_cast<Iwn4965*>(ctx)->leave(clock_us());
 }
 
-bool Iwn4965::send_entry(void*, const u8*, u32) {
-    return false;
+bool Iwn4965::send_entry(void* ctx, const u8* frame, u32 bytes) {
+    return static_cast<Iwn4965*>(ctx)->send(frame, bytes, clock_us());
 }
 
 // A frame larger than capacity is not copied; its length tells the
@@ -2413,7 +3037,8 @@ u32 Iwn4965::receive_entry(void* ctx, u8* out, u32 capacity, net::wifi::RxInfo& 
 }
 
 u32 Iwn4965::missed_beacons_entry(void* ctx) {
-    return static_cast<const Iwn4965*>(ctx)->missed_beacons_;
+    const Iwn4965& self = *static_cast<const Iwn4965*>(ctx);
+    return self.link_ == Link::Associated ? self.missed_beacons_ : 0;
 }
 
 }
