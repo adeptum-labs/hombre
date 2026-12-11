@@ -90,6 +90,14 @@ bool parse_rx_buffer(const u8* buffer, u32 capacity, RxEvent& out);
 // stat and its configured PHY length, and the flags after the frame. False
 // when a length runs past the event or the flags carry an error.
 bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, const RxStat*& stat);
+// Reads a UC_READY event into out, zero where the event is short. False
+// when it does not reach the valid word.
+bool parse_alive(const RxEvent& event, UcodeInfo& out);
+// Whether the firmware's error log, a FwDump at errptr, lies in its data
+// memory, as iwn_fatal_intr() checks.
+bool error_log_in_range(u32 errptr);
+// The name iwn_fw_errmsg gives an error id, "UNKNOWN" past its end.
+const char* fw_error_name(u32 id);
 // Records a command or frame in the 4965 TX scheduler and its mirror.
 void update_sched(u16* sched, u32 qid, u32 idx, u32 bytes);
 // The RX write pointer after draining up to hw_index.

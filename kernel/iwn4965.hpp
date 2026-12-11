@@ -41,6 +41,7 @@
 
 #pragma once
 
+#include "../common/net/iwn4965_cmds.hpp"
 #include "../common/net/iwn4965_eeprom.hpp"
 #include "../common/net/iwn4965_fw.hpp"
 #include "../common/net/wifi_radio.hpp"
@@ -64,9 +65,10 @@ public:
     // Whether attach read the EEPROM.
     bool attached() const { return attached_; }
 
-    // Takes the firmware file the caller read into `pages` at phys. A file
-    // that does not parse is logged and its pages freed, and the radio
-    // stays NoFirmware. Normal context, after attach.
+    // Takes the firmware file the caller read into `pages` at phys, and the
+    // memory the card works in. A file that does not parse is logged and
+    // its pages freed, and the radio stays NoFirmware. Normal context,
+    // after attach.
     void take_firmware(PhysAllocator& pages, u64 phys, u32 bytes);
 
     // The card as the station sees it: ctx this, name "Intel 4965AGN", the
@@ -75,10 +77,48 @@ public:
     net::wifi::Radio radio();
 
     // Leaves the card touching no memory, for a warm restart. Interrupts
-    // may be off. False when it did not stop.
+    // may be off. False when its DMA did not stop.
     bool quiesce();
 
 private:
+    // The card's bring-up, one step looked at each tick. A step does its
+    // register work and returns; the next call checks what it waits for.
+    enum class Step : u8 {
+        Idle,
+        SwitchedOff,
+        Prepare,
+        ApmClock,
+        ApmRest,
+        NicConfig,
+        Rings,
+        LoadInit,
+        WaitInitAlive,
+        LoadRuntime,
+        WaitAlive,
+        PostAlive,
+        Configure,
+        Ready,
+        Restart,
+        Failed,
+    };
+
+    struct TxRing {
+        u64 desc_phys = 0;
+        net::iwn::TxDesc* desc = nullptr;
+        u64 cmd_phys = 0;
+        net::iwn::TxCmd* cmd = nullptr;
+        u32 cur = 0;
+    };
+
+    // A received frame waiting for the station.
+    struct RxFrame {
+        u16 bytes = 0;
+        i8 signal_dbm = 0;
+        u8 channel = 0;
+    };
+
+    static constexpr u32 kFrameSlots = 32;
+
     static net::wifi::RadioState service_entry(void* ctx);
     static bool busy_entry(void* ctx);
     static bool scan_entry(void* ctx, const net::wifi::Ssid* ssid);
@@ -95,32 +135,72 @@ private:
     void clear_bits(u32 reg, u32 bits);
     u32 prph_read(u32 addr);
     void prph_write(u32 addr, u32 value);
+    u32 mem_read(u32 addr);
+    void mem_write(u32 addr, u32 value);
 
+    // Attach, in normal context.
     void power_up();
     bool hw_prepare();
     bool clock_wait();
     bool nic_lock();
-    void nic_unlock();
     const char* apm_init();
-    void apm_stop_master();
-    void apm_stop();
     bool eeprom_lock();
     void eeprom_unlock();
     bool read_eeprom_words();
     void log_attach();
     void log_registers();
     bool fail(const char* step);
+    bool alloc_dma(PhysAllocator& pages);
+
+    // Both contexts: these spin `tries` times 10 us at most.
+    bool nic_lock_spin(u32 tries);
+    void nic_unlock();
+    bool apm_stop_master(u32 tries);
+    bool apm_stop(u32 tries);
+    u32 hw_stop(bool patient);
+
+    // The tick.
+    net::wifi::RadioState service(u64 now);
+    void enter(Step next, u64 now);
+    bool timed_out(u64 now, u64 limit) const;
+    void begin_bringup(u64 now);
+    void reset_software();
+    void run_step(u64 now);
+    void step_prepare(u64 now);
+    void prepared(u64 now);
+    void step_clock(u64 now);
+    void step_apm_rest(u64 now);
+    void step_nic_config(u64 now);
+    void step_rings(u64 now);
+    void step_load_init(u64 now);
+    void step_load_runtime(u64 now);
+    void step_post_alive(u64 now);
+    void step_wait_alive(u64 now, bool init);
+    void lock_or_time_out(u64 now);
+    void time_out(u64 now);
+    void fail_card(u64 now);
+    void switch_off(u64 now);
+    void poll_switch(u64 now);
+    bool check_interrupts(u64 now);
+    void fatal_intr();
+    void wakeup_intr();
+    bool process_rx(u64 now);
+    void handle_event(const net::iwn::RxEvent& event, u64 now);
+    void uc_ready(const net::iwn::RxEvent& event);
+    void log_registers_from_tick();
 
     PciAddress address_{};
     u16 device_id_ = 0;
     volatile u8* regs_ = nullptr;
     u32 hw_rev_ = 0;
-    // The PCI Express capability, 0 when the card has none.
+    // The PCI Express capability, 0 when the card has none, and its link
+    // control register as attach read it.
     u8 pcie_cap_ = 0;
+    u32 link_control_ = 0;
     bool powered_ = false;
     bool eeprom_locked_ = false;
     bool attached_ = false;
-    // The radio switch as attach found it: GP_CNTRL bit 27 set is on.
+    // The radio switch as last read: GP_CNTRL bit 27 set is on.
     bool switch_on_ = true;
     net::wifi::RadioState state_ = net::wifi::RadioState::Failed;
 
@@ -129,8 +209,61 @@ private:
 
     // The firmware file, in pages below 4 GiB, and its sections.
     u64 firmware_phys_ = 0;
+    const u8* firmware_file_ = nullptr;
     u32 firmware_bytes_ = 0;
     net::iwn::FwImage firmware_{};
+
+    // The memory the card reads and writes, one block below 4 GiB, laid out
+    // as iwn_alloc_fwmem, iwn_alloc_sched, iwn_alloc_kw, iwn_alloc_rx_ring
+    // and iwn_alloc_tx_ring make it.
+    u64 dma_phys_ = 0;
+    u8* fw_dma_ = nullptr;
+    u64 fw_dma_phys_ = 0;
+    u16* sched_ = nullptr;
+    u64 sched_phys_ = 0;
+    u64 kw_phys_ = 0;
+    u32* rx_desc_ = nullptr;
+    u64 rx_desc_phys_ = 0;
+    volatile net::iwn::RxStatus* rx_status_ = nullptr;
+    u64 rx_status_phys_ = 0;
+    u8* rx_buffers_ = nullptr;
+    u8* large_cmd_ = nullptr;
+    u64 large_cmd_phys_ = 0;
+    TxRing tx_[net::iwn::k4965Ntxqueues]{};
+    u8* tx_payload_ = nullptr;
+    u64 tx_payload_phys_ = 0;
+    u8* frames_ = nullptr;
+
+    // The bring-up.
+    Step step_ = Step::Idle;
+    u64 step_since_us_ = 0;
+    u32 step_ticks_ = 0;
+    u32 phase_ = 0;
+    u64 phase_since_us_ = 0;
+    u32 tries_ = 0;
+    u64 restart_at_us_ = 0;
+    u64 next_switch_poll_us_ = 0;
+    bool nic_locked_ = false;
+    bool rings_up_ = false;
+    bool init_alive_ = false;
+    bool runtime_alive_ = false;
+    bool alive_failed_ = false;
+    bool radio_disabled_ = false;
+    bool rx_broken_ = false;
+    u32 rx_cur_ = 0;
+    u32 sched_base_ = 0;
+    u32 errptr_ = 0;
+    net::iwn::UcodeInfo ucode_info_{};
+    i32 temperature_c_ = 0;
+    u32 notes_logged_ = 0;
+    u32 interrupts_logged_ = 0;
+    u8 types_seen_[32]{};
+
+    // What the trace kernel reports once a minute.
+    u64 longest_service_us_ = 0;
+    u64 next_report_us_ = 0;
+    u64 rx_events_ = 0;
+    u64 rx_bad_ = 0;
 };
 
 // Finds the first 4965AGN, 8086:4229 or 8086:4230, on the PCI buses.

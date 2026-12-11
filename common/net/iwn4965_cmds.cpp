@@ -442,6 +442,27 @@ bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, con
     return true;
 }
 
+bool parse_alive(const RxEvent& event, UcodeInfo& out) {
+    out = UcodeInfo{};
+    constexpr u32 kNeeded = offsetof(UcodeInfo, valid) + sizeof(u32);
+    if (event.data == nullptr || event.bytes < kNeeded) {
+        return false;
+    }
+    const u32 bytes = event.bytes < sizeof out ? event.bytes : static_cast<u32>(sizeof out);
+    std::memcpy(&out, event.data, bytes);
+    return true;
+}
+
+bool error_log_in_range(u32 errptr) {
+    return errptr >= kFwDataBase &&
+           u64{errptr} + sizeof(FwDump) <= u64{kFwDataBase} + k4965FwDataMaxsz;
+}
+
+const char* fw_error_name(u32 id) {
+    constexpr u32 kNames = sizeof iwn_fw_errmsg / sizeof iwn_fw_errmsg[0];
+    return id < kNames ? iwn_fw_errmsg[id] : "UNKNOWN";
+}
+
 void update_sched(u16* sched, u32 qid, u32 idx, u32 bytes) {
     if (sched == nullptr || qid >= k4965Ntxqueues || idx >= k4965SchedCount) {
         return;

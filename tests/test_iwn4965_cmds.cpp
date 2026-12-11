@@ -440,6 +440,57 @@ void rx_done_layout() {
     CHECK(frame == nullptr);
 }
 
+void alive_layout() {
+    alignas(8) u8 data[sizeof(UcodeInfo) + 8]{};
+    data[1] = 2;
+    data[13] = kUcodeInit;
+    put32(data + 20, 0x00800A00);
+    put32(data + 28, 1);
+    put32(data + 32, static_cast<u32>(-12));
+    put32(data + 60, 0x0012ABCD);
+
+    RxEvent event{};
+    event.data = data;
+    event.bytes = sizeof data;
+    UcodeInfo info{};
+    CHECK(parse_alive(event, info));
+    CHECK_EQ(info.major, static_cast<u8>(2));
+    CHECK_EQ(info.subtype, kUcodeInit);
+    CHECK_EQ(info.errptr, static_cast<u32>(0x00800A00));
+    CHECK_EQ(info.valid, static_cast<u32>(1));
+    CHECK_EQ(info.volt, -12);
+    CHECK_EQ(info.temp[3].chan20MHz, 0x0012ABCD);
+
+    // A short event fills what it holds and leaves the rest zero.
+    event.bytes = 32;
+    CHECK(parse_alive(event, info));
+    CHECK_EQ(info.valid, static_cast<u32>(1));
+    CHECK_EQ(info.volt, 0);
+    CHECK_EQ(info.temp[3].chan20MHz, 0);
+
+    event.bytes = 31;
+    CHECK(!parse_alive(event, info));
+    CHECK_EQ(info.valid, static_cast<u32>(0));
+    event.bytes = sizeof data;
+    event.data = nullptr;
+    CHECK(!parse_alive(event, info));
+}
+
+void error_log_bounds() {
+    CHECK(!error_log_in_range(0));
+    CHECK(!error_log_in_range(kFwDataBase - 4));
+    CHECK(error_log_in_range(kFwDataBase));
+    CHECK(error_log_in_range(kFwDataBase + k4965FwDataMaxsz - sizeof(FwDump)));
+    CHECK(!error_log_in_range(kFwDataBase + k4965FwDataMaxsz - sizeof(FwDump) + 4));
+    CHECK(!error_log_in_range(0xFFFFFFF0u));
+
+    CHECK(std::strcmp(fw_error_name(0), "OK") == 0);
+    CHECK(std::strcmp(fw_error_name(5), "SYSASSERT") == 0);
+    CHECK(std::strcmp(fw_error_name(28), "ADVANCED_SYSASSERT") == 0);
+    CHECK(std::strcmp(fw_error_name(29), "UNKNOWN") == 0);
+    CHECK(std::strcmp(fw_error_name(0xFFFFFFFFu), "UNKNOWN") == 0);
+}
+
 void sched_and_pointer() {
     u16 sched[k4965Ntxqueues * k4965SchedCount]{};
     update_sched(sched, 2, 10, 100);
@@ -481,6 +532,8 @@ int main() {
     temperature_and_power_layout();
     rx_buffer_layout();
     rx_done_layout();
+    alive_layout();
+    error_log_bounds();
     sched_and_pointer();
     return check::finish("test_iwn4965_cmds");
 }
