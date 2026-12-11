@@ -9059,6 +9059,27 @@ void close_workbench_does_not_wait_for_a_window_marked_to_stay() {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseWorkBench), 0u);
 }
 
+// A screen dragged low on a tall mode stays on the view when the
+// Workbench takes a shorter one.
+void a_shorter_mode_keeps_a_moved_screen_on_the_view() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    move(r, screen, 350);
+    CHECK_EQ(r.get16(screen + sc_TopEdge), 350u);
+
+    send_screen_mode(r, kModeHighRes, 0xFFFF, 0xFFFF, 2);
+    CHECK_EQ(reset_workbench(r), screen);
+    CHECK_EQ(r.display.mode_height, 200u);
+    const u32 lowest = static_cast<u32>(200 - chrome::Metrics{}.bar_height() - 1);
+    CHECK_EQ(r.get16(screen + sc_TopEdge), lowest);
+    CHECK_EQ(r.get16(screen + sc_ViewPort + vp_DyOffset), lowest);
+    CHECK_EQ(r.display.shown_count, 1u);
+    CHECK_EQ(r.display.shown[0].top, lowest);
+}
+
 void open_workbench_rebuilds_the_screen_for_the_mode_of_the_prefs() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 512, 8, 0, 1, 0);
@@ -14357,6 +14378,7 @@ int main() {
     the_mode_iprefs_starts_with_keeps_the_workbench_screen();
     close_workbench_does_not_wait_for_a_window_marked_to_stay();
     open_workbench_rebuilds_the_screen_for_the_mode_of_the_prefs();
+    a_shorter_mode_keeps_a_moved_screen_on_the_view();
     open_workbench_fits_its_windows_to_a_smaller_screen();
     open_workbench_lets_a_size_hook_close_a_window();
     open_workbench_keeps_a_screen_that_has_the_mode_of_the_prefs();

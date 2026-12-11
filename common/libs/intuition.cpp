@@ -3501,6 +3501,8 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     if (display_->front_screen == screen) {
         show_front_mode(mode->id);
     }
+    // A shorter view may leave the screen's top below it.
+    place_screen(rec, rec.top);
     publish_view();
     if (rec.draw_info != 0) {
         // The pens that fit the new depth, as a DrawInfo made now would have.
