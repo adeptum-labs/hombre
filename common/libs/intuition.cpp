@@ -5762,18 +5762,20 @@ bool Intuition::close_screen_body(u32 screen) {
     if (rec->ras_info != 0) {
         exec_->free_mem(rec->ras_info, ndk::RasInfo_SIZEOF);
     }
-    for (u32 i = 0; i < rec->buffer_count; ++i) {
-        const ScreenRecord::Buffer& buffer = rec->buffers[i];
+    // Each buffer leaves the record before it is freed: freeing may run
+    // patched guest code, which must not find it there.
+    while (rec->buffer_count > 0) {
+        const ScreenRecord::Buffer buffer = rec->buffers[--rec->buffer_count];
         graphics_->free_dbuf_info(buffer.dbi);
         exec_->free_mem(buffer.sb, ndk::ScreenBuffer_SIZEOF);
         if (buffer.owned) {
             graphics_->free_bitmap(buffer.bitmap);
         }
     }
-    rec->buffer_count = 0;
-    if (rec->orphan != 0) {
-        graphics_->free_bitmap(rec->orphan);
-        rec->orphan = 0;
+    const u32 orphan = rec->orphan;
+    rec->orphan = 0;
+    if (orphan != 0) {
+        graphics_->free_bitmap(orphan);
     }
     graphics_->clear_vp_mode_id(screen + ndk::sc_ViewPort);
     // Those waiting for the Layer_Info go on without it.
@@ -9486,6 +9488,14 @@ u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
                                                 ndk::BMF_CLEAR | ndk::BMF_DISPLAYABLE,
                                                 rec->shown);
         buffer.owned = true;
+        // Patched guest code may have closed the screen meanwhile.
+        rec = find_screen_record(screen);
+        if (rec == nullptr) {
+            if (buffer.bitmap != 0) {
+                graphics_->free_bitmap(buffer.bitmap);
+            }
+            return 0;
+        }
     }
     if (buffer.bitmap == 0) {
         return 0;
@@ -9525,16 +9535,21 @@ u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
     return buffer.sb;
 }
 
+// What becomes of the bitmap is decided before the calls that free: they
+// may run patched guest code, after which rec is not to be trusted.
 void Intuition::release_buffer(ScreenRecord& rec, const ScreenRecord::Buffer& buffer) {
+    u32 to_free = 0;
+    if (buffer.owned) {
+        if (buffer.bitmap == rec.shown) {
+            rec.orphan = buffer.bitmap;
+        } else {
+            to_free = buffer.bitmap;
+        }
+    }
     graphics_->free_dbuf_info(buffer.dbi);
     exec_->free_mem(buffer.sb, ndk::ScreenBuffer_SIZEOF);
-    if (!buffer.owned) {
-        return;
-    }
-    if (buffer.bitmap == rec.shown) {
-        rec.orphan = buffer.bitmap;
-    } else {
-        graphics_->free_bitmap(buffer.bitmap);
+    if (to_free != 0) {
+        graphics_->free_bitmap(to_free);
     }
 }
 
@@ -9582,11 +9597,16 @@ void Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
     }
     rec->shown = bitmap;
     rec->retake = true;
+    // The orphan no longer shown leaves the record before anything else
+    // runs.
+    const u32 orphan = rec->orphan != bitmap ? rec->orphan : 0;
+    if (orphan != 0) {
+        rec->orphan = 0;
+    }
     self.publish_view();
     self.refresh_screen(rec->addr);
-    if (rec->orphan != 0 && rec->orphan != bitmap) {
-        self.graphics_->free_bitmap(rec->orphan);
-        rec->orphan = 0;
+    if (orphan != 0) {
+        self.graphics_->free_bitmap(orphan);
     }
 }
 
