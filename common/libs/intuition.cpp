@@ -9326,7 +9326,14 @@ u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
     buffer.sb = buffer.dbi != 0 ? exec_->alloc_mem(ndk::ScreenBuffer_SIZEOF,
                                                    ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR)
                                 : 0;
-    if (buffer.sb == 0) {
+    // The calls above may have run patched guest code: the screen may be
+    // closed or full by now, so it is looked up again before the buffer is
+    // kept.
+    rec = buffer.sb != 0 ? find_screen_record(screen) : nullptr;
+    if (rec == nullptr || rec->buffer_count == ScreenRecord::kMaxBuffers) {
+        if (buffer.sb != 0) {
+            exec_->free_mem(buffer.sb, ndk::ScreenBuffer_SIZEOF);
+        }
         graphics_->free_dbuf_info(buffer.dbi);
         if (buffer.owned) {
             graphics_->free_bitmap(buffer.bitmap);
