@@ -4587,13 +4587,17 @@ u8 column_mask(u32 col, i32 x0, i32 x1) {
 
 void Intuition::keep_composed(Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
                               const Rect& r) {
+    if (dst.deep) {
+        keep_composed_pixels(b, srec, dst, r);
+        return;
+    }
     if (!comparable_planes(dst)) {
         srec.composed.clear();
         return;
     }
     const u32 bytes = plane_bytes(dst);
     const bool fresh =
-        srec.composed.size() != bytes * dst.depth ||
+        srec.composed_deep || srec.composed.size() != bytes * dst.depth ||
         !kept_matches(dst, srec.composed_planes, srec.composed_bytes_per_row,
                       srec.composed_rows, srec.composed_depth);
     Rect keep = clip_to_planes(r, dst);
@@ -4609,6 +4613,7 @@ void Intuition::keep_composed(Bus& b, ScreenRecord& srec, const raster::Bitmap& 
         srec.composed_bytes_per_row = dst.bytes_per_row;
         srec.composed_rows = dst.rows;
         srec.composed_depth = dst.depth;
+        srec.composed_deep = false;
         keep = Rect{0, 0, static_cast<i32>(dst.bytes_per_row * 8) - 1,
                     static_cast<i32>(dst.rows) - 1};
     }
@@ -4635,7 +4640,12 @@ void Intuition::keep_composed(Bus& b, ScreenRecord& srec, const raster::Bitmap& 
 
 void Intuition::adopt_screen_writes(Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
                                     const Rect& area) {
-    if (!comparable_planes(dst) || srec.composed.size() != plane_bytes(dst) * dst.depth ||
+    if (dst.deep) {
+        adopt_pixel_writes(b, srec, dst, area);
+        return;
+    }
+    if (srec.composed_deep || !comparable_planes(dst) ||
+        srec.composed.size() != plane_bytes(dst) * dst.depth ||
         !kept_matches(dst, srec.composed_planes, srec.composed_bytes_per_row, srec.composed_rows,
                       srec.composed_depth)) {
         return;
@@ -4729,6 +4739,175 @@ void Intuition::adopt_screen_writes(Bus& b, ScreenRecord& srec, const raster::Bi
                 const u8 now = load_byte(b.bytes_at(dst.planes[p] + row + col, 1));
                 kept = static_cast<u8>((kept & ~changed) | (now & changed));
             }
+        }
+    }
+}
+
+namespace {
+
+// Whether the chunky bitmap has rows compose can compare, in a copy whose
+// size a u32 holds.
+bool comparable_pixels(const raster::Bitmap& bm) {
+    return bm.deep && bm.pixels != 0 && bm.width != 0 && bm.rows != 0 &&
+           static_cast<u64>(bm.width) * bytes_per_pixel(bm.fmt) <= bm.bytes_per_row &&
+           static_cast<u64>(bm.bytes_per_row) * bm.rows <= 0xFFFFFFFFull;
+}
+
+// r inside the chunky bitmap's pixels; empty when none of it is.
+Rect clip_to_pixels(const Rect& r, const raster::Bitmap& bm) {
+    return Rect{std::max(r.x0, 0), std::max(r.y0, 0),
+                std::min(r.x1, static_cast<i32>(bm.width) - 1),
+                std::min(r.y1, static_cast<i32>(bm.rows) - 1)};
+}
+
+// Stores at x, y of target the value written over before on the screen's
+// bitmap, unless what is there is no longer before: then the owner drew
+// there since, and that wins.
+void adopt_pixel(Bus& b, const raster::Bitmap& target, i32 x, i32 y, const raster::Bitmap& dst,
+                 u32 before, u32 written) {
+    if (!target.deep || x < 0 || y < 0 || static_cast<u32>(x) >= target.width ||
+        static_cast<u32>(y) >= target.rows) {
+        return;
+    }
+    const u32 ux = static_cast<u32>(x);
+    const u32 uy = static_cast<u32>(y);
+    const u32 there = raster::chunky::read_value(b, target, ux, uy);
+    if (target.fmt == dst.fmt) {
+        if (there == before) {
+            raster::chunky::write_value(b, target, ux, uy, written);
+        }
+        return;
+    }
+    if (raster::chunky::value_rgb(target, there) == raster::chunky::value_rgb(dst, before)) {
+        raster::chunky::write_value(
+            b, target, ux, uy,
+            raster::chunky::rgb_value(target, raster::chunky::value_rgb(dst, written)));
+    }
+}
+
+}
+
+bool Intuition::keeps_pixels_of(const ScreenRecord& srec, const raster::Bitmap& dst) {
+    return srec.composed_deep && srec.composed_fmt == dst.fmt &&
+           srec.composed_planes[0] == dst.pixels &&
+           srec.composed_bytes_per_row == dst.bytes_per_row && srec.composed_rows == dst.rows &&
+           srec.composed.size() == dst.bytes_per_row * dst.rows;
+}
+
+void Intuition::keep_composed_pixels(Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                                     const Rect& r) {
+    if (!comparable_pixels(dst)) {
+        srec.composed.clear();
+        return;
+    }
+    Rect keep = clip_to_pixels(r, dst);
+    if (!keeps_pixels_of(srec, dst)) {
+        // A new bitmap, or one changed, is taken whole, as it is now.
+        if (!srec.composed.resize(dst.bytes_per_row * dst.rows, 0)) {
+            srec.composed.clear();
+            return;
+        }
+        for (u32 p = 0; p < 8; ++p) {
+            srec.composed_planes[p] = p == 0 ? dst.pixels : 0;
+        }
+        srec.composed_bytes_per_row = dst.bytes_per_row;
+        srec.composed_rows = dst.rows;
+        srec.composed_depth = dst.depth;
+        srec.composed_deep = true;
+        srec.composed_fmt = dst.fmt;
+        keep = Rect{0, 0, static_cast<i32>(dst.width) - 1, static_cast<i32>(dst.rows) - 1};
+    }
+    if (keep.x1 < keep.x0 || keep.y1 < keep.y0) {
+        return;
+    }
+    const u32 bpp = bytes_per_pixel(dst.fmt);
+    const u32 count = static_cast<u32>(keep.x1 - keep.x0 + 1);
+    const u32 x0 = static_cast<u32>(keep.x0);
+    for (i32 y = keep.y0; y <= keep.y1; ++y) {
+        const u32 uy = static_cast<u32>(y);
+        const u8* src = raster::chunky::row(b, dst, x0, uy, count);
+        if (src == nullptr) {
+            srec.composed.clear();
+            return;
+        }
+        __builtin_memcpy(&srec.composed[uy * dst.bytes_per_row + x0 * bpp], src, count * bpp);
+    }
+}
+
+void Intuition::adopt_pixel_writes(Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                                   const Rect& area) {
+    if (!comparable_pixels(dst) || !keeps_pixels_of(srec, dst)) {
+        return;
+    }
+    const Rect r = clip_to_pixels(area, dst);
+    if (r.x1 < r.x0 || r.y1 < r.y0) {
+        return;
+    }
+    struct Owner {
+        Rect box;
+        raster::Bitmap bitmap;
+    };
+    std::vector<Owner> owners;
+    bool listed = false;
+    raster::Bitmap backdrop{};
+    const u32 bpp = bytes_per_pixel(dst.fmt);
+    const u32 count = static_cast<u32>(r.x1 - r.x0 + 1);
+    const u32 x0 = static_cast<u32>(r.x0);
+    for (i32 y = r.y0; y <= r.y1; ++y) {
+        const u32 uy = static_cast<u32>(y);
+        const u8* now = raster::chunky::row(b, dst, x0, uy, count);
+        if (now == nullptr) {
+            return;
+        }
+        u8* kept = &srec.composed[uy * dst.bytes_per_row + x0 * bpp];
+        if (__builtin_memcmp(now, kept, count * bpp) == 0) {
+            continue;
+        }
+        if (!listed) {
+            // The windows from the front back, each with its bitmap.
+            listed = true;
+            if (!raster::load_bitmap(b, srec.backdrop_bitmap, backdrop)) {
+                return;
+            }
+            u32 win = srec.first_window;
+            while (win != 0 && owners.size() <= window_records_.size()) {
+                const WindowRecord* wrec = find_window_record(win);
+                if (wrec == nullptr) {
+                    break;
+                }
+                Owner owner{Rect{wrec->left, wrec->top, wrec->left + wrec->width - 1,
+                                 wrec->top + wrec->height - 1},
+                            raster::Bitmap{}};
+                if (raster::load_bitmap(b, wrec->bitmap, owner.bitmap)) {
+                    owners.push_back(owner);
+                }
+                win = wrec->next_window;
+            }
+        }
+        for (u32 i = 0; i < count; ++i) {
+            const u8* at = now + i * bpp;
+            u8* was = kept + i * bpp;
+            const u32 written = load_pixel(dst.fmt, at);
+            const u32 before = load_pixel(dst.fmt, was);
+            if (written == before) {
+                continue;
+            }
+            const i32 x = r.x0 + static_cast<i32>(i);
+            const raster::Bitmap* target = &backdrop;
+            i32 tx = x;
+            i32 ty = y;
+            for (const Owner& owner : owners) {
+                if (x >= owner.box.x0 && x <= owner.box.x1 && y >= owner.box.y0 &&
+                    y <= owner.box.y1) {
+                    target = &owner.bitmap;
+                    tx = x - owner.box.x0;
+                    ty = y - owner.box.y0;
+                    break;
+                }
+            }
+            adopt_pixel(b, *target, tx, ty, dst, before, written);
+            // Each write is taken once.
+            store_pixel(dst.fmt, was, written);
         }
     }
 }

@@ -523,6 +523,30 @@ void super_bitmap_window_on_deep_screen() {
     display_modes::configure_hombre(0, 0, 0);
 }
 
+// What a program draws through a deep screen's own RastPort stays when the
+// screen is composed again: a window opened and closed over it gives it
+// back, and the pixels beside the window keep it too.
+void screen_writes_stay_when_a_window_closes_over_them() {
+    GfxRig r;
+    display_modes::configure_hombre(1280, 800, 8 * kMiB);
+    const u32 screen = open_screen(r, k800x24);
+    CHECK(screen != 0);
+    const u32 bitmap = screen + ndk::sc_BitMap;
+    const u32 rp = screen + ndk::sc_RastPort;
+    r.graphics.set_pens(rp, 2, 0, ndk::JAM1);
+    r.graphics.rect_fill(rp, 40, 40, 400, 300);
+    const u32 drawn = value_at(r, bitmap, 150, 100);
+    const u32 window = open_window(r, screen, 100, 50, 200, 120);
+    CHECK(window != 0);
+    CHECK(value_at(r, bitmap, 150, 100) != drawn);
+    r.intuition.close_window(window);
+    CHECK_EQ(value_at(r, bitmap, 150, 100), drawn);
+    CHECK_EQ(value_at(r, bitmap, 50, 250), drawn);
+    CHECK_EQ(value_at(r, bitmap, 400, 300), drawn);
+    CHECK(value_at(r, bitmap, 401, 300) != drawn);
+    display_modes::configure_hombre(0, 0, 0);
+}
+
 int main() {
     listed_mode_depth_picks_the_format();
     workbench_colours_pick_the_format();
@@ -541,5 +565,6 @@ int main() {
     open_screen_fails_when_the_deep_table_is_full();
     lock_on_a_window_bitmap_takes_screen_coordinates();
     super_bitmap_window_on_deep_screen();
+    screen_writes_stay_when_a_window_closes_over_them();
     return check::finish("test_intuition_deep");
 }

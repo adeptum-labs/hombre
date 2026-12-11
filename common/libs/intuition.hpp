@@ -44,8 +44,8 @@
 // screen's sc_BitMap is composed from the backdrop and the windows from back
 // to front whenever a backdrop or window bitmap is damaged or windows change
 // order or close. A guest that draws through sc_RastPort still writes
-// sc_BitMap directly; that content is overwritten by the next composition of
-// that area. Every unimplemented vector logs "intuition: unimplemented LVO
+// sc_BitMap directly; compose hands what it wrote to the backdrop or the
+// window it shows in before it composes that area again. Every unimplemented vector logs "intuition: unimplemented LVO
 // -<n>" and ends the run with Unimplemented.
 
 namespace hombre {
@@ -918,14 +918,18 @@ private:
         u32 chrome_written[chrome::kDerivedCount]{};
         u32 chrome_basis[chrome::kDrawInfoPens]{};
         bool chrome_owned = false;
-        // The planes of the screen's bitmap as compose last left them, a
-        // planar screen's only, and the planes they were copied from. What
-        // differs from them was written into the bitmap by other means.
+        // The planes of the screen's bitmap as compose last left them, and
+        // the planes they were copied from; with composed_deep the rows of
+        // a deep screen's pixels in composed_fmt, from composed_planes[0].
+        // What differs from them was written into the bitmap by other
+        // means.
         NothrowArray<u8> composed;
         u32 composed_planes[8]{};
         u32 composed_bytes_per_row = 0;
         u32 composed_rows = 0;
         u32 composed_depth = 0;
+        bool composed_deep = false;
+        PixFmt composed_fmt = PixFmt::Lut8;
         // PubScreenStatus made it private: LockPubScreen refuses it.
         bool pub_private = false;
         // The task that opened it went while visitors held it open.
@@ -1381,6 +1385,13 @@ private:
     // Keeps r of the bitmap compose just made, to tell later writes by.
     void keep_composed(native::Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
                        const Rect& r);
+    // The same two for a deep screen, pixel by pixel in its format.
+    void adopt_pixel_writes(native::Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                            const Rect& r);
+    void keep_composed_pixels(native::Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                              const Rect& r);
+    // Whether composed holds the pixels of the deep bitmap dst.
+    static bool keeps_pixels_of(const ScreenRecord& srec, const raster::Bitmap& dst);
     // Writes the window's box into its layers: the whole window into the
     // outer one and, for a GimmeZeroZero window, what lies inside the
     // borders into the inner one. GZZWidth and GZZHeight follow.
