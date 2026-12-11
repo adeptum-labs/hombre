@@ -8906,7 +8906,7 @@ void Intuition::run_input() {
         // that waited for them to close.
         unlock_menus();
         run_changes();
-        if (input_count_ == 0 || !ready_for_input()) {
+        if (input_count_ == 0 || !ready_for_input(input_queue_[input_head_])) {
             break;
         }
         const InputItem item = input_queue_[input_head_];
@@ -8930,9 +8930,10 @@ bool Intuition::on_input_task() const {
 // Where it may wait, input waits for IntuitionBase's lock alone, which
 // LockIBase holds it up with, and then for what each event needs. Code that
 // cannot wait, such as a poll, which runs on whatever task it interrupted,
-// takes an event only while nobody holds any lock the front screen's input
-// may need.
-bool Intuition::ready_for_input() {
+// takes an event only while nobody holds any lock its screen's input may
+// need: for the pointer the screen it goes to, for the rest the screen
+// that has the input.
+bool Intuition::ready_for_input(const InputItem& item) {
     if (exec_ == nullptr || ibase_lock_ == 0) {
         return true;
     }
@@ -8941,7 +8942,10 @@ bool Intuition::ready_for_input() {
         locks.add(ibase_lock_);
         return locks.acquire();
     }
-    screen_locks(locks, has_screen(input_screen_) ? input_screen_ : front_);
+    const u32 screen = item.kind == InputItem::Kind::Pointer ? pointer_screen(item.y)
+                       : has_screen(input_screen_)            ? input_screen_
+                                                              : front_;
+    screen_locks(locks, screen);
     return locks.all_free();
 }
 
@@ -9454,8 +9458,16 @@ Intuition::ScreenPoint Intuition::pointer_on(u32 screen) const {
     return ScreenPoint{x - rec->left, y - rec->top};
 }
 
-u32 Intuition::screen_under_pointer() const {
-    if (display_ == nullptr || view_y_ < 0) {
+// The screen a pointer event at row view_y of the view goes to: the one
+// under it, except while something begun on a screen goes on.
+u32 Intuition::pointer_screen(i32 view_y) const {
+    const bool busy = buttons_ != 0 || menu_.active || drag_ != Drag::None ||
+                      custom_.gadget != 0 || pressed_gadget_ != GadgetKind::None;
+    return busy && has_screen(input_screen_) ? input_screen_ : screen_at_row(view_y);
+}
+
+u32 Intuition::screen_at_row(i32 view_y) const {
+    if (display_ == nullptr || view_y < 0) {
         return front_;
     }
     const u32 count = std::min<u32>(display_->shown_count, DisplayState::kMaxShownScreens);
@@ -9464,7 +9476,7 @@ u32 Intuition::screen_under_pointer() const {
         stacked[i] = screen_stack::Stacked{display_->shown[i].top,
                                            std::max<u32>(display_->shown[i].view_height, 1)};
     }
-    const u32 at = screen_stack::screen_at(stacked, count, static_cast<u32>(view_y_),
+    const u32 at = screen_stack::screen_at(stacked, count, static_cast<u32>(view_y),
                                            std::max<u32>(display_->mode_height, 1));
     return at < count ? display_->shown[at].screen : front_;
 }
@@ -9651,11 +9663,7 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
     view_y_ = view_y;
     // The screen under the pointer takes it, except while something begun
     // on a screen goes on: a button held, a menu, a drag or a gadget.
-    const bool busy = buttons_ != 0 || menu_.active || drag_ != Drag::None ||
-                      custom_.gadget != 0 || pressed_gadget_ != GadgetKind::None;
-    if (!busy || !has_screen(input_screen_)) {
-        input_screen_ = screen_under_pointer();
-    }
+    input_screen_ = pointer_screen(view_y);
     const ScreenPoint at = pointer_on(input_screen_);
     const i32 x = at.x;
     const i32 y = at.y;

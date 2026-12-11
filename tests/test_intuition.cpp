@@ -794,6 +794,41 @@ void a_click_above_a_moved_screen_reaches_the_screen_behind() {
     CHECK_EQ(static_cast<i16>(r.get16(second + sc_MouseY)), -110);
 }
 
+// Input that cannot wait waits for the locks of the screen the pointer is
+// over: while another task holds the Layer_Info of the screen behind, a
+// move over it is left in the queue, and a move over the front screen goes.
+void pointer_input_waits_for_the_screen_under_the_pointer() {
+    GfxRig r;
+    constexpr u32 holder = kData + 0x900;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    move(r, second, 200);
+    r.intuition.pointer_event(80, 300, 0, 0, 0, true);
+    CHECK_EQ(r.get16(first + sc_MouseY), 300u);
+    CHECK_EQ(r.get16(second + sc_MouseY), 100u);
+
+    const u32 task = r.exec.this_task();
+    const u32 lock = first + sc_LayerInfo + li_Lock;
+    r.exec.set_this_task(holder);
+    r.cpu().a[0] = lock;
+    r.call(Base::Exec, exec_lvo::ObtainSemaphore);
+    r.exec.set_this_task(task);
+    r.intuition.pointer_event(80, 50, 0, 0, 0, true);
+    CHECK_EQ(r.get16(first + sc_MouseY), 300u);
+    r.intuition.pointer_event(80, 320, 0, 0, 0, true);
+    CHECK_EQ(r.get16(second + sc_MouseY), 120u);
+    r.intuition.pointer_event(80, 50, 0, 0, 0, true);
+    CHECK_EQ(r.get16(first + sc_MouseY), 320u);
+
+    r.exec.set_this_task(holder);
+    r.cpu().a[0] = lock;
+    r.call(Base::Exec, exec_lvo::ReleaseSemaphore);
+    r.exec.set_this_task(task);
+    r.intuition.run_input();
+    CHECK_EQ(r.get16(first + sc_MouseY), 50u);
+}
+
 // The depth gadget of a screen showing behind brings it to the front.
 void the_depth_gadget_of_a_screen_behind_brings_it_forward() {
     GfxRig r;
@@ -14141,6 +14176,7 @@ int main() {
     screen_position_takes_the_extreme_longs();
     screen_depth_and_wbench_calls_order_the_screens();
     a_click_above_a_moved_screen_reaches_the_screen_behind();
+    pointer_input_waits_for_the_screen_under_the_pointer();
     the_depth_gadget_of_a_screen_behind_brings_it_forward();
     dragging_a_title_bar_moves_its_screen();
     screen_buffers_swap_the_shown_bitmap();

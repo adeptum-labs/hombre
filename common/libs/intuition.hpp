@@ -1248,7 +1248,7 @@ private:
     void wake_input();
     void arm_release_wake();
     // Whether the input can be taken now.
-    bool ready_for_input();
+    bool ready_for_input(const InputItem& item);
     void move_window_now(u32 window, i32 left, i32 top);
     void offset_window_box_now(u32 window, i32 dleft, i32 dtop, i32 dwidth, i32 dheight);
     void change_window_box_now(u32 window, i32 left, i32 top, i32 width, i32 height);
@@ -1468,8 +1468,10 @@ private:
     };
     // The pointer in pixels of screen, from its view's top left corner.
     ScreenPoint pointer_on(u32 screen) const;
-    // The shown screen under the pointer, the front one when none is.
-    u32 screen_under_pointer() const;
+    // The shown screen at row view_y of the view, the front one when none
+    // is.
+    u32 screen_at_row(i32 view_y) const;
+    u32 pointer_screen(i32 view_y) const;
     // Whether the user works with the screen's menus or gadgets, or drags
     // something on it.
     bool screen_in_use(u32 screen) const;
