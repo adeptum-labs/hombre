@@ -31,10 +31,10 @@ namespace {
 
 constexpr char kProtocolName[] = "Noise_XX_25519_ChaChaPoly_BLAKE2b";
 constexpr usize kBlockBytes = 128;
-constexpr usize kNonceBytes = 12;
+constexpr usize kAeadNonceBytes = 12;
 
 // Noise's ChaChaPoly nonce: 4 zero bytes, then the counter in little-endian.
-void nonce_bytes(u64 n, u8 (&out)[kNonceBytes]) {
+void nonce_bytes(u64 n, u8 (&out)[kAeadNonceBytes]) {
     for (u32 i = 0; i < 4; ++i) {
         out[i] = 0;
     }
@@ -96,7 +96,7 @@ bool CipherState::encrypt(const u8* ad, usize ad_bytes, const u8* plain, usize b
     if (!has_key_ || n_ == ~u64{0}) {
         return false;
     }
-    u8 nonce[kNonceBytes];
+    u8 nonce[kAeadNonceBytes];
     nonce_bytes(n_, nonce);
     // crypto_aead_write moves its context to a new key after each message, so
     // every message gets a fresh context: the Noise nonce, not Monocypher's
@@ -113,7 +113,7 @@ bool CipherState::decrypt(const u8* ad, usize ad_bytes, const u8* cipher, usize 
     if (!has_key_ || bytes < kTagBytes || n_ == ~u64{0}) {
         return false;
     }
-    u8 nonce[kNonceBytes];
+    u8 nonce[kAeadNonceBytes];
     nonce_bytes(n_, nonce);
     crypto_aead_ctx ctx;
     crypto_aead_init_ietf(&ctx, key_, nonce);

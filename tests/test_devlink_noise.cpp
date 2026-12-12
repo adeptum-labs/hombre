@@ -23,6 +23,7 @@
 
 #include "check.hpp"
 #include "devlink/noise.hpp"
+#include "devlink/pairing.hpp"
 #include "third_party/monocypher/monocypher.h"
 
 #include <cstring>
@@ -358,6 +359,43 @@ void small_output_buffers_fail() {
     CHECK(!pair.responder.read_message(m1, out_bytes, plain, sizeof plain, plain_bytes));
 }
 
+void pairing_matches_the_vectors() {
+    const Bytes h = from_hex("1b07519510dc04a6c113b4ba8690649d8fd747497a8121576e9055db4d84184e45c0ea"
+                             "2b8a4bfa431dc6c50babf3165d99325d67f4fac9295624ec32463d4685");
+    u8 hash[kHashBytes];
+    std::memcpy(hash, h.data(), kHashBytes);
+    u8 n_i[kNonceBytes];
+    u8 n_r[kNonceBytes];
+    std::memset(n_i, 0x11, sizeof n_i);
+    std::memset(n_r, 0x22, sizeof n_r);
+
+    u8 commit[kCommitBytes];
+    pair_commit(hash, n_i, commit);
+    CHECK(hex(commit, sizeof commit) ==
+          "a834a82f0fc21c0779585fbf303d1a5296a35b8a70771f7253f3fdbc1a2173cb");
+    CHECK_EQ(pair_code(hash, n_i, n_r), 811759u);
+    // Either nonce changes the code.
+    n_r[31] ^= 1;
+    CHECK(pair_code(hash, n_i, n_r) != 811759u);
+
+    u8 fp[kFingerprintBytes];
+    fingerprint(key_pair(kRespStatic).public_key, fp);
+    CHECK(hex(fp, sizeof fp) == "4113b32f2b678712");
+    char fp_text[20];
+    format_fingerprint(fp, fp_text);
+    CHECK(std::string(fp_text) == "4113 b32f 2b67 8712");
+}
+
+void codes_are_shown_in_two_groups() {
+    char text[8];
+    format_code(811759, text);
+    CHECK(std::string(text) == "811 759");
+    format_code(5, text);
+    CHECK(std::string(text) == "000 005");
+    format_code(999999, text);
+    CHECK(std::string(text) == "999 999");
+}
+
 }
 
 int main() {
@@ -370,5 +408,7 @@ int main() {
     messages_out_of_order_fail();
     short_messages_fail();
     small_output_buffers_fail();
+    pairing_matches_the_vectors();
+    codes_are_shown_in_two_groups();
     return check::finish("test_devlink_noise");
 }
