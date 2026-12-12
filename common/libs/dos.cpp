@@ -10931,7 +10931,7 @@ u32 Dos::open_nil(u32 owner) {
 bool Dos::open_console_handles(u8 console, u32& in_fh, u32& out_fh) {
     in_fh = 0;
     out_fh = 0;
-    if (m_ == nullptr || console >= kMaxConsoles) {
+    if (m_ == nullptr || console >= kConsoleSlots) {
         return false;
     }
     u32 slots[2] = {};
@@ -10995,7 +10995,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     ProcContext& p = *claimed;
     const u32 index = p.index;
     u32 cli = 0;
-    if (spec.cli) {
+    if (spec.cli && spec.numbered) {
         cli = claim_cli_number();
         if (cli == 0) {
             release_process(p);
@@ -11340,6 +11340,27 @@ bool Dos::create_shell_process(u8 console, u32& process, u32& cli_number) {
     spec.interactive = true;
     spec.background = false;
     spec.parent = procs_[0].process;
+    return build_process(spec, process, cli_number);
+}
+
+bool Dos::create_link_process(u32& process) {
+    process = 0;
+    if (m_ == nullptr || procs_.size() == 0 || procs_[0].process == 0) {
+        return false;
+    }
+    NewProcess spec{};
+    spec.name = "DevLink";
+    spec.stack_bytes = kStackBytes;
+    spec.args = "";
+    spec.command_name = "DevLink";
+    spec.cli = true;
+    spec.numbered = false;
+    spec.console = static_cast<u8>(kLinkConsole);
+    spec.start = false;
+    spec.interactive = false;
+    spec.background = false;
+    spec.parent = procs_[0].process;
+    u32 cli_number = 0;
     return build_process(spec, process, cli_number);
 }
 
@@ -14115,7 +14136,7 @@ bool Dos::find_command(const char* word, char* out, u32 size, u32 process) {
 
 void Dos::set_console(u8 console, ConsoleWrite write, ConsoleRead read, ConsoleReady ready,
                       void* ctx) {
-    if (console >= kMaxConsoles) {
+    if (console >= kConsoleSlots) {
         return;
     }
     ConsoleBinding& c = consoles_[console];

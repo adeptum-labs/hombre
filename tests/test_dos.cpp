@@ -9226,7 +9226,7 @@ void console_handles_write_to_their_console() {
 
     u32 bad_in = 1;
     u32 bad_out = 2;
-    CHECK(!g_dos.open_console_handles(Dos::kMaxConsoles, bad_in, bad_out));
+    CHECK(!g_dos.open_console_handles(Dos::kConsoleSlots, bad_in, bad_out));
     CHECK_EQ(bad_in, 0u);
     CHECK_EQ(bad_out, 0u);
 }
@@ -9414,6 +9414,46 @@ void create_shell_process_builds_a_cli() {
     CHECK(one.written == "shell");
     CHECK(g_console.empty());
     g_exec.set_this_task(r.proc());
+}
+
+// The dev link's process writes to the link console, is no interactive
+// CLI, and leaves the CLI numbers to the shells.
+void create_link_process_builds_an_unnumbered_cli() {
+    Rig r;
+    TestConsole link;
+    TestConsole window;
+    g_dos.set_console(static_cast<u8>(Dos::kLinkConsole), test_console_write, test_console_read,
+                      test_console_ready, &link);
+    g_dos.set_console(1, test_console_write, test_console_read, nullptr, &window);
+
+    u32 process = 0;
+    CHECK(g_dos.create_link_process(process));
+    CHECK(process != 0);
+    CHECK(process != r.proc());
+    CHECK(r.read_str(r.get32(process + LN_NAME)) == "DevLink");
+    CHECK_EQ(r.get32(process + pr_TaskNum), 0u);
+    const u32 cli = r.get32(process + pr_CLI) << 2;
+    CHECK(cli != 0);
+    CHECK_EQ(r.get32(cli + cli_Interactive), DOSFALSE);
+    CHECK_EQ(r.get32(cli + cli_Background), DOSFALSE);
+
+    g_exec.set_this_task(process);
+    const u32 cos = r.get32(process + pr_COS);
+    r.str(kData, "link");
+    CHECK_EQ(r.call(dos_lvo::Write, cos, kData, 4), 4u);
+    CHECK(link.written == "link");
+    CHECK(g_console.empty());
+    // The process's input is empty.
+    const u32 cis = r.get32(process + pr_CIS);
+    CHECK_EQ(r.call(dos_lvo::Read, cis, kData + 0x100, 8), 1u);
+    CHECK_EQ(r.call(dos_lvo::Read, cis, kData + 0x100, 8), 0u);
+    g_exec.set_this_task(r.proc());
+
+    // The next shell still gets CLI number 2.
+    u32 shell = 0;
+    u32 shell_cli = 0;
+    CHECK(g_dos.create_shell_process(1, shell, shell_cli));
+    CHECK_EQ(shell_cli, 2u);
 }
 
 void run_command_in_runs_commands_in_the_process() {
@@ -11005,6 +11045,7 @@ int main() {
     console_handles_write_to_their_console();
     a_process_reads_and_writes_its_console();
     create_shell_process_builds_a_cli();
+    create_link_process_builds_an_unnumbered_cli();
     run_command_in_runs_commands_in_the_process();
     run_command_keeps_the_callers_stack();
     nested_runs_stop_at_the_limit();
