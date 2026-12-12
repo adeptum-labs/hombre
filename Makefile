@@ -269,7 +269,7 @@ FAULT_TESTS := 1 2 3 4 5
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug \
-        test \
+        test check-devlink-tool \
         test-dms iso \
         test-m68k clean
 
@@ -1911,8 +1911,13 @@ bench-chipset: | $(THEME_STAMP)
 
 # The test of the test disk needs the disk itself, which it finds through
 # the environment.
-test: check-patching theme-check $(TEST_BIN) $(TEST_DISK)
+test: check-patching theme-check check-devlink-tool $(TEST_BIN) $(TEST_DISK)
 	@for t in $(TEST_BIN); do HOMBRE_TEST_DISK="$(TEST_DISK)" $$t || exit 1; done
+
+# The PC side of the dev link, against the same published vectors as the
+# kernel's.
+check-devlink-tool:
+	python3 -I tests/devlink_tool_test.py
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.

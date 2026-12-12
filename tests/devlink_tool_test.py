@@ -1,0 +1,326 @@
+# The Hombre Operating System.
+# Copyright © 2026 Adam Waldenberg and Adeptum AB.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# Website: https://www.adeptum.se
+# Contact: info@adeptum.se
+"""Tests of the protocol core of tools/devlink.py."""
+import importlib.util
+import os
+import socket
+import stat
+import struct
+import tempfile
+import threading
+import unittest
+
+TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "tools", "devlink.py")
+spec = importlib.util.spec_from_file_location("devlink", TOOL)
+devlink = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(devlink)
+
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey  # noqa: E402
+
+H = bytes.fromhex
+
+# The published cacophony keys: the PC is the initiator, Hombre the responder.
+PC_STATIC = "e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1"
+PC_EPHEMERAL = "893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a"
+HOMBRE_STATIC = "4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893"
+HOMBRE_EPHEMERAL = "bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b"
+
+CACOPHONY_PAYLOADS = [
+    "4c756477696720766f6e204d69736573", "4d757272617920526f746862617264",
+    "462e20412e20486179656b", "4361726c204d656e676572",
+    "4a65616e2d426170746973746520536179", "457567656e2042f6686d20766f6e2042617765726b"]
+CACOPHONY_MESSAGES = [
+    "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79444c756477696720766f6e204d69736573",
+    "95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f1448088430505b6745ce64a5f33f0e8e3b83f11ce"
+    "8802bca507f4f2d8b564dbe277e1966116e132faa2dfd70b8b077b9f94b913df5056ae1319469b824a98d54bbaa82c32"
+    "5595587064f978c4b6d104f7596e6f",
+    "99579e1c1ee15e422a57ddd6b16d37087b17558e8369c18991b4b2ca3a824abf904cdcf5458b5431a75af034ca9e9b98"
+    "2de039eaaf156775e2d580cd4e5ebae89c3f8cb2594b556d8a8169",
+    "fc56eea290b3f3a21aac0c70cd5787b5ee99be37d2f4d751329b55",
+    "bb31c9da10d5639a4cdb88a12f5c61de41bbc7df09bf75d94f8184fe4157f5c68f",
+    "f6199cadb152fb27f82be0a0891ec76a33598ae92a46cab2fb5a8ed5bf48b7f267f8370af7"]
+CACOPHONY_HASH = ("8cf47d7b3cb5804c0109d48e8bcdbee2cbb65687d8ea2c92994ca361fb86151ad93627b98936cbb3"
+                  "2de56e8abb21def3925011ac3e35db9cbeea73ab9a4392c2")
+
+HOMBRE_M1 = "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c7944"
+HOMBRE_M2 = ("95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f1448088430505b6745ce64a5f33f0e8"
+             "e3b83f11ce8802bca507f4f2d8b564dbe277e19661328d86fd63f77657df58cf6f58c916fcb9b9ece1ed2e"
+             "2f33753621d6cbd3ba01")
+HOMBRE_M3 = ("99579e1c1ee15e422a57ddd6b16d37087b17558e8369c18991b4b2ca3a824abf646c59d65af68cbe044825"
+             "4ff6439e17b082a327f4f2042619c4d38d6c1fe919")
+HOMBRE_HASH = ("1b07519510dc04a6c113b4ba8690649d8fd747497a8121576e9055db4d84184e45c0ea2b8a4bfa431dc6c5"
+               "0babf3165d99325d67f4fac9295624ec32463d4685")
+KEY_TO_HOMBRE = "3acb28e9f096f552129371df67cafa4d4693bec67d288a9b5bf7311649790514"
+KEY_TO_PC = "c3afbe61fd5761493bc55a143def98f3c8e12991c8371b0916351bc841727f89"
+WELCOME_FRAME = "00233f379dce08a9d9cc30f5556415978e2a17c6950a484c62f291a49ac3a71e60e6633145"
+WELCOME_PLAIN = "80000100b8574f004d3c2b1a06486f6d627265"
+PAIR_COMMIT_PLAIN = ("01a834a82f0fc21c0779585fbf303d1a5296a35b8a70771f7253f3fdbc1a2173cb07746573742d"
+                     "7063")
+PAIR_COMMIT_FRAME = ("0039f0fc9c1c1298c0f63fcba38af54c0fa56a112b83d444b07aea4b7ff92597b9e3d77181370e83"
+                     "bc5d7244c63566d49c651b8fe17ccff9b76149")
+
+
+def key(hex_text):
+    return X25519PrivateKey.from_private_bytes(H(hex_text))
+
+
+class Responder:
+    """Noise XX as the responder, from the tool's primitives."""
+
+    def __init__(self, s, e, prologue):
+        self.s, self.e = s, e
+        self.h = devlink.PROTOCOL + b"\x00" * (devlink.HASHLEN - len(devlink.PROTOCOL))
+        self.ck = self.h
+        self.c = devlink.Cipher()
+        self.mix_hash(prologue)
+        self.re = self.rs = None
+
+    def mix_hash(self, data):
+        self.h = devlink.blake2b(self.h + data)
+
+    def mix_key(self, ikm):
+        self.ck, temp = devlink.hkdf2(self.ck, ikm)
+        self.c = devlink.Cipher(temp[:32])
+
+    def enc_hash(self, p):
+        c = self.c.enc(self.h, p)
+        self.mix_hash(c)
+        return c
+
+    def dec_hash(self, c):
+        p = self.c.dec(self.h, c)
+        self.mix_hash(c)
+        return p
+
+    def read1(self, msg):                          # -> e
+        self.re = msg[:32]
+        self.mix_hash(self.re)
+        return self.dec_hash(msg[32:])
+
+    def write2(self, payload=b""):                 # <- e, ee, s, es
+        epub = devlink.raw_pub(self.e)
+        self.mix_hash(epub)
+        self.mix_key(devlink.dh(self.e, self.re))
+        cs = self.enc_hash(devlink.raw_pub(self.s))
+        self.mix_key(devlink.dh(self.s, self.re))
+        return epub + cs + self.enc_hash(payload)
+
+    def read3(self, msg):                          # -> s, se
+        self.rs = self.dec_hash(msg[:48])
+        self.mix_key(devlink.dh(self.e, self.rs))
+        return self.dec_hash(msg[48:])
+
+    def split(self):
+        k1, k2 = devlink.hkdf2(self.ck, b"")
+        return devlink.Cipher(k2[:32]), devlink.Cipher(k1[:32])    # (send, receive)
+
+
+class NoiseTest(unittest.TestCase):
+    def test_cacophony(self):
+        prologue = H("4a6f686e2047616c74")
+        ini = devlink.Initiator(key(PC_STATIC), key(PC_EPHEMERAL), prologue)
+        res = Responder(key(HOMBRE_STATIC), key(HOMBRE_EPHEMERAL), prologue)
+        payloads = [H(p) for p in CACOPHONY_PAYLOADS]
+        m0 = ini.write1(payloads[0])
+        self.assertEqual(m0.hex(), CACOPHONY_MESSAGES[0])
+        self.assertEqual(res.read1(m0), payloads[0])
+        m1 = res.write2(payloads[1])
+        self.assertEqual(m1.hex(), CACOPHONY_MESSAGES[1])
+        self.assertEqual(ini.read2(m1), payloads[1])
+        m2 = ini.write3(payloads[2])
+        self.assertEqual(m2.hex(), CACOPHONY_MESSAGES[2])
+        self.assertEqual(res.read3(m2), payloads[2])
+        self.assertEqual(ini.h.hex(), CACOPHONY_HASH)
+        self.assertEqual(res.h, ini.h)
+
+        ini_send, ini_recv = ini.split()
+        res_send, res_recv = res.split()
+        for i in range(3, 6):
+            sender, receiver = (res_send, ini_recv) if i % 2 == 1 else (ini_send, res_recv)
+            c = sender.enc(b"", payloads[i])
+            self.assertEqual(c.hex(), CACOPHONY_MESSAGES[i])
+            self.assertEqual(receiver.dec(b"", c), payloads[i])
+
+    def test_hombre_vectors(self):
+        ini = devlink.Initiator(key(PC_STATIC), key(PC_EPHEMERAL), devlink.PROLOGUE)
+        self.assertEqual(ini.write1().hex(), HOMBRE_M1)
+        self.assertEqual(ini.read2(H(HOMBRE_M2)), b"")
+        self.assertEqual(ini.write3().hex(), HOMBRE_M3)
+        self.assertEqual(ini.h.hex(), HOMBRE_HASH)
+        self.assertEqual(ini.rs, devlink.raw_pub(key(HOMBRE_STATIC)))
+        send, recv = ini.split()
+        self.assertEqual(send.k.hex(), KEY_TO_HOMBRE)
+        self.assertEqual(recv.k.hex(), KEY_TO_PC)
+
+        frame = H(WELCOME_FRAME)
+        self.assertEqual(struct.unpack(">H", frame[:2])[0], len(frame) - 2)
+        welcome = recv.dec(b"", frame[2:])
+        self.assertEqual(welcome.hex(), WELCOME_PLAIN)
+        self.assertEqual(devlink.parse_welcome(welcome), (0, 1, 5199800, 0x1a2b3c4d, "Hombre"))
+
+        n_i, n_r = b"\x11" * 32, b"\x22" * 32
+        commit = devlink.pair_commit(ini.h, n_i)
+        plain = bytes([devlink.PAIR_COMMIT]) + commit + bytes([7]) + b"test-pc"
+        self.assertEqual(plain.hex(), PAIR_COMMIT_PLAIN)
+        sealed = send.enc(b"", plain)
+        self.assertEqual((struct.pack(">H", len(sealed)) + sealed).hex(), PAIR_COMMIT_FRAME)
+        code = devlink.pair_code(ini.h, n_i, n_r)
+        self.assertEqual(code, 811759)
+        self.assertEqual(devlink.format_code(code), "811 759")
+        self.assertEqual(devlink.format_code(5), "000 005")
+        fp = devlink.fingerprint(devlink.raw_pub(key(HOMBRE_STATIC)))
+        self.assertEqual(devlink.format_fingerprint(fp), "4113 b32f 2b67 8712")
+
+    def test_low_order_key_fails(self):
+        ini = devlink.Initiator(key(PC_STATIC), key(PC_EPHEMERAL), devlink.PROLOGUE)
+        ini.write1()
+        with self.assertRaises(ValueError):
+            ini.read2(bytes(96))
+
+
+def frame(message):
+    return struct.pack(">H", len(message)) + message
+
+
+def read_frame(sock):
+    length = struct.unpack(">H", devlink.recv_exact(sock, 2))[0]
+    return devlink.recv_exact(sock, length)
+
+
+class FakeHombre(threading.Thread):
+    """Hombre's side over one socket: the handshake, WELCOME, then PONGs."""
+
+    def __init__(self, sock, replay=False):
+        super().__init__(daemon=True)
+        self.sock, self.replay, self.error = sock, replay, None
+
+    def run(self):
+        try:
+            res = Responder(key(HOMBRE_STATIC), key(HOMBRE_EPHEMERAL), devlink.PROLOGUE)
+            res.read1(read_frame(self.sock))
+            self.sock.sendall(frame(res.write2()))
+            res.read3(read_frame(self.sock))
+            send, recv = res.split()
+            welcome = frame(send.enc(b"", H(WELCOME_PLAIN)))
+            self.sock.sendall(welcome)
+            while True:
+                plain = recv.dec(b"", read_frame(self.sock))
+                if plain[0] == devlink.PING:
+                    self.sock.sendall(frame(send.enc(b"", bytes([devlink.PONG]) + plain[1:])))
+                if self.replay:
+                    self.sock.sendall(welcome)
+        except devlink.LinkClosed:
+            pass
+        except Exception as error:  # reported by the test
+            self.error = error
+        finally:
+            self.sock.close()
+
+
+class LinkTest(unittest.TestCase):
+    def connect(self, replay=False):
+        pc_sock, hombre_sock = socket.socketpair()
+        pc_sock.settimeout(5)
+        hombre = FakeHombre(hombre_sock, replay)
+        hombre.start()
+        link = devlink.Link.connect_sock(pc_sock, key(PC_STATIC), key(PC_EPHEMERAL))
+        return link, hombre
+
+    def test_handshake_and_ping(self):
+        link, hombre = self.connect()
+        self.assertEqual(link.remote_static, devlink.raw_pub(key(HOMBRE_STATIC)))
+        self.assertEqual(link.h.hex(), HOMBRE_HASH)
+        self.assertEqual(link.recv().hex(), WELCOME_PLAIN)
+        link.send(struct.pack("<BI", devlink.PING, 0x01020304))
+        self.assertEqual(link.recv(), bytes([devlink.PONG, 4, 3, 2, 1]))
+        with self.assertRaises(ValueError):
+            link.send(b"")
+        link.close()
+        hombre.join(5)
+        self.assertIsNone(hombre.error)
+
+    def test_replayed_frame_raises(self):
+        link, hombre = self.connect(replay=True)
+        link.recv()
+        link.send(struct.pack("<BI", devlink.PING, 1))
+        link.recv()
+        with self.assertRaises(devlink.LinkClosed):
+            link.recv()
+        link.close()
+        hombre.join(5)
+
+    def test_closed_connection_raises(self):
+        pc_sock, hombre_sock = socket.socketpair()
+        hombre_sock.close()
+        with self.assertRaises((devlink.LinkClosed, OSError)):
+            devlink.Link.connect_sock(pc_sock, key(PC_STATIC))
+
+    def test_wrong_reply_size_raises(self):
+        pc_sock, hombre_sock = socket.socketpair()
+        pc_sock.settimeout(5)
+        hombre_sock.sendall(frame(bytes(95)))
+        with self.assertRaises(devlink.LinkClosed):
+            devlink.Link.connect_sock(pc_sock, key(PC_STATIC))
+        hombre_sock.close()
+
+
+class ConfigTest(unittest.TestCase):
+    def test_key_is_private_and_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = devlink.Config(os.path.join(directory, "hombre"))
+            first = config.key()
+            mode = stat.S_IMODE(os.stat(config.key_path).st_mode)
+            self.assertEqual(mode, 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(config.dir).st_mode) & 0o077, 0)
+            self.assertEqual(devlink.raw_pub(config.key()), devlink.raw_pub(first))
+
+    def test_default_directory_follows_xdg(self):
+        saved = os.environ.get("XDG_CONFIG_HOME")
+        try:
+            os.environ["XDG_CONFIG_HOME"] = "/nowhere"
+            self.assertEqual(devlink.Config().dir, "/nowhere/hombre")
+        finally:
+            if saved is None:
+                del os.environ["XDG_CONFIG_HOME"]
+            else:
+                os.environ["XDG_CONFIG_HOME"] = saved
+
+    def test_hosts_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = devlink.Config(directory)
+            self.assertEqual(config.hosts(), [])
+            pub = devlink.raw_pub(key(HOMBRE_STATIC))
+            config.save_hosts([devlink.Host(pub, "192.0.2.7", 6510, "hombre"),
+                               devlink.Host(bytes(32), "192.0.2.8", 7000, "two words")])
+            with open(config.hosts_path, "a", encoding="utf-8") as f:
+                f.write("not a host line\n")
+            hosts = config.hosts()
+            self.assertEqual([(h.pub, h.addr, h.port, h.name) for h in hosts],
+                             [(pub, "192.0.2.7", 6510, "hombre"),
+                              (bytes(32), "192.0.2.8", 7000, "two words")])
+
+    def test_addresses_take_an_optional_port(self):
+        self.assertEqual(devlink.split_address("192.0.2.7"), ("192.0.2.7", 6510))
+        self.assertEqual(devlink.split_address("192.0.2.7:7000"), ("192.0.2.7", 7000))
+
+
+if __name__ == "__main__":
+    unittest.main()
