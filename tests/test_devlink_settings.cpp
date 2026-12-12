@@ -200,6 +200,68 @@ void removing_a_peer_removes_its_line() {
     CHECK(std::string(text.data, text.length).find(kPcHex) == std::string::npos);
 }
 
+// Saves the settings into file as the boot store does, with the sensitive
+// list beside the wired one; returns how many slots the save wrote.
+u32 save(u8* file, const LinkSettings& in) {
+    settings::Text newest;
+    const settings::Choice choice = settings::choose(file, newest);
+    settings::Text text = newest;
+    CHECK(store_settings(in, text));
+    const settings::SavePlan plan =
+        settings::plan_save(choice, newest, text, kSensitiveSettings, kSensitiveSettingCount);
+    for (u32 i = 0; i < plan.count; ++i) {
+        CHECK(settings::encode_slot(text, plan.sequence[i], file + plan.slot[i] * settings::kSlotBytes));
+    }
+    return plan.count;
+}
+
+bool file_holds(const u8* file, const char* text) {
+    const std::string all(reinterpret_cast<const char*>(file), settings::kFileBytes);
+    return all.find(text) != std::string::npos;
+}
+
+void no_slot_keeps_a_removed_pc_or_an_old_key() {
+    CHECK_EQ(kSensitiveSettingCount, 5u);
+    CHECK(std::string(kSensitiveSettings[0]) == "devlink.key");
+    for (u32 slot = 0; slot < kMaxPeers; ++slot) {
+        CHECK(std::string(kSensitiveSettings[1 + slot]) == "devlink.peer." + std::to_string(slot));
+    }
+
+    static u8 file[settings::kFileBytes];
+    LinkSettings s;
+    s.has_key = true;
+    key_from_hex(kSecretHex, s.secret);
+    u8 pc[kKeyBytes];
+    u8 other[kKeyBytes];
+    key_from_hex(kPcHex, pc);
+    key_from_hex(kOtherHex, other);
+    CHECK(add_peer(s, pc, "test-pc"));
+    CHECK(add_peer(s, other, "other"));
+    CHECK_EQ(save(file, s), 1u);
+    s.on = true;
+    CHECK_EQ(save(file, s), 1u);  // nothing sensitive changed
+    CHECK(file_holds(file, kPcHex));
+
+    remove_peer(s, 0);
+    CHECK_EQ(save(file, s), 2u);
+    CHECK(!file_holds(file, kPcHex));
+    CHECK(file_holds(file, kOtherHex));
+
+    // A new key: neither slot keeps the old one.
+    CHECK(file_holds(file, kSecretHex));
+    key_from_hex(kOtherHex, s.secret);
+    CHECK_EQ(save(file, s), 2u);
+    CHECK(!file_holds(file, kSecretHex));
+
+    settings::Text newest;
+    settings::choose(file, newest);
+    LinkSettings loaded;
+    load_settings(newest, loaded);
+    CHECK(loaded.on && loaded.has_key);
+    CHECK(!loaded.peers[0].used);
+    CHECK_EQ(find_peer(loaded, other), 1);
+}
+
 }
 
 int main() {
@@ -209,5 +271,6 @@ int main() {
     loading_clears_what_was_there();
     add_peer_renames_and_fills_up();
     removing_a_peer_removes_its_line();
+    no_slot_keeps_a_removed_pc_or_an_old_key();
     return check::finish("test_devlink_settings");
 }

@@ -46,6 +46,19 @@ struct LinkSettings {
     Peer peers[kMaxPeers]{};
 };
 
+inline constexpr char kKeySetting[] = "devlink.key";
+inline constexpr const char* kPeerSettings[kMaxPeers] = {"devlink.peer.0", "devlink.peer.1",
+                                                         "devlink.peer.2", "devlink.peer.3"};
+// The settings no slot of HOMBRE.CFG may keep once a save drops or changes
+// them: the old key, and a removed PC, which must not come back from the
+// older slot.
+inline constexpr const char* kSensitiveSettings[] = {kKeySetting, kPeerSettings[0],
+                                                     kPeerSettings[1], kPeerSettings[2],
+                                                     kPeerSettings[3]};
+inline constexpr u32 kSensitiveSettingCount =
+    sizeof kSensitiveSettings / sizeof kSensitiveSettings[0];
+static_assert(kSensitiveSettingCount == 1 + kMaxPeers);
+
 namespace link_settings_detail {
 
 inline constexpr usize kKeyHex = 2 * kKeyBytes;
@@ -63,18 +76,6 @@ inline bool parse_key_hex(const char* hex, u8 (&key)[kKeyBytes]) {
         key[i] = static_cast<u8>(high << 4 | low);
     }
     return true;
-}
-
-// "devlink.peer.<slot>".
-inline const char* peer_key(char (&out)[16], u32 slot) {
-    constexpr char prefix[] = "devlink.peer.";
-    usize at = 0;
-    for (; prefix[at] != '\0'; ++at) {
-        out[at] = prefix[at];
-    }
-    out[at++] = static_cast<char>('0' + slot);
-    out[at] = '\0';
-    return out;
 }
 
 inline void copy_name(const char* name, char (&out)[kMaxName + 1]) {
@@ -112,7 +113,7 @@ inline void load_settings(const settings::Text& text, LinkSettings& out) {
     out.on = settings::get(text, "devlink.on", on, sizeof on) && on[0] == '1';
 
     char hex[detail::kKeyHex + 1]{};
-    if (settings::get(text, "devlink.key", hex, sizeof hex) &&
+    if (settings::get(text, kKeySetting, hex, sizeof hex) &&
         wire_detail::length_of(hex) == detail::kKeyHex) {
         out.has_key = detail::parse_key_hex(hex, out.secret);
         if (!out.has_key) {
@@ -122,9 +123,8 @@ inline void load_settings(const settings::Text& text, LinkSettings& out) {
     crypto::secure_zero(hex, sizeof hex);
 
     for (u32 slot = 0; slot < kMaxPeers; ++slot) {
-        char key[16];
         char value[detail::kPeerValue + 1]{};
-        if (settings::get(text, detail::peer_key(key, slot), value, sizeof value)) {
+        if (settings::get(text, kPeerSettings[slot], value, sizeof value)) {
             detail::load_peer(value, out.peers[slot]);
         }
     }
@@ -138,12 +138,11 @@ inline bool store_settings(const LinkSettings& in, settings::Text& text) {
     if (in.has_key) {
         char hex[detail::kKeyHex + 1];
         net::net_settings_detail::encode_hex(in.secret, kKeyBytes, hex);
-        ok = ok && settings::set(text, "devlink.key", hex);
+        ok = ok && settings::set(text, kKeySetting, hex);
         crypto::secure_zero(hex, sizeof hex);
     }
     for (u32 slot = 0; slot < kMaxPeers; ++slot) {
-        char key[16];
-        detail::peer_key(key, slot);
+        const char* key = kPeerSettings[slot];
         const Peer& peer = in.peers[slot];
         if (!peer.used) {
             ok = ok && settings::remove(text, key);
