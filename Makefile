@@ -140,8 +140,12 @@ KCXX      := g++
 KLD       := ld.bfd
 KCXXFLAGS := -std=c++23 -O2 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector \
              -fno-pic -fno-pie -mno-red-zone -mcmodel=kernel -mno-sse -mno-mmx -nostdlib \
+             -ffunction-sections -fdata-sections \
              -Wall -Wextra -Werror -MMD -MP -I$(BUILD) $(KCXXEXTRA)
-KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000
+# Each function and object in a section of its own, so the link drops what
+# nothing calls or refers to: bodies emitted only for linkage, where every
+# call was inlined. The kernel has to fit the free memory above 1 MiB.
+KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000 --gc-sections
 # x86-64 patches run on their caller's stack in ring 0, where no FPU state
 # is saved.
 %/common/libs/patch_native.o: KCXXFLAGS += -mgeneral-regs-only
