@@ -102,6 +102,12 @@ class Gates(unittest.TestCase):
         source = SOURCE + "\nvoid Thing::other() {\n    make_body(1);\n}\n"
         self.check(Tree(source=source), "make_body called from other")
 
+    def test_a_body_called_from_a_native_defined_outside_its_struct(self):
+        source = SOURCE + ("\nvoid ThingOps::make(void* ctx, Machine& m) {\n"
+                           "    native::set_result(m,\n"
+                           "                       of(ctx).make_body(m.cpu.d[0]));\n}\n")
+        self.check(Tree(source=source), None)
+
     def test_an_untagged_public_method(self):
         header = HEADER.replace("    u32 make(u32 n);   // gate: Make\n",
                                 "    u32 make(u32 n);   // gate: Make\n    void loose();\n")

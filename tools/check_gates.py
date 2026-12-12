@@ -42,9 +42,9 @@ DIRECTORIES = ("common", "kernel")
 ALLOW_LIST = "tests/gate_allowlist.txt"
 
 # A function's definition starts at the margin, or one level in for the
-# natives of a struct; its body may follow on the same line.
+# static natives of a struct; its body may follow on the same line.
 DEFINITION = re.compile(
-    r"^(?: {4})?(?! )[\w:<>,*&\[\] ]*?(?:\b\w+::)?\b(\w+)\([^;{]*(?:\{.*|,|)$")
+    r"^(?: {4}static )?(?! )[\w:<>,*&\[\] ]*?(?:\b\w+::)?\b(\w+)\([^;{]*(?:\{.*|,|)$")
 NOT_FUNCTIONS = {"if", "for", "while", "switch", "return", "catch"}
 
 
