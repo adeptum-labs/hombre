@@ -23,7 +23,7 @@
 
 #include "scsi_device.hpp"
 
-#include "../scsi_disk.hpp"
+#include "../../scsi_disk.hpp"
 
 namespace hombre {
 

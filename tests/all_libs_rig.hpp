@@ -41,7 +41,7 @@
 #include "libs/layers/layers.hpp"
 #include "libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
 #include "libs/picture_dt.hpp"
-#include "libs/scsi_device.hpp"
+#include "libs/scsi_device/scsi_device.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "libs/utility/utility.hpp"
 #include "libs/version_library.hpp"

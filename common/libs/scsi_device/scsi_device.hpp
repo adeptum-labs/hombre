@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "../disk_unit.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "version.hpp"
+#include "../../disk_unit.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../version.hpp"
 
 // scsi.device: a native Exec device that exposes every DiskUnit as one unit
 // of a SCSI direct access disk. It answers the trackdisk commands and

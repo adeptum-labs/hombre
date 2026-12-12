@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "libs/scsi_device.hpp"
+#include "libs/scsi_device/scsi_device.hpp"
 #include "check.hpp"
 #include "test_guest.hpp"
 
