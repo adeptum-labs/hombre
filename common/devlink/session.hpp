@@ -58,26 +58,22 @@ enum class CloseReason : u8 {
 // "peer closed", "timeout", ...
 const char* to_string(CloseReason reason);
 
-// What the listener does with a new connection. One session runs at a time:
-// a new connection takes over only from a session that has received nothing
-// for kTakeOverMs, so a PC that lost its network does not lock the owner
-// out, and none is taken within kAcceptSpacingMs of the last one taken.
-enum class Accept : u8 { Take, TakeOver, Refuse };
+// What the listener does with a new connection. One session runs at a time,
+// and a new connection, unauthenticated as it is, never ends it: a session
+// that is quiet may be the owner comparing a pairing code. A PC that is gone
+// is found by TCP keepalive instead, which ends its session. None is taken
+// within kAcceptSpacingMs of the last one taken.
+enum class Accept : u8 { Take, Refuse };
 
 inline constexpr u64 kAcceptSpacingMs = 250;
-inline constexpr u64 kTakeOverMs = 25000;
 
-// last_accept_ms counts only when accepted_before; last_input_ms only when
-// connected.
-inline Accept choose_accept(u64 now_ms, bool accepted_before, u64 last_accept_ms, bool connected,
-                            u64 last_input_ms) {
-    if (accepted_before && now_ms - last_accept_ms < kAcceptSpacingMs) {
+// last_accept_ms counts only when accepted_before.
+inline Accept choose_accept(u64 now_ms, bool accepted_before, u64 last_accept_ms,
+                            bool connected) {
+    if (connected || (accepted_before && now_ms - last_accept_ms < kAcceptSpacingMs)) {
         return Accept::Refuse;
     }
-    if (!connected) {
-        return Accept::Take;
-    }
-    return now_ms - last_input_ms >= kTakeOverMs ? Accept::TakeOver : Accept::Refuse;
+    return Accept::Take;
 }
 
 // What the session asks of its owner. All calls come from inside Session's

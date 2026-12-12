@@ -64,6 +64,13 @@ using devlink::Phase;
 constexpr u64 kPageBytes = 4096;
 constexpr u64 kPairingOpenMs = 120000;
 constexpr u64 kBindRetryMs = 1000;
+// TCP keepalive on the connection: probes after 10 s without a segment from
+// the PC, 2 s apart, and the connection ends when 4 go unanswered. A PC
+// that is gone thus frees the one session within about 18 s, while a PC
+// that is there answers whether or not its tool says anything.
+constexpr u32 kKeepIdleMs = 10000;
+constexpr u32 kKeepIntervalMs = 2000;
+constexpr u32 kKeepCount = 4;
 // What one tick does at most: bytes offered to the session, eight of the
 // largest frames, and bytes handed to TCP.
 constexpr usize kFeedBytes = 8 * (2 + devlink::kMaxFrame);
@@ -362,14 +369,15 @@ err_t on_recv(void*, tcp_pcb* pcb, pbuf* p, err_t err) {
     return ERR_OK;
 }
 
-// lwIP has freed the connection.
-void on_err(void*, err_t) {
+// lwIP has freed the connection. An abort it makes by itself is keepalive
+// giving up on a PC that no longer answers.
+void on_err(void*, err_t err) {
     if (conn_ == nullptr) {
         return;
     }
     conn_ = nullptr;
     announced_ = false;
-    session_->close(CloseReason::PeerClosed);
+    session_->close(err == ERR_ABRT ? CloseReason::Timeout : CloseReason::PeerClosed);
     drop_received();
     log_closed();
 }
@@ -379,16 +387,11 @@ err_t on_accept(void*, tcp_pcb* pcb, err_t err) {
         return ERR_VAL;
     }
     const u64 now = clock_us() / 1000;
-    const devlink::Accept choice =
-        devlink::choose_accept(now, accepted_once_, last_accept_ms_, conn_ != nullptr,
-                               conn_ != nullptr ? session_->last_input_ms() : 0);
-    if (listener_ == nullptr || choice == devlink::Accept::Refuse) {
+    if (listener_ == nullptr ||
+        devlink::choose_accept(now, accepted_once_, last_accept_ms_, conn_ != nullptr) ==
+            devlink::Accept::Refuse) {
         tcp_abort(pcb);
         return ERR_ABRT;
-    }
-    if (choice == devlink::Accept::TakeOver) {
-        session_->close(CloseReason::TakenOver);
-        end_connection(false);
     }
     accepted_once_ = true;
     last_accept_ms_ = now;
@@ -402,6 +405,10 @@ err_t on_accept(void*, tcp_pcb* pcb, err_t err) {
     tcp_recv(pcb, on_recv);
     tcp_err(pcb, on_err);
     tcp_nagle_disable(pcb);
+    pcb->keep_idle = kKeepIdleMs;
+    pcb->keep_intvl = kKeepIntervalMs;
+    pcb->keep_cnt = kKeepCount;
+    ip_set_option(pcb, SOF_KEEPALIVE);
     if (!session_->start(identity_, now)) {
         end_connection(false);
         return ERR_ABRT;
