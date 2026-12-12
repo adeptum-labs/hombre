@@ -443,16 +443,23 @@ void rx_done_layout() {
     }
 
     event.bytes = 75;
+    bool damaged = true;
+    CHECK(parse_rx_done(event, frame, frame_bytes, stat, &damaged));
+    CHECK(!damaged);
     put32(data + 71, kRxNoCrcErr);
     CHECK(!parse_rx_done(event, frame, frame_bytes, stat));
+    CHECK(!parse_rx_done(event, frame, frame_bytes, stat, &damaged));
+    CHECK(damaged);
     put32(data + 71, kRxNoOvflErr);
     CHECK(!parse_rx_done(event, frame, frame_bytes, stat));
     put32(data + 71, 0);
-    CHECK(!parse_rx_done(event, frame, frame_bytes, stat));
+    CHECK(!parse_rx_done(event, frame, frame_bytes, stat, &damaged));
+    CHECK(damaged);
     put32(data + 71, kRxNoerror);
 
     put16(data + 56, 12);
-    CHECK(!parse_rx_done(event, frame, frame_bytes, stat));
+    CHECK(!parse_rx_done(event, frame, frame_bytes, stat, &damaged));
+    CHECK(!damaged);
     put16(data + 56, 8);
 
     data[1] = static_cast<u8>(kStatMaxlen + 1);
@@ -495,9 +502,15 @@ void rx_mpdu_layout() {
     event.bytes = 14;
     put32(data + 10, kRxNoCrcErr);
     CHECK(!parse_rx_mpdu(event, frame, frame_bytes));
+    bool damaged = false;
+    CHECK(!parse_rx_mpdu(event, frame, frame_bytes, &damaged));
+    CHECK(damaged);
     put32(data + 10, kRxNoerror);
+    CHECK(parse_rx_mpdu(event, frame, frame_bytes, &damaged));
+    CHECK(!damaged);
     put16(data, 0xFFFF);
-    CHECK(!parse_rx_mpdu(event, frame, frame_bytes));
+    CHECK(!parse_rx_mpdu(event, frame, frame_bytes, &damaged));
+    CHECK(!damaged);
     put16(data, 6);
     event.data = nullptr;
     CHECK(!parse_rx_mpdu(event, frame, frame_bytes));
@@ -558,6 +571,38 @@ void statistics_layout() {
     event.bytes = 395;
     CHECK(!parse_statistics(event, flags, rawtemp));
     CHECK_EQ(rawtemp, static_cast<u32>(0));
+}
+
+void rx_statistics_layout() {
+    alignas(8) u8 data[sizeof(Stats)]{};
+    // ofdm.bad_plcp, cck.fa, general.noise[1], general.flags, general.load
+    // and general.energy[2], at their offsets from the event's start.
+    put32(data + 4 + 8, 11);
+    put32(data + 4 + 80 + 28, 22);
+    put32(data + 4 + 160 + 40, 0x1234);
+    put32(data + 4 + 160 + 48, 1);
+    put32(data + 4 + 160 + 52, 333);
+    put32(data + 4 + 160 + 80, 44);
+
+    RxEvent event{};
+    event.data = data;
+    event.bytes = sizeof data;
+    RxStats stats{};
+    CHECK(parse_rx_stats(event, stats));
+    CHECK_EQ(stats.ofdm.bad_plcp, static_cast<u32>(11));
+    CHECK_EQ(stats.cck.fa, static_cast<u32>(22));
+    CHECK_EQ(stats.general.noise[1], static_cast<u32>(0x1234));
+    CHECK_EQ(stats.general.flags, static_cast<u32>(1));
+    CHECK_EQ(stats.general.load, static_cast<u32>(333));
+    CHECK_EQ(stats.general.energy[2], static_cast<u32>(44));
+
+    event.bytes = 4 + sizeof(RxStats);
+    CHECK(parse_rx_stats(event, stats));
+    event.bytes = 3 + sizeof(RxStats);
+    CHECK(!parse_rx_stats(event, stats));
+    event.bytes = sizeof data;
+    event.data = nullptr;
+    CHECK(!parse_rx_stats(event, stats));
 }
 
 void error_log_bounds() {
@@ -1261,6 +1306,7 @@ int main() {
     rx_mpdu_layout();
     alive_layout();
     statistics_layout();
+    rx_statistics_layout();
     error_log_bounds();
     command_script_order();
     command_script_limits();

@@ -725,10 +725,14 @@ bool parse_rx_buffer(const u8* buffer, u32 capacity, RxEvent& out) {
     return true;
 }
 
-bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, const RxStat*& stat) {
+bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, const RxStat*& stat,
+                   bool* damaged) {
     frame = nullptr;
     frame_bytes = 0;
     stat = nullptr;
+    if (damaged != nullptr) {
+        *damaged = false;
+    }
     if (event.data == nullptr) {
         return false;
     }
@@ -747,6 +751,9 @@ bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, con
     }
     const u8* const at = event.data + stat_bytes + cfg_phy_len;
     if ((le32(at + length) & kRxNoerror) != kRxNoerror) {
+        if (damaged != nullptr) {
+            *damaged = true;
+        }
         return false;
     }
     stat = reinterpret_cast<const RxStat*>(event.data);
@@ -755,9 +762,12 @@ bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, con
     return true;
 }
 
-bool parse_rx_mpdu(const RxEvent& event, const u8*& frame, u32& frame_bytes) {
+bool parse_rx_mpdu(const RxEvent& event, const u8*& frame, u32& frame_bytes, bool* damaged) {
     frame = nullptr;
     frame_bytes = 0;
+    if (damaged != nullptr) {
+        *damaged = false;
+    }
     constexpr u32 kMpduHeaderBytes = 4;
     if (event.data == nullptr || event.bytes < kMpduHeaderBytes) {
         return false;
@@ -769,6 +779,9 @@ bool parse_rx_mpdu(const RxEvent& event, const u8*& frame, u32& frame_bytes) {
     }
     const u8* const at = event.data + kMpduHeaderBytes;
     if ((le32(at + length) & kRxNoerror) != kRxNoerror) {
+        if (damaged != nullptr) {
+            *damaged = true;
+        }
         return false;
     }
     frame = at;
@@ -796,6 +809,15 @@ bool parse_statistics(const RxEvent& event, u32& flags, u32& rawtemp) {
     }
     flags = le32(event.data + offsetof(Stats, flags));
     rawtemp = le32(event.data + kTempAt);
+    return true;
+}
+
+bool parse_rx_stats(const RxEvent& event, RxStats& out) {
+    constexpr u32 kRxAt = offsetof(Stats, rx);
+    if (event.data == nullptr || event.bytes < kRxAt + sizeof out) {
+        return false;
+    }
+    std::memcpy(&out, event.data + kRxAt, sizeof out);
     return true;
 }
 

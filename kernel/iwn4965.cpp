@@ -1514,8 +1514,8 @@ void Iwn4965::step_wait_alive(u64 now, bool init) {
             .add(" C")
             .queue();
         if constexpr (kTrace) {
-            Line()
-                .add("iwn: init report volt ")
+            Line line;
+            line.add("iwn: init report volt ")
                 .sdec(ucode_info_.volt)
                 .add(", temp ")
                 .sdec(ucode_info_.temp[0].chan20MHz)
@@ -1525,7 +1525,14 @@ void Iwn4965::step_wait_alive(u64 now, bool init) {
                 .sdec(ucode_info_.temp[2].chan20MHz)
                 .add(' ')
                 .sdec(ucode_info_.temp[3].chan20MHz)
-                .queue();
+                .add(", atten");
+            for (u32 group = 0; group < iwn::kNattenGroups; ++group) {
+                line.add(' ')
+                    .sdec(ucode_info_.atten[group][0])
+                    .add('/')
+                    .sdec(ucode_info_.atten[group][1]);
+            }
+            line.queue();
         }
         enter(Step::LoadRuntime, now);
         return;
@@ -1954,9 +1961,17 @@ void Iwn4965::run_commands(u64 now) {
     script_.pop();
 }
 
+// The commands the trace kernel posts often enough that their answers go
+// unlogged: the statistics it asks for now and then, and the sensitivity
+// the receiver calibration tunes while associated.
+bool Iwn4965::quiet_reply() const {
+    return cmd_code_ == iwn::kCmdGetStatistics ||
+           (cmd_code_ == iwn::kCmdSetSensitivity && link_ == Link::Associated);
+}
+
 // iwn_cmd_done: an answer on queue 4 completes the command at its index.
-// The trace kernel logs each but the statistics it asks for now and then,
-// with the first word of what the answer holds, when it holds anything.
+// The trace kernel logs each but the quiet ones, with the first word of
+// what the answer holds, when it holds anything.
 void Iwn4965::cmd_done(const iwn::RxEvent& event, u64 now) {
     if (!cmd_outstanding_ || event.idx != cmd_idx_) {
         if (kTrace && replies_logged_ < kMostNotes) {
@@ -1972,7 +1987,7 @@ void Iwn4965::cmd_done(const iwn::RxEvent& event, u64 now) {
         return;
     }
     cmd_outstanding_ = false;
-    if (kTrace && cmd_code_ != iwn::kCmdGetStatistics && replies_logged_ < kMostNotes * 4) {
+    if (kTrace && !quiet_reply() && replies_logged_ < kMostNotes * 4) {
         ++replies_logged_;
         Line line;
         line.add("iwn: command ")
@@ -2097,10 +2112,11 @@ void Iwn4965::calibrate(u64 now) {
     queue_command(iwn::kCmdGetStatistics, &flags, sizeof flags);
 }
 
-// iwn_rx_statistics up to the TX power: a new raw temperature is turned
-// into degrees, and TX power set again when it moved 3 degrees from the
-// last setting. Only once the card is configured, and not during a scan,
-// whose statistics upstream ignores.
+// iwn_rx_statistics: a new raw temperature is turned into degrees, and TX
+// power set again when it moved 3 degrees from the last setting; the
+// statistics of a beacon then go on to the receiver calibration. Only
+// once the card is configured, and not during a scan, whose statistics
+// upstream ignores.
 void Iwn4965::rx_statistics(const iwn::RxEvent& event) {
     if (step_ != Step::Ready || scan_active_) {
         return;
@@ -2115,15 +2131,66 @@ void Iwn4965::rx_statistics(const iwn::RxEvent& event) {
         return;
     }
     calib_cnt_ = 0;
-    if (rawtemp == rawtemp_) {
+    if (rawtemp != rawtemp_) {
+        rawtemp_ = rawtemp;
+        temperature_c_ = iwn::get_temperature_4965(ucode_info_, rawtemp,
+                                                   (flags & iwn::kStatsFlagsBandHt40) != 0);
+        if (iwn::power_calibration_due(txpower_temp_c_, temperature_c_)) {
+            txpower_temp_c_ = temperature_c_;
+            queue_txpower();
+        }
+    }
+    if (event.type == iwn::kBeaconStatistics && link_ == Link::Associated) {
+        calibrate_receiver(event);
+    }
+}
+
+// The rest of iwn_rx_statistics, for the beacons of the BSS while
+// associated: iwn_collect_noise sums the noise and signal of each chain
+// over 20 beacons and then sets the differential gains of the chains that
+// hear; iwn_tune_sensitivity then moves the correlation and energy
+// thresholds with the false alarms of each beacon period. Statistics
+// without noise or signal are skipped, as upstream skips them.
+void Iwn4965::calibrate_receiver(const iwn::RxEvent& event) {
+    iwn::RxStats stats{};
+    if (!iwn::parse_rx_stats(event, stats)) {
         return;
     }
-    rawtemp_ = rawtemp;
-    temperature_c_ =
-        iwn::get_temperature_4965(ucode_info_, rawtemp, (flags & iwn::kStatsFlagsBandHt40) != 0);
-    if (iwn::power_calibration_due(txpower_temp_c_, temperature_c_)) {
-        txpower_temp_c_ = temperature_c_;
-        queue_txpower();
+    noise_dbm_ = iwn::get_noise(stats.general);
+    if (noise_dbm_ == -127 || stats.general.flags != 1) {
+        return;
+    }
+    if (sensitivity_.state() == iwn::kCalibStateAssoc) {
+        iwn::PhyCalibGain gains{};
+        if (!sensitivity_.collect(stats.general, gains)) {
+            return;
+        }
+        gains_ = gains;
+        queue_command(iwn::kCmdPhyCalib, &gains, sizeof gains);
+        if constexpr (kTrace) {
+            Line()
+                .add("iwn: receiver chains ")
+                .hex(sensitivity_.chainmask())
+                .add(", gains ")
+                .hex(static_cast<u8>(gains.gain[0]))
+                .add(' ')
+                .hex(static_cast<u8>(gains.gain[1]))
+                .add(' ')
+                .hex(static_cast<u8>(gains.gain[2]))
+                .add(", noise ")
+                .sdec(noise_dbm_)
+                .add(" dBm")
+                .queue();
+        }
+        return;
+    }
+    if (sensitivity_.state() != iwn::kCalibStateRun) {
+        return;
+    }
+    iwn::SensitivityCmd cmd{};
+    if (sensitivity_.tune(stats, cmd)) {
+        ++sensitivity_changes_;
+        queue_command(iwn::kCmdSetSensitivity, &cmd, sizeof cmd);
     }
 }
 
@@ -2246,15 +2313,17 @@ void Iwn4965::rx_done(const iwn::RxEvent& event, u64 now) {
         last_rx_valid_ &= static_cast<u8>(~kLastRxValid);
         stat = last_rx_stat_;
         const bool agg = (stat.flags & iwn::kStatFlagAgg) != 0;
+        bool damaged = false;
         if (((last_rx_valid_ & kLastRxAmpdu) != 0) != agg || stat.cfg_phy_len > iwn::kStatMaxlen ||
-            !iwn::parse_rx_mpdu(event, frame, bytes)) {
-            ++rx_errors_;
+            !iwn::parse_rx_mpdu(event, frame, bytes, &damaged)) {
+            ++(damaged ? rx_damaged_ : rx_errors_);
             return;
         }
     } else {
         const iwn::RxStat* at = nullptr;
-        if (!iwn::parse_rx_done(event, frame, bytes, at)) {
-            ++rx_errors_;
+        bool damaged = false;
+        if (!iwn::parse_rx_done(event, frame, bytes, at, &damaged)) {
+            ++(damaged ? rx_damaged_ : rx_errors_);
             return;
         }
         std::memcpy(&stat, at, sizeof stat);
@@ -2264,6 +2333,7 @@ void Iwn4965::rx_done(const iwn::RxEvent& event, u64 now) {
         return;
     }
     ++rx_frames_;
+    rx_bytes_ += bytes;
     if (scan_active_) {
         ++scan_frames_;
     }
@@ -2290,7 +2360,7 @@ void Iwn4965::rx_done(const iwn::RxEvent& event, u64 now) {
             .queue();
     }
     if (link_ != Link::Idle) {
-        note_frame(frame, bytes, now);
+        note_frame(frame, bytes, signal, now);
     }
     if (bytes > kFrameSlotBytes || frame_count_ == kFrameSlots) {
         ++rx_dropped_;
@@ -2310,9 +2380,9 @@ void Iwn4965::rx_done(const iwn::RxEvent& event, u64 now) {
 }
 
 // What the radio itself takes from the frames of the BSS it is tuned to:
-// the timestamp for TIMING, that the access point is heard, and in a trace
-// kernel the EAPOL-Key frames it sends.
-void Iwn4965::note_frame(const u8* frame, u32 bytes, u64 now) {
+// the timestamp for TIMING, that the access point is heard and how well,
+// and in a trace kernel the EAPOL-Key frames it sends.
+void Iwn4965::note_frame(const u8* frame, u32 bytes, i32 signal, u64 now) {
     if (std::memcmp(frame + kA2Offset, bss_.bssid, sizeof bss_.bssid) != 0) {
         return;
     }
@@ -2325,6 +2395,7 @@ void Iwn4965::note_frame(const u8* frame, u32 bytes, u64 now) {
         beacon_seen_ = true;
         if (frame[0] == kFcBeacon) {
             missed_beacons_ = 0;
+            beacon_dbm_ = signal;
         }
         return;
     }
@@ -2468,8 +2539,9 @@ bool Iwn4965::join(const net::wifi::JoinParams& params, u64 now) {
 // iwn_run: TIMING from the beacon's timestamp, RXON with the association
 // id and the BSS filter, TX power, the BSS node and its rates, and the
 // initial sensitivity and gains with a request for statistics, as
-// iwn_init_sensitivity sends them. The station may hand over frames at
-// once; they wait until the card has all of this.
+// iwn_init_sensitivity sends them; the request has the card report its
+// statistics after each beacon from then on. The station may hand over
+// frames at once; they wait until the card has all of this.
 bool Iwn4965::associate(const net::wifi::JoinParams& params, u64 now) {
     if (step_ != Step::Ready || link_ != Link::Tuned ||
         std::memcmp(params.bssid, bss_.bssid, sizeof bss_.bssid) != 0) {
@@ -2496,9 +2568,8 @@ bool Iwn4965::associate(const net::wifi::JoinParams& params, u64 now) {
     iwn::LinkQuality linkq{};
     const u32 linkq_bytes = iwn::build_link_quality_bss(
         iwn::kIdBss, bss_.rates, bss_.rate_count, kHighestRate, static_cast<u8>(iwn::kAntA), linkq);
-    iwn::Sensitivity sensitivity(static_cast<u8>(iwn::kAntAbc), static_cast<u8>(iwn::kAntAb));
     iwn::SensitivityCmd table{};
-    const iwn::PhyCalibGain gains = sensitivity.init(table);
+    const iwn::PhyCalibGain gains = sensitivity_.init(table);
     const u32 statistics_flags = 0;
     if (!queue_command(iwn::kCmdTiming, &timing, timing_bytes) ||
         !queue_command(iwn::kCmdRxon, &rxon_, rxon_bytes) ||
@@ -2511,6 +2582,12 @@ bool Iwn4965::associate(const net::wifi::JoinParams& params, u64 now) {
         fail_card(now);
         return false;
     }
+    // The calibration waits on the beacons that come once all of this is
+    // in place, as iwn_run sets IWN_CALIB_STATE_ASSOC after it.
+    sensitivity_.associate();
+    gains_ = gains;
+    noise_dbm_ = -127;
+    sensitivity_changes_ = 0;
     missed_beacons_ = 0;
     {
         Line line;
@@ -2705,6 +2782,7 @@ bool Iwn4965::send(const u8* frame, u32 bytes, u64 now) {
     slot.logged = false;
     ++tx_queued_;
     ++tx_frames_;
+    tx_bytes_ += bytes;
     ++link_tx_;
     u16 info = 0;
     const bool eapol = data && iwn::eapol_key_info(frame, bytes, info);
@@ -2954,44 +3032,90 @@ RadioState Iwn4965::service_entry(void* ctx) {
             self.next_report_us_ = to + kReportUs;
         } else if (to >= self.next_report_us_) {
             self.next_report_us_ = to + kReportUs;
-            Line()
-                .add("iwn: ")
-                .add(step_name(static_cast<u32>(self.step_)))
-                .add(", temperature ")
-                .sdec(self.temperature_c_)
-                .add(" C, longest service ")
-                .dec(self.longest_service_us_)
-                .add(" us, ")
-                .dec(self.rx_events_)
-                .add(" events, ")
-                .dec(self.rx_bad_)
-                .add(" bad, ")
-                .dec(self.rx_frames_)
-                .add(" frames, ")
-                .dec(self.rx_dropped_)
-                .add(" dropped, ")
-                .dec(self.rx_errors_)
-                .add(" in error")
-                .queue();
-            Line()
-                .add("iwn: link ")
-                .add(link_name(static_cast<u32>(self.link_)))
-                .add(", ")
-                .dec(self.tx_frames_)
-                .add(" frames sent, ")
-                .dec(self.tx_failed_)
-                .add(" failed, ")
-                .dec(self.tx_refused_)
-                .add(" refused, ")
-                .dec(self.tx_stray_)
-                .add(" stray reports, ")
-                .dec(self.tx_queued_)
-                .add(" waiting")
-                .queue();
-            self.longest_service_us_ = 0;
+            self.log_report();
         }
     }
     return state;
+}
+
+// The trace kernel's report of the minute: the counts since the card was
+// found, and the bytes of the frames heard and sent this minute; while
+// associated, the receiver calibration as it stands.
+void Iwn4965::log_report() {
+    Line()
+        .add("iwn: ")
+        .add(step_name(static_cast<u32>(step_)))
+        .add(", temperature ")
+        .sdec(temperature_c_)
+        .add(" C, longest service ")
+        .dec(longest_service_us_)
+        .add(" us, ")
+        .dec(rx_events_)
+        .add(" events, ")
+        .dec(rx_bad_)
+        .add(" bad, ")
+        .dec(rx_frames_)
+        .add(" frames, ")
+        .dec(rx_dropped_)
+        .add(" dropped, ")
+        .dec(rx_damaged_)
+        .add(" damaged, ")
+        .dec(rx_errors_)
+        .add(" malformed, ")
+        .dec(rx_bytes_)
+        .add(" bytes in the minute")
+        .queue();
+    Line()
+        .add("iwn: link ")
+        .add(link_name(static_cast<u32>(link_)))
+        .add(", ")
+        .dec(tx_frames_)
+        .add(" frames sent, ")
+        .dec(tx_failed_)
+        .add(" failed, ")
+        .dec(tx_refused_)
+        .add(" refused, ")
+        .dec(tx_stray_)
+        .add(" stray reports, ")
+        .dec(tx_queued_)
+        .add(" waiting, ")
+        .dec(tx_bytes_)
+        .add(" bytes in the minute")
+        .queue();
+    if (link_ == Link::Associated) {
+        iwn::SensitivityCmd table{};
+        sensitivity_.table(table);
+        Line()
+            .add("iwn: beacon ")
+            .sdec(beacon_dbm_)
+            .add(" dBm, noise ")
+            .sdec(noise_dbm_)
+            .add(" dBm, ")
+            .add(sensitivity_.state() == iwn::kCalibStateRun ? "chains " : "collecting, chains ")
+            .hex(sensitivity_.chainmask())
+            .add(", sensitivity ")
+            .dec(table.corr_ofdm_x1)
+            .add(' ')
+            .dec(table.corr_ofdm_mrc_x1)
+            .add(' ')
+            .dec(table.corr_ofdm_x4)
+            .add(' ')
+            .dec(table.corr_ofdm_mrc_x4)
+            .add(' ')
+            .dec(table.corr_cck_x4)
+            .add(' ')
+            .dec(table.corr_cck_mrc_x4)
+            .add(' ')
+            .dec(table.energy_cck)
+            .add(", ")
+            .dec(sensitivity_changes_)
+            .add(" changes")
+            .queue();
+    }
+    longest_service_us_ = 0;
+    rx_bytes_ = 0;
+    tx_bytes_ = 0;
+    sensitivity_changes_ = 0;
 }
 
 bool Iwn4965::busy_entry(void* ctx) {

@@ -41,6 +41,7 @@
 
 #pragma once
 
+#include "../common/net/iwn4965_calib.hpp"
 #include "../common/net/iwn4965_cmds.hpp"
 #include "../common/net/iwn4965_eeprom.hpp"
 #include "../common/net/iwn4965_fw.hpp"
@@ -222,6 +223,9 @@ private:
     void step_configure(u64 now);
     void calibrate(u64 now);
     void rx_statistics(const net::iwn::RxEvent& event);
+    void calibrate_receiver(const net::iwn::RxEvent& event);
+    bool quiet_reply() const;
+    void log_report();
 
     // Scanning and received frames.
     bool scan(const net::wifi::Ssid* ssid, u64 now);
@@ -229,7 +233,7 @@ private:
     void stop_scan(const net::iwn::RxEvent& event, u64 now);
     void rx_phy(const net::iwn::RxEvent& event);
     void rx_done(const net::iwn::RxEvent& event, u64 now);
-    void note_frame(const u8* frame, u32 bytes, u64 now);
+    void note_frame(const u8* frame, u32 bytes, i32 signal, u64 now);
 
     // Joining, as iwn_auth, iwn_run and iwn_newstate do it, and frames on
     // the data queue, as iwn_tx and iwn4965_tx_done handle them.
@@ -339,6 +343,17 @@ private:
     u32 calib_cnt_ = 0;
     u64 next_calib_us_ = 0;
 
+    // The receiver calibration of the association in force, as
+    // iwn_collect_noise and iwn_tune_sensitivity keep it: the chains the
+    // card has, IWN_ANT_ABC to receive and IWN_ANT_AB to send, the gains
+    // it set, the noise of the last beacon statistics and the changes of
+    // sensitivity since the last report.
+    net::iwn::Sensitivity sensitivity_{static_cast<u8>(net::iwn::kAntAbc),
+                                       static_cast<u8>(net::iwn::kAntAb)};
+    net::iwn::PhyCalibGain gains_{};
+    i32 noise_dbm_ = -127;
+    u32 sensitivity_changes_ = 0;
+
     // A scan runs from its command until STOP_SCAN. None runs while tuned
     // to a BSS.
     bool scan_active_ = false;
@@ -361,6 +376,9 @@ private:
     bool first_frame_logged_ = false;
     u64 rx_frames_ = 0;
     u64 rx_dropped_ = 0;
+    // Frames the card marked with a bad FCS or an overrun, and events too
+    // short or out of order to hold a frame.
+    u64 rx_damaged_ = 0;
     u64 rx_errors_ = 0;
 
     // The BSS joined, the rates its frames go at, and its timestamp as its
@@ -374,6 +392,8 @@ private:
     bool tsf_known_ = false;
     u64 tsf_ = 0;
     u64 tsf_at_us_ = 0;
+    // The signal of the last beacon from the BSS.
+    i32 beacon_dbm_ = 0;
 
     // The data queue: frames the card has or that wait for the
     // configuration to settle (held), and the ring position it was told.
@@ -401,6 +421,9 @@ private:
     u64 next_report_us_ = 0;
     u64 rx_events_ = 0;
     u64 rx_bad_ = 0;
+    // The frame bytes heard and sent since the last report.
+    u64 rx_bytes_ = 0;
+    u64 tx_bytes_ = 0;
 };
 
 // Finds the first 4965AGN, 8086:4229 or 8086:4230, on the PCI buses.

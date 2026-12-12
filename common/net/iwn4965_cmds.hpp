@@ -149,18 +149,25 @@ u32 build_btcoex(Bluetooth& out);
 bool parse_rx_buffer(const u8* buffer, u32 capacity, RxEvent& out);
 // Reads a 4965 RX_DONE event: the stat at the event data, the frame after the
 // stat and its configured PHY length, and the flags after the frame. False
-// when a length runs past the event or the flags carry an error.
-bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, const RxStat*& stat);
+// when a length runs past the event or the flags carry an error; damaged,
+// when given, then tells the second: a bad FCS or an overrun.
+bool parse_rx_done(const RxEvent& event, const u8*& frame, u32& frame_bytes, const RxStat*& stat,
+                   bool* damaged = nullptr);
 // Reads an MPDU_RX_DONE event: a length word, the frame and the flags after
 // it. Its PHY statistics come in the RX_PHY event before it. False when the
-// length runs past the event or the flags carry an error.
-bool parse_rx_mpdu(const RxEvent& event, const u8*& frame, u32& frame_bytes);
+// length runs past the event or the flags carry an error, which damaged
+// tells as parse_rx_done does.
+bool parse_rx_mpdu(const RxEvent& event, const u8*& frame, u32& frame_bytes,
+                   bool* damaged = nullptr);
 // Reads a UC_READY event into out, zero where the event is short. False
 // when it does not reach the valid word.
 bool parse_alive(const RxEvent& event, UcodeInfo& out);
 // Reads the flags and the raw temperature of an RX_STATISTICS or
 // BEACON_STATISTICS event. False when it does not reach the temperature.
 bool parse_statistics(const RxEvent& event, u32& flags, u32& rawtemp);
+// Copies the receive statistics of an RX_STATISTICS or BEACON_STATISTICS
+// event. False when the event does not hold all of them.
+bool parse_rx_stats(const RxEvent& event, RxStats& out);
 // Whether the firmware's error log, a FwDump at errptr, lies in its data
 // memory, as iwn_fatal_intr() checks.
 bool error_log_in_range(u32 errptr);

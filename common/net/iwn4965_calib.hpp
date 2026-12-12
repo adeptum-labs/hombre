@@ -93,7 +93,8 @@ inline constexpr u32 kEnergySampleCount = 10;
 // iwn4965_set_gains() and iwn_tune_sensitivity().
 class Sensitivity {
 public:
-    Sensitivity(u8 rxchainmask, u8 txchainmask);
+    constexpr Sensitivity(u8 rxchainmask, u8 txchainmask)
+        : txchainmask_(txchainmask), rxchainmask_(rxchainmask), chainmask_(rxchainmask) {}
 
     // iwn_init_sensitivity() and iwn4965_init_gains(): resets the state,
     // fills the initial sensitivity command and returns the initial
@@ -107,6 +108,9 @@ public:
     // iwn_tune_sensitivity(): true when the work table changed, with the
     // sensitivity command to send.
     bool tune(const RxStats& stats, SensitivityCmd& cmd);
+
+    // The sensitivity command for the thresholds in force.
+    void table(SensitivityCmd& cmd) const { send_sensitivity(cmd); }
 
     u8 state() const { return calib_.state; }
     u8 chainmask() const { return chainmask_; }

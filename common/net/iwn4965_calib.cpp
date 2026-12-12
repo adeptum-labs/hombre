@@ -297,9 +297,6 @@ i32 get_noise(const RxGeneralStats& stats) {
     return total / antennas - 107;
 }
 
-Sensitivity::Sensitivity(u8 rxchainmask, u8 txchainmask)
-    : txchainmask_(txchainmask), rxchainmask_(rxchainmask), chainmask_(rxchainmask) {}
-
 PhyCalibGain Sensitivity::init(SensitivityCmd& sensitivity) {
     const SensitivityLimits& limits = iwn4965_sensitivity_limits;
     calib_ = CalibState{};

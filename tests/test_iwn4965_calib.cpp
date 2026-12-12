@@ -434,6 +434,10 @@ void sensitivity_tunes_the_work_table() {
     CHECK_EQ(cmd.corr_barker, static_cast<u16>(190));
     CHECK_EQ(cmd.corr_barker_mrc, static_cast<u16>(390));
     CHECK_EQ(cmd.energy_ofdm_th, static_cast<u16>(62));
+
+    SensitivityCmd now{};
+    sens.table(now);
+    CHECK(std::memcmp(&now, &cmd, sizeof cmd) == 0);
 }
 
 }
