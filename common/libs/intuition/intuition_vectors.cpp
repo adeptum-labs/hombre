@@ -23,9 +23,6 @@
 
 #include "intuition_internal.hpp"
 
-#include "../display_modes.hpp"
-#include "../exec/exec.hpp"
-#include "../graphics.hpp"
 #include "../lock_set.hpp"
 
 namespace hombre {

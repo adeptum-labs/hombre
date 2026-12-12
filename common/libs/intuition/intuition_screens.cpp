@@ -1,0 +1,1197 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "intuition_internal.hpp"
+
+#include "../lock_set.hpp"
+#include "../screen_stack.hpp"
+#include "../utility/utility.hpp"
+
+namespace hombre {
+
+using namespace intuition_detail;
+
+namespace {
+
+// STDSCREENWIDTH and STDSCREENHEIGHT: -1 as a tag value, which a 16-bit
+// NewScreen field holds as 0xFFFF.
+constexpr u32 kStandardSize = 0xFFFFFFFF;
+
+bool wants_standard_size(u32 size) { return size == 0 || size == kStandardSize; }
+
+u32 new_screen_size(u32 field) { return field == 0xFFFF ? kStandardSize : field; }
+
+// The fields of a NewScreen as the SA_ tags can override them.
+struct OpenArgs {
+    u32 left = 0;
+    u32 top = 0;
+    u32 width = 0;
+    u32 height = 0;
+    u32 depth = 0;
+    u32 display_id = Intuition::kInvalidModeId;
+    u16 view_modes = 0;
+    u32 overscan = 0;
+    // The Rectangle SA_DClip points to and the longword SA_ErrorCode points to.
+    u32 dclip = 0;
+    u32 error_code = 0;
+    u32 detail = 0;
+    u32 block = 1;
+    u32 title = 0;
+    // NewScreen.Font or SA_Font, and SA_SysFont when it was given.
+    u32 font = 0;
+    bool sys_font_given = false;
+    u32 sys_font = 0;
+    bool quiet = false;  // SCREENQUIET or SA_Quiet
+    bool draggable = true;  // SA_Draggable
+};
+
+// A NewScreen's view mode with the extended bit is half of a 32 bit mode ID,
+// whose other bits mean something only with the half that is missing. Of such
+// a value the flags every mode shares are all that count.
+u16 old_view_modes(u16 view_modes) {
+    constexpr u16 kShared = display_modes::kViewHires | display_modes::kViewLace |
+                            display_modes::kViewHam | display_modes::kViewExtraHalfBrite;
+    return (view_modes & display_modes::kViewExtendedMode) != 0
+               ? static_cast<u16>(view_modes & kShared)
+               : view_modes;
+}
+
+void read_new_screen(Bus& b, u32 ns, OpenArgs& a) {
+    if (ns == 0) {
+        return;
+    }
+    a.left = b.r16(ns + ndk::ns_LeftEdge);
+    a.top = b.r16(ns + ndk::ns_TopEdge);
+    a.width = new_screen_size(b.r16(ns + ndk::ns_Width));
+    a.height = new_screen_size(b.r16(ns + ndk::ns_Height));
+    a.depth = b.r16(ns + ndk::ns_Depth);
+    a.detail = b.r8(ns + ndk::ns_DetailPen);
+    a.block = b.r8(ns + ndk::ns_BlockPen);
+    a.view_modes = old_view_modes(b.r16(ns + ndk::ns_ViewModes));
+    a.quiet = (b.r16(ns + ndk::ns_Type) & ndk::SCREENQUIET) != 0;
+    a.font = b.r32(ns + ndk::ns_Font);
+    a.title = b.r32(ns + ndk::ns_DefaultTitle);
+}
+
+void apply_tag(OpenArgs& a, u32 tag, u32 data) {
+    switch (tag) {
+    case ndk::SA_Left:
+        a.left = data;
+        break;
+    case ndk::SA_Top:
+        a.top = data;
+        break;
+    case ndk::SA_Width:
+        a.width = data;
+        break;
+    case ndk::SA_Height:
+        a.height = data;
+        break;
+    case ndk::SA_Depth:
+        a.depth = data;
+        break;
+    case ndk::SA_DisplayID:
+        a.display_id = data;
+        break;
+    case ndk::SA_Overscan:
+        a.overscan = data;
+        break;
+    case ndk::SA_DClip:
+        a.dclip = data;
+        break;
+    case ndk::SA_ErrorCode:
+        a.error_code = data;
+        break;
+    case ndk::SA_DetailPen:
+        a.detail = data & 0xFF;
+        break;
+    case ndk::SA_BlockPen:
+        a.block = data & 0xFF;
+        break;
+    case ndk::SA_Title:
+        a.title = data;
+        break;
+    case ndk::SA_Font:
+        a.font = data;
+        break;
+    case ndk::SA_SysFont:
+        a.sys_font_given = true;
+        a.sys_font = data;
+        break;
+    case ndk::SA_Quiet:
+        a.quiet = data != 0;
+        break;
+    case ndk::SA_Draggable:
+        a.draggable = data != 0;
+        break;
+    default:
+        break;
+    }
+}
+
+void read_tags(Bus& b, u32 tags, OpenArgs& a) {
+    u32 item = tags;
+    u32 budget = Intuition::kMaxTagItems;
+    while (item != 0 && budget != 0) {
+        const u32 tag = b.r32(item + ndk::ti_Tag);
+        const u32 data = b.r32(item + ndk::ti_Data);
+        if (!b.ok()) {
+            return;
+        }
+        --budget;
+        switch (tag) {
+        case ndk::TAG_DONE:
+            return;
+        case ndk::TAG_IGNORE:
+            item += ndk::ti_SIZEOF;
+            break;
+        case ndk::TAG_MORE:
+            item = data;
+            break;
+        case ndk::TAG_SKIP:
+            item += ndk::ti_SIZEOF * (data + 1);
+            break;
+        default:
+            apply_tag(a, tag, data);
+            item += ndk::ti_SIZEOF;
+            break;
+        }
+    }
+}
+
+// A screen that names no mode bits and either leaves its size to the system
+// or asks for 640x400 is the Workbench kind: it keeps the High Res Laced mode
+// of the default monitor, as every screen did before modes were honoured.
+bool wants_workbench_mode(const OpenArgs& a) {
+    constexpr u16 kModeBits = display_modes::kViewHires | display_modes::kViewLace |
+                              display_modes::kViewSuperHires | display_modes::kViewHam |
+                              display_modes::kViewExtraHalfBrite;
+    return a.display_id == Intuition::kInvalidModeId && (a.view_modes & kModeBits) == 0 &&
+           (wants_standard_size(a.width) || a.width == 640) &&
+           (wants_standard_size(a.height) || a.height == 400);
+}
+
+u32 requested_mode_id(const OpenArgs& a, bool workbench) {
+    if (a.display_id != Intuition::kInvalidModeId) {
+        return on_this_machine(a.display_id);
+    }
+    return on_this_machine(workbench ? display_modes::kHiresLace
+                                     : display_modes::from_view_modes(a.view_modes));
+}
+
+// The standard size of a screen: the extent of the DClip rectangle if one
+// was given and is not empty, otherwise the mode's nominal size.
+u32 standard_extent(Bus& b, u32 dclip, u32 nominal, u32 min_offset, u32 max_offset) {
+    if (dclip == 0) {
+        return nominal;
+    }
+    const i32 extent = static_cast<i16>(b.r16(dclip + max_offset)) -
+                       static_cast<i16>(b.r16(dclip + min_offset)) + 1;
+    return extent > 0 ? static_cast<u32>(extent) : nominal;
+}
+
+}
+
+bool Intuition::has_screen(u32 screen) const {
+    return std::find(screens_.begin(), screens_.end(), screen) != screens_.end();
+}
+
+u32 Intuition::colormap_of_bitmap(u32 bitmap) const {
+    if (bitmap == 0) {
+        return 0;
+    }
+    u32 screen = 0;
+    for (const WindowRecord& rec : window_records_) {
+        if (rec.bitmap == bitmap) {
+            screen = rec.screen;
+            break;
+        }
+    }
+    for (const ScreenRecord& rec : screen_records_) {
+        if (rec.addr == screen || rec.addr + ndk::sc_BitMap == bitmap ||
+            rec.shown == bitmap || rec.backdrop_bitmap == bitmap) {
+            return rec.colormap;
+        }
+    }
+    return 0;
+}
+
+Intuition::ScreenRecord* Intuition::find_screen_record(u32 screen) {
+    return screen_records_.find_if([&](const ScreenRecord& rec) { return rec.addr == screen; });
+}
+
+const Intuition::ScreenRecord* Intuition::find_screen_record(u32 screen) const {
+    return screen_records_.find_if([&](const ScreenRecord& rec) { return rec.addr == screen; });
+}
+
+u32 Intuition::screen_mode_id(u32 screen) const {
+    const ScreenRecord* rec = find_screen_record(screen);
+    return rec != nullptr ? rec->mode_id : kInvalidModeId;
+}
+
+// A mode of the PAL or the NTSC monitor makes the machine one of that
+// standard; the default monitor, the machine's own, and a monitor of no
+// chip set leave it as it is.
+void Intuition::show_front_mode(u32 mode_id) {
+    set_front_mode(*display_, mode_id);
+    // A screen larger than its mode is shown whole: the display does not
+    // scroll over it, so what lay outside the mode could never be reached.
+    if (front_ != 0) {
+        Bus b(*machine_);
+        const u16 width = b.r16(front_ + ndk::sc_Width);
+        const u16 height = b.r16(front_ + ndk::sc_Height);
+        display_->mode_width = std::max(display_->mode_width, width);
+        display_->mode_height = std::max(display_->mode_height, height);
+    }
+    const u32 monitor = mode_id & display_modes::kMonitorIdMask;
+    VideoStandard standard = VideoStandard::Ntsc;
+    if (monitor == display_modes::kPalMonitorId) {
+        standard = VideoStandard::Pal;
+    } else if (monitor != display_modes::kNtscMonitorId) {
+        return;
+    }
+    if (g_video_timing.select(standard)) {
+        if (machine_ != nullptr && machine_->jit != nullptr) {
+            machine_->jit->hardware_changed();
+        }
+        exec_->publish_video_standard();
+        graphics_->publish_video_standard();
+    }
+}
+
+void Intuition::write_links() {
+    Bus b(*machine_);
+    for (usize i = 0; i < screens_.size(); ++i) {
+        b.w32(screens_[i] + kScNextScreen, i + 1 < screens_.size() ? screens_[i + 1] : 0);
+    }
+    sync_base();
+}
+
+// Writes the guest window list from the records, head first, and chains
+// the windows' layers in the screen's Layer_Info in the same order, front
+// to back: a GimmeZeroZero window's inner layer before its border layer.
+void Intuition::write_window_links(u32 screen) {
+    ScreenRecord* srec = find_screen_record(screen);
+    if (srec == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    b.w32(screen + ndk::sc_FirstWindow, srec->first_window);
+    u32 above = 0;
+    const auto chain = [&](u32 layer) {
+        b.w32(layer + ndk::ly_front, above);
+        b.w32(layer + ndk::ly_back, 0);
+        if (above == 0) {
+            b.w32(screen + ndk::sc_LayerInfo + ndk::li_top_layer, layer);
+        } else {
+            b.w32(above + ndk::ly_back, layer);
+        }
+        above = layer;
+    };
+    b.w32(screen + ndk::sc_LayerInfo + ndk::li_top_layer, 0);
+    u32 window = srec->first_window;
+    for (u32 step = 0; step <= window_records_.size() && window != 0; ++step) {
+        WindowRecord* rec = find_window_record(window);
+        if (rec == nullptr) {
+            return;
+        }
+        b.w32(window + ndk::wd_NextWindow, rec->next_window);
+        if (rec->inner_layer != 0) {
+            chain(rec->inner_layer);
+        }
+        if (rec->layer != 0) {
+            chain(rec->layer);
+        }
+        window = rec->next_window;
+    }
+}
+
+void Intuition::refresh_screen(u32 screen) {
+    if (screen == 0 || display_ == nullptr) {
+        return;
+    }
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        return;
+    }
+    refresh_full(*display_, *machine_, screen, rec->width, rec->height);
+}
+
+bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface surface_) {
+    surface = surface_;
+    width = width_;
+    if (surface.deep) {
+        u32 row = 0;
+        u32 bytes = 0;
+        if (!deep_size(width, height, surface.fmt, row, bytes)) {
+            return false;
+        }
+        bytes_per_row = row;
+        plane_bytes = bytes;
+        color_bytes = 256 * 2;
+        return true;
+    }
+    const u64 row_bytes = (static_cast<u64>(width) + 15) / 16 * 2;
+    const u64 bytes = static_cast<u64>(depth) * row_bytes * height;
+    if (bytes > 0xFFFFFFFF) {
+        return false;
+    }
+    bytes_per_row = static_cast<u32>(row_bytes);
+    plane_bytes = static_cast<u32>(bytes);
+    color_bytes = (1u << depth) * 2;
+    return true;
+}
+
+bool Intuition::ScreenBuffers::allocate(Exec& exec, Graphics& graphics) {
+    constexpr u32 kType = ndk::MEMF_CHIP | ndk::MEMF_CLEAR;
+    const u32 pixel_type = (surface.deep ? ndk::MEMF_FAST : ndk::MEMF_CHIP) | kDisplayMemory;
+    const auto pixels = [&](u32 bytes) {
+        if (surface.deep) {
+            if (const u32 at = graphics.alloc_video_memory(bytes, gfx::VramHeap::Kind::Screen);
+                at != 0) {
+                return at;
+            }
+        }
+        return exec.alloc_mem(bytes, pixel_type);
+    };
+    planes = pixels(plane_bytes);
+    backdrop_planes = planes != 0 ? pixels(plane_bytes) : 0;
+    colors = exec.alloc_mem(color_bytes, kType);
+    low_colors = exec.alloc_mem(color_bytes, kType);
+    if (planes != 0 && backdrop_planes != 0 && colors != 0 && low_colors != 0) {
+        return true;
+    }
+    release(exec, graphics);
+    return false;
+}
+
+void Intuition::ScreenBuffers::release(Exec& exec, Graphics& graphics) {
+    free_display_pixels(exec, graphics, planes, plane_bytes);
+    free_display_pixels(exec, graphics, backdrop_planes, plane_bytes);
+    exec.free_mem(colors, color_bytes);
+    exec.free_mem(low_colors, color_bytes);
+    *this = ScreenBuffers{};
+}
+
+bool Intuition::plane_memory_kept(u32 addr, u32 bytes) const {
+    // A free that starts in the block is one of its planes, unless it gives
+    // the whole block back as the screen itself does.
+    const auto inside = [&](u32 block, u32 block_bytes) {
+        if (block == 0 || bytes == 0 || addr < block ||
+            static_cast<u64>(addr) >= static_cast<u64>(block) + block_bytes) {
+            return false;
+        }
+        return !(addr == block && bytes == block_bytes);
+    };
+    for (const ScreenRecord& rec : screen_records_) {
+        if (inside(rec.planes, rec.planes_bytes) ||
+            inside(rec.backdrop_planes, rec.backdrop_planes_bytes)) {
+            return true;
+        }
+    }
+    for (const WindowRecord& rec : window_records_) {
+        if (inside(rec.planes, rec.planes_bytes)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Intuition::keeps_plane_memory(void* ctx, u32 addr, u32 bytes) {
+    return static_cast<const Intuition*>(ctx)->plane_memory_kept(addr, bytes);
+}
+
+bool Intuition::ScreenBuffers::attach(Bus& b, Graphics& graphics, u32 bitmap,
+                                      u32 backdrop_bitmap, u32 map, u32 height, u32 depth,
+                                      const u32* palette) const {
+    bool attached = true;
+    if (surface.deep) {
+        attached = graphics.attach_deep(bitmap, planes, plane_bytes, bytes_per_row, width,
+                                        height, surface.fmt, palette, map) &&
+                   graphics.attach_deep(backdrop_bitmap, backdrop_planes, plane_bytes,
+                                        bytes_per_row, width, height, surface.fmt, palette, map);
+        if (!attached) {
+            graphics.detach_deep(bitmap);
+            graphics.detach_deep(backdrop_bitmap);
+        }
+    } else {
+        graphics.detach_deep(bitmap);
+        graphics.detach_deep(backdrop_bitmap);
+        init_planar_bitmap(b, bitmap, bytes_per_row, height, depth, planes);
+        init_planar_bitmap(b, backdrop_bitmap, bytes_per_row, height, depth, backdrop_planes);
+    }
+    if (!attached) {
+        return false;
+    }
+    b.w16(map + ndk::cm_Count, 1u << depth);
+    b.w32(map + ndk::cm_ColorTable, colors);
+    b.w32(map + ndk::cm_LowColorBits, low_colors);
+    return true;
+}
+
+void Intuition::ScreenRecord::take(const ScreenBuffers& buffers) {
+    planes = buffers.planes;
+    planes_bytes = buffers.plane_bytes;
+    backdrop_planes = buffers.backdrop_planes;
+    backdrop_planes_bytes = buffers.plane_bytes;
+    colors = buffers.colors;
+    colors_bytes = buffers.color_bytes;
+    low_colors = buffers.low_colors;
+    low_colors_bytes = buffers.color_bytes;
+}
+
+Intuition::ViewSize Intuition::view_of(const ScreenRecord& rec) const {
+    if (display_ != nullptr && (rec.addr == front_ || rec.surface.deep)) {
+        return ViewSize{display_->mode_width, display_->mode_height};
+    }
+    const display_modes::Mode* mode = display_modes::find(rec.mode_id);
+    const u32 width = mode != nullptr ? mode->width : 640;
+    const u32 height = mode != nullptr ? mode->height : 400;
+    return ViewSize{std::max(width, rec.width), std::max(height, rec.height)};
+}
+
+i32 Intuition::clamp_top(const ScreenRecord& rec, i32 top) const {
+    const i32 keep = rec.quiet ? 1 : rec.metrics.bar_height() + 1;
+    const i32 lowest = std::max(0, static_cast<i32>(view_of(rec).height) - keep);
+    return std::clamp(top, 0, lowest);
+}
+
+void Intuition::place_screen(ScreenRecord& rec, i32 top) {
+    rec.left = 0;
+    rec.top = clamp_top(rec, top);
+    Bus b(*machine_);
+    const u32 vp = rec.addr + ndk::sc_ViewPort;
+    b.w16(rec.addr + ndk::sc_LeftEdge, 0);
+    b.w16(rec.addr + ndk::sc_TopEdge, static_cast<u32>(rec.top));
+    b.w16(vp + ndk::vp_DxOffset, 0);
+    b.w16(vp + ndk::vp_DyOffset, static_cast<u32>(rec.top));
+}
+
+// A screen of the other kind than the front one, planar or deep, is not
+// shown, nor one wholly behind those in front of it.
+void Intuition::publish_view() {
+    if (display_ == nullptr) {
+        return;
+    }
+    ShownScreen list[DisplayState::kMaxShownScreens]{};
+    u32 count = 0;
+    const ScreenRecord* front = front_ != 0 ? find_screen_record(front_) : nullptr;
+    if (front != nullptr) {
+        screen_stack::Stacked stacked[DisplayState::kMaxShownScreens]{};
+        const u32 rows = std::max<u32>(display_->mode_height, 1);
+        for (const u32 screen : screens_) {
+            if (count == DisplayState::kMaxShownScreens) {
+                break;
+            }
+            const ScreenRecord* rec = find_screen_record(screen);
+            if (rec == nullptr || rec->surface.deep != front->surface.deep) {
+                continue;
+            }
+            const ViewSize view = view_of(*rec);
+            stacked[count] = screen_stack::Stacked{static_cast<u32>(rec->top),
+                                                   std::max<u32>(view.height, 1)};
+            if (screen != front_ && screen_stack::band_of(stacked, count, rows).empty()) {
+                continue;
+            }
+            list[count] = ShownScreen{screen,
+                                      rec->shown,
+                                      static_cast<u16>(rec->top),
+                                      static_cast<u16>(view.width),
+                                      static_cast<u16>(view.height),
+                                      rec->surface.deep,
+                                      rec->surface.fmt};
+            ++count;
+        }
+    }
+    __atomic_fetch_add(&display_->shown_serial, 1, __ATOMIC_ACQ_REL);
+    std::copy(std::begin(list), std::end(list), display_->shown);
+    display_->shown_count = count;
+    __atomic_fetch_add(&display_->shown_serial, 1, __ATOMIC_ACQ_REL);
+}
+
+// body of: OpenScreenTagList open_screen open_screen_tag_list
+u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
+    Bus b(*machine_);
+    if (new_screen == 0 && tags == 0) {
+        // No screen description: the run ends as a bus error. The address
+        // is even and one past guest memory.
+        b.r32((machine_->mem.size + 1) & ~1u);
+        return 0;
+    }
+    OpenArgs a;
+    read_new_screen(b, new_screen, a);
+    read_tags(b, tags, a);
+    if (!b.ok()) {
+        return 0;
+    }
+    const bool workbench = wants_workbench_mode(a);
+    const display_modes::Mode* mode = display_modes::find(requested_mode_id(a, workbench));
+    auto reject = [&](u32 error) -> u32 {
+        if (a.error_code != 0) {
+            b.w32(a.error_code, error);
+        }
+        return 0;
+    };
+    if (mode == nullptr) {
+        return reject(ndk::OSERR_UNKNOWNMODE);
+    }
+    if (wants_standard_size(a.width)) {
+        a.width = standard_extent(b, a.dclip, mode->width, ndk::ra_MinX, ndk::ra_MaxX);
+    }
+    if (wants_standard_size(a.height)) {
+        a.height = standard_extent(b, a.dclip, mode->height, ndk::ra_MinY, ndk::ra_MaxY);
+    }
+    if (a.depth == 0) {
+        a.depth = workbench ? 8 : 1;
+    }
+    if (a.depth > mode->max_depth) {
+        return reject(ndk::OSERR_TOODEEP);
+    }
+    // A listed HOMBRE mode opens in the format of the depth asked for.
+    if (mode->any_depth) {
+        mode = display_modes::find(display_modes::resolve(mode->id, a.depth));
+        if (mode == nullptr) {
+            return reject(ndk::OSERR_UNKNOWNMODE);
+        }
+    }
+    if (!b.ok()) {
+        return 0;
+    }
+    // A HOMBRE mode's screen is deep in the mode's format and has 256 pens,
+    // whatever depth was asked for.
+    const Surface surface{mode->deep, mode->pixfmt};
+    if (surface.deep) {
+        a.depth = 8;
+    }
+    if (a.width > 0xFFFF) {
+        a.width = 0xFFFF;
+    }
+    if (a.height > 0xFFFF) {
+        a.height = 0xFFFF;
+    }
+
+    if (!screen_records_.reserve()) {
+        LogLine().text("intuition: screen limit reached").send();
+        return 0;
+    }
+
+    ScreenBuffers buffers;
+    if (!buffers.size(a.width, a.height, a.depth, surface)) {
+        LogLine().text("intuition: screen too large").send();
+        return 0;
+    }
+
+    u32 screen = 0;
+    u32 backdrop_bitmap = 0;
+    u32 backdrop_rp = 0;
+    u32 map = 0;
+    u32 title = 0;
+    u32 title_bytes = 0;
+    u32 font_attr = 0;
+    u32 ras_info = 0;
+    auto fail = [&](const char* problem = "intuition: no memory for a screen") -> u32 {
+        if (font_attr != 0) {
+            exec_->free_mem(font_attr, kScreenFontAttrBytes);
+        }
+        if (ras_info != 0) {
+            exec_->free_mem(ras_info, ndk::RasInfo_SIZEOF);
+        }
+        if (title != 0) {
+            exec_->free_mem(title, title_bytes);
+        }
+        if (map != 0) {
+            exec_->free_mem(map, ndk::ColorMap_SIZEOF);
+        }
+        if (backdrop_rp != 0) {
+            exec_->free_mem(backdrop_rp, ndk::RastPort_SIZEOF);
+        }
+        if (backdrop_bitmap != 0) {
+            exec_->free_mem(backdrop_bitmap, ndk::BitMap_SIZEOF);
+        }
+        buffers.release(*exec_, *graphics_);
+        if (screen != 0) {
+            exec_->free_mem(screen, ndk::Screen_SIZEOF);
+        }
+        LogLine().text(problem).send();
+        return 0;
+    };
+
+    screen = exec_->alloc_mem(ndk::Screen_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    if (screen == 0) {
+        return fail();
+    }
+    exec_->watch_semaphore(screen + ndk::sc_LayerInfo + ndk::li_Lock);
+    if (!buffers.allocate(*exec_, *graphics_)) {
+        return fail();
+    }
+    backdrop_bitmap = exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    if (backdrop_bitmap == 0) {
+        return fail();
+    }
+    backdrop_rp = exec_->alloc_mem(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (backdrop_rp == 0) {
+        return fail();
+    }
+    map = exec_->alloc_mem(ndk::ColorMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    if (map == 0) {
+        return fail();
+    }
+    if (a.title != 0) {
+        title = copy_title(b, *exec_, a.title, title_bytes);
+        if (title == 0) {
+            return fail();
+        }
+    }
+    font_attr = exec_->alloc_mem(kScreenFontAttrBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (font_attr == 0) {
+        return fail();
+    }
+    ras_info = exec_->alloc_mem(ndk::RasInfo_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (ras_info == 0) {
+        return fail();
+    }
+
+    const u32 bitmap = screen + ndk::sc_BitMap;
+    const u32 rp = screen + ndk::sc_RastPort;
+    const u32 vp = screen + ndk::sc_ViewPort;
+    b.w8(screen + ndk::sc_WBorTop, chrome::kWBorTop);
+    b.w8(screen + ndk::sc_WBorLeft, chrome::kBorderLeft);
+    b.w8(screen + ndk::sc_WBorRight, chrome::kBorderRight);
+    b.w8(screen + ndk::sc_WBorBottom, chrome::kBorderBottom);
+    b.w8(screen + ndk::sc_DetailPen, a.detail);
+    b.w8(screen + ndk::sc_BlockPen, a.block);
+    b.w32(screen + ndk::sc_Title, title);
+    b.w32(screen + ndk::sc_DefaultTitle, title);
+    b.w32(screen + kScNextScreen, 0);
+
+    write_screen_size(b, screen, a.width, a.height, *mode);
+    const u32* palette = surface.deep ? graphics_->palette_for(map) : nullptr;
+    if (!buffers.attach(b, *graphics_, bitmap, backdrop_bitmap, map, a.height, a.depth,
+                        palette)) {
+        graphics_->release_palette(map);
+        return fail();
+    }
+
+    graphics_->init_rastport(rp);
+    b.w32(rp + ndk::rp_BitMap, bitmap);
+    graphics_->init_rastport(backdrop_rp);
+    b.w32(backdrop_rp + ndk::rp_BitMap, backdrop_bitmap);
+
+    b.w32(vp + ndk::vp_ColorMap, map);
+    b.w32(ras_info + ndk::ri_BitMap, bitmap);
+    b.w32(vp + ndk::vp_RasInfo, ras_info);
+    b.w8(map + ndk::cm_Flags, 0);
+    b.w8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
+    b.w32(map + ndk::cm_vp, vp);
+    // The first screen is the one that becomes the default, so it takes the
+    // palette IPrefs sent before it opened; other screens keep the default.
+    const bool becomes_default = default_screen_ == 0;
+    write_default_palette(b, a.depth, buffers.colors, buffers.low_colors,
+                          becomes_default ? palette_prefs_set_ : nullptr, palette_prefs_);
+    if (surface.deep) {
+        graphics_->palettes_changed();
+    }
+
+    // The screen joins the list under IntuitionBase's lock.
+    LockSet base(*exec_);
+    base.add(ibase_lock_);
+    if (!base.acquire() || !screen_records_.reserve()) {
+        graphics_->detach_deep(bitmap);
+        graphics_->detach_deep(backdrop_bitmap);
+        graphics_->release_palette(map);
+        return fail("intuition: the screen cannot open now");
+    }
+    screens_.insert(screens_.begin(), screen);
+    front_ = screen;
+    display_->front_screen = screen;
+    show_front_mode(mode->id);
+    display_->palette_dirty = false;
+    write_links();
+    ScreenRecord* rec = screen_records_.add();
+    rec->addr = screen;
+    rec->owner = exec_->this_task();
+    rec->screen_bytes = ndk::Screen_SIZEOF;
+    rec->take(buffers);
+    rec->backdrop_bitmap = backdrop_bitmap;
+    rec->backdrop_bitmap_bytes = ndk::BitMap_SIZEOF;
+    rec->backdrop_rp = backdrop_rp;
+    rec->backdrop_rp_bytes = ndk::RastPort_SIZEOF;
+    rec->colormap = map;
+    rec->colormap_bytes = ndk::ColorMap_SIZEOF;
+    rec->title = title;
+    rec->title_bytes = title_bytes;
+    rec->font_attr = font_attr;
+    rec->width = a.width;
+    rec->height = a.height;
+    rec->depth = a.depth;
+    rec->mode_id = mode->id;
+    rec->quiet = a.quiet;
+    rec->draggable = a.draggable;
+    rec->ras_info = ras_info;
+    rec->shown = bitmap;
+    rec->retake = false;
+    rec->buffer_count = 0;
+    rec->orphan = 0;
+    rec->surface = surface;
+    rec->palette = palette;
+    record_chrome_pens(*rec);
+    rec->chrome_owned = rec->depth >= 5;
+    graphics_->set_vp_mode_id(vp, mode->id);
+    rec->first_window = 0;
+    rec->pending = Rect{0, 0, -1, -1};
+    if (chrome::style_for_depth(a.depth) == chrome::Style::Modern) {
+        rebuild_shade_tables(*rec);
+    }
+    // SA_SysFont 1 asks for the screen font of the preferences, which the
+    // windows do not take into their RastPorts; SA_SysFont 0 and a screen
+    // that names no font get the default font, any other its own.
+    const bool preferred = a.sys_font_given && a.sys_font == 1;
+    set_screen_font(*rec, preferred ? screen_font_attr() : a.sys_font_given ? 0 : a.font,
+                    !preferred);
+    place_screen(*rec, static_cast<i16>(a.top));
+    publish_view();
+
+    const i32 right = static_cast<i32>(a.width) - 1;
+    const i32 bottom = static_cast<i32>(a.height) - 1;
+    begin_batch();
+    graphics_->set_pens(backdrop_rp, 0, 0, ndk::JAM2);
+    graphics_->rect_fill(backdrop_rp, 0, 0, right, bottom);
+    // A quiet screen shows no title bar: Intuition draws none on it.
+    if (!a.quiet) {
+        chrome::draw_screen_bar(*graphics_, b, backdrop_rp, a.width, title,
+                                screen_pens(b, rec->draw_info, pen_prefs_for(rec->depth)),
+                                rec->metrics, screen_depth_held(screen));
+    }
+    compose(screen, Rect{0, 0, right, bottom});
+    end_batch();
+    if (becomes_default && chrome::style_for_depth(a.depth) == chrome::Style::Modern) {
+        update_chrome_palette(screen);
+    }
+    return screen;
+}
+
+// body of: CloseScreen close_screen
+bool Intuition::close_screen_body(u32 screen) {
+    if (!has_screen(screen) || has_windows(screen) || visitors(screen) != 0) {
+        return false;
+    }
+    LockSet locks(*exec_);
+    if (!take_locks(*exec_, locks, removing_ != 0 ? LockWait::WhenFree : LockWait::Block,
+                    [&](LockSet& set) { closing_locks(set, screen); })) {
+        return false;
+    }
+    // It may have changed while this task waited.
+    const auto at = std::find(screens_.begin(), screens_.end(), screen);
+    if (at == screens_.end() || has_windows(screen) || visitors(screen) != 0) {
+        return false;
+    }
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        return false;
+    }
+    const bool was_front = at == screens_.begin();
+    const bool was_shown = display_shows(*display_, screen);
+    const u32 width = rec->width;
+    const u32 height = rec->height;
+
+    // What was dragged over the screen goes with it.
+    if (icon_drag_.screen == screen) {
+        icon_drag_ = IconDrag{};
+    }
+    if (drag_box_.screen == screen) {
+        drag_box_ = DragBox{};
+    }
+    if (drag_screen_ == screen) {
+        drag_ = Drag::None;
+        drag_screen_ = 0;
+    }
+    if (pressed_gadget_screen_ == screen) {
+        pressed_gadget_screen_ = 0;
+        if (pressed_gadget_ == GadgetKind::ScreenDepth) {
+            pressed_gadget_ = GadgetKind::None;
+            bar_button_lit_ = false;
+        }
+    }
+    if (input_screen_ == screen) {
+        input_screen_ = 0;
+    }
+    screens_.erase(at);
+    write_links();
+    graphics_->detach_deep(screen + ndk::sc_BitMap);
+    graphics_->detach_deep(rec->backdrop_bitmap);
+    graphics_->release_palette(rec->colormap);
+    if (rec->backdrop_rp != 0) {
+        exec_->free_mem(rec->backdrop_rp, rec->backdrop_rp_bytes);
+    }
+    if (rec->backdrop_planes != 0) {
+        free_display_pixels(*exec_, *graphics_, rec->backdrop_planes,
+                            rec->backdrop_planes_bytes);
+    }
+    if (rec->backdrop_bitmap != 0) {
+        exec_->free_mem(rec->backdrop_bitmap, rec->backdrop_bitmap_bytes);
+    }
+    if (rec->planes != 0) {
+        free_display_pixels(*exec_, *graphics_, rec->planes, rec->planes_bytes);
+    }
+    if (rec->low_colors != 0) {
+        exec_->free_mem(rec->low_colors, rec->low_colors_bytes);
+    }
+    if (rec->colors != 0) {
+        exec_->free_mem(rec->colors, rec->colors_bytes);
+    }
+    if (rec->colormap != 0) {
+        exec_->free_mem(rec->colormap, rec->colormap_bytes);
+    }
+    if (rec->title_bytes != 0) {
+        exec_->free_mem(rec->title, rec->title_bytes);
+    }
+    graphics_->close_font(rec->font);
+    if (rec->font_attr != 0) {
+        exec_->free_mem(rec->font_attr, kScreenFontAttrBytes);
+    }
+    if (rec->draw_info != 0) {
+        exec_->free_mem(rec->draw_info, kDrawInfoBytes);
+    }
+    if (rec->ras_info != 0) {
+        exec_->free_mem(rec->ras_info, ndk::RasInfo_SIZEOF);
+    }
+    // Each buffer leaves the record before it is freed: freeing may run
+    // patched guest code, which must not find it there.
+    while (rec->buffer_count > 0) {
+        const ScreenRecord::Buffer buffer = rec->buffers[--rec->buffer_count];
+        graphics_->free_dbuf_info(buffer.dbi);
+        exec_->free_mem(buffer.sb, ndk::ScreenBuffer_SIZEOF);
+        if (buffer.owned) {
+            graphics_->free_bitmap(buffer.bitmap);
+        }
+    }
+    const u32 orphan = rec->orphan;
+    rec->orphan = 0;
+    if (orphan != 0) {
+        graphics_->free_bitmap(orphan);
+    }
+    graphics_->clear_vp_mode_id(screen + ndk::sc_ViewPort);
+    // Those waiting for the Layer_Info go on without it.
+    exec_->unwatch_semaphore(screen + ndk::sc_LayerInfo + ndk::li_Lock);
+    exec_->free_mem(screen, rec->screen_bytes);
+    screen_records_.remove(rec);
+    drop_changes(screen);
+    if (default_screen_ == screen) {
+        default_screen_ = 0;
+    }
+
+    if (was_front) {
+        front_ = screens_.empty() ? 0 : screens_.front();
+        display_->front_screen = front_;
+        show_front_mode(screen_mode_id(front_));
+        publish_view();
+        display_->palette_dirty = false;
+        sync_base();
+        if (front_ != 0) {
+            refresh_screen(front_);
+        } else {
+            refresh_full(*display_, *machine_, 0, width, height);
+        }
+    } else {
+        publish_view();
+        if (was_shown && front_ != 0) {
+            refresh_screen(front_);
+        }
+    }
+    return true;
+}
+
+// body of: ScreenToFront screen_to_front
+void Intuition::screen_to_front_body(u32 screen) {
+    ask_change(Change{Change::Kind::ScreenToFront, screen});
+}
+
+// body of: MoveScreen move_screen
+// The rows to move by go with the change, which adds them to the top the
+// screen has when it is made.
+void Intuition::move_screen_body(u32 screen, i32, i32 dy) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec != nullptr && rec->draggable) {
+        ask_change(Change{Change::Kind::ScreenMoveBy, screen, 0, dy});
+    }
+}
+
+void Intuition::screen_to_front_now(u32 screen) {
+    const auto at = std::find(screens_.begin(), screens_.end(), screen);
+    if (at == screens_.end()) {
+        return;
+    }
+    std::rotate(screens_.begin(), at, at + 1);
+    front_ = screen;
+    display_->front_screen = screen;
+    show_front_mode(screen_mode_id(screen));
+    display_->palette_dirty = false;
+    write_links();
+    publish_view();
+    refresh_screen(screen);
+}
+
+void Intuition::screen_to_back_now(u32 screen) {
+    const auto at = std::find(screens_.begin(), screens_.end(), screen);
+    if (at == screens_.end()) {
+        return;
+    }
+    std::rotate(at, at + 1, screens_.end());
+    front_ = screens_.front();
+    display_->front_screen = front_;
+    show_front_mode(screen_mode_id(front_));
+    display_->palette_dirty = false;
+    write_links();
+    publish_view();
+    refresh_screen(front_);
+}
+
+void Intuition::move_screen_now(u32 screen, i32 top, bool by) {
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        return;
+    }
+    const i32 before = rec->top;
+    const i64 wanted = by ? i64{before} + top : i64{top};
+    place_screen(*rec, static_cast<i32>(std::clamp<i64>(wanted, -0x8000'0000LL, 0x7FFF'FFFF)));
+    if (rec->top == before) {
+        return;
+    }
+    publish_view();
+    write_mouse_position();
+    refresh_screen(front_);
+}
+
+Intuition::ScreenPoint Intuition::pointer_on(u32 screen) const {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || display_ == nullptr || display_->mode_width == 0 ||
+        display_->mode_height == 0) {
+        return ScreenPoint{view_x_, view_y_};
+    }
+    const ViewSize view = view_of(*rec);
+    const i32 x = static_cast<i32>(static_cast<i64>(view_x_) * view.width / display_->mode_width);
+    const i32 y =
+        static_cast<i32>(static_cast<i64>(view_y_) * view.height / display_->mode_height);
+    return ScreenPoint{x - rec->left, y - rec->top};
+}
+
+// The screen a pointer event at row view_y of the view goes to: the one
+// under it, except while something begun on a screen goes on.
+u32 Intuition::pointer_screen(i32 view_y) const {
+    const bool busy = buttons_ != 0 || menu_.active || drag_ != Drag::None ||
+                      custom_.gadget != 0 || pressed_gadget_ != GadgetKind::None;
+    return busy && has_screen(input_screen_) ? input_screen_ : screen_at_row(view_y);
+}
+
+u32 Intuition::screen_at_row(i32 view_y) const {
+    if (display_ == nullptr || view_y < 0) {
+        return front_;
+    }
+    const u32 count = std::min<u32>(display_->shown_count, DisplayState::kMaxShownScreens);
+    screen_stack::Stacked stacked[DisplayState::kMaxShownScreens]{};
+    for (u32 i = 0; i < count; ++i) {
+        stacked[i] = screen_stack::Stacked{display_->shown[i].top,
+                                           std::max<u32>(display_->shown[i].view_height, 1)};
+    }
+    const u32 at = screen_stack::screen_at(stacked, count, static_cast<u32>(view_y),
+                                           std::max<u32>(display_->mode_height, 1));
+    return at < count ? display_->shown[at].screen : front_;
+}
+
+bool Intuition::screen_in_use(u32 screen) const {
+    const auto on = [&](u32 window) {
+        const WindowRecord* rec = window != 0 ? find_window_record(window) : nullptr;
+        return rec != nullptr && rec->screen == screen;
+    };
+    return (menu_.active && menu_.screen == screen) ||
+           (drag_ != Drag::None && (drag_screen_ == screen || on(drag_window_))) ||
+           (pressed_gadget_ != GadgetKind::None &&
+            (pressed_gadget_screen_ == screen || on(pressed_gadget_window_))) ||
+           (custom_.gadget != 0 && on(custom_.window)) || icon_drag_.screen == screen ||
+           drag_box_.screen == screen;
+}
+
+// A buffer of the screen's own bitmap with SB_SCREEN_BITMAP; of the bitmap
+// given, for a screen whose bitmap the program made; otherwise of a new
+// bitmap like the shown one, a copy of it with SB_COPY_BITMAP.
+u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || machine_ == nullptr ||
+        rec->buffer_count == ScreenRecord::kMaxBuffers) {
+        return 0;
+    }
+    const raster::AccelGuard accel;
+    ScreenRecord::Buffer buffer{};
+    if ((flags & ndk::SB_SCREEN_BITMAP) != 0) {
+        buffer.bitmap = rec->shown;
+    } else if (bitmap != 0) {
+        buffer.bitmap = bitmap;
+    } else {
+        buffer.bitmap = graphics_->alloc_bitmap(rec->width, rec->height, rec->depth,
+                                                ndk::BMF_CLEAR | ndk::BMF_DISPLAYABLE,
+                                                rec->shown);
+        buffer.owned = true;
+        // Patched guest code may have closed the screen meanwhile.
+        rec = find_screen_record(screen);
+        if (rec == nullptr) {
+            if (buffer.bitmap != 0) {
+                graphics_->free_bitmap(buffer.bitmap);
+            }
+            return 0;
+        }
+    }
+    if (buffer.bitmap == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    // The copy goes into a bitmap the program gave too, never into the
+    // shown one itself.
+    if ((flags & (ndk::SB_SCREEN_BITMAP | ndk::SB_COPY_BITMAP)) == ndk::SB_COPY_BITMAP &&
+        buffer.bitmap != rec->shown) {
+        raster::Bitmap from{};
+        raster::Bitmap to{};
+        if (raster::load_bitmap(b, rec->shown, from) &&
+            raster::load_bitmap(b, buffer.bitmap, to)) {
+            raster::copy_rect(b, from, 0, 0, to, 0, 0, static_cast<i32>(rec->width),
+                              static_cast<i32>(rec->height));
+            raster::cpu_access(to);
+        }
+    }
+    buffer.dbi = graphics_->alloc_dbuf_info(screen + ndk::sc_ViewPort);
+    buffer.sb = buffer.dbi != 0 ? exec_->alloc_mem(ndk::ScreenBuffer_SIZEOF,
+                                                   ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR)
+                                : 0;
+    // The calls above may have run patched guest code: the screen may be
+    // closed or full by now, so it is looked up again before the buffer is
+    // kept.
+    rec = buffer.sb != 0 ? find_screen_record(screen) : nullptr;
+    if (rec == nullptr || rec->buffer_count == ScreenRecord::kMaxBuffers) {
+        if (buffer.sb != 0) {
+            exec_->free_mem(buffer.sb, ndk::ScreenBuffer_SIZEOF);
+        }
+        graphics_->free_dbuf_info(buffer.dbi);
+        if (buffer.owned) {
+            graphics_->free_bitmap(buffer.bitmap);
+        }
+        return 0;
+    }
+    if ((flags & ndk::SB_SCREEN_BITMAP) != 0) {
+        // The bitmap shown now. One a freed buffer left shown becomes this
+        // buffer's, so that showing another does not free it.
+        buffer.bitmap = rec->shown;
+        if (rec->orphan == buffer.bitmap) {
+            buffer.owned = true;
+            rec->orphan = 0;
+        }
+    }
+    b.w32(buffer.sb + ndk::sb_BitMap, buffer.bitmap);
+    b.w32(buffer.sb + ndk::sb_DBufInfo, buffer.dbi);
+    rec->buffers[rec->buffer_count++] = buffer;
+    return buffer.sb;
+}
+
+// What becomes of the bitmap is decided before the calls that free: they
+// may run patched guest code, after which rec is not to be trusted. A
+// bitmap another buffer of the screen still names becomes that buffer's.
+void Intuition::release_buffer(ScreenRecord& rec, const ScreenRecord::Buffer& buffer) {
+    u32 to_free = 0;
+    if (buffer.owned) {
+        ScreenRecord::Buffer* heir = nullptr;
+        for (u32 i = 0; i < rec.buffer_count && heir == nullptr; ++i) {
+            if (rec.buffers[i].bitmap == buffer.bitmap) {
+                heir = &rec.buffers[i];
+            }
+        }
+        if (heir != nullptr) {
+            heir->owned = true;
+        } else if (buffer.bitmap == rec.shown) {
+            rec.orphan = buffer.bitmap;
+        } else {
+            to_free = buffer.bitmap;
+        }
+    }
+    graphics_->free_dbuf_info(buffer.dbi);
+    exec_->free_mem(buffer.sb, ndk::ScreenBuffer_SIZEOF);
+    if (to_free != 0) {
+        graphics_->free_bitmap(to_free);
+    }
+}
+
+void Intuition::free_screen_buffer(u32 screen, u32 sb) {
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || sb == 0) {
+        return;
+    }
+    for (u32 i = 0; i < rec->buffer_count; ++i) {
+        if (rec->buffers[i].sb == sb) {
+            const ScreenRecord::Buffer buffer = rec->buffers[i];
+            rec->buffers[i] = rec->buffers[--rec->buffer_count];
+            release_buffer(*rec, buffer);
+            return;
+        }
+    }
+}
+
+// Fails while the user works with the screen's menus or gadgets: they are
+// drawn into the bitmap shown.
+bool Intuition::change_screen_buffer(u32 screen, u32 sb) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || sb == 0 || screen_in_use(screen)) {
+        return false;
+    }
+    for (u32 i = 0; i < rec->buffer_count; ++i) {
+        if (rec->buffers[i].sb == sb) {
+            const u32 bitmap = rec->buffers[i].bitmap;
+            const u32 dbi = rec->buffers[i].dbi;
+            graphics_->change_vp_bitmap(screen + ndk::sc_ViewPort, bitmap, dbi);
+            return true;
+        }
+    }
+    return false;
+}
+
+// A screen's ViewPort shows another bitmap: the display shows it at once,
+// and compose takes it as it finds it.
+void Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
+    Intuition& self = *static_cast<Intuition*>(ctx);
+    ScreenRecord* rec = self.screen_records_.find_if(
+        [vp](const ScreenRecord& r) { return r.addr + ndk::sc_ViewPort == vp; });
+    if (rec == nullptr || bitmap == rec->shown) {
+        return;
+    }
+    rec->shown = bitmap;
+    rec->retake = true;
+    // The orphan no longer shown leaves the record before anything else
+    // runs.
+    const u32 orphan = rec->orphan != bitmap ? rec->orphan : 0;
+    if (orphan != 0) {
+        rec->orphan = 0;
+    }
+    self.publish_view();
+    self.refresh_screen(rec->addr);
+    if (orphan != 0) {
+        self.graphics_->free_bitmap(orphan);
+    }
+}
+
+}

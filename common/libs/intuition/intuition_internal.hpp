@@ -25,7 +25,14 @@
 
 #include "intuition.hpp"
 
+#include "../../hardware/video_timing.hpp"
+#include "../chrome.hpp"
 #include "../chrome_palette.hpp"
+#include "../display_modes.hpp"
+#include "../exec/exec.hpp"
+#include "../graphics.hpp"
+#include "../raster.hpp"
+#include "../sysimage.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -40,6 +47,32 @@ using native::Bus;
 using i16 = __INT16_TYPE__;
 
 namespace intuition_detail {
+
+// The pixels of screens and windows, and what a window hides, come cleared
+// from the top of their memory. Hombre's displays take far more chip
+// memory than an Amiga's did, and from the top they leave its low part
+// free, as a program written for a 512K machine expects when it writes
+// to fixed addresses there.
+inline constexpr u32 kDisplayMemory = ndk::MEMF_CLEAR | ndk::MEMF_REVERSE;
+
+// The pixels of a screen go back where they came from: the video memory
+// window, or exec.
+inline void free_display_pixels(Exec& exec, Graphics& graphics, u32 address, u32 bytes) {
+    if (!graphics.free_video_memory(address)) {
+        exec.free_mem(address, bytes);
+    }
+}
+
+// struct IFontPrefs, as IPrefs sends it: a TextAttr whose name pointer
+// follows it, the 36 bytes of the name, then a UWORD, 0 for the system
+// font and 1 for the screen font.
+inline constexpr u32 kIFontNameBytes = 36;
+inline constexpr u32 kIFontTypeOffset = ndk::TextAttr_SIZEOF + kIFontNameBytes;
+inline constexpr u32 kIFontPrefsBytes = kIFontTypeOffset + 2;
+inline constexpr u32 kIFontAttrBytes = ndk::TextAttr_SIZEOF + kIFontNameBytes;
+// A screen's own TextAttr, with the name of its font after it.
+inline constexpr u32 kScreenFontNameBytes = 64;
+inline constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNameBytes;
 
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
 inline constexpr u32 kScNextScreen = 0;
@@ -60,6 +93,193 @@ inline constexpr u32 kHighlightPlanes = 3;
 // The colours the 3.1 Palette editor has for pens 4..7, which no icon is
 // drawn for.
 inline constexpr u32 kEditorUpperColours[chrome::kTopPens] = {0xEE4444, 0x55DD55, 0x0044DD, 0xEE9900};
+
+// The colour pen has on a screen of depth planes unless a program changes it:
+// the base palette, then the colour cube, and from where the screen's chrome
+// pens start the colour of the chrome pen each holds.
+inline u32 default_palette_rgb24(u32 pen, u32 depth) {
+    const u32 chrome_pen = chrome::logical_pen(pen, depth);
+    if (chrome_pen == 0) {
+        if (pen < 8) {
+            return kBasePalette[pen];
+        }
+        const u32 idx = pen - 8;
+        const u32 r = idx / 36;
+        const u32 g = (idx / 6) % 6;
+        const u32 b = idx % 6;
+        return (kCubeLevels[r] << 16) | (kCubeLevels[g] << 8) | kCubeLevels[b];
+    }
+    if (chrome_pen >= chrome::kTopPenBase) {
+        return kBasePalette[kTopPenSource + chrome_pen - chrome::kTopPenBase];
+    }
+    u32 palette[chrome::kDerivedCount]{};
+    chrome::theme_palette(chrome::theme(), nullptr, palette);
+    return palette[chrome_pen - chrome::kDerivedBase];
+}
+
+// Gives the top four pens of a screen of 16 colours or more the colours of
+// pens 4..7, the colours 4..7 of an eight-colour icon, except a pen own
+// names, which keeps its own. Eight colours are pens 0..7 themselves.
+inline void write_top_pens(Bus& b, u32 depth, u32 colors, u32 low_colors, const bool* own) {
+    if (depth < 4 || depth > 8 || colors == 0) {
+        return;
+    }
+    const u32 first = (1u << depth) - chrome::kTopPens;
+    for (u32 i = 0; i < chrome::kTopPens; ++i) {
+        const u32 top = first + i;
+        const u32 pen = kTopPenSource + i;
+        if (own != nullptr && own[top]) {
+            continue;
+        }
+        b.w16(colors + top * 2, b.r16(colors + pen * 2));
+        if (low_colors != 0) {
+            b.w16(low_colors + top * 2, b.r16(low_colors + pen * 2));
+        }
+    }
+}
+
+// Writes the colours of a screen of depth planes: the default palette, with
+// the pens prefs_set names, when there is one, taking their colours from prefs.
+inline void write_default_palette(Bus& b, u32 depth, u32 colors, u32 low_colors, const bool* prefs_set,
+                           const u32* prefs) {
+    for (u32 i = 0; i < (1u << depth); ++i) {
+        const u32 rgb =
+            prefs_set != nullptr && prefs_set[i] ? prefs[i] : default_palette_rgb24(i, depth);
+        const u32 r8 = (rgb >> 16) & 0xFF;
+        const u32 g8 = (rgb >> 8) & 0xFF;
+        const u32 b8 = rgb & 0xFF;
+        b.w16(colors + i * 2, ((r8 >> 4) << 8) | ((g8 >> 4) << 4) | (b8 >> 4));
+        b.w16(low_colors + i * 2, ((r8 & 0xF) << 8) | ((g8 & 0xF) << 4) | (b8 & 0xF));
+    }
+    write_top_pens(b, depth, colors, low_colors, prefs_set);
+}
+
+// The default monitor is the machine's own: a PAL monitor on a PAL machine,
+// with its lines, and an NTSC one otherwise.
+inline u32 on_this_machine(u32 mode_id) {
+    return (mode_id & display_modes::kMonitorIdMask) == display_modes::kDefaultMonitorId &&
+                   g_video_timing.standard() == VideoStandard::Pal
+               ? mode_id | display_modes::kPalMonitorId
+               : mode_id;
+}
+
+// The ViewModes bits of the mode: its ID without the monitor part.
+inline u16 view_modes_of(const display_modes::Mode& mode) {
+    return static_cast<u16>(mode.id & ~display_modes::kMonitorIdMask);
+}
+
+// Writes the size of a screen and what its ViewPort shows of it: as much as
+// the mode's nominal size, in the mode's ViewModes.
+inline void write_screen_size(Bus& b, u32 screen, u32 width, u32 height, const display_modes::Mode& mode) {
+    const u32 vp = screen + ndk::sc_ViewPort;
+    b.w16(screen + ndk::sc_Width, width);
+    b.w16(screen + ndk::sc_Height, height);
+    b.w16(vp + ndk::vp_DWidth, width < mode.width ? width : mode.width);
+    b.w16(vp + ndk::vp_DHeight, height < mode.height ? height : mode.height);
+    b.w16(vp + ndk::vp_Modes, view_modes_of(mode));
+}
+
+// Tells the display the nominal size and flags of the front screen's mode. A
+// mode the table does not know, or no screen, is 640x400 without flags.
+inline void set_front_mode(DisplayState& display, u32 mode_id) {
+    const display_modes::Mode* mode = display_modes::find(mode_id);
+    display.mode_width = mode != nullptr ? mode->width : 640;
+    display.mode_height = mode != nullptr ? mode->height : 400;
+    display.mode_flags = mode != nullptr ? mode->flags : 0;
+    display.mode_deep = mode != nullptr && mode->deep;
+    display.mode_fmt = mode != nullptr ? mode->pixfmt : PixFmt::Lut8;
+}
+
+// Copies the guest string at src into a fresh block, NUL included; 0 if
+// there is no memory or the string cannot be read. bytes is the size of
+// the block that was allocated.
+inline u32 copy_title(Bus& b, Exec& exec, u32 src, u32& bytes) {
+    bytes = 0;
+    u32 length = 0;
+    while (b.r8(src + length) != 0) {
+        if (!b.ok() || ++length == kMaxTitleChars) {
+            return 0;
+        }
+    }
+    const u32 at = exec.alloc_mem(length + 1, ndk::MEMF_PUBLIC);
+    if (at == 0) {
+        return 0;
+    }
+    for (u32 i = 0; i <= length; ++i) {
+        b.w8(at + i, b.r8(src + i));
+    }
+    if (!b.ok()) {
+        exec.free_mem(at, length + 1);
+        return 0;
+    }
+    bytes = length + 1;
+    return at;
+}
+
+constexpr i32 smaller(i32 a, i32 b) { return a < b ? a : b; }
+
+constexpr i32 larger(i32 a, i32 b) { return a > b ? a : b; }
+
+inline void refresh_full(DisplayState& display, Machine& m, u32 screen, u32 width, u32 height) {
+    if (display.sink.refresh == nullptr) {
+        return;
+    }
+    raster::wait_accel();
+    const Rect full{0, 0, static_cast<i32>(width) - 1, static_cast<i32>(height) - 1};
+    display.sink.refresh(display.sink.ctx, m, screen, full);
+}
+
+inline void init_planar_bitmap(Bus& b, u32 bitmap, u32 bpr, u32 rows, u32 depth, u32 planes) {
+    b.w16(bitmap + ndk::bm_BytesPerRow, bpr);
+    b.w16(bitmap + ndk::bm_Rows, rows);
+    b.w8(bitmap + ndk::bm_Flags, 0);
+    b.w8(bitmap + ndk::bm_Depth, depth);
+    const u32 plane_bytes = bpr * rows;
+    for (u32 plane = 0; plane < 8; ++plane) {
+        const u32 addr = plane < depth ? planes + plane * plane_bytes : 0;
+        b.w32(bitmap + ndk::bm_Planes + plane * 4, addr);
+    }
+}
+
+inline Rect unite_rect(Rect a, const Rect& b) {
+    if (b.x1 < b.x0 || b.y1 < b.y0) {
+        return a;
+    }
+    if (a.x1 < a.x0 || a.y1 < a.y0) {
+        return b;
+    }
+    if (b.x0 < a.x0) {
+        a.x0 = b.x0;
+    }
+    if (b.y0 < a.y0) {
+        a.y0 = b.y0;
+    }
+    if (b.x1 > a.x1) {
+        a.x1 = b.x1;
+    }
+    if (b.y1 > a.y1) {
+        a.y1 = b.y1;
+    }
+    return a;
+}
+
+inline bool has_shadow(u32 screen_depth, u32 window_flags) {
+    return chrome::has_shadow(chrome::skin_for_depth(screen_depth)) &&
+           (window_flags & (ndk::WFLG_BORDERLESS | ndk::WFLG_BACKDROP)) == 0;
+}
+
+inline Rect intersect_rect(const Rect& a, const Rect& b) {
+    return Rect{
+        a.x0 > b.x0 ? a.x0 : b.x0,
+        a.y0 > b.y0 ? a.y0 : b.y0,
+        a.x1 < b.x1 ? a.x1 : b.x1,
+        a.y1 < b.y1 ? a.y1 : b.y1,
+    };
+}
+
+constexpr bool empty_rect(const Rect& r) {
+    return r.x1 < r.x0 || r.y1 < r.y0;
+}
 
 // The Window fields a draw or a free needs.
 struct WindowView {
@@ -132,6 +352,76 @@ inline Rect resolve_gadget_box(Bus& b, const WindowView& w, u32 gadget) {
     }
     return Rect{x, y, x + gw - 1, y + gh - 1};
 }
+
+static_assert(chrome::kDrawInfoPens == sysimage::kPenCount);
+
+// The pens the chrome of a screen is drawn in: those of its DrawInfo once
+// one is made, else the ones IPrefs sent for its depth (prefs, null while
+// they have not arrived), else the 3.1 defaults.
+inline chrome::DrawInfoPens screen_pens(Bus& b, u32 draw_info, const u16* prefs) {
+    chrome::DrawInfoPens pens;
+    if (draw_info == 0 && prefs != nullptr) {
+        std::copy(prefs, prefs + sysimage::kPenCount, pens.pen);
+    } else {
+        sysimage::read_pens(b, draw_info, pens.pen);
+    }
+    return pens;
+}
+
+inline chrome::WindowChrome to_chrome(const WindowView& w, bool active, chrome::BarButton pressed,
+                               const chrome::Metrics& metrics,
+                               const chrome::DrawInfoPens& pens) {
+    return chrome::WindowChrome{
+        w.width,
+        w.height,
+        w.flags,
+        w.title,
+        w.border_left,
+        w.border_top,
+        w.border_right,
+        w.border_bottom,
+        active,
+        pressed,
+        metrics,
+        pens,
+    };
+}
+
+// A clip region a program installed in its window's layer bounds what the
+// program draws there, not the frame Intuition draws round it: a program
+// may keep its drawing inside the borders with one, or install one only
+// while it draws and call Intuition meanwhile. While the frame is drawn
+// through the window's RastPort, under the layer's lock, the region is put
+// aside; it comes back after, unless the window went or another region
+// took its place meanwhile. open says whether the window is still open.
+template <typename Open>
+class FrameClip {
+public:
+    FrameClip(Bus& b, u32 rp, Open open) : b_(b), open_(open) {
+        layer_ = rp != 0 ? b_.r32(rp + ndk::rp_Layer) : 0;
+        region_ = layer_ != 0 ? b_.r32(layer_ + ndk::ly_ClipRegion) : 0;
+        if (b_.ok() && region_ != 0) {
+            b_.w32(layer_ + ndk::ly_ClipRegion, 0);
+        } else {
+            region_ = 0;
+        }
+    }
+
+    ~FrameClip() {
+        if (region_ != 0 && open_() && b_.r32(layer_ + ndk::ly_ClipRegion) == 0) {
+            b_.w32(layer_ + ndk::ly_ClipRegion, region_);
+        }
+    }
+
+    FrameClip(const FrameClip&) = delete;
+    FrameClip& operator=(const FrameClip&) = delete;
+
+private:
+    Bus& b_;
+    Open open_;
+    u32 layer_ = 0;
+    u32 region_ = 0;
+};
 
 }
 
