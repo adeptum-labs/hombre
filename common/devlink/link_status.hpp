@@ -31,6 +31,7 @@ namespace hombre::devlink {
 struct DevLinkStatus {
     bool on = false;
     bool ready = false;  // a key exists and the listener is up
+    bool port_busy = false;  // on, but another listener holds the port
     u8 fingerprint[8]{};
 
     bool pairing_open = false;
@@ -42,9 +43,12 @@ struct DevLinkStatus {
     char peer_name[32]{};
     u32 peer_addr = 0;
 
+    // The paired PCs, one row each in slot order, and the slot each row
+    // came from, which DevLinkForget names.
     u32 peer_count = 0;
     char peer_names[4][32]{};
     u8 peer_fps[4][8]{};
+    u8 peer_slots[4]{};
 
     char last_event[64]{};
 
