@@ -46,7 +46,7 @@
 #include "../common/disk_browser.hpp"
 #include "../common/disk_unit.hpp"
 #include "../common/dms.hpp"
-#include "../common/libs/dos.hpp"
+#include "../common/libs/dos/dos.hpp"
 #include "../common/libs/exec/exec.hpp"
 #include "../common/monitor_prefs.hpp"
 #include "net.hpp"

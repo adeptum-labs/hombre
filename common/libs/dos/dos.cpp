@@ -23,11 +23,11 @@
 
 #include "dos.hpp"
 
-#include "../amiga_fs_write.hpp"
-#include "../con_spec.hpp"
-#include "../hunk.hpp"
-#include "con_handler.hpp"
-#include "lock_set.hpp"
+#include "../../amiga_fs_write.hpp"
+#include "../../con_spec.hpp"
+#include "../../hunk.hpp"
+#include "../con_handler.hpp"
+#include "../lock_set.hpp"
 
 #include <algorithm>
 #include <vector>

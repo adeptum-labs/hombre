@@ -26,7 +26,7 @@
 #include "../m68k_cpu.hpp"
 #include "../slot_list.hpp"
 #include "../types.hpp"
-#include "dos.hpp"
+#include "dos/dos.hpp"
 #include "exec/exec.hpp"
 #include "gadtools.hpp"
 #include "graphics.hpp"

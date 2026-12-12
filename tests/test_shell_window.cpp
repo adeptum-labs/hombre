@@ -24,7 +24,7 @@
 #include "../common/font.hpp"
 #include "gfx_rig.hpp"
 #include "hid_mouse.hpp"
-#include "libs/dos.hpp"
+#include "libs/dos/dos.hpp"
 #include "libs/raster.hpp"
 #include "shell_window.hpp"
 

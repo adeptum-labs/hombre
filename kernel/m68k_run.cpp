@@ -44,7 +44,7 @@
 #include "../common/libs/con_handler.hpp"
 #include "../common/libs/console_device/console_device.hpp"
 #include "../common/libs/datatype_descriptors.hpp"
-#include "../common/libs/dos.hpp"
+#include "../common/libs/dos/dos.hpp"
 #include "../common/libs/exec/exec.hpp"
 #include "../common/libs/graphics.hpp"
 #include "../common/libs/gadtools.hpp"

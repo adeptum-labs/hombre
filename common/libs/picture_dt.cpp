@@ -26,7 +26,7 @@
 #include "../image/ilbm.hpp"
 #include "../image/remap.hpp"
 #include "boopsi.hpp"
-#include "dos.hpp"
+#include "dos/dos.hpp"
 #include "graphics.hpp"
 #include "intuition.hpp"
 #include "lock_set.hpp"

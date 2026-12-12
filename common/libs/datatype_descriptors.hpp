@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "dos.hpp"
+#include "dos/dos.hpp"
 
 // The datatype descriptors dos keeps in memory: IFF FORM DTYP files in the
 // shape datatypes/datatypes.h gives them, which name the kinds of file

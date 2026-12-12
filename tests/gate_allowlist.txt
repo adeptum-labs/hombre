@@ -1,7 +1,7 @@
 # What goes around a library vector: symbol, file, count and reason.
 # tools/check_gates.py compares the tree with this list.
 call_guest	common/libs/boopsi.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
-call_guest	common/libs/dos.cpp	2	calls into program code: hooks, dispatchers, handlers, commands
+call_guest	common/libs/dos/dos.cpp	2	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/exec/exec_internal.hpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/exec/exec_interrupts.cpp	2	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/exec/exec_vectors.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
@@ -34,12 +34,12 @@ total_bytes	common/hunk.hpp	3	the monitor's figures, and local names
 total_bytes	common/libs/exec/exec.hpp	1	the monitor's figures, and local names
 total_bytes	common/libs/exec/exec_memory.cpp	1	the monitor's figures, and local names
 total_bytes	kernel/m68k_run.cpp	2	the monitor's figures, and local names
-raw_alloc	common/libs/dos.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
+raw_alloc	common/libs/dos/dos.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
 raw_alloc	common/libs/exec/exec.cpp	2	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_alloc	common/libs/exec/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_alloc	common/libs/exec/exec_libraries.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_alloc	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
-raw_free	common/libs/dos.cpp	4	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
+raw_free	common/libs/dos/dos.cpp	4	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
 raw_free	common/libs/exec/exec.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_free	common/libs/exec/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_free	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches

@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "libs/dos.hpp"
+#include "libs/dos/dos.hpp"
 #include "libs/exec/exec.hpp"
 #include "libs/gfx.hpp"
 #include "libs/icon/icon.hpp"

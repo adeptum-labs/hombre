@@ -22,7 +22,7 @@
  */
 
 #include "libs/battclock_resource/battclock_resource.hpp"
-#include "libs/dos.hpp"
+#include "libs/dos/dos.hpp"
 #include "libs/exec/exec.hpp"
 #include "libs/icon/icon.hpp"
 #include "libs/layers/layers.hpp"

@@ -24,7 +24,7 @@
 #include "shell_commands.hpp"
 
 #include "format.hpp"
-#include "libs/dos.hpp"
+#include "libs/dos/dos.hpp"
 
 namespace hombre {
 

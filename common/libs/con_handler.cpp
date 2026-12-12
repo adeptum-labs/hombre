@@ -24,7 +24,7 @@
 #include "con_handler.hpp"
 
 #include "console_device/console_device.hpp"
-#include "dos.hpp"
+#include "dos/dos.hpp"
 #include "exec/exec.hpp"
 #include "gfx.hpp"
 #include "intuition.hpp"

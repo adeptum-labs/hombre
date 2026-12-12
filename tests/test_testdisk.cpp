@@ -29,7 +29,7 @@
 // The path of the disk comes in the environment, as HOMBRE_TEST_DISK (make
 // test sets it); without it the test says so and passes.
 
-#include "libs/dos.hpp"
+#include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "check.hpp"
 #include "dms.hpp"

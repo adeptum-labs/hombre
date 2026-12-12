@@ -22,7 +22,7 @@
  */
 
 #include "check.hpp"
-#include "libs/dos.hpp"
+#include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "ofs_writer.hpp"
 #include "shell_commands.hpp"
