@@ -123,7 +123,8 @@ void tables_fit_their_estimate_and_map_every_range() {
     const u64 pages = boot_table_pages_for(c);
     Block block(pages);
     BootTableArena arena = block.arena();
-    const u64 root = build_boot_page_tables(c, arena);
+    const u64 window = 0x7C000000;
+    const u64 root = build_boot_page_tables(c, window, arena);
     CHECK(root != 0);
     CHECK(arena.next <= arena.end);
 
@@ -132,9 +133,10 @@ void tables_fit_their_estimate_and_map_every_range() {
     CHECK(!is_mapped(root, arena, 4 * kGiB));
     CHECK(translates_to(root, arena, kDirectMapBase + 0x123456, 0x123456));
     CHECK(translates_to(root, arena, kDirectMapBase + 4 * kGiB - 1, 4 * kGiB - 1));
-    CHECK(translates_to(root, arena, kKernelBase + 0x100000, 0x100000));
+    CHECK(translates_to(root, arena, kKernelBase, window));
+    CHECK(translates_to(root, arena, kKernelBase + 0x100000, window + 0x100000));
     CHECK(translates_to(root, arena, kKernelBase + kKernelWindowSize - 1,
-                        kKernelWindowSize - 1));
+                        window + kKernelWindowSize - 1));
     CHECK(!is_mapped(root, arena, kKernelBase + kKernelWindowSize));
     CHECK(translates_to(root, arena, 0xE000000000ull + 0x1234, 0xE000000000ull + 0x1234));
     CHECK(translates_to(root, arena, kDirectMapBase + 0xE000000000ull + (8 << 20) - 1,
@@ -147,7 +149,7 @@ void tables_fail_when_the_arena_runs_out() {
     const BootCoverage c = boot_coverage_of(regions, 1, FramebufferInfo{}, 0);
     Block block(4);
     BootTableArena arena = block.arena();
-    CHECK_EQ(build_boot_page_tables(c, arena), 0ull);
+    CHECK_EQ(build_boot_page_tables(c, 0x200000, arena), 0ull);
     CHECK_EQ(arena.next, arena.end);
 }
 

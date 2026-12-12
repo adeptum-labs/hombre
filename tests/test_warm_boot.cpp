@@ -324,48 +324,56 @@ std::vector<u8> kernel_file(u64 data_paddr = 0x200000) {
     return b;
 }
 
+// Where the tests' loader put the kernel window.
+constexpr u64 kWindow = 0x6000000;
+
 void copy_plan_places_every_segment() {
     const std::vector<u8> elf = kernel_file();
     CopyPlan plan;
-    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), 0x100000, 0x201000, plan) ==
-          CopyError::Ok);
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), kWindow, kWindow + 0x100000,
+                           kWindow + 0x201000, plan) == CopyError::Ok);
     CHECK_EQ(plan.entry, kKernelBase + 0x100000);
     CHECK_EQ(plan.step_count, 2u);
-    CHECK_EQ(plan.steps[0].dst, 0x100000u);
+    CHECK_EQ(plan.steps[0].dst, kWindow + 0x100000);
     CHECK_EQ(plan.steps[0].src, 0x4000000u + 64 + 2 * 56);
     CHECK_EQ(plan.steps[0].copy_bytes, 0x10u);
     CHECK_EQ(plan.steps[0].zero_bytes, 0x10u);
-    CHECK_EQ(plan.steps[1].dst, 0x200000u);
+    CHECK_EQ(plan.steps[1].dst, kWindow + 0x200000);
     CHECK_EQ(plan.steps[1].copy_bytes, 0x8u);
     CHECK_EQ(plan.steps[1].zero_bytes, 0xFF8u);
-    CHECK_EQ(plan.kernel.start, 0x100000u);
-    CHECK_EQ(plan.kernel.end, 0x201000u);
+    CHECK_EQ(plan.kernel.start, kWindow + 0x100000);
+    CHECK_EQ(plan.kernel.end, kWindow + 0x201000);
 }
 
 void copy_plan_refuses_a_file_that_does_not_fit() {
     const std::vector<u8> elf = kernel_file();
+    const u64 start = kWindow + 0x100000;
+    const u64 end = kWindow + 0x201000;
     CopyPlan plan;
-    CHECK(plan_kernel_copy(nullptr, 0x4000000, elf.size(), 0x100000, 0x201000, plan) ==
+    CHECK(plan_kernel_copy(nullptr, 0x4000000, elf.size(), kWindow, start, end, plan) ==
           CopyError::NoFile);
-    CHECK(plan_kernel_copy(elf.data(), 0, elf.size(), 0x100000, 0x201000, plan) ==
+    CHECK(plan_kernel_copy(elf.data(), 0, elf.size(), kWindow, start, end, plan) ==
           CopyError::NoFile);
-    CHECK(plan_kernel_copy(elf.data(), 0x4000000, 0, 0x100000, 0x201000, plan) ==
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, 0, kWindow, start, end, plan) ==
           CopyError::NoFile);
     std::vector<u8> bad = elf;
     bad[1] = 'X';
-    CHECK(plan_kernel_copy(bad.data(), 0x4000000, bad.size(), 0x100000, 0x201000, plan) ==
+    CHECK(plan_kernel_copy(bad.data(), 0x4000000, bad.size(), kWindow, start, end, plan) ==
           CopyError::BadElf);
     const std::vector<u8> high = kernel_file(kKernelWindowSize);
-    CHECK(plan_kernel_copy(high.data(), 0x8000000, high.size(), 0x100000, 0x201000, plan) ==
+    CHECK(plan_kernel_copy(high.data(), 0x8000000, high.size(), kWindow, start, end, plan) ==
           CopyError::BadLayout);
     // Another kernel than the one the loader placed.
-    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), 0x100000, 0x200000, plan) ==
-          CopyError::NotWhereLoaded);
-    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), 0x101000, 0x201000, plan) ==
-          CopyError::NotWhereLoaded);
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), kWindow, start, end - 0x1000,
+                           plan) == CopyError::NotWhereLoaded);
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), kWindow, start + 0x1000, end,
+                           plan) == CopyError::NotWhereLoaded);
+    // The same kernel in another window.
+    CHECK(plan_kernel_copy(elf.data(), 0x4000000, elf.size(), kWindow + 0x200000, start, end,
+                           plan) == CopyError::NotWhereLoaded);
     // A file inside the kernel's own pages would be overwritten while read.
-    CHECK(plan_kernel_copy(elf.data(), 0x180000, elf.size(), 0x100000, 0x201000, plan) ==
-          CopyError::FileInKernel);
+    CHECK(plan_kernel_copy(elf.data(), kWindow + 0x180000, elf.size(), kWindow, start, end,
+                           plan) == CopyError::FileInKernel);
     CHECK(std::strcmp(to_string(CopyError::FileInKernel), "kernel file overlaps the kernel") ==
           0);
 }
@@ -411,12 +419,12 @@ void scrub_puts_the_loader_leaves_back() {
     pd[2] = 0x400000 | Present | Writable | entry_large | WriteThrough;
     pml4[511] = 0x14000 | Present | Writable;
     window_pdpt[510] = 0x15000 | Present | Writable;
-    window_pd[1] = 0x200000 | Present | Writable | entry_large | NoExecute;
-    CHECK(scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    window_pd[1] = (kWindow + 0x200000) | Present | Writable | entry_large | NoExecute;
+    CHECK(scrub_loader_tables(pml4, kWindow, &Tables::to_ptr, &loader_page, &t));
     CHECK_EQ(pd[0], 0x000000u | Present | Writable | entry_large);
     CHECK_EQ(pd[1], 0x200000u | Present | Writable | entry_large);
     CHECK_EQ(pd[2], 0x400000u | Present | Writable | entry_large);
-    CHECK_EQ(window_pd[1], 0x200000u | Present | Writable | entry_large);
+    CHECK_EQ(window_pd[1], (kWindow + 0x200000) | Present | Writable | entry_large);
     CHECK_EQ(low[0], 0x99000u | Present | Writable);
 }
 
@@ -431,32 +439,35 @@ void scrub_refuses_tables_a_loader_does_not_build() {
     pd[0] = 0x000000 | Present | Writable | entry_large | NoExecute;
     const u64 marked = pd[0];
     pd[1] = 0x13000 | Present | Writable;  // a 4 KiB page table
-    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    CHECK(!scrub_loader_tables(pml4, kWindow, &Tables::to_ptr, &loader_page, &t));
     // Nothing changed.
     CHECK_EQ(pd[0], marked);
 
     pd[1] = 0x400000 | Present | Writable | entry_large;  // maps other memory
-    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    CHECK(!scrub_loader_tables(pml4, kWindow, &Tables::to_ptr, &loader_page, &t));
     pd[1] = 0x200000 | Present | Writable | entry_large;
     pdpt[1] = 0x40000000 | Present | Writable | entry_large;  // 1 GiB page
-    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    CHECK(!scrub_loader_tables(pml4, kWindow, &Tables::to_ptr, &loader_page, &t));
     t.page(0x30000);
     pdpt[1] = 0x30000 | Present | Writable;  // a table outside the loader's
-    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    CHECK(!scrub_loader_tables(pml4, kWindow, &Tables::to_ptr, &loader_page, &t));
     pdpt[1] = 0x19000 | Present | Writable;  // a table that is not there
-    CHECK(!scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    CHECK(!scrub_loader_tables(pml4, kWindow, &Tables::to_ptr, &loader_page, &t));
     pdpt[1] = 0;
     CHECK_EQ(pd[0], marked);
-    CHECK(scrub_loader_tables(pml4, &Tables::to_ptr, &loader_page, &t));
+    CHECK(scrub_loader_tables(pml4, kWindow, &Tables::to_ptr, &loader_page, &t));
     CHECK_EQ(pd[0], 0x000000u | Present | Writable | entry_large);
 }
 
 void loader_targets_follow_the_layout() {
-    CHECK_EQ(loader_target(kDirectMapBase), 0u);
-    CHECK_EQ(loader_target(kDirectMapBase + 0x40000000), 0x40000000u);
-    CHECK_EQ(loader_target(kKernelBase + 0x200000), 0x200000u);
-    CHECK_EQ(loader_target(kKernelBase + kKernelWindowSize), ~0ull);
-    CHECK_EQ(loader_target(0xFFFF7FFFFFE00000ull), ~0ull);
+    CHECK_EQ(loader_target(kDirectMapBase, kWindow), 0u);
+    CHECK_EQ(loader_target(kDirectMapBase + 0x40000000, kWindow), 0x40000000u);
+    CHECK_EQ(loader_target(kKernelBase, kWindow), kWindow);
+    CHECK_EQ(loader_target(kKernelBase + 0x200000, kWindow), kWindow + 0x200000);
+    CHECK_EQ(loader_target(kKernelBase + kKernelWindowSize - 0x200000, kWindow),
+             kWindow + kKernelWindowSize - 0x200000);
+    CHECK_EQ(loader_target(kKernelBase + kKernelWindowSize, kWindow), ~0ull);
+    CHECK_EQ(loader_target(0xFFFF7FFFFFE00000ull, kWindow), ~0ull);
 }
 
 void no_restart_fields_are_empty() {

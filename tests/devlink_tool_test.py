@@ -415,14 +415,8 @@ def exit_message(rc, how, text=b""):
     return bytes([devlink.EXIT]) + struct.pack("<IBH", rc, how, len(text)) + text
 
 
-class PutRunTest(unittest.TestCase):
-    def setUp(self):
-        self.saved_retry = devlink.RETRY_SECONDS
-        devlink.RETRY_SECONDS = 0.0
-        self.addCleanup(self.restore_retry)
-
-    def restore_retry(self):
-        devlink.RETRY_SECONDS = self.saved_retry
+class ScriptedTest(unittest.TestCase):
+    """A link over a socketpair to a ScriptedHombre that answers as `answer` says."""
 
     def connect(self, answer):
         pc_sock, hombre_sock = socket.socketpair()
@@ -440,6 +434,16 @@ class PutRunTest(unittest.TestCase):
 
         self.addCleanup(finish)
         return link, hombre
+
+
+class PutRunTest(ScriptedTest):
+    def setUp(self):
+        self.saved_retry = devlink.RETRY_SECONDS
+        devlink.RETRY_SECONDS = 0.0
+        self.addCleanup(self.restore_retry)
+
+    def restore_retry(self):
+        devlink.RETRY_SECONDS = self.saved_retry
 
     def test_put_announces_the_file_then_sends_its_chunks(self):
         data = bytes(range(256)) * 160
@@ -568,6 +572,45 @@ class PutRunTest(unittest.TestCase):
         self.assertEqual(run_message,
                          bytes([devlink.RUN]) + struct.pack("<H", 8) + b"RAM:prog" +
                          struct.pack("<H", 0))
+
+
+class LogTest(ScriptedTest):
+    def test_log_shows_the_ring_and_ends_at_the_end_mark(self):
+        def answer(plain):
+            self.assertEqual(plain, bytes([devlink.LOG, 0]))
+            return [done(devlink.LOG, 0),
+                    bytes([devlink.LOG_TEXT]) + b"Hombre kernel booted\n",
+                    bytes([devlink.LOST, 1]) + struct.pack("<I", 1234),
+                    bytes([devlink.LOG_TEXT]) + b"caf\xe9\n",
+                    done(devlink.LOG, 1)]
+
+        link, _ = self.connect(answer)
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = devlink.log_stream(link, False, 5)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue(), "Hombre kernel booted\ncafé\n")
+        self.assertIn("[1234 bytes lost]", err.getvalue())
+
+    def test_follow_runs_until_ctrl_c(self):
+        stop = devlink.StopOnCtrlC()
+
+        def answer(plain):
+            self.assertEqual(plain, bytes([devlink.LOG, 1]))
+            return [done(devlink.LOG, 0), bytes([devlink.LOG_TEXT]) + b"live\n"]
+
+        link, _ = self.connect(answer)
+        timer = threading.Timer(0.4, lambda: stop(None, None))
+        timer.start()
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(KeyboardInterrupt):
+                    devlink.log_stream(link, True, 5, stop)
+        finally:
+            timer.cancel()
+        self.assertEqual(out.getvalue(), "live\n")
 
 
 if __name__ == "__main__":

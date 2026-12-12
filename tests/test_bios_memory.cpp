@@ -160,6 +160,26 @@ void allocations_avoid_claims_and_stay_in_bounds() {
     CHECK_EQ(loader + usable, (0x9F000 + 0x3FEDF000) / 4096ull);
 }
 
+void aligned_allocations_skip_to_the_next_multiple() {
+    BiosMemory memory;
+    add_seabios_map(memory);
+    CHECK(memory.claim(0, 0x80000));
+    CHECK(memory.claim(kMiB, kMiB + 0x5000));
+    // The first 2 MiB multiple past the claim.
+    CHECK_EQ(memory.allocate(8192, kMiB, 1ull << 32, 2 * kMiB), 2 * kMiB);
+    // The pages before it are still free for unaligned allocations.
+    CHECK_EQ(memory.allocate(1, kMiB, 1ull << 32), kMiB + 0x5000);
+    // The next one starts past the first, at a multiple again.
+    CHECK_EQ(memory.allocate(1, kMiB, 1ull << 32, 2 * kMiB), 34 * kMiB);
+    // A minimum between multiples rounds up.
+    CHECK_EQ(memory.allocate(1, 35 * kMiB, 1ull << 32, 2 * kMiB), 36 * kMiB);
+    // An alignment that is not a power of two, or below a page, is refused.
+    CHECK_EQ(memory.allocate(1, kMiB, 1ull << 32, 3 * kMiB), 0ull);
+    CHECK_EQ(memory.allocate(1, kMiB, 1ull << 32, 2048), 0ull);
+    // No aligned run of that size lies below the limit.
+    CHECK_EQ(memory.allocate(8192, kMiB, 64 * kMiB, 32 * kMiB), 0ull);
+}
+
 void full_tables_are_refused() {
     BiosMemory memory;
     for (u32 i = 0; i < BiosMemory::kMaxEntries; ++i) {
@@ -183,6 +203,7 @@ int main() {
     ignored_empty_and_huge_entries();
     claims_become_loader_memory_only_where_usable();
     allocations_avoid_claims_and_stay_in_bounds();
+    aligned_allocations_skip_to_the_next_multiple();
     full_tables_are_refused();
     return check::finish("test_bios_memory");
 }

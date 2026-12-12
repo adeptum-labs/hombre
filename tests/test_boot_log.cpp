@@ -102,6 +102,45 @@ void replays_from_absolute_indices() {
     CHECK_EQ(ring.at(lines.start), 'y');
 }
 
+void reads_forward_from_a_cursor() {
+    BootLogRing ring;
+    for (const char* c = "abcdef"; *c != '\0'; ++c) {
+        ring.put(*c);
+    }
+    char out[4];
+    u32 cursor = 0;
+    u32 lost = 1;
+    CHECK_EQ(ring.read_from(cursor, out, 4, lost), 4u);
+    CHECK_EQ(lost, 0u);
+    CHECK(std::string(out, 4) == "abcd");
+    CHECK_EQ(cursor, 4u);
+
+    CHECK_EQ(ring.read_from(cursor, out, 4, lost), 2u);
+    CHECK(std::string(out, 2) == "ef");
+    CHECK_EQ(cursor, 6u);
+    CHECK_EQ(ring.read_from(cursor, out, 4, lost), 0u);
+    CHECK_EQ(cursor, 6u);
+}
+
+void reports_the_bytes_the_ring_dropped() {
+    BootLogRing ring;
+    constexpr u32 kExtra = 3;
+    for (u32 i = 0; i < BootLogRing::kBytes + kExtra; ++i) {
+        ring.put('x');
+    }
+    char out[2];
+    u32 cursor = 0;
+    u32 lost = 0;
+    CHECK_EQ(ring.read_from(cursor, out, 2, lost), 0u);
+    CHECK_EQ(lost, kExtra);
+    CHECK_EQ(cursor, kExtra);
+
+    CHECK_EQ(ring.read_from(cursor, out, 2, lost), 2u);
+    CHECK_EQ(lost, 0u);
+    CHECK(std::string(out, 2) == "xx");
+    CHECK_EQ(cursor, kExtra + 2);
+}
+
 void scales_the_console_to_the_screen() {
     CHECK_EQ(boot_log_scale(640, 480), 1u);
     CHECK_EQ(boot_log_scale(1024, 768), 2u);
@@ -136,6 +175,8 @@ int main() {
     leaves_the_trailing_newline_off();
     wraps_in_the_fixed_ring();
     replays_from_absolute_indices();
+    reads_forward_from_a_cursor();
+    reports_the_bytes_the_ring_dropped();
     scales_the_console_to_the_screen();
     names_region_types();
     counts_pci_bars_per_header();

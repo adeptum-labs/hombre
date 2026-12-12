@@ -717,6 +717,14 @@ void o_switches_the_dev_link() {
     request = press(rig.ui, rig.snapshot, kUsageO);
     CHECK(request.op == MonitorOp::DevLinkSet);
     CHECK_EQ(request.slot, 0u);
+
+    request = click(rig, MonitorAction::DevLinkToggle);
+    CHECK(request.op == MonitorOp::DevLinkSet);
+    CHECK_EQ(request.slot, 0u);
+    rig.snapshot.network.devlink.on = false;
+    request = click(rig, MonitorAction::DevLinkToggle);
+    CHECK(request.op == MonitorOp::DevLinkSet);
+    CHECK_EQ(request.slot, 1u);
 }
 
 void p_pairs_only_when_the_link_is_ready() {

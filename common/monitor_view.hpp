@@ -93,7 +93,8 @@ enum class MonitorAction : u8 {
     WifiJoin,
     WifiCancel,
     WifiForget,
-    WifiRescan
+    WifiRescan,
+    DevLinkToggle
 };
 
 // The speaker icon beside the volume slider.

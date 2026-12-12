@@ -673,6 +673,51 @@ class BreakSender:
             print("[break sent]", file=sys.stderr, flush=True)
 
 
+class StopOnCtrlC:
+    """Ctrl+C is noted by the handler and acted on between reads.
+
+    Raising from inside a send would put it in the middle of a message, so
+    the waiting loop calls check() before each read instead.
+    """
+
+    def __init__(self):
+        self.pressed = False
+
+    def __call__(self, signum, frame):
+        self.pressed = True
+
+    def check(self):
+        if self.pressed:
+            raise KeyboardInterrupt
+
+
+def log_stream(link, follow, timeout, stop=None):
+    """Shows Hombre's log; a following one keeps going until Ctrl+C."""
+    stop = stop if stop is not None else StopOnCtrlC()
+    previous = signal.signal(signal.SIGINT, stop)
+    link.poll = stop.check
+    try:
+        link.send(bytes([LOG, 1 if follow else 0]))
+        while True:
+            plain = link.wait({LOG_TEXT, LOST, DONE}, None if follow else timeout)
+            if plain[0] == LOG_TEXT:
+                sys.stdout.write(plain[1:].decode("latin-1"))
+                sys.stdout.flush()
+            elif plain[0] == LOST:
+                stream, lost = parse_lost(plain)
+                if stream == 1 and lost != 0:
+                    print("[%d bytes lost]" % lost, file=sys.stderr, flush=True)
+            else:
+                request, value = parse_done(plain)
+                if request != LOG or value not in (0, 1):
+                    raise LinkClosed("a DONE of %d for 0x%02x" % (value, request))
+                if value == 1:
+                    return EXIT_OK
+    finally:
+        link.poll = None
+        signal.signal(signal.SIGINT, previous)
+
+
 def run_program(link, program, arguments, timeout):
     """Runs a program, streaming its output, and gives its return code."""
     path = program
@@ -720,6 +765,12 @@ def cmd_put(args, config):
 def cmd_run(args, config):
     def action(link):
         return run_program(link, args.program, args.args, args.timeout)
+    return with_link(args, config, action)
+
+
+def cmd_log(args, config):
+    def action(link):
+        return log_stream(link, args.follow, args.timeout)
     return with_link(args, config, action)
 
 
@@ -866,11 +917,13 @@ def main(argv=None):
                      help="a local file to send and run, or a path on Hombre")
     run.add_argument("args", metavar="ARGS", nargs=argparse.REMAINDER,
                      help="arguments for the program")
+    log = commands.add_parser("log", help="show Hombre's log")
+    log.add_argument("-f", "--follow", action="store_true", help="keep following it")
     args = parser.parse_args(argv)
     config = Config(args.config)
     try:
         return {"pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
-                "run": cmd_run}[args.command](args, config)
+                "run": cmd_run, "log": cmd_log}[args.command](args, config)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130

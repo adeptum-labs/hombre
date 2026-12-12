@@ -152,9 +152,10 @@ public:
     }
 
     // Claims and returns the lowest `pages` free pages that lie in
-    // [min, limit), or returns 0 when there are none.
-    u64 allocate(u64 pages, u64 min, u64 limit) {
-        if (pages == 0 || pages > (~0ull >> 12)) {
+    // [min, limit) and start at a multiple of `align`, a power of two of at
+    // least a page, or returns 0 when there are none.
+    u64 allocate(u64 pages, u64 min, u64 limit, u64 align = 4096) {
+        if (pages == 0 || pages > (~0ull >> 12) || align < 4096 || (align & (align - 1)) != 0) {
             return 0;
         }
         const u64 bytes = pages * 4096;
@@ -166,8 +167,12 @@ public:
             u64 start = scratch_[i].phys;
             u64 end = start + scratch_[i].pages * 4096;
             if (start < min) {
-                start = (min + bios_memory_detail::page_mask) & ~bios_memory_detail::page_mask;
+                start = min;
             }
+            if (start > ~(align - 1)) {
+                continue;
+            }
+            start = (start + align - 1) & ~(align - 1);
             if (end > limit) {
                 end = limit & ~bios_memory_detail::page_mask;
             }

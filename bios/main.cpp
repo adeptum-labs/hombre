@@ -56,9 +56,10 @@ constexpr u64 mib = 1ull << 20;
 // Everything stage 2 hands over lies below 4 GiB, where 32-bit code
 // reaches it and CR3 can point.
 constexpr u64 limit_4g = 1ull << 32;
-// The kernel file is read above the kernel window, so it never overlaps
-// the place its segments go.
-constexpr u64 file_min = kKernelWindowSize;
+// The kernel file, the boot files and the install buffer are read from
+// 64 MiB up, which leaves the memory below for the kernel window. Claims
+// keep them apart wherever they land.
+constexpr u64 file_min = 64 * mib;
 constexpr u64 stack_pages = 16;
 constexpr u64 region_pages =
     (BiosMemory::kMaxRegions * sizeof(MemoryRegion) + page - 1) / page;
@@ -267,18 +268,24 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     if (layout != KernelLayoutError::Ok) {
         bios_log::fatal(to_string(layout));
     }
+    // The whole window is claimed, not only the segments' pages, so that a
+    // warm restart can place a larger kernel in it.
+    const u64 window =
+        memory.allocate(kKernelWindowSize / page, mib, limit_4g, kKernelWindowAlign);
+    if (window == 0) {
+        bios_log::fatal("no memory below 4 GiB for the kernel window");
+    }
     u64 kernel_start = 0;
     u64 kernel_end = 0;
     kernel_phys_span(elf, kernel_start, kernel_end);
-    if (!memory.is_free(kernel_start, kernel_end) || !memory.claim(kernel_start, kernel_end)) {
-        bios_log::fatal_hex("kernel does not fit at its fixed physical address", kernel_start);
-    }
+    kernel_start += window;
+    kernel_end += window;
     for (u32 i = 0; i < elf.segment_count; ++i) {
         const Segment& seg = elf.segments[i];
         if (seg.mem_size == 0) {
             continue;
         }
-        u8* destination = static_cast<u8*>(at(seg.paddr));
+        u8* destination = static_cast<u8*>(at(window + seg.paddr));
         __builtin_memcpy(destination, image + seg.file_offset, static_cast<usize>(seg.file_size));
         __builtin_memset(destination + seg.file_size, 0,
                          static_cast<usize>(seg.mem_size - seg.file_size));
@@ -287,6 +294,8 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     bios_log::write_hex(elf.entry);
     bios_log::write(" segments=");
     bios_log::write_dec(elf.segment_count);
+    bios_log::write(" window=");
+    bios_log::write_hex(window);
     bios_log::write("\n");
 
     bios_log::step("reading the boot files");
@@ -340,7 +349,7 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
         bios_log::fatal("cannot build the memory map");
     }
     BootTableArena arena{tables_phys, tables_phys + table_pages * page};
-    const u64 root = build_boot_page_tables(coverage, arena);
+    const u64 root = build_boot_page_tables(coverage, window, arena);
     if (root == 0) {
         bios_log::fatal("cannot build the page tables");
     }
@@ -361,6 +370,7 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     info->direct_map_base = kDirectMapBase;
     info->kernel_phys_start = kernel_start;
     info->kernel_phys_end = kernel_end;
+    info->kernel_window_phys = window;
     info->ap_trampoline_phys = trampoline;
     info->flags = (display.force_vesa ? kBootFlagForceVesa : 0) |
                   (display.careful ? kBootFlagCareful : 0);

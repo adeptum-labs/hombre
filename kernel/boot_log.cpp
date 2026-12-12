@@ -108,6 +108,8 @@ u32 copy_newest(char* out, u32 capacity) {
     return length;
 }
 
+const BootLogRing& log_ring() { return ring; }
+
 void set_screen(Framebuffer fb) {
     screen = fb;
     __atomic_store_n(&screen_ready, true, __ATOMIC_RELEASE);

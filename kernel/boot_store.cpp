@@ -160,7 +160,12 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
         memory_only("no memory");
         return state;
     }
-    buffers = new (pages.to_ptr(phys)) Buffers{};
+    // Zeroed where it lies, then built without an initializer: GCC gave
+    // `Buffers{}` a stack slot as large as the object, 100 KiB, which took
+    // the boot stack below its 64 KiB and into the firmware's memory.
+    auto* const place = pages.to_ptr(phys);
+    __builtin_memset(place, 0, sizeof(Buffers));
+    buffers = new (place) Buffers;
     const WipeSettingsBuffers wipe;
 
     Fat32File file;

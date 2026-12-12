@@ -119,6 +119,31 @@ EfiStatus read_kernel_file(EfiHandle image, EfiSystemTable* st, u8*& buffer, u64
     return efi_success;
 }
 
+// Claims the kernel window, kKernelWindowSize bytes aligned to
+// kKernelWindowAlign below 4 GiB, as LoaderData. The firmware cannot align
+// an allocation, so a block one alignment larger is taken and the pages
+// before and after the window are given back.
+EfiStatus claim_window(EfiBootServices* bs, u64& window) {
+    constexpr u64 align_pages = kKernelWindowAlign / efi_page_size;
+    constexpr u64 block_pages = kKernelWindowSize / efi_page_size + align_pages - 1;
+    u64 block = 0xFFFFFFFFull;
+    const EfiStatus status = bs->allocate_pages(EfiAllocateType::AllocateMaxAddress,
+                                                EfiMemoryType::LoaderData, block_pages, &block);
+    if (status != efi_success) {
+        return status;
+    }
+    window = (block + kKernelWindowAlign - 1) & ~(kKernelWindowAlign - 1);
+    const u64 head_pages = (window - block) / efi_page_size;
+    const u64 tail_pages = block_pages - head_pages - kKernelWindowSize / efi_page_size;
+    if (head_pages != 0) {
+        bs->free_pages(block, head_pages);
+    }
+    if (tail_pages != 0) {
+        bs->free_pages(window + kKernelWindowSize, tail_pages);
+    }
+    return efi_success;
+}
+
 }
 
 EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
@@ -145,50 +170,32 @@ EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
         return fail(st, efi_load_error, to_string(layout));
     }
 
-    // The kernel is linked for the fixed physical address 1 MiB, so each
-    // segment is claimed at exactly its own address. The free range above
-    // 1 MiB (about 7 MiB on q35 with OVMF) limits the kernel size, not the
-    // 64 MiB window. Placing it at any free physical address is a known
-    // follow-up.
-    u64 phys_start = ~0ull;
-    u64 phys_end = 0;
+    // The whole window is claimed, not only the segments' pages, so that a
+    // warm restart can place a larger kernel in it.
+    u64 window = 0;
+    status = claim_window(bs, window);
+    if (status != efi_success) {
+        bs->free_pages(reinterpret_cast<u64>(file), file_pages(file_size));
+        return fail_status(st, status, "cannot claim the kernel window below 4 GiB");
+    }
     for (u32 i = 0; i < elf.segment_count; ++i) {
         const Segment& seg = elf.segments[i];
         if (seg.mem_size == 0) {
             continue;
         }
-
-        u64 start = 0;
-        u64 end = 0;
-        kernel_page_range(seg.paddr, seg.mem_size, start, end);
-
-        u64 claimed = start;
-        status = bs->allocate_pages(EfiAllocateType::AllocateAddress, EfiMemoryType::LoaderData,
-                                    (end - start) / efi_page_size, &claimed);
-        if (status != efi_success) {
-            bs->free_pages(reinterpret_cast<u64>(file), file_pages(file_size));
-            ErrorLine("cannot claim memory at ").append_hex(start).append(" status=")
-                .append_hex(status)
-                .append(": kernel does not fit at its fixed physical address").emit(st);
-            return status;
-        }
-
         // The pages are identity mapped while boot services run.
-        u8* destination = reinterpret_cast<u8*>(seg.paddr);
+        u8* destination = reinterpret_cast<u8*>(window + seg.paddr);
         __builtin_memcpy(destination, file + seg.file_offset, seg.file_size);
         __builtin_memset(destination + seg.file_size, 0, seg.mem_size - seg.file_size);
-
-        if (start < phys_start) {
-            phys_start = start;
-        }
-        if (end > phys_end) {
-            phys_end = end;
-        }
     }
+    u64 phys_start = 0;
+    u64 phys_end = 0;
+    kernel_phys_span(elf, phys_start, phys_end);
 
     out.entry_virt = elf.entry;
-    out.phys_start = phys_start;
-    out.phys_end = phys_end;
+    out.window_phys = window;
+    out.phys_start = window + phys_start;
+    out.phys_end = window + phys_end;
     // The pages are LoaderData, which the memory map reports as Loader, so
     // the kernel leaves them alone.
     out.file_phys = reinterpret_cast<u64>(file);
@@ -198,6 +205,8 @@ EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out) {
     serial::write_hex(elf.entry);
     serial::write(" segments=");
     serial::write_dec(elf.segment_count);
+    serial::write(" window=0x");
+    serial::write_hex(window);
     serial::write("\n");
     return efi_success;
 }

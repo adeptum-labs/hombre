@@ -52,6 +52,7 @@
 #include "../common/random.hpp"
 #include "../common/serial.hpp"
 #include "../common/spin_lock.hpp"
+#include "boot_log.hpp"
 #include "boot_store.hpp"
 #include "clock.hpp"
 #include "monitor.hpp"
@@ -181,7 +182,7 @@ constinit bool break_wanted_ = false;
 
 // The transfer a SEND_BEGIN opened: what it brings and how much has
 // arrived. Only the tick touches these. The buffer is made once by
-// devlink_poll_normal, above the kernel window, and published to the tick
+// devlink_poll_normal, outside the kernel window, and published to the tick
 // with a release store.
 constinit u8* transfer_ = nullptr;
 constinit bool transfer_open_ = false;
@@ -199,6 +200,18 @@ constinit devlink::StreamRing output_{};
 constinit bool output_waiting_ = false;
 constinit u64 output_since_ms_ = 0;
 constinit u8 output_plain_[1 + devlink::kStreamChunk]{};
+
+// The log stream a LOG request opened: its cursor into the boot log, where
+// a stream that does not follow stops, and how long its next chunk waits.
+// The ring's writers run on any CPU, so a byte reserved but not yet stored
+// can read stale; a log can bear that.
+constinit bool log_open_ = false;
+constinit bool log_follow_ = false;
+constinit u32 log_cursor_ = 0;
+constinit u32 log_stop_ = 0;
+constinit bool log_waiting_ = false;
+constinit u64 log_since_ms_ = 0;
+constinit u8 log_plain_[1 + devlink::kStreamChunk]{};
 
 // One "devlink: " line, built in place and cut when too long.
 class Line {
@@ -396,14 +409,24 @@ void log_closed() {
     tick_event(line);
 }
 
+void close_log() {
+    log_open_ = false;
+    log_follow_ = false;
+    log_cursor_ = 0;
+    log_stop_ = 0;
+    log_waiting_ = false;
+}
+
 // Lets go of the connection of a session that is closed: politely when it
 // ended cleanly, so what it queued still goes out, otherwise with a reset.
 void end_connection(bool polite) {
     tcp_pcb* const pcb = conn_;
     conn_ = nullptr;
     announced_ = false;
-    // A half-received transfer belonged to the connection that is gone.
+    // A half-received transfer and an open log stream belonged to the
+    // connection that is gone.
     transfer_open_ = false;
+    close_log();
     if (pcb != nullptr) {
         detach(pcb);
         // Bytes left unread would make lwIP answer the close with a reset.
@@ -447,6 +470,7 @@ void on_err(void*, err_t err) {
     conn_ = nullptr;
     announced_ = false;
     transfer_open_ = false;
+    close_log();
     session_->close(err == ERR_ABRT ? CloseReason::Timeout : CloseReason::PeerClosed);
     drop_received();
     log_closed();
@@ -761,6 +785,23 @@ bool break_request(usize bytes) {
     return true;
 }
 
+// LOG: the tick streams the boot log from its oldest byte. A following
+// stream runs for the session's life; the other stops at the end the ring
+// had when LOG came and then sends DONE(LOG, 1).
+bool log_request(const u8* body, usize bytes) {
+    u8 follow = 0;
+    if (!devlink::parse_u8_choice(body, bytes, 1, follow)) {
+        return false;
+    }
+    const BootLogRing& ring = boot_log::log_ring();
+    log_cursor_ = ring.begin();
+    log_stop_ = ring.written();
+    log_follow_ = follow != 0;
+    log_open_ = true;
+    log_waiting_ = false;
+    return send_done(MsgType::Log, 0);
+}
+
 // A request from a paired PC, after the session checked the frame; false
 // closes the connection. PING never comes here: the session answers it.
 bool handle_request(MsgType type, const u8* body, usize bytes) {
@@ -773,6 +814,8 @@ bool handle_request(MsgType type, const u8* body, usize bytes) {
         return run_request(body, bytes);
     case MsgType::Break:
         return break_request(bytes);
+    case MsgType::Log:
+        return log_request(body, bytes);
     default:
         return false;
     }
@@ -903,6 +946,56 @@ void pump_job(u64 now) {
     }
 }
 
+// Sends the log a LOG request opened, as far as the session has room: a
+// loss as LOST where it happened, bytes as LOG_TEXT once a full chunk waits
+// or they have waited, and the end mark of a stream that does not follow.
+// Room for the PC's requests stays free, so its PINGs are still answered.
+void send_log(u64 now) {
+    if (!log_open_ || session_->phase() != Phase::Ready) {
+        return;
+    }
+    const BootLogRing& ring = boot_log::log_ring();
+    for (;;) {
+        const usize room = session_->room();
+        if (room <= devlink::kStreamChunk + 1 + devlink::Session::kReplyRoom) {
+            return;
+        }
+        const u32 end = log_follow_ ? ring.written() : log_stop_;
+        if (log_cursor_ >= end) {
+            log_waiting_ = false;
+            if (!log_follow_) {
+                log_open_ = false;
+                send_done(MsgType::Log, 1);
+            }
+            return;
+        }
+        const u32 left = end - log_cursor_;
+        if (log_cursor_ >= ring.begin()) {
+            if (!log_waiting_) {
+                log_waiting_ = true;
+                log_since_ms_ = now;
+            }
+            if (!devlink::stream_due(left, now - log_since_ms_)) {
+                return;
+            }
+        }
+        const u32 most = left < devlink::kStreamChunk ? left : devlink::kStreamChunk;
+        u32 lost = 0;
+        const u32 taken = ring.read_from(log_cursor_, reinterpret_cast<char*>(log_plain_ + 1),
+                                           most, lost);
+        if (lost != 0) {
+            u8 message[6];
+            session_->send(message, devlink::encode_lost(message, sizeof message, 1, lost));
+            continue;
+        }
+        if (taken == 0) {
+            return;
+        }
+        log_plain_[0] = static_cast<u8>(MsgType::LogText);
+        session_->send(log_plain_, 1 + taken);
+    }
+}
+
 void announce() {
     announced_ = true;
     const i32 slot = devlink::find_peer(settings_, session_->peer_key());
@@ -917,6 +1010,7 @@ void serve(u64 now) {
         session_->peer_closed();
     }
     session_->tick(now);
+    send_log(now);
     pump_job(now);
     send_pending();
     if (!announced_ && session_->phase() == Phase::Ready) {
@@ -989,11 +1083,12 @@ void step_crc() {
     }
 }
 
-// Makes the transfer buffer the first time the link is on: 12 MiB at a
-// 64 MiB boundary, so it lies above the kernel window. A failure leaves it
-// missing, and SEND_BEGIN answers "not ready" until a later poll succeeds.
+// Makes the transfer buffer the first time the link is on: 12 MiB of the
+// allocator's pages, which never lie in the kernel window, as a loader
+// claims all of it. A failure leaves it missing, and SEND_BEGIN answers
+// "not ready" until a later poll succeeds.
 void make_transfer() {
-    const u64 phys = pages_->alloc_pages_aligned(devlink::kTransferMax / kPageBytes, 16384);
+    const u64 phys = pages_->alloc_pages(devlink::kTransferMax / kPageBytes);
     if (phys == 0) {
         return;
     }
@@ -1179,6 +1274,7 @@ void devlink_quiesce() {
     conn_ = nullptr;
     listener_ = nullptr;
     rx_ = nullptr;
+    close_log();
     if (session_ != nullptr) {
         session_->close(CloseReason::None);
     }

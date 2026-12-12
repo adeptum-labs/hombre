@@ -69,12 +69,11 @@ bool code_region_create(const BootInfo& info, PhysAllocator& pages, u64 bytes,
     const PageAllocator table_pages{&alloc_table_page, &table_page_ptr, &pages};
     PageTables tables = PageTables::adopt(table_pages, cr3 & 0x000FFFFFFFFFF000ull);
 
-    // The kernel window maps physical memory from 0 up to its size, so the
-    // part of the region below that is reachable there as well.
-    const u64 window_end = phys + bytes < kKernelWindowSize ? phys + bytes : kKernelWindowSize;
-    const bool in_window = phys < kKernelWindowSize;
-    if (!make_nx(tables, info.direct_map_base + phys, bytes) ||
-        (in_window && !make_nx(tables, kKernelBase + phys, window_end - phys))) {
+    // Only the direct map reaches the region: a loader claims the whole
+    // kernel window, so the allocator never hands out pages the window maps.
+    const u64 window = info.kernel_window_phys;
+    const bool in_window = phys < window + kKernelWindowSize && window < phys + bytes;
+    if (in_window || !make_nx(tables, info.direct_map_base + phys, bytes)) {
         pages.free_pages(phys, bytes / page_size);
         return false;
     }

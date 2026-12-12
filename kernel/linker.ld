@@ -21,19 +21,22 @@
  * Contact: info@adeptum.se
  */
 
-/* Loaded at the fixed physical address 1 MiB and linked into the higher half.
+/* Linked into the higher half, 1 MiB into the kernel window. The physical
+   addresses are offsets in the window: a loader claims the whole window at
+   a free physical address and places each segment at the window's start
+   plus its physical address (see kKernelWindowSize in common/boot_info.hpp).
    Every section starts on its own page so each segment gets its own
    permissions.
 
-   The practical size limit is the free physical range above 1 MiB (about
-   7 MiB on q35 with OVMF, where the first reserved region follows), not the
-   64 MiB kernel window. Loading the kernel at any free physical address is a
-   known follow-up. */
+   The image, .bss included, must end inside the window. The check below
+   fails the link when it does not; KERNEL_WINDOW_SIZE must equal
+   kKernelWindowSize. */
 
 ENTRY(kmain)
 
 KERNEL_PHYS_BASE = 0x100000;
 KERNEL_VIRT_BASE = 0xFFFFFFFF80000000;
+KERNEL_WINDOW_SIZE = 32M;
 
 SECTIONS
 {
@@ -55,6 +58,9 @@ SECTIONS
         *(.bss .bss.*)
         *(COMMON)
     }
+
+    ASSERT(. - KERNEL_VIRT_BASE <= KERNEL_WINDOW_SIZE,
+           "kernel image larger than its window (KERNEL_WINDOW_SIZE, kKernelWindowSize)")
 
     /DISCARD/ : {
         *(.comment)

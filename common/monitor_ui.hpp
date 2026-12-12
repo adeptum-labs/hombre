@@ -2307,6 +2307,7 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     case MonitorAction::WifiCancel:
     case MonitorAction::WifiForget:
     case MonitorAction::WifiRescan:
+    case MonitorAction::DevLinkToggle:
         return click_network(action, index, snapshot);
     default:
         return MonitorRequest{};

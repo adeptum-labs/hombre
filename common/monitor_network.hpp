@@ -268,6 +268,7 @@ private:
     Result key_off(Key key, char ch, const MonitorSnapshot& snapshot, MonitorRequest& request);
     Result key_devlink(Key key, char ch, const MonitorSnapshot& snapshot,
                        MonitorRequest& request);
+    static void toggle_devlink(const MonitorSnapshot& snapshot, MonitorRequest& request);
     Result key_address(Key key, char ch, MonitorRequest& request);
     Result key_networks(Key key, char ch, const MonitorSnapshot& snapshot,
                         MonitorRequest& request);
@@ -883,6 +884,7 @@ inline void NetworkPage::add_devlink(MonitorView& view,
     if (MonitorPart* part = network_page_detail::add_part(view, MonitorPartKind::Button,
                                                           kDevLinkToggleBox)) {
         network_page_detail::copy_into(part->text, status.on ? "On" : "Off");
+        part->action = MonitorAction::DevLinkToggle;
     }
     {
         network_page_detail::Text text;
@@ -1161,6 +1163,12 @@ inline NetworkPage::Result NetworkPage::key(Key key, char ch, const MonitorSnaps
     return key_off(key, ch, snapshot, request);
 }
 
+inline void NetworkPage::toggle_devlink(const MonitorSnapshot& snapshot,
+                                        MonitorRequest& request) {
+    request.op = MonitorOp::DevLinkSet;
+    request.slot = snapshot.network.devlink.on ? 0 : 1;
+}
+
 inline NetworkPage::Result NetworkPage::key_devlink(Key key, char ch,
                                                     const MonitorSnapshot& snapshot,
                                                     MonitorRequest& request) {
@@ -1181,8 +1189,7 @@ inline NetworkPage::Result NetworkPage::key_devlink(Key key, char ch,
         return Result::None;
     }
     if (lower(ch) == 'o') {
-        request.op = MonitorOp::DevLinkSet;
-        request.slot = status.on ? 0 : 1;
+        toggle_devlink(snapshot, request);
     } else if (lower(ch) == 'p') {
         if (status.on && status.ready) {
             request.op = MonitorOp::DevLinkPair;
@@ -1495,7 +1502,9 @@ inline void NetworkPage::cancel() {
 
 inline void NetworkPage::click(MonitorAction action, u32 index,
                                const MonitorSnapshot& snapshot, MonitorRequest& request) {
-    if (action == MonitorAction::NetToggle) {
+    if (action == MonitorAction::DevLinkToggle) {
+        toggle_devlink(snapshot, request);
+    } else if (action == MonitorAction::NetToggle) {
         toggle(snapshot, request);
     } else if (action == MonitorAction::NetMode) {
         if (panel_ == Panel::Address) {

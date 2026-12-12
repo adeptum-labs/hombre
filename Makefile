@@ -138,21 +138,25 @@ IMAGE_BIOS_NOKERN := $(BUILD)/hombre-bios-nokernel.img
 KCXXEXTRA ?=
 KCXX      := g++
 KLD       := ld.bfd
+# Kernel code runs on stacks of 32 KiB (the interrupt stacks) and 64 KiB
+# (the boot stack, the tasks), with no guard page under the boot stack: a
+# function whose frame alone takes 24 KiB fails the build.
+KSTACKFLAGS := -Wframe-larger-than=24576
 KCXXFLAGS := -std=c++23 -O2 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector \
              -fno-pic -fno-pie -mno-red-zone -mcmodel=kernel -mno-sse -mno-mmx -nostdlib \
              -ffunction-sections -fdata-sections \
-             -Wall -Wextra -Werror -MMD -MP -I$(BUILD) $(KCXXEXTRA)
+             -Wall -Wextra -Werror $(KSTACKFLAGS) -MMD -MP -I$(BUILD) $(KCXXEXTRA)
 # Each function and object in a section of its own, so the link drops what
 # nothing calls or refers to: bodies emitted only for linkage, where every
-# call was inlined. The kernel has to fit the free memory above 1 MiB.
+# call was inlined, keeping the kernel small.
 KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000 --gc-sections
 # x86-64 patches run on their caller's stack in ring 0, where no FPU state
 # is saved.
 %/common/libs/patch_native.o: KCXXFLAGS += -mgeneral-regs-only
 # GCC caps the code inlining adds only in units above large-unit-insns. The
 # libraries split over several sources fall below it file by file, so the
-# cap is applied to them as it was to their single sources: the kernel has
-# to fit the free memory above 1 MiB that OVMF leaves.
+# cap is applied to them as it was to their single sources, so the split
+# does not grow the kernel.
 SPLIT_LIBS := exec dos intuition workbench graphics gadtools picture_dt
 $(foreach l,$(SPLIT_LIBS),$(BUILD)/common/libs/$(l)/%.o): KCXXFLAGS += --param large-unit-insns=1
 # The Wuffs C code is freestanding: its stdint.h and stdbool.h come from the
@@ -616,7 +620,7 @@ run: image disk-image
 # The boots attach the generated test disk whatever DISK says, so they stay
 # hermetic. The main boot expects its size in 512-byte sectors, rounded up.
 # Monitor key sequences, each step given a moment: suspend the task listed
-# after the shell and Intuition and type a command while it is held, then
+# after the shell, DevLink and Intuition and type a command while it is held, then
 # resume and end it.
 MONITOR_STEP    := mouse_move 0 0;mouse_move 0 0
 # The pointer to the top left corner from wherever it is, then onto the
@@ -624,7 +628,7 @@ MONITOR_STEP    := mouse_move 0 0;mouse_move 0 0
 MONITOR_CORNER  := mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120
 MONITOR_CLOSE   := $(MONITOR_CORNER);mouse_move 19 17;mouse_button 1;mouse_button 0;$(MONITOR_STEP)
 TYPE_VERSION    := sendkey v;sendkey e;sendkey r;sendkey s;sendkey i;sendkey o;sendkey n;sendkey ret
-MONITOR_SELECT  := sendkey f12;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP)
+MONITOR_SELECT  := sendkey f12;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP)
 MONITOR_SUSPEND := $(MONITOR_SELECT);sendkey s;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(MONITOR_STEP)
 MONITOR_END     := $(MONITOR_SELECT);sendkey s;$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)
 TYPE_CRASHTEST  := sendkey c;sendkey r;sendkey a;sendkey s;sendkey h;sendkey t;sendkey e;sendkey s;sendkey t;sendkey ret
@@ -724,7 +728,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "m68k: C:version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t ret" \
 	    --mouse-after "spintest: spinning" \
-	    --mouse "sendkey f12;mouse_move 0 0;mouse_move 0 0;sendkey down;mouse_move 0 0;sendkey down;mouse_move 0 0;sendkey ret" \
+	    --mouse "$(MONITOR_SELECT);sendkey ret" \
 	    "monitor: inspect C:spintest pc="
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t ret" \
 	    --mouse-after "spintest: spinning" \
@@ -1194,7 +1198,7 @@ MP_ONE_AND_ALL := $(WAIT_1S);sendkey f12;$(WAIT_3S);sendkey c;$(WAIT_3S);sendkey
 MP_ONE_UNDER_FORBID := $(MP_TYPE_HOLD);$(WAIT_3S);sendkey f12;$(MONITOR_STEP);sendkey c;$(WAIT_4S);$(WAIT_4S);sendkey f12;$(MONITOR_STEP);sendkey f12;$(WAIT_3S)
 # The monitor's End of the third task listed, once the window has had time to
 # find the lock busy, and then a command.
-MP_END_HELD := sendkey f12;$(WAIT_3S);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(WAIT_1S);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(WAIT_3S)
+MP_END_HELD := sendkey f12;$(WAIT_3S);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(WAIT_1S);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(WAIT_3S)
 MP_TYPE_LATER := sendkey r;sendkey u;sendkey n;sendkey spc;sendkey s;sendkey p;sendkey i;sendkey n;sendkey t;sendkey e;sendkey s;sendkey t;sendkey spc;sendkey d;sendkey ret
 MP_HELD_ENDED := "spintest: spinning" "spintest: spinning" "exec: ending C:spintest" \
                  "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
@@ -1966,6 +1970,13 @@ check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
 	      "timeout --preserve-status -s INT 15 $(DEVLINK_TOOL) run C:mousetest > $(BUILD)/devlink-break.out" \
 	    --absent "panic:" "m68k: C:mousetest returned 0"
 	grep -q "mousetest: break" $(BUILD)/devlink-break.out
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "$(DEVLINK_TOOL) log > $(BUILD)/devlink-log.out" \
+	    --absent "panic:" "devlink: test-pc connected from 10.0.2.2"
+	grep -q "devlink: on, port 6510" $(BUILD)/devlink-log.out
+	grep -q "Hombre kernel booted" $(BUILD)/devlink-log.out
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.

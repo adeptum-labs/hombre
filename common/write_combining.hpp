@@ -56,11 +56,11 @@ struct PhysRange {
 // 1 MiB: the device memory window holding it is a power of two in size,
 // aligned to its size, so at least 2 MiB long and ending on a 2 MiB
 // boundary itself. No memory the firmware describes as anything but device
-// memory may lie in them, nor the memory under the kernel's own window,
-// which another mapping caches.
+// memory may lie in them, nor the memory under the kernel's own window at
+// `window`, which another mapping caches.
 inline const char* framebuffer_stays_uncombined(u64 phys, u64 bytes,
                                                 const MemoryRegion* regions, u32 count,
-                                                PhysRange& range) {
+                                                u64 window, PhysRange& range) {
     constexpr u64 kLargePage = u64{2} << 20;
     constexpr u64 kSmallestWindow = u64{1} << 20;
     if (phys == 0 || bytes == 0) {
@@ -74,8 +74,8 @@ inline const char* framebuffer_stays_uncombined(u64 phys, u64 bytes,
         return "unusual size";
     }
     range = PhysRange{phys, (phys + bytes + kLargePage - 1) & ~(kLargePage - 1)};
-    if (range.start < kKernelWindowSize) {
-        return "below the kernel window's end";
+    if (range.start < window + kKernelWindowSize && window < range.end) {
+        return "under the kernel window";
     }
     for (u32 i = 0; i < count; ++i) {
         const u64 start = regions[i].phys;
