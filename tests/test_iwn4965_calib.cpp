@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "iwn4965_laptop_eeprom.hpp"
 #include "net/iwn4965_calib.hpp"
 #include "net/iwn4965_eeprom.hpp"
 #include "net/iwn4965_regs.hpp"
@@ -305,6 +306,55 @@ constexpr TemperatureGolden kTemperatureGolden[] = {
     {0x12000FA0, false, -14},
 };
 
+// The laptop card's own vectors, made the same way from the image in
+// iwn4965_laptop_eeprom.hpp, read by OpenBSD's iwn4965_read_eeprom(), and
+// the init firmware's alive as that card reported it: volt 6 and the
+// temperature references 730, 14464 and -12948. Its attenuations were not
+// logged and are zero here; they move only the MIMO rates.
+struct LaptopGolden {
+    u8 channel;
+    i32 temperature_c;
+    const char* hex;
+};
+
+constexpr LaptopGolden kLaptopTxPower[] = {
+    {1, 21,
+     "0100010035346e6e35346e6e35346e6e35346e6e35346e6e3534686834336e6e3332"
+     "6e6e35346e6e35346e6e35346e6e35346e6e35346e6e3534686834336e6e33326e6e"
+     "35346e6e35346e6e35346e6e35346e6e35346e6e3534686834336e6e33326e6e3534"
+     "6e6e35346e6e35346e6e35346e6e35346e6e3534686834336e6e33326e6e34336262"},
+    {6, 49,
+     "0100060038376e6e38376e6e38376e6e38376e6e38376e6e3837686837366e6e3635"
+     "6e6e38376e6e38376e6e38376e6e38376e6e38376e6e3837686837366e6e36356e6e"
+     "38376e6e38376e6e38376e6e38376e6e38376e6e3837686837366e6e36356e6e3837"
+     "6e6e38376e6e38376e6e38376e6e38376e6e3837686837366e6e36356e6e37366262"},
+    {11, 42,
+     "01000b0037366e6e37366e6e37366e6e37366e6e37366e6e3736686836356e6e3534"
+     "6e6e37366e6e37366e6e37366e6e37366e6e37366e6e3736686836356e6e35346e6e"
+     "37366e6e37366e6e37366e6e37366e6e37366e6e3736686836356e6e35346e6e3736"
+     "6e6e37366e6e37366e6e37366e6e37366e6e3736686836356e6e35346e6e36356262"},
+    {11, 55,
+     "01000b00393862623938626239386262393862623938626238376e6e383762623736"
+     "6262393862623938626239386262393862623938626238376e6e3837626237366262"
+     "393862623938626239386262393862623938626238376e6e38376262373662623938"
+     "62623938626239386262393862623938626238376e6e383762623736626237366868"},
+    {13, 30,
+     "01000d00363568683635686836356868363568683635686836356262353468683433"
+     "68683635686836356868363568683635686836356868363562623534686834336868"
+     "36356868363568683635686836356868363568683635626235346868343368683635"
+     "68683635686836356868363568683635686836356262353468683433686834336e6e"},
+};
+
+UcodeInfo laptop_ucode_info() {
+    UcodeInfo info{};
+    info.volt = 6;
+    info.temp[0].chan20MHz = 730;
+    info.temp[1].chan20MHz = 14464;
+    info.temp[2].chan20MHz = -12948;
+    info.temp[3].chan20MHz = -1120;
+    return info;
+}
+
 u8 hex_byte(const char* at) {
     auto nibble = [](char c) -> u8 {
         return static_cast<u8>(c <= '9' ? c - '0' : c - 'a' + 10);
@@ -345,6 +395,38 @@ void temperature_matches_golden_vectors() {
     for (const TemperatureGolden& golden : kTemperatureGolden) {
         CHECK_EQ(get_temperature_4965(info, golden.rawtemp, golden.ht40), golden.celsius);
     }
+}
+
+void txpower_matches_the_laptop() {
+    u16 words[kEepromWords];
+    laptop::fill_words(words);
+    Eeprom eeprom;
+    CHECK(parse_eeprom(words, kEepromWords, false, eeprom));
+    const UcodeInfo info = laptop_ucode_info();
+    for (const LaptopGolden& golden : kLaptopTxPower) {
+        CHECK_EQ(std::strlen(golden.hex), 2 * sizeof(TxPower4965));
+        TxPowerInputs in = make_inputs(eeprom, info, golden.channel);
+        in.temperature_c = golden.temperature_c;
+        TxPower4965 out{};
+        CHECK(set_txpower_4965(in, out));
+        const u8* bytes = reinterpret_cast<const u8*>(&out);
+        for (u32 i = 0; i < sizeof out; ++i) {
+            if (bytes[i] != hex_byte(golden.hex + 2 * i)) {
+                std::fprintf(stderr, "laptop channel %u at %d C: byte %u\n", golden.channel,
+                             golden.temperature_c, i);
+            }
+            CHECK_EQ(bytes[i], hex_byte(golden.hex + 2 * i));
+        }
+    }
+}
+
+// The laptop's init alive gave 21 C, as its log shows, from the raw
+// temperature it carries; the other two are colder raw values.
+void temperature_matches_the_laptop() {
+    const UcodeInfo info = laptop_ucode_info();
+    CHECK_EQ(get_temperature_4965(info, static_cast<u32>(info.temp[3].chan20MHz), false), 21);
+    CHECK_EQ(get_temperature_4965(info, static_cast<u32>(-1500), false), 27);
+    CHECK_EQ(get_temperature_4965(info, static_cast<u32>(-1900), false), 34);
 }
 
 void sensitivity_collects_gains() {
@@ -452,6 +534,8 @@ int main() {
     txpower_refuses_bad_inputs();
     txpower_matches_golden_vectors();
     temperature_matches_golden_vectors();
+    txpower_matches_the_laptop();
+    temperature_matches_the_laptop();
     sensitivity_collects_gains();
     sensitivity_keeps_a_transmit_antenna();
     sensitivity_tunes_the_work_table();

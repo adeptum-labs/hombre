@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "iwn4965_laptop_eeprom.hpp"
 #include "net/iwn4965_eeprom.hpp"
 #include "net/iwn4965_regs.hpp"
 
@@ -213,6 +214,85 @@ void defaults_an_out_of_range_maxpow() {
     CHECK_EQ(out.maxpwr_5ghz, 38);
 }
 
+// The laptop card's image reads as its attach logged it: domain "MoW2",
+// channels 1 to 13 at 15 dBm with 12 and 13 passive, max power 44/40 and
+// voltage 2. The 5 GHz channels and the TX power groups are the ones
+// OpenBSD's iwn4965_read_eeprom() reads from the same image.
+void reads_the_laptop_image() {
+    u16 words[kEepromWords];
+    laptop::fill_words(words);
+    Eeprom out;
+    CHECK(parse_eeprom(words, kEepromWords, false, out));
+
+    for (u32 i = 0; i < static_cast<u32>(sizeof laptop::kMac); ++i) {
+        CHECK_EQ(out.mac[i], laptop::kMac[i]);
+    }
+    CHECK(std::strcmp(out.domain, "MoW2") == 0);
+    CHECK_EQ(out.sku_cap, laptop::kSkuCap);
+    CHECK_EQ(out.rfcfg, laptop::kRfcfg);
+    CHECK_EQ(out.maxpwr_2ghz, 44);
+    CHECK_EQ(out.maxpwr_5ghz, 40);
+    CHECK_EQ(out.voltage, 2);
+    CHECK_EQ(out.channel_count, 13u);
+    for (u32 i = 0; i < out.channel_count; ++i) {
+        const RadioChannel& channel = out.channels[i];
+        CHECK_EQ(channel.number, static_cast<u8>(i + 1));
+        CHECK(!channel.five_ghz);
+        CHECK_EQ(channel.active, i < 11);
+        CHECK(!channel.radar);
+        CHECK_EQ(channel.max_dbm, 15);
+    }
+    for (u32 number = 1; number <= 13; ++number) {
+        CHECK_EQ(out.maxpwr[number], 15);
+    }
+    CHECK_EQ(out.maxpwr[14], 0);
+    CHECK_EQ(out.maxpwr[36], 0);
+
+    const u8 lo[4] = {1, 34, 100, 134};
+    const u8 hi[4] = {13, 64, 132, 165};
+    const u8 first[4] = {2, 36, 104, 140};
+    const u8 second[4] = {12, 60, 128, 161};
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK_EQ(out.bands[i].lo, lo[i]);
+        CHECK_EQ(out.bands[i].hi, hi[i]);
+        CHECK_EQ(out.bands[i].chans[0].num, first[i]);
+        CHECK_EQ(out.bands[i].chans[1].num, second[i]);
+    }
+    for (u32 i = 4; i < 8; ++i) {
+        CHECK_EQ(out.bands[i].lo, 0);
+    }
+    const auto& sample_a = out.bands[0].chans[0].samples[0][1];
+    CHECK_EQ(sample_a.temp, 0x21);
+    CHECK_EQ(sample_a.gain, 0x1E);
+    CHECK_EQ(sample_a.power, 0x1A);
+    CHECK_EQ(sample_a.pa_det, 7);
+    const auto& sample_b = out.bands[0].chans[0].samples[1][1];
+    CHECK_EQ(sample_b.gain, 0x21);
+    CHECK_EQ(sample_b.pa_det, 6);
+    CHECK_EQ(out.bands[0].chans[0].samples[0][0].pa_det, -24);
+
+    // 36 to 48 active, 52 to 64 and 100 to 140 radar, all at 15 dBm.
+    Eeprom five;
+    CHECK(parse_eeprom(words, kEepromWords, true, five));
+    CHECK_EQ(five.channel_count, 32u);
+    u32 seen = 13;
+    for (u32 number = 15; number <= 200; ++number) {
+        const bool low = number >= 36 && number <= 64 && number % 4 == 0;
+        const bool high = number >= 100 && number <= 140 && number % 4 == 0;
+        CHECK_EQ(five.maxpwr[number], low || high ? 15 : 0);
+        if (!low && !high) {
+            continue;
+        }
+        const RadioChannel& channel = five.channels[seen++];
+        CHECK_EQ(channel.number, static_cast<u8>(number));
+        CHECK(channel.five_ghz);
+        CHECK_EQ(channel.radar, number >= 52);
+        CHECK_EQ(channel.active, number < 52);
+        CHECK_EQ(channel.max_dbm, 15);
+    }
+    CHECK_EQ(seen, 32u);
+}
+
 void refuses_a_short_image() {
     TestImage image = base_image();
     Eeprom out;
@@ -228,6 +308,7 @@ int main() {
     reads_the_5ghz_groups();
     skips_the_40mhz_groups();
     defaults_an_out_of_range_maxpow();
+    reads_the_laptop_image();
     refuses_a_short_image();
     return check::finish("test_iwn4965_eeprom");
 }
