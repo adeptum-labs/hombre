@@ -67,8 +67,11 @@ inline constexpr u32 kFaultText = 256;
 inline constexpr u32 kFailLevel = 10;
 inline constexpr u32 kMaxVars = 1u << 16;  // nodes a walk of pr_LocalVars visits at most
 
+inline constexpr u8 SIGB_DOS = 8;
+
 inline constexpr char kIdString[] = "dos 60.0 (Hombre)\r\n";
 inline constexpr char kProcessName[] = "Hombre Shell";
+inline constexpr char kPrompt[] = "%N.%S> ";
 
 constexpr u32 align4(u32 v) {
     return (v + 3) & ~3u;
@@ -289,6 +292,12 @@ inline void put_bstr(Bus& b, u32 at, const char* s, u32 max) {
     }
     b.w8(at, n);
     b.w8(at + 1 + n, 0);
+}
+
+inline void new_list(Bus& b, u32 list) {
+    b.w32(list + LH_HEAD, list + LH_TAIL);
+    b.w32(list + LH_TAIL, 0);
+    b.w32(list + LH_TAILPRED, list + LH_HEAD);
 }
 
 inline void remove(Bus& b, u32 node) {

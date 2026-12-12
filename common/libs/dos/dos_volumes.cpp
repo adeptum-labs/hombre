@@ -994,4 +994,71 @@ bool DosOps::write_disk(Dos& d, Bus& b, Dos::FileSlot& f, const u8* data, u32 by
     return true;
 }
 
+bool Dos::refresh_overlays(Bus& b) {
+    if (overlays_resolving_ || overlay_count_ == 0 ||
+        (overlays_current_ && overlays_names_seen_ == names_changed_ &&
+         overlays_ram_seen_ == ram_.dir_changes())) {
+        return b.ok();
+    }
+    overlays_resolving_ = true;
+    bool resolved_all = true;
+    for (u32 i = 0; i < overlay_count_; ++i) {
+        overlays_[i].present = false;
+    }
+    for (u32 i = 0; i < overlay_count_; ++i) {
+        Overlay& o = overlays_[i];
+        u8 vol = kVolDf0;
+        char resolved[kMaxPath];
+        u32 error = 0;
+        if (!DosOps::resolve(*this, b, o.dir, vol, resolved, error, 0, 0, true)) {
+            // Only a name that resolved is kept: a failure may have a cause
+            // the counts do not follow.
+            resolved_all = false;
+            continue;
+        }
+        DirEntry entry{};
+        if (DosOps::fs_find(*this, vol, resolved, entry) == 0 && entry.is_dir) {
+            o.present = true;
+            o.volume = vol;
+            copy_cstr(o.path, resolved, kMaxPath);
+        }
+    }
+    overlays_resolving_ = false;
+    overlays_current_ = resolved_all && b.ok();
+    overlays_names_seen_ = names_changed_;
+    overlays_ram_seen_ = ram_.dir_changes();
+    return b.ok();
+}
+
+bool Dos::add_rom_overlay(const char* dir, const RomFile* files, u32 count) {
+    if (dir == nullptr || files == nullptr || overlay_count_ >= kMaxOverlays ||
+        count > kMaxOverlayFiles || length_of(dir) >= kMaxPath) {
+        return false;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        if (files[i].name == nullptr || files[i].name[0] == '\0' ||
+            length_of(files[i].name) > kMaxComponent ||
+            (files[i].data == nullptr && files[i].size != 0)) {
+            return false;
+        }
+    }
+    Overlay& o = overlays_[overlay_count_];
+    o = Overlay{};
+    copy_cstr(o.dir, dir, kMaxPath);
+    o.count = count;
+    for (u32 i = 0; i < count; ++i) {
+        copy_cstr(o.files[i].name, files[i].name, sizeof o.files[i].name);
+        o.files[i].data = files[i].data;
+        o.files[i].size = files[i].size;
+        o.files[i].key = kOverlayKeyBase + overlay_count_ * kMaxOverlayFiles + i;
+    }
+    ++overlay_count_;
+    overlays_current_ = false;
+    if (m_ == nullptr) {
+        return true;
+    }
+    Bus b(*m_);
+    return refresh_overlays(b);
+}
+
 }
