@@ -130,6 +130,16 @@ bool logged(const std::string& line) {
     return false;
 }
 
+u32 times_logged(const std::string& start) {
+    u32 count = 0;
+    for (const std::string& seen : g_lines) {
+        if (seen.compare(0, start.size(), start) == 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 void copy(u8* dst, const u8* src, u32 bytes) {
     for (u32 i = 0; i < bytes; ++i) {
         dst[i] = src[i];
@@ -716,6 +726,34 @@ void unsupported_networks_are_shown_and_not_joined() {
     delete rig;
 }
 
+// A neighbour of the same name with WPA3 alone, while the network wanted is
+// away: said once, and the search goes on until the network is back.
+void an_unsupported_namesake_does_not_end_the_search() {
+    Rig* rig = new Rig;
+    ApSim& namesake = rig->add(ApKind::Wpa3Only, kSsid, kSecondApMac, 11, -40);
+    rig->start();
+    CHECK(rig->station.choose(make_ssid(kSsid), kPassphrase));
+    CHECK(rig->run_until(2000, [rig] { return rig->state() == WifiState::Unsupported; }));
+    const std::string lacks = "wifi: \"hombre-sim\" uses security Hombre lacks";
+    CHECK(logged(lacks));
+    rig->step(30000);
+    CHECK_EQ(rig->state(), WifiState::Unsupported);
+    CHECK_EQ(times_logged(lacks), 1u);
+    // Scans go on, further and further apart.
+    const u32 scans = times_logged("wifi: scan found");
+    CHECK(scans >= 2u);
+    CHECK(scans <= 6u);
+
+    ApSim& own = rig->add(ApKind::Wpa2, kSsid, kApMac, 6, -60);
+    rig->sim.add(own);
+    CHECK(rig->connect_within(120000));
+    CHECK_EQ(namesake.associations(), 0u);
+    CHECK_EQ(own.associations(), 1u);
+    check_uplink(*rig, own, true);
+    CHECK_EQ(times_logged(lacks), 1u);
+    delete rig;
+}
+
 void a_hidden_network_is_found_by_its_name() {
     Rig* rig = new Rig;
     ApSim& ap = rig->add(ApKind::Wpa2, kSsid, kApMac, 6, -45, true);
@@ -911,6 +949,7 @@ int main() {
     unprotected_data_is_dropped_once_keys_are_in_place();
     data_from_another_bssid_is_dropped();
     unsupported_networks_are_shown_and_not_joined();
+    an_unsupported_namesake_does_not_end_the_search();
     a_hidden_network_is_found_by_its_name();
     the_strongest_access_point_is_joined();
     forget_wipes_the_key();

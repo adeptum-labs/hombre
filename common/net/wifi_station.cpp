@@ -212,6 +212,7 @@ void Station::set_enabled(bool on) {
     bad_handshakes_ = 0;
     retry_index_ = 0;
     not_found_logged_ = false;
+    unsupported_logged_ = false;
     if (wanted_.length != 0 && phase_ != Phase::Deriving) {
         enter_searching(0, true);
     }
@@ -308,6 +309,8 @@ void Station::change_network() {
     bad_handshakes_ = 0;
     retry_index_ = 0;
     not_found_logged_ = false;
+    unsupported_ = false;
+    unsupported_logged_ = false;
     force_scan_ = false;
     phase_ = Phase::Idle;
 }
@@ -410,7 +413,6 @@ void Station::poll() {
         [[fallthrough]];
     case Phase::Idle:
     case Phase::Deriving:
-    case Phase::Unsupported:
         if (scan_requested_ && !scanning_) {
             start_scan(false);
         }
@@ -629,6 +631,7 @@ void Station::handle_eapol(const u8* eapol, u32 bytes) {
         bad_handshakes_ = 0;
         retry_index_ = 0;
         not_found_logged_ = false;
+        unsupported_logged_ = false;
         last_ap_frame_us_ = now_us_;
         log(Line().text("wifi: keys in place").finish());
     }
@@ -819,10 +822,10 @@ void Station::finish_scan() {
         return;
     }
     bool unsupported = false;
-    if (best_match(unsupported) != nullptr || unsupported) {
+    if (best_match(unsupported) != nullptr) {
         return;
     }
-    if (!not_found_logged_) {
+    if (!unsupported && !not_found_logged_) {
         not_found_logged_ = true;
         log(Line().text("wifi: ").ssid(wanted_).text(" not found").finish());
     }
@@ -852,10 +855,13 @@ void Station::search() {
         start_join(*match);
         return;
     }
-    if (unsupported) {
-        phase_ = Phase::Unsupported;
+    // A forged beacon, or a neighbour of the same name while the network
+    // wanted is away for a moment, says no more than that: the search goes on
+    // with fewer scans.
+    unsupported_ = unsupported;
+    if (unsupported && !unsupported_logged_) {
+        unsupported_logged_ = true;
         log(Line().text("wifi: ").ssid(wanted_).text(" uses security Hombre lacks").finish());
-        return;
     }
     if (now_us_ >= next_scan_us_) {
         start_scan(true);
@@ -864,6 +870,7 @@ void Station::search() {
 
 void Station::start_join(const Entry& entry) {
     target_ = entry;
+    unsupported_ = false;
     phase_ = Phase::Joining;
     join_step_ = JoinStep::Tune;
     tries_ = 0;
@@ -973,6 +980,7 @@ void Station::associated(u16 aid) {
         phase_ = Phase::Connected;
         retry_index_ = 0;
         not_found_logged_ = false;
+        unsupported_logged_ = false;
         return;
     }
 
@@ -1236,12 +1244,13 @@ void Station::status(WifiStatus& out) const {
         switch (phase_) {
         case Phase::Idle: out.state = WifiState::NoNetwork; break;
         case Phase::Deriving: out.state = WifiState::Deriving; break;
-        case Phase::Searching: out.state = WifiState::Searching; break;
+        case Phase::Searching:
+            out.state = unsupported_ ? WifiState::Unsupported : WifiState::Searching;
+            break;
         case Phase::Joining: out.state = WifiState::Joining; break;
         case Phase::Handshaking: out.state = WifiState::Handshaking; break;
         case Phase::Connected: out.state = WifiState::Connected; break;
         case Phase::WrongPassword: out.state = WifiState::WrongPassword; break;
-        case Phase::Unsupported: out.state = WifiState::Unsupported; break;
         }
     }
 

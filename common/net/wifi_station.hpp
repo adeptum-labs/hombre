@@ -88,7 +88,7 @@ public:
 
 private:
     enum class Phase : u8 {
-        Idle, Deriving, Searching, Joining, Handshaking, Connected, WrongPassword, Unsupported
+        Idle, Deriving, Searching, Joining, Handshaking, Connected, WrongPassword
     };
     enum class JoinStep : u8 { Tune, Tuning, Auth, Assoc };
 
@@ -181,6 +181,10 @@ private:
     u64 search_after_us_ = 0;
     u32 retry_index_ = 0;
     bool not_found_logged_ = false;
+    // Only networks of that name with security Hombre lacks are in sight;
+    // the search goes on, as the one wanted may come back.
+    bool unsupported_ = false;
+    bool unsupported_logged_ = false;
 
     // The network being joined or in use.
     Entry target_{};
