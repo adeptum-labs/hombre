@@ -173,7 +173,7 @@ KMEMFLAGS := -fno-builtin -fno-tree-loop-distribute-patterns
 COMMON_SRC  := $(filter-out common/mem.cpp,$(wildcard common/*.cpp common/libs/*.cpp \
                     common/libs/*/*.cpp \
                     common/hardware/*.cpp common/gfx/g80/*.cpp common/net/*.cpp \
-                    common/crypto/*.cpp))
+                    common/crypto/*.cpp common/devlink/*.cpp))
 COMMON_KOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/%.o)
 COMMON_HOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/host/%.o)
 
@@ -251,6 +251,16 @@ LWIP_KCFLAGS  := -std=c11 -Os -ffreestanding -fno-pic -fno-pie -mno-red-zone -mc
                  -isystem $(shell $(KCC) -print-file-name=include) \
                  -isystem common/net/lwip/kernel $(LWIP_INCLUDES) -MMD -MP
 
+# Monocypher, vendored unmodified, gives the dev link its X25519,
+# ChaCha20-Poly1305 and BLAKE2b. It is freestanding C99 and builds once per
+# target, warning-free.
+MONO_DIR     := third_party/monocypher
+MONO_KOBJ    := $(BUILD)/third_party/monocypher/monocypher.o
+MONO_HOBJ    := $(BUILD)/host/third_party/monocypher/monocypher.o
+MONO_KCFLAGS := -std=c11 -O2 -ffreestanding -fno-pic -fno-pie -mno-red-zone \
+                -mcmodel=kernel -mno-sse -mno-mmx -fno-stack-protector -Wall -Wextra \
+                -Werror -nostdinc -isystem $(shell $(KCC) -print-file-name=include) -MMD -MP
+
 KERNEL_SRC := $(wildcard kernel/*.cpp kernel/g80/*.cpp)
 KERNEL_OBJ := $(KERNEL_SRC:%.cpp=$(BUILD)/%.o) $(BUILD)/kernel/mem.o $(COMMON_KOBJ)
 KERNEL     := $(BUILD)/KERNEL.ELF
@@ -266,7 +276,7 @@ FAULT_TESTS := 1 2 3 4 5
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug \
-        test \
+        test check-devlink-tool check-devlink \
         test-dms iso \
         test-m68k clean
 
@@ -391,11 +401,19 @@ $(LWIP_DIR)/src/include/lwip/init.h:
 	@echo "missing $@: run git submodule update --init" >&2
 	@exit 1
 
+$(MONO_KOBJ): $(MONO_DIR)/monocypher.c $(MONO_DIR)/monocypher.h
+	@mkdir -p $(@D)
+	$(KCC) $(MONO_KCFLAGS) -c $< -o $@
+
+$(MONO_HOBJ): $(MONO_DIR)/monocypher.c $(MONO_DIR)/monocypher.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(HOSTCFLAGS) -c $< -o $@
+
 $(LOADER): $(LOADER_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@
 
-$(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) kernel/linker.ld
-	$(KLD) $(KLDFLAGS) $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) -o $@
+$(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) $(MONO_KOBJ) kernel/linker.ld
+	$(KLD) $(KLDFLAGS) $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) $(MONO_KOBJ) -o $@
 
 # The WiFi firmware is Intel's, shipped unmodified beside its licence.
 FIRMWARE_DIR := firmware/intel
@@ -480,8 +498,9 @@ $$(FAULT$(1)_DIR)/kernel/mem.o: common/mem.cpp
 	@mkdir -p $$(@D)
 	$$(KCXX) $$(KCXXFLAGS) $$(KMEMFLAGS) -c $$< -o $$@
 
-$$(FAULT$(1)_DIR)/KERNEL.ELF: $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) kernel/linker.ld
-	$$(KLD) $$(KLDFLAGS) $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) -o $$@
+$$(FAULT$(1)_DIR)/KERNEL.ELF: $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) $$(MONO_KOBJ) \
+        kernel/linker.ld
+	$$(KLD) $$(KLDFLAGS) $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) $$(MONO_KOBJ) -o $$@
 
 $(BUILD)/hombre-fault$(1).img: $$(LOADER) $$(FAULT$(1)_DIR)/KERNEL.ELF tools/make_image.sh \
         $$(FIRMWARE_OK)
@@ -512,8 +531,8 @@ $$($(1)_DIR)/kernel/mem.o: common/mem.cpp
 	@mkdir -p $$(@D)
 	$$(KCXX) $$(KCXXFLAGS) $$(KMEMFLAGS) -c $$< -o $$@
 
-$$($(1)_DIR)/KERNEL.ELF: $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) kernel/linker.ld
-	$$(KLD) $$(KLDFLAGS) $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) -o $$@
+$$($(1)_DIR)/KERNEL.ELF: $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) $$(MONO_KOBJ) kernel/linker.ld
+	$$(KLD) $$(KLDFLAGS) $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) $$(MONO_KOBJ) -o $$@
 
 $(BUILD)/hombre-$(1).img: $$(LOADER) $$($(1)_DIR)/KERNEL.ELF tools/make_image.sh $$(FIRMWARE_OK)
 	tools/make_image.sh --firmware $$(FIRMWARE_DIR) $$@ $$(LOADER) $$($(1)_DIR)/KERNEL.ELF
@@ -1836,6 +1855,8 @@ HOSTCFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined 
 # nothing of; its objects alone add the include path.
 $(BUILD)/common/net/%.o: KCXXFLAGS += $(LWIP_INCLUDES)
 $(BUILD)/host/common/net/%.o: HOSTCXXFLAGS += $(LWIP_INCLUDES)
+# The dev link drives lwIP's raw API, in every kernel variant.
+%/kernel/devlink.o: KCXXFLAGS += $(LWIP_INCLUDES)
 
 TEST_SRC     := $(wildcard tests/test_*.cpp)
 TEST_BIN     := $(TEST_SRC:tests/%.cpp=$(BUILD)/tests/%)
@@ -1844,9 +1865,9 @@ $(BUILD)/host/common/%.o: common/%.cpp | $(THEME_STAMP)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) -c $< -o $@
 
-$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) | $(THEME_STAMP)
+$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) | $(THEME_STAMP)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 # The patch interface header is C: its check is compiled as C and linked in.
 $(BUILD)/host/tests/abi_c_check.o: tests/abi_c_check.c common/abi/hombre_patch.h
@@ -1854,10 +1875,10 @@ $(BUILD)/host/tests/abi_c_check.o: tests/abi_c_check.c common/abi/hombre_patch.h
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Icommon -c $< -o $@
 
 $(BUILD)/tests/test_patch_abi: tests/test_patch_abi.cpp $(BUILD)/host/tests/abi_c_check.o \
-        $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
+        $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(BUILD)/host/tests/abi_c_check.o $(COMMON_HOBJ) \
-	    $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	    $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 # The proof that a theme is a folder and nothing else: the fixture themes of
 # tests/fixtures/themes (three themes, two pages) join the shipped four in a
@@ -1872,9 +1893,9 @@ THEME_EXTRA_BIN   := $(THEME_EXTRA_TESTS:%=$(BUILD)/tests/%) $(BUILD)/tests/test
 # The fixture test lies outside the tests/test_*.cpp glob: it names the
 # fixture themes, which only the build above has.
 $(BUILD)/tests/test_extra_themes: tests/fixtures/test_extra_themes.cpp $(COMMON_HOBJ) \
-        $(IMAGE_HOBJ) $(LWIP_HOBJ) | $(THEME_STAMP)
+        $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) | $(THEME_STAMP)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 .PHONY: check-theme-extra theme-extra-run
 check-theme-extra:
@@ -1899,8 +1920,48 @@ bench-chipset: | $(THEME_STAMP)
 
 # The test of the test disk needs the disk itself, which it finds through
 # the environment.
-test: check-patching theme-check $(TEST_BIN) $(TEST_DISK)
+test: check-patching theme-check check-devlink-tool $(TEST_BIN) $(TEST_DISK)
 	@for t in $(TEST_BIN); do HOMBRE_TEST_DISK="$(TEST_DISK)" $$t || exit 1; done
+
+# The PC side of the dev link, against the same published vectors as the
+# kernel's.
+check-devlink-tool:
+	python3 -I tests/devlink_tool_test.py
+
+# Pairing and ping over QEMU's user networking: the first boot pairs from
+# the PC, the second proves the key, the on state and the peer stayed on the
+# boot stick.
+DEVLINK_PORT ?= 16510
+DEVLINK_TOOL := python3 -I tools/devlink.py --config $(BUILD)/devlink-pc
+check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
+	rm -f $(BUILD)/devlink-pc/key $(BUILD)/devlink-pc/hosts
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --keys "f12 3 d o" --hmp-after "devlink: on, port 6510" "sendkey p" \
+	    --run-after "devlink: pairing open" \
+	      "$(DEVLINK_TOOL) pair 127.0.0.1:$(DEVLINK_PORT) --name test-pc --yes > $(BUILD)/devlink-pair.out" \
+	    --run-after "devlink: pairing code" \
+	      "for i in {1..100}; do grep -q '^Code: ' $(BUILD)/devlink-pair.out 2>/dev/null && break; sleep 0.1; done; sed -n 's/^Code: //p' $(BUILD)/devlink-pair.out | tr -d ' ' > $(BUILD)/devlink-code-pc.out; sed -n 's/.*devlink: pairing code \([0-9]*\) from.*/\1/p' \$$BOOT_CHECK_LOG | tail -n 1 > $(BUILD)/devlink-code-hombre.out; cmp -s $(BUILD)/devlink-code-pc.out $(BUILD)/devlink-code-hombre.out" \
+	    --hmp-after "devlink: pairing code" "sendkey y" \
+	    --absent "panic:" "devlink: paired with test-pc"
+	grep -q "Paired." $(BUILD)/devlink-pair.out
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/devlink-stick.img
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" "$(DEVLINK_TOOL) ping" \
+	    --absent "panic:" "devlink: test-pc connected from 10.0.2.2"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "$(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > $(BUILD)/devlink-run.out" \
+	    --absent "panic:" "devlink: wrote RAM:version.hunk" \
+	    "m68k: RAM:version.hunk returned 0"
+	grep -q "Hombre test version 1" $(BUILD)/devlink-run.out
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "timeout --preserve-status -s INT 15 $(DEVLINK_TOOL) run C:mousetest > $(BUILD)/devlink-break.out" \
+	    --absent "panic:" "m68k: C:mousetest returned 0"
+	grep -q "mousetest: break" $(BUILD)/devlink-break.out
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.
@@ -1911,15 +1972,15 @@ check-patching:
 
 # Host tools, built like the tests.
 
-$(ADFTOOL): tools/adftool.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
+$(ADFTOOL): tools/adftool.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 MKHDF := $(BUILD)/tools/mkhdf
 
-$(MKHDF): tools/mkhdf.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
+$(MKHDF): tools/mkhdf.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 $(TEST_HDF): $(MKHDF) $(TEST_DISK)
 	$(MKHDF) $@ $(TEST_DISK)
@@ -1947,16 +2008,16 @@ $(USB_STICK16): tools/make_usb_stick.sh $(TEST_DISK) $(TEST_DISK2) $(USB_NOTE)
 
 MKDISK    := $(BUILD)/tools/mkdisk
 
-$(MKDISK): tools/mkdisk.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
+$(MKDISK): tools/mkdisk.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 MKPICDISK := $(BUILD)/tools/mkpicdisk
 
 $(MKPICDISK): tools/mkpicdisk.cpp tests/image_fixtures.hpp $(COMMON_HOBJ) $(IMAGE_HOBJ) \
-        $(LWIP_HOBJ)
+        $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 $(PIC_DISK): $(MKPICDISK)
 	$(MKPICDISK) $@
@@ -2111,6 +2172,7 @@ clean:
 -include $(COMMON_HOBJ:.o=.d)
 -include $(IMAGE_KOBJ:.o=.d) $(IMAGE_HOBJ:.o=.d)
 -include $(LWIP_KOBJ:.o=.d) $(LWIP_HOBJ:.o=.d)
+-include $(MONO_KOBJ:.o=.d) $(MONO_HOBJ:.o=.d)
 
 # The wired network on QEMU's user-mode network: an address by DHCP, a
 # machine without a card, a warm restart, and a manual address typed into the

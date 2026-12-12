@@ -1146,7 +1146,7 @@ u32 Dos::fault(u32 code, char* out, u32 size) const {
 
 void Dos::set_console(u8 console, ConsoleWrite write, ConsoleRead read, ConsoleReady ready,
                       void* ctx) {
-    if (console >= kMaxConsoles) {
+    if (console >= kConsoleSlots) {
         return;
     }
     ConsoleBinding& c = consoles_[console];

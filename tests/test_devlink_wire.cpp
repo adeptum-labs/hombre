@@ -1,0 +1,330 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "check.hpp"
+#include "devlink/wire.hpp"
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace hombre;
+using namespace hombre::devlink;
+
+namespace {
+
+using Bytes = std::vector<u8>;
+
+std::string hex(const u8* data, usize bytes) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (usize i = 0; i < bytes; ++i) {
+        out.push_back(digits[data[i] >> 4]);
+        out.push_back(digits[data[i] & 0x0f]);
+    }
+    return out;
+}
+
+void put_text(Bytes& out, const std::string& text) { out.insert(out.end(), text.begin(), text.end()); }
+
+void put16(Bytes& out, usize value) {
+    out.push_back(static_cast<u8>(value));
+    out.push_back(static_cast<u8>(value >> 8));
+}
+
+void put32(Bytes& out, u32 value) {
+    for (u32 i = 0; i < 4; ++i) {
+        out.push_back(static_cast<u8>(value >> (8 * i)));
+    }
+}
+
+Bytes pair_commit_body(usize name_len) {
+    Bytes body(32, 0xa5);
+    body.push_back(static_cast<u8>(name_len));
+    put_text(body, std::string(name_len, 'n'));
+    return body;
+}
+
+void printable_needs_visible_bytes() {
+    const u8 good[] = {0x20, 'a', 0x7e};
+    CHECK(printable(good, sizeof good));
+    CHECK(!printable(good, 0));
+    const u8 low[] = {'a', 0x1f};
+    CHECK(!printable(low, sizeof low));
+    const u8 high[] = {'a', 0x7f};
+    CHECK(!printable(high, sizeof high));
+}
+
+void pair_commit_takes_names_of_1_to_31_bytes() {
+    u8 commit[32];
+    char name[kMaxName + 1];
+    for (usize n : {usize{1}, usize{31}}) {
+        const Bytes body = pair_commit_body(n);
+        CHECK(parse_pair_commit(body.data(), body.size(), commit, name));
+        CHECK_EQ(std::strlen(name), n);
+        CHECK_EQ(commit[0], 0xa5);
+    }
+    Bytes body = pair_commit_body(7);
+    CHECK(!parse_pair_commit(body.data(), body.size() - 1, commit, name));
+    body.push_back('x');
+    CHECK(!parse_pair_commit(body.data(), body.size(), commit, name));
+    body = pair_commit_body(0);
+    CHECK(!parse_pair_commit(body.data(), body.size(), commit, name));
+    body = pair_commit_body(32);
+    CHECK(!parse_pair_commit(body.data(), body.size(), commit, name));
+    body = pair_commit_body(5);
+    body[35] = 0x01;
+    CHECK(!parse_pair_commit(body.data(), body.size(), commit, name));
+    CHECK(!parse_pair_commit(body.data(), 32, commit, name));
+
+    // The plaintext vector: commit, then "test-pc".
+    const char* vector = "a834a82f0fc21c0779585fbf303d1a5296a35b8a70771f7253f3fdbc1a2173cb07746573742d7063";
+    Bytes v;
+    for (usize i = 0; vector[i] != 0; i += 2) {
+        v.push_back(static_cast<u8>(std::stoi(std::string(vector + i, 2), nullptr, 16)));
+    }
+    CHECK(parse_pair_commit(v.data(), v.size(), commit, name));
+    CHECK(std::string(name) == "test-pc");
+    CHECK(hex(commit, 32) == "a834a82f0fc21c0779585fbf303d1a5296a35b8a70771f7253f3fdbc1a2173cb");
+}
+
+Bytes send_begin_body(u8 kind, u32 size, const std::string& path) {
+    Bytes body{kind};
+    put32(body, size);
+    put16(body, path.size());
+    put_text(body, path);
+    return body;
+}
+
+void send_begin_checks_kind_size_and_path() {
+    SendBegin out;
+    Bytes body = send_begin_body(0, 1234, "RAM:hello");
+    CHECK(parse_send_begin(body.data(), body.size(), out));
+    CHECK(out.kind == SendKind::File);
+    CHECK_EQ(out.bytes, 1234u);
+    CHECK(std::string(out.path) == "RAM:hello");
+
+    body = send_begin_body(1, kTransferMax, "");
+    CHECK(parse_send_begin(body.data(), body.size(), out));
+    CHECK(out.kind == SendKind::Kernel);
+    CHECK_EQ(out.path[0], '\0');
+
+    body = send_begin_body(0, 1, std::string(255, 'p'));
+    CHECK(parse_send_begin(body.data(), body.size(), out));
+    CHECK_EQ(std::strlen(out.path), 255u);
+
+    body = send_begin_body(0, 10, "RAM:x");
+    CHECK(!parse_send_begin(body.data(), body.size() - 1, out));
+    Bytes longer = body;
+    longer.push_back('y');
+    CHECK(!parse_send_begin(longer.data(), longer.size(), out));
+    CHECK(!parse_send_begin(body.data(), 6, out));
+
+    body = send_begin_body(0, 1, std::string(256, 'p'));
+    CHECK(!parse_send_begin(body.data(), body.size(), out));
+    body = send_begin_body(0, 1, "");
+    CHECK(!parse_send_begin(body.data(), body.size(), out));
+    body = send_begin_body(1, 1, "x");
+    CHECK(!parse_send_begin(body.data(), body.size(), out));
+    body = send_begin_body(2, 1, "");
+    CHECK(!parse_send_begin(body.data(), body.size(), out));
+    body = send_begin_body(0, 0, "RAM:x");
+    CHECK(!parse_send_begin(body.data(), body.size(), out));
+    body = send_begin_body(1, kTransferMax + 1, "");
+    CHECK(!parse_send_begin(body.data(), body.size(), out));
+    body = send_begin_body(0, 1, "RAM:\x7f");
+    CHECK(!parse_send_begin(body.data(), body.size(), out));
+}
+
+Bytes run_body(const std::string& path, const std::string& args) {
+    Bytes body;
+    put16(body, path.size());
+    put_text(body, path);
+    put16(body, args.size());
+    put_text(body, args);
+    return body;
+}
+
+void run_checks_path_and_args() {
+    Run out;
+    Bytes body = run_body("RAM:hello", "-v 1");
+    CHECK(parse_run(body.data(), body.size(), out));
+    CHECK(std::string(out.path) == "RAM:hello");
+    CHECK(std::string(out.args) == "-v 1");
+
+    body = run_body("C:Dir", "");
+    CHECK(parse_run(body.data(), body.size(), out));
+    CHECK_EQ(out.args[0], '\0');
+
+    body = run_body(std::string(255, 'p'), std::string(511, 'a'));
+    CHECK(parse_run(body.data(), body.size(), out));
+    CHECK_EQ(std::strlen(out.path), 255u);
+    CHECK_EQ(std::strlen(out.args), 511u);
+
+    body = run_body("C:Dir", "x");
+    CHECK(!parse_run(body.data(), body.size() - 1, out));
+    Bytes longer = body;
+    longer.push_back('y');
+    CHECK(!parse_run(longer.data(), longer.size(), out));
+    CHECK(!parse_run(body.data(), 1, out));
+    CHECK(!parse_run(body.data(), 3, out));
+
+    body = run_body("", "x");
+    CHECK(!parse_run(body.data(), body.size(), out));
+    body = run_body(std::string(256, 'p'), "");
+    CHECK(!parse_run(body.data(), body.size(), out));
+    body = run_body("C:Dir", std::string(512, 'a'));
+    CHECK(!parse_run(body.data(), body.size(), out));
+    body = run_body("C:\tDir", "");
+    CHECK(!parse_run(body.data(), body.size(), out));
+    body = run_body("C:Dir", "a\nb");
+    CHECK(!parse_run(body.data(), body.size(), out));
+}
+
+void choices_are_one_byte_in_range() {
+    u8 out = 9;
+    const u8 values[] = {0, 1, 2, 3};
+    CHECK(parse_u8_choice(values, 1, 1, out));
+    CHECK_EQ(out, 0);
+    CHECK(parse_u8_choice(values + 1, 1, 1, out));
+    CHECK_EQ(out, 1);
+    CHECK(!parse_u8_choice(values + 2, 1, 1, out));
+    CHECK(parse_u8_choice(values + 2, 1, 2, out));
+    CHECK_EQ(out, 2);
+    CHECK(!parse_u8_choice(values + 3, 1, 2, out));
+    CHECK(!parse_u8_choice(values, 0, 2, out));
+    CHECK(!parse_u8_choice(values, 2, 2, out));
+}
+
+void ping_is_four_bytes() {
+    const u8 body[] = {0x78, 0x56, 0x34, 0x12, 0};
+    u32 token = 0;
+    CHECK(parse_ping(body, 4, token));
+    CHECK_EQ(token, 0x12345678u);
+    CHECK(!parse_ping(body, 3, token));
+    CHECK(!parse_ping(body, 5, token));
+    CHECK(!parse_ping(body, 0, token));
+}
+
+void welcome_matches_the_vector() {
+    u8 out[64];
+    const usize n = encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre");
+    CHECK(hex(out, n) == "80000100b8574f004d3c2b1a06486f6d627265");
+    CHECK_EQ(encode_welcome(out, n - 1, 0, 5199800, 0x1a2b3c4d, "Hombre"), 0u);
+    CHECK_EQ(encode_welcome(out, sizeof out, 1, 0, 0, std::string(32, 'n').c_str()), 0u);
+    CHECK_EQ(encode_welcome(out, sizeof out, 1, 0, 0, "bad\x01"), 0u);
+    CHECK(hex(out, encode_welcome(out, sizeof out, 1, 0, 0, "")) == "800101000000000000000000" "00");
+}
+
+void replies_have_their_layouts() {
+    u8 out[256];
+    CHECK(hex(out, encode_done(out, sizeof out, MsgType::SendBegin, 0x01020304)) == "852004030201");
+    CHECK_EQ(encode_done(out, 5, MsgType::SendBegin, 0), 0u);
+    CHECK(hex(out, encode_pong(out, sizeof out, 0xdeadbeef)) == "84efbeadde");
+    CHECK_EQ(encode_pong(out, 4, 1), 0u);
+    CHECK(hex(out, encode_lost(out, sizeof out, 1, 70000)) == "930170110100");
+    CHECK(hex(out, encode_pair_result(out, sizeof out, true)) == "8201");
+    CHECK(hex(out, encode_pair_result(out, sizeof out, false)) == "8200");
+    CHECK_EQ(encode_pair_result(out, 1, true), 0u);
+
+    u8 nonce[32];
+    std::memset(nonce, 0x22, sizeof nonce);
+    const usize n = encode_pair_nonce(out, sizeof out, nonce);
+    CHECK_EQ(n, 33u);
+    CHECK(hex(out, n) == "81" + std::string(64, '2'));
+    CHECK_EQ(encode_pair_nonce(out, 32, nonce), 0u);
+}
+
+void failed_and_exit_clip_and_clean_their_text() {
+    u8 out[256];
+    CHECK(hex(out, encode_failed(out, sizeof out, MsgType::Run, "busy")) == "863004" "00" "62757379");
+    usize n = encode_failed(out, sizeof out, MsgType::Save, "a\tb\x80");
+    CHECK(hex(out, n) == "865104" "00" "613f623f");
+    n = encode_failed(out, sizeof out, MsgType::Run, std::string(300, 'x').c_str());
+    CHECK_EQ(n, 4 + kMaxText);
+    CHECK_EQ(out[2] | out[3] << 8, static_cast<int>(kMaxText));
+    CHECK_EQ(encode_failed(out, 3 + kMaxText, MsgType::Run, "x"), 0u);
+
+    n = encode_exit(out, sizeof out, 20, 0, "");
+    CHECK(hex(out, n) == "911400000000" "0000");
+    n = encode_exit(out, sizeof out, 0xffffffff, 1, "no\nfile");
+    CHECK(hex(out, n) == "91ffffffff01" "0700" "6e6f3f66696c65");
+    n = encode_exit(out, sizeof out, 0, 2, std::string(250, 'y').c_str());
+    CHECK_EQ(n, 8 + kMaxText);
+    CHECK_EQ(encode_exit(out, 7 + kMaxText, 0, 0, ""), 0u);
+}
+
+void discovery_asks_and_answers() {
+    Bytes ask{'H', 'O', 'M', 'B', 'R', 'E', '?', 0};
+    put32(ask, 1);
+    CHECK(parse_discover_ask(ask.data(), ask.size()));
+    CHECK(!parse_discover_ask(ask.data(), ask.size() - 1));
+    Bytes longer = ask;
+    longer.push_back(0);
+    CHECK(!parse_discover_ask(longer.data(), longer.size()));
+    Bytes later = ask;
+    later[8] = 7;
+    CHECK(parse_discover_ask(later.data(), later.size()));
+    Bytes zero = ask;
+    zero[8] = 0;
+    CHECK(!parse_discover_ask(zero.data(), zero.size()));
+    Bytes other = ask;
+    other[6] = '!';
+    CHECK(!parse_discover_ask(other.data(), other.size()));
+
+    u8 key[kKeyBytes];
+    for (u32 i = 0; i < kKeyBytes; ++i) {
+        key[i] = static_cast<u8>(i);
+    }
+    u8 answer[kDiscoverAnswerBytes];
+    CHECK_EQ(encode_discover_answer(answer, kPort, true, key), 48u);
+    CHECK(hex(answer, 16) == "484f4d4252452100" "01000000" "6e19" "0100");
+    CHECK(hex(answer + 16, 32) == hex(key, 32));
+    encode_discover_answer(answer, kPort, false, key);
+    CHECK_EQ(answer[14], 0);
+}
+
+void limits_are_as_the_protocol_states() {
+    CHECK_EQ(kPort, 6510);
+    CHECK_EQ(kMaxPlain, 16384u);
+    CHECK_EQ(kMaxFrame, 16400u);
+    CHECK_EQ(kMaxData, 16383u);
+    CHECK_EQ(kTransferMax, 12u * 1024 * 1024);
+}
+
+}
+
+int main() {
+    printable_needs_visible_bytes();
+    pair_commit_takes_names_of_1_to_31_bytes();
+    send_begin_checks_kind_size_and_path();
+    run_checks_path_and_args();
+    choices_are_one_byte_in_range();
+    ping_is_four_bytes();
+    welcome_matches_the_vector();
+    replies_have_their_layouts();
+    failed_and_exit_clip_and_clean_their_text();
+    discovery_asks_and_answers();
+    limits_are_as_the_protocol_states();
+    return check::finish("test_devlink_wire");
+}

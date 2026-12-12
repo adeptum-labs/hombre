@@ -25,6 +25,7 @@
 
 #include "crypto/pbkdf2.hpp"
 #include "crypto/wipe.hpp"
+#include "devlink/pairing.hpp"
 #include "format.hpp"
 #include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
@@ -123,7 +124,7 @@ class NetworkPage {
 public:
     enum class Key : u8 { Up, Down, Tab, Enter, Escape, Backspace, Character };
     enum class Result : u8 { None, Leave };
-    enum class Panel : u8 { Main, Networks, Address };
+    enum class Panel : u8 { Main, Networks, Address, DevLink };
     enum class Step : u8 { List, Name, Password };
 
     void reset();
@@ -143,6 +144,7 @@ private:
     static constexpr u32 kApplyFocus = kFieldCount;
     static constexpr u32 kPasswordFocusCount = 4;
     static constexpr u32 kPasswordShownBytes = 34;
+    static constexpr u32 kPeerRows = 4;
     static constexpr i32 kFieldTop = 93;
     static constexpr i32 kFieldPitch = 18;
 
@@ -180,6 +182,14 @@ private:
     static constexpr Rect kCancelBox{548, 294, 613, 311};
     static constexpr Rect kForgetBox{26, 318, 160, 335};
     static constexpr Rect kNetworksWarningBox{170, 322, 613, 331};
+    static constexpr Rect kDevLinkGroupBox{18, 31, 621, 348};
+    static constexpr Rect kDevLinkToggleBox{26, 45, 89, 62};
+    static constexpr Rect kDevLinkStatusBox{98, 49, 613, 58};
+    static constexpr Rect kDevLinkIdentityBox{26, 70, 613, 79};
+    static constexpr Rect kDevLinkHeaderBox{26, 90, 613, 99};
+    static constexpr Rect kDevLinkPairingBox{26, 160, 613, 169};
+    static constexpr Rect kDevLinkPairCodeBox{26, 172, 613, 181};
+    static constexpr Rect kDevLinkEventBox{26, 196, 613, 205};
     static constexpr const char* kFieldLabels[kFieldCount] = {"IP address", "Netmask", "Gateway",
                                                               "DNS"};
     static constexpr const char* kUnsupportedWarning =
@@ -207,6 +217,11 @@ private:
         return Rect{26, y, 613, y + 10};
     }
 
+    static constexpr Rect devlink_row_box(u32 row) {
+        const i32 y = 102 + static_cast<i32>(row) * 12;
+        return Rect{26, y, 613, y + 8};
+    }
+
     static char lower(char c) {
         return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
     }
@@ -215,6 +230,7 @@ private:
     static const char* state_text(const MonitorSnapshot& snapshot);
     static const char* security_text(net::wifi::Security security);
     static u32 network_count(const MonitorSnapshot& snapshot);
+    static u32 devlink_row_count(const MonitorSnapshot& snapshot);
     static bool wifi_unavailable(const MonitorSnapshot& snapshot);
     static bool wifi_can_choose(const MonitorSnapshot& snapshot);
     static u32 first_bad_field(const net::IfaceSettings& settings);
@@ -227,6 +243,7 @@ private:
     void add_main(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_address(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_networks(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void add_devlink(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_toggle(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_status(MonitorView& view, const MonitorSnapshot& snapshot) const;
     void add_field(MonitorView& view, u32 field, const MonitorSnapshot& snapshot) const;
@@ -249,6 +266,8 @@ private:
     void toggle_wifi(const MonitorSnapshot& snapshot, MonitorRequest& request);
     void pick_wifi_mode(const MonitorSnapshot& snapshot, MonitorRequest& request);
     Result key_off(Key key, char ch, const MonitorSnapshot& snapshot, MonitorRequest& request);
+    Result key_devlink(Key key, char ch, const MonitorSnapshot& snapshot,
+                       MonitorRequest& request);
     Result key_address(Key key, char ch, MonitorRequest& request);
     Result key_networks(Key key, char ch, const MonitorSnapshot& snapshot,
                         MonitorRequest& request);
@@ -259,6 +278,7 @@ private:
     void open_networks(const MonitorSnapshot& snapshot, MonitorRequest& request);
     void rescan(MonitorRequest& request);
     void move_row(i32 delta, const MonitorSnapshot& snapshot);
+    void move_devlink_row(i32 delta, const MonitorSnapshot& snapshot);
     void pick(u32 index, const MonitorSnapshot& snapshot, MonitorRequest& request);
     void to_name();
     void to_password();
@@ -455,6 +475,11 @@ inline const char* NetworkPage::security_text(net::wifi::Security security) {
 inline u32 NetworkPage::network_count(const MonitorSnapshot& snapshot) {
     const u32 count = snapshot.network.network_count;
     return count < net::wifi::kMaxScanEntries ? count : net::wifi::kMaxScanEntries;
+}
+
+inline u32 NetworkPage::devlink_row_count(const MonitorSnapshot& snapshot) {
+    const u32 count = snapshot.network.devlink.peer_count;
+    return count < kPeerRows ? count : kPeerRows;
 }
 
 inline bool NetworkPage::other_chosen(const MonitorSnapshot& snapshot) const {
@@ -719,8 +744,7 @@ inline void NetworkPage::add_main(MonitorView& view, const MonitorSnapshot& snap
     }
     add_wifi(view, snapshot);
     network_page_detail::add_text(
-        view, kHelpBox,
-        "o, a: wired on/off, address. w, i: WiFi on/off, address. n: networks.", false);
+        view, kHelpBox, "o a: wired, w i: WiFi, n: networks, d: dev link.", false);
     network_page_detail::add_text(
         view, kKeysBox, "Tab steps through the fields, Enter applies, Esc goes back.", false);
     network_page_detail::add_text(view, kLogBox, "l saves the log to the boot stick.", false);
@@ -852,11 +876,93 @@ inline void NetworkPage::add_networks(MonitorView& view,
         view, kKeysBox, "Tab steps through the fields, Enter joins, Esc goes back.", false);
 }
 
+inline void NetworkPage::add_devlink(MonitorView& view,
+                                     const MonitorSnapshot& snapshot) const {
+    const devlink::DevLinkStatus& status = snapshot.network.devlink;
+    network_page_detail::add_group(view, kDevLinkGroupBox, "DEV LINK");
+    if (MonitorPart* part = network_page_detail::add_part(view, MonitorPartKind::Button,
+                                                          kDevLinkToggleBox)) {
+        network_page_detail::copy_into(part->text, status.on ? "On" : "Off");
+    }
+    {
+        network_page_detail::Text text;
+        if (!status.on) {
+            text.add("Off.");
+        } else if (status.port_busy) {
+            text.add("Port 6510 in use.");
+        } else if (!status.ready) {
+            text.add("Waiting for a key...");
+        } else if (status.connected) {
+            char address[16];
+            net::format_ip4(status.peer_addr, address, sizeof address);
+            text.add("Connected: ");
+            text.add(status.peer_name);
+            text.add(" (");
+            text.add(address);
+            text.add(")");
+        } else {
+            text.add("On, port 6510. Not connected.");
+        }
+        network_page_detail::add_text(view, kDevLinkStatusBox, text.text, false);
+    }
+    {
+        char fingerprint[20];
+        devlink::format_fingerprint(status.fingerprint, fingerprint);
+        network_page_detail::Text text;
+        text.add("This machine: ");
+        text.add(fingerprint);
+        network_page_detail::add_text(view, kDevLinkIdentityBox, text.text, false);
+    }
+    network_page_detail::add_text(view, kDevLinkHeaderBox, "Paired PCs", false);
+    const u32 rows = devlink_row_count(snapshot);
+    for (u32 row = 0; row < rows; ++row) {
+        if (MonitorPart* part = network_page_detail::add_part(
+                view, MonitorPartKind::Row, devlink_row_box(row))) {
+            part->selected = row_ == row;
+            char fingerprint[20];
+            devlink::format_fingerprint(status.peer_fps[row], fingerprint);
+            network_page_detail::Text text;
+            text.add(status.peer_names[row]);
+            text.add("   ");
+            text.add(fingerprint);
+            network_page_detail::copy_into(part->text, text.text);
+        }
+    }
+    if (status.pairing_open) {
+        network_page_detail::add_text(view, kDevLinkPairingBox,
+                                      "Pairing open: run devlink.py pair on the PC.", false);
+    }
+    if (status.pairing_asks) {
+        char code[8];
+        devlink::format_code(status.pairing_code, code);
+        network_page_detail::Text text;
+        text.add("Code ");
+        text.add(code);
+        text.add(" from ");
+        text.add(status.pairing_name);
+        text.add(". Same on the PC? y/n");
+        network_page_detail::add_text(view, kDevLinkPairCodeBox, text.text, true);
+    }
+    if (status.not_saved) {
+        network_page_detail::add_text(view, kDevLinkEventBox,
+                                      "Not saved to the boot stick; trying again.", true);
+    } else {
+        network_page_detail::add_text(view, kDevLinkEventBox, status.last_event, false);
+    }
+    network_page_detail::add_text(
+        view, kHelpBox, "o: on/off. p: pair a PC. Up, Down, r: remove a PC. Esc goes back.",
+        false);
+    network_page_detail::add_text(
+        view, kKeysBox, "The link takes programs and kernels only from paired PCs.", false);
+}
+
 inline void NetworkPage::layout(MonitorView& view, const MonitorSnapshot& snapshot) const {
     if (panel_ == Panel::Networks) {
         add_networks(view, snapshot);
     } else if (panel_ == Panel::Address) {
         add_address(view, snapshot);
+    } else if (panel_ == Panel::DevLink) {
+        add_devlink(view, snapshot);
     } else {
         add_main(view, snapshot);
     }
@@ -1031,6 +1137,10 @@ inline NetworkPage::Result NetworkPage::key_off(Key key, char ch,
         pick_wifi_mode(snapshot, request);
     } else if (lower(ch) == 'n') {
         open_networks(snapshot, request);
+    } else if (lower(ch) == 'd') {
+        panel_ = Panel::DevLink;
+        row_ = 0;
+        warning_ = nullptr;
     } else if (lower(ch) == 'l') {
         request.op = MonitorOp::SaveLog;
     }
@@ -1039,6 +1149,9 @@ inline NetworkPage::Result NetworkPage::key_off(Key key, char ch,
 
 inline NetworkPage::Result NetworkPage::key(Key key, char ch, const MonitorSnapshot& snapshot,
                                             MonitorRequest& request) {
+    if (panel_ == Panel::DevLink) {
+        return key_devlink(key, ch, snapshot, request);
+    }
     if (panel_ == Panel::Networks) {
         return key_networks(key, ch, snapshot, request);
     }
@@ -1046,6 +1159,45 @@ inline NetworkPage::Result NetworkPage::key(Key key, char ch, const MonitorSnaps
         return key_address(key, ch, request);
     }
     return key_off(key, ch, snapshot, request);
+}
+
+inline NetworkPage::Result NetworkPage::key_devlink(Key key, char ch,
+                                                    const MonitorSnapshot& snapshot,
+                                                    MonitorRequest& request) {
+    const devlink::DevLinkStatus& status = snapshot.network.devlink;
+    switch (key) {
+    case Key::Escape:
+        panel_ = Panel::Main;
+        return Result::None;
+    case Key::Up:
+        move_devlink_row(-1, snapshot);
+        return Result::None;
+    case Key::Down:
+        move_devlink_row(1, snapshot);
+        return Result::None;
+    case Key::Character:
+        break;
+    default:
+        return Result::None;
+    }
+    if (lower(ch) == 'o') {
+        request.op = MonitorOp::DevLinkSet;
+        request.slot = status.on ? 0 : 1;
+    } else if (lower(ch) == 'p') {
+        if (status.on && status.ready) {
+            request.op = MonitorOp::DevLinkPair;
+        }
+    } else if (status.pairing_asks && lower(ch) == 'y') {
+        request.op = MonitorOp::DevLinkAnswer;
+        request.slot = 1;
+    } else if (status.pairing_asks && lower(ch) == 'n') {
+        request.op = MonitorOp::DevLinkAnswer;
+        request.slot = 0;
+    } else if (lower(ch) == 'r' && row_ < devlink_row_count(snapshot)) {
+        request.op = MonitorOp::DevLinkForget;
+        request.slot = status.peer_slots[row_];
+    }
+    return Result::None;
 }
 
 inline NetworkPage::Result NetworkPage::key_address(Key key, char ch, MonitorRequest& request) {
@@ -1247,6 +1399,20 @@ inline void NetworkPage::move_row(i32 delta, const MonitorSnapshot& snapshot) {
         ++row_;
     }
     warning_ = nullptr;
+}
+
+inline void NetworkPage::move_devlink_row(i32 delta, const MonitorSnapshot& snapshot) {
+    const u32 count = devlink_row_count(snapshot);
+    if (row_ >= count) {
+        row_ = 0;
+    }
+    if (delta < 0) {
+        if (row_ > 0) {
+            --row_;
+        }
+    } else if (row_ + 1 < count) {
+        ++row_;
+    }
 }
 
 inline void NetworkPage::pick(u32 index, const MonitorSnapshot& snapshot,

@@ -24,6 +24,7 @@
 #pragma once
 
 #include "chipset_stats.hpp"
+#include "devlink/link_status.hpp"
 #include "format.hpp"
 #include "net/net_types.hpp"
 #include "net/wifi_types.hpp"
@@ -128,6 +129,8 @@ struct MonitorNetwork {
     net::wifi::ScanEntry networks[net::wifi::kMaxScanEntries]{};
     u32 network_count = 0;
     char wifi_lines[3][80]{};  // the last WiFi log lines, oldest first
+
+    devlink::DevLinkStatus devlink{};
 };
 
 struct MonitorSnapshot {

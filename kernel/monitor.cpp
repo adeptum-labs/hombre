@@ -504,9 +504,28 @@ void set_theme_now(MonitorTheme theme, bool tell_host) {
     }
 }
 
+bool is_devlink_request(MonitorOp op) {
+    return op == MonitorOp::DevLinkSet || op == MonitorOp::DevLinkPair ||
+           op == MonitorOp::DevLinkAnswer || op == MonitorOp::DevLinkForget;
+}
+
 bool is_network_request(MonitorOp op) {
     return op == MonitorOp::SetNetwork || op == MonitorOp::JoinWifi ||
-           op == MonitorOp::ForgetWifi || op == MonitorOp::ScanWifi;
+           op == MonitorOp::ForgetWifi || op == MonitorOp::ScanWifi || is_devlink_request(op);
+}
+
+void add_devlink_request(LogLine& line, const MonitorRequest& request) {
+    line.add("monitor: devlink ");
+    if (request.op == MonitorOp::DevLinkSet) {
+        line.add(request.slot != 0 ? "on" : "off");
+    } else if (request.op == MonitorOp::DevLinkPair) {
+        line.add("pair");
+    } else if (request.op == MonitorOp::DevLinkAnswer) {
+        line.add(request.slot != 0 ? "yes" : "no");
+    } else {
+        line.add("remove ");
+        line.add_dec(request.slot);
+    }
 }
 
 // Logs what the Network tab asked for, never the passphrase.
@@ -525,6 +544,8 @@ void log_network_request(const MonitorRequest& request) {
         line.add('"');
     } else if (request.op == MonitorOp::ForgetWifi) {
         line.add("monitor: wifi forget");
+    } else if (is_devlink_request(request.op)) {
+        add_devlink_request(line, request);
     } else {
         line.add("monitor: wifi search");
     }

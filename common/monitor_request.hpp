@@ -55,10 +55,18 @@ enum class MonitorOp : u8 {
     ForgetWifi,
     ScanWifi,
     SaveLog,
+    // The dev link's panel: on (slot 1) or off (slot 0), open pairing, the
+    // answer to a pairing code (slot 1 yes, 0 no), and remove the paired PC
+    // in the given slot.
+    DevLinkSet,
+    DevLinkPair,
+    DevLinkAnswer,
+    DevLinkForget,
 };
 
 struct MonitorRequest {
     MonitorOp op = MonitorOp::None;
+    // A task's slot, or the dev link's value (see MonitorOp).
     u32 slot = 0;
     u32 task_addr = 0;
     u32 drive = 0;

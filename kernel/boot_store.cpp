@@ -27,6 +27,7 @@
 
 #include "../common/block_cache.hpp"
 #include "../common/crypto/wipe.hpp"
+#include "../common/devlink/link_settings.hpp"
 #include "../common/fat_volumes.hpp"
 #include "../common/fat_writer.hpp"
 #include "../common/serial.hpp"
@@ -42,9 +43,20 @@ constexpr u64 kPageBytes = 4096;
 constexpr char kLogName[] = "HOMBRE.LOG";
 constexpr u32 kLogBytes = 65536;
 constexpr char kLogEnd[] = "\n-- end --\n";
-// Settings whose old value no slot may keep once a save drops it.
-constexpr const char* kSecretKeys[] = {"wifi.psk"};
-constexpr u32 kSecretKeyCount = sizeof kSecretKeys / sizeof kSecretKeys[0];
+// Settings whose old value no slot may keep once a save drops it. The dev
+// link's come from the code that writes them.
+constexpr u32 kSecretKeyCount = 1 + devlink::kSensitiveSettingCount;
+struct SecretKeys {
+    const char* names[kSecretKeyCount];
+};
+constexpr SecretKeys kSecretKeys = [] {
+    SecretKeys keys{};
+    keys.names[0] = "wifi.psk";
+    for (u32 i = 0; i < devlink::kSensitiveSettingCount; ++i) {
+        keys.names[1 + i] = devlink::kSensitiveSettings[i];
+    }
+    return keys;
+}();
 
 // What a save works with, in pages of its own: too big for a stack and of no
 // use on a machine without a boot stick.
@@ -210,7 +222,7 @@ bool boot_store_save(const settings::Text& text) {
     }
     const settings::Choice choice = settings::choose(buffers->file, buffers->stored);
     const settings::SavePlan plan =
-        settings::plan_save(choice, buffers->stored, text, kSecretKeys, kSecretKeyCount);
+        settings::plan_save(choice, buffers->stored, text, kSecretKeys.names, kSecretKeyCount);
     for (u32 i = 0; i < plan.count; ++i) {
         if (!settings::encode_slot(text, plan.sequence[i], buffers->slot)) {
             return save_failed("the settings are too long");

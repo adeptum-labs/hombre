@@ -1,0 +1,880 @@
+#!/usr/bin/env python3
+# The Hombre Operating System.
+# Copyright © 2026 Adam Waldenberg and Adeptum AB.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# Website: https://www.adeptum.se
+# Contact: info@adeptum.se
+"""The PC side of Hombre's dev link.
+
+The PC connects to Hombre on TCP port 6510 and runs Noise XX
+(Noise_XX_25519_ChaChaPoly_BLAKE2b) as the initiator. Every frame is a
+2-byte big-endian length and one Noise message; after the handshake each
+message holds one plaintext: a type byte, then the body.
+"""
+import argparse
+import hashlib
+import hmac
+import os
+import signal
+import socket
+import struct
+import sys
+import time
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+PORT = 6510
+VERSION = 1
+PROLOGUE = b"HOMBRE-DEVLINK/1"
+MAX_PLAIN = 16384
+MAX_FRAME = MAX_PLAIN + 16
+MAX_DATA = MAX_PLAIN - 1
+MAX_TRANSFER = 12 << 20
+MAX_NAME = 31
+MAX_PATH = 255
+MAX_ARGS = 511
+
+PAIR_COMMIT = 0x01
+PAIR_REVEAL = 0x02
+PING = 0x10
+SEND_BEGIN = 0x20
+SEND_DATA = 0x21
+RUN = 0x30
+BREAK = 0x31
+LOG = 0x40
+BOOT = 0x50
+SAVE = 0x51
+REBOOT = 0x52
+WELCOME = 0x80
+PAIR_NONCE = 0x81
+PAIR_RESULT = 0x82
+REFUSED = 0x83
+PONG = 0x84
+DONE = 0x85
+FAILED = 0x86
+OUTPUT = 0x90
+EXIT = 0x91
+LOG_TEXT = 0x92
+LOST = 0x93
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_CONNECT = 2
+EXIT_PROTOCOL = 3
+
+PROTOCOL = b"Noise_XX_25519_ChaChaPoly_BLAKE2b"
+HASHLEN = 64
+COMMIT_DOMAIN = b"HOMBRE-PAIR-COMMIT"
+CODE_DOMAIN = b"HOMBRE-PAIR-CODE"
+# How long Hombre waits for the owner to answer a pairing code.
+PAIR_ANSWER_SECONDS = 120
+# How long writing a sent file to the boot stick may take.
+FILE_WRITE_SECONDS = 60
+# How long the tool waits before asking again while dos has not started.
+RETRY_SECONDS = 1.0
+# While waiting: how often the tool looks for Ctrl+C, and how long silence
+# lasts before it sends a PING.
+WAIT_SLICE = 0.25
+PING_SECONDS = 10.0
+# os.open is in text mode by default on Windows; the wrappers translate.
+O_BINARY = getattr(os, "O_BINARY", 0)
+
+
+def blake2b(data):
+    """BLAKE2b with its full 64-byte digest."""
+    return hashlib.blake2b(data).digest()
+
+
+def hkdf2(ck, ikm):
+    """Noise's HKDF over HMAC-BLAKE2b, with two outputs."""
+    temp = hmac.new(ck, ikm, hashlib.blake2b).digest()
+    out1 = hmac.new(temp, b"\x01", hashlib.blake2b).digest()
+    return out1, hmac.new(temp, out1 + b"\x02", hashlib.blake2b).digest()
+
+
+def raw_pub(priv):
+    """The 32 raw bytes of an X25519 private key's public key."""
+    return priv.public_key().public_bytes(serialization.Encoding.Raw,
+                                          serialization.PublicFormat.Raw)
+
+
+def dh(priv, pub):
+    """X25519; cryptography raises ValueError on an all-zero result."""
+    return priv.exchange(X25519PublicKey.from_public_bytes(pub))
+
+
+class Cipher:
+    """One direction's ChaCha20-Poly1305 key and nonce counter."""
+
+    def __init__(self, k=None):
+        self.k, self.n = k, 0
+
+    def enc(self, ad, p):
+        if self.k is None:
+            return p
+        nonce = b"\x00" * 4 + struct.pack("<Q", self.n)
+        self.n += 1
+        return ChaCha20Poly1305(self.k).encrypt(nonce, p, ad)
+
+    def dec(self, ad, c):
+        if self.k is None:
+            return c
+        nonce = b"\x00" * 4 + struct.pack("<Q", self.n)
+        p = ChaCha20Poly1305(self.k).decrypt(nonce, c, ad)   # raises InvalidTag
+        self.n += 1
+        return p
+
+
+class Initiator:
+    """Noise XX as the initiator."""
+
+    def __init__(self, s, e, prologue):
+        self.s, self.e = s, e
+        self.h = PROTOCOL + b"\x00" * (HASHLEN - len(PROTOCOL))
+        self.ck = self.h
+        self.c = Cipher()
+        self.mix_hash(prologue)
+        self.re = self.rs = None
+
+    def mix_hash(self, data):
+        self.h = blake2b(self.h + data)
+
+    def mix_key(self, ikm):
+        self.ck, temp = hkdf2(self.ck, ikm)
+        self.c = Cipher(temp[:32])
+
+    def enc_hash(self, p):
+        c = self.c.enc(self.h, p)
+        self.mix_hash(c)
+        return c
+
+    def dec_hash(self, c):
+        p = self.c.dec(self.h, c)
+        self.mix_hash(c)
+        return p
+
+    def write1(self, payload=b""):                 # -> e
+        epub = raw_pub(self.e)
+        self.mix_hash(epub)
+        return epub + self.enc_hash(payload)
+
+    def read2(self, msg):                          # <- e, ee, s, es
+        self.re = msg[:32]
+        self.mix_hash(self.re)
+        self.mix_key(dh(self.e, self.re))
+        self.rs = self.dec_hash(msg[32:80])
+        self.mix_key(dh(self.e, self.rs))
+        return self.dec_hash(msg[80:])
+
+    def write3(self, payload=b""):                 # -> s, se
+        cs = self.enc_hash(raw_pub(self.s))
+        self.mix_key(dh(self.s, self.re))
+        return cs + self.enc_hash(payload)
+
+    def split(self):
+        k1, k2 = hkdf2(self.ck, b"")
+        return Cipher(k1[:32]), Cipher(k2[:32])    # (send, receive)
+
+
+def blake2b_256(data):
+    """BLAKE2b with a 32-byte digest, not a cut 64-byte one."""
+    return hashlib.blake2b(data, digest_size=32).digest()
+
+
+def pair_commit(h, n_i):
+    return blake2b_256(COMMIT_DOMAIN + h + n_i)
+
+
+def pair_code(h, n_i, n_r):
+    digest = blake2b_256(CODE_DOMAIN + h + n_i + n_r)
+    return struct.unpack("<Q", digest[:8])[0] % 1000000
+
+
+def fingerprint(pub):
+    return blake2b_256(pub)[:8]
+
+
+def format_code(code):
+    text = "%06d" % code
+    return text[:3] + " " + text[3:]
+
+
+def format_fingerprint(fp):
+    text = fp.hex()
+    return " ".join(text[i:i + 4] for i in range(0, len(text), 4))
+
+
+class LinkClosed(Exception):
+    """The connection is gone, or a frame failed its checks."""
+
+
+class ToolError(Exception):
+    """A failure that ends the tool with `code`."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def recv_exact(sock, n):
+    data = b""
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise LinkClosed("Hombre closed the connection")
+        data += chunk
+    return data
+
+
+class Link:
+    """One connection to Hombre, after the handshake."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.rx = b""
+        self.send_cipher = self.recv_cipher = None
+        self.remote_static = self.h = None
+        # Called between reads while waiting, at least every WAIT_SLICE seconds.
+        self.poll = None
+
+    @classmethod
+    def connect(cls, addr, port, static_priv, timeout):
+        try:
+            sock = socket.create_connection((addr, port), timeout=timeout)
+        except OSError as error:
+            raise ConnectionError("cannot connect to %s:%d: %s" % (addr, port, error)) from error
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return cls.connect_sock(sock, static_priv)
+
+    @classmethod
+    def connect_sock(cls, sock, static_priv, ephemeral_priv=None):
+        """Runs the handshake as the initiator on a connected socket."""
+        link = cls(sock)
+        noise = Initiator(static_priv, ephemeral_priv or X25519PrivateKey.generate(), PROLOGUE)
+        try:
+            link.write_frame(noise.write1())
+            m2 = link.read_frame()
+            if len(m2) != 96:
+                raise LinkClosed("the handshake reply has %d bytes, not 96" % len(m2))
+            noise.read2(m2)
+            link.write_frame(noise.write3())
+        except (ValueError, InvalidTag) as error:
+            sock.close()
+            raise LinkClosed("the handshake failed") from error
+        except (LinkClosed, OSError):
+            sock.close()
+            raise
+        link.send_cipher, link.recv_cipher = noise.split()
+        link.remote_static, link.h = noise.rs, noise.h
+        return link
+
+    def write_frame(self, message):
+        self.sock.sendall(struct.pack(">H", len(message)) + message)
+
+    def read_exact(self, n):
+        """Bytes kept across a socket timeout, so a retry reads on from here."""
+        while len(self.rx) < n:
+            chunk = self.sock.recv(n - len(self.rx))
+            if not chunk:
+                raise LinkClosed("Hombre closed the connection")
+            self.rx += chunk
+        data, self.rx = self.rx[:n], self.rx[n:]
+        return data
+
+    def read_frame(self):
+        length = struct.unpack(">H", self.read_exact(2))[0]
+        if length == 0 or length > MAX_FRAME:
+            raise LinkClosed("a frame of %d bytes" % length)
+        return self.read_exact(length)
+
+    def send(self, plain):
+        if not 1 <= len(plain) <= MAX_PLAIN:
+            raise ValueError("a message is 1 to %d bytes" % MAX_PLAIN)
+        self.write_frame(self.send_cipher.enc(b"", plain))
+
+    def recv(self):
+        """One plaintext; LinkClosed when the connection ends or a frame is bad."""
+        frame = self.read_frame()
+        try:
+            plain = self.recv_cipher.dec(b"", frame)
+        except InvalidTag as error:
+            raise LinkClosed("a frame failed authentication") from error
+        if not plain:
+            raise LinkClosed("an empty message")
+        return plain
+
+    def wait(self, wanted, timeout, token=None):
+        """A plaintext of a wanted type; PINGs every 10 s while none comes.
+
+        A timeout of None waits for as long as it takes; a PONG the caller
+        did not ask for is the answer to one of those PINGs and is skipped.
+        """
+        deadline = time.monotonic() + (float("inf") if timeout is None else timeout)
+        if token is None:
+            token = int.from_bytes(os.urandom(4), "little")
+        quiet_since = time.monotonic()
+        while True:
+            if self.poll is not None:
+                self.poll()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("waiting for an answer")
+            self.sock.settimeout(min(WAIT_SLICE, left))
+            try:
+                plain = self.recv()
+            except socket.timeout:
+                if time.monotonic() - quiet_since >= PING_SECONDS:
+                    self.send(struct.pack("<BI", PING, token))
+                    quiet_since = time.monotonic()
+                continue
+            quiet_since = time.monotonic()
+            if plain[0] == PONG and PONG not in wanted:
+                continue
+            if plain[0] not in wanted:
+                raise LinkClosed("an answer of type 0x%02x" % plain[0])
+            return plain
+
+    def close(self):
+        self.sock.close()
+
+
+class Host:
+    """A paired Hombre: its public key, address, port and name."""
+
+    def __init__(self, pub, addr, port, name):
+        self.pub, self.addr, self.port, self.name = pub, addr, port, name
+
+    def line(self):
+        return "%s %s %d %s\n" % (self.pub.hex(), self.addr, self.port, self.name)
+
+
+def config_base():
+    """Where this system keeps a user's settings; XDG_CONFIG_HOME overrides it."""
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if base:
+        return Path(base)
+    home = Path.home()
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        return Path(appdata) if appdata else home / "AppData" / "Roaming"
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support"
+    return home / ".config"
+
+
+class Config:
+    """The tool's key and its paired hosts, in one directory."""
+
+    def __init__(self, directory=None):
+        self.dir = Path(directory) if directory is not None else Path(config_base()) / "hombre"
+        self.key_path = self.dir / "key"
+        self.hosts_path = self.dir / "hosts"
+
+    def key(self):
+        """This PC's private key, made on first use and kept with mode 0600."""
+        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            fd = os.open(self.key_path,
+                         os.O_CREAT | os.O_EXCL | os.O_WRONLY | O_BINARY, 0o600)
+        except FileExistsError:
+            text = self.key_path.read_text(encoding="ascii").strip()
+            if len(text) != 64:
+                raise ValueError("%s does not hold a key" % self.key_path)
+            return X25519PrivateKey.from_private_bytes(bytes.fromhex(text))
+        priv = X25519PrivateKey.generate()
+        raw = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                 serialization.NoEncryption())
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(raw.hex() + "\n")
+        return priv
+
+    def hosts(self):
+        try:
+            lines = self.hosts_path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+        hosts = []
+        for line in lines:
+            parts = line.split(" ", 3)
+            if len(parts) != 4 or len(parts[0]) != 64:
+                continue
+            try:
+                hosts.append(Host(bytes.fromhex(parts[0]), parts[1], int(parts[2]), parts[3]))
+            except ValueError:
+                continue
+        return hosts
+
+    def save_hosts(self, hosts):
+        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temp = self.hosts_path.with_name(self.hosts_path.name + ".new")
+        fd = os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | O_BINARY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(host.line() for host in hosts)
+        os.replace(temp, self.hosts_path)
+
+
+def split_address(text):
+    addr, _, port = text.partition(":")
+    return addr, int(port) if port else PORT
+
+
+def parse_welcome(plain):
+    """(mode, version, kernel bytes, kernel CRC, name) of a WELCOME."""
+    if len(plain) < 13 or plain[0] != WELCOME or len(plain) != 13 + plain[12]:
+        raise LinkClosed("not a WELCOME")
+    mode, version, kernel_bytes, kernel_crc = struct.unpack("<BHII", plain[1:12])
+    name = "".join(chr(b) if 0x20 <= b <= 0x7E else "?" for b in plain[13:])
+    return mode, version, kernel_bytes, kernel_crc, name
+
+
+def parse_done(plain):
+    """(request type, value) of a DONE."""
+    if len(plain) != 6 or plain[0] != DONE:
+        raise LinkClosed("not a DONE")
+    return plain[1], struct.unpack("<I", plain[2:6])[0]
+
+
+def parse_failed(plain):
+    """(request type, text) of a FAILED."""
+    if len(plain) < 4 or plain[0] != FAILED:
+        raise LinkClosed("not a FAILED")
+    request, length = struct.unpack("<BH", plain[1:4])
+    if len(plain) != 4 + length:
+        raise LinkClosed("a malformed FAILED")
+    return request, plain[4:]
+
+
+def parse_exit(plain):
+    """(rc, how, text) of an EXIT; how is 0 returned, 1 not loaded, 2 stopped."""
+    if len(plain) < 8 or plain[0] != EXIT:
+        raise LinkClosed("not an EXIT")
+    rc, how, length = struct.unpack("<IBH", plain[1:8])
+    if len(plain) != 8 + length or how > 2:
+        raise LinkClosed("a malformed EXIT")
+    return rc, how, plain[8:]
+
+
+def parse_lost(plain):
+    """(stream, bytes) of a LOST; stream is 0 output, 1 log."""
+    if len(plain) != 6 or plain[0] != LOST:
+        raise LinkClosed("not a LOST")
+    return plain[1], struct.unpack("<I", plain[2:6])[0]
+
+
+def wire_text(text, limit):
+    """The bytes of a path or argument list: 1 to `limit` printable ASCII bytes."""
+    try:
+        raw = text.encode("ascii")
+        printable = all(0x20 <= b <= 0x7E for b in raw)
+    except UnicodeEncodeError:
+        raw, printable = b"", False
+    if not printable or not 1 <= len(raw) <= limit:
+        raise ToolError("%r is not 1 to %d printable ASCII bytes." % (text, limit),
+                        EXIT_FAILED)
+    return raw
+
+
+def clean_name(text):
+    """1 to 31 printable ASCII bytes, as the protocol's names must be."""
+    name = "".join(c for c in text if " " <= c <= "~")[:MAX_NAME]
+    return name or "pc"
+
+
+def chosen_host(args, config):
+    """The stored host a command names, or the only one there is."""
+    hosts = config.hosts()
+    if args.host:
+        for host in hosts:
+            if host.name == args.host:
+                return host
+        addr, port = split_address(args.host)
+        for host in hosts:
+            if host.addr == addr and host.port == port:
+                return host
+        return None
+    return hosts[0] if len(hosts) == 1 else None
+
+
+def pair_address(args, config):
+    """Where pair connects: its argument, --host, or a stored name."""
+    if args.address:
+        return split_address(args.address)
+    if args.host:
+        for host in config.hosts():
+            if host.name == args.host:
+                return host.addr, host.port
+        return split_address(args.host)
+    return None
+
+
+def store_host(config, pub, addr, port, name):
+    """Keeps the host under its key, replacing what named the same place."""
+    hosts = [host for host in config.hosts()
+             if host.pub != pub and (host.addr, host.port) != (addr, port)]
+    hosts.append(Host(pub, addr, port, name))
+    config.save_hosts(hosts)
+
+
+def open_link(args, config):
+    """A link to the paired host, its key checked and its WELCOME read."""
+    host = chosen_host(args, config)
+    if host is None:
+        raise ToolError("No paired Hombre matches: run pair first.", EXIT_PROTOCOL)
+    try:
+        link = Link.connect(host.addr, host.port, config.key(), args.timeout)
+    except LinkClosed as error:
+        raise ToolError(str(error), EXIT_PROTOCOL) from error
+    except OSError as error:
+        raise ToolError(str(error), EXIT_CONNECT) from error
+    try:
+        if link.remote_static != host.pub:
+            raise ToolError("Hombre's key changed: run pair again if that is expected.",
+                            EXIT_PROTOCOL)
+        first = link.recv()
+        if first[0] == REFUSED:
+            raise ToolError("Hombre does not know this PC: run pair again.", EXIT_FAILED)
+        if parse_welcome(first)[0] != 0:
+            raise ToolError("Hombre is pairing, not ready.", EXIT_PROTOCOL)
+        return link
+    except ToolError:
+        link.close()
+        raise
+    except LinkClosed as error:
+        link.close()
+        raise ToolError(str(error), EXIT_PROTOCOL) from error
+    except OSError as error:
+        link.close()
+        raise ToolError(str(error), EXIT_CONNECT) from error
+
+
+def with_link(args, config, action):
+    """Runs action with a checked link, printing any failure."""
+    try:
+        link = open_link(args, config)
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+    try:
+        return action(link)
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+    except LinkClosed as error:
+        print(error, file=sys.stderr)
+        return EXIT_PROTOCOL
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return EXIT_CONNECT
+    finally:
+        link.close()
+
+
+def request(link, message, wanted, expected, timeout):
+    """Sends a request, repeating it every second while Hombre is "not ready".
+
+    Early in a boot dos has not started, so that answer comes before the
+    tool should give up. A run that was taken answers nothing until its
+    program writes or ends, so silence there means it went ahead.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ToolError("Hombre is not ready.", EXIT_FAILED)
+        link.send(message)
+        try:
+            plain = link.wait(wanted | {FAILED}, left)
+        except socket.timeout:
+            if expected == RUN:
+                return None
+            raise
+        if plain[0] != FAILED:
+            return plain
+        failed, text = parse_failed(plain)
+        if failed != expected:
+            raise LinkClosed("a FAILED for 0x%02x" % failed)
+        if text != b"not ready":
+            raise ToolError(text.decode("latin-1"), EXIT_FAILED)
+        time.sleep(min(RETRY_SECONDS, max(deadline - time.monotonic(), 0.0)))
+
+
+def put_file(link, local, remote, timeout):
+    """Sends a file; Hombre's DONE says how many bytes it wrote."""
+    data = Path(local).read_bytes()
+    if not data:
+        raise ToolError("%s is empty: the dev link cannot send an empty file." % local,
+                        EXIT_FAILED)
+    if len(data) > MAX_TRANSFER:
+        raise ToolError("%s is over the dev link's %d bytes." % (local, MAX_TRANSFER),
+                        EXIT_FAILED)
+    if remote is None:
+        remote = "RAM:" + Path(local).name
+    path = wire_text(remote, MAX_PATH)
+    begin = bytes([SEND_BEGIN]) + struct.pack("<BIH", 0, len(data), len(path)) + path
+    request(link, begin, {DONE}, SEND_BEGIN, timeout)
+    link.sock.settimeout(FILE_WRITE_SECONDS)
+    for at in range(0, len(data), MAX_DATA):
+        link.send(bytes([SEND_DATA]) + data[at:at + MAX_DATA])
+    reply = link.wait({DONE, FAILED}, FILE_WRITE_SECONDS)
+    if reply[0] == FAILED:
+        _, text = parse_failed(reply)
+        raise ToolError(text.decode("latin-1"), EXIT_FAILED)
+    done, written = parse_done(reply)
+    if done != SEND_DATA:
+        raise LinkClosed("a DONE for 0x%02x" % done)
+    print("Sent %d bytes to %s." % (written, remote))
+
+
+def write_output(data):
+    """Writes program output as text, with 0x9B as the ESC [ sequence."""
+    sys.stdout.write(data.replace(b"\x9b", b"\x1b[").decode("latin-1"))
+    sys.stdout.flush()
+
+
+class BreakSender:
+    """The first Ctrl+C reaches the program as BREAK; the second ends the tool.
+
+    The handler only notes the key. The BREAK is sent between reads, never
+    inside another message, which would put the two out of order.
+    """
+
+    def __init__(self, link):
+        self.link = link
+        self.pressed = self.sent = False
+
+    def __call__(self, signum, frame):
+        if self.pressed:
+            raise KeyboardInterrupt
+        self.pressed = True
+
+    def flush(self):
+        if self.pressed and not self.sent:
+            self.sent = True
+            self.link.send(bytes([BREAK]))
+            print("[break sent]", file=sys.stderr, flush=True)
+
+
+def run_program(link, program, arguments, timeout):
+    """Runs a program, streaming its output, and gives its return code."""
+    path = program
+    if Path(program).is_file():
+        path = "RAM:" + Path(program).name
+        put_file(link, program, path, timeout)
+    path_raw = wire_text(path, MAX_PATH)
+    args_text = " ".join(arguments)
+    args_raw = wire_text(args_text, MAX_ARGS) if args_text else b""
+    message = (bytes([RUN]) + struct.pack("<H", len(path_raw)) + path_raw +
+               struct.pack("<H", len(args_raw)) + args_raw)
+    breaker = BreakSender(link)
+    link.poll = breaker.flush
+    previous = signal.signal(signal.SIGINT, breaker)
+    try:
+        plain = request(link, message, {OUTPUT, EXIT, LOST}, RUN, timeout)
+        while True:
+            if plain is not None:
+                if plain[0] == OUTPUT:
+                    write_output(plain[1:])
+                elif plain[0] == LOST:
+                    stream, lost = parse_lost(plain)
+                    if stream == 0 and lost != 0:
+                        print("[%d bytes of output lost]" % lost, file=sys.stderr,
+                              flush=True)
+                else:
+                    rc, how, text = parse_exit(plain)
+                    if how != 0:
+                        print(text.decode("latin-1"), file=sys.stderr)
+                        return EXIT_FAILED
+                    return min(rc, 255)
+            plain = link.wait({OUTPUT, EXIT, LOST}, None)
+    finally:
+        link.poll = None
+        signal.signal(signal.SIGINT, previous)
+
+
+def cmd_put(args, config):
+    def action(link):
+        put_file(link, args.local, args.remote, args.timeout)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_run(args, config):
+    def action(link):
+        return run_program(link, args.program, args.args, args.timeout)
+    return with_link(args, config, action)
+
+
+def cmd_ping(args, config):
+    host = chosen_host(args, config)
+    if host is None:
+        print("No paired Hombre matches: run pair first.", file=sys.stderr)
+        return EXIT_PROTOCOL
+    try:
+        link = Link.connect(host.addr, host.port, config.key(), args.timeout)
+    except LinkClosed as error:
+        print(error, file=sys.stderr)
+        return EXIT_PROTOCOL
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return EXIT_CONNECT
+    try:
+        if link.remote_static != host.pub:
+            print("Hombre's key changed: run pair again if that is expected.", file=sys.stderr)
+            return EXIT_PROTOCOL
+        first = link.recv()
+        if first[0] == REFUSED:
+            print("Hombre does not know this PC: run pair again.", file=sys.stderr)
+            return EXIT_FAILED
+        mode, _, kernel_bytes, kernel_crc, name = parse_welcome(first)
+        if mode != 0:
+            print("Hombre is pairing, not ready.", file=sys.stderr)
+            return EXIT_PROTOCOL
+        token = int.from_bytes(os.urandom(4), "little")
+        started = time.monotonic()
+        link.send(struct.pack("<BI", PING, token))
+        reply = link.wait({PONG}, args.timeout, token)
+        elapsed = time.monotonic() - started
+        if reply != struct.pack("<BI", PONG, token):
+            print("The ping got a wrong answer.", file=sys.stderr)
+            return EXIT_PROTOCOL
+        print("%s: kernel %d bytes, crc %08x, %.1f ms" % (name, kernel_bytes, kernel_crc,
+                                                          elapsed * 1000))
+        return EXIT_OK
+    except LinkClosed as error:
+        print(error, file=sys.stderr)
+        return EXIT_PROTOCOL
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return EXIT_CONNECT
+    finally:
+        link.close()
+
+
+def cmd_pair(args, config):
+    address = pair_address(args, config)
+    if address is None:
+        print("Give the address of the Hombre to pair with.", file=sys.stderr)
+        return EXIT_PROTOCOL
+    addr, port = address
+    try:
+        link = Link.connect(addr, port, config.key(), args.timeout)
+    except LinkClosed as error:
+        print(error, file=sys.stderr)
+        return EXIT_PROTOCOL
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return EXIT_CONNECT
+    try:
+        first = link.recv()
+        if first[0] == REFUSED:
+            print("Pairing is not open: on Hombre press F12, open the Network tab, d, "
+                  "then p.", file=sys.stderr)
+            return EXIT_PROTOCOL
+        mode = parse_welcome(first)[0]
+        if mode == 0:
+            if not any(h.pub == link.remote_static for h in config.hosts()):
+                print("Hombre knows this PC but this PC has no entry for it: remove the PC "
+                      "on Hombre, then pair again.", file=sys.stderr)
+                return EXIT_FAILED
+            print("Already paired.")
+            return EXIT_OK
+        if mode != 1:
+            print("Hombre sent an unknown welcome.", file=sys.stderr)
+            return EXIT_PROTOCOL
+        n_i = os.urandom(32)
+        name = clean_name(args.name if args.name is not None else socket.gethostname())
+        commitment = pair_commit(link.h, n_i)
+        link.send(bytes([PAIR_COMMIT]) + commitment + bytes([len(name)]) + name.encode("ascii"))
+        nonce = link.recv()
+        if len(nonce) != 1 + 32 or nonce[0] != PAIR_NONCE:
+            print("Hombre sent no pairing nonce.", file=sys.stderr)
+            return EXIT_PROTOCOL
+        code = pair_code(link.h, n_i, nonce[1:])
+        link.send(bytes([PAIR_REVEAL]) + n_i)
+        print("Code: %s" % format_code(code), flush=True)
+        print("Hombre: %s" % format_fingerprint(fingerprint(link.remote_static)), flush=True)
+        if not args.yes:
+            try:
+                answer = input("Same code on Hombre? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                print("Not paired.", file=sys.stderr)
+                return EXIT_FAILED
+        link.sock.settimeout(PAIR_ANSWER_SECONDS)
+        result = link.recv()
+        if result == bytes([PAIR_RESULT, 1]):
+            store_host(config, link.remote_static, addr, port, args.host_name or "hombre")
+            print("Paired.")
+            return EXIT_OK
+        if result == bytes([PAIR_RESULT, 0]):
+            print("Pairing was refused.", file=sys.stderr)
+            return EXIT_FAILED
+        print("Hombre sent no pairing result.", file=sys.stderr)
+        return EXIT_PROTOCOL
+    except LinkClosed as error:
+        print(error, file=sys.stderr)
+        return EXIT_PROTOCOL
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return EXIT_CONNECT
+    finally:
+        link.close()
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", help="the directory of the key and hosts")
+    parser.add_argument("--host", metavar="NAME|ADDR[:PORT]",
+                        help="the paired Hombre to talk to")
+    parser.add_argument("--timeout", type=float, default=10.0, help="seconds to wait")
+    commands = parser.add_subparsers(dest="command", required=True)
+    pair = commands.add_parser("pair", help="pair with a Hombre")
+    pair.add_argument("address", metavar="ADDR[:PORT]", nargs="?")
+    pair.add_argument("--name", help="this PC's name on Hombre")
+    pair.add_argument("--host-name", help="Hombre's name in the host file")
+    pair.add_argument("--yes", action="store_true", help="skip the code question")
+    commands.add_parser("ping", help="check that a paired Hombre answers")
+    put = commands.add_parser("put", help="send a file to Hombre")
+    put.add_argument("local", metavar="LOCAL")
+    put.add_argument("remote", metavar="REMOTE", nargs="?",
+                     help="where Hombre writes it (RAM:<name> by default)")
+    run = commands.add_parser("run", help="run a program on Hombre")
+    run.add_argument("program", metavar="PROGRAM",
+                     help="a local file to send and run, or a path on Hombre")
+    run.add_argument("args", metavar="ARGS", nargs=argparse.REMAINDER,
+                     help="arguments for the program")
+    args = parser.parse_args(argv)
+    config = Config(args.config)
+    try:
+        return {"pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
+                "run": cmd_run}[args.command](args, config)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

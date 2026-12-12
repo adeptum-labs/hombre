@@ -22,6 +22,7 @@
  */
 
 #include "boot_disk.hpp"
+#include "devlink.hpp"
 #include "m68k_run.hpp"
 #include "hda.hpp"
 #include "monitor.hpp"
@@ -1675,6 +1676,23 @@ void poll_theme() {
     save_monitor_theme(theme);
 }
 
+// The DevLink task's process, 0 until it runs.
+constinit u32 link_process = 0;
+
+// Wakes the DevLink task for a job the dev link posted, and gives the run
+// it does Ctrl+C for a BREAK from the PC.
+void poll_link_task() {
+    if (link_process == 0) {
+        return;
+    }
+    if (devlink_job_posted()) {
+        exec.signal_task(link_process, ndk::SIGF_SINGLE);
+    }
+    if (devlink_break_wanted()) {
+        exec.signal_task(link_process, sigbreakf_ctrl_c);
+    }
+}
+
 void task_host_poll(void*) {
     const SchedBusy busy(exec);
     // A request for tasks that all wait is carried out here.
@@ -1705,6 +1723,7 @@ void task_host_poll(void*) {
     }
     wake_console_waiters();
     bsdsocket.poll();
+    poll_link_task();
     pump_audio();
     boot_disk_poll_media(&dos);
     boot_disk_poll(&dos, exec);
@@ -2576,6 +2595,35 @@ void register_console(u8 index) {
     dos.set_console(index, &console_write, &console_read, &console_ready, &consoles[index]);
 }
 
+// The dev link's console: what its programs write goes to the PC, and their
+// input is empty.
+void link_write(void*, const u8* data, u32 bytes) { devlink_output(data, bytes); }
+
+u32 link_read(void*, u8*, u32) { return 0; }
+
+bool link_ready(void*, u32) { return false; }
+
+void link_task(void* arg);
+
+// Starts the DevLink task, which does the dev link's dos work in a process
+// of its own on the link console. Without it the link answers such
+// requests with "not ready".
+void start_link_task() {
+    dos.set_console(static_cast<u8>(Dos::kLinkConsole), &link_write, &link_read, &link_ready,
+                    nullptr);
+    u32 process = 0;
+    if (!dos.create_link_process(process)) {
+        log_line("devlink: no process for the DevLink task");
+        return;
+    }
+    if (exec.spawn_native(process, &link_task, nullptr, 0, true) == 0) {
+        log_line("devlink: cannot start the DevLink task");
+        return;
+    }
+    link_process = process;
+    devlink_task_started();
+}
+
 // The system's own windows on the screen a redraw of the Workbench reaches:
 // a shell's text, and the CON: and RAW: windows' terminals.
 void redraw_system_windows(void*, u32 screen) {
@@ -2859,6 +2907,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     consoles[0].cli = 1;
     consoles[0].open = true;
     register_console(0);
+    start_link_task();
     start_dos_clock();
     machine.cpu.a[7] = boot_stack;
     open_amiga_screen(info);
@@ -2927,29 +2976,39 @@ void clear_ctrl_c(u32 process) {
     }
 }
 
-// Runs the command and reports on serial how it went. False when the
-// program cannot be loaded; any other end is reported and counts as run.
-bool execute(Console& c, const char* path, const char* args, u32 input = 0, u32 output = 0) {
+// Runs the command in process, from that process's own task, and reports
+// on serial how it went; out says so too. A shell's console notes that a
+// command runs, and that the system monitor stopped it.
+void execute_in(u32 process, const char* path, const char* args, u32 input, u32 output,
+                DevLinkRunResult& out, Console* console = nullptr) {
+    out.loaded = true;
+    out.stopped = false;
+    out.rc = 0;
+    out.text[0] = '\0';
     serial::write("m68k: running ");
     write_filtered(path);
     serial::write("\n");
 
     machine.cpu.exit = ExitReason::None;
     u32 result = 0;
-    clear_ctrl_c(c.process);
-    c.command_running = true;
-    const bool ok =
-        dos.run_command_in(c.process, path, args, result, block_budget, input, output);
-    c.command_running = false;
-    c.filter.reset();
-    // Only an End from the system monitor stops a command with Stopped.
-    if (machine.cpu.exit == ExitReason::Stopped) {
-        c.stop_script = true;
+    clear_ctrl_c(process);
+    if (console != nullptr) {
+        console->command_running = true;
     }
-    reclaim_after_program(c.process);
+    const bool ok =
+        dos.run_command_in(process, path, args, result, block_budget, input, output);
+    if (console != nullptr) {
+        console->command_running = false;
+        console->filter.reset();
+        // Only an End from the system monitor stops a command with Stopped.
+        if (machine.cpu.exit == ExitReason::Stopped) {
+            console->stop_script = true;
+        }
+    }
+    reclaim_after_program(process);
     // Only now, with its windows closed, does what the command left go,
     // when the system monitor ended it.
-    exec.end_program(c.process);
+    exec.end_program(process);
     intuition.flush_palette();
     if (!serial_at_line_start) {
         serial::write_char('\n');
@@ -2958,34 +3017,111 @@ bool execute(Console& c, const char* path, const char* args, u32 input = 0, u32 
 
     const m68k::CpuState& cpu = machine.cpu;
     serial::write("m68k: ");
-    bool loaded = true;
     if (ok) {
         write_filtered(path);
         serial::write(" returned ");
         serial::write_dec(result);
+        out.rc = result;
     } else if (cpu.exit == ExitReason::None) {
         // run_command_in fails without running anything only when it cannot
         // load the program.
         serial::write("could not load ");
         write_filtered(path);
-        loaded = false;
+        out.loaded = false;
     } else {
-        serial::write(cpu.exit == ExitReason::Budget ? "budget exhausted"
-                                                     : m68k::exit_reason_name(cpu.exit));
-        serial::write(" at pc=0x");
-        serial::write_hex(cpu.pc);
+        usize length = 0;
+        auto add = [&](const char* text) {
+            for (; *text != '\0' && length + 1 < sizeof out.text; ++text) {
+                out.text[length++] = *text;
+            }
+            out.text[length] = '\0';
+        };
+        auto add_hex = [&](u64 value) {
+            char digits[17];
+            if (format_u64(digits, sizeof digits, value, 16) != 0) {
+                add(digits);
+            }
+        };
+        add(cpu.exit == ExitReason::Budget ? "budget exhausted" : m68k::exit_reason_name(cpu.exit));
+        add(" at pc=0x");
+        add_hex(cpu.pc);
         // An untranslated or illegal opcode, or an A-line call without a
         // native: the word at pc tells them apart.
         u32 op = 0;
         if ((cpu.exit == ExitReason::Unimplemented || cpu.exit == ExitReason::Illegal) &&
             machine.mem.read16(cpu.pc & address_mask, op)) {
-            serial::write(" op=0x");
-            serial::write_hex(op);
+            add(" op=0x");
+            add_hex(op);
         }
+        serial::write(out.text);
+        out.stopped = true;
+        out.rc = result;
     }
     serial::write("\n");
     serial_at_line_start = true;
-    return loaded;
+}
+
+// Runs the command in the console's process and reports on serial how it
+// went. False when the program cannot be loaded; any other end is reported
+// and counts as run.
+bool execute(Console& c, const char* path, const char* args, u32 input = 0, u32 output = 0) {
+    DevLinkRunResult result{};
+    execute_in(c.process, path, args, input, output, result, &c);
+    return result.loaded;
+}
+
+// The job the DevLink task does, too large for its stack.
+constinit DevLinkJob link_job{};
+
+// Writes a file the PC sent. Its bytes stay put until the job is done.
+void link_put_file(const DevLinkJob& job) {
+    u32 error = 0;
+    if (dos.write_file(job.path, job.data, job.bytes, error)) {
+        devlink_job_done(true, "");
+        return;
+    }
+    char text[80];
+    if (dos.fault(error, text, sizeof text) == 0) {
+        char digits[12];
+        format_u64(digits, sizeof digits, error, 10);
+        u32 at = 0;
+        for (const char* p = "dos error "; *p != '\0'; ++p) {
+            text[at++] = *p;
+        }
+        for (const char* p = digits; *p != '\0' && at + 1 < sizeof text; ++p) {
+            text[at++] = *p;
+        }
+        text[at] = '\0';
+    }
+    devlink_job_done(false, text);
+}
+
+// Runs a program for the PC, found as the shell finds commands, with what
+// it writes going to the PC and nothing to read.
+void link_run(const DevLinkJob& job) {
+    char command[Dos::kMaxPath];
+    const char* path =
+        dos.find_command(job.path, command, sizeof command, link_process) ? command : job.path;
+    DevLinkRunResult result{};
+    execute_in(link_process, path, job.args, 0, 0, result);
+    devlink_job_done_run(result);
+}
+
+// The DevLink task: sleeps until the dev link posts a job, then does it.
+// It never ends.
+void link_task(void*) {
+    for (;;) {
+        while (devlink_take_job(link_job)) {
+            if (link_job.kind == DevLinkJob::PutFile) {
+                link_put_file(link_job);
+            } else {
+                link_run(link_job);
+            }
+        }
+        if (!exec.await_signals(ndk::SIGF_SINGLE, ~u64{0})) {
+            wait_for_interrupt();
+        }
+    }
 }
 
 Console& typed_console(void* ctx) { return *static_cast<TypedShell*>(ctx)->console; }

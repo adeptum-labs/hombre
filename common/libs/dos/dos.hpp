@@ -165,7 +165,12 @@ public:
     // of FONTS: finds no disk font and the fonts in memory are all there
     // is. An assign or a disk named Fonts takes the name over at once.
     static constexpr u8 kVolRomFonts = static_cast<u8>(kMaxDrives + 1);
+    // The consoles of the shell windows, the boot console 0 among them.
     static constexpr u32 kMaxConsoles = 4;
+    // The dev link's console, after the windows' and in no window: what the
+    // programs it runs write goes to the PC.
+    static constexpr u32 kLinkConsole = kMaxConsoles;
+    static constexpr u32 kConsoleSlots = kMaxConsoles + 1;
     static constexpr u32 kStackBytes = 4096;
     static constexpr u32 kMaxArgs = 512;    // bytes of a command's argument line
     static constexpr u32 kMaxPath = 256;    // bytes of a resolved path, NUL included
@@ -257,6 +262,13 @@ public:
     // exist, no context or CLI number is free, or memory runs out.
     // helper: sets Hombre up
     bool create_shell_process(u8 console, u32& process, u32& cli_number);
+
+    // Builds, but does not start, the dev link's process: named "DevLink",
+    // a CLI on kLinkConsole's new handle pair that is not interactive, with
+    // the boot shell's current directory. It takes no CLI number, so the
+    // shells keep theirs. False when no context is free or memory runs out.
+    // helper: sets Hombre up
+    bool create_link_process(u32& process);
 
     // Makes a new pair of console stream handles bound to console, owned by
     // nobody, and returns their BPTRs as Open would. False, with the
@@ -824,6 +836,7 @@ private:
         const char* args;
         const char* command_name;
         bool cli;
+        bool numbered = true;     // with cli: claims a CLI number
         u32 priority;
         u8 console = kNoConsole;  // bind pr_CIS and pr_COS to this console's new handles
         bool start = true;        // start a task for the process
@@ -956,7 +969,7 @@ private:
     u8 boot_vol_ = kVolDf0;
     RamFs ram_{};
     bool ram_defaults_deferred_ = false;
-    ConsoleBinding consoles_[kMaxConsoles]{};
+    ConsoleBinding consoles_[kConsoleSlots]{};
     ConHandler* con_ = nullptr;
     NewShell new_shell_ = nullptr;
     void* new_shell_ctx_ = nullptr;
