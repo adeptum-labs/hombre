@@ -39,130 +39,6 @@ void add_tail(Bus& b, u32 list, u32 node) {
 
 }
 
-// --- errors ------------------------------------------------------------
-
-void DosOps::io_err(void* ctx, Machine& m) {
-    Dos& d = of(ctx);
-    Bus b(m);
-    const u32 code = b.r32(d.cur().process + pr_Result2);
-    native::set_result(m, code);
-}
-
-void DosOps::set_io_err_lvo(void* ctx, Machine& m) {
-    Dos& d = of(ctx);
-    Bus b(m);
-    const u32 old = b.r32(d.cur().process + pr_Result2);
-    set_io_err(d, b, m.cpu.d[1]);
-    native::set_result(m, old);
-}
-
-// "header: message", or the message alone, cut to capacity - 1
-// characters, into text. Returns its length; false in ok if the header
-// faulted.
-u32 DosOps::fault_text(Bus& b, u32 code, u32 header, char (&text)[kFaultText]) {
-    u32 n = 0;
-    auto add = [&](char c) {
-        if (n + 1 < kFaultText) {
-            text[n++] = c;
-        }
-    };
-    if (header != 0) {
-        for (u32 i = 0; n + 1 < kFaultText; ++i) {
-            const u32 c = b.r8(header + i);
-            if (!b.ok() || c == 0) {
-                break;
-            }
-            add(static_cast<char>(c));
-        }
-        add(':');
-        add(' ');
-    }
-    n += copy_fault_message(code, text + n, kFaultText - n);
-    text[n] = '\0';
-    return n;
-}
-
-// Fault(code, header, buffer, length) puts at most length - 1
-// characters and a NUL into the buffer and returns their count; code 0
-// gives an empty string.
-void DosOps::fault(void*, Machine& m) {
-    Bus b(m);
-    const u32 code = m.cpu.d[1];
-    const u32 header = m.cpu.d[2];
-    const u32 buffer = m.cpu.d[3];
-    const u32 length = m.cpu.d[4];
-    if (length == 0 || (length & 0x80000000) != 0) {
-        native::set_result(m, 0);
-        return;
-    }
-    char text[kFaultText];
-    u32 n = 0;
-    if (code != 0) {
-        n = fault_text(b, code, header, text);
-    }
-    if (!b.ok()) {
-        return;
-    }
-    n = n < length - 1 ? n : length - 1;
-    for (u32 i = 0; i < n; ++i) {
-        b.w8(buffer + i, static_cast<u8>(text[i]));
-    }
-    b.w8(buffer + n, 0);
-    native::set_result(m, n);
-}
-
-// PrintFault prints to Output() and sets IoErr to the code; code 0
-// prints nothing.
-void DosOps::print_fault(void* ctx, Machine& m) {
-    Dos& d = of(ctx);
-    Bus b(m);
-    const u32 code = m.cpu.d[1];
-    bool ok = true;
-    if (code != 0) {
-        char text[kFaultText];
-        fault_text(b, code, m.cpu.d[2], text);
-        const u32 fh = b.r32(d.cur().process + pr_COS);
-        if (!b.ok()) {
-            return;
-        }
-        const i64 slot = output_slot(d, b, fh, "PrintFault to");
-        if (slot < 0) {
-            ok = false;
-        } else {
-            Sink out(d, b, static_cast<u32>(slot));
-            ok = out.text(text) && out.put('\n') && out.flush();
-        }
-    }
-    set_io_err(d, b, code);
-    native::set_result(m, ok ? DOSTRUE : DOSFALSE);
-}
-
-void DosOps::error_report(void* ctx, Machine& m) {
-    Dos& d = of(ctx);
-    Bus b(m);
-    const u32 code = m.cpu.d[1];
-    if (code != 0) {
-        char text[kFaultText];
-        fault_text(b, code, 0, text);
-        const u32 fh = b.r32(d.cur().process + pr_COS);
-        if (!b.ok()) {
-            return;
-        }
-        const i64 slot = handle_slot(d, fh);
-        const u32 out_slot = slot >= 0 && (d.files_[slot].stream == Dos::Stream::Console ||
-                                           d.files_[slot].stream == Dos::Stream::Con)
-                                 ? static_cast<u32>(slot)
-                                 : kConsoleOut;
-        Sink out(d, b, out_slot);
-        out.text(text);
-        out.put('\n');
-        out.flush();
-    }
-    if (b.ok()) {
-        native::set_result(m, DOSTRUE);
-    }
-}
-
 // --- variables -------------------------------------------------------------
 
 // The name of a variable, in D1, into name. False if it is null or too
@@ -635,6 +511,134 @@ void DosOps::delete_var_lvo(void* ctx, Machine& m) {
     if (b.ok()) {
         native::set_result(m, ok ? DOSTRUE : DOSFALSE);
     }
+}
+
+// body of: SetVar set_var
+bool Dos::set_var_body(const char* name, const char* value, u32 flags) {
+    if (m_ == nullptr) {
+        return false;
+    }
+    if (name == nullptr) {
+        set_last_error(ERROR_REQUIRED_ARG_MISSING);
+        return false;
+    }
+    if (length_of(name) >= kMaxName) {
+        set_last_error(ERROR_INVALID_COMPONENT_NAME);
+        return false;
+    }
+    Bus b(*m_);
+    const u8* data = reinterpret_cast<const u8*>(value);
+    const u32 size = value != nullptr ? length_of(value) : 0;
+    return DosOps::set_var_impl(*this, b, name, data, size, value != nullptr, flags);
+}
+
+// body of: GetVar get_var
+i32 Dos::get_var_body(const char* name, char* out, u32 size, u32 flags) {
+    if (m_ == nullptr) {
+        return -1;
+    }
+    if (name == nullptr) {
+        set_last_error(ERROR_REQUIRED_ARG_MISSING);
+        return -1;
+    }
+    if (length_of(name) >= kMaxName) {
+        set_last_error(ERROR_INVALID_COMPONENT_NAME);
+        return -1;
+    }
+    Bus b(*m_);
+    return DosOps::get_var_impl(*this, b, name,
+                                DosOps::VarOut{nullptr, 0, reinterpret_cast<u8*>(out)}, size,
+                                flags);
+}
+
+// body of: DeleteVar delete_var
+bool Dos::delete_var_body(const char* name, u32 flags) {
+    if (m_ == nullptr) {
+        return false;
+    }
+    if (name == nullptr) {
+        set_last_error(ERROR_REQUIRED_ARG_MISSING);
+        return false;
+    }
+    if (length_of(name) >= kMaxName) {
+        set_last_error(ERROR_INVALID_COMPONENT_NAME);
+        return false;
+    }
+    Bus b(*m_);
+    return DosOps::delete_var_impl(*this, b, name, flags);
+}
+
+void Dos::list_local_vars(u32 type,
+                          void (*visit)(void* ctx, const char* name, const char* value),
+                          void* ctx, u32 process) const {
+    const ProcContext& p = context_for(process);
+    if (m_ == nullptr || visit == nullptr || p.process == 0) {
+        return;
+    }
+    Bus b(*m_);
+    u32 node = b.r32(p.process + pr_LocalVars + LH_HEAD);
+    for (u32 n = 0; n < kMaxVars; ++n) {
+        const u32 succ = b.r32(node + LN_SUCC);
+        if (!b.ok() || succ == 0) {
+            return;
+        }
+        if (b.r8(node + LN_TYPE) == (type & 0xFF)) {
+            char name[kMaxName];
+            if (b.string(b.r32(node + LN_NAME), name, kMaxName)) {
+                const u32 value = b.r32(node + lv_Value);
+                const u32 length = b.r32(node + lv_Len);
+                char val[kMaxArgs + 1];
+                u32 out_len = 0;
+                for (; out_len < length && out_len < kMaxArgs; ++out_len) {
+                    const u32 c = b.r8(value + out_len);
+                    if (!b.ok() || c == '\n') {
+                        break;
+                    }
+                    val[out_len] = static_cast<char>(c);
+                }
+                if (!b.ok()) {
+                    return;
+                }
+                val[out_len] = '\0';
+                visit(ctx, name, val);
+            } else if (!b.ok()) {
+                return;
+            }
+        }
+        node = succ;
+    }
+}
+
+bool Dos::list_env_vars(void (*visit)(void* ctx, const char* name), void* ctx) {
+    if (m_ == nullptr || visit == nullptr) {
+        return false;
+    }
+    Bus b(*m_);
+    u8 vol = kVolDf0;
+    char resolved[kMaxPath];
+    u32 error = 0;
+    if (!DosOps::resolve(*this, b, "ENV:", vol, resolved, error)) {
+        if (b.ok()) {
+            set_last_error(error);
+        }
+        return false;
+    }
+    struct EnvVisit {
+        void (*visit)(void* ctx, const char* name);
+        void* ctx;
+    } ev{visit, ctx};
+    const u32 err = DosOps::fs_list(
+        *this, vol, resolved,
+        [](void* p, const DirEntry& e) {
+            const EnvVisit& w = *static_cast<const EnvVisit*>(p);
+            w.visit(w.ctx, e.name);
+        },
+        &ev);
+    if (err != 0) {
+        set_last_error(err);
+        return false;
+    }
+    return b.ok();
 }
 
 }
