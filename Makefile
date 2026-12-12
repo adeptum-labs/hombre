@@ -605,7 +605,7 @@ run: image disk-image
 # The boots attach the generated test disk whatever DISK says, so they stay
 # hermetic. The main boot expects its size in 512-byte sectors, rounded up.
 # Monitor key sequences, each step given a moment: suspend the task listed
-# after the shell and Intuition and type a command while it is held, then
+# after the shell, DevLink and Intuition and type a command while it is held, then
 # resume and end it.
 MONITOR_STEP    := mouse_move 0 0;mouse_move 0 0
 # The pointer to the top left corner from wherever it is, then onto the
@@ -613,7 +613,7 @@ MONITOR_STEP    := mouse_move 0 0;mouse_move 0 0
 MONITOR_CORNER  := mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120
 MONITOR_CLOSE   := $(MONITOR_CORNER);mouse_move 19 17;mouse_button 1;mouse_button 0;$(MONITOR_STEP)
 TYPE_VERSION    := sendkey v;sendkey e;sendkey r;sendkey s;sendkey i;sendkey o;sendkey n;sendkey ret
-MONITOR_SELECT  := sendkey f12;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP)
+MONITOR_SELECT  := sendkey f12;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP)
 MONITOR_SUSPEND := $(MONITOR_SELECT);sendkey s;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(MONITOR_STEP)
 MONITOR_END     := $(MONITOR_SELECT);sendkey s;$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)
 TYPE_CRASHTEST  := sendkey c;sendkey r;sendkey a;sendkey s;sendkey h;sendkey t;sendkey e;sendkey s;sendkey t;sendkey ret
@@ -713,7 +713,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "m68k: C:version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t ret" \
 	    --mouse-after "spintest: spinning" \
-	    --mouse "sendkey f12;mouse_move 0 0;mouse_move 0 0;sendkey down;mouse_move 0 0;sendkey down;mouse_move 0 0;sendkey ret" \
+	    --mouse "$(MONITOR_SELECT);sendkey ret" \
 	    "monitor: inspect C:spintest pc="
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t ret" \
 	    --mouse-after "spintest: spinning" \
@@ -1183,7 +1183,7 @@ MP_ONE_AND_ALL := $(WAIT_1S);sendkey f12;$(WAIT_3S);sendkey c;$(WAIT_3S);sendkey
 MP_ONE_UNDER_FORBID := $(MP_TYPE_HOLD);$(WAIT_3S);sendkey f12;$(MONITOR_STEP);sendkey c;$(WAIT_4S);$(WAIT_4S);sendkey f12;$(MONITOR_STEP);sendkey f12;$(WAIT_3S)
 # The monitor's End of the third task listed, once the window has had time to
 # find the lock busy, and then a command.
-MP_END_HELD := sendkey f12;$(WAIT_3S);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(WAIT_1S);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(WAIT_3S)
+MP_END_HELD := sendkey f12;$(WAIT_3S);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(WAIT_1S);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(WAIT_3S)
 MP_TYPE_LATER := sendkey r;sendkey u;sendkey n;sendkey spc;sendkey s;sendkey p;sendkey i;sendkey n;sendkey t;sendkey e;sendkey s;sendkey t;sendkey spc;sendkey d;sendkey ret
 MP_HELD_ENDED := "spintest: spinning" "spintest: spinning" "exec: ending C:spintest" \
                  "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
