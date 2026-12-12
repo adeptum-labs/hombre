@@ -25,7 +25,7 @@
 #include "libs/chrome.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/gadtools.hpp"
-#include "libs/utility.hpp"
+#include "libs/utility/utility.hpp"
 
 using namespace hombre;
 using namespace hombre::m68k;

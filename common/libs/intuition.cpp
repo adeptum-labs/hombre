@@ -39,7 +39,7 @@
 #include "screen_stack.hpp"
 #include "sysimage.hpp"
 #include "tags.hpp"
-#include "utility.hpp"
+#include "utility/utility.hpp"
 #include "version.hpp"
 
 #include <algorithm>

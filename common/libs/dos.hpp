@@ -39,7 +39,7 @@
 #include "../types.hpp"
 #include "exec.hpp"
 #include "native.hpp"
-#include "utility.hpp"
+#include "utility/utility.hpp"
 #include "version.hpp"
 
 #include <vector>

@@ -31,7 +31,7 @@
 
 #include "gfx.hpp"
 #include "graphics.hpp"
-#include "utility.hpp"
+#include "utility/utility.hpp"
 
 namespace hombre {
 

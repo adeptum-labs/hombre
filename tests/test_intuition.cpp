@@ -29,7 +29,7 @@
 #include "libs/display_modes.hpp"
 #include "libs/keymap_library/keymap_library.hpp"
 #include "libs/raster.hpp"
-#include "libs/utility.hpp"
+#include "libs/utility/utility.hpp"
 #include "hardware/video_timing.hpp"
 
 #include <string>

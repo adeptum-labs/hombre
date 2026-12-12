@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "libs/utility.hpp"
+#include "libs/utility/utility.hpp"
 #include "check.hpp"
 #include "test_guest.hpp"
 

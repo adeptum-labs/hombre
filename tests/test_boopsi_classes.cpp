@@ -28,7 +28,7 @@
 
 #include "gfx_rig.hpp"
 #include "libs/keymap_library/keymap_library.hpp"
-#include "libs/utility.hpp"
+#include "libs/utility/utility.hpp"
 
 #include <algorithm>
 #include <vector>

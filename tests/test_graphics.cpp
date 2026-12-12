@@ -29,7 +29,7 @@
 #include "libs/layers/layers.hpp"
 #include "libs/rom_fonts.hpp"
 #include "libs/text_blend.hpp"
-#include "libs/utility.hpp"
+#include "libs/utility/utility.hpp"
 
 #include <cstring>
 #include <vector>

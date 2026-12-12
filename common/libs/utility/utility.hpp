@@ -23,11 +23,12 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "native.hpp"
-#include "version.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../native.hpp"
+#include "../version.hpp"
+#include "utility_lvo.hpp"
 
 // utility.library written in C++ for code run by the 68000 translator.
 //
@@ -50,48 +51,6 @@
 // number of items, so a list that loops cannot hang the host.
 
 namespace hombre {
-
-// Library vector offsets of utility.library, n of LVO -n, as the 3.1
-// function description numbers them.
-namespace utility_lvo {
-
-constexpr u32 FindTagItem = 30;
-constexpr u32 GetTagData = 36;
-constexpr u32 PackBoolTags = 42;
-constexpr u32 NextTagItem = 48;
-constexpr u32 MapTags = 60;
-constexpr u32 AllocateTagItems = 66;
-constexpr u32 CloneTagItems = 72;
-constexpr u32 FreeTagItems = 78;
-constexpr u32 RefreshTagItemClones = 84;
-constexpr u32 TagInArray = 90;
-constexpr u32 FilterTagItems = 96;
-constexpr u32 CallHookPkt = 102;
-constexpr u32 Amiga2Date = 120;
-constexpr u32 Date2Amiga = 126;
-constexpr u32 CheckDate = 132;
-constexpr u32 SMult32 = 138;
-constexpr u32 UMult32 = 144;
-constexpr u32 SDivMod32 = 150;
-constexpr u32 UDivMod32 = 156;
-constexpr u32 Stricmp = 162;
-constexpr u32 Strnicmp = 168;
-constexpr u32 ToUpper = 174;
-constexpr u32 ToLower = 180;
-constexpr u32 SMult64 = 198;
-constexpr u32 UMult64 = 204;
-constexpr u32 AddNamedObject = 222;
-constexpr u32 AllocNamedObjectA = 228;
-constexpr u32 AttemptRemNamedObject = 234;
-constexpr u32 FindNamedObject = 240;
-constexpr u32 FreeNamedObject = 246;
-constexpr u32 NamedObjectName = 252;
-constexpr u32 ReleaseNamedObject = 258;
-constexpr u32 RemNamedObject = 264;
-// The last vector of the 3.1 library; the table reaches down to it.
-constexpr u32 GetUniqueID = 270;
-
-}
 
 // Offsets and values of the structures utility works with, named as the
 // NDK assembler includes name them.
