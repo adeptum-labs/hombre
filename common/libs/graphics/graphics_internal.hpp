@@ -278,8 +278,6 @@ inline Rect read_rect(Bus& b, u32 at) {
 
 }
 
-using namespace graphics_detail;
-
 struct GraphicsNatives {
     static Graphics& of(void* ctx) { return *static_cast<Graphics*>(ctx); }
 
@@ -327,11 +325,11 @@ struct GraphicsNatives {
 
     // --- regions -------------------------------------------------------------
 
-    static bool store_region(Graphics& g, Bus& b, u32 region, const RectSet& set);
+    static bool store_region(Graphics& g, Bus& b, u32 region, const graphics_detail::RectSet& set);
 
     static void clear_rects(Graphics& g, Bus& b, u32 region);
 
-    static Rect rect_arg(Bus& b, u32 at) { return read_rect(b, at); }
+    static Rect rect_arg(Bus& b, u32 at) { return graphics_detail::read_rect(b, at); }
 
     static void new_region(void* ctx, Machine& m);
 

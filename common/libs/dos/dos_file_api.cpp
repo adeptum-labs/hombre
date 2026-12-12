@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 namespace {
 
 // What a hunk load allocated, so that a failed load can give it back.

@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace graphics_detail;
+
 // The display mode of a ViewPort: the one registered for it, or the
 // mode its vp_Modes word asks for. INVALID_ID for no ViewPort.
 u32 GraphicsNatives::mode_id_of_viewport(Graphics& g, Bus& b, u32 vp) {

@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 namespace {
 
 // Ends the run unless it has ended already.

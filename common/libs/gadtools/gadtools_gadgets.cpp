@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace gadtools_detail;
+
 namespace {
 
 // A set of radio buttons keeps its labels where a cycle gadget does, how

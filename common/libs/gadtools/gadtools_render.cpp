@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace gadtools_detail;
+
 namespace {
 
 // Blocks of 68000 code a display function may run for one level.

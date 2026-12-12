@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 const char* DosOps::volume_name(const Dos& d, u8 vol) {
     if (vol == Dos::kVolRam) {
         return "Ram Disk";

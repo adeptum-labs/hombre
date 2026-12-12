@@ -326,8 +326,6 @@ struct ArgLine;
 
 }
 
-using namespace dos_detail;
-
 // The dos natives. A member of no instance: each gets the Dos as its
 // context.
 struct DosOps {
@@ -356,7 +354,8 @@ struct DosOps {
 
     static u32 handle_bptr(const Dos& d, u32 slot) {
         return (d.handle_chunks_.address(slot) >> 2) |
-               ((d.files_[slot].generation & kHandleGenerationMask) << kHandleGenerationShift);
+               ((d.files_[slot].generation & dos_detail::kHandleGenerationMask)
+                << dos_detail::kHandleGenerationShift);
     }
     static u32 lock_bptr(const Dos& d, u32 slot) { return d.lock_chunks_.address(slot) >> 2; }
     static u32 assign_lock_bptr(const Dos& d, u32 slot) {
@@ -417,7 +416,7 @@ struct DosOps {
         Dos& d;
         Bus& b;
         u32 slot;
-        u8 buffer[kChunk];
+        u8 buffer[dos_detail::kChunk];
         u32 held;
         u32 total;
         bool failed;
@@ -430,7 +429,7 @@ struct DosOps {
             }
             buffer[held++] = static_cast<u8>(c);
             ++total;
-            return held < kChunk || flush();
+            return held < dos_detail::kChunk || flush();
         }
 
         bool text(const char* s) {
@@ -690,39 +689,43 @@ struct DosOps {
 
     // --- names and paths ---------------------------------------------------
 
-    static bool read_name(Dos& d, Bus& b, u32 addr, char (&name)[kMaxName]);
+    static bool read_name(Dos& d, Bus& b, u32 addr, char (&name)[dos_detail::kMaxName]);
 
     static bool is_console(const char* name) {
-        return same_name(name, length_of(name), "*") ||
-               same_name(name, length_of(name), "CONSOLE:");
+        return dos_detail::same_name(name, dos_detail::length_of(name), "*") ||
+               dos_detail::same_name(name, dos_detail::length_of(name), "CONSOLE:");
     }
 
     static bool is_nil(const char* name) {
-        return same_name(name, length_of(name), "NIL:") ||
-               same_name(name, length_of(name), "NIL");
+        return dos_detail::same_name(name, dos_detail::length_of(name), "NIL:") ||
+               dos_detail::same_name(name, dos_detail::length_of(name), "NIL");
     }
 
     static bool is_volume_or_device(const Dos& d, const char* name, u32 len) {
         u8 vol = 0;
         return drive_of_volume(d, name, len, vol) || drive_of_device(d, name, len, vol) ||
-               same_name(name, len, "Ram Disk") || same_name(name, len, "RAM");
+               dos_detail::same_name(name, len, "Ram Disk") ||
+               dos_detail::same_name(name, len, "RAM");
     }
 
     static bool is_mounted_device(const Dos& d, const char* name, u32 colon) {
         if (colon == 0 || is_volume_or_device(d, name, colon)) {
             return true;
         }
-        return find_assign(d, name, colon) != nullptr || same_name(name, colon, kRomFontsName);
+        return find_assign(d, name, colon) != nullptr ||
+               dos_detail::same_name(name, colon, kRomFontsName);
     }
 
     static Dos::AssignEntry* find_assign(Dos& d, const char* name, u32 count) {
-        return d.assigns_.find_if(
-            [name, count](const Dos::AssignEntry& e) { return same_name(name, count, e.name); });
+        return d.assigns_.find_if([name, count](const Dos::AssignEntry& e) {
+            return dos_detail::same_name(name, count, e.name);
+        });
     }
 
     static const Dos::AssignEntry* find_assign(const Dos& d, const char* name, u32 count) {
-        return d.assigns_.find_if(
-            [name, count](const Dos::AssignEntry& e) { return same_name(name, count, e.name); });
+        return d.assigns_.find_if([name, count](const Dos::AssignEntry& e) {
+            return dos_detail::same_name(name, count, e.name);
+        });
     }
 
     static void release_lock(Dos& d, u32 bptr);
@@ -854,14 +857,14 @@ struct DosOps {
 
     static void io_err(void* ctx, Machine& m);
     static void set_io_err_lvo(void* ctx, Machine& m);
-    static u32 fault_text(Bus& b, u32 code, u32 header, char (&text)[kFaultText]);
+    static u32 fault_text(Bus& b, u32 code, u32 header, char (&text)[dos_detail::kFaultText]);
     static void fault(void*, Machine& m);
     static void print_fault(void* ctx, Machine& m);
     static void error_report(void* ctx, Machine& m);
 
     // --- variables -------------------------------------------------------------
 
-    static bool var_name(Dos& d, Bus& b, char (&name)[kMaxName], u32 result);
+    static bool var_name(Dos& d, Bus& b, char (&name)[dos_detail::kMaxName], u32 result);
     static u32 find_var(Dos& d, Bus& b, const char* name, u32 type);
     static void free_value(Dos& d, Bus& b, u32 node);
     static void delete_var(Dos& d, Bus& b, u32 node);
@@ -1039,7 +1042,7 @@ struct DosOps {
     static void device_proc(void* ctx, Machine& m);
     static void get_device_proc(void* ctx, Machine& m);
 
-    static u32 dos_list_head(const Dos& d) { return d.block_ + kInfoAt + di_DevInfo; }
+    static u32 dos_list_head(const Dos& d) { return d.block_ + dos_detail::kInfoAt + di_DevInfo; }
 
     static bool dos_type_matches(u32 type, u32 flags);
     static u32 step_dos_entry(Bus& b, u32 dlist, u32 flags);
@@ -1053,7 +1056,7 @@ struct DosOps {
     static u32 made_entry_bytes(Bus& b, u32 node) {
         const u32 bstr = b.r32(node + dol_Name) << 2;
         const u32 len = b.r8(bstr);
-        return DosList_SIZEOF + align4(1 + len + 1);
+        return DosList_SIZEOF + dos_detail::align4(1 + len + 1);
     }
 
     static void make_dos_entry(void* ctx, Machine& m);
@@ -1184,8 +1187,8 @@ struct DosOps {
 
     // --- ReadArgs --------------------------------------------------------------
 
-    static bool console_line(Dos& d, ArgLine& line);
-    static bool is_question(const ArgLine& line);
+    static bool console_line(Dos& d, dos_detail::ArgLine& line);
+    static bool is_question(const dos_detail::ArgLine& line);
     static void read_args(void* ctx, Machine& m);
     static void free_args(void* ctx, Machine& m);
     static void end_args_of(Dos& d, u32 owner, bool release);

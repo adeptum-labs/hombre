@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 namespace {
 
 constexpr u32 kMaxVectors = 0xFFFC / LIB_VECTSIZE;  // lib_NegSize is a UWORD

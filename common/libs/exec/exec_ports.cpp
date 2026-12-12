@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 // --- message ports -------------------------------------------------------
 
 u32 ExecOps::peek_head(Bus& b, u32 port) {

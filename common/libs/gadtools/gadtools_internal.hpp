@@ -288,8 +288,6 @@ inline u32 format_number(i32 value, char* out) {
 
 }
 
-using namespace gadtools_detail;
-
 struct GadToolsNatives {
     using MenuFont = GadTools::MenuFont;
 

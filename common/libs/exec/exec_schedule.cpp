@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 void Exec::begin_sleep(u32 slot, u64 deadline_us) {
     end_sleep(slot);
     TaskContext& tc = tasks_[slot];

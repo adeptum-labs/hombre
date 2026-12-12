@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 // --- locks -----------------------------------------------------------------
 
 void DosOps::init_lock_at(Dos& d, Bus& b, u32 at, u8 vol, u32 key, u32 access) {

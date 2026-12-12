@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace graphics_detail;
+
 namespace {
 
 void mark_viewport_dirty(DisplayState* display, Machine& m, u32 vp) {

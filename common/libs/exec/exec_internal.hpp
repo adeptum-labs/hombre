@@ -295,8 +295,6 @@ inline void read_task_name(Machine& m, u32 task_addr, char (&out)[kMaxName]) {
 
 }
 
-using namespace exec_detail;
-
 // The exec natives. A member of no instance: each gets the Exec as its
 // context (or a LibraryInfo for the unimplemented vectors).
 struct ExecOps {
@@ -554,7 +552,7 @@ struct ExecOps {
         b.w8(lib + LN_TYPE, NT_LIBRARY);
         b.w8(lib + LIB_FLAGS, b.r8(lib + LIB_FLAGS) | LIBF_CHANGED);
         sum_library(b, lib);
-        enqueue(b, e.base_ + LibList, lib);
+        exec_detail::enqueue(b, e.base_ + LibList, lib);
     }
 
     static u32 make_functions(Exec& e, Bus& b, u32 target, u32 array, u32 disp_base);
@@ -566,24 +564,25 @@ struct ExecOps {
     static void unload(Exec& e, u32 seglist);
     static bool load_library(Exec& e, Bus& b, const char* path);
     static void named_path(const char* name, bool has_device, const char* prefix,
-                           char (&path)[kMaxName + 8]);
+                           char (&path)[exec_detail::kMaxName + 8]);
     static bool same_name_nocase(const char* a, const char* b);
     static Exec::ProviderSlot* find_provider(Exec& e, const char* leaf);
 
     // The provider's library made and found in the list, or 0.
     static u32 make_built_in(Exec& e, Bus& b, const LibraryProvider& provider) {
         (void)provider.make(provider.ctx);
-        return b.ok() ? find_name(b, e.base_ + LibList, provider.leaf) : 0;
+        return b.ok() ? exec_detail::find_name(b, e.base_ + LibList, provider.leaf) : 0;
     }
 
-    static bool provider_path(const LibraryProvider& provider, char (&path)[2 * kMaxName]);
+    static bool provider_path(const LibraryProvider& provider,
+                              char (&path)[2 * exec_detail::kMaxName]);
     static u32 load_or_make(Exec& e, Bus& b, Exec::ProviderSlot& slot, bool& fresh_disk);
     static u32 provide(Exec& e, Bus& b, Exec::ProviderSlot& slot, bool& fresh_disk);
     static u32 call_open(Exec& e, Bus& b, u32 lib, u32 version, bool& ran);
     static u32 open_named(Exec& e, Bus& b, const char* name, u32 version);
 
     static u32 open_library(Exec& e, Bus& b, u32 name_addr, u32 version) {
-        char name[kMaxName];
+        char name[exec_detail::kMaxName];
         if (!b.string(name_addr, name, sizeof name)) {
             return 0;
         }

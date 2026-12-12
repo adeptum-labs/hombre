@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace picture_dt_detail;
+
 namespace {
 
 constexpr char kIdString[] = "picture.datatype 60.0 (Hombre)\r\n";

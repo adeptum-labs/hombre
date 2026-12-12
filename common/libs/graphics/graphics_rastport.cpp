@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace graphics_detail;
+
 namespace {
 
 // Reads or writes a width by height block of pens, one byte a pen, rows

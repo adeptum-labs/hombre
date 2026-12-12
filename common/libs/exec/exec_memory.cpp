@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 namespace {
 
 // A memory pool's header, and the header in front of each pooled block.

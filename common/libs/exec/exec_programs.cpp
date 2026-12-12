@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 // The program the task in slot started, marked to have its blocks freed
 // once its last task is gone. A task that only took its program over from
 // its parent is not the program: ending it frees nothing.

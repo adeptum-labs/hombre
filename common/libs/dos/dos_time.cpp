@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 // --- time ----------------------------------------------------------------
 
 DosStamp DosOps::current_stamp(const Dos& d) {

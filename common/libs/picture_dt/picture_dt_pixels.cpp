@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace picture_dt_detail;
+
 // PDTM_WRITEPIXELARRAY: the caller's pixels into the chunky source
 // buffer, which the first write makes from the header's size and
 // depth. 1 when all of them were stored.

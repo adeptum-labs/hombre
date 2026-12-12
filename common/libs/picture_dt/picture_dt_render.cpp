@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace picture_dt_detail;
+
 // Draws the destination into the domain from the scroll offsets on, and
 // the selection over it, then lets datatypesclass have the method. The
 // destination is read under the DTSpecialInfo's lock, which a layout

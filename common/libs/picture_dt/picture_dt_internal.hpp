@@ -342,8 +342,6 @@ inline bool load_planar(Bus& b, u32 bitmap, Planar& out) {
 
 }
 
-using namespace picture_dt_detail;
-
 struct PictureDataType::Ops {
     PictureDataType& p;
     Bus b;
@@ -362,18 +360,22 @@ struct PictureDataType::Ops {
 
     u32 get(u32 offset) { return b.r32(data + offset); }
     void put(u32 offset, u32 value) { b.w32(data + offset, value); }
-    u32 header16(u32 field) { return b.r16(data + kHeader + field); }
-    u32 flags() { return get(kFlags); }
+    u32 header16(u32 field) { return b.r16(data + picture_dt_detail::kHeader + field); }
+    u32 flags() { return get(picture_dt_detail::kFlags); }
     u32 special_info() { return b.r32(object + gg_SpecialInfo); }
     u32 gadget_id() { return b.r16(object + gg_GadgetID); }
-    u32 masking() { return b.r8(data + kHeader + bmh_Masking); }
-    u32 transparent() { return header16(bmh_Transparent); }
+    u32 masking() {
+        return b.r8(data + picture_dt_detail::kHeader + picture_dt_detail::bmh_Masking);
+    }
+    u32 transparent() { return header16(picture_dt_detail::bmh_Transparent); }
 
-    Source load_source();
+    picture_dt_detail::Source load_source();
 
-    bool has_source() { return get(kPixelData) != 0 || get(kSource) != 0; }
+    bool has_source() {
+        return get(picture_dt_detail::kPixelData) != 0 || get(picture_dt_detail::kSource) != 0;
+    }
 
-    bool same_source(const Source& src);
+    bool same_source(const picture_dt_detail::Source& src);
 
     // A library function through its vector; 0 when the call failed, which
     // has ended the run.
@@ -413,20 +415,20 @@ struct PictureDataType::Ops {
 
     bool ensure_pixel_buffer(u32 format);
 
-    void load_colours(Colours& out);
+    void load_colours(picture_dt_detail::Colours& out);
 
-    bool read_index_run(const Source& src, u32 y, u32 x0, u32 count, u8* out);
+    bool read_index_run(const picture_dt_detail::Source& src, u32 y, u32 x0, u32 count, u8* out);
 
-    bool read_pixels(const Source& src, u32 y, u32 x0, u32 count, const Colours& colours,
-                     Pixel* out);
+    bool read_pixels(const picture_dt_detail::Source& src, u32 y, u32 x0, u32 count,
+                     const picture_dt_detail::Colours& colours, picture_dt_detail::Pixel* out);
 
-    bool any_clear_alpha(const Source& src, u32 x0, u32 y0, u32 width, u32 height,
-                         bool& found);
+    bool any_clear_alpha(const picture_dt_detail::Source& src, u32 x0, u32 y0, u32 width,
+                         u32 height, bool& found);
 
-    bool any_translucent(const Source& src, bool& found);
+    bool any_translucent(const picture_dt_detail::Source& src, bool& found);
 
     // The FrameInfo datatypesclass keeps, which DTM_FRAMEBOX hands out.
-    u32 frame_info() { return attr(DTA_FrameInfo); }
+    u32 frame_info() { return attr(picture_dt_detail::DTA_FrameInfo); }
 
     void mode_changed();
 
@@ -445,7 +447,7 @@ struct PictureDataType::Ops {
     u32 om_get(u32 msg);
 
     void notify_busy(u32 ginfo) {
-        const u32 pairs[] = {GA_ID, gadget_id(), DTA_Busy, 1};
+        const u32 pairs[] = {GA_ID, gadget_id(), picture_dt_detail::DTA_Busy, 1};
         notify(pairs, 2, ginfo);
     }
 
@@ -457,40 +459,43 @@ struct PictureDataType::Ops {
     // colour index becomes (pens) and the one it alternates with (second),
     // or on a deep destination of true colour, each index's pixel value.
     struct Mapping {
-        u32 value[kMaxPens];
-        u32 second[kMaxPens];
+        u32 value[picture_dt_detail::kMaxPens];
+        u32 second[picture_dt_detail::kMaxPens];
         bool converts = false;
         // The levels of the colour cube a true colour source is dithered
         // into on a palette destination.
         u32 levels = 0;
     };
 
-    bool pause(u32 y, u32 width, const Source& src, u32 dest = 0);
+    bool pause(u32 y, u32 width, const picture_dt_detail::Source& src, u32 dest = 0);
 
-    bool used_indexes(const Source& src, u32 width, u32 height, bool (&used)[kMaxPens]);
+    bool used_indexes(const picture_dt_detail::Source& src, u32 width, u32 height,
+                      bool (&used)[picture_dt_detail::kMaxPens]);
 
-    bool used_cube(const Source& src, u32 levels, bool (&used)[kMaxPens]);
+    bool used_cube(const picture_dt_detail::Source& src, u32 levels,
+                   bool (&used)[picture_dt_detail::kMaxPens]);
 
-    Rgb creg(u32 index);
+    picture_dt_detail::Rgb creg(u32 index);
 
-    bool choose_pens(u32 screen, const bool (&used)[kMaxPens], Mapping& map);
+    bool choose_pens(u32 screen, const bool (&used)[picture_dt_detail::kMaxPens], Mapping& map);
 
     void true_colours(PixFmt fmt, Mapping& map);
 
-    u32 cube_pen(const Pixel& pixel, u32 x, u32 y, const Mapping& map);
+    u32 cube_pen(const picture_dt_detail::Pixel& pixel, u32 x, u32 y, const Mapping& map);
 
-    u32 true_colour_value(PixFmt fmt, bool planar, const Pixel& pixel, u32 x, u32 y,
-                          const Mapping& map, bool alpha);
+    u32 true_colour_value(PixFmt fmt, bool planar, const picture_dt_detail::Pixel& pixel, u32 x,
+                          u32 y, const Mapping& map, bool alpha);
 
-    bool convert(const Source& src, u32 dest, u32 width, u32 height, const Mapping& map);
+    bool convert(const picture_dt_detail::Source& src, u32 dest, u32 width, u32 height,
+                 const Mapping& map);
 
     bool make_cube(u32 levels);
 
-    u32 make_mask(const Source& src, u32 dest);
+    u32 make_mask(const picture_dt_detail::Source& src, u32 dest);
 
     u32 alloc_destination(u32 width, u32 height, u32 depth, u32 flags, u32 friend_bitmap);
 
-    u32 make_pixel_destination(const Source& src, u32 screen);
+    u32 make_pixel_destination(const picture_dt_detail::Source& src, u32 screen);
 
     u32 make_destination(u32 screen);
 
@@ -523,9 +528,9 @@ struct PictureDataType::Ops {
     // selected, which both methods write.
     struct Ilbm {
         ilbm::Picture picture;
-        u8 colours[kMaxPens * 3];
-        u8 name[kMaxName];
-        Source source;
+        u8 colours[picture_dt_detail::kMaxPens * 3];
+        u8 name[picture_dt_detail::kMaxName];
+        picture_dt_detail::Source source;
     };
 
     struct FileSink {
@@ -553,22 +558,24 @@ struct PictureDataType::Ops {
                 why = "no memory";
                 return false;
             }
-            req_ = ops_.p.exec_->alloc_mem(kClipboardRequest, MEMF_PUBLIC | MEMF_CLEAR);
+            req_ = ops_.p.exec_->alloc_mem(picture_dt_detail::kClipboardRequest,
+                                           MEMF_PUBLIC | MEMF_CLEAR);
             if (req_ == 0) {
                 why = "no memory";
                 return false;
             }
             Bus& b = ops_.b;
-            Scratch name(*ops_.p.exec_, sizeof kClipboardName);
+            picture_dt_detail::Scratch name(*ops_.p.exec_,
+                                            sizeof picture_dt_detail::kClipboardName);
             if (name.at() == 0) {
                 why = "no memory";
                 return false;
             }
             b.w8(req_ + LN_TYPE, NT_REPLYMSG);
             b.w32(req_ + mn_ReplyPort, port_);
-            b.w16(req_ + mn_Length, kClipboardRequest);
-            for (u32 i = 0; i < sizeof kClipboardName; ++i) {
-                b.w8(name.at() + i, static_cast<u8>(kClipboardName[i]));
+            b.w16(req_ + mn_Length, picture_dt_detail::kClipboardRequest);
+            for (u32 i = 0; i < sizeof picture_dt_detail::kClipboardName; ++i) {
+                b.w8(name.at() + i, static_cast<u8>(picture_dt_detail::kClipboardName[i]));
             }
             LibraryCall args;
             args.a[0] = name.at();
@@ -613,7 +620,7 @@ struct PictureDataType::Ops {
                 return false;
             }
             held_ = false;
-            started_ = started_ || b.r32(req_ + io_ClipID) != 0;
+            started_ = started_ || b.r32(req_ + picture_dt_detail::io_ClipID) != 0;
             if (!b.ok()) {
                 return false;
             }
@@ -643,7 +650,7 @@ struct PictureDataType::Ops {
                                            d0);
             }
             if (req_ != 0) {
-                ops_.p.exec_->free_mem(req_, kClipboardRequest);
+                ops_.p.exec_->free_mem(req_, picture_dt_detail::kClipboardRequest);
             }
             ops_.p.exec_->delete_port(port_);
         }

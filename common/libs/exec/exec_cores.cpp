@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 // --- several processors -------------------------------------------------
 
 void Exec::enter_core() {

@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 // The blocks of the volume an entry is on and how many are used, as
 // Info reports them.
 void DosOps::volume_blocks(const Dos& d, const DirEntry& entry, u32& blocks, u32& used) {

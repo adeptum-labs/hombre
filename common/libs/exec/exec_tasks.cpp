@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 namespace {
 
 constexpr u32 kTaskMemEntry = 74;  // tc_MemEntry, which dos.hpp names

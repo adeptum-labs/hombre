@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace picture_dt_detail;
+
 bool PictureDataType::Ops::emit_file(void* ctx, u32 bytes, u32 length) {
     FileSink& sink = *static_cast<FileSink*>(ctx);
     LibraryCall args;

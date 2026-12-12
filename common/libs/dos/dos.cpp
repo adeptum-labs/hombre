@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 namespace {
 
 constexpr char kDosName[] = "dos.library";

@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace gadtools_detail;
+
 namespace {
 
 // struct Menu, with the user data gadtools keeps after it.

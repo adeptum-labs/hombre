@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 bool Exec::function_set_within(u32 lo, u32 hi) const {
     return patches_.references(lo, hi) ||
            std::any_of(retired_.begin(), retired_.end(),

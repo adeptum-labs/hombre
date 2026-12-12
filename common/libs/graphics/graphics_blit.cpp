@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace graphics_detail;
+
 namespace {
 
 // The bytes of one row of the one-plane mask BltMaskBitMapRastPort takes:

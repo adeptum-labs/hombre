@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace graphics_detail;
+
 namespace {
 
 // BitMap flags (graphics/gfx.h) and the CyberGraphX pixel formats a

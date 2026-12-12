@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 namespace {
 
 // The interrupts with server chains: PORTS, COPER, VERTB, EXTER and NMI.

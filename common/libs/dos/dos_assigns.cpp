@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 namespace {
 
 constexpr u32 kMaxDosEntries = 256;

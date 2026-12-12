@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace graphics_detail;
+
 namespace {
 
 // --- area fill ---------------------------------------------------------------

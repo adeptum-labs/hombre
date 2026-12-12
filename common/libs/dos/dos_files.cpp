@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 namespace {
 
 // How many bytes a CON: or RAW: window counts as having for a read.

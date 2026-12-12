@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace graphics_detail;
+
 namespace {
 
 // struct TextFontExtension (graphics/text.h), which ExtendFont hangs on a

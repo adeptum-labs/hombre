@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace gadtools_detail;
+
 namespace {
 
 constexpr char kGadToolsName[] = "gadtools.library";

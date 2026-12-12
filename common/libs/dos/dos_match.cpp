@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 u32 DosOps::ex_all_header_size(u32 type) {
     switch (type) {
     case ED_NAME: return 8;

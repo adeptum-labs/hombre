@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace picture_dt_detail;
+
 namespace {
 
 // Squared distances of colours above this get a second pen to mix with.

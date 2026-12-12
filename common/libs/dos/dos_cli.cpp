@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 // StrToLong(string, value): the decimal number at the start of string,
 // after spaces and tabs and an optional sign, into the long at value.
 // D0 is the number of characters it took, the blanks included, or -1,

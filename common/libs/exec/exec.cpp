@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 namespace {
 
 constexpr u32 kLowestFree = 0x408;  // past the Jit's Halt and Returned stubs

@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 // --- semaphores ----------------------------------------------------------
 
 void ExecOps::init_semaphore(Exec& e, Bus& b, u32 sem_raw) {

@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 namespace {
 
 void add_tail(Bus& b, u32 list, u32 node) {

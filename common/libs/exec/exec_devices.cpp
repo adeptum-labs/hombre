@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace exec_detail;
+
 // --- devices -------------------------------------------------------------
 
 // The function at vector lvo of the library at base, with the registers

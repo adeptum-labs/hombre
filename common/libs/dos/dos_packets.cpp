@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 void DosOps::log_unknown_pkt(Dos& d, u32 action) {
     for (u32 i = 0; i < d.unknown_pkt_count_; ++i) {
         if (d.unknown_pkt_actions_[i] == action) {

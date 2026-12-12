@@ -25,6 +25,8 @@
 
 namespace hombre {
 
+using namespace dos_detail;
+
 // body of: CurrentDir change_dir
 bool Dos::change_dir_body(const char* path, u32& error, u32 process) {
     if (m_ == nullptr || path == nullptr) {
