@@ -5,7 +5,7 @@ call_guest	common/libs/dos/dos_processes.cpp	2	calls into program code: hooks, d
 call_guest	common/libs/exec/exec_internal.hpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/exec/exec_interrupts.cpp	2	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/exec/exec_vectors.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
-call_guest	common/libs/gadtools/gadtools.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
+call_guest	common/libs/gadtools/gadtools_render.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/input_device/input_device.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/utility/utility.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/m68k_jit.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
