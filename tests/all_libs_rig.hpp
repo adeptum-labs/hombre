@@ -38,7 +38,7 @@
 #include "libs/input_device/input_device.hpp"
 #include "libs/intuition.hpp"
 #include "libs/keymap_library/keymap_library.hpp"
-#include "libs/layers.hpp"
+#include "libs/layers/layers.hpp"
 #include "libs/mathieeesingbas_library.hpp"
 #include "libs/picture_dt.hpp"
 #include "libs/scsi_device.hpp"

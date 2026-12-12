@@ -23,8 +23,8 @@
 
 #include "layers.hpp"
 
-#include "../log.hpp"
-#include "lock_set.hpp"
+#include "../../log.hpp"
+#include "../lock_set.hpp"
 
 #include <algorithm>
 

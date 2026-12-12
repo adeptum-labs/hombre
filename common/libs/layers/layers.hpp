@@ -23,13 +23,14 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "gfx.hpp"
-#include "graphics.hpp"
-#include "native.hpp"
-#include "version.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../gfx.hpp"
+#include "../graphics.hpp"
+#include "../native.hpp"
+#include "../version.hpp"
+#include "layers_lvo.hpp"
 
 #include <vector>
 
@@ -48,30 +49,6 @@
 // "layers: unimplemented LVO -<n>" and ends the run with Unimplemented.
 
 namespace hombre {
-
-// Library vector offsets of layers.library, n of LVO -n, as the 3.1 function
-// description numbers them.
-namespace layers_lvo {
-
-constexpr u32 CreateUpfrontLayer = 36;
-constexpr u32 DeleteLayer = 90;
-constexpr u32 LockLayer = 96;
-constexpr u32 UnlockLayer = 102;
-constexpr u32 LockLayers = 108;
-constexpr u32 UnlockLayers = 114;
-constexpr u32 LockLayerInfo = 120;
-constexpr u32 WhichLayer = 132;
-constexpr u32 UnlockLayerInfo = 138;
-constexpr u32 NewLayerInfo = 144;
-constexpr u32 DisposeLayerInfo = 150;
-constexpr u32 InstallClipRegion = 174;
-constexpr u32 InstallLayerHook = 198;
-constexpr u32 InstallLayerInfoHook = 204;
-// The last vector of the 3.1 library, DoHookClipRects; the table reaches
-// down to it.
-constexpr u32 Last = 216;
-
-}
 
 class Layers {
 public:

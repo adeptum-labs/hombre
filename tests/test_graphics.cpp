@@ -26,7 +26,7 @@
 #include "gfx_rig.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
-#include "libs/layers.hpp"
+#include "libs/layers/layers.hpp"
 #include "libs/rom_fonts.hpp"
 #include "libs/text_blend.hpp"
 #include "libs/utility.hpp"
