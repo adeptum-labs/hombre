@@ -19,7 +19,9 @@
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
 """Tests of tools/devlink.py."""
+import contextlib
 import importlib.util
+import io
 import os
 import socket
 import stat
@@ -365,6 +367,207 @@ class HostTest(unittest.TestCase):
                              [("192.0.2.8", 7000, "new")])
             devlink.store_host(config, two, "192.0.2.8", 7000, "other")
             self.assertEqual([h.pub for h in config.hosts()], [two])
+
+
+class ScriptedHombre(threading.Thread):
+    """Hombre's side over one socket: the handshake, WELCOME, then scripted frames."""
+
+    def __init__(self, sock, answer):
+        super().__init__(daemon=True)
+        self.sock, self.answer = sock, answer
+        self.received = []
+        self.error = None
+
+    def run(self):
+        try:
+            res = Responder(key(HOMBRE_STATIC), key(HOMBRE_EPHEMERAL), devlink.PROLOGUE)
+            res.read1(read_frame(self.sock))
+            self.sock.sendall(frame(res.write2()))
+            res.read3(read_frame(self.sock))
+            send, recv = res.split()
+            self.sock.sendall(frame(send.enc(b"", H(WELCOME_PLAIN))))
+            while True:
+                plain = recv.dec(b"", read_frame(self.sock))
+                self.received.append(plain)
+                if plain[0] == devlink.PING:
+                    replies = [bytes([devlink.PONG]) + plain[1:]]
+                else:
+                    replies = self.answer(plain)
+                for reply in replies:
+                    self.sock.sendall(frame(send.enc(b"", reply)))
+        except (devlink.LinkClosed, OSError):
+            pass
+        except Exception as error:  # reported by the test
+            self.error = error
+        finally:
+            self.sock.close()
+
+
+def done(request, value):
+    return bytes([devlink.DONE, request]) + struct.pack("<I", value)
+
+
+def failed(request, text):
+    return bytes([devlink.FAILED, request]) + struct.pack("<H", len(text)) + text
+
+
+def exit_message(rc, how, text=b""):
+    return bytes([devlink.EXIT]) + struct.pack("<IBH", rc, how, len(text)) + text
+
+
+class PutRunTest(unittest.TestCase):
+    def setUp(self):
+        self.saved_retry = devlink.RETRY_SECONDS
+        devlink.RETRY_SECONDS = 0.0
+        self.addCleanup(self.restore_retry)
+
+    def restore_retry(self):
+        devlink.RETRY_SECONDS = self.saved_retry
+
+    def connect(self, answer):
+        pc_sock, hombre_sock = socket.socketpair()
+        pc_sock.settimeout(5)
+        hombre = ScriptedHombre(hombre_sock, answer)
+        hombre.start()
+        link = devlink.Link.connect_sock(pc_sock, key(PC_STATIC), key(PC_EPHEMERAL))
+        link.recv()
+
+        def finish():
+            link.close()
+            hombre.join(5)
+            if hombre.error is not None:
+                raise hombre.error
+
+        self.addCleanup(finish)
+        return link, hombre
+
+    def test_put_announces_the_file_then_sends_its_chunks(self):
+        data = bytes(range(256)) * 160
+        chunks = []
+
+        def answer(plain):
+            if plain[0] == devlink.SEND_BEGIN:
+                self.assertEqual(struct.unpack("<BIH", plain[1:8]), (0, len(data), 15))
+                self.assertEqual(plain[8:], b"RAM:pattern.bin")
+                return [done(devlink.SEND_BEGIN, 0)]
+            if plain[0] == devlink.SEND_DATA:
+                chunks.append(len(plain) - 1)
+                if sum(chunks) == len(data):
+                    return [done(devlink.SEND_DATA, len(data))]
+            return []
+
+        link, hombre = self.connect(answer)
+        with tempfile.TemporaryDirectory() as directory:
+            local = Path(directory) / "pattern.bin"
+            local.write_bytes(data)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                devlink.put_file(link, str(local), None, 5)
+            self.assertEqual(out.getvalue(),
+                             "Sent %d bytes to RAM:pattern.bin.\n" % len(data))
+        self.assertEqual(chunks, [16383, 16383, 8194])
+        self.assertEqual([message[0] for message in hombre.received],
+                         [devlink.SEND_BEGIN] + [devlink.SEND_DATA] * 3)
+
+    def test_run_retries_while_hombre_is_not_ready(self):
+        runs = []
+
+        def answer(plain):
+            runs.append(plain)
+            if len(runs) == 1:
+                return [failed(devlink.RUN, b"not ready")]
+            return [bytes([devlink.OUTPUT]) + b"started\n", exit_message(0, 0)]
+
+        link, _ = self.connect(answer)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = devlink.run_program(link, "RAM:slow", [], 5)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue(), "started\n")
+        self.assertEqual(len(runs), 2)
+
+    def test_run_refused_as_busy_fails(self):
+        link, _ = self.connect(lambda plain: [failed(devlink.RUN, b"busy")])
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.run_program(link, "RAM:x", [], 5)
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+        self.assertEqual(str(raised.exception), "busy")
+
+    def test_output_is_latin_1_and_escapes(self):
+        def answer(plain):
+            return [bytes([devlink.OUTPUT]) + b"a\x9b1mb\xe9\n", exit_message(0, 0)]
+
+        link, _ = self.connect(answer)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = devlink.run_program(link, "RAM:prog", [], 5)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue(), "a\x1b[1mbé\n")
+
+    def test_exit_gives_the_programs_return_code(self):
+        link, _ = self.connect(lambda plain: [exit_message(5, 0)])
+        self.assertEqual(devlink.run_program(link, "RAM:prog", [], 5), 5)
+
+    def test_lost_output_is_reported(self):
+        def answer(plain):
+            return [bytes([devlink.LOST, 0]) + struct.pack("<I", 1234),
+                    exit_message(0, 0)]
+
+        link, _ = self.connect(answer)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = devlink.run_program(link, "RAM:prog", [], 5)
+        self.assertEqual(rc, 0)
+        self.assertIn("[1234 bytes of output lost]", err.getvalue())
+
+    def test_a_program_that_did_not_load_fails(self):
+        def answer(plain):
+            return [exit_message(0, 1, b"could not load RAM:nosuch")]
+
+        link, _ = self.connect(answer)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = devlink.run_program(link, "RAM:nosuch", [], 5)
+        self.assertEqual(rc, devlink.EXIT_FAILED)
+        self.assertIn("could not load RAM:nosuch", err.getvalue())
+
+    def test_run_names_the_program_and_its_arguments(self):
+        runs = []
+
+        def answer(plain):
+            runs.append(plain)
+            return [exit_message(0, 0)]
+
+        link, _ = self.connect(answer)
+        devlink.run_program(link, "RAM:prog", ["one", "two"], 5)
+        path, args = b"RAM:prog", b"one two"
+        self.assertEqual(runs[0],
+                         bytes([devlink.RUN]) + struct.pack("<H", len(path)) + path +
+                         struct.pack("<H", len(args)) + args)
+
+    def test_a_local_program_is_put_before_it_runs(self):
+        seen = []
+
+        def answer(plain):
+            seen.append(plain[0])
+            if plain[0] == devlink.SEND_BEGIN:
+                return [done(devlink.SEND_BEGIN, 0)]
+            if plain[0] == devlink.SEND_DATA:
+                return [done(devlink.SEND_DATA, 4)]
+            return [exit_message(0, 0)]
+
+        link, hombre = self.connect(answer)
+        with tempfile.TemporaryDirectory() as directory:
+            local = Path(directory) / "prog"
+            local.write_bytes(b"hunk")
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = devlink.run_program(link, str(local), [], 5)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, [devlink.SEND_BEGIN, devlink.SEND_DATA, devlink.RUN])
+        run_message = [message for message in hombre.received if message[0] == devlink.RUN][0]
+        self.assertEqual(run_message,
+                         bytes([devlink.RUN]) + struct.pack("<H", 8) + b"RAM:prog" +
+                         struct.pack("<H", 0))
 
 
 if __name__ == "__main__":
