@@ -35,6 +35,10 @@ extern "C" {
 
 extern uint8_t* hombre_lwip_heap;
 uint32_t hombre_lwip_rand(void);
+// The initial sequence number of a connection between two IPv4 addresses,
+// each an ip_addr_t, and ports.
+uint32_t hombre_lwip_tcp_isn(const void* local_ip, uint16_t local_port, const void* remote_ip,
+                             uint16_t remote_port);
 void hombre_lwip_fail(const char* message, const char* file, int line);
 void hombre_lwip_check_core_locked(void);
 

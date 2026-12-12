@@ -95,4 +95,8 @@
 #define MEMP_NUM_SYS_TIMEOUT (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 8)
 #define ETH_PAD_SIZE 0
 #define LWIP_RAND() hombre_lwip_rand()
+// RFC 6528 initial sequence numbers in place of lwIP's counter, which a peer
+// could predict.
+#define LWIP_HOOK_TCP_ISN(local_ip, local_port, remote_ip, remote_port) \
+    hombre_lwip_tcp_isn((local_ip), (local_port), (remote_ip), (remote_port))
 #define LWIP_ASSERT_CORE_LOCKED() hombre_lwip_check_core_locked()

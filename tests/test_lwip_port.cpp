@@ -25,6 +25,8 @@
 #include "net/port.hpp"
 
 #include <lwip/init.h>
+#include <lwip/ip_addr.h>
+#include <lwip_port.h>
 #include <lwip/mem.h>
 #include <lwip/sys.h>
 #include <lwip/timeouts.h>
@@ -33,6 +35,7 @@
 #include <string>
 #include <vector>
 
+using hombre::u16;
 using hombre::u32;
 using hombre::u64;
 using hombre::u8;
@@ -81,6 +84,28 @@ void rand_comes_from_the_hook() {
     CHECK_EQ(LWIP_RAND(), 0x12345678u);
 }
 
+u32 isn(u32 local, u16 local_port, u32 remote, u16 remote_port) {
+    ip_addr_t a;
+    ip_addr_t b;
+    ip_addr_set_ip4_u32(&a, local);
+    ip_addr_set_ip4_u32(&b, remote);
+    return hombre_lwip_tcp_isn(&a, local_port, &b, remote_port);
+}
+
+// RFC 6528: the same connection's number moves on with the clock, one tick
+// each 4 microseconds; another connection's differs by a secret offset.
+void sequence_numbers_follow_rfc_6528() {
+    fake_now = 1000000;
+    const u32 first = isn(0x0A00020F, 49152, 0x5DB8D822, 80);
+    fake_now += 400;
+    CHECK_EQ(isn(0x0A00020F, 49152, 0x5DB8D822, 80) - first, 100u);
+    const u32 other_port = isn(0x0A00020F, 49153, 0x5DB8D822, 80);
+    const u32 other_host = isn(0x0A00020F, 49152, 0x5DB8D823, 80);
+    CHECK(other_port - first != 100u);
+    CHECK(other_host - first != 100u);
+    CHECK(other_port != other_host);
+}
+
 void init_runs_in_the_given_heap() {
     static std::vector<u8> heap(hombre::net::kLwipHeapBytes);
     hombre_lwip_heap = heap.data();
@@ -108,6 +133,7 @@ int main() {
     hombre::net::set_port_hooks(port_hooks());
     sys_now_is_milliseconds();
     rand_comes_from_the_hook();
+    sequence_numbers_follow_rfc_6528();
     init_runs_in_the_given_heap();
     unlocked_call_reaches_the_fail_hook();
     return check::finish("test_lwip_port");
