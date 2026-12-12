@@ -44,7 +44,7 @@
 #include "libs/scsi_device/scsi_device.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "libs/utility/utility.hpp"
-#include "libs/version_library.hpp"
+#include "libs/version_library/version_library.hpp"
 #include "libs/workbench.hpp"
 #include "exec_rig.hpp"
 #include "ofs_writer.hpp"

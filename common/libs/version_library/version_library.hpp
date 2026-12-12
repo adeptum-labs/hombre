@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "version.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../version.hpp"
 
 // version.library written in C++. It has no functions of its own: its
 // library base carries the version of the system as a whole, which the

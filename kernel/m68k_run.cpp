@@ -55,7 +55,7 @@
 #include "../common/libs/layers/layers.hpp"
 #include "../common/libs/expansion_library/expansion_library.hpp"
 #include "../common/libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
-#include "../common/libs/version_library.hpp"
+#include "../common/libs/version_library/version_library.hpp"
 #include "../common/libs/bsdsocket.hpp"
 #include "../common/libs/intuition.hpp"
 #include "../common/libs/native.hpp"

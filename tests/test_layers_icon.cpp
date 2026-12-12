@@ -27,7 +27,7 @@
 #include "libs/icon/icon.hpp"
 #include "libs/layers/layers.hpp"
 #include "libs/expansion_library/expansion_library.hpp"
-#include "libs/version_library.hpp"
+#include "libs/version_library/version_library.hpp"
 #include "check.hpp"
 #include "ofs_writer.hpp"
 #include "test_guest.hpp"
