@@ -88,6 +88,8 @@ std::vector<std::string> g_secrets;
 
 Radio g_inner{};
 bool g_block_air = false;
+// Changes data frames on their way to the station.
+void (*g_mangle)(u8* frame) = nullptr;
 bool g_force_state = false;
 RadioState g_forced = RadioState::Ready;
 u32 g_sent_frames = 0;
@@ -322,6 +324,9 @@ u32 wrap_receive(void* ctx, u8* out, u32 capacity, RxInfo& info) {
         if (g_block_air) {
             continue;
         }
+        if (g_mangle != nullptr && ((out[0] >> 2) & 0x03) == 2) {
+            g_mangle(out);
+        }
         observe_received(out, bytes);
         return bytes;
     }
@@ -354,6 +359,7 @@ struct Rig {
         g_now_us = 5000000;
         g_lines.clear();
         g_block_air = false;
+        g_mangle = nullptr;
         g_force_state = false;
         g_sent_frames = 0;
         g_last_sent_bytes = 0;
@@ -689,6 +695,36 @@ void unprotected_data_is_dropped_once_keys_are_in_place() {
     delete rig;
 }
 
+// Fragments are not put together, so none passes for a whole frame.
+void fragments_are_dropped() {
+    Rig* rig = new Rig;
+    ApSim& ap = rig->add(ApKind::Open, "hombre-open", kApMac, 6, -50);
+    rig->start();
+    CHECK(rig->station.choose(make_ssid("hombre-open"), ""));
+    CHECK(rig->connect_within(1000));
+
+    u8 eth[64];
+    const u32 bytes = make_ethernet(eth, kOwn, kPeer, 0x60, 20);
+    u8 out[kMaxFrameBytes];
+    void (*const manglers[])(u8*) = {
+        [](u8* frame) { frame[1] = static_cast<u8>(frame[1] | 0x04); },   // more fragments
+        [](u8* frame) { frame[22] = static_cast<u8>(frame[22] | 0x01); },  // fragment 1
+        [](u8* frame) { frame[22] = static_cast<u8>(frame[22] | 0x0F); },  // fragment 15
+    };
+    for (void (*mangle)(u8*) : manglers) {
+        const u64 rejected = StationTest::rejected(rig->station);
+        g_mangle = mangle;
+        CHECK(ap.from_ds(eth, bytes));
+        CHECK_EQ(rig->receive_within(out, sizeof out, 20), 0u);
+        CHECK(StationTest::rejected(rig->station) > rejected);
+    }
+    g_mangle = nullptr;
+    CHECK(ap.from_ds(eth, bytes));
+    CHECK_EQ(rig->receive_within(out, sizeof out, 20), bytes);
+    CHECK(same(out, eth, bytes));
+    delete rig;
+}
+
 void data_from_another_bssid_is_dropped() {
     Rig* rig = new Rig;
     ApSim& ap = rig->add(ApKind::Open, "hombre-open", kApMac, 6, -50);
@@ -974,6 +1010,7 @@ int main() {
     a_replayed_frame_is_dropped();
     unprotected_data_is_dropped_once_keys_are_in_place();
     data_from_another_bssid_is_dropped();
+    fragments_are_dropped();
     unsupported_networks_are_shown_and_not_joined();
     an_unsupported_namesake_does_not_end_the_search();
     a_hidden_network_is_found_by_its_name();

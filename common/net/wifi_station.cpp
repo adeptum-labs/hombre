@@ -51,7 +51,10 @@ constexpr u32 kFrameTypeManagement = 0;
 constexpr u32 kFrameTypeData = 2;
 constexpr u8 kDsBits = 0x03;
 constexpr u8 kFromDs = 0x02;
+constexpr u8 kMoreFragments = 0x04;
 constexpr u8 kProtected = 0x40;
+constexpr u32 kSequenceOffset = 22;
+constexpr u8 kFragmentMask = 0x0F;
 constexpr u8 kNoDataSubtype = 0x40;   // byte 0: the null-function data subtypes
 
 constexpr u16 kCapabilityShortPreamble = 0x0020;
@@ -538,6 +541,12 @@ void Station::handle_data(u32 bytes) {
     last_ap_frame_us_ = now_us_;
     probe_pending_ = false;
     if ((air_[0] & kNoDataSubtype) != 0) {
+        return;
+    }
+    // A fragment is only part of a frame and none are put together here, so
+    // one is never taken for a whole frame.
+    if ((air_[1] & kMoreFragments) != 0 || (air_[kSequenceOffset] & kFragmentMask) != 0) {
+        ++rx_rejected_;
         return;
     }
 
