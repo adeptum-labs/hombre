@@ -27,7 +27,7 @@
 #include "dos/dos.hpp"
 #include "exec/exec.hpp"
 #include "gfx.hpp"
-#include "intuition.hpp"
+#include "intuition/intuition.hpp"
 #include "keymap_library/keymap_library.hpp"
 
 #include <algorithm>

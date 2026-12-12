@@ -29,7 +29,7 @@
 #include "../chrome_skins.hpp"
 #include "../graphics.hpp"
 #include "../input_device/input_device.hpp"
-#include "../intuition.hpp"
+#include "../intuition/intuition.hpp"
 #include "../sysimage.hpp"
 #include "../tags.hpp"
 #include "../version.hpp"

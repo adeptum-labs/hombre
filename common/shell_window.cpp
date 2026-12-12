@@ -25,7 +25,7 @@
 
 #include "libs/exec/exec.hpp"
 #include "libs/graphics.hpp"
-#include "libs/intuition.hpp"
+#include "libs/intuition/intuition.hpp"
 #include "libs/lock_set.hpp"
 
 namespace hombre {

@@ -24,7 +24,7 @@
 #include "console_device.hpp"
 
 #include "../graphics.hpp"
-#include "../intuition.hpp"
+#include "../intuition/intuition.hpp"
 
 #include <algorithm>
 

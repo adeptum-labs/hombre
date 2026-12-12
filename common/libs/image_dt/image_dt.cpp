@@ -27,7 +27,7 @@
 #include "../boopsi.hpp"
 #include "../display_modes.hpp"
 #include "../dos/dos.hpp"
-#include "../intuition.hpp"
+#include "../intuition/intuition.hpp"
 #include "../tags.hpp"
 
 #include <new>

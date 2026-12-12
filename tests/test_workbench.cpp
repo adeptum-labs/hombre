@@ -29,7 +29,7 @@
 #include "libs/gadtools.hpp"
 #include "libs/graphics.hpp"
 #include "libs/icon/icon.hpp"
-#include "libs/intuition.hpp"
+#include "libs/intuition/intuition.hpp"
 #include "libs/workbench.hpp"
 #include "image/decode.hpp"
 #include "image/remap.hpp"
