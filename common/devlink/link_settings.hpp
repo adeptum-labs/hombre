@@ -201,6 +201,26 @@ inline bool add_peer(LinkSettings& s, const u8 (&key)[kKeyBytes], const char* na
     return true;
 }
 
+// When the settings go to the boot stick again after a save failed. A save
+// that drops a key or a PC must not be given up: the old line would come
+// back from the stick at the next start.
+class SaveRetry {
+public:
+    static constexpr u64 kRetryUs = 5'000'000;
+
+    bool due(u64 now_us) const { return !failed_ || now_us >= retry_at_us_; }
+    void result(bool saved, u64 now_us) {
+        failed_ = !saved;
+        retry_at_us_ = saved ? 0 : now_us + kRetryUs;
+    }
+    // The last save failed; it is tried again.
+    bool failed() const { return failed_; }
+
+private:
+    bool failed_ = false;
+    u64 retry_at_us_ = 0;
+};
+
 inline void remove_peer(LinkSettings& s, u32 slot) {
     if (slot < kMaxPeers) {
         s.peers[slot] = Peer{};

@@ -32,6 +32,9 @@ struct DevLinkStatus {
     bool on = false;
     bool ready = false;  // a key exists and the listener is up
     bool port_busy = false;  // on, but another listener holds the port
+    // The last save of the link's settings to the boot stick failed; it is
+    // tried again every few seconds.
+    bool not_saved = false;
     u8 fingerprint[8]{};
 
     bool pairing_open = false;

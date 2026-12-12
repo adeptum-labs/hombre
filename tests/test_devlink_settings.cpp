@@ -262,6 +262,22 @@ void no_slot_keeps_a_removed_pc_or_an_old_key() {
     CHECK_EQ(find_peer(loaded, other), 1);
 }
 
+void a_failed_save_is_tried_again_later() {
+    SaveRetry retry;
+    CHECK(retry.due(0));
+    CHECK(!retry.failed());
+    retry.result(false, 1'000'000);
+    CHECK(retry.failed());
+    CHECK(!retry.due(1'000'000));
+    CHECK(!retry.due(1'000'000 + SaveRetry::kRetryUs - 1));
+    CHECK(retry.due(1'000'000 + SaveRetry::kRetryUs));
+    retry.result(false, 7'000'000);
+    CHECK(!retry.due(7'000'000 + SaveRetry::kRetryUs - 1));
+    retry.result(true, 13'000'000);
+    CHECK(!retry.failed());
+    CHECK(retry.due(13'000'000));
+}
+
 }
 
 int main() {
@@ -272,5 +288,6 @@ int main() {
     add_peer_renames_and_fills_up();
     removing_a_peer_removes_its_line();
     no_slot_keeps_a_removed_pc_or_an_old_key();
+    a_failed_save_is_tried_again_later();
     return check::finish("test_devlink_settings");
 }

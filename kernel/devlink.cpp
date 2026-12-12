@@ -83,8 +83,13 @@ constinit u8 identity_fp_[devlink::kFingerprintBytes]{};
 constinit bool new_identity_ = false;
 // The rows of paired PCs need building again.
 constinit bool peers_changed_ = false;
-// The settings changed since devlink_poll_normal last saved them.
+// The settings changed since devlink_poll_normal last saved them, or the
+// save failed and is to be tried again.
 constinit bool settings_dirty_ = false;
+// devlink_poll_normal's own, and whether its last save failed, for the
+// panel.
+constinit devlink::SaveRetry save_retry_{};
+constinit bool save_failed_ = false;
 
 constinit devlink::Session* session_ = nullptr;
 constinit PhysAllocator* pages_ = nullptr;
@@ -606,6 +611,7 @@ void publish() {
     status_.on = settings_.on;
     status_.ready = listener_ != nullptr;
     status_.port_busy = port_busy_;
+    status_.not_saved = __atomic_load_n(&save_failed_, __ATOMIC_RELAXED);
     for (usize i = 0; i < devlink::kFingerprintBytes; ++i) {
         status_.fingerprint[i] = have_identity_ ? identity_fp_[i] : 0;
     }
@@ -676,18 +682,21 @@ void make_identity() {
     }
 }
 
-void save_settings(settings::Text& stored_text) {
+// False when the settings were to go to the boot stick and did not. Settings
+// kept in memory only, without a stick, are not a failure.
+bool save_settings(settings::Text& stored_text) {
     devlink::LinkSettings copy{};
     if (!net_stack_enter(nullptr)) {
-        return;
+        return true;
     }
     copy = settings_;
     net_stack_leave(nullptr);
-    if (devlink::store_settings(copy, stored_text) &&
-        boot_store_state() == BootStoreState::Stick) {
-        boot_store_save(stored_text);
-    }
+    const bool stored = devlink::store_settings(copy, stored_text);
     crypto::secure_zero(&copy, sizeof copy);
+    if (boot_store_state() != BootStoreState::Stick) {
+        return true;
+    }
+    return stored && boot_store_save(stored_text);
 }
 
 }
@@ -754,8 +763,20 @@ void devlink_poll_normal(settings::Text& stored_text) {
     if (want_key) {
         make_identity();
     }
-    if (__atomic_exchange_n(&settings_dirty_, false, __ATOMIC_ACQUIRE)) {
-        save_settings(stored_text);
+    const u64 now_us = clock_us();
+    if (save_retry_.due(now_us) &&
+        __atomic_exchange_n(&settings_dirty_, false, __ATOMIC_ACQUIRE)) {
+        const bool saved = save_settings(stored_text);
+        if (!saved) {
+            // A removed PC or a replaced key must reach the stick, or the
+            // old line comes back at the next start.
+            __atomic_store_n(&settings_dirty_, true, __ATOMIC_RELEASE);
+            if (!save_retry_.failed()) {
+                serial::write("devlink: settings not saved, trying again\n");
+            }
+        }
+        save_retry_.result(saved, now_us);
+        __atomic_store_n(&save_failed_, !saved, __ATOMIC_RELAXED);
     }
 }
 
