@@ -23,11 +23,11 @@
 
 #include "cybergraphics.hpp"
 
-#include "display_modes.hpp"
-#include "graphics.hpp"
-#include "lock_set.hpp"
-#include "raster.hpp"
-#include "tags.hpp"
+#include "../display_modes.hpp"
+#include "../graphics.hpp"
+#include "../lock_set.hpp"
+#include "../raster.hpp"
+#include "../tags.hpp"
 
 namespace hombre {
 

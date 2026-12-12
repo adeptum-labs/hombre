@@ -23,9 +23,10 @@
 
 #pragma once
 
-#include "../types.hpp"
-#include "exec.hpp"
-#include "version.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../version.hpp"
+#include "cybergraphics_lvo.hpp"
 
 // cybergraphics.library version 41 for programs written for CyberGraphX
 // cards: it names Hombre's deep display modes, tells a bitmap's layout and
@@ -36,35 +37,6 @@
 namespace hombre {
 
 class Graphics;
-
-// Library vector offsets of cybergraphics.library, n of LVO -n, as the 41
-// function descriptions number them.
-namespace cybergraphics_lvo {
-
-constexpr u32 IsCyberModeID = 54;
-constexpr u32 BestCModeIDTagList = 60;
-constexpr u32 CModeRequestTagList = 66;
-constexpr u32 AllocCModeListTagList = 72;
-constexpr u32 FreeCModeList = 78;
-constexpr u32 ScalePixelArray = 90;
-constexpr u32 GetCyberMapAttr = 96;
-constexpr u32 GetCyberIDAttr = 102;
-constexpr u32 ReadRGBPixel = 108;
-constexpr u32 WriteRGBPixel = 114;
-constexpr u32 ReadPixelArray = 120;
-constexpr u32 WritePixelArray = 126;
-constexpr u32 MovePixelArray = 132;
-constexpr u32 InvertPixelArray = 144;
-constexpr u32 FillPixelArray = 150;
-constexpr u32 DoCDrawMethodTagList = 156;
-constexpr u32 CVideoCtrlTagList = 162;
-constexpr u32 LockBitMapTagList = 168;
-constexpr u32 UnLockBitMap = 174;
-constexpr u32 UnLockBitMapTagList = 180;
-constexpr u32 ExtractColor = 186;
-constexpr u32 WriteLUTPixelArray = 198;
-
-}
 
 // The attributes, tags, pixel formats and rectangle formats of
 // cybergraphx/cybergraphics.h.

@@ -22,7 +22,7 @@
  */
 
 #include "gfx_rig.hpp"
-#include "libs/cybergraphics.hpp"
+#include "libs/cybergraphics/cybergraphics.hpp"
 #include "libs/display_modes.hpp"
 #include "libs/raster.hpp"
 

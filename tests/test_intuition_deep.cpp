@@ -24,7 +24,7 @@
 
 #include "abi/hombre_patch.h"
 #include "gfx_rig.hpp"
-#include "libs/cybergraphics.hpp"
+#include "libs/cybergraphics/cybergraphics.hpp"
 #include "libs/display_modes.hpp"
 
 using namespace gfx_test;

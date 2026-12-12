@@ -24,7 +24,7 @@
 #include "gfx_rig.hpp"
 #include "gfx/accel2d.hpp"
 #include "gfx/cpu_accel.hpp"
-#include "libs/cybergraphics.hpp"
+#include "libs/cybergraphics/cybergraphics.hpp"
 #include "libs/raster.hpp"
 
 using namespace gfx_test;
