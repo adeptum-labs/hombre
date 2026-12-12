@@ -18,7 +18,7 @@
 #
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
-"""Tests of the protocol core of tools/devlink.py."""
+"""Tests of tools/devlink.py."""
 import importlib.util
 import os
 import socket
@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "tools", "devlink.py")
 spec = importlib.util.spec_from_file_location("devlink", TOOL)
@@ -299,7 +300,7 @@ class ConfigTest(unittest.TestCase):
         saved = os.environ.get("XDG_CONFIG_HOME")
         try:
             os.environ["XDG_CONFIG_HOME"] = "/nowhere"
-            self.assertEqual(devlink.Config().dir, os.path.join("/nowhere", "hombre"))
+            self.assertEqual(devlink.Config().dir, Path("/nowhere") / "hombre")
         finally:
             if saved is None:
                 del os.environ["XDG_CONFIG_HOME"]
@@ -313,6 +314,9 @@ class ConfigTest(unittest.TestCase):
             pub = devlink.raw_pub(key(HOMBRE_STATIC))
             config.save_hosts([devlink.Host(pub, "192.0.2.7", 6510, "hombre"),
                                devlink.Host(bytes(32), "192.0.2.8", 7000, "two words")])
+            if sys.platform != "win32":
+                mode = stat.S_IMODE(os.stat(config.hosts_path).st_mode)
+                self.assertEqual(mode, 0o600)
             with open(config.hosts_path, "a", encoding="utf-8") as f:
                 f.write("not a host line\n")
             hosts = config.hosts()
@@ -323,6 +327,44 @@ class ConfigTest(unittest.TestCase):
     def test_addresses_take_an_optional_port(self):
         self.assertEqual(devlink.split_address("192.0.2.7"), ("192.0.2.7", 6510))
         self.assertEqual(devlink.split_address("192.0.2.7:7000"), ("192.0.2.7", 7000))
+
+
+class Args:
+    def __init__(self, host=None):
+        self.host = host
+
+
+class HostTest(unittest.TestCase):
+    def test_names_are_printable_and_short(self):
+        self.assertEqual(devlink.clean_name("test-pc"), "test-pc")
+        self.assertEqual(devlink.clean_name("a" * 40), "a" * 31)
+        self.assertEqual(devlink.clean_name("café"), "caf")
+        self.assertEqual(devlink.clean_name(""), "pc")
+
+    def test_a_host_is_named_or_is_the_only_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = devlink.Config(directory)
+            one = devlink.Host(bytes(32), "192.0.2.7", 6510, "one")
+            two = devlink.Host(b"\x01" * 32, "192.0.2.8", 7000, "two")
+            config.save_hosts([one, two])
+            self.assertEqual(devlink.chosen_host(Args("two"), config).addr, "192.0.2.8")
+            self.assertEqual(devlink.chosen_host(Args("192.0.2.7:6510"), config).name, "one")
+            self.assertIsNone(devlink.chosen_host(Args("192.0.2.9"), config))
+            self.assertIsNone(devlink.chosen_host(Args(), config))
+            config.save_hosts([one])
+            self.assertEqual(devlink.chosen_host(Args(), config).name, "one")
+
+    def test_pairing_replaces_the_same_key_or_place(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = devlink.Config(directory)
+            one = bytes(32)
+            two = b"\x01" * 32
+            config.save_hosts([devlink.Host(one, "192.0.2.7", 6510, "old")])
+            devlink.store_host(config, one, "192.0.2.8", 7000, "new")
+            self.assertEqual([(h.addr, h.port, h.name) for h in config.hosts()],
+                             [("192.0.2.8", 7000, "new")])
+            devlink.store_host(config, two, "192.0.2.8", 7000, "other")
+            self.assertEqual([h.pub for h in config.hosts()], [two])
 
 
 if __name__ == "__main__":
