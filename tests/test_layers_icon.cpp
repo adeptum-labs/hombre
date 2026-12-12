@@ -24,7 +24,7 @@
 #include "libs/battclock_resource/battclock_resource.hpp"
 #include "libs/dos.hpp"
 #include "libs/exec.hpp"
-#include "libs/icon.hpp"
+#include "libs/icon/icon.hpp"
 #include "libs/layers.hpp"
 #include "libs/expansion_library/expansion_library.hpp"
 #include "libs/version_library.hpp"

@@ -23,11 +23,12 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "native.hpp"
-#include "version.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../native.hpp"
+#include "../version.hpp"
+#include "icon_lvo.hpp"
 
 #include <vector>
 
@@ -50,29 +51,6 @@
 // free-list calls accept their arguments and free nothing.
 
 namespace hombre {
-
-// Library vector offsets of icon.library, n of LVO -n, as the 3.1 function
-// description numbers them.
-namespace icon_lvo {
-
-constexpr u32 GetIcon = 42;
-constexpr u32 PutIcon = 48;
-constexpr u32 FreeFreeList = 54;
-constexpr u32 AddFreeList = 72;
-constexpr u32 GetDiskObject = 78;
-constexpr u32 PutDiskObject = 84;
-constexpr u32 FreeDiskObject = 90;
-constexpr u32 FindToolType = 96;
-constexpr u32 MatchToolValue = 102;
-constexpr u32 BumpRevision = 108;
-constexpr u32 GetDefDiskObject = 120;
-constexpr u32 PutDefDiskObject = 126;
-constexpr u32 GetDiskObjectNew = 132;
-constexpr u32 DeleteDiskObject = 138;
-// The last vector of the 3.1 library; the table reaches down to it.
-constexpr u32 Last = 138;
-
-}
 
 class Dos;
 

@@ -24,7 +24,7 @@
 #include "libs/dos.hpp"
 #include "libs/exec.hpp"
 #include "libs/gfx.hpp"
-#include "libs/icon.hpp"
+#include "libs/icon/icon.hpp"
 #include "check.hpp"
 #include "ofs_writer.hpp"
 #include "test_guest.hpp"

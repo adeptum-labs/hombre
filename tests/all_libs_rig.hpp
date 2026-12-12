@@ -33,7 +33,7 @@
 #include "libs/expansion_library/expansion_library.hpp"
 #include "libs/gadtools.hpp"
 #include "libs/graphics.hpp"
-#include "libs/icon.hpp"
+#include "libs/icon/icon.hpp"
 #include "libs/image_dt.hpp"
 #include "libs/input_device.hpp"
 #include "libs/intuition.hpp"

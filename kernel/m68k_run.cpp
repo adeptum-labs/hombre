@@ -48,7 +48,7 @@
 #include "../common/libs/exec.hpp"
 #include "../common/libs/graphics.hpp"
 #include "../common/libs/gadtools.hpp"
-#include "../common/libs/icon.hpp"
+#include "../common/libs/icon/icon.hpp"
 #include "../common/libs/image_dt.hpp"
 #include "../common/libs/input_device.hpp"
 #include "../common/libs/keymap_library.hpp"

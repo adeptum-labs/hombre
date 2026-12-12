@@ -23,8 +23,8 @@
 
 #include "icon.hpp"
 
-#include "dos.hpp"
-#include "gfx.hpp"
+#include "../dos.hpp"
+#include "../gfx.hpp"
 
 namespace hombre {
 

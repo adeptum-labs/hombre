@@ -30,7 +30,7 @@
 #include "exec.hpp"
 #include "gadtools.hpp"
 #include "graphics.hpp"
-#include "icon.hpp"
+#include "icon/icon.hpp"
 #include "intuition.hpp"
 #include "native.hpp"
 #include "version.hpp"
