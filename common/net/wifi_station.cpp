@@ -85,6 +85,7 @@ constexpr u32 kRetrySteps = sizeof(kRetryUs) / sizeof(kRetryUs[0]);
 constexpr u64 kRetryLastUs = 60 * kSecondUs;
 constexpr u32 kWrongPasswordHandshakes = 2;
 constexpr u64 kWrongPasswordRetryUs = 60'000'000;
+constexpr u64 kAvoidUs = 60 * kSecondUs;
 constexpr u32 kLinkMbps = 54;
 constexpr u32 kHexPskDigits = 64;
 
@@ -685,10 +686,12 @@ void Station::handle_deauth(u32 bytes) {
         return;
     }
     log(Line().text("wifi: disconnected by the access point, reason ").dec(reason).finish());
-    const bool counts =
-        phase_ == Phase::Handshaking && supplicant_.sent_m2() && !m3_seen_;
+    const bool before_m3 = phase_ == Phase::Handshaking && !m3_seen_;
+    const bool counts = before_m3 && supplicant_.sent_m2();
+    // Another access point of the network may take the password.
+    const bool other = before_m3 && avoid_target();
     leave_network(0);
-    if (counts && count_failed_handshake()) {
+    if (counts && !other && count_failed_handshake()) {
         return;
     }
     enter_searching(kRejoinUs, false);
@@ -764,9 +767,12 @@ void Station::forget_bss(const u8 (&bssid)[kMacBytes]) {
     }
 }
 
+// The strongest access point of the network wanted, one whose handshake
+// failed lately only when no other is left.
 const Station::Entry* Station::best_match(bool& unsupported) const {
     unsupported = false;
     const Entry* best = nullptr;
+    const Entry* best_avoided = nullptr;
     if (wanted_.length == 0) {
         return nullptr;
     }
@@ -775,14 +781,32 @@ const Station::Entry* Station::best_match(bool& unsupported) const {
             continue;
         }
         if (entry.bss.security == wanted_security_) {
-            if (best == nullptr || entry.bss.signal_dbm > best->bss.signal_dbm) {
-                best = &entry;
+            const Entry*& pick = avoided(entry) ? best_avoided : best;
+            if (pick == nullptr || entry.bss.signal_dbm > pick->bss.signal_dbm) {
+                pick = &entry;
             }
         } else if (entry.bss.security == Security::Unsupported) {
             unsupported = true;
         }
     }
-    return best;
+    return best != nullptr ? best : best_avoided;
+}
+
+bool Station::avoided(const Entry& entry) const {
+    return entry.avoid_until_us > now_us_;
+}
+
+// Puts the access point whose handshake just failed behind the others for a
+// while, and tells whether another one is left to try.
+bool Station::avoid_target() {
+    for (Entry& entry : table_) {
+        if (entry.used && same_bytes(entry.bss.bssid, target_.bss.bssid, kMacBytes)) {
+            entry.avoid_until_us = now_us_ + kAvoidUs;
+        }
+    }
+    bool unsupported = false;
+    const Entry* const next = best_match(unsupported);
+    return next != nullptr && !avoided(*next);
 }
 
 const RadioChannel* Station::find_channel(u8 number) const {
@@ -1006,8 +1030,11 @@ void Station::handshake_step() {
             .text("wifi: handshake failed: ")
             .text(mic_failed_ ? "mic" : "timeout")
             .finish());
+    // The password is counted wrong only when no other access point of the
+    // network is left to try it on.
+    const bool other = avoid_target();
     leave_network(kReasonHandshakeTimeout);
-    if (counts && count_failed_handshake()) {
+    if (counts && !other && count_failed_handshake()) {
         return;
     }
     enter_searching(kRejoinUs, false);

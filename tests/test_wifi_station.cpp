@@ -335,13 +335,13 @@ struct Rig {
     Station station;
 
     ApSim& add(ApKind kind, const char* ssid, const u8 (&bssid)[kMacBytes], u8 channel,
-               i8 signal_dbm, bool hidden = false) {
+               i8 signal_dbm, bool hidden = false, const char* passphrase = kPassphrase) {
         ApSimConfig config;
         config.ssid = make_ssid(ssid);
         copy(config.bssid, bssid, kMacBytes);
         config.channel = channel;
         config.kind = kind;
-        config.passphrase = kind == ApKind::Open || kind == ApKind::Wep ? nullptr : kPassphrase;
+        config.passphrase = kind == ApKind::Open || kind == ApKind::Wep ? nullptr : passphrase;
         config.signal_dbm = signal_dbm;
         config.hidden = hidden;
         config.seed = 11 + ap_count;
@@ -551,6 +551,31 @@ void a_wrong_password_stops_the_joining() {
     }));
     CHECK(rig->run_until(10000, [rig] { return rig->state() == WifiState::WrongPassword; }));
     CHECK_EQ(ap.associations(), associations + 1);
+    delete rig;
+}
+
+// The stronger of two access points of one network refuses the password:
+// the weaker one is joined, and the password is not called wrong.
+void a_failing_access_point_gives_way_to_another() {
+    Rig* rig = new Rig;
+    ApSim& failing = rig->add(ApKind::Wpa2, kSsid, kSecondApMac, 11, -40, false,
+                              kWrongPassphrase);
+    ApSim& good = rig->add(ApKind::Wpa2, kSsid, kApMac, 6, -60);
+    rig->start();
+    CHECK(rig->station.choose(make_ssid(kSsid), kPassphrase));
+    bool wrong = false;
+    CHECK(rig->run_until(20000, [rig, &wrong] {
+        wrong = wrong || rig->state() == WifiState::WrongPassword;
+        return rig->state() == WifiState::Connected;
+    }));
+    CHECK(!wrong);
+    CHECK(!logged("wifi: wrong password for \"hombre-sim\"?"));
+    CHECK_EQ(failing.associations(), 1u);
+    CHECK_EQ(good.associations(), 1u);
+    WifiStatus status;
+    rig->station.status(status);
+    CHECK(same(status.bssid, kApMac, kMacBytes));
+    check_uplink(*rig, good, true);
     delete rig;
 }
 
@@ -941,6 +966,7 @@ int main() {
     joins_a_wpa2_network();
     restores_a_saved_network_without_deriving();
     a_wrong_password_stops_the_joining();
+    a_failing_access_point_gives_way_to_another();
     a_deauthentication_is_followed_by_a_new_join();
     a_silent_access_point_is_lost_and_found_again();
     a_new_group_key_is_taken();

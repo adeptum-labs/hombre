@@ -97,6 +97,7 @@ private:
         u8 probe_rsn[kMaxRsnBytes]{};   // the RSN element of the probe response
         u8 probe_rsn_bytes = 0;
         bool used = false;
+        u64 avoid_until_us = 0;         // its handshake failed: others go first
     };
 
     struct RxSlot {
@@ -126,6 +127,8 @@ private:
     void age_table();
     void forget_bss(const u8 (&bssid)[kMacBytes]);
     const Entry* best_match(bool& unsupported) const;
+    bool avoided(const Entry& entry) const;
+    bool avoid_target();
     const RadioChannel* find_channel(u8 number) const;
 
     bool start_scan(bool directed);
