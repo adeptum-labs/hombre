@@ -28,16 +28,22 @@
 namespace hombre {
 
 // Virtual address layout shared by the loader and the kernel. All physical
-// memory is mapped at kDirectMapBase + phys, and the first 64 MiB of physical
-// memory, which holds the kernel image, at kKernelBase + phys.
+// memory is mapped at kDirectMapBase + phys, and the kernel window, which
+// holds the kernel image, at kKernelBase: kKernelBase + x maps
+// kernel_window_phys + x for the first kKernelWindowSize bytes.
 //
-// The kernel is loaded at the fixed physical address 1 MiB. Its practical size
-// limit is the free physical range above 1 MiB (about 7 MiB on q35 with OVMF,
-// where the first reserved region follows), not this 64 MiB window. Placing
-// the kernel at any free physical address is a known follow-up.
+// The kernel is linked at kKernelBase + 1 MiB, and its ELF physical
+// addresses are offsets in the window. A loader claims the whole window as
+// Loader memory, at any free physical address below 4 GiB that is aligned to
+// kKernelWindowAlign, and places the segments at kernel_window_phys plus
+// their physical address. So the kernel's size is limited by the window
+// alone, not by where the firmware put its own memory, and a warm restart
+// can place a larger kernel in the same window.
 inline constexpr u64 kDirectMapBase = 0xFFFF800000000000ull;
 inline constexpr u64 kKernelBase = 0xFFFFFFFF80000000ull;
-inline constexpr u64 kKernelWindowSize = 64ull << 20;
+// kernel/linker.ld checks the image against the same size.
+inline constexpr u64 kKernelWindowSize = 32ull << 20;
+inline constexpr u64 kKernelWindowAlign = 2ull << 20;
 
 enum class MemType : u32 {
     Usable = 1,
@@ -82,7 +88,7 @@ inline constexpr u32 kFramebufferBgrx8 = 0;
 inline constexpr u32 kFramebufferRgbx8 = 1;
 
 inline constexpr u64 boot_info_magic = 0x484F4D4252450001ull;
-inline constexpr u32 boot_info_version = 6;
+inline constexpr u32 boot_info_version = 7;
 
 // The floppy images a loader copies from the boot partition before it starts
 // the kernel.
@@ -152,6 +158,8 @@ inline constexpr u32 kBootInfoDrives = 4;
 // all four to kNoBootFile. The kernel checks every one of these fields
 // before it relies on it. boot_volume_serial is the FAT serial of the boot
 // volume, meaningful only with kBootVolumeSerialKnown in boot_volume_flags.
+// kernel_window_phys is where the kernel window starts in physical memory;
+// kernel_phys_start and kernel_phys_end are physical addresses inside it.
 struct BootInfo {
     u64 magic;
     u32 version;
@@ -180,6 +188,7 @@ struct BootInfo {
     u8 df_file[kBootInfoDrives];
     u32 boot_volume_serial;
     u32 boot_volume_flags;
+    u64 kernel_window_phys;
 };
 
 // Fields are only ever appended, so a loader may be newer than the kernel.
@@ -201,7 +210,7 @@ inline void boot_volume_serial_text(char (&out)[10], u32 serial) {
 static_assert(sizeof(MemoryRegion) == 24);
 static_assert(__builtin_offsetof(MemoryRegion, type) == 16);
 static_assert(sizeof(FramebufferInfo) == 24);
-static_assert(sizeof(BootInfo) == 272);
+static_assert(sizeof(BootInfo) == 280);
 static_assert(__builtin_offsetof(BootInfo, regions) == 16);
 static_assert(__builtin_offsetof(BootInfo, fb) == 24);
 static_assert(__builtin_offsetof(BootInfo, rsdp_phys) == 48);
@@ -218,6 +227,7 @@ static_assert(__builtin_offsetof(BootInfo, warm_flags) == 256);
 static_assert(__builtin_offsetof(BootInfo, df_file) == 260);
 static_assert(__builtin_offsetof(BootInfo, boot_volume_serial) == 264);
 static_assert(__builtin_offsetof(BootInfo, boot_volume_flags) == 268);
+static_assert(__builtin_offsetof(BootInfo, kernel_window_phys) == 272);
 
 // A loader may be newer than the kernel: fields are only ever appended, so a
 // kernel takes any version from its own on.

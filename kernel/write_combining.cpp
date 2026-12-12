@@ -88,9 +88,10 @@ void framebuffer_write_combining(const BootInfo& info, PageTables tables) {
     const u64 bytes = u64{info.fb.pitch_bytes} * info.fb.height;
     PhysRange range;
     const char* reason =
-        write_combining_enable() ? framebuffer_stays_uncombined(info.fb.phys, bytes, info.regions,
-                                                                info.region_count, range)
-                                 : "no page attribute table";
+        write_combining_enable()
+            ? framebuffer_stays_uncombined(info.fb.phys, bytes, info.regions, info.region_count,
+                                           info.kernel_window_phys, range)
+            : "no page attribute table";
     if (reason == nullptr) {
         const u64 saved = CpuInterrupts::save();
         // The splash may have left the framebuffer's old type in the caches.

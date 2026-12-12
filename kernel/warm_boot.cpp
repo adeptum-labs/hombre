@@ -162,8 +162,8 @@ const char* check_restart(const BootInfo& info, PhysAllocator& pages) {
     }
     const CopyError error = plan_kernel_copy(
         reinterpret_cast<const u8*>(info.direct_map_base + info.kernel_elf_phys),
-        info.kernel_elf_phys, info.kernel_elf_bytes, info.kernel_phys_start,
-        info.kernel_phys_end, prepared.plan);
+        info.kernel_elf_phys, info.kernel_elf_bytes, info.kernel_window_phys,
+        info.kernel_phys_start, info.kernel_phys_end, prepared.plan);
     if (error != CopyError::Ok) {
         return to_string(error);
     }
@@ -313,7 +313,8 @@ bool warm_boot_restart(void (*reset)()) {
     //    caches are written back first, as the framebuffer's memory type
     //    changes from write-combining back to write-back.
     asm volatile("wbinvd" : : : "memory");
-    if (!scrub_loader_tables(loader_root, &table_ptr, &loader_page, nullptr)) {
+    if (!scrub_loader_tables(loader_root, entry_info.kernel_window_phys, &table_ptr,
+                             &loader_page, nullptr)) {
         give_up(reset, "the page tables are not the loader's");
     }
 

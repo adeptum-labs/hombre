@@ -231,16 +231,4 @@ void fatal(const char* why, const char* more) {
     bios_halt();
 }
 
-void fatal_hex(const char* why, u64 value) {
-    attribute = attr_error;
-    put_text("bios: error: ");
-    put_text(why);
-    put_text(" ");
-    write_hex(value);
-    put_text("\nbios: stopped while ");
-    put_text(current_step);
-    put_text("\n");
-    bios_halt();
-}
-
 }

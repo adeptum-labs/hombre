@@ -318,11 +318,12 @@ inline const char* to_string(CopyError error) {
 
 // Plans the copy of KERNEL.ELF, `bytes` bytes at `data` that lie at physical
 // `phys`, over the running kernel, which the loader placed at
-// [kernel_start, kernel_end). The file must be the one the loader placed:
-// its segments must lie in that range, and the file itself outside it, so
-// the copy never reads what it has already overwritten.
-inline CopyError plan_kernel_copy(const u8* data, u64 phys, u64 bytes, u64 kernel_start,
-                                  u64 kernel_end, CopyPlan& out) {
+// [kernel_start, kernel_end) in the kernel window at `window`. The file must
+// be the one the loader placed: its segments must lie in that range, and the
+// file itself outside it, so the copy never reads what it has already
+// overwritten.
+inline CopyError plan_kernel_copy(const u8* data, u64 phys, u64 bytes, u64 window,
+                                  u64 kernel_start, u64 kernel_end, CopyPlan& out) {
     out = CopyPlan{};
     if (data == nullptr || phys == 0 || bytes == 0 || phys + bytes < phys) {
         return CopyError::NoFile;
@@ -337,6 +338,8 @@ inline CopyError plan_kernel_copy(const u8* data, u64 phys, u64 bytes, u64 kerne
     u64 start = 0;
     u64 end = 0;
     kernel_phys_span(elf, start, end);
+    start += window;
+    end += window;
     if (start < kernel_start || end > kernel_end || start >= end) {
         return CopyError::NotWhereLoaded;
     }
@@ -351,7 +354,7 @@ inline CopyError plan_kernel_copy(const u8* data, u64 phys, u64 bytes, u64 kerne
             continue;
         }
         CopyStep& step = out.steps[out.step_count++];
-        step.dst = seg.paddr;
+        step.dst = window + seg.paddr;
         step.src = phys + seg.file_offset;
         step.copy_bytes = seg.file_size;
         step.zero_bytes = seg.mem_size - seg.file_size;
@@ -376,18 +379,19 @@ using LoaderPage = bool (*)(void* ctx, u64 phys);
 
 // The physical page the loader's tables map at the 2 MiB page `virt`, or
 // ~0 for an address the loader maps nothing at: the direct map maps phys
-// at kDirectMapBase + phys, the kernel window the first kKernelWindowSize
-// bytes at kKernelBase.
-inline u64 loader_target(u64 virt) {
+// at kDirectMapBase + phys, the kernel window the kKernelWindowSize bytes at
+// `window` at kKernelBase.
+inline u64 loader_target(u64 virt, u64 window) {
     if (virt >= kKernelBase) {
-        return virt - kKernelBase < kKernelWindowSize ? virt - kKernelBase : ~0ull;
+        return virt - kKernelBase < kKernelWindowSize ? window + (virt - kKernelBase) : ~0ull;
     }
     return virt >= kDirectMapBase ? virt - kDirectMapBase : ~0ull;
 }
 
 // Puts every 2 MiB leaf of the tables that the upper half of `pml4` (the
-// loader's root as it was handed over) reaches back to loader_leaf, so the
-// next kernel can be entered on the loader's tables again.
+// loader's root as it was handed over, with the kernel window at `window`)
+// reaches back to loader_leaf, so the next kernel can be entered on the
+// loader's tables again.
 //
 // Only tables the loader built are accepted: every PDPT and PD must lie in
 // a page loader_page says the loader handed over, and every leaf must be a
@@ -398,8 +402,8 @@ inline u64 loader_target(u64 virt) {
 // kernel reuses, a 1 GiB or 4 KiB page, a leaf that maps other memory) means
 // the tables are not what this code expects. Then nothing is changed and
 // false comes back.
-inline bool scrub_loader_tables(const u64* pml4, TablePtr to_ptr, LoaderPage loader_page,
-                                void* ctx) {
+inline bool scrub_loader_tables(const u64* pml4, u64 window, TablePtr to_ptr,
+                                LoaderPage loader_page, void* ctx) {
     using namespace paging_detail;
     constexpr u32 kEntries = 512;
     // Checked first, so that a refusal changes nothing.
@@ -431,7 +435,7 @@ inline bool scrub_loader_tables(const u64* pml4, TablePtr to_ptr, LoaderPage loa
                     const u64 virt = 0xFFFF000000000000ull | u64{i} << 39 | u64{j} << 30 |
                                      u64{k} << 21;
                     if ((pd[k] & entry_large) == 0 ||
-                        (pd[k] & large_addr_mask) != loader_target(virt)) {
+                        (pd[k] & large_addr_mask) != loader_target(virt, window)) {
                         return false;
                     }
                     if (pass == 1) {

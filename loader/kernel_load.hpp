@@ -30,7 +30,9 @@ namespace hombre {
 
 struct LoadedKernel {
     u64 entry_virt;
-    // Page-rounded physical range claimed for the kernel: [phys_start, phys_end).
+    // The kernel window, kKernelWindowSize bytes claimed whole at window_phys.
+    u64 window_phys;
+    // Page-rounded physical range the segments take in it: [phys_start, phys_end).
     u64 phys_start;
     u64 phys_end;
     // KERNEL.ELF as it was read, kept in pages of its own for the kernel.
@@ -38,8 +40,9 @@ struct LoadedKernel {
     u64 file_bytes;
 };
 
-// Reads \KERNEL.ELF from the volume the loader was started from and places
-// its PT_LOAD segments at their physical addresses. The file stays in
+// Reads \KERNEL.ELF from the volume the loader was started from, claims the
+// kernel window at a free physical address and places the PT_LOAD segments
+// in it, each at the window plus its physical address. The file stays in
 // memory, see LoadedKernel. Every failure is logged to the serial port and
 // the firmware console, and its status is returned.
 EfiStatus load_kernel(EfiHandle image, EfiSystemTable* st, LoadedKernel& out);

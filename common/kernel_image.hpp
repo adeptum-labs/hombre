@@ -69,9 +69,10 @@ inline bool kernel_entry_in_segments(const ElfImage& image) {
     return false;
 }
 
-// The kernel is only reachable through the mapping of kKernelBase + x to x
-// for the first kKernelWindowSize bytes, so every segment must sit inside
-// it, and the entry must lie in a segment.
+// The kernel is only reachable through the kernel window, which maps
+// kKernelBase + x to the window's physical start plus x for the first
+// kKernelWindowSize bytes, so every segment must sit inside it, and the
+// entry must lie in a segment.
 inline KernelLayoutError check_kernel_layout(const ElfImage& image) {
     if (image.segment_count == 0) {
         return KernelLayoutError::NoSegments;
@@ -115,9 +116,9 @@ inline const char* to_string(KernelLayoutError error) {
     return "KERNEL.ELF invalid";
 }
 
-// The page-rounded physical range [start, end) the segments of a checked
-// image occupy; segments without memory take none. Both are 0 when no
-// segment has memory.
+// The page-rounded range [start, end) the segments of a checked image
+// occupy, as offsets in the kernel window; segments without memory take
+// none. Both are 0 when no segment has memory.
 inline void kernel_phys_span(const ElfImage& image, u64& start, u64& end) {
     start = ~0ull;
     end = 0;

@@ -31,23 +31,24 @@ using namespace hombre;
 
 namespace {
 
-void versions_from_six_on_are_accepted() {
+void versions_from_seven_on_are_accepted() {
     BootInfo info{};
     info.magic = boot_info_magic;
-    info.version = 5;
-    CHECK(!boot_info_accepted(info));
     info.version = 6;
-    CHECK(boot_info_accepted(info));
+    CHECK(!boot_info_accepted(info));
     info.version = 7;
+    CHECK(boot_info_accepted(info));
+    info.version = 8;
     CHECK(boot_info_accepted(info));
     info.magic = boot_info_magic + 1;
     CHECK(!boot_info_accepted(info));
 }
 
-void serial_fields_sit_at_the_end() {
+void window_follows_the_serial_fields() {
     CHECK_EQ(offsetof(BootInfo, boot_volume_serial), 264u);
     CHECK_EQ(offsetof(BootInfo, boot_volume_flags), 268u);
-    CHECK_EQ(sizeof(BootInfo), 272u);
+    CHECK_EQ(offsetof(BootInfo, kernel_window_phys), 272u);
+    CHECK_EQ(sizeof(BootInfo), 280u);
 }
 
 void serial_reads_high_half_first() {
@@ -61,8 +62,8 @@ void serial_reads_high_half_first() {
 }
 
 int main() {
-    versions_from_six_on_are_accepted();
-    serial_fields_sit_at_the_end();
+    versions_from_seven_on_are_accepted();
+    window_follows_the_serial_fields();
     serial_reads_high_half_first();
     return check::finish("test_boot_info");
 }

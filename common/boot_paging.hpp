@@ -134,9 +134,11 @@ struct BootTableArena {
     PageAllocator allocator() { return PageAllocator{&alloc, &to_ptr, this}; }
 };
 
-// Builds the tables for coverage from the arena's pages and returns the
-// physical address of the PML4, or 0 when the arena runs out.
-inline u64 build_boot_page_tables(const BootCoverage& coverage, BootTableArena& arena) {
+// Builds the tables for coverage, with the kernel window at window_phys,
+// from the arena's pages and returns the physical address of the PML4, or 0
+// when the arena runs out.
+inline u64 build_boot_page_tables(const BootCoverage& coverage, u64 window_phys,
+                                  BootTableArena& arena) {
     PageTables tables(arena.allocator());
     if (!tables.ok()) {
         return 0;
@@ -147,7 +149,7 @@ inline u64 build_boot_page_tables(const BootCoverage& coverage, BootTableArena& 
     // tables; the kernel itself only uses the direct map and its window.
     bool ok = tables.map_2m(0, 0, coverage.ram_end, flags) &&
               tables.map_2m(kDirectMapBase, 0, coverage.ram_end, flags) &&
-              tables.map_2m(kKernelBase, 0, kKernelWindowSize, flags);
+              tables.map_2m(kKernelBase, window_phys, kKernelWindowSize, flags);
     if (ok && coverage.fb_end > coverage.fb_start) {
         const u64 bytes = coverage.fb_end - coverage.fb_start;
         ok = tables.map_2m(coverage.fb_start, coverage.fb_start, bytes, flags) &&

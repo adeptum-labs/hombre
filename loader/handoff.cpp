@@ -489,7 +489,8 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
 
     BootTableArena arena{tables_phys, tables_phys + table_pages * efi_page_size};
     const u64 root =
-        build_boot_page_tables(boot_coverage_of(regions, region_count, fb, fb_bytes), arena);
+        build_boot_page_tables(boot_coverage_of(regions, region_count, fb, fb_bytes),
+                               kernel.window_phys, arena);
     if (root == 0) {
         fatal(nullptr, "cannot build the page tables");
     }
@@ -505,6 +506,7 @@ void handoff_to_kernel(EfiHandle image, EfiSystemTable* st, const LoadedKernel& 
     info->direct_map_base = kDirectMapBase;
     info->kernel_phys_start = kernel.phys_start;
     info->kernel_phys_end = kernel.phys_end;
+    info->kernel_window_phys = kernel.window_phys;
     info->ap_trampoline_phys = ap_trampoline_phys;
     info->flags = 0;
     info->edid_bytes = 0;

@@ -41,9 +41,12 @@ void the_table_gets_write_combining_in_entry_one() {
              pat_with_write_combining(kPowerOnPat));
 }
 
+// Where the tests' loader put the kernel window.
+constexpr u64 kWindow = 0x2000000;
+
 const char* verdict(u64 phys, u64 bytes, const MemoryRegion* regions, u32 count,
                     PhysRange& range) {
-    return framebuffer_stays_uncombined(phys, bytes, regions, count, range);
+    return framebuffer_stays_uncombined(phys, bytes, regions, count, kWindow, range);
 }
 
 // A framebuffer at the start of a device window gets its whole 2 MiB pages.
@@ -74,8 +77,18 @@ void a_framebuffer_that_may_share_its_pages_stays_uncombined() {
     CHECK(std::strcmp(verdict(0xC0000000, kMiB, regions, 2, range), "unusual size") == 0);
     CHECK(std::strcmp(verdict(0xFFFFFFFFFFE00000ull, 4 * kMiB, regions, 2, range),
                       "unusual size") == 0);
-    CHECK(std::strcmp(verdict(0x2000000, 4 * kMiB, regions, 2, range),
-                      "below the kernel window's end") == 0);
+    CHECK(std::strcmp(verdict(kWindow, 4 * kMiB, regions, 2, range),
+                      "under the kernel window") == 0);
+    CHECK(std::strcmp(verdict(kWindow - 2 * kMiB, 3 * kMiB, regions, 2, range),
+                      "under the kernel window") == 0);
+    CHECK(std::strcmp(verdict(kWindow + kKernelWindowSize - 2 * kMiB, 4 * kMiB, regions, 2,
+                              range),
+                      "under the kernel window") == 0);
+    // Just outside the window, the usable memory there is what rules it out.
+    CHECK(std::strcmp(verdict(kWindow + kKernelWindowSize, 4 * kMiB, regions, 2, range),
+                      "shares its pages with memory") == 0);
+    CHECK(std::strcmp(verdict(kWindow - 4 * kMiB, 4 * kMiB, regions, 2, range),
+                      "shares its pages with memory") == 0);
     // 9 MiB rounds up to 10, past the reserved region at 8 MiB; 7 MiB ends
     // where it starts.
     CHECK(std::strcmp(verdict(0xC0000000, 9 * kMiB, regions, 2, range),
