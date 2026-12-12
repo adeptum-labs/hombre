@@ -53,6 +53,7 @@
 #include "../common/serial.hpp"
 #include "../common/spin_lock.hpp"
 #include "boot_log.hpp"
+#include "boot_monitor.hpp"
 #include "boot_store.hpp"
 #include "clock.hpp"
 #include "monitor.hpp"
@@ -176,6 +177,9 @@ constinit u32 conn_count_ = 0;
 constinit bool job_logged_ = false;
 // The DevLink task is started: jobs can be posted.
 constinit bool task_running_ = false;
+// A request that needs dos came before the DevLink task ran: the sad disk
+// then starts the system without a disk.
+constinit bool system_wanted_ = false;
 // For the task poll: a job to wake the task for, a BREAK for the run.
 constinit bool wake_wanted_ = false;
 constinit bool break_wanted_ = false;
@@ -693,9 +697,17 @@ bool post_job(DevLinkJob::Kind kind, const char* path, const char* args, const u
 // Whether the mailbox is in use, its result not yet answered.
 bool job_busy() { return __atomic_load_n(&job_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
 
+// A request needs dos before the DevLink task runs: the sad disk is asked
+// to start the system without a disk, which its monitor's window holds
+// back as it holds back a disk's boot. The answer says which.
+const char* want_system() {
+    __atomic_store_n(&system_wanted_, true, __ATOMIC_RELEASE);
+    return boot_monitor::covered() ? "not ready: close the monitor" : "not ready";
+}
+
 // Why post_job refused.
 const char* job_refusal() {
-    return __atomic_load_n(&task_running_, __ATOMIC_ACQUIRE) ? "busy" : "not ready";
+    return __atomic_load_n(&task_running_, __ATOMIC_ACQUIRE) ? "busy" : want_system();
 }
 
 bool send_failed(MsgType request, const char* text) {
@@ -719,8 +731,11 @@ bool send_begin_request(const u8* body, usize bytes) {
     if (job_busy() || transfer_open_) {
         return send_failed(MsgType::SendBegin, "busy");
     }
-    if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr) {
+    if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE)) {
+        return send_failed(MsgType::SendBegin,
+                           begin.kind == devlink::SendKind::File ? want_system() : "not ready");
+    }
+    if (__atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr) {
         return send_failed(MsgType::SendBegin, "not ready");
     }
     transfer_kind_ = begin.kind;
@@ -1284,6 +1299,8 @@ void devlink_quiesce() {
 }
 
 void devlink_task_started() { __atomic_store_n(&task_running_, true, __ATOMIC_RELEASE); }
+
+bool devlink_system_wanted() { return __atomic_load_n(&system_wanted_, __ATOMIC_ACQUIRE); }
 
 bool devlink_take_job(DevLinkJob& out) {
     u32 expected = kJobPosted;

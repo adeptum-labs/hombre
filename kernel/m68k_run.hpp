@@ -76,9 +76,9 @@ void m68k_pointer_tick();
 // With one it returns.
 //
 // Call it once per boot, after mem_init and after the lower half is gone.
-// drives holds the volume in each floppy drive; DF0: must hold one, the
-// boot volume. The volumes must stay mounted, and their images in memory,
-// for good.
+// drives holds the volume in each drive. With none to boot from, DF0: is
+// empty, the shell starts in RAM: and an empty path runs no program. The
+// volumes must stay mounted, and their images in memory, for good.
 void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& drives,
                       const char* path, const char* args);
 

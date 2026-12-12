@@ -3881,7 +3881,10 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
         }
     } else {
         make_ram_defaults();
-        execute(boot, path, args);
+        // Without a boot disk there is no command to run.
+        if (path[0] != '\0') {
+            execute(boot, path, args);
+        }
         // The datatypes on the boot disk, as a Startup-Sequence adds them:
         // datatypes.library opens only once they are listed.
         if (dos.examine(kAddDataTypes).kind == Dos::TargetKind::File) {

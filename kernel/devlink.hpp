@@ -87,6 +87,10 @@ struct DevLinkRunResult {
 // then on. Until then the link answers them with "not ready".
 void devlink_task_started();
 
+// Whether a paired PC asked for a job before the DevLink task ran. The sad
+// disk then starts the system without a disk, so that the task runs.
+bool devlink_system_wanted();
+
 // For the DevLink task in m68k_run.cpp. It takes the posted job, if any,
 // and then gives its result with devlink_job_done (PutFile) or
 // devlink_job_done_run (Run).
