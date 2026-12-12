@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "libs/bsdsocket/bsdsocket_lvo.hpp"
 #include "net/bsd_abi.hpp"
 
 #include <cctype>

@@ -26,8 +26,8 @@
 
 #include "bsdsocket_internal.hpp"
 
-#include "../net/inet_text.hpp"
-#include "../net/netdb_table.hpp"
+#include "../../net/inet_text.hpp"
+#include "../../net/netdb_table.hpp"
 
 namespace hombre::bsdsock {
 

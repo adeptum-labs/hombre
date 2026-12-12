@@ -23,10 +23,11 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../net/sockets.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../net/sockets.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "bsdsocket_lvo.hpp"
 
 // bsdsocket.library written in C++, with the interface of AmiTCP 4 and
 // Roadshow's additions to it. Every OpenLibrary gets a base of its own: a

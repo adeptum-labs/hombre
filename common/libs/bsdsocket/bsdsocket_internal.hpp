@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "../hardware/address_map.hpp"
-#include "../net/bsd_abi.hpp"
+#include "../../hardware/address_map.hpp"
+#include "../../net/bsd_abi.hpp"
 #include "bsdsocket.hpp"
 
 // What the parts of bsdsocket.library share. Every pointer a program gives is

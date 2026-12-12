@@ -27,8 +27,8 @@
 #include "exec_rig.hpp"
 #include "sockets_rig.hpp"
 
-#include "libs/bsdsocket.hpp"
-#include "libs/bsdsocket_internal.hpp"
+#include "libs/bsdsocket/bsdsocket.hpp"
+#include "libs/bsdsocket/bsdsocket_internal.hpp"
 #include "net/bsd_abi.hpp"
 #include "net/sockets_internal.hpp"
 

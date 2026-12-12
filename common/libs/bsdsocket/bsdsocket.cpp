@@ -26,8 +26,8 @@
 
 #include "bsdsocket_internal.hpp"
 
-#include "../net/netdb_table.hpp"
-#include "version.hpp"
+#include "../../net/netdb_table.hpp"
+#include "../version.hpp"
 
 #include <cstring>
 
