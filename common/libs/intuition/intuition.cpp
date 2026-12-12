@@ -32,6 +32,23 @@ using namespace intuition_detail;
 
 namespace {
 
+// The instance data of frameiclass: its IA_FrameType and its flags.
+constexpr u32 kFrameClassBytes = 4;
+
+// The IntuitionBase past the Library node: ViewLord (a View, 18 bytes),
+// ActiveWindow, ActiveScreen, FirstScreen, Flags, MouseY, MouseX, Seconds
+// and Micros.
+constexpr u32 kViewLordAt = 34;
+constexpr u32 kActiveWindowAt = 52;
+constexpr u32 kActiveScreenAt = 56;
+constexpr u32 kFirstScreenAt = 60;
+constexpr u32 kIntuitionBaseBytes = 80;
+
+// LockPubScreenList's List and its one PubScreenNode.
+constexpr u32 psn_Screen = 14;
+constexpr u32 psn_Flags = 18;
+constexpr u32 psn_VisitorCount = 22;
+
 constexpr char kIntuitionName[] = "intuition.library";
 
 // The slot of the vector at lvo, as make_native_library fills them.

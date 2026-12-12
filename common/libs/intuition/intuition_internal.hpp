@@ -69,35 +69,20 @@ inline void free_display_pixels(Exec& exec, Graphics& graphics, u32 address, u32
 inline constexpr u32 ie_Class = 4;
 inline constexpr u32 ie_Code = 6;
 inline constexpr u32 ie_Qualifier = 8;
-inline constexpr u32 kEventBytes = 24;  // the InputEvent, then the termination long
-inline constexpr u32 kTermination = 24;
 inline constexpr u32 IECLASS_RAWKEY = 1;
 inline constexpr u32 IECLASS_RAWMOUSE = 2;
 inline constexpr u32 IECLASS_TIMER = 6;
 inline constexpr u32 IECODE_LBUTTON = 0x68;
 inline constexpr u32 IECODE_RBUTTON = 0x69;
 inline constexpr u32 IECODE_UP_PREFIX = 0x80;
-inline constexpr u32 IECODE_NOBUTTON = 0xFF;
 inline constexpr u32 IEQUALIFIER_LEFTBUTTON = 0x4000;
-inline constexpr u32 IEQUALIFIER_RBUTTON = 0x2000;
-inline constexpr u16 IEQUALIFIER_LALT = 0x0010;
-inline constexpr u16 IEQUALIFIER_RALT = 0x0020;
-inline constexpr u16 IEQUALIFIER_LCOMMAND = 0x0040;
 inline constexpr u16 IEQUALIFIER_RCOMMAND = 0x0080;
-inline constexpr u16 IEQUALIFIER_REPEAT = 0x0200;
 
 // The instance data of propgclass, laid out with the class.
 inline constexpr u32 kPropClassBytes = 44;
 
 // The instance data of strgclass, laid out with the class.
 inline constexpr u32 kStrgClassBytes = 92;
-
-// The instance data of frameiclass: its IA_FrameType and its flags.
-inline constexpr u32 frame_Type = 0;
-inline constexpr u32 frame_Flags = 2;
-inline constexpr u32 kFrameClassBytes = 4;
-inline constexpr u32 kFrameRecessed = 1;
-inline constexpr u32 kFrameEdgesOnly = 2;
 
 inline u32 pack_point(i32 x, i32 y) {
     return (static_cast<u32>(x) << 16) | (static_cast<u32>(y) & 0xFFFF);
@@ -106,28 +91,13 @@ inline u32 pack_point(i32 x, i32 y) {
 // The IntuitionBase past the Library node: ViewLord (a View, 18 bytes),
 // ActiveWindow, ActiveScreen, FirstScreen, Flags, MouseY, MouseX, Seconds
 // and Micros.
-inline constexpr u32 kViewLordAt = 34;
-inline constexpr u32 kActiveWindowAt = 52;
-inline constexpr u32 kActiveScreenAt = 56;
-inline constexpr u32 kFirstScreenAt = 60;
 inline constexpr u32 kMouseYAt = 68;
 inline constexpr u32 kMouseXAt = 70;
-inline constexpr u32 kIntuitionBaseBytes = 80;
 
-// struct IFontPrefs, as IPrefs sends it: a TextAttr whose name pointer
-// follows it, the 36 bytes of the name, then a UWORD, 0 for the system
-// font and 1 for the screen font.
-inline constexpr u32 kIFontNameBytes = 36;
-inline constexpr u32 kIFontTypeOffset = ndk::TextAttr_SIZEOF + kIFontNameBytes;
-inline constexpr u32 kIFontPrefsBytes = kIFontTypeOffset + 2;
-inline constexpr u32 kIFontAttrBytes = ndk::TextAttr_SIZEOF + kIFontNameBytes;
 // A screen's own TextAttr, with the name of its font after it.
 inline constexpr u32 kScreenFontNameBytes = 64;
-inline constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNameBytes;
 
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
-inline constexpr u32 kScNextScreen = 0;
-inline constexpr u32 kWBENCHSCREEN = 1;
 inline constexpr u32 kMaxTitleChars = 255;
 
 // struct Image (intuition/intuition.h), as .info files and DrawImage lay it
@@ -155,9 +125,6 @@ inline constexpr u32 kTopPenSource = 4;
 // The planes Intuition's own complement highlights turn over: the two of a
 // four-colour image.
 inline constexpr u32 kHighlightPlanes = 3;
-// The colours the 3.1 Palette editor has for pens 4..7, which no icon is
-// drawn for.
-inline constexpr u32 kEditorUpperColours[chrome::kTopPens] = {0xEE4444, 0x55DD55, 0x0044DD, 0xEE9900};
 
 // The colour pen has on a screen of depth planes unless a program changes it:
 // the base palette, then the colour cube, and from where the screen's chrome
@@ -809,57 +776,29 @@ inline void draw_prop_gadget(Graphics& graphics, Bus& b, const WindowView& w, u3
                              chrome::PropChrome{g.box, g.knob, g.pflags, gflags, pens});
 }
 
-}
-
 // struct DrawInfo (intuition/screens.h) and the 3.1 default pens:
 // DETAILPEN, BLOCKPEN, TEXTPEN, SHINEPEN, SHADOWPEN, FILLPEN, FILLTEXTPEN,
 // BACKGROUNDPEN, HIGHLIGHTTEXTPEN, BARDETAILPEN, BARBLOCKPEN, BARTRIMPEN.
-inline constexpr u32 kDriVersion = 0;
-inline constexpr u32 kDriNumPens = 2;
 inline constexpr u32 kDriPens = 4;
 inline constexpr u32 kDriFont = 8;
 inline constexpr u32 kDriDepth = 12;
-inline constexpr u32 kDriResolutionX = 14;
-inline constexpr u32 kDriResolutionY = 16;
-inline constexpr u32 kDriFlags = 18;
 // Window.MenuStrip and the fields of Menu, MenuItem and IntuiText menu
 // strips carry.
 inline constexpr u32 kWdMenuStrip = 28;
-inline constexpr u32 kMuNextMenu = 0;
-inline constexpr u32 kMuLeftEdge = 4;
-inline constexpr u32 kMuWidth = 8;
 inline constexpr u32 kMuFlags = 12;
-inline constexpr u16 kMenuEnabled = 0x0001;
-inline constexpr u16 kItemEnabled = 0x0010;
-inline constexpr u32 kMuMenuName = 14;
 inline constexpr u32 kMuFirstItem = 18;
-inline constexpr u32 kMiNextItem = 0;
-inline constexpr u32 kMiLeftEdge = 4;
-inline constexpr u32 kMiTopEdge = 6;
-inline constexpr u32 kMiWidth = 8;
-inline constexpr u32 kMiHeight = 10;
 inline constexpr u32 kMiFlags = 12;
-inline constexpr u32 kMiMutualExclude = 14;
-inline constexpr u32 kMiItemFill = 18;
-inline constexpr u32 kMiCommand = 26;
 inline constexpr u32 kMiSubItem = 28;
-inline constexpr u32 kMiNextSelect = 32;
 inline constexpr u32 kItLeftEdge = 4;
 inline constexpr u32 kItTopEdge = 6;
 inline constexpr u32 kItTextFont = 8;
 inline constexpr u32 kItText = 12;
 inline constexpr u32 kItNextText = 16;
 inline constexpr u32 kItMaxChars = 255;
-inline constexpr u16 kMenuNull = 0xFFFF;
-inline constexpr u32 kIdcmpMenuPick = 0x00000100;
-inline constexpr u32 kDriNewLook = 1;
 inline constexpr u32 kDriPenCount = chrome::kDrawInfoPens;
 inline constexpr u16 kDefaultDriPens[kDriPenCount] = {0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1};
-inline constexpr u32 kDriBackgroundPen = 7;  // BACKGROUNDPEN in that order
 inline constexpr u32 kDrawInfoPensAt = 52;
 inline constexpr u32 kDrawInfoBytes = kDrawInfoPensAt + (kDriPenCount + 1) * 2;
-
-namespace intuition_detail {
 
 // The characters of the IntuiText string at text, up to its NUL.
 inline u32 itext_chars(Bus& b, u32 text) {
@@ -872,10 +811,6 @@ inline u32 itext_chars(Bus& b, u32 text) {
 
 // LockPubScreenList's List and its one PubScreenNode.
 inline constexpr u32 kPubListBytes = 14;
-inline constexpr u32 kPubNodeBytes = 30;
-inline constexpr u32 psn_Screen = 14;
-inline constexpr u32 psn_Flags = 18;
-inline constexpr u32 psn_VisitorCount = 22;
 inline constexpr u32 PSNF_PRIVATE = 1;
 
 }
@@ -1093,9 +1028,6 @@ inline constexpr u32 strg_UndoBytes = strg_BufferBytes + 4;
 inline constexpr u32 strg_WorkBytes = strg_UndoBytes + 4;
 inline constexpr u32 strg_State = strg_WorkBytes + 4;
 static_assert(kStrgClassBytes == strg_State + 4);
-inline constexpr u32 kStrgOwnsBuffer = 1;
-inline constexpr u32 kStrgOwnsUndo = 2;
-inline constexpr u32 kStrgOwnsWork = 4;
 // strg_State: the gadget is being edited; the user ended the editing with
 // a key that keeps the text; STRINGA_Pens and STRINGA_ActivePens were
 // given, else the text is drawn in pen 1 on pen 0.
@@ -1103,8 +1035,6 @@ inline constexpr u32 kStrgEditing = 1;
 inline constexpr u32 kStrgKept = 2;
 inline constexpr u32 kStrgPens = 4;
 inline constexpr u32 kStrgActivePens = 8;
-inline constexpr u32 kStrgDefaultMaxChars = 128;
-inline constexpr u32 kStrgLongMaxChars = 15;
 
 // NumChars from the text the buffer holds, up to its zero and at most
 // MaxChars - 1 bytes, as a program may write the text there itself; the

@@ -31,6 +31,17 @@ using namespace intuition_detail;
 
 namespace {
 
+// struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
+constexpr u32 kWBENCHSCREEN = 1;
+
+// Window.MenuStrip and the fields of Menu, MenuItem and IntuiText menu
+// strips carry.
+constexpr u16 kMenuEnabled = 0x0001;
+constexpr u16 kItemEnabled = 0x0010;
+
+// LockPubScreenList's List and its one PubScreenNode.
+constexpr u32 kPubNodeBytes = 30;
+
 // Two clicks this close together make a double click: 1.02 seconds, as
 // the 3.1 Devs:system-configuration has it.
 constexpr u64 kDoubleClickUs = 1020000;

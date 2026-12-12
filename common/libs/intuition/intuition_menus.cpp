@@ -32,6 +32,31 @@ using namespace intuition_detail;
 
 namespace {
 
+// struct InputEvent (devices/inputevent.h) and the mouse codes a custom
+// gadget gets.
+constexpr u16 IEQUALIFIER_LALT = 0x0010;
+constexpr u16 IEQUALIFIER_RALT = 0x0020;
+constexpr u16 IEQUALIFIER_LCOMMAND = 0x0040;
+constexpr u16 IEQUALIFIER_REPEAT = 0x0200;
+
+// Window.MenuStrip and the fields of Menu, MenuItem and IntuiText menu
+// strips carry.
+constexpr u32 kMuNextMenu = 0;
+constexpr u32 kMuLeftEdge = 4;
+constexpr u32 kMuWidth = 8;
+constexpr u32 kMuMenuName = 14;
+constexpr u32 kMiNextItem = 0;
+constexpr u32 kMiLeftEdge = 4;
+constexpr u32 kMiTopEdge = 6;
+constexpr u32 kMiWidth = 8;
+constexpr u32 kMiHeight = 10;
+constexpr u32 kMiMutualExclude = 14;
+constexpr u32 kMiItemFill = 18;
+constexpr u32 kMiCommand = 26;
+constexpr u32 kMiNextSelect = 32;
+constexpr u16 kMenuNull = 0xFFFF;
+constexpr u32 kIdcmpMenuPick = 0x00000100;
+
 // A command key's letter in either case, among those of Latin-1.
 constexpr u8 lower_case(u8 c) {
     const bool upper = (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7);

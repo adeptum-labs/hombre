@@ -32,6 +32,12 @@ using namespace intuition_detail;
 
 namespace {
 
+// A screen's own TextAttr, with the name of its font after it.
+constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNameBytes;
+
+// struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
+constexpr u32 kScNextScreen = 0;
+
 // STDSCREENWIDTH and STDSCREENHEIGHT: -1 as a tag value, which a 16-bit
 // NewScreen field holds as 0xFFFF.
 constexpr u32 kStandardSize = 0xFFFFFFFF;

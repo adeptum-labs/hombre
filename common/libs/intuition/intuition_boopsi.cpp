@@ -33,6 +33,33 @@ namespace hombre {
 
 using namespace intuition_detail;
 
+namespace {
+
+// struct InputEvent (devices/inputevent.h) and the mouse codes a custom
+// gadget gets.
+constexpr u32 kEventBytes = 24;  // the InputEvent, then the termination long
+constexpr u32 kTermination = 24;
+
+// The instance data of frameiclass: its IA_FrameType and its flags.
+constexpr u32 frame_Type = 0;
+constexpr u32 frame_Flags = 2;
+constexpr u32 kFrameRecessed = 1;
+constexpr u32 kFrameEdgesOnly = 2;
+
+// strgclass's instance data: the StringInfo its SpecialInfo points at,
+// then its StringExtend, the buffers the class allocated and their sizes,
+// and what the gadget is doing.
+constexpr u32 kStrgOwnsBuffer = 1;
+constexpr u32 kStrgOwnsUndo = 2;
+constexpr u32 kStrgOwnsWork = 4;
+// strg_State: the gadget is being edited; the user ended the editing with
+// a key that keeps the text; STRINGA_Pens and STRINGA_ActivePens were
+// given, else the text is drawn in pen 1 on pen 0.
+constexpr u32 kStrgDefaultMaxChars = 128;
+constexpr u32 kStrgLongMaxChars = 15;
+
+}
+
 // --- BOOPSI gadgets --------------------------------------------------------
 
 // GM_RENDER: the gadget draws itself whole through the window's RastPort.

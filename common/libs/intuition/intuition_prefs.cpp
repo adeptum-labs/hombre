@@ -29,6 +29,22 @@ using namespace intuition_detail;
 
 namespace {
 
+// struct IFontPrefs, as IPrefs sends it: a TextAttr whose name pointer
+// follows it, the 36 bytes of the name, then a UWORD, 0 for the system
+// font and 1 for the screen font.
+constexpr u32 kIFontNameBytes = 36;
+constexpr u32 kIFontTypeOffset = ndk::TextAttr_SIZEOF + kIFontNameBytes;
+constexpr u32 kIFontPrefsBytes = kIFontTypeOffset + 2;
+constexpr u32 kIFontAttrBytes = ndk::TextAttr_SIZEOF + kIFontNameBytes;
+
+// The colours the 3.1 Palette editor has for pens 4..7, which no icon is
+// drawn for.
+constexpr u32 kEditorUpperColours[chrome::kTopPens] = {0xEE4444, 0x55DD55, 0x0044DD, 0xEE9900};
+
+// Window.MenuStrip and the fields of Menu, MenuItem and IntuiText menu
+// strips carry.
+constexpr u32 kDriBackgroundPen = 7;  // BACKGROUNDPEN in that order
+
 // The colour pen takes from a Palette prefs record of rgb: rgb, except that
 // one of pens 4..7 sent in the editor's own colour has the icons' colour.
 constexpr u32 prefs_pen_rgb24(u32 pen, u32 rgb) {

@@ -31,6 +31,18 @@ using namespace intuition_detail;
 
 namespace {
 
+// struct DrawInfo (intuition/screens.h) and the 3.1 default pens:
+// DETAILPEN, BLOCKPEN, TEXTPEN, SHINEPEN, SHADOWPEN, FILLPEN, FILLTEXTPEN,
+// BACKGROUNDPEN, HIGHLIGHTTEXTPEN, BARDETAILPEN, BARBLOCKPEN, BARTRIMPEN.
+constexpr u32 kDriVersion = 0;
+constexpr u32 kDriNumPens = 2;
+constexpr u32 kDriResolutionX = 14;
+constexpr u32 kDriResolutionY = 16;
+constexpr u32 kDriFlags = 18;
+// Window.MenuStrip and the fields of Menu, MenuItem and IntuiText menu
+// strips carry.
+constexpr u32 kDriNewLook = 1;
+
 constexpr u32 kMaxImageChain = 64;
 
 // The outline of a selection box is two rings of dashes, the outer one

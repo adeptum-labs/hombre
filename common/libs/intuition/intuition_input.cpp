@@ -31,6 +31,15 @@ namespace hombre {
 
 using namespace intuition_detail;
 
+namespace {
+
+// struct InputEvent (devices/inputevent.h) and the mouse codes a custom
+// gadget gets.
+constexpr u32 IECODE_NOBUTTON = 0xFF;
+constexpr u32 IEQUALIFIER_RBUTTON = 0x2000;
+
+}
+
 void Intuition::pointer_event(i32 x, i32 y, u8 buttons, u8 pressed, u8 released, bool moved) {
     InputItem item;
     item.kind = InputItem::Kind::Pointer;
