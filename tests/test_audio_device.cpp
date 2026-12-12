@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "libs/audio_device.hpp"
+#include "libs/audio_device/audio_device.hpp"
 #include "check.hpp"
 #include "test_guest.hpp"
 

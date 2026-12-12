@@ -25,7 +25,7 @@
 
 // Exec with every native library and device in it.
 
-#include "libs/audio_device.hpp"
+#include "libs/audio_device/audio_device.hpp"
 #include "libs/con_handler.hpp"
 #include "libs/console_device/console_device.hpp"
 #include "libs/cybergraphics/cybergraphics.hpp"
