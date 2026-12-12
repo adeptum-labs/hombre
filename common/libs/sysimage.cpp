@@ -28,7 +28,7 @@
 #include "chrome_amiga.hpp"
 #include "chrome_palette.hpp"
 #include "chrome_skins.hpp"
-#include "graphics.hpp"
+#include "graphics/graphics.hpp"
 
 namespace hombre::sysimage {
 

@@ -33,7 +33,7 @@
 #include "image_fixtures.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/image_dt/image_dt.hpp"
-#include "libs/picture_dt.hpp"
+#include "libs/picture_dt/picture_dt.hpp"
 #include "ofs_writer.hpp"
 
 #include <utility>

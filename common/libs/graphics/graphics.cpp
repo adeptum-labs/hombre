@@ -23,18 +23,18 @@
 
 #include "graphics.hpp"
 
-#include "../hardware/custom_chips.hpp"
-#include "../hardware/video_timing.hpp"
-#include "../image/remap.hpp"
-#include "chrome_palette.hpp"
-#include "display_modes.hpp"
-#include "tags.hpp"
+#include "../../hardware/custom_chips.hpp"
+#include "../../hardware/video_timing.hpp"
+#include "../../image/remap.hpp"
+#include "../chrome_palette.hpp"
+#include "../display_modes.hpp"
+#include "../tags.hpp"
 
-#include "exec/exec.hpp"
-#include "lock_set.hpp"
-#include "raster_text.hpp"
-#include "rom_fonts.hpp"
-#include "version.hpp"
+#include "../exec/exec.hpp"
+#include "../lock_set.hpp"
+#include "../raster_text.hpp"
+#include "../rom_fonts.hpp"
+#include "../version.hpp"
 
 #include <algorithm>
 

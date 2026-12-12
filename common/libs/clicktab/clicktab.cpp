@@ -27,7 +27,7 @@
 #include "../chrome.hpp"
 #include "../chrome_amiga.hpp"
 #include "../chrome_skins.hpp"
-#include "../graphics.hpp"
+#include "../graphics/graphics.hpp"
 #include "../input_device/input_device.hpp"
 #include "../intuition/intuition.hpp"
 #include "../sysimage.hpp"

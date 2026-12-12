@@ -24,7 +24,7 @@
 #include "shell_window.hpp"
 
 #include "libs/exec/exec.hpp"
-#include "libs/graphics.hpp"
+#include "libs/graphics/graphics.hpp"
 #include "libs/intuition/intuition.hpp"
 #include "libs/lock_set.hpp"
 

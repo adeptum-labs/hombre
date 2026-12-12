@@ -32,7 +32,7 @@
 
 #include "gfx_rig.hpp"
 #include "libs/display_modes.hpp"
-#include "libs/picture_dt.hpp"
+#include "libs/picture_dt/picture_dt.hpp"
 #include "image/ilbm.hpp"
 #include "image/remap.hpp"
 

@@ -27,7 +27,7 @@
 #include "../../types.hpp"
 #include "../exec/exec.hpp"
 #include "../gfx.hpp"
-#include "../graphics.hpp"
+#include "../graphics/graphics.hpp"
 #include "../native.hpp"
 #include "../version.hpp"
 #include "layers_lvo.hpp"

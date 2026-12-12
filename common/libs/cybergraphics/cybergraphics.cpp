@@ -24,7 +24,7 @@
 #include "cybergraphics.hpp"
 
 #include "../display_modes.hpp"
-#include "../graphics.hpp"
+#include "../graphics/graphics.hpp"
 #include "../lock_set.hpp"
 #include "../raster.hpp"
 #include "../tags.hpp"

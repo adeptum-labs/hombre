@@ -30,7 +30,7 @@
 #include "../chrome_palette.hpp"
 #include "../display_modes.hpp"
 #include "../exec/exec.hpp"
-#include "../graphics.hpp"
+#include "../graphics/graphics.hpp"
 #include "../raster.hpp"
 #include "../sysimage.hpp"
 #include "../utility/utility.hpp"

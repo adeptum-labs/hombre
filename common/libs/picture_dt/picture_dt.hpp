@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec/exec.hpp"
-#include "native_class_lib.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec/exec.hpp"
+#include "../native_class_lib.hpp"
 
 // picture.datatype, the superclass of the picture datatypes (ilbm.datatype
 // and the like), written in C++ over datatypes.library's datatypesclass.

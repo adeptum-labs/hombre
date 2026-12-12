@@ -23,12 +23,13 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "chrome_theme.hpp"
-#include "exec/exec.hpp"
-#include "native.hpp"
-#include "version.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../chrome_theme.hpp"
+#include "../exec/exec.hpp"
+#include "../native.hpp"
+#include "../version.hpp"
+#include "gadtools_lvo.hpp"
 
 #include <vector>
 
@@ -47,33 +48,6 @@ namespace hombre {
 
 class Graphics;
 class Intuition;
-
-// Library vector offsets of gadtools.library, n of LVO -n, as the 3.1
-// function description numbers them.
-namespace gadtools_lvo {
-
-constexpr u32 CreateGadgetA = 30;
-constexpr u32 FreeGadgets = 36;
-constexpr u32 GT_SetGadgetAttrsA = 42;
-constexpr u32 CreateMenusA = 48;
-constexpr u32 FreeMenus = 54;
-constexpr u32 LayoutMenuItemsA = 60;
-constexpr u32 LayoutMenusA = 66;
-constexpr u32 GT_GetIMsg = 72;
-constexpr u32 GT_ReplyIMsg = 78;
-constexpr u32 GT_RefreshWindow = 84;
-constexpr u32 GT_BeginRefresh = 90;
-constexpr u32 GT_EndRefresh = 96;
-constexpr u32 GT_FilterIMsg = 102;
-constexpr u32 GT_PostFilterIMsg = 108;
-constexpr u32 CreateContext = 114;
-constexpr u32 DrawBevelBoxA = 120;
-constexpr u32 GetVisualInfoA = 126;
-constexpr u32 FreeVisualInfo = 132;
-// The last vector of the 3.1 library; the table reaches down to it.
-constexpr u32 GT_GetGadgetAttrsA = 174;
-
-}
 
 // The parts of libraries/gadtools.h that ROM code making gadgets shares
 // with the library.

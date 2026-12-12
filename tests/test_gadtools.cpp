@@ -24,7 +24,7 @@
 #include "gfx_rig.hpp"
 #include "libs/chrome.hpp"
 #include "libs/chrome_palette.hpp"
-#include "libs/gadtools.hpp"
+#include "libs/gadtools/gadtools.hpp"
 #include "libs/utility/utility.hpp"
 
 using namespace hombre;

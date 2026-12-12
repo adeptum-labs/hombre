@@ -23,7 +23,7 @@
 
 #include "console_device.hpp"
 
-#include "../graphics.hpp"
+#include "../graphics/graphics.hpp"
 #include "../intuition/intuition.hpp"
 
 #include <algorithm>
