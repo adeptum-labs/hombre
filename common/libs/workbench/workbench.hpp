@@ -1001,10 +1001,18 @@ private:
     bool remove_app_menu_item_body(u32 handle);
     u32 wb_config_body(u32 kind, u32 data);
 
-    DrawerWindow* find_window(u32 id);
-    const DrawerWindow* find_window(u32 id) const;
-    IconEntry* find_icon(u32 id);
-    const IconEntry* find_icon(u32 id) const;
+    DrawerWindow* find_window(u32 id) {
+        return windows_.find_if([&](const DrawerWindow& w) { return w.id == id; });
+    }
+    const DrawerWindow* find_window(u32 id) const {
+        return windows_.find_if([&](const DrawerWindow& w) { return w.id == id; });
+    }
+    IconEntry* find_icon(u32 id) {
+        return icons_.find_if([&](const IconEntry& icon) { return icon.id == id; });
+    }
+    const IconEntry* find_icon(u32 id) const {
+        return icons_.find_if([&](const IconEntry& icon) { return icon.id == id; });
+    }
     IconEntry* take_icon(u32 owner);
     void free_icons(u32 owner);
     void measure(IconEntry& icon);

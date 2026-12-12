@@ -480,22 +480,6 @@ void Workbench::measure(IconEntry& icon) {
     icon.tool_window = b.r32(icon.object + do_ToolWindow);
 }
 
-Workbench::DrawerWindow* Workbench::find_window(u32 id) {
-    return windows_.find_if([&](const DrawerWindow& w) { return w.id == id; });
-}
-
-const Workbench::DrawerWindow* Workbench::find_window(u32 id) const {
-    return windows_.find_if([&](const DrawerWindow& w) { return w.id == id; });
-}
-
-Workbench::IconEntry* Workbench::find_icon(u32 id) {
-    return icons_.find_if([&](const IconEntry& icon) { return icon.id == id; });
-}
-
-const Workbench::IconEntry* Workbench::find_icon(u32 id) const {
-    return icons_.find_if([&](const IconEntry& icon) { return icon.id == id; });
-}
-
 Workbench::IconEntry* Workbench::take_icon(u32 owner) {
     IconEntry* icon = icons_.add();
     if (icon != nullptr) {

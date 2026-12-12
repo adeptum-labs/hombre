@@ -1216,7 +1216,10 @@ private:
     bool default_candidate(u32 screen) const;
     // The stored pens that fit a screen of depth, or null when that set has
     // not arrived.
-    const u16* pen_prefs_for(u32 depth) const;
+    const u16* pen_prefs_for(u32 depth) const {
+        const PenPrefs& prefs = pen_prefs_[depth > 2 ? 1 : 0];
+        return prefs.set ? prefs.pen : nullptr;
+    }
     void store_palette_prefs(u32 prefs, u32 size);
     // Takes the pointer image of a type 7 record, and gives back what
     // SetIPrefs answers: 0 when it is not taken, else the BitMap it replaces
@@ -1294,8 +1297,12 @@ private:
     // The ColorMap of the screen a BitMap is shown on: the screen's own,
     // its backdrop's or one of its windows'. 0 for any other BitMap.
     u32 colormap_of_bitmap(u32 bitmap) const;
-    ScreenRecord* find_screen_record(u32 screen);
-    const ScreenRecord* find_screen_record(u32 screen) const;
+    ScreenRecord* find_screen_record(u32 screen) {
+        return screen_records_.find_if([&](const ScreenRecord& rec) { return rec.addr == screen; });
+    }
+    const ScreenRecord* find_screen_record(u32 screen) const {
+        return screen_records_.find_if([&](const ScreenRecord& rec) { return rec.addr == screen; });
+    }
     // Whether [addr, addr+bytes) is part of a live screen or window's plane
     // block without being that whole block: a program may free a plane it
     // was handed, which would take the block from under the display.
@@ -1308,8 +1315,12 @@ private:
     void write_window_links(u32 screen);
     void refresh_screen(u32 screen);
     void redraw_workbench_screen_now(u32 screen);
-    WindowRecord* find_window_record(u32 window);
-    const WindowRecord* find_window_record(u32 window) const;
+    WindowRecord* find_window_record(u32 window) {
+        return window_records_.find_if([&](const WindowRecord& rec) { return rec.addr == window; });
+    }
+    const WindowRecord* find_window_record(u32 window) const {
+        return window_records_.find_if([&](const WindowRecord& rec) { return rec.addr == window; });
+    }
     u32 last_normal_window(const ScreenRecord& srec, u32 skip_window = 0) const;
     u32 last_window(const ScreenRecord& srec, u32 skip_window = 0) const;
     void insert_window_after(ScreenRecord& srec, WindowRecord& rec, u32 after);

@@ -25,10 +25,6 @@
 
 namespace hombre {
 
-u64 Exec::now_us() const {
-    return task_host_.now_us != nullptr ? task_host_.now_us(task_host_.ctx) : 0;
-}
-
 void Exec::begin_sleep(u32 slot, u64 deadline_us) {
     end_sleep(slot);
     TaskContext& tc = tasks_[slot];

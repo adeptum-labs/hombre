@@ -27,10 +27,6 @@ namespace hombre {
 
 // --- several processors -------------------------------------------------
 
-u32 Exec::this_core() const {
-    return multi_ ? task_host_.core(task_host_.ctx) : 0;
-}
-
 void Exec::enter_core() {
     if (!multi_) {
         return;
@@ -232,12 +228,6 @@ void Exec::nest_changed() {
         m_->jit->request_resched(this_core());
     }
     kick_cores();
-}
-
-i8 Exec::nest_count(u32 field) const {
-    u32 count = 0xFF;
-    m_->mem.read8(base_ + field, count);
-    return static_cast<i8>(count);
 }
 
 // A running task keeps the others out under Forbid, Disable and a library
@@ -627,15 +617,6 @@ void Exec::follow_off_first() {
     // The first processor, should it run the task, leaves it at its next
     // look, and an idle one wakes for it.
     kick_cores();
-}
-
-bool Exec::must_leave() const {
-    const i32 cur = sched_.current();
-    return multi_ && cur >= 0 && !sched_.allows_task(cur, this_core());
-}
-
-i32 Exec::next_task() const {
-    return must_leave() ? kOwnStack : sched_.pick_next();
 }
 
 i32 Exec::core_elsewhere(i32 slot) const {

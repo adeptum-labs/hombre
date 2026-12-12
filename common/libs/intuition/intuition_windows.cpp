@@ -29,14 +29,6 @@ namespace hombre {
 
 using namespace intuition_detail;
 
-Intuition::WindowRecord* Intuition::find_window_record(u32 window) {
-    return window_records_.find_if([&](const WindowRecord& rec) { return rec.addr == window; });
-}
-
-const Intuition::WindowRecord* Intuition::find_window_record(u32 window) const {
-    return window_records_.find_if([&](const WindowRecord& rec) { return rec.addr == window; });
-}
-
 bool Intuition::gadget_held_by(u32 task) const {
     if (machine_ == nullptr || task == 0) {
         return false;

@@ -235,14 +235,6 @@ u32 Intuition::colormap_of_bitmap(u32 bitmap) const {
     return 0;
 }
 
-Intuition::ScreenRecord* Intuition::find_screen_record(u32 screen) {
-    return screen_records_.find_if([&](const ScreenRecord& rec) { return rec.addr == screen; });
-}
-
-const Intuition::ScreenRecord* Intuition::find_screen_record(u32 screen) const {
-    return screen_records_.find_if([&](const ScreenRecord& rec) { return rec.addr == screen; });
-}
-
 u32 Intuition::screen_mode_id(u32 screen) const {
     const ScreenRecord* rec = find_screen_record(screen);
     return rec != nullptr ? rec->mode_id : kInvalidModeId;

@@ -364,14 +364,6 @@ void GraphicsNatives::rp_attrs(Machine& m, u32 rp, u32 tags, bool set) {
     }
 }
 
-void GraphicsNatives::rp_byte(Machine& m, u32 offset) {
-    Bus b(m);
-    const u32 value = b.r8(m.cpu.a[0] + offset);
-    if (b.ok()) {
-        native::set_result(m, value);
-    }
-}
-
 // SetABPenDrMd(rp A1, apen D0, bpen D1, mode D2).
 void GraphicsNatives::set_ab_pen_dr_md(void* ctx, Machine& m) {
     of(ctx).set_pens(m.cpu.a[1], m.cpu.d[0] & 0xFF, m.cpu.d[1] & 0xFF, m.cpu.d[2] & 0xFF);

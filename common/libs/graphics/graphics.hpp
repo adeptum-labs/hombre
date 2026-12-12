@@ -453,7 +453,10 @@ private:
     void* view_loaded_ctx_ = nullptr;
     gfx::VideoMemory video_memory_{};
     bool video_full_logged_ = false;
-    bool in_video_memory(u32 address) const;
+    bool in_video_memory(u32 address) const {
+        return address != 0 && video_memory_.contains != nullptr &&
+               video_memory_.contains(video_memory_.ctx, address);
+    }
     // A TextFont with its glyph tables, in one block of exec's memory and
     // at the end of the fonts in memory, named by the guest string at
     // name. 0 if exec has no memory for it.

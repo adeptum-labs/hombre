@@ -331,11 +331,6 @@ bool Graphics::free_video_memory(u32 address) {
     return true;
 }
 
-bool Graphics::in_video_memory(u32 address) const {
-    return address != 0 && video_memory_.contains != nullptr &&
-           video_memory_.contains(video_memory_.ctx, address);
-}
-
 void Graphics::publish_video_standard() {
     if (machine_ == nullptr || base_ == 0) {
         return;

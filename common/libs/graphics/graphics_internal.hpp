@@ -467,7 +467,13 @@ struct GraphicsNatives {
     static void get_dr_md(void*, Machine& m) { rp_byte(m, ndk::rp_DrawMode); }
     static void get_outline_pen(void*, Machine& m) { rp_byte(m, ndk::rp_AOlPen); }
 
-    static void rp_byte(Machine& m, u32 offset);
+    static void rp_byte(Machine& m, u32 offset) {
+        Bus b(m);
+        const u32 value = b.r8(m.cpu.a[0] + offset);
+        if (b.ok()) {
+            native::set_result(m, value);
+        }
+    }
 
     static void set_ab_pen_dr_md(void* ctx, Machine& m);
 

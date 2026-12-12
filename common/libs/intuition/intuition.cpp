@@ -655,11 +655,6 @@ bool Intuition::default_candidate(u32 screen) const {
     return screen == default_screen_ || (default_screen_ == 0 && screen == front_);
 }
 
-const u16* Intuition::pen_prefs_for(u32 depth) const {
-    const PenPrefs& prefs = pen_prefs_[depth > 2 ? 1 : 0];
-    return prefs.set ? prefs.pen : nullptr;
-}
-
 void Intuition::end_batch() {
     const u32 task = exec_ != nullptr ? exec_->this_task() : 0;
     const auto batch = std::find_if(batches_.begin(), batches_.end(),

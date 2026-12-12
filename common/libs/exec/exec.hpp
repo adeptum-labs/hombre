@@ -1037,7 +1037,9 @@ public:
     void wake_native(u32 task_addr);  // helper: scheduler internals
 
     // Current monotonic microseconds from TaskHost::now_us, or 0 if unset.
-    u64 now_us() const;  // helper: reads exec's state
+    u64 now_us() const {  // helper: reads exec's state
+        return task_host_.now_us != nullptr ? task_host_.now_us(task_host_.ctx) : 0;
+    }
 
     // Calls every server on the vertical blank chain once, in their order,
     // as under Disable: VERTB servers return with Z set, so none ends the
@@ -1481,7 +1483,9 @@ private:
     // asked here answers as for it, and nothing else of these runs.
 
     // The calling processor's number, 0 with one.
-    u32 this_core() const;
+    u32 this_core() const {
+        return multi_ ? task_host_.core(task_host_.ctx) : 0;
+    }
     // Whether a switch is due on the calling processor.
     bool& pending_switch() { return pending_switch_[this_core()]; }
     // Waits until the lock is this processor's.
@@ -1505,7 +1509,11 @@ private:
     // Answers a change of the nest counts that translated code made.
     void nest_changed();
     // ExecBase's TDNestCnt or IDNestCnt, -1 while nothing holds it.
-    i8 nest_count(u32 field) const;
+    i8 nest_count(u32 field) const {
+        u32 count = 0xFF;
+        m_->mem.read8(base_ + field, count);
+        return static_cast<i8>(count);
+    }
     // Whether no other processor may run while what is loaded goes on.
     bool keeps_others_out() const;
     // Makes this processor the lock's owner, and pauses the others, exactly
@@ -1530,10 +1538,15 @@ private:
     static constexpr i32 kNoTask = -1;
     static constexpr i32 kOwnStack = -2;
     // Whether the calling processor has a task and is to run none.
-    bool must_leave() const;
+    bool must_leave() const {
+        const i32 cur = sched_.current();
+        return multi_ && cur >= 0 && !sched_.allows_task(cur, this_core());
+    }
     // What the processor goes to from its task: its own stack where it must
     // leave, else the scheduler's pick, kNoTask for none.
-    i32 next_task() const;
+    i32 next_task() const {
+        return must_leave() ? kOwnStack : sched_.pick_next();
+    }
     // Halts this processor, the lock dropped, until it is kicked or
     // interrupted. Its task stays its own, parked. What the host's halt said.
     // With may_switch a processor other than the first, which polls for
