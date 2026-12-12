@@ -93,6 +93,7 @@ void (*g_mangle)(u8* frame) = nullptr;
 bool g_force_state = false;
 RadioState g_forced = RadioState::Ready;
 u32 g_sent_frames = 0;
+u32 g_scans = 0;
 u8 g_last_sent[kFrameBytes]{};
 u32 g_last_sent_bytes = 0;
 u8 g_last_data[kFrameBytes]{};
@@ -302,6 +303,12 @@ RadioState wrap_service(void* ctx) {
     return g_force_state ? g_forced : state;
 }
 
+bool wrap_scan(void* ctx, const Ssid* ssid) {
+    const bool started = g_inner.scan(ctx, ssid);
+    g_scans += started ? 1 : 0;
+    return started;
+}
+
 bool wrap_send(void* ctx, const u8* frame, u32 bytes) {
     ++g_sent_frames;
     if (bytes <= kFrameBytes) {
@@ -362,6 +369,7 @@ struct Rig {
         g_mangle = nullptr;
         g_force_state = false;
         g_sent_frames = 0;
+        g_scans = 0;
         g_last_sent_bytes = 0;
         g_last_data_bytes = 0;
         g_have_ptk = false;
@@ -374,6 +382,7 @@ struct Rig {
         g_inner = sim.radio();
         Radio radio = g_inner;
         radio.service = wrap_service;
+        radio.scan = wrap_scan;
         radio.send = wrap_send;
         radio.receive = wrap_receive;
         StationHooks hooks;
@@ -599,6 +608,57 @@ void a_deauthentication_is_followed_by_a_new_join() {
     delete rig;
 }
 
+// An access point that sends the station away before the link is up is
+// asked less and less often; after a link that worked the new join is quick.
+void an_early_deauthentication_backs_off() {
+    Rig* rig = wpa2_rig();
+    ApSim& ap = rig->aps[0];
+    CHECK(rig->station.choose(make_ssid(kSsid), kPassphrase));
+    const auto handshaking = [rig] { return rig->state() == WifiState::Handshaking; };
+    CHECK(rig->run_until(2000, handshaking));
+    const u64 least_gaps_us[] = {2000000, 5000000, 10000000};
+    for (u64 least_us : least_gaps_us) {
+        const u64 sent_away_us = g_now_us;
+        ap.deauthenticate(1);
+        CHECK(rig->run_until(100, [rig] { return rig->state() == WifiState::Searching; }));
+        CHECK(rig->run_until(20000, handshaking));
+        CHECK(g_now_us - sent_away_us >= least_us);
+    }
+    CHECK_EQ(times_logged("wifi: disconnected by the access point"), 3u);
+    CHECK(rig->connect_within(2000));
+
+    ap.deauthenticate(1);
+    CHECK(rig->run_until(100, [rig] { return rig->state() != WifiState::Connected; }));
+    const u64 sent_away_us = g_now_us;
+    CHECK(rig->run_until(1500, handshaking));
+    CHECK(g_now_us - sent_away_us < 1500000);
+    CHECK(rig->connect_within(2000));
+    delete rig;
+}
+
+// The scans of a search are told only when what they find changes, and a
+// scan asked for always.
+void repeated_scans_are_told_once() {
+    Rig* rig = wpa2_rig();
+    CHECK(rig->station.choose(make_ssid("elsewhere"), ""));
+    rig->step(120000);
+    CHECK(g_scans >= 4u);
+    CHECK_EQ(times_logged("wifi: scan found 1 networks"), 1u);
+    CHECK_EQ(times_logged("wifi: \"elsewhere\" not found"), 1u);
+    rig->station.request_scan();
+    const u32 scans = g_scans;
+    CHECK(rig->run_until(2000, [scans] { return g_scans > scans; }));
+    rig->step(1000);
+    CHECK_EQ(times_logged("wifi: scan found 1 networks"), 2u);
+
+    // A scan that finds more is told.
+    rig->add(ApKind::Open, "elsewhere", kSecondApMac, 11, -70);
+    rig->sim.add(rig->aps[1]);
+    CHECK(rig->run_until(90000, [] { return logged("wifi: scan found 2 networks"); }));
+    CHECK(rig->connect_within(2000));
+    delete rig;
+}
+
 void a_silent_access_point_is_lost_and_found_again() {
     Rig* rig = connected_wpa2_rig();
     ApSim& ap = rig->aps[0];
@@ -801,9 +861,8 @@ void an_unsupported_namesake_does_not_end_the_search() {
     CHECK_EQ(rig->state(), WifiState::Unsupported);
     CHECK_EQ(times_logged(lacks), 1u);
     // Scans go on, further and further apart.
-    const u32 scans = times_logged("wifi: scan found");
-    CHECK(scans >= 2u);
-    CHECK(scans <= 6u);
+    CHECK(g_scans >= 3u);
+    CHECK(g_scans <= 6u);
 
     ApSim& own = rig->add(ApKind::Wpa2, kSsid, kApMac, 6, -60);
     rig->sim.add(own);
@@ -1004,6 +1063,8 @@ int main() {
     a_wrong_password_stops_the_joining();
     a_failing_access_point_gives_way_to_another();
     a_deauthentication_is_followed_by_a_new_join();
+    an_early_deauthentication_backs_off();
+    repeated_scans_are_told_once();
     a_silent_access_point_is_lost_and_found_again();
     a_new_group_key_is_taken();
     a_repeated_third_message_keeps_the_keys();

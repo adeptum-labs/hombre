@@ -695,6 +695,7 @@ void Station::handle_deauth(u32 bytes) {
         return;
     }
     log(Line().text("wifi: disconnected by the access point, reason ").dec(reason).finish());
+    const bool was_connected = phase_ == Phase::Connected;
     const bool before_m3 = phase_ == Phase::Handshaking && !m3_seen_;
     const bool counts = before_m3 && supplicant_.sent_m2();
     // Another access point of the network may take the password.
@@ -703,7 +704,9 @@ void Station::handle_deauth(u32 bytes) {
     if (counts && !other && count_failed_handshake()) {
         return;
     }
-    enter_searching(kRejoinUs, false);
+    // A link that worked is looked for again at once; an access point that
+    // sends the station away before that is asked less and less often.
+    enter_searching(was_connected || counts ? kRejoinUs : backoff_us(), false);
 }
 
 void Station::update_table(const Bss& bss, bool probe_response) {
@@ -849,7 +852,12 @@ void Station::finish_scan() {
     ++scan_generation_;
     ScanEntry entries[kMaxScanEntries];
     const u32 found = scan_results(entries, kMaxScanEntries);
-    log(Line().text("wifi: scan found ").dec(found).text(" networks").finish());
+    // The scans of a search repeat themselves; one asked for is always told.
+    if (!scan_directed_ || !scan_found_logged_ || found != scan_found_) {
+        log(Line().text("wifi: scan found ").dec(found).text(" networks").finish());
+    }
+    scan_found_logged_ = true;
+    scan_found_ = found;
 
     if (phase_ != Phase::Searching) {
         return;

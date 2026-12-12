@@ -178,6 +178,8 @@ private:
     bool scanning_ = false;
     bool scan_requested_ = false;
     bool scan_directed_ = false;
+    bool scan_found_logged_ = false;
+    u32 scan_found_ = 0;
     bool force_scan_ = false;
     u32 scan_generation_ = 0;
     u64 next_scan_us_ = 0;
