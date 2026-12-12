@@ -1,0 +1,466 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "graphics_internal.hpp"
+
+namespace hombre {
+
+namespace {
+
+void mark_viewport_dirty(DisplayState* display, Machine& m, u32 vp) {
+    if (display == nullptr || display->front_screen == 0 || vp == 0) {
+        return;
+    }
+    if (native::guest_address(m, vp) ==
+        native::guest_address(m, display->front_screen + ndk::sc_ViewPort)) {
+        display->palette_dirty = true;
+    }
+}
+
+void mark_colormap_dirty(DisplayState* display, Machine& m, u32 map) {
+    if (display == nullptr || display->front_screen == 0 || map == 0) {
+        return;
+    }
+    Bus fb(m);
+    const u32 front_map = fb.r32(display->front_screen + ndk::sc_ViewPort + ndk::vp_ColorMap);
+    if (fb.ok() && front_map != 0 &&
+        native::guest_address(m, map) == native::guest_address(m, front_map)) {
+        display->palette_dirty = true;
+    }
+}
+
+bool write_rgb32_entry(Bus& b, const ColorMapTables& t, u32 index, u32 r, u32 g, u32 bl) {
+    if (!t.ok || index >= t.limit) {
+        return false;
+    }
+    const u32 r8 = (r >> 24) & 0xFF;
+    const u32 g8 = (g >> 24) & 0xFF;
+    const u32 b8 = (bl >> 24) & 0xFF;
+    const u32 hi = ((r8 >> 4) << 8) | ((g8 >> 4) << 4) | (b8 >> 4);
+    b.w16(t.table + index * 2, hi);
+    if (t.low_table != 0) {
+        const u32 lo = ((r8 & 0xF) << 8) | ((g8 & 0xF) << 4) | (b8 & 0xF);
+        b.w16(t.low_table + index * 2, lo);
+    }
+    return b.ok();
+}
+
+}
+
+void GraphicsNatives::load_rgb4(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 vp = m.cpu.a[0];
+    const u32 colors = m.cpu.a[1];
+    const u32 count = m.cpu.d[0];
+    if (vp == 0 || colors == 0) {
+        return;
+    }
+    const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
+    if (!t.ok) {
+        return;
+    }
+    const u32 n = count < t.limit ? count : t.limit;
+    for (u32 i = 0; i < n; ++i) {
+        const u32 rgb4 = b.r16(colors + i * 2);
+        b.w16(t.table + i * 2, rgb4);
+        if (t.low_table != 0) {
+            b.w16(t.low_table + i * 2, rgb4 & 0x0FFF);
+        }
+    }
+    if (n != 0 && b.ok()) {
+        g.palettes_changed();
+        mark_viewport_dirty(g.display_, m, vp);
+    }
+}
+
+void GraphicsNatives::set_rgb4(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 vp = m.cpu.a[0];
+    if (vp == 0) {
+        return;
+    }
+    const u32 index = m.cpu.d[0];
+    const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
+    if (!t.ok || index >= t.limit) {
+        return;
+    }
+    const u32 value =
+        ((m.cpu.d[1] & 15) << 8) | ((m.cpu.d[2] & 15) << 4) | (m.cpu.d[3] & 15);
+    b.w16(t.table + index * 2, value);
+    if (t.low_table != 0) {
+        b.w16(t.low_table + index * 2, value);
+    }
+    if (b.ok()) {
+        g.palettes_changed();
+        mark_viewport_dirty(g.display_, m, vp);
+    }
+}
+
+// GetColorMap(entries D0): a ColorMap of entries colours with the two
+// tables and the type of a screen's, in chip memory.
+void GraphicsNatives::get_color_map(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    const u32 entries = m.cpu.d[0];
+    if (entries == 0 || entries > 0xFFFF || g.exec_ == nullptr) {
+        native::set_result(m, 0);
+        return;
+    }
+    const u32 color_bytes = entries * 2;
+    constexpr u32 kType = ndk::MEMF_CHIP | ndk::MEMF_CLEAR;
+    const u32 map = g.exec_->alloc_mem(ndk::ColorMap_SIZEOF, kType);
+    const u32 colors = g.exec_->alloc_mem(color_bytes, kType);
+    const u32 low = g.exec_->alloc_mem(color_bytes, kType);
+    u32 result = 0;
+    if (map != 0 && colors != 0 && low != 0) {
+        Bus b(m);
+        b.w16(map + ndk::cm_Count, entries);
+        b.w32(map + ndk::cm_ColorTable, colors);
+        b.w32(map + ndk::cm_LowColorBits, low);
+        b.w8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
+        result = b.ok() ? map : 0;
+    }
+    if (result == 0) {
+        g.exec_->free_mem(colors, color_bytes);
+        g.exec_->free_mem(low, color_bytes);
+        g.exec_->free_mem(map, ndk::ColorMap_SIZEOF);
+    }
+    native::set_result(m, result);
+}
+
+// FreeColorMap(colormap A0): the map GetColorMap made and its tables;
+// 0 for a caller that has none.
+void GraphicsNatives::free_color_map(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    const u32 map = m.cpu.a[0];
+    if (map == 0 || g.exec_ == nullptr) {
+        return;
+    }
+    Bus b(m);
+    const u32 entries = b.r16(map + ndk::cm_Count);
+    const u32 colors = b.r32(map + ndk::cm_ColorTable);
+    const u32 low = b.r32(map + ndk::cm_LowColorBits);
+    if (!b.ok()) {
+        return;
+    }
+    g.exec_->free_mem(colors, entries * 2);
+    g.exec_->free_mem(low, entries * 2);
+    g.exec_->free_mem(map, ndk::ColorMap_SIZEOF);
+}
+
+void GraphicsNatives::get_rgb4(void*, Machine& m) {
+    Bus b(m);
+    const u32 map = m.cpu.a[0];
+    const u32 entry = m.cpu.d[0];
+    u32 result = 0xFFFFFFFF;
+    if (map != 0) {
+        const u32 limit = b.r16(map + ndk::cm_Count);
+        const u32 table = b.r32(map + ndk::cm_ColorTable);
+        if (table != 0 && entry < limit) {
+            result = b.r16(table + entry * 2);
+        }
+    }
+    if (b.ok()) {
+        native::set_result(m, result);
+    }
+}
+
+void GraphicsNatives::set_rgb32(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 vp = m.cpu.a[0];
+    if (vp == 0) {
+        return;
+    }
+    const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
+    if (write_rgb32_entry(b, t, m.cpu.d[0], m.cpu.d[1], m.cpu.d[2], m.cpu.d[3])) {
+        g.palettes_changed();
+        mark_viewport_dirty(g.display_, m, vp);
+    }
+}
+
+void GraphicsNatives::load_rgb32(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 vp = m.cpu.a[0];
+    u32 p = m.cpu.a[1];
+    if (vp == 0 || p == 0) {
+        return;
+    }
+    const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
+    if (!t.ok) {
+        return;
+    }
+    bool changed = false;
+    // Guest addresses wrap, so a table without its terminator would never
+    // fault: the records and the entries read from each are both capped.
+    constexpr u32 kMaxLoadRecords = 256;
+    for (u32 rec = 0; rec < kMaxLoadRecords; ++rec) {
+        const u32 header = b.r32(p);
+        p += 4;
+        if (!b.ok()) {
+            return;
+        }
+        const u32 count = header >> 16;
+        if (count == 0) {
+            break;
+        }
+        const u32 first = header & 0xFFFF;
+        const u32 room = first < t.limit ? t.limit - first : 0;
+        const u32 used = count < room ? count : room;
+        const u32 next = p + count * 12;
+        for (u32 i = 0; i < used; ++i) {
+            const u32 r = b.r32(p);
+            const u32 gr = b.r32(p + 4);
+            const u32 bl = b.r32(p + 8);
+            p += 12;
+            if (!b.ok()) {
+                return;
+            }
+            if (write_rgb32_entry(b, t, first + i, r, gr, bl)) {
+                changed = true;
+            }
+        }
+        p = next;
+    }
+    if (changed && b.ok()) {
+        g.palettes_changed();
+        mark_viewport_dirty(g.display_, m, vp);
+    }
+}
+
+void GraphicsNatives::get_rgb32(void*, Machine& m) {
+    Bus b(m);
+    const u32 map = m.cpu.a[0];
+    const u32 first = m.cpu.d[0];
+    const u32 ncolors = m.cpu.d[1];
+    const u32 out = m.cpu.a[1];
+    if (map == 0 || out == 0 || ncolors == 0) {
+        return;
+    }
+    const ColorMapTables t = colormap_tables(b, map);
+    if (!t.ok || first >= t.limit) {
+        return;
+    }
+    const u32 avail = t.limit - first;
+    const u32 count = ncolors < avail ? ncolors : avail;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 idx = first + i;
+        const u32 hi = b.r16(t.table + idx * 2);
+        const u32 lo = t.low_table != 0 ? b.r16(t.low_table + idx * 2) : hi;
+        const u32 r8 = (((hi >> 8) & 0xF) << 4) | ((lo >> 8) & 0xF);
+        const u32 g8 = (((hi >> 4) & 0xF) << 4) | ((lo >> 4) & 0xF);
+        const u32 b8 = ((hi & 0xF) << 4) | (lo & 0xF);
+        b.w32(out + i * 12, r8 * 0x01010101u);
+        b.w32(out + i * 12 + 4, g8 * 0x01010101u);
+        b.w32(out + i * 12 + 8, b8 * 0x01010101u);
+    }
+}
+
+// The planes of a screen whose colour map has this many colours, 0 when
+// the count is not a power of two.
+u32 GraphicsNatives::planes_of(u32 colors) {
+    u32 planes = 0;
+    while ((1u << planes) < colors) {
+        ++planes;
+    }
+    return (1u << planes) == colors ? planes : 0;
+}
+
+// How many hold pen of a colour map of this many colours: the programs
+// that obtained it, and the system, which keeps the first kSystemPens
+// and the chrome's pens of a screen of that many planes. Programs may
+// share those but never hold one alone.
+u32 GraphicsNatives::pen_holders(const Graphics& g, u32 pen, u32 colors) {
+    const bool system = pen < Graphics::kSystemPens ||
+                        chrome::logical_pen(pen, planes_of(colors)) != 0;
+    return g.pen_users_[pen] + (system ? 1u : 0u);
+}
+
+// The highest pen of a colour map of this many colours that nobody
+// holds, -1 when there is none.
+i32 GraphicsNatives::free_pen(const Graphics& g, u32 colors) {
+    for (u32 pen = colors < Graphics::kPens ? colors : Graphics::kPens;
+         pen-- > Graphics::kSystemPens;) {
+        if (pen_holders(g, pen, colors) == 0) {
+            return static_cast<i32>(pen);
+        }
+    }
+    return -1;
+}
+
+// The pen of the colour map closest to r, g, b (32-bit components),
+// among the first limit pens of its colors and those that may be shared
+// when shared_only.
+i32 GraphicsNatives::nearest_pen(Graphics& g, u32 map, u32 colors, u32 limit, u32 r, u32 gr, u32 bl,
+                                 bool shared_only) {
+    i32 best = -1;
+    u32 best_distance = 0xFFFFFFFF;
+    for (u32 pen = 0; pen < limit && pen < Graphics::kPens; ++pen) {
+        if (shared_only && (g.pen_exclusive_[pen] || pen_holders(g, pen, colors) == 0)) {
+            continue;
+        }
+        u8 pr = 0;
+        u8 pg = 0;
+        u8 pb = 0;
+        if (!g.color_of(map, pen, pr, pg, pb)) {
+            continue;
+        }
+        const i32 dr = static_cast<i32>(pr) - static_cast<i32>(r >> 24);
+        const i32 dg = static_cast<i32>(pg) - static_cast<i32>(gr >> 24);
+        const i32 db = static_cast<i32>(pb) - static_cast<i32>(bl >> 24);
+        const u32 distance = static_cast<u32>(dr * dr + dg * dg + db * db);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = static_cast<i32>(pen);
+        }
+    }
+    return best;
+}
+
+// ObtainPen(cm A0, n D0, r D1, g D2, b D3, flags D4): pen n, or any free
+// one when n is -1, for the caller; PENF_EXCLUSIVE keeps it from being
+// shared, and its colour is set unless PENF_NO_SETCOLOR. -1 when none.
+void GraphicsNatives::obtain_pen(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    constexpr u32 kExclusive = 1;
+    constexpr u32 kNoSetColor = 2;
+    const u32 map = m.cpu.a[0];
+    const ColorMapTables t = colormap_tables(b, map);
+    const u32 count = t.limit < Graphics::kPens ? t.limit : Graphics::kPens;
+    const u32 flags = m.cpu.d[4];
+    const bool exclusive = (flags & kExclusive) != 0;
+    i32 pen = -1;
+    const u32 wanted = m.cpu.d[0];
+    if (wanted == 0xFFFFFFFF) {
+        pen = free_pen(g, count);
+    } else if (wanted < count && !g.pen_exclusive_[wanted] &&
+               (pen_holders(g, wanted, count) == 0 || !exclusive)) {
+        pen = static_cast<i32>(wanted);
+    }
+    if (pen < 0) {
+        native::set_result(m, 0xFFFFFFFF);
+        return;
+    }
+    const bool fresh = pen_holders(g, static_cast<u32>(pen), count) == 0;
+    ++g.pen_users_[pen];
+    g.pen_exclusive_[pen] = exclusive;
+    if (fresh && (flags & kNoSetColor) == 0 &&
+        write_rgb32_entry(b, t, static_cast<u32>(pen), m.cpu.d[1], m.cpu.d[2], m.cpu.d[3])) {
+        g.palettes_changed();
+        mark_colormap_dirty(g.display_, m, map);
+    }
+    native::set_result(m, static_cast<u32>(pen));
+}
+
+// ReleasePen(cm A0, n D0): one user fewer of pen n.
+void GraphicsNatives::release_pen(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    const u32 pen = m.cpu.d[0];
+    if (pen < Graphics::kPens && g.pen_users_[pen] > 0) {
+        if (--g.pen_users_[pen] == 0) {
+            g.pen_exclusive_[pen] = false;
+        }
+    }
+}
+
+// ObtainBestPenA(cm A0, r D1, g D2, b D3, tags A1): the shared pen
+// closest to the colour, or a free one set to it when none is close.
+void GraphicsNatives::obtain_best_pen(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 map = m.cpu.a[0];
+    const ColorMapTables t = colormap_tables(b, map);
+    const u32 count = t.limit < Graphics::kPens ? t.limit : Graphics::kPens;
+    const u32 r = m.cpu.d[1];
+    const u32 gr = m.cpu.d[2];
+    const u32 bl = m.cpu.d[3];
+    i32 pen = nearest_pen(g, map, count, count, r, gr, bl, true);
+    u8 pr = 0;
+    u8 pg = 0;
+    u8 pb = 0;
+    const bool exact = pen >= 0 && g.color_of(map, static_cast<u32>(pen), pr, pg, pb) &&
+                       pr == (r >> 24) && pg == (gr >> 24) && pb == (bl >> 24);
+    if (!exact) {
+        const i32 spare = free_pen(g, count);
+        if (spare >= 0 && write_rgb32_entry(b, t, static_cast<u32>(spare), r, gr, bl)) {
+            g.palettes_changed();
+            mark_colormap_dirty(g.display_, m, map);
+            pen = spare;
+        }
+    }
+    if (pen < 0) {
+        native::set_result(m, 0xFFFFFFFF);
+        return;
+    }
+    ++g.pen_users_[pen];
+    native::set_result(m, static_cast<u32>(pen));
+}
+
+// FindColor(cm A3, r D1, g D2, b D3, maxpen D4): the closest pen up to
+// maxpen, or of the whole map when maxpen is -1. Nothing is obtained.
+void GraphicsNatives::find_color(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 map = m.cpu.a[3];
+    const ColorMapTables t = colormap_tables(b, map);
+    u32 count = t.limit < Graphics::kPens ? t.limit : Graphics::kPens;
+    const u32 max_pen = m.cpu.d[4];
+    if (max_pen != 0xFFFFFFFF && max_pen + 1 < count) {
+        count = max_pen + 1;
+    }
+    const i32 pen =
+        nearest_pen(g, map, t.limit, count, m.cpu.d[1], m.cpu.d[2], m.cpu.d[3], false);
+    native::set_result(m, pen < 0 ? 0 : static_cast<u32>(pen));
+}
+
+void GraphicsNatives::set_rgb32_cm(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const ColorMapTables t = colormap_tables(b, m.cpu.a[0]);
+    if (write_rgb32_entry(b, t, m.cpu.d[0], m.cpu.d[1], m.cpu.d[2], m.cpu.d[3])) {
+        g.palettes_changed();
+        mark_colormap_dirty(g.display_, m, m.cpu.a[0]);
+    }
+}
+
+bool Graphics::color_of(u32 colormap, u32 index, u8& red, u8& green, u8& blue) {
+    if (machine_ == nullptr || colormap == 0) {
+        return false;
+    }
+    Bus b(*machine_);
+    const ColorMapTables t = colormap_tables(b, colormap);
+    if (!t.ok || index >= t.limit) {
+        return false;
+    }
+    const u32 hi = b.r16(t.table + index * 2);
+    const u32 lo = t.low_table != 0 ? b.r16(t.low_table + index * 2) : hi;
+    red = static_cast<u8>((((hi >> 8) & 0xF) << 4) | ((lo >> 8) & 0xF));
+    green = static_cast<u8>((((hi >> 4) & 0xF) << 4) | ((lo >> 4) & 0xF));
+    blue = static_cast<u8>(((hi & 0xF) << 4) | (lo & 0xF));
+    return b.ok();
+}
+
+}

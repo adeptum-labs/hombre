@@ -1,0 +1,458 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "graphics_internal.hpp"
+
+namespace hombre {
+
+// The display mode of a ViewPort: the one registered for it, or the
+// mode its vp_Modes word asks for. INVALID_ID for no ViewPort.
+u32 GraphicsNatives::mode_id_of_viewport(Graphics& g, Bus& b, u32 vp) {
+    if (vp == 0) {
+        return 0xFFFFFFFF;
+    }
+    u32 id = 0;
+    if (g.vp_mode_id(vp, id)) {
+        return id;
+    }
+    return display_modes::from_view_modes(static_cast<u16>(b.r16(vp + ndk::vp_Modes)));
+}
+
+// GetVPModeID(vp A0): the display mode its vp_Modes word asks for, or
+// the one registered for it.
+void GraphicsNatives::get_vp_mode_id(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 id = mode_id_of_viewport(g, b, m.cpu.a[0]);
+    native::set_result(m, b.ok() ? id : 0xFFFFFFFF);
+}
+
+// A MonitorSpec named name, with total_rows raster lines of colorclocks
+// clocks, in a block of exec's memory; 0 if exec has no memory for it.
+u32 GraphicsNatives::make_monitor_spec(Graphics& g, Bus& b, const char* name, u32 total_rows,
+                                       u32 colorclocks) {
+    u32 name_bytes = 1;
+    while (name[name_bytes - 1] != 0) {
+        ++name_bytes;
+    }
+    const u32 block = g.exec_->alloc_mem(kMonitorSpecBytes + name_bytes,
+                                     ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (block == 0) {
+        return 0;
+    }
+    for (u32 i = 0; i < name_bytes; ++i) {
+        b.w8(block + kMonitorSpecBytes + i, static_cast<u8>(name[i]));
+    }
+    b.w8(block + ndk::LN_TYPE, kNtGraphics);
+    b.w32(block + ndk::LN_NAME, block + kMonitorSpecBytes);
+    b.w8(block + xln_Subsystem, kSsGraphics);
+    b.w8(block + xln_Subtype, kMonitorSpecType);
+    b.w32(block + ms_ratioh, kRatioUnity);
+    b.w32(block + ms_ratiov, kRatioUnity);
+    b.w16(block + ms_total_rows, total_rows);
+    b.w16(block + ms_total_colorclocks, colorclocks);
+    return block;
+}
+
+// The MonitorSpec of the default, NTSC or PAL monitor, made on first
+// use.
+u32 GraphicsNatives::monitor_spec(Graphics& g, Bus& b, u32 monitor) {
+    if (monitor == display_modes::kHombreMonitorId) {
+        if (g.hombre_monitor_ == 0) {
+            g.hombre_monitor_ = make_monitor_spec(g, b, "hombre.monitor", 1080, 226);
+        }
+        return g.hombre_monitor_;
+    }
+    const bool ntsc = monitor == display_modes::kNtscMonitorId;
+    const bool pal = monitor == display_modes::kPalMonitorId;
+    u32& spec = pal ? g.pal_monitor_ : ntsc ? g.ntsc_monitor_ : g.monitor_;
+    if (spec == 0) {
+        spec = make_monitor_spec(
+            g, b,
+            pal ? "pal.monitor" : ntsc ? "ntsc.monitor" : "default.monitor",
+            pal ? 312 : 262, pal || ntsc ? 227 : 226);
+    }
+    return spec;
+}
+
+// VideoControl(colorMap A0, tags A1): there is no copper list to control,
+// so every request is accepted and a _GET tag reads back as not set.
+// A tag naming the view port's mode reads back INVALID_ID.
+void GraphicsNatives::video_control(void*, Machine& m) {
+    Bus b(m);
+    u32 budget = tags::kMaxTagItems;
+    u32 at = m.cpu.a[1];
+    for (;;) {
+        const u32 item = tags::next(b, at, budget);
+        if (item == 0) {
+            break;
+        }
+        const u32 tag = b.r32(item);
+        if (tag == 0x80000020) {
+            b.w32(item + 4, 0xFFFFFFFF);
+        } else if ((tag >= 0x80000000 && tag <= 0x8000003C) || tag >= 0x80000080) {
+            const bool get = tag == 0x8000000F || tag == 0x80000011 || tag == 0x80000013 ||
+                             (tag >= 0x80000015 && tag <= 0x8000001D) || tag == 0x80000023 ||
+                             (tag >= 0x80000026 && tag <= 0x80000029) || tag == 0x8000002E ||
+                             tag == 0x80000032 || tag == 0x80000034 || tag == 0x80000036 ||
+                             tag == 0x80000039 || tag == 0x8000003C ||
+                             tag == 0x80000081 || tag == 0x80000083 || tag == 0x80000085;
+            if (get) {
+                b.w32(item + 4, 0);
+            }
+        }
+    }
+    native::set_result(m, 0);
+}
+
+// OpenMonitor(name A1, displayID D0): the MonitorSpec of the monitor
+// named or of the display ID's monitor, the default monitor's for
+// anything else, its open count one up.
+void GraphicsNatives::open_monitor(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 name = m.cpu.a[1];
+    u32 monitor = display_modes::kDefaultMonitorId;
+    if (name != 0) {
+        if (b.equals(name, "ntsc.monitor")) {
+            monitor = display_modes::kNtscMonitorId;
+        } else if (b.equals(name, "pal.monitor")) {
+            monitor = display_modes::kPalMonitorId;
+        } else if (b.equals(name, "hombre.monitor")) {
+            monitor = display_modes::kHombreMonitorId;
+        }
+    } else {
+        const u32 display_monitor = m.cpu.d[0] & display_modes::kMonitorIdMask;
+        if (display_monitor == display_modes::kNtscMonitorId ||
+            display_monitor == display_modes::kPalMonitorId ||
+            display_monitor == display_modes::kHombreMonitorId) {
+            monitor = display_monitor;
+        }
+    }
+    const u32 spec = monitor_spec(g, b, monitor);
+    if (spec == 0) {
+        native::set_result(m, 0);
+        return;
+    }
+    b.w16(spec + ms_OpenCount, b.r16(spec + ms_OpenCount) + 1);
+    native::set_result(m, b.ok() ? spec : 0);
+}
+
+// CloseMonitor(monitorSpec A0): its open count one down; the spec
+// itself lives on. FALSE back, as for success.
+void GraphicsNatives::close_monitor(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 spec = m.cpu.a[0];
+    if (spec != 0 &&
+        (spec == g.monitor_ || spec == g.ntsc_monitor_ || spec == g.pal_monitor_ ||
+         spec == g.hombre_monitor_) &&
+        b.r16(spec + ms_OpenCount) != 0) {
+        b.w16(spec + ms_OpenCount, b.r16(spec + ms_OpenCount) - 1);
+    }
+    native::set_result(m, 0);
+}
+
+// The monitor a mode belongs to: HOMBRE, PAL, else NTSC, else the
+// default one.
+u32 GraphicsNatives::monitor_of(u32 id) {
+    if (display_modes::is_hombre(id)) {
+        return display_modes::kHombreMonitorId;
+    }
+    if ((id & display_modes::kPalMonitorId) == display_modes::kPalMonitorId) {
+        return display_modes::kPalMonitorId;
+    }
+    if ((id & display_modes::kNtscMonitorId) == display_modes::kNtscMonitorId) {
+        return display_modes::kNtscMonitorId;
+    }
+    return display_modes::kDefaultMonitorId;
+}
+
+// FindDisplayInfo(ID D0): the handle of a known display mode, 0 for
+// any other.
+void GraphicsNatives::find_display_info(void*, Machine& m) {
+    constexpr u32 kHandleBase = 0x10000;
+    const u32 index = display_modes::index_of(m.cpu.d[0]);
+    native::set_result(m, index < display_modes::count() ? kHandleBase + index : 0);
+}
+
+// NextDisplayInfo(last ID D0): the display modes in turn, then
+// INVALID_ID for the end of the list.
+void GraphicsNatives::next_display_info(void*, Machine& m) {
+    constexpr u32 kInvalidId = 0xFFFFFFFF;
+    const u32 last = m.cpu.d[0];
+    u32 next = kInvalidId;
+    // The modes of one HOMBRE format are known but not listed.
+    u32 index = last == kInvalidId ? 0 : display_modes::index_of(last) + 1;
+    while (index < display_modes::count() && !display_modes::at(index).listed) {
+        ++index;
+    }
+    if (index < display_modes::count()) {
+        next = display_modes::at(index).id;
+    }
+    native::set_result(m, next);
+}
+
+// GetDisplayInfoData(handle A0, buf A1, size D0, tagID D1, ID D2): the
+// DisplayInfo, DimensionInfo, MonitorInfo or NameInfo of the display
+// mode, the handle's mode when ID is INVALID_ID; the number of bytes
+// written, 0 for other tags or IDs.
+void GraphicsNatives::get_display_info_data(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    constexpr u32 kHandleBase = 0x10000;
+    constexpr u32 kInvalidId = 0xFFFFFFFF;
+    constexpr u32 kDisp = 0x80000000;
+    constexpr u32 kDims = 0x80001000;
+    constexpr u32 kMntr = 0x80002000;
+    constexpr u32 kName = 0x80003000;
+    const u32 buf = m.cpu.a[1];
+    const u32 tag = m.cpu.d[1];
+    // The handle names the record; the ID counts only without one.
+    const display_modes::Mode* mode = nullptr;
+    const u32 handle = m.cpu.a[0];
+    if (handle != 0) {
+        if (handle >= kHandleBase && handle - kHandleBase < display_modes::count()) {
+            mode = &display_modes::at(handle - kHandleBase);
+        }
+    } else if (m.cpu.d[2] != kInvalidId) {
+        mode = display_modes::find(m.cpu.d[2]);
+    }
+    if (mode == nullptr) {
+        native::set_result(m, 0);
+        return;
+    }
+    // The default monitor's modes have the lines and the names of the
+    // standard the machine runs at.
+    const display_modes::Mode* sized = mode;
+    if (monitor_of(mode->id) == display_modes::kDefaultMonitorId &&
+        g_video_timing.standard() == VideoStandard::Pal) {
+        const display_modes::Mode* pal =
+            display_modes::find(mode->id | display_modes::kPalMonitorId);
+        sized = pal != nullptr ? pal : mode;
+    }
+    u8 data[96] = {};
+    u32 bytes = 0;
+    const auto put16 = [&](u32 at, u32 v) {
+        data[at] = static_cast<u8>(v >> 8);
+        data[at + 1] = static_cast<u8>(v);
+    };
+    const auto put32 = [&](u32 at, u32 v) {
+        put16(at, v >> 16);
+        put16(at + 2, v & 0xFFFF);
+    };
+    const auto rect = [&](u32 at) {
+        put16(at, 0);
+        put16(at + 2, 0);
+        put16(at + 4, sized->width - 1);
+        put16(at + 6, sized->height - 1);
+    };
+    if (tag == kDisp) {
+        bytes = 56;
+        put16(16, 0);            // NotAvailable
+        put32(18, mode->flags);  // PropertyFlags
+        put16(22, mode->res_x);  // Resolution: ticks a pixel across
+        put16(24, mode->res_y);  // and down
+        const u32 pixel_speed = mode->width == 1280 ? 18 : mode->width == 640 ? 35 : 70;
+        put16(26, pixel_speed);  // PixelSpeed, ns
+        put16(28, 1);            // NumStdSprites
+        put16(30, 0xFFFF);       // PaletteRange: 24-bit colour
+        put16(32, 22);
+        put16(34, 22);
+        data[40] = 8;  // RedBits
+        data[41] = 8;  // GreenBits
+        data[42] = 8;  // BlueBits
+    } else if (tag == kDims) {
+        bytes = 88;
+        put16(16, mode->max_depth);  // MaxDepth
+        put16(18, 16);               // MinRasterWidth
+        put16(20, 16);               // MinRasterHeight
+        put16(22, 16368);            // MaxRasterWidth
+        put16(24, 16384);            // MaxRasterHeight
+        rect(26);                    // Nominal
+        rect(34);                    // MaxOScan
+        rect(42);                    // VideoOScan
+        rect(50);                    // TxtOScan
+        rect(58);                    // StdOScan
+    } else if (tag == kMntr) {
+        const u32 monitor = monitor_of(mode->id);
+        const u32 spec = monitor_spec(g, b, monitor);
+        if (spec == 0 || !b.ok()) {
+            native::set_result(m, 0);
+            return;
+        }
+        // The default monitor is the one of the standard the machine
+        // runs at.
+        const bool pal = monitor == display_modes::kPalMonitorId ||
+                         (monitor == display_modes::kDefaultMonitorId &&
+                          g_video_timing.standard() == VideoStandard::Pal);
+        const bool hombre = monitor == display_modes::kHombreMonitorId;
+        bytes = 96;
+        put32(16, spec);  // Mspc
+        put16(24, 22);    // ViewResolution across
+        put16(26, 22);    // and down
+        // TotalRows: the lines of a frame; TotalColorClocks: a line's
+        // length in 280 ns units, the standard monitors' 226.
+        put16(36, hombre ? mode->height : pal ? 312 : 262);
+        put16(38, 226);
+        put16(40, hombre ? 0 : pal ? 29 : 21);                // MinRow
+        put16(76, 1);                // MouseTicks across
+        put16(78, 1);                // and down
+        put32(84, hombre ? mode->id : display_modes::preferred(monitor));  // PreferredModeID
+    } else if (tag == kName) {
+        bytes = 56;
+        for (u32 i = 0; sized->name[i] != '\0'; ++i) {
+            data[16 + i] = static_cast<u8>(sized->name[i]);
+        }
+    }
+    if (bytes == 0 || buf == 0) {
+        native::set_result(m, 0);
+        return;
+    }
+    put32(0, tag);
+    put32(4, mode->id);
+    put32(8, 0);
+    put32(12, (bytes + 7) / 8);  // QueryHeader Length, in double longwords
+    const u32 n = m.cpu.d[0] < bytes ? m.cpu.d[0] : bytes;
+    for (u32 i = 0; i < n && b.ok(); ++i) {
+        b.w8(buf + i, data[i]);
+    }
+    native::set_result(m, n);
+}
+
+// BestModeIDA(tags A0): the display mode nearest the size, depth and
+// property flags the tags ask for. INVALID_ID when no mode fits.
+void GraphicsNatives::best_mode_id(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    constexpr u32 kInvalidId = 0xFFFFFFFF;
+    constexpr u32 kMustHave = 0x80000001;
+    constexpr u32 kMustNotHave = 0x80000002;
+    constexpr u32 kViewPort = 0x80000003;
+    constexpr u32 kNominalWidth = 0x80000004;
+    constexpr u32 kNominalHeight = 0x80000005;
+    constexpr u32 kDesiredWidth = 0x80000006;
+    constexpr u32 kDesiredHeight = 0x80000007;
+    constexpr u32 kDepth = 0x80000008;
+    constexpr u32 kMonitorId = 0x80000009;
+    constexpr u32 kSourceId = 0x8000000A;
+    const u32 tag_list = m.cpu.a[0];
+    const u32 nominal_width = tags::data(b, kNominalWidth, tag_list, 640);
+    const u32 nominal_height = tags::data(b, kNominalHeight, tag_list, 200);
+    const u32 desired_width = tags::data(b, kDesiredWidth, tag_list, nominal_width);
+    const u32 desired_height = tags::data(b, kDesiredHeight, tag_list, nominal_height);
+    const u32 depth = tags::data(b, kDepth, tag_list, 1);
+    u32 must_have = tags::data(b, kMustHave, tag_list, 0);
+    u32 source = tags::data(b, kSourceId, tag_list, kInvalidId);
+    const u32 vp_item = tags::find(b, kViewPort, tag_list);
+    if (vp_item != 0) {
+        source = mode_id_of_viewport(g, b, b.r32(vp_item + 4));
+    }
+    u32 monitor = display_modes::kDefaultMonitorId;
+    bool monitor_any = true;
+    const u32 monitor_item = tags::find(b, kMonitorId, tag_list);
+    if (monitor_item != 0) {
+        monitor = monitor_of(b.r32(monitor_item + 4));
+        monitor_any = false;
+    }
+    if (const display_modes::Mode* source_mode = display_modes::find(source)) {
+        must_have |= source_mode->flags & (display_modes::kIsHam |
+                                           display_modes::kIsExtraHalfBrite |
+                                           display_modes::kIsLace);
+        if (monitor_any) {
+            monitor = monitor_of(source_mode->id);
+            monitor_any = false;
+        }
+    }
+    const u32 must_not = tags::data(
+        b, kMustNotHave, tag_list,
+        (display_modes::kIsHam | display_modes::kIsExtraHalfBrite) & ~must_have);
+    const display_modes::Mode* best = nullptr;
+    u32 best_area = 0;
+    bool best_fits = false;
+    for (u32 i = 0; i < display_modes::count(); ++i) {
+        const display_modes::Mode& mode = display_modes::at(i);
+        if (!mode.listed) {
+            continue;
+        }
+        if (!monitor_any && monitor_of(mode.id) != monitor) {
+            continue;
+        }
+        if ((mode.flags & must_have) != must_have || (mode.flags & must_not) != 0) {
+            continue;
+        }
+        if (mode.max_depth < depth) {
+            continue;
+        }
+        const bool fits = mode.width >= desired_width && mode.height >= desired_height;
+        const u32 area = static_cast<u32>(mode.width) * mode.height;
+        if (best == nullptr || (fits && !best_fits) ||
+            (fits == best_fits && (fits ? area < best_area : area > best_area))) {
+            best = &mode;
+            best_area = area;
+            best_fits = fits;
+        }
+    }
+    native::set_result(m, best != nullptr ? best->id : kInvalidId);
+}
+
+// ModeNotAvailable(modeID D0): 0 for a known mode, DI_AVAIL_NOMONITOR
+// for any other.
+void GraphicsNatives::mode_not_available(void*, Machine& m) {
+    constexpr u32 kDiAvailNoMonitor = 2;
+    native::set_result(m, display_modes::find(m.cpu.d[0]) != nullptr ? 0 : kDiAvailNoMonitor);
+}
+
+void Graphics::set_vp_mode_id(u32 vp, u32 id) {
+    if (vp == 0) {
+        return;
+    }
+    for (VpModeId& pair : vp_mode_ids_) {
+        if (pair.vp == vp) {
+            pair.id = id;
+            return;
+        }
+    }
+    if (vp_mode_ids_.size() < kVpModeIds) {
+        vp_mode_ids_.push_back(VpModeId{vp, id});
+    }
+}
+
+void Graphics::clear_vp_mode_id(u32 vp) {
+    std::erase_if(vp_mode_ids_, [vp](const VpModeId& pair) { return pair.vp == vp; });
+}
+
+bool Graphics::vp_mode_id(u32 vp, u32& id) const {
+    if (vp == 0) {
+        return false;
+    }
+    for (const VpModeId& pair : vp_mode_ids_) {
+        if (pair.vp == vp) {
+            id = pair.id;
+            return true;
+        }
+    }
+    return false;
+}
+
+}
