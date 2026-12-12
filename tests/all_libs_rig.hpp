@@ -30,7 +30,7 @@
 #include "libs/console_device/console_device.hpp"
 #include "libs/cybergraphics/cybergraphics.hpp"
 #include "libs/dos.hpp"
-#include "libs/expansion_library.hpp"
+#include "libs/expansion_library/expansion_library.hpp"
 #include "libs/gadtools.hpp"
 #include "libs/graphics.hpp"
 #include "libs/icon.hpp"

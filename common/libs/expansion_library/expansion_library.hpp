@@ -23,9 +23,10 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "expansion_library_lvo.hpp"
 
 // expansion.library written in C++. The machine has no expansion boards,
 // so FindConfigDev finds none and the board calls that make or free a
@@ -36,22 +37,6 @@
 // expansion.library in LIBS:.
 
 namespace hombre {
-
-namespace expansion_lvo {
-constexpr u32 AddConfigDev = 30;
-constexpr u32 AddBootNode = 36;
-constexpr u32 AllocConfigDev = 48;
-constexpr u32 FindConfigDev = 72;
-constexpr u32 FreeConfigDev = 84;
-constexpr u32 RemConfigDev = 108;
-constexpr u32 ObtainConfigBinding = 120;
-constexpr u32 ReleaseConfigBinding = 126;
-constexpr u32 SetCurrentBinding = 132;
-constexpr u32 GetCurrentBinding = 138;
-constexpr u32 MakeDosNode = 144;
-constexpr u32 AddDosNode = 150;
-constexpr u32 Last = 162;
-}
 
 class ExpansionLibrary {
 public:

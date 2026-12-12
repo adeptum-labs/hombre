@@ -53,7 +53,7 @@
 #include "../common/libs/input_device.hpp"
 #include "../common/libs/keymap_library.hpp"
 #include "../common/libs/layers.hpp"
-#include "../common/libs/expansion_library.hpp"
+#include "../common/libs/expansion_library/expansion_library.hpp"
 #include "../common/libs/mathieeesingbas_library.hpp"
 #include "../common/libs/version_library.hpp"
 #include "../common/libs/bsdsocket.hpp"

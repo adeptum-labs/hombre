@@ -26,7 +26,7 @@
 #include "libs/exec.hpp"
 #include "libs/icon.hpp"
 #include "libs/layers.hpp"
-#include "libs/expansion_library.hpp"
+#include "libs/expansion_library/expansion_library.hpp"
 #include "libs/version_library.hpp"
 #include "check.hpp"
 #include "ofs_writer.hpp"
