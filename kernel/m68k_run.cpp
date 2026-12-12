@@ -51,7 +51,7 @@
 #include "../common/libs/icon/icon.hpp"
 #include "../common/libs/image_dt.hpp"
 #include "../common/libs/input_device/input_device.hpp"
-#include "../common/libs/keymap_library.hpp"
+#include "../common/libs/keymap_library/keymap_library.hpp"
 #include "../common/libs/layers.hpp"
 #include "../common/libs/expansion_library/expansion_library.hpp"
 #include "../common/libs/mathieeesingbas_library.hpp"

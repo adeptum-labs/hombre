@@ -24,7 +24,7 @@
 #include "workbench.hpp"
 
 #include "chrome.hpp"
-#include "keymap_library.hpp"
+#include "keymap_library/keymap_library.hpp"
 #include "lock_set.hpp"
 
 #include "../dos_date.hpp"

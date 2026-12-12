@@ -28,7 +28,7 @@
 #include "exec.hpp"
 #include "gfx.hpp"
 #include "intuition.hpp"
-#include "keymap_library.hpp"
+#include "keymap_library/keymap_library.hpp"
 
 #include <algorithm>
 #include <cstring>

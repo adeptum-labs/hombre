@@ -23,12 +23,13 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "input_device/input_device.hpp"
-#include "native.hpp"
-#include "version.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../input_device/input_device.hpp"
+#include "../native.hpp"
+#include "../version.hpp"
+#include "keymap_library_lvo.hpp"
 
 // keymap.library written in C++ for code run by the 68000 translator.
 //
@@ -45,19 +46,6 @@
 // with BusError or AddressError.
 
 namespace hombre {
-
-// Library vector offsets of keymap.library, n of LVO -n, as the 3.1
-// function description numbers them.
-namespace keymap_lvo {
-
-constexpr u32 SetKeyMapDefault = 30;
-constexpr u32 AskKeyMapDefault = 36;
-constexpr u32 MapRawKey = 42;
-constexpr u32 MapANSI = 48;
-// The last vector of the 3.1 library; the table reaches down to it.
-constexpr u32 Last = 48;
-
-}
 
 // Offsets and values of the structures keymap.library works with, named as
 // devices/keymap.h names them.

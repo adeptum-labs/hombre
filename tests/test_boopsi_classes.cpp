@@ -27,7 +27,7 @@
 // buttongclass, propgclass and strgclass.
 
 #include "gfx_rig.hpp"
-#include "libs/keymap_library.hpp"
+#include "libs/keymap_library/keymap_library.hpp"
 #include "libs/utility.hpp"
 
 #include <algorithm>

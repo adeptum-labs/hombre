@@ -33,7 +33,7 @@
 #include "display_modes.hpp"
 #include "exec.hpp"
 #include "graphics.hpp"
-#include "keymap_library.hpp"
+#include "keymap_library/keymap_library.hpp"
 #include "lock_set.hpp"
 #include "raster.hpp"
 #include "screen_stack.hpp"

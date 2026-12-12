@@ -27,7 +27,7 @@
 #include "libs/chrome.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
-#include "libs/keymap_library.hpp"
+#include "libs/keymap_library/keymap_library.hpp"
 #include "libs/raster.hpp"
 #include "libs/utility.hpp"
 #include "hardware/video_timing.hpp"
