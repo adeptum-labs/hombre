@@ -145,6 +145,12 @@ KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000
 # x86-64 patches run on their caller's stack in ring 0, where no FPU state
 # is saved.
 %/common/libs/patch_native.o: KCXXFLAGS += -mgeneral-regs-only
+# GCC caps the code inlining adds only in units above large-unit-insns. The
+# libraries split over several sources fall below it file by file, so the
+# cap is applied to them as it was to their single sources: the kernel has
+# to fit the free memory above 1 MiB that OVMF leaves.
+SPLIT_LIBS := exec dos intuition workbench graphics gadtools picture_dt
+$(foreach l,$(SPLIT_LIBS),$(BUILD)/common/libs/$(l)/%.o): KCXXFLAGS += --param large-unit-insns=1
 # The Wuffs C code is freestanding: its stdint.h and stdbool.h come from the
 # compiler, while common/image/kernel/ supplies stdlib.h and string.h. The
 # calloc and free it refers to get names of their own, so the kernel's
