@@ -23,11 +23,11 @@
 
 #pragma once
 
-#include "../image/decode.hpp"
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "native_class_lib.hpp"
+#include "../../image/decode.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../native_class_lib.hpp"
 
 // png.datatype, jpeg.datatype and ilbm24.datatype, subclasses of
 // picture.datatype that load an ordinary file of their kind in their

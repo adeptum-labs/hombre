@@ -34,7 +34,7 @@
 #include "libs/gadtools.hpp"
 #include "libs/graphics.hpp"
 #include "libs/icon/icon.hpp"
-#include "libs/image_dt.hpp"
+#include "libs/image_dt/image_dt.hpp"
 #include "libs/input_device/input_device.hpp"
 #include "libs/intuition.hpp"
 #include "libs/keymap_library/keymap_library.hpp"

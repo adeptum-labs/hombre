@@ -32,7 +32,7 @@
 #include "image/ilbm.hpp"
 #include "image_fixtures.hpp"
 #include "libs/dos.hpp"
-#include "libs/image_dt.hpp"
+#include "libs/image_dt/image_dt.hpp"
 #include "libs/picture_dt.hpp"
 #include "ofs_writer.hpp"
 

@@ -23,12 +23,12 @@
 
 #include "image_dt.hpp"
 
-#include "../image/ilbm.hpp"
-#include "boopsi.hpp"
-#include "display_modes.hpp"
-#include "dos.hpp"
-#include "intuition.hpp"
-#include "tags.hpp"
+#include "../../image/ilbm.hpp"
+#include "../boopsi.hpp"
+#include "../display_modes.hpp"
+#include "../dos.hpp"
+#include "../intuition.hpp"
+#include "../tags.hpp"
 
 #include <new>
 
