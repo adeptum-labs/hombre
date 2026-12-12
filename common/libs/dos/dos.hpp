@@ -795,16 +795,16 @@ private:
     NothrowArray<u32> cli_blocks_;
     // The context of the running task: the one whose process is exec's
     // this_task(), else context 0 (the boot shell's process).
-    u32 cur_index() const;
-    ProcContext& cur();
+    inline u32 cur_index() const;
+    inline ProcContext& cur();
     // The context whose process is process, or context 0 when process is 0
     // or not a known process.
-    ProcContext& context_for(u32 process);
-    const ProcContext& context_for(u32 process) const;
+    inline ProcContext& context_for(u32 process);
+    inline const ProcContext& context_for(u32 process) const;
     // The console the process's streams read from and write to.
     u8 console_for_process(u32 process) const;
     // The owner value of the current context, 0 when it has no command running.
-    u32 cur_owner() const;
+    inline u32 cur_owner() const;
     void set_context_error(const ProcContext& p, u32 code);
 
     // What spawn_process and create_shell_process build a Process and its
@@ -1023,5 +1023,10 @@ private:
     // it any more.
     std::vector<DeferredFree> deferred_;
 };
+
+inline u32 Dos::cur_index() const {
+    const i32 index = proc_index_.find(exec_ != nullptr ? exec_->this_task() : 0);
+    return index >= 0 ? static_cast<u32>(index) : 0;
+}
 
 }
