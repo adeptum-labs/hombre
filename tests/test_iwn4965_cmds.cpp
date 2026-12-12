@@ -353,8 +353,9 @@ void temperature_and_power_layout() {
 }
 
 void rx_buffer_layout() {
+    // The length counts the four bytes from type to queue: 12 payload bytes.
     alignas(8) u8 buffer[64]{};
-    put32(buffer, 12);
+    put32(buffer, 16);
     buffer[4] = kRxDone;
     buffer[5] = 0x40;
     buffer[6] = 3;
@@ -381,11 +382,36 @@ void rx_buffer_layout() {
     CHECK(parse_rx_buffer(buffer, 20, event));
     CHECK(!event.is_reply);
 
-    put32(buffer, 13);
+    put32(buffer, 17);
     CHECK(!parse_rx_buffer(buffer, 20, event));
 
     put32(buffer, 0xFFFF);
     CHECK(!parse_rx_buffer(buffer, 64, event));
+}
+
+// A reply with nothing after the descriptor, as most commands get, has
+// no payload, and neither has a length shorter than the header.
+void rx_buffer_without_payload() {
+    alignas(8) u8 buffer[16]{};
+    buffer[4] = kCmdRxon;
+    buffer[7] = 4;
+    put32(buffer + 8, 0xDEADBEEF);
+    RxEvent event{};
+    for (u32 length = 0; length <= 4; ++length) {
+        put32(buffer, 0x80000000u | length);
+        CHECK(parse_rx_buffer(buffer, sizeof buffer, event));
+        CHECK_EQ(event.bytes, static_cast<u32>(0));
+        CHECK_EQ(event.type, kCmdRxon);
+        CHECK(event.is_reply);
+    }
+    put32(buffer, 5);
+    CHECK(parse_rx_buffer(buffer, sizeof buffer, event));
+    CHECK_EQ(event.bytes, static_cast<u32>(1));
+    put32(buffer, 12);
+    CHECK(parse_rx_buffer(buffer, sizeof buffer, event));
+    CHECK_EQ(event.bytes, static_cast<u32>(8));
+    put32(buffer, 13);
+    CHECK(!parse_rx_buffer(buffer, sizeof buffer, event));
 }
 
 void rx_done_layout() {
@@ -1230,6 +1256,7 @@ int main() {
     sensitivity_layout();
     temperature_and_power_layout();
     rx_buffer_layout();
+    rx_buffer_without_payload();
     rx_done_layout();
     rx_mpdu_layout();
     alive_layout();

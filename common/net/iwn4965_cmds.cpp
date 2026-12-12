@@ -707,7 +707,11 @@ bool parse_rx_buffer(const u8* buffer, u32 capacity, RxEvent& out) {
     if (buffer == nullptr || capacity < desc_bytes) {
         return false;
     }
-    const u32 bytes = le32(buffer) & kRxDescLenMask;
+    // The length covers the four bytes after the length word, as
+    // iwn_rx_phy_calib takes them off; a shorter one leaves no payload.
+    const u32 header_bytes = desc_bytes - static_cast<u32>(sizeof(u32));
+    const u32 length = le32(buffer) & kRxDescLenMask;
+    const u32 bytes = length > header_bytes ? length - header_bytes : 0;
     if (bytes > capacity - desc_bytes) {
         return false;
     }

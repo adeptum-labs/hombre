@@ -1955,7 +1955,8 @@ void Iwn4965::run_commands(u64 now) {
 }
 
 // iwn_cmd_done: an answer on queue 4 completes the command at its index.
-// The trace kernel logs each but the statistics it asks for now and then.
+// The trace kernel logs each but the statistics it asks for now and then,
+// with the first word of what the answer holds, when it holds anything.
 void Iwn4965::cmd_done(const iwn::RxEvent& event, u64 now) {
     if (!cmd_outstanding_ || event.idx != cmd_idx_) {
         if (kTrace && replies_logged_ < kMostNotes) {
@@ -1985,8 +1986,10 @@ void Iwn4965::cmd_done(const iwn::RxEvent& event, u64 now) {
             .add(" after ")
             .dec(now - cmd_posted_us_)
             .add(" us");
-        if (event.bytes >= sizeof(u32)) {
-            line.add(", status ").hex(load_le32(event.data));
+        if (event.bytes != 0) {
+            u32 status = 0;
+            std::memcpy(&status, event.data, event.bytes < sizeof status ? event.bytes : sizeof status);
+            line.add(", ").dec(event.bytes).add(" bytes, status ").hex(status);
         }
         line.queue();
     }

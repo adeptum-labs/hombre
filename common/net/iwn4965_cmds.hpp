@@ -143,8 +143,9 @@ u32 build_critical_temp(CriticalTemp& out);
 u32 build_power_cam(bool pcie_l0s_enabled, PmgtCmd& out);
 u32 build_btcoex(Bluetooth& out);
 
-// Reads the descriptor at the start of one receive buffer. False when its
-// length runs past the buffer.
+// Reads the descriptor at the start of one receive buffer. Its length counts
+// the type, flags, index and queue bytes as well as the payload, so the
+// event's bytes are four fewer. False when its length runs past the buffer.
 bool parse_rx_buffer(const u8* buffer, u32 capacity, RxEvent& out);
 // Reads a 4965 RX_DONE event: the stat at the event data, the frame after the
 // stat and its configured PHY length, and the flags after the frame. False
