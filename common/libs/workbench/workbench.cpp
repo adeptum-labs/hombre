@@ -23,16 +23,16 @@
 
 #include "workbench.hpp"
 
-#include "chrome.hpp"
-#include "keymap_library/keymap_library.hpp"
-#include "lock_set.hpp"
+#include "../chrome.hpp"
+#include "../keymap_library/keymap_library.hpp"
+#include "../lock_set.hpp"
 
-#include "../dos_date.hpp"
-#include "../format.hpp"
-#include "../image/decode.hpp"
-#include "../image/ilbm.hpp"
-#include "../image/remap.hpp"
-#include "../pixel_format.hpp"
+#include "../../dos_date.hpp"
+#include "../../format.hpp"
+#include "../../image/decode.hpp"
+#include "../../image/ilbm.hpp"
+#include "../../image/remap.hpp"
+#include "../../pixel_format.hpp"
 
 #include <algorithm>
 #include <initializer_list>

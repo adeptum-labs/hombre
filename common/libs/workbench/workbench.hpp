@@ -23,17 +23,17 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../slot_list.hpp"
-#include "../types.hpp"
-#include "dos/dos.hpp"
-#include "exec/exec.hpp"
-#include "gadtools.hpp"
-#include "graphics.hpp"
-#include "icon/icon.hpp"
-#include "intuition/intuition.hpp"
-#include "native.hpp"
-#include "version.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../slot_list.hpp"
+#include "../../types.hpp"
+#include "../dos/dos.hpp"
+#include "../exec/exec.hpp"
+#include "../gadtools.hpp"
+#include "../graphics.hpp"
+#include "../icon/icon.hpp"
+#include "../intuition/intuition.hpp"
+#include "../native.hpp"
+#include "../version.hpp"
 
 #include <vector>
 

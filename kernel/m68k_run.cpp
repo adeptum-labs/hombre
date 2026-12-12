@@ -62,7 +62,7 @@
 #include "../common/libs/picture_dt.hpp"
 #include "../common/libs/timer_device/timer_device.hpp"
 #include "../common/libs/utility/utility.hpp"
-#include "../common/libs/workbench.hpp"
+#include "../common/libs/workbench/workbench.hpp"
 #include "../common/m68k_decode.hpp"
 #include "../common/m68k_jit.hpp"
 #include "../common/monitor_prefs.hpp"
