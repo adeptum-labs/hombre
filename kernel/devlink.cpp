@@ -179,6 +179,17 @@ constinit bool task_running_ = false;
 constinit bool wake_wanted_ = false;
 constinit bool break_wanted_ = false;
 
+// The transfer a SEND_BEGIN opened: what it brings and how much has
+// arrived. Only the tick touches these. The buffer is made once by
+// devlink_poll_normal, above the kernel window, and published to the tick
+// with a release store.
+constinit u8* transfer_ = nullptr;
+constinit bool transfer_open_ = false;
+constinit devlink::SendKind transfer_kind_ = devlink::SendKind::File;
+constinit u32 transfer_bytes_ = 0;
+constinit u32 transfer_received_ = 0;
+constinit char transfer_path_[devlink::kMaxPath + 1]{};
+
 // What the programs a Run starts write, on its way to the PC. Writers take
 // output_lock_ and copy; the tick only tries it, as an interrupt must, and
 // leaves the ring to the next tick when it is held. Only the tick sends.
@@ -391,6 +402,8 @@ void end_connection(bool polite) {
     tcp_pcb* const pcb = conn_;
     conn_ = nullptr;
     announced_ = false;
+    // A half-received transfer belonged to the connection that is gone.
+    transfer_open_ = false;
     if (pcb != nullptr) {
         detach(pcb);
         // Bytes left unread would make lwIP answer the close with a reset.
@@ -433,6 +446,7 @@ void on_err(void*, err_t err) {
     }
     conn_ = nullptr;
     announced_ = false;
+    transfer_open_ = false;
     session_->close(err == ERR_ABRT ? CloseReason::Timeout : CloseReason::PeerClosed);
     drop_received();
     log_closed();
@@ -652,6 +666,9 @@ bool post_job(DevLinkJob::Kind kind, const char* path, const char* args, const u
     return true;
 }
 
+// Whether the mailbox is in use, its result not yet answered.
+bool job_busy() { return __atomic_load_n(&job_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
+
 // Why post_job refused.
 const char* job_refusal() {
     return __atomic_load_n(&task_running_, __ATOMIC_ACQUIRE) ? "busy" : "not ready";
@@ -660,6 +677,60 @@ const char* job_refusal() {
 bool send_failed(MsgType request, const char* text) {
     u8 message[4 + devlink::kMaxText];
     return session_->send(message, devlink::encode_failed(message, sizeof message, request, text));
+}
+
+bool send_done(MsgType request, u32 value) {
+    u8 message[6];
+    return session_->send(message, devlink::encode_done(message, sizeof message, request, value));
+}
+
+// SEND_BEGIN: opens the transfer its SEND_DATA frames fill. DONE comes
+// before any data, so a refusal never buffers bytes that would be thrown
+// away.
+bool send_begin_request(const u8* body, usize bytes) {
+    devlink::SendBegin begin{};
+    if (!devlink::parse_send_begin(body, bytes, begin)) {
+        return false;
+    }
+    if (job_busy() || transfer_open_) {
+        return send_failed(MsgType::SendBegin, "busy");
+    }
+    if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr) {
+        return send_failed(MsgType::SendBegin, "not ready");
+    }
+    transfer_kind_ = begin.kind;
+    transfer_bytes_ = begin.bytes;
+    transfer_received_ = 0;
+    copy_text(transfer_path_, begin.path);
+    transfer_open_ = true;
+    return send_done(MsgType::SendBegin, 0);
+}
+
+// SEND_DATA: copies the bytes at the transfer's offset. The last one starts
+// the PutFile job; a kernel transfer stays in the buffer for the checks an
+// install makes, and is only closed here.
+bool send_data_request(const u8* body, usize bytes) {
+    if (!transfer_open_ || bytes == 0 || bytes > transfer_bytes_ - transfer_received_) {
+        return false;
+    }
+    u8* const buffer = __atomic_load_n(&transfer_, __ATOMIC_ACQUIRE);
+    if (buffer == nullptr) {
+        return false;
+    }
+    __builtin_memcpy(buffer + transfer_received_, body, bytes);
+    transfer_received_ += static_cast<u32>(bytes);
+    if (transfer_received_ != transfer_bytes_) {
+        return true;
+    }
+    transfer_open_ = false;
+    if (transfer_kind_ != devlink::SendKind::File) {
+        return true;
+    }
+    if (!post_job(DevLinkJob::PutFile, transfer_path_, "", buffer, transfer_bytes_)) {
+        return send_failed(MsgType::SendData, job_refusal());
+    }
+    return true;
 }
 
 // RUN: the program runs in the DevLink task, its output follows as OUTPUT,
@@ -694,6 +765,10 @@ bool break_request(usize bytes) {
 // closes the connection. PING never comes here: the session answers it.
 bool handle_request(MsgType type, const u8* body, usize bytes) {
     switch (type) {
+    case MsgType::SendBegin:
+        return send_begin_request(body, bytes);
+    case MsgType::SendData:
+        return send_data_request(body, bytes);
     case MsgType::Run:
         return run_request(body, bytes);
     case MsgType::Break:
@@ -914,6 +989,17 @@ void step_crc() {
     }
 }
 
+// Makes the transfer buffer the first time the link is on: 12 MiB at a
+// 64 MiB boundary, so it lies above the kernel window. A failure leaves it
+// missing, and SEND_BEGIN answers "not ready" until a later poll succeeds.
+void make_transfer() {
+    const u64 phys = pages_->alloc_pages_aligned(devlink::kTransferMax / kPageBytes, 16384);
+    if (phys == 0) {
+        return;
+    }
+    __atomic_store_n(&transfer_, pages_->to_ptr(phys), __ATOMIC_RELEASE);
+}
+
 // Makes this machine's key once the generator is seeded.
 void make_identity() {
     devlink::KeyPair pair{};
@@ -1033,9 +1119,14 @@ void devlink_poll_normal(settings::Text& stored_text) {
         return;
     }
     const bool want_key = settings_.on && !settings_.has_key;
+    const bool want_transfer =
+        settings_.on && __atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr;
     net_stack_leave(nullptr);
     if (want_key) {
         make_identity();
+    }
+    if (want_transfer) {
+        make_transfer();
     }
     const u64 now_us = clock_us();
     if (save_retry_.due(now_us) &&
