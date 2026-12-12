@@ -75,7 +75,8 @@ def enclosing(lines, at):
 
 
 def library_methods(text):
-    """(line number, statement, tag) of each public method of the libraries."""
+    """(line number, statement, tag, class) of each public method of the
+    libraries."""
     plain = without_comments(text).split("\n")
     raw = text.split("\n")
     found = []
@@ -84,11 +85,11 @@ def library_methods(text):
     statement = []
     start = 0
     for number, line in enumerate(plain):
-        opened = re.match(r"\s*(class|struct)\s+\w+[^;]*\{", line)
+        opened = re.match(r"\s*(class|struct)\s+(\w+)[^;]*\{", line)
         access = re.match(r"\s*(public|private|protected)\s*:", line)
         if opened:
             depth += line.count("{") - line.count("}")
-            classes.append([depth, opened.group(1) == "struct", [], False])
+            classes.append([depth, opened.group(1) == "struct", [], False, opened.group(2)])
             statement = []
             continue
         at_member = bool(classes) and depth == classes[-1][0]
@@ -116,7 +117,7 @@ def library_methods(text):
                                         "\n".join([above] + raw[start:number + 1]))
                         classes[-1][2].append(
                             (start + 1, name.group(1) if name else "?",
-                             tag.group(1) if tag else None))
+                             tag.group(1) if tag else None, classes[-1][4]))
                 statement = []
         depth += line.count("{") - line.count("}")
         while classes and depth < classes[-1][0]:
@@ -159,7 +160,7 @@ def check_bodies(root, texts, findings):
                                                           body, caller))
 
 
-def check_gate(root, header, line, method, function, texts, findings):
+def check_gate(root, header, line, cls, method, function, texts, findings):
     # A library split into files has its gates in <name>.cpp or a
     # <name>_<part>.cpp beside it.
     source = "\n".join(text for path, text in sorted(texts.items())
@@ -167,7 +168,8 @@ def check_gate(root, header, line, method, function, texts, findings):
                        and (path.stem == header.stem
                             or path.stem.startswith(header.stem + "_")))
     plain = without_comments(source)
-    match = re.search(r"^[^\n]*\b\w+::%s\([^;{]*\{(.*?)^\}" % method, plain, re.M | re.S)
+    match = re.search(r"^[^\n]*\b%s::%s\([^;{]*\{(.*?)^\}" % (cls, method), plain,
+                      re.M | re.S)
     if not match or "patched(" not in match.group(1):
         findings.append("%s:%d: gate %s does not call patched in %s"
                         % (header.relative_to(root), line, function, method))
@@ -199,11 +201,11 @@ def counted(root, texts, findings):
         if path.suffix != ".hpp" or "libs" not in (path.parent.name,
                                                     path.parent.parent.name):
             continue
-        for line, method, tag in library_methods(text):
+        for line, method, tag, cls in library_methods(text):
             if tag is None:
                 counts[("ungated", name)] = counts.get(("ungated", name), 0) + 1
             elif tag.startswith("gate: "):
-                check_gate(root, path, line, method, tag[6:], texts, findings)
+                check_gate(root, path, line, cls, method, tag[6:], texts, findings)
     return counts
 
 
