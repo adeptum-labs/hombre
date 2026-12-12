@@ -23,14 +23,7 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-
-// mathieeesingbas.library written in C++. The single precision arithmetic is
-// done on the binary32 bit patterns with integer code, as the kernel has no
-// floating point. Being in the library list, it is opened instead of a
-// mathieeesingbas.library in LIBS:.
+#include "../../types.hpp"
 
 namespace hombre {
 
@@ -49,25 +42,5 @@ constexpr u32 IEEESPFloor = 90;
 constexpr u32 IEEESPCeil = 96;
 constexpr u32 Last = 96;
 }
-
-class MathIeeeSingBasLibrary {
-public:
-    // Makes mathieeesingbas.library and adds it to exec's library list. exec
-    // must be initialised. False if exec runs out of memory or native ids.
-    // helper: makes the library itself, no library function
-    bool init(m68k::Machine& m, Exec& exec);
-
-    // helper: gives the base
-    u32 base() const { return base_; }
-
-private:
-    static constexpr u32 kVectors = mathieeesingbas_lvo::Last / 6;
-    // struct MathIEEEBase: the 34 bytes of the Library node, 18 reserved
-    // bytes and the two function pointers this library leaves null.
-    static constexpr u32 kBaseBytes = 60;
-
-    u32 base_ = 0;
-    NativeVector vectors_[kVectors]{};
-};
 
 }

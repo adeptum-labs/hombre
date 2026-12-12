@@ -23,7 +23,7 @@
 
 // mathieeesingbas.library against the host's own binary32 arithmetic.
 
-#include "libs/mathieeesingbas_library.hpp"
+#include "libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
 #include "check.hpp"
 #include "exec_rig.hpp"
 
