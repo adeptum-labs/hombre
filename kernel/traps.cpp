@@ -26,6 +26,7 @@
 #include "../common/serial.hpp"
 #include "apic.hpp"
 #include "descriptors.hpp"
+#include "entropy.hpp"
 #include "gdt.hpp"
 #include "m68k_run.hpp"
 #include "monitor.hpp"
@@ -267,6 +268,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
         // the boot CPU's.
         if (this_cpu().cpu_id == 0) {
             net_tick();
+            entropy_tick();
             monitor_timer_tick(*frame);
             m68k_pointer_tick();
             m68k_interrupt_took(__builtin_ia32_rdtsc() - from);

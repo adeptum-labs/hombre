@@ -29,6 +29,7 @@
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
 #include "clock.hpp"
+#include "entropy.hpp"
 #include "framebuffer.hpp"
 #include "gdt.hpp"
 #include "idt.hpp"
@@ -266,6 +267,9 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
         splash_progress(1, kSplashKernelSteps);
         pic_mask_all();
         clock_init();
+        // Before anything draws a random number, and before the timer and
+        // the other CPUs start, so that the samples run undisturbed.
+        entropy_init(*info);
         if (apic_init_machine(mmio) && apic_init_cpu()) {
             irq_enable();
             splash_progress(2, kSplashKernelSteps);
