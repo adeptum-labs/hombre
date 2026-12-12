@@ -60,6 +60,7 @@ inline constexpr u64 kProviderWaitUs = 1000;
 inline constexpr u32 kMaxListNodes = 1u << 20;
 inline constexpr u32 kMaxName = 256;
 inline constexpr u32 kMaxSegments = 64;
+inline constexpr u32 kMaxQueued = 4096;
 inline constexpr u32 kMaxMemLists = 4096;
 // The highest address, plus one, that a 24-bit program reaches.
 inline constexpr u32 kHeaderReach = 0x1000000;
@@ -89,7 +90,22 @@ inline void put_string(Bus& b, u32 at, const char* s) {
     }
 }
 
+inline void new_list(Bus& b, u32 list, u8 type) {
+    b.w32(list + LH_HEAD, list + LH_TAIL);
+    b.w32(list + LH_TAIL, 0);
+    b.w32(list + LH_TAILPRED, list + LH_HEAD);
+    b.w8(list + LH_TYPE, type);
+}
+
 // --- lists ---------------------------------------------------------------
+
+inline void add_tail(Bus& b, u32 list, u32 node) {
+    const u32 last = b.r32(list + LH_TAILPRED);
+    b.w32(node + LN_SUCC, list + LH_TAIL);
+    b.w32(node + LN_PRED, last);
+    b.w32(last + LN_SUCC, node);
+    b.w32(list + LH_TAILPRED, node);
+}
 
 inline void remove(Bus& b, u32 node) {
     const u32 succ = b.r32(node + LN_SUCC);
