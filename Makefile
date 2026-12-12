@@ -1927,7 +1927,9 @@ check-devlink-tool:
 
 # Pairing and ping over QEMU's user networking: the first boot pairs from
 # the PC, the second proves the key, the on state and the peer stayed on the
-# boot stick.
+# boot stick. The last boots without a disk: the run sent at the sad disk
+# starts the system for it, and the program finds no library on a disk;
+# the monitor's window holds that start back until it is closed.
 DEVLINK_PORT ?= 16510
 DEVLINK_TOOL := python3 -I tools/devlink.py --config $(BUILD)/devlink-pc
 check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
@@ -1966,6 +1968,27 @@ check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
 	    --absent "panic:" "devlink: test-pc connected from 10.0.2.2"
 	grep -q "devlink: on, port 6510" $(BUILD)/devlink-log.out
 	grep -q "Hombre kernel booted" $(BUILD)/devlink-log.out
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "disk: DF0: waiting for another disk" \
+	      "$(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > $(BUILD)/devlink-nodisk.out; test \$$? -eq 20" \
+	    --absent "panic:" "devlink: on, port 6510" "disk: DF0: waiting for another disk" \
+	    "disk: DF0: none, starting for the dev link" "shell: ready" \
+	    "devlink: wrote RAM:version.hunk" "exec: cannot load LIBS:hombretest.library" \
+	    "m68k: RAM:version.hunk returned 20"
+	grep -q "Version: cannot open hombretest.library" $(BUILD)/devlink-nodisk.out
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --hmp-after "disk: DF0: waiting for another disk" "sendkey f12" \
+	    --run-after "monitor: open" \
+	      "$(DEVLINK_TOOL) --timeout 3 run $(BUILD)/m68k/version.hunk 2> $(BUILD)/devlink-held.out; test \$$? -eq 1" \
+	    --hmp-after "devlink: closed: peer closed" "sendkey f12" \
+	    --run-after "monitor: closed" \
+	      "$(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > /dev/null; test \$$? -eq 20" \
+	    --after "monitor: closed" \
+	    --absent "panic:" "disk: DF0: none, starting for the dev link" \
+	    "m68k: RAM:version.hunk returned 20"
+	grep -q "Hombre is not ready: close the monitor." $(BUILD)/devlink-held.out
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.
