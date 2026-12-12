@@ -62,4 +62,46 @@ void devlink_snapshot(devlink::DevLinkStatus& out);
 // word on the wire and wipes the keys.
 void devlink_quiesce();
 
+// The dos work the link hands the DevLink task, one job at a time: the tick
+// posts it, the task takes it, does it and gives the result back, and the
+// tick sends the answer.
+struct DevLinkJob {
+    enum Kind : u8 { PutFile, Run };
+    Kind kind;
+    char path[256];
+    char args[512];
+    // PutFile: the bytes to write, which stay put until the job is done.
+    const u8* data;
+    u32 bytes;
+};
+
+// How a Run went.
+struct DevLinkRunResult {
+    bool loaded;    // false: the program could not be loaded
+    bool stopped;   // it did not return: a budget, a fault or an End
+    u32 rc;
+    char text[96];  // why it stopped, as the serial log says it
+};
+
+// From m68k_run.cpp once the DevLink task is started: jobs are taken from
+// then on. Until then the link answers them with "not ready".
+void devlink_task_started();
+
+// For the DevLink task in m68k_run.cpp. It takes the posted job, if any,
+// and then gives its result with devlink_job_done (PutFile) or
+// devlink_job_done_run (Run).
+bool devlink_take_job(DevLinkJob& out);
+void devlink_job_done(bool ok, const char* error_text);
+void devlink_job_done_run(const DevLinkRunResult& result);
+
+// What a program the link runs writes to its console. Never waits for
+// long: what does not fit the output ring is counted and reported as lost.
+void devlink_output(const u8* data, u32 bytes);
+
+// From the boot CPU's task poll: true once for each posted job, when the
+// DevLink task is to be woken, and once for each BREAK of a run, when its
+// process gets Ctrl+C.
+bool devlink_job_posted();
+bool devlink_break_wanted();
+
 }

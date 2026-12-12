@@ -23,12 +23,14 @@
 
 // The dev link's listener and its one connection.
 //
-// Everything here but devlink_start, devlink_poll_normal and devlink_quiesce
-// runs on the boot CPU in the timer interrupt with the stack's lock held:
-// lwIP's callbacks come from the stack's poll, and devlink_tick follows it.
-// The tick allocates nothing and never waits. devlink_poll_normal runs in
-// normal context, perhaps on another CPU, and takes the lock for each access
-// to the settings and the key.
+// Everything here but devlink_start, devlink_poll_normal, devlink_quiesce
+// and the DevLink task's calls runs on the boot CPU in the timer interrupt
+// with the stack's lock held: lwIP's callbacks come from the stack's poll,
+// and devlink_tick follows it. The tick allocates nothing and never waits.
+// devlink_poll_normal runs in normal context, perhaps on another CPU, and
+// takes the lock for each access to the settings and the key. The DevLink
+// task, on any CPU, reaches only the job mailbox and the output ring, which
+// have their own rules below.
 //
 // lwIP frees a connection by itself only through the error callback, which
 // forgets the pointer. Every other end detaches the callbacks first, so no
@@ -44,14 +46,17 @@
 
 #include "../common/crypto/wipe.hpp"
 #include "../common/devlink/session.hpp"
+#include "../common/devlink/stream_ring.hpp"
 #include "../common/format.hpp"
 #include "../common/pc_partitions.hpp"
 #include "../common/random.hpp"
 #include "../common/serial.hpp"
+#include "../common/spin_lock.hpp"
 #include "boot_store.hpp"
 #include "clock.hpp"
 #include "monitor.hpp"
 #include "net.hpp"
+#include "percpu.hpp"
 
 namespace hombre {
 
@@ -59,6 +64,7 @@ namespace {
 
 using devlink::CloseReason;
 using devlink::kKeyBytes;
+using devlink::MsgType;
 using devlink::Phase;
 
 constexpr u64 kPageBytes = 4096;
@@ -150,6 +156,39 @@ constinit bool crc_ready_ = false;
 // both in the boot CPU's interrupt.
 constinit devlink::DevLinkStatus status_{};
 
+// The job mailbox. The tick posts only while the state is Idle: it fills
+// job_, then stores Posted (release). The DevLink task swaps Posted for
+// Taken (acquire), copies the job out, fills the result and stores Done
+// (release). The tick reads the result once it loads Done (acquire), sends
+// the answer and stores Idle. Between those stores each side leaves alone
+// what the other one owns.
+enum : u32 { kJobIdle, kJobPosted, kJobTaken, kJobDone };
+constinit u32 job_state_ = kJobIdle;
+constinit DevLinkJob job_{};
+constinit bool job_ok_ = false;
+constinit char job_text_[devlink::kMaxText + 1]{};
+constinit DevLinkRunResult job_run_{};
+// The tick's own: the connection the job answers to, counted from the
+// connections taken, and whether its result was logged.
+constinit u32 job_conn_ = 0;
+constinit u32 conn_count_ = 0;
+constinit bool job_logged_ = false;
+// The DevLink task is started: jobs can be posted.
+constinit bool task_running_ = false;
+// For the task poll: a job to wake the task for, a BREAK for the run.
+constinit bool wake_wanted_ = false;
+constinit bool break_wanted_ = false;
+
+// What the programs a Run starts write, on its way to the PC. Writers take
+// output_lock_ and copy; the tick only tries it, as an interrupt must, and
+// leaves the ring to the next tick when it is held. Only the tick sends.
+constexpr usize kOutputBytes = 64 * 1024;
+constinit IrqSpinLock<> output_lock_{};
+constinit devlink::StreamRing output_{};
+constinit bool output_waiting_ = false;
+constinit u64 output_since_ms_ = 0;
+constinit u8 output_plain_[1 + devlink::kStreamChunk]{};
+
 // One "devlink: " line, built in place and cut when too long.
 class Line {
 public:
@@ -217,6 +256,22 @@ void tick_event(const Line& line) {
     copy_text(status_.last_event, line.event());
     monitor_log(line.text());
 }
+
+// "a" then "b", cut to fit.
+template <usize N>
+void join_text(char (&out)[N], const char* a, const char* b) {
+    copy_text(out, a);
+    usize at = 0;
+    while (at + 1 < N && out[at] != '\0') {
+        ++at;
+    }
+    for (usize i = 0; at + 1 < N && b[i] != '\0'; ++i, ++at) {
+        out[at] = b[i];
+    }
+    out[at] = '\0';
+}
+
+bool handle_request(MsgType type, const u8* body, usize bytes);
 
 void mark_dirty() {
     peers_changed_ = true;
@@ -298,8 +353,9 @@ public:
         kernel_crc = ready ? kernel_crc_ : 0;
     }
 
-    // Only PING exists so far, which the session answers itself.
-    bool request(devlink::MsgType, const u8*, usize) override { return false; }
+    bool request(MsgType type, const u8* body, usize bytes) override {
+        return handle_request(type, body, bytes);
+    }
 };
 
 constinit Host host_{};
@@ -395,6 +451,7 @@ err_t on_accept(void*, tcp_pcb* pcb, err_t err) {
     }
     accepted_once_ = true;
     last_accept_ms_ = now;
+    ++conn_count_;
     conn_ = pcb;
     peer_addr_ = lwip_ntohl(ip4_addr_get_u32(&pcb->remote_ip));
     peer_fin_ = false;
@@ -569,6 +626,208 @@ void send_pending() {
     }
 }
 
+// Whether the job's answers go to the connection there is now: the one
+// that asked for it, still Ready.
+bool job_is_this_sessions() {
+    return conn_ != nullptr && session_->phase() == Phase::Ready && job_conn_ == conn_count_;
+}
+
+// Hands the DevLink task a job for this connection. False while one is
+// under way, or before the task runs.
+bool post_job(DevLinkJob::Kind kind, const char* path, const char* args, const u8* data,
+              u32 bytes) {
+    if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&job_state_, __ATOMIC_ACQUIRE) != kJobIdle) {
+        return false;
+    }
+    job_.kind = kind;
+    copy_text(job_.path, path);
+    copy_text(job_.args, args);
+    job_.data = data;
+    job_.bytes = bytes;
+    job_conn_ = conn_count_;
+    job_logged_ = false;
+    __atomic_store_n(&job_state_, kJobPosted, __ATOMIC_RELEASE);
+    __atomic_store_n(&wake_wanted_, true, __ATOMIC_RELEASE);
+    return true;
+}
+
+// Why post_job refused.
+const char* job_refusal() {
+    return __atomic_load_n(&task_running_, __ATOMIC_ACQUIRE) ? "busy" : "not ready";
+}
+
+bool send_failed(MsgType request, const char* text) {
+    u8 message[4 + devlink::kMaxText];
+    return session_->send(message, devlink::encode_failed(message, sizeof message, request, text));
+}
+
+// RUN: the program runs in the DevLink task, its output follows as OUTPUT,
+// and EXIT ends it.
+bool run_request(const u8* body, usize bytes) {
+    devlink::Run run{};
+    if (!devlink::parse_run(body, bytes, run)) {
+        return false;
+    }
+    if (!post_job(DevLinkJob::Run, run.path, run.args, nullptr, 0)) {
+        return send_failed(MsgType::Run, job_refusal());
+    }
+    Line line;
+    tick_event(line.add("running ").add(run.path));
+    return true;
+}
+
+// BREAK: Ctrl+C for the run under way, also one a connection that is gone
+// started, which would keep the link busy; otherwise nothing.
+bool break_request(usize bytes) {
+    if (bytes != 0) {
+        return false;
+    }
+    const u32 state = __atomic_load_n(&job_state_, __ATOMIC_ACQUIRE);
+    if ((state == kJobPosted || state == kJobTaken) && job_.kind == DevLinkJob::Run) {
+        __atomic_store_n(&break_wanted_, true, __ATOMIC_RELEASE);
+    }
+    return true;
+}
+
+// A request from a paired PC, after the session checked the frame; false
+// closes the connection. PING never comes here: the session answers it.
+bool handle_request(MsgType type, const u8* body, usize bytes) {
+    switch (type) {
+    case MsgType::Run:
+        return run_request(body, bytes);
+    case MsgType::Break:
+        return break_request(bytes);
+    default:
+        return false;
+    }
+}
+
+// Forgets what was written to the output ring when no run of this
+// connection's is there to take it.
+void drop_output() {
+    u64 saved = 0;
+    if (output_lock_.try_lock(this_cpu().cpu_id, saved)) {
+        output_.clear();
+        output_waiting_ = false;
+        output_lock_.unlock(saved);
+    }
+}
+
+// Sends what the run wrote, as far as the session has room: a loss as LOST
+// where it happened, bytes as OUTPUT once a chunk is full or they waited,
+// and everything once the run is over. Room for the PC's requests to be
+// answered stays free, so a flood of output does not stop its PINGs. True
+// when the ring is empty.
+bool send_output(u64 now, bool finished) {
+    const u32 cpu = this_cpu().cpu_id;
+    for (;;) {
+        const usize room = session_->room();
+        if (room < devlink::Session::kReplyRoom + 8) {
+            return false;
+        }
+        u64 saved = 0;
+        if (!output_lock_.try_lock(cpu, saved)) {
+            return false;
+        }
+        const usize held = output_.readable();
+        if (held == 0) {
+            output_waiting_ = false;
+        } else if (!output_waiting_) {
+            output_waiting_ = true;
+            output_since_ms_ = now;
+        }
+        u32 lost = 0;
+        usize taken = 0;
+        const bool loss = output_.take_loss(lost);
+        if (!loss && held != 0 &&
+            (finished || devlink::stream_due(held, now - output_since_ms_))) {
+            const usize most = room - devlink::Session::kReplyRoom - 1;
+            taken = output_.take(output_plain_ + 1,
+                                 most < devlink::kStreamChunk ? most : devlink::kStreamChunk);
+            if (output_.readable() == 0) {
+                output_waiting_ = false;
+            }
+        }
+        const bool empty = output_.empty();
+        output_lock_.unlock(saved);
+        if (loss) {
+            u8 message[6];
+            session_->send(message, devlink::encode_lost(message, sizeof message, 0, lost));
+            continue;
+        }
+        if (taken == 0) {
+            return empty;
+        }
+        output_plain_[0] = static_cast<u8>(MsgType::Output);
+        session_->send(output_plain_, 1 + taken);
+    }
+}
+
+// Logs how a job went, once, whether or not anyone waits for its answer.
+void log_job() {
+    if (job_.kind != DevLinkJob::PutFile) {
+        return;
+    }
+    Line line;
+    if (job_ok_) {
+        line.add("wrote ").add(job_.path).add(", ").dec(job_.bytes).add(" bytes");
+    } else {
+        line.add("could not write ").add(job_.path).add(": ").add(job_text_);
+    }
+    tick_event(line);
+}
+
+// Sends the answer to a finished job: DONE or FAILED for a file, EXIT for a
+// run once all its output is out. False when it has to wait for a later
+// tick.
+bool answer_job(bool drained) {
+    u8 message[8 + devlink::kMaxText];
+    usize bytes = 0;
+    if (job_.kind == DevLinkJob::PutFile) {
+        bytes = job_ok_ ? devlink::encode_done(message, sizeof message, MsgType::SendData,
+                                               job_.bytes)
+                        : devlink::encode_failed(message, sizeof message, MsgType::SendData,
+                                                 job_text_);
+    } else {
+        if (!drained) {
+            return false;
+        }
+        char text[devlink::kMaxText + 1]{};
+        u8 how = 0;
+        if (!job_run_.loaded) {
+            how = 1;
+            join_text(text, "could not load ", job_.path);
+        } else if (job_run_.stopped) {
+            how = 2;
+            copy_text(text, job_run_.text);
+        }
+        bytes = devlink::encode_exit(message, sizeof message, job_run_.rc, how, text);
+    }
+    return session_->room() >= bytes && session_->send(message, bytes);
+}
+
+// Moves the job along: logs its result, streams a run's output and sends
+// the answer, then frees the mailbox. A job whose connection is gone still
+// finishes; its output and answer are dropped.
+void pump_job(u64 now) {
+    const u32 state = __atomic_load_n(&job_state_, __ATOMIC_ACQUIRE);
+    if (state == kJobDone && !job_logged_) {
+        job_logged_ = true;
+        log_job();
+    }
+    const bool ours = state != kJobIdle && job_is_this_sessions();
+    bool drained = false;
+    if (ours && job_.kind == DevLinkJob::Run) {
+        drained = send_output(now, state == kJobDone);
+    } else {
+        drop_output();
+    }
+    if (state == kJobDone && (!ours || answer_job(drained))) {
+        __atomic_store_n(&job_state_, kJobIdle, __ATOMIC_RELEASE);
+    }
+}
+
 void announce() {
     announced_ = true;
     const i32 slot = devlink::find_peer(settings_, session_->peer_key());
@@ -583,6 +842,7 @@ void serve(u64 now) {
         session_->peer_closed();
     }
     session_->tick(now);
+    pump_job(now);
     send_pending();
     if (!announced_ && session_->phase() == Phase::Ready) {
         announce();
@@ -717,6 +977,11 @@ void devlink_start(const BootInfo& info, PhysAllocator& pages, const devlink::Li
         return;
     }
     session_ = new (pages.to_ptr(phys)) devlink::Session(host_);
+    // Without its pages the ring keeps nothing, and a run's output is lost.
+    const u64 ring = pages.alloc_pages(kOutputBytes / kPageBytes);
+    if (ring != 0) {
+        output_.init(pages.to_ptr(ring), kOutputBytes);
+    }
     settings_ = s;
     peers_changed_ = true;
     if (settings_.has_key) {
@@ -753,6 +1018,8 @@ void devlink_tick(u64 now_us) {
     }
     if (conn_ != nullptr) {
         serve(now_ms_);
+    } else {
+        pump_job(now_ms_);
     }
     publish();
 }
@@ -827,6 +1094,51 @@ void devlink_quiesce() {
     crypto::secure_zero(&settings_, sizeof settings_);
     crypto::secure_zero(&identity_, sizeof identity_);
     have_identity_ = false;
+}
+
+void devlink_task_started() { __atomic_store_n(&task_running_, true, __ATOMIC_RELEASE); }
+
+bool devlink_take_job(DevLinkJob& out) {
+    u32 expected = kJobPosted;
+    if (!__atomic_compare_exchange_n(&job_state_, &expected, kJobTaken, false, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED)) {
+        return false;
+    }
+    out = job_;
+    return true;
+}
+
+void devlink_job_done(bool ok, const char* error_text) {
+    if (__atomic_load_n(&job_state_, __ATOMIC_RELAXED) != kJobTaken) {
+        return;
+    }
+    job_ok_ = ok;
+    copy_text(job_text_, ok || error_text == nullptr ? "" : error_text);
+    __atomic_store_n(&job_state_, kJobDone, __ATOMIC_RELEASE);
+}
+
+void devlink_job_done_run(const DevLinkRunResult& result) {
+    if (__atomic_load_n(&job_state_, __ATOMIC_RELAXED) != kJobTaken) {
+        return;
+    }
+    job_run_ = result;
+    job_run_.text[sizeof job_run_.text - 1] = '\0';
+    __atomic_store_n(&job_state_, kJobDone, __ATOMIC_RELEASE);
+}
+
+void devlink_output(const u8* data, u32 bytes) {
+    if (data == nullptr || bytes == 0) {
+        return;
+    }
+    const u64 saved = output_lock_.lock(this_cpu().cpu_id);
+    output_.put(data, bytes);
+    output_lock_.unlock(saved);
+}
+
+bool devlink_job_posted() { return __atomic_exchange_n(&wake_wanted_, false, __ATOMIC_ACQ_REL); }
+
+bool devlink_break_wanted() {
+    return __atomic_exchange_n(&break_wanted_, false, __ATOMIC_ACQ_REL);
 }
 
 }
