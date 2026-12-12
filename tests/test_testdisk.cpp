@@ -30,7 +30,7 @@
 // test sets it); without it the test says so and passes.
 
 #include "libs/dos.hpp"
-#include "libs/timer_device.hpp"
+#include "libs/timer_device/timer_device.hpp"
 #include "check.hpp"
 #include "dms.hpp"
 #include "ofs_writer.hpp"

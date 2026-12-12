@@ -23,7 +23,7 @@
 
 #include "libs/datatype_descriptors.hpp"
 #include "libs/dos.hpp"
-#include "libs/timer_device.hpp"
+#include "libs/timer_device/timer_device.hpp"
 #include "check.hpp"
 #include "failing_memory.hpp"
 #include "fs_check.hpp"

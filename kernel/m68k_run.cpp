@@ -60,7 +60,7 @@
 #include "../common/libs/intuition.hpp"
 #include "../common/libs/native.hpp"
 #include "../common/libs/picture_dt.hpp"
-#include "../common/libs/timer_device.hpp"
+#include "../common/libs/timer_device/timer_device.hpp"
 #include "../common/libs/utility.hpp"
 #include "../common/libs/workbench.hpp"
 #include "../common/m68k_decode.hpp"

@@ -23,7 +23,7 @@
 
 #include "timer_device.hpp"
 
-#include "../hardware/video_timing.hpp"
+#include "../../hardware/video_timing.hpp"
 
 namespace hombre {
 

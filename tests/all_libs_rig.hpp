@@ -42,7 +42,7 @@
 #include "libs/mathieeesingbas_library.hpp"
 #include "libs/picture_dt.hpp"
 #include "libs/scsi_device.hpp"
-#include "libs/timer_device.hpp"
+#include "libs/timer_device/timer_device.hpp"
 #include "libs/utility.hpp"
 #include "libs/version_library.hpp"
 #include "libs/workbench.hpp"

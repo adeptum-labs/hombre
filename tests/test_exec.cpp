@@ -23,7 +23,7 @@
 
 #include "libs/exec.hpp"
 #include "libs/native_class_lib.hpp"
-#include "libs/timer_device.hpp"
+#include "libs/timer_device/timer_device.hpp"
 #include "exec_rig.hpp"
 #include "hardware/address_map.hpp"
 #include "hardware/rom_image.hpp"

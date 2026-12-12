@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "libs/timer_device.hpp"
+#include "libs/timer_device/timer_device.hpp"
 #include "hardware/video_timing.hpp"
 #include "check.hpp"
 #include "test_guest.hpp"

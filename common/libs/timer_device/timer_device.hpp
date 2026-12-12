@@ -23,9 +23,10 @@
 
 #pragma once
 
-#include "../types.hpp"
-#include "exec.hpp"
-#include "version.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../version.hpp"
+#include "timer_device_lvo.hpp"
 
 #include <vector>
 
@@ -33,16 +34,6 @@
 // deadline-ordered TimerQueue and the monotonic microsecond clock.
 
 namespace hombre {
-
-namespace timer_lvo {
-
-constexpr u32 AddTime = 42;
-constexpr u32 SubTime = 48;
-constexpr u32 CmpTime = 54;
-constexpr u32 ReadEClock = 60;
-constexpr u32 GetSysTime = 66;
-
-}
 
 namespace ndk {
 
