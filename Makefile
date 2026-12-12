@@ -1848,6 +1848,8 @@ HOSTCFLAGS   := -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined 
 # nothing of; its objects alone add the include path.
 $(BUILD)/common/net/%.o: KCXXFLAGS += $(LWIP_INCLUDES)
 $(BUILD)/host/common/net/%.o: HOSTCXXFLAGS += $(LWIP_INCLUDES)
+# The dev link drives lwIP's raw API, in every kernel variant.
+%/kernel/devlink.o: KCXXFLAGS += $(LWIP_INCLUDES)
 
 TEST_SRC     := $(wildcard tests/test_*.cpp)
 TEST_BIN     := $(TEST_SRC:tests/%.cpp=$(BUILD)/tests/%)

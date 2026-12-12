@@ -26,6 +26,7 @@
 #include <new>
 
 #include "../common/crypto/wipe.hpp"
+#include "../common/devlink/link_settings.hpp"
 #include "../common/net/net_settings.hpp"
 #include "../common/net/net_stack.hpp"
 #include "../common/net/port.hpp"
@@ -39,6 +40,7 @@
 #include "boot_log.hpp"
 #include "boot_store.hpp"
 #include "clock.hpp"
+#include "devlink.hpp"
 #include "iwn4965.hpp"
 #include "monitor.hpp"
 #include "nap.hpp"
@@ -490,11 +492,15 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
 
     net::NetSettings settings{};
     net::wifi::SavedNetwork saved{};
+    devlink::LinkSettings link{};
     if (has_card || has_radio) {
         boot_store_open(info, pages, stored_text);
         net::load_settings(stored_text, settings);
         net::load_wifi_network(stored_text, saved);
+        devlink::load_settings(stored_text, link);
     }
+    devlink_start(info, pages, link);
+    crypto::secure_zero(&link, sizeof link);
 #ifndef HOMBRE_WIFI_SIM
     if (has_radio) {
         load_wifi_firmware(info, pages);
@@ -559,6 +565,7 @@ void net_tick() {
     }
     apply_requests();
     net::stack_poll();
+    devlink_tick(clock_us());
     if (has_radio) {
         forget_saved_network();
         net::wifi::SavedNetwork network{};
@@ -575,10 +582,10 @@ void net_tick() {
     unlock();
 }
 
-void net_poll_save() {
-    if (__atomic_exchange_n(&log_save_wanted, false, __ATOMIC_ACQUIRE)) {
-        boot_store_save_log();
-    }
+namespace {
+
+// Saves the network settings the tick handed over, if any.
+void save_network_settings() {
     const u32 seq = __atomic_load_n(&unsaved_seq, __ATOMIC_ACQUIRE);
     if (seq == __atomic_load_n(&saved_seq, __ATOMIC_RELAXED) || (seq & 1) != 0) {
         return;
@@ -598,6 +605,16 @@ void net_poll_save() {
     __atomic_store_n(&saved_seq, seq, __ATOMIC_RELEASE);
 }
 
+}
+
+void net_poll_save() {
+    if (__atomic_exchange_n(&log_save_wanted, false, __ATOMIC_ACQUIRE)) {
+        boot_store_save_log();
+    }
+    save_network_settings();
+    devlink_poll_normal(stored_text);
+}
+
 bool net_quiesce() {
     __atomic_store_n(&running, false, __ATOMIC_RELEASE);
     // A holder on a stopped CPU never lets go, so the lock is simply taken.
@@ -611,6 +628,7 @@ bool net_quiesce() {
     if (station != nullptr) {
         station->wipe();
     }
+    devlink_quiesce();
     crypto::secure_zero(&stored_text, sizeof stored_text);
     crypto::secure_zero(&unsaved, sizeof unsaved);
     crypto::secure_zero(pending_passphrase, sizeof pending_passphrase);
@@ -621,6 +639,7 @@ void net_snapshot(MonitorNetwork& out) {
     out = published;
     out.saved_on_stick = boot_store_state() == BootStoreState::Stick;
     out.save_failures = boot_store_failures();
+    devlink_snapshot(out.devlink);
 }
 
 void net_request(const MonitorRequest& request) {
@@ -652,6 +671,12 @@ void net_request(const MonitorRequest& request) {
         break;
     case MonitorOp::SaveLog:
         __atomic_store_n(&log_save_wanted, true, __ATOMIC_RELEASE);
+        break;
+    case MonitorOp::DevLinkSet:
+    case MonitorOp::DevLinkPair:
+    case MonitorOp::DevLinkAnswer:
+    case MonitorOp::DevLinkForget:
+        devlink_request(request);
         break;
     default:
         break;

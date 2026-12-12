@@ -1,0 +1,804 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+// The dev link's listener and its one connection.
+//
+// Everything here but devlink_start, devlink_poll_normal and devlink_quiesce
+// runs on the boot CPU in the timer interrupt with the stack's lock held:
+// lwIP's callbacks come from the stack's poll, and devlink_tick follows it.
+// The tick allocates nothing and never waits. devlink_poll_normal runs in
+// normal context, perhaps on another CPU, and takes the lock for each access
+// to the settings and the key.
+//
+// lwIP frees a connection by itself only through the error callback, which
+// forgets the pointer. Every other end detaches the callbacks first, so no
+// callback arrives for a connection this file has let go.
+
+#include "devlink.hpp"
+
+#include <lwip/ip4_addr.h>
+#include <lwip/pbuf.h>
+#include <lwip/tcp.h>
+
+#include <new>
+
+#include "../common/crypto/wipe.hpp"
+#include "../common/devlink/session.hpp"
+#include "../common/format.hpp"
+#include "../common/pc_partitions.hpp"
+#include "../common/random.hpp"
+#include "../common/serial.hpp"
+#include "boot_store.hpp"
+#include "clock.hpp"
+#include "monitor.hpp"
+#include "net.hpp"
+
+namespace hombre {
+
+namespace {
+
+using devlink::CloseReason;
+using devlink::kKeyBytes;
+using devlink::Phase;
+
+constexpr u64 kPageBytes = 4096;
+constexpr u64 kPairingOpenMs = 120000;
+constexpr u64 kBindRetryMs = 1000;
+// What one tick does at most: bytes offered to the session, eight of the
+// largest frames, and bytes handed to TCP.
+constexpr usize kFeedBytes = 8 * (2 + devlink::kMaxFrame);
+constexpr usize kSendBytes = 64 * 1024;
+constexpr u32 kCrcSliceBytes = 1024 * 1024;
+constexpr char kPrefix[] = "devlink: ";
+constexpr usize kNameBytes = devlink::kMaxName + 1;
+
+// The settings, the key in them included, and this machine's identity. The
+// tick reads and changes them with the lock held; devlink_poll_normal takes
+// the lock for its accesses.
+constinit devlink::LinkSettings settings_{};
+constinit devlink::KeyPair identity_{};
+constinit bool have_identity_ = false;
+constinit u8 identity_fp_[devlink::kFingerprintBytes]{};
+// devlink_poll_normal made the key; the tick notes it on the panel.
+constinit bool new_identity_ = false;
+// The rows of paired PCs need building again.
+constinit bool peers_changed_ = false;
+// The settings changed since devlink_poll_normal last saved them.
+constinit bool settings_dirty_ = false;
+
+constinit devlink::Session* session_ = nullptr;
+constinit PhysAllocator* pages_ = nullptr;
+constinit tcp_pcb* listener_ = nullptr;
+constinit tcp_pcb* conn_ = nullptr;
+// Received bytes the session has not taken yet; lwIP's window is opened
+// only for bytes it took.
+constinit pbuf* rx_ = nullptr;
+// The PC closed its side; the session hears of it once rx_ is fed.
+constinit bool peer_fin_ = false;
+constinit u32 peer_addr_ = 0;
+constinit bool announced_ = false;
+constinit char peer_name_[kNameBytes]{};
+constinit bool accepted_once_ = false;
+constinit u64 last_accept_ms_ = 0;
+constinit u64 bind_retry_ms_ = 0;
+constinit bool port_busy_ = false;
+constinit u64 now_ms_ = 0;
+constinit bool quiescing_ = false;
+
+// One pairing attempt: open from the owner's p until a PC takes it or the
+// window ends, then the code, the answer and the result.
+constinit bool pairing_open_ = false;
+constinit u64 pairing_open_until_ms_ = 0;
+constinit bool pairing_taken_ = false;
+constinit u64 pairing_deadline_ms_ = 0;
+constinit bool pairing_asks_ = false;
+constinit u32 pairing_code_ = 0;
+constinit char pairing_name_[kNameBytes]{};
+constinit bool pairing_full_ = false;
+
+// Requests from the monitor, taken by the next tick.
+enum : u8 { kNoChange, kSwitchOff, kSwitchOn };
+enum : u8 { kNoAnswer, kAnswerYes, kAnswerNo };
+constinit u8 set_wanted_ = kNoChange;
+constinit bool pair_wanted_ = false;
+constinit u8 answer_wanted_ = kNoAnswer;
+constinit u32 forget_wanted_ = 0;  // a bit per peer slot
+
+// The running kernel's ELF as the loader kept it, and its CRC, worked out
+// by devlink_poll_normal a slice at a time. WELCOME carries zeros until
+// crc_ready_.
+constinit const u8* kernel_elf_ = nullptr;
+constinit u32 kernel_bytes_ = 0;
+constinit u32 crc_done_ = 0;
+constinit u32 crc_state_ = 0xFFFFFFFFu;
+constinit u32 kernel_crc_ = 0;
+constinit bool crc_ready_ = false;
+
+// What the monitor shows: built by the tick, copied by devlink_snapshot,
+// both in the boot CPU's interrupt.
+constinit devlink::DevLinkStatus status_{};
+
+// One "devlink: " line, built in place and cut when too long.
+class Line {
+public:
+    Line() { add(kPrefix); }
+
+    Line& add(const char* s) {
+        while (s != nullptr && *s != '\0' && length_ + 1 < sizeof text_) {
+            text_[length_++] = *s++;
+        }
+        text_[length_] = '\0';
+        return *this;
+    }
+
+    Line& dec(u64 value) {
+        char digits[21];
+        if (format_u64(digits, sizeof digits, value, 10) != 0) {
+            add(digits);
+        }
+        return *this;
+    }
+
+    Line& address(u32 ip) {
+        dec(ip >> 24).add(".").dec(ip >> 16 & 0xff).add(".");
+        return dec(ip >> 8 & 0xff).add(".").dec(ip & 0xff);
+    }
+
+    // Six digits, leading zeros kept.
+    Line& code(u32 value) {
+        char digits[7];
+        for (int i = 5; i >= 0; --i) {
+            digits[i] = static_cast<char>('0' + value % 10);
+            value /= 10;
+        }
+        digits[6] = '\0';
+        return add(digits);
+    }
+
+    Line& fingerprint(const u8 (&fp)[devlink::kFingerprintBytes]) {
+        char text[20];
+        devlink::format_fingerprint(fp, text);
+        return add(text);
+    }
+
+    const char* text() const { return text_; }
+    const char* event() const { return text_ + sizeof kPrefix - 1; }
+
+private:
+    char text_[128]{};
+    usize length_ = 0;
+};
+
+template <usize N>
+void copy_text(char (&out)[N], const char* text) {
+    usize i = 0;
+    for (; i + 1 < N && text != nullptr && text[i] != '\0'; ++i) {
+        out[i] = text[i];
+    }
+    for (; i < N; ++i) {
+        out[i] = '\0';
+    }
+}
+
+// Logs a line from the tick and shows it on the panel as the last event.
+void tick_event(const Line& line) {
+    copy_text(status_.last_event, line.event());
+    monitor_log(line.text());
+}
+
+void mark_dirty() {
+    peers_changed_ = true;
+    __atomic_store_n(&settings_dirty_, true, __ATOMIC_RELEASE);
+}
+
+void clear_pairing() {
+    pairing_open_ = false;
+    pairing_taken_ = false;
+    pairing_asks_ = false;
+    pairing_code_ = 0;
+    pairing_full_ = false;
+    copy_text(pairing_name_, "");
+}
+
+class Host final : public devlink::SessionHost {
+public:
+    bool random(u8* out, usize bytes) override { return ::hombre::random::fill_seeded(out, bytes); }
+
+    bool known_peer(const u8 (&key)[kKeyBytes]) override {
+        return devlink::find_peer(settings_, key) >= 0;
+    }
+
+    bool take_pairing() override {
+        if (pairing_open_ && !pairing_taken_ && now_ms_ < pairing_open_until_ms_) {
+            pairing_taken_ = true;
+            pairing_deadline_ms_ = now_ms_ + devlink::Session::kPairingMs;
+            return true;
+        }
+        Line line;
+        tick_event(line.add("refused an unpaired PC from ").address(peer_addr_));
+        return false;
+    }
+
+    void pairing_asks(u32 code, const char* name) override {
+        pairing_asks_ = true;
+        pairing_code_ = code;
+        copy_text(pairing_name_, name);
+        Line line;
+        tick_event(line.add("pairing code ").code(code).add(" from ").add(name));
+    }
+
+    bool pairing_accepted(const u8 (&key)[kKeyBytes], const char* name) override {
+        if (!devlink::add_peer(settings_, key, name)) {
+            pairing_full_ = true;
+            return false;
+        }
+        mark_dirty();
+        return true;
+    }
+
+    // A refusal leaves the session Closing, with the result on its way; any
+    // other failure comes from a close, with the session still pairing.
+    void pairing_over(bool paired) override {
+        const bool full = pairing_full_;
+        clear_pairing();
+        if (quiescing_) {
+            return;
+        }
+        Line line;
+        if (paired) {
+            line.add("paired with ").add(session_->peer_name());
+        } else if (session_->phase() == Phase::Closing) {
+            line.add("pairing refused");
+        } else if (now_ms_ >= pairing_deadline_ms_) {
+            line.add("pairing timed out");
+        } else {
+            line.add("pairing closed");
+        }
+        tick_event(line);
+        if (full) {
+            copy_text(status_.last_event, "Remove a PC first.");
+        }
+    }
+
+    void welcome(u32& kernel_bytes, u32& kernel_crc) override {
+        const bool ready = __atomic_load_n(&crc_ready_, __ATOMIC_ACQUIRE);
+        kernel_bytes = ready ? kernel_bytes_ : 0;
+        kernel_crc = ready ? kernel_crc_ : 0;
+    }
+
+    // Only PING exists so far, which the session answers itself.
+    bool request(devlink::MsgType, const u8*, usize) override { return false; }
+};
+
+constinit Host host_{};
+
+void detach(tcp_pcb* pcb) {
+    tcp_arg(pcb, nullptr);
+    tcp_recv(pcb, nullptr);
+    tcp_sent(pcb, nullptr);
+    tcp_err(pcb, nullptr);
+}
+
+void drop_received() {
+    if (rx_ != nullptr) {
+        pbuf_free(rx_);
+        rx_ = nullptr;
+    }
+    peer_fin_ = false;
+}
+
+void log_closed() {
+    Line line;
+    line.add("closed");
+    const CloseReason reason = session_->reason();
+    if (reason != CloseReason::None) {
+        line.add(": ").add(devlink::to_string(reason));
+    }
+    tick_event(line);
+}
+
+// Lets go of the connection of a session that is closed: politely when it
+// ended cleanly, so what it queued still goes out, otherwise with a reset.
+void end_connection(bool polite) {
+    tcp_pcb* const pcb = conn_;
+    conn_ = nullptr;
+    announced_ = false;
+    if (pcb != nullptr) {
+        detach(pcb);
+        // Bytes left unread would make lwIP answer the close with a reset.
+        if (polite && rx_ != nullptr) {
+            tcp_recved(pcb, rx_->tot_len);
+        }
+        if (!polite || tcp_close(pcb) != ERR_OK) {
+            tcp_abort(pcb);
+        }
+    }
+    drop_received();
+    log_closed();
+}
+
+err_t on_recv(void*, tcp_pcb* pcb, pbuf* p, err_t err) {
+    if (pcb != conn_ || err != ERR_OK) {
+        if (p != nullptr) {
+            tcp_recved(pcb, p->tot_len);
+            pbuf_free(p);
+        }
+        return ERR_OK;
+    }
+    if (p == nullptr) {
+        peer_fin_ = true;
+        return ERR_OK;
+    }
+    if (rx_ == nullptr) {
+        rx_ = p;
+    } else {
+        pbuf_cat(rx_, p);
+    }
+    return ERR_OK;
+}
+
+// lwIP has freed the connection.
+void on_err(void*, err_t) {
+    if (conn_ == nullptr) {
+        return;
+    }
+    conn_ = nullptr;
+    announced_ = false;
+    session_->close(CloseReason::PeerClosed);
+    drop_received();
+    log_closed();
+}
+
+err_t on_accept(void*, tcp_pcb* pcb, err_t err) {
+    if (pcb == nullptr || err != ERR_OK) {
+        return ERR_VAL;
+    }
+    const u64 now = clock_us() / 1000;
+    const devlink::Accept choice =
+        devlink::choose_accept(now, accepted_once_, last_accept_ms_, conn_ != nullptr,
+                               conn_ != nullptr ? session_->last_input_ms() : 0);
+    if (listener_ == nullptr || choice == devlink::Accept::Refuse) {
+        tcp_abort(pcb);
+        return ERR_ABRT;
+    }
+    if (choice == devlink::Accept::TakeOver) {
+        session_->close(CloseReason::TakenOver);
+        end_connection(false);
+    }
+    accepted_once_ = true;
+    last_accept_ms_ = now;
+    conn_ = pcb;
+    peer_addr_ = lwip_ntohl(ip4_addr_get_u32(&pcb->remote_ip));
+    peer_fin_ = false;
+    announced_ = false;
+    // The argument only marks the connection as owned, for the sockets'
+    // count of connections nobody holds.
+    tcp_arg(pcb, &host_);
+    tcp_recv(pcb, on_recv);
+    tcp_err(pcb, on_err);
+    tcp_nagle_disable(pcb);
+    if (!session_->start(identity_, now)) {
+        end_connection(false);
+        return ERR_ABRT;
+    }
+    return ERR_OK;
+}
+
+void open_listener(u64 now) {
+    tcp_pcb* const pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
+    if (pcb == nullptr) {
+        bind_retry_ms_ = now + kBindRetryMs;
+        return;
+    }
+    // A connection of an earlier listener may still wait out its close.
+    ip_set_option(pcb, SOF_REUSEADDR);
+    err_t err = tcp_bind(pcb, IP_ANY_TYPE, devlink::kPort);
+    tcp_pcb* const listening =
+        err == ERR_OK ? tcp_listen_with_backlog_and_err(pcb, 1, &err) : nullptr;
+    if (listening == nullptr) {
+        tcp_close(pcb);
+        bind_retry_ms_ = now + kBindRetryMs;
+        if (!port_busy_) {
+            port_busy_ = true;
+            Line line;
+            tick_event(line.add("port ").dec(devlink::kPort).add(" in use, trying each second"));
+        }
+        return;
+    }
+    port_busy_ = false;
+    listener_ = listening;
+    // Connections inherit the argument while their handshake runs.
+    tcp_arg(listener_, &host_);
+    tcp_accept(listener_, on_accept);
+    Line line;
+    tick_event(line.add("on, port ").dec(devlink::kPort));
+}
+
+void close_listener() {
+    if (listener_ == nullptr) {
+        return;
+    }
+    tcp_accept(listener_, nullptr);
+    tcp_arg(listener_, nullptr);
+    tcp_close(listener_);
+    listener_ = nullptr;
+}
+
+void switch_off() {
+    if (conn_ != nullptr) {
+        session_->close(CloseReason::None);
+        end_connection(false);
+    }
+    close_listener();
+    clear_pairing();
+    port_busy_ = false;
+    Line line;
+    tick_event(line.add("off"));
+}
+
+void open_pairing(u64 now) {
+    if (!settings_.on || listener_ == nullptr || pairing_taken_) {
+        return;
+    }
+    pairing_open_ = true;
+    pairing_open_until_ms_ = now + kPairingOpenMs;
+    Line line;
+    tick_event(line.add("pairing open"));
+}
+
+void forget_peer(u32 slot) {
+    const devlink::Peer& peer = settings_.peers[slot];
+    if (!peer.used) {
+        return;
+    }
+    const bool connected = conn_ != nullptr && session_->phase() == Phase::Ready &&
+                           devlink::find_peer(settings_, session_->peer_key()) ==
+                               static_cast<i32>(slot);
+    Line line;
+    tick_event(line.add("removed ").add(peer.name));
+    devlink::remove_peer(settings_, slot);
+    mark_dirty();
+    if (connected) {
+        session_->close(CloseReason::Pairing);
+        end_connection(false);
+    }
+}
+
+void apply_requests(u64 now) {
+    const u8 set = __atomic_exchange_n(&set_wanted_, kNoChange, __ATOMIC_ACQUIRE);
+    if (set != kNoChange && (set == kSwitchOn) != settings_.on) {
+        settings_.on = set == kSwitchOn;
+        mark_dirty();
+        if (!settings_.on) {
+            switch_off();
+        }
+    }
+    if (__atomic_exchange_n(&pair_wanted_, false, __ATOMIC_ACQUIRE)) {
+        open_pairing(now);
+    }
+    const u8 answer = __atomic_exchange_n(&answer_wanted_, kNoAnswer, __ATOMIC_ACQUIRE);
+    if (answer != kNoAnswer) {
+        session_->answer_pairing(answer == kAnswerYes, now);
+    }
+    const u32 forget = __atomic_exchange_n(&forget_wanted_, 0u, __ATOMIC_ACQUIRE);
+    for (u32 slot = 0; slot < devlink::kMaxPeers; ++slot) {
+        if ((forget & 1u << slot) != 0) {
+            forget_peer(slot);
+        }
+    }
+}
+
+// Offers what was received, pbuf by pbuf, until the session takes less than
+// it was offered or the tick's share is used.
+void feed(u64 now) {
+    usize budget = kFeedBytes;
+    while (rx_ != nullptr && budget > 0) {
+        if (rx_->len == 0) {
+            // The chain's reference to the next pbuf becomes rx_'s own.
+            pbuf* const empty = rx_;
+            rx_ = empty->next;
+            empty->next = nullptr;
+            pbuf_free(empty);
+            continue;
+        }
+        const usize offer = rx_->len < budget ? rx_->len : budget;
+        const usize used = session_->feed(static_cast<const u8*>(rx_->payload), offer, now);
+        if (used != 0) {
+            tcp_recved(conn_, static_cast<u16>(used));
+            rx_ = pbuf_free_header(rx_, static_cast<u16>(used));
+            budget -= used;
+        }
+        if (used < offer) {
+            break;
+        }
+    }
+}
+
+void send_pending() {
+    usize total = 0;
+    usize pending = 0;
+    const u8* data = session_->pending(pending);
+    while (pending != 0 && total < kSendBytes) {
+        usize length = pending;
+        const usize room = tcp_sndbuf(conn_);
+        length = length < room ? length : room;
+        length = length < kSendBytes - total ? length : kSendBytes - total;
+        length = length < 65535 ? length : 65535;
+        if (length == 0 ||
+            tcp_write(conn_, data, static_cast<u16>(length), TCP_WRITE_FLAG_COPY) != ERR_OK) {
+            break;
+        }
+        session_->sent(length);
+        total += length;
+        data = session_->pending(pending);
+    }
+    if (total != 0) {
+        tcp_output(conn_);
+    }
+}
+
+void announce() {
+    announced_ = true;
+    const i32 slot = devlink::find_peer(settings_, session_->peer_key());
+    copy_text(peer_name_, slot >= 0 ? settings_.peers[slot].name : session_->peer_name());
+    Line line;
+    tick_event(line.add(peer_name_).add(" connected from ").address(peer_addr_));
+}
+
+void serve(u64 now) {
+    feed(now);
+    if (peer_fin_ && rx_ == nullptr) {
+        session_->peer_closed();
+    }
+    session_->tick(now);
+    send_pending();
+    if (!announced_ && session_->phase() == Phase::Ready) {
+        announce();
+    }
+    if (session_->phase() == Phase::Closed) {
+        const CloseReason reason = session_->reason();
+        end_connection(reason == CloseReason::None || reason == CloseReason::PeerClosed);
+    }
+}
+
+void publish_peers() {
+    peers_changed_ = false;
+    u32 rows = 0;
+    for (u32 slot = 0; slot < devlink::kMaxPeers; ++slot) {
+        const devlink::Peer& peer = settings_.peers[slot];
+        if (!peer.used) {
+            continue;
+        }
+        copy_text(status_.peer_names[rows], peer.name);
+        devlink::fingerprint(peer.key, status_.peer_fps[rows]);
+        status_.peer_slots[rows] = static_cast<u8>(slot);
+        ++rows;
+    }
+    status_.peer_count = rows;
+    for (u32 row = rows; row < devlink::kMaxPeers; ++row) {
+        copy_text(status_.peer_names[row], "");
+        crypto::secure_zero(status_.peer_fps[row], sizeof status_.peer_fps[row]);
+        status_.peer_slots[row] = 0;
+    }
+}
+
+void publish() {
+    status_.on = settings_.on;
+    status_.ready = listener_ != nullptr;
+    status_.port_busy = port_busy_;
+    for (usize i = 0; i < devlink::kFingerprintBytes; ++i) {
+        status_.fingerprint[i] = have_identity_ ? identity_fp_[i] : 0;
+    }
+    status_.pairing_open = pairing_open_ && !pairing_taken_;
+    status_.pairing_asks = pairing_asks_;
+    status_.pairing_code = pairing_code_;
+    copy_text(status_.pairing_name, pairing_name_);
+    status_.connected = conn_ != nullptr && announced_;
+    copy_text(status_.peer_name, status_.connected ? peer_name_ : "");
+    status_.peer_addr = status_.connected ? peer_addr_ : 0;
+    if (peers_changed_) {
+        publish_peers();
+    }
+    if (new_identity_) {
+        new_identity_ = false;
+        Line line;
+        copy_text(status_.last_event, line.add("new identity ").fingerprint(identity_fp_).event());
+    }
+}
+
+// Works out the running kernel's CRC, one slice per call.
+void step_crc() {
+    if (kernel_elf_ == nullptr || __atomic_load_n(&crc_ready_, __ATOMIC_RELAXED)) {
+        return;
+    }
+    const u32 left = kernel_bytes_ - crc_done_;
+    const u32 take = left < kCrcSliceBytes ? left : kCrcSliceBytes;
+    crc_state_ = pc_partitions_detail::crc32_update(crc_state_, kernel_elf_ + crc_done_, take);
+    crc_done_ += take;
+    if (crc_done_ == kernel_bytes_) {
+        kernel_crc_ = crc_state_ ^ 0xFFFFFFFFu;
+        __atomic_store_n(&crc_ready_, true, __ATOMIC_RELEASE);
+    }
+}
+
+// Makes this machine's key once the generator is seeded.
+void make_identity() {
+    devlink::KeyPair pair{};
+    if (!::hombre::random::fill_seeded(pair.secret, kKeyBytes)) {
+        return;
+    }
+    devlink::key_pair_from_secret(pair);
+    u8 fp[devlink::kFingerprintBytes];
+    devlink::fingerprint(pair.public_key, fp);
+    bool made = false;
+    if (net_stack_enter(nullptr)) {
+        if (!settings_.has_key) {
+            for (usize i = 0; i < kKeyBytes; ++i) {
+                settings_.secret[i] = pair.secret[i];
+            }
+            settings_.has_key = true;
+            identity_ = pair;
+            for (usize i = 0; i < devlink::kFingerprintBytes; ++i) {
+                identity_fp_[i] = fp[i];
+            }
+            have_identity_ = true;
+            new_identity_ = true;
+            mark_dirty();
+            made = true;
+        }
+        net_stack_leave(nullptr);
+    }
+    crypto::secure_zero(&pair, sizeof pair);
+    if (made) {
+        Line line;
+        serial::write(line.add("new identity ").fingerprint(fp).text());
+        serial::write("\n");
+    }
+}
+
+void save_settings(settings::Text& stored_text) {
+    devlink::LinkSettings copy{};
+    if (!net_stack_enter(nullptr)) {
+        return;
+    }
+    copy = settings_;
+    net_stack_leave(nullptr);
+    if (devlink::store_settings(copy, stored_text) &&
+        boot_store_state() == BootStoreState::Stick) {
+        boot_store_save(stored_text);
+    }
+    crypto::secure_zero(&copy, sizeof copy);
+}
+
+}
+
+void devlink_start(const BootInfo& info, PhysAllocator& pages, const devlink::LinkSettings& s) {
+    pages_ = &pages;
+    const u64 count = (sizeof(devlink::Session) + kPageBytes - 1) / kPageBytes;
+    const u64 phys = pages.alloc_pages(count);
+    if (phys == 0) {
+        serial::write("devlink: no memory, the link stays off\n");
+        return;
+    }
+    session_ = new (pages.to_ptr(phys)) devlink::Session(host_);
+    settings_ = s;
+    peers_changed_ = true;
+    if (settings_.has_key) {
+        for (usize i = 0; i < kKeyBytes; ++i) {
+            identity_.secret[i] = settings_.secret[i];
+        }
+        devlink::key_pair_from_secret(identity_);
+        devlink::fingerprint(identity_.public_key, identity_fp_);
+        have_identity_ = true;
+        Line line;
+        serial::write(line.add("identity ").fingerprint(identity_fp_).text());
+        serial::write("\n");
+    }
+    if (info.kernel_elf_phys != 0 && info.kernel_elf_bytes != 0 &&
+        info.kernel_elf_bytes <= 0xFFFFFFFFu) {
+        kernel_elf_ = reinterpret_cast<const u8*>(info.direct_map_base + info.kernel_elf_phys);
+        kernel_bytes_ = static_cast<u32>(info.kernel_elf_bytes);
+    }
+}
+
+void devlink_tick(u64 now_us) {
+    if (session_ == nullptr) {
+        return;
+    }
+    now_ms_ = now_us / 1000;
+    apply_requests(now_ms_);
+    if (settings_.on && have_identity_ && listener_ == nullptr && now_ms_ >= bind_retry_ms_) {
+        open_listener(now_ms_);
+    }
+    if (pairing_open_ && !pairing_taken_ && now_ms_ >= pairing_open_until_ms_) {
+        pairing_open_ = false;
+        Line line;
+        tick_event(line.add("pairing closed"));
+    }
+    if (conn_ != nullptr) {
+        serve(now_ms_);
+    }
+    publish();
+}
+
+void devlink_poll_normal(settings::Text& stored_text) {
+    if (session_ == nullptr) {
+        return;
+    }
+    step_crc();
+    if (!net_stack_enter(nullptr)) {
+        return;
+    }
+    const bool want_key = settings_.on && !settings_.has_key;
+    net_stack_leave(nullptr);
+    if (want_key) {
+        make_identity();
+    }
+    if (__atomic_exchange_n(&settings_dirty_, false, __ATOMIC_ACQUIRE)) {
+        save_settings(stored_text);
+    }
+}
+
+void devlink_request(const MonitorRequest& request) {
+    switch (request.op) {
+    case MonitorOp::DevLinkSet:
+        __atomic_store_n(&set_wanted_, request.slot != 0 ? kSwitchOn : kSwitchOff,
+                         __ATOMIC_RELEASE);
+        break;
+    case MonitorOp::DevLinkPair:
+        __atomic_store_n(&pair_wanted_, true, __ATOMIC_RELEASE);
+        break;
+    case MonitorOp::DevLinkAnswer:
+        __atomic_store_n(&answer_wanted_, request.slot != 0 ? kAnswerYes : kAnswerNo,
+                         __ATOMIC_RELEASE);
+        break;
+    case MonitorOp::DevLinkForget:
+        if (request.slot < devlink::kMaxPeers) {
+            __atomic_fetch_or(&forget_wanted_, 1u << request.slot, __ATOMIC_RELEASE);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void devlink_snapshot(devlink::DevLinkStatus& out) {
+    out = status_;
+}
+
+void devlink_quiesce() {
+    // The stack has stopped and its memory goes with this kernel, so the
+    // connection and the listener are dropped without a word.
+    quiescing_ = true;
+    conn_ = nullptr;
+    listener_ = nullptr;
+    rx_ = nullptr;
+    if (session_ != nullptr) {
+        session_->close(CloseReason::None);
+    }
+    crypto::secure_zero(&settings_, sizeof settings_);
+    crypto::secure_zero(&identity_, sizeof identity_);
+    have_identity_ = false;
+}
+
+}
