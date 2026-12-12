@@ -33,8 +33,6 @@ constexpr u32 kMaxVectors = 0xFFFC / LIB_VECTSIZE;  // lib_NegSize is a UWORD
 constexpr u32 kMaxInitCommands = 1u << 16;
 constexpr char kCommodities[] = "commodities.library";
 
-// --- lists ---------------------------------------------------------------
-
 // Whether a host library name fits in kMaxName bytes with its end.
 bool fits_name(const char* name) {
     for (u32 i = 0; i < kMaxName; ++i) {
@@ -880,6 +878,54 @@ void Exec::close_library_body(u32 base) {
     Bus b(*m_);
     u32 seglist = 0;
     (void)ExecOps::close_library_base(*this, b, base, seglist);
+}
+
+// --- exec's library functions and their gates ----------------------------
+
+u32 Exec::open_library(const char* name, u16 version) {
+    const FunctionSlot& s = slots_[kGateOpenLibrary];
+    if (name != nullptr && patched(s)) {
+        GuestArgs args(*this);
+        const u32 copy = args.string(name);
+        if (copy == 0) {
+            LogLine().text("exec: no memory to hand ").text(name).text(" to a patch").send();
+            return 0;
+        }
+        const CallResult c =
+            call_patched(s, kOpenLibrary, base_, args_of<kOpenLibrary>(copy, version));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return open_library_body(name, version);
+}
+
+void Exec::close_library(u32 base) {
+    const FunctionSlot& s = slots_[kGateCloseLibrary];
+    if (patched(s) &&
+        call_patched(s, kCloseLibrary, base_, args_of<kCloseLibrary>(base)).state !=
+            CallState::Refused) {
+        return;
+    }
+    close_library_body(base);
+}
+
+// RemLibrary: its Expunge vector asks the library to remove itself, as a
+// device's does; what it gives back when it did is unloaded when exec
+// loaded it.
+void ExecOps::rem_library_lvo(void* ctx, Machine& m) {
+    Exec& e = of(ctx);
+    Bus b(m);
+    const u32 lib = m.cpu.a[1];
+    if (native::guest_address(m, lib) == 0) {
+        fault_null(b);
+        return;
+    }
+    u32 seglist = 0;
+    if (call_device_vector(e, b, lib, lib_lvo::Expunge, 0, 0, lib, seglist)) {
+        unload_expunged(e, seglist);
+        native::set_result(m, seglist);
+    }
 }
 
 }

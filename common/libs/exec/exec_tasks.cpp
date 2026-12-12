@@ -1420,4 +1420,179 @@ bool Exec::may_open_run() const {
            !poll_nest_.active && !forbidden();
 }
 
+// --- exec's task and signal functions and their gates --------------------
+
+void Exec::signal_task(u32 task, u32 mask) {
+    if (leave_if_removed()) {
+        return;
+    }
+    const FunctionSlot& s = slots_[kGateSignal];
+    if (patched(s) &&
+        call_patched(s, kSignal, base_, args_of<kSignal>(task, mask)).state !=
+            CallState::Refused) {
+        return;
+    }
+    signal_task_body(task, mask);
+}
+
+u32 Exec::alloc_signal(u32 signal_num) {
+    if (leave_if_removed()) {
+        return 0xFFFFFFFF;
+    }
+    const FunctionSlot& s = slots_[kGateAllocSignal];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocSignal, base_, args_of<kAllocSignal>(signal_num));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_signal_body(signal_num);
+}
+
+void Exec::free_signal(u32 signal_num) {
+    if (leave_if_removed()) {
+        return;
+    }
+    const FunctionSlot& s = slots_[kGateFreeSignal];
+    if (patched(s) &&
+        call_patched(s, kFreeSignal, base_, args_of<kFreeSignal>(signal_num)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_signal_body(signal_num);
+}
+
+u32 Exec::set_signal(u32 value, u32 mask) {
+    if (leave_if_removed()) {
+        return 0;
+    }
+    const FunctionSlot& s = slots_[kGateSetSignal];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kSetSignal, base_, args_of<kSetSignal>(value, mask));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return set_signal_body(value, mask);
+}
+
+u32 Exec::spawn(u32 task, u32 init_pc, u32 final_pc, bool detached) {
+    if (leave_if_removed()) {
+        return 0;
+    }
+    const FunctionSlot& s = slots_[kGateAddTask];
+    if (patched(s)) {
+        const CallResult c =
+            call_patched(s, kAddTask, base_, args_of<kAddTask>(task, init_pc, final_pc));
+        if (c.state != CallState::Refused) {
+            if (detached && c.d0 != 0) {
+                detach_spawned(task);
+            }
+            return c.d0;
+        }
+    }
+    return spawn_body(task, init_pc, final_pc, detached);
+}
+
+void Exec::detach_spawned(u32 task) {
+    const i32 id = sched_.find(task);
+    if (id < 0) {
+        return;
+    }
+    tasks_[id].detached = true;
+    tasks_[id].cpu.d[0] = m_->cpu.d[0];
+    tasks_[id].cpu.a[0] = m_->cpu.a[0];
+}
+
+// body of: AllocSignal
+u32 Exec::alloc_signal_body(u32 signal_num) {
+    if (m_ == nullptr) {
+        return 0xFFFFFFFF;
+    }
+    Bus b(*m_);
+    return ExecOps::alloc_signal(*this, b, signal_num);
+}
+
+// body of: SetSignal
+u32 Exec::set_signal_body(u32 value, u32 mask) {
+    if (m_ == nullptr) {
+        return 0;
+    }
+    Bus b(*m_);
+    const u32 old = ExecOps::signals(*this, b);
+    ExecOps::store_signals(*this, b, (old & ~mask) | (value & mask));
+    return old;
+}
+
+// body of: FreeSignal
+void Exec::free_signal_body(u32 signal_num) {
+    if (m_ == nullptr) {
+        return;
+    }
+    Bus b(*m_);
+    ExecOps::free_signal(*this, b, signal_num);
+}
+
+u32 Exec::alloc_trap(u32 number) {
+    const FunctionSlot& s = slots_[kGateAllocTrap];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocTrap, base_, args_of<kAllocTrap>(number));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_trap_body(number);
+}
+
+void Exec::free_trap(u32 number) {
+    const FunctionSlot& s = slots_[kGateFreeTrap];
+    if (patched(s) &&
+        call_patched(s, kFreeTrap, base_, args_of<kFreeTrap>(number)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_trap_body(number);
+}
+
+// AllocTrap: a trap of the running task's own pool, tc_TrapAlloc. A task
+// whose pool is empty has the trap the system keeps, trap 15, and no other.
+// Traps 0 to 15 are the TRAP instructions; -1 asks for
+// the lowest that is free. Where there is none the answer is -1.
+// body of: AllocTrap alloc_trap
+u32 Exec::alloc_trap_body(u32 number) {
+    if (m_ == nullptr || task_ == 0) {
+        return 0xFFFFFFFFu;
+    }
+    Bus b(*m_);
+    u32 pool = b.r16(task_ + TC_TRAPALLOC);
+    pool = pool != 0 ? pool : SYS_TRAPALLOC;
+    u32 chosen = number;
+    if (number == 0xFFFFFFFFu) {
+        chosen = 0;
+        while (chosen < 16 && (pool & (1u << chosen)) != 0) {
+            ++chosen;
+        }
+    }
+    if (chosen >= 16 || (pool & (1u << chosen)) != 0 || !b.ok()) {
+        return 0xFFFFFFFFu;
+    }
+    b.w16(task_ + TC_TRAPALLOC, static_cast<u16>(pool | (1u << chosen)));
+    return b.ok() ? chosen : 0xFFFFFFFFu;
+}
+
+// FreeTrap: the trap goes back to the running task's pool. A trap that was
+// not allocated, the system's, and a number that is no trap change nothing.
+// body of: FreeTrap free_trap
+void Exec::free_trap_body(u32 number) {
+    if (m_ == nullptr || task_ == 0 || number >= 16) {
+        return;
+    }
+    Bus b(*m_);
+    const u32 pool = b.r16(task_ + TC_TRAPALLOC);
+    const u32 freed = (pool & ~(1u << number)) | SYS_TRAPALLOC;
+    if (b.ok() && pool != 0 && freed != pool) {
+        b.w16(task_ + TC_TRAPALLOC, static_cast<u16>(freed));
+    }
+}
+
 }

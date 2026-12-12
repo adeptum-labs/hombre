@@ -1010,47 +1010,6 @@ void Exec::deallocate_body(u32 header, u32 memory, u32 bytes) {
     mem.write32(header + MH_FREE, left + size);
 }
 
-// AllocTrap: a trap of the running task's own pool, tc_TrapAlloc. A task
-// whose pool is empty has the trap the system keeps, trap 15, and no other.
-// Traps 0 to 15 are the TRAP instructions; -1 asks for
-// the lowest that is free. Where there is none the answer is -1.
-// body of: AllocTrap alloc_trap
-u32 Exec::alloc_trap_body(u32 number) {
-    if (m_ == nullptr || task_ == 0) {
-        return 0xFFFFFFFFu;
-    }
-    Bus b(*m_);
-    u32 pool = b.r16(task_ + TC_TRAPALLOC);
-    pool = pool != 0 ? pool : SYS_TRAPALLOC;
-    u32 chosen = number;
-    if (number == 0xFFFFFFFFu) {
-        chosen = 0;
-        while (chosen < 16 && (pool & (1u << chosen)) != 0) {
-            ++chosen;
-        }
-    }
-    if (chosen >= 16 || (pool & (1u << chosen)) != 0 || !b.ok()) {
-        return 0xFFFFFFFFu;
-    }
-    b.w16(task_ + TC_TRAPALLOC, static_cast<u16>(pool | (1u << chosen)));
-    return b.ok() ? chosen : 0xFFFFFFFFu;
-}
-
-// FreeTrap: the trap goes back to the running task's pool. A trap that was
-// not allocated, the system's, and a number that is no trap change nothing.
-// body of: FreeTrap free_trap
-void Exec::free_trap_body(u32 number) {
-    if (m_ == nullptr || task_ == 0 || number >= 16) {
-        return;
-    }
-    Bus b(*m_);
-    const u32 pool = b.r16(task_ + TC_TRAPALLOC);
-    const u32 freed = (pool & ~(1u << number)) | SYS_TRAPALLOC;
-    if (b.ok() && pool != 0 && freed != pool) {
-        b.w16(task_ + TC_TRAPALLOC, static_cast<u16>(freed));
-    }
-}
-
 // AllocEntry: the memory each MemEntry asks for, in a MemList of this call's
 // own. A failed allocation frees what it got and answers the requirements it
 // failed on, with bit 31 set.
@@ -1114,6 +1073,178 @@ void Exec::free_entry_body(u32 list) {
         free_mem(b.r32(at), b.r32(at + ME_LENGTH));
     }
     free_mem(list, ML_ME + count * ME_SIZE);
+}
+
+// --- exec's memory functions and their gates -----------------------------
+
+u32 Exec::type_of_mem(u32 addr) {
+    const FunctionSlot& s = slots_[kGateTypeOfMem];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kTypeOfMem, base_, args_of<kTypeOfMem>(addr));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return type_of_mem_body(addr);
+}
+
+u32 Exec::alloc_mem(u32 bytes, u32 flags) {
+    const FunctionSlot& s = slots_[kGateAllocMem];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocMem, base_, args_of<kAllocMem>(bytes, flags));
+        if (c.state != CallState::Refused) {
+            return checked_block(c.d0, bytes, kAllocMem.name);
+        }
+    }
+    return alloc(bytes, flags);
+}
+
+u32 Exec::checked_block(u32 block, u32 bytes, const char* function, u32 alignment) const {
+    if (block == 0 || ((block & (alignment - 1)) == 0 && m_->mem.range_ok(block, bytes))) {
+        return block;
+    }
+    LogLine().text("exec: patch on ").text(function).text(" gave a bad block at ").hex(block)
+        .send();
+    return 0;
+}
+
+bool Exec::free_mem(u32 addr, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateFreeMem];
+    if (patched(s) &&
+        call_patched(s, kFreeMem, base_, args_of<kFreeMem>(addr, bytes)).state !=
+            CallState::Refused) {
+        return true;
+    }
+    return free(addr, bytes);
+}
+
+u32 Exec::avail_mem(u32 flags) {
+    const FunctionSlot& s = slots_[kGateAvailMem];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAvailMem, base_, args_of<kAvailMem>(flags));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return avail_mem_body(flags);
+}
+
+u32 Exec::alloc_vec(u32 bytes, u32 flags) {
+    const FunctionSlot& s = slots_[kGateAllocVec];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocVec, base_, args_of<kAllocVec>(bytes, flags));
+        if (c.state != CallState::Refused) {
+            return checked_block(c.d0, bytes, kAllocVec.name);
+        }
+    }
+    return alloc_vec_body(bytes, flags);
+}
+
+void Exec::free_vec(u32 addr) {
+    const FunctionSlot& s = slots_[kGateFreeVec];
+    if (patched(s) &&
+        call_patched(s, kFreeVec, base_, args_of<kFreeVec>(addr)).state != CallState::Refused) {
+        return;
+    }
+    free_vec_body(addr);
+}
+
+u32 Exec::create_pool(u32 flags, u32 puddle, u32 thresh) {
+    const FunctionSlot& s = slots_[kGateCreatePool];
+    if (patched(s)) {
+        const CallResult c =
+            call_patched(s, kCreatePool, base_, args_of<kCreatePool>(flags, puddle, thresh));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return create_pool_body(flags, puddle, thresh);
+}
+
+void Exec::delete_pool(u32 pool) {
+    const FunctionSlot& s = slots_[kGateDeletePool];
+    if (patched(s) &&
+        call_patched(s, kDeletePool, base_, args_of<kDeletePool>(pool)).state !=
+            CallState::Refused) {
+        return;
+    }
+    delete_pool_body(pool);
+}
+
+u32 Exec::alloc_pooled(u32 pool, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateAllocPooled];
+    if (patched(s)) {
+        const CallResult c =
+            call_patched(s, kAllocPooled, base_, args_of<kAllocPooled>(pool, bytes));
+        if (c.state != CallState::Refused) {
+            return checked_block(c.d0, bytes, kAllocPooled.name);
+        }
+    }
+    return alloc_pooled_body(pool, bytes);
+}
+
+void Exec::free_pooled(u32 pool, u32 memory, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateFreePooled];
+    if (patched(s) &&
+        call_patched(s, kFreePooled, base_, args_of<kFreePooled>(pool, memory, bytes)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_pooled_body(pool, memory);
+}
+
+u32 Exec::alloc_abs(u32 bytes, u32 location) {
+    const FunctionSlot& s = slots_[kGateAllocAbs];
+    if (patched(s)) {
+        const CallResult c =
+            call_patched(s, kAllocAbs, base_, args_of<kAllocAbs>(bytes, location));
+        if (c.state != CallState::Refused) {
+            return checked_block(c.d0, bytes, kAllocAbs.name, 1);
+        }
+    }
+    return alloc_abs_body(bytes, location);
+}
+
+u32 Exec::allocate_in(u32 header, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateAllocate];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocate, base_, args_of<kAllocate>(header, bytes));
+        if (c.state != CallState::Refused) {
+            return checked_block(c.d0, bytes, kAllocate.name);
+        }
+    }
+    return allocate_body(header, bytes);
+}
+
+void Exec::deallocate_in(u32 header, u32 memory, u32 bytes) {
+    const FunctionSlot& s = slots_[kGateDeallocate];
+    if (patched(s) &&
+        call_patched(s, kDeallocate, base_, args_of<kDeallocate>(header, memory, bytes)).state !=
+            CallState::Refused) {
+        return;
+    }
+    deallocate_body(header, memory, bytes);
+}
+
+u32 Exec::alloc_entry(u32 list) {
+    const FunctionSlot& s = slots_[kGateAllocEntry];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kAllocEntry, base_, args_of<kAllocEntry>(list));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return alloc_entry_body(list);
+}
+
+void Exec::free_entry(u32 list) {
+    const FunctionSlot& s = slots_[kGateFreeEntry];
+    if (patched(s) &&
+        call_patched(s, kFreeEntry, base_, args_of<kFreeEntry>(list)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_entry_body(list);
 }
 
 }

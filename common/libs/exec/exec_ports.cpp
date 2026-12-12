@@ -352,4 +352,89 @@ bool Exec::reply_timer_message_body(u32 message) {
     return replied;
 }
 
+// --- exec's port functions and their gates -------------------------------
+
+u32 Exec::create_port() {
+    if (leave_if_removed()) {
+        return 0;
+    }
+    const FunctionSlot& s = slots_[kGateCreateMsgPort];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kCreateMsgPort, base_, args_of<kCreateMsgPort>());
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return create_port_body();
+}
+
+void Exec::delete_port(u32 port) {
+    if (leave_if_removed()) {
+        return;
+    }
+    const FunctionSlot& s = slots_[kGateDeleteMsgPort];
+    if (patched(s) &&
+        call_patched(s, kDeleteMsgPort, base_, args_of<kDeleteMsgPort>(port)).state !=
+            CallState::Refused) {
+        return;
+    }
+    delete_port_body(port);
+}
+
+bool Exec::post_message(u32 port, u32 message) {
+    if (leave_if_removed()) {
+        return false;
+    }
+    const FunctionSlot& s = slots_[kGatePutMsg];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kPutMsg, base_, args_of<kPutMsg>(port, message));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran;
+        }
+    }
+    return post_message_body(port, message);
+}
+
+u32 Exec::get_message(u32 port) {
+    if (leave_if_removed()) {
+        return 0;
+    }
+    const FunctionSlot& s = slots_[kGateGetMsg];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kGetMsg, base_, args_of<kGetMsg>(port));
+        if (c.state != CallState::Refused) {
+            return c.d0;
+        }
+    }
+    return get_message_body(port);
+}
+
+bool Exec::reply_message(u32 message) {
+    if (leave_if_removed()) {
+        return false;
+    }
+    const FunctionSlot& s = slots_[kGateReplyMsg];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kReplyMsg, base_, args_of<kReplyMsg>(message));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran;
+        }
+    }
+    return reply_message_body(message);
+}
+
+bool Exec::reply_timer_message(u32 message) {
+    if (leave_if_removed()) {
+        return false;
+    }
+    const FunctionSlot& s = slots_[kGateReplyMsg];
+    if (patched(s)) {
+        const CallResult c = call_patched(s, kReplyMsg, base_, args_of<kReplyMsg>(message));
+        if (c.state != CallState::Refused) {
+            return c.state == CallState::Ran;
+        }
+    }
+    return reply_timer_message_body(message);
+}
+
 }
