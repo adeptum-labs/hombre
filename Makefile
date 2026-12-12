@@ -166,7 +166,7 @@ KMEMFLAGS := -fno-builtin -fno-tree-loop-distribute-patterns
 # links them.
 COMMON_SRC  := $(filter-out common/mem.cpp,$(wildcard common/*.cpp common/libs/*.cpp \
                     common/hardware/*.cpp common/gfx/g80/*.cpp common/net/*.cpp \
-                    common/crypto/*.cpp))
+                    common/crypto/*.cpp common/devlink/*.cpp))
 COMMON_KOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/%.o)
 COMMON_HOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/host/%.o)
 
@@ -243,6 +243,16 @@ LWIP_KCFLAGS  := -std=c11 -Os -ffreestanding -fno-pic -fno-pie -mno-red-zone -mc
                  -mno-sse -mno-mmx -fno-stack-protector -Wall -Wextra -nostdinc \
                  -isystem $(shell $(KCC) -print-file-name=include) \
                  -isystem common/net/lwip/kernel $(LWIP_INCLUDES) -MMD -MP
+
+# Monocypher, vendored unmodified, gives the dev link its X25519,
+# ChaCha20-Poly1305 and BLAKE2b. It is freestanding C99 and builds once per
+# target, warning-free.
+MONO_DIR     := third_party/monocypher
+MONO_KOBJ    := $(BUILD)/third_party/monocypher/monocypher.o
+MONO_HOBJ    := $(BUILD)/host/third_party/monocypher/monocypher.o
+MONO_KCFLAGS := -std=c11 -O2 -ffreestanding -fno-pic -fno-pie -mno-red-zone \
+                -mcmodel=kernel -mno-sse -mno-mmx -fno-stack-protector -Wall -Wextra \
+                -Werror -nostdinc -isystem $(shell $(KCC) -print-file-name=include) -MMD -MP
 
 KERNEL_SRC := $(wildcard kernel/*.cpp kernel/g80/*.cpp)
 KERNEL_OBJ := $(KERNEL_SRC:%.cpp=$(BUILD)/%.o) $(BUILD)/kernel/mem.o $(COMMON_KOBJ)
@@ -384,11 +394,19 @@ $(LWIP_DIR)/src/include/lwip/init.h:
 	@echo "missing $@: run git submodule update --init" >&2
 	@exit 1
 
+$(MONO_KOBJ): $(MONO_DIR)/monocypher.c $(MONO_DIR)/monocypher.h
+	@mkdir -p $(@D)
+	$(KCC) $(MONO_KCFLAGS) -c $< -o $@
+
+$(MONO_HOBJ): $(MONO_DIR)/monocypher.c $(MONO_DIR)/monocypher.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(HOSTCFLAGS) -c $< -o $@
+
 $(LOADER): $(LOADER_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@
 
-$(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) kernel/linker.ld
-	$(KLD) $(KLDFLAGS) $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) -o $@
+$(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) $(MONO_KOBJ) kernel/linker.ld
+	$(KLD) $(KLDFLAGS) $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) $(MONO_KOBJ) -o $@
 
 # The WiFi firmware is Intel's, shipped unmodified beside its licence.
 FIRMWARE_DIR := firmware/intel
@@ -473,8 +491,9 @@ $$(FAULT$(1)_DIR)/kernel/mem.o: common/mem.cpp
 	@mkdir -p $$(@D)
 	$$(KCXX) $$(KCXXFLAGS) $$(KMEMFLAGS) -c $$< -o $$@
 
-$$(FAULT$(1)_DIR)/KERNEL.ELF: $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) kernel/linker.ld
-	$$(KLD) $$(KLDFLAGS) $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) -o $$@
+$$(FAULT$(1)_DIR)/KERNEL.ELF: $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) $$(MONO_KOBJ) \
+        kernel/linker.ld
+	$$(KLD) $$(KLDFLAGS) $$(FAULT$(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) $$(MONO_KOBJ) -o $$@
 
 $(BUILD)/hombre-fault$(1).img: $$(LOADER) $$(FAULT$(1)_DIR)/KERNEL.ELF tools/make_image.sh \
         $$(FIRMWARE_OK)
@@ -505,8 +524,8 @@ $$($(1)_DIR)/kernel/mem.o: common/mem.cpp
 	@mkdir -p $$(@D)
 	$$(KCXX) $$(KCXXFLAGS) $$(KMEMFLAGS) -c $$< -o $$@
 
-$$($(1)_DIR)/KERNEL.ELF: $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) kernel/linker.ld
-	$$(KLD) $$(KLDFLAGS) $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) -o $$@
+$$($(1)_DIR)/KERNEL.ELF: $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) $$(MONO_KOBJ) kernel/linker.ld
+	$$(KLD) $$(KLDFLAGS) $$($(1)_OBJ) $$(IMAGE_KOBJ) $$(LWIP_KOBJ) $$(MONO_KOBJ) -o $$@
 
 $(BUILD)/hombre-$(1).img: $$(LOADER) $$($(1)_DIR)/KERNEL.ELF tools/make_image.sh $$(FIRMWARE_OK)
 	tools/make_image.sh --firmware $$(FIRMWARE_DIR) $$@ $$(LOADER) $$($(1)_DIR)/KERNEL.ELF
@@ -1837,9 +1856,9 @@ $(BUILD)/host/common/%.o: common/%.cpp | $(THEME_STAMP)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) -c $< -o $@
 
-$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) | $(THEME_STAMP)
+$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) | $(THEME_STAMP)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 # The patch interface header is C: its check is compiled as C and linked in.
 $(BUILD)/host/tests/abi_c_check.o: tests/abi_c_check.c common/abi/hombre_patch.h
@@ -1847,10 +1866,10 @@ $(BUILD)/host/tests/abi_c_check.o: tests/abi_c_check.c common/abi/hombre_patch.h
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Icommon -c $< -o $@
 
 $(BUILD)/tests/test_patch_abi: tests/test_patch_abi.cpp $(BUILD)/host/tests/abi_c_check.o \
-        $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
+        $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(BUILD)/host/tests/abi_c_check.o $(COMMON_HOBJ) \
-	    $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	    $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 # The proof that a theme is a folder and nothing else: the fixture themes of
 # tests/fixtures/themes (three themes, two pages) join the shipped four in a
@@ -1865,9 +1884,9 @@ THEME_EXTRA_BIN   := $(THEME_EXTRA_TESTS:%=$(BUILD)/tests/%) $(BUILD)/tests/test
 # The fixture test lies outside the tests/test_*.cpp glob: it names the
 # fixture themes, which only the build above has.
 $(BUILD)/tests/test_extra_themes: tests/fixtures/test_extra_themes.cpp $(COMMON_HOBJ) \
-        $(IMAGE_HOBJ) $(LWIP_HOBJ) | $(THEME_STAMP)
+        $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) | $(THEME_STAMP)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 .PHONY: check-theme-extra theme-extra-run
 check-theme-extra:
@@ -1904,15 +1923,15 @@ check-patching:
 
 # Host tools, built like the tests.
 
-$(ADFTOOL): tools/adftool.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
+$(ADFTOOL): tools/adftool.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 MKHDF := $(BUILD)/tools/mkhdf
 
-$(MKHDF): tools/mkhdf.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
+$(MKHDF): tools/mkhdf.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 $(TEST_HDF): $(MKHDF) $(TEST_DISK)
 	$(MKHDF) $@ $(TEST_DISK)
@@ -1940,16 +1959,16 @@ $(USB_STICK16): tools/make_usb_stick.sh $(TEST_DISK) $(TEST_DISK2) $(USB_NOTE)
 
 MKDISK    := $(BUILD)/tools/mkdisk
 
-$(MKDISK): tools/mkdisk.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ)
+$(MKDISK): tools/mkdisk.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 MKPICDISK := $(BUILD)/tools/mkpicdisk
 
 $(MKPICDISK): tools/mkpicdisk.cpp tests/image_fixtures.hpp $(COMMON_HOBJ) $(IMAGE_HOBJ) \
-        $(LWIP_HOBJ)
+        $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
-	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) -o $@
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 
 $(PIC_DISK): $(MKPICDISK)
 	$(MKPICDISK) $@
@@ -2104,6 +2123,7 @@ clean:
 -include $(COMMON_HOBJ:.o=.d)
 -include $(IMAGE_KOBJ:.o=.d) $(IMAGE_HOBJ:.o=.d)
 -include $(LWIP_KOBJ:.o=.d) $(LWIP_HOBJ:.o=.d)
+-include $(MONO_KOBJ:.o=.d) $(MONO_HOBJ:.o=.d)
 
 # The wired network on QEMU's user-mode network: an address by DHCP, a
 # machine without a card, a warm restart, and a manual address typed into the

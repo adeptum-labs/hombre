@@ -1,0 +1,21 @@
+Monocypher 4.0.2: X25519, ChaCha20-Poly1305 and BLAKE2b for the dev link.
+
+From https://monocypher.org/download/monocypher-4.0.2.tar.gz, also
+published at https://github.com/LoupVaillant/Monocypher/releases/tag/4.0.2.
+The tarball's SHA-256 is
+  38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c
+and its SHA-512 matches the one published beside it.
+
+Monocypher is dual-licensed, BSD-2-Clause or CC0-1.0, as LICENCE.md says.
+It is used here under BSD-2-Clause; CC0-1.0 is also offered.
+
+File, path in the tarball and SHA-256:
+
+monocypher.c  src/monocypher.c
+  afe2b098c8569577a84488e0b98d276d1fba6506adea68bb9241a52111734c59
+monocypher.h  src/monocypher.h
+  f78bb31255cfb7beba66afd2137f5194c8a025cf40488b6cc1e295234d43f374
+LICENCE.md    LICENCE.md
+  5f8360e4c06ddcc584bdb4b210c6af824c4bb301e6a9a521869b6d90795ca4b3
+
+Unmodified.
