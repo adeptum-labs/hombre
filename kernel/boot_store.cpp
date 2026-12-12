@@ -26,6 +26,7 @@
 #include <new>
 
 #include "../common/block_cache.hpp"
+#include "../common/crypto/wipe.hpp"
 #include "../common/fat_volumes.hpp"
 #include "../common/fat_writer.hpp"
 #include "../common/serial.hpp"
@@ -41,6 +42,9 @@ constexpr u64 kPageBytes = 4096;
 constexpr char kLogName[] = "HOMBRE.LOG";
 constexpr u32 kLogBytes = 65536;
 constexpr char kLogEnd[] = "\n-- end --\n";
+// Settings whose old value no slot may keep once a save drops it.
+constexpr const char* kSecretKeys[] = {"wifi.psk"};
+constexpr u32 kSecretKeyCount = sizeof kSecretKeys / sizeof kSecretKeys[0];
 
 // What a save works with, in pages of its own: too big for a stack and of no
 // use on a machine without a boot stick.
@@ -85,6 +89,23 @@ bool log_failed() {
     return false;
 }
 
+// The buffers that held settings text, the keys among it, are wiped once
+// a read or a save is done with them.
+class WipeSettingsBuffers {
+public:
+    WipeSettingsBuffers() = default;
+    WipeSettingsBuffers(const WipeSettingsBuffers&) = delete;
+    WipeSettingsBuffers& operator=(const WipeSettingsBuffers&) = delete;
+    ~WipeSettingsBuffers() {
+        if (buffers == nullptr) {
+            return;
+        }
+        crypto::secure_zero(buffers->file, sizeof buffers->file);
+        crypto::secure_zero(buffers->slot, sizeof buffers->slot);
+        crypto::secure_zero(&buffers->stored, sizeof buffers->stored);
+    }
+};
+
 bool mount() {
     return fat_volume_mount(reader, boot_volume.window, boot_volume.volume) == Fat32Error::Ok;
 }
@@ -128,6 +149,7 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
         return state;
     }
     buffers = new (pages.to_ptr(phys)) Buffers{};
+    const WipeSettingsBuffers wipe;
 
     Fat32File file;
     const Fat32Error found =
@@ -165,6 +187,7 @@ bool boot_store_save(const settings::Text& text) {
     if (!mount()) {
         return save_failed("the boot stick cannot be read");
     }
+    const WipeSettingsBuffers wipe;
     Fat32File file;
     const Fat32Error found = reader.find_in_root(settings::kFileName, file);
     if (found == Fat32Error::NotFound) {
@@ -185,23 +208,24 @@ bool boot_store_save(const settings::Text& text) {
     if (reader.read_file(file, buffers->file, settings::kFileBytes) != Fat32Error::Ok) {
         return save_failed("the boot stick cannot be read");
     }
-    // The slot that is not the newest one is overwritten, so the newest
-    // survives a write that stops part way.
     const settings::Choice choice = settings::choose(buffers->file, buffers->stored);
-    const u32 sequence = settings::next_sequence(choice);
-    if (!settings::encode_slot(text, sequence, buffers->slot)) {
-        return save_failed("the settings are too long");
+    const settings::SavePlan plan =
+        settings::plan_save(choice, buffers->stored, text, kSecretKeys, kSecretKeyCount);
+    for (u32 i = 0; i < plan.count; ++i) {
+        if (!settings::encode_slot(text, plan.sequence[i], buffers->slot)) {
+            return save_failed("the settings are too long");
+        }
+        const FatWriteError error =
+            buffers->writer.write(reader, file, plan.slot[i] * settings::kSlotBytes,
+                                  buffers->slot, settings::kSlotBytes);
+        if (error != FatWriteError::Ok) {
+            return save_failed(to_string(error));
+        }
+        if (!boot_volume.cache->flush()) {
+            return save_failed("disk flush failed");
+        }
     }
-    const FatWriteError error =
-        buffers->writer.write(reader, file, settings::next_slot(choice) * settings::kSlotBytes,
-                              buffers->slot, settings::kSlotBytes);
-    if (error != FatWriteError::Ok) {
-        return save_failed(to_string(error));
-    }
-    if (!boot_volume.cache->flush()) {
-        return save_failed("disk flush failed");
-    }
-    log_sequence("settings: saved to the boot stick, sequence ", sequence);
+    log_sequence("settings: saved to the boot stick, sequence ", plan.sequence[plan.count - 1]);
     return true;
 }
 

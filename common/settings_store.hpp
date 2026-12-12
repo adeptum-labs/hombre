@@ -158,8 +158,9 @@ inline bool file_size_ok(u32 bytes) {
     return bytes == kFileBytes;
 }
 
-inline bool get(const Text& text, const char* key, char* out, u32 capacity) {
-    if (key == nullptr || out == nullptr || capacity == 0) return false;
+// Where the value of the key's first line lies in the text.
+inline bool find(const Text& text, const char* key, u32& begin, u32& length) {
+    if (key == nullptr) return false;
     const u32 key_length = settings_detail::length_of(key);
     u32 at = 0;
     while (at < text.length) {
@@ -174,12 +175,31 @@ inline bool get(const Text& text, const char* key, char* out, u32 capacity) {
         if (equals == end ||
             !settings_detail::line_key_matches(text.data, line_start, equals, key, key_length))
             continue;
-        const u32 value_length = end - (equals + 1);
-        if (value_length > capacity - 1) return false;
-        for (u32 i = 0; i < value_length; ++i) out[i] = text.data[equals + 1 + i];
-        out[value_length] = '\0';
+        begin = equals + 1;
+        length = end - begin;
         return true;
     }
+    return false;
+}
+
+inline bool get(const Text& text, const char* key, char* out, u32 capacity) {
+    if (key == nullptr || out == nullptr || capacity == 0) return false;
+    u32 begin = 0, value_length = 0;
+    if (!find(text, key, begin, value_length)) return false;
+    if (value_length > capacity - 1) return false;
+    for (u32 i = 0; i < value_length; ++i) out[i] = text.data[begin + i];
+    out[value_length] = '\0';
+    return true;
+}
+
+// Whether older holds a value for the key that newer no longer holds: the
+// key is gone or has another value.
+inline bool value_dropped(const Text& older, const Text& newer, const char* key) {
+    u32 old_begin = 0, old_length = 0, new_begin = 0, new_length = 0;
+    if (!find(older, key, old_begin, old_length)) return false;
+    if (!find(newer, key, new_begin, new_length) || new_length != old_length) return true;
+    for (u32 i = 0; i < old_length; ++i)
+        if (older.data[old_begin + i] != newer.data[new_begin + i]) return true;
     return false;
 }
 
@@ -234,6 +254,8 @@ inline bool set(Text& text, const char* key, const char* value) {
     text.data[out++] = '=';
     for (u32 i = 0; i < value_length; ++i) text.data[out++] = value[i];
     text.data[out] = '\n';
+    // A shorter text leaves nothing of the old lines behind it.
+    for (u32 i = kept + added; i < text.length; ++i) text.data[i] = '\0';
     text.length = kept + added;
     return true;
 }
@@ -263,8 +285,38 @@ inline bool remove(Text& text, const char* key) {
         }
         while (at < end) text.data[kept++] = text.data[at++];
     }
+    // Nothing of the lines taken out stays behind the text.
+    for (u32 i = kept; i < text.length; ++i) text.data[i] = '\0';
     text.length = kept;
     return true;
+}
+
+// The slots a save writes, in order. The one that is not the newest comes
+// first, so the newest survives a write that stops part way. When the save
+// drops the value of a key in secret_keys, the newest slot is written over
+// next, so that no slot keeps the old value.
+struct SavePlan {
+    u32 count = 0;
+    u32 slot[kSlots]{};
+    u32 sequence[kSlots]{};
+};
+
+inline SavePlan plan_save(const Choice& choice, const Text& newest, const Text& text,
+                          const char* const* secret_keys, u32 key_count) {
+    SavePlan plan;
+    plan.count = 1;
+    plan.slot[0] = next_slot(choice);
+    plan.sequence[0] = next_sequence(choice);
+    if (!choice.found) return plan;
+    for (u32 i = 0; i < key_count; ++i) {
+        if (value_dropped(newest, text, secret_keys[i])) {
+            plan.count = 2;
+            plan.slot[1] = choice.slot;
+            plan.sequence[1] = plan.sequence[0] + 1;
+            break;
+        }
+    }
+    return plan;
 }
 
 }

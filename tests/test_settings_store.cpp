@@ -213,6 +213,107 @@ void remove_drops_every_line() {
     CHECK(body(empty).empty());
 }
 
+bool zero_after_text(const Text& text) {
+    for (u32 i = text.length; i < kBodyBytes; ++i)
+        if (text.data[i] != '\0') return false;
+    return true;
+}
+
+constexpr char kPsk[] = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+constexpr char kOtherPsk[] = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+void shrinking_leaves_no_old_text() {
+    Text removed;
+    fill(removed, (std::string("a=1\nwifi.psk=") + kPsk + "\nb=2\n").c_str());
+    CHECK(remove(removed, "wifi.psk"));
+    CHECK(body(removed) == "a=1\nb=2\n");
+    CHECK(zero_after_text(removed));
+
+    Text shortened;
+    CHECK(set(shortened, "wifi.psk", kPsk));
+    CHECK(set(shortened, "b", "2"));
+    CHECK(set(shortened, "wifi.psk", "x"));
+    CHECK(body(shortened) == "wifi.psk=x\nb=2\n");
+    CHECK(zero_after_text(shortened));
+}
+
+void dropped_values_are_seen() {
+    Text with;
+    CHECK(set(with, "wifi.psk", kPsk));
+    Text same;
+    CHECK(set(same, "wired.mode", "manual"));
+    CHECK(set(same, "wifi.psk", kPsk));
+    Text other;
+    CHECK(set(other, "wifi.psk", kOtherPsk));
+    Text without;
+    CHECK(set(without, "wired.mode", "manual"));
+    CHECK(!value_dropped(with, same, "wifi.psk"));
+    CHECK(value_dropped(with, other, "wifi.psk"));
+    CHECK(value_dropped(with, without, "wifi.psk"));
+    CHECK(!value_dropped(without, with, "wifi.psk"));
+    CHECK(!value_dropped(without, without, "wifi.psk"));
+}
+
+// Saves text into file as a store would by plan_save.
+void save(u8* file, const Text& text) {
+    static constexpr const char* kSecrets[] = {"wifi.psk"};
+    Text newest;
+    const Choice choice = choose(file, newest);
+    const SavePlan plan = plan_save(choice, newest, text, kSecrets, 1);
+    for (u32 i = 0; i < plan.count; ++i)
+        CHECK(encode_slot(text, plan.sequence[i], file + plan.slot[i] * kSlotBytes));
+}
+
+bool holds(const u8* file, const char* value) {
+    const std::string all(reinterpret_cast<const char*>(file), kFileBytes);
+    return all.find(value) != std::string::npos;
+}
+
+// After a network is forgotten or changed no slot keeps the old key, and a
+// save that keeps the key writes one slot only.
+void no_slot_keeps_a_dropped_key() {
+    static u8 file[kFileBytes];
+    for (u8& byte : file) byte = 0;
+    Text text;
+    CHECK(set(text, "wifi.ssid", "6e6574"));
+    CHECK(set(text, "wifi.psk", kPsk));
+    save(file, text);
+    CHECK(set(text, "wired.mode", "manual"));
+    save(file, text);
+    CHECK(holds(file, kPsk));
+
+    Text newest;
+    Choice choice = choose(file, newest);
+    static constexpr const char* kSecrets[] = {"wifi.psk"};
+    SavePlan plan = plan_save(choice, newest, text, kSecrets, 1);
+    CHECK_EQ(plan.count, 1u);
+    CHECK_EQ(plan.slot[0], next_slot(choice));
+
+    CHECK(set(text, "wifi.psk", kOtherPsk));
+    save(file, text);
+    CHECK(!holds(file, kPsk));
+    CHECK(holds(file, kOtherPsk));
+    choice = choose(file, newest);
+    CHECK(body(newest) == body(text));
+    CHECK_EQ(choice.sequence, 4u);
+
+    CHECK(remove(text, "wifi.psk"));
+    CHECK(remove(text, "wifi.ssid"));
+    save(file, text);
+    CHECK(!holds(file, kOtherPsk));
+    choice = choose(file, newest);
+    CHECK(body(newest) == "wired.mode=manual\n");
+
+    // A first save of a file that held nothing writes the first slot only.
+    static u8 fresh[kFileBytes];
+    Text none;
+    choice = choose(fresh, none);
+    plan = plan_save(choice, none, text, kSecrets, 1);
+    CHECK_EQ(plan.count, 1u);
+    CHECK_EQ(plan.slot[0], 0u);
+    CHECK_EQ(plan.sequence[0], 1u);
+}
+
 void crlf_lines_read() {
     Text text;
     fill(text, "wired.mode=manual\r\n");
@@ -249,6 +350,9 @@ int main() {
     set_and_get();
     store_keeps_other_lines();
     remove_drops_every_line();
+    shrinking_leaves_no_old_text();
+    dropped_values_are_seen();
+    no_slot_keeps_a_dropped_key();
     crlf_lines_read();
     bad_input_is_refused();
     return check::finish("test_settings_store");
