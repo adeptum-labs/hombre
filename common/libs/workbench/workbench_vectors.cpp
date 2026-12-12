@@ -27,6 +27,13 @@ namespace hombre {
 
 using namespace workbench_detail;
 
+namespace {
+
+constexpr char kLibraryName[] = "workbench.library";
+constexpr char kIdString[] = "workbench 60.0 (Hombre)\r\n";
+
+}
+
 // --- the vectors ---------------------------------------------------------
 
 namespace {

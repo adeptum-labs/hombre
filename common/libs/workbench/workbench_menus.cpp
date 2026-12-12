@@ -29,6 +29,31 @@ using namespace workbench_detail;
 
 namespace {
 
+// struct IntuiMessage classes and input codes intuition sends.
+constexpr u32 kMenuNull = 0xFFFF;
+
+// struct NewMenu (intuition/intuition.h) and its types and flags.
+constexpr u32 nm_Type = 0;
+constexpr u32 nm_Label = 2;
+constexpr u32 nm_CommKey = 6;
+constexpr u32 nm_Flags = 10;
+constexpr u32 nm_MutualExclude = 12;
+constexpr u32 nm_UserData = 16;
+constexpr u32 NewMenu_SIZEOF = 20;
+constexpr u8 NM_END = 0;
+constexpr u8 NM_TITLE = 1;
+constexpr u8 NM_ITEM = 2;
+constexpr u8 NM_SUB = 3;
+constexpr u16 NM_ITEMDISABLED = 0x0010;
+constexpr u16 CHECKIT = 0x0001;
+constexpr u16 MENUTOGGLE = 0x0008;
+
+// struct Menu and struct MenuItem (intuition/intuition.h).
+constexpr u32 mu_NextMenu = 0;
+constexpr u32 mu_FirstItem = 18;
+constexpr u32 mi_NextItem = 0;
+constexpr u32 mi_SubItem = 28;
+
 // The menu labels, in the order the menus number them.
 constexpr u16 kDisabled = NM_ITEMDISABLED;
 

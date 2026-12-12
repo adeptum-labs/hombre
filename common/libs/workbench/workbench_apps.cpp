@@ -27,6 +27,33 @@ namespace hombre {
 
 using namespace workbench_detail;
 
+namespace {
+
+// workbench's gated functions.
+constexpr FunctionDef kAddAppWindowA{workbench_lvo::AddAppWindowA, "AddAppWindowA",
+                                     WorkbenchNatives::add_app_window, 5,
+                                     {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2}, false, 0,
+                                     false};
+constexpr FunctionDef kRemoveAppWindow{workbench_lvo::RemoveAppWindow, "RemoveAppWindow",
+                                       WorkbenchNatives::remove_app_window, 1, {Reg::A0}, false,
+                                       0, true};
+constexpr FunctionDef kAddAppIconA{workbench_lvo::AddAppIconA, "AddAppIconA",
+                                   WorkbenchNatives::add_app_icon, 7,
+                                   {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2, Reg::A3, Reg::A4},
+                                   false, 0, false};
+constexpr FunctionDef kRemoveAppIcon{workbench_lvo::RemoveAppIcon, "RemoveAppIcon",
+                                     WorkbenchNatives::remove_app_icon, 1, {Reg::A0}, false, 0,
+                                     true};
+constexpr FunctionDef kAddAppMenuItemA{workbench_lvo::AddAppMenuItemA, "AddAppMenuItemA",
+                                       WorkbenchNatives::add_app_menu_item, 5,
+                                       {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2}, false, 0,
+                                       false};
+constexpr FunctionDef kRemoveAppMenuItem{workbench_lvo::RemoveAppMenuItem, "RemoveAppMenuItem",
+                                         WorkbenchNatives::remove_app_menu_item, 1, {Reg::A0},
+                                         false, 0, true};
+
+}
+
 // --- application registrations -------------------------------------------
 
 void Workbench::keep_app_icons(void* ctx) {

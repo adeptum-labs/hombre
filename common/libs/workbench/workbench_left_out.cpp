@@ -29,6 +29,10 @@ using namespace workbench_detail;
 
 namespace {
 
+constexpr char kBackdropFile[] = ".backdrop";
+// More than any list of left out icons needs.
+constexpr u32 kMaxBackdropBytes = 16384;
+
 // Cuts the path of a file down to its drawer, which ends before the '/' or
 // with the volume's ':', and gives the file's name. False when the path
 // names no file or one too long.

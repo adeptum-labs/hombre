@@ -31,6 +31,90 @@ using namespace workbench_detail;
 
 namespace {
 
+// struct Image (intuition/intuition.h).
+constexpr u32 im_Depth = 8;
+constexpr u32 im_ImageData = 10;
+constexpr u32 im_PlanePick = 14;
+
+// The desktop's spacing: the right-hand column of volume icons, the label
+// rows under an image, and the grid Clean Up and the unplaced icons use.
+constexpr i32 kLabelBaseline = 10;  // from the bottom of the image to a topaz label's
+                                    // baseline
+constexpr i32 kTopazBaseline = 6;   // the built-in font's rows above its baseline
+constexpr i32 kLabelGap = kLabelBaseline - kTopazBaseline;  // blank rows above a label
+
+// The struct IPrefs passes over for the icon and the system font: the
+// TextAttr and TextFont it opened, the draw mode and pens to draw text
+// with, and a TextAttr and name the struct keeps.
+constexpr u32 fc_DrawMode = 8;
+constexpr u32 fc_FrontPen = 10;
+constexpr u32 fc_BackPen = 11;
+
+// The scroll gadgets in the borders WFLG_SIZEBRIGHT and WFLG_SIZEBBOTTOM
+// make (14 pixels on the right and at the bottom), around the size gadget
+// in the corner. Their boxes follow the window's size: a RELRIGHT edge
+// counts from the right edge, a RELWIDTH size from the window's width.
+// A slider's thickness is set when it is made, from the screen's aspect.
+struct ScrollGadgetSpec {
+    u16 id;
+    i16 left;
+    i16 top;
+    i16 width;
+    i16 height;
+    u16 flags;
+    u16 activation;
+    u8 arrow;  // the chrome::Arrow image, kNoArrow for a slider
+};
+constexpr u8 kNoArrow = 0xFF;
+constexpr u16 kArrowFlags = ndk::GFLG_RELRIGHT | ndk::GFLG_RELBOTTOM | ndk::GFLG_GADGIMAGE |
+                            ndk::GFLG_GADGHIMAGE;
+constexpr u16 kSliderActivation =
+    ndk::GACT_RELVERIFY | ndk::GACT_IMMEDIATE | ndk::GACT_FOLLOWMOUSE;
+constexpr u16 kArrowActivation = ndk::GACT_RELVERIFY | ndk::GACT_IMMEDIATE;
+constexpr u8 kUp = static_cast<u8>(chrome::Arrow::Up);
+constexpr u8 kDown = static_cast<u8>(chrome::Arrow::Down);
+constexpr u8 kLeft = static_cast<u8>(chrome::Arrow::Left);
+constexpr u8 kRight = static_cast<u8>(chrome::Arrow::Right);
+// The sliders come first, so their PropInfos and knobs pair with the
+// first two gadgets.
+constexpr ScrollGadgetSpec kScrollSpecs[Workbench::kScrollGadgets] = {
+    {Workbench::kScrollVert, -12, 16, 12, -50, ndk::GFLG_RELRIGHT | ndk::GFLG_RELHEIGHT,
+     kSliderActivation | ndk::GACT_RIGHTBORDER, kNoArrow},
+    {Workbench::kScrollHoriz, 3, -12, -45, 12, ndk::GFLG_RELBOTTOM | ndk::GFLG_RELWIDTH,
+     kSliderActivation | ndk::GACT_BOTTOMBORDER, kNoArrow},
+    {Workbench::kScrollUp, -13, -33, 14, 10, kArrowFlags,
+     kArrowActivation | ndk::GACT_RIGHTBORDER, kUp},
+    {Workbench::kScrollDown, -13, -23, 14, 10, kArrowFlags,
+     kArrowActivation | ndk::GACT_RIGHTBORDER, kDown},
+    {Workbench::kScrollLeft, -41, -13, 14, 14, kArrowFlags,
+     kArrowActivation | ndk::GACT_BOTTOMBORDER, kLeft},
+    {Workbench::kScrollRight, -27, -13, 14, 14, kArrowFlags,
+     kArrowActivation | ndk::GACT_BOTTOMBORDER, kRight},
+};
+// The room for a slider across its border: twelve pixels in each, a
+// pixel clear of each edge.
+constexpr i32 kVertSliderRoom = 12;
+constexpr i32 kHorizSliderRoom = 12;
+constexpr i32 kMinSlider = 4;
+constexpr u16 kVertSliderFlags = ndk::AUTOKNOB | ndk::FREEVERT | ndk::PROPBORDERLESS |
+                                 ndk::PROPNEWLOOK;
+constexpr u16 kHorizSliderFlags = ndk::AUTOKNOB | ndk::FREEHORIZ | ndk::PROPBORDERLESS |
+                                  ndk::PROPNEWLOOK;
+
+// The fuel gauge of a volume window: a column in its left border, from two
+// pixels below the window's inner top to its inner bottom, as wide as the
+// look of the screen has it and never more than a word of image data. A
+// window with fewer than kGaugeMinHeight rows for it shows none.
+constexpr u32 kGaugeRowBytes = 2;
+constexpr i32 kGaugeMinHeight = 6;
+
+void cover(Rect& area, i32 x0, i32 y0, i32 x1, i32 y1) {
+    area.x0 = std::min(area.x0, x0);
+    area.y0 = std::min(area.y0, y0);
+    area.x1 = std::max(area.x1, x1);
+    area.y1 = std::max(area.y1, y1);
+}
+
 // The arrow images, each plain and pressed, as deep as the screen.
 constexpr u32 kArrowImages = 8;
 // The up and down arrows are 14 by 10, the left and right ones 14 by 14;

@@ -31,6 +31,46 @@ using namespace workbench_detail;
 
 namespace {
 
+constexpr char kProcessName[] = "Workbench";
+constexpr char kBackdropName[] = "Workbench";
+constexpr char kRamDiskName[] = "Ram Disk";
+
+// struct DiskObject (workbench/workbench.h): the Gadget comes first.
+constexpr u32 do_ToolWindow = 70;
+
+// struct DrawerData after its NewWindow: where the window was scrolled to
+// and which icons its window shows.
+constexpr u32 kMinStack = 4096;
+
+// The desktop's spacing: the right-hand column of volume icons, the label
+// rows under an image, and the grid Clean Up and the unplaced icons use.
+constexpr i32 kDiskMargin = 8;
+constexpr u32 kDiskLabelChars = 13;  // the widest label a disk column fits
+constexpr i32 kVolumeTop = 16;
+
+// The struct IPrefs passes over for the icon and the system font: the
+// TextAttr and TextFont it opened, the draw mode and pens to draw text
+// with, and a TextAttr and name the struct keeps.
+constexpr u32 fc_TextFont = 4;
+// The raised frame round an icon's image, as on 3.1: how far its lines sit
+// out from the image on either side and above and below it.
+constexpr i32 kIconGapX = 16;
+constexpr i32 kIconGapY = 12;
+// The WA_Zoom tag and the end of the list, then the four WORDs of the box it
+// points to.
+constexpr u32 kZoomTagBytes = 2 * ndk::ti_SIZEOF + 8;
+
+// workbench's gated functions.
+constexpr FunctionDef kStartWorkbench{workbench_lvo::StartWorkbench, "StartWorkbench",
+                                      WorkbenchNatives::start_workbench, 2, {Reg::D0, Reg::D1},
+                                      false, 0, false};
+constexpr FunctionDef kUpdateWorkbench{workbench_lvo::UpdateWorkbench, "UpdateWorkbench",
+                                       WorkbenchNatives::update_workbench, 3,
+                                       {Reg::A0, Reg::A1, Reg::D0}, false, 0, false};
+constexpr FunctionDef kWBConfig{workbench_lvo::WBConfig, "WBConfig",
+                                WorkbenchNatives::wb_config, 2, {Reg::D0, Reg::D1}, false, 0,
+                                false};
+
 bool starts_with_ci(const char* text, const char* prefix) {
     const u32 prefix_len = text_length(prefix);
     if (prefix_len > text_length(text)) {

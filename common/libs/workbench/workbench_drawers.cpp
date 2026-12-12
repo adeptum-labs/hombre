@@ -27,6 +27,21 @@ namespace hombre {
 
 using namespace workbench_detail;
 
+namespace {
+
+// The raised frame round an icon's image, as on 3.1: how far its lines sit
+// out from the image on either side and above and below it.
+constexpr i32 kCellGapX = 16;
+constexpr i32 kCellGapY = 12;
+constexpr i32 kDefaultDrawerWidth = 320;
+constexpr i32 kDefaultDrawerHeight = 160;
+// Tall enough for the title bar, both vertical arrows and a slider.
+constexpr i32 kCascadeY = 44;
+constexpr i32 kCascadeStep = 20;
+constexpr u32 kCascadeSlots = 7;
+
+}
+
 // --- drawer windows ------------------------------------------------------
 
 void Workbench::add_dir_icon(const DrawerWindow& drawer, const char* entry, bool is_dir) {

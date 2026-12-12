@@ -29,6 +29,8 @@ using namespace workbench_detail;
 
 namespace {
 
+constexpr char kWbStartupDrawer[] = "SYS:WBStartup";
+
 // struct WBStartup and struct WBArg (workbench/startup.h).
 constexpr u32 sm_Message = 0;
 constexpr u32 sm_Process = 20;

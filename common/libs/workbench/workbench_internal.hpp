@@ -43,25 +43,13 @@ using i16 = __INT16_TYPE__;
 
 namespace workbench_detail {
 
-inline constexpr char kLibraryName[] = "workbench.library";
-inline constexpr char kIdString[] = "workbench 60.0 (Hombre)\r\n";
-inline constexpr char kProcessName[] = "Workbench";
-inline constexpr char kBackdropName[] = "Workbench";
-inline constexpr char kRamDiskName[] = "Ram Disk";
-inline constexpr char kWbStartupDrawer[] = "SYS:WBStartup";
-inline constexpr char kBackdropFile[] = ".backdrop";
-// More than any list of left out icons needs.
-inline constexpr u32 kMaxBackdropBytes = 16384;
-
 // struct DiskObject (workbench/workbench.h): the Gadget comes first.
 inline constexpr u32 do_Gadget = 4;
 inline constexpr u32 do_Type = 48;
 inline constexpr u32 do_DefaultTool = 50;
-inline constexpr u32 do_ToolTypes = 54;
 inline constexpr u32 do_CurrentX = 58;
 inline constexpr u32 do_CurrentY = 62;
 inline constexpr u32 do_DrawerData = 66;
-inline constexpr u32 do_ToolWindow = 70;
 inline constexpr u32 do_StackSize = 74;
 inline constexpr u32 kNoIconPosition = 0x80000000;
 
@@ -74,142 +62,42 @@ inline constexpr u32 DDFLAGS_SHOWDEFAULT = 0;  // as the window it was opened fr
 inline constexpr u32 DDFLAGS_SHOWICONS = 1;
 inline constexpr u32 DDFLAGS_SHOWALL = 2;
 static_assert(DDFLAGS_SHOWDEFAULT == 0 && DDFLAGS_SHOWICONS == 1 && DDFLAGS_SHOWALL == 2);
-inline constexpr u32 kMinStack = 4096;
 
 // struct Image (intuition/intuition.h).
 inline constexpr u32 im_LeftEdge = 0;
 inline constexpr u32 im_TopEdge = 2;
 inline constexpr u32 im_Width = 4;
 inline constexpr u32 im_Height = 6;
-inline constexpr u32 im_Depth = 8;
-inline constexpr u32 im_ImageData = 10;
-inline constexpr u32 im_PlanePick = 14;
 inline constexpr u32 Image_SIZEOF = 20;
 
 // struct IntuiMessage classes and input codes intuition sends.
 inline constexpr u32 kIdcmpRefreshWindow = 0x00000004;
 inline constexpr u32 kIdcmpMenuPick = 0x00000100;
-inline constexpr u32 kMenuNull = 0xFFFF;
 
 // struct NewMenu (intuition/intuition.h) and its types and flags.
-inline constexpr u32 nm_Type = 0;
-inline constexpr u32 nm_Label = 2;
-inline constexpr u32 nm_CommKey = 6;
-inline constexpr u32 nm_Flags = 10;
-inline constexpr u32 nm_MutualExclude = 12;
-inline constexpr u32 nm_UserData = 16;
-inline constexpr u32 NewMenu_SIZEOF = 20;
-inline constexpr u8 NM_END = 0;
-inline constexpr u8 NM_TITLE = 1;
-inline constexpr u8 NM_ITEM = 2;
-inline constexpr u8 NM_SUB = 3;
-inline constexpr u16 NM_ITEMDISABLED = 0x0010;
-inline constexpr u16 CHECKIT = 0x0001;
-inline constexpr u16 MENUTOGGLE = 0x0008;
 inline constexpr u16 CHECKED = 0x0100;
 
 // struct Menu and struct MenuItem (intuition/intuition.h).
-inline constexpr u32 mu_NextMenu = 0;
-inline constexpr u32 mu_FirstItem = 18;
-inline constexpr u32 mi_NextItem = 0;
 inline constexpr u32 mi_Flags = 12;
-inline constexpr u32 mi_SubItem = 28;
 
-// The desktop's spacing: the right-hand column of volume icons, the label
-// rows under an image, and the grid Clean Up and the unplaced icons use.
-inline constexpr i32 kDiskMargin = 8;
-inline constexpr u32 kDiskLabelChars = 13;  // the widest label a disk column fits
-inline constexpr i32 kVolumeTop = 16;
-inline constexpr i32 kLabelBaseline = 10;  // from the bottom of the image to a topaz label's
-                                           // baseline
-inline constexpr i32 kTopazBaseline = 6;   // the built-in font's rows above its baseline
-inline constexpr i32 kLabelGap = kLabelBaseline - kTopazBaseline;  // blank rows above a label
-
-// The struct IPrefs passes over for the icon and the system font: the
-// TextAttr and TextFont it opened, the draw mode and pens to draw text
-// with, and a TextAttr and name the struct keeps.
-inline constexpr u32 fc_TextFont = 4;
-inline constexpr u32 fc_DrawMode = 8;
-inline constexpr u32 fc_FrontPen = 10;
-inline constexpr u32 fc_BackPen = 11;
 // The raised frame round an icon's image, as on 3.1: how far its lines sit
 // out from the image on either side and above and below it.
 inline constexpr i32 kFrameOutX = 3;
 inline constexpr i32 kFrameOutY = 3;
 inline constexpr u32 kFrameShinePen = 2;
 inline constexpr u32 kFrameShadowPen = 1;
-inline constexpr i32 kIconGapX = 16;
-inline constexpr i32 kIconGapY = 12;
-inline constexpr i32 kCellGapX = 16;
-inline constexpr i32 kCellGapY = 12;
 inline constexpr i32 kGridMarginX = 8;
 inline constexpr i32 kGridMarginY = 8;
-inline constexpr i32 kDefaultDrawerWidth = 320;
-inline constexpr i32 kDefaultDrawerHeight = 160;
 inline constexpr u32 kMinDrawerWidth = 90;
 // Tall enough for the title bar, both vertical arrows and a slider.
 inline constexpr u32 kMinDrawerHeight = 56;
 inline constexpr i32 kCascadeX = 40;
-inline constexpr i32 kCascadeY = 44;
-inline constexpr i32 kCascadeStep = 20;
-inline constexpr u32 kCascadeSlots = 7;
 inline constexpr u32 kMaxWindowTitle = 64;
 inline constexpr u32 kClipBytes = ndk::Region_SIZEOF + ndk::RegionRectangle_SIZEOF;
-// The WA_Zoom tag and the end of the list, then the four WORDs of the box it
-// points to.
-inline constexpr u32 kZoomTagBytes = 2 * ndk::ti_SIZEOF + 8;
 
-// The scroll gadgets in the borders WFLG_SIZEBRIGHT and WFLG_SIZEBBOTTOM
-// make (14 pixels on the right and at the bottom), around the size gadget
-// in the corner. Their boxes follow the window's size: a RELRIGHT edge
-// counts from the right edge, a RELWIDTH size from the window's width.
-// A slider's thickness is set when it is made, from the screen's aspect.
-struct ScrollGadgetSpec {
-    u16 id;
-    i16 left;
-    i16 top;
-    i16 width;
-    i16 height;
-    u16 flags;
-    u16 activation;
-    u8 arrow;  // the chrome::Arrow image, kNoArrow for a slider
-};
-inline constexpr u8 kNoArrow = 0xFF;
-inline constexpr u16 kArrowFlags = ndk::GFLG_RELRIGHT | ndk::GFLG_RELBOTTOM | ndk::GFLG_GADGIMAGE |
-                                   ndk::GFLG_GADGHIMAGE;
-inline constexpr u16 kSliderActivation =
-    ndk::GACT_RELVERIFY | ndk::GACT_IMMEDIATE | ndk::GACT_FOLLOWMOUSE;
-inline constexpr u16 kArrowActivation = ndk::GACT_RELVERIFY | ndk::GACT_IMMEDIATE;
-inline constexpr u8 kUp = static_cast<u8>(chrome::Arrow::Up);
-inline constexpr u8 kDown = static_cast<u8>(chrome::Arrow::Down);
-inline constexpr u8 kLeft = static_cast<u8>(chrome::Arrow::Left);
-inline constexpr u8 kRight = static_cast<u8>(chrome::Arrow::Right);
-// The sliders come first, so their PropInfos and knobs pair with the
-// first two gadgets.
-inline constexpr ScrollGadgetSpec kScrollSpecs[Workbench::kScrollGadgets] = {
-    {Workbench::kScrollVert, -12, 16, 12, -50, ndk::GFLG_RELRIGHT | ndk::GFLG_RELHEIGHT,
-     kSliderActivation | ndk::GACT_RIGHTBORDER, kNoArrow},
-    {Workbench::kScrollHoriz, 3, -12, -45, 12, ndk::GFLG_RELBOTTOM | ndk::GFLG_RELWIDTH,
-     kSliderActivation | ndk::GACT_BOTTOMBORDER, kNoArrow},
-    {Workbench::kScrollUp, -13, -33, 14, 10, kArrowFlags,
-     kArrowActivation | ndk::GACT_RIGHTBORDER, kUp},
-    {Workbench::kScrollDown, -13, -23, 14, 10, kArrowFlags,
-     kArrowActivation | ndk::GACT_RIGHTBORDER, kDown},
-    {Workbench::kScrollLeft, -41, -13, 14, 14, kArrowFlags,
-     kArrowActivation | ndk::GACT_BOTTOMBORDER, kLeft},
-    {Workbench::kScrollRight, -27, -13, 14, 14, kArrowFlags,
-     kArrowActivation | ndk::GACT_BOTTOMBORDER, kRight},
-};
 // The room for a slider across its border: twelve pixels in each, a
 // pixel clear of each edge.
-inline constexpr i32 kVertSliderRoom = 12;
-inline constexpr i32 kHorizSliderRoom = 12;
-inline constexpr i32 kMinSlider = 4;
 inline constexpr u32 kSliders = 2;
-inline constexpr u16 kVertSliderFlags = ndk::AUTOKNOB | ndk::FREEVERT | ndk::PROPBORDERLESS |
-                                        ndk::PROPNEWLOOK;
-inline constexpr u16 kHorizSliderFlags = ndk::AUTOKNOB | ndk::FREEHORIZ | ndk::PROPBORDERLESS |
-                                         ndk::PROPNEWLOOK;
 inline constexpr u32 kPropInfoAt = Workbench::kScrollGadgets * ndk::Gadget_SIZEOF;
 inline constexpr u32 kKnobAt = kPropInfoAt + kSliders * ndk::PropInfo_SIZEOF;
 inline constexpr u32 kScrollBlockBytes = kKnobAt + kSliders * Image_SIZEOF;
@@ -219,8 +107,6 @@ inline constexpr u32 kScrollBlockBytes = kKnobAt + kSliders * Image_SIZEOF;
 // look of the screen has it and never more than a word of image data. A
 // window with fewer than kGaugeMinHeight rows for it shows none.
 inline constexpr i32 kGaugeInset = 2;
-inline constexpr u32 kGaugeRowBytes = 2;
-inline constexpr i32 kGaugeMinHeight = 6;
 static_assert(chrome::fuel_gauge_width(chrome::Style::Classic) <= 16 &&
               chrome::fuel_gauge_width(chrome::Style::Modern) <= 16);
 
@@ -449,13 +335,6 @@ inline Rect inner_area(const Workbench::DrawerWindow& w) {
                 w.inner_top + w.inner_height - 1};
 }
 
-inline void cover(Rect& area, i32 x0, i32 y0, i32 x1, i32 y1) {
-    area.x0 = std::min(area.x0, x0);
-    area.y0 = std::min(area.y0, y0);
-    area.x1 = std::max(area.x1, x1);
-    area.y1 = std::max(area.y1, y1);
-}
-
 }
 
 struct WorkbenchNatives {
@@ -510,37 +389,5 @@ struct WorkbenchNatives {
 
     static void wb_info(void*, Machine& m) { native::set_result(m, 0); }
 };
-
-// workbench's gated functions.
-constexpr FunctionDef kStartWorkbench{workbench_lvo::StartWorkbench, "StartWorkbench",
-                                      WorkbenchNatives::start_workbench, 2, {Reg::D0, Reg::D1},
-                                      false, 0, false};
-constexpr FunctionDef kUpdateWorkbench{workbench_lvo::UpdateWorkbench, "UpdateWorkbench",
-                                       WorkbenchNatives::update_workbench, 3,
-                                       {Reg::A0, Reg::A1, Reg::D0}, false, 0, false};
-constexpr FunctionDef kAddAppWindowA{workbench_lvo::AddAppWindowA, "AddAppWindowA",
-                                     WorkbenchNatives::add_app_window, 5,
-                                     {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2}, false, 0,
-                                     false};
-constexpr FunctionDef kRemoveAppWindow{workbench_lvo::RemoveAppWindow, "RemoveAppWindow",
-                                       WorkbenchNatives::remove_app_window, 1, {Reg::A0}, false,
-                                       0, true};
-constexpr FunctionDef kAddAppIconA{workbench_lvo::AddAppIconA, "AddAppIconA",
-                                   WorkbenchNatives::add_app_icon, 7,
-                                   {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2, Reg::A3, Reg::A4},
-                                   false, 0, false};
-constexpr FunctionDef kRemoveAppIcon{workbench_lvo::RemoveAppIcon, "RemoveAppIcon",
-                                     WorkbenchNatives::remove_app_icon, 1, {Reg::A0}, false, 0,
-                                     true};
-constexpr FunctionDef kAddAppMenuItemA{workbench_lvo::AddAppMenuItemA, "AddAppMenuItemA",
-                                       WorkbenchNatives::add_app_menu_item, 5,
-                                       {Reg::D0, Reg::D1, Reg::A0, Reg::A1, Reg::A2}, false, 0,
-                                       false};
-constexpr FunctionDef kRemoveAppMenuItem{workbench_lvo::RemoveAppMenuItem, "RemoveAppMenuItem",
-                                         WorkbenchNatives::remove_app_menu_item, 1, {Reg::A0},
-                                         false, 0, true};
-constexpr FunctionDef kWBConfig{workbench_lvo::WBConfig, "WBConfig",
-                                WorkbenchNatives::wb_config, 2, {Reg::D0, Reg::D1}, false, 0,
-                                false};
 
 }
