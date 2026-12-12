@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "libs/battclock_resource.hpp"
+#include "libs/battclock_resource/battclock_resource.hpp"
 #include "libs/dos.hpp"
 #include "libs/exec.hpp"
 #include "libs/icon.hpp"

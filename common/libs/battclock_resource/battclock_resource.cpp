@@ -21,8 +21,8 @@
  * Contact: info@adeptum.se
  */
 
+#include "../version.hpp"
 #include "battclock_resource.hpp"
-#include "version.hpp"
 
 namespace hombre {
 

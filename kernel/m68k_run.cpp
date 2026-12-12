@@ -36,7 +36,7 @@
 #include "../common/hardware/rom_image.hpp"
 #include "../common/idle_pace.hpp"
 #include "../common/libs/audio_device.hpp"
-#include "../common/libs/battclock_resource.hpp"
+#include "../common/libs/battclock_resource/battclock_resource.hpp"
 #include "../common/libs/clicktab.hpp"
 #include "../common/libs/cybergraphics.hpp"
 #include "../common/libs/display_modes.hpp"

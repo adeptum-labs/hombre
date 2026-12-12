@@ -23,9 +23,10 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "battclock_resource_lvo.hpp"
 
 // battclock.resource written in C++: the battery-backed clock chip, which
 // the PC's real-time clock stands in for. The clock reads 0 until the
@@ -35,15 +36,6 @@
 // chip's registers themselves.
 
 namespace hombre {
-
-namespace battclock_lvo {
-constexpr u32 ResetBattClock = 6;
-constexpr u32 ReadBattClock = 12;
-constexpr u32 WriteBattClock = 18;
-constexpr u32 Private1 = 24;
-constexpr u32 Private2 = 30;
-constexpr u32 Last = 30;
-}
 
 class BattClockResource {
 public:
