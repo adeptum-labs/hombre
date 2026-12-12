@@ -182,7 +182,7 @@ constinit bool break_wanted_ = false;
 
 // The transfer a SEND_BEGIN opened: what it brings and how much has
 // arrived. Only the tick touches these. The buffer is made once by
-// devlink_poll_normal, above the kernel window, and published to the tick
+// devlink_poll_normal, outside the kernel window, and published to the tick
 // with a release store.
 constinit u8* transfer_ = nullptr;
 constinit bool transfer_open_ = false;
@@ -1083,11 +1083,12 @@ void step_crc() {
     }
 }
 
-// Makes the transfer buffer the first time the link is on: 12 MiB at a
-// 64 MiB boundary, so it lies above the kernel window. A failure leaves it
-// missing, and SEND_BEGIN answers "not ready" until a later poll succeeds.
+// Makes the transfer buffer the first time the link is on: 12 MiB of the
+// allocator's pages, which never lie in the kernel window, as a loader
+// claims all of it. A failure leaves it missing, and SEND_BEGIN answers
+// "not ready" until a later poll succeeds.
 void make_transfer() {
-    const u64 phys = pages_->alloc_pages_aligned(devlink::kTransferMax / kPageBytes, 16384);
+    const u64 phys = pages_->alloc_pages(devlink::kTransferMax / kPageBytes);
     if (phys == 0) {
         return;
     }
