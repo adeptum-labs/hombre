@@ -29,6 +29,23 @@ using namespace graphics_detail;
 
 namespace {
 
+// What GfxBase says of the video standard: its DisplayFlags, the size of a
+// normal display in lines and hires pixels, and a line's length in
+// microseconds times 256.
+constexpr u32 kMaxFonts = 1024;
+constexpr i32 kExactFontMatch = 32767;  // MAXFONTMATCHWEIGHT
+constexpr u32 kMaxTextChars = 65536;
+
+// graphics' gated functions.
+constexpr FunctionDef kOpenFont{graphics_lvo::OpenFont, "OpenFont", GraphicsNatives::open_font, 1,
+                                {Reg::A0}, false, 0, true};
+constexpr FunctionDef kCloseFont{graphics_lvo::CloseFont, "CloseFont",
+                                 GraphicsNatives::close_font, 1, {Reg::A1}, false, 0, true};
+constexpr FunctionDef kSetFont{graphics_lvo::SetFont, "SetFont", GraphicsNatives::set_font, 2,
+                               {Reg::A1, Reg::A0}, false, 0, true};
+constexpr FunctionDef kText{graphics_lvo::Text, "Text", GraphicsNatives::text, 3,
+                            {Reg::A1, Reg::A0, Reg::D0}, false, 0, true};
+
 // struct TextFontExtension (graphics/text.h), which ExtendFont hangs on a
 // font's tf_Extension.
 constexpr u32 kTfeMatchWord = 0;

@@ -29,6 +29,23 @@ using namespace graphics_detail;
 
 namespace {
 
+// graphics' gated functions.
+constexpr FunctionDef kAllocBitMap{graphics_lvo::AllocBitMap, "AllocBitMap",
+                                   GraphicsNatives::alloc_bitmap, 5,
+                                   {Reg::D0, Reg::D1, Reg::D2, Reg::D3, Reg::A0}, false, 0,
+                                   false};
+constexpr FunctionDef kFreeBitMap{graphics_lvo::FreeBitMap, "FreeBitMap",
+                                  GraphicsNatives::free_bitmap, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kChangeVPBitMap{graphics_lvo::ChangeVPBitMap, "ChangeVPBitMap",
+                                      GraphicsNatives::change_vp_bitmap, 3,
+                                      {Reg::A0, Reg::A1, Reg::A2}, false, 0, false};
+constexpr FunctionDef kAllocDBufInfo{graphics_lvo::AllocDBufInfo, "AllocDBufInfo",
+                                     GraphicsNatives::alloc_dbuf_info, 1, {Reg::A0}, false, 0,
+                                     false};
+constexpr FunctionDef kFreeDBufInfo{graphics_lvo::FreeDBufInfo, "FreeDBufInfo",
+                                    GraphicsNatives::free_dbuf_info, 1, {Reg::A1}, false, 0,
+                                    true};
+
 // BitMap flags (graphics/gfx.h) and the CyberGraphX pixel formats a
 // BMF_SPECIALFMT AllocBitMap names in its top byte (cybergraphx).
 constexpr u32 kBmfStandard = 1u << 3;

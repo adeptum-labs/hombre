@@ -29,6 +29,36 @@ using namespace graphics_detail;
 
 namespace {
 
+// The system's copper list: the display shows the front screen while
+// COP1LC points at it, without running it. As on an Amiga it points the
+// sprites at a blank one and ends by jumping to the list COP2LC names,
+// which is the end that follows it while the system draws. A program that
+// turns interrupts off, so that nothing writes COP2LC again, can put a
+// list of its own there and keep COP1LC at the system's. The two zero
+// words after the end are the blank sprite.
+constexpr u32 kSpritePointerWords = 2 * CustomChips::kSprites;
+constexpr u32 kJumpOffset = kSpritePointerWords * 4;
+constexpr u32 kViewListOffset = kJumpOffset + 4;
+constexpr u32 kBlankSpriteOffset = kViewListOffset + 4;
+constexpr u32 kCopperListBytes = kBlankSpriteOffset + 4;
+constexpr u16 kJumpToViewList[] = {0x008A, 0x0000, 0xFFFF, 0xFFFE, 0x0000, 0x0000};
+// What GfxBase says of the video standard: its DisplayFlags, the size of a
+// normal display in lines and hires pixels, and a line's length in
+// microseconds times 256.
+constexpr u32 gb_DisplayFlags = 206;
+constexpr u32 gb_NormalDisplayRows = 216;
+constexpr u32 gb_NormalDisplayColumns = 218;
+constexpr u32 gb_MicrosPerLine = 232;
+constexpr u32 kDisplayNtsc = 0x01;
+constexpr u32 kDisplayPal = 0x04;
+constexpr u32 kDisplayReallyPal = 0x10;
+
+// graphics' gated functions.
+constexpr FunctionDef kOwnBlitter{graphics_lvo::OwnBlitter, "OwnBlitter",
+                                  GraphicsNatives::own_blitter, 0, {}, false, 0, true};
+constexpr FunctionDef kDisownBlitter{graphics_lvo::DisownBlitter, "DisownBlitter",
+                                     GraphicsNatives::disown_blitter, 0, {}, false, 0, true};
+
 constexpr char kGraphicsName[] = "graphics.library";
 constexpr char kTopazName[] = "topaz.font";
 // struct GfxBase (graphics/gfxbase.h): its size as of V40, the list of the

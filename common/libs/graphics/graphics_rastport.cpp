@@ -29,6 +29,30 @@ using namespace graphics_detail;
 
 namespace {
 
+// graphics' gated functions.
+constexpr FunctionDef kInitRastPort{graphics_lvo::InitRastPort, "InitRastPort",
+                                    GraphicsNatives::init_rastport, 1, {Reg::A1}, false, 0, true};
+constexpr FunctionDef kSetAPen{graphics_lvo::SetAPen, "SetAPen", GraphicsNatives::set_apen, 2,
+                               {Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kSetBPen{graphics_lvo::SetBPen, "SetBPen", GraphicsNatives::set_bpen, 2,
+                               {Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kSetDrMd{graphics_lvo::SetDrMd, "SetDrMd", GraphicsNatives::set_drmd, 2,
+                               {Reg::A1, Reg::D0}, false, 0, true};
+constexpr FunctionDef kMove{graphics_lvo::Move, "Move", GraphicsNatives::move, 3,
+                            {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
+constexpr FunctionDef kRectFill{graphics_lvo::RectFill, "RectFill", GraphicsNatives::rect_fill, 5,
+                                {Reg::A1, Reg::D0, Reg::D1, Reg::D2, Reg::D3}, false, 0, true};
+constexpr FunctionDef kDraw{graphics_lvo::Draw, "Draw", GraphicsNatives::draw, 3,
+                            {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
+constexpr FunctionDef kScrollRaster{graphics_lvo::ScrollRaster, "ScrollRaster",
+                                    GraphicsNatives::scroll_raster, 7,
+                                    {Reg::A1, Reg::D0, Reg::D1, Reg::D2, Reg::D3, Reg::D4,
+                                     Reg::D5},
+                                    false, 0, true};
+constexpr FunctionDef kSetSoftStyle{graphics_lvo::SetSoftStyle, "SetSoftStyle",
+                                    GraphicsNatives::set_soft_style, 3,
+                                    {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
+
 // Reads or writes a width by height block of pens, one byte a pen, rows
 // modulo bytes apart, at x, y of the RastPort. Pixels outside the bitmap or
 // its clip are skipped; read ones there are left as they are in the array.

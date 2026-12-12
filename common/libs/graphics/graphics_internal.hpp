@@ -56,28 +56,12 @@ namespace graphics_detail {
 // turns interrupts off, so that nothing writes COP2LC again, can put a
 // list of its own there and keep COP1LC at the system's. The two zero
 // words after the end are the blank sprite.
-inline constexpr u32 kSpritePointerWords = 2 * CustomChips::kSprites;
-inline constexpr u32 kJumpOffset = kSpritePointerWords * 4;
-inline constexpr u32 kViewListOffset = kJumpOffset + 4;
-inline constexpr u32 kBlankSpriteOffset = kViewListOffset + 4;
-inline constexpr u32 kCopperListBytes = kBlankSpriteOffset + 4;
-inline constexpr u16 kJumpToViewList[] = {0x008A, 0x0000, 0xFFFF, 0xFFFE, 0x0000, 0x0000};
 inline constexpr u32 gb_TextFonts = 140;
 inline constexpr u32 gb_DefaultFont = 154;
 // What GfxBase says of the video standard: its DisplayFlags, the size of a
 // normal display in lines and hires pixels, and a line's length in
 // microseconds times 256.
-inline constexpr u32 gb_DisplayFlags = 206;
-inline constexpr u32 gb_NormalDisplayRows = 216;
-inline constexpr u32 gb_NormalDisplayColumns = 218;
-inline constexpr u32 gb_MicrosPerLine = 232;
-inline constexpr u32 kDisplayNtsc = 0x01;
-inline constexpr u32 kDisplayPal = 0x04;
-inline constexpr u32 kDisplayReallyPal = 0x10;
 inline constexpr u32 kNtFont = 12;
-inline constexpr u32 kMaxFonts = 1024;
-inline constexpr i32 kExactFontMatch = 32767;  // MAXFONTMATCHWEIGHT
-inline constexpr u32 kMaxTextChars = 65536;
 
 // The BitMap, the clip and the origin of a RastPort's drawing.
 using View = raster::RastPortView;
@@ -320,8 +304,6 @@ struct GraphicsNatives {
     static void clip_blit(void* ctx, Machine& m);
 
     static void set_rgb4(void* ctx, Machine& m);
-
-
 
     // --- regions -------------------------------------------------------------
 
@@ -590,84 +572,11 @@ struct GraphicsNatives {
     static void set_rgb32_cm(void* ctx, Machine& m);
 };
 
-// graphics' gated functions.
-inline constexpr FunctionDef kAllocBitMap{graphics_lvo::AllocBitMap, "AllocBitMap",
-                                          GraphicsNatives::alloc_bitmap, 5,
-                                          {Reg::D0, Reg::D1, Reg::D2, Reg::D3, Reg::A0}, false, 0,
-                                          false};
-inline constexpr FunctionDef kFreeBitMap{graphics_lvo::FreeBitMap, "FreeBitMap",
-                                         GraphicsNatives::free_bitmap, 1, {Reg::A0}, false, 0,
-                                         true};
-inline constexpr FunctionDef kChangeVPBitMap{graphics_lvo::ChangeVPBitMap, "ChangeVPBitMap",
-                                             GraphicsNatives::change_vp_bitmap, 3,
-                                             {Reg::A0, Reg::A1, Reg::A2}, false, 0, false};
-inline constexpr FunctionDef kAllocDBufInfo{graphics_lvo::AllocDBufInfo, "AllocDBufInfo",
-                                            GraphicsNatives::alloc_dbuf_info, 1, {Reg::A0}, false,
-                                            0, false};
-inline constexpr FunctionDef kFreeDBufInfo{graphics_lvo::FreeDBufInfo, "FreeDBufInfo",
-                                           GraphicsNatives::free_dbuf_info, 1, {Reg::A1}, false, 0,
-                                           true};
-inline constexpr FunctionDef kOpenFont{graphics_lvo::OpenFont, "OpenFont",
-                                       GraphicsNatives::open_font, 1, {Reg::A0}, false, 0, true};
-inline constexpr FunctionDef kCloseFont{graphics_lvo::CloseFont, "CloseFont",
-                                        GraphicsNatives::close_font, 1, {Reg::A1}, false, 0, true};
-inline constexpr FunctionDef kInitRastPort{graphics_lvo::InitRastPort, "InitRastPort",
-                                           GraphicsNatives::init_rastport, 1, {Reg::A1}, false, 0,
-                                           true};
-inline constexpr FunctionDef kSetAPen{graphics_lvo::SetAPen, "SetAPen", GraphicsNatives::set_apen,
-                                      2, {Reg::A1, Reg::D0}, false, 0, true};
-inline constexpr FunctionDef kSetBPen{graphics_lvo::SetBPen, "SetBPen", GraphicsNatives::set_bpen,
-                                      2, {Reg::A1, Reg::D0}, false, 0, true};
-inline constexpr FunctionDef kSetDrMd{graphics_lvo::SetDrMd, "SetDrMd", GraphicsNatives::set_drmd,
-                                      2, {Reg::A1, Reg::D0}, false, 0, true};
-inline constexpr FunctionDef kMove{graphics_lvo::Move, "Move", GraphicsNatives::move, 3,
-                                   {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
-inline constexpr FunctionDef kRectFill{graphics_lvo::RectFill, "RectFill",
-                                       GraphicsNatives::rect_fill, 5,
-                                       {Reg::A1, Reg::D0, Reg::D1, Reg::D2, Reg::D3}, false, 0,
-                                       true};
-inline constexpr FunctionDef kDraw{graphics_lvo::Draw, "Draw", GraphicsNatives::draw, 3,
-                                   {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
-inline constexpr FunctionDef kScrollRaster{graphics_lvo::ScrollRaster, "ScrollRaster",
-                                           GraphicsNatives::scroll_raster, 7,
-                                           {Reg::A1, Reg::D0, Reg::D1, Reg::D2, Reg::D3, Reg::D4,
-                                            Reg::D5}, false, 0, true};
-inline constexpr FunctionDef kSetFont{graphics_lvo::SetFont, "SetFont", GraphicsNatives::set_font,
-                                      2, {Reg::A1, Reg::A0}, false, 0, true};
-inline constexpr FunctionDef kBltBitMap{graphics_lvo::BltBitMap, "BltBitMap",
-                                        GraphicsNatives::blt_bitmap, 11,
-                                        {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2, Reg::D3,
-                                         Reg::D4, Reg::D5, Reg::D6, Reg::D7, Reg::A2}, false, 0,
-                                        true};
-inline constexpr FunctionDef kBltBitMapRastPort{graphics_lvo::BltBitMapRastPort,
-                                                "BltBitMapRastPort",
-                                                GraphicsNatives::blt_bitmap_rastport, 9,
-                                                {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2,
-                                                 Reg::D3, Reg::D4, Reg::D5, Reg::D6}, false, 0,
-                                                true};
-inline constexpr FunctionDef kBltMaskBitMapRastPort{graphics_lvo::BltMaskBitMapRastPort,
-                                                    "BltMaskBitMapRastPort",
-                                                    GraphicsNatives::blt_mask_bitmap_rastport, 10,
-                                                    {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2,
-                                                     Reg::D3, Reg::D4, Reg::D5, Reg::D6, Reg::A2},
-                                                    false, 0, true};
-inline constexpr FunctionDef kCopySBitMap{graphics_lvo::CopySBitMap, "CopySBitMap",
-                                          GraphicsNatives::copy_sbitmap, 1, {Reg::A0}, false, 0,
-                                          true};
-inline constexpr FunctionDef kSyncSBitMap{graphics_lvo::SyncSBitMap, "SyncSBitMap",
-                                          GraphicsNatives::sync_sbitmap, 1, {Reg::A0}, false, 0,
-                                          true};
-inline constexpr FunctionDef kSetSoftStyle{graphics_lvo::SetSoftStyle, "SetSoftStyle",
-                                           GraphicsNatives::set_soft_style, 3,
-                                           {Reg::A1, Reg::D0, Reg::D1}, false, 0, true};
-inline constexpr FunctionDef kText{graphics_lvo::Text, "Text", GraphicsNatives::text, 3,
-                                   {Reg::A1, Reg::A0, Reg::D0}, false, 0, true};
-inline constexpr FunctionDef kOwnBlitter{graphics_lvo::OwnBlitter, "OwnBlitter",
-                                         GraphicsNatives::own_blitter, 0, {}, false, 0, true};
-inline constexpr FunctionDef kDisownBlitter{graphics_lvo::DisownBlitter, "DisownBlitter",
-                                            GraphicsNatives::disown_blitter, 0, {}, false, 0, true};
+namespace graphics_detail {
 
 // The slot of the vector at lvo, as make_native_library fills them.
 inline constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }
+
+}
 
 }

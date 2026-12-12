@@ -29,6 +29,29 @@ using namespace graphics_detail;
 
 namespace {
 
+// graphics' gated functions.
+constexpr FunctionDef kBltBitMap{graphics_lvo::BltBitMap, "BltBitMap",
+                                 GraphicsNatives::blt_bitmap, 11,
+                                 {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2, Reg::D3,
+                                  Reg::D4, Reg::D5, Reg::D6, Reg::D7, Reg::A2},
+                                 false, 0, true};
+constexpr FunctionDef kBltBitMapRastPort{graphics_lvo::BltBitMapRastPort,
+                                         "BltBitMapRastPort",
+                                         GraphicsNatives::blt_bitmap_rastport, 9,
+                                         {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2, Reg::D3,
+                                          Reg::D4, Reg::D5, Reg::D6},
+                                         false, 0, true};
+constexpr FunctionDef kBltMaskBitMapRastPort{graphics_lvo::BltMaskBitMapRastPort,
+                                             "BltMaskBitMapRastPort",
+                                             GraphicsNatives::blt_mask_bitmap_rastport, 10,
+                                             {Reg::A0, Reg::D0, Reg::D1, Reg::A1, Reg::D2,
+                                              Reg::D3, Reg::D4, Reg::D5, Reg::D6, Reg::A2},
+                                             false, 0, true};
+constexpr FunctionDef kCopySBitMap{graphics_lvo::CopySBitMap, "CopySBitMap",
+                                   GraphicsNatives::copy_sbitmap, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kSyncSBitMap{graphics_lvo::SyncSBitMap, "SyncSBitMap",
+                                   GraphicsNatives::sync_sbitmap, 1, {Reg::A0}, false, 0, true};
+
 // The bytes of one row of the one-plane mask BltMaskBitMapRastPort takes:
 // a planar source's own row, or the row of a bitmap as wide as a deep one.
 u32 mask_stride(const raster::Bitmap& src) {
