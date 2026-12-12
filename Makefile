@@ -138,9 +138,13 @@ IMAGE_BIOS_NOKERN := $(BUILD)/hombre-bios-nokernel.img
 KCXXEXTRA ?=
 KCXX      := g++
 KLD       := ld.bfd
+# Kernel code runs on stacks of 32 KiB (the interrupt stacks) and 64 KiB
+# (the boot stack, the tasks), with no guard page under the boot stack: a
+# function whose frame alone takes 24 KiB fails the build.
+KSTACKFLAGS := -Wframe-larger-than=24576
 KCXXFLAGS := -std=c++23 -O2 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector \
              -fno-pic -fno-pie -mno-red-zone -mcmodel=kernel -mno-sse -mno-mmx -nostdlib \
-             -Wall -Wextra -Werror -MMD -MP -I$(BUILD) $(KCXXEXTRA)
+             -Wall -Wextra -Werror $(KSTACKFLAGS) -MMD -MP -I$(BUILD) $(KCXXEXTRA)
 KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000
 # x86-64 patches run on their caller's stack in ring 0, where no FPU state
 # is saved.
