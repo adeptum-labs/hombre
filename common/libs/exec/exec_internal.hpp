@@ -100,14 +100,6 @@ inline void new_list(Bus& b, u32 list, u8 type) {
 
 // --- lists ---------------------------------------------------------------
 
-inline void add_head(Bus& b, u32 list, u32 node) {
-    const u32 head = b.r32(list + LH_HEAD);
-    b.w32(node + LN_SUCC, head);
-    b.w32(node + LN_PRED, list + LH_HEAD);
-    b.w32(head + LN_PRED, node);
-    b.w32(list + LH_HEAD, node);
-}
-
 inline void add_tail(Bus& b, u32 list, u32 node) {
     const u32 last = b.r32(list + LH_TAILPRED);
     b.w32(node + LN_SUCC, list + LH_TAIL);
@@ -121,27 +113,6 @@ inline void remove(Bus& b, u32 node) {
     const u32 pred = b.r32(node + LN_PRED);
     b.w32(pred + LN_SUCC, succ);
     b.w32(succ + LN_PRED, pred);
-}
-
-// Inserts node after pred; a null pred means at the head, the tail
-// sentinel as pred (its ln_Succ is null) at the tail.
-inline void insert(Bus& b, u32 list, u32 node, u32 pred) {
-    if (pred == 0) {
-        add_head(b, list, node);
-        return;
-    }
-    const u32 succ = b.r32(pred + LN_SUCC);
-    if (!b.ok()) {
-        return;
-    }
-    if (succ == 0) {
-        add_tail(b, list, node);
-        return;
-    }
-    b.w32(node + LN_SUCC, succ);
-    b.w32(node + LN_PRED, pred);
-    b.w32(succ + LN_PRED, node);
-    b.w32(pred + LN_SUCC, node);
 }
 
 inline void log_endless_list(u32 list) {

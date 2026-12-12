@@ -29,6 +29,35 @@ using namespace exec_detail;
 
 namespace {
 
+void add_head(Bus& b, u32 list, u32 node) {
+    const u32 head = b.r32(list + LH_HEAD);
+    b.w32(node + LN_SUCC, head);
+    b.w32(node + LN_PRED, list + LH_HEAD);
+    b.w32(head + LN_PRED, node);
+    b.w32(list + LH_HEAD, node);
+}
+
+// Inserts node after pred; a null pred means at the head, the tail
+// sentinel as pred (its ln_Succ is null) at the tail.
+void insert(Bus& b, u32 list, u32 node, u32 pred) {
+    if (pred == 0) {
+        add_head(b, list, node);
+        return;
+    }
+    const u32 succ = b.r32(pred + LN_SUCC);
+    if (!b.ok()) {
+        return;
+    }
+    if (succ == 0) {
+        add_tail(b, list, node);
+        return;
+    }
+    b.w32(node + LN_SUCC, succ);
+    b.w32(node + LN_PRED, pred);
+    b.w32(succ + LN_PRED, node);
+    b.w32(pred + LN_SUCC, node);
+}
+
 constexpr u32 kLowestFree = 0x408;  // past the Jit's Halt and Returned stubs
 // exec's vector table spans every negative d16(A6) displacement, so a call
 // to any vector exec does not implement reaches the unimplemented native.
