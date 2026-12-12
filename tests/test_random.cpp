@@ -207,6 +207,33 @@ void counts_events() {
     CHECK_EQ(random::status().reseeds, reseeds);
 }
 
+// Events of a source that earns nothing never complete another's bit.
+void credits_only_the_sources_that_earn_it() {
+    random::reset();
+    random::install(fake_hooks());
+    for (u32 i = 0; i < 63; ++i) {
+        random::add_event(random::Source::Network, i);
+    }
+    random::add_event(random::Source::Input, 99);
+    CHECK_EQ(random::status().pool_credit, 0u);
+
+    // Each source counts its own: 32 keys and 32 disk reads are no bit yet.
+    for (u32 i = 0; i < 32; ++i) {
+        random::add_event(random::Source::Disk, i);
+    }
+    CHECK_EQ(random::status().pool_credit, 0u);
+    for (u32 i = 0; i < 63; ++i) {
+        random::add_event(random::Source::Input, i);
+    }
+    const random::Status status = random::status();
+    CHECK_EQ(status.pool_credit, u64{random::kCreditPerBit});
+    CHECK_EQ(status.credit_by_source[static_cast<u32>(random::Source::Input)],
+             u64{random::kCreditPerBit});
+    CHECK_EQ(status.credit_by_source[static_cast<u32>(random::Source::Disk)], 0u);
+    CHECK_EQ(status.credit_by_source[static_cast<u32>(random::Source::Network)], 0u);
+    CHECK_EQ(irq_depth, 0u);
+}
+
 void draws_without_bias() {
     random::reset();
     random::install(fake_hooks());
@@ -238,6 +265,7 @@ int main() {
     says_when_it_is_seeded();
     reseeds_in_large_steps_only();
     counts_events();
+    credits_only_the_sources_that_earn_it();
     draws_without_bias();
     return check::finish("test_random");
 }

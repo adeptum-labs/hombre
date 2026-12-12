@@ -69,8 +69,8 @@ void add(Source source, const void* data, usize bytes, u64 credit);
 
 // An event's time and value, from any context: an interrupt, a key, a
 // mouse move, a disk transfer or a frame. Kept per CPU, without the lock,
-// and passed on every 64 events with a credit of one bit; none for frames
-// off the network, whose times the sender chooses.
+// and passed on in batches: every 64 events of one source earn a bit, and
+// frames off the network, whose times the sender chooses, earn none.
 void add_event(Source source, u64 value);
 
 // Hashes the pool into the key now. Boot does so once it has collected.

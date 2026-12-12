@@ -31,10 +31,16 @@ namespace hombre::random {
 namespace {
 
 // A CPU's events, mixed into four words and passed on in a batch.
+constexpr u32 kSources = static_cast<u32>(Source::Count);
+
+// A CPU's events, mixed into four words and passed on in a batch. Each
+// source that earns credit counts its own events, so that events of one
+// that earns none never complete another's bit.
 struct EventPool {
     u64 v[4];
-    u32 count;
-    u32 pending_credit;
+    u32 count;                      // every event since the last pass
+    u32 earned[kSources];           // creditable events towards a bit
+    u32 pending_credit[kSources];   // bits earned, in 64ths, not passed on
     bool pending;
 };
 
@@ -54,7 +60,7 @@ constinit crypto::Csprng generator{};
 constinit bool initialised = false;
 constinit u64 last_reseed_us = 0;
 constinit u64 events = 0;
-constinit u64 credit_by_source[static_cast<u32>(Source::Count)]{};
+constinit u64 credit_by_source[kSources]{};
 constinit EventPool event_pools[kEventCpus]{};
 
 struct Held {
@@ -187,23 +193,29 @@ void add_event(Source source, u64 value) {
     sip_round(pool.v);
     ++pool.count;
     __atomic_add_fetch(&events, 1, __ATOMIC_RELAXED);
+    const u32 index = static_cast<u32>(source);
+    // What comes off the network is timed by whoever sends it: it is mixed
+    // in but earns nothing.
+    if (source != Source::Network && index < kSources &&
+        ++pool.earned[index] >= kEventsPerBit) {
+        pool.earned[index] = 0;
+        pool.pending_credit[index] += kCreditPerBit;
+        pool.pending = true;
+    }
     if (pool.count >= kEventsPerBit) {
-        pool.count = 0;
-        // What comes off the network is timed by whoever sends it: it is
-        // mixed in but credited nothing.
-        pool.pending_credit += source == Source::Network ? 0 : kCreditPerBit;
         pool.pending = true;
     }
     // Passed on only when the lock is free: an event never waits.
     if (pool.pending && try_lock()) {
         ensure_initialised();
-        const u8 tag = static_cast<u8>(source);
-        generator.absorb(&tag, 1, 0);
-        generator.absorb(pool.v, sizeof pool.v, pool.pending_credit);
-        if (source < Source::Count) {
-            credit_by_source[static_cast<u32>(source)] += pool.pending_credit;
+        u64 credit = 0;
+        for (u32 i = 0; i < kSources; ++i) {
+            credit += pool.pending_credit[i];
+            credit_by_source[i] += pool.pending_credit[i];
+            pool.pending_credit[i] = 0;
         }
-        pool.pending_credit = 0;
+        generator.absorb(pool.v, sizeof pool.v, credit);
+        pool.count = 0;
         pool.pending = false;
         // The pool goes on from a state the generator's pool now holds; a
         // round makes the next batch's words new.
