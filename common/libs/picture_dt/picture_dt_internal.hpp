@@ -49,131 +49,38 @@ namespace picture_dt_detail {
 // Attributes (datatypes/datatypesclass.h, datatypes/pictureclass.h).
 inline constexpr u32 DTA_Dummy = 0x80001000;
 inline constexpr u32 DTA_TopVert = DTA_Dummy + 11;
-inline constexpr u32 DTA_VisibleVert = DTA_Dummy + 12;
-inline constexpr u32 DTA_TotalVert = DTA_Dummy + 13;
 inline constexpr u32 DTA_TopHoriz = DTA_Dummy + 15;
-inline constexpr u32 DTA_VisibleHoriz = DTA_Dummy + 16;
-inline constexpr u32 DTA_TotalHoriz = DTA_Dummy + 17;
-inline constexpr u32 DTA_Title = DTA_Dummy + 20;
-inline constexpr u32 DTA_Methods = DTA_Dummy + 24;
 inline constexpr u32 DTA_Busy = DTA_Dummy + 28;
-inline constexpr u32 DTA_ErrorLevel = DTA_Dummy + 32;
-inline constexpr u32 DTA_ErrorNumber = DTA_Dummy + 33;
 inline constexpr u32 DTA_Domain = DTA_Dummy + 104;
 inline constexpr u32 DTA_ObjName = DTA_Dummy + 109;
 inline constexpr u32 DTA_FrameInfo = DTA_Dummy + 116;
 inline constexpr u32 DTA_SelectDomain = DTA_Dummy + 121;
-inline constexpr u32 DTA_NominalVert = DTA_Dummy + 124;
-inline constexpr u32 DTA_NominalHoriz = DTA_Dummy + 125;
 
-inline constexpr u32 PDTA_ModeID = DTA_Dummy + 200;
-inline constexpr u32 PDTA_BitMapHeader = DTA_Dummy + 201;
-inline constexpr u32 PDTA_BitMap = DTA_Dummy + 202;
-inline constexpr u32 PDTA_ColorRegisters = DTA_Dummy + 203;
-inline constexpr u32 PDTA_CRegs = DTA_Dummy + 204;
-inline constexpr u32 PDTA_GRegs = DTA_Dummy + 205;
-inline constexpr u32 PDTA_ColorTable = DTA_Dummy + 206;
-inline constexpr u32 PDTA_ColorTable2 = DTA_Dummy + 207;
-inline constexpr u32 PDTA_Allocated = DTA_Dummy + 208;
-inline constexpr u32 PDTA_NumColors = DTA_Dummy + 209;
-inline constexpr u32 PDTA_NumAlloc = DTA_Dummy + 210;
-inline constexpr u32 PDTA_Remap = DTA_Dummy + 211;
-inline constexpr u32 PDTA_Screen = DTA_Dummy + 212;
-inline constexpr u32 PDTA_FreeSourceBitMap = DTA_Dummy + 213;
-inline constexpr u32 PDTA_Grab = DTA_Dummy + 214;
-inline constexpr u32 PDTA_DestBitMap = DTA_Dummy + 215;
-inline constexpr u32 PDTA_ClassBitMap = DTA_Dummy + 216;
-inline constexpr u32 PDTA_NumSparse = DTA_Dummy + 217;
-inline constexpr u32 PDTA_SparseTable = DTA_Dummy + 218;
-inline constexpr u32 PDTA_SourceMode = DTA_Dummy + 250;
-inline constexpr u32 PDTA_DestMode = DTA_Dummy + 251;
-inline constexpr u32 PDTA_UseFriendBitMap = DTA_Dummy + 255;
-inline constexpr u32 PDTA_AlphaChannel = DTA_Dummy + 256;
-inline constexpr u32 PDTA_MaskPlane = DTA_Dummy + 258;
-inline constexpr u32 PDTA_ObtainPixelBuffer = DTA_Dummy + 260;
-inline constexpr u32 PDTA_SubClassRendersAll = DTA_Dummy + 261;
 inline constexpr u32 OBP_Precision = 0x84000000;
 
 // The interface modes of PDTA_SourceMode and PDTA_DestMode, and the formats
 // and masking kinds of the V43 pixel array messages.
-inline constexpr u32 PMODE_V42 = 0;
 inline constexpr u32 PMODE_V43 = 1;
-inline constexpr u32 PBPAFMT_RGB = 0;
-inline constexpr u32 PBPAFMT_RGBA = 1;
-inline constexpr u32 PBPAFMT_ARGB = 2;
 inline constexpr u32 PBPAFMT_LUT8 = 3;
 inline constexpr u32 PBPAFMT_GREY8 = 4;
 inline constexpr u32 mskHasTransparentColor = 2;
 inline constexpr u32 mskHasAlpha = 4;
 
-// Methods.
-inline constexpr u32 DTM_FRAMEBOX = 0x601;
-inline constexpr u32 DTM_PROCLAYOUT = 0x602;
-inline constexpr u32 DTM_ASYNCLAYOUT = 0x603;
-inline constexpr u32 DTM_SELECT = 0x605;
-inline constexpr u32 DTM_CLEARSELECTED = 0x606;
-inline constexpr u32 DTM_COPY = 0x607;
-inline constexpr u32 DTM_WRITE = 0x650;
-inline constexpr u32 PDTM_WRITEPIXELARRAY = 0x660;
-inline constexpr u32 PDTM_READPIXELARRAY = 0x661;
-
-// The stipple a selection is marked with: four rows, a pixel in four.
-inline constexpr u16 kStipple[] = {0x4444, 0x1111, 0x4444, 0x1111};
-inline constexpr u32 kStippleRowsLog2 = 2;
-inline constexpr u32 kSelectPen = 2;
-
 // struct DTSpecialInfo, which datatypesclass keeps for every object.
 inline constexpr u32 si_Lock = 0;
 inline constexpr u32 si_Flags = 46;
-inline constexpr u32 si_TopVert = 50;
-inline constexpr u32 si_VisVert = 54;
-inline constexpr u32 si_TotVert = 58;
 inline constexpr u32 si_OTopVert = 62;
-inline constexpr u32 si_VertUnit = 66;
-inline constexpr u32 si_TopHoriz = 70;
-inline constexpr u32 si_VisHoriz = 74;
-inline constexpr u32 si_TotHoriz = 78;
 inline constexpr u32 si_OTopHoriz = 82;
-inline constexpr u32 si_HorizUnit = 86;
 inline constexpr u32 DTSIF_LAYOUT = 1;
-inline constexpr u32 DTSIF_HIGHLIGHT = 0x10;
 
 // struct FrameInfo.
-inline constexpr u32 fri_PropertyFlags = 0;
-inline constexpr u32 fri_Resolution = 4;
-inline constexpr u32 fri_RedBits = 8;
-inline constexpr u32 fri_Width = 12;
-inline constexpr u32 fri_Height = 16;
-inline constexpr u32 fri_Depth = 20;
 inline constexpr u32 fri_ColorMap = 28;
-inline constexpr u32 FrameInfo_SIZEOF = 36;
 
 // struct DisplayInfo and struct DimensionInfo (graphics/displayinfo.h).
-inline constexpr u32 DTAG_DISP = 0x80000000;
-inline constexpr u32 DTAG_DIMS = 0x80001000;
-inline constexpr u32 dis_NotAvailable = 16;
-inline constexpr u32 dis_PropertyFlags = 18;
-inline constexpr u32 dis_Resolution = 22;
-inline constexpr u32 dis_RedBits = 40;
-inline constexpr u32 DisplayInfo_SIZEOF = 56;
-inline constexpr u32 dim_MaxDepth = 16;
-inline constexpr u32 DimensionInfo_SIZEOF = 88;
-inline constexpr u32 BIDTAG_DIPFMustHave = 0x80000001;
-inline constexpr u32 BIDTAG_NominalWidth = 0x80000004;
-inline constexpr u32 BIDTAG_NominalHeight = 0x80000005;
-inline constexpr u32 BIDTAG_DesiredWidth = 0x80000006;
-inline constexpr u32 BIDTAG_DesiredHeight = 0x80000007;
-inline constexpr u32 BIDTAG_Depth = 0x80000008;
-inline constexpr u32 BIDTAG_SourceID = 0x8000000A;
-inline constexpr u32 DIPF_IS_HAM = 0x8;
-inline constexpr u32 DIPF_IS_EXTRAHALFBRITE = 0x1000;
 inline constexpr u32 kHamMode = 0x800;
-inline constexpr u32 kHalfBriteMode = 0x80;
 inline constexpr u32 kInvalidId = 0xFFFFFFFF;
 // A LUT8 bitmap of a graphics card, as AllocBitMap's BMF_SPECIALFMT asks
 // for one with PIXFMT_LUT8 in the flags' top byte.
-inline constexpr u32 BMF_SPECIALFMT = 0x80;
-inline constexpr u32 PIXFMT_LUT8 = 0;
 inline constexpr u32 kCopy = 0xC0;
 
 // The struct BitMapHeader the class keeps and its subclass fills.
@@ -184,8 +91,6 @@ inline constexpr u32 bmh_Top = 6;
 inline constexpr u32 bmh_Depth = 8;
 inline constexpr u32 bmh_Masking = 9;
 inline constexpr u32 bmh_Transparent = 12;
-inline constexpr u32 bmh_XAspect = 14;
-inline constexpr u32 bmh_YAspect = 15;
 inline constexpr u32 bmh_PageWidth = 16;
 inline constexpr u32 bmh_PageHeight = 18;
 inline constexpr u32 BitMapHeader_SIZEOF = 20;
@@ -193,7 +98,6 @@ inline constexpr u32 BitMapHeader_SIZEOF = 20;
 // The instance data, in guest memory after datatypesclass's.
 inline constexpr u32 kModeId = 0;
 inline constexpr u32 kHeader = 4;
-inline constexpr u32 kGrab = 24;
 // The bitmap PDTA_BitMap handed over, which the class frees; the source the
 // layout reads (PDTA_BitMap's or PDTA_ClassBitMap's); the destination.
 inline constexpr u32 kOwnedSource = 28;
@@ -202,7 +106,6 @@ inline constexpr u32 kDest = 36;
 inline constexpr u32 kScreen = 40;
 // One block of exec's memory for all colour tables, and its size.
 inline constexpr u32 kColours = 44;
-inline constexpr u32 kColoursBytes = 48;
 inline constexpr u32 kCRegs = 52;
 inline constexpr u32 kGRegs = 56;
 inline constexpr u32 kColorTable = 60;
@@ -219,7 +122,6 @@ inline constexpr u32 kSparseTable = 92;
 // From 96 on: the V43 interface's source and destination modes, the friend
 // bitmap choice, the mask plane and the chunky source buffer.
 inline constexpr u32 kSourceMode = 96;
-inline constexpr u32 kDestMode = 100;
 inline constexpr u32 kUseFriend = 104;
 inline constexpr u32 kMaskPlane = 108;
 inline constexpr u32 kMaskBytes = 112;
@@ -227,8 +129,6 @@ inline constexpr u32 kPixelData = 116;
 inline constexpr u32 kPixelWidth = 120;
 inline constexpr u32 kPixelHeight = 124;
 inline constexpr u32 kPixelDepth = 128;
-inline constexpr u32 kPixelBytes = 132;
-inline constexpr u32 kInstBytes = 160;
 
 // kFlags.
 inline constexpr u32 kRemap = 1;
@@ -249,9 +149,7 @@ inline constexpr u32 kMaxPens = 256;
 // Remapped pixels are worked on in runs of this many, and other tasks get
 // a turn after about every kYieldPixels of them.
 inline constexpr u32 kRun = 256;
-inline constexpr u32 kYieldPixels = 65536;
 // What DTM_WRITE and DTM_COPY gather before they write, in guest memory.
-inline constexpr u32 kWriteBuffer = 16384;
 inline constexpr u32 kMaxName = 256;
 
 // clipboard.device's name, its struct IOClipReq (io_ClipID after

@@ -29,6 +29,101 @@ using namespace picture_dt_detail;
 
 namespace {
 
+// Attributes (datatypes/datatypesclass.h, datatypes/pictureclass.h).
+constexpr u32 DTA_VisibleVert = DTA_Dummy + 12;
+constexpr u32 DTA_TotalVert = DTA_Dummy + 13;
+constexpr u32 DTA_VisibleHoriz = DTA_Dummy + 16;
+constexpr u32 DTA_TotalHoriz = DTA_Dummy + 17;
+constexpr u32 DTA_Methods = DTA_Dummy + 24;
+
+constexpr u32 PDTA_ModeID = DTA_Dummy + 200;
+constexpr u32 PDTA_BitMapHeader = DTA_Dummy + 201;
+constexpr u32 PDTA_BitMap = DTA_Dummy + 202;
+constexpr u32 PDTA_ColorRegisters = DTA_Dummy + 203;
+constexpr u32 PDTA_CRegs = DTA_Dummy + 204;
+constexpr u32 PDTA_GRegs = DTA_Dummy + 205;
+constexpr u32 PDTA_ColorTable = DTA_Dummy + 206;
+constexpr u32 PDTA_ColorTable2 = DTA_Dummy + 207;
+constexpr u32 PDTA_Allocated = DTA_Dummy + 208;
+constexpr u32 PDTA_NumColors = DTA_Dummy + 209;
+constexpr u32 PDTA_NumAlloc = DTA_Dummy + 210;
+constexpr u32 PDTA_Remap = DTA_Dummy + 211;
+constexpr u32 PDTA_Screen = DTA_Dummy + 212;
+constexpr u32 PDTA_FreeSourceBitMap = DTA_Dummy + 213;
+constexpr u32 PDTA_Grab = DTA_Dummy + 214;
+constexpr u32 PDTA_DestBitMap = DTA_Dummy + 215;
+constexpr u32 PDTA_ClassBitMap = DTA_Dummy + 216;
+constexpr u32 PDTA_NumSparse = DTA_Dummy + 217;
+constexpr u32 PDTA_SparseTable = DTA_Dummy + 218;
+constexpr u32 PDTA_SourceMode = DTA_Dummy + 250;
+constexpr u32 PDTA_DestMode = DTA_Dummy + 251;
+constexpr u32 PDTA_UseFriendBitMap = DTA_Dummy + 255;
+constexpr u32 PDTA_AlphaChannel = DTA_Dummy + 256;
+constexpr u32 PDTA_MaskPlane = DTA_Dummy + 258;
+constexpr u32 PDTA_ObtainPixelBuffer = DTA_Dummy + 260;
+constexpr u32 PDTA_SubClassRendersAll = DTA_Dummy + 261;
+
+// The interface modes of PDTA_SourceMode and PDTA_DestMode, and the formats
+// and masking kinds of the V43 pixel array messages.
+constexpr u32 PMODE_V42 = 0;
+
+// Methods.
+constexpr u32 DTM_FRAMEBOX = 0x601;
+constexpr u32 DTM_PROCLAYOUT = 0x602;
+constexpr u32 DTM_ASYNCLAYOUT = 0x603;
+constexpr u32 DTM_SELECT = 0x605;
+constexpr u32 DTM_CLEARSELECTED = 0x606;
+constexpr u32 DTM_COPY = 0x607;
+constexpr u32 DTM_WRITE = 0x650;
+constexpr u32 PDTM_WRITEPIXELARRAY = 0x660;
+constexpr u32 PDTM_READPIXELARRAY = 0x661;
+
+// The stipple a selection is marked with: four rows, a pixel in four.
+constexpr u16 kStipple[] = {0x4444, 0x1111, 0x4444, 0x1111};
+
+// struct DTSpecialInfo, which datatypesclass keeps for every object.
+constexpr u32 si_VertUnit = 66;
+constexpr u32 si_HorizUnit = 86;
+
+// struct FrameInfo.
+constexpr u32 fri_PropertyFlags = 0;
+constexpr u32 fri_Resolution = 4;
+constexpr u32 fri_RedBits = 8;
+constexpr u32 fri_Width = 12;
+constexpr u32 fri_Height = 16;
+constexpr u32 fri_Depth = 20;
+
+// struct DisplayInfo and struct DimensionInfo (graphics/displayinfo.h).
+constexpr u32 DTAG_DISP = 0x80000000;
+constexpr u32 DTAG_DIMS = 0x80001000;
+constexpr u32 dis_NotAvailable = 16;
+constexpr u32 dis_PropertyFlags = 18;
+constexpr u32 dis_Resolution = 22;
+constexpr u32 dis_RedBits = 40;
+constexpr u32 DisplayInfo_SIZEOF = 56;
+constexpr u32 dim_MaxDepth = 16;
+constexpr u32 DimensionInfo_SIZEOF = 88;
+constexpr u32 BIDTAG_DIPFMustHave = 0x80000001;
+constexpr u32 BIDTAG_NominalWidth = 0x80000004;
+constexpr u32 BIDTAG_NominalHeight = 0x80000005;
+constexpr u32 BIDTAG_DesiredWidth = 0x80000006;
+constexpr u32 BIDTAG_DesiredHeight = 0x80000007;
+constexpr u32 BIDTAG_Depth = 0x80000008;
+constexpr u32 BIDTAG_SourceID = 0x8000000A;
+constexpr u32 DIPF_IS_HAM = 0x8;
+constexpr u32 DIPF_IS_EXTRAHALFBRITE = 0x1000;
+constexpr u32 kHalfBriteMode = 0x80;
+
+// The instance data, in guest memory after datatypesclass's.
+constexpr u32 kGrab = 24;
+// One block of exec's memory for all colour tables, and its size.
+constexpr u32 kColoursBytes = 48;
+// From 96 on: the V43 interface's source and destination modes, the friend
+// bitmap choice, the mask plane and the chunky source buffer.
+constexpr u32 kDestMode = 100;
+constexpr u32 kPixelBytes = 132;
+constexpr u32 kInstBytes = 160;
+
 constexpr char kIdString[] = "picture.datatype 60.0 (Hombre)\r\n";
 
 // datatypes.library's DoAsyncLayout(object A0, gpLayout A1).

@@ -29,6 +29,28 @@ using namespace picture_dt_detail;
 
 namespace {
 
+// Attributes (datatypes/datatypesclass.h, datatypes/pictureclass.h).
+constexpr u32 DTA_Title = DTA_Dummy + 20;
+constexpr u32 DTA_ErrorLevel = DTA_Dummy + 32;
+constexpr u32 DTA_ErrorNumber = DTA_Dummy + 33;
+constexpr u32 DTA_NominalVert = DTA_Dummy + 124;
+constexpr u32 DTA_NominalHoriz = DTA_Dummy + 125;
+
+// struct DTSpecialInfo, which datatypesclass keeps for every object.
+constexpr u32 si_VisVert = 54;
+constexpr u32 si_TotVert = 58;
+constexpr u32 si_VisHoriz = 74;
+constexpr u32 si_TotHoriz = 78;
+
+// A LUT8 bitmap of a graphics card, as AllocBitMap's BMF_SPECIALFMT asks
+// for one with PIXFMT_LUT8 in the flags' top byte.
+constexpr u32 BMF_SPECIALFMT = 0x80;
+constexpr u32 PIXFMT_LUT8 = 0;
+
+// Remapped pixels are worked on in runs of this many, and other tasks get
+// a turn after about every kYieldPixels of them.
+constexpr u32 kYieldPixels = 65536;
+
 // Squared distances of colours above this get a second pen to mix with.
 constexpr u32 kMixThreshold = 2000;
 

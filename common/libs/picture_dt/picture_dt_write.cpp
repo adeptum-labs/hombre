@@ -27,6 +27,20 @@ namespace hombre {
 
 using namespace picture_dt_detail;
 
+namespace {
+
+// struct DTSpecialInfo, which datatypesclass keeps for every object.
+constexpr u32 DTSIF_HIGHLIGHT = 0x10;
+
+// The struct BitMapHeader the class keeps and its subclass fills.
+constexpr u32 bmh_XAspect = 14;
+constexpr u32 bmh_YAspect = 15;
+
+// What DTM_WRITE and DTM_COPY gather before they write, in guest memory.
+constexpr u32 kWriteBuffer = 16384;
+
+}
+
 bool PictureDataType::Ops::emit_file(void* ctx, u32 bytes, u32 length) {
     FileSink& sink = *static_cast<FileSink*>(ctx);
     LibraryCall args;

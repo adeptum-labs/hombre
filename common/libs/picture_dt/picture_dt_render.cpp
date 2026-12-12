@@ -27,6 +27,21 @@ namespace hombre {
 
 using namespace picture_dt_detail;
 
+namespace {
+
+// The stipple a selection is marked with: four rows, a pixel in four.
+constexpr u32 kStippleRowsLog2 = 2;
+constexpr u32 kSelectPen = 2;
+
+// struct DTSpecialInfo, which datatypesclass keeps for every object.
+constexpr u32 si_TopVert = 50;
+constexpr u32 si_TopHoriz = 70;
+
+// struct FrameInfo.
+constexpr u32 FrameInfo_SIZEOF = 36;
+
+}
+
 // Draws the destination into the domain from the scroll offsets on, and
 // the selection over it, then lets datatypesclass have the method. The
 // destination is read under the DTSpecialInfo's lock, which a layout

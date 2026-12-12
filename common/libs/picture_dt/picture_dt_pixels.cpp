@@ -27,6 +27,16 @@ namespace hombre {
 
 using namespace picture_dt_detail;
 
+namespace {
+
+// The interface modes of PDTA_SourceMode and PDTA_DestMode, and the formats
+// and masking kinds of the V43 pixel array messages.
+constexpr u32 PBPAFMT_RGB = 0;
+constexpr u32 PBPAFMT_RGBA = 1;
+constexpr u32 PBPAFMT_ARGB = 2;
+
+}
+
 // PDTM_WRITEPIXELARRAY: the caller's pixels into the chunky source
 // buffer, which the first write makes from the header's size and
 // depth. 1 when all of them were stored.
