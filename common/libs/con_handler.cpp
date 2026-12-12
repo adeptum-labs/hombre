@@ -23,7 +23,7 @@
 
 #include "con_handler.hpp"
 
-#include "console_device.hpp"
+#include "console_device/console_device.hpp"
 #include "dos.hpp"
 #include "exec.hpp"
 #include "gfx.hpp"

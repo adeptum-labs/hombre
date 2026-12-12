@@ -42,7 +42,7 @@
 #include "../common/libs/display_modes.hpp"
 #include "../common/libs/scsi_device.hpp"
 #include "../common/libs/con_handler.hpp"
-#include "../common/libs/console_device.hpp"
+#include "../common/libs/console_device/console_device.hpp"
 #include "../common/libs/datatype_descriptors.hpp"
 #include "../common/libs/dos.hpp"
 #include "../common/libs/exec.hpp"

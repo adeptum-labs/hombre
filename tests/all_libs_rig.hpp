@@ -27,7 +27,7 @@
 
 #include "libs/audio_device.hpp"
 #include "libs/con_handler.hpp"
-#include "libs/console_device.hpp"
+#include "libs/console_device/console_device.hpp"
 #include "libs/cybergraphics.hpp"
 #include "libs/dos.hpp"
 #include "libs/expansion_library.hpp"

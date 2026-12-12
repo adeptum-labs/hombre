@@ -23,12 +23,13 @@
 
 #pragma once
 
-#include "../console_terminal.hpp"
-#include "../slot_list.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "keymap_library.hpp"
-#include "version.hpp"
+#include "../../console_terminal.hpp"
+#include "../../slot_list.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../keymap_library.hpp"
+#include "../version.hpp"
+#include "console_device_lvo.hpp"
 
 #include <vector>
 
@@ -53,19 +54,6 @@ namespace hombre {
 
 class Graphics;
 class Intuition;
-
-namespace console_lvo {
-
-constexpr u32 CDInputHandler = 42;
-constexpr u32 RawKeyConvert = 48;
-// Private since 2.0: the text snipped from a console window, and the hooks
-// told when it changes. ConClip uses them.
-constexpr u32 GetConSnip = 54;
-constexpr u32 SetConSnip = 60;
-constexpr u32 AddConSnipHook = 66;
-constexpr u32 RemConSnipHook = 72;
-
-}
 
 namespace console_ndk {
 
