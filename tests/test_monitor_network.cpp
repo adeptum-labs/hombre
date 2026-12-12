@@ -56,12 +56,15 @@ constexpr u8 kUsageOne = 0x1E;
 constexpr u8 kUsageTwo = 0x1F;
 constexpr u8 kUsageThree = 0x20;
 constexpr u8 kUsageA = 0x04;
+constexpr u8 kUsageD = 0x07;
 constexpr u8 kUsageI = 0x0C;
 constexpr u8 kUsageL = 0x0F;
 constexpr u8 kUsageN = 0x11;
 constexpr u8 kUsageO = 0x12;
+constexpr u8 kUsageP = 0x13;
 constexpr u8 kUsageR = 0x15;
 constexpr u8 kUsageW = 0x1A;
+constexpr u8 kUsageY = 0x1C;
 constexpr u8 kUsageEnter = 0x28;
 constexpr u8 kUsageEscape = 0x29;
 constexpr u8 kUsageBackspace = 0x2A;
@@ -217,6 +220,11 @@ struct Rig {
 
     void open_panel() {
         press(ui, snapshot, kUsageN);
+        layout();
+    }
+
+    void open_devlink() {
+        press(ui, snapshot, kUsageD);
         layout();
     }
 };
@@ -682,6 +690,160 @@ void l_saves_the_log() {
     CHECK(press(rig.ui, rig.snapshot, kUsageL).op == MonitorOp::SaveLog);
 }
 
+void d_opens_the_dev_link_panel() {
+    Rig rig;
+    rig.open_network();
+    CHECK(press(rig.ui, rig.snapshot, kUsageD).op == MonitorOp::None);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "DEV LINK"), 1u);
+    CHECK(rig.view.find(MonitorAction::NetToggle) == nullptr);
+
+    CHECK(press(rig.ui, rig.snapshot, kUsageEscape).op == MonitorOp::None);
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Network);
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "DEV LINK"), 0u);
+    CHECK_EQ(parts_with_text(rig.view, "WIRED"), 1u);
+}
+
+void o_switches_the_dev_link() {
+    Rig rig;
+    rig.open_network();
+    rig.open_devlink();
+    MonitorRequest request = press(rig.ui, rig.snapshot, kUsageO);
+    CHECK(request.op == MonitorOp::DevLinkSet);
+    CHECK_EQ(request.slot, 1u);
+
+    rig.snapshot.network.devlink.on = true;
+    request = press(rig.ui, rig.snapshot, kUsageO);
+    CHECK(request.op == MonitorOp::DevLinkSet);
+    CHECK_EQ(request.slot, 0u);
+}
+
+void p_pairs_only_when_the_link_is_ready() {
+    Rig rig;
+    rig.open_network();
+    rig.open_devlink();
+    CHECK(press(rig.ui, rig.snapshot, kUsageP).op == MonitorOp::None);
+
+    rig.snapshot.network.devlink.on = true;
+    CHECK(press(rig.ui, rig.snapshot, kUsageP).op == MonitorOp::None);
+
+    rig.snapshot.network.devlink.ready = true;
+    CHECK(press(rig.ui, rig.snapshot, kUsageP).op == MonitorOp::DevLinkPair);
+}
+
+void y_and_n_answer_only_a_pairing_code() {
+    Rig rig;
+    rig.open_network();
+    rig.open_devlink();
+    CHECK(press(rig.ui, rig.snapshot, kUsageY).op == MonitorOp::None);
+    CHECK(press(rig.ui, rig.snapshot, kUsageN).op == MonitorOp::None);
+
+    rig.snapshot.network.devlink.pairing_asks = true;
+    MonitorRequest request = press(rig.ui, rig.snapshot, kUsageY);
+    CHECK(request.op == MonitorOp::DevLinkAnswer);
+    CHECK_EQ(request.slot, 1u);
+    request = press(rig.ui, rig.snapshot, kUsageN);
+    CHECK(request.op == MonitorOp::DevLinkAnswer);
+    CHECK_EQ(request.slot, 0u);
+}
+
+void r_removes_the_selected_pc() {
+    Rig rig;
+    devlink::DevLinkStatus& status = rig.snapshot.network.devlink;
+    status.peer_count = 2;
+    set_text(status.peer_names[0], "first");
+    set_text(status.peer_names[1], "second");
+    status.peer_slots[0] = 2;
+    status.peer_slots[1] = 0;
+    rig.open_network();
+    rig.open_devlink();
+
+    MonitorRequest request = press(rig.ui, rig.snapshot, kUsageR);
+    CHECK(request.op == MonitorOp::DevLinkForget);
+    CHECK_EQ(request.slot, 2u);
+
+    press(rig.ui, rig.snapshot, kUsageDown);
+    request = press(rig.ui, rig.snapshot, kUsageR);
+    CHECK(request.op == MonitorOp::DevLinkForget);
+    CHECK_EQ(request.slot, 0u);
+}
+
+void the_dev_link_status_line_names_the_state() {
+    Rig rig;
+    rig.open_network();
+    rig.open_devlink();
+    CHECK_EQ(parts_with_text(rig.view, "Off."), 1u);
+
+    devlink::DevLinkStatus& status = rig.snapshot.network.devlink;
+    status.on = true;
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "Waiting for a key..."), 1u);
+
+    status.ready = true;
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "On, port 6510. Not connected."), 1u);
+
+    status.connected = true;
+    set_text(status.peer_name, "test-pc");
+    status.peer_addr = 0x0A000202u;
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "Connected: test-pc (10.0.2.2)"), 1u);
+
+    status.port_busy = true;
+    rig.layout();
+    CHECK_EQ(parts_with_text(rig.view, "Port 6510 in use."), 1u);
+}
+
+void the_pairing_code_is_a_warning() {
+    Rig rig;
+    devlink::DevLinkStatus& status = rig.snapshot.network.devlink;
+    status.pairing_asks = true;
+    status.pairing_code = 811759;
+    set_text(status.pairing_name, "test-pc");
+    rig.open_network();
+    rig.open_devlink();
+
+    const char* code = "Code 811 759 from test-pc. Same on the PC? y/n";
+    CHECK_EQ(parts_with_text(rig.view, code), 1u);
+    for (u32 i = 0; i < rig.view.count; ++i) {
+        const MonitorPart& part = rig.view.parts[i];
+        if (trimmed_text(part.text) != code) {
+            continue;
+        }
+        CHECK(part.warning);
+        CHECK_EQ(part.box.x0, 26);
+        CHECK_EQ(part.box.y0, 172);
+        CHECK_EQ(part.box.x1, 613);
+        CHECK_EQ(part.box.y1, 181);
+    }
+}
+
+void a_failed_save_takes_the_event_line() {
+    Rig rig;
+    set_text(rig.snapshot.network.devlink.last_event, "paired with test-pc");
+    rig.open_network();
+    rig.open_devlink();
+    CHECK_EQ(parts_with_text(rig.view, "paired with test-pc"), 1u);
+
+    rig.snapshot.network.devlink.not_saved = true;
+    rig.layout();
+    const char* warning = "Not saved to the boot stick; trying again.";
+    CHECK_EQ(parts_with_text(rig.view, warning), 1u);
+    CHECK_EQ(parts_with_text(rig.view, "paired with test-pc"), 0u);
+    for (u32 i = 0; i < rig.view.count; ++i) {
+        const MonitorPart& part = rig.view.parts[i];
+        if (trimmed_text(part.text) != warning) {
+            continue;
+        }
+        CHECK(part.warning);
+        CHECK_EQ(part.box.x0, 26);
+        CHECK_EQ(part.box.y0, 196);
+        CHECK_EQ(part.box.x1, 613);
+        CHECK_EQ(part.box.y1, 205);
+    }
+}
+
 void wifi_without_a_card_is_disabled() {
     Rig rig;
     rig.snapshot.network.wifi_radio.state = net::wifi::WifiState::NoCard;
@@ -765,8 +927,7 @@ void network_parts_do_not_overlap() {
 }
 
 void network_text_fits_its_box() {
-    const char* const help_text =
-        "o, a: wired on/off, address. w, i: WiFi on/off, address. n: networks.";
+    const char* const help_text = "o a: wired, w i: WiFi, n: networks, d: dev link.";
     Rig rig;
     rig.open_network();
     const MonitorPart* help = nullptr;
@@ -1192,6 +1353,14 @@ int main() {
     escape_leaves_the_wifi_address_panel();
     the_wifi_mode_button_leaves_the_edit();
     l_saves_the_log();
+    d_opens_the_dev_link_panel();
+    o_switches_the_dev_link();
+    p_pairs_only_when_the_link_is_ready();
+    y_and_n_answer_only_a_pairing_code();
+    r_removes_the_selected_pc();
+    the_dev_link_status_line_names_the_state();
+    the_pairing_code_is_a_warning();
+    a_failed_save_takes_the_event_line();
     wifi_without_a_card_is_disabled();
     wifi_choice_needs_a_ready_radio();
     wifi_clicks_work_like_keys();
