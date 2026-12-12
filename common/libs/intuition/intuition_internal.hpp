@@ -86,6 +86,23 @@ inline constexpr u16 IEQUALIFIER_LCOMMAND = 0x0040;
 inline constexpr u16 IEQUALIFIER_RCOMMAND = 0x0080;
 inline constexpr u16 IEQUALIFIER_REPEAT = 0x0200;
 
+// The instance data of propgclass, laid out with the class.
+inline constexpr u32 kPropClassBytes = 44;
+
+// The instance data of strgclass, laid out with the class.
+inline constexpr u32 kStrgClassBytes = 92;
+
+// The instance data of frameiclass: its IA_FrameType and its flags.
+inline constexpr u32 frame_Type = 0;
+inline constexpr u32 frame_Flags = 2;
+inline constexpr u32 kFrameClassBytes = 4;
+inline constexpr u32 kFrameRecessed = 1;
+inline constexpr u32 kFrameEdgesOnly = 2;
+
+inline u32 pack_point(i32 x, i32 y) {
+    return (static_cast<u32>(x) << 16) | (static_cast<u32>(y) & 0xFFFF);
+}
+
 // The IntuitionBase past the Library node: ViewLord (a View, 18 bytes),
 // ActiveWindow, ActiveScreen, FirstScreen, Flags, MouseY, MouseX, Seconds
 // and Micros.
@@ -112,6 +129,20 @@ inline constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNa
 inline constexpr u32 kScNextScreen = 0;
 inline constexpr u32 kWBENCHSCREEN = 1;
 inline constexpr u32 kMaxTitleChars = 255;
+
+// struct Image (intuition/intuition.h), as .info files and DrawImage lay it
+// out.
+namespace image {
+inline constexpr u32 LeftEdge = 0;
+inline constexpr u32 TopEdge = 2;
+inline constexpr u32 Width = 4;
+inline constexpr u32 Height = 6;
+inline constexpr u32 Depth = 8;
+inline constexpr u32 ImageData = 10;
+inline constexpr u32 PlanePick = 14;
+inline constexpr u32 PlaneOnOff = 15;
+inline constexpr u32 NextImage = 16;
+}
 
 // Pens 0..3 have the colours the 3.1 Palette editor has without a prefs file;
 // pens 4..7 have the colours eight-colour icons are drawn for.
@@ -576,6 +607,46 @@ constexpr bool in_rect(const Rect& r, i32 x, i32 y) {
     return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
 }
 
+inline i32 clamp_i32(i32 v, i32 lo, i32 hi) {
+    if (v < lo) {
+        return lo;
+    }
+    return v > hi ? hi : v;
+}
+
+inline i32 prop_knob_span(i32 inner_span, u32 body) {
+    i32 span = static_cast<i32>((static_cast<u64>(inner_span) * body) / ndk::MAXBODY);
+    if (span < 4) {
+        span = 4;
+    }
+    return span > inner_span ? inner_span : span;
+}
+
+inline u16 pot_from_offset(i32 offset, i32 travel) {
+    if (travel <= 0) {
+        return 0;
+    }
+    offset = clamp_i32(offset, 0, travel);
+    const u64 num = static_cast<u64>(offset) * ndk::MAXPOT + static_cast<u64>(travel) / 2;
+    const u64 val = num / static_cast<u64>(travel);
+    return static_cast<u16>(val > ndk::MAXPOT ? ndk::MAXPOT : val);
+}
+
+struct PropGeometry {
+    Rect box{};
+    Rect inner{};
+    Rect knob{};
+    u32 pi = 0;
+    u16 pflags = 0;
+    u16 hpot = 0;
+    u16 vpot = 0;
+    u16 hbody = 0;
+    u16 vbody = 0;
+    i32 travel_x = 0;
+    i32 travel_y = 0;
+    bool ok = false;
+};
+
 inline Rect resolve_gadget_box(Bus& b, const WindowView& w, u32 gadget) {
     i32 x = static_cast<i16>(b.r16(gadget + ndk::gg_LeftEdge));
     i32 y = static_cast<i16>(b.r16(gadget + ndk::gg_TopEdge));
@@ -601,6 +672,53 @@ inline Rect resolve_gadget_box(Bus& b, const WindowView& w, u32 gadget) {
         return Rect{0, 0, -1, -1};
     }
     return Rect{x, y, x + gw - 1, y + gh - 1};
+}
+
+inline PropGeometry load_prop_geometry(Bus& b, const WindowView& w, u32 gadget) {
+    PropGeometry g;
+    g.box = resolve_gadget_box(b, w, gadget);
+    if (g.box.x1 < g.box.x0 || g.box.y1 < g.box.y0) {
+        return g;
+    }
+    g.pi = b.r32(gadget + ndk::gg_SpecialInfo);
+    if (g.pi == 0 || !b.ok()) {
+        return g;
+    }
+    g.pflags = static_cast<u16>(b.r16(g.pi + ndk::pi_Flags));
+    g.hpot = static_cast<u16>(b.r16(g.pi + ndk::pi_HorizPot));
+    g.vpot = static_cast<u16>(b.r16(g.pi + ndk::pi_VertPot));
+    g.hbody = static_cast<u16>(b.r16(g.pi + ndk::pi_HorizBody));
+    g.vbody = static_cast<u16>(b.r16(g.pi + ndk::pi_VertBody));
+    if (!b.ok()) {
+        return g;
+    }
+    g.inner = Rect{g.box.x0 + 1, g.box.y0 + 1, g.box.x1 - 1, g.box.y1 - 1};
+    const i32 inner_w = g.inner.x1 - g.inner.x0 + 1;
+    const i32 inner_h = g.inner.y1 - g.inner.y0 + 1;
+    if (inner_w <= 0 || inner_h <= 0) {
+        g.knob = Rect{0, 0, -1, -1};
+        g.ok = true;
+        return g;
+    }
+    i32 knob_w = inner_w;
+    i32 knob_x0 = g.inner.x0;
+    if ((g.pflags & ndk::FREEHORIZ) != 0) {
+        knob_w = prop_knob_span(inner_w, g.hbody);
+        g.travel_x = inner_w - knob_w;
+        knob_x0 = g.inner.x0 +
+                  static_cast<i32>((static_cast<u64>(g.travel_x) * g.hpot) / ndk::MAXPOT);
+    }
+    i32 knob_h = inner_h;
+    i32 knob_y0 = g.inner.y0;
+    if ((g.pflags & ndk::FREEVERT) != 0) {
+        knob_h = prop_knob_span(inner_h, g.vbody);
+        g.travel_y = inner_h - knob_h;
+        knob_y0 = g.inner.y0 +
+                  static_cast<i32>((static_cast<u64>(g.travel_y) * g.vpot) / ndk::MAXPOT);
+    }
+    g.knob = Rect{knob_x0, knob_y0, knob_x0 + knob_w - 1, knob_y0 + knob_h - 1};
+    g.ok = true;
+    return g;
 }
 
 static_assert(chrome::kDrawInfoPens == sysimage::kPenCount);
@@ -672,6 +790,24 @@ private:
     u32 layer_ = 0;
     u32 region_ = 0;
 };
+
+inline void draw_prop_gadget(Graphics& graphics, Bus& b, const WindowView& w, u32 gadget,
+                      const chrome::DrawInfoPens& pens) {
+    const u32 rp = w.rp;
+    if (rp == 0) {
+        return;
+    }
+    const PropGeometry g = load_prop_geometry(b, w, gadget);
+    if (!g.ok) {
+        return;
+    }
+    const u16 gflags = static_cast<u16>(b.r16(gadget + ndk::gg_Flags));
+    if (!b.ok()) {
+        return;
+    }
+    chrome::draw_prop_gadget(graphics, b, rp,
+                             chrome::PropChrome{g.box, g.knob, g.pflags, gflags, pens});
+}
 
 }
 
@@ -932,5 +1068,67 @@ struct IntuitionNatives {
     static void query_overscan(void*, Machine& m);
     static void new_modify_prop(void* ctx, Machine& m);
 };
+
+namespace intuition_detail {
+
+// struct gpInput's fields past the GadgetInfo, and the InputEvent's.
+inline constexpr u32 gpi_IEvent = 8;
+inline constexpr u32 gpi_Termination = 12;
+inline constexpr u32 gpi_Mouse = 16;
+
+// gpi_Mouse, relative to the gadget's box.
+inline void input_point(Bus& b, u32 msg, i32& x, i32& y) {
+    x = static_cast<i16>(b.r16(msg + gpi_Mouse));
+    y = static_cast<i16>(b.r16(msg + gpi_Mouse + 2));
+}
+
+// strgclass's instance data: the StringInfo its SpecialInfo points at,
+// then its StringExtend, the buffers the class allocated and their sizes,
+// and what the gadget is doing.
+inline constexpr u32 strg_Info = 0;
+inline constexpr u32 strg_Extend = ndk::StringInfo_SIZEOF;
+inline constexpr u32 strg_Owned = strg_Extend + ndk::StringExtend_SIZEOF;
+inline constexpr u32 strg_BufferBytes = strg_Owned + 4;
+inline constexpr u32 strg_UndoBytes = strg_BufferBytes + 4;
+inline constexpr u32 strg_WorkBytes = strg_UndoBytes + 4;
+inline constexpr u32 strg_State = strg_WorkBytes + 4;
+static_assert(kStrgClassBytes == strg_State + 4);
+inline constexpr u32 kStrgOwnsBuffer = 1;
+inline constexpr u32 kStrgOwnsUndo = 2;
+inline constexpr u32 kStrgOwnsWork = 4;
+// strg_State: the gadget is being edited; the user ended the editing with
+// a key that keeps the text; STRINGA_Pens and STRINGA_ActivePens were
+// given, else the text is drawn in pen 1 on pen 0.
+inline constexpr u32 kStrgEditing = 1;
+inline constexpr u32 kStrgKept = 2;
+inline constexpr u32 kStrgPens = 4;
+inline constexpr u32 kStrgActivePens = 8;
+inline constexpr u32 kStrgDefaultMaxChars = 128;
+inline constexpr u32 kStrgLongMaxChars = 15;
+
+// NumChars from the text the buffer holds, up to its zero and at most
+// MaxChars - 1 bytes, as a program may write the text there itself; the
+// cursor and the display position stay within it.
+inline void strg_count_text(Bus& b, u32 info) {
+    const u32 buffer = b.r32(info + ndk::si_Buffer);
+    const u32 max = b.r16(info + ndk::si_MaxChars);
+    const u32 room = max > 0 ? max - 1 : 0;
+    u32 length = 0;
+    while (buffer != 0 && length < room && b.r8(buffer + length) != 0 && b.ok()) {
+        ++length;
+    }
+    if (!b.ok()) {
+        return;
+    }
+    b.w16(info + ndk::si_NumChars, length);
+    if (b.r16(info + ndk::si_BufferPos) > length) {
+        b.w16(info + ndk::si_BufferPos, length);
+    }
+    if (b.r16(info + ndk::si_DispPos) > length) {
+        b.w16(info + ndk::si_DispPos, length);
+    }
+}
+
+}
 
 }
