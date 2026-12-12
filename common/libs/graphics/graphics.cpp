@@ -23,6 +23,10 @@
 
 #include "graphics_internal.hpp"
 
+#include "../../hardware/custom_chips.hpp"
+#include "../rom_fonts.hpp"
+#include "../version.hpp"
+
 namespace hombre {
 
 using namespace graphics_detail;

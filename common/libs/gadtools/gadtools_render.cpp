@@ -23,6 +23,9 @@
 
 #include "gadtools_internal.hpp"
 
+#include "../chrome_amiga.hpp"
+#include "../chrome_skins.hpp"
+
 namespace hombre {
 
 using namespace gadtools_detail;

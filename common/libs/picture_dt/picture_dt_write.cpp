@@ -23,6 +23,8 @@
 
 #include "picture_dt_internal.hpp"
 
+#include "../dos/dos.hpp"
+
 namespace hombre {
 
 using namespace picture_dt_detail;

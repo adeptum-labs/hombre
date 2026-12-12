@@ -23,6 +23,8 @@
 
 #include "exec_internal.hpp"
 
+#include "../../forbid_gate.hpp"
+
 namespace hombre {
 
 using namespace exec_detail;

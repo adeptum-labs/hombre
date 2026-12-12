@@ -23,6 +23,9 @@
 
 #include "exec_internal.hpp"
 
+#include "../../hardware/rom_image.hpp"
+#include "../../hardware/video_timing.hpp"
+
 namespace hombre {
 
 using namespace exec_detail;

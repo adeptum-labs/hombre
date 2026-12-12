@@ -23,6 +23,8 @@
 
 #include "graphics_internal.hpp"
 
+#include "../chrome_palette.hpp"
+
 namespace hombre {
 
 using namespace graphics_detail;

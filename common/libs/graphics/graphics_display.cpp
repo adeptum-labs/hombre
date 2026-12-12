@@ -23,6 +23,10 @@
 
 #include "graphics_internal.hpp"
 
+#include "../../hardware/video_timing.hpp"
+#include "../display_modes.hpp"
+#include "../tags.hpp"
+
 namespace hombre {
 
 using namespace graphics_detail;

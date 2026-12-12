@@ -28,11 +28,8 @@
 #include "../../image/ilbm.hpp"
 #include "../../image/remap.hpp"
 #include "../boopsi.hpp"
-#include "../dos/dos.hpp"
 #include "../graphics/graphics.hpp"
 #include "../intuition/intuition.hpp"
-#include "../lock_set.hpp"
-#include "../tags.hpp"
 
 namespace hombre {
 

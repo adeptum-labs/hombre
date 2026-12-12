@@ -23,6 +23,8 @@
 
 #include "gadtools_internal.hpp"
 
+#include "../utility/utility.hpp"
+
 namespace hombre {
 
 using namespace gadtools_detail;

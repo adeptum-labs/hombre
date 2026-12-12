@@ -23,6 +23,8 @@
 
 #include "dos_internal.hpp"
 
+#include "../con_handler.hpp"
+
 namespace hombre {
 
 using namespace dos_detail;

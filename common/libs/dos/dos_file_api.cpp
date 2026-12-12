@@ -23,6 +23,8 @@
 
 #include "dos_internal.hpp"
 
+#include "../../hunk.hpp"
+
 namespace hombre {
 
 using namespace dos_detail;
