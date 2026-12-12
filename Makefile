@@ -165,6 +165,7 @@ KMEMFLAGS := -fno-builtin -fno-tree-loop-distribute-patterns
 # host, into $(BUILD)/host/common/, where every test program and host tool
 # links them.
 COMMON_SRC  := $(filter-out common/mem.cpp,$(wildcard common/*.cpp common/libs/*.cpp \
+                    common/libs/*/*.cpp \
                     common/hardware/*.cpp common/gfx/g80/*.cpp common/net/*.cpp \
                     common/crypto/*.cpp))
 COMMON_KOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/%.o)
