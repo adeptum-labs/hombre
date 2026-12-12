@@ -23,16 +23,16 @@
 
 #include "clicktab.hpp"
 
-#include "boopsi.hpp"
-#include "chrome.hpp"
-#include "chrome_amiga.hpp"
-#include "chrome_skins.hpp"
-#include "graphics.hpp"
-#include "input_device/input_device.hpp"
-#include "intuition.hpp"
-#include "sysimage.hpp"
-#include "tags.hpp"
-#include "version.hpp"
+#include "../boopsi.hpp"
+#include "../chrome.hpp"
+#include "../chrome_amiga.hpp"
+#include "../chrome_skins.hpp"
+#include "../graphics.hpp"
+#include "../input_device/input_device.hpp"
+#include "../intuition.hpp"
+#include "../sysimage.hpp"
+#include "../tags.hpp"
+#include "../version.hpp"
 
 #include <iterator>
 
@@ -41,14 +41,10 @@ namespace hombre {
 using namespace ndk;
 using native::Bus;
 
+namespace lvo = clicktab_lvo;
+
 namespace {
 
-// The library vectors, their distance below the base.
-constexpr u32 kLvoGetClass = 30;
-constexpr u32 kLvoAllocNode = 36;
-constexpr u32 kLvoFreeNode = 42;
-constexpr u32 kLvoSetNodeAttrs = 48;
-constexpr u32 kLvoGetNodeAttrs = 54;
 constexpr u32 kVectorCount = 9;
 
 constexpr u32 kTagUser = 0x80000000;
@@ -276,10 +272,10 @@ void ClickTab::get_node_attrs_vector(void* ctx, m68k::Machine& m) {
 }
 
 u32 ClickTab::CLICKTAB_GetClass() {
-    const FunctionSlot& s = slots_[slot_of(kLvoGetClass)];
+    const FunctionSlot& s = slots_[slot_of(lvo::CLICKTAB_GetClass)];
     if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{kLvoGetClass, "CLICKTAB_GetClass", get_class_vector,
-                                          0, {}, false, 0, true};
+        static constexpr FunctionDef kDef{lvo::CLICKTAB_GetClass, "CLICKTAB_GetClass",
+                                          get_class_vector, 0, {}, false, 0, true};
         const CallResult c = exec_->call_patched(s, kDef, base_, LibraryCall{});
         if (c.state != CallState::Refused) {
             return c.d0;
@@ -291,9 +287,9 @@ u32 ClickTab::CLICKTAB_GetClass() {
 u32 ClickTab::get_class_body() const { return class_; }
 
 u32 ClickTab::AllocClickTabNodeA(u32 tags) {
-    const FunctionSlot& s = slots_[slot_of(kLvoAllocNode)];
+    const FunctionSlot& s = slots_[slot_of(lvo::AllocClickTabNodeA)];
     if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{kLvoAllocNode, "AllocClickTabNodeA",
+        static constexpr FunctionDef kDef{lvo::AllocClickTabNodeA, "AllocClickTabNodeA",
                                           alloc_node_vector, 1, {Reg::A0}, false, 0, true};
         LibraryCall call;
         call.a[0] = tags;
@@ -325,10 +321,10 @@ u32 ClickTab::alloc_node_body(u32 tags) {
 }
 
 void ClickTab::FreeClickTabNode(u32 node) {
-    const FunctionSlot& s = slots_[slot_of(kLvoFreeNode)];
+    const FunctionSlot& s = slots_[slot_of(lvo::FreeClickTabNode)];
     if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{kLvoFreeNode, "FreeClickTabNode", free_node_vector, 1,
-                                          {Reg::A0}, false, 0, true};
+        static constexpr FunctionDef kDef{lvo::FreeClickTabNode, "FreeClickTabNode",
+                                          free_node_vector, 1, {Reg::A0}, false, 0, true};
         LibraryCall call;
         call.a[0] = node;
         if (exec_->call_patched(s, kDef, base_, call).state != CallState::Refused) {
@@ -353,9 +349,9 @@ void ClickTab::free_node_body(u32 node) {
 }
 
 void ClickTab::SetClickTabNodeAttrsA(u32 node, u32 tags) {
-    const FunctionSlot& s = slots_[slot_of(kLvoSetNodeAttrs)];
+    const FunctionSlot& s = slots_[slot_of(lvo::SetClickTabNodeAttrsA)];
     if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{kLvoSetNodeAttrs, "SetClickTabNodeAttrsA",
+        static constexpr FunctionDef kDef{lvo::SetClickTabNodeAttrsA, "SetClickTabNodeAttrsA",
                                           set_node_attrs_vector, 2, {Reg::A0, Reg::A1}, false,
                                           0, true};
         LibraryCall call;
@@ -414,9 +410,9 @@ void ClickTab::set_node_attrs_body(u32 node, u32 tags) {
 }
 
 void ClickTab::GetClickTabNodeAttrsA(u32 node, u32 tags) {
-    const FunctionSlot& s = slots_[slot_of(kLvoGetNodeAttrs)];
+    const FunctionSlot& s = slots_[slot_of(lvo::GetClickTabNodeAttrsA)];
     if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{kLvoGetNodeAttrs, "GetClickTabNodeAttrsA",
+        static constexpr FunctionDef kDef{lvo::GetClickTabNodeAttrsA, "GetClickTabNodeAttrsA",
                                           get_node_attrs_vector, 2, {Reg::A0, Reg::A1}, false,
                                           0, true};
         LibraryCall call;

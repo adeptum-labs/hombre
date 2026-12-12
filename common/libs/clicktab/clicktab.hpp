@@ -23,11 +23,12 @@
 
 #pragma once
 
-#include "../m68k_cpu.hpp"
-#include "../types.hpp"
-#include "exec.hpp"
-#include "gfx.hpp"
-#include "native.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../gfx.hpp"
+#include "../native.hpp"
+#include "clicktab_lvo.hpp"
 
 #include <vector>
 

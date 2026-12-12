@@ -37,7 +37,7 @@
 #include "../common/idle_pace.hpp"
 #include "../common/libs/audio_device/audio_device.hpp"
 #include "../common/libs/battclock_resource/battclock_resource.hpp"
-#include "../common/libs/clicktab.hpp"
+#include "../common/libs/clicktab/clicktab.hpp"
 #include "../common/libs/cybergraphics/cybergraphics.hpp"
 #include "../common/libs/display_modes.hpp"
 #include "../common/libs/scsi_device/scsi_device.hpp"
