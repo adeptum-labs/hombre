@@ -2540,10 +2540,11 @@ std::vector<AdfFile> work_files() {
     return {{"Docs/Readme", text("on the partition")}, {"Notes", text("notes")}};
 }
 
-// The drive dos boots from, Dos::kMaxDrives when none can.
+// The drive dos boots from.
 u32 boot_volume_of(const Drives& drives) {
     Rig r(drives);
-    return r.booted ? g_dos.boot_volume() : Dos::kMaxDrives;
+    CHECK(r.booted);
+    return g_dos.boot_volume();
 }
 
 void a_hard_disk_partition_is_a_volume() {
@@ -2635,7 +2636,7 @@ void a_hard_disk_slot_needs_a_device_name() {
         CHECK_EQ(r.call(dos_lvo::Lock, kData, SHARED_LOCK), 0u);
         CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
     }
-    CHECK_EQ(boot_volume_of(with_partitions(nullptr, {&nameless})), Dos::kMaxDrives);
+    CHECK_EQ(boot_volume_of(with_partitions(nullptr, {&nameless})), 0u);
 }
 
 void the_boot_volume_follows_the_boot_priority() {
@@ -2663,12 +2664,42 @@ void the_boot_volume_follows_the_boot_priority() {
     CHECK_EQ(boot_volume_of(with_partitions(&df0.volume, {&off})), 0u);
 
     // No volume qualifies: a partition that is not bootable alone, or a
-    // disk in DF1: only.
-    CHECK_EQ(boot_volume_of(with_partitions(nullptr, {&off})), Dos::kMaxDrives);
-    CHECK_EQ(boot_volume_of(with_partitions(nullptr, {})), Dos::kMaxDrives);
+    // disk in DF1: only. The empty DF0: is the boot drive then.
+    CHECK_EQ(boot_volume_of(with_partitions(nullptr, {&off})), 0u);
+    CHECK_EQ(boot_volume_of(with_partitions(nullptr, {})), 0u);
     Drives only_df1;
     only_df1.volume[1] = &df1.volume;
-    CHECK_EQ(boot_volume_of(only_df1), Dos::kMaxDrives);
+    CHECK_EQ(boot_volume_of(only_df1), 0u);
+}
+
+// Without a disk to boot from dos still starts: there are no default
+// assigns, nothing waits for a volume, and the boot shell's process works
+// in RAM:, where files can be written and found by a relative name.
+void without_a_boot_disk_the_shell_starts_in_ram() {
+    Rig r{Drives{}};
+    CHECK(r.booted);
+    CHECK_EQ(g_dos.boot_volume(), 0u);
+    CHECK(!g_dos.has_disk(0));
+    for (const char* name : {"C:", "SYS:", "LIBS:", "S:Startup-Sequence"}) {
+        r.str(kData, name);
+        CHECK_EQ(r.call(dos_lvo::Lock, kData, SHARED_LOCK), 0u);
+        CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
+    }
+    r.str(kData, "DF0:");
+    CHECK_EQ(r.call(dos_lvo::Lock, kData, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NO_DISK);
+
+    const u32 buf = kData + 0x100;
+    CHECK_EQ(r.call(dos_lvo::GetCurrentDirName, buf, 64), DOSTRUE);
+    CHECK(r.read_str(buf) == "Ram Disk:");
+    const std::string sent = "sent from the PC";
+    u32 error = 99;
+    CHECK(g_dos.write_file("RAM:Sent", reinterpret_cast<const u8*>(sent.data()),
+                           static_cast<u32>(sent.size()), error));
+    CHECK_EQ(error, 0u);
+    CHECK(read_whole(r, "Sent") == sent);
+    CHECK(read_whole(r, ":Sent") == sent);
+    CHECK(read_whole(r, "Ram Disk:Sent") == sent);
 }
 
 void the_default_assigns_follow_the_boot_volume() {
@@ -10897,6 +10928,7 @@ int main() {
     a_partition_answers_to_any_device_name();
     a_hard_disk_slot_needs_a_device_name();
     the_boot_volume_follows_the_boot_priority();
+    without_a_boot_disk_the_shell_starts_in_ram();
     the_default_assigns_follow_the_boot_volume();
     the_dos_list_has_the_hard_disk_partitions();
     redirected_output_reaches_a_partition();

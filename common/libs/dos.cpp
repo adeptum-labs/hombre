@@ -1055,19 +1055,22 @@ struct DosOps {
     // The boot priority DF0: counts as when it holds a disk.
     static constexpr i32 kFloppyBootPriority = 5;
 
-    // The drive the system boots from, Dos::kMaxDrives when none can: of the
-    // drives with a disk, DF0: and the bootable hard disk partitions, the
-    // highest boot priority, the lowest drive among equals.
+    // The drive the system boots from: of the drives with a disk, DF0: and
+    // the bootable hard disk partitions, the highest boot priority, the
+    // lowest drive among equals. With none of them DF0: stays the boot
+    // drive, empty, as an Amiga's is when its disk is taken out.
     static u32 pick_boot_volume(const Dos& d) {
-        u32 boot = Dos::kMaxDrives;
+        u32 boot = Dos::kVolDf0;
+        bool found = false;
         i32 best = 0;
         for (u8 i = 0; i < Dos::kMaxDrives; ++i) {
             const Dos::Drive& drive = d.drives_[i];
             const bool boots = i == Dos::kVolDf0 || (i >= kFloppyDrives && drive.info.bootable);
             const i32 priority = i == Dos::kVolDf0 ? kFloppyBootPriority : drive.info.boot_pri;
-            if (drive.has_disk && boots && (boot == Dos::kMaxDrives || priority > best)) {
+            if (drive.has_disk && boots && (!found || priority > best)) {
                 boot = i;
                 best = priority;
+                found = true;
             }
         }
         return boot;
@@ -11731,7 +11734,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     now_ticks_ = nullptr;
     deferred_.clear();
     const u32 boot = DosOps::pick_boot_volume(*this);
-    if (m.jit == nullptr || m.mem.base == nullptr || boot == kMaxDrives) {
+    if (m.jit == nullptr || m.mem.base == nullptr) {
         return false;
     }
     boot_vol_ = static_cast<u8>(boot);
@@ -12011,6 +12014,14 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     }
     exec.set_reply_handler(notify_reply_port_, DosOps::notify_reply, this);
     exec.add_program_keeper(DosOps::keep_notify_requests, this);
+    // Without a boot disk the boot shell starts in RAM:, the one volume
+    // there is; the processes it starts are there too.
+    if (!drives_[boot_vol_].has_disk) {
+        u32 error = 0;
+        if (!change_dir_body("RAM:", error, 0)) {
+            LogLine().text("dos: no boot disk, and RAM: cannot be the current directory").send();
+        }
+    }
     return true;
 }
 
