@@ -56,6 +56,30 @@ public:
 
     char at(u32 index) const { return __atomic_load_n(&data_[index & kMask], __ATOMIC_RELAXED); }
 
+    // Copies up to `capacity` characters from absolute index `cursor` on
+    // and advances it. Characters the ring no longer holds are skipped:
+    // `lost` then says how many, and nothing is copied, so a reader can
+    // report the loss before the bytes that follow it.
+    u32 read_from(u32& cursor, char* out, u32 capacity, u32& lost) const {
+        const u32 end = written();
+        const u32 first = end > kBytes ? end - kBytes : 0;
+        lost = 0;
+        if (cursor < first) {
+            lost = first - cursor;
+            cursor = first;
+            return 0;
+        }
+        if (cursor >= end) {
+            return 0;
+        }
+        const u32 most = end - cursor < capacity ? end - cursor : capacity;
+        for (u32 i = 0; i < most; ++i) {
+            out[i] = at(cursor + i);
+        }
+        cursor += most;
+        return most;
+    }
+
     struct Lines {
         u32 start;
         u32 length;
@@ -141,6 +165,9 @@ void start();
 // returns how many it copied. Lines are written meanwhile on other CPUs, so
 // the copy may end in the middle of one.
 u32 copy_newest(char* out, u32 capacity);
+
+// The ring the serial log goes into, for a reader that follows it.
+const BootLogRing& log_ring();
 
 // The framebuffer a show draws into. Without one the ring still records, and
 // show draws nothing.

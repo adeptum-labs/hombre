@@ -1955,6 +1955,13 @@ check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
 	      "timeout --preserve-status -s INT 15 $(DEVLINK_TOOL) run C:mousetest > $(BUILD)/devlink-break.out" \
 	    --absent "panic:" "m68k: C:mousetest returned 0"
 	grep -q "mousetest: break" $(BUILD)/devlink-break.out
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "$(DEVLINK_TOOL) log > $(BUILD)/devlink-log.out" \
+	    --absent "panic:" "devlink: test-pc connected from 10.0.2.2"
+	grep -q "devlink: on, port 6510" $(BUILD)/devlink-log.out
+	grep -q "Hombre kernel booted" $(BUILD)/devlink-log.out
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.
