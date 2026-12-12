@@ -735,6 +735,17 @@ void reasons_have_names() {
     CHECK(std::string(to_string(CloseReason::Pairing)) == "pairing");
 }
 
+void accepts_are_spaced_and_take_over_only_from_a_silent_session() {
+    CHECK(choose_accept(1000, false, 0, false, 0) == Accept::Take);
+    CHECK(choose_accept(100, false, 0, false, 0) == Accept::Take);
+    CHECK(choose_accept(1249, true, 1000, false, 0) == Accept::Refuse);
+    CHECK(choose_accept(1250, true, 1000, false, 0) == Accept::Take);
+    CHECK(choose_accept(30000, true, 1000, true, 5001) == Accept::Refuse);
+    CHECK(choose_accept(30000, true, 1000, true, 5000) == Accept::TakeOver);
+    // Spacing wins over a take-over.
+    CHECK(choose_accept(30100, true, 30000, true, 0) == Accept::Refuse);
+}
+
 }
 
 int main() {
@@ -763,5 +774,6 @@ int main() {
     no_random_closes();
     peer_close_and_owner_close();
     reasons_have_names();
+    accepts_are_spaced_and_take_over_only_from_a_silent_session();
     return check::finish("test_devlink_session");
 }
