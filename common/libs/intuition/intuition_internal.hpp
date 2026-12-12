@@ -33,6 +33,7 @@
 #include "../graphics.hpp"
 #include "../raster.hpp"
 #include "../sysimage.hpp"
+#include "../utility/utility.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -62,6 +63,39 @@ inline void free_display_pixels(Exec& exec, Graphics& graphics, u32 address, u32
         exec.free_mem(address, bytes);
     }
 }
+
+// struct InputEvent (devices/inputevent.h) and the mouse codes a custom
+// gadget gets.
+inline constexpr u32 ie_Class = 4;
+inline constexpr u32 ie_Code = 6;
+inline constexpr u32 ie_Qualifier = 8;
+inline constexpr u32 kEventBytes = 24;  // the InputEvent, then the termination long
+inline constexpr u32 kTermination = 24;
+inline constexpr u32 IECLASS_RAWKEY = 1;
+inline constexpr u32 IECLASS_RAWMOUSE = 2;
+inline constexpr u32 IECLASS_TIMER = 6;
+inline constexpr u32 IECODE_LBUTTON = 0x68;
+inline constexpr u32 IECODE_RBUTTON = 0x69;
+inline constexpr u32 IECODE_UP_PREFIX = 0x80;
+inline constexpr u32 IECODE_NOBUTTON = 0xFF;
+inline constexpr u32 IEQUALIFIER_LEFTBUTTON = 0x4000;
+inline constexpr u32 IEQUALIFIER_RBUTTON = 0x2000;
+inline constexpr u16 IEQUALIFIER_LALT = 0x0010;
+inline constexpr u16 IEQUALIFIER_RALT = 0x0020;
+inline constexpr u16 IEQUALIFIER_LCOMMAND = 0x0040;
+inline constexpr u16 IEQUALIFIER_RCOMMAND = 0x0080;
+inline constexpr u16 IEQUALIFIER_REPEAT = 0x0200;
+
+// The IntuitionBase past the Library node: ViewLord (a View, 18 bytes),
+// ActiveWindow, ActiveScreen, FirstScreen, Flags, MouseY, MouseX, Seconds
+// and Micros.
+inline constexpr u32 kViewLordAt = 34;
+inline constexpr u32 kActiveWindowAt = 52;
+inline constexpr u32 kActiveScreenAt = 56;
+inline constexpr u32 kFirstScreenAt = 60;
+inline constexpr u32 kMouseYAt = 68;
+inline constexpr u32 kMouseXAt = 70;
+inline constexpr u32 kIntuitionBaseBytes = 80;
 
 // struct IFontPrefs, as IPrefs sends it: a TextAttr whose name pointer
 // follows it, the 36 bytes of the name, then a UWORD, 0 for the system
@@ -229,6 +263,206 @@ inline void refresh_full(DisplayState& display, Machine& m, u32 screen, u32 widt
     display.sink.refresh(display.sink.ctx, m, screen, full);
 }
 
+// The fields of a NewWindow as the WA_ tags can override them.
+struct WindowArgs {
+    i32 left = 0;
+    i32 top = 0;
+    u32 width = 0;
+    u32 height = 0;
+    u32 detail = 0;
+    u32 block = 1;
+    u32 idcmp = 0;
+    u32 flags = 0;
+    u32 title = 0;
+    u32 screen = 0;
+    u32 type = 0;
+    u32 min_width = 0;
+    u32 min_height = 0;
+    u32 max_width = 0;
+    u32 max_height = 0;
+    u32 inner_width = 0;   // the size inside the borders, when given instead
+    u32 inner_height = 0;
+    u32 gadgets = 0;
+    u32 super_bitmap = 0;  // the BitMap of a WFLG_SUPER_BITMAP window
+    bool super_tag = false;  // WA_SuperBitMap gave one, whatever the flags say
+    bool custom_screen = false;
+    bool has_zoom = false;  // WA_Zoom gave the window a zoom gadget and its other box
+    Intuition::WindowBox zoom_box{};
+};
+
+inline void read_new_window(Bus& b, u32 nw, WindowArgs& a) {
+    if (nw == 0) {
+        return;
+    }
+    a.left = static_cast<i16>(b.r16(nw + ndk::nw_LeftEdge));
+    a.top = static_cast<i16>(b.r16(nw + ndk::nw_TopEdge));
+    a.width = b.r16(nw + ndk::nw_Width);
+    a.height = b.r16(nw + ndk::nw_Height);
+    a.detail = b.r8(nw + ndk::nw_DetailPen);
+    a.block = b.r8(nw + ndk::nw_BlockPen);
+    a.idcmp = b.r32(nw + ndk::nw_IDCMPFlags);
+    a.flags = b.r32(nw + ndk::nw_Flags);
+    a.gadgets = b.r32(nw + ndk::nw_FirstGadget);
+    a.title = b.r32(nw + ndk::nw_Title);
+    a.screen = b.r32(nw + ndk::nw_Screen);
+    a.super_bitmap = b.r32(nw + ndk::nw_BitMap);
+    a.min_width = b.r16(nw + ndk::nw_MinWidth);
+    a.min_height = b.r16(nw + ndk::nw_MinHeight);
+    a.max_width = b.r16(nw + ndk::nw_MaxWidth);
+    a.max_height = b.r16(nw + ndk::nw_MaxHeight);
+    a.type = b.r16(nw + ndk::nw_Type);
+}
+
+inline void set_window_flag(u32& flags, u32 bit, u32 data) {
+    if (data != 0) {
+        flags |= bit;
+    } else {
+        flags &= ~bit;
+    }
+}
+
+inline void apply_window_tag(Bus& b, WindowArgs& a, u32 tag, u32 data) {
+    switch (tag) {
+    case ndk::WA_Left:
+        a.left = static_cast<i16>(data);
+        break;
+    case ndk::WA_Top:
+        a.top = static_cast<i16>(data);
+        break;
+    case ndk::WA_Width:
+        a.width = data;
+        break;
+    case ndk::WA_Height:
+        a.height = data;
+        break;
+    case ndk::WA_InnerWidth:
+        a.inner_width = data;
+        break;
+    case ndk::WA_InnerHeight:
+        a.inner_height = data;
+        break;
+    case ndk::WA_DetailPen:
+        a.detail = data & 0xFF;
+        break;
+    case ndk::WA_BlockPen:
+        a.block = data & 0xFF;
+        break;
+    case ndk::WA_IDCMP:
+        a.idcmp = data;
+        break;
+    case ndk::WA_Flags:
+        a.flags = data;
+        break;
+    case ndk::WA_Gadgets:
+        a.gadgets = data;
+        break;
+    case ndk::WA_Title:
+        a.title = data;
+        break;
+    case ndk::WA_CustomScreen:
+        a.screen = data;
+        a.custom_screen = true;
+        break;
+    case ndk::WA_SuperBitMap:
+        a.super_bitmap = data;
+        a.super_tag = data != 0;
+        break;
+    case ndk::WA_GimmeZeroZero:
+        set_window_flag(a.flags, ndk::WFLG_GIMMEZEROZERO, data);
+        break;
+    case ndk::WA_MinWidth:
+        a.min_width = data;
+        break;
+    case ndk::WA_MinHeight:
+        a.min_height = data;
+        break;
+    case ndk::WA_MaxWidth:
+        a.max_width = data;
+        break;
+    case ndk::WA_MaxHeight:
+        a.max_height = data;
+        break;
+    case ndk::WA_SizeGadget:
+        set_window_flag(a.flags, ndk::WFLG_SIZEGADGET, data);
+        break;
+    case ndk::WA_DragBar:
+        set_window_flag(a.flags, ndk::WFLG_DRAGBAR, data);
+        break;
+    case ndk::WA_DepthGadget:
+        set_window_flag(a.flags, ndk::WFLG_DEPTHGADGET, data);
+        break;
+    case ndk::WA_CloseGadget:
+        set_window_flag(a.flags, ndk::WFLG_CLOSEGADGET, data);
+        break;
+    case ndk::WA_Backdrop:
+        set_window_flag(a.flags, ndk::WFLG_BACKDROP, data);
+        break;
+    case ndk::WA_ReportMouse:
+        set_window_flag(a.flags, ndk::WFLG_REPORTMOUSE, data);
+        break;
+    case ndk::WA_Borderless:
+        set_window_flag(a.flags, ndk::WFLG_BORDERLESS, data);
+        break;
+    case ndk::WA_Activate:
+        set_window_flag(a.flags, ndk::WFLG_ACTIVATE, data);
+        break;
+    case ndk::WA_SizeBRight:
+        set_window_flag(a.flags, ndk::WFLG_SIZEBRIGHT, data);
+        break;
+    case ndk::WA_SizeBBottom:
+        set_window_flag(a.flags, ndk::WFLG_SIZEBBOTTOM, data);
+        break;
+    case ndk::WA_Zoom:
+        a.has_zoom = data != 0;
+        if (a.has_zoom) {
+            a.zoom_box = Intuition::WindowBox{static_cast<i16>(b.r16(data)),
+                                              static_cast<i16>(b.r16(data + 2)),
+                                              static_cast<i32>(b.r16(data + 4)),
+                                              static_cast<i32>(b.r16(data + 6))};
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+inline void read_window_tags(Bus& b, u32 tags, WindowArgs& a) {
+    u32 item = tags;
+    u32 budget = Intuition::kMaxTagItems;
+    while (item != 0 && budget != 0) {
+        const u32 tag = b.r32(item + ndk::ti_Tag);
+        const u32 data = b.r32(item + ndk::ti_Data);
+        if (!b.ok()) {
+            return;
+        }
+        --budget;
+        switch (tag) {
+        case ndk::TAG_DONE:
+            return;
+        case ndk::TAG_IGNORE:
+            item += ndk::ti_SIZEOF;
+            break;
+        case ndk::TAG_MORE:
+            item = data;
+            break;
+        case ndk::TAG_SKIP:
+            item += ndk::ti_SIZEOF * (data + 1);
+            break;
+        default:
+            apply_window_tag(b, a, tag, data);
+            item += ndk::ti_SIZEOF;
+            break;
+        }
+    }
+}
+
+// The screen the window asks to open on, the front one unless it names its
+// own.
+inline u32 asked_screen(const WindowArgs& a, u32 front) {
+    return (a.custom_screen || a.type == ndk::CUSTOMSCREEN) && a.screen != 0 ? a.screen
+                                                                             : front;
+}
+
 inline void init_planar_bitmap(Bus& b, u32 bitmap, u32 bpr, u32 rows, u32 depth, u32 planes) {
     b.w16(bitmap + ndk::bm_BytesPerRow, bpr);
     b.w16(bitmap + ndk::bm_Rows, rows);
@@ -263,9 +497,21 @@ inline Rect unite_rect(Rect a, const Rect& b) {
     return a;
 }
 
+inline constexpr i32 kShadowSize = 4;
+
 inline bool has_shadow(u32 screen_depth, u32 window_flags) {
     return chrome::has_shadow(chrome::skin_for_depth(screen_depth)) &&
            (window_flags & (ndk::WFLG_BORDERLESS | ndk::WFLG_BACKDROP)) == 0;
+}
+
+inline Rect window_damage_rect(u32 screen_depth, i32 left, i32 top, i32 width, i32 height,
+                        u32 window_flags) {
+    Rect r{left, top, left + width - 1, top + height - 1};
+    if (has_shadow(screen_depth, window_flags)) {
+        r.x1 += kShadowSize;
+        r.y1 += kShadowSize;
+    }
+    return r;
 }
 
 inline Rect intersect_rect(const Rect& a, const Rect& b) {
@@ -324,6 +570,10 @@ inline WindowView load_window(Bus& b, u32 window) {
     w.first_gadget = b.r32(window + ndk::wd_FirstGadget);
     w.ok = b.ok();
     return w;
+}
+
+constexpr bool in_rect(const Rect& r, i32 x, i32 y) {
+    return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
 }
 
 inline Rect resolve_gadget_box(Bus& b, const WindowView& w, u32 gadget) {

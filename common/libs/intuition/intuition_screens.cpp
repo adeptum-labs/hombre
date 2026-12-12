@@ -25,7 +25,6 @@
 
 #include "../lock_set.hpp"
 #include "../screen_stack.hpp"
-#include "../utility/utility.hpp"
 
 namespace hombre {
 
