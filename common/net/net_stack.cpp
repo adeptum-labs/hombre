@@ -24,6 +24,7 @@
 #include "net_stack.hpp"
 
 #include "../format.hpp"
+#include "../random.hpp"
 #include "port.hpp"
 
 #include <lwip/opt.h>
@@ -310,6 +311,14 @@ void receive_frames(Slot& slot) {
         }
         pbuf_realloc(p, static_cast<u16>(bytes));
         ++slot.rx_frames;
+        // Mixed into the generator, credited nothing: the sender picks the
+        // time.
+        u64 value = bytes;
+        const auto* head = static_cast<const u8*>(p->payload);
+        for (u32 i = 0; i < 8; ++i) {
+            value = value << 8 ^ head[kEthernetHeaderBytes - 8 + i];
+        }
+        random::add_event(random::Source::Network, value);
         // A frame the stack refuses stays the caller's to free.
         if (slot.netif.input(p, &slot.netif) != ERR_OK) pbuf_free(p);
     }

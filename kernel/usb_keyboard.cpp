@@ -28,6 +28,7 @@
 
 #include "../common/format.hpp"
 #include "../common/irq_ring.hpp"
+#include "../common/random.hpp"
 #include "../common/serial.hpp"
 #include "boot_log.hpp"
 #include "ehci.hpp"
@@ -72,10 +73,20 @@ void note_key_report(const u8 report[8]) {
     }
     __atomic_store_n(&keys_held, held, __ATOMIC_RELAXED);
     __atomic_store_n(&input_last_us, clock_us(), __ATOMIC_RELAXED);
+    // When a key goes down or up is a person's doing: the generator takes
+    // the time.
+    u64 value = 0;
+    for (u32 i = 0; i < 8; ++i) {
+        value = value << 8 | report[i];
+    }
+    random::add_event(random::Source::Input, value);
 }
 
-void note_mouse_report() {
+void note_mouse_report(const u8 report[4]) {
     __atomic_store_n(&input_last_us, clock_us(), __ATOMIC_RELAXED);
+    const u32 value = static_cast<u32>(report[0]) | static_cast<u32>(report[1]) << 8 |
+                      static_cast<u32>(report[2]) << 16 | static_cast<u32>(report[3]) << 24;
+    random::add_event(random::Source::Input, value);
 }
 
 // The controller is the interrupt's from the moment the keyboard is ready.
@@ -296,7 +307,7 @@ bool usb_queue_mouse_report(const u8 report[4]) {
     if (!mouse_reports.push(item)) {
         return false;
     }
-    note_mouse_report();
+    note_mouse_report(item.bytes);
     return true;
 }
 
@@ -340,7 +351,7 @@ void pump_xhci(const UsbFilter* filter) {
             MouseReport report{};
             __builtin_memcpy(report.bytes, raw, length < 4 ? length : 4);
             if (mouse_reports.push(report)) {
-                note_mouse_report();
+                note_mouse_report(report.bytes);
             }
         }
     }

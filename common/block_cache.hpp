@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "random.hpp"
 #include "types.hpp"
 
 namespace hombre {
@@ -104,6 +105,9 @@ public:
                 drop(at);
                 return false;
             }
+            // When a transfer ends hangs on the medium and the bus: the
+            // generator takes the time.
+            random::add_event(random::Source::Disk, sector);
             take(at, sector);
         }
         touch(at);
