@@ -1,0 +1,417 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "workbench_internal.hpp"
+
+namespace hombre {
+
+using namespace workbench_detail;
+
+namespace {
+
+// The menu labels, in the order the menus number them.
+constexpr u16 kDisabled = NM_ITEMDISABLED;
+
+struct MenuItemSpec {
+    const char* label;
+    bool enabled;
+    bool toggle = false;  // a check mark each pick turns on or off
+    const MenuItemSpec* subs = nullptr;  // the items of its submenu
+    u32 sub_count = 0;
+    // A check mark that stays on when picked; the check-marked items of a
+    // submenu exclude each other.
+    bool check = false;
+    bool checked = false;  // its check mark when the strip is built
+};
+
+struct MenuSpec {
+    const char* title;
+    const MenuItemSpec* items;
+    u32 count;
+};
+
+constexpr MenuItemSpec kWorkbenchItems[] = {
+    {"Backdrop", true, true}, {"Execute Command...", true}, {"Redraw All", true},
+    {"Update All", true}, {"Last Message", true},        {"About...", true},
+    {"Quit", true},
+};
+
+constexpr MenuItemSpec kSnapshotItems[] = {
+    {"Window", true},
+    {"All", true},
+};
+
+constexpr MenuItemSpec kShowItems[] = {
+    {"Only Icons", true, false, nullptr, 0, true, true},
+    {"All Files", true, false, nullptr, 0, true},
+};
+
+constexpr MenuItemSpec kWindowItems[] = {
+    {"New Drawer", true},
+    {"Open Parent", true},
+    {"Close", true},
+    {"Update", true},
+    {"Select Contents", true},
+    {"Clean Up", true},
+    {"Snapshot", true, false, kSnapshotItems, sizeof kSnapshotItems / sizeof kSnapshotItems[0]},
+    {"Show", true, false, kShowItems, sizeof kShowItems / sizeof kShowItems[0]},
+    {"View By", false},
+};
+
+constexpr MenuItemSpec kIconsItems[] = {
+    {"Open", true},          {"Copy", true},         {"Rename...", true},
+    {"Information...", true}, {"Snapshot", true},    {"Unsnapshot", true},
+    {"Leave Out", true},     {"Put Away", true},      {"Delete...", true},
+    {"Format Disk...", false}, {"Empty Trash", true},
+};
+
+constexpr MenuItemSpec kToolsItems[] = {
+    {"ResetWB", true},
+};
+
+constexpr MenuSpec kMenus[] = {
+    {"Workbench", kWorkbenchItems, sizeof kWorkbenchItems / sizeof kWorkbenchItems[0]},
+    {"Window", kWindowItems, sizeof kWindowItems / sizeof kWindowItems[0]},
+    {"Icons", kIconsItems, sizeof kIconsItems / sizeof kIconsItems[0]},
+    {"Tools", kToolsItems, sizeof kToolsItems / sizeof kToolsItems[0]},
+};
+
+constexpr u32 kMenuCount = sizeof kMenus / sizeof kMenus[0];
+
+constexpr u32 kMenuWorkbench = 0;
+constexpr u32 kMenuWindow = 1;
+constexpr u32 kMenuIcons = 2;
+constexpr u32 kMenuTools = 3;
+constexpr u32 kItemUpdateAll = 3;
+constexpr u32 kItemLastMessage = 4;
+constexpr u32 kItemAbout = 5;
+constexpr u32 kItemQuit = 6;
+constexpr u32 kItemEmptyTrash = 10;
+constexpr u32 kItemResetWb = 0;
+constexpr u32 kItemBackdrop = 0;
+constexpr u32 kItemExecute = 1;
+constexpr u32 kItemNewDrawer = 0;
+constexpr u32 kItemWindowUpdate = 3;
+constexpr u32 kItemWindowSnapshot = 6;
+constexpr u32 kItemWindowShow = 7;
+constexpr u32 kShowItemCount = 2;  // Only Icons and All Files
+constexpr u32 kItemIconSnapshot = 4;
+constexpr u32 kItemIconCopy = 1;
+constexpr u32 kItemIconRename = 2;
+constexpr u32 kItemIconInformation = 3;
+constexpr u32 kItemIconUnsnapshot = 5;
+constexpr u32 kItemIconLeaveOut = 6;
+constexpr u32 kItemIconPutAway = 7;
+constexpr u32 kItemIconDelete = 8;
+constexpr u32 kSubAll = 1;
+constexpr u32 kSubAllFiles = 1;
+constexpr u32 kNoSub = 31;
+
+}  // namespace
+
+// --- the menus -----------------------------------------------------------
+
+u32 Workbench::build_menu_strip() {
+    if (gadtools_ == nullptr || exec_ == nullptr) {
+        return 0;
+    }
+    u32 entries = 1;  // NM_END
+    u32 label_bytes = 0;
+    for (u32 m = 0; m < kMenuCount; ++m) {
+        entries += 1 + kMenus[m].count;
+        label_bytes += text_length(kMenus[m].title) + 1;
+        for (u32 i = 0; i < kMenus[m].count; ++i) {
+            const MenuItemSpec& spec = kMenus[m].items[i];
+            label_bytes += text_length(spec.label) + 1;
+            entries += spec.sub_count;
+            for (u32 k = 0; k < spec.sub_count; ++k) {
+                label_bytes += text_length(spec.subs[k].label) + 1;
+            }
+        }
+    }
+    const u32 bytes = entries * NewMenu_SIZEOF + label_bytes;
+    const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (block == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    u32 at = block;
+    u32 label_at = block + entries * NewMenu_SIZEOF;
+    auto put_label = [&](const char* text) {
+        const u32 length = text_length(text);
+        for (u32 i = 0; i <= length; ++i) {
+            b.w8(label_at + i, static_cast<u8>(text[i]));
+        }
+        const u32 start = label_at;
+        label_at += length + 1;
+        return start;
+    };
+    auto put_entry = [&](u8 type, const char* label, u16 flags, u32 exclude) {
+        b.w8(at + nm_Type, type);
+        b.w32(at + nm_Label, label != nullptr ? put_label(label) : 0);
+        b.w32(at + nm_CommKey, 0);
+        b.w16(at + nm_Flags, flags);
+        b.w32(at + nm_MutualExclude, exclude);
+        b.w32(at + nm_UserData, 0);
+        at += NewMenu_SIZEOF;
+    };
+    for (u32 m = 0; m < kMenuCount; ++m) {
+        put_entry(NM_TITLE, kMenus[m].title, 0, 0);
+        for (u32 i = 0; i < kMenus[m].count; ++i) {
+            const MenuItemSpec& spec = kMenus[m].items[i];
+            u16 flags = spec.enabled ? 0 : kDisabled;
+            if (spec.toggle) {
+                flags |= CHECKIT | MENUTOGGLE | (backdrop_ ? CHECKED : 0);
+            }
+            put_entry(NM_ITEM, spec.label, flags, 0);
+            for (u32 k = 0; k < spec.sub_count; ++k) {
+                const MenuItemSpec& sub = spec.subs[k];
+                u16 sub_flags = sub.enabled ? 0 : kDisabled;
+                u32 exclude = 0;
+                if (sub.check) {
+                    sub_flags |= CHECKIT | (sub.checked ? CHECKED : 0);
+                    for (u32 n = 0; n < spec.sub_count; ++n) {
+                        if (n != k && spec.subs[n].check) {
+                            exclude |= 1u << n;
+                        }
+                    }
+                }
+                put_entry(NM_SUB, sub.label, sub_flags, exclude);
+            }
+        }
+    }
+    put_entry(NM_END, nullptr, 0, 0);
+    if (!b.ok()) {
+        exec_->free_mem(block, bytes);
+        return 0;
+    }
+    const u32 strip = gadtools_->create_menus(block);
+    if (strip == 0) {
+        exec_->free_mem(block, bytes);
+        return 0;
+    }
+    gadtools_->layout_menus(strip);
+    return strip;
+}
+
+u32 Workbench::backdrop_item() const {
+    if (menu_ == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    u32 item = b.r32(menu_ + mu_FirstItem);  // the Workbench menu comes first
+    for (u32 i = 0; i < kItemBackdrop && item != 0; ++i) {
+        item = b.r32(item + mi_NextItem);
+    }
+    return b.ok() ? item : 0;
+}
+
+// The Window menu's Show submenu item at index: 0 Only Icons, 1 All Files.
+u32 Workbench::show_item(u32 index) const {
+    if (menu_ == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    const u32 menu = b.r32(menu_ + mu_NextMenu);  // the Window menu
+    if (menu == 0) {
+        return 0;
+    }
+    u32 item = b.r32(menu + mu_FirstItem);
+    for (u32 i = 0; i < kItemWindowShow && item != 0; ++i) {
+        item = b.r32(item + mi_NextItem);
+    }
+    if (item == 0) {
+        return 0;
+    }
+    item = b.r32(item + mi_SubItem);
+    for (u32 i = 0; i < index && item != 0; ++i) {
+        item = b.r32(item + mi_NextItem);
+    }
+    return b.ok() ? item : 0;
+}
+
+// Sets the Show check marks to the setting, touching no other flag, as
+// set_backdrop does with its own.
+void Workbench::set_show_marks(bool all) {
+    Bus b(*machine_);
+    for (u32 i = 0; i < kShowItemCount; ++i) {
+        const u32 item = show_item(i);
+        if (item == 0) {
+            return;
+        }
+        const u16 flags = static_cast<u16>(b.r16(item + mi_Flags));
+        const bool checked = (i == kSubAllFiles) == all;
+        b.w16(item + mi_Flags, checked ? flags | CHECKED : flags & ~CHECKED);
+    }
+}
+
+void Workbench::pick_show(u32 window_id, bool all) {
+    DrawerWindow* window = find_window(window_id);
+    if (window == nullptr) {
+        return;
+    }
+    // The root window shows only icons, whatever the menu says.
+    if (window->id != kRootWindow && window->show_all != all) {
+        window->show_all = all;
+        update_window(*window);
+    }
+    set_show_marks(window->id != kRootWindow && window->show_all);
+}
+
+// The requester is built in guest memory, answered by the Workbench task
+// itself, and given back once a button is picked.
+void Workbench::show_about() {
+    if (machine_ == nullptr || exec_ == nullptr || intuition_ == nullptr) {
+        return;
+    }
+    constexpr char kText[] =
+        "Workbench version %ld.%ld\nKickstart version %ld.%ld\n\nCopyright \xA9 2026\n"
+        "Adam Waldenberg and Adeptum AB";
+    constexpr char kGadgetFormat[] = "Ok";
+    constexpr char kTitle[] = "About Workbench";
+    constexpr u32 kArgs = 4;
+    const u32 bytes = ndk::EasyStruct_SIZEOF + sizeof kText + sizeof kGadgetFormat +
+                      sizeof kTitle + kArgs * 4;
+    const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (block == 0) {
+        LogLine().text("workbench: no memory for About").send();
+        return;
+    }
+    Bus b(*machine_);
+    const u32 args = block + ndk::EasyStruct_SIZEOF;
+    u32 at = args + kArgs * 4;
+    auto put = [&](const char* text, u32 length) {
+        const u32 start = at;
+        for (u32 i = 0; i < length; ++i) {
+            b.w8(at + i, static_cast<u8>(text[i]));
+        }
+        at += length;
+        return start;
+    };
+    const u32 text_at = put(kText, sizeof kText);
+    const u32 gadget_at = put(kGadgetFormat, sizeof kGadgetFormat);
+    const u32 title_at = put(kTitle, sizeof kTitle);
+    b.w32(block + ndk::es_StructSize, ndk::EasyStruct_SIZEOF);
+    b.w32(block + ndk::es_Flags, 0);
+    b.w32(block + ndk::es_Title, title_at);
+    b.w32(block + ndk::es_TextFormat, text_at);
+    b.w32(block + ndk::es_GadgetFormat, gadget_at);
+    b.w32(args, kHombreLibVersion);
+    b.w32(args + 4, kHombreLibRevision);
+    b.w32(args + 8, kHombreLibVersion);
+    b.w32(args + 12, kHombreLibRevision);
+    const DrawerWindow* root = find_window(kRootWindow);
+    const u32 window = root != nullptr ? root->window : 0;
+    if (b.ok()) {
+        intuition_->easy_request(window, block, 0, args);
+    }
+    exec_->free_mem(block, bytes);
+}
+
+void Workbench::menu_pick(u32 window_id, u32 number) {
+    const u32 menu = number & 0x1F;
+    const u32 item = (number >> 5) & 0x3F;
+    const u32 sub = (number >> 11) & 0x1F;
+    if (number == kMenuNull || item == 0x3F) {
+        return;
+    }
+    if (menu == kMenuWorkbench) {
+        if (item == kItemBackdrop) {
+            // Intuition has turned the check mark over already.
+            const u32 address = backdrop_item();
+            if (address != 0) {
+                Bus b(*machine_);
+                const bool checked = (b.r16(address + mi_Flags) & CHECKED) != 0;
+                if (b.ok()) {
+                    set_backdrop(checked);
+                }
+            }
+        } else if (item == kItemExecute) {
+            ask_command();
+        } else if (item == 2) {
+            redraw_all();
+        } else if (item == kItemUpdateAll) {
+            update_all();
+        } else if (item == kItemLastMessage) {
+            show_requester("Workbench Request",
+                           last_message_[0] != '\0' ? last_message_ : "No messages");
+        } else if (item == kItemAbout) {
+            show_about();
+        } else if (item == kItemQuit) {
+            // The task quits once the pass over its messages ends.
+            quit_pending_ = confirm("Quit", "OK to quit Workbench?");
+        }
+    } else if (menu == kMenuWindow) {
+        if (item == kItemNewDrawer) {
+            ask_new_drawer(window_id);
+        } else if (item == 1) {
+            open_parent(window_id);
+        } else if (item == 2) {
+            close_drawer(window_id);
+        } else if (item == kItemWindowUpdate) {
+            if (DrawerWindow* w = find_window(window_id); w != nullptr) {
+                update_window(*w);
+            }
+        } else if (item == 4) {
+            select_contents(window_id);
+        } else if (item == 5) {
+            clean_up(window_id);
+        } else if (item == kItemWindowSnapshot && sub != kNoSub) {
+            snapshot_window(window_id, sub == kSubAll);
+        } else if (item == kItemWindowShow && sub != kNoSub) {
+            pick_show(window_id, sub == kSubAllFiles);
+        }
+    } else if (menu == kMenuTools) {
+        if (item == kItemResetWb && close_for_reset()) {
+            open_after_reset();
+        }
+    } else if (menu == kMenuIcons) {
+        const std::vector<u32> selected = selected_icons(window_id);
+        if (selected.empty()) {
+            return;
+        }
+        if (item == 0) {
+            open_selected(window_id);
+        } else if (item == kItemIconCopy) {
+            copy_icons(window_id, selected);
+        } else if (item == kItemIconRename) {
+            rename_icons(window_id, selected);
+        } else if (item == kItemIconInformation) {
+            information_icons(window_id, selected);
+        } else if (item == kItemIconSnapshot) {
+            snapshot_icons(window_id, selected, true);
+        } else if (item == kItemIconUnsnapshot) {
+            snapshot_icons(window_id, selected, false);
+        } else if (item == kItemEmptyTrash) {
+            empty_trash_icons(window_id, selected);
+        } else if (item == kItemIconLeaveOut) {
+            leave_out_icons(window_id, selected);
+        } else if (item == kItemIconPutAway) {
+            put_away_icons(selected);
+        } else if (item == kItemIconDelete) {
+            delete_icons(window_id, selected);
+        }
+    }
+}
+
+}
