@@ -34,6 +34,7 @@
 #include "../intuition/intuition.hpp"
 #include "../native.hpp"
 #include "../version.hpp"
+#include "workbench_lvo.hpp"
 
 #include <vector>
 
@@ -60,28 +61,6 @@
 // fonts and makes the Workbench read the backdrop pattern prefs again.
 
 namespace hombre {
-
-// Library vector offsets of workbench.library, n of LVO -n, as the 3.1
-// function description numbers them.
-namespace workbench_lvo {
-
-constexpr u32 UpdateWorkbench = 30;
-constexpr u32 QuoteWorkbench = 36;
-constexpr u32 StartWorkbench = 42;
-constexpr u32 AddAppWindowA = 48;
-constexpr u32 RemoveAppWindow = 54;
-constexpr u32 AddAppIconA = 60;
-constexpr u32 RemoveAppIcon = 66;
-constexpr u32 AddAppMenuItemA = 72;
-constexpr u32 RemoveAppMenuItem = 78;
-// Private: IPrefs hands the Workbench its settings, a kind in D0 and its
-// data in D1.
-constexpr u32 WBConfig = 84;
-constexpr u32 WBInfo = 90;
-// The last vector of the library; the table reaches down to it.
-constexpr u32 Last = 90;
-
-}
 
 class Workbench {
 public:
