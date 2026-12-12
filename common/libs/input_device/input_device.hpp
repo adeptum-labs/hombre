@@ -23,9 +23,10 @@
 
 #pragma once
 
-#include "../types.hpp"
-#include "exec.hpp"
-#include "version.hpp"
+#include "../../types.hpp"
+#include "../exec.hpp"
+#include "../version.hpp"
+#include "input_device_lvo.hpp"
 
 // input.device implemented as a native Exec device.
 //
@@ -48,12 +49,6 @@
 // task is inside it at that moment, the call is stopped.
 
 namespace hombre {
-
-namespace input_lvo {
-
-constexpr u32 PeekQualifier = 42;
-
-}
 
 namespace ndk {
 

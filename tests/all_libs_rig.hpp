@@ -35,7 +35,7 @@
 #include "libs/graphics.hpp"
 #include "libs/icon/icon.hpp"
 #include "libs/image_dt.hpp"
-#include "libs/input_device.hpp"
+#include "libs/input_device/input_device.hpp"
 #include "libs/intuition.hpp"
 #include "libs/keymap_library.hpp"
 #include "libs/layers.hpp"

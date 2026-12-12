@@ -23,7 +23,7 @@
 
 #include "gfx_rig.hpp"
 #include "libs/clicktab.hpp"
-#include "libs/input_device.hpp"
+#include "libs/input_device/input_device.hpp"
 #include "libs/sysimage.hpp"
 #include "libs/tags.hpp"
 #include "libs/utility.hpp"
