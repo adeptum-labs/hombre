@@ -50,6 +50,7 @@ constexpr u32 kKeyDataOffset = 99;
 constexpr u32 kNonceBytes = 32;
 constexpr u32 kIvBytes = 16;
 constexpr u32 kRscBytes = 8;
+constexpr u64 kPnMask = 0x0000FFFFFFFFFFFFull;
 constexpr u32 kReservedBytes = 8;
 constexpr u32 kMicBytes = 16;
 constexpr u32 kTkOffset = 32;
@@ -453,7 +454,9 @@ void Supplicant::offer_group(const u8* gtk, u8 key_id, u64 rsc) {
     }
     copy_bytes(group_gtk_, gtk, sizeof group_gtk_);
     group_key_id_ = static_cast<u8>(key_id & 0x03);
-    group_rsc_ = rsc;
+    // The field has eight bytes, the CCMP packet number six: whatever an
+    // access point leaves in the other two would refuse every group frame.
+    group_rsc_ = rsc & kPnMask;
     group_pending_ = true;
 }
 

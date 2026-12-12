@@ -65,6 +65,8 @@ constexpr u8 kGtk2[16] = {0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7,
                           0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF};
 constexpr u64 kRsc = 0x0102030405060708;
 constexpr u64 kRsc2 = 0x1122334455667788;
+// The packet number in the counter: the six bytes CCMP has.
+constexpr u64 kPnMask = 0x0000FFFFFFFFFFFF;
 
 constexpr char kM2Hex[] =
     "0103007502010a00000000000000000001"
@@ -363,7 +365,7 @@ void completes_the_handshake() {
     CHECK(supplicant.take_group(gtk, key_id, rsc));
     CHECK(same(gtk, kGtk, 16));
     CHECK_EQ(key_id, static_cast<u8>(1));
-    CHECK_EQ(rsc, kRsc);
+    CHECK_EQ(rsc, kRsc & kPnMask);
     CHECK(supplicant.keys_in_place());
     CHECK(!supplicant.take_group(gtk, key_id, rsc));
 }
@@ -610,7 +612,7 @@ void updates_the_group_key() {
     CHECK(supplicant.take_group(gtk, key_id, rsc));
     CHECK(same(gtk, kGtk2, 16));
     CHECK_EQ(key_id, static_cast<u8>(2));
-    CHECK_EQ(rsc, kRsc2);
+    CHECK_EQ(rsc, kRsc2 & kPnMask);
 
     const u32 again_bytes = build_g1(5, kGtk2, 2, kRsc2, keys.kck, keys.kek, g1,
                                      sizeof g1);
