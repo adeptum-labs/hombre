@@ -106,11 +106,14 @@ u64 read_clock() {
     return g_now_us;
 }
 
-u32 next_random() {
-    g_random ^= g_random << 13;
-    g_random ^= g_random >> 17;
-    g_random ^= g_random << 5;
-    return g_random;
+void next_random(void* out, usize bytes) {
+    auto* to = static_cast<u8*>(out);
+    for (usize i = 0; i < bytes; ++i) {
+        g_random ^= g_random << 13;
+        g_random ^= g_random >> 17;
+        g_random ^= g_random << 5;
+        to[i] = static_cast<u8>(g_random);
+    }
 }
 
 void collect(const char* line) {
@@ -359,7 +362,7 @@ struct Rig {
         radio.receive = wrap_receive;
         StationHooks hooks;
         hooks.now_us = read_clock;
-        hooks.random32 = next_random;
+        hooks.random = next_random;
         hooks.log = collect;
         station.attach(radio, hooks);
         CHECK_EQ(state(), WifiState::Starting);

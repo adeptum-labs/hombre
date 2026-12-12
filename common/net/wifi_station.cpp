@@ -26,6 +26,7 @@
 #include "../crypto/hmac_sha1.hpp"
 #include "../crypto/wipe.hpp"
 #include "../format.hpp"
+#include "../random.hpp"
 
 namespace {
 
@@ -173,8 +174,6 @@ void Station::wipe_secrets() {
     supplicant_.wipe();
     ccmp_wipe(pairwise_);
     ccmp_wipe(group_);
-    crypto::secure_zero(&pool_, sizeof pool_);
-    pool_ready_ = false;
 }
 
 void Station::attach(const Radio& radio, const StationHooks& hooks) {
@@ -186,15 +185,6 @@ void Station::attach(const Radio& radio, const StationHooks& hooks) {
                 radio.receive != nullptr && radio.missed_beacons != nullptr;
     radio_state_ = attached_ ? RadioState::Starting : RadioState::NoCard;
     now_us_ = clock();
-
-    pool_.init();
-    pool_ready_ = true;
-    u8 seed[8 + kMacBytes];
-    for (u32 i = 0; i < 8; ++i) {
-        seed[i] = static_cast<u8>(now_us_ >> (8 * i));
-    }
-    copy_bytes(seed + 8, radio_.mac, kMacBytes);
-    pool_.update(seed, sizeof seed);
 }
 
 u64 Station::clock() const {
@@ -447,17 +437,13 @@ void Station::receive_frames() {
 }
 
 void Station::stir(const u8* frame, u32 bytes, i8 signal_dbm) {
-    if (!pool_ready_) {
-        return;
+    // The kernel's generator takes the frame's time, credited nothing: the
+    // sender chooses it.
+    u64 value = static_cast<u64>(bytes) << 48 ^ static_cast<u64>(static_cast<u8>(signal_dbm)) << 40;
+    for (u32 i = 0; i < 8 && i < bytes; ++i) {
+        value ^= static_cast<u64>(frame[i]) << (8 * i);
     }
-    u8 stamp[8];
-    for (u32 i = 0; i < 8; ++i) {
-        stamp[i] = static_cast<u8>(now_us_ >> (8 * i));
-    }
-    pool_.update(stamp, sizeof stamp);
-    pool_.update(frame, bytes < 16 ? bytes : 16);
-    const u8 signal = static_cast<u8>(signal_dbm);
-    pool_.update(&signal, 1);
+    random::add_event(random::Source::Network, value);
 }
 
 void Station::handle_frame(u32 bytes, const RxInfo& info) {
@@ -1128,43 +1114,17 @@ void Station::make_join_params(JoinParams& out) const {
 }
 
 void Station::make_snonce(u8 (&snonce)[32]) {
-    // PRF-256(random, "Init Counter", own MAC || time || pool digest), as
-    // IEEE 802.11 suggests for nonces. The pool holds the arrival times and
-    // first bytes of every frame heard, for a card with no random source.
-    u8 random[32];
-    for (u32 i = 0; i < sizeof random; i += 4) {
-        const u32 value = hooks_.random32 != nullptr ? hooks_.random32() : 0;
-        random[i] = static_cast<u8>(value);
-        random[i + 1] = static_cast<u8>(value >> 8);
-        random[i + 2] = static_cast<u8>(value >> 16);
-        random[i + 3] = static_cast<u8>(value >> 24);
+    // IEEE 802.11 asks for a nonce no one can foresee: 32 bytes of the
+    // kernel's generator, or of the hook that stands in for it.
+    if (hooks_.random != nullptr) {
+        hooks_.random(snonce, sizeof snonce);
+        return;
     }
-    u8 data[kMacBytes + 8 + crypto::kSha1Bytes];
-    copy_bytes(data, radio_.mac, kMacBytes);
-    for (u32 i = 0; i < 8; ++i) {
-        data[kMacBytes + i] = static_cast<u8>(now_us_ >> (8 * i));
+    random::fill(snonce, sizeof snonce);
+    if (!random::seeded() && !warned_unseeded_) {
+        warned_unseeded_ = true;
+        log("wifi: random generator not seeded, nonce weak");
     }
-    u8 digest[crypto::kSha1Bytes]{};
-    if (pool_ready_) {
-        crypto::Sha1 copy = pool_;
-        copy.final(digest);
-    }
-    copy_bytes(data + kMacBytes + 8, digest, sizeof digest);
-    crypto::prf_sha1(random, sizeof random, "Init Counter", data, sizeof data, snonce,
-                     sizeof snonce);
-
-    // The next nonce draws on a pool that has moved on.
-    ++nonce_count_;
-    u8 count[8];
-    for (u32 i = 0; i < 8; ++i) {
-        count[i] = static_cast<u8>(nonce_count_ >> (8 * i));
-    }
-    if (pool_ready_) {
-        pool_.update(count, sizeof count);
-    }
-    crypto::secure_zero(random, sizeof random);
-    crypto::secure_zero(data, sizeof data);
-    crypto::secure_zero(digest, sizeof digest);
 }
 
 bool Station::send_frame(u32 bytes) {

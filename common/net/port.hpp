@@ -32,7 +32,7 @@ inline constexpr u64 kLwipHeapBytes = 2056u * 1024;
 
 struct PortHooks {
     u64 (*now_us)() = nullptr;      // monotonic; sys_now() is now_us() / 1000, cut to 32 bits
-    u32 (*random)() = nullptr;      // for DHCP ids and ports, never for keys
+    u32 (*random)() = nullptr;      // DHCP and DNS ids, ports: the kernel's generator
     void (*fail)(const char* message, const char* file, int line) = nullptr;  // does not return
     bool (*core_locked)() = nullptr;  // true when the caller holds the network lock
     void (*log)(const char* line) = nullptr;  // one line, no newline; interrupt-safe

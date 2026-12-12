@@ -85,6 +85,13 @@ u32 random_value() {
     return 0x47524F50u;
 }
 
+void random_bytes(void* out, hombre::usize bytes) {
+    auto* to = static_cast<u8*>(out);
+    for (hombre::usize i = 0; i < bytes; ++i) {
+        to[i] = static_cast<u8>(0x47 + i);
+    }
+}
+
 [[noreturn]] void fail(const char*, const char*, int) {
     std::abort();
 }
@@ -222,7 +229,7 @@ void start_wifi() {
     wifi_sim.set_mac(kWifiMac);
     wifi_sim.add(wifi_ap);
     wifi_radio = wifi_sim.radio();
-    wifi_station.attach(wifi_radio, StationHooks{now_us, random_value, log_line});
+    wifi_station.attach(wifi_radio, StationHooks{now_us, random_bytes, log_line});
     wifi_station.choose(config.ssid, "");
     wifi_device.bind(wifi_station, wifi_radio);
     wifi_started = true;

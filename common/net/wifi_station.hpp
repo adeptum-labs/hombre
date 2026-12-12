@@ -42,7 +42,8 @@ inline constexpr u32 kStationAirBytes = 2400;      // the largest 802.11 frame t
 
 struct StationHooks {
     u64 (*now_us)() = nullptr;
-    u32 (*random32)() = nullptr;
+    // Unpredictable bytes for the SNonce; null for the kernel's generator.
+    void (*random)(void* out, usize bytes) = nullptr;
     void (*log)(const char* line) = nullptr;
 };
 
@@ -200,10 +201,7 @@ private:
     u32 bad_handshakes_ = 0;
     u64 password_retry_us_ = 0;
 
-    // Entropy for the SNonce.
-    crypto::Sha1 pool_{};
-    bool pool_ready_ = false;
-    u64 nonce_count_ = 0;
+    bool warned_unseeded_ = false;
 
     u16 sequence_ = 0;
     RxSlot rx_[kStationRxFrames]{};

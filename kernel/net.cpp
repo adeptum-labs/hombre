@@ -32,6 +32,7 @@
 #include "../common/net/sockets.hpp"
 #include "../common/net/wifi_device.hpp"
 #include "../common/net/wifi_station.hpp"
+#include "../common/random.hpp"
 #include "../common/serial.hpp"
 #include "bcm57xx.hpp"
 #include "boot_framebuffer.hpp"
@@ -41,7 +42,6 @@
 #include "iwn4965.hpp"
 #include "monitor.hpp"
 #include "nap.hpp"
-#include "nx.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "virtio_net.hpp"
@@ -77,7 +77,6 @@ constinit u64 seen_rx_frames = 0;
 constinit u64 seen_tx_frames = 0;
 constinit u32 seen_wired_address = 0;
 constinit u32 seen_wifi_address = 0;
-constinit bool has_rdrand = false;
 
 // The mailbox and the published state are written and read only on the boot
 // CPU with interrupts off: by the tick, where the network and the monitor run
@@ -120,8 +119,6 @@ constinit u32 saved_seq = 0;
 constinit net::NetSettings loaded{};
 // The file's text as read, so that lines this kernel does not know are kept.
 constinit settings::Text stored_text{};
-
-constinit u64 random_state = 0;
 
 // The log is to be saved to the boot stick: set by the tick, taken by the
 // disk poll.
@@ -200,28 +197,6 @@ void unlock() {
 
 bool core_locked() {
     return __atomic_load_n(&lock_owner, __ATOMIC_RELAXED) == this_cpu().cpu_id + 1;
-}
-
-// The processor's own random number, or 0 when it has none to give now.
-u32 hardware_random() {
-    for (u32 attempt = 0; has_rdrand && attempt < 10; ++attempt) {
-        u32 value = 0;
-        u8 ready = 0;
-        asm volatile("rdrand %0; setc %1" : "=r"(value), "=qm"(ready) : : "cc");
-        if (ready != 0) {
-            return value;
-        }
-    }
-    return 0;
-}
-
-// xorshift64* mixed with the processor's generator, for DHCP and DNS ids, port
-// numbers and TCP sequence numbers. Not for keys.
-u32 random32() {
-    random_state ^= random_state >> 12;
-    random_state ^= random_state << 25;
-    random_state ^= random_state >> 27;
-    return static_cast<u32>((random_state * 2685821657736338717ull) >> 32) ^ hardware_random();
 }
 
 void stack_failed(const char* message, const char* file, int line) {
@@ -347,7 +322,7 @@ void start_sockets(PhysAllocator& pages) {
 // Binds the station to the radio and gives it to the stack, on or off as
 // settings say, looking for the saved network. With the lock held.
 bool attach_radio(const net::IfaceSettings& settings, const net::wifi::SavedNetwork& saved) {
-    station->attach(wifi_radio, net::wifi::StationHooks{&clock_us, &random32, &wifi_log});
+    station->attach(wifi_radio, net::wifi::StationHooks{&clock_us, nullptr, &wifi_log});
     station->set_enabled(settings.enabled);
     if (saved.ssid.length != 0) {
         station->restore(saved);
@@ -510,21 +485,7 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
         return;
     }
 
-    u32 eax = 0;
-    u32 ebx = 0;
-    u32 ecx = 0;
-    u32 edx = 0;
-    nx::cpuid(1, eax, ebx, ecx, edx);
-    has_rdrand = (ecx & (1u << 30)) != 0;
-    random_state = __builtin_ia32_rdtsc() ^ (clock_us() << 32);
-    for (u32 i = 0; has_card && i < net::kMacBytes; ++i) {
-        random_state = random_state * 31 + device.mac[i];
-    }
-    for (u32 i = 0; has_radio && i < net::kMacBytes; ++i) {
-        random_state = random_state * 31 + wifi_radio.mac[i];
-    }
-    random_state |= 1;
-    net::set_port_hooks(net::PortHooks{&clock_us, &random32, &stack_failed, &core_locked,
+    net::set_port_hooks(net::PortHooks{&clock_us, &random::next_u32, &stack_failed, &core_locked,
                                        &monitor_log});
 
     net::NetSettings settings{};
