@@ -24,6 +24,7 @@ import os
 import socket
 import stat
 import struct
+import sys
 import tempfile
 import threading
 import unittest
@@ -287,16 +288,18 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = devlink.Config(os.path.join(directory, "hombre"))
             first = config.key()
-            mode = stat.S_IMODE(os.stat(config.key_path).st_mode)
-            self.assertEqual(mode, 0o600)
-            self.assertEqual(stat.S_IMODE(os.stat(config.dir).st_mode) & 0o077, 0)
+            # Windows has no such mode bits; the user's own folder guards the key.
+            if sys.platform != "win32":
+                mode = stat.S_IMODE(os.stat(config.key_path).st_mode)
+                self.assertEqual(mode, 0o600)
+                self.assertEqual(stat.S_IMODE(os.stat(config.dir).st_mode) & 0o077, 0)
             self.assertEqual(devlink.raw_pub(config.key()), devlink.raw_pub(first))
 
     def test_default_directory_follows_xdg(self):
         saved = os.environ.get("XDG_CONFIG_HOME")
         try:
             os.environ["XDG_CONFIG_HOME"] = "/nowhere"
-            self.assertEqual(devlink.Config().dir, "/nowhere/hombre")
+            self.assertEqual(devlink.Config().dir, os.path.join("/nowhere", "hombre"))
         finally:
             if saved is None:
                 del os.environ["XDG_CONFIG_HOME"]

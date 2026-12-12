@@ -297,14 +297,25 @@ class Host:
         return "%s %s %d %s\n" % (self.pub.hex(), self.addr, self.port, self.name)
 
 
+def config_base():
+    """Where this system keeps a user's settings; XDG_CONFIG_HOME overrides it."""
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if base:
+        return base
+    home = os.path.expanduser("~")
+    if sys.platform == "win32":
+        return os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+    if sys.platform == "darwin":
+        return os.path.join(home, "Library", "Application Support")
+    return os.path.join(home, ".config")
+
+
 class Config:
     """The tool's key and its paired hosts, in one directory."""
 
     def __init__(self, directory=None):
         if directory is None:
-            base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"),
-                                                                       ".config")
-            directory = os.path.join(base, "hombre")
+            directory = os.path.join(config_base(), "hombre")
         self.dir = directory
         self.key_path = os.path.join(directory, "key")
         self.hosts_path = os.path.join(directory, "hosts")
