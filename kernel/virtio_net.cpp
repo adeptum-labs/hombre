@@ -24,6 +24,7 @@
 #include "virtio_net.hpp"
 #include "../common/net/virtio_net.hpp"
 #include "clock.hpp"
+#include "../common/random.hpp"
 #include "../common/serial.hpp"
 
 namespace hombre {
@@ -36,10 +37,6 @@ constexpr u32 kConfigReadAttempts = 8;
 constexpr u64 kLinkIntervalUs = 100000;
 // The allocator hands out 4 KiB pages.
 constexpr u64 kPageBytes = 4096;
-// Knuth's LCG: the clock seeds a locally administered address for a device
-// that has none of its own.
-constexpr u64 kMacSeedMultiplier = 6364136223846793005ull;
-constexpr u64 kMacSeedIncrement = 1442695040888963407ull;
 
 static_assert(virtq_layout(net::kVirtioNetQueueLimit).bytes <= kPageBytes);
 // The transmit busy bitmap is one u64.
@@ -241,17 +238,13 @@ bool VirtioNet::read_config(u32& low, u32& high) {
     return false;
 }
 
-// The locally administered address 02:48:4f, told apart between boots by
-// bytes from the clock: a bare machine has no other source.
+// The locally administered address 02:48:4f, told apart between machines
+// and boots by three bytes of the kernel's generator.
 void VirtioNet::make_local_mac() {
     mac_[0] = 0x02;
     mac_[1] = 0x48;
     mac_[2] = 0x4F;
-    u64 seed = clock_us();
-    for (u32 i = 3; i < net::kMacBytes; ++i) {
-        seed = seed * kMacSeedMultiplier + kMacSeedIncrement;
-        mac_[i] = static_cast<u8>(seed >> 56);
-    }
+    random::fill(mac_ + 3, net::kMacBytes - 3);
 }
 
 // Tells the device it failed, resets it so it stops using the queues, turns
