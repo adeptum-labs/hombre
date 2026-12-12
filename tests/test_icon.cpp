@@ -22,7 +22,7 @@
  */
 
 #include "libs/dos.hpp"
-#include "libs/exec.hpp"
+#include "libs/exec/exec.hpp"
 #include "libs/gfx.hpp"
 #include "libs/icon/icon.hpp"
 #include "check.hpp"

@@ -25,7 +25,7 @@
 
 #include "../../m68k_cpu.hpp"
 #include "../../types.hpp"
-#include "../exec.hpp"
+#include "../exec/exec.hpp"
 #include "mathieeesingbas_library_lvo.hpp"
 
 // mathieeesingbas.library written in C++. The single precision arithmetic is

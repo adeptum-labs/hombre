@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "libs/exec.hpp"
+#include "libs/exec/exec.hpp"
 #include "hardware/rom_image.hpp"
 #include "check.hpp"
 #include "test_guest.hpp"

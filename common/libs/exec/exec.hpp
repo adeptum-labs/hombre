@@ -23,20 +23,20 @@
 
 #pragma once
 
-#include "../library_lock.hpp"
-#include "../m68k_cpu.hpp"
-#include "../m68k_jit.hpp"
-#include "../sched.hpp"
-#include "../addr_index.hpp"
-#include "../nothrow_array.hpp"
-#include "../slot_list.hpp"
-#include "../slot_table.hpp"
-#include "../types.hpp"
-#include "native.hpp"
-#include "patch_gate.hpp"
-#include "patch_native.hpp"
-#include "patch_registry.hpp"
-#include "version.hpp"
+#include "../../library_lock.hpp"
+#include "../../m68k_cpu.hpp"
+#include "../../m68k_jit.hpp"
+#include "../../sched.hpp"
+#include "../../addr_index.hpp"
+#include "../../nothrow_array.hpp"
+#include "../../slot_list.hpp"
+#include "../../slot_table.hpp"
+#include "../../types.hpp"
+#include "../native.hpp"
+#include "../patch_gate.hpp"
+#include "../patch_native.hpp"
+#include "../patch_registry.hpp"
+#include "../version.hpp"
 
 #include <vector>
 

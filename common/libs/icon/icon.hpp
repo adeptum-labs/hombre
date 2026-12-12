@@ -25,7 +25,7 @@
 
 #include "../../m68k_cpu.hpp"
 #include "../../types.hpp"
-#include "../exec.hpp"
+#include "../exec/exec.hpp"
 #include "../native.hpp"
 #include "../version.hpp"
 #include "icon_lvo.hpp"

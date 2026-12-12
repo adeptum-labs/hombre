@@ -27,7 +27,7 @@
 #include "../slot_list.hpp"
 #include "../types.hpp"
 #include "dos.hpp"
-#include "exec.hpp"
+#include "exec/exec.hpp"
 #include "gadtools.hpp"
 #include "graphics.hpp"
 #include "icon/icon.hpp"

@@ -25,7 +25,7 @@
 
 #include "../m68k_cpu.hpp"
 #include "../types.hpp"
-#include "exec.hpp"
+#include "exec/exec.hpp"
 #include "native.hpp"
 
 // A BOOPSI class library written in C++, as datatypes.library opens one

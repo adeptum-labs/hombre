@@ -25,7 +25,7 @@
 
 #include "../m68k_cpu.hpp"
 #include "../types.hpp"
-#include "exec.hpp"
+#include "exec/exec.hpp"
 #include "native_class_lib.hpp"
 
 // picture.datatype, the superclass of the picture datatypes (ilbm.datatype

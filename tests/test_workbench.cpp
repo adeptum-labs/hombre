@@ -25,7 +25,7 @@
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
 #include "libs/dos.hpp"
-#include "libs/exec.hpp"
+#include "libs/exec/exec.hpp"
 #include "libs/gadtools.hpp"
 #include "libs/graphics.hpp"
 #include "libs/icon/icon.hpp"

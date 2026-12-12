@@ -26,7 +26,7 @@
 #include "../../image/decode.hpp"
 #include "../../m68k_cpu.hpp"
 #include "../../types.hpp"
-#include "../exec.hpp"
+#include "../exec/exec.hpp"
 #include "../native_class_lib.hpp"
 
 // png.datatype, jpeg.datatype and ilbm24.datatype, subclasses of

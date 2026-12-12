@@ -25,7 +25,7 @@
 
 #include "../../hardware/paula_mixer.hpp"
 #include "../../types.hpp"
-#include "../exec.hpp"
+#include "../exec/exec.hpp"
 #include "../version.hpp"
 
 // audio.device implemented as a native Exec device on top of a PaulaMixer.

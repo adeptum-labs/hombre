@@ -25,7 +25,7 @@
 
 #include "../../m68k_cpu.hpp"
 #include "../../types.hpp"
-#include "../exec.hpp"
+#include "../exec/exec.hpp"
 #include "battclock_resource_lvo.hpp"
 
 // battclock.resource written in C++: the battery-backed clock chip, which

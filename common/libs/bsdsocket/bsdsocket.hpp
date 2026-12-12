@@ -26,7 +26,7 @@
 #include "../../m68k_cpu.hpp"
 #include "../../net/sockets.hpp"
 #include "../../types.hpp"
-#include "../exec.hpp"
+#include "../exec/exec.hpp"
 #include "bsdsocket_lvo.hpp"
 
 // bsdsocket.library written in C++, with the interface of AmiTCP 4 and

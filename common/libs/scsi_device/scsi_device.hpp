@@ -25,7 +25,7 @@
 
 #include "../../disk_unit.hpp"
 #include "../../types.hpp"
-#include "../exec.hpp"
+#include "../exec/exec.hpp"
 #include "../version.hpp"
 
 // scsi.device: a native Exec device that exposes every DiskUnit as one unit

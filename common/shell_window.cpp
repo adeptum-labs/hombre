@@ -23,7 +23,7 @@
 
 #include "shell_window.hpp"
 
-#include "libs/exec.hpp"
+#include "libs/exec/exec.hpp"
 #include "libs/graphics.hpp"
 #include "libs/intuition.hpp"
 #include "libs/lock_set.hpp"

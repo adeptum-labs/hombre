@@ -24,7 +24,7 @@
 #pragma once
 
 #include "hardware/video_timing.hpp"
-#include "libs/exec.hpp"
+#include "libs/exec/exec.hpp"
 #include "libs/graphics.hpp"
 #include "libs/intuition.hpp"
 #include "check.hpp"

@@ -29,7 +29,7 @@
 #pragma once
 
 #include "../common/library_lock.hpp"
-#include "../common/libs/exec.hpp"
+#include "../common/libs/exec/exec.hpp"
 #include "../common/m68k_jit.hpp"
 #include "../common/types.hpp"
 #include "task_switch.hpp"

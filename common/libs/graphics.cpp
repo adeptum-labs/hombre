@@ -30,7 +30,7 @@
 #include "display_modes.hpp"
 #include "tags.hpp"
 
-#include "exec.hpp"
+#include "exec/exec.hpp"
 #include "lock_set.hpp"
 #include "raster_text.hpp"
 #include "rom_fonts.hpp"

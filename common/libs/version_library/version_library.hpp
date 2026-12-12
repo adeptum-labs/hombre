@@ -25,7 +25,7 @@
 
 #include "../../m68k_cpu.hpp"
 #include "../../types.hpp"
-#include "../exec.hpp"
+#include "../exec/exec.hpp"
 #include "../version.hpp"
 
 // version.library written in C++. It has no functions of its own: its

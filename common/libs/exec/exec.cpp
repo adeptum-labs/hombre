@@ -23,11 +23,11 @@
 
 #include "exec.hpp"
 
-#include "../forbid_gate.hpp"
-#include "../hardware/address_map.hpp"
-#include "../hardware/rom_image.hpp"
-#include "../hardware/video_timing.hpp"
-#include "../m68k_frame.hpp"
+#include "../../forbid_gate.hpp"
+#include "../../hardware/address_map.hpp"
+#include "../../hardware/rom_image.hpp"
+#include "../../hardware/video_timing.hpp"
+#include "../../m68k_frame.hpp"
 
 #include <algorithm>
 #include <utility>
