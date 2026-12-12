@@ -65,10 +65,14 @@ Make(size,at)(d0,a1)
 class Tree:
     """A source tree with one library, and its FD file."""
 
-    def __init__(self, header=HEADER, source=SOURCE, allow="", fd=FD):
+    def __init__(self, header=HEADER, source=SOURCE, allow="", fd=FD, sources=None,
+                 header_path="common/libs/thing.hpp"):
         self.dir = tempfile.mkdtemp()
-        self.write("common/libs/thing.hpp", header)
-        self.write("common/libs/thing.cpp", source)
+        self.write(header_path, header)
+        if sources is None:
+            sources = {"common/libs/thing.cpp": source}
+        for path, text in sources.items():
+            self.write(path, text)
         self.write("tests/gate_allowlist.txt", allow)
         if fd is not None:
             self.write("docs/NDK/FD/thing_lib.fd", fd)
@@ -132,6 +136,19 @@ class Gates(unittest.TestCase):
     def test_a_comment_is_no_bypass(self):
         source = SOURCE + "\n// call_guest is not made here.\n"
         self.check(Tree(source=source), None)
+
+    def test_a_library_split_in_its_directory(self):
+        gate, body = SOURCE.split("\n// body of: Make\n")
+        sources = {"common/libs/thing/thing.cpp": "// body of: Make\n" + body,
+                   "common/libs/thing/thing_make.cpp": gate}
+        self.check(Tree(sources=sources, header_path="common/libs/thing/thing.hpp"), None)
+
+    def test_a_gate_in_a_source_not_named_after_the_library(self):
+        gate, body = SOURCE.split("\n// body of: Make\n")
+        sources = {"common/libs/thing/thing.cpp": "// body of: Make\n" + body,
+                   "common/libs/thing/other_make.cpp": gate}
+        self.check(Tree(sources=sources, header_path="common/libs/thing/thing.hpp"),
+                   "gate Make does not call patched")
 
 
 class Registers(unittest.TestCase):
