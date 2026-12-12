@@ -160,7 +160,12 @@ def check_bodies(root, texts, findings):
 
 
 def check_gate(root, header, line, method, function, texts, findings):
-    source = texts.get(header.with_suffix(".cpp"), "")
+    # A library split into files has its gates in <name>.cpp or a
+    # <name>_<part>.cpp beside it.
+    source = "\n".join(text for path, text in sorted(texts.items())
+                       if path.parent == header.parent and path.suffix == ".cpp"
+                       and (path.stem == header.stem
+                            or path.stem.startswith(header.stem + "_")))
     plain = without_comments(source)
     match = re.search(r"^[^\n]*\b\w+::%s\([^;{]*\{(.*?)^\}" % method, plain, re.M | re.S)
     if not match or "patched(" not in match.group(1):
