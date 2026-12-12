@@ -180,6 +180,17 @@ void Station::wipe_secrets() {
     ccmp_wipe(group_);
 }
 
+void Station::wipe() {
+    wipe_secrets();
+    crypto::secure_zero(rx_, sizeof rx_);
+    rx_head_ = 0;
+    rx_count_ = 0;
+    crypto::secure_zero(air_, sizeof air_);
+    crypto::secure_zero(tx_, sizeof tx_);
+    crypto::secure_zero(eth_, sizeof eth_);
+    crypto::secure_zero(reply_, sizeof reply_);
+}
+
 void Station::attach(const Radio& radio, const StationHooks& hooks) {
     radio_ = radio;
     hooks_ = hooks;

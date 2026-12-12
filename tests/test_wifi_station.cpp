@@ -939,6 +939,49 @@ void forget_wipes_the_key() {
     delete rig;
 }
 
+bool holds_bytes(const Station& station, const u8* bytes, u32 count) {
+    const auto* const memory = reinterpret_cast<const u8*>(&station);
+    for (usize at = 0; at + count <= sizeof station; ++at) {
+        if (same(memory + at, bytes, count)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// What a warm restart leaves of the station holds no key.
+void a_wiped_station_holds_no_key() {
+    Rig* rig = connected_wpa2_rig();
+    ApSim& ap = rig->aps[0];
+    check_downlink(*rig, ap, true);
+    u8 tk[16];
+    copy(tk, g_ptk + 32, sizeof tk);
+    CHECK(holds_bytes(rig->station, g_pmk, sizeof g_pmk));
+    CHECK(holds_bytes(rig->station, tk, sizeof tk));
+    const u32 sent = g_sent_frames;
+    rig->station.wipe();
+    CHECK_EQ(g_sent_frames, sent);
+    CHECK(!StationTest::has_psk(rig->station));
+    CHECK(StationTest::psk_is_zero(rig->station));
+    CHECK(!StationTest::pairwise_installed(rig->station));
+    CHECK(!StationTest::group_installed(rig->station));
+    CHECK(!holds_bytes(rig->station, g_pmk, sizeof g_pmk));
+    CHECK(!holds_bytes(rig->station, tk, sizeof tk));
+    crypto::secure_zero(tk, sizeof tk);
+    delete rig;
+
+    // A derivation part way through.
+    rig = wpa2_rig();
+    CHECK(rig->station.choose(make_ssid(kSsid), kPassphrase));
+    rig->step(8);
+    CHECK_EQ(rig->state(), WifiState::Deriving);
+    rig->station.wipe();
+    CHECK(!StationTest::has_psk(rig->station));
+    CHECK(StationTest::psk_is_zero(rig->station));
+    CHECK(!holds_bytes(rig->station, g_pmk, sizeof g_pmk));
+    delete rig;
+}
+
 void switching_off_sends_nothing_more() {
     Rig* rig = connected_wpa2_rig();
     ApSim& ap = rig->aps[0];
@@ -1077,6 +1120,7 @@ int main() {
     a_hidden_network_is_found_by_its_name();
     the_strongest_access_point_is_joined();
     forget_wipes_the_key();
+    a_wiped_station_holds_no_key();
     switching_off_sends_nothing_more();
     a_wifi_device_carries_ethernet();
     no_secret_reaches_the_log();

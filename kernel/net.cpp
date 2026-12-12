@@ -604,7 +604,17 @@ bool net_quiesce() {
     __atomic_store_n(&lock_owner, this_cpu().cpu_id + 1, __ATOMIC_RELEASE);
     const bool virtio_stopped = virtio_card.quiesce();
     const bool radio_stopped = wifi_radio_quiesce();
-    return bcm_card.quiesce() && virtio_stopped && radio_stopped;
+    const bool bcm_stopped = bcm_card.quiesce();
+    // The next kernel takes over this memory: the WiFi key, the session
+    // keys, a key derivation under way and the settings text that holds the
+    // key are wiped once no card can write to memory any more.
+    if (station != nullptr) {
+        station->wipe();
+    }
+    crypto::secure_zero(&stored_text, sizeof stored_text);
+    crypto::secure_zero(&unsaved, sizeof unsaved);
+    crypto::secure_zero(pending_passphrase, sizeof pending_passphrase);
+    return bcm_stopped && virtio_stopped && radio_stopped;
 }
 
 void net_snapshot(MonitorNetwork& out) {

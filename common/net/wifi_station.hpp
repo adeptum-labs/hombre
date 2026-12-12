@@ -85,6 +85,10 @@ public:
     void status(WifiStatus& out) const;
     u32 scan_results(ScanEntry* out, u32 capacity) const;   // strongest first
     bool take_saved_network(SavedNetwork& out);     // a network to save, once per change
+    // Zeroes the key, the derivation under way, the handshake's and CCMP's
+    // keys and the frames in the buffers, for a station that is not used
+    // again: nothing is sent.
+    void wipe();
 
 private:
     enum class Phase : u8 {
