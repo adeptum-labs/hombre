@@ -27,6 +27,14 @@ namespace hombre {
 
 using namespace dos_detail;
 
+namespace {
+
+// dos's gated functions.
+constexpr FunctionDef kCurrentDir{dos_lvo::CurrentDir, "CurrentDir", DosOps::current_dir, 1,
+                                  {Reg::D1}, false, 0, false};
+
+}
+
 // body of: CurrentDir change_dir
 bool Dos::change_dir_body(const char* path, u32& error, u32 process) {
     if (m_ == nullptr || path == nullptr) {

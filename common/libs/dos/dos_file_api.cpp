@@ -29,6 +29,14 @@ using namespace dos_detail;
 
 namespace {
 
+// dos's gated functions.
+constexpr FunctionDef kExamine{dos_lvo::Examine, "Examine", DosOps::examine, 2,
+                               {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kExNext{dos_lvo::ExNext, "ExNext", DosOps::ex_next, 2,
+                              {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kInfo{dos_lvo::Info, "Info", DosOps::info, 2, {Reg::D1, Reg::D2}, false, 0,
+                            false};
+
 // What a hunk load allocated, so that a failed load can give it back.
 struct SegmentTracker {
     Exec* exec;

@@ -50,7 +50,6 @@ using namespace ndk;
 
 namespace dos_detail {
 
-inline constexpr u32 kConsoleIn = 0;  // the handle slots of pr_CIS and pr_COS
 inline constexpr u32 kConsoleOut = 1;
 
 // A handle BPTR carries the low two bits of the slot generation in its top
@@ -69,7 +68,6 @@ inline constexpr u32 kMaxVars = 1u << 16;  // nodes a walk of pr_LocalVars visit
 
 inline constexpr u8 SIGB_DOS = 8;
 
-inline constexpr char kIdString[] = "dos 60.0 (Hombre)\r\n";
 inline constexpr char kProcessName[] = "Hombre Shell";
 inline constexpr char kPrompt[] = "%N.%S> ";
 
@@ -111,17 +109,6 @@ inline constexpr u32 kRamPortAt = kPortAt + Dos::kMaxDrives * kPortBytes;
 inline constexpr u32 kProcessAt = align4(kRamPortAt + MP_SIZE);
 inline constexpr u32 kProcessNameAt = kProcessAt + pr_SIZEOF;
 inline constexpr u32 kCliAt = align4(kProcessNameAt + sizeof kProcessName);
-inline constexpr u32 kSetNameAt = kCliAt + cli_SIZEOF;            // up to 255 characters
-inline constexpr u32 kPromptAt = kSetNameAt + 260;                // up to 255 characters
-inline constexpr u32 kCommandFileAt = kPromptAt + 260;
-inline constexpr u32 kCommandNameAt = kCommandFileAt + 4;         // up to 255 characters
-inline constexpr u32 kIdStringAt = kCommandNameAt + 260;
-inline constexpr u32 kHandlesAt = align4(kIdStringAt + sizeof kIdString);
-inline constexpr u32 kLocksAt = kHandlesAt + Dos::kBlockHandles * fh_SIZEOF;
-inline constexpr u32 kAssignLocksAt = kLocksAt + Dos::kBlockLocks * fl_SIZEOF;
-inline constexpr u32 kArgsAt = kAssignLocksAt + Dos::kMaxAssignLocks * fl_SIZEOF;
-inline constexpr u32 kStackAt = (kArgsAt + Dos::kMaxArgs + 2 + 7) & ~7u;
-inline constexpr u32 kBlockBytes = kStackAt + Dos::kStackBytes;
 
 // The messages Fault and PrintFault give, in Hombre's own words.
 struct FaultText {
@@ -1225,67 +1212,6 @@ struct DosOps {
                                 u32 saved_cis, u32 saved_cos, u32 owner);
     static void free_paths(Dos& d, Dos::ProcContext& p);
 };
-
-namespace dos_detail {
-
-// dos's gated functions.
-inline constexpr FunctionDef kOpen{dos_lvo::Open, "Open", DosOps::open, 2,
-                                   {Reg::D1, Reg::D2}, false, 0, false};
-inline constexpr FunctionDef kClose{dos_lvo::Close, "Close", DosOps::close, 1, {Reg::D1}, false, 0,
-                                    true};
-inline constexpr FunctionDef kRead{dos_lvo::Read, "Read", DosOps::read, 3, {Reg::D1, Reg::D2, Reg::D3},
-                                   false, 0xFFFFFFFFu, false};
-inline constexpr FunctionDef kWrite{dos_lvo::Write, "Write", DosOps::write, 3,
-                                    {Reg::D1, Reg::D2, Reg::D3}, false, 0xFFFFFFFFu, false};
-inline constexpr FunctionDef kSeek{dos_lvo::Seek, "Seek", DosOps::seek, 3, {Reg::D1, Reg::D2, Reg::D3},
-                                   false, 0xFFFFFFFFu, false};
-inline constexpr FunctionDef kDeleteFile{dos_lvo::DeleteFile, "DeleteFile", DosOps::delete_file, 1,
-                                         {Reg::D1}, false, 0, false};
-inline constexpr FunctionDef kRename{dos_lvo::Rename, "Rename", DosOps::rename_lvo, 2,
-                                     {Reg::D1, Reg::D2}, false, 0, false};
-inline constexpr FunctionDef kLock{dos_lvo::Lock, "Lock", DosOps::lock, 2, {Reg::D1, Reg::D2}, false, 0,
-                                   false};
-inline constexpr FunctionDef kUnLock{dos_lvo::UnLock, "UnLock", DosOps::unlock, 1, {Reg::D1}, false, 0,
-                                     true};
-inline constexpr FunctionDef kExamine{dos_lvo::Examine, "Examine", DosOps::examine, 2,
-                                      {Reg::D1, Reg::D2}, false, 0, false};
-inline constexpr FunctionDef kExNext{dos_lvo::ExNext, "ExNext", DosOps::ex_next, 2,
-                                     {Reg::D1, Reg::D2}, false, 0, false};
-inline constexpr FunctionDef kInfo{dos_lvo::Info, "Info", DosOps::info, 2, {Reg::D1, Reg::D2}, false, 0,
-                                   false};
-inline constexpr FunctionDef kCreateDir{dos_lvo::CreateDir, "CreateDir", DosOps::create_dir, 1,
-                                        {Reg::D1}, false, 0, false};
-inline constexpr FunctionDef kCurrentDir{dos_lvo::CurrentDir, "CurrentDir", DosOps::current_dir, 1,
-                                         {Reg::D1}, false, 0, false};
-inline constexpr FunctionDef kIoErr{dos_lvo::IoErr, "IoErr", DosOps::io_err, 0, {}, true, 0, true};
-inline constexpr FunctionDef kLoadSeg{dos_lvo::LoadSeg, "LoadSeg", DosOps::load_seg_lvo, 1, {Reg::D1},
-                                      false, 0, false};
-inline constexpr FunctionDef kUnLoadSeg{dos_lvo::UnLoadSeg, "UnLoadSeg", DosOps::unload_seg, 1,
-                                        {Reg::D1}, false, 0, true};
-inline constexpr FunctionDef kSetComment{dos_lvo::SetComment, "SetComment", DosOps::set_comment, 2,
-                                         {Reg::D1, Reg::D2}, false, 0, false};
-inline constexpr FunctionDef kSetProtection{dos_lvo::SetProtection, "SetProtection",
-                                            DosOps::set_protection, 2, {Reg::D1, Reg::D2}, false, 0,
-                                            false};
-inline constexpr FunctionDef kSetVar{dos_lvo::SetVar, "SetVar", DosOps::set_var, 4,
-                                     {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0, false};
-inline constexpr FunctionDef kGetVar{dos_lvo::GetVar, "GetVar", DosOps::get_var, 4,
-                                     {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0xFFFFFFFFu, false};
-inline constexpr FunctionDef kDeleteVar{dos_lvo::DeleteVar, "DeleteVar", DosOps::delete_var_lvo, 2,
-                                        {Reg::D1, Reg::D2}, false, 0, false};
-inline constexpr FunctionDef kSetIoErr{dos_lvo::SetIoErr, "SetIoErr", DosOps::set_io_err_lvo, 1,
-                                       {Reg::D1}, false, 0, true};
-inline constexpr FunctionDef kFault{dos_lvo::Fault, "Fault", DosOps::fault, 4,
-                                    {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0, false};
-inline constexpr FunctionDef kGetCurrentDirName{dos_lvo::GetCurrentDirName, "GetCurrentDirName",
-                                                DosOps::get_current_dir_name, 2, {Reg::D1, Reg::D2},
-                                                false, 0, false};
-inline constexpr FunctionDef kGetPrompt{dos_lvo::GetPrompt, "GetPrompt", DosOps::get_prompt, 2,
-                                        {Reg::D1, Reg::D2}, false, 0, false};
-inline constexpr FunctionDef kSetPrompt{dos_lvo::SetPrompt, "SetPrompt", DosOps::set_prompt, 1,
-                                        {Reg::D1}, false, 0, false};
-
-}
 
 inline Dos::ProcContext& Dos::cur() { return procs_[cur_index()]; }
 

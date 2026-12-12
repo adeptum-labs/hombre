@@ -29,6 +29,73 @@ using namespace dos_detail;
 
 namespace {
 
+constexpr u32 kConsoleIn = 0;  // the handle slots of pr_CIS and pr_COS
+
+constexpr char kIdString[] = "dos 60.0 (Hombre)\r\n";
+
+// Per hard disk partition a FileSysStartupMsg followed by its copy of the
+// DosEnvec; all of them name scsi.device, as a BSTR, and their own unit.
+constexpr u32 kSetNameAt = kCliAt + cli_SIZEOF;            // up to 255 characters
+constexpr u32 kPromptAt = kSetNameAt + 260;                // up to 255 characters
+constexpr u32 kCommandFileAt = kPromptAt + 260;
+constexpr u32 kCommandNameAt = kCommandFileAt + 4;         // up to 255 characters
+constexpr u32 kIdStringAt = kCommandNameAt + 260;
+constexpr u32 kHandlesAt = align4(kIdStringAt + sizeof kIdString);
+constexpr u32 kLocksAt = kHandlesAt + Dos::kBlockHandles * fh_SIZEOF;
+constexpr u32 kAssignLocksAt = kLocksAt + Dos::kBlockLocks * fl_SIZEOF;
+constexpr u32 kArgsAt = kAssignLocksAt + Dos::kMaxAssignLocks * fl_SIZEOF;
+constexpr u32 kStackAt = (kArgsAt + Dos::kMaxArgs + 2 + 7) & ~7u;
+constexpr u32 kBlockBytes = kStackAt + Dos::kStackBytes;
+
+// dos's gated functions.
+constexpr FunctionDef kOpen{dos_lvo::Open, "Open", DosOps::open, 2,
+                            {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kClose{dos_lvo::Close, "Close", DosOps::close, 1, {Reg::D1}, false, 0,
+                             true};
+constexpr FunctionDef kRead{dos_lvo::Read, "Read", DosOps::read, 3, {Reg::D1, Reg::D2, Reg::D3},
+                            false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kWrite{dos_lvo::Write, "Write", DosOps::write, 3,
+                             {Reg::D1, Reg::D2, Reg::D3}, false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kSeek{dos_lvo::Seek, "Seek", DosOps::seek, 3, {Reg::D1, Reg::D2, Reg::D3},
+                            false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kDeleteFile{dos_lvo::DeleteFile, "DeleteFile", DosOps::delete_file, 1,
+                                  {Reg::D1}, false, 0, false};
+constexpr FunctionDef kRename{dos_lvo::Rename, "Rename", DosOps::rename_lvo, 2,
+                              {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kLock{dos_lvo::Lock, "Lock", DosOps::lock, 2, {Reg::D1, Reg::D2}, false, 0,
+                            false};
+constexpr FunctionDef kUnLock{dos_lvo::UnLock, "UnLock", DosOps::unlock, 1, {Reg::D1}, false, 0,
+                              true};
+constexpr FunctionDef kCreateDir{dos_lvo::CreateDir, "CreateDir", DosOps::create_dir, 1,
+                                 {Reg::D1}, false, 0, false};
+constexpr FunctionDef kIoErr{dos_lvo::IoErr, "IoErr", DosOps::io_err, 0, {}, true, 0, true};
+constexpr FunctionDef kLoadSeg{dos_lvo::LoadSeg, "LoadSeg", DosOps::load_seg_lvo, 1, {Reg::D1},
+                               false, 0, false};
+constexpr FunctionDef kUnLoadSeg{dos_lvo::UnLoadSeg, "UnLoadSeg", DosOps::unload_seg, 1,
+                                 {Reg::D1}, false, 0, true};
+constexpr FunctionDef kSetComment{dos_lvo::SetComment, "SetComment", DosOps::set_comment, 2,
+                                  {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kSetProtection{dos_lvo::SetProtection, "SetProtection",
+                                     DosOps::set_protection, 2, {Reg::D1, Reg::D2}, false, 0,
+                                     false};
+constexpr FunctionDef kSetVar{dos_lvo::SetVar, "SetVar", DosOps::set_var, 4,
+                              {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0, false};
+constexpr FunctionDef kGetVar{dos_lvo::GetVar, "GetVar", DosOps::get_var, 4,
+                              {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0xFFFFFFFFu, false};
+constexpr FunctionDef kDeleteVar{dos_lvo::DeleteVar, "DeleteVar", DosOps::delete_var_lvo, 2,
+                                 {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kSetIoErr{dos_lvo::SetIoErr, "SetIoErr", DosOps::set_io_err_lvo, 1,
+                                {Reg::D1}, false, 0, true};
+constexpr FunctionDef kFault{dos_lvo::Fault, "Fault", DosOps::fault, 4,
+                             {Reg::D1, Reg::D2, Reg::D3, Reg::D4}, false, 0, false};
+constexpr FunctionDef kGetCurrentDirName{dos_lvo::GetCurrentDirName, "GetCurrentDirName",
+                                         DosOps::get_current_dir_name, 2, {Reg::D1, Reg::D2},
+                                         false, 0, false};
+constexpr FunctionDef kGetPrompt{dos_lvo::GetPrompt, "GetPrompt", DosOps::get_prompt, 2,
+                                 {Reg::D1, Reg::D2}, false, 0, false};
+constexpr FunctionDef kSetPrompt{dos_lvo::SetPrompt, "SetPrompt", DosOps::set_prompt, 1,
+                                 {Reg::D1}, false, 0, false};
+
 constexpr char kDosName[] = "dos.library";
 
 struct DosFunction {
