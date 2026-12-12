@@ -269,7 +269,7 @@ FAULT_TESTS := 1 2 3 4 5
         check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug \
-        test check-devlink-tool \
+        test check-devlink-tool check-devlink \
         test-dms iso \
         test-m68k clean
 
@@ -1920,6 +1920,28 @@ test: check-patching theme-check check-devlink-tool $(TEST_BIN) $(TEST_DISK)
 # kernel's.
 check-devlink-tool:
 	python3 -I tests/devlink_tool_test.py
+
+# Pairing and ping over QEMU's user networking: the first boot pairs from
+# the PC, the second proves the key, the on state and the peer stayed on the
+# boot stick.
+DEVLINK_PORT ?= 16510
+DEVLINK_TOOL := python3 -I tools/devlink.py --config $(BUILD)/devlink-pc
+check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
+	rm -f $(BUILD)/devlink-pc/key $(BUILD)/devlink-pc/hosts
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --keys "f12 3 d o" --hmp-after "devlink: on, port 6510" "sendkey p" \
+	    --run-after "devlink: pairing open" \
+	      "$(DEVLINK_TOOL) pair 127.0.0.1:$(DEVLINK_PORT) --name test-pc --yes > $(BUILD)/devlink-pair.out" \
+	    --run-after "devlink: pairing code" \
+	      "for i in {1..100}; do grep -q '^Code: ' $(BUILD)/devlink-pair.out 2>/dev/null && break; sleep 0.1; done; sed -n 's/^Code: //p' $(BUILD)/devlink-pair.out | tr -d ' ' > $(BUILD)/devlink-code-pc.out; sed -n 's/.*devlink: pairing code \([0-9]*\) from.*/\1/p' \$$BOOT_CHECK_LOG | tail -n 1 > $(BUILD)/devlink-code-hombre.out; cmp -s $(BUILD)/devlink-code-pc.out $(BUILD)/devlink-code-hombre.out" \
+	    --hmp-after "devlink: pairing code" "sendkey y" \
+	    --absent "panic:" "devlink: paired with test-pc"
+	grep -q "Paired." $(BUILD)/devlink-pair.out
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/devlink-stick.img
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" "$(DEVLINK_TOOL) ping" \
+	    --absent "panic:" "devlink: test-pc connected from 10.0.2.2"
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.

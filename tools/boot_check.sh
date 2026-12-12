@@ -39,6 +39,10 @@
 # -nic none -netdev user,id=net0 -device
 # virtio-net-pci,disable-legacy=on,netdev=net0,addr=0x9,mac=52:54:00:12:34:56.
 #
+# --hostfwd <spec>, which may be given more than once, appends
+# ,hostfwd=<spec> to that network, so a client on the host reaches a port of
+# the machine. It implies --net.
+#
 # --net-echo is --net with an echo peer at 10.0.2.100 port 7, which takes one
 # connection a boot.
 #
@@ -120,6 +124,14 @@
 #   --hmp-after "usb: storage 0 ready" "device_del hp0dev"
 # plugs a stick in once the shell runs and pulls it out once it is up.
 #
+# --run-after <marker> "<command>", which may be given more than once, starts
+# the command with bash -c in the background once <marker> shows on the
+# serial console, with its output in build/run-after-<n>.log. Each step
+# keeps its marker as --hmp-after does. The check fails when a command exits
+# non-zero or still runs 30 s after the last marker; it is then killed by
+# its PID only, and its log is echoed. The path of the serial log is in
+# BOOT_CHECK_LOG for the commands.
+#
 # --mouse-after <marker> and --mouse "<commands>" must be given together.
 # --sound <wav> attaches an Intel HD Audio controller with an output codec
 # whose sound QEMU writes to the WAV file <wav>.
@@ -132,7 +144,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -170,8 +182,14 @@ boot_usb_file=
 boot_usb_ehci=false
 net=false
 net_echo=false
+hostfwds=()
 hmp_markers=()
 hmp_commands=()
+run_markers=()
+run_commands=()
+run_pids=()
+run_logs=()
+run_done=()
 # --keys and --no-startup want a keyboard: the xHCI one unless an EHCI stick
 # is attached and nothing else asks for USB devices.
 keys_want_usb=false
@@ -231,6 +249,12 @@ while [[ ${1:-} == --* ]]; do
         --usb-ehci) usb_ehci=true ;;
         --net) net=true ;;
         --net-echo) net=true; net_echo=true ;;
+        --hostfwd)
+            [[ $# -ge 2 && $2 != --* && -n $2 ]] || { echo "$usage" >&2; exit 2; }
+            net=true
+            hostfwds+=("$2")
+            shift
+            ;;
         --boot-usb)
             usb_kbd=true
             boot_usb=true
@@ -250,6 +274,12 @@ while [[ ${1:-} == --* ]]; do
             [[ $# -ge 3 && $2 != --* && -n $2 && -n $3 ]] || { echo "$usage" >&2; exit 2; }
             hmp_markers+=("$2")
             hmp_commands+=("$3")
+            shift 2
+            ;;
+        --run-after)
+            [[ $# -ge 3 && $2 != --* && -n $2 && -n $3 ]] || { echo "$usage" >&2; exit 2; }
+            run_markers+=("$2")
+            run_commands+=("$3")
             shift 2
             ;;
         --no-startup)
@@ -387,6 +417,11 @@ if [[ $net == true ]]; then
     if [[ $net_echo == true ]]; then
         netdev+=,guestfwd=tcp:10.0.2.100:7-cmd:cat
     fi
+    if ((${#hostfwds[@]})); then
+        for spec in "${hostfwds[@]}"; do
+            netdev+=,hostfwd=$spec
+        done
+    fi
     net_args=(-nic none -netdev "$netdev"
               -device virtio-net-pci,disable-legacy=on,netdev=net0,addr=0x9,mac=52:54:00:12:34:56)
 fi
@@ -499,6 +534,7 @@ if [[ -n $qmp_socket ]]; then
     monitor_args+=(-qmp "unix:$qmp_socket,server,nowait")
 fi
 : > "$serial_log"
+export BOOT_CHECK_LOG="$serial_log"
 # Firmware variables of this boot's own, and the boot image as a snapshot,
 # so that make run can boot beside it. Without pflash QEMU starts its
 # SeaBIOS.
@@ -519,7 +555,7 @@ qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine$machine_opt
     "${boot_args[@]}" "${disk_args[@]}" "${usb_args[@]}" \
     "${sound_args[@]}" "${monitor_args[@]}" &
 qemu_pid=$!
-trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true; rm -f "$monitor_socket" "$qmp_socket" "$ovmf_vars"' EXIT
+trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true; if declare -F kill_run_steps > /dev/null; then kill_run_steps; fi; rm -f "$monitor_socket" "$qmp_socket" "$ovmf_vars"' EXIT
 
 # Sends one HMP command, then waits 0.25 s. Every command goes over one
 # connection to the monitor, opened by the first: a connection per command
@@ -615,6 +651,97 @@ run_hmp_steps() {
     done
 }
 
+# The --run-after step whose marker is looked for next, and the log line the
+# marker of the step before matched: as --hmp-after keeps them.
+run_next=0
+run_line=0
+start_run_steps() {
+    local marker line
+    while ((run_next < ${#run_markers[@]})); do
+        marker=${run_markers[run_next]}
+        line=$(awk -v start="$run_line" -v m="$marker" \
+                   'NR > start && index($0, m) { print NR; exit }' "$serial_log")
+        [[ -n $line ]] || return 0
+        run_line=$line
+        run_logs[run_next]=$build_dir/run-after-$((run_next + 1)).log
+        bash -c "${run_commands[run_next]}" > "${run_logs[run_next]}" 2>&1 &
+        run_pids[run_next]=$!
+        run_next=$((run_next + 1))
+    done
+}
+
+# Notes the commands that ended and their exit statuses.
+reap_run_steps() {
+    local i status
+    for ((i = 0; i < ${#run_pids[@]}; ++i)); do
+        [[ -n ${run_done[i]:-} ]] && continue
+        if ! kill -0 "${run_pids[i]}" 2>/dev/null; then
+            status=0
+            wait "${run_pids[i]}" || status=$?
+            run_done[i]=$status
+        fi
+    done
+}
+
+run_steps_failed() {
+    local i
+    for ((i = 0; i < ${#run_pids[@]}; ++i)); do
+        [[ -n ${run_done[i]:-} ]] || continue
+        ((run_done[i] == 0)) || return 0
+    done
+    return 1
+}
+
+all_run_steps_done() {
+    local i
+    for ((i = 0; i < ${#run_pids[@]}; ++i)); do
+        [[ -n ${run_done[i]:-} ]] || return 1
+    done
+    return 0
+}
+
+fail_run_steps() {
+    local i
+    for ((i = 0; i < ${#run_pids[@]}; ++i)); do
+        if [[ -z ${run_done[i]:-} ]] || ((run_done[i] != 0)); then
+            echo "$0: --run-after command $((i + 1)) failed" >&2
+            cat "${run_logs[i]}" >&2 || true
+        fi
+    done
+}
+
+kill_run_steps() {
+    local i
+    for ((i = 0; i < ${#run_pids[@]}; ++i)); do
+        [[ -z ${run_done[i]:-} ]] || continue
+        kill "${run_pids[i]}" 2>/dev/null || true
+        wait "${run_pids[i]}" 2>/dev/null || true
+    done
+}
+
+# Gives the commands 30 s after the last marker, then ends those still
+# running by their PIDs. False when one failed or was still running.
+finish_run_steps() {
+    local deadline=$((SECONDS + 30))
+    while :; do
+        reap_run_steps
+        if run_steps_failed; then
+            fail_run_steps
+            kill_run_steps
+            return 1
+        fi
+        if all_run_steps_done; then
+            return 0
+        fi
+        if ((SECONDS >= deadline)); then
+            fail_run_steps
+            kill_run_steps
+            return 1
+        fi
+        sleep 0.25
+    done
+}
+
 # The part of the serial log the markers are looked for in: all of it, or
 # what follows the lines the --after markers matched, one after the other.
 checked_log() {
@@ -646,7 +773,7 @@ fail_on_absent() {
 
 for ((i = 0; i < timeout_seconds * 4; i++)); do
     fail_on_absent
-    all_markers_present "$@" && { fail_on_absent; exit 0; }
+    all_markers_present "$@" && { fail_on_absent; finish_run_steps || exit 1; exit 0; }
     # Ctrl+D again and again from the moment the kernel has its keyboard
     # until the Startup-Sequence is over: the kernel waits a moment for it
     # before the script starts, and it breaks the script too. No key goes
@@ -669,14 +796,25 @@ for ((i = 0; i < timeout_seconds * 4; i++)); do
     if [[ -z $keys || $keys_sent == true ]]; then
         run_hmp_steps
     fi
+    start_run_steps
+    reap_run_steps
+    if run_steps_failed; then
+        fail_run_steps
+        kill_run_steps
+        exit 1
+    fi
     kill -0 "$qemu_pid" 2>/dev/null || break
     sleep 0.25
 done
 
 fail_on_absent
-all_markers_present "$@" && exit 0
+if all_markers_present "$@"; then
+    finish_run_steps || exit 1
+    exit 0
+fi
 echo "markers missing from $serial_log:" >&2
 for marker in "$@"; do
     grep -qF -- "$marker" < <(checked_log) || echo "  $marker" >&2
 done
+kill_run_steps
 exit 1
