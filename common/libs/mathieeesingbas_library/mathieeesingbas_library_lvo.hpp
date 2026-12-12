@@ -27,6 +27,7 @@
 
 namespace hombre {
 
+// Library vector offsets of mathieeesingbas.library, n of LVO -n.
 namespace mathieeesingbas_lvo {
 constexpr u32 IEEESPFix = 30;
 constexpr u32 IEEESPFlt = 36;

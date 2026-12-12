@@ -27,6 +27,7 @@
 
 namespace hombre {
 
+// Library vector offsets of expansion.library, n of LVO -n.
 namespace expansion_lvo {
 constexpr u32 AddConfigDev = 30;
 constexpr u32 AddBootNode = 36;

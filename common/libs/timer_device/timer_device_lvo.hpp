@@ -27,6 +27,7 @@
 
 namespace hombre {
 
+// Vector offsets of timer.device past its device vectors, n of LVO -n.
 namespace timer_lvo {
 
 constexpr u32 AddTime = 42;

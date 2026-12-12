@@ -27,6 +27,7 @@
 
 namespace hombre {
 
+// Vector offsets of battclock.resource, n of LVO -n.
 namespace battclock_lvo {
 constexpr u32 ResetBattClock = 6;
 constexpr u32 ReadBattClock = 12;

@@ -27,6 +27,7 @@
 
 namespace hombre {
 
+// Vector offsets of console.device past its device vectors, n of LVO -n.
 namespace console_lvo {
 
 constexpr u32 CDInputHandler = 42;

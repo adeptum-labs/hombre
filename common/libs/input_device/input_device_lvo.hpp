@@ -27,6 +27,7 @@
 
 namespace hombre {
 
+// Vector offsets of input.device past its device vectors, n of LVO -n.
 namespace input_lvo {
 
 constexpr u32 PeekQualifier = 42;
