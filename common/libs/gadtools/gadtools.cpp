@@ -29,6 +29,12 @@ using namespace gadtools_detail;
 
 namespace {
 
+// The private VisualInfo: the screen, the TextAttr of its font, that font
+// held open, and a mark that tells one from any other pointer.
+constexpr u32 vi_Screen = 0;
+constexpr u32 vi_TextAttr = 4;
+constexpr u32 kVisualInfoBytes = 16;
+
 constexpr char kGadToolsName[] = "gadtools.library";
 constexpr char kIdString[] = "gadtools 60.0 (Hombre)\r\n";
 

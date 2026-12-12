@@ -29,6 +29,90 @@ using namespace gadtools_detail;
 
 namespace {
 
+// struct Gadget
+constexpr u16 GFLG_GADGHNONE = 3;
+
+// Every gadget gadtools makes is a struct Gadget followed by what gadtools
+// keeps of it: its kind, the label and its placement, the text or number
+// it shows, whether it has a frame, and a copy of its text it owns.
+constexpr u32 gt_CopyBytes = 64;
+// How a slider shows its level: the format string and the display function
+// the program gave, the one argument the format takes, the characters its
+// field holds and where the field is placed.
+constexpr u32 kGadgetBytes = gt_LevelPlace + 2;
+constexpr u32 kMaxCycleLabels = 256;
+constexpr u32 kMaxPaletteColors = 256;
+constexpr u16 kOptScaled = 0x4;
+
+// The tags of the gadgets gadtools makes.
+constexpr u32 GA_Disabled = 0x8003000E;
+constexpr u32 GTTX_CopyText = 0x8008000C;
+constexpr u32 GTNM_Number = 0x8008000D;
+constexpr u32 GTCB_Scaled = 0x80080044;
+constexpr u32 GTCY_Labels = 0x8008000E;
+constexpr u32 GTCY_Active = 0x8008000F;
+constexpr u32 GTPA_Depth = 0x80080010;
+constexpr u32 GTPA_Color = 0x80080011;
+constexpr u32 GTPA_ColorOffset = 0x80080012;
+constexpr u32 GTPA_IndicatorWidth = 0x80080013;
+constexpr u32 GTPA_IndicatorHeight = 0x80080014;
+constexpr u32 GTPA_NumColors = 0x80080046;
+constexpr u32 GTPA_ColorTable = 0x80080052;
+constexpr u32 GTSC_Top = 0x80080015;
+constexpr u32 GTSC_Total = 0x80080016;
+constexpr u32 GTSC_Visible = 0x80080017;
+constexpr u32 PGA_Freedom = 0x80031001;
+// A scroller keeps its total where a palette keeps its colour table, how
+// much shows where a palette keeps its count, and its orientation where a
+// palette keeps its colour offset.
+constexpr u32 kDefaultMaxChars = 64;
+constexpr u32 kDefaultIntMaxChars = 10;
+// A slider is a scroller over its levels: its level where a scroller keeps
+// its top, its maximum where a scroller keeps its total, and its minimum,
+// a WORD, where a palette keeps its indicator width.
+constexpr u32 GTSL_Min = 0x80080026;
+constexpr u32 GTSL_Max = 0x80080027;
+constexpr u32 GTSL_Level = 0x80080028;
+constexpr u32 GTSL_MaxLevelLen = 0x80080029;
+constexpr u32 GTSL_LevelFormat = 0x8008002A;
+constexpr u32 GTSL_LevelPlace = 0x8008002B;
+constexpr u32 GTSL_DispFunc = 0x8008002C;
+constexpr u32 kDefaultSliderMax = 15;
+// A list view keeps its struct List where a text display keeps its text,
+// its selected ordinal, ~0 for none, where a number keeps its number, its
+// top ordinal where a scroller keeps its total, and the number of rows it
+// shows where a scroller keeps how much shows.
+constexpr u32 GTLV_Top = 0x80080005;
+constexpr u32 GTLV_ReadOnly = 0x80080007;
+constexpr u32 GTLV_ScrollWidth = 0x80080008;
+constexpr u32 LAYOUTA_Spacing = 0x80038002;
+// The size of a button not scaled, MX_WIDTH by MX_HEIGHT.
+constexpr u32 kMxWidth = 17;
+constexpr u32 kMxHeight = 9;
+constexpr u32 kDefaultScrollWidth = 16;
+// The largest arrow, in pixels, painted in the look of the sliders' knobs.
+constexpr u32 GTTX_Border = 0x80080039;
+constexpr u32 GTNM_Border = 0x8008003A;
+constexpr u32 GT_Underscore = 0x80080040;
+
+// gadtools' gated functions.
+constexpr FunctionDef kCreateGadgetA{gadtools_lvo::CreateGadgetA, "CreateGadgetA",
+                                     GadToolsNatives::create_gadget, 4,
+                                     {Reg::D0, Reg::A0, Reg::A1, Reg::A2}, false, 0, false};
+constexpr FunctionDef kFreeGadgets{gadtools_lvo::FreeGadgets, "FreeGadgets",
+                                   GadToolsNatives::free_gadgets, 1, {Reg::A0}, false, 0, true};
+constexpr FunctionDef kGT_SetGadgetAttrsA{gadtools_lvo::GT_SetGadgetAttrsA,
+                                          "GT_SetGadgetAttrsA",
+                                          GadToolsNatives::set_gadget_attrs, 4,
+                                          {Reg::A0, Reg::A1, Reg::A2, Reg::A3}, false, 0,
+                                          false};
+constexpr FunctionDef kGT_RefreshWindow{gadtools_lvo::GT_RefreshWindow, "GT_RefreshWindow",
+                                        GadToolsNatives::refresh_window, 2, {Reg::A0, Reg::A1},
+                                        false, 0, true};
+constexpr FunctionDef kCreateContext{gadtools_lvo::CreateContext, "CreateContext",
+                                     GadToolsNatives::create_context, 1, {Reg::A0}, false, 0,
+                                     false};
+
 // A set of radio buttons keeps its labels where a cycle gadget does, how
 // many there are in its count and the chosen one in its number. Its rows
 // are spaced by GTMX_Spacing added to the font's height, or by

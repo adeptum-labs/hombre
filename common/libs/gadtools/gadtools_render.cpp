@@ -29,6 +29,14 @@ using namespace gadtools_detail;
 
 namespace {
 
+// The largest arrow, in pixels, painted in the look of the sliders' knobs.
+constexpr u32 kMaxArrowPixels = 64 * 16;
+
+// The 3.1 default pens of a pressed button: FILLPEN and FILLTEXTPEN.
+constexpr u32 kFillPen = 3;
+constexpr u32 kFillTextPen = 2;
+constexpr u32 kBackgroundPen = 0;
+
 // Blocks of 68000 code a display function may run for one level.
 constexpr u64 kLevelFuncBlocks = 1ull << 20;
 // The characters of a level's text kept, as many as a format can usefully give.

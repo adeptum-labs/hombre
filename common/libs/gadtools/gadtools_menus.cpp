@@ -29,6 +29,31 @@ using namespace gadtools_detail;
 
 namespace {
 
+// struct NewMenu and its types and flags.
+constexpr u32 nm_Type = 0;
+constexpr u32 nm_Label = 2;
+constexpr u32 nm_CommKey = 6;
+constexpr u32 nm_Flags = 10;
+constexpr u32 nm_MutualExclude = 12;
+constexpr u32 nm_UserData = 16;
+constexpr u32 NewMenu_SIZEOF = 20;
+constexpr u8 NM_END = 0;
+constexpr u8 NM_TITLE = 1;
+constexpr u8 NM_ITEM = 2;
+constexpr u8 NM_SUB = 3;
+constexpr u8 MENU_IMAGE = 0x80;
+constexpr u32 NM_BARLABEL = 0xFFFFFFFF;
+constexpr u16 NM_MENUDISABLED = 0x0001;
+constexpr u16 NM_ITEMDISABLED = 0x0010;
+
+// gadtools' gated functions.
+constexpr FunctionDef kCreateMenusA{gadtools_lvo::CreateMenusA, "CreateMenusA",
+                                    GadToolsNatives::create_menus, 2, {Reg::A0, Reg::A1}, false,
+                                    0, false};
+constexpr FunctionDef kLayoutMenusA{gadtools_lvo::LayoutMenusA, "LayoutMenusA",
+                                    GadToolsNatives::layout_menus, 3,
+                                    {Reg::A0, Reg::A1, Reg::A2}, false, 0, true};
+
 // struct Menu, with the user data gadtools keeps after it.
 constexpr u32 mu_NextMenu = 0;
 constexpr u32 mu_LeftEdge = 4;
