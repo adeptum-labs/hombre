@@ -592,13 +592,20 @@ def request(link, message, wanted, expected, timeout):
     """Sends a request, repeating it every second while Hombre is "not ready".
 
     Early in a boot dos has not started, so that answer comes before the
-    tool should give up. A run that was taken answers nothing until its
-    program writes or ends, so silence there means it went ahead.
+    tool should give up; at the sad disk the request starts the system
+    without a disk. What follows "not ready: " says what holds it back,
+    and the tool says it when it gives up. A run that was taken answers
+    nothing until its program writes or ends, so silence there means it
+    went ahead.
     """
     deadline = time.monotonic() + timeout
+    why = b""
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
+            if why:
+                raise ToolError("Hombre is not ready: %s." % why.decode("latin-1"),
+                                EXIT_FAILED)
             raise ToolError("Hombre is not ready.", EXIT_FAILED)
         link.send(message)
         try:
@@ -612,8 +619,9 @@ def request(link, message, wanted, expected, timeout):
         failed, text = parse_failed(plain)
         if failed != expected:
             raise LinkClosed("a FAILED for 0x%02x" % failed)
-        if text != b"not ready":
+        if text != b"not ready" and not text.startswith(b"not ready: "):
             raise ToolError(text.decode("latin-1"), EXIT_FAILED)
+        why = text[len(b"not ready: "):]
         time.sleep(min(RETRY_SECONDS, max(deadline - time.monotonic(), 0.0)))
 
 
