@@ -27,6 +27,8 @@ software, on modern hardware and in virtual machines.
   programs use TCP, UDP and host names with no stack to install. AmiSSL and
   the AWeb browser work over http and https. Raw sockets, IPv6 and reverse
   lookups are not there.
+- WiFi on the Intel 4965AGN card: 2.4 GHz, open and WPA2-Personal
+  networks, joined from the Network tab of the System screen.
 - Resource tracking: a program that is killed gives back its windows, files
   and memory.
 - Boots from a USB stick or CD on UEFI or legacy BIOS PCs, offers the
@@ -133,3 +135,11 @@ Hombre decodes PNG and JPEG pictures with
 `third_party/wuffs`. Wuffs is licensed under the Apache License 2.0 or the
 MIT license (`Apache-2.0 OR MIT`); see the `LICENSE`, `LICENSE-APACHE` and
 `LICENSE-MIT` files there.
+
+Hombre ships Intel's WiFi firmware unmodified, under Intel's licence, from
+`firmware/intel` in the source (see
+`firmware/intel/LICENCE.iwlwifi_firmware`); the boot images carry it in
+`firmware`.
+
+Parts of the Intel 4965 driver are ported from OpenBSD's `iwn` (ISC,
+Damien Bergamini), and the AES code from OpenBSD (MIT, Thomas Pornin).
