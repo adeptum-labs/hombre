@@ -28,13 +28,13 @@
 
 namespace hombre {
 
-// The last 64 KiB of the serial log, kept without allocation. A writer
+// The last 256 KiB of the serial log, kept without allocation. A writer
 // reserves its byte with an atomic count and stores it; several CPUs may
 // write at once, and no writer ever waits, so an exception or a panic can
 // add to it from a stopped machine.
 class BootLogRing {
 public:
-    static constexpr u32 kBytes = 64 * 1024;
+    static constexpr u32 kBytes = 256 * 1024;
     static constexpr u32 kMask = kBytes - 1;
 
     void put(char c) {
