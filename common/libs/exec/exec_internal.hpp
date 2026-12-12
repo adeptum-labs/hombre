@@ -61,6 +61,7 @@ inline constexpr u32 kMaxListNodes = 1u << 20;
 inline constexpr u32 kMaxName = 256;
 inline constexpr u32 kMaxSegments = 64;
 inline constexpr u32 kMaxQueued = 4096;
+inline constexpr u32 kIntVertb = 5;
 inline constexpr u32 kMaxMemLists = 4096;
 // The highest address, plus one, that a 24-bit program reaches.
 inline constexpr u32 kHeaderReach = 0x1000000;
