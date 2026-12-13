@@ -94,6 +94,7 @@
 #include "code_region.hpp"
 #include "kheap.hpp"
 #include "panic.hpp"
+#include "fault_test.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
 #include "rtc.hpp"
@@ -3378,6 +3379,15 @@ bool same_name(const char* a, const char* b) {
 }
 
 bool typed_builtin(void* ctx, const char* word, const char* args) {
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+    if (same_name(word, "fault")) {
+        const u64 here = reinterpret_cast<u64>(__builtin_frame_address(0));
+        if (!fault_test_command(args, task_stacks.bottom_holding(here))) {
+            serial::write("fault test: no such fault\n");
+        }
+        return true;
+    }
+#endif
     Console& c = typed_console(ctx);
     u32 input = 0;
     u32 output = 0;

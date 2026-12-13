@@ -30,6 +30,7 @@
 #include "devlink.hpp"
 #include "entropy.hpp"
 #include "failsafe.hpp"
+#include "fault_test.hpp"
 #include "gdt.hpp"
 #include "hda.hpp"
 #include "m68k_run.hpp"
@@ -275,6 +276,9 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
             m68k_timer_wake();
             return;
         }
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+        fault_test_tick();
+#endif
         m68k_timer_tick(*frame, irq.slice_end);
         monitor_core_tick();
         // The USB devices, the network, the log lines and the monitor are

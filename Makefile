@@ -279,7 +279,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 
 # Kernels that provoke a CPU fault on purpose, one per value of
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
-FAULT_TESTS := 1 2 3 4 5
+FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-warm \
@@ -889,10 +889,15 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # Failures that stop the machine: a page fault early in the boot, a double
 # fault on a stack that is not mapped, an interrupt no handler expects, a
 # task stack that overflows onto its guard page, and an interrupt on another
-# processor, which hands the machine to the boot one. Each leaves the
-# monitor opening on F12 with what failed in it, and Reboot working.
+# processor, which hands the machine to the boot one. Then, in a running
+# system, the faults the fault command of kernel 6 makes in the shell's task
+# and inside the timer interrupt of the boot processor and of another one.
+# Each leaves the monitor opening on F12, on the PS/2 keyboard before the
+# boot drives it and on the USB one after, with what failed in it, and
+# Reboot working. A command that runs on for good with interrupts on stops
+# nothing: the monitor opens over it, and Reboot works.
 .PHONY: check-failsafe
-check-failsafe: $(FAULT_TESTS:%=image-fault%)
+check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	$(BOOT_CHECK) --no-disk --fault-test 1 $(FAILSAFE_REBOOT) "fault test: 1" \
 	    "*** exception 14 #PF (page fault)" "error: 0x0" "cs: 0x8 rflags: 0x" "ss: 0x10" \
 	    "cr2: 0x1000 cr3" "panic: cpu 0" \
@@ -917,6 +922,27 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%)
 	$(BOOT_CHECK) --no-disk --smp 4 --fault-test 5 $(FAILSAFE_SHOT_REBOOT) \
 	    $(SMP_FAULT_MARKERS)
 	python3 -I tools/ppm_colours.py $(FAILSAFE_SHOT) aaaaaa $(FAILSAFE_WARNING)
+	for test in "p f|Page fault (#PF) on cpu" "g p|General protection fault (#GP) on cpu" \
+	        "u d|Invalid opcode (#UD) on cpu" "p a n i c|Kernel panic on cpu" \
+	        "s t a c k|Double fault (#DF) on cpu" "i r q spc 0|Page fault (#PF) on cpu 0" \
+	        "i r q spc 2|Page fault (#PF) on cpu 2"; do \
+	    rm -f $(FAILSAFE_SHOT) && \
+	    $(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc $${test%%|*} ret" \
+	        $(FAILSAFE_SHOT_REBOOT) "fault test: " \
+	        "failsafe: the system stopped: $${test#*|}" "monitor: open" "monitor: reboot" \
+	        "warm: restart" "warm: started by a restart" && \
+	    python3 -I tools/ppm_colours.py $(FAILSAFE_SHOT) aaaaaa $(FAILSAFE_WARNING) || exit 1; \
+	done
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc p f ret" \
+	    $(FAILSAFE_REBOOT) "failsafe: the system stopped: Page fault (#PF) on cpu" \
+	    "address 0000000000001000" "ran task Hombre Shell" "monitor: open"
+	for cores in 1 4; do \
+	    $(BOOT_CHECK) --smp $$cores --fault-test 6 --disk $(TEST_DISK) \
+	        --keys "f a u l t spc l o o p ret" \
+	        --hmp-after "fault test: loop" "sendkey f12;sendkey r;sendkey y" \
+	        --absent "panic:" --absent "failsafe:" "fault test: loop" "monitor: open" \
+	        "monitor: task Hombre Shell" "warm: restart" "warm: started by a restart" || exit 1; \
+	done
 
 # The boot log at the sad disk: Shift shows it (its dark blue), Shift again
 # takes it away and the sad disk (its blue) is drawn on a cleared screen,
