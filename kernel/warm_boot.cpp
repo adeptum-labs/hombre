@@ -113,15 +113,27 @@ constinit BootInfo entry_info{};
 alignas(4096) constinit u64 loader_root[512]{};
 constinit u64 loader_root_phys = 0;
 
-struct Prepared {
-    bool ready = false;
+// What every restart needs: the copy code's pages and the block, set aside
+// at boot.
+struct Machine {
     const char* refusal = "not set up";
-    CopyPlan plan{};
     BlockLayout layout{};
     u64 block_phys = 0;
 };
 
+// A kernel file planned for a restart: the one the loader kept, or one the
+// dev link received.
+struct Prepared {
+    bool ready = false;
+    const char* refusal = "not set up";
+    CopyPlan plan{};
+    u64 file_phys = 0;
+    u64 file_bytes = 0;
+};
+
+constinit Machine machine{};
 constinit Prepared prepared{};
+constinit Prepared prepared_into{};
 
 u64 direct_map() {
     return entry_info.direct_map_base;
@@ -143,14 +155,7 @@ void write_line(const char* a, const char* b = nullptr) {
     serial::write("\n");
 }
 
-const char* check_restart(const BootInfo& info, PhysAllocator& pages) {
-    if (info.kernel_elf_phys == 0 || info.kernel_elf_bytes == 0) {
-        return "the loader kept no kernel file";
-    }
-    if (!range_is_loader(info.regions, info.region_count, info.kernel_elf_phys,
-                         info.kernel_elf_bytes)) {
-        return "the kernel file is not in loader memory";
-    }
+const char* check_machine(const BootInfo& info, PhysAllocator& pages) {
     const u64 trampoline = info.ap_trampoline_phys;
     if (!ap_trampoline_usable(trampoline) ||
         !range_is_loader(info.regions, info.region_count, trampoline, kApTrampolineBytes)) {
@@ -160,22 +165,53 @@ const char* check_restart(const BootInfo& info, PhysAllocator& pages) {
     if (code_bytes > kStubParamsOffset) {
         return "the copy code does not fit";
     }
-    const CopyError error = plan_kernel_copy(
-        reinterpret_cast<const u8*>(info.direct_map_base + info.kernel_elf_phys),
-        info.kernel_elf_phys, info.kernel_elf_bytes, info.kernel_window_phys,
-        info.kernel_phys_start, info.kernel_phys_end, prepared.plan);
-    if (error != CopyError::Ok) {
-        return to_string(error);
-    }
-    if (spans_overlap(Span{trampoline, trampoline + kApTrampolineBytes}, prepared.plan.kernel)) {
-        return "the trampoline pages overlap the kernel";
-    }
-    prepared.layout = block_layout(info.region_count);
-    prepared.block_phys = pages.alloc_pages(prepared.layout.pages);
-    if (prepared.block_phys == 0) {
+    machine.layout = block_layout(info.region_count);
+    machine.block_phys = pages.alloc_pages(machine.layout.pages);
+    if (machine.block_phys == 0) {
         return "no memory for the restart block";
     }
     return nullptr;
+}
+
+// Plans the copy of the kernel file at [phys, phys + bytes) into the kernel
+// window, after check_machine passed. The window is the loader's, so the
+// file, the block, the trampoline pages and every floppy image lie outside
+// it; the plan is still checked against each, as the restart checks the
+// images again.
+const char* plan_file(u64 phys, u64 bytes, Prepared& out) {
+    out.file_phys = phys;
+    out.file_bytes = bytes;
+    const CopyError error = plan_kernel_copy_in_window(
+        reinterpret_cast<const u8*>(direct_map() + phys), phys, bytes,
+        entry_info.kernel_window_phys, out.plan);
+    if (error != CopyError::Ok) {
+        return to_string(error);
+    }
+    const u64 trampoline = entry_info.ap_trampoline_phys;
+    if (spans_overlap(Span{trampoline, trampoline + kApTrampolineBytes}, out.plan.kernel)) {
+        return "the trampoline pages overlap the kernel";
+    }
+    const Span block{machine.block_phys, machine.block_phys + machine.layout.pages * kPageBytes};
+    if (spans_overlap(block, out.plan.kernel)) {
+        return "the restart block overlaps the kernel";
+    }
+    return nullptr;
+}
+
+// The machine first, as a received kernel needs only that.
+const char* check_restart(const BootInfo& info, PhysAllocator& pages) {
+    machine.refusal = check_machine(info, pages);
+    if (machine.refusal != nullptr) {
+        return machine.refusal;
+    }
+    if (info.kernel_elf_phys == 0 || info.kernel_elf_bytes == 0) {
+        return "the loader kept no kernel file";
+    }
+    if (!range_is_loader(info.regions, info.region_count, info.kernel_elf_phys,
+                         info.kernel_elf_bytes)) {
+        return "the kernel file is not in loader memory";
+    }
+    return plan_file(info.kernel_elf_phys, info.kernel_elf_bytes, prepared);
 }
 
 bool stopped_or_logged(bool stopped, const char* what) {
@@ -222,11 +258,10 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
     serial::write(" bytes\n");
 }
 
-bool warm_boot_restart(void (*reset)()) {
-    if (!prepared.ready || this_cpu().cpu_id != 0) {
-        return false;
-    }
-
+// The restart itself, into the kernel file `ready` planned. `keep_file`
+// keeps the file's pages in the next map: a file the dev link received
+// lies in memory the next kernel would otherwise reuse.
+[[noreturn]] static void restart(const Prepared& ready, bool keep_file, void (*reset)()) {
     // 1. The other CPUs: stopped where they are by NMI, then INIT.
     panic_begin();
     serial::write("warm: restart\n");
@@ -253,8 +288,8 @@ bool warm_boot_restart(void (*reset)()) {
     bochs_vga_restore(entry_info.fb);
 
     // 4. The next kernel's BootInfo, map, files and stack, in the block.
-    const BlockLayout& layout = prepared.layout;
-    const u64 block = prepared.block_phys;
+    const BlockLayout& layout = machine.layout;
+    const u64 block = machine.block_phys;
     u8* const block_ptr = reinterpret_cast<u8*>(direct_map() + block);
     BootInfo& next = *reinterpret_cast<BootInfo*>(block_ptr + layout.info_offset);
     MemoryRegion* const regions =
@@ -270,13 +305,11 @@ bool warm_boot_restart(void (*reset)()) {
     const NextFiles next_files = plan_next_files(current, lasting, drives, files);
 
     Span keep[kMaxKept];
-    u32 keep_count = 0;
-    keep[keep_count++] = Span{block, block + layout.pages * kPageBytes};
-    for (u32 i = 0; i < next_files.kept_count; ++i) {
-        keep[keep_count++] = next_files.kept[i];
-    }
+    const u32 keep_count =
+        kept_spans(Span{block, block + layout.pages * kPageBytes}, ready.file_phys,
+                   ready.file_bytes, keep_file, next_files, keep);
     for (u32 i = 0; i < keep_count; ++i) {
-        if (spans_overlap(keep[i], prepared.plan.kernel)) {
+        if (spans_overlap(keep[i], ready.plan.kernel)) {
             give_up(reset, "kept memory overlaps the kernel");
         }
     }
@@ -294,6 +327,10 @@ bool warm_boot_restart(void (*reset)()) {
     next.file_count = next_files.count;
     next.files_phys = next_files.count != 0 ? block + layout.files_offset : 0;
     next.warm_flags = kWarmFlagRestarted;
+    next.kernel_elf_phys = ready.file_phys;
+    next.kernel_elf_bytes = ready.file_bytes;
+    next.kernel_phys_start = ready.plan.kernel.start;
+    next.kernel_phys_end = ready.plan.kernel.end;
     monitor_prefs::Volume volume;
     if (chosen_master_volume(volume)) {
         next.warm_flags |= warm_volume_flags(volume.level, volume.muted);
@@ -331,16 +368,51 @@ bool warm_boot_restart(void (*reset)()) {
     params.pml4_copy = direct_map() + trampoline + kStubRootCopyOffset;
     params.stack_top = direct_map() + block + layout.stack_offset + layout.stack_bytes;
     params.boot_info = direct_map() + block + layout.info_offset;
-    params.entry = prepared.plan.entry;
-    params.step_count = prepared.plan.step_count;
-    for (u32 i = 0; i < prepared.plan.step_count; ++i) {
-        const CopyStep& step = prepared.plan.steps[i];
+    params.entry = ready.plan.entry;
+    params.step_count = ready.plan.step_count;
+    for (u32 i = 0; i < ready.plan.step_count; ++i) {
+        const CopyStep& step = ready.plan.steps[i];
         params.steps[i] = StubStep{direct_map() + step.dst, direct_map() + step.src,
                                    step.copy_bytes, step.zero_bytes};
     }
     serial::write("warm: entering the kernel again\n");
     asm volatile("jmp *%0" : : "r"(stub), "D"(&params) : "memory");
     __builtin_unreachable();
+}
+
+bool warm_boot_restart(void (*reset)()) {
+    if (!prepared.ready || this_cpu().cpu_id != 0) {
+        return false;
+    }
+    // A kernel file an earlier restart kept lies in memory the next map
+    // would give back.
+    restart(prepared,
+            in_kept_region(entry_info.regions, entry_info.region_count, prepared.file_phys,
+                           prepared.file_bytes),
+            reset);
+}
+
+const char* warm_boot_check_into(u64 elf_phys, u64 elf_bytes) {
+    __atomic_store_n(&prepared_into.ready, false, __ATOMIC_RELEASE);
+    if (machine.refusal != nullptr) {
+        return machine.refusal;
+    }
+    if (elf_phys == 0 || elf_bytes == 0 || (elf_phys & (kPageBytes - 1)) != 0) {
+        return "no kernel file";
+    }
+    prepared_into.refusal = plan_file(elf_phys, elf_bytes, prepared_into);
+    if (prepared_into.refusal != nullptr) {
+        return prepared_into.refusal;
+    }
+    __atomic_store_n(&prepared_into.ready, true, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+bool warm_boot_restart_into(void (*reset)()) {
+    if (!__atomic_load_n(&prepared_into.ready, __ATOMIC_ACQUIRE) || this_cpu().cpu_id != 0) {
+        return false;
+    }
+    restart(prepared_into, true, reset);
 }
 
 }

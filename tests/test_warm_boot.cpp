@@ -378,6 +378,74 @@ void copy_plan_refuses_a_file_that_does_not_fit() {
           0);
 }
 
+// A restart places its kernel anywhere in the window, so a kernel that grew
+// since the loader placed the running one still goes in.
+void copy_plan_takes_the_whole_window() {
+    const std::vector<u8> grown = kernel_file(0x1E00000);
+    CopyPlan plan;
+    CHECK(plan_kernel_copy_in_window(grown.data(), 0x4000000, grown.size(), kWindow, plan) ==
+          CopyError::Ok);
+    CHECK_EQ(plan.kernel.start, kWindow + 0x100000);
+    CHECK_EQ(plan.kernel.end, kWindow + 0x1E01000);
+    CHECK_EQ(plan.steps[1].dst, kWindow + 0x1E00000);
+    // A segment that ends past the window is no kernel a loader would place.
+    const std::vector<u8> past = kernel_file(kKernelWindowSize - 0x800);
+    CHECK(plan_kernel_copy_in_window(past.data(), 0x4000000, past.size(), kWindow, plan) ==
+          CopyError::BadLayout);
+    // The file may lie right below or right after the window, not in it.
+    const std::vector<u8> elf = kernel_file();
+    CHECK(plan_kernel_copy_in_window(elf.data(), kWindow - 0x2000, elf.size(), kWindow, plan) ==
+          CopyError::Ok);
+    CHECK(plan_kernel_copy_in_window(elf.data(), kWindow + kKernelWindowSize, elf.size(),
+                                     kWindow, plan) == CopyError::Ok);
+    // Below the kernel's first page but inside the window it is still clear
+    // of the copy; on its pages it is not.
+    CHECK(plan_kernel_copy_in_window(elf.data(), kWindow + 0x80000, elf.size(), kWindow, plan) ==
+          CopyError::Ok);
+    CHECK(plan_kernel_copy_in_window(elf.data(), kWindow + 0x100800, elf.size(), kWindow,
+                                     plan) == CopyError::FileInKernel);
+    CHECK(plan_kernel_copy_in_window(elf.data(), kWindow + 0x200000 - 0x80, elf.size(), kWindow,
+                                     plan) == CopyError::FileInKernel);
+}
+
+void kept_spans_hold_the_block_file_and_images() {
+    NextFiles files;
+    files.kept_count = 2;
+    files.kept[0] = Span{0x700000, 0x7E0000};
+    files.kept[1] = Span{0x900000, 0x9E0000};
+    const Span block{0x300000, 0x320000};
+    Span out[kMaxKept]{};
+    CHECK_EQ(kept_spans(block, 0x5000000, 0x523456, true, files, out), 4u);
+    CHECK_EQ(out[0].start, 0x300000u);
+    CHECK_EQ(out[1].start, 0x5000000u);
+    CHECK_EQ(out[1].end, 0x5524000u);
+    CHECK_EQ(out[2].start, 0x700000u);
+    CHECK_EQ(out[3].end, 0x9E0000u);
+    CHECK_EQ(kept_spans(block, 0x5000000, 0x523456, false, files, out), 3u);
+    CHECK_EQ(out[1].start, 0x700000u);
+    CHECK_EQ(page_span(0x5000123, 1).start, 0x5000000u);
+    CHECK_EQ(page_span(0x5000123, 1).end, 0x5001000u);
+    // Every drive carried and the file kept still fit the block's map.
+    NextFiles full;
+    full.kept_count = kBootInfoDrives;
+    for (u32 n = 0; n < kBootInfoDrives; ++n) {
+        full.kept[n] = Span{0x1000000 + n * 0x100000, 0x10E0000 + n * 0x100000};
+    }
+    const u32 count = kept_spans(block, 0x5000000, 0x523456, true, full, out);
+    CHECK_EQ(count, kMaxKept);
+    const MemoryRegion in[] = {usable(0x100000, 0x8000), kept(0x4000000, 0x600),
+                               loader(0x6000000, 0x2000)};
+    const BlockLayout layout = block_layout(3);
+    std::vector<MemoryRegion> map(layout.region_capacity);
+    const u32 regions = build_next_map(in, 3, out, count, map.data(), layout.region_capacity);
+    CHECK_EQ(regions, 2u + kMaxKept);
+    CHECK(in_kept_region(map.data(), regions, 0x5000000, 0x523456));
+    CHECK(!in_kept_region(map.data(), regions, 0x4000000, 0x1000));
+    for (u32 n = 0; n < kBootInfoDrives; ++n) {
+        CHECK(in_kept_region(map.data(), regions, 0x1000000 + n * 0x100000, 0xE0000));
+    }
+}
+
 // Page-table pages by physical address.
 struct Tables {
     std::map<u64, std::vector<u64>> pages;
@@ -533,6 +601,8 @@ int main() {
     block_layout_fits_everything();
     copy_plan_places_every_segment();
     copy_plan_refuses_a_file_that_does_not_fit();
+    copy_plan_takes_the_whole_window();
+    kept_spans_hold_the_block_file_and_images();
     scrub_puts_the_loader_leaves_back();
     scrub_refuses_tables_a_loader_does_not_build();
     loader_targets_follow_the_layout();

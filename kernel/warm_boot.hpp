@@ -55,15 +55,17 @@
 //      the first instruction of kmain.
 //   6. Copy code in the AP trampoline pages, which the loader reserved below
 //      1 MiB and which lie outside the kernel image, copies the segments of
-//      the kept KERNEL.ELF over the running kernel, zeroes .bss and enters
+//      the kept KERNEL.ELF (or a kernel the dev link received) into the
+//      kernel window, over the running kernel, zeroes .bss and enters
 //      the kernel on the new stack with the new BootInfo in RDI, as the
 //      loader did. It runs through the direct map, which maps the same
 //      memory before and after the root is put back.
 //
 // Assumptions, each checked at boot or before the first step that cannot be
 // undone, the restart falling back to a machine reset where one fails:
-//   - The loader kept KERNEL.ELF in Loader memory, it is the file the
-//     running kernel was placed from, and it lies outside the kernel's pages.
+//   - The loader kept KERNEL.ELF in Loader memory, outside the kernel
+//     window, and the kernel in it fits the window. It need not be the
+//     kernel that runs: one the dev link started keeps its own file.
 //   - The four AP trampoline pages exist, are Loader memory and lie outside
 //     the kernel's pages. After step 1 no CPU runs from them.
 //   - The upper half of the loader's tables holds only tables the loader
@@ -90,5 +92,19 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages);
 // `reset`, which must reset the machine and not return. Call with interrupts
 // off.
 bool warm_boot_restart(void (*reset)());
+
+// Plans a restart into the kernel file of elf_bytes bytes at physical
+// elf_phys, pages the dev link received and keeps, in place of the kept KERNEL.ELF: the file
+// goes into the kernel window, which may hold a kernel larger than this
+// one, and its pages stay out of the next kernel's allocator, as the next
+// kernel restarts and saves from them. Returns nullptr when the restart can
+// be made, else why not. Call from normal context, while nothing changes
+// the file; the plan holds until the next call.
+const char* warm_boot_check_into(u64 elf_phys, u64 elf_bytes);
+
+// Restarts into the file warm_boot_check_into last accepted, as
+// warm_boot_restart restarts into KERNEL.ELF; false at once when none was
+// accepted or when not called on the boot CPU.
+bool warm_boot_restart_into(void (*reset)());
 
 }

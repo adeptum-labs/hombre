@@ -57,9 +57,15 @@ inline bool spans_overlap(Span a, Span b) {
 
 inline constexpr u64 kPageBytes = 4096;
 
-// The most Loader regions a restart adds to the map: its own block and one
-// floppy image for each drive.
-inline constexpr u32 kMaxKept = 1 + kBootInfoDrives;
+// The most Loader regions a restart adds to the map: its own block, the
+// kernel file when an earlier restart kept it or the dev link received it,
+// and one floppy image for each drive.
+inline constexpr u32 kMaxKept = 2 + kBootInfoDrives;
+
+// The whole pages that hold [phys, phys + bytes).
+inline Span page_span(u64 phys, u64 bytes) {
+    return Span{phys & ~(kPageBytes - 1), (phys + bytes + kPageBytes - 1) & ~(kPageBytes - 1)};
+}
 
 // --- memory map --------------------------------------------------------------
 
@@ -316,12 +322,13 @@ inline const char* to_string(CopyError error) {
     return "?";
 }
 
-// Plans the copy of KERNEL.ELF, `bytes` bytes at `data` that lie at physical
-// `phys`, over the running kernel, which the loader placed at
-// [kernel_start, kernel_end) in the kernel window at `window`. The file must
-// be the one the loader placed: its segments must lie in that range, and the
-// file itself outside it, so the copy never reads what it has already
-// overwritten.
+// Plans the copy of a kernel file, `bytes` bytes at `data` that lie at
+// physical `phys`, into [kernel_start, kernel_end) of the kernel window at
+// `window`. Its segments must lie in that range, and the file itself
+// outside it, so the copy never reads what it has already overwritten. A
+// restart passes the whole window, which the loader claimed, so a kernel
+// that grew since the loader placed this one fits as long as the window
+// holds it.
 inline CopyError plan_kernel_copy(const u8* data, u64 phys, u64 bytes, u64 window,
                                   u64 kernel_start, u64 kernel_end, CopyPlan& out) {
     out = CopyPlan{};
@@ -360,6 +367,30 @@ inline CopyError plan_kernel_copy(const u8* data, u64 phys, u64 bytes, u64 windo
         step.zero_bytes = seg.mem_size - seg.file_size;
     }
     return CopyError::Ok;
+}
+
+// The copy of a kernel file into anywhere in the window at `window`.
+inline CopyError plan_kernel_copy_in_window(const u8* data, u64 phys, u64 bytes, u64 window,
+                                            CopyPlan& out) {
+    return plan_kernel_copy(data, phys, bytes, window, window, window + kKernelWindowSize, out);
+}
+
+// What a restart keeps in the next map, in `out`: its block, then the
+// kernel file the next kernel is entered with when `keep_file` says so (a
+// file the dev link received, or one an earlier restart kept, which
+// build_next_map would otherwise give back), then the floppy images it
+// carries. Returns the count.
+inline u32 kept_spans(Span block, u64 file_phys, u64 file_bytes, bool keep_file,
+                      const NextFiles& files, Span (&out)[kMaxKept]) {
+    u32 count = 0;
+    out[count++] = block;
+    if (keep_file && file_bytes != 0) {
+        out[count++] = page_span(file_phys, file_bytes);
+    }
+    for (u32 i = 0; i < files.kept_count && count < kMaxKept; ++i) {
+        out[count++] = files.kept[i];
+    }
+    return count;
 }
 
 // --- the loader's page tables ------------------------------------------------
