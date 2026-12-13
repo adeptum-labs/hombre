@@ -283,6 +283,18 @@ bool end_translated_run(TrapFrame& frame) {
     if (exit == 0) {
         return false;
     }
+    // A page fault is the guest's only as a read or write of guest memory,
+    // which the code reaches from R12 over the R13 bytes it checks against:
+    // not a reserved bit in a page table, nor a fetch.
+    if (frame.vector == 14) {
+        constexpr u64 kErrorReserved = 1u << 3;
+        constexpr u64 kErrorFetch = 1u << 4;
+        const u64 address = read_cr2();
+        if ((frame.error_code & (kErrorReserved | kErrorFetch)) != 0 || address < frame.r12 ||
+            address - frame.r12 >= frame.r13) {
+            return false;
+        }
+    }
     const ExceptionInfo info = exception_info(static_cast<u8>(frame.vector));
     serial::write("m68k: ");
     serial::write(info.mnemonic);
