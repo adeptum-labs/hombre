@@ -1145,8 +1145,8 @@ void make_identity() {
     }
 }
 
-// False when the settings were to go to the boot stick and did not. Settings
-// kept in memory only, without a stick, are not a failure.
+// False when the settings were to go to the boot volume and did not. Settings
+// kept in memory only, without a boot volume, are not a failure.
 bool save_settings(settings::Text& stored_text) {
     devlink::LinkSettings copy{};
     if (!net_stack_enter(nullptr)) {
@@ -1156,7 +1156,7 @@ bool save_settings(settings::Text& stored_text) {
     net_stack_leave(nullptr);
     const bool stored = devlink::store_settings(copy, stored_text);
     crypto::secure_zero(&copy, sizeof copy);
-    if (boot_store_state() != BootStoreState::Stick) {
+    if (boot_store_state() != BootStoreState::Volume) {
         return true;
     }
     return stored && boot_store_save(stored_text);

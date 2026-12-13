@@ -32,6 +32,7 @@
 #include "../common/fat_writer.hpp"
 #include "../common/serial.hpp"
 #include "boot_log.hpp"
+#include "hard_disks.hpp"
 #include "rtc.hpp"
 #include "usb_volumes.hpp"
 
@@ -59,7 +60,7 @@ constexpr SecretKeys kSecretKeys = [] {
 }();
 
 // What a save works with, in pages of its own: too big for a stack and of no
-// use on a machine without a boot stick.
+// use on a machine without a boot volume.
 struct Buffers {
     u8 file[settings::kFileBytes];
     u8 slot[settings::kSlotBytes];
@@ -68,7 +69,9 @@ struct Buffers {
     char log[kLogBytes];
 };
 
-constinit UsbBootVolume boot_volume{};
+constinit BootVolume boot_volume{};
+// What the log lines call the boot volume's disk.
+constinit const char* medium = "the boot stick";
 constinit Fat32Reader reader{};
 constinit Buffers* buffers = nullptr;
 // The boot volume was found, whether or not it can be written.
@@ -76,28 +79,38 @@ constinit bool volume_found = false;
 constinit BootStoreState state = BootStoreState::Memory;
 constinit u32 failures = 0;
 
-void memory_only(const char* reason) {
+void memory_only(const char* reason, const char* more = "") {
     serial::write("settings: kept in memory only: ");
     serial::write(reason);
+    serial::write(more);
     serial::write("\n");
 }
 
 void log_sequence(const char* text, u32 sequence) {
     serial::write(text);
+    serial::write(medium);
+    serial::write(", sequence ");
     serial::write_dec(sequence);
     serial::write("\n");
 }
 
-bool save_failed(const char* reason) {
+bool save_failed(const char* reason, const char* more = "") {
     __atomic_store_n(&failures, failures + 1, __ATOMIC_RELAXED);
     serial::write("settings: saving failed: ");
     serial::write(reason);
+    serial::write(more);
     serial::write("\n");
     return false;
 }
 
+bool unreadable() {
+    return save_failed(medium, " cannot be read");
+}
+
 bool log_failed() {
-    serial::write("log: saving to the boot stick failed\n");
+    serial::write("log: saving to ");
+    serial::write(medium);
+    serial::write(" failed\n");
     return false;
 }
 
@@ -141,18 +154,38 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
         memory_only("the loader did not name the boot volume");
         return state;
     }
-    const u32 matches = usb_volumes_with_serial(info.boot_volume_serial, boot_volume);
+    // Every stick and hard disk is looked at, so that a stick Hombre was
+    // installed from, still plugged in beside the hard disk it went to,
+    // makes two and neither is written.
+    BootVolume stick{};
+    HardBootVolume hard{};
+    const u32 on_sticks = usb_volumes_with_serial(info.boot_volume_serial, stick);
+    const u32 on_hard_disks = hard_disks_with_serial(info.boot_volume_serial, hard);
+    const u32 matches = on_sticks + on_hard_disks;
     if (matches == 0) {
-        memory_only("the boot volume is not on a USB stick");
+        memory_only("no disk holds the boot volume");
         return state;
     }
     if (matches > 1) {
-        memory_only("two USB volumes carry the boot volume's serial");
+        memory_only("two volumes carry the boot volume's serial");
         return state;
     }
     volume_found = true;
+    if (on_sticks == 1) {
+        boot_volume = stick;
+    } else {
+        boot_volume = hard.boot;
+        medium = "the boot disk";
+        serial::write("settings: the boot volume is on hd");
+        serial::write_dec(hard.disk);
+        serial::write("\n");
+        if (!hard.read_only && hard.fit != FatVolumeFit::Ok) {
+            memory_only("the boot disk is not safe to write: ", to_string(hard.fit));
+            return state;
+        }
+    }
     if (boot_volume.window.write == nullptr) {
-        memory_only("the boot stick cannot be written");
+        memory_only(medium, " cannot be written");
         return state;
     }
     const u64 phys = pages.alloc_pages((sizeof(Buffers) + kPageBytes - 1) / kPageBytes);
@@ -172,7 +205,7 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
     const Fat32Error found =
         mount() ? reader.find_in_root(settings::kFileName, file) : Fat32Error::ReadFailed;
     if (found != Fat32Error::Ok && found != Fat32Error::NotFound) {
-        memory_only("the boot stick cannot be read");
+        memory_only(medium, " cannot be read");
         return state;
     }
     if (found == Fat32Error::Ok) {
@@ -181,28 +214,30 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
             return state;
         }
         if (reader.read_file(file, buffers->file, settings::kFileBytes) != Fat32Error::Ok) {
-            memory_only("the boot stick cannot be read");
+            memory_only(medium, " cannot be read");
             return state;
         }
         const settings::Choice choice = settings::choose(buffers->file, buffers->stored);
         if (choice.found) {
             text = buffers->stored;
-            log_sequence("settings: read from the boot stick, sequence ", choice.sequence);
-            __atomic_store_n(&state, BootStoreState::Stick, __ATOMIC_RELAXED);
+            log_sequence("settings: read from ", choice.sequence);
+            __atomic_store_n(&state, BootStoreState::Volume, __ATOMIC_RELAXED);
             return state;
         }
     }
-    serial::write("settings: none on the boot stick yet\n");
-    __atomic_store_n(&state, BootStoreState::Stick, __ATOMIC_RELAXED);
+    serial::write("settings: none on ");
+    serial::write(medium);
+    serial::write(" yet\n");
+    __atomic_store_n(&state, BootStoreState::Volume, __ATOMIC_RELAXED);
     return state;
 }
 
 bool boot_store_save(const settings::Text& text) {
-    if (state != BootStoreState::Stick) {
+    if (state != BootStoreState::Volume) {
         return false;
     }
     if (!mount()) {
-        return save_failed("the boot stick cannot be read");
+        return unreadable();
     }
     const WipeSettingsBuffers wipe;
     Fat32File file;
@@ -217,13 +252,13 @@ bool boot_store_save(const settings::Text& text) {
             return save_failed(to_string(error));
         }
     } else if (found != Fat32Error::Ok) {
-        return save_failed("the boot stick cannot be read");
+        return unreadable();
     }
     if (!settings::file_size_ok(file.size)) {
         return save_failed("HOMBRE.CFG is not 16384 bytes");
     }
     if (reader.read_file(file, buffers->file, settings::kFileBytes) != Fat32Error::Ok) {
-        return save_failed("the boot stick cannot be read");
+        return unreadable();
     }
     const settings::Choice choice = settings::choose(buffers->file, buffers->stored);
     const settings::SavePlan plan =
@@ -242,7 +277,7 @@ bool boot_store_save(const settings::Text& text) {
             return save_failed("disk flush failed");
         }
     }
-    log_sequence("settings: saved to the boot stick, sequence ", plan.sequence[plan.count - 1]);
+    log_sequence("settings: saved to ", plan.sequence[plan.count - 1]);
     return true;
 }
 
@@ -274,7 +309,7 @@ bool boot_store_read_file(const char* path, PhysAllocator& pages, u64 max_bytes,
 }
 
 bool boot_store_save_log() {
-    if (state != BootStoreState::Stick || !mount()) {
+    if (state != BootStoreState::Volume || !mount()) {
         return log_failed();
     }
     Fat32File file;
@@ -308,7 +343,9 @@ bool boot_store_save_log() {
         !boot_volume.cache->flush()) {
         return log_failed();
     }
-    serial::write("log: saved to the boot stick, ");
+    serial::write("log: saved to ");
+    serial::write(medium);
+    serial::write(", ");
     serial::write_dec(length);
     serial::write(" bytes\n");
     return true;

@@ -2203,7 +2203,8 @@ clean:
 
 # The wired network on QEMU's user-mode network: an address by DHCP, a
 # machine without a card, a warm restart, and a manual address typed into the
-# monitor.
+# monitor. The snapshot drive is a SATA disk, so the settings of a boot from
+# it go to that hard disk; the sticks keep theirs.
 NET_MANUAL_KEYS := f12 3 a 1 0 dot 0 dot 2 dot 5 0 tab 2 5 5 dot 2 5 5 dot 2 5 5 dot 0 tab \
                    1 0 dot 0 dot 2 dot 2 tab 1 0 dot 0 dot 2 dot 3 tab ret f12
 
@@ -2220,7 +2221,9 @@ check-net: image image-bios $(TEST_DISK)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --net --keys "$(NET_MANUAL_KEYS)" --absent "panic:" \
 	    "monitor: tab network" "monitor: network wired on manual" \
 	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --net --absent "panic:" "settings: kept in memory only"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --absent "panic:" \
+	    --absent "settings: kept in memory only" "settings: the boot volume is on hd0" \
+	    "settings: none on the boot disk yet"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --net --boot-usb --keys "$(NET_MANUAL_KEYS)" \
 	    --absent "panic:" "settings: none on the boot stick yet" \
 	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual" \

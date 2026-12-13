@@ -62,6 +62,23 @@ struct UnitWindow {
 
 constinit UnitWindow unit_windows[DiskUnits::kMax]{};
 
+// What hard_disks_mount was given and found, for hard_disks_with_serial.
+constinit const Disk* mounted_disks = nullptr;
+constinit u32 mounted_disk_count = 0;
+
+struct AmigaRanges {
+    SectorRange range[AmigaPartitions::kMaxContainers + AmigaPartitions::kMax];
+    u32 count;
+    bool complete;
+};
+
+constinit AmigaRanges amiga_ranges[kMaxHardDisks]{};
+
+// The reader that looks for the boot volume, and the stretch of the disk
+// that the volume found first is read and written through.
+constinit Fat32Reader serial_reader{};
+constinit DiskStretch boot_stretch{};
+
 struct CacheMemory {
     BlockCache::Entry* entries;
     u32* buckets;
@@ -87,6 +104,35 @@ bool alloc_cache_memory(PhysAllocator& pages, CacheMemory& out) {
 
 bool read_through_cache(void* ctx, u64 sector, u8* out) {
     return static_cast<BlockCache*>(ctx)->read(sector, out);
+}
+
+bool write_through_cache(void* ctx, u64 sector, const u8* data) {
+    return static_cast<BlockCache*>(ctx)->write(sector, data);
+}
+
+bool is_usb(const Disk& disk) {
+    const char* kind = disk.kind;
+    return kind != nullptr && kind[0] == 'u' && kind[1] == 's' && kind[2] == 'b' &&
+           kind[3] == '\0';
+}
+
+// Keeps the stretches of disk n that belong to the Amiga: the containers,
+// which every scsi.device unit is one of, and the partitions found in them.
+// A scan that failed, other than for finding nothing of the Amiga's, or that
+// may have had more containers than it keeps, leaves them incomplete.
+void keep_amiga_ranges(u32 n, const AmigaPartitions& partitions, RdbError scan) {
+    AmigaRanges& kept = amiga_ranges[n];
+    kept = AmigaRanges{};
+    for (u32 c = 0; c < partitions.container_count; ++c) {
+        const AmigaContainer& container = partitions.containers[c];
+        kept.range[kept.count++] = SectorRange{container.first, container.sectors};
+    }
+    for (u32 i = 0; i < partitions.count; ++i) {
+        const AmigaPartition& part = partitions.list[i];
+        kept.range[kept.count++] = SectorRange{part.disk_first_sector, part.part.block_count};
+    }
+    kept.complete = (scan == RdbError::Ok || scan == RdbError::NoPartitions) &&
+                    partitions.container_count < AmigaPartitions::kMaxContainers;
 }
 
 // A partition's blocks are numbered from its own start, so the disk is
@@ -259,6 +305,8 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
     units.count = 0;
     const u32 limit = max < kMaxHardVolumes ? max : kMaxHardVolumes;
     const u32 count = disk_count < kMaxHardDisks ? disk_count : kMaxHardDisks;
+    mounted_disks = disks;
+    mounted_disk_count = count;
     u32 mounted = 0;
     for (u32 n = 0; n < count; ++n) {
         const Disk& disk = disks[n];
@@ -293,6 +341,7 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
             serial::write(rdb_error_name(scan));
             serial::write_char('\n');
         }
+        keep_amiga_ranges(n, partitions, scan);
 
         // The disk's units, numbered on from those of the disks before it.
         const u32 first_unit = units.count;
@@ -374,6 +423,51 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
 
 BlockCache* hard_disk_cache(u32 n) {
     return n < kMaxHardDisks && disk_cache_ready[n] ? &disk_caches[n] : nullptr;
+}
+
+u32 hard_disks_with_serial(u32 serial, HardBootVolume& out) {
+    u32 matches = 0;
+    for (u32 n = 0; n < mounted_disk_count; ++n) {
+        const Disk& disk = mounted_disks[n];
+        BlockCache* cache = hard_disk_cache(n);
+        if (disk.dev.read == nullptr || is_usb(disk) || cache == nullptr) {
+            continue;
+        }
+        FatDiskWindow whole{&read_through_cache, cache, disk.sectors, disk.lba_bytes};
+        FatVolume found[kMaxHardVolumes];
+        const u32 count = fat_volumes_find(whole, serial_reader, found, kMaxHardVolumes);
+        for (u32 i = 0; i < count; ++i) {
+            u32 carried = 0;
+            if (fat_volume_mount(serial_reader, whole, found[i]) != Fat32Error::Ok ||
+                !serial_reader.volume_serial(carried) || carried != serial) {
+                continue;
+            }
+            if (matches++ != 0) {
+                continue;
+            }
+            const AmigaRanges& amiga = amiga_ranges[n];
+            FatVolumeFit fit =
+                fat_volume_fit(serial_reader, found[i], amiga.range, amiga.count);
+            if (fit == FatVolumeFit::Ok && !amiga.complete) {
+                fit = FatVolumeFit::OthersUnknown;
+            }
+            const u64 end = found[i].start_lba + found[i].sectors;
+            boot_stretch = DiskStretch{&read_through_cache, &write_through_cache, cache,
+                                       found[i].start_lba,
+                                       end < disk.sectors ? end : disk.sectors};
+            const bool read_only = disk.read_only || disk.dev.write == nullptr ||
+                                   !cache->writable();
+            out.boot = BootVolume{
+                cache,
+                fat_stretch_window(boot_stretch, disk.lba_bytes,
+                                   !read_only && fit == FatVolumeFit::Ok),
+                found[i]};
+            out.disk = n;
+            out.fit = fit;
+            out.read_only = read_only;
+        }
+    }
+    return matches;
 }
 
 }

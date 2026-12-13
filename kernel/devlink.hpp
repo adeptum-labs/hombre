@@ -33,7 +33,7 @@
 // The dev link: a PC that was paired once sends programs and kernels to this
 // machine over TCP port 6510, encrypted and authenticated with Noise XX. It
 // runs on lwIP's raw API inside the network tick, under the stack's lock;
-// its slow work (keys, the boot stick) runs where net_poll_save runs.
+// its slow work (keys, the boot volume) runs where net_poll_save runs.
 
 namespace hombre {
 
@@ -46,7 +46,7 @@ void devlink_start(const BootInfo& info, PhysAllocator& pages, const devlink::Li
 void devlink_tick(u64 now_us);
 
 // From net_poll_save, in normal context: makes the key, saves changed
-// settings to the boot stick through stored_text, and works out the running
+// settings to the boot volume through stored_text, and works out the running
 // kernel's CRC a slice at a time.
 void devlink_poll_normal(settings::Text& stored_text);
 
