@@ -223,23 +223,49 @@ u32 Icon::icon_control(Bus& b, u32 object, u32 list) {
             failed = item;
             break;
         case tag::ctrl::GetTransparentColor1:
-        case tag::ctrl::GetTransparentColor2:
+        case tag::ctrl::GetTransparentColor2: {
             if (!need_icon()) {
                 break;
             }
-            b.w32(value, 0xFFFFFFFFu);
+            const u32 index = which == tag::ctrl::GetTransparentColor1 ? 0 : 1;
+            u32 transparent = 0xFFFFFFFFu;
+            if (block != nullptr && block->palette_mapped &&
+                index < static_cast<u32>(block->real_images)) {
+                transparent = block->transparent[index];
+            }
+            b.w32(value, transparent);
             break;
+        }
         case tag::ctrl::GetPalette1:
         case tag::ctrl::GetPalette2:
         case tag::ctrl::GetPaletteSize1:
         case tag::ctrl::GetPaletteSize2:
         case tag::ctrl::GetImageData1:
-        case tag::ctrl::GetImageData2:
+        case tag::ctrl::GetImageData2: {
             if (!need_icon()) {
                 break;
             }
-            b.w32(value, 0);
+            const u32 index =
+                (which == tag::ctrl::GetPalette1 || which == tag::ctrl::GetPaletteSize1 ||
+                 which == tag::ctrl::GetImageData1)
+                    ? 0
+                    : 1;
+            u32 answer = 0;
+            if (block != nullptr && block->palette_mapped &&
+                index < static_cast<u32>(block->real_images)) {
+                if (which == tag::ctrl::GetPaletteSize1 ||
+                    which == tag::ctrl::GetPaletteSize2) {
+                    answer = block->palette_colours[index];
+                } else if (which == tag::ctrl::GetImageData1 ||
+                           which == tag::ctrl::GetImageData2) {
+                    answer = block->chunky[index] != 0 ? block->addr + block->chunky[index] : 0;
+                } else {
+                    answer = block->palette[index] != 0 ? block->addr + block->palette[index] : 0;
+                }
+            }
+            b.w32(value, answer);
             break;
+        }
         case tag::ctrl::SetFrameless:
             if (!need_icon()) {
                 break;
@@ -319,6 +345,11 @@ u32 Icon::icon_control(Bus& b, u32 object, u32 list) {
             break;
         }
         case tag::ctrl::IsPaletteMapped:
+            if (!need_icon()) {
+                break;
+            }
+            b.w32(value, block != nullptr && block->palette_mapped ? 1 : 0);
+            break;
         case tag::ctrl::GetScreen:
         case tag::ctrl::IsNewIcon:
             if (!need_icon()) {

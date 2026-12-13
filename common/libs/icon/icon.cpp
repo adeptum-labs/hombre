@@ -404,6 +404,8 @@ struct Layout {
     u32 tool_window = 0;
     u32 mask[2]{};
     u32 argb = 0;
+    u32 chunky[2]{};
+    u32 palette[2]{};
     u32 keep = 0;
 };
 
@@ -456,6 +458,19 @@ bool layout_info(const IconFile& info, Layout& out) {
     if (info.colour.real != 0) {
         out.argb = static_cast<u32>(at);
         at += 2ull * info.colour.width * info.colour.height * 4;
+    }
+    const u64 chunky_bytes = static_cast<u64>(info.colour.width) * info.colour.height;
+    for (u32 i = 0; i < 2; ++i) {
+        if (info.colour.chunky[i] != nullptr) {
+            out.chunky[i] = static_cast<u32>(at);
+            at += chunky_bytes;
+        }
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        if (info.colour.palette[i] != nullptr && info.colour.palette_colours[i] != 0) {
+            out.palette[i] = static_cast<u32>(at);
+            at += static_cast<u64>(info.colour.palette_colours[i]) * 3;
+        }
     }
     if (info.keep_bytes != 0) {
         out.keep = static_cast<u32>(at);
@@ -1091,6 +1106,18 @@ u32 Icon::build_object(const icon_detail::IconFile& info) {
         copy_bytes(b, base + layout.argb, info.colour.argb[0], image_bytes);
         copy_bytes(b, base + layout.argb + image_bytes, info.colour.argb[1], image_bytes);
     }
+    const u32 chunky_bytes = info.colour.width * info.colour.height;
+    for (u32 i = 0; i < 2; ++i) {
+        if (info.colour.chunky[i] != nullptr) {
+            copy_bytes(b, base + layout.chunky[i], info.colour.chunky[i], chunky_bytes);
+        }
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        if (info.colour.palette[i] != nullptr && info.colour.palette_colours[i] != 0) {
+            copy_bytes(b, base + layout.palette[i], info.colour.palette[i],
+                       info.colour.palette_colours[i] * 3);
+        }
+    }
     if (info.keep_bytes != 0) {
         copy_bytes(b, base + layout.keep, info.keep, info.keep_bytes);
     }
@@ -1109,6 +1136,13 @@ u32 Icon::build_object(const icon_detail::IconFile& info) {
     block.argb = layout.argb;
     block.mask[0] = layout.mask[0];
     block.mask[1] = layout.mask[1];
+    block.palette_mapped = info.colour.palette_mapped;
+    for (u32 i = 0; i < 2; ++i) {
+        block.chunky[i] = layout.chunky[i];
+        block.palette[i] = layout.palette[i];
+        block.palette_colours[i] = info.colour.palette_colours[i];
+        block.transparent[i] = info.colour.transparent[i];
+    }
     block.keep = layout.keep;
     block.keep_bytes = info.keep_bytes;
     block.render = layout.render;
@@ -1194,6 +1228,7 @@ u32 Icon::build_from_bytes(const char* name, const u8* file, u32 bytes, bool kee
         return build_png_object(name, file, bytes);
     }
     icon_detail::IconFile info;
+    icon_detail::ColourTail colour;
     u32 end = 0;
     if (!parse_info(file, bytes, info, end)) {
         set_io_error(ndk::ERROR_OBJECT_WRONG_TYPE);
@@ -1202,6 +1237,11 @@ u32 Icon::build_from_bytes(const char* name, const u8* file, u32 bytes, bool kee
     if (keep_tail && end < bytes) {
         info.keep = file + end;
         info.keep_bytes = bytes - end;
+        if (colour.read(info.keep, info.keep_bytes, info.colour) ==
+            icon_detail::TailStatus::Bad) {
+            LogLine().text("icon: ").text(name != nullptr ? name : "icon")
+                .text(" has a damaged colour part").send();
+        }
     }
     return build_object(info);
 }

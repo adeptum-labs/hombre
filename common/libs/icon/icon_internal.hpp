@@ -234,6 +234,8 @@ private:
 constexpr u8 kFormatClassic = 0;
 constexpr u8 kFormatPng = 1;
 
+constexpr u32 kNoTransparentColour = 0xFFFFFFFFu;
+
 struct ColourImages {
     u32 width = 0;
     u32 height = 0;
@@ -241,6 +243,33 @@ struct ColourImages {
     const u8* argb[2]{};       // host A,R,G,B bytes, width*height*4 each
     const u8* mask[2]{};       // host masks, row_bytes(width)*height each, or null
     bool frameless = false;
+    // Palette-mapped images keep their indices and palettes for
+    // ICONCTRLA_GetImageData and GetPalette; ARGB ones do not.
+    bool palette_mapped = false;
+    const u8* chunky[2]{};     // host palette indices, width*height each
+    const u8* palette[2]{};    // host R,G,B triples, palette_colours each
+    u32 palette_colours[2]{};
+    u32 transparent[2]{};      // palette index, or kNoTransparentColour
+};
+
+enum class TailStatus : u8 { None, Ok, Bad };
+
+// The FORM ICON part an OS 3.5 or OS 4 icon appends to its classic parts,
+// read into host memory: A,R,G,B images or palette indices with palettes.
+class ColourTail {
+public:
+    ColourTail() = default;
+    ColourTail(const ColourTail&) = delete;
+    ColourTail& operator=(const ColourTail&) = delete;
+    ~ColourTail() { ::operator delete(data_); }
+
+    // Fills images from the colour part in tail. None when the tail holds
+    // no colour images, Bad when it holds a colour part whose bounds fail;
+    // images stays empty unless the result is Ok.
+    TailStatus read(const u8* tail, u32 bytes, ColourImages& images);
+
+private:
+    u8* data_ = nullptr;
 };
 
 // The parts of an .info file a DiskObject is built from. Offsets point into

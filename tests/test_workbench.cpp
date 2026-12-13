@@ -340,6 +340,19 @@ std::vector<u8> single_png_icon() {
     return png_icon(24, 16, pattern(24, 16, 0xFFFF00), {}, nullptr);
 }
 
+// A classic tool icon with an OS 3.5 colour image appended: four by two
+// magenta pixels, frameless.
+std::vector<u8> classic_colour_icon() {
+    IffIcon colour;
+    colour.chunk("FACE", face(4, 2, 1))
+        .chunk("IMAG", imag(1, 0, 2, 2, 0, pack_indices({0, 0, 0, 0, 0, 0, 0, 0}, 1),
+                            {255, 0, 255, 0, 0, 0}));
+    std::vector<u8> bytes = icon_info(kWBTool, 10, 10);
+    const std::vector<u8> tail = colour.form();
+    bytes.insert(bytes.end(), tail.begin(), tail.end());
+    return bytes;
+}
+
 std::vector<AdfFile> test_files() {
     return {
         {"S/Startup-Sequence", text("echo hello\n")},
@@ -7568,6 +7581,49 @@ void draw_icon_state_draws_a_colour_icon(ScreenKind kind) {
     }
 }
 
+void a_classic_colour_icon_shows_its_colours_on_a_deep_screen() {
+    const u32 mode_id = screen_mode(ScreenKind::Argb32);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(640, 400, 8u << 20);
+    }
+    Rig r(test_files(), {}, 1, 8, 400, mode_id);
+    u32 error = 0;
+    const std::vector<u8> hunk = hunk_rts();
+    CHECK(g_dos.write_file("RAM:Classic", hunk.data(), static_cast<u32>(hunk.size()), error));
+    const std::vector<u8> bytes = classic_colour_icon();
+    CHECK(g_dos.write_file("RAM:Classic.info", bytes.data(),
+                           static_cast<u32>(bytes.size()), error));
+    r.workbench.open_desktop();
+    r.workbench.open_icon(0, r.find_icon_in(0, "Ram Disk"));
+    const u32 ram = r.find_window("Ram Disk:");
+    CHECK(ram != Workbench::kNoWindow);
+    r.workbench.menu_pick(ram, show_pick(1));
+    const u32 id = r.find_icon_in(ram, "Classic");
+    CHECK(id != Workbench::kNoIcon);
+    CHECK_EQ(r.workbench.icon(id).type, kWBTool);
+    const Workbench::DrawerWindow& drawer = r.workbench.window(ram);
+    const Workbench::IconEntry& icon = r.workbench.icon(id);
+    const i32 left = drawer.inner_left + icon.left;
+    const i32 top = drawer.inner_top + icon.top;
+    // A point clear of the icon's box, where the window's own background
+    // shows.
+    const u32 background =
+        r.window_value(drawer.window, left + static_cast<i32>(icon.width) + 8, top);
+
+    CHECK_EQ(r.window_value(drawer.window, left + 1, top + 1),
+             icon_pixel_value(r, ScreenKind::Argb32, 1, 1, 255, 0, 255, 255, background));
+    // The FACE says frameless: the pixel beside the image is the window's.
+    CHECK_EQ(r.window_value(drawer.window, left - 1, top - 1), background);
+
+    r.click(ram, icon.left + 1, icon.top + 1);
+    CHECK_EQ(r.window_value(drawer.window, left + 1, top + 1),
+             icon_pixel_value(r, ScreenKind::Argb32, 1, 1, 170, 0, 170, 255, background));
+
+    if (mode_id != 0) {
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
 void draw_icon_state_draws_the_generated_selected_image(ScreenKind kind) {
     const u32 mode_id = screen_mode(kind);
     if (mode_id != 0) {
@@ -7878,6 +7934,7 @@ int main() {
     draw_icon_state_draws_a_colour_icon(ScreenKind::Argb32);
     draw_icon_state_draws_the_generated_selected_image(ScreenKind::Planar);
     draw_icon_state_draws_the_generated_selected_image(ScreenKind::Argb32);
+    a_classic_colour_icon_shows_its_colours_on_a_deep_screen();
     draw_icon_state_draws_the_frame();
     a_classic_icon_draws_as_draw_icon_did();
     get_icon_rectangle_reports_the_icon_and_its_label();

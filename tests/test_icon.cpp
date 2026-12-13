@@ -54,6 +54,11 @@ struct IconTest {
         u32 width = 0;
         u32 height = 0;
         u32 real = 0;
+        bool palette_mapped = false;
+        u32 chunky[2]{};
+        u32 palette[2]{};
+        u32 palette_colours[2]{};
+        u32 transparent[2]{};
     };
 
     static void set_max_objects(Icon& icon, u32 cap) { icon.max_objects_ = cap; }
@@ -73,6 +78,13 @@ struct IconTest {
         out.width = block->width;
         out.height = block->height;
         out.real = block->real_images;
+        out.palette_mapped = block->palette_mapped;
+        for (u32 i = 0; i < 2; ++i) {
+            out.chunky[i] = block->chunky[i];
+            out.palette[i] = block->palette[i];
+            out.palette_colours[i] = block->palette_colours[i];
+            out.transparent[i] = block->transparent[i];
+        }
         return true;
     }
 };
@@ -1467,6 +1479,12 @@ std::vector<u8> tool_info_with_tail() {
     return bytes;
 }
 
+std::vector<u8> tool_info_with_colour(const std::vector<u8>& tail) {
+    std::vector<u8> bytes = tool_info();
+    bytes.insert(bytes.end(), tail.begin(), tail.end());
+    return bytes;
+}
+
 void a_classic_icon_keeps_its_form_icon_on_put() {
     Rig r;
     const std::vector<u8> bytes = tool_info_with_tail();
@@ -1522,6 +1540,237 @@ void a_changed_plane_drops_the_form_icon() {
     CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:Copy"), obj), 1u);
     CHECK_EQ(ram_file("RAM:Copy.info").size(), tool_info().size());
     CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_classic_imag_icon_shows_its_colours() {
+    Rig r;
+    const std::vector<u8> palette = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120};
+    const std::vector<u8> indices = {0, 1, 2, 3, 3, 2, 1, 0};
+    IffIcon colour;
+    colour.chunk("FACE", face(4, 2, 1, 11))
+        .chunk("IMAG", imag(2, 0, 3, 4, 1, pack_indices(indices, 2), palette));
+    ram_icon("ColourRaw", tool_info_with_colour(colour.form()));
+    const u32 obj = get_disk_object(r, "RAM:ColourRaw");
+    CHECK(obj != 0);
+    CHECK_EQ(r.get32(obj + do_StackSize), 8192u);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, obj, block));
+    CHECK_EQ(block.real, 1u);
+    CHECK_EQ(block.width, 4u);
+    CHECK_EQ(block.height, 2u);
+    CHECK(block.palette_mapped);
+    CHECK_EQ(block.palette_colours[0], 4u);
+    CHECK_EQ(block.transparent[0], 1u);
+    CHECK_EQ(r.get8(block.addr + block.argb), 255u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 1), 10u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 2), 20u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 3), 30u);
+    // Index 1 is the transparent colour: its alpha is zero.
+    CHECK_EQ(r.get8(block.addr + block.argb + 4), 0u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 5), 40u);
+    // The selected image is made from the normal one.
+    const u32 image_bytes = block.width * block.height * 4;
+    CHECK_EQ(r.get8(block.addr + block.argb + image_bytes), 255u);
+    CHECK_EQ(r.get8(block.addr + block.argb + image_bytes + 1), 6u);
+    CHECK_EQ(r.get8(block.addr + block.argb + image_bytes + 2), 13u);
+    for (u32 i = 0; i < 8; ++i) {
+        CHECK_EQ(r.get8(block.addr + block.chunky[0] + i), static_cast<u32>(indices[i]));
+    }
+    for (u32 i = 0; i < 12; ++i) {
+        CHECK_EQ(r.get8(block.addr + block.palette[0] + i), static_cast<u32>(palette[i]));
+    }
+    const u32 row = icon_png::row_bytes(4);
+    CHECK_EQ(r.get8(block.addr + block.mask[0]), 0xB0u);
+    CHECK_EQ(r.get8(block.addr + block.mask[0] + row), 0xD0u);
+
+    const u32 out = kData + 0x1800;
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, obj,
+                         tag_list(r, {{tag::ctrl::IsPaletteMapped, out},
+                                      {tag::ctrl::GetPaletteSize1, out + 4},
+                                      {tag::ctrl::GetPalette1, out + 8},
+                                      {tag::ctrl::GetImageData1, out + 12},
+                                      {tag::ctrl::GetTransparentColor1, out + 16},
+                                      {tag::ctrl::GetPaletteSize2, out + 20},
+                                      {tag::ctrl::GetPalette2, out + 24},
+                                      {tag::ctrl::GetImageData2, out + 28},
+                                      {tag::ctrl::GetTransparentColor2, out + 32}})),
+             9u);
+    CHECK_EQ(r.get32(out), 1u);
+    CHECK_EQ(r.get32(out + 4), 4u);
+    CHECK_EQ(r.get32(out + 8), block.addr + block.palette[0]);
+    CHECK_EQ(r.get32(out + 12), block.addr + block.chunky[0]);
+    CHECK_EQ(r.get32(out + 16), 1u);
+    CHECK_EQ(r.get32(out + 20), 0u);
+    CHECK_EQ(r.get32(out + 24), 0u);
+    CHECK_EQ(r.get32(out + 28), 0u);
+    CHECK_EQ(r.get32(out + 32), 0xFFFFFFFFu);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_classic_rle_imag_icon_decodes() {
+    Rig r;
+    const std::vector<u8> palette = {0, 0, 0, 200, 100, 50, 9, 9, 9, 1, 2, 3};
+    // One value repeated three times, then one copied: 1, 1, 1, 0.
+    const std::vector<u8> image = {0xFE, 0x40, 0x00};
+    IffIcon colour;
+    colour.chunk("FACE", face(4, 1))
+        .chunk("IMAG", imag(2, 1, 2, 4, 0, image, palette));
+    ram_icon("ColourRle", tool_info_with_colour(colour.form()));
+    const u32 obj = get_disk_object(r, "RAM:ColourRle");
+    CHECK(obj != 0);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, obj, block));
+    CHECK_EQ(block.real, 1u);
+    CHECK(block.palette_mapped);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK_EQ(r.get8(block.addr + block.chunky[0] + i), i == 3 ? 0u : 1u);
+    }
+    CHECK_EQ(r.get8(block.addr + block.argb), 255u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 1), 200u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 2), 100u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 3), 50u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_second_classic_imag_reuses_the_palette() {
+    Rig r;
+    const std::vector<u8> palette = {0, 0, 0, 255, 0, 255};
+    const std::vector<u8> first = {0, 1, 1, 0};
+    const std::vector<u8> second = {1, 1, 0, 0};
+    IffIcon colour;
+    colour.chunk("FACE", face(4, 1))
+        .chunk("IMAG", imag(1, 0, 2, 2, 0, pack_indices(first, 1), palette))
+        .chunk("IMAG", imag(1, 0, 0, 2, 0, pack_indices(second, 1), {}));
+    ram_icon("ColourReuse", tool_info_with_colour(colour.form()));
+    const u32 obj = get_disk_object(r, "RAM:ColourReuse");
+    CHECK(obj != 0);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, obj, block));
+    CHECK_EQ(block.real, 2u);
+    CHECK(block.palette_mapped);
+    CHECK_EQ(block.palette_colours[0], 2u);
+    CHECK_EQ(block.palette_colours[1], 2u);
+    for (u32 i = 0; i < 6; ++i) {
+        CHECK_EQ(r.get8(block.addr + block.palette[1] + i),
+                 r.get8(block.addr + block.palette[0] + i));
+    }
+    CHECK_EQ(block.transparent[0], 0xFFFFFFFFu);
+    CHECK_EQ(block.transparent[1], 0xFFFFFFFFu);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK_EQ(r.get8(block.addr + block.chunky[1] + i), static_cast<u32>(second[i]));
+    }
+    const u32 second_argb = block.argb + block.width * block.height * 4;
+    CHECK_EQ(r.get8(block.addr + second_argb), 255u);
+    CHECK_EQ(r.get8(block.addr + second_argb + 1), 255u);
+    CHECK_EQ(r.get8(block.addr + second_argb + 2), 0u);
+    CHECK_EQ(r.get8(block.addr + second_argb + 3), 255u);
+    const u32 out = kData + 0x1800;
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, obj,
+                         tag_list(r, {{tag::ctrl::GetPaletteSize2, out},
+                                      {tag::ctrl::GetPalette2, out + 4},
+                                      {tag::ctrl::GetImageData2, out + 8},
+                                      {tag::ctrl::GetTransparentColor2, out + 12}})),
+             4u);
+    CHECK_EQ(r.get32(out), 2u);
+    CHECK_EQ(r.get32(out + 4), block.addr + block.palette[1]);
+    CHECK_EQ(r.get32(out + 8), block.addr + block.chunky[1]);
+    CHECK_EQ(r.get32(out + 12), 0xFFFFFFFFu);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_classic_argb_icon_shows_its_colours() {
+    Rig r;
+    std::vector<u8> normal(4 * 2 * 4);
+    std::vector<u8> selected(4 * 2 * 4);
+    for (u32 i = 0; i < 8; ++i) {
+        normal[i * 4] = 255;
+        normal[i * 4 + 1] = 255;
+        normal[i * 4 + 2] = 0;
+        normal[i * 4 + 3] = 255;
+        selected[i * 4] = 255;
+        selected[i * 4 + 1] = 0;
+        selected[i * 4 + 2] = 255;
+        selected[i * 4 + 3] = 255;
+    }
+    IffIcon colour;
+    colour.chunk("FACE", face(4, 2, 1))
+        .chunk("ARGB", argb_chunk(normal))
+        .chunk("ARGB", argb_chunk(selected));
+    ram_icon("ColourArgb", tool_info_with_colour(colour.form()));
+    const u32 obj = get_disk_object(r, "RAM:ColourArgb");
+    CHECK(obj != 0);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, obj, block));
+    CHECK_EQ(block.real, 2u);
+    CHECK(!block.palette_mapped);
+    const u32 image_bytes = block.width * block.height * 4;
+    for (u32 i = 0; i < image_bytes; ++i) {
+        CHECK_EQ(r.get8(block.addr + block.argb + i), static_cast<u32>(normal[i]));
+        CHECK_EQ(r.get8(block.addr + block.argb + image_bytes + i),
+                 static_cast<u32>(selected[i]));
+    }
+    const u32 row = icon_png::row_bytes(4);
+    for (u32 i = 0; i < 2 * row; ++i) {
+        // Four pixels set in the first byte of each row, the rest padding.
+        const u32 expected = i % row == 0 ? 0xF0u : 0u;
+        CHECK_EQ(r.get8(block.addr + block.mask[0] + i), expected);
+        CHECK_EQ(r.get8(block.addr + block.mask[1] + i), expected);
+    }
+    const u32 out = kData + 0x1800;
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, obj,
+                         tag_list(r, {{tag::ctrl::IsPaletteMapped, out},
+                                      {tag::ctrl::GetPaletteSize1, out + 4},
+                                      {tag::ctrl::GetPalette1, out + 8},
+                                      {tag::ctrl::GetImageData1, out + 12},
+                                      {tag::ctrl::GetTransparentColor1, out + 16}})),
+             5u);
+    CHECK_EQ(r.get32(out), 0u);
+    CHECK_EQ(r.get32(out + 4), 0u);
+    CHECK_EQ(r.get32(out + 8), 0u);
+    CHECK_EQ(r.get32(out + 12), 0u);
+    CHECK_EQ(r.get32(out + 16), 0xFFFFFFFFu);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void broken_classic_colour_parts_are_ignored() {
+    Rig r;
+    const std::vector<u8> palette = {0, 0, 0, 255, 0, 255, 1, 2, 3, 4, 5, 6};
+    IffIcon no_face;
+    no_face.chunk("FACE", {}).chunk(
+        "IMAG", imag(2, 0, 2, 4, 0, pack_indices({0, 1, 2, 3}, 2), palette));
+    ram_icon("ColourNoFace", tool_info_with_colour(no_face.form()));
+    const u32 no_face_obj = get_disk_object(r, "RAM:ColourNoFace");
+    CHECK(no_face_obj != 0);
+    CHECK_EQ(r.get32(no_face_obj + do_StackSize), 8192u);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, no_face_obj, block));
+    CHECK_EQ(block.real, 0u);
+    CHECK(logged_containing("damaged colour part"));
+    CHECK_EQ(free_disk_object(r, no_face_obj), 0u);
+
+    // A copy run of 128 values past the four the image holds.
+    IffIcon overrun;
+    overrun.chunk("FACE", face(4, 1))
+        .chunk("IMAG", imag(2, 1, 2, 4, 0, {127}, palette));
+    ram_icon("ColourOverrun", tool_info_with_colour(overrun.form()));
+    const u32 overrun_obj = get_disk_object(r, "RAM:ColourOverrun");
+    CHECK(overrun_obj != 0);
+    CHECK_EQ(r.get32(overrun_obj + do_StackSize), 8192u);
+    CHECK(IconTest::colour(g_icon, overrun_obj, block));
+    CHECK_EQ(block.real, 0u);
+    CHECK_EQ(free_disk_object(r, overrun_obj), 0u);
+
+    // A FORM whose length runs past the kept tail.
+    IffIcon cut;
+    cut.chunk("FACE", face(4, 1));
+    std::vector<u8> form = cut.form();
+    form[7] = 0xFF;
+    ram_icon("ColourCut", tool_info_with_colour(form));
+    const u32 cut_obj = get_disk_object(r, "RAM:ColourCut");
+    CHECK(cut_obj != 0);
+    CHECK(IconTest::colour(g_icon, cut_obj, block));
+    CHECK_EQ(block.real, 0u);
+    CHECK_EQ(free_disk_object(r, cut_obj), 0u);
 }
 
 void a_default_icon_is_marked_default() {
@@ -2541,6 +2790,11 @@ int main() {
     a_classic_icon_keeps_its_form_icon_on_put();
     a_replaced_image_drops_the_form_icon();
     a_changed_plane_drops_the_form_icon();
+    a_classic_imag_icon_shows_its_colours();
+    a_classic_rle_imag_icon_decodes();
+    a_second_classic_imag_reuses_the_palette();
+    a_classic_argb_icon_shows_its_colours();
+    broken_classic_colour_parts_are_ignored();
     a_default_icon_is_marked_default();
     put_disk_object_writes_only_ram();
     delete_disk_object_removes_the_icon();

@@ -138,6 +138,11 @@ private:
         u16 height = 0;
         u32 argb = 0;             // block offset of the normal colour image; the selected one follows
         u32 mask[2]{};            // block offsets of the masks, 0 for none
+        bool palette_mapped = false;  // IMAG images with indices and palettes
+        u32 chunky[2]{};          // block offsets of the palette indices
+        u32 palette[2]{};         // block offsets of the R,G,B triples
+        u32 palette_colours[2]{};
+        u32 transparent[2]{};     // palette index or 0xFFFFFFFF
         u32 keep = 0;             // block offset of the kept file bytes
         u32 keep_bytes = 0;
         u32 render = 0;           // block offsets of the Images made, 0 for none
