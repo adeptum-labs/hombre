@@ -2011,8 +2011,27 @@ check-devlink-tool:
 # DF1: of the running system is read through dos. The commands are a
 # second apart, as the link refuses a connection that follows the last one
 # too closely.
+#
+# Then the kernel slot: a kernel installed over the link boots after a
+# reset, from the slot, under UEFI and BIOS. A kernel the checks refuse
+# leaves the slot alone, a cleared slot and one whose ELF was changed are
+# passed over for KERNEL.ELF, and so is one a reset cut while it was
+# written.
 DEVLINK_PORT ?= 16510
 DEVLINK_TOOL := python3 -I tools/devlink.py --config $(BUILD)/devlink-pc
+# The CRC-32 of a file, as Hombre's WELCOME carries it, and its size.
+file_crc = $(shell python3 -I -c 'import sys, zlib; print("%08x" % zlib.crc32(open(sys.argv[1], "rb").read()))' $(1))
+file_size = $(shell stat -c %s $(1))
+# Pings until Hombre says it runs the kernel in the file. Until the running
+# kernel's CRC is worked out, a few seconds into a boot, it says zeros.
+devlink_runs = for i in {1..30}; do $(DEVLINK_TOOL) ping | grep -q 'crc $(call file_crc,$(1)),' && exit 0; sleep 1; done; exit 1
+# Changes one byte of the ELF in HOMBRE.KRN on the stick image $(1).
+define devlink_spoil_slot
+	mcopy -n -i $(1)@@1048576 ::/HOMBRE.KRN $(BUILD)/devlink-krn.bin
+	python3 -I -c 'import sys; p = sys.argv[1]; b = bytearray(open(p, "rb").read()); b[4096] ^= 0xFF; open(p, "wb").write(b)' $(BUILD)/devlink-krn.bin
+	mcopy -o -i $(1)@@1048576 $(BUILD)/devlink-krn.bin ::/HOMBRE.KRN
+	rm -f $(BUILD)/devlink-krn.bin
+endef
 check-devlink: image image-bios $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_HUNKS)
 	rm -f $(BUILD)/devlink-pc/key $(BUILD)/devlink-pc/hosts
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
@@ -2090,6 +2109,58 @@ check-devlink: image image-bios $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_H
 	grep -q "Inserted test-disk2.dms in DF1:." $(BUILD)/devlink-insert1.out
 	grep -q "Ejected DF1:." $(BUILD)/devlink-insert1.out
 	grep -q "Hombre test version 1" $(BUILD)/devlink-df1.out
+	$(BOOT_CHECK) --reboot --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "$(DEVLINK_TOOL) install $(KERNEL) > $(BUILD)/devlink-install.out && sleep 1 && $(DEVLINK_TOOL) reboot --reset >> $(BUILD)/devlink-install.out" \
+	    --run-after "devlink: on, port 6510" "$(call devlink_runs,$(KERNEL))" \
+	    --absent "panic:" --absent "HOMBRE.KRN invalid" \
+	    --after "devlink: saved $(call file_size,$(KERNEL)) bytes to HOMBRE.KRN" \
+	    --after "loader: HOMBRE.KRN is $(call file_size,$(KERNEL)) bytes" \
+	    "devlink: on, port 6510" "devlink: test-pc connected from 10.0.2.2"
+	grep -q "Installed; reboot to start it." $(BUILD)/devlink-install.out
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/devlink-slot.img
+	$(BOOT_CHECK) --reboot --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-slot.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "$(DEVLINK_TOOL) install $(BUILD)/tools/elf2hunk 2> $(BUILD)/devlink-refused.out; test \$$? -eq 1 && sleep 1 && $(DEVLINK_TOOL) reboot --reset" \
+	    --run-after "devlink: on, port 6510" \
+	      "sleep 1; $(DEVLINK_TOOL) save --clear && sleep 1 && $(DEVLINK_TOOL) reboot --reset" \
+	    --absent "panic:" --absent "devlink: saving" \
+	    --after "devlink: kernel refused: not a kernel ELF" \
+	    --after "loader: HOMBRE.KRN is $(call file_size,$(KERNEL)) bytes" \
+	    --after "devlink: cleared HOMBRE.KRN" \
+	    "loader: HOMBRE.KRN invalid: no header, using KERNEL.ELF" "devlink: on, port 6510"
+	grep -q "Hombre refused the kernel: not a kernel ELF." $(BUILD)/devlink-refused.out
+	$(BOOT_CHECK) --reboot --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-slot.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" "$(DEVLINK_TOOL) install $(KERNEL); true" \
+	    --hmp-after "devlink: saving" "system_reset" \
+	    --absent "panic:" --absent "devlink: saved" \
+	    --after "devlink: saving" \
+	    "loader: HOMBRE.KRN invalid: no header, using KERNEL.ELF" "devlink: on, port 6510"
+	$(call devlink_spoil_slot,$(BUILD)/devlink-slot.img)
+	$(BOOT_CHECK) --net --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-slot.img \
+	    --absent "panic:" "loader: HOMBRE.KRN invalid: kernel CRC differs, using KERNEL.ELF" \
+	    "devlink: on, port 6510"
+	cp $(IMAGE_BIOS) $(BUILD)/devlink-bios.img
+	mcopy -n -i $(BUILD)/devlink-stick.img@@1048576 ::/HOMBRE.CFG $(BUILD)/devlink-cfg.bin
+	mcopy -i $(BUILD)/devlink-bios.img@@1048576 $(BUILD)/devlink-cfg.bin ::/HOMBRE.CFG
+	rm -f $(BUILD)/devlink-cfg.bin
+	$(BOOT_CHECK) --bios --reboot --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-bios.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "$(DEVLINK_TOOL) install $(KERNEL) && sleep 1 && $(DEVLINK_TOOL) reboot --reset" \
+	    --run-after "devlink: on, port 6510" "$(call devlink_runs,$(KERNEL))" \
+	    --absent "panic:" --absent "HOMBRE.KRN invalid" \
+	    --after "devlink: saved $(call file_size,$(KERNEL)) bytes to HOMBRE.KRN" \
+	    --after "bios: HOMBRE.KRN is $(call file_size,$(KERNEL)) bytes" "devlink: on, port 6510"
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/devlink-bios.img
+	$(call devlink_spoil_slot,$(BUILD)/devlink-bios.img)
+	$(BOOT_CHECK) --bios --net --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-bios.img \
+	    --absent "panic:" "bios: HOMBRE.KRN invalid: kernel CRC differs, using KERNEL.ELF" \
+	    "devlink: on, port 6510"
+	rm -f $(BUILD)/devlink-slot.img $(BUILD)/devlink-bios.img
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.

@@ -139,6 +139,9 @@
 # its PID only, and its log is echoed. The path of the serial log is in
 # BOOT_CHECK_LOG for the commands.
 #
+# --reboot lets a machine reset start the machine again, where QEMU otherwise
+# stops at it (-no-reboot), so a check can follow the boot after a reset.
+#
 # --mouse-after <marker> and --mouse "<commands>" must be given together.
 # --sound <wav> attaches an Intel HD Audio controller with an output codec
 # whose sound QEMU writes to the WAV file <wav>.
@@ -151,7 +154,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -204,6 +207,7 @@ run_done=()
 keys_want_usb=false
 no_startup=false
 vram=false
+reboot_args=(-no-reboot)
 absent=()
 after=()
 while [[ ${1:-} == --* ]]; do
@@ -340,6 +344,7 @@ while [[ ${1:-} == --* ]]; do
             shift
             ;;
         --vram) vram=true ;;
+        --reboot) reboot_args=() ;;
         --smp)
             [[ ${2:-} =~ ^[0-9]+(,[a-z]+=[0-9]+)*$ ]] || { echo "$usage" >&2; exit 2; }
             smp_args=(-smp "$2")
@@ -576,7 +581,7 @@ fi
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
 qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine$machine_options" -m 1G \
-    "${smp_args[@]}" "${vga_args[@]}" "${net_args[@]}" -display none -no-reboot -serial "file:$serial_log" \
+    "${smp_args[@]}" "${vga_args[@]}" "${net_args[@]}" -display none "${reboot_args[@]}" -serial "file:$serial_log" \
     "${firmware_args[@]}" \
     "${boot_args[@]}" "${disk_args[@]}" "${usb_args[@]}" \
     "${sound_args[@]}" "${monitor_args[@]}" &
