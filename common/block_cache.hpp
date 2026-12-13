@@ -131,6 +131,17 @@ public:
 
     bool flush() { return device_.flush == nullptr || device_.flush(device_.ctx); }
 
+    // Drops every sector it keeps, so that the next read of each comes from
+    // the disk: a check of what a write put on the medium reads past the
+    // cache. Nothing is lost, as the disk holds all the cache did.
+    void forget() {
+        for (u32 at = 0; at < count_; ++at) {
+            if (entries_[at].used) {
+                drop(at);
+            }
+        }
+    }
+
     u64 hits() const { return hits_; }
     u64 misses() const { return misses_; }
 

@@ -201,6 +201,35 @@ void one_entry_and_many_sectors() {
     }
 }
 
+void forgetting_reads_the_disk_again() {
+    Rig r(64, 4);
+    u8 buf[512];
+    std::memset(buf, 0x5A, sizeof buf);
+    CHECK(r.cache.write(3, buf));
+    CHECK(r.matches(7));
+    CHECK_EQ(r.disk.reads, 1u);
+    // What the disk holds now, not what the cache kept, comes back.
+    r.disk.data[3 * 512] = 0x11;
+    r.disk.data[7 * 512] = 0x22;
+    r.cache.forget();
+    u8 back[512];
+    CHECK(r.cache.read(3, back));
+    CHECK_EQ(back[0], 0x11);
+    CHECK(r.cache.read(7, back));
+    CHECK_EQ(back[0], 0x22);
+    CHECK_EQ(r.disk.reads, 3u);
+    // The cache works on as before: all four entries are there to take.
+    CHECK(r.matches(8));
+    CHECK(r.matches(9));
+    CHECK(r.matches(3));
+    CHECK(r.matches(7));
+    CHECK_EQ(r.disk.reads, 5u);
+    r.cache.forget();
+    r.cache.forget();
+    CHECK(r.matches(3));
+    CHECK_EQ(r.disk.reads, 6u);
+}
+
 }
 
 int main() {
@@ -212,5 +241,6 @@ int main() {
     a_read_only_disk_refuses_writes();
     flush_reaches_the_disk();
     one_entry_and_many_sectors();
+    forgetting_reads_the_disk_again();
     return check::finish("test_block_cache");
 }
