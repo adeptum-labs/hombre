@@ -27,28 +27,6 @@
 
 namespace hombre::icon_png {
 
-constexpr i32 number_index(u32 tag) {
-    switch (tag) {
-    case attr::IconX: return 0;
-    case attr::IconY: return 1;
-    case attr::DrawerX: return 2;
-    case attr::DrawerY: return 3;
-    case attr::DrawerWidth: return 4;
-    case attr::DrawerHeight: return 5;
-    case attr::DrawerFlags: return 6;
-    case attr::StackSize: return 7;
-    case attr::ViewModes: return 8;
-    case attr::DrawerCurrentX: return 9;
-    case attr::DrawerCurrentY: return 10;
-    case attr::Type: return 11;
-    case attr::Frameless: return 12;
-    case attr::DrawerFlags3: return 13;
-    case attr::ViewModes2: return 14;
-    case attr::DrawerFlags2: return 15;
-    default: return -1;
-    }
-}
-
 u32 chunk_crc(const u8* type, const u8* data, u32 bytes) {
     u32 crc = 0xFFFFFFFFu;
     for (u32 i = 0; i < 4; ++i) {

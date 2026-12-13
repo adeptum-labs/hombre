@@ -25,8 +25,11 @@
 #include "libs/exec/exec.hpp"
 #include "libs/gfx.hpp"
 #include "libs/icon/icon.hpp"
+#include "libs/icon/icon_internal.hpp"
+#include "libs/icon/icon_png.hpp"
 #include "check.hpp"
 #include "ofs_writer.hpp"
+#include "png_icon_fixtures.hpp"
 #include "test_guest.hpp"
 
 #include <algorithm>
@@ -39,13 +42,38 @@
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
+using namespace hombre::png_icon_fixtures;
+namespace tag = hombre::icon_detail::tag;
 
 namespace hombre {
 struct IconTest {
+    struct Colour {
+        u32 addr = 0;
+        u32 argb = 0;
+        u32 mask[2]{};
+        u32 width = 0;
+        u32 height = 0;
+        u32 real = 0;
+    };
+
     static void set_max_objects(Icon& icon, u32 cap) { icon.max_objects_ = cap; }
     static bool is_default(Icon& icon, u32 object) {
         const Icon::Block* block = icon.find_block(object);
         return block != nullptr && block->is_default;
+    }
+    static bool colour(Icon& icon, u32 object, Colour& out) {
+        const Icon::Block* block = icon.find_block(object);
+        if (block == nullptr) {
+            return false;
+        }
+        out.addr = block->addr;
+        out.argb = block->argb;
+        out.mask[0] = block->mask[0];
+        out.mask[1] = block->mask[1];
+        out.width = block->width;
+        out.height = block->height;
+        out.real = block->real_images;
+        return true;
     }
 };
 }
@@ -504,9 +532,10 @@ public:
         return m.cpu.d[0];
     }
 
-    u32 icon_call(u32 lvo, u32 a0 = 0, u32 a1 = 0, u32 d0 = 0) {
+    u32 icon_call(u32 lvo, u32 a0 = 0, u32 a1 = 0, u32 d0 = 0, u32 a2 = 0) {
         m.cpu.a[0] = a0;
         m.cpu.a[1] = a1;
+        m.cpu.a[2] = a2;
         m.cpu.d[0] = d0;
         return result(g_icon.base(), lvo);
     }
@@ -566,6 +595,75 @@ std::vector<u8> ram_file(const std::string& path) {
     CHECK(g_dos.read_file(path.c_str(), bytes.data(), static_cast<u32>(bytes.size()), got, error));
     bytes.resize(got);
     return bytes;
+}
+
+u32 be32_at(const std::vector<u8>& bytes, usize at) {
+    return (u32{bytes[at]} << 24) | (u32{bytes[at + 1]} << 16) | (u32{bytes[at + 2]} << 8) |
+           bytes[at + 3];
+}
+
+constexpr u32 kTagArea = kData + 0x1000;
+
+// Writes a tag list with its TAG_DONE and gives its guest address.
+u32 tag_list(Rig& r, const std::vector<std::pair<u32, u32>>& tags) {
+    for (usize i = 0; i < tags.size(); ++i) {
+        r.put32(kTagArea + static_cast<u32>(i) * 8, tags[i].first);
+        r.put32(kTagArea + static_cast<u32>(i) * 8 + 4, tags[i].second);
+    }
+    r.put32(kTagArea + static_cast<u32>(tags.size()) * 8, 0);
+    return kTagArea;
+}
+
+// The Attrs of a PNG icon file's first icOn chunk.
+bool first_attrs(const std::vector<u8>& file, icon_png::Attrs& attrs) {
+    icon_png::Layout layout;
+    if (file.size() < sizeof icon_png::kSignature ||
+        icon_png::split(file.data(), static_cast<u32>(file.size()), layout) !=
+            icon_png::Split::Ok ||
+        layout.first.icon_chunk == 0) {
+        return false;
+    }
+    icon_png::parse(file.data() + layout.first.icon_data, layout.first.icon_bytes, attrs);
+    return true;
+}
+
+// Whether the first icOn chunk holds the tag with the value, byte for byte.
+bool has_icon_item(const std::vector<u8>& file, u32 tag, u32 value) {
+    icon_png::Layout layout;
+    if (icon_png::split(file.data(), static_cast<u32>(file.size()), layout) !=
+            icon_png::Split::Ok ||
+        layout.first.icon_chunk == 0) {
+        return false;
+    }
+    icon_png::Reader reader{file.data() + layout.first.icon_data, layout.first.icon_bytes};
+    icon_png::Item item;
+    while (reader.next(item)) {
+        if (item.tag == tag && item.value == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The bytes of a stream without its icOn chunks.
+std::vector<u8> stripped_stream(const std::vector<u8>& file, const icon_png::Stream& s) {
+    std::vector<u8> out(s.end - s.start);
+    const u32 bytes = icon_png::strip_icon_chunks(file.data(), s, out.data());
+    out.resize(bytes);
+    return out;
+}
+
+// A guest Image for tests that replace an icon's render.
+void put_guest_image(Rig& r, u32 at, u32 width, u32 height) {
+    r.put16(at + img_LeftEdge, 0);
+    r.put16(at + img_TopEdge, 0);
+    r.put16(at + img_Width, width);
+    r.put16(at + img_Height, height);
+    r.put16(at + img_Depth, 0);
+    r.put32(at + img_ImageData, 0);
+    r.put8(at + img_PlanePick, 0);
+    r.put8(at + img_PlaneOnOff, 2);
+    r.put32(at + img_NextImage, 0);
 }
 
 void tool_icon_has_every_field() {
@@ -1476,6 +1574,940 @@ void delete_disk_object_removes_the_icon() {
     CHECK_EQ(r.io_err(), ERROR_INVALID_COMPONENT_NAME);
 }
 
+void a_dual_png_tool_icon_has_every_field() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::StackSize, 8192)
+        .num(icon_png::attr::Type, kWBTool)
+        .num(icon_png::attr::IconX, 40)
+        .num(icon_png::attr::IconY, 50)
+        .text(icon_png::attr::DefaultTool, "C:More")
+        .text(icon_png::attr::ToolType, "DONOTWAIT")
+        .text(icon_png::attr::ToolType, "WINDOW=CON:")
+        .text(icon_png::attr::ToolWindow, "CON:0/0/200/100");
+    ram_icon("PngTool", png_icon(24, 16, pattern(24, 16, 0xFF00FF),
+                                 pattern(24, 16, 0x00FFFF), &icon));
+    const u32 obj = get_disk_object(r, "RAM:PngTool");
+    CHECK(obj != 0);
+    CHECK_EQ(r.get16(obj + do_Magic), 0xE310u);
+    CHECK_EQ(r.get16(obj + do_Version), 1u);
+    CHECK_EQ(r.get8(obj + do_Type), kWBTool);
+    CHECK_EQ(r.get32(obj + do_CurrentX), 40u);
+    CHECK_EQ(r.get32(obj + do_CurrentY), 50u);
+    CHECK_EQ(r.get32(obj + do_StackSize), 8192u);
+    CHECK_EQ(r.get32(obj + do_DrawerData), 0u);
+    CHECK_EQ(r.get16(obj + do_Gadget + gg_LeftEdge), 0u);
+    CHECK_EQ(r.get16(obj + do_Gadget + gg_TopEdge), 0u);
+    CHECK_EQ(r.get16(obj + do_Gadget + gg_Width), 24u);
+    CHECK_EQ(r.get16(obj + do_Gadget + gg_Height), 16u);
+    CHECK_EQ(r.get16(obj + do_Gadget + gg_Flags), 6u);
+    CHECK_EQ(r.get16(obj + do_Gadget + gg_Activation), 1u);
+    CHECK_EQ(r.get16(obj + do_Gadget + gg_GadgetType), 1u);
+    CHECK_EQ(r.get32(obj + do_Gadget + gg_UserData), 1u);
+    CHECK(r.read_str(r.get32(obj + do_DefaultTool)) == "C:More");
+    const u32 window = r.get32(obj + do_ToolWindow);
+    CHECK(window != 0);
+    CHECK(r.read_str(window) == "CON:0/0/200/100");
+    const u32 types = r.get32(obj + do_ToolTypes);
+    CHECK(types != 0);
+    CHECK(r.read_str(r.get32(types)) == "DONOTWAIT");
+    CHECK(r.read_str(r.get32(types + 4)) == "WINDOW=CON:");
+    CHECK_EQ(r.get32(types + 8), 0u);
+    for (u32 which : {ndk::gg_GadgetRender, ndk::gg_SelectRender}) {
+        const u32 image = r.get32(obj + do_Gadget + which);
+        CHECK(image != 0);
+        CHECK_EQ(r.get16(image + img_Width), 24u);
+        CHECK_EQ(r.get16(image + img_Height), 16u);
+        CHECK_EQ(r.get16(image + img_Depth), 2u);
+        CHECK_EQ(r.get8(image + img_PlanePick), 3u);
+        CHECK(r.get32(image + img_ImageData) != 0);
+    }
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_single_png_without_icon_chunk_is_typed_by_its_object() {
+    Rig r;
+    u32 error = 0;
+    const char plain[] = "plain";
+    CHECK(g_dos.write_file("RAM:Plain", reinterpret_cast<const u8*>(plain),
+                           static_cast<u32>(sizeof plain - 1), error));
+    const std::vector<u8> hunk = {0x00, 0x00, 0x03, 0xF3, 0, 0, 0, 0};
+    CHECK(g_dos.write_file("RAM:Hunk", hunk.data(), static_cast<u32>(hunk.size()), error));
+    CHECK(g_dos.make_dir("RAM:Dir", error));
+    const std::vector<u8> png = png_icon(16, 16, pattern(16, 16, 0x112233), {}, nullptr);
+    ram_icon("Plain", png);
+    ram_icon("Hunk", png);
+    ram_icon("Dir", png);
+    ram_icon("Disk", png);
+    const struct {
+        const char* name;
+        u32 type;
+        bool drawer;
+    } cases[] = {
+        {"RAM:Plain", kWBProject, false},
+        {"RAM:Hunk", kWBTool, false},
+        {"RAM:Dir", kWBDrawer, true},
+        {"RAM:Disk", kWBDisk, true},
+    };
+    for (const auto& want : cases) {
+        const u32 obj = get_disk_object(r, want.name);
+        CHECK(obj != 0);
+        CHECK_EQ(r.get8(obj + do_Type), want.type);
+        CHECK_EQ(r.get32(obj + do_CurrentX), 0x80000000u);
+        CHECK_EQ(r.get32(obj + do_CurrentY), 0x80000000u);
+        CHECK_EQ(r.get32(obj + do_StackSize), 4096u);
+        CHECK_EQ(r.get16(obj + do_Gadget + gg_Flags), 4u);
+        const u32 drawer = r.get32(obj + do_DrawerData);
+        CHECK_EQ(drawer != 0, want.drawer);
+        if (want.drawer) {
+            CHECK_EQ(r.get16(drawer + nw_Width), 305u);
+            CHECK_EQ(r.get16(drawer + nw_Height), 100u);
+        }
+        CHECK_EQ(free_disk_object(r, obj), 0u);
+    }
+}
+
+void a_project_type_on_a_directory_becomes_a_drawer() {
+    Rig r;
+    u32 error = 0;
+    CHECK(g_dos.make_dir("RAM:TypedDir", error));
+    IconChunk icon;
+    icon.num(icon_png::attr::Type, kWBProject);
+    ram_icon("TypedDir", png_icon(8, 8, pattern(8, 8, 0x334455), {}, &icon));
+    const u32 obj = get_disk_object(r, "RAM:TypedDir");
+    CHECK(obj != 0);
+    CHECK_EQ(r.get8(obj + do_Type), kWBDrawer);
+    CHECK(r.get32(obj + do_DrawerData) != 0);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void drawer_items_fill_the_drawer_data() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::Type, kWBDrawer)
+        .num(icon_png::attr::DrawerX, 20)
+        .num(icon_png::attr::DrawerY, 30)
+        .num(icon_png::attr::DrawerWidth, 600)
+        .num(icon_png::attr::DrawerHeight, 199)
+        .num(icon_png::attr::DrawerCurrentX, 5)
+        .num(icon_png::attr::DrawerCurrentY, 6)
+        .num(icon_png::attr::DrawerFlags2, 2)
+        .num(icon_png::attr::ViewModes, 1);
+    ram_icon("PngDrawer", png_icon(16, 16, pattern(16, 16, 0x667788), {}, &icon));
+    const u32 obj = get_disk_object(r, "RAM:PngDrawer");
+    CHECK(obj != 0);
+    const u32 drawer = r.get32(obj + do_DrawerData);
+    CHECK(drawer != 0);
+    CHECK_EQ(r.get16(drawer + nw_LeftEdge), 20u);
+    CHECK_EQ(r.get16(drawer + nw_TopEdge), 30u);
+    CHECK_EQ(r.get16(drawer + nw_Width), 600u);
+    CHECK_EQ(r.get16(drawer + nw_Height), 199u);
+    CHECK_EQ(r.get32(drawer + dd_CurrentX), 5u);
+    CHECK_EQ(r.get32(drawer + dd_CurrentY), 6u);
+    CHECK_EQ(r.get32(drawer + dd_Flags), 2u);
+    CHECK_EQ(r.get16(drawer + dd_ViewModes), 1u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_second_image_of_another_size_is_not_used() {
+    Rig r;
+    std::vector<u8> file = png_icon(24, 16, pattern(24, 16, 0xFF00FF), {}, nullptr);
+    const std::vector<u8> second = png_writer::rgba_png(8, 8, pattern(8, 8, 0x00FFFF));
+    file.insert(file.end(), second.begin(), second.end());
+    ram_icon("Mismatch", file);
+    const u32 obj = get_disk_object(r, "RAM:Mismatch");
+    CHECK(obj != 0);
+    CHECK_EQ(r.get16(obj + do_Gadget + gg_Flags), 4u);
+    CHECK_EQ(r.get32(obj + do_Gadget + gg_SelectRender), 0u);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, obj, block));
+    CHECK_EQ(block.real, 1u);
+    CHECK(logged_containing("cannot show it"));
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void png_icons_that_fail_are_wrong_type() {
+    Rig r;
+    const std::vector<u8> good = png_writer::rgba_png(16, 16, pattern(16, 16, 0x3366CC));
+    const std::vector<u8> no_iend(good.begin(), good.end() - 12);
+    const std::vector<u8> cut(good.begin(), good.begin() + 8 + 25 + 12 + 4);
+    std::vector<u8> wide = good;
+    wide[16] = 0;
+    wide[17] = 0;
+    wide[18] = 1;
+    wide[19] = 0x2C;  // 300 pixels wide
+    std::vector<u8> bad_idat = good;
+    bad_idat[45] ^= 0xFF;
+    for (const std::vector<u8>& bytes :
+         {no_iend, cut, wide, bad_idat, std::vector<u8>{}}) {
+        expect_no_icon(r, bytes);
+    }
+}
+
+void an_unterminated_tool_type_keeps_the_items_before_it() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::StackSize, 0x1000).text(icon_png::attr::ToolType, "A");
+    png_writer::be32(icon.bytes, icon_png::attr::ToolType);
+    icon.bytes.push_back('B');
+    ram_icon("CutToolType", png_icon(8, 8, pattern(8, 8, 0x123456), {}, &icon));
+    const u32 obj = get_disk_object(r, "RAM:CutToolType");
+    CHECK(obj != 0);
+    CHECK_EQ(r.get32(obj + do_StackSize), 0x1000u);
+    const u32 types = r.get32(obj + do_ToolTypes);
+    CHECK(types != 0);
+    CHECK(r.read_str(r.get32(types)) == "A");
+    CHECK_EQ(r.get32(types + 4), 0u);
+    CHECK(logged_containing("damaged icOn chunk"));
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_bad_icon_crc_still_loads() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::StackSize, 0x2000);
+    std::vector<u8> file = png_icon(8, 8, pattern(8, 8, 0x234567), {}, &icon);
+    icon_png::Layout layout;
+    CHECK(icon_png::split(file.data(), static_cast<u32>(file.size()), layout) ==
+          icon_png::Split::Ok);
+    CHECK(layout.first.icon_chunk != 0);
+    file[layout.first.icon_chunk + 8 + layout.first.icon_bytes + 3] ^= 0xFF;
+    ram_icon("BadCrc", file);
+    const u32 obj = get_disk_object(r, "RAM:BadCrc");
+    CHECK(obj != 0);
+    CHECK_EQ(r.get32(obj + do_StackSize), 0x2000u);
+    CHECK(logged_containing("damaged icOn chunk"));
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void an_unknown_tag_is_passed_over() {
+    Rig r;
+    IconChunk icon;
+    icon.num(0x8000120D, 4).text(icon_png::attr::DefaultTool, "C:X");
+    ram_icon("Unknown", png_icon(8, 8, pattern(8, 8, 0x345678), {}, &icon));
+    const u32 obj = get_disk_object(r, "RAM:Unknown");
+    CHECK(obj != 0);
+    CHECK(r.read_str(r.get32(obj + do_DefaultTool)) == "C:X");
+    CHECK_EQ(r.get32(obj + do_StackSize), 4096u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void the_colour_images_follow_the_block() {
+    Rig r;
+    ram_icon("Colour", png_icon(8, 4, pattern(8, 4, 0xFF00FF), {}, nullptr));
+    const u32 obj = get_disk_object(r, "RAM:Colour");
+    CHECK(obj != 0);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, obj, block));
+    CHECK_EQ(block.real, 1u);
+    CHECK_EQ(block.width, 8u);
+    CHECK_EQ(block.height, 4u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 0), 0xFFu);
+    CHECK_EQ(r.get8(block.addr + block.argb + 1), 0xFFu);
+    CHECK_EQ(r.get8(block.addr + block.argb + 2), 0x00u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 3), 0xFFu);
+    const u32 selected = block.addr + block.argb + block.width * block.height * 4;
+    CHECK_EQ(r.get8(selected + 0), 0xFFu);
+    CHECK_EQ(r.get8(selected + 1), 0xAAu);
+    CHECK_EQ(r.get8(selected + 2), 0x00u);
+    CHECK_EQ(r.get8(selected + 3), 0xAAu);
+    CHECK_EQ(block.mask[1], 0u);
+    const u32 row = icon_png::row_bytes(block.width);
+    for (u32 y = 0; y < block.height; ++y) {
+        for (u32 x = 0; x < block.width; ++x) {
+            const u8 bit = static_cast<u8>(0x80u >> (x & 7));
+            const bool set =
+                (r.get8(block.addr + block.mask[0] + y * row + (x >> 3)) & bit) != 0;
+            CHECK_EQ(set, x < block.width - 1);
+        }
+    }
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void free_disk_object_returns_png_memory() {
+    Rig r;
+    ram_icon("FreePng", png_icon(16, 16, pattern(16, 16, 0x456789), {}, nullptr));
+    const u32 before = r.avail_mem();
+    const u32 obj = get_disk_object(r, "RAM:FreePng");
+    CHECK(obj != 0);
+    CHECK(r.avail_mem() < before);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+    CHECK_EQ(r.avail_mem(), before);
+}
+
+void put_keeps_the_png_images_byte_for_byte() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::StackSize, 0x1000)
+        .num(icon_png::attr::Type, kWBTool)
+        .num(icon_png::attr::IconX, 40)
+        .num(icon_png::attr::IconY, 50)
+        .text(icon_png::attr::ToolType, "OLD=1");
+    const std::vector<u8> original =
+        png_icon(24, 16, pattern(24, 16, 0xFF00FF), pattern(24, 16, 0x00FFFF), &icon);
+    ram_icon("KeepPng", original);
+    const u32 obj = get_disk_object(r, "RAM:KeepPng");
+    CHECK(obj != 0);
+    r.put32(obj + do_CurrentX, 77);
+    r.put32(obj + do_StackSize, 0x2000);
+    const u32 array = kData + 0x3000;
+    r.put32(array, r.str(kData + 0x3100, "CHANGED=1"));
+    r.put32(array + 4, 0);
+    r.put32(obj + do_ToolTypes, array);
+    CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:CopyPng"), obj), 1u);
+    const std::vector<u8> saved = ram_file("RAM:CopyPng.info");
+    CHECK(saved.size() >= sizeof icon_png::kSignature);
+    CHECK(std::equal(icon_png::kSignature, icon_png::kSignature + sizeof icon_png::kSignature,
+                     saved.begin()));
+    icon_png::Layout before;
+    icon_png::Layout after;
+    CHECK(icon_png::split(original.data(), static_cast<u32>(original.size()), before) ==
+          icon_png::Split::Ok);
+    CHECK(icon_png::split(saved.data(), static_cast<u32>(saved.size()), after) ==
+          icon_png::Split::Ok);
+    CHECK(stripped_stream(original, before.first) == stripped_stream(saved, after.first));
+    CHECK_EQ(original.size() - before.first.end, saved.size() - after.first.end);
+    CHECK(std::equal(original.begin() + before.first.end, original.end(),
+                     saved.begin() + after.first.end));
+    icon_png::Attrs attrs;
+    CHECK(first_attrs(saved, attrs));
+    CHECK_EQ(attrs.value[static_cast<u32>(
+                 icon_png::number_index(icon_png::attr::StackSize))],
+             0x2000u);
+    CHECK_EQ(attrs.value[static_cast<u32>(icon_png::number_index(icon_png::attr::IconX))],
+             77u);
+    CHECK_EQ(attrs.tool_type_count, 1u);
+    const u32 copy = get_disk_object(r, "RAM:CopyPng");
+    CHECK(copy != 0);
+    CHECK_EQ(r.get32(copy + do_StackSize), 0x2000u);
+    CHECK_EQ(r.get32(copy + do_CurrentX), 77u);
+    CHECK(r.read_str(r.get32(r.get32(copy + do_ToolTypes))) == "CHANGED=1");
+    CHECK_EQ(free_disk_object(r, copy), 0u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void put_keeps_unknown_icon_items() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::Frameless, 0)
+        .num(icon_png::attr::DrawerFlags, 0xFFFFFFF8)
+        .num(0x8000120D, 4)
+        .num(icon_png::attr::Type, kWBTool);
+    ram_icon("UnknownPut", png_icon(8, 8, pattern(8, 8, 0x56789A), {}, &icon));
+    const u32 obj = get_disk_object(r, "RAM:UnknownPut");
+    CHECK(obj != 0);
+    CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:UnknownCopy"), obj), 1u);
+    const std::vector<u8> saved = ram_file("RAM:UnknownCopy.info");
+    icon_png::Attrs attrs;
+    CHECK(first_attrs(saved, attrs));
+    CHECK(attrs.has[static_cast<u32>(icon_png::number_index(icon_png::attr::Frameless))]);
+    CHECK_EQ(attrs.value[static_cast<u32>(
+                 icon_png::number_index(icon_png::attr::Frameless))],
+             0u);
+    CHECK_EQ(attrs.value[static_cast<u32>(
+                 icon_png::number_index(icon_png::attr::DrawerFlags))],
+             0xFFFFFFF8u);
+    CHECK(has_icon_item(saved, 0x8000120D, 4));
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void put_of_a_png_with_a_replaced_image_stays_png() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::Type, kWBTool);
+    ram_icon("PngEdit", png_icon(16, 16, pattern(16, 16, 0xFF00FF),
+                                 pattern(16, 16, 0x00FFFF), &icon));
+    const u32 obj = get_disk_object(r, "RAM:PngEdit");
+    CHECK(obj != 0);
+    const u32 image = kData + 0x2000;
+    put_guest_image(r, image, 16, 9);
+    r.put32(obj + do_Gadget + gg_GadgetRender, image);
+    CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:PngEdited"), obj), 1u);
+    const std::vector<u8> saved = ram_file("RAM:PngEdited.info");
+    CHECK(saved.size() >= sizeof icon_png::kSignature);
+    CHECK(std::equal(icon_png::kSignature, icon_png::kSignature + sizeof icon_png::kSignature,
+                     saved.begin()));
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+    const u32 copy = get_disk_object(r, "RAM:PngEdited");
+    CHECK(copy != 0);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, copy, block));
+    CHECK_EQ(block.real, 2u);
+    CHECK_EQ(free_disk_object(r, copy), 0u);
+}
+
+void a_png_icon_copied_by_put_to_another_name_stays_png() {
+    Rig r;
+    ram_icon("PngCopy", png_icon(8, 8, pattern(8, 8, 0x6789AB),
+                                 pattern(8, 8, 0xABCDEF), nullptr));
+    const u32 obj = get_disk_object(r, "RAM:PngCopy");
+    CHECK(obj != 0);
+    CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:PngCopied"), obj), 1u);
+    const std::vector<u8> saved = ram_file("RAM:PngCopied.info");
+    CHECK(saved.size() >= sizeof icon_png::kSignature);
+    CHECK(std::equal(icon_png::kSignature, icon_png::kSignature + sizeof icon_png::kSignature,
+                     saved.begin()));
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void an_unsnapshotted_icon_writes_no_position() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::StackSize, 0x1000);
+    ram_icon("NoPos", png_icon(8, 8, pattern(8, 8, 0x789ABC), {}, &icon));
+    const u32 obj = get_disk_object(r, "RAM:NoPos");
+    CHECK(obj != 0);
+    CHECK_EQ(r.get32(obj + do_CurrentX), 0x80000000u);
+    CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:NoPosCopy"), obj), 1u);
+    const std::vector<u8> saved = ram_file("RAM:NoPosCopy.info");
+    icon_png::Attrs attrs;
+    CHECK(first_attrs(saved, attrs));
+    CHECK(!attrs.has[static_cast<u32>(icon_png::number_index(icon_png::attr::IconX))]);
+    CHECK(!attrs.has[static_cast<u32>(icon_png::number_index(icon_png::attr::IconY))]);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void every_v44_vector_exists() {
+    Rig r;
+    const u32 sample = r.get16(g_icon.base() - icon_lvo::GetDiskObject);
+    CHECK_EQ(sample & 0xF000u, 0xA000u);
+    for (u32 lvo : {icon_lvo::FreeFree, icon_lvo::DupDiskObjectA, icon_lvo::IconControlA,
+                    icon_lvo::DrawIconStateA, icon_lvo::GetIconRectangleA,
+                    icon_lvo::NewDiskObject, icon_lvo::GetIconTagList,
+                    icon_lvo::PutIconTagList, icon_lvo::LayoutIconA,
+                    icon_lvo::ChangeToSelectedIconColor, icon_lvo::BumpRevisionLength}) {
+        const u32 opcode = r.get16(g_icon.base() - lvo);
+        CHECK_EQ(opcode & 0xF000u, sample & 0xF000u);
+        CHECK(opcode != 0);
+    }
+}
+
+void bump_revision_length_cuts_the_name() {
+    Rig r;
+    const u32 result = kData + 0x100;
+    const u32 old = kData + 0x200;
+    const std::pair<const char*, const char*> names[] = {
+        {"foo", "copy_of_foo"},
+        {"copy_of_foo", "copy_2_of_foo"},
+        {"copy_2_of_foo", "copy_3_of_foo"},
+        {"012345678901234567890123456789", "copy_of_0123456789012345678901"},
+    };
+    for (const auto& [from, to] : names) {
+        r.str(result, "something else before the call");
+        CHECK_EQ(r.icon_call(icon_lvo::BumpRevisionLength, result, r.str(old, from), 30), result);
+        CHECK(r.read_str(result) == to);
+    }
+    r.str(result, "kept");
+    CHECK_EQ(r.icon_call(icon_lvo::BumpRevisionLength, result, r.str(old, "foo"), 5), 0u);
+    CHECK(r.read_str(result) == "kept");
+    CHECK_EQ(r.icon_call(icon_lvo::BumpRevisionLength, 0, r.str(old, "foo"), 30), 0u);
+}
+
+void change_to_selected_icon_color_takes_two_thirds() {
+    Rig r;
+    const u32 at = kData + 0x100;
+    r.put8(at, 200);
+    r.put8(at + 1, 3);
+    r.put8(at + 2, 255);
+    CHECK_EQ(r.icon_call(icon_lvo::ChangeToSelectedIconColor, at), 0u);
+    CHECK_EQ(r.get8(at), 133u);
+    CHECK_EQ(r.get8(at + 1), 2u);
+    CHECK_EQ(r.get8(at + 2), 170u);
+    CHECK_EQ(r.icon_call(icon_lvo::ChangeToSelectedIconColor, 0), 0u);
+}
+
+void new_disk_object_has_an_empty_image() {
+    Rig r;
+    const u32 drawer = r.icon_call(icon_lvo::NewDiskObject, 0, 0, kWBDrawer);
+    CHECK(drawer != 0);
+    CHECK_EQ(r.get8(drawer + do_Type), kWBDrawer);
+    CHECK_EQ(r.get16(drawer + do_Gadget + gg_Width), 0u);
+    CHECK_EQ(r.get16(drawer + do_Gadget + gg_Height), 0u);
+    CHECK_EQ(r.get16(drawer + do_Gadget + gg_Flags), 4u);
+    CHECK_EQ(r.get16(drawer + do_Gadget + gg_Activation), 1u);
+    CHECK_EQ(r.get32(drawer + do_Gadget + gg_UserData), 1u);
+    CHECK_EQ(r.get32(drawer + do_CurrentX), 0x80000000u);
+    CHECK_EQ(r.get32(drawer + do_CurrentY), 0x80000000u);
+    CHECK_EQ(r.get32(drawer + do_StackSize), 4096u);
+    const u32 render = r.get32(drawer + do_Gadget + gg_GadgetRender);
+    CHECK(render != 0);
+    CHECK_EQ(r.get16(render + img_Width), 0u);
+    CHECK_EQ(r.get16(render + img_Height), 0u);
+    CHECK_EQ(r.get16(render + img_Depth), 0u);
+    CHECK_EQ(r.get32(render + img_ImageData), 0u);
+    CHECK(r.get32(drawer + do_DrawerData) != 0);
+    CHECK_EQ(free_disk_object(r, drawer), 0u);
+    const u32 tool = r.icon_call(icon_lvo::NewDiskObject, 0, 0, kWBTool);
+    CHECK(tool != 0);
+    CHECK_EQ(r.get32(tool + do_DrawerData), 0u);
+    CHECK_EQ(free_disk_object(r, tool), 0u);
+    CHECK_EQ(r.icon_call(icon_lvo::NewDiskObject, 0, 0, 0), 0u);
+    CHECK_EQ(r.io_err(), ERROR_BAD_NUMBER);
+    CHECK_EQ(r.icon_call(icon_lvo::LayoutIconA, 0), 0u);
+    CHECK_EQ(r.io_err(), ERROR_REQUIRED_ARG_MISSING);
+    CHECK_EQ(r.icon_call(icon_lvo::LayoutIconA, kData), 1u);
+}
+
+void icon_control_global_screen_set_and_reset() {
+    Rig r;
+    const u32 screen = kData + 0x1800;
+    const u32 err = kData + 0x1804;
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0,
+                         tag_list(r, {{tag::ctrl::SetGlobalScreen, 0x1234},
+                                      {tag::ctrl::GetGlobalScreen, screen}})),
+             2u);
+    CHECK_EQ(r.get32(screen), 0x1234u);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0,
+                         tag_list(r, {{tag::ctrl::SetGlobalScreen, 0x5678},
+                                      {tag::ctrl::ErrorCode, err}})),
+             0u);
+    CHECK_EQ(r.get32(err), ERROR_OBJECT_IN_USE);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0,
+                         tag_list(r, {{tag::ctrl::SetGlobalScreen, 0},
+                                      {tag::ctrl::SetGlobalScreen, 0x5678},
+                                      {tag::ctrl::GetGlobalScreen, screen}})),
+             3u);
+    CHECK_EQ(r.get32(screen), 0x5678u);
+}
+
+void icon_control_emboss_rect_bounds() {
+    Rig r;
+    const u32 rect = kData + 0x1800;
+    const u32 out = kData + 0x1810;
+    const u32 err = kData + 0x1820;
+    r.put16(rect, 0xFFFD);
+    r.put16(rect + 2, 0xFFFD);
+    r.put16(rect + 4, 3);
+    r.put16(rect + 6, 3);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0,
+                         tag_list(r, {{tag::ctrl::SetGlobalEmbossRect, rect},
+                                      {tag::ctrl::GetGlobalEmbossRect, out}})),
+             2u);
+    CHECK_EQ(r.get16(out), 0xFFFDu);
+    CHECK_EQ(r.get16(out + 2), 0xFFFDu);
+    CHECK_EQ(r.get16(out + 4), 3u);
+    CHECK_EQ(r.get16(out + 6), 3u);
+    r.put16(rect, 0xFF00);  // -256
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0,
+                         tag_list(r, {{tag::ctrl::SetGlobalEmbossRect, rect},
+                                      {tag::ctrl::ErrorCode, err}})),
+             0u);
+    CHECK_EQ(r.get32(err), ERROR_BAD_NUMBER);
+}
+
+void icon_control_frameless_follows_the_block() {
+    Rig r;
+    ram_icon("Frameless", png_icon(8, 8, pattern(8, 8, 0x89ABCD), {}, nullptr));
+    const u32 png = get_disk_object(r, "RAM:Frameless");
+    CHECK(png != 0);
+    const u32 out = kData + 0x1800;
+    const u32 err = kData + 0x1804;
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, png,
+                         tag_list(r, {{tag::ctrl::GetFrameless, out}})),
+             1u);
+    CHECK_EQ(r.get32(out), 1u);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, png,
+                         tag_list(r, {{tag::ctrl::SetFrameless, 0},
+                                      {tag::ctrl::GetFrameless, out}})),
+             2u);
+    CHECK_EQ(r.get32(out), 0u);
+    const u32 classic = get_disk_object(r, "Tools/Tool");
+    CHECK(classic != 0);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, classic,
+                         tag_list(r, {{tag::ctrl::GetFrameless, out}})),
+             1u);
+    CHECK_EQ(r.get32(out), 0u);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, kData + 0x2000,
+                         tag_list(r, {{tag::ctrl::SetFrameless, 1},
+                                      {tag::ctrl::ErrorCode, err}})),
+             0u);
+    CHECK_EQ(r.get32(err), ERROR_OBJECT_WRONG_TYPE);
+    CHECK_EQ(free_disk_object(r, classic), 0u);
+    CHECK_EQ(free_disk_object(r, png), 0u);
+}
+
+void icon_control_has_real_image2() {
+    Rig r;
+    const u32 out = kData + 0x1800;
+    ram_icon("DualImage", png_icon(8, 8, pattern(8, 8, 0xFF00FF),
+                                   pattern(8, 8, 0x00FFFF), nullptr));
+    ram_icon("SingleImage", png_icon(8, 8, pattern(8, 8, 0xFF00FF), {}, nullptr));
+    const struct {
+        const char* name;
+        u32 expected;
+    } cases[] = {
+        {"RAM:DualImage", 1},
+        {"RAM:SingleImage", 0},
+        {"Tools/Project", 1},
+    };
+    for (const auto& want : cases) {
+        const u32 obj = get_disk_object(r, want.name);
+        CHECK(obj != 0);
+        CHECK_EQ(r.icon_call(icon_lvo::IconControlA, obj,
+                             tag_list(r, {{tag::ctrl::HasRealImage2, out}})),
+                 1u);
+        CHECK_EQ(r.get32(out), want.expected);
+        CHECK_EQ(free_disk_object(r, obj), 0u);
+    }
+}
+
+void icon_control_is_native_icon() {
+    Rig r;
+    const u32 out = kData + 0x1800;
+    const u32 plain = kData + 0x2000;
+    r.put16(plain + do_Magic, 0xE310);
+    r.put16(plain + do_Version, 1);
+    r.put8(plain + do_Type, kWBTool);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, plain,
+                         tag_list(r, {{tag::ctrl::IsNativeIcon, out}})),
+             1u);
+    CHECK_EQ(r.get32(out), 0u);
+    const u32 loaded = get_disk_object(r, "Tools/Tool");
+    CHECK(loaded != 0);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, loaded,
+                         tag_list(r, {{tag::ctrl::IsNativeIcon, out}})),
+             1u);
+    CHECK_EQ(r.get32(out), 1u);
+    CHECK_EQ(free_disk_object(r, loaded), 0u);
+}
+
+void icon_control_argb_pointers_point_into_the_block() {
+    Rig r;
+    ram_icon("Argb", png_icon(8, 4, pattern(8, 4, 0xFF00FF),
+                              pattern(8, 4, 0x00FFFF), nullptr));
+    const u32 obj = get_disk_object(r, "RAM:Argb");
+    CHECK(obj != 0);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, obj, block));
+    const u32 out1 = kData + 0x1800;
+    const u32 out2 = kData + 0x1804;
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, obj,
+                         tag_list(r, {{tag::get::GetArgbImageData1, out1},
+                                      {tag::get::GetArgbImageData2, out2}})),
+             2u);
+    CHECK_EQ(r.get32(out1), block.addr + block.argb);
+    CHECK_EQ(r.get32(out2),
+             block.addr + block.argb + block.width * block.height * 4);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void icon_control_error_code_stops_the_walk() {
+    Rig r;
+    const u32 err = kData + 0x1800;
+    const u32 where = kData + 0x1804;
+    const u32 rect = kData + 0x1810;
+    const u32 out = kData + 0x1820;
+    r.put16(rect, 0xFF00);
+    r.put16(rect + 2, 0xFFFD);
+    r.put16(rect + 4, 3);
+    r.put16(rect + 6, 3);
+    const u32 list = tag_list(r, {{tag::ctrl::SetGlobalPrecision, 20},
+                                  {tag::ctrl::ErrorCode, err},
+                                  {tag::ctrl::SetGlobalEmbossRect, rect},
+                                  {tag::ctrl::SetGlobalFrameless, 1},
+                                  {tag::ctrl::ErrorTagItem, where}});
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0, list), 2u);
+    CHECK_EQ(r.get32(err), ERROR_BAD_NUMBER);
+    CHECK_EQ(r.get32(where), list + 2 * 8);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0,
+                         tag_list(r, {{tag::ctrl::GetGlobalFrameless, out}})),
+             1u);
+    CHECK_EQ(r.get32(out), 0u);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0,
+                         tag_list(r, {{tag::ctrl::GetFrameless, out},
+                                      {tag::ctrl::ErrorCode, err}})),
+             0u);
+    CHECK_EQ(r.get32(err), ERROR_REQUIRED_ARG_MISSING);
+}
+
+void get_icon_tag_list_of_a_dual_png() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::Type, kWBTool)
+        .num(icon_png::attr::StackSize, 7000)
+        .num(icon_png::attr::IconX, 11)
+        .num(icon_png::attr::IconY, 22);
+    ram_icon("GetPng", png_icon(16, 16, pattern(16, 16, 0xFF00FF),
+                                pattern(16, 16, 0x00FFFF), &icon));
+    const u32 err = kData + 0x1800;
+    const u32 obj = r.icon_call(icon_lvo::GetIconTagList,
+                                r.str(kData + 0x100, "RAM:GetPng"),
+                                tag_list(r, {{tag::ctrl::ErrorCode, err}}));
+    CHECK(obj != 0);
+    CHECK_EQ(r.get32(err), 0u);
+    CHECK_EQ(r.get8(obj + do_Type), kWBTool);
+    CHECK_EQ(r.get32(obj + do_StackSize), 7000u);
+    CHECK_EQ(r.get32(obj + do_CurrentX), 11u);
+    CHECK_EQ(r.get32(obj + do_CurrentY), 22u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void get_icon_tag_list_falls_back_to_a_default() {
+    Rig r;
+    u32 error = 0;
+    CHECK(g_dos.make_dir("RAM:NoIconDir", error));
+    const u32 is_default = kData + 0x1800;
+    const u32 err = kData + 0x1804;
+    const u32 obj = r.icon_call(icon_lvo::GetIconTagList,
+                                r.str(kData + 0x100, "RAM:NoIconDir"),
+                                tag_list(r, {{tag::get::FailIfUnavailable, 0},
+                                             {tag::get::IsDefaultIcon, is_default},
+                                             {tag::ctrl::ErrorCode, err}}));
+    CHECK(obj != 0);
+    CHECK_EQ(r.get8(obj + do_Type), kWBDrawer);
+    CHECK(r.get32(obj + do_DrawerData) != 0);
+    CHECK_EQ(r.get32(is_default), 1u);
+    CHECK_EQ(r.get32(err), 0u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void get_icon_tag_list_default_type_alone() {
+    Rig r;
+    const u32 is_default = kData + 0x1800;
+    const u32 err = kData + 0x1804;
+    const u32 obj = r.icon_call(icon_lvo::GetIconTagList, 0,
+                                tag_list(r, {{tag::get::GetDefaultType, kWBTool},
+                                             {tag::get::IsDefaultIcon, is_default},
+                                             {tag::ctrl::ErrorCode, err}}));
+    CHECK(obj != 0);
+    CHECK_EQ(r.get8(obj + do_Type), kWBTool);
+    CHECK_EQ(r.get32(is_default), 1u);
+    CHECK_EQ(r.get32(err), 0u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void get_icon_tag_list_default_name() {
+    Rig r;
+    u32 dir_error = 0;
+    if (g_dos.examine("ENV:Sys").kind != Dos::TargetKind::Dir) {
+        CHECK(g_dos.make_dir("ENV:Sys", dir_error));
+    }
+    const u32 err = kData + 0x1800;
+    const u32 name = r.str(kData + 0x300, "hombre-no-default");
+    const u32 missing = r.icon_call(icon_lvo::GetIconTagList, 0,
+                                    tag_list(r, {{tag::get::GetDefaultName, name},
+                                                 {tag::ctrl::ErrorCode, err}}));
+    CHECK_EQ(missing, 0u);
+    CHECK_EQ(r.get32(err), ERROR_OBJECT_NOT_FOUND);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_NOT_FOUND);
+    const u32 fallback = r.icon_call(icon_lvo::GetIconTagList, 0,
+                                     tag_list(r, {{tag::get::GetDefaultName, name},
+                                                  {tag::get::GetDefaultType, kWBDrawer},
+                                                  {tag::ctrl::ErrorCode, err}}));
+    CHECK(fallback != 0);
+    CHECK_EQ(r.get8(fallback + do_Type), kWBDrawer);
+    CHECK_EQ(r.get32(err), 0u);
+    CHECK_EQ(free_disk_object(r, fallback), 0u);
+}
+
+void get_icon_tag_list_error_code() {
+    Rig r;
+    const u32 err = kData + 0x1800;
+    const u32 obj = r.icon_call(icon_lvo::GetIconTagList,
+                                r.str(kData + 0x100, "RAM:Absent"),
+                                tag_list(r, {{tag::get::FailIfUnavailable, 1},
+                                             {tag::ctrl::ErrorCode, err}}));
+    CHECK_EQ(obj, 0u);
+    CHECK_EQ(r.get32(err), ERROR_OBJECT_NOT_FOUND);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_NOT_FOUND);
+}
+
+void get_icon_tag_list_identify_only() {
+    Rig r;
+    ram_icon("Ident", png_icon(8, 8, pattern(8, 8, 0x9ABCDE), {}, nullptr));
+    const u32 buffer = kData + 0x1800;
+    r.put8(buffer, 0xAA);
+    const u32 obj = r.icon_call(icon_lvo::GetIconTagList,
+                                r.str(kData + 0x100, "RAM:Ident"),
+                                tag_list(r, {{tag::get::IdentifyBuffer, buffer},
+                                             {tag::get::IdentifyOnly, 1}}));
+    CHECK_EQ(obj, 0u);
+    CHECK_EQ(r.get8(buffer), 0u);
+    CHECK_EQ(r.io_err(), 0u);
+    const u32 loaded = r.icon_call(icon_lvo::GetIconTagList,
+                                   r.str(kData + 0x100, "RAM:Ident"),
+                                   tag_list(r, {{tag::get::IdentifyBuffer, buffer}}));
+    CHECK(loaded != 0);
+    CHECK_EQ(r.get8(buffer), 0u);
+    CHECK_EQ(free_disk_object(r, loaded), 0u);
+}
+
+void put_icon_tag_list_only_updates_the_position_classic() {
+    Rig r;
+    const std::vector<u8> original = tool_info();
+    ram_icon("Pos", original);
+    const u32 obj = get_disk_object(r, "RAM:Pos");
+    CHECK(obj != 0);
+    r.put32(obj + do_CurrentX, 0x11223344);
+    r.put32(obj + do_CurrentY, 0x55667788);
+    CHECK_EQ(r.icon_call(icon_lvo::PutIconTagList, r.str(kData + 0x100, "RAM:Pos"), obj, 0,
+                         tag_list(r, {{tag::put::OnlyUpdatePosition, 1}})),
+             1u);
+    const std::vector<u8> saved = ram_file("RAM:Pos.info");
+    CHECK_EQ(saved.size(), original.size());
+    CHECK(std::equal(original.begin(), original.begin() + 58, saved.begin()));
+    CHECK_EQ(be32_at(saved, 58), 0x11223344u);
+    CHECK_EQ(be32_at(saved, 62), 0x55667788u);
+    CHECK(std::equal(original.begin() + 66, original.end(), saved.begin() + 66));
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void put_icon_tag_list_only_updates_the_position_png() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::StackSize, 0x1111)
+        .num(icon_png::attr::IconX, 1)
+        .num(icon_png::attr::IconY, 2);
+    const std::vector<u8> original =
+        png_icon(16, 16, pattern(16, 16, 0xFF00FF), pattern(16, 16, 0x00FFFF), &icon);
+    ram_icon("PosPng", original);
+    const u32 obj = get_disk_object(r, "RAM:PosPng");
+    CHECK(obj != 0);
+    r.put32(obj + do_CurrentX, 300);
+    r.put32(obj + do_CurrentY, 400);
+    CHECK_EQ(r.icon_call(icon_lvo::PutIconTagList, r.str(kData + 0x100, "RAM:PosPng"), obj, 0,
+                         tag_list(r, {{tag::put::OnlyUpdatePosition, 1}})),
+             1u);
+    const std::vector<u8> saved = ram_file("RAM:PosPng.info");
+    icon_png::Layout before;
+    icon_png::Layout after;
+    CHECK(icon_png::split(original.data(), static_cast<u32>(original.size()), before) ==
+          icon_png::Split::Ok);
+    CHECK(icon_png::split(saved.data(), static_cast<u32>(saved.size()), after) ==
+          icon_png::Split::Ok);
+    CHECK(stripped_stream(original, before.first) == stripped_stream(saved, after.first));
+    CHECK_EQ(original.size() - before.first.end, saved.size() - after.first.end);
+    CHECK(std::equal(original.begin() + before.first.end, original.end(),
+                     saved.begin() + after.first.end));
+    icon_png::Attrs attrs;
+    CHECK(first_attrs(saved, attrs));
+    CHECK_EQ(attrs.value[static_cast<u32>(icon_png::number_index(icon_png::attr::IconX))],
+             300u);
+    CHECK_EQ(attrs.value[static_cast<u32>(icon_png::number_index(icon_png::attr::IconY))],
+             400u);
+    CHECK_EQ(attrs.value[static_cast<u32>(
+                 icon_png::number_index(icon_png::attr::StackSize))],
+             0x1111u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void put_icon_tag_list_preserve_old_images_false_writes_classic() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::Type, kWBTool);
+    ram_icon("Preserve", png_icon(16, 16, pattern(16, 16, 0xFF00FF),
+                                  pattern(16, 16, 0x00FFFF), &icon));
+    const u32 obj = get_disk_object(r, "RAM:Preserve");
+    CHECK(obj != 0);
+    const u32 image = kData + 0x2000;
+    put_guest_image(r, image, 16, 9);
+    r.put32(obj + do_Gadget + gg_GadgetRender, image);
+    CHECK_EQ(r.icon_call(icon_lvo::PutIconTagList, r.str(kData + 0x100, "RAM:Preserve"),
+                         obj, 0,
+                         tag_list(r, {{tag::put::PreserveOldIconImages, 0}})),
+             1u);
+    const std::vector<u8> saved = ram_file("RAM:Preserve.info");
+    CHECK(saved.size() >= 2);
+    CHECK_EQ(saved[0], 0xE3u);
+    CHECK_EQ(saved[1], 0x10u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void put_icon_tag_list_drop_chunky_icon_image() {
+    Rig r;
+    ram_icon("TailPut", tool_info_with_tail());
+    const u32 obj = get_disk_object(r, "RAM:TailPut");
+    CHECK(obj != 0);
+    CHECK_EQ(r.icon_call(icon_lvo::PutIconTagList, r.str(kData + 0x100, "RAM:TailPut"),
+                         obj, 0,
+                         tag_list(r, {{tag::put::DropChunkyIconImage, 1}})),
+             1u);
+    CHECK_EQ(ram_file("RAM:TailPut.info").size(), tool_info().size());
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void dup_disk_object_copies_a_png_icon() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::Type, kWBTool).num(icon_png::attr::StackSize, 9000);
+    ram_icon("Dup", png_icon(8, 4, pattern(8, 4, 0xFF00FF),
+                             pattern(8, 4, 0x00FFFF), &icon));
+    const u32 obj = get_disk_object(r, "RAM:Dup");
+    CHECK(obj != 0);
+    const u32 copy = r.icon_call(icon_lvo::DupDiskObjectA, obj, 0);
+    CHECK(copy != 0);
+    CHECK(copy != obj);
+    CHECK_EQ(r.get8(copy + do_Type), kWBTool);
+    CHECK_EQ(r.get32(copy + do_StackSize), 9000u);
+    IconTest::Colour a;
+    IconTest::Colour b;
+    CHECK(IconTest::colour(g_icon, obj, a));
+    CHECK(IconTest::colour(g_icon, copy, b));
+    CHECK_EQ(a.real, 2u);
+    CHECK_EQ(b.real, 2u);
+    for (u32 i = 0; i < a.width * a.height * 4 * 2; ++i) {
+        CHECK_EQ(r.get8(a.addr + a.argb + i), r.get8(b.addr + b.argb + i));
+    }
+    CHECK_EQ(free_disk_object(r, copy), 0u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void dup_disk_object_without_tool_types() {
+    Rig r;
+    IconChunk icon;
+    icon.num(icon_png::attr::Type, kWBTool).text(icon_png::attr::ToolType, "KEEP=1");
+    ram_icon("DupTypes", png_icon(8, 8, pattern(8, 8, 0xFF00FF), {}, &icon));
+    const u32 obj = get_disk_object(r, "RAM:DupTypes");
+    CHECK(obj != 0);
+    CHECK(r.get32(obj + do_ToolTypes) != 0);
+    const u32 copy = r.icon_call(icon_lvo::DupDiskObjectA, obj,
+                                 tag_list(r, {{tag::dup::DuplicateToolTypes, 0}}));
+    CHECK(copy != 0);
+    CHECK_EQ(r.get32(copy + do_ToolTypes), 0u);
+    CHECK_EQ(r.get8(copy + do_Type), kWBTool);
+    CHECK_EQ(free_disk_object(r, copy), 0u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void dup_of_a_static_disk_object() {
+    Rig r;
+    const u32 at = kData + 0x3000;
+    r.put16(at + do_Magic, 0xE310);
+    r.put16(at + do_Version, 1);
+    r.put16(at + do_Gadget + gg_LeftEdge, 0);
+    r.put16(at + do_Gadget + gg_TopEdge, 0);
+    r.put16(at + do_Gadget + gg_Width, 10);
+    r.put16(at + do_Gadget + gg_Height, 8);
+    r.put16(at + do_Gadget + gg_Flags, 4);
+    r.put16(at + do_Gadget + gg_Activation, 1);
+    r.put16(at + do_Gadget + gg_GadgetType, 1);
+    r.put32(at + do_Gadget + gg_GadgetRender, 0);
+    r.put32(at + do_Gadget + gg_SelectRender, 0);
+    r.put32(at + do_Gadget + gg_UserData, 0);
+    r.put8(at + do_Type, kWBTool);
+    r.put8(at + do_Type + 1, 0);
+    r.put32(at + do_DefaultTool, 0);
+    r.put32(at + do_ToolTypes, 0);
+    r.put32(at + do_CurrentX, 5);
+    r.put32(at + do_CurrentY, 6);
+    r.put32(at + do_DrawerData, 0);
+    r.put32(at + do_ToolWindow, 0);
+    r.put32(at + do_StackSize, 4096);
+    const u32 copy = r.icon_call(icon_lvo::DupDiskObjectA, at, 0);
+    CHECK(copy != 0);
+    CHECK(copy != at);
+    CHECK_EQ(r.get8(copy + do_Type), kWBTool);
+    CHECK_EQ(r.get32(copy + do_CurrentX), 5u);
+    CHECK_EQ(r.get32(copy + do_CurrentY), 6u);
+    CHECK_EQ(r.get32(copy + do_StackSize), 4096u);
+    const u32 out = kData + 0x1800;
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, copy,
+                         tag_list(r, {{tag::ctrl::IsNativeIcon, out}})),
+             1u);
+    CHECK_EQ(r.get32(out), 1u);
+    CHECK_EQ(free_disk_object(r, copy), 0u);
+}
+
 }
 
 int main() {
@@ -1512,5 +2544,45 @@ int main() {
     a_default_icon_is_marked_default();
     put_disk_object_writes_only_ram();
     delete_disk_object_removes_the_icon();
+    a_dual_png_tool_icon_has_every_field();
+    a_single_png_without_icon_chunk_is_typed_by_its_object();
+    a_project_type_on_a_directory_becomes_a_drawer();
+    drawer_items_fill_the_drawer_data();
+    a_second_image_of_another_size_is_not_used();
+    png_icons_that_fail_are_wrong_type();
+    an_unterminated_tool_type_keeps_the_items_before_it();
+    a_bad_icon_crc_still_loads();
+    an_unknown_tag_is_passed_over();
+    the_colour_images_follow_the_block();
+    free_disk_object_returns_png_memory();
+    put_keeps_the_png_images_byte_for_byte();
+    put_keeps_unknown_icon_items();
+    put_of_a_png_with_a_replaced_image_stays_png();
+    a_png_icon_copied_by_put_to_another_name_stays_png();
+    an_unsnapshotted_icon_writes_no_position();
+    every_v44_vector_exists();
+    bump_revision_length_cuts_the_name();
+    change_to_selected_icon_color_takes_two_thirds();
+    new_disk_object_has_an_empty_image();
+    icon_control_global_screen_set_and_reset();
+    icon_control_emboss_rect_bounds();
+    icon_control_frameless_follows_the_block();
+    icon_control_has_real_image2();
+    icon_control_is_native_icon();
+    icon_control_argb_pointers_point_into_the_block();
+    icon_control_error_code_stops_the_walk();
+    get_icon_tag_list_of_a_dual_png();
+    get_icon_tag_list_falls_back_to_a_default();
+    get_icon_tag_list_default_type_alone();
+    get_icon_tag_list_default_name();
+    get_icon_tag_list_error_code();
+    get_icon_tag_list_identify_only();
+    put_icon_tag_list_only_updates_the_position_classic();
+    put_icon_tag_list_only_updates_the_position_png();
+    put_icon_tag_list_preserve_old_images_false_writes_classic();
+    put_icon_tag_list_drop_chunky_icon_image();
+    dup_disk_object_copies_a_png_icon();
+    dup_disk_object_without_tool_types();
+    dup_of_a_static_disk_object();
     return check::finish("test_icon");
 }

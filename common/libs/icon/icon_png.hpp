@@ -65,10 +65,27 @@ constexpr bool is_text_tag(u32 tag) {
 
 // The numeric tags Attrs keeps, in this order; -1 for any other tag.
 inline constexpr u32 kNumbers = 16;
-constexpr i32 number_index(u32 tag);   // IconX 0, IconY 1, DrawerX 2, DrawerY 3,
-    // DrawerWidth 4, DrawerHeight 5, DrawerFlags 6, StackSize 7, ViewModes 8,
-    // DrawerCurrentX 9, DrawerCurrentY 10, Type 11, Frameless 12,
-    // DrawerFlags3 13, ViewModes2 14, DrawerFlags2 15
+constexpr i32 number_index(u32 tag) {
+    switch (tag) {
+    case attr::IconX: return 0;
+    case attr::IconY: return 1;
+    case attr::DrawerX: return 2;
+    case attr::DrawerY: return 3;
+    case attr::DrawerWidth: return 4;
+    case attr::DrawerHeight: return 5;
+    case attr::DrawerFlags: return 6;
+    case attr::StackSize: return 7;
+    case attr::ViewModes: return 8;
+    case attr::DrawerCurrentX: return 9;
+    case attr::DrawerCurrentY: return 10;
+    case attr::Type: return 11;
+    case attr::Frameless: return 12;
+    case attr::DrawerFlags3: return 13;
+    case attr::ViewModes2: return 14;
+    case attr::DrawerFlags2: return 15;
+    default: return -1;
+    }
+}
 
 // The PNG CRC of a chunk: over its four type bytes and its data.
 u32 chunk_crc(const u8* type, const u8* data, u32 bytes);

@@ -27,7 +27,7 @@
 
 namespace hombre {
 
-// Library vector offsets of icon.library, n of LVO -n, as the 3.1 function
+// Library vector offsets of icon.library, n of LVO -n, as the 3.2 function
 // description numbers them.
 namespace icon_lvo {
 
@@ -41,12 +41,24 @@ constexpr u32 FreeDiskObject = 90;
 constexpr u32 FindToolType = 96;
 constexpr u32 MatchToolValue = 102;
 constexpr u32 BumpRevision = 108;
+constexpr u32 FreeAlloc = 114;
 constexpr u32 GetDefDiskObject = 120;
 constexpr u32 PutDefDiskObject = 126;
 constexpr u32 GetDiskObjectNew = 132;
 constexpr u32 DeleteDiskObject = 138;
-// The last vector of the 3.1 library; the table reaches down to it.
-constexpr u32 Last = 138;
+constexpr u32 FreeFree = 144;
+constexpr u32 DupDiskObjectA = 150;
+constexpr u32 IconControlA = 156;
+constexpr u32 DrawIconStateA = 162;
+constexpr u32 GetIconRectangleA = 168;
+constexpr u32 NewDiskObject = 174;
+constexpr u32 GetIconTagList = 180;
+constexpr u32 PutIconTagList = 186;
+constexpr u32 LayoutIconA = 192;
+constexpr u32 ChangeToSelectedIconColor = 198;
+constexpr u32 BumpRevisionLength = 204;
+// The last vector of the 3.2 library; the table reaches down to it.
+constexpr u32 Last = 204;
 
 }
 

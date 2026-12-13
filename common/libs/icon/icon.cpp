@@ -49,7 +49,6 @@ constexpr u32 kMaxToolTypeEntries = kMaxInfoBytes / 5;
 // The longest tool type name and value FindToolType and MatchToolValue take.
 constexpr u32 kMaxToolNameChars = 255;
 constexpr u32 kMaxToolValueChars = 1023;
-constexpr u32 kBumpMax = 30;
 constexpr u32 kArtBytes = 512;
 
 constexpr char kInfoSuffix[] = ".info";
@@ -277,13 +276,13 @@ bool parse_info(const u8* data, u32 size, IconFile& out, u32& end) {
     return !r.bad;
 }
 
-bool info_path(const char* name, char (&path)[kNameBytes]) {
+bool info_path(const char* name, char* path, u32 capacity) {
     u32 length = 0;
     while (name[length] != '\0' && length < kMaxNameChars) {
         path[length] = name[length];
         ++length;
     }
-    if (name[length] != '\0') {
+    if (name[length] != '\0' || length + sizeof kInfoSuffix > capacity) {
         return false;
     }
     for (u32 i = 0; i < sizeof kInfoSuffix; ++i) {
@@ -735,7 +734,55 @@ struct IconNatives {
 
     static void bump_revision(void* ctx, Machine& m) {
         Bus b(m);
-        native::set_result(m, of(ctx).bump_revision(b, m.cpu.a[0], m.cpu.a[1]));
+        native::set_result(m, of(ctx).bump_revision(b, m.cpu.a[0], m.cpu.a[1], 30));
+    }
+
+    static void free_free(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).free_free(m.cpu.a[0], m.cpu.a[1]));
+    }
+
+    static void bump_revision_length(void* ctx, Machine& m) {
+        Bus b(m);
+        native::set_result(m,
+                           of(ctx).bump_revision_length(b, m.cpu.a[0], m.cpu.a[1], m.cpu.d[0]));
+    }
+
+    static void change_to_selected_icon_color(void* ctx, Machine& m) {
+        Bus b(m);
+        of(ctx).change_to_selected_icon_color(b, m.cpu.a[0]);
+        native::set_result(m, 0);
+    }
+
+    static void new_disk_object(void* ctx, Machine& m) {
+        Icon& icon = of(ctx);
+        native::set_result(m, icon.claim(icon.new_disk_object(m.cpu.d[0])));
+    }
+
+    static void dup_disk_object(void* ctx, Machine& m) {
+        Bus b(m);
+        Icon& icon = of(ctx);
+        native::set_result(m, icon.claim(icon.dup_disk_object(b, m.cpu.a[0], m.cpu.a[1])));
+    }
+
+    static void icon_control(void* ctx, Machine& m) {
+        Bus b(m);
+        native::set_result(m, of(ctx).icon_control(b, m.cpu.a[0], m.cpu.a[1]));
+    }
+
+    static void get_icon_tag_list(void* ctx, Machine& m) {
+        Bus b(m);
+        Icon& icon = of(ctx);
+        native::set_result(m, icon.claim(icon.get_icon_tag_list(b, m.cpu.a[0], m.cpu.a[1])));
+    }
+
+    static void put_icon_tag_list(void* ctx, Machine& m) {
+        Bus b(m);
+        native::set_result(m,
+                           of(ctx).put_icon_tag_list(b, m.cpu.a[0], m.cpu.a[1], m.cpu.a[2]));
+    }
+
+    static void layout_icon_a(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).layout_icon_a(m.cpu.a[0]));
     }
 
     static void get_def_disk_object(void* ctx, Machine& m) {
@@ -775,6 +822,16 @@ constexpr Function kFunctions[] = {
     {icon_lvo::PutDefDiskObject, IconNatives::put_def_disk_object, "PutDefDiskObject"},
     {icon_lvo::GetDiskObjectNew, IconNatives::get_disk_object_new, "GetDiskObjectNew"},
     {icon_lvo::DeleteDiskObject, IconNatives::delete_disk_object, "DeleteDiskObject"},
+    {icon_lvo::FreeFree, IconNatives::free_free, "FreeFree"},
+    {icon_lvo::DupDiskObjectA, IconNatives::dup_disk_object, "DupDiskObjectA"},
+    {icon_lvo::IconControlA, IconNatives::icon_control, "IconControlA"},
+    {icon_lvo::NewDiskObject, IconNatives::new_disk_object, "NewDiskObject"},
+    {icon_lvo::GetIconTagList, IconNatives::get_icon_tag_list, "GetIconTagList"},
+    {icon_lvo::PutIconTagList, IconNatives::put_icon_tag_list, "PutIconTagList"},
+    {icon_lvo::LayoutIconA, IconNatives::layout_icon_a, "LayoutIconA"},
+    {icon_lvo::ChangeToSelectedIconColor, IconNatives::change_to_selected_icon_color,
+     "ChangeToSelectedIconColor"},
+    {icon_lvo::BumpRevisionLength, IconNatives::bump_revision_length, "BumpRevisionLength"},
 };
 
 }
@@ -807,6 +864,17 @@ bool Icon::init(Machine& m, Exec& exec, Dos& dos) {
     blocks_.clear();
     max_objects_ = kMaxObjects;
     next_serial_ = 1;
+    global_screen_ = 0;
+    global_precision_ = 16;
+    emboss_[0] = -3;
+    emboss_[1] = -3;
+    emboss_[2] = 3;
+    emboss_[3] = 3;
+    global_frameless_ = false;
+    new_icons_ = true;
+    colour_icons_ = true;
+    identify_hook_ = 0;
+    max_name_length_ = 25;
     release_id_ = exec.add_program_releaser(&Icon::release_object, this);
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
@@ -1054,12 +1122,22 @@ u32 Icon::load_object(const char* text) {
 }
 
 // body of: GetDiskObject load_object get_disk_object
-u32 Icon::load_object_body(const char* text) {
-    char path[kNameBytes];
-    if (!info_path(text, path)) {
+u32 Icon::load_object_body(const char* text) { return load_name_path(text, true); }
+
+bool Icon::object_info_path(const char* name, char* path, u32 capacity) const {
+    return info_path(name, path, capacity);
+}
+
+u32 Icon::load_name_path(const char* name, bool keep_tail) {
+    char path[kPathBytes];
+    if (!object_info_path(name, path, sizeof path)) {
         set_io_error(ndk::ERROR_INVALID_COMPONENT_NAME);
         return 0;
     }
+    return load_path(name, path, keep_tail);
+}
+
+u32 Icon::load_path(const char* name, const char* path, bool keep_tail) {
     const Dos::Target target = dos_->examine(path);
     if (target.kind == Dos::TargetKind::Missing) {
         return 0;  // IoErr already says why
@@ -1082,15 +1160,27 @@ u32 Icon::load_object_body(const char* text) {
     if (!dos_->read_file(path, file.data(), target.size, got, error)) {
         return 0;
     }
-    icon_detail::IconFile info;
-    u32 end = 0;
-    if (!parse_info(file.data(), got, info, end)) {
+    return build_from_bytes(name, file.data(), got, keep_tail);
+}
+
+u32 Icon::build_from_bytes(const char* name, const u8* file, u32 bytes, bool keep_tail) {
+    if (file == nullptr || bytes == 0) {
         set_io_error(ndk::ERROR_OBJECT_WRONG_TYPE);
         return 0;
     }
-    if (end < got) {
-        info.keep = file.data() + end;
-        info.keep_bytes = got - end;
+    if (bytes >= sizeof icon_png::kSignature &&
+        __builtin_memcmp(file, icon_png::kSignature, sizeof icon_png::kSignature) == 0) {
+        return build_png_object(name, file, bytes);
+    }
+    icon_detail::IconFile info;
+    u32 end = 0;
+    if (!parse_info(file, bytes, info, end)) {
+        set_io_error(ndk::ERROR_OBJECT_WRONG_TYPE);
+        return 0;
+    }
+    if (keep_tail && end < bytes) {
+        info.keep = file + end;
+        info.keep_bytes = bytes - end;
     }
     return build_object(info);
 }
@@ -1107,7 +1197,7 @@ u32 Icon::default_object(u32 type) {
     return default_object_body(type);
 }
 
-// body of: GetDefDiskObject default_object
+// body of: GetDefDiskObject default_object get_icon_tag_list
 u32 Icon::default_object_body(u32 type) { return get_default_disk_object(type); }
 
 void Icon::free_object(u32 object) {
@@ -1273,7 +1363,7 @@ bool Icon::save_object_body(const char* path, u32 object, u32& error) {
 u32 Icon::write_object(Bus& b, const char* text, u32 disk_object, u32& error) {
     error = 0;
     char path[kNameBytes];
-    if (!info_path(text, path)) {
+    if (!info_path(text, path, sizeof path)) {
         set_io_error(ndk::ERROR_INVALID_COMPONENT_NAME);
         error = ndk::ERROR_INVALID_COMPONENT_NAME;
         return 0;
@@ -1290,14 +1380,14 @@ u32 Icon::write_object(Bus& b, const char* text, u32 disk_object, u32& error) {
         return 0;
     }
     u32 length = 0;
-    if (!encode_object(b, disk_object, PutOptions{}, out, length, error)) {
+    if (!encode_object(b, disk_object, PutOptions{}, out, length, error, path)) {
         return 0;
     }
     return dos_->replace_file(path, out.data(), length, error) ? 1 : 0;
 }
 
 bool Icon::encode_object(Bus& b, u32 disk_object, const PutOptions& options, HostBuffer& out,
-                         u32& length, u32& error) {
+                         u32& length, u32& error, const char* name) {
     error = 0;
     length = 0;
     Block block;
@@ -1319,6 +1409,14 @@ bool Icon::encode_object(Bus& b, u32 disk_object, const PutOptions& options, Hos
         recorded && render == (block.render != 0 ? disk_object + block.render : 0) &&
         select == (block.select != 0 ? disk_object + block.select : 0) &&
         image_sum(b, render) * 31 + image_sum(b, select) == block.image_sum;
+    if (recorded && block.format == kFormatPng && block.keep_bytes != 0 &&
+        !options.drop_chunky && (options.preserve_old_images || images_same)) {
+        return encode_png(b, disk_object, block, out, length, error);
+    }
+    if (recorded && block.format == kFormatPng) {
+        LogLine().text("icon: ").text(name != nullptr ? name : "")
+            .text(" written as a classic icon").send();
+    }
 
     Writer w{out.data(), out.size()};
     w.u16v(kMagic);
@@ -1410,7 +1508,7 @@ u32 Icon::delete_disk_object(Bus& b, u32 name) {
         return 0;
     }
     char path[kNameBytes];
-    if (!info_path(text, path)) {
+    if (!info_path(text, path, sizeof path)) {
         set_io_error(ndk::ERROR_INVALID_COMPONENT_NAME);
         return 0;
     }
@@ -1491,8 +1589,8 @@ u32 Icon::match_tool_value(Bus& b, u32 types, u32 value) {
     }
 }
 
-u32 Icon::bump_revision(Bus& b, u32 new_name, u32 old_name) {
-    if (new_name == 0) {
+u32 Icon::bump_revision(Bus& b, u32 new_name, u32 old_name, u32 max_chars) {
+    if (new_name == 0 || max_chars == 0) {
         return 0;
     }
     char old_text[kMaxNameChars + 1]{};
@@ -1527,11 +1625,11 @@ u32 Icon::bump_revision(Bus& b, u32 new_name, u32 old_name) {
             }
         }
     }
-    char result[kBumpMax + 1];
     u32 pos = 0;
     auto put = [&](const char* text) {
-        while (*text != '\0' && pos < kBumpMax) {
-            result[pos++] = *text++;
+        while (*text != '\0' && pos < max_chars) {
+            b.w8(new_name + pos, static_cast<u8>(*text++));
+            ++pos;
         }
     };
     if (!is_copy) {
@@ -1545,10 +1643,6 @@ u32 Icon::bump_revision(Bus& b, u32 new_name, u32 old_name) {
         put("_of_");
     }
     put(base);
-    result[pos] = '\0';
-    for (u32 i = 0; i < pos; ++i) {
-        b.w8(new_name + i, static_cast<u8>(result[i]));
-    }
     b.w8(new_name + pos, 0);
     return new_name;
 }

@@ -102,6 +102,117 @@ constexpr u32 OldBytes = 56;
 constexpr u32 nw_check_mark = 22;
 constexpr u32 nw_bit_map = 34;
 
+// The tag values of IconControlA, GetIconTagList, PutIconTagList,
+// DupDiskObjectA and DrawIconStateA, named for the function family each
+// belongs to. All are offsets from the same base.
+namespace tag {
+
+constexpr u32 kIconaDummy = 0x80009000;
+
+namespace ctrl {
+constexpr u32 ErrorCode = kIconaDummy + 1;
+constexpr u32 SetGlobalScreen = kIconaDummy + 2;
+constexpr u32 GetGlobalScreen = kIconaDummy + 3;
+constexpr u32 SetGlobalPrecision = kIconaDummy + 4;
+constexpr u32 GetGlobalPrecision = kIconaDummy + 5;
+constexpr u32 SetGlobalEmbossRect = kIconaDummy + 6;
+constexpr u32 GetGlobalEmbossRect = kIconaDummy + 7;
+constexpr u32 SetGlobalFrameless = kIconaDummy + 8;
+constexpr u32 GetGlobalFrameless = kIconaDummy + 9;
+constexpr u32 SetGlobalNewIconsSupport = kIconaDummy + 10;
+constexpr u32 GetGlobalNewIconsSupport = kIconaDummy + 11;
+constexpr u32 SetGlobalIdentifyHook = kIconaDummy + 12;
+constexpr u32 GetGlobalIdentifyHook = kIconaDummy + 13;
+constexpr u32 GetImageMask1 = kIconaDummy + 14;
+constexpr u32 GetImageMask2 = kIconaDummy + 15;
+constexpr u32 SetTransparentColor1 = kIconaDummy + 16;
+constexpr u32 GetTransparentColor1 = kIconaDummy + 17;
+constexpr u32 SetTransparentColor2 = kIconaDummy + 18;
+constexpr u32 GetTransparentColor2 = kIconaDummy + 19;
+constexpr u32 SetPalette1 = kIconaDummy + 20;
+constexpr u32 GetPalette1 = kIconaDummy + 21;
+constexpr u32 SetPalette2 = kIconaDummy + 22;
+constexpr u32 GetPalette2 = kIconaDummy + 23;
+constexpr u32 SetPaletteSize1 = kIconaDummy + 24;
+constexpr u32 GetPaletteSize1 = kIconaDummy + 25;
+constexpr u32 SetPaletteSize2 = kIconaDummy + 26;
+constexpr u32 GetPaletteSize2 = kIconaDummy + 27;
+constexpr u32 SetImageData1 = kIconaDummy + 28;
+constexpr u32 GetImageData1 = kIconaDummy + 29;
+constexpr u32 SetImageData2 = kIconaDummy + 30;
+constexpr u32 GetImageData2 = kIconaDummy + 31;
+constexpr u32 SetFrameless = kIconaDummy + 32;
+constexpr u32 GetFrameless = kIconaDummy + 33;
+constexpr u32 SetNewIconsSupport = kIconaDummy + 34;
+constexpr u32 GetNewIconsSupport = kIconaDummy + 35;
+constexpr u32 SetAspectRatio = kIconaDummy + 36;
+constexpr u32 GetAspectRatio = kIconaDummy + 37;
+constexpr u32 SetWidth = kIconaDummy + 38;
+constexpr u32 GetWidth = kIconaDummy + 39;
+constexpr u32 SetHeight = kIconaDummy + 40;
+constexpr u32 GetHeight = kIconaDummy + 41;
+constexpr u32 IsPaletteMapped = kIconaDummy + 42;
+constexpr u32 GetScreen = kIconaDummy + 43;
+constexpr u32 HasRealImage2 = kIconaDummy + 44;
+constexpr u32 SetGlobalMaxNameLength = kIconaDummy + 67;
+constexpr u32 GetGlobalMaxNameLength = kIconaDummy + 68;
+constexpr u32 ErrorTagItem = kIconaDummy + 75;
+constexpr u32 SetGlobalColorIconSupport = kIconaDummy + 77;
+constexpr u32 GetGlobalColorIconSupport = kIconaDummy + 78;
+constexpr u32 IsNewIcon = kIconaDummy + 79;
+constexpr u32 IsNativeIcon = kIconaDummy + 80;
+}
+
+namespace get {
+constexpr u32 GetDefaultType = kIconaDummy + 45;
+constexpr u32 GetDefaultName = kIconaDummy + 46;
+constexpr u32 FailIfUnavailable = kIconaDummy + 47;
+constexpr u32 GetPaletteMappedIcon = kIconaDummy + 48;
+constexpr u32 IsDefaultIcon = kIconaDummy + 49;
+constexpr u32 RemapIcon = kIconaDummy + 50;
+constexpr u32 GenerateImageMasks = kIconaDummy + 51;
+constexpr u32 Label = kIconaDummy + 52;
+constexpr u32 Screen = kIconaDummy + 69;
+constexpr u32 ActivateImageData = kIconaDummy + 82;
+constexpr u32 IdentifyBuffer = kIconaDummy + 122;
+constexpr u32 IdentifyOnly = kIconaDummy + 123;
+constexpr u32 GetArgbImageData1 = kIconaDummy + 301;
+constexpr u32 GetArgbImageData2 = kIconaDummy + 303;
+}
+
+namespace put {
+constexpr u32 NotifyWorkbench = kIconaDummy + 53;
+constexpr u32 PutDefaultType = kIconaDummy + 54;
+constexpr u32 PutDefaultName = kIconaDummy + 55;
+constexpr u32 DropPlanarIconImage = kIconaDummy + 56;
+constexpr u32 DropChunkyIconImage = kIconaDummy + 57;
+constexpr u32 DropNewIconToolTypes = kIconaDummy + 58;
+constexpr u32 OptimizeImageSpace = kIconaDummy + 59;
+constexpr u32 OnlyUpdatePosition = kIconaDummy + 72;
+constexpr u32 PreserveOldIconImages = kIconaDummy + 84;
+}
+
+namespace dup {
+constexpr u32 DuplicateDrawerData = kIconaDummy + 60;
+constexpr u32 DuplicateImages = kIconaDummy + 61;
+constexpr u32 DuplicateImageData = kIconaDummy + 62;
+constexpr u32 DuplicateDefaultTool = kIconaDummy + 63;
+constexpr u32 DuplicateToolTypes = kIconaDummy + 64;
+constexpr u32 DuplicateToolWindow = kIconaDummy + 65;
+}
+
+namespace draw {
+constexpr u32 DrawInfo = kIconaDummy + 66;
+constexpr u32 Frameless = kIconaDummy + 70;
+constexpr u32 EraseBackground = kIconaDummy + 71;
+constexpr u32 Borderless = kIconaDummy + 83;
+constexpr u32 IsLink = kIconaDummy + 89;
+constexpr u32 LabelShadow = kIconaDummy + 93;
+constexpr u32 LabelOutline = kIconaDummy + 94;
+}
+
+}
+
 // Host memory for one call: the bytes of an .info file and scratch space.
 // Null data when the heap has no room.
 class HostBuffer {
