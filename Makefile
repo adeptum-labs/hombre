@@ -2097,8 +2097,8 @@ $(MKDISK): tools/mkdisk.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOB
 
 MKPICDISK := $(BUILD)/tools/mkpicdisk
 
-$(MKPICDISK): tools/mkpicdisk.cpp tests/image_fixtures.hpp $(COMMON_HOBJ) $(IMAGE_HOBJ) \
-        $(LWIP_HOBJ) $(MONO_HOBJ)
+$(MKPICDISK): tools/mkpicdisk.cpp tests/image_fixtures.hpp tests/png_writer.hpp \
+        $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 

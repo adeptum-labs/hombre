@@ -53,6 +53,7 @@
 
 #include "ofs_writer.hpp"
 #include "../tests/image_fixtures.hpp"
+#include "../tests/png_writer.hpp"
 
 #include <cstdio>
 #include <exception>
@@ -64,16 +65,7 @@ using namespace hombre;
 
 namespace {
 
-void be32(std::vector<u8>& v, u32 x) {
-    for (int i = 3; i >= 0; --i) {
-        v.push_back(static_cast<u8>(x >> (i * 8)));
-    }
-}
-
-void be16(std::vector<u8>& v, u32 x) {
-    v.push_back(static_cast<u8>(x >> 8));
-    v.push_back(static_cast<u8>(x));
-}
+using namespace hombre::png_writer;
 
 void chunk(std::vector<u8>& f, const char* id, const std::vector<u8>& data) {
     f.insert(f.end(), id, id + 4);
@@ -82,55 +74,6 @@ void chunk(std::vector<u8>& f, const char* id, const std::vector<u8>& data) {
     if (data.size() % 2 != 0) {
         f.push_back(0);
     }
-}
-
-u32 crc32(const u8* data, usize bytes) {
-    u32 crc = 0xFFFFFFFFu;
-    for (usize i = 0; i < bytes; ++i) {
-        crc ^= data[i];
-        for (u32 bit = 0; bit < 8; ++bit) {
-            crc = (crc & 1) != 0 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
-        }
-    }
-    return ~crc;
-}
-
-u32 adler32(const std::vector<u8>& data) {
-    u32 a = 1;
-    u32 b = 0;
-    for (const u8 c : data) {
-        a = (a + c) % 65521u;
-        b = (b + a) % 65521u;
-    }
-    return (b << 16) | a;
-}
-
-void chunk_png(std::vector<u8>& out, const char* id, const std::vector<u8>& data) {
-    be32(out, static_cast<u32>(data.size()));
-    const usize crc_at = out.size();
-    out.insert(out.end(), id, id + 4);
-    out.insert(out.end(), data.begin(), data.end());
-    be32(out, crc32(out.data() + crc_at, out.size() - crc_at));
-}
-
-// A zlib stream of stored deflate blocks, with the checksum of the bytes.
-std::vector<u8> stored_zlib(const std::vector<u8>& raw) {
-    std::vector<u8> zlib = {0x78, 0x01};
-    for (usize at = 0; at < raw.size();) {
-        const usize part = raw.size() - at < 65535 ? raw.size() - at : 65535;
-        const u32 length = static_cast<u32>(part);
-        const u32 complement = ~length;
-        zlib.push_back(at + part == raw.size() ? 1 : 0);
-        zlib.push_back(static_cast<u8>(length));
-        zlib.push_back(static_cast<u8>(length >> 8));
-        zlib.push_back(static_cast<u8>(complement));
-        zlib.push_back(static_cast<u8>(complement >> 8));
-        zlib.insert(zlib.end(), raw.begin() + static_cast<long>(at),
-                    raw.begin() + static_cast<long>(at + part));
-        at += part;
-    }
-    be32(zlib, adler32(raw));
-    return zlib;
 }
 
 // A 640 by 480 gradient over a palette of 15 by 17 colours and colour 0,
