@@ -475,22 +475,22 @@ void clicks_work_like_keys() {
 
 void save_texts() {
     Rig rig;
-    rig.snapshot.network.saved_on_stick = true;
+    rig.snapshot.network.saved_on_boot_volume = true;
     rig.open_network();
-    CHECK_EQ(parts_with_text(rig.view, "Settings are kept on the boot stick."), 1u);
+    CHECK_EQ(parts_with_text(rig.view, "Settings are kept on the boot medium."), 1u);
 
-    rig.snapshot.network.saved_on_stick = false;
+    rig.snapshot.network.saved_on_boot_volume = false;
     rig.layout();
     CHECK_EQ(parts_with_text(rig.view, "Settings last until the machine is switched off."), 1u);
-    CHECK_EQ(parts_with_text(rig.view, "Saving the settings on the boot stick failed."), 0u);
+    CHECK_EQ(parts_with_text(rig.view, "Saving the settings on the boot medium failed."), 0u);
 
     rig.snapshot.network.save_failures = 1;
     rig.layout();
-    CHECK_EQ(parts_with_text(rig.view, "Saving the settings on the boot stick failed."), 1u);
+    CHECK_EQ(parts_with_text(rig.view, "Saving the settings on the boot medium failed."), 1u);
     bool warning = false;
     for (u32 i = 0; i < rig.view.count; ++i) {
         if (trimmed_text(rig.view.parts[i].text) ==
-            "Saving the settings on the boot stick failed.") {
+            "Saving the settings on the boot medium failed.") {
             warning = rig.view.parts[i].warning;
         }
     }
@@ -504,7 +504,7 @@ void each_wifi_state_has_its_text() {
     };
     const Case cases[] = {
         {net::wifi::WifiState::NoCard, "No WiFi card found."},
-        {net::wifi::WifiState::NoFirmware, "No WiFi firmware on the boot stick."},
+        {net::wifi::WifiState::NoFirmware, "No WiFi firmware on the boot medium."},
         {net::wifi::WifiState::SwitchedOff, "The radio is off: turn on the WiFi switch."},
         {net::wifi::WifiState::Off, "Switched off."},
         {net::wifi::WifiState::Starting, "Starting the radio..."},
@@ -836,7 +836,7 @@ void a_failed_save_takes_the_event_line() {
 
     rig.snapshot.network.devlink.not_saved = true;
     rig.layout();
-    const char* warning = "Not saved to the boot stick; trying again.";
+    const char* warning = "Not saved to the boot medium; trying again.";
     CHECK_EQ(parts_with_text(rig.view, warning), 1u);
     CHECK_EQ(parts_with_text(rig.view, "paired with test-pc"), 0u);
     for (u32 i = 0; i < rig.view.count; ++i) {

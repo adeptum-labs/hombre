@@ -637,7 +637,7 @@ bool net_quiesce() {
 
 void net_snapshot(MonitorNetwork& out) {
     out = published;
-    out.saved_on_stick = boot_store_state() == BootStoreState::Volume;
+    out.saved_on_boot_volume = boot_store_state() == BootStoreState::Volume;
     out.save_failures = boot_store_failures();
     devlink_snapshot(out.devlink);
 }
