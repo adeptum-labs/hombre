@@ -29,6 +29,7 @@
 #include "ofs_writer.hpp"
 #include "test_guest.hpp"
 
+#include <algorithm>
 #include <string>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -42,6 +43,10 @@ using namespace hombre::ndk;
 namespace hombre {
 struct IconTest {
     static void set_max_objects(Icon& icon, u32 cap) { icon.max_objects_ = cap; }
+    static bool is_default(Icon& icon, u32 object) {
+        const Icon::Block* block = icon.find_block(object);
+        return block != nullptr && block->is_default;
+    }
 };
 }
 
@@ -890,6 +895,30 @@ void many_tool_types_load_and_are_found() {
     CHECK_EQ(free_disk_object(r, obj), 0u);
 }
 
+void an_icon_over_64_kib_loads() {
+    Rig r;
+    const u32 count = 6000;
+    const std::vector<u8> bytes = many_types_info(count);
+    CHECK(bytes.size() > 64u * 1024u);
+    ram_icon("Big", bytes);
+    const u32 obj = get_disk_object(r, "RAM:Big");
+    CHECK(obj != 0);
+    const u32 types = r.get32(obj + do_ToolTypes);
+    CHECK(types != 0);
+    CHECK(r.read_str(r.get32(types)) == "T0=0");
+    CHECK(r.read_str(r.get32(types + (count - 1) * 4)) == "T5999=5999");
+    CHECK_EQ(r.get32(types + count * 4), 0u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void an_icon_over_the_limit_fails_too_large() {
+    Rig r;
+    const std::vector<u8> bytes(Icon::kMaxInfoBytes + 1, 0);
+    ram_icon("Huge", bytes);
+    CHECK_EQ(get_disk_object(r, "RAM:Huge"), 0u);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_TOO_LARGE);
+}
+
 void find_tool_type_skips_entries_it_does_not_match() {
     Rig r;
     const u32 array = kData + 0x400;
@@ -1070,10 +1099,11 @@ void put_disk_object_writes_every_tool_type() {
     // An array without an end that a file could hold is refused.
     const u32 big = get_disk_object(r, "Tools/Tool");
     CHECK(big != 0);
-    const u32 scratch = g_exec.raw_alloc(16 + 20000 * 4, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 scratch = g_exec.raw_alloc(128 + 20000 * 4, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(scratch != 0);
-    const u32 endless = scratch + 16;
-    const u32 word = r.str(endless - 16, "X");
+    const u32 endless = scratch + 128;
+    const std::string long_type(100, 'X');
+    const u32 word = r.str(scratch, long_type.c_str());
     for (u32 i = 0; i < 20000; ++i) {
         r.put32(endless + i * 4, word);
     }
@@ -1321,6 +1351,97 @@ void put_disk_object_round_trips_on_ram() {
     CHECK_EQ(free_disk_object(r, obj), 0u);
 }
 
+// The bytes an OS 3.5 or OS 4 icon appends after its classic parts: an IFF
+// FORM ICON with a FACE chunk.
+std::vector<u8> form_icon_tail() {
+    std::vector<u8> tail = {'F', 'O', 'R', 'M', 0, 0, 0, 0x20, 'I', 'C', 'O', 'N',
+                            'F', 'A', 'C', 'E', 0, 0, 0, 0x1C};
+    for (u32 i = 0; i < 20; ++i) {
+        tail.push_back(static_cast<u8>(0x40 + i));
+    }
+    return tail;
+}
+
+std::vector<u8> tool_info_with_tail() {
+    std::vector<u8> bytes = tool_info();
+    const std::vector<u8> tail = form_icon_tail();
+    bytes.insert(bytes.end(), tail.begin(), tail.end());
+    return bytes;
+}
+
+void a_classic_icon_keeps_its_form_icon_on_put() {
+    Rig r;
+    const std::vector<u8> bytes = tool_info_with_tail();
+    const usize classic = tool_info().size();
+    CHECK_EQ(bytes.size(), classic + 40);
+    ram_icon("Tail", bytes);
+    const u32 obj = get_disk_object(r, "RAM:Tail");
+    CHECK(obj != 0);
+    r.put32(obj + do_CurrentX, 0x11223344);
+    CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:Copy"), obj), 1u);
+    const std::vector<u8> saved = ram_file("RAM:Copy.info");
+    CHECK_EQ(saved.size(), bytes.size());
+    CHECK(std::equal(bytes.begin() + static_cast<long>(classic), bytes.end(),
+                     saved.begin() + static_cast<long>(classic)));
+    const u32 copy = get_disk_object(r, "RAM:Copy");
+    CHECK(copy != 0);
+    CHECK_EQ(r.get32(copy + do_CurrentX), 0x11223344u);
+    CHECK_EQ(free_disk_object(r, copy), 0u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_replaced_image_drops_the_form_icon() {
+    Rig r;
+    ram_icon("Tail", tool_info_with_tail());
+    const u32 obj = get_disk_object(r, "RAM:Tail");
+    CHECK(obj != 0);
+    const u32 image = kData + 0x2000;
+    r.put16(image + img_LeftEdge, 0);
+    r.put16(image + img_TopEdge, 0);
+    r.put16(image + img_Width, 16);
+    r.put16(image + img_Height, 9);
+    r.put16(image + img_Depth, 0);
+    r.put32(image + img_ImageData, 0);
+    r.put8(image + img_PlanePick, 0);
+    r.put8(image + img_PlaneOnOff, 2);
+    r.put32(image + img_NextImage, 0);
+    r.put32(obj + do_Gadget + gg_GadgetRender, image);
+    CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:Copy"), obj), 1u);
+    // The new Image has no plane data, and the tail is gone.
+    CHECK_EQ(ram_file("RAM:Copy.info").size(), tool_info().size() - 18);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_changed_plane_drops_the_form_icon() {
+    Rig r;
+    ram_icon("Tail", tool_info_with_tail());
+    const u32 obj = get_disk_object(r, "RAM:Tail");
+    CHECK(obj != 0);
+    const u32 render = r.get32(obj + do_Gadget + gg_GadgetRender);
+    const u32 data = r.get32(render + img_ImageData);
+    CHECK(data != 0);
+    r.put8(data, r.get8(data) ^ 0xFF);
+    CHECK_EQ(r.icon_call(icon_lvo::PutDiskObject, r.str(kData, "RAM:Copy"), obj), 1u);
+    CHECK_EQ(ram_file("RAM:Copy.info").size(), tool_info().size());
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
+void a_default_icon_is_marked_default() {
+    Rig r;
+    const u32 def = r.icon_call(icon_lvo::GetDefDiskObject, 0, 0, kWBTool);
+    CHECK(def != 0);
+    CHECK(IconTest::is_default(g_icon, def));
+    CHECK_EQ(free_disk_object(r, def), 0u);
+    const u32 load = get_disk_object(r, "Tools/Tool");
+    CHECK(load != 0);
+    CHECK(!IconTest::is_default(g_icon, load));
+    CHECK_EQ(free_disk_object(r, load), 0u);
+    const u32 fallback = get_disk_object_new(r, "Tools/Nope");
+    CHECK(fallback != 0);
+    CHECK(IconTest::is_default(g_icon, fallback));
+    CHECK_EQ(free_disk_object(r, fallback), 0u);
+}
+
 void put_disk_object_writes_only_ram() {
     Rig r;
     const u32 obj = get_disk_object(r, "Tools/Tool");
@@ -1370,6 +1491,8 @@ int main() {
     disk_revision_is_the_low_byte_of_user_data();
     save_object_writes_a_host_path_and_refuses_the_disk();
     many_tool_types_load_and_are_found();
+    an_icon_over_64_kib_loads();
+    an_icon_over_the_limit_fails_too_large();
     find_tool_type_skips_entries_it_does_not_match();
     optional_parts_follow_the_gadget_flags();
     truncated_icons_fail_at_every_length();
@@ -1383,6 +1506,10 @@ int main() {
     default_icons_cover_the_types();
     get_disk_object_new_falls_back_to_defaults();
     put_disk_object_round_trips_on_ram();
+    a_classic_icon_keeps_its_form_icon_on_put();
+    a_replaced_image_drops_the_form_icon();
+    a_changed_plane_drops_the_form_icon();
+    a_default_icon_is_marked_default();
     put_disk_object_writes_only_ram();
     delete_disk_object_removes_the_icon();
     return check::finish("test_icon");

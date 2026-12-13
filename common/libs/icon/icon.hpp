@@ -56,6 +56,7 @@ class Dos;
 
 namespace icon_detail {
 struct IconFile;
+class HostBuffer;
 }
 
 class Icon {
@@ -65,7 +66,7 @@ public:
     // helper: makes the library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Dos& dos);
 
-    static constexpr u32 kMaxInfoBytes = 64 * 1024;
+    static constexpr u32 kMaxInfoBytes = 1024 * 1024;
 
     // helper: gives the base
     u32 base() const { return base_; }
@@ -97,9 +98,34 @@ private:
     struct Block {
         u32 addr = 0;
         u32 bytes = 0;
+        u32 serial = 0;           // counts up per block made; a look-up after a gate compares it
+        u8 format = 0;            // icon_detail::kFormatClassic or kFormatPng
+        bool is_default = false;  // made by GetDefDiskObject or as a stand-in
+        bool frameless = false;
+        bool new_icons = true;    // ICONCTRLA_SetNewIconsSupport
+        u8 aspect = 0;            // ICONCTRLA_SetAspectRatio
+        u8 real_images = 0;       // colour images the file held: 0, 1 or 2
+        u16 width = 0;            // of the colour images
+        u16 height = 0;
+        u32 argb = 0;             // block offset of the normal colour image; the selected one follows
+        u32 mask[2]{};            // block offsets of the masks, 0 for none
+        u32 keep = 0;             // block offset of the kept file bytes
+        u32 keep_bytes = 0;
+        u32 render = 0;           // block offsets of the Images made, 0 for none
+        u32 select = 0;
+        u32 image_sum = 0;        // image_sum of both Images as made
     };
 
-    bool record(u32 addr, u32 bytes);
+    // What a write of a new DiskObject does with the images it does not
+    // take from the file.
+    struct PutOptions {
+        bool preserve_old_images = true;
+        bool drop_chunky = false;
+    };
+
+    bool record(const Block& block);
+    const Block* find_block(u32 object) const;
+    Block* find_block(u32 object);
     void free_disk_object(u32 addr);
     u32 load_object_body(const char* path);
     u32 default_object_body(u32 type);
@@ -114,6 +140,8 @@ private:
     u32 get_disk_object_new(native::Bus& bus, u32 name);
     u32 put_disk_object(native::Bus& bus, u32 name, u32 disk_object);
     u32 write_object(native::Bus& bus, const char* name, u32 disk_object, u32& error);
+    bool encode_object(native::Bus& bus, u32 disk_object, const PutOptions& options,
+                       icon_detail::HostBuffer& out, u32& length, u32& error);
     u32 delete_disk_object(native::Bus& bus, u32 name);
     u32 get_default_disk_object(u32 type);
     // A disk object of type drawn from one of the built-in pictures.
@@ -129,9 +157,8 @@ private:
     u32 base_ = 0;
     std::vector<Block> blocks_;
     u32 max_objects_ = kMaxObjects;
+    u32 next_serial_ = 1;
     u8 release_id_ = 0;
-    // The raw bytes of the .info file a call is working on.
-    u8 file_[kMaxInfoBytes]{};
     NativeVector vectors_[kVectors]{};
     FunctionSlot slots_[kVectors]{};
 };

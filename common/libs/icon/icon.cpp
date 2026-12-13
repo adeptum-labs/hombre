@@ -25,82 +25,20 @@
 
 #include "../dos/dos.hpp"
 #include "../gfx.hpp"
+#include "icon_internal.hpp"
+#include "icon_png.hpp"
 
 namespace hombre {
 
 using m68k::Machine;
 using native::Bus;
 using i16 = __INT16_TYPE__;
+using namespace icon_detail;
 
 namespace {
 
 constexpr char kName[] = "icon.library";
 constexpr char kIdString[] = "icon 60.0 (Hombre)\r\n";
-
-constexpr u16 kMagic = 0xE310;
-constexpr u16 kVersion = 1;
-constexpr u16 kGflgGadghImage = 2;
-constexpr u16 kGflgGadgImage = 4;
-// The low byte of the gadget's UserData is the icon's revision; revision 1
-// icons carry dd_Flags and dd_ViewModes after every other part.
-constexpr u32 kDiskRevision = 1;
-constexpr u32 kDiskRevisionMask = 255;
-constexpr u32 kNoIconPosition = 0x80000000;
-constexpr u32 kDefaultStack = 4096;
-
-// workbench/workbench.h object types.
-constexpr u8 kWBDisk = 1;
-constexpr u8 kWBDrawer = 2;
-constexpr u8 kWBTool = 3;
-constexpr u8 kWBProject = 4;
-constexpr u8 kWBGarbage = 5;
-constexpr u8 kWBKick = 7;
-
-// struct DiskObject (workbench/workbench.h).
-namespace disk_object {
-constexpr u32 Magic = 0;
-constexpr u32 Version = 2;
-constexpr u32 Gadget = 4;
-constexpr u32 Type = 48;
-constexpr u32 Pad = 49;
-constexpr u32 DefaultTool = 50;
-constexpr u32 ToolTypes = 54;
-constexpr u32 CurrentX = 58;
-constexpr u32 CurrentY = 62;
-constexpr u32 DrawerData = 66;
-constexpr u32 ToolWindow = 70;
-constexpr u32 StackSize = 74;
-constexpr u32 Bytes = 78;
-}
-
-// struct Image (intuition/intuition.h).
-namespace image {
-constexpr u32 LeftEdge = 0;
-constexpr u32 TopEdge = 2;
-constexpr u32 Width = 4;
-constexpr u32 Height = 6;
-constexpr u32 Depth = 8;
-constexpr u32 ImageData = 10;
-constexpr u32 PlanePick = 14;
-constexpr u32 PlaneOnOff = 15;
-constexpr u32 NextImage = 16;
-constexpr u32 Bytes = 20;
-}
-
-// struct DrawerData: OldDrawerData and the OS 2 extension.
-namespace drawer {
-constexpr u32 CurrentX = 48;
-constexpr u32 CurrentY = 52;
-constexpr u32 Flags = 56;
-constexpr u32 ViewModes = 60;
-constexpr u32 Bytes = 62;
-constexpr u32 OldBytes = 56;
-}
-
-// The NewWindow pointers gfx.hpp does not name, between FirstGadget and
-// Title and after Screen.
-constexpr u32 nw_check_mark = 22;
-constexpr u32 nw_bit_map = 34;
 
 constexpr u32 kMaxNameChars = 255;
 constexpr u32 kNameBytes = kMaxNameChars + 6;  // ".info" and the NUL
@@ -137,84 +75,6 @@ bool same_ci(const char* a, const char* b, u32 length) {
     }
     return true;
 }
-
-u32 read_be32(const u8* at) {
-    return (u32{at[0]} << 24) | (u32{at[1]} << 16) | (u32{at[2]} << 8) | at[3];
-}
-
-void write_be16(u8* at, u32 value) {
-    at[0] = static_cast<u8>(value >> 8);
-    at[1] = static_cast<u8>(value);
-}
-
-void write_be32(u8* at, u32 value) {
-    at[0] = static_cast<u8>(value >> 24);
-    at[1] = static_cast<u8>(value >> 16);
-    at[2] = static_cast<u8>(value >> 8);
-    at[3] = static_cast<u8>(value);
-}
-
-}  // namespace
-
-namespace icon_detail {
-
-// The parts of an .info file a DiskObject is built from. Offsets point into
-// the bytes the file was read from.
-struct SourceImage {
-    bool present = false;
-    i32 left = 0;
-    i32 top = 0;
-    i32 width = 0;
-    i32 height = 0;
-    i32 depth = 0;
-    u32 plane_pick = 0;
-    u32 plane_on_off = 0;
-    bool has_data = false;
-    const u8* data = nullptr;
-    u32 bytes = 0;
-};
-
-struct IconFile {
-    i32 left = 0;
-    i32 top = 0;
-    i32 width = 0;
-    i32 height = 0;
-    u32 flags = 0;
-    u32 activation = 0;
-    u32 gadget_type = 0;
-    u32 gadget_id = 0;
-    u32 user_data = 0;
-    u8 type = 0;
-    i32 current_x = 0;
-    i32 current_y = 0;
-    i32 stack_size = 0;
-    bool has_drawer = false;
-    u8 drawer_window[drawer::OldBytes]{};
-    u32 drawer_flags = 0;
-    u32 drawer_view_modes = 0;
-    SourceImage render;
-    SourceImage select;
-    bool has_default_tool = false;
-    const char* default_tool = nullptr;
-    u32 default_tool_bytes = 0;
-    bool has_tool_types = false;
-    u32 tool_type_count = 0;
-    // The first tool type as the file holds it, a LONG length and the
-    // bytes; the others follow it. tool_type_bytes counts the bytes of
-    // every string.
-    const u8* tool_types = nullptr;
-    u32 tool_type_bytes = 0;
-    bool has_tool_window = false;
-    const char* tool_window = nullptr;
-    u32 tool_window_bytes = 0;
-};
-
-}  // namespace icon_detail
-
-namespace {
-
-using icon_detail::IconFile;
-using icon_detail::SourceImage;
 
 // A big-endian reader over the bytes of an .info file.
 struct Reader {
@@ -315,7 +175,8 @@ bool parse_image(Reader& r, SourceImage& out) {
     return true;
 }
 
-bool parse_info(const u8* data, u32 size, IconFile& out) {
+bool parse_info(const u8* data, u32 size, IconFile& out, u32& end) {
+    end = 0;
     if (size < disk_object::Bytes) {
         return false;
     }
@@ -412,6 +273,7 @@ bool parse_info(const u8* data, u32 size, IconFile& out) {
         out.drawer_flags = r.u32v();
         out.drawer_view_modes = r.u16v();
     }
+    end = r.pos;
     return !r.bad;
 }
 
@@ -541,6 +403,9 @@ struct Layout {
     u32 tool_strings = 0;
     u32 tool_types = 0;
     u32 tool_window = 0;
+    u32 mask[2]{};
+    u32 argb = 0;
+    u32 keep = 0;
 };
 
 bool layout_info(const IconFile& info, Layout& out) {
@@ -581,6 +446,22 @@ bool layout_info(const IconFile& info, Layout& out) {
         at += info.tool_window_bytes;
     }
     at = (at + 3) & ~static_cast<u64>(3);
+    const u64 mask_bytes = (static_cast<u64>(info.colour.width) + 15) / 16 * 2 *
+                           info.colour.height;
+    for (u32 i = 0; i < 2; ++i) {
+        if (info.colour.mask[i] != nullptr) {
+            out.mask[i] = static_cast<u32>(at);
+            at += mask_bytes;
+        }
+    }
+    if (info.colour.real != 0) {
+        out.argb = static_cast<u32>(at);
+        at += 2ull * info.colour.width * info.colour.height * 4;
+    }
+    if (info.keep_bytes != 0) {
+        out.keep = static_cast<u32>(at);
+        at += info.keep_bytes;
+    }
     out.total = static_cast<u32>(at);
     return at <= 0xFFFFFFFFu;
 }
@@ -603,11 +484,18 @@ void write_image(Bus& b, u32 at, const SourceImage& img, u32 data_at) {
     }
 }
 
-void copy_string(Bus& b, u32 at, const char* text, u32 bytes) {
+void copy_bytes(Bus& b, u32 at, const void* data, u32 bytes) {
+    if (bytes == 0 || data == nullptr) {
+        return;
+    }
     u8* to = b.bytes_at(at, bytes);
     if (to != nullptr) {
-        __builtin_memcpy(to, text, bytes);
+        __builtin_memcpy(to, data, bytes);
     }
+}
+
+void copy_string(Bus& b, u32 at, const char* text, u32 bytes) {
+    copy_bytes(b, at, text, bytes);
 }
 
 // A big-endian writer for the bytes of an .info file.
@@ -726,6 +614,43 @@ bool write_guest_tool_types(Writer& w, Bus& b, u32 array) {
         }
     }
     return true;
+}
+
+// FNV-1a over an Image and its plane data: what says whether a program
+// changed the image a PNG or a kept file tail belongs to. 0 for no Image,
+// 1 when the bus cannot read it.
+u32 image_sum(Bus& b, u32 at) {
+    if (at == 0) {
+        return 0;
+    }
+    u32 hash = 2166136261u;
+    auto mix = [&hash](u32 byte) { hash = (hash ^ byte) * 16777619u; };
+    for (u32 i = 0; i < image::Bytes; ++i) {
+        mix(b.r8(at + i));
+    }
+    const u32 data = b.r32(at + image::ImageData);
+    const i32 width = static_cast<i16>(b.r16(at + image::Width));
+    const i32 height = static_cast<i16>(b.r16(at + image::Height));
+    const i32 depth = static_cast<i16>(b.r16(at + image::Depth));
+    if (!b.ok()) {
+        return 1;
+    }
+    if (data != 0 && width > 0 && height > 0 && depth > 0) {
+        u64 bytes = (static_cast<u64>(static_cast<u32>(width)) + 15) / 16 * 2;
+        bytes *= static_cast<u32>(height);
+        bytes *= static_cast<u32>(depth);
+        if (bytes > kMaxInfoBytes) {
+            bytes = kMaxInfoBytes;
+        }
+        const u8* planes = b.bytes_at(data, static_cast<u32>(bytes));
+        if (planes == nullptr) {
+            return 1;
+        }
+        for (u32 i = 0; i < static_cast<u32>(bytes); ++i) {
+            mix(planes[i]);
+        }
+    }
+    return hash;
 }
 
 void write_guest_drawer(Writer& w, Bus& b, u32 at) {
@@ -881,6 +806,7 @@ bool Icon::init(Machine& m, Exec& exec, Dos& dos) {
     base_ = 0;
     blocks_.clear();
     max_objects_ = kMaxObjects;
+    next_serial_ = 1;
     release_id_ = exec.add_program_releaser(&Icon::release_object, this);
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
@@ -920,12 +846,30 @@ void Icon::set_io_error(u32 code) {
     }
 }
 
-bool Icon::record(u32 addr, u32 bytes) {
+bool Icon::record(const Block& block) {
     if (blocks_.size() >= max_objects_) {
         return false;
     }
-    blocks_.push_back(Block{addr, bytes});
+    blocks_.push_back(block);
+    blocks_.back().serial = next_serial_++;
     return true;
+}
+
+const Icon::Block* Icon::find_block(u32 object) const {
+    if (machine_ == nullptr || object == 0) {
+        return nullptr;
+    }
+    const u32 at = native::guest_address(*machine_, object);
+    for (const Block& block : blocks_) {
+        if (block.addr == at) {
+            return &block;
+        }
+    }
+    return nullptr;
+}
+
+Icon::Block* Icon::find_block(u32 object) {
+    return const_cast<Block*>(static_cast<const Icon*>(this)->find_block(object));
 }
 
 u32 Icon::claim(u32 object) {
@@ -1047,11 +991,43 @@ u32 Icon::build_object(const icon_detail::IconFile& info) {
     if (info.has_tool_window) {
         copy_string(b, base + layout.tool_window, info.tool_window, info.tool_window_bytes);
     }
+    const u32 row = icon_png::row_bytes(info.colour.width);
+    for (u32 i = 0; i < 2; ++i) {
+        if (info.colour.mask[i] != nullptr) {
+            copy_bytes(b, base + layout.mask[i], info.colour.mask[i], row * info.colour.height);
+        }
+    }
+    const u32 image_bytes = info.colour.width * info.colour.height * 4;
+    if (info.colour.real != 0) {
+        copy_bytes(b, base + layout.argb, info.colour.argb[0], image_bytes);
+        copy_bytes(b, base + layout.argb + image_bytes, info.colour.argb[1], image_bytes);
+    }
+    if (info.keep_bytes != 0) {
+        copy_bytes(b, base + layout.keep, info.keep, info.keep_bytes);
+    }
     if (!b.ok()) {
         exec_->free_mem(base, layout.total);
         return 0;
     }
-    if (!record(base, layout.total)) {
+    Block block;
+    block.addr = base;
+    block.bytes = layout.total;
+    block.format = info.format;
+    block.frameless = info.colour.frameless;
+    block.real_images = static_cast<u8>(info.colour.real);
+    block.width = static_cast<u16>(info.colour.width);
+    block.height = static_cast<u16>(info.colour.height);
+    block.argb = layout.argb;
+    block.mask[0] = layout.mask[0];
+    block.mask[1] = layout.mask[1];
+    block.keep = layout.keep;
+    block.keep_bytes = info.keep_bytes;
+    block.render = layout.render;
+    block.select = layout.select;
+    block.image_sum =
+        image_sum(b, layout.render != 0 ? base + layout.render : 0) * 31 +
+        image_sum(b, layout.select != 0 ? base + layout.select : 0);
+    if (!record(block)) {
         exec_->free_mem(base, layout.total);
         set_io_error(ndk::ERROR_NO_FREE_STORE);
         return 0;
@@ -1084,15 +1060,37 @@ u32 Icon::load_object_body(const char* text) {
         set_io_error(ndk::ERROR_INVALID_COMPONENT_NAME);
         return 0;
     }
+    const Dos::Target target = dos_->examine(path);
+    if (target.kind == Dos::TargetKind::Missing) {
+        return 0;  // IoErr already says why
+    }
+    if (target.kind != Dos::TargetKind::File || target.size == 0) {
+        set_io_error(ndk::ERROR_OBJECT_WRONG_TYPE);
+        return 0;
+    }
+    if (target.size > kMaxInfoBytes) {
+        set_io_error(ndk::ERROR_OBJECT_TOO_LARGE);
+        return 0;
+    }
+    HostBuffer file(target.size);
+    if (file.data() == nullptr) {
+        set_io_error(ndk::ERROR_NO_FREE_STORE);
+        return 0;
+    }
     u32 got = 0;
     u32 error = 0;
-    if (!dos_->read_file(path, file_, sizeof file_, got, error)) {
+    if (!dos_->read_file(path, file.data(), target.size, got, error)) {
         return 0;
     }
     icon_detail::IconFile info;
-    if (!parse_info(file_, got, info)) {
+    u32 end = 0;
+    if (!parse_info(file.data(), got, info, end)) {
         set_io_error(ndk::ERROR_OBJECT_WRONG_TYPE);
         return 0;
+    }
+    if (end < got) {
+        info.keep = file.data() + end;
+        info.keep_bytes = got - end;
     }
     return build_object(info);
 }
@@ -1165,7 +1163,12 @@ u32 Icon::get_disk_object_new(Bus& b, u32 name) {
     } else if (target.kind == Dos::TargetKind::VolumeRoot) {
         type = kWBDisk;
     }
-    return default_object(type);
+    const u32 fallback = default_object(type);
+    Block* block = find_block(fallback);
+    if (block != nullptr) {
+        block->is_default = true;
+    }
+    return fallback;
 }
 
 u32 Icon::get_default_disk_object(u32 type) {
@@ -1174,7 +1177,12 @@ u32 Icon::get_default_disk_object(u32 type) {
         set_io_error(ndk::ERROR_OBJECT_WRONG_TYPE);
         return 0;
     }
-    return object_from_art(type, art);
+    const u32 object = object_from_art(type, art);
+    Block* block = find_block(object);
+    if (block != nullptr) {
+        block->is_default = true;
+    }
+    return object;
 }
 
 u32 Icon::ram_disk_object() { return object_from_art(kWBDisk, &kRamDisk); }
@@ -1275,6 +1283,29 @@ u32 Icon::write_object(Bus& b, const char* text, u32 disk_object, u32& error) {
         error = ndk::ERROR_REQUIRED_ARG_MISSING;
         return 0;
     }
+    HostBuffer out(kMaxInfoBytes);
+    if (out.data() == nullptr) {
+        set_io_error(ndk::ERROR_NO_FREE_STORE);
+        error = ndk::ERROR_NO_FREE_STORE;
+        return 0;
+    }
+    u32 length = 0;
+    if (!encode_object(b, disk_object, PutOptions{}, out, length, error)) {
+        return 0;
+    }
+    return dos_->replace_file(path, out.data(), length, error) ? 1 : 0;
+}
+
+bool Icon::encode_object(Bus& b, u32 disk_object, const PutOptions& options, HostBuffer& out,
+                         u32& length, u32& error) {
+    error = 0;
+    length = 0;
+    Block block;
+    const Block* found = find_block(disk_object);
+    const bool recorded = found != nullptr;
+    if (recorded) {
+        block = *found;
+    }
     const u32 gadget = disk_object + disk_object::Gadget;
     const u32 flags = b.r16(gadget + ndk::gg_Flags);
     const u32 render = b.r32(gadget + ndk::gg_GadgetRender);
@@ -1284,8 +1315,12 @@ u32 Icon::write_object(Bus& b, const char* text, u32 disk_object, u32& error) {
     const u32 tool_types = b.r32(disk_object + disk_object::ToolTypes);
     const u32 drawer = b.r32(disk_object + disk_object::DrawerData);
     const u32 tool_window = b.r32(disk_object + disk_object::ToolWindow);
+    const bool images_same =
+        recorded && render == (block.render != 0 ? disk_object + block.render : 0) &&
+        select == (block.select != 0 ? disk_object + block.select : 0) &&
+        image_sum(b, render) * 31 + image_sum(b, select) == block.image_sum;
 
-    Writer w{file_, sizeof file_};
+    Writer w{out.data(), out.size()};
     w.u16v(kMagic);
     w.u16v(kVersion);
     w.u32v(0);  // NextGadget
@@ -1319,43 +1354,51 @@ u32 Icon::write_object(Bus& b, const char* text, u32 disk_object, u32& error) {
         if (render != 0 && !write_guest_image(w, b, render)) {
             set_io_error(ndk::ERROR_OBJECT_WRONG_TYPE);
             error = ndk::ERROR_OBJECT_WRONG_TYPE;
-            return 0;
+            return false;
         }
         if ((flags & kGflgGadghImage) != 0 && select != 0 &&
             !write_guest_image(w, b, select)) {
             set_io_error(ndk::ERROR_OBJECT_WRONG_TYPE);
             error = ndk::ERROR_OBJECT_WRONG_TYPE;
-            return 0;
+            return false;
         }
         if (default_tool != 0 && !write_guest_string(w, b, default_tool)) {
             set_io_error(ndk::ERROR_OBJECT_TOO_LARGE);
             error = ndk::ERROR_OBJECT_TOO_LARGE;
-            return 0;
+            return false;
         }
         if (tool_types != 0 && !write_guest_tool_types(w, b, tool_types)) {
             set_io_error(ndk::ERROR_OBJECT_TOO_LARGE);
             error = ndk::ERROR_OBJECT_TOO_LARGE;
-            return 0;
+            return false;
         }
         if (tool_window != 0 && !write_guest_string(w, b, tool_window)) {
             set_io_error(ndk::ERROR_OBJECT_TOO_LARGE);
             error = ndk::ERROR_OBJECT_TOO_LARGE;
-            return 0;
+            return false;
         }
         if (drawer != 0 && (user_data & kDiskRevisionMask) == kDiskRevision) {
             w.u32v(b.r32(drawer + drawer::Flags));
             w.u16v(b.r16(drawer + drawer::ViewModes));
         }
     }
+    if (recorded && block.format == kFormatClassic && block.keep_bytes != 0 && images_same &&
+        !options.drop_chunky) {
+        const u8* kept = b.bytes_at(disk_object + block.keep, block.keep_bytes);
+        if (kept != nullptr) {
+            w.bytes(kept, block.keep_bytes);
+        }
+    }
     if (!b.ok()) {
-        return 0;
+        return false;
     }
     if (w.full) {
         set_io_error(ndk::ERROR_OBJECT_TOO_LARGE);
         error = ndk::ERROR_OBJECT_TOO_LARGE;
-        return 0;
+        return false;
     }
-    return dos_->replace_file(path, file_, w.pos, error) ? 1 : 0;
+    length = w.pos;
+    return true;
 }
 
 u32 Icon::delete_disk_object(Bus& b, u32 name) {
