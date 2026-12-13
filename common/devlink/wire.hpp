@@ -38,6 +38,9 @@ inline constexpr usize kMaxPlain = 16384;
 inline constexpr usize kMaxFrame = kMaxPlain + kTagBytes;
 inline constexpr usize kMaxData = kMaxPlain - 1;
 inline constexpr u32 kTransferMax = 12u << 20;
+// A floppy image for INSERT: as large as a file the monitor inserts.
+inline constexpr u32 kDiskMax = 4u << 20;
+inline constexpr u32 kDiskDrives = 4;
 inline constexpr usize kMaxPath = 255;
 inline constexpr usize kMaxArgs = 511;
 inline constexpr usize kMaxName = 31;
@@ -59,6 +62,8 @@ enum class MsgType : u8 {
     Boot = 0x50,
     Save = 0x51,
     Reboot = 0x52,
+    Insert = 0x60,
+    Eject = 0x61,
     Welcome = 0x80,
     PairNonce = 0x81,
     PairResult = 0x82,
@@ -209,7 +214,22 @@ inline bool parse_run(const u8* body, usize bytes, Run& out) {
     return true;
 }
 
-// One byte of at most max: LOG (1), SAVE (2) and REBOOT (1).
+// u8 drive (0..3), u32 bytes (1..kDiskMax): the image its SEND_DATA frames
+// bring for the floppy drive.
+inline bool parse_insert(const u8* body, usize bytes, u32& drive, u32& size) {
+    if (bytes != 5 || body[0] >= kDiskDrives) {
+        return false;
+    }
+    const u32 n = wire_detail::le32(body + 1);
+    if (n < 1 || n > kDiskMax) {
+        return false;
+    }
+    drive = body[0];
+    size = n;
+    return true;
+}
+
+// One byte of at most max: LOG (1), SAVE (2), REBOOT (1) and EJECT (3).
 inline bool parse_u8_choice(const u8* body, usize bytes, u8 max, u8& out) {
     if (bytes != 1 || body[0] > max) {
         return false;

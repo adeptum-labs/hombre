@@ -216,6 +216,46 @@ void choices_are_one_byte_in_range() {
     CHECK(!parse_u8_choice(values, 2, 2, out));
 }
 
+void insert_checks_drive_and_size() {
+    Bytes body{3};
+    put32(body, 901120);
+    u32 drive = 9;
+    u32 size = 0;
+    CHECK(parse_insert(body.data(), body.size(), drive, size));
+    CHECK_EQ(drive, 3u);
+    CHECK_EQ(size, 901120u);
+
+    body = Bytes{0};
+    put32(body, kDiskMax);
+    CHECK(parse_insert(body.data(), body.size(), drive, size));
+    CHECK_EQ(drive, 0u);
+    CHECK_EQ(size, kDiskMax);
+    CHECK(!parse_insert(body.data(), body.size() - 1, drive, size));
+    Bytes longer = body;
+    longer.push_back(0);
+    CHECK(!parse_insert(longer.data(), longer.size(), drive, size));
+
+    body = Bytes{4};
+    put32(body, 1);
+    CHECK(!parse_insert(body.data(), body.size(), drive, size));
+    body = Bytes{0};
+    put32(body, 0);
+    CHECK(!parse_insert(body.data(), body.size(), drive, size));
+    body = Bytes{0};
+    put32(body, kDiskMax + 1);
+    CHECK(!parse_insert(body.data(), body.size(), drive, size));
+}
+
+void eject_takes_drives_0_to_3() {
+    u8 out = 9;
+    const u8 drives[] = {0, 3, 4};
+    CHECK(parse_u8_choice(drives, 1, kDiskDrives - 1, out));
+    CHECK_EQ(out, 0);
+    CHECK(parse_u8_choice(drives + 1, 1, kDiskDrives - 1, out));
+    CHECK_EQ(out, 3);
+    CHECK(!parse_u8_choice(drives + 2, 1, kDiskDrives - 1, out));
+}
+
 void ping_is_four_bytes() {
     const u8 body[] = {0x78, 0x56, 0x34, 0x12, 0};
     u32 token = 0;
@@ -310,6 +350,10 @@ void limits_are_as_the_protocol_states() {
     CHECK_EQ(kMaxFrame, 16400u);
     CHECK_EQ(kMaxData, 16383u);
     CHECK_EQ(kTransferMax, 12u * 1024 * 1024);
+    CHECK_EQ(kDiskMax, 4u * 1024 * 1024);
+    CHECK_EQ(kDiskDrives, 4u);
+    CHECK_EQ(static_cast<u8>(MsgType::Insert), 0x60);
+    CHECK_EQ(static_cast<u8>(MsgType::Eject), 0x61);
 }
 
 }
@@ -320,6 +364,8 @@ int main() {
     send_begin_checks_kind_size_and_path();
     run_checks_path_and_args();
     choices_are_one_byte_in_range();
+    insert_checks_drive_and_size();
+    eject_takes_drives_0_to_3();
     ping_is_four_bytes();
     welcome_matches_the_vector();
     replies_have_their_layouts();
