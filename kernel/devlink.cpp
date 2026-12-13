@@ -66,6 +66,13 @@
 
 namespace hombre {
 
+#ifdef HOMBRE_DEVLINK_BALLAST
+// Makes this kernel 4 MiB larger in memory than the plain one, so a check
+// can start a kernel over the link that does not fit where the running one
+// lies.
+[[gnu::used, gnu::retain]] alignas(4096) u8 devlink_ballast[4u << 20];
+#endif
+
 namespace {
 
 using devlink::CloseReason;
@@ -1049,6 +1056,24 @@ bool reboot_request(const u8* body, usize bytes) {
     return true;
 }
 
+// BOOT: checks in devlink_poll_normal that a warm restart can start the
+// received kernel, then answers and restarts into it once the answer has
+// left. Nothing is written to the boot stick.
+bool boot_request(usize bytes) {
+    if (bytes != 0) {
+        return false;
+    }
+    if (transfer_busy()) {
+        return send_failed(MsgType::Boot, "busy");
+    }
+    if (!received_) {
+        return send_failed(MsgType::Boot, "no kernel received");
+    }
+    post_normal(NormalKind::CheckBoot, transfer_, transfer_phys_, received_bytes_,
+                received_crc_);
+    return true;
+}
+
 // A request from a paired PC, after the session checked the frame; false
 // closes the connection. PING never comes here: the session answers it.
 bool handle_request(MsgType type, const u8* body, usize bytes) {
@@ -1071,6 +1096,8 @@ bool handle_request(MsgType type, const u8* body, usize bytes) {
         return save_request(body, bytes);
     case MsgType::Reboot:
         return reboot_request(body, bytes);
+    case MsgType::Boot:
+        return boot_request(bytes);
     default:
         return false;
     }
@@ -1591,7 +1618,7 @@ void run_normal() {
         boot_store_clear_slot(error);
         break;
     case NormalKind::CheckBoot:
-        error = "not ready";
+        error = warm_boot_check_into(normal_phys_, normal_bytes_);
         break;
     }
     if (!finished) {
@@ -1865,7 +1892,11 @@ void devlink_restart_tick() {
     if (wanted == kRestartWarm) {
         serial::write_line_from_interrupt("devlink: restart");
         warm_boot_restart(&machine_reset_now);
+    } else if (wanted == kRestartInto) {
+        serial::write_line_from_interrupt("devlink: restart into the received kernel");
+        warm_boot_restart_into(&machine_reset_now);
     }
+    // A restart that could not be made resets the machine instead.
     machine_reset_now();
 }
 

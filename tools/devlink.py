@@ -35,6 +35,7 @@ import socket
 import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -104,6 +105,11 @@ DISK_SECONDS = 30
 # MiB of it.
 KERNEL_CHECK_SECONDS = 60
 SAVE_SECONDS = 180
+# How long a kernel started over the link may take to answer, and how often
+# the tool tries; the link refuses a connection that follows the last one
+# too closely.
+BOOT_SECONDS = 90
+BOOT_RETRY_SECONDS = 2.0
 # How long the tool waits before asking again while dos has not started.
 RETRY_SECONDS = 1.0
 # While waiting: how often the tool looks for Ctrl+C, and how long silence
@@ -268,6 +274,8 @@ class Link:
         self.rx = b""
         self.send_cipher = self.recv_cipher = None
         self.remote_static = self.h = None
+        # (mode, version, kernel bytes, kernel CRC, name), once open_link read it.
+        self.welcome = None
         # Called between reads while waiting, at least every WAIT_SLICE seconds.
         self.poll = None
 
@@ -567,7 +575,8 @@ def open_link(args, config):
         first = link.recv()
         if first[0] == REFUSED:
             raise ToolError("Hombre does not know this PC: run pair again.", EXIT_FAILED)
-        if parse_welcome(first)[0] != 0:
+        link.welcome = parse_welcome(first)
+        if link.welcome[0] != 0:
             raise ToolError("Hombre is pairing, not ready.", EXIT_PROTOCOL)
         return link
     except ToolError:
@@ -788,6 +797,37 @@ def reboot(link, reset, timeout):
         raise LinkClosed("an unexpected answer to REBOOT")
 
 
+def start_kernel(link):
+    """BOOT: Hombre answers, then restarts into the kernel it was sent."""
+    reply = request(link, bytes([BOOT]), {DONE}, BOOT, KERNEL_CHECK_SECONDS)
+    if parse_done(reply) != (BOOT, 0):
+        raise LinkClosed("an unexpected answer to BOOT")
+
+
+def running_kernel(args, config, seconds):
+    """The CRC of the kernel Hombre runs once it answers again.
+
+    The first try waits, so the kernel that was told to restart has gone.
+    Early in a boot the CRC is not worked out yet and reads 0.
+    """
+    deadline = time.monotonic() + seconds
+    why = "it did not answer"
+    while True:
+        time.sleep(BOOT_RETRY_SECONDS)
+        try:
+            link = open_link(args, config)
+        except ToolError as error:
+            why = str(error)
+        else:
+            crc = link.welcome[3]
+            link.close()
+            if crc != 0:
+                return crc
+        if time.monotonic() >= deadline:
+            raise ToolError("Hombre did not come back within %d s: %s" %
+                            (seconds, why.rstrip(".")), EXIT_CONNECT)
+
+
 def write_output(data):
     """Writes program output as text, with 0x9B as the ESC [ sequence."""
     sys.stdout.write(data.replace(b"\x9b", b"\x1b[").decode("latin-1"))
@@ -967,6 +1007,34 @@ def cmd_save(args, config):
             print("Saved the running kernel to HOMBRE.KRN, %d bytes." % written)
         return EXIT_OK
     return with_link(args, config, action)
+
+
+def cmd_boot(args, config):
+    try:
+        data = kernel_image(args.kernel)
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        send_kernel(link, data, args.timeout)
+        start_kernel(link)
+        return EXIT_OK
+    code = with_link(args, config, action)
+    if code != EXIT_OK:
+        return code
+    print("Starting the new kernel.")
+    try:
+        crc = running_kernel(args, config, BOOT_SECONDS)
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+    if crc != zlib.crc32(data):
+        print("Hombre came back with another kernel (the restart failed and it reset).",
+              file=sys.stderr)
+        return EXIT_FAILED
+    print("Running the new kernel.")
+    return EXIT_OK
 
 
 def cmd_reboot(args, config):
@@ -1160,6 +1228,14 @@ def main(argv=None):
                     "next boot on. With --clear, HOMBRE.KRN is cleared and the loaders "
                     "start KERNEL.ELF again.")
     save.add_argument("--clear", action="store_true", help="clear HOMBRE.KRN instead")
+    boot = commands.add_parser(
+        "boot", help="start a kernel on Hombre without writing it",
+        description="Sends a kernel, which Hombre checks as a loader would, and "
+                    "restarts into it, keeping the disks in the floppy drives. Nothing "
+                    "is written to the boot stick: the next reset starts the kernel "
+                    "there again, unless save keeps this one. Waits until Hombre "
+                    "answers again and says whether it runs the new kernel.")
+    boot.add_argument("kernel", metavar="KERNEL.ELF")
     reboot_command = commands.add_parser(
         "reboot", help="restart Hombre",
         description="Restarts Hombre as the monitor's Reboot does, keeping the floppy "
@@ -1173,7 +1249,7 @@ def main(argv=None):
         return {"pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
                 "run": cmd_run, "insert": cmd_insert, "eject": cmd_eject,
                 "log": cmd_log, "install": cmd_install, "save": cmd_save,
-                "reboot": cmd_reboot}[args.command](args, config)
+                "reboot": cmd_reboot, "boot": cmd_boot}[args.command](args, config)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130

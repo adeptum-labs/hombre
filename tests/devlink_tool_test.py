@@ -856,6 +856,66 @@ class KernelTest(ScriptedTest):
             devlink.reboot(link, True, 5)
         self.assertEqual(str(raised.exception), "busy")
 
+    def test_boot_sends_the_kernel_then_starts_it(self):
+        data = self.kernel()
+        answer, _ = self.hombre_taking_kernels(lambda n: done(devlink.SEND_DATA, n),
+                                               lambda what, n: done(devlink.SAVE, n))
+
+        def answer_boot(plain):
+            if plain[0] == devlink.BOOT:
+                return [done(devlink.BOOT, 0)]
+            return answer(plain)
+
+        link, hombre = self.connect(answer_boot)
+        devlink.send_kernel(link, data, 5)
+        devlink.start_kernel(link)
+        self.assertEqual(hombre.received[-1], bytes([devlink.BOOT]))
+        self.assertNotIn(devlink.SAVE, [m[0] for m in hombre.received])
+
+    def test_a_kernel_that_cannot_start_says_why(self):
+        link, _ = self.connect(lambda plain: [failed(
+            devlink.BOOT, b"a disk image lies where the new kernel goes; eject DF0: first")])
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.start_kernel(link)
+        self.assertIn("eject DF0: first", str(raised.exception))
+
+    def test_boot_waits_for_the_kernel_to_answer(self):
+        saved = devlink.BOOT_RETRY_SECONDS, devlink.open_link
+        devlink.BOOT_RETRY_SECONDS = 0.0
+
+        def restore():
+            devlink.BOOT_RETRY_SECONDS, devlink.open_link = saved
+        self.addCleanup(restore)
+
+        class Answered:
+            def __init__(self, crc):
+                self.welcome = (0, 1, 1000, crc, "hombre")
+
+            def close(self):
+                pass
+
+        tries = []
+
+        def open_link(args, config):
+            tries.append(1)
+            if len(tries) < 3:
+                raise devlink.ToolError("Connection refused", devlink.EXIT_CONNECT)
+            return Answered(0 if len(tries) == 3 else 0x1234ABCD)
+
+        devlink.open_link = open_link
+        self.assertEqual(devlink.running_kernel(None, None, 5), 0x1234ABCD)
+        self.assertEqual(len(tries), 4)
+
+        def never(args, config):
+            raise devlink.ToolError("Connection refused.", devlink.EXIT_CONNECT)
+
+        devlink.open_link = never
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.running_kernel(None, None, 0)
+        self.assertEqual(str(raised.exception),
+                         "Hombre did not come back within 0 s: Connection refused")
+        self.assertEqual(raised.exception.code, devlink.EXIT_CONNECT)
+
     def test_kernels_are_checked_before_sending(self):
         not_elf = self.folder / "kernel.bin"
         not_elf.write_bytes(b"MZ" + bytes(100))
