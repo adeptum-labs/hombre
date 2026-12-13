@@ -277,7 +277,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4 5
 
-.PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-smp \
+.PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-warm \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bsdsocket check-vram check-workbench \
         check-wbpattern \
@@ -882,6 +882,35 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "halting"
 	$(BOOT_CHECK) --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
 	$(MAKE) --no-print-directory check-onecore
+	$(MAKE) --no-print-directory check-sad-log
+
+# The boot log at the sad disk: Shift shows it (its dark blue), Shift again
+# takes it away and the sad disk (its blue) is drawn on a cleared screen.
+# F12 opens the monitor over the log and over the sad disk, and the log
+# comes back when the window closes. On the PS/2 keyboard and on a USB one.
+SAD_LOG_SHOTS := $(BUILD)/sad-log
+SAD_LOG_KEYS := $(MONITOR_STEP);sendkey shift;$(MONITOR_STEP);$(MONITOR_STEP); \
+    screendump $(SAD_LOG_SHOTS)-1.ppm;sendkey shift;$(MONITOR_STEP);$(MONITOR_STEP); \
+    screendump $(SAD_LOG_SHOTS)-2.ppm;sendkey shift;$(MONITOR_STEP); \
+    sendkey f12;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP); \
+    $(MONITOR_STEP);screendump $(SAD_LOG_SHOTS)-4.ppm;sendkey shift;$(MONITOR_STEP); \
+    $(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)
+SAD_LOG_ORDER := "boot log: hidden" "monitor: open" "monitor: closed by F12" \
+    "boot log: hidden" "monitor: open"
+
+check-sad-log: image
+	for keyboard in "" --usb-kbd; do \
+	    rm -f $(SAD_LOG_SHOTS)-*.ppm && \
+	    $(BOOT_CHECK) --no-disk $$keyboard \
+	        --hmp-after "disk: DF0: waiting for another disk" "$(subst ; ,;,$(SAD_LOG_KEYS))" \
+	        --absent "panic:" --after "disk: DF0: waiting for another disk" \
+	        $(SAD_LOG_ORDER) && \
+	    bash tools/log_order.sh build/serial.log $(SAD_LOG_ORDER) && \
+	    python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-1.ppm 000040 E0E0FF && \
+	    python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-2.ppm 3464BE && \
+	    ! python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-2.ppm 000040 > /dev/null && \
+	    python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-4.ppm 000040 E0E0FF || exit 1; \
+	done
 
 # The guest's window onto the Bochs adapter's video memory, asked for through
 # fw_cfg: the boot finds it, writes through it, and starts the system as

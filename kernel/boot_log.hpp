@@ -187,9 +187,18 @@ bool shown();
 void stop_drawing();
 
 // Whether a keyboard report turns the log on: a Shift that goes down while
-// the kernel boots. `report` is a HID boot keyboard report, as the USB and
-// PS/2 drivers hand it on.
+// the kernel boots. At a sad disk Shift turns it off again. `report` is a
+// HID boot keyboard report, as the USB and PS/2 drivers hand it on.
 void key_report(const u8 report[8]);
+
+// For the sad disk: clears the screen the log was on once Shift has turned
+// it off. False while the log is still on screen: the sad disk then leaves
+// it alone.
+bool make_way();
+
+// Keeps the log on screen for good, as a panic leaves it: Shift no longer
+// turns it off.
+void hold();
 
 // Called after the hardware report and again before a program takes the
 // machine, so a log that Shift showed can be photographed: waits for one
@@ -203,8 +212,11 @@ void wait_after_hardware_report();
 bool wait_key(u64 timeout_us);
 
 // Lets Shift show the log again for a sad disk, which can follow the Amiga
-// display.
+// display, and turn it off again there.
 void sad_disk_ready();
+
+// The boot goes on from the sad disk: Shift only shows the log again.
+void sad_disk_left();
 
 // Pumps the keyboard queues while the boot waits with nothing else to do, so
 // a Shift still reaches key_report.

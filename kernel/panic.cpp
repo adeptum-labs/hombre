@@ -102,7 +102,9 @@ void panic_begin() {
 [[noreturn]] void panic() {
     panic_begin();
     // The other CPUs are stopped and the port taken over: the ring can be
-    // replayed without a lock, and the lines below mirror into it.
+    // replayed without a lock, and the lines below mirror into it. Shift
+    // does not take it away again.
+    boot_log::hold();
     boot_log::show();
     serial::write("panic: cpu ");
     serial::write_dec(this_cpu().cpu_id);

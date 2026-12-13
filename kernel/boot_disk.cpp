@@ -708,12 +708,20 @@ void sad_disk_wait_frame() {
 void sad_disk_frame(Framebuffer& fb, u32 frame) {
     boot_monitor::poll();
     boot_log::poll_input();
-    if (!boot_monitor::covered() && !boot_log::shown()) {
-        SadDisk(frame).paint(fb);
-        // Shift may have shown the log while this frame was painted.
-        if (boot_log::shown()) {
-            boot_log::show();
-        }
+    if (boot_monitor::covered()) {
+        return;
+    }
+    if (boot_log::shown()) {
+        return;
+    }
+    // Shift may have turned the log off: its screen is cleared first.
+    if (!boot_log::make_way()) {
+        return;
+    }
+    SadDisk(frame).paint(fb);
+    // Shift may have shown the log while this frame was painted.
+    if (boot_log::shown()) {
+        boot_log::show();
     }
 }
 
@@ -804,6 +812,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
             if (devlink_system_wanted()) {
                 serial::write("disk: DF0: none, starting for the dev link\n");
                 boot_monitor::stop();
+                boot_log::sad_disk_left();
                 return BootDiskVerdict{BootDiskKind::NotBootable, FsError::NotDos};
             }
             continue;
@@ -819,6 +828,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
             continue;
         }
         boot_monitor::stop();
+        boot_log::sad_disk_left();
         return verdict;
     }
 }

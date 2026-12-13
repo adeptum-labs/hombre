@@ -25,6 +25,7 @@
 
 #include "../common/keymap_se.hpp"
 #include "../common/serial.hpp"
+#include "apic.hpp"
 #include "clock.hpp"
 #include "nap.hpp"
 #include "splash.hpp"
@@ -46,6 +47,10 @@ constinit bool drawing = false;
 constinit bool accept_shift = true;
 constinit bool wait_for_key = false;
 constinit u8 last_shift = 0;
+// At a sad disk Shift turns the log off as well as on.
+constinit bool toggles = false;
+// Shift turned the log off; the sad disk clears it away.
+constinit bool hidden = false;
 // Held only for the brief look a character takes, and never waited for: a
 // CPU that finds it taken drops the character from the screen instead.
 constinit u32 painting = 0;
@@ -145,7 +150,10 @@ void show() {
 void stop_drawing() {
     __atomic_store_n(&drawing, false, __ATOMIC_RELEASE);
     __atomic_store_n(&accept_shift, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&toggles, false, __ATOMIC_RELEASE);
 }
+
+void hold() { __atomic_store_n(&toggles, false, __ATOMIC_RELEASE); }
 
 void key_report(const u8 report[8]) {
     constexpr u8 kShift = static_cast<u8>(kModLShift | kModRShift);
@@ -155,8 +163,41 @@ void key_report(const u8 report[8]) {
         !__atomic_load_n(&screen_ready, __ATOMIC_ACQUIRE)) {
         return;
     }
+    if (__atomic_load_n(&toggles, __ATOMIC_ACQUIRE) && shown()) {
+        // New lines stop at once; the sad disk clears the rest away.
+        __atomic_store_n(&drawing, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&wait_for_key, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&hidden, true, __ATOMIC_RELEASE);
+        return;
+    }
     __atomic_store_n(&wait_for_key, true, __ATOMIC_RELEASE);
     show();
+}
+
+bool make_way() {
+    if (shown()) {
+        return false;
+    }
+    if (!__atomic_load_n(&hidden, __ATOMIC_ACQUIRE)) {
+        return true;
+    }
+    // key_report runs from the timer interrupt of this CPU, which may show
+    // the log again meanwhile: it waits for the screen cleared here.
+    const u64 flags = irq_save();
+    // Another CPU that was drawing a line when Shift came gets a frame to
+    // finish it.
+    const bool clear = !shown() && __atomic_exchange_n(&painting, 1u, __ATOMIC_ACQUIRE) == 0;
+    if (clear) {
+        screen.fill(0x000000);
+        Framebuffer::flush();
+        __atomic_store_n(&hidden, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&painting, 0u, __ATOMIC_RELEASE);
+    }
+    irq_restore(flags);
+    if (clear) {
+        serial::write("boot log: hidden\n");
+    }
+    return clear;
 }
 
 void wait_after_hardware_report() {
@@ -204,7 +245,12 @@ bool wait_key(u64 timeout_us) {
     }
 }
 
-void sad_disk_ready() { __atomic_store_n(&accept_shift, true, __ATOMIC_RELEASE); }
+void sad_disk_ready() {
+    __atomic_store_n(&toggles, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&accept_shift, true, __ATOMIC_RELEASE);
+}
+
+void sad_disk_left() { __atomic_store_n(&toggles, false, __ATOMIC_RELEASE); }
 
 void poll_input() {
     if (usb_keyboard_status() != UsbStatus::Ready) {
