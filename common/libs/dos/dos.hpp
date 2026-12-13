@@ -194,14 +194,15 @@ public:
 
     // Makes dos.library over the volumes in the drives, which must stay
     // mounted, with its structures and the shell Process, registers the
-    // Process as exec's task and dos as exec's segment loader. One drive
-    // must boot: the default assigns point into the boot volume, which is
-    // the drive with a disk of the highest boot priority, the lowest drive
-    // among equals. DF0: counts as priority 5, a hard disk partition only
-    // when it is bootable, with its own priority; DF1: to DF3: never boot
-    // and may be empty. exec must be initialised. The boot console's output
-    // goes to out with ctx; out may be null. False if no drive boots or exec
-    // runs out of memory or native ids.
+    // Process as exec's task and dos as exec's segment loader. The default
+    // assigns point into the boot volume, which is the drive with a disk of
+    // the highest boot priority, the lowest drive among equals. DF0: counts
+    // as priority 5, a hard disk partition only when it is bootable, with
+    // its own priority; DF1: to DF3: never boot and may be empty. When no
+    // drive boots, DF0: is the boot drive though empty: there are no
+    // default assigns, and the shell Process starts in RAM:. exec must be
+    // initialised. The boot console's output goes to out with ctx; out may
+    // be null. False if exec runs out of memory or native ids.
     // helper: sets Hombre up
     bool init(m68k::Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, void* ctx);
 

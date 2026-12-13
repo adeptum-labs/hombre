@@ -103,7 +103,7 @@ constinit char wifi_lines[kWifiLines][kWifiLineBytes]{};
 constinit u32 wifi_line_next = 0;
 constinit u32 wifi_line_count = 0;
 
-// Settings in force that the boot stick does not hold yet, handed from the
+// Settings in force that the boot volume does not hold yet, handed from the
 // tick to the disk poll, which may run on another CPU. The count is odd while
 // the tick writes, so a reader that sees it odd or changed tries again later.
 // A network handed over stays until a save of it ends, and the tick then
@@ -117,12 +117,12 @@ struct Unsaved {
 constinit u32 unsaved_seq = 0;
 constinit Unsaved unsaved{};
 constinit u32 saved_seq = 0;
-// The settings the boot stick held, kept for an interface without a card.
+// The settings the boot volume held, kept for an interface without a card.
 constinit net::NetSettings loaded{};
 // The file's text as read, so that lines this kernel does not know are kept.
 constinit settings::Text stored_text{};
 
-// The log is to be saved to the boot stick: set by the tick, taken by the
+// The log is to be saved to the boot volume: set by the tick, taken by the
 // disk poll.
 constinit bool log_save_wanted = false;
 
@@ -392,7 +392,7 @@ bool starts_with(const char* line, u32 length, const char* prefix) {
     return true;
 }
 
-// Without the boot stick no log can be saved, so the lines that say why are
+// Without the boot volume no log can be saved, so the lines that say why are
 // printed again, last, and left on the screen to be photographed.
 void show_stick_problem(const BootInfo& info) {
     const u32 bytes = boot_log::copy_newest(trace_log, sizeof trace_log);
@@ -419,7 +419,7 @@ void show_stick_problem(const BootInfo& info) {
 }
 #endif
 
-// The 4965's firmware from the boot stick, once the stick is open. Without
+// The 4965's firmware from the boot volume, once it is open. Without
 // it the radio stays NoFirmware.
 void load_wifi_firmware([[maybe_unused]] const BootInfo& info, PhysAllocator& pages) {
     if (!iwn_card.attached()) {
@@ -428,7 +428,7 @@ void load_wifi_firmware([[maybe_unused]] const BootInfo& info, PhysAllocator& pa
     u64 phys = 0;
     u32 bytes = 0;
     if (!boot_store_read_file(kFirmwarePath, pages, kFirmwareMostBytes, phys, bytes)) {
-        serial::write("iwn: no firmware/iwlwifi-4965-2.ucode on the boot stick\n");
+        serial::write("iwn: no firmware/iwlwifi-4965-2.ucode on the boot volume\n");
 #ifdef HOMBRE_IWN_TRACE
         show_stick_problem(info);
 #endif
@@ -596,7 +596,7 @@ void save_network_settings() {
         crypto::secure_zero(&copy, sizeof copy);
         return;
     }
-    if (boot_store_state() == BootStoreState::Stick &&
+    if (boot_store_state() == BootStoreState::Volume &&
         net::store_settings(copy.settings, stored_text) &&
         (!copy.has_network || net::store_wifi_network(copy.network, stored_text))) {
         boot_store_save(stored_text);
@@ -637,7 +637,7 @@ bool net_quiesce() {
 
 void net_snapshot(MonitorNetwork& out) {
     out = published;
-    out.saved_on_stick = boot_store_state() == BootStoreState::Stick;
+    out.saved_on_boot_volume = boot_store_state() == BootStoreState::Volume;
     out.save_failures = boot_store_failures();
     devlink_snapshot(out.devlink);
 }

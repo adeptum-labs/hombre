@@ -77,19 +77,22 @@ bool DosOps::drive_of_volume(const Dos& d, const char* name, u32 len, u8& vol) {
     return false;
 }
 
-// The drive the system boots from, Dos::kMaxDrives when none can: of the
-// drives with a disk, DF0: and the bootable hard disk partitions, the
-// highest boot priority, the lowest drive among equals.
+// The drive the system boots from: of the drives with a disk, DF0: and
+// the bootable hard disk partitions, the highest boot priority, the
+// lowest drive among equals. With none of them DF0: stays the boot
+// drive, empty, as an Amiga's is when its disk is taken out.
 u32 DosOps::pick_boot_volume(const Dos& d) {
-    u32 boot = Dos::kMaxDrives;
+    u32 boot = Dos::kVolDf0;
+    bool found = false;
     i32 best = 0;
     for (u8 i = 0; i < Dos::kMaxDrives; ++i) {
         const Dos::Drive& drive = d.drives_[i];
         const bool boots = i == Dos::kVolDf0 || (i >= kFloppyDrives && drive.info.bootable);
         const i32 priority = i == Dos::kVolDf0 ? kFloppyBootPriority : drive.info.boot_pri;
-        if (drive.has_disk && boots && (boot == Dos::kMaxDrives || priority > best)) {
+        if (drive.has_disk && boots && (!found || priority > best)) {
             boot = i;
             best = priority;
+            found = true;
         }
     }
     return boot;

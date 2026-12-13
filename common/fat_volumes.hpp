@@ -182,6 +182,113 @@ inline bool fat_volume_index(const char* name, u32& index) {
     return true;
 }
 
+// A stretch of a disk, from sector `first` up to but not including `end`,
+// both counted in 512 byte sectors. Read and written through it, the disk
+// gives nothing outside the stretch and takes no write there, so a volume
+// whose boot sector says more than its partition holds still cannot reach
+// what lies beside it.
+struct DiskStretch {
+    DiskRead read = nullptr;
+    DiskWrite write = nullptr;
+    void* ctx = nullptr;
+    u64 first = 0;
+    u64 end = 0;
+};
+
+inline bool disk_stretch_read(void* ctx, u64 sector, u8* out) {
+    const DiskStretch& stretch = *static_cast<const DiskStretch*>(ctx);
+    return stretch.read != nullptr && sector >= stretch.first && sector < stretch.end &&
+           stretch.read(stretch.ctx, sector, out);
+}
+
+inline bool disk_stretch_write(void* ctx, u64 sector, const u8* data) {
+    const DiskStretch& stretch = *static_cast<const DiskStretch*>(ctx);
+    return stretch.write != nullptr && sector >= stretch.first && sector < stretch.end &&
+           stretch.write(stretch.ctx, sector, data);
+}
+
+// The window of a disk of lba_bytes sectors that reaches only the stretch,
+// which must outlive it. It has a write only when `writable` and the
+// stretch has one.
+inline FatDiskWindow fat_stretch_window(DiskStretch& stretch, u32 lba_bytes, bool writable) {
+    FatDiskWindow window{&disk_stretch_read, &stretch, stretch.end, lba_bytes};
+    if (writable && stretch.write != nullptr) {
+        window.write = &disk_stretch_write;
+    }
+    return window;
+}
+
+// Sectors of a disk, counted in 512 byte sectors: `count` from `first`.
+struct SectorRange {
+    u64 first = 0;
+    u64 count = 0;
+};
+
+inline bool sector_ranges_overlap(const SectorRange& a, const SectorRange& b) {
+    return a.count != 0 && b.count != 0 && a.first < b.first + b.count &&
+           b.first < a.first + a.count;
+}
+
+// Why a FAT volume on a disk that may hold other systems is not to be
+// written, or Ok.
+enum class FatVolumeFit : u8 {
+    Ok,
+    NotMounted,       // the reader is not mounted on the volume
+    MirroringOff,     // FAT32 keeps one FAT active, which a writer may not follow
+    PastPartition,    // the FATs or the data area end past the partition
+    FsInfoMisplaced,  // the FSInfo sector is not among the reserved sectors
+    Overlaps,         // the partition shares sectors with another one in use
+    OthersUnknown,    // the disk's other partitions could not all be read
+};
+
+inline const char* to_string(FatVolumeFit fit) {
+    switch (fit) {
+    case FatVolumeFit::Ok: return "ok";
+    case FatVolumeFit::NotMounted: return "it does not mount";
+    case FatVolumeFit::MirroringOff: return "its FATs are not mirrored";
+    case FatVolumeFit::PastPartition: return "it reaches past its partition";
+    case FatVolumeFit::FsInfoMisplaced: return "its FSInfo sector is misplaced";
+    case FatVolumeFit::Overlaps: return "its partition overlaps another";
+    case FatVolumeFit::OthersUnknown: return "its disk's other partitions are unknown";
+    }
+    return "unknown";
+}
+
+// Checks that every sector a FatWriter on the volume, which reader has
+// mounted, may write lies inside the volume's partition and that the
+// partition shares no sector with any of the `count` ranges in `others`,
+// such as the Amiga partitions of the same disk.
+inline FatVolumeFit fat_volume_fit(const Fat32Reader& reader, const FatVolume& volume,
+                                   const SectorRange* others, u32 count) {
+    const FatGeometry geometry = reader.geometry();
+    if (geometry.cluster_count == 0 || geometry.sector_bytes < 512 ||
+        geometry.sector_bytes % 512 != 0) {
+        return FatVolumeFit::NotMounted;
+    }
+    const u64 scale = geometry.sector_bytes / 512;
+    if (geometry.partition_lba * scale != volume.start_lba) {
+        return FatVolumeFit::NotMounted;
+    }
+    if (geometry.one_fat_active) {
+        return FatVolumeFit::MirroringOff;
+    }
+    const u64 used = u64{geometry.data_start} +
+                     u64{geometry.cluster_count} * geometry.sectors_per_cluster;
+    if (used * scale > volume.sectors) {
+        return FatVolumeFit::PastPartition;
+    }
+    if (geometry.fsinfo_sector != 0 && geometry.fsinfo_sector >= geometry.fat_start) {
+        return FatVolumeFit::FsInfoMisplaced;
+    }
+    const SectorRange own{volume.start_lba, volume.sectors};
+    for (u32 i = 0; i < count; ++i) {
+        if (sector_ranges_overlap(own, others[i])) {
+            return FatVolumeFit::Overlaps;
+        }
+    }
+    return FatVolumeFit::Ok;
+}
+
 // How many of count serials equal wanted, and in first the index of the
 // first of them.
 inline u32 fat_serial_matches(const u32* serials, u32 count, u32 wanted, u32& first) {

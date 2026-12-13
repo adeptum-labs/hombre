@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/block_cache.hpp"
+#include "../common/fat_volumes.hpp"
 
 namespace hombre {
 
@@ -37,6 +38,16 @@ struct Disk {
     u32 lba_bytes;
     bool read_only;
     const char* kind;
+};
+
+// A FAT volume of a disk found at boot, with what it takes to write to it:
+// the disk's cache, which every reader and writer of the disk goes through,
+// and a window that has no write function when the volume may not be
+// written.
+struct BootVolume {
+    BlockCache* cache = nullptr;
+    FatDiskWindow window{};
+    FatVolume volume{};
 };
 
 }

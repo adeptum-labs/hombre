@@ -62,4 +62,23 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
 // reader of the disk goes through, or null when it has none.
 BlockCache* hard_disk_cache(u32 n);
 
+// The first FAT volume hard_disks_with_serial found, and whether it may be
+// written.
+struct HardBootVolume {
+    BootVolume boot{};
+    // Its disk's number, as in the "hdN:" lines.
+    u32 disk = 0;
+    // Why the volume may not be written, Ok when it may.
+    FatVolumeFit fit = FatVolumeFit::NotMounted;
+    bool read_only = false;
+};
+
+// Counts the FAT volumes whose boot sector carries `serial` on the disks
+// hard_disks_mount mounted, USB sticks left out, and fills out with the
+// first. Its window reaches only the volume's partition, through the disk's
+// cache, and has a write only when the disk can be written and the volume
+// fits its partition without touching an Amiga partition or scsi.device
+// unit of the disk. Reads the disks.
+u32 hard_disks_with_serial(u32 serial, HardBootVolume& out);
+
 }

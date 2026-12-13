@@ -27,6 +27,7 @@
 #include "boot_monitor.hpp"
 #include "bochs_vga.hpp"
 #include "clock.hpp"
+#include "devlink.hpp"
 #include "ahci.hpp"
 #include "disk.hpp"
 #include "ehci.hpp"
@@ -766,8 +767,10 @@ void wait_for_df0_medium(PhysAllocator& phys_pages, MmioMapper& mmio, PciAddress
 
 // Waits at the sad disk until DF0: holds a volume or a boot block disk, from
 // a new medium or from the monitor, and returns it mounted: a volume in
-// drive_volumes[0], a boot block disk in drive_images[0]. The monitor's
-// window holds the boot back until it is closed.
+// drive_volumes[0], a boot block disk in drive_images[0]. A paired PC that
+// asks the dev link for dos work ends the wait too, with NotBootable: the
+// system then starts without a disk. The monitor's window holds either
+// back until it is closed.
 BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_pages,
                                       MmioMapper& mmio, const bool* present,
                                       const PciAddress* addresses, Drives& drives) {
@@ -794,7 +797,15 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
         if (frame % kFramesPerPoll == 0) {
             wait_for_df0_medium(phys_pages, mmio, addresses[0], watching, signature);
         }
-        if (drive_images[0].data == nullptr || boot_monitor::covered()) {
+        if (boot_monitor::covered()) {
+            continue;
+        }
+        if (drive_images[0].data == nullptr) {
+            if (devlink_system_wanted()) {
+                serial::write("disk: DF0: none, starting for the dev link\n");
+                boot_monitor::stop();
+                return BootDiskVerdict{BootDiskKind::NotBootable, FsError::NotDos};
+            }
             continue;
         }
         const BootDiskVerdict verdict = mount_disk(drive_images[0], "", drive_volumes[0]);
@@ -1182,6 +1193,9 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     if (!df0 && boot_block && !hard_boot_wins) {
         boot_boot_block(info, phys_pages, mmio, drives, present);
     }
+    // Started for the dev link with nothing to boot from: dos has RAM:
+    // alone, and no command runs from a disk.
+    bool diskless = false;
     if (!df0 && hard_boot_wins) {
         drives.not_dos[0] = boot_loaded && drive_disk(verdict) == DriveDisk::NotDos;
         if (boot_loaded) {
@@ -1195,17 +1209,19 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         if (waited.kind == BootDiskKind::BootBlock) {
             boot_boot_block(info, phys_pages, mmio, drives, present);
         }
+        diskless = waited.kind == BootDiskKind::NotBootable;
         // The disk the system now starts from names the theme, unless the
         // user picked one at the sad disk.
-        if (!boot_monitor::theme_picked() && read_theme_file(drive_volumes[0], theme)) {
+        if (!diskless && !boot_monitor::theme_picked() &&
+            read_theme_file(drive_volumes[0], theme)) {
             chrome::set_theme(theme);
             monitor_set_theme(theme);
         }
-        if (!volume_carried && read_volume_file(drive_volumes[0], saved)) {
+        if (!diskless && !volume_carried && read_volume_file(drive_volumes[0], saved)) {
             set_master_volume(saved);
             log_master_volume("saved");
         }
-        df0 = true;
+        df0 = !diskless;
     }
     splash_progress(6, kSplashKernelSteps);
     if (df0) {
@@ -1231,7 +1247,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     bochs_vga_init(mmio);
     gfx_select::select(g80::g80_display_probe(info));
     boot_log::wait_after_hardware_report();
-    m68k_run_command(info, phys_pages, drives, "C:Version", "");
+    m68k_run_command(info, phys_pages, drives, diskless ? "" : "C:Version", "");
 }
 
 void boot_disk_halt(const BootInfo& info) {

@@ -434,7 +434,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     now_ticks_ = nullptr;
     deferred_.clear();
     const u32 boot = DosOps::pick_boot_volume(*this);
-    if (m.jit == nullptr || m.mem.base == nullptr || boot == kMaxDrives) {
+    if (m.jit == nullptr || m.mem.base == nullptr) {
         return false;
     }
     boot_vol_ = static_cast<u8>(boot);
@@ -714,6 +714,14 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     }
     exec.set_reply_handler(notify_reply_port_, DosOps::notify_reply, this);
     exec.add_program_keeper(DosOps::keep_notify_requests, this);
+    // Without a boot disk the boot shell starts in RAM:, the one volume
+    // there is; the processes it starts are there too.
+    if (!drives_[boot_vol_].has_disk) {
+        u32 error = 0;
+        if (!change_dir_body("RAM:", error, 0)) {
+            LogLine().text("dos: no boot disk, and RAM: cannot be the current directory").send();
+        }
+    }
     return true;
 }
 

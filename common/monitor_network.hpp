@@ -522,7 +522,7 @@ inline void NetworkPage::add_wifi_status(MonitorView& view,
         text.add("No WiFi card found.");
         break;
     case net::wifi::WifiState::NoFirmware:
-        text.add("No WiFi firmware on the boot stick.");
+        text.add("No WiFi firmware on the boot medium.");
         break;
     case net::wifi::WifiState::SwitchedOff:
         text.add("The radio is off: turn on the WiFi switch.");
@@ -731,9 +731,9 @@ inline void NetworkPage::add_main(MonitorView& view, const MonitorSnapshot& snap
     add_card(view, snapshot);
     if (snapshot.network.save_failures > 0) {
         network_page_detail::add_text(view, kSaveBox,
-                                      "Saving the settings on the boot stick failed.", true);
-    } else if (snapshot.network.saved_on_stick) {
-        network_page_detail::add_text(view, kSaveBox, "Settings are kept on the boot stick.",
+                                      "Saving the settings on the boot medium failed.", true);
+    } else if (snapshot.network.saved_on_boot_volume) {
+        network_page_detail::add_text(view, kSaveBox, "Settings are kept on the boot medium.",
                                       false);
     } else {
         network_page_detail::add_text(
@@ -748,7 +748,7 @@ inline void NetworkPage::add_main(MonitorView& view, const MonitorSnapshot& snap
         view, kHelpBox, "o a: wired, w i: WiFi, n: networks, d: dev link.", false);
     network_page_detail::add_text(
         view, kKeysBox, "Tab steps through the fields, Enter applies, Esc goes back.", false);
-    network_page_detail::add_text(view, kLogBox, "l saves the log to the boot stick.", false);
+    network_page_detail::add_text(view, kLogBox, "l saves the log to the boot medium.", false);
 }
 
 inline void NetworkPage::add_network_text(network_page_detail::Text& text,
@@ -947,7 +947,7 @@ inline void NetworkPage::add_devlink(MonitorView& view,
     }
     if (status.not_saved) {
         network_page_detail::add_text(view, kDevLinkEventBox,
-                                      "Not saved to the boot stick; trying again.", true);
+                                      "Not saved to the boot medium; trying again.", true);
     } else {
         network_page_detail::add_text(view, kDevLinkEventBox, status.last_event, false);
     }

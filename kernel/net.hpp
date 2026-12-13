@@ -39,7 +39,7 @@
 namespace hombre {
 
 // Starts the stack and the sockets in pages of their own. A wired card and a
-// WiFi radio are attached with the settings the boot stick holds, and the
+// WiFi radio are attached with the settings the boot volume holds, and the
 // radio looks for the network saved there; without either the stack has
 // only its loopback interface. Normal context on the boot CPU, once, after
 // usb_volumes_find.
@@ -64,7 +64,7 @@ u64 net_last_activity_us();
 // Saves settings the tick has put in force since the last call, and the log
 // when the Network tab, or a trace kernel by itself, asked for it, then does
 // the dev link's slow work. Normal context, where nothing else is using the
-// disks, as it waits for the boot stick.
+// disks, as it waits for the boot volume.
 void net_poll_save();
 
 // The boot CPU's tick: applies a waiting request, then polls the stack once,

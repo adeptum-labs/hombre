@@ -94,18 +94,10 @@ bool usb_volume_exists(const char* name);
 // called from an interrupt.
 Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMount& mount);
 
-// One volume of a stick found at boot, with what it takes to write to it.
-// The window writes through the stick's cache, and has no write function when
-// the stick cannot be written.
-struct UsbBootVolume {
-    BlockCache* cache = nullptr;
-    FatDiskWindow window{};
-    FatVolume volume{};
-};
-
 // Counts the volumes whose boot sector carries `serial`, among those of the
-// sticks that usb_volumes_find saw, and fills out with the first. Reads the
-// sticks.
-u32 usb_volumes_with_serial(u32 serial, UsbBootVolume& out);
+// sticks that usb_volumes_find saw, and fills out with the first. Its window
+// writes through the stick's cache, and has no write function when the stick
+// cannot be written. Reads the sticks.
+u32 usb_volumes_with_serial(u32 serial, BootVolume& out);
 
 }

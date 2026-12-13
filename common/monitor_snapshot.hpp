@@ -118,7 +118,7 @@ struct MonitorListing {
 struct MonitorNetwork {
     net::IfaceStatus wired{};
     net::IfaceSettings wired_settings{};  // in force; what the Network tab edits
-    bool saved_on_stick = false;          // false: they last until power off
+    bool saved_on_boot_volume = false;  // false: they last until power off
     u32 save_failures = 0;
 
     // The wireless side: what the card reports, what the Network tab edits,

@@ -286,7 +286,7 @@ Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMoun
     return usb_volume_mount_on(mount, stick.window, stick.state, volume->volume, reader);
 }
 
-u32 usb_volumes_with_serial(u32 serial, UsbBootVolume& out) {
+u32 usb_volumes_with_serial(u32 serial, BootVolume& out) {
     u32 matches = 0;
     for (u32 i = 0; i < table.count(); ++i) {
         const UsbVolumeTable::Entry* entry = table.nth(i);
@@ -300,7 +300,7 @@ u32 usb_volumes_with_serial(u32 serial, UsbBootVolume& out) {
             continue;
         }
         if (matches++ == 0) {
-            out = UsbBootVolume{stick.cache, stick.window, entry->volume};
+            out = BootVolume{stick.cache, stick.window, entry->volume};
             // A boot sector may claim more than its partition has; nothing
             // past the partition is the volume's to write.
             const u64 end = entry->volume.start_lba + entry->volume.sectors;

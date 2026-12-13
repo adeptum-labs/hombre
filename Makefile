@@ -1938,7 +1938,9 @@ check-devlink-tool:
 
 # Pairing and ping over QEMU's user networking: the first boot pairs from
 # the PC, the second proves the key, the on state and the peer stayed on the
-# boot stick.
+# boot stick. The last boots without a disk: the run sent at the sad disk
+# starts the system for it, and the program finds no library on a disk;
+# the monitor's window holds that start back until it is closed.
 DEVLINK_PORT ?= 16510
 DEVLINK_TOOL := python3 -I tools/devlink.py --config $(BUILD)/devlink-pc
 check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
@@ -1977,6 +1979,27 @@ check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
 	    --absent "panic:" "devlink: test-pc connected from 10.0.2.2"
 	grep -q "devlink: on, port 6510" $(BUILD)/devlink-log.out
 	grep -q "Hombre kernel booted" $(BUILD)/devlink-log.out
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "disk: DF0: waiting for another disk" \
+	      "$(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > $(BUILD)/devlink-nodisk.out; test \$$? -eq 20" \
+	    --absent "panic:" "devlink: on, port 6510" "disk: DF0: waiting for another disk" \
+	    "disk: DF0: none, starting for the dev link" "shell: ready" \
+	    "devlink: wrote RAM:version.hunk" "exec: cannot load LIBS:hombretest.library" \
+	    "m68k: RAM:version.hunk returned 20"
+	grep -q "Version: cannot open hombretest.library" $(BUILD)/devlink-nodisk.out
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --hmp-after "disk: DF0: waiting for another disk" "sendkey f12" \
+	    --run-after "monitor: open" \
+	      "$(DEVLINK_TOOL) --timeout 3 run $(BUILD)/m68k/version.hunk 2> $(BUILD)/devlink-held.out; test \$$? -eq 1" \
+	    --hmp-after "devlink: closed: peer closed" "sendkey f12" \
+	    --run-after "monitor: closed" \
+	      "$(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > /dev/null; test \$$? -eq 20" \
+	    --after "monitor: closed" \
+	    --absent "panic:" "disk: DF0: none, starting for the dev link" \
+	    "m68k: RAM:version.hunk returned 20"
+	grep -q "Hombre is not ready: close the monitor." $(BUILD)/devlink-held.out
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.
@@ -2191,7 +2214,8 @@ clean:
 
 # The wired network on QEMU's user-mode network: an address by DHCP, a
 # machine without a card, a warm restart, and a manual address typed into the
-# monitor.
+# monitor. The snapshot drive is a SATA disk, so the settings of a boot from
+# it go to that hard disk; the sticks keep theirs.
 NET_MANUAL_KEYS := f12 3 a 1 0 dot 0 dot 2 dot 5 0 tab 2 5 5 dot 2 5 5 dot 2 5 5 dot 0 tab \
                    1 0 dot 0 dot 2 dot 2 tab 1 0 dot 0 dot 2 dot 3 tab ret f12
 
@@ -2208,7 +2232,9 @@ check-net: image image-bios $(TEST_DISK)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --net --keys "$(NET_MANUAL_KEYS)" --absent "panic:" \
 	    "monitor: tab network" "monitor: network wired on manual" \
 	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --net --absent "panic:" "settings: kept in memory only"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --net --absent "panic:" \
+	    --absent "settings: kept in memory only" "settings: the boot volume is on hd0" \
+	    "settings: none on the boot disk yet"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --net --boot-usb --keys "$(NET_MANUAL_KEYS)" \
 	    --absent "panic:" "settings: none on the boot stick yet" \
 	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual" \
@@ -2230,6 +2256,50 @@ check-net: image image-bios $(TEST_DISK)
 	    --absent "log: saving to the boot stick failed" "log: saved to the boot stick"
 	mtype -i $(BUILD)/boot-check-boot-stick.img@@1048576 ::/HOMBRE.LOG | \
 	    grep -aq "net: wired card"
+
+# Settings on a hard disk Hombre was installed on, under OVMF and SeaBIOS.
+# The loader's installer copies the boot stick onto an empty SATA disk that
+# holds a pattern; with the stick still in, two volumes carry the boot
+# volume's serial and the settings stay in memory. The installed disk then
+# boots twice: the first saves the settings, the second reads them back and
+# saves the log. Neither the installed partition table nor anything past the
+# installed image, the backup GPT's sectors at the end aside, may change.
+HD_SETTINGS_MIB := 96
+HD_IMAGE_BYTES := 67108864
+HD_INSTALL_KEYS := --hmp-after "Press I within 3 seconds" "sendkey i" \
+    --hmp-after "Choose a disk from 1 to 1" "sendkey 1" \
+    --hmp-after "Type YES and press Enter" \
+      "sendkey shift-y;sendkey shift-e;sendkey shift-s;sendkey ret"
+
+# $(1) is the boot check, $(2) the name of the disk image.
+define hd_settings_check
+	yes HombreFill | head -c $(HD_SETTINGS_MIB)M > $(BUILD)/$(2).img
+	$(1) --no-disk --net --boot-usb --hdf $(BUILD)/$(2).img --hdf-bus ahci --hdf-bootindex 1 \
+	    $(HD_INSTALL_KEYS) --absent "panic:" "Installed. Remove the boot medium" \
+	    "settings: kept in memory only: two volumes carry the boot volume's serial"
+	cp $(BUILD)/$(2).img $(BUILD)/$(2)-installed.img
+	$(1) --disk $(TEST_DISK) --net --boot-hdf $(BUILD)/$(2).img --keys "$(NET_MANUAL_KEYS)" \
+	    --absent "panic:" "settings: the boot volume is on hd0" \
+	    "settings: none on the boot disk yet" \
+	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual" \
+	    "settings: saved to the boot disk, sequence 1"
+	$(1) --disk $(TEST_DISK) --net --boot-hdf $(BUILD)/$(2).img --keys "f12 3 l f12" \
+	    --absent "panic:" --absent "log: saving to the boot disk failed" \
+	    "settings: read from the boot disk, sequence 1" \
+	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual" "log: saved to the boot disk"
+	mdir -i $(BUILD)/$(2).img@@1048576 ::/HOMBRE.CFG | grep -q 16384
+	mtype -i $(BUILD)/$(2).img@@1048576 ::/HOMBRE.LOG | grep -aq "net: wired card"
+	cmp -n 1048576 $(BUILD)/$(2).img $(BUILD)/$(2)-installed.img
+	yes HombreFill | head -c $(HD_SETTINGS_MIB)M | \
+	    cmp -i $(HD_IMAGE_BYTES) -n $$(($(HD_SETTINGS_MIB) * 1048576 - $(HD_IMAGE_BYTES) - 33 * 512)) \
+	    $(BUILD)/$(2).img -
+	rm -f $(BUILD)/$(2).img $(BUILD)/$(2)-installed.img
+endef
+
+.PHONY: check-hd-settings
+check-hd-settings: image image-bios $(TEST_DISK)
+	$(call hd_settings_check,$(BOOT_CHECK),hd-settings)
+	$(call hd_settings_check,$(BIOS_CHECK),hd-settings-bios)
 
 # WiFi against the simulated access points of the wifisim kernel: the
 # network chosen from the list and its password typed on the Network tab,

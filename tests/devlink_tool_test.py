@@ -490,6 +490,46 @@ class PutRunTest(ScriptedTest):
         self.assertEqual(out.getvalue(), "started\n")
         self.assertEqual(len(runs), 2)
 
+    def test_run_retries_while_hombre_says_what_holds_it_back(self):
+        runs = []
+
+        def answer(plain):
+            runs.append(plain)
+            if len(runs) == 1:
+                return [failed(devlink.RUN, b"not ready: close the monitor")]
+            return [exit_message(0, 0)]
+
+        link, _ = self.connect(answer)
+        self.assertEqual(devlink.run_program(link, "RAM:slow", [], 5), 0)
+        self.assertEqual(len(runs), 2)
+
+    def test_giving_up_names_what_holds_hombre_back(self):
+        link, _ = self.connect(
+            lambda plain: [failed(devlink.RUN, b"not ready: close the monitor")])
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.run_program(link, "RAM:x", [], 0.2)
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+        self.assertEqual(str(raised.exception), "Hombre is not ready: close the monitor.")
+
+    def test_a_put_retries_while_hombre_is_not_ready(self):
+        begins = []
+
+        def answer(plain):
+            if plain[0] == devlink.SEND_BEGIN:
+                begins.append(plain)
+                if len(begins) == 1:
+                    return [failed(devlink.SEND_BEGIN, b"not ready")]
+                return [done(devlink.SEND_BEGIN, 0)]
+            return [done(devlink.SEND_DATA, 3)]
+
+        link, _ = self.connect(answer)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "small.bin"
+            path.write_bytes(b"abc")
+            with contextlib.redirect_stdout(io.StringIO()):
+                devlink.put_file(link, str(path), None, 5)
+        self.assertEqual(len(begins), 2)
+
     def test_run_refused_as_busy_fails(self):
         link, _ = self.connect(lambda plain: [failed(devlink.RUN, b"busy")])
         with self.assertRaises(devlink.ToolError) as raised:

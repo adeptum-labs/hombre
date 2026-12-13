@@ -33,7 +33,7 @@
 // The dev link: a PC that was paired once sends programs and kernels to this
 // machine over TCP port 6510, encrypted and authenticated with Noise XX. It
 // runs on lwIP's raw API inside the network tick, under the stack's lock;
-// its slow work (keys, the boot stick) runs where net_poll_save runs.
+// its slow work (keys, the boot volume) runs where net_poll_save runs.
 
 namespace hombre {
 
@@ -46,7 +46,7 @@ void devlink_start(const BootInfo& info, PhysAllocator& pages, const devlink::Li
 void devlink_tick(u64 now_us);
 
 // From net_poll_save, in normal context: makes the key, saves changed
-// settings to the boot stick through stored_text, and works out the running
+// settings to the boot volume through stored_text, and works out the running
 // kernel's CRC a slice at a time.
 void devlink_poll_normal(settings::Text& stored_text);
 
@@ -86,6 +86,10 @@ struct DevLinkRunResult {
 // From m68k_run.cpp once the DevLink task is started: jobs are taken from
 // then on. Until then the link answers them with "not ready".
 void devlink_task_started();
+
+// Whether a paired PC asked for a job before the DevLink task ran. The sad
+// disk then starts the system without a disk, so that the task runs.
+bool devlink_system_wanted();
 
 // For the DevLink task in m68k_run.cpp. It takes the posted job, if any,
 // and then gives its result with devlink_job_done (PutFile) or
