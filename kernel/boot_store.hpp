@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/boot_info.hpp"
+#include "../common/kernel_slot_writer.hpp"
 #include "../common/settings_store.hpp"
 #include "page_alloc.hpp"
 
@@ -32,9 +33,9 @@
 // one, among the sticks and hard disks found at boot, whose boot sector
 // carries the serial the loader read; where no volume or more than one
 // carries it, or the one found cannot or may not be written, settings last
-// until the machine is switched off. On a hard disk only HOMBRE.CFG and
-// HOMBRE.LOG are written, with the FAT and directory sectors that making
-// them takes, and only inside the volume's partition.
+// until the machine is switched off. On a hard disk only HOMBRE.CFG,
+// HOMBRE.LOG and HOMBRE.KRN are written, with the FAT and directory sectors
+// that making them takes, and only inside the volume's partition.
 
 namespace hombre {
 
@@ -65,6 +66,26 @@ bool boot_store_read_file(const char* path, PhysAllocator& pages, u64 max_bytes,
 // the text padded with spaces and ended by a line "-- end --". Logs whether
 // it worked. Normal context only, as it waits for the disk.
 bool boot_store_save_log();
+
+// HOMBRE.KRN on the boot volume: the kernel both loaders start in place of
+// KERNEL.ELF while its header is valid. kernel_slot::SlotWriter
+// (common/kernel_slot_writer.hpp) says how it is written so that a cut
+// leaves either a whole kernel or an invalid slot, and KERNEL.ELF is never
+// touched. Both check first that the volume still carries the serial the
+// loader read.
+//
+// boot_store_write_slot writes `bytes` of ELF at `elf`, a kernel the caller
+// checked, whose CRC-32 is `crc`, 256 KiB a call: call it again while it
+// returns More, with the same arguments, until Done or Failed. error says
+// why it failed and lives for good. Normal context only, as it waits for
+// the disk.
+using kernel_slot::SlotWrite;
+SlotWrite boot_store_write_slot(const u8* elf, u32 bytes, u32 crc, const char*& error);
+
+// Zeroes HOMBRE.KRN's first sector, so the loaders use KERNEL.ELF, and checks
+// the disk holds the zeros. True as well when there is no HOMBRE.KRN.
+// Normal context only.
+bool boot_store_clear_slot(const char*& error);
 
 // Both may be called from an interrupt.
 BootStoreState boot_store_state();

@@ -30,6 +30,7 @@
 #include "../common/devlink/link_settings.hpp"
 #include "../common/fat_volumes.hpp"
 #include "../common/fat_writer.hpp"
+#include "../common/kernel_slot_writer.hpp"
 #include "../common/serial.hpp"
 #include "boot_log.hpp"
 #include "hard_disks.hpp"
@@ -67,17 +68,21 @@ struct Buffers {
     settings::Text stored;
     FatWriter writer;
     char log[kLogBytes];
+    kernel_slot::SlotWriter kernel_slot;
 };
 
 constinit BootVolume boot_volume{};
 // What the log lines call the boot volume's disk.
 constinit const char* medium = "the boot stick";
+constinit bool on_hard_disk = false;
 constinit Fat32Reader reader{};
 constinit Buffers* buffers = nullptr;
 // The boot volume was found, whether or not it can be written.
 constinit bool volume_found = false;
 constinit BootStoreState state = BootStoreState::Memory;
 constinit u32 failures = 0;
+// The serial of the volume booted from: the one HOMBRE.KRN is written to.
+constinit u32 boot_serial = 0;
 
 void memory_only(const char* reason, const char* more = "") {
     serial::write("settings: kept in memory only: ");
@@ -171,11 +176,13 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
         return state;
     }
     volume_found = true;
+    boot_serial = info.boot_volume_serial;
     if (on_sticks == 1) {
         boot_volume = stick;
     } else {
         boot_volume = hard.boot;
         medium = "the boot disk";
+        on_hard_disk = true;
         serial::write("settings: the boot volume is on hd");
         serial::write_dec(hard.disk);
         serial::write("\n");
@@ -349,6 +356,59 @@ bool boot_store_save_log() {
     serial::write_dec(length);
     serial::write(" bytes\n");
     return true;
+}
+
+namespace {
+
+const char* mount_for_slot(void*) {
+    if (state != BootStoreState::Volume) {
+        return "the boot volume cannot be written";
+    }
+    u32 serial = 0;
+    if (!mount() || !reader.volume_serial(serial)) {
+        return "the boot volume cannot be read";
+    }
+    if (serial != boot_serial) {
+        return "the boot volume is not the one booted from";
+    }
+    return nullptr;
+}
+
+bool flush_for_slot(void*) {
+    return boot_volume.cache->flush();
+}
+
+void forget_for_slot(void*) {
+    boot_volume.cache->forget();
+}
+
+kernel_slot::SlotVolume slot_volume() {
+    kernel_slot::SlotVolume volume;
+    volume.mount = &mount_for_slot;
+    volume.flush = &flush_for_slot;
+    volume.forget = &forget_for_slot;
+    fat_now(volume.date, volume.time);
+    volume.no_room = on_hard_disk ? "no room on the boot disk for HOMBRE.KRN (12.5 MiB)"
+                                  : "no room on the stick for HOMBRE.KRN (12.5 MiB)";
+    return volume;
+}
+
+}
+
+SlotWrite boot_store_write_slot(const u8* elf, u32 bytes, u32 crc, const char*& error) {
+    if (buffers == nullptr || state != BootStoreState::Volume) {
+        error = "the boot volume cannot be written";
+        return SlotWrite::Failed;
+    }
+    return buffers->kernel_slot.write(reader, buffers->writer, slot_volume(), elf, bytes, crc, error);
+}
+
+bool boot_store_clear_slot(const char*& error) {
+    if (buffers == nullptr || state != BootStoreState::Volume) {
+        error = "the boot volume cannot be written";
+        return false;
+    }
+    return buffers->kernel_slot.clear(reader, buffers->writer, slot_volume(), error);
 }
 
 BootStoreState boot_store_state() {
