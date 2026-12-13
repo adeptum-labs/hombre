@@ -39,7 +39,9 @@ namespace hombre {
 // loop runs for good with interrupts on, the system's lock held. Inside the
 // timer interrupt of processor cpu: irq faults and spin runs for good with
 // interrupts off; nmi does so inside an NMI, which no further NMI reaches.
-// False for words that name no fault.
+// False for words that name no fault. The shell carries out "fault halt"
+// itself: the end of the machine's work, as when the boot shell ends before
+// the system started.
 bool fault_test_command(const char* args, u64 stack_bottom);
 
 // Called on every timer tick of every processor: does what was armed for it.

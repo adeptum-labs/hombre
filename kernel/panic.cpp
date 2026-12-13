@@ -112,8 +112,9 @@ void panic_begin() {
 }
 
 [[noreturn]] void panic_with(Failure failure) {
-    // Before the lines below: what the caller wrote last says why.
-    if (failure.kind == FailureKind::Panic || failure.kind == FailureKind::Stopped) {
+    // Before the lines below: what the caller wrote last says why. A stop
+    // notes it itself, before it says that it halts.
+    if (failure.kind == FailureKind::Panic) {
         failsafe_note_reason();
     }
     panic_begin();
@@ -123,9 +124,12 @@ void panic_begin() {
     // does not take it away again.
     boot_log::hold();
     boot_log::show();
-    serial::write("panic: cpu ");
-    serial::write_dec(this_cpu().cpu_id);
-    serial::write("\nsmp: stopped ");
+    if (failure.kind != FailureKind::Stopped) {
+        serial::write("panic: cpu ");
+        serial::write_dec(this_cpu().cpu_id);
+        serial::write("\n");
+    }
+    serial::write("smp: stopped ");
     serial::write_dec(stopped_count());
     serial::write(" cpus\n");
     // A hang may be told of by the processor that watched it.

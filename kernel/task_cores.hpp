@@ -95,9 +95,4 @@ bool task_cores_sample(u32 core, CoreSample& out);
 // is an interrupt from another processor. The boot processor never halts.
 m68k::Jit::IdleHooks task_cores_idle_hooks();
 
-// Ends the work of the machine: the caller, which holds the lock, halts for
-// good, and every other processor does as it next looks for the lock or comes
-// out of a halt, which the caller interrupts.
-[[noreturn]] void task_cores_halt_machine();
-
 }

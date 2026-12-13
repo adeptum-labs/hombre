@@ -899,7 +899,8 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # NMI either is stopped by its watcher, and a boot processor gone that way
 # leaves the machine to another, whose Reboot resets it. A command that
 # runs on for good with interrupts on stops nothing: the monitor opens over
-# it, and Reboot works.
+# it, and Reboot works. The end of the machine's work leaves the monitor
+# as a failure does.
 .PHONY: check-failsafe
 check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	$(BOOT_CHECK) --no-disk --fault-test 1 $(FAILSAFE_REBOOT) "fault test: 1" \
@@ -969,6 +970,13 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	        --hmp-after "fault test: loop" "sendkey f12;sendkey r;sendkey y" \
 	        --absent "panic:" --absent "failsafe:" "fault test: loop" "monitor: open" \
 	        "monitor: task Hombre Shell" "warm: restart" "warm: started by a restart" || exit 1; \
+	done
+	for cores in 1 4; do \
+	    $(BOOT_CHECK) --smp $$cores --fault-test 6 --disk $(TEST_DISK) \
+	        --keys "f a u l t spc h a l t ret" $(FAILSAFE_REBOOT) --absent "panic:" \
+	        "fault test: halt" "halting" "failsafe: the system stopped: The boot stopped" \
+	        "failsafe: fault test: halt" "monitor: open" "warm: started by a restart" \
+	        || exit 1; \
 	done
 
 # The boot log at the sad disk: Shift shows it (its dark blue), Shift again

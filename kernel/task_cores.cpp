@@ -48,9 +48,8 @@ constinit u32 core_count = 1;
 constinit u32 cpu_of[kMaxCpus]{};
 constinit u32 apic_of[kMaxCpus]{};
 constinit TaskStacks* core_stacks = nullptr;
-// Set once the processors are numbered, and once the machine's work ends.
+// Set once the processors are numbered.
 constinit bool numbered = false;
-constinit bool stopping = false;
 // Lock waits that found interrupts off: the halt would turn them on, so
 // they look on instead.
 constinit u32 parks_with_irqs_off = 0;
@@ -77,30 +76,21 @@ void kick(void*, u32 core) {
 
 // Halts until the next interrupt, with interrupts on afterwards, unless due
 // says there is nothing to wait for. Interrupts come on only as the processor
-// halts, so a wake sent after that look ends the halt, as does the interrupt
-// that follows the end of the machine's work.
+// halts, so a wake sent after that look ends the halt.
 template <typename Due>
 void halt_while(Due due) {
     PerCpu& cpu = this_cpu();
     irq_disable();
-    if (due() && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+    if (due()) {
         cpu.halted = true;
         asm volatile("sti; hlt" : : : "memory");
         cpu.halted = false;
     } else {
         irq_enable();
     }
-    // A processor may halt time after time without the lock, so the end of the
-    // machine's work has to reach it here too.
-    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-        halt_cpu();
-    }
 }
 
 void relax(void*) {
-    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-        halt_cpu();
-    }
     asm volatile("pause" : : : "memory");
 }
 
@@ -368,13 +358,5 @@ bool task_cores_sample(u32 core, CoreSample& out) {
     return false;
 }
 
-void task_cores_halt_machine() {
-    __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
-    // A processor halted until it is kicked has few ticks to see this by.
-    for (u32 core = 0; core < core_count; ++core) {
-        smp_wake(cpu_of[core]);
-    }
-    halt_cpu();
-}
 
 }

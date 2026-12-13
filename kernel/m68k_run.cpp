@@ -93,6 +93,7 @@
 #include "clock.hpp"
 #include "code_region.hpp"
 #include "kheap.hpp"
+#include "failsafe.hpp"
 #include "panic.hpp"
 #include "fault_test.hpp"
 #include "percpu.hpp"
@@ -1833,12 +1834,18 @@ void core_entry(void*) {
     exec.enter_core();
 }
 
-// The end of the machine's work, for the processor that comes to it.
+// The end of the machine's work, for the processor that comes to it: the
+// others stop, and the monitor stays on F12 with the last line the log held
+// before this one as the reason.
 [[noreturn]] void halt_system() {
-    if (exec.multiprocessor()) {
-        task_cores_halt_machine();
+    failsafe_note_reason();
+    if (!serial_at_line_start) {
+        serial::write_char('\n');
     }
-    halt_cpu();
+    serial::write("halting\n");
+    Failure failure;
+    failure.kind = FailureKind::Stopped;
+    panic_with(failure);
 }
 
 // The boot shell is over, whatever ended it: the boot task sleeps for good,
@@ -3381,6 +3388,10 @@ bool same_name(const char* a, const char* b) {
 bool typed_builtin(void* ctx, const char* word, const char* args) {
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
     if (same_name(word, "fault")) {
+        if (same_name(args, "halt")) {
+            serial::write("fault test: halt\n");
+            halt_system();
+        }
         const u64 here = reinterpret_cast<u64>(__builtin_frame_address(0));
         if (!fault_test_command(args, task_stacks.bottom_holding(here))) {
             serial::write("fault test: no such fault\n");
@@ -3846,10 +3857,6 @@ static void boot_task_body(void* arg) {
     // With several processors the boot task ends on whichever runs it, and the
     // caller's stack is the boot processor's: the machine's work ends here.
     if (exec.multiprocessor()) {
-        if (!serial_at_line_start) {
-            serial::write_char('\n');
-        }
-        serial::write("halting\n");
         halt_system();
     }
     u64 unused = 0;

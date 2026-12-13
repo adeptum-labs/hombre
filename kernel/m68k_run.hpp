@@ -78,7 +78,8 @@ bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]);
 // own. A setup step that fails logs one "m68k: " line.
 //
 // With several processors online its tasks run on all of them, and it does
-// not return: once the boot task is done it logs "halting" and halts them.
+// not return: once the boot task is done it logs "halting" and stops the
+// machine as a failure does, leaving the monitor on F12.
 // With one it returns.
 //
 // Call it once per boot, after mem_init and after the lower half is gone.

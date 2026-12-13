@@ -286,8 +286,11 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
         }
         boot_disk_run(*info, phys_pages, mmio);
     }
-    // The machine stops here: the log the ring holds stays on screen.
-    boot_log::show();
+    // The machine stops here: the log the ring holds stays on screen, with
+    // the monitor on F12.
+    failsafe_note_reason();
     serial::write("halting\n");
-    halt_cpu();
+    Failure failure;
+    failure.kind = FailureKind::Stopped;
+    panic_with(failure);
 }
