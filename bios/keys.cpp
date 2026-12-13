@@ -25,6 +25,7 @@
 
 #include "../common/port_io.hpp"
 #include "bios_call.hpp"
+#include "display.hpp"
 
 namespace hombre {
 
@@ -71,6 +72,13 @@ void drain_keys() {
     while (key_ready()) {
         key_read();
     }
+}
+
+bool boot_shift_held() {
+    BiosRegs regs{};
+    regs.eax = 0x0200;
+    bios_call(0x16, &regs);
+    return boot_shift_in(regs.eax & 0xFF);
 }
 
 }

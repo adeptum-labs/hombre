@@ -47,4 +47,7 @@ u16 key_read();
 // Empties the BIOS key buffer.
 void drain_keys();
 
+// True while either Shift key is held, as INT 16h AH=02h reports it.
+bool boot_shift_held();
+
 }

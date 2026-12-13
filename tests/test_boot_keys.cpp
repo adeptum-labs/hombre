@@ -39,6 +39,15 @@ void loader_keys_give_flags() {
     CHECK_EQ(boot_key_flags(0xF0), 0u);
 }
 
+void either_shift_key_counts() {
+    CHECK(!boot_shift_in(0x00));
+    CHECK(boot_shift_in(0x01));
+    CHECK(boot_shift_in(0x02));
+    CHECK(boot_shift_in(0x03));
+    // Ctrl, Alt and the lock states are no Shift.
+    CHECK(!boot_shift_in(0xFC));
+}
+
 void only_a_new_key_counts() {
     const u8 none[8] = {};
     const u8 ctrl[8] = {0x01, 0, 0, 0, 0, 0, 0, 0};
@@ -61,6 +70,7 @@ void only_a_new_key_counts() {
 
 int main() {
     loader_keys_give_flags();
+    either_shift_key_counts();
     only_a_new_key_counts();
     return check::finish("test_boot_keys");
 }

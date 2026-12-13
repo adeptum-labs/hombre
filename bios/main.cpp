@@ -23,7 +23,8 @@
 
 
 // Stage 2 of the BIOS loader, in 32-bit protected mode. It does what the
-// UEFI loader does: reads KERNEL.ELF from the boot partition, places its
+// UEFI loader does: reads the kernel from the boot partition (HOMBRE.KRN
+// when it holds a valid one, else KERNEL.ELF), places its
 // segments, collects the memory map, the framebuffer and the ACPI RSDP into
 // a BootInfo, builds the same page tables and enters the kernel in long
 // mode. Every step is logged on the screen and COM1; the display mode is
@@ -39,10 +40,12 @@
 #include "../common/install_plan.hpp"
 #include "../common/fat32_reader.hpp"
 #include "../common/kernel_image.hpp"
+#include "../common/kernel_slot.hpp"
 #include "bios_call.hpp"
 #include "disk.hpp"
 #include "display.hpp"
 #include "install.hpp"
+#include "keys.hpp"
 #include "layout.h"
 #include "log.hpp"
 #include "machine.hpp"
@@ -118,6 +121,153 @@ void mount_boot_partition() {
     if (error != Fat32Error::Ok) {
         bios_log::fatal(to_string(error));
     }
+}
+
+// HOMBRE.KRN while choose_kernel reads it, and the pages its ELF took.
+struct SlotFile {
+    Fat32File file;
+    u64 phys;
+    u64 pages;
+};
+
+constinit SlotFile slot{};
+
+// The prompt waits 1 s: 19 ticks at 18.2 ticks a second.
+constexpr u32 slot_prompt_ticks = 19;
+
+void write_slot_invalid(const char* why) {
+    bios_log::write("bios: HOMBRE.KRN invalid: ");
+    bios_log::write(why);
+    bios_log::write(", using KERNEL.ELF\n");
+}
+
+bool slot_find(void*, u32& file_bytes) {
+    const Fat32Error error = volume.find_in_root(kernel_slot::kFileName, slot.file);
+    if (error == Fat32Error::NotFound) {
+        return false;
+    }
+    if (error != Fat32Error::Ok) {
+        write_slot_invalid(to_string(error));
+        return false;
+    }
+    bios_log::step("reading HOMBRE.KRN");
+    file_bytes = slot.file.size;
+    return true;
+}
+
+bool slot_read(void*, u32 offset, u8* out, u32 bytes) {
+    const bool whole_elf = bytes > kernel_slot::kHeaderBytes;
+    disk_show_progress(whole_elf);
+    u32 got = 0;
+    const Fat32Error error = volume.read_at(slot.file, offset, out, bytes, got);
+    disk_show_progress(false);
+    if (whole_elf) {
+        bios_log::write("\n");
+    }
+    return error == Fat32Error::Ok && got == bytes;
+}
+
+// From file_min up, like KERNEL.ELF, with the same spare page.
+u8* slot_allocate(void*, u32 bytes) {
+    slot.pages = pages_for(bytes) + 1;
+    slot.phys = memory.allocate(slot.pages, file_min, limit_4g);
+    return slot.phys != 0 ? static_cast<u8*>(at(slot.phys)) : nullptr;
+}
+
+// The pages go back to the map, so KERNEL.ELF is read over them and the
+// kernel gets them as free memory.
+void slot_release(void*, u8*, u32) {
+    memory.release(slot.phys, slot.phys + slot.pages * page);
+    slot.phys = 0;
+}
+
+bool slot_shift_held(void*) {
+    return boot_shift_held();
+}
+
+// A key that waits in the buffer from before the prompt counts too, so a
+// key pressed early is not lost.
+bool slot_wait_for_key(void*) {
+    bios_log::write("HOMBRE.KRN: hold Shift or press a key for KERNEL.ELF");
+    u32 start = ticks();
+    u32 last = start;
+    bool chosen = false;
+    for (;;) {
+        if (key_ready() || boot_shift_held()) {
+            chosen = true;
+            break;
+        }
+        const u32 now = ticks();
+        if (now < last) {
+            start = now;
+            last = now;
+            continue;
+        }
+        if (static_cast<u32>(now - start) >= slot_prompt_ticks) {
+            break;
+        }
+        if (now == last) {
+            wait_10ms();
+        } else {
+            last = now;
+        }
+    }
+    bios_log::write("\n");
+    // The key is taken, so the install offer that follows does not see it.
+    drain_keys();
+    return chosen;
+}
+
+// Reads the kernel to boot into pages of its own from file_min up: the ELF
+// of HOMBRE.KRN when kernel_slot::choose_kernel picks it, else KERNEL.ELF.
+// Nothing HOMBRE.KRN holds can stop the boot; only a missing or unreadable
+// KERNEL.ELF does.
+const u8* read_kernel(u64& file_phys, u32& file_bytes) {
+    const kernel_slot::SlotIo io{nullptr,       &slot_find,    &slot_read,
+                                 &slot_allocate, &slot_release, &slot_shift_held,
+                                 &slot_wait_for_key};
+    const kernel_slot::Outcome chosen = kernel_slot::choose_kernel(io);
+    switch (chosen.choice) {
+    case kernel_slot::Choice::Slot:
+        bios_log::write("bios: HOMBRE.KRN is ");
+        bios_log::write_dec(chosen.elf_bytes);
+        bios_log::write(" bytes\n");
+        file_phys = slot.phys;
+        file_bytes = chosen.elf_bytes;
+        return chosen.elf;
+    case kernel_slot::Choice::Invalid:
+        write_slot_invalid(kernel_slot::to_string(chosen.error));
+        break;
+    case kernel_slot::Choice::KernelElfChosen:
+        bios_log::write("bios: KERNEL.ELF chosen\n");
+        break;
+    case kernel_slot::Choice::NoSlot:
+        break;
+    }
+
+    bios_log::step("reading KERNEL.ELF");
+    Fat32File file;
+    const Fat32Error found = volume.find_in_root("KERNEL.ELF", file);
+    if (found == Fat32Error::NotFound) {
+        bios_log::fatal("KERNEL.ELF not found");
+    }
+    if (found != Fat32Error::Ok) {
+        bios_log::fatal(to_string(found));
+    }
+    file_phys = allocate(pages_for(file.size) + 1, file_min, "KERNEL.ELF");
+    u8* image = static_cast<u8*>(at(file_phys));
+    disk_show_progress(true);
+    const Fat32Error read = volume.read_file(file, image, file.size);
+    disk_show_progress(false);
+    bios_log::write("\n");
+    if (read != Fat32Error::Ok) {
+        bios_log::fatal(to_string(read));
+    }
+    bios_log::write("bios: KERNEL.ELF is ");
+    bios_log::write_dec(file.size);
+    bios_log::write(" bytes\n");
+    file_bytes = file.size;
+    return image;
 }
 
 struct BootCandidate {
@@ -236,31 +386,13 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     disk_init(static_cast<u8>(drive));
     mount_boot_partition();
 
-    bios_log::step("reading KERNEL.ELF");
-    Fat32File file;
-    const Fat32Error found = volume.find_in_root("KERNEL.ELF", file);
-    if (found == Fat32Error::NotFound) {
-        bios_log::fatal("KERNEL.ELF not found");
-    }
-    if (found != Fat32Error::Ok) {
-        bios_log::fatal(to_string(found));
-    }
-    const u64 file_phys = allocate(pages_for(file.size) + 1, file_min, "KERNEL.ELF");
-    u8* image = static_cast<u8*>(at(file_phys));
-    disk_show_progress(true);
-    const Fat32Error read = volume.read_file(file, image, file.size);
-    disk_show_progress(false);
-    bios_log::write("\n");
-    if (read != Fat32Error::Ok) {
-        bios_log::fatal(to_string(read));
-    }
-    bios_log::write("bios: KERNEL.ELF is ");
-    bios_log::write_dec(file.size);
-    bios_log::write(" bytes\n");
+    u64 file_phys = 0;
+    u32 file_bytes = 0;
+    const u8* image = read_kernel(file_phys, file_bytes);
 
     bios_log::step("loading the kernel");
     ElfImage elf{};
-    const ElfError elf_error = parse_elf(image, file.size, elf);
+    const ElfError elf_error = parse_elf(image, file_bytes, elf);
     if (elf_error != ElfError::Ok) {
         bios_log::fatal("KERNEL.ELF invalid: ", to_string(elf_error));
     }
@@ -382,7 +514,7 @@ extern "C" [[noreturn]] void stage2_main(u32 drive) {
     // so the kernel can place itself again for a warm restart.
     boot_info_no_restart(*info);
     info->kernel_elf_phys = file_phys;
-    info->kernel_elf_bytes = file.size;
+    info->kernel_elf_bytes = file_bytes;
     u32 volume_serial = 0;
     const bool serial_known = volume.volume_serial(volume_serial);
     info->boot_volume_serial = serial_known ? volume_serial : 0;

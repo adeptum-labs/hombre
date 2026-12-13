@@ -25,7 +25,9 @@
 
 #include "../common/boot_info.hpp"
 #include "../common/elf.hpp"
+#include "../common/format.hpp"
 #include "../common/kernel_image.hpp"
+#include "../common/kernel_slot.hpp"
 #include "../common/serial.hpp"
 #include "error_line.hpp"
 
@@ -45,9 +47,151 @@ EfiStatus fail_status(EfiSystemTable* st, EfiStatus status, const char* text) {
 
 u64 file_pages(u64 bytes) { return (bytes + efi_page_size - 1) / efi_page_size; }
 
-// Reads the whole file into LoaderData pages of its own. The kernel keeps
-// them for a warm restart, so they stay allocated on success; a caller that
-// fails later gives them back with free_pages.
+ErrorLine& decimal(ErrorLine& line, u64 value) {
+    char digits[21];
+    if (format_u64(digits, sizeof digits, value, 10) != 0) {
+        line.append(digits);
+    }
+    return line;
+}
+
+// Reads exactly `bytes` at `offset` of the file, in as many reads as the
+// firmware needs.
+bool read_exact(EfiFileProtocol* file, u64 offset, u8* out, u64 bytes) {
+    if (file->set_position(file, offset) != efi_success) {
+        return false;
+    }
+    u64 done = 0;
+    while (done < bytes) {
+        usize chunk = bytes - done;
+        if (file->read(file, &chunk, out + done) != efi_success || chunk == 0 ||
+            chunk > bytes - done) {
+            return false;
+        }
+        done += chunk;
+    }
+    return true;
+}
+
+// HOMBRE.KRN while choose_kernel reads it.
+struct SlotContext {
+    EfiSystemTable* st;
+    EfiFileProtocol* root;
+    EfiFileProtocol* file;
+};
+
+void slot_invalid(EfiSystemTable* st, const char* why) {
+    ErrorLine("loader: HOMBRE.KRN invalid: ").append(why).append(", using KERNEL.ELF").emit(st);
+}
+
+bool slot_find(void* ctx, u32& file_bytes) {
+    SlotContext& slot = *static_cast<SlotContext*>(ctx);
+    EfiStatus status =
+        slot.root->open(slot.root, &slot.file, u"\\HOMBRE.KRN", efi_file_mode_read, 0);
+    if (status == efi_not_found) {
+        slot.file = nullptr;
+        return false;
+    }
+    u64 size = 0;
+    if (status == efi_success) {
+        status = slot.file->set_position(slot.file, efi_file_end_position);
+    }
+    if (status == efi_success) {
+        status = slot.file->get_position(slot.file, &size);
+    }
+    if (status != efi_success) {
+        if (slot.file != nullptr) {
+            slot.file->close(slot.file);
+            slot.file = nullptr;
+        }
+        slot_invalid(slot.st, "cannot open it");
+        return false;
+    }
+    // A file past 4 GiB is still refused by its header's size.
+    file_bytes = size > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<u32>(size);
+    return true;
+}
+
+bool slot_read(void* ctx, u32 offset, u8* out, u32 bytes) {
+    SlotContext& slot = *static_cast<SlotContext*>(ctx);
+    return read_exact(slot.file, offset, out, bytes);
+}
+
+u8* slot_allocate(void* ctx, u32 bytes) {
+    EfiBootServices* bs = static_cast<SlotContext*>(ctx)->st->boot_services;
+    u64 phys = 0;
+    if (bs->allocate_pages(EfiAllocateType::AllocateAnyPages, EfiMemoryType::LoaderData,
+                           file_pages(bytes), &phys) != efi_success) {
+        return nullptr;
+    }
+    return reinterpret_cast<u8*>(phys);
+}
+
+void slot_release(void* ctx, u8* buffer, u32 bytes) {
+    EfiBootServices* bs = static_cast<SlotContext*>(ctx)->st->boot_services;
+    bs->free_pages(reinterpret_cast<u64>(buffer), file_pages(bytes));
+}
+
+// Waits 1 s, 100 polls 10 ms apart. A key that waits from before the
+// prompt counts too, so a key pressed early is not lost. Firmware gives no
+// key stroke for Shift alone, so only a key picks KERNEL.ELF here.
+bool slot_wait_for_key(void* ctx) {
+    EfiSystemTable* st = static_cast<SlotContext*>(ctx)->st;
+    ErrorLine("HOMBRE.KRN: press a key for KERNEL.ELF").emit(st);
+    if (st->con_in == nullptr) {
+        return false;
+    }
+    EfiSimpleTextInput* input = static_cast<EfiSimpleTextInput*>(st->con_in);
+    for (u32 i = 0; i < 100; ++i) {
+        EfiInputKey key{};
+        if (input->read_key_stroke(input, &key) == efi_success) {
+            // The key is taken, so the install offer that follows does not
+            // see it.
+            while (input->read_key_stroke(input, &key) == efi_success) {
+            }
+            return true;
+        }
+        st->boot_services->stall(10000);
+    }
+    return false;
+}
+
+// Reads HOMBRE.KRN's ELF when kernel_slot::choose_kernel picks it. False
+// when KERNEL.ELF is to be read instead; whatever HOMBRE.KRN holds, it
+// stops nothing.
+bool read_slot(EfiSystemTable* st, EfiFileProtocol* root, u8*& buffer, u64& size) {
+    SlotContext slot{st, root, nullptr};
+    const kernel_slot::SlotIo io{&slot,          &slot_find,    &slot_read,
+                                 &slot_allocate, &slot_release, nullptr,
+                                 &slot_wait_for_key};
+    const kernel_slot::Outcome chosen = kernel_slot::choose_kernel(io);
+    if (slot.file != nullptr) {
+        slot.file->close(slot.file);
+    }
+    switch (chosen.choice) {
+    case kernel_slot::Choice::Slot: {
+        ErrorLine line("loader: HOMBRE.KRN is ");
+        decimal(line, chosen.elf_bytes).append(" bytes").emit(st);
+        buffer = chosen.elf;
+        size = chosen.elf_bytes;
+        return true;
+    }
+    case kernel_slot::Choice::Invalid:
+        slot_invalid(st, kernel_slot::to_string(chosen.error));
+        break;
+    case kernel_slot::Choice::KernelElfChosen:
+        ErrorLine("loader: KERNEL.ELF chosen").emit(st);
+        break;
+    case kernel_slot::Choice::NoSlot:
+        break;
+    }
+    return false;
+}
+
+// Reads the kernel into LoaderData pages of its own: the ELF of HOMBRE.KRN
+// when it holds a valid one and no key asks otherwise, else KERNEL.ELF. The
+// kernel keeps the pages for a warm restart, so they stay allocated on
+// success; a caller that fails later gives them back with free_pages.
 EfiStatus read_kernel_file(EfiHandle image, EfiSystemTable* st, u8*& buffer, u64& size) {
     EfiBootServices* bs = st->boot_services;
 
@@ -69,6 +213,11 @@ EfiStatus read_kernel_file(EfiHandle image, EfiSystemTable* st, u8*& buffer, u64
     status = volume->open_volume(volume, &root);
     if (status != efi_success) {
         return fail_status(st, status, "cannot open boot volume");
+    }
+
+    if (read_slot(st, root, buffer, size)) {
+        root->close(root);
+        return efi_success;
     }
 
     EfiFileProtocol* file = nullptr;

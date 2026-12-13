@@ -44,6 +44,13 @@ constexpr u32 boot_key_flags(u32 shift_state) {
     return flags;
 }
 
+// True when shift_state, as INT 16h AH=02h returns it in AL, has either
+// Shift key held: bit 0 is the right one, bit 1 the left. Held at start,
+// Shift picks KERNEL.ELF over HOMBRE.KRN.
+constexpr bool boot_shift_in(u32 shift_state) {
+    return (shift_state & 0x03) != 0;
+}
+
 struct DisplayChoice {
     bool found = false;
     bool force_vesa = false;
