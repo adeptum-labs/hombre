@@ -614,6 +614,149 @@ class PutRunTest(ScriptedTest):
                          struct.pack("<H", 0))
 
 
+class DiskTest(ScriptedTest):
+    def setUp(self):
+        self.saved_retry = devlink.RETRY_SECONDS
+        devlink.RETRY_SECONDS = 0.0
+        self.addCleanup(self.restore_retry)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def restore_retry(self):
+        devlink.RETRY_SECONDS = self.saved_retry
+
+    def image(self, data, name="game.adf"):
+        path = self.folder / name
+        path.write_bytes(data)
+        return path
+
+    def run_insert(self, data, drive, final):
+        """Inserts through a Hombre that takes INSERT and its data, then answers final."""
+        received = []
+        size = []
+
+        def answer(plain):
+            if plain[0] == devlink.INSERT:
+                size.append(struct.unpack("<I", plain[2:6])[0])
+                return [done(devlink.INSERT, 0)]
+            received.append(len(plain) - 1)
+            return [final(size[0])] if sum(received) == size[0] else []
+
+        link, hombre = self.connect(answer)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            devlink.insert_disk(link, data, drive, "game.adf", 5)
+        return out.getvalue(), received, hombre
+
+    def test_drives_are_numbers_or_names(self):
+        for text, drive in (("0", 0), ("3", 3), ("DF0", 0), ("df1", 1), ("DF2:", 2),
+                            (" Df3: ", 3)):
+            self.assertEqual(devlink.parse_drive(text), drive)
+        for text in ("4", "DF4:", "-1", "DF", "", "DH0:", "DF01", "1:x", "１"):
+            with self.assertRaises(devlink.ToolError) as raised:
+                devlink.parse_drive(text)
+            self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+
+    def test_images_are_checked_before_sending(self):
+        self.assertEqual(devlink.disk_image(self.image(b"DMS!" * 10)), b"DMS!" * 10)
+        self.assertEqual(len(devlink.disk_image(self.image(bytes(devlink.MAX_DISK)))),
+                         4 << 20)
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.disk_image(self.image(bytes(devlink.MAX_DISK + 1)))
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+        self.assertIn("at most 4194304 bytes", str(raised.exception))
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.disk_image(self.image(b""))
+        self.assertEqual(raised.exception.code, devlink.EXIT_NOT_IMAGE)
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.disk_image(self.folder / "missing.adf")
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+
+    def test_a_bad_drive_or_file_fails_without_connecting(self):
+        config = self.folder / "config"
+        image = self.image(bytes(901120))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = devlink.main(["--config", str(config), "insert", str(image), "DF4:"])
+        self.assertEqual(rc, devlink.EXIT_FAILED)
+        self.assertIn("'DF4:' is not a floppy drive", err.getvalue())
+        with contextlib.redirect_stderr(err):
+            rc = devlink.main(["--config", str(config), "insert",
+                               str(self.image(bytes(devlink.MAX_DISK + 1))), "1"])
+        self.assertEqual(rc, devlink.EXIT_FAILED)
+        with contextlib.redirect_stderr(err):
+            rc = devlink.main(["--config", str(config), "eject", "5"])
+        self.assertEqual(rc, devlink.EXIT_FAILED)
+        self.assertFalse(config.exists())
+
+    def test_insert_names_the_drive_then_sends_the_image(self):
+        data = bytes(range(256)) * 3520
+        out, received, hombre = self.run_insert(
+            data, 1, lambda size: done(devlink.SEND_DATA, size))
+        self.assertEqual(out, "Inserted game.adf in DF1:.\n")
+        self.assertEqual(hombre.received[0],
+                         bytes([devlink.INSERT, 1]) + struct.pack("<I", len(data)))
+        self.assertEqual(sum(received), len(data))
+        self.assertTrue(all(n <= devlink.MAX_DATA for n in received))
+        self.assertEqual([m[0] for m in hombre.received[1:]],
+                         [devlink.SEND_DATA] * len(received))
+
+    def test_insert_retries_while_the_link_is_not_ready(self):
+        begins = []
+
+        def answer(plain):
+            if plain[0] == devlink.INSERT:
+                begins.append(plain)
+                if len(begins) == 1:
+                    return [failed(devlink.INSERT, b"not ready")]
+                return [done(devlink.INSERT, 0)]
+            return [done(devlink.SEND_DATA, 4)]
+
+        link, _ = self.connect(answer)
+        with contextlib.redirect_stdout(io.StringIO()):
+            devlink.insert_disk(link, b"DMS!", 0, "a.dms", 5)
+        self.assertEqual(len(begins), 2)
+
+    def check_refusal(self, text, code):
+        with self.assertRaises(devlink.ToolError) as raised:
+            self.run_insert(bytes(1000), 2, lambda size: failed(devlink.SEND_DATA, text))
+        self.assertEqual(raised.exception.code, code)
+        self.assertEqual(str(raised.exception), "DF2: %s." % text.decode())
+
+    def test_not_a_disk_image_has_its_own_exit_code(self):
+        self.check_refusal(b"not a disk image", devlink.EXIT_NOT_IMAGE)
+        self.check_refusal(b"not a disk image: DMS unpack failed", devlink.EXIT_NOT_IMAGE)
+
+    def test_a_busy_drive_has_its_own_exit_code(self):
+        self.check_refusal(b"drive busy: Forbid held", devlink.EXIT_BUSY)
+
+    def test_other_refusals_fail(self):
+        self.check_refusal(b"not bootable: not a DOS disk", devlink.EXIT_FAILED)
+
+    def test_a_busy_link_refuses_the_insert(self):
+        link, hombre = self.connect(lambda plain: [failed(devlink.INSERT, b"busy")])
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.insert_disk(link, b"DMS!", 0, "a.dms", 5)
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+        self.assertEqual([m[0] for m in hombre.received], [devlink.INSERT])
+
+    def test_eject_names_the_drive(self):
+        link, hombre = self.connect(lambda plain: [done(devlink.EJECT, 0)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            devlink.eject_disk(link, 3, 5)
+        self.assertEqual(out.getvalue(), "Ejected DF3:.\n")
+        self.assertEqual(hombre.received, [bytes([devlink.EJECT, 3])])
+
+    def test_eject_of_a_busy_drive_fails(self):
+        link, _ = self.connect(
+            lambda plain: [failed(devlink.EJECT, b"drive busy: DOS list locked")])
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.eject_disk(link, 0, 5)
+        self.assertEqual(raised.exception.code, devlink.EXIT_BUSY)
+
+
 class LogTest(ScriptedTest):
     def test_log_shows_the_ring_and_ends_at_the_end_mark(self):
         def answer(plain):

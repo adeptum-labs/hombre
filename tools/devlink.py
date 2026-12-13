@@ -49,6 +49,9 @@ MAX_PLAIN = 16384
 MAX_FRAME = MAX_PLAIN + 16
 MAX_DATA = MAX_PLAIN - 1
 MAX_TRANSFER = 12 << 20
+# A floppy image INSERT takes: as large as a file the monitor inserts.
+MAX_DISK = 4 << 20
+DRIVES = 4
 MAX_NAME = 31
 MAX_PATH = 255
 MAX_ARGS = 511
@@ -64,6 +67,8 @@ LOG = 0x40
 BOOT = 0x50
 SAVE = 0x51
 REBOOT = 0x52
+INSERT = 0x60
+EJECT = 0x61
 WELCOME = 0x80
 PAIR_NONCE = 0x81
 PAIR_RESULT = 0x82
@@ -80,6 +85,8 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_CONNECT = 2
 EXIT_PROTOCOL = 3
+EXIT_NOT_IMAGE = 4
+EXIT_BUSY = 5
 
 PROTOCOL = b"Noise_XX_25519_ChaChaPoly_BLAKE2b"
 HASHLEN = 64
@@ -89,6 +96,9 @@ CODE_DOMAIN = b"HOMBRE-PAIR-CODE"
 PAIR_ANSWER_SECONDS = 120
 # How long writing a sent file to the boot stick may take.
 FILE_WRITE_SECONDS = 60
+# How long a disk change may take: Hombre waits up to 10 s for dos to allow
+# it before it answers "drive busy".
+DISK_SECONDS = 30
 # How long the tool waits before asking again while dos has not started.
 RETRY_SECONDS = 1.0
 # While waiting: how often the tool looks for Ctrl+C, and how long silence
@@ -652,6 +662,80 @@ def put_file(link, local, remote, timeout):
     print("Sent %d bytes to %s." % (written, remote))
 
 
+def parse_drive(text):
+    """The drive number of "0" to "3" or "DF0" to "DF3", with or without a colon."""
+    name = text.strip().upper()
+    if name.endswith(":"):
+        name = name[:-1]
+    if name.startswith("DF"):
+        name = name[2:]
+    if len(name) == 1 and "0" <= name < str(DRIVES):
+        return int(name)
+    raise ToolError("%r is not a floppy drive: give 0 to 3 or DF0: to DF3:." % text,
+                    EXIT_FAILED)
+
+
+def disk_image(local):
+    """The bytes of a floppy image to insert, checked before anything is sent."""
+    try:
+        data = Path(local).read_bytes()
+    except OSError as error:
+        raise ToolError("cannot read %s: %s" % (local, error.strerror or error),
+                        EXIT_FAILED) from error
+    if not data:
+        raise ToolError("%s is empty, not a disk image." % local, EXIT_NOT_IMAGE)
+    if len(data) > MAX_DISK:
+        raise ToolError("%s has %d bytes: a disk image is at most %d bytes (4 MiB)." %
+                        (local, len(data), MAX_DISK), EXIT_FAILED)
+    return data
+
+
+def disk_failure(drive, text):
+    """The error of a disk change Hombre refused, with the exit code its reason has."""
+    reason = text.decode("latin-1")
+    code = EXIT_FAILED
+    if reason.startswith("not a disk image"):
+        code = EXIT_NOT_IMAGE
+    elif reason.startswith("drive busy"):
+        code = EXIT_BUSY
+    return ToolError("DF%d: %s." % (drive, reason), code)
+
+
+def insert_disk(link, data, drive, name, timeout):
+    """Sends a floppy image for the drive; Hombre's DONE says it went in."""
+    begin = bytes([INSERT]) + struct.pack("<BI", drive, len(data))
+    reply = request(link, begin, {DONE}, INSERT, timeout)
+    if parse_done(reply) != (INSERT, 0):
+        raise LinkClosed("an unexpected answer to INSERT")
+    link.sock.settimeout(DISK_SECONDS)
+    for at in range(0, len(data), MAX_DATA):
+        link.send(bytes([SEND_DATA]) + data[at:at + MAX_DATA])
+    reply = link.wait({DONE, FAILED}, max(timeout, DISK_SECONDS))
+    if reply[0] == FAILED:
+        failed, text = parse_failed(reply)
+        if failed != SEND_DATA:
+            raise LinkClosed("a FAILED for 0x%02x" % failed)
+        raise disk_failure(drive, text)
+    done, inserted = parse_done(reply)
+    if done != SEND_DATA or inserted != len(data):
+        raise LinkClosed("a DONE of %d for 0x%02x" % (inserted, done))
+    print("Inserted %s in DF%d:." % (name, drive))
+
+
+def eject_disk(link, drive, timeout):
+    """Takes the disk out of the drive."""
+    link.send(bytes([EJECT, drive]))
+    reply = link.wait({DONE, FAILED}, max(timeout, DISK_SECONDS))
+    if reply[0] == FAILED:
+        failed, text = parse_failed(reply)
+        if failed != EJECT:
+            raise LinkClosed("a FAILED for 0x%02x" % failed)
+        raise disk_failure(drive, text)
+    if parse_done(reply) != (EJECT, 0):
+        raise LinkClosed("an unexpected answer to EJECT")
+    print("Ejected DF%d:." % drive)
+
+
 def write_output(data):
     """Writes program output as text, with 0x9B as the ESC [ sequence."""
     sys.stdout.write(data.replace(b"\x9b", b"\x1b[").decode("latin-1"))
@@ -773,6 +857,34 @@ def cmd_put(args, config):
 def cmd_run(args, config):
     def action(link):
         return run_program(link, args.program, args.args, args.timeout)
+    return with_link(args, config, action)
+
+
+def cmd_insert(args, config):
+    # A wrong drive or file fails here, before Hombre is asked anything.
+    try:
+        drive = parse_drive(args.drive)
+        data = disk_image(args.image)
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        insert_disk(link, data, drive, Path(args.image).name, args.timeout)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_eject(args, config):
+    try:
+        drive = parse_drive(args.drive)
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        eject_disk(link, drive, args.timeout)
+        return EXIT_OK
     return with_link(args, config, action)
 
 
@@ -925,13 +1037,31 @@ def main(argv=None):
                      help="a local file to send and run, or a path on Hombre")
     run.add_argument("args", metavar="ARGS", nargs=argparse.REMAINDER,
                      help="arguments for the program")
+    insert = commands.add_parser(
+        "insert", help="put a floppy image in a drive of Hombre",
+        description="Sends a floppy image (ADF, or a DMS archive) and puts it in the "
+                    "drive, replacing the disk there. Hombre keeps the image in memory "
+                    "only: nothing is written to its disks or boot stick. At the sad "
+                    "disk a bootable disk in DF0: boots. "
+                    "Exit codes: 0 inserted, 4 not a disk image, 5 drive busy, "
+                    "1 other failures.")
+    insert.add_argument("image", metavar="IMAGE", help="the ADF or DMS file, at most 4 MiB")
+    insert.add_argument("drive", metavar="DRIVE", nargs="?", default="DF0",
+                        help="0 to 3 or DF0: to DF3: (DF0: by default)")
+    eject = commands.add_parser(
+        "eject", help="take the disk out of a drive of Hombre",
+        description="Takes the disk out of the drive. Exit codes: 0 ejected, "
+                    "5 drive busy, 1 other failures.")
+    eject.add_argument("drive", metavar="DRIVE", nargs="?", default="DF0",
+                       help="0 to 3 or DF0: to DF3: (DF0: by default)")
     log = commands.add_parser("log", help="show Hombre's log")
     log.add_argument("-f", "--follow", action="store_true", help="keep following it")
     args = parser.parse_args(argv)
     config = Config(args.config)
     try:
         return {"pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
-                "run": cmd_run, "log": cmd_log}[args.command](args, config)
+                "run": cmd_run, "insert": cmd_insert, "eject": cmd_eject,
+                "log": cmd_log}[args.command](args, config)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130
