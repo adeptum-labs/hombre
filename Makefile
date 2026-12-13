@@ -885,18 +885,22 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-sad-log
 
 # The boot log at the sad disk: Shift shows it (its dark blue), Shift again
-# takes it away and the sad disk (its blue) is drawn on a cleared screen.
-# F12 opens the monitor over the log and over the sad disk, and the log
-# comes back when the window closes. On the PS/2 keyboard and on a USB one.
+# takes it away and the sad disk (its blue) is drawn on a cleared screen,
+# Shift shows it once more. Page Up twice shows older lines, Page Down twice
+# the newest again. F12 opens the monitor over the log and over the sad disk,
+# and the log comes back when the window closes. On the PS/2 keyboard and on
+# a USB one.
 SAD_LOG_SHOTS := $(BUILD)/sad-log
 SAD_LOG_KEYS := $(MONITOR_STEP);sendkey shift;$(MONITOR_STEP);$(MONITOR_STEP); \
     screendump $(SAD_LOG_SHOTS)-1.ppm;sendkey shift;$(MONITOR_STEP);$(MONITOR_STEP); \
-    screendump $(SAD_LOG_SHOTS)-2.ppm;sendkey shift;$(MONITOR_STEP); \
-    sendkey f12;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP); \
+    screendump $(SAD_LOG_SHOTS)-2.ppm;sendkey shift;$(MONITOR_STEP);sendkey pgup; \
+    $(MONITOR_STEP);sendkey pgup;$(MONITOR_STEP);$(MONITOR_STEP); \
+    screendump $(SAD_LOG_SHOTS)-3.ppm;sendkey pgdn;$(MONITOR_STEP);sendkey pgdn; \
+    $(MONITOR_STEP);sendkey f12;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP); \
     $(MONITOR_STEP);screendump $(SAD_LOG_SHOTS)-4.ppm;sendkey shift;$(MONITOR_STEP); \
     $(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)
-SAD_LOG_ORDER := "boot log: hidden" "monitor: open" "monitor: closed by F12" \
-    "boot log: hidden" "monitor: open"
+SAD_LOG_ORDER := "boot log: hidden" "boot log: older lines" "boot log: newest lines" \
+    "monitor: open" "monitor: closed by F12" "boot log: hidden" "monitor: open"
 
 check-sad-log: image
 	for keyboard in "" --usb-kbd; do \
@@ -909,6 +913,8 @@ check-sad-log: image
 	    python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-1.ppm 000040 E0E0FF && \
 	    python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-2.ppm 3464BE && \
 	    ! python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-2.ppm 000040 > /dev/null && \
+	    python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-3.ppm 000040 E0E0FF && \
+	    ! cmp -s $(SAD_LOG_SHOTS)-1.ppm $(SAD_LOG_SHOTS)-3.ppm && \
 	    python3 -I tools/ppm_colours.py $(SAD_LOG_SHOTS)-4.ppm 000040 E0E0FF || exit 1; \
 	done
 

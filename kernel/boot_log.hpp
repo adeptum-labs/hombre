@@ -133,6 +133,146 @@ constexpr u32 boot_log_scale(u32 width, u32 height) {
     return 1;
 }
 
+// The rows the ring's lines take on a console `columns` wide that wraps a
+// line once its last column is written and takes a tab to the next column
+// that is a multiple of 8, as TextConsole does: each line ends on a row of
+// its own, an empty one when its text filled the row before.
+class BootLogRows {
+public:
+    constexpr BootLogRows(const BootLogRing& ring, u32 columns)
+        : ring_(ring), columns_(columns) {}
+
+    // How many rows the whole ring takes.
+    u32 count() const {
+        u32 total = 0;
+        for_each_line([&](u32 start, u32 end) {
+            total += rows_of(start, end);
+            return true;
+        });
+        return total;
+    }
+
+    // The text of the `rows` rows that end `back` rows before the newest,
+    // from the start of a row: a line that does not fit whole is cut at the
+    // top. Fewer rows when the ring holds fewer, and none past the oldest.
+    BootLogRing::Lines window(u32 rows, u32 back) const {
+        const u32 written = ring_.written();
+        BootLogRing::Lines out{written, 0};
+        if (rows == 0 || columns_ == 0) {
+            return out;
+        }
+        // Rows counted from the newest, 0 being the newest line's last.
+        const u32 top = back + rows - 1;
+        u32 below = 0;
+        bool end_found = false;
+        u32 end = written;
+        u32 start = written;
+        for_each_line([&](u32 line_start, u32 line_end) {
+            const u32 count = rows_of(line_start, line_end);
+            const u32 highest = below + count - 1;
+            if (!end_found && back <= highest) {
+                const u32 row = highest - back;
+                end = row + 1 == count ? line_end : row_start(line_start, line_end, row + 1);
+                end_found = true;
+            }
+            start = line_start;
+            if (end_found && top <= highest) {
+                start = row_start(line_start, line_end, highest - top);
+                return false;
+            }
+            below += count;
+            return true;
+        });
+        if (end_found) {
+            out = BootLogRing::Lines{start, end - start};
+        }
+        return out;
+    }
+
+private:
+    // Calls each(start, end) for each line from the newest back, end being
+    // where its newline is or the text ends, until each answers false.
+    template <typename Each>
+    void for_each_line(Each each) const {
+        const u32 written = ring_.written();
+        const u32 first = ring_.begin();
+        if (first == written) {
+            return;
+        }
+        u32 end = ring_.at(written - 1) == '\n' ? written - 1 : written;
+        for (;;) {
+            u32 start = end;
+            while (start > first && ring_.at(start - 1) != '\n') {
+                --start;
+            }
+            if (!each(start, end) || start == first) {
+                return;
+            }
+            end = start - 1;
+        }
+    }
+
+    // How many rows the line takes.
+    u32 rows_of(u32 start, u32 end) const {
+        u32 rows = 1;
+        u32 column = 0;
+        for (u32 at = start; at < end; ++at) {
+            if (wraps(ring_.at(at), column)) {
+                ++rows;
+            }
+        }
+        return rows;
+    }
+
+    // Takes the column past the character; true when that ends the row.
+    bool wraps(char c, u32& column) const {
+        if (c == '\r') {
+            return false;
+        }
+        const u32 next = c == '\t' ? (column / 8 + 1) * 8 : column + 1;
+        if (next < columns_) {
+            column = next;
+            return false;
+        }
+        column = 0;
+        return true;
+    }
+
+    // Where row `row` of the line starts.
+    u32 row_start(u32 start, u32 end, u32 row) const {
+        u32 found = start;
+        u32 column = 0;
+        for (u32 at = start, rows = 0; at < end && rows < row; ++at) {
+            if (wraps(ring_.at(at), column)) {
+                ++rows;
+                found = at + 1;
+            }
+        }
+        return found;
+    }
+
+    const BootLogRing& ring_;
+    u32 columns_;
+};
+
+// How many rows back from the newest the log shows once `pages` screens of
+// `rows` rows are turned, Page Up counting up and Page Down down, from
+// `back`: never past the screen that starts at the oldest of the `total`
+// rows, nor past the newest.
+constexpr u32 boot_log_page_back(u32 back, i32 pages, u32 rows, u32 total) {
+    const u64 furthest = total > rows ? total - rows : 0;
+    const i64 wanted = static_cast<i64>(back) + static_cast<i64>(pages) * static_cast<i64>(rows);
+    if (wanted <= 0) {
+        return 0;
+    }
+    return static_cast<u64>(wanted) > furthest ? static_cast<u32>(furthest)
+                                               : static_cast<u32>(wanted);
+}
+
+// The HID usages of Page Up and Page Down, which turn the pages of the log.
+inline constexpr u8 kUsagePageUp = 0x4B;
+inline constexpr u8 kUsagePageDown = 0x4E;
+
 // Whether a HID boot keyboard report presses a key that the report before it
 // did not hold. Shift, Ctrl and Alt alone do not count: one held since the
 // loader would otherwise answer a question nobody has seen yet.
@@ -187,9 +327,18 @@ bool shown();
 void stop_drawing();
 
 // Whether a keyboard report turns the log on: a Shift that goes down while
-// the kernel boots. At a sad disk Shift turns it off again. `report` is a
-// HID boot keyboard report, as the USB and PS/2 drivers hand it on.
+// the kernel boots. At a sad disk Shift turns it off again, and Page Up and
+// Page Down ask for a screen further back or forward while it is on (see
+// turn_pages). `report` is a HID boot keyboard report, as the USB and PS/2
+// drivers hand it on.
 void key_report(const u8 report[8]);
+
+// Turns the pages Page Up and Page Down asked for since the last call, and
+// draws the log as far back as they took it. New lines are not drawn while
+// it shows older ones; at the newest they are again. Call only where the
+// log is on screen and nothing else draws: the sad disk and the wait after
+// the hardware report.
+void turn_pages();
 
 // For the sad disk: clears the screen the log was on once Shift has turned
 // it off. False while the log is still on screen: the sad disk then leaves

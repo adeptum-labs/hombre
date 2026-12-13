@@ -51,13 +51,21 @@ constinit u8 last_shift = 0;
 constinit bool toggles = false;
 // Shift turned the log off; the sad disk clears it away.
 constinit bool hidden = false;
+// The page keys held in the last report, the pages they asked for since,
+// and how many rows back from the newest the screen shows. While that is
+// not 0 new lines go into the ring only.
+constinit u8 last_pages = 0;
+constinit i32 pages_asked = 0;
+constinit u32 back = 0;
+constinit bool scrolled = false;
 // Held only for the brief look a character takes, and never waited for: a
 // CPU that finds it taken drops the character from the screen instead.
 constinit u32 painting = 0;
 
 void mirror_char(char c) {
     ring.put(c);
-    if (!__atomic_load_n(&drawing, __ATOMIC_ACQUIRE)) {
+    if (!__atomic_load_n(&drawing, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&scrolled, __ATOMIC_ACQUIRE)) {
         return;
     }
     if (__atomic_exchange_n(&painting, 1u, __ATOMIC_ACQUIRE) != 0) {
@@ -71,6 +79,56 @@ void mirror_char(char c) {
 // The lines an interrupt writes go into the ring, not onto the screen.
 void record_char(char c) {
     ring.put(c);
+}
+
+// The bits of the page keys a report holds: 1 for Page Up, 2 for Page Down.
+u8 page_keys(const u8 report[8]) {
+    u8 held = 0;
+    for (u32 i = 2; i < 8; ++i) {
+        held = static_cast<u8>(held | (report[i] == kUsagePageUp ? 1 : 0) |
+                               (report[i] == kUsagePageDown ? 2 : 0));
+    }
+    return held;
+}
+
+// The rows a screen of the log shows: one is left for the row a line that
+// ends at the right edge wraps onto.
+u32 window_rows() {
+    return console.rows() > 1 ? console.rows() - 1 : console.rows();
+}
+
+// Draws the screen of rows that ends `rows_back` rows before the newest.
+// Takes no lock and never waits, as show.
+void draw(u32 rows_back) {
+    (void)__atomic_exchange_n(&painting, 1u, __ATOMIC_SEQ_CST);
+    console.init(screen, 0, boot_log_scale(screen.width(), screen.height()), kForeground,
+                 kBackground);
+    const BootLogRing::Lines lines =
+        BootLogRows(ring, console.columns()).window(window_rows(), rows_back);
+    for (u32 i = 0; i < lines.length; ++i) {
+        console.put(ring.at(lines.start + i));
+    }
+    // The replay stops before the newline that ended the last line; what is
+    // written next starts a line of its own.
+    const u32 end = lines.start + lines.length;
+    if (rows_back == 0 && end != ring.written() && ring.at(end) == '\n') {
+        console.put('\n');
+    }
+    Framebuffer::flush();
+    back = rows_back;
+    __atomic_store_n(&scrolled, rows_back != 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&drawing, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&painting, 0u, __ATOMIC_RELEASE);
+}
+
+// Whether every key a report holds is Page Up or Page Down.
+bool only_page_keys(const u8 report[8]) {
+    for (u32 i = 2; i < 8; ++i) {
+        if (report[i] != 0 && report[i] != kUsagePageUp && report[i] != kUsagePageDown) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool key_down(const u8 report[8]) {
@@ -128,27 +186,14 @@ void show() {
     }
     splash_end();
     // A CPU that was painting when the machine stopped cannot give the
-    // console back; taking it over is safe because nothing here waits.
-    (void)__atomic_exchange_n(&painting, 1u, __ATOMIC_SEQ_CST);
-    console.init(screen, 0, boot_log_scale(screen.width(), screen.height()), kForeground,
-                 kBackground);
-    const BootLogRing::Lines lines = ring.last_lines(console.rows());
-    for (u32 i = 0; i < lines.length; ++i) {
-        console.put(ring.at(lines.start + i));
-    }
-    // The replay stops before the newline that ended the last line; what is
-    // written next starts a line of its own.
-    const u32 end = lines.start + lines.length;
-    if (end != ring.written() && ring.at(end) == '\n') {
-        console.put('\n');
-    }
-    Framebuffer::flush();
-    __atomic_store_n(&drawing, true, __ATOMIC_RELEASE);
-    __atomic_store_n(&painting, 0u, __ATOMIC_RELEASE);
+    // console back; draw takes it over, safe because nothing here waits.
+    __atomic_store_n(&pages_asked, 0, __ATOMIC_RELEASE);
+    draw(0);
 }
 
 void stop_drawing() {
     __atomic_store_n(&drawing, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&scrolled, false, __ATOMIC_RELEASE);
     __atomic_store_n(&accept_shift, false, __ATOMIC_RELEASE);
     __atomic_store_n(&toggles, false, __ATOMIC_RELEASE);
 }
@@ -156,6 +201,13 @@ void stop_drawing() {
 void hold() { __atomic_store_n(&toggles, false, __ATOMIC_RELEASE); }
 
 void key_report(const u8 report[8]) {
+    const u8 pages = page_keys(report);
+    const u8 pages_before = __atomic_exchange_n(&last_pages, pages, __ATOMIC_SEQ_CST);
+    const u8 pressed = static_cast<u8>(pages & ~pages_before);
+    if (pressed != 0 && shown()) {
+        const i32 turn = ((pressed & 1) != 0 ? 1 : 0) - ((pressed & 2) != 0 ? 1 : 0);
+        __atomic_fetch_add(&pages_asked, turn, __ATOMIC_SEQ_CST);
+    }
     constexpr u8 kShift = static_cast<u8>(kModLShift | kModRShift);
     const u8 now = static_cast<u8>(report[0] & kShift);
     const u8 before = __atomic_exchange_n(&last_shift, now, __ATOMIC_SEQ_CST);
@@ -166,12 +218,34 @@ void key_report(const u8 report[8]) {
     if (__atomic_load_n(&toggles, __ATOMIC_ACQUIRE) && shown()) {
         // New lines stop at once; the sad disk clears the rest away.
         __atomic_store_n(&drawing, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&scrolled, false, __ATOMIC_RELEASE);
         __atomic_store_n(&wait_for_key, false, __ATOMIC_RELEASE);
         __atomic_store_n(&hidden, true, __ATOMIC_RELEASE);
         return;
     }
     __atomic_store_n(&wait_for_key, true, __ATOMIC_RELEASE);
     show();
+}
+
+void turn_pages() {
+    // key_report runs from the timer interrupt of this CPU, which may show
+    // the log or turn it off meanwhile: it waits for the page drawn here.
+    const u64 flags = irq_save();
+    const i32 pages = __atomic_exchange_n(&pages_asked, 0, __ATOMIC_SEQ_CST);
+    const char* line = nullptr;
+    if (pages != 0 && shown()) {
+        const u32 total = BootLogRows(ring, console.columns()).count();
+        const u32 to = boot_log_page_back(back, pages, window_rows(), total);
+        if (to != back) {
+            draw(to);
+            line = to == 0 ? "boot log: newest lines\n" : "boot log: older lines\n";
+        }
+    }
+    irq_restore(flags);
+    // Drawn only at the newest lines, where it belongs.
+    if (line != nullptr) {
+        serial::write(line);
+    }
 }
 
 bool make_way() {
@@ -181,8 +255,6 @@ bool make_way() {
     if (!__atomic_load_n(&hidden, __ATOMIC_ACQUIRE)) {
         return true;
     }
-    // key_report runs from the timer interrupt of this CPU, which may show
-    // the log again meanwhile: it waits for the screen cleared here.
     const u64 flags = irq_save();
     // Another CPU that was drawing a line when Shift came gets a frame to
     // finish it.
@@ -213,9 +285,12 @@ void wait_after_hardware_report() {
     while (usb_keyboard_poll(report)) {
     }
     for (;;) {
-        if (usb_keyboard_poll(report) && key_down(report)) {
+        // Page Up and Page Down turn the log's pages instead.
+        if (usb_keyboard_poll(report) && key_down(report) &&
+            (report[0] != 0 || !only_page_keys(report))) {
             return;
         }
+        turn_pages();
         nap_unless([] { return usb_key_waiting(); });
     }
 }

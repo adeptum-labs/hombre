@@ -64,6 +64,7 @@ public:
 
     // The cells the console has, for a caller that replays text into it.
     u32 rows() const { return rows_; }
+    u32 columns() const { return cols_; }
 
     void put(char c) {
         if (cols_ == 0 || rows_ == 0) {

@@ -712,6 +712,7 @@ void sad_disk_frame(Framebuffer& fb, u32 frame) {
         return;
     }
     if (boot_log::shown()) {
+        boot_log::turn_pages();
         return;
     }
     // Shift may have turned the log off: its screen is cleared first.
