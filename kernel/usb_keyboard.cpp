@@ -30,9 +30,11 @@
 #include "../common/irq_ring.hpp"
 #include "../common/random.hpp"
 #include "../common/serial.hpp"
+#include "../common/spin_lock.hpp"
 #include "boot_log.hpp"
 #include "ehci.hpp"
 #include "pci.hpp"
+#include "percpu.hpp"
 #include "ps2.hpp"
 #include "xhci.hpp"
 
@@ -58,8 +60,11 @@ struct MouseReport {
     u8 bytes[4];
 };
 
-// Filled by the interrupt, emptied by the polls.
+// Filled by the interrupt, emptied by the polls, and by the boot
+// processor's tick while a program has the keyboard's chip: the lock keeps
+// those two takers apart, the tick only trying it.
 constinit IrqRing<KeyReport, 16> key_reports{};
+constinit IrqSpinLock<> key_takers{};
 constinit IrqRing<MouseReport, 32> mouse_reports{};
 // When a report was last queued, and whether the last keyboard one held a
 // key or a modifier down.
@@ -384,7 +389,10 @@ bool usb_keyboard_poll(u8 report[8]) {
     }
     check_mouse_lost();
     KeyReport next{};
-    if (key_reports.pop(next)) {
+    const u64 saved = key_takers.lock(this_cpu().cpu_id);
+    const bool taken = key_reports.pop(next);
+    key_takers.unlock(saved);
+    if (taken) {
         __builtin_memcpy(report, next.bytes, sizeof next.bytes);
         return true;
     }
@@ -393,6 +401,23 @@ bool usb_keyboard_poll(u8 report[8]) {
         publish(UsbStatus::Failed, "usb: keyboard lost");
     }
     return false;
+}
+
+bool usb_keyboard_take_from_interrupt(u8 report[8]) {
+    if (status != UsbStatus::Ready) {
+        return false;
+    }
+    KeyReport next{};
+    u64 saved = 0;
+    if (!key_takers.try_lock(this_cpu().cpu_id, saved)) {
+        return false;
+    }
+    const bool taken = key_reports.pop(next);
+    key_takers.unlock(saved);
+    if (taken) {
+        __builtin_memcpy(report, next.bytes, sizeof next.bytes);
+    }
+    return taken;
 }
 
 void usb_keyboard_drain() {

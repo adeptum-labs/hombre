@@ -1351,6 +1351,46 @@ void feed_chip_keyboard(const u8* report, const RawKeyEvent* events, usize event
                                      slots_have_key(slots, kUsageSpace));
 }
 
+// The keys as a program that has the keyboard's chip gets them, apart from
+// those Intuition gets, and how many reports the tick has given the chips.
+constinit RawKeyTracker chip_tracker{};
+constinit u32 chip_key_reports = 0;
+constinit u32 chip_key_reports_seen = 0;
+
+// For the boot processor's tick: while a program has the keyboard's chip,
+// its keys go there from here, whatever its tasks do, under Forbid and
+// Disable too, as an Amiga's keyboard talks to its CIA whatever the
+// processor does. The tasks' polls leave the keys alone meanwhile.
+void feed_chip_keys_from_tick() {
+    if (!chip_input_wanted()) {
+        return;
+    }
+    u8 report[KeyDecoder::kReportBytes];
+    u32 taken = 0;
+    for (; taken < poll_budget && usb_keyboard_take_from_interrupt(report); ++taken) {
+        RawKeyEvent events[RawKeyTracker::kMaxEvents];
+        const usize count = chip_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
+        feed_chip_keyboard(report, events, count);
+    }
+    if (taken != 0) {
+        __atomic_fetch_add(&chip_key_reports, taken, __ATOMIC_RELEASE);
+        post_program_interrupt();
+    }
+}
+
+// For a task's poll: a handler on CIA-A's serial port has a byte to take
+// that no timer foretold, so exec's interrupt task is woken for it.
+void wake_for_chip_keys() {
+    const u32 reports = __atomic_load_n(&chip_key_reports, __ATOMIC_ACQUIRE);
+    if (reports == chip_key_reports_seen) {
+        return;
+    }
+    chip_key_reports_seen = reports;
+    if (cia_resource.keyboard_taken()) {
+        exec.wake_interrupts();
+    }
+}
+
 // Reads the keyboard and routes each decoded byte to the active console:
 // Ctrl+C signals that console's shell process, Ctrl+\ ends its console
 // input, and every other byte waits for the console's reader or line editor.
@@ -1361,7 +1401,10 @@ void poll_keys() {
     if (usb_keyboard_status() != UsbStatus::Ready) {
         return;
     }
-    const bool chip_input = chip_input_wanted();
+    // The boot processor's tick takes the keys to the chips meanwhile.
+    if (chip_input_wanted()) {
+        return;
+    }
     u8 report[KeyDecoder::kReportBytes];
     for (u32 i = 0; i < poll_budget && usb_keyboard_poll(report); ++i) {
         Console& c = active_console();
@@ -1372,14 +1415,6 @@ void poll_keys() {
         const usize count = typed_decoder.feed(report, chars, sizeof(chars));
         RawKeyEvent events[RawKeyTracker::kMaxEvents];
         const usize event_count = raw_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
-        if (chip_input) {
-            feed_chip_keyboard(report, events, event_count);
-            for (usize s = 0; s < KeyDecoder::kKeySlots; ++s) {
-                prev_key_slots[s] = slots[s];
-            }
-            post_program_interrupt();
-            continue;
-        }
         update_peek_qualifier();
         if (input_device.chain_active()) {
             submit_keys(report, events, event_count);
@@ -1707,6 +1742,7 @@ void task_host_poll(void*) {
         return;
     }
     task_polls = task_polls + 1;
+    wake_for_chip_keys();
     // A boot block's program has no intuition, console or dos to look after,
     // but its disks can still be changed.
     if (boot_input_live) {
@@ -4542,6 +4578,7 @@ void m68k_pointer_tick() {
         return;
     }
     follow_chip_input();
+    feed_chip_keys_from_tick();
     (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
     amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
     amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);

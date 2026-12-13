@@ -93,6 +93,12 @@ bool usb_quiesce();
 // went away marks the keyboard Failed. Returns false when nothing is pending.
 bool usb_keyboard_poll(u8 report[8]);
 
+// For the boot processor's timer interrupt: takes the next report as
+// usb_keyboard_poll does, unless a poll is taking one at the moment, so
+// that the keys reach a program that has the keyboard's chip whatever its
+// tasks do. False when none was taken.
+bool usb_keyboard_take_from_interrupt(u8 report[8]);
+
 // Reads and discards the reports that are pending.
 void usb_keyboard_drain();
 
