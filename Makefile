@@ -774,6 +774,14 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    --mouse-after "monitor: open" \
 	    --mouse "$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)" \
 	    "exec: closing Hombre Shell" "shell: boot shell ended"
+	$(BOOT_CHECK) --smp 2 --disk $(TEST_DISK) --keys "c i a t e s t spc c ret" \
+	    --mouse-after "shell: a program closed the boot shell's window, opened again" \
+	    --mouse "$(MONITOR_STEP);$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)" \
+	    --absent "panic:" --absent "halting" \
+	    "cia: ciaa.resource bit 0 taken" "ciatest: timer A ran its handler" \
+	    "ciatest: crashing" "dos: C:ciatest ended with Illegal" \
+	    "interrupts: given back for an ended program" "op=0xf620" \
+	    "shell: a program closed the boot shell's window, opened again" "monitor: open"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" --after "warm: restart" \
 	    --absent "panic:" "Hombre kernel booted" "kernel heap ok" \
 	    "warm: started by a restart" "startup: ended, returned 0"
@@ -2293,7 +2301,7 @@ M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
-                 spritetest cpu020test sockettest screentest
+                 spritetest cpu020test sockettest screentest ciatest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
