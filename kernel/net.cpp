@@ -559,6 +559,11 @@ u64 net_last_activity_us() {
     return __atomic_load_n(&last_activity_us, __ATOMIC_RELAXED);
 }
 
+bool net_failsafe_take() {
+    // The holder may be this CPU too, in the work the failure cut short.
+    return __atomic_exchange_n(&lock_owner, 0u, __ATOMIC_ACQ_REL) != 0;
+}
+
 void net_tick() {
     if (!__atomic_load_n(&running, __ATOMIC_ACQUIRE) || !try_lock()) {
         return;

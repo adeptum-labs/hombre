@@ -188,6 +188,9 @@ constinit u32 conn_count_ = 0;
 constinit bool job_logged_ = false;
 // The DevLink task is started: jobs can be posted.
 constinit bool task_running_ = false;
+// The machine stopped after a failure: no task takes a job, and nothing is
+// written to a disk.
+constinit bool stopped_ = false;
 // A request that needs dos came before the DevLink task ran: the sad disk
 // then starts the system without a disk.
 constinit bool system_wanted_ = false;
@@ -850,6 +853,10 @@ bool send_done(MsgType request, u32 value) {
     return session_->send(message, devlink::encode_done(message, sizeof message, request, value));
 }
 
+constexpr char kStoppedText[] = "the system stopped: only LOG, BOOT and REBOOT work";
+
+bool stopped() { return __atomic_load_n(&stopped_, __ATOMIC_ACQUIRE); }
+
 // SEND_BEGIN: opens the transfer its SEND_DATA frames fill. DONE comes
 // before any data, so a refusal never buffers bytes that would be thrown
 // away.
@@ -857,6 +864,9 @@ bool send_begin_request(const u8* body, usize bytes) {
     devlink::SendBegin begin{};
     if (!devlink::parse_send_begin(body, bytes, begin)) {
         return false;
+    }
+    if (stopped() && begin.kind == devlink::SendKind::File) {
+        return send_failed(MsgType::SendBegin, kStoppedText);
     }
     if (job_busy() || transfer_busy()) {
         return send_failed(MsgType::SendBegin, "busy");
@@ -926,6 +936,9 @@ bool run_request(const u8* body, usize bytes) {
     if (!devlink::parse_run(body, bytes, run)) {
         return false;
     }
+    if (stopped()) {
+        return send_failed(MsgType::Run, kStoppedText);
+    }
     if (!post_job(DevLinkJob::Run, run.path, run.args, nullptr, 0)) {
         return send_failed(MsgType::Run, job_refusal());
     }
@@ -973,6 +986,9 @@ bool insert_request(const u8* body, usize bytes) {
     if (!devlink::parse_insert(body, bytes, drive, size)) {
         return false;
     }
+    if (stopped()) {
+        return send_failed(MsgType::Insert, kStoppedText);
+    }
     if (transfer_busy()) {
         return send_failed(MsgType::Insert, "busy");
     }
@@ -994,6 +1010,9 @@ bool eject_request(const u8* body, usize bytes) {
     if (!devlink::parse_u8_choice(body, bytes, devlink::kDiskDrives - 1, drive)) {
         return false;
     }
+    if (stopped()) {
+        return send_failed(MsgType::Eject, kStoppedText);
+    }
     if (disk_busy()) {
         return send_failed(MsgType::Eject, "busy");
     }
@@ -1007,6 +1026,9 @@ bool save_request(const u8* body, usize bytes) {
     u8 what = 0;
     if (!devlink::parse_u8_choice(body, bytes, 2, what)) {
         return false;
+    }
+    if (stopped()) {
+        return send_failed(MsgType::Save, kStoppedText);
     }
     if (job_busy() || transfer_busy()) {
         return send_failed(MsgType::Save, "busy");
@@ -1621,10 +1643,19 @@ void run_normal() {
         finished = check_kernel_slice(error);
         break;
     case NormalKind::Save:
-        finished = save_slice(error);
+        // A save under way as the machine stopped writes no further.
+        if (stopped()) {
+            error = kStoppedText;
+        } else {
+            finished = save_slice(error);
+        }
         break;
     case NormalKind::Clear:
-        boot_store_clear_slot(error);
+        if (stopped()) {
+            error = kStoppedText;
+        } else {
+            boot_store_clear_slot(error);
+        }
         break;
     case NormalKind::CheckBoot:
         error = warm_boot_check_into(normal_phys_, normal_bytes_);
@@ -1785,6 +1816,18 @@ void devlink_poll_normal(settings::Text& stored_text) {
         save_retry_.result(saved, now_us);
         __atomic_store_n(&save_failed_, !saved, __ATOMIC_RELAXED);
     }
+}
+
+void devlink_failsafe_start() {
+    __atomic_store_n(&stopped_, true, __ATOMIC_RELEASE);
+}
+
+void devlink_failsafe_poll() {
+    if (session_ == nullptr) {
+        return;
+    }
+    step_crc();
+    run_normal();
 }
 
 void devlink_request(const MonitorRequest& request) {

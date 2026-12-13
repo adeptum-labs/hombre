@@ -2129,7 +2129,8 @@ check-devlink-tool:
 # inserted at the sad disk boots without that start, and one inserted in
 # DF1: of the running system is read through dos. The commands are a
 # second apart, as the link refuses a connection that follows the last one
-# too closely.
+# too closely. A machine stopped by a failure still answers: its log is
+# read, a program is refused, and a kernel sent over the link starts.
 #
 # Then the kernel slot: a kernel installed over the link boots after a
 # reset, from the slot, under UEFI and BIOS. A kernel the checks refuse
@@ -2154,7 +2155,7 @@ define devlink_spoil_slot
 	mcopy -o -i $(1)@@1048576 $(BUILD)/devlink-krn.bin ::/HOMBRE.KRN
 	rm -f $(BUILD)/devlink-krn.bin
 endef
-check-devlink: image image-bios $(ballast_DIR)/KERNEL.ELF $(BUILD)/tools/elf2hunk $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_HUNKS)
+check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/tools/elf2hunk $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_HUNKS)
 	rm -f $(BUILD)/devlink-pc/key $(BUILD)/devlink-pc/hosts
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --keys "f12 3 d o" --hmp-after "devlink: on, port 6510" "sendkey p" \
@@ -2190,6 +2191,22 @@ check-devlink: image image-bios $(ballast_DIR)/KERNEL.ELF $(BUILD)/tools/elf2hun
 	    --absent "panic:" "devlink: test-pc connected from 10.0.2.2"
 	grep -q "devlink: on, port 6510" $(BUILD)/devlink-log.out
 	grep -q "Hombre kernel booted" $(BUILD)/devlink-log.out
+	cp $(BUILD)/hombre-fault6.img $(BUILD)/devlink-fault.img
+	mcopy -n -i $(BUILD)/devlink-stick.img@@1048576 ::/HOMBRE.CFG $(BUILD)/devlink-cfg.bin
+	mcopy -o -i $(BUILD)/devlink-fault.img@@1048576 $(BUILD)/devlink-cfg.bin ::/HOMBRE.CFG
+	rm -f $(BUILD)/devlink-cfg.bin
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-fault.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 --keys "f a u l t spc p f ret" \
+	    --run-after "failsafe: F12 opens the monitor" \
+	      "$(DEVLINK_TOOL) log > $(BUILD)/devlink-failsafe-log.out && sleep 1 && ($(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk 2> $(BUILD)/devlink-failsafe-run.out; test \$$? -eq 1) && sleep 1 && $(DEVLINK_TOOL) boot $(KERNEL) > $(BUILD)/devlink-failsafe-boot.out" \
+	    --run-after "warm: started by a restart" "$(call devlink_runs,$(KERNEL))" \
+	    --after "devlink: starting the received kernel" \
+	    "warm: started by a restart" "devlink: on, port 6510"
+	grep -q "fault test: pf on cpu" $(BUILD)/devlink-failsafe-log.out
+	grep -q "failsafe: the system stopped" $(BUILD)/devlink-failsafe-log.out
+	grep -q "only LOG, BOOT and REBOOT work" $(BUILD)/devlink-failsafe-run.out
+	grep -q "Running the new kernel." $(BUILD)/devlink-failsafe-boot.out
+	rm -f $(BUILD)/devlink-fault.img
 	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
 	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --run-after "disk: DF0: waiting for another disk" \

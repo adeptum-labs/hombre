@@ -55,6 +55,16 @@ void devlink_restart_tick();
 // kernel's CRC a slice at a time.
 void devlink_poll_normal(settings::Text& stored_text);
 
+// From the failsafe, once the machine stopped after a failure: the link
+// goes on with PING, LOG, REBOOT and a kernel sent for BOOT, and refuses
+// whatever needs a task or writes a disk, a save under way included.
+void devlink_failsafe_start();
+
+// From the failsafe's rounds, outside the network lock, in place of
+// devlink_poll_normal: the checks of a received kernel and of a restart
+// into it, nothing that writes the boot volume.
+void devlink_failsafe_poll();
+
 // From net_request, in the boot CPU's interrupt: only records the request,
 // which the next tick applies.
 void devlink_request(const MonitorRequest& request);

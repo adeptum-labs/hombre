@@ -273,6 +273,7 @@ MonitorHost host() {
 
 void network_round() {
     net_tick();
+    devlink_failsafe_poll();
     devlink_restart_tick();
 }
 
@@ -354,6 +355,8 @@ void restart_from(TrapFrame& frame) {
     boot_log::hold();
     boot_log::show();
     monitor_failsafe_start(host());
+    devlink_failsafe_start();
+    const bool network_taken = net_failsafe_take();
     __atomic_store_n(&active, true, __ATOMIC_SEQ_CST);
     serial::write("failsafe: the system stopped: ");
     serial::write(lines[0]);
@@ -362,6 +365,9 @@ void restart_from(TrapFrame& frame) {
         serial::write("failsafe: ");
         serial::write(lines[i]);
         serial::write("\n");
+    }
+    if (network_taken) {
+        serial::write("failsafe: the network was in use as the system stopped\n");
     }
     serial::write(ticking ? "failsafe: F12 opens the monitor\n"
                           : "failsafe: F12 opens the monitor; no timer runs\n");

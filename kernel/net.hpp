@@ -71,6 +71,12 @@ void net_poll_save();
 // when the stack runs and its lock is free; otherwise nothing.
 void net_tick();
 
+// For the failsafe, whose CPU alone runs from now on: the lock the stopped
+// work held is taken from it, so the dev link answers again. True when one did;
+// the stack may then be in disorder, and the failsafe fences the ticks that
+// follow.
+bool net_failsafe_take();
+
 // For a warm restart, with interrupts off and the other CPUs stopped: stops
 // the card's DMA. False when the card did not stop.
 bool net_quiesce();
