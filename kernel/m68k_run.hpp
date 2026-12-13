@@ -59,6 +59,12 @@ bool m68k_display_taken();
 // buttons from the tasks' poll.
 void m68k_pointer_tick();
 
+// The name of the task the processor cpu_id ran, for the account of a
+// failure; false when the system has not started or that processor ran no
+// task. Reads exec's tables without the lock, as they were when the machine
+// stopped.
+bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]);
+
 // Runs the 68000 program at `path` on the boot volume with the argument
 // line `args`, as translated code over exec and dos. The guest gets 16 MiB
 // of memory from `pages`, seen through a 24-bit address bus as on a 68000,

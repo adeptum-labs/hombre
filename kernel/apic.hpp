@@ -110,6 +110,12 @@ void apic_eoi();
 // mode it is in.
 void apic_quiesce();
 
+// For a machine that stopped after a failure: ends every interrupt still in
+// service on the calling CPU and has its timer interrupt come at 1000 Hz
+// again, whatever rate it ran at. False, changing nothing, while the APIC
+// timer has not been started.
+bool apic_restart_timer();
+
 // True once the LAPIC periodic timer has been started.
 bool apic_active();
 

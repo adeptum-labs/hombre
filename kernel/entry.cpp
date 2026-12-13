@@ -30,6 +30,7 @@
 #include "boot_log.hpp"
 #include "clock.hpp"
 #include "entropy.hpp"
+#include "failsafe.hpp"
 #include "framebuffer.hpp"
 #include "gdt.hpp"
 #include "idt.hpp"
@@ -178,6 +179,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
     // Before anything changes the page tables: a warm restart puts them back
     // as they are now.
     warm_boot_capture(*info);
+    failsafe_init(*info);
 
     if (info->fb.phys != 0) {
         Framebuffer fb = make_framebuffer(*info);

@@ -882,22 +882,41 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "no boot disk" "halting"
 	$(BOOT_CHECK) --no-disk --no-kernel "KERNEL.ELF not found"
 	$(BOOT_CHECK) --no-disk --no-gop "no framebuffer" "halting"
-	$(BOOT_CHECK) --no-disk --fault-test 1 "fault test: 1" \
+	$(MAKE) --no-print-directory check-failsafe
+	$(MAKE) --no-print-directory check-onecore
+	$(MAKE) --no-print-directory check-sad-log
+
+# Failures that stop the machine: a page fault early in the boot, a double
+# fault on a stack that is not mapped, an interrupt no handler expects, a
+# task stack that overflows onto its guard page, and an interrupt on another
+# processor, which hands the machine to the boot one. Each leaves the
+# monitor opening on F12 with what failed in it, and Reboot working.
+.PHONY: check-failsafe
+check-failsafe: $(FAULT_TESTS:%=image-fault%)
+	$(BOOT_CHECK) --no-disk --fault-test 1 $(FAILSAFE_REBOOT) "fault test: 1" \
 	    "*** exception 14 #PF (page fault)" "error: 0x0" "cs: 0x8 rflags: 0x" "ss: 0x10" \
-	    "cr2: 0x1000 cr3" "halting"
-	$(BOOT_CHECK) --no-disk --fault-test 2 "fault test: 2" \
+	    "cr2: 0x1000 cr3" "panic: cpu 0" \
+	    "failsafe: the system stopped: Page fault (#PF) on cpu 0" \
+	    "address 0000000000001000  error 0" "failsafe: F12 opens the monitor; no timer runs" \
+	    "monitor: open" "monitor: reboot" "monitor: machine reset"
+	$(BOOT_CHECK) --no-disk --fault-test 2 $(FAILSAFE_REBOOT) "fault test: 2" \
 	    "*** exception 8 #DF (double fault)" "cs: 0x8 rflags: 0x" "rsp: 0x1000 ss: 0x10" \
-	    "halting"
-	$(BOOT_CHECK) --no-disk --fault-test 3 "fault test: 3" \
-	    "*** unexpected interrupt 128" "cs: 0x8 rflags: 0x" "halting"
-	$(BOOT_CHECK) --no-disk --fault-test 4 "fault test: 4" \
+	    "failsafe: the system stopped: Double fault (#DF) on cpu 0" "monitor: open" \
+	    "monitor: machine reset"
+	$(BOOT_CHECK) --no-disk --fault-test 3 $(FAILSAFE_REBOOT) "fault test: 3" \
+	    "*** unexpected interrupt 128" "cs: 0x8 rflags: 0x" \
+	    "failsafe: the system stopped: Unexpected interrupt 128 on cpu 0" "monitor: open" \
+	    "monitor: machine reset"
+	$(BOOT_CHECK) --no-disk --fault-test 4 $(FAILSAFE_REBOOT) "fault test: 4" \
 	    "fault test: guard page 0xffffc10000000000" \
 	    "*** exception 8 #DF (double fault)" "rsp: 0xffffc10000001000 ss: 0x10" \
 	    "cr2: 0xffffc10000000ff8" \
-	    "halting"
-	$(BOOT_CHECK) --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
-	$(MAKE) --no-print-directory check-onecore
-	$(MAKE) --no-print-directory check-sad-log
+	    "failsafe: the system stopped: Double fault (#DF) on cpu 0" "monitor: open" \
+	    "warm: restart" "warm: started by a restart"
+	rm -f $(FAILSAFE_SHOT)
+	$(BOOT_CHECK) --no-disk --smp 4 --fault-test 5 $(FAILSAFE_SHOT_REBOOT) \
+	    $(SMP_FAULT_MARKERS)
+	python3 -I tools/ppm_colours.py $(FAILSAFE_SHOT) aaaaaa $(FAILSAFE_WARNING)
 
 # The boot log at the sad disk: Shift shows it (its dark blue), Shift again
 # takes it away and the sad disk (its blue) is drawn on a cleared screen,
@@ -1159,7 +1178,20 @@ check-onecore: image $(TEST_DISK)
 # A fault on cpu 2 of four stops the other three, the one that waits for it
 # included, and is reported once.
 SMP_FAULT_MARKERS := "fault test: 5" "*** unexpected interrupt 128" "cs: 0x8 rflags: 0x" \
-                     "halting" "panic: cpu 2" "smp: stopped 3 cpus"
+                     "panic: cpu 2" "smp: stopped 3 cpus" "failsafe: cpu 0 takes over from cpu 2" \
+                     "failsafe: the system stopped: Unexpected interrupt 128 on cpu 2" \
+                     "failsafe: F12 opens the monitor" "monitor: open" "warm: restart" \
+                     "warm: started by a restart"
+
+# A machine a failure stopped still opens the monitor on F12, which says what
+# failed in its warning colour, and its Reboot starts the machine again:
+# without a reset once the warm restart is ready, and with one before.
+FAILSAFE_REBOOT := --hmp-after "failsafe: F12 opens the monitor" \
+    "sendkey f12;sendkey r;sendkey y"
+FAILSAFE_SHOT := $(BUILD)/failsafe-monitor.ppm
+FAILSAFE_SHOT_REBOOT := --hmp-after "failsafe: F12 opens the monitor" \
+    "sendkey f12;screendump $(FAILSAFE_SHOT);sendkey r;sendkey y"
+FAILSAFE_WARNING := 9a3330
 
 # Every enabled processor starts, runs its own timer and sees a remapping that
 # a TLB shootdown announces; with maxcpus the MADT lists the processors the
@@ -1220,7 +1252,7 @@ check-smp: image image-fault5
 	tools/boot_check.sh --no-disk --smp 4,maxcpus=8 --absent "did not start" \
 	    --absent "panic:" "acpi: 8 cpus, 4 enabled" "smp: 4 cpus online" \
 	    "smp: timers run on 4 cpus" "smp: tlb test ok" "halting"
-	tools/boot_check.sh --no-disk --smp 4 --fault-test 5 $(SMP_FAULT_MARKERS)
+	tools/boot_check.sh --no-disk --smp 4 --fault-test 5 $(FAILSAFE_REBOOT) $(SMP_FAULT_MARKERS)
 
 # Tasks on four processors: two busy commands run at the same moment, each
 # seeing the other count; a stress program's tasks keep their shared counters

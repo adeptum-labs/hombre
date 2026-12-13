@@ -81,6 +81,11 @@ struct UsbFilter {
 // transfers that run in task context meanwhile.
 void usb_pump_from_interrupt(const UsbFilter* filter);
 
+// usb_pump_from_interrupt without the PS/2 controller, for the processor that
+// runs a machine stopped by a failure: the reports go only to the filter,
+// and what it lets through is dropped.
+void usb_failsafe_pump(const UsbFilter* filter);
+
 // Queues a keyboard and a mouse report with nothing held. Only a filter may
 // call it.
 void usb_deliver_release();

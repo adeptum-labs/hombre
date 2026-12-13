@@ -95,6 +95,7 @@
 #include "kheap.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
+#include "smp.hpp"
 #include "rtc.hpp"
 #include "task_cores.hpp"
 #include "task_switch.hpp"
@@ -660,10 +661,10 @@ AmigaDisplay::PointerAt shown_pointer_at() {
 // them: a 640 by 512 screen of six planes fits.
 constexpr u64 kPlaneCopyBytes = 256 * 1024;
 
-// The kernel's own screens follow the G84's scan-out: a panic's boot log
-// or the sad disk drawn in the loader's mode would not match what the panel
-// shows.
-void follow_g84_scanout(const Framebuffer& fb) {
+// The kernel's own screens follow the scan-out: a failure's boot log or
+// the sad disk drawn in the loader's mode would not match what the panel
+// shows once a program has changed the mode.
+void follow_scanout(const Framebuffer& fb) {
     set_scanout_framebuffer(fb);
     boot_log::set_screen(fb);
 }
@@ -672,7 +673,15 @@ bool g84_set_mode(u32 width, u32 height, Framebuffer& out) {
     if (!g80::g80_display_set_mode(width, height, out)) {
         return false;
     }
-    follow_g84_scanout(out);
+    follow_scanout(out);
+    return true;
+}
+
+bool bochs_set_mode(u32 width, u32 height, Framebuffer& out) {
+    if (!bochs_vga_set_mode(width, height, out)) {
+        return false;
+    }
+    follow_scanout(out);
     return true;
 }
 
@@ -687,7 +696,7 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
     Framebuffer fb = make_framebuffer(info);
     const bool native_display = gfx_select::take_over_display(make_framebuffer(info), fb);
     if (native_display) {
-        follow_g84_scanout(fb);
+        follow_scanout(fb);
     }
     // The shadow lets the pointer move without redrawing the screen under
     // it; a larger mode an adapter switches to goes without it.
@@ -704,7 +713,7 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
     if (native_display) {
         amiga_display.set_mode_switch(&g84_set_mode);
     } else if (bochs_vga_present()) {
-        amiga_display.set_mode_switch(&bochs_vga_set_mode);
+        amiga_display.set_mode_switch(&bochs_set_mode);
     }
     pointer.init(kPointerGridWidth, kPointerGridHeight, kPointerGridWidth / 2,
                  kPointerGridHeight / 2);
@@ -4572,6 +4581,31 @@ void report_chipset() {
 // stays about 128 KiB a tick, however large the framebuffer is.
 constexpr u32 kWatchBytesPerTick = 4096;
 constexpr u64 kWatchPixelsPerTick = 32768;
+
+bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]) {
+    if (!system_started) {
+        return false;
+    }
+    u32 core = 0;
+    if (cpu_id != 0) {
+        const PerCpu* cpu = smp_cpu(cpu_id);
+        if (cpu == nullptr || !exec.multiprocessor()) {
+            return false;
+        }
+        core = cpu->core;
+    }
+    if (core >= exec.cores()) {
+        return false;
+    }
+    const i32 slot = exec.scheduler().current_of(core);
+    TaskInfo info;
+    if (slot < 0 || !exec.task_info(static_cast<u32>(slot), info)) {
+        return false;
+    }
+    __builtin_memcpy(name, info.name, sizeof name);
+    name[sizeof name - 1] = '\0';
+    return true;
+}
 
 void m68k_pointer_tick() {
     if (!amiga_display_ready) {

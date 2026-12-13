@@ -410,6 +410,26 @@ void apic_quiesce() {
     }
 }
 
+bool apic_restart_timer() {
+    if (mode == ApicMode::None || calibrated_initial_count == 0 || !timer_running) {
+        return false;
+    }
+    write_reg(kRegLvtTimer, kLvtMask);
+    // What failed may have been inside an interrupt handler, before its EOI.
+    for (u32 round = 0; round < 32 * kIsrWords; ++round) {
+        bool in_service = false;
+        for (u32 word = 0; word < kIsrWords; ++word) {
+            in_service = in_service || read_reg(kRegIsr + word * 0x10) != 0;
+        }
+        if (!in_service) {
+            break;
+        }
+        send_eoi();
+    }
+    start_timer();
+    return true;
+}
+
 bool apic_active() {
     return timer_running;
 }

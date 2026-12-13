@@ -23,6 +23,9 @@
 
 #pragma once
 
+#include "../common/types.hpp"
+#include "failsafe.hpp"
+
 namespace hombre {
 
 // Halts the calling CPU for good, with interrupts off, and takes it out of the
@@ -33,19 +36,34 @@ namespace hombre {
 // Makes the calling CPU the one that reports a fatal error, and stops the
 // others: it sends every other online CPU an NMI, gives them 10 ms to halt,
 // then takes the serial port from whoever held it and ends a cut off line. A
-// CPU that comes second halts here for good. Call it before printing what went
-// wrong; calling it again on the reporting CPU does nothing.
+// CPU that comes second halts here for good, but for the boot CPU, which
+// takes over what remains of the machine (failsafe_take_over). Call it before
+// printing what went wrong; calling it again on the reporting CPU does
+// nothing.
 void panic_begin();
 
 // panic_begin, then writes which CPU reports and how many it stopped, and
-// halts.
+// stops the machine for good (failsafe_enter). The reason shown is the line
+// the log took last: the caller writes why first.
 [[noreturn]] void panic();
+
+// panic, for a failure that is not a panic's: an exception, a hang or a boot
+// with nothing left to run.
+[[noreturn]] void panic_with(Failure failure);
 
 // True once a CPU reports a fatal error.
 bool panic_underway();
 
+// The CPU that reports, kMaxCpus while none does.
+u32 panic_reporter();
+
+// Makes the calling CPU the one that reports, for the boot CPU that took the
+// machine over from the one that did: a warm restart it starts then finds
+// the others stopped already.
+void panic_adopt();
+
 // What an NMI does once panic_underway: halts the CPU for good, unless it is
-// the one that reports, which goes on.
+// the one that reports, which goes on, or the boot CPU, which takes over.
 void panic_nmi();
 
 }

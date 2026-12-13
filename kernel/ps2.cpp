@@ -23,6 +23,7 @@
 
 #include "ps2.hpp"
 
+#include "boot_log.hpp"
 #include "clock.hpp"
 
 #include "../common/port_io.hpp"
@@ -535,6 +536,33 @@ void ps2_pump(const UsbFilter* filter) {
     }
     (void)flush_pending(filter);
     __atomic_store_n(&pumping, false, __ATOMIC_RELEASE);
+}
+
+void ps2_failsafe_pump(const UsbFilter* filter) {
+    // Whoever was pumping when the machine stopped never finishes.
+    __atomic_store_n(&pumping, false, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&active, __ATOMIC_ACQUIRE)) {
+        ps2_pump(filter);
+        return;
+    }
+    // Before ps2_init the controller is as the firmware left it: the
+    // keyboard on, its codes translated to set 1. Mouse bytes are dropped.
+    static constinit Ps2KeyDecoder decoder{};
+    for (u32 count = 0; count < kBytesPerPump; ++count) {
+        const u8 state = status();
+        if (state == 0xFF || (state & kOutputFull) == 0) {
+            return;
+        }
+        const u8 byte = inb(kDataPort);
+        if ((state & (kFromMouse | kLineError)) != 0 || !decoder.feed(byte)) {
+            continue;
+        }
+        u8 report[8];
+        decoder.report(report);
+        if (filter != nullptr && filter->key(report)) {
+            boot_log::key_report(report);
+        }
+    }
 }
 
 }

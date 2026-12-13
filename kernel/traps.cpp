@@ -29,6 +29,7 @@
 #include "descriptors.hpp"
 #include "devlink.hpp"
 #include "entropy.hpp"
+#include "failsafe.hpp"
 #include "gdt.hpp"
 #include "hda.hpp"
 #include "m68k_run.hpp"
@@ -235,10 +236,10 @@ void write_heading(u64 vector) {
     }
 }
 
-// Stops the other CPUs, then dumps this one. Only port I/O and under 1 KiB of
-// stack (0x200 bytes was too little, 0x400 enough): a fault in here must not
-// bury the dump already on the wire.
-[[noreturn]] void dump_and_halt(const TrapFrame& frame) {
+// Stops the other CPUs, dumps this one, and stops the machine (failsafe).
+// Only port I/O and under 1 KiB of stack (0x200 bytes was too little, 0x400
+// enough): a fault in here must not bury the dump already on the wire.
+[[noreturn]] void dump_and_stop(const TrapFrame& frame) {
     const u64 cr2 = read_cr2();
     panic_begin();
     write_heading(frame.vector);
@@ -250,13 +251,22 @@ void write_heading(u64 vector) {
     write_fields("rsi", frame.rsi, "rdi", frame.rdi, "rbp", frame.rbp);
     write_fields("r8", frame.r8, "r9", frame.r9, "r10", frame.r10, "r11", frame.r11);
     write_fields("r12", frame.r12, "r13", frame.r13, "r14", frame.r14, "r15", frame.r15);
-    serial::write("halting\n");
-    panic();
+    Failure failure;
+    failure.kind = FailureKind::Exception;
+    failure.vector = frame.vector;
+    failure.error = frame.error_code;
+    failure.address = cr2;
+    failure.rip = frame.rip;
+    failure.has_rip = true;
+    panic_with(failure);
 }
 
 }
 
 extern "C" void trap_dispatch(TrapFrame* frame) {
+    if (failsafe_trap(*frame)) {
+        return;
+    }
     if (frame->vector == kApicTimerVector) {
         const u64 from = __builtin_ia32_rdtsc();
         const TimerIrq irq = apic_handle_timer_irq();
@@ -299,7 +309,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
         return;
     }
     if (frame->vector != vector_breakpoint) {
-        dump_and_halt(*frame);
+        dump_and_stop(*frame);
     }
     serial::write("breakpoint trap\n");
     ++breakpoint_count;

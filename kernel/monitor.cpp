@@ -39,6 +39,7 @@
 #include "apic.hpp"
 #include "clock.hpp"
 #include "panic.hpp"
+#include "ps2.hpp"
 #include "task_cores.hpp"
 #include "usb_keyboard.hpp"
 #include "warm_boot.hpp"
@@ -715,6 +716,9 @@ bool mouse_report_passes(const u8* report, u32 length) {
     return passes;
 }
 
+// F12 and the window see every report before anything else does.
+constexpr UsbFilter kInputFilter{&take_key_report, &mouse_report_passes};
+
 // The processors that run tasks, by their numbers, then the machine's others,
 // which are off.
 void fill_cpus(MonitorSnapshot& out) {
@@ -991,14 +995,38 @@ void monitor_core_slowed(bool slow) {
 }
 
 void monitor_timer_tick(const TrapFrame& frame) {
-    static constexpr UsbFilter filter{&take_key_report, &mouse_report_passes};
-    usb_pump_from_interrupt(&filter);
+    usb_pump_from_interrupt(&kInputFilter);
     write_log();
     if (monitor_host.current_task == nullptr) {
         return;
     }
     watch_tasks(clock_us());
     run_monitor(frame);
+}
+
+void monitor_failsafe_start(const MonitorHost& host) {
+    // A window that was open when the machine stopped is under the log now,
+    // and opens afresh on F12.
+    __atomic_store_n(&open, false, __ATOMIC_RELAXED);
+    wanted = false;
+    restoring = false;
+    band = kBands;
+    monitor_host = host;
+}
+
+void monitor_failsafe_usb() {
+    usb_failsafe_pump(&kInputFilter);
+}
+
+void monitor_failsafe_keys() {
+    ps2_failsafe_pump(&kInputFilter);
+}
+
+void monitor_failsafe_tick() {
+    // No task runs, so none is inspected: the frame is never read.
+    static constinit TrapFrame none{};
+    write_log();
+    run_monitor(none);
 }
 
 }

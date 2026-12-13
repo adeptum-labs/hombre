@@ -27,6 +27,7 @@
 #include "apic.hpp"
 #include "boot_log.hpp"
 #include "clock.hpp"
+#include "failsafe.hpp"
 #include "hda.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
@@ -87,7 +88,11 @@ void panic_begin() {
         if (expected == self) {
             return;
         }
-        // The reporting CPU's NMI finds this one here.
+        // The boot CPU runs what remains of the machine; the reporting CPU's
+        // NMI finds any other one here.
+        if (self == 0) {
+            failsafe_take_over();
+        }
         park();
     }
     const u32 sent = stop_others(self);
@@ -103,6 +108,14 @@ void panic_begin() {
 }
 
 [[noreturn]] void panic() {
+    panic_with(Failure{});
+}
+
+[[noreturn]] void panic_with(Failure failure) {
+    // Before the lines below: what the caller wrote last says why.
+    if (failure.kind == FailureKind::Panic || failure.kind == FailureKind::Stopped) {
+        failsafe_note_reason();
+    }
     panic_begin();
     hda_silence();
     // The other CPUs are stopped and the port taken over: the ring can be
@@ -115,18 +128,32 @@ void panic_begin() {
     serial::write("\nsmp: stopped ");
     serial::write_dec(stopped_count());
     serial::write(" cpus\n");
-    park();
+    failure.cpu = this_cpu().cpu_id;
+    failsafe_enter(failure);
 }
 
 bool panic_underway() {
     return __atomic_load_n(&reporter, __ATOMIC_ACQUIRE) != kNoCpu;
 }
 
+u32 panic_reporter() {
+    const u32 cpu = __atomic_load_n(&reporter, __ATOMIC_ACQUIRE);
+    return cpu == kNoCpu ? kMaxCpus : cpu;
+}
+
+void panic_adopt() {
+    __atomic_store_n(&reporter, this_cpu().cpu_id, __ATOMIC_SEQ_CST);
+}
+
 void panic_nmi() {
-    if (__atomic_load_n(&reporter, __ATOMIC_ACQUIRE) == this_cpu().cpu_id) {
+    const u32 self = this_cpu().cpu_id;
+    if (__atomic_load_n(&reporter, __ATOMIC_ACQUIRE) == self) {
         return;
     }
     __atomic_fetch_add(&stopped, 1u, __ATOMIC_RELEASE);
+    if (self == 0) {
+        failsafe_take_over();
+    }
     park();
 }
 

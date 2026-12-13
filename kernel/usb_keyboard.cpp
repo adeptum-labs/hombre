@@ -379,6 +379,27 @@ void usb_pump_from_interrupt(const UsbFilter* filter) {
     ps2_pump(filter);
 }
 
+void usb_failsafe_pump(const UsbFilter* filter) {
+    // No task takes from the queues any more: what the filter lets through is
+    // dropped, so that they never fill and hold the PS/2 bytes back. A taker
+    // that stopped holding their lock is gone, so it is not taken.
+    KeyReport key{};
+    while (key_reports.pop(key)) {
+    }
+    MouseReport mouse{};
+    while (mouse_reports.pop(mouse)) {
+    }
+    if (pumping) {
+        pump_xhci(filter);
+    }
+    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < started; ++i) {
+        if (!pumping || i != active_controller) {
+            controllers[i].pump_events();
+        }
+    }
+}
+
 bool usb_keyboard_poll(u8 report[8]) {
     if (status != UsbStatus::Ready) {
         return false;
