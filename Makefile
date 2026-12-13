@@ -564,6 +564,8 @@ endef
 # QEMU's virtio network card. iwntrace: the Intel 4965 driver logs each step.
 $(eval $(call KERNEL_VARIANT,wifisim,HOMBRE_WIFI_SIM))
 $(eval $(call KERNEL_VARIANT,iwntrace,HOMBRE_IWN_TRACE))
+# A kernel 4 MiB larger in memory, which check-devlink starts over the link.
+$(eval $(call KERNEL_VARIANT,ballast,HOMBRE_DEVLINK_BALLAST))
 
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
@@ -2016,7 +2018,10 @@ check-devlink-tool:
 # reset, from the slot, under UEFI and BIOS. A kernel the checks refuse
 # leaves the slot alone, a cleared slot and one whose ELF was changed are
 # passed over for KERNEL.ELF, and so is one a reset cut while it was
-# written.
+# written. Last, under BIOS, a kernel larger than the running one is
+# started over the link without a reset, restarted warm from the file it
+# was sent as, saved from there to the slot, and started from it by the
+# loader after a reset.
 DEVLINK_PORT ?= 16510
 DEVLINK_TOOL := python3 -I tools/devlink.py --config $(BUILD)/devlink-pc
 # The CRC-32 of a file, as Hombre's WELCOME carries it, and its size.
@@ -2024,7 +2029,7 @@ file_crc = $(shell python3 -I -c 'import sys, zlib; print("%08x" % zlib.crc32(op
 file_size = $(shell stat -c %s $(1))
 # Pings until Hombre says it runs the kernel in the file. Until the running
 # kernel's CRC is worked out, a few seconds into a boot, it says zeros.
-devlink_runs = for i in {1..30}; do $(DEVLINK_TOOL) ping | grep -q 'crc $(call file_crc,$(1)),' && exit 0; sleep 1; done; exit 1
+devlink_runs = (for i in {1..30}; do $(DEVLINK_TOOL) ping | grep -q 'crc $(call file_crc,$(1)),' && exit 0; sleep 1; done; exit 1)
 # Changes one byte of the ELF in HOMBRE.KRN on the stick image $(1).
 define devlink_spoil_slot
 	mcopy -n -i $(1)@@1048576 ::/HOMBRE.KRN $(BUILD)/devlink-krn.bin
@@ -2032,7 +2037,7 @@ define devlink_spoil_slot
 	mcopy -o -i $(1)@@1048576 $(BUILD)/devlink-krn.bin ::/HOMBRE.KRN
 	rm -f $(BUILD)/devlink-krn.bin
 endef
-check-devlink: image image-bios $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_HUNKS)
+check-devlink: image image-bios $(ballast_DIR)/KERNEL.ELF $(BUILD)/tools/elf2hunk $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_HUNKS)
 	rm -f $(BUILD)/devlink-pc/key $(BUILD)/devlink-pc/hosts
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --keys "f12 3 d o" --hmp-after "devlink: on, port 6510" "sendkey p" \
@@ -2147,6 +2152,22 @@ check-devlink: image image-bios $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_H
 	mcopy -n -i $(BUILD)/devlink-stick.img@@1048576 ::/HOMBRE.CFG $(BUILD)/devlink-cfg.bin
 	mcopy -i $(BUILD)/devlink-bios.img@@1048576 $(BUILD)/devlink-cfg.bin ::/HOMBRE.CFG
 	rm -f $(BUILD)/devlink-cfg.bin
+	$(BOOT_CHECK) --bios --reboot --timeout 180 --disk $(TEST_DISK) \
+	    --boot-usb-file $(BUILD)/devlink-bios.img --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "$(DEVLINK_TOOL) boot $(ballast_DIR)/KERNEL.ELF > $(BUILD)/devlink-boot.out && sleep 1 && $(DEVLINK_TOOL) reboot" \
+	    --run-after "devlink: restarting" \
+	      "$(call devlink_runs,$(ballast_DIR)/KERNEL.ELF) && sleep 1 && $(DEVLINK_TOOL) save && sleep 1 && $(DEVLINK_TOOL) reboot --reset" \
+	    --run-after "bios: HOMBRE.KRN is $(call file_size,$(ballast_DIR)/KERNEL.ELF) bytes" \
+	      "$(call devlink_runs,$(ballast_DIR)/KERNEL.ELF)" \
+	    --absent "panic:" --absent "warm: restart failed" --absent "HOMBRE.KRN invalid" \
+	    --after "devlink: starting the received kernel" \
+	    --after "warm: entering the kernel again" --after "warm: started by a restart" \
+	    --after "devlink: restarting" --after "warm: started by a restart" \
+	    --after "devlink: saved $(call file_size,$(ballast_DIR)/KERNEL.ELF) bytes to HOMBRE.KRN" \
+	    --after "bios: HOMBRE.KRN is $(call file_size,$(ballast_DIR)/KERNEL.ELF) bytes" \
+	    "devlink: on, port 6510"
+	grep -q "Running the new kernel." $(BUILD)/devlink-boot.out
 	$(BOOT_CHECK) --bios --reboot --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-bios.img \
 	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --run-after "devlink: on, port 6510" \
