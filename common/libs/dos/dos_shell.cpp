@@ -35,7 +35,7 @@ constexpr FunctionDef kCurrentDir{dos_lvo::CurrentDir, "CurrentDir", DosOps::cur
 
 }
 
-// body of: CurrentDir change_dir
+// body of: CurrentDir change_dir init
 bool Dos::change_dir_body(const char* path, u32& error, u32 process) {
     if (m_ == nullptr || path == nullptr) {
         error = ERROR_INVALID_COMPONENT_NAME;
