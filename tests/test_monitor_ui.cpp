@@ -861,6 +861,56 @@ void volume_keys_work_in_every_view_but_not_under_a_question() {
 
 }
 
+// After a failure the window lists what failed in place of the tasks, and
+// only Reboot is left among the buttons.
+void a_stopped_machine_shows_what_failed() {
+    MonitorSnapshot snapshot = sample_snapshot();
+    snapshot.task_count = 0;
+    snapshot.drives[0] = MonitorDrive{};
+    snapshot.drives[1] = MonitorDrive{};
+    snapshot.failure_lines = 2;
+    set_text(snapshot.failure[0], "Page fault (#PF) on cpu 1");
+    set_text(snapshot.failure[1], "rip ffffffff80012345  address 0000000000001000");
+    set_text(snapshot.status, "The system stopped: press R to reboot");
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+
+    CHECK_EQ(parts_with_text(view, "STOPPED"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 0u);
+    u32 warnings = 0;
+    for (u32 i = 0; i < view.count; ++i) {
+        const std::string text = trimmed_text(view.parts[i].text);
+        if (text == "Page fault (#PF) on cpu 1" ||
+            text == "rip ffffffff80012345  address 0000000000001000" ||
+            text == "The system stopped: press R to reboot") {
+            CHECK(view.parts[i].warning);
+            ++warnings;
+        }
+    }
+    CHECK_EQ(warnings, 3u);
+    CHECK(view.find(MonitorAction::SelectTask, 0) == nullptr);
+    for (const MonitorAction action :
+         {MonitorAction::Inspect, MonitorAction::Suspend, MonitorAction::End,
+          MonitorAction::Insert, MonitorAction::Eject}) {
+        const MonitorPart* button = view.find(action, 0);
+        CHECK(button != nullptr);
+        CHECK(button->disabled);
+    }
+    const MonitorPart* reboot = view.find(MonitorAction::Reboot, 0);
+    CHECK(reboot != nullptr);
+    CHECK(!reboot->disabled);
+
+    // No disk can be put in a drive: that needs the tasks.
+    CHECK(press(ui, snapshot, kTab).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kEnter).op == MonitorOp::None);
+    ui.layout(snapshot, view);
+    CHECK_EQ(parts_with_text(view, "STOPPED"), 1u);
+    CHECK(press(ui, snapshot, kR).op == MonitorOp::None);
+    CHECK(press(ui, snapshot, kY).op == MonitorOp::Reboot);
+}
+
 int main() {
     further_tasks_are_counted_above_the_list();
     main_window_shows_cpu_memory_lists_and_drives();
@@ -881,5 +931,6 @@ int main() {
     without_a_sound_card_there_is_nothing_to_turn();
     keys_step_the_volume_to_the_tens();
     volume_keys_work_in_every_view_but_not_under_a_question();
+    a_stopped_machine_shows_what_failed();
     return check::finish("test_monitor_ui");
 }

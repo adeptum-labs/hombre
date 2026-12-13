@@ -176,6 +176,13 @@ struct MonitorSnapshot {
     bool muted = false;
 
     char status[80]{};
+    // The machine stopped after a failure: a line each of what failed, where
+    // and what can still be done, shown in place of the tasks, none of which
+    // runs any more.
+    static constexpr u32 kFailureLines = 6;
+    static constexpr u32 kFailureColumns = 72;
+    u32 failure_lines = 0;
+    char failure[kFailureLines][kFailureColumns]{};
     u64 uptime_us = 0;
     // How many saves of a theme change the host failed.
     u32 theme_failures = 0;

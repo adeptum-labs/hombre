@@ -316,6 +316,7 @@ private:
     static bool is_char(const Key& key, char lower);
     static const MonitorTask* find_task(const MonitorSnapshot& snapshot, u32 task_addr);
     static u32 task_count(const MonitorSnapshot& snapshot);
+    static bool stopped(const MonitorSnapshot& snapshot);
     static u32 entry_count(const MonitorSnapshot& snapshot);
     static const char* state_text(const MonitorTask& task);
     static void copy_text(char* destination, const char* source);
@@ -353,7 +354,7 @@ private:
     MonitorRequest suspend_or_resume(const MonitorSnapshot& snapshot);
     void begin_task_confirm(Confirm confirm, const MonitorSnapshot& snapshot);
     MonitorRequest eject_selected(const MonitorSnapshot& snapshot);
-    MonitorRequest open_browser();
+    MonitorRequest open_browser(const MonitorSnapshot& snapshot);
     MonitorRequest browser_enter(const MonitorSnapshot& snapshot);
     MonitorRequest browser_parent();
     void browser_cancel();
@@ -551,6 +552,12 @@ inline const MonitorTask* MonitorUi::find_task(const MonitorSnapshot& snapshot, 
 inline u32 MonitorUi::task_count(const MonitorSnapshot& snapshot) {
     return snapshot.task_count < MonitorSnapshot::kMaxRows ? snapshot.task_count
                                                            : MonitorSnapshot::kMaxRows;
+}
+
+// The machine stopped after a failure: no task runs, and nothing that needs
+// one, such as a disk put in a drive, can be done.
+inline bool MonitorUi::stopped(const MonitorSnapshot& snapshot) {
+    return snapshot.failure_lines != 0;
 }
 
 inline u32 MonitorUi::entry_count(const MonitorSnapshot& snapshot) {
@@ -974,7 +981,7 @@ inline MonitorRequest MonitorUi::handle_main(const Key& key, const MonitorSnapsh
         move_drive(1);
         return MonitorRequest{};
     case KeyCode::Enter:
-        return open_browser();
+        return open_browser(snapshot);
     default:
         break;
     }
@@ -1143,7 +1150,10 @@ inline MonitorRequest MonitorUi::eject_selected(const MonitorSnapshot& snapshot)
     return drive_request(MonitorOp::Eject, drive_index_);
 }
 
-inline MonitorRequest MonitorUi::open_browser() {
+inline MonitorRequest MonitorUi::open_browser(const MonitorSnapshot& snapshot) {
+    if (stopped(snapshot)) {
+        return MonitorRequest{};
+    }
     browser_drive_ = drive_index_;
     browser_path_[0] = '\0';
     browser_index_ = 0;
@@ -1665,6 +1675,10 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
     Text<272> header;
     switch (mode_) {
     case Mode::Main:
+        if (stopped(snapshot)) {
+            header.add("STOPPED");
+            break;
+        }
         header.add("TASKS");
         if (snapshot.tasks_total > tasks) {
             header.add("  +");
@@ -1698,6 +1712,11 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
     case Mode::Main:
         total = tasks;
         scroll = task_scroll_;
+        for (u32 i = 0; stopped(snapshot) && i < visible && i < snapshot.failure_lines &&
+                    i < MonitorSnapshot::kFailureLines;
+             ++i) {
+            add_text_part(view, list_row_box(i), snapshot.failure[i], true);
+        }
         for (u32 i = 0; i < visible && scroll + i < tasks; ++i) {
             const MonitorTask& task = snapshot.tasks[scroll + i];
             const bool selected = scroll + i == task_index_;
@@ -1819,7 +1838,7 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
                    "Reboot", MonitorAction::Reboot, false);
         add_button(view,
                    Rect{button_left(4), buttons_y, button_left(4) + kButtonWidth - 1, buttons_y1},
-                   "Insert", MonitorAction::Insert, false);
+                   "Insert", MonitorAction::Insert, stopped(snapshot));
         add_button(view,
                    Rect{button_left(5), buttons_y, button_left(5) + kButtonWidth - 1, buttons_y1},
                    "Eject", MonitorAction::Eject,
@@ -1857,6 +1876,7 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
         status.add("loading...");
     } else {
         status.add(snapshot.status);
+        warning = stopped(snapshot);
     }
     add_text_part(view,
                   Rect{content_left(), status_top(), speaker_box().x0 - kGroupGap - 1,
@@ -2138,7 +2158,7 @@ inline MonitorRequest MonitorUi::press_indexed(const MonitorMouse& mouse_state,
     case MonitorAction::SelectTask:
         return inspect_selected(snapshot);
     case MonitorAction::SelectDrive:
-        return open_browser();
+        return open_browser(snapshot);
     default:
         return browser_enter(snapshot);
     }
@@ -2253,7 +2273,7 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         confirm_ = Confirm::Reboot;
         return MonitorRequest{};
     case MonitorAction::Insert:
-        return open_browser();
+        return open_browser(snapshot);
     case MonitorAction::Eject:
         return eject_selected(snapshot);
     case MonitorAction::Open:
