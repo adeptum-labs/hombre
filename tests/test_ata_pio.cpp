@@ -80,6 +80,7 @@ struct FakeChannel {
     bool released = false;
     std::vector<std::pair<u8, u8>> writes;
     u32 violations = 0;
+    u8 absent_value = 0;
     u32 ignored_selects = 0;
     u32 resets = 0;
     u32 status_reads = 0;
@@ -93,7 +94,8 @@ struct FakeChannel {
     u8 status_of(u32 n) {
         if (empty()) return empty_value;
         FakeDevice& d = dev[n];
-        if (d.kind == FakeDevice::Kind::Absent) return 0;  // device 0 answers for it
+        // 0 when the other device answers for it, as on a cable.
+        if (d.kind == FakeDevice::Kind::Absent) return absent_value;
         if (released && now - released_at < 2000) ++violations;
         if (busy(d)) return kAtaStatusBsy;
         u8 s = d.kind == FakeDevice::Kind::Disk ? kAtaStatusDrdy : 0;
@@ -679,6 +681,25 @@ void flushing() {
     CHECK_EQ(ch.violations, 0u);
 }
 
+// A controller that gives each SATA port a position of its own reads an
+// empty one as a bus without a device, DRQ and all.
+void empty_port_beside_a_disk() {
+    for (const u8 value : {kAtaStatusPulledDown, kAtaStatusFloating}) {
+        FakeChannel ch = with_disk(0, 1000);
+        ch.absent_value = value;
+        const AtaProbe probe = ata_probe_channel(ch);
+        CHECK(probe.device[0] == AtaPresence::Present);
+        CHECK(probe.device[1] == AtaPresence::Absent);
+        u16 words[kAtaIdentifyWords] = {};
+        CHECK(ata_identify(ch, 0, words) == AtaFound::Ata);
+
+        CHECK(ata_reset_channel(ch));
+        u8 buffer[kAtaSectorBytes];
+        CHECK(ata_read_sector(ch, target_of(ch, 0), 1, buffer) == AtaResult::Ok);
+        CHECK_EQ(ch.violations, 0u);
+    }
+}
+
 void selection_waits() {
     FakeChannel ch = with_disk(0, 1000);
     ch.dev[1] = FakeDevice{};
@@ -716,5 +737,6 @@ int main() {
     large_sectors();
     flushing();
     selection_waits();
+    empty_port_beside_a_disk();
     return check::finish("test_ata_pio");
 }

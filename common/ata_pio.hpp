@@ -307,10 +307,16 @@ bool wait_idle(Bus& bus) {
 }
 
 // The device selection: BSY and DRQ clear on the device selected before,
-// the Device register written, and both clear on the one selected now.
+// the Device register written, and both clear on the one selected now. The
+// position selected before may hold no device, which reads as BSY or DRQ
+// for good.
 template <typename Bus>
 bool select(Bus& bus, u8 device_register) {
-    if (!wait_idle(bus)) {
+    const auto idle_or_empty = [&] {
+        const u8 status = bus.alt_status();
+        return empty_bus(status) || (status & (kAtaStatusBsy | kAtaStatusDrq)) == 0;
+    };
+    if (!bus.wait(idle_or_empty, kAtaReadyMs)) {
         return false;
     }
     bus.write(kAtaRegDevice, device_register);
