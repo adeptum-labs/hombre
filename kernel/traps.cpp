@@ -263,6 +263,40 @@ void write_heading(u64 vector) {
     panic_with(failure);
 }
 
+// A CPU exception in translated 68k code ends the program's run as a bus
+// error does: the code reaches only the guest's memory and the state of its
+// run, so the kernel stays whole. One in the kernel's own code, the
+// routines translated code calls included, still stops the machine.
+bool end_translated_run(TrapFrame& frame) {
+    switch (frame.vector) {
+    case 0:   // #DE
+    case 6:   // #UD
+    case 12:  // #SS
+    case 13:  // #GP
+    case 14:  // #PF
+    case 17:  // #AC
+        break;
+    default:
+        return false;
+    }
+    const u64 exit = m68k_code_fault_exit(frame.rip);
+    if (exit == 0) {
+        return false;
+    }
+    const ExceptionInfo info = exception_info(static_cast<u8>(frame.vector));
+    serial::write("m68k: ");
+    serial::write(info.mnemonic);
+    serial::write(" in translated code at rip 0x");
+    serial::write_hex(frame.rip);
+    if (frame.vector == 14) {
+        serial::write(", address 0x");
+        serial::write_hex(read_cr2());
+    }
+    serial::write(": the run ends with a bus error\n");
+    frame.rip = exit;
+    return true;
+}
+
 }
 
 extern "C" void trap_dispatch(TrapFrame* frame) {
@@ -321,6 +355,9 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
         if (watchdog_nmi(*frame)) {
             return;
         }
+    }
+    if (end_translated_run(*frame)) {
+        return;
     }
     if (frame->vector != vector_breakpoint) {
         dump_and_stop(*frame);

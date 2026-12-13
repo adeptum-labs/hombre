@@ -59,6 +59,11 @@ bool m68k_display_taken();
 // buttons from the tasks' poll.
 void m68k_pointer_tick();
 
+// For a CPU exception at rip: where the run continues to end with a bus
+// error when rip lies in translated code, which reaches only guest memory
+// and the state of its run; 0 when the exception is the kernel's.
+u64 m68k_code_fault_exit(u64 rip);
+
 // The name of the task the processor cpu_id ran, for the account of a
 // failure; false when the system has not started or that processor ran no
 // task. Reads exec's tables without the lock, as they were when the machine

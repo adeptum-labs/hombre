@@ -907,7 +907,8 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # leaves the machine to another, whose Reboot resets it. A command that
 # runs on for good with interrupts on stops nothing: the monitor opens over
 # it, and Reboot works. The end of the machine's work leaves the monitor
-# as a failure does.
+# as a failure does. A CPU exception in translated code ends only the
+# program that ran it, as a bus error.
 .PHONY: check-failsafe
 check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	$(BOOT_CHECK) --no-disk --fault-test 1 $(FAILSAFE_REBOOT) "fault test: 1" \
@@ -984,6 +985,13 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	        "fault test: halt" "halting" "failsafe: the system stopped: The boot stopped" \
 	        "failsafe: fault test: halt" "monitor: open" "warm: started by a restart" \
 	        || exit 1; \
+	done
+	for cores in 1 4; do \
+	    $(BOOT_CHECK) --smp $$cores --fault-test 6 --disk $(TEST_DISK) \
+	        --keys "h o l e t e s t ret v e r s i o n ret" \
+	        --absent "panic:" --absent "failsafe:" "holetest: reading past the top" \
+	        "m68k: #PF in translated code at rip" "dos: C:holetest ended with BusError" \
+	        "m68k: C:version returned 0" || exit 1; \
 	done
 
 # The boot log at the sad disk: Shift shows it (its dark blue), Shift again
@@ -2425,7 +2433,7 @@ M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
-                 spritetest cpu020test sockettest screentest ciatest
+                 spritetest cpu020test sockettest screentest ciatest holetest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool

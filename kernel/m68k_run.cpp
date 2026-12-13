@@ -2794,7 +2794,14 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         return false;
     }
 
-    u8* const guest_base = guest_map(pages, guest, guest_bytes);
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+    // The top 2 MiB of fast memory stay unmapped and out of exec's list,
+    // inside the bounds translated code checks: C:holetest reads there.
+    constexpr u32 kHoleBytes = 2u << 20;
+#else
+    constexpr u32 kHoleBytes = 0;
+#endif
+    u8* const guest_base = guest_map(pages, guest, guest_bytes - kHoleBytes);
     u8* guest_ptr = guest_base;
     if (guest_ptr == nullptr) {
         serial::write("memory: guest left in the direct map\n");
@@ -2868,7 +2875,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     jit.set_idle_hooks(task_cores_idle_hooks());
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);
-    if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes)) {
+    if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes - kHoleBytes)) {
         fail("exec init failed");
         return false;
     }
@@ -4598,6 +4605,10 @@ void report_chipset() {
 // stays about 128 KiB a tick, however large the framebuffer is.
 constexpr u32 kWatchBytesPerTick = 4096;
 constexpr u64 kWatchPixelsPerTick = 32768;
+
+u64 m68k_code_fault_exit(u64 rip) {
+    return jit.fault_exit_for(rip);
+}
 
 bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]) {
     if (!system_started) {

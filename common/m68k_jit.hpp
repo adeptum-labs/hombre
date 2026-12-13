@@ -481,6 +481,13 @@ public:
     usize code_used() const { return used_; }
     usize code_total() const { return region_.bytes; }
 
+    // For a CPU exception taken at rip: the address of the routine that
+    // ends the run with a bus error at the address in R8D, when rip lies in
+    // translated code or in the routines it calls in the region, which all
+    // keep the run's frame in RBP. 0 for any other rip, the routines that
+    // enter and leave a run and that end it with a fault among them.
+    u64 fault_exit_for(u64 rip) const;
+
     // Lets several processors use the Jit. Call it after init, which goes
     // back to one processor, after set_address_mask and set_block_limit, and
     // before a second processor calls the Jit. A change of window drops every

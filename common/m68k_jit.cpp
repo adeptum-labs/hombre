@@ -2701,6 +2701,14 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     return true;
 }
 
+u64 Jit::fault_exit_for(u64 rip) const {
+    const u64 exec = reinterpret_cast<u64>(region_.exec);
+    if (exec == 0 || rip < exec + prelude_.helper_exit || rip - exec >= region_.bytes) {
+        return 0;
+    }
+    return exec + prelude_.bus_error;
+}
+
 void Jit::set_idle_hooks(const IdleHooks& hooks) {
     idle_ = hooks.halt != nullptr && hooks.wake != nullptr && hooks.now_us != nullptr
                 ? hooks
