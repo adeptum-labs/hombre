@@ -118,4 +118,15 @@ Status decode(const u8* file, usize bytes, const Allocator& host, const Allocato
                                         pixel_bytes, progress_ptr));
 }
 
+Status inflate_zlib(const u8* in, usize in_bytes, const Allocator& host, const Allocator& work,
+                    u8* out, usize out_bytes) {
+    if (!usable(host) || !usable(work)) {
+        return Status::NoMemory;
+    }
+    const image_wuffs_allocator host_code = to_c(host);
+    const image_wuffs_allocator work_code = to_c(work);
+    return to_status(
+        image_wuffs_inflate(in, in_bytes, &host_code, &work_code, out, out_bytes));
+}
+
 }

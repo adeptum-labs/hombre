@@ -26,6 +26,7 @@
 #include "image/decode.hpp"
 #include "image_fixtures.hpp"
 #include "pc_partitions.hpp"
+#include "png_writer.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -38,6 +39,7 @@ using hombre::image::Allocator;
 using hombre::image::decode;
 using hombre::image::Format;
 using hombre::image::Info;
+using hombre::image::inflate_zlib;
 using hombre::image::probe;
 using hombre::image::Progress;
 using hombre::image::Status;
@@ -502,6 +504,58 @@ void non_pictures_are_unknown() {
     CHECK_EQ(decode_checked(text, sizeof text, pixels), Status::NotThisFormat);
 }
 
+void zlib_streams_inflate() {
+    std::vector<u8> raw;
+    for (u32 i = 0; i < 70000; ++i) {
+        raw.push_back(static_cast<u8>(i * 31 + 7));
+    }
+    const std::vector<u8> zlib = png_writer::stored_zlib(raw);
+    {
+        std::vector<u8> out(raw.size(), 0);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_zlib(zlib.data(), zlib.size(), allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Ok);
+        CHECK(std::memcmp(out.data(), raw.data(), raw.size()) == 0);
+        CHECK_EQ(host_counts.live, 0u);
+        CHECK_EQ(work_counts.live, 0u);
+        CHECK(host_counts.calls != 0u);
+    }
+    // The stream holds more output than the buffer takes.
+    {
+        std::vector<u8> out(raw.size() - 1, 0);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_zlib(zlib.data(), zlib.size(), allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Corrupt);
+        CHECK_EQ(host_counts.live, 0u);
+        CHECK_EQ(work_counts.live, 0u);
+    }
+    // The stream ends before the buffer is full.
+    {
+        std::vector<u8> out(raw.size() + 1, 0);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_zlib(zlib.data(), zlib.size(), allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Truncated);
+        CHECK_EQ(host_counts.live, 0u);
+    }
+    // A cut stream never fills the buffer.
+    for (const usize cut : {usize{0}, usize{2}, zlib.size() / 2, zlib.size() - 3}) {
+        std::vector<u8> out(raw.size(), 0xA5);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_zlib(zlib.data(), cut, allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Truncated);
+        CHECK_EQ(host_counts.live, 0u);
+        CHECK_EQ(work_counts.live, 0u);
+    }
+}
+
 void small_buffer_is_refused() {
     for (const image_fixtures::Picture& picture : image_fixtures::kPictures) {
         const usize bytes = picture_bytes(picture);
@@ -957,6 +1011,7 @@ int main() {
     size_limits_hold();
     zero_sizes_are_corrupt();
     non_pictures_are_unknown();
+    zlib_streams_inflate();
     small_buffer_is_refused();
     allocator_failures_are_clean();
     progress_stops();

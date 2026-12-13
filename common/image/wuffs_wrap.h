@@ -83,6 +83,13 @@ image_wuffs_status image_wuffs_decode(const uint8_t* file, size_t bytes,
                                       size_t pixel_bytes,
                                       const image_wuffs_progress* progress);
 
+// Ok only when the zlib stream's output is exactly out_bytes long and ends
+// there. More output is IMAGE_WUFFS_CORRUPT, less is IMAGE_WUFFS_TRUNCATED.
+image_wuffs_status image_wuffs_inflate(const uint8_t* in, size_t in_bytes,
+                                       const image_wuffs_allocator* host,
+                                       const image_wuffs_allocator* work, uint8_t* out,
+                                       size_t out_bytes);
+
 #ifdef __cplusplus
 }
 #endif

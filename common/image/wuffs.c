@@ -92,6 +92,16 @@ static int is_truncation(wuffs_base__status status) {
            (status.repr == wuffs_jpeg__error__truncated_input);
 }
 
+// A stream that ran out before it ended: Wuffs reports its own truncated
+// input, or a short read once the input is closed.
+static int is_short_input(wuffs_base__status status) {
+    if (status.repr == 0) {
+        return 0;
+    }
+    return (status.repr == wuffs_base__suspension__short_read) || is_truncation(status) ||
+           text_has(status.repr, "short_input") || text_has(status.repr, "truncated");
+}
+
 static image_wuffs_status status_of(wuffs_base__status status) {
     if (status.repr == 0) {
         return IMAGE_WUFFS_OK;
@@ -648,5 +658,61 @@ image_wuffs_status image_wuffs_decode(const uint8_t* file, size_t bytes,
         code = decode_first_frame(&decoder, &input, work, pixels, pixel_bytes, &info, progress);
     }
     decoder_close(host, &decoder);
+    return code;
+}
+
+image_wuffs_status image_wuffs_inflate(const uint8_t* in, size_t in_bytes,
+                                       const image_wuffs_allocator* host,
+                                       const image_wuffs_allocator* work, uint8_t* out,
+                                       size_t out_bytes) {
+    if ((host == 0) || (host->alloc == 0) || (host->release == 0) ||
+        ((in == 0) && (in_bytes != 0)) || ((out == 0) && (out_bytes != 0))) {
+        return IMAGE_WUFFS_CORRUPT;
+    }
+    // The zlib decoder keeps its state in its own object, not in a work
+    // buffer.
+    (void)work;
+    size_t decoder_bytes = sizeof__wuffs_zlib__decoder();
+    void* block = host->alloc(host->ctx, decoder_bytes);
+    if (block == 0) {
+        return IMAGE_WUFFS_NO_MEMORY;
+    }
+    image_wuffs_status code = status_of(
+        wuffs_zlib__decoder__initialize(block, decoder_bytes, WUFFS_VERSION, 0));
+    if (code == IMAGE_WUFFS_OK) {
+        wuffs_base__io_buffer src;
+        src.data = wuffs_base__make_slice_u8((uint8_t*)in, in_bytes);
+        src.meta = wuffs_base__make_io_buffer_meta(in_bytes, 0, 0, true);
+        wuffs_base__io_buffer dst;
+        dst.data = wuffs_base__make_slice_u8(out, out_bytes);
+        dst.meta = wuffs_base__make_io_buffer_meta(0, 0, 0, false);
+        wuffs_base__slice_u8 workbuf = wuffs_base__make_slice_u8((uint8_t*)0, 0);
+        wuffs_base__status status = wuffs_zlib__decoder__transform_io(
+            (wuffs_zlib__decoder*)block, &dst, &src, workbuf);
+        if (status.repr == wuffs_base__suspension__short_write) {
+            // A full buffer can also be a stream that ends at its last
+            // output byte: one byte of room shows which it is.
+            uint8_t spare = 0;
+            wuffs_base__io_buffer extra;
+            extra.data = wuffs_base__make_slice_u8(&spare, 1);
+            extra.meta = wuffs_base__make_io_buffer_meta(0, 0, 0, false);
+            status = wuffs_zlib__decoder__transform_io((wuffs_zlib__decoder*)block, &extra,
+                                                       &src, workbuf);
+            if (status.repr == 0) {
+                code = (extra.meta.wi == 0) ? IMAGE_WUFFS_OK : IMAGE_WUFFS_CORRUPT;
+            } else if (is_short_input(status)) {
+                code = IMAGE_WUFFS_TRUNCATED;
+            } else {
+                code = IMAGE_WUFFS_CORRUPT;
+            }
+        } else if (status.repr == 0) {
+            code = (dst.meta.wi == out_bytes) ? IMAGE_WUFFS_OK : IMAGE_WUFFS_TRUNCATED;
+        } else if (is_short_input(status)) {
+            code = IMAGE_WUFFS_TRUNCATED;
+        } else {
+            code = (dst.meta.wi < out_bytes) ? IMAGE_WUFFS_TRUNCATED : IMAGE_WUFFS_CORRUPT;
+        }
+    }
+    host->release(host->ctx, block, decoder_bytes);
     return code;
 }
