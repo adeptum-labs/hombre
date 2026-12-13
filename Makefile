@@ -656,7 +656,8 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "intuition: screen opened 640x400" \
 	    "intuition: window opened HombreShell" "startup: running S:Startup-Sequence" \
 	    "m68k: running C:Version" "Hombre test version 1" "m68k: C:Version returned 0" \
-	    "startup: ended, returned 0" "halting"
+	    "startup: ended, returned 0" \
+	    "boot: the boot shell ended" "boot: the system runs on, F12 opens the monitor"
 	sectors=$$(( ($$(stat -c %s $(TEST_DISK)) + 511) / 512 )) && \
 	$(BOOT_CHECK) --disk $(TEST_DISK) --disk1 $(TEST_DISK) \
 	    "virtio-blk: read ok" "volume: HombreTest (OFS)" \
@@ -1442,7 +1443,8 @@ check-workbench: image
 	    "m68k: running C:Version" "m68k: C:Version returned 0" "m68k: C:Assign returned 0" \
 	    "m68k: C:AddDataTypes returned 0" "m68k: C:IPrefs returned 0" "workbench: started" \
 	    "intuition: window Workbench opened" "shell: builtin EndCLI returned 0" \
-	    "startup: ended, returned 0" "shell: boot shell ended" "halting"
+	    "startup: ended, returned 0" "shell: boot shell ended" \
+	    "boot: the boot shell ended" "boot: the system runs on, F12 opens the monitor"
 	bash tools/log_order.sh build/serial.log "startup: running S:Startup-Sequence" \
 	    "workbench: started" "shell: boot shell ended"
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" \

@@ -195,6 +195,9 @@ constinit PointerState pointer{};
 constinit MouseFeed<> mouse_feed{};
 // The default Amiga screen; 0 until it is open.
 constinit u32 amiga_screen = 0;
+// The libraries and the boot shell's screen are up, so the boot task's end
+// need not stop the machine.
+constinit bool system_started = false;
 // For the system monitor: whether the Amiga screen is on the display, and
 // the polls the tasks have made.
 constinit volatile bool amiga_display_ready = false;
@@ -1790,6 +1793,26 @@ void core_entry(void*) {
     halt_cpu();
 }
 
+// The boot shell is over, whatever ended it: the boot task sleeps for good,
+// and the other tasks, the timer, the network, the dev link and the system
+// monitor go on, so F12 still opens the monitor to reboot or change disks.
+[[noreturn]] void rest_boot_task(const char* why) {
+    if (!serial_at_line_start) {
+        serial::write_char('\n');
+        serial_at_line_start = true;
+    }
+    log_line(why);
+    log_line("boot: the system runs on, F12 opens the monitor");
+    for (;;) {
+        // No signal is waited for, so only a task that cannot wait, which
+        // the boot task is not, would come back; it then halts until the
+        // next interrupt instead of spinning.
+        if (!exec.await_signals(0, ~u64{0})) {
+            idle_wait();
+        }
+    }
+}
+
 void task_host_destroy(void*, u32 id) {
     // What the task left on lists from its stack goes before the stack does.
     unlink_console_waiters(task_stacks.stack_bottom(id), task_stacks.stack_top(id));
@@ -2980,6 +3003,32 @@ void clear_ctrl_c(u32 process) {
 // Runs the command in process, from that process's own task, and reports
 // on serial how it went; out says so too. A shell's console notes that a
 // command runs, and that the system monitor stopped it.
+bool reopen_boot_shell(Console& boot);
+
+// A program that the processor stopped is reported in the shell it ran
+// from as well as on serial, as AmigaOS reports a software failure: the
+// boot shell gets its window back first if the program closed it.
+void tell_of_failure(Console& c, const char* path, const char* what) {
+    if (c.index == 0) {
+        (void)reopen_boot_shell(c);
+    }
+    if (!c.shell.is_open()) {
+        return;
+    }
+    char line[160];
+    usize length = 0;
+    auto add = [&](const char* text) {
+        for (; *text != '\0' && length + 1 < sizeof line; ++text) {
+            line[length++] = printable_char(static_cast<u8>(*text));
+        }
+        line[length] = '\0';
+    };
+    add(path);
+    add(": the program failed: ");
+    add(what);
+    c.shell.print_line(line);
+}
+
 void execute_in(u32 process, const char* path, const char* args, u32 input, u32 output,
                 DevLinkRunResult& out, Console* console = nullptr) {
     out.loaded = true;
@@ -3060,6 +3109,9 @@ void execute_in(u32 process, const char* path, const char* args, u32 input, u32 
     }
     serial::write("\n");
     serial_at_line_start = true;
+    if (out.stopped && console != nullptr) {
+        tell_of_failure(*console, path, out.text);
+    }
 }
 
 // Runs the command in the console's process and reports on serial how it
@@ -3553,6 +3605,24 @@ bool run_in_new_shell(void* ctx, const char* command) {
     return open_shell(command);
 }
 
+// A program may close the boot shell's window under it, as games that take
+// the machine over do with the window they were started from. The shell
+// then gets a window again once the program is over, rather than going on
+// with no window, or the boot ending. True when it did.
+bool reopen_boot_shell(Console& boot) {
+    // A window the shell still names but Intuition no longer has.
+    if (amiga_screen == 0 || boot.shell.is_open() || boot.shell.window() == 0) {
+        return false;
+    }
+    if (!boot.shell.open(machine, exec, graphics, intuition)) {
+        log_line("shell: the boot shell's window could not be opened again");
+        return false;
+    }
+    boot.shell.set_view_listener(&on_shell_view, nullptr);
+    log_line("shell: a program closed the boot shell's window, opened again");
+    return true;
+}
+
 // EndCLI in the boot shell: its window closes and the other windows, the
 // Workbench's among them, go on running. Keys reach the console of the
 // active window; with no keyboard there is nothing more to run.
@@ -3589,6 +3659,9 @@ void shell_loop(Console& c) {
     }
     while (usb_keyboard_status() == UsbStatus::Ready &&
            (c.index == 0 || c.shell.is_open()) && !shell_closing(c)) {
+        if (c.index == 0 && reopen_boot_shell(c)) {
+            write_shell_prompt(c);
+        }
         task_host_poll(nullptr);
         u8 queued = 0;
         while (key_queue_pop(c, queued)) {
@@ -3618,7 +3691,7 @@ void shell_loop(Console& c) {
     }
     if (c.index == 0) {
         c.shell.print_line(usb_keyboard_result().message);
-        halt_system();
+        rest_boot_task("shell: the boot shell has no keyboard");
     }
     c.shell.close();
     c.open = false;
@@ -3669,6 +3742,9 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
 static void boot_task_body(void* arg) {
     BootRun& run = *static_cast<BootRun*>(arg);
     run_boot_command(*run.info, *run.pages, *run.drives, run.path, run.args, run.mode);
+    if (system_started) {
+        rest_boot_task("boot: the boot shell ended");
+    }
     // With several processors the boot task ends on whichever runs it, and the
     // caller's stack is the boot processor's: the machine's work ends here.
     if (exec.multiprocessor()) {
@@ -3832,6 +3908,7 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
     if (mode == BootMode::BootBlock) {
         run_boot_block_program(info);
     }
+    system_started = true;
     Console& boot = consoles[0];
     if (amiga_screen != 0) {
         if (boot.shell.open(machine, exec, graphics, intuition)) {
@@ -3893,6 +3970,7 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
         }
     }
     key_queue_clear(boot);
+    (void)reopen_boot_shell(boot);
     if (boot.shell.is_open()) {
         write_shell_prompt(boot);
         if (usb_keyboard_status() == UsbStatus::Ready) {
