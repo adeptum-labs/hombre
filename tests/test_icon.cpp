@@ -2455,7 +2455,7 @@ void icon_control_error_code_stops_the_walk() {
                                   {tag::ctrl::SetGlobalEmbossRect, rect},
                                   {tag::ctrl::SetGlobalFrameless, 1},
                                   {tag::ctrl::ErrorTagItem, where}});
-    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0, list), 2u);
+    CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0, list), 1u);
     CHECK_EQ(r.get32(err), ERROR_BAD_NUMBER);
     CHECK_EQ(r.get32(where), list + 2 * 8);
     CHECK_EQ(r.icon_call(icon_lvo::IconControlA, 0,
@@ -2559,6 +2559,27 @@ void get_icon_tag_list_error_code() {
     CHECK_EQ(obj, 0u);
     CHECK_EQ(r.get32(err), ERROR_OBJECT_NOT_FOUND);
     CHECK_EQ(r.io_err(), ERROR_OBJECT_NOT_FOUND);
+
+    // Failing is what the tag asks for when it is left out.
+    r.put32(err, 0xDEADBEEF);
+    CHECK_EQ(r.icon_call(icon_lvo::GetIconTagList, r.str(kData + 0x100, "RAM:Absent"),
+                         tag_list(r, {{tag::ctrl::ErrorCode, err}})),
+             0u);
+    CHECK_EQ(r.get32(err), ERROR_OBJECT_NOT_FOUND);
+    // Identify Only without a buffer is ignored.
+    ram_icon("Ignored", png_icon(8, 8, pattern(8, 8, 0x135790), {}, nullptr));
+    const u32 loaded = r.icon_call(icon_lvo::GetIconTagList,
+                                   r.str(kData + 0x100, "RAM:Ignored"),
+                                   tag_list(r, {{tag::get::IdentifyOnly, 1}}));
+    CHECK(loaded != 0);
+    // Saving and copying report their success too.
+    r.put32(err, 0xDEADBEEF);
+    const u32 copy = r.icon_call(icon_lvo::DupDiskObjectA, loaded,
+                                 tag_list(r, {{tag::ctrl::ErrorCode, err}}));
+    CHECK(copy != 0);
+    CHECK_EQ(r.get32(err), 0u);
+    CHECK_EQ(free_disk_object(r, copy), 0u);
+    CHECK_EQ(free_disk_object(r, loaded), 0u);
 }
 
 void get_icon_tag_list_identify_only() {

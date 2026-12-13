@@ -202,6 +202,9 @@ private:
     u32 get_icon_tag_list(native::Bus& bus, u32 name, u32 list);
     u32 put_icon_tag_list(native::Bus& bus, u32 name, u32 object, u32 list);
     u32 dup_disk_object(native::Bus& bus, u32 object, u32 list);
+    u32 put_icon_tags(native::Bus& bus, u32 name, u32 object, u32 list);
+    u32 dup_icon_object(native::Bus& bus, u32 object, u32 list);
+    void report_error(native::Bus& bus, u32 list, bool failed);
     void draw_icon_state_native(native::Bus& bus, u32 rp, u32 object, u32 label, i32 left,
                                 i32 top, u32 state, u32 list);
     void draw_icon_state_body(u32 rp, u32 object, const char* label, i32 left, i32 top,

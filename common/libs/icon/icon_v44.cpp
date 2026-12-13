@@ -118,6 +118,8 @@ u32 Icon::icon_control(Bus& b, u32 object, u32 list) {
         switch (which) {
         case tag::ctrl::ErrorCode:
         case tag::ctrl::ErrorTagItem:
+            // Where to report to, not something processed.
+            counted = false;
             break;
         case tag::ctrl::SetGlobalScreen:
             if (value != 0 && global_screen_ != 0) {
@@ -440,7 +442,7 @@ u32 Icon::get_icon_tag_list(Bus& b, u32 name, u32 list) {
     if (identify_buffer != 0) {
         b.w8(identify_buffer, 0);
     }
-    if (identify_only) {
+    if (identify_only && identify_buffer != 0) {
         return finish(0, 0, false);
     }
     const bool keep_tail = tags::data(b, tag::get::GetPaletteMappedIcon, list, 1) != 0;
@@ -495,14 +497,29 @@ u32 Icon::get_icon_tag_list(Bus& b, u32 name, u32 list) {
     }
     const u32 error = dos_->last_error();
     if (error == ndk::ERROR_OBJECT_NOT_FOUND &&
-        tags::data(b, tag::get::FailIfUnavailable, list, 0) == 0) {
+        tags::data(b, tag::get::FailIfUnavailable, list, 1) == 0) {
         const u32 fallback = default_object_body(object_type(name_text));
         return finish(fallback, fallback != 0 ? 0 : dos_->last_error(), fallback != 0);
     }
     return finish(0, error != 0 ? error : ndk::ERROR_OBJECT_NOT_FOUND, false);
 }
 
+// Fills in the caller's ICONA_ErrorCode variable, whether the call failed
+// or not.
+void Icon::report_error(Bus& b, u32 list, bool failed) {
+    const u32 item = tags::find(b, tag::ctrl::ErrorCode, list);
+    if (item != 0) {
+        b.w32(b.r32(item + 4), failed ? dos_->last_error() : 0);
+    }
+}
+
 u32 Icon::put_icon_tag_list(Bus& b, u32 name, u32 object, u32 list) {
+    const u32 done = put_icon_tags(b, name, object, list);
+    report_error(b, list, done == 0);
+    return done;
+}
+
+u32 Icon::put_icon_tags(Bus& b, u32 name, u32 object, u32 list) {
     if (tags::find(b, tag::put::PutDefaultType, list) != 0 ||
         tags::find(b, tag::put::PutDefaultName, list) != 0) {
         set_io_error(ndk::ERROR_DISK_WRITE_PROTECTED);
@@ -604,6 +621,12 @@ u32 Icon::put_icon_tag_list(Bus& b, u32 name, u32 object, u32 list) {
 }
 
 u32 Icon::dup_disk_object(Bus& b, u32 object, u32 list) {
+    const u32 copy = dup_icon_object(b, object, list);
+    report_error(b, list, copy == 0);
+    return copy;
+}
+
+u32 Icon::dup_icon_object(Bus& b, u32 object, u32 list) {
     if (object == 0) {
         set_io_error(ndk::ERROR_REQUIRED_ARG_MISSING);
         return 0;

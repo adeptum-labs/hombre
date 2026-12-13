@@ -293,6 +293,13 @@ bool Reader::next(Item& item) {
         item.text = data + pos;
         item.text_bytes = end - pos;
         pos = end + 1;
+        // Some writers pad a tool window item to a multiple of eight. The
+        // next tag never begins with a zero byte, unless it ends the list.
+        if (tag == attr::ToolWindow) {
+            while (pos < bytes && (pos - at) % 8 != 0 && data[pos] == 0) {
+                ++pos;
+            }
+        }
         item.bytes = pos - at;
         return true;
     }
