@@ -58,6 +58,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::InitStruct, 78u);
     CHECK_EQ(exec_lvo::MakeLibrary, 84u);
     CHECK_EQ(exec_lvo::MakeFunctions, 90u);
+    CHECK_EQ(exec_lvo::FindResident, 96u);
     CHECK_EQ(exec_lvo::InitResident, 102u);
     CHECK_EQ(exec_lvo::Debug, 114u);
     CHECK_EQ(exec_lvo::Disable, 120u);
@@ -125,6 +126,8 @@ void layout_matches_the_ndk() {
     CHECK_EQ(exec_lvo::StackSwap, 732u);
     CHECK_EQ(exec_lvo::CachePreDMA, 762u);
     CHECK_EQ(exec_lvo::CachePostDMA, 768u);
+    CHECK_EQ(exec_lvo::AddMemHandler, 774u);
+    CHECK_EQ(exec_lvo::RemMemHandler, 780u);
     CHECK_EQ(exec_lvo::NewMinList, 828u);
     CHECK_EQ(lib_lvo::Open, 6u);
     CHECK_EQ(lib_lvo::Close, 12u);
@@ -203,6 +206,21 @@ void layout_matches_the_ndk() {
     CHECK_EQ(VBlankFrequency, 0x212u);
     CHECK_EQ(ex_EClockFrequency, 0x238u);
     CHECK_EQ(SYSBASESIZE, 0x278u);
+    CHECK_EQ(ResModules, AttnFlags + 4);  // past AttnResched
+    CHECK_EQ(ResModules, 0x12Cu);
+    CHECK_EQ(ex_MemHandlers, SYSBASESIZE - 4 - MLH_SIZE);
+    CHECK_EQ(ex_MemHandler, SYSBASESIZE - 4);
+
+    // MemHandlerData and the handlers' answers.
+    CHECK_EQ(MEMF_NO_EXPUNGE, 0x80000000u);
+    CHECK_EQ(memh_RequestSize, 0u);
+    CHECK_EQ(memh_RequestFlags, 4u);
+    CHECK_EQ(memh_Flags, 8u);
+    CHECK_EQ(memh_SIZEOF, 12u);
+    CHECK_EQ(MEMHF_RECYCLE, 1u);
+    CHECK_EQ(MEM_DID_NOTHING, 0u);
+    CHECK_EQ(MEM_ALL_DONE, 0xFFFFFFFFu);
+    CHECK_EQ(MEM_TRY_AGAIN, 1u);
 
     // MemHeader, MemChunk, Resident, Task.
     CHECK_EQ(MH_ATTRIBUTES, LN_SIZE);
@@ -330,6 +348,26 @@ void exec_base_is_built() {
         CHECK_EQ(r.get16(base - lvo) & 0xF000, 0xA000u);
         CHECK_EQ(r.get16(base - lvo + 2), 0x4E75u);
     }
+    // The resident modules: exec's own tag, then the end of the array.
+    const u32 modules = r.get32(base + ResModules);
+    CHECK(modules > base);
+    CHECK_EQ(modules & 3, 0u);
+    const u32 tag = r.get32(modules);
+    CHECK(tag > modules);
+    CHECK_EQ(r.get32(modules + 4), 0u);
+    CHECK_EQ(r.get16(tag + RT_MATCHWORD), RTC_MATCHWORD);
+    CHECK_EQ(r.get32(tag + RT_MATCHTAG), tag);
+    CHECK_EQ(r.get32(tag + RT_ENDSKIP), tag + RT_SIZE);
+    CHECK_EQ(r.get8(tag + RT_FLAGS), 0u);
+    CHECK_EQ(r.get8(tag + RT_VERSION), 60u);
+    CHECK_EQ(r.get8(tag + RT_TYPE), NT_LIBRARY);
+    CHECK_EQ(r.get8(tag + RT_PRI), 0u);
+    CHECK_EQ(r.get32(tag + RT_NAME), r.get32(base + LN_NAME));
+    CHECK(r.read_str(r.get32(tag + RT_IDSTRING)) == "exec 60.0 (Hombre)\r\n");
+    CHECK_EQ(r.get32(tag + RT_INIT), 0u);
+    // No low memory handler yet, and the private handler pointer is clear.
+    CHECK(r.walk(base + ex_MemHandlers).empty());
+    CHECK_EQ(r.get32(base + ex_MemHandler), 0u);
     CHECK(g_lines.empty());
 }
 
@@ -2979,6 +3017,18 @@ void native_library_table_fills() {
     CHECK(logged("exec: native library table full, n31.library not made"));
     CHECK(logged("exec: native library table full, n39.library not made"));
     CHECK_EQ(r.walk(r.base() + LibList).size(), 32u);
+    // Each has its resident tag on ResModules after exec's; the 33rd long
+    // ends the array.
+    const u32 modules = r.get32(r.base() + ResModules);
+    for (u32 i = 0; i < 32; ++i) {
+        CHECK(r.get32(modules + i * 4) != 0);
+    }
+    CHECK_EQ(r.get32(modules + 32 * 4), 0u);
+    const u32 last = r.get32(modules + 31 * 4);
+    CHECK(r.read_str(r.get32(last + RT_NAME)) == "n30.library");
+    CHECK_EQ(r.get32(last + RT_IDSTRING), r.get32(last + RT_NAME));
+    CHECK_EQ(r.get8(last + RT_VERSION), 60u);
+    CHECK_EQ(r.get8(last + RT_TYPE), NT_LIBRARY);
 }
 
 void native_library_limits_are_logged() {
@@ -10032,6 +10082,390 @@ void a_patched_debug_is_called() {
     CHECK_EQ(r.cpu().d[0], 42u);
 }
 
+// --- FindResident ----------------------------------------------------------
+
+// FindResident of the name at kNames; D0.
+u32 find_resident(Rig& r, const char* name) {
+    r.cpu().a[1] = r.str(kNames, name);
+    CHECK_EQ(r.exec(exec_lvo::FindResident), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+void find_resident_finds_exec_and_the_native_libraries() {
+    Rig r;
+    const u32 modules = r.get32(r.base() + ResModules);
+    const u32 exec_tag = r.get32(modules);
+    CHECK_EQ(find_resident(r, "exec.library"), exec_tag);
+    // Names compare exactly; unknown ones and NULL give 0.
+    CHECK_EQ(find_resident(r, "EXEC.LIBRARY"), 0u);
+    CHECK_EQ(find_resident(r, "exec.librar"), 0u);
+    CHECK_EQ(find_resident(r, "MorphOS"), 0u);
+    r.cpu().a[1] = 0;
+    r.cpu().d[0] = 0x1234;
+    CHECK_EQ(r.exec(exec_lvo::FindResident), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+
+    // A device made later has its tag too, with its type and version.
+    const u32 dev = g_exec.make_native_device("test.device", 7, nullptr, 0);
+    CHECK(dev != 0);
+    const u32 dev_tag = find_resident(r, "test.device");
+    CHECK(dev_tag != 0 && dev_tag != exec_tag);
+    CHECK_EQ(r.get32(modules + 4), dev_tag);
+    CHECK_EQ(r.get32(modules + 8), 0u);
+    CHECK_EQ(r.get8(dev_tag + RT_TYPE), NT_DEVICE);
+    CHECK_EQ(r.get8(dev_tag + RT_VERSION), 7u);
+    CHECK_EQ(r.get32(dev_tag + RT_NAME), r.get32(dev + LN_NAME));
+    // InitResident of such a tag makes nothing.
+    r.cpu().a[1] = dev_tag;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::InitResident), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK(g_lines.empty());
+}
+
+// A tag at at with the name at name_at, or none with name 0.
+void put_resident(Rig& r, u32 at, u32 name_at, const char* name) {
+    for (u32 i = 0; i < RT_SIZE; ++i) {
+        r.put8(at + i, 0);
+    }
+    r.put16(at + RT_MATCHWORD, RTC_MATCHWORD);
+    r.put32(at + RT_MATCHTAG, at);
+    r.put32(at + RT_ENDSKIP, at + RT_SIZE);
+    r.put32(at + RT_NAME, name != nullptr ? r.str(name_at, name) : 0);
+}
+
+void find_resident_follows_links_and_bounds_its_walk() {
+    Rig r;
+    const u32 first = kData + 0x600;
+    const u32 second = kData + 0x640;
+    const u32 alpha = kData + 0x700;
+    const u32 beta = kData + 0x740;
+    const u32 nameless = kData + 0x780;
+    put_resident(r, alpha, kData + 0x7C0, "alpha.library");
+    put_resident(r, beta, kData + 0x7E0, "beta.device");
+    put_resident(r, nameless, 0, nullptr);
+    r.put32(first + 0, nameless);
+    r.put32(first + 4, alpha);
+    r.put32(first + 8, 0x80000000u | second);
+    r.put32(second + 0, beta);
+    r.put32(second + 4, 0);
+    r.put32(r.base() + ResModules, first);
+    CHECK_EQ(find_resident(r, "alpha.library"), alpha);
+    CHECK_EQ(find_resident(r, "beta.device"), beta);
+    CHECK_EQ(find_resident(r, "exec.library"), 0u);  // not on this array
+
+    // A link to address 0 ends the walk.
+    r.put32(second + 0, 0x80000000u);
+    CHECK_EQ(find_resident(r, "beta.device"), 0u);
+    // An array that links to itself ends it with a line in the log.
+    r.put32(second + 0, 0x80000000u | second);
+    CHECK(g_lines.empty());
+    CHECK_EQ(find_resident(r, "beta.device"), 0u);
+    CHECK(logged_containing("has no end"));
+    // No array at all.
+    r.put32(r.base() + ResModules, 0);
+    CHECK_EQ(find_resident(r, "alpha.library"), 0u);
+    // An odd array address ends the program, as the read would on a 68000.
+    r.put32(r.base() + ResModules, first + 1);
+    r.cpu().a[1] = r.str(kNames, "alpha.library");
+    CHECK_EQ(r.exec(exec_lvo::FindResident), ExitReason::AddressError);
+}
+
+// --- low memory handlers --------------------------------------------------
+
+constexpr u32 kHandlerA = kData + 0x100;
+constexpr u32 kHandlerB = kData + 0x140;
+constexpr u32 kHandlerC = kData + 0x180;
+constexpr u32 kHandlerDataA = kData + 0x200;
+constexpr u32 kHandlerDataB = kData + 0x240;
+constexpr u32 kHandlerDataC = kData + 0x280;
+// The counter the stamp handlers share, at an address their code names.
+constexpr u32 kHandlerCount = kData + 0x500;
+static_assert(kHandlerCount == 0x9500);
+// More than the guest has: an allocation no memory can meet.
+constexpr u32 kTooMuch = 0x02000000;
+// Where each handler's code goes.
+constexpr u32 kRecorder = kSub;
+constexpr u32 kFreer = kSub + 0x40;
+constexpr u32 kStamp = kSub + 0x80;
+constexpr u32 kTwice = kSub + 0xC0;
+constexpr u32 kSelfRemover = kSub + 0x100;
+constexpr u32 kRemoverOfB = kSub + 0x140;
+constexpr u32 kAlwaysAgain = kSub + 0x180;
+constexpr u32 kAllocMemPatch = kSub + 0x1C0;
+
+void clear_guest(Rig& r, u32 at, u32 bytes) {
+    for (u32 i = 0; i < bytes; ++i) {
+        r.put8(at + i, 0);
+    }
+}
+
+// The Interrupt at node, made and added by AddMemHandler.
+void add_handler(Rig& r, u32 node, i8 pri, u32 data, u32 code) {
+    make_softint(r, node, pri, data, code);
+    r.cpu().a[1] = node;
+    CHECK_EQ(r.exec(exec_lvo::AddMemHandler), ExitReason::Halt);
+}
+
+// AllocMem or AllocVec, by lvo, of bytes with flags; D0.
+u32 try_alloc(Rig& r, u32 lvo, u32 bytes, u32 flags) {
+    r.cpu().d[0] = bytes;
+    r.cpu().d[1] = flags;
+    CHECK_EQ(r.exec(lvo), ExitReason::Halt);
+    return r.cpu().d[0];
+}
+
+// Records what it was handed in its data: the MemHandlerData's three longs,
+// A6 and a count of calls. Did nothing.
+void put_recorder(Rig& r) {
+    r.code(kRecorder, {0x2290,                  // MOVE.L (A0),(A1)
+                       0x2368, 0x0004, 0x0004,  // MOVE.L 4(A0),4(A1)
+                       0x2368, 0x0008, 0x0008,  // MOVE.L 8(A0),8(A1)
+                       0x234E, 0x000C,          // MOVE.L A6,12(A1)
+                       0x52A9, 0x0010,          // ADDQ.L #1,16(A1)
+                       0x7000,                  // MOVEQ #0,D0
+                       0x4E75});                // RTS
+}
+
+void mem_handlers_are_added_and_taken_off() {
+    Rig r;
+    const u32 list = r.base() + ex_MemHandlers;
+    put_recorder(r);
+    add_handler(r, kHandlerA, 0, kHandlerDataA, kRecorder);
+    add_handler(r, kHandlerB, 5, kHandlerDataB, kRecorder);
+    add_handler(r, kHandlerC, 0, kHandlerDataC, kRecorder);
+    // By priority, and in the order they came within one.
+    CHECK(r.walk(list) == (std::vector<u32>{kHandlerB, kHandlerA, kHandlerC}));
+    CHECK(g_lines.empty());
+    // Added again: logged, the list unchanged.
+    r.cpu().a[1] = kHandlerA;
+    CHECK_EQ(r.exec(exec_lvo::AddMemHandler), ExitReason::Halt);
+    CHECK(logged_containing("exec: AddMemHandler of a handler already added at"));
+    CHECK(r.walk(list) == (std::vector<u32>{kHandlerB, kHandlerA, kHandlerC}));
+    // Taken off.
+    r.cpu().a[1] = kHandlerA;
+    CHECK_EQ(r.exec(exec_lvo::RemMemHandler), ExitReason::Halt);
+    CHECK(r.walk(list) == (std::vector<u32>{kHandlerB, kHandlerC}));
+    // Taken off again, or one never added, or NULL: logged, nothing changes.
+    g_lines.clear();
+    for (u32 node : {kHandlerA, kData + 0x300, 0u}) {
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::RemMemHandler), ExitReason::Halt);
+    }
+    CHECK_EQ(g_lines.size(), 3u);
+    CHECK(logged_containing("exec: RemMemHandler of a handler not added at"));
+    CHECK(r.walk(list) == (std::vector<u32>{kHandlerB, kHandlerC}));
+    // AddMemHandler(NULL) ends the program as the null pointer would.
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AddMemHandler), ExitReason::BusError);
+}
+
+void low_memory_handlers_see_the_request_that_failed() {
+    Rig r;
+    put_recorder(r);
+    clear_guest(r, kHandlerDataA, 20);
+    add_handler(r, kHandlerA, 10, kHandlerDataA, kRecorder);
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, kTooMuch, MEMF_PUBLIC | MEMF_CLEAR), 0u);
+    CHECK_EQ(r.get32(kHandlerDataA + 0), kTooMuch);
+    CHECK_EQ(r.get32(kHandlerDataA + 4), MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK_EQ(r.get32(kHandlerDataA + 8), 0u);
+    CHECK_EQ(r.get32(kHandlerDataA + 12), r.base());
+    CHECK_EQ(r.get32(kHandlerDataA + 16), 1u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    // MEMF_NO_EXPUNGE keeps them out; an allocation that succeeds, or one
+    // of nothing, calls none.
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, kTooMuch, MEMF_PUBLIC | MEMF_NO_EXPUNGE), 0u);
+    CHECK(try_alloc(r, exec_lvo::AllocMem, 64, MEMF_PUBLIC) != 0);
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, 0, MEMF_PUBLIC), 0u);
+    CHECK_EQ(r.get32(kHandlerDataA + 16), 1u);
+    // AllocVec calls them with its own size and flags.
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocVec, kTooMuch, MEMF_ANY), 0u);
+    CHECK_EQ(r.get32(kHandlerDataA + 0), kTooMuch);
+    CHECK_EQ(r.get32(kHandlerDataA + 4), MEMF_ANY);
+    CHECK_EQ(r.get32(kHandlerDataA + 16), 2u);
+    CHECK(g_lines.empty());
+}
+
+void a_low_memory_handler_that_frees_memory_lets_the_allocation_succeed() {
+    Rig r;
+    // Its data: the block to free, its size and a count of calls. It frees
+    // the block and asks for another try.
+    r.code(kFreer, {0x52A9, 0x0008,                   // ADDQ.L #1,8(A1)
+                    0x2029, 0x0004,                   // MOVE.L 4(A1),D0
+                    0x2251,                           // MOVEA.L (A1),A1
+                    0x4EAE, disp(exec_lvo::FreeMem),  // JSR FreeMem(A6)
+                    0x7001,                           // MOVEQ #MEM_TRY_AGAIN,D0
+                    0x4E75});                         // RTS
+    r.cpu().d[1] = MEMF_FAST | MEMF_LARGEST;
+    CHECK_EQ(r.exec(exec_lvo::AvailMem), ExitReason::Halt);
+    const u32 largest = r.cpu().d[0];
+    CHECK(largest > 0x1000);
+    const u32 block = try_alloc(r, exec_lvo::AllocMem, largest, MEMF_FAST);
+    CHECK(block != 0);
+    // With no handler the same request fails.
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, largest, MEMF_FAST), 0u);
+
+    r.put32(kHandlerDataA + 0, block);
+    r.put32(kHandlerDataA + 4, largest);
+    r.put32(kHandlerDataA + 8, 0);
+    add_handler(r, kHandlerA, 0, kHandlerDataA, kFreer);
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, largest, MEMF_FAST), block);
+    CHECK_EQ(r.get32(kHandlerDataA + 8), 1u);
+    // The same through AllocVec, which keeps the block's size below it.
+    r.put32(kHandlerDataA + 8, 0);
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocVec, largest - 8, MEMF_FAST), block + 8);
+    CHECK_EQ(r.get32(kHandlerDataA + 8), 1u);
+    CHECK_EQ(r.get32(block + 4), largest);
+    CHECK(g_lines.empty());
+}
+
+void low_memory_handlers_run_by_priority() {
+    Rig r;
+    // Numbers its call in the shared counter and keeps the number at +4.
+    r.code(kStamp, {0x52B9, 0x0000, 0x9500,          // ADDQ.L #1,$9500
+                    0x2379, 0x0000, 0x9500, 0x0004,  // MOVE.L $9500,4(A1)
+                    0x7000,                          // MOVEQ #0,D0
+                    0x4E75});                        // RTS
+    r.put32(kHandlerCount, 0);
+    clear_guest(r, kHandlerDataA, 8);
+    clear_guest(r, kHandlerDataB, 8);
+    add_handler(r, kHandlerA, -5, kHandlerDataA, kStamp);
+    add_handler(r, kHandlerB, 5, kHandlerDataB, kStamp);
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, kTooMuch, MEMF_ANY), 0u);
+    CHECK_EQ(r.get32(kHandlerDataB + 4), 1u);
+    CHECK_EQ(r.get32(kHandlerDataA + 4), 2u);
+    CHECK_EQ(r.get32(kHandlerCount), 2u);
+}
+
+void a_low_memory_handler_that_asks_again_is_called_again() {
+    Rig r;
+    // Counts its calls at +0, keeps memh_Flags of call n at +4n, asks to
+    // try again the first time and did nothing the second.
+    r.code(kTwice, {0x5291,                  // ADDQ.L #1,(A1)
+                    0x2211,                  // MOVE.L (A1),D1
+                    0xE589,                  // LSL.L #2,D1
+                    0x23A8, 0x0008, 0x1800,  // MOVE.L 8(A0),0(A1,D1.L)
+                    0x7002,                  // MOVEQ #2,D0
+                    0x9091,                  // SUB.L (A1),D0
+                    0x4E75});                // RTS
+    clear_guest(r, kHandlerDataA, 12);
+    add_handler(r, kHandlerA, 0, kHandlerDataA, kTwice);
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, kTooMuch, MEMF_ANY), 0u);
+    CHECK_EQ(r.get32(kHandlerDataA + 0), 2u);
+    CHECK_EQ(r.get32(kHandlerDataA + 4), 0u);
+    CHECK_EQ(r.get32(kHandlerDataA + 8), MEMHF_RECYCLE);
+    CHECK(g_lines.empty());
+}
+
+void a_low_memory_handler_that_always_asks_again_is_let_go() {
+    Rig r;
+    r.code(kAlwaysAgain, {0x5291, 0x7001, 0x4E75});  // ADDQ.L #1,(A1) ; MOVEQ #1,D0 ; RTS
+    put_recorder(r);
+    clear_guest(r, kHandlerDataA, 4);
+    clear_guest(r, kHandlerDataB, 20);
+    add_handler(r, kHandlerA, 1, kHandlerDataA, kAlwaysAgain);
+    add_handler(r, kHandlerB, 0, kHandlerDataB, kRecorder);
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, kTooMuch, MEMF_ANY), 0u);
+    CHECK_EQ(r.get32(kHandlerDataA), 1024u);
+    CHECK(logged_containing("asks to try again without end"));
+    CHECK_EQ(r.get32(kHandlerDataB + 16), 1u);  // the next one still runs
+}
+
+void low_memory_handlers_may_take_themselves_and_others_off() {
+    Rig r;
+    const u32 list = r.base() + ex_MemHandlers;
+    // Its data is its own node; counts its calls just past it, takes
+    // itself off and says it did all it could.
+    r.code(kSelfRemover, {0x52A9, 0x0016,                         // ADDQ.L #1,22(A1)
+                          0x4EAE, disp(exec_lvo::RemMemHandler),  // JSR RemMemHandler(A6)
+                          0x70FF,                                 // MOVEQ #MEM_ALL_DONE,D0
+                          0x4E75});                               // RTS
+    put_recorder(r);
+    add_handler(r, kHandlerA, 20, kHandlerA, kSelfRemover);
+    r.put32(kHandlerA + 22, 0);
+    clear_guest(r, kHandlerDataC, 20);
+    add_handler(r, kHandlerC, 10, kHandlerDataC, kRecorder);
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, kTooMuch, MEMF_ANY), 0u);
+    CHECK_EQ(r.get32(kHandlerA + 22), 1u);
+    CHECK_EQ(r.get32(kHandlerDataC + 16), 1u);
+    CHECK(r.walk(list) == std::vector<u32>{kHandlerC});
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, kTooMuch, MEMF_ANY), 0u);
+    CHECK_EQ(r.get32(kHandlerA + 22), 1u);
+    CHECK_EQ(r.get32(kHandlerDataC + 16), 2u);
+
+    // One whose data is the next handler takes that one off: it is passed
+    // by and the rest still run.
+    r.code(kRemoverOfB, {0x4EAE, disp(exec_lvo::RemMemHandler),  // JSR RemMemHandler(A6)
+                         0x7000,                                 // MOVEQ #0,D0
+                         0x4E75});                               // RTS
+    clear_guest(r, kHandlerDataB, 20);
+    add_handler(r, kHandlerB, 15, kHandlerDataB, kRecorder);
+    add_handler(r, kHandlerA, 30, kHandlerB, kRemoverOfB);
+    CHECK(r.walk(list) == (std::vector<u32>{kHandlerA, kHandlerB, kHandlerC}));
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocMem, kTooMuch, MEMF_ANY), 0u);
+    CHECK_EQ(r.get32(kHandlerDataB + 16), 0u);
+    CHECK_EQ(r.get32(kHandlerDataC + 16), 3u);
+    CHECK(r.walk(list) == (std::vector<u32>{kHandlerA, kHandlerC}));
+    CHECK(g_lines.empty());
+}
+
+void alloc_vec_through_a_patched_alloc_mem_runs_the_handlers_once() {
+    Rig r;
+    put_recorder(r);
+    clear_guest(r, kHandlerDataA, 20);
+    add_handler(r, kHandlerA, 0, kHandlerDataA, kRecorder);
+    // A patch on AllocMem that jumps to the function it replaced.
+    r.code(kAllocMemPatch, {0x4EF9, 0x0000, 0x0000});  // JMP old.L
+    r.cpu().a[1] = r.base();
+    r.cpu().a[0] = 0 - exec_lvo::AllocMem;
+    r.cpu().d[0] = kAllocMemPatch;
+    CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+    const u32 old = r.cpu().d[0];
+    CHECK(old != 0);
+    r.put32(kAllocMemPatch + 2, old);
+    g_jit.flush();
+    CHECK_EQ(try_alloc(r, exec_lvo::AllocVec, kTooMuch, MEMF_ANY), 0u);
+    CHECK_EQ(r.get32(kHandlerDataA + 16), 1u);
+    // They ran in exec's AllocMem behind the patch, for AllocVec's block
+    // with its header.
+    CHECK_EQ(r.get32(kHandlerDataA + 0), kTooMuch + 8);
+}
+
+void a_monitor_end_takes_the_programs_low_memory_handlers_off() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    const u32 mine = program_alloc_mem(r, 64);
+    const u32 other = kHandlerB;
+    r.code(kRecorder, {0x7000, 0x4E75});  // MOVEQ #0,D0 ; RTS
+    add_handler(r, mine, 0, 0, kRecorder);
+    add_handler(r, other, 0, 0, kRecorder);
+    CHECK(r.walk(r.base() + ex_MemHandlers) == (std::vector<u32>{mine, other}));
+    end_boot_code_from_the_monitor(r, boot);
+    CHECK(r.walk(r.base() + ex_MemHandlers) == std::vector<u32>{other});
+    CHECK(logged_containing("exec: taking a low memory handler off"));
+    g_exec.end_program(boot);
+}
+
+void patched_resident_and_handler_functions_are_called() {
+    for (u32 lvo : {exec_lvo::FindResident, exec_lvo::AddMemHandler, exec_lvo::RemMemHandler}) {
+        Rig r;
+        // MOVEQ #42,D0 ; RTS
+        r.code(kSub, {0x702A, 0x4E75});
+        r.cpu().a[1] = r.base();
+        r.cpu().a[0] = 0 - lvo;
+        r.cpu().d[0] = kSub;
+        CHECK_EQ(r.exec(exec_lvo::SetFunction), ExitReason::Halt);
+        CHECK(r.cpu().d[0] != 0);
+        g_jit.flush();
+        r.cpu().d[0] = 0;
+        CHECK_EQ(r.exec(lvo), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 42u);
+    }
+}
+
 int main() {
     vertical_blank_servers_run_in_priority_order();
     version_is_hombres_own();
@@ -10306,5 +10740,17 @@ int main() {
     debug_logs_and_changes_nothing();
     a_patched_debug_is_called();
     a_new_task_has_the_standard_trap_handler();
+    find_resident_finds_exec_and_the_native_libraries();
+    find_resident_follows_links_and_bounds_its_walk();
+    mem_handlers_are_added_and_taken_off();
+    low_memory_handlers_see_the_request_that_failed();
+    a_low_memory_handler_that_frees_memory_lets_the_allocation_succeed();
+    low_memory_handlers_run_by_priority();
+    a_low_memory_handler_that_asks_again_is_called_again();
+    a_low_memory_handler_that_always_asks_again_is_let_go();
+    low_memory_handlers_may_take_themselves_and_others_off();
+    alloc_vec_through_a_patched_alloc_mem_runs_the_handlers_once();
+    a_monitor_end_takes_the_programs_low_memory_handlers_off();
+    patched_resident_and_handler_functions_are_called();
     return check::finish("test_exec");
 }

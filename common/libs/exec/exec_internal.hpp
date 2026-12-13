@@ -301,6 +301,23 @@ struct ExecOps {
     static void type_of_mem(void* ctx, Machine& m);
     static void alloc_vec(void* ctx, Machine& m);
 
+    // The low memory handlers: the list's node at the address node, 0 when
+    // it is not on ex_MemHandlers; taking one off; and the natives.
+    static u32 find_mem_handler(Exec& e, Bus& b, u32 node);
+    static void unlink_mem_handler(Exec& e, u32 node);
+    static void add_mem_handler(void* ctx, Machine& m);
+    static void rem_mem_handler(void* ctx, Machine& m);
+
+    // After AllocMem or AllocVec failed for 68000 code: runs the low memory
+    // handlers and tries retry again after each that may have freed memory.
+    // The block a try gave, 0 when none did or the handlers could not run.
+    static u32 alloc_after_handlers(Exec& e, u32 bytes, u32 flags,
+                                    u32 (*retry)(Exec&, u32, u32));
+    // Calls the handler at node until it stops asking to try again. False
+    // when the run ended in it; block is what a try after it gave.
+    static bool run_mem_handler(Exec& e, Bus& b, u32 node, u32 bytes, u32 flags,
+                                u32 (*retry)(Exec&, u32, u32), u32& block);
+
     static void free_vec(void* ctx, Machine& m) { of(ctx).free_vec_body(m.cpu.a[1]); }
 
     static void create_pool(void* ctx, Machine& m);
@@ -582,6 +599,7 @@ struct ExecOps {
     static void make_functions_lvo(void* ctx, Machine& m);
     static void init_struct_lvo(void*, Machine& m);
     static void init_resident_lvo(void* ctx, Machine& m);
+    static void find_resident_lvo(void* ctx, Machine& m);
 
     // --- devices ---------------------------------------------------------
 

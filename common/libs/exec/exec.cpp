@@ -500,6 +500,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::InitStruct, ExecOps::init_struct_lvo, "InitStruct"},
     {exec_lvo::MakeLibrary, ExecOps::make_library_lvo, "MakeLibrary"},
     {exec_lvo::MakeFunctions, ExecOps::make_functions_lvo, "MakeFunctions"},
+    {exec_lvo::FindResident, ExecOps::find_resident_lvo, "FindResident"},
     {exec_lvo::InitResident, ExecOps::init_resident_lvo, "InitResident"},
     {exec_lvo::Disable, ExecOps::disable, "Disable"},
     {exec_lvo::Enable, ExecOps::enable, "Enable"},
@@ -605,6 +606,8 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::StackSwap, ExecOps::stack_swap, "StackSwap"},
     {exec_lvo::CachePreDMA, ExecOps::cache_pre_dma, "CachePreDMA"},
     {exec_lvo::CachePostDMA, ExecOps::cache_post_dma, "CachePostDMA"},
+    {exec_lvo::AddMemHandler, ExecOps::add_mem_handler, "AddMemHandler"},
+    {exec_lvo::RemMemHandler, ExecOps::rem_mem_handler, "RemMemHandler"},
 };
 
 }
@@ -684,6 +687,10 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     gate_waiters_ = 0;
     lock_stats_ = LockStats{};
     forbid_scopes_ = 0;
+    mem_handler_runs_ = 0;
+    mem_handler_walks_ = 0;
+    mem_handler_at_ = 0;
+    mem_handler_next_ = 0;
     for (ForbidGate& gate : forbid_gates_) {
         gate = ForbidGate{};
     }
@@ -723,6 +730,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         info = LibraryInfo{};
     }
     library_count_ = 0;
+    residents_ = 0;
     for (ProviderSlot& provider : providers_) {
         provider = ProviderSlot{};
     }
@@ -773,7 +781,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         task_host_.lock == nullptr
             ? 0
             : std::clamp(task_host_.core_count(task_host_.ctx), 1u, Scheduler::kMaxCores);
-    const u32 block = raw_alloc(round8(kExecBlock) + own_stacks * kOwnStackBytes,
+    const u32 exec_bytes = round8(kExecBlock + kResidentsBytes);
+    const u32 block = raw_alloc(exec_bytes + own_stacks * kOwnStackBytes,
                                 MEMF_PUBLIC | MEMF_CLEAR);
     if (block == 0 || !b.ok()) {
         m_ = nullptr;
@@ -847,6 +856,11 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     b.w16(trap_stub_, native::kALine | trap_id);
     b.w16(trap_stub_ + 2, native::kRts);
 
+    // The resident modules, after the strings: exec's own tag first.
+    residents_ = base_ + SYSBASESIZE + kExecStrings;
+    b.w32(base_ + ResModules, residents_);
+    add_resident(b, 0, name, id_string, static_cast<u8>(kHombreLibVersion), NT_LIBRARY);
+
     b.w8(base_ + LN_TYPE, NT_LIBRARY);
     b.w32(base_ + LN_NAME, name);
     b.w8(base_ + LIB_FLAGS, LIBF_SUMUSED);
@@ -874,6 +888,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     for (u32 q = 0; q < SIH_QUEUES; ++q) {
         new_list(b, base_ + SoftInts + q * SH_SIZE, NT_INTERRUPT);
     }
+    ExecOps::new_min_list(b, base_ + ex_MemHandlers);
 
     for (u32 i = 0; i < region_count_; ++i) {
         const u32 header = regions_[i].header;
@@ -910,7 +925,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         }
         for (u32 core = 0; core < own_stacks; ++core) {
             own_contexts_[core].cpu.a[7] =
-                block + round8(kExecBlock) + (core + 1) * kOwnStackBytes;
+                block + exec_bytes + (core + 1) * kOwnStackBytes;
         }
         // From here on the processor holds the lock whenever it calls the
         // translator, and ThisTask and the nest counts are each task's own.

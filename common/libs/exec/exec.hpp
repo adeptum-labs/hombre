@@ -111,6 +111,7 @@ constexpr u32 TDNestCnt = 295;
 constexpr u32 AttnFlags = 296;
 constexpr u16 AFF_68010 = 0x0001;
 constexpr u16 AFF_68020 = 0x0002;
+constexpr u32 ResModules = 300;
 constexpr u32 TaskTrapCode = 304;
 constexpr u32 MemList = 322;
 constexpr u32 ResourceList = 336;
@@ -131,6 +132,8 @@ constexpr u32 KickMemPtr = 546;
 constexpr u32 KickTagPtr = 550;
 constexpr u32 KickCheckSum = 554;
 constexpr u32 ex_EClockFrequency = 568;
+constexpr u32 ex_MemHandlers = 616;  // a MinList
+constexpr u32 ex_MemHandler = 628;
 constexpr u32 SYSBASESIZE = 632;
 
 // struct MemHeader and struct MemChunk
@@ -159,6 +162,18 @@ constexpr u32 MEMF_CLEAR = 1u << 16;
 constexpr u32 MEMF_LARGEST = 1u << 17;
 constexpr u32 MEMF_REVERSE = 1u << 18;
 constexpr u32 MEMF_TOTAL = 1u << 19;
+constexpr u32 MEMF_NO_EXPUNGE = 1u << 31;
+
+// struct MemHandlerData, which a low memory handler gets in A0, and what
+// the handler answers in D0.
+constexpr u32 memh_RequestSize = 0;
+constexpr u32 memh_RequestFlags = 4;
+constexpr u32 memh_Flags = 8;
+constexpr u32 memh_SIZEOF = 12;
+constexpr u32 MEMHF_RECYCLE = 1u << 0;
+constexpr u32 MEM_DID_NOTHING = 0;
+constexpr u32 MEM_ALL_DONE = 0xFFFFFFFF;
+constexpr u32 MEM_TRY_AGAIN = 1;
 
 // struct Resident
 constexpr u32 RT_MATCHWORD = 0;
@@ -1276,6 +1291,12 @@ private:
     };
 
     static constexpr u32 kMaxLibraries = 32;
+    // The ResModules array in exec's block: a long for exec and each native
+    // library, then a 0, then their resident tags, kResidentStride bytes
+    // apart.
+    static constexpr u32 kResidentStride = 28;
+    static constexpr u32 kResidentsBytes =
+        (kMaxLibraries + 1) * 4 + kMaxLibraries * kResidentStride;
     static constexpr u32 kMaxLoaded = 1024;
     static constexpr u32 kMaxLibraryProviders = 8;
     static constexpr u32 kMaxDeviceLoads = 8;
@@ -1298,6 +1319,7 @@ private:
         u32 internal_calls = 0;
         u32 forbid_scopes = 0;
         u32 no_wait = 0;
+        u32 mem_handler_runs = 0;
         PollNest poll_nest{};
         // The semaphore a release handed the waiting task, and the watched one
         // that went while it waited.
@@ -1398,6 +1420,10 @@ private:
     u32 make_native_node(const char* name, u16 version, u8 node_type, u32 list_offset,
                          const NativeVector* fns, u32 count, void* ctx, u32 pos_size,
                          FunctionSlot* slots);
+    // Writes the resident tag of the native library in slot and puts it on
+    // the ResModules array: a tag that never initialises, so InitResident
+    // makes nothing of it.
+    void add_resident(native::Bus& b, u32 slot, u32 name, u32 id_string, u8 version, u8 type);
     void maybe_preempt();
     // Runs the software interrupts that wait, highest priority first and in
     // the order they came within one, where interrupts allow.
@@ -1702,6 +1728,9 @@ private:
     u32 forbid_scopes_ = 0;
     // Above 0 while NoWait holds the code from waiting for a lock. Per task.
     u32 no_wait_ = 0;
+    // Above 0 while the low memory handlers run for an allocation that
+    // failed: one that fails inside them calls none. Per task.
+    u32 mem_handler_runs_ = 0;
     // The watched semaphores in address order, and who holds them.
     std::vector<u32> watched_;
     std::vector<Hold> holds_;
@@ -1806,10 +1835,18 @@ private:
     u16 reserved_id_ = 0;
     u32 task_exit_stub_ = 0;
     u32 trap_stub_ = 0;  // the default tc_TrapCode
+    // Where the ResModules array starts, 0 before init has made it.
+    u32 residents_ = 0;
     // The lists of the server chains, made by the first AddIntServer, and
     // the task that calls the vertical blank servers once a frame.
     u32 server_lists_ = 0;
     u32 vertb_task_ = 0;
+    // How many walks of the low memory handlers have started, the handler
+    // the running walk calls and the one it goes on to. Taking a handler
+    // off moves the walk past it.
+    u32 mem_handler_walks_ = 0;
+    u32 mem_handler_at_ = 0;
+    u32 mem_handler_next_ = 0;
     u32 vertb_stack_top_ = 0;
     // The last frame whose vertical blank servers were called.
     u64 vertb_frame_ = 0;
@@ -2014,6 +2051,9 @@ private:
     };
     EndHook end_hooks_[kMaxKeepers]{};
     void tell_program_ended(u32 id);
+    // Takes off ex_MemHandlers the handlers whose node, code or data the
+    // program holds.
+    void drop_mem_handlers_of(u32 program);
     std::vector<u32> loaded_;  // seglists of libraries exec loaded
 };
 

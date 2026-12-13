@@ -35,6 +35,7 @@ constexpr u32 Supervisor = 30;
 constexpr u32 InitStruct = 78;
 constexpr u32 MakeLibrary = 84;
 constexpr u32 MakeFunctions = 90;
+constexpr u32 FindResident = 96;
 constexpr u32 InitResident = 102;
 constexpr u32 Alert = 108;
 constexpr u32 Debug = 114;
@@ -137,6 +138,8 @@ constexpr u32 AttemptSemaphoreShared = 720;
 constexpr u32 StackSwap = 732;
 constexpr u32 CachePreDMA = 762;
 constexpr u32 CachePostDMA = 768;
+constexpr u32 AddMemHandler = 774;
+constexpr u32 RemMemHandler = 780;
 constexpr u32 NewMinList = 828;
 
 }

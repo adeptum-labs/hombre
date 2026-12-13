@@ -749,6 +749,37 @@ void ExecOps::init_resident_lvo(void* ctx, Machine& m) {
     native::set_result(m, init_resident(of(ctx), b, m.cpu.a[1], m.cpu.d[1]));
 }
 
+// FindResident(name A1): the tag of that name on the ResModules array, 0 if
+// none has it. A 0 entry ends the array; one with bit 31 set goes on at the
+// array its other bits give. Names compare byte for byte.
+void ExecOps::find_resident_lvo(void* ctx, Machine& m) {
+    Bus b(m);
+    const u32 name = m.cpu.a[1];
+    const u32 start = b.r32(of(ctx).base_ + ResModules);
+    u32 at = native::guest_address(m, name) == 0 ? 0 : start;
+    u32 found = 0;
+    for (u32 count = 0; at != 0 && found == 0 && b.ok(); ++count) {
+        if (count == kMaxListNodes) {
+            log_endless_list(start);
+            break;
+        }
+        const u32 entry = b.r32(at);
+        if (!b.ok() || entry == 0) {
+            break;
+        }
+        if ((entry & 0x80000000u) != 0) {
+            at = entry & 0x7FFFFFFFu;
+            continue;
+        }
+        const u32 tag_name = b.r32(entry + RT_NAME);
+        if (b.ok() && tag_name != 0 && b.equals(tag_name, name)) {
+            found = entry;
+        }
+        at += 4;
+    }
+    native::set_result(m, found);
+}
+
 // body of: AddResource
 void Exec::add_resource_body(u32 node) {
     if (m_ == nullptr || node == 0) {
@@ -756,6 +787,26 @@ void Exec::add_resource_body(u32 node) {
     }
     Bus b(*m_);
     enqueue(b, base_ + ResourceList, node);
+}
+
+void Exec::add_resident(Bus& b, u32 slot, u32 name, u32 id_string, u8 version, u8 type) {
+    static_assert(kResidentStride >= RT_SIZE);
+    if (residents_ == 0 || slot >= kMaxLibraries) {
+        return;
+    }
+    const u32 tag = residents_ + (kMaxLibraries + 1) * 4 + slot * kResidentStride;
+    b.w16(tag + RT_MATCHWORD, RTC_MATCHWORD);
+    b.w32(tag + RT_MATCHTAG, tag);
+    b.w32(tag + RT_ENDSKIP, tag + RT_SIZE);
+    b.w8(tag + RT_FLAGS, 0);
+    b.w8(tag + RT_VERSION, version);
+    b.w8(tag + RT_TYPE, type);
+    b.w8(tag + RT_PRI, 0);
+    b.w32(tag + RT_NAME, name);
+    b.w32(tag + RT_IDSTRING, id_string);
+    b.w32(tag + RT_INIT, 0);
+    b.w32(residents_ + slot * 4, tag);
+    b.w32(residents_ + (slot + 1) * 4, 0);
 }
 
 u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list_offset,
@@ -832,6 +883,8 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
         const u32 vec = lib - LIB_VECTSIZE * (i + 1);
         slots[i] = FunctionSlot{vec, b.r32(vec), 0};
     }
+    // Native libraries have no id string: the name stands for it.
+    add_resident(b, library_count_, lib + pos, lib + pos, static_cast<u8>(version), node_type);
     ++library_count_;
     return lib;
 }

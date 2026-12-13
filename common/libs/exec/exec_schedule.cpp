@@ -1124,6 +1124,7 @@ bool Exec::store_context(i32 slot) {
     tc.load_depth = load_depth_;
     tc.forbid_scopes = forbid_scopes_;
     tc.no_wait = no_wait_;
+    tc.mem_handler_runs = mem_handler_runs_;
     tc.poll_nest = poll_nest_;
     Bus b(*m_);
     tc.td_nest = static_cast<u8>(b.r8(base_ + TDNestCnt));
@@ -1147,6 +1148,7 @@ void Exec::load_context(i32 slot) {
     load_depth_ = tc.load_depth;
     forbid_scopes_ = tc.forbid_scopes;
     no_wait_ = tc.no_wait;
+    mem_handler_runs_ = tc.mem_handler_runs;
     poll_nest_ = tc.poll_nest;
     Bus b(*m_);
     load_identity(b, tc);

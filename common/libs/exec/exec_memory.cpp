@@ -49,6 +49,14 @@ constexpr u32 kMemoryTypes = MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST;
 constexpr u8 kChipPriority = static_cast<u8>(-10);
 // CacheControl's instruction-cache clear bit.
 constexpr u32 CACRF_ClearI = 1u << 3;
+// struct Interrupt: its Node, then is_Data and is_Code.
+constexpr u32 kIsData = 14;
+constexpr u32 kIsCode = 18;
+// The room a MemHandlerData takes below the caller's stack pointer.
+constexpr u32 kHandlerDataBytes = 16;
+// How often one handler is called for one failure while it asks to try
+// again.
+constexpr u32 kMaxHandlerTurns = 1024;
 
 // Reads the free chunk at addr and checks it: 8-aligned, at or above floor,
 // at least 8 bytes, and ending at or below upper.
@@ -88,8 +96,14 @@ void log_corrupt_memory_list() {
 // calling program what it asked for.
 void ExecOps::alloc_mem(void* ctx, Machine& m) {
     Exec& e = of(ctx);
-    const u32 block = e.alloc(m.cpu.d[0], m.cpu.d[1]);
-    e.claim_for_program(block, m.cpu.d[0]);
+    const u32 bytes = m.cpu.d[0];
+    const u32 flags = m.cpu.d[1];
+    u32 block = e.alloc(bytes, flags);
+    if (block == 0) {
+        block = alloc_after_handlers(
+            e, bytes, flags, [](Exec& x, u32 size, u32 how) { return x.alloc(size, how); });
+    }
+    e.claim_for_program(block, bytes);
     native::set_result(m, block);
 }
 
@@ -127,11 +141,218 @@ void ExecOps::type_of_mem(void* ctx, Machine& m) {
 void ExecOps::alloc_vec(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     const u32 bytes = m.cpu.d[0];
-    const u32 memory = e.alloc_vec_body(bytes, m.cpu.d[1]);
+    const u32 flags = m.cpu.d[1];
+    // Behind a patched AllocMem, exec's own AllocMem has run the handlers.
+    const u32 walks = e.mem_handler_walks_;
+    u32 memory = e.alloc_vec_body(bytes, flags);
+    if (memory == 0 && e.mem_handler_walks_ == walks) {
+        memory = alloc_after_handlers(e, bytes, flags, [](Exec& x, u32 size, u32 how) {
+            return x.alloc_vec_body(size, how);
+        });
+    }
     if (memory != 0) {
         e.claim_for_program(memory - 8, bytes + 8);
     }
     native::set_result(m, memory);
+}
+
+u32 ExecOps::find_mem_handler(Exec& e, Bus& b, u32 node) {
+    const u32 want = native::guest_address(*e.m_, node);
+    const u32 list = e.base_ + ex_MemHandlers;
+    u32 n = b.r32(list + MLH_HEAD);
+    for (u32 count = 0; count < kMaxListNodes; ++count) {
+        const u32 succ = b.r32(n + LN_SUCC);
+        if (!b.ok() || succ == 0) {
+            return 0;
+        }
+        if (native::guest_address(*e.m_, n) == want) {
+            return n;
+        }
+        n = succ;
+    }
+    log_endless_list(list);
+    return 0;
+}
+
+// Takes the handler at node off its list. A walk that was to call it next
+// goes on to the one after it; one that is calling it calls it no more.
+// Plain reads and writes: it also runs while a program is being ended.
+void ExecOps::unlink_mem_handler(Exec& e, u32 node) {
+    GuestMemory& mem = e.m_->mem;
+    const u32 mask = e.m_->jit->address_mask();
+    u32 succ = 0;
+    u32 pred = 0;
+    if (!mem.read32((node + LN_SUCC) & mask, succ) ||
+        !mem.read32((node + LN_PRED) & mask, pred)) {
+        return;
+    }
+    if (e.mem_handler_next_ == node) {
+        e.mem_handler_next_ = succ;
+    }
+    if (e.mem_handler_at_ == node) {
+        e.mem_handler_at_ = 0;
+    }
+    mem.write32((pred + LN_SUCC) & mask, succ);
+    mem.write32((succ + LN_PRED) & mask, pred);
+}
+
+// AddMemHandler(interrupt A1): the handler joins ex_MemHandlers by its
+// priority, highest first.
+void ExecOps::add_mem_handler(void* ctx, Machine& m) {
+    Exec& e = of(ctx);
+    Bus b(m);
+    const u32 node = m.cpu.a[1];
+    if (native::guest_address(m, node) == 0) {
+        fault_null(b);
+        return;
+    }
+    if (find_mem_handler(e, b, node) != 0) {
+        LogLine().text("exec: AddMemHandler of a handler already added at ").hex(node).send();
+        return;
+    }
+    if (b.ok()) {
+        enqueue(b, e.base_ + ex_MemHandlers, node);
+    }
+}
+
+// RemMemHandler(interrupt A1): takes the handler off, also from inside a
+// handler that runs.
+void ExecOps::rem_mem_handler(void* ctx, Machine& m) {
+    Exec& e = of(ctx);
+    Bus b(m);
+    const u32 found = find_mem_handler(e, b, m.cpu.a[1]);
+    if (found != 0) {
+        unlink_mem_handler(e, found);
+    } else if (b.ok()) {
+        LogLine().text("exec: RemMemHandler of a handler not added at ").hex(m.cpu.a[1]).send();
+    }
+}
+
+// AmigaOS calls the handlers under Forbid, highest priority first, on the
+// stack of the task whose allocation failed.
+u32 ExecOps::alloc_after_handlers(Exec& e, u32 bytes, u32 flags,
+                                  u32 (*retry)(Exec&, u32, u32)) {
+    Machine& m = *e.m_;
+    if (bytes == 0 || (flags & MEMF_NO_EXPUNGE) != 0 || e.mem_handler_runs_ != 0 ||
+        native::run_ended(m) || e.sched_busy_ != 0 || e.no_wait_ != 0 ||
+        e.call_depth_ + 2 >= kMaxCallDepth || host_stack_short(m) || !e.has_stack_room()) {
+        return 0;
+    }
+    Bus b(m);
+    const u32 list = e.base_ + ex_MemHandlers;
+    u32 node = b.r32(list + MLH_HEAD);
+    if (!b.ok() || node == 0 || b.r32(node + LN_SUCC) == 0 || !b.ok()) {
+        return 0;
+    }
+    const ForbidScope alone(e);
+    ++e.mem_handler_runs_;
+    ++e.mem_handler_walks_;
+    // A walk of another task's, which a handler that waited let run, finds
+    // its place as it left it.
+    const u32 outer_at = e.mem_handler_at_;
+    const u32 outer_next = e.mem_handler_next_;
+    u32 block = 0;
+    for (u32 count = 0; node != 0 && block == 0; ++count) {
+        if (count == kMaxListNodes) {
+            log_endless_list(list);
+            break;
+        }
+        const u32 succ = b.r32(node + LN_SUCC);
+        if (!b.ok() || succ == 0) {
+            break;
+        }
+        e.mem_handler_at_ = node;
+        e.mem_handler_next_ = succ;
+        if (!run_mem_handler(e, b, node, bytes, flags, retry, block)) {
+            block = 0;
+            break;
+        }
+        node = e.mem_handler_next_;
+    }
+    e.mem_handler_at_ = outer_at;
+    e.mem_handler_next_ = outer_next;
+    --e.mem_handler_runs_;
+    return block;
+}
+
+bool ExecOps::run_mem_handler(Exec& e, Bus& b, u32 node, u32 bytes, u32 flags,
+                              u32 (*retry)(Exec&, u32, u32), u32& block) {
+    const u32 code = b.r32(node + kIsCode);
+    const u32 data = b.r32(node + kIsData);
+    if (!b.ok()) {
+        return false;
+    }
+    if (code == 0) {
+        return true;
+    }
+    u32 recycle = 0;
+    for (u32 turn = 0;; ++turn) {
+        if (turn == kMaxHandlerTurns) {
+            LogLine().text("exec: low memory handler at ").hex(node)
+                .text(" asks to try again without end").send();
+            return true;
+        }
+        u32 answer = MEM_DID_NOTHING;
+        {
+            const GuestRun guest(e);
+            CpuState& cpu = e.m_->cpu;
+            // Made first: it puts every register back, A7 included.
+            GuestCall call(e.call_depth_, b);
+            const u32 at = (cpu.a[7] - kHandlerDataBytes) & ~3u;
+            b.w32(at + memh_RequestSize, bytes);
+            b.w32(at + memh_RequestFlags, flags);
+            b.w32(at + memh_Flags, recycle);
+            cpu.a[0] = at;
+            cpu.a[1] = data;
+            cpu.a[6] = e.base_;
+            cpu.a[7] = at;
+            if (!call.run(code)) {
+                return false;
+            }
+            answer = call.d0();
+        }
+        if (answer == MEM_DID_NOTHING) {
+            return true;
+        }
+        block = retry(e, bytes, flags);
+        // A handler that took itself off is not called again.
+        if (block != 0 || answer != MEM_TRY_AGAIN || e.mem_handler_at_ != node) {
+            return true;
+        }
+        recycle = MEMHF_RECYCLE;
+    }
+}
+
+// Run when the system monitor ends a program: the handlers whose node,
+// code or data the program holds come off, before its memory goes. Plain
+// reads: nothing here may end a run.
+void Exec::drop_mem_handlers_of(u32 program) {
+    if (m_ == nullptr || base_ == 0) {
+        return;
+    }
+    const GuestMemory& mem = m_->mem;
+    const u32 mask = m_->jit->address_mask();
+    const u32 list = base_ + ex_MemHandlers;
+    u32 node = 0;
+    if (!mem.read32(list + MLH_HEAD, node)) {
+        return;
+    }
+    for (u32 count = 0; node != 0 && count < kMaxListNodes; ++count) {
+        u32 succ = 0;
+        u32 code = 0;
+        u32 data = 0;
+        if (!mem.read32(node & mask, succ) || succ == 0 ||
+            !mem.read32((node + kIsCode) & mask, code) ||
+            !mem.read32((node + kIsData) & mask, data)) {
+            return;
+        }
+        if (program_holds(program, node & mask) || program_holds(program, code & mask) ||
+            (data != 0 && program_holds(program, data & mask))) {
+            LogLine().text("exec: taking a low memory handler off ").hex(node).send();
+            ExecOps::unlink_mem_handler(*this, node);
+        }
+        node = succ;
+    }
 }
 
 void ExecOps::create_pool(void* ctx, Machine& m) {

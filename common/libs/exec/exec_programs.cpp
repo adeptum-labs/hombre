@@ -44,6 +44,8 @@ void Exec::doom_program_of(u32 slot) {
 }
 
 void Exec::tell_program_ended(u32 id) {
+    // What the program left on exec's handler list goes before its memory.
+    drop_mem_handlers_of(id);
     for (const EndHook& h : end_hooks_) {
         if (h.fn != nullptr) {
             h.fn(h.ctx, id);
