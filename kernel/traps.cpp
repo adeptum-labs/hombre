@@ -40,6 +40,7 @@
 #include "percpu.hpp"
 #include "tlb.hpp"
 #include "trap_frame.hpp"
+#include "warm_boot.hpp"
 #include "watchdog.hpp"
 
 // Bit n is set when the CPU pushes an error code for vector n. It is a macro
@@ -243,6 +244,17 @@ void write_heading(u64 vector) {
 // enough): a fault in here must not bury the dump already on the wire.
 [[noreturn]] void dump_and_stop(const TrapFrame& frame) {
     const u64 cr2 = read_cr2();
+    Failure failure;
+    failure.kind = FailureKind::Exception;
+    failure.vector = frame.vector;
+    failure.error = frame.error_code;
+    failure.address = cr2;
+    failure.rip = frame.rip;
+    failure.has_rip = true;
+    // A fault in the report of a failure goes no further than this.
+    if (failsafe_report_entered(failure) > 1) {
+        failsafe_report_failed(failure);
+    }
     panic_begin();
     write_heading(frame.vector);
     write_fields("error", frame.error_code);
@@ -253,14 +265,7 @@ void write_heading(u64 vector) {
     write_fields("rsi", frame.rsi, "rdi", frame.rdi, "rbp", frame.rbp);
     write_fields("r8", frame.r8, "r9", frame.r9, "r10", frame.r10, "r11", frame.r11);
     write_fields("r12", frame.r12, "r13", frame.r13, "r14", frame.r14, "r15", frame.r15);
-    Failure failure;
-    failure.kind = FailureKind::Exception;
-    failure.vector = frame.vector;
-    failure.error = frame.error_code;
-    failure.address = cr2;
-    failure.rip = frame.rip;
-    failure.has_rip = true;
-    panic_with(failure);
+    panic_report(failure);
 }
 
 // A CPU exception in translated 68k code ends the program's run as a bus
@@ -312,6 +317,9 @@ bool end_translated_run(TrapFrame& frame) {
 }
 
 extern "C" void trap_dispatch(TrapFrame* frame) {
+    if (warm_boot_restarting() && warm_boot_restart_trap(*frame)) {
+        return;
+    }
     if (failsafe_trap(*frame)) {
         return;
     }

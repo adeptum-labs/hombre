@@ -910,6 +910,14 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # as a failure does. A CPU exception in translated code ends only the
 # program that ran it, as a bus error. A processor held for seconds with
 # interrupts on, as a machine that does not run it holds it, is not hung.
+#
+# Then the failsafe's own failures: a restart that faults or hangs resets
+# the machine; a report that faults once goes on without the screen, and
+# one that faults again leaves the PS/2 keyboard's Ctrl+Alt+Del; a monitor
+# that hangs with interrupts off is cut short by the cycle counter and
+# leaves the keyboards working; without the USB part the PS/2 keyboard goes
+# on past what the USB queues hold; faults in the loop itself leave
+# Ctrl+Alt+Del; and an xHCI lock held as the machine stopped is freed.
 PS2_TYPE = $(subst ; ,;,$(foreach key,$(1),sendkey $(key);))
 .PHONY: check-failsafe
 check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
@@ -1003,6 +1011,47 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	        "watchdog: cpu $${test#*|} was held for" "m68k: C:version returned 0" \
 	        || exit 1; \
 	done
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc w a r m ret" \
+	    $(FAILSAFE_REBOOT) "fault test: warm" "failsafe: F12 opens the monitor" \
+	    "monitor: reboot" "warm: restart" "fault test: the failsafe fails" \
+	    "warm: exception 14 at rip" "warm: restart failed, resetting: it faulted" \
+	    "monitor: machine reset"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc w a r m h a n g ret" \
+	    $(FAILSAFE_REBOOT) "fault test: warmhang" "monitor: reboot" "warm: restart" \
+	    "fault test: the failsafe fails" "warm: restart failed, resetting: it hung" \
+	    "monitor: machine reset"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc r e p o r t ret" \
+	    $(FAILSAFE_REBOOT) "fault test: the failsafe fails" \
+	    "failsafe: the report faulted: #PF at rip" \
+	    "failsafe: the system stopped: Page fault (#PF) on cpu" "monitor: open" \
+	    "monitor: reboot" "warm: started by a restart"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) \
+	    --hmp-after "shell: ready" "$(call PS2_TYPE,f a u l t spc r e p o r t 2 ret)" \
+	    --hmp-after "only the PS/2 keyboard is left" "sendkey ctrl-alt-delete" \
+	    "fault test: report2" "failsafe: the report faulted: #PF at rip" \
+	    "failsafe: only the PS/2 keyboard is left: Ctrl+Alt+Del resets" \
+	    "failsafe: Ctrl+Alt+Del pressed" "monitor: machine reset"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc m o n h a n g ret" \
+	    --hmp-after "failsafe: a hang in the monitor" "sendkey ctrl-alt-delete" \
+	    "fault test: the failsafe fails" \
+	    "failsafe: a hang in the monitor at rip" "failsafe: Ctrl+Alt+Del pressed" \
+	    "monitor: machine reset"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) \
+	    --hmp-after "shell: ready" "$(call PS2_TYPE,f a u l t spc u s b ret)" \
+	    --hmp-after "in the USB pump at rip" \
+	    "$(call PS2_TYPE,a b c d e f g h i j k l m n o p q r s t f12 r y)" \
+	    "failsafe: #PF in the USB pump at rip" "monitor: open" "monitor: reboot" \
+	    "warm: started by a restart"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) \
+	    --hmp-after "shell: ready" "$(call PS2_TYPE,f a u l t spc r o u n d ret)" \
+	    --hmp-after "only the PS/2 keyboard is left" "sendkey ctrl-alt-delete" \
+	    "fault test: round" "failsafe: #PF in the loop at rip" "failsafe: too many faults" \
+	    "failsafe: only the PS/2 keyboard is left: Ctrl+Alt+Del resets" \
+	    "failsafe: Ctrl+Alt+Del pressed" "monitor: machine reset"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc x l o c k ret" \
+	    $(FAILSAFE_REBOOT) "fault test: xlock" \
+	    "failsafe: the USB controller was in use as the system stopped" "monitor: open" \
+	    "monitor: reboot" "warm: started by a restart"
 
 # The boot log at the sad disk: Shift shows it (its dark blue), Shift again
 # takes it away and the sad disk (its blue) is drawn on a cleared screen,

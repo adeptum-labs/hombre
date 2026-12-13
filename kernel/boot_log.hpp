@@ -349,6 +349,10 @@ bool make_way();
 // turns it off.
 void hold();
 
+// Serial lines go into the ring only, no longer onto the screen: for a
+// failure that may have come from drawing them.
+void quiet_mirror();
+
 // Called after the hardware report and again before a program takes the
 // machine, so a log that Shift showed can be photographed: waits for one
 // more key press, then returns. Does nothing unless Shift showed the log,

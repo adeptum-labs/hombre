@@ -24,6 +24,7 @@
 #include "failsafe.hpp"
 
 #include "../common/format.hpp"
+#include "../common/irq_ring.hpp"
 #include "../common/monitor_snapshot.hpp"
 #include "../common/serial.hpp"
 #include "apic.hpp"
@@ -31,6 +32,7 @@
 #include "boot_log.hpp"
 #include "clock.hpp"
 #include "devlink.hpp"
+#include "fault_test.hpp"
 #include "gdt.hpp"
 #include "hda.hpp"
 #include "m68k_run.hpp"
@@ -38,7 +40,9 @@
 #include "net.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
+#include "ps2.hpp"
 #include "smp.hpp"
+#include "usb_keyboard.hpp"
 
 #include <new>
 
@@ -56,10 +60,14 @@ constexpr u64 kStackBytes = 64 * 1024;
 // and how long that one waits for the boot CPU to take the machine over.
 constexpr u64 kReportWaitUs = 2000000;
 constexpr u64 kClaimWaitUs = 1000000;
-// The time between two rounds while no timer runs.
+// The time between two rounds while no timer runs, and the pauses that
+// stand for it while no clock does either.
 constexpr u64 kRoundUs = 1000;
-// A part that runs this long is taken to hang, and is cut short.
+constexpr u32 kRoundPauses = 100000;
+// A part that runs this long is taken to hang, and is cut short; so is one
+// in which the cycle counter wraps this often, with interrupts off too.
 constexpr u64 kPartLimitUs = 2000000;
+constexpr u32 kPartWraps = 3;
 // After this many faults of its own the machine stops for good.
 constexpr u32 kMostFaults = 8;
 constexpr u64 kNmiVector = 2;
@@ -90,8 +98,97 @@ constinit u32 line_count = 0;
 constinit bool part_off[kPartCount]{};
 constinit u32 part = kNoPart;
 constinit u64 part_since_us = 0;
+constinit u32 part_wraps = 0;
 constinit u32 faults = 0;
 constinit bool task_looked_up = false;
+// The cycle counter's NMI watches the parts.
+constinit bool cycle_watch = false;
+// How often each CPU has entered the report of a failure: an entry past the
+// first comes from a fault in the report itself.
+constinit u32 report_depth[kMaxCpus]{};
+// The report goes on without what may have faulted in it: the screen's log
+// and the sound.
+constinit bool minimal = false;
+// The CPU that writes the account of the failure (failure and lines).
+constinit u32 account_by = kNobody;
+// What each CPU first reported, for a report that faults on the way.
+constinit Failure first_failure[kMaxCpus]{};
+// Nothing is left but the PS/2 keyboard's reset, on this CPU.
+constinit bool keys_only_mode = false;
+constinit u32 keys_only_cpu = kNobody;
+
+// The reports the input parts recorded, which the monitor's part carries
+// out: a fault in the window leaves the keyboards working.
+struct RecordedKey {
+    u8 bytes[8];
+};
+struct RecordedMouse {
+    u8 bytes[8];
+    u32 length;
+};
+constinit IrqRing<RecordedKey, 32> recorded_keys{};
+constinit IrqRing<RecordedMouse, 32> recorded_mice{};
+
+// Ctrl+Alt+Del, which resets the machine without the monitor.
+bool reset_chord(const u8 (&report)[8]) {
+    constexpr u8 kCtrl = 0x01 | 0x10;
+    constexpr u8 kAlt = 0x04 | 0x40;
+    constexpr u8 kUsageDelete = 0x4C;
+    if ((report[0] & kCtrl) == 0 || (report[0] & kAlt) == 0) {
+        return false;
+    }
+    for (u32 i = 2; i < 8; ++i) {
+        if (report[i] == kUsageDelete) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void reset_on_chord(const u8 (&report)[8]) {
+    if (reset_chord(report)) {
+        serial::write_line_from_interrupt("failsafe: Ctrl+Alt+Del pressed");
+        machine_reset_now();
+    }
+}
+
+bool record_key(u8 (&report)[8]) {
+    reset_on_chord(report);
+    RecordedKey key{};
+    __builtin_memcpy(key.bytes, report, sizeof key.bytes);
+    (void)recorded_keys.push(key);
+    return false;
+}
+
+bool record_mouse(const u8* report, u32 length) {
+    RecordedMouse mouse{};
+    mouse.length = length < sizeof mouse.bytes ? length : sizeof mouse.bytes;
+    __builtin_memcpy(mouse.bytes, report, mouse.length);
+    (void)recorded_mice.push(mouse);
+    return false;
+}
+
+constexpr UsbFilter kRecord{&record_key, &record_mouse};
+
+bool chord_key(u8 (&report)[8]) {
+    reset_on_chord(report);
+    return false;
+}
+
+bool no_mouse(const u8*, u32) {
+    return false;
+}
+
+constexpr UsbFilter kChordOnly{&chord_key, &no_mouse};
+
+// The writer of the account: the reporting CPU, or the boot CPU that gave
+// up waiting for it. True for the one that may write it.
+bool claim_account(u32 self) {
+    u32 expected = kNobody;
+    return __atomic_compare_exchange_n(&account_by, &expected, self, false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_ACQUIRE) ||
+           expected == self;
+}
 
 [[noreturn]] void park() {
     for (;;) {
@@ -277,26 +374,97 @@ void network_round() {
     devlink_restart_tick();
 }
 
+void usb_round() {
+    usb_failsafe_pump(&kRecord);
+}
+
+// The USB queues are emptied here too, so that the PS/2 keyboard goes on
+// without the USB part.
+void keys_round() {
+    usb_failsafe_drain();
+    ps2_failsafe_pump(&kRecord);
+}
+
+void monitor_round() {
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+    fault_test_spot(FaultSpot::Monitor);
+#endif
+    RecordedKey key{};
+    for (u32 i = 0; i < 32 && recorded_keys.pop(key); ++i) {
+        if (monitor_failsafe_key(key.bytes)) {
+            boot_log::key_report(key.bytes);
+        }
+    }
+    RecordedMouse mouse{};
+    for (u32 i = 0; i < 32 && recorded_mice.pop(mouse); ++i) {
+        monitor_failsafe_mouse(mouse.bytes, mouse.length);
+    }
+    monitor_failsafe_tick();
+}
+
+void log_round() {
+    // Without the monitor the keys go to the log alone.
+    if (part_off[kMonitor]) {
+        RecordedKey key{};
+        for (u32 i = 0; i < 32 && recorded_keys.pop(key); ++i) {
+            boot_log::key_report(key.bytes);
+        }
+        RecordedMouse mouse{};
+        for (u32 i = 0; i < 32 && recorded_mice.pop(mouse); ++i) {
+        }
+    }
+    if (!monitor_window_open()) {
+        boot_log::turn_pages();
+    }
+}
+
 void run_part(Part which, void (*work)()) {
     if (part_off[which]) {
         return;
     }
     part_since_us = clock_us();
+    part_wraps = 0;
     __atomic_store_n(&part, which, __ATOMIC_SEQ_CST);
     work();
     __atomic_store_n(&part, static_cast<u32>(kNoPart), __ATOMIC_SEQ_CST);
 }
 
 // Waits for the next round: for the timer's next interrupt, or without one
-// by the clock.
+// by the clock, or by a count of pauses where no clock runs either.
 void wait_round() {
     if (ticking) {
         asm volatile("sti; hlt" : : : "memory");
         return;
     }
-    const u64 until = clock_us() + kRoundUs;
-    while (clock_us() < until) {
+    const u64 start = clock_us();
+    if (start == 0) {
+        for (u32 i = 0; i < kRoundPauses; ++i) {
+            asm volatile("pause");
+        }
+        return;
+    }
+    while (clock_us() - start < kRoundUs) {
         asm volatile("pause");
+    }
+}
+
+// The PS/2 keyboard alone, read as the firmware left it or as the kernel
+// set it up, for the reset: what remains when the rest failed too often.
+[[noreturn]] void keys_only() {
+    asm volatile("cli");
+    keys_only_cpu = this_cpu().cpu_id;
+    __atomic_store_n(&keys_only_mode, true, __ATOMIC_SEQ_CST);
+    apic_cycle_nmi_stop();
+    serial::mirror = nullptr;
+    serial::record = nullptr;
+    serial::take_over();
+    serial::write("failsafe: only the PS/2 keyboard is left: Ctrl+Alt+Del resets\n");
+    for (;;) {
+        usb_failsafe_drain();
+        ps2_failsafe_pump(&kChordOnly);
+        for (u32 i = 0; i < kRoundPauses; ++i) {
+            asm volatile("pause");
+        }
     }
 }
 
@@ -308,7 +476,14 @@ void part_failed(const char* what, u64 rip) {
     if (failed != kNoPart) {
         part_off[failed] = true;
     }
+    // A fault outside the parts may be the screen's log's own, which the
+    // lines below would draw again.
+    if (failed == kNoPart || failed == kLog) {
+        boot_log::quiet_mirror();
+    }
     ++faults;
+    // A restart that was cut short may have stopped the timer.
+    ticking = apic_restart_timer();
     // It may have been writing a line itself.
     serial::take_over();
     serial::write("failsafe: ");
@@ -319,8 +494,8 @@ void part_failed(const char* what, u64 rip) {
     serial::write_hex(rip);
     serial::write(failed != kNoPart ? ", left out from now on\n" : "\n");
     if (faults >= kMostFaults) {
-        serial::write("failsafe: too many faults, the machine halts\n");
-        park();
+        serial::write("failsafe: too many faults\n");
+        keys_only();
     }
 }
 
@@ -351,12 +526,19 @@ void restart_from(TrapFrame& frame) {
         clock_init();
     }
     ticking = apic_restart_timer();
-    hda_silence();
-    boot_log::hold();
-    boot_log::show();
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+    fault_test_spot(FaultSpot::Report);
+#endif
+    cycle_watch = apic_cycle_nmi_start();
+    if (!minimal) {
+        hda_silence();
+        boot_log::hold();
+        boot_log::show();
+    }
     monitor_failsafe_start(host());
     devlink_failsafe_start();
     const bool network_taken = net_failsafe_take();
+    const bool usb_taken = usb_failsafe_take_locks();
     __atomic_store_n(&active, true, __ATOMIC_SEQ_CST);
     serial::write("failsafe: the system stopped: ");
     serial::write(lines[0]);
@@ -369,9 +551,44 @@ void restart_from(TrapFrame& frame) {
     if (network_taken) {
         serial::write("failsafe: the network was in use as the system stopped\n");
     }
+    if (usb_taken) {
+        serial::write("failsafe: the USB controller was in use as the system stopped\n");
+    }
     serial::write(ticking ? "failsafe: F12 opens the monitor\n"
                           : "failsafe: F12 opens the monitor; no timer runs\n");
+    serial::write("failsafe: Ctrl+Alt+Del resets the machine\n");
     enter_rounds();
+}
+
+// Writes the account of the failure, unless another CPU does or `what` is
+// null, then hands the machine to the boot CPU when it answers, or runs it.
+[[noreturn]] void report_and_run(const Failure* what, u32 self) {
+    if (what != nullptr && claim_account(self)) {
+        failure = *what;
+        compose();
+    }
+    __atomic_store_n(&reported, true, __ATOMIC_RELEASE);
+    // The boot CPU, which the NMI stopped, takes the machine over: it owns
+    // the keyboards, the network and the monitor, and only it can start the
+    // machine again without a reset.
+    if (self != 0 && smp_cpu(0) != nullptr) {
+        const LocalDeadline end = local_deadline_in_us(kClaimWaitUs);
+        while (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == kNobody && !expired(end)) {
+            asm volatile("pause");
+        }
+    }
+    u32 expected = kNobody;
+    if (!__atomic_compare_exchange_n(&owner, &expected, self, false, __ATOMIC_SEQ_CST,
+                                     __ATOMIC_SEQ_CST) &&
+        expected != self) {
+        park();
+    }
+    if (self != 0) {
+        serial::write("failsafe: cpu 0 does not answer, cpu ");
+        serial::write_dec(self);
+        serial::write(" takes over\n");
+    }
+    run_machine();
 }
 
 }
@@ -403,35 +620,85 @@ void failsafe_note_reason() {
         part_failed("a panic", 0);
         enter_rounds();
     }
-    failure = what;
-    compose();
-    __atomic_store_n(&reported, true, __ATOMIC_RELEASE);
-    // The boot CPU, which the NMI stopped, takes the machine over: it owns
-    // the keyboards, the network and the monitor, and only it can start the
-    // machine again without a reset.
-    if (self != 0 && smp_cpu(0) != nullptr) {
-        const LocalDeadline end = local_deadline_in_us(kClaimWaitUs);
-        while (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == kNobody && !expired(end)) {
-            asm volatile("pause");
+    report_and_run(&what, self);
+}
+
+u32 failsafe_report_entered(const Failure& what) {
+    const u32 self = this_cpu().cpu_id;
+    const u32 depth = ++report_depth[self];
+    if (depth == 1) {
+        first_failure[self] = what;
+        // As panic_with notes it.
+        if (what.kind != FailureKind::Hang) {
+            first_failure[self].cpu = self;
         }
     }
-    u32 expected = kNobody;
-    if (!__atomic_compare_exchange_n(&owner, &expected, self, false, __ATOMIC_SEQ_CST,
-                                     __ATOMIC_SEQ_CST) &&
-        expected != self) {
+    return depth;
+}
+
+[[noreturn]] void failsafe_report_failed(const Failure& what) {
+    irq_disable();
+    const u32 self = this_cpu().cpu_id;
+    if (__atomic_load_n(&active, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&owner, __ATOMIC_ACQUIRE) == self) {
+        // A panic in the work that remains.
+        part_failed("a panic", 0);
+        enter_rounds();
+    }
+    const u32 depth = report_depth[self];
+    const u32 owned_by = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+    if (depth > 3 || (keys_only_mode && keys_only_cpu == self) ||
+        (owned_by != kNobody && owned_by != self)) {
         park();
     }
-    if (self != 0) {
-        serial::write("failsafe: cpu 0 does not answer, cpu ");
-        serial::write_dec(self);
-        serial::write(" takes over\n");
+    // The fault may have come from drawing the log, or from writing it.
+    boot_log::quiet_mirror();
+    serial::take_over();
+    serial::write("failsafe: the report faulted: ");
+    if (what.kind == FailureKind::Exception && what.vector < kExceptionCount) {
+        serial::write(exception_info(static_cast<u8>(what.vector)).mnemonic);
+    } else {
+        serial::write("a panic");
     }
-    run_machine();
+    serial::write(" at rip 0x");
+    serial::write_hex(what.rip);
+    serial::write("\n");
+    if (depth == 3) {
+        // The boot CPU, which the NMI stopped, may still take the machine
+        // over and run it all.
+        __atomic_store_n(&reported, true, __ATOMIC_RELEASE);
+        if (self != 0 && smp_cpu(0) != nullptr) {
+            const LocalDeadline end = local_deadline_in_us(kClaimWaitUs);
+            while (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == kNobody && !expired(end)) {
+                asm volatile("pause");
+            }
+        }
+        u32 expected = kNobody;
+        if (!__atomic_compare_exchange_n(&owner, &expected, self, false, __ATOMIC_SEQ_CST,
+                                         __ATOMIC_SEQ_CST) &&
+            expected != self) {
+            park();
+        }
+        keys_only();
+    }
+    // It goes on without the screen's log and the sound, which it may have
+    // faulted in, and tells of the failure it was reporting unless that is
+    // written already.
+    minimal = true;
+    report_and_run(__atomic_load_n(&reported, __ATOMIC_ACQUIRE) ? nullptr : &first_failure[self],
+                   self);
 }
 
 [[noreturn]] void failsafe_take_over() {
     irq_disable();
     const u32 self = this_cpu().cpu_id;
+    // Its own report starts here: a fault in the work it takes over counts
+    // as one in a report.
+    if (report_depth[self] == 0) {
+        report_depth[self] = 1;
+        first_failure[self] = Failure{};
+        first_failure[self].cpu = panic_reporter();
+    }
     const LocalDeadline end = local_deadline_in_us(kReportWaitUs);
     while (!__atomic_load_n(&reported, __ATOMIC_ACQUIRE) && !expired(end)) {
         asm volatile("pause");
@@ -444,9 +711,18 @@ void failsafe_note_reason() {
     }
     const u32 from = panic_reporter();
     if (!__atomic_load_n(&reported, __ATOMIC_ACQUIRE)) {
-        failure = Failure{};
-        failure.cpu = from;
-        compose();
+        if (claim_account(self)) {
+            failure = Failure{};
+            failure.cpu = from;
+            compose();
+            __atomic_store_n(&reported, true, __ATOMIC_RELEASE);
+        } else {
+            // The reporter writes it now: it is short.
+            const LocalDeadline more = local_deadline_in_us(kReportWaitUs / 20);
+            while (!__atomic_load_n(&reported, __ATOMIC_ACQUIRE) && !expired(more)) {
+                asm volatile("pause");
+            }
+        }
     }
     panic_adopt();
     serial::write("failsafe: cpu ");
@@ -462,6 +738,17 @@ bool failsafe_active() {
 }
 
 bool failsafe_trap(TrapFrame& frame) {
+    if (__atomic_load_n(&keys_only_mode, __ATOMIC_RELAXED) &&
+        this_cpu().cpu_id == keys_only_cpu) {
+        if (frame.vector >= kExceptionCount && frame.vector != kApicSpuriousVector) {
+            apic_eoi();
+        }
+        if (frame.vector < kExceptionCount && frame.vector != kNmiVector) {
+            // A fault in the last thing left.
+            park();
+        }
+        return true;
+    }
     if (!__atomic_load_n(&active, __ATOMIC_RELAXED) ||
         this_cpu().cpu_id != __atomic_load_n(&owner, __ATOMIC_RELAXED)) {
         return false;
@@ -477,8 +764,14 @@ bool failsafe_trap(TrapFrame& frame) {
         }
         return true;
     }
-    // The stop of the others, or a watch that came late.
+    // The cycle counter's, which finds a part that hangs with interrupts off
+    // too; otherwise the stop of the others, or a watch that came late.
     if (frame.vector == kNmiVector) {
+        if (cycle_watch && apic_cycle_nmi_taken() && part != kNoPart &&
+            ++part_wraps >= kPartWraps) {
+            part_failed("a hang", frame.rip);
+            restart_from(frame);
+        }
         return true;
     }
     if (frame.vector == kBreakpointVector) {
@@ -503,15 +796,16 @@ extern "C" [[noreturn]] void failsafe_main() {
             task_looked_up = true;
             run_part(kTask, &add_task_line);
         }
-        run_part(kUsb, &monitor_failsafe_usb);
-        run_part(kKeys, &monitor_failsafe_keys);
-        run_part(kMonitor, &monitor_failsafe_tick);
-        if (!monitor_window_open()) {
-            run_part(kLog, &boot_log::turn_pages);
-        }
+        run_part(kUsb, &usb_round);
+        run_part(kKeys, &keys_round);
+        run_part(kMonitor, &monitor_round);
+        run_part(kLog, &log_round);
         if (owner == 0) {
             run_part(kNetwork, &network_round);
         }
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+        fault_test_spot(FaultSpot::Round);
+#endif
         wait_round();
     }
 }

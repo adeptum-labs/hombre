@@ -48,8 +48,13 @@ void panic_begin();
 [[noreturn]] void panic();
 
 // panic, for a failure that is not a panic's: an exception, a hang or a boot
-// with nothing left to run.
+// with nothing left to run. One that comes while the calling CPU reports a
+// failure already is a fault in that report (failsafe_report_failed).
 [[noreturn]] void panic_with(Failure failure);
+
+// panic_with, for a caller that counted its entry into the report itself
+// (failsafe_report_entered).
+[[noreturn]] void panic_report(Failure failure);
 
 // True once a CPU reports a fatal error.
 bool panic_underway();

@@ -30,6 +30,8 @@
 #include "apic.hpp"
 #include "bochs_vga.hpp"
 #include "boot_disk.hpp"
+#include "clock.hpp"
+#include "fault_test.hpp"
 #include "gfx_select.hpp"
 #include "hda.hpp"
 #include "m68k_run.hpp"
@@ -134,6 +136,19 @@ struct Prepared {
 constinit Machine machine{};
 constinit Prepared prepared{};
 constinit Prepared prepared_into{};
+
+// A restart under way: when it began, never 0, the CPU that runs it, and
+// how to reset the machine should a step of it fault or hang, as no way
+// back is left.
+constinit u64 restart_since_us = 0;
+constinit u32 restart_cpu = 0;
+using ResetFunction = void (*)();
+constinit ResetFunction restart_reset = nullptr;
+// A restart that runs this long hangs: by the clock, or where none runs by
+// the times the cycle counter wrapped (each 2^31 cycles).
+constexpr u64 kRestartLimitUs = 10000000;
+constexpr u32 kRestartWraps = 16;
+constinit u32 restart_wraps = 0;
 
 u64 direct_map() {
     return entry_info.direct_map_base;
@@ -262,13 +277,22 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
 // keeps the file's pages in the next map: a file the dev link received
 // lies in memory the next kernel would otherwise reuse.
 [[noreturn]] static void restart(const Prepared& ready, bool keep_file, void (*reset)()) {
+    restart_reset = reset;
+    restart_cpu = this_cpu().cpu_id;
+    const u64 now = clock_us();
+    __atomic_store_n(&restart_since_us, now != 0 ? now : 1, __ATOMIC_RELEASE);
     // 1. The other CPUs: stopped where they are by NMI, then INIT.
     panic_begin();
     serial::write("warm: restart\n");
     smp_reset_aps();
 
-    // 2. This CPU's interrupts.
+    // 2. This CPU's interrupts. The cycle counter's NMI goes on, so that a
+    //    step that hangs resets the machine.
     apic_quiesce();
+    (void)apic_cycle_nmi_start();
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+    fault_test_spot(FaultSpot::Restart);
+#endif
 
     // 3. The bus masters and the display. Each is stopped even when one
     //    before it would not stop; a device that may still read or write
@@ -376,8 +400,44 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
                                    step.copy_bytes, step.zero_bytes};
     }
     serial::write("warm: entering the kernel again\n");
+    // The next kernel would take the counter's NMI for a failure.
+    apic_cycle_nmi_stop();
     asm volatile("jmp *%0" : : "r"(stub), "D"(&params) : "memory");
     __builtin_unreachable();
+}
+
+bool warm_boot_restarting() {
+    return __atomic_load_n(&restart_since_us, __ATOMIC_ACQUIRE) != 0 &&
+           this_cpu().cpu_id == restart_cpu;
+}
+
+bool warm_boot_restart_trap(const TrapFrame& frame) {
+    constexpr u64 kNmiVector = 2;
+    constexpr u64 kExceptions = 32;
+    if (frame.vector == kNmiVector) {
+        if (apic_cycle_nmi_taken()) {
+            const u64 now = clock_us();
+            const u64 since = __atomic_load_n(&restart_since_us, __ATOMIC_ACQUIRE);
+            const bool timed = since > 1 && now > since;
+            if (++restart_wraps >= kRestartWraps ||
+                (timed && now - since >= kRestartLimitUs)) {
+                give_up(restart_reset, "it hung");
+            }
+        }
+        // A watch that came late, or the counter's.
+        return true;
+    }
+    if (frame.vector >= kExceptions) {
+        // Interrupts are off and the APIC quiet: one that slipped in has
+        // nothing left to do.
+        return true;
+    }
+    serial::write("warm: exception ");
+    serial::write_dec(frame.vector);
+    serial::write(" at rip 0x");
+    serial::write_hex(frame.rip);
+    serial::write("\n");
+    give_up(restart_reset, "it faulted");
 }
 
 bool warm_boot_restart(void (*reset)()) {

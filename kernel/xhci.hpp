@@ -210,6 +210,21 @@ public:
     // Pumps pending events and pops one queued report for `device`.
     KeyEvent poll_hid(HidDevice& device, u8* report, u32& length);
 
+    // For the failsafe, whose CPU alone runs from now on: the locks the
+    // stopped work held are freed, so the keyboard reaches it again. True
+    // when one was held.
+    bool failsafe_take_locks() {
+        const bool held = lock_.held() || command_lock_.held();
+        lock_.break_lock();
+        command_lock_.unlock();
+        return held;
+    }
+
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+    // Takes the lock and keeps it, as work the failure stopped would.
+    void fault_test_hold_lock() { (void)lock_.lock(0); }
+#endif
+
     // The mass storage devices scan() and attach_port configured, and the
     // pipe of one. Entries from 0 to storage_count() - 1 may be free.
     u32 storage_count() const { return storage_count_; }

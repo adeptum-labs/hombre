@@ -41,6 +41,14 @@ namespace hombre {
 // interrupts off; nmi does so inside an NMI, which no further NMI reaches;
 // stall holds the processor for five seconds with interrupts on but none
 // let through, as a machine that does not run it does.
+//
+// The rest fault in the task as pf does, after arming a failure in the
+// work the failsafe does after it: warm faults in the warm restart after
+// the APIC is quiet, warmhang hangs there with interrupts off; report faults
+// once in the failsafe's start, report2 every time; monitor faults in the
+// monitor's part of each round and monhang hangs there once with interrupts
+// off; usb faults in the USB part; round faults in each round outside any
+// part; xlock leaves the xHCI controller's lock taken.
 // False for words that name no fault. The shell carries out "fault halt"
 // itself: the end of the machine's work, as when the boot shell ends before
 // the system started.
@@ -52,6 +60,13 @@ void fault_test_tick();
 // Called for every NMI before anything else looks at it: runs for good when
 // the nmi fault sent it.
 void fault_test_nmi();
+
+// The places the failsafe's own work is made to fail.
+enum class FaultSpot : u32 { None, Restart, Report, Monitor, Usb, Round };
+
+// Called at each spot: faults, or hangs with interrupts off, when the fault
+// command armed that spot.
+void fault_test_spot(FaultSpot spot);
 
 #endif
 

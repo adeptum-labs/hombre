@@ -112,6 +112,13 @@ void panic_begin() {
 }
 
 [[noreturn]] void panic_with(Failure failure) {
+    if (failsafe_report_entered(failure) > 1) {
+        failsafe_report_failed(failure);
+    }
+    panic_report(failure);
+}
+
+[[noreturn]] void panic_report(Failure failure) {
     // Before the lines below: what the caller wrote last says why. A stop
     // notes it itself, before it says that it halts.
     if (failure.kind == FailureKind::Panic) {

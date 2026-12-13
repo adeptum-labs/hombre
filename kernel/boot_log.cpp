@@ -200,6 +200,8 @@ void stop_drawing() {
 
 void hold() { __atomic_store_n(&toggles, false, __ATOMIC_RELEASE); }
 
+void quiet_mirror() { serial::mirror = &record_char; }
+
 void key_report(const u8 report[8]) {
     const u8 pages = page_keys(report);
     const u8 pages_before = __atomic_exchange_n(&last_pages, pages, __ATOMIC_SEQ_CST);

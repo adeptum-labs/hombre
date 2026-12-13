@@ -79,6 +79,19 @@ void failsafe_init(const BootInfo& info);
 // the report to be written, then takes the machine over. Never returns.
 [[noreturn]] void failsafe_take_over();
 
+// Counts an entry of the calling CPU into the report of a failure and
+// returns how many there were: 1 for the first, which keeps `failure` as
+// what is reported. One past the first comes from a fault in the report.
+// panic_with and the exception dump call it before anything else.
+u32 failsafe_report_entered(const Failure& failure);
+
+// For an entry past the first: the report faulted. The second goes on
+// without the screen's log and the sound, straight to the work that
+// remains; the third leaves only the PS/2 keyboard's Ctrl+Alt+Del. A panic
+// in the work that remains turns its part off, as a fault does. Never
+// returns.
+[[noreturn]] void failsafe_report_failed(const Failure& failure);
+
 // The last line the log holds, kept as the reason of the next failure: a
 // panic's caller writes why before it calls panic.
 void failsafe_note_reason();

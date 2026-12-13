@@ -86,6 +86,20 @@ void usb_pump_from_interrupt(const UsbFilter* filter);
 // and what it lets through is dropped.
 void usb_failsafe_pump(const UsbFilter* filter);
 
+// For the failsafe, once: frees the controllers' locks the stopped work
+// held. True when one was held.
+bool usb_failsafe_take_locks();
+
+// For the failsafe, outside the part that pumps the USB controllers:
+// empties the report queues no task reads any more, so the PS/2 pump never
+// finds them full.
+void usb_failsafe_drain();
+
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+// Leaves the keyboard's controller lock taken.
+void usb_fault_test_hold_lock();
+#endif
+
 // Queues a keyboard and a mouse report with nothing held. Only a filter may
 // call it.
 void usb_deliver_release();

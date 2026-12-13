@@ -128,13 +128,14 @@ bool monitor_reserve_task(u32 slot);
 void monitor_timer_tick(const TrapFrame& frame);
 
 // For the processor that runs a machine stopped by a failure, in place of the
-// timer tick: start hands the window to the host that shows the failure,
-// usb and keys bring it the USB reports and the PS/2 keyboard's, and tick
-// draws it and writes its log lines. Each is a part of its own, so that one
-// that faults can be left out of the rest.
+// timer tick: start hands the window to the host that shows the failure, key
+// and mouse carry out a report the keyboards brought (key: true when it is
+// not the window's, and goes on to the boot log), and tick draws the window
+// and writes its log lines. The pumps only record the reports, so that a
+// fault in the window leaves the keyboards working.
 void monitor_failsafe_start(const MonitorHost& host);
-void monitor_failsafe_usb();
-void monitor_failsafe_keys();
+bool monitor_failsafe_key(u8 (&report)[8]);
+void monitor_failsafe_mouse(const u8* report, u32 length);
 void monitor_failsafe_tick();
 
 // Queues a line for the serial log from an interrupt, which writes it

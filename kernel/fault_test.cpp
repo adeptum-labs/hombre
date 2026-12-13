@@ -31,6 +31,7 @@
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
+#include "usb_keyboard.hpp"
 
 namespace hombre {
 
@@ -41,7 +42,43 @@ enum class TickFault : u32 { None, PageFault, Spin, NmiSpin, Stall };
 constinit TickFault armed[kMaxCpus]{};
 constinit bool nmi_armed[kMaxCpus]{};
 
+// The spot armed, whether it hangs rather than faults, and how many more
+// times it fails.
+constinit FaultSpot spot_armed = FaultSpot::None;
+constinit bool spot_hangs = false;
+constinit u32 spot_times = 0;
+
 constexpr u64 kStallUs = 5000000;
+
+struct SpotCommand {
+    const char* word;
+    FaultSpot spot;
+    bool hangs;
+    u32 times;
+};
+
+constexpr SpotCommand kSpotCommands[] = {
+    {"warm", FaultSpot::Restart, false, ~u32{0}},
+    {"warmhang", FaultSpot::Restart, true, ~u32{0}},
+    {"report", FaultSpot::Report, false, 1},
+    {"report2", FaultSpot::Report, false, ~u32{0}},
+    {"monitor", FaultSpot::Monitor, false, ~u32{0}},
+    {"monhang", FaultSpot::Monitor, true, 1},
+    {"usb", FaultSpot::Usb, false, ~u32{0}},
+    {"round", FaultSpot::Round, false, ~u32{0}},
+};
+
+[[noreturn]] void hang_with_interrupts_off() {
+    asm volatile("cli");
+    for (;;) {
+        asm volatile("pause");
+    }
+}
+
+void page_fault() {
+    // The lower half is unmapped.
+    (void)*reinterpret_cast<volatile u64*>(0x1000);
+}
 
 // The next word of text, which then starts after it.
 bool next_word(const char*& text, char (&word)[16]) {
@@ -107,10 +144,23 @@ bool fault_test_command(const char* args, u64 stack_bottom) {
         return true;
     }
     const u32 self = this_cpu().cpu_id;
-    if (same(kind, "pf")) {
+    for (const SpotCommand& command : kSpotCommands) {
+        if (same(kind, command.word)) {
+            announce(kind, self);
+            spot_hangs = command.hangs;
+            spot_times = command.times;
+            __atomic_store_n(&spot_armed, command.spot, __ATOMIC_RELEASE);
+            page_fault();
+            return true;
+        }
+    }
+    if (same(kind, "xlock")) {
         announce(kind, self);
-        // The lower half is unmapped.
-        (void)*reinterpret_cast<volatile u64*>(0x1000);
+        usb_fault_test_hold_lock();
+        page_fault();
+    } else if (same(kind, "pf")) {
+        announce(kind, self);
+        page_fault();
     } else if (same(kind, "gp")) {
         announce(kind, self);
         // Not a canonical address.
@@ -159,6 +209,19 @@ void fault_test_tick() {
         }
         asm volatile("cli; mov %0, %%cr8" : : "r"(u64{0}) : "memory");
     }
+}
+
+void fault_test_spot(FaultSpot spot) {
+    if (spot == FaultSpot::None || __atomic_load_n(&spot_armed, __ATOMIC_ACQUIRE) != spot ||
+        spot_times == 0) {
+        return;
+    }
+    --spot_times;
+    serial::write_line_from_interrupt("fault test: the failsafe fails");
+    if (spot_hangs) {
+        hang_with_interrupts_off();
+    }
+    page_fault();
 }
 
 void fault_test_nmi() {

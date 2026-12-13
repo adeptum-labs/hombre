@@ -25,6 +25,7 @@
 
 #include "../common/boot_info.hpp"
 #include "page_alloc.hpp"
+#include "trap_frame.hpp"
 
 // The warm restart: Hombre starts again without a machine reset, so no
 // firmware runs and it behaves the same on every machine, and the disks the
@@ -106,5 +107,14 @@ const char* warm_boot_check_into(u64 elf_phys, u64 elf_bytes);
 // warm_boot_restart restarts into KERNEL.ELF; false at once when none was
 // accepted or when not called on the boot CPU.
 bool warm_boot_restart_into(void (*reset)());
+
+// True on the CPU that runs a restart, once it has begun to stop the machine.
+bool warm_boot_restarting();
+
+// trap_dispatch asks this first while warm_boot_restarting: an exception, or
+// a step that runs on for seconds, resets the machine with the restart's
+// `reset`, as the machine is past saving; other interrupts and NMIs are
+// dropped. True when the trap was taken care of.
+bool warm_boot_restart_trap(const TrapFrame& frame);
 
 }

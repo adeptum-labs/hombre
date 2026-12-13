@@ -33,6 +33,7 @@
 #include "../common/spin_lock.hpp"
 #include "boot_log.hpp"
 #include "ehci.hpp"
+#include "fault_test.hpp"
 #include "pci.hpp"
 #include "percpu.hpp"
 #include "ps2.hpp"
@@ -379,16 +380,38 @@ void usb_pump_from_interrupt(const UsbFilter* filter) {
     ps2_pump(filter);
 }
 
-void usb_failsafe_pump(const UsbFilter* filter) {
-    // No task takes from the queues any more: what the filter lets through is
-    // dropped, so that they never fill and hold the PS/2 bytes back. A taker
-    // that stopped holding their lock is gone, so it is not taken.
+bool usb_failsafe_take_locks() {
+    bool held = false;
+    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < started && i < kMaxControllers; ++i) {
+        held = controllers[i].failsafe_take_locks() || held;
+    }
+    return held;
+}
+
+void usb_failsafe_drain() {
+    // No task takes from the queues any more. A taker that stopped holding
+    // their lock is gone, so it is not taken; the pops are counted, as the
+    // queues' indices may be what failed.
     KeyReport key{};
-    while (key_reports.pop(key)) {
+    for (u32 i = 0; i < 64 && key_reports.pop(key); ++i) {
     }
     MouseReport mouse{};
-    while (mouse_reports.pop(mouse)) {
+    for (u32 i = 0; i < 64 && mouse_reports.pop(mouse); ++i) {
     }
+}
+
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+void usb_fault_test_hold_lock() {
+    controllers[active_controller].fault_test_hold_lock();
+}
+#endif
+
+void usb_failsafe_pump(const UsbFilter* filter) {
+    usb_failsafe_drain();
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+    fault_test_spot(FaultSpot::Usb);
+#endif
     if (pumping) {
         pump_xhci(filter);
     }

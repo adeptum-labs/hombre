@@ -1014,12 +1014,12 @@ void monitor_failsafe_start(const MonitorHost& host) {
     monitor_host = host;
 }
 
-void monitor_failsafe_usb() {
-    usb_failsafe_pump(&kInputFilter);
+bool monitor_failsafe_key(u8 (&report)[8]) {
+    return take_key_report(report);
 }
 
-void monitor_failsafe_keys() {
-    ps2_failsafe_pump(&kInputFilter);
+void monitor_failsafe_mouse(const u8* report, u32 length) {
+    (void)mouse_report_passes(report, length);
 }
 
 void monitor_failsafe_tick() {
