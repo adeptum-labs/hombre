@@ -207,14 +207,18 @@ THEME_HEADER    := $(BUILD)/chrome_themes.hpp
 THEME_COLOURS   := $(BUILD)/theme_colours.hpp
 THEME_LIST      := $(BUILD)/theme_list.hpp
 THEME_NAMES     := $(BUILD)/theme_names.hpp
-THEME_HEADERS   := $(THEME_HEADER) $(THEME_COLOURS) $(THEME_LIST) $(THEME_NAMES)
+THEME_TOOLBAR   := $(BUILD)/toolbar_icons.hpp
+THEME_HEADERS   := $(THEME_HEADER) $(THEME_COLOURS) $(THEME_LIST) $(THEME_NAMES) \
+                   $(THEME_TOOLBAR)
 THEME_DIRS      := skins themes $(EXTRA_THEMES) \
-                   $(wildcard skins/*/) $(foreach r,$(THEME_ROOTS),$(wildcard $(r)/*/))
-THEME_INPUTS    := themes/defaults.json $(wildcard skins/*/skin.json skins/*/*.png) \
+                   $(wildcard skins/*/) $(wildcard skins/*/toolbar/) \
+                   $(foreach r,$(THEME_ROOTS),$(wildcard $(r)/*/))
+THEME_INPUTS    := themes/defaults.json \
+                   $(wildcard skins/*/skin.json skins/*/*.png skins/*/toolbar/*.png) \
                    $(foreach r,$(THEME_ROOTS),$(wildcard $(r)/*/theme.json $(r)/*/*.png))
 MKTHEME         := python3 -I tools/mktheme.py $(foreach r,$(THEME_ROOTS),--themes $(r)) \
                    --out $(THEME_HEADER) --colours $(THEME_COLOURS) \
-                   --list $(THEME_LIST) --names $(THEME_NAMES)
+                   --list $(THEME_LIST) --names $(THEME_NAMES) --toolbar $(THEME_TOOLBAR)
 
 .PHONY: theme-roots-force
 theme-roots-force:
@@ -233,7 +237,7 @@ $(THEME_STAMP): tools/mktheme.py common/libs/chrome_palette.hpp $(THEME_ROOTS_FI
 # keeps its time, and so rebuilds nothing. One that is gone is written again.
 $(THEME_HEADERS) &: $(THEME_STAMP)
 	@test -f $(THEME_HEADER) -a -f $(THEME_COLOURS) -a -f $(THEME_LIST) \
-	    -a -f $(THEME_NAMES) || $(MKTHEME)
+	    -a -f $(THEME_NAMES) -a -f $(THEME_TOOLBAR) || $(MKTHEME)
 
 .PHONY: theme-check
 theme-check:

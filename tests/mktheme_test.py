@@ -51,7 +51,7 @@ PENS = ROOT / "common" / "libs" / "chrome_palette.hpp"
 HOMBRE = json.loads((THEMES / "hombre" / "theme.json").read_text(encoding="utf-8"))["colors"]
 
 
-def png(width, height, pixels, colour_type=3, interlace=0, palette=29):
+def png(width, height, pixels, colour_type=3, interlace=0, palette=29, transparency=None):
     # A PNG of palette indexes, as the pictures of the skins are.
     def chunk(kind, body):
         return (struct.pack(">I", len(body)) + kind + body +
@@ -59,9 +59,11 @@ def png(width, height, pixels, colour_type=3, interlace=0, palette=29):
 
     header = struct.pack(">IIBBBBB", width, height, 8, colour_type, 0, 0, interlace)
     raw = b"".join(b"\0" + bytes(pixels[y * width:(y + 1) * width]) for y in range(height))
-    return (mktheme.PNG_SIGNATURE + chunk(b"IHDR", header) +
-            chunk(b"PLTE", bytes(range(palette * 3))) +
-            chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    chunks = chunk(b"IHDR", header) + chunk(b"PLTE", bytes(range(palette * 3)))
+    if transparency is not None:
+        chunks += chunk(b"tRNS", bytes(transparency))
+    return (mktheme.PNG_SIGNATURE + chunks + chunk(b"IDAT", zlib.compress(raw)) +
+            chunk(b"IEND", b""))
 
 
 def main_theme(**extra):
@@ -103,7 +105,8 @@ class Fixture:
         for root in roots or [self.root]:
             arguments += ["--themes", str(root)]
         for name, option in (("chrome_themes.hpp", "--out"), ("theme_colours.hpp", "--colours"),
-                             ("theme_list.hpp", "--list"), ("theme_names.hpp", "--names")):
+                             ("theme_list.hpp", "--list"), ("theme_names.hpp", "--names"),
+                             ("toolbar_icons.hpp", "--toolbar")):
             arguments += [option, str(self.out / name)]
         if check:
             arguments.append("--check")
@@ -166,12 +169,18 @@ class MkthemeTest(unittest.TestCase):
         self.assertIn("constexpr NineSlice face_normal{", pictures)
         self.assertIn("constexpr u32 kThemePictureCount = 4;", pictures)
         self.assertNotIn("namespace hombre::chrome::overrides::", pictures)
+        toolbar = fixture.read("toolbar_icons.hpp")
+        self.assertIn("{Skin::Classic, classic::kIcons},", toolbar)
+        self.assertIn("{Skin::Elementary, elementary::kIcons},", toolbar)
+        self.assertIn("{Skin::Hombre, hombre::kIcons},", toolbar)
+        self.assertIn("{Skin::OS4, os4::kIcons},", toolbar)
+        self.assertIn("kSetCount = 4;", toolbar)
 
     def test_headers_are_written_only_when_changed(self):
         fixture = self.fixture()
         self.assertEqual(fixture.run([THEMES])[0], 0)
         paths = sorted(fixture.out.iterdir())
-        self.assertEqual(len(paths), 4)
+        self.assertEqual(len(paths), 5)
         before = [path.stat().st_mtime_ns for path in paths]
         self.assertEqual(fixture.run([THEMES])[0], 0)
         self.assertEqual([path.stat().st_mtime_ns for path in paths], before)
@@ -634,6 +643,69 @@ class MkthemeTest(unittest.TestCase):
         fixture.skins = skins
         (skins / "hombre" / "size_gadget.png").unlink()
         self.expect_error(fixture, "size_gadget.png: ")
+
+    # Toolbar icons.
+
+    def toolbar_skins(self, fixture):
+        skins = fixture.path / "skins"
+        shutil.copytree(SKINS, skins, ignore=shutil.ignore_patterns("toolbar"))
+        fixture.skins = skins
+        return skins
+
+    @staticmethod
+    def icon_png(width=16):
+        # Two palette entries: index 0 clear, index 1 opaque.
+        return png(width, 16, [0, 1] + [1] * (width * 16 - 2), palette=2,
+                   transparency=[0])
+
+    def put_toolbar(self, skins):
+        folder = skins / "classic" / "toolbar"
+        folder.mkdir(parents=True)
+        for name in mktheme.TOOLBAR_ICONS:
+            (folder / f"{name}.png").write_bytes(self.icon_png())
+        return folder
+
+    def test_toolbar_icons_are_built(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        self.put_toolbar(self.toolbar_skins(fixture))
+        self.assertEqual(fixture.run(), (0, ""))
+        header = fixture.read("toolbar_icons.hpp")
+        self.assertIn("namespace hombre::chrome::toolbar_icons {", header)
+        self.assertIn("namespace classic {", header)
+        self.assertIn("0x00000102u, 0xFF030405u,", header)
+        self.assertIn("{Skin::Classic, classic::kIcons},", header)
+        self.assertIn("kSetCount = 1;", header)
+
+    def test_skins_without_toolbar_icons(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        self.toolbar_skins(fixture)
+        self.assertEqual(fixture.run(), (0, ""))
+        header = fixture.read("toolbar_icons.hpp")
+        self.assertIn("kSetCount = 0;", header)
+        self.assertIn("{Skin::Classic, nullptr},", header)
+
+    def test_toolbar_needs_every_icon(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        folder = self.put_toolbar(self.toolbar_skins(fixture))
+        (folder / "delete.png").unlink()
+        self.expect_error(fixture, "needs exactly the icons")
+
+    def test_toolbar_takes_no_other_file(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        folder = self.put_toolbar(self.toolbar_skins(fixture))
+        (folder / "sheet.png").write_bytes(self.icon_png())
+        self.expect_error(fixture, "needs exactly the icons")
+
+    def test_toolbar_icons_are_16_by_16(self):
+        fixture = self.fixture()
+        fixture.theme("main", main_theme())
+        folder = self.put_toolbar(self.toolbar_skins(fixture))
+        (folder / "parent.png").write_bytes(self.icon_png(15))
+        self.expect_error(fixture, "needs 16x16 pixels")
 
     def test_defaults_are_checked(self):
         fixture = self.fixture()
