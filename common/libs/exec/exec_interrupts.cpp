@@ -37,15 +37,18 @@ constexpr u32 kServerInterrupts[] = {3, 4, 5, 13, 15};
 // struct Interrupt: its Node, then is_Data and is_Code.
 constexpr u32 kIsData = 14;
 constexpr u32 kIsCode = 18;
-// The vertical blank task: its Task with its name after it, its stack, the
-// signal that wakes it, and the blocks a server may run before it is taken
-// off its chain.
+// The tasks that run interrupt code: each Task with its name after it, its
+// stack, the signal that wakes it, and the blocks a server may run before
+// it is taken off its chain.
 constexpr char kVertbName[] = "vertical blank";
-constexpr u32 kVertbNameAt = 92;
-constexpr u32 kVertbTaskBytes = kVertbNameAt + sizeof kVertbName;
+constexpr char kInterruptName[] = "interrupts";
+constexpr u32 kTaskNameAt = 92;
+constexpr u32 kTaskNameBytes = 32;
+constexpr u32 kInterruptTaskBytes = kTaskNameAt + kTaskNameBytes;
 constexpr u32 kVertbStackBytes = 8192;
 constexpr i8 kVertbPriority = 127;
 constexpr u32 kVertbWake = 16;
+constexpr u32 kInterruptWake = 16;
 constexpr u64 kServerBlocks = 1ull << 22;
 constexpr u32 kMaxServers = 256;
 constexpr u32 kCustomChips = 0xDFF000;
@@ -124,38 +127,135 @@ u32 Exec::server_chain(u32 num, bool make) {
     return server_lists_ + index * LH_SIZE;
 }
 
+u32 Exec::start_interrupt_task(const char* name, void (*body)(void*), u32& stack_top) {
+    const u32 task = alloc_mem(kInterruptTaskBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 stack = alloc_mem(kVertbStackBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    Bus b(*m_);
+    if (task != 0 && stack != 0) {
+        for (u32 i = 0; i + 1 < kTaskNameBytes && name[i] != '\0'; ++i) {
+            b.w8(task + kTaskNameAt + i, static_cast<u8>(name[i]));
+        }
+        b.w8(task + LN_TYPE, NT_TASK);
+        b.w8(task + LN_PRI, static_cast<u8>(kVertbPriority));
+        b.w32(task + LN_NAME, task + kTaskNameAt);
+        b.w32(task + TC_SIGALLOC, 0x0000FFFF | (1u << kVertbWake));
+        b.w32(task + TC_SPLOWER, stack);
+        b.w32(task + TC_SPUPPER, stack + kVertbStackBytes);
+        b.w32(task + TC_SPREG, stack + kVertbStackBytes);
+        stack_top = stack + kVertbStackBytes;
+        if (b.ok() && spawn_native(task, body, this, kVertbPriority, true) != 0) {
+            return task;
+        }
+    }
+    LogLine().text("exec: cannot start the ").text(name).text(" task").send();
+    stack_top = 0;
+    if (task != 0) {
+        free_mem(task, kInterruptTaskBytes);
+    }
+    if (stack != 0) {
+        free_mem(stack, kVertbStackBytes);
+    }
+    return 0;
+}
+
 void Exec::wake_vertb() {
     if (vertb_task_ != 0) {
         signal_task(vertb_task_, 1u << kVertbWake);
         return;
     }
-    const u32 task = alloc_mem(kVertbTaskBytes, MEMF_PUBLIC | MEMF_CLEAR);
-    const u32 stack = alloc_mem(kVertbStackBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    vertb_task_ = start_interrupt_task(kVertbName, vertb_body, vertb_stack_top_);
+}
+
+void Exec::set_interrupt_source(const InterruptSource& source) {
+    interrupt_source_ = source;
+}
+
+void Exec::wake_interrupts() {
+    if (interrupt_source_.serve == nullptr || m_ == nullptr || base_ == 0) {
+        return;
+    }
+    if (interrupt_task_ != 0) {
+        signal_task(interrupt_task_, 1u << kInterruptWake);
+        return;
+    }
+    interrupt_task_ = start_interrupt_task(kInterruptName, interrupt_body, interrupt_stack_top_);
+}
+
+// Waits until the source has work, for as long as its next request is away
+// or until it is woken, then serves it.
+void Exec::interrupt_body(void* arg) {
+    Exec& e = *static_cast<Exec*>(arg);
+    for (;;) {
+        e.m_->cpu.exit = ExitReason::None;
+        const InterruptSource source = e.interrupt_source_;
+        const u64 due = source.due_us != nullptr ? source.due_us(source.ctx) : ~0ull;
+        if (due != 0) {
+            const u64 now = e.now_us();
+            if (due == ~0ull) {
+                e.wait_for(1u << kInterruptWake, ~0ull);
+            } else if (due > now) {
+                (void)e.wait_for(1u << kInterruptWake, due - now);
+            }
+            e.m_->cpu.exit = ExitReason::None;
+        }
+        e.serve_interrupts(false);
+        e.m_->cpu.exit = ExitReason::None;
+    }
+}
+
+void Exec::serve_interrupts(bool others_out) {
+    const InterruptSource source = interrupt_source_;
+    if (source.serve == nullptr || m_ == nullptr ||
+        (source.due_us != nullptr && source.due_us(source.ctx) != 0)) {
+        return;
+    }
+    // One processor at a time: the other finds the requests taken.
+    if (__atomic_exchange_n(&interrupts_serving_, 1u, __ATOMIC_ACQUIRE) != 0) {
+        return;
+    }
     Bus b(*m_);
-    if (task != 0 && stack != 0) {
-        for (u32 i = 0; i < sizeof kVertbName; ++i) {
-            b.w8(task + kVertbNameAt + i, static_cast<u8>(kVertbName[i]));
-        }
-        b.w8(task + LN_TYPE, NT_TASK);
-        b.w8(task + LN_PRI, static_cast<u8>(kVertbPriority));
-        b.w32(task + LN_NAME, task + kVertbNameAt);
-        b.w32(task + TC_SIGALLOC, 0x0000FFFF | (1u << kVertbWake));
-        b.w32(task + TC_SPLOWER, stack);
-        b.w32(task + TC_SPUPPER, stack + kVertbStackBytes);
-        b.w32(task + TC_SPREG, stack + kVertbStackBytes);
-        vertb_stack_top_ = stack + kVertbStackBytes;
-        if (b.ok() && spawn_native(task, vertb_body, this, kVertbPriority, true) != 0) {
-            vertb_task_ = task;
-            return;
-        }
+    // No other task runs while the handlers do, as with interrupts off.
+    const u32 id = b.r8(base_ + IDNestCnt);
+    const u32 td = b.r8(base_ + TDNestCnt);
+    if (!others_out) {
+        b.w8(base_ + IDNestCnt, id + 1);
+        update_owner();
     }
-    LogLine().text("exec: cannot start the vertical blank task").send();
-    if (task != 0) {
-        free_mem(task, kVertbTaskBytes);
+    const bool servers_outside = servers_running_;
+    servers_running_ = true;
+    source.serve(source.ctx);
+    // Forbid and Disable do not outlast the handlers.
+    b.w8(base_ + IDNestCnt, id);
+    b.w8(base_ + TDNestCnt, td);
+    if (!others_out) {
+        update_owner();
     }
-    if (stack != 0) {
-        free_mem(stack, kVertbStackBytes);
+    servers_running_ = servers_outside;
+    __atomic_store_n(&interrupts_serving_, 0u, __ATOMIC_RELEASE);
+    run_softints();
+}
+
+ExitReason Exec::call_interrupt_code(u32 code, u32 data, u32 chips) {
+    if (m_ == nullptr || code == 0 || !enter_nested_run()) {
+        return ExitReason::None;
     }
+    const m68k::CpuState saved = m_->cpu;
+    m_->cpu.exit = ExitReason::None;
+    m_->cpu.a[0] = chips;
+    m_->cpu.a[1] = data;
+    m_->cpu.a[5] = code;
+    m_->cpu.a[6] = base_;
+    if (interrupt_stack_top_ != 0) {
+        m_->cpu.a[7] = interrupt_stack_top_;
+    }
+    ExitReason why = ExitReason::None;
+    {
+        const GuestRun guest(*this);
+        why = m_->jit->call_guest(code, kServerBlocks);
+    }
+    leave_nested_run();
+    m_->cpu = saved;
+    return why;
 }
 
 // Waits for a server while the chain is empty, and otherwise for the start

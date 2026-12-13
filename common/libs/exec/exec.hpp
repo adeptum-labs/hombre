@@ -1048,6 +1048,30 @@ public:
     // under Forbid does.
     void call_vertb_servers(bool others_out = false);  // helper: scheduler internals
 
+    // A source of hardware interrupts whose handlers the system calls, as
+    // the CIA resources' vectors: due_us says when it next has work, 0 for
+    // now and ~0 for not by time alone, and serve calls the handlers of the
+    // requests pending, as under Disable. A task of its own at the highest
+    // priority waits for it, and a task under Forbid serves it itself, as
+    // Forbid holds tasks off but not interrupts. One source; set it again
+    // to replace it.
+    struct InterruptSource {
+        u64 (*due_us)(void* ctx) = nullptr;
+        void (*serve)(void* ctx) = nullptr;
+        void* ctx = nullptr;
+    };
+    // helper: sets Hombre up
+    void set_interrupt_source(const InterruptSource& source);
+    // Tells the source's task that its work may have changed: a handler was
+    // added or enabled, or a request came that no time foretold, as a key.
+    // From task context only.
+    void wake_interrupts();  // helper: scheduler internals
+    // Calls interrupt code as AmigaOS calls a handler: A1 is_Data, A5 the
+    // code, A6 ExecBase, A0 chips, on the interrupt stack. Returns how it
+    // ended; ExitReason::Returned when it returned.
+    // helper: scheduler internals
+    m68k::ExitReason call_interrupt_code(u32 code, u32 data, u32 chips);
+
     // Writes the vertical blank and power supply rates and the E clock of
     // the video standard the machine runs at into ExecBase.
     void publish_video_standard();  // helper: writes exec's state
@@ -1793,6 +1817,18 @@ private:
     // Starts the vertical blank task, or wakes it for a new server.
     void wake_vertb();
     static void vertb_body(void* arg);
+    // Makes a native task at the highest priority for interrupt code, with
+    // name and a stack of its own whose top it gives; 0 when out of memory.
+    u32 start_interrupt_task(const char* name, void (*body)(void*), u32& stack_top);
+    InterruptSource interrupt_source_{};
+    u32 interrupt_task_ = 0;
+    u32 interrupt_stack_top_ = 0;
+    // Set while a processor serves the source, which another then leaves.
+    u32 interrupts_serving_ = 0;
+    // Serves the source if it has work now; with others_out the caller
+    // keeps the other tasks out already.
+    void serve_interrupts(bool others_out);
+    static void interrupt_body(void* arg);
     // Set by the default trap handler for the exit it leaves the run with,
     // which no handler is to get again.
     bool exception_declined_ = false;
