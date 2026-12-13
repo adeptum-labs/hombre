@@ -429,8 +429,42 @@ bool flush_pending(const UsbFilter* filter) {
     }
 }
 
+// Says which make code the decoder could not hold, a few times a boot: a
+// key that never comes up again fills the slots, and the keys after it are
+// lost while Shift, a modifier, still works. A line the port cannot take
+// now waits for the next byte.
+void log_unheld() {
+    static constexpr u32 kMostLines = 16;
+    static constinit u32 lines = 0;
+    static constinit Ps2KeyDecoder::Unheld unheld{};
+    static constinit bool pending = false;
+    pending = key_decoder.take_unheld(unheld) || pending;
+    if (!pending || lines >= kMostLines) {
+        return;
+    }
+    constexpr char digits[] = "0123456789abcdef";
+    char line[48];
+    u32 at = 0;
+    const auto add = [&](const char* text) {
+        while (*text != '\0' && at + 1 < sizeof line) {
+            line[at++] = *text++;
+        }
+    };
+    add(unheld.extended ? "ps2: code e0 " : "ps2: code ");
+    const char hex[] = {digits[unheld.code >> 4], digits[unheld.code & 0xF], '\0'};
+    add(hex);
+    add(unheld.full ? " not held: six keys down" : " not held: no such key");
+    line[at] = '\0';
+    if (serial::write_line_from_interrupt(line)) {
+        pending = false;
+        ++lines;
+    }
+}
+
 void take_key(u8 byte, const UsbFilter* filter) {
-    if (!key_decoder.feed(byte)) {
+    const bool changed = key_decoder.feed(byte);
+    log_unheld();
+    if (!changed) {
         return;
     }
     u8 report[8];

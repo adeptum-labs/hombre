@@ -22,6 +22,7 @@
  */
 
 #include "boot_monitor.hpp"
+#include "apic.hpp"
 #include "boot_disk.hpp"
 #include "net.hpp"
 #include "boot_framebuffer.hpp"
@@ -30,6 +31,7 @@
 
 #include "../common/libs/chrome_theme.hpp"
 #include "../common/monitor_snapshot.hpp"
+#include "../common/serial.hpp"
 
 #include <new>
 
@@ -138,6 +140,10 @@ MonitorHost host() {
 void start(const BootInfo& info) {
     screen_info = &info;
     monitor_set_host(host());
+    // The window runs from the timer interrupt, which also hands it F12.
+    if (!apic_active()) {
+        serial::write("monitor: no timer runs, so F12 opens nothing\n");
+    }
 }
 
 void stop() {

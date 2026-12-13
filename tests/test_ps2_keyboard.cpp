@@ -280,6 +280,54 @@ void a_seventh_key_is_not_tracked_and_its_release_is_quiet() {
     CHECK_EQ(k.last[7], 0x23);
 }
 
+// F12 after six keys that never came up again is lost, as a modifier is
+// not: the decoder says which code it could not hold, and why.
+void an_unheld_make_code_is_told() {
+    Keys k;
+    Ps2KeyDecoder::Unheld unheld{};
+    CHECK(!k.decoder.take_unheld(unheld));
+    for (u8 code = 0x02; code <= 0x07; ++code) {
+        k.feed(code);
+    }
+    CHECK(!k.decoder.take_unheld(unheld));
+    CHECK_EQ(k.feed(0x58), 0u);
+    CHECK(k.decoder.take_unheld(unheld));
+    CHECK_EQ(unheld.code, 0x58);
+    CHECK(!unheld.extended);
+    CHECK(unheld.full);
+    CHECK(!k.decoder.take_unheld(unheld));
+    CHECK_EQ(k.feed(0x2A), 1u);
+    CHECK_EQ(k.last[0], kModLShift);
+
+    // A code no key has, plain or extended.
+    Keys other;
+    CHECK_EQ(other.feed(0x59), 0u);
+    CHECK(other.decoder.take_unheld(unheld));
+    CHECK_EQ(unheld.code, 0x59);
+    CHECK(!unheld.full);
+    const u8 extended[] = {0xE0, 0x6D};
+    CHECK_EQ(other.feed(extended, 2), 0u);
+    CHECK(other.decoder.take_unheld(unheld));
+    CHECK_EQ(unheld.code, 0x6D);
+    CHECK(unheld.extended);
+}
+
+// A typematic repeat, a release, a command reply and the fake shifts of the
+// cursor block are no unheld keys.
+void repeats_and_replies_are_not_unheld() {
+    Keys k;
+    Ps2KeyDecoder::Unheld unheld{};
+    k.feed(0x1E);
+    k.feed(0x1E);
+    k.feed(0x2A);
+    k.feed(0x2A);
+    k.feed(0x9F);
+    k.feed(0xFA);
+    const u8 fake_shift[] = {0xE0, 0x2A, 0xE0, 0x48};
+    k.feed(fake_shift, 4);
+    CHECK(!k.decoder.take_unheld(unheld));
+}
+
 void command_replies_and_overruns_are_not_keys() {
     Keys k;
     CHECK_EQ(k.feed(0xFA), 0u);
@@ -341,6 +389,8 @@ int main() {
     the_typematic_repeat_changes_nothing();
     keys_fill_the_slots_in_order_and_close_up();
     a_seventh_key_is_not_tracked_and_its_release_is_quiet();
+    an_unheld_make_code_is_told();
+    repeats_and_replies_are_not_unheld();
     command_replies_and_overruns_are_not_keys();
     a_release_of_a_key_never_pressed_is_quiet();
     reset_forgets_the_keys_and_a_half_read_prefix();

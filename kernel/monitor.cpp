@@ -354,7 +354,8 @@ bool take_published_pens() {
     return true;
 }
 
-void close_monitor() {
+// `how` ends the log line: what closed the window.
+void close_monitor(const char* how) {
     wanted = false;
     if (!open) {
         return;
@@ -364,11 +365,32 @@ void close_monitor() {
     restoring = true;
     restore_us = clock_us() + kRestoreUs;
     polls_at_close = monitor_host.polls();
-    log_text("monitor: closed");
+    LogLine line;
+    line.add("monitor: closed ");
+    line.add(how);
+    log_lines.push(line);
+}
+
+// Says, once for each kind of refusal, why F12 opened no window.
+void log_no_window(const char* why) {
+    static constinit const char* logged = nullptr;
+    if (logged == why) {
+        return;
+    }
+    logged = why;
+    LogLine line;
+    line.add("monitor: F12, but ");
+    line.add(why);
+    log_lines.push(line);
 }
 
 void open_monitor() {
-    if (monitor_host.take_screen == nullptr || !monitor_host.take_screen(screen)) {
+    if (monitor_host.take_screen == nullptr) {
+        log_no_window("nothing to open it over yet");
+        return;
+    }
+    if (!monitor_host.take_screen(screen)) {
+        log_no_window("no screen to open it on");
         return;
     }
     open = true;
@@ -568,7 +590,7 @@ void dispatch_request(const MonitorRequest& request) {
         return;
     }
     if (request.op == MonitorOp::Close) {
-        close_monitor();
+        close_monitor("from the window");
     } else if (request.op == MonitorOp::Inspect) {
         inspected = request;
         inspect_logged = false;
@@ -618,6 +640,29 @@ void relayout() {
     repaint = true;
 }
 
+// Names the keys still held beside F12 when the window opened: a key the
+// keyboard never let go of reaches the window as if pressed in it.
+void log_held_keys(const u8 (&report)[8]) {
+    bool held = report[0] != 0;
+    for (u32 i = 2; i < 8; ++i) {
+        held = held || report[i] != 0;
+    }
+    if (!held) {
+        return;
+    }
+    LogLine line;
+    line.add("monitor: held with F12: modifiers ");
+    line.add_hex(report[0]);
+    line.add(", keys");
+    for (u32 i = 2; i < 8; ++i) {
+        if (report[i] != 0) {
+            line.add(" ");
+            line.add_hex(report[i]);
+        }
+    }
+    log_lines.push(line);
+}
+
 bool take_key_report(u8 (&report)[8]) {
     if (figures_key.take(report)) {
         figures_wanted = !figures_wanted;
@@ -625,10 +670,11 @@ bool take_key_report(u8 (&report)[8]) {
     }
     if (hotkey.take(report)) {
         if (open || wanted) {
-            close_monitor();
+            close_monitor("by F12");
         } else {
             wanted = true;
             open_monitor();
+            log_held_keys(report);
         }
         return false;
     }

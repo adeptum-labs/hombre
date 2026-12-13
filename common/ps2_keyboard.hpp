@@ -58,6 +58,24 @@ public:
     // went away or sent a parity error leaves it. True when keys were held.
     bool reset();
 
+    // A make code that went unheld: one that names no key, or a key that
+    // came while six others were down. extended is set for an E0 code.
+    struct Unheld {
+        u8 code;
+        bool extended;
+        bool full;
+    };
+
+    // The last make code that went unheld since the last call, for a log.
+    bool take_unheld(Unheld& out) {
+        if (!unheld_pending_) {
+            return false;
+        }
+        unheld_pending_ = false;
+        out = unheld_;
+        return true;
+    }
+
 private:
     enum class Prefix : u8 { None, E0, E1First, E1Second };
 
@@ -72,6 +90,7 @@ private:
     static Key extended_key(u8 code);
     bool press(Key key);
     bool release(Key key);
+    bool make_or_break(u8 byte, bool extended);
 
     Prefix prefix_ = Prefix::None;
     // The make code the second byte of a Pause sequence must carry, as the
@@ -79,6 +98,8 @@ private:
     bool pause_down_ = false;
     u8 modifiers_ = 0;
     u8 held_[kKeySlots] = {};
+    Unheld unheld_{};
+    bool unheld_pending_ = false;
 };
 
 // The usage Pause and Break give.
@@ -208,8 +229,7 @@ inline bool Ps2KeyDecoder::feed(u8 byte) {
             prefix_ = byte == 0xE0 ? Prefix::E0 : Prefix::E1First;
             return false;
         }
-        const Key key = extended_key(static_cast<u8>(byte & 0x7F));
-        return (byte & 0x80) != 0 ? release(key) : press(key);
+        return make_or_break(byte, true);
     }
     case Prefix::None:
         break;
@@ -227,8 +247,31 @@ inline bool Ps2KeyDecoder::feed(u8 byte) {
     if (byte == 0x00 || byte == 0xFA || byte == 0xFE || byte == 0xFF) {
         return false;
     }
-    const Key key = plain_key(static_cast<u8>(byte & 0x7F));
-    return (byte & 0x80) != 0 ? release(key) : press(key);
+    return make_or_break(byte, false);
+}
+
+inline bool Ps2KeyDecoder::make_or_break(u8 byte, bool extended) {
+    const u8 code = static_cast<u8>(byte & 0x7F);
+    const Key key = extended ? extended_key(code) : plain_key(code);
+    if ((byte & 0x80) != 0) {
+        return release(key);
+    }
+    if (press(key)) {
+        return true;
+    }
+    // A key already down repeats; anything else that changed nothing is
+    // a key that went unheld. The fake shifts of the cursor block name no
+    // key on purpose.
+    bool repeat = key.modifier != 0;
+    for (usize i = 0; i < kKeySlots && !repeat; ++i) {
+        repeat = key.usage != 0 && held_[i] == key.usage;
+    }
+    const bool fake_shift = extended && (code == 0x2A || code == 0x36);
+    if (!repeat && !fake_shift) {
+        unheld_ = Unheld{code, extended, key.usage != 0};
+        unheld_pending_ = true;
+    }
+    return false;
 }
 
 inline void Ps2KeyDecoder::report(u8 out[kReportBytes]) const {

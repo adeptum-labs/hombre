@@ -1126,7 +1126,12 @@ WARM_SWAP_MARKERS := --absent "panic:" --after "warm: restart" \
     "warm: DF0: test-disk2.dms" "volume: HombreTwo (OFS)" "Hombre second startup" \
     "startup: ended, returned 0"
 
-check-warm: $(WARM_IMAGE) $(WARM_IMAGE_BIOS) $(TEST_DISK)
+# A laptop's sad disk, booted from a stick on EHCI with a PS/2 keyboard and
+# no disk: the monitor's Reboot there restarts Hombre, and F12 opens the
+# monitor again at the sad disk that follows.
+WARM_SAD_REBOOT := $(WAIT_1S);sendkey f12;$(WAIT_1S);sendkey r;sendkey y
+
+check-warm: $(WARM_IMAGE) $(WARM_IMAGE_BIOS) $(IMAGE_BIOS) $(TEST_DISK)
 	for loader in "" --bios; do \
 	    image=$(notdir $(WARM_IMAGE)); \
 	    [ -z "$$loader" ] || image=$(notdir $(WARM_IMAGE_BIOS)); \
@@ -1140,6 +1145,11 @@ check-warm: $(WARM_IMAGE) $(WARM_IMAGE_BIOS) $(TEST_DISK)
 	            $(WARM_SWAP_MARKERS) || exit 1; \
 	    done; \
 	done
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --bios --machine pc --smp 2 --boot-usb-ehci \
+	    --no-disk --hmp-after "disk: DF0: waiting for another disk" "$(WARM_SAD_REBOOT)" \
+	    --hmp-after "disk: DF0: waiting for another disk" "$(WAIT_1S);sendkey f12" \
+	    --absent "panic:" --after "warm: started by a restart" \
+	    --after "disk: DF0: waiting for another disk" "monitor: open"
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) --smp 4 \
 	    --disk $(TEST_DISK) --keys $(WARM_SWAP_KEYS) \
 	    --mouse-after "warm: started by a restart" \
