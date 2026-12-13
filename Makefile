@@ -77,7 +77,9 @@ DISKS_STAMP := $(BUILD)/disks.stamp
 # whose partitions become DH0: and on. Hard disk n sits in PCI slot 0x18 + n.
 # They are attached as they are and written to; HDF_SNAPSHOT=1 keeps every
 # write in QEMU instead. HDF_BUS=ahci puts them on the q35 machine's SATA
-# controller and HDF_BUS=nvme on NVMe controllers instead of virtio-blk;
+# controller, HDF_BUS=ide on a PIIX3 IDE controller added in slot 0xb, HDF
+# and HDF1 as master and slave of its primary channel and HDF2 and HDF3 of
+# its secondary, and HDF_BUS=nvme on NVMe controllers instead of virtio-blk;
 # HDF_SECTOR=4096 gives the NVMe disks 4096-byte sectors. With HDF given and
 # DISK not, DF0: stays empty and Hombre boots from the hard disk.
 export HDF HDF1 HDF2 HDF3 HDF_SNAPSHOT HDF_BUS HDF_SECTOR
@@ -296,7 +298,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
-        check-usb-browse check-usb-hotplug \
+        check-usb-browse check-usb-hotplug check-ide \
         test check-devlink-tool check-devlink \
         test-dms iso \
         test-m68k clean
@@ -609,12 +611,14 @@ run: image disk-image
 	done; \
 	snap=; if [ -n "$$HDF_SNAPSHOT" ]; then snap=",snapshot=on"; fi; \
 	set --; n=0; \
+	[ "$$HDF_BUS" != ide ] || set -- -device piix3-ide,id=pide,addr=0xb; \
 	for f in "$$HDF" "$$HDF1" "$$HDF2" "$$HDF3"; do \
 	    if [ -n "$$f" ]; then \
 	        [ -f "$$f" ] || { echo "missing hard disk image $$f" >&2; exit 1; }; \
 	        set -- "$$@" -drive "if=none,id=hd$$n,format=raw$$snap,file=$$(echo "$$f" | sed 's/,/,,/g')"; \
 	        case "$$HDF_BUS" in \
 	        ahci) set -- "$$@" -device ide-hd,drive=hd$$n,bus=ide.$$((n + 1)) ;; \
+	        ide) set -- "$$@" -device ide-hd,drive=hd$$n,bus=pide.$$((n / 2)),unit=$$((n % 2)) ;; \
 	        nvme) set -- "$$@" -device nvme,id=nvme$$n,serial=hombre$$n \
 	                  -device nvme-ns,drive=hd$$n,bus=nvme$$n,logical_block_size=$${HDF_SECTOR:-512},physical_block_size=$${HDF_SECTOR:-512} ;; \
 	        *) set -- "$$@" -device virtio-blk-pci,disable-legacy=on,drive=hd$$n,addr=$$(printf '0x%x' $$((24 + n))) ;; \
@@ -1282,6 +1286,51 @@ check-usb-hotplug: image image-bios $(TEST_DISK) $(USB_STICK)
 	    "usb: ehci 0 port 3: mass storage 46f4:0001" \
 	    "usb: storage 0 ready 81920 sectors QEMU QEMU HARDDISK" \
 	    "usb: storage 0: USB0: FAT volume, 79872 sectors"
+
+# IDE disks on a PIIX3 controller, the slave of its secondary channel behind
+# an empty CD-ROM drive, which is passed over: on the pc machine under UEFI
+# and the BIOS, where the boot image is the primary master and holds the
+# boot volume, and beside the q35 machine's AHCI controller. The shell
+# writes a file to the disk, which is read back, and the monitor inserts a
+# floppy image from it. Then a warm restart, after which the disk comes up
+# again.
+IDE_DISK_MARKERS := "secondary master: ATAPI, skipped" \
+    "secondary slave: QEMU HARDDISK, 16448 sectors, 512-byte sectors" \
+    "hd1: ide 16448 sectors" "hd1: DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable"
+
+check-ide: image image-bios $(WARM_IMAGE_BIOS) $(TEST_HDF) $(BROWSE_HDF) $(ADFTOOL)
+	cp $(TEST_HDF) $(BUILD)/ide-check.hdf
+	$(BOOT_CHECK) --machine pc --no-disk --hdf $(BUILD)/ide-check.hdf --hdf-bus ide --net \
+	    --keys "$(USB_WRITE_KEYS)" --absent "panic:" $(IDE_DISK_MARKERS) \
+	    "settings: the boot volume is on hd0" "startup: ended, returned 0" \
+	    "shell: builtin why returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/ide-check.hdf note)" = "hej"
+	cp $(TEST_HDF) $(BUILD)/ide-check.hdf
+	$(BIOS_CHECK) --machine pc --no-disk --hdf $(BUILD)/ide-check.hdf --hdf-bus ide --net \
+	    --keys "$(USB_WRITE_KEYS)" --absent "panic:" $(IDE_DISK_MARKERS) \
+	    "settings: the boot volume is on hd0" "startup: ended, returned 0" \
+	    "shell: builtin why returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/ide-check.hdf note)" = "hej"
+	cp $(TEST_HDF) $(BUILD)/ide-check.hdf
+	$(BIOS_CHECK) --no-disk --hdf $(BUILD)/ide-check.hdf --hdf-bus ide \
+	    --keys "$(USB_WRITE_KEYS)" --absent "panic:" "ahci: port 0: QEMU HARDDISK" \
+	    $(IDE_DISK_MARKERS) "startup: ended, returned 0" "shell: builtin why returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/ide-check.hdf note)" = "hej"
+	cp $(BROWSE_HDF) $(BUILD)/ide-browse.hdf
+	$(BOOT_CHECK) --machine pc --no-disk --hdf $(BUILD)/ide-browse.hdf --hdf-bus ide \
+	    --keys "f12 tab down ret ret ret ret f12 d i r spc d f 1 shift-dot ret" \
+	    "dos: DF1: disk changed to HombreTest" "monitor: insert DF1 DH0:Disks/test.dms" \
+	    "shell: line: dir df1:"
+	cp $(TEST_HDF) $(BUILD)/ide-check.hdf
+	$(BIOS_CHECK) --image $(notdir $(WARM_IMAGE_BIOS)) --machine pc --no-disk \
+	    --hdf $(BUILD)/ide-check.hdf --hdf-bus ide --keys "f12 r y" \
+	    --absent "panic:" --absent "a device did not stop" \
+	    --absent "warm: restart failed" --after "warm: restart" \
+	    "warm: started by a restart" \
+	    "secondary slave: QEMU HARDDISK, 16448 sectors, 512-byte sectors" \
+	    "hd1: DH0: HombreTest (OFS), 16384 blocks, bootpri 0, bootable" \
+	    "startup: ended, returned 0"
+	rm -f $(BUILD)/ide-check.hdf $(BUILD)/ide-browse.hdf
 
 # A machine with one processor starts no others and has no system's lock to
 # take, so make check boots one a few times as well: the shell runs commands,
@@ -2753,10 +2802,12 @@ check-net: image image-bios $(TEST_DISK)
 	mtype -i $(BUILD)/boot-check-boot-stick.img@@1048576 ::/HOMBRE.LOG | \
 	    grep -aq "net: wired card"
 
-# Settings on a hard disk Hombre was installed on, under OVMF and SeaBIOS.
-# The loader's installer copies the boot stick onto an empty SATA disk that
-# holds a pattern; with the stick still in, two volumes carry the boot
-# volume's serial and the settings stay in memory. The installed disk then
+# Settings on a hard disk Hombre was installed on, under OVMF and SeaBIOS,
+# and on an IDE disk of the pc machine under SeaBIOS, as a laptop whose SATA
+# controller runs in IDE mode boots. The loader's installer copies the boot
+# stick onto an empty SATA disk that holds a pattern; with the stick still
+# in, two volumes carry the boot volume's serial and the settings stay in
+# memory. The installed disk then
 # boots twice: the first saves the settings, the second reads them back and
 # saves the log. Neither the installed partition table nor anything past the
 # installed image, the backup GPT's sectors at the end aside, may change.
@@ -2767,10 +2818,11 @@ HD_INSTALL_KEYS := --hmp-after "Press I within 3 seconds" "sendkey i" \
     --hmp-after "Type YES and press Enter" \
       "sendkey shift-y;sendkey shift-e;sendkey shift-s;sendkey ret"
 
-# $(1) is the boot check, $(2) the name of the disk image.
+# $(1) is the boot check, $(2) the name of the disk image, $(3) the bus the
+# disk is installed on.
 define hd_settings_check
 	yes HombreFill | head -c $(HD_SETTINGS_MIB)M > $(BUILD)/$(2).img
-	$(1) --no-disk --net --boot-usb --hdf $(BUILD)/$(2).img --hdf-bus ahci --hdf-bootindex 1 \
+	$(1) --no-disk --net --boot-usb --hdf $(BUILD)/$(2).img --hdf-bus $(3) --hdf-bootindex 1 \
 	    $(HD_INSTALL_KEYS) --absent "panic:" "Installed. Remove the boot medium" \
 	    "settings: kept in memory only: two volumes carry the boot volume's serial"
 	cp $(BUILD)/$(2).img $(BUILD)/$(2)-installed.img
@@ -2794,8 +2846,9 @@ endef
 
 .PHONY: check-hd-settings
 check-hd-settings: image image-bios $(TEST_DISK)
-	$(call hd_settings_check,$(BOOT_CHECK),hd-settings)
-	$(call hd_settings_check,$(BIOS_CHECK),hd-settings-bios)
+	$(call hd_settings_check,$(BOOT_CHECK),hd-settings,ahci)
+	$(call hd_settings_check,$(BIOS_CHECK),hd-settings-bios,ahci)
+	$(call hd_settings_check,$(BIOS_CHECK) --machine pc --timeout 600,hd-settings-ide,ide)
 
 # WiFi against the simulated access points of the wifisim kernel: the
 # network chosen from the list and its password typed on the Network tab,

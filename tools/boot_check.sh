@@ -52,8 +52,11 @@
 # --disk1, --disk2 and --disk3 <file> attach copies of more disks as DF1:,
 # DF2: and DF3:. --hdf <file> attaches that hard disk image itself, writable, as
 # the first hard disk, so what the boot writes stays in the file.
-# --hdf-bus ahci|nvme|nvme4k attaches it to the SATA controller, to an NVMe
-# controller, or to one with 4096-byte sectors, instead of virtio-blk.
+# --hdf-bus ahci|ide|nvme|nvme4k attaches it to the SATA controller; to a
+# PIIX3 IDE controller, as the slave of its secondary channel behind an
+# empty CD-ROM drive (the pc machine's own controller, or one added to the
+# q35 machine in PCI slot 0xb); to an NVMe controller; or to one with
+# 4096-byte sectors, instead of virtio-blk.
 # --hdf-bootindex <n> gives it bootindex n, which makes OVMF connect it
 # even when it boots from another disk, as the loader's installer needs.
 #
@@ -102,9 +105,10 @@
 # image.
 #
 # --boot-hdf <file> boots from that file itself, attached writable as the
-# first SATA disk with bootindex 0, instead of the snapshot drive, so what
-# the boot writes stays in it: a hard disk Hombre was installed on. It
-# cannot be given with --boot-usb.
+# first SATA disk, or on the pc machine the primary IDE master, with
+# bootindex 0, instead of the snapshot drive, so what the boot writes stays
+# in it: a hard disk Hombre was installed on. It cannot be given with
+# --boot-usb.
 #
 # --boot-usb-ehci boots the boot image the same way from a stick on an
 # Intel ICH9 USB 2.0 controller with its three UHCI companions, as a PC of
@@ -156,7 +160,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -469,6 +473,12 @@ fi
 # --boot-usb boots from a USB stick instead of the snapshot drive; the copy
 # is writable, so what the boot writes stays in it.
 boot_args=(-drive "format=raw,snapshot=on,file=$image")
+# An IDE controller added to the q35 machine comes before its SATA one, so
+# the image says it boots.
+if [[ $hdf_bus == ide && $machine == q35 ]]; then
+    boot_args=(-drive "if=none,id=bootimage,format=raw,snapshot=on,file=$image"
+               -device ide-hd,drive=bootimage,bus=ide.0,bootindex=0)
+fi
 if [[ $boot_usb == true ]]; then
     boot_stick=$build_dir/boot-check-boot-stick.img
     cp -- "${boot_usb_file:-$image}" "$boot_stick"
@@ -546,13 +556,22 @@ if [[ $swappable == true ]]; then
     qmp_socket=$build_dir/qmp.$$.sock
 fi
 # A virtio hard disk sits in PCI slot 0x18; the others go on the q35
-# machine's SATA controller or an NVMe controller of their own.
+# machine's SATA controller, an IDE controller or an NVMe controller of
+# their own.
 if [[ -n $hdf ]]; then
     [[ -f $hdf ]] || { echo "missing hard disk image $hdf" >&2; exit 1; }
     disk_args+=(-drive "if=none,id=hd0,format=raw,file=${hdf//,/,,}")
     case $hdf_bus in
         virtio) disk_args+=(-device "virtio-blk-pci,disable-legacy=on,drive=hd0,addr=0x18$hdf_device_options") ;;
         ahci) disk_args+=(-device "ide-hd,drive=hd0,bus=ide.1$hdf_device_options") ;;
+        ide)
+            ide_bus=ide.1
+            if [[ $machine == q35 ]]; then
+                disk_args+=(-device piix3-ide,id=pide,addr=0xb)
+                ide_bus=pide.1
+            fi
+            disk_args+=(-device "ide-cd,id=idecd,bus=$ide_bus,unit=0"
+                        -device "ide-hd,drive=hd0,bus=$ide_bus,unit=1$hdf_device_options") ;;
         nvme) disk_args+=(-device "nvme,serial=hombre0,drive=hd0$hdf_device_options") ;;
         nvme4k) disk_args+=(-device nvme,id=nvme0,serial=hombre0
                             -device "nvme-ns,drive=hd0,bus=nvme0,logical_block_size=4096,physical_block_size=4096$hdf_device_options") ;;

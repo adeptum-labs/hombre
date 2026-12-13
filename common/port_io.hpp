@@ -57,4 +57,16 @@ inline u32 inl(u16 port) {
     return value;
 }
 
+// Moves `count` 16-bit words between one port and memory, as a disk's data
+// register is read and written.
+inline void insw(u16 port, void* to, u32 count) {
+    u64 left = count;
+    asm volatile("rep insw" : "+D"(to), "+c"(left) : "d"(port) : "memory");
+}
+
+inline void outsw(u16 port, const void* from, u32 count) {
+    u64 left = count;
+    asm volatile("rep outsw" : "+S"(from), "+c"(left) : "d"(port) : "memory");
+}
+
 }

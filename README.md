@@ -17,7 +17,7 @@ software, on modern hardware and in virtual machines.
 - A Workbench desktop with file operations and the 3.1 Preferences editors.
 - HombreShell, which runs the 3.1 `C:` commands and AmigaDOS scripts.
 - ADF and DMS floppy images, and writable Amiga hard disk partitions on
-  virtio, SATA and NVMe.
+  virtio, SATA (AHCI or IDE mode), parallel ATA and NVMe.
 - PAL, NTSC and widescreen modes up to 3840x2160, in 8, 16 and 24-bit.
 - A first part of an ECS chipset, for programs that drive the copper,
   bitplanes, blitter, CIAs and Paula themselves.

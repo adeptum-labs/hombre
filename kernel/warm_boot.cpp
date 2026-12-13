@@ -35,6 +35,7 @@
 #include "fault_test.hpp"
 #include "gfx_select.hpp"
 #include "hda.hpp"
+#include "ide.hpp"
 #include "m68k_run.hpp"
 #include "net.hpp"
 #include "nvme.hpp"
@@ -301,6 +302,7 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
     bool stopped = stopped_or_logged(usb_quiesce(), "usb");
     stopped = stopped_or_logged(boot_disk_quiesce(), "virtio-blk") && stopped;
     stopped = stopped_or_logged(ahci_quiesce(), "ahci") && stopped;
+    stopped = stopped_or_logged(ide_quiesce(), "ide") && stopped;
     stopped = stopped_or_logged(nvme_quiesce(), "nvme") && stopped;
     stopped = stopped_or_logged(hda_quiesce(), "hda") && stopped;
     stopped = stopped_or_logged(net_quiesce(), "net") && stopped;
