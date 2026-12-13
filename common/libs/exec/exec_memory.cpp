@@ -127,7 +127,7 @@ void ExecOps::alloc_abs(void* ctx, Machine& m) {
 }
 
 void ExecOps::alloc_entry(void* ctx, Machine& m) {
-    native::set_result(m, of(ctx).alloc_entry_body(m.cpu.a[0]));
+    native::set_result(m, of(ctx).alloc_entry_body(m.cpu.a[0], true));
 }
 
 void ExecOps::avail_mem(void* ctx, Machine& m) {
@@ -365,7 +365,7 @@ void ExecOps::create_pool(void* ctx, Machine& m) {
 void ExecOps::alloc_pooled(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     const u32 bytes = m.cpu.d[0];
-    const u32 memory = e.alloc_pooled_body(m.cpu.a[0], bytes);
+    const u32 memory = e.alloc_pooled_body(m.cpu.a[0], bytes, true);
     if (memory != 0) {
         e.claim_for_program(memory - kPooledHeader, bytes + kPooledHeader);
     }
@@ -976,8 +976,22 @@ void Exec::delete_pool_body(u32 pool) {
     free_mem(pool, kPoolSize);
 }
 
+// On AmigaOS AllocPooled and AllocEntry get their memory from AllocMem, so a
+// 68000 program's call of them runs the low memory handlers too.
+u32 Exec::alloc_mem_low(u32 bytes, u32 flags, bool handlers) {
+    // Behind a patched AllocMem, exec's own AllocMem has run them.
+    const u32 walks = mem_handler_walks_;
+    u32 block = alloc_mem(bytes, flags);
+    if (block == 0 && handlers && mem_handler_walks_ == walks) {
+        block = ExecOps::alloc_after_handlers(
+            *this, bytes, flags,
+            [](Exec& x, u32 size, u32 how) { return x.alloc_mem(size, how); });
+    }
+    return block;
+}
+
 // body of: AllocPooled
-u32 Exec::alloc_pooled_body(u32 pool, u32 bytes) {
+u32 Exec::alloc_pooled_body(u32 pool, u32 bytes, bool handlers) {
     if (bytes == 0 || bytes > 0xFFFFFFFFu - 8 - kPooledHeader) {
         return 0;
     }
@@ -985,12 +999,14 @@ u32 Exec::alloc_pooled_body(u32 pool, u32 bytes) {
     GuestMemory& mem = m_->mem;
     u32 flags = 0;
     u32 head = 0;
-    if (pool == 0 || !mem.read32(pool + kPoolFlags, flags) ||
-        !mem.read32(pool + kPoolHead, head)) {
+    if (pool == 0 || !mem.read32(pool + kPoolFlags, flags)) {
         return 0;
     }
-    const u32 block = alloc_mem(bytes + kPooledHeader, flags);
-    if (block == 0 || !mem.write32(block + kPooledNext, head) ||
+    const u32 block = alloc_mem_low(bytes + kPooledHeader, flags, handlers);
+    // The chain's head is read after the allocation: a handler may have
+    // freed blocks of this pool.
+    if (block == 0 || !mem.read32(pool + kPoolHead, head) ||
+        !mem.write32(block + kPooledNext, head) ||
         !mem.write32(block + kPooledTotal, bytes + kPooledHeader) ||
         !mem.write32(block + kPooledPrev, 0) ||
         !mem.write32(block + kPooledTag, pool ^ kPooledTagMask) ||
@@ -1235,7 +1251,7 @@ void Exec::deallocate_body(u32 header, u32 memory, u32 bytes) {
 // own. A failed allocation frees what it got and answers the requirements it
 // failed on, with bit 31 set.
 // body of: AllocEntry
-u32 Exec::alloc_entry_body(u32 list) {
+u32 Exec::alloc_entry_body(u32 list, bool handlers) {
     Bus b(*m_);
     if (list == 0) {
         return 0;
@@ -1245,7 +1261,7 @@ u32 Exec::alloc_entry_body(u32 list) {
         return 0;
     }
     const u32 list_bytes = ML_ME + count * ME_SIZE;
-    const u32 table = alloc_mem(list_bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 table = alloc_mem_low(list_bytes, MEMF_PUBLIC | MEMF_CLEAR, handlers);
     u32 failed = count != 0 ? b.r32(list + ML_ME) : 0;
     u32 made = 0;
     for (; table != 0 && made < count; ++made) {
@@ -1255,7 +1271,7 @@ u32 Exec::alloc_entry_body(u32 list) {
         if (!b.ok()) {
             break;
         }
-        const u32 block = alloc_mem(length, reqs);
+        const u32 block = alloc_mem_low(length, reqs, handlers);
         if (block == 0) {
             failed = reqs;
             break;

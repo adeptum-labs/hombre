@@ -1787,12 +1787,13 @@ private:
     void free_vec_body(u32 addr);
     u32 create_pool_body(u32 flags, u32 puddle, u32 thresh);
     void delete_pool_body(u32 pool);
-    u32 alloc_pooled_body(u32 pool, u32 bytes);
+    u32 alloc_mem_low(u32 bytes, u32 flags, bool handlers);
+    u32 alloc_pooled_body(u32 pool, u32 bytes, bool handlers = false);
     void free_pooled_body(u32 pool, u32 memory);
     bool unlink_pooled(u32 pool, u32 block, u32 memory);
     // The pool at addr as a guest address, 0 when it cannot be a pool.
     u32 checked_pool(u32 pool) const;
-    u32 alloc_entry_body(u32 list);
+    u32 alloc_entry_body(u32 list, bool handlers = false);
     // The block a patch answered, 0 when it is no block of bytes bytes.
     // A block that must be aligned to alignment bytes, 4 for the usual.
     u32 checked_block(u32 block, u32 bytes, const char* function, u32 alignment = 4) const;

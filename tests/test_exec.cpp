@@ -10319,6 +10319,36 @@ void a_low_memory_handler_that_frees_memory_lets_the_allocation_succeed() {
     CHECK(g_lines.empty());
 }
 
+void pools_and_entry_lists_run_the_low_memory_handlers() {
+    Rig r;
+    put_recorder(r);
+    clear_guest(r, kHandlerDataA, 20);
+    add_handler(r, kHandlerA, 0, kHandlerDataA, kRecorder);
+
+    r.cpu().d[0] = MEMF_ANY;
+    r.cpu().d[1] = 4096;
+    r.cpu().d[2] = 2048;
+    CHECK_EQ(r.exec(exec_lvo::CreatePool), ExitReason::Halt);
+    const u32 pool = r.cpu().d[0];
+    CHECK(pool != 0);
+    r.cpu().a[0] = pool;
+    r.cpu().d[0] = kTooMuch;
+    CHECK_EQ(r.exec(exec_lvo::AllocPooled), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(r.get32(kHandlerDataA + 16), 1u);
+
+    // A list of one entry that cannot be had.
+    constexpr u32 kEntryList = kData + 0x400;
+    clear_guest(r, kEntryList, ML_ME + ME_SIZE);
+    r.put16(kEntryList + ML_NUMENTRIES, 1);
+    r.put32(kEntryList + ML_ME, MEMF_PUBLIC);
+    r.put32(kEntryList + ML_ME + ME_LENGTH, kTooMuch);
+    r.cpu().a[0] = kEntryList;
+    CHECK_EQ(r.exec(exec_lvo::AllocEntry), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], MEMF_PUBLIC | 0x80000000u);
+    CHECK_EQ(r.get32(kHandlerDataA + 16), 2u);
+}
+
 void low_memory_handlers_run_by_priority() {
     Rig r;
     // Numbers its call in the shared counter and keeps the number at +4.
@@ -10743,6 +10773,7 @@ int main() {
     find_resident_finds_exec_and_the_native_libraries();
     find_resident_follows_links_and_bounds_its_walk();
     mem_handlers_are_added_and_taken_off();
+    pools_and_entry_lists_run_the_low_memory_handlers();
     low_memory_handlers_see_the_request_that_failed();
     a_low_memory_handler_that_frees_memory_lets_the_allocation_succeed();
     low_memory_handlers_run_by_priority();
