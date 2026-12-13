@@ -291,7 +291,8 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-warm \
-        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bsdsocket check-vram check-workbench \
+        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 \
+        check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
@@ -1603,6 +1604,69 @@ check-cpu020: image $(TEST_DISK)
 	        "m68k: processor 68020" "m68k: C:cpu020test returned 0" || exit 1; \
 	done
 
+# The monitor's Hardware tab picks what the machine starts with next. A
+# first boot has a 68020 and the ECS chips, as before, and chiptest finds
+# them. Then the tab picks a 68000 and the OCS chips, a 68020 and the AGA
+# chips, and Auto and Hombre's chips, R restarts Hombre each time, and
+# chiptest finds what was picked; Hombre's chips are AGA's to programs.
+HARDWARE_PICK = --keys "f12 4 $(1) 1 r y" --timeout 120 \
+    --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
+    --hmp-after "shell: ready" "$(call PS2_TYPE,c h i p t e s t spc $(2) ret)" \
+    --absent "panic:" --after "warm: restart"
+check-hardware: image $(WARM_IMAGE) $(TEST_DISK)
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
+	    --keys "c h i p t e s t spc e 2 ret" --absent "panic:" \
+	    "hardware: Auto, ECS, default" "m68k: processor 68020" "m68k: chip set ECS" \
+	    "m68k: C:chiptest returned 0"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	    --disk $(TEST_DISK) $(call HARDWARE_PICK,right up,o 0) \
+	    "hardware: 68000, OCS, carried over the restart" \
+	    "m68k: processor 68000, as chosen" "m68k: chip set OCS" \
+	    "m68k: C:chiptest returned 0"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	    --disk $(TEST_DISK) $(call HARDWARE_PICK,right right down,a 2) \
+	    "hardware: 68020, AGA, carried over the restart" \
+	    "m68k: processor 68020, as chosen" "m68k: chip set AGA" \
+	    "m68k: C:chiptest returned 0"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	    --disk $(TEST_DISK) $(call HARDWARE_PICK,down down,a 2) \
+	    "hardware: Auto, Hombre, carried over the restart" \
+	    "m68k: processor 68020" "m68k: chip set Hombre" \
+	    "m68k: C:chiptest returned 0"
+
+# Shows what SysInfo says of the machine for each choice of the Hardware
+# tab: Auto, a 68000 and a 68020, and each chip set. SYSINFO_HDF names a
+# hardfile with SysInfo/SysInfo on it. A copy of it is attached as DH0: and
+# removed at the end; the file itself is only read. SysInfo runs from the
+# Shell, and the screen is dumped to $(BUILD)/sysinfo-<cpu>-<chips>.ppm
+# for a person to read. No other check runs this one.
+SYSINFO_COPY  := $(BUILD)/sysinfo-hdf.img
+SYSINFO_RUN    = $(call PS2_TYPE,d h 0 shift-dot s y s i n f o shift-7 s y s i n f o ret);$(WAIT_4S);$(WAIT_4S);$(WAIT_4S);screendump $(abspath $(BUILD))/sysinfo-$(1).ppm;sendkey f12
+SYSINFO_PICKS := "right up:68000-ocs:OCS" "right right down:68020-aga:AGA" \
+                 "down down:auto-hombre:Hombre" "right:68000-ecs:ECS"
+ifdef SYSINFO_HDF
+check-sysinfo: image $(WARM_IMAGE) $(TEST_DISK)
+	cp $(SYSINFO_HDF) $(SYSINFO_COPY)
+	status=0; \
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) --hdf $(SYSINFO_COPY) \
+	    --timeout 120 --hmp-after "shell: ready" "$(call SYSINFO_RUN,auto-ecs)" \
+	    --absent "panic:" "m68k: chip set ECS" "monitor: open" || status=1; \
+	for pick in $(SYSINFO_PICKS); do \
+	    keys=$${pick%%:*}; rest=$${pick#*:}; name=$${rest%%:*}; chips=$${rest#*:}; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --disk $(TEST_DISK) --hdf $(SYSINFO_COPY) --timeout 180 \
+	        --keys "f12 4 $$keys 1 r y" \
+	        --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
+	        --hmp-after "shell: ready" "$(call SYSINFO_RUN,$$name)" \
+	        --absent "panic:" --after "warm: restart" "m68k: chip set $$chips" \
+	        "monitor: open" || status=1; \
+	done; \
+	rm -f $(SYSINFO_COPY); exit $$status
+else
+check-sysinfo:
+	@echo "set SYSINFO_HDF=<a hardfile with SysInfo/SysInfo on it>" >&2; exit 1
+endif
+
 # Runs sockettest on one and four processors: without a card, over the
 # loopback interface, and with a card, with an echo peer on QEMU's user
 # network.
@@ -2529,7 +2593,7 @@ M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
-                 spritetest cpu020test sockettest screentest ciatest holetest
+                 spritetest cpu020test sockettest screentest ciatest holetest chiptest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool

@@ -49,6 +49,7 @@ namespace graphics_detail {
 // words after the end are the blank sprite.
 inline constexpr u32 gb_TextFonts = 140;
 inline constexpr u32 gb_DefaultFont = 154;
+inline constexpr u32 gb_ChipRevBits0 = 236;
 // What GfxBase says of the video standard: its DisplayFlags, the size of a
 // normal display in lines and hires pixels, and a line's length in
 // microseconds times 256.
@@ -524,9 +525,9 @@ struct GraphicsNatives {
 
     static u32 monitor_spec(Graphics& g, Bus& b, u32 monitor);
 
-    // SetChipRev(want D0): the machine has the whole chip set, whatever
-    // is asked for: the AGA bits with the ECS ones.
-    static void set_chip_rev(void*, Machine& m) { native::set_result(m, 0xF); }
+    // SetChipRev(want D0): the chips GfxBase's ChipRevBits0 says the
+    // machine has; there is nothing more to turn on.
+    static void set_chip_rev(void* ctx, Machine& m);
 
     static void video_control(void*, Machine& m);
 

@@ -25,6 +25,7 @@
 #include "libs/display_modes.hpp"
 #include "check.hpp"
 
+#include <initializer_list>
 #include <cstring>
 
 using namespace hombre;
@@ -159,6 +160,66 @@ void depth_picks_the_format() {
     configure_hombre(0, 0, 0);
 }
 
+// Limits the Amiga modes for one test, and lifts the limit after it.
+struct LimitFor {
+    explicit LimitFor(ChipLimit limit) { set_chip_limit(limit); }
+    ~LimitFor() { set_chip_limit(ChipLimit::Aa); }
+};
+
+void the_chip_limit_holds_the_amiga_modes_only() {
+    configure_hombre(1280, 800, 512 * kMiB);
+    CHECK(count() > kAmigaModes);
+    const Mode& hombre = at(kAmigaModes);
+    struct Row {
+        u32 id;
+        u32 ocs;
+        u32 ecs;
+        u32 aa;
+    };
+    const Row rows[] = {
+        {kLores, 5, 5, 8},
+        {kLoresLace, 5, 5, 8},
+        {kHires, 4, 4, 8},
+        {kHiresLace, 4, 4, 8},
+        {kSuper, 0, 2, 8},
+        {kSuperLace, 0, 2, 8},
+        {kHam, 6, 6, 8},
+        {kHamLace, 6, 6, 8},
+        {kHiresHam, 0, 0, 8},
+        {kSuperHam, 0, 0, 8},
+        {kExtraHalfBrite, 6, 6, 6},
+        {kHiresEhb, 0, 0, 6},
+        {kSuperEhb, 0, 0, 6},
+        {kPalMonitorId | kLores, 5, 5, 8},
+        {kPalMonitorId | kSuper, 0, 2, 8},
+        {kNtscMonitorId | kHiresHam, 0, 0, 8},
+    };
+    for (const ChipLimit limit : {ChipLimit::Ocs, ChipLimit::Ecs, ChipLimit::Aa}) {
+        const LimitFor held(limit);
+        for (const Row& row : rows) {
+            const Mode* mode = find(row.id);
+            CHECK(mode != nullptr);
+            if (mode == nullptr) {
+                continue;
+            }
+            const u32 wanted = limit == ChipLimit::Ocs   ? row.ocs
+                               : limit == ChipLimit::Ecs ? row.ecs
+                                                         : row.aa;
+            CHECK_EQ(depth_limit(*mode), wanted);
+            CHECK(available(*mode) == (wanted != 0));
+        }
+        CHECK_EQ(depth_limit(hombre), static_cast<u32>(hombre.max_depth));
+        CHECK_EQ(property_flags(hombre), hombre.flags);
+    }
+    {
+        const LimitFor held(ChipLimit::Ecs);
+        CHECK_EQ(property_flags(*find(kHiresLace)), kIsWb | kIsLace);
+        CHECK_EQ(property_flags(*find(kPalMonitorId | kLores)), kIsWb | kIsPal);
+    }
+    CHECK_EQ(property_flags(*find(kHiresLace)), kIsAa | kIsWb | kIsLace);
+    configure_hombre(0, 0, 0);
+}
+
 }
 
 // The listed HOMBRE mode of width by height.
@@ -201,5 +262,6 @@ int main() {
     large_modes_dropped_when_fast_is_small();
     depth_picks_the_format();
     listed_names_carry_the_aspect_ratio();
+    the_chip_limit_holds_the_amiga_modes_only();
     return check::finish("test_display_modes");
 }

@@ -161,7 +161,7 @@ const MonitorPart* find_kind(const MonitorView& view, MonitorPartKind kind) {
     return nullptr;
 }
 
-void the_monitor_opens_on_the_first_tab_with_three_tabs() {
+void the_monitor_opens_on_the_first_tab_with_four_tabs() {
     Rig rig;
     rig.layout();
     CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
@@ -169,24 +169,30 @@ void the_monitor_opens_on_the_first_tab_with_three_tabs() {
     const MonitorPart* first = rig.tab_part(0);
     const MonitorPart* second = rig.tab_part(1);
     const MonitorPart* third = rig.tab_part(2);
-    CHECK(first != nullptr && second != nullptr && third != nullptr);
+    const MonitorPart* fourth = rig.tab_part(3);
+    CHECK(first != nullptr && second != nullptr && third != nullptr && fourth != nullptr);
     CHECK(first->kind == MonitorPartKind::Tab);
     CHECK(second->kind == MonitorPartKind::Tab);
     CHECK(third->kind == MonitorPartKind::Tab);
-    CHECK_EQ(first->box.x0, 343);
+    CHECK(fourth->kind == MonitorPartKind::Tab);
+    CHECK_EQ(first->box.x0, 259);
     CHECK_EQ(first->box.y0, 12);
-    CHECK_EQ(first->box.x1, 466);
+    CHECK_EQ(first->box.x1, 382);
     CHECK_EQ(first->box.y1, 24);
-    CHECK_EQ(second->box.x0, 467);
-    CHECK_EQ(second->box.x1, 550);
+    CHECK_EQ(second->box.x0, 383);
+    CHECK_EQ(second->box.x1, 466);
     CHECK_EQ(second->box.y1, 24);
-    CHECK_EQ(third->box.x0, 551);
-    CHECK_EQ(third->box.x1, 626);
+    CHECK_EQ(third->box.x0, 467);
+    CHECK_EQ(third->box.x1, 542);
     CHECK_EQ(third->box.y1, 24);
+    CHECK_EQ(fourth->box.x0, 543);
+    CHECK_EQ(fourth->box.x1, 626);
+    CHECK_EQ(fourth->box.y1, 24);
     CHECK(std::string(first->text) == "System Monitor");
     CHECK(std::string(second->text) == "Settings");
     CHECK(std::string(third->text) == "Network");
-    CHECK(first->selected && !second->selected && !third->selected);
+    CHECK(std::string(fourth->text) == "Hardware");
+    CHECK(first->selected && !second->selected && !third->selected && !fourth->selected);
 
     rig.open_settings();
     CHECK(rig.ui.tab() == MonitorUi::Tab::Settings);
@@ -898,22 +904,22 @@ struct FrameGolden {
 };
 
 const FrameGolden kFrameGoldens[] = {
-    {"hombre", "monitor", false, 0x44fa9569, 0x4c368531},
-    {"hombre", "monitor", true, 0x44fa9569, 0x8e2e4287},
-    {"hombre", "settings", false, 0xcc335ce6, 0x4c368531},
-    {"hombre", "settings", true, 0xcd7a80ba, 0x8e2e4287},
-    {"workbench31", "monitor", false, 0x3ad879ff, 0x90b1a545},
-    {"workbench31", "monitor", true, 0x3ad879ff, 0xc6758e5d},
-    {"workbench31", "settings", false, 0x004eaeba, 0x90b1a545},
-    {"workbench31", "settings", true, 0x13a4af54, 0xc6758e5d},
-    {"os4", "monitor", false, 0x89b25814, 0xec87ba04},
-    {"os4", "monitor", true, 0x8c89bed6, 0xc20b1940},
-    {"os4", "settings", false, 0x101d50f8, 0xec87ba04},
-    {"os4", "settings", true, 0xe2ba6503, 0xc20b1940},
-    {"elementary", "monitor", false, 0xf24f48bc, 0xaa7e9c3c},
-    {"elementary", "monitor", true, 0xa5dee531, 0x64784d7e},
-    {"elementary", "settings", false, 0x9c0733df, 0xaa7e9c3c},
-    {"elementary", "settings", true, 0xa7b4611e, 0x64784d7e},
+    {"hombre", "monitor", false, 0x19bf3eb3, 0x4c368531},
+    {"hombre", "monitor", true, 0x19bf3eb3, 0x8e2e4287},
+    {"hombre", "settings", false, 0xfaf4df60, 0x4c368531},
+    {"hombre", "settings", true, 0xe2c0b134, 0x8e2e4287},
+    {"workbench31", "monitor", false, 0xc3b17d5d, 0x90b1a545},
+    {"workbench31", "monitor", true, 0xc3b17d5d, 0xc6758e5d},
+    {"workbench31", "settings", false, 0x83cb7ac0, 0x90b1a545},
+    {"workbench31", "settings", true, 0xe98aba06, 0xc6758e5d},
+    {"os4", "monitor", false, 0xea091ab0, 0xec87ba04},
+    {"os4", "monitor", true, 0x7f7a62ab, 0xc20b1940},
+    {"os4", "settings", false, 0xa0f72570, 0xec87ba04},
+    {"os4", "settings", true, 0x83040996, 0xc20b1940},
+    {"elementary", "monitor", false, 0xe068ac72, 0xaa7e9c3c},
+    {"elementary", "monitor", true, 0xdd0b9c3f, 0x64784d7e},
+    {"elementary", "settings", false, 0xeed586a5, 0xaa7e9c3c},
+    {"elementary", "settings", true, 0xf08a58b4, 0x64784d7e},
 };
 
 // The page buttons and their number are all that more themes add to a
@@ -977,7 +983,7 @@ void the_monitor_frames_of_every_shipped_theme_keep_their_pixels_and_palettes() 
 }
 
 int main() {
-    the_monitor_opens_on_the_first_tab_with_three_tabs();
+    the_monitor_opens_on_the_first_tab_with_four_tabs();
     t_and_T_pick_the_next_and_previous_theme();
     a_click_on_a_tab_opens_it();
     a_preview_picks_a_theme_and_a_drag_off_does_nothing();

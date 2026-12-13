@@ -266,6 +266,11 @@ u32 GraphicsNatives::monitor_of(u32 id) {
     return display_modes::kDefaultMonitorId;
 }
 
+void GraphicsNatives::set_chip_rev(void* ctx, Machine& m) {
+    Bus b(m);
+    native::set_result(m, b.r8(of(ctx).graphics_base() + gb_ChipRevBits0));
+}
+
 // FindDisplayInfo(ID D0): the handle of a known display mode, 0 for
 // any other.
 void GraphicsNatives::find_display_info(void*, Machine& m) {
@@ -274,15 +279,17 @@ void GraphicsNatives::find_display_info(void*, Machine& m) {
     native::set_result(m, index < display_modes::count() ? kHandleBase + index : 0);
 }
 
-// NextDisplayInfo(last ID D0): the display modes in turn, then
-// INVALID_ID for the end of the list.
+// NextDisplayInfo(last ID D0): the display modes the chips can show in
+// turn, then INVALID_ID for the end of the list.
 void GraphicsNatives::next_display_info(void*, Machine& m) {
     constexpr u32 kInvalidId = 0xFFFFFFFF;
     const u32 last = m.cpu.d[0];
     u32 next = kInvalidId;
     // The modes of one HOMBRE format are known but not listed.
     u32 index = last == kInvalidId ? 0 : display_modes::index_of(last) + 1;
-    while (index < display_modes::count() && !display_modes::at(index).listed) {
+    while (index < display_modes::count() &&
+           (!display_modes::at(index).listed ||
+            !display_modes::available(display_modes::at(index)))) {
         ++index;
     }
     if (index < display_modes::count()) {
@@ -345,24 +352,30 @@ void GraphicsNatives::get_display_info_data(void* ctx, Machine& m) {
         put16(at + 4, sized->width - 1);
         put16(at + 6, sized->height - 1);
     };
+    // The Amiga modes of an OCS or ECS machine have its 12-bit palette.
+    const bool chip_palette = display_modes::chip_limit() != display_modes::ChipLimit::Aa &&
+                              !display_modes::is_hombre(mode->id);
+    constexpr u32 kDiAvailNoChips = 1;
     if (tag == kDisp) {
         bytes = 56;
-        put16(16, 0);            // NotAvailable
-        put32(18, mode->flags);  // PropertyFlags
+        put16(16, display_modes::available(*mode) ? 0 : kDiAvailNoChips);  // NotAvailable
+        put32(18, display_modes::property_flags(*mode));                     // PropertyFlags
         put16(22, mode->res_x);  // Resolution: ticks a pixel across
         put16(24, mode->res_y);  // and down
         const u32 pixel_speed = mode->width == 1280 ? 18 : mode->width == 640 ? 35 : 70;
         put16(26, pixel_speed);  // PixelSpeed, ns
         put16(28, 1);            // NumStdSprites
-        put16(30, 0xFFFF);       // PaletteRange: 24-bit colour
+        put16(30, chip_palette ? 4096 : 0xFFFF);  // PaletteRange
         put16(32, 22);
         put16(34, 22);
-        data[40] = 8;  // RedBits
-        data[41] = 8;  // GreenBits
-        data[42] = 8;  // BlueBits
+        data[40] = chip_palette ? 4 : 8;  // RedBits
+        data[41] = chip_palette ? 4 : 8;  // GreenBits
+        data[42] = chip_palette ? 4 : 8;  // BlueBits
     } else if (tag == kDims) {
         bytes = 88;
-        put16(16, mode->max_depth);  // MaxDepth
+        // A mode the chips lack keeps its own depth; NotAvailable says so.
+        put16(16, display_modes::available(*mode) ? display_modes::depth_limit(*mode)
+                                                  : mode->max_depth);  // MaxDepth
         put16(18, 16);               // MinRasterWidth
         put16(20, 16);               // MinRasterHeight
         put16(22, 16368);            // MaxRasterWidth
@@ -470,16 +483,17 @@ void GraphicsNatives::best_mode_id(void* ctx, Machine& m) {
     bool best_fits = false;
     for (u32 i = 0; i < display_modes::count(); ++i) {
         const display_modes::Mode& mode = display_modes::at(i);
-        if (!mode.listed) {
+        if (!mode.listed || !display_modes::available(mode)) {
             continue;
         }
         if (!monitor_any && monitor_of(mode.id) != monitor) {
             continue;
         }
-        if ((mode.flags & must_have) != must_have || (mode.flags & must_not) != 0) {
+        const u32 flags = display_modes::property_flags(mode);
+        if ((flags & must_have) != must_have || (flags & must_not) != 0) {
             continue;
         }
-        if (mode.max_depth < depth) {
+        if (display_modes::depth_limit(mode) < depth) {
             continue;
         }
         const bool fits = mode.width >= desired_width && mode.height >= desired_height;
@@ -494,11 +508,15 @@ void GraphicsNatives::best_mode_id(void* ctx, Machine& m) {
     native::set_result(m, best != nullptr ? best->id : kInvalidId);
 }
 
-// ModeNotAvailable(modeID D0): 0 for a known mode, DI_AVAIL_NOMONITOR
-// for any other.
+// ModeNotAvailable(modeID D0): 0 for a mode the chips show,
+// DI_AVAIL_NOCHIPS for one they lack, DI_AVAIL_NOMONITOR for an unknown one.
 void GraphicsNatives::mode_not_available(void*, Machine& m) {
+    constexpr u32 kDiAvailNoChips = 1;
     constexpr u32 kDiAvailNoMonitor = 2;
-    native::set_result(m, display_modes::find(m.cpu.d[0]) != nullptr ? 0 : kDiAvailNoMonitor);
+    const display_modes::Mode* mode = display_modes::find(m.cpu.d[0]);
+    native::set_result(m, mode == nullptr                    ? kDiAvailNoMonitor
+                          : display_modes::available(*mode) ? 0
+                                                            : kDiAvailNoChips);
 }
 
 void Graphics::set_vp_mode_id(u32 vp, u32 id) {

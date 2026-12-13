@@ -51,6 +51,7 @@
 #include "../common/image/decode.hpp"
 #include "../common/libs/dos/dos.hpp"
 #include "../common/libs/exec/exec.hpp"
+#include "../common/machine_choice.hpp"
 #include "../common/monitor_prefs.hpp"
 #include "net.hpp"
 #include "../common/monitor_ui.hpp"
@@ -549,6 +550,25 @@ void log_master_volume(const char* from) {
     serial::write("sound: volume ");
     serial::write_dec(volume.level);
     serial::write(volume.muted ? "% muted, " : "%, ");
+    serial::write(from);
+    serial::write("\n");
+}
+
+// The processor and chip set the volume saved, if it holds a file that
+// names them.
+bool read_hardware_file(const AdfVolume& volume, monitor_prefs::Hardware& saved) {
+    u8 line[64]{};
+    u32 read = 0;
+    return read_prefs_file(volume, "Prefs/Env-Archive/Sys/hardware.prefs", line, read) &&
+           monitor_prefs::parse_hardware(reinterpret_cast<const char*>(line), read, saved);
+}
+
+void log_hardware(const monitor_prefs::Hardware& hardware, const char* from) {
+    serial::write("hardware: ");
+    serial::write(monitor_prefs::cpu_label(hardware.cpu));
+    serial::write(", ");
+    serial::write(monitor_prefs::chipset_label(hardware.chipset));
+    serial::write(", ");
     serial::write(from);
     serial::write("\n");
 }
@@ -1086,6 +1106,16 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     if (volume_carried) {
         set_master_volume(carried);
     }
+    // So is the processor and chip set choice a restart handed on.
+    u8 carried_cpu = 0;
+    u8 carried_chipset = 0;
+    bool carried_unsaved = false;
+    const bool hardware_carried =
+        warm_hardware(info.warm_flags, carried_cpu, carried_chipset, carried_unsaved);
+    if (hardware_carried) {
+        g_machine_choice.carry(monitor_prefs::hardware_from_codes(carried_cpu, carried_chipset),
+                               carried_unsaved);
+    }
     // The keyboard and the audio controller come up before the disks are
     // looked at: a boot that ends at the sad disk can still show the log,
     // and the hardware report has the codecs to describe.
@@ -1342,6 +1372,17 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     } else {
         log_master_volume("default");
     }
+    monitor_prefs::Hardware saved_hardware;
+    if (hardware_carried) {
+        log_hardware(g_machine_choice.chosen(), "carried over the restart");
+    } else if (find_prefs([&](const AdfVolume& volume) {
+                   return read_hardware_file(volume, saved_hardware);
+               })) {
+        g_machine_choice.set_saved(saved_hardware);
+        log_hardware(g_machine_choice.chosen(), "saved");
+    } else {
+        log_hardware(g_machine_choice.chosen(), "default");
+    }
     if (!df0 && boot_block && !hard_boot_wins) {
         boot_boot_block(info, phys_pages, mmio, drives, present);
     }
@@ -1372,6 +1413,11 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         if (!diskless && !volume_carried && read_volume_file(drive_volumes[0], saved)) {
             set_master_volume(saved);
             log_master_volume("saved");
+        }
+        if (!diskless && !hardware_carried && !g_machine_choice.picked() &&
+            read_hardware_file(drive_volumes[0], saved_hardware)) {
+            g_machine_choice.set_saved(saved_hardware);
+            log_hardware(g_machine_choice.chosen(), "saved");
         }
         df0 = !diskless;
     }

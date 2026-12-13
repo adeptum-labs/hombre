@@ -585,6 +585,49 @@ void a_volume_not_given_is_left_alone() {
     CHECK(muted);
 }
 
+void a_restart_carries_the_hardware_choice() {
+    CHECK_EQ(warm_hardware_flags(1, 0, false), 0x10008u);
+    CHECK_EQ(warm_hardware_flags(2, 3, true), 0xE0018u);
+    for (u8 cpu = 0; cpu < 3; ++cpu) {
+        for (u8 chipset = 0; chipset < 4; ++chipset) {
+            for (const bool unsaved : {false, true}) {
+                BootInfo info{};
+                info.warm_flags = kWarmFlagRestarted | warm_volume_flags(70, true) |
+                                  warm_hardware_flags(cpu, chipset, unsaved);
+                u8 read_cpu = 9;
+                u8 read_chipset = 9;
+                bool read_unsaved = !unsaved;
+                CHECK(warm_hardware(info.warm_flags, read_cpu, read_chipset, read_unsaved));
+                CHECK_EQ(read_cpu, cpu);
+                CHECK_EQ(read_chipset, chipset);
+                CHECK(read_unsaved == unsaved);
+                u32 level = 0;
+                bool muted = false;
+                CHECK(warm_volume(info.warm_flags, level, muted));
+                CHECK_EQ(level, 70u);
+                CHECK(muted);
+            }
+        }
+    }
+}
+
+void a_hardware_choice_not_given_is_left_alone() {
+    BootInfo info{};
+    info.warm_flags = kWarmFlagRestarted | warm_hardware_flags(1, 0, true);
+    boot_info_no_restart(info);
+    u8 cpu = 7;
+    u8 chipset = 7;
+    bool unsaved = true;
+    CHECK(!warm_hardware(info.warm_flags, cpu, chipset, unsaved));
+    CHECK(!warm_hardware(kWarmFlagRestarted, cpu, chipset, unsaved));
+    CHECK(!warm_hardware(warm_hardware_flags(1, 0, false), cpu, chipset, unsaved));
+    CHECK(!warm_hardware(kWarmFlagRestarted | kWarmFlagHardware | 3u << kWarmCpuShift, cpu,
+                         chipset, unsaved));
+    CHECK_EQ(cpu, 7u);
+    CHECK_EQ(chipset, 7u);
+    CHECK(unsaved);
+}
+
 }
 
 int main() {
@@ -609,5 +652,7 @@ int main() {
     no_restart_fields_are_empty();
     a_restart_carries_the_volume();
     a_volume_not_given_is_left_alone();
+    a_restart_carries_the_hardware_choice();
+    a_hardware_choice_not_given_is_left_alone();
     return check::finish("test_warm_boot");
 }

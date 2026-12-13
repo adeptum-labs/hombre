@@ -243,7 +243,7 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
     }
     // The beam: VPOSR, its bytes, VHPOSR, its bytes, and the long at VPOSR.
     const u32 lines = timing_of(video.standard).lines_per_frame;
-    const u32 agnus = static_cast<u32>(timing_of(video.standard).agnus_id) << 8;
+    const u32 agnus = static_cast<u32>(custom_.agnus_id(video.standard)) << 8;
     const auto vposr_at = [agnus](u32 line, u32) {
         return u32{CustomChips::kLongFrame} | agnus | ((line >> 8) & 1u);
     };

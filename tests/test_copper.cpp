@@ -221,6 +221,26 @@ void protected_registers_stop_the_copper() {
     CHECK_EQ(r.at(0, kVisible), kRed);
 }
 
+// An OCS copper never writes below the blitter's registers, danger bit or
+// not; an ECS one may with the bit set.
+void the_ocs_copper_keeps_out_of_the_lowest_registers() {
+    Rig r;
+    r.chips.set_chipset(Chipset::Ocs);
+    r.chips.write_word(CustomChips::COPCON, CustomChips::kCopperDanger);
+    r.put(kList, {0x0020, 0x0000, 0x0180, kRed, 0xFFFF, 0xFFFE});
+    r.run();
+    CHECK_EQ(r.at(0, kVisible), 0u);
+    r.put(kList, {0x0040, 0x09F0, 0x0180, kRed, 0xFFFF, 0xFFFE});
+    r.run();
+    CHECK_EQ(r.at(0, kVisible), kRed);
+
+    Rig ecs;
+    ecs.chips.write_word(CustomChips::COPCON, CustomChips::kCopperDanger);
+    ecs.put(kList, {0x0020, 0x0000, 0x0180, kRed, 0xFFFF, 0xFFFE});
+    ecs.run();
+    CHECK_EQ(ecs.at(0, kVisible), kRed);
+}
+
 // A MOVE that turns copper DMA off ends the copper for the frame.
 void turning_copper_dma_off_stops_it() {
     Rig r;
@@ -1312,6 +1332,7 @@ int main() {
     an_endless_list_ends_with_the_frame();
     copper_writes_display_registers_with_their_masks();
     protected_registers_stop_the_copper();
+    the_ocs_copper_keeps_out_of_the_lowest_registers();
     turning_copper_dma_off_stops_it();
     fetches_outside_chip_memory_stop_the_copper();
     a_window_row_shows_the_line_colours();

@@ -53,7 +53,7 @@ constexpr u32 kDiskBytes = 901120;
 struct Rig {
     FakeClock clock;
     VideoTiming timing{};
-    AmigaHardware hardware;
+    AmigaHardware hardware{};
     std::vector<u8> memory = std::vector<u8>(0x10000);
 
     explicit Rig(VideoStandard standard = VideoStandard::Pal) {
@@ -111,6 +111,24 @@ void vposr_holds_id_long_frame_and_v8() {
 
     r.clock.now = 300 * kLineUs;
     CHECK_EQ(r.hardware.read(0xDFF004, 2) & 1u, 1u);
+}
+
+// The beam reads and DENISEID name the chips the machine was set up with,
+// read at once or waited on.
+void the_chip_reads_follow_the_chip_set() {
+    Rig r;
+    r.clock.now = 300 * kLineUs + 32;
+    const auto ecs_agnus = [](u32 v) { return (v & 0x7F00u) == 0x2000u; };
+    r.hardware.custom().set_chipset(Chipset::Ocs);
+    CHECK_EQ(r.hardware.read(0xDFF004, 2), 0x8001u);
+    CHECK_EQ(r.hardware.read(0xDFF004, 4) >> 16, 0x8001u);
+    CHECK_EQ(r.hardware.read(0xDFF07C, 2), 0xFFFFu);
+    CHECK_EQ(r.hardware.read(0xDFF07D, 1), 0xFFu);
+    CHECK_EQ(r.hardware.steady_while(0xDFF004, 2, ecs_agnus), 0u);
+    r.hardware.custom().set_chipset(Chipset::Aga);
+    CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA301u);
+    CHECK_EQ(r.hardware.read(0xDFF07C, 2), 0x00F8u);
+    CHECK_EQ(r.hardware.steady_while(0xDFF004, 2, ecs_agnus), 0u);
 }
 
 void long_beam_read_is_consistent_and_samples_once() {
@@ -1229,6 +1247,7 @@ int main() {
     display_registers_store_with_their_masks();
     beam_reads_follow_the_clock();
     vposr_holds_id_long_frame_and_v8();
+    the_chip_reads_follow_the_chip_set();
     long_beam_read_is_consistent_and_samples_once();
     deniseid_is_fc();
     set_clear_registers_and_masks();

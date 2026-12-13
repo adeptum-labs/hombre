@@ -1,0 +1,191 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "hardware/chipset.hpp"
+#include "libs/display_modes.hpp"
+#include "monitor_prefs.hpp"
+#include "monitor_snapshot.hpp"
+#include "types.hpp"
+
+// The processor and chip set the machine starts with: chosen on the
+// monitor's Hardware tab, read from the prefs file at boot or handed on by a
+// restart. A session reads it once, as it starts, and keeps what it found;
+// a choice made later is for the next start.
+//
+// The monitor picks from its interrupt, so every field is written and read
+// with atomic operations and nothing here takes a lock.
+
+namespace hombre {
+
+class MachineChoice {
+public:
+    struct Running {
+        monitor_prefs::CpuChoice cpu = monitor_prefs::CpuChoice::M68020;
+        bool automatic = false;
+        monitor_prefs::ChipsetChoice chipset = monitor_prefs::ChipsetChoice::Ecs;
+    };
+
+    // The choice the next start takes.
+    monitor_prefs::Hardware chosen() const {
+        const u8 code = __atomic_load_n(&chosen_, __ATOMIC_ACQUIRE);
+        return monitor_prefs::hardware_from_codes(code & 0xF, code >> 4);
+    }
+
+    // True, with the choice, once one was read, handed on or picked: a
+    // restart hands it on.
+    bool owned(monitor_prefs::Hardware& out) const {
+        if (!__atomic_load_n(&owned_, __ATOMIC_ACQUIRE)) {
+            return false;
+        }
+        out = chosen();
+        return true;
+    }
+
+    // The choice the prefs file holds; a pick made meanwhile stays.
+    void set_saved(const monitor_prefs::Hardware& hardware) {
+        if (picked()) {
+            return;
+        }
+        store(hardware);
+    }
+
+    // The choice a restart handed on, unsaved when the kernel before had
+    // not saved it.
+    void carry(const monitor_prefs::Hardware& hardware, bool unsaved) {
+        store(hardware);
+        __atomic_store_n(&unsaved_, unsaved, __ATOMIC_RELEASE);
+    }
+
+    // The monitor's pick, from its interrupt: kept and to be saved.
+    void pick(u8 cpu, u8 chipset) {
+        store(monitor_prefs::hardware_from_codes(cpu, chipset));
+        __atomic_store_n(&picked_, true, __ATOMIC_RELAXED);
+        __atomic_store_n(&unsaved_, true, __ATOMIC_RELEASE);
+    }
+
+    bool picked() const { return __atomic_load_n(&picked_, __ATOMIC_ACQUIRE); }
+
+    bool unsaved() const { return __atomic_load_n(&unsaved_, __ATOMIC_ACQUIRE); }
+
+    // Clears the unsaved mark before the save reads the choice, so that a
+    // pick made after it is saved again; true when it was set.
+    bool take_unsaved() { return __atomic_exchange_n(&unsaved_, false, __ATOMIC_ACQ_REL); }
+
+    void count_failure() { __atomic_add_fetch(&failures_, 1, __ATOMIC_RELAXED); }
+    u32 failures() const { return __atomic_load_n(&failures_, __ATOMIC_RELAXED); }
+
+    // What the session that started has: the processor Auto resolved to.
+    void set_running(monitor_prefs::CpuChoice cpu, bool automatic,
+                     monitor_prefs::ChipsetChoice chipset) {
+        __atomic_store_n(&running_, encode({cpu, chipset}), __ATOMIC_RELAXED);
+        __atomic_store_n(&running_auto_, automatic, __ATOMIC_RELAXED);
+        __atomic_store_n(&running_known_, true, __ATOMIC_RELEASE);
+    }
+
+    bool running(Running& out) const {
+        if (!__atomic_load_n(&running_known_, __ATOMIC_ACQUIRE)) {
+            return false;
+        }
+        const u8 code = __atomic_load_n(&running_, __ATOMIC_RELAXED);
+        const monitor_prefs::Hardware hardware =
+            monitor_prefs::hardware_from_codes(code & 0xF, code >> 4);
+        out = Running{hardware.cpu, __atomic_load_n(&running_auto_, __ATOMIC_RELAXED),
+                      hardware.chipset};
+        return true;
+    }
+
+private:
+    static constexpr u8 encode(const monitor_prefs::Hardware& hardware) {
+        return static_cast<u8>(static_cast<u32>(hardware.cpu) |
+                               static_cast<u32>(hardware.chipset) << 4);
+    }
+
+    void store(const monitor_prefs::Hardware& hardware) {
+        __atomic_store_n(&chosen_, encode(hardware), __ATOMIC_RELEASE);
+        __atomic_store_n(&owned_, true, __ATOMIC_RELEASE);
+    }
+
+    // The processor's code in bits 0 to 3, the chip set's in 4 to 7.
+    u8 chosen_ = encode({});
+    bool owned_ = false;
+    bool picked_ = false;
+    bool unsaved_ = false;
+    u8 running_ = encode({});
+    bool running_auto_ = false;
+    bool running_known_ = false;
+    u32 failures_ = 0;
+};
+
+inline constinit MachineChoice g_machine_choice{};
+
+// The processor a session gets: Auto gives a boot block the A500's 68000 it
+// was written for, and AmigaDOS a 68020.
+constexpr monitor_prefs::CpuChoice resolve_cpu(monitor_prefs::CpuChoice choice,
+                                               bool boot_block) {
+    if (choice != monitor_prefs::CpuChoice::Auto) {
+        return choice;
+    }
+    return boot_block ? monitor_prefs::CpuChoice::M68000 : monitor_prefs::CpuChoice::M68020;
+}
+
+// The chips programs find: Hombre's chip set is AGA's to them.
+constexpr Chipset hardware_chipset(monitor_prefs::ChipsetChoice choice) {
+    switch (choice) {
+    case monitor_prefs::ChipsetChoice::Ocs:
+        return Chipset::Ocs;
+    case monitor_prefs::ChipsetChoice::Aga:
+    case monitor_prefs::ChipsetChoice::Hombre:
+        return Chipset::Aga;
+    default:
+        return Chipset::Ecs;
+    }
+}
+
+constexpr display_modes::ChipLimit chip_limit_of(monitor_prefs::ChipsetChoice choice) {
+    switch (choice) {
+    case monitor_prefs::ChipsetChoice::Ocs:
+        return display_modes::ChipLimit::Ocs;
+    case monitor_prefs::ChipsetChoice::Aga:
+    case monitor_prefs::ChipsetChoice::Hombre:
+        return display_modes::ChipLimit::Aa;
+    default:
+        return display_modes::ChipLimit::Ecs;
+    }
+}
+
+// What the monitor's Hardware tab shows.
+inline void describe(const MachineChoice& choice, MonitorSnapshot& out) {
+    const monitor_prefs::Hardware chosen = choice.chosen();
+    out.cpu_choice = static_cast<u8>(chosen.cpu);
+    out.chipset_choice = static_cast<u8>(chosen.chipset);
+    MachineChoice::Running running;
+    out.hardware_started = choice.running(running);
+    out.running_cpu = static_cast<u8>(running.cpu);
+    out.running_auto = running.automatic;
+    out.running_chipset = static_cast<u8>(running.chipset);
+    out.hardware_failures = choice.failures();
+}
+
+}

@@ -440,7 +440,7 @@ u64 zero_clock(void*) {
 void a_loop_over_clxdat_is_never_steady() {
     VideoTiming timing{};
     timing.init(zero_clock, nullptr, VideoStandard::Pal);
-    AmigaHardware hardware;
+    AmigaHardware hardware{};
     hardware.init(timing, zero_clock, nullptr);
     hardware.custom().add_collisions(0x0002);
     const auto no_collision = [](u32 v) { return (v & 0x0002) == 0; };

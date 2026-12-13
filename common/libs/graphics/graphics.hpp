@@ -321,6 +321,10 @@ public:
     // from exec's memory, as before.
     // helper: sets Hombre up
     void set_video_memory(const gfx::VideoMemory& memory) { video_memory_ = memory; }
+    // The chips GfxBase's ChipRevBits0 says the machine has, GFXF_ bits:
+    // 0 for OCS, 3 for ECS, 0xF for AGA. Set before init or after it.
+    // helper: sets Hombre up
+    void set_chip_rev_bits(u8 bits);
     // The cleared pixels of bytes from the video memory window, or 0 when
     // there is no window or no room in it, which is logged once.
     // helper: video memory
@@ -339,6 +343,7 @@ private:
     Exec* exec_ = nullptr;
     DisplayState* display_ = nullptr;
     u32 base_ = 0;
+    u8 chip_rev_bits_ = 0xF;
     u32 copinit_ = 0;
     u32 topaz_ = 0;
     u32 topaz_name_ = 0;

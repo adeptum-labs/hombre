@@ -98,7 +98,7 @@ void a_held_level_passes_unchanged() {
 // The LED bit of CIA-A port A, low, switches the filter in, as after a
 // reset; high, out.
 void the_led_bit_switches_the_filter() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
     Paula& paula = chips.paula();
     PaulaMixer mixer;

@@ -51,7 +51,7 @@ constexpr u32 kRounds = 40;
 
 u8 chip[kChipBytes];
 u32 video[kScreenWidth * kScreenHeight];
-CustomChips chips;
+CustomChips chips{};
 CopperFrame frames[kFrames];
 WindowTracker tracker;
 AmigaDisplay display;

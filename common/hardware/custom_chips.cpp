@@ -207,7 +207,7 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
                                          ? kBlitterBusy
                                          : 0));
         case VPOSR: {
-            const u16 id = static_cast<u16>(timing_of(video.standard).agnus_id << 8);
+            const u16 id = static_cast<u16>(agnus_id(video.standard) << 8);
             return static_cast<u16>(kLongFrame | id | ((video.line >> 8) & 1u));
         }
         case VHPOSR:
@@ -239,7 +239,7 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
             return value;
         }
         case DENISEID:
-            return ChipsetIdentity::kDeniseId;
+            return denise_id_of(chipset());
         default:
             return 0;
     }
@@ -327,7 +327,9 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             ddfstop_.store(value & kFetchMask);
             break;
         case BPLCON0:
-            bplcon0_.store(value);
+            bplcon0_.store(chipset() == Chipset::Ocs
+                               ? static_cast<u16>(value & kOcsBplcon0Mask)
+                               : value);
             break;
         case BPLCON1:
             bplcon1_.store(value & kBplcon1Mask);
@@ -351,7 +353,10 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             clxcon_.store(value);
             break;
         case BEAMCON0:
-            beamcon0_.store(value & kBeamconMask);
+            // An original Agnus has no BEAMCON0: the write goes nowhere.
+            if (has_beamcon0()) {
+                beamcon0_.store(value & kBeamconMask);
+            }
             break;
         default:
             if (reg >= BLTCON0 && reg <= BLTADAT) {

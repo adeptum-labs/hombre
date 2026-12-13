@@ -3523,13 +3523,126 @@ void text_blends_on_a_five_to_seven_plane_palette() {
     }
 }
 
-// SetChipRev reports the chips the machine has, the full set.
-void set_chip_rev_reports_the_full_set() {
+// SetChipRev reports AGA's chips unless the machine was set up with others.
+void set_chip_rev_reports_aga_by_default() {
     GfxRig r;
     r.cpu().d[0] = 0xFFFFFFFF;  // SETCHIPREV_BEST
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::SetChipRev), 0xFu);
     r.cpu().d[0] = 0x3;  // SETCHIPREV_ECS
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::SetChipRev), 0xFu);
+}
+
+// Limits the Amiga modes for one test, and lifts the limit after it.
+struct ChipLimitFor {
+    explicit ChipLimitFor(display_modes::ChipLimit limit) {
+        display_modes::set_chip_limit(limit);
+    }
+    ~ChipLimitFor() { display_modes::set_chip_limit(display_modes::ChipLimit::Aa); }
+};
+
+// GfxBase ChipRevBits0 and SetChipRev say what the machine was set up with.
+void set_chip_rev_reports_the_chips_set() {
+    GfxRig r;
+    const u32 base = r.base(Base::Graphics);
+    CHECK_EQ(r.get8(base + 236), 0xFu);
+    r.graphics.set_chip_rev_bits(3);
+    CHECK_EQ(r.get8(base + 236), 3u);
+    r.cpu().d[0] = 0xFFFFFFFF;  // SETCHIPREV_BEST
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::SetChipRev), 3u);
+    r.graphics.set_chip_rev_bits(0);
+    r.cpu().d[0] = 0xFFFFFFFF;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::SetChipRev), 0u);
+}
+
+u32 listed_modes(GfxRig& r) {
+    u32 entries = 0;
+    u32 last = 0xFFFFFFFF;
+    for (;;) {
+        r.cpu().d[0] = last;
+        last = r.result(Base::Graphics, graphics_lvo::NextDisplayInfo);
+        if (last == 0xFFFFFFFF || entries > 60) {
+            return entries;
+        }
+        ++entries;
+    }
+}
+
+u32 next_mode(GfxRig& r, u32 id) {
+    r.cpu().d[0] = id;
+    return r.result(Base::Graphics, graphics_lvo::NextDisplayInfo);
+}
+
+// The record of a mode, by its ID.
+void display_record(GfxRig& r, u32 id, u32 tag, u32 bytes, u32 into) {
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = into;
+    r.cpu().d[0] = bytes;
+    r.cpu().d[1] = tag;
+    r.cpu().d[2] = id;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), bytes);
+}
+
+// ECS shows its own modes: no hires HAM or EHB, two planes of SuperHires,
+// its palette, and no DIPF_IS_AA.
+void the_ecs_chips_hold_the_display_database() {
+    display_modes::configure_hombre(0, 0, 0);
+    GfxRig r;
+    const ChipLimitFor held(display_modes::ChipLimit::Ecs);
+    constexpr u32 kInfo = kData + 0xE00;
+    constexpr u32 kTags = kData + 0x1000;
+    CHECK_EQ(listed_modes(r), 30u);
+    CHECK_EQ(next_mode(r, 0x8004), 0x8020u);
+    CHECK_EQ(next_mode(r, 0x0804), 0x0080u);
+
+    display_record(r, 0x19004, 0x80000000, 56, kInfo);
+    CHECK_EQ(r.get16(kInfo + 16), 0u);
+    CHECK_EQ(r.get32(kInfo + 18), 0x101u);
+    CHECK_EQ(r.get16(kInfo + 30), 4096u);
+    CHECK_EQ(r.get8(kInfo + 40), 4u);
+    CHECK_EQ(r.get8(kInfo + 42), 4u);
+    display_record(r, 0x8800, 0x80000000, 56, kInfo);
+    CHECK_EQ(r.get16(kInfo + 16), 1u);
+
+    display_record(r, 0x8004, 0x80001000, 88, kInfo);
+    CHECK_EQ(r.get16(kInfo + 16), 4u);
+    display_record(r, 0x0000, 0x80001000, 88, kInfo);
+    CHECK_EQ(r.get16(kInfo + 16), 5u);
+    display_record(r, 0x0080, 0x80001000, 88, kInfo);
+    CHECK_EQ(r.get16(kInfo + 16), 6u);
+    display_record(r, 0x8020, 0x80001000, 88, kInfo);
+    CHECK_EQ(r.get16(kInfo + 16), 2u);
+
+    r.cpu().d[0] = 0x8800;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::ModeNotAvailable), 1u);
+    r.cpu().d[0] = 0x8004;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::ModeNotAvailable), 0u);
+    r.cpu().d[0] = 0x31004;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::ModeNotAvailable), 2u);
+
+    r.tags(kTags, {{0x80000006, 640}, {0x80000007, 400}, {0x80000008, 8}, {TAG_DONE, 0}});
+    r.cpu().a[0] = kTags;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::BestModeIDA), 0xFFFFFFFFu);
+    r.tags(kTags, {{0x80000006, 640}, {0x80000007, 400}, {0x80000008, 4}, {TAG_DONE, 0}});
+    r.cpu().a[0] = kTags;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::BestModeIDA), 0x8004u);
+    r.tags(kTags, {{0x80000001, 0x8}, {0x80000009, 0x21000}, {0x80000006, 320},
+                   {0x80000007, 256}, {TAG_DONE, 0}});
+    r.cpu().a[0] = kTags;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::BestModeIDA), 0x21800u);
+}
+
+// OCS has no SuperHires.
+void the_ocs_chips_have_no_super_hires() {
+    display_modes::configure_hombre(0, 0, 0);
+    GfxRig r;
+    const ChipLimitFor held(display_modes::ChipLimit::Ocs);
+    constexpr u32 kInfo = kData + 0xE00;
+    CHECK_EQ(listed_modes(r), 24u);
+    CHECK_EQ(next_mode(r, 0x8004), 0x0800u);
+    display_record(r, 0x8020, 0x80000000, 56, kInfo);
+    CHECK_EQ(r.get16(kInfo + 16), 1u);
+    r.cpu().d[0] = 0x8020;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::ModeNotAvailable), 1u);
 }
 
 // VideoControl accepts every request and reads _GET tags back as unset.
@@ -4076,7 +4189,10 @@ void display_info_presents_hombre_modes() {
 int main() {
     monitors_open_and_close();
     video_control_accepts_requests();
-    set_chip_rev_reports_the_full_set();
+    set_chip_rev_reports_aga_by_default();
+    set_chip_rev_reports_the_chips_set();
+    the_ecs_chips_hold_the_display_database();
+    the_ocs_chips_have_no_super_hires();
     display_info_presents_ntsc();
     display_info_handle_wins_over_id();
     wait_tof_waits_for_the_next_frame();

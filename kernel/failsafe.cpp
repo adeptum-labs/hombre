@@ -25,6 +25,7 @@
 
 #include "../common/format.hpp"
 #include "../common/irq_ring.hpp"
+#include "../common/machine_choice.hpp"
 #include "../common/monitor_snapshot.hpp"
 #include "../common/serial.hpp"
 #include "apic.hpp"
@@ -348,11 +349,18 @@ void snapshot(MonitorSnapshot& out) {
     if (!part_off[kNetwork]) {
         net_snapshot(out.network);
     }
+    describe(g_machine_choice, out);
 }
 
 void tasks(MonitorSnapshot& out) {
     out.task_count = 0;
     out.tasks_total = 0;
+}
+
+// A choice that kept the system from running can be undone before R
+// restarts it.
+void pick_hardware(u8 cpu, u8 chipset) {
+    g_machine_choice.pick(cpu, chipset);
 }
 
 MonitorHost host() {
@@ -365,6 +373,7 @@ MonitorHost host() {
     host.polls = &polls;
     host.snapshot = &snapshot;
     host.tasks = &tasks;
+    host.hardware = &pick_hardware;
     return host;
 }
 

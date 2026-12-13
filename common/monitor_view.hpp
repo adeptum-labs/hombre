@@ -51,6 +51,9 @@ enum class MonitorPartKind : u8 {
     Field
 };
 
+// The tabs of the title bar: System Monitor, Settings, Network and Hardware.
+inline constexpr u32 kMonitorTabCount = 4;
+
 enum class MonitorAction : u8 {
     None,
     Close,
@@ -94,7 +97,11 @@ enum class MonitorAction : u8 {
     WifiCancel,
     WifiForget,
     WifiRescan,
-    DevLinkToggle
+    DevLinkToggle,
+    // The Hardware tab's buttons: index is the processor's or chip set's
+    // code.
+    HardwareCpu,
+    HardwareChipset
 };
 
 // The speaker icon beside the volume slider.

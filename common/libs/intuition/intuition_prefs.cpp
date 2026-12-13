@@ -312,6 +312,8 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     const u32 depth = surface.deep && wb_mode_.depth != 0 ? 8 : wb_mode_.depth;
     const u32 width = known && wb_mode_.width == kModeOwnSize ? mode->width : wb_mode_.width;
     const u32 height = known && wb_mode_.height == kModeOwnSize ? mode->height : wb_mode_.height;
+    // The Workbench is Hombre's own screen: the chips' limit on the Amiga
+    // modes does not hold it.
     if (!known || depth == 0 || depth > mode->max_depth || !fits_a_bitmap(width, height)) {
         LogLine().text("intuition: Workbench screen mode ").hex(wb_mode_.mode_id)
             .text(" not usable").send();

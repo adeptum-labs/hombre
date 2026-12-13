@@ -24,6 +24,7 @@
 #include "warm_boot.hpp"
 
 #include "../common/ap_trampoline.hpp"
+#include "../common/machine_choice.hpp"
 #include "../common/serial.hpp"
 #include "../common/warm_boot.hpp"
 #include "ahci.hpp"
@@ -358,6 +359,12 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
     monitor_prefs::Volume volume;
     if (chosen_master_volume(volume)) {
         next.warm_flags |= warm_volume_flags(volume.level, volume.muted);
+    }
+    monitor_prefs::Hardware hardware;
+    if (g_machine_choice.owned(hardware)) {
+        next.warm_flags |= warm_hardware_flags(static_cast<u8>(hardware.cpu),
+                                               static_cast<u8>(hardware.chipset),
+                                               g_machine_choice.unsaved());
     }
     for (u32 n = 0; n < kBootInfoDrives; ++n) {
         next.df_file[n] = next_files.df_file[n];

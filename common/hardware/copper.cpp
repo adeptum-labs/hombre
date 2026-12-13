@@ -48,6 +48,8 @@ constexpr u16 kBlitterFinishedDisable = 0x8000;
 // On an ECS Agnus the copper writes the registers below this one only with
 // COPCON's danger bit set.
 constexpr u32 kFirstFreeRegister = 0x080;
+// An original Agnus never lets the copper below the blitter's registers.
+constexpr u32 kFirstDangerRegister = 0x040;
 // The normal window, and the overscan one: from the first line bitplane DMA
 // fetches to the last a monitor shows, and from low resolution position
 // 0x58 to 0x1D8. A low resolution position is two colour clocks.
@@ -277,8 +279,13 @@ CopperBeam::Step CopperBeam::step() {
 }
 
 bool CopperBeam::move(u32 reg, u16 value) {
-    if (reg < kFirstFreeRegister && (chips_->copcon() & CustomChips::kCopperDanger) == 0) {
-        return false;
+    // Below 0x080 the copper needs COPCON's danger bit; an original Agnus
+    // never lets it below the blitter's registers (HRM ch. 2 p. 26).
+    if (reg < kFirstFreeRegister) {
+        const bool danger = (chips_->copcon() & CustomChips::kCopperDanger) != 0;
+        if (!danger || (reg < kFirstDangerRegister && chips_->chipset() == Chipset::Ocs)) {
+            return false;
+        }
     }
     if (reg == CustomChips::COPJMP1 || reg == CustomChips::COPJMP2) {
         pc_ = reg == CustomChips::COPJMP1 ? chips_->cop1lc() : chips_->cop2lc();

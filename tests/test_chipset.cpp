@@ -29,7 +29,7 @@ using namespace hombre;
 namespace {
 
 void denise_is_ecs() {
-    CHECK_EQ(static_cast<u32>(ChipsetIdentity::kDeniseId), 0xFCu);
+    CHECK_EQ(static_cast<u32>(denise_id_of(Chipset::Ecs)), 0xFCu);
 }
 
 void pal_lines_are_all_227_clocks() {

@@ -29,7 +29,8 @@
 // colour clock: a PAL line is 227 colour clocks and a frame 313 lines; NTSC
 // lines alternate between 228 and 227 colour clocks and a frame is 263
 // lines. Every frame is a long one. The E clock runs at a fifth of the
-// colour clock.
+// colour clock. The chips answer as OCS, ECS or AGA, as the machine was set
+// up (CustomChips::set_chipset).
 
 namespace hombre {
 
@@ -61,9 +62,61 @@ constexpr u32 eclock_hz(VideoStandard standard) {
     return timing_of(standard).colour_clock_hz / 5;
 }
 
-struct ChipsetIdentity {
-    static constexpr u16 kDeniseId = 0xFC;
+// The chip sets the machine can have. ECS is 0, so that chips held in
+// zeroed memory start as the ECS ones the machine always had.
+enum class Chipset : u8 {
+    Ecs = 0,
+    Ocs = 1,
+    Aga = 2,
 };
+
+// The Agnus or Alice in VPOSR bits 14 to 8 (HRM App. C p. 299; AGA
+// specification, VPOSR): an original Agnus, 8367 PAL or 8361 NTSC, is 0x00
+// or 0x10; an ECS 8372 0x20 or 0x30; Alice, revisions 3 and 4, 0x23 or 0x33.
+constexpr u16 agnus_id_of(Chipset chipset, VideoStandard standard) {
+    const bool pal = standard == VideoStandard::Pal;
+    switch (chipset) {
+    case Chipset::Ocs:
+        return pal ? 0x00 : 0x10;
+    case Chipset::Aga:
+        return pal ? 0x23 : 0x33;
+    default:
+        return timing_of(standard).agnus_id;
+    }
+}
+
+// DENISEID (HRM App. C p. 299; AGA specification, LISAID): the ECS Denise
+// reads 0xFC and Lisa 0xF8, whose low bits 1 and 2 are low for the ECS and
+// AGA features. The original Denise has no register there; a read gets
+// 0xFFFF, which has neither.
+constexpr u16 denise_id_of(Chipset chipset) {
+    switch (chipset) {
+    case Chipset::Ocs:
+        return 0xFFFF;
+    case Chipset::Aga:
+        return 0x00F8;
+    default:
+        return 0x00FC;
+    }
+}
+
+// GfxBase ChipRevBits0 for the chips: GFXF_HR_AGNUS and GFXF_HR_DENISE for
+// ECS, with GFXF_AA_ALICE and GFXF_AA_LISA for AGA.
+constexpr u8 chip_rev_bits(Chipset chipset) {
+    switch (chipset) {
+    case Chipset::Ocs:
+        return 0x0;
+    case Chipset::Aga:
+        return 0xF;
+    default:
+        return 0x3;
+    }
+}
+
+// The BPLCON0 bits an original Agnus and Denise have: 15 to 8, and LPEN,
+// LACE and ERSY in 3 to 1 (HRM App. A p. 271, App. C p. 300). ECSENA,
+// SHRES and UHRES came with ECS, BPU3 and BYPASS with AGA.
+inline constexpr u16 kOcsBplcon0Mask = 0xFF0E;
 
 struct BeamPosition {
     u32 line;

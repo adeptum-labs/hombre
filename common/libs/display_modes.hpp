@@ -228,6 +228,54 @@ constexpr u32 hombre_id(u32 size_index, u32 depth_code) {
 
 constexpr bool is_hombre(u32 id) { return (id & kMonitorIdMask) == kHombreMonitorId; }
 
+// The chips that hold the Amiga modes: an OCS or ECS machine shows what
+// those chips could, AGA, and Hombre's chip set with it, what AGA could.
+// The HOMBRE monitor's modes are the display adapter's, and no chip set
+// holds them.
+enum class ChipLimit : u8 { Ocs, Ecs, Aa };
+
+namespace detail {
+// Set once as the machine starts, before any program runs, and read by any
+// processor after.
+inline u8 chip_limit_value = static_cast<u8>(ChipLimit::Aa);
+}
+
+inline void set_chip_limit(ChipLimit limit) {
+    __atomic_store_n(&detail::chip_limit_value, static_cast<u8>(limit), __ATOMIC_RELAXED);
+}
+
+inline ChipLimit chip_limit() {
+    return static_cast<ChipLimit>(__atomic_load_n(&detail::chip_limit_value, __ATOMIC_RELAXED));
+}
+
+// The deepest screen the chips show in the mode, 0 when they cannot show it
+// (HRM ch. 3; App. C pp. 300-303). OCS and ECS have five planes in lores,
+// four in hires, and six for lores HAM and EHB, which hires lacks; ECS adds
+// SuperHires with two planes and neither HAM nor EHB.
+inline u32 depth_limit(const Mode& mode) {
+    const ChipLimit limit = chip_limit();
+    if (limit == ChipLimit::Aa || is_hombre(mode.id)) {
+        return mode.max_depth;
+    }
+    const u32 key = mode.id & ~kMonitorIdMask;
+    const bool special = (key & (kHam | kExtraHalfBrite)) != 0;
+    if ((key & kSuperHires) != 0) {
+        return limit == ChipLimit::Ecs && !special ? 2 : 0;
+    }
+    if ((key & kHires) != 0) {
+        return special ? 0 : 4;
+    }
+    return special ? 6 : 5;
+}
+
+inline bool available(const Mode& mode) { return depth_limit(mode) != 0; }
+
+// The mode's DIPF flags as the chips have them: DIPF_IS_AA only with AGA.
+inline u32 property_flags(const Mode& mode) {
+    return chip_limit() == ChipLimit::Aa || is_hombre(mode.id) ? mode.flags
+                                                               : mode.flags & ~kIsAa;
+}
+
 namespace detail {
 
 struct HombreTable {

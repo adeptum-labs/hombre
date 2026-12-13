@@ -106,7 +106,7 @@ struct Rig {
         return reads.size();
     }
 
-    CustomChips chips;
+    CustomChips chips{};
     PaulaMixer mixer;
     std::vector<u32> reads;
     u64 now = 0;

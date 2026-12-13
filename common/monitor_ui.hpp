@@ -28,6 +28,7 @@
 #include "hid_keyboard.hpp"
 #include "libs/chrome.hpp"
 #include "monitor_network.hpp"
+#include "monitor_prefs.hpp"
 #include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_view.hpp"
@@ -42,7 +43,7 @@ class MonitorUi {
 public:
     static constexpr u32 kPathBytes = 256;
 
-    enum class Tab : u8 { Monitor, Settings, Network };
+    enum class Tab : u8 { Monitor, Settings, Network, Hardware };
 
     void reset();
     MonitorRequest key_report(const u8 report[8], const MonitorSnapshot& snapshot);
@@ -115,9 +116,11 @@ private:
     static constexpr u64 kDoubleClickUs = 500000;
     // The tabs at the right of the title bar and the warning laid over the
     // last rows of the list.
-    static constexpr Rect kTabBox[3] = {{343, 12, 466, 24}, {467, 12, 550, 24},
-                                        {551, 12, 626, 24}};
-    static constexpr const char* kTabText[3] = {"System Monitor", "Settings", "Network"};
+    static constexpr u32 kTabCount = kMonitorTabCount;
+    static constexpr Rect kTabBox[kTabCount] = {{259, 12, 382, 24}, {383, 12, 466, 24},
+                                                {467, 12, 542, 24}, {543, 12, 626, 24}};
+    static constexpr const char* kTabText[kTabCount] = {"System Monitor", "Settings",
+                                                        "Network", "Hardware"};
     static constexpr Rect kNoticeBox{110, 299, 529, 319};
     static constexpr u64 kNoticeUs = 10000000;
     // The Settings tab: four previews of 132 x 84 with a button each.
@@ -134,6 +137,14 @@ private:
     static constexpr Rect kPageBack{520, 174, 539, 191};
     static constexpr Rect kPageText{545, 178, 590, 187};
     static constexpr Rect kPageOn{596, 174, 615, 191};
+    // The Hardware tab: the processor's buttons and the chip set's, each row
+    // in its group, then what the choice does and when.
+    static constexpr Rect kCpuChoiceGroup{18, 31, 621, 96};
+    static constexpr Rect kChipsetChoiceGroup{18, 104, 621, 191};
+    static constexpr i32 kChoiceLeft = 26;
+    static constexpr i32 kCpuChoiceTop = 51;
+    static constexpr i32 kChipsetChoiceTop = 124;
+    static constexpr i32 kHardwareTextRight = 613;
 
     static constexpr Rect window_box() {
         return Rect{kWindowMargin, kWindowMargin, kWindowMargin + kWindowWidth - 1,
@@ -379,6 +390,11 @@ private:
     void add_tabs(MonitorView& view);
     void layout_settings(MonitorView& view, const MonitorSnapshot& snapshot);
     void layout_network(MonitorView& view, const MonitorSnapshot& snapshot);
+    void layout_hardware(MonitorView& view, const MonitorSnapshot& snapshot);
+    MonitorRequest handle_hardware(const Key& key, const MonitorSnapshot& snapshot);
+    static MonitorRequest hardware_request(u32 cpu, u32 chipset);
+    static u32 cpu_of(const MonitorSnapshot& snapshot);
+    static u32 chipset_of(const MonitorSnapshot& snapshot);
     void mark_pressed(MonitorView& view) const;
     bool notice_showing(const MonitorSnapshot& snapshot) const;
     void dismiss_notice(const MonitorSnapshot& snapshot);
@@ -883,6 +899,10 @@ inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapsho
             tab_ = Tab::Network;
             return MonitorRequest{};
         }
+        if (key.ch == '4') {
+            tab_ = Tab::Hardware;
+            return MonitorRequest{};
+        }
         if (key.ch == 't') {
             return theme_request(snapshot, pages_.step(static_cast<u32>(theme_), true));
         }
@@ -907,6 +927,9 @@ inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapsho
         default:
             return MonitorRequest{};
         }
+    }
+    if (tab_ == Tab::Hardware) {
+        return handle_hardware(key, snapshot);
     }
     if (is_char(key, 'c') && snapshot.task_cores > 1) {
         return cores_request(snapshot);
@@ -1291,7 +1314,7 @@ inline void MonitorUi::add_text_part(MonitorView& view, const Rect& box, const c
 
 // The tabs at the right of the title bar.
 inline void MonitorUi::add_tabs(MonitorView& view) {
-    for (u32 i = 0; i < 3; ++i) {
+    for (u32 i = 0; i < kTabCount; ++i) {
         if (MonitorPart* part = add_part(view, MonitorPartKind::Tab, kTabBox[i])) {
             part->action = MonitorAction::Tab;
             part->index = static_cast<u16>(i);
@@ -1379,6 +1402,106 @@ inline void MonitorUi::layout_network(MonitorView& view, const MonitorSnapshot& 
     add_tabs(view);
 }
 
+// The Hardware tab: the processor and the chip set the next start takes,
+// and when that is.
+inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot& snapshot) {
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
+        copy_into(part->text, "System");
+    }
+    const Rect close = chrome::close_button_box();
+    const Rect window = window_box();
+    if (MonitorPart* part =
+            add_part(view, MonitorPartKind::Button,
+                     Rect{window.x0 + close.x0, window.y0 + close.y0, window.x0 + close.x1,
+                          window.y0 + close.y1})) {
+        part->action = MonitorAction::Close;
+    }
+    static constexpr const char* kCpuText[monitor_prefs::kCpuChoices] = {
+        "Auto: boot block disks get a 68000, AmigaDOS gets a 68020.",
+        "Every disk and program gets a 68000, as an A500 has.",
+        "Every disk and program gets a 68020, as an A1200 has.",
+    };
+    static constexpr const char* kChipsetText[monitor_prefs::kChipsetChoices] = {
+        "The original chip set of the A500 and A2000.",
+        "The Enhanced Chip Set of the A500+, A600 and A3000.",
+        "The Advanced Graphics Architecture of the A1200 and A4000.",
+        "AGA, and Hombre's own features as they come. For now it is AGA.",
+    };
+    const u32 cpu = cpu_of(snapshot);
+    const u32 chipset = chipset_of(snapshot);
+    const auto line = [](i32 top) { return Rect{kChoiceLeft, top, kHardwareTextRight, top + 9}; };
+    const auto choice_box = [](u32 i, i32 top) {
+        const i32 x = kChoiceLeft + static_cast<i32>(i) * (kButtonWidth + kButtonGap);
+        return Rect{x, top, x + kButtonWidth - 1, top + kButtonHeight - 1};
+    };
+
+    add_group(view, kCpuChoiceGroup, "PROCESSOR");
+    for (u32 i = 0; i < monitor_prefs::kCpuChoices; ++i) {
+        if (MonitorPart* part =
+                add_part(view, MonitorPartKind::Button, choice_box(i, kCpuChoiceTop))) {
+            part->action = MonitorAction::HardwareCpu;
+            part->index = static_cast<u16>(i);
+            part->selected = i == cpu;
+            copy_into(part->text, monitor_prefs::kCpuLabels[i]);
+        }
+    }
+    add_text_part(view, line(76), kCpuText[cpu], false);
+
+    add_group(view, kChipsetChoiceGroup, "CHIP SET");
+    for (u32 i = 0; i < monitor_prefs::kChipsetChoices; ++i) {
+        if (MonitorPart* part =
+                add_part(view, MonitorPartKind::Button, choice_box(i, kChipsetChoiceTop))) {
+            part->action = MonitorAction::HardwareChipset;
+            part->index = static_cast<u16>(i);
+            part->selected = i == chipset;
+            copy_into(part->text, monitor_prefs::kChipsetLabels[i]);
+        }
+    }
+    add_text_part(view, line(149), kChipsetText[chipset], false);
+    const bool held = chipset <= static_cast<u32>(monitor_prefs::ChipsetChoice::Ecs);
+    add_text_part(view, line(160),
+                  held ? "Amiga display modes keep to what these chips show; HOMBRE modes do not."
+                       : "Amiga modes reach 256 colours; AGA's new registers are not emulated yet.",
+                  false);
+    if (held) {
+        add_text_part(view, line(171),
+                      "The Workbench screen keeps its colours, as it is Hombre's own.", false);
+    }
+
+    add_text_part(view, line(199),
+                  snapshot.hardware_started
+                      ? "Takes effect after a reboot: R on the System Monitor tab restarts."
+                      : "Takes effect with the next disk started, or after a reboot.",
+                  false);
+    if (snapshot.hardware_started) {
+        Text<80> running;
+        running.add("Running now: ");
+        running.add(monitor_prefs::cpu_label(
+            static_cast<monitor_prefs::CpuChoice>(snapshot.running_cpu)));
+        if (snapshot.running_auto) {
+            running.add(" (Auto)");
+        }
+        running.add(", ");
+        running.add(monitor_prefs::chipset_label(
+            static_cast<monitor_prefs::ChipsetChoice>(snapshot.running_chipset)));
+        add_text_part(view, line(210), running.text, false);
+    }
+    Text<80> next;
+    next.add("Next start: ");
+    next.add(monitor_prefs::kCpuLabels[cpu]);
+    next.add(", ");
+    next.add(monitor_prefs::kChipsetLabels[chipset]);
+    add_text_part(view, line(221), next.text, false);
+    if (snapshot.hardware_failures > 0) {
+        add_text_part(view, line(237),
+                      "Not saved: ENVARC: is not available. A restart with R still keeps it.",
+                      true);
+    }
+    add_text_part(view, line(257),
+                  "Pick with the mouse, the arrow keys, or p, P, c and C. Esc goes back.", false);
+    add_tabs(view);
+}
+
 inline bool MonitorUi::notice_showing(const MonitorSnapshot& snapshot) const {
     return theme_notice_ && snapshot.uptime_us >= theme_notice_us_ &&
            snapshot.uptime_us - theme_notice_us_ < kNoticeUs;
@@ -1411,6 +1534,66 @@ inline MonitorRequest MonitorUi::theme_request(const MonitorSnapshot& snapshot, 
     request.op = MonitorOp::SetTheme;
     request.theme = static_cast<u8>(theme_);
     return request;
+}
+
+inline u32 MonitorUi::cpu_of(const MonitorSnapshot& snapshot) {
+    return snapshot.cpu_choice < monitor_prefs::kCpuChoices ? snapshot.cpu_choice : 0;
+}
+
+inline u32 MonitorUi::chipset_of(const MonitorSnapshot& snapshot) {
+    return snapshot.chipset_choice < monitor_prefs::kChipsetChoices ? snapshot.chipset_choice
+                                                                    : 1;
+}
+
+inline MonitorRequest MonitorUi::hardware_request(u32 cpu, u32 chipset) {
+    MonitorRequest request{};
+    request.op = MonitorOp::SetHardware;
+    request.cpu = static_cast<u8>(cpu);
+    request.chipset = static_cast<u8>(chipset);
+    return request;
+}
+
+// The Hardware tab: left and right, or p and P, step the processor; up and
+// down, or c and C, the chip set; Esc goes back to the first tab.
+inline MonitorRequest MonitorUi::handle_hardware(const Key& key,
+                                                 const MonitorSnapshot& snapshot) {
+    constexpr u32 kCpus = monitor_prefs::kCpuChoices;
+    constexpr u32 kChipsets = monitor_prefs::kChipsetChoices;
+    const u32 cpu = cpu_of(snapshot);
+    const u32 chipset = chipset_of(snapshot);
+    const u32 cpu_next = (cpu + 1) % kCpus;
+    const u32 cpu_back = (cpu + kCpus - 1) % kCpus;
+    const u32 chipset_next = (chipset + 1) % kChipsets;
+    const u32 chipset_back = (chipset + kChipsets - 1) % kChipsets;
+    switch (key.code) {
+    case KeyCode::Right:
+        return hardware_request(cpu_next, chipset);
+    case KeyCode::Left:
+        return hardware_request(cpu_back, chipset);
+    case KeyCode::Down:
+        return hardware_request(cpu, chipset_next);
+    case KeyCode::Up:
+        return hardware_request(cpu, chipset_back);
+    case KeyCode::Escape:
+        tab_ = Tab::Monitor;
+        return MonitorRequest{};
+    case KeyCode::Character:
+        if (key.ch == 'p') {
+            return hardware_request(cpu_next, chipset);
+        }
+        if (key.ch == 'P') {
+            return hardware_request(cpu_back, chipset);
+        }
+        if (key.ch == 'c') {
+            return hardware_request(cpu, chipset_next);
+        }
+        if (key.ch == 'C') {
+            return hardware_request(cpu, chipset_back);
+        }
+        return MonitorRequest{};
+    default:
+        return MonitorRequest{};
+    }
 }
 
 inline void MonitorUi::add_button(MonitorView& view, const Rect& box, const char* label,
@@ -1622,6 +1805,11 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
     }
     if (tab_ == Tab::Network) {
         layout_network(view, snapshot);
+        mark_pressed(view);
+        return;
+    }
+    if (tab_ == Tab::Hardware) {
+        layout_hardware(view, snapshot);
         mark_pressed(view);
         return;
     }
@@ -2307,7 +2495,7 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         dismiss_notice(snapshot);
         return MonitorRequest{};
     case MonitorAction::Tab:
-        if (index < 3) {
+        if (index < kTabCount) {
             tab_ = static_cast<Tab>(index);
         }
         return MonitorRequest{};
@@ -2329,6 +2517,16 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     case MonitorAction::WifiRescan:
     case MonitorAction::DevLinkToggle:
         return click_network(action, index, snapshot);
+    case MonitorAction::HardwareCpu:
+        if (index != cpu_of(snapshot)) {
+            return hardware_request(index, chipset_of(snapshot));
+        }
+        return MonitorRequest{};
+    case MonitorAction::HardwareChipset:
+        if (index != chipset_of(snapshot)) {
+            return hardware_request(cpu_of(snapshot), index);
+        }
+        return MonitorRequest{};
     default:
         return MonitorRequest{};
     }

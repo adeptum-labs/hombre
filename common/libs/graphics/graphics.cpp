@@ -387,6 +387,14 @@ void Graphics::publish_video_standard() {
     b.w16(base_ + gb_MicrosPerLine, static_cast<u32>(micros));
 }
 
+void Graphics::set_chip_rev_bits(u8 bits) {
+    chip_rev_bits_ = bits;
+    if (machine_ != nullptr && base_ != 0) {
+        Bus b(*machine_);
+        b.w8(base_ + gb_ChipRevBits0, bits);
+    }
+}
+
 bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     machine_ = &m;
     deep_bitmaps_ = DeepBitmaps{};
@@ -443,6 +451,7 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     }
     b.w32(base + gb_copinit, copinit);
     b.w32(base + gb_LOFlist, copinit + kViewListOffset);
+    b.w8(base + gb_ChipRevBits0, chip_rev_bits_);
     // The blitter interrupt's data is GfxBase, where a program that takes
     // the machine over reads it.
     b.w32(exec.exec_base() + ndk::IntVects + kBlitIntVector * ndk::IV_SIZE, base);

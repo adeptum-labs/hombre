@@ -1272,6 +1272,47 @@ void open_screen_too_deep_or_unknown_mode_fails_with_an_error_code() {
     CHECK_EQ(open_tags(r, 0, tags), 0u);
 }
 
+struct ChipLimitFor {
+    explicit ChipLimitFor(display_modes::ChipLimit limit) {
+        display_modes::set_chip_limit(limit);
+    }
+    ~ChipLimitFor() { display_modes::set_chip_limit(display_modes::ChipLimit::Aa); }
+};
+
+constexpr u32 kModePalHiresHam = 0x29800;
+constexpr u32 kModePalSuper = 0x29020;
+
+u32 open_limited(display_modes::ChipLimit limit, u32 mode, u32 depth, u32 expected_error) {
+    GfxRig r;
+    const ChipLimitFor held(limit);
+    r.put32(kErrorCode, 0);
+    const u32 tags =
+        mode == 0 ? r.tags(kTagList, {{SA_Width, 640}, {SA_Height, 400}, {SA_Depth, depth},
+                                      {SA_ErrorCode, kErrorCode}, {TAG_DONE, 0}})
+                  : r.tags(kTagList, {{SA_DisplayID, mode}, {SA_Depth, depth},
+                                      {SA_ErrorCode, kErrorCode}, {TAG_DONE, 0}});
+    const u32 screen = open_tags(r, 0, tags);
+    CHECK_EQ(r.get32(kErrorCode), expected_error);
+    return screen;
+}
+
+// Under OCS and ECS a screen in an Amiga mode has the depths those chips
+// have, and none in a mode they lack; the Workbench kind keeps its depth.
+void open_screen_keeps_to_the_chips() {
+    using display_modes::ChipLimit;
+    CHECK_EQ(open_limited(ChipLimit::Ecs, kModePalLowRes, 6, OSERR_TOODEEP), 0u);
+    CHECK(open_limited(ChipLimit::Ecs, kModePalLowRes, 5, 0) != 0);
+    CHECK(open_limited(ChipLimit::Ecs, kModePalEhb, 6, 0) != 0);
+    CHECK_EQ(open_limited(ChipLimit::Ecs, kModePalHiresHam, 6, OSERR_NOCHIPS), 0u);
+    CHECK(open_limited(ChipLimit::Ecs, kModePalSuper, 2, 0) != 0);
+    CHECK_EQ(open_limited(ChipLimit::Ecs, kModePalSuper, 3, OSERR_TOODEEP), 0u);
+    CHECK_EQ(open_limited(ChipLimit::Ocs, kModePalSuper, 1, OSERR_NOCHIPS), 0u);
+    // 640 by 400 and no mode: the Workbench kind, in High Res Laced.
+    CHECK(open_limited(ChipLimit::Ecs, 0, 5, 0) != 0);
+    CHECK(open_limited(ChipLimit::Ocs, 0, 8, 0) != 0);
+    CHECK(open_limited(ChipLimit::Aa, kModePalHiresHam, 8, 0) != 0);
+}
+
 void open_screen_null_newscreen_and_taglist_gives_zero_and_faults() {
     GfxRig r;
     r.cpu().a[0] = 0;
@@ -14291,6 +14332,7 @@ int main() {
     the_front_screen_picks_the_video_standard();
     open_screen_dclip_sets_the_standard_size();
     open_screen_too_deep_or_unknown_mode_fails_with_an_error_code();
+    open_screen_keeps_to_the_chips();
     open_screen_null_newscreen_and_taglist_gives_zero_and_faults();
     open_screen_out_of_memory_returns_zero_and_frees();
     open_screen_limit_returns_zero();

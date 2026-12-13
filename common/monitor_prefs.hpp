@@ -35,6 +35,11 @@
 // The master volume has a file of its own, one line, volume=<0 to 100>, with
 // " muted" after it when the sound is muted. Any other first line is as good
 // as no file.
+//
+// The processor and chip set the monitor's Hardware tab chose have a file of
+// their own, one line, cpu=<auto|68000|68020> chipset=<ocs|ecs|aga|hombre>,
+// whatever the case. A word it does not know keeps that part's default, and
+// a line that names neither is as good as no file.
 
 namespace hombre::monitor_prefs {
 
@@ -229,6 +234,130 @@ inline u32 format_volume(const Volume& volume, char* out, u32 capacity) {
     if (volume.muted) {
         add(" muted");
     }
+    add("\n");
+    if (length + 1 > capacity) {
+        return 0;
+    }
+    for (u32 i = 0; i < length; ++i) {
+        out[i] = line[i];
+    }
+    out[length] = '\0';
+    return length;
+}
+
+enum class CpuChoice : u8 { Auto = 0, M68000 = 1, M68020 = 2 };
+enum class ChipsetChoice : u8 { Ocs = 0, Ecs = 1, Aga = 2, Hombre = 3 };
+
+inline constexpr u32 kCpuChoices = 3;
+inline constexpr u32 kChipsetChoices = 4;
+inline constexpr const char* kCpuWords[kCpuChoices] = {"auto", "68000", "68020"};
+inline constexpr const char* kChipsetWords[kChipsetChoices] = {"ocs", "ecs", "aga", "hombre"};
+inline constexpr const char* kCpuLabels[kCpuChoices] = {"Auto", "68000", "68020"};
+inline constexpr const char* kChipsetLabels[kChipsetChoices] = {"OCS", "ECS", "AGA", "Hombre"};
+
+struct Hardware {
+    CpuChoice cpu = CpuChoice::Auto;
+    ChipsetChoice chipset = ChipsetChoice::Ecs;
+
+    constexpr bool operator==(const Hardware&) const = default;
+};
+
+// The choice the codes name; a code outside its list keeps that part's
+// default.
+inline constexpr Hardware hardware_from_codes(u32 cpu, u32 chipset) {
+    Hardware hardware;
+    if (cpu < kCpuChoices) {
+        hardware.cpu = static_cast<CpuChoice>(cpu);
+    }
+    if (chipset < kChipsetChoices) {
+        hardware.chipset = static_cast<ChipsetChoice>(chipset);
+    }
+    return hardware;
+}
+
+inline constexpr const char* cpu_word(CpuChoice cpu) {
+    const u32 i = static_cast<u32>(cpu);
+    return i < kCpuChoices ? kCpuWords[i] : kCpuWords[0];
+}
+inline constexpr const char* chipset_word(ChipsetChoice chipset) {
+    const u32 i = static_cast<u32>(chipset);
+    return i < kChipsetChoices ? kChipsetWords[i] : kChipsetWords[1];
+}
+inline constexpr const char* cpu_label(CpuChoice cpu) {
+    const u32 i = static_cast<u32>(cpu);
+    return i < kCpuChoices ? kCpuLabels[i] : kCpuLabels[0];
+}
+inline constexpr const char* chipset_label(ChipsetChoice chipset) {
+    const u32 i = static_cast<u32>(chipset);
+    return i < kChipsetChoices ? kChipsetLabels[i] : kChipsetLabels[1];
+}
+
+// The choice the first line holds; false, with `out` left as it was, for a
+// line that names no processor or chip set this list has.
+inline bool parse_hardware(const char* data, u32 length, Hardware& out) {
+    if (data == nullptr) {
+        return false;
+    }
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    u32 end = 0;
+    while (end < length && data[end] != '\n') {
+        ++end;
+    }
+    Hardware read;
+    bool known = false;
+    u32 at = 0;
+    while (at < end) {
+        while (at < end && blank(data[at])) {
+            ++at;
+        }
+        u32 word_end = at;
+        while (word_end < end && !blank(data[word_end])) {
+            ++word_end;
+        }
+        u32 value = at;
+        if (take_word(data, word_end, value, "cpu=")) {
+            for (u32 i = 0; i < kCpuChoices; ++i) {
+                u32 after = value;
+                if (take_word(data, word_end, after, kCpuWords[i]) && after == word_end) {
+                    read.cpu = static_cast<CpuChoice>(i);
+                    known = true;
+                }
+            }
+        } else if (take_word(data, word_end, value, "chipset=")) {
+            for (u32 i = 0; i < kChipsetChoices; ++i) {
+                u32 after = value;
+                if (take_word(data, word_end, after, kChipsetWords[i]) && after == word_end) {
+                    read.chipset = static_cast<ChipsetChoice>(i);
+                    known = true;
+                }
+            }
+        }
+        at = word_end;
+    }
+    if (!known) {
+        return false;
+    }
+    out = read;
+    return true;
+}
+
+// Writes the hardware file's one line, and how many bytes it takes; 0 when
+// it does not fit.
+inline u32 format_hardware(const Hardware& hardware, char* out, u32 capacity) {
+    if (out == nullptr) {
+        return 0;
+    }
+    char line[40]{};
+    u32 length = 0;
+    const auto add = [&](const char* text) {
+        while (*text != '\0') {
+            line[length++] = *text++;
+        }
+    };
+    add("cpu=");
+    add(cpu_word(hardware.cpu));
+    add(" chipset=");
+    add(chipset_word(hardware.chipset));
     add("\n");
     if (length + 1 > capacity) {
         return 0;

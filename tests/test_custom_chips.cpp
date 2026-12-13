@@ -21,6 +21,8 @@
  * Contact: info@adeptum.se
  */
 
+#include <initializer_list>
+
 #include "hardware/custom_chips.hpp"
 #include "check.hpp"
 
@@ -45,7 +47,7 @@ VideoNow at(u32 line, u32 hpos, VideoStandard standard = VideoStandard::Pal) {
 const VideoNow kStart = at(0, 0);
 
 void vposr_reports_id_long_frame_and_v8() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
 
     const u16 high = chips.read_word(CustomChips::VPOSR, at(300, 0));
@@ -63,27 +65,76 @@ void vposr_reports_id_long_frame_and_v8() {
 }
 
 void vhposr_holds_line_and_hpos() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
     // Line 300 is 0x2C in its low byte.
     CHECK_EQ(word(chips.read_word(CustomChips::VHPOSR, at(300, 0x71))), 0x2C71u);
 }
 
 void deniseid_is_fc() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
     CHECK_EQ(word(chips.read_word(CustomChips::DENISEID, kStart)), 0x00FCu);
 }
 
+// VPOSR's Agnus or Alice and DENISEID's Denise or Lisa are the chip set's,
+// and a reset keeps the chip set.
+void the_chip_set_names_its_chips() {
+    CustomChips chips{};
+    chips.reset();
+    CHECK(chips.chipset() == Chipset::Ecs);
+    const auto vposr = [&](VideoStandard standard) {
+        return word(chips.read_word(CustomChips::VPOSR, at(300, 0, standard)));
+    };
+    CHECK_EQ(vposr(VideoStandard::Pal), 0xA001u);
+    CHECK_EQ(vposr(VideoStandard::Ntsc) & 0x7F00u, 0x3000u);
+    CHECK_EQ(word(chips.read_word(CustomChips::DENISEID, kStart)), 0x00FCu);
+
+    chips.set_chipset(Chipset::Ocs);
+    CHECK_EQ(vposr(VideoStandard::Pal), 0x8001u);
+    CHECK_EQ(vposr(VideoStandard::Ntsc) & 0x7F00u, 0x1000u);
+    CHECK_EQ(word(chips.read_word(CustomChips::DENISEID, kStart)), 0xFFFFu);
+
+    chips.set_chipset(Chipset::Aga);
+    CHECK_EQ(vposr(VideoStandard::Pal), 0xA301u);
+    CHECK_EQ(vposr(VideoStandard::Ntsc) & 0x7F00u, 0x3300u);
+    CHECK_EQ(word(chips.read_word(CustomChips::DENISEID, kStart)), 0x00F8u);
+
+    chips.reset();
+    CHECK(chips.chipset() == Chipset::Aga);
+}
+
+// An original Agnus and Denise have no BEAMCON0 and none of BPLCON0's later
+// bits; the ECS and AGA chips keep both.
+void ocs_has_no_ecs_registers() {
+    CustomChips chips{};
+    chips.reset();
+    chips.set_chipset(Chipset::Ocs);
+    CHECK(!chips.has_beamcon0());
+    chips.write_word(CustomChips::BEAMCON0, CustomChips::kBeamconPal);
+    CHECK_EQ(word(chips.beamcon0()), 0u);
+    chips.write_word(CustomChips::BPLCON0, 0xFFFF);
+    CHECK_EQ(word(chips.bplcon0()), 0xFF0Eu);
+    for (const Chipset later : {Chipset::Ecs, Chipset::Aga}) {
+        chips.set_chipset(later);
+        CHECK(chips.has_beamcon0());
+        chips.write_word(CustomChips::BEAMCON0, CustomChips::kBeamconPal);
+        CHECK_EQ(word(chips.beamcon0()), word(CustomChips::kBeamconPal));
+        chips.write_word(CustomChips::BEAMCON0, 0);
+        chips.write_word(CustomChips::BPLCON0, 0xFFFF);
+        CHECK_EQ(word(chips.bplcon0()), 0xFFFFu);
+    }
+}
+
 void pulled_up_inputs_read_high() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
     CHECK_EQ(word(chips.read_word(CustomChips::POTGOR, kStart)), 0xFF00u);
     CHECK_EQ(word(chips.read_word(CustomChips::SERDATR, kStart)), 0x3800u);
 }
 
 void dmacon_sets_clears_and_masks() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
     CHECK_EQ(word(chips.read_word(CustomChips::DMACONR, kStart)), 0u);
 
@@ -103,7 +154,7 @@ void dmacon_sets_clears_and_masks() {
 }
 
 void interrupt_and_audio_registers_mirror_and_mask() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
 
     chips.write_word(CustomChips::INTENA, static_cast<u16>(CustomChips::kSetClear | 0x4001));
@@ -119,7 +170,7 @@ void interrupt_and_audio_registers_mirror_and_mask() {
 }
 
 void sprite_registers_keep_their_words_and_arm() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
 
     // SPR3PTH and SPR3PTL join into one pointer whose bit 0 is always 0.
@@ -149,7 +200,7 @@ void sprite_registers_keep_their_words_and_arm() {
 }
 
 void unmodelled_registers_and_writes_do_nothing() {
-    CustomChips chips;
+    CustomChips chips{};
     chips.reset();
     CHECK_EQ(word(chips.read_word(kUnusedRegister, kStart)), 0u);
 
@@ -166,6 +217,8 @@ int main() {
     vposr_reports_id_long_frame_and_v8();
     vhposr_holds_line_and_hpos();
     deniseid_is_fc();
+    the_chip_set_names_its_chips();
+    ocs_has_no_ecs_registers();
     pulled_up_inputs_read_high();
     dmacon_sets_clears_and_masks();
     interrupt_and_audio_registers_mirror_and_mask();

@@ -206,6 +206,74 @@ void the_volume_line_needs_room_for_its_newline() {
     CHECK(std::strcmp(line, "volume=100 muted\n") == 0);
 }
 
+bool parse_hw(const char* text, monitor_prefs::Hardware& out) {
+    return monitor_prefs::parse_hardware(text, static_cast<u32>(std::strlen(text)), out);
+}
+
+void every_hardware_choice_is_written_and_read_back() {
+    using monitor_prefs::Hardware;
+    for (u32 cpu = 0; cpu < monitor_prefs::kCpuChoices; ++cpu) {
+        for (u32 chipset = 0; chipset < monitor_prefs::kChipsetChoices; ++chipset) {
+            const Hardware written = monitor_prefs::hardware_from_codes(cpu, chipset);
+            char line[40]{};
+            const u32 bytes = monitor_prefs::format_hardware(written, line, sizeof line);
+            CHECK(bytes > 0);
+            Hardware read{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Aga};
+            CHECK(monitor_prefs::parse_hardware(line, bytes, read));
+            CHECK(read == written);
+        }
+    }
+    char line[40]{};
+    CHECK_EQ(monitor_prefs::format_hardware({}, line, sizeof line), 21u);
+    CHECK(std::strcmp(line, "cpu=auto chipset=ecs\n") == 0);
+    CHECK_EQ(monitor_prefs::format_hardware({monitor_prefs::CpuChoice::M68000,
+                                             monitor_prefs::ChipsetChoice::Ocs},
+                                            line, sizeof line),
+             22u);
+    CHECK(std::strcmp(line, "cpu=68000 chipset=ocs\n") == 0);
+}
+
+void the_hardware_line_needs_room_for_its_newline() {
+    const monitor_prefs::Hardware longest{monitor_prefs::CpuChoice::M68020,
+                                          monitor_prefs::ChipsetChoice::Hombre};
+    char line[40]{};
+    CHECK_EQ(monitor_prefs::format_hardware(longest, nullptr, sizeof line), 0u);
+    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 25), 0u);
+    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 26), 25u);
+    CHECK(std::strcmp(line, "cpu=68020 chipset=hombre\n") == 0);
+}
+
+void a_hardware_line_ignores_case_blanks_and_unknown_words() {
+    using monitor_prefs::ChipsetChoice;
+    using monitor_prefs::CpuChoice;
+    using monitor_prefs::Hardware;
+    Hardware read;
+    CHECK(parse_hw("CPU=68020 ChipSet=AGA\r\n", read));
+    CHECK(read == (Hardware{CpuChoice::M68020, ChipsetChoice::Aga}));
+    CHECK(parse_hw("  chipset=hombre  ", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Hombre}));
+    CHECK(parse_hw("cpu=68000\nchipset=ocs", read));
+    CHECK(read == (Hardware{CpuChoice::M68000, ChipsetChoice::Ecs}));
+    CHECK(parse_hw("cpu=68030 chipset=ocs extra=1", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ocs}));
+}
+
+void anything_else_is_no_hardware_choice() {
+    using monitor_prefs::Hardware;
+    const Hardware kept{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Aga};
+    for (const char* text : {"", "cpu=68030", "volume=40", "cpu=68000chipset=ocs",
+                             "cpu= 68000", "theme=hombre"}) {
+        Hardware read = kept;
+        CHECK(!parse_hw(text, read));
+        CHECK(read == kept);
+    }
+    CHECK(monitor_prefs::hardware_from_codes(1, 0) ==
+          (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs}));
+    CHECK(monitor_prefs::hardware_from_codes(3, 4) == Hardware{});
+    CHECK(monitor_prefs::hardware_from_codes(2, 9) ==
+          (Hardware{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Ecs}));
+}
+
 }
 
 int main() {
@@ -220,5 +288,9 @@ int main() {
     a_volume_line_ignores_case_outer_spaces_and_what_follows();
     anything_else_is_no_volume();
     the_volume_line_needs_room_for_its_newline();
+    every_hardware_choice_is_written_and_read_back();
+    the_hardware_line_needs_room_for_its_newline();
+    a_hardware_line_ignores_case_blanks_and_unknown_words();
+    anything_else_is_no_hardware_choice();
     return check::finish("test_monitor_prefs");
 }

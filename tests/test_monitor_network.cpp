@@ -252,9 +252,10 @@ void three_selects_the_network_tab() {
     CHECK(rig.ui.tab() == MonitorUi::Tab::Network);
     rig.layout();
 
-    const Rect boxes[3] = {{343, 12, 466, 24}, {467, 12, 550, 24}, {551, 12, 626, 24}};
-    const char* texts[3] = {"System Monitor", "Settings", "Network"};
-    for (u32 i = 0; i < 3; ++i) {
+    const Rect boxes[4] = {{259, 12, 382, 24}, {383, 12, 466, 24}, {467, 12, 542, 24},
+                           {543, 12, 626, 24}};
+    const char* texts[4] = {"System Monitor", "Settings", "Network", "Hardware"};
+    for (u32 i = 0; i < 4; ++i) {
         const MonitorPart* part = rig.view.find(MonitorAction::Tab, i);
         CHECK(part != nullptr);
         if (part == nullptr) {
@@ -268,7 +269,7 @@ void three_selects_the_network_tab() {
         CHECK(std::string(part->text) == texts[i]);
         CHECK_EQ(part->selected, i == 2);
     }
-    CHECK(rig.view.find(MonitorAction::Tab, 3) == nullptr);
+    CHECK(rig.view.find(MonitorAction::Tab, 4) == nullptr);
 }
 
 void no_card_says_so() {

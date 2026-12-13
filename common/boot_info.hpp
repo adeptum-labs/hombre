@@ -139,6 +139,37 @@ inline bool warm_volume(u32 warm_flags, u32& level, bool& muted) {
     muted = (warm_flags & kWarmFlagMuted) != 0;
     return true;
 }
+
+// The processor and chip set the monitor's Hardware tab chose, when
+// kWarmFlagHardware is set: the processor's code in bits 16 and 17, the chip
+// set's in bits 18 and 19 (monitor_prefs::CpuChoice and ChipsetChoice), and
+// kWarmFlagHardwareUnsaved when the kernel before had not saved them yet.
+inline constexpr u32 kWarmFlagHardware = 1u << 3;
+inline constexpr u32 kWarmFlagHardwareUnsaved = 1u << 4;
+inline constexpr u32 kWarmCpuShift = 16;
+inline constexpr u32 kWarmChipsetShift = 18;
+inline constexpr u32 kWarmCpuCodes = 3;
+
+inline constexpr u32 warm_hardware_flags(u8 cpu, u8 chipset, bool unsaved) {
+    return kWarmFlagHardware | (unsaved ? kWarmFlagHardwareUnsaved : 0) |
+           (static_cast<u32>(cpu) & 3) << kWarmCpuShift |
+           (static_cast<u32>(chipset) & 3) << kWarmChipsetShift;
+}
+
+// The choice a restart handed on; false, with all three left as they were,
+// when there is none.
+inline bool warm_hardware(u32 warm_flags, u8& cpu, u8& chipset, bool& unsaved) {
+    constexpr u32 kNeeded = kWarmFlagRestarted | kWarmFlagHardware;
+    const u32 given = warm_flags >> kWarmCpuShift & 3;
+    if ((warm_flags & kNeeded) != kNeeded || given >= kWarmCpuCodes) {
+        return false;
+    }
+    cpu = static_cast<u8>(given);
+    chipset = static_cast<u8>(warm_flags >> kWarmChipsetShift & 3);
+    unsaved = (warm_flags & kWarmFlagHardwareUnsaved) != 0;
+    return true;
+}
+
 // The value of df_file[n] for a drive the kernel does not fill from the
 // boot files.
 inline constexpr u8 kNoBootFile = 0xFF;

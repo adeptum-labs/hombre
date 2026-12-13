@@ -26,6 +26,7 @@
 #include "../types.hpp"
 
 #include "blitter.hpp"
+#include "chipset.hpp"
 #include "floppy.hpp"
 #include "paula.hpp"
 #include "relaxed.hpp"
@@ -332,6 +333,14 @@ public:
     u16 bpl1mod() { return bpl1mod_.load(); }
     u16 bpl2mod() { return bpl2mod_.load(); }
     u16 beamcon0() { return beamcon0_.load(); }
+    // The chips the machine has: ECS unless set otherwise before a program
+    // runs. A reset keeps them.
+    void set_chipset(Chipset chipset) { chipset_.store(static_cast<u8>(chipset)); }
+    Chipset chipset() { return static_cast<Chipset>(chipset_.load()); }
+    // VPOSR bits 14 to 8 of the chips at the standard.
+    u16 agnus_id(VideoStandard standard) { return agnus_id_of(chipset(), standard); }
+    // BEAMCON0 came with the ECS Agnus.
+    bool has_beamcon0() { return chipset() != Chipset::Ocs; }
     u32 bplpt(u32 index) { return long_of(bplpt_[index % kBitplanes]); }
     // Moves bitplane pointer index on to addr, as the bitplane DMA does.
     void set_bplpt(u32 index, u32 addr);
@@ -421,6 +430,7 @@ private:
     Relaxed<u16> sprdatb_[kSprites];
     Relaxed<u16> sprites_armed_;
     Relaxed<u16> beamcon0_;
+    Relaxed<u8> chipset_;
     Relaxed<u16> colours_[kColours];
     Relaxed<u16> clxcon_;
     Relaxed<u16> clxdat_;

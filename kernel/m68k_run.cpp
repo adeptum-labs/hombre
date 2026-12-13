@@ -67,6 +67,7 @@
 #include "../common/libs/workbench/workbench.hpp"
 #include "../common/m68k_decode.hpp"
 #include "../common/m68k_jit.hpp"
+#include "../common/machine_choice.hpp"
 #include "../common/monitor_prefs.hpp"
 #include "net.hpp"
 #include "../common/pointer_trace.hpp"
@@ -1727,6 +1728,46 @@ void poll_theme() {
     save_monitor_theme(theme);
 }
 
+// The monitor's interrupt side picks the processor and chip set for the
+// next start; the task side saves the choice where dos may write.
+void monitor_hardware(u8 cpu, u8 chipset) {
+    g_machine_choice.pick(cpu, chipset);
+}
+
+void save_hardware(const monitor_prefs::Hardware& hardware) {
+    char line[40]{};
+    const u32 bytes = monitor_prefs::format_hardware(hardware, line, sizeof line);
+    if (bytes == 0) {
+        return;
+    }
+    const Dos::SavedError saved = dos.save_error();
+    make_sys_dir("ENV:Sys");
+    make_sys_dir("ENVARC:Sys");
+    u32 error = 0;
+    dos.write_file("ENV:Sys/hardware.prefs", reinterpret_cast<const u8*>(line), bytes, error);
+    if (dos.write_file("ENVARC:Sys/hardware.prefs", reinterpret_cast<const u8*>(line), bytes,
+                       error)) {
+        serial::write("monitor: saved ");
+        serial::write(line);
+    } else {
+        g_machine_choice.count_failure();
+        serial::write("monitor: hardware cannot be saved: ENVARC: is not available\n");
+    }
+    dos.restore_error(saved);
+}
+
+// Saves a picked choice from the same safe point as a theme. A boot block
+// never gets here with dos up; a restart carries its choice unsaved.
+void poll_hardware() {
+    if (!g_machine_choice.unsaved() || !theme_system_ready || exec.forbidden() ||
+        !dos.disk_change_possible()) {
+        return;
+    }
+    if (g_machine_choice.take_unsaved()) {
+        save_hardware(g_machine_choice.chosen());
+    }
+}
+
 // The DevLink task's process, 0 until it runs.
 constinit u32 link_process = 0;
 
@@ -1766,6 +1807,7 @@ void task_host_poll(void*) {
     }
     poll_theme();
     poll_volume();
+    poll_hardware();
     intuition.flush_palette();
     poll_mouse();
     poll_keys();
@@ -2019,6 +2061,7 @@ void monitor_snapshot(MonitorSnapshot& out) {
     out.theme_failures = __atomic_load_n(&theme_failures, __ATOMIC_RELAXED);
     out.chipset_shown = chipset_figures_known;
     out.chipset = chipset_figures;
+    describe(g_machine_choice, out);
 }
 
 void monitor_volume(u32 level, bool muted) {
@@ -2817,9 +2860,16 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         return false;
     }
     jit.set_address_mask(address_mask);
-    // A boot block is a program for the A500 it was written on.
-    jit.set_cpu_model(boot_block ? m68k::CpuModel::M68000 : m68k::CpuModel::M68020);
-    serial::write(boot_block ? "m68k: processor 68000\n" : "m68k: processor 68020\n");
+    // The processor the monitor's Hardware tab chose; Auto gives a boot
+    // block the A500's 68000 it was written for, and AmigaDOS a 68020.
+    const monitor_prefs::Hardware chosen = g_machine_choice.chosen();
+    const monitor_prefs::CpuChoice cpu = resolve_cpu(chosen.cpu, boot_block);
+    const bool auto_cpu = chosen.cpu == monitor_prefs::CpuChoice::Auto;
+    jit.set_cpu_model(cpu == monitor_prefs::CpuChoice::M68000 ? m68k::CpuModel::M68000
+                                                              : m68k::CpuModel::M68020);
+    serial::write(cpu == monitor_prefs::CpuChoice::M68000 ? "m68k: processor 68000"
+                                                          : "m68k: processor 68020");
+    serial::write(auto_cpu ? "\n" : ", as chosen\n");
     vram_window_open(machine, jit, pages, guest_bytes, guest_base != nullptr);
     // The machine starts as an NTSC one, the standard of the default
     // monitor's modes, until a PAL screen comes to the front. A boot block
@@ -2827,6 +2877,16 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     g_video_timing.init(&task_host_now_us, nullptr,
                         boot_block ? VideoStandard::Pal : VideoStandard::Ntsc);
     amiga_hardware.init(g_video_timing, &task_host_now_us, nullptr);
+    // The chips programs find, and what the display modes and GfxBase say
+    // of them; Hombre's chip set is AGA's to programs.
+    const Chipset chips = hardware_chipset(chosen.chipset);
+    amiga_hardware.custom().set_chipset(chips);
+    display_modes::set_chip_limit(chip_limit_of(chosen.chipset));
+    graphics.set_chip_rev_bits(chip_rev_bits(chips));
+    serial::write("m68k: chip set ");
+    serial::write(monitor_prefs::chipset_label(chosen.chipset));
+    serial::write("\n");
+    g_machine_choice.set_running(cpu, auto_cpu, chosen.chipset);
     amiga_hardware.set_change_hook([](void*) { jit.hardware_changed(); }, nullptr);
     const u32 chip_bytes =
         machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
@@ -2895,7 +2955,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                  &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
                                  &monitor_pointer, &monitor_snapshot, &monitor_tasks,
                                  &monitor_inspect, &monitor_rescue, &monitor_disk,
-                                 &monitor_volume, &monitor_theme, &net_request});
+                                 &monitor_volume, &monitor_theme, &net_request,
+                                 &monitor_hardware});
     if (!timer_device.init(machine, exec)) {
         fail("timer init failed");
         return false;
@@ -4293,7 +4354,8 @@ void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
 // The tick alone changes these; a program that gives the copper back reads
 // them, to give the system's standard back at once (give_back_standard_soon).
 // beamcon_standard is the standard whose bit the system last wrote, NTSC's
-// as the chips reset.
+// as the chips reset. Under the OCS chips there is no BEAMCON0, and the
+// system's standard stands.
 constinit bool standard_taken = false;
 constinit VideoStandard system_standard = VideoStandard::Ntsc;
 constinit VideoStandard beamcon_standard = VideoStandard::Ntsc;
@@ -4337,6 +4399,10 @@ void follow_system_standard() {
         __atomic_store_n(&standard_taken, false, __ATOMIC_RELEASE);
         monitor_log("display: system video standard back");
     }
+    // An original Agnus has no BEAMCON0 to keep in step.
+    if (!amiga_hardware.custom().has_beamcon0()) {
+        return;
+    }
     const VideoStandard standard = g_video_timing.standard();
     const bool pal = (amiga_hardware.custom().beamcon0() & CustomChips::kBeamconPal) != 0;
     if (beamcon_standard != standard || pal != (standard == VideoStandard::Pal)) {
@@ -4348,6 +4414,10 @@ void follow_system_standard() {
 // took the copper, or since: a bit the program left as the system wrote it
 // follows the system's standard, and only one it changed picks its own.
 void follow_program_standard() {
+    // Without BEAMCON0 a program cannot pick a standard.
+    if (!amiga_hardware.custom().has_beamcon0()) {
+        return;
+    }
     const bool pal = (amiga_hardware.custom().beamcon0() & CustomChips::kBeamconPal) != 0;
     const VideoStandard wanted = pal ? VideoStandard::Pal : VideoStandard::Ntsc;
     const VideoStandard standard = g_video_timing.standard();

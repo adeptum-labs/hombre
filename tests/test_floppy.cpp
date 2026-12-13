@@ -224,7 +224,7 @@ struct FakeClock {
 struct DmaRig {
     FakeClock clock;
     VideoTiming timing{};
-    AmigaHardware hardware;
+    AmigaHardware hardware{};
     std::vector<u8> memory = std::vector<u8>(0x10000);
 
     explicit DmaRig(const std::vector<u8>& image) {

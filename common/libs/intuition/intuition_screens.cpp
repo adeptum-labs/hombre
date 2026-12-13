@@ -561,7 +561,13 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (a.depth == 0) {
         a.depth = workbench ? 8 : 1;
     }
-    if (a.depth > mode->max_depth) {
+    // A screen in an Amiga mode keeps to what the machine's chips show; the
+    // Workbench kind is Hombre's own screen and keeps the mode's full depth.
+    if (!workbench && !display_modes::available(*mode)) {
+        return reject(ndk::OSERR_NOCHIPS);
+    }
+    const u32 deepest = workbench ? mode->max_depth : display_modes::depth_limit(*mode);
+    if (a.depth > deepest) {
         return reject(ndk::OSERR_TOODEEP);
     }
     // A listed HOMBRE mode opens in the format of the depth asked for.

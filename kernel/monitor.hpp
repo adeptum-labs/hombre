@@ -25,6 +25,7 @@
 
 #include "../common/cpu_meter.hpp"
 #include "../common/library_lock.hpp"
+#include "../common/machine_choice.hpp"
 #include "../common/monitor_snapshot.hpp"
 #include "../common/monitor_ui.hpp"
 #include "../common/pointer_image.hpp"
@@ -108,6 +109,10 @@ struct MonitorHost {
     void (*theme)(chrome::Theme theme) = nullptr;
     // New network settings, to be put in force. Called from the interrupt.
     void (*network)(const MonitorRequest& request) = nullptr;
+    // The processor and chip set the Hardware tab picked, as monitor_prefs
+    // codes, for the next start: the host keeps and saves them. Called from
+    // the interrupt.
+    void (*hardware)(u8 cpu, u8 chipset) = nullptr;
 };
 
 void monitor_set_host(const MonitorHost& host);

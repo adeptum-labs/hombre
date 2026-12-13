@@ -658,6 +658,7 @@ constexpr u32 SDEPTH_TOBACK = 1;
 constexpr u32 SCREENQUIET = 0x0100;
 
 // OpenScreen error codes, as SA_ErrorCode reports them.
+constexpr u32 OSERR_NOCHIPS = 2;
 constexpr u32 OSERR_UNKNOWNMODE = 6;
 constexpr u32 OSERR_TOODEEP = 7;
 

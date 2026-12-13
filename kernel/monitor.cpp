@@ -28,8 +28,10 @@
 #include "../common/format.hpp"
 #include "../common/hid_mouse.hpp"
 #include "../common/irq_ring.hpp"
+#include "../common/machine_choice.hpp"
 #include "../common/monitor_hotkey.hpp"
 #include "../common/monitor_paint.hpp"
+#include "../common/monitor_prefs.hpp"
 #include "../common/monitor_ui.hpp"
 #include "../common/monitor_visit.hpp"
 #include "../common/pointer_paint.hpp"
@@ -619,6 +621,18 @@ void dispatch_request(const MonitorRequest& request) {
         // Shown, and stepped from, before the next snapshot is taken.
         snapshot.volume = request.volume;
         snapshot.muted = request.muted;
+    } else if (request.op == MonitorOp::SetHardware && monitor_host.hardware != nullptr) {
+        monitor_host.hardware(request.cpu, request.chipset);
+        // Shown, and stepped from, before the next snapshot is taken.
+        snapshot.cpu_choice = request.cpu;
+        snapshot.chipset_choice = request.chipset;
+        LogLine line;
+        line.add("monitor: hardware cpu=");
+        line.add(monitor_prefs::cpu_word(static_cast<monitor_prefs::CpuChoice>(request.cpu)));
+        line.add(" chipset=");
+        line.add(monitor_prefs::chipset_word(
+            static_cast<monitor_prefs::ChipsetChoice>(request.chipset)));
+        log_lines.push(line);
     }
 }
 
@@ -636,6 +650,7 @@ void relayout() {
         last_tab = ui.tab();
         log_text(last_tab == MonitorUi::Tab::Settings  ? "monitor: tab settings"
                  : last_tab == MonitorUi::Tab::Network ? "monitor: tab network"
+                 : last_tab == MonitorUi::Tab::Hardware ? "monitor: tab hardware"
                                                        : "monitor: tab monitor");
     }
     repaint = true;

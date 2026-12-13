@@ -30,6 +30,7 @@
 #include "monitor.hpp"
 
 #include "../common/libs/chrome_theme.hpp"
+#include "../common/machine_choice.hpp"
 #include "../common/monitor_snapshot.hpp"
 #include "../common/serial.hpp"
 
@@ -100,6 +101,7 @@ void snapshot(MonitorSnapshot& out) {
     }
     boot_disk_snapshot(out);
     net_snapshot(out.network);
+    describe(g_machine_choice, out);
 }
 
 void tasks(MonitorSnapshot& out) {
@@ -119,6 +121,12 @@ void theme(chrome::Theme chosen) {
     ++theme_failures;
 }
 
+// Nothing has started: the pick is for the disk that starts next, and is
+// saved once a system with dos runs.
+void hardware(u8 cpu, u8 chipset) {
+    g_machine_choice.pick(cpu, chipset);
+}
+
 MonitorHost host() {
     MonitorHost host{};
     host.current_task = &current_task;
@@ -132,6 +140,7 @@ MonitorHost host() {
     host.disk = &disk;
     host.theme = &theme;
     host.network = &net_request;
+    host.hardware = &hardware;
     return host;
 }
 

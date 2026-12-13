@@ -5897,7 +5897,7 @@ struct EnableChips {
     IdleHost* idle = nullptr;
     Rig* rig = nullptr;
     VideoTiming timing{};
-    AmigaHardware chips;
+    AmigaHardware chips{};
     u32 stores = 0;
     u16 moved_on = 2;
     bool offers_enables = true;
