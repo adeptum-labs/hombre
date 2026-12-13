@@ -781,6 +781,18 @@ struct IconNatives {
                            of(ctx).put_icon_tag_list(b, m.cpu.a[0], m.cpu.a[1], m.cpu.a[2]));
     }
 
+    static void draw_icon_state(void* ctx, Machine& m) {
+        Bus b(m);
+        of(ctx).draw_icon_state_native(b, m.cpu.a[0], m.cpu.a[1], m.cpu.a[2],
+                                       static_cast<i32>(m.cpu.d[0]), static_cast<i32>(m.cpu.d[1]),
+                                       m.cpu.d[2], m.cpu.a[3]);
+    }
+
+    static void get_icon_rectangle(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).get_icon_rectangle(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2],
+                                                         m.cpu.a[3], m.cpu.a[4]));
+    }
+
     static void layout_icon_a(void* ctx, Machine& m) {
         native::set_result(m, of(ctx).layout_icon_a(m.cpu.a[0]));
     }
@@ -825,6 +837,8 @@ constexpr Function kFunctions[] = {
     {icon_lvo::FreeFree, IconNatives::free_free, "FreeFree"},
     {icon_lvo::DupDiskObjectA, IconNatives::dup_disk_object, "DupDiskObjectA"},
     {icon_lvo::IconControlA, IconNatives::icon_control, "IconControlA"},
+    {icon_lvo::DrawIconStateA, IconNatives::draw_icon_state, "DrawIconStateA"},
+    {icon_lvo::GetIconRectangleA, IconNatives::get_icon_rectangle, "GetIconRectangleA"},
     {icon_lvo::NewDiskObject, IconNatives::new_disk_object, "NewDiskObject"},
     {icon_lvo::GetIconTagList, IconNatives::get_icon_tag_list, "GetIconTagList"},
     {icon_lvo::PutIconTagList, IconNatives::put_icon_tag_list, "PutIconTagList"},
@@ -848,6 +862,11 @@ constexpr FunctionDef kFreeDiskObject{icon_lvo::FreeDiskObject, "FreeDiskObject"
 constexpr FunctionDef kGetDefDiskObject{icon_lvo::GetDefDiskObject, "GetDefDiskObject",
                                         IconNatives::get_def_disk_object, 1, {Reg::D0}, false, 0,
                                         false};
+constexpr FunctionDef kDrawIconStateA{icon_lvo::DrawIconStateA, "DrawIconStateA",
+                                      IconNatives::draw_icon_state, 7,
+                                      {Reg::A0, Reg::A1, Reg::A2, Reg::D0, Reg::D1, Reg::D2,
+                                       Reg::A3},
+                                      false, 0, false};
 
 namespace {
 
@@ -860,6 +879,8 @@ bool Icon::init(Machine& m, Exec& exec, Dos& dos) {
     machine_ = &m;
     exec_ = &exec;
     dos_ = &dos;
+    graphics_ = nullptr;
+    intuition_ = nullptr;
     base_ = 0;
     blocks_.clear();
     max_objects_ = kMaxObjects;
@@ -1358,6 +1379,45 @@ bool Icon::save_object_body(const char* path, u32 object, u32& error) {
         error = b.ok() ? ndk::ERROR_OBJECT_WRONG_TYPE : ndk::ERROR_REQUIRED_ARG_MISSING;
     }
     return saved;
+}
+
+void Icon::draw_icon_state(u32 rp, u32 object, const char* label, i32 left, i32 top, u32 state,
+                           const DrawOptions& options) {
+    const FunctionSlot& s = slots_[slot_of(icon_lvo::DrawIconStateA)];
+    if (exec_ != nullptr && exec_->patched(s)) {
+        GuestArgs args(*exec_);
+        const u32 label_copy = label != nullptr ? args.string(label) : 0;
+        u32 list[12];
+        u32 at = 0;
+        list[at++] = tag::draw::Frameless;
+        list[at++] = options.frameless ? 1 : 0;
+        list[at++] = tag::draw::Borderless;
+        list[at++] = options.borderless ? 1 : 0;
+        list[at++] = tag::draw::EraseBackground;
+        list[at++] = options.erase ? 1 : 0;
+        list[at++] = tag::draw::IsLink;
+        list[at++] = options.is_link ? 1 : 0;
+        if (options.draw_info != 0) {
+            list[at++] = tag::draw::DrawInfo;
+            list[at++] = options.draw_info;
+        }
+        list[at++] = 0;  // TAG_DONE
+        list[at++] = 0;
+        u8 guest[sizeof list];
+        for (u32 i = 0; i < at; ++i) {
+            write_be32(guest + i * 4, list[i]);
+        }
+        const u32 copy = args.bytes(guest, at * 4);
+        if ((label == nullptr || label_copy != 0) && copy != 0) {
+            const CallResult c = exec_->call_patched(
+                s, kDrawIconStateA, base_,
+                args_of<kDrawIconStateA>(rp, object, label_copy, left, top, state, copy));
+            if (c.state != CallState::Refused) {
+                return;
+            }
+        }
+    }
+    draw_icon_state_body(rp, object, label, left, top, state, options);
 }
 
 u32 Icon::write_object(Bus& b, const char* text, u32 disk_object, u32& error) {

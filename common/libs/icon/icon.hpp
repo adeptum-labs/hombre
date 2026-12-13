@@ -55,6 +55,8 @@
 namespace hombre {
 
 class Dos;
+class Graphics;
+class Intuition;
 
 namespace icon_detail {
 struct IconFile;
@@ -94,6 +96,23 @@ public:
     bool frameless(u32 object) const;
     // helper: reads the icon's state
     bool colour_icons() const { return colour_icons_; }
+
+    // The libraries DrawIconStateA draws with. Without them it draws nothing.
+    // helper: wiring of the libraries made before this one's use
+    void set_drawing(Graphics* graphics, Intuition* intuition);
+
+    struct DrawOptions {
+        bool frameless = false;     // ICONDRAWA_Frameless
+        bool borderless = false;    // ICONDRAWA_Borderless
+        bool erase = true;          // ICONDRAWA_EraseBackground
+        bool is_link = false;       // ICONDRAWA_IsLink
+        u32 draw_info = 0;          // ICONDRAWA_DrawInfo
+    };
+    // DrawIconStateA: the icon's image in state at left, top, with its frame
+    // unless frameless, and label under it when not null.
+    // gate: DrawIconStateA
+    void draw_icon_state(u32 rp, u32 object, const char* label, i32 left, i32 top, u32 state,
+                         const DrawOptions& options);
 
 private:
     friend struct IconNatives;
@@ -178,11 +197,19 @@ private:
     u32 get_icon_tag_list(native::Bus& bus, u32 name, u32 list);
     u32 put_icon_tag_list(native::Bus& bus, u32 name, u32 object, u32 list);
     u32 dup_disk_object(native::Bus& bus, u32 object, u32 list);
+    void draw_icon_state_native(native::Bus& bus, u32 rp, u32 object, u32 label, i32 left,
+                                i32 top, u32 state, u32 list);
+    void draw_icon_state_body(u32 rp, u32 object, const char* label, i32 left, i32 top,
+                              u32 state, const DrawOptions& options);
+    bool draw_colour(u32 rp, u32 object, const Block& block, u32 which, i32 x, i32 y);
+    u32 get_icon_rectangle(u32 rp, u32 object, u32 label, u32 rect, u32 list);
     void set_io_error(u32 code);
 
     m68k::Machine* machine_ = nullptr;
     Exec* exec_ = nullptr;
     Dos* dos_ = nullptr;
+    Graphics* graphics_ = nullptr;
+    Intuition* intuition_ = nullptr;
     u32 base_ = 0;
     std::vector<Block> blocks_;
     u32 max_objects_ = kMaxObjects;

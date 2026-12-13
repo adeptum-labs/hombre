@@ -2895,6 +2895,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         fail("icon init failed");
         return false;
     }
+    icon.set_drawing(&graphics, &intuition);
     if (!workbench.init(machine, exec, dos, graphics, intuition, gadtools, icon)) {
         fail("workbench init failed");
         return false;

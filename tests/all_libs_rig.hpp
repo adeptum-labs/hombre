@@ -139,6 +139,7 @@ void make_every_library(Rig& r) {
     CHECK(g_icon.init(r.m, g_exec, g_dos));
     CHECK(g_graphics.init(r.m, g_exec, g_display));
     CHECK(g_intuition.init(r.m, g_exec, g_graphics, g_display));
+    g_icon.set_drawing(&g_graphics, &g_intuition);
     g_console.set_display(g_graphics, g_intuition);
     g_con = ConHandler{};
     g_con.init(r.m, g_exec, g_intuition, g_console, g_keymap);

@@ -26,6 +26,7 @@
 
 #include "all_libs_rig.hpp"
 #include "abi/hombre_patch.h"
+#include "libs/icon/icon_internal.hpp"
 
 using namespace hombre;
 using namespace hombre::m68k;
@@ -78,6 +79,53 @@ struct Libraries {
 void install(u32 library, u32 lvo, Seen& seen) {
     const HombrePatchDesc desc{sizeof(HombrePatchDesc), library, -static_cast<i32>(lvo), 0,
                                record, &seen, "misc probe"};
+    u32 handle = 0;
+    u32 old = 0;
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
+}
+
+// DrawIconStateA's label is the third argument, not the first. The tag list
+// is copied here: the gate frees it when the call returns.
+struct DrawSeen {
+    u32 calls = 0;
+    HombreRegs regs{};
+    char label[32]{};
+    u32 tags[12]{};
+    u32 tag_items = 0;
+};
+
+void record_draw(HombreCall* call, HombreRegs* regs, void* user) {
+    DrawSeen& seen = *static_cast<DrawSeen*>(user);
+    ++seen.calls;
+    seen.regs = *regs;
+    const auto api = hombre_patch_api(HOMBRE_PATCH_ABI);
+    for (u32 i = 0; i + 1 < sizeof seen.label; ++i) {
+        const u8* c = api->guest_bytes(call, regs->a[2] + i, 1);
+        if (c == nullptr || *c == 0) {
+            break;
+        }
+        seen.label[i] = static_cast<char>(*c);
+    }
+    for (u32 i = 0; i < 6; ++i) {
+        const u8* item = api->guest_bytes(call, regs->a[3] + i * 8, 8);
+        if (item == nullptr) {
+            break;
+        }
+        seen.tags[i * 2] = (u32{item[0]} << 24) | (u32{item[1]} << 16) |
+                           (u32{item[2]} << 8) | item[3];
+        seen.tags[i * 2 + 1] = (u32{item[4]} << 24) | (u32{item[5]} << 16) |
+                               (u32{item[6]} << 8) | item[7];
+        seen.tag_items = i + 1;
+        if (seen.tags[i * 2] == 0) {
+            break;
+        }
+    }
+    regs->d[0] = kMarker;
+}
+
+void install_draw(u32 library, u32 lvo, DrawSeen& seen) {
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), library, -static_cast<i32>(lvo), 0,
+                               record_draw, &seen, "draw probe"};
     u32 handle = 0;
     u32 old = 0;
     CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
@@ -302,6 +350,35 @@ void remove_app_menu_item_runs_the_patch() {
     CHECK_EQ(seen.regs.a[0], 0x3334u);
 }
 
+void draw_icon_state_runs_the_patch() {
+    Libraries l;
+    DrawSeen seen;
+    install_draw(l.icon, icon_lvo::DrawIconStateA, seen);
+    Icon::DrawOptions options;
+    options.frameless = true;
+    options.erase = false;
+    g_icon.draw_icon_state(0x1111, 0x2222, "Dual", 10, 20, 1, options);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[0], 0x1111u);
+    CHECK_EQ(seen.regs.a[1], 0x2222u);
+    CHECK(seen.regs.a[2] != 0);
+    CHECK_EQ(seen.regs.d[0], 10u);
+    CHECK_EQ(seen.regs.d[1], 20u);
+    CHECK_EQ(seen.regs.d[2], 1u);
+    CHECK(std::strcmp(seen.label, "Dual") == 0);
+    CHECK(seen.regs.a[3] != 0);
+    CHECK_EQ(seen.tag_items, 5u);
+    CHECK_EQ(seen.tags[0], icon_detail::tag::draw::Frameless);
+    CHECK_EQ(seen.tags[1], 1u);
+    CHECK_EQ(seen.tags[2], icon_detail::tag::draw::Borderless);
+    CHECK_EQ(seen.tags[3], 0u);
+    CHECK_EQ(seen.tags[4], icon_detail::tag::draw::EraseBackground);
+    CHECK_EQ(seen.tags[5], 0u);
+    CHECK_EQ(seen.tags[6], icon_detail::tag::draw::IsLink);
+    CHECK_EQ(seen.tags[7], 0u);
+    CHECK_EQ(seen.tags[8], 0u);  // TAG_DONE
+}
+
 void wb_config_runs_the_patch() {
     Libraries l;
     Seen seen;
@@ -335,6 +412,7 @@ int main() {
     remove_app_icon_runs_the_patch();
     add_app_menu_item_runs_the_patch();
     remove_app_menu_item_runs_the_patch();
+    draw_icon_state_runs_the_patch();
     wb_config_runs_the_patch();
     return check::finish("test_patch_misc");
 }
