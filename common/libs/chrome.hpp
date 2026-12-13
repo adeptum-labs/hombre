@@ -256,6 +256,12 @@ constexpr i32 arrow_rows(i32 across, i32 along) {
 void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool pressed, Skin skin,
                         u32 depth, const DrawInfoPens& drawinfo, bool in_border = false);
 
+// A drawer toolbar button as width x height pens of a screen of depth planes,
+// row by row, without its icon, in the face the skin gives a button in a
+// window's top border, sunken while pressed.
+void paint_toolbar_button(u8* out, i32 width, i32 height, bool pressed, Skin skin,
+                          u32 depth, const DrawInfoPens& drawinfo);
+
 // The gadget box of a fuel gauge across a window's left border, which
 // Intuition makes two pixels wider than the box's right edge. The classic
 // box is the track of 11 columns and two of the border's face, in a border

@@ -307,6 +307,14 @@ void draw_modern_frame(const Surface& surface, const Look& look, const WindowChr
     if ((w.flags & ndk::WFLG_BORDERLESS) == 0) {
         draw_modern_bar(surface, look, w, title);
 
+        // The rows a taller top border adds between the bar and the body.
+        const i32 strip_top = w.metrics.bar_height() + 1;
+        const i32 strip_bottom = min_i32(static_cast<i32>(w.border_top) - 1, bottom - 1);
+        if (strip_top <= strip_bottom) {
+            fill(surface, 1, strip_top, 1, strip_bottom, look(kFrameLight));
+            fill(surface, 2, strip_top, right - 1, strip_bottom, look(kInactiveBar5));
+        }
+
         const i32 body_top = static_cast<i32>(w.border_top);
         const i32 body_bottom = bottom - 1;
         if (body_top <= body_bottom && w.width >= 3) {
@@ -632,13 +640,23 @@ void paint_os4_frame(const Surface& surface, const Look& look, const WindowChrom
 
     const i32 body_top = static_cast<i32>(w.border_top);
     const i32 body_bottom = bottom - 1;
+    const u8 left_pen = look(w.active ? kActiveBar3 : kInactiveBar1);
+    const u8 border_pen = look(w.active ? kActiveBar4 : kInactiveBar4);
+    const u8 edge = look(w.active ? kActiveBar7 : kTrack);
+    const i32 bl = static_cast<i32>(w.border_left);
+    const i32 br = static_cast<i32>(w.border_right);
+    // The rows a taller top border adds between the bar and the body.
+    const i32 strip_top = line + 1;
+    const i32 strip_bottom = min_i32(body_top - 1, bottom - 1);
+    if (strip_top <= strip_bottom) {
+        fill(surface, 1, strip_top, 1, strip_bottom, left_pen);
+        fill(surface, 2, strip_top, right - 1, strip_bottom, border_pen);
+        // The inner area's top edge lies on the strip's last row.
+        fill(surface, max_i32(bl - 1, 2), strip_bottom,
+             min_i32(w.width - br, right - 1), strip_bottom, edge);
+    }
     if (body_top <= body_bottom && w.width >= 3) {
-        const u8 left_pen = look(w.active ? kActiveBar3 : kInactiveBar1);
-        const u8 border_pen = look(w.active ? kActiveBar4 : kInactiveBar4);
-        const u8 edge = look(w.active ? kActiveBar7 : kTrack);
         fill(surface, 1, body_top, 1, body_bottom, left_pen);
-        const i32 bl = static_cast<i32>(w.border_left);
-        const i32 br = static_cast<i32>(w.border_right);
         const i32 bb = static_cast<i32>(w.border_bottom);
         if (bl > 2) {
             const i32 lx1 = min_i32(bl - 1, right - 1);
@@ -767,6 +785,13 @@ void draw_window_body(const Surface& surface, const Look& look, const WindowChro
     const i32 body_bottom = bottom - 1;
     if (body_top > body_bottom || w.width < 3) {
         return;
+    }
+    // The rows a taller top border adds between the bar and the body.
+    const i32 strip_top = w.metrics.bar_height() + 1;
+    const i32 strip_bottom = min_i32(body_top - 1, bottom - 1);
+    if (strip_top <= strip_bottom) {
+        fill(surface, 1, strip_top, 1, strip_bottom, look(left_pen));
+        fill(surface, 2, strip_top, right - 1, strip_bottom, look(border_pen));
     }
     fill(surface, 1, body_top, 1, body_bottom, look(left_pen));
     if (w.border_left > 2) {

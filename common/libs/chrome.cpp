@@ -1120,6 +1120,66 @@ void paint_arrow_button(u8* out, i32 width, i32 height, Arrow arrow, bool presse
     }
 }
 
+void paint_toolbar_button(u8* out, i32 width, i32 height, bool pressed, Skin skin,
+                          u32 depth, const DrawInfoPens& drawinfo) {
+    if (out == nullptr || width <= 0 || height <= 0) {
+        return;
+    }
+    const auto put = [&](i32 x, i32 y, u8 pen) { put_arrow_pen(out, width, height, x, y, pen); };
+    if (skin == Skin::Classic) {
+        const u16* pens = drawinfo.pen;
+        for (i32 i = 0; i < width * height; ++i) {
+            out[i] = static_cast<u8>(pens[BackgroundPen]);
+        }
+        if (width >= 2 && height >= 2) {
+            const u8 light = static_cast<u8>(pens[pressed ? ShadowPen : ShinePen]);
+            const u8 dark = static_cast<u8>(pens[pressed ? ShinePen : ShadowPen]);
+            for (i32 x = 0; x < width; ++x) {
+                put(x, 0, light);
+            }
+            for (i32 y = 0; y < height; ++y) {
+                put(0, y, light);
+            }
+            for (i32 y = 1; y < height; ++y) {
+                put(width - 1, y, dark);
+            }
+            for (i32 x = 1; x < width; ++x) {
+                put(x, height - 1, dark);
+            }
+        }
+        return;
+    }
+    const Look look{depth};
+    if (skin == Skin::Hombre) {
+        paint_modern_arrow_body(out, width, height, pressed, look);
+        // The strip's own pen outside the rounded outline.
+        const i32 radius = min_i32(2, min_i32((width - 1) / 2, (height - 1) / 2));
+        for (i32 y = 0; y < height; ++y) {
+            const i32 dy = min_i32(y, height - 1 - y);
+            const i32 ins = rounded_inset(dy, radius);
+            for (i32 x = 0; x < ins; ++x) {
+                put(x, y, look(kInactiveBar5));
+                put(width - 1 - x, y, look(kInactiveBar5));
+            }
+        }
+        return;
+    }
+    ArrowCanvas canvas{out, width, height};
+    const Surface surface{&canvas, depth, arrow_canvas_fill, nullptr, nullptr, nullptr};
+    const Rect box{0, 0, width - 1, height - 1};
+    if (skin == Skin::OS4) {
+        surface.fill(surface.ctx, box, look(kInactiveBar4));
+        os4_face(surface, look, box, pressed ? Os4State::Pressed : Os4State::Normal);
+        return;
+    }
+    if (pressed) {
+        surface.fill(surface.ctx, box, look(kInactiveBar3));
+        paint_outline_box(surface, box, look(kKnob2));
+    } else {
+        surface.fill(surface.ctx, box, look(kInactiveBar2));
+    }
+}
+
 namespace {
 
 // The classic gauge's marks: long and short ones in turn, each a dark row

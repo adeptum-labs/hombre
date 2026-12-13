@@ -409,6 +409,29 @@ u32 left_border_for_gadgets(Bus& b, u32 first) {
     return border;
 }
 
+// The top border a window needs for the gadgets of its list that sit in
+// that border, below the title bar: past their last row and two pixels of
+// frame. A gadget inside the bar, or placed from the bottom edge or by the
+// window's height, takes no room below it.
+u32 top_border_for_gadgets(Bus& b, u32 first, i32 bar_line) {
+    u32 border = 0;
+    for (u32 step = 0; step < Intuition::kMaxGadgets && first != 0; ++step) {
+        const u32 next = b.r32(first + ndk::gg_NextGadget);
+        const u32 activation = b.r16(first + ndk::gg_Activation);
+        const u32 flags = b.r16(first + ndk::gg_Flags);
+        const i32 top = static_cast<i16>(b.r16(first + ndk::gg_TopEdge));
+        const i32 height = static_cast<i16>(b.r16(first + ndk::gg_Height));
+        const i32 edge = top + height + 2;
+        if ((activation & ndk::GACT_TOPBORDER) != 0 &&
+            (flags & (ndk::GFLG_RELBOTTOM | ndk::GFLG_RELHEIGHT)) == 0 && height > 0 &&
+            top + height - 1 > bar_line && edge > 0 && static_cast<u32>(edge) > border) {
+            border = static_cast<u32>(edge);
+        }
+        first = next;
+    }
+    return border;
+}
+
 // body of: OpenWindowTagList open_window open_window_tag_list
 u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     Bus b(*machine_);
@@ -478,7 +501,15 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
             border_left = needed > 0xFF ? 0xFF : needed;
         }
     }
-    const u32 border_top = borderless ? 1 : static_cast<u32>(srec->metrics.border_top());
+    u32 border_top = borderless ? 1 : static_cast<u32>(srec->metrics.border_top());
+    if (!borderless) {
+        // A gadget in the top border needs the room for its box and the two
+        // pixels of frame past it.
+        const u32 needed = top_border_for_gadgets(b, a.gadgets, srec->metrics.bar_height());
+        if (needed > border_top) {
+            border_top = needed > 0xFF ? 0xFF : needed;
+        }
+    }
     const u32 border_right =
         borderless ? 1 : (size_right ? chrome::kSizeBorderRight : chrome::kBorderRight);
     const u32 border_bottom =

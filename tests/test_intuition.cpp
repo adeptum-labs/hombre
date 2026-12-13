@@ -5585,6 +5585,52 @@ void a_left_border_gadget_widens_the_window_border() {
     r.exec.raw_free(gad, Gadget_SIZEOF);
 }
 
+// A gadget in the top border makes the border tall enough for it, and the
+// frame and the inner area follow the taller border. A gadget inside the
+// bar, or placed from the bottom edge, leaves the default border.
+void a_top_border_gadget_deepens_the_window_border() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    const u32 bar = r.get8(screen + sc_BarHeight);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(gad != 0);
+    put_gadget(r, gad, 0, 4, bar + 3, 20, 20, GFLG_GADGIMAGE | GFLG_GADGHNONE,
+               GACT_TOPBORDER, GTYP_BOOLGADGET, 0);
+    put_new_window(r, kNewWindow, 50, 60, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    r.put32(kNewWindow + nw_FirstGadget, gad);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    CHECK_EQ(r.get8(window + wd_BorderTop), bar + 25);
+    // The strip is in the fill pen while the window is active, the inner
+    // line below it in the shadow pen, and the interior past them.
+    CHECK_EQ(window_pixel(r, window, 40, bar + 5), 3u);
+    CHECK_EQ(window_pixel(r, window, 40, bar + 24), 1u);
+    CHECK_EQ(window_pixel(r, window, 40, bar + 25), 0u);
+
+    put_gadget(r, gad, 0, 4, 2, 20, 10, GFLG_GADGIMAGE | GFLG_GADGHNONE, GACT_TOPBORDER,
+               GTYP_BOOLGADGET, 0);
+    put_new_window(r, kNewWindow, 300, 60, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    r.put32(kNewWindow + nw_FirstGadget, gad);
+    const u32 inside = open_win(r, kNewWindow);
+    CHECK_EQ(r.get8(inside + wd_BorderTop), bar + 1);
+
+    put_gadget(r, gad, 0, 4, bar + 3, 20, 20,
+               GFLG_GADGIMAGE | GFLG_GADGHNONE | GFLG_RELBOTTOM, GACT_TOPBORDER,
+               GTYP_BOOLGADGET, 0);
+    put_new_window(r, kNewWindow, 50, 200, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    r.put32(kNewWindow + nw_FirstGadget, gad);
+    const u32 bottom = open_win(r, kNewWindow);
+    CHECK_EQ(r.get8(bottom + wd_BorderTop), bar + 1);
+
+    for (const u32 close : {window, inside, bottom}) {
+        r.cpu().a[0] = close;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    }
+    r.exec.raw_free(gad, Gadget_SIZEOF);
+}
+
 constexpr u32 kProp1 = kData + 0x700;
 constexpr u32 kGad1 = kData + 0x740;
 constexpr u32 kProp2 = kData + 0x780;
@@ -7995,6 +8041,58 @@ void classic_arrow_buttons_are_the_system_images() {
     CHECK_EQ(static_cast<u32>(up[0]), 1u);
     CHECK_EQ(static_cast<u32>(up[13]), 2u);
     CHECK_EQ(static_cast<u32>(up[5 * 14 + 3]), 3u);
+}
+
+// A toolbar button is the face the skin gives it: the background pen with a
+// raised or sunken edge on the classic look, a knob in the modern looks,
+// without an icon.
+void toolbar_buttons_take_the_skins_face() {
+    const chrome::DrawInfoPens defaults{{0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1}};
+    u8 b[20 * 20];
+
+    chrome::paint_toolbar_button(b, 20, 20, false, chrome::Skin::Classic, 2, defaults);
+    CHECK_EQ(static_cast<u32>(b[0]), 2u);
+    CHECK_EQ(static_cast<u32>(b[19]), 2u);
+    CHECK_EQ(static_cast<u32>(b[380]), 2u);
+    CHECK_EQ(static_cast<u32>(b[399]), 1u);
+    CHECK_EQ(static_cast<u32>(b[21]), 0u);
+    chrome::paint_toolbar_button(b, 20, 20, true, chrome::Skin::Classic, 2, defaults);
+    CHECK_EQ(static_cast<u32>(b[0]), 1u);
+    CHECK_EQ(static_cast<u32>(b[19]), 1u);
+    CHECK_EQ(static_cast<u32>(b[380]), 1u);
+    CHECK_EQ(static_cast<u32>(b[399]), 2u);
+    CHECK_EQ(static_cast<u32>(b[21]), 0u);
+
+    chrome::paint_toolbar_button(b, 20, 20, false, chrome::Skin::Hombre, 8, defaults);
+    CHECK_EQ(static_cast<u32>(b[0]), 241u);
+    CHECK_EQ(static_cast<u32>(b[1]), 241u);
+    CHECK_EQ(static_cast<u32>(b[2]), 242u);
+    CHECK_EQ(static_cast<u32>(b[20]), 241u);
+    CHECK_EQ(static_cast<u32>(b[21]), 242u);
+    CHECK_EQ(static_cast<u32>(b[40]), 242u);
+    CHECK_EQ(static_cast<u32>(b[210]), 247u);
+    chrome::paint_toolbar_button(b, 20, 20, true, chrome::Skin::Hombre, 8, defaults);
+    CHECK_EQ(static_cast<u32>(b[0]), 241u);
+    CHECK_EQ(static_cast<u32>(b[210]), 232u);
+
+    // OS4 away from the triangle is the arrow button's body.
+    for (const bool pressed : {false, true}) {
+        u8 a[20 * 20];
+        chrome::paint_arrow_button(a, 20, 20, chrome::Arrow::Up, pressed, chrome::Skin::OS4, 8,
+                                   defaults);
+        chrome::paint_toolbar_button(b, 20, 20, pressed, chrome::Skin::OS4, 8, defaults);
+        for (const i32 at : {0, 19, 380, 399, 10 * 20 + 1, 10 * 20 + 18}) {
+            CHECK_EQ(static_cast<u32>(b[at]), static_cast<u32>(a[at]));
+        }
+    }
+
+    chrome::paint_toolbar_button(b, 20, 20, false, chrome::Skin::Elementary, 8, defaults);
+    for (const u8 pen : b) {
+        CHECK_EQ(static_cast<u32>(pen), 238u);
+    }
+    chrome::paint_toolbar_button(b, 20, 20, true, chrome::Skin::Elementary, 8, defaults);
+    CHECK_EQ(static_cast<u32>(b[0]), 248u);
+    CHECK_EQ(static_cast<u32>(b[210]), 239u);
 }
 
 // In the Hombre look the system's arrow images, which programs put in their
@@ -14207,6 +14305,7 @@ int main() {
     unimplemented_vector_ends_run();
     open_window_builds_struct_rastport_and_layer();
     a_left_border_gadget_widens_the_window_border();
+    a_top_border_gadget_deepens_the_window_border();
     open_window_draws_chrome();
     open_window_default_fills_the_screen_below_the_bar();
     windows_open_below_the_screen_bar();
@@ -14382,6 +14481,7 @@ int main() {
     shallow_modern_screens_hold_the_chrome_colours_at_the_mapped_pens();
     shallow_modern_screens_cast_shadows_in_their_own_palette();
     classic_arrow_buttons_are_the_system_images();
+    toolbar_buttons_take_the_skins_face();
     hombre_arrow_images_are_knobs();
     elementary_border_arrows_keep_the_window_outline();
     shallow_modern_arrow_buttons_use_the_mapped_pens();

@@ -717,6 +717,84 @@ void the_os4_close_sheet_takes_the_screens_pens(GfxRig& r) {
     chrome::set_theme(chrome::Theme::Hombre);
 }
 
+// A taller top border paints the rows between the bar and the body in the
+// pens of the skin's frame, and leaves the bar itself as it was.
+void taller_top_borders_paint_their_rows(GfxRig& r) {
+    constexpr i32 kW = 160;
+    constexpr i32 kH = 90;
+    r.str(kWindowTitle, "Window");
+    for (const u32 depth : {8u, 5u}) {
+        const auto pixel = [&](const Canvas& c, i32 x, i32 y) {
+            r.cpu().a[1] = c.rp;
+            r.cpu().d[0] = static_cast<u32>(x);
+            r.cpu().d[1] = static_cast<u32>(y);
+            return r.result(Base::Graphics, graphics_lvo::ReadPixel);
+        };
+        native::Bus b(r.machine);
+
+        chrome::set_theme(chrome::Theme::Hombre);
+        {
+            chrome::WindowChrome w =
+                make_window(kW, kH, kAllGadgets | WFLG_ACTIVATE, kWindowTitle);
+            const i32 line = w.metrics.bar_height();
+            w.border_top = static_cast<u32>(line + 25);
+            const Canvas c = make_canvas(r, kW, kH, depth);
+            chrome::draw_window_chrome(r.graphics, b, c.rp, w);
+            CHECK_EQ(pixel(c, 10, line + 5),
+                     chrome::physical_pen(chrome::kInactiveBar5, depth));
+            CHECK_EQ(pixel(c, 1, line + 5),
+                     chrome::physical_pen(chrome::kFrameLight, depth));
+            const u32 bar = pixel(c, 10, line);
+            free_canvas(r, c);
+
+            const chrome::WindowChrome plain =
+                make_window(kW, kH, kAllGadgets | WFLG_ACTIVATE, kWindowTitle);
+            const Canvas plain_canvas = make_canvas(r, kW, kH, depth);
+            chrome::draw_window_chrome(r.graphics, b, plain_canvas.rp, plain);
+            CHECK_EQ(bar, pixel(plain_canvas, 10, line));
+            free_canvas(r, plain_canvas);
+        }
+
+        chrome::set_theme(chrome::Theme::OS4);
+        for (const bool active : {true, false}) {
+            chrome::WindowChrome w = make_window(
+                kW, kH, active ? kAllGadgets | WFLG_ACTIVATE : kAllGadgets, kWindowTitle);
+            const i32 line = w.metrics.bar_height();
+            w.border_top = static_cast<u32>(line + 25);
+            const Canvas c = make_canvas(r, kW, kH, depth);
+            chrome::draw_window_chrome(r.graphics, b, c.rp, w);
+            CHECK_EQ(pixel(c, 10, line + 5),
+                     chrome::physical_pen(active ? chrome::kActiveBar4
+                                                 : chrome::kInactiveBar4,
+                                          depth));
+            CHECK_EQ(pixel(c, 1, line + 5),
+                     chrome::physical_pen(active ? chrome::kActiveBar3
+                                                 : chrome::kInactiveBar1,
+                                          depth));
+            CHECK_EQ(pixel(c, 10, line + 24),
+                     chrome::physical_pen(active ? chrome::kActiveBar7 : chrome::kTrack,
+                                          depth));
+            free_canvas(r, c);
+        }
+
+        chrome::set_theme(chrome::Theme::Elementary);
+        {
+            chrome::WindowChrome w =
+                make_window(kW, kH, kAllGadgets | WFLG_ACTIVATE, kWindowTitle);
+            const i32 line = w.metrics.bar_height();
+            w.border_top = static_cast<u32>(line + 25);
+            const Canvas c = make_canvas(r, kW, kH, depth);
+            chrome::draw_window_chrome(r.graphics, b, c.rp, w);
+            CHECK_EQ(pixel(c, 10, line + 5),
+                     chrome::physical_pen(chrome::kInactiveBar2, depth));
+            CHECK_EQ(pixel(c, 1, line + 5),
+                     chrome::physical_pen(chrome::kInactiveBar2, depth));
+            free_canvas(r, c);
+        }
+    }
+    chrome::set_theme(chrome::Theme::Hombre);
+}
+
 void put_new_screen(GfxRig& r, u32 at, u32 width, u32 height, u32 depth) {
     r.put16(at + ns_LeftEdge, 0);
     r.put16(at + ns_TopEdge, 0);
@@ -834,6 +912,7 @@ int main() {
     classic_menu_highlight_on_a_deep_screen(r);
     os4_inner_edges_meet_the_bottom_border(r);
     the_os4_close_sheet_takes_the_screens_pens(r);
+    taller_top_borders_paint_their_rows(r);
     CHECK_EQ(g_mismatches, 0u);
     return check::finish("test_chrome_pixels");
 }
