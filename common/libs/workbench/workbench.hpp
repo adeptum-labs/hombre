@@ -34,6 +34,7 @@
 #include "../intuition/intuition.hpp"
 #include "../native.hpp"
 #include "../version.hpp"
+#include "workbench_list.hpp"
 #include "workbench_lvo.hpp"
 
 #include <vector>
@@ -125,6 +126,8 @@ public:
         u8 drive = kNoDrive;
         // The disk in the drive has no volume, so the icon opens nothing.
         bool not_dos = false;
+        // What a list view shows of the file the icon stands for.
+        workbench_list::RowFacts facts;
     };
 
     // What a click did to the icons of its window.
@@ -188,9 +191,17 @@ public:
         i32 scroll_y = 0;
         // All Files: an icon for every file and drawer without an .info.
         bool show_all = false;
+        // How the window shows its files: as icons or as a list.
+        u8 view = workbench_list::kViewIcon;
         // The block of its scroll gadgets, the window's gadget list; 0 for
         // a backdrop, which has none.
         u32 gadgets = 0;
+        // The block of its toolbar's gadgets; 0 when it has none.
+        u32 toolbar = 0;
+        // The widths of its list's columns.
+        workbench_list::Columns columns;
+        // The height of one row of its list.
+        i32 row_height = 0;
         // The fuel gauge of a volume window: its gadget and the image it
         // shows, the memory of which may hold more rows than the image
         // has, and the used blocks and the share of the volume that image
@@ -696,6 +707,11 @@ public:
     // helper: runs the Workbench's own program
     bool snapshot_window(u32 window_id, bool all);
 
+    // View By: shows the drawer window's files as icons or as a list in the
+    // order the view names; the root window keeps its icons.
+    // helper: runs the Workbench's own program
+    void set_view(u32 window_id, u8 view);
+
     // Handles the replies of ended programs and the messages waiting at
     // the windows' port. True when the port had more messages than one
     // pass takes.
@@ -755,6 +771,7 @@ private:
         i32 width = 0;
         i32 height = 0;
         bool show_all = false;
+        u8 view = workbench_list::kViewIcon;
     };
 
     // The box open_drawer_window opens a drawer at instead of the one its
@@ -805,7 +822,8 @@ private:
     u32 open_window_on_port(u32 new_window, u32 idcmp, const char* zoom_title = nullptr);
     u32 make_zoom_tags(u32 new_window, const char* title);
     void open_drawer_window(const char* path, const char* name, u32 object,
-                            const DrawerBox* box = nullptr, bool inherit_all = false);
+                            const DrawerBox* box = nullptr, bool inherit_all = false,
+                            u8 inherit_view = workbench_list::kViewIcon);
     void release_tool(RunningTool& tool);
     void open_root();
     void place_root_icon(const DrawerWindow& root, IconEntry& icon);

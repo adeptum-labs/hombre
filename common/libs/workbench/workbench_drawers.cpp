@@ -269,7 +269,7 @@ void Workbench::open_drawer(u32 window_id, const IconEntry& icon) {
         return;
     }
     open_drawer_window(path, live->name, fresh != 0 ? fresh : live->object, nullptr,
-                       window->show_all);
+                       window->show_all, window->view);
     if (fresh != 0) {
         icon_->free_object(fresh);
     }
@@ -297,7 +297,7 @@ bool Workbench::icon_path(const DrawerWindow& window, const IconEntry& icon,
 }
 
 void Workbench::open_drawer_window(const char* path, const char* name, u32 object,
-                                   const DrawerBox* box, bool inherit_all) {
+                                   const DrawerBox* box, bool inherit_all, u8 inherit_view) {
     const DrawerWindow* existing = windows_.find_if([&](const DrawerWindow& w) {
         return w.id != kRootWindow && same_ci(w.path, path);
     });
@@ -317,6 +317,7 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     i32 scroll_x = 0;
     i32 scroll_y = 0;
     bool show_all = inherit_all;
+    u8 view = inherit_view;
     if (box != nullptr) {
         left = box->left;
         top = box->top;
@@ -340,6 +341,8 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
                 } else if (flags == DDFLAGS_SHOWICONS) {
                     show_all = false;
                 }
+                view = workbench_list::view_or(b.r16(drawer_data + dd_ViewModes),
+                                               inherit_view);
             }
         }
     }
@@ -444,6 +447,7 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     drawer.scroll_x = scroll_x;
     drawer.scroll_y = scroll_y;
     drawer.show_all = show_all;
+    drawer.view = view;
     fill_drawer(drawer);
     layout_gauge(drawer);
     draw_window(drawer.id);

@@ -1080,6 +1080,7 @@ bool Workbench::close_for_reset() {
         drawer.width = static_cast<i16>(b.r16(w.window + ndk::wd_Width));
         drawer.height = static_cast<i16>(b.r16(w.window + ndk::wd_Height));
         drawer.show_all = w.show_all;
+        drawer.view = w.view;
     }
     while (const DrawerWindow* drawer = windows_.find_if(
                [](const DrawerWindow& w) { return w.id != kRootWindow; })) {
@@ -1156,7 +1157,7 @@ void Workbench::open_after_reset() {
     set_show_marks(false);
     for (const RememberedDrawer& drawer : remembered_) {
         const DrawerBox box{drawer.left, drawer.top, drawer.width, drawer.height};
-        open_drawer_window(drawer.path, drawer.name, 0, &box, drawer.show_all);
+        open_drawer_window(drawer.path, drawer.name, 0, &box, drawer.show_all, drawer.view);
     }
     remembered_.clear();
 }

@@ -678,8 +678,12 @@ void Workbench::open_parent(u32 window_id) {
         copy_text(name, sizeof name, parent + start);
         copy_text(icon_path, sizeof icon_path, parent);
     }
+    // The window's view and All Files setting, read before the icon load
+    // may close it.
+    const bool show_all = window->show_all;
+    const u8 view = window->view;
     const u32 object = icon_path[0] != '\0' ? icon_->load_object(icon_path) : 0;
-    open_drawer_window(parent, name, object, nullptr, window->show_all);
+    open_drawer_window(parent, name, object, nullptr, show_all, view);
     if (object != 0) {
         icon_->free_object(object);
     }

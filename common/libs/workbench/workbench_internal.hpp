@@ -24,6 +24,7 @@
 #pragma once
 
 #include "workbench.hpp"
+#include "workbench_list.hpp"
 
 #include "../chrome.hpp"
 #include "../../format.hpp"
@@ -43,6 +44,13 @@ using i16 = __INT16_TYPE__;
 
 namespace workbench_detail {
 
+static_assert(workbench_list::kTypeDisk == Workbench::kDisk);
+static_assert(workbench_list::kTypeDrawer == Workbench::kDrawer);
+static_assert(workbench_list::kTypeTool == Workbench::kTool);
+static_assert(workbench_list::kTypeProject == Workbench::kProject);
+static_assert(workbench_list::kTypeGarbage == Workbench::kGarbage);
+static_assert(workbench_list::kSizeBorderRight == static_cast<i32>(chrome::kSizeBorderRight));
+
 // struct DiskObject (workbench/workbench.h): the Gadget comes first.
 inline constexpr u32 do_Gadget = 4;
 inline constexpr u32 do_Type = 48;
@@ -58,6 +66,7 @@ inline constexpr u32 kNoIconPosition = 0x80000000;
 inline constexpr u32 dd_CurrentX = 48;
 inline constexpr u32 dd_CurrentY = 52;
 inline constexpr u32 dd_Flags = 56;
+inline constexpr u32 dd_ViewModes = 60;  // a UWORD
 inline constexpr u32 DDFLAGS_SHOWDEFAULT = 0;  // as the window it was opened from
 inline constexpr u32 DDFLAGS_SHOWICONS = 1;
 inline constexpr u32 DDFLAGS_SHOWALL = 2;
@@ -146,16 +155,7 @@ inline bool same_ci(const char* a, const char* b) {
 }
 
 inline bool less_ci(const char* a, const char* b) {
-    for (u32 i = 0;; ++i) {
-        const char ca = upper_ascii(a[i]);
-        const char cb = upper_ascii(b[i]);
-        if (ca != cb) {
-            return ca < cb;
-        }
-        if (ca == '\0') {
-            return false;
-        }
-    }
+    return workbench_list::name_less(a, b);
 }
 
 inline bool ends_with_ci(const char* text, const char* suffix) {

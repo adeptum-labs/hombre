@@ -154,6 +154,7 @@ bool Workbench::snapshot_window(u32 window_id, bool all) {
         b.w32(data + dd_CurrentX, static_cast<u32>(drawer.scroll_x));
         b.w32(data + dd_CurrentY, static_cast<u32>(drawer.scroll_y));
         b.w32(data + dd_Flags, drawer.show_all ? DDFLAGS_SHOWALL : DDFLAGS_SHOWICONS);
+        b.w16(data + dd_ViewModes, drawer.view);
         // The revision byte makes the save write the DrawerData flags.
         const u32 gadget = object + do_Gadget;
         const u32 user_data = b.r32(gadget + ndk::gg_UserData);
@@ -207,6 +208,25 @@ void Workbench::update_window(DrawerWindow& drawer) {
             draw_window(window_id);
         }
     }
+}
+
+void Workbench::set_view(u32 window_id, u8 view) {
+    DrawerWindow* window = find_window(window_id);
+    if (window == nullptr) {
+        return;
+    }
+    if (window_id == kRootWindow || view < workbench_list::kViewIcon ||
+        view > workbench_list::kViewType || view == window->view) {
+        return;
+    }
+    window->view = view;
+    window->scroll_x = 0;
+    window->scroll_y = 0;
+    char name[32];
+    copy_text(name, sizeof name, window->name);
+    update_window(*window);
+    LogLine().text("workbench: ").text(name).text(" viewed by ")
+        .text(workbench_list::view_word(view)).send();
 }
 
 }

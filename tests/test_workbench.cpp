@@ -230,7 +230,8 @@ std::vector<u8> icon_info(u8 type, i32 current_x, i32 current_y) {
 
 std::vector<u8> drawer_icon_info(i32 current_x, i32 current_y, i32 left, i32 top, i32 width,
                                  i32 height, i32 scroll_x = 0, i32 scroll_y = 0,
-                                 u32 dd_flags = 0, u32 revision = 1) {
+                                 u32 dd_flags = 0, u32 revision = 1,
+                                 u32 view_modes = 0) {
     Info f;
     put_header(f, kWBDrawer, current_x, current_y, true, false, revision);
     // OldDrawerData: the NewWindow of the drawer.
@@ -257,8 +258,8 @@ std::vector<u8> drawer_icon_info(i32 current_x, i32 current_y, i32 left, i32 top
     put_image(f, 32, 12, 2, 12);
     // The OS 2 disk revision follows the other parts.
     if (revision != 0) {
-        f.u32v(dd_flags);  // dd_Flags
-        f.word(0);         // dd_ViewModes
+        f.u32v(dd_flags);        // dd_Flags
+        f.word(view_modes);      // dd_ViewModes
     }
     return std::move(f.bytes);
 }
@@ -7120,6 +7121,87 @@ void a_drawer_opens_with_the_show_setting_in_its_icon() {
     CHECK(!r.workbench.window(tools).show_all);
 }
 
+void a_drawer_opens_in_the_view_its_icon_keeps() {
+    const i32 nowhere = static_cast<i32>(kNoIconPosition);
+    Rig r;
+    r.workbench.open_desktop();
+    u32 error = 0;
+    r.make_dir("RAM:Listed");
+    r.make_dir("RAM:Listed/Inner");
+    r.make_dir("RAM:Listed/Iconic");
+    r.make_dir("RAM:Listed/Old");
+    const auto write_info = [&](const char* path, const std::vector<u8>& info) {
+        CHECK(g_dos.write_file(path, info.data(), static_cast<u32>(info.size()), error));
+    };
+    write_info("RAM:Listed.info",
+               drawer_icon_info(nowhere, nowhere, 30, 50, 300, 120, 0, 0, 0, 1, 2));
+    write_info("RAM:Listed/Inner.info",
+               drawer_icon_info(nowhere, nowhere, 30, 50, 300, 120));
+    write_info("RAM:Listed/Iconic.info",
+               drawer_icon_info(nowhere, nowhere, 30, 50, 300, 120, 0, 0, 0, 1, 1));
+    write_info("RAM:Listed/Old.info",
+               drawer_icon_info(nowhere, nowhere, 30, 50, 300, 120, 0, 0, 0, 0, 0));
+    const std::vector<u8> plain = text("a file");
+    CHECK(g_dos.write_file("RAM:Listed/Inner/A", plain.data(),
+                           static_cast<u32>(plain.size()), error));
+
+    r.workbench.open_icon(0, r.find_icon("Ram Disk"));
+    const u32 volume = r.find_window("Ram Disk:");
+    CHECK(volume != Workbench::kNoWindow);
+    r.workbench.open_icon(volume, r.find_icon_in(volume, "Listed"));
+    const u32 listed = r.find_window("Ram Disk:Listed");
+    CHECK(listed != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(listed).view, 2u);
+
+    // An icon that names no view of its own takes the window's.
+    r.workbench.open_icon(listed, r.find_icon_in(listed, "Inner"));
+    const u32 inner = r.find_window("Ram Disk:Listed/Inner");
+    CHECK(inner != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(inner).view, 2u);
+
+    r.workbench.open_icon(listed, r.find_icon_in(listed, "Iconic"));
+    const u32 iconic = r.find_window("Ram Disk:Listed/Iconic");
+    CHECK(iconic != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(iconic).view, 1u);
+
+    // An icon without revision 1 data names no view either.
+    r.workbench.open_icon(listed, r.find_icon_in(listed, "Old"));
+    const u32 old = r.find_window("Ram Disk:Listed/Old");
+    CHECK(old != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(old).view, 2u);
+
+    // A view picked for the window is the one the drawers inside it inherit.
+    r.workbench.set_view(listed, 4);
+    r.workbench.close_drawer(inner);
+    r.workbench.open_icon(listed, r.find_icon_in(listed, "Inner"));
+    const u32 inner_again = r.find_window("Ram Disk:Listed/Inner");
+    CHECK(inner_again != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(inner_again).view, 4u);
+
+    // The root window keeps its icons.
+    r.workbench.set_view(0, 2);
+    CHECK_EQ(r.workbench.window(0).view, 1u);
+
+    // A reset reopens the drawer in its own view.
+    CHECK(r.workbench.close_for_reset());
+    r.workbench.open_after_reset();
+    const u32 listed_again = r.find_window("Ram Disk:Listed");
+    CHECK(listed_again != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(listed_again).view, 4u);
+
+    // A snapshot stores the view; closing and opening reads it back.
+    r.workbench.set_view(listed_again, 3);
+    CHECK(r.workbench.snapshot_window(listed_again, false));
+    r.workbench.close_drawer(listed_again);
+    r.workbench.open_icon(0, r.find_icon("Ram Disk"));
+    const u32 volume_again = r.find_window("Ram Disk:");
+    CHECK(volume_again != Workbench::kNoWindow);
+    r.workbench.open_icon(volume_again, r.find_icon_in(volume_again, "Listed"));
+    const u32 listed_last = r.find_window("Ram Disk:Listed");
+    CHECK(listed_last != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(listed_last).view, 3u);
+}
+
 void a_window_snapshot_stores_the_show_setting() {
     Rig r;
     r.workbench.open_desktop();
@@ -8001,6 +8083,7 @@ int main() {
     the_show_menu_offers_only_icons_and_all_files();
     the_show_items_toggle_a_drawer_and_follow_the_active_window();
     a_drawer_opens_with_the_show_setting_in_its_icon();
+    a_drawer_opens_in_the_view_its_icon_keeps();
     a_window_snapshot_stores_the_show_setting();
     an_old_style_drawer_icon_keeps_the_show_setting();
     plain_icons_come_after_the_real_ones_in_name_order();
