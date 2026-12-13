@@ -27,7 +27,7 @@
 
 namespace hombre {
 
-// Library vector offsets of dos.library, n of LVO -n, as the 3.1 function
+// Library vector offsets of dos.library, n of LVO -n, as the 3.2 function
 // description numbers them.
 namespace dos_lvo {
 
@@ -171,8 +171,14 @@ constexpr u32 ParsePatternNoCase = 966;
 constexpr u32 MatchPatternNoCase = 972;
 constexpr u32 SameDevice = 984;
 constexpr u32 ExAllEnd = 990;
-// The last vector of the 3.1 library; dos's table reaches down to it.
+// The last vector of the 3.1 library.
 constexpr u32 SetOwner = 996;
+constexpr u32 GetCurrentDir = 1026;
+constexpr u32 PutErrStr = 1128;
+constexpr u32 ErrorOutput = 1134;
+// The last vector of the 3.2 library; dos's table reaches down to it, so
+// that every vector a 3.2 program may call is there.
+constexpr u32 ScanStackToken = 1158;
 
 }
 

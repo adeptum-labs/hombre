@@ -303,6 +303,20 @@ std::vector<u8> unknown_command() {
     return hunk_file(a.build());
 }
 
+// Stores GetCurrentDir() at kOut, ErrorOutput() at kOut + 4 and Output()
+// at kOut + 8, writes "err\n" with PutErrStr and stores what it returned
+// at kOut + 12; returns 0.
+std::vector<u8> error_stream_command() {
+    Asm a;
+    a.open_dos();
+    a.dos(dos_lvo::GetCurrentDir).store_d0(kOut);
+    a.dos(dos_lvo::ErrorOutput).store_d0(kOut + 4);
+    a.dos(dos_lvo::Output).store_d0(kOut + 8);
+    a.address(1, "err").dos(dos_lvo::PutErrStr).store_d0(kOut + 12);
+    a.moveq(0, 0).rts().string("err", "err\n");
+    return hunk_file(a.build());
+}
+
 // A BCPL command's startup: A2's globals, then the first jump through A5,
 // where AmigaDOS puts the BCPL runtime for such a program.
 std::vector<u8> bcpl_command() {
@@ -777,6 +791,10 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::SameDevice, 984u);
     CHECK_EQ(dos_lvo::ExAllEnd, 990u);
     CHECK_EQ(dos_lvo::SetOwner, 996u);
+    CHECK_EQ(dos_lvo::GetCurrentDir, 1026u);
+    CHECK_EQ(dos_lvo::PutErrStr, 1128u);
+    CHECK_EQ(dos_lvo::ErrorOutput, 1134u);
+    CHECK_EQ(dos_lvo::ScanStackToken, 1158u);
 
     // Task, MsgPort, MinList, SignalSemaphore, DateStamp.
     CHECK_EQ(TC_STATE, 15u);
@@ -1094,7 +1112,7 @@ void dos_library_is_built() {
     CHECK_EQ(r.get16(dos + LIB_REVISION), kHombreLibRevision);
     CHECK(r.read_str(r.get32(dos + LIB_IDSTRING)) == "dos 60.0 (Hombre)\r\n");
     CHECK(r.get16(dos + LIB_POSSIZE) >= dl_SIZEOF);
-    CHECK(r.get16(dos + LIB_NEGSIZE) >= dos_lvo::SetOwner);
+    CHECK(r.get16(dos + LIB_NEGSIZE) >= dos_lvo::ScanStackToken);
 
     // Found by name, and opened, from 68000 code.
     r.str(kData, "dos.library");
@@ -1209,6 +1227,18 @@ void command_writes_to_the_console() {
     CHECK(r.chunks() == before);
 }
 
+void a_command_calls_the_error_stream_functions() {
+    Rig r({{"C/ErrStream", error_stream_command()}});
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:ErrStream", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), r.get32(r.proc() + pr_CurrentDir));
+    CHECK(r.get32(kOut + 8) != 0);
+    CHECK_EQ(r.get32(kOut + 4), r.get32(kOut + 8));
+    CHECK_EQ(r.get32(kOut + 12), 0u);
+    CHECK(g_console == "err\n");
+}
+
 // A BCPL command jumps through the A5 AmigaDOS gives it, where a BCPL
 // runtime would be. There is none: the command ends with the message and
 // return code 5, which does not stop a script.
@@ -1280,6 +1310,14 @@ void unknown_vector_ends_the_run() {
     CHECK(logged("dos: unimplemented LVO -936"));
     CHECK_EQ(r.dos(270), ExitReason::Unimplemented);  // LockRecord
     CHECK(logged("dos: unimplemented LVO -270"));
+    // The 3.2 vectors past the 3.1 table are there too: ScanStackToken,
+    // the last, SelectError and a reserved one end the run as unknown.
+    CHECK_EQ(r.dos(1158), ExitReason::Unimplemented);
+    CHECK(logged("dos: unimplemented LVO -1158"));
+    CHECK_EQ(r.dos(1140), ExitReason::Unimplemented);
+    CHECK(logged("dos: unimplemented LVO -1140"));
+    CHECK_EQ(r.dos(1002), ExitReason::Unimplemented);
+    CHECK(logged("dos: unimplemented LVO -1002"));
 }
 
 void commands_that_cannot_run() {
@@ -1413,6 +1451,51 @@ void select_input_and_output() {
     // CONSOLE: is the console too.
     r.str(kData, "console:");
     CHECK(r.call(dos_lvo::Open, kData, MODE_OLDFILE) != 0);
+}
+
+void get_current_dir_returns_the_lock_itself() {
+    Rig r;
+    CHECK_EQ(r.call(dos_lvo::GetCurrentDir), r.get32(r.proc() + pr_CurrentDir));
+    r.str(kData, "RAM:");
+    const u32 lock = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(lock != 0);
+    const u32 old = r.call(dos_lvo::CurrentDir, lock);
+    // The current directory's own lock, not a copy.
+    CHECK_EQ(r.call(dos_lvo::GetCurrentDir), lock);
+    // 0 is the boot volume's root and no error.
+    CHECK_EQ(r.call(dos_lvo::CurrentDir, 0), lock);
+    r.set_io_err(205);
+    CHECK_EQ(r.call(dos_lvo::GetCurrentDir), 0u);
+    CHECK_EQ(r.io_err(), 205u);
+    CHECK_EQ(r.call(dos_lvo::CurrentDir, old), 0u);
+    CHECK_EQ(r.call(dos_lvo::GetCurrentDir), old);
+    r.call(dos_lvo::UnLock, lock);
+}
+
+void error_output_is_the_error_stream_or_output() {
+    Rig r;
+    const u32 out = r.call(dos_lvo::Output);
+    CHECK_EQ(r.get32(r.proc() + pr_CES), 0u);
+    CHECK_EQ(r.call(dos_lvo::ErrorOutput), out);
+    // With no error stream it follows Output() as it changes.
+    r.str(kData, "*");
+    const u32 star = r.call(dos_lvo::Open, kData, MODE_NEWFILE);
+    CHECK(star != 0);
+    CHECK_EQ(r.call(dos_lvo::SelectOutput, star), out);
+    CHECK_EQ(r.call(dos_lvo::ErrorOutput), star);
+    CHECK_EQ(r.call(dos_lvo::SelectOutput, out), star);
+    CHECK_EQ(r.call(dos_lvo::Close, star), DOSTRUE);
+    // A set error stream comes back as it is, unchecked, and IoErr stays.
+    r.put32(r.proc() + pr_CES, 0x1234);
+    r.set_io_err(205);
+    CHECK_EQ(r.call(dos_lvo::ErrorOutput), 0x1234u);
+    CHECK_EQ(r.io_err(), 205u);
+    CHECK_EQ(r.call(dos_lvo::Output), out);
+    // Neither stream set: 0.
+    r.put32(r.proc() + pr_CES, 0);
+    r.put32(r.proc() + pr_COS, 0);
+    CHECK_EQ(r.call(dos_lvo::ErrorOutput), 0u);
+    r.put32(r.proc() + pr_COS, out);
 }
 
 void set_mode_on_the_console() {
@@ -2943,6 +3026,45 @@ u32 blocks_used(Rig& r, const std::string& name) {
 u32 name_at(Rig& r, u32 at, const std::string& name) {
     r.str(at, name);
     return at;
+}
+
+void put_err_str_writes_to_the_error_stream() {
+    Rig r;
+    // No error stream: Output() takes it.
+    r.str(kData, "oops");
+    CHECK_EQ(r.call(dos_lvo::PutErrStr, kData), 0u);
+    CHECK(g_console == "oops");
+    // An empty string writes nothing and succeeds.
+    g_console.clear();
+    r.str(kData, "");
+    CHECK_EQ(r.call(dos_lvo::PutErrStr, kData), 0u);
+    CHECK(g_console.empty());
+    // A set error stream takes it, and Output() gets nothing.
+    r.str(kData + 0x300, "RAM:err");
+    const u32 fh = r.call(dos_lvo::Open, kData + 0x300, MODE_NEWFILE);
+    CHECK(fh != 0);
+    r.put32(r.proc() + pr_CES, fh);
+    r.str(kData, "bad thing\n");
+    CHECK_EQ(r.call(dos_lvo::PutErrStr, kData), 0u);
+    CHECK(g_console.empty());
+    r.put32(r.proc() + pr_CES, 0);
+    CHECK_EQ(r.call(dos_lvo::Close, fh), DOSTRUE);
+    CHECK(read_file_of(r, "RAM:err") == "bad thing\n");
+    // An error stream that is no handle fails, without falling back.
+    r.put32(r.proc() + pr_CES, 12345);
+    g_lines.clear();
+    r.str(kData, "x");
+    CHECK_EQ(as_signed(r.call(dos_lvo::PutErrStr, kData)), -1);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_LOCK);
+    CHECK(logged_containing("dos: PutErrStr to a bad file handle"));
+    CHECK(g_console.empty());
+    r.put32(r.proc() + pr_CES, 0);
+    // A string that runs to the end of memory is printed up to there.
+    r.str(kTestGuestBytes - 3, "ab");
+    r.put8(kTestGuestBytes - 1, 'c');
+    r.cpu().d[1] = kTestGuestBytes - 3;
+    CHECK_EQ(r.dos(dos_lvo::PutErrStr), ExitReason::BusError);
+    CHECK(g_console == "abc");
 }
 
 std::string pattern_text(u32 length) {
@@ -10961,6 +11083,10 @@ int main() {
     set_mode_on_the_console();
     output_to_bad_handles();
     io_err_and_faults();
+    get_current_dir_returns_the_lock_itself();
+    error_output_is_the_error_stream_or_output();
+    put_err_str_writes_to_the_error_stream();
+    a_command_calls_the_error_stream_functions();
     get_var_finds_nothing();
     local_variables();
     variable_arguments_are_checked();

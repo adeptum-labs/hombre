@@ -246,6 +246,9 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::MatchPatternNoCase, DosOps::match_pattern_nc, "MatchPatternNoCase"},
     {dos_lvo::SameDevice, DosOps::same_device, "SameDevice"},
     {dos_lvo::ExAllEnd, DosOps::ex_all_end, "ExAllEnd"},
+    {dos_lvo::GetCurrentDir, DosOps::get_current_dir, "GetCurrentDir"},
+    {dos_lvo::PutErrStr, DosOps::put_err_str, "PutErrStr"},
+    {dos_lvo::ErrorOutput, DosOps::error_output, "ErrorOutput"},
 };
 
 }

@@ -664,7 +664,7 @@ public:
 private:
     friend struct DosOps;
 
-    static constexpr u32 kVectors = dos_lvo::SetOwner / 6;
+    static constexpr u32 kVectors = dos_lvo::ScanStackToken / 6;
 
     // The slot of the vector at lvo, as make_native_library fills them.
     static constexpr u32 slot_of(u32 lvo) { return lvo / ndk::LIB_VECTSIZE - 1; }

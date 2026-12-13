@@ -440,6 +440,17 @@ void DosOps::name_from_fh(void* ctx, Machine& m) {
 
 void DosOps::current_dir(void* ctx, Machine& m) { select(m, of(ctx), pr_CurrentDir); }
 
+// GetCurrentDir: the process's current directory lock itself, not a copy;
+// 0 is the root of the boot volume, and no error.
+void DosOps::get_current_dir(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    const u32 lock = b.r32(d.cur().process + pr_CurrentDir);
+    if (b.ok()) {
+        native::set_result(m, lock);
+    }
+}
+
 // The entry and path of a lock; 0 is the root of zero_vol. False with IoErr
 // set if it is not a lock.
 bool DosOps::lock_entry(Dos& d, Bus& b, u32 bptr, DirEntry& entry, const char*& path,

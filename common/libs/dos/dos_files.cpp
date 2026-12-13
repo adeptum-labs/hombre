@@ -1051,6 +1051,44 @@ void DosOps::put_str(void* ctx, Machine& m) {
     }
 }
 
+u32 DosOps::error_stream(Dos& d, Bus& b) {
+    const u32 process = d.cur().process;
+    const u32 error = b.r32(process + pr_CES);
+    return error != 0 ? error : b.r32(process + pr_COS);
+}
+
+// ErrorOutput: the stream for diagnostics, which is Output() while the
+// process has none of its own.
+void DosOps::error_output(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    const u32 fh = error_stream(d, b);
+    if (b.ok()) {
+        native::set_result(m, fh);
+    }
+}
+
+// PutErrStr writes the string to ErrorOutput() and returns 0, or -1 if the
+// stream is no handle or failed.
+void DosOps::put_err_str(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    const u32 fh = error_stream(d, b);
+    if (!b.ok()) {
+        return;
+    }
+    const i64 slot = output_slot(d, b, fh, "PutErrStr to");
+    if (slot < 0) {
+        native::set_result(m, 0xFFFFFFFF);
+        return;
+    }
+    Sink out(d, b, static_cast<u32>(slot));
+    const bool ok = put_guest_string(b, out, m.cpu.d[1]) && out.flush();
+    if (b.ok()) {
+        native::set_result(m, ok ? 0 : 0xFFFFFFFF);
+    }
+}
+
 void DosOps::fput_c(void* ctx, Machine& m) {
     Dos& d = of(ctx);
     Bus b(m);

@@ -822,6 +822,10 @@ struct DosOps {
     static void select_output(void* ctx, Machine& m);
     static i64 output_slot(Dos& d, Bus& b, u32 fh, const char* what);
     static void put_str(void* ctx, Machine& m);
+    // pr_CES of the current process, or its pr_COS while that is 0.
+    static u32 error_stream(Dos& d, Bus& b);
+    static void error_output(void* ctx, Machine& m);
+    static void put_err_str(void* ctx, Machine& m);
     static void fput_c(void* ctx, Machine& m);
     static void fputs(void* ctx, Machine& m);
     static void printf_to(Machine& m, Dos& d, u32 fh, u32 format, u32 args, const char* what);
@@ -983,6 +987,7 @@ struct DosOps {
     static void name_from_lock(void* ctx, Machine& m);
     static void name_from_fh(void* ctx, Machine& m);
     static void current_dir(void* ctx, Machine& m);
+    static void get_current_dir(void* ctx, Machine& m);
 
     // The zero_vol of a call that did not come to a drive's own port: lock 0
     // is the root of the boot volume.
