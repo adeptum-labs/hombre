@@ -38,6 +38,7 @@
 #include "../common/idle_pace.hpp"
 #include "../common/libs/audio_device/audio_device.hpp"
 #include "../common/libs/battclock_resource/battclock_resource.hpp"
+#include "../common/libs/cia_resource/cia_resource.hpp"
 #include "../common/libs/clicktab/clicktab.hpp"
 #include "../common/libs/cybergraphics/cybergraphics.hpp"
 #include "../common/libs/display_modes.hpp"
@@ -181,6 +182,7 @@ constinit MathIeeeSingBasLibrary mathieeesingbas_library{};
 constinit BsdSocket bsdsocket{};
 constinit ExpansionLibrary expansion_library{};
 constinit BattClockResource battclock{};
+constinit CiaResource cia_resource{};
 constinit KeymapLibrary keymap_library{};
 constinit ConsoleDevice console_device{};
 constinit ConHandler con_handler{};
@@ -449,7 +451,7 @@ void post_program_interrupt();
 // The keyboard, mouse and joystick reach the chips while a boot block has
 // them, or a normal program has taken the display or the level 2 vector.
 bool chip_input_wanted() {
-    if (boot_input_live) {
+    if (boot_input_live || cia_resource.keyboard_taken()) {
         return true;
     }
     u32 handler = 0;
@@ -2238,6 +2240,35 @@ void wait_for_cia(u32 address) {
     }
 }
 
+// The CIA resources' way to the chips. A unit's line is the system's to
+// serve while its level's autovector is the system's own: a program that
+// put its own handler there takes the chip's requests itself.
+u32 cia_register(u32 unit, u32 reg) {
+    return (unit == 0 ? CiaResource::kCiaA : CiaResource::kCiaB) + (reg << 8);
+}
+
+u8 cia_host_read(void*, u32 unit, u32 reg) {
+    return static_cast<u8>(amiga_hardware.read(cia_register(unit, reg), 1));
+}
+
+void cia_host_write(void*, u32 unit, u32 reg, u8 value) {
+    amiga_hardware.write(cia_register(unit, reg), 1, value);
+}
+
+u64 cia_host_due_us(void*, u32 unit) {
+    u32 handler = 0;
+    const u32 vector = unit == 0 ? kLevel2Vector : kLevel6Vector;
+    const u32 system = unit == 0 ? system_level2_vector : system_level6_vector;
+    if (!machine.mem.read32(vector, handler) || handler != system) {
+        return ~0ull;
+    }
+    return amiga_hardware.cia_line_due_us(g_video_timing.at(clock_us()), unit);
+}
+
+CiaResource::Host cia_host() {
+    return CiaResource::Host{&cia_host_read, &cia_host_write, &cia_host_due_us, nullptr};
+}
+
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
     wait_for_cia(address);
     if (address >= kBeamRegistersStart && address < kBeamRegistersEnd) {
@@ -2404,6 +2435,13 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         reg == CustomChips::BLTSIZE) {
         post_program_interrupt();
     }
+    // A timer started, a mask or INTENA changed: a handler the CIA
+    // resources run may be due sooner than exec's interrupt task waits for.
+    // Translated code may write without the lock, so exec is only asked.
+    if ((reg == CustomChips::INTENA || (address >= kHardwareStart && address < kCiaEnd)) &&
+        cia_resource.has_handlers()) {
+        exec.ask_interrupts();
+    }
 }
 
 // For the tick of each processor: the processor running the task that
@@ -2465,6 +2503,7 @@ void give_back_interrupts_of(u32 task) {
     if (task == 0) {
         return;
     }
+    cia_resource.give_back_of(task);
     if (task == interrupt_owner) {
         interrupt_owner = 0;
         amiga_hardware.give_back_interrupts(system_intena);
@@ -2842,6 +2881,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     if (!battclock.init(machine, exec, &task_host_now_us, nullptr)) {
         fail("battclock init failed");
+        return false;
+    }
+    if (!cia_resource.init(machine, exec, cia_host())) {
+        fail("cia resources init failed");
         return false;
     }
     if (!keymap_library.init(machine, exec)) {

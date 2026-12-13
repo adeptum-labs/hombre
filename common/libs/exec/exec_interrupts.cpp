@@ -181,6 +181,14 @@ void Exec::wake_interrupts() {
     interrupt_task_ = start_interrupt_task(kInterruptName, interrupt_body, interrupt_stack_top_);
 }
 
+void Exec::ask_interrupts() {
+    if (interrupt_source_.serve == nullptr || m_ == nullptr || m_->jit == nullptr) {
+        return;
+    }
+    __atomic_store_n(&interrupts_asked_, 1u, __ATOMIC_RELEASE);
+    m_->jit->raise_attention(this_core());
+}
+
 // Waits until the source has work, for as long as its next request is away
 // or until it is woken, then serves it.
 void Exec::interrupt_body(void* arg) {

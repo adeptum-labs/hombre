@@ -1066,6 +1066,10 @@ public:
     // added or enabled, or a request came that no time foretold, as a key.
     // From task context only.
     void wake_interrupts();  // helper: scheduler internals
+    // As wake_interrupts, from code that may not hold the lock, as the
+    // chips' hooks that translated code calls: the processor's attention
+    // hook, which holds it, wakes the task before the next block.
+    void ask_interrupts();  // helper: scheduler internals
     // Calls interrupt code as AmigaOS calls a handler: A1 is_Data, A5 the
     // code, A6 ExecBase, A0 chips, on the interrupt stack. Returns how it
     // ended; ExitReason::Returned when it returned.
@@ -1825,6 +1829,8 @@ private:
     u32 interrupt_stack_top_ = 0;
     // Set while a processor serves the source, which another then leaves.
     u32 interrupts_serving_ = 0;
+    // Set by ask_interrupts until the attention hook wakes the task.
+    u32 interrupts_asked_ = 0;
     // Serves the source if it has work now; with others_out the caller
     // keeps the other tasks out already.
     void serve_interrupts(bool others_out);

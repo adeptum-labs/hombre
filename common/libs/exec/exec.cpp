@@ -625,6 +625,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     interrupt_task_ = 0;
     interrupt_stack_top_ = 0;
     interrupts_serving_ = 0;
+    interrupts_asked_ = 0;
     for (Region& region : regions_) {
         region = Region{};
     }

@@ -514,6 +514,10 @@ void Exec::request_rescue(Rescue op, u32 slot, u32 task_addr) {
 }
 
 void Exec::run_rescue() {
+    if (__atomic_load_n(&interrupts_asked_, __ATOMIC_ACQUIRE) != 0 &&
+        __atomic_exchange_n(&interrupts_asked_, 0u, __ATOMIC_ACQ_REL) != 0) {
+        wake_interrupts();
+    }
     const SchedBusy busy(*this);
     if (rescue_source_ != nullptr && m_ != nullptr &&
         __atomic_load_n(&rescue_, __ATOMIC_ACQUIRE) == 0) {
