@@ -519,6 +519,19 @@ u64 AmigaHardware::next_timed_request_us(const VideoNow& video, const u16* write
     return next;
 }
 
+u64 AmigaHardware::cia_line_due_us(const VideoNow& video, u32 which) {
+    const u16 intena = custom_.intena();
+    const u16 line = which == 0 ? CustomChips::kPortsInterrupt : CustomChips::kExternalInterrupt;
+    if ((intena & CustomChips::kMasterEnable) == 0 || (intena & line) == 0) {
+        return ~0ull;
+    }
+    const Cia& chip = which == 0 ? cia_a_ : cia_b_;
+    if (chip.requesting(video.eclocks)) {
+        return 0;
+    }
+    return chip.request_due() == Cia::kNever ? ~0ull : timing_->us_at_eclock(chip.request_due());
+}
+
 void AmigaHardware::give_back_interrupts(u16 intena) {
     const VideoNow video = sample();
     custom_.write_word(CustomChips::INTENA, CustomChips::kIntMask, video.frames);

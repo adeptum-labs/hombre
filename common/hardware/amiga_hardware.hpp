@@ -98,6 +98,11 @@ public:
     // the processor does not take, does not count as due.
     u64 next_timed_request_us(const VideoNow& video, const u16* writes = nullptr,
                               u32 count = 0, u32 mask = 0);
+    // For the CIA resources: when the line of CIA-A (which 0, PORTS) or
+    // CIA-B (which 1, EXTER) asks for its interrupt, as INTENA lets it
+    // through: 0 when it asks at video's moment, ~0 when it cannot by time
+    // alone, else the moment on video's clock.
+    u64 cia_line_due_us(const VideoNow& video, u32 which);
     // For a program that ended with interrupts of its own: INTENA goes back
     // to intena, as it was before the program wrote it, and CIA-B's timers
     // stop, its interrupt sources are all disabled and its pending ones

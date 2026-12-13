@@ -435,6 +435,39 @@ void the_keyboard_and_fire_reach_cia_a() {
     CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kPortsInterrupt, 0u);
 }
 
+// For the CIA resources: CIA-A's line asks now while a key waits and
+// INTENA lets PORTS through, not once the key is read, and a running timer
+// says when it will ask.
+void the_cia_lines_say_when_they_ask() {
+    Rig r;
+    r.hardware.set_chip_input(true);
+    r.hardware.write(0xBFED01, 1, static_cast<u32>(Cia::kSetClear | Cia::kIcrSerial));
+    r.hardware.write(0xDFF09A, 2, static_cast<u32>(CustomChips::kPortsInterrupt));
+    r.hardware.keyboard_key(0x65);
+    VideoNow now = r.timing.at(r.clock.now);
+    CHECK_EQ(r.hardware.cia_line_due_us(now, 0), ~0ull);
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u32>(CustomChips::kSetClear | CustomChips::kMasterEnable |
+                                      CustomChips::kPortsInterrupt |
+                                      CustomChips::kExternalInterrupt));
+    CHECK_EQ(r.hardware.cia_line_due_us(now, 0), 0ull);
+    CHECK_EQ(r.hardware.cia_line_due_us(now, 1), ~0ull);
+    CHECK_EQ(r.hardware.read(0xBFED01, 1), 0x88u);
+    CHECK_EQ(r.hardware.read(0xBFEC01, 1), 0x35u);
+    CHECK_EQ(r.hardware.cia_line_due_us(now, 0), ~0ull);
+
+    // Timer A of CIA-B, 7093 E clocks from now, one shot.
+    r.hardware.write(0xBFDD00, 1, static_cast<u32>(Cia::kSetClear | 0x01));
+    r.hardware.write(0xBFD400, 1, 7093u & 0xFF);
+    r.hardware.write(0xBFD500, 1, 7093u >> 8);
+    r.hardware.write(0xBFDE00, 1, 0x19u);
+    now = r.timing.at(r.clock.now);
+    const u64 due = r.hardware.cia_line_due_us(now, 1);
+    CHECK(due > r.clock.now && due < r.clock.now + 20000);
+    r.clock.now = due;
+    CHECK_EQ(r.hardware.cia_line_due_us(r.timing.at(r.clock.now), 1), 0ull);
+}
+
 // VERTB is raised once a frame, stays raised until cleared, and may be set
 // by software besides.
 void vertical_blank_request_follows_the_frames() {
@@ -1191,6 +1224,7 @@ int main() {
     the_joystick_shows_in_joy1dat();
     the_mouse_steps_joy0dat();
     the_keyboard_and_fire_reach_cia_a();
+    the_cia_lines_say_when_they_ask();
     vertical_blank_request_follows_the_frames();
     display_registers_store_with_their_masks();
     beam_reads_follow_the_clock();
