@@ -1985,10 +1985,14 @@ check-devlink-tool:
 # the PC, the second proves the key, the on state and the peer stayed on the
 # boot stick. The last boots without a disk: the run sent at the sad disk
 # starts the system for it, and the program finds no library on a disk;
-# the monitor's window holds that start back until it is closed.
+# the monitor's window holds that start back until it is closed. A disk
+# inserted at the sad disk boots without that start, and one inserted in
+# DF1: of the running system is read through dos. The commands are a
+# second apart, as the link refuses a connection that follows the last one
+# too closely.
 DEVLINK_PORT ?= 16510
 DEVLINK_TOOL := python3 -I tools/devlink.py --config $(BUILD)/devlink-pc
-check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
+check-devlink: image image-bios $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_HUNKS)
 	rm -f $(BUILD)/devlink-pc/key $(BUILD)/devlink-pc/hosts
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --keys "f12 3 d o" --hmp-after "devlink: on, port 6510" "sendkey p" \
@@ -2045,6 +2049,26 @@ check-devlink: image image-bios $(TEST_DISK) $(M68K_HUNKS)
 	    --absent "panic:" "disk: DF0: none, starting for the dev link" \
 	    "m68k: RAM:version.hunk returned 20"
 	grep -q "Hombre is not ready: close the monitor." $(BUILD)/devlink-held.out
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "disk: DF0: waiting for another disk" \
+	      "$(DEVLINK_TOOL) insert $(ZERO_DISK) 0 2> $(BUILD)/devlink-notdisk.out; test \$$? -eq 4 && sleep 1 && $(DEVLINK_TOOL) insert $(TEST_DISK) > $(BUILD)/devlink-insert0.out" \
+	    --absent "panic:" --absent "starting for the dev link" \
+	    "devlink: could not insert in DF0: not a disk image" "devlink: inserted DF0" \
+	    "volume: HombreTest (OFS)" "startup: running S:Startup-Sequence" \
+	    "m68k: C:Version returned 0"
+	grep -q "DF0: not a disk image." $(BUILD)/devlink-notdisk.out
+	grep -q "Inserted test-disk.dms in DF0:." $(BUILD)/devlink-insert0.out
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "for i in {1..300}; do grep -q 'startup: ended' \$$BOOT_CHECK_LOG && break; sleep 0.1; done; $(DEVLINK_TOOL) insert $(TEST_DISK2) DF1: > $(BUILD)/devlink-insert1.out && sleep 1 && $(DEVLINK_TOOL) insert $(TEST_DISK) 1 >> $(BUILD)/devlink-insert1.out && sleep 1 && $(DEVLINK_TOOL) run DF1:C/Version > $(BUILD)/devlink-df1.out && sleep 1 && $(DEVLINK_TOOL) eject df1 >> $(BUILD)/devlink-insert1.out" \
+	    --absent "panic:" "devlink: inserted DF1: HombreTwo" \
+	    "dos: DF1: disk changed to HombreTwo" "devlink: inserted DF1: HombreTest" \
+	    "m68k: DF1:C/Version returned 0" "devlink: ejected DF1" "dos: DF1: disk removed"
+	grep -q "Inserted test-disk2.dms in DF1:." $(BUILD)/devlink-insert1.out
+	grep -q "Ejected DF1:." $(BUILD)/devlink-insert1.out
+	grep -q "Hombre test version 1" $(BUILD)/devlink-df1.out
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.
