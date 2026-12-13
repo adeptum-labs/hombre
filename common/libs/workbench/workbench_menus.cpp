@@ -91,6 +91,14 @@ constexpr MenuItemSpec kShowItems[] = {
     {"All Files", true, false, nullptr, 0, true},
 };
 
+constexpr MenuItemSpec kViewItems[] = {
+    {"Icon", true, false, nullptr, 0, true, true},
+    {"Name", true, false, nullptr, 0, true},
+    {"Date", true, false, nullptr, 0, true},
+    {"Size", true, false, nullptr, 0, true},
+    {"Type", true, false, nullptr, 0, true},
+};
+
 constexpr MenuItemSpec kWindowItems[] = {
     {"New Drawer", true},
     {"Open Parent", true},
@@ -100,7 +108,7 @@ constexpr MenuItemSpec kWindowItems[] = {
     {"Clean Up", true},
     {"Snapshot", true, false, kSnapshotItems, sizeof kSnapshotItems / sizeof kSnapshotItems[0]},
     {"Show", true, false, kShowItems, sizeof kShowItems / sizeof kShowItems[0]},
-    {"View By", false},
+    {"View By", true, false, kViewItems, sizeof kViewItems / sizeof kViewItems[0]},
 };
 
 constexpr MenuItemSpec kIconsItems[] = {
@@ -137,9 +145,12 @@ constexpr u32 kItemBackdrop = 0;
 constexpr u32 kItemExecute = 1;
 constexpr u32 kItemNewDrawer = 0;
 constexpr u32 kItemWindowUpdate = 3;
+constexpr u32 kItemWindowCleanUp = 5;
 constexpr u32 kItemWindowSnapshot = 6;
 constexpr u32 kItemWindowShow = 7;
+constexpr u32 kItemWindowView = 8;
 constexpr u32 kShowItemCount = 2;  // Only Icons and All Files
+constexpr u32 kViewItemCount = 5;  // Icon, Name, Date, Size and Type
 constexpr u32 kItemIconSnapshot = 4;
 constexpr u32 kItemIconCopy = 1;
 constexpr u32 kItemIconRename = 2;
@@ -251,28 +262,39 @@ u32 Workbench::backdrop_item() const {
     return b.ok() ? item : 0;
 }
 
-// The Window menu's Show submenu item at index: 0 Only Icons, 1 All Files.
-u32 Workbench::show_item(u32 index) const {
+// The menu menu_ numbers along, its item item and, when sub is not kNoSub,
+// its sub item sub; 0 when anything is missing.
+u32 Workbench::menu_item_at(u32 menu, u32 item, u32 sub) const {
     if (menu_ == 0) {
         return 0;
     }
     Bus b(*machine_);
-    const u32 menu = b.r32(menu_ + mu_NextMenu);  // the Window menu
-    if (menu == 0) {
+    u32 at = menu_;
+    for (u32 i = 0; i < menu && at != 0; ++i) {
+        at = b.r32(at + mu_NextMenu);
+    }
+    if (at == 0) {
         return 0;
     }
-    u32 item = b.r32(menu + mu_FirstItem);
-    for (u32 i = 0; i < kItemWindowShow && item != 0; ++i) {
-        item = b.r32(item + mi_NextItem);
+    at = b.r32(at + mu_FirstItem);
+    for (u32 i = 0; i < item && at != 0; ++i) {
+        at = b.r32(at + mi_NextItem);
     }
-    if (item == 0) {
+    if (at == 0) {
         return 0;
     }
-    item = b.r32(item + mi_SubItem);
-    for (u32 i = 0; i < index && item != 0; ++i) {
-        item = b.r32(item + mi_NextItem);
+    if (sub != kNoSub) {
+        at = b.r32(at + mi_SubItem);
+        for (u32 i = 0; i < sub && at != 0; ++i) {
+            at = b.r32(at + mi_NextItem);
+        }
     }
-    return b.ok() ? item : 0;
+    return b.ok() ? at : 0;
+}
+
+// The Window menu's Show submenu item at index: 0 Only Icons, 1 All Files.
+u32 Workbench::show_item(u32 index) const {
+    return menu_item_at(kMenuWindow, kItemWindowShow, index);
 }
 
 // Sets the Show check marks to the setting, touching no other flag, as
@@ -290,6 +312,53 @@ void Workbench::set_show_marks(bool all) {
     }
 }
 
+// Sets the View By check mark to the view, Icon's for any view that names
+// no other.
+void Workbench::set_view_marks(u8 view) {
+    const u32 marked =
+        workbench_list::is_list(view)
+            ? static_cast<u32>(view - workbench_list::kViewIcon)
+            : 0;
+    Bus b(*machine_);
+    for (u32 i = 0; i < kViewItemCount; ++i) {
+        const u32 item = menu_item_at(kMenuWindow, kItemWindowView, i);
+        if (item == 0) {
+            return;
+        }
+        const u16 flags = static_cast<u16>(b.r16(item + mi_Flags));
+        const bool checked = i == marked;
+        b.w16(item + mi_Flags, checked ? flags | CHECKED : flags & ~CHECKED);
+    }
+}
+
+void Workbench::set_item_enabled(u32 menu, u32 item, bool on) {
+    const u32 address = menu_item_at(menu, item, kNoSub);
+    if (address == 0) {
+        return;
+    }
+    Bus b(*machine_);
+    const u16 flags = static_cast<u16>(b.r16(address + mi_Flags));
+    b.w16(address + mi_Flags, on ? flags | ITEMENABLED : flags & ~ITEMENABLED);
+}
+
+// The menu's marks and items follow the window's All Files and view
+// settings: no icon places are kept in a list view, so Clean Up, Snapshot
+// and Unsnapshot cannot act then.
+void Workbench::sync_menu(u32 window_id) {
+    const DrawerWindow* window = find_window(window_id);
+    if (window == nullptr) {
+        return;
+    }
+    const bool drawer = window->id != kRootWindow;
+    set_show_marks(drawer && window->show_all);
+    const u8 view = drawer ? window->view : workbench_list::kViewIcon;
+    set_view_marks(view);
+    const bool list = workbench_list::is_list(view);
+    set_item_enabled(kMenuWindow, kItemWindowCleanUp, !list);
+    set_item_enabled(kMenuIcons, kItemIconSnapshot, !list);
+    set_item_enabled(kMenuIcons, kItemIconUnsnapshot, !list);
+}
+
 void Workbench::pick_show(u32 window_id, bool all) {
     DrawerWindow* window = find_window(window_id);
     if (window == nullptr) {
@@ -300,7 +369,7 @@ void Workbench::pick_show(u32 window_id, bool all) {
         window->show_all = all;
         update_window(*window);
     }
-    set_show_marks(window->id != kRootWindow && window->show_all);
+    sync_menu(window_id);
 }
 
 // The requester is built in guest memory, answered by the Workbench task
@@ -399,12 +468,14 @@ void Workbench::menu_pick(u32 window_id, u32 number) {
             }
         } else if (item == 4) {
             select_contents(window_id);
-        } else if (item == 5) {
+        } else if (item == kItemWindowCleanUp) {
             clean_up(window_id);
         } else if (item == kItemWindowSnapshot && sub != kNoSub) {
             snapshot_window(window_id, sub == kSubAll);
         } else if (item == kItemWindowShow && sub != kNoSub) {
             pick_show(window_id, sub == kSubAllFiles);
+        } else if (item == kItemWindowView && sub != kNoSub) {
+            set_view(window_id, static_cast<u8>(sub + 1));
         }
     } else if (menu == kMenuTools) {
         if (item == kItemResetWb && close_for_reset()) {
@@ -414,6 +485,12 @@ void Workbench::menu_pick(u32 window_id, u32 number) {
         const std::vector<u32> selected = selected_icons(window_id);
         if (selected.empty()) {
             return;
+        }
+        if (item == kItemIconSnapshot || item == kItemIconUnsnapshot) {
+            const DrawerWindow* window = find_window(window_id);
+            if (window != nullptr && workbench_list::is_list(window->view)) {
+                return;
+            }
         }
         if (item == 0) {
             open_selected(window_id);

@@ -31,11 +31,6 @@ using namespace workbench_detail;
 
 namespace {
 
-// struct Image (intuition/intuition.h).
-constexpr u32 im_Depth = 8;
-constexpr u32 im_ImageData = 10;
-constexpr u32 im_PlanePick = 14;
-
 // The desktop's spacing: the right-hand column of volume icons, the label
 // rows under an image, and the grid Clean Up and the unplaced icons use.
 constexpr i32 kLabelBaseline = 10;  // from the bottom of the image to a topaz label's
@@ -125,9 +120,7 @@ constexpr u32 kArrowRowBytes = 2;
 constexpr u32 kArrowPlaneBytes = kArrowMaxHeight * kArrowRowBytes;
 constexpr u32 kMaxArrowDepth = 8;
 
-// struct DrawInfo (intuition/screens.h): the screen's depth and the
-// aspect of its pixels.
-constexpr u32 dri_Depth = 12;
+// struct DrawInfo (intuition/screens.h): the aspect of the screen's pixels.
 constexpr u32 dri_ResolutionX = 14;
 constexpr u32 dri_ResolutionY = 16;
 
@@ -293,6 +286,74 @@ void Workbench::draw_icon(const DrawerWindow& drawer, const IconEntry& icon, boo
                        text_length(icon.name));
 }
 
+chrome::DrawInfoPens Workbench::screen_pens() {
+    chrome::DrawInfoPens pens;
+    Bus b(*machine_);
+    sysimage::read_pens(b, intuition_->screen_draw_info(screen_), pens.pen);
+    return pens;
+}
+
+// One row of a list: its box, lit while selected, and the name, size,
+// protection, date and time in their columns.
+void Workbench::draw_row(const DrawerWindow& drawer, const IconEntry& icon, bool selected,
+                         const chrome::DrawInfoPens& pens) {
+    const u32 icon_id = icon.id;
+    const u32 window_id = drawer.id;
+    const DrawLock lock(*graphics_, drawer.rp);
+    if (!lock || find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+        return;
+    }
+    const i32 x0 = drawer.inner_left - drawer.scroll_x + icon.left;
+    const i32 y0 = drawer.inner_top - drawer.scroll_y + icon.top;
+    if (selected) {
+        graphics_->set_pens(drawer.rp, pens.pen[sysimage::FillPen], 0, ndk::JAM2);
+        graphics_->rect_fill(drawer.rp, x0, y0, x0 + icon.width - 1, y0 + icon.height - 1);
+        if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+            return;
+        }
+    }
+    const workbench_list::ColumnPlaces places = workbench_list::place_columns(drawer.columns);
+    const i32 baseline = y0 + workbench_list::kRowGapY / 2 + label_metrics().baseline;
+    const u32 text_pen = selected ? sysimage::FillTextPen
+                         : workbench_list::holds_files(icon.type) ? sysimage::HighlightTextPen
+                                                                  : sysimage::TextPen;
+    graphics_->set_pens(drawer.rp, pens.pen[text_pen], 0, ndk::JAM1);
+    char size_text[16]{};
+    workbench_list::format_size(icon.type, icon.facts, size_text);
+    const u32 size_length = text_length(size_text);
+    const i32 size_width = static_cast<i32>(graphics_->text_width(
+        icon_font(), reinterpret_cast<const u8*>(size_text), size_length));
+    const auto text_at = [&](const char* text, u32 length, i32 x) {
+        graphics_->move(drawer.rp, x, baseline);
+        if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+            return false;
+        }
+        graphics_->text_in(drawer.rp, icon_font(), reinterpret_cast<const u8*>(text), length);
+        return find_icon(icon_id) == &icon && find_window(window_id) == &drawer;
+    };
+    if (!text_at(icon.name, text_length(icon.name), x0 + places.name)) {
+        return;
+    }
+    if (!text_at(size_text, size_length, x0 + places.size_end - size_width)) {
+        return;
+    }
+    if (!icon.facts.has_file) {
+        return;
+    }
+    char protection[9]{};
+    char date[16]{};
+    char time[16]{};
+    workbench_list::format_protection(icon.facts.protection, protection);
+    workbench_list::format_stamp(icon.facts, date, time);
+    if (!text_at(protection, text_length(protection), x0 + places.protection)) {
+        return;
+    }
+    if (!text_at(date, text_length(date), x0 + places.date)) {
+        return;
+    }
+    text_at(time, text_length(time), x0 + places.time);
+}
+
 // The window's view kept inside its icons and its sliders set to match,
 // then its icons drawn.
 void Workbench::draw_window(u32 window_id) {
@@ -343,6 +404,14 @@ void Workbench::paint_new_size(DrawerWindow& drawer) {
 
 void Workbench::paint_area(const DrawerWindow& drawer, const Rect& area) {
     const u32 window_id = drawer.id;
+    chrome::DrawInfoPens pens;
+    if (workbench_list::is_list(drawer.view)) {
+        pens = screen_pens();
+        // GetScreenDrawInfo may run a patch that closes the window.
+        if (find_window(window_id) != &drawer) {
+            return;
+        }
+    }
     const Rect inner = inner_area(drawer);
     const Rect part{std::max(area.x0, inner.x0), std::max(area.y0, inner.y0),
                     std::min(area.x1, inner.x1), std::min(area.y1, inner.y1)};
@@ -373,7 +442,11 @@ void Workbench::paint_area(const DrawerWindow& drawer, const Rect& area) {
             const Rect box = icon_area(drawer, icon);
             if (box.x0 <= part.x1 && box.x1 >= part.x0 && box.y0 <= part.y1 &&
                 box.y1 >= part.y0) {
-                draw_icon(drawer, icon, drawer.clicks.is_selected(icon.id));
+                if (workbench_list::is_list(drawer.view)) {
+                    draw_row(drawer, icon, drawer.clicks.is_selected(icon.id), pens);
+                } else {
+                    draw_icon(drawer, icon, drawer.clicks.is_selected(icon.id));
+                }
             }
         }
     }
@@ -381,6 +454,13 @@ void Workbench::paint_area(const DrawerWindow& drawer, const Rect& area) {
 }
 
 Rect Workbench::icon_area(const DrawerWindow& drawer, const IconEntry& icon) const {
+    const i32 dx = drawer.inner_left - drawer.scroll_x;
+    const i32 dy = drawer.inner_top - drawer.scroll_y;
+    // A list row is the icon's whole box.
+    if (workbench_list::is_list(drawer.view)) {
+        return Rect{icon.left + dx, icon.top + dy, icon.left + icon.width - 1 + dx,
+                    icon.top + icon.height - 1 + dy};
+    }
     Bus b(*machine_);
     const IconArt art = art_of(b, icon.object, icon_);
     const LabelPlace label = label_place(art, icon, label_metrics(), label_span(icon));
@@ -397,8 +477,6 @@ Rect Workbench::icon_area(const DrawerWindow& drawer, const IconEntry& icon) con
         cover(area, left, top, left + static_cast<i16>(b.r16(art.select + im_Width)) - 1,
               top + static_cast<i16>(b.r16(art.select + im_Height)) - 1);
     }
-    const i32 dx = drawer.inner_left - drawer.scroll_x;
-    const i32 dy = drawer.inner_top - drawer.scroll_y;
     return Rect{area.x0 + dx, area.y0 + dy, area.x1 + dx, area.y1 + dy};
 }
 
@@ -419,10 +497,24 @@ void Workbench::repaint_selection(u32 window_id, const std::vector<u32>& before)
             paint_area(*drawer, icon_area(*drawer, icon));
         }
     }
+    if (find_window(window_id) != nullptr) {
+        update_toolbar(window_id);
+    }
 }
 
 Workbench::Extent Workbench::extent(u32 window_id) const {
     Extent e;
+    const DrawerWindow* drawer = find_window(window_id);
+    if (drawer != nullptr && workbench_list::is_list(drawer->view)) {
+        for (const IconEntry& icon : icons_) {
+            if (icon.owner != window_id) {
+                continue;
+            }
+            e.max_x = std::max(e.max_x, icon.left + icon.width + workbench_list::kListMarginX);
+            e.max_y = std::max(e.max_y, icon.top + icon.height + workbench_list::kListMarginY);
+        }
+        return e;
+    }
     Bus b(*machine_);
     const Graphics::FontMetrics metrics = label_metrics();
     for (const IconEntry& icon : icons_) {
@@ -947,9 +1039,9 @@ void Workbench::relayout_labels() {
         return;
     }
     place_root_icons(*root);
-    for (const DrawerWindow& w : windows_) {
+    for (DrawerWindow& w : windows_) {
         if (w.id != kRootWindow) {
-            place_icons(w);
+            lay_out(w);
         }
     }
     redraw_all();

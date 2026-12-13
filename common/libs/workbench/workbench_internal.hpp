@@ -77,13 +77,20 @@ inline constexpr u32 im_LeftEdge = 0;
 inline constexpr u32 im_TopEdge = 2;
 inline constexpr u32 im_Width = 4;
 inline constexpr u32 im_Height = 6;
+inline constexpr u32 im_Depth = 8;
+inline constexpr u32 im_ImageData = 10;
+inline constexpr u32 im_PlanePick = 14;
 inline constexpr u32 Image_SIZEOF = 20;
+
+// struct DrawInfo (intuition/screens.h): the screen's depth.
+inline constexpr u32 dri_Depth = 12;
 
 // struct IntuiMessage classes and input codes intuition sends.
 inline constexpr u32 kIdcmpRefreshWindow = 0x00000004;
 inline constexpr u32 kIdcmpMenuPick = 0x00000100;
 
 // struct NewMenu (intuition/intuition.h) and its types and flags.
+inline constexpr u16 ITEMENABLED = 0x0010;
 inline constexpr u16 CHECKED = 0x0100;
 
 // struct Menu and struct MenuItem (intuition/intuition.h).
@@ -110,6 +117,16 @@ inline constexpr u32 kSliders = 2;
 inline constexpr u32 kPropInfoAt = Workbench::kScrollGadgets * ndk::Gadget_SIZEOF;
 inline constexpr u32 kKnobAt = kPropInfoAt + kSliders * ndk::PropInfo_SIZEOF;
 inline constexpr u32 kScrollBlockBytes = kKnobAt + kSliders * Image_SIZEOF;
+
+// The toolbar of a drawer window: an image for each button's plain and
+// pressed face, a word a row of a plane and room for the deepest screen.
+inline constexpr u32 kToolbarImages = 2 * workbench_list::kButtons;
+inline constexpr u32 kToolbarRowBytes = 4;
+inline constexpr u32 kToolbarPlaneBytes =
+    static_cast<u32>(workbench_list::kButtonSide) * kToolbarRowBytes;
+inline constexpr u32 kMaxToolbarDepth = 8;
+inline constexpr u32 kToolbarBlockBytes = workbench_list::kButtons * ndk::Gadget_SIZEOF;
+static_assert(kToolbarPlaneBytes == 80);
 
 // The fuel gauge of a volume window: a column in its left border, from two
 // pixels below the window's inner top to its inner bottom, as wide as the

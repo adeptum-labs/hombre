@@ -65,6 +65,10 @@ void Workbench::mouse_click(u32 window_id, i32 mx, i32 my, bool shift, u64 now_u
     if (drawer == nullptr) {
         return;
     }
+    // A press on the toolbar strip between its buttons does nothing.
+    if (window_id != kRootWindow && my < drawer->inner_top) {
+        return;
+    }
     cancel_drag();
     const i32 x = mx - drawer->inner_left + drawer->scroll_x;
     const i32 y = my - drawer->inner_top + drawer->scroll_y;
@@ -471,6 +475,7 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
     if (anchor == nullptr || anchor->owner != drag.window || source == nullptr) {
         return;
     }
+    const bool from_list = workbench_list::is_list(source->view);
     const i32 anchor_left = anchor->left;
     const i32 anchor_top = anchor->top;
     std::vector<u32> ids = drag.icons;
@@ -498,6 +503,7 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
         LogLine().text("workbench: ").text(anchor->name).text(" dropped nowhere").send();
         return;
     }
+    const bool to_list = workbench_list::is_list(to->view);
     const i32 px = sx - origin_x - to->inner_left + to->scroll_x;
     const i32 py = sy - origin_y - to->inner_top + to->scroll_y;
     const i32 drop_left = px - drag.grab_x;
@@ -530,6 +536,10 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
     const bool into_icon =
         on != nullptr && (on->type == kDrawer || on->type == kDisk || on->type == kGarbage);
     if (to->id == drag.window && !into_icon) {
+        // A list keeps its order; only a drawer row still takes the files.
+        if (from_list) {
+            return;
+        }
         std::vector<Rect> before;
         for (const IconEntry& placed : moving) {
             if (const IconEntry* icon = find_icon(placed.id); icon != nullptr) {
@@ -600,8 +610,9 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
         if (same_ci(dest, from)) {
             continue;
         }
-        const i32 left = into_icon ? static_cast<i32>(kNoIconPosition) : new_left(icon);
-        const i32 top = into_icon ? static_cast<i32>(kNoIconPosition) : new_top(icon);
+        const bool no_place = into_icon || from_list || to_list;
+        const i32 left = no_place ? static_cast<i32>(kNoIconPosition) : new_left(icon);
+        const i32 top = no_place ? static_cast<i32>(kNoIconPosition) : new_top(icon);
         if (!transfer(icon, from, dest, left, top)) {
             continue;
         }
@@ -708,7 +719,7 @@ void Workbench::select_contents(u32 window_id) {
 
 void Workbench::clean_up(u32 window_id) {
     const DrawerWindow* drawer = find_window(window_id);
-    if (drawer == nullptr) {
+    if (drawer == nullptr || workbench_list::is_list(drawer->view)) {
         return;
     }
     for (IconEntry& icon : icons_) {

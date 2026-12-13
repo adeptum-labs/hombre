@@ -528,6 +528,9 @@ public:
     // The window's scroll gadget with the GadgetID id; 0 when it has none.
     // helper: reads the Workbench's state
     u32 scroll_gadget(u32 window_id, u16 id) const;
+    // The gadget of a drawer window's toolbar button, 0 for a window without.
+    // helper: reads the Workbench's state
+    u32 toolbar_gadget(u32 window_id, u32 button) const;
     // helper: reads the Workbench's state
     Extent extent(u32 window_id) const;
 
@@ -712,6 +715,11 @@ public:
     // helper: runs the Workbench's own program
     void set_view(u32 window_id, u8 view);
 
+    // Moves the drawer window's view dx across and dy down, kept inside its
+    // icons, and draws it again when it moved.
+    // helper: runs the Workbench's own program
+    void scroll_by(u32 window_id, i32 dx, i32 dy);
+
     // Handles the replies of ended programs and the messages waiting at
     // the windows' port. True when the port had more messages than one
     // pass takes.
@@ -830,8 +838,17 @@ private:
     void place_root_icons(const DrawerWindow& root);
     void read_position(IconEntry& icon);
     u32 backdrop_item() const;
+    // The menu menu_ numbers along, its item item and, when sub is not
+    // kNoSub, its sub item sub; 0 when anything is missing.
+    u32 menu_item_at(u32 menu, u32 item, u32 sub) const;
     u32 show_item(u32 index) const;
     void set_show_marks(bool all);
+    // Sets the View By check mark to the view, Icon's for any other.
+    void set_view_marks(u8 view);
+    void set_item_enabled(u32 menu, u32 item, bool on);
+    // The Show and View By marks and the items a list view cannot use
+    // follow the window.
+    void sync_menu(u32 window_id);
     void pick_show(u32 window_id, bool all);
     void add_volume_icons();
     void add_dir_icon(const DrawerWindow& drawer, const char* entry, bool is_dir);
@@ -842,7 +859,12 @@ private:
     bool disk_label(u32 drive, char (&out)[sizeof(IconEntry::name)]) const;
     bool volume_root(const IconEntry& icon, char (&out)[Dos::kMaxPath]) const;
     void fill_drawer(DrawerWindow& drawer);
+    // Reads with Examine what a list view shows of each icon's file.
+    void read_details(u32 window_id);
     void place_icons(const DrawerWindow& drawer);
+    void place_rows(DrawerWindow& drawer);
+    // Lays a drawer's icons out as its view asks: rows or the grid.
+    void lay_out(DrawerWindow& drawer);
     void draw_window(u32 window_id);
     void paint_window(DrawerWindow& drawer);
     // Paints what a resize left unpainted while the scroll stood still,
@@ -877,12 +899,24 @@ private:
     void refresh_gauges();
     bool build_arrow_images();
     void paint_arrow_images();
+    bool build_toolbar_images();
+    void paint_toolbar_images();
+    u32 make_toolbar(bool has_parent, u8 view, i32 bar_height);
+    u32 toolbar_image(u32 button, bool pressed) const;
+    u32 toolbar_button(u32 window_id, u32 address) const;
+    // The toolbar's button states, lit as the window's view and selection
+    // ask.
+    void update_toolbar(u32 window_id);
+    void toolbar_pick(u32 window_id, u32 button);
     void update_scroll(DrawerWindow& w);
-    void scroll_by(u32 window_id, i32 dx, i32 dy);
     void follow_sliders(u32 window_id);
     u16 scroll_gadget_id(u32 window_id, u32 address) const;
     void scroll_message(u32 window_id, u32 idcmp_class, u16 id);
     void draw_icon(const DrawerWindow& drawer, const IconEntry& icon, bool selected);
+    // The pens of the screen's DrawInfo, for the list rows.
+    chrome::DrawInfoPens screen_pens();
+    void draw_row(const DrawerWindow& drawer, const IconEntry& icon, bool selected,
+                  const chrome::DrawInfoPens& pens);
     Graphics::FontMetrics label_metrics() const;
     i32 label_span(const IconEntry& icon) const;
     void set_label_pens(u32 rp);
@@ -1069,6 +1103,13 @@ private:
     u32 arrow_depth_ = 0;
     chrome::Skin arrow_skin_ = chrome::Skin::Classic;
     chrome::DrawInfoPens arrow_pens_{};
+    u32 toolbar_images_ = 0;  // the toolbar buttons' images, made once
+    // The depth, skin, theme and pens the toolbar images were last painted
+    // for.
+    u32 toolbar_depth_ = 0;
+    chrome::Skin toolbar_skin_ = chrome::Skin::Classic;
+    chrome::Theme toolbar_theme_{};
+    chrome::DrawInfoPens toolbar_pens_{};
     // The structs IPrefs passed over for the icon text font and the system
     // font: a TextAttr, a TextFont, a draw mode, a front and a back pen,
     // and a TextAttr and name of their own. IPrefs frees the ones a

@@ -47,6 +47,10 @@ BACKDROPS_HDF := $(BUILD)/backdrops.hdf
 PNGICONS_DIR := $(BUILD)/pngicons
 PNGICONS_HDF := $(BUILD)/pngicons.hdf
 PNGICONS_PPM := $(abspath $(BUILD))/pngicons.ppm
+# The icons and the hard disk of the list view boot check.
+LISTVIEW_DIR := $(BUILD)/listview
+LISTVIEW_HDF := $(BUILD)/listview.hdf
+LISTVIEW_PPM := $(abspath $(BUILD))/listview
 # A hard disk image whose one partition, DH0:, holds the test disk's volume.
 TEST_HDF  := $(BUILD)/test.hdf
 # The same partition inside a GPT of a disk with 4096 byte sectors.
@@ -289,7 +293,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-warm \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bsdsocket check-vram check-workbench \
         check-wbpattern \
-        check-backdrops check-pngicons check-multiview check-datatypes check-image-datatypes check-save24 \
+        check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug \
         test check-devlink-tool check-devlink \
@@ -1784,6 +1788,28 @@ check-pngicons: image $(PNGICONS_HDF)
 	    "workbench: root window drawn"
 	python3 -I tools/ppm_colours.py $(PNGICONS_PPM) FFFFFF@1158,86 AAAAAA@1128,64
 
+# Boots a hard disk whose Disk.info keeps View By Name and Show All Files:
+# the volume's window opens as a list. The strip and a button face of its
+# toolbar are dumped, then a click on View Icons must switch the window to
+# icons.
+LISTVIEW_MOUSE := mouse_move 95 -80;mouse_move 95 -80;mouse_move 70 0;\
+    mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0;\
+    $(PNGICONS_WAIT);$(PNGICONS_WAIT);$(PNGICONS_WAIT);\
+    screendump $(LISTVIEW_PPM)-list.ppm;\
+    mouse_move -498 27;mouse_button 1;mouse_button 0;\
+    $(PNGICONS_WAIT);screendump $(LISTVIEW_PPM)-icons.ppm
+check-listview: image $(LISTVIEW_HDF)
+	rm -f $(LISTVIEW_PPM)-list.ppm $(LISTVIEW_PPM)-icons.ppm
+	$(BOOT_CHECK) --no-startup --no-disk --hdf $(LISTVIEW_HDF) \
+	    --keys "l o a d w b ret" \
+	    --mouse-after "workbench: root window drawn" \
+	    --mouse "$(LISTVIEW_MOUSE)" \
+	    --absent "unimplemented LVO" --absent "panic:" \
+	    "workbench: opened " " viewed by name" " viewed by icon"
+	bash tools/log_order.sh build/serial.log \
+	    "workbench: opened " " viewed by name" " viewed by icon"
+	python3 -I tools/ppm_colours.py $(LISTVIEW_PPM)-list.ppm 999999@136,118 CCCCCC@147,118
+
 # Boots a hard disk made from the Workbench 3.1 disk in DISK with the
 # pictures mkpicdisk writes in Pics: Tile.png, a 16 by 16 pixel picture
 # with an alpha channel, Photo.jpg and True.ilbm, a 24 plane picture of
@@ -2482,6 +2508,13 @@ $(PNGICONS_HDF): $(MKHDF) $(MKPICDISK) $(TEST_DISK) $(BUILD)/m68k/wbtest.hunk
 	         --add DH0:WBStartup/wbpng=$(BUILD)/m68k/wbtest.hunk \
 	         --add DH0:WBStartup/wbpng.info=$(PNGICONS_DIR)/wbpng.info \
 	         $@ $(TEST_DISK)
+
+# The list view boot check's hard disk: the test disk's own files and a
+# Disk.info that opens the volume's window as a list of names.
+$(LISTVIEW_HDF): $(MKHDF) $(MKPICDISK) $(TEST_DISK)
+	@mkdir -p $(LISTVIEW_DIR)
+	$(MKPICDISK) --list-view $(LISTVIEW_DIR)
+	$(MKHDF) --add DH0:Disk.info=$(LISTVIEW_DIR)/Disk.info $@ $(TEST_DISK)
 
 ELF2HUNK := $(BUILD)/tools/elf2hunk
 

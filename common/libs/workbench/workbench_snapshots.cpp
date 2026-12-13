@@ -99,7 +99,7 @@ bool Workbench::unsnapshot_icon(u32 window_id, u32 icon_id) {
     if (window_id == kRootWindow) {
         place_root_icons(*live_window);
     } else {
-        place_icons(*live_window);
+        lay_out(*live_window);
     }
     draw_window(window_id);
     LogLine().text("workbench: unsnapshot ").text(path).send();
@@ -142,6 +142,8 @@ bool Workbench::snapshot_window(u32 window_id, bool all) {
         return false;
     }
     const DrawerWindow& drawer = *found;
+    // A list view keeps no icon places: All stores the window alone.
+    const bool list_view = workbench_list::is_list(drawer.view);
     Bus b(*machine_);
     const u32 data = b.r32(object + do_DrawerData);
     u32 error = ERROR_OBJECT_NOT_FOUND;
@@ -168,7 +170,7 @@ bool Workbench::snapshot_window(u32 window_id, bool all) {
     }
     LogLine().text("workbench: snapshot ").text(path).send();
     bool every = true;
-    if (all) {
+    if (all && !list_view) {
         // Ids, not the icons themselves: a snapshot that fails waits for its
         // requester to be answered, and other tasks may remove icons then.
         std::vector<u32> ids;
@@ -215,18 +217,23 @@ void Workbench::set_view(u32 window_id, u8 view) {
     if (window == nullptr) {
         return;
     }
-    if (window_id == kRootWindow || view < workbench_list::kViewIcon ||
-        view > workbench_list::kViewType || view == window->view) {
-        return;
+    if (window_id != kRootWindow && view >= workbench_list::kViewIcon &&
+        view <= workbench_list::kViewType && view != window->view) {
+        window->view = view;
+        window->scroll_x = 0;
+        window->scroll_y = 0;
+        char name[32];
+        copy_text(name, sizeof name, window->name);
+        update_window(*window);
+        LogLine().text("workbench: ").text(name).text(" viewed by ")
+            .text(workbench_list::view_word(view)).send();
     }
-    window->view = view;
-    window->scroll_x = 0;
-    window->scroll_y = 0;
-    char name[32];
-    copy_text(name, sizeof name, window->name);
-    update_window(*window);
-    LogLine().text("workbench: ").text(name).text(" viewed by ")
-        .text(workbench_list::view_word(view)).send();
+    // The marks follow the window; a pick in the root window puts Icon
+    // back. A patch on a fill may have closed the window.
+    if (find_window(window_id) != nullptr) {
+        sync_menu(window_id);
+        update_toolbar(window_id);
+    }
 }
 
 }

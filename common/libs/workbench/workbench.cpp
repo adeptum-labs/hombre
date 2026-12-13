@@ -226,8 +226,9 @@ void Workbench::set_clip(const DrawerWindow& w, const Rect& area) {
     b.w16(rect + ndk::rr_bounds + 6, static_cast<u32>(area.y1 - area.y0));
 }
 
-// Gives back the window record, its clip Region, its scroll gadgets and
-// its fuel gauge; the window itself is the caller's to close first.
+// Gives back the window record, its clip Region, its scroll gadgets, its
+// toolbar and its fuel gauge; the window itself is the caller's to close
+// first.
 void Workbench::release_window(DrawerWindow& w) {
     if (box_.armed && box_.window == w.id) {
         cancel_box();
@@ -240,6 +241,9 @@ void Workbench::release_window(DrawerWindow& w) {
     }
     if (w.gauge != 0) {
         exec_->free_mem(w.gauge, ndk::Gadget_SIZEOF);
+    }
+    if (w.toolbar != 0) {
+        exec_->free_mem(w.toolbar, kToolbarBlockBytes);
     }
     if (w.gadgets != 0) {
         exec_->free_mem(w.gadgets, kScrollBlockBytes);
@@ -763,7 +767,9 @@ void Workbench::handle_message(u32 message) {
     const DrawerWindow* source =
         windows_.find_if([&](const DrawerWindow& w) { return w.window == window; });
     const u32 window_id = source != nullptr ? source->id : kNoWindow;
-    const u16 scroll_id = scroll_gadget_id(window_id, b.r32(message + ndk::im_IAddress));
+    const u32 address = b.r32(message + ndk::im_IAddress);
+    const u16 scroll_id = scroll_gadget_id(window_id, address);
+    const u32 tool = toolbar_button(window_id, address);
     // The message goes back before it is acted on: closing the window it
     // came from takes everything still tied to it away.
     exec_->reply_message(message);
@@ -793,13 +799,15 @@ void Workbench::handle_message(u32 message) {
         if (DrawerWindow* w = find_window(window_id); w != nullptr) {
             layout_gauge(*w);
             if (idcmp_class == ndk::IDCMP_ACTIVEWINDOW) {
-                set_show_marks(w->id != kRootWindow && w->show_all);
+                sync_menu(w->id);
             }
         }
     } else if (scroll_id != 0 &&
                (idcmp_class == ndk::IDCMP_GADGETDOWN || idcmp_class == ndk::IDCMP_GADGETUP ||
                 idcmp_class == ndk::IDCMP_MOUSEMOVE)) {
         scroll_message(window_id, idcmp_class, scroll_id);
+    } else if (tool != workbench_list::kNoButton && idcmp_class == ndk::IDCMP_GADGETUP) {
+        toolbar_pick(window_id, tool);
     } else if (idcmp_class == ndk::IDCMP_MOUSEBUTTONS && code == ndk::SELECTDOWN) {
         const u32 qualifier = b.r16(message + ndk::im_Qualifier);
         const bool shift =
@@ -1178,6 +1186,10 @@ void Workbench::hook_retheme(void* ctx) {
     if (wb.arrows_ != 0) {
         wb.arrow_depth_ = 0;
         wb.paint_arrow_images();
+    }
+    if (wb.toolbar_images_ != 0) {
+        wb.toolbar_depth_ = 0;
+        wb.paint_toolbar_images();
     }
     for (DrawerWindow& w : wb.windows_) {
         if (w.gauge_image != 0 && w.gauge_height > 0) {

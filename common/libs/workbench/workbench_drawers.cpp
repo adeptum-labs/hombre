@@ -132,6 +132,45 @@ void Workbench::add_plain_icon(const DrawerWindow& drawer, const char* name, boo
     measure(*icon);
 }
 
+// Reads with Examine what a list view shows of each icon's file. The ids
+// are walked: an Examine that runs a patch may take the window or an icon
+// away.
+void Workbench::read_details(u32 window_id) {
+    std::vector<u32> ids;
+    for (const IconEntry& icon : icons_) {
+        if (icon.owner == window_id) {
+            ids.push_back(icon.id);
+        }
+    }
+    for (const u32 id : ids) {
+        const DrawerWindow* window = find_window(window_id);
+        IconEntry* icon = find_icon(id);
+        if (window == nullptr) {
+            return;
+        }
+        if (icon == nullptr) {
+            continue;
+        }
+        char path[Dos::kMaxPath];
+        if (!icon_target_path(*window, *icon, path)) {
+            continue;
+        }
+        const Dos::FileInfo info = dos_->file_info(path);
+        window = find_window(window_id);
+        icon = find_icon(id);
+        if (window == nullptr || icon == nullptr) {
+            continue;
+        }
+        icon->facts.known = true;
+        icon->facts.has_file = info.kind != Dos::TargetKind::Missing;
+        icon->facts.size = info.size;
+        icon->facts.protection = info.protection;
+        icon->facts.days = info.days;
+        icon->facts.minutes = info.minutes;
+        icon->facts.ticks = info.ticks;
+    }
+}
+
 void Workbench::fill_drawer(DrawerWindow& drawer) {
     cancel_drag();
     free_icons(drawer.id);
@@ -187,7 +226,19 @@ void Workbench::fill_drawer(DrawerWindow& drawer) {
             add_plain_icon(drawer, entry.name, entry.is_dir);
         }
     }
-    place_icons(drawer);
+    if (workbench_list::is_list(drawer.view) && drawer.id != kRootWindow) {
+        const u32 window_id = drawer.id;
+        read_details(window_id);
+        // A patch on an Examine may have closed the window.
+        if (find_window(window_id) != &drawer) {
+            return;
+        }
+    }
+    lay_out(drawer);
+    if (find_window(drawer.id) != &drawer) {
+        return;
+    }
+    update_toolbar(drawer.id);
 }
 
 void Workbench::place_icons(const DrawerWindow& drawer) {
@@ -242,6 +293,65 @@ void Workbench::place_icons(const DrawerWindow& drawer) {
             icon.top = kGridMarginY + (across ? line : along) * cell_height;
             ++slot;
         } while (taken(icon, icon.left, icon.top));
+    }
+}
+
+// The rows of a list: every icon its own row, widest text of each column,
+// in the order the view asks for. Measuring and sorting touch no guest
+// memory.
+void Workbench::place_rows(DrawerWindow& drawer) {
+    std::vector<IconEntry*> rows;
+    for (IconEntry& icon : icons_) {
+        if (icon.owner == drawer.id) {
+            rows.push_back(&icon);
+        }
+    }
+    workbench_list::Columns columns;
+    const u32 font = icon_font();
+    const auto width_of = [&](const char* text) {
+        return static_cast<i32>(graphics_->text_width(
+            font, reinterpret_cast<const u8*>(text), text_length(text)));
+    };
+    for (const IconEntry* icon : rows) {
+        columns.name = std::max(columns.name, width_of(icon->name));
+        char size[16]{};
+        workbench_list::format_size(icon->type, icon->facts, size);
+        columns.size = std::max(columns.size, width_of(size));
+        if (icon->facts.has_file) {
+            char protection[9]{};
+            char date[16]{};
+            char time[16]{};
+            workbench_list::format_protection(icon->facts.protection, protection);
+            workbench_list::format_stamp(icon->facts, date, time);
+            columns.protection = std::max(columns.protection, width_of(protection));
+            columns.date = std::max(columns.date, width_of(date));
+            columns.time = std::max(columns.time, width_of(time));
+        }
+    }
+    std::stable_sort(rows.begin(), rows.end(), [&](const IconEntry* a, const IconEntry* b) {
+        return workbench_list::row_before(drawer.view,
+                                          workbench_list::RowKey{a->name, a->type, &a->facts},
+                                          workbench_list::RowKey{b->name, b->type, &b->facts});
+    });
+    const i32 row_height = label_metrics().y_size + workbench_list::kRowGapY;
+    const workbench_list::ColumnPlaces places = workbench_list::place_columns(columns);
+    for (u32 i = 0; i < rows.size(); ++i) {
+        IconEntry& icon = *rows[i];
+        icon.left = workbench_list::kListMarginX;
+        icon.top = workbench_list::kListMarginY + static_cast<i32>(i) * row_height;
+        icon.width = places.width;
+        icon.height = row_height;
+        icon.placed = false;
+    }
+    drawer.columns = columns;
+    drawer.row_height = row_height;
+}
+
+void Workbench::lay_out(DrawerWindow& drawer) {
+    if (workbench_list::is_list(drawer.view)) {
+        place_rows(drawer);
+    } else {
+        place_icons(drawer);
     }
 }
 
@@ -352,6 +462,10 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     if (height <= 0) {
         height = kDefaultDrawerHeight;
     }
+    // The toolbar's buttons and the borders need their room.
+    width = std::max(width, workbench_list::kToolbarMinWidth);
+    height = std::max(height, static_cast<i32>(kMinDrawerHeight +
+                                               workbench_list::kToolbarRows));
     // A box at the screen's corner is the place of an icon that was never
     // snapshot, as a default drawer icon's is: such a window cascades as
     // one without a box does.
@@ -391,6 +505,13 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
         LogLine().text("workbench: no memory for ").text(name).send();
         return;
     }
+    // The vertical slider starts below the toolbar's strip.
+    b.w16(gadgets + ndk::gg_TopEdge,
+          b.r16(gadgets + ndk::gg_TopEdge) +
+              static_cast<u32>(workbench_list::kToolbarRows));
+    b.w16(gadgets + ndk::gg_Height,
+          static_cast<u32>(static_cast<i16>(b.r16(gadgets + ndk::gg_Height)) -
+                           static_cast<i16>(workbench_list::kToolbarRows)));
     for (u32 i = 0; i < title_bytes; ++i) {
         b.w8(title + i, static_cast<u8>(name[i]));
     }
@@ -410,18 +531,43 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     b.w16(new_window + ndk::nw_Type, ndk::CUSTOMSCREEN);
     // The size gadget takes the drawer from a few icons' room up to the
     // whole screen.
-    b.w16(new_window + ndk::nw_MinWidth, kMinDrawerWidth);
-    b.w16(new_window + ndk::nw_MinHeight, kMinDrawerHeight);
+    b.w16(new_window + ndk::nw_MinWidth, workbench_list::kToolbarMinWidth);
+    b.w16(new_window + ndk::nw_MinHeight,
+          kMinDrawerHeight + static_cast<u32>(workbench_list::kToolbarRows));
     b.w16(new_window + ndk::nw_MaxWidth, 0xFFFF);
     b.w16(new_window + ndk::nw_MaxHeight, 0xFFFF);
     // A volume window shows how full its disk is; the gauge joins the
     // gadget list before the window opens, for the border it needs.
     u32 gauge = 0;
     if (is_volume_root(path)) {
-        const i32 gauge_top = bar_height + 1 + kGaugeInset;  // below the bar and its line
+        const i32 gauge_top =
+            workbench_list::toolbar_border_top(bar_height) + kGaugeInset;
         gauge = make_volume_gauge(
             gadgets, gauge_top, height - gauge_top - static_cast<i32>(chrome::kSizeBorderBottom));
     }
+    // The toolbar's images and its gadgets join the list after the gauge.
+    const bool toolbar_ready = toolbar_images_ != 0 || build_toolbar_images();
+    if (toolbar_ready) {
+        paint_toolbar_images();
+    }
+    const u32 toolbar =
+        toolbar_ready ? make_toolbar(!is_volume_root(path), view, bar_height) : 0;
+    if (toolbar == 0) {
+        if (gauge != 0) {
+            exec_->free_mem(gauge, ndk::Gadget_SIZEOF);
+        }
+        exec_->free_mem(new_window, ndk::NewWindow_SIZEOF);
+        exec_->free_mem(title, title_bytes);
+        exec_->free_mem(gadgets, kScrollBlockBytes);
+        LogLine().text("workbench: no memory for ").text(name).send();
+        return;
+    }
+    u32 last = gadgets;
+    while (b.r32(last + ndk::gg_NextGadget) != 0) {
+        last = b.r32(last + ndk::gg_NextGadget);
+    }
+    b.w32(last + ndk::gg_NextGadget, toolbar);
+
     // The gauge's face is the border's, which follows the window's state.
     const u32 idcmp = ndk::IDCMP_CLOSEWINDOW | ndk::IDCMP_MOUSEBUTTONS | ndk::IDCMP_MOUSEMOVE |
                       ndk::IDCMP_NEWSIZE | ndk::IDCMP_GADGETDOWN | ndk::IDCMP_GADGETUP |
@@ -436,24 +582,31 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
         if (gauge != 0) {
             exec_->free_mem(gauge, ndk::Gadget_SIZEOF);
         }
+        exec_->free_mem(toolbar, kToolbarBlockBytes);
         exec_->free_mem(gadgets, kScrollBlockBytes);
         LogLine().text("workbench: could not open ").text(name).send();
         return;
     }
     DrawerWindow& drawer = attach_window(++open_count_, window, name, path, gadgets);
     drawer.gauge = gauge;
+    drawer.toolbar = toolbar;
     intuition_->set_size_hook(window, &Workbench::window_sized, this);
     // The view a snapshot kept; drawing keeps it inside the icons.
     drawer.scroll_x = scroll_x;
     drawer.scroll_y = scroll_y;
     drawer.show_all = show_all;
     drawer.view = view;
+    const u32 drawer_id = drawer.id;
     fill_drawer(drawer);
     layout_gauge(drawer);
-    draw_window(drawer.id);
+    draw_window(drawer_id);
     // The drawer opened as the active window.
-    set_show_marks(drawer.show_all);
+    sync_menu(drawer_id);
     LogLine().text("workbench: opened ").text(name).send();
+    if (workbench_list::is_list(view)) {
+        LogLine().text("workbench: ").text(name).text(" viewed by ")
+            .text(workbench_list::view_word(view)).send();
+    }
 }
 
 void Workbench::close_drawer(u32 window_id) {

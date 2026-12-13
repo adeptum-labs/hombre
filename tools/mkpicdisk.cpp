@@ -27,6 +27,7 @@
 //   mkpicdisk --large <out.adf>
 //   mkpicdisk --image-datatypes <out.adf>
 //   mkpicdisk --backdrops <dir>
+//   mkpicdisk --list-view <dir>
 //
 // An OFS volume named Pics whose drawer Pics holds sixteen small IFF ILBM
 // pictures, Pic01.ilbm to Pic16.ilbm, plain, and Zz.ilbm, rings of three
@@ -54,6 +55,10 @@
 // With --png-icons, the icons the PNG icon boot check mounts: Disk.info, a
 // dual 32 by 24 PNG drawer icon, wbpng.info, a dual PNG tool icon, and
 // Hello.info, a single PNG icon without an icOn chunk.
+//
+// With --list-view, the Disk.info the list view boot check mounts: a dual
+// 32 by 24 PNG drawer icon whose DrawerData names a 400 by 200 window at
+// 40, 40 that shows every file by name in a list.
 
 #include "ofs_writer.hpp"
 #include "../common/libs/icon/icon_png.hpp"
@@ -354,15 +359,35 @@ int main(int argc, char** argv) {
     const bool images = argc == 3 && std::string(argv[1]) == "--image-datatypes";
     const bool backdrops = argc == 3 && std::string(argv[1]) == "--backdrops";
     const bool png_icons = argc == 3 && std::string(argv[1]) == "--png-icons";
-    if (argc != 2 && !large && !images && !backdrops && !png_icons) {
+    const bool list_view = argc == 3 && std::string(argv[1]) == "--list-view";
+    if (argc != 2 && !large && !images && !backdrops && !png_icons && !list_view) {
         std::fprintf(stderr,
                      "usage: mkpicdisk [--large|--image-datatypes] <out.adf>\n"
                      "       mkpicdisk --backdrops <dir>\n"
-                     "       mkpicdisk --png-icons <dir>\n");
+                     "       mkpicdisk --png-icons <dir>\n"
+                     "       mkpicdisk --list-view <dir>\n");
         return 2;
     }
     const char* path = argv[argc - 1];
     try {
+        if (list_view) {
+            std::string dir = path;
+            if (dir.empty() || dir.back() != '/') {
+                dir += '/';
+            }
+            IconChunk disk_icon;
+            disk_icon.num(hombre::icon_png::attr::Type, 1)
+                .num(hombre::icon_png::attr::DrawerX, 40)
+                .num(hombre::icon_png::attr::DrawerY, 40)
+                .num(hombre::icon_png::attr::DrawerWidth, 400)
+                .num(hombre::icon_png::attr::DrawerHeight, 200)
+                .num(hombre::icon_png::attr::DrawerFlags2, 2)
+                .num(hombre::icon_png::attr::ViewModes, 2);
+            write_file(dir + "Disk.info",
+                       png_icon(32, 24, icon_picture(32, 24, 0xFFFFFF),
+                                icon_picture(32, 24, 0x000000), &disk_icon));
+            return 0;
+        }
         if (png_icons) {
             std::string dir = path;
             if (dir.empty() || dir.back() != '/') {
