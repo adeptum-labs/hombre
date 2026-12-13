@@ -45,6 +45,7 @@
 #include "task_switch.hpp"
 #include "tlb.hpp"
 #include "warm_boot.hpp"
+#include "watchdog.hpp"
 
 #include <vector>
 
@@ -277,6 +278,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
             splash_progress(2, kSplashKernelSteps);
             smp_start_aps(*info);
             smp_check_timers();
+            watchdog_arm();
             tlb_self_test(phys_pages, info->direct_map_base);
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 5
             other_cpu_fault_test();

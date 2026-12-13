@@ -40,6 +40,7 @@
 #include "percpu.hpp"
 #include "tlb.hpp"
 #include "trap_frame.hpp"
+#include "watchdog.hpp"
 
 // Bit n is set when the CPU pushes an error code for vector n. It is a macro
 // so the entry stubs below can use it as an assembler constant.
@@ -271,6 +272,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
     if (frame->vector == kApicTimerVector) {
         const u64 from = __builtin_ia32_rdtsc();
         const TimerIrq irq = apic_handle_timer_irq();
+        watchdog_tick(*frame);
         if (!irq.tick) {
             // An early wake: it ended a halt and does nothing else.
             m68k_timer_wake();
@@ -308,9 +310,17 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
     if (frame->vector == kApicSpuriousVector) {
         return;
     }
-    if (frame->vector == vector_nmi && panic_underway()) {
-        panic_nmi();
-        return;
+    if (frame->vector == vector_nmi) {
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+        fault_test_nmi();
+#endif
+        if (panic_underway()) {
+            panic_nmi();
+            return;
+        }
+        if (watchdog_nmi(*frame)) {
+            return;
+        }
     }
     if (frame->vector != vector_breakpoint) {
         dump_and_stop(*frame);

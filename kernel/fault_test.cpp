@@ -26,6 +26,7 @@
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
 
 #include "../common/serial.hpp"
+#include "apic.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
@@ -34,9 +35,10 @@ namespace hombre {
 
 namespace {
 
-enum class TickFault : u32 { None, PageFault, Spin };
+enum class TickFault : u32 { None, PageFault, Spin, NmiSpin };
 
 constinit TickFault armed[kMaxCpus]{};
+constinit bool nmi_armed[kMaxCpus]{};
 
 // The next word of text, which then starts after it.
 bool next_word(const char*& text, char (&word)[16]) {
@@ -88,14 +90,16 @@ bool fault_test_command(const char* args, u64 stack_bottom) {
         return false;
     }
     const bool has_cpu = next_word(args, where);
-    if (same(kind, "irq") || same(kind, "spin")) {
+    if (same(kind, "irq") || same(kind, "spin") || same(kind, "nmi")) {
         u32 cpu = 0;
         if (!has_cpu || !parse_cpu(where, cpu)) {
             return false;
         }
         announce(kind, cpu);
-        __atomic_store_n(&armed[cpu], same(kind, "irq") ? TickFault::PageFault : TickFault::Spin,
-                         __ATOMIC_RELEASE);
+        const TickFault fault = same(kind, "irq")    ? TickFault::PageFault
+                                : same(kind, "spin") ? TickFault::Spin
+                                                     : TickFault::NmiSpin;
+        __atomic_store_n(&armed[cpu], fault, __ATOMIC_RELEASE);
         return true;
     }
     const u32 self = this_cpu().cpu_id;
@@ -136,6 +140,17 @@ void fault_test_tick() {
     if (fault == TickFault::PageFault) {
         (void)*reinterpret_cast<volatile u64*>(0x1000);
     } else if (fault == TickFault::Spin) {
+        for (;;) {
+            asm volatile("pause");
+        }
+    } else if (fault == TickFault::NmiSpin) {
+        __atomic_store_n(&nmi_armed[self], true, __ATOMIC_RELEASE);
+        apic_send_nmi(this_cpu().apic_id);
+    }
+}
+
+void fault_test_nmi() {
+    if (__atomic_exchange_n(&nmi_armed[this_cpu().cpu_id], false, __ATOMIC_ACQ_REL)) {
         for (;;) {
             asm volatile("pause");
         }

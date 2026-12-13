@@ -64,6 +64,7 @@ constexpr u32 kRegSvr = 0x0F0;
 constexpr u32 kRegEsr = 0x280;
 constexpr u32 kRegIcr = 0x300;
 constexpr u32 kRegLvtTimer = 0x320;
+constexpr u32 kRegLvtPerf = 0x340;
 constexpr u32 kRegLvtLint0 = 0x350;
 constexpr u32 kRegLvtLint1 = 0x360;
 constexpr u32 kRegLvtError = 0x370;
@@ -82,6 +83,24 @@ constexpr u32 kMsrX2ApicBase = 0x800;
 constexpr u32 kMsrX2ApicIcr = kMsrX2ApicBase + (kRegIcr >> 4);
 
 constexpr u32 kSvrEnable = 1u << 8;
+constexpr u32 kLvtDeliverNmi = 0x400;
+
+// Architectural performance monitoring: the first general counter, set to
+// count the processor's unhalted core cycles and to interrupt as it wraps.
+constexpr u32 kCpuidPerfmon = 0x0A;
+constexpr u32 kMsrPerfEventSelect0 = 0x186;
+constexpr u32 kMsrPerfCounter0 = 0x0C1;
+constexpr u32 kMsrPerfGlobalStatus = 0x38E;
+constexpr u32 kMsrPerfGlobalControl = 0x38F;
+constexpr u32 kMsrPerfGlobalOverflowControl = 0x390;
+constexpr u64 kEventUnhaltedCycles = 0x3C;
+constexpr u64 kEventUser = 1ull << 16;
+constexpr u64 kEventKernel = 1ull << 17;
+constexpr u64 kEventInterrupt = 1ull << 20;
+constexpr u64 kEventEnable = 1ull << 22;
+// A write to a counter sets its low 32 bits and extends their sign, so it
+// counts at most 2^31 cycles up to the wrap.
+constexpr u32 kCyclesBeforeWrap = 0x7FFFFFFFu;
 constexpr u32 kLvtMask = 1u << 16;
 constexpr u32 kLvtTimerPeriodic = 1u << 17;
 constexpr u32 kTimerDivide16 = 0x3;
@@ -94,6 +113,9 @@ constinit volatile u32* mmio_base = nullptr;
 constinit bool timer_running = false;
 // What the boot CPU's calibration found, for every CPU's timer.
 constinit u32 calibrated_initial_count = 0;
+// The version of the performance monitoring that interrupts by cycles, 0
+// while none does.
+constinit u32 cycle_nmi_version = 0;
 
 void io_wait() {
     outb(0x80, 0);
@@ -394,6 +416,8 @@ void apic_quiesce() {
     if (mode == ApicMode::None) {
         return;
     }
+    // The next kernel would take its NMIs for a failure.
+    apic_cycle_nmi_stop();
     write_reg(kRegLvtTimer, kLvtMask);
     write_reg(kRegTimerInitial, 0);
     timer_running = false;
@@ -408,6 +432,73 @@ void apic_quiesce() {
         }
         send_eoi();
     }
+}
+
+static void arm_cycle_counter() {
+    wrmsr(kMsrPerfCounter0, static_cast<u64>(-static_cast<i64>(kCyclesBeforeWrap)));
+    write_reg(kRegLvtPerf, kLvtDeliverNmi);
+}
+
+bool apic_cycle_nmi_start() {
+    if (mode == ApicMode::None) {
+        return false;
+    }
+    u32 eax = 0;
+    u32 ebx = 0;
+    u32 ecx = 0;
+    u32 edx = 0;
+    cpuid(0, 0, eax, ebx, ecx, edx);
+    if (eax < kCpuidPerfmon) {
+        return false;
+    }
+    cpuid(kCpuidPerfmon, 0, eax, ebx, ecx, edx);
+    const u32 version = eax & 0xFF;
+    const u32 counters = (eax >> 8) & 0xFF;
+    const u32 events = (eax >> 24) & 0xFF;
+    // Bit 0 of EBX set means the core cycle event is not there.
+    if (version == 0 || counters == 0 || events == 0 || (ebx & 1) != 0) {
+        return false;
+    }
+    wrmsr(kMsrPerfEventSelect0, 0);
+    arm_cycle_counter();
+    wrmsr(kMsrPerfEventSelect0, kEventUnhaltedCycles | kEventUser | kEventKernel |
+                                    kEventInterrupt | kEventEnable);
+    if (version >= 2) {
+        wrmsr(kMsrPerfGlobalOverflowControl, 1);
+        wrmsr(kMsrPerfGlobalControl, rdmsr(kMsrPerfGlobalControl) | 1);
+    }
+    cycle_nmi_version = version;
+    return true;
+}
+
+bool apic_cycle_nmi_taken() {
+    if (cycle_nmi_version == 0) {
+        return false;
+    }
+    bool wrapped = false;
+    if (cycle_nmi_version >= 2) {
+        wrapped = (rdmsr(kMsrPerfGlobalStatus) & 1) != 0;
+        if (wrapped) {
+            wrmsr(kMsrPerfGlobalOverflowControl, 1);
+        }
+    } else {
+        // It was set far below the wrap; past it, it counts from 0 again.
+        wrapped = static_cast<u32>(rdmsr(kMsrPerfCounter0)) < (1u << 30);
+    }
+    if (wrapped) {
+        // The delivery masked the entry.
+        arm_cycle_counter();
+    }
+    return wrapped;
+}
+
+void apic_cycle_nmi_stop() {
+    if (cycle_nmi_version == 0) {
+        return;
+    }
+    wrmsr(kMsrPerfEventSelect0, 0);
+    write_reg(kRegLvtPerf, kLvtMask);
+    cycle_nmi_version = 0;
 }
 
 bool apic_restart_timer() {

@@ -38,11 +38,16 @@ namespace hombre {
 // panic panics, stack overflows the task's stack onto its guard page, and
 // loop runs for good with interrupts on, the system's lock held. Inside the
 // timer interrupt of processor cpu: irq faults and spin runs for good with
-// interrupts off. False for words that name no fault.
+// interrupts off; nmi does so inside an NMI, which no further NMI reaches.
+// False for words that name no fault.
 bool fault_test_command(const char* args, u64 stack_bottom);
 
 // Called on every timer tick of every processor: does what was armed for it.
 void fault_test_tick();
+
+// Called for every NMI before anything else looks at it: runs for good when
+// the nmi fault sent it.
+void fault_test_nmi();
 
 #endif
 

@@ -128,7 +128,10 @@ void panic_begin() {
     serial::write("\nsmp: stopped ");
     serial::write_dec(stopped_count());
     serial::write(" cpus\n");
-    failure.cpu = this_cpu().cpu_id;
+    // A hang may be told of by the processor that watched it.
+    if (failure.kind != FailureKind::Hang) {
+        failure.cpu = this_cpu().cpu_id;
+    }
     failsafe_enter(failure);
 }
 

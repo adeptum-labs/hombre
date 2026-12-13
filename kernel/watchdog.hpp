@@ -1,0 +1,52 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "../common/types.hpp"
+#include "trap_frame.hpp"
+
+// Finds a processor that has run with interrupts off for so long that it
+// must hang: its timer, which beats on every processor, stays silent. The
+// other processors watch each one's beat on their own ticks. One silent for
+// a second is sampled by an NMI, which tells where it is; one silent for
+// four seconds is stopped by another NMI, and the machine with it, as a
+// failure (failsafe_enter) that names where it hung. One that does not
+// answer the NMI is declared hung by its watcher. A processor alone is
+// watched by its cycle counter, whose NMI comes every 2^31 cycles, where it
+// has one (apic_cycle_nmi_start); without one nothing watches it.
+
+namespace hombre {
+
+// Starts the watch, once every processor's timer runs.
+void watchdog_arm();
+
+// Called on every timer interrupt of every processor, before its work.
+void watchdog_tick(const TrapFrame& frame);
+
+// Called for an NMI while no failure is under way: true when the watch sent
+// it, and it was taken care of; it may not return, when it stops a hung
+// processor.
+bool watchdog_nmi(const TrapFrame& frame);
+
+}

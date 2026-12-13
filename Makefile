@@ -894,8 +894,12 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # and inside the timer interrupt of the boot processor and of another one.
 # Each leaves the monitor opening on F12, on the PS/2 keyboard before the
 # boot drives it and on the USB one after, with what failed in it, and
-# Reboot working. A command that runs on for good with interrupts on stops
-# nothing: the monitor opens over it, and Reboot works.
+# Reboot working. A processor that runs on with interrupts off is found by
+# the others, or alone by its cycle counter, and stopped; one that takes no
+# NMI either is stopped by its watcher, and a boot processor gone that way
+# leaves the machine to another, whose Reboot resets it. A command that
+# runs on for good with interrupts on stops nothing: the monitor opens over
+# it, and Reboot works.
 .PHONY: check-failsafe
 check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	$(BOOT_CHECK) --no-disk --fault-test 1 $(FAILSAFE_REBOOT) "fault test: 1" \
@@ -936,6 +940,29 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc p f ret" \
 	    $(FAILSAFE_REBOOT) "failsafe: the system stopped: Page fault (#PF) on cpu" \
 	    "address 0000000000001000" "ran task Hombre Shell" "monitor: open"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc s p i n spc 2 ret" \
+	    $(FAILSAFE_REBOOT) "watchdog: cpu 2 has had interrupts off for" \
+	    "watchdog: cpu 2 hung with interrupts off for" "failsafe: cpu 0 takes over from cpu 2" \
+	    "failsafe: the system stopped: Hung with interrupts off for" "monitor: open" \
+	    "warm: started by a restart"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc s p i n spc 0 ret" \
+	    $(FAILSAFE_REBOOT) "watchdog: cpu 0 has had interrupts off for" \
+	    "watchdog: cpu 0 hung with interrupts off for" \
+	    "failsafe: the system stopped: Hung with interrupts off for" "monitor: open" \
+	    "warm: started by a restart"
+	$(BOOT_CHECK) --smp 1 --fault-test 6 --disk $(TEST_DISK) \
+	    --keys "f a u l t spc s p i n spc 0 ret" $(FAILSAFE_REBOOT) \
+	    "smp: the cycle counter watches cpu 0 for hangs" \
+	    "watchdog: cpu 0 hung with interrupts off for" \
+	    "failsafe: the system stopped: Hung with interrupts off for" "monitor: open" \
+	    "warm: started by a restart"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc n m i spc 2 ret" \
+	    $(FAILSAFE_REBOOT) "and took no NMI" \
+	    "failsafe: the system stopped: Hung with interrupts off for" "monitor: open" \
+	    "warm: started by a restart"
+	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc n m i spc 0 ret" \
+	    $(FAILSAFE_REBOOT) "watchdog: cpu 0 hung with interrupts off for" \
+	    "failsafe: cpu 0 does not answer, cpu" "monitor: open" "monitor: machine reset"
 	for cores in 1 4; do \
 	    $(BOOT_CHECK) --smp $$cores --fault-test 6 --disk $(TEST_DISK) \
 	        --keys "f a u l t spc l o o p ret" \

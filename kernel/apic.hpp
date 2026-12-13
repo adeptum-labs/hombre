@@ -110,6 +110,19 @@ void apic_eoi();
 // mode it is in.
 void apic_quiesce();
 
+// Has the calling CPU take an NMI each time it has run about 2^31 cycles,
+// from the first general performance counter: a watch on a processor that
+// no other one can watch. False, changing nothing, where the processor has
+// no architectural performance monitoring that counts its cycles.
+bool apic_cycle_nmi_start();
+
+// For an NMI on that CPU: true when the counter wrapped, and it was set to
+// count again.
+bool apic_cycle_nmi_taken();
+
+// Stops those NMIs.
+void apic_cycle_nmi_stop();
+
 // For a machine that stopped after a failure: ends every interrupt still in
 // service on the calling CPU and has its timer interrupt come at 1000 Hz
 // again, whatever rate it ran at. False, changing nothing, while the APIC
