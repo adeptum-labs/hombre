@@ -1119,8 +1119,9 @@ public:
     u16 vector_lines() const {  // helper: reads exec's state
         return __atomic_load_n(&vector_lines_, __ATOMIC_ACQUIRE);
     }
-    // Puts back every IntVects entry that task's SetIntVector replaced, as
-    // it was before, for a program that ended with its handlers in place.
+    // Takes the Interrupts SetIntVector put in IntVects for task off, for a
+    // program that ended with its handlers in place: an entry that held one
+    // gets the Interrupt it had before back, or the system's.
     void give_back_vectors_of(u32 task);  // helper: scheduler internals
 
     // Writes the vertical blank and power supply rates and the E clock of
@@ -1901,13 +1902,25 @@ private:
     u32 interrupts_serving_ = 0;
     // Set by ask_interrupts until the attention hook wakes the task.
     u32 interrupts_asked_ = 0;
-    // An IntVects entry a task's SetIntVector replaced: the task, 0 while
-    // the entry is the system's, and the entry as it was before.
-    struct VectorHold {
+    // An Interrupt SetIntVector put in an IntVects entry, with the data and
+    // code it gave, and the task it is given back for when that task ends:
+    // 0 for none.
+    struct VectorInstall {
+        u32 node = 0;
+        u32 data = 0;
+        u32 code = 0;
         u32 task = 0;
+    };
+    static constexpr u32 kVectorInstalls = 8;
+    // An IntVects entry SetIntVector changed: the entry as the system had
+    // it, and the Interrupts put there since, the one the entry holds last.
+    // count is 0 while the entry is the system's.
+    struct VectorHold {
         u32 data = 0;
         u32 code = 0;
         u32 node = 0;
+        VectorInstall installs[kVectorInstalls]{};
+        u32 count = 0;
     };
     static constexpr u32 kIntVectors = 16;
     VectorHold vector_holds_[kIntVectors]{};
@@ -1922,13 +1935,31 @@ private:
     u16 stuck_lines_ = 0;
     u32 stuck_writes_ = 0;
     // Makes the entry of line the vector of the Interrupt at node, with
-    // its data and code, held by the running task; the node the entry had
-    // before the hold ends it. Gives the node the entry had.
-    u32 set_int_vector(u32 line, u32 data, u32 code, u32 node);
-    // Writes the entry of line back as hold had it and ends the hold.
+    // its data and code. An Interrupt put there before comes back with the
+    // task it had, the system's own ends the changes; any other is task's.
+    // Gives the node the entry had.
+    u32 set_int_vector(u32 line, u32 data, u32 code, u32 node, u32 task);
+    // The task an Interrupt whose code is at code that the running code
+    // puts in place belongs to: the running task, unless that is exec's
+    // interrupt or vertical blank task or interrupt code runs, which run
+    // for any program. Then the task of the program whose code or memory
+    // holds code, 0 for none.
+    u32 vector_owner(u32 code) const;
+    // The task that started the program whose code or recorded memory
+    // holds addr, 0 for none.
+    u32 task_of_code(u32 addr) const;
+    // Writes the entry of line as the system had it and ends the changes.
     void release_vector(u32 line);
-    // The held lines whose handler is called now: with code, at a level
-    // whose autovector is the system's own, and not stuck.
+    // Takes the installs for which drop says so off line, and writes the
+    // entry anew when the one it held went: the install before, or the
+    // system's. Returns whether the entry changed.
+    template <typename Drop>
+    bool drop_installs(u32 line, Drop drop);
+    // Writes the install of line the entry is to hold, or the system's.
+    void write_vector(u32 line);
+    // The changed lines whose handler is called now: with code, at a level
+    // above the running code's interrupt mask whose autovector is the
+    // system's own, and not stuck.
     u16 servable_lines();
     void update_vector_lines();
     // When a held line next asks: 0 for now, ~0 for not by time.

@@ -9846,7 +9846,8 @@ void set_int_vector_calls_the_handler_of_a_line() {
     CHECK_EQ(r.get32(entry + 4), 0u);
     CHECK_EQ(g_exec.vector_lines(), 0u);
 
-    // A handler that faults is taken off and the entry given back.
+    // A handler that faults is taken off: the entry gets the Interrupt it
+    // had before, here none.
     r.put32(kNode + 18, kFaults);
     r.cpu().d[0] = 6;
     r.cpu().a[1] = kNode;
@@ -9855,8 +9856,8 @@ void set_int_vector_calls_the_handler_of_a_line() {
     g_lines.clear();
     ExecTest::serve_interrupts(g_exec);
     CHECK(logged_containing("exec: took the handler of interrupt 6 off"));
-    CHECK_EQ(r.get32(entry + 4), kSystemCode);
-    CHECK_EQ(r.get32(entry + 8), kSystemNode);
+    CHECK_EQ(r.get32(entry + 4), 0u);
+    CHECK_EQ(r.get32(entry + 8), 0u);
     CHECK_EQ(g_exec.vector_lines(), 0u);
 
     // The entries a task that ends still holds go back as they were.
@@ -9884,6 +9885,207 @@ void set_int_vector_calls_the_handler_of_a_line() {
     CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 0u);
     g_exec.set_this_task(0);
+}
+
+// An Interrupt for SetIntVector at node, with its data and code.
+void put_interrupt(Rig& r, u32 node, u32 data, u32 code) {
+    for (u32 i = 0; i < 22; ++i) {
+        r.put8(node + i, 0);
+    }
+    r.put8(node + LN_TYPE, NT_INTERRUPT);
+    r.put32(node + 14, data);
+    r.put32(node + 18, code);
+}
+
+// The blitter's IntVects entry as the system has it, chip lines that ask
+// for the blitter's interrupt while kData + 0x18C holds its bit, and a
+// handler at kSub that counts at its data and clears the request.
+struct VectorRig {
+    static constexpr u32 kSystemNode = kData + 0x140;
+    static constexpr u32 kSystemCode = kSub + 0xC0;
+    static constexpr u32 kIntreq = kData + 0x18C;
+    static constexpr u32 kWrites = kData + 0x190;
+    static constexpr u32 kSr = kData + 0x188;
+    static constexpr u32 kClears = kSub;
+    Rig& r;
+    FakeLines lines;
+    u32 entry;
+
+    explicit VectorRig(Rig& rig)
+        : r(rig), lines{&rig, kIntreq, kWrites, 0xC040},
+          entry(g_exec.exec_base() + 84 + 6 * 12) {
+        // ADDQ.L #1,(A1) ; MOVE SR,kSr ; CLR.W kIntreq ; RTS
+        r.code(kClears, {0x5291, 0x40F9, 0x0000, kSr & 0xFFFF, 0x4279, 0x0000,
+                         kIntreq & 0xFFFF, 0x4E75});
+        r.code(kSystemCode, {0x4E75});
+        put_interrupt(r, kSystemNode, 0, kSystemCode);
+        r.put32(entry, 0x5A5A);
+        r.put32(entry + 4, kSystemCode);
+        r.put32(entry + 8, kSystemNode);
+        r.put16(kIntreq, 0);
+        r.put32(kWrites, 0);
+        g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                              &fake_writes, &lines});
+    }
+
+    u32 set(u32 task, u32 node) {
+        g_exec.set_this_task(task);
+        r.cpu().d[0] = 6;
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+        return r.cpu().d[0];
+    }
+
+    bool is_system() const {
+        return r.get32(entry) == 0x5A5Au && r.get32(entry + 4) == kSystemCode &&
+               r.get32(entry + 8) == kSystemNode;
+    }
+};
+
+// Each Interrupt keeps the task that put it there: one that comes back
+// after another task's is still the first task's, and that other task's
+// end leaves it in place.
+void set_int_vector_keeps_the_task_of_each_interrupt() {
+    Rig r;
+    VectorRig v(r);
+    constexpr u32 kA = kData + 0x400;
+    constexpr u32 kB = kData + 0x500;
+    constexpr u32 kNodeA = kData + 0x100;
+    constexpr u32 kNodeB = kData + 0x600;
+    put_interrupt(r, kNodeA, kData + 0x180, VectorRig::kClears);
+    put_interrupt(r, kNodeB, kData + 0x184, VectorRig::kClears);
+
+    CHECK_EQ(v.set(kA, kNodeA), VectorRig::kSystemNode);
+    CHECK_EQ(v.set(kB, kNodeB), kNodeA);
+    CHECK_EQ(v.set(kB, kNodeA), kNodeB);
+    g_lines.clear();
+    g_exec.give_back_vectors_of(kB);
+    CHECK_EQ(r.get32(v.entry + 8), kNodeA);
+    CHECK(!logged_containing("given back"));
+    g_exec.give_back_vectors_of(kA);
+    CHECK(v.is_system());
+    CHECK(logged("exec: interrupt vector 6 given back for an ended program"));
+
+    // The first task ends while the second's is in place: the second's stays,
+    // and its own end gives the system's back.
+    CHECK_EQ(v.set(kA, kNodeA), VectorRig::kSystemNode);
+    CHECK_EQ(v.set(kB, kNodeB), kNodeA);
+    g_exec.give_back_vectors_of(kA);
+    CHECK_EQ(r.get32(v.entry + 8), kNodeB);
+    g_exec.give_back_vectors_of(kB);
+    CHECK(v.is_system());
+
+    // The second task ends while the first's is under its own: the first's
+    // comes back.
+    CHECK_EQ(v.set(kA, kNodeA), VectorRig::kSystemNode);
+    CHECK_EQ(v.set(kB, kNodeB), kNodeA);
+    g_exec.give_back_vectors_of(kB);
+    CHECK_EQ(r.get32(v.entry + 8), kNodeA);
+    CHECK_EQ(r.get32(v.entry), kData + 0x180u);
+    CHECK_EQ(g_exec.vector_lines(), 0x0040u);
+    g_exec.give_back_vectors_of(kA);
+    CHECK(v.is_system());
+    g_exec.set_this_task(0);
+}
+
+// The interrupt mask of the code the handlers interrupt holds: a line at or
+// below it waits, and one above runs at its own level.
+void vector_handlers_keep_to_the_interrupt_mask() {
+    Rig r;
+    VectorRig v(r);
+    constexpr u32 kTask = kData + 0x400;
+    constexpr u32 kNode = kData + 0x100;
+    constexpr u32 kCount = kData + 0x180;
+    put_interrupt(r, kNode, kCount, VectorRig::kClears);
+    r.put32(kCount, 0);
+    v.set(kTask, kNode);
+    r.put16(VectorRig::kIntreq, 0x0040);
+    for (const u16 sr : {0x2700, 0x2300, 0x0300}) {
+        r.cpu().sr = sr;
+        ExecTest::serve_interrupts(g_exec);
+        CHECK_EQ(r.get32(kCount), 0u);
+        CHECK_EQ(ExecTest::interrupts_due(g_exec), ~0ull);
+        CHECK_EQ(r.cpu().sr, sr);
+    }
+    r.cpu().sr = 0x2200;
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 1u);
+    CHECK_EQ(r.get16(VectorRig::kSr) & 0x2700u, 0x2300u);
+    CHECK_EQ(r.cpu().sr, 0x2200u);
+    r.cpu().sr = 0x0000;
+    g_exec.give_back_vectors_of(kTask);
+    g_exec.set_this_task(0);
+}
+
+// A handler that faults after its Interrupt was taken off leaves the entry
+// as it then is: here the system's, which the handler put back itself.
+void a_faulting_handler_already_given_back_leaves_the_entry() {
+    Rig r;
+    VectorRig v(r);
+    constexpr u32 kTask = kData + 0x400;
+    constexpr u32 kNode = kData + 0x100;
+    constexpr u32 kGivesBack = kSub + 0x100;
+    // MOVEQ #6,D0 ; LEA kSystemNode,A1 ; JSR SetIntVector(A6) ; ILLEGAL
+    r.code(kGivesBack, {0x7006, 0x43F9, 0x0000, VectorRig::kSystemNode & 0xFFFF, 0x4EAE,
+                        disp(exec_lvo::SetIntVector), 0x4AFC});
+    put_interrupt(r, kNode, 0, kGivesBack);
+    v.set(kTask, kNode);
+    r.put16(VectorRig::kIntreq, 0x0040);
+    g_lines.clear();
+    ExecTest::serve_interrupts(g_exec);
+    CHECK(logged_containing("exec: took the handler of interrupt 6 off"));
+    CHECK(v.is_system());
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+    g_exec.set_this_task(0);
+}
+
+// An Interrupt that interrupt code puts in place, here a vertical blank
+// server, belongs to the program whose code it calls, not to whichever task
+// the server ran in: none when no program's code holds it.
+void an_interrupt_set_by_interrupt_code_belongs_to_its_code() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    VectorRig v(r);
+    constexpr u32 kOutside = kData + 0x100;
+    constexpr u32 kInside = kData + 0x600;
+    constexpr u32 kServer = kData + 0x700;
+    constexpr u32 kServerCode = kSub + 0x200;
+    constexpr u32 kProgramHandler = 0x1C00;  // in program_segment's code
+    r.code(kProgramHandler, {0x4E75});
+    put_interrupt(r, kOutside, 0, VectorRig::kClears);
+    put_interrupt(r, kInside, 0, kProgramHandler);
+    const auto server_sets = [&](u32 node) {
+        // MOVEQ #6,D0 ; LEA node,A1 ; JSR SetIntVector(A6) ; MOVEQ #0,D0 ; RTS
+        r.code(kServerCode, {0x7006, 0x43F9, static_cast<u16>(node >> 16),
+                             static_cast<u16>(node), 0x4EAE, disp(exec_lvo::SetIntVector),
+                             0x7000, 0x4E75});
+        g_jit.flush();
+        // The servers run inline in the boot task, as under its Forbid.
+        g_exec.set_this_task(boot);
+        g_exec.call_vertb_servers();
+    };
+    put_interrupt(r, kServer, 0, kServerCode);
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+
+    server_sets(kOutside);
+    CHECK_EQ(r.get32(v.entry + 8), kOutside);
+    g_exec.give_back_vectors_of(boot);
+    CHECK_EQ(r.get32(v.entry + 8), kOutside);
+    CHECK_EQ(v.set(boot, VectorRig::kSystemNode), kOutside);
+    CHECK(v.is_system());
+
+    server_sets(kInside);
+    CHECK_EQ(r.get32(v.entry + 8), kInside);
+    g_exec.give_back_vectors_of(boot);
+    CHECK(v.is_system());
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
 }
 
 void vertical_blank_servers_run_in_priority_order() {
@@ -10686,6 +10888,10 @@ void patched_resident_and_handler_functions_are_called() {
 int main() {
     vertical_blank_servers_run_in_priority_order();
     set_int_vector_calls_the_handler_of_a_line();
+    set_int_vector_keeps_the_task_of_each_interrupt();
+    vector_handlers_keep_to_the_interrupt_mask();
+    a_faulting_handler_already_given_back_leaves_the_entry();
+    an_interrupt_set_by_interrupt_code_belongs_to_its_code();
     version_is_hombres_own();
     layout_matches_the_ndk();
     exec_base_is_built();

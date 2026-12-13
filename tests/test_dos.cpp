@@ -357,6 +357,25 @@ std::vector<u8> stack_span_command() {
     return hunk_file(a.build());
 }
 
+// Puts an Interrupt of its own, with its handler in its code, in the
+// blitter's IntVects entry, stores the entry's iv_Node at kOut + 40 and
+// returns without putting the old one back.
+std::vector<u8> int_vector_command() {
+    Asm a;
+    static_assert(kOut == 0xC800);
+    a.op({0x2C78, 0x0004});                  // MOVEA.L 4.W,A6
+    a.lea(1, "node");                        // LEA node(PC),A1
+    a.lea(0, "handler");                     // LEA handler(PC),A0
+    a.op({0x2348, 0x0012});                  // MOVE.L A0,is_Code(A1)
+    a.moveq(6, 0);                           // INTB_BLIT
+    a.op({0x4EAE, disp(162)});               // JSR SetIntVector(A6)
+    a.op({0x23EE, 0x00A4, 0x0000, 0xC828});  // MOVE.L IntVects[6].iv_Node(A6),kOut+40
+    a.moveq(0, 0).rts();
+    a.label("handler").rts();
+    a.label("node").op({0, 0, 0, 0, 0x0200, 0, 0, 0, 0, 0, 0});  // struct Interrupt
+    return hunk_file(a.build());
+}
+
 // Lowers its stack pointer over a 64-byte live frame of pattern, then runs
 // C:Hello through RunCommand; the frame address goes to kOut + 8 and the
 // result to kOut + 4.
@@ -1314,6 +1333,28 @@ void a_cli_stack_size_gives_commands_their_stack() {
     CHECK_EQ(g_dos.last_error(), ERROR_NO_FREE_STORE);
     CHECK_EQ(r.get32(p + TC_SPLOWER), lower);
     CHECK_EQ(g_exec.avail_mem(0), free_before);
+}
+
+// A command that leaves its Interrupt in IntVects has it taken off before
+// its code is unloaded, as nothing may call that code after.
+void a_command_s_interrupt_goes_before_its_code() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/IntVec", int_vector_command()});
+    Rig r(files);
+    const u32 entry = g_exec.exec_base() + 84 + 6 * 12;
+    const u32 data = r.get32(entry);
+    const u32 code = r.get32(entry + 4);
+    const u32 node = r.get32(entry + 8);
+    r.put32(kOut + 40, node);
+    g_lines.clear();
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:IntVec", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK(r.get32(kOut + 40) != node);
+    CHECK_EQ(r.get32(entry), data);
+    CHECK_EQ(r.get32(entry + 4), code);
+    CHECK_EQ(r.get32(entry + 8), node);
+    CHECK(logged("exec: interrupt vector 6 given back for an ended program"));
 }
 
 void command_entry_state() {
@@ -11136,6 +11177,7 @@ int main() {
     command_writes_to_the_console();
     a_bcpl_command_ends_with_a_message();
     a_cli_stack_size_gives_commands_their_stack();
+    a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
     exit_ends_the_command();
     unknown_vector_ends_the_run();

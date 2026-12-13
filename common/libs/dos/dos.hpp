@@ -175,6 +175,8 @@ public:
     // The smallest and the largest stack STACK sets for a CLI's commands.
     static constexpr u32 kMinStackBytes = 1600;
     static constexpr u32 kMaxStackBytes = 16u << 20;
+    // The stacks of nested commands a process keeps track of.
+    static constexpr u32 kCommandStacks = 8;
     static constexpr u32 kMaxArgs = 512;    // bytes of a command's argument line
     static constexpr u32 kMaxPath = 256;    // bytes of a resolved path, NUL included
     static constexpr u32 kMaxComment = 79;  // bytes of a FileInfoBlock comment
@@ -805,6 +807,11 @@ private:
         u32 path_locks[kMaxPathDirs];
         u32 path_nodes[kMaxPathDirs];
         u32 path_count;
+        // The stacks dos gave the commands that run in it, each until its
+        // command is over: those of a process removed meanwhile go with it.
+        u32 command_stacks[kCommandStacks];
+        u32 command_stack_bytes[kCommandStacks];
+        u32 command_stack_count;
     };
     // The processes, the boot shell's at 0, and the place of each by the
     // address of its Process.
@@ -866,6 +873,10 @@ private:
     u32 claim_cli_number();
     // Gives back the place and the CLI number of a process.
     void release_process(ProcContext& p);
+    // Notes a stack dos gave a command that runs in p, and forgets it once
+    // the command is over.
+    static void note_command_stack(ProcContext& p, u32 stack, u32 bytes);
+    static void forget_command_stack(ProcContext& p, u32 stack);
     bool build_process(const NewProcess& spec, u32& process, u32& cli_number);
     bool spawn_process(const NewProcess& spec, u32& process, u32& cli_number);
     u32 open_nil(u32 owner);

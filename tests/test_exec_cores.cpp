@@ -3940,13 +3940,16 @@ void commands_run_by_natives_move_between_processors() {
 enum class RunBy { RunCommandIn, RunCommandFromCpp, RunCommandFromCode };
 
 // A shell process another processor removed while a command ran in it leaves
-// dos as soon as the command's run is over: the process is cleaned up, and its
-// memory and context may be another's.
+// dos as soon as the command's run is over: the process is cleaned up, the
+// stack dos gave the command with it, and its memory and context may be
+// another's.
 void a_removed_shell_leaves_dos_after_its_command(RunBy by) {
     CoresRig m;
     Rig& r = m.r;
     const std::vector<u8> image = build_adf("Cores", false, {{"C/Spin", spinning_program()}});
     const u32 shell = shell_process(r, image);
+    // A command run in the shell gets a stack of its own, as RunCommand's.
+    r.put32((r.get32(shell + pr_CLI) << 2) + cli_DefaultStack, 8192 / 4);
     u32 number = 0;
     std::function<void()> let_in = [&] { let_processor_1_in(m.cores); };
     if (by == RunBy::RunCommandFromCode) {
@@ -3993,7 +3996,13 @@ void a_removed_shell_leaves_dos_after_its_command(RunBy by) {
     CHECK(m.cores.go(0));  // its command runs on processor 0
     CHECK(g_jit.in_translated_code(0));
     const u32 home = r.get32(shell + pr_HomeDir);
+    const u32 command_stack = r.get32(shell + TC_SPLOWER);
+    const u32 command_stack_bytes = r.get32(shell + pr_StackSize);
+    CHECK_EQ(command_stack_bytes, by == RunBy::RunCommandIn ? 8192u : 4096u);
     from_cpp(exec_lvo::RemTask, 0, shell);
+    // The command's stack went with the process.
+    CHECK_EQ(g_exec.alloc_abs(command_stack_bytes, command_stack), command_stack);
+    g_exec.free_mem(command_stack, command_stack_bytes);
     // The command's PROGDIR: lock went with the process.
     if (by == RunBy::RunCommandIn) {
         CHECK(home != 0);

@@ -129,12 +129,12 @@ u32 Exec::server_chain(u32 num, bool make) {
         if (server_lists_ == 0) {
             return 0;
         }
-        // Each chain's list is the iv_Data of its IntVects entry; an entry a
-        // task's SetIntVector holds gets it back when the hold ends.
+        // Each chain's list is the iv_Data of its IntVects entry; an entry
+        // SetIntVector changed gets it back when the changes end.
         for (u32 i = 0; i < count; ++i) {
             const u32 list = server_lists_ + i * LH_SIZE;
             new_list(b, list, NT_INTERRUPT);
-            if (vector_holds_[kServerInterrupts[i]].task != 0) {
+            if (vector_holds_[kServerInterrupts[i]].count != 0) {
                 vector_holds_[kServerInterrupts[i]].data = list;
             } else {
                 b.w32(base_ + IntVects + kServerInterrupts[i] * IV_SIZE, list);
@@ -214,43 +214,103 @@ void Exec::ask_interrupts() {
     m_->jit->raise_attention(this_core());
 }
 
-u32 Exec::set_int_vector(u32 line, u32 data, u32 code, u32 node) {
+u32 Exec::set_int_vector(u32 line, u32 data, u32 code, u32 node, u32 task) {
     const u32 entry = base_ + IntVects + line * IV_SIZE;
     u32 old = 0;
     (void)m_->mem.read32(entry + kIvNode, old);
     VectorHold& hold = vector_holds_[line];
-    if (hold.task != 0 && node == hold.node) {
+    if (hold.count != 0 && node == hold.node) {
         // The Interrupt the entry had before: the system's again.
         release_vector(line);
         return old;
     }
-    const u32 task = this_task();
-    if (hold.task == 0 && task != 0) {
-        u32 was_data = 0;
-        u32 was_code = 0;
-        (void)m_->mem.read32(entry + kIvData, was_data);
-        (void)m_->mem.read32(entry + kIvCode, was_code);
-        hold = VectorHold{task, was_data, was_code, old};
-    } else if (hold.task != 0 && task != 0) {
-        hold.task = task;
+    if (hold.count == 0) {
+        hold.node = old;
+        (void)m_->mem.read32(entry + kIvData, hold.data);
+        (void)m_->mem.read32(entry + kIvCode, hold.code);
     }
-    (void)m_->mem.write32(entry + kIvData, data);
-    (void)m_->mem.write32(entry + kIvCode, code);
-    (void)m_->mem.write32(entry + kIvNode, node);
+    // One put there before comes back, with the task it had: those put
+    // there after it have been given back by whoever replaced it.
+    u32 at = hold.count;
+    for (u32 i = 0; node != 0 && i < hold.count; ++i) {
+        if (hold.installs[i].node == node) {
+            at = i;
+            break;
+        }
+    }
+    if (at == hold.count) {
+        if (hold.count == kVectorInstalls) {
+            for (u32 i = 1; i < kVectorInstalls; ++i) {
+                hold.installs[i - 1] = hold.installs[i];
+            }
+            --hold.count;
+            at = hold.count;
+        }
+        hold.installs[at].task = task;
+    }
+    hold.installs[at].node = node;
+    hold.installs[at].data = data;
+    hold.installs[at].code = code;
+    hold.count = at + 1;
+    write_vector(line);
+    return old;
+}
+
+u32 Exec::vector_owner(u32 code) const {
+    const u32 task = this_task();
+    if (servers_running_ || softint_running_ || task == 0 || task == interrupt_task_ ||
+        task == vertb_task_) {
+        return task_of_code(code);
+    }
+    return task;
+}
+
+void Exec::write_vector(u32 line) {
+    const VectorHold& hold = vector_holds_[line];
+    const u32 entry = base_ + IntVects + line * IV_SIZE;
+    const VectorInstall now = hold.count != 0 ? hold.installs[hold.count - 1]
+                                              : VectorInstall{hold.node, hold.data, hold.code, 0};
+    (void)m_->mem.write32(entry + kIvData, now.data);
+    (void)m_->mem.write32(entry + kIvCode, now.code);
+    (void)m_->mem.write32(entry + kIvNode, now.node);
     stuck_lines_ = static_cast<u16>(stuck_lines_ & ~(1u << line));
     update_vector_lines();
-    return old;
 }
 
 void Exec::release_vector(u32 line) {
     VectorHold& hold = vector_holds_[line];
-    const u32 entry = base_ + IntVects + line * IV_SIZE;
-    (void)m_->mem.write32(entry + kIvData, hold.data);
-    (void)m_->mem.write32(entry + kIvCode, hold.code);
-    (void)m_->mem.write32(entry + kIvNode, hold.node);
+    hold.count = 0;
+    write_vector(line);
     hold = VectorHold{};
-    stuck_lines_ = static_cast<u16>(stuck_lines_ & ~(1u << line));
-    update_vector_lines();
+}
+
+template <typename Drop>
+bool Exec::drop_installs(u32 line, Drop drop) {
+    VectorHold& hold = vector_holds_[line];
+    if (hold.count == 0) {
+        return false;
+    }
+    const VectorInstall top = hold.installs[hold.count - 1];
+    u32 kept = 0;
+    for (u32 i = 0; i < hold.count; ++i) {
+        if (!drop(hold.installs[i])) {
+            hold.installs[kept++] = hold.installs[i];
+        }
+    }
+    if (kept == hold.count) {
+        return false;
+    }
+    hold.count = kept;
+    if (kept == 0) {
+        release_vector(line);
+        return true;
+    }
+    const VectorInstall& now = hold.installs[kept - 1];
+    if (now.node == top.node && now.code == top.code && now.data == top.data) {
+        return false;
+    }
+    write_vector(line);
+    return true;
 }
 
 void Exec::give_back_vectors_of(u32 task) {
@@ -258,8 +318,7 @@ void Exec::give_back_vectors_of(u32 task) {
         return;
     }
     for (u32 line = 0; line < kIntVectors; ++line) {
-        if (vector_holds_[line].task == task) {
-            release_vector(line);
+        if (drop_installs(line, [task](const VectorInstall& v) { return v.task == task; })) {
             LogLine().text("exec: interrupt vector ").dec(line)
                 .text(" given back for an ended program").send();
         }
@@ -270,7 +329,7 @@ void Exec::update_vector_lines() {
     u16 lines = 0;
     for (u32 line = 0; line < kIntVectors; ++line) {
         u32 code = 0;
-        if ((kVectorLines & (1u << line)) != 0 && vector_holds_[line].task != 0 &&
+        if ((kVectorLines & (1u << line)) != 0 && vector_holds_[line].count != 0 &&
             m_->mem.read32(base_ + IntVects + line * IV_SIZE + kIvCode, code) && code != 0) {
             lines = static_cast<u16>(lines | (1u << line));
         }
@@ -289,13 +348,15 @@ u16 Exec::servable_lines() {
         stuck_lines_ = 0;
     }
     const u32 table = ExecOps::vector_table(*m_);
+    // As the processor, which takes no interrupt at or below its mask.
+    const u32 mask = (m_->cpu.sr >> 8) & 7u;
     u16 lines = 0;
     for (u32 line = 0; line < kIntVectors; ++line) {
         const u16 bit = static_cast<u16>(1u << line);
         u32 code = 0;
         u32 handler = 0;
         if ((kVectorLines & bit) == 0 || (stuck_lines_ & bit) != 0 ||
-            vector_holds_[line].task == 0 ||
+            kLineLevels[line] <= mask || vector_holds_[line].count == 0 ||
             !m_->mem.read32(base_ + IntVects + line * IV_SIZE + kIvCode, code) || code == 0) {
             continue;
         }
@@ -346,10 +407,12 @@ void Exec::serve_vectors() {
                 const u16 bit = static_cast<u16>(1u << line);
                 u32 code = 0;
                 u32 data = 0;
+                u32 node = 0;
                 const u32 entry = base_ + IntVects + line * IV_SIZE;
                 if ((asking & bit) == 0 || kLineLevels[line] != level ||
-                    vector_holds_[line].task == 0 || !m_->mem.read32(entry + kIvCode, code) ||
-                    !m_->mem.read32(entry + kIvData, data) || code == 0) {
+                    vector_holds_[line].count == 0 || !m_->mem.read32(entry + kIvCode, code) ||
+                    !m_->mem.read32(entry + kIvData, data) ||
+                    !m_->mem.read32(entry + kIvNode, node) || code == 0) {
                     continue;
                 }
                 const u32 writes =
@@ -361,9 +424,13 @@ void Exec::serve_vectors() {
                 if (why != ExitReason::Returned) {
                     // A handler that does not return would take every
                     // later request of its line with it.
+                    // Only that handler goes, if it is still in place: the
+                    // entry may have changed while it ran.
                     LogLine().text("exec: took the handler of interrupt ").dec(line)
                         .text(" off: ").text(m68k::exit_reason_name(why)).send();
-                    release_vector(line);
+                    (void)drop_installs(line, [node, code](const VectorInstall& v) {
+                        return v.node == node && v.code == code;
+                    });
                     continue;
                 }
                 const u32 after =
@@ -450,7 +517,10 @@ ExitReason Exec::call_interrupt_code(u32 code, u32 data, u32 chips, u32 level, u
         if ((saved.sr & 0x2000) == 0) {
             m_->cpu.usp = saved.a[7];
         }
-        m_->cpu.sr = static_cast<u16>((saved.sr & ~0x8700u) | 0x2000u | ((level & 7) << 8));
+        // The mask rises to the level, never falls below what it was.
+        const u32 was = (saved.sr >> 8) & 7u;
+        const u32 mask = (level & 7u) > was ? (level & 7u) : was;
+        m_->cpu.sr = static_cast<u16>((saved.sr & ~0x8700u) | 0x2000u | (mask << 8));
         m_->cpu.d[1] = active;
     }
     m_->cpu.a[0] = chips;

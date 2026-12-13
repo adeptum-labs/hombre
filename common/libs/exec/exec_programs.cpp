@@ -170,6 +170,24 @@ Exec::Program* Exec::find_program(u32 id) {
 // A task that removed itself still runs until another takes over: its
 // program is not over before then. Nor is that of a removed task a processor
 // still runs or stands on.
+u32 Exec::task_of_code(u32 addr) const {
+    if (m_ == nullptr || addr == 0) {
+        return 0;
+    }
+    for (u32 entry = 0; entry < programs_.size(); ++entry) {
+        const u32 id = programs_[entry].id;
+        if (id == 0 || !program_holds(id, addr)) {
+            continue;
+        }
+        for (u32 i = 0; i < sched_.size(); ++i) {
+            if (tasks_[i].program == id && tasks_[i].program_root && tasks_[i].task_addr != 0) {
+                return native::guest_address(*m_, tasks_[i].task_addr);
+            }
+        }
+    }
+    return 0;
+}
+
 bool Exec::program_alive(u32 id) const {
     for (u32 i = 0; i < sched_.size(); ++i) {
         const TaskState st = sched_.slot(i).state;

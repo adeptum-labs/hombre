@@ -321,6 +321,7 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
         d.exec_->leave_nested_run();
         return 0xFFFFFFFF;
     }
+    Dos::note_command_stack(p, stack, stack_bytes);
     char saved_input[Dos::kMaxArgs + 2];
     char saved_args[Dos::kMaxArgs + 2];
     for (u32 i = 0; i < Dos::kMaxArgs + 2; ++i) {
@@ -391,7 +392,8 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
     // to put back before that Process's own task goes on with it.
     const bool open = p.process == d.exec_->this_task() && d.exec_->may_open_run();
     const ExitReason why = d.m_->jit->call_guest((seglist << 2) + 4, ~0ull, open);
-    // As after a command of run_command_in: the context may be another's.
+    // As after a command of run_command_in: the context may be another's,
+    // and the stack went with the process.
     if (d.exec_->leave_if_removed()) {
         return 0xFFFFFFFF;
     }
@@ -425,6 +427,7 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
     p.running = saved_running;
     p.exited = saved_exited;
     p.exit_code = saved_exit_code;
+    Dos::forget_command_stack(p, stack);
     d.exec_->free_mem(stack, stack_bytes);
     d.exec_->leave_nested_run();
     return rc;
@@ -845,6 +848,27 @@ u32 Dos::claim_cli_number() {
     }
     cli_used_[word] |= u64{1} << bit;
     return number;
+}
+
+void Dos::note_command_stack(ProcContext& p, u32 stack, u32 bytes) {
+    if (p.command_stack_count < kCommandStacks) {
+        p.command_stacks[p.command_stack_count] = stack;
+        p.command_stack_bytes[p.command_stack_count] = bytes;
+        ++p.command_stack_count;
+    }
+}
+
+void Dos::forget_command_stack(ProcContext& p, u32 stack) {
+    for (u32 i = p.command_stack_count; i-- > 0;) {
+        if (p.command_stacks[i] == stack) {
+            for (u32 j = i + 1; j < p.command_stack_count; ++j) {
+                p.command_stacks[j - 1] = p.command_stacks[j];
+                p.command_stack_bytes[j - 1] = p.command_stack_bytes[j];
+            }
+            --p.command_stack_count;
+            return;
+        }
+    }
 }
 
 void Dos::release_process(ProcContext& p) {
@@ -1436,6 +1460,15 @@ void Dos::process_ended(u32 task, bool self) {
     if (p.cli_bytes != 0) {
         exec_->free_mem(p.cli, p.cli_bytes);
     }
+    // The stacks of the commands it was running when it was removed.
+    for (u32 i = 0; i < p.command_stack_count; ++i) {
+        if (self) {
+            defer_free(p.command_stacks[i], p.command_stack_bytes[i]);
+        } else {
+            exec_->free_mem(p.command_stacks[i], p.command_stack_bytes[i]);
+        }
+    }
+    p.command_stack_count = 0;
     if (p.stack_bytes != 0) {
         if (self) {
             defer_free(p.stack, p.stack_bytes);
@@ -1601,6 +1634,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
             return false;
         }
         stack = own_stack;
+        note_command_stack(p, own_stack, stack_bytes);
     }
     for (u32 i = 0; i < length; ++i) {
         b.w8(p.args + i, static_cast<u8>(p.input[i]));
@@ -1636,6 +1670,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     const u32 saved_home_dir = b.r32(p.process + pr_HomeDir);
     if (!b.ok()) {
         if (own_stack != 0) {
+            forget_command_stack(p, own_stack);
             exec_->free_mem(own_stack, stack_bytes);
         }
         unload_seg(seglist);
@@ -1677,13 +1712,10 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     p.exited = false;
     const GuestRun guest(*exec_);
     const ExitReason why = m_->jit->call_guest((seglist << 2) + 4, max_blocks);
-    // A process another processor removed is cleaned up already, and its
-    // memory and context may be another's by now; the stack is still the
-    // command's own.
+    // A process another processor removed is cleaned up already, its
+    // command's stack with it, and its memory and context may be another's
+    // by now.
     if (exec_->leave_if_removed()) {
-        if (own_stack != 0) {
-            exec_->free_mem(own_stack, stack_bytes);
-        }
         return false;
     }
     p.running = false;
@@ -1720,6 +1752,9 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         exec_->reset_nest_counts();
     }
     exec_->end_tasks_of(p.process);
+    // The Interrupts the command put in ExecBase's IntVects go before its
+    // code does, as nothing may call them after.
+    exec_->give_back_vectors_of(p.process);
     exec_->reset_task_state(p.process);
     DosOps::cleanup_command(*this, p.process, saved_current_dir, saved_home_dir, saved_cis,
                             saved_cos, index + 1);
@@ -1760,6 +1795,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         m_->mem.write32(p.cli + cli_Result2, io_err);
     }
     if (own_stack != 0) {
+        forget_command_stack(p, own_stack);
         exec_->free_mem(own_stack, stack_bytes);
     }
     unload_seg(module);

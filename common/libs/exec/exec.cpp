@@ -412,8 +412,9 @@ void ExecOps::rem_tail_node(void*, Machine& m) {
 // become the handler of the interrupt, and D0 the Interrupt that had it.
 // A null Interrupt leaves the interrupt without code. The system calls the
 // handler when the chips ask for the interrupt, while the level's
-// autovector is the system's own, and puts the entry back as it was when
-// the task that set it ends.
+// autovector is the system's own, and takes it off again when the task it
+// belongs to ends: the task that set it, or the one that started the
+// program whose code it is when interrupt code sets it.
 void ExecOps::set_int_vector(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     const u32 line = m.cpu.d[0];
@@ -428,7 +429,7 @@ void ExecOps::set_int_vector(void* ctx, Machine& m) {
     if (!b.ok()) {
         return;
     }
-    const u32 old = e.set_int_vector(line, data, code, node);
+    const u32 old = e.set_int_vector(line, data, code, node, e.vector_owner(code));
     e.wake_interrupts();
     native::set_result(m, old);
 }
