@@ -277,7 +277,9 @@ struct IconArt {
     i32 height = 0;
 };
 
-inline IconArt art_of(Bus& b, u32 object) {
+// A colour icon's images take the place of the planar Image, whose size may
+// be another.
+inline IconArt art_of(Bus& b, u32 object, const Icon* icons) {
     IconArt art;
     if (object == 0) {
         return art;
@@ -290,6 +292,10 @@ inline IconArt art_of(Bus& b, u32 object) {
         art.top = static_cast<i16>(b.r16(art.render + im_TopEdge));
         art.width = static_cast<i16>(b.r16(art.render + im_Width));
         art.height = static_cast<i16>(b.r16(art.render + im_Height));
+    }
+    if (icons != nullptr && icons->colour_size(object, art.width, art.height)) {
+        art.left = 0;
+        art.top = 0;
     }
     return art;
 }

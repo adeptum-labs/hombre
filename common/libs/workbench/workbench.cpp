@@ -509,6 +509,12 @@ void Workbench::measure(IconEntry& icon) {
     const u32 gadget = icon.object + do_Gadget;
     icon.width = static_cast<i16>(b.r16(gadget + ndk::gg_Width));
     icon.height = static_cast<i16>(b.r16(gadget + ndk::gg_Height));
+    i32 width = 0;
+    i32 height = 0;
+    if (icon_->colour_size(icon.object, width, height)) {
+        icon.width = width;
+        icon.height = height;
+    }
     if (icon.width < 8) {
         icon.width = 8;
     }

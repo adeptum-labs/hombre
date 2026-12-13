@@ -1542,13 +1542,35 @@ void a_changed_plane_drops_the_form_icon() {
     CHECK_EQ(free_disk_object(r, obj), 0u);
 }
 
+// The palette run length encoded, as OS 3.5 writes it, and an ARGB image
+// that does not inflate next to IMAG ones.
+void a_packed_palette_and_a_damaged_argb_still_show() {
+    Rig r;
+    const std::vector<u8> packed = {5, 10, 20, 30, 40, 50, 60};
+    const std::vector<u8> bad_argb(14, 0);
+    IffIcon colour;
+    colour.chunk("FACE", face(2, 1, 1, 5))
+        .chunk("IMAG", imag(1, 0, 2, 2, 0, {1, 0}, packed, 1))
+        .chunk("ARGB", bad_argb);
+    ram_icon("ColourPacked", tool_info_with_colour(colour.form()));
+    const u32 obj = get_disk_object(r, "RAM:ColourPacked");
+    CHECK(obj != 0);
+    IconTest::Colour block;
+    CHECK(IconTest::colour(g_icon, obj, block));
+    CHECK(block.palette_mapped);
+    CHECK_EQ(block.palette_colours[0], 2u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 1), 40u);
+    CHECK_EQ(r.get8(block.addr + block.argb + 5), 10u);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
+}
+
 void a_classic_imag_icon_shows_its_colours() {
     Rig r;
     const std::vector<u8> palette = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120};
     const std::vector<u8> indices = {0, 1, 2, 3, 3, 2, 1, 0};
     IffIcon colour;
     colour.chunk("FACE", face(4, 2, 1, 11))
-        .chunk("IMAG", imag(2, 0, 3, 4, 1, pack_indices(indices, 2), palette));
+        .chunk("IMAG", imag(2, 0, 3, 4, 1, indices, palette));
     ram_icon("ColourRaw", tool_info_with_colour(colour.form()));
     const u32 obj = get_disk_object(r, "RAM:ColourRaw");
     CHECK(obj != 0);
@@ -1639,8 +1661,8 @@ void a_second_classic_imag_reuses_the_palette() {
     const std::vector<u8> second = {1, 1, 0, 0};
     IffIcon colour;
     colour.chunk("FACE", face(4, 1))
-        .chunk("IMAG", imag(1, 0, 2, 2, 0, pack_indices(first, 1), palette))
-        .chunk("IMAG", imag(1, 0, 0, 2, 0, pack_indices(second, 1), {}));
+        .chunk("IMAG", imag(1, 0, 2, 2, 0, first, palette))
+        .chunk("IMAG", imag(1, 0, 0, 2, 0, second, {}));
     ram_icon("ColourReuse", tool_info_with_colour(colour.form()));
     const u32 obj = get_disk_object(r, "RAM:ColourReuse");
     CHECK(obj != 0);
@@ -1737,7 +1759,7 @@ void broken_classic_colour_parts_are_ignored() {
     const std::vector<u8> palette = {0, 0, 0, 255, 0, 255, 1, 2, 3, 4, 5, 6};
     IffIcon no_face;
     no_face.chunk("FACE", {}).chunk(
-        "IMAG", imag(2, 0, 2, 4, 0, pack_indices({0, 1, 2, 3}, 2), palette));
+        "IMAG", imag(2, 0, 2, 4, 0, {0, 1, 2, 3}, palette));
     ram_icon("ColourNoFace", tool_info_with_colour(no_face.form()));
     const u32 no_face_obj = get_disk_object(r, "RAM:ColourNoFace");
     CHECK(no_face_obj != 0);
@@ -2812,6 +2834,7 @@ int main() {
     a_replaced_image_drops_the_form_icon();
     a_changed_plane_drops_the_form_icon();
     a_classic_imag_icon_shows_its_colours();
+    a_packed_palette_and_a_damaged_argb_still_show();
     a_classic_rle_imag_icon_decodes();
     a_second_classic_imag_reuses_the_palette();
     a_classic_argb_icon_shows_its_colours();

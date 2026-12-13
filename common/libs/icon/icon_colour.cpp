@@ -224,6 +224,7 @@ struct ImagHeader {
     u32 colours = 0;
     u32 flags = 0;
     u32 format = 0;
+    u32 palette_format = 0;
     u32 depth = 0;
     u32 image_bytes = 0;
     u32 palette_bytes = 0;
@@ -237,8 +238,9 @@ bool read_imag_header(const Chunk& chunk, ImagHeader& h) {
     h.colours = u32{chunk.data[1]} + 1;
     h.flags = chunk.data[2];
     h.format = chunk.data[3];
+    h.palette_format = chunk.data[4];
     h.depth = chunk.data[5];
-    if (h.format > 1 || h.depth < 1 || h.depth > 8) {
+    if (h.format > 1 || h.palette_format > 1 || h.depth < 1 || h.depth > 8) {
         return false;
     }
     h.image_bytes = be16(chunk.data + 6) + 1;
@@ -275,8 +277,42 @@ struct Bits {
     }
 };
 
+// Expands runs of width bit values into count bytes. False when the data
+// ends early or a run goes past the end.
+bool read_runs(Bits& bits, u32 width, u32 count, u8* out) {
+    u32 at = 0;
+    while (at < count) {
+        const u32 control = bits.get(8);
+        if (bits.bad) {
+            return false;
+        }
+        if (control == 128) {
+            continue;
+        }
+        const u32 run = control < 128 ? control + 1 : 257 - control;
+        if (run > count - at) {
+            return false;
+        }
+        if (control < 128) {
+            for (u32 i = 0; i < run; ++i) {
+                out[at++] = static_cast<u8>(bits.get(width));
+            }
+        } else {
+            const u32 value = bits.get(width);
+            for (u32 i = 0; i < run; ++i) {
+                out[at++] = static_cast<u8>(value);
+            }
+        }
+        if (bits.bad) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Fills indices with the image's palette indices and palette with its
-// colours; a second image without a palette takes the first's.
+// colours; a second image without a palette takes the first's. An image
+// not run length encoded holds one byte a pixel, whatever its depth.
 bool read_imag(const Chunk& chunk, u32 pixels, u8* indices, u32& colours, u32& transparent,
                u8* palette, const u8* reused_palette, u32 reused_colours) {
     ImagHeader h;
@@ -284,49 +320,30 @@ bool read_imag(const Chunk& chunk, u32 pixels, u8* indices, u32& colours, u32& t
         return false;
     }
     const u8* image = chunk.data + kImagBytes;
-    Bits bits{image, h.image_bytes * 8, 0, false};
     if (h.format == 0) {
-        if (h.image_bytes < (pixels * h.depth + 7) / 8) {
+        if (h.image_bytes < pixels) {
             return false;
         }
-        for (u32 i = 0; i < pixels; ++i) {
-            indices[i] = static_cast<u8>(bits.get(h.depth));
-        }
+        __builtin_memcpy(indices, image, pixels);
     } else {
-        u32 at = 0;
-        while (at < pixels) {
-            const u32 control = bits.get(8);
-            if (bits.bad) {
-                return false;
-            }
-            if (control == 128) {
-                continue;
-            }
-            const u32 count = control < 128 ? control + 1 : 257 - control;
-            if (count > pixels - at) {
-                return false;
-            }
-            if (control < 128) {
-                for (u32 i = 0; i < count; ++i) {
-                    indices[at++] = static_cast<u8>(bits.get(h.depth));
-                }
-            } else {
-                const u32 value = bits.get(h.depth);
-                for (u32 i = 0; i < count; ++i) {
-                    indices[at++] = static_cast<u8>(value);
-                }
-            }
-            if (bits.bad) {
-                return false;
-            }
+        Bits bits{image, h.image_bytes * 8, 0, false};
+        if (!read_runs(bits, h.depth, pixels, indices)) {
+            return false;
         }
     }
     if ((h.flags & 2) != 0) {
-        if (h.palette_bytes < h.colours * kPaletteBytesPerColour) {
-            return false;
+        const u32 bytes = h.colours * kPaletteBytesPerColour;
+        if (h.palette_format == 0) {
+            if (h.palette_bytes < bytes) {
+                return false;
+            }
+            __builtin_memcpy(palette, image + h.image_bytes, bytes);
+        } else {
+            Bits bits{image + h.image_bytes, h.palette_bytes * 8, 0, false};
+            if (!read_runs(bits, 8, bytes, palette)) {
+                return false;
+            }
         }
-        __builtin_memcpy(palette, image + h.image_bytes,
-                         h.colours * kPaletteBytesPerColour);
         colours = h.colours;
     } else if (reused_palette != nullptr) {
         __builtin_memcpy(palette, reused_palette, reused_colours * kPaletteBytesPerColour);
@@ -372,14 +389,8 @@ bool read_argb(const Chunk& chunk, u32 image_bytes, u8* argb) {
     if (chunk.bytes < kArgbBytes || read_be32(chunk.data) != 1) {
         return false;
     }
-    const u32 stored = read_be32(chunk.data + 4);
-    if (stored == 0xFFFFFFFFu) {
-        return false;
-    }
-    const u32 compressed = stored + 1;
-    if (static_cast<u64>(compressed) > static_cast<u64>(chunk.bytes) - kArgbBytes) {
-        return false;
-    }
+    // The stream runs to the chunk's end, whatever length the header gives.
+    const u32 compressed = chunk.bytes - kArgbBytes;
     const hombre::image::Allocator host{nullptr, decode_alloc, decode_release};
     const hombre::image::Allocator work{nullptr, decode_alloc, decode_release};
     return hombre::image::inflate_zlib(chunk.data + kArgbBytes, compressed, host, work, argb,
@@ -428,7 +439,7 @@ icon_detail::TailStatus icon_detail::ColourTail::read(const u8* tail, u32 bytes,
         }
     }
     // ARGB images win when a file holds both kinds.
-    const bool argb_mode = argb_count != 0;
+    bool argb_mode = argb_count != 0;
     if (!argb_mode && imag_count == 0) {
         return TailStatus::None;
     }
@@ -440,9 +451,9 @@ icon_detail::TailStatus icon_detail::ColourTail::read(const u8* tail, u32 bytes,
     const u32 pixels = width * height;
     const u32 mask_bytes = icon_png::row_bytes(width) * height;
     const u32 argb_bytes = pixels * 4;
-    const u64 need = argb_mode ? 2ull * argb_bytes + 2ull * mask_bytes
-                               : 2ull * argb_bytes + 2ull * pixels + 2ull * kMaxPaletteBytes +
-                                     2ull * mask_bytes;
+    // Room for either kind, as a damaged ARGB image falls back to IMAG.
+    const u64 need = 2ull * argb_bytes + 2ull * pixels + 2ull * kMaxPaletteBytes +
+                     2ull * mask_bytes;
     u8* storage = static_cast<u8*>(::operator new(static_cast<usize>(need), std::nothrow_t{}));
     if (storage == nullptr) {
         return TailStatus::Bad;
@@ -453,22 +464,16 @@ icon_detail::TailStatus icon_detail::ColourTail::read(const u8* tail, u32 bytes,
     u8* palette[2] = {nullptr, nullptr};
     u8* mask0 = nullptr;
     u8* mask1 = nullptr;
-    if (argb_mode) {
-        mask0 = argb1 + argb_bytes;
-        mask1 = mask0 + mask_bytes;
-    } else {
-        chunky[0] = argb1 + argb_bytes;
-        chunky[1] = chunky[0] + pixels;
-        palette[0] = chunky[1] + pixels;
-        palette[1] = palette[0] + kMaxPaletteBytes;
-        mask0 = palette[1] + kMaxPaletteBytes;
-        mask1 = mask0 + mask_bytes;
-    }
+    chunky[0] = argb1 + argb_bytes;
+    chunky[1] = chunky[0] + pixels;
+    palette[0] = chunky[1] + pixels;
+    palette[1] = palette[0] + kMaxPaletteBytes;
+    mask0 = palette[1] + kMaxPaletteBytes;
+    mask1 = mask0 + mask_bytes;
     ColourImages result;
     result.width = width;
     result.height = height;
     result.frameless = (face.data[2] & 1) != 0;
-    result.palette_mapped = !argb_mode;
     result.argb[0] = argb0;
     result.argb[1] = argb1;
     result.mask[0] = mask0;
@@ -480,13 +485,20 @@ icon_detail::TailStatus icon_detail::ColourTail::read(const u8* tail, u32 bytes,
         for (u32 i = 0; i < argb_count; ++i) {
             u8* image = i == 0 ? argb0 : argb1;
             if (!read_argb(argb[i], argb_bytes, image)) {
-                ::operator delete(storage);
-                return TailStatus::Bad;
+                if (imag_count == 0) {
+                    ::operator delete(storage);
+                    return TailStatus::Bad;
+                }
+                argb_mode = false;
+                real = 0;
+                break;
             }
             make_mask(image, width, height, i == 0 ? mask0 : mask1);
             ++real;
         }
-    } else {
+    }
+    result.palette_mapped = !argb_mode;
+    if (!argb_mode) {
         for (u32 i = 0; i < imag_count; ++i) {
             u32 colours = 0;
             u32 transparent = kNoTransparentColour;

@@ -345,7 +345,7 @@ std::vector<u8> single_png_icon() {
 std::vector<u8> classic_colour_icon() {
     IffIcon colour;
     colour.chunk("FACE", face(4, 2, 1))
-        .chunk("IMAG", imag(1, 0, 2, 2, 0, pack_indices({0, 0, 0, 0, 0, 0, 0, 0}, 1),
+        .chunk("IMAG", imag(1, 0, 2, 2, 0, std::vector<u8>(8, 0),
                             {255, 0, 255, 0, 0, 0}));
     std::vector<u8> bytes = icon_info(kWBTool, 10, 10);
     const std::vector<u8> tail = colour.form();

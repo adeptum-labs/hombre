@@ -94,6 +94,9 @@ public:
     // setting or the icon's own.
     // helper: reads the icon's state
     bool frameless(u32 object) const;
+    // The size of the object's colour images; false when it has none that
+    // are drawn.
+    bool colour_size(u32 object, i32& width, i32& height) const;  // helper: layout query
     // helper: reads the icon's state
     bool colour_icons() const { return colour_icons_; }
 

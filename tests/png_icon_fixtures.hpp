@@ -118,13 +118,14 @@ inline std::vector<u8> face(u32 width, u32 height, u32 flags = 0, u32 max_palett
 // An IMAG chunk: depth-bit palette indices, raw or RLE, and its palette as
 // R,G,B triples; an empty palette reuses the previous image's.
 inline std::vector<u8> imag(u32 depth, u32 format, u32 flags, u32 colours, u32 transparent,
-                            const std::vector<u8>& image, const std::vector<u8>& palette) {
+                            const std::vector<u8>& image, const std::vector<u8>& palette,
+                            u32 palette_format = 0) {
     std::vector<u8> out;
     out.push_back(static_cast<u8>(transparent));
     out.push_back(static_cast<u8>(colours - 1));
     out.push_back(static_cast<u8>(flags));
     out.push_back(static_cast<u8>(format));
-    out.push_back(0);  // palette format: R,G,B triples
+    out.push_back(static_cast<u8>(palette_format));
     out.push_back(static_cast<u8>(depth));
     png_writer::be16(out, static_cast<u32>(image.size() - 1));
     png_writer::be16(out, palette.empty() ? 0 : static_cast<u32>(palette.size() - 1));

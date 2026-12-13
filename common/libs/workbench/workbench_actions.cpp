@@ -193,7 +193,7 @@ void Workbench::drag_icon_to(u32 window_id, i32 mx, i32 my) {
         if (icon == nullptr) {
             continue;
         }
-        const IconArt art = art_of(b, icon->object);
+        const IconArt art = art_of(b, icon->object, icon_);
         if (art.render == 0) {
             continue;
         }

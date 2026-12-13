@@ -838,7 +838,7 @@ void Workbench::draw_info_image(const InfoRequest& request, u32 object, u32 clip
     graphics_->set_pens(rp, kFrameShinePen, 0, ndk::JAM1);
     graphics_->rect_fill(rp, x0 + 1, y1, x1, y1);
     graphics_->rect_fill(rp, x1, y0 + 1, x1, y1);
-    const IconArt art = art_of(b, object);
+    const IconArt art = art_of(b, object, icon_);
     if (art.render == 0) {
         return;
     }

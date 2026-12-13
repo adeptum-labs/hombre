@@ -679,6 +679,16 @@ u32 Icon::dup_icon_object(Bus& b, u32 object, u32 list) {
     return copy;
 }
 
+bool Icon::colour_size(u32 object, i32& width, i32& height) const {
+    const Block* block = find_block(object);
+    if (block == nullptr || block->real_images == 0 || !colour_icons_) {
+        return false;
+    }
+    width = block->width;
+    height = block->height;
+    return true;
+}
+
 bool Icon::frameless(u32 object) const {
     const Block* block = find_block(object);
     return global_frameless_ || (block != nullptr && block->frameless);

@@ -240,7 +240,7 @@ void Workbench::draw_icon(const DrawerWindow& drawer, const IconEntry& icon, boo
         return;
     }
     Bus b(*machine_);
-    const IconArt art = art_of(b, icon.object);
+    const IconArt art = art_of(b, icon.object, icon_);
     const i32 origin_x = drawer.inner_left - drawer.scroll_x;
     const i32 origin_y = drawer.inner_top - drawer.scroll_y;
     const i32 left = origin_x + icon.left;
@@ -382,7 +382,7 @@ void Workbench::paint_area(const DrawerWindow& drawer, const Rect& area) {
 
 Rect Workbench::icon_area(const DrawerWindow& drawer, const IconEntry& icon) const {
     Bus b(*machine_);
-    const IconArt art = art_of(b, icon.object);
+    const IconArt art = art_of(b, icon.object, icon_);
     const LabelPlace label = label_place(art, icon, label_metrics(), label_span(icon));
     Rect area{icon.left, icon.top, icon.left + icon.width - 1, icon.top + icon.height - 1};
     cover(area, label.x, label.top, label.x + label.span - 1, label.bottom - 1);
@@ -430,7 +430,7 @@ Workbench::Extent Workbench::extent(u32 window_id) const {
             continue;
         }
         const LabelPlace label =
-            label_place(art_of(b, icon.object), icon, metrics, label_span(icon));
+            label_place(art_of(b, icon.object, icon_), icon, metrics, label_span(icon));
         const i32 x0 = label.x < icon.left ? label.x : icon.left;
         const i32 x1 = label.x + label.span > icon.left + icon.width ? label.x + label.span
                                                                      : icon.left + icon.width;
