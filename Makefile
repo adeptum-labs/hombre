@@ -743,6 +743,13 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "exec: suspended C:spintest" "exec: resumed C:spintest" \
 	    "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
 	    "m68k: C:version returned 0"
+	for mode in i v; do \
+	    $(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc s p i n t e s t spc $$mode ret" \
+	        --mouse-after "spintest: spinning" --mouse "$(MONITOR_KILL);$(TYPE_VERSION)" \
+	        --absent "panic:" --absent "watchdog:" \
+	        "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
+	        "m68k: C:version returned 0" || exit 1; \
+	done
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "r u n spc c r a s h t e s t ret r u n spc s p i n t e s t ret" \
 	    --mouse-after "spintest: spinning" \
@@ -1235,6 +1242,13 @@ check-onecore: image $(TEST_DISK)
 	    "exec: suspended C:spintest" "exec: resumed C:spintest" \
 	    "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
 	    "m68k: C:version returned 0"
+	for mode in i v; do \
+	    $(ONECORE_CHECK) --keys "r u n spc s p i n t e s t spc $$mode ret" \
+	        --mouse-after "spintest: spinning" --mouse "$(MONITOR_KILL);$(TYPE_VERSION)" \
+	        --absent "panic:" --absent "watchdog:" \
+	        "exec: task C:spintest ended with Stopped" "dos: CLI 2 ended" \
+	        "m68k: C:version returned 0" || exit 1; \
+	done
 
 # A fault on cpu 2 of four stops the other three, the one that waits for it
 # included, and is reported once.

@@ -26,9 +26,13 @@
 | that starts with s it runs "spintest n" through System(), which spins in a
 | run nested in that call. With one that starts with f it does so under
 | Forbid, and with d it first waits a second, so that it may go on on another
-| processor, and then does as with f.
+| processor, and then does as with f. With one that starts with i it takes
+| Disable in place of Forbid, and with v it goes into supervisor mode
+| through SuperState and masks every interrupt level there.
 
+        .set    Disable, -120
         .set    Forbid, -132
+        .set    SuperState, -150
         .set    Permit, -138
         .set    CloseLibrary, -414
         .set    OpenLibrary, -552
@@ -74,8 +78,21 @@ _start:
         beq.s   held
         cmpi.b  #'d',%d3
         beq.s   later
+        cmpi.b  #'i',%d3
+        beq.s   disabled
+        cmpi.b  #'v',%d3
+        beq.s   supervisor
         jsr     Forbid(%a6)
 spin:   bra.s   spin
+
+disabled:
+        jsr     Disable(%a6)
+        bra.s   spin
+
+supervisor:
+        jsr     SuperState(%a6)
+        ori.w   #0x0700,%sr
+        bra.s   spin
 
 fail:   moveq   #RETURN_FAIL,%d0
         movem.l (%sp)+,%d2-%d3/%a5-%a6
