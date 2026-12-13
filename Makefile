@@ -2246,6 +2246,50 @@ check-net: image image-bios $(TEST_DISK)
 	mtype -i $(BUILD)/boot-check-boot-stick.img@@1048576 ::/HOMBRE.LOG | \
 	    grep -aq "net: wired card"
 
+# Settings on a hard disk Hombre was installed on, under OVMF and SeaBIOS.
+# The loader's installer copies the boot stick onto an empty SATA disk that
+# holds a pattern; with the stick still in, two volumes carry the boot
+# volume's serial and the settings stay in memory. The installed disk then
+# boots twice: the first saves the settings, the second reads them back and
+# saves the log. Neither the installed partition table nor anything past the
+# installed image, the backup GPT's sectors at the end aside, may change.
+HD_SETTINGS_MIB := 96
+HD_IMAGE_BYTES := 67108864
+HD_INSTALL_KEYS := --hmp-after "Press I within 3 seconds" "sendkey i" \
+    --hmp-after "Choose a disk from 1 to 1" "sendkey 1" \
+    --hmp-after "Type YES and press Enter" \
+      "sendkey shift-y;sendkey shift-e;sendkey shift-s;sendkey ret"
+
+# $(1) is the boot check, $(2) the name of the disk image.
+define hd_settings_check
+	yes HombreFill | head -c $(HD_SETTINGS_MIB)M > $(BUILD)/$(2).img
+	$(1) --no-disk --net --boot-usb --hdf $(BUILD)/$(2).img --hdf-bus ahci --hdf-bootindex 1 \
+	    $(HD_INSTALL_KEYS) --absent "panic:" "Installed. Remove the boot medium" \
+	    "settings: kept in memory only: two volumes carry the boot volume's serial"
+	cp $(BUILD)/$(2).img $(BUILD)/$(2)-installed.img
+	$(1) --disk $(TEST_DISK) --net --boot-hdf $(BUILD)/$(2).img --keys "$(NET_MANUAL_KEYS)" \
+	    --absent "panic:" "settings: the boot volume is on hd0" \
+	    "settings: none on the boot disk yet" \
+	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual" \
+	    "settings: saved to the boot disk, sequence 1"
+	$(1) --disk $(TEST_DISK) --net --boot-hdf $(BUILD)/$(2).img --keys "f12 3 l f12" \
+	    --absent "panic:" --absent "log: saving to the boot disk failed" \
+	    "settings: read from the boot disk, sequence 1" \
+	    "net: wired address 10.0.2.50/24 gateway 10.0.2.2 manual" "log: saved to the boot disk"
+	mdir -i $(BUILD)/$(2).img@@1048576 ::/HOMBRE.CFG | grep -q 16384
+	mtype -i $(BUILD)/$(2).img@@1048576 ::/HOMBRE.LOG | grep -aq "net: wired card"
+	cmp -n 1048576 $(BUILD)/$(2).img $(BUILD)/$(2)-installed.img
+	yes HombreFill | head -c $(HD_SETTINGS_MIB)M | \
+	    cmp -i $(HD_IMAGE_BYTES) -n $$(($(HD_SETTINGS_MIB) * 1048576 - $(HD_IMAGE_BYTES) - 33 * 512)) \
+	    $(BUILD)/$(2).img -
+	rm -f $(BUILD)/$(2).img $(BUILD)/$(2)-installed.img
+endef
+
+.PHONY: check-hd-settings
+check-hd-settings: image image-bios $(TEST_DISK)
+	$(call hd_settings_check,$(BOOT_CHECK),hd-settings)
+	$(call hd_settings_check,$(BIOS_CHECK),hd-settings-bios)
+
 # WiFi against the simulated access points of the wifisim kernel: the
 # network chosen from the list and its password typed on the Network tab,
 # an address by DHCP through QEMU's user-mode network, the network saved,
