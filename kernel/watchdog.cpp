@@ -49,12 +49,17 @@ constexpr u64 kAnswerUs = 500000;
 enum Stage : u32 { kQuiet, kSampling, kSampled, kTold, kStopping };
 
 struct Watch {
+    // 0 until its timer first beats: a processor whose timer never ran is
+    // not watched.
     u64 beat_us;
     u32 stage;
     // The NMIs sent to it that it has not taken yet.
     u32 nmis;
     u64 rip;
+    // When the stopping NMI went, 0 until the watcher that sent it says so.
     u64 stop_sent_us;
+    // A stall with interrupts on was told of.
+    bool stall_told;
 };
 
 constinit bool armed = false;
@@ -97,6 +102,43 @@ void write_hang(u32 cpu, u64 silent_us, u64 rip) {
     (void)serial::write_line_from_interrupt(line);
 }
 
+// The processor was held with interrupts on, which no code of its own can
+// do: a stall of the machine under it (SMM, or a host that did not run it).
+// Not a hang: its beat starts again from now. Told once per processor.
+void stalled(Watch& watch, u32 cpu, u64 now) {
+    const u64 beat = __atomic_load_n(&watch.beat_us, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&watch.beat_us, now, __ATOMIC_RELEASE);
+    __atomic_store_n(&watch.stop_sent_us, u64{0}, __ATOMIC_RELEASE);
+    __atomic_store_n(&watch.stage, static_cast<u32>(kQuiet), __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&watch.stall_told, true, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    char line[96];
+    u32 at = 0;
+    const auto add = [&](const char* text) {
+        while (*text != '\0' && at + 1 < sizeof line) {
+            line[at++] = *text++;
+        }
+    };
+    char digits[24];
+    add("watchdog: cpu ");
+    if (format_u64(digits, sizeof digits, cpu, 10) != 0) {
+        add(digits);
+    }
+    add(" was held for ");
+    if (format_u64(digits, sizeof digits, now > beat ? (now - beat) / 1000 : 0, 10) != 0) {
+        add(digits);
+    }
+    add(" ms with interrupts on");
+    line[at] = '\0';
+    (void)serial::write_line_from_interrupt(line);
+}
+
+bool interrupts_were_on(const TrapFrame& frame) {
+    constexpr u64 kRflagsInterrupt = 1ull << 9;
+    return (frame.rflags & kRflagsInterrupt) != 0;
+}
+
 // Stops the machine for a processor that stays silent; called by the
 // processor itself from the NMI, or by its watcher when it does not answer.
 [[noreturn]] void stop_hung(u32 cpu, u64 rip, u64 silent_us) {
@@ -128,6 +170,9 @@ void look_at(u32 cpu, u64 now) {
         return;
     }
     const u64 beat = __atomic_load_n(&watch.beat_us, __ATOMIC_ACQUIRE);
+    if (beat == 0) {
+        return;
+    }
     const u64 silent = now > beat ? now - beat : 0;
     const u32 stage = __atomic_load_n(&watch.stage, __ATOMIC_ACQUIRE);
     if (stage == kQuiet) {
@@ -146,7 +191,10 @@ void look_at(u32 cpu, u64 now) {
         }
         return;
     }
-    if (now - __atomic_load_n(&watch.stop_sent_us, __ATOMIC_ACQUIRE) >= kAnswerUs) {
+    // A second watcher may come between the one that sent the NMI and the
+    // time it notes.
+    const u64 sent = __atomic_load_n(&watch.stop_sent_us, __ATOMIC_ACQUIRE);
+    if (sent != 0 && now > sent && now - sent >= kAnswerUs) {
         // It took no NMI: blocked, or out of reach. Its watcher stops the
         // machine in its place, from what it last knew of it.
         stop_hung(cpu, __atomic_load_n(&watch.rip, __ATOMIC_ACQUIRE), silent);
@@ -158,7 +206,10 @@ void look_at(u32 cpu, u64 now) {
 void watchdog_arm() {
     const u64 now = clock_us();
     for (Watch& watch : watches) {
-        __atomic_store_n(&watch.beat_us, now, __ATOMIC_RELEASE);
+        // Only the processors whose timers beat are watched.
+        if (__atomic_load_n(&watch.beat_us, __ATOMIC_ACQUIRE) != 0) {
+            __atomic_store_n(&watch.beat_us, now, __ATOMIC_RELEASE);
+        }
         __atomic_store_n(&watch.stage, static_cast<u32>(kQuiet), __ATOMIC_RELEASE);
     }
     __atomic_store_n(&armed, true, __ATOMIC_RELEASE);
@@ -173,9 +224,11 @@ void watchdog_tick(const TrapFrame&) {
     const u32 self = this_cpu().cpu_id;
     const u64 now = clock_us();
     Watch& own = watches[self];
-    __atomic_store_n(&own.beat_us, now, __ATOMIC_RELEASE);
+    // 0 stays the mark of a timer that never beat.
+    __atomic_store_n(&own.beat_us, now != 0 ? now : 1, __ATOMIC_RELEASE);
     if (__atomic_load_n(&own.stage, __ATOMIC_ACQUIRE) != kQuiet) {
         // It beats again: whatever held it ended.
+        __atomic_store_n(&own.stop_sent_us, u64{0}, __ATOMIC_RELEASE);
         __atomic_store_n(&own.stage, static_cast<u32>(kQuiet), __ATOMIC_RELEASE);
     }
     if (!__atomic_load_n(&armed, __ATOMIC_ACQUIRE) || panic_underway()) {
@@ -196,6 +249,10 @@ bool watchdog_nmi(const TrapFrame& frame) {
         const u64 beat = __atomic_load_n(&watch.beat_us, __ATOMIC_ACQUIRE);
         const u64 now = clock_us();
         const u64 silent = now > beat ? now - beat : 0;
+        if (silent >= kSampleUs && interrupts_were_on(frame)) {
+            stalled(watch, self, now);
+            return true;
+        }
         if (silent >= kStopUs) {
             stop_hung(self, frame.rip, silent);
         }
@@ -212,7 +269,9 @@ bool watchdog_nmi(const TrapFrame& frame) {
     } while (!__atomic_compare_exchange_n(&watch.nmis, &sent, sent - 1, false, __ATOMIC_ACQ_REL,
                                           __ATOMIC_ACQUIRE));
     const u32 stage = __atomic_load_n(&watch.stage, __ATOMIC_ACQUIRE);
-    if (stage == kSampling) {
+    if ((stage == kSampling || stage == kStopping) && interrupts_were_on(frame)) {
+        stalled(watch, self, clock_us());
+    } else if (stage == kSampling) {
         __atomic_store_n(&watch.rip, frame.rip, __ATOMIC_RELEASE);
         advance(watch, kSampling, kSampled);
     } else if (stage == kStopping) {

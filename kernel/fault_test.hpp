@@ -38,7 +38,9 @@ namespace hombre {
 // panic panics, stack overflows the task's stack onto its guard page, and
 // loop runs for good with interrupts on, the system's lock held. Inside the
 // timer interrupt of processor cpu: irq faults and spin runs for good with
-// interrupts off; nmi does so inside an NMI, which no further NMI reaches.
+// interrupts off; nmi does so inside an NMI, which no further NMI reaches;
+// stall holds the processor for five seconds with interrupts on but none
+// let through, as a machine that does not run it does.
 // False for words that name no fault. The shell carries out "fault halt"
 // itself: the end of the machine's work, as when the boot shell ends before
 // the system started.

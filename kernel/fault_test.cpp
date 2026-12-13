@@ -27,6 +27,7 @@
 
 #include "../common/serial.hpp"
 #include "apic.hpp"
+#include "clock.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
@@ -35,10 +36,12 @@ namespace hombre {
 
 namespace {
 
-enum class TickFault : u32 { None, PageFault, Spin, NmiSpin };
+enum class TickFault : u32 { None, PageFault, Spin, NmiSpin, Stall };
 
 constinit TickFault armed[kMaxCpus]{};
 constinit bool nmi_armed[kMaxCpus]{};
+
+constexpr u64 kStallUs = 5000000;
 
 // The next word of text, which then starts after it.
 bool next_word(const char*& text, char (&word)[16]) {
@@ -90,7 +93,7 @@ bool fault_test_command(const char* args, u64 stack_bottom) {
         return false;
     }
     const bool has_cpu = next_word(args, where);
-    if (same(kind, "irq") || same(kind, "spin") || same(kind, "nmi")) {
+    if (same(kind, "irq") || same(kind, "spin") || same(kind, "nmi") || same(kind, "stall")) {
         u32 cpu = 0;
         if (!has_cpu || !parse_cpu(where, cpu)) {
             return false;
@@ -98,7 +101,8 @@ bool fault_test_command(const char* args, u64 stack_bottom) {
         announce(kind, cpu);
         const TickFault fault = same(kind, "irq")    ? TickFault::PageFault
                                 : same(kind, "spin") ? TickFault::Spin
-                                                     : TickFault::NmiSpin;
+                                : same(kind, "nmi")  ? TickFault::NmiSpin
+                                                     : TickFault::Stall;
         __atomic_store_n(&armed[cpu], fault, __ATOMIC_RELEASE);
         return true;
     }
@@ -146,6 +150,14 @@ void fault_test_tick() {
     } else if (fault == TickFault::NmiSpin) {
         __atomic_store_n(&nmi_armed[self], true, __ATOMIC_RELEASE);
         apic_send_nmi(this_cpu().apic_id);
+    } else if (fault == TickFault::Stall) {
+        // Interrupts on, and the task priority keeping every one out.
+        const u64 until = clock_us() + kStallUs;
+        asm volatile("mov %0, %%cr8; sti" : : "r"(u64{15}) : "memory");
+        while (clock_us() < until) {
+            asm volatile("pause");
+        }
+        asm volatile("cli; mov %0, %%cr8" : : "r"(u64{0}) : "memory");
     }
 }
 

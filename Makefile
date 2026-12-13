@@ -908,7 +908,9 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # runs on for good with interrupts on stops nothing: the monitor opens over
 # it, and Reboot works. The end of the machine's work leaves the monitor
 # as a failure does. A CPU exception in translated code ends only the
-# program that ran it, as a bus error.
+# program that ran it, as a bus error. A processor held for seconds with
+# interrupts on, as a machine that does not run it holds it, is not hung.
+PS2_TYPE = $(subst ; ,;,$(foreach key,$(1),sendkey $(key);))
 .PHONY: check-failsafe
 check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	$(BOOT_CHECK) --no-disk --fault-test 1 $(FAILSAFE_REBOOT) "fault test: 1" \
@@ -992,6 +994,14 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	        --absent "panic:" --absent "failsafe:" "holetest: reading past the top" \
 	        "m68k: #PF in translated code at rip" "dos: C:holetest ended with BusError" \
 	        "m68k: C:version returned 0" || exit 1; \
+	done
+	for test in "4|2" "1|0"; do \
+	    $(BOOT_CHECK) --smp $${test%%|*} --fault-test 6 --disk $(TEST_DISK) \
+	        --keys "f a u l t spc s t a l l spc $${test#*|} ret" \
+	        --hmp-after "ms with interrupts on" "$(call PS2_TYPE,v e r s i o n ret)" \
+	        --absent "failsafe:" --absent "hung with" "fault test: stall" \
+	        "watchdog: cpu $${test#*|} was held for" "m68k: C:version returned 0" \
+	        || exit 1; \
 	done
 
 # The boot log at the sad disk: Shift shows it (its dark blue), Shift again
