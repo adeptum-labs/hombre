@@ -27,6 +27,7 @@
 #include "apic.hpp"
 #include "boot_log.hpp"
 #include "clock.hpp"
+#include "hda.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
 
@@ -69,6 +70,8 @@ u32 stop_others(u32 self) {
 
 [[noreturn]] void halt_cpu() {
     irq_disable();
+    // Nobody fills the sound ring from here on.
+    hda_silence();
     // With interrupts off it answers no shootdown from here on, so none must
     // wait for it.
     smp_take_offline();
@@ -101,6 +104,7 @@ void panic_begin() {
 
 [[noreturn]] void panic() {
     panic_begin();
+    hda_silence();
     // The other CPUs are stopped and the port taken over: the ring can be
     // replayed without a lock, and the lines below mirror into it. Shift
     // does not take it away again.

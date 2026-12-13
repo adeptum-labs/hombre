@@ -52,6 +52,10 @@ inline constexpr u32 kHdaMaxConnections = 32;
 
 static_assert(kHdaGuardFrames < kHdaLeadFrames && kHdaLeadFrames < kHdaRingFrames);
 
+// How long the written frames ahead last: a ring not pumped for longer
+// plays what it held before, round and round, so the stream stops instead.
+inline constexpr u64 kHdaStallUs = u64{kHdaLeadFrames} * 1000000 / 48000;
+
 // A command for node `node` (0 to 127) of the codec at address `codec` (0 to
 // 15) with a 12-bit verb and an 8-bit payload.
 constexpr u32 hda_verb(u32 codec, u32 node, u32 verb, u32 payload) {
@@ -200,6 +204,16 @@ bool hda_stream_running();
 // the next kernel's hda_init resets it again. Does nothing without one.
 // False when the controller did not enter reset.
 bool hda_quiesce();
+
+// For the boot processor's timer interrupt: stops a running stream that
+// nobody pumped for kHdaStallUs, a task holding the processors or the
+// whole machine stuck, so that the last sound does not repeat; the next
+// pump starts it again. Safe with interrupts off.
+void hda_watch(u64 now_us);
+
+// Stops the stream at once, for a machine that halts or panics: one
+// register write, safe anywhere. Does nothing without one.
+void hda_silence();
 
 // Writes the hardware report's codec lines: for every codec its vendor,
 // device and subsystem ids, and for every function group its type and pins,

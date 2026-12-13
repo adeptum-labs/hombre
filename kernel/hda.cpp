@@ -154,6 +154,9 @@ struct Hda {
 };
 
 constinit Hda hda{};
+// When hda_pump last ran, and whether hda_watch stopped the stream since.
+constinit u64 last_pump_us = 0;
+constinit u32 stalled = 0;
 
 // The command rings are shared by the setup, which waits for each answer in
 // turn, and by the headphone poll, which must not wait. The poll takes the
@@ -742,7 +745,13 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
             }
         }
     }
-    const HdaRunGate::Action action = hda.gate.pump(clock_us(), sound);
+    __atomic_store_n(&last_pump_us, clock_us(), __ATOMIC_RELAXED);
+    // A stream hda_watch stopped runs again from silence, as a new one.
+    const bool resumed = __atomic_exchange_n(&stalled, 0u, __ATOMIC_ACQ_REL) != 0;
+    HdaRunGate::Action action = hda.gate.pump(clock_us(), sound);
+    if (resumed && action == HdaRunGate::Action::Keep && hda.gate.running()) {
+        action = HdaRunGate::Action::Start;
+    }
     if (action == HdaRunGate::Action::Stop) {
         // The ring holds silence by now: the stream stops without a click.
         write<u8>(hda.stream, kSdCtl, 0);
@@ -776,6 +785,24 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
     // new frames.
     memory_fence();
     hda.write_frame = at;
+}
+
+void hda_watch(u64 now_us) {
+    if (!hda.ready || !hda.gate.running() || __atomic_load_n(&stalled, __ATOMIC_ACQUIRE) != 0) {
+        return;
+    }
+    const u64 pumped = __atomic_load_n(&last_pump_us, __ATOMIC_RELAXED);
+    if (now_us < pumped || now_us - pumped <= kHdaStallUs) {
+        return;
+    }
+    write<u8>(hda.stream, kSdCtl, 0);
+    __atomic_store_n(&stalled, 1u, __ATOMIC_RELEASE);
+}
+
+void hda_silence() {
+    if (hda.stream != nullptr) {
+        write<u8>(hda.stream, kSdCtl, 0);
+    }
 }
 
 void hda_log_codecs() {
