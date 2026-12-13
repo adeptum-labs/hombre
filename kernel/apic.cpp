@@ -114,8 +114,9 @@ constinit bool timer_running = false;
 // What the boot CPU's calibration found, for every CPU's timer.
 constinit u32 calibrated_initial_count = 0;
 // The version of the performance monitoring that interrupts by cycles, 0
-// while none does.
+// while none does, and the bits its counters have.
 constinit u32 cycle_nmi_version = 0;
+constinit u64 cycle_counter_mask = 0;
 
 void io_wait() {
     outb(0x80, 0);
@@ -435,7 +436,10 @@ void apic_quiesce() {
 }
 
 static void arm_cycle_counter() {
-    wrmsr(kMsrPerfCounter0, static_cast<u64>(-static_cast<i64>(kCyclesBeforeWrap)));
+    // Only the bits the counter has: a processor may refuse a value with
+    // more.
+    wrmsr(kMsrPerfCounter0,
+          static_cast<u64>(-static_cast<i64>(kCyclesBeforeWrap)) & cycle_counter_mask);
     write_reg(kRegLvtPerf, kLvtDeliverNmi);
 }
 
@@ -454,11 +458,14 @@ bool apic_cycle_nmi_start() {
     cpuid(kCpuidPerfmon, 0, eax, ebx, ecx, edx);
     const u32 version = eax & 0xFF;
     const u32 counters = (eax >> 8) & 0xFF;
+    const u32 width = (eax >> 16) & 0xFF;
     const u32 events = (eax >> 24) & 0xFF;
     // Bit 0 of EBX set means the core cycle event is not there.
-    if (version == 0 || counters == 0 || events == 0 || (ebx & 1) != 0) {
+    if (version == 0 || counters == 0 || events == 0 || (ebx & 1) != 0 || width < 32 ||
+        width > 64) {
         return false;
     }
+    cycle_counter_mask = width == 64 ? ~u64{0} : (u64{1} << width) - 1;
     wrmsr(kMsrPerfEventSelect0, 0);
     arm_cycle_counter();
     wrmsr(kMsrPerfEventSelect0, kEventUnhaltedCycles | kEventUser | kEventKernel |
