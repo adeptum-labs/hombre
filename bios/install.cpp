@@ -24,9 +24,8 @@
 #include "install.hpp"
 
 #include "../common/install_plan.hpp"
-#include "../common/port_io.hpp"
-#include "bios_call.hpp"
 #include "disk.hpp"
+#include "keys.hpp"
 #include "log.hpp"
 
 namespace hombre {
@@ -35,8 +34,6 @@ namespace {
 
 constexpr u32 max_targets = 8;
 constexpr u32 prompt_ticks = 55; // 3 seconds at 18.2 ticks a second
-constexpr usize tick_count = 0x46C;
-constexpr u32 flag_zero = 0x40;
 
 struct Target {
     u8 drive;
@@ -61,38 +58,6 @@ bool target_write(void* ctx, u64 lba, u32 count, const u8* in) {
     return disk_drive_write(static_cast<DriveContext*>(ctx)->drive, lba, count, in);
 }
 
-u32 ticks() {
-    return *reinterpret_cast<volatile u32*>(tick_count);
-}
-
-// Lets the BIOS timer run while the key is awaited, so the tick count
-// follows the clock. A BIOS without the wait gets a bounded spin.
-void wait_10ms() {
-    BiosRegs regs{};
-    regs.eax = 0x8600;
-    regs.edx = 10000;
-    bios_call(0x15, &regs);
-    if ((regs.eflags & kFlagCarry) == 0) {
-        return;
-    }
-    for (u32 i = 0; i < 100000; ++i) {
-        inb(0x80);
-    }
-}
-
-bool key_ready() {
-    BiosRegs regs{};
-    regs.eax = 0x0100;
-    bios_call(0x16, &regs);
-    return (regs.eflags & flag_zero) == 0;
-}
-
-u16 key_read() {
-    BiosRegs regs{};
-    bios_call(0x16, &regs);
-    return static_cast<u16>(regs.eax);
-}
-
 u8 ascii_of(u16 key) {
     return static_cast<u8>(key & 0xFF);
 }
@@ -103,12 +68,6 @@ u8 scan_of(u16 key) {
 
 bool escape_key(u16 key) {
     return ascii_of(key) == 0x1B || scan_of(key) == 0x01;
-}
-
-void drain_keys() {
-    while (key_ready()) {
-        key_read();
-    }
 }
 
 void echo(char c) {
