@@ -2140,9 +2140,9 @@ check-devlink: image image-bios $(ballast_DIR)/KERNEL.ELF $(BUILD)/tools/elf2hun
 	$(BOOT_CHECK) --reboot --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-slot.img \
 	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --run-after "devlink: on, port 6510" "$(DEVLINK_TOOL) install $(KERNEL); true" \
-	    --hmp-after "devlink: saving" "system_reset" \
+	    --hmp-after "devlink: writing HOMBRE.KRN" "system_reset" \
 	    --absent "panic:" --absent "devlink: saved" \
-	    --after "devlink: saving" \
+	    --after "devlink: writing HOMBRE.KRN" \
 	    "loader: HOMBRE.KRN invalid: no header, using KERNEL.ELF" "devlink: on, port 6510"
 	$(call devlink_spoil_slot,$(BUILD)/devlink-slot.img)
 	$(BOOT_CHECK) --net --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-slot.img \

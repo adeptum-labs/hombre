@@ -240,6 +240,7 @@ constinit bool normal_logged_ = false;
 constinit u32 normal_done_ = 0;
 constinit u32 normal_crc_state_ = 0;
 constinit bool normal_checked_ = false;
+constinit bool normal_announced_ = false;
 constexpr u32 kCheckSliceBytes = 1024 * 1024;
 
 // A restart the link answered for: it follows once the answer has left,
@@ -1584,8 +1585,15 @@ bool save_slice(const char*& error) {
         normal_checked_ = true;
         return false;
     }
-    return boot_store_write_slot(normal_elf_, normal_bytes_, normal_crc_, error) !=
-           SlotWrite::More;
+    const SlotWrite written =
+        boot_store_write_slot(normal_elf_, normal_bytes_, normal_crc_, error);
+    if (written == SlotWrite::More && !normal_announced_) {
+        // The first share leaves the medium without a header until the
+        // kernel is whole and checked.
+        normal_announced_ = true;
+        monitor_log("devlink: writing HOMBRE.KRN");
+    }
+    return written != SlotWrite::More;
 }
 
 // Does the posted work of the normal mailbox, a share per poll.
@@ -1600,6 +1608,7 @@ void run_normal() {
         normal_done_ = 0;
         normal_crc_state_ = 0xFFFFFFFFu;
         normal_checked_ = false;
+        normal_announced_ = false;
         state = kJobTaken;
     }
     if (state != kJobTaken) {
