@@ -45,6 +45,11 @@ void devlink_start(const BootInfo& info, PhysAllocator& pages, const devlink::Li
 // From net_tick, under the network lock, after the stack's poll.
 void devlink_tick(u64 now_us);
 
+// From the boot CPU's timer interrupt, right after net_tick, with the
+// network lock free: carries out a restart the link answered for, once the
+// answer has left. A single load when there is none.
+void devlink_restart_tick();
+
 // From net_poll_save, in normal context: makes the key, saves changed
 // settings to the boot volume through stored_text, and works out the running
 // kernel's CRC a slice at a time.

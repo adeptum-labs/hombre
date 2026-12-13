@@ -99,6 +99,11 @@ FILE_WRITE_SECONDS = 60
 # How long a disk change may take: Hombre waits up to 10 s for dos to allow
 # it before it answers "drive busy".
 DISK_SECONDS = 30
+# How long Hombre's checks of a sent kernel may take, and how long writing a
+# kernel to the boot stick may: the first save also makes HOMBRE.KRN, 12.5
+# MiB of it.
+KERNEL_CHECK_SECONDS = 60
+SAVE_SECONDS = 180
 # How long the tool waits before asking again while dos has not started.
 RETRY_SECONDS = 1.0
 # While waiting: how often the tool looks for Ctrl+C, and how long silence
@@ -736,6 +741,53 @@ def eject_disk(link, drive, timeout):
     print("Ejected DF%d:." % drive)
 
 
+def kernel_image(local):
+    """The bytes of a kernel to send, checked as far as the tool can."""
+    try:
+        data = Path(local).read_bytes()
+    except OSError as error:
+        raise ToolError("cannot read %s: %s" % (local, error.strerror or error),
+                        EXIT_FAILED) from error
+    if len(data) > MAX_TRANSFER:
+        raise ToolError("%s has %d bytes: a kernel is at most %d bytes (12 MiB)." %
+                        (local, len(data), MAX_TRANSFER), EXIT_FAILED)
+    if data[:4] != b"\x7fELF":
+        raise ToolError("%s is not an ELF file." % local, EXIT_FAILED)
+    return data
+
+
+def send_kernel(link, data, timeout):
+    """Sends a kernel; Hombre's DONE says it passed the checks a loader makes."""
+    begin = bytes([SEND_BEGIN]) + struct.pack("<BIH", 1, len(data), 0)
+    request(link, begin, {DONE}, SEND_BEGIN, timeout)
+    for at in range(0, len(data), MAX_DATA):
+        link.send(bytes([SEND_DATA]) + data[at:at + MAX_DATA])
+    reply = link.wait({DONE, FAILED}, max(timeout, KERNEL_CHECK_SECONDS))
+    if reply[0] == FAILED:
+        failed, text = parse_failed(reply)
+        if failed != SEND_DATA:
+            raise LinkClosed("a FAILED for 0x%02x" % failed)
+        raise ToolError("Hombre refused the kernel: %s." % text.decode("latin-1"), EXIT_FAILED)
+    if parse_done(reply) != (SEND_DATA, len(data)):
+        raise LinkClosed("an unexpected answer to the kernel")
+
+
+def save_slot(link, what, timeout):
+    """SAVE: 0 the running kernel, 1 the one sent, 2 clears; the bytes written."""
+    reply = request(link, bytes([SAVE, what]), {DONE}, SAVE, max(timeout, SAVE_SECONDS))
+    request_type, written = parse_done(reply)
+    if request_type != SAVE:
+        raise LinkClosed("a DONE for 0x%02x" % request_type)
+    return written
+
+
+def reboot(link, reset, timeout):
+    """REBOOT: Hombre answers, then restarts once the answer has left."""
+    reply = request(link, bytes([REBOOT, 1 if reset else 0]), {DONE}, REBOOT, timeout)
+    if parse_done(reply) != (REBOOT, 0):
+        raise LinkClosed("an unexpected answer to REBOOT")
+
+
 def write_output(data):
     """Writes program output as text, with 0x9B as the ESC [ sequence."""
     sys.stdout.write(data.replace(b"\x9b", b"\x1b[").decode("latin-1"))
@@ -884,6 +936,43 @@ def cmd_eject(args, config):
 
     def action(link):
         eject_disk(link, drive, args.timeout)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_install(args, config):
+    try:
+        data = kernel_image(args.kernel)
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        send_kernel(link, data, args.timeout)
+        written = save_slot(link, 1, args.timeout)
+        if written != len(data):
+            raise LinkClosed("Hombre saved %d bytes of %d" % (written, len(data)))
+        print("Installed; reboot to start it.")
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_save(args, config):
+    def action(link):
+        if args.clear:
+            save_slot(link, 2, args.timeout)
+            print("Cleared HOMBRE.KRN: Hombre starts KERNEL.ELF.")
+        else:
+            written = save_slot(link, 0, args.timeout)
+            print("Saved the running kernel to HOMBRE.KRN, %d bytes." % written)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_reboot(args, config):
+    def action(link):
+        reboot(link, args.reset, args.timeout)
+        print("Restarting.")
         return EXIT_OK
     return with_link(args, config, action)
 
@@ -1056,12 +1145,35 @@ def main(argv=None):
                        help="0 to 3 or DF0: to DF3: (DF0: by default)")
     log = commands.add_parser("log", help="show Hombre's log")
     log.add_argument("-f", "--follow", action="store_true", help="keep following it")
+    install = commands.add_parser(
+        "install", help="write a kernel to Hombre's boot stick",
+        description="Sends a kernel, which Hombre checks as a loader would, and writes "
+                    "it to HOMBRE.KRN on the boot stick, which both loaders start in "
+                    "place of KERNEL.ELF from the next boot on. KERNEL.ELF is left "
+                    "alone: holding Shift, or pressing a key while the loader offers it, "
+                    "starts it. A write that is cut part way leaves KERNEL.ELF, or the "
+                    "kernel HOMBRE.KRN held before, in charge.")
+    install.add_argument("kernel", metavar="KERNEL.ELF")
+    save = commands.add_parser(
+        "save", help="keep the running kernel on Hombre's boot stick",
+        description="Writes the kernel Hombre runs to HOMBRE.KRN, so it starts from the "
+                    "next boot on. With --clear, HOMBRE.KRN is cleared and the loaders "
+                    "start KERNEL.ELF again.")
+    save.add_argument("--clear", action="store_true", help="clear HOMBRE.KRN instead")
+    reboot_command = commands.add_parser(
+        "reboot", help="restart Hombre",
+        description="Restarts Hombre as the monitor's Reboot does, keeping the floppy "
+                    "disks, or with --reset by a machine reset, which starts the "
+                    "loader and so the kernel on the boot stick.")
+    reboot_command.add_argument("--reset", action="store_true",
+                                help="reset the machine instead")
     args = parser.parse_args(argv)
     config = Config(args.config)
     try:
         return {"pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
                 "run": cmd_run, "insert": cmd_insert, "eject": cmd_eject,
-                "log": cmd_log}[args.command](args, config)
+                "log": cmd_log, "install": cmd_install, "save": cmd_save,
+                "reboot": cmd_reboot}[args.command](args, config)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130

@@ -47,7 +47,10 @@
 #include "../common/crypto/wipe.hpp"
 #include "../common/devlink/session.hpp"
 #include "../common/devlink/stream_ring.hpp"
+#include "../common/elf.hpp"
 #include "../common/format.hpp"
+#include "../common/kernel_image.hpp"
+#include "../common/kernel_slot.hpp"
 #include "../common/pc_partitions.hpp"
 #include "../common/random.hpp"
 #include "../common/serial.hpp"
@@ -59,6 +62,7 @@
 #include "monitor.hpp"
 #include "net.hpp"
 #include "percpu.hpp"
+#include "warm_boot.hpp"
 
 namespace hombre {
 
@@ -189,6 +193,7 @@ constinit bool break_wanted_ = false;
 // devlink_poll_normal, outside the kernel window, and published to the tick
 // with a release store.
 constinit u8* transfer_ = nullptr;
+constinit u64 transfer_phys_ = 0;
 constinit bool transfer_open_ = false;
 constinit devlink::SendKind transfer_kind_ = devlink::SendKind::File;
 // An INSERT's transfer: a floppy image for the drive, not a SEND_BEGIN's.
@@ -197,6 +202,47 @@ constinit u32 transfer_drive_ = 0;
 constinit u32 transfer_bytes_ = 0;
 constinit u32 transfer_received_ = 0;
 constinit char transfer_path_[devlink::kMaxPath + 1]{};
+// A kernel transfer that passed the checks, which SAVE 1 and BOOT use: its
+// size and CRC. A transfer or an INSERT that reuses the buffer forgets it.
+// Only the tick touches these.
+constinit bool received_ = false;
+constinit u32 received_bytes_ = 0;
+constinit u32 received_crc_ = 0;
+
+// The work for devlink_poll_normal, where the boot volume may be written:
+// the checks of a received kernel, a save to HOMBRE.KRN, clearing it, and
+// the checks before a restart into a received kernel. The mailbox works as
+// the job mailbox does, with devlink_poll_normal in the DevLink task's
+// place, which takes as many polls as the work needs. Like a DevLink job it
+// is one at a time, and a job of either kind keeps the other out.
+enum class NormalKind : u8 { CheckKernel, Save, Clear, CheckBoot };
+constinit u32 normal_state_ = kJobIdle;
+constinit NormalKind normal_kind_ = NormalKind::CheckKernel;
+constinit const u8* normal_elf_ = nullptr;
+constinit u64 normal_phys_ = 0;
+constinit u32 normal_bytes_ = 0;
+// Save: the ELF's CRC. CheckKernel: the CRC it worked out.
+constinit u32 normal_crc_ = 0;
+constinit bool normal_ok_ = false;
+constinit char normal_text_[devlink::kMaxText + 1]{};
+// The tick's own, as for the job mailbox.
+constinit u32 normal_conn_ = 0;
+constinit bool normal_logged_ = false;
+// devlink_poll_normal's own: how far a CRC has come, and whether a save's
+// ELF passed its checks.
+constinit u32 normal_done_ = 0;
+constinit u32 normal_crc_state_ = 0;
+constinit bool normal_checked_ = false;
+constexpr u32 kCheckSliceBytes = 1024 * 1024;
+
+// A restart the link answered for: it follows once the answer has left,
+// or kRestartDrainMs after it, from devlink_restart_tick. While one is
+// pending the link takes no other work.
+enum : u32 { kRestartNone, kRestartWarm, kRestartReset, kRestartInto };
+constexpr u64 kRestartDrainMs = 500;
+constinit u32 restart_pending_ = kRestartNone;
+constinit u64 restart_since_ms_ = 0;
+constinit u32 restart_wanted_ = kRestartNone;
 
 // The disk mailbox, which works as the job mailbox does, with
 // boot_disk_poll in the DevLink task's place: the tick posts while it is
@@ -259,6 +305,17 @@ public:
             add(digits);
         }
         return *this;
+    }
+
+    Line& hex32(u32 value) {
+        constexpr char kDigits[] = "0123456789abcdef";
+        char digits[9];
+        for (int i = 7; i >= 0; --i) {
+            digits[i] = kDigits[value & 0xF];
+            value >>= 4;
+        }
+        digits[8] = '\0';
+        return add(digits);
     }
 
     Line& address(u32 ip) {
@@ -730,10 +787,31 @@ const char* want_system() {
 
 bool disk_busy() { return __atomic_load_n(&disk_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
 
-// Whether the transfer buffer is spoken for: a transfer is under way, or a
-// job still reads what one brought.
+bool normal_busy() { return __atomic_load_n(&normal_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
+
+// Whether the transfer buffer is spoken for: a transfer is under way, a job
+// still reads what one brought, or a restart into it is pending.
 bool transfer_busy() {
-    return transfer_open_ || disk_busy() || (job_busy() && job_.kind == DevLinkJob::PutFile);
+    return transfer_open_ || disk_busy() || normal_busy() || restart_pending_ != kRestartNone ||
+           (job_busy() && job_.kind == DevLinkJob::PutFile);
+}
+
+// Hands devlink_poll_normal its work for this connection; the mailbox is
+// Idle.
+void post_normal(NormalKind kind, const u8* elf, u64 phys, u32 bytes, u32 crc) {
+    normal_kind_ = kind;
+    normal_elf_ = elf;
+    normal_phys_ = phys;
+    normal_bytes_ = bytes;
+    normal_crc_ = crc;
+    normal_conn_ = conn_count_;
+    normal_logged_ = false;
+    __atomic_store_n(&normal_state_, kJobPosted, __ATOMIC_RELEASE);
+}
+
+void arm_restart(u32 kind) {
+    restart_pending_ = kind;
+    restart_since_ms_ = now_ms_;
 }
 
 // Hands boot_disk_poll a floppy change for this connection; the mailbox is
@@ -775,13 +853,16 @@ bool send_begin_request(const u8* body, usize bytes) {
     if (job_busy() || transfer_busy()) {
         return send_failed(MsgType::SendBegin, "busy");
     }
-    if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE)) {
-        return send_failed(MsgType::SendBegin,
-                           begin.kind == devlink::SendKind::File ? want_system() : "not ready");
+    // A kernel needs no dos: its checks and its save run where the boot
+    // volume is written, at the sad disk too.
+    if (begin.kind == devlink::SendKind::File &&
+        !__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE)) {
+        return send_failed(MsgType::SendBegin, want_system());
     }
     if (__atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr) {
         return send_failed(MsgType::SendBegin, "not ready");
     }
+    received_ = false;
     transfer_kind_ = begin.kind;
     transfer_disk_ = false;
     transfer_bytes_ = begin.bytes;
@@ -792,8 +873,8 @@ bool send_begin_request(const u8* body, usize bytes) {
 }
 
 // SEND_DATA: copies the bytes at the transfer's offset. The last one starts
-// the PutFile job or an INSERT's disk job; a kernel transfer stays in the
-// buffer for the checks an install makes, and is only closed here.
+// the PutFile job, an INSERT's disk job, or the checks of a kernel, which
+// stays in the buffer for SAVE 1 and BOOT.
 bool send_data_request(const u8* body, usize bytes) {
     if (!transfer_open_ || bytes == 0 || bytes > transfer_bytes_ - transfer_received_) {
         return false;
@@ -817,6 +898,11 @@ bool send_data_request(const u8* body, usize bytes) {
         return true;
     }
     if (transfer_kind_ != devlink::SendKind::File) {
+        // A SAVE may have taken the mailbox while the kernel came.
+        if (normal_busy()) {
+            return send_failed(MsgType::SendData, "busy");
+        }
+        post_normal(NormalKind::CheckKernel, buffer, transfer_phys_, transfer_bytes_, 0);
         return true;
     }
     if (!post_job(DevLinkJob::PutFile, transfer_path_, "", buffer, transfer_bytes_)) {
@@ -885,6 +971,7 @@ bool insert_request(const u8* body, usize bytes) {
     if (__atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr) {
         return send_failed(MsgType::Insert, "not ready");
     }
+    received_ = false;
     transfer_disk_ = true;
     transfer_drive_ = drive;
     transfer_bytes_ = size;
@@ -906,6 +993,62 @@ bool eject_request(const u8* body, usize bytes) {
     return true;
 }
 
+// SAVE: writes the running kernel (0) or the received one (1) to
+// HOMBRE.KRN, or clears it (2), in devlink_poll_normal.
+bool save_request(const u8* body, usize bytes) {
+    u8 what = 0;
+    if (!devlink::parse_u8_choice(body, bytes, 2, what)) {
+        return false;
+    }
+    if (job_busy() || transfer_busy()) {
+        return send_failed(MsgType::Save, "busy");
+    }
+    if (what == 0) {
+        if (kernel_elf_ == nullptr) {
+            return send_failed(MsgType::Save, "the loader kept no kernel file");
+        }
+        if (!__atomic_load_n(&crc_ready_, __ATOMIC_ACQUIRE)) {
+            return send_failed(MsgType::Save, "not ready");
+        }
+        post_normal(NormalKind::Save, kernel_elf_, 0, kernel_bytes_, kernel_crc_);
+    } else if (what == 1) {
+        if (!received_) {
+            return send_failed(MsgType::Save, "no kernel received");
+        }
+        post_normal(NormalKind::Save, transfer_, transfer_phys_, received_bytes_,
+                    received_crc_);
+    } else {
+        post_normal(NormalKind::Clear, nullptr, 0, 0, 0);
+        return true;
+    }
+    Line line;
+    tick_event(line.add("saving ").dec(normal_bytes_).add(" bytes to HOMBRE.KRN"));
+    return true;
+}
+
+// REBOOT: answers, then restarts once the answer has left: warm (0), as
+// the monitor's Reboot, or by a machine reset (1). Refused while HOMBRE.KRN
+// is written, which a restart would leave invalid.
+bool reboot_request(const u8* body, usize bytes) {
+    u8 how = 0;
+    if (!devlink::parse_u8_choice(body, bytes, 1, how)) {
+        return false;
+    }
+    if (normal_busy()) {
+        return send_failed(MsgType::Reboot, "busy");
+    }
+    if (restart_pending_ != kRestartNone) {
+        return true;
+    }
+    if (!send_done(MsgType::Reboot, 0)) {
+        return false;
+    }
+    Line line;
+    tick_event(line.add(how == 0 ? "restarting" : "resetting the machine"));
+    arm_restart(how == 0 ? kRestartWarm : kRestartReset);
+    return true;
+}
+
 // A request from a paired PC, after the session checked the frame; false
 // closes the connection. PING never comes here: the session answers it.
 bool handle_request(MsgType type, const u8* body, usize bytes) {
@@ -924,6 +1067,10 @@ bool handle_request(MsgType type, const u8* body, usize bytes) {
         return insert_request(body, bytes);
     case MsgType::Eject:
         return eject_request(body, bytes);
+    case MsgType::Save:
+        return save_request(body, bytes);
+    case MsgType::Reboot:
+        return reboot_request(body, bytes);
     default:
         return false;
     }
@@ -1116,6 +1263,108 @@ void pump_disk(u64 now) {
     }
 }
 
+// Logs how the work of devlink_poll_normal went, once, and notes a kernel
+// that passed its checks.
+void log_normal() {
+    Line line;
+    switch (normal_kind_) {
+    case NormalKind::CheckKernel:
+        if (normal_ok_) {
+            received_ = true;
+            received_bytes_ = normal_bytes_;
+            received_crc_ = normal_crc_;
+            line.add("kernel received, ").dec(normal_bytes_).add(" bytes, crc ");
+            line.hex32(normal_crc_);
+        } else {
+            line.add("kernel refused: ").add(normal_text_);
+        }
+        break;
+    case NormalKind::Save:
+    case NormalKind::Clear:
+        if (!normal_ok_) {
+            line.add("saving HOMBRE.KRN failed: ").add(normal_text_);
+        } else if (normal_kind_ == NormalKind::Save) {
+            line.add("saved ").dec(normal_bytes_).add(" bytes to HOMBRE.KRN");
+        } else {
+            line.add("cleared HOMBRE.KRN");
+        }
+        break;
+    case NormalKind::CheckBoot:
+        if (normal_ok_) {
+            line.add("starting the received kernel");
+        } else {
+            line.add("cannot start the received kernel: ").add(normal_text_);
+        }
+        break;
+    }
+    tick_event(line);
+}
+
+// The answer to finished work: DONE or FAILED for the kernel's last
+// SEND_DATA, for SAVE, or for BOOT. False while the session has no room.
+bool answer_normal() {
+    MsgType request = MsgType::Save;
+    u32 value = 0;
+    switch (normal_kind_) {
+    case NormalKind::CheckKernel:
+        request = MsgType::SendData;
+        value = normal_bytes_;
+        break;
+    case NormalKind::Save:
+        value = normal_bytes_;
+        break;
+    case NormalKind::Clear:
+        break;
+    case NormalKind::CheckBoot:
+        request = MsgType::Boot;
+        break;
+    }
+    u8 message[4 + devlink::kMaxText];
+    const usize bytes =
+        normal_ok_ ? devlink::encode_done(message, sizeof message, request, value)
+                   : devlink::encode_failed(message, sizeof message, request, normal_text_);
+    return session_->room() >= bytes && session_->send(message, bytes);
+}
+
+// Moves the work of devlink_poll_normal along: logs it and answers it once
+// it is done, then frees the mailbox. Work whose connection is gone still
+// finishes, unanswered, and a restart it was for does not follow.
+void pump_normal() {
+    if (__atomic_load_n(&normal_state_, __ATOMIC_ACQUIRE) != kJobDone) {
+        return;
+    }
+    if (!normal_logged_) {
+        normal_logged_ = true;
+        log_normal();
+    }
+    const bool ours = conn_ != nullptr && session_->phase() == Phase::Ready &&
+                      normal_conn_ == conn_count_;
+    if (ours && !answer_normal()) {
+        return;
+    }
+    if (ours && normal_ok_ && normal_kind_ == NormalKind::CheckBoot) {
+        arm_restart(kRestartInto);
+    }
+    __atomic_store_n(&normal_state_, kJobIdle, __ATOMIC_RELEASE);
+}
+
+// Hands a pending restart to devlink_restart_tick once its answer has left
+// this machine, or after kRestartDrainMs, whichever comes first.
+void step_restart(u64 now) {
+    if (restart_pending_ == kRestartNone ||
+        __atomic_load_n(&restart_wanted_, __ATOMIC_RELAXED) != kRestartNone) {
+        return;
+    }
+    usize pending = 0;
+    if (conn_ != nullptr) {
+        session_->pending(pending);
+    }
+    const bool drained = conn_ == nullptr || (pending == 0 && tcp_sndqueuelen(conn_) == 0);
+    if (drained || now - restart_since_ms_ >= kRestartDrainMs) {
+        __atomic_store_n(&restart_wanted_, restart_pending_, __ATOMIC_RELEASE);
+    }
+}
+
 // Sends the log a LOG request opened, as far as the session has room: a
 // loss as LOST where it happened, bytes as LOG_TEXT once a full chunk waits
 // or they have waited, and the end mark of a stream that does not follow.
@@ -1183,6 +1432,7 @@ void serve(u64 now) {
     send_log(now);
     pump_job(now);
     pump_disk(now);
+    pump_normal();
     send_pending();
     if (!announced_ && session_->phase() == Phase::Ready) {
         announce();
@@ -1263,7 +1513,93 @@ void make_transfer() {
     if (phys == 0) {
         return;
     }
+    transfer_phys_ = phys;
     __atomic_store_n(&transfer_, pages_->to_ptr(phys), __ATOMIC_RELEASE);
+}
+
+// One poll's share of a received kernel's checks: its CRC a slice at a
+// time, then that a loader would place it. True once done; error is then
+// why it was refused, or nullptr.
+bool check_kernel_slice(const char*& error) {
+    if (normal_bytes_ > kernel_slot::kElfMaxBytes) {
+        error = "the kernel does not fit HOMBRE.KRN";
+        return true;
+    }
+    const u32 left = normal_bytes_ - normal_done_;
+    const u32 take = left < kCheckSliceBytes ? left : kCheckSliceBytes;
+    normal_crc_state_ =
+        pc_partitions_detail::crc32_update(normal_crc_state_, normal_elf_ + normal_done_, take);
+    normal_done_ += take;
+    if (normal_done_ < normal_bytes_) {
+        return false;
+    }
+    normal_crc_ = normal_crc_state_ ^ 0xFFFFFFFFu;
+    ElfImage image{};
+    if (parse_elf(normal_elf_, normal_bytes_, image) != ElfError::Ok) {
+        error = kernel_slot::to_string(kernel_slot::SlotError::BadElf);
+    } else if (check_kernel_layout(image) != KernelLayoutError::Ok) {
+        error = kernel_slot::to_string(kernel_slot::SlotError::BadLayout);
+    }
+    return true;
+}
+
+// One poll's share of a save: first the checks a loader makes of the ELF,
+// its CRC among them, so a kernel no loader would start never reaches the
+// boot volume, then HOMBRE.KRN a slice at a time.
+bool save_slice(const char*& error) {
+    if (!normal_checked_) {
+        const kernel_slot::SlotError checked =
+            kernel_slot::check_elf(normal_elf_, normal_bytes_, normal_crc_);
+        if (checked != kernel_slot::SlotError::Ok) {
+            error = kernel_slot::to_string(checked);
+            return true;
+        }
+        normal_checked_ = true;
+        return false;
+    }
+    return boot_store_write_slot(normal_elf_, normal_bytes_, normal_crc_, error) !=
+           SlotWrite::More;
+}
+
+// Does the posted work of the normal mailbox, a share per poll.
+void run_normal() {
+    u32 state = __atomic_load_n(&normal_state_, __ATOMIC_ACQUIRE);
+    if (state == kJobPosted) {
+        u32 expected = kJobPosted;
+        if (!__atomic_compare_exchange_n(&normal_state_, &expected, kJobTaken, false,
+                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            return;
+        }
+        normal_done_ = 0;
+        normal_crc_state_ = 0xFFFFFFFFu;
+        normal_checked_ = false;
+        state = kJobTaken;
+    }
+    if (state != kJobTaken) {
+        return;
+    }
+    const char* error = nullptr;
+    bool finished = true;
+    switch (normal_kind_) {
+    case NormalKind::CheckKernel:
+        finished = check_kernel_slice(error);
+        break;
+    case NormalKind::Save:
+        finished = save_slice(error);
+        break;
+    case NormalKind::Clear:
+        boot_store_clear_slot(error);
+        break;
+    case NormalKind::CheckBoot:
+        error = "not ready";
+        break;
+    }
+    if (!finished) {
+        return;
+    }
+    normal_ok_ = error == nullptr;
+    copy_text(normal_text_, error != nullptr ? error : "");
+    __atomic_store_n(&normal_state_, kJobDone, __ATOMIC_RELEASE);
 }
 
 // Makes this machine's key once the generator is seeded.
@@ -1373,7 +1709,9 @@ void devlink_tick(u64 now_us) {
     } else {
         pump_job(now_ms_);
         pump_disk(now_ms_);
+        pump_normal();
     }
+    step_restart(now_ms_);
     publish();
 }
 
@@ -1382,6 +1720,7 @@ void devlink_poll_normal(settings::Text& stored_text) {
         return;
     }
     step_crc();
+    run_normal();
     if (!net_stack_enter(nullptr)) {
         return;
     }
@@ -1515,6 +1854,19 @@ void devlink_output(const u8* data, u32 bytes) {
     const u64 saved = output_lock_.lock(this_cpu().cpu_id);
     output_.put(data, bytes);
     output_lock_.unlock(saved);
+}
+
+void devlink_restart_tick() {
+    const u32 wanted = __atomic_load_n(&restart_wanted_, __ATOMIC_ACQUIRE);
+    if (wanted == kRestartNone) {
+        return;
+    }
+    __atomic_store_n(&restart_wanted_, kRestartNone, __ATOMIC_RELAXED);
+    if (wanted == kRestartWarm) {
+        serial::write_line_from_interrupt("devlink: restart");
+        warm_boot_restart(&machine_reset_now);
+    }
+    machine_reset_now();
 }
 
 bool devlink_job_posted() { return __atomic_exchange_n(&wake_wanted_, false, __ATOMIC_ACQ_REL); }

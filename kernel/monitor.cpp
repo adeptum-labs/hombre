@@ -964,6 +964,10 @@ bool monitor_window_open() {
     return __atomic_load_n(&open, __ATOMIC_RELAXED);
 }
 
+void machine_reset_now() {
+    reset_machine();
+}
+
 bool monitor_reserve_task(u32 slot) {
     return cpu_meter.reserve(slot);
 }

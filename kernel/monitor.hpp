@@ -138,6 +138,11 @@ bool monitor_chipset_figures_wanted();
 // Whether the monitor's window is open and covers the screen.
 bool monitor_window_open();
 
+// The monitor's machine reset, for the dev link and for a warm restart that
+// has to give up. Called from the boot CPU's timer interrupt, as the
+// monitor calls it.
+[[noreturn]] void machine_reset_now();
+
 // The theme the monitor opens with, until the user picks another.
 void monitor_set_theme(chrome::Theme theme);
 

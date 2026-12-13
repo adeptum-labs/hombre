@@ -757,6 +757,128 @@ class DiskTest(ScriptedTest):
         self.assertEqual(raised.exception.code, devlink.EXIT_BUSY)
 
 
+class KernelTest(ScriptedTest):
+    def setUp(self):
+        self.saved_retry = devlink.RETRY_SECONDS
+        devlink.RETRY_SECONDS = 0.0
+        self.addCleanup(self.restore_retry)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def restore_retry(self):
+        devlink.RETRY_SECONDS = self.saved_retry
+
+    def kernel(self, size=40000):
+        return (b"\x7fELF" + bytes(range(256)) * (size // 256 + 1))[:size]
+
+    def hombre_taking_kernels(self, checked, saved):
+        """A Hombre that takes a kernel, answers its checks and its SAVE as given."""
+        received = []
+        size = []
+
+        def answer(plain):
+            if plain[0] == devlink.SEND_BEGIN:
+                kind, bytes_, path_len = struct.unpack("<BIH", plain[1:8])
+                self.assertEqual((kind, path_len, len(plain)), (1, 0, 8))
+                size.append(bytes_)
+                return [done(devlink.SEND_BEGIN, 0)]
+            if plain[0] == devlink.SEND_DATA:
+                received.append(len(plain) - 1)
+                return [checked(size[0])] if sum(received) == size[0] else []
+            if plain[0] == devlink.SAVE:
+                return [saved(plain[1], size[0] if size else 0)]
+            return []
+        return answer, received
+
+    def test_install_sends_the_kernel_then_saves_it(self):
+        data = self.kernel()
+        answer, received = self.hombre_taking_kernels(
+            lambda n: done(devlink.SEND_DATA, n), lambda what, n: done(devlink.SAVE, n))
+        link, hombre = self.connect(answer)
+        devlink.send_kernel(link, data, 5)
+        self.assertEqual(devlink.save_slot(link, 1, 5), len(data))
+        self.assertEqual(sum(received), len(data))
+        self.assertEqual([m[0] for m in hombre.received],
+                         [devlink.SEND_BEGIN] + [devlink.SEND_DATA] * 3 + [devlink.SAVE])
+        self.assertEqual(hombre.received[-1], bytes([devlink.SAVE, 1]))
+
+    def test_a_refused_kernel_is_not_saved(self):
+        answer, _ = self.hombre_taking_kernels(
+            lambda n: failed(devlink.SEND_DATA, b"not a kernel ELF"),
+            lambda what, n: done(devlink.SAVE, n))
+        link, hombre = self.connect(answer)
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.send_kernel(link, self.kernel(), 5)
+        self.assertEqual(str(raised.exception), "Hombre refused the kernel: not a kernel ELF.")
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+        self.assertNotIn(devlink.SAVE, [m[0] for m in hombre.received])
+
+    def test_a_failed_save_says_why(self):
+        def answer(plain):
+            return [failed(devlink.SAVE, b"no room on the stick for HOMBRE.KRN (12.5 MiB)")]
+
+        link, _ = self.connect(answer)
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.save_slot(link, 0, 5)
+        self.assertEqual(str(raised.exception), "no room on the stick for HOMBRE.KRN (12.5 MiB)")
+
+    def test_save_waits_while_hombre_is_not_ready(self):
+        asked = []
+
+        def answer(plain):
+            asked.append(plain)
+            if len(asked) < 3:
+                return [failed(devlink.SAVE, b"not ready")]
+            return [done(devlink.SAVE, 5199800)]
+
+        link, _ = self.connect(answer)
+        self.assertEqual(devlink.save_slot(link, 0, 5), 5199800)
+        self.assertEqual(asked, [bytes([devlink.SAVE, 0])] * 3)
+
+    def test_clearing_and_rebooting_name_what_they_ask(self):
+        def answer(plain):
+            if plain[0] == devlink.SAVE:
+                return [done(devlink.SAVE, 0)]
+            return [done(devlink.REBOOT, 0)]
+
+        link, hombre = self.connect(answer)
+        self.assertEqual(devlink.save_slot(link, 2, 5), 0)
+        devlink.reboot(link, False, 5)
+        devlink.reboot(link, True, 5)
+        self.assertEqual(hombre.received, [bytes([devlink.SAVE, 2]),
+                                           bytes([devlink.REBOOT, 0]),
+                                           bytes([devlink.REBOOT, 1])])
+
+    def test_a_busy_hombre_refuses_the_reboot(self):
+        link, _ = self.connect(lambda plain: [failed(devlink.REBOOT, b"busy")])
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.reboot(link, True, 5)
+        self.assertEqual(str(raised.exception), "busy")
+
+    def test_kernels_are_checked_before_sending(self):
+        not_elf = self.folder / "kernel.bin"
+        not_elf.write_bytes(b"MZ" + bytes(100))
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.kernel_image(str(not_elf))
+        self.assertIn("is not an ELF file", str(raised.exception))
+        big = self.folder / "big.elf"
+        with open(big, "wb") as f:
+            f.write(b"\x7fELF")
+            f.truncate(devlink.MAX_TRANSFER + 1)
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.kernel_image(str(big))
+        self.assertIn("a kernel is at most", str(raised.exception))
+        with self.assertRaises(devlink.ToolError):
+            devlink.kernel_image(str(self.folder / "missing.elf"))
+        # A bad file fails before any connection is tried.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = devlink.main(["--config", str(self.folder / "cfg"), "install", str(not_elf)])
+        self.assertEqual(rc, devlink.EXIT_FAILED)
+        self.assertFalse((self.folder / "cfg").exists())
+
+
 class LogTest(ScriptedTest):
     def test_log_shows_the_ring_and_ends_at_the_end_mark(self):
         def answer(plain):
