@@ -50,9 +50,15 @@
 // disk: Tile.png, a 16 by 16 pixel picture with an alpha channel, Photo.jpg,
 // True.ilbm, a 24 plane picture of true colour, and the two WBPattern prefs
 // files that name them for the root window and the drawers.
+//
+// With --png-icons, the icons the PNG icon boot check mounts: Disk.info, a
+// dual 32 by 24 PNG drawer icon, wbpng.info, a dual PNG tool icon, and
+// Hello.info, a single PNG icon without an icOn chunk.
 
 #include "ofs_writer.hpp"
+#include "../common/libs/icon/icon_png.hpp"
 #include "../tests/image_fixtures.hpp"
+#include "../tests/png_icon_fixtures.hpp"
 #include "../tests/png_writer.hpp"
 
 #include <cstdio>
@@ -62,6 +68,7 @@
 #include <vector>
 
 using namespace hombre;
+using namespace hombre::png_icon_fixtures;
 
 namespace {
 
@@ -310,6 +317,22 @@ std::vector<u8> backdrop_prefs(const std::string& root, const std::string& drawe
     return file;
 }
 
+// A width by height picture of one colour, its four 8 by 8 corners clear.
+std::vector<u8> icon_picture(u32 width, u32 height, u32 colour) {
+    std::vector<u8> rgba(static_cast<usize>(width) * height * 4);
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            u8* pixel = rgba.data() + (static_cast<usize>(y) * width + x) * 4;
+            const bool corner = (x < 8 || x + 8 >= width) && (y < 8 || y + 8 >= height);
+            pixel[0] = static_cast<u8>(colour >> 16);
+            pixel[1] = static_cast<u8>(colour >> 8);
+            pixel[2] = static_cast<u8>(colour);
+            pixel[3] = corner ? 0 : 255;
+        }
+    }
+    return rgba;
+}
+
 void write_file(const std::string& path, const std::vector<u8>& data) {
     std::FILE* out = std::fopen(path.c_str(), "wb");
     if (out == nullptr) {
@@ -330,14 +353,41 @@ int main(int argc, char** argv) {
     const bool large = argc == 3 && std::string(argv[1]) == "--large";
     const bool images = argc == 3 && std::string(argv[1]) == "--image-datatypes";
     const bool backdrops = argc == 3 && std::string(argv[1]) == "--backdrops";
-    if (argc != 2 && !large && !images && !backdrops) {
+    const bool png_icons = argc == 3 && std::string(argv[1]) == "--png-icons";
+    if (argc != 2 && !large && !images && !backdrops && !png_icons) {
         std::fprintf(stderr,
                      "usage: mkpicdisk [--large|--image-datatypes] <out.adf>\n"
-                     "       mkpicdisk --backdrops <dir>\n");
+                     "       mkpicdisk --backdrops <dir>\n"
+                     "       mkpicdisk --png-icons <dir>\n");
         return 2;
     }
     const char* path = argv[argc - 1];
     try {
+        if (png_icons) {
+            std::string dir = path;
+            if (dir.empty() || dir.back() != '/') {
+                dir += '/';
+            }
+            IconChunk disk_icon;
+            disk_icon.num(hombre::icon_png::attr::Type, 1)
+                .num(hombre::icon_png::attr::DrawerX, 40)
+                .num(hombre::icon_png::attr::DrawerY, 40)
+                .num(hombre::icon_png::attr::DrawerWidth, 320)
+                .num(hombre::icon_png::attr::DrawerHeight, 150);
+            write_file(dir + "Disk.info",
+                       png_icon(32, 24, icon_picture(32, 24, 0xFFFFFF),
+                                icon_picture(32, 24, 0x000000), &disk_icon));
+            IconChunk tool_icon;
+            tool_icon.num(hombre::icon_png::attr::Type, 3)
+                .num(hombre::icon_png::attr::StackSize, 8192)
+                .text(hombre::icon_png::attr::ToolType, "DONOTWAIT");
+            write_file(dir + "wbpng.info",
+                       png_icon(32, 24, icon_picture(32, 24, 0xFF00FF),
+                                icon_picture(32, 24, 0x00FFFF), &tool_icon));
+            write_file(dir + "Hello.info",
+                       png_icon(32, 24, icon_picture(32, 24, 0xFFFF00), {}, nullptr));
+            return 0;
+        }
         if (backdrops) {
             std::string dir = path;
             if (dir.empty() || dir.back() != '/') {

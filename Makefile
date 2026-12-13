@@ -43,6 +43,10 @@ IMAGETYPES_DISK := $(BUILD)/imagedatatypes-disk.adf
 # The files and the hard disk of the backdrop boot check.
 BACKDROP_DIR  := $(BUILD)/backdrops
 BACKDROPS_HDF := $(BUILD)/backdrops.hdf
+# The icons and the hard disk of the PNG icon boot check.
+PNGICONS_DIR := $(BUILD)/pngicons
+PNGICONS_HDF := $(BUILD)/pngicons.hdf
+PNGICONS_PPM := $(abspath $(BUILD))/pngicons.ppm
 # A hard disk image whose one partition, DH0:, holds the test disk's volume.
 TEST_HDF  := $(BUILD)/test.hdf
 # The same partition inside a GPT of a disk with 4096 byte sectors.
@@ -281,7 +285,7 @@ FAULT_TESTS := 1 2 3 4 5
         check-warm \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bsdsocket check-vram check-workbench \
         check-wbpattern \
-        check-backdrops check-multiview check-datatypes check-image-datatypes check-save24 \
+        check-backdrops check-pngicons check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug \
         test check-devlink-tool check-devlink \
@@ -1573,6 +1577,23 @@ check-wbpattern:
 	@echo "set DISK=<Workbench disk> and DISK1=<Extras disk>" >&2; exit 1
 endif
 
+# Boots a hard disk with the PNG icons mkpicdisk writes: the volume's
+# Disk.info, Hello.info and the WBStartup tool wbpng with its own dual PNG
+# icon. The Workbench must draw the volume icon with alpha; the screen is
+# dumped and must hold the icon's white in its middle and the backdrop in its
+# clear corner.
+PNGICONS_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
+check-pngicons: image $(PNGICONS_HDF)
+	rm -f $(PNGICONS_PPM)
+	$(BOOT_CHECK) --no-startup --no-disk --hdf $(PNGICONS_HDF) \
+	    --keys "l o a d w b ret" \
+	    --mouse-after "workbench: root window drawn" \
+	    --mouse "$(PNGICONS_WAIT);screendump $(PNGICONS_PPM)" \
+	    --absent "unimplemented LVO" --absent "panic:" \
+	    "workbench: started" "workbench: started wbpng" \
+	    "workbench: root window drawn"
+	python3 -I tools/ppm_colours.py $(PNGICONS_PPM) FFFFFF@1158,86 AAAAAA@1128,64
+
 # Boots a hard disk made from the Workbench 3.1 disk in DISK with the
 # pictures mkpicdisk writes in Pics: Tile.png, a 16 by 16 pixel picture
 # with an alpha channel, Photo.jpg and True.ilbm, a 24 plane picture of
@@ -2122,6 +2143,7 @@ $(MKDISK): tools/mkdisk.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOB
 MKPICDISK := $(BUILD)/tools/mkpicdisk
 
 $(MKPICDISK): tools/mkpicdisk.cpp tests/image_fixtures.hpp tests/png_writer.hpp \
+        tests/png_icon_fixtures.hpp \
         $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
@@ -2152,6 +2174,17 @@ $(BACKDROPS_HDF): $(MKHDF) $(ADFTOOL) $(DISK) $(MKPICDISK)
 	         --add DH0:Pics/WBPattern.prefs=$(BACKDROP_DIR)/WBPattern.prefs \
 	         --add DH0:Pics/Pictures.prefs=$(BACKDROP_DIR)/Pictures.prefs \
 	         $$envarc $@ "$(DISK)"
+
+# The PNG icon boot check's hard disk: the test disk's own files and the
+# icons mkpicdisk writes, with the startup tool wbpng.
+$(PNGICONS_HDF): $(MKHDF) $(MKPICDISK) $(TEST_DISK) $(BUILD)/m68k/wbtest.hunk
+	@mkdir -p $(PNGICONS_DIR)
+	$(MKPICDISK) --png-icons $(PNGICONS_DIR)
+	$(MKHDF) --add DH0:Disk.info=$(PNGICONS_DIR)/Disk.info \
+	         --add DH0:Hello.info=$(PNGICONS_DIR)/Hello.info \
+	         --add DH0:WBStartup/wbpng=$(BUILD)/m68k/wbtest.hunk \
+	         --add DH0:WBStartup/wbpng.info=$(PNGICONS_DIR)/wbpng.info \
+	         $@ $(TEST_DISK)
 
 ELF2HUNK := $(BUILD)/tools/elf2hunk
 

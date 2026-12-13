@@ -21,11 +21,12 @@
 # Contact: info@adeptum.se
 """Reports whether every colour given occurs in a binary PPM picture.
 
-usage: ppm_colours.py FILE RRGGBB [RRGGBB ...]
+usage: ppm_colours.py FILE RRGGBB[@X,Y] [RRGGBB[@X,Y] ...]
 
 Reads a P6 PPM with maxval 255, skipping comment lines in its header, and
 exits 0 when every RRGGBB occurs in at least one pixel. Otherwise prints
-the missing colours and exits 1.
+the missing colours and exits 1. A colour with @X,Y must be the one of
+that pixel.
 """
 
 import sys
@@ -62,10 +63,19 @@ def read_header(data):
 
 
 def pixels_of(path):
-    """Returns the RGB bytes of a binary PPM's raster."""
+    """Returns the width and the RGB bytes of a binary PPM's raster."""
     data = Path(path).read_bytes()
     width, height, raster = read_header(data)
-    return data[raster:raster + width * height * 3]
+    return width, data[raster:raster + width * height * 3]
+
+
+def colour_at(width, pixels, place):
+    """Returns the colour of the pixel at "X,Y", empty outside the picture."""
+    x, y = (int(part) for part in place.split(","))
+    if x < 0 or y < 0 or x >= width:
+        return b""
+    at = (y * width + x) * 3
+    return pixels[at:at + 3]
 
 
 def main():
@@ -73,8 +83,15 @@ def main():
         print("usage: ppm_colours.py FILE RRGGBB [RRGGBB ...]", file=sys.stderr)
         return 2
     try:
-        pixels = pixels_of(sys.argv[1])
-        wanted = [bytes.fromhex(text) for text in sys.argv[2:]]
+        width, pixels = pixels_of(sys.argv[1])
+        wanted = []
+        wrong = []
+        for text in sys.argv[2:]:
+            colour, _, place = text.partition("@")
+            if not place:
+                wanted.append(bytes.fromhex(colour))
+            elif colour_at(width, pixels, place) != bytes.fromhex(colour):
+                wrong.append(text)
     except (OSError, ValueError) as error:
         print(f"ppm_colours: {error}", file=sys.stderr)
         return 2
@@ -85,9 +102,11 @@ def main():
             missing.discard(pixel)
             if not missing:
                 break
-    if missing:
-        for colour in sorted(missing):
-            print(f"{colour.hex().upper()} not found", file=sys.stderr)
+    for colour in sorted(missing):
+        print(f"{colour.hex().upper()} not found", file=sys.stderr)
+    for text in wrong:
+        print(f"{text} not found", file=sys.stderr)
+    if missing or wrong:
         return 1
     return 0
 
