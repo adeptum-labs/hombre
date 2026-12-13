@@ -969,6 +969,10 @@ void detect_format() {
     CHECK(detect_disk_format(dms, sizeof(dms)) == DiskFormat::Dms);
     CHECK(detect_disk_format(dms, 4) == DiskFormat::Dms);
     CHECK(detect_disk_format(dms, 3) == DiskFormat::Unknown);
+    const u8 adz[] = {0x1F, 0x8B, 0x08, 0, 0, 0, 0, 0};
+    CHECK(detect_disk_format(adz, sizeof(adz)) == DiskFormat::Adz);
+    CHECK(detect_disk_format(adz, 3) == DiskFormat::Adz);
+    CHECK(detect_disk_format(adz, 2) == DiskFormat::Unknown);
     std::vector<u8> dd(901120, 0);
     CHECK(detect_disk_format(dd.data(), dd.size()) == DiskFormat::Adf);
     std::vector<u8> hd(1802240, 0);
@@ -984,6 +988,11 @@ void detect_format() {
     sized[2] = 'S';
     sized[3] = '!';
     CHECK(detect_disk_format(sized.data(), sized.size()) == DiskFormat::Dms);
+    // The same for a gzip stream that happens to have a disk's size.
+    sized[0] = 0x1F;
+    sized[1] = 0x8B;
+    sized[2] = 0x08;
+    CHECK(detect_disk_format(sized.data(), sized.size()) == DiskFormat::Adz);
 }
 
 void error_names() {

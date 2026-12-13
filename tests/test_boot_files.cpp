@@ -35,9 +35,12 @@ void spots_disk_images() {
     CHECK(boot_files::has_disk_suffix(u"disk.adf"));
     CHECK(boot_files::has_disk_suffix(u"DISK.ADF"));
     CHECK(boot_files::has_disk_suffix(u"Disk.DmS"));
+    CHECK(boot_files::has_disk_suffix(u"disk.adz"));
+    CHECK(boot_files::has_disk_suffix(u"DISK.ADZ"));
     CHECK(boot_files::has_disk_suffix(u".adf"));
     CHECK(!boot_files::has_disk_suffix(u"disk.adf.bak"));
     CHECK(!boot_files::has_disk_suffix(u"disk.ad"));
+    CHECK(!boot_files::has_disk_suffix(u"disk.adzz"));
     CHECK(!boot_files::has_disk_suffix(u"adf"));
     CHECK(!boot_files::has_disk_suffix(u"disk.txt"));
     CHECK(!boot_files::has_disk_suffix(u""));

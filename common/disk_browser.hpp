@@ -72,7 +72,7 @@ inline bool has_disk_suffix(const char* name) {
         return false;
     }
     const char* suffix = name + length - 3;
-    return same_name(suffix, "adf") || same_name(suffix, "dms");
+    return same_name(suffix, "adf") || same_name(suffix, "adz") || same_name(suffix, "dms");
 }
 
 inline void copy_name(char (&out)[sizeof(MonitorEntry::name)], const char* name) {
@@ -196,7 +196,7 @@ inline void add_fat_name(FatListContext& context, const char16_t* name, const Fa
 }
 
 // A directory goes to the listing as it is; a file only when it is a disk
-// image the monitor can insert: an ADF or DMS of one byte to four MiB.
+// image the monitor can insert: an ADF, ADZ or DMS of one byte to four MiB.
 inline void list_fat_entry(void* ctx, const char16_t* name, const Fat32File& file) {
     FatListContext& context = *static_cast<FatListContext*>(ctx);
     if ((file.attributes & 0x10) == 0 &&
@@ -425,7 +425,7 @@ inline const BootFile* disk_browser_find_boot_file(const BootFile* files, u32 co
 }
 
 // Lists the directory path in volume: its directories and the files whose
-// name ends in .adf or .dms, directories first and otherwise by name
+// name ends in .adf, .adz or .dms, directories first and otherwise by name
 // without regard to case.
 inline void disk_browser_list_directory(const AdfVolume& volume, const char* path,
                                         MonitorListing& listing) {

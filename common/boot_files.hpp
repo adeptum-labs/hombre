@@ -44,7 +44,7 @@ inline const char* to_string(Verdict verdict) {
     case Verdict::Accepted:
         return "accepted";
     case Verdict::NotDiskImage:
-        return "not an ADF or DMS";
+        return "not an ADF, ADZ or DMS";
     case Verdict::Empty:
         return "empty file";
     case Verdict::TooLarge:
@@ -75,8 +75,8 @@ inline char16_t upper_ascii(char16_t c) {
     return c >= u'a' && c <= u'z' ? static_cast<char16_t>(c - u'a' + u'A') : c;
 }
 
-// "disk.ADF" and "Disk.dms" are disk images; the extension decides, as it
-// does in the monitor's browser.
+// "disk.ADF", "Disk.adz" and "Disk.dms" are disk images; the extension
+// decides, as it does in the monitor's browser.
 inline bool has_disk_suffix(const char16_t* name) {
     const u32 n = length(name);
     if (n < 4 || name[n - 4] != u'.') {
@@ -86,6 +86,7 @@ inline bool has_disk_suffix(const char16_t* name) {
     const char16_t b = upper_ascii(name[n - 2]);
     const char16_t c = upper_ascii(name[n - 1]);
     return (a == u'A' && b == u'D' && c == u'F') ||
+           (a == u'A' && b == u'D' && c == u'Z') ||
            (a == u'D' && b == u'M' && c == u'S');
 }
 

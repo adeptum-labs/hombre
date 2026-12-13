@@ -112,12 +112,14 @@ Status probe(const u8* file, usize bytes, const Allocator& host, Info& out);
 Status decode(const u8* file, usize bytes, const Allocator& host, const Allocator& work,
               u8* pixels, usize pixel_bytes, const Progress& progress);
 
-// Decompresses a whole zlib stream into out. Ok only when the stream's
-// output is exactly out_bytes long and ends there; a stream that yields
-// more output is Corrupt, one that yields less, or ends inside its
-// checksum, is Truncated. The decoder object comes from host; zlib needs
-// no work buffer of its own.
+// Decompresses a whole zlib or gzip stream into out. Ok only when the
+// stream's output is exactly out_bytes long and ends there; a stream that
+// yields more output is Corrupt, one that yields less, or ends inside its
+// checksum, is Truncated. The decoder object comes from host; neither
+// format needs a work buffer of its own.
 Status inflate_zlib(const u8* in, usize in_bytes, const Allocator& host,
+                    const Allocator& work, u8* out, usize out_bytes);
+Status inflate_gzip(const u8* in, usize in_bytes, const Allocator& host,
                     const Allocator& work, u8* out, usize out_bytes);
 
 }

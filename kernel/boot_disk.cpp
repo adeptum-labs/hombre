@@ -48,6 +48,7 @@
 #include "../common/disk_browser.hpp"
 #include "../common/disk_unit.hpp"
 #include "../common/dms.hpp"
+#include "../common/image/decode.hpp"
 #include "../common/libs/dos/dos.hpp"
 #include "../common/libs/exec/exec.hpp"
 #include "../common/monitor_prefs.hpp"
@@ -243,6 +244,114 @@ bool unpack_dms(PhysAllocator& phys_pages, const Image& drive, const char* prefi
     return true;
 }
 
+u32 read_le32(const u8* data) {
+    return u32{data[0]} | u32{data[1]} << 8 | u32{data[2]} << 16 | u32{data[3]} << 24;
+}
+
+// The size an ADZ's gzip trailer gives, little-endian. A drive image is
+// zero-padded to a whole sector, so the trailer can lie up to 511 bytes
+// before the end of what read_drive read.
+bool adz_image_bytes(const u8* data, usize bytes, u32& out) {
+    constexpr u32 kDdBytes = 901120;
+    constexpr u32 kHdBytes = 1802240;
+    constexpr usize kMaxPadding = kVirtioBlkSectorSize - 1;
+    if (bytes < 4) {
+        return false;
+    }
+    const usize first = bytes > kMaxPadding + 4 ? bytes - kMaxPadding - 4 : 0;
+    for (usize at = bytes - 4;; --at) {
+        bool tail_zero = true;
+        for (usize i = at + 4; i < bytes && tail_zero; ++i) {
+            tail_zero = data[i] == 0;
+        }
+        const u32 size = read_le32(data + at);
+        if (tail_zero && (size == kDdBytes || size == kHdBytes)) {
+            out = size;
+            return true;
+        }
+        if (at == first) {
+            return false;
+        }
+    }
+}
+
+// The pages an image decode takes for its decoder object, given back by the
+// release of the allocation that took them.
+struct AdzDecoderPages {
+    struct Block {
+        u64 phys;
+        u64 pages;
+    };
+    PhysAllocator* phys_pages;
+    u32 count;
+    Block blocks[4];
+};
+
+void* adz_decoder_alloc(void* ctx, usize bytes) {
+    AdzDecoderPages& decoder = *static_cast<AdzDecoderPages*>(ctx);
+    if (decoder.count == sizeof decoder.blocks / sizeof decoder.blocks[0]) {
+        return nullptr;
+    }
+    const u64 pages = pages_for(bytes);
+    const u64 phys = decoder.phys_pages->alloc_pages(pages);
+    if (phys == 0) {
+        return nullptr;
+    }
+    decoder.blocks[decoder.count++] = AdzDecoderPages::Block{phys, pages};
+    return decoder.phys_pages->to_ptr(phys);
+}
+
+void adz_decoder_release(void* ctx, void* block, usize) {
+    AdzDecoderPages& decoder = *static_cast<AdzDecoderPages*>(ctx);
+    for (u32 i = 0; i < decoder.count; ++i) {
+        if (decoder.phys_pages->to_ptr(decoder.blocks[i].phys) == block) {
+            decoder.phys_pages->free_pages(decoder.blocks[i].phys, decoder.blocks[i].pages);
+            decoder.blocks[i] = decoder.blocks[--decoder.count];
+            return;
+        }
+    }
+}
+
+void free_adz_decoder_pages(AdzDecoderPages& decoder) {
+    for (u32 i = 0; i < decoder.count; ++i) {
+        decoder.phys_pages->free_pages(decoder.blocks[i].phys, decoder.blocks[i].pages);
+    }
+    decoder.count = 0;
+}
+
+// Unpacks the ADZ archive in `drive` into fresh pages. Logs one line and
+// returns false on failure, giving back any pages it took. The archive's
+// pages stay the caller's to free.
+bool unpack_adz(PhysAllocator& phys_pages, const Image& drive, const char* prefix,
+                Image& image) {
+    u32 image_bytes = 0;
+    serial::write(prefix);
+    if (!adz_image_bytes(drive.data, drive.bytes, image_bytes)) {
+        serial::write("disk: bad image size\n");
+        return false;
+    }
+    const u64 out_pages = pages_for(image_bytes);
+    const u64 out_phys = phys_pages.alloc_pages(out_pages);
+    if (out_phys == 0) {
+        serial::write("disk: no memory\n");
+        return false;
+    }
+    AdzDecoderPages decoder{&phys_pages, 0, {}};
+    const image::Allocator allocator{&decoder, adz_decoder_alloc, adz_decoder_release};
+    u8* out = phys_pages.to_ptr(out_phys);
+    const image::Status status = image::inflate_gzip(drive.data, drive.bytes, allocator,
+                                                     allocator, out, image_bytes);
+    free_adz_decoder_pages(decoder);
+    if (status != image::Status::Ok) {
+        serial::write("disk: ADZ unpack failed\n");
+        phys_pages.free_pages(out_phys, out_pages);
+        return false;
+    }
+    serial::write("disk: ADZ\n");
+    image = Image{out, image_bytes, out_phys, out_pages};
+    return true;
+}
+
 // Names come off the disk, so they go through the printable filter.
 void write_name(const char* name, usize max) {
     char text[40];
@@ -341,8 +450,8 @@ void print_startup_sequence(const AdfVolume& volume) {
     }
 }
 
-// Reads the drive's disk and unpacks it when it is a DMS archive. Logs,
-// after the prefix, and returns false when a step fails.
+// Reads the drive's disk and unpacks it when it is a DMS or ADZ archive.
+// Logs, after the prefix, and returns false when a step fails.
 bool load_disk(PhysAllocator& phys_pages, MmioMapper& mmio, VirtioBlk& device,
                PciAddress address, const char* prefix, Image& image) {
     if (!open_drive(phys_pages, mmio, device, address, prefix)) {
@@ -355,6 +464,11 @@ bool load_disk(PhysAllocator& phys_pages, MmioMapper& mmio, VirtioBlk& device,
     switch (detect_disk_format(drive.data, drive.bytes)) {
     case DiskFormat::Dms: {
         const bool ok = unpack_dms(phys_pages, drive, prefix, image);
+        free_image(phys_pages, drive);
+        return ok;
+    }
+    case DiskFormat::Adz: {
+        const bool ok = unpack_adz(phys_pages, drive, prefix, image);
         free_image(phys_pages, drive);
         return ok;
     }
@@ -549,8 +663,9 @@ bool dos_replaces(Dos* dos, u32 n, const AdfVolume* volume, bool not_dos = false
 //
 // The host can put another disk in a floppy drive under a running system. A
 // drive's medium is told by a few of its sectors: the start, where a DMS
-// archive has its header and an ADF its boot block, and the root block of
-// an ADF, where its name and dates are.
+// archive has its header, an ADZ its gzip header and an ADF its boot block,
+// the root block of an ADF, where its name and dates are, and the last
+// sectors, where an ADZ's gzip trailer tells one archive from another.
 
 struct FloppyWatch {
     bool active;
@@ -564,20 +679,36 @@ u64 watch_next_us = 0;
 constexpr u64 media_poll_us = 1000000;
 constexpr u64 media_signature_sectors[] = {0, 1, 2, 880, 881};
 
+bool hash_sector(VirtioBlk& device, u64 sector, u64& hash) {
+    if (sector >= device.sector_count()) {
+        return true;
+    }
+    if (!device.read(sector, 1, watch_scratch)) {
+        return false;
+    }
+    const u8* data = watch_pages->to_ptr(watch_scratch);
+    for (u32 i = 0; i < kVirtioBlkSectorSize; ++i) {
+        hash = (hash ^ data[i]) * 0x100000001B3ull;
+    }
+    return true;
+}
+
 // A hash of the drive's signature sectors and its size. False when a read
 // fails.
 bool floppy_signature(VirtioBlk& device, u64& out) {
     u64 hash = 0xCBF29CE484222325ull ^ device.sector_count();
     for (const u64 sector : media_signature_sectors) {
-        if (sector >= device.sector_count()) {
-            continue;
-        }
-        if (!device.read(sector, 1, watch_scratch)) {
+        if (!hash_sector(device, sector, hash)) {
             return false;
         }
-        const u8* data = watch_pages->to_ptr(watch_scratch);
-        for (u32 i = 0; i < kVirtioBlkSectorSize; ++i) {
-            hash = (hash ^ data[i]) * 0x100000001B3ull;
+    }
+    // An ADZ has nothing at sectors 880 and 881 when its stream ends before
+    // them. Its gzip trailer, whose checksum tells two archives apart, lies
+    // within the last two sectors: the padding before a sector boundary is
+    // at most 511 bytes.
+    for (u64 back = 1; back <= 2 && back <= device.sector_count(); ++back) {
+        if (!hash_sector(device, device.sector_count() - back, hash)) {
+            return false;
         }
     }
     out = hash;
@@ -622,6 +753,10 @@ void floppy_reload(Dos* dos, u32 n) {
         switch (detect_disk_format(drive.data, drive.bytes)) {
         case DiskFormat::Dms:
             loaded = unpack_dms(*watch_pages, drive, prefix, image);
+            free_image(*watch_pages, drive);
+            break;
+        case DiskFormat::Adz:
+            loaded = unpack_adz(*watch_pages, drive, prefix, image);
             free_image(*watch_pages, drive);
             break;
         case DiskFormat::Adf:
@@ -907,7 +1042,7 @@ bool insert_boot_file_now(u32 drive, const BootFile& file);
 const char* published_status_text();
 
 // Puts in each drive the boot file a warm restart named for it, the way the
-// monitor's insert does, so a DMS archive is unpacked as it is there. Marks
+// monitor's insert does, so an archive is unpacked as it is there. Marks
 // the drives that got their disk. A name outside the list is left out: the
 // field comes from memory the previous kernel wrote.
 void fill_drives_for_restart(const BootInfo& info, bool (&filled)[kFloppyDrives]) {
@@ -1674,7 +1809,8 @@ void start_insert(const MonitorRequest& request) {
 enum class PutResult : u8 {
     Inserted,
     DmsFailed,      // a DMS archive that did not unpack
-    UnknownFormat,  // neither DMS nor a floppy's size
+    AdzFailed,      // an ADZ archive that did not unpack
+    UnknownFormat,  // neither DMS, ADZ nor a floppy's size
     Rejected,       // no floppy disk, or one that cannot be read
     NotBootable,    // the sad disk would not boot it
     ReplaceFailed,  // dos's DOS list locks could not be had
@@ -1687,10 +1823,11 @@ struct PutOutcome {
     char text[sizeof published_status];
 };
 
-// Puts the image, whose pages it takes over, in the drive: unpacks a DMS
-// archive, refuses an image that is no floppy disk and gives dos the disk.
-// `classify` looks at the disk without dos too; `must_boot` also refuses a
-// disk the sad disk would not boot. Publishes the outcome for the monitor.
+// Puts the image, whose pages it takes over, in the drive: unpacks a DMS or
+// ADZ archive, refuses an image that is no floppy disk and gives dos the
+// disk. `classify` looks at the disk without dos too; `must_boot` also
+// refuses a disk the sad disk would not boot. Publishes the outcome for the
+// monitor.
 PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, i32 source, bool classify,
                         bool must_boot) {
     PutOutcome outcome{PutResult::Inserted, FsError::Ok, {}};
@@ -1702,6 +1839,18 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, i32 source, bool class
         if (!ok) {
             publish_status("insert: DMS unpack failed", false);
             outcome.result = PutResult::DmsFailed;
+            return outcome;
+        }
+        image = unpacked;
+        break;
+    }
+    case DiskFormat::Adz: {
+        Image unpacked;
+        const bool ok = unpack_adz(*disk_allocator, image, "monitor: ", unpacked);
+        free_image(*disk_allocator, image);
+        if (!ok) {
+            publish_status("insert: ADZ unpack failed", false);
+            outcome.result = PutResult::AdzFailed;
             return outcome;
         }
         image = unpacked;
@@ -1858,6 +2007,8 @@ const char* link_refusal(const PutOutcome& outcome, char (&text)[devlink::kMaxTe
         return outcome.text;
     case PutResult::DmsFailed:
         return "not a disk image: DMS unpack failed";
+    case PutResult::AdzFailed:
+        return "not a disk image: ADZ unpack failed";
     case PutResult::UnknownFormat:
         return "not a disk image";
     case PutResult::Rejected:

@@ -38,13 +38,16 @@ namespace hombre {
 // block source keeps each block it still holds at the same time in its own
 // buffer. Nothing is allocated and nothing is kept between calls.
 
-enum class DiskFormat : u32 { Unknown, Dms, Adf };
+enum class DiskFormat : u32 { Unknown, Dms, Adz, Adf };
 
-// "DMS!" at the start is an archive; 901120 (DD) or 1802240 (HD) bytes is a
-// raw image.
+// "DMS!" at the start is a DMS archive, 1f 8b 08 the gzip header of an ADZ
+// one; 901120 (DD) or 1802240 (HD) bytes is a raw image.
 inline DiskFormat detect_disk_format(const u8* data, usize bytes) {
     if (bytes >= 4 && data[0] == 'D' && data[1] == 'M' && data[2] == 'S' && data[3] == '!') {
         return DiskFormat::Dms;
+    }
+    if (bytes >= 3 && data[0] == 0x1F && data[1] == 0x8B && data[2] == 0x08) {
+        return DiskFormat::Adz;
     }
     if (bytes == 901120 || bytes == 1802240) {
         return DiskFormat::Adf;

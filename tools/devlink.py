@@ -1196,13 +1196,14 @@ def main(argv=None):
                      help="arguments for the program")
     insert = commands.add_parser(
         "insert", help="put a floppy image in a drive of Hombre",
-        description="Sends a floppy image (ADF, or a DMS archive) and puts it in the "
-                    "drive, replacing the disk there. Hombre keeps the image in memory "
-                    "only: nothing is written to its disks or boot stick. At the sad "
-                    "disk a bootable disk in DF0: boots. "
+        description="Sends a floppy image (ADF, or an ADZ or DMS archive) and puts "
+                    "it in the drive, replacing the disk there. Hombre keeps the image "
+                    "in memory only: nothing is written to its disks or boot stick. At "
+                    "the sad disk a bootable disk in DF0: boots. "
                     "Exit codes: 0 inserted, 4 not a disk image, 5 drive busy, "
                     "1 other failures.")
-    insert.add_argument("image", metavar="IMAGE", help="the ADF or DMS file, at most 4 MiB")
+    insert.add_argument("image", metavar="IMAGE",
+                        help="the ADF, ADZ or DMS file, at most 4 MiB")
     insert.add_argument("drive", metavar="DRIVE", nargs="?", default="DF0",
                         help="0 to 3 or DF0: to DF3: (DF0: by default)")
     eject = commands.add_parser(

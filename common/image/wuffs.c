@@ -661,24 +661,51 @@ image_wuffs_status image_wuffs_decode(const uint8_t* file, size_t bytes,
     return code;
 }
 
-image_wuffs_status image_wuffs_inflate(const uint8_t* in, size_t in_bytes,
-                                       const image_wuffs_allocator* host,
-                                       const image_wuffs_allocator* work, uint8_t* out,
-                                       size_t out_bytes) {
+enum image_wuffs_inflate_stream { IMAGE_WUFFS_INFLATE_ZLIB, IMAGE_WUFFS_INFLATE_GZIP };
+
+static size_t inflate_decoder_bytes(enum image_wuffs_inflate_stream stream) {
+    if (stream == IMAGE_WUFFS_INFLATE_GZIP) {
+        return sizeof__wuffs_gzip__decoder();
+    }
+    return sizeof__wuffs_zlib__decoder();
+}
+
+static wuffs_base__status inflate_initialize(enum image_wuffs_inflate_stream stream, void* block,
+                                             size_t bytes) {
+    if (stream == IMAGE_WUFFS_INFLATE_GZIP) {
+        return wuffs_gzip__decoder__initialize((wuffs_gzip__decoder*)block, bytes, WUFFS_VERSION,
+                                               0);
+    }
+    return wuffs_zlib__decoder__initialize((wuffs_zlib__decoder*)block, bytes, WUFFS_VERSION, 0);
+}
+
+static wuffs_base__status inflate_transform(enum image_wuffs_inflate_stream stream, void* block,
+                                            wuffs_base__io_buffer* dst,
+                                            wuffs_base__io_buffer* src,
+                                            wuffs_base__slice_u8 workbuf) {
+    if (stream == IMAGE_WUFFS_INFLATE_GZIP) {
+        return wuffs_gzip__decoder__transform_io((wuffs_gzip__decoder*)block, dst, src, workbuf);
+    }
+    return wuffs_zlib__decoder__transform_io((wuffs_zlib__decoder*)block, dst, src, workbuf);
+}
+
+static image_wuffs_status inflate_stream(enum image_wuffs_inflate_stream stream, const uint8_t* in,
+                                         size_t in_bytes, const image_wuffs_allocator* host,
+                                         const image_wuffs_allocator* work, uint8_t* out,
+                                         size_t out_bytes) {
     if ((host == 0) || (host->alloc == 0) || (host->release == 0) ||
         ((in == 0) && (in_bytes != 0)) || ((out == 0) && (out_bytes != 0))) {
         return IMAGE_WUFFS_CORRUPT;
     }
-    // The zlib decoder keeps its state in its own object, not in a work
-    // buffer.
+    // The zlib and gzip decoders keep their state in their own object, not
+    // in a work buffer.
     (void)work;
-    size_t decoder_bytes = sizeof__wuffs_zlib__decoder();
+    size_t decoder_bytes = inflate_decoder_bytes(stream);
     void* block = host->alloc(host->ctx, decoder_bytes);
     if (block == 0) {
         return IMAGE_WUFFS_NO_MEMORY;
     }
-    image_wuffs_status code = status_of(
-        wuffs_zlib__decoder__initialize(block, decoder_bytes, WUFFS_VERSION, 0));
+    image_wuffs_status code = status_of(inflate_initialize(stream, block, decoder_bytes));
     if (code == IMAGE_WUFFS_OK) {
         wuffs_base__io_buffer src;
         src.data = wuffs_base__make_slice_u8((uint8_t*)in, in_bytes);
@@ -687,8 +714,7 @@ image_wuffs_status image_wuffs_inflate(const uint8_t* in, size_t in_bytes,
         dst.data = wuffs_base__make_slice_u8(out, out_bytes);
         dst.meta = wuffs_base__make_io_buffer_meta(0, 0, 0, false);
         wuffs_base__slice_u8 workbuf = wuffs_base__make_slice_u8((uint8_t*)0, 0);
-        wuffs_base__status status = wuffs_zlib__decoder__transform_io(
-            (wuffs_zlib__decoder*)block, &dst, &src, workbuf);
+        wuffs_base__status status = inflate_transform(stream, block, &dst, &src, workbuf);
         if (status.repr == wuffs_base__suspension__short_write) {
             // A full buffer can also be a stream that ends at its last
             // output byte: one byte of room shows which it is.
@@ -696,8 +722,7 @@ image_wuffs_status image_wuffs_inflate(const uint8_t* in, size_t in_bytes,
             wuffs_base__io_buffer extra;
             extra.data = wuffs_base__make_slice_u8(&spare, 1);
             extra.meta = wuffs_base__make_io_buffer_meta(0, 0, 0, false);
-            status = wuffs_zlib__decoder__transform_io((wuffs_zlib__decoder*)block, &extra,
-                                                       &src, workbuf);
+            status = inflate_transform(stream, block, &extra, &src, workbuf);
             if (status.repr == 0) {
                 code = (extra.meta.wi == 0) ? IMAGE_WUFFS_OK : IMAGE_WUFFS_CORRUPT;
             } else if (is_short_input(status)) {
@@ -715,4 +740,18 @@ image_wuffs_status image_wuffs_inflate(const uint8_t* in, size_t in_bytes,
     }
     host->release(host->ctx, block, decoder_bytes);
     return code;
+}
+
+image_wuffs_status image_wuffs_inflate(const uint8_t* in, size_t in_bytes,
+                                       const image_wuffs_allocator* host,
+                                       const image_wuffs_allocator* work, uint8_t* out,
+                                       size_t out_bytes) {
+    return inflate_stream(IMAGE_WUFFS_INFLATE_ZLIB, in, in_bytes, host, work, out, out_bytes);
+}
+
+image_wuffs_status image_wuffs_inflate_gzip(const uint8_t* in, size_t in_bytes,
+                                            const image_wuffs_allocator* host,
+                                            const image_wuffs_allocator* work, uint8_t* out,
+                                            size_t out_bytes) {
+    return inflate_stream(IMAGE_WUFFS_INFLATE_GZIP, in, in_bytes, host, work, out, out_bytes);
 }

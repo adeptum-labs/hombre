@@ -599,6 +599,21 @@ void splits_a_path_into_directory_and_name() {
     CHECK(std::strcmp(name, "") == 0);
 }
 
+void spots_disk_suffixes() {
+    CHECK(disk_browser_detail::has_disk_suffix("disk.adf"));
+    CHECK(disk_browser_detail::has_disk_suffix("DISK.ADF"));
+    CHECK(disk_browser_detail::has_disk_suffix("disk.adz"));
+    CHECK(disk_browser_detail::has_disk_suffix("DISK.ADZ"));
+    CHECK(disk_browser_detail::has_disk_suffix("disk.dms"));
+    CHECK(disk_browser_detail::has_disk_suffix(".adz"));
+    CHECK(!disk_browser_detail::has_disk_suffix("disk.ad"));
+    CHECK(!disk_browser_detail::has_disk_suffix("disk.adzz"));
+    CHECK(!disk_browser_detail::has_disk_suffix("disk.adz.bak"));
+    CHECK(!disk_browser_detail::has_disk_suffix("adz"));
+    CHECK(!disk_browser_detail::has_disk_suffix("disk.txt"));
+    CHECK(!disk_browser_detail::has_disk_suffix(""));
+}
+
 void refuses_the_settings_file() {
     CHECK(disk_browser_refuses("HOMBRE.CFG"));
     CHECK(disk_browser_refuses("hombre.cfg"));
@@ -630,6 +645,7 @@ int main() {
         return 1;
     }
     scratch = dir;
+    spots_disk_suffixes();
     lists_directories_first_then_names();
     lists_one_directory();
     reports_errors();

@@ -39,6 +39,7 @@ using hombre::image::Allocator;
 using hombre::image::decode;
 using hombre::image::Format;
 using hombre::image::Info;
+using hombre::image::inflate_gzip;
 using hombre::image::inflate_zlib;
 using hombre::image::probe;
 using hombre::image::Progress;
@@ -227,6 +228,34 @@ u32 crc32_of(const u8* data, usize bytes) {
         }
     }
     return ~crc;
+}
+
+void append_le32(std::vector<u8>& out, u32 value) {
+    for (int i = 0; i < 4; ++i) {
+        out.push_back(static_cast<u8>(value >> (i * 8)));
+    }
+}
+
+// A gzip stream of stored deflate blocks, with the checksum and size the
+// trailer carries.
+std::vector<u8> stored_gzip(const std::vector<u8>& raw) {
+    std::vector<u8> out = {0x1F, 0x8B, 0x08, 0, 0, 0, 0, 0, 0, 0xFF};
+    usize at = 0;
+    do {
+        const usize length = raw.size() - at < 65535 ? raw.size() - at : 65535;
+        const bool last = at + length == raw.size();
+        out.push_back(last ? 1 : 0);
+        out.push_back(static_cast<u8>(length));
+        out.push_back(static_cast<u8>(length >> 8));
+        out.push_back(static_cast<u8>(~length));
+        out.push_back(static_cast<u8>(~length >> 8));
+        out.insert(out.end(), raw.begin() + static_cast<long>(at),
+                   raw.begin() + static_cast<long>(at + length));
+        at += length;
+    } while (at < raw.size());
+    append_le32(out, crc32_of(raw.data(), raw.size()));
+    append_le32(out, static_cast<u32>(raw.size()));
+    return out;
 }
 
 void append_chunk(std::vector<u8>& png, const char* type, const std::vector<u8>& data) {
@@ -551,6 +580,71 @@ void zlib_streams_inflate() {
         CHECK_EQ(inflate_zlib(zlib.data(), cut, allocator(host_counts),
                               allocator(work_counts), out.data(), out.size()),
                  Status::Truncated);
+        CHECK_EQ(host_counts.live, 0u);
+        CHECK_EQ(work_counts.live, 0u);
+    }
+}
+
+void gzip_streams_inflate() {
+    std::vector<u8> raw;
+    for (u32 i = 0; i < 70000; ++i) {
+        raw.push_back(static_cast<u8>(i * 31 + 7));
+    }
+    const std::vector<u8> gzip = stored_gzip(raw);
+    {
+        std::vector<u8> out(raw.size(), 0);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_gzip(gzip.data(), gzip.size(), allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Ok);
+        CHECK(std::memcmp(out.data(), raw.data(), raw.size()) == 0);
+        CHECK_EQ(host_counts.live, 0u);
+        CHECK_EQ(work_counts.live, 0u);
+        CHECK(host_counts.calls != 0u);
+    }
+    // The stream holds more output than the buffer takes.
+    {
+        std::vector<u8> out(raw.size() - 1, 0);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_gzip(gzip.data(), gzip.size(), allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Corrupt);
+        CHECK_EQ(host_counts.live, 0u);
+        CHECK_EQ(work_counts.live, 0u);
+    }
+    // The stream ends before the buffer is full.
+    {
+        std::vector<u8> out(raw.size() + 1, 0);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_gzip(gzip.data(), gzip.size(), allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Truncated);
+        CHECK_EQ(host_counts.live, 0u);
+    }
+    // A cut stream never fills the buffer.
+    for (const usize cut : {usize{0}, usize{2}, gzip.size() / 2, gzip.size() - 3}) {
+        std::vector<u8> out(raw.size(), 0xA5);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_gzip(gzip.data(), cut, allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Truncated);
+        CHECK_EQ(host_counts.live, 0u);
+        CHECK_EQ(work_counts.live, 0u);
+    }
+    // A trailer whose CRC32 does not match the bytes is corrupt.
+    {
+        std::vector<u8> bad = gzip;
+        bad[bad.size() - 8] ^= 0xFF;
+        std::vector<u8> out(raw.size(), 0);
+        AllocCounts host_counts;
+        AllocCounts work_counts;
+        CHECK_EQ(inflate_gzip(bad.data(), bad.size(), allocator(host_counts),
+                              allocator(work_counts), out.data(), out.size()),
+                 Status::Corrupt);
         CHECK_EQ(host_counts.live, 0u);
         CHECK_EQ(work_counts.live, 0u);
     }
@@ -1012,6 +1106,7 @@ int main() {
     zero_sizes_are_corrupt();
     non_pictures_are_unknown();
     zlib_streams_inflate();
+    gzip_streams_inflate();
     small_buffer_is_refused();
     allocator_failures_are_clean();
     progress_stops();

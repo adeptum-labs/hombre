@@ -129,6 +129,9 @@ bool load_image(const char* path, std::vector<u8>& image) {
         image.resize(info.image_bytes);
         return true;
     }
+    case DiskFormat::Adz:
+        // Only DMS archives are unpacked here.
+        break;
     case DiskFormat::Unknown:
         // Anything else is taken for a hard disk image.
         if (in.size() >= 4 * 512 && in.size() % 512 == 0) {
