@@ -54,6 +54,8 @@
 # the first hard disk, so what the boot writes stays in the file.
 # --hdf-bus ahci|nvme|nvme4k attaches it to the SATA controller, to an NVMe
 # controller, or to one with 4096-byte sectors, instead of virtio-blk.
+# --hdf-bootindex <n> gives it bootindex n, which makes OVMF connect it
+# even when it boots from another disk, as the loader's installer needs.
 #
 # --swappable gives the four floppy drives devices of their own that keep
 # their place when the disk in them changes: a drive with no disk gets an
@@ -98,6 +100,11 @@
 # writable on the xHCI controller, as usb-storage with bootindex 0, and stays
 # after the run. --boot-usb-file <file> copies <file> instead of the boot
 # image.
+#
+# --boot-hdf <file> boots from that file itself, attached writable as the
+# first SATA disk with bootindex 0, instead of the snapshot drive, so what
+# the boot writes stays in it: a hard disk Hombre was installed on. It
+# cannot be given with --boot-usb.
 #
 # --boot-usb-ehci boots the boot image the same way from a stick on an
 # Intel ICH9 USB 2.0 controller with its three UHCI companions, as a PC of
@@ -144,7 +151,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -173,12 +180,14 @@ disk3_source=
 swappable=false
 hdf=
 hdf_bus=virtio
+hdf_device_options=
 usb_storage=
 usb_storage_block=
 usb_storage_ehci=
 usb_ehci=false
 boot_usb=false
 boot_usb_file=
+boot_hdf=
 boot_usb_ehci=false
 net=false
 net_echo=false
@@ -232,6 +241,11 @@ while [[ ${1:-} == --* ]]; do
             hdf_bus=$2
             shift
             ;;
+        --hdf-bootindex)
+            [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "$usage" >&2; exit 2; }
+            hdf_device_options=,bootindex=$2
+            shift
+            ;;
         --no-ps2) machine_options=,i8042=off ;;
         --usb-kbd) usb_kbd=true ;;
         --usb-storage|--usb-storage-4k)
@@ -268,6 +282,11 @@ while [[ ${1:-} == --* ]]; do
             usb_kbd=true
             boot_usb=true
             boot_usb_file=$2
+            shift
+            ;;
+        --boot-hdf)
+            [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
+            boot_hdf=$2
             shift
             ;;
         --hmp-after)
@@ -427,7 +446,10 @@ if [[ $net == true ]]; then
 fi
 
 image=$build_dir/$image_name
-if [[ -n $boot_usb_file ]]; then
+[[ -z $boot_hdf || $boot_usb == false ]] || { echo "$usage" >&2; exit 2; }
+if [[ -n $boot_hdf ]]; then
+    [[ -f $boot_hdf ]] || { echo "missing boot hard disk $boot_hdf" >&2; exit 1; }
+elif [[ -n $boot_usb_file ]]; then
     [[ -f $boot_usb_file ]] || { echo "missing boot image $boot_usb_file" >&2; exit 1; }
 else
     [[ -f $image ]] || { echo "missing $image (run make image, image-nokernel, image-bios or image-fault<n>)" >&2; exit 1; }
@@ -448,6 +470,10 @@ if [[ $boot_usb == true ]]; then
     else
         usb_args+=(-device usb-storage,id=bootstick,bus=xhci.0,drive=bootstick,bootindex=0)
     fi
+fi
+if [[ -n $boot_hdf ]]; then
+    boot_args=(-drive "if=none,id=boothd,format=raw,file=${boot_hdf//,/,,}"
+               -device ide-hd,drive=boothd,bus=ide.0,bootindex=0)
 fi
 
 disk_args=()
@@ -513,11 +539,11 @@ if [[ -n $hdf ]]; then
     [[ -f $hdf ]] || { echo "missing hard disk image $hdf" >&2; exit 1; }
     disk_args+=(-drive "if=none,id=hd0,format=raw,file=${hdf//,/,,}")
     case $hdf_bus in
-        virtio) disk_args+=(-device virtio-blk-pci,disable-legacy=on,drive=hd0,addr=0x18) ;;
-        ahci) disk_args+=(-device ide-hd,drive=hd0,bus=ide.1) ;;
-        nvme) disk_args+=(-device nvme,serial=hombre0,drive=hd0) ;;
+        virtio) disk_args+=(-device "virtio-blk-pci,disable-legacy=on,drive=hd0,addr=0x18$hdf_device_options") ;;
+        ahci) disk_args+=(-device "ide-hd,drive=hd0,bus=ide.1$hdf_device_options") ;;
+        nvme) disk_args+=(-device "nvme,serial=hombre0,drive=hd0$hdf_device_options") ;;
         nvme4k) disk_args+=(-device nvme,id=nvme0,serial=hombre0
-                            -device nvme-ns,drive=hd0,bus=nvme0,logical_block_size=4096,physical_block_size=4096) ;;
+                            -device "nvme-ns,drive=hd0,bus=nvme0,logical_block_size=4096,physical_block_size=4096$hdf_device_options") ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
 fi
