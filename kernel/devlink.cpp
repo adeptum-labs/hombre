@@ -191,9 +191,32 @@ constinit bool break_wanted_ = false;
 constinit u8* transfer_ = nullptr;
 constinit bool transfer_open_ = false;
 constinit devlink::SendKind transfer_kind_ = devlink::SendKind::File;
+// An INSERT's transfer: a floppy image for the drive, not a SEND_BEGIN's.
+constinit bool transfer_disk_ = false;
+constinit u32 transfer_drive_ = 0;
 constinit u32 transfer_bytes_ = 0;
 constinit u32 transfer_received_ = 0;
 constinit char transfer_path_[devlink::kMaxPath + 1]{};
+
+// The disk mailbox, which works as the job mailbox does, with
+// boot_disk_poll in the DevLink task's place: the tick posts while it is
+// Idle, boot_disk_poll swaps Posted for Taken, fills the result and stores
+// Done, and the tick answers and stores Idle. A job left Posted for
+// kDiskWaitMs is withdrawn by the tick, which swaps Posted for Done itself
+// and answers "drive busy". An insert's image stays in the transfer buffer
+// until the mailbox is Idle again.
+constexpr u64 kDiskWaitMs = 10000;
+constinit u32 disk_state_ = kJobIdle;
+constinit DevLinkDiskJob disk_job_{};
+constinit bool disk_ok_ = false;
+constinit char disk_text_[devlink::kMaxText + 1]{};
+// The tick's own, as for the job mailbox.
+constinit u32 disk_conn_ = 0;
+constinit u64 disk_posted_ms_ = 0;
+constinit bool disk_logged_ = false;
+// Why boot_disk_poll last could not take a disk job: a text that lives for
+// good, or nullptr.
+constinit const char* disk_wait_ = nullptr;
 
 // What the programs a Run starts write, on its way to the PC. Writers take
 // output_lock_ and copy; the tick only tries it, as an interrupt must, and
@@ -705,6 +728,27 @@ const char* want_system() {
     return boot_monitor::covered() ? "not ready: close the monitor" : "not ready";
 }
 
+bool disk_busy() { return __atomic_load_n(&disk_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
+
+// Whether the transfer buffer is spoken for: a transfer is under way, or a
+// job still reads what one brought.
+bool transfer_busy() {
+    return transfer_open_ || disk_busy() || (job_busy() && job_.kind == DevLinkJob::PutFile);
+}
+
+// Hands boot_disk_poll a floppy change for this connection; the mailbox is
+// Idle.
+void post_disk(DevLinkDiskJob::Kind kind, u32 drive, const u8* data, u32 bytes) {
+    disk_job_.kind = kind;
+    disk_job_.drive = drive;
+    disk_job_.data = data;
+    disk_job_.bytes = bytes;
+    disk_conn_ = conn_count_;
+    disk_posted_ms_ = now_ms_;
+    disk_logged_ = false;
+    __atomic_store_n(&disk_state_, kJobPosted, __ATOMIC_RELEASE);
+}
+
 // Why post_job refused.
 const char* job_refusal() {
     return __atomic_load_n(&task_running_, __ATOMIC_ACQUIRE) ? "busy" : want_system();
@@ -728,7 +772,7 @@ bool send_begin_request(const u8* body, usize bytes) {
     if (!devlink::parse_send_begin(body, bytes, begin)) {
         return false;
     }
-    if (job_busy() || transfer_open_) {
+    if (job_busy() || transfer_busy()) {
         return send_failed(MsgType::SendBegin, "busy");
     }
     if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE)) {
@@ -739,6 +783,7 @@ bool send_begin_request(const u8* body, usize bytes) {
         return send_failed(MsgType::SendBegin, "not ready");
     }
     transfer_kind_ = begin.kind;
+    transfer_disk_ = false;
     transfer_bytes_ = begin.bytes;
     transfer_received_ = 0;
     copy_text(transfer_path_, begin.path);
@@ -747,8 +792,8 @@ bool send_begin_request(const u8* body, usize bytes) {
 }
 
 // SEND_DATA: copies the bytes at the transfer's offset. The last one starts
-// the PutFile job; a kernel transfer stays in the buffer for the checks an
-// install makes, and is only closed here.
+// the PutFile job or an INSERT's disk job; a kernel transfer stays in the
+// buffer for the checks an install makes, and is only closed here.
 bool send_data_request(const u8* body, usize bytes) {
     if (!transfer_open_ || bytes == 0 || bytes > transfer_bytes_ - transfer_received_) {
         return false;
@@ -763,6 +808,14 @@ bool send_data_request(const u8* body, usize bytes) {
         return true;
     }
     transfer_open_ = false;
+    if (transfer_disk_) {
+        // An EJECT may have taken the mailbox while the image came.
+        if (disk_busy()) {
+            return send_failed(MsgType::SendData, "busy");
+        }
+        post_disk(DevLinkDiskJob::Insert, transfer_drive_, buffer, transfer_bytes_);
+        return true;
+    }
     if (transfer_kind_ != devlink::SendKind::File) {
         return true;
     }
@@ -817,6 +870,42 @@ bool log_request(const u8* body, usize bytes) {
     return send_done(MsgType::Log, 0);
 }
 
+// INSERT: opens a transfer for a floppy image, as SEND_BEGIN does for a
+// file. Its last SEND_DATA hands the image to boot_disk_poll, so it needs no
+// DevLink task: at the sad disk a bootable disk in DF0: boots at once.
+bool insert_request(const u8* body, usize bytes) {
+    u32 drive = 0;
+    u32 size = 0;
+    if (!devlink::parse_insert(body, bytes, drive, size)) {
+        return false;
+    }
+    if (transfer_busy()) {
+        return send_failed(MsgType::Insert, "busy");
+    }
+    if (__atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr) {
+        return send_failed(MsgType::Insert, "not ready");
+    }
+    transfer_disk_ = true;
+    transfer_drive_ = drive;
+    transfer_bytes_ = size;
+    transfer_received_ = 0;
+    transfer_open_ = true;
+    return send_done(MsgType::Insert, 0);
+}
+
+// EJECT: takes the disk out of the drive, through boot_disk_poll as well.
+bool eject_request(const u8* body, usize bytes) {
+    u8 drive = 0;
+    if (!devlink::parse_u8_choice(body, bytes, devlink::kDiskDrives - 1, drive)) {
+        return false;
+    }
+    if (disk_busy()) {
+        return send_failed(MsgType::Eject, "busy");
+    }
+    post_disk(DevLinkDiskJob::Eject, drive, nullptr, 0);
+    return true;
+}
+
 // A request from a paired PC, after the session checked the frame; false
 // closes the connection. PING never comes here: the session answers it.
 bool handle_request(MsgType type, const u8* body, usize bytes) {
@@ -831,6 +920,10 @@ bool handle_request(MsgType type, const u8* body, usize bytes) {
         return break_request(bytes);
     case MsgType::Log:
         return log_request(body, bytes);
+    case MsgType::Insert:
+        return insert_request(body, bytes);
+    case MsgType::Eject:
+        return eject_request(body, bytes);
     default:
         return false;
     }
@@ -961,6 +1054,68 @@ void pump_job(u64 now) {
     }
 }
 
+// Logs how a disk job went, once.
+void log_disk() {
+    Line line;
+    if (disk_ok_) {
+        line.add(disk_text_);
+    } else {
+        line.add(disk_job_.kind == DevLinkDiskJob::Insert ? "could not insert in DF"
+                                                          : "could not eject DF");
+        line.dec(disk_job_.drive).add(": ").add(disk_text_);
+    }
+    tick_event(line);
+}
+
+// The answer to a finished disk job: DONE or FAILED for the INSERT's last
+// SEND_DATA, with the bytes inserted, or for the EJECT. False while the
+// session has no room for it.
+bool answer_disk() {
+    const MsgType request =
+        disk_job_.kind == DevLinkDiskJob::Insert ? MsgType::SendData : MsgType::Eject;
+    const u32 value = disk_job_.kind == DevLinkDiskJob::Insert ? disk_job_.bytes : 0;
+    u8 message[4 + devlink::kMaxText];
+    const usize bytes =
+        disk_ok_ ? devlink::encode_done(message, sizeof message, request, value)
+                 : devlink::encode_failed(message, sizeof message, request, disk_text_);
+    return session_->room() >= bytes && session_->send(message, bytes);
+}
+
+// Moves the disk job along: withdraws one that waited too long, logs the
+// result and answers it, then frees the mailbox. A job whose connection is
+// gone still finishes, unanswered.
+void pump_disk(u64 now) {
+    u32 state = __atomic_load_n(&disk_state_, __ATOMIC_ACQUIRE);
+    if (state == kJobPosted && now - disk_posted_ms_ >= kDiskWaitMs) {
+        u32 expected = kJobPosted;
+        if (__atomic_compare_exchange_n(&disk_state_, &expected, kJobDone, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            const char* why = __atomic_load_n(&disk_wait_, __ATOMIC_ACQUIRE);
+            disk_ok_ = false;
+            if (why != nullptr) {
+                join_text(disk_text_, "drive busy: ", why);
+            } else {
+                copy_text(disk_text_, "drive busy");
+            }
+            state = kJobDone;
+        } else {
+            state = expected;
+        }
+    }
+    if (state != kJobDone) {
+        return;
+    }
+    if (!disk_logged_) {
+        disk_logged_ = true;
+        log_disk();
+    }
+    const bool ours = conn_ != nullptr && session_->phase() == Phase::Ready &&
+                      disk_conn_ == conn_count_;
+    if (!ours || answer_disk()) {
+        __atomic_store_n(&disk_state_, kJobIdle, __ATOMIC_RELEASE);
+    }
+}
+
 // Sends the log a LOG request opened, as far as the session has room: a
 // loss as LOST where it happened, bytes as LOG_TEXT once a full chunk waits
 // or they have waited, and the end mark of a stream that does not follow.
@@ -1027,6 +1182,7 @@ void serve(u64 now) {
     session_->tick(now);
     send_log(now);
     pump_job(now);
+    pump_disk(now);
     send_pending();
     if (!announced_ && session_->phase() == Phase::Ready) {
         announce();
@@ -1216,6 +1372,7 @@ void devlink_tick(u64 now_us) {
         serve(now_ms_);
     } else {
         pump_job(now_ms_);
+        pump_disk(now_ms_);
     }
     publish();
 }
@@ -1329,6 +1486,27 @@ void devlink_job_done_run(const DevLinkRunResult& result) {
     job_run_.text[sizeof job_run_.text - 1] = '\0';
     __atomic_store_n(&job_state_, kJobDone, __ATOMIC_RELEASE);
 }
+
+bool devlink_take_disk_job(DevLinkDiskJob& out) {
+    u32 expected = kJobPosted;
+    if (!__atomic_compare_exchange_n(&disk_state_, &expected, kJobTaken, false, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED)) {
+        return false;
+    }
+    out = disk_job_;
+    return true;
+}
+
+void devlink_disk_job_done(bool ok, const char* text) {
+    if (__atomic_load_n(&disk_state_, __ATOMIC_RELAXED) != kJobTaken) {
+        return;
+    }
+    disk_ok_ = ok;
+    copy_text(disk_text_, text != nullptr ? text : "");
+    __atomic_store_n(&disk_state_, kJobDone, __ATOMIC_RELEASE);
+}
+
+void devlink_disk_waits(const char* why) { __atomic_store_n(&disk_wait_, why, __ATOMIC_RELEASE); }
 
 void devlink_output(const u8* data, u32 bytes) {
     if (data == nullptr || bytes == 0) {

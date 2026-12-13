@@ -102,6 +102,26 @@ void devlink_job_done_run(const DevLinkRunResult& result);
 // long: what does not fit the output ring is counted and reported as lost.
 void devlink_output(const u8* data, u32 bytes);
 
+// A floppy change the link asks for: an image to put in a drive, or an
+// eject. boot_disk_poll carries it out where it carries out the monitor's,
+// with the same checks, at the sad disk too, where no DevLink task runs.
+struct DevLinkDiskJob {
+    enum Kind : u8 { Insert, Eject };
+    Kind kind;
+    u32 drive;
+    // Insert: the image, which stays put until the job is done.
+    const u8* data;
+    u32 bytes;
+};
+
+// For boot_disk_poll. It takes the posted disk job, if any, and gives its
+// result straight away: ok, or the reason the PC is told. A job not taken
+// within a few seconds is withdrawn and answered "drive busy", with the
+// reason boot_disk_poll last gave devlink_disk_waits (nullptr: none).
+bool devlink_take_disk_job(DevLinkDiskJob& out);
+void devlink_disk_job_done(bool ok, const char* text);
+void devlink_disk_waits(const char* why);
+
 // From the boot CPU's task poll: true once for each posted job, when the
 // DevLink task is to be woken, and once for each BREAK of a run, when its
 // process gets Ctrl+C.

@@ -40,8 +40,9 @@ struct MonitorSnapshot;
 // DMS archive, mounts the Amiga volume, prints the root directory and
 // S/Startup-Sequence on the serial console and runs C:Version from it as
 // translated 68000 code (see m68k_run_command). When nothing can boot, it
-// waits at the sad disk for a disk in DF0:, from the monitor or from a new
-// medium, and boots that as if it had been there at power-on. A paired PC
+// waits at the sad disk for a disk in DF0:, from the monitor, the dev link's
+// insert or a new medium, and boots that as if it had been there at
+// power-on. A paired PC
 // that asks the dev link for dos work there starts the system without a
 // disk instead: RAM: and the drives, no Startup-Sequence, no C:Version.
 // Call it after the loader's lower-half mapping is gone: it uses the direct
@@ -61,10 +62,11 @@ void boot_disk_poll_media(Dos* dos);
 // boot_disk_poll carries the request out.
 void boot_disk_request(const MonitorRequest& request);
 
-// Carries out the pending disk request, or one chunk of an insert under way,
-// and publishes the result for the monitor. It does nothing but say that a
-// request waits while exec.forbidden(), so no task is inside a file system
-// operation. Call it from normal context.
+// Carries out the dev link's floppy change or the pending disk request, or
+// one chunk of an insert under way, and publishes the result for the
+// monitor. It does nothing but say that a request waits while
+// exec.forbidden(), so no task is inside a file system operation. Call it
+// from normal context.
 void boot_disk_poll(Dos* dos, Exec& exec);
 
 // The same for a boot that has no exec to ask, as the sad disk's loop has

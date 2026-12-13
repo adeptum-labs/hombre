@@ -44,6 +44,7 @@
 
 #include "../common/amiga_fs.hpp"
 #include "../common/boot_disk_kind.hpp"
+#include "../common/devlink/wire.hpp"
 #include "../common/disk_browser.hpp"
 #include "../common/disk_unit.hpp"
 #include "../common/dms.hpp"
@@ -471,10 +472,12 @@ constinit u32 image_changes[kFloppyDrives]{};
 // Where each drive's image came from, which a warm restart needs to know:
 // the index of a boot file, or one of these.
 constexpr i32 kSourceDevice = -1;  // the drive's own device, or no image
-constexpr i32 kSourceOther = -2;   // a file of a hard disk partition
+constexpr i32 kSourceOther = -2;   // a file of a partition or stick, or the dev link's
 constinit i32 image_sources[kFloppyDrives]{kSourceDevice, kSourceDevice, kSourceDevice,
                                            kSourceDevice};
 constinit DiskUnits floppy_units{};
+// The boot waits at the sad disk for a disk in DF0: to boot.
+constinit bool sad_disk_waiting = false;
 
 // A floppy's sectors come from the image its drive holds in memory.
 bool read_floppy_sector(void* ctx, u64 sector, u8* out) {
@@ -798,6 +801,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
     u32 changes[kFloppyDrives] = {image_changes[0], image_changes[1], image_changes[2],
                                   image_changes[3]};
     constexpr u32 kFramesPerPoll = media_poll_us / kSadDiskFrameUs;
+    sad_disk_waiting = true;
     for (u32 frame = 0;; ++frame) {
         sad_disk_frame(fb, frame);
         sad_disk_wait_frame();
@@ -812,6 +816,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
         if (drive_images[0].data == nullptr) {
             if (devlink_system_wanted()) {
                 serial::write("disk: DF0: none, starting for the dev link\n");
+                sad_disk_waiting = false;
                 boot_monitor::stop();
                 boot_log::sad_disk_left();
                 return BootDiskVerdict{BootDiskKind::NotBootable, FsError::NotDos};
@@ -828,6 +833,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
         if (boot_monitor::covered()) {
             continue;
         }
+        sad_disk_waiting = false;
         boot_monitor::stop();
         boot_log::sad_disk_left();
         return verdict;
@@ -1664,13 +1670,30 @@ void start_insert(const MonitorRequest& request) {
     publish_status("insert: reading", true);
 }
 
-void finish_insert(Dos* dos) {
-    const u32 drive = insert.drive;
-    const i32 source = insert.boot_file != nullptr
-                           ? static_cast<i32>(insert.boot_file - boot_file_list)
-                           : kSourceOther;
-    Image image{disk_allocator->to_ptr(insert.phys), insert.size, insert.phys, insert.pages};
-    insert = InsertJob{};
+// How putting an image in a drive went.
+enum class PutResult : u8 {
+    Inserted,
+    DmsFailed,      // a DMS archive that did not unpack
+    UnknownFormat,  // neither DMS nor a floppy's size
+    Rejected,       // no floppy disk, or one that cannot be read
+    NotBootable,    // the sad disk would not boot it
+    ReplaceFailed,  // dos's DOS list locks could not be had
+};
+
+struct PutOutcome {
+    PutResult result;
+    FsError mount_error;
+    // Inserted: the status line, "inserted DF<n>" and, with dos, the volume.
+    char text[sizeof published_status];
+};
+
+// Puts the image, whose pages it takes over, in the drive: unpacks a DMS
+// archive, refuses an image that is no floppy disk and gives dos the disk.
+// `classify` looks at the disk without dos too; `must_boot` also refuses a
+// disk the sad disk would not boot. Publishes the outcome for the monitor.
+PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, i32 source, bool classify,
+                        bool must_boot) {
+    PutOutcome outcome{PutResult::Inserted, FsError::Ok, {}};
     switch (detect_disk_format(image.data, image.bytes)) {
     case DiskFormat::Dms: {
         Image unpacked;
@@ -1678,7 +1701,8 @@ void finish_insert(Dos* dos) {
         free_image(*disk_allocator, image);
         if (!ok) {
             publish_status("insert: DMS unpack failed", false);
-            return;
+            outcome.result = PutResult::DmsFailed;
+            return outcome;
         }
         image = unpacked;
         break;
@@ -1688,39 +1712,61 @@ void finish_insert(Dos* dos) {
     case DiskFormat::Unknown:
         free_image(*disk_allocator, image);
         publish_status("insert: unknown format", false);
-        return;
+        outcome.result = PutResult::UnknownFormat;
+        return outcome;
     }
     // A boot block's program reads the disk itself, so without dos there is
     // nothing to mount. A disk without a volume goes in all the same: only
     // an image that is no floppy disk is refused.
     AdfVolume volume{};
     DriveDisk disk = DriveDisk::Volume;
-    if (dos != nullptr) {
+    if (dos != nullptr || classify) {
         const BootDiskVerdict verdict = classify_boot_disk(image.data, image.bytes, volume);
         disk = drive_disk(verdict);
+        outcome.mount_error = verdict.mount_error;
         if (disk == DriveDisk::Rejected) {
             free_image(*disk_allocator, image);
             publish_error("insert: mount", verdict.mount_error);
-            return;
+            outcome.result = PutResult::Rejected;
+            return outcome;
+        }
+        if (must_boot && verdict.kind == BootDiskKind::NotBootable) {
+            free_image(*disk_allocator, image);
+            publish_error("insert: not bootable", verdict.mount_error);
+            outcome.result = PutResult::NotBootable;
+            return outcome;
         }
     }
     if (!dos_replaces(dos, drive, disk == DriveDisk::Volume ? &volume : nullptr,
                       disk == DriveDisk::NotDos)) {
         free_image(*disk_allocator, image);
         publish_status("insert: replace failed", false);
-        return;
+        outcome.result = PutResult::ReplaceFailed;
+        return outcome;
     }
     forget_image(*disk_allocator, drive);
     remember_image(drive, image, source);
-    char text[sizeof published_status];
     u32 n = 0;
-    append_text(text, sizeof text, n, "inserted DF");
-    append_dec(text, sizeof text, n, drive);
+    append_text(outcome.text, sizeof outcome.text, n, "inserted DF");
+    append_dec(outcome.text, sizeof outcome.text, n, drive);
     if (dos != nullptr) {
-        append_text(text, sizeof text, n, ": ");
-        append_text(text, sizeof text, n, disk == DriveDisk::Volume ? volume.name : "NDOS");
+        append_text(outcome.text, sizeof outcome.text, n, ": ");
+        append_text(outcome.text, sizeof outcome.text, n,
+                    disk == DriveDisk::Volume ? volume.name : "NDOS");
     }
-    publish_status(text, false);
+    publish_status(outcome.text, false);
+    return outcome;
+}
+
+void finish_insert(Dos* dos) {
+    const u32 drive = insert.drive;
+    const i32 source = insert.boot_file != nullptr
+                           ? static_cast<i32>(insert.boot_file - boot_file_list)
+                           : kSourceOther;
+    const Image image{disk_allocator->to_ptr(insert.phys), insert.size, insert.phys,
+                      insert.pages};
+    insert = InsertJob{};
+    put_in_drive(dos, drive, image, source, false, false);
 }
 
 void run_insert_step(Dos* dos) {
@@ -1804,6 +1850,65 @@ void eject(Dos* dos, const MonitorRequest& request) {
     publish_status(text, false);
 }
 
+// The dev link's answer to an insert that did not go in.
+const char* link_refusal(const PutOutcome& outcome, char (&text)[devlink::kMaxText + 1]) {
+    u32 n = 0;
+    switch (outcome.result) {
+    case PutResult::Inserted:
+        return outcome.text;
+    case PutResult::DmsFailed:
+        return "not a disk image: DMS unpack failed";
+    case PutResult::UnknownFormat:
+        return "not a disk image";
+    case PutResult::Rejected:
+        append_text(text, sizeof text, n, "not a disk image: ");
+        append_text(text, sizeof text, n, fs_error_name(outcome.mount_error));
+        return text;
+    case PutResult::NotBootable:
+        append_text(text, sizeof text, n, "not bootable: ");
+        append_text(text, sizeof text, n, fs_error_name(outcome.mount_error));
+        return text;
+    case PutResult::ReplaceFailed:
+        break;
+    }
+    return "drive busy: DOS list locked";
+}
+
+// Puts the image the dev link received in the drive, from pages of its own,
+// as the monitor's insert would; at the sad disk only a disk it boots goes
+// in DF0:. Or takes the drive's disk out, as the monitor's eject does.
+void run_link_disk_job(Dos* dos, const DevLinkDiskJob& job) {
+    if (job.kind == DevLinkDiskJob::Eject) {
+        if (!dos_replaces(dos, job.drive, nullptr)) {
+            publish_status("eject: replace failed", false);
+            devlink_disk_job_done(false, "drive busy: DOS list locked");
+            return;
+        }
+        forget_image(*disk_allocator, job.drive);
+        char text[sizeof published_status];
+        u32 n = 0;
+        append_text(text, sizeof text, n, "ejected DF");
+        append_dec(text, sizeof text, n, job.drive);
+        publish_status(text, false);
+        devlink_disk_job_done(true, text);
+        return;
+    }
+    const u64 pages = pages_for(job.bytes);
+    const u64 phys = disk_allocator->alloc_pages(pages);
+    if (phys == 0) {
+        publish_status("insert: no memory", false);
+        devlink_disk_job_done(false, "no memory");
+        return;
+    }
+    u8* const data = disk_allocator->to_ptr(phys);
+    __builtin_memcpy(data, job.data, job.bytes);
+    const bool must_boot = dos == nullptr && sad_disk_waiting && job.drive == 0;
+    const PutOutcome outcome = put_in_drive(dos, job.drive, Image{data, job.bytes, phys, pages},
+                                            kSourceOther, true, must_boot);
+    char text[devlink::kMaxText + 1]{};
+    devlink_disk_job_done(outcome.result == PutResult::Inserted, link_refusal(outcome, text));
+}
+
 void run_request(Dos* dos, const MonitorRequest& request) {
     switch (request.op) {
     case MonitorOp::ListDirectory:
@@ -1866,10 +1971,18 @@ void boot_disk_poll(Dos* dos) {
     // without.
     if (dos != nullptr && !dos->disk_change_possible()) {
         note_waiting("disk request waiting: DOS list locked");
+        devlink_disk_waits("DOS list locked");
         return;
     }
     waiting_published = false;
+    devlink_disk_waits(nullptr);
     net_poll_save();
+    // The dev link's change goes first: the PC waits for its answer.
+    DevLinkDiskJob link_job{};
+    if (devlink_take_disk_job(link_job)) {
+        run_link_disk_job(dos, link_job);
+        return;
+    }
     MonitorRequest request;
     if (take_request(request)) {
         // Browsing goes on beside an insert; another change replaces it.
@@ -1892,6 +2005,7 @@ void boot_disk_poll(Dos* dos, Exec& exec) {
     if (dos != nullptr && exec.forbidden()) {
         poll_usb_sticks();
         note_waiting("disk request waiting: Forbid held");
+        devlink_disk_waits("Forbid held");
         return;
     }
     boot_disk_poll(dos);
