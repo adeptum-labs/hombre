@@ -310,6 +310,10 @@ constinit volatile u16 system_intena = 0;
 constinit u32 system_level2_vector = 0;
 constinit u32 system_level3_vector = 0;
 constinit u32 system_level6_vector = 0;
+// The processor's writes to INTENA and INTREQ, counted for exec, which
+// calls a handler SetIntVector put in place again only after one when the
+// handler left its request.
+constinit u32 interrupt_writes = 0;
 constexpr u32 kLevel2Vector = 0x68;
 constexpr u32 kLevel3Vector = 0x6C;
 constexpr u32 kLevel6Vector = 0x78;
@@ -2365,6 +2369,39 @@ CiaResource::Host cia_host() {
     return CiaResource::Host{&cia_host_read, &cia_host_write, &cia_host_due_us, nullptr};
 }
 
+// exec's way to the chips' lines, for the handlers SetIntVector puts in
+// place.
+u16 chip_line_requests(void*) {
+    return amiga_hardware.interrupt_requests(g_video_timing.at(clock_us()));
+}
+
+u64 chip_lines_due_us(void*, u16 lines) {
+    return amiga_hardware.lines_due_us(g_video_timing.at(clock_us()), lines);
+}
+
+// As the processor taking the interrupt: a blit that has ended shows its
+// request in INTREQ, and the frame's vertical blank counts as taken.
+u16 enter_chip_lines(void*, u16 lines) {
+    const VideoNow now = g_video_timing.at(clock_us());
+    const u16 requests = amiga_hardware.interrupt_requests(now);
+    if ((lines & CustomChips::kBlitterInterrupt) != 0) {
+        amiga_hardware.custom().poll_blit(now.now_us);
+    }
+    if ((lines & requests & CustomChips::kVerticalBlank) != 0) {
+        amiga_hardware.custom().take_vertical_blank(now.frames);
+    }
+    return requests;
+}
+
+u32 chip_line_writes(void*) {
+    return __atomic_load_n(&interrupt_writes, __ATOMIC_ACQUIRE);
+}
+
+Exec::ChipLines chip_lines() {
+    return Exec::ChipLines{&chip_line_requests, &chip_lines_due_us, &enter_chip_lines,
+                           &chip_line_writes, nullptr};
+}
+
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
     wait_for_cia(address);
     if (address >= kBeamRegistersStart && address < kBeamRegistersEnd) {
@@ -2448,12 +2485,26 @@ i32 core_running(u32 task) {
     return -1;
 }
 
+// Wakes exec's interrupt task for a request that a handler SetIntVector put
+// in place waits for, one that the copper, a key or a write raised. Safe
+// with no lock held, as post_program_interrupt.
+void post_vector_interrupt() {
+    const u16 lines = exec.vector_lines();
+    VideoNow now{};
+    if (lines == 0 || !g_video_timing.try_at(clock_us(), now) ||
+        (amiga_hardware.interrupt_requests(now) & lines) == 0) {
+        return;
+    }
+    exec.ask_interrupts();
+}
+
 // Tells the program that owns INTENA that the hardware asks for an
 // interrupt, so that it takes it between two blocks instead of at the next
 // tick. Safe with no lock held, as translated code and the tick call it: it
 // reads the chips, the video timing and the scheduler without taking a lock
 // and only posts the translator's event.
 void post_program_interrupt() {
+    post_vector_interrupt();
     const u32 owner = interrupt_owner;
     if (owner == 0) {
         return;
@@ -2491,11 +2542,17 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         static_cast<AmigaHardware*>(ctx)->write(address, 2, value >> 16);
         begin_processor_blit(static_cast<u16>(value));
         write_blit_size(ctx, address + 2, 2, value & 0xFFFF, static_cast<u16>(value));
+        if (exec.vector_lines() != 0) {
+            exec.ask_interrupts();
+        }
         post_program_interrupt();
         return;
     }
     if (reg == CustomChips::INTENA && interrupt_owner == 0) {
         system_intena = amiga_hardware.custom().intena();
+    }
+    if (reg <= CustomChips::INTREQ && reg + bytes > CustomChips::INTENA) {
+        __atomic_fetch_add(&interrupt_writes, 1u, __ATOMIC_RELEASE);
     }
     if (reg <= CustomChips::CLXCON && reg + bytes > CustomChips::CLXCON &&
         amiga_hardware.custom().collisions_wanted()) {
@@ -2537,6 +2594,14 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     if ((reg == CustomChips::INTENA || (address >= kHardwareStart && address < kCiaEnd)) &&
         cia_resource.has_handlers()) {
         exec.ask_interrupts();
+    }
+    // The same for the handlers SetIntVector put in place: a request, an
+    // enable, a blit or a disk read that starts, whose request comes later.
+    if ((reg <= CustomChips::INTREQ && reg + bytes > CustomChips::INTENA) ||
+        reg == CustomChips::BLTSIZE || reg == CustomChips::DSKLEN) {
+        if (exec.vector_lines() != 0) {
+            exec.ask_interrupts();
+        }
     }
 }
 
@@ -2600,6 +2665,7 @@ void give_back_interrupts_of(u32 task) {
         return;
     }
     cia_resource.give_back_of(task);
+    exec.give_back_vectors_of(task);
     if (task == interrupt_owner) {
         interrupt_owner = 0;
         amiga_hardware.give_back_interrupts(system_intena);
@@ -3008,6 +3074,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         fail("cia resources init failed");
         return false;
     }
+    exec.set_chip_lines(chip_lines());
     if (!keymap_library.init(machine, exec)) {
         fail("keymap init failed");
         return false;

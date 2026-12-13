@@ -1086,10 +1086,42 @@ public:
     // hook, which holds it, wakes the task before the next block.
     void ask_interrupts();  // helper: scheduler internals
     // Calls interrupt code as AmigaOS calls a handler: A1 is_Data, A5 the
-    // code, A6 ExecBase, A0 chips, on the interrupt stack. Returns how it
-    // ended; ExitReason::Returned when it returned.
+    // code, A6 ExecBase, A0 chips, on the interrupt stack. With level 1 to
+    // 6 the code runs in supervisor mode at that interrupt level, with D1
+    // active, as the handler of a chip's interrupt does; with level 0 as
+    // the caller's mode is. Returns how it ended; ExitReason::Returned when
+    // it returned.
     // helper: scheduler internals
-    m68k::ExitReason call_interrupt_code(u32 code, u32 data, u32 chips);
+    m68k::ExitReason call_interrupt_code(u32 code, u32 data, u32 chips, u32 level = 0,
+                                         u32 active = 0);
+
+    // The interrupt lines of the custom chips, for the handlers that
+    // SetIntVector puts in ExecBase's IntVects. Lines are INTREQ bits.
+    // requests gives the lines that ask for their interrupt now, as INTENA
+    // lets them through, the master bit included. due_us says when one of
+    // lines next asks by time alone: 0 for now, ~0 for not by time. enter
+    // does what taking the interrupt of lines does to the chips, so that a
+    // handler that clears a request clears it, and gives requests as
+    // they are then. writes counts the processor's writes to INTENA and
+    // INTREQ. Each may be called from any processor.
+    struct ChipLines {
+        u16 (*requests)(void* ctx) = nullptr;
+        u64 (*due_us)(void* ctx, u16 lines) = nullptr;
+        u16 (*enter)(void* ctx, u16 lines) = nullptr;
+        u32 (*writes)(void* ctx) = nullptr;
+        void* ctx = nullptr;
+    };
+    // helper: sets Hombre up
+    void set_chip_lines(const ChipLines& lines);
+    // The lines whose IntVects entry a task's SetIntVector holds with code
+    // to call: the lines whose request is to wake the interrupt task.
+    // Without the lock.
+    u16 vector_lines() const {  // helper: reads exec's state
+        return __atomic_load_n(&vector_lines_, __ATOMIC_ACQUIRE);
+    }
+    // Puts back every IntVects entry that task's SetIntVector replaced, as
+    // it was before, for a program that ended with its handlers in place.
+    void give_back_vectors_of(u32 task);  // helper: scheduler internals
 
     // Writes the vertical blank and power supply rates and the E clock of
     // the video standard the machine runs at into ExecBase.
@@ -1869,6 +1901,44 @@ private:
     u32 interrupts_serving_ = 0;
     // Set by ask_interrupts until the attention hook wakes the task.
     u32 interrupts_asked_ = 0;
+    // An IntVects entry a task's SetIntVector replaced: the task, 0 while
+    // the entry is the system's, and the entry as it was before.
+    struct VectorHold {
+        u32 task = 0;
+        u32 data = 0;
+        u32 code = 0;
+        u32 node = 0;
+    };
+    static constexpr u32 kIntVectors = 16;
+    VectorHold vector_holds_[kIntVectors]{};
+    ChipLines chip_lines_{};
+    // The held lines whose handler the interrupt task calls, as
+    // vector_lines gives them.
+    u16 vector_lines_ = 0;
+    // Lines whose handler returned with the request still there and
+    // without a write to INTENA or INTREQ, and the count of writes then:
+    // they wait for the next such write instead of being served again and
+    // again.
+    u16 stuck_lines_ = 0;
+    u32 stuck_writes_ = 0;
+    // Makes the entry of line the vector of the Interrupt at node, with
+    // its data and code, held by the running task; the node the entry had
+    // before the hold ends it. Gives the node the entry had.
+    u32 set_int_vector(u32 line, u32 data, u32 code, u32 node);
+    // Writes the entry of line back as hold had it and ends the hold.
+    void release_vector(u32 line);
+    // The held lines whose handler is called now: with code, at a level
+    // whose autovector is the system's own, and not stuck.
+    u16 servable_lines();
+    void update_vector_lines();
+    // When a held line next asks: 0 for now, ~0 for not by time.
+    u64 vectors_due_us();
+    // Calls the handlers of the held lines that ask, highest level first.
+    void serve_vectors();
+    // When either kind of interrupt next has work, and whether there is
+    // anything to serve at all.
+    u64 interrupts_due_us();
+    bool has_interrupt_sources() const;
     // Serves the source if it has work now; with others_out the caller
     // keeps the other tasks out already.
     void serve_interrupts(bool others_out);

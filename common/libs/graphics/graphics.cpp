@@ -71,6 +71,15 @@ constexpr char kTopazName[] = "topaz.font";
 constexpr u32 kGfxBaseSize = 0x228;
 // ExecBase's IntVects entry for the blitter interrupt: INTB_BLIT.
 constexpr u32 kBlitIntVector = 6;
+// The Interrupt that entry holds, struct Interrupt with is_Data and
+// is_Code, and its handler after it: MOVE.W #INTF_BLIT,$DFF09C ; RTS, which
+// clears the request, as the blits a program queues with QBlit are done
+// when it queues them.
+constexpr u32 kIsData = 14;
+constexpr u32 kIsCode = 18;
+constexpr u32 kBlitHandlerAt = 22;
+constexpr u16 kBlitHandler[] = {0x33FC, 0x0040, 0x00DF, 0xF09C, 0x4E75};
+constexpr u32 kBlitInterruptBytes = kBlitHandlerAt + sizeof kBlitHandler;
 // The View LoadView last showed, and the copper list a program that takes
 // the copper over gives back.
 constexpr u32 gb_ActiView = 34;
@@ -430,7 +439,9 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
                                               this, kGfxBaseSize, slots_);
     const u32 attr = exec.alloc_mem(ndk::TextAttr_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     const u32 copinit = exec.alloc_mem(kCopperListBytes, ndk::MEMF_CHIP);
-    if (base == 0 || attr == 0 || copinit == 0) {
+    const u32 blit_interrupt =
+        exec.alloc_mem(kBlitInterruptBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (base == 0 || attr == 0 || copinit == 0 || blit_interrupt == 0) {
         return false;
     }
     base_ = base;
@@ -452,9 +463,20 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     b.w32(base + gb_copinit, copinit);
     b.w32(base + gb_LOFlist, copinit + kViewListOffset);
     b.w8(base + gb_ChipRevBits0, chip_rev_bits_);
-    // The blitter interrupt's data is GfxBase, where a program that takes
-    // the machine over reads it.
-    b.w32(exec.exec_base() + ndk::IntVects + kBlitIntVector * ndk::IV_SIZE, base);
+    // The blitter interrupt is graphics': its data is GfxBase, where a
+    // program that takes the machine over reads it, and SetIntVector gives
+    // its Interrupt to the program that replaces it.
+    b.w8(blit_interrupt + ndk::LN_TYPE, ndk::NT_INTERRUPT);
+    b.w32(blit_interrupt + ndk::LN_NAME, b.r32(base + ndk::LN_NAME));
+    b.w32(blit_interrupt + kIsData, base);
+    b.w32(blit_interrupt + kIsCode, blit_interrupt + kBlitHandlerAt);
+    for (u32 i = 0; i < sizeof kBlitHandler / sizeof kBlitHandler[0]; ++i) {
+        b.w16(blit_interrupt + kBlitHandlerAt + i * 2, kBlitHandler[i]);
+    }
+    const u32 blit_vector = exec.exec_base() + ndk::IntVects + kBlitIntVector * ndk::IV_SIZE;
+    b.w32(blit_vector, base);
+    b.w32(blit_vector + 4, blit_interrupt + kBlitHandlerAt);
+    b.w32(blit_vector + 8, blit_interrupt);
     const u32 fonts = base + gb_TextFonts;
     b.w32(fonts + ndk::LH_HEAD, fonts + ndk::LH_TAIL);
     b.w32(fonts + ndk::LH_TAIL, 0);

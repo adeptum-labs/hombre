@@ -355,6 +355,7 @@ struct ExecOps {
     static void open_resource_lvo(void* ctx, Machine& m);
     static void rem_head_node(void*, Machine& m);
     static void rem_tail_node(void*, Machine& m);
+    static void set_int_vector(void* ctx, Machine& m);
     static void add_int_server(void* ctx, Machine& m);
     static void rem_int_server(void* ctx, Machine& m);
     static void cause(void* ctx, Machine& m);

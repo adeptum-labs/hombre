@@ -1583,6 +1583,25 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     p.input_pos = 0;
 
     Bus b(*m_);
+    // A CLI whose STACK asks for more than the process's own stack has the
+    // command run on a stack of that size, as RunCommand gives one, with
+    // the task's bounds and pr_StackSize set to it while it runs.
+    const u32 wanted = b.r32(p.cli + cli_DefaultStack);
+    u32 stack = p.stack;
+    u32 stack_bytes = kStackBytes;
+    u32 own_stack = 0;
+    if (wanted > kStackBytes / 4 && wanted <= kMaxStackBytes / 4) {
+        stack_bytes = wanted * 4;
+        own_stack = exec_->alloc_mem(stack_bytes, MEMF_PUBLIC);
+        if (own_stack == 0) {
+            LogLine().text("dos: no memory for a stack of ").dec(stack_bytes)
+                .text(" bytes for ").text(path).send();
+            set_context_error(p, ERROR_NO_FREE_STORE);
+            unload_seg(seglist);
+            return false;
+        }
+        stack = own_stack;
+    }
     for (u32 i = 0; i < length; ++i) {
         b.w8(p.args + i, static_cast<u8>(p.input[i]));
     }
@@ -1599,15 +1618,26 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
 
     // The stack: its size at 4(SP), which pr_ReturnAddr points at, and the
     // return address call_guest pushes at (SP).
-    const u32 top = p.stack + kStackBytes;
-    b.w32(top - 4, kStackBytes);
+    const u32 saved_lower = b.r32(p.process + TC_SPLOWER);
+    const u32 saved_upper = b.r32(p.process + TC_SPUPPER);
+    const u32 saved_stack_size = b.r32(p.process + pr_StackSize);
+    const u32 top = stack + stack_bytes;
+    b.w32(top - 4, stack_bytes);
     b.w32(p.process + pr_ReturnAddr, top - 4);
     b.w32(p.process + TC_SPREG, top - 8);
+    if (own_stack != 0) {
+        b.w32(p.process + TC_SPLOWER, stack);
+        b.w32(p.process + TC_SPUPPER, top);
+        b.w32(p.process + pr_StackSize, stack_bytes);
+    }
     const u32 saved_current_dir = b.r32(p.process + pr_CurrentDir);
     const u32 saved_cis = b.r32(p.process + pr_CIS);
     const u32 saved_cos = b.r32(p.process + pr_COS);
     const u32 saved_home_dir = b.r32(p.process + pr_HomeDir);
     if (!b.ok()) {
+        if (own_stack != 0) {
+            exec_->free_mem(own_stack, stack_bytes);
+        }
         unload_seg(seglist);
         return false;
     }
@@ -1648,11 +1678,27 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     const GuestRun guest(*exec_);
     const ExitReason why = m_->jit->call_guest((seglist << 2) + 4, max_blocks);
     // A process another processor removed is cleaned up already, and its
-    // memory and context may be another's by now.
+    // memory and context may be another's by now; the stack is still the
+    // command's own.
     if (exec_->leave_if_removed()) {
+        if (own_stack != 0) {
+            exec_->free_mem(own_stack, stack_bytes);
+        }
         return false;
     }
     p.running = false;
+    // The process is back on its own stack: what runs in it from here on
+    // does not touch the command's, which goes at the end.
+    if (own_stack != 0) {
+        const u32 own_top = p.stack + kStackBytes;
+        m_->mem.write32(p.process + TC_SPLOWER, saved_lower);
+        m_->mem.write32(p.process + TC_SPUPPER, saved_upper);
+        m_->mem.write32(p.process + pr_StackSize, saved_stack_size);
+        m_->mem.write32(p.process + TC_SPREG, own_top - 8);
+        m_->mem.write32(p.process + pr_ReturnAddr, own_top - 4);
+        m_->mem.write32(own_top - 4, kStackBytes);
+        m_->cpu.a[7] = own_top - 4;
+    }
     // What the program locked and did not give back goes before its end is
     // seen to, which may wait for the same locks.
     exec_->release_program_locks(p.process);
@@ -1712,6 +1758,9 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         u32 io_err = 0;
         m_->mem.read32(p.process + pr_Result2, io_err);
         m_->mem.write32(p.cli + cli_Result2, io_err);
+    }
+    if (own_stack != 0) {
+        exec_->free_mem(own_stack, stack_bytes);
     }
     unload_seg(module);
     return ok;

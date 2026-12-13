@@ -154,10 +154,10 @@ bool next_token(const char*& p, char* out, u32 cap) {
 }
 
 bool is_builtin_word(const char* word) {
-    constexpr const char* kNames[] = {"CD",       "ECHO",   "PATH",   "WHY",   "PROMPT",
-                                      "ASK",      "FAILAT", "SET",    "GET",   "UNSET",
-                                      "SETENV",   "GETENV", "UNSETENV", "RUN", "NEWSHELL",
-                                      "ENDCLI",   "RESIDENT"};
+    constexpr const char* kNames[] = {"CD",     "ECHO",     "PATH",   "WHY",      "PROMPT",
+                                      "ASK",    "FAILAT",   "STACK",  "SET",      "GET",
+                                      "UNSET",  "SETENV",   "GETENV", "UNSETENV", "RUN",
+                                      "NEWSHELL", "ENDCLI", "RESIDENT"};
     for (const char* name : kNames) {
         if (eq_nocase(word, name)) {
             return true;
@@ -247,6 +247,10 @@ bool ShellCommands::run(const char* word, const char* args) {
     }
     if (eq_nocase(word, "FAILAT")) {
         cmd_failat(a);
+        return true;
+    }
+    if (eq_nocase(word, "STACK")) {
+        cmd_stack(a);
         return true;
     }
     if (eq_nocase(word, "SETENV")) {
@@ -551,6 +555,48 @@ void ShellCommands::cmd_failat(const char* args) {
         level = 1u;
     }
     dos_->set_fail_level(level);
+    dos_->set_return_code(0);
+}
+
+// STACK [[SIZE] n]: shows the stack the CLI's commands run on, or sets it
+// to n bytes.
+void ShellCommands::cmd_stack(const char* args) {
+    const char* p = args;
+    char tok[64];
+    bool have = next_token(p, tok, sizeof tok);
+    if (have && eq_nocase(tok, "SIZE")) {
+        have = next_token(p, tok, sizeof tok);
+    }
+    if (!have) {
+        char digits[16];
+        format_u64(digits, sizeof digits, dos_->default_stack(process_), 10);
+        char msg[64];
+        u32 pos = append_str(msg, sizeof msg, 0, "Current stack size is ");
+        pos = append_str(msg, sizeof msg, pos, digits);
+        pos = append_str(msg, sizeof msg, pos, " bytes\n");
+        msg[pos] = '\0';
+        emit(msg);
+        dos_->set_return_code(0);
+        return;
+    }
+    u32 bytes = 0;
+    if (!parse_u32_decimal(tok, bytes)) {
+        dos_->set_last_error(ndk::ERROR_BAD_NUMBER);
+        dos_->set_return_code(20);
+        emit_line("Bad number");
+        return;
+    }
+    if (bytes < Dos::kMinStackBytes) {
+        dos_->set_return_code(10);
+        emit_line("Suggested stack size too small");
+        return;
+    }
+    if (bytes > Dos::kMaxStackBytes) {
+        dos_->set_return_code(10);
+        emit_line("Suggested stack size too large");
+        return;
+    }
+    dos_->set_default_stack(bytes);
     dos_->set_return_code(0);
 }
 

@@ -276,6 +276,27 @@ void Dos::set_fail_level(u32 level) {
     b.w32(p.cli + cli_FailLevel, level);
 }
 
+u32 Dos::default_stack(u32 process) const {
+    const ProcContext& p = context_for(process);
+    if (m_ == nullptr || p.cli == 0) {
+        return kStackBytes;
+    }
+    Bus b(*m_);
+    return b.r32(p.cli + cli_DefaultStack) * 4;
+}
+
+void Dos::set_default_stack(u32 bytes) {
+    if (m_ == nullptr) {
+        return;
+    }
+    ProcContext& p = cur();
+    if (p.cli == 0) {
+        return;
+    }
+    Bus b(*m_);
+    b.w32(p.cli + cli_DefaultStack, bytes / 4);
+}
+
 // body of: Fault fault
 u32 Dos::fault_body(u32 code, char* out, u32 size) const {
     return copy_fault_message(code, out, size);

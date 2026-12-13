@@ -2187,8 +2187,8 @@ void unknown_exec_vector() {
     g_lines.clear();
     CHECK_EQ(r.exec(32766), ExitReason::Unimplemented);
     CHECK(logged("exec: unimplemented LVO -32766"));
-    CHECK_EQ(r.exec(162), ExitReason::Unimplemented);  // SetIntVector
-    CHECK(logged("exec: unimplemented LVO -162"));
+    CHECK_EQ(r.exec(42), ExitReason::Unimplemented);  // Schedule, private
+    CHECK(logged("exec: unimplemented LVO -42"));
 }
 
 // A hand-assembled 68000 library in one segment.
@@ -5593,6 +5593,8 @@ struct ExecTest {
     static bool task_stop(const Exec& e, u32 id) { return e.tasks_[id].run_state.stop; }
     static ExitReason task_exit(const Exec& e, u32 id) { return e.tasks_[id].cpu.exit; }
     static void reap(Exec& e) { e.reap_removed(); }
+    static void serve_interrupts(Exec& e) { e.serve_interrupts(false); }
+    static u64 interrupts_due(Exec& e) { return e.interrupts_due_us(); }
 };
 }  // namespace hombre
 
@@ -9699,6 +9701,191 @@ void guest_68k_device_vectors_use_call_guest() {
 // AddIntServer puts a server on its chain by priority, the vertical blank
 // chain is called in that order, every server of it, and RemIntServer
 // takes one off. A server that does not return is taken off too. The chains are ExecBase's IntVects lists.
+// The chips' lines as a test sees them: INTREQ in guest memory, where the
+// handlers clear it, and the count of writes to INTENA and INTREQ there too.
+struct FakeLines {
+    Rig* r = nullptr;
+    u32 intreq = 0;
+    u32 writes = 0;
+    u16 intena = 0;
+};
+
+u16 fake_requests(void* ctx) {
+    const FakeLines& f = *static_cast<FakeLines*>(ctx);
+    return (f.intena & 0x4000) != 0 ? static_cast<u16>(f.r->get16(f.intreq) & f.intena) : 0;
+}
+
+u64 fake_due_us(void* ctx, u16 lines) {
+    return (fake_requests(ctx) & lines) != 0 ? 0 : ~0ull;
+}
+
+u16 fake_enter(void* ctx, u16) {
+    return fake_requests(ctx);
+}
+
+u32 fake_writes(void* ctx) {
+    const FakeLines& f = *static_cast<FakeLines*>(ctx);
+    return f.r->get32(f.writes);
+}
+
+// SetIntVector makes an Interrupt the handler of a chip's line and gives the
+// one it replaced; exec's interrupt task calls the handler as the level's
+// handler would, in supervisor mode at the level with D1 the lines that
+// ask, until the task gives the entry back or ends.
+void set_int_vector_calls_the_handler_of_a_line() {
+    Rig r;
+    constexpr u32 kTask = kData + 0x400;
+    constexpr u32 kNode = kData + 0x100;
+    constexpr u32 kSystemNode = kData + 0x140;
+    constexpr u32 kCount = kData + 0x180;
+    constexpr u32 kD1 = kData + 0x184;
+    constexpr u32 kSr = kData + 0x188;
+    constexpr u32 kIntreq = kData + 0x18C;
+    constexpr u32 kWrites = kData + 0x190;
+    constexpr u32 kClears = kSub;
+    constexpr u32 kKeeps = kSub + 0x40;
+    constexpr u32 kFaults = kSub + 0x80;
+    constexpr u32 kSystemCode = kSub + 0xC0;
+    // ADDQ.L #1,(A1) ; MOVE.L D1,kD1 ; MOVE SR,kSr ; CLR.W kIntreq ; RTS
+    r.code(kClears, {0x5291, 0x23C1, 0x0000, kD1 & 0xFFFF, 0x40F9, 0x0000, kSr & 0xFFFF, 0x4279,
+                     0x0000, kIntreq & 0xFFFF, 0x4E75});
+    // ADDQ.L #1,(A1) ; RTS: leaves the request.
+    r.code(kKeeps, {0x5291, 0x4E75});
+    r.code(kFaults, {0x4AFC});
+    r.code(kSystemCode, {0x4E75});
+    for (u32 i = 0; i < 22; ++i) {
+        r.put8(kNode + i, 0);
+        r.put8(kSystemNode + i, 0);
+    }
+    r.put8(kNode + LN_TYPE, NT_INTERRUPT);
+    r.put32(kNode + 14, kCount);
+    r.put32(kNode + 18, kClears);
+    r.put8(kSystemNode + LN_TYPE, NT_INTERRUPT);
+    const u32 entry = g_exec.exec_base() + 84 + 6 * 12;
+    r.put32(entry, 0x5A5A);
+    r.put32(entry + 4, kSystemCode);
+    r.put32(entry + 8, kSystemNode);
+    r.put32(kCount, 0);
+    r.put16(kIntreq, 0);
+    r.put32(kWrites, 0);
+    FakeLines lines{&r, kIntreq, kWrites, 0xC040};
+    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                          &fake_writes, &lines});
+    g_exec.set_this_task(kTask);
+
+    r.cpu().d[0] = 6;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], kSystemNode);
+    CHECK_EQ(r.get32(entry), kCount);
+    CHECK_EQ(r.get32(entry + 4), kClears);
+    CHECK_EQ(r.get32(entry + 8), kNode);
+    CHECK_EQ(g_exec.vector_lines(), 0x0040u);
+
+    // Nothing asks: nothing is due and nothing runs.
+    CHECK_EQ(ExecTest::interrupts_due(g_exec), ~0ull);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 0u);
+
+    // The blitter asks: its handler runs at level 3 and clears it.
+    r.put16(kIntreq, 0x0040);
+    CHECK_EQ(ExecTest::interrupts_due(g_exec), 0ull);
+    r.cpu().a[6] = 0x1234;
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 1u);
+    CHECK_EQ(r.get16(kIntreq), 0u);
+    CHECK_EQ(r.get32(kD1), 0x0040u);
+    CHECK_EQ(r.get16(kSr) & 0x2700u, 0x2300u);
+    CHECK_EQ(r.cpu().a[6], 0x1234u);
+    CHECK_EQ(r.get8(g_exec.exec_base() + IDNestCnt), 0xFFu);
+
+    // INTENA keeps it out.
+    r.put16(kIntreq, 0x0040);
+    lines.intena = 0x4000;
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 1u);
+    lines.intena = 0xC040;
+
+    // A program that took the level's autovector takes its requests.
+    const u32 system_level3 = r.get32(0x6C);
+    r.put32(0x6C, kSystemCode);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 1u);
+    r.put32(0x6C, system_level3);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 2u);
+
+    // A handler that leaves its request is called once, then again only
+    // after a write to INTENA or INTREQ.
+    r.put32(entry + 4, kKeeps);
+    r.put16(kIntreq, 0x0040);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 3u);
+    CHECK_EQ(ExecTest::interrupts_due(g_exec), ~0ull);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 3u);
+    r.put32(kWrites, 1);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 4u);
+
+    // Setting the entry back to the Interrupt it had ends the hold.
+    r.cpu().d[0] = 6;
+    r.cpu().a[1] = kSystemNode;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], kNode);
+    CHECK_EQ(r.get32(entry), 0x5A5Au);
+    CHECK_EQ(r.get32(entry + 4), kSystemCode);
+    CHECK_EQ(r.get32(entry + 8), kSystemNode);
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+
+    // A null Interrupt leaves the line without a handler to call.
+    r.cpu().d[0] = 6;
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], kSystemNode);
+    CHECK_EQ(r.get32(entry + 4), 0u);
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+
+    // A handler that faults is taken off and the entry given back.
+    r.put32(kNode + 18, kFaults);
+    r.cpu().d[0] = 6;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    g_lines.clear();
+    ExecTest::serve_interrupts(g_exec);
+    CHECK(logged_containing("exec: took the handler of interrupt 6 off"));
+    CHECK_EQ(r.get32(entry + 4), kSystemCode);
+    CHECK_EQ(r.get32(entry + 8), kSystemNode);
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+
+    // The entries a task that ends still holds go back as they were.
+    r.put32(kNode + 18, kClears);
+    r.cpu().d[0] = 6;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    CHECK_EQ(g_exec.vector_lines(), 0x0050u);
+    g_lines.clear();
+    g_exec.give_back_vectors_of(kTask + 0x100);
+    CHECK_EQ(g_exec.vector_lines(), 0x0050u);
+    g_exec.give_back_vectors_of(kTask);
+    CHECK(logged("exec: interrupt vector 4 given back for an ended program"));
+    CHECK(logged("exec: interrupt vector 6 given back for an ended program"));
+    CHECK_EQ(r.get32(entry + 8), kSystemNode);
+    CHECK_EQ(r.get32(entry + 4), kSystemCode);
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+
+    // There are 16 entries.
+    r.cpu().d[0] = 16;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    g_exec.set_this_task(0);
+}
+
 void vertical_blank_servers_run_in_priority_order() {
     Rig r;
     constexpr u32 kLow = kData + 0x100;
@@ -10498,6 +10685,7 @@ void patched_resident_and_handler_functions_are_called() {
 
 int main() {
     vertical_blank_servers_run_in_priority_order();
+    set_int_vector_calls_the_handler_of_a_line();
     version_is_hombres_own();
     layout_matches_the_ndk();
     exec_base_is_built();

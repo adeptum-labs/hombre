@@ -46,6 +46,7 @@ constexpr u32 Permit = 138;
 constexpr u32 SetSR = 144;
 constexpr u32 SuperState = 150;
 constexpr u32 UserState = 156;
+constexpr u32 SetIntVector = 162;
 constexpr u32 AddIntServer = 168;
 constexpr u32 RemIntServer = 174;
 constexpr u32 Cause = 180;

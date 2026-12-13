@@ -339,6 +339,24 @@ std::vector<u8> entry_command() {
     return hunk_file(a.build());
 }
 
+// Stores its Task's TC_SPLOWER and TC_SPUPPER, A7, 4(A7) and pr_StackSize at
+// kOut + 20 on.
+std::vector<u8> stack_span_command() {
+    Asm a;
+    static_assert(kOut == 0xC800);
+    a.op({0x2C78, 0x0004});                  // MOVEA.L 4.W,A6
+    a.op({0x93C9});                          // SUBA.L A1,A1
+    a.op({0x4EAE, 0xFEDA});                  // JSR FindTask(A6)
+    a.op({0x2040});                          // MOVEA.L D0,A0
+    a.op({0x23E8, 0x003A, 0x0000, 0xC814});  // MOVE.L TC_SPLOWER(A0),kOut+20
+    a.op({0x23E8, 0x003E, 0x0000, 0xC818});  // MOVE.L TC_SPUPPER(A0),kOut+24
+    a.op({0x23CF, 0x0000, 0xC81C});          // MOVE.L A7,kOut+28
+    a.op({0x23EF, 0x0004, 0x0000, 0xC820});  // MOVE.L 4(A7),kOut+32
+    a.op({0x23E8, 0x0084, 0x0000, 0xC824});  // MOVE.L pr_StackSize(A0),kOut+36
+    a.moveq(0, 0).rts();
+    return hunk_file(a.build());
+}
+
 // Lowers its stack pointer over a 64-byte live frame of pattern, then runs
 // C:Hello through RunCommand; the frame address goes to kOut + 8 and the
 // result to kOut + 4.
@@ -1252,6 +1270,50 @@ void a_bcpl_command_ends_with_a_message() {
     CHECK(g_console == "C:Bcpl is a BCPL program, which is not supported\n");
     CHECK(logged("dos: C:Bcpl is a BCPL program, which is not supported"));
     CHECK_EQ(r.cpu().exit, ExitReason::None);
+}
+
+// A CLI whose STACK is larger than the process's stack runs its commands
+// on a stack of that size, with the task's bounds and pr_StackSize set to
+// it while one runs and put back after; the stack is freed.
+void a_cli_stack_size_gives_commands_their_stack() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/StackSpan", stack_span_command()});
+    Rig r(files);
+    const u32 p = r.proc();
+    const u32 lower = r.get32(p + TC_SPLOWER);
+    const u32 upper = r.get32(p + TC_SPUPPER);
+    const u32 size = r.get32(p + pr_StackSize);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:StackSpan", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut + 32), Dos::kStackBytes);
+    CHECK_EQ(r.get32(kOut + 36), Dos::kStackBytes);
+
+    const u32 free_before = g_exec.avail_mem(0);
+    g_dos.set_default_stack(65600);
+    CHECK_EQ(g_dos.default_stack(), 65600u);
+    result = 1;
+    CHECK(g_dos.run_command("C:StackSpan", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    const u32 sp = r.get32(kOut + 28);
+    CHECK_EQ(r.get32(kOut + 32), 65600u);
+    CHECK_EQ(r.get32(kOut + 36), 65600u);
+    CHECK_EQ(r.get32(kOut + 24), sp + 8);
+    CHECK_EQ(r.get32(kOut + 20), sp + 8 - 65600);
+    CHECK(r.get32(kOut + 20) != lower);
+    CHECK_EQ(r.get32(p + TC_SPLOWER), lower);
+    CHECK_EQ(r.get32(p + TC_SPUPPER), upper);
+    CHECK_EQ(r.get32(p + pr_StackSize), size);
+    CHECK_EQ(g_exec.avail_mem(0), free_before);
+
+    // One that cannot be had leaves the command unrun, with the error.
+    g_dos.set_default_stack(Dos::kMaxStackBytes);
+    g_lines.clear();
+    CHECK(!g_dos.run_command("C:StackSpan", "", result, kBlocks));
+    CHECK(logged_containing("dos: no memory for a stack of"));
+    CHECK_EQ(g_dos.last_error(), ERROR_NO_FREE_STORE);
+    CHECK_EQ(r.get32(p + TC_SPLOWER), lower);
+    CHECK_EQ(g_exec.avail_mem(0), free_before);
 }
 
 void command_entry_state() {
@@ -11073,6 +11135,7 @@ int main() {
     dos_library_is_built();
     command_writes_to_the_console();
     a_bcpl_command_ends_with_a_message();
+    a_cli_stack_size_gives_commands_their_stack();
     command_entry_state();
     exit_ends_the_command();
     unknown_vector_ends_the_run();

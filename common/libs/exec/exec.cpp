@@ -58,6 +58,10 @@ void insert(Bus& b, u32 list, u32 node, u32 pred) {
     b.w32(pred + LN_SUCC, node);
 }
 
+// struct Interrupt: its Node, then is_Data and is_Code.
+constexpr u32 kIsData = 14;
+constexpr u32 kIsCode = 18;
+
 constexpr u32 kLowestFree = 0x408;  // past the Jit's Halt and Returned stubs
 // exec's vector table spans every negative d16(A6) displacement, so a call
 // to any vector exec does not implement reaches the unimplemented native.
@@ -404,6 +408,31 @@ void ExecOps::rem_tail_node(void*, Machine& m) {
     native::set_result(m, rem_tail(b, m.cpu.a[0]));
 }
 
+// SetIntVector(intNum D0, interrupt A1): the Interrupt's code and data
+// become the handler of the interrupt, and D0 the Interrupt that had it.
+// A null Interrupt leaves the interrupt without code. The system calls the
+// handler when the chips ask for the interrupt, while the level's
+// autovector is the system's own, and puts the entry back as it was when
+// the task that set it ends.
+void ExecOps::set_int_vector(void* ctx, Machine& m) {
+    Exec& e = of(ctx);
+    const u32 line = m.cpu.d[0];
+    if (line >= Exec::kIntVectors || e.base_ == 0) {
+        native::set_result(m, 0);
+        return;
+    }
+    Bus b(m);
+    const u32 node = m.cpu.a[1];
+    const u32 data = node != 0 ? b.r32(node + kIsData) : 0;
+    const u32 code = node != 0 ? b.r32(node + kIsCode) : 0;
+    if (!b.ok()) {
+        return;
+    }
+    const u32 old = e.set_int_vector(line, data, code, node);
+    e.wake_interrupts();
+    native::set_result(m, old);
+}
+
 // AddIntServer(intNum D0, interrupt A1): the Interrupt joins the server
 // chain of the interrupt by its priority. Only the vertical blank chain
 // is ever called, once a frame; nothing raises the others.
@@ -526,6 +555,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::RemHead, ExecOps::rem_head_node, "RemHead"},
     {exec_lvo::RemTail, ExecOps::rem_tail_node, "RemTail"},
     {exec_lvo::Enqueue, ExecOps::enqueue_node, "Enqueue"},
+    {exec_lvo::SetIntVector, ExecOps::set_int_vector, "SetIntVector"},
     {exec_lvo::AddIntServer, ExecOps::add_int_server, "AddIntServer"},
     {exec_lvo::RemIntServer, ExecOps::rem_int_server, "RemIntServer"},
     {exec_lvo::Cause, ExecOps::cause, "Cause"},
@@ -629,6 +659,13 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     interrupt_stack_top_ = 0;
     interrupts_serving_ = 0;
     interrupts_asked_ = 0;
+    for (VectorHold& hold : vector_holds_) {
+        hold = VectorHold{};
+    }
+    chip_lines_ = ChipLines{};
+    vector_lines_ = 0;
+    stuck_lines_ = 0;
+    stuck_writes_ = 0;
     for (Region& region : regions_) {
         region = Region{};
     }

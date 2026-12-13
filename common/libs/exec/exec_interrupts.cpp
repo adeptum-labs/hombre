@@ -52,11 +52,23 @@ constexpr u32 kInterruptWake = 16;
 constexpr u64 kServerBlocks = 1ull << 22;
 constexpr u32 kMaxServers = 256;
 constexpr u32 kCustomChips = 0xDFF000;
+// struct IntVector: iv_Data, iv_Code and iv_Node.
+constexpr u32 kIvData = 0;
+constexpr u32 kIvCode = 4;
+constexpr u32 kIvNode = 8;
+constexpr u32 kAutovectors = 0x60;
+// The processor's interrupt level of each INTREQ bit, 0 for INTEN and the
+// NMI entry, which no line of the chips raises.
+constexpr u8 kLineLevels[] = {1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6, 0, 0};
+// The lines whose handler, put in place by SetIntVector, the system calls:
+// every one but SOFTINT, which is Cause's.
+constexpr u16 kVectorLines = 0x3FFB;
+// How often one serving goes round the lines that ask.
+constexpr u32 kVectorRounds = 8;
 
 }
 
 bool Exec::enter_interrupt(u32 level) {
-    constexpr u32 kAutovectors = 0x60;
     constexpr u32 kHandlerBytes = 2;
     if (m_ == nullptr || task_ == 0 || level < 1 || level > 7) {
         return false;
@@ -117,11 +129,16 @@ u32 Exec::server_chain(u32 num, bool make) {
         if (server_lists_ == 0) {
             return 0;
         }
-        // Each chain's list is the iv_Data of its IntVects entry.
+        // Each chain's list is the iv_Data of its IntVects entry; an entry a
+        // task's SetIntVector holds gets it back when the hold ends.
         for (u32 i = 0; i < count; ++i) {
             const u32 list = server_lists_ + i * LH_SIZE;
             new_list(b, list, NT_INTERRUPT);
-            b.w32(base_ + IntVects + kServerInterrupts[i] * IV_SIZE, list);
+            if (vector_holds_[kServerInterrupts[i]].task != 0) {
+                vector_holds_[kServerInterrupts[i]].data = list;
+            } else {
+                b.w32(base_ + IntVects + kServerInterrupts[i] * IV_SIZE, list);
+            }
         }
     }
     return server_lists_ + index * LH_SIZE;
@@ -170,8 +187,16 @@ void Exec::set_interrupt_source(const InterruptSource& source) {
     interrupt_source_ = source;
 }
 
+void Exec::set_chip_lines(const ChipLines& lines) {
+    chip_lines_ = lines;
+}
+
+bool Exec::has_interrupt_sources() const {
+    return interrupt_source_.serve != nullptr || chip_lines_.requests != nullptr;
+}
+
 void Exec::wake_interrupts() {
-    if (interrupt_source_.serve == nullptr || m_ == nullptr || base_ == 0) {
+    if (!has_interrupt_sources() || m_ == nullptr || base_ == 0) {
         return;
     }
     if (interrupt_task_ != 0) {
@@ -182,21 +207,183 @@ void Exec::wake_interrupts() {
 }
 
 void Exec::ask_interrupts() {
-    if (interrupt_source_.serve == nullptr || m_ == nullptr || m_->jit == nullptr) {
+    if (!has_interrupt_sources() || m_ == nullptr || m_->jit == nullptr) {
         return;
     }
     __atomic_store_n(&interrupts_asked_, 1u, __ATOMIC_RELEASE);
     m_->jit->raise_attention(this_core());
 }
 
-// Waits until the source has work, for as long as its next request is away
+u32 Exec::set_int_vector(u32 line, u32 data, u32 code, u32 node) {
+    const u32 entry = base_ + IntVects + line * IV_SIZE;
+    u32 old = 0;
+    (void)m_->mem.read32(entry + kIvNode, old);
+    VectorHold& hold = vector_holds_[line];
+    if (hold.task != 0 && node == hold.node) {
+        // The Interrupt the entry had before: the system's again.
+        release_vector(line);
+        return old;
+    }
+    const u32 task = this_task();
+    if (hold.task == 0 && task != 0) {
+        u32 was_data = 0;
+        u32 was_code = 0;
+        (void)m_->mem.read32(entry + kIvData, was_data);
+        (void)m_->mem.read32(entry + kIvCode, was_code);
+        hold = VectorHold{task, was_data, was_code, old};
+    } else if (hold.task != 0 && task != 0) {
+        hold.task = task;
+    }
+    (void)m_->mem.write32(entry + kIvData, data);
+    (void)m_->mem.write32(entry + kIvCode, code);
+    (void)m_->mem.write32(entry + kIvNode, node);
+    stuck_lines_ = static_cast<u16>(stuck_lines_ & ~(1u << line));
+    update_vector_lines();
+    return old;
+}
+
+void Exec::release_vector(u32 line) {
+    VectorHold& hold = vector_holds_[line];
+    const u32 entry = base_ + IntVects + line * IV_SIZE;
+    (void)m_->mem.write32(entry + kIvData, hold.data);
+    (void)m_->mem.write32(entry + kIvCode, hold.code);
+    (void)m_->mem.write32(entry + kIvNode, hold.node);
+    hold = VectorHold{};
+    stuck_lines_ = static_cast<u16>(stuck_lines_ & ~(1u << line));
+    update_vector_lines();
+}
+
+void Exec::give_back_vectors_of(u32 task) {
+    if (m_ == nullptr || base_ == 0 || task == 0) {
+        return;
+    }
+    for (u32 line = 0; line < kIntVectors; ++line) {
+        if (vector_holds_[line].task == task) {
+            release_vector(line);
+            LogLine().text("exec: interrupt vector ").dec(line)
+                .text(" given back for an ended program").send();
+        }
+    }
+}
+
+void Exec::update_vector_lines() {
+    u16 lines = 0;
+    for (u32 line = 0; line < kIntVectors; ++line) {
+        u32 code = 0;
+        if ((kVectorLines & (1u << line)) != 0 && vector_holds_[line].task != 0 &&
+            m_->mem.read32(base_ + IntVects + line * IV_SIZE + kIvCode, code) && code != 0) {
+            lines = static_cast<u16>(lines | (1u << line));
+        }
+    }
+    __atomic_store_n(&vector_lines_, lines, __ATOMIC_RELEASE);
+}
+
+u16 Exec::servable_lines() {
+    if (m_ == nullptr || base_ == 0 || vector_lines() == 0) {
+        return 0;
+    }
+    // A write to INTENA or INTREQ since a handler left its request: the
+    // handler is called again.
+    if (stuck_lines_ != 0 &&
+        (chip_lines_.writes == nullptr || chip_lines_.writes(chip_lines_.ctx) != stuck_writes_)) {
+        stuck_lines_ = 0;
+    }
+    const u32 table = ExecOps::vector_table(*m_);
+    u16 lines = 0;
+    for (u32 line = 0; line < kIntVectors; ++line) {
+        const u16 bit = static_cast<u16>(1u << line);
+        u32 code = 0;
+        u32 handler = 0;
+        if ((kVectorLines & bit) == 0 || (stuck_lines_ & bit) != 0 ||
+            vector_holds_[line].task == 0 ||
+            !m_->mem.read32(base_ + IntVects + line * IV_SIZE + kIvCode, code) || code == 0) {
+            continue;
+        }
+        // A program that put its own handler in the level's autovector
+        // takes the level's requests itself.
+        if (!m_->mem.read32(table + kAutovectors + kLineLevels[line] * 4, handler) ||
+            handler < kSystemHandler || handler >= kSystemHandlersEnd) {
+            continue;
+        }
+        lines = static_cast<u16>(lines | bit);
+    }
+    return lines;
+}
+
+u64 Exec::vectors_due_us() {
+    if (chip_lines_.due_us == nullptr) {
+        return ~0ull;
+    }
+    const u16 lines = servable_lines();
+    return lines == 0 ? ~0ull : chip_lines_.due_us(chip_lines_.ctx, lines);
+}
+
+u64 Exec::interrupts_due_us() {
+    const InterruptSource source = interrupt_source_;
+    u64 due = source.serve != nullptr && source.due_us != nullptr ? source.due_us(source.ctx)
+                                                                   : ~0ull;
+    const u64 vectors = vectors_due_us();
+    return vectors < due ? vectors : due;
+}
+
+// As the system's handlers of the levels: each line that asks has its
+// handler called, the highest level first and the lowest line first
+// within one, with D1 the lines that ask, until a round finds none. The
+// handler clears its request; one that leaves it, and writes neither
+// INTENA nor INTREQ, is not called again until such a write.
+void Exec::serve_vectors() {
+    if (chip_lines_.requests == nullptr || chip_lines_.enter == nullptr) {
+        return;
+    }
+    for (u32 round = 0; round < kVectorRounds; ++round) {
+        const u16 asking = chip_lines_.requests(chip_lines_.ctx) & servable_lines();
+        if (asking == 0) {
+            return;
+        }
+        const u16 active = chip_lines_.enter(chip_lines_.ctx, asking);
+        for (u32 level = 6; level >= 1; --level) {
+            for (u32 line = 0; line < kIntVectors; ++line) {
+                const u16 bit = static_cast<u16>(1u << line);
+                u32 code = 0;
+                u32 data = 0;
+                const u32 entry = base_ + IntVects + line * IV_SIZE;
+                if ((asking & bit) == 0 || kLineLevels[line] != level ||
+                    vector_holds_[line].task == 0 || !m_->mem.read32(entry + kIvCode, code) ||
+                    !m_->mem.read32(entry + kIvData, data) || code == 0) {
+                    continue;
+                }
+                const u32 writes =
+                    chip_lines_.writes != nullptr ? chip_lines_.writes(chip_lines_.ctx) : 0;
+                const ExitReason why = call_interrupt_code(code, data, kCustomChips, level, active);
+                if (why == ExitReason::None) {
+                    return;
+                }
+                if (why != ExitReason::Returned) {
+                    // A handler that does not return would take every
+                    // later request of its line with it.
+                    LogLine().text("exec: took the handler of interrupt ").dec(line)
+                        .text(" off: ").text(m68k::exit_reason_name(why)).send();
+                    release_vector(line);
+                    continue;
+                }
+                const u32 after =
+                    chip_lines_.writes != nullptr ? chip_lines_.writes(chip_lines_.ctx) : 0;
+                if (after == writes && (chip_lines_.requests(chip_lines_.ctx) & bit) != 0) {
+                    stuck_lines_ = static_cast<u16>(stuck_lines_ | bit);
+                    stuck_writes_ = after;
+                }
+            }
+        }
+    }
+}
+
+// Waits until a source has work, for as long as its next request is away
 // or until it is woken, then serves it.
 void Exec::interrupt_body(void* arg) {
     Exec& e = *static_cast<Exec*>(arg);
     for (;;) {
         e.m_->cpu.exit = ExitReason::None;
-        const InterruptSource source = e.interrupt_source_;
-        const u64 due = source.due_us != nullptr ? source.due_us(source.ctx) : ~0ull;
+        const u64 due = e.interrupts_due_us();
         if (due != 0) {
             const u64 now = e.now_us();
             if (due == ~0ull) {
@@ -213,8 +400,13 @@ void Exec::interrupt_body(void* arg) {
 
 void Exec::serve_interrupts(bool others_out) {
     const InterruptSource source = interrupt_source_;
-    if (source.serve == nullptr || m_ == nullptr ||
-        (source.due_us != nullptr && source.due_us(source.ctx) != 0)) {
+    if (m_ == nullptr) {
+        return;
+    }
+    const bool cia =
+        source.serve != nullptr && (source.due_us == nullptr || source.due_us(source.ctx) == 0);
+    const bool chips = vector_lines() != 0 && vectors_due_us() == 0;
+    if (!cia && !chips) {
         return;
     }
     // One processor at a time: the other finds the requests taken.
@@ -231,7 +423,12 @@ void Exec::serve_interrupts(bool others_out) {
     }
     const bool servers_outside = servers_running_;
     servers_running_ = true;
-    source.serve(source.ctx);
+    if (cia) {
+        source.serve(source.ctx);
+    }
+    if (chips) {
+        serve_vectors();
+    }
     // Forbid and Disable do not outlast the handlers.
     b.w8(base_ + IDNestCnt, id);
     b.w8(base_ + TDNestCnt, td);
@@ -243,12 +440,19 @@ void Exec::serve_interrupts(bool others_out) {
     run_softints();
 }
 
-ExitReason Exec::call_interrupt_code(u32 code, u32 data, u32 chips) {
+ExitReason Exec::call_interrupt_code(u32 code, u32 data, u32 chips, u32 level, u32 active) {
     if (m_ == nullptr || code == 0 || !enter_nested_run()) {
         return ExitReason::None;
     }
     const m68k::CpuState saved = m_->cpu;
     m_->cpu.exit = ExitReason::None;
+    if (level != 0) {
+        if ((saved.sr & 0x2000) == 0) {
+            m_->cpu.usp = saved.a[7];
+        }
+        m_->cpu.sr = static_cast<u16>((saved.sr & ~0x8700u) | 0x2000u | ((level & 7) << 8));
+        m_->cpu.d[1] = active;
+    }
     m_->cpu.a[0] = chips;
     m_->cpu.a[1] = data;
     m_->cpu.a[5] = code;

@@ -842,10 +842,26 @@ void set_soft_style_keeps_the_drawn_styles() {
 }
 
 // ExecBase's blitter IntVector holds GfxBase, where a boot block that takes
-// the machine over reads it.
+// the machine over reads it, and graphics' Interrupt, which SetIntVector
+// gives to a program that replaces it, with a handler that clears the
+// request.
 void exec_base_holds_gfx_base_for_the_blitter_interrupt() {
     GfxRig r;
-    CHECK_EQ(r.get32(r.exec.exec_base() + IntVects + 6 * IV_SIZE), r.base(Base::Graphics));
+    const u32 entry = r.exec.exec_base() + IntVects + 6 * IV_SIZE;
+    const u32 gfx = r.base(Base::Graphics);
+    CHECK_EQ(r.get32(entry), gfx);
+    const u32 node = r.get32(entry + 8);
+    CHECK(node != 0);
+    CHECK_EQ(r.get8(node + LN_TYPE), NT_INTERRUPT);
+    CHECK(r.read_str(r.get32(node + LN_NAME)) == "graphics.library");
+    CHECK_EQ(r.get32(node + 14), gfx);
+    const u32 code = r.get32(node + 18);
+    CHECK_EQ(r.get32(entry + 4), code);
+    // MOVE.W #INTF_BLIT,$DFF09C ; RTS
+    CHECK_EQ(r.get16(code), 0x33FCu);
+    CHECK_EQ(r.get16(code + 2), 0x0040u);
+    CHECK_EQ(r.get32(code + 4), 0x00DFF09Cu);
+    CHECK_EQ(r.get16(code + 8), 0x4E75u);
 }
 
 // GfxBase holds the list of the fonts in memory: topaz 8 and hasklig in

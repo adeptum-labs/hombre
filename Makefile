@@ -802,6 +802,14 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "ciatest: crashing" "dos: C:ciatest ended with Illegal" \
 	    "interrupts: given back for an ended program" "op=0xf620" \
 	    "shell: a program closed the boot shell's window, opened again" "monitor: open"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "b l i t t e s t ret b l i t t e s t spc k ret v e r s i o n ret" \
+	    --absent "panic:" --absent "exec: took the handler of interrupt" \
+	    "blittest: graphics had the blitter interrupt" \
+	    "blittest: the blitter interrupt ran its handler" \
+	    "blittest: graphics has the blitter interrupt again" \
+	    "exec: interrupt vector 6 given back for an ended program" \
+	    "m68k: C:version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" --after "warm: restart" \
 	    --absent "panic:" "Hombre kernel booted" "kernel heap ok" \
 	    "warm: started by a restart" "startup: ended, returned 0"
@@ -2642,7 +2650,8 @@ M68K_AS       := m68k-linux-gnu-as
 M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
-                 spritetest cpu020test sockettest screentest ciatest holetest chiptest
+                 spritetest cpu020test sockettest screentest ciatest holetest chiptest \
+                 blittest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool

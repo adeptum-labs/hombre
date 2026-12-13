@@ -532,6 +532,40 @@ u64 AmigaHardware::cia_line_due_us(const VideoNow& video, u32 which) {
     return chip.request_due() == Cia::kNever ? ~0ull : timing_->us_at_eclock(chip.request_due());
 }
 
+u64 AmigaHardware::lines_due_us(const VideoNow& video, u16 lines) {
+    const u16 intena = custom_.intena();
+    const u16 open = lines & intena;
+    if ((intena & CustomChips::kMasterEnable) == 0 || open == 0) {
+        return ~0ull;
+    }
+    if ((requests_with(video, intena) & open) != 0) {
+        return 0;
+    }
+    u64 next = ~0ull;
+    const auto earlier = [&next](u64 at) {
+        if (at < next) {
+            next = at;
+        }
+    };
+    if ((open & CustomChips::kVerticalBlank) != 0) {
+        earlier(timing_->next_frame_us(video.now_us));
+    }
+    const auto cia = [&](const Cia& chip, u16 line) {
+        if ((open & line) != 0 && chip.request_due() != Cia::kNever) {
+            earlier(timing_->us_at_eclock(chip.request_due()));
+        }
+    };
+    cia(cia_a_, CustomChips::kPortsInterrupt);
+    cia(cia_b_, CustomChips::kExternalInterrupt);
+    if ((open & CustomChips::kDiskBlockInterrupt) != 0) {
+        earlier(custom_.disk_dma_end_us());
+    }
+    if ((open & CustomChips::kBlitterInterrupt) != 0) {
+        earlier(custom_.blit_request_us());
+    }
+    return next;
+}
+
 void AmigaHardware::give_back_interrupts(u16 intena) {
     const VideoNow video = sample();
     custom_.write_word(CustomChips::INTENA, CustomChips::kIntMask, video.frames);

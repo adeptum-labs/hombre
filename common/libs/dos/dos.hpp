@@ -172,6 +172,9 @@ public:
     static constexpr u32 kLinkConsole = kMaxConsoles;
     static constexpr u32 kConsoleSlots = kMaxConsoles + 1;
     static constexpr u32 kStackBytes = 4096;
+    // The smallest and the largest stack STACK sets for a CLI's commands.
+    static constexpr u32 kMinStackBytes = 1600;
+    static constexpr u32 kMaxStackBytes = 16u << 20;
     static constexpr u32 kMaxArgs = 512;    // bytes of a command's argument line
     static constexpr u32 kMaxPath = 256;    // bytes of a resolved path, NUL included
     static constexpr u32 kMaxComment = 79;  // bytes of a FileInfoBlock comment
@@ -558,6 +561,11 @@ public:
     // Gets or sets the CLI fail limit (cli_FailLevel).
     u32 fail_level(u32 process = 0) const;  // helper: reads dos's state
     void set_fail_level(u32 level);         // helper: sets the process's fail level
+
+    // Gets or sets the stack, in bytes, the CLI's commands run on
+    // (cli_DefaultStack, which holds it in longwords).
+    u32 default_stack(u32 process = 0) const;  // helper: reads dos's state
+    void set_default_stack(u32 bytes);         // helper: sets the process's command stack
 
     // Formats the fault text for code without a header into out (at most
     // size - 1 bytes plus NUL) and returns the length written (0 for code 0).

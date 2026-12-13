@@ -103,6 +103,11 @@ public:
     // through: 0 when it asks at video's moment, ~0 when it cannot by time
     // alone, else the moment on video's clock.
     u64 cia_line_due_us(const VideoNow& video, u32 which);
+    // For the handlers the system calls for lines, INTREQ bits: when one of
+    // them asks for its interrupt, as INTENA lets it through: 0 when one
+    // asks at video's moment, ~0 when none can by time alone, else the
+    // moment on video's clock.
+    u64 lines_due_us(const VideoNow& video, u16 lines);
     // For a program that ended with interrupts of its own: INTENA goes back
     // to intena, as it was before the program wrote it, and CIA-B's timers
     // stop, its interrupt sources are all disabled and its pending ones

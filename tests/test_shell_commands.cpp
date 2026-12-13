@@ -489,6 +489,49 @@ void failat_minimum_is_one() {
     CHECK(out == "Fail limit: 1\n");
 }
 
+// STACK shows and sets the stack the CLI's commands run on; a size out of
+// range or not a number leaves it as it was.
+void stack_sets_the_command_stack() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+
+    CHECK(cmds.run("stack", ""));
+    CHECK(out == "Current stack size is 4096 bytes\n");
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+
+    out.clear();
+    CHECK(cmds.run("STACK", "65600"));
+    CHECK(out.empty());
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK_EQ(g_dos.default_stack(), 65600u);
+    CHECK(cmds.run("Stack", ""));
+    CHECK(out == "Current stack size is 65600 bytes\n");
+
+    out.clear();
+    CHECK(cmds.run("stack", "SIZE 20000"));
+    CHECK_EQ(g_dos.default_stack(), 20000u);
+
+    out.clear();
+    CHECK(cmds.run("stack", "1000"));
+    CHECK(out == "Suggested stack size too small\n");
+    CHECK_EQ(g_dos.last_return_code(), 10u);
+    CHECK_EQ(g_dos.default_stack(), 20000u);
+
+    out.clear();
+    CHECK(cmds.run("stack", "4000000000"));
+    CHECK(out == "Suggested stack size too large\n");
+    CHECK_EQ(g_dos.last_return_code(), 10u);
+    CHECK_EQ(g_dos.default_stack(), 20000u);
+
+    out.clear();
+    CHECK(cmds.run("stack", "lots"));
+    CHECK(out == "Bad number\n");
+    CHECK_EQ(g_dos.last_return_code(), 20u);
+    CHECK_EQ(g_dos.last_error(), ERROR_BAD_NUMBER);
+    CHECK_EQ(g_dos.default_stack(), 20000u);
+}
+
 void env_variable_builtins() {
     Rig rig;
     std::string out;
@@ -827,6 +870,7 @@ int main() {
     ask_yes_and_no();
     failat();
     failat_minimum_is_one();
+    stack_sets_the_command_stack();
     env_variable_builtins();
     env_variable_readable_via_dos_open();
     local_variable_builtins();

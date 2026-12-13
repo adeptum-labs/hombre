@@ -897,7 +897,8 @@ void Exec::maybe_preempt() {
         if (server_lists_ != 0 && nest_count(IDNestCnt) < 0 && claim_vertb_frame()) {
             call_vertb_servers(true);
         }
-        if (interrupt_source_.serve != nullptr && nest_count(IDNestCnt) < 0) {
+        if ((interrupt_source_.serve != nullptr || vector_lines() != 0) &&
+            nest_count(IDNestCnt) < 0) {
             serve_interrupts(true);
         }
         if (!scheduler_run && task_host_.forbidden_poll != nullptr &&
