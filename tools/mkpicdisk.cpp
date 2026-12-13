@@ -58,7 +58,8 @@
 //
 // With --list-view, the Disk.info the list view boot check mounts: a dual
 // 32 by 24 PNG drawer icon whose DrawerData names a 400 by 200 window at
-// 40, 40 that shows every file by name in a list.
+// 40, 40 that shows every file by name in a list, with a TOOLBAR tool type
+// for the buttons the check clicks.
 
 #include "ofs_writer.hpp"
 #include "../common/libs/icon/icon_png.hpp"
@@ -382,7 +383,8 @@ int main(int argc, char** argv) {
                 .num(hombre::icon_png::attr::DrawerWidth, 400)
                 .num(hombre::icon_png::attr::DrawerHeight, 200)
                 .num(hombre::icon_png::attr::DrawerFlags2, 2)
-                .num(hombre::icon_png::attr::ViewModes, 2);
+                .num(hombre::icon_png::attr::ViewModes, 2)
+                .text(hombre::icon_png::attr::ToolType, "TOOLBAR");
             write_file(dir + "Disk.info",
                        png_icon(32, 24, icon_picture(32, 24, 0xFFFFFF),
                                 icon_picture(32, 24, 0x000000), &disk_icon));

@@ -63,8 +63,8 @@ struct MenuItemSpec {
     bool toggle = false;  // a check mark each pick turns on or off
     const MenuItemSpec* subs = nullptr;  // the items of its submenu
     u32 sub_count = 0;
-    // A check mark that stays on when picked; the check-marked items of a
-    // submenu exclude each other.
+    // A check mark the desktop sets; the check-marked items of a submenu
+    // exclude each other.
     bool check = false;
     bool checked = false;  // its check mark when the strip is built
 };
@@ -109,6 +109,7 @@ constexpr MenuItemSpec kWindowItems[] = {
     {"Snapshot", true, false, kSnapshotItems, sizeof kSnapshotItems / sizeof kSnapshotItems[0]},
     {"Show", true, false, kShowItems, sizeof kShowItems / sizeof kShowItems[0]},
     {"View By", true, false, kViewItems, sizeof kViewItems / sizeof kViewItems[0]},
+    {"Toolbar", false, false, nullptr, 0, true},
 };
 
 constexpr MenuItemSpec kIconsItems[] = {
@@ -149,6 +150,7 @@ constexpr u32 kItemWindowCleanUp = 5;
 constexpr u32 kItemWindowSnapshot = 6;
 constexpr u32 kItemWindowShow = 7;
 constexpr u32 kItemWindowView = 8;
+constexpr u32 kItemWindowToolbar = 9;
 constexpr u32 kShowItemCount = 2;  // Only Icons and All Files
 constexpr u32 kViewItemCount = 5;  // Icon, Name, Date, Size and Type
 constexpr u32 kItemIconSnapshot = 4;
@@ -218,6 +220,8 @@ u32 Workbench::build_menu_strip() {
             u16 flags = spec.enabled ? 0 : kDisabled;
             if (spec.toggle) {
                 flags |= CHECKIT | MENUTOGGLE | (backdrop_ ? CHECKED : 0);
+            } else if (spec.check) {
+                flags |= CHECKIT | (spec.checked ? CHECKED : 0);
             }
             put_entry(NM_ITEM, spec.label, flags, 0);
             for (u32 k = 0; k < spec.sub_count; ++k) {
@@ -331,6 +335,28 @@ void Workbench::set_view_marks(u8 view) {
     }
 }
 
+void Workbench::set_toolbar_mark(bool checked) {
+    const u32 item = menu_item_at(kMenuWindow, kItemWindowToolbar, kNoSub);
+    if (item == 0) {
+        return;
+    }
+    Bus b(*machine_);
+    const u16 flags = static_cast<u16>(b.r16(item + mi_Flags));
+    b.w16(item + mi_Flags, checked ? flags | CHECKED : flags & ~CHECKED);
+}
+
+// The Window > Toolbar item acts on the active window: it can only act on
+// a drawer window, and its check mark shows whether that one has a toolbar.
+void Workbench::sync_toolbar_item() {
+    const u32 active = intuition_->active_window();
+    const DrawerWindow* window = windows_.find_if([&](const DrawerWindow& w) {
+        return w.window == active;
+    });
+    const bool drawer = window != nullptr && window->id != kRootWindow;
+    set_item_enabled(kMenuWindow, kItemWindowToolbar, drawer);
+    set_toolbar_mark(drawer && window->toolbar != 0);
+}
+
 void Workbench::set_item_enabled(u32 menu, u32 item, bool on) {
     const u32 address = menu_item_at(menu, item, kNoSub);
     if (address == 0) {
@@ -357,6 +383,7 @@ void Workbench::sync_menu(u32 window_id) {
     set_item_enabled(kMenuWindow, kItemWindowCleanUp, !list);
     set_item_enabled(kMenuIcons, kItemIconSnapshot, !list);
     set_item_enabled(kMenuIcons, kItemIconUnsnapshot, !list);
+    sync_toolbar_item();
 }
 
 void Workbench::pick_show(u32 window_id, bool all) {
@@ -476,6 +503,11 @@ void Workbench::menu_pick(u32 window_id, u32 number) {
             pick_show(window_id, sub == kSubAllFiles);
         } else if (item == kItemWindowView && sub != kNoSub) {
             set_view(window_id, static_cast<u8>(sub + 1));
+        } else if (item == kItemWindowToolbar) {
+            const DrawerWindow* window = find_window(window_id);
+            if (window != nullptr) {
+                set_toolbar(window_id, window->toolbar == 0);
+            }
         }
     } else if (menu == kMenuTools) {
         if (item == kItemResetWb && close_for_reset()) {

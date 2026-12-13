@@ -56,10 +56,11 @@
 // their files move there on the same volume and are copied to another. A
 // window with borders scrolls over its icons with the sliders and arrows
 // in its right and bottom borders. Snapshot keeps an icon's place, or a
-// drawer window's box, scroll and Show setting, in the .info. The other
-// vectors register application windows, icons and menu items, or rescan a
-// drawer. WBConfig, IPrefs' private call, hands over the icon and system
-// fonts and makes the Workbench read the backdrop pattern prefs again.
+// drawer window's box, scroll, Show setting and toolbar, in the .info. The
+// other vectors register application windows, icons and menu items, or
+// rescan a drawer. WBConfig, IPrefs' private call, hands over the icon and
+// system fonts and makes the Workbench read the backdrop pattern prefs
+// again.
 
 namespace hombre {
 
@@ -196,7 +197,8 @@ public:
         // The block of its scroll gadgets, the window's gadget list; 0 for
         // a backdrop, which has none.
         u32 gadgets = 0;
-        // The block of its toolbar's gadgets; 0 when it has none.
+        // The block of its toolbar's gadgets; 0 while the window shows no
+        // toolbar.
         u32 toolbar = 0;
         // The widths of its list's columns.
         workbench_list::Columns columns;
@@ -715,6 +717,11 @@ public:
     // helper: runs the Workbench's own program
     void set_view(u32 window_id, u8 view);
 
+    // Window > Toolbar: gives the drawer window a toolbar or takes its
+    // toolbar away, the border, the gadgets and the layout following.
+    // helper: runs the Workbench's own program
+    void set_toolbar(u32 window_id, bool on);
+
     // Moves the drawer window's view dx across and dy down, kept inside its
     // icons, and draws it again when it moved.
     // helper: runs the Workbench's own program
@@ -780,6 +787,7 @@ private:
         i32 height = 0;
         bool show_all = false;
         u8 view = workbench_list::kViewIcon;
+        bool toolbar = false;
     };
 
     // The box open_drawer_window opens a drawer at instead of the one its
@@ -831,7 +839,8 @@ private:
     u32 make_zoom_tags(u32 new_window, const char* title);
     void open_drawer_window(const char* path, const char* name, u32 object,
                             const DrawerBox* box = nullptr, bool inherit_all = false,
-                            u8 inherit_view = workbench_list::kViewIcon);
+                            u8 inherit_view = workbench_list::kViewIcon,
+                            bool inherit_toolbar = false);
     void release_tool(RunningTool& tool);
     void open_root();
     void place_root_icon(const DrawerWindow& root, IconEntry& icon);
@@ -908,6 +917,15 @@ private:
     // ask.
     void update_toolbar(u32 window_id);
     void toolbar_pick(u32 window_id, u32 button);
+    // The Window > Toolbar item follows the active window.
+    void sync_toolbar_item();
+    void set_toolbar_mark(bool checked);
+    // Gives the icon's tool types TOOLBAR when on and takes it away when
+    // not, keeping the others as they are. array, bytes and name are the
+    // memory the caller frees once the icon has been written; 0 when
+    // nothing changed.
+    bool set_toolbar_tooltype(native::Bus& b, u32 object, bool on, u32& array, u32& bytes,
+                              u32& name);
     void update_scroll(DrawerWindow& w);
     void follow_sliders(u32 window_id);
     u16 scroll_gadget_id(u32 window_id, u32 address) const;

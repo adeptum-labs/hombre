@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -72,6 +73,8 @@ constexpr u8 kWBGarbage = 5;
 constexpr u32 kNoIconPosition = 0x80000000;
 constexpr i32 kDefaultDrawerWidth = 320;
 constexpr i32 kDefaultDrawerHeight = 160;
+constexpr u32 kMinimumDrawerWidth = 90;
+constexpr u32 kMinimumDrawerHeight = 56;
 
 // struct Menu and struct MenuItem
 constexpr u32 mu_NextMenu = 0;
@@ -101,6 +104,10 @@ constexpr u32 do_CurrentY = 62;
 constexpr u32 do_DrawerData = 66;
 constexpr u32 do_StackSize = 74;
 constexpr u32 dd_Flags = 56;
+
+// Window > Toolbar, the last item of the Window menu.
+constexpr u32 kToolbarItem = 9;
+constexpr u32 toolbar_pick() { return 1 | (kToolbarItem << 5) | (31 << 11); }
 
 // struct WBStartup and struct WBArg
 constexpr u32 sm_Process = 20;
@@ -207,14 +214,14 @@ void put_image(Info& f, u32 width, u32 height, u32 depth, u32 rows) {
 // the old DrawerData NewWindow, default_tool a DefaultTool string after the
 // image.
 void put_header(Info& f, u8 type, i32 current_x, i32 current_y, bool drawer_data,
-                bool default_tool, u32 revision = 1) {
+                bool default_tool, u32 revision = 1, bool tool_types = false) {
     f.word(0xE310);
     f.word(1);
     put_gadget(f, 32, 12, revision);
     f.byte(type);
     f.byte(0);
     f.u32v(default_tool ? 1 : 0);
-    f.u32v(0);  // ToolTypes
+    f.u32v(tool_types ? 1 : 0);
     f.u32v(static_cast<u32>(current_x));
     f.u32v(static_cast<u32>(current_y));
     f.u32v(drawer_data ? 1 : 0);
@@ -231,10 +238,11 @@ std::vector<u8> icon_info(u8 type, i32 current_x, i32 current_y) {
 
 std::vector<u8> drawer_icon_info(i32 current_x, i32 current_y, i32 left, i32 top, i32 width,
                                  i32 height, i32 scroll_x = 0, i32 scroll_y = 0,
-                                 u32 dd_flags = 0, u32 revision = 1,
-                                 u32 view_modes = 0) {
+                                 u32 dd_flags = 0, u32 revision = 1, u32 view_modes = 0,
+                                 const std::vector<std::string>* tool_types = nullptr) {
     Info f;
-    put_header(f, kWBDrawer, current_x, current_y, true, false, revision);
+    put_header(f, kWBDrawer, current_x, current_y, true, false, revision,
+               tool_types != nullptr);
     // OldDrawerData: the NewWindow of the drawer.
     f.word(static_cast<u32>(left));
     f.word(static_cast<u32>(top));
@@ -257,6 +265,14 @@ std::vector<u8> drawer_icon_info(i32 current_x, i32 current_y, i32 left, i32 top
     f.u32v(static_cast<u32>(scroll_x));  // CurrentX
     f.u32v(static_cast<u32>(scroll_y));  // CurrentY
     put_image(f, 32, 12, 2, 12);
+    if (tool_types != nullptr) {
+        f.u32v(static_cast<u32>((tool_types->size() + 1) * 4));
+        for (const std::string& type : *tool_types) {
+            f.u32v(static_cast<u32>(type.size()) + 1);
+            f.bytes.insert(f.bytes.end(), type.begin(), type.end());
+            f.byte(0);
+        }
+    }
     // The OS 2 disk revision follows the other parts.
     if (revision != 0) {
         f.u32v(dd_flags);        // dd_Flags
@@ -1178,7 +1194,7 @@ void shift_clicks_select_several_icons_in_a_drawer() {
     r.workbench.open_icon(root, r.find_icon("Tools"));
     const u32 tools = r.find_window("HombreTest:Tools");
     CHECK(tools != Workbench::kNoWindow);
-    // Taller than its icon keeps, so both icons lie below the toolbar.
+    // Taller than its icon keeps, so both icons lie inside the window.
     g_intuition.size_window_to(r.workbench.window(tools).window, 300, 160);
     r.workbench.pump();
     const Workbench::DrawerWindow drawer = r.workbench.window(tools);
@@ -2017,7 +2033,7 @@ TwoWindows open_tools_and_ram(Rig& r) {
     return w;
 }
 
-// Windows taller than their icons keep, so the icons lie below the toolbar.
+// Windows taller than their icons keep, so the icons lie inside them.
 void make_tall(Rig& r, const TwoWindows& w) {
     for (const u32 id : {w.tools, w.ram}) {
         g_intuition.size_window_to(r.workbench.window(id).window, 300, 160);
@@ -2712,14 +2728,7 @@ void a_resized_drawer_clips_its_icons_and_keeps_their_places() {
         std::vector<u32> pens;
         for (i32 y = 0; y < static_cast<i32>(height); ++y) {
             for (i32 x = 0; x < static_cast<i32>(width); ++x) {
-                bool button = false;
-                for (u32 i = 0; i < workbench_list::kButtons; ++i) {
-                    button = button ||
-                             r.gadget_box(window, r.workbench.toolbar_gadget(labels, i))
-                                 .holds(x, y);
-                }
-                // The buttons grey as the selection goes.
-                if (button || vert.holds(x, y) || horiz.holds(x, y)) {
+                if (vert.holds(x, y) || horiz.holds(x, y)) {
                     continue;
                 }
                 if (x < left || x >= inner_right || y < top || y >= inner_bottom) {
@@ -2806,13 +2815,16 @@ void drawers_have_scroll_gadgets_in_their_borders() {
     // The backdrop has none.
     CHECK_EQ(r.workbench.window(0).gadgets, 0u);
     CHECK_EQ(r.get32(r.workbench.window(0).window + wd_FirstGadget), 0u);
-    // The first window makes the arrows every window shares.
+    // The first window makes the arrows and toolbar images every window
+    // shares.
     r.workbench.open_icon(0, r.find_icon("HombreTest"));
+    r.workbench.menu_pick(r.find_window("HombreTest:"), toolbar_pick());
     r.workbench.close_drawer(r.find_window("HombreTest:"));
     const u32 before = r.free_bytes();
 
     r.workbench.open_icon(0, r.find_icon("HombreTest"));
     const u32 drawer = r.find_window("HombreTest:");
+    r.workbench.menu_pick(drawer, toolbar_pick());
     const u32 window = r.workbench.window(drawer).window;
     CHECK_EQ(r.get32(window + wd_FirstGadget), r.workbench.scroll_gadget(drawer, 1));
     const i32 width = static_cast<i16>(r.get16(window + wd_Width));
@@ -2913,8 +2925,9 @@ std::vector<u8> image_pens(const Rig& r, u32 image) {
     return pens;
 }
 
-// Every drawer window carries six image buttons in the top border it grew
-// for them: parent, view icons, view list, new drawer, information, delete.
+// A drawer window's toolbar carries six image buttons in the top border it
+// grew for them: parent, view icons, view list, new drawer, information,
+// delete.
 void drawers_have_a_toolbar_under_the_title_bar() {
     Rig r;
     r.workbench.open_desktop();
@@ -2922,6 +2935,7 @@ void drawers_have_a_toolbar_under_the_title_bar() {
     const i32 top = static_cast<i32>(bar) + 3;
     // The first drawer makes the images every toolbar shares.
     r.workbench.open_icon(0, r.find_icon("HombreTest"));
+    r.workbench.menu_pick(r.find_window("HombreTest:"), toolbar_pick());
     r.workbench.close_drawer(r.find_window("HombreTest:"));
     CHECK_EQ(r.workbench.window(0).toolbar, 0u);
     CHECK_EQ(r.workbench.toolbar_gadget(0, 0), 0u);
@@ -2934,6 +2948,7 @@ void drawers_have_a_toolbar_under_the_title_bar() {
     r.workbench.open_icon(0, r.find_icon("HombreTest"));
     const u32 volume = r.find_window("HombreTest:");
     CHECK(volume != Workbench::kNoWindow);
+    r.workbench.menu_pick(volume, toolbar_pick());
     const Workbench::DrawerWindow& w = r.workbench.window(volume);
     const u32 window = w.window;
     const u32 gauge = w.gauge;
@@ -2992,6 +3007,7 @@ void drawers_have_a_toolbar_under_the_title_bar() {
     r.workbench.open_icon(volume, r.find_icon_in(volume, "Tools"));
     const u32 tools = r.find_window("HombreTest:Tools");
     CHECK(tools != Workbench::kNoWindow);
+    r.workbench.menu_pick(tools, toolbar_pick());
     const u32 tools_window = r.workbench.window(tools).window;
     CHECK_EQ(r.window_pixel(tools_window, dot, top),
              static_cast<u32>(drawinfo.pen[sysimage::ShinePen]));
@@ -3189,11 +3205,6 @@ void volume_windows_show_a_fuel_gauge() {
     r.workbench.open_icon(0, volume);
     const u32 drawer = r.find_window("Second:");
     CHECK(drawer != Workbench::kNoWindow);
-    // As tall inside as before the toolbar took its rows.
-    const u32 shown = r.workbench.window(drawer).window;
-    g_intuition.size_window_to(shown, static_cast<i32>(r.get16(shown + wd_Width)),
-                               static_cast<i32>(r.get16(shown + wd_Height)) + 24);
-    r.workbench.pump();
     const Workbench::DrawerWindow& w = r.workbench.window(drawer);
     const u32 window = w.window;
     CHECK_EQ(r.get8(window + wd_BorderLeft), 19u);
@@ -3211,8 +3222,8 @@ void volume_windows_show_a_fuel_gauge() {
     CHECK_EQ(r.get16(gadget + gg_Flags), GFLG_GADGIMAGE | GFLG_GADGHNONE);
     CHECK_EQ(r.get16(gadget + gg_LeftEdge), 4u);
     CHECK_EQ(r.get16(gadget + gg_Width), 13u);
-    // The toolbar's buttons follow.
-    CHECK_EQ(r.get32(gadget + gg_NextGadget), r.workbench.toolbar_gadget(drawer, 0));
+    // A window without a toolbar ends its list with the gauge.
+    CHECK_EQ(r.get32(gadget + gg_NextGadget), 0u);
 
     const u32 total = r.second_volume.block_count - 2;
     const chrome::FuelGauge gauge = gauge_of(r, drawer, kUsed, total);
@@ -3271,19 +3282,19 @@ void volume_windows_show_a_fuel_gauge() {
     CHECK_EQ(pen_at(2, height - 2), shadow);
     CHECK_EQ(pen_at(9, height - 2), shadow);
 
-    // A drawer below the volume keeps the default left border and has no
-    // gauge, but its toolbar follows the scroll gadgets.
+    // A drawer below the volume keeps the default left border, has no
+    // gauge and, without a toolbar, no gadgets past its scroll gadgets.
     r.workbench.open_icon(drawer, r.find_icon_in(drawer, "Sub"));
     const u32 sub = r.find_window("Second:Sub");
     CHECK(sub != Workbench::kNoWindow);
     CHECK_EQ(r.workbench.window(sub).gauge, 0u);
+    CHECK_EQ(r.workbench.window(sub).toolbar, 0u);
     CHECK_EQ(r.get8(r.workbench.window(sub).window + wd_BorderLeft), 2u);
     u32 sub_gadget = r.get32(r.workbench.window(sub).window + wd_FirstGadget);
     for (u32 i = 0; i < Workbench::kScrollGadgets; ++i) {
         sub_gadget = r.get32(sub_gadget + gg_NextGadget);
     }
-    CHECK_EQ(sub_gadget, r.workbench.toolbar_gadget(sub, 0));
-    CHECK(sub_gadget != 0);
+    CHECK_EQ(sub_gadget, 0u);
 
     // Opening and closing the volume window gives the gauge's memory back.
     r.workbench.close_drawer(sub);
@@ -7232,6 +7243,15 @@ u32 view_entry(const Rig& r, u32 sub) {
 
 constexpr u32 view_pick(u32 sub) { return 1 | (8 << 5) | (sub << 11); }
 
+u32 toolbar_entry(const Rig& r) {
+    const u32 window_menu = r.get32(r.workbench.menu() + mu_NextMenu);
+    u32 item = r.get32(window_menu + mu_FirstItem);
+    for (u32 i = 0; i < kToolbarItem; ++i) {
+        item = r.get32(item + mi_NextItem);
+    }
+    return item;
+}
+
 void the_show_menu_offers_only_icons_and_all_files() {
     Rig r;
     r.workbench.open_desktop();
@@ -7428,6 +7448,178 @@ void the_view_by_menu_switches_a_drawer_between_icons_and_lists() {
     CHECK_EQ(r.workbench.icon(r.find_icon_in(tools, "Proj")).top, before);
 }
 
+// A drawer window opens without a toolbar, whatever the window it is opened
+// from shows; Window > Toolbar is enabled for an active drawer and its check
+// mark tells whether that window has one.
+void drawers_open_without_a_toolbar() {
+    Rig r;
+    r.workbench.open_desktop();
+    r.workbench.open_icon(0, r.find_icon("HombreTest"));
+    const u32 volume = r.find_window("HombreTest:");
+    CHECK(volume != Workbench::kNoWindow);
+    const Workbench::DrawerWindow& w = r.workbench.window(volume);
+    const u32 window = w.window;
+    const i32 bar = static_cast<i32>(r.get8(r.screen + sc_BarHeight));
+    CHECK_EQ(w.toolbar, 0u);
+    CHECK_EQ(r.workbench.toolbar_gadget(volume, 0), 0u);
+    CHECK_EQ(r.get8(window + wd_BorderTop), static_cast<u32>(bar + 1));
+    CHECK_EQ(w.inner_top, bar + 1);
+    CHECK_EQ(r.get16(window + wd_MinWidth), kMinimumDrawerWidth);
+    CHECK_EQ(r.get16(window + wd_MinHeight), kMinimumDrawerHeight);
+    // The scroll gadgets come first, the volume's gauge after them, and
+    // nothing else.
+    u32 last = r.get32(window + wd_FirstGadget);
+    for (u32 i = 0; i < Workbench::kScrollGadgets; ++i) {
+        last = r.get32(last + gg_NextGadget);
+    }
+    CHECK(last != 0);
+    CHECK_EQ(last, w.gauge);
+    CHECK_EQ(r.get32(last + gg_NextGadget), 0u);
+
+    const u32 item = toolbar_entry(r);
+    CHECK_EQ(r.get16(item + mi_Flags) & ITEMENABLED, ITEMENABLED);
+    CHECK_EQ(r.get16(item + mi_Flags) & CHECKED, 0u);
+
+    // A toolbar is the window's own: the drawer opened from it starts bare.
+    r.workbench.menu_pick(volume, toolbar_pick());
+    r.workbench.open_icon(volume, r.find_icon_in(volume, "Tools"));
+    const u32 tools = r.find_window("HombreTest:Tools");
+    CHECK(tools != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(tools).toolbar, 0u);
+    CHECK_EQ(r.get16(toolbar_entry(r) + mi_Flags) & CHECKED, 0u);
+
+    // With the desktop active there is no drawer to act on.
+    click_desktop(r);
+    CHECK_EQ(r.get16(toolbar_entry(r) + mi_Flags) & ITEMENABLED, 0u);
+    CHECK_EQ(r.get16(toolbar_entry(r) + mi_Flags) & CHECKED, 0u);
+}
+
+// Window > Toolbar gives the active drawer its strip and takes it away
+// again: the border, the gadget list, the slider and the gauge follow, and
+// a toolbar that goes leaves no memory behind.
+void window_toolbar_toggles_the_active_drawer() {
+    Rig r;
+    r.workbench.open_desktop();
+    r.workbench.open_icon(0, r.find_icon("HombreTest"));
+    const u32 volume = r.find_window("HombreTest:");
+    CHECK(volume != Workbench::kNoWindow);
+    const i32 bar = static_cast<i32>(r.get8(r.screen + sc_BarHeight));
+    const u32 window = r.workbench.window(volume).window;
+    const u32 vert = r.workbench.scroll_gadget(volume, Workbench::kScrollVert);
+    const u32 vert_top = r.get16(vert + gg_TopEdge);
+    const u32 vert_height = r.get16(vert + gg_Height);
+    const u32 height = r.get16(window + wd_Height);
+    const i32 inner_height = r.workbench.window(volume).inner_height;
+
+    // The first toolbar makes the images every toolbar shares, which stay.
+    r.workbench.menu_pick(volume, toolbar_pick());
+    const Workbench::DrawerWindow& on = r.workbench.window(volume);
+    CHECK(on.toolbar != 0);
+    CHECK_EQ(r.get8(window + wd_BorderTop), static_cast<u32>(bar + 25));
+    CHECK_EQ(on.inner_top, bar + 25);
+    CHECK_EQ(on.inner_height, inner_height - workbench_list::kToolbarRows);
+    CHECK_EQ(r.get16(window + wd_Height), height);
+    CHECK_EQ(r.get16(window + wd_MinWidth), 164u);
+    CHECK_EQ(r.get16(window + wd_MinHeight), 80u);
+    CHECK_EQ(r.get16(vert + gg_TopEdge), vert_top + workbench_list::kToolbarRows);
+    CHECK_EQ(r.get16(vert + gg_Height), vert_height - workbench_list::kToolbarRows);
+    CHECK_EQ(r.get16(toolbar_entry(r) + mi_Flags) & CHECKED, CHECKED);
+    // The buttons follow the gauge and the gauge fits the taller border.
+    CHECK_EQ(r.get32(on.gauge + gg_NextGadget), r.workbench.toolbar_gadget(volume, 0));
+    CHECK_EQ(r.get16(on.gauge + gg_TopEdge), static_cast<u32>(bar + 25 + 2));
+    CHECK_EQ(r.get16(on.gauge + gg_Height),
+             height - static_cast<u32>(bar + 25 + 2) - chrome::kSizeBorderBottom);
+
+    // Off gives the border, the slider and the list back as they were.
+    r.workbench.menu_pick(volume, toolbar_pick());
+    const Workbench::DrawerWindow& off = r.workbench.window(volume);
+    CHECK_EQ(off.toolbar, 0u);
+    CHECK_EQ(r.workbench.toolbar_gadget(volume, 0), 0u);
+    CHECK_EQ(r.get8(window + wd_BorderTop), static_cast<u32>(bar + 1));
+    CHECK_EQ(off.inner_top, bar + 1);
+    CHECK_EQ(off.inner_height, inner_height);
+    CHECK_EQ(r.get16(window + wd_MinWidth), kMinimumDrawerWidth);
+    CHECK_EQ(r.get16(window + wd_MinHeight), kMinimumDrawerHeight);
+    CHECK_EQ(r.get16(vert + gg_TopEdge), vert_top);
+    CHECK_EQ(r.get16(vert + gg_Height), vert_height);
+    u32 last = r.get32(window + wd_FirstGadget);
+    for (u32 i = 0; i < Workbench::kScrollGadgets; ++i) {
+        last = r.get32(last + gg_NextGadget);
+    }
+    CHECK_EQ(last, off.gauge);
+    CHECK_EQ(r.get32(last + gg_NextGadget), 0u);
+    CHECK_EQ(r.get16(toolbar_entry(r) + mi_Flags) & CHECKED, 0u);
+    const u32 before = r.free_bytes();
+
+    // A second toolbar takes and gives back its memory as the first did.
+    r.workbench.menu_pick(volume, toolbar_pick());
+    CHECK(r.workbench.window(volume).toolbar != 0);
+    r.workbench.menu_pick(volume, toolbar_pick());
+    CHECK_EQ(r.workbench.window(volume).toolbar, 0u);
+    CHECK_EQ(r.free_bytes(), before);
+}
+
+// Window > Snapshot stores the toolbar in the drawer's icon as a TOOLBAR
+// tool type, beside the other tool types; without a toolbar it takes the
+// tool type away.
+void a_window_snapshot_stores_the_toolbar() {
+    const i32 nowhere = static_cast<i32>(kNoIconPosition);
+    std::vector<std::string> types = {"KEEP=1", "OTHER=two", "TOOLBAR"};
+    Rig r;
+    r.make_dir("RAM:Typed");
+    u32 error = 0;
+    const std::vector<u8> info =
+        drawer_icon_info(nowhere, nowhere, 40, 50, 300, 120, 0, 0, 0, 1, 0, &types);
+    CHECK(g_dos.write_file("RAM:Typed.info", info.data(), static_cast<u32>(info.size()), error));
+    r.workbench.open_desktop();
+    r.workbench.open_icon(0, r.find_icon("Ram Disk"));
+    const u32 ram = r.find_window("Ram Disk:");
+    CHECK(ram != Workbench::kNoWindow);
+    r.workbench.open_icon(ram, r.find_icon_in(ram, "Typed"));
+    const u32 typed = r.find_window("Ram Disk:Typed");
+    CHECK(typed != Workbench::kNoWindow);
+    const i32 bar = static_cast<i32>(r.get8(r.screen + sc_BarHeight));
+    // The icon's tool type opened the window with a toolbar.
+    CHECK(r.workbench.window(typed).toolbar != 0);
+    CHECK_EQ(r.get8(r.workbench.window(typed).window + wd_BorderTop),
+             static_cast<u32>(bar + 25));
+
+    // Snapshotting with the toolbar off takes the tool type away and keeps
+    // the other ones.
+    r.workbench.menu_pick(typed, toolbar_pick());
+    CHECK(r.workbench.snapshot_window(typed, false));
+    u32 object = g_icon.load_object("RAM:Typed");
+    CHECK(object != 0);
+    CHECK(object_tool_types(r, object) == (std::vector<std::string>{"KEEP=1", "OTHER=two"}));
+    g_icon.free_object(object);
+
+    // The drawer opens without a toolbar again.
+    r.workbench.close_drawer(typed);
+    r.workbench.open_icon(ram, r.find_icon_in(ram, "Typed"));
+    const u32 again = r.find_window("Ram Disk:Typed");
+    CHECK(again != Workbench::kNoWindow);
+    CHECK_EQ(r.workbench.window(again).toolbar, 0u);
+    CHECK_EQ(r.get8(r.workbench.window(again).window + wd_BorderTop),
+             static_cast<u32>(bar + 1));
+
+    // Snapshotting with the toolbar on stores TOOLBAR last, and the drawer
+    // opens with its toolbar again.
+    r.workbench.menu_pick(again, toolbar_pick());
+    CHECK(r.workbench.snapshot_window(again, false));
+    object = g_icon.load_object("RAM:Typed");
+    CHECK(object != 0);
+    CHECK(object_tool_types(r, object) ==
+          (std::vector<std::string>{"KEEP=1", "OTHER=two", "TOOLBAR"}));
+    g_icon.free_object(object);
+    r.workbench.close_drawer(again);
+    r.workbench.open_icon(ram, r.find_icon_in(ram, "Typed"));
+    const u32 last = r.find_window("Ram Disk:Typed");
+    CHECK(last != Workbench::kNoWindow);
+    CHECK(r.workbench.window(last).toolbar != 0);
+    CHECK_EQ(r.get8(r.workbench.window(last).window + wd_BorderTop),
+             static_cast<u32>(bar + 25));
+}
+
 void a_list_view_lays_out_rows_in_order() {
     Rig r;
     r.workbench.open_desktop();
@@ -7550,6 +7742,7 @@ void toolbar_buttons_follow_the_selection_and_act() {
     r.workbench.open_icon(0, r.find_icon("HombreTest"));
     const u32 volume = r.find_window("HombreTest:");
     CHECK(volume != Workbench::kNoWindow);
+    r.workbench.menu_pick(volume, toolbar_pick());
     const auto disabled = [&](u32 window, u32 button) {
         return r.get16(r.workbench.toolbar_gadget(window, button) + gg_Flags) &
                GFLG_DISABLED;
@@ -7559,6 +7752,7 @@ void toolbar_buttons_follow_the_selection_and_act() {
     r.workbench.open_icon(volume, r.find_icon_in(volume, "Tools"));
     const u32 tools = r.find_window("HombreTest:Tools");
     CHECK(tools != Workbench::kNoWindow);
+    r.workbench.menu_pick(tools, toolbar_pick());
     CHECK_EQ(disabled(tools, workbench_list::kParent), 0u);
     CHECK_EQ(disabled(tools, workbench_list::kInformation), GFLG_DISABLED);
     CHECK_EQ(disabled(tools, workbench_list::kDelete), GFLG_DISABLED);
@@ -7613,6 +7807,7 @@ void toolbar_images_follow_a_theme_change() {
     r.workbench.open_icon(0, r.find_icon("HombreTest"));
     const u32 volume = r.find_window("HombreTest:");
     CHECK(volume != Workbench::kNoWindow);
+    r.workbench.menu_pick(volume, toolbar_pick());
     native::Bus bus(r.m);
     const auto verify_skin = [&](chrome::Skin skin) {
         chrome::DrawInfoPens drawinfo;
@@ -8667,6 +8862,9 @@ int main() {
     the_show_menu_offers_only_icons_and_all_files();
     the_show_items_toggle_a_drawer_and_follow_the_active_window();
     the_view_by_menu_switches_a_drawer_between_icons_and_lists();
+    drawers_open_without_a_toolbar();
+    window_toolbar_toggles_the_active_drawer();
+    a_window_snapshot_stores_the_toolbar();
     a_list_view_lays_out_rows_in_order();
     list_rows_select_open_and_scroll();
     toolbar_buttons_follow_the_selection_and_act();

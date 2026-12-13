@@ -502,6 +502,7 @@ void Workbench::set_backdrop(bool on) {
     if (root != nullptr && intuition_->active_window() == root->window) {
         set_show_marks(false);
     }
+    sync_toolbar_item();
     LogLine().text("workbench: backdrop ").text(backdrop_ ? "on" : "off").send();
 }
 
@@ -800,6 +801,8 @@ void Workbench::handle_message(u32 message) {
             layout_gauge(*w);
             if (idcmp_class == ndk::IDCMP_ACTIVEWINDOW) {
                 sync_menu(w->id);
+            } else {
+                sync_toolbar_item();
             }
         }
     } else if (scroll_id != 0 &&
@@ -1061,6 +1064,7 @@ void Workbench::open_desktop() {
     intuition_->set_workbench_redraw(&Workbench::hook_redraw, this);
     intuition_->set_workbench_retheme(&Workbench::hook_retheme, this);
     draw_window(kRootWindow);
+    sync_toolbar_item();
     LogLine().text("workbench: root window drawn").send();
     start_wbstartup();
     desktop_open_ = true;
@@ -1089,6 +1093,7 @@ bool Workbench::close_for_reset() {
         drawer.height = static_cast<i16>(b.r16(w.window + ndk::wd_Height));
         drawer.show_all = w.show_all;
         drawer.view = w.view;
+        drawer.toolbar = w.toolbar != 0;
     }
     while (const DrawerWindow* drawer = windows_.find_if(
                [](const DrawerWindow& w) { return w.id != kRootWindow; })) {
@@ -1165,7 +1170,8 @@ void Workbench::open_after_reset() {
     set_show_marks(false);
     for (const RememberedDrawer& drawer : remembered_) {
         const DrawerBox box{drawer.left, drawer.top, drawer.width, drawer.height};
-        open_drawer_window(drawer.path, drawer.name, 0, &box, drawer.show_all, drawer.view);
+        open_drawer_window(drawer.path, drawer.name, 0, &box, drawer.show_all, drawer.view,
+                           drawer.toolbar);
     }
     remembered_.clear();
 }

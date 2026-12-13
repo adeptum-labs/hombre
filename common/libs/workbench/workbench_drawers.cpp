@@ -407,7 +407,8 @@ bool Workbench::icon_path(const DrawerWindow& window, const IconEntry& icon,
 }
 
 void Workbench::open_drawer_window(const char* path, const char* name, u32 object,
-                                   const DrawerBox* box, bool inherit_all, u8 inherit_view) {
+                                   const DrawerBox* box, bool inherit_all, u8 inherit_view,
+                                   bool inherit_toolbar) {
     const DrawerWindow* existing = windows_.find_if([&](const DrawerWindow& w) {
         return w.id != kRootWindow && same_ci(w.path, path);
     });
@@ -428,6 +429,7 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     i32 scroll_y = 0;
     bool show_all = inherit_all;
     u8 view = inherit_view;
+    bool toolbar_on = inherit_toolbar;
     if (box != nullptr) {
         left = box->left;
         top = box->top;
@@ -456,16 +458,24 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
             }
         }
     }
+    // Only the drawer's icon says whether it has a toolbar; the window it
+    // opens from does not pass its own on.
+    if (object != 0) {
+        toolbar_on = icon_has_tool_type(b, object, "TOOLBAR");
+    }
     if (width <= 0) {
         width = kDefaultDrawerWidth;
     }
     if (height <= 0) {
         height = kDefaultDrawerHeight;
     }
-    // The toolbar's buttons and the borders need their room.
-    width = std::max(width, workbench_list::kToolbarMinWidth);
-    height = std::max(height, static_cast<i32>(kMinDrawerHeight +
-                                               workbench_list::kToolbarRows));
+    // A window with a toolbar needs its buttons' room; without, it needs
+    // the room it always did.
+    width = std::max(width, toolbar_on ? workbench_list::kToolbarMinWidth
+                                       : static_cast<i32>(kMinDrawerWidth));
+    height = std::max(height, toolbar_on ? static_cast<i32>(kMinDrawerHeight +
+                                                            workbench_list::kToolbarRows)
+                                         : static_cast<i32>(kMinDrawerHeight));
     // A box at the screen's corner is the place of an icon that was never
     // snapshot, as a default drawer icon's is: such a window cascades as
     // one without a box does.
@@ -506,12 +516,14 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
         return;
     }
     // The vertical slider starts below the toolbar's strip.
-    b.w16(gadgets + ndk::gg_TopEdge,
-          b.r16(gadgets + ndk::gg_TopEdge) +
-              static_cast<u32>(workbench_list::kToolbarRows));
-    b.w16(gadgets + ndk::gg_Height,
-          static_cast<u32>(static_cast<i16>(b.r16(gadgets + ndk::gg_Height)) -
-                           static_cast<i16>(workbench_list::kToolbarRows)));
+    if (toolbar_on) {
+        b.w16(gadgets + ndk::gg_TopEdge,
+              b.r16(gadgets + ndk::gg_TopEdge) +
+                  static_cast<u32>(workbench_list::kToolbarRows));
+        b.w16(gadgets + ndk::gg_Height,
+              static_cast<u32>(static_cast<i16>(b.r16(gadgets + ndk::gg_Height)) -
+                               static_cast<i16>(workbench_list::kToolbarRows)));
+    }
     for (u32 i = 0; i < title_bytes; ++i) {
         b.w8(title + i, static_cast<u8>(name[i]));
     }
@@ -531,9 +543,11 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     b.w16(new_window + ndk::nw_Type, ndk::CUSTOMSCREEN);
     // The size gadget takes the drawer from a few icons' room up to the
     // whole screen.
-    b.w16(new_window + ndk::nw_MinWidth, workbench_list::kToolbarMinWidth);
+    b.w16(new_window + ndk::nw_MinWidth,
+          toolbar_on ? workbench_list::kToolbarMinWidth : kMinDrawerWidth);
     b.w16(new_window + ndk::nw_MinHeight,
-          kMinDrawerHeight + static_cast<u32>(workbench_list::kToolbarRows));
+          toolbar_on ? kMinDrawerHeight + static_cast<u32>(workbench_list::kToolbarRows)
+                     : kMinDrawerHeight);
     b.w16(new_window + ndk::nw_MaxWidth, 0xFFFF);
     b.w16(new_window + ndk::nw_MaxHeight, 0xFFFF);
     // A volume window shows how full its disk is; the gauge joins the
@@ -541,32 +555,36 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     u32 gauge = 0;
     if (is_volume_root(path)) {
         const i32 gauge_top =
-            workbench_list::toolbar_border_top(bar_height) + kGaugeInset;
+            (toolbar_on ? workbench_list::toolbar_border_top(bar_height) : bar_height + 1) +
+            kGaugeInset;
         gauge = make_volume_gauge(
             gadgets, gauge_top, height - gauge_top - static_cast<i32>(chrome::kSizeBorderBottom));
     }
-    // The toolbar's images and its gadgets join the list after the gauge.
-    const bool toolbar_ready = toolbar_images_ != 0 || build_toolbar_images();
-    if (toolbar_ready) {
-        paint_toolbar_images();
-    }
-    const u32 toolbar =
-        toolbar_ready ? make_toolbar(!is_volume_root(path), view, bar_height) : 0;
-    if (toolbar == 0) {
-        if (gauge != 0) {
-            exec_->free_mem(gauge, ndk::Gadget_SIZEOF);
+    // A window with a toolbar gets its images and its gadgets after the
+    // gauge.
+    u32 toolbar = 0;
+    if (toolbar_on) {
+        const bool toolbar_ready = toolbar_images_ != 0 || build_toolbar_images();
+        if (toolbar_ready) {
+            paint_toolbar_images();
         }
-        exec_->free_mem(new_window, ndk::NewWindow_SIZEOF);
-        exec_->free_mem(title, title_bytes);
-        exec_->free_mem(gadgets, kScrollBlockBytes);
-        LogLine().text("workbench: no memory for ").text(name).send();
-        return;
+        toolbar = toolbar_ready ? make_toolbar(!is_volume_root(path), view, bar_height) : 0;
+        if (toolbar == 0) {
+            if (gauge != 0) {
+                exec_->free_mem(gauge, ndk::Gadget_SIZEOF);
+            }
+            exec_->free_mem(new_window, ndk::NewWindow_SIZEOF);
+            exec_->free_mem(title, title_bytes);
+            exec_->free_mem(gadgets, kScrollBlockBytes);
+            LogLine().text("workbench: no memory for ").text(name).send();
+            return;
+        }
+        u32 last = gadgets;
+        while (b.r32(last + ndk::gg_NextGadget) != 0) {
+            last = b.r32(last + ndk::gg_NextGadget);
+        }
+        b.w32(last + ndk::gg_NextGadget, toolbar);
     }
-    u32 last = gadgets;
-    while (b.r32(last + ndk::gg_NextGadget) != 0) {
-        last = b.r32(last + ndk::gg_NextGadget);
-    }
-    b.w32(last + ndk::gg_NextGadget, toolbar);
 
     // The gauge's face is the border's, which follows the window's state.
     const u32 idcmp = ndk::IDCMP_CLOSEWINDOW | ndk::IDCMP_MOUSEBUTTONS | ndk::IDCMP_MOUSEMOVE |
@@ -582,7 +600,9 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
         if (gauge != 0) {
             exec_->free_mem(gauge, ndk::Gadget_SIZEOF);
         }
-        exec_->free_mem(toolbar, kToolbarBlockBytes);
+        if (toolbar != 0) {
+            exec_->free_mem(toolbar, kToolbarBlockBytes);
+        }
         exec_->free_mem(gadgets, kScrollBlockBytes);
         LogLine().text("workbench: could not open ").text(name).send();
         return;
@@ -627,6 +647,7 @@ void Workbench::close_drawer(u32 window_id) {
     if (drawer != nullptr) {
         release_window(*drawer);
     }
+    sync_toolbar_item();
     draw_window(kRootWindow);
 }
 

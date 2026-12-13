@@ -55,11 +55,14 @@ static_assert(workbench_list::kSizeBorderRight == static_cast<i32>(chrome::kSize
 inline constexpr u32 do_Gadget = 4;
 inline constexpr u32 do_Type = 48;
 inline constexpr u32 do_DefaultTool = 50;
+inline constexpr u32 do_ToolTypes = 54;
 inline constexpr u32 do_CurrentX = 58;
 inline constexpr u32 do_CurrentY = 62;
 inline constexpr u32 do_DrawerData = 66;
 inline constexpr u32 do_StackSize = 74;
 inline constexpr u32 kNoIconPosition = 0x80000000;
+// The most tool types a file has room for, as icon.library reads them.
+inline constexpr u32 kMaxIconToolTypes = Icon::kMaxInfoBytes / 5;
 
 // struct DrawerData after its NewWindow: where the window was scrolled to
 // and which icons its window shows.
@@ -182,6 +185,38 @@ inline bool ends_with_ci(const char* text, const char* suffix) {
         return false;
     }
     return same_ci(text + (text_len - suffix_len), suffix);
+}
+
+// Whether the tool type at entry is named name: the text before its '=' or
+// its end.
+inline bool tool_type_named(Bus& b, u32 entry, const char* name) {
+    for (u32 i = 0;; ++i) {
+        const char c = static_cast<char>(b.r8(entry + i));
+        if (!b.ok()) {
+            return false;
+        }
+        if (c == '=' || c == '\0') {
+            return name[i] == '\0';
+        }
+        if (name[i] == '\0' || upper_ascii(c) != name[i]) {
+            return false;
+        }
+    }
+}
+
+// Whether the icon's tool types list a tool type named name.
+inline bool icon_has_tool_type(Bus& b, u32 object, const char* name) {
+    const u32 types = object != 0 ? b.r32(object + do_ToolTypes) : 0;
+    for (u32 i = 0; types != 0 && i < kMaxIconToolTypes; ++i) {
+        const u32 entry = b.r32(types + i * 4);
+        if (!b.ok() || entry == 0) {
+            break;
+        }
+        if (tool_type_named(b, entry, name)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 inline void copy_text(char* dst, u32 capacity, const char* src) {

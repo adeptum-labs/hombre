@@ -106,6 +106,78 @@ bool Workbench::unsnapshot_icon(u32 window_id, u32 icon_id) {
     return true;
 }
 
+// Gives the icon's tool types TOOLBAR when on and takes it away when not,
+// keeping every other entry and its string as it is. The array, bytes and
+// name are the memory the caller frees once the icon has been written.
+bool Workbench::set_toolbar_tooltype(Bus& b, u32 object, bool on, u32& array, u32& bytes,
+                                     u32& name) {
+    array = 0;
+    bytes = 0;
+    name = 0;
+    const u32 list = b.r32(object + do_ToolTypes);
+    std::vector<u32> kept;
+    bool present = false;
+    for (u32 i = 0; list != 0 && i < kMaxIconToolTypes; ++i) {
+        const u32 entry = b.r32(list + i * 4);
+        if (!b.ok()) {
+            return false;
+        }
+        if (entry == 0) {
+            break;
+        }
+        if (tool_type_named(b, entry, "TOOLBAR")) {
+            present = true;
+        } else {
+            kept.push_back(entry);
+        }
+    }
+    if (present == on) {
+        return true;
+    }
+    if (kept.empty() && !on) {
+        b.w32(object + do_ToolTypes, 0);
+        return b.ok();
+    }
+    bytes = (static_cast<u32>(kept.size()) + (on ? 2u : 1u)) * 4;
+    array = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (on) {
+        name = exec_->alloc_mem(sizeof "TOOLBAR", ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    }
+    if (array == 0 || (on && name == 0)) {
+        if (array != 0) {
+            exec_->free_mem(array, bytes);
+        }
+        if (name != 0) {
+            exec_->free_mem(name, sizeof "TOOLBAR");
+        }
+        array = 0;
+        bytes = 0;
+        name = 0;
+        return false;
+    }
+    for (u32 i = 0; i < kept.size(); ++i) {
+        b.w32(array + i * 4, kept[i]);
+    }
+    if (on) {
+        for (u32 i = 0; i < sizeof "TOOLBAR"; ++i) {
+            b.w8(name + i, static_cast<u8>("TOOLBAR"[i]));
+        }
+        b.w32(array + static_cast<u32>(kept.size()) * 4, name);
+    }
+    b.w32(object + do_ToolTypes, array);
+    if (!b.ok()) {
+        exec_->free_mem(array, bytes);
+        if (name != 0) {
+            exec_->free_mem(name, sizeof "TOOLBAR");
+        }
+        array = 0;
+        bytes = 0;
+        name = 0;
+        return false;
+    }
+    return true;
+}
+
 bool Workbench::snapshot_window(u32 window_id, bool all) {
     const DrawerWindow* found = find_window(window_id);
     if (found == nullptr) {
@@ -161,7 +233,23 @@ bool Workbench::snapshot_window(u32 window_id, bool all) {
         const u32 gadget = object + do_Gadget;
         const u32 user_data = b.r32(gadget + ndk::gg_UserData);
         b.w32(gadget + ndk::gg_UserData, (user_data & ~0xFFu) | 1u);
-        saved = b.ok() && icon_->save_object(path, object, error);
+        const u32 original_types = b.r32(object + do_ToolTypes);
+        u32 types = 0;
+        u32 type_bytes = 0;
+        u32 toolbar = 0;
+        const bool typed =
+            set_toolbar_tooltype(b, object, drawer.toolbar != 0, types, type_bytes, toolbar);
+        saved = typed && b.ok() && icon_->save_object(path, object, error);
+        b.w32(object + do_ToolTypes, original_types);
+        if (types != 0) {
+            exec_->free_mem(types, type_bytes);
+        }
+        if (toolbar != 0) {
+            exec_->free_mem(toolbar, sizeof "TOOLBAR");
+        }
+        if (!typed) {
+            error = ERROR_NO_FREE_STORE;
+        }
     }
     icon_->free_object(object);
     if (!saved) {

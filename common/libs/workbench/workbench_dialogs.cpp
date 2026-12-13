@@ -35,9 +35,6 @@ using namespace workbench_detail;
 
 namespace {
 
-// struct DiskObject (workbench/workbench.h): the Gadget comes first.
-constexpr u32 do_ToolTypes = 54;
-
 // AmigaDOS protection bits: the four that deny an access are active low, so
 // their check boxes show an allowed access; archive, pure, script and hold
 // are set flags. Only the bits with a check box in the information window

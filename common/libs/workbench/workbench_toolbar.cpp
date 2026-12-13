@@ -35,10 +35,10 @@ static_assert(chrome::toolbar_icons::kIconCount == workbench_list::kButtons &&
               chrome::toolbar_icons::kSide ==
                   static_cast<u32>(workbench_list::kIconSide));
 
-// The images of the six toolbar buttons, plain and pressed, which every
-// drawer window shares. They stay as long as the library, with room for the
-// deepest screen, and take the look of the screen's depth, theme and pens
-// each time a window gets them.
+// The images of the six toolbar buttons, plain and pressed, which the
+// drawer windows showing a toolbar share. They stay as long as the library,
+// with room for the deepest screen, and take the look of the screen's
+// depth, theme and pens each time a window gets them.
 bool Workbench::build_toolbar_images() {
     const u32 data_bytes = kToolbarPlaneBytes * kMaxToolbarDepth;
     const u32 block_bytes = kToolbarImages * (Image_SIZEOF + data_bytes);
@@ -296,6 +296,99 @@ void Workbench::toolbar_pick(u32 window_id, u32 button) {
         }
     }
     update_toolbar(window_id);
+}
+
+// Window > Toolbar: the drawer window's top border takes the strip's rows
+// or gives them back, the toolbar's gadgets join the window's list or go,
+// and the contents, the sliders and the gauge follow the new inner area.
+void Workbench::set_toolbar(u32 window_id, bool on) {
+    DrawerWindow* found = find_window(window_id);
+    if (!desktop_open_ || found == nullptr || window_id == kRootWindow || found->gadgets == 0) {
+        return;
+    }
+    DrawerWindow& w = *found;
+    if ((w.toolbar != 0) == on) {
+        sync_toolbar_item();
+        return;
+    }
+    Bus b(*machine_);
+    const i32 bar_height = static_cast<i32>(b.r8(screen_ + ndk::sc_BarHeight));
+    u32 toolbar = 0;
+    if (on) {
+        const bool images = toolbar_images_ != 0 || build_toolbar_images();
+        if (!images) {
+            return;
+        }
+        paint_toolbar_images();
+        toolbar = make_toolbar(!is_volume_root(w.path), w.view, bar_height);
+        if (toolbar == 0) {
+            return;
+        }
+    }
+    // The vertical slider gives the strip its rows from its top.
+    const i32 delta = on ? workbench_list::kToolbarRows : -workbench_list::kToolbarRows;
+    b.w16(w.gadgets + ndk::gg_TopEdge, b.r16(w.gadgets + ndk::gg_TopEdge) + delta);
+    b.w16(w.gadgets + ndk::gg_Height, b.r16(w.gadgets + ndk::gg_Height) - delta);
+    const u32 window = w.window;
+    if (on) {
+        u32 last = b.r32(window + ndk::wd_FirstGadget);
+        for (u32 i = 0; last != 0 && i < Intuition::kMaxGadgets; ++i) {
+            const u32 next = b.r32(last + ndk::gg_NextGadget);
+            if (!b.ok() || next == 0) {
+                break;
+            }
+            last = next;
+        }
+        if (b.ok() && last != 0) {
+            b.w32(last + ndk::gg_NextGadget, toolbar);
+        }
+    } else {
+        u32 prev = 0;
+        u32 at = b.r32(window + ndk::wd_FirstGadget);
+        for (u32 i = 0; at != 0 && at != w.toolbar && i < Intuition::kMaxGadgets; ++i) {
+            prev = at;
+            at = b.r32(at + ndk::gg_NextGadget);
+            if (!b.ok()) {
+                break;
+            }
+        }
+        if (b.ok() && at == w.toolbar && prev != 0) {
+            b.w32(prev + ndk::gg_NextGadget, 0);
+        }
+    }
+    b.w8(window + ndk::wd_BorderTop,
+         static_cast<u32>(on ? workbench_list::toolbar_border_top(bar_height)
+                             : bar_height + 1));
+    intuition_->window_limits(
+        window,
+        on ? workbench_list::kToolbarMinWidth : static_cast<i32>(kMinDrawerWidth),
+        on ? static_cast<i32>(kMinDrawerHeight + workbench_list::kToolbarRows)
+           : static_cast<i32>(kMinDrawerHeight),
+        0, 0);
+    const u32 old_toolbar = w.toolbar;
+    w.toolbar = toolbar;
+    measure_window(w);
+    layout_gauge(w);
+    // A patch run by the gauge may have closed the window.
+    if (find_window(window_id) == nullptr) {
+        if (old_toolbar != 0) {
+            exec_->free_mem(old_toolbar, kToolbarBlockBytes);
+        }
+        return;
+    }
+    lay_out(w);
+    update_scroll(w);
+    update_toolbar(window_id);
+    draw_window(window_id);
+    if (const DrawerWindow* shown = find_window(window_id); shown != nullptr) {
+        intuition_->refresh_window_frame(shown->window);
+        intuition_->refresh_glist(b.r32(shown->window + ndk::wd_FirstGadget), shown->window,
+                                 -1);
+    }
+    if (old_toolbar != 0) {
+        exec_->free_mem(old_toolbar, kToolbarBlockBytes);
+    }
+    sync_toolbar_item();
 }
 
 }
