@@ -722,6 +722,73 @@ void set_rgb4_and_load_rgb4_write_the_colour_table() {
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetRGB4), 0xFFFFFFFFu);
 }
 
+// SetRGB4CM sets one colour of a ColorMap whether or not a ViewPort shows
+// it: four bits a gun in both tables of a V39 map, in the colour table
+// alone of an older one. Only the low word of the index counts; a colour
+// past the count, or no map, changes nothing.
+void set_rgb4_cm_sets_one_colour_of_a_map() {
+    GfxRig r;
+    r.cpu().d[0] = 4;
+    const u32 map = r.result(Base::Graphics, graphics_lvo::GetColorMap);
+    CHECK(map != 0);
+    const u32 table = r.get32(map + cm_ColorTable);
+    const u32 low = r.get32(map + cm_LowColorBits);
+    const auto set = [&](u32 cm, u32 index, u32 red, u32 green, u32 blue) {
+        r.cpu().a[0] = cm;
+        r.cpu().d[0] = index;
+        r.cpu().d[1] = red;
+        r.cpu().d[2] = green;
+        r.cpu().d[3] = blue;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4CM), ExitReason::Halt);
+    };
+    set(map, 1, 0xA, 0xB, 0xC);
+    CHECK_EQ(r.get16(table + 2), 0xABCu);
+    CHECK_EQ(r.get16(low + 2), 0xABCu);
+    r.cpu().a[0] = map;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetRGB4), 0xABCu);
+    // GetRGB32 gives each gun's four bits repeated.
+    r.cpu().a[0] = map;
+    r.cpu().d[0] = 1;
+    r.cpu().d[1] = 1;
+    r.cpu().a[1] = kExtent;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::GetRGB32), ExitReason::Halt);
+    CHECK_EQ(r.get32(kExtent), 0xAAAAAAAAu);
+    CHECK_EQ(r.get32(kExtent + 4), 0xBBBBBBBBu);
+    CHECK_EQ(r.get32(kExtent + 8), 0xCCCCCCCCu);
+    // The low four bits of each gun and the low word of the index count.
+    set(map, 0xFFFF0002, 0x1F, 0x2E, 0x3D);
+    CHECK_EQ(r.get16(table + 4), 0xFEDu);
+    CHECK_EQ(r.get16(low + 4), 0xFEDu);
+    // Past the count, a WORD of -1 and no map change nothing.
+    set(map, 4, 1, 2, 3);
+    set(map, 0xFFFF, 1, 2, 3);
+    set(0, 0, 1, 2, 3);
+    CHECK_EQ(r.get16(table), 0u);
+    CHECK_EQ(r.get16(table + 6), 0u);
+    CHECK_EQ(r.get16(low), 0u);
+    CHECK_EQ(r.get16(low + 6), 0u);
+    // A map older than V39 has no low table to write.
+    r.put16(kColorMap + cm_Count, 4);
+    r.put32(kColorMap + cm_ColorTable, kColorTable);
+    r.put32(kColorMap + cm_LowColorBits, kTmpBuffer);
+    r.put16(kTmpBuffer + 2, 0x1234);
+    set(kColorMap, 1, 4, 5, 6);
+    CHECK_EQ(r.get16(kColorTable + 2), 0x456u);
+    CHECK_EQ(r.get16(kTmpBuffer + 2), 0x1234u);
+    // A change to the front screen's map is shown at the next flush, as
+    // SetRGB32CM's is; one to another map is not.
+    r.put32(kScreen + sc_ViewPort + vp_ColorMap, map);
+    r.display.front_screen = kScreen;
+    set(kColorMap, 2, 1, 1, 1);
+    CHECK(!r.display.palette_dirty);
+    set(map, 2, 7, 8, 9);
+    CHECK(r.display.palette_dirty);
+    r.display.front_screen = 0;
+    r.cpu().a[0] = map;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::FreeColorMap), ExitReason::Halt);
+}
+
 // WeighTAMatch rates the target by height, style and flags, never by name.
 void weigh_ta_match_rates_by_size_style_and_flags() {
     GfxRig r;
@@ -1555,6 +1622,96 @@ void clear_screen_clears_from_cp() {
     CHECK_EQ(read_pixel(r, s.rp, 639, 10), 1u);
     CHECK_EQ(read_pixel(r, s.rp, 0, 11), 1u);
     CHECK_EQ(read_pixel(r, s.rp, 639, 399), 1u);
+}
+
+// ClearEOL clears the rows a line of text at the pen takes, TxHeight rows
+// from TxBaseline above it, from the pen to the right edge: to the B pen
+// in JAM2, else to pen 0, through the write mask. The pen stays.
+void clear_eol_clears_the_text_line_from_cp() {
+    GfxRig r;
+    const Surface s = make_surface(r, kScreen + sc_BitMap, kRastPort);
+    r.display.front_screen = kScreen;
+    r.graphics.set_pens(s.rp, 3, 1, JAM2);
+    r.graphics.rect_fill(s.rp, 0, 0, 639, 399);
+    r.refreshes.clear();
+    const auto clear_eol = [&] {
+        r.cpu().a[1] = s.rp;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::ClearEOL), ExitReason::Halt);
+    };
+    // Topaz 8 at y 20: rows 14 to 21.
+    move(r, s.rp, 100, 20);
+    clear_eol();
+    CHECK_EQ(read_pixel(r, s.rp, 99, 14), 3u);
+    CHECK_EQ(read_pixel(r, s.rp, 100, 14), 1u);
+    CHECK_EQ(read_pixel(r, s.rp, 639, 21), 1u);
+    CHECK_EQ(read_pixel(r, s.rp, 100, 13), 3u);
+    CHECK_EQ(read_pixel(r, s.rp, 100, 22), 3u);
+    CHECK_EQ(r.get16(s.rp + rp_cp_x), 100u);
+    CHECK_EQ(r.get16(s.rp + rp_cp_y), 20u);
+    CHECK_EQ(r.refreshes.size(), 1u);
+    CHECK_EQ(r.refreshes[0].x0, 100);
+    CHECK_EQ(r.refreshes[0].y0, 14);
+    CHECK_EQ(r.refreshes[0].x1, 639);
+    CHECK_EQ(r.refreshes[0].y1, 21);
+    // Any other mode clears to pen 0.
+    r.graphics.set_pens(s.rp, 3, 1, JAM1);
+    move(r, s.rp, 0, 40);
+    clear_eol();
+    CHECK_EQ(read_pixel(r, s.rp, 0, 34), 0u);
+    CHECK_EQ(read_pixel(r, s.rp, 639, 41), 0u);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 33), 3u);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 42), 3u);
+    // The write mask keeps the planes it does not let through.
+    r.put8(s.rp + rp_Mask, 1);
+    move(r, s.rp, 0, 60);
+    clear_eol();
+    CHECK_EQ(read_pixel(r, s.rp, 0, 54), 2u);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 61), 2u);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 62), 3u);
+    r.put8(s.rp + rp_Mask, 0xFF);
+    // The RastPort's own TxHeight and TxBaseline place the rows.
+    r.put16(s.rp + rp_TxHeight, 11);
+    r.put16(s.rp + rp_TxBaseline, 9);
+    move(r, s.rp, 0, 100);
+    clear_eol();
+    CHECK_EQ(read_pixel(r, s.rp, 0, 90), 3u);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 91), 0u);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 101), 0u);
+    CHECK_EQ(read_pixel(r, s.rp, 0, 102), 3u);
+    // A pen past the right edge clears nothing.
+    const usize refreshed = r.refreshes.size();
+    move(r, s.rp, 640, 120);
+    clear_eol();
+    CHECK_EQ(read_pixel(r, s.rp, 639, 115), 3u);
+    CHECK_EQ(r.refreshes.size(), refreshed);
+    // A RastPort of 0 draws nothing and does not fault.
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::ClearEOL), ExitReason::Halt);
+}
+
+// Through a layer ClearEOL stops at the layer's right edge.
+void clear_eol_stops_at_the_layer_edge() {
+    GfxRig r;
+    const Surface s = make_surface(r, kBitmap, kRastPort);
+    r.graphics.set_pens(s.rp, 2, 0, JAM2);
+    r.graphics.rect_fill(s.rp, 0, 0, 639, 399);
+    r.put16(kLayer + ly_MinX, 100);
+    r.put16(kLayer + ly_MinY, 50);
+    r.put16(kLayer + ly_MaxX, 179);
+    r.put16(kLayer + ly_MaxY, 99);
+    r.put32(s.rp + rp_Layer, kLayer);
+    move(r, s.rp, 8, 10);
+    r.cpu().a[1] = s.rp;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::ClearEOL), ExitReason::Halt);
+    // Layer columns 8 to 79 and rows 4 to 11 are the bitmap's 108 to 179
+    // and 54 to 61; they are read without the layer.
+    r.put32(s.rp + rp_Layer, 0);
+    CHECK_EQ(read_pixel(r, s.rp, 107, 54), 2u);
+    CHECK_EQ(read_pixel(r, s.rp, 108, 54), 0u);
+    CHECK_EQ(read_pixel(r, s.rp, 179, 61), 0u);
+    CHECK_EQ(read_pixel(r, s.rp, 180, 54), 2u);
+    CHECK_EQ(read_pixel(r, s.rp, 108, 53), 2u);
+    CHECK_EQ(read_pixel(r, s.rp, 108, 62), 2u);
 }
 
 void refresh_called_only_for_front_screen_bitmap() {
@@ -3578,6 +3735,7 @@ void display_info_presents_ntsc() {
 struct FrameHost {
     u64 now_us = 1000;
     u32 idle_calls = 0;
+    u64 idle_step_us = 1000;
 };
 
 bool frame_create(void*, u32) { return true; }
@@ -3588,7 +3746,7 @@ void frame_poll(void*) {}
 bool frame_idle(void* ctx) {
     FrameHost& h = *static_cast<FrameHost*>(ctx);
     ++h.idle_calls;
-    h.now_us += 1000;
+    h.now_us += h.idle_step_us;
     return false;
 }
 u64 frame_now(void* ctx) { return static_cast<FrameHost*>(ctx)->now_us; }
@@ -3617,6 +3775,74 @@ void wait_tof_waits_for_the_next_frame() {
     CHECK(host.now_us >= changed + 16716u);
     CHECK(host.now_us < changed + 17800u);
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
+}
+
+// WaitBOVP returns once the beam has reached the bottom of the ViewPort:
+// its DyOffset and DHeight below line 0x2C, both halved in an interlaced
+// Amiga mode, and no further down than the frame's last line. It returns
+// at once at or below the bottom, and once a new frame has begun.
+void wait_bovp_waits_for_the_bottom_of_the_viewport() {
+    GfxRig r;
+    static FrameHost host;
+    host = FrameHost{};
+    r.exec.set_task_host(TaskHost{frame_create, frame_switch, frame_destroy, frame_slice_over,
+                                  frame_poll, frame_idle, frame_now, &host});
+    g_video_timing.init(frame_now, &host, VideoStandard::Pal);
+    const auto wait_bovp = [&](i32 dy_offset, i32 height, u32 modes) {
+        r.put16(kViewPort + vp_DyOffset, static_cast<u32>(dy_offset));
+        r.put16(kViewPort + vp_DHeight, static_cast<u32>(height));
+        r.put16(kViewPort + vp_Modes, modes);
+        r.cpu().a[0] = kViewPort;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::WaitBOVP), ExitReason::Halt);
+    };
+    const auto beam = [&] { return r.result(Base::Graphics, graphics_lvo::VBeamPos); };
+    // A PAL line takes 64 us and a frame 20032 us. From line 15 a ViewPort
+    // of 256 lines ends at line 300, 19200 us in; the sleep wakes on the
+    // first millisecond step after it, still in the first frame.
+    CHECK_EQ(beam(), 15u);
+    wait_bovp(0, 256, 0);
+    CHECK(host.now_us >= 19200u);
+    CHECK(host.now_us < 20032u);
+    CHECK(beam() >= 300u);
+    // At or below the bottom it returns without sleeping.
+    const u64 at = host.now_us;
+    const u32 idles = host.idle_calls;
+    wait_bovp(0, 256, 0);
+    CHECK_EQ(host.now_us, at);
+    CHECK_EQ(host.idle_calls, idles);
+    // Interlaced lines are half lines: 40 + 360 of them end at line 244.
+    host.now_us = 20032 + 1000;
+    wait_bovp(40, 360, display_modes::kViewLace);
+    CHECK(beam() >= 244u);
+    CHECK(beam() < 260u);
+    // A ViewPort in one of Hombre's own modes is not halved, and one that
+    // reaches past the frame ends on its last line, 312.
+    r.graphics.set_vp_mode_id(kViewPort, display_modes::hombre_id(0, 4));
+    host.now_us = 2 * 20032 + 1000;
+    wait_bovp(0, 400, display_modes::kViewLace);
+    CHECK_EQ(beam(), 312u);
+    r.graphics.clear_vp_mode_id(kViewPort);
+    // A sleep that ends in the next frame ends the wait there: the beam
+    // passed the bottom meanwhile.
+    host.now_us = 3 * 20032 + 1000;
+    host.idle_step_us = 30000;
+    const u32 before = host.idle_calls;
+    wait_bovp(0, 256, 0);
+    CHECK_EQ(host.idle_calls, before + 1);
+    CHECK(beam() < 300u);
+    // No ViewPort: nothing to wait for.
+    host.idle_step_us = 1000;
+    const u32 no_vp = host.idle_calls;
+    r.cpu().a[0] = 0;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::WaitBOVP), ExitReason::Halt);
+    CHECK_EQ(host.idle_calls, no_vp);
+    // Without a clock there is nothing to sleep on: it returns at once.
+    r.exec.set_task_host(TaskHost{});
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
+    wait_bovp(0, 256, 0);
+    // A ViewPort that cannot be read is a bus error.
+    r.cpu().a[0] = kTestGuestBytes;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::WaitBOVP), ExitReason::BusError);
 }
 
 struct FakeTimerHost {
@@ -3854,6 +4080,7 @@ int main() {
     display_info_presents_ntsc();
     display_info_handle_wins_over_id();
     wait_tof_waits_for_the_next_frame();
+    wait_bovp_waits_for_the_bottom_of_the_viewport();
     change_vp_bitmap_replies_at_the_next_frame();
     load_view_and_the_system_copper_list();
     monitor_info_gives_standard_rows_and_clocks();
@@ -3900,9 +4127,12 @@ int main() {
     add_font_and_rem_font_keep_the_fonts_in_memory();
     scroll_raster_moves_pixels();
     set_rgb4_and_load_rgb4_write_the_colour_table();
+    set_rgb4_cm_sets_one_colour_of_a_map();
     set_rgb32_get_rgb32_and_load_rgb32_v39_palette();
     rect_fill_and_text_pen_200_on_8_planes();
     clear_screen_clears_from_cp();
+    clear_eol_clears_the_text_line_from_cp();
+    clear_eol_stops_at_the_layer_edge();
     refresh_called_only_for_front_screen_bitmap();
     text_clips_to_layer_bounds();
     unimplemented_vector_ends_run();

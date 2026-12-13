@@ -177,6 +177,7 @@ struct GraphicsFunction {
 
 constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::ClearScreen, GraphicsNatives::clear_screen, "ClearScreen"},
+    {graphics_lvo::ClearEOL, GraphicsNatives::clear_eol, "ClearEOL"},
     {graphics_lvo::GetColorMap, GraphicsNatives::get_color_map, "GetColorMap"},
     {graphics_lvo::FreeColorMap, GraphicsNatives::free_color_map, "FreeColorMap"},
     {graphics_lvo::TextLength, GraphicsNatives::text_length, "TextLength"},
@@ -195,6 +196,7 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::OwnBlitter, GraphicsNatives::own_blitter, "OwnBlitter"},
     {graphics_lvo::DisownBlitter, GraphicsNatives::disown_blitter, "DisownBlitter"},
     {graphics_lvo::WaitTOF, GraphicsNatives::wait_tof, "WaitTOF"},
+    {graphics_lvo::WaitBOVP, GraphicsNatives::wait_bovp, "WaitBOVP"},
     {graphics_lvo::LoadView, GraphicsNatives::load_view, "LoadView"},
     {graphics_lvo::VBeamPos, GraphicsNatives::v_beam_pos, "VBeamPos"},
     {graphics_lvo::LockLayerRom, GraphicsNatives::lock_layer_rom, "LockLayerRom"},
@@ -263,6 +265,7 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::LoadRGB32, GraphicsNatives::load_rgb32, "LoadRGB32"},
     {graphics_lvo::GetRGB32, GraphicsNatives::get_rgb32, "GetRGB32"},
     {graphics_lvo::SetRGB32CM, GraphicsNatives::set_rgb32_cm, "SetRGB32CM"},
+    {graphics_lvo::SetRGB4CM, GraphicsNatives::set_rgb4_cm, "SetRGB4CM"},
     {graphics_lvo::ObtainPen, GraphicsNatives::obtain_pen, "ObtainPen"},
     {graphics_lvo::GetVPModeID, GraphicsNatives::get_vp_mode_id, "GetVPModeID"},
     {graphics_lvo::BestModeIDA, GraphicsNatives::best_mode_id, "BestModeIDA"},

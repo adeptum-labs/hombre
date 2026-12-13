@@ -53,6 +53,78 @@ void GraphicsNatives::get_vp_mode_id(void* ctx, Machine& m) {
     native::set_result(m, b.ok() ? id : 0xFFFFFFFF);
 }
 
+namespace {
+
+// The line a normal display starts on, on both standards: the top a
+// ViewPort's DyOffset counts from.
+constexpr u32 kFirstDisplayLine = 0x2C;
+
+// The beam's line at the bottom of a ViewPort DyOffset and DHeight lines
+// below the display's top, in the lines of its mode, which are half lines
+// when it is interlaced. One that reaches past the frame ends on its last
+// line.
+u32 bottom_line(const StandardTiming& t, i32 dy_offset, i32 height, bool lace) {
+    i32 rows = dy_offset + height;
+    if (lace) {
+        rows /= 2;
+    }
+    const i32 bottom = static_cast<i32>(kFirstDisplayLine) + rows;
+    if (bottom <= 0) {
+        return 0;
+    }
+    const u32 last = t.lines_per_frame - 1;
+    return static_cast<u32>(bottom) < last ? static_cast<u32>(bottom) : last;
+}
+
+// The microseconds from now until line, a later line of the same frame,
+// begins: rounded down, so a sleep that long can end just before it.
+u64 us_until_line(const VideoNow& now, u32 line) {
+    const StandardTiming& t = timing_of(now.standard);
+    const u64 ahead = u64{line - now.line} * t.line_pair_clocks / 2;
+    const u64 clocks = ahead > now.hpos ? ahead - now.hpos : 0;
+    return clocks * 1000000 / t.colour_clock_hz;
+}
+
+}
+
+// WaitBOVP(vp A0): returns once the beam has reached the bottom of the
+// ViewPort, at once when it is there or below it already. It sleeps rather
+// than watching the beam. A frame begun since the call has taken the beam
+// past the bottom, so the wait ends then too.
+void GraphicsNatives::wait_bovp(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Exec& exec = *g.exec_;
+    const u32 vp = m.cpu.a[0];
+    if (vp == 0) {
+        return;
+    }
+    Bus b(m);
+    const i32 dy_offset = static_cast<i16>(b.r16(vp + ndk::vp_DyOffset));
+    const i32 height = static_cast<i16>(b.r16(vp + ndk::vp_DHeight));
+    const u32 id = mode_id_of_viewport(g, b, vp);
+    if (!b.ok()) {
+        return;
+    }
+    // Hombre's own modes keep a depth code where an Amiga mode has its
+    // interlace bit, and their lines are not the chip set's.
+    const bool lace = !display_modes::is_hombre(id) && (id & display_modes::kLace) != 0;
+    VideoNow now = g_video_timing.at(exec.now_us());
+    const u64 frame = now.frames;
+    const u32 bottom = bottom_line(timing_of(now.standard), dy_offset, height, lace);
+    while (now.frames == frame && now.line < bottom) {
+        const u64 wanted = us_until_line(now, bottom);
+        const u64 asked = wanted != 0 ? wanted : 1;
+        exec.sleep_us(asked);
+        const u64 later = exec.now_us();
+        // A sleep cut short, by an exit or for want of a clock or a task,
+        // would make this loop spin: the wait ends instead.
+        if (m.cpu.exit != m68k::ExitReason::None || later < now.now_us + asked) {
+            return;
+        }
+        now = g_video_timing.at(later);
+    }
+}
+
 // A MonitorSpec named name, with total_rows raster lines of colorclocks
 // clocks, in a block of exec's memory; 0 if exec has no memory for it.
 u32 GraphicsNatives::make_monitor_spec(Graphics& g, Bus& b, const char* name, u32 total_rows,

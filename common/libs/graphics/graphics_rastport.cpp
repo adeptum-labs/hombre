@@ -129,6 +129,43 @@ void GraphicsNatives::clear_screen(void* ctx, Machine& m) {
     }
 }
 
+// ClearEOL(rp A1): clears from the pen position to the right edge of the
+// RastPort, over the rows a line of text there takes: TxHeight rows from
+// TxBaseline above the pen's line. JAM2 clears to the B pen, every other
+// mode to pen 0, through the RastPort's write mask. The pen stays put.
+void GraphicsNatives::clear_eol(void* ctx, Machine& m) {
+    const raster::AccelGuard accel;
+    Graphics& g = of(ctx);
+    const u32 rp = m.cpu.a[1];
+    if (rp == 0) {
+        return;
+    }
+    Bus b(m);
+    const DrawLock lock(g, rp);
+    if (!lock) {
+        return;
+    }
+    const View v = raster::load_rastport(b, rp);
+    if (!v.ok) {
+        return;
+    }
+    const raster::Pens p = pens(b, rp);
+    const u32 pen = (p.mode & ndk::JAM2) != 0 ? p.bg : 0;
+    const i32 height = static_cast<i32>(b.r16(rp + ndk::rp_TxHeight));
+    const i32 baseline = static_cast<i32>(b.r16(rp + ndk::rp_TxBaseline));
+    const i32 top = cp_y(b, rp) - baseline + v.origin_y;
+    const i32 left = cp_x(b, rp) + v.origin_x;
+    const u8 mask = static_cast<u8>(b.r8(rp + ndk::rp_Mask));
+    if (!b.ok() || height == 0) {
+        return;
+    }
+    const Rect swath{left, top, v.clip.x1, top + height - 1};
+    const Rect dirty = raster::fill_rect(b, v.bitmap, v.clip, swath, pen, mask);
+    if (b.ok()) {
+        report(g.display_, m, v, dirty);
+    }
+}
+
 void GraphicsNatives::init_rastport(void* ctx, Machine& m) {
     of(ctx).init_rastport_body(m.cpu.a[1]);
 }

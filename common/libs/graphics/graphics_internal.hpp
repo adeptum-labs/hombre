@@ -258,6 +258,8 @@ struct GraphicsNatives {
 
     static void clear_screen(void* ctx, Machine& m);
 
+    static void clear_eol(void* ctx, Machine& m);
+
     static void text_length(void* ctx, Machine& m);
 
     static void write_extent(Bus& b, u32 extent, const raster::Font& font,
@@ -500,6 +502,8 @@ struct GraphicsNatives {
 
     static void get_vp_mode_id(void* ctx, Machine& m);
 
+    static void wait_bovp(void* ctx, Machine& m);
+
     // struct MonitorSpec (graphics/monitor.h): its ExtendedNode, the ratios
     // of the display to a standard one, its open count and its size.
     static constexpr u32 xln_Subsystem = 14;
@@ -561,6 +565,8 @@ struct GraphicsNatives {
     static void weigh_ta_match(void*, Machine& m);
 
     static void set_rgb32_cm(void* ctx, Machine& m);
+
+    static void set_rgb4_cm(void* ctx, Machine& m);
 };
 
 namespace graphics_detail {

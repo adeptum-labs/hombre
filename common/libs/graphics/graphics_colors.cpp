@@ -450,6 +450,31 @@ void GraphicsNatives::set_rgb32_cm(void* ctx, Machine& m) {
     }
 }
 
+// SetRGB4CM(cm A0, n D0, r D1, g D2, b D3): colour n of the ColorMap, four
+// bits a gun, whether or not a ViewPort shows the map. n is a WORD, so
+// only the low half of D0 counts; a colour past the map's count is left
+// alone.
+void GraphicsNatives::set_rgb4_cm(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 map = m.cpu.a[0];
+    const u32 index = m.cpu.d[0] & 0xFFFF;
+    const ColorMapTables t = colormap_tables(b, map);
+    if (!t.ok || index >= t.limit) {
+        return;
+    }
+    const u32 value =
+        ((m.cpu.d[1] & 15) << 8) | ((m.cpu.d[2] & 15) << 4) | (m.cpu.d[3] & 15);
+    b.w16(t.table + index * 2, value);
+    if (t.low_table != 0) {
+        b.w16(t.low_table + index * 2, value);
+    }
+    if (b.ok()) {
+        g.palettes_changed();
+        mark_colormap_dirty(g.display_, m, map);
+    }
+}
+
 bool Graphics::color_of(u32 colormap, u32 index, u8& red, u8& green, u8& blue) {
     if (machine_ == nullptr || colormap == 0) {
         return false;
