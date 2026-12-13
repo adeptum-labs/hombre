@@ -137,6 +137,18 @@ public:
         return true;
     }
 
+    // Gives back the pages of an earlier claim or allocation, which must be
+    // named by its exact bounds; false when no claim has them.
+    bool release(u64 start, u64 end) {
+        for (u32 i = 0; i < claim_count_; ++i) {
+            if (claims_[i].start == start && claims_[i].end == end) {
+                claims_[i] = claims_[--claim_count_];
+                return true;
+            }
+        }
+        return false;
+    }
+
     // True when every page of [start, end) is usable and unclaimed.
     bool is_free(u64 start, u64 end) {
         const u32 count = build(scratch_, kMaxRegions);

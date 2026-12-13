@@ -180,6 +180,21 @@ void aligned_allocations_skip_to_the_next_multiple() {
     CHECK_EQ(memory.allocate(8192, kMiB, 64 * kMiB, 32 * kMiB), 0ull);
 }
 
+void released_pages_are_handed_out_again() {
+    BiosMemory memory;
+    add_seabios_map(memory);
+    const u64 first = memory.allocate(256, 64 * kMiB, 1ull << 32);
+    CHECK_EQ(first, 64 * kMiB);
+    CHECK(!memory.is_free(first, first + kMiB));
+    // Only the exact bounds of a claim give it back.
+    CHECK(!memory.release(first, first + 0x1000));
+    CHECK(!memory.release(first + 0x1000, first + kMiB));
+    CHECK(memory.release(first, first + kMiB));
+    CHECK(memory.is_free(first, first + kMiB));
+    CHECK(!memory.release(first, first + kMiB));
+    CHECK_EQ(memory.allocate(16, 64 * kMiB, 1ull << 32), 64 * kMiB);
+}
+
 void full_tables_are_refused() {
     BiosMemory memory;
     for (u32 i = 0; i < BiosMemory::kMaxEntries; ++i) {
@@ -204,6 +219,7 @@ int main() {
     claims_become_loader_memory_only_where_usable();
     allocations_avoid_claims_and_stay_in_bounds();
     aligned_allocations_skip_to_the_next_multiple();
+    released_pages_are_handed_out_again();
     full_tables_are_refused();
     return check::finish("test_bios_memory");
 }
