@@ -24,6 +24,7 @@
 #include "check.hpp"
 #include "disk_browser.hpp"
 #include "fat_volumes.hpp"
+#include "fat_writer.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -264,6 +265,193 @@ void counts_volumes_with_a_serial() {
     CHECK_EQ(fat_serial_matches(serials, 3, 5, first), 0u);
 }
 
+constexpr u64 kHardFirst = 2048;
+constexpr u64 kHardSectors = 73728;
+constexpr u64 kHardEnd = kHardFirst + kHardSectors;
+
+// A hard disk Hombre was installed on, beside another system: a FAT32
+// partition from sector 2048 and a Linux one after it. Every sector outside
+// the FAT partition holds a pattern of its own, so a stray write shows.
+std::vector<u8> make_hard_disk() {
+    const std::string path = scratch + "/hard.img";
+    run("rm -f " + path + " && truncate -s 64M " + path);
+    run("printf 'label: dos\\n2048,73728,c\\n75776,,83\\n' | sfdisk -q " + path);
+    run("mformat -i " + path + "@@1048576 -F -c 1 -T 73728 -N 484f4d42 ::");
+    run("printf kernel > " + scratch + "/one.adf");
+    run("mcopy -i " + path + "@@1048576 " + scratch + "/one.adf ::/KERNEL.ELF");
+    std::vector<u8> bytes = load(path);
+    for (u64 sector = 1; sector * 512 < bytes.size(); ++sector) {
+        if (sector >= kHardFirst && sector < kHardEnd) {
+            continue;
+        }
+        for (u32 i = 0; i < 512; ++i) {
+            bytes[sector * 512 + i] = static_cast<u8>(sector * 31 + i);
+        }
+    }
+    return bytes;
+}
+
+void save(const std::string& path, const std::vector<u8>& bytes) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    CHECK(f != nullptr);
+    CHECK_EQ(std::fwrite(bytes.data(), 1, bytes.size(), f), bytes.size());
+    std::fclose(f);
+}
+
+u16 le16(const std::vector<u8>& bytes, u64 at) {
+    return static_cast<u16>(bytes[at] | bytes[at + 1] << 8);
+}
+
+void fits_a_volume_inside_its_partition() {
+    Image image{make_hard_disk(), {}, false, {}};
+    FatDiskWindow disk = window(image);
+    Fat32Reader reader;
+    const FatVolume volume{kHardFirst, kHardSectors};
+    CHECK(fat_volume_fit(reader, volume, nullptr, 0) == FatVolumeFit::NotMounted);
+    CHECK(fat_volume_mount(reader, disk, volume) == Fat32Error::Ok);
+    u32 serial = 0;
+    CHECK(reader.volume_serial(serial));
+    CHECK_EQ(serial, 0x484F4D42u);
+    CHECK(fat_volume_fit(reader, volume, nullptr, 0) == FatVolumeFit::Ok);
+
+    // The Linux partition and an Amiga one past it touch nothing of it.
+    const SectorRange apart[] = {{kHardEnd, 4096}, {0, kHardFirst}, {kHardEnd + 8192, 0}};
+    CHECK(fat_volume_fit(reader, volume, apart, 3) == FatVolumeFit::Ok);
+    const SectorRange last_sector[] = {{kHardEnd - 1, 1}};
+    CHECK(fat_volume_fit(reader, volume, last_sector, 1) == FatVolumeFit::Overlaps);
+    const SectorRange inside[] = {{kHardFirst + 100, 10}};
+    CHECK(fat_volume_fit(reader, volume, inside, 1) == FatVolumeFit::Overlaps);
+
+    // The reader is not on this volume.
+    CHECK(fat_volume_fit(reader, FatVolume{kHardFirst + 1, kHardSectors}, nullptr, 0) ==
+          FatVolumeFit::NotMounted);
+    // A partition entry smaller than the volume its boot sector describes.
+    CHECK(fat_volume_fit(reader, FatVolume{kHardFirst, kHardSectors - 2048}, nullptr, 0) ==
+          FatVolumeFit::PastPartition);
+}
+
+void refuses_a_volume_a_writer_cannot_keep_sound() {
+    std::vector<u8> bytes = make_hard_disk();
+    const u64 boot = kHardFirst * 512;
+    const FatVolume volume{kHardFirst, kHardSectors};
+
+    Image mirroring_off{bytes, {}, false, {}};
+    mirroring_off.bytes[boot + 40] |= 0x80;
+    FatDiskWindow disk = window(mirroring_off);
+    Fat32Reader reader;
+    CHECK(fat_volume_mount(reader, disk, volume) == Fat32Error::Ok);
+    CHECK(fat_volume_fit(reader, volume, nullptr, 0) == FatVolumeFit::MirroringOff);
+
+    // An FSInfo sector the FATs start at.
+    Image fsinfo{bytes, {}, false, {}};
+    const u16 reserved = le16(fsinfo.bytes, boot + 14);
+    fsinfo.bytes[boot + 48] = static_cast<u8>(reserved);
+    fsinfo.bytes[boot + 49] = static_cast<u8>(reserved >> 8);
+    disk = window(fsinfo);
+    CHECK(fat_volume_mount(reader, disk, volume) == Fat32Error::Ok);
+    CHECK(fat_volume_fit(reader, volume, nullptr, 0) == FatVolumeFit::FsInfoMisplaced);
+}
+
+// Through the stretch of its partition, nothing outside the partition is
+// read or written, whatever sector is asked for.
+void a_stretch_keeps_to_its_partition() {
+    Image image{make_hard_disk(), {}, false, {}};
+    DiskStretch stretch{&read_sector, &write_sector, &image, kHardFirst, kHardEnd};
+    u8 data[512]{};
+    CHECK(!disk_stretch_write(&stretch, kHardFirst - 1, data));
+    CHECK(!disk_stretch_write(&stretch, kHardEnd, data));
+    CHECK(!disk_stretch_write(&stretch, ~0ull, data));
+    CHECK(!disk_stretch_read(&stretch, kHardFirst - 1, data));
+    CHECK(!disk_stretch_read(&stretch, kHardEnd, data));
+    CHECK(image.writes.empty());
+    CHECK(image.reads.empty());
+    CHECK(disk_stretch_read(&stretch, kHardFirst, data));
+    CHECK(disk_stretch_read(&stretch, kHardEnd - 1, data));
+
+    FatDiskWindow read_only = fat_stretch_window(stretch, 512, false);
+    CHECK(read_only.write == nullptr);
+    CHECK_EQ(read_only.sectors, kHardEnd);
+    Fat32Reader reader;
+    CHECK(fat_volume_mount(reader, read_only, FatVolume{kHardFirst, kHardSectors}) ==
+          Fat32Error::Ok);
+    FatWriter writer;
+    Fat32File file;
+    CHECK(writer.create_file(reader, "HOMBRE.CFG", 16384, 0, 0, file) ==
+          FatWriteError::ReadOnly);
+    CHECK(image.writes.empty());
+
+    DiskStretch no_write{&read_sector, nullptr, &image, kHardFirst, kHardEnd};
+    CHECK(fat_stretch_window(no_write, 512, true).write == nullptr);
+}
+
+// HOMBRE.CFG and HOMBRE.LOG made and written on the hard disk change only
+// the FAT, the FSInfo sector, the root directory and their own clusters,
+// and the volume stays sound.
+void saves_on_a_hard_disk_touch_only_their_files() {
+    const std::vector<u8> before = make_hard_disk();
+    Image image{before, {}, false, {}};
+    DiskStretch stretch{&read_sector, &write_sector, &image, kHardFirst, kHardEnd};
+    FatDiskWindow disk = fat_stretch_window(stretch, 512, true);
+    Fat32Reader reader;
+    const FatVolume volume{kHardFirst, kHardSectors};
+    CHECK(fat_volume_mount(reader, disk, volume) == Fat32Error::Ok);
+    CHECK(fat_volume_fit(reader, volume, nullptr, 0) == FatVolumeFit::Ok);
+
+    FatWriter writer;
+    Fat32File cfg;
+    Fat32File log;
+    CHECK(writer.create_file(reader, "HOMBRE.CFG", 16384, 0, 0, cfg) == FatWriteError::Ok);
+    CHECK(writer.create_file(reader, "HOMBRE.LOG", 65536, 0, 0, log) == FatWriteError::Ok);
+    std::vector<u8> slot(4096, 'c');
+    CHECK(writer.write(reader, cfg, 4096, slot.data(), 4096) == FatWriteError::Ok);
+    std::vector<u8> text(65536, 'l');
+    CHECK(writer.write(reader, log, 0, text.data(), 65536) == FatWriteError::Ok);
+
+    const FatGeometry geometry = reader.geometry();
+    const auto allowed = [&](u64 sector) {
+        if (sector < kHardFirst) {
+            return false;
+        }
+        const u64 at = sector - kHardFirst;
+        const u64 fats_end = geometry.fat_start + u64{geometry.fats} * geometry.fat_size;
+        if (at >= geometry.fat_start && at < fats_end) {
+            return true;
+        }
+        if (at == geometry.fsinfo_sector) {
+            return true;
+        }
+        const u64 root = geometry.data_start +
+                         u64{geometry.root_cluster - 2} * geometry.sectors_per_cluster;
+        if (at >= root && at < root + geometry.sectors_per_cluster) {
+            return true;
+        }
+        for (const Fat32File* file : {&cfg, &log}) {
+            for (u32 offset = 0; offset < file->size; offset += 512) {
+                u64 lba = 0;
+                CHECK(reader.file_sector(*file, offset, lba) == Fat32Error::Ok);
+                if (lba == sector) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    CHECK(!image.writes.empty());
+    for (const u64 sector : image.writes) {
+        CHECK(allowed(sector));
+    }
+    CHECK(std::memcmp(image.bytes.data(), before.data(), kHardFirst * 512) == 0);
+    CHECK(std::memcmp(image.bytes.data() + kHardEnd * 512, before.data() + kHardEnd * 512,
+                      before.size() - kHardEnd * 512) == 0);
+
+    const std::string path = scratch + "/hard-saved.img";
+    save(path, image.bytes);
+    run("mtype -i " + path + "@@1048576 ::/HOMBRE.CFG | grep -q cccc");
+    run("mtype -i " + path + "@@1048576 ::/KERNEL.ELF | grep -q kernel");
+    run("dd if=" + path + " of=" + scratch + "/hard-part.img bs=512 skip=2048 count=73728 "
+        "status=none && /usr/sbin/fsck.fat -n " + scratch + "/hard-part.img > /dev/null");
+}
+
 }
 
 int main() {
@@ -280,6 +468,10 @@ int main() {
     writes_logical_sectors_as_512_byte_ones();
     a_window_without_write_mounts_read_only();
     counts_volumes_with_a_serial();
+    fits_a_volume_inside_its_partition();
+    refuses_a_volume_a_writer_cannot_keep_sound();
+    a_stretch_keeps_to_its_partition();
+    saves_on_a_hard_disk_touch_only_their_files();
     run("rm -f " + scratch + "/*.img " + scratch + "/one.adf " + scratch + "/two.dms && rmdir " +
         scratch);
     return check::finish("test_fat_volumes");
