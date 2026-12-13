@@ -29,6 +29,8 @@
 #include "libs/gadtools/gadtools.hpp"
 #include "libs/graphics/graphics.hpp"
 #include "libs/icon/icon.hpp"
+#include "libs/icon/icon_internal.hpp"
+#include "libs/icon/icon_png.hpp"
 #include "libs/intuition/intuition.hpp"
 #include "libs/workbench/workbench.hpp"
 #include "image/decode.hpp"
@@ -36,6 +38,7 @@
 #include "check.hpp"
 #include "image_fixtures.hpp"
 #include "ofs_writer.hpp"
+#include "png_icon_fixtures.hpp"
 #include "test_guest.hpp"
 
 #include <algorithm>
@@ -44,11 +47,14 @@
 #include <string>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
+using namespace hombre::png_icon_fixtures;
+namespace icon_tag = hombre::icon_detail::tag;
 
 namespace {
 
@@ -317,6 +323,23 @@ std::vector<u8> hunk_rts() {
 
 std::vector<u8> text(const std::string& s) { return std::vector<u8>(s.begin(), s.end()); }
 
+// A dual 24 by 16 PNG icon: magenta normal, cyan selected, the pattern's
+// alpha. Type 0 leaves the type to the icon's object.
+std::vector<u8> dual_png_icon(u32 type, bool has_place) {
+    IconChunk icon;
+    if (type != 0) {
+        icon.num(icon_png::attr::Type, type);
+    }
+    if (has_place) {
+        icon.num(icon_png::attr::IconX, 10).num(icon_png::attr::IconY, 10);
+    }
+    return png_icon(24, 16, pattern(24, 16, 0xFF00FF), pattern(24, 16, 0x00FFFF), &icon);
+}
+
+std::vector<u8> single_png_icon() {
+    return png_icon(24, 16, pattern(24, 16, 0xFFFF00), {}, nullptr);
+}
+
 std::vector<AdfFile> test_files() {
     return {
         {"S/Startup-Sequence", text("echo hello\n")},
@@ -341,6 +364,14 @@ std::vector<AdfFile> test_files() {
         {"Tools/Sub/Deep.info", icon_info(kWBTool, 10, 10)},
         {"Tools/Fake.info", icon_info(kWBDisk, 250, 10)},
         {"Tools/Fake/Inside.info", icon_info(kWBTool, 10, 10)},
+        {"Png.info", drawer_icon_info(static_cast<i32>(kNoIconPosition),
+                                      static_cast<i32>(kNoIconPosition), 40, 60, 300, 120)},
+        {"Png/Dual", text("a dual icon")},
+        {"Png/Dual.info", dual_png_icon(0, true)},
+        {"Png/Single", text("a single icon")},
+        {"Png/Single.info", single_png_icon()},
+        {"Png/Tool", hunk_rts()},
+        {"Png/Tool.info", dual_png_icon(kWBTool, false)},
     };
 }
 
@@ -407,6 +438,7 @@ public:
         g_display = DisplayState{};
         CHECK(g_graphics.init(m, g_exec, g_display));
         CHECK(g_intuition.init(m, g_exec, g_graphics, g_display));
+        g_icon.set_drawing(&g_graphics, &g_intuition);
         CHECK(g_gadtools.init(m, g_exec, g_graphics));
         g_gadtools.set_intuition(&g_intuition);
         g_intuition.set_gadget_renderer(&GadTools::render_gadget, &g_gadtools);
@@ -7428,6 +7460,366 @@ std::vector<u8> bitmap_planes(Rig& r, u32 bitmap) {
     return out;
 }
 
+// --- colour icons and DrawIconStateA -------------------------------------
+
+// The value a pixel of an icon's colour has on a screen of the kind,
+// blended over the background and dithered where the screen takes pens.
+u32 icon_pixel_value(Rig& r, ScreenKind kind, u32 local_x, u32 local_y, u8 red, u8 green,
+                     u8 blue, u8 alpha, u32 background) {
+    if (alpha < 128) {
+        return background;
+    }
+    if (kind == ScreenKind::Argb32 || kind == ScreenKind::Rgb16) {
+        const PixFmt fmt = kind == ScreenKind::Argb32 ? PixFmt::Argb32 : PixFmt::Rgb16;
+        u8 back_red = 0;
+        u8 back_green = 0;
+        u8 back_blue = 0;
+        decode_rgb(fmt, background, back_red, back_green, back_blue);
+        return encode_rgb(fmt, image::remap::blend(red, back_red, alpha),
+                          image::remap::blend(green, back_green, alpha),
+                          image::remap::blend(blue, back_blue, alpha));
+    }
+    if (kind == ScreenKind::Lut8) {
+        return nearest_screen_pen(r, red, green, blue);
+    }
+    const u32 colormap = r.get32(r.screen + sc_ViewPort + vp_ColorMap);
+    u8 back_red = 0;
+    u8 back_green = 0;
+    u8 back_blue = 0;
+    g_graphics.color_of(colormap, 0, back_red, back_green, back_blue);
+    const u32 depth = r.get8(r.screen + sc_BitMap + bm_Depth);
+    const u32 levels = image::remap::levels(depth);
+    const u32 index = image::remap::cube_index(
+        image::remap::blend(red, back_red, alpha),
+        image::remap::blend(green, back_green, alpha),
+        image::remap::blend(blue, back_blue, alpha), local_x, local_y, levels);
+    u8 cube_red = 0;
+    u8 cube_green = 0;
+    u8 cube_blue = 0;
+    image::remap::cube_colour(index, levels, cube_red, cube_green, cube_blue);
+    return nearest_screen_pen(r, cube_red, cube_green, cube_blue);
+}
+
+// DrawIconStateA through its vector, with the tag list at kData + 0x300 and
+// the label at kData + 0x500.
+void draw_icon_from_68k(Rig& r, u32 rp, u32 object, const char* label, i32 left, i32 top,
+                        u32 state, const std::vector<std::pair<u32, u32>>& tags = {}) {
+    u32 at = kData + 0x300;
+    for (const std::pair<u32, u32>& item : tags) {
+        r.put32(at, item.first);
+        r.put32(at + 4, item.second);
+        at += 8;
+    }
+    r.put32(at, TAG_DONE);
+    r.put32(at + 4, 0);
+    r.m.cpu.a[0] = rp;
+    r.m.cpu.a[1] = object;
+    r.m.cpu.a[2] = label != nullptr ? r.put_string(kData + 0x500, label) : 0;
+    r.m.cpu.d[0] = static_cast<u32>(left);
+    r.m.cpu.d[1] = static_cast<u32>(top);
+    r.m.cpu.d[2] = state;
+    r.m.cpu.a[3] = kData + 0x300;
+    CHECK_EQ(r.call(g_icon.base(), icon_lvo::DrawIconStateA), ExitReason::Halt);
+}
+
+u32 load_ram_icon(const std::vector<u8>& file, const char* file_name, const char* name) {
+    u32 error = 0;
+    CHECK(g_dos.write_file(file_name, file.data(), static_cast<u32>(file.size()), error));
+    const u32 object = g_icon.load_object(name);
+    CHECK(object != 0);
+    return object;
+}
+
+void draw_icon_state_draws_a_colour_icon(ScreenKind kind) {
+    const u32 mode_id = screen_mode(kind);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(640, 400, 8u << 20);
+    }
+    Rig r(test_files(), {}, 1, kind == ScreenKind::Planar ? 2 : 8, 400, mode_id);
+    IconChunk icon;
+    icon.num(icon_png::attr::Type, kWBTool);
+    const u32 object = load_ram_icon(
+        png_icon(24, 16, pattern(24, 16, 0xFF00FF), pattern(24, 16, 0x00FFFF), &icon),
+        "RAM:Dual.info", "RAM:Dual");
+    r.workbench.open_desktop();
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    const i32 left = root.inner_left + 50;
+    const i32 top = root.inner_top + 300;
+    const u32 background = r.window_value(root.window, left + 40, top + 2);
+
+    draw_icon_from_68k(r, root.rp, object, nullptr, left, top, IDS_NORMAL,
+                       {{icon_tag::draw::Frameless, 1}});
+    CHECK_EQ(r.window_value(root.window, left + 2, top + 2),
+             icon_pixel_value(r, kind, 2, 2, 255, 0, 255, 255, background));
+    // The last column is clear: the backdrop stays.
+    CHECK_EQ(r.window_value(root.window, left + 23, top + 2), background);
+    // Half clear blends over the backdrop.
+    CHECK_EQ(r.window_value(root.window, left + 16, top + 2),
+             icon_pixel_value(r, kind, 16, 2, 255, 0, 255, 128, background));
+
+    draw_icon_from_68k(r, root.rp, object, nullptr, left, top, IDS_SELECTED,
+                       {{icon_tag::draw::Frameless, 1}});
+    CHECK_EQ(r.window_value(root.window, left + 2, top + 2),
+             icon_pixel_value(r, kind, 2, 2, 0, 255, 255, 255, background));
+
+    g_icon.free_object(object);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
+void draw_icon_state_draws_the_generated_selected_image(ScreenKind kind) {
+    const u32 mode_id = screen_mode(kind);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(640, 400, 8u << 20);
+    }
+    Rig r(test_files(), {}, 1, kind == ScreenKind::Planar ? 2 : 8, 400, mode_id);
+    const u32 object = load_ram_icon(single_png_icon(), "RAM:Single.info", "RAM:Single");
+    r.workbench.open_desktop();
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    const i32 left = root.inner_left + 50;
+    const i32 top = root.inner_top + 300;
+    const u32 background = r.window_value(root.window, left + 40, top + 2);
+
+    draw_icon_from_68k(r, root.rp, object, nullptr, left, top, IDS_SELECTED,
+                       {{icon_tag::draw::Frameless, 1}});
+    // The single image is yellow; two thirds of each channel is 170,170,0.
+    CHECK_EQ(r.window_value(root.window, left + 2, top + 2),
+             icon_pixel_value(r, kind, 2, 2, 170, 170, 0, 255, background));
+
+    g_icon.free_object(object);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
+void draw_icon_state_draws_the_frame() {
+    Rig r;
+    r.workbench.open_desktop();
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    // A classic icon: a PNG icon is frameless of its own.
+    const u32 object = g_icon.load_object("Tools/Tool");
+    CHECK(object != 0);
+    const i32 left = root.inner_left + 50;
+    const i32 top = root.inner_top + 300;
+
+    draw_icon_from_68k(r, root.rp, object, nullptr, left, top, IDS_NORMAL);
+    // Light along the top and left, dark along the bottom and right.
+    CHECK_EQ(r.window_value(root.window, left, top), 2u);
+    CHECK_EQ(r.window_value(root.window, left + 3 + 32 - 1 + 3, top + 3 + 12 - 1 + 3), 1u);
+
+    g_icon.free_object(object);
+}
+
+void a_classic_icon_draws_as_draw_icon_did() {
+    Rig r;
+    r.workbench.open_desktop();
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    const u32 object = g_icon.load_object("Tools/Tool");
+    CHECK(object != 0);
+    const u32 render = r.get32(object + do_Gadget + gg_GadgetRender);
+    CHECK(render != 0);
+    const i32 left = root.inner_left + 80;
+    const i32 top = root.inner_top + 300;
+    draw_icon_from_68k(r, root.rp, object, nullptr, left, top, IDS_NORMAL,
+                       {{icon_tag::draw::Frameless, 1}});
+    std::vector<u32> drawn;
+    for (i32 y = 0; y < 12; ++y) {
+        for (i32 x = 0; x < 32; ++x) {
+            drawn.push_back(r.window_value(root.window, left + x, top + y));
+        }
+    }
+    g_intuition.draw_image(root.rp, render, left, top);
+    for (i32 y = 0; y < 12; ++y) {
+        for (i32 x = 0; x < 32; ++x) {
+            CHECK_EQ(r.window_value(root.window, left + x, top + y),
+                     drawn[static_cast<usize>(y) * 32 + x]);
+        }
+    }
+    g_icon.free_object(object);
+}
+
+void get_icon_rectangle_reports_the_icon_and_its_label() {
+    Rig r;
+    r.workbench.open_desktop();
+    const Workbench::DrawerWindow& root = r.workbench.window(Workbench::kRootWindow);
+    const u32 object = g_icon.load_object("Tools/Tool");
+    CHECK(object != 0);
+    const u32 rect = kData + 0x700;
+    const u32 tags = kData + 0x800;
+    r.put32(tags, TAG_DONE);
+    r.put32(tags + 4, 0);
+
+    auto rectangle = [&](u32 label, u32 tag_list) {
+        r.m.cpu.a[0] = root.rp;
+        r.m.cpu.a[1] = object;
+        r.m.cpu.a[2] = label;
+        r.m.cpu.a[3] = rect;
+        r.m.cpu.a[4] = tag_list;
+        CHECK_EQ(r.result(g_icon.base(), icon_lvo::GetIconRectangleA), 1u);
+        return Rect{static_cast<i16>(r.get16(rect)), static_cast<i16>(r.get16(rect + 2)),
+                    static_cast<i16>(r.get16(rect + 4)),
+                    static_cast<i16>(r.get16(rect + 6))};
+    };
+
+    // The 32 by 12 image with its three pixel border on every side.
+    const Rect plain = rectangle(0, tags);
+    CHECK_EQ(plain.x0, 0);
+    CHECK_EQ(plain.y0, 0);
+    CHECK_EQ(plain.x1, 32 - 1 + 3 + 3);
+    CHECK_EQ(plain.y1, 12 - 1 + 3 + 3);
+
+    // Borderless counts no border, as the autodoc says, frameless or not.
+    r.put32(tags, icon_tag::draw::Borderless);
+    r.put32(tags + 4, 1);
+    r.put32(tags + 8, TAG_DONE);
+    r.put32(tags + 12, 0);
+    const Rect borderless = rectangle(0, tags);
+    CHECK_EQ(borderless.x1, 32 - 1);
+    CHECK_EQ(borderless.y1, 12 - 1);
+
+    // The label widens the box and adds its height below the image.
+    r.put32(tags, TAG_DONE);
+    r.put32(tags + 4, 0);
+    const u32 label = r.put_string(kData + 0x500, "Tool");
+    const u32 font = r.get32(root.rp + rp_Font);
+    const u32 text_width =
+        g_graphics.text_width(font, reinterpret_cast<const u8*>("Tool"), 4);
+    const Graphics::FontMetrics metrics = g_graphics.font_metrics(font);
+    const i32 text_x = (32 - 1 + 3 + 3 + 1 - static_cast<i32>(text_width)) / 2;
+    const Rect labelled = rectangle(label, tags);
+    CHECK_EQ(labelled.x0, text_x < 0 ? text_x : 0);
+    if (text_x + static_cast<i32>(text_width) - 1 > 32 - 1 + 3 + 3) {
+        CHECK_EQ(labelled.x1, text_x + static_cast<i32>(text_width) - 1);
+    } else {
+        CHECK_EQ(labelled.x1, 32 - 1 + 3 + 3);
+    }
+    CHECK_EQ(labelled.y1, 12 - 1 + 3 + 3 + 2 + metrics.y_size);
+
+    g_icon.free_object(object);
+}
+
+// A PNG drawer on the Workbench: its two project icons and its tool icon
+// carry their colours onto the screen, the selected ones their selected
+// image, and no frame stands round the PNG images.
+void png_icons_show_their_colours(ScreenKind kind) {
+    const u32 mode_id = screen_mode(kind);
+    if (mode_id != 0) {
+        display_modes::configure_hombre(640, 400, 8u << 20);
+    }
+    Rig r(test_files(), {}, 1, kind == ScreenKind::Planar ? 2 : 8, 400, mode_id);
+    r.workbench.open_desktop();
+    r.workbench.open_icon(0, r.find_icon("HombreTest"));
+    const u32 volume = r.find_window("HombreTest:");
+    r.workbench.open_icon(volume, r.find_icon("Png"));
+    const u32 drawer_id = r.find_window("HombreTest:Png");
+    CHECK(drawer_id != Workbench::kNoWindow);
+    const Workbench::DrawerWindow& drawer = r.workbench.window(drawer_id);
+    const u32 dual_id = r.find_icon_in(drawer_id, "Dual");
+    const u32 single_id = r.find_icon_in(drawer_id, "Single");
+    const u32 tool_id = r.find_icon_in(drawer_id, "Tool");
+    CHECK(dual_id != Workbench::kNoIcon);
+    CHECK(single_id != Workbench::kNoIcon);
+    CHECK(tool_id != Workbench::kNoIcon);
+    CHECK_EQ(r.workbench.icon(dual_id).type, kWBProject);
+    CHECK_EQ(r.workbench.icon(single_id).type, kWBProject);
+    CHECK_EQ(r.workbench.icon(tool_id).type, kWBTool);
+
+    const Workbench::IconEntry& dual = r.workbench.icon(dual_id);
+    const i32 dual_left = drawer.inner_left + dual.left;
+    const i32 dual_top = drawer.inner_top + dual.top;
+    const u32 background =
+        r.window_value(drawer.window, drawer.inner_left + drawer.inner_width - 10,
+                       drawer.inner_top + drawer.inner_height - 10);
+    CHECK_EQ(r.window_value(drawer.window, dual_left + 2, dual_top + 2),
+             icon_pixel_value(r, kind, 2, 2, 255, 0, 255, 255, background));
+    CHECK_EQ(r.window_value(drawer.window, dual_left + 23, dual_top + 2), background);
+    CHECK_EQ(r.window_value(drawer.window, dual_left + 16, dual_top + 2),
+             icon_pixel_value(r, kind, 16, 2, 255, 0, 255, 128, background));
+    // No frame: the pixel beside the image is the drawer's own.
+    CHECK_EQ(r.window_value(drawer.window, dual_left - 1, dual_top - 1), background);
+
+    // A click selects the icon and draws its selected image.
+    r.click(drawer_id, dual.left + 2, dual.top + 2);
+    CHECK_EQ(r.window_value(drawer.window, dual_left + 2, dual_top + 2),
+             icon_pixel_value(r, kind, 2, 2, 0, 255, 255, 255, background));
+    const Workbench::IconEntry& single = r.workbench.icon(single_id);
+    const i32 single_left = drawer.inner_left + single.left;
+    const i32 single_top = drawer.inner_top + single.top;
+    r.click(drawer_id, single.left + 2, single.top + 2);
+    CHECK_EQ(r.window_value(drawer.window, single_left + 2, single_top + 2),
+             icon_pixel_value(r, kind, 2, 2, 170, 170, 0, 255, background));
+
+    if (kind == ScreenKind::Planar) {
+        // The label is drawn in pen 1, below the image as before.
+        bool label = false;
+        for (i32 y = dual_top + 17; y < dual_top + 32 && !label; ++y) {
+            for (i32 x = dual_left; x < dual_left + 24; ++x) {
+                label = label || r.window_value(drawer.window, x, y) == 1;
+            }
+        }
+        CHECK(label);
+    }
+
+    // A classic icon of the test disk keeps the Workbench's frame.
+    r.workbench.open_icon(volume, r.find_icon("Tools"));
+    const u32 tools_id = r.find_window("HombreTest:Tools");
+    CHECK(tools_id != Workbench::kNoWindow);
+    const Workbench::DrawerWindow& tools = r.workbench.window(tools_id);
+    const u32 classic_id = r.find_icon_in(tools_id, "Tool");
+    CHECK(classic_id != Workbench::kNoIcon);
+    const Workbench::IconEntry& classic = r.workbench.icon(classic_id);
+    u32 light = 2;
+    if (kind == ScreenKind::Argb32 || kind == ScreenKind::Rgb16) {
+        u8 red = 0;
+        u8 green = 0;
+        u8 blue = 0;
+        g_graphics.color_of(r.get32(r.screen + sc_ViewPort + vp_ColorMap), 2, red, green, blue);
+        light = encode_rgb(kind == ScreenKind::Argb32 ? PixFmt::Argb32 : PixFmt::Rgb16, red,
+                           green, blue);
+    }
+    CHECK_EQ(r.window_value(tools.window, tools.inner_left + classic.left - 3,
+                            tools.inner_top + classic.top - 3),
+             light);  // the frame's light pen
+
+    // A snapshot writes the icon back as the PNG it is, with its new place.
+    // The test disk is read-only, so this takes a copy in RAM:.
+    u32 error = 0;
+    for (const AdfFile& file : test_files()) {
+        if (file.path == "Png/Dual.info") {
+            CHECK(g_dos.write_file("RAM:Dual.info", file.data.data(),
+                                   static_cast<u32>(file.data.size()), error));
+        }
+    }
+    r.workbench.open_icon(0, r.find_icon_in(0, "Ram Disk"));
+    const u32 ram_id = r.find_window("Ram Disk:");
+    CHECK(ram_id != Workbench::kNoWindow);
+    r.workbench.menu_pick(ram_id, show_pick(1));
+    const u32 copy_id = r.find_icon_in(ram_id, "Dual");
+    CHECK(copy_id != Workbench::kNoIcon);
+    CHECK(r.workbench.snapshot_icon(ram_id, copy_id));
+    std::vector<u8> saved(1 << 16);
+    u32 got = 0;
+    CHECK(g_dos.read_file("RAM:Dual.info", saved.data(), static_cast<u32>(saved.size()), got,
+                          error));
+    CHECK(got > 8);
+    CHECK(std::memcmp(saved.data(), icon_png::kSignature, 8) == 0);
+    icon_png::Layout layout;
+    CHECK(icon_png::split(saved.data(), got, layout) == icon_png::Split::Ok);
+    CHECK(layout.first.icon_chunk != 0);
+    icon_png::Attrs attrs;
+    icon_png::parse(saved.data() + layout.first.icon_data, layout.first.icon_bytes, attrs);
+    const u32 x_index = static_cast<u32>(icon_png::number_index(icon_png::attr::IconX));
+    const u32 y_index = static_cast<u32>(icon_png::number_index(icon_png::attr::IconY));
+    CHECK(attrs.has[x_index]);
+    CHECK(attrs.has[y_index]);
+    CHECK_EQ(attrs.value[x_index], static_cast<u32>(r.workbench.icon(copy_id).left));
+    CHECK_EQ(attrs.value[y_index], static_cast<u32>(r.workbench.icon(copy_id).top));
+    if (mode_id != 0) {
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
 // Writes every plane of a bitmap full, as a program with the display might.
 void scribble_bitmap(Rig& r, u32 bitmap) {
     const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
@@ -7480,6 +7872,19 @@ void a_redraw_brings_the_desktop_and_its_icons_back() {
 
 int main() {
     a_redraw_brings_the_desktop_and_its_icons_back();
+    draw_icon_state_draws_a_colour_icon(ScreenKind::Planar);
+    draw_icon_state_draws_a_colour_icon(ScreenKind::Lut8);
+    draw_icon_state_draws_a_colour_icon(ScreenKind::Rgb16);
+    draw_icon_state_draws_a_colour_icon(ScreenKind::Argb32);
+    draw_icon_state_draws_the_generated_selected_image(ScreenKind::Planar);
+    draw_icon_state_draws_the_generated_selected_image(ScreenKind::Argb32);
+    draw_icon_state_draws_the_frame();
+    a_classic_icon_draws_as_draw_icon_did();
+    get_icon_rectangle_reports_the_icon_and_its_label();
+    png_icons_show_their_colours(ScreenKind::Planar);
+    png_icons_show_their_colours(ScreenKind::Lut8);
+    png_icons_show_their_colours(ScreenKind::Rgb16);
+    png_icons_show_their_colours(ScreenKind::Argb32);
     the_fuel_gauge_shows_on_a_24_bit_screen();
     resets_give_back_their_memory();
     the_backdrop_shows_a_wbpattern_picture();

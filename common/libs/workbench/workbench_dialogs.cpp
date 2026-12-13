@@ -857,9 +857,12 @@ void Workbench::draw_info_image(const InfoRequest& request, u32 object, u32 clip
     b.w16(rect + ndk::rr_bounds + 4, static_cast<u32>(inner_width - 1));
     b.w16(rect + ndk::rr_bounds + 6, static_cast<u32>(inner_height - 1));
     const InnerClip inside(*machine_, rp, clip);
-    intuition_->draw_image(rp, art.render,
+    Icon::DrawOptions options;
+    options.frameless = true;
+    options.erase = false;
+    icon_->draw_icon_state(rp, object, nullptr,
                            x0 + 1 + (inner_width - art.width) / 2 - art.left,
-                           y0 + 1 + (inner_height - art.height) / 2 - art.top);
+                           y0 + 1 + (inner_height - art.height) / 2 - art.top, 0, options);
 }
 
 // Makes the exec List of the rows anew.

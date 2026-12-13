@@ -246,32 +246,35 @@ void Workbench::draw_icon(const DrawerWindow& drawer, const IconEntry& icon, boo
     const i32 left = origin_x + icon.left;
     const i32 top = origin_y + icon.top;
     if (art.render != 0) {
-        // The frame: light along the top and left and dark along the bottom
-        // and right, the other way round while the icon is selected.
-        const i32 x0 = left + art.left - kFrameOutX;
-        const i32 y0 = top + art.top - kFrameOutY;
-        const i32 x1 = left + art.left + art.width - 1 + kFrameOutX;
-        const i32 y1 = top + art.top + art.height - 1 + kFrameOutY;
-        const u32 light = selected ? kFrameShadowPen : kFrameShinePen;
-        const u32 dark = selected ? kFrameShinePen : kFrameShadowPen;
-        graphics_->set_pens(drawer.rp, light, 0, ndk::JAM1);
-        graphics_->rect_fill(drawer.rp, x0, y0, x1 - 1, y0);
-        graphics_->rect_fill(drawer.rp, x0, y0, x0, y1 - 1);
-        graphics_->set_pens(drawer.rp, dark, 0, ndk::JAM1);
-        graphics_->rect_fill(drawer.rp, x0 + 1, y1, x1, y1);
-        graphics_->rect_fill(drawer.rp, x1, y0 + 1, x1, y1);
-        if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
-            return;
+        if (!icon_->frameless(icon.object)) {
+            // The frame: light along the top and left and dark along the
+            // bottom and right, the other way round while the icon is
+            // selected.
+            const i32 x0 = left + art.left - kFrameOutX;
+            const i32 y0 = top + art.top - kFrameOutY;
+            const i32 x1 = left + art.left + art.width - 1 + kFrameOutX;
+            const i32 y1 = top + art.top + art.height - 1 + kFrameOutY;
+            const u32 light = selected ? kFrameShadowPen : kFrameShinePen;
+            const u32 dark = selected ? kFrameShinePen : kFrameShadowPen;
+            graphics_->set_pens(drawer.rp, light, 0, ndk::JAM1);
+            graphics_->rect_fill(drawer.rp, x0, y0, x1 - 1, y0);
+            graphics_->rect_fill(drawer.rp, x0, y0, x0, y1 - 1);
+            graphics_->set_pens(drawer.rp, dark, 0, ndk::JAM1);
+            graphics_->rect_fill(drawer.rp, x0 + 1, y1, x1, y1);
+            graphics_->rect_fill(drawer.rp, x1, y0 + 1, x1, y1);
+            if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
+                return;
+            }
         }
-        if (selected && art.select != 0) {
-            intuition_->draw_image(drawer.rp, art.select, left, top);
-        } else if (selected) {
-            // Without a second image the icon shows selected by its own
-            // image with every pen complemented.
-            intuition_->draw_image_complemented(drawer.rp, art.render, left, top);
-        } else {
-            intuition_->draw_image(drawer.rp, art.render, left, top);
-        }
+        // The image, and a selected image of its own: the colour images of
+        // a PNG icon, or the classic drawing of the fallback Image. The
+        // frame above is the Workbench's and the backdrop it covers is
+        // painted already.
+        Icon::DrawOptions options;
+        options.frameless = true;
+        options.erase = false;
+        icon_->draw_icon_state(drawer.rp, icon.object, nullptr, left, top,
+                               selected ? 1u : 0u, options);
     }
     if (find_icon(icon_id) != &icon || find_window(window_id) != &drawer) {
         return;
