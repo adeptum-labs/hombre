@@ -777,6 +777,18 @@ void endless_loop_runs_out_of_budget() {
     CHECK_EQ(r.go(kCode, 0), ExitReason::Budget);
 }
 
+// Each block the processor enters counts, so that a hardware hook can tell
+// how much code ran between two of its calls.
+void blocks_entered_counts_each_block() {
+    Rig r;
+    r.code(kCode, {0x60FE});  // BRA.S *
+    const u64 before = g_jit.blocks_entered();
+    CHECK_EQ(r.go(kCode, 100), ExitReason::Budget);
+    CHECK_EQ(g_jit.blocks_entered() - before, 100u);
+    CHECK_EQ(r.go(kCode, 7), ExitReason::Budget);
+    CHECK_EQ(g_jit.blocks_entered() - before, 107u);
+}
+
 int g_native_calls = 0;
 
 void native_seven(void* ctx, Machine& m) {
@@ -6136,6 +6148,7 @@ void translator_tests() {
     hardware_takes_the_accesses_of_its_range();
     bus_and_address_errors();
     endless_loop_runs_out_of_budget();
+    blocks_entered_counts_each_block();
     natives_are_called_by_their_aline_opcode();
     a_native_can_go_on_elsewhere();
     flush_drops_translations();

@@ -538,18 +538,20 @@ bool CopperLine::operator==(const CopperLine& other) const {
     return true;
 }
 
-u64 BeamPoll::read(u64 now_us, u64 clock, bool waiting, u64 back) {
+u64 BeamPoll::read(u64 now_us, u64 clock, u64 blocks, bool waiting, u64 back) {
     const bool soon = reads_ != 0 && now_us - last_us_ <= kPollUs;
+    const bool lost = reads_ != 0 && blocks - last_blocks_ <= kLostBlocks;
     u64 at = clock;
-    if (waiting && !soon) {
+    if (waiting && !soon && lost) {
         const u64 next = (last_at_ / kLineClocks + 1) * kLineClocks;
         if (clock > next && clock - next <= back) {
             at = next;
         }
     }
-    reads_ = soon || waiting ? reads_ + 1 : 1;
+    reads_ = soon || (waiting && lost) ? reads_ + 1 : 1;
     last_us_ = now_us;
     last_at_ = at;
+    last_blocks_ = blocks;
     return at;
 }
 

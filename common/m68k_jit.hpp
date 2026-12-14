@@ -569,6 +569,12 @@ public:
     u64 block_budget() const { return budget_left_; }
     void set_block_budget(u64 blocks) { budget_left_ = blocks; }
 
+    // The blocks the calling processor has entered so far, the one it runs
+    // included: the difference between two calls from a hardware hook tells
+    // how much of the program's code ran between two of its accesses. Needs
+    // no lock, as only that processor counts them.
+    u64 blocks_entered() { return own_core().entered; }
+
     RunState save_run_state() const {
         return RunState{budget_left_, run_depth_, native_, stop_, native_frame_,
                         in_block_native_, open_};
@@ -681,6 +687,7 @@ private:
         // The two bytes end_chain_at_permit named for the next chain, or null.
         const u8* permit;
         u64 published;     // the count of blocks it last serialized for
+        u64 entered;       // the blocks it has entered, ever
         u32 continue_pc;
         // Set by continue_at until the opcode that called the native goes on
         // at continue_pc.

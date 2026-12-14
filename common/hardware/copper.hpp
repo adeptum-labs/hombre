@@ -246,7 +246,9 @@ private:
 // its last read saw the beam (CopperBeam::cap_at), and a read after such a
 // pause sees the beam no further on than the start of the line after the
 // last read; the beam the processors read lags by the rest
-// (AmigaHardware::beam_lag_us).
+// (AmigaHardware::beam_lag_us). A pause in which the handler's own code ran
+// on, to start a blit or wait for one, say, is time it took, and the read
+// after sees the beam as it is.
 class BeamPoll {
 public:
     // The reads in a row, each this soon after the one before, that make a
@@ -254,14 +256,20 @@ public:
     // reads it as it is.
     static constexpr u32 kPollReads = 4;
     static constexpr u64 kPollUs = 32;
+    // The most blocks of code its processor may enter between two reads
+    // for the time between them to count as taken away from the handler: a
+    // poll runs a block or two for each read, work far more.
+    static constexpr u64 kLostBlocks = 4;
 
     // A handler begins: what was read before does not count.
     void begin() { *this = BeamPoll{}; }
     // The handler's read of the beam began at now_us, with the beam at
-    // clock, as beam_clock counts it; waiting says whether the copper waits
-    // where the last read saw the beam, and back how far behind clock the
-    // read may see the beam at most. Gives where the read sees the beam.
-    u64 read(u64 now_us, u64 clock, bool waiting, u64 back);
+    // clock, as beam_clock counts it, and blocks the blocks its processor
+    // has entered so far (m68k::Jit::blocks_entered); waiting says whether
+    // the copper waits where the last read saw the beam, and back how far
+    // behind clock the read may see the beam at most. Gives where the read
+    // sees the beam.
+    u64 read(u64 now_us, u64 clock, u64 blocks, bool waiting, u64 back);
     // Whether the handler polls: the copper is to wait for its next read
     // where this one saw the beam.
     bool polls() const { return reads_ >= kPollReads; }
@@ -269,6 +277,7 @@ public:
 private:
     u64 last_us_ = 0;
     u64 last_at_ = 0;
+    u64 last_blocks_ = 0;
     u32 reads_ = 0;
 };
 

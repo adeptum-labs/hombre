@@ -3692,6 +3692,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
     do {
         serialize_for_new_code(core);
         ++count;
+        ++core.entered;
         --left;
         const u32 entered = chain.cpu.pc;
         aline = enter(&chain.cpu, base, size, code);

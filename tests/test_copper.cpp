@@ -1531,6 +1531,8 @@ void a_poll_that_loses_its_processor_still_splits_at_its_line() {
     };
     CopperBeam beam;
     BeamPoll poll;
+    // The blocks the handler's processor has entered: one for each read.
+    u64 blocks = 0;
 
     // The handler of the request at line 0x80 polls every microsecond, a
     // few clocks at a time, until its processor goes for 800 microseconds.
@@ -1544,7 +1546,8 @@ void a_poll_that_loses_its_processor_still_splits_at_its_line() {
     poll.begin();
     u64 us = 1000;
     for (u32 hpos = 0xD0; hpos < 0xE0; hpos += 4, ++us) {
-        CHECK_EQ(poll.read(us, at(1, 0x80, hpos), beam.capped(), ~0ull), at(1, 0x80, hpos));
+        CHECK_EQ(poll.read(us, at(1, 0x80, hpos), ++blocks, beam.capped(), ~0ull),
+                 at(1, 0x80, hpos));
         if (poll.polls()) {
             beam.cap_at(at(1, 0x80, hpos));
         }
@@ -1556,7 +1559,7 @@ void a_poll_that_loses_its_processor_still_splits_at_its_line() {
     beam.run_to_line(0x8C);
     CHECK_EQ(beam.lines_done(), 0x80u);
     // The read after sees line 0x81 begin, and the handler splits there.
-    const u64 seen = poll.read(us + 800, at(1, 0x8C, 0x28), beam.capped(), ~0ull);
+    const u64 seen = poll.read(us + 800, at(1, 0x8C, 0x28), ++blocks, beam.capped(), ~0ull);
     CHECK_EQ(seen, at(1, 0x81, 0));
     beam.cap_at(seen);
     beam.run_to_line(0x81);
@@ -1573,20 +1576,21 @@ void a_poll_that_loses_its_processor_still_splits_at_its_line() {
     // one the beam is too far on for, sees the beam as it is.
     poll.begin();
     for (u32 n = 0; n < 8; ++n) {
-        CHECK_EQ(poll.read(2000 + n * 100, at(2, 0x40 + n * 2, 0), false, ~0ull),
+        CHECK_EQ(poll.read(2000 + n * 100, at(2, 0x40 + n * 2, 0), ++blocks, false, ~0ull),
                  at(2, 0x40 + n * 2, 0));
     }
     CHECK(!poll.polls());
     poll.begin();
     for (u32 n = 0; n < 4; ++n) {
-        (void)poll.read(3000 + n, at(2, 0x60, n * 4), false, ~0ull);
+        (void)poll.read(3000 + n, at(2, 0x60, n * 4), ++blocks, false, ~0ull);
     }
     CHECK(poll.polls());
-    CHECK_EQ(poll.read(3500, at(2, 0x68, 0), false, ~0ull), at(2, 0x68, 0));
-    CHECK_EQ(poll.read(3501, at(2, 0x68, 4), true, ~0ull), at(2, 0x68, 4));
-    CHECK_EQ(poll.read(4000, at(2, 0x70, 0), true, kBeamLineClocks), at(2, 0x70, 0));
-    CHECK_EQ(poll.read(4500, at(2, 0x70, 0x40), true, 0x40), at(2, 0x70, 0x40));
-    CHECK_EQ(poll.read(5000, at(2, 0x78, 0), true, 8 * kBeamLineClocks), at(2, 0x71, 0));
+    CHECK_EQ(poll.read(3500, at(2, 0x68, 0), ++blocks, false, ~0ull), at(2, 0x68, 0));
+    CHECK_EQ(poll.read(3501, at(2, 0x68, 4), ++blocks, true, ~0ull), at(2, 0x68, 4));
+    CHECK_EQ(poll.read(4000, at(2, 0x70, 0), ++blocks, true, kBeamLineClocks), at(2, 0x70, 0));
+    CHECK_EQ(poll.read(4500, at(2, 0x70, 0x40), ++blocks, true, 0x40), at(2, 0x70, 0x40));
+    CHECK_EQ(poll.read(5000, at(2, 0x78, 0), ++blocks, true, 8 * kBeamLineClocks),
+             at(2, 0x71, 0));
 
     // Capped at line 0x50 while the beam goes past the middle of the
     // frame: both requests after the cap still come.
@@ -1617,6 +1621,48 @@ void a_poll_that_loses_its_processor_still_splits_at_its_line() {
     beam.cap_at(beam_clock(kPalTiming, 3, 0x50, 0));
     beam.finish();
     CHECK_EQ(beam.lines_done(), 313u);
+}
+
+// A handler that polls the beam and then works between two reads, to start
+// a blit and wait for it, say, took that time itself: the read after the
+// work sees the beam as it is, and the handler polls again only once it
+// reads in quick succession again. After a pause in which at most a few
+// blocks of its code ran, the read still sees the line after the last.
+void a_handler_that_works_between_its_reads_sees_the_beam_as_it_is() {
+    const auto at = [](u32 line, u32 hpos) { return beam_clock(kPalTiming, 1, line, hpos); };
+    BeamPoll poll;
+    poll.begin();
+    u64 blocks = 0;
+    u64 us = 1000;
+    const auto poll_at = [&](u32 line, u32 from) {
+        for (u32 n = 0; n < BeamPoll::kPollReads; ++n, ++us) {
+            CHECK_EQ(poll.read(us, at(line, from + n * 4), ++blocks, poll.polls(), ~0ull),
+                     at(line, from + n * 4));
+        }
+        CHECK(poll.polls());
+    };
+    poll_at(0x80, 0x10);
+    // 300 microseconds of work, some five lines.
+    us += 300;
+    blocks += 2000;
+    CHECK_EQ(poll.read(us, at(0x85, 0x20), blocks, true, ~0ull), at(0x85, 0x20));
+    CHECK(!poll.polls());
+    // A wait of 40 lines with as much work between the reads takes them.
+    for (u32 line = 0x8A; line <= 0xAD; line += 5) {
+        us += 300;
+        blocks += 2000;
+        CHECK_EQ(poll.read(us, at(line, 0x20), blocks, poll.polls(), ~0ull), at(line, 0x20));
+    }
+    // Just past the most blocks a lost processor runs counts as work too.
+    poll_at(0xB0, 0x10);
+    us += 500;
+    blocks += BeamPoll::kLostBlocks + 1;
+    CHECK_EQ(poll.read(us, at(0xB8, 0x30), blocks, true, ~0ull), at(0xB8, 0x30));
+    poll_at(0xC0, 0x10);
+    us += 500;
+    blocks += BeamPoll::kLostBlocks;
+    CHECK_EQ(poll.read(us, at(0xC8, 0x30), blocks, true, ~0ull), at(0xC1, 0));
+    CHECK(poll.polls());
 }
 
 // A processor's write to a register the DMA moves on brings the beam up to
@@ -1696,6 +1742,7 @@ int main() {
     a_served_request_holds_the_copper_until_released();
     a_hold_stays_with_its_frame_and_its_handlers();
     a_poll_that_loses_its_processor_still_splits_at_its_line();
+    a_handler_that_works_between_its_reads_sees_the_beam_as_it_is();
     copper_blits_run_within_the_words_allowed();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();
