@@ -371,17 +371,28 @@ u16 Exec::servable_lines() {
     return lines;
 }
 
+bool Exec::interrupts_held_off() const {
+    return base_ != 0 && nest_count(IDNestCnt) >= 0 &&
+           !__atomic_load_n(&servers_running_, __ATOMIC_RELAXED);
+}
+
 u16 Exec::served_vector_lines() const {
     const u16 held = vector_lines();
-    if (held == 0 || m_ == nullptr) {
+    if (held == 0 || m_ == nullptr || interrupts_held_off()) {
         return 0;
     }
+    // As servable_lines: a line stays stuck until INTENA or INTREQ is
+    // written.
+    const u16 stuck = chip_lines_.writes != nullptr &&
+                              chip_lines_.writes(chip_lines_.ctx) == stuck_writes_
+                          ? stuck_lines_
+                          : 0;
     const u32 table = ExecOps::vector_table(*m_);
     u16 lines = 0;
     for (u32 line = 0; line < kIntVectors; ++line) {
         const u16 bit = static_cast<u16>(1u << line);
         u32 handler = 0;
-        if ((held & bit) != 0 &&
+        if ((held & bit) != 0 && (stuck & bit) == 0 &&
             m_->mem.read32(table + kAutovectors + kLineLevels[line] * 4, handler) &&
             handler >= kSystemHandler && handler < kSystemHandlersEnd) {
             lines = static_cast<u16>(lines | bit);
@@ -390,8 +401,8 @@ u16 Exec::served_vector_lines() const {
     return lines;
 }
 
-bool Exec::has_vertb_servers() const {
-    if (server_lists_ == 0 || m_ == nullptr) {
+bool Exec::calls_vertb_servers() const {
+    if (server_lists_ == 0 || m_ == nullptr || interrupts_held_off()) {
         return false;
     }
     u32 index = 0;

@@ -1124,11 +1124,14 @@ public:
     }
     // The lines of vector_lines whose level's autovector is the system's:
     // those whose handlers the interrupt task calls once they ask, as soon
-    // as the code that runs lets it. Without the lock.
+    // as the code that runs lets it. None while a task holds the
+    // interrupts off with Disable, nor a line whose handler left its
+    // request, until INTENA or INTREQ is written. Without the lock.
     u16 served_vector_lines() const;  // helper: reads exec's state
-    // Whether the vertical blank's server chain holds a server, which the
-    // vertical blank task calls each frame. Without the lock.
-    bool has_vertb_servers() const;  // helper: reads exec's state
+    // Whether exec calls the vertical blank's servers this frame: its chain
+    // holds a server and no task holds the interrupts off with Disable.
+    // Without the lock.
+    bool calls_vertb_servers() const;  // helper: reads exec's state
     // Takes the Interrupts SetIntVector put in IntVects for task off, for a
     // program that ended with its handlers in place: an entry that held one
     // gets the Interrupt it had before back, or the system's.
@@ -1974,6 +1977,10 @@ private:
     void update_vector_lines();
     // Tells chip_lines_.serving of lines, as ChipLines says.
     void tell_serving(u16 lines);
+    // Whether a task holds the interrupts off with Disable, which keeps
+    // exec from calling handlers until Enable; exec's own call of them,
+    // which counts as one, does not.
+    bool interrupts_held_off() const;
     // When a held line next asks: 0 for now, ~0 for not by time.
     u64 vectors_due_us();
     // Calls the handlers of the held lines that ask, highest level first.

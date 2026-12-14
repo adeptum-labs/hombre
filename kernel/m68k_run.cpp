@@ -4465,7 +4465,7 @@ void run_copper(const VideoNow& now) {
                           timing_of(now.standard), *copper_next, now.frames);
         copper_beam_frame = now.frames;
         copper_beam_standard = now.standard;
-        if (now.frames > vertb_served_frame && exec.has_vertb_servers()) {
+        if (now.frames > vertb_served_frame && exec.calls_vertb_servers()) {
             copper_beam.hold(CustomChips::kVerticalBlank);
         }
     }

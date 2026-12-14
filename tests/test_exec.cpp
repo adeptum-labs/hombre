@@ -9997,15 +9997,36 @@ void serving_brackets_the_handlers_exec_calls() {
     r.put32(0x6C, system_level3);
     CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
 
+    // Nor are any while a task holds the interrupts off with Disable.
+    r.put8(r.base() + IDNestCnt, 0);
+    CHECK_EQ(g_exec.served_vector_lines(), 0u);
+    r.put8(r.base() + IDNestCnt, 0xFF);
+    CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
+
     // ADDQ.L #1,(A1) ; MOVEQ #0,D0 ; RTS
     r.code(kCountCode, {0x5291, 0x7000, 0x4E75});
+    // A line whose handler left its request is not served until INTENA or
+    // INTREQ is written.
+    r.put32(v.entry + 4, kCountCode);
+    r.put16(VectorRig::kIntreq, 0x0040);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 2u);
+    CHECK_EQ(g_exec.served_vector_lines(), 0u);
+    r.put32(VectorRig::kWrites, 1);
+    CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
+    r.put32(v.entry + 4, VectorRig::kClears);
+    r.put16(VectorRig::kIntreq, 0);
+    r.put32(kCount, 1);
     put_interrupt(r, kServer, kCount, kCountCode);
     g_served.count = 0;
-    CHECK(!g_exec.has_vertb_servers());
+    CHECK(!g_exec.calls_vertb_servers());
     r.cpu().d[0] = 5;
     r.cpu().a[1] = kServer;
     CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
-    CHECK(g_exec.has_vertb_servers());
+    CHECK(g_exec.calls_vertb_servers());
+    r.put8(r.base() + IDNestCnt, 0);
+    CHECK(!g_exec.calls_vertb_servers());
+    r.put8(r.base() + IDNestCnt, 0xFF);
     g_exec.call_vertb_servers();
     CHECK_EQ(r.get32(kCount), 2u);
     CHECK_EQ(g_served.count, 2u);
@@ -10016,7 +10037,7 @@ void serving_brackets_the_handlers_exec_calls() {
     r.cpu().d[0] = 5;
     r.cpu().a[1] = kServer;
     CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
-    CHECK(!g_exec.has_vertb_servers());
+    CHECK(!g_exec.calls_vertb_servers());
     g_exec.give_back_vectors_of(kTask);
     CHECK_EQ(g_exec.served_vector_lines(), 0u);
     g_exec.set_this_task(0);
