@@ -46,6 +46,7 @@
 #include "warm_boot.hpp"
 
 #include "../common/amiga_fs.hpp"
+#include "../common/amiga_fs_write.hpp"
 #include "../common/boot_disk_kind.hpp"
 #include "../common/devlink/wire.hpp"
 #include "../common/disk_browser.hpp"
@@ -935,7 +936,7 @@ struct ImageOrigin {
     const char* why = nullptr;    // why it stays write-protected, when known up front
     // Partition
     u32 hard = 0;
-    DirEntry file{};
+    AdfFileStamp file{};          // as it was when the reading began
     // Fat: the file, found by the reader on a stick's mount or on the boot
     // volume
     Fat32Reader* reader = nullptr;
@@ -986,6 +987,13 @@ const char* save_to_partition(ImageSave& save, u32 n, const Image& image,
     }
     if (!volume.ffs) {
         return "OFS partition";
+    }
+    char partition[kDiskPartitionBytes];
+    char rest[kDiskPathBytes];
+    disk_browser_split(origin.path, partition, rest);
+    AdfFileStamp now{};
+    if (adf_file_stamp(volume, rest, now) != FsError::Ok || !(now == origin.file)) {
+        return "file changed while read";
     }
     if (origin.file.size != image.bytes) {
         return "file size";
@@ -2077,6 +2085,7 @@ struct InsertJob {
     Fat32Reader* reader = nullptr;   // fat: of fat_file
     Fat32File fat_file{};
     DirEntry file{};
+    AdfFileStamp stamp{};
     u32 hard = 0;                 // the partition `file` is on
     u32 size = 0;
     u32 offset = 0;
@@ -2290,6 +2299,7 @@ void start_insert(const MonitorRequest& request) {
     const BootFile* boot_file = nullptr;
     DirEntry file{};
     Fat32File fat_file{};
+    AdfFileStamp stamp{};
     u32 hard = 0;
     u32 size = 0;
     bool from_volume = false;
@@ -2330,7 +2340,10 @@ void start_insert(const MonitorRequest& request) {
             publish_status("insert: no such partition", false);
             return;
         }
-        const FsError error = adf_find(*volume, rest, file);
+        FsError error = adf_find(*volume, rest, file);
+        if (error == FsError::Ok && !file.is_dir) {
+            error = adf_file_stamp(*volume, rest, stamp);
+        }
         if (error != FsError::Ok) {
             publish_error("insert", error);
             return;
@@ -2364,6 +2377,7 @@ void start_insert(const MonitorRequest& request) {
     insert.reader = from_volume ? &boot_reader : &insert_reader;
     insert.fat_file = fat_file;
     insert.file = file;
+    insert.stamp = stamp;
     insert.hard = hard;
     copy_text(insert.path, sizeof insert.path, request.path);
     insert.saves = drive_slot(request.drive).image.saves();
@@ -2508,7 +2522,7 @@ void finish_insert(Dos* dos) {
     if (insert.source != nullptr) {
         origin.kind = SaveKind::Partition;
         origin.hard = insert.hard;
-        origin.file = insert.file;
+        origin.file = insert.stamp;
         copy_text(path, sizeof path, insert.path);
         origin.path = path;
     } else if (insert.reader == &boot_reader) {

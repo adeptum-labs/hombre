@@ -1167,6 +1167,30 @@ void file_blocks_in_file_order() {
              FsError::UnsupportedFs);
 }
 
+// A file read a block at a time is checked against what it was when the
+// reading began: a deleted file's header still reads as a file.
+void a_stamp_tells_a_changed_file() {
+    Disk disk(1, 4000);
+    const DirEntry file = create_file(disk.v, disk.v.root_block, "x.adf");
+    write_all(disk.v, file.header_block, 0, pattern(kBlock, 1));
+    AdfFileStamp then{};
+    CHECK_EQ(adf_file_stamp(disk.v, "x.adf", then), FsError::Ok);
+    AdfFileStamp now{};
+    CHECK_EQ(adf_file_stamp(disk.v, "x.adf", now), FsError::Ok);
+    CHECK(now == then);
+
+    u32 written = 0;
+    const std::vector<u8> data = pattern(kBlock, 2);
+    const AmigaDate later{kToday.days, kToday.minutes, kToday.ticks + 1};
+    CHECK_EQ(adf_write(disk.v, file.header_block, 0, data.data(), kBlock, later, written),
+             FsError::Ok);
+    CHECK_EQ(adf_file_stamp(disk.v, "x.adf", now), FsError::Ok);
+    CHECK(!(now == then));
+
+    CHECK_EQ(adf_delete(disk.v, file.header_block, later), FsError::Ok);
+    CHECK_EQ(adf_file_stamp(disk.v, "x.adf", now), FsError::NotFound);
+}
+
 }
 
 int main() {
@@ -1191,5 +1215,6 @@ int main() {
     error_names_are_distinct();
     random_operations();
     file_blocks_in_file_order();
+    a_stamp_tells_a_changed_file();
     return check::finish("test_amiga_fs_write");
 }

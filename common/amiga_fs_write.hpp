@@ -1083,6 +1083,38 @@ inline FsError adf_set_comment(const AdfVolume& v, u32 block, const char* commen
     });
 }
 
+// What tells the file a path names from one deleted or written since: for
+// one that reads a file's blocks over a while, during which programs go on.
+struct AdfFileStamp {
+    u32 header_block;
+    u32 size;
+    AmigaDate date;
+
+    bool operator==(const AdfFileStamp& other) const {
+        return header_block == other.header_block && size == other.size &&
+               date.days == other.date.days && date.minutes == other.date.minutes &&
+               date.ticks == other.date.ticks;
+    }
+};
+
+inline FsError adf_file_stamp(const AdfVolume& v, const char* path, AdfFileStamp& out) {
+    using namespace amiga_fs_write_detail;
+    DirEntry file{};
+    FsError error = adf_find(v, path, file);
+    if (error != FsError::Ok) {
+        return error;
+    }
+    u8 buf[block_bytes];
+    const u8* header = load_header(v, file.header_block, buf, error);
+    if (header == nullptr) {
+        return error;
+    }
+    out = AdfFileStamp{file.header_block, file.size,
+                       AmigaDate{long_at(header, l_date), long_at(header, l_date + 1),
+                                 long_at(header, l_date + 2)}};
+    return FsError::Ok;
+}
+
 // Sets the date of a file or directory, or the root's alteration date.
 inline FsError adf_set_date(const AdfVolume& v, u32 block, const AmigaDate& date,
                             const AmigaDate& now) {
