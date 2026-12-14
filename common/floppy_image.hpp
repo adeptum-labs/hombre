@@ -56,6 +56,8 @@ public:
         failed_ = false;
     }
     void detach() { attach(nullptr, 0, ImageStore{}); }
+    // Takes the store away, when what it saves to is no longer this image's.
+    void stop_saving() { store_ = ImageStore{}; }
 
     bool holds() const { return data_ != nullptr; }
     bool writable() const { return holds() && store_.write != nullptr && !failed_; }

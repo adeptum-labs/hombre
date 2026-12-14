@@ -27,6 +27,7 @@
 //   adftool info <image>                volume name, file system, bootblock checksum
 //   adftool ls <image> [path]           list a directory, one entry per line
 //   adftool cat <image> <path>          write a file to standard output
+//   adftool format <out.adf> OFS|FFS <name>   an empty DD floppy
 //
 // An image is a DMS archive, a raw .adf, or a hard disk image, whose first
 // Amiga partition is the volume read (an RDB disk, a bare DOS volume, or an
@@ -35,6 +36,7 @@
 // after the name of a directory.
 
 #include "amiga_fs.hpp"
+#include "amiga_fs_write.hpp"
 #include "dms.hpp"
 #include "pc_partitions.hpp"
 
@@ -282,7 +284,35 @@ void usage() {
                  "usage: adftool unpack <in.dms> <out.adf>\n"
                  "       adftool info <image>\n"
                  "       adftool ls <image> [path]\n"
-                 "       adftool cat <image> <path>\n");
+                 "       adftool cat <image> <path>\n"
+                 "       adftool format <out.adf> OFS|FFS <name>\n");
+}
+
+bool write_block(void* ctx, u32 block, const u8* data) {
+    std::vector<u8>& image = *static_cast<std::vector<u8>*>(ctx);
+    if ((u64{block} + 1) * 512 > image.size()) {
+        return false;
+    }
+    std::memcpy(image.data() + u64{block} * 512, data, 512);
+    return true;
+}
+
+int format(const char* path, const char* system, const char* name) {
+    const bool ffs = std::strcmp(system, "FFS") == 0;
+    if (!ffs && std::strcmp(system, "OFS") != 0) {
+        std::fprintf(stderr, "%s: neither OFS nor FFS\n", system);
+        return 2;
+    }
+    constexpr u32 kBlocks = 1760;
+    std::vector<u8> image(u64{kBlocks} * 512);
+    const BlockSource source{&image, nullptr, write_block};
+    const FsError error =
+        adf_format(source, 0, kBlocks, 2, ffs ? 1 : 0, name, AmigaDate{0, 0, 0});
+    if (error != FsError::Ok) {
+        std::fprintf(stderr, "%s: %s\n", path, fs_error_name(error));
+        return 1;
+    }
+    return write_file(path, image.data(), image.size()) ? 0 : 1;
 }
 
 }
@@ -299,6 +329,9 @@ int main(int argc, char** argv) {
     }
     if (argc == 4 && std::strcmp(argv[1], "cat") == 0) {
         return cat(argv[2], argv[3]);
+    }
+    if (argc == 5 && std::strcmp(argv[1], "format") == 0) {
+        return format(argv[2], argv[3], argv[4]);
     }
     usage();
     return 2;

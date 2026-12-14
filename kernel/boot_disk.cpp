@@ -640,19 +640,112 @@ constinit DiskUnits floppy_units{};
 // The boot waits at the sad disk for a disk in DF0: to boot.
 constinit bool sad_disk_waiting = false;
 
+// --- floppy media ------------------------------------------------------------
+//
+// The host can put another disk in a floppy drive under a running system. A
+// drive's medium is told by a few of its sectors: the start, where a DMS
+// archive has its header, an ADZ its gzip header and an ADF its boot block,
+// the root block of an ADF, where its name and dates are, and the last
+// sectors, where an ADZ's gzip trailer tells one archive from another.
+
+struct FloppyWatch {
+    bool active;
+    u64 signature;
+};
+
+constinit FloppyWatch floppy_watches[kFloppyDrives]{};
+PhysAllocator* watch_pages = nullptr;
+u64 watch_scratch = 0;  // a page the signature reads go to
+u64 write_bounce = 0;   // the page a device save goes out from
+u64 watch_next_us = 0;
+constexpr u64 media_poll_us = 1000000;
+constexpr u64 media_signature_sectors[] = {0, 1, 2, 880, 881};
+
+// A hash of a medium's signature sectors and its size, read with `add`,
+// which hashes one sector in and says whether it could.
+template <typename Add>
+bool signature_of(u64 sectors, Add add, u64& out) {
+    u64 hash = 0xCBF29CE484222325ull ^ sectors;
+    for (const u64 sector : media_signature_sectors) {
+        if (sector < sectors && !add(sector, hash)) {
+            return false;
+        }
+    }
+    // An ADZ has nothing at sectors 880 and 881 when its stream ends before
+    // them. Its gzip trailer, whose checksum tells two archives apart, lies
+    // within the last two sectors: the padding before a sector boundary is
+    // at most 511 bytes.
+    for (u64 back = 1; back <= 2 && back <= sectors; ++back) {
+        if (!add(sectors - back, hash)) {
+            return false;
+        }
+    }
+    out = hash;
+    return true;
+}
+
+void hash_bytes(const u8* data, u64& hash) {
+    for (u32 i = 0; i < kVirtioBlkSectorSize; ++i) {
+        hash = (hash ^ data[i]) * 0x100000001B3ull;
+    }
+}
+
+// The signature of the drive's medium. False when a read fails.
+bool floppy_signature(VirtioBlk& device, u64& out) {
+    return signature_of(
+        device.sector_count(),
+        [&](u64 sector, u64& hash) {
+            if (!device.read(sector, 1, watch_scratch)) {
+                return false;
+            }
+            hash_bytes(watch_pages->to_ptr(watch_scratch), hash);
+            return true;
+        },
+        out);
+}
+
+// The pages the signature reads go to and the saves go out from, allocated
+// once for the boot and the polls after it.
+bool floppy_scratch_start(PhysAllocator& phys_pages) {
+    watch_pages = &phys_pages;
+    if (watch_scratch == 0) {
+        watch_scratch = phys_pages.alloc_pages(1);
+        write_bounce = phys_pages.alloc_pages(1);
+    }
+    return watch_scratch != 0;
+}
+
+enum class SaveKind : u8 { None, Device };
+
+// Where a drive's image is saved.
+struct ImageSave {
+    SaveKind kind;
+    u32 drive;                    // the drive it serves, for the model and the watch
+    char where[kDiskPathBytes];   // "its drive"
+};
+static_assert(__is_trivially_copyable(ImageSave));
+
 // The drive's FloppyImage, which dos's volume and trackdisk's unit read and
-// write. The next image is made ready in the spare, so that a change dos
-// refuses leaves the drive's slot as it was.
+// write, and where it is saved. The next image is made ready in the spare,
+// so that a change dos refuses leaves the drive's slot as it was.
 struct Slot {
     FloppyImage image;
+    ImageSave save;
 };
 
 constinit Slot slots[kFloppyDrives + 1]{};
 constinit u8 slot_of[kFloppyDrives]{0, 1, 2, 3};
 constinit u8 spare_slot = kFloppyDrives;
+constinit bool failure_seen[kFloppyDrives]{};
 
 Slot& drive_slot(u32 n) {
     return slots[slot_of[n]];
+}
+
+// Not by assignment from a temporary, which would take stack for one.
+void clear_slot(Slot& slot) {
+    slot.image.detach();
+    __builtin_memset(&slot.save, 0, sizeof slot.save);
 }
 
 void set_floppy_unit(u32 n) {
@@ -698,34 +791,114 @@ void forget_image(PhysAllocator& phys_pages, u32 n) {
     drive_images[n] = Image{};
     __atomic_store_n(&image_sources[n], kSourceDevice, __ATOMIC_RELEASE);
     ++image_changes[n];
-    drive_slot(n).image.detach();
+    clear_slot(drive_slot(n));
     set_floppy_unit(n);
     free_image(phys_pages, old);
 }
 
-// Where an image came from: image_sources' value for it.
+// A device save leaves the drive holding what memory does: the signature is
+// taken from memory, so the next poll sees no new disk.
+void refresh_watch(u32 n) {
+    FloppyWatch& watch = floppy_watches[n];
+    const FloppyImage& image = drive_slot(n).image;
+    if (!watch.active || !image.holds()) {
+        return;
+    }
+    signature_of(
+        image.sectors(),
+        [&](u64 sector, u64& hash) {
+            hash_bytes(image.data() + sector * kVirtioBlkSectorSize, hash);
+            return true;
+        },
+        watch.signature);
+}
+
+ImageSave& save_of(void* ctx) { return *static_cast<ImageSave*>(ctx); }
+
+bool save_write(void* ctx, u32 sector, const u8* data) {
+    const ImageSave& s = save_of(ctx);
+    __builtin_memcpy(watch_pages->to_ptr(write_bounce), data, kVirtioBlkSectorSize);
+    return drive_devices[s.drive].write(sector, 1, write_bounce);
+}
+
+bool save_flush(void* ctx) {
+    const ImageSave& s = save_of(ctx);
+    if (!drive_devices[s.drive].flush()) {
+        return false;
+    }
+    refresh_watch(s.drive);
+    return true;
+}
+
+void save_written(void* ctx, u32) {
+    floppy_model_written(save_of(ctx).drive);
+}
+
+ImageStore store_of(ImageSave& save) {
+    return ImageStore{&save, &save_write, &save_flush, &save_written};
+}
+
+// Where an image came from.
 struct ImageOrigin {
-    i32 source = kSourceDevice;
+    i32 source = kSourceDevice;   // image_sources' value for it
+    SaveKind kind = SaveKind::None;
+    const char* why = nullptr;    // why it stays write-protected, when known up front
 };
 
-void log_save(u32 n, const char* why) {
+// Fills save for the image in drive n and returns nullptr, or says why the
+// image cannot be saved.
+const char* make_save(ImageSave& save, u32 n, const Image& image, const ImageOrigin& origin) {
+    if (image.bytes != 901120 && image.bytes != 1802240) {
+        return "not a plain ADF";
+    }
+    if (origin.kind == SaveKind::None) {
+        return "nowhere to save it";
+    }
+    VirtioBlk& device = drive_devices[n];
+    if (device.read_only()) {
+        return "read-only drive";
+    }
+    if (device.sector_count() != image.bytes / kVirtioBlkSectorSize || write_bounce == 0) {
+        return "image is not the whole drive";
+    }
+    save.kind = SaveKind::Device;
+    copy_text(save.where, sizeof save.where, "its drive");
+    return nullptr;
+}
+
+void log_save(u32 n, const ImageSave& save, const char* why) {
     serial::write("disk: DF");
     serial::write_dec(n);
-    serial::write(": write-protected: ");
-    serial::write(why);
+    if (why == nullptr) {
+        char where[kDiskPathBytes];
+        sanitize_text(where, sizeof where, save.where, sizeof save.where);
+        serial::write(": saved to ");
+        serial::write(where);
+    } else {
+        serial::write(": write-protected: ");
+        serial::write(why);
+    }
     serial::write("\n");
 }
 
-// Makes the spare slot ready to hold the image in drive n, and logs whether
-// writes to it are saved.
-void prepare_slot(u32 n, const Image& image, bool packed) {
-    slots[spare_slot].image.attach(image.data, static_cast<u32>(image.bytes), ImageStore{});
-    log_save(n, packed ? "packed image" : "nowhere to save it");
+// Makes the spare slot ready to hold the image in drive n: attached, and
+// saved where origin allows. Logs which.
+void prepare_slot(u32 n, const Image& image, bool packed, const ImageOrigin& origin) {
+    Slot& slot = slots[spare_slot];
+    clear_slot(slot);
+    slot.save.drive = n;
+    const char* why = packed ? "packed image" : origin.why;
+    if (why == nullptr) {
+        why = make_save(slot.save, n, image, origin);
+    }
+    slot.image.attach(image.data, static_cast<u32>(image.bytes),
+                      why == nullptr ? store_of(slot.save) : ImageStore{});
+    log_save(n, slot.save, why);
 }
 
 // The spare goes unused: the drive keeps its slot.
 void drop_slot() {
-    slots[spare_slot].image.detach();
+    clear_slot(slots[spare_slot]);
 }
 
 // The spare becomes drive n's slot and the old one the spare; the image is
@@ -735,14 +908,36 @@ void commit_slot(PhysAllocator& phys_pages, u32 n, const Image& image, i32 sourc
     const u8 fresh = spare_slot;
     spare_slot = slot_of[n];
     slot_of[n] = fresh;
+    failure_seen[n] = false;
     remember_image(n, image, source);
 }
 
+// The origin of what a drive's own device holds.
+constexpr ImageOrigin own_device{kSourceDevice, SaveKind::Device};
+
 // Holds the image in drive n where no dos takes part.
 void hold_image(PhysAllocator& phys_pages, u32 n, const Image& image, bool packed,
-                const ImageOrigin& origin = {}) {
-    prepare_slot(n, image, packed);
+                const ImageOrigin& origin = own_device) {
+    prepare_slot(n, image, packed, origin);
     commit_slot(phys_pages, n, image, origin.source);
+}
+
+// A drive whose save failed reads as write-protected from then on: to
+// trackdisk at once, to dos here.
+void save_floppies(Dos* dos) {
+    for (u32 n = 0; n < kFloppyDrives; ++n) {
+        if (!drive_slot(n).image.failed() || failure_seen[n]) {
+            continue;
+        }
+        failure_seen[n] = true;
+        serial::write("disk: DF");
+        serial::write_dec(n);
+        serial::write(": saving failed, now write-protected\n");
+        set_floppy_unit(n);
+        if (dos != nullptr) {
+            dos->protect_disk(n);
+        }
+    }
 }
 
 // The volume mounted from the image memory of a slot, read and written
@@ -780,72 +975,6 @@ bool dos_replaces(Dos* dos, u32 n, const AdfVolume* volume, bool not_dos = false
     return dos == nullptr || dos->replace_disk(n, volume, not_dos);
 }
 
-// --- floppy media ------------------------------------------------------------
-//
-// The host can put another disk in a floppy drive under a running system. A
-// drive's medium is told by a few of its sectors: the start, where a DMS
-// archive has its header, an ADZ its gzip header and an ADF its boot block,
-// the root block of an ADF, where its name and dates are, and the last
-// sectors, where an ADZ's gzip trailer tells one archive from another.
-
-struct FloppyWatch {
-    bool active;
-    u64 signature;
-};
-
-constinit FloppyWatch floppy_watches[kFloppyDrives]{};
-PhysAllocator* watch_pages = nullptr;
-u64 watch_scratch = 0;  // a page the signature reads go to
-u64 watch_next_us = 0;
-constexpr u64 media_poll_us = 1000000;
-constexpr u64 media_signature_sectors[] = {0, 1, 2, 880, 881};
-
-bool hash_sector(VirtioBlk& device, u64 sector, u64& hash) {
-    if (sector >= device.sector_count()) {
-        return true;
-    }
-    if (!device.read(sector, 1, watch_scratch)) {
-        return false;
-    }
-    const u8* data = watch_pages->to_ptr(watch_scratch);
-    for (u32 i = 0; i < kVirtioBlkSectorSize; ++i) {
-        hash = (hash ^ data[i]) * 0x100000001B3ull;
-    }
-    return true;
-}
-
-// A hash of the drive's signature sectors and its size. False when a read
-// fails.
-bool floppy_signature(VirtioBlk& device, u64& out) {
-    u64 hash = 0xCBF29CE484222325ull ^ device.sector_count();
-    for (const u64 sector : media_signature_sectors) {
-        if (!hash_sector(device, sector, hash)) {
-            return false;
-        }
-    }
-    // An ADZ has nothing at sectors 880 and 881 when its stream ends before
-    // them. Its gzip trailer, whose checksum tells two archives apart, lies
-    // within the last two sectors: the padding before a sector boundary is
-    // at most 511 bytes.
-    for (u64 back = 1; back <= 2 && back <= device.sector_count(); ++back) {
-        if (!hash_sector(device, device.sector_count() - back, hash)) {
-            return false;
-        }
-    }
-    out = hash;
-    return true;
-}
-
-// The page the signature reads go to, allocated once for the boot and the
-// polls after it.
-bool floppy_scratch_start(PhysAllocator& phys_pages) {
-    watch_pages = &phys_pages;
-    if (watch_scratch == 0) {
-        watch_scratch = phys_pages.alloc_pages(1);
-    }
-    return watch_scratch != 0;
-}
-
 // Starts watching the drives whose device came up.
 void floppy_watch_start(PhysAllocator& phys_pages, const bool* present) {
     if (!floppy_scratch_start(phys_pages)) {
@@ -869,6 +998,10 @@ void floppy_reload(Dos* dos, u32 n) {
     prefix[6] = static_cast<char>('0' + n);
     Image drive;
     Image image;
+    if (drive_slot(n).save.kind == SaveKind::Device) {
+        drive_slot(n).image.stop_saving();
+        set_floppy_unit(n);
+    }
     bool loaded = read_drive(*watch_pages, drive_devices[n], prefix, drive);
     bool packed = false;
     if (loaded) {
@@ -907,7 +1040,7 @@ void floppy_reload(Dos* dos, u32 n) {
         hold_image(*watch_pages, n, image, packed);
         return;
     }
-    prepare_slot(n, image, packed);
+    prepare_slot(n, image, packed, own_device);
     const DriveDisk disk = drive_disk(mount_disk(image, prefix, drive_volumes[n]));
     if (disk == DriveDisk::Volume) {
         through_slot(drive_volumes[n], spare_slot);
@@ -1205,6 +1338,8 @@ void fill_drives_for_restart(const BootInfo& info, bool (&filled)[kFloppyDrives]
 
 void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio) {
     disk_allocator = &phys_pages;
+    // The boot saves to the drives' devices before it watches them.
+    floppy_scratch_start(phys_pages);
     use_boot_files(info, phys_pages);
     gfx_select::start(info, mmio);
     start_floppy_units();
@@ -2008,7 +2143,7 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, const ImageOrigin& ori
         outcome.result = PutResult::UnknownFormat;
         return outcome;
     }
-    prepare_slot(drive, image, packed);
+    prepare_slot(drive, image, packed, origin);
     // A boot block's program reads the disk itself, so without dos there is
     // nothing to mount. A disk without a volume goes in all the same: only
     // an image that is no floppy disk is refused.
@@ -2205,7 +2340,8 @@ void run_link_disk_job(Dos* dos, const DevLinkDiskJob& job) {
     __builtin_memcpy(data, job.data, job.bytes);
     const bool must_boot = dos == nullptr && sad_disk_waiting && job.drive == 0;
     const PutOutcome outcome = put_in_drive(dos, job.drive, Image{data, job.bytes, phys, pages},
-                                            ImageOrigin{kSourceOther}, true, must_boot);
+                                            ImageOrigin{kSourceOther, SaveKind::None, "dev link"}, true,
+                                            must_boot);
     char text[devlink::kMaxText + 1]{};
     devlink_disk_job_done(outcome.result == PutResult::Inserted, link_refusal(outcome, text));
 }
@@ -2265,6 +2401,7 @@ void boot_disk_poll(Dos* dos) {
     if (disk_allocator == nullptr) {
         return;
     }
+    save_floppies(dos);
     // Sticks come and go whatever dos does: the browser lists them and
     // nothing of dos reads the ones plugged in after boot.
     poll_usb_sticks();
@@ -2304,6 +2441,7 @@ void boot_disk_poll(Dos* dos, Exec& exec) {
     }
     // Forbid guards the DOS list as the tasks hold it.
     if (dos != nullptr && exec.forbidden()) {
+        save_floppies(nullptr);
         poll_usb_sticks();
         note_waiting("disk request waiting: Forbid held");
         devlink_disk_waits("Forbid held");

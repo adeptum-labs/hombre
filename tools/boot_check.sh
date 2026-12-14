@@ -50,7 +50,8 @@
 # virtio-blk drive. --disk <file> attaches a copy of that file padded to
 # whole sectors instead, and --no-disk attaches no drive.
 # --disk1, --disk2 and --disk3 <file> attach copies of more disks as DF1:,
-# DF2: and DF3:. --hdf <file> attaches that hard disk image itself, writable, as
+# DF2: and DF3:. --disk1-rw <file> attaches the file itself, writable, as
+# DF1:, so what the boot writes stays in it. --hdf <file> attaches that hard disk image itself, writable, as
 # the first hard disk, so what the boot writes stays in the file.
 # --hdf-bus ahci|ide|nvme|nvme4k attaches it to the SATA controller; to a
 # PIIX3 IDE controller, as the slave of its secondary channel behind an
@@ -160,7 +161,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -184,6 +185,7 @@ mouse=
 disk_mode=default
 disk_source=
 disk1_source=
+disk1_rw=
 disk2_source=
 disk3_source=
 swappable=false
@@ -228,6 +230,11 @@ while [[ ${1:-} == --* ]]; do
         --disk1)
             [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
             disk1_source=$2
+            shift
+            ;;
+        --disk1-rw)
+            [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
+            disk1_rw=$2
             shift
             ;;
         --disk2)
@@ -519,6 +526,11 @@ if [[ -n $disk1_source ]]; then
     disk1=$build_dir/boot-check-disk1.img
     "$tools_dir/make_disk.sh" "$disk1_source" "$disk1"
     disk_args+=(-drive "if=none,id=disk1,format=raw,readonly=on,file=$disk1"
+                -device virtio-blk-pci,disable-legacy=on,drive=disk1,addr=0x11)
+fi
+if [[ -n $disk1_rw ]]; then
+    [[ -z $disk1_source && $swappable == false ]] || { echo "$usage" >&2; exit 2; }
+    disk_args+=(-drive "if=none,id=disk1,format=raw,file=${disk1_rw//,/,,}"
                 -device virtio-blk-pci,disable-legacy=on,drive=disk1,addr=0x11)
 fi
 if [[ -n $disk2_source ]]; then

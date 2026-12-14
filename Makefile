@@ -65,6 +65,8 @@ USB_STICK   := $(BUILD)/usb-stick.img
 USB_STICK16 := $(BUILD)/usb-stick16.img
 USB_NOTE    := $(BUILD)/usb-stick-readme.txt
 ADFTOOL   := $(BUILD)/tools/adftool
+# An empty floppy dos can write, for check-floppy-write.
+BLANK_ADF := $(BUILD)/blank.adf
 DISK      ?= $(TEST_DISK)
 export DISK DISK1 DISK2 DISK3
 DISK_IMG  := $(BUILD)/disk.img
@@ -293,7 +295,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
-        check-warm \
+        check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-audio \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
@@ -682,7 +684,7 @@ WAIT_4S         := $(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STE
 TYPE_ENDTEST    := sendkey e;sendkey x;sendkey e;sendkey c;sendkey u;sendkey t;sendkey e;sendkey spc;sendkey s;sendkey shift-dot;sendkey e;sendkey n;sendkey d;sendkey t;sendkey e;sendkey s;sendkey t;sendkey ret
 MONITOR_KILL    := $(MONITOR_SELECT);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)
 
-check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL) $(ZERO_DISK) $(CORRUPT_DISK)
+check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL) $(ZERO_DISK) $(CORRUPT_DISK) check-floppy-write
 	sectors=$$(( ($$(stat -c %s $(TEST_DISK)) + 511) / 512 )) && \
 	$(BOOT_CHECK) --no-ps2 --disk $(TEST_DISK) "Hombre loader" \
 	    "kernel loaded: entry=0xffffffff801" "Hombre kernel booted" "usable memory:" \
@@ -1284,6 +1286,25 @@ USB_BROWSE_ROOT := sendkey f12;$(MONITOR_STEP);sendkey tab;$(MONITOR_STEP);sendk
 USB_BROWSE_TWO := --absent "panic:" ": USB0: FAT volume, 79872 sectors" \
     "monitor: insert DF0 USB0:games/test-disk2.dms" "volume: HombreTwo (OFS)" \
     "Hombre second startup" "startup: ended, returned 0"
+
+$(BLANK_ADF): $(ADFTOOL)
+	$(ADFTOOL) format $@ OFS Blank
+
+# The shell writes a floppy and the host reads what it wrote back from the
+# image it was saved to.
+FLOPPY_WRITE_KEYS := "e c h o spc h e j spc shift-less d f 1 shift-dot n o t e ret w h y ret"
+FLOPPY_WRITTEN := "shell: builtin echo returned 0" "shell: builtin why returned 0"
+
+check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(ADFTOOL)
+	# DF1: is the file itself, written back to its own drive.
+	cp $(BLANK_ADF) $(BUILD)/floppy-check.adf
+	$(BOOT_CHECK) --disk $(TEST_DISK) --disk1-rw $(BUILD)/floppy-check.adf \
+	    --keys $(FLOPPY_WRITE_KEYS) "disk: DF0: write-protected: packed image" \
+	    "disk: DF1: saved to its drive" $(FLOPPY_WRITTEN)
+	test "$$($(ADFTOOL) cat $(BUILD)/floppy-check.adf note)" = "hej"
+	# A read-only drive's disk is write-protected.
+	$(BOOT_CHECK) --disk $(TEST_DISK) --disk1 $(BLANK_ADF) --keys $(FLOPPY_WRITE_KEYS) \
+	    "disk: DF1: write-protected: read-only drive" "shell: builtin why returned 0"
 
 check-usb-browse: image image-bios $(USB_STICK) $(USB_STICK16)
 	$(BOOT_CHECK) --no-disk --usb-storage $(USB_STICK) $(USB_BROWSE_START) \

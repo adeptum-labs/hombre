@@ -134,6 +134,19 @@ void without_a_store_it_is_read_only() {
     CHECK(image.flush());
 }
 
+void without_its_store_it_saves_no_more() {
+    std::vector<u8> memory(usize{kFloppy} * kSector, 0);
+    FakeStore fake(memory);
+    FloppyImage image;
+    image.attach(memory.data(), static_cast<u32>(memory.size()), fake.store());
+    image.stop_saving();
+    CHECK(!image.writable());
+    CHECK(!image.failed());
+    CHECK(!image.write(4, sector_of(5).data()));
+    CHECK(fake.writes.empty());
+    CHECK(image.flush());
+}
+
 void save_writes_what_memory_holds() {
     std::vector<u8> memory(usize{kFloppy} * kSector, 0);
     FakeStore fake(memory);
@@ -188,6 +201,7 @@ int main() {
     writes_reach_the_file_then_memory_in_order();
     a_refused_write_protects_the_image();
     without_a_store_it_is_read_only();
+    without_its_store_it_saves_no_more();
     save_writes_what_memory_holds();
     a_volume_is_written_through_to_the_file();
     return check::finish("test_floppy_image");
