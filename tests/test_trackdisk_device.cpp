@@ -190,6 +190,56 @@ void writes_are_protected() {
     close_request(r, req, port);
 }
 
+u32 transfer(Rig& r, u32 req, u16 command, u32 offset, u32 length) {
+    r.put16(req + io_Command, command);
+    r.put32(req + io_Offset, offset);
+    r.put32(req + io_Actual, 0);
+    r.put32(req + io_Length, length);
+    r.put32(req + io_Data, kBuffer);
+    do_io(r, req);
+    return r.cpu().d[0];
+}
+
+u32 protect_status(Rig& r, u32 req) {
+    r.put16(req + io_Command, TD_PROTSTATUS);
+    do_io(r, req);
+    return r.get32(req + io_Actual);
+}
+
+void writes_and_formats_a_writable_floppy() {
+    Rig r;
+    make_every_library(r);
+    u32 port = 0;
+    const u32 req = create_request(r, port);
+    CHECK_EQ(open_device(r, req, 0), 0u);
+    CHECK_EQ(protect_status(r, req), 1u);
+    r.cpu().a[1] = req;
+    CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
+    CHECK_EQ(open_device(r, req, 2), 0u);
+    CHECK_EQ(protect_status(r, req), 0u);
+
+    for (u32 i = 0; i < 0x1600; ++i) {
+        r.put8(kBuffer + i, 0xA5);
+    }
+    CHECK_EQ(transfer(r, req, CMD_WRITE, 0x1600, 0x1600), 0u);
+    CHECK_EQ(r.get32(req + io_Actual), 0x1600u);
+    CHECK_EQ(g_writable_floppy[0x1600], 0xA5u);
+    CHECK_EQ(g_writable_floppy[2 * 0x1600 - 1], 0xA5u);
+    CHECK_EQ(g_floppy_flushes, 1u);
+
+    CHECK_EQ(transfer(r, req, TD_FORMAT, 0x1600, 0x1600), 0u);
+    CHECK_EQ(static_cast<i32>(transfer(r, req, TD_FORMAT, 512, 0x1600)),
+             static_cast<i32>(IOERR_BADLENGTH));
+    CHECK_EQ(static_cast<i32>(transfer(r, req, TD_FORMAT, 0, 512)),
+             static_cast<i32>(IOERR_BADLENGTH));
+
+    const u32 flushes = g_floppy_flushes;
+    CHECK_EQ(transfer(r, req, CMD_UPDATE, 0, 0), 0u);
+    CHECK_EQ(g_floppy_flushes, flushes + 1);
+
+    close_request(r, req, port);
+}
+
 void reports_floppy_properties() {
     Rig r;
     make_every_library(r);
@@ -262,6 +312,7 @@ int main() {
     reads_to_the_end_of_the_image();
     reports_byte_offset_errors();
     writes_are_protected();
+    writes_and_formats_a_writable_floppy();
     reports_floppy_properties();
     rejects_scsi_commands();
     return check::finish("test_trackdisk_device");

@@ -317,7 +317,7 @@ struct ScsiOps {
             complete_now(d, b, io_raw, flags, 0);
             return;
         case TD_PROTSTATUS:
-            b.w32(io_raw + io_Actual, (d.floppies_ || u.write == nullptr) ? 1 : 0);
+            b.w32(io_raw + io_Actual, u.write == nullptr ? 1 : 0);
             complete_now(d, b, io_raw, flags, 0);
             return;
         case TD_GETNUMTRACKS: {
@@ -358,10 +358,22 @@ struct ScsiOps {
             const bool wide = cmd != CMD_WRITE && cmd != TD_FORMAT;
             const u32 high = wide ? b.r32(io_raw + io_Actual) : 0;
             const u32 low = b.r32(io_raw + io_Offset);
+            const u32 length = b.r32(io_raw + io_Length);
             if (!b.ok()) {
                 return;
             }
-            read_write(d, b, io_raw, flags, u, true, (static_cast<u64>(high) << 32) | low);
+            const u64 offset = (static_cast<u64>(high) << 32) | low;
+            const bool format =
+                cmd == TD_FORMAT || cmd == TD_FORMAT64 || cmd == NSCMD_TD_FORMAT64;
+            // trackdisk formats whole tracks; a disk in the drive tells their
+            // size. A protected disk says it is protected instead.
+            const u32 track = static_cast<u32>(u.sectors / 160) * kSectorSize;
+            if (d.floppies_ && format && u.write != nullptr && track != 0 &&
+                ((offset % track) != 0 || (length % track) != 0)) {
+                complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+                return;
+            }
+            read_write(d, b, io_raw, flags, u, true, offset);
             return;
         }
         case TD_GETGEOMETRY:

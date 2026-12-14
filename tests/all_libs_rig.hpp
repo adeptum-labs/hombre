@@ -103,11 +103,30 @@ void name_product(DiskUnit& unit, const char* name) {
     }
 }
 
-// DF0: holds the floppy, DF1: none, as the test of trackdisk.device needs.
+// What DF2: holds, and how often it was flushed.
+std::vector<u8> g_writable_floppy;
+u32 g_floppy_flushes = 0;
+
+bool write_floppy(void* ctx, u64 sector, const u8* data) {
+    std::vector<u8>& image = *static_cast<std::vector<u8>*>(ctx);
+    if (sector >= image.size() / 512) {
+        return false;
+    }
+    std::memcpy(image.data() + sector * 512, data, 512);
+    return true;
+}
+
+bool flush_floppy(void*) {
+    ++g_floppy_flushes;
+    return true;
+}
+
+// DF0: holds a protected floppy, DF1: none, DF2: a writable one, as the test
+// of trackdisk.device needs.
 void make_floppy_units() {
     static std::vector<u8> image = make_floppy_image();
     g_floppy_units = DiskUnits{};
-    g_floppy_units.count = 2;
+    g_floppy_units.count = 3;
     DiskUnit& df0 = g_floppy_units.unit[0];
     df0.ctx = &image;
     df0.read = &read_floppy;
@@ -116,6 +135,15 @@ void make_floppy_units() {
     DiskUnit& df1 = g_floppy_units.unit[1];
     df1.read = &read_floppy;
     name_product(df1, "DF1");
+    g_writable_floppy = image;
+    g_floppy_flushes = 0;
+    DiskUnit& df2 = g_floppy_units.unit[2];
+    df2.ctx = &g_writable_floppy;
+    df2.read = &read_floppy;
+    df2.write = &write_floppy;
+    df2.flush = &flush_floppy;
+    df2.sectors = g_writable_floppy.size() / 512;
+    name_product(df2, "DF2");
 }
 
 void make_every_library(Rig& r) {
