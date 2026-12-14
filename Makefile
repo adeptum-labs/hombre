@@ -294,7 +294,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-warm \
-        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 \
+        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-audio \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -967,6 +967,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "no boot disk" "halting"
 	$(BOOT_CHECK) --no-disk --no-kernel "KERNEL.ELF not found"
 	$(BOOT_CHECK) --no-disk --no-gop "no framebuffer" "halting"
+	$(MAKE) --no-print-directory check-audio
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -1716,6 +1717,20 @@ check-cpu020: image $(TEST_DISK)
 	        --keys "c p u 0 2 0 t e s t ret" \
 	        --absent "panic:" \
 	        "m68k: processor 68020" "m68k: C:cpu020test returned 0" || exit 1; \
+	done
+
+# Runs audiotest from the shell on one and four processors: AUD0's
+# interrupt comes once a block, to the handler SetIntVector put in place
+# and to a program's own at the level 4 autovector.
+check-audio: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "a u d i o t e s t ret a u d i o t e s t spc v ret" \
+	        --absent "panic:" --absent "audiotest: the audio interrupt never came" \
+	        --absent "audiotest: the audio interrupt did not come once a block" \
+	        "audiotest: the audio interrupt ran its handler once a block" \
+	        "audiotest: the level 4 handler ran once a block" \
+	        "interrupts: given back for an ended program" || exit 1; \
 	done
 
 # The monitor's Hardware tab picks what the machine starts with next. A
@@ -2709,7 +2724,7 @@ M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
-                 blittest beamtest splittest
+                 blittest beamtest splittest audiotest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
